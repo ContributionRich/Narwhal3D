@@ -48,6 +48,7 @@ struct Seen {
     effect: u64,
     effect_revision: u64,
     point: [f64; 3],
+    flags: u32,
     prompt: String,
     message: String,
 }
@@ -61,6 +62,7 @@ fn seen(r: &ReplyRecord, b: &Buffers) -> Seen {
         effect: r.effect,
         effect_revision: r.effect_revision,
         point: r.point,
+        flags: r.flags,
         prompt: String::from_utf8(b.prompt[..r.prompt_len].to_vec()).unwrap(),
         message: String::from_utf8(b.message[..r.message_len].to_vec()).unwrap(),
     }
@@ -3579,3 +3581,1346 @@ fn mirror_object_prompts_refusals_and_resolves_via_host_plane() {
 // MEASURED in the reference CAD application (#397): each step lists only its own options.
 
 // The CPlane MEASURED above: origin (1, -2, 0.5), x (0.6, 0.8, 0), y (0, 0, 1).
+
+// ------------------------------------------------------------------ Reserved ABI numbers
+// OURS (gate 31): command IDs and effect kinds reserved for families still under review.
+// Each is refused until implemented, none collides with a value the header defines, and the
+// two tables are strictly increasing and contiguous from the first free value.
+#[test]
+fn reserved_command_ids_and_effect_kinds_are_refused_and_never_collide() {
+    use narwhal_command_core::engine::{CommandId, RESERVED_COMMAND_IDS, RESERVED_EFFECT_KINDS};
+    let header = include_str!("../include/command_core.h");
+    let defined = |prefix: &str| -> Vec<u32> {
+        header
+            .lines()
+            .filter_map(|l| l.strip_prefix("#define "))
+            .filter(|l| l.starts_with(prefix))
+            .filter_map(|l| l.split_whitespace().nth(1))
+            .filter_map(|v| v.strip_suffix('u').and_then(|v| v.parse().ok()))
+            .collect()
+    };
+    let commands = defined("NC_COMMAND_");
+    let effects = defined("NC_EFFECT_");
+    // Defined and reserved values together cover 1..=N with no gap and no overlap, so an
+    // implemented family keeps its reserved number and nobody can claim a reserved one.
+    for (table, used, last) in [
+        (RESERVED_COMMAND_IDS, &commands, 25),
+        (RESERVED_EFFECT_KINDS, &effects, 27),
+    ] {
+        let mut all: Vec<u32> = used.clone();
+        for &(value, name) in table {
+            assert!(
+                !used.contains(&value),
+                "{name}={value} collides with the header"
+            );
+            all.push(value);
+        }
+        all.sort_unstable();
+        assert_eq!(all, (1..=last).collect::<Vec<u32>>());
+    }
+    for &(id, name) in RESERVED_COMMAND_IDS {
+        assert_eq!(
+            CommandId::from_raw(id),
+            None,
+            "{name} is reserved, not implemented"
+        );
+        let mut b = Buffers::new(256);
+        let mut r = b.record();
+        let result = unsafe { nc_session_create(&config(id, 1), &mut r) };
+        assert_eq!(result.status, UNSUPPORTED, "{name} ({id})");
+    }
+}
+
+// ------------------------------------------------------------------ Boolean (#228, PR #613)
+fn create_bool(command: u32, revision: u64, names: &[&str]) -> (SessionHandle, Seen) {
+    let refs: Vec<TextRef> = names
+        .iter()
+        .map(|s| TextRef {
+            text: s.as_ptr(),
+            len: s.len(),
+        })
+        .collect();
+    let ctx = top(&refs);
+    let mut cfg = config(command, revision);
+    if !names.is_empty() {
+        cfg.context = &ctx;
+    }
+    let mut b = Buffers::new(512);
+    let mut r = b.record();
+    let result = unsafe { nc_session_create(&cfg, &mut r) };
+    assert_eq!(result.status, OK);
+    (result.session, seen(&r, &b))
+}
+
+fn feed_enter_with(s: SessionHandle, req: u64, rev: u64, names: &[&str]) -> Result<Seen, i32> {
+    let refs: Vec<TextRef> = names
+        .iter()
+        .map(|n| TextRef {
+            text: n.as_ptr(),
+            len: n.len(),
+        })
+        .collect();
+    let ctx = top(&refs);
+    feed(s, &with_context(input(req, rev, INPUT_ENTER), &ctx))
+}
+
+#[test]
+fn boolean_union_preselection_typed_dedupe_options_and_outcomes() {
+    // 1. Preselection of 2+ solids emits NC_EFFECT_BOOLEAN_UNION (22) at create.
+    let (s, first) = create_bool(20, 5, &["Box1", "Box2", "Box1"]);
+    assert_eq!(
+        (first.transition, first.effect_kind, first.effect_revision),
+        (2, 22, 5),
+        "BooleanUnion preselection emits NC_EFFECT_BOOLEAN_UNION"
+    );
+    assert_eq!(first.point, [2.0, 1.0, 0.0], "2 operands, DeleteInput=Yes");
+    assert_eq!(
+        effect_names(s, 0, first.effect).unwrap(),
+        vec!["Box1", "Box2"],
+        "operands are deduplicated in order"
+    );
+    assert_eq!(
+        effect_points(s, 0, first.effect).unwrap(),
+        vec![[2.0, 1.0, 0.0]]
+    );
+    let c = claim(s, 0, first.effect, 5).unwrap();
+    assert_eq!(
+        (c.effect_kind, c.effect_revision, c.point),
+        (22, 5, [2.0, 1.0, 0.0])
+    );
+    // APPLIED requires revision > base and non-empty comma-separated names.
+    assert_eq!(
+        resolve(s, &outcome(0, first.effect, 5, OUTCOME_APPLIED, "Boolean1")).unwrap_err(),
+        MALFORMED
+    );
+    assert_eq!(
+        resolve(s, &outcome(0, first.effect, 6, OUTCOME_APPLIED, "")).unwrap_err(),
+        MALFORMED
+    );
+    let done = resolve(
+        s,
+        &outcome(0, first.effect, 6, OUTCOME_APPLIED, "Boolean1, Boolean2"),
+    )
+    .unwrap();
+    assert_eq!(
+        (done.transition, done.message.as_str()),
+        (3, "Created Boolean1, Boolean2")
+    );
+    nc_session_destroy(s);
+
+    // 2. Empty Enter stays on prompt ("Nothing selected"); toggle DeleteInput=No; typed accumulation.
+    let (s, first) = create_bool(20, 10, &[]);
+    assert_eq!(first.transition, 1);
+    assert_eq!(first.prompt, "Select objects to union ( DeleteInput=Yes ):");
+    let empty = feed(s, &input(1, 10, INPUT_ENTER)).unwrap();
+    assert_eq!(
+        (empty.transition, empty.message.as_str()),
+        (1, "Nothing selected")
+    );
+    let toggled = feed(s, &text(2, 10, "DeleteInput")).unwrap();
+    assert_eq!(
+        (toggled.transition, toggled.message.as_str()),
+        (1, "DeleteInput=No")
+    );
+    assert_eq!(
+        toggled.prompt,
+        "Select objects to union ( DeleteInput=No ):"
+    );
+    let a = feed(s, &text(3, 10, "A")).unwrap();
+    assert_eq!(a.message, "A added (1 so far) -- press Enter when done");
+    let b = feed(s, &text(4, 10, "B")).unwrap();
+    assert_eq!(b.message, "B added (2 so far) -- press Enter when done");
+    let eff = feed(s, &input(5, 10, INPUT_ENTER)).unwrap();
+    assert_eq!((eff.transition, eff.effect_kind), (2, 22));
+    assert_eq!(
+        eff.point,
+        [2.0, 0.0, 0.0],
+        "DeleteInput=No carried in effect"
+    );
+    assert_eq!(effect_names(s, 5, eff.effect).unwrap(), vec!["A", "B"]);
+    // FAILED must preserve base revision (atomicity) and surface kernel refusal verbatim.
+    assert_eq!(
+        resolve(s, &outcome(5, eff.effect, 11, OUTCOME_FAILED, "refused")).unwrap_err(),
+        MALFORMED,
+        "failed boolean cannot advance revision"
+    );
+    let failed = resolve(
+        s,
+        &outcome(
+            5,
+            eff.effect,
+            10,
+            OUTCOME_FAILED,
+            "Boolean failed: exact boolean refused: operand B has no exact master or recipe -- nothing changed",
+        ),
+    )
+    .unwrap();
+    assert_eq!(
+        (failed.transition, failed.message.as_str()),
+        (
+            5,
+            "Boolean failed: exact boolean refused: operand B has no exact master or recipe -- nothing changed"
+        )
+    );
+    nc_session_destroy(s);
+
+    // 3. Single operand finishes with count refusal and no effect.
+    let (s, r) = create_bool(20, 0, &["OnlyOne"]);
+    assert_eq!(
+        (r.transition, r.effect, r.message.as_str()),
+        (4, 0, "BooleanUnion needs at least two objects (1 given)")
+    );
+    nc_session_destroy(s);
+
+    // 4. Esc cancels without document mutation.
+    let (s, _) = create_bool(20, 0, &[]);
+    let esc = feed(s, &input(1, 0, INPUT_CANCEL)).unwrap();
+    assert_eq!(
+        (esc.transition, esc.effect, esc.message.as_str()),
+        (4, 0, "BooleanUnion cancelled")
+    );
+    nc_session_destroy(s);
+}
+
+#[test]
+fn boolean_difference_two_sets_options_overlap_and_atomicity() {
+    // 1. Preselection fills targets and requests clear_selection before cutters prompt.
+    let (s, first) = create_bool(21, 2, &["T1", "T2", "T1"]);
+    assert_eq!(first.transition, 1);
+    assert_eq!(first.flags, REPLY_CLEAR_SELECTION);
+    assert_eq!(
+        first.prompt,
+        "Select surfaces or polysurfaces to subtract with ( DeleteInput=Yes  DeleteCutters=No ):"
+    );
+
+    // 2. DeleteCutters=Yes is refused when DeleteInput=No without mutating DeleteCutters.
+    let di_no = feed(s, &text(1, 2, "DeleteInput=No")).unwrap();
+    assert_eq!(di_no.message, "DeleteInput=No");
+    let refused = feed(s, &text(2, 2, "DeleteCutters=Yes")).unwrap();
+    assert_eq!(
+        (refused.transition, refused.message.as_str()),
+        (
+            1,
+            "BooleanDifference: DeleteCutters requires DeleteInput=Yes"
+        )
+    );
+    assert_eq!(
+        refused.prompt,
+        "Select surfaces or polysurfaces to subtract with ( DeleteInput=No  DeleteCutters=No ):",
+        "DeleteCutters stays No on refusal"
+    );
+    // Bare toggle while DeleteInput=No also refuses cleanly.
+    let refused2 = feed(s, &text(3, 2, "DeleteCutters")).unwrap();
+    assert_eq!(
+        refused2.message,
+        "BooleanDifference: DeleteCutters requires DeleteInput=Yes"
+    );
+    // Re-enabling DeleteInput allows DeleteCutters=Yes.
+    feed(s, &text(4, 2, "DeleteInput=Yes")).unwrap();
+    let dc_yes = feed(s, &text(5, 2, "DeleteCutters")).unwrap();
+    assert_eq!(dc_yes.message, "DeleteCutters=Yes");
+
+    // 3. Cutters set strips names already in targets and preserves order.
+    let eff = feed_enter_with(s, 6, 2, &["T1", "C1", "C2", "C1"]).unwrap();
+    assert_eq!((eff.transition, eff.effect_kind), (2, 23));
+    assert_eq!(
+        eff.point,
+        [2.0, 1.0, 1.0],
+        "target_count=2, DeleteInput=Yes, DeleteCutters=Yes"
+    );
+    assert_eq!(
+        effect_names(s, 6, eff.effect).unwrap(),
+        vec!["T1", "T2", "C1", "C2"]
+    );
+    let done = resolve(
+        s,
+        &outcome(6, eff.effect, 3, OUTCOME_APPLIED, "Boolean1, Boolean2"),
+    )
+    .unwrap();
+    assert_eq!(
+        (done.transition, done.message.as_str()),
+        (3, "Created Boolean1, Boolean2")
+    );
+    nc_session_destroy(s);
+
+    // 4. Cutters overlapping all targets leaves empty cutter set -> refused without effect.
+    let (s, _) = create_bool(21, 0, &["A"]);
+    let r = feed_enter_with(s, 1, 0, &["A"]).unwrap();
+    assert_eq!(
+        (r.transition, r.effect, r.message.as_str()),
+        (
+            4,
+            0,
+            "BooleanDifference needs target and cutter sets -- nothing changed"
+        )
+    );
+    nc_session_destroy(s);
+
+    // 5. Setting DeleteCutters=Yes then DeleteInput=No clears effective delete_cutters in payload.
+    let (s, _) = create_bool(21, 0, &["A"]);
+    feed(s, &text(1, 0, "DeleteCutters=Yes")).unwrap();
+    feed(s, &text(2, 0, "DeleteInput=No")).unwrap();
+    let eff = feed_enter_with(s, 3, 0, &["B"]).unwrap();
+    assert_eq!(
+        eff.point,
+        [1.0, 0.0, 0.0],
+        "DeleteInput=No suppresses DeleteCutters"
+    );
+    let cancelled = resolve(s, &outcome(3, eff.effect, 0, OUTCOME_CANCELLED, "")).unwrap();
+    assert_eq!(
+        (cancelled.transition, cancelled.message.as_str()),
+        (4, "BooleanDifference cancelled")
+    );
+    nc_session_destroy(s);
+}
+
+#[test]
+fn boolean_intersection_two_sets_dedupe_and_refusals() {
+    let (s, first) = create_bool(22, 4, &["A"]);
+    assert_eq!(first.transition, 1);
+    assert_eq!(first.flags, REPLY_CLEAR_SELECTION);
+    assert_eq!(
+        first.prompt,
+        "Select the second set of objects ( DeleteInput=Yes ):"
+    );
+    // Repeating the same object in set 2 leaves only 1 deduplicated operand -> refused.
+    let refused = feed_enter_with(s, 1, 4, &["A"]).unwrap();
+    assert_eq!(
+        (refused.transition, refused.effect, refused.message.as_str()),
+        (
+            4,
+            0,
+            "BooleanIntersection needs at least two objects (1 given)"
+        )
+    );
+    nc_session_destroy(s);
+
+    // Distinct second set emits NC_EFFECT_BOOLEAN_INTERSECTION (24).
+    let (s, _) = create_bool(22, 4, &["A"]);
+    feed(s, &text(1, 4, "DeleteInput=No")).unwrap();
+    let eff = feed_enter_with(s, 2, 4, &["B", "A", "C"]).unwrap();
+    assert_eq!((eff.transition, eff.effect_kind), (2, 24));
+    assert_eq!(eff.point, [3.0, 0.0, 0.0]);
+    assert_eq!(effect_names(s, 2, eff.effect).unwrap(), vec!["A", "B", "C"]);
+    let done = resolve(s, &outcome(2, eff.effect, 5, OUTCOME_APPLIED, "Boolean1")).unwrap();
+    assert_eq!(
+        (done.transition, done.message.as_str()),
+        (3, "Created Boolean1")
+    );
+    nc_session_destroy(s);
+}
+
+fn box_session(revision: u64) -> SessionHandle {
+    let (s, first) = create_command(14, revision, ptr::null());
+    assert_eq!(
+        (first.transition, first.prompt.as_str()),
+        (1, "First corner of base:")
+    );
+    s
+}
+
+fn text_cursor(request: u64, revision: u64, s: &str, cursor: [f64; 3]) -> InputRecord {
+    InputRecord {
+        point: cursor,
+        text: if s.is_empty() {
+            ptr::null()
+        } else {
+            s.as_ptr()
+        },
+        text_len: s.len(),
+        ..input(request, revision, INPUT_TEXT_CURSOR)
+    }
+}
+
+#[test]
+fn box_two_corners_and_height_then_claim_and_resolve() {
+    let s = box_session(5);
+    let r1 = feed(s, &text(1, 5, "1,2,0")).unwrap();
+    assert_eq!(
+        (r1.transition, r1.prompt.as_str(), r1.message.as_str()),
+        (1, "Other corner of base or length:", "")
+    );
+    let r2 = feed(s, &text(2, 5, "4,7,0")).unwrap();
+    assert_eq!(
+        (r2.transition, r2.prompt.as_str(), r2.message.as_str()),
+        (1, "Height. Press Enter to use width:", "")
+    );
+    let pending = feed(s, &text(3, 5, "6")).unwrap();
+    assert_eq!(
+        (
+            pending.transition,
+            pending.effect_kind,
+            pending.effect_revision,
+            pending.point
+        ),
+        (2, 15, 5, [1.0, 2.0, 0.0])
+    );
+    let pts = effect_points(s, 3, pending.effect).unwrap();
+    assert_eq!(
+        pts,
+        vec![
+            [1.0, 2.0, 0.0],
+            [4.0, 7.0, 0.0],
+            [6.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+        ]
+    );
+    let c = claim(s, 3, pending.effect, 5).unwrap();
+    assert_eq!(
+        (c.effect_kind, c.effect_revision, c.point),
+        (15, 5, [1.0, 2.0, 0.0])
+    );
+    let done = resolve(s, &outcome(3, pending.effect, 6, OUTCOME_APPLIED, "Box1")).unwrap();
+    assert_eq!(
+        (done.transition, done.message.as_str()),
+        (3, "Created Box1")
+    );
+    assert_eq!(effect_points(s, 3, pending.effect).err(), Some(DUPLICATE));
+    nc_session_destroy(s);
+
+    // Viewport picks (INPUT_POINT) for both corners and height.
+    let s = box_session(0);
+    feed(s, &point(1, 0, [0.0, 0.0, 0.0])).unwrap();
+    let r2 = feed(s, &point(2, 0, [3.0, 5.0, 0.0])).unwrap();
+    assert_eq!(r2.prompt, "Height. Press Enter to use width:");
+    let e = feed(s, &point(3, 0, [3.0, 5.0, 4.0])).unwrap();
+    assert_eq!(e.transition, 2);
+    let pts = effect_points(s, 3, e.effect).unwrap();
+    assert_eq!(
+        &pts[..3],
+        &[[0.0, 0.0, 0.0], [3.0, 5.0, 0.0], [4.0, 0.0, 0.0]]
+    );
+    nc_session_destroy(s);
+}
+
+#[test]
+fn box_typed_length_enter_width_enter_height_and_10x4_enter_height() {
+    // Typed length 10, Enter at width (-> 10x10), Enter at height (-> height 10).
+    let s = box_session(0);
+    feed(s, &text(1, 0, "0,0,0")).unwrap();
+    let r2 = feed(s, &text(2, 0, "10")).unwrap();
+    assert_eq!(
+        (r2.transition, r2.prompt.as_str()),
+        (1, "Width. Press Enter to use length:")
+    );
+    let r3 = feed(s, &input(3, 0, INPUT_ENTER)).unwrap();
+    assert_eq!(
+        (r3.transition, r3.prompt.as_str()),
+        (1, "Height. Press Enter to use width:")
+    );
+    let e = feed(s, &input(4, 0, INPUT_ENTER)).unwrap();
+    assert_eq!((e.transition, e.effect_kind), (2, 15));
+    let pts = effect_points(s, 4, e.effect).unwrap();
+    assert_eq!(
+        &pts[..3],
+        &[[0.0, 0.0, 0.0], [10.0, 10.0, 0.0], [10.0, 0.0, 0.0]]
+    );
+    nc_session_destroy(s);
+
+    // 10x4 base (typed length 10, width 4): Enter at height MUST use width (4), NOT length (10).
+    let s = box_session(0);
+    feed(s, &text(1, 0, "0,0,0")).unwrap();
+    feed(s, &text(2, 0, "10")).unwrap();
+    feed(s, &text(3, 0, "4")).unwrap();
+    let e = feed(s, &input(4, 0, INPUT_ENTER)).unwrap();
+    assert_eq!((e.transition, e.effect_kind), (2, 15));
+    let pts = effect_points(s, 4, e.effect).unwrap();
+    assert_eq!(
+        &pts[..3],
+        &[[0.0, 0.0, 0.0], [10.0, 4.0, 0.0], [4.0, 0.0, 0.0]],
+        "Enter at height uses width (4), not length (10)"
+    );
+    nc_session_destroy(s);
+
+    // 10x4 base (two picked corners): Enter at height MUST use width (4), NOT length (10).
+    let s = box_session(0);
+    feed(s, &text(1, 0, "0,0,0")).unwrap();
+    feed(s, &text(2, 0, "10,4,0")).unwrap();
+    let e = feed(s, &text(3, 0, "")).unwrap();
+    assert_eq!((e.transition, e.effect_kind), (2, 15));
+    let pts = effect_points(s, 3, e.effect).unwrap();
+    assert_eq!(
+        &pts[..3],
+        &[[0.0, 0.0, 0.0], [10.0, 4.0, 0.0], [4.0, 0.0, 0.0]]
+    );
+    nc_session_destroy(s);
+}
+
+#[test]
+fn box_negative_cursor_side_directs_typed_length_and_width() {
+    // Cursor on -x side of corner 1 (5, 5, 0) -> length grows toward -x (-10 -> x = -5).
+    // Cursor on -y side of corner 1 (5, 5, 0) -> Enter at width grows toward -y (-10 -> y = -5).
+    let s = box_session(0);
+    feed(s, &text(1, 0, "5,5,0")).unwrap();
+    let r2 = feed(s, &text_cursor(2, 0, "10", [2.0, 5.0, 0.0])).unwrap();
+    assert_eq!(r2.prompt, "Width. Press Enter to use length:");
+    let r3 = feed(s, &text_cursor(3, 0, "", [2.0, 1.0, 0.0])).unwrap();
+    assert_eq!(r3.prompt, "Height. Press Enter to use width:");
+    let e = feed(s, &text(4, 0, "3")).unwrap();
+    assert_eq!((e.transition, e.effect_kind), (2, 15));
+    let pts = effect_points(s, 4, e.effect).unwrap();
+    assert_eq!(
+        &pts[..3],
+        &[[5.0, 5.0, 0.0], [-5.0, -5.0, 0.0], [3.0, 0.0, 0.0]]
+    );
+    nc_session_destroy(s);
+
+    // Non-finite cursor is refused as MALFORMED without changing session state.
+    let s = box_session(0);
+    feed(s, &text(1, 0, "0,0,0")).unwrap();
+    assert_eq!(
+        feed(s, &text_cursor(2, 0, "10", [f64::NAN, 0.0, 0.0])).err(),
+        Some(MALFORMED)
+    );
+    let r2 = feed(s, &text(2, 0, "10")).unwrap();
+    assert_eq!(r2.prompt, "Width. Press Enter to use length:");
+    nc_session_destroy(s);
+}
+
+#[test]
+fn box_refusals_zero_height_zero_area_zero_dims_and_non_finite() {
+    // Zero height refused (ends command, no effect).
+    for bad_h in ["0", "-3"] {
+        let s = box_session(0);
+        feed(s, &text(1, 0, "0,0,0")).unwrap();
+        feed(s, &text(2, 0, "3,4,0")).unwrap();
+        let r = feed(s, &text(3, 0, bad_h)).unwrap();
+        assert_eq!(
+            (r.transition, r.effect_kind, r.message.as_str()),
+            (4, 0, "Height must be positive"),
+            "height {bad_h}"
+        );
+        nc_session_destroy(s);
+    }
+
+    // Zero area refused (ends command, no effect).
+    let s = box_session(0);
+    feed(s, &text(1, 0, "0,0,0")).unwrap();
+    feed(s, &text(2, 0, "5,0,0")).unwrap();
+    let r = feed(s, &text(3, 0, "2")).unwrap();
+    assert_eq!(
+        (r.transition, r.effect_kind, r.message.as_str()),
+        (
+            4,
+            0,
+            "Box: the two corners must differ in both directions -- that rectangle would have no area"
+        )
+    );
+    nc_session_destroy(s);
+
+    // Positive-height refusal precedes zero-area refusal (MEASURED BoxCmd.execute order).
+    let s = box_session(0);
+    feed(s, &text(1, 0, "0,0,0")).unwrap();
+    feed(s, &text(2, 0, "5,0,0")).unwrap();
+    let r = feed(s, &text(3, 0, "0")).unwrap();
+    assert_eq!(
+        (r.transition, r.effect_kind, r.message.as_str()),
+        (4, 0, "Height must be positive")
+    );
+    nc_session_destroy(s);
+
+    // Zero length and zero width re-prompt on the same step.
+    let s = box_session(0);
+    feed(s, &text(1, 0, "0,0,0")).unwrap();
+    let r = feed(s, &text(2, 0, "0")).unwrap();
+    assert_eq!(
+        (r.transition, r.prompt.as_str(), r.message.as_str()),
+        (
+            1,
+            "Other corner of base or length:",
+            "Box: the length must not be zero"
+        )
+    );
+    feed(s, &text(3, 0, "5")).unwrap();
+    let r = feed(s, &text(4, 0, "0")).unwrap();
+    assert_eq!(
+        (r.transition, r.prompt.as_str(), r.message.as_str()),
+        (
+            1,
+            "Width. Press Enter to use length:",
+            "Box: the width must not be zero"
+        )
+    );
+    nc_session_destroy(s);
+
+    // Non-finite corners/height/plane are refused, never published.
+    let s = box_session(0);
+    feed(s, &point(1, 0, [1e308, 0.0, 0.0])).unwrap();
+    feed(s, &text(2, 0, "1e308")).unwrap();
+    feed(s, &text(3, 0, "4")).unwrap();
+    let r = feed(s, &text(4, 0, "2")).unwrap();
+    assert_eq!(
+        (r.transition, r.effect_kind, r.message.as_str()),
+        (4, 0, "Box: the box is not finite")
+    );
+    nc_session_destroy(s);
+}
+
+#[test]
+fn box_escape_and_enter_cancel_midway_with_no_effect_and_cplane_read_at_height() {
+    // Esc mid-way at every step leaves no effect.
+    for steps in [
+        vec![],
+        vec!["0,0,0"],
+        vec!["0,0,0", "10"],
+        vec!["0,0,0", "10", "4"],
+    ] {
+        let s = box_session(0);
+        let mut req = 1u64;
+        for line in &steps {
+            feed(s, &text(req, 0, line)).unwrap();
+            req += 1;
+        }
+        let cancelled = feed(s, &input(req, 0, INPUT_CANCEL)).unwrap();
+        assert_eq!(
+            (
+                cancelled.transition,
+                cancelled.effect_kind,
+                cancelled.message.as_str()
+            ),
+            (4, 0, "Box cancelled"),
+            "cancel after {steps:?}"
+        );
+        nc_session_destroy(s);
+    }
+
+    // Enter at first corner or other corner cancels.
+    let s = box_session(0);
+    let r = feed(s, &input(1, 0, INPUT_ENTER)).unwrap();
+    assert_eq!((r.transition, r.message.as_str()), (4, "Box cancelled"));
+    nc_session_destroy(s);
+
+    let s = box_session(0);
+    feed(s, &text(1, 0, "0,0,0")).unwrap();
+    let r = feed(s, &input(2, 0, INPUT_ENTER)).unwrap();
+    assert_eq!((r.transition, r.message.as_str()), (4, "Box cancelled"));
+    nc_session_destroy(s);
+
+    // Active CPlane is read when the height arrives.
+    let front_ctx = front("Millimeters", &[]);
+    let s = box_session(0);
+    feed(s, &text(1, 0, "0,0,0")).unwrap();
+    feed(s, &text(2, 0, "10")).unwrap();
+    feed(s, &text(3, 0, "4")).unwrap();
+    let e = feed(s, &with_context(input(4, 0, INPUT_ENTER), &front_ctx)).unwrap();
+    assert_eq!((e.transition, e.effect_kind), (2, 15));
+    let pts = effect_points(s, 4, e.effect).unwrap();
+    // On Front (x=(1,0,0), y=(0,0,1), z=(0,-1,0), origin=(0,4,0)):
+    // c2 = (0,0,0) + 10*(1,0,0) + 4*(0,0,1) = (10, 0, 4), width along Front y = 4.
+    assert_eq!(pts[0], [0.0, 0.0, 0.0]);
+    assert_eq!(pts[1], [10.0, 0.0, 4.0]);
+    assert_eq!(pts[2], [4.0, 0.0, 0.0]);
+    assert_eq!(pts[3], [0.0, 4.0, 0.0]);
+    assert_eq!(pts[4], [1.0, 0.0, 0.0]);
+    assert_eq!(pts[5], [0.0, 0.0, 1.0]);
+    assert_eq!(pts[6], [0.0, -1.0, 0.0]);
+    nc_session_destroy(s);
+}
+
+// ------------------------------------------------------------------ Cylinder (#488)
+// MEASURED (research_all_13 #035, research_preview_14 P03):
+// base -> radius/Diameter -> end height, first-use sticky defaults <1.000>/<5.000>
+// accepted by Enter (and host-supplied per-session sticky defaults via
+// nc_session_set_cylinder_sticky), Diameter toggle (halving typed value), positive check,
+// Esc cancel, and host hand-off for construction modes and Circumference/Area.
+
+fn cylinder(revision: u64) -> SessionHandle {
+    let (s, first) = create_command(15, revision, ptr::null());
+    assert_eq!(first.transition, 1);
+    assert!(
+        first.prompt.starts_with("Base of cylinder ( Diameter "),
+        "{}",
+        first.prompt
+    );
+    s
+}
+
+#[test]
+fn cylinder_radius_and_diameter_produce_the_same_effect() {
+    // Base (0,0,0), radius 5, end height 10 -> r=5, h=10.
+    let s = cylinder(0);
+    let r1 = feed(s, &text(1, 0, "0,0,0")).unwrap();
+    assert!(
+        r1.prompt.starts_with("Radius <1.000> ( Diameter "),
+        "{}",
+        r1.prompt
+    );
+    let r2 = feed(s, &text(2, 0, "5")).unwrap();
+    assert!(
+        r2.prompt.starts_with("End of cylinder <5.000> ( Diameter "),
+        "{}",
+        r2.prompt
+    );
+    let e = feed(s, &text(3, 0, "10")).unwrap();
+    assert_eq!((e.transition, e.effect_kind), (2, 16));
+    assert_eq!(e.point, [0.0, 0.0, 0.0]);
+    let pts_r = effect_points(s, 3, e.effect).unwrap();
+    assert_eq!(
+        pts_r,
+        vec![
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [5.0, 10.0, 0.0],
+        ]
+    );
+    let done = resolve(s, &outcome(3, e.effect, 1, OUTCOME_APPLIED, "Cylinder1")).unwrap();
+    assert_eq!(
+        (done.transition, done.message.as_str()),
+        (3, "Created Cylinder1")
+    );
+    nc_session_destroy(s);
+
+    // Typed Diameter 10 produces the exact same r=5, h=10 effect; host-supplied sticky (5, 10)
+    // is shown at Radius and End prompts (suppressed in Diameter mode).
+    let s = cylinder(1);
+    assert_eq!(nc_session_set_cylinder_sticky(s, 5.0, 10.0), OK);
+    let r1 = feed(s, &text(1, 1, "0,0,0")).unwrap();
+    assert!(
+        r1.prompt.starts_with("Radius <5.000> ( Diameter "),
+        "host-supplied sticky radius: {}",
+        r1.prompt
+    );
+    let d_toggle = feed(s, &text(2, 1, "Diameter")).unwrap();
+    assert_eq!(
+        d_toggle.message,
+        "Cylinder: size mode is now diameter -- type a diameter value at the next prompt."
+    );
+    assert!(
+        d_toggle.prompt.starts_with("Diameter ( Radius "),
+        "Diameter mode suppresses sticky <...> and swaps option to Radius: {}",
+        d_toggle.prompt
+    );
+    // Toggle back to Radius and back to Diameter to prove both directions work.
+    let back = feed(s, &text(3, 1, "r")).unwrap();
+    assert_eq!(
+        back.message,
+        "Cylinder: size mode is now radius -- type a radius value at the next prompt."
+    );
+    assert!(
+        back.prompt.starts_with("Radius <5.000> ( Diameter "),
+        "{}",
+        back.prompt
+    );
+    let d_again = feed(s, &text(4, 1, "d")).unwrap();
+    assert!(
+        d_again.prompt.starts_with("Diameter ( Radius "),
+        "{}",
+        d_again.prompt
+    );
+    let r2 = feed(s, &text(5, 1, "10")).unwrap();
+    assert!(
+        r2.prompt.starts_with("End of cylinder <10.000> ( Radius "),
+        "{}",
+        r2.prompt
+    );
+    let e = feed(s, &text(6, 1, "10")).unwrap();
+    assert_eq!((e.transition, e.effect_kind), (2, 16));
+    let pts_d = effect_points(s, 6, e.effect).unwrap();
+    assert_eq!(
+        pts_d, pts_r,
+        "diameter 10 must produce the same effect as radius 5"
+    );
+    let done = resolve(s, &outcome(6, e.effect, 2, OUTCOME_APPLIED, "Cylinder2")).unwrap();
+    assert_eq!(
+        (done.transition, done.message.as_str()),
+        (3, "Created Cylinder2")
+    );
+    nc_session_destroy(s);
+}
+
+#[test]
+fn cylinder_per_session_sticky_has_no_global_state_and_validates_contract() {
+    // Two concurrent Cylinder sessions carry independent sticky defaults (proving no global).
+    let s1 = cylinder(0);
+    let s2 = cylinder(0);
+    assert_eq!(nc_session_set_cylinder_sticky(s1, 3.0, 7.0), OK);
+    assert_eq!(nc_session_set_cylinder_sticky(s2, 7.0, 12.0), OK);
+
+    // Invalid values are refused without mutating the session's sticky defaults.
+    for (r, h) in [
+        (0.0, 5.0),
+        (-1.0, 5.0),
+        (f64::NAN, 5.0),
+        (f64::INFINITY, 5.0),
+        (1.0, 0.0),
+        (1.0, -2.0),
+        (1.0, f64::NAN),
+    ] {
+        assert_eq!(nc_session_set_cylinder_sticky(s1, r, h), MALFORMED);
+    }
+
+    // Non-Cylinder session returns UNSUPPORTED.
+    let (circle, _) = create_command(13, 0, ptr::null());
+    assert_eq!(
+        nc_session_set_cylinder_sticky(circle, 2.0, 4.0),
+        UNSUPPORTED
+    );
+    nc_session_destroy(circle);
+
+    // s1 uses (3.0, 7.0) on Enter; s2 uses (7.0, 12.0) on Enter.
+    let r1 = feed(s1, &text(1, 0, "1,2,3")).unwrap();
+    assert!(r1.prompt.starts_with("Radius <3.000>"), "{}", r1.prompt);
+    let r2 = feed(s1, &input(2, 0, INPUT_ENTER)).unwrap();
+    assert!(
+        r2.prompt.starts_with("End of cylinder <7.000>"),
+        "{}",
+        r2.prompt
+    );
+    let e1 = feed(s1, &text(3, 0, "  ")).unwrap();
+    assert_eq!((e1.transition, e1.effect_kind), (2, 16));
+    assert_eq!(
+        effect_points(s1, 3, e1.effect).unwrap(),
+        vec![
+            [1.0, 2.0, 3.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [3.0, 7.0, 0.0],
+        ]
+    );
+    // While an effect is pending -> BUSY; after resolve -> CLOSED; after destroy -> STALE.
+    assert_eq!(nc_session_set_cylinder_sticky(s1, 2.0, 2.0), BUSY);
+    resolve(s1, &outcome(3, e1.effect, 1, OUTCOME_APPLIED, "Cylinder1")).unwrap();
+    assert_eq!(nc_session_set_cylinder_sticky(s1, 2.0, 2.0), CLOSED);
+    nc_session_destroy(s1);
+    assert_eq!(nc_session_set_cylinder_sticky(s1, 2.0, 2.0), STALE);
+
+    // s2 was untouched by s1's completion (no process-global mutation).
+    let r1 = feed(s2, &text(1, 0, "0,0,0")).unwrap();
+    assert!(r1.prompt.starts_with("Radius <7.000>"), "{}", r1.prompt);
+    let r2 = feed(s2, &input(2, 0, INPUT_ENTER)).unwrap();
+    assert!(
+        r2.prompt.starts_with("End of cylinder <12.000>"),
+        "{}",
+        r2.prompt
+    );
+    let e2 = feed(s2, &input(3, 0, INPUT_ENTER)).unwrap();
+    assert_eq!(
+        effect_points(s2, 3, e2.effect).unwrap()[3],
+        [7.0, 12.0, 0.0]
+    );
+    nc_session_destroy(s2);
+
+    // A fresh session without set_cylinder_sticky starts at first-use defaults (1.0, 5.0).
+    let s3 = cylinder(0);
+    let r1 = feed(s3, &text(1, 0, "0,0,0")).unwrap();
+    assert!(r1.prompt.starts_with("Radius <1.000>"), "{}", r1.prompt);
+    nc_session_destroy(s3);
+}
+
+#[test]
+fn cylinder_zero_or_negative_dimensions_refused_and_escape_cancels_cleanly() {
+    for (rad, h) in [("0", "10"), ("-2", "10"), ("5", "0"), ("5", "-4")] {
+        let s = cylinder(0);
+        feed(s, &text(1, 0, "0,0,0")).unwrap();
+        feed(s, &text(2, 0, rad)).unwrap();
+        let r = feed(s, &text(3, 0, h)).unwrap();
+        assert_eq!(
+            (r.transition, r.effect, r.message.as_str()),
+            (4, 0, "Radius and height must be positive"),
+            "rad={rad} h={h}"
+        );
+        assert_eq!(feed(s, &text(4, 0, "1")).err(), Some(CLOSED));
+        nc_session_destroy(s);
+    }
+
+    // Esc at any step cancels with no effect.
+    for step in 0..3 {
+        let s = cylinder(0);
+        if step >= 1 {
+            feed(s, &text(1, 0, "0,0,0")).unwrap();
+        }
+        if step >= 2 {
+            feed(s, &text(2, 0, "9")).unwrap();
+        }
+        let esc = feed(s, &input((step + 1) as u64, 0, INPUT_CANCEL)).unwrap();
+        assert_eq!(
+            (esc.transition, esc.effect, esc.message.as_str()),
+            (4, 0, "Cylinder cancelled")
+        );
+        nc_session_destroy(s);
+    }
+
+    // Enter at Base cancels; Enter in Diameter mode cancels (no sticky default in Diameter).
+    let s = cylinder(0);
+    let r = feed(s, &input(1, 0, INPUT_ENTER)).unwrap();
+    assert_eq!(
+        (r.transition, r.message.as_str()),
+        (4, "Cylinder cancelled")
+    );
+    nc_session_destroy(s);
+
+    let s = cylinder(0);
+    feed(s, &text(1, 0, "0,0,0")).unwrap();
+    feed(s, &text(2, 0, "Diameter")).unwrap();
+    let r = feed(s, &input(3, 0, INPUT_ENTER)).unwrap();
+    assert_eq!(
+        (r.transition, r.message.as_str()),
+        (4, "Cylinder cancelled")
+    );
+    nc_session_destroy(s);
+}
+
+#[test]
+fn cylinder_picked_end_point_cplane_frame_and_host_mode_handoff() {
+    // Picked radius point and picked end point on a tilted CPlane.
+    let ctx = tilted();
+    let s = cylinder(0);
+    feed(s, &with_context(point(1, 0, [1.0, 2.0, 3.0]), &ctx)).unwrap();
+    feed(s, &with_context(point(2, 0, [4.0, 6.0, 3.0]), &ctx)).unwrap(); // dist = 5
+    let e = feed(s, &with_context(point(3, 0, [1.0, 2.0, 13.0]), &ctx)).unwrap(); // dist = 10
+    assert_eq!((e.transition, e.effect_kind), (2, 16));
+    assert_eq!(
+        effect_points(s, 3, e.effect).unwrap(),
+        vec![
+            [1.0, 2.0, 3.0],
+            [0.6, 0.8, 0.0],
+            [0.0, 0.0, 1.0],
+            [5.0, 10.0, 0.0],
+        ]
+    );
+    nc_session_destroy(s);
+
+    // Construction modes and Circumference/Area hand off via UNSUPPORTED without mutating state.
+    for opt in [
+        "Circumference",
+        "Area",
+        "Vertical",
+        "AroundCurve",
+        "2Point",
+        "3Point",
+        "FitPoints",
+    ] {
+        let s = cylinder(0);
+        assert_eq!(
+            feed(s, &text(1, 0, opt)).err(),
+            Some(UNSUPPORTED),
+            "{opt} should hand off to host"
+        );
+        // State unchanged: same request id 1 still accepted for base point.
+        let r = feed(s, &text(1, 0, "0,0,0")).unwrap();
+        assert_eq!(r.transition, 1);
+        nc_session_destroy(s);
+    }
+
+    // Unbuilt options Tangent and ProjectOsnap refuse natively by name.
+    let s = cylinder(0);
+    for unbuilt in ["Tangent", "ProjectOsnap"] {
+        let r = feed(
+            s,
+            &text(if unbuilt == "Tangent" { 1 } else { 2 }, 0, unbuilt),
+        )
+        .unwrap();
+        assert_eq!(r.transition, 1);
+        assert_eq!(
+            r.message,
+            format!("Cylinder: the {unbuilt} option is not implemented yet")
+        );
+    }
+    nc_session_destroy(s);
+}
+
+// ------------------------------------------------------------------ Ellipse (#323)
+const ELLIPSE_OPTIONS: &str =
+    "( Deformable=No  Vertical  Corner  Diameter  FromFoci  MarkFoci=No  AroundCurve ):";
+
+fn ellipse_prompt(base: &str) -> String {
+    format!("{base} {ELLIPSE_OPTIONS}")
+}
+
+fn ellipse_session(revision: u64) -> SessionHandle {
+    let (s, first) = create_command(17, revision, ptr::null());
+    assert_eq!(
+        (first.transition, first.prompt),
+        (1, ellipse_prompt("Ellipse center"))
+    );
+    s
+}
+
+fn collected_points(s: SessionHandle) -> Result<Vec<[f64; 3]>, i32> {
+    let mut buf = [[0.0; 3]; 8];
+    let mut rec = PointsRecord {
+        version: ABI_VERSION,
+        size: std::mem::size_of::<PointsRecord>() as u32,
+        request: 0,
+        effect: 0,
+        count: 0,
+        reserved: 0,
+        points: buf.as_mut_ptr(),
+        points_capacity: buf.len(),
+    };
+    let status = unsafe { nc_session_preview_points(s, &mut rec) };
+    if status != OK {
+        return Err(status);
+    }
+    Ok(buf[..rec.count as usize].to_vec())
+}
+
+fn approx3(got: [f64; 3], want: [f64; 3]) {
+    for i in 0..3 {
+        assert!(
+            (got[i] - want[i]).abs() < 1e-11,
+            "coord {i}: got {} want {}",
+            got[i],
+            want[i]
+        );
+    }
+}
+
+#[test]
+fn ellipse_default_trace_perpendicular_axis_and_acknowledged_effect() {
+    let s = ellipse_session(4);
+    assert_eq!(collected_points(s).unwrap(), Vec::<[f64; 3]>::new());
+
+    let r1 = feed(s, &text(1, 4, "1,1,0")).unwrap();
+    assert_eq!(
+        (r1.transition, r1.prompt, r1.message.as_str()),
+        (1, ellipse_prompt("End of first axis"), "")
+    );
+    assert_eq!(collected_points(s).unwrap(), vec![[1.0, 1.0, 0.0]]);
+
+    let r2 = feed(s, &text(2, 4, "4,1,0")).unwrap();
+    assert_eq!(
+        (r2.transition, r2.prompt, r2.message.as_str()),
+        (1, ellipse_prompt("End of second axis"), "")
+    );
+    assert_eq!(
+        collected_points(s).unwrap(),
+        vec![[1.0, 1.0, 0.0], [4.0, 1.0, 0.0]]
+    );
+
+    // Off-perpendicular pick (2,5,0): offset from first axis (1,1,0)->(4,1,0) is (0,4,0),
+    // so second axis end projects to (1,5,0) with a=3, b=4.
+    let pending = feed(s, &text(3, 4, "2,5,0")).unwrap();
+    assert_eq!(
+        (
+            pending.transition,
+            pending.effect_kind,
+            pending.effect_revision
+        ),
+        (2, 18, 4),
+        "NC_EFFECT_CREATE_ELLIPSE at bound revision"
+    );
+    assert_eq!(pending.point, [1.0, 1.0, 0.0]);
+    assert_eq!(pending.message, "");
+
+    let pts = effect_points(s, 3, pending.effect).unwrap();
+    assert_eq!(pts.len(), 3);
+    approx3(pts[0], [1.0, 1.0, 0.0]);
+    approx3(pts[1], [4.0, 1.0, 0.0]);
+    approx3(pts[2], [1.0, 5.0, 0.0]);
+
+    let c = claim(s, 3, pending.effect, 4).unwrap();
+    assert_eq!(
+        (c.effect_kind, c.effect_revision, c.point),
+        (18, 4, [1.0, 1.0, 0.0])
+    );
+
+    // Revision must advance and display name must be non-empty.
+    assert_eq!(
+        resolve(
+            s,
+            &outcome(3, pending.effect, 4, OUTCOME_APPLIED, "Ellipse1")
+        )
+        .unwrap_err(),
+        MALFORMED
+    );
+    assert_eq!(
+        resolve(s, &outcome(3, pending.effect, 5, OUTCOME_APPLIED, "")).unwrap_err(),
+        MALFORMED
+    );
+    let done = resolve(
+        s,
+        &outcome(3, pending.effect, 5, OUTCOME_APPLIED, "Ellipse1"),
+    )
+    .unwrap();
+    assert_eq!(
+        (done.transition, done.message.as_str()),
+        (3, "Created Ellipse1 (a=3, b=4)")
+    );
+    assert_eq!(feed(s, &text(4, 5, "0,0,0")).err(), Some(CLOSED));
+    nc_session_destroy(s);
+
+    // FAILED outcome reports reason without advancing revision.
+    let s = ellipse_session(2);
+    feed(s, &text(1, 2, "0,0,0")).unwrap();
+    feed(s, &text(2, 2, "3,0,0")).unwrap();
+    let e = feed(s, &text(3, 2, "0,2,0")).unwrap();
+    let failed = resolve(s, &outcome(3, e.effect, 2, OUTCOME_FAILED, "disk full")).unwrap();
+    assert_eq!(
+        (failed.transition, failed.message.as_str()),
+        (5, "Error: disk full")
+    );
+    nc_session_destroy(s);
+}
+
+#[test]
+fn ellipse_options_toggles_invalid_retry_and_enter_escape_cancel() {
+    let s = ellipse_session(0);
+    // Toggle Deformable and MarkFoci
+    let r = feed(s, &text(1, 0, "Deformable")).unwrap();
+    assert_eq!((r.transition, r.message.as_str()), (1, "Deformable=Yes"));
+    assert!(r.prompt.contains("Deformable=Yes"));
+    let r = feed(s, &text(2, 0, "MarkFoci")).unwrap();
+    assert_eq!((r.transition, r.message.as_str()), (1, "MarkFoci=Yes"));
+    assert!(r.prompt.contains("MarkFoci=Yes"));
+
+    // Invalid input re-prompts without advancing
+    let bad = feed(s, &text(3, 0, "not_a_point")).unwrap();
+    assert_eq!(bad.transition, 1);
+    assert!(!bad.message.is_empty());
+    assert!(bad.prompt.starts_with("Ellipse center "));
+    assert_eq!(collected_points(s).unwrap().len(), 0);
+
+    // Enter cancels cleanly without an effect
+    let cancelled = feed(s, &input(4, 0, INPUT_ENTER)).unwrap();
+    assert_eq!(
+        (cancelled.transition, cancelled.message.as_str()),
+        (4, "Ellipse cancelled")
+    );
+    nc_session_destroy(s);
+
+    // Escape cancels mid-command after collecting points, with no effect
+    let s = ellipse_session(0);
+    feed(s, &text(1, 0, "0,0,0")).unwrap();
+    feed(s, &text(2, 0, "5,0,0")).unwrap();
+    let esc = feed(s, &input(3, 0, INPUT_CANCEL)).unwrap();
+    assert_eq!(
+        (esc.transition, esc.message.as_str()),
+        (4, "Ellipse cancelled")
+    );
+    nc_session_destroy(s);
+}
+
+#[test]
+fn ellipse_corner_mode_on_non_world_cplane_and_refusals() {
+    let ctx = tilted();
+    let (s, _) = create_command(17, 1, &ctx);
+    let r = feed(
+        s,
+        &InputRecord {
+            context: &ctx,
+            ..text(1, 1, "Corner")
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        (r.transition, r.message.as_str(), r.prompt),
+        (
+            1,
+            "Ellipse: Corner mode -- pick two opposite corners",
+            ellipse_prompt("First corner")
+        )
+    );
+    let r1 = feed(
+        s,
+        &InputRecord {
+            context: &ctx,
+            ..text(2, 1, "0,0,0")
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        (r1.transition, r1.prompt),
+        (1, ellipse_prompt("Other corner"))
+    );
+
+    // Mode switch after first point is refused natively and stays at Other corner
+    let late = feed(
+        s,
+        &InputRecord {
+            context: &ctx,
+            ..text(3, 1, "Diameter")
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        (late.transition, late.message.as_str(), late.prompt),
+        (
+            1,
+            "Ellipse: Diameter is chosen before the first point",
+            ellipse_prompt("Other corner")
+        )
+    );
+
+    // Second corner at CPlane (6, 4, 0) -> center (3, 2, 0), a1 (6, 2, 0), a2 (3, 4, 0) in tilted CPlane.
+    // tilted: origin (1, -2, 0.5), x (0.6, 0.8, 0), y (0, 0, 1).
+    let e = feed(
+        s,
+        &InputRecord {
+            context: &ctx,
+            ..text(4, 1, "6,4,0")
+        },
+    )
+    .unwrap();
+    assert_eq!((e.transition, e.effect_kind), (2, 18));
+    let pts = effect_points(s, 4, e.effect).unwrap();
+    assert_eq!(pts.len(), 3);
+    approx3(pts[0], [1.0 + 3.0 * 0.6, -2.0 + 3.0 * 0.8, 0.5 + 2.0]);
+    approx3(pts[1], [1.0 + 6.0 * 0.6, -2.0 + 6.0 * 0.8, 0.5 + 2.0]);
+    approx3(pts[2], [1.0 + 3.0 * 0.6, -2.0 + 3.0 * 0.8, 0.5 + 4.0]);
+    let done = resolve(s, &outcome(4, e.effect, 2, OUTCOME_APPLIED, "Ellipse1")).unwrap();
+    assert_eq!(done.message, "Created Ellipse1 (a=3, b=2)");
+    nc_session_destroy(s);
+
+    // Degenerate corners (same u) end with refusal and no effect
+    let s = ellipse_session(0);
+    feed(s, &text(1, 0, "Corner")).unwrap();
+    feed(s, &text(2, 0, "1,0,0")).unwrap();
+    let deg = feed(s, &text(3, 0, "1,5,0")).unwrap();
+    assert_eq!(
+        (deg.transition, deg.message.as_str()),
+        (4, "Ellipse: the two corners must differ in both directions")
+    );
+    nc_session_destroy(s);
+}
+
+#[test]
+fn ellipse_diameter_vertical_and_from_foci_with_mark_foci() {
+    // Diameter: (-4,0,0) to (4,0,0), second axis (0,2,0) -> center (0,0,0), a=4, b=2
+    let s = ellipse_session(0);
+    let r = feed(s, &text(1, 0, "Diameter")).unwrap();
+    assert_eq!(
+        (r.transition, r.message.as_str(), r.prompt),
+        (1, "", ellipse_prompt("Start of first axis"))
+    );
+    let r1 = feed(s, &text(2, 0, "-4,0,0")).unwrap();
+    assert_eq!(r1.prompt, ellipse_prompt("End of first axis"));
+    let r2 = feed(s, &text(3, 0, "4,0,0")).unwrap();
+    assert_eq!(r2.prompt, ellipse_prompt("End of second axis"));
+    let e = feed(s, &text(4, 0, "0,2,0")).unwrap();
+    let pts = effect_points(s, 4, e.effect).unwrap();
+    assert_eq!(pts.len(), 3);
+    approx3(pts[0], [0.0, 0.0, 0.0]);
+    approx3(pts[1], [4.0, 0.0, 0.0]);
+    approx3(pts[2], [0.0, 2.0, 0.0]);
+    let done = resolve(s, &outcome(4, e.effect, 1, OUTCOME_APPLIED, "Ellipse1")).unwrap();
+    assert_eq!(done.message, "Created Ellipse1 (a=4, b=2)");
+    nc_session_destroy(s);
+
+    // Vertical: stands along CPlane z=(0,0,1)
+    let s = ellipse_session(0);
+    let r = feed(s, &text(1, 0, "Vertical")).unwrap();
+    assert_eq!(
+        r.message,
+        "Ellipse: Vertical mode -- the ellipse stands on the construction plane"
+    );
+    feed(s, &point(2, 0, [0.0, 0.0, 0.0])).unwrap();
+    feed(s, &point(3, 0, [3.0, 0.0, 0.0])).unwrap();
+    let e = feed(s, &point(4, 0, [0.0, 0.0, 2.0])).unwrap();
+    let pts = effect_points(s, 4, e.effect).unwrap();
+    approx3(pts[0], [0.0, 0.0, 0.0]);
+    approx3(pts[1], [3.0, 0.0, 0.0]);
+    approx3(pts[2], [0.0, 0.0, 2.0]);
+    let done = resolve(s, &outcome(4, e.effect, 1, OUTCOME_APPLIED, "Ellipse2")).unwrap();
+    assert_eq!(done.message, "Created Ellipse2 (a=3, b=2)");
+    nc_session_destroy(s);
+
+    // Vertical refusal when first axis lies along CPlane normal
+    let s = ellipse_session(0);
+    feed(s, &text(1, 0, "Vertical")).unwrap();
+    feed(s, &point(2, 0, [0.0, 0.0, 0.0])).unwrap();
+    feed(s, &point(3, 0, [0.0, 0.0, 5.0])).unwrap();
+    let bad = feed(s, &point(4, 0, [1.0, 0.0, 0.0])).unwrap();
+    assert_eq!(
+        (bad.transition, bad.message.as_str()),
+        (
+            4,
+            "Ellipse: pick the first axis away from the centre along the construction plane"
+        )
+    );
+    nc_session_destroy(s);
+
+    // FromFoci + MarkFoci: foci (-1.5,0,0), (1.5,0,0), on (0,2,0) -> c=1.5, a=2.5, b=2
+    let s = ellipse_session(0);
+    let r = feed(s, &text(1, 0, "FromFoci")).unwrap();
+    assert_eq!((r.transition, r.prompt), (1, ellipse_prompt("First focus")));
+    feed(s, &text(2, 0, "MarkFoci")).unwrap();
+    let r1 = feed(s, &text(3, 0, "-1.5,0,0")).unwrap();
+    assert!(r1.prompt.starts_with("Second focus "));
+    let r2 = feed(s, &text(4, 0, "1.5,0,0")).unwrap();
+    assert!(r2.prompt.starts_with("Point on ellipse "));
+    let e = feed(s, &text(5, 0, "0,2,0")).unwrap();
+    let pts = effect_points(s, 5, e.effect).unwrap();
+    assert_eq!(
+        pts.len(),
+        5,
+        "FromFoci + MarkFoci emits 3 ellipse points + 2 focus points"
+    );
+    approx3(pts[0], [0.0, 0.0, 0.0]);
+    approx3(pts[1], [2.5, 0.0, 0.0]);
+    approx3(pts[2], [0.0, 2.0, 0.0]);
+    approx3(pts[3], [-1.5, 0.0, 0.0]);
+    approx3(pts[4], [1.5, 0.0, 0.0]);
+    let done = resolve(s, &outcome(5, e.effect, 1, OUTCOME_APPLIED, "Ellipse3")).unwrap();
+    assert_eq!(done.message, "Created Ellipse3 (a=2.5, b=2)");
+    nc_session_destroy(s);
+
+    // FromFoci refusal when point lies on focal segment
+    let s = ellipse_session(0);
+    feed(s, &text(1, 0, "FromFoci")).unwrap();
+    feed(s, &text(2, 0, "-2,0,0")).unwrap();
+    feed(s, &text(3, 0, "2,0,0")).unwrap();
+    let bad = feed(s, &text(4, 0, "0,0,0")).unwrap();
+    assert_eq!(
+        (bad.transition, bad.message.as_str()),
+        (
+            4,
+            "Ellipse: the foci must differ and the point lie off the focal segment"
+        )
+    );
+    nc_session_destroy(s);
+}
+
+#[test]
+fn ellipse_around_curve_hands_off_before_first_point_and_refuses_after() {
+    let s = ellipse_session(0);
+    assert_eq!(feed(s, &text(1, 0, "AroundCurve")).err(), Some(UNSUPPORTED));
+    assert_eq!(feed(s, &text(1, 0, "ar")).err(), Some(UNSUPPORTED));
+    // Hand-off leaves session unchanged so request 1 still succeeds natively
+    let r = feed(s, &text(1, 0, "0,0,0")).unwrap();
+    assert_eq!(r.transition, 1);
+    let after = feed(s, &text(2, 0, "AroundCurve")).unwrap();
+    assert_eq!(
+        (after.transition, after.message.as_str()),
+        (1, "Ellipse: AroundCurve is chosen before the first point")
+    );
+    nc_session_destroy(s);
+}
+
+#[test]
+fn ellipse_collected_points_checks_capacity_and_malformed_records() {
+    let s = ellipse_session(0);
+    feed(s, &point(1, 0, [1.0, 2.0, 3.0])).unwrap();
+    feed(s, &point(2, 0, [4.0, 5.0, 6.0])).unwrap();
+
+    // Capacity 1 -> CAPACITY with count == 2
+    let mut small = [[0.0; 3]; 1];
+    let mut rec = PointsRecord {
+        version: ABI_VERSION,
+        size: std::mem::size_of::<PointsRecord>() as u32,
+        request: 0,
+        effect: 0,
+        count: 0,
+        reserved: 0,
+        points: small.as_mut_ptr(),
+        points_capacity: 1,
+    };
+    assert_eq!(unsafe { nc_session_preview_points(s, &mut rec) }, CAPACITY);
+    assert_eq!(rec.count, 2);
+
+    // Nonzero request/effect or null record -> MALFORMED
+    rec.request = 1;
+    assert_eq!(unsafe { nc_session_preview_points(s, &mut rec) }, MALFORMED);
+    assert_eq!(
+        unsafe { nc_session_preview_points(s, ptr::null_mut()) },
+        MALFORMED
+    );
+
+    nc_session_destroy(s);
+    rec.request = 0;
+    assert_eq!(unsafe { nc_session_preview_points(s, &mut rec) }, STALE);
+}

@@ -2924,27 +2924,25 @@ def _registry_revision(ctx):
     return int(ctx.model.object_registry_revision()["revision"])
 
 
-class PointCmd(Command):
-    # the `Point` command -- one point object at a picked location
-    # (the command behavior: "Pick a location for the point object."). The help
-    # documents NO command-line options for Point, so none are declared -- that
-    # is the faithful answer, not an oversight. The point is a location, not a
-    # plane-dependent shape, so it is built directly from the resolved world
-    # point (already resolved it in the active CPlane).
-    name = "Point"
-    description = "Draw a single point object at a location."
-    # MEASURED (research_all_13 #108): the measured prompt.
-    steps = [("Location of point object:", POINT)]
-    # #205 pilot: prompts, parsing and messages run in native/command_core. Python
-    # performs only the acknowledged CREATE_POINT effect inside one record of the
-    # existing Undo owner. Never set on the registry prototypes (deep-copied).
+def _published_revision(ctx):
+    """The registry revision after a Python-side publication: observe it first, since the
+    registry only advances on an observed capture and APPLIED must report the advance."""
+    ctx.model.snapshot()
+    return int(ctx.model.object_registry_revision()["revision"])
+
+
+class _NativeCreationCommand(Command):
+    """Shared host boundary for native/command_core creation commands (Point, Box)."""
+
+    _native_command_id = None
+    _native_effect = None
     _native = None
     _publication = None
 
     def _session(self, ctx):
         if self._native is None:
             self._native = native_command.Session(
-                native_command.COMMAND_POINT, _registry_revision(ctx),
+                self._native_command_id, _registry_revision(ctx),
                 self._active_cplane(ctx), coords.MODEL_UNIT)
             self._native_prompt = self._native.first.prompt
         return self._native
@@ -2961,13 +2959,8 @@ class PointCmd(Command):
         return self._native_prompt if self._native is not None else self.steps[0][0]
 
     def feed(self, text: str, ctx):
-        """One line in ONE Undo record that Point finalizes itself.
-
-        Publication boundary: insert -> native acknowledgement -> Undo finalization.
-        `Command._recorded` only abandons history on an exception, which does NOT roll
-        the document back, so any failure after insertion starts is undone here through
-        Undo's own restore path before the record is abandoned (`_unwind`).
-        """
+        if getattr(ctx, "begin_undo", None) is None or not self.records_undo:
+            return self._feed(text, ctx)
         owns = not ctx.undo.recording
         ctx.begin_undo(self.name)
         self._publication = None
@@ -2982,32 +2975,87 @@ class PointCmd(Command):
             publication["rollback"].release()
         return result
 
+    def _feed_input(self, ctx):
+        return native_command.INPUT_TEXT, (0.0, 0.0, 0.0)
+
+    def _on_prompt(self, prev_prompt, next_prompt, text, cursor, plane):
+        pass
+
     def _feed(self, text: str, ctx):
         session = self._session(ctx)
-        reply = session.feed(native_command.INPUT_TEXT, text, _registry_revision(ctx),
-                             self._active_cplane(ctx), coords.MODEL_UNIT)
+        prev = self._native_prompt
+        plane = self._active_cplane(ctx)
+        kind, point = self._feed_input(ctx)
+        reply = session.feed(kind, text, _registry_revision(ctx), plane, coords.MODEL_UNIT,
+                             point=point)
         self._native_prompt = reply.prompt
         if reply.transition == native_command.PROMPT:
+            self._on_prompt(prev, reply.prompt, text,
+                            point if kind == native_command.INPUT_TEXT_CURSOR else None, plane)
             return reply.message, False
         if reply.transition != native_command.EFFECT:
             return reply.message, True
-        if reply.effect_kind != native_command.EFFECT_CREATE_POINT:
+        if reply.effect_kind != self._native_effect:
             raise native_command.CommandError(f"unexpected effect {reply.effect_kind}")
+        if getattr(ctx, "undo", None) is not None:
+            self._publication = {
+                "baseline": ctx.model.snapshot(),      # copy-on-write Undo snapshot
+                "rollback": ctx.model.rollback_scope(),  # native exact-master rollback
+                "record": ctx.undo._open,
+                "captured": ctx.undo.captured,
+                "counter": ctx.counters.get(self.name),
+                "created": selection_state.snapshot_created(ctx.model),
+            }
+        return self._publish(ctx, session, reply), True
+
+    def _unwind(self, ctx, owns):
+        publication, self._publication = self._publication, None
+        stack = ctx.undo
+        try:
+            if publication is not None and stack._open is publication["record"]:
+                baseline = publication["baseline"]
+                if not NarwhalContext._same_publication_document(baseline, ctx.model.snapshot()):
+                    ctx.model.validate_restore(baseline)
+                    ctx._restore_document(baseline, publication["rollback"])
+                if not publication["captured"]:
+                    publication["record"].before = None
+                if publication["counter"] is None:
+                    ctx.counters.pop(self.name, None)
+                else:
+                    ctx.counters[self.name] = publication["counter"]
+                if publication["created"] is not None:
+                    selection_state.restore_created(ctx.model, publication["created"])
+        finally:
+            try:
+                if stack.recording:
+                    stack.abandon() if owns else ctx.end_undo()
+            finally:
+                try:
+                    if publication is not None and publication["rollback"] is not None:
+                        publication["rollback"].release()
+                finally:
+                    if self._native is not None:
+                        self._native.close()
+
+    def execute(self, ctx: NarwhalContext):
+        raise native_command.CommandError(f"{self.name} executes through its native session")
+
+
+class PointCmd(_NativeCreationCommand):
+    name = "Point"
+    description = "Draw a single point object at a location."
+    steps = [("Location of point object:", POINT)]
+    _native_command_id = native_command.COMMAND_POINT
+    _native_effect = native_command.EFFECT_CREATE_POINT
+
+    def _publish(self, ctx, session, reply):
         self.args, self.step_index = [reply.point], 1
-        self._publication = {
-            "baseline": ctx.model.snapshot(),      # copy-on-write Undo snapshot
-            "rollback": ctx.model.rollback_scope(),  # native exact-master rollback
-            "record": ctx.undo._open,
-            "captured": ctx.undo.captured,
-            "counter": ctx.counters.get("Point"),
-            "created": selection_state.snapshot_created(ctx.model),
-        }
         if native_document_adapter.configured():
-            return self._apply_native(ctx, session, reply), True
+            return self._apply_native(ctx, session, reply)
         _, display_name = ctx.add_geometry(bridge.make_point(reply.point), "Point")
-        done = session.resolve(reply, native_command.APPLIED, _registry_revision(ctx),
-                               display_name)
-        return done.message, True
+        return session.resolve(reply, native_command.APPLIED,
+                               _published_revision(ctx),
+                               display_name).message
 
     @staticmethod
     def _apply_native(ctx, session, reply):
@@ -3041,45 +3089,6 @@ class PointCmd(Command):
         except Exception:  # noqa: BLE001
             pass            # headless / no bpy: nothing is cached anyway
         return done["message"]
-
-    def _unwind(self, ctx, owns):
-        """Return document, history and session to their state before this line.
-
-        Restores the pre-insertion snapshot only while this line's record is still
-        open (a committed record keeps its own change). A rollback is itself a
-        document change, so the effect cannot be reported FAILED at its base revision:
-        the native session is destroyed instead, which abandons the effect.
-        """
-        publication, self._publication = self._publication, None
-        stack = ctx.undo
-        try:
-            if publication is not None and stack._open is publication["record"]:
-                baseline = publication["baseline"]
-                if not NarwhalContext._same_publication_document(baseline, ctx.model.snapshot()):
-                    ctx.model.validate_restore(baseline)
-                    ctx._restore_document(baseline, publication["rollback"])
-                if not publication["captured"]:
-                    publication["record"].before = None    # nothing left to record
-                if publication["counter"] is None:
-                    ctx.counters.pop("Point", None)
-                else:
-                    ctx.counters["Point"] = publication["counter"]
-                if publication["created"] is not None:
-                    selection_state.restore_created(ctx.model, publication["created"])
-        finally:
-            try:
-                if stack.recording:
-                    stack.abandon() if owns else ctx.end_undo()
-            finally:
-                try:
-                    if publication is not None and publication["rollback"] is not None:
-                        publication["rollback"].release()
-                finally:
-                    if self._native is not None:
-                        self._native.close()
-
-    def execute(self, ctx: NarwhalContext):
-        raise native_command.CommandError("Point executes through its native session")
 
 
 
@@ -4317,61 +4326,79 @@ class _LengthWidthMixin:
                      for k in range(3))
 
 
-class BoxCmd(_LengthWidthMixin, HeightAxisMixin, Command):
-    """Draw a box whose interactive height follows the construction-plane normal.
+class BoxCmd(_NativeCreationCommand):
+    """Box (#487): policy in `native/command_core`; host owns OCCT `make_box`, Undo & preview."""
 
-    The third step constrains the cursor through the second base corner, allowing the
-    height and preview to work correctly in perspective views.
-    """
     name = "Box"
     description = "Draw a box. Two base corners then height."
-    # the height step takes a picked location as well as a typed number.
-    #   the command behavior: "Pick the height." (and "Press Enter to use the width
-    #   value for the height" -- the typed-value path).
-    # the height now runs along the active CPlane's NORMAL and the base is
-    # in that plane, so a box drawn on Front stands up correctly. The
-    # note that used to live here ("make_box builds the height straight up
-    # world-Z, so a picked height is most meaningful on the Top plane") described
-    # the bug the user hit and no longer applies.
-    # MEASURED (research_all_13 #013): the prompts, and Enter at the height prompt builds
-    # the box with the height equal to its WIDTH (corners (0,0)-(3,5) gave height 5).
-    # DERIVED: "width" is the extent along the CPlane y axis (the help's length/width
-    # naming, consistent with that measurement).
-    # MEASURED (research_preview_14 P01): a number typed at "Other corner of base or
-    # length" is the LENGTH and Box asks "Width. Press Enter to use length:" before the
-    # height -- the Rectangle route (`RectangleCmd._parse_other_corner`), reused here.
+    FIRST_PROMPT = "First corner of base:"
     OTHER_PROMPT = "Other corner of base or length:"
     WIDTH_PROMPT = "Width. Press Enter to use length:"
     HEIGHT_PROMPT = "Height. Press Enter to use width:"
-    steps = [("First corner of base:", POINT), (OTHER_PROMPT, DISTANCE),
-             (HEIGHT_PROMPT, DISTANCE)]
-    @property
-    def _height_step_index(self):
-        return len(self.steps) - 1
+    steps = [(FIRST_PROMPT, POINT), (OTHER_PROMPT, DISTANCE), (HEIGHT_PROMPT, DISTANCE)]
+    _native_command_id = native_command.COMMAND_BOX
+    _native_effect = native_command.EFFECT_CREATE_BOX
 
-    def _enter_default(self, ctx):
-        plane = self._active_cplane(ctx)
-        label = self._current_label()
-        width = self._width_default(ctx)
-        if width is not None:
-            return width
-        if label != self.HEIGHT_PROMPT or len(self.args) != self.step_index:
+    def permits_ortho(self):
+        return self.prompt != self.OTHER_PROMPT
+
+    def axis_constraint(self, plane, resolve=None):
+        if plane is None or not self.args:
             return None
-        y = tuple(float(c) for c in plane.yaxis)
-        c2 = self._corner2(plane)
-        width = abs(sum((c2[i] - self.args[0][i]) * y[i] for i in range(3)))
-        return width if width > 0 else None
+        if self.prompt == self.WIDTH_PROMPT and len(self.args) == 2 and not _is_point(self.args[1]):
+            c1, length = self.args[0], float(self.args[1])
+            return (tuple(c1[k] + length * float(plane.xaxis[k]) for k in range(3)),
+                    tuple(float(c) for c in plane.yaxis))
+        if self.prompt == self.HEIGHT_PROMPT and (base := self._last_point()) is not None:
+            return base, tuple(float(c) for c in plane.zaxis)
+        return None
 
-    def execute(self, ctx: NarwhalContext):
-        c1, c2, h = self.args[0], self._corner2(self._active_cplane(ctx)), self.args[-1]
-        if h <= 0:
-            return "Height must be positive", True
-        flat = self._zero_area(c1, c2, self._active_cplane(ctx))
-        if flat is not None:
-            return flat, True
-        geom = bridge.make_box(c1, c2, h, self._active_cplane(ctx))
+    def _feed_input(self, ctx):
+        getter = getattr(ctx, "cursor_point", None)
+        try:
+            cursor = getter() if callable(getter) else getattr(
+                __import__("narwhal3d.ui", fromlist=["_preview_cursor"]), "_preview_cursor", None)
+        except Exception:  # noqa: BLE001
+            cursor = None
+        if cursor is None:
+            return native_command.INPUT_TEXT, (0.0, 0.0, 0.0)
+        return native_command.INPUT_TEXT_CURSOR, (float(cursor[0]), float(cursor[1]), float(cursor[2]))
+
+    def _on_prompt(self, prev, nxt, text, cursor, plane):
+        # Host-side preview and axis-constraint glue only: mirrors accepted steps into
+        # `self.args` / `self.step_index` for viewport rubber-banding (`axis_constraint`,
+        # `_last_point`, preview draw). Rust (`native/command_core`) owns all Box command
+        # state, step transitions, and validation.
+        if prev == nxt:
+            return
+        sign = lambda ax: (-1.0 if cursor is not None and self.args and
+                           sum((cursor[k] - self.args[0][k]) * float(ax[k]) for k in range(3)) < -1e-9
+                           else 1.0)
+        s = (text or "").strip()
+        if prev == self.FIRST_PROMPT:
+            self.args = [parse_point(s, plane, None)]
+        elif prev == self.OTHER_PROMPT:
+            self.args.append(float(parse_number(s)) * sign(plane.xaxis) if nxt == self.WIDTH_PROMPT
+                             else parse_point(s, plane, self.args[0]))
+        elif prev == self.WIDTH_PROMPT:
+            if not s:
+                w = abs(float(self.args[1])) * sign(plane.yaxis)
+            else:
+                try:
+                    w = float(parse_number(s)) * sign(plane.yaxis)
+                except ValueError:
+                    pt = parse_point(s, plane, self.args[0])
+                    w = sum((pt[k] - self.args[0][k]) * float(plane.yaxis[k]) for k in range(3))
+            self.args.append(w)
+        self.step_index = len(self.args)
+
+    def _publish(self, ctx, session, reply):
+        c1, c2, h_pt, origin, xaxis, yaxis, _z = session.effect_points(reply)
+        geom = bridge.make_box(c1, c2, h_pt[0], cplane.CPlane(origin, xaxis, yaxis))
         _, display_name = ctx.add_geometry(geom, "Box")
-        return f"Created {display_name}", True
+        return session.resolve(reply, native_command.APPLIED,
+                               _published_revision(ctx),
+                               display_name).message
 
 
 def _append_point4d(pts, cp):
@@ -4911,24 +4938,13 @@ class CylinderCmd(_PrimitiveModesMixin, _StickySizeMixin, HeightAxisMixin, SizeS
     )
     _base_prompt = "Base of cylinder:"
     _height_prompt = "End of cylinder:"
-    # the radius and the height both take a picked location as well as a
-    # typed number.
-    #   the command behavior: "Radius -- Draws the base circle by picking the
-    #     center point and a radius point."
-    #   the command behavior: "Pick a location or type a number to set the
-    #     height." (the base circle is the reference for the height)
-    # MEASURED (research_all_13 #035, research_preview_14 P03): "Base of cylinder",
-    # "Radius <r>", "End of cylinder <5.000>".
     steps = [("Base of cylinder:", POINT), ("Radius:", DISTANCE), ("End of cylinder:", DISTANCE)]
     _sticky_defaults = {1: 1.0, 2: 5.0}
-    # the radius-equivalent options. (the command behavior):
-    # `Diameter`, `Circumference`, `Area` are listed as top-level command-line
-    # options and all LINK to the shared page
-    # the command behavior, which states
-    # `Area` = "Enter the area of the circle." So Cylinder's Area is the BASE
-    # CIRCLE's area (r = sqrt(A/pi)), not the cylinder's total surface area.
-    # Declared as MODE options; the `SizeStepMixin` hooks set `size_mode` and
-    # `execute` interprets the typed value under that mode.
+    _native = None
+    _native_prompt = ""
+    _native_base = None
+    _typed = None
+    _compat_mode = False
     options = (
         opts.Option("Diameter", opts.MODE,
                     help="Enter the diameter of the base circle."),
@@ -4936,9 +4952,6 @@ class CylinderCmd(_PrimitiveModesMixin, _StickySizeMixin, HeightAxisMixin, SizeS
                     help="Enter the circumference of the base circle."),
         opts.Option("Area", opts.MODE,
                     help="Enter the area of the base circle (r = sqrt(A / pi))."),
-        # Construction modes: 2Point, 3Point, Vertical, AroundCurve, and
-        # FitPoints are implemented via Rust `native_primitive_modes`;
-        # ProjectOsnap and Tangent remain explicit named refusals until built.
         opts.Option("Vertical", opts.MODE,
                     help="Creates a cylinder perpendicular to the construction plane."),
         opts.Option("AroundCurve", opts.MODE,
@@ -4956,6 +4969,108 @@ class CylinderCmd(_PrimitiveModesMixin, _StickySizeMixin, HeightAxisMixin, SizeS
                           "control points, or mesh vertices.")),
     )
 
+    def _session(self, ctx):
+        if self._native is None:
+            self._native = native_command.Session(
+                native_command.COMMAND_CYLINDER, _registry_revision(ctx),
+                self._active_cplane(ctx), coords.MODEL_UNIT)
+            store = self._sticky_store()
+            self._native.set_cylinder_sticky(store[1], store[2])
+            self._native_prompt = self._native.first.prompt
+            self._native_base = None
+            self._typed = []
+            self.args, self.step_index = [], 0
+        return self._native
+
+    def begin(self, ctx):
+        model = getattr(ctx, "model", None)
+        if model is not None:
+            selection_state.begin_command(model)
+        self._session(ctx)
+        return None, False
+
+    def on_cancel(self):
+        if self._native is not None:
+            self._native.close()
+            self._native = None
+            self._native_base = None
+            self.args, self.step_index = [], 0
+
+    @property
+    def prompt(self) -> str:
+        return self._native_prompt if self._native is not None else super().prompt
+
+    def axis_constraint(self, plane, resolve=None):
+        if self._native is not None:
+            if (self._native_prompt.startswith("End of cylinder")
+                    and self._native_base is not None and plane is not None):
+                return (self._native_base, tuple(float(c) for c in plane.zaxis))
+            return None
+        return super().axis_constraint(plane, resolve)
+
+    def _project_preview(self, prev, nxt, text, ctx):
+        """Host preview glue only: mirror the base and radius the native session accepted
+        into `self.args` so `preview.preview_cylinder` draws (review r9 finding 2). Rust
+        owns every step transition and value check; nothing here decides one."""
+        if prev.startswith("Base of cylinder") and not nxt.startswith("Base of cylinder"):
+            self.args = [self._native_base]
+        elif prev.startswith(("Radius", "Diameter")) and nxt.startswith("End of cylinder") \
+                and self.args:
+            raw = (text or "").strip()
+            if not raw:
+                value = float(self._sticky_store()[1])
+            else:
+                try:
+                    value = float(parse_number(raw))
+                except ValueError:
+                    value = math.dist(parse_point(raw, self._active_cplane(ctx), self.args[0]),
+                                      self.args[0])
+            self.args.append(value / 2.0 if prev.startswith("Diameter") else value)
+        self.step_index = len(self.args)
+
+    def _feed(self, text: str, ctx):
+        if self._compat_mode:
+            return super()._feed(text, ctx)
+        session = self._session(ctx)
+        rev = _registry_revision(ctx)
+        prev_prompt = self._native_prompt
+        try:
+            reply = session.feed(native_command.INPUT_TEXT, text, rev,
+                                 self._active_cplane(ctx), coords.MODEL_UNIT)
+        except native_command.Unsupported:
+            # Construction modes and Circumference/Area stay on the compatibility path (#488).
+            self.on_cancel()
+            self._compat_mode = True
+            self.args, self.step_index = [], 0   # the preview projection below is not state
+            for line in self._typed or ():
+                super()._feed(line, ctx)
+            return super()._feed(text, ctx)
+        self._native_prompt = reply.prompt
+        if reply.transition == native_command.PROMPT:
+            if (prev_prompt.startswith("Base of cylinder")
+                    and not reply.prompt.startswith("Base of cylinder")):
+                self._native_base = parse_point(text, self._active_cplane(ctx), None)
+            self._project_preview(prev_prompt, reply.prompt, text, ctx)
+            self._typed.append(text)
+            return reply.message, False
+        try:
+            if reply.transition != native_command.EFFECT:
+                return reply.message, True
+            if reply.effect_kind != native_command.EFFECT_CREATE_CYLINDER:
+                raise native_command.CommandError(f"unexpected effect {reply.effect_kind}")
+            center, x_axis, y_axis, dims = session.effect_points(reply)
+            geom = bridge.make_cylinder(center, dims[0], dims[1],
+                                        cplane.CPlane(center, x_axis, y_axis))
+            _, display_name = ctx.add_geometry(geom, "Cylinder")
+            done = session.resolve(reply, native_command.APPLIED,
+                                   _published_revision(ctx), display_name)
+            store = self._sticky_store()
+            store[1] = abs(dims[0])
+            store[2] = abs(dims[1])
+            return done.message, True
+        finally:
+            self.on_cancel()
+
     def execute(self, ctx: NarwhalContext):
         if getattr(self, "_mode", None) is not None:
             try:
@@ -4967,19 +5082,15 @@ class CylinderCmd(_PrimitiveModesMixin, _StickySizeMixin, HeightAxisMixin, SizeS
             geom = bridge.make_cylinder(frame.center, frame.radius, height, frame.to_cplane())
             _, display_name = ctx.add_geometry(geom, "Cylinder")
             return f"Created {display_name}", True
-        center, typed, height = self.args
-        if typed <= 0 or height <= 0:
-            return "Radius and height must be positive", True
-        # the typed radius value means whatever `size_mode` says.
-        radius = self.radius_from(typed, self.size_mode)
-        # build in the ACTIVE CPlane -- base disc in the plane, height along
-        # its normal. The centre is already a world point; the CPlane
-        # supplies the orientation, which used to be hard-coded to world XY and
-        # the base to z=0 (the picked centre's z was discarded).
-        geom = bridge.make_cylinder(center, radius, height,
-                                    self._active_cplane(ctx))
-        _, display_name = ctx.add_geometry(geom, "Cylinder")
-        return f"Created {display_name}", True
+        if self._compat_mode:
+            center, typed, height = self.args
+            if typed <= 0 or height <= 0:
+                return "Radius and height must be positive", True
+            radius = self.radius_from(typed, self.size_mode)
+            geom = bridge.make_cylinder(center, radius, height, self._active_cplane(ctx))
+            _, display_name = ctx.add_geometry(geom, "Cylinder")
+            return f"Created {display_name}", True
+        raise native_command.CommandError("Cylinder default flow executes through its native session")
 
 
 class ConeCmd(_PrimitiveModesMixin, _StickySizeMixin, HeightAxisMixin, SizeStepMixin, Command):
@@ -5853,43 +5964,20 @@ class PlaneThroughPtCmd(Command):
                 f"(planar surface, area {_planar_area(geom)})"), True
 
 
+_ELLIPSE_MARKFOCI_REFUSAL = ("Ellipse: MarkFoci is not implemented on the native document "
+                             "adapter; the ellipse was not created")
+
+
 class EllipseCmd(Command):
-    # `Ellipse` -- center, end of first axis, end of second axis
-    # (the command behavior, "Default" steps). Built in the active CPlane: the
-    # centre is a world point and the two axes are the world vectors from the
-    # centre to each picked end, so the ellipse is fully 3D and correct in every
-    # viewport. rhino3dm has no Ellipse constructor, so the bridge
-    # maps a unit circle affinely -- see bridge.make_ellipse.
+    # `Ellipse` (#323): Default, Corner, Diameter, Vertical, FromFoci (+ MarkFoci,
+    # Deformable) run natively in `native/command_core` (`src/ellipse.rs`); Python
+    # performs only the acknowledged CREATE_ELLIPSE effect via `bridge.make_ellipse`
+    # / `bridge.make_point` and the `AroundCurve` compatibility path.
     name = "Ellipse"
     description = ("Draw an ellipse. Pick the center, then the end of the first "
                    "axis, then the end of the second axis.")
-    # The two axis ends are LOCATIONS, not distances: the reference CAD application's "end of the first
-    # axis" is a picked point (the command behavior: "Pick the end of the first
-    # axis."), and the ellipse's size is the distance from the centre to that
-    # location. They are therefore POINT steps, exactly as Line's two ends --
-    # the centre and the two ends are three world points that fully define the
-    # ellipse.
-    # MEASURED (research_preview_14 P14): "Ellipse center", "End of first axis", "End of
-    # second axis"; the live ellipse's axes are perpendicular. DERIVED: the second semi-axis
-    # is the cursor's offset from the first axis (every probe cursor was on the
-    # perpendicular, where that equals the centre distance). The old build used the raw
-    # centre->pick vector, which skews the curve so its picked "axes" are not its axes.
     steps = [("Ellipse center:", POINT), ("End of first axis:", POINT),
              ("End of second axis:", POINT)]
-
-    @staticmethod
-    def second_axis_end(center, a1, a2):
-        """The second axis end: `a2`'s offset from the first axis, perpendicular to it."""
-        u = tuple(a1[i] - center[i] for i in range(3))
-        w = tuple(a2[i] - center[i] for i in range(3))
-        uu = cplane.dot(u, u)
-        k = cplane.dot(w, u) / uu if uu > 1e-24 else 0.0
-        return tuple(center[i] + w[i] - k * u[i] for i in range(3))
-    # the top-level options the the reference CAD application 8 help documents for Ellipse
-    # (the command behavior). Sub-options that appear only after a top-level
-    # option is chosen (PointCount under Deformable, etc.) are NOT declared --
-    # they belong to a sub-command we do not implement. Declared-but-unimplemented
-    # options are answered honestly by the framework's default on_mode.
     options = (
         opts.Option("Deformable", opts.TOGGLE, default=False,
                     help=("NURBS approximation of the curve with the degree and "
@@ -5908,56 +5996,179 @@ class EllipseCmd(Command):
         opts.Option("AroundCurve", opts.MODE,
                     help="Draws the ellipse around a curve."),
     )
+    _native = None
+    _native_prompt = None
+    _publication = None
+
+    def _session(self, ctx):
+        if self._native is None:
+            self._native = native_command.Session(
+                native_command.COMMAND_ELLIPSE, _registry_revision(ctx),
+                self._active_cplane(ctx), coords.MODEL_UNIT)
+            self._native_prompt = self._native.first.prompt
+            self._flow, self._corner = None, False
+        return self._native
+
+    def begin(self, ctx):
+        if getattr(ctx, "model", None) is not None:
+            selection_state.begin_command(ctx.model)
+        self._session(ctx)
+        self.args, self.step_index = [], 0
+        return None, False
+
+    @property
+    def prompt(self) -> str:
+        return self._native_prompt if self._native is not None and self._native_prompt is not None else super().prompt
 
     def permits_ortho(self):
-        """Corner mode: no Ortho for the other corner of the enclosing rectangle, which on
-        an ortho line has no area. OURS, as `RectangleCmd.permits_ortho` (report #152)."""
         return not (getattr(self, "_corner", False) and self.step_index == 1)
 
+    def _sync_native_preview(self, session, reply):
+        pts = session.preview_points()
+        self.args, self.step_index = list(pts), len(pts)
+        if not pts:
+            p = reply.prompt or ""
+            if p.startswith("First corner"):
+                self._corner, self._flow = True, None
+            elif p.startswith("Start of first axis"):
+                self._corner, self._flow = False, "Diameter"
+            elif p.startswith("First focus"):
+                self._corner, self._flow = False, "FromFoci"
+            elif (reply.message or "").startswith("Ellipse: Vertical mode"):
+                self._corner, self._flow = False, "Vertical"
+
+    def feed(self, text: str, ctx):
+        if self._native is None and getattr(self, "_flow", None) == "AroundCurve":
+            return super().feed(text, ctx)
+        if not (hasattr(ctx, "begin_undo") and hasattr(ctx, "undo")):
+            return self._feed_native(text, ctx)
+        owns = not ctx.undo.recording
+        ctx.begin_undo(self.name)
+        self._publication = None
+        try:
+            result = self._feed_native(text, ctx)
+            ctx.end_undo()
+        except BaseException:
+            self._unwind_native(ctx, owns)
+            raise
+        self._publication = None
+        return result
+
+    def _feed_native(self, text: str, ctx):
+        session = self._session(ctx)
+        try:
+            reply = session.feed(native_command.INPUT_TEXT, text, _registry_revision(ctx),
+                                 self._active_cplane(ctx), coords.MODEL_UNIT)
+        except native_command.Unsupported:
+            session.close()
+            self._native = self._native_prompt = None
+            return self._enter_around_curve()
+        self._native_prompt = reply.prompt
+        if reply.transition == native_command.PROMPT:
+            self._sync_native_preview(session, reply)
+            return reply.message, False
+        if reply.transition != native_command.EFFECT:
+            session.close()
+            self._native = None
+            return reply.message, True
+        if reply.effect_kind != native_command.EFFECT_CREATE_ELLIPSE:
+            session.close()
+            self._native = None
+            raise native_command.CommandError(f"unexpected effect {reply.effect_kind}")
+        pts = session.effect_points(reply)
+        if len(pts) not in (3, 5):
+            session.close()
+            self._native = None
+            raise native_command.CommandError(f"unexpected ellipse point count {len(pts)}")
+        center, a1, a2 = pts[0], pts[1], pts[2]
+        self.args, self.step_index = [center, a1, a2], 3
+        if native_document_adapter.configured():
+            if len(pts) == 5:
+                # OURS: the adapter inserts exactly one exact object per effect; MarkFoci's
+                # two focus points are refused by name rather than inserted outside it.
+                done = session.resolve(reply, native_command.FAILED_OUTCOME,
+                                       _registry_revision(ctx), _ELLIPSE_MARKFOCI_REFUSAL)
+                session.close()
+                self._native = None
+                return done.message, True
+            # The CREATE_ELLIPSE effect runs in native/document_adapter (rhino3dm's own unit
+            # Circle, ToNurbsCurve and the affine Transform, verified byte-for-byte natively);
+            # Python keeps only the Undo record and the display.
+            try:
+                return _keeping_last_created(
+                    ctx, lambda: _NativeEffectCommand._apply_native(self, ctx, reply)), True
+            finally:
+                self._native = None
+        if hasattr(ctx, "undo") and getattr(ctx.undo, "_open", None) is not None:
+            counters = getattr(ctx, "counters", None)
+            self._publication = (
+                ctx.model.snapshot(), ctx.undo._open, ctx.undo.captured,
+                None if counters is None else (counters.get("Ellipse"), counters.get("Point")),
+                selection_state.snapshot_created(ctx.model),
+            )
+        for focus in (pts[3], pts[4]) if len(pts) == 5 else ():
+            ctx.add_geometry(bridge.make_point(focus), "Point")
+        _, display_name = ctx.add_geometry(bridge.make_ellipse(center, a1, a2), "Ellipse")
+        done = session.resolve(reply, native_command.APPLIED, _published_revision(ctx), display_name)
+        session.close()
+        self._native = None
+        return done.message, True
+
+    # native/document_adapter host boundary (`_NativeEffectCommand._apply_native`).
+    _native_ids = "added"
+    _native_moved = True
+
+    def _native_execute(self, module, adapter, ctx, session, reply, names):
+        self._made = (ctx.next_name("Ellipse"), ctx.model.current_layer_index)
+        return module.apply_create_ellipse(adapter, ctx.model.file, *session.executor_args(reply),
+                                           ctx.model.object_registry_revision()["owner"], *self._made)
+
+    def _native_display(self, ctx, names, done):
+        (obj_id,), (display_name, layer) = done["added"], self._made
+        _show_native_creations(ctx, [(obj_id, display_name)], layer)
+
+    def _unwind_native(self, ctx, owns):
+        pub, self._publication = self._publication, None
+        stack = ctx.undo
+        try:
+            if pub is not None and stack._open is pub[1]:
+                baseline, rec, captured, saved_counters, created = pub
+                if not NarwhalContext._same_publication_document(baseline, ctx.model.snapshot()):
+                    ctx.model.validate_restore(baseline)
+                    ctx._restore_document(baseline)
+                if not captured:
+                    rec.before = None
+                if saved_counters is not None:
+                    for k, v in zip(("Ellipse", "Point"), saved_counters):
+                        ctx.counters.pop(k, None) if v is None else ctx.counters.__setitem__(k, v)
+                if created is not None:
+                    selection_state.restore_created(ctx.model, created)
+        finally:
+            try:
+                if stack.recording:
+                    stack.abandon() if owns else ctx.end_undo()
+            finally:
+                if self._native is not None:
+                    self._native.close()
+                    self._native = None
+
+    # -- AroundCurve host compatibility path (reuses native/pure_core/src/ellipse_around_curve.rs) --
+
+    def _enter_around_curve(self):
+        self._flow, self._corner = "AroundCurve", False
+        self.steps = [("Select curve:", OBJECTS), ("Ellipse center:", POINT),
+                      ("End of first axis:", POINT), ("End of second axis:", DISTANCE)]
+        self.step_index, self.args = 0, []
+        return "Ellipse: AroundCurve mode -- select a curve", False
+
     def on_mode(self, name, ctx):
-        """`Corner` ("Draws the ellipse from the corners of an enclosing
-        rectangle") is built; prompts "First corner" / "Other corner" in the command UI.
-        MEASURED (research_preview_14 R10): `Diameter` -- "Start of first axis", "End of first
-        axis", "End of second axis" (the first axis is a whole diameter); `FromFoci` -- "First
-        focus", "Second focus", "Point on ellipse"."""
-        if name in ("Diameter", "FromFoci"):
+        if name == "AroundCurve":
+            return ("Ellipse: AroundCurve is chosen before the first point", False) if self.args else self._enter_around_curve()
+        if name in ("Corner", "Diameter", "FromFoci", "Vertical"):
             if self.args:
                 return f"Ellipse: {name} is chosen before the first point", False
-            self._flow = name
-            self._corner = False
-            self.steps = ([("Start of first axis:", POINT), ("End of first axis:", POINT),
-                           ("End of second axis:", POINT)] if name == "Diameter" else
-                          [("First focus:", POINT), ("Second focus:", POINT),
-                           ("Point on ellipse:", POINT)])
-            return None, False
-        if name == "Vertical":
-            if self.args:
-                return "Ellipse: Vertical is chosen before the first point", False
-            self._flow = name
-            self._corner = False
-            self.steps = list(type(self).steps)
-            return "Ellipse: Vertical mode -- the ellipse stands on the construction plane", False
-        if name == "AroundCurve":
-            if self.args:
-                return "Ellipse: AroundCurve is chosen before the first point", False
-            self._flow = name
-            self._corner = False
-            # OURS (#37): AroundCurve selects a target curve, picks center on/near
-            # the curve, picks first axis endpoint (projected onto the perpendicular
-            # plane), and picks second axis point or typed distance.
-            self.steps = [("Select curve:", OBJECTS),
-                          ("Ellipse center:", POINT),
-                          ("End of first axis:", POINT),
-                          ("End of second axis:", DISTANCE)]
-            self.step_index = 0
-            return "Ellipse: AroundCurve mode -- select a curve", False
-        if name == "Corner":
-            if self.args:
-                return "Ellipse: Corner is chosen before the first point", False
-            self.steps = [("First corner:", POINT), ("Other corner:", POINT)]
-            self._flow = None
-            self._corner = True
-            return "Ellipse: Corner mode -- pick two opposite corners", False
+            self.steps, self._flow, self._corner, self.step_index = list(type(self).steps), None, False, 0
+            return self._feed_native(name, ctx)
         return super().on_mode(name, ctx)
 
     def _distance_base(self):
@@ -6038,84 +6249,25 @@ class EllipseCmd(Command):
         return None
 
     def execute(self, ctx: NarwhalContext):
-        if getattr(self, "_corner", False):
-            # the rectangle's sides run along the CPlane axes (as Rectangle's do); the
-            # ellipse is inscribed in it: centre the middle, semi-axes half the sides
-            c1, c2 = self.args
-            p = self._active_cplane(ctx)
-            u1, v1, w1 = p.from_world(c1)
-            u2, v2, _w2 = p.from_world(c2)
-            if abs(u2 - u1) <= 1e-12 or abs(v2 - v1) <= 1e-12:
-                return "Ellipse: the two corners must differ in both directions", True
-            cu, cv = (u1 + u2) / 2, (v1 + v2) / 2
-            self.args = [p.to_world(cu, cv, w1), p.to_world(max(u1, u2), cv, w1),
-                         p.to_world(cu, max(v1, v2), w1)]
-        flow = getattr(self, "_flow", None)
-        if flow == "Diameter":
-            s0, s1, a2 = self.args
-            center = tuple((s0[i] + s1[i]) / 2 for i in range(3))
-            self.args = [center, tuple(s1), a2]
-        elif flow == "Vertical":
-            # OURS (#37), after Circle Vertical: the ellipse stands in the vertical plane
-            # through the centre that contains the CPlane normal and the direction to the
-            # first pick. The first semi-axis is the distance to that pick, along its
-            # direction in the CPlane; the second runs along the normal, as long as the
-            # second pick's offset from the first axis (the default flow's rule).
-            center, p1, p2 = self.args
-            n = tuple(self._active_cplane(ctx).zaxis)
-            d = _sub3(p1, center)
-            u = cplane.normalize(tuple(d[i] - cplane.dot(d, n) * n[i] for i in range(3)))
-            if u is None:
-                return ("Ellipse: pick the first axis away from the centre along the "
-                        "construction plane"), True
-            w = _sub3(p2, center)
-            off = tuple(w[i] - cplane.dot(w, u) * u[i] for i in range(3))
-            a, b = math.dist(center, p1), math.sqrt(cplane.dot(off, off))
-            self.args = [center, tuple(center[i] + a * u[i] for i in range(3)),
-                         tuple(center[i] + b * n[i] for i in range(3))]
-        elif flow == "FromFoci":
-            f1, f2, on = self.args
-            center = tuple((f1[i] + f2[i]) / 2 for i in range(3))
-            c = math.dist(f1, f2) / 2
-            a = (math.dist(on, f1) + math.dist(on, f2)) / 2
-            u = cplane.normalize(_sub3(f2, f1))
-            if u is None or not a > c:
-                return "Ellipse: the foci must differ and the point lie off the focal segment", True
-            n = cplane.normalize(cplane.cross(_sub3(f2, f1), _sub3(on, f1))) or \
-                tuple(self._active_cplane(ctx).zaxis)
-            v = cplane.cross(n, u)
-            b = math.sqrt(a * a - c * c)
-            self.args = [center, tuple(center[i] + a * u[i] for i in range(3)),
-                         tuple(center[i] + b * v[i] for i in range(3))]
-            if self.opt.get("MarkFoci"):
-                for f in (f1, f2):
-                    ctx.add_geometry(bridge.make_point(f), "Point")
-        elif flow == "AroundCurve":
-            curve_ref, center_pick, p1, p2 = self.args
-            try:
-                sol = self._around_curve_solve(ctx, curve_ref, center_pick, p1, p2)
-            except (ValueError, RuntimeError) as exc:
-                return str(exc), True
-            self.args = [sol.center, sol.axis1, sol.axis2]
-        center, a1, a2 = self.args
-        a2 = self.second_axis_end(center, a1, a2)
-        la = math.dist(center, a1)
-        lb = math.dist(center, a2)
-        if la < 1e-9 or lb < 1e-9:
-            return "Ellipse: both axes must have non-zero length", True
-        geom = bridge.make_ellipse(center, a1, a2)
+        """Host compatibility execution for `AroundCurve` only (all other modes run in
+        `native/command_core`)."""
+        curve_ref, center_pick, p1, p2 = self.args
+        try:
+            sol = self._around_curve_solve(ctx, curve_ref, center_pick, p1, p2)
+        except (ValueError, RuntimeError) as exc:
+            return str(exc), True
+        geom = bridge.make_ellipse(sol.center, sol.axis1, sol.axis2)
         _, display_name = ctx.add_geometry(geom, "Ellipse")
-        return f"Created {display_name} (a={la:g}, b={lb:g})", True
+        return f"Created {display_name} (a={sol.semi_a:g}, b={sol.semi_b:g})", True
 
 
 class PolygonCmd(Command):
-    # MEASURED: count changes at the initial point prompt; only a completed
-    # polygon updates remembered NumSides. Geometry remains in existing producers.
+    # #321: step/option policy, validation, transitions and active-CPlane frame/vertex
+    # computation run in native/command_core (polygon.rs). Python only mirrors live state
+    # for UI/preview glue, remembers completed NumSides on ctx, and calls the existing
+    # exact geometry producers (bridge.make_polygon / bridge.make_polyline / PolylineCurve).
     name = "Polygon"
     description = "Draw a regular polygon. Set NumSides, then pick its center and corner."
-    # MEASURED live reference (probe_f5d19b426b8d48419d5c642720df42d9): a submitted
-    # radius keeps the corner pick active. POINT lets the UI's existing numeric
-    # distance constraint preserve that radius while the cursor chooses direction.
     steps = [("Center of inscribed polygon:", POINT), ("Corner of polygon:", POINT)]
     options = (
         opts.Option("NumSides", opts.VALUE, default=5, value_kind="number",
@@ -6139,79 +6291,84 @@ class PolygonCmd(Command):
         opts.Option("Automatic", opts.TOGGLE, default=False,
                     help=("For 5 or more sides, creates a star where the size "
                           "of the outer and inner points are equal.")),
-        # MEASURED (research_preview_14 P16): the prompt shows "Mode=Inscribed"; the
-        # workspace buttons answer "Mode=Circumscribed". Inscribed / Circumscribed above stay
-        # typeable as the same choice.
         opts.Option("Mode", opts.ENUM, choices=("Inscribed", "Circumscribed"),
                     default="Inscribed", help="Corners or side midpoints on the radius."),
     )
     #: MEASURED (P16): "( NumSides=5  Mode=Inscribed  Edge  Star  Vertical  AroundCurve )"
     SHOWN_OPTIONS = ("NumSides", "Mode", "Edge", "Star", "Vertical", "AroundCurve")
-
-    @property
-    def prompt(self):
-        if self.pending_option is not None or self.step_index >= len(self.steps):
-            return super().prompt
-        shown = tuple(o for name in self.SHOWN_OPTIONS for o in self.options if o.name == name)
-        return opts.format_prompt(self.steps[self.step_index][0], shown, self.opt)
-
-    # OURS: bound interactive allocation rather than accept an unbounded count.
     MAX_SIDES = 10_000
+    _native = None
+    _native_prompt = ""
 
     def __init__(self):
         super().__init__()
         self._inscribed = True
         self._edge = False
-        self._num_sides = 5
+        self._star = False
         self._published_num_sides = None
 
+    @property
+    def prompt(self):
+        if self._native is not None:
+            return self._native_prompt
+        shown = tuple(o for name in self.SHOWN_OPTIONS for o in self.options if o.name == name)
+        return opts.format_prompt(self.steps[self.step_index][0], shown, self.opt)
+
+    def _sync_state(self):
+        st = self._native.polygon_state()
+        self.step_index = st.step_index
+        self.args = list(st.points)
+        self.pending_option = (
+            self.options[st.pending_option - 1]
+            if 0 < st.pending_option <= len(self.options) else None)
+        self._inscribed = st.inscribed
+        self._edge = st.edge
+        self._star = st.star
+        self.opt["NumSides"] = st.num_sides
+        self.opt["Mode"] = "Inscribed" if st.inscribed else "Circumscribed"
+        self.opt["Flip"] = st.flip
+        if st.edge:
+            self.steps = [("Start of edge:", POINT), ("End of edge:", POINT)]
+        elif st.star:
+            self.steps = [("Center of star:", POINT), ("Corner of star:", POINT),
+                          ("Second star radius. Press Enter for automatic:", DISTANCE)]
+        else:
+            self.steps = [
+                ("Center of inscribed polygon:" if st.inscribed else
+                 "Center of circumscribed polygon:", POINT),
+                ("Corner of polygon:" if st.inscribed else "Midpoint of polygon edge:", POINT),
+            ]
+
+    def preview_num_sides(self):
+        """The live side count for preview glue, read from the native session (#321)."""
+        return self._native.polygon_state().num_sides
+
+    def _distance_base(self):
+        # UI-only anchor: Star step 2 measures inner radius from the center.
+        return self.args[0] if self._star and self.args else super()._distance_base()
+
     def begin(self, ctx):
-        # Load at begin, not construction: the registry supplies deep-copied prototypes.
-        self._num_sides = self._validated_num_sides(getattr(ctx, '_polygon_num_sides', 5))
-        self.opt['NumSides'] = self._num_sides
-        return super().begin(ctx)
-
-    @classmethod
-    def _validated_num_sides(cls, value):
-        count = float(value)
-        if not math.isfinite(count) or not count.is_integer() or count < 3:
-            raise ValueError('Polygon: needs an integer count of at least 3 sides')
-        if count > cls.MAX_SIDES:
-            raise ValueError(f'Polygon: interactive side-count limit is {cls.MAX_SIDES}')
-        return int(count)
-
-    def on_option_set(self, option, value, ctx):
-        if option.name == 'Mode':
-            return self.on_mode(str(value), ctx)
-        if option.name != 'NumSides':
-            return super().on_option_set(option, value, ctx)
-        try:
-            count = self._validated_num_sides(value)
-        except (TypeError, ValueError, OverflowError) as exc:
-            self.opt['NumSides'] = self._num_sides
-            return str(exc), False
-        self._num_sides = count
-        self.opt['NumSides'] = count
-        return f'NumSides={count}', False
-
-    def _feed(self, text, ctx):
-        text = text.strip()
-        if self.pending_option is not None and self.pending_option.name == 'NumSides' and text:
-            value, error = opts.coerce(self.pending_option, text)
-            if error:
-                return error, False
-            try:
-                self._validated_num_sides(value)
-            except (TypeError, ValueError, OverflowError) as exc:
-                return str(exc), False
-        elif self.pending_option is None and self.step_index == 0 and text:
-            try:
-                count = parse_number(text)
-            except ValueError:
-                pass
-            else:
-                return self._apply_option(opts.Match(opts.SET, self.options[0], count), ctx)
-        return super()._feed(text, ctx)
+        # Load remembered NumSides at begin, not construction: registry deep-copies prototypes.
+        model = getattr(ctx, "model", None)
+        if model is not None:
+            selection_state.begin_command(model)
+        plane = self._active_cplane(ctx)
+        rev = _registry_revision(ctx)
+        self._native = native_command.Session(
+            native_command.COMMAND_POLYGON, rev, plane, coords.MODEL_UNIT)
+        self._native_prompt = self._native.first.prompt
+        remembered = getattr(ctx, "_polygon_num_sides", 5)
+        if remembered != 5:
+            reply = self._native.feed(
+                native_command.INPUT_TEXT, f"NumSides={remembered}", rev, plane, coords.MODEL_UNIT)
+            self._native_prompt = reply.prompt
+            st = self._native.polygon_state()
+            if st.num_sides != remembered:
+                self._native.close()
+                self._native = None
+                raise ValueError(reply.message or "Polygon: invalid remembered NumSides")
+        self._sync_state()
+        return None, False
 
     def _recorded(self, ctx, work):
         self._published_num_sides = None
@@ -6222,138 +6379,47 @@ class PolygonCmd(Command):
         self._published_num_sides = None
         return result
 
-    def on_mode(self, name, ctx):
-        """`Inscribed` / `Circumscribed` ("Midpoints of the sides touch an imaginary
-        circle of a specified radius") and `Edge` ("Draws a polygon by defining one
-        edge") are built. Prompts are the reference CAD application's in the command UI: "Center of inscribed
-        polygon", "Center of circumscribed polygon", "Start of edge" / "End of edge"."""
-        if name in ("Inscribed", "Circumscribed"):
-            self._inscribed = name == "Inscribed"
-            self.opt["Mode"] = name
-            if not self._edge:
-                self.steps[1] = ("Corner of polygon:" if self._inscribed else
-                                 "Midpoint of polygon edge:", POINT)
-                if self.step_index == 0:
-                    self.steps[0] = (f"Center of {name.lower()} polygon:", POINT)
-            return f"Polygon: {name} -- the radius reaches the " + (
-                "corners" if self._inscribed else "midpoints of the sides"), False
-        if name == "Star":
-            # MEASURED (research_preview_14 R10 Polygon Star): "Center of star", "Corner of
-            # star", "Second star radius. Press Enter for automatic"; a typed inner radius
-            # finishes. Result: one closed polyline alternating outer corners and inner points.
-            if self.args:
-                return "Polygon: Star is chosen before the first point", False
-            self._star = True
-            self.steps = [("Center of star:", POINT), ("Corner of star:", POINT),
-                          ("Second star radius. Press Enter for automatic:", DISTANCE)]
-            return None, False
-        if name == "Edge":
-            if self.args:
-                return "Polygon: Edge is chosen before the first point", False
-            self._edge = True
-            self.steps = [("Start of edge:", POINT), ("End of edge:", POINT)]
-            return "Polygon: Edge mode -- pick the two ends of one side", False
-        return super().on_mode(name, ctx)
-
-    def _edge_polygon(self, ctx):
-        """Edge mode: a regular polygon with the picked side. it lies on the LEFT
-        of start -> end in the active CPlane (the reference CAD application uses the cursor's side); `Flip`
-        puts it on the right ("Flips the polygon about the edge you are drawing")."""
-        a, b = self.args
-        n = self._num_sides
-        if n < 3:
-            return "Polygon: needs at least 3 sides"
-        p = self._active_cplane(ctx)
-        au, av, aw = p.from_world(a)
-        bu, bv, _bw = p.from_world(b)
-        s = math.hypot(bu - au, bv - av)
-        if s <= 1e-12:
-            return "Polygon: the two ends of the edge are the same point"
-        ang = math.atan2(bv - av, bu - au)
-        turn = 2 * math.pi / n * (-1.0 if self.opt.get("Flip") else 1.0)
-        pts, cu, cv = [], au, av
-        for k in range(n):
-            pts.append(p.to_world(cu, cv, aw))
-            cu += s * math.cos(ang + k * turn)
-            cv += s * math.sin(ang + k * turn)
-        return bridge.make_polyline(pts + [pts[0]], degree=1)
-
-    def _distance_base(self):
-        if getattr(self, "_star", False) and self.args:
-            return self.args[0]                       # the inner radius is from the centre
-        return super()._distance_base()
-
-    def _enter_default(self, ctx):
-        if getattr(self, "_star", False) and self.step_index == 2 and len(self.args) == 2:
-            # DERIVED (help: Automatic "creates a star where the size of the outer and inner
-            # points are equal"): the regular star {n/2}, r2 = r1 cos(2 pi/n) / cos(pi/n).
-            # OURS: Enter's result was not measured.
-            n = int(self._num_sides)
-            r1 = math.dist(self.args[0], self.args[1])
-            return r1 * math.cos(2 * math.pi / n) / math.cos(math.pi / n) if n >= 5 else None
-        return super()._enter_default(ctx)
-
-    def _star_polygon(self, ctx):
-        center, corner, inner = self.args[:3]
-        n = int(self._num_sides)
-        plane = self._active_cplane(ctx)
-        cu, cv, _ = plane.from_world(center)
-        pu, pv, _ = plane.from_world(corner)
-        r1 = math.hypot(pu - cu, pv - cv)
-        r2 = abs(float(inner))
-        if n < 3 or r1 <= 0 or r2 <= 0:
-            return "Polygon: a star needs 3 or more sides and two non-zero radii"
-        a0 = math.atan2(pv - cv, pu - cu)
-        pts = []
-        for k in range(2 * n):
-            r = r1 if k % 2 == 0 else r2
-            a = a0 + math.pi * k / n
-            pts.append(plane.to_world(cu + r * math.cos(a), cv + r * math.sin(a), 0.0))
-        pts.append(pts[0])
-        return r3.PolylineCurve([r3.Point3d(*q) for q in pts])
-
-    def execute(self, ctx: NarwhalContext):
-        if getattr(self, "_star", False):
-            geom = self._star_polygon(ctx)
-            if isinstance(geom, str):
-                return geom, True
-            _, display_name = ctx.add_geometry(geom, "Polygon")
-            self._published_num_sides = self._num_sides
-            return f"Created {display_name} ({self._num_sides}-point star)", True
-        if self._edge:
-            geom = self._edge_polygon(ctx)
-            if isinstance(geom, str):
-                return geom, True
+    def _feed(self, text, ctx):
+        if self._native is None:
+            self.begin(ctx)
+        session = self._native
+        reply = session.feed(
+            native_command.INPUT_TEXT, text, _registry_revision(ctx),
+            self._active_cplane(ctx), coords.MODEL_UNIT)
+        self._native_prompt = reply.prompt
+        self._sync_state()
+        if reply.transition == native_command.PROMPT:
+            return reply.message, False
+        if reply.transition != native_command.EFFECT:
+            session.close()
+            self._native = None
+            return reply.message, True
+        try:
+            pts = session.effect_points(reply)
+            if reply.effect_kind == native_command.EFFECT_CREATE_POLYGON:
+                center, x_axis, y_axis, meta = pts
+                radius, sides, inscribed = meta[0], int(meta[1]), bool(meta[2])
+                oriented = cplane.CPlane(center, x_axis, y_axis)
+                geom = bridge.make_polygon(
+                    center, radius, sides, inscribed=inscribed, plane=oriented)
+                if geom is None or not isinstance(geom, r3.Curve) or not geom.IsValid:
+                    raise ValueError("Polygon construction did not return a valid curve")
+            elif reply.effect_kind == native_command.EFFECT_CREATE_POLYGON_POLYLINE:
+                sides = int(self.opt["NumSides"])
+                geom = (r3.PolylineCurve([r3.Point3d(*q) for q in pts]) if self._star
+                        else bridge.make_polyline(pts, degree=1))
+            else:
+                raise native_command.CommandError(f"unexpected effect {reply.effect_kind}")
             _, display_name = ctx.add_geometry(geom, "Polygon")
             if not display_name:
-                raise RuntimeError('Polygon publication did not return a display object')
-            self._published_num_sides = self._num_sides
-            return f"Created {display_name} ({self._num_sides} sides, by edge)", True
-        center, corner = self.args
-        sides = self._num_sides
-        plane = self._active_cplane(ctx)
-        cu, cv, _ = plane.from_world(center)
-        pu, pv, _ = plane.from_world(corner)
-        du, dv = pu - cu, pv - cv
-        radius = math.hypot(du, dv)
-        if not math.isfinite(radius) or radius <= 0:
-            return "Polygon: radius must be positive in the construction plane", True
-        sides = int(sides)
-        if sides < 3:
-            return "Polygon: needs at least 3 sides", True
-        # Frame adaptation only: reuse the exact producer, with +x pointing at
-        # the picked corner (or Circumscribed edge midpoint). No new geometry math.
-        oriented = cplane.CPlane(center, plane.vector_to_world(du / radius, dv / radius),
-                                 plane.vector_to_world(-dv / radius, du / radius))
-        geom = bridge.make_polygon(center, radius, sides, inscribed=self._inscribed,
-                                   plane=oriented)
-        if geom is None or not isinstance(geom, r3.Curve) or not geom.IsValid:
-            raise ValueError('Polygon construction did not return a valid curve')
-        _, display_name = ctx.add_geometry(geom, "Polygon")
-        if not display_name:
-            raise RuntimeError('Polygon publication did not return a display object')
-        self._published_num_sides = sides
-        return f"Created {display_name} ({sides} sides, r={radius:g})", True
+                raise RuntimeError("Polygon publication did not return a display object")
+            done = session.resolve(
+                reply, native_command.APPLIED, _published_revision(ctx), display_name)
+            self._published_num_sides = sides
+            return done.message, True
+        finally:
+            session.close()
+            self._native = None
 
 
 class ArcCmd(Command):
@@ -6400,41 +6466,39 @@ class ArcCmd(Command):
                     help="Draws the arc in a clockwise direction."),
     )
 
+    _native = None
+    _native_prompt = None
+    _typed = None
+    _NATIVE_FLOWS = {"Arc: Center mode": "Center", "Arc: StartPoint mode": "StartPoint",
+                     "Arc: Direction mode": "Direction", "Arc: Midpoint mode": "Midpoint"}
+
+    def _session(self, ctx):
+        if self._native is None:
+            self._native = native_command.Session(
+                native_command.COMMAND_ARC, _registry_revision(ctx),
+                self._active_cplane(ctx), coords.MODEL_UNIT)
+            self._native_prompt = self._native.first.prompt
+            self._typed = []
+            self._flow = "Center"
+        return self._native
+
+    def begin(self, ctx):
+        model = getattr(ctx, "model", None)
+        if model is not None:
+            selection_state.begin_command(model)
+        self._session(ctx)
+        return None, False
+
+    @property
+    def prompt(self) -> str:
+        if self._native is not None:
+            return self._native_prompt
+        return super().prompt
+
     def on_mode(self, name, ctx):
-        """`Center`, `StartPoint`, `Direction`, `Midpoint` and `ThroughPoint` are built, with the reference CAD application's prompts
-        in the command UI: "Center of arc" / "Start of arc" / "End point", "Start of arc"
-        / "End of arc" / a through point, "Start of arc" / "Direction at start" / "End of
-        arc"."""
-        flows = {
-            "Center": list(self.CENTER_STEPS),
-            # StartPoint steps: "Pick the arc's start point. Pick the arc's end
-            # point. Click a location the arc passes through." -- our default flow
-            "StartPoint": [("Start of arc:", POINT), ("End of arc:", POINT),
-                           ("Point on arc:", POINT)],
-            "Direction": [("Start of arc:", POINT), ("Direction at start:", POINT),
-                          ("End of arc:", POINT)],
-            # OURS (#36): the pick sequence is not documented. Like Line's BothSides
-            # ("Middle of line"), the first pick is the middle: the point halfway ALONG
-            # the arc. The end and a point on the arc then fix the circle, and the start
-            # is the end mirrored across the diameter through the midpoint.
-            "Midpoint": [("Midpoint of arc:", POINT), ("End of arc:", POINT),
-                         ("Point on arc:", POINT)],
-        }
-        if name in flows:
-            if self.args:
-                return f"Arc: {name} is chosen before the first point", False
-            self.steps = list(flows[name])
-            self._flow = name
-            return f"Arc: {name} mode", False
-        if name == "ThroughPoint":
-            # OURS (#36): ThroughPoint continues StartPoint ("Start of arc", "End of arc",
-            # "Point on arc"), which is the flow the "start, end, point on arc" macro
-            # `_StartPoint _Pause _ThroughPoint` expects; on its own it is refused.
-            if self._flow != "StartPoint":
-                return "Arc: ThroughPoint follows StartPoint; choose StartPoint first", False
-            if self.step_index > 1:
-                return "Arc: ThroughPoint is chosen before the end of the arc", False
-            return "Arc: ThroughPoint -- pick the end, then a point the arc passes through", False
+        """Compatibility path for `Tangent` (requires document curve picking and tangent solver).
+        Native modes (`Center`, `StartPoint`, `ThroughPoint`, `Direction`, `Midpoint`) run in
+        `native/command_core/src/arc.rs`."""
         if name == "Tangent":
             if self.args:
                 return "Arc: Tangent is chosen before the first point", False
@@ -6454,27 +6518,88 @@ class ArcCmd(Command):
             return _set_tangent_radius(self, float(value))
         return super().on_option_set(option, value, ctx)
 
-    def _feed(self, text, ctx):
-        """as Circle Tangent -- the second prompt takes a typed radius."""
-        hit = _tangent_radius_input(self, text)
-        if hit is not None:
-            return hit
+    def _transfer_tangent(self, text, ctx):
+        """Hand off `Tangent` (NC_UNSUPPORTED natively) to the host compatibility path,
+        replaying any prior option lines (e.g. `Radius=5`) so host state matches."""
+        typed = list(self._typed or ())
+        if self._native is not None:
+            self._native.close()
+            self._native = None
+        for line in typed:
+            super()._feed(line, ctx)
         return super()._feed(text, ctx)
 
-    def _distance_base(self):
-        return None             # "End point or angle": a typed number is an ANGLE
-
-    def _parse_distance(self, text, ctx):
-        """"End point or angle": a typed number is the sweep angle in degrees (MEASURED:
-        90 completes a counter-clockwise quarter arc); anything else is the end point."""
-        stripped = (text or "").strip()
+    def _feed(self, text, ctx):
+        """Native `command_core` execution for Center/StartPoint/ThroughPoint/Direction/Midpoint;
+        compatibility transfer for Tangent."""
+        if getattr(self, "_tangent", False):
+            hit = _tangent_radius_input(self, text)
+            if hit is not None:
+                return hit
+            return super()._feed(text, ctx)
+        session = self._session(ctx)
         try:
-            angle = parse_number(stripped)
-        except ValueError:
-            return parse_point(stripped, self._active_cplane(ctx), self._last_point())
-        if not 0.0 < abs(angle) < 360.0:
-            raise ValueError("Arc: the angle must be between -360 and 360 degrees, not 0")
-        return float(angle)
+            reply = session.feed(native_command.INPUT_TEXT, text, _registry_revision(ctx),
+                                 self._active_cplane(ctx), coords.MODEL_UNIT)
+        except native_command.Unsupported:
+            return self._transfer_tangent(text, ctx)
+        self._native_prompt = reply.prompt
+        if reply.transition == native_command.PROMPT:
+            self._typed.append(text)
+            self.args = session.preview_points()
+            self.step_index = len(self.args)
+            if reply.message in self._NATIVE_FLOWS:
+                self._flow = self._NATIVE_FLOWS[reply.message]
+            return reply.message, False
+        if reply.transition != native_command.EFFECT:
+            self._native.close()
+            self._native = None
+            return reply.message or None, True
+        if reply.effect_kind != native_command.EFFECT_CREATE_ARC:
+            self._native.close()
+            self._native = None
+            raise native_command.CommandError(f"unexpected effect {reply.effect_kind}")
+        if native_document_adapter.configured():
+            # The CREATE_ARC effect runs in native/document_adapter (rhino3dm's own Arc and
+            # NurbsCurve.CreateFromArc, verified byte-for-byte natively); Python keeps only
+            # the Undo record and the display.
+            try:
+                return _keeping_last_created(
+                    ctx, lambda: _NativeEffectCommand._apply_native(self, ctx, reply)), True
+            finally:
+                self._native = None
+        try:
+            start, on_arc, end = session.effect_points(reply)
+            try:
+                geom = bridge.make_arc(start, on_arc, end)
+            except ValueError as e:
+                done = session.resolve(reply, native_command.FAILED_OUTCOME,
+                                       _registry_revision(ctx), str(e))
+                return done.message, True
+            _, display_name = ctx.add_geometry(geom, "Arc")
+            done = session.resolve(reply, native_command.APPLIED, _published_revision(ctx),
+                                   display_name)
+            return done.message, True
+        finally:
+            self.on_cancel()
+
+    # native/document_adapter host boundary (`_NativeEffectCommand._apply_native`).
+    _native_ids = "added"
+    _native_moved = True
+
+    def _native_execute(self, module, adapter, ctx, session, reply, names):
+        self._made = (ctx.next_name("Arc"), ctx.model.current_layer_index)
+        return module.apply_create_arc(adapter, ctx.model.file, *session.executor_args(reply),
+                                       ctx.model.object_registry_revision()["owner"], *self._made)
+
+    def _native_display(self, ctx, names, done):
+        (obj_id,), (display_name, layer) = done["added"], self._made
+        _show_native_creations(ctx, [(obj_id, display_name)], layer)
+
+    def on_cancel(self):
+        if self._native is not None:
+            self._native.close()
+            self._native = None
 
     def _enter_default(self, ctx):
         # "Third tangent curve. Press Enter to draw arc from first two points"
@@ -6505,88 +6630,8 @@ class ArcCmd(Command):
         mid = tuple(c[i] + tc.radius * u[i] for i in range(3))
         return a, mid, b, names
 
-    @staticmethod
-    def _sweep(center, u, v, r, phi):
-        """The point at angle `phi` on the circle `center` + r (cos u + sin v)."""
-        return tuple(center[i] + r * (math.cos(phi) * u[i] + math.sin(phi) * v[i])
-                     for i in range(3))
-
-    def _center_arc(self, ctx):
-        """Center mode -> ``(start, mid, end)``. "Pick the center... Pick the
-        arc's first endpoint. This point is also the arc's start point. Pick the arc's
-        second end point". The end point fixes the END ANGLE (it need not lie on the
-        circle). the arc runs COUNTERCLOCKWISE in the active CPlane from start to
-        end -- the reference CAD application follows the direction the cursor swept, which a typed point lacks."""
-        center, start, end = self.args
-        z = tuple(float(c) for c in self._active_cplane(ctx).zaxis)
-        d0 = tuple(start[i] - center[i] for i in range(3))
-        d0 = tuple(d0[i] - cplane.dot(d0, z) * z[i] for i in range(3))
-        r = math.sqrt(cplane.dot(d0, d0))
-        if r <= 1e-12:
-            return "Arc: the start point is at the center"
-        u = tuple(c / r for c in d0)
-        v = cplane.cross(z, u)
-        if isinstance(end, (int, float)):
-            # a typed angle: counter-clockwise for positive (MEASURED), clockwise for negative
-            phi = math.radians(float(end))
-            start_p = self._sweep(center, u, v, r, 0.0)
-            return (start_p, self._sweep(center, u, v, r, phi / 2),
-                    self._sweep(center, u, v, r, phi))
-        de = tuple(end[i] - center[i] for i in range(3))
-        phi = math.atan2(cplane.dot(de, v), cplane.dot(de, u)) % (2 * math.pi)
-        if phi <= 1e-12 or math.hypot(cplane.dot(de, u), cplane.dot(de, v)) <= 1e-12:
-            return "Arc: the end point gives no angle from the start"
-        start_p = self._sweep(center, u, v, r, 0.0)
-        return (start_p, self._sweep(center, u, v, r, phi / 2),
-                self._sweep(center, u, v, r, phi))
-
-    def _direction_arc(self):
-        """Direction mode -> ``(start, mid, end)``: the arc leaving `start` TANGENT to the
-        picked direction and ending at `end` (exact: the centre is where the normal to the
-        tangent meets the chord's perpendicular bisector)."""
-        start, direction, end = self.args
-        t = cplane.normalize(tuple(direction[i] - start[i] for i in range(3)))
-        c = tuple(end[i] - start[i] for i in range(3))
-        if t is None or cplane.dot(c, c) <= 1e-24:
-            return "Arc: the direction and the end must differ from the start"
-        n = tuple(c[i] - cplane.dot(c, t) * t[i] for i in range(3))
-        nl = math.sqrt(cplane.dot(n, n))
-        if nl <= 1e-12 * math.sqrt(cplane.dot(c, c)):
-            return "Arc: the end lies on the start direction, so the arc would be a line"
-        n = tuple(x / nl for x in n)
-        r = cplane.dot(c, c) / (2.0 * cplane.dot(c, n))
-        center = tuple(start[i] + r * n[i] for i in range(3))
-        u = tuple(-x for x in n)                 # centre -> start
-        theta = math.atan2(cplane.dot(c, n), cplane.dot(c, t))   # half the sweep
-        return (tuple(start), self._sweep(center, u, t, r, theta),
-                self._sweep(center, u, t, r, 2 * theta))
-
-    def _midpoint_arc(self):
-        """Midpoint mode -> ``(start, mid, end)``: the symmetric arc whose midpoint and end
-        were picked, on the circle through the midpoint, the end and the point on the arc."""
-        mid, end, on_arc = self.args
-        try:
-            circle = r3.Arc(r3.Point3d(*mid), r3.Point3d(*on_arc), r3.Point3d(*end))
-            center = (circle.Center.X, circle.Center.Y, circle.Center.Z)
-        except Exception:  # noqa: BLE001 -- rhino3dm reports a degenerate arc by raising
-            center = None
-        if center is None or not circle.IsValid:
-            return "Arc: the midpoint, end and point on arc must not be collinear"
-        u = cplane.normalize(tuple(mid[i] - center[i] for i in range(3)))
-        e = tuple(end[i] - center[i] for i in range(3))
-        r = math.sqrt(cplane.dot(e, e))
-        along = cplane.dot(e, u)
-        if along <= -r * (1.0 - 1e-12):
-            return "Arc: the end is opposite the midpoint, so the arc would be a whole circle"
-        start = tuple(center[i] + 2.0 * along * u[i] - e[i] for i in range(3))
-        p = tuple(on_arc[i] - center[i] for i in range(3))
-        if cplane.dot(p, u) < along - 1e-9 * r:
-            return "Arc: the point on arc must lie between the start and the end of the arc"
-        return start, tuple(mid), tuple(end)
-
     def execute(self, ctx: NarwhalContext):
-        flow = getattr(self, "_flow", None)
-        if flow == "Tangent":
+        if getattr(self, "_flow", None) == "Tangent":
             res = self._tangent_arc(ctx)
             if isinstance(res, str):
                 return res, True
@@ -6597,22 +6642,7 @@ class ArcCmd(Command):
                 return f"Arc: {e}", True
             _, display_name = ctx.add_geometry(geom, "Arc")
             return f"Created {display_name} tangent to {', '.join(names)}", True
-        if flow in ("Center", "Direction", "Midpoint"):
-            res = (self._center_arc(ctx) if flow == "Center" else
-                   self._direction_arc() if flow == "Direction" else self._midpoint_arc())
-            if isinstance(res, str):
-                return res, True
-            start, on_arc, end = res
-        else:
-            start, end, on_arc = self.args
-        # Three collinear points cannot define an arc; the bridge raises, so
-        # catch it here and report rather than ship a degenerate curve.
-        try:
-            geom = bridge.make_arc(start, on_arc, end)
-        except ValueError as e:
-            return f"Arc: {e}", True
-        _, display_name = ctx.add_geometry(geom, "Arc")
-        return f"Created {display_name}", True
+        raise native_command.CommandError("Arc executes through its native session")
 
 
 class ConicCmd(Command):
@@ -12638,34 +12668,110 @@ def _solid_brep_from_extrusion(ext):
 
 
 class _BooleanCmd(Command):
-    """Apply an ordered Boolean operation and replace its operands with the result.
-
-    ``BooleanUnion`` consumes one complete selection set. ``BooleanDifference`` and
-    ``BooleanIntersection`` consume two ordered sets. Subclasses declare those steps, and
-    union/intersection fold left while difference applies cutters to each target.
-    Preselection fills the first set
-    without any special case for operand count.
-
-    ``DeleteInput`` is shared by all three commands and defaults to preserving the prior
-    behavior of deleting operands. Difference also supports conditional cutter deletion.
-    ``MergeCoplanarFaces`` is not implemented.
-    """
+    """Apply an exact Boolean operation; operand and option policy run in `native/command_core` (#228)."""
 
     name = "Boolean"
     operation = "UNION"
     steps = [("Select objects to combine:", OBJECTS_MULTI)]
-    # opt into the selection fill, so "select the solids, then run the command"
-    # works with ANY count -- which is the reference CAD application's normal flow and what the removed
-    # exactly-two shortcut was trying to approximate. 1 means "fill one SET step";
-    # a two-set command still prompts for its second set.
     preselect_names = 1
+    _native = None
+    _native_prompt = None
+
+    def _native_ids(self):
+        return {
+            "BooleanUnion": (native_command.COMMAND_BOOLEAN_UNION, native_command.EFFECT_BOOLEAN_UNION),
+            "BooleanDifference": (native_command.COMMAND_BOOLEAN_DIFFERENCE, native_command.EFFECT_BOOLEAN_DIFFERENCE),
+            "BooleanIntersection": (native_command.COMMAND_BOOLEAN_INTERSECTION, native_command.EFFECT_BOOLEAN_INTERSECTION),
+        }.get(self.name)
+
+    @staticmethod
+    def _bool_rev(ctx):
+        model = getattr(ctx, "model", None)
+        return _registry_revision(ctx) if model is not None and hasattr(model, "object_registry_revision") else 0
+
+    @staticmethod
+    def _sel_names(ctx):
+        try:
+            return [ob.name for ob in ctx.selected_objects()]
+        except Exception:  # noqa: BLE001
+            return []
+
+    @staticmethod
+    def _maybe_clear_selection(ctx, reply):
+        if reply.clear_selection and hasattr(ctx, "select_by_names"):
+            ctx.select_by_names([])
+
+    def _sync_preset_options(self, session, ctx, reply):
+        for option in self.options:
+            val = self.opt.get(option.name, option.default)
+            if val != option.default:
+                reply = session.feed(
+                    native_command.INPUT_TEXT, f"{option.name}={'Yes' if val else 'No'}",
+                    self._bool_rev(ctx), self._active_cplane(ctx), coords.MODEL_UNIT)
+        return reply
+
+    @property
+    def prompt(self) -> str:
+        return self._native_prompt if self._native is not None else super().prompt
+
+    def begin(self, ctx):
+        ids = self._native_ids()
+        if ids is None:
+            return super().begin(ctx)
+        model = getattr(ctx, "model", None)
+        if model is not None:
+            selection_state.begin_command(model)
+        pre = self._sel_names(ctx)
+        has_preset = any(self.opt.get(o.name, o.default) != o.default for o in self.options)
+        cmd_id, _ = ids
+        if has_preset and pre and len(self.steps) == 1:
+            self._native = native_command.Session(
+                cmd_id, self._bool_rev(ctx), self._active_cplane(ctx), coords.MODEL_UNIT, ())
+            reply = self._sync_preset_options(self._native, ctx, self._native.first)
+            reply = self._native.feed(
+                native_command.INPUT_ENTER, "", self._bool_rev(ctx),
+                self._active_cplane(ctx), coords.MODEL_UNIT, pre)
+        else:
+            self._native = native_command.Session(
+                cmd_id, self._bool_rev(ctx), self._active_cplane(ctx), coords.MODEL_UNIT, pre)
+            reply = self._native.first
+            self._maybe_clear_selection(ctx, reply)
+            if has_preset and reply.transition == native_command.PROMPT:
+                reply = self._sync_preset_options(self._native, ctx, reply)
+        self._native_prompt = reply.prompt
+        return self._handle_native_reply(ctx, reply)
+
+    def feed(self, text: str, ctx):
+        if self._native is None:
+            return super().feed(text, ctx)
+        reply = self._native.feed(
+            native_command.INPUT_TEXT, text, self._bool_rev(ctx),
+            self._active_cplane(ctx), coords.MODEL_UNIT, self._sel_names(ctx))
+        self._maybe_clear_selection(ctx, reply)
+        self._native_prompt = reply.prompt
+        return self._handle_native_reply(ctx, reply)
+
+    def _handle_native_reply(self, ctx, reply):
+        if reply.transition == native_command.PROMPT:
+            return reply.message, False
+        session = self._native
+        if reply.transition != native_command.EFFECT:
+            self._native = None
+            session.close()
+            return reply.message or None, True
+        _, expected = self._native_ids()
+        if reply.effect_kind != expected:
+            self._native = None
+            session.close()
+            raise native_command.CommandError(f"unexpected effect {reply.effect_kind}")
+        try:
+            return self._apply_boolean_effect(ctx, session, reply), True
+        finally:
+            self._native = None
+            session.close()
 
     def _operand_names(self):
-        """Flatten `self.args` into an ordered, de-duplicated list of names.
-
-        ``args`` entries are lists, one per ``OBJECTS_MULTI`` step. A plain string is
-        also accepted so direct callers and macros can pass names positionally.
-        """
+        """Flatten `self.args` into an ordered, de-duplicated list of names (subclass/macro helper)."""
         out = []
         for a in self.args:
             for n in (a if isinstance(a, (list, tuple)) else [a]):
@@ -12673,30 +12779,46 @@ class _BooleanCmd(Command):
                     out.append(n)
         return out
 
-    def _difference_sets(self):
-        """(targets, cutters) for BooleanDifference, or None for a fold-left command.
-
-        Two `OBJECTS_MULTI` steps give the two sets directly. A flat positional call
-        (macros, direct callers) keeps its old meaning: the first name is the target and
-        every later name is a cutter.
-        """
-        if self.operation != "DIFFERENCE":
-            return None
-        if (len(self.args) >= 2 and all(isinstance(a, (list, tuple)) for a in self.args[:2])):
-            targets = list(dict.fromkeys(self.args[0]))
-            cutters = [n for n in dict.fromkeys(self.args[1]) if n not in targets]
-        else:
-            names = self._operand_names()
-            targets, cutters = names[:1], names[1:]
-        return targets, cutters
-
     def execute(self, ctx: NarwhalContext):
-        names = self._operand_names()
-        sets = self._difference_sets()
-        if sets is not None:
-            return self._execute_multi_difference(ctx, *sets)
-        if len(names) < 2:
-            return f"{self.name} needs at least two objects ({len(names)} given)", True
+        ids = self._native_ids()
+        if ids is None:
+            names = self._operand_names()
+            if len(names) < 2:
+                return f"{self.name} needs at least two objects ({len(names)} given)", True
+            return self._run_fold_operands(ctx, names, self.opt.get("DeleteInput", True))
+        cmd_id, _ = ids
+        cplane_cur = self._active_cplane(ctx)
+        session = native_command.Session(cmd_id, self._bool_rev(ctx), cplane_cur, coords.MODEL_UNIT, ())
+        self._native = session
+        try:
+            reply = self._sync_preset_options(session, ctx, session.first)
+            if self.operation == "DIFFERENCE":
+                if len(self.args) >= 2 and all(isinstance(a, (list, tuple)) for a in self.args[:2]):
+                    groups = [list(self.args[0]), list(self.args[1])]
+                else:
+                    flat = self._operand_names()
+                    groups = [flat[:1], flat[1:]]
+            else:
+                flat = self._operand_names()
+                groups = [flat] if len(self.steps) == 1 else [flat[:1], flat[1:]]
+            for group in groups:
+                if reply.transition != native_command.PROMPT or not group:
+                    break
+                reply = session.feed(
+                    native_command.INPUT_ENTER, "", self._bool_rev(ctx),
+                    cplane_cur, coords.MODEL_UNIT, group)
+            if reply.transition == native_command.PROMPT:
+                if self.operation == "DIFFERENCE":
+                    return f"{self.name} needs target and cutter sets -- nothing changed", True
+                return f"{self.name} needs at least two objects ({len(self._operand_names())} given)", True
+            self._native_prompt = reply.prompt
+            return self._handle_native_reply(ctx, reply)
+        finally:
+            if self._native is not None:
+                self._native.close()
+                self._native = None
+
+    def _run_fold_operands(self, ctx, names, delete_input):
         geoms = []
         for name in names:
             geom, refusal = self._solid(ctx, name)
@@ -12709,8 +12831,99 @@ class _BooleanCmd(Command):
                 results = bridge.boolean_breps(results, other, self.operation)
         except RuntimeError as exc:
             return f"Boolean failed: {exc} -- nothing changed", True
-        delete = names if self.opt.get("DeleteInput", True) else []
-        return self._publish_results(ctx, [(names[0], g) for g in results], delete)
+        ok, payload = self._publish_results(ctx, [(names[0], g) for g in results], names if delete_input else [], names)
+        return (f"Created {payload}" if ok else payload), True
+
+    def _apply_boolean_effect(self, ctx, session, reply):
+        """Compute, refuse or publish, then acknowledge -- with one Undo record at most.
+
+        An operand refusal, a kernel failure and an EMPTY result are all named FAILED
+        outcomes decided before any input is consumed or any Undo opened. If publication
+        or the APPLIED acknowledgement raises after the document changed, the baseline is
+        restored and no Undo record is left open.
+        """
+        names = session.effect_names(reply)
+        target_count = int(reply.point[0])
+        delete_input, delete_cutters = bool(reply.point[1]), bool(reply.point[2])
+        results, delete, refusal = self._compute_boolean(ctx, reply.effect_kind, names, target_count, delete_input, delete_cutters)
+        if refusal is None and not results:
+            refusal = f"{self.name}: the result is empty -- inputs retained"
+        if refusal is not None:
+            return session.resolve(reply, native_command.FAILED_OUTCOME, reply.effect_revision, refusal).message
+        undo = getattr(ctx, "undo", None)
+        owns = undo is not None and not undo.recording
+        if owns:
+            ctx.begin_undo(self.name)
+        record = getattr(undo, "_open", None)
+        captured = bool(getattr(undo, "captured", False))
+        baseline = ctx.model.snapshot()
+        rollback = ctx.model.rollback_scope()
+        keep = False
+        try:
+            ok, payload = self._publish_results(ctx, results, delete, names)
+            if not ok:
+                # _publish_scoped removed its own outputs and retained every input.
+                keep = record is not None and record.before is not None
+                return session.resolve(reply, native_command.FAILED_OUTCOME, reply.effect_revision, payload).message
+            done = session.resolve(reply, native_command.APPLIED, _published_revision(ctx), payload)
+            keep = True
+            return done.message
+        except BaseException:
+            keep = False
+            if record is not None and undo._open is record:
+                if not NarwhalContext._same_publication_document(baseline, ctx.model.snapshot()):
+                    ctx.model.validate_restore(baseline)
+                    ctx._restore_document(baseline, rollback)
+                if not captured:
+                    record.before = None
+            raise
+        finally:
+            try:
+                if owns and undo.recording:
+                    ctx.end_undo() if keep else undo.abandon()
+            finally:
+                if rollback is not None:
+                    rollback.release()
+
+    def _compute_boolean(self, ctx, effect_kind, names, target_count, delete_input, delete_cutters):
+        if effect_kind == native_command.EFFECT_BOOLEAN_DIFFERENCE:
+            targets, cutters = names[:target_count], names[target_count:]
+            cutter_geoms = []
+            for name in cutters:
+                geom, refusal = self._solid(ctx, name)
+                if refusal:
+                    return None, None, refusal
+                cutter_geoms.append(geom)
+            results = []
+            for name in targets:
+                geom, refusal = self._solid(ctx, name)
+                if refusal:
+                    return None, None, refusal
+                try:
+                    pieces = [geom]
+                    for cutter in cutter_geoms:
+                        pieces = bridge.boolean_breps(pieces, cutter, self.operation)
+                except RuntimeError as exc:
+                    return None, None, f"Boolean failed on {name}: {exc} -- nothing changed"
+                results.extend((name, piece) for piece in pieces)
+            delete = list(targets) if delete_input else []
+            if delete and delete_cutters:
+                delete += cutters
+            return results, delete, None
+        geoms = []
+        for name in names:
+            geom, refusal = self._solid(ctx, name)
+            if refusal:
+                return None, None, refusal
+            geoms.append(geom)
+        try:
+            results = [geoms[0]]
+            for other in geoms[1:]:
+                results = bridge.boolean_breps(results, other, self.operation)
+        except RuntimeError as exc:
+            return None, None, f"Boolean failed: {exc} -- nothing changed"
+        delete = list(names) if delete_input else []
+        return [(names[0], g) for g in results], delete, None
 
     def _solid(self, ctx, name):
         """(brep, None) for a usable solid operand, or (None, refusal message)."""
@@ -12727,39 +12940,16 @@ class _BooleanCmd(Command):
             return None, f"{name} is not a solid (brep)"
         return geom, None
 
-    def _execute_multi_difference(self, ctx, targets, cutters):
-        """Subtract the same cutters from each target, retaining every exact component."""
-        if not targets or not cutters:
-            return f"{self.name} needs target and cutter sets -- nothing changed", True
-        cutter_geoms = []
-        for name in cutters:
-            geom, refusal = self._solid(ctx, name)
-            if refusal:
-                return refusal, True
-            cutter_geoms.append(geom)
-        results = []
-        for name in targets:
-            geom, refusal = self._solid(ctx, name)
-            if refusal:
-                return refusal, True
-            try:
-                pieces = [geom]
-                for cutter in cutter_geoms:
-                    pieces = bridge.boolean_breps(pieces, cutter, self.operation)
-            except RuntimeError as exc:
-                return f"Boolean failed on {name}: {exc} -- nothing changed", True
-            results.extend((name, piece) for piece in pieces)
-        delete = list(targets) if self.opt.get("DeleteInput", True) else []
-        if delete and self.opt.get("DeleteCutters", False):
-            delete += cutters
-        return self._publish_results(ctx, results, delete)
-
-    def _publish_results(self, ctx, results, delete_names):
+    def _publish_results(self, ctx, results, delete_names, operand_names):
         from . import kernel
+        if not results:
+            # An empty result is a named refusal, never an empty success: nothing is
+            # published and no input is consumed.
+            return False, f"{self.name}: the result is empty -- inputs retained"
         with kernel.master_rollback() as rollback:   # the baseline's exact masters
-            return self._publish_scoped(ctx, results, delete_names, rollback)
+            return self._publish_scoped(ctx, results, delete_names, operand_names, rollback)
 
-    def _publish_scoped(self, ctx, results, delete_names, rollback):
+    def _publish_scoped(self, ctx, results, delete_names, operand_names, rollback):
         """Host-only publication: stage all outputs before consuming any input.
 
         Rollback owns allocation handles/UUIDs, never a whole-document restore that
@@ -12773,7 +12963,7 @@ class _BooleanCmd(Command):
         record = getattr(stack, "_open", None)
         previous_before = record.before if record is not None else None
         counters = dict(getattr(ctx, "counters", {}))
-        sources = {name: model.object_id_by_name(name) for name in self._operand_names()}
+        sources = {name: model.object_id_by_name(name) for name in operand_names}
         made = []
 
         def check():
@@ -12794,7 +12984,6 @@ class _BooleanCmd(Command):
             if callable(note_change):
                 note_change(self.name)
             for source, geom in results:
-                # Actual-host guarded add tracks even allocations made by a raising writer.
                 if isinstance(ctx, NarwhalContext):
                     oid, name = ctx.add_geometry(geom, "Boolean", _layer_index_of(ctx, source),
                                                  publication_check=check)
@@ -12804,8 +12993,6 @@ class _BooleanCmd(Command):
                 mesh = getattr(ob, "data", None) if ob is not None else None
                 made.append((str(oid), name, ob, mesh, geom))
                 check()
-                # Copy complete source attributes through the qualified SDK boundary,
-                # retaining the newly allocated UUID/name and exact component recipe.
                 if isinstance(ctx, NarwhalContext):
                     holder = r3.File3dm()
                     attrs = model._object_registry.observer.copy_attributes(
@@ -12816,15 +13003,11 @@ class _BooleanCmd(Command):
                     file.Objects.Add(geom, attrs)
                     model.register_blender_object(str(oid), name)
             check()
-            # Run the ordinary mutation callback BEFORE any input deletion; recheck
-            # afterwards so reentrant source edits cannot select stale operands.
             hook = model.before_change
             if hook is not None:
                 hook()
             check()
         except Exception as exc:
-            # An add wrapper can raise AFTER the guarded add returned. Recover only
-            # our exact component bindings, never unrelated callback allocations.
             published = {oid for oid, _, _, _, _ in made}
             bindings = {kernel.master_key_of(g): g for _, g in results}
             for obj in list(file.Objects):
@@ -12856,36 +13039,15 @@ class _BooleanCmd(Command):
                 elif previous_before is None:
                     record.before = baseline
                     record.name = f"External change during {self.name}"
-            return f"Boolean failed: {exc} -- inputs retained", True
+            return False, f"Boolean failed: {exc} -- inputs retained"
 
-        # No callbacks between validation and consumption. All results already exist.
         for name in delete_names:
             oid = sources[name]
             file.Objects.Delete(str(oid))
             ob = ctx.object_by_name(name)
             if ob is not None:
                 _remove_object_from_scene(ob)
-        return f"Created {', '.join(name for _, name, _, _, _ in made)}", True
-
-    @staticmethod
-    def _faceted_note(result):
-        # Derive the note from the actual result rather than a fixed representation claim.
-        # ``kernel.describe`` reads the representation tag and verifies proxy masters, so
-        # the message remains consistent with the geometry.
-        note = ""
-        try:
-            from . import kernel
-
-            described = kernel.describe(result)
-            if "faceted" in described or "BROKEN" in described:
-                why = bridge.last_occt_decline()
-                note = (f" Note: this result is {described}"
-                        + (f" ({why})" if why else "")
-                        + " -- the analytic kernel declined, so it went through the mesh "
-                          "solver.")
-        except Exception:  # noqa: BLE001
-            note = ""
-        return note
+        return True, ", ".join(name for _, name, _, _, _ in made)
 
 
 class BooleanUnionCmd(_BooleanCmd):

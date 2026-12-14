@@ -250,6 +250,62 @@ for `preview.segments`, so the rubber-band preview renders in native mode too. O
 non-finite circle (a radius that overflows) is refused ("Circle: the circle is not finite");
 Python builds a non-finite curve.
 
+## Reserved ABI numbers (gate 31)
+
+Several command-family PRs (#562/#610 Box, #563/#611 Cylinder, #607 Arc, #608 Ellipse,
+#609 ExtrudeCrv, #612 Polygon, #613 Boolean, #617 Loft, #618 Fillet/Chamfer) each claimed
+`NC_COMMAND` 14 and `NC_EFFECT` 13, and effect kinds 13 and 14 already belong to the
+base's rigid transforms. The numbers below are reserved so they can land in any order. They
+are **not implemented**: `CommandId::from_raw` refuses them, so `nc_session_create` returns
+`NC_UNSUPPORTED`, and no session emits a reserved effect kind. A PR that implements a
+family adds its variant with exactly this value and removes its rows from
+`RESERVED_COMMAND_IDS` / `RESERVED_EFFECT_KINDS` in `src/engine.rs`.
+
+| Family | `NC_COMMAND_*` | `NC_EFFECT_*` |
+|---|---|---|
+| Box | 14 `BOX` | 15 `CREATE_BOX` |
+| Cylinder | 15 `CYLINDER` | 16 `CREATE_CYLINDER` |
+| Arc | 16 `ARC` | 17 `CREATE_ARC` |
+| Ellipse | 17 `ELLIPSE` | 18 `CREATE_ELLIPSE` |
+| ExtrudeCrv | 18 `EXTRUDE_CRV` | 19 `EXTRUDE_CRV` |
+| Polygon | 19 `POLYGON` | 20 `CREATE_POLYGON`, 21 `CREATE_POLYGON_POLYLINE` |
+| Boolean | 20 `BOOLEAN_UNION`, 21 `BOOLEAN_DIFFERENCE`, 22 `BOOLEAN_INTERSECTION` | 22 `BOOLEAN_UNION`, 23 `BOOLEAN_DIFFERENCE`, 24 `BOOLEAN_INTERSECTION` |
+| Loft | 23 `LOFT` | 25 `CREATE_LOFT` |
+| Fillet/Chamfer | 24 `FILLET_EDGE`, 25 `CHAMFER_EDGE` | 26 `FILLET_EDGES`, 27 `CHAMFER_EDGES` |
+
+The next free values are command 26 and effect kind 28.
+
+## `BooleanUnion`, `BooleanDifference`, `BooleanIntersection` (#228)
+
+MEASURED from `commands.py` (`_BooleanCmd`, `BooleanUnionCmd`, `BooleanDifferenceCmd`,
+`BooleanIntersectionCmd`):
+- `BooleanUnion` (20): one `OBJECTS_MULTI` step "Select objects to union:", `preselect_names = 1`,
+  `cancel_on_empty_set = false`, option `DeleteInput=Yes`.
+- `BooleanDifference` (21): two `OBJECTS_MULTI` steps ("Select surfaces or polysurfaces to
+  subtract from:" / "... to subtract with:"), `preselect_names = 1`, `cancel_on_empty_set = false`,
+  options `DeleteInput=Yes` and `DeleteCutters=No`. Setting `DeleteCutters=Yes` while
+  `DeleteInput=No` is refused without mutating `DeleteCutters`
+  ("BooleanDifference: DeleteCutters requires DeleteInput=Yes").
+- `BooleanIntersection` (22): two `OBJECTS_MULTI` steps ("Select the first set of objects:" /
+  "Select the second set of objects:"), `preselect_names = 1`, `cancel_on_empty_set = false`,
+  option `DeleteInput=Yes`.
+
+| input / outcome | result |
+|---|---|
+| empty Enter with nothing selected | stays on prompt, "Nothing selected" |
+| Esc | `Cancelled`, "<Name> cancelled" |
+| Union / Intersection with < 2 deduplicated operands | `Cancelled`, "<Name> needs at least two objects (<n> given)" |
+| Difference with empty targets or cutters (after stripping targets from cutters) | `Cancelled`, "BooleanDifference needs target and cutter sets -- nothing changed" |
+| valid sets | `Effect BOOLEAN_UNION` (22) / `BOOLEAN_DIFFERENCE` (23) / `BOOLEAN_INTERSECTION` (24) |
+| outcome APPLIED(names) | `Done`, "Created <names>" (revision must advance; names `", "`-separated, non-empty) |
+| outcome FAILED(reason) | `Failed`, `<reason>` verbatim (revision must equal base revision: no partial publication) |
+
+`nc_session_effect_names` returns the ordered, deduplicated operand names (for Difference:
+targets followed by cutters). `reply.point` / `claim.point` (and `nc_session_effect_points`)
+carries `{target_count, delete_input ? 1.0 : 0.0, delete_cutters ? 1.0 : 0.0}`. The host performs
+the exact OCCT boolean through the existing kernel route inside one Undo record and acknowledges
+APPLIED or FAILED.
+
 ## Base protocol (#205)
 
 MEASURED parity: `tests/protocol.rs` replays traces captured from the real Python

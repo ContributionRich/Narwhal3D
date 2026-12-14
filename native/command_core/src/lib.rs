@@ -4,12 +4,15 @@
 //! and no panic unwinds into the caller. Sessions are generation-checked handles
 //! into one bounded registry; independent sessions never share state. See
 //! `include/command_core.h` for the exact contract and `README.md` for its scope.
+pub mod arc;
 pub mod catalog;
 pub mod catalog_abi;
 pub mod controller;
 pub mod controller_abi;
+pub mod ellipse;
 pub mod engine;
 pub mod other_commands;
+pub mod polygon;
 pub mod protocol;
 pub mod selection;
 pub mod text;
@@ -39,6 +42,7 @@ pub const INPUT_ENTER: u32 = 1;
 pub const INPUT_CANCEL: u32 = 2;
 pub const INPUT_TEXT: u32 = 3;
 pub const INPUT_POINT: u32 = 4;
+pub const INPUT_TEXT_CURSOR: u32 = 6;
 
 pub const OUTCOME_APPLIED: u32 = 1;
 pub const OUTCOME_FAILED: u32 = 2;
@@ -169,6 +173,21 @@ pub struct PointsRecord {
     pub reserved: u32,
     pub points: *mut [f64; 3],
     pub points_capacity: usize,
+}
+
+/// Read-only snapshot of live `Polygon` session state for host preview/UI glue.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct PolygonStateRecord {
+    pub version: u32,
+    pub size: u32,
+    pub step_index: u32,
+    pub pending_option: u32,
+    pub num_sides: u32,
+    pub flags: u32,
+    pub point_count: u32,
+    pub reserved: u32,
+    pub points: [[f64; 3]; 2],
 }
 
 #[repr(C)]
@@ -368,8 +387,40 @@ fn deliver(out: &mut ReplyRecord, reply: &Reply) -> Result<(), i32> {
                 engine::Payload::CreatePoint(p)
                 | engine::Payload::TranslateObjects(_, p)
                 | engine::Payload::CreateLine(p, _)
-                | engine::Payload::CreateCircle(p, ..) => *p,
-                engine::Payload::CopyObjects(_, vectors) => vectors[0],
+                | engine::Payload::CreateCircle(p, ..)
+                | engine::Payload::CreateBox(p, ..)
+                | engine::Payload::CreateCylinder(p, ..)
+                | engine::Payload::CreateArc(p, ..) => *p,
+                engine::Payload::CreatePolygon { center, .. } => *center,
+                engine::Payload::CreatePolygonPolyline { points, .. } => {
+                    points.first().copied().unwrap_or([0.0; 3])
+                }
+                engine::Payload::CopyObjects(_, vectors) => {
+                    vectors.first().copied().unwrap_or([0.0; 3])
+                }
+                engine::Payload::BooleanUnion {
+                    operands,
+                    delete_input,
+                }
+                | engine::Payload::BooleanIntersection {
+                    operands,
+                    delete_input,
+                } => [
+                    operands.len() as f64,
+                    f64::from(u8::from(*delete_input)),
+                    0.0,
+                ],
+                engine::Payload::BooleanDifference {
+                    target_count,
+                    delete_input,
+                    delete_cutters,
+                    ..
+                } => [
+                    *target_count as f64,
+                    f64::from(u8::from(*delete_input)),
+                    f64::from(u8::from(*delete_cutters)),
+                ],
+                engine::Payload::CreateEllipse(geom) => geom.center,
                 _ => [0.0; 3],
             };
         }
@@ -520,7 +571,7 @@ pub unsafe extern "C" fn nc_session_feed(
         return MALFORMED;
     }
     let text = match input.kind {
-        INPUT_TEXT => match borrowed_text(input.text, input.text_len) {
+        INPUT_TEXT | INPUT_TEXT_CURSOR => match borrowed_text(input.text, input.text_len) {
             Ok(text) => Some(text),
             Err(status) => return status,
         },
@@ -532,9 +583,10 @@ pub unsafe extern "C" fn nc_session_feed(
         (INPUT_CANCEL, _) => Input::Cancel,
         (INPUT_TEXT, Some(text)) => Input::Text(text),
         (INPUT_POINT, _) => Input::Point(input.point),
+        (INPUT_TEXT_CURSOR, Some(text)) => Input::TextWithCursor(text, input.point),
         _ => return MALFORMED,
     };
-    if input.kind != INPUT_POINT && input.point != [0.0; 3] {
+    if !matches!(input.kind, INPUT_POINT | INPUT_TEXT_CURSOR) && input.point != [0.0; 3] {
         return MALFORMED;
     }
     let ctx = match context(input.context) {
@@ -628,8 +680,40 @@ pub unsafe extern "C" fn nc_session_claim(session: SessionHandle, claim: *mut Cl
             engine::Payload::CreatePoint(p)
             | engine::Payload::TranslateObjects(_, p)
             | engine::Payload::CreateLine(p, _)
-            | engine::Payload::CreateCircle(p, ..) => *p,
-            engine::Payload::CopyObjects(_, vectors) => vectors[0],
+            | engine::Payload::CreateCircle(p, ..)
+            | engine::Payload::CreateBox(p, ..)
+            | engine::Payload::CreateCylinder(p, ..)
+            | engine::Payload::CreateArc(p, ..) => *p,
+            engine::Payload::CreatePolygon { center, .. } => *center,
+            engine::Payload::CreatePolygonPolyline { points, .. } => {
+                points.first().copied().unwrap_or([0.0; 3])
+            }
+            engine::Payload::CopyObjects(_, vectors) => {
+                vectors.first().copied().unwrap_or([0.0; 3])
+            }
+            engine::Payload::BooleanUnion {
+                operands,
+                delete_input,
+            }
+            | engine::Payload::BooleanIntersection {
+                operands,
+                delete_input,
+            } => [
+                operands.len() as f64,
+                f64::from(u8::from(*delete_input)),
+                0.0,
+            ],
+            engine::Payload::BooleanDifference {
+                target_count,
+                delete_input,
+                delete_cutters,
+                ..
+            } => [
+                *target_count as f64,
+                f64::from(u8::from(*delete_input)),
+                f64::from(u8::from(*delete_cutters)),
+            ],
+            engine::Payload::CreateEllipse(geom) => geom.center,
             engine::Payload::DeleteObjects(_)
             | engine::Payload::HideObjects(_)
             | engine::Payload::LockObjects(_)
@@ -735,6 +819,114 @@ pub unsafe extern "C" fn nc_session_effect_points(
         if !points.is_empty() {
             // SAFETY: capacity checked above; the caller guarantees the buffer.
             unsafe { std::ptr::copy_nonoverlapping(points.as_ptr(), record.points, points.len()) };
+        }
+        OK
+    })
+}
+
+/// Read-only snapshot of live `Polygon` session state for host preview/UI glue (#321).
+///
+/// # Safety
+/// See `include/command_core.h`.
+#[no_mangle]
+pub unsafe extern "C" fn nc_session_polygon_state(
+    session: SessionHandle,
+    out: *mut PolygonStateRecord,
+) -> i32 {
+    let Some(record) = out.as_mut() else {
+        return MALFORMED;
+    };
+    if let Err(status) = header_ok(
+        record.version,
+        record.size,
+        std::mem::size_of::<PolygonStateRecord>(),
+    ) {
+        return status;
+    }
+    if record.reserved != 0 {
+        return MALFORMED;
+    }
+    guarded(FAILED, |registry| {
+        let Some(entry) = registry.get(session) else {
+            return STALE;
+        };
+        let snap = match entry.session.polygon_state() {
+            Ok(snap) => snap,
+            Err(error) => return code(error),
+        };
+        record.step_index = snap.step_index;
+        record.pending_option = snap.pending_option;
+        record.num_sides = snap.num_sides;
+        record.flags = snap.flags;
+        record.point_count = snap.point_count;
+        record.reserved = 0;
+        record.points = snap.points;
+        OK
+    })
+}
+
+/// Set per-session Cylinder sticky `(radius, height)` defaults supplied by the host (#488).
+#[no_mangle]
+pub extern "C" fn nc_session_set_cylinder_sticky(
+    session: SessionHandle,
+    radius: f64,
+    height: f64,
+) -> i32 {
+    guarded(FAILED, |registry| {
+        let Some(entry) = registry.get(session) else {
+            return STALE;
+        };
+        match entry.session.set_cylinder_sticky(radius, height) {
+            Ok(next) => {
+                entry.session = next;
+                OK
+            }
+            Err(error) => code(error),
+        }
+    })
+}
+
+/// Read-only world points collected so far in an active session (#322, host preview).
+///
+/// # Safety
+/// See `include/command_core.h`.
+#[no_mangle]
+pub unsafe extern "C" fn nc_session_preview_points(
+    session: SessionHandle,
+    points: *mut PointsRecord,
+) -> i32 {
+    let Some(record) = points.as_mut() else {
+        return MALFORMED;
+    };
+    if let Err(status) = header_ok(
+        record.version,
+        record.size,
+        std::mem::size_of::<PointsRecord>(),
+    ) {
+        return status;
+    }
+    if record.reserved != 0
+        || record.request != 0
+        || record.effect != 0
+        || (record.points.is_null() && record.points_capacity != 0)
+    {
+        return MALFORMED;
+    }
+    guarded(FAILED, |registry| {
+        let Some(entry) = registry.get(session) else {
+            return STALE;
+        };
+        let pts = match entry.session.preview_points() {
+            Ok(pts) => pts,
+            Err(error) => return code(error),
+        };
+        record.count = pts.len() as u32;
+        if pts.len() > record.points_capacity {
+            return CAPACITY;
+        }
+        if !pts.is_empty() {
+            // SAFETY: capacity checked above; the caller guarantees the buffer.
+            unsafe { std::ptr::copy_nonoverlapping(pts.as_ptr(), record.points, pts.len()) };
         }
         OK
     })

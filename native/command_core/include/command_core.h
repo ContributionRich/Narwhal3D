@@ -47,11 +47,23 @@ extern "C" {
 #define NC_COMMAND_SCALE 11u  /* #226: set, base, factor or two reference points; Copy, Rigid, Enter factor native */
 #define NC_COMMAND_MIRROR 12u /* #227: set, plane start/end, 3Point, Copy, XAxis/YAxis/ZAxis, Object */
 #define NC_COMMAND_CIRCLE 13u /* #220: exact circles, size/2Point/3Point/Vertical modes; Deformable/Tangent: host */
+#define NC_COMMAND_BOX 14u    /* #487: corner, other corner or length/width, height; Diagonal/3Point/Vertical/Center: host */
+#define NC_COMMAND_CYLINDER 15u /* #488: base, radius/diameter, end and sticky defaults in the active CPlane; construction modes: host */
+#define NC_COMMAND_ARC 16u /* #322: Center, StartPoint, ThroughPoint, Direction, Midpoint; Tangent: host */
+#define NC_COMMAND_POLYGON 19u /* #321: Inscribed/Circumscribed, Edge/Flip, Star/Enter-auto; Vertical/AroundCurve unimplemented */
+#define NC_COMMAND_BOOLEAN_UNION 20u        /* #228: one set, DeleteInput=Yes */
+#define NC_COMMAND_BOOLEAN_DIFFERENCE 21u   /* #228: targets + cutters, DeleteInput=Yes, DeleteCutters=No */
+#define NC_COMMAND_BOOLEAN_INTERSECTION 22u /* #228: two sets, DeleteInput=Yes */
+/* RESERVED, not implemented (NC_UNSUPPORTED until the family lands; table in README.md):
+ * 18 ExtrudeCrv, 23 Loft, 24 FilletEdge, 25 ChamferEdge. */
+#define NC_COMMAND_ELLIPSE 17u /* #323: Default/Corner/Diameter/Vertical/FromFoci+MarkFoci native; AroundCurve: host compatibility path */
 
 #define NC_INPUT_ENTER 1u
 #define NC_INPUT_CANCEL 2u
 #define NC_INPUT_TEXT 3u      /* one typed line, parsed natively (coordinates, numbers, options) */
 #define NC_INPUT_POINT 4u     /* host-resolved WORLD point (a viewport pick); finite */
+/* 5 is reserved/unused. */
+#define NC_INPUT_TEXT_CURSOR 6u /* typed line (empty: Enter) with live WORLD cursor in point[]; finite */
 
 #define NC_TRANSITION_PROMPT 1u
 #define NC_TRANSITION_EFFECT 2u
@@ -81,10 +93,46 @@ extern "C" {
  * bounding-box centre rather than scaling its geometry. */
 #define NC_EFFECT_RIGID_TRANSFORM_OBJECTS 13u /* in place; APPLIED as TRANSLATE ("Moved <n> object(s) rigidly") */
 #define NC_EFFECT_COPY_RIGID_TRANSFORMED 14u  /* copies; APPLIED as COPY_OBJECTS ("Moved <n> copy(ies) rigidly: <names>") */
+/* One exact regular polygon (#321, center Inscribed/Circumscribed): nc_session_effect_points
+ * gives {centre, oriented x axis, oriented y axis, {radius, sides, inscribed_flag}};
+ * point[] = centre. APPLIED as CREATE_POINT; message: "Created <name> (<n> sides, r=<%g>)". */
+#define NC_EFFECT_CREATE_POLYGON 20u
+/* One exact closed polygon polyline (#321, Edge or Star): nc_session_effect_points gives the
+ * closed world vertices; point[] = first vertex. APPLIED as CREATE_POINT. */
+#define NC_EFFECT_CREATE_POLYGON_POLYLINE 21u
+/* Exact Boolean operations (#228): nc_session_effect_names gives the ordered, deduplicated
+ * operand object names (for DIFFERENCE: targets followed by cutters). point[] (and the single
+ * point from nc_session_effect_points) carries {target_count, delete_input ? 1.0 : 0.0,
+ * delete_cutters ? 1.0 : 0.0}. APPLIED: revision > effect_revision, text = created display
+ * names joined by ", "; message is "Created <text>". FAILED: revision == effect_revision,
+ * text = exact kernel/host refusal reason (verbatim). */
+#define NC_EFFECT_BOOLEAN_UNION 22u
+#define NC_EFFECT_BOOLEAN_DIFFERENCE 23u
+#define NC_EFFECT_BOOLEAN_INTERSECTION 24u
+/* One exact box (#487): nc_session_effect_points gives {corner1, corner2, {height, 0, 0},
+ * plane.origin, plane.x, plane.y, plane.z}; point[] = corner1. APPLIED as CREATE_POINT. */
+#define NC_EFFECT_CREATE_BOX 15u
+/* One exact cylinder (#488): nc_session_effect_points gives {centre, frame x axis, frame y axis,
+ * {radius, height, 0}}; point[] = centre. APPLIED as CREATE_POINT. */
+#define NC_EFFECT_CREATE_CYLINDER 16u
+/* One exact rational arc (#322): nc_session_effect_points gives {start, on_arc, end} in
+ * world coordinates; point[] = start. APPLIED as CREATE_POINT. */
+#define NC_EFFECT_CREATE_ARC 17u
+/* One exact rational ellipse (#323): nc_session_effect_points gives {centre, axis1, axis2}
+ * (or {centre, axis1, axis2, focus1, focus2} when FromFoci + MarkFoci=Yes); point[] = centre.
+ * APPLIED as CREATE_POINT; the message adds " (a=<%g>, b=<%g>)". */
+#define NC_EFFECT_CREATE_ELLIPSE 18u
+/* RESERVED effect kinds, never emitted yet:
+ * 19 EXTRUDE_CRV, 25 CREATE_LOFT, 26 FILLET_EDGES, 27 CHAMFER_EDGES. */
+
+#define NC_POLYGON_FLAG_INSCRIBED 1u
+#define NC_POLYGON_FLAG_EDGE 2u
+#define NC_POLYGON_FLAG_STAR 4u
+#define NC_POLYGON_FLAG_FLIP 8u
 
 #define NC_REPLY_CLEAR_SELECTION 1u /* host must clear the viewport selection */
 
-/* APPLIED: CREATE_POINT/CREATE_LINE/CREATE_CIRCLE revision > effect_revision, text = display name.
+/* APPLIED: CREATE_POINT/CREATE_LINE/CREATE_CIRCLE/CREATE_BOX/CREATE_CYLINDER/CREATE_ELLIPSE revision > effect_revision, text = display name.
  * HIDE/LOCK/SHOW/UNLOCK/TRANSLATE text = changed count in canonical decimal
  * (HIDE/LOCK/TRANSLATE: no more than the name count); revision >= effect_revision (an attribute edit is journalled
  * and published by the next observed capture).
@@ -127,7 +175,7 @@ typedef struct {
     uint32_t version, size;
     uint64_t request, document_revision;
     uint32_t kind, reserved;
-    double point[3];          /* zero unless kind is NC_INPUT_POINT */
+    double point[3];          /* zero unless kind is NC_INPUT_POINT or NC_INPUT_TEXT_CURSOR */
     const uint8_t *text;
     size_t text_len;
     const NcContext *context;
@@ -177,6 +225,18 @@ typedef struct {
     size_t points_capacity;
 } NcEffectPoints;
 
+/* Read-only snapshot of live Polygon session state for host preview/UI glue (#321). */
+typedef struct {
+    uint32_t version, size;
+    uint32_t step_index;
+    uint32_t pending_option;  /* 0 = none; otherwise 1 + option index */
+    uint32_t num_sides;
+    uint32_t flags;           /* NC_POLYGON_FLAG_* */
+    uint32_t point_count;     /* 0, 1 or 2 */
+    uint32_t reserved;
+    double points[2][3];
+} NcPolygonState;
+
 /* Caller-owned. Buffers may be NULL only with zero capacity. On NC_OK all output
  * fields are written: effect/effect_kind/effect_revision/point are zero unless
  * transition is NC_TRANSITION_EFFECT. */
@@ -213,6 +273,17 @@ int32_t nc_session_claim(NcSession session, NcClaim *claim);
 int32_t nc_session_effect_names(NcSession session, NcEffectNames *names);
 /* Read-only, like nc_session_effect_names (#219). */
 int32_t nc_session_effect_points(NcSession session, NcEffectPoints *points);
+/* Read-only snapshot of live Polygon session state (#321). NC_UNSUPPORTED for other commands. */
+int32_t nc_session_polygon_state(NcSession session, NcPolygonState *out);
+/* Set per-session Cylinder sticky (radius, height) defaults supplied by the host
+ * (single source of truth while the host compatibility path exists, #488).
+ * Values must be finite and positive (else NC_MALFORMED). Returns NC_STALE for
+ * unknown handles, NC_UNSUPPORTED for non-Cylinder sessions, NC_BUSY while an
+ * effect is pending, NC_CLOSED if finished. */
+int32_t nc_session_set_cylinder_sticky(NcSession session, double radius, double height);
+/* Read-only world points collected so far in an active session (#322, for host preview).
+ * request and effect must be zero; NC_CLOSED once finished. */
+int32_t nc_session_preview_points(NcSession session, NcEffectPoints *points);
 /* Valid in every state; the handle is stale afterwards and is never reissued.
  * Handles are lifetime checks, not capabilities: in-process callers can guess them. */
 int32_t nc_session_destroy(NcSession session);

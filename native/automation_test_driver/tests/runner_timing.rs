@@ -336,8 +336,8 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and #838 CAD boundary-wire patcher suites (gate31-int union).
 // oldgeo: union with PR #534 (spike/test_tangent_circle.py) PR #567 (spike/test_surface_mass.py) and PR #564 (spike/test_rectangle_plane_around_curve.py).
 const REVIEWED_DISPATCH_SHA: &str =
-    "cdb48538e145cb1d845593277c934a423e73ca871c5e2189fc5d52c20598ea85";
-const REVIEWED_ADDITIONS: [&str; 109] = [
+    "24b78f7d9b600f317d93bc32a70d625fccb668ba6e2caaf06e269d4ba34334f6";
+const REVIEWED_ADDITIONS: [&str; 111] = [
     r#"run "Rust CAD boundary-wire patcher compilation" rustc +1.95.0 --edition=2024 --test \
     blender_patches/boundary_wire_patcher.rs -o "$HOST_CORE_TEST_DIR/boundary-patcher"
 "#,
@@ -657,6 +657,10 @@ fi
     r#"    spike/test_surface_mass.py
 "#,
     r#"    spike/test_rectangle_plane_around_curve.py
+"#,
+    r#"    spike/test_arc_native.py
+"#,
+    r#"    spike/test_ellipse_native.py
 "#,
 ];
 // (current, HEAD9853d5b1) text: each current text must occur exactly once and is restored

@@ -17,9 +17,11 @@
 //! "Showing <n> hidden objects." / "No objects are hidden." (and the Unlocking/locked
 //! forms), MEASURED Research13 #160/#161/#181. OURS: typed effect/acknowledgement records,
 //! request ordering, revision binding and the explicit `Unsupported` refusals.
+use crate::ellipse;
+use crate::polygon::{self, PolygonState};
 use crate::protocol::{
-    Arg, Context, Descriptor, ModeSwitch, Next, OptionEvent, OptionKind, OptionSpec, Protocol,
-    Step, StepKind, Value,
+    Arg, CPlane, Context, Descriptor, ModeSwitch, Next, OptionEvent, OptionKind, OptionSpec,
+    Protocol, Step, StepKind, Value,
 };
 use crate::text;
 use std::sync::{Arc, OnceLock};
@@ -41,6 +43,14 @@ pub enum CommandId {
     Scale = 11,
     Mirror = 12,
     Circle = 13,
+    Polygon = 19,
+    BooleanUnion = 20,
+    BooleanDifference = 21,
+    BooleanIntersection = 22,
+    Box = 14,
+    Cylinder = 15,
+    Arc = 16,
+    Ellipse = 17,
 }
 
 impl CommandId {
@@ -59,6 +69,14 @@ impl CommandId {
             11 => Some(Self::Scale),
             12 => Some(Self::Mirror),
             13 => Some(Self::Circle),
+            19 => Some(Self::Polygon),
+            20 => Some(Self::BooleanUnion),
+            21 => Some(Self::BooleanDifference),
+            22 => Some(Self::BooleanIntersection),
+            14 => Some(Self::Box),
+            15 => Some(Self::Cylinder),
+            16 => Some(Self::Arc),
+            17 => Some(Self::Ellipse),
             _ => None,
         }
     }
@@ -78,6 +96,10 @@ impl CommandId {
         static SCALE: OnceLock<Arc<Descriptor>> = OnceLock::new();
         static MIRROR: OnceLock<Arc<Descriptor>> = OnceLock::new();
         static CIRCLE: OnceLock<Arc<Descriptor>> = OnceLock::new();
+        static BOOLEAN_UNION: OnceLock<Arc<Descriptor>> = OnceLock::new();
+        static BOOLEAN_DIFFERENCE: OnceLock<Arc<Descriptor>> = OnceLock::new();
+        static BOOLEAN_INTERSECTION: OnceLock<Arc<Descriptor>> = OnceLock::new();
+        static BOX: OnceLock<Arc<Descriptor>> = OnceLock::new();
         // MEASURED: commands.py RotateCmd / ScaleCmd / MirrorCmd (_TransformCmd: preselect 1,
         // cancel_on_empty_set; options in order; `Copy` defaults No, Mirror's Yes).
         let transform =
@@ -356,6 +378,15 @@ impl CommandId {
                     })
                 })
                 .clone(),
+            Self::Polygon => polygon::descriptor(),
+            // MEASURED (research_all_13 #035, research_preview_14 P03): "Base of cylinder",
+            // "Radius <r>", "End of cylinder <5.000>"; radius and height each take a picked
+            // location or typed number; Diameter/Circumference/Area link to the circle-size
+            // spec where Area is the base circle's area (r = sqrt(A/pi)), not total surface
+            // area. Construction modes and Circumference/Area stay on the host compatibility
+            // path (`Unsupported`).
+            Self::Cylinder => cylinder_descriptor(false),
+            Self::Ellipse => ellipse::descriptor(),
             // MEASURED: commands.py CopyCmd (_FromToTransformCmd: preselect 1,
             // cancel_on_empty_set; options in order). The TO step repeats (`Session::
             // copy_to`). Every option is the host's compatibility path (`Unsupported`).
@@ -393,6 +424,119 @@ impl CommandId {
                     })
                 })
                 .clone(),
+            // MEASURED: commands.py BooleanUnionCmd / BooleanDifferenceCmd / BooleanIntersectionCmd
+            // (_BooleanCmd: preselect 1, cancel_on_empty_set = False so empty Enter says
+            // "Nothing selected" and stays on the prompt).
+            Self::BooleanUnion => BOOLEAN_UNION
+                .get_or_init(|| {
+                    Arc::new(Descriptor {
+                        name: "BooleanUnion".into(),
+                        steps: vec![("Select objects to union:".into(), StepKind::ObjectsMulti)],
+                        variable_points: false,
+                        options: vec![OptionSpec {
+                            name: "DeleteInput".into(),
+                            kind: OptionKind::Toggle,
+                            default: Some(Value::Bool(true)),
+                        }],
+                        preselect_names: 1,
+                        cancel_on_empty_set: false,
+                        silent_empty_cancel: false,
+                        mode_switches: Vec::new(),
+                        step_options: Vec::new(),
+                    })
+                })
+                .clone(),
+            Self::BooleanDifference => BOOLEAN_DIFFERENCE
+                .get_or_init(|| {
+                    Arc::new(Descriptor {
+                        name: "BooleanDifference".into(),
+                        steps: vec![
+                            (
+                                "Select surfaces or polysurfaces to subtract from:".into(),
+                                StepKind::ObjectsMulti,
+                            ),
+                            (
+                                "Select surfaces or polysurfaces to subtract with:".into(),
+                                StepKind::ObjectsMulti,
+                            ),
+                        ],
+                        variable_points: false,
+                        options: vec![
+                            OptionSpec {
+                                name: "DeleteInput".into(),
+                                kind: OptionKind::Toggle,
+                                default: Some(Value::Bool(true)),
+                            },
+                            OptionSpec {
+                                name: "DeleteCutters".into(),
+                                kind: OptionKind::Toggle,
+                                default: Some(Value::Bool(false)),
+                            },
+                        ],
+                        preselect_names: 1,
+                        cancel_on_empty_set: false,
+                        silent_empty_cancel: false,
+                        mode_switches: Vec::new(),
+                        step_options: Vec::new(),
+                    })
+                })
+                .clone(),
+            Self::BooleanIntersection => BOOLEAN_INTERSECTION
+                .get_or_init(|| {
+                    Arc::new(Descriptor {
+                        name: "BooleanIntersection".into(),
+                        steps: vec![
+                            (
+                                "Select the first set of objects:".into(),
+                                StepKind::ObjectsMulti,
+                            ),
+                            (
+                                "Select the second set of objects:".into(),
+                                StepKind::ObjectsMulti,
+                            ),
+                        ],
+                        variable_points: false,
+                        options: vec![OptionSpec {
+                            name: "DeleteInput".into(),
+                            kind: OptionKind::Toggle,
+                            default: Some(Value::Bool(true)),
+                        }],
+                        preselect_names: 1,
+                        cancel_on_empty_set: false,
+                        silent_empty_cancel: false,
+                        mode_switches: Vec::new(),
+                        step_options: Vec::new(),
+                    })
+                })
+                .clone(),
+            // MEASURED: commands.py BoxCmd (#487): first corner, other corner or length
+            // (which inserts "Width. Press Enter to use length:"), then height.
+            Self::Box => BOX
+                .get_or_init(|| {
+                    Arc::new(Descriptor {
+                        name: "Box".into(),
+                        steps: vec![
+                            ("First corner of base:".into(), StepKind::Point),
+                            (
+                                "Other corner of base or length:".into(),
+                                StepKind::DistanceOrPoint,
+                            ),
+                            (
+                                "Height. Press Enter to use width:".into(),
+                                StepKind::Distance,
+                            ),
+                        ],
+                        variable_points: false,
+                        options: Vec::new(),
+                        preselect_names: 0,
+                        cancel_on_empty_set: false,
+                        silent_empty_cancel: false,
+                        mode_switches: Vec::new(),
+                        step_options: Vec::new(),
+                    })
+                })
+                .clone(),
+            Self::Arc => crate::arc::descriptor(),
         }
     }
 }
@@ -408,6 +552,8 @@ pub enum Input<'a> {
     Text(&'a str),
     /// A host-resolved WORLD point (a viewport pick).
     Point([f64; 3]),
+    /// One typed command-line line (empty for Enter) with the live viewport cursor (WORLD).
+    TextWithCursor(&'a str, [f64; 3]),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -424,6 +570,25 @@ pub enum Transition {
     /// Finished because the host reported the effect failed; nothing published.
     Failed = 5,
 }
+
+/// C ABI numbers RESERVED for command families still under review (gate 31, OURS). They are
+/// NOT implemented: `CommandId::from_raw` refuses each one, so `nc_session_create` answers
+/// `NC_UNSUPPORTED`. A PR that implements a family adds the variant with exactly this value and
+/// moves its row out of these tables; the numbering is written down in the crate README.
+pub const RESERVED_COMMAND_IDS: &[(u32, &str)] = &[
+    (18, "ExtrudeCrv"),
+    (23, "Loft"),
+    (24, "FilletEdge"),
+    (25, "ChamferEdge"),
+];
+
+/// Effect kinds reserved alongside [`RESERVED_COMMAND_IDS`]; no session emits one yet.
+pub const RESERVED_EFFECT_KINDS: &[(u32, &str)] = &[
+    (19, "ExtrudeCrv"),
+    (25, "CreateLoft"),
+    (26, "FilletEdges"),
+    (27, "ChamferEdges"),
+];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u32)]
@@ -464,6 +629,36 @@ pub enum EffectKind {
     /// Rigid scaling copies (#226): `nc_session_effect_points` gives the scale matrix's four
     /// columns; each copy translates by the image of its bounding-box centre. APPLIED(names).
     CopyRigidTransformed = 14,
+    /// One exact regular polygon (#321, center Inscribed/Circumscribed): `nc_session_effect_points`
+    /// gives `{center, frame x axis, frame y axis, {radius, sides, inscribed_flag}}`;
+    /// the reply/claim `point` is `center`.
+    CreatePolygon = 20,
+    /// One exact closed polygon polyline (#321, Edge or Star): `nc_session_effect_points`
+    /// gives the closed world vertices (`n + 1` for Edge, `2*n + 1` for Star);
+    /// the reply/claim `point` is the first vertex.
+    CreatePolygonPolyline = 21,
+    /// Exact Boolean union (#228): ordered deduplicated operand names via `nc_session_effect_names`;
+    /// `point` = `[operands.len(), delete_input, 0.0]`.
+    BooleanUnion = 22,
+    /// Exact Boolean difference (#228): targets followed by cutters via `nc_session_effect_names`;
+    /// `point` = `[target_count, delete_input, delete_cutters]`.
+    BooleanDifference = 23,
+    /// Exact Boolean intersection (#228): ordered deduplicated operand names via
+    /// `nc_session_effect_names`; `point` = `[operands.len(), delete_input, 0.0]`.
+    BooleanIntersection = 24,
+    /// One exact box (#487): `nc_session_effect_points` gives `{corner1, corner2, [height, 0, 0],
+    /// plane.origin, plane.x, plane.y, plane.z}`; the reply/claim `point` is `corner1`.
+    CreateBox = 15,
+    /// One exact cylinder (#488): `nc_session_effect_points` gives the centre, the frame's
+    /// x and y axes and `[radius, height, 0]`; the reply/claim `point` is the centre.
+    CreateCylinder = 16,
+    /// One exact rational arc (#322): `nc_session_effect_points` gives `[start, on_arc, end]`
+    /// in world coordinates; the reply/claim `point` is `start`.
+    CreateArc = 17,
+    /// One exact rational ellipse (#323): `nc_session_effect_points` gives
+    /// `[center, axis1, axis2]` (or `[center, axis1, axis2, focus1, focus2]` when
+    /// `FromFoci` + `MarkFoci=Yes`); the reply/claim `point` is `center`.
+    CreateEllipse = 18,
     /// A non-catalog command's `execute`; Rust-level only, never on the C ABI.
     Execute = 1000,
 }
@@ -484,9 +679,50 @@ pub enum Payload {
     CopyTransformed(Vec<String>, [[f64; 3]; 4], Vec<[f64; 3]>),
     /// Centre, radius and the frame's x and y axes (the active CPlane's).
     CreateCircle([f64; 3], f64, [[f64; 3]; 2], bool),
+    /// First corner, second corner, height and the active CPlane when the height arrived.
+    CreateBox([f64; 3], [f64; 3], f64, CPlane),
+    /// Centre, radius, height and the frame's x and y axes (the active CPlane's).
+    CreateCylinder([f64; 3], f64, f64, [[f64; 3]; 2]),
+    /// Arc start, a point on the arc and end, world coordinates (#322).
+    CreateArc([f64; 3], [f64; 3], [f64; 3]),
     /// Names and the scale matrix's columns for Rigid scaling in place / copied (#226).
     RigidTransformObjects(Vec<String>, [[f64; 3]; 4]),
     CopyRigidTransformed(Vec<String>, [[f64; 3]; 4]),
+    /// Center-mode regular polygon: center, oriented x/y axes, planar radius, side count, inscribed.
+    CreatePolygon {
+        center: [f64; 3],
+        x: [f64; 3],
+        y: [f64; 3],
+        radius: f64,
+        sides: u32,
+        inscribed: bool,
+    },
+    /// Edge or Star closed polygon polyline vertices, side count, and whether it is a star.
+    CreatePolygonPolyline {
+        points: Vec<[f64; 3]>,
+        sides: u32,
+        star: bool,
+    },
+    /// Ordered deduplicated operands and validated DeleteInput flag (#228).
+    BooleanUnion {
+        operands: Vec<String>,
+        delete_input: bool,
+    },
+    /// Targets followed by cutters (disjoint from targets), split at `target_count`,
+    /// with validated deletion flags (`delete_cutters` implies `delete_input`) (#228).
+    BooleanDifference {
+        names: Vec<String>,
+        target_count: usize,
+        delete_input: bool,
+        delete_cutters: bool,
+    },
+    /// Ordered deduplicated operands across both sets and validated DeleteInput flag (#228).
+    BooleanIntersection {
+        operands: Vec<String>,
+        delete_input: bool,
+    },
+    /// Exact world-space ellipse (center, axis1, axis2) and optional focus markers.
+    CreateEllipse(ellipse::EllipseGeometry),
     Execute(Vec<Arg>),
 }
 
@@ -518,6 +754,15 @@ impl Effect {
             Payload::CreateCircle(..) => EffectKind::CreateCircle,
             Payload::RigidTransformObjects(..) => EffectKind::RigidTransformObjects,
             Payload::CopyRigidTransformed(..) => EffectKind::CopyRigidTransformed,
+            Payload::CreatePolygon { .. } => EffectKind::CreatePolygon,
+            Payload::CreatePolygonPolyline { .. } => EffectKind::CreatePolygonPolyline,
+            Payload::BooleanUnion { .. } => EffectKind::BooleanUnion,
+            Payload::BooleanDifference { .. } => EffectKind::BooleanDifference,
+            Payload::BooleanIntersection { .. } => EffectKind::BooleanIntersection,
+            Payload::CreateBox(..) => EffectKind::CreateBox,
+            Payload::CreateCylinder(..) => EffectKind::CreateCylinder,
+            Payload::CreateArc(..) => EffectKind::CreateArc,
+            Payload::CreateEllipse(..) => EffectKind::CreateEllipse,
             Payload::Execute(_) => EffectKind::Execute,
         }
     }
@@ -674,6 +919,71 @@ pub struct Session {
     frame: [[f64; 3]; 2],
     /// Circle (#220): mode, size-mode and Vertical state.
     circle: CircleState,
+    /// The active CPlane at the latest input (used by `Polygon` for planar projection).
+    cplane: CPlane,
+    /// `Polygon` family state (#321).
+    polygon: PolygonState,
+    /// Box: signed typed length (from "Other corner of base or length:") and width.
+    box_length: Option<f64>,
+    box_width: Option<f64>,
+    /// Cylinder (#488): per-session sticky `(radius, height)` defaults supplied by the host
+    /// (first-use defaults `(1.0, 5.0)`, MEASURED research_all_13 #035 / research_preview_14 P03).
+    cylinder_sticky: (f64, f64),
+    /// Cylinder (#488): true while `Diameter` size mode is active at the size step.
+    cylinder_diameter: bool,
+    /// Active `Arc` native construction flow (#322).
+    arc_flow: crate::arc::ArcFlow,
+    /// Active construction mode for `Ellipse` (#323).
+    ellipse_mode: ellipse::Mode,
+}
+
+fn cylinder_descriptor(diameter: bool) -> Arc<Descriptor> {
+    static CYLINDER_RADIUS: OnceLock<Arc<Descriptor>> = OnceLock::new();
+    static CYLINDER_DIAMETER: OnceLock<Arc<Descriptor>> = OnceLock::new();
+    let build = |diameter_mode: bool| {
+        let mode = |name: &str| OptionSpec {
+            name: name.into(),
+            kind: OptionKind::Mode,
+            default: None,
+        };
+        let size_step = if diameter_mode {
+            "Diameter:"
+        } else {
+            "Radius:"
+        };
+        let size_opt = if diameter_mode { "Radius" } else { "Diameter" };
+        Arc::new(Descriptor {
+            name: "Cylinder".into(),
+            steps: vec![
+                ("Base of cylinder:".into(), StepKind::Point),
+                (size_step.into(), StepKind::Distance),
+                ("End of cylinder:".into(), StepKind::Distance),
+            ],
+            variable_points: false,
+            options: vec![
+                mode(size_opt),
+                mode("Circumference"),
+                mode("Area"),
+                mode("Vertical"),
+                mode("AroundCurve"),
+                mode("ProjectOsnap"),
+                mode("2Point"),
+                mode("3Point"),
+                mode("Tangent"),
+                mode("FitPoints"),
+            ],
+            preselect_names: 0,
+            cancel_on_empty_set: false,
+            silent_empty_cancel: false,
+            mode_switches: Vec::new(),
+            step_options: Vec::new(),
+        })
+    };
+    if diameter {
+        CYLINDER_DIAMETER.get_or_init(|| build(true)).clone()
+    } else {
+        CYLINDER_RADIUS.get_or_init(|| build(false)).clone()
+    }
 }
 
 pub const MAX_TEXT: usize = 4096;
@@ -718,8 +1028,37 @@ impl Session {
             mirror_plane: None,
             frame: [ctx.cplane.x, ctx.cplane.y],
             circle: CircleState::default(),
+            cplane: ctx.cplane,
+            polygon: PolygonState::default(),
+            box_length: None,
+            box_width: None,
+            cylinder_sticky: (1.0, 5.0),
+            cylinder_diameter: false,
+            arc_flow: crate::arc::ArcFlow::Center,
+            ellipse_mode: ellipse::Mode::Default,
         };
         session.after(0, step)
+    }
+
+    /// Set per-session Cylinder sticky `(radius, height)` defaults supplied by the host
+    /// (single source of truth while the host compatibility path exists, #488).
+    pub fn set_cylinder_sticky(&self, radius: f64, height: f64) -> Result<Self, Error> {
+        if self.state == State::Finished {
+            return Err(Error::Closed);
+        }
+        if let State::Awaiting(_) = self.state {
+            return Err(Error::Busy);
+        }
+        if self.command != Some(CommandId::Cylinder) {
+            return Err(Error::Unsupported);
+        }
+        if !radius.is_finite() || radius <= 0.0 || !height.is_finite() || height <= 0.0 {
+            return Err(Error::Malformed);
+        }
+        Ok(Self {
+            cylinder_sticky: (radius, height),
+            ..self.clone()
+        })
     }
 
     pub fn command(&self) -> Option<CommandId> {
@@ -738,6 +1077,14 @@ impl Session {
         self.state == State::Finished
     }
 
+    /// Snapshot of live `Polygon` session state for host preview/UI constraint glue.
+    pub fn polygon_state(&self) -> Result<polygon::StateSnapshot, Error> {
+        if self.command != Some(CommandId::Polygon) {
+            return Err(Error::Unsupported);
+        }
+        Ok(self.polygon.snapshot(&self.protocol))
+    }
+
     fn name(&self) -> &str {
         &self.protocol.descriptor().name
     }
@@ -754,7 +1101,16 @@ impl Session {
             _ => None,
         };
         let prompt = if self.state == State::Active {
-            self.protocol.prompt_with_base(self.first_prompt())
+            if self.command == Some(CommandId::Polygon) {
+                self.protocol.prompt_with_base_and_options(
+                    self.polygon.step_prompt(&self.protocol),
+                    Some(&polygon::SHOWN_OPTIONS),
+                )
+            } else {
+                let dynamic = self.cylinder_prompt();
+                self.protocol
+                    .prompt_with_base(dynamic.as_deref().or_else(|| self.first_prompt()))
+            }
         } else {
             String::new()
         };
@@ -845,6 +1201,94 @@ impl Session {
                             return (self, reply);
                         }
                     },
+                    Some(CommandId::Polygon) => {
+                        match self.polygon.build_effect(&self.protocol, &self.cplane) {
+                            Ok(payload) => payload,
+                            Err(reason) => {
+                                self.state = State::Finished;
+                                let reply = self.reply(
+                                    request,
+                                    Transition::Cancelled,
+                                    Some(reason),
+                                    clear_selection,
+                                );
+                                return (self, reply);
+                            }
+                        }
+                    }
+                    Some(CommandId::Arc) => {
+                        match crate::arc::compute_arc(
+                            self.arc_flow,
+                            &self.protocol.args,
+                            self.normal,
+                        ) {
+                            Ok([start, on_arc, end]) => Payload::CreateArc(start, on_arc, end),
+                            Err(reason) => {
+                                self.state = State::Finished;
+                                let reply = self.reply(
+                                    request,
+                                    Transition::Cancelled,
+                                    Some(reason),
+                                    clear_selection,
+                                );
+                                return (self, reply);
+                            }
+                        }
+                    }
+                    Some(CommandId::Ellipse) => {
+                        let mark_foci = matches!(
+                            self.protocol.option_value("MarkFoci"),
+                            Some(Value::Bool(true))
+                        );
+                        match ellipse::build(
+                            self.ellipse_mode,
+                            &self.protocol.args,
+                            &self.cplane,
+                            mark_foci,
+                        ) {
+                            Ok(geom) => Payload::CreateEllipse(geom),
+                            Err(reason) => {
+                                self.state = State::Finished;
+                                let reply = self.reply(
+                                    request,
+                                    Transition::Cancelled,
+                                    Some(reason),
+                                    clear_selection,
+                                );
+                                return (self, reply);
+                            }
+                        }
+                    }
+                    Some(CommandId::Box) => match self.box_payload() {
+                        Ok(payload) => payload,
+                        Err(reason) => {
+                            // MEASURED `BoxCmd.execute`: positive-height and zero-area refusals
+                            // END the command (done=True) rather than re-prompting.
+                            self.state = State::Finished;
+                            let reply = self.reply(
+                                request,
+                                Transition::Cancelled,
+                                Some(reason),
+                                clear_selection,
+                            );
+                            return (self, reply);
+                        }
+                    },
+                    Some(CommandId::Cylinder) => match self.cylinder() {
+                        Ok(payload) => payload,
+                        Err(reason) => {
+                            // MEASURED `CylinderCmd.execute`: "Radius and height must be positive"
+                            // ENDS the command (done=True) rather than re-prompting.
+                            self.state = State::Finished;
+                            let reply = self.reply(
+                                request,
+                                Transition::Cancelled,
+                                Some(reason),
+                                clear_selection,
+                            );
+                            return (self, reply);
+                        }
+                    },
                     Some(c @ (CommandId::Rotate | CommandId::Scale | CommandId::Mirror)) => {
                         match self.transform(c) {
                             Ok(Some((m, defining))) => {
@@ -889,6 +1333,23 @@ impl Session {
                             }
                         }
                     }
+                    Some(
+                        c @ (CommandId::BooleanUnion
+                        | CommandId::BooleanDifference
+                        | CommandId::BooleanIntersection),
+                    ) => match self.boolean(c) {
+                        Ok(payload) => payload,
+                        Err(reason) => {
+                            self.state = State::Finished;
+                            let reply = self.reply(
+                                request,
+                                Transition::Cancelled,
+                                Some(reason),
+                                clear_selection,
+                            );
+                            return (self, reply);
+                        }
+                    },
                     None => Payload::Execute(self.protocol.args.clone()),
                 };
                 let effect = Effect {
@@ -955,8 +1416,35 @@ impl Session {
             return (self.protocol.step_index == 2 && !self.copies.is_empty())
                 .then_some("Point to copy to. Press Enter when done:");
         }
+        if self.command == Some(CommandId::Box)
+            && self.box_length.is_some()
+            && self.box_width.is_none()
+        {
+            return Some("Width. Press Enter to use length:");
+        }
+        if self.command == Some(CommandId::Arc) {
+            return crate::arc::step_prompt(self.arc_flow, self.protocol.step_index);
+        }
+        if self.command == Some(CommandId::Ellipse) {
+            return ellipse::step_prompt(self.ellipse_mode, self.protocol.step_index);
+        }
         (self.command == Some(CommandId::Line) && self.protocol.step_index == 0 && both)
             .then_some("Middle of line:")
+    }
+
+    /// MEASURED (research_all_13 #035, research_preview_14 P03): show `<r:.3f>` at the
+    /// default Radius step (suppressed in Diameter mode) and `<h:.3f>` at the End step.
+    fn cylinder_prompt(&self) -> Option<String> {
+        if self.command != Some(CommandId::Cylinder) {
+            return None;
+        }
+        match self.protocol.step_index {
+            1 if !self.cylinder_diameter => {
+                Some(format!("Radius <{:.3}>:", self.cylinder_sticky.0))
+            }
+            2 => Some(format!("End of cylinder <{:.3}>:", self.cylinder_sticky.1)),
+            _ => None,
+        }
     }
 
     /// The affine matrix (columns) of Rotate/Scale/Mirror from the collected answers, with
@@ -1483,11 +1971,310 @@ impl Session {
         }
     }
 
+    /// MEASURED `_LengthWidthMixin._corner2`: second corner from either a picked corner or
+    /// typed length + width in `plane`.
+    fn box_corner2(&self, c1: [f64; 3], plane: &CPlane) -> [f64; 3] {
+        if let (Some(length), Some(width)) = (self.box_length, self.box_width) {
+            return [
+                c1[0] + length * plane.x[0] + width * plane.y[0],
+                c1[1] + length * plane.x[1] + width * plane.y[1],
+                c1[2] + length * plane.x[2] + width * plane.y[2],
+            ];
+        }
+        match self.protocol.args.get(1) {
+            Some(Arg::Point(c2)) => *c2,
+            _ => unreachable!("Box's second base argument is a corner point or length/width"),
+        }
+    }
+
+    /// MEASURED `BoxCmd` steps 1..3 (other corner or length, optional width, height).
+    fn box_step(&mut self, input: Input, ctx: &Context) -> Step {
+        let stay = |message: Option<String>| Step {
+            message,
+            next: Next::Continue,
+            clear_selection: false,
+        };
+        let finish = |message: Option<String>| Step {
+            message,
+            next: Next::Finish,
+            clear_selection: false,
+        };
+        let Some(&Arg::Point(c1)) = self.protocol.args.first() else {
+            unreachable!("Box's first step is a corner point")
+        };
+        let cursor = match input {
+            Input::TextWithCursor(_, p) => Some(p),
+            _ => None,
+        };
+        let typed = match input {
+            Input::Text(t) | Input::TextWithCursor(t, _) => crate::protocol::strip(t),
+            _ => "",
+        };
+        let is_blank = matches!(input, Input::Enter)
+            || (matches!(input, Input::Text(_) | Input::TextWithCursor(..)) && typed.is_empty());
+
+        // Step 1b: "Width. Press Enter to use length:"
+        if let (Some(length), None) = (self.box_length, self.box_width) {
+            if is_blank {
+                let w = length.abs() * cursor_sign(cursor, c1, ctx.cplane.y);
+                self.box_width = Some(w);
+                self.protocol.args.push(Arg::Number(length));
+                self.protocol.step_index = 2;
+                return stay(None);
+            }
+            let width = match input {
+                Input::Point(p) => dot(sub(p, c1), ctx.cplane.y),
+                _ => match text::parse_number(typed, ctx.model_unit) {
+                    Ok(v) => v * cursor_sign(cursor, c1, ctx.cplane.y),
+                    Err(_) => match text::parse_point(typed, &ctx.cplane, Some(c1), ctx.model_unit)
+                    {
+                        Ok(p) => dot(sub(p, c1), ctx.cplane.y),
+                        Err(e) => return stay(Some(e)),
+                    },
+                },
+            };
+            if width.abs() < 1e-12 {
+                return stay(Some("Box: the width must not be zero".into()));
+            }
+            self.box_width = Some(width);
+            self.protocol.args.push(Arg::Number(length));
+            self.protocol.step_index = 2;
+            return stay(None);
+        }
+
+        // Step 1: "Other corner of base or length:"
+        if self.protocol.step_index == 1 {
+            if is_blank {
+                return finish(Some("Box cancelled".into()));
+            }
+            if let Input::Point(p) = input {
+                self.protocol.args.push(Arg::Point(p));
+                self.protocol.step_index = 2;
+                return stay(None);
+            }
+            if let Ok(value) = text::parse_number(typed, ctx.model_unit) {
+                if value.abs() < 1e-12 {
+                    return stay(Some("Box: the length must not be zero".into()));
+                }
+                self.box_length = Some(value * cursor_sign(cursor, c1, ctx.cplane.x));
+                return stay(None);
+            }
+            return match text::parse_point(typed, &ctx.cplane, Some(c1), ctx.model_unit) {
+                Ok(c2) => {
+                    self.protocol.args.push(Arg::Point(c2));
+                    self.protocol.step_index = 2;
+                    stay(None)
+                }
+                Err(e) => stay(Some(e)),
+            };
+        }
+
+        // Step 2: "Height. Press Enter to use width:"
+        if is_blank {
+            let c2 = self.box_corner2(c1, &ctx.cplane);
+            let width = dot(sub(c2, c1), ctx.cplane.y).abs();
+            if !width.is_finite() {
+                return finish(Some("Box: the box is not finite".into()));
+            }
+            if width > 0.0 {
+                self.protocol.args.push(Arg::Number(width));
+                self.protocol.step_index = 3;
+                return Step {
+                    message: None,
+                    next: Next::Execute,
+                    clear_selection: false,
+                };
+            }
+            return finish(Some("Box cancelled".into()));
+        }
+        let base = self
+            .protocol
+            .args
+            .iter()
+            .rev()
+            .find_map(|a| match a {
+                Arg::Point(p) => Some(*p),
+                _ => None,
+            })
+            .unwrap_or(c1);
+        let height = match input {
+            Input::Point(p) => text::dist(base, p),
+            _ => match text::parse_number(typed, ctx.model_unit) {
+                Ok(v) => v,
+                Err(_) => match text::parse_point(typed, &ctx.cplane, Some(base), ctx.model_unit) {
+                    Ok(p) => text::dist(base, p),
+                    Err(e) => return stay(Some(e)),
+                },
+            },
+        };
+        self.protocol.args.push(Arg::Number(height));
+        self.protocol.step_index = 3;
+        Step {
+            message: None,
+            next: Next::Execute,
+            clear_selection: false,
+        }
+    }
+
+    /// MEASURED `BoxCmd.execute`: positive height, then zero-area refusal; OURS: non-finite
+    /// corners, height or plane are refused, never published.
+    fn box_payload(&self) -> Result<Payload, String> {
+        let (Some(Arg::Point(c1)), Some(Arg::Number(height))) =
+            (self.protocol.args.first(), self.protocol.args.get(2))
+        else {
+            unreachable!("Box collects first corner, base and height")
+        };
+        let height = *height;
+        let plane = self.cplane;
+        let finite3 = |v: &[f64; 3]| v.iter().all(|c| c.is_finite());
+        let plane_ok =
+            finite3(&plane.origin) && finite3(&plane.x) && finite3(&plane.y) && finite3(&plane.z);
+        let c2 = self.box_corner2(*c1, &plane);
+        if !height.is_finite() || !finite3(c1) || !finite3(&c2) || !plane_ok {
+            return Err("Box: the box is not finite".into());
+        }
+        if height <= 0.0 {
+            return Err("Height must be positive".into());
+        }
+        let [u1, v1, _] = plane.from_world(*c1);
+        let [u2, v2, _] = plane.from_world(c2);
+        if !u1.is_finite() || !v1.is_finite() || !u2.is_finite() || !v2.is_finite() {
+            return Err("Box: the box is not finite".into());
+        }
+        if (u1 - u2).abs() < 1e-9 || (v1 - v2).abs() < 1e-9 {
+            return Err(
+                "Box: the two corners must differ in both directions -- that rectangle would have no area"
+                    .into(),
+            );
+        }
+        Ok(Payload::CreateBox(*c1, c2, height, plane))
+    }
+
+    /// MEASURED (research_all_13 #035, research_preview_14 P03): default base ->
+    /// radius/diameter -> height. `typed <= 0` or `height <= 0` ends with "Radius and
+    /// height must be positive"; otherwise the base circle lies in the active CPlane at
+    /// `center` and extends `height` along its normal.
+    fn cylinder(&self) -> Result<Payload, String> {
+        let (Some(Arg::Point(center)), Some(Arg::Number(typed)), Some(Arg::Number(height))) = (
+            self.protocol.args.first(),
+            self.protocol.args.get(1),
+            self.protocol.args.get(2),
+        ) else {
+            unreachable!("Cylinder's steps are a point and two distances")
+        };
+        let (typed, height) = (*typed, *height);
+        if typed <= 0.0 || height <= 0.0 {
+            return Err("Radius and height must be positive".into());
+        }
+        let radius = if self.cylinder_diameter {
+            typed / 2.0
+        } else {
+            typed
+        };
+        let finite = |v: &[f64; 3]| v.iter().all(|c| c.is_finite());
+        if !radius.is_finite()
+            || !height.is_finite()
+            || !finite(center)
+            || !self.frame.iter().all(finite)
+        {
+            return Err("Cylinder: the cylinder is not finite".into());
+        }
+        Ok(Payload::CreateCylinder(*center, radius, height, self.frame))
+    }
+
     /// The single OBJECTS_MULTI set a selection command collected.
     fn object_set(&self) -> Vec<String> {
         match self.protocol.args.first() {
             Some(Arg::Names(names)) => names.clone(),
             _ => unreachable!("a selection command's only step is an object set"),
+        }
+    }
+
+    /// MEASURED `_BooleanCmd`: deduplicate operands in order, separate target/cutter sets
+    /// for Difference (stripping targets from cutters), enforce minimum operand counts,
+    /// and carry validated `DeleteInput`/`DeleteCutters` options into the typed payload.
+    fn boolean(&self, command: CommandId) -> Result<Payload, String> {
+        let delete_input = matches!(
+            self.protocol.option_value("DeleteInput"),
+            Some(Value::Bool(true))
+        );
+        let dedupe = |iter: &[String]| {
+            let mut out = Vec::new();
+            for name in iter {
+                if !out.contains(name) {
+                    out.push(name.clone());
+                }
+            }
+            out
+        };
+        let set_at = |i: usize| match self.protocol.args.get(i) {
+            Some(Arg::Names(names)) => names.as_slice(),
+            _ => &[],
+        };
+        match command {
+            CommandId::BooleanUnion => {
+                let operands = dedupe(set_at(0));
+                if operands.len() < 2 {
+                    return Err(format!(
+                        "{} needs at least two objects ({} given)",
+                        self.name(),
+                        operands.len()
+                    ));
+                }
+                Ok(Payload::BooleanUnion {
+                    operands,
+                    delete_input,
+                })
+            }
+            CommandId::BooleanIntersection => {
+                let mut operands = dedupe(set_at(0));
+                for name in set_at(1) {
+                    if !operands.contains(name) {
+                        operands.push(name.clone());
+                    }
+                }
+                if operands.len() < 2 {
+                    return Err(format!(
+                        "{} needs at least two objects ({} given)",
+                        self.name(),
+                        operands.len()
+                    ));
+                }
+                Ok(Payload::BooleanIntersection {
+                    operands,
+                    delete_input,
+                })
+            }
+            CommandId::BooleanDifference => {
+                let targets = dedupe(set_at(0));
+                let mut cutters = Vec::new();
+                for name in set_at(1) {
+                    if !targets.contains(name) && !cutters.contains(name) {
+                        cutters.push(name.clone());
+                    }
+                }
+                if targets.is_empty() || cutters.is_empty() {
+                    return Err(format!(
+                        "{} needs target and cutter sets -- nothing changed",
+                        self.name()
+                    ));
+                }
+                let delete_cutters = delete_input
+                    && matches!(
+                        self.protocol.option_value("DeleteCutters"),
+                        Some(Value::Bool(true))
+                    );
+                let target_count = targets.len();
+                let mut names = targets;
+                names.extend(cutters);
+                Ok(Payload::BooleanDifference {
+                    names,
+                    target_count,
+                    delete_input,
+                    delete_cutters,
+                })
+            }
+            _ => Err(format!("{}: not a boolean command", self.name())),
         }
     }
 
@@ -1524,19 +2311,50 @@ impl Session {
     ) -> Result<(Self, Reply), Error> {
         self.admit(request, revision)?;
         match input {
-            Input::Point(p) if !p.iter().all(|v| v.is_finite()) => return Err(Error::Malformed),
-            Input::Text(t) if t.len() > MAX_TEXT || t.contains('\0') => {
+            Input::Point(p) | Input::TextWithCursor(_, p) if !p.iter().all(|v| v.is_finite()) => {
+                return Err(Error::Malformed)
+            }
+            Input::Text(t) | Input::TextWithCursor(t, _)
+                if t.len() > MAX_TEXT || t.contains('\0') =>
+            {
                 return Err(Error::Malformed)
             }
             _ => {}
         }
+        // OURS: only Box reads the live cursor; every other family sees the typed line.
+        let input = match input {
+            Input::TextWithCursor(t, _) if self.command != Some(CommandId::Box) => Input::Text(t),
+            other => other,
+        };
         let mut next = Self {
             last_request: request,
             revision,
             normal: ctx.cplane.z,
             frame: [ctx.cplane.x, ctx.cplane.y],
+            cplane: ctx.cplane,
             ..self.clone()
         };
+        if self.command == Some(CommandId::Polygon) {
+            let step = next.polygon.feed(&mut next.protocol, input, ctx)?;
+            return Ok(next.after(request, step));
+        }
+        if self.command == Some(CommandId::Ellipse) {
+            if let Input::Text(t) = input {
+                if let Some(mode_name) = self.protocol.peek_mode(t, ctx) {
+                    let (new_mode, message) =
+                        ellipse::handle_mode(mode_name, !self.protocol.args.is_empty())?;
+                    if let Some(m) = new_mode {
+                        next.ellipse_mode = m;
+                    }
+                    let step = Step {
+                        message,
+                        next: Next::Continue,
+                        clear_selection: false,
+                    };
+                    return Ok(next.after(request, step));
+                }
+            }
+        }
         if let Some(hosted) = self.host_options() {
             if let Input::Text(t) = input {
                 if let Some(option) = self.protocol.peek_option(t, ctx) {
@@ -1560,6 +2378,40 @@ impl Session {
                         };
                         let step = Step {
                             message: Some(msg.into()),
+                            next: Next::Continue,
+                            clear_selection: false,
+                        };
+                        return Ok(next.after(request, step));
+                    }
+                    // MEASURED `SizeStepMixin.on_mode` for Cylinder: `Diameter` toggles the
+                    // size step to diameter (swapping the option to `Radius` so it toggles back).
+                    if self.command == Some(CommandId::Cylinder)
+                        && !self.cylinder_diameter
+                        && option == "Diameter"
+                    {
+                        next.cylinder_diameter = true;
+                        next.protocol.set_descriptor(cylinder_descriptor(true));
+                        let step = Step {
+                            message: Some(
+                                "Cylinder: size mode is now diameter -- type a diameter value at the next prompt."
+                                    .into(),
+                            ),
+                            next: Next::Continue,
+                            clear_selection: false,
+                        };
+                        return Ok(next.after(request, step));
+                    }
+                    if self.command == Some(CommandId::Cylinder)
+                        && self.cylinder_diameter
+                        && option == "Radius"
+                    {
+                        next.cylinder_diameter = false;
+                        next.protocol.set_descriptor(cylinder_descriptor(false));
+                        let step = Step {
+                            message: Some(
+                                "Cylinder: size mode is now radius -- type a radius value at the next prompt."
+                                    .into(),
+                            ),
                             next: Next::Continue,
                             clear_selection: false,
                         };
@@ -1598,6 +2450,22 @@ impl Session {
         if self.command == Some(CommandId::Scale) && self.protocol.step_index == 2 && blank {
             let step = next.protocol.feed_text("1", ctx);
             return Ok(next.after(request, step));
+        }
+        // MEASURED (research_all_13 #035, research_preview_14 P03): Enter at the
+        // default Radius step (not Diameter) or the End step accepts the sticky value.
+        if self.command == Some(CommandId::Cylinder) && blank {
+            if self.protocol.step_index == 1 && !self.cylinder_diameter {
+                let step = next
+                    .protocol
+                    .advance_arg(Arg::Number(next.cylinder_sticky.0));
+                return Ok(next.after(request, step));
+            }
+            if self.protocol.step_index == 2 {
+                let step = next
+                    .protocol
+                    .advance_arg(Arg::Number(next.cylinder_sticky.1));
+                return Ok(next.after(request, step));
+            }
         }
         if self.command == Some(CommandId::Circle) && input != Input::Cancel {
             // MEASURED `CircleCmd._feed`: a bare "diameter"/"radius" sets the size mode
@@ -1647,7 +2515,7 @@ impl Session {
                         let step = next.circle_vertical_at(pick, ctx);
                         return Ok(next.after(request, step));
                     }
-                    Input::Text(t) => {
+                    Input::Text(t) | Input::TextWithCursor(t, _) => {
                         let raw = crate::protocol::strip(t);
                         if raw.is_empty() {
                             return Ok(next.after(
@@ -1692,7 +2560,9 @@ impl Session {
             }
             let (mut step, event) = match input {
                 Input::Enter => next.protocol.feed_text_with_option_event("", ctx),
-                Input::Text(t) => next.protocol.feed_text_with_option_event(t, ctx),
+                Input::Text(t) | Input::TextWithCursor(t, _) => {
+                    next.protocol.feed_text_with_option_event(t, ctx)
+                }
                 Input::Point(p) => (next.protocol.feed_point(p).ok_or(Error::Unsupported)?, None),
                 Input::Cancel => unreachable!("handled above"),
             };
@@ -1722,6 +2592,13 @@ impl Session {
                 return Ok(next.after(request, step));
             }
         }
+        if self.command == Some(CommandId::Box)
+            && self.protocol.step_index >= 1
+            && input != Input::Cancel
+        {
+            let step = next.box_step(input, ctx);
+            return Ok(next.after(request, step));
+        }
         if self.command == Some(CommandId::Copy)
             && self.protocol.step_index == 2
             && input != Input::Cancel
@@ -1729,14 +2606,23 @@ impl Session {
             let step = next.copy_to(input, ctx);
             return Ok(next.after(request, step));
         }
-        let step = match input {
+        if self.command == Some(CommandId::Arc) {
+            if let Input::Text(t) = input {
+                if let Some(mode) = self.protocol.peek_mode(t, ctx) {
+                    let step =
+                        crate::arc::handle_mode(&mut next.arc_flow, &mut next.protocol, mode)?;
+                    return Ok(next.after(request, step));
+                }
+            }
+        }
+        let mut step = match input {
             Input::Cancel => Step {
                 message: Some(format!("{} cancelled", self.name())),
                 next: Next::Finish,
                 clear_selection: false,
             },
             Input::Enter => next.protocol.feed_text("", ctx),
-            Input::Text(t) => match self.host_mode(t, ctx) {
+            Input::Text(t) | Input::TextWithCursor(t, _) => match self.host_mode(t, ctx) {
                 // The host performs this mode: refuse before the start point (nothing
                 // changes) so it runs its compatibility path; afterwards answer exactly
                 // as Python's `on_mode` does.
@@ -1746,10 +2632,50 @@ impl Session {
                     next: Next::Continue,
                     clear_selection: false,
                 },
-                None => next.protocol.feed_text(t, ctx),
+                None => {
+                    let peeked = self.protocol.peek_option(t, ctx);
+                    let step = next.protocol.feed_text(t, ctx);
+                    // MEASURED `BooleanDifferenceCmd.on_option_set`: DeleteCutters=Yes
+                    // requires DeleteInput=Yes; refuse without changing DeleteCutters.
+                    if self.command == Some(CommandId::BooleanDifference)
+                        && peeked == Some("DeleteCutters")
+                        && matches!(
+                            next.protocol.option_value("DeleteCutters"),
+                            Some(Value::Bool(true))
+                        )
+                        && !matches!(
+                            next.protocol.option_value("DeleteInput"),
+                            Some(Value::Bool(true))
+                        )
+                    {
+                        next.protocol = self.protocol.clone();
+                        Step {
+                            message: Some(
+                                "BooleanDifference: DeleteCutters requires DeleteInput=Yes".into(),
+                            ),
+                            next: Next::Continue,
+                            clear_selection: false,
+                        }
+                    } else {
+                        step
+                    }
+                }
             },
             Input::Point(p) => next.protocol.feed_point(p).ok_or(Error::Unsupported)?,
         };
+        if self.command == Some(CommandId::Arc) && step.next == Next::Execute {
+            if let Some(reprompt) =
+                crate::arc::validate_angle_step(next.arc_flow, &mut next.protocol)
+            {
+                step = reprompt;
+            }
+        }
+        if self.command == Some(CommandId::Ellipse)
+            && step.next == Next::Continue
+            && next.protocol.args.len() >= ellipse::step_count(next.ellipse_mode)
+        {
+            step.next = Next::Execute;
+        }
         Ok(next.after(request, step))
     }
 
@@ -1765,6 +2691,7 @@ impl Session {
                 "UseLastDirection",
             ],
             CommandId::Circle => &CIRCLE_HOST_OPTIONS,
+            CommandId::Cylinder => &CYLINDER_HOST_OPTIONS,
             _ => return None,
         })
     }
@@ -1864,7 +2791,7 @@ impl Session {
                         clear_selection: false,
                     }))
                 }
-                Input::Text(t) => {
+                Input::Text(t) | Input::TextWithCursor(t, _) => {
                     if let Some(step) = self.protocol.feed_option(t, ctx) {
                         return Ok(Some(step));
                     }
@@ -1960,7 +2887,14 @@ impl Session {
             | Payload::TransformObjects(names, ..)
             | Payload::CopyTransformed(names, ..)
             | Payload::RigidTransformObjects(names, _)
-            | Payload::CopyRigidTransformed(names, _) => names,
+            | Payload::CopyRigidTransformed(names, _)
+            | Payload::BooleanUnion {
+                operands: names, ..
+            }
+            | Payload::BooleanDifference { names, .. }
+            | Payload::BooleanIntersection {
+                operands: names, ..
+            } => names,
             _ => &[],
         })
     }
@@ -1991,8 +2925,77 @@ impl Session {
             Payload::CreateCircle(center, radius, [x, y], _) => {
                 vec![center, x, y, [radius, 0.0, 0.0]]
             }
+            Payload::CreatePolygon {
+                center,
+                x,
+                y,
+                radius,
+                sides,
+                inscribed,
+            } => vec![
+                center,
+                x,
+                y,
+                [radius, sides as f64, if inscribed { 1.0 } else { 0.0 }],
+            ],
+            Payload::CreatePolygonPolyline { ref points, .. } => points.clone(),
+            Payload::BooleanUnion {
+                ref operands,
+                delete_input,
+            }
+            | Payload::BooleanIntersection {
+                ref operands,
+                delete_input,
+            } => vec![[
+                operands.len() as f64,
+                f64::from(u8::from(delete_input)),
+                0.0,
+            ]],
+            Payload::BooleanDifference {
+                target_count,
+                delete_input,
+                delete_cutters,
+                ..
+            } => vec![[
+                target_count as f64,
+                f64::from(u8::from(delete_input)),
+                f64::from(u8::from(delete_cutters)),
+            ]],
+            Payload::CreateBox(c1, c2, height, plane) => vec![
+                c1,
+                c2,
+                [height, 0.0, 0.0],
+                plane.origin,
+                plane.x,
+                plane.y,
+                plane.z,
+            ],
+            Payload::CreateCylinder(center, radius, height, [x, y]) => {
+                vec![center, x, y, [radius, height, 0.0]]
+            }
+            Payload::CreateArc(start, on_arc, end) => vec![start, on_arc, end],
+            Payload::CreateEllipse(geom) => match geom.foci {
+                Some([f1, f2]) => vec![geom.center, geom.axis1, geom.axis2, f1, f2],
+                None => vec![geom.center, geom.axis1, geom.axis2],
+            },
             _ => Vec::new(),
         })
+    }
+
+    /// The world points collected so far in this session (read-only, for host preview).
+    pub fn preview_points(&self) -> Result<Vec<[f64; 3]>, Error> {
+        if self.state == State::Finished {
+            return Err(Error::Closed);
+        }
+        Ok(self
+            .protocol
+            .args
+            .iter()
+            .filter_map(|a| match a {
+                Arg::Point(p) => Some(*p),
+                _ => None,
+            })
+            .collect())
     }
 
     /// Accept the host's outcome for the pending effect.
@@ -2020,9 +3023,30 @@ impl Session {
         };
         let creates = matches!(
             pending.kind(),
-            EffectKind::CreatePoint | EffectKind::CreateLine | EffectKind::CreateCircle
+            EffectKind::CreatePoint
+                | EffectKind::CreateLine
+                | EffectKind::CreateCircle
+                | EffectKind::CreatePolygon
+                | EffectKind::CreatePolygonPolyline
+                | EffectKind::CreateBox
+                | EffectKind::CreateCylinder
+                | EffectKind::CreateArc
+                | EffectKind::CreateEllipse
         );
         let (transition, message) = match outcome {
+            Outcome::Applied { revision, text } if pending.kind().is_boolean() => {
+                // Boolean creation publishes at least one exact solid: revision must advance
+                // and `text` is the created display names joined by ", ".
+                if revision <= pending.base_revision
+                    || !valid_text(text)
+                    || text.is_empty()
+                    || text.split(", ").any(str::is_empty)
+                {
+                    return Err(Error::Malformed);
+                }
+                next.revision = revision;
+                (Transition::Done, format!("Created {text}"))
+            }
             Outcome::Applied { revision, text }
                 if matches!(
                     pending.kind(),
@@ -2129,20 +3153,45 @@ impl Session {
                     return Err(Error::Malformed);
                 }
                 next.revision = revision;
-                let message = if let Payload::CreateCircle(_, radius, _, vertical) = pending.payload
-                {
-                    if vertical {
+                let message = match &pending.payload {
+                    Payload::CreateCircle(_, radius, _, true) => {
                         // MEASURED `CircleCmd._vertical_circle_at`:
                         // f"Created {display_name} (vertical, r={_num(r)})".
-                        format!("Created {text} (vertical, r={})", text::format_num(radius))
-                    } else {
-                        // MEASURED `CircleCmd.execute`: f"Created {name} (r={radius:g})".
-                        format!("Created {text} (r={})", text::format_g(radius))
+                        format!("Created {text} (vertical, r={})", text::format_num(*radius))
                     }
-                } else if creates {
-                    format!("Created {text}")
-                } else {
-                    text.to_owned()
+                    Payload::CreateCircle(_, radius, _, false) => {
+                        // MEASURED `CircleCmd.execute`: f"Created {name} (r={radius:g})".
+                        format!("Created {text} (r={})", text::format_g(*radius))
+                    }
+                    Payload::CreatePolygon { radius, sides, .. } => {
+                        // MEASURED `PolygonCmd.execute`: f"Created {name} ({sides} sides, r={radius:g})".
+                        format!(
+                            "Created {text} ({sides} sides, r={})",
+                            text::format_g(*radius)
+                        )
+                    }
+                    Payload::CreatePolygonPolyline {
+                        sides, star: true, ..
+                    } => {
+                        format!("Created {text} ({sides}-point star)")
+                    }
+                    Payload::CreatePolygonPolyline {
+                        sides, star: false, ..
+                    } => {
+                        format!("Created {text} ({sides} sides, by edge)")
+                    }
+                    Payload::CreateEllipse(geom) => {
+                        // MEASURED `EllipseCmd.execute`: f"Created {display_name} (a={la:g}, b={lb:g})".
+                        let la = text::dist(geom.center, geom.axis1);
+                        let lb = text::dist(geom.center, geom.axis2);
+                        format!(
+                            "Created {text} (a={}, b={})",
+                            text::format_g(la),
+                            text::format_g(lb)
+                        )
+                    }
+                    _ if creates => format!("Created {text}"),
+                    _ => text.to_owned(),
                 };
                 (Transition::Done, message)
             }
@@ -2151,12 +3200,21 @@ impl Session {
                 if revision != pending.base_revision || !valid_text(reason) {
                     return Err(Error::Malformed);
                 }
-                let reason = if reason.is_empty() {
-                    "the document refused the change"
+                if pending.kind().is_boolean() {
+                    let message = if reason.is_empty() {
+                        "Boolean failed: the document refused the change -- nothing changed".into()
+                    } else {
+                        reason.to_owned()
+                    };
+                    (Transition::Failed, message)
                 } else {
-                    reason
-                };
-                (Transition::Failed, format!("Error: {reason}"))
+                    let reason = if reason.is_empty() {
+                        "the document refused the change"
+                    } else {
+                        reason
+                    };
+                    (Transition::Failed, format!("Error: {reason}"))
+                }
             }
             Outcome::Cancelled { revision } => {
                 if revision != pending.base_revision {
@@ -2184,6 +3242,14 @@ impl EffectKind {
                 | Self::RigidTransformObjects
         )
     }
+
+    /// The exact Boolean command effects (#228).
+    pub fn is_boolean(self) -> bool {
+        matches!(
+            self,
+            Self::BooleanUnion | Self::BooleanDifference | Self::BooleanIntersection
+        )
+    }
 }
 
 fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
@@ -2193,6 +3259,19 @@ fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
 /// `cplane.dot` / `cplane.cross`, same evaluation order.
 fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+/// MEASURED `RectangleCmd._cursor_sign`: +1 / -1 depending on which side of `c1` the
+/// live cursor lies along `axis` (with no cursor, +1).
+fn cursor_sign(cursor: Option<[f64; 3]>, c1: [f64; 3], axis: [f64; 3]) -> f64 {
+    let Some(cursor) = cursor else {
+        return 1.0;
+    };
+    if dot(sub(cursor, c1), axis) < -1e-9 {
+        -1.0
+    } else {
+        1.0
+    }
 }
 
 fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
@@ -2296,6 +3375,19 @@ pub const LINE_HOST_MODES: [&str; 8] = [
 /// handed off at the plain Radius step only. Diameter, Circumference, Area, 2Point, 3Point
 /// and Vertical run natively (#220).
 pub const CIRCLE_HOST_OPTIONS: [&str; 4] = ["Deformable", "AroundCurve", "FitPoints", "Tangent"];
+
+/// MEASURED `CylinderCmd`: the construction modes and non-diameter size modes that stay
+/// on the host compatibility path (`Unsupported`, nothing changed). `Diameter`/`Radius`
+/// are native; `Tangent` and `ProjectOsnap` keep refusing by name natively.
+pub const CYLINDER_HOST_OPTIONS: [&str; 7] = [
+    "Circumference",
+    "Area",
+    "Vertical",
+    "AroundCurve",
+    "2Point",
+    "3Point",
+    "FitPoints",
+];
 
 enum LineEnd {
     Line([f64; 3], [f64; 3]),

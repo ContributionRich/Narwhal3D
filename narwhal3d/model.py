@@ -655,6 +655,11 @@ def _sdk_original_table():
         "vector3d_type": r3.Vector3d,
         "vector3d_init": vars(r3.Vector3d)["__init__"],
         "plane_to_plane": r3.Transform.PlaneToPlane,
+        "arc_type": r3.Arc,
+        "arc_init": vars(r3.Arc)["__init__"],
+        "arc_to_nurbs": r3.NurbsCurve.CreateFromArc,
+        "transform_type": r3.Transform,
+        "transform_identity": r3.Transform.Identity,
     }
 
 

@@ -848,6 +848,8 @@ PURE_SUITES=(
     spike/test_rectangle_plane_around_curve.py
     spike/test_circle_modes.py
     spike/test_plane_through_pt.py
+    spike/test_ellipse_native.py
+    spike/test_arc_native.py
     spike/review_v4/test_curve_degree.py
     spike/test_polygon_behavior.py
     spike/test_helix.py
