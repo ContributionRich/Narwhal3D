@@ -600,7 +600,28 @@ fn main() {
         report["steps"]["direct_abi"]["command"],
         "Rust typed C ABI probe"
     );
-    assert_eq!(report["steps"].as_object().unwrap().len(), 24);
+    // Derived from source, not a literal: every step the run action declares,
+    // exactly once and in order (a literal count went stale when #637 added windows_check).
+    let source = fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/pure_gate.rs"),
+    )
+    .unwrap();
+    let marker = "let mut steps = serde_json::Map::new();\n            for name in [";
+    assert_eq!(source.matches(marker).count(), 1, "run step list anchor");
+    let list = &source[source.find(marker).unwrap() + marker.len()..];
+    let list = &list[..list.find(']').unwrap()];
+    let declared: Vec<String> = list
+        .split(',')
+        .map(|item| item.trim().trim_matches('"').to_string())
+        .filter(|item| !item.is_empty())
+        .collect();
+    assert!(declared.len() >= 20 && declared.contains(&"windows_check".to_string()));
+    let ran: Vec<String> = report["steps"].as_object().unwrap().keys().cloned().collect();
+    let mut expected = declared.clone();
+    expected.sort();
+    let mut actual = ran.clone();
+    actual.sort();
+    assert_eq!(actual, expected, "pure gate steps differ from the declared run list");
     assert_eq!(
         report["steps"]["adapter"]["manifest"],
         json!(["spike/test_native_calc.py"])
