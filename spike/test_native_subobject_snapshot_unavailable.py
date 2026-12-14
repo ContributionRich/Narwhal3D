@@ -47,7 +47,6 @@ def test_library_name_is_whole_filename():
     expected = {
         "win32": "narwhal_ui_core.dll",
         "linux": "libnarwhal_ui_core.so",
-        "darwin": "libnarwhal_ui_core.dylib",
     }[sys.platform]
     assert host.LIBRARY_NAME == expected
     assert len(host.LIBRARY_NAME) > 1

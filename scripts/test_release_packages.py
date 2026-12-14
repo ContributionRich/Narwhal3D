@@ -12,56 +12,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-import assemble_macos_release as mac
-
 
 class PackageTests(unittest.TestCase):
-
-    def test_mac_inventory_tracks_bytes_and_rejects_escaping_links(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            bundle = root / "App.app"
-            bundle.mkdir()
-            (bundle / "file").write_bytes(b"one")
-            before = mac.inventory(bundle)
-            (bundle / "file").write_bytes(b"two")
-            self.assertNotEqual(before, mac.inventory(bundle))
-            (bundle / "alias").symlink_to("file")
-            self.assertIn({"path": "alias", "link": "file"}, mac.inventory(bundle))
-            (root / "outside").write_text("not bundled")
-            (bundle / "escape").symlink_to("../outside")
-            with self.assertRaises(ValueError):
-                mac.inventory(bundle)
-
-    def test_macho_scan_does_not_hide_wrong_architectures(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            magic = [b"\xcf\xfa\xed\xfe", b"\xfe\xed\xfa\xcf", b"\xce\xfa\xed\xfe", b"\xfe\xed\xfa\xce",
-                     b"\xca\xfe\xba\xbe", b"\xbe\xba\xfe\xca", b"\xca\xfe\xba\xbf", b"\xbf\xba\xfe\xca"]
-            for i, header in enumerate(magic):
-                (root / str(i)).write_bytes(header + b"fixture")
-            (root / "text").write_text("not a binary")
-            self.assertEqual(len(list(mac.binaries(root))), 8)
-
-    def test_macho_dependency_and_minimum_os_gates(self):
-        def result(dependency="/usr/lib/libSystem.B.dylib", minimum="14.0"):
-            def call(*args, **kwargs):
-                if args[0] == "lipo":
-                    return ""
-                if "-L" in args:
-                    return "fixture:\n\t" + dependency + " (compatibility version 1.0.0)\n"
-                return "cmd LC_BUILD_VERSION\n minos " + minimum + "\n"
-            return call
-        with patch.object(mac, "run", side_effect=result()):
-            mac.verify_macho(Path("fixture"))
-        for dependency, minimum in (("/Users/builder/lib.dylib", "14.0"),
-                                    ("/opt/homebrew/lib.dylib", "14.0"),
-                                    ("/usr/lib/libSystem.B.dylib", "14.0.1"),
-                                    ("/usr/lib/libSystem.B.dylib", "15.0")):
-            with patch.object(mac, "run", side_effect=result(dependency, minimum)):
-                with self.assertRaises(ValueError):
-                    mac.verify_macho(Path("fixture"))
-
     @classmethod
     def _native_portable(cls):
         """Return the compiled portable executable, rebuilding it from current source.

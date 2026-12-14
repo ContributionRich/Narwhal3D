@@ -28,7 +28,6 @@ PACKAGE = "narwhal_search02_adapter_app"
 RUST_SOURCE = ROOT / "native" / "pure_core" / "src" / "command_search.rs"
 MIB16 = 16 * 1024 * 1024
 LIB_NAME = ("narwhal_pure_core.dll" if sys.platform == "win32" else
-            "libnarwhal_pure_core.dylib" if sys.platform == "darwin" else
             "libnarwhal_pure_core.so")
 
 

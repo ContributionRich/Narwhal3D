@@ -30,8 +30,6 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 import check_pure_core as gate
 import build_linux_native as linux_build
-import build_macos_native as mac_build
-import assemble_macos_release as mac_assemble
 
 
 ROUND23_ADDED_EXPORTS = tuple("narwhal_pure_core_"+name for name in ('vector_encode_v1', 'vector_len_v1', 'vector_copy_v1', 'vector_free_v1', 'vector_validate_v1', 'dxf_owned_abi_version', 'dxf_owned_colors', 'dxf_owned_units', 'dxf_owned_capacity', 'dxf_owned_encode', 'tween_plan_v1', 'tween_knots_v1', 'tween_lengths_v1'))
@@ -153,20 +151,7 @@ class PackageTests(unittest.TestCase):
             self.assertFalse((output / "bin/libnarwhal_pure_core.so").exists())
 
 
-    def test_macos_package_executes_runtime_parser(self):
-        with patch.object(mac_assemble, "probe_pure_core_parser", side_effect=ValueError("parser refused")) as probe:
-            with self.assertRaisesRegex(ValueError, "parser refused"):
-                mac_assemble.verify_pure_core(Path("app"), Path("python"))
-            probe.assert_called_once_with(Path("app/runtime/macos-arm64/bin/libnarwhal_pure_core.dylib"), Path("python"))
-
     def test_platform_entrypoints_retain_parser_and_existing_cores(self):
-        # Source wiring coverage for build/DMG entrypoints that require native OS tools.
-        for module, function, count in ((mac_build, "probe_pure_core_parser", 2),
-                                        (mac_assemble, "verify_pure_core", 2)):
-            tree = ast.parse(Path(module.__file__).read_text())
-            calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call)
-                     and isinstance(n.func, ast.Name) and n.func.id == function]
-            self.assertEqual(len(calls), count)
         script = (ROOT / "scripts/build_windows_preview.ps1").read_text()
         # Built and packaged pure cores both pass the Rust Windows identity/probe gate.
         self.assertEqual(script.count("@('windows-release', 'identity', 'pure-core', $PureCoreTarget)"), 2)
@@ -361,7 +346,6 @@ class GuardMutationTests(unittest.TestCase):
         # Mutate copied function ASTs in memory: no live source/bytecode writes.
         cases = (
             (linux_build, "main", "probe_pure_core_parser", PackageTests, "test_linux_build_refuses_before_staging"),
-            (mac_assemble, "verify_pure_core", "probe_pure_core_parser", PackageTests, "test_macos_package_executes_runtime_parser"),
         )
         for module, function, probe, case, method in cases:
             with self.subTest(function=module.__name__ + "." + function):

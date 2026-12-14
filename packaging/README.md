@@ -5,8 +5,7 @@ This directory defines the fail-closed AppImage scaffold for the public Narwhal 
 ## Current 0.4.9 pipeline
 
 Use [RELEASING.md](RELEASING.md) for current Linux AppImage, Windows managed EXE
-and compatibility ZIP preparation. macOS will be added separately only after its
-worker-containment and app/DMG gates pass. The 0.4.7 measurements and commands below
+and compatibility ZIP preparation. The 0.4.7 measurements and commands below
 are preserved historical evidence, not certification of a new package.
 
 ## Historical 0.4.7 early-prerelease version and host baseline
@@ -56,7 +55,7 @@ After installation, the script requires a version banner beginning `Narwhal 3D 5
 
 The statusbar patch is compiled and applied by `apply_statusbar_height.rs` with `source/blender` (and `--check` for provenance verification). Its native 37-logical-pixel sizing is opt-in: both `NARWHAL3D_STATUSBAR_HEIGHT=37` and `NARWHAL3D_DEFER_FIRST_PRESENT=1` must be set; otherwise Blender keeps its normal statusbar sizing.
 
-The window-overlay patch is compiled and applied by `apply_window_overlay.rs` with `source/blender` (and `--check` for provenance verification). It adds the native Window POST_PIXEL callback bridge and `python/BPY_window_draw.hh`. Current-source provenance covers eight inputs: six patch scripts, the Wayland SVG, and the generated native window-icon bundle. The bundle supplies X11 ARGB data, Windows ICO and legacy macOS ICNS from the canonical artwork through `launch/make_icon.py`; builders need no imaging dependency. Historical 0.4.7 used seven inputs. Its cached binary/receipt cannot qualify for the new resource inputs until an actual incremental build/install and new acceptance pass. Source fixtures verify resource replacement and pixel encoding; they are not installed-window certification.
+The window-overlay patch is compiled and applied by `apply_window_overlay.rs` with `source/blender` (and `--check` for provenance verification). It adds the native Window POST_PIXEL callback bridge and `python/BPY_window_draw.hh`. Current-source provenance covers eight inputs: six patch scripts, the Wayland SVG, and the generated native window-icon bundle. The bundle supplies X11 ARGB data, Windows ICO and legacy ICNS from the canonical artwork through `launch/make_icon.py`; builders need no imaging dependency. Historical 0.4.7 used seven inputs. Its cached binary/receipt cannot qualify for the new resource inputs until an actual incremental build/install and new acceptance pass. Source fixtures verify resource replacement and pixel encoding; they are not installed-window certification.
 
 After an **already completed incremental build and install of all current patch inputs**, refresh the installed marker with the same validation/hash-writing path, without rerunning a clean build:
 

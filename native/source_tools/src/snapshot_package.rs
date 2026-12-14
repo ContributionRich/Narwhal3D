@@ -288,9 +288,7 @@ fn install(
 }
 fn run() -> Result<(), String> {
     if std::env::consts::OS != "linux" || std::env::consts::ARCH != "x86_64" {
-        return Err(
-            "snapshot SDK packaging is Linux x86_64 only; Windows/macOS unqualified".into(),
-        );
+        return Err("snapshot SDK packaging is Linux x86_64 only; Windows unqualified".into());
     }
     let mut a: Vec<String> = std::env::args().skip(1).collect();
     let legacy = a.last().map(String::as_str) == Some("--legacy-evidence");

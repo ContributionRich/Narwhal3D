@@ -100,8 +100,6 @@ PICK_NO_HIT = -1
 def _library_name() -> str:
     if sys.platform == "win32":
         return "narwhal_selection_core.dll"
-    if sys.platform == "darwin":
-        return "libnarwhal_selection_core.dylib"
     return "libnarwhal_selection_core.so"
 
 

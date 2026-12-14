@@ -323,8 +323,6 @@ if [[ -n "${NARWHAL_BLENDER_SOURCE:-}" ]]; then
     run "Native preclose default/approval and mutation contracts" env \
         NARWHAL_SHUTDOWN_ARTIFACTS="$PRECLOSE_TEST_DIR/native-results" "$PRECLOSE_TEST_DIR/native-contract"
 fi
-run "packaging: macOS source build" "$PYTHON" spike/test_macos_source.py
-run "packaging: macOS native build contracts" "$PYTHON" scripts/test_macos_runtime.py
 run "native presentation: OpenGL and Metal-only guards" "$PYTHON" scripts/test_present_backends.py
 
 # Required parsers and document sessions must be ready before UI caller imports.

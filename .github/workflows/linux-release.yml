@@ -30,7 +30,7 @@ jobs:
           set -euo pipefail
           python3 -m json.tool packaging/linux-x86_64.lock.json >/dev/null
           test -f licenses/AppImage-MIT.txt
-          bash -n scripts/bootstrap_dev_linux.sh scripts/build_blender_linux.sh scripts/build_macos_source.sh
+          bash -n scripts/bootstrap_dev_linux.sh scripts/build_blender_linux.sh
           scripts/source_tools.sh fetch-locked --help >/dev/null
           scripts/source_tools.sh linux-release --help >/dev/null
           scripts/bootstrap_dev_linux.sh --help >/dev/null
@@ -39,7 +39,6 @@ jobs:
           scripts/source_tools.sh linux-release self-check
           scripts/bootstrap_dev_linux.sh --self-check
           scripts/build_blender_linux.sh --self-check
-          scripts/build_macos_source.sh --self-check
 
       - name: Record publishing deferral
         shell: bash

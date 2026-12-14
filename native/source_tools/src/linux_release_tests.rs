@@ -1762,7 +1762,7 @@ fn repo_launcher_exports_native_boundaries_and_confines_occt() {
     }
     for needle in [
         "native_suffix=.so",
-        "native_suffix=.dylib",
+        "native_suffix=.dll",
         "native_prefix=lib",
         "LD_LIBRARY_PATH=\"$OCCT_LIBRARY_DIR\"",
         "cadquery_ocp_novtk.libs",

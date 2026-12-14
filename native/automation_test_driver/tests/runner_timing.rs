@@ -257,8 +257,10 @@ const PREFLIGHTS: [(&str, &str); 3] = [
 // Independently inverted against reviewed integration HEAD9853d5b1: removing
 // only these exact backend registrations/options preserves every existing command,
 // argument and suite-array entry in order, including reviewed PRs256-269/271.
+// B8b: base re-pinned after the unsupported platform native build contracts suite was removed.
+// B8c: base re-pinned after the unsupported platform source-build suite was removed.
 const REVIEWED_BASE_DISPATCH_SHA: &str =
-    "1f383cb0626927e4b958900bb8ca99eca9c0ef7bd47e498887ae21557db6ac4a";
+    "2ebc929d15aed1ad10e611d10e9d8d300ae7e757a1b561309f4c551d63f3eb7d";
 // The mirror host suites run under the installed snapshot SDK (the only host the mirror
 // admits): its install, the disposable app copy with its SDK-qualified observer, the adapter
 // qualification under that SDK and the hook-mutation SDK options are additions; the four
@@ -344,8 +346,10 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // Gate31 prep: blender-N groups wait for automation-core (their AI host suites load its
 // debug library) and the AI review cache moves to disk-backed /var/tmp; no suite added.
 // gate32: Windows release self-check now runs the Rust source_tools port.
+// and B8b: unsupported platform scripts retired (their native build contracts suite removed).
+// and B8c: unsupported platform source-build suite removed.
 const REVIEWED_DISPATCH_SHA: &str =
-    "83573d6b524beeff356435d584a01a67c6b3c833eadf60231c034e9225c3bdda";
+    "8affdf61cdb687797d5a25f0c8ea0e13f91725b65674b532bac655cf7f5f0369";
 // g32-rect: + Rectangle (#415/#320) Blender host suite with EdgeMidpoint/AroundCurve native.
 const REVIEWED_ADDITIONS: [&str; 120] = [
     r#"run "Rust CAD boundary-wire patcher compilation" rustc +1.95.0 --edition=2024 --test \

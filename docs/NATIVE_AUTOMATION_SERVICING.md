@@ -156,7 +156,7 @@ Originally opt-in through `NARWHAL_AUTOMATION_NATIVE_PUMP=1`; since the A7 flip
 
 * **A1/A2:** the read itself (`ApplicationReader`, `ModelingReader`) and the
   identity/revocation check need the native document service and SDK facade.
-* **Windows/macOS:** not built or run; automation refuses by name there. The Windows
+* **Windows:** not built or run; automation refuses by name there. The Windows
   loopback host was deleted with the timer path and must return as a native
   transport when Windows is qualified.
 * **Shipped runtime:** the default needs the host-core runtime to be the shipped

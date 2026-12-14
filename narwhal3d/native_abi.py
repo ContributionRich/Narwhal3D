@@ -92,7 +92,7 @@ def ui_core():
 def library_file(stem: str) -> str:
     if sys.platform == "win32":
         return f"{stem}.dll"
-    return f"lib{stem}.dylib" if sys.platform == "darwin" else f"lib{stem}.so"
+    return f"lib{stem}.so"
 
 
 def pure_core_path(error, env: str = "NARWHAL_PURE_CORE") -> Path:

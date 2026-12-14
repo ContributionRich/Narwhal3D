@@ -111,11 +111,10 @@ class AutomationPackaging(unittest.TestCase):
             self.assertEqual(builder.verify_geometry_core_source(root, root), record)
 
 
-    def test_installed_libraries_resolve_on_all_three_platforms(self):
+    def test_installed_libraries_resolve_on_both_platforms(self):
         load = resolver()
         for platform, machine, system, arch, name in (
             ("linux", "x86_64", "linux", "x86_64", "libnarwhal_automation.so"),
-            ("darwin", "arm64", "macos", "arm64", "libnarwhal_automation.dylib"),
             ("win32", "AMD64", "windows", "x86_64", "narwhal_automation.dll"),
         ):
             expected = ROOT / "runtime" / f"{system}-{arch}" / "bin" / name

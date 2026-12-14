@@ -34,8 +34,8 @@ new run line was needed; the Python run line stays for the retained cases.
 ## scripts/test_release_ui_core.py and scripts/test_release_application_core.py
 
 Almost every case in these two suites drives the Python release scripts
-(`build_linux_native`, `assemble_*_release`, `verify_*_release`,
-`build_macos_native`) through fakes, PE fixtures and executed Python probes. Those
+(`build_linux_native`, `assemble_*_release`, `verify_*_release`)
+through fakes, PE fixtures and executed Python probes. Those
 scripts are Python production code, so the cases stay until the scripts
 themselves move to Rust. The two cases that only read Rust-owned policy or a
 PowerShell contract moved to `native/source_tools/tests/contracts.rs`:

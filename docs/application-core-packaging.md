@@ -12,7 +12,6 @@ There is no optional component/fallback exemption.
 | Platform | Filename | App root |
 | --- | --- | --- |
 | Linux | `libnarwhal_application_core.so` | `usr/lib/narwhal3d` inside AppDir |
-| macOS | `libnarwhal_application_core.dylib` | `Contents/Resources/app` inside app bundle |
 | Windows | `narwhal_application_core.dll` | `app` inside portable package |
 
 Every platform includes the library under **both** of these app-relative paths:
@@ -21,9 +20,7 @@ Every platform includes the library under **both** of these app-relative paths:
 - `narwhal3d/native/<filename>` — the session loader's adjacent slot
 
 Linux's existing native inventory, ABI probes and adjacent-copy hash checks now
-include this library. macOS stages the adjacent copy, verifies identical bytes and
-executes its ABI with bundled Python after signing and again from the mounted DMG.
-The macOS assembly receipt includes `application_core_abi: 1`.
+include this library.
 Windows preserves the generated adjacent DLL during public-source replacement,
 requires both copies and matching hashes, and records/checks the ABI and exports.
 
@@ -32,7 +29,7 @@ before Cargo and checks it again afterward. It emits
 `app/runtime/windows-x86_64/bin/application-core-source.json`, containing input
 hashes, library hash and ABI. Final assembly and verification require that receipt
 to match current source and the packaged DLL. An older engineering ZIP lacking
-this new component/receipt cannot qualify. Linux and macOS retain their existing
+this new component/receipt cannot qualify. Linux retains their existing
 native source-inventory build receipts, which now include the new crate.
 
 ### Windows ABI boundary
@@ -65,10 +62,8 @@ No table regeneration, new dependency versions or license-source edits were made
 ## Exact paths changed by this packaging lane
 
 - `scripts/build_linux_native.py`
-- `scripts/build_macos_native.py`
 - `scripts/build_windows_preview.ps1`
 - `native/source_tools/src/linux_assemble.rs` (formerly `scripts/assemble_linux_release.py`)
-- `scripts/assemble_macos_release.py`
 - `native/source_tools/src/windows_assemble.rs` (formerly `scripts/assemble_windows_release.py`)
 - `native/source_tools/src/linux_release.rs` (formerly `scripts/verify_linux_release.py`)
 - `native/source_tools/src/windows_release.rs` (formerly `scripts/verify_windows_release.py`)
@@ -116,8 +111,6 @@ or run. No whole-product suite was run, as requested.
 
 - **Linux:** integration/host checks complete; new portable source-qualified native
   output and actual AppImage qualification pending.
-- **macOS ARM64:** integration/host checks complete; native Cargo build, app/DMG
-  assembly, signing/mounted ABI checks and physical-OS acceptance pending.
 - **Windows x86-64:** integration/host checks complete; native MSVC build (including
   static ABI encoding qualification), real ctypes probe, current source receipt,
   portable/executable package verification and physical-OS acceptance pending.

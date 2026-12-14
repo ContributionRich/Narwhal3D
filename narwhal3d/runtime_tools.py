@@ -41,8 +41,6 @@ def platform_name(value: str | None = None) -> str:
     value = (value or sys.platform).lower()
     if value.startswith("linux"):
         return "linux"
-    if value in {"darwin", "mac", "macos"}:
-        return "macos"
     if value.startswith(("win", "msys", "cygwin")):
         return "windows"
     return value.replace(" ", "-").replace("/", "-")

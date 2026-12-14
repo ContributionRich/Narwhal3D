@@ -179,7 +179,7 @@ On Linux the native painter is the **only** painter (`native_painter.NATIVE`); t
 `git revert` of the flip commit). If the runtime lacks the painter or the UI core lacks
 Draw-list ABI 4, startup is **refused once, by name** (`native_painter.require()` from
 `launch/bootstrap.py`, beside the native startup hook check); there is no per-call
-fallback. Windows and macOS runtimes are not built with the painter yet, so there the
+fallback. Windows runtimes are not built with the painter yet, so there the
 host painter still draws (section 8). On Linux:
 
 * `_draw_window_chrome` paints nothing: the sidebar tooltip (layer 0, stage 0), the
@@ -271,15 +271,15 @@ in section 1 keeps its Python painter:
 | layout in `ui.py` | Rust layout for these components (B); Python still runs the layout and records the paint calls |
 | `apply_window_overlay.rs` callback boundary | removable only after the last Python Window overlay registration moves |
 
-Windows and macOS runtimes are not built with this patch yet: the painter is qualified
+Windows runtimes are not built with this patch yet: the painter is qualified
 on the Linux runtime only.
 
-## 8. The default flip (Linux done; Windows and macOS not)
+## 8. The default flip (Linux done; Windows not)
 
 What has to be true first:
 
-1. **Every shipped runtime carries the painter** (Linux candidate: done; Windows and
-   macOS: not built). `linux-release verify` (`native/source_tools/src/linux_release.rs`) already requires the
+1. **Every shipped runtime carries the painter** (Linux candidate: done; Windows: not
+   built). `linux-release verify` (`native/source_tools/src/linux_release.rs`) already requires the
    `NARWHAL_NATIVE_PAINTER_V1` marker.
 2. **The full gate is green with the native painter** (now the Linux default) (`./run_tests.sh`,
    `./uishot.sh`, the owned-GUI host suites), not only the suites in the receipt --
@@ -291,7 +291,7 @@ What has to be true first:
 
 Done (A4 painter-4, Linux): the opt-in flag (`FLAG`, `requested`, 90 bytes) is
 retired. The sites below stay because they are still reached: the host painter is the
-only painter on the Windows and macOS runtimes (the stock-runtime fallbacks, for a
+only painter on the Windows runtimes (the stock-runtime fallbacks, for a
 runtime without the window-overlay patch, are a separate decision). They are deleted
 once those runtimes carry the painter:
 
