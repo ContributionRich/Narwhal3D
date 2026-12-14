@@ -4841,6 +4841,72 @@
         ]
       },
       "issue": 303
+    },
+    {
+      "id": "native-preview-per-command-adapters",
+      "python_file": "narwhal3d/native_preview.py",
+      "symbols": [
+        "_binding",
+        "_coil_binding",
+        "_array_binding",
+        "_extrudesrf_binding",
+        "_tcone_binding",
+        "_curve_packet_binding",
+        "_pyramid_binding",
+        "_tube_binding",
+        "_srfpt_binding",
+        "_torus_binding",
+        "_cone_binding",
+        "_arraypolar_binding",
+        "_revolve_binding",
+        "_rotate3d_binding",
+        "_catenary_binding",
+        "_extrudecrv_binding",
+        "_sphere_binding",
+        "_angle_binding",
+        "_picture_binding",
+        "ExtrudeSrfMetadata",
+        "CoilPreviewMetadata",
+        "ArrayMetadata",
+        "TruncatedConeMetadata",
+        "CurvePacketMetadata",
+        "PyramidMetadata",
+        "TubeMetadata",
+        "SrfPtMetadata",
+        "TorusPacketMeta",
+        "ConePacketMeta",
+        "PacketMetadata",
+        "RevolveMetadata",
+        "Rotate3dMetadata",
+        "PacketMeta",
+        "ExtrudeCrvMetadata",
+        "SphereMetadata",
+        "AngleMetadata"
+      ],
+      "bytes": 75595,
+      "native_adapter": "narwhal3d/native_preview.py",
+      "native_replacement": "native/pure_core/src/preview_primitives.rs and the existing narwhal_pure_core_preview_*_v1 row-packet exports, reached through one table (_SIGS), one loader (_native) and one size-query/fill/validate protocol (_rows)",
+      "status": "retired",
+      "reachable": "none: every row-packet preview family calls _rows(family, head) and the special ABIs call _native(symbol, argtypes); no per-command binding, metadata class or protocol copy remains, and a missing/stale library still raises NativePreviewError with no Python fallback",
+      "evidence": {
+        "tests": [
+          "spike/test_preview24_boundaries.py::test_generic_packet_dispatch_guards",
+          "spike/test_preview24_boundaries.py",
+          "spike/test_revolve_options.py",
+          "spike/test_native_coil_preview.py",
+          "spike/test_array_polar_partial_fill.py",
+          "spike/test_array_linear_spacing.py",
+          "spike/test_preview_curve_native.py"
+        ],
+        "mutants": [
+          "narwhal3d/native_preview.py _rows x/y slice swap: spike/test_preview24_boundaries.py (6 failures), spike/test_revolve_options.py and the old-vs-new differential RED",
+          "narwhal3d/native_preview.py revolve has_frame forced 0: spike/test_revolve_options.py (2 failures) RED",
+          "narwhal3d/native_preview.py coil ReverseTwist flag dropped: spike/test_native_coil_preview.py RED",
+          "narwhal3d/native_preview.py torus stage clamped to 2: test_generic_packet_dispatch_guards RED",
+          "narwhal3d/native_preview.py _rows interior offset monotonicity check removed: test_generic_packet_dispatch_guards RED"
+        ]
+      },
+      "note": "Gate-32 B6. An out-of-tree differential compared 383c7770's module with the dispatcher over 29 families (oblique and world frames, NaN/inf, out-of-range segments, every stage): 0 mismatches over 2 seeds x 400 cases, identical exception types and native call counters, before the per-command adapters were deleted."
     }
   ]
 }
