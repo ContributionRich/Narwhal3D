@@ -65,7 +65,7 @@ fn final_registry_matches_the_measured_python_registry_in_order() {
         .into_iter()
         .map(|r| (r[0].clone(), r[1].clone(), r[3].clone()))
         .collect();
-    assert_eq!(want.len(), 198);
+    assert_eq!(want.len(), 200);
     assert_eq!(got, want);
 }
 
@@ -312,7 +312,7 @@ fn late_registration_replaces_in_place_and_appends_new_names() {
         .iter()
         .position(|e| e.key == "layer")
         .unwrap();
-    assert_eq!(layer, 118);
+    assert_eq!(layer, 119);
     assert_eq!(catalog.entries()[layer].provider, Provider::Layer);
     let save = catalog
         .entries()
@@ -321,7 +321,7 @@ fn late_registration_replaces_in_place_and_appends_new_names() {
         .unwrap();
     assert_eq!(
         (save, catalog.entries()[save].provider),
-        (115, Provider::File)
+        (116, Provider::File)
     );
 
     let mut catalog = catalog;
@@ -441,7 +441,7 @@ fn late_providers_register_in_the_order_the_host_reports() {
         "unlisted providers follow in LATE order"
     );
     assert_eq!(
-        catalog.entries()[118].provider,
+        catalog.entries()[119].provider,
         Provider::Layer,
         "replaced in place"
     );
