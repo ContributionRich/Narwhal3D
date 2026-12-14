@@ -4841,6 +4841,184 @@
         ]
       },
       "issue": 303
+    },
+    {
+      "id": "native-grip-visibility-ctypes-binding-boilerplate",
+      "python_file": "narwhal3d/native_grip_visibility.py",
+      "symbols": [
+        "_bound"
+      ],
+      "bytes": 2279,
+      "native_adapter": "narwhal3d/native_grip_visibility.py",
+      "native_replacement": "narwhal3d/native_abi.py Binding/struct declarative ctypes layer (gate-32 B7)",
+      "status": "retired",
+      "reachable": "none: per-adapter library loader, ABI gate, argtypes/restype setup and refusal wrapping now run through native_abi.Binding; every failure still raises the adapter's named error with no Python fallback",
+      "evidence": {
+        "tests": [
+          "spike/test_ui_grip_visibility.py"
+        ],
+        "mutants": [
+          "narwhal_ui_grip_visibility_update argtype *_Request -> *_Reply: spike/test_ui_grip_visibility.py RED (ctypes.ArgumentError), GREEN after restore"
+        ]
+      },
+      "note": "Consolidation, not a Rust port; the shared narwhal3d/native_abi.py adds 7078 bytes back across all eight entries: 21369 -> 19090 bytes at 383c7770; public functions, error classes and refusal paths preserved (scratch differential run against 383c7770 matched outputs and refusal classes)."
+    },
+    {
+      "id": "native-layers-panel-ctypes-binding-boilerplate",
+      "python_file": "narwhal3d/native_layers_panel.py",
+      "symbols": [
+        "_bound"
+      ],
+      "bytes": 3615,
+      "native_adapter": "narwhal3d/native_layers_panel.py",
+      "native_replacement": "narwhal3d/native_abi.py Binding/struct declarative ctypes layer (gate-32 B7)",
+      "status": "retired",
+      "reachable": "none: per-adapter library loader, ABI gate, argtypes/restype setup and refusal wrapping now run through native_abi.Binding; every failure still raises the adapter's named error with no Python fallback",
+      "evidence": {
+        "tests": [
+          "spike/test_rightpanel.py"
+        ],
+        "mutants": [
+          "narwhal_ui_layers_panel_filter argtype *u64 -> *u32: spike/test_rightpanel.py RED (ctypes.ArgumentError), GREEN after restore"
+        ]
+      },
+      "note": "Consolidation, not a Rust port: 17854 -> 14239 bytes at 383c7770; public functions, error classes and refusal paths preserved (scratch differential run against 383c7770 matched outputs and refusal classes)."
+    },
+    {
+      "id": "native-selection-gesture-ctypes-binding-boilerplate",
+      "python_file": "narwhal3d/native_selection_gesture.py",
+      "symbols": [
+        "_bound"
+      ],
+      "bytes": 5464,
+      "native_adapter": "narwhal3d/native_selection_gesture.py",
+      "native_replacement": "narwhal3d/native_abi.py Binding/struct declarative ctypes layer (gate-32 B7)",
+      "status": "retired",
+      "reachable": "none: per-adapter library loader, ABI gate, argtypes/restype setup and refusal wrapping now run through native_abi.Binding; every failure still raises the adapter's named error with no Python fallback",
+      "evidence": {
+        "tests": [
+          "spike/test_ui_selection_gesture.py"
+        ],
+        "mutants": [
+          "narwhal_ui_click_policy_v1 argtype *ClickPolicyInput -> *ClickPolicyOutput: spike/test_ui_selection_gesture.py RED (errors=2), GREEN after restore"
+        ]
+      },
+      "note": "Consolidation, not a Rust port: 17679 -> 12215 bytes at 383c7770; public functions, error classes and refusal paths preserved (scratch differential run against 383c7770 matched outputs and refusal classes)."
+    },
+    {
+      "id": "native-extend-ctypes-binding-boilerplate",
+      "python_file": "narwhal3d/native_extend.py",
+      "symbols": [
+        "_signature_from_env",
+        "_library_name",
+        "_lock",
+        "_cache",
+        "_U32P",
+        "_SIZEP"
+      ],
+      "bytes": 5666,
+      "native_adapter": "narwhal3d/native_extend.py",
+      "native_replacement": "narwhal3d/native_abi.py Binding/struct declarative ctypes layer (gate-32 B7)",
+      "status": "retired",
+      "reachable": "none: per-adapter library loader, ABI gate, argtypes/restype setup and refusal wrapping now run through native_abi.Binding; every failure still raises the adapter's named error with no Python fallback",
+      "evidence": {
+        "tests": [
+          "spike/test_extend_join_modes.py"
+        ],
+        "mutants": [
+          "narwhal_pure_core_extend_line_segment_v1 argtype f64 length -> u32: spike/test_extend_join_modes.py RED (ctypes.ArgumentError), GREEN after restore"
+        ]
+      },
+      "note": "Consolidation, not a Rust port: 23171 -> 17505 bytes at 383c7770; public functions, error classes and refusal paths preserved (scratch differential run against 383c7770 matched outputs and refusal classes)."
+    },
+    {
+      "id": "native-popup-paint-ctypes-binding-boilerplate",
+      "python_file": "narwhal3d/native_popup_paint.py",
+      "symbols": [
+        "_bound",
+        "_U64_MAX"
+      ],
+      "bytes": 4048,
+      "native_adapter": "narwhal3d/native_popup_paint.py",
+      "native_replacement": "narwhal3d/native_abi.py Binding/struct declarative ctypes layer (gate-32 B7)",
+      "status": "retired",
+      "reachable": "none: per-adapter library loader, ABI gate, argtypes/restype setup and refusal wrapping now run through native_abi.Binding; every failure still raises the adapter's named error with no Python fallback",
+      "evidence": {
+        "tests": [
+          "spike/test_shell_popup.py"
+        ],
+        "mutants": [
+          "narwhal_ui_popup_region_rect argtype origin *f64 -> *u32: spike/test_shell_popup.py RED (errors=1), GREEN after restore"
+        ]
+      },
+      "note": "Consolidation, not a Rust port: 14478 -> 10430 bytes at 383c7770; public functions, error classes and refusal paths preserved (scratch differential run against 383c7770 matched outputs and refusal classes)."
+    },
+    {
+      "id": "native-sweep-markers-ctypes-binding-boilerplate",
+      "python_file": "narwhal3d/native_sweep_markers.py",
+      "symbols": [
+        "_LIB"
+      ],
+      "bytes": 3372,
+      "native_adapter": "narwhal3d/native_sweep_markers.py",
+      "native_replacement": "narwhal3d/native_abi.py Binding/struct declarative ctypes layer (gate-32 B7)",
+      "status": "retired",
+      "reachable": "none: per-adapter library loader, ABI gate, argtypes/restype setup and refusal wrapping now run through native_abi.Binding; every failure still raises the adapter's named error with no Python fallback",
+      "evidence": {
+        "tests": [
+          "spike/test_ui_sweep_markers.py"
+        ],
+        "mutants": [
+          "narwhal_ui_sweep_marker_hit argtype *SweepMarkerHitRequest -> *SweepMarkerRequest: spike/test_ui_sweep_markers.py RED (errors=4), GREEN after restore"
+        ]
+      },
+      "note": "Consolidation, not a Rust port: 14289 -> 10917 bytes at 383c7770; public functions, error classes and refusal paths preserved (scratch differential run against 383c7770 matched outputs and refusal classes)."
+    },
+    {
+      "id": "native-sweep-frames-ctypes-binding-boilerplate",
+      "python_file": "narwhal3d/native_sweep_frames.py",
+      "symbols": [
+        "_signature_from_env",
+        "_lock",
+        "_cache",
+        "_SIZEP"
+      ],
+      "bytes": 4438,
+      "native_adapter": "narwhal3d/native_sweep_frames.py",
+      "native_replacement": "narwhal3d/native_abi.py Binding/struct declarative ctypes layer (gate-32 B7)",
+      "status": "retired",
+      "reachable": "none: per-adapter library loader, ABI gate, argtypes/restype setup and refusal wrapping now run through native_abi.Binding; every failure still raises the adapter's named error with no Python fallback",
+      "evidence": {
+        "tests": [
+          "spike/test_sweep_frames_native.py"
+        ],
+        "mutants": [
+          "narwhal_pure_core_sweep1_frames_v1 argtype style u32 -> u8: spike/test_sweep_frames_native.py RED, GREEN after restore"
+        ]
+      },
+      "note": "Consolidation, not a Rust port: 13120 -> 8682 bytes at 383c7770; public functions, error classes and refusal paths preserved (scratch differential run against 383c7770 matched outputs and refusal classes)."
+    },
+    {
+      "id": "native-hover-highlight-ctypes-binding-boilerplate",
+      "python_file": "narwhal3d/native_hover_highlight.py",
+      "symbols": [
+        "_bound_lib",
+        "_fn_snapshot"
+      ],
+      "bytes": 3580,
+      "native_adapter": "narwhal3d/native_hover_highlight.py",
+      "native_replacement": "narwhal3d/native_abi.py Binding/struct declarative ctypes layer (gate-32 B7)",
+      "status": "retired",
+      "reachable": "none: per-adapter library loader, ABI gate, argtypes/restype setup and refusal wrapping now run through native_abi.Binding; every failure still raises the adapter's named error with no Python fallback",
+      "evidence": {
+        "tests": [
+          "native/ui_core/tests/ui_hover_highlight_snapshot.rs"
+        ],
+        "mutants": [
+          "narwhal_ui_hover_highlight_snapshot argtype *_ProjectedPoint -> *_Span: scratch old-vs-new differential run RED (3 snapshot cases), GREEN after restore; no repository Python test exercises this adapter"
+        ]
+      },
+      "note": "Consolidation, not a Rust port: 10988 -> 7408 bytes at 383c7770; public functions, error classes and refusal paths preserved (scratch differential run against 383c7770 matched outputs and refusal classes)."
     }
   ]
 }

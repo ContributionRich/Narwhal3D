@@ -110,6 +110,7 @@ const COMPLETENESS_SOURCES: &[&str] = &[
     "narwhal3d/native_completion_layout.py",
     "narwhal3d/native_keymap_policy.py",
     "narwhal3d/native_selection_gesture.py",
+    "narwhal3d/native_abi.py",
     "narwhal3d/native_curve_pass.py",
     "narwhal3d/native_navigation.py",
     "narwhal3d/native_toolbars.py",
