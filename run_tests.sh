@@ -758,11 +758,13 @@ PURE_SUITES=(
     spike/test_pipe_options.py
     spike/test_purge_groups.py
     spike/test_matchcrvdir.py
+    spike/test_flip_dir.py
     spike/test_gumball_align_object.py
     spike/test_gumball_rotate_view.py
     spike/test_loft_closed_point.py
     spike/test_units_custom_and_layer_state_import.py
     spike/test_sweep_options.py
+    spike/test_sweep_frames_native.py
     spike/test_gumball_extrude_face.py
     spike/test_move_face_edge_constraints.py
     spike/test_measure.py
@@ -780,6 +782,7 @@ PURE_SUITES=(
     spike/test_primitive_modes.py
     spike/test_t117.py
     spike/test_divide.py
+    spike/test_divide_split_equal_chord.py
     spike/test_research13_commands.py
     spike/test_what.py
     spike/test_curve_tools.py
@@ -801,6 +804,7 @@ PURE_SUITES=(
     spike/test_curve_inputs.py
     spike/test_subcrv_input.py
     spike/test_project_cmd.py
+    spike/test_extend_curve.py
     spike/test_project_to_cplane_delete.py
     spike/test_cplane_options.py
     spike/test_offset_fit_native.py

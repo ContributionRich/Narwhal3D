@@ -19,7 +19,8 @@ def check_pure_consumers():
     """
     from narwhal3d import (native_interpolate, native_coil, native_stl, native_obj,
                           native_vector_export, native_dxf, native_tween, native_tessellate,
-                          native_bspline, native_preview, native_dxf_reader, native_nearest, options)
+                          native_bspline, native_preview, native_dxf_reader, native_nearest,
+                          native_conic_modes, options)
 
     def interpolation():
         points = [(0., 0., 0.), (1., 0., 0.)]
@@ -216,12 +217,41 @@ def check_pure_consumers():
         if options.coerce(dist, '2.5cm')[1] is None:
             raise RuntimeError('option coerce accepted unit suffix without model_unit')
 
+    def sweep_frames():
+        import math
+        from narwhal3d import native_sweep_frames
+        params, up = native_sweep_frames.rail_stations_raw(
+            2, False, [0., 1.], [0., 0., 0., 1., 10., 0., 0., 1.], True, stations=3)
+        if len(params) != 3 or up != (0.0, 0.0, 1.0):
+            raise RuntimeError('sweep_frames rail_stations returned invalid startup result')
+        _p1, f1 = native_sweep_frames.sweep1_frames_raw(
+            2, False, [0., 1.], [0., 0., 0., 1., 10., 0., 0., 1.], True,
+            style='Freeform', stations=2)
+        if len(f1) != 2:
+            raise RuntimeError('sweep_frames sweep1 returned invalid startup frame count')
+        _bf, f2, s2 = native_sweep_frames.sweep2_frames_raw(
+            (2, False, [0., 1.], [0., 0., 0., 1., 10., 0., 0., 1.], True),
+            (2, False, [0., 1.], [0., 2., 0., 1., 10., 4., 0., 1.], True),
+            (0., 0., 0.), (0., 2., 0.), stations=2)
+        if len(f2) != 2 or len(s2) != 2 or not math.isfinite(s2[1]) or abs(s2[1] - 2.0) > 1e-12:
+            raise RuntimeError('sweep_frames sweep2 returned invalid startup scales')
+
+    def conics():
+        # Exercise the required conic control-net export (narwhal_pure_core_conic_net_v1).
+        homog, knots, is_rat, _v, _f, rho, _a, _b = native_conic_modes.conic_net(
+            native_conic_modes.CONIC_KIND_CONIC,
+            (-1.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), scalar=0.5)
+        if not is_rat or knots != (0.0, 0.0, 1.0, 1.0) or homog[7] != 1.0 or rho != 0.5:
+            raise RuntimeError('required conic control-net native support returned invalid startup data')
+
     for owner, probe in (('interpolation', interpolation), ('coil', coil),
                          ('catenary', catenary), ('STL', stl), ('OBJ', obj),
                          ('vector', vector), ('DXF', dxf), ('Tween', tween),
                          ('earclip', earclip), ('control preview', control_preview),
                          ('preview', preview), ('DXF reader', dxf_reader),
-                         ('joint', joint), ('divide', divide), ('nearest', nearest), ('options', option_framework)):
+                         ('joint', joint), ('divide', divide), ('nearest', nearest), ('options', option_framework),
+                         ('sweep_frames', sweep_frames),
+                         ('conics', conics)):
         try:
             probe()
         except Exception as error:

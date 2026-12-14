@@ -11041,20 +11041,78 @@ def _surface_faces(geom):
     return []
 
 
-def _surface_refusal_reason(geom, name):
+def _surface_refusal_reason(geom, name, *, command_name=None):
     """Named refusal message when ``geom`` cannot supply an exact surface normal."""
     if geom is not None and _is_faceted_or_triangulated_proxy(geom):
         return f"{name} is a triangulated or faceted proxy, so it gives no exact surface normal"
+    # OURS (#403): Move Normal accepts curves and SubDs in the reference CAD application,
+    # so those are unimplemented features rather than invalid input types; Rotate3D
+    # SurfaceNormal accepts surfaces only and keeps the "not a surface" refusal.
+    if command_name == "Move" and geom is not None:
+        curve_cls = getattr(r3, "Curve", None)
+        if curve_cls is not None and isinstance(geom, curve_cls):
+            return "Normal from a curve is not implemented yet"
+        subd_cls = getattr(r3, "SubD", None)
+        if subd_cls is not None and isinstance(geom, subd_cls):
+            return "Normal from a SubD is not implemented yet"
     return f"{name} is not a surface, so it gives no surface normal"
 
 
-def _surface_normal_at_point(geom, point, name):
+def _occt_shape_for_surface(geom):
+    """Return ``(occt_mod, shape, err)`` for an exact OCCT-backed geometry.
+
+    Returns ``(None, None, None)`` only when ``geom`` has neither a live master
+    nor a recipe (so the untrimmed ``NormalAt`` path is permitted). When a
+    master or recipe exists, a missing kernel or failed recipe replay refuses by
+    name instead of falling back to untrimmed ``NormalAt``.
+    """
+    get_kernel = getattr(bridge, "_kernel", None)
+    get_occt = getattr(bridge, "_occt", None)
+    if not callable(get_kernel) and not callable(get_occt):
+        return None, None, None
+    if not callable(get_kernel):
+        return None, None, "the exact surface kernel is unavailable; Normal is refused"
+    try:
+        kernel_mod = get_kernel()
+    except Exception:  # noqa: BLE001
+        return None, None, "the exact surface kernel is unavailable; Normal is refused"
+    if kernel_mod is None:
+        return None, None, "the exact surface kernel is unavailable; Normal is refused"
+    master = kernel_mod.master_of(geom)
+    recipe = None if master is not None else kernel_mod.recipe_of(geom)
+    if master is None and not recipe:
+        return None, None, None
+    if not callable(get_occt):
+        return None, None, "the exact surface kernel is unavailable; Normal is refused"
+    try:
+        occt_mod = get_occt()
+    except Exception:  # noqa: BLE001
+        return None, None, "the exact surface kernel is unavailable; Normal is refused"
+    if occt_mod is None or not hasattr(occt_mod, "closest_point_and_normal_on_shape"):
+        return None, None, "the exact surface kernel is unavailable; Normal is refused"
+    if master is None:
+        try:
+            master = occt_mod.from_recipe(recipe)
+        except Exception:  # noqa: BLE001
+            return None, None, "the exact surface could not be rebuilt; Normal is refused"
+        if master is None:
+            return None, None, "the exact surface could not be rebuilt; Normal is refused"
+    return occt_mod, master, None
+
+
+def _surface_normal_at_point(geom, point, name, tol=None):
     """Evaluate the closest point and unit normal on ``geom`` near ``point``.
 
-    Uses ``nearest.closest_point_on_surface`` and ``NormalAt`` at the closest
-    face, then normalizes and computes the unit axis endpoint in Rust
-    (``native_transform_normal.surface_normal_axis``). Returns
-    ``(origin, unit_normal, axis_end, None)`` on success or
+    When ``geom`` has an exact OCCT master/recipe, evaluates the closest point
+    and oriented face normal on the **trimmed** shape via
+    ``occt_backend.closest_point_and_normal_on_shape`` and refuses points whose
+    untrimmed surface foot lies outside the face's trim (beyond the document
+    absolute tolerance). Refuses by name if a master/recipe is present but the
+    exact surface cannot be rebuilt or the kernel is unavailable. Uses
+    ``nearest.closest_point_on_surface`` and ``NormalAt`` only for geometry with
+    no master and no recipe. Normalizes and computes the unit axis endpoint in
+    Rust (``native_transform_normal.surface_normal_axis``).
+    Returns ``(origin, unit_normal, axis_end, None)`` on success or
     ``(None, None, None, error_message)`` on refusal.
     """
     from . import nearest
@@ -11062,22 +11120,47 @@ def _surface_normal_at_point(geom, point, name):
     faces = _surface_faces(geom)
     if not faces:
         return None, None, None, _surface_refusal_reason(geom, name)
-    best = None
+    best_untrimmed = None
     for ns, rev in faces:
         foot = nearest.closest_point_on_surface(ns, point)
-        if best is None or foot.distance < best[0].distance:
-            best = (foot, ns, rev)
-    foot, ns, rev = best
-    n = ns.NormalAt(foot.u, foot.v)
-    raw_normal = (float(n.X), float(n.Y), float(n.Z))
+        if best_untrimmed is None or foot.distance < best_untrimmed[0].distance:
+            best_untrimmed = (foot, ns, rev)
+
+    occt_mod, master, occt_err = _occt_shape_for_surface(geom)
+    if occt_err is not None:
+        return None, None, None, occt_err
+    if master is not None:
+        hit = occt_mod.closest_point_and_normal_on_shape(master, point)
+        if hit is None:
+            return (None, None, None,
+                    f"the surface normal at the picked point on {name} is undefined")
+        _trimmed_dist, trimmed_foot, trimmed_normal = hit
+        abs_tol = _document_tolerance() if tol is None else float(tol)
+        # OURS (#403): The foot point is the closest point on the trimmed OCCT
+        # master. If the closest point on the untrimmed surface lies outside the
+        # face's trim (trimmed and untrimmed feet differ by more than the
+        # document absolute tolerance), refuse by name instead of accepting an
+        # off-object point.
+        if math.dist(trimmed_foot, best_untrimmed[0].point) > abs_tol:
+            return None, None, None, f"the picked point is not on {name}"
+        foot_point = trimmed_foot
+        raw_normal = tuple(float(c) for c in trimmed_normal)
+        flip = False
+    else:
+        foot, ns, rev = best_untrimmed
+        n = ns.NormalAt(foot.u, foot.v)
+        foot_point = foot.point
+        raw_normal = (float(n.X), float(n.Y), float(n.Z))
+        flip = rev
+
     try:
         unit_normal, axis_end = native_transform_normal.surface_normal_axis(
-            foot.point, raw_normal, flip=rev
+            foot_point, raw_normal, flip=flip
         )
     except ValueError:
         return (None, None, None,
                 f"the surface normal at the picked point on {name} is undefined")
-    return tuple(float(c) for c in foot.point), unit_normal, axis_end, None
+    return tuple(float(c) for c in foot_point), unit_normal, axis_end, None
 
 
 class MoveCmd(_NativeEffectCommand, _FromToTransformCmd):
@@ -11182,11 +11265,15 @@ class MoveCmd(_NativeEffectCommand, _FromToTransformCmd):
                 surface_name = self.args[1]
                 geom = ctx.geom_by_name(surface_name)
                 if not _surface_faces(geom):
-                    return f"Move: {_surface_refusal_reason(geom, surface_name)}", True
+                    return (
+                        f"Move: {_surface_refusal_reason(geom, surface_name, command_name='Move')}",
+                        True,
+                    )
                 self._normal_surface = geom
             elif len(self.args) == 3:
                 origin, unit_normal, _axis_end, err = _surface_normal_at_point(
-                    self._normal_surface, self.args[2], self.args[1]
+                    self._normal_surface, self.args[2], self.args[1],
+                    tol=_document_tolerance(ctx),
                 )
                 if err is not None:
                     return f"Move: {err}", True
@@ -11490,7 +11577,8 @@ class Rotate3DCmd(_AngleCmd):
                 self._surface_name = surface_name
             elif len(self.args) == 3:
                 origin, _unit_normal, axis_end, err = _surface_normal_at_point(
-                    self._surface_geom, self.args[2], self._surface_name
+                    self._surface_geom, self.args[2], self._surface_name,
+                    tol=_document_tolerance(ctx),
                 )
                 if err is not None:
                     return f"Rotate3D: {err}", True
@@ -14608,8 +14696,7 @@ class ExtendCmd(Command):
             probe = bridge.make_line(origin, tuple(origin[i] + out[i] * big for i in range(3)))
             measure = lambda x: math.dist(origin, x)  # noqa: E731
         else:
-            seg = extend._end_segment(geom, extend._normalise_end(end))
-            arc = extend._try(seg, "TryGetArc")
+            arc = extend.end_arc(geom, end)
             if arc is None:
                 raise ValueError("Type=Arc needs the end being extended to be an arc")
             c, r = arc.Center, float(arc.Radius)
@@ -14737,9 +14824,9 @@ class DivideCmd(Command):
     (arc length vs. chord length); the pure arithmetic lives in the `divide`
     module.
 
-    `Split` cuts each curve at exact arc-length parameters instead of placing points
-    (`EqualChordLength` with `Split` is refused by name); `DeleteRemainder` then drops
-    a Length run's final, shorter piece. `MarkEnds` adds a point at each end of each
+    `Split` cuts each curve at exact arc-length or equal-chord parameters instead of
+    placing points; `DeleteRemainder` then drops a Length or EqualChordLength run's
+    final, shorter piece. `MarkEnds` adds a point at each end of each
     curve (one for a closed curve) unless a division point is already there, and
     `GroupOutput` puts everything one run creates into one new group. `SubCrv` uses
     the shared sub-curve picker without modifying the source curve (`Split` with
@@ -14812,11 +14899,22 @@ class DivideCmd(Command):
         return super().on_mode(name, ctx)
 
     def _split_params(self, curve, mode, value):
-        """Cut parameters for Split at exact arc length, and whether a remainder is left.
+        """Cut parameters for Split at exact arc length or chord length, and whether a remainder is left.
 
-        A closed curve is also cut at its seam, so n cuts give n pieces. With a Length,
-        the last piece is the remainder when the length does not divide the curve.
+        A closed curve is also cut at its seam, so n cuts give n pieces. With Length or
+        EqualChordLength, the last piece is the remainder when the step does not divide
+        the curve evenly.
         """
+        if mode == "EqualChordLength":
+            from . import native_divide_chord
+            nurbs = curve if isinstance(curve, r3.NurbsCurve) else curve.ToNurbsCurve()
+            if nurbs is None:
+                raise ValueError("curve could not be represented as NURBS for equal-chord split")
+            params, remainder = native_divide_chord.equal_chord_params_for_curve(nurbs, value)
+            if bridge.curve_ends(nurbs) is not None and nurbs.IsClosed:
+                params.insert(0, nurbs.Domain.T0)
+            return params, remainder, nurbs
+
         from . import arclength
 
         total = arclength.length_of(curve)
@@ -14900,9 +14998,6 @@ class DivideCmd(Command):
             return bridge.sample_curve_xyz(geom, 64)
 
         split = bool(self.opt.get("Split"))
-        if split and mode == "EqualChordLength":
-            return ("Divide: Split with EqualChordLength is not implemented yet; "
-                    "use the segment count or Length"), True
 
         # validate before mutating
         plans = []
@@ -14930,8 +15025,12 @@ class DivideCmd(Command):
             ends = bridge.curve_ends(geom) or ()
             ends = ends[:1] if geom.IsClosed else ends
             if split:
-                params, remainder = plan
-                pieces = intersect.split_curve_at_params(geom, params)
+                if len(plan) == 3:
+                    params, remainder, split_geom = plan
+                else:
+                    params, remainder = plan
+                    split_geom = geom
+                pieces = intersect.split_curve_at_params(split_geom, params)
                 if remainder and self.opt.get("DeleteRemainder") and len(pieces) > 1:
                     pieces = pieces[:-1]
                     deleted += 1
@@ -17169,20 +17268,26 @@ class AngleCmd(Command):
 def _flip_refusal(geom):
     """If `geom` cannot be flipped/reversed honestly, the reason why; None if it can.
 
-    (rule 0 + the explicit-refusal policy): the one refusal this codebase can be to need.
-    A solid with an analytic MASTER must not have its display proxy flipped alone --
-    the master is the geometry that is booleaned and exported, and
-    rhino3dm's `Brep.Flip` / `Curve.Reverse` touch ONLY the proxy. Flipping the
-    proxy would leave the master unflipped, which is exactly the stale-master failure
-    `bridge.transform_geometry` exists to stop (audit gate 5). OCCT (the master's
-    home) has no reverse/flip, so the honest answer is to REFUSE BY NAME rather than
-    silently flip the proxy alone and ship a solid whose display and geometry disagree.
+    Closed solids are refused by name: an outward-normal solid flipped inward is not a
+    manufacturable solid. Master-bearing open surfaces, open polysurfaces, and curves are
+    supported through `bridge.reverse_geometry`, which reverses the OCCT master, rebuilds
+    or reverses the proxy, and wraps the recipe in a native `reverse` node. If OCCT is
+    unavailable or the master is not an exact OCCT shape, refuse by name rather than
+    flipping the proxy alone (audit gate 5).
     """
     from . import kernel
 
-    if kernel.master_of(geom) is not None:
-        return ("has an analytic master; Flip/Reverse of it is not implemented yet -- "
-                "flipping the display proxy alone would leave the master unflipped")
+    if isinstance(geom, r3.Brep) and geom.IsSolid:
+        return "is a closed solid -- closed solids cannot be flipped inward"
+    master = kernel.master_of(geom)
+    if master is not None:
+        if not isinstance(geom, (r3.Curve, r3.Brep)):
+            return "is neither a curve nor a polysurface/solid -- Flip/Reverse does not apply"
+        occt = bridge._occt()
+        if occt is None or not kernel._is_occt_shape(master):
+            return ("has an analytic master; Flip/Reverse of it is not implemented yet -- "
+                    "flipping the display proxy alone would leave the master unflipped")
+        return None
     if isinstance(geom, r3.Curve):
         return None
     if isinstance(geom, r3.Brep):
@@ -17191,38 +17296,38 @@ def _flip_refusal(geom):
 
 
 def _perform_flip(geom):
-    """Flip/reverse `geom` in place (the caller has already refused it if it must not
-    be done). Returns the past-tense word for the report. Both `Curve.Reverse` and
-    `Brep.Flip` mutate in place and persist in the File3dm, so no
-    re-insertion is needed."""
-    if isinstance(geom, r3.Curve):
-        geom.Reverse()
-        return "reversed"
-    geom.Flip()
-    return "flipped"
+    """Flip/reverse `geom` via `bridge.reverse_geometry` (master, proxy, and recipe
+    together). Returns ``(new_geom, past_tense_word)``."""
+    word = "reversed" if isinstance(geom, r3.Curve) else "flipped"
+    return bridge.reverse_geometry(geom), word
+
+
+def _file_object_by_name(ctx: NarwhalContext, name: str):
+    """Find the File3dmObject for `name` (case-insensitive), or None."""
+    model = getattr(ctx, "model", None)
+    file_ = getattr(model, "file", None) if model is not None else None
+    if file_ is not None:
+        low = name.lower()
+        for fobj in file_.Objects:
+            if (fobj.Attributes.Name or "").lower() == low:
+                return fobj
+    return None
 
 
 class FlipCmd(Command):
-    """`Flip` / `Dir` -- the command behavior, the command behavior. reverse direction.
+    """`Flip` / `Dir` -- reverse direction of curves and normal direction of open surfaces.
 
     (the command behavior): "Select objects. The command line reports the number
-    of objects flipped." Supported input: Curve, surface, polysurface, mesh, SubD. Note:
-    "Closed polysurfaces and SubDs cannot have their normal direction facing toward the
-    interior of the object." (the command behavior): "Arrows show the directions on
-    curves or normal directions on surfaces... Click the mouse button on an object to
-    flip (reverse) the direction for that object." -- `Dir`'s click-to-flip action is
-    this same flip; its arrows/inspect display is the UI's job, not this command's.
+    of objects flipped." Supported input: open curves, open surfaces, open polysurfaces.
+    Note: "Closed polysurfaces and SubDs cannot have their normal direction facing toward
+    the interior of the object." Closed solids are therefore refused by name.
 
-    The mutation is `Curve.Reverse` (curves) or `Brep.Flip` (surfaces/solids), both
-    present in rhino3dm and both mutating in place. THE MASTER RULE:
-    a solid with an analytic master must flip the master too, or refuse by name -- and
-    it cannot, because OCCT has no reverse/flip. So a master-bearing solid is REFUSED
-    by name (the explicit-refusal policy: never let a proxy flip silently leave its master behind). This is
-    the exact failure `bridge.transform_geometry` exists to prevent (audit gate 5).
+    Master-bearing open surfaces/polysurfaces and curves are reversed on the exact OCCT
+    master, the proxy, and the persisted recipe together via `bridge.reverse_geometry`.
     """
 
     name = "Flip"
-    description = "Reverse the direction of curves, or the normal direction of surfaces and solids."
+    description = "Reverse the direction of curves, or the normal direction of open surfaces."
     steps = [("Select objects:", OBJECTS_MULTI)]
     # the reference CAD application selects first, then runs the command; the selection satisfies the step
     # and the command runs on the naming Enter (like `What`). A typed name still
@@ -17247,16 +17352,30 @@ class FlipCmd(Command):
         # BEFORE any mutation (a run that flips nothing leaves no undo step).
         plan = []
         for name in names:
-            geom = ctx.geom_by_name(name)
-            plan.append((name, geom,
+            fobj = _file_object_by_name(ctx, name)
+            geom = fobj.Geometry if fobj is not None else ctx.geom_by_name(name)
+            plan.append((name, fobj, geom,
                          None if geom is None else _flip_refusal(geom)))
+        from . import kernel
+
         flipped = 0
         lines = []
-        for name, geom, refusal in plan:
+        for name, fobj, geom, refusal in plan:
             if geom is not None and refusal is None:
-                if flipped == 0:
-                    ctx.note_change(self.name)   # capture "before" before the 1st change
-                lines.append(f"{name}: {_perform_flip(geom)}")
+                has_master = kernel.master_of(geom) is not None
+                if not has_master and flipped == 0:
+                    ctx.note_change(self.name)   # capture "before" before in-place proxy flip
+                try:
+                    new_geom, word = _perform_flip(geom)
+                except bridge.ReverseGeometryError as exc:
+                    lines.append(f"{name}: {exc}")
+                    continue
+                if has_master and flipped == 0:
+                    ctx.note_change(self.name)   # capture "before" before replacing geometry
+                if new_geom is not None and new_geom is not geom and fobj is not None:
+                    ctx.model.replace_geometry(fobj.Attributes.Id, new_geom)
+                bridge.note_display_changed(name)
+                lines.append(f"{name}: {word}")
                 flipped += 1
             elif geom is None:
                 lines.append(f"{name}: no object by that name")
@@ -17313,7 +17432,7 @@ class MatchCrvDirCmd(Command):
     records_undo = True
 
     def execute(self, ctx: NarwhalContext):
-        from . import native_curve_direction
+        from . import kernel, native_curve_direction
 
         if len(self.args) < 2:
             return "MatchCrvDir: select the curve to match, then the curves to change", True
@@ -17336,6 +17455,10 @@ class MatchCrvDirCmd(Command):
                 refused.append(f"{name}: no object by that name")
             elif not isinstance(geom, r3.Curve):
                 refused.append(f"{name}: is not a curve -- MatchCrvDir applies to curves")
+            elif kernel.master_of(geom) is not None:
+                refused.append(
+                    f"{name}: has an analytic master; Flip/Reverse of it is not implemented yet -- "
+                    "flipping the display proxy alone would leave the master unflipped")
             elif _flip_refusal(geom) is not None:
                 refused.append(f"{name}: {_flip_refusal(geom)}")
             else:
@@ -24519,17 +24642,20 @@ class PipeCmd(Command):
     with Rust option validation/normalization in `native/pure_core/src/pipe_options.rs`.
 
     Declared, not built (each reports "not implemented yet" by name when used):
-    `FitRail`, `Output=SubD`, `ChainEdges`, and an intermediate radius at a point
-    along the rail. A taper (an end radius different from the start) is built
-    exactly: Global linear, Local with an S law. A refused option adds nothing.
+    `FitRail`, `Output=SubD`, `ChainEdges`, and `Thick=Yes` with intermediate radius
+    stations. A taper or variable-radius pipe (with intermediate stations along the rail)
+    is built exactly: each station radius lands at its exact rail arc-length position;
+    between stations Global is linear and Local an S-curve with zero slope at each station,
+    both in the rail's law parameter, NOT in arc length (`OURS`, MEASURED on a nonuniform
+    rail). A refused option adds nothing.
     NEVER fall back to `sweep.pipe`'s loft route (the geometry integrity rule).
     """
     name = "Pipe"
-    description = "Build an exact constant-radius pipe along a curve."
+    description = "Build an exact constant- or variable-radius pipe along a curve."
     # MEASURED (research_all_13 #105): "Start radius <1.000>" (Enter = 1), "End radius
     # <1.000>" (Enter = the start radius), then "Point for next radius. Press Enter for
-    # none:" -- Enter ends it and builds the pipe; the input curve is kept. A point there
-    # (an intermediate radius) is not implemented and says so.
+    # none:" -- Enter ends it and builds the pipe; the input curve is kept. A picked point
+    # projects to the rail and prompts for the radius at that station.
     # The radius steps take a typed number OR a picked point. MEASURED (research_preview_14
     # P52): at "Start radius" a circle is drawn live across the rail at its START, sized by
     # the cursor's distance from the CURVE (a click at (2, 2.5) over the line (0,0,0)-
@@ -24545,6 +24671,8 @@ class PipeCmd(Command):
         self.size_mode = "radius"
         self._thick_active = bool(self.opt.get("Thick", False))
         self._multiple_active = bool(self.opt.get("Multiple", False))
+        self._stations: list[tuple[float, float]] = []
+        self._pending_station: tuple[float, tuple[float, float, float]] | None = None
         self._sync_steps()
 
     def _first_rail_name(self):
@@ -24568,6 +24696,14 @@ class PipeCmd(Command):
                 second_default = "1.000" if diam else "0.500"
         else:
             second_default = "1.000" if diam else "0.500"
+        if self._pending_station is not None:
+            station_noun = "Diameter" if diam else "Radius"
+            station_step = (
+                f"{station_noun} at point <{self._station_size_default():.3f}>:",
+                DISTANCE,
+            )
+        else:
+            station_step = ("Point for next radius. Press Enter for none:", TEXT)
         if self._thick_active:
             # OURS: Thick=Yes prompts for both walls at start and both walls at end.
             self.steps = [
@@ -24576,15 +24712,49 @@ class PipeCmd(Command):
                 (f"Second start {noun} <{second_default}>:", DISTANCE),
                 (f"End {noun}:", DISTANCE),
                 (f"Second end {noun}:", DISTANCE),
-                ("Point for next radius. Press Enter for none:", TEXT),
+                station_step,
             ]
         else:
             self.steps = [
                 ("Select curves to pipe:", select_kind),
                 (f"Start {noun} <{start_default}>:", DISTANCE),
                 (f"End {noun}:", DISTANCE),
-                ("Point for next radius. Press Enter for none:", TEXT),
+                station_step,
             ]
+
+    def _station_size_default(self) -> float:
+        diam = self.size_mode == "diameter"
+        if self._stations:
+            r = float(self._stations[-1][1])
+            return 2.0 * r if diam else r
+        if len(self.args) >= 3:
+            try:
+                return float(self.args[2])
+            except (TypeError, ValueError):
+                pass
+        if len(self.args) >= 2:
+            try:
+                return float(self.args[1])
+            except (TypeError, ValueError):
+                pass
+        return 2.0 if diam else 1.0
+
+    def _first_rail(self, ctx):
+        name = self._first_rail_name()
+        rail = ctx.geom_by_name(name) if name else None
+        if not isinstance(rail, r3.Curve):
+            raise ValueError("Pipe: there is no rail curve to place a radius station on")
+        return rail
+
+    @staticmethod
+    def _project_station_param(rail, point):
+        from . import arclength, nearest
+        cp = nearest.closest_point_on_curve(rail, tuple(point))
+        total_len = float(arclength.length_of(rail))
+        if not (total_len > 0.0):
+            raise ValueError("Pipe: rail curve has zero length")
+        prefix_len = float(arclength.length_of(rail, rail.Domain.T0, cp.t))
+        return prefix_len / total_len, tuple(cp.point)
 
     def _is_end_step(self):
         if self.opt.get("Thick"):
@@ -24733,13 +24903,75 @@ class PipeCmd(Command):
 
     def escape_commits(self):
         # MEASURED (research_preview_14 P52): Esc at "Point for next radius" BUILT the pipe.
-        return self.step_index == len(self.steps) - 1 and self.pending_option is None
+        return (self.step_index == len(self.steps) - 1
+                and self.pending_option is None
+                and self._pending_station is None)
 
     def _feed(self, text, ctx):
-        if (self.step_index == len(self.steps) - 1
-                and (text or "").strip() and self.pending_option is None):
-            return ("Pipe: a radius at a point along the rail is not implemented yet -- "
-                    "press Enter for none"), False
+        if self.step_index == len(self.steps) - 1 and self.pending_option is None:
+            stripped = (text or "").strip()
+            if self.options and stripped and not (
+                self._pending_station is not None and self._numeric_input_wins(stripped)
+            ):
+                m = self._match_visible(stripped)
+                if m.status != opts.NONE:
+                    return self._apply_option(m, ctx)
+
+            if self._pending_station is not None:
+                param, pt_on_rail = self._pending_station
+                if not stripped:
+                    raw_val = self._station_size_default()
+                else:
+                    try:
+                        raw_val = parse_number(stripped)
+                    except ValueError:
+                        try:
+                            picked = parse_point(
+                                stripped, self._active_cplane(ctx), pt_on_rail
+                            )
+                            dist = self._curve_distance(ctx, picked)
+                        except ValueError as exc:
+                            return str(exc), False
+                        raw_val = 2.0 * dist if self.size_mode == "diameter" else dist
+                from . import native_pipe
+                try:
+                    radius = native_pipe.radius_from_input(
+                        float(raw_val), is_diameter=(self.size_mode == "diameter")
+                    )
+                    normalized = native_pipe.normalize_stations(
+                        self._stations + [(param, radius)],
+                        is_diameter=False,
+                        thick=self._thick_active,
+                    )
+                except (ValueError, native_pipe.NativePipeError) as exc:
+                    return str(exc), False
+                self._stations = normalized
+                self._pending_station = None
+                self._sync_steps()
+                return f"Pipe: added station radius {radius:g} at {param:.4f}", False
+
+            if stripped:
+                if self._thick_active:
+                    return (
+                        "Pipe: Thick=Yes with intermediate radius stations is not "
+                        "implemented yet -- press Enter for none"
+                    ), False
+                from . import native_pipe
+                try:
+                    point = parse_point(stripped, self._active_cplane(ctx))
+                    rail = self._first_rail(ctx)
+                    param, pt_on_rail = self._project_station_param(rail, point)
+                    native_pipe.normalize_stations(
+                        self._stations + [(param, 1.0)],
+                        is_diameter=False,
+                        thick=False,
+                    )
+                except (ValueError, native_pipe.NativePipeError) as exc:
+                    return str(exc), False
+                self._pending_station = (param, pt_on_rail)
+                self._sync_steps()
+                return None, False
+
         prev_step = self.step_index
         msg, done = super()._feed(text, ctx)
         if not done and self._thick_active and prev_step == 1 and self.step_index == 2:
@@ -24803,19 +25035,31 @@ class PipeCmd(Command):
         except (ValueError, native_pipe.NativePipeError) as exc:
             return str(exc), True
 
+        stations = []
+        if self._stations:
+            try:
+                stations = native_pipe.normalize_stations(
+                    self._stations, is_diameter=False, thick=plan.thick
+                )
+            except (ValueError, native_pipe.NativePipeError) as exc:
+                return str(exc), True
+
         # Build all rails before modifying the document so a failure leaves no partial output.
         built = []
         for _name, rail in rails:
-            out = bridge.pipe_occt(
-                rail,
-                plan.outer_start,
-                cap=(plan.cap == "Flat"),
-                end_radius=plan.outer_end if plan.tapered else None,
-                blend=plan.blend,
-                cap_mode=plan.cap,
-                inner_radius=plan.inner_start if plan.thick else None,
-                inner_end_radius=(plan.inner_end if (plan.thick and plan.tapered) else None),
-            )
+            kwargs = {
+                "cap": (plan.cap == "Flat"),
+                "end_radius": plan.outer_end if (plan.tapered or stations) else None,
+                "blend": plan.blend,
+                "cap_mode": plan.cap,
+                "inner_radius": plan.inner_start if plan.thick else None,
+                "inner_end_radius": (
+                    plan.inner_end if (plan.thick and plan.tapered) else None
+                ),
+            }
+            if stations:
+                kwargs["stations"] = stations
+            out = bridge.pipe_occt(rail, plan.outer_start, **kwargs)
             if out is None:
                 reason = bridge.last_occt_decline()
                 return (f"Pipe: the analytic pipe could not be built "
@@ -24865,6 +25109,17 @@ class PipeCmd(Command):
             else (f"outer {plan.outer_start:g}, inner {plan.inner_start:g}"
                   if plan.thick else None)
         )
+        if stations:
+            law = (
+                "piecewise linear blend"
+                if plan.blend == "Global"
+                else "Local piecewise S-curve blend"
+            )
+            size_desc = f"radius {plan.outer_start:g} to {plan.outer_end:g}"
+            return (
+                f"Created {target_label} ({size_desc}, {len(stations)} station(s), "
+                f"{plan.cap} cap, {law})"
+            ), True
         if plan.tapered:
             law = ("linear taper" if plan.blend == "Global"
                    else "Local S-curve blend, law not yet measured against the reference")

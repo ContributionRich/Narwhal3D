@@ -338,9 +338,16 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // fixfwd: + PR #593 PlaneThroughPt suite and actual-document suites for #593, #556 and #555.
 // and #838 CAD boundary-wire patcher suites (gate31-int union).
 // oldgeo: union with PR #534 (spike/test_tangent_circle.py) PR #567 (spike/test_surface_mass.py) and PR #564 (spike/test_rectangle_plane_around_curve.py).
+// and PR #456 (Extend Join=Yes and Join=No output planner and integration suite).
+// Gate29 integration: union of the #456 Extend Join suite and the selection-state suite.
+// and Flip/Dir master-bearing open surface/curve reversal (#506).
+// and Issue #458 (Divide Split=Yes + EqualChordLength suite: spike/test_divide_split_equal_chord.py).
+// and PR #421 / Issue #303 (Rust retirement: Extend curve-end geometry suite).
+// Gate30 review: union of public-base registration and issue #341 fetch-locked retirement.
+// natq: union of #421/#446/#558/#573 suite registrations on base 808fb2de.
 const REVIEWED_DISPATCH_SHA: &str =
-    "ef43ba2f58f20c04012549370c34d6b9955db5d20f2fe236d1c412850a6b8e5e";
-const REVIEWED_ADDITIONS: [&str; 115] = [
+    "4bb0dc9c4247b6848fcad1b44406015a5ff36596183827601e5554c118e50e38";
+const REVIEWED_ADDITIONS: [&str; 119] = [
     r#"run "Rust CAD boundary-wire patcher compilation" rustc +1.95.0 --edition=2024 --test \
     blender_patches/boundary_wire_patcher.rs -o "$HOST_CORE_TEST_DIR/boundary-patcher"
 "#,
@@ -533,6 +540,8 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
 "#,
     r#"    spike/test_loft_closed_point.py
 "#,
+    r#"    spike/test_sweep_frames_native.py
+"#,
     r#"    spike/test_split_isocurve_shrink.py
 "#,
     r#"    spike/test_units_custom_and_layer_state_import.py
@@ -673,6 +682,12 @@ fi
     r#"    spike/test_divide.py
 "#,
     r#"    run "Plan parallel CPlane view live" "$PYTHON" spike/test_plan_gui.py --launch
+"#,
+    r#"    spike/test_extend_curve.py
+"#,
+    r#"    spike/test_divide_split_equal_chord.py
+"#,
+    r#"    spike/test_flip_dir.py
 "#,
 ];
 // (current, HEAD9853d5b1) text: each current text must occur exactly once and is restored

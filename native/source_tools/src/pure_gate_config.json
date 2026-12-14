@@ -174,7 +174,9 @@
       "preview_compute_mesh_record",
       "preview_compute_mesh_tree",
       "preview_compute_trim_loop_display",
-      "divide_golden"
+      "divide_golden",
+      "sweep_frames",
+      "conics_net"
     ]
   },
   "RUST_INTEGRATION_FILES": {
@@ -219,6 +221,7 @@
       "native/pure_core/tests/fixtures/planar_area_witnesses.txt",
       "native/pure_core/tests/fixtures/issue332_host_cases_provenance.txt",
       "native/pure_core/tests/dxf_legacy_abi.rs",
+      "native/pure_core/tests/sweep_frames.rs",
       "native/pure_core/tests/dxf_legacy_abi.h",
       "native/pure_core/tests/fixtures/dxf_legacy_abi/README.md",
       "native/pure_core/tests/fixtures/dxf_legacy_abi/analytic.dxf",
@@ -480,7 +483,8 @@
       "native/pure_core/tests/preview_compute_rigid_display.rs",
       "native/pure_core/tests/preview_compute_mesh_record.rs",
       "native/pure_core/tests/preview_compute_trim_loop_display.rs",
-      "native/pure_core/tests/divide_golden.rs"
+      "native/pure_core/tests/divide_golden.rs",
+      "native/pure_core/tests/conics_net.rs"
     ]
   },
   "RUST_REQUIRED_MODULE_FILES": {

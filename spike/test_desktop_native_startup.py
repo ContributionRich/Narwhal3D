@@ -19,7 +19,7 @@ SOURCES=('native_textfield','native_popup','command_transcript','native_transcri
          'native_interpolate','native_coil','native_stl','native_obj',
          'native_vector_export','native_dxf','native_tween',
          'native_tessellate','native_bspline','native_preview','native_dxf_reader',
-         'native_nearest','options','bridge','native_geometry')
+         'native_nearest','native_conic_modes','options','bridge','native_geometry')
 
 
 REQUIRED_PURE_EXPORTS = {
@@ -109,6 +109,20 @@ PROTOCOL_EXPORTS['narwhal_pure_core_remove_join_cv_v1'] = 'joint'
 REQUIRED_PURE_EXPORTS['narwhal_pure_core_divide_abi_version'] = 'divide'
 REQUIRED_PURE_EXPORTS['narwhal_pure_core_divide_polyline_v1'] = 'divide'
 PROTOCOL_EXPORTS['narwhal_pure_core_divide_polyline_v1'] = 'divide'
+
+REQUIRED_PURE_EXPORTS['narwhal_pure_core_conic_net_v1'] = 'conics'
+PROTOCOL_EXPORTS['narwhal_pure_core_conic_net_v1'] = 'conics'
+
+REQUIRED_PURE_EXPORTS.update({
+    'narwhal_pure_core_sweep_rail_stations_v1': 'sweep_frames',
+    'narwhal_pure_core_sweep1_frames_v1': 'sweep_frames',
+    'narwhal_pure_core_sweep2_frames_v1': 'sweep_frames',
+})
+PROTOCOL_EXPORTS.update({
+    'narwhal_pure_core_sweep_rail_stations_v1': 'sweep_frames',
+    'narwhal_pure_core_sweep1_frames_v1': 'sweep_frames',
+    'narwhal_pure_core_sweep2_frames_v1': 'sweep_frames',
+})
 
 
 def elf_export_entries(data):
@@ -314,7 +328,8 @@ class DesktopNativeStartup(unittest.TestCase):
                  'vector':'vector', 'DXF':'dxf', 'Tween':'tween',
                  'earclip':'earclip', 'control preview':'control_preview',
                  'preview':'preview', 'DXF reader':'dxf_reader',
-                 'nearest':'nearest', 'options':'option_framework', 'joint':'joint'}
+                 'nearest':'nearest', 'options':'option_framework', 'joint':'joint',
+                 'sweep_frames':'sweep_frames', 'conics':'conics'}
         for symbol,owner in REQUIRED_PURE_EXPORTS.items():
             with self.subTest(symbol=symbol):
                 marker = "('"+owner+"', "+names[owner]+")"
