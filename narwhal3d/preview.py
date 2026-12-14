@@ -498,24 +498,9 @@ def _variant_preview(name, args, cursor, plane, cmd, resolve=None):
             outer = cur
         else:
             outer = pts[1]
-        n = int(cmd.preview_num_sides())             # the native session's count
-        cu, cv, _ = plane.from_world(pts[0])
-        pu, pv, _ = plane.from_world(outer)
-        r1 = math.hypot(pu - cu, pv - cv)
-        if r1 <= 1e-12:
-            return []
-        a0 = math.atan2(pv - cv, pu - cu)
-        if len(pts) == 1:                                # MEASURED: the live polygon first
-            ring = [plane.to_world(cu + r1 * math.cos(a0 + 2 * math.pi * k / n),
-                                   cv + r1 * math.sin(a0 + 2 * math.pi * k / n), 0.0)
-                    for k in range(n + 1)]
-            return [ring]
-        cw = plane.from_world(cur)
-        r2 = math.hypot(cw[0] - cu, cw[1] - cv)
-        ring = [plane.to_world(cu + (r1 if k % 2 == 0 else r2) * math.cos(a0 + math.pi * k / n),
-                               cv + (r1 if k % 2 == 0 else r2) * math.sin(a0 + math.pi * k / n),
-                               0.0) for k in range(2 * n + 1)]
-        return [ring]
+        from .native_preview import star
+        return star(plane, pts[0], outer, cur, int(cmd.preview_num_sides()),
+                    stage=1 if len(pts) == 1 else 2)
     return None
 
 
@@ -541,20 +526,8 @@ def preview_polygon(args, cursor, plane, cmd=None):
         sides = int(count)
         if getattr(cmd, '_edge', False):
             end = args[1] if len(args) >= 2 else cursor
-            au, av, aw = plane.from_world(center)
-            bu, bv, _ = plane.from_world(end)
-            du, dv = bu - au, bv - av
-            length = math.hypot(du, dv)
-            if length <= 1e-12:
-                return []
-            direction = -1.0 if cmd.opt.get('Flip') else 1.0
-            # DERIVED: edge midpoint + signed left-normal apothem. Retain the
-            # start's elevation, matching PolygonCmd._edge_polygon's projection.
-            offset = direction / (2.0 * math.tan(math.pi / sides))
-            cu, cv = (au + bu) / 2.0 - dv * offset, (av + bv) / 2.0 + du * offset
-            poly = polygon_polyline(plane, plane.to_world(cu, cv, aw),
-                length / (2.0 * math.sin(math.pi / sides)), sides,
-                start_angle=math.atan2(av - cv, au - cu), direction=direction)
+            from .native_preview import polygon_edge
+            poly = polygon_edge(plane, center, end, sides, flip=bool(cmd.opt.get('Flip')))
             return [poly] if poly else []
     start_angle = 0.0
     if cmd is not None:

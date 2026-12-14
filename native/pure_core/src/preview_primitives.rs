@@ -283,10 +283,56 @@ fn ellipse_variant(
     };
     vec![ellipse(center, u, 1.0, v, 1.0, n, 2)]
 }
+/// Star polygon in CPlane-local `(u, v)`: `d` is the centre, the outer-radius
+/// point and the cursor; `n` sides. Stage 1 is the live polygon through the outer
+/// point, stage 2 alternates the outer and cursor radii over 2n + 1 vertices. No
+/// row when the outer radius vanishes. The host maps the points with its plane.
+/// Arithmetic order is the retired Python `preview._variant_preview` star branch.
+fn star_local(d: &[f64], n: usize, stage: u32) -> Vec<Vec<Point>> {
+    let (cu, cv) = (d[0], d[1]);
+    let r1 = crate::python_norm::hypot2(d[2] - cu, d[3] - cv);
+    if r1 <= 1e-12 {
+        return vec![];
+    }
+    let a0 = (d[3] - cv).atan2(d[2] - cu);
+    let vertex = |r: f64, a: f64| [cu + r * a.cos(), cv + r * a.sin(), 0.0];
+    if stage == 1 {
+        return vec![(0..=n)
+            .map(|k| vertex(r1, a0 + 2.0 * PI * k as f64 / n as f64))
+            .collect()];
+    }
+    let r2 = crate::python_norm::hypot2(d[4] - cu, d[5] - cv);
+    vec![(0..=2 * n)
+        .map(|k| {
+            vertex(
+                if k % 2 == 0 { r1 } else { r2 },
+                a0 + PI * k as f64 / n as f64,
+            )
+        })
+        .collect()]
+}
+/// Edge-defined regular polygon frame in CPlane-local coordinates: `d` is the
+/// first edge end `(u, v, w)`, the second end `(u, v)` and the Flip direction
+/// (+1 or -1). One row `[(cu, cv, w), (radius, start angle, 0)]` for the op 3
+/// polygon, or no row for a zero-length edge. Arithmetic order is the retired
+/// Python `preview.preview_polygon` edge branch.
+fn polygon_edge_frame(d: &[f64], n: usize) -> Vec<Vec<Point>> {
+    let (au, av, aw, bu, bv, direction) = (d[0], d[1], d[2], d[3], d[4], d[5]);
+    let (du, dv) = (bu - au, bv - av);
+    let length = crate::python_norm::hypot2(du, dv);
+    if length <= 1e-12 {
+        return vec![];
+    }
+    let offset = direction / (2.0 * (PI / n as f64).tan());
+    let (cu, cv) = ((au + bu) / 2.0 - dv * offset, (av + bv) / 2.0 + du * offset);
+    let radius = length / (2.0 * (PI / n as f64).sin());
+    vec![vec![[cu, cv, aw], [radius, (av - cv).atan2(au - cu), 0.0]]]
+}
 /// Operations: 1 circle, 2 ring, 3 polygon, 4 picked ellipse, 5 ellipsoid,
 /// 6 rectangle in host callback coordinates, 7 three-point arc, 8 centre arc,
 /// 9 parabola (flags: vertex construction, half), 10 three-point conic,
-/// 11 Diameter/FromFoci ellipse (flags: foci).
+/// 11 Diameter/FromFoci ellipse (flags: foci), 12 local star polygon (flags:
+/// stage 1 or 2; segments = sides), 13 local edge-polygon frame (segments = sides).
 /// `flags` is inscribed/stage count.
 pub fn sample(op: u32, d: &[f64], n: usize, flags: u32) -> Result<Vec<Vec<Point>>, i32> {
     let expected = match op {
@@ -300,6 +346,7 @@ pub fn sample(op: u32, d: &[f64], n: usize, flags: u32) -> Result<Vec<Vec<Point>
         9 => 9,
         10 => 12,
         11 => 12,
+        12 | 13 => 6,
         _ => return Err(-2),
     };
     if d.len() != expected || !d.iter().all(|v| v.is_finite()) {
@@ -310,7 +357,9 @@ pub fn sample(op: u32, d: &[f64], n: usize, flags: u32) -> Result<Vec<Vec<Point>
     }
     if ((matches!(op, 1 | 2 | 6..=8 | 10) && flags != 0)
         || (op == 9 && flags > 3)
-        || (op == 11 && flags > 1))
+        || (op == 11 && flags > 1)
+        || (op == 12 && !(1..=2).contains(&flags))
+        || (op == 13 && (flags != 0 || n < 3 || d[5].abs() != 1.0)))
         || (op == 6 && n != 0)
     {
         return Err(-2);
@@ -426,6 +475,8 @@ pub fn sample(op: u32, d: &[f64], n: usize, flags: u32) -> Result<Vec<Vec<Point>
         9 => parabola(c, point(d, 3), point(d, 6), n, flags),
         10 => conic(c, point(d, 3), point(d, 6), point(d, 9), n),
         11 => ellipse_variant(c, point(d, 3), point(d, 6), point(d, 9), n, flags == 1),
+        12 => star_local(d, n, flags),
+        13 => polygon_edge_frame(d, n),
         _ => unreachable!(),
     };
     if rows.iter().flatten().flatten().any(|v| !v.is_finite()) {

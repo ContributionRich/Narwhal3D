@@ -219,7 +219,8 @@ def _sample(op, data, segments, flags=0):
     # Buffer sizing is host marshalling, not sampling. Bound before allocating.
     capacity = (15 if op == 6 else (n + 1) * 9 if op == 5 else
                 (n + 1) * 3 + 6 if op == 4 else (n + 2) * 3 if op == 8 else
-                (n + 1) * 3 + 9 if op == 10 else (n + 1) * 3)
+                (n + 1) * 3 + 9 if op == 10 else (2 * n + 1) * 3 if op == 12 else
+                6 if op == 13 else (n + 1) * 3)
     output = array.array("d", bytes(capacity * 8))
     meta = Metadata()
     code = fn(op, (C.c_double * len(values)).from_buffer(values), len(values),
@@ -295,6 +296,24 @@ def conic(start, apex, end, through, segments):
 def ellipse_variant(p0, p1, p2, zaxis, segments, *, foci):
     """Diameter (axis ends, second-axis point) or FromFoci (foci, point on curve) ellipse."""
     return _sample(11, _point(p0) + _point(p1) + _point(p2) + _point(zaxis), segments, int(bool(foci)))
+
+
+def star(plane, center, outer, cursor, sides, *, stage):
+    """Star polygon (stage 1: the live polygon; 2: alternating radii) in the host plane."""
+    c, o, q = (_point(plane.from_world(p)) for p in (center, outer, cursor))
+    rows = _sample(12, c[:2] + o[:2] + q[:2], sides, stage)
+    return [[plane.to_world(*p) for p in row] for row in rows]
+
+
+def polygon_edge(plane, start, end, sides, *, flip):
+    """Edge-defined regular polygon: Rust solves the local frame, op 3 samples it."""
+    a, b = _point(plane.from_world(start)), _point(plane.from_world(end))
+    rows = _sample(13, a + b[:2] + (-1.0 if flip else 1.0,), sides)
+    if not rows:
+        return []
+    (cu, cv, w), (radius, start_angle, _) = rows[0]
+    return polygon(plane, plane.to_world(cu, cv, w), radius, sides,
+                   start_angle=start_angle, direction=-1.0 if flip else 1.0)
 
 
 def picked_ellipse(points, cursor, segments):

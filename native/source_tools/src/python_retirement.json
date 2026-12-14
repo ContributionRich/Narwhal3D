@@ -5438,6 +5438,37 @@
       },
       "issue": 0,
       "note": "Gate 32 prev2. 300,000 randomized cases (both flows, coincident picks, points on the focal segment, two CPlane normals) matched the deleted Python bit for bit on Linux glibc; 44 frozen cases replay in Rust. The uu==0 default is an equivalent mutant (u is zero then). bytes MEASURED as the deleted lines."
+    },
+    {
+      "id": "preview-polygon-star-edge",
+      "python_file": "narwhal3d/preview.py",
+      "symbols": [
+        "_variant_preview (star polygon radii, phase and vertices)",
+        "preview_polygon (edge-defined polygon centre, radius and phase)"
+      ],
+      "bytes": 1809,
+      "native_adapter": "narwhal3d/native_preview.py star, polygon_edge",
+      "native_replacement": "native/pure_core/src/preview_primitives.rs narwhal_pure_core_preview_sample_v1 ops 12 (star, CPlane-local) and 13 (edge-polygon frame, CPlane-local)",
+      "status": "retired",
+      "inline": true,
+      "reachable": "none: the star branch of _variant_preview and the edge branch of preview_polygon only map host CPlane coordinates and call native_preview.star / polygon_edge",
+      "evidence": {
+        "tests": [
+          "native/pure_core/tests/preview_polygon_frozen.rs",
+          "native/pure_core/tests/data/preview_polygon_frozen.tsv",
+          "spike/test_polygon_behavior.py",
+          "spike/test_curve_options.py"
+        ],
+        "mutants": [
+          "star radii parity swapped: both Rust tests RED",
+          "edge centre offset sign flipped: frozen corpus RED",
+          "r1 <= 1e-12 -> r1 <= 0.0: frozen corpus RED",
+          "op 13 accepts a non-unit Flip direction: star_and_edge_polygon_shapes_and_refusals RED",
+          "CPython vector_norm hypot -> libm hypot (star radius and edge length, separately): frozen corpus RED (distinguishing cases searched for and added; the first corpus let both survive)"
+        ]
+      },
+      "issue": 0,
+      "note": "Gate 32 prev2. The host plane callbacks (from_world / to_world) stay in Python; Rust computes in CPlane-local coordinates. 380,000 randomized cases on random CPlanes (coincident picks, zero radius, both Flip states, 3..40 sides) matched the deleted Python end to end on Linux glibc; 102 frozen cases replay in Rust. direction/(2 tan) vs 0.5 direction/tan is an equivalent mutant for direction = +/-1. bytes MEASURED as the deleted lines."
     }
   ]
 }
