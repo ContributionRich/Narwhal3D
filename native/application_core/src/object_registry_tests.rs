@@ -1428,6 +1428,9 @@ fn canonical_fingerprint_frames_geometry_independently_of_record_lengths() {
 /// owner no longer drives the bindings.
 #[test]
 fn binding_owner_publications_derive_bindings_natively() {
+    let _serial = crate::master_store::BINDINGS_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     use crate::master_store::{object_id_of, with_store};
     let (a, b, c) = (0xa154_0001, 0xa154_0002, 0xa154_0003);
     let id = |n: u64| object_id_of(row(n)["id"].as_str().unwrap()).unwrap();
@@ -1566,4 +1569,98 @@ fn binding_owner_publications_derive_bindings_natively() {
 fn a_test_registry_never_drives_the_process_bindings() {
     assert!(!Registry::default().drives_bindings);
     assert!(Registry::process().drives_bindings);
+}
+
+/// A1 step 5: the document switch is native. With no published document (headless)
+/// the most recently edited document claims the bindings; once the host publishes a
+/// document only it may claim, and a candidate's claim changes nothing. A claim and
+/// its complete publication are one request.
+#[test]
+fn claim_masters_enforces_the_published_document_and_headless_rules() {
+    let _serial = crate::master_store::BINDINGS_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    use crate::master_store::{object_id_of, with_store};
+    let (a, b) = (0xa155_0001, 0xa155_0002);
+    let id = |n: u64| object_id_of(row(n)["id"].as_str().unwrap()).unwrap();
+    let key = "m-a1step5-one";
+    let generation =
+        with_store(|s| Ok(s.put(key.as_bytes(), b"exact", b"TopoDS_Solid")?.0)).unwrap();
+    let bound = |n: u64| with_store(|s| s.object_master(&id(n))).ok().map(|(_, g)| g);
+    let holder = || with_store(|s| Ok(s.binding_owner())).unwrap();
+    let mut r = Registry::process();
+    let first = live_owner(&mut r);
+    let second = live_owner(&mut r);
+    let role = |r: &mut Registry, owner: u64| {
+        call(r, json!({"op":"binding_role","owner":owner})).unwrap()["role"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let claim = |r: &mut Registry, owner: u64, rows: &[(u64, &str)]| {
+        observed(r, json!({"op":"claim_masters","owner":owner}), &keyed(rows)).unwrap()
+    };
+    with_store(|s| {
+        s.reset_designation();
+        Ok(())
+    })
+    .unwrap();
+    // Headless: whoever edits last claims, starting from none and binding its witness.
+    assert_eq!(role(&mut r, first), "claim");
+    let reply = claim(&mut r, first, &[(a, key), (b, "")]);
+    assert_eq!(reply["claimed"], json!(true));
+    assert_eq!((holder(), bound(a)), (first, Some(generation)));
+    assert_eq!(role(&mut r, first), "owner");
+    assert_eq!(role(&mut r, second), "claim");
+    assert_eq!(claim(&mut r, second, &[(b, key)])["claimed"], json!(true));
+    assert_eq!(
+        (holder(), bound(a), bound(b)),
+        (second, None, Some(generation))
+    );
+    // A published document: only it may claim; the current holder keeps the
+    // bindings until it does.
+    call(&mut r, json!({"op":"designate_document","owner":first})).unwrap();
+    assert_eq!(
+        (role(&mut r, second), role(&mut r, first)),
+        ("other".into(), "claim".into())
+    );
+    assert_eq!(claim(&mut r, second, &[(a, key)])["claimed"], json!(false));
+    assert_eq!((holder(), bound(a)), (second, None), "a candidate claimed");
+    assert_eq!(claim(&mut r, first, &[(a, key)])["claimed"], json!(true));
+    assert_eq!(
+        (holder(), bound(a), bound(b)),
+        (first, Some(generation), None)
+    );
+    // An empty witness claims without publishing: the holder's bindings stay.
+    let reply = observed(&mut r, json!({"op":"claim_masters","owner":first}), &[]).unwrap();
+    assert_eq!(
+        (reply["claimed"].clone(), bound(a)),
+        (json!(true), Some(generation))
+    );
+    // A published document without a registry: nobody claims.
+    call(&mut r, json!({"op":"designate_document","owner":0})).unwrap();
+    assert_eq!(role(&mut r, second), "other");
+    assert_eq!(claim(&mut r, second, &[(b, key)])["claimed"], json!(false));
+    // An unknown owner is refused by name; a closed published document leaves none.
+    assert_eq!(
+        call(
+            &mut r,
+            json!({"op":"designate_document","owner":0xdead_beef_u64})
+        ),
+        Err("invalid_owner")
+    );
+    call(&mut r, json!({"op":"designate_document","owner":second})).unwrap();
+    assert_eq!(
+        role(&mut r, first),
+        "other",
+        "a holder that is not published claims"
+    );
+    call(&mut r, json!({"op":"close","owner":second})).unwrap();
+    assert_eq!(role(&mut r, first), "other");
+    call(&mut r, json!({"op":"close","owner":first})).unwrap();
+    with_store(|s| {
+        s.reset_designation();
+        s.drop_key(key.as_bytes(), generation)
+    })
+    .unwrap();
 }

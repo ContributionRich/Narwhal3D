@@ -141,8 +141,8 @@ fn app_pe(overrides: &[(&str, u32)], missing: &[&str]) -> Vec<u8> {
 fn application_core_pe_wrong_abi_and_missing_export() {
     let dir = scratch();
     let dll = dir.0.join("narwhal_application_core.dll");
-    assert_eq!(application_core_expected_exports().len(), 41);
-    assert_eq!(APPLICATION_CORE_EXPORTS.len(), 37);
+    assert_eq!(application_core_expected_exports().len(), 43);
+    assert_eq!(APPLICATION_CORE_EXPORTS.len(), 39);
     put(&dll, &app_pe(&[], &[]));
     assert_eq!(
         verify_application_core_identity(&dll).unwrap().exports,

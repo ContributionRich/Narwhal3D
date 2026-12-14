@@ -147,6 +147,24 @@ pub(crate) struct Store {
     /// The object-registry owner whose document edits drive the bindings (0: none).
     /// Exactly one document writes the bindings: a candidate model shares its UUIDs.
     binding_holder: u64,
+    /// The published document (A1 step 5), set by the host's document switch:
+    /// None while no application state exists (headless: the most recently edited
+    /// document claims the bindings), Some(0) when the published document has no
+    /// registry, else that document's registry owner, the only one that may claim.
+    designated: Option<u64>,
+}
+
+/// Which part a registry owner plays in the bindings ([`Store::binding_role`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BindingRole {
+    /// It holds the bindings.
+    Owner,
+    /// It does not hold them but may claim them (it is the published document, or
+    /// no document is published and it is the most recently edited one).
+    Claim,
+    /// Another document is published: it never claims, even while it still holds
+    /// the bindings from before the switch.
+    Other,
 }
 
 fn valid_object(object: &[u8]) -> Option<ObjectId> {
@@ -397,10 +415,51 @@ impl Store {
         self.binding_holder
     }
 
-    /// A registry owner closed: it no longer drives the bindings.
+    /// A registry owner closed: it no longer drives the bindings, and a closed
+    /// published document leaves no document that may claim them.
     pub(crate) fn registry_owner_closed(&mut self, holder: u64) {
         if holder != 0 && holder == self.binding_holder {
             self.set_binding_owner(0);
+        }
+        if holder != 0 && self.designated == Some(holder) {
+            self.designated = Some(0);
+        }
+    }
+
+    /// The host published `holder`'s document (File > New/Open, or the application
+    /// state's model); 0 publishes a document without a registry. Only that owner may
+    /// claim the bindings from now on. The current holder keeps them until it does.
+    pub(crate) fn designate_document(&mut self, holder: u64) {
+        self.designated = Some(holder);
+    }
+
+    /// No application state: the headless most-recently-edited rule (tests only).
+    #[cfg(test)]
+    pub(crate) fn reset_designation(&mut self) {
+        self.designated = None;
+    }
+
+    /// `holder`'s part in the bindings.
+    pub(crate) fn binding_role(&self, holder: u64) -> BindingRole {
+        if holder == 0 || matches!(self.designated, Some(d) if d != holder) {
+            BindingRole::Other
+        } else if holder == self.binding_holder {
+            BindingRole::Owner
+        } else {
+            BindingRole::Claim
+        }
+    }
+
+    /// `holder` claims the bindings when its role allows: it becomes the binding
+    /// owner (a new owner starts from none). False, changing nothing, for `Other`.
+    pub(crate) fn claim_bindings(&mut self, holder: u64) -> bool {
+        match self.binding_role(holder) {
+            BindingRole::Other => false,
+            BindingRole::Owner => true,
+            BindingRole::Claim => {
+                self.set_binding_owner(holder);
+                true
+            }
         }
     }
 
@@ -858,6 +917,24 @@ pub(crate) fn document_published(
     })
 }
 
+/// Process-store hook for the object registry: the host published `holder`'s document.
+pub(crate) fn designate_document(holder: u64) -> Result<(), i32> {
+    with_store(|store| {
+        store.designate_document(holder);
+        Ok(())
+    })
+}
+
+/// Process-store hook for the object registry: `holder`'s binding role.
+pub(crate) fn binding_role(holder: u64) -> Result<BindingRole, i32> {
+    with_store(|store| Ok(store.binding_role(holder)))
+}
+
+/// Process-store hook for the object registry: `holder` claims the bindings.
+pub(crate) fn claim_bindings(holder: u64) -> Result<bool, i32> {
+    with_store(|store| Ok(store.claim_bindings(holder)))
+}
+
 /// Process-store hook for the object registry: `owner` closed.
 pub(crate) fn registry_owner_closed(holder: u64) {
     let _ = with_store(|store| {
@@ -870,6 +947,12 @@ pub(crate) fn registry_owner_closed(holder: u64) {
 pub(crate) fn release_snapshot(handle: u64) -> Result<(), i32> {
     with_store(|store| store.release(handle))
 }
+
+/// The process store's bindings, binding holder and published document are global, and
+/// each test registry numbers its owners from 1: a test that binds objects in it or
+/// changes who holds the bindings runs under this lock (a claim drops every binding).
+#[cfg(test)]
+pub(crate) static BINDINGS_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 pub(crate) fn with_store<T>(f: impl FnOnce(&mut Store) -> Result<T, i32>) -> Result<T, i32> {
     catch_unwind(AssertUnwindSafe(|| {

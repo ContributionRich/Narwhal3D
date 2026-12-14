@@ -278,6 +278,9 @@ Gumball widget handle geometry, solid shading and picking add `narwhal_ui_gumbal
 Right-dock band/tab boxes, Display panel boxes and their hit tests add `narwhal_ui_right_dock_abi`,
 `narwhal_ui_right_dock_layout`, `narwhal_ui_right_dock_hit`, `narwhal_ui_display_panel_layout`
 (right-dock ABI1, A4 #2; the Python twin in `rightpanel.py` is retired).
+The Gumball subobject drag's prospective BRep wireframe adds `narwhal_ui_brep_preview_abi`,
+`narwhal_ui_brep_preview_wireframe` (BRep preview ABI1, `#827`; the Python twin
+`ui._brep_preview_wireframe` is retired).
 Viewport hover highlight choice precedence, validity masks and geometry assembly add
 `narwhal_ui_hover_highlight_abi`, `narwhal_ui_hover_highlight_snapshot` (hover-highlight ABI1, `#826`).
 Command preview-pass ordered stroke geometry + layer-colour decision add

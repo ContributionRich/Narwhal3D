@@ -59,6 +59,7 @@ from . import native_text_layout
 from . import glyphs
 from . import shell_popup
 from . import selection_menu
+from . import native_subobject_snapshot
 from . import pick_candidates
 from . import shell_input
 from . import grid_render
@@ -481,14 +482,6 @@ def suppress_region_toggle_chips():
     return not apps.show_regions_visibility_toggle
 
 
-def region_toggle_chips_suppressed():
-    """True when the collapsed-region chevrons are suppressed (for the gate)."""
-    apps = getattr(bpy.context.preferences, "apps", None)
-    if apps is None or not hasattr(apps, "show_regions_visibility_toggle"):
-        return False
-    return not apps.show_regions_visibility_toggle
-
-
 def apply_narwhal_theme(preserve_modes=False):
     """Make the viewport look like the reference CAD application's default light scene.
 
@@ -772,30 +765,6 @@ def _hide_viewport_chrome(area):
     for name in ("show_region_header", "show_region_tool_header",
                  "show_region_toolbar", "show_region_ui"):
         _set_attr(sp, name, False)
-
-
-def _show_panel_region(area):
-    """Show `area`'s UI region, which hosts the Osnap and Layers panels.
-
-    `UI` (Blender's N-panel) is the only VIEW_3D region that hosts Python Panels;
-    showing `TOOLS` instead gives Blender's icon-only toolbar. The region sits on the
-    right, so it cannot host a bottom-left Osnap panel without a custom GPU strip.
-    """
-    sp = _view3d_space(area)
-    if sp is None:
-        return False
-    ok = _set_attr(sp, "show_region_ui", True)
-    # Open on OUR tab. The region also carries Blender's own categories (Tool, View,
-    # Animation) and defaults to "Tool", so without this the panel opens on
-    # Blender's tool settings and ours look absent.
-    for region in area.regions:
-        if region.type == "UI":
-            try:
-                region.active_panel_category = "Osnap"
-            except Exception:  # noqa: BLE001
-                pass            # read-only on some builds; the tab is still there
-            break
-    return ok
 
 
 def _viewport_count():
@@ -1294,43 +1263,6 @@ def _setup_command_bar():
             print(f"[narwhal3d] command bar layout failed: {e!r}")
 
 
-def _hide_cmdbar_header():
-    """Remove the leftover Blender `View | Info` header above the command bar.
-
-    Route 1 (primary): `space.show_region_header = False` -- the same pattern as
-    `_hide_viewport_chrome`, so it is the consistent choice and works headless
-    (the property exists on the INFO space; a focused runtime check). Route 2
-    (fallback): the `region_toggle` operator, used only if route 1 is missing
-    or fails on some build. Each route is guarded independently so neither can
-    abort the other or the rest of layout setup.
-    """
-    info = _cmdbar_area()
-    if info is None:
-        return
-    sp = next((s for s in info.spaces if s.type == "INFO"), None)
-    if sp is None:
-        return
-
-    route1 = False
-    if hasattr(sp, "show_region_header"):
-        route1 = _set_attr(sp, "show_region_header", False)
-    else:
-        print("[narwhal3d] INFO space has no show_region_header; trying region_toggle")
-
-    # The region list is only meaningful in a live window (headless shows a
-    # degenerate 1x1 header that is not really "visible"), so only bother with
-    # the operator fallback when route 1 was unavailable.
-    if not route1:
-        hdr = next((r for r in info.regions if r.type == "HEADER"), None)
-        if hdr is None:
-            return
-        try:
-            with bpy.context.temp_override(area=info, region=hdr):
-                bpy.ops.screen.region_toggle(region_type="HEADER")
-        except Exception as e:  # noqa: BLE001
-            print(f"[narwhal3d] could not hide command bar header: {e!r}")
-
-
 def setup_layout():
     """Build the full the reference CAD application layout: four viewports + a TOP command bar.
 
@@ -1508,29 +1440,14 @@ def _set_option_boxes(boxes, line_y=0):
     _option_line_y = line_y
 
 
-def _set_completion_rows(rows):
-    global _completion_rows
-    _completion_rows = list(rows or [])
-
-
 def _set_completion_index(index):
     global _completion_index
     _completion_index = int(index)
 
 
-def get_completion_index():
-    """Which candidate row the highlight points at (for tests/introspection)."""
-    return _completion_index
-
-
 def get_option_boxes():
     """The option hit-boxes the last draw produced (for tests/introspection)."""
     return list(_option_boxes)
-
-
-def get_completion_rows():
-    """The candidate rows the last draw produced (for tests/introspection)."""
-    return list(_completion_rows)
 
 
 def _click_command_bar(win_x, win_y):
@@ -1862,11 +1779,6 @@ def _completion_overlay_rows(st=None):
             for i, name in enumerate(names)]
 
 
-def get_completion_overlay_boxes():
-    """The rows the overlay last drew (for the rendered gate and introspection)."""
-    return list(_completion_overlay_boxes)
-
-
 def draw_completion_overlay():
     """POST_PIXEL draw handler: the floating autocomplete list.
 
@@ -1948,21 +1860,6 @@ def completion_overlay_at(win_x, win_y):
         if wy <= win_y < wy + cmdbar.LINE_H:
             return name
     return None
-
-
-def _cmdbar_region_height():
-    """The height of the command bar's WINDOW region, or None.
-
-    The draw handler measures rows against its *region* height, so the modal must
-    use the same number -- an area is slightly taller than its window region.
-    """
-    area = _cmdbar_area()
-    if area is None:
-        return None
-    region = next((r for r in area.regions if r.type == "WINDOW"), None)
-    if region is None or region.height < 4:
-        return None
-    return region.height
 
 
 def _completion_rows_now(st):
@@ -2479,12 +2376,6 @@ def get_cplane(area):
     label = quat_to_label(tuple(sp.region_3d.view_rotation),
                           sp.region_3d.view_perspective)
     return cplane.FRAME_BY_LABEL.get(label, cplane.WORLD_TOP)
-
-
-def reset_cplanes():
-    """Drop every override, so all panes return to their standard planes."""
-    _cplane_overrides.clear()
-    _tag_redraw_viewports()
 
 
 def all_viewport_cplanes():
@@ -3482,11 +3373,6 @@ _layer_state_key = [None, (0, 0)]
 _layer_state_runs = [0]
 
 
-def layer_panel_rows():
-    """``[(Layer, box)]`` from the last draw, for the gates and the click path."""
-    return list(zip(_layer_row_objs, _layer_rows))
-
-
 def apply_layer_state():
     """Make the viewport obey each LAYER's On/Lock, not just each object's Mode.
 
@@ -3860,18 +3746,11 @@ def _dispatch_layer_action(row_index, action):
         _sync_layer_to_document(layer)
         msg = f"{layer.name} is {'locked' if want else 'unlocked'}"
     elif action == _layers_panel.ACTION_PICK_COLOR:
-        from . import colordialog
-
-        status, rgb = colordialog.ask_color(
-            f"Layer color: {layer.name}",
-            colordialog.layer_picker_initial(tuple(layer.color or (0, 0, 0))[:3]),
-        )
-        if status == colordialog.UNAVAILABLE:
-            return ("no colour picker is available (kdialog / zenity) -- the layer "
-                    "colour cannot be chosen here yet")
-        if status != colordialog.OK:
-            return None
-        return set_layer_color(layer, rgb)
+        # In-app picker (Blender's colour wheel), never a host program. Opened on the
+        # click's release, like the layer menu; the document changes only on OK.
+        _defer_menu(lambda n=layer.name: bpy.ops.narwhal.layer_color(
+            'INVOKE_DEFAULT', layer_name=n))
+        return None
     elif action == _layers_panel.ACTION_OPEN_MENU:
         _defer_menu(lambda n=layer.name: show_layer_menu(n))
         return None
@@ -3899,6 +3778,112 @@ def _shaded_rgba(rgb):
     if (r, g, b) == (0, 0, 0):
         return (0.8, 0.8, 0.8, 1.0)
     return (r / 255.0, g / 255.0, b / 255.0, 1.0)
+
+
+class NARWHAL_OT_layer_color(bpy.types.Operator):
+    """Layer colour popup: Blender's own colour picker inside the app."""
+    bl_idname = "narwhal.layer_color"
+    bl_label = "Layer Color"
+    bl_options = {'INTERNAL'}
+
+    layer_name: bpy.props.StringProperty(options={'HIDDEN'})
+    color: bpy.props.FloatVectorProperty(subtype='COLOR_GAMMA', size=3, min=0.0, max=1.0)
+
+    def _layer(self):
+        tree = getattr(app_state, "layers", None)
+        return tree.find(self.layer_name) if tree is not None else None
+
+    def invoke(self, context, event):
+        from . import colordialog
+        layer = self._layer()
+        if layer is None:
+            return {'CANCELLED'}
+        start = colordialog.layer_picker_initial(tuple(layer.color or (0, 0, 0))[:3])
+        self.color = tuple(c / 255.0 for c in start)
+        return context.window_manager.invoke_props_dialog(self, width=300)
+
+    def draw(self, context):
+        self.layout.label(text=f"Layer color: {self.layer_name}")
+        self.layout.template_color_picker(self, "color", value_slider=True)
+        self.layout.prop(self, "color", text="")
+
+    def execute(self, context):
+        layer = self._layer()
+        if layer is None:
+            return {'CANCELLED'}
+        rgb = tuple(int(round(max(0.0, min(1.0, c)) * 255)) for c in self.color)
+        app_state.log(set_layer_color(layer, rgb))
+        apply_layer_state()
+        _tag_redraw_viewports()
+        return {'FINISHED'}
+
+
+class NARWHAL_OT_ask_yes_no_cancel(bpy.types.Operator):
+    """Save-changes question inside the app: Yes / No / Cancel, never a host program.
+
+    MEASURED (Blender 5.2, event simulation): an operator button drawn inside a
+    props dialog runs but leaves the dialog open, so the dialog's own buttons carry
+    the answer -- Enter / OK confirms the choice (Yes unless No is picked), Esc /
+    Cancel cancels, as the desktop question did. The answer reaches the waiting
+    command through ``filedialog.answer`` on the next timer tick."""
+    bl_idname = "narwhal.ask_yes_no_cancel"
+    bl_label = "Narwhal 3D"
+    bl_options = {'INTERNAL'}
+
+    title: bpy.props.StringProperty(options={'HIDDEN'})
+    text: bpy.props.StringProperty(options={'HIDDEN'})
+    answer: bpy.props.EnumProperty(
+        items=(('yes', "Yes", "Save the changes first"),
+               ('no', "No", "Continue without saving")), default='yes')
+
+    def invoke(self, context, event):
+        self.answer = 'yes'
+        return context.window_manager.invoke_props_dialog(
+            self, width=360, title=self.text, confirm_text="OK")
+
+    def draw(self, context):
+        self.layout.row().prop(self, "answer", expand=True)
+
+    def execute(self, context):
+        from . import filedialog
+        _answer_question(self.title, self.text, filedialog.OK, self.answer)
+        return {'FINISHED'}
+
+    def cancel(self, context):
+        from . import filedialog
+        _answer_question(self.title, self.text, filedialog.CANCEL, None)
+
+
+def _answer_question(title, text, status, value):
+    """Deliver the popup's answer after the popup has closed: the waiting command
+    runs again from a timer, never from inside the dialog's own handler."""
+    from . import filedialog
+
+    def deliver():
+        filedialog.answer(title, text, status, value)
+        return None
+    bpy.app.timers.register(deliver, first_interval=0.0)
+
+
+def _open_question(title, text):
+    """``filedialog``'s in-app prompter: open the question in the main window."""
+    from . import filedialog
+
+    def show():
+        try:
+            window = next(iter(bpy.context.window_manager.windows), None)
+            if window is None:
+                raise RuntimeError("no window")
+            area = next((a for a in window.screen.areas if a.type == 'VIEW_3D'),
+                        window.screen.areas[0])
+            with bpy.context.temp_override(window=window, area=area):
+                bpy.ops.narwhal.ask_yes_no_cancel('INVOKE_DEFAULT', title=title, text=text)
+        except Exception as e:  # noqa: BLE001
+            print(f"[narwhal3d] question popup failed: {e!r}")
+            filedialog.answer(title, text, filedialog.UNAVAILABLE)
+        return None
+    bpy.app.timers.register(show, first_interval=0.0)
+    return True
 
 
 def set_layer_color(layer, rgb):
@@ -4026,11 +4011,6 @@ def _layer_curve_items():
             items.append((tuple(c / 255.0 for c in col) + (1.0,), pts, name))
     cache.update(key=key, items=items, doc=doc, stale=set(), verify=False, pts=new_pts)
     return items
-
-
-def layer_curve_colors():
-    """``{object name: rgba}`` the curve pass draws in a LAYER colour (for tests)."""
-    return dict(_curve_colour_map())
 
 
 #: ``{"key", "map"}`` behind `_curve_colour_map`; the map object is replaced (never
@@ -4252,16 +4232,6 @@ GRID_MAJOR_RGB = design.GRID_MAJOR
 GRID_BG_RGB = design.VIEWPORT_BG
 
 
-def grid_multiplier(rgb, bg=GRID_BG_RGB, blend=None):
-    """The blend colour that turns the background into `rgb` without hiding a curve that
-    crosses the grid. With MULTIPLY (a grid darker than the viewport, the light theme)
-    it is rgb / bg capped at one; with ADDITIVE (a lighter grid, the dark theme) it is
-    (rgb - bg) / 255 floored at zero. `blend` defaults to the active theme's."""
-    if (blend or design.grid_blend()) == "MULTIPLY":
-        return tuple(min(1.0, c / float(b)) for c, b in zip(rgb, bg)) + (1.0,)
-    return tuple(max(0.0, (c - b) / 255.0) for c, b in zip(rgb, bg)) + (1.0,)
-
-
 def _grid_settings_for_area(area):
     """Adapt the  model to the existing finite grid renderer."""
     from . import grid as _grid
@@ -4300,34 +4270,6 @@ def grid_shown_in(space, area=None):
     else:
         visible = s.show_grid or s.show_axes
     return visible and not _is_rendered_space(space)
-
-
-def _grid_batches(plane, area=None):
-    """GPU batches for `plane`'s grid, cached per plane + settings (four panes, four
-    entries; the cache is dropped if CPlane edits ever pile it up)."""
-    from . import grid as _grid
-    from gpu_extras.batch import batch_for_shader
-
-    s = _grid_settings_for_area(area or getattr(bpy.context, "area", None))
-    key = (tuple(plane.origin), tuple(plane.xaxis), tuple(plane.yaxis), s.spacing,
-           s.line_count, s.major_every, s.show_grid, s.show_axes)
-    hit = _grid_batch_cache.get(key)
-    if hit is not None:
-        return hit
-    if len(_grid_batch_cache) > 16:
-        _grid_batch_cache.clear()
-    shader = _uniform_color_shader()
-    segs = _grid.grid_segments(plane, s)
-    colours = {"minor": GRID_MINOR_RGB, "major": GRID_MAJOR_RGB,
-               "xaxis": design.AXIS_X, "yaxis": design.AXIS_Y}
-    batches = []
-    for kind in ("minor", "major", "xaxis", "yaxis"):      # axes last, on top
-        pts = [p for seg in segs[kind] for p in seg]
-        if pts:
-            batches.append((batch_for_shader(shader, "LINES", {"pos": pts}),
-                            grid_multiplier(colours[kind])))
-    _grid_batch_cache[key] = batches
-    return batches
 
 
 def draw_cplane_grid():
@@ -4910,29 +4852,6 @@ def _curve_sync():
     if dec["needs_plan"]:
         _curve_plan(st, [] if dec["should_fold"] else dec["changed_names"])
     return st
-
-
-def curve_pass_stats():
-    """Counters of the curve pass from Rust state + host GPU counters."""
-    st = _curve_pass
-    return native_curve_pass.default_engine().call(
-        native_curve_pass.OP_STATS,
-        {"builds": int(st["builds"]), "errors": int(st["errors"])},
-    )
-
-
-def curve_pass_names():
-    """Names the curve pass draws right now, computed by Rust."""
-    st = _curve_sync()
-    if st is None:
-        return set()
-    coll = bpy.data.collections.get(bridge.CURVE_COLLECTION)
-    present = list(coll.objects.keys()) if coll is not None else []
-    res = native_curve_pass.default_engine().call(
-        native_curve_pass.OP_PASS_NAMES,
-        {"present": present},
-    )
-    return set(res["names"])
 
 
 def draw_curves():
@@ -6053,7 +5972,6 @@ def _draw_ai_transcript(shader, rect, st, sc):
     if thumb_rect is not None:
         shader.bind()
         _draw_round_rect(shader, *thumb_rect, 1.5 * sc, design.rgb01(design.BORDER_STRONG))
-
 
 
 def _ai_draw_action_review(shader, rect, sc):
@@ -7346,7 +7264,7 @@ def set_usage_monitor(on, remember=True):
     st = _bug["state"]
     if on:
         try:
-            head = subprocess_build_label()
+            head = build_label()
             path = monitor.enable(_usage_folder(), build=head, pid=os.getpid(),
                                   window=_window_size_label())
         except OSError as exc:
@@ -7376,13 +7294,59 @@ def set_usage_monitor(on, remember=True):
     return st.monitor_usage
 
 
-def subprocess_build_label():
-    import subprocess
+def build_label():
+    """The build this session runs, read from files only -- never a host program
+    (owner rule 2026-12-14: nothing may depend on host-installed software, so no
+    ``git``). A packaged release reads the version and source revision stamped
+    into its release manifest at assembly; a source checkout reads ``.git/HEAD``."""
+    import json
+    for manifest in (os.path.join(_ROOT, "packaging", "release-manifest.json"),
+                     os.path.join(_ROOT, "windows-release-manifest.json"),
+                     os.path.join(os.path.dirname(_ROOT), "windows-release-manifest.json")):
+        try:
+            with open(manifest, encoding="utf-8") as handle:
+                identity = json.load(handle).get("identity") or {}
+        except (OSError, ValueError, AttributeError):
+            continue
+        version = identity.get("version") or os.environ.get("NARWHAL3D_VERSION") or "?"
+        revision = str(identity.get("source_revision") or "")[:8]
+        return f"{version} {revision}".strip()
+    head = _checkout_head(os.path.join(_ROOT, ".git"))
+    if head:
+        return f"{head[:8]} (source checkout)"
+    return os.environ.get("NARWHAL3D_VERSION") or "unknown"
+
+
+def _checkout_head(git):
+    """Commit id of a source checkout's HEAD, resolved from files, or ``None``."""
     try:
-        return subprocess.run(["git", "-C", _ROOT, "log", "-1", "--format=%h %s"],
-                              capture_output=True, text=True, timeout=5).stdout.strip() or "unknown"
-    except Exception:  # noqa: BLE001
-        return "unknown"
+        if os.path.isfile(git):  # a worktree: "gitdir: <path>"
+            with open(git, encoding="utf-8") as handle:
+                git = os.path.join(_ROOT, handle.read().split("gitdir:", 1)[1].strip())
+        with open(os.path.join(git, "HEAD"), encoding="utf-8") as handle:
+            head = handle.read().strip()
+        if not head.startswith("ref:"):
+            return head
+        ref = head[4:].strip()
+        common = git
+        try:
+            with open(os.path.join(git, "commondir"), encoding="utf-8") as handle:
+                common = os.path.join(git, handle.read().strip())
+        except OSError:
+            pass
+        for base in (git, common):
+            try:
+                with open(os.path.join(base, ref), encoding="utf-8") as handle:
+                    return handle.read().strip()
+            except OSError:
+                pass
+        with open(os.path.join(common, "packed-refs"), encoding="utf-8") as handle:
+            for line in handle:
+                if line.rstrip().endswith(" " + ref):
+                    return line.split(" ", 1)[0]
+    except (OSError, IndexError):
+        return None
+    return None
 
 
 def _window_size_label():
@@ -7433,12 +7397,7 @@ def _bug_context():
             for a in _view3d_areas())))
     except Exception:  # noqa: BLE001
         pass
-    try:
-        head = subprocess.run(["git", "-C", _ROOT, "log", "-1", "--format=%h %s"],
-                              capture_output=True, text=True, timeout=5).stdout.strip()
-        ctx.append(("Build", head or "unknown"))
-    except Exception:  # noqa: BLE001
-        ctx.append(("Build", "unknown"))
+    ctx.append(("Build", build_label()))
     ctx.append(("Window", f"{bpy.context.window.width} x {bpy.context.window.height}"
                 if bpy.context.window else "?"))
     # Looked up rather than imported here: this function must also run when
@@ -8751,19 +8710,6 @@ def sidebar_press_clear():
     return True
 
 
-def sidebar_button_at(mouse_x, mouse_y):
-    """The sidebar `Button` under the window cursor, or None.
-
-    Tested against the cells the last draw recorded, so a click can only hit a button
-    that is actually on screen.
-    """
-    idx = tbar.hit_sidebar(mouse_x, mouse_y,
-                           [(i, a, b, c, d) for i, a, b, c, d in _sidebar_cells])
-    if idx is None or idx >= len(_sidebar_buttons):
-        return None
-    return _sidebar_buttons[idx]
-
-
 def sidebar_click(btn, right=False):
     """Run a sidebar button. Returns a line to log, or None.
 
@@ -9294,11 +9240,6 @@ def _update_pick_cursor(window, event):
         _pick_cursor = want
     except Exception as e:  # noqa: BLE001
         print(f"[narwhal3d] could not set the cursor: {e!r}")
-    return _pick_cursor
-
-
-def pick_cursor():
-    """The cursor the app last set (None = Blender's own), for the harness."""
     return _pick_cursor
 
 
@@ -10830,21 +10771,6 @@ class NARWHAL_OT_osnap_flag(Operator):
         return {"FINISHED"}
 
 
-def osnap_panel_rows():
-    """``[(mode, on, implemented)]`` for the persistent snap MODES only.
-
-    Kept for the `Osnap` command and for tests. The ORDER here is `osnap.PERSISTENT`,
-    the help's prose list; the PANEL draws `views.OSNAP_PANEL_ORDER` instead, which is
-    the order measured from the reference CAD application's own control. Those are different questions and
-    conflating them previously produced the wrong panel order; see
-    `views.OSNAP_PANEL_ORDER`.
-    """
-    settings = snap_settings()
-    enabled = set(settings.enabled) if settings is not None else set()
-    return [(m, m in enabled, m in osnap.IMPLEMENTED)
-            for m in osnap.PERSISTENT]
-
-
 class NARWHAL_OT_toggle_layer(Operator):
     bl_idname = "narwhal.toggle_layer"
     bl_label = "Toggle Layer Visibility"
@@ -10865,17 +10791,6 @@ _context_menu_delay_ms = nav.DEFAULT_CONTEXT_MENU_DELAY_MS
 
 def context_menu_delay_ms():
     """How long the right button must be held for the context menu."""
-    return _context_menu_delay_ms
-
-
-def set_context_menu_delay_ms(ms):
-    """Set the delay. 0 means "menu immediately, and no Enter", as documented."""
-    global _context_menu_delay_ms
-
-    value = _native_nav.validate_context_menu_delay_ms(ms)
-    if value is None:
-        return None
-    _context_menu_delay_ms = value
     return _context_menu_delay_ms
 
 
@@ -11098,26 +11013,6 @@ class NARWHAL_OT_navigate(Operator):
 _mmb_mode = nav.DEFAULT_MMB_MODE
 
 
-def mmb_mode():
-    """The middle-mouse-button mode in force."""
-    return _mmb_mode
-
-
-def set_mmb_mode(mode):
-    """Set the MMB mode. Returns the mode in force afterwards, or None if refused.
-
-    A mode the reference CAD application does not offer is REFUSED rather than stored, the same rule
-    `set_gumball_alignment` follows: storing it and then behaving like something
-    else would leave us claiming a mode we are not in.
-    """
-    global _mmb_mode
-
-    if mode not in nav.MMB_MODES:
-        return None
-    _mmb_mode = mode
-    return _mmb_mode
-
-
 class NARWHAL_OT_navigate_mmb(Operator):
     """Middle-button view manipulation, as `the reference CAD application documentation documents it.
 
@@ -11241,11 +11136,6 @@ def _menu_idname(path):
     safe = "_".join(
         "".join(ch if ch.isalnum() else "_" for ch in part) for part in path)
     return f"NARWHAL_MT_menu_{safe}"[:60]
-
-
-def _implemented_keys():
-    """The command keys we can actually run."""
-    return set(COMMANDS)
 
 
 _preferences_ready = False
@@ -11627,20 +11517,6 @@ def _caption_tree():
         return viewport_menu_data.MENUS.get(viewport_menu_data.MODEL_KIND, ())
     except Exception:  # noqa: BLE001
         return ()
-
-
-def caption_kinds_not_implemented():
-    """The caption-menu kinds we cannot show, because we have no such viewport.
-
-    Rule 4: the reference CAD application's resource carries four and we serve one. Naming the other three
-    keeps that a stated limit rather than a silent omission.
-    """
-    try:
-        kinds = viewport_menu_data.KINDS
-        model = viewport_menu_data.MODEL_KIND
-    except Exception:  # noqa: BLE001
-        return ()
-    return tuple(k for k in kinds if k != model)
 
 
 def _draw_caption_items(layout, path):
@@ -12326,29 +12202,6 @@ def category_hover_update(mouse_x, mouse_y):
     return True
 
 
-def _info_region_at(mouse_x, mouse_y):
-    """``(area, region)`` for the command-bar WINDOW region under the cursor.
-
-    Its own helper because `_view3d_under_mouse` deliberately FALLS BACK to the first
-    viewport, which would claim clicks that belong to the bar -- the trap that made
-    every status-bar click dead once already.
-    """
-    try:
-        areas = list(bpy.context.screen.areas)
-    except Exception:  # noqa: BLE001
-        return None, None
-    for area in areas:
-        if area.type != "INFO":
-            continue
-        for region in area.regions:
-            if region.type != "WINDOW":
-                continue
-            if (region.x <= mouse_x < region.x + region.width
-                    and region.y <= mouse_y < region.y + region.height):
-                return area, region
-    return None, None
-
-
 def toolbar_tab():
     """The active toolbar tab."""
     global _toolbar_tab
@@ -12638,11 +12491,6 @@ _statusbar_cplane_mode = True
 _statusbar_cursor = None
 
 
-def statusbar_cplane_mode():
-    """Host state accessor (Blender viewport/statusbar): True for CPlane, False for World."""
-    return _statusbar_cplane_mode
-
-
 def set_statusbar_cursor(point):
     """Host state mutator (Blender modal pointer tracking): returns True if cursor changed."""
     global _statusbar_cursor
@@ -12769,22 +12617,6 @@ def statusbar_click(pane_id):
     return decision.get("message")
 
 
-def statusbar_right_click(pane_id):
-    """Execute the host action decided by Rust for a right-click on `pane_id`."""
-    decision = sbar.decide_right_click(pane_id)
-    action = decision["action"]
-    if action == "none":
-        return None
-    if action == "message":
-        return decision["message"]
-    name = decision["menu_name"]
-    try:
-        bpy.ops.wm.call_menu(name=name)
-    except Exception as e:  # noqa: BLE001
-        return f"that menu could not open ({e!r})"
-    return name
-
-
 def _statusbar_button_context_menu(self, context):
     """Host glue (`bpy.types.UI_MT_button_context_menu` draw hook) backed by Rust decision."""
     op = getattr(context, "button_operator", None)
@@ -12888,11 +12720,6 @@ def _track_cursor(mouse_x, mouse_y):
 _tracker_running = False
 #: Set by `unregister` to ask the tracker to end on its next event.
 _tracker_stop = False
-
-
-def tracker_running():
-    """True when the always-on cursor tracker is live."""
-    return _tracker_running
 
 
 class NARWHAL_OT_track_mouse(Operator):
@@ -13791,8 +13618,6 @@ def _tag_redraw_statusbar():
         return False
 
 
-
-
 # Application shortcut registration tables (owned by native/ui_core/src/keymap_policy.rs).
 _KEYMAP_TABLES = _keymap_policy.tables()
 SUPPRESS_TARGET_KEYMAPS = _KEYMAP_TABLES["suppress_target_keymaps"]
@@ -14017,11 +13842,6 @@ def _restore_blender_sidebar_panels():
             bpy.utils.register_class(cls)
         except Exception:  # noqa: BLE001
             pass
-
-
-def blender_sidebar_panel_count():
-    """How many of Blender's sidebar panels are still registered (for the gate)."""
-    return len(_blender_sidebar_panels())
 
 
 def _restore_blender_shortcuts():
@@ -14306,11 +14126,6 @@ def typed_changed():
     cmd = app_state.active_command
     if cmd is not None:
         _reapply_constraint_preview(cmd)
-
-
-def pick_constraint():
-    """Host glue: live constraint container."""
-    return _pick_constraint
 
 
 def typed_size_cursor(cmd, cursor, area=None):
@@ -15567,8 +15382,7 @@ def _pixels_per_unit(region, rv3d, depth_point):
 
     Measured by inverting the projection: ask what world distance spans 100 screen
     pixels at this depth. That works for parallel AND perspective panes without
-    special-casing either. Returns None when it cannot be determined, which
-    `osnap.best` reads as "no radius limit".
+    special-casing either. Returns None when it cannot be determined.
 
     reuses this for the zoom-driven curve re-tessellation trigger, which is the
     same question asked for a different reason.
@@ -15742,26 +15556,6 @@ _view_motion = {"views": {}, "t": 0.0}
 #: application-defined -- background display work (the sliced zoom re-tessellation) waits until no
 #: viewport has moved for this long, so it never competes with navigation frames.
 NAV_QUIET_S = 0.25
-
-
-def _note_view_motion(region, rv3d):
-    """Host glue: read Blender view matrix, delegate motion tracking to Rust."""
-    import time
-
-    view = _rv3d_payload(rv3d)
-    if view is None:
-        return
-    res = native_curve_pass.default_engine().call(
-        native_curve_pass.OP_NOTE_VIEW_MOTION,
-        {
-            "region_ptr": _region_ptr(region),
-            "view_matrix": view[0],
-            "view_distance": view[1],
-            "is_perspective": view[2],
-            "now": time.monotonic(),
-        },
-    )
-    _view_motion["t"] = float(res["motion_t"])
 
 
 def navigating():
@@ -15955,25 +15749,6 @@ def _retess_queue(pixels_per_unit, visible=None, deferred=None, commit_job=False
             for (p, n, w), idx in zip(res["queue"], res["indices"])]
 
 
-def retessellate_curves_for_zoom(pixels_per_unit):
-    """Host glue: rebuild curves queued by Rust and record their new densities."""
-    rebuilt = []
-    if not pixels_per_unit or pixels_per_unit <= 0.0:
-        return rebuilt
-    eng = native_curve_pass.default_engine()
-    queue = _retess_queue(pixels_per_unit)
-    objects = {ob.name: ob for ob in bpy.data.objects}
-    while queue:
-        _prio, name, geom, want = queue.pop()
-        if bridge.retessellate_curve_for_view(name, geom, pixels_per_unit):
-            eng.call(
-                native_curve_pass.OP_RECORD_DENSITY,
-                {"name": name, "want": int(want), "mesh_state": _mesh_density_state_list(name, objects)},
-            )
-            rebuilt.append(name)
-    return rebuilt
-
-
 #: ``{"key": _doc_key, "items": [(name, geometry, density length), ...]}``
 _density_curve_cache = {"key": None, "items": [], "stale": set()}
 
@@ -16039,16 +15814,6 @@ def _density_item(name, geom):
     except Exception:  # noqa: BLE001
         pass
     return (name, geom, length)
-
-
-def _mesh_vertex_count(name, objects=None):
-    """Vertices in that display object's mesh right now, or None. `objects` is an
-    optional ``{name: object}`` map, for a caller asking about thousands."""
-    try:
-        ob = objects.get(name) if objects is not None else bpy.data.objects.get(name)
-        return len(ob.data.vertices) if ob is not None and ob.data else None
-    except Exception:  # noqa: BLE001
-        return None
 
 
 def _mesh_density_state(name, objects=None):
@@ -16161,9 +15926,8 @@ def snap_at(area, space, region, cursor_world, first_point=False, suspend=False,
     Ties the pieces together: the pane's CPlane decides `Quad` and `Project`, the
     pane's zoom converts the reference CAD application's pixel radius, and the pure engine picks the snap.
 
-    **A snap with no radius is refused.** `osnap.best` treats ``radius=None`` as
-    "no limit", which its own docstring calls useful only in tests -- and without a
-    pane scale there is no honest way to judge whether the cursor is NEAR anything.
+    **A snap with no radius is refused.** The retired world-space `osnap.best`
+    treated ``radius=None`` as "no limit" -- and without a pane scale there is no honest way to judge whether the cursor is NEAR anything.
     Snapping from an arbitrary distance silently moves the user's pick somewhere
     they did not click, so "no scale, no snap" is the correct answer. This was
     latent until the in-progress targets below gave a distant cursor something to
@@ -16199,54 +15963,26 @@ def snap_at(area, space, region, cursor_world, first_point=False, suspend=False,
         q = v3u.location_3d_to_region_2d(region, rv3d, Vector(point))
         return None if q is None else (q.x, q.y)
 
-    def project_batch(points):
-        try:
-            import numpy as np
+    # Every candidate and pixel distance comes from selection_core. A hook that
+    # cannot answer raises (or answers None, which `osnap.best_on_screen` refuses by
+    # name); there is no Python candidate or scalar-projection fallback (ledger:
+    # osnap-screen-static-scoring-fallback).
+    import numpy as np
 
-            matrix = np.asarray(rv3d.perspective_matrix, dtype=np.float64)
-            return native_selection.project_display_points(
-                points, matrix, region.width, region.height)
-        except native_selection.REFUSALS:
-            raise
-        except Exception:  # noqa: BLE001 -- scalar projection remains authoritative
-            return None
+    matrix = np.asarray(rv3d.perspective_matrix, dtype=np.float64)
 
     def project_distance_batch(points, mouse, radius):
-        try:
-            import numpy as np
-
-            matrix = np.asarray(rv3d.perspective_matrix, dtype=np.float64)
-            return native_selection.projected_snap_distances(
-                points, matrix, region.width, region.height, mouse, radius)
-        except native_selection.REFUSALS:
-            raise
-        except Exception:  # noqa: BLE001 -- projected-pixel scoring remains authoritative
-            return None
+        return native_selection.projected_snap_distances(
+            points, matrix, region.width, region.height, mouse, radius)
 
     def project_near_batch(polylines, mouse):
-        try:
-            import numpy as np
-
-            matrix = np.asarray(rv3d.perspective_matrix, dtype=np.float64)
-            return native_selection.nearest_projected_polylines(
-                polylines, matrix, region.width, region.height, mouse, clipped=True)
-        except native_selection.REFUSALS:
-            raise
-        except Exception:  # noqa: BLE001 -- scalar Near remains authoritative
-            return None
+        return native_selection.nearest_projected_polylines(
+            polylines, matrix, region.width, region.height, mouse, clipped=True)
 
     def discrete_batch(targets, modes, active_plane, mouse, radius):
-        try:
-            import numpy as np
-
-            matrix = np.asarray(rv3d.perspective_matrix, dtype=np.float64)
-            return native_selection.discrete_snap_survivors(
-                targets, modes, active_plane, matrix,
-                region.width, region.height, mouse, radius)
-        except native_selection.REFUSALS:
-            raise
-        except Exception:  # noqa: BLE001 -- complete static Osnap fallback
-            return None
+        return native_selection.discrete_snap_survivors(
+            targets, modes, active_plane, matrix,
+            region.width, region.height, mouse, radius)
 
     # Only objects whose extent projects within the radius can snap, so only those are
     # sampled and handed to the engine (see `_snap_reach`). No mouse -> no cull, and
@@ -16267,7 +16003,6 @@ def snap_at(area, space, region, cursor_world, first_point=False, suspend=False,
                                     project, _snap_settings.radius_px, plane,
                                     base=base,
                                     snap_to_locked=_snap_settings.snap_to_locked,
-                                    project_batch=project_batch,
                                     project_near_batch=project_near_batch,
                                     project_distance_batch=project_distance_batch,
                                     discrete_batch=discrete_batch, mouse=mouse)
@@ -17222,10 +16957,6 @@ def delete_selected_control_points(ctx=None):
 #: record is opened at drag start and closed at release, so the whole drag is ONE
 #: undo step however many incremental moves it applies.
 _cp_drag = None
-
-
-def control_point_dragging():
-    return _cp_drag is not None
 
 
 def _cp_drag_begin(area, space, region, rx, ry):
@@ -18689,68 +18420,12 @@ def _command_edge_selection_keys():
         return frozenset()
 
 
-
 def draw_edge_command_handles(region, rv3d, shader, batch_for_shader):
     edge_handles.draw(region, rv3d, shader, batch_for_shader)
 
 
 def _edge_radius_event(event):
     return edge_handles.handle_event(event)
-
-
-def _brep_preview_wireframe(parts, part, vector):
-    """Display-only prospective edge polylines for one translated BRep part."""
-    if not parts or not part:
-        return []
-    _name, kind, sub_id = part
-    edges = list(parts.get("edges", ()))
-    vertices = dict(parts.get("vertices", ()))
-    all_points = list(vertices.values())
-    if not all_points:
-        all_points = [point for _eid, line in edges for point in line]
-    if not all_points:
-        return []
-    span = max(max(p[axis] for p in all_points) - min(p[axis] for p in all_points)
-               for axis in range(3))
-    tolerance = max(1e-8, span * 1e-7)
-
-    moved_points = []
-    selected_edge = int(sub_id) if kind == subobject.EDGE else None
-    if selected_edge is not None:
-        selected_line = next((line for edge_id, line in edges
-                              if int(edge_id) == selected_edge), ())
-        if selected_line:
-            moved_points = [selected_line[0], selected_line[-1]]
-    elif kind == subobject.VERTEX and int(sub_id) in vertices:
-        moved_points = [vertices[int(sub_id)]]
-    elif kind == subobject.FACE:
-        triangles = dict(parts.get("faces", ())).get(int(sub_id), ())
-        moved_points = [point for triangle in triangles for point in triangle]
-
-    def moved(point):
-        return any(math.dist(point, candidate) <= tolerance for candidate in moved_points)
-
-    delta = tuple(float(value) for value in vector)
-    result = []
-    for edge_id, source in edges:
-        line = [tuple(float(value) for value in point) for point in source]
-        if not line:
-            continue
-        if selected_edge == int(edge_id):
-            weights = [1.0] * len(line)
-        elif kind == subobject.FACE and moved(line[0]) and moved(line[-1]):
-            weights = [1.0] * len(line)
-        else:
-            first, last = moved(line[0]), moved(line[-1])
-            denominator = max(1, len(line) - 1)
-            weights = [max((1.0 - i / denominator) if first else 0.0,
-                           (i / denominator) if last else 0.0)
-                       for i in range(len(line))]
-        result.append([
-            tuple(point[axis] + weights[i] * delta[axis] for axis in range(3))
-            for i, point in enumerate(line)
-        ])
-    return result
 
 
 def _subobject_highlight_keys():
@@ -18775,7 +18450,8 @@ def draw_subobject_highlight(region, rv3d, shader, batch_for_shader):
     if drag is not None and drag.get("brep_part") is not None:
         part = tuple(drag["brep_part"])
         parts = _brep_parts_all({part[0]}).get(part[0]) or {}
-        for line in _brep_preview_wireframe(
+        # The prospective wireframe is ui_core's (BRep preview ABI 1, #827).
+        for line in native_subobject_snapshot.preview_wireframe(
                 parts, part, drag.get("brep_vec") or (0.0, 0.0, 0.0)):
             positions = [_project_2d(region, rv3d, point) for point in line]
             for a, b in zip(positions, positions[1:]):
@@ -19249,26 +18925,6 @@ def _ghost_sources(cmd):
     return _ghost_cache["polys"]
 
 
-def transform_ghost(cmd=None, cursor=None):
-    """``(xform, polylines)`` -- the ghost as WORLD polylines, transformed (for tests)."""
-    cmd = app_state.active_command if cmd is None else cmd
-    cursor = _preview_cursor if cursor is None else cursor
-    xf = live_transform(cmd, cursor)
-    if xf is None:
-        return None, []
-    rows = _xform_rows(xf)
-    out = []
-    for poly in _ghost_sources(cmd):
-        moved = []
-        for x, y, z in poly:
-            v = [rows[r][0] * x + rows[r][1] * y + rows[r][2] * z + rows[r][3]
-                 for r in range(4)]
-            w = v[3] or 1.0
-            moved.append((v[0] / w, v[1] / w, v[2] / w))
-        out.append(moved)
-    return xf, out
-
-
 def _xform_rows(xf):
     return [[xf.M00, xf.M01, xf.M02, xf.M03], [xf.M10, xf.M11, xf.M12, xf.M13],
             [xf.M20, xf.M21, xf.M22, xf.M23], [xf.M30, xf.M31, xf.M32, xf.M33]]
@@ -19483,13 +19139,6 @@ def print_dialog_state():
 
 def print_dialog_open():
     return _print_dialog is not None
-
-
-def _print_dialog_area():
-    if _print_dialog is None:
-        return None
-    key = _print_dialog["pane"]
-    return next((a for a in _view3d_areas() if _pane_key(a) == key), None)
 
 
 #: Hidden-line outlines for printing, kept across dialog opens while the document is
@@ -20246,10 +19895,8 @@ _gumball_hover_pane = None
 #: application-defined: tooltip placement and appearance. The help says a tooltip appears and what
 #: it says, never how it looks. Offset down-right of the cursor so it does not cover
 #: the handle being pointed at, and the lines run DOWNWARD from the first.
-TOOLTIP_OFFSET_PX = (16.0, -6.0)
 TOOLTIP_LINE_PX = 14.0
 TOOLTIP_FONT_SIZE = 11
-TOOLTIP_COLOR = (0.88, 0.88, 0.88, 1.0)
 #: in-progress drag state, or None. See `_gumball_begin` for its shape.
 _gumball_drag = None
 
@@ -20285,15 +19932,6 @@ _gumball_snappy = gumball.DEFAULT_SNAPPY_DRAGGING
 
 def gumball_offset():
     """The widget's relocation offset from its default origin."""
-    return _gumball_offset
-
-
-def relocate_gumball(delta):
-    """Move the widget off its default position by `delta`. Returns the new offset."""
-    global _gumball_offset
-
-    _gumball_offset = gumball.relocate_offset(_gumball_offset, delta)
-    _tag_redraw_viewports()
     return _gumball_offset
 
 
@@ -20407,11 +20045,6 @@ def set_gumball_snappy(on):
     return _gumball_snappy
 
 
-def gumball_copy_mode():
-    """True when the running drag is in Alt-tap copy mode."""
-    return bool(_gumball_drag and _gumball_drag.get("copy"))
-
-
 def gumball_enabled():
     """Is the Gumball widget switched on?"""
     return _gumball_enabled
@@ -20426,16 +20059,6 @@ def set_gumball(on):
     if changed:
         _tag_redraw_viewports()
     return _gumball_enabled
-
-
-def gumball_dragging():
-    """True while a handle is being dragged (tests and the modal both ask)."""
-    return _gumball_drag is not None
-
-
-def gumball_hover():
-    """The key of the highlighted handle (tests read this)."""
-    return _gumball_hover
 
 
 def _selection_world_points():
@@ -22426,11 +22049,6 @@ SELECTION_RECT_FILL_ALPHA = 0.16
 SELECTION_RECT_STROKE_PX = 2.0
 
 
-def selection_dragging():
-    """True while a selection rectangle is being dragged."""
-    return _sel_drag is not None and bool(_sel_drag.get("active", False))
-
-
 def selection_drag_rect():
     """``(pane_key, rect, mode)`` for the live rectangle, or None."""
     st = _sel_drag
@@ -23175,11 +22793,6 @@ def _gumball_is_double_click(key, now=None):
     return False
 
 
-def gumball_relocating():
-    """True while a relocate gesture is armed and waiting for its committing click."""
-    return _gumball_relocate is not None
-
-
 def _gumball_relocate_begin(area, space, region, mouse_x, mouse_y):
     """Arm a relocate gesture if a MOVE arrow or Move-2D handle is under the cursor.
 
@@ -23842,7 +23455,6 @@ def _brep_part_refusal(mode):
     return None
 
 
-
 def _brep_part_frame(default_plane):
     """Reopened : the Gumball on ONE selected FACE is aligned to that face -- its
     z is the face normal, x the default x laid into the face. Verified
@@ -23878,7 +23490,6 @@ def _brep_part_frame(default_plane):
         return cplane.CPlane(default_plane.origin, x, y)
     except ValueError:
         return None
-
 
 
 def _brep_part_offset():
@@ -24479,8 +24090,6 @@ def _gumball_snap_point(st, area, space, region, mouse_x, mouse_y,
     return snap
 
 
-
-
 def _gumball_update(mouse_x, mouse_y, shift_held=None):
     """Advance the running drag to this mouse position.
 
@@ -24857,51 +24466,6 @@ def _gumball_hover_update(area, space, region, mouse_x, mouse_y):
     return False
 
 
-def draw_gumball_tooltip():
-    """POST_PIXEL draw handler: the hovered handle's tooltip, beside the cursor.
-
-    Verified (the reference CAD application documentation): "To show tooltip for handle actions -- Point
-    the mouse cursor to a handle to show the tooltip for actions and modifier keys."
-
-    The lines come from `gumball.TOOLTIPS`, which names the modifier keys we have
-    NOT built as "not implemented" -- so the tooltip cannot promise more than the
-    widget does. That is the whole reason the text lives in the pure module and this
-    function only positions it.
-
-    Drawn only in the pane the cursor is in, and never during a drag: once you have
-    grabbed a handle the tooltip is describing something you are already doing, and
-    it would sit on top of the geometry you are watching.
-    """
-    import bpy
-
-    if _gumball_hover is None or _gumball_drag is not None:
-        return
-    if _gumball_relocate is not None:
-        return
-    lines = gumball.tooltip(_gumball_hover[0])
-    if not lines:
-        return
-    context = bpy.context
-    area = getattr(context, "area", None)
-    region = getattr(context, "region", None)
-    if area is None or area.type != "VIEW_3D" or region is None:
-        return
-    if _gumball_hover_pane is not None and _pane_key(area) != _gumball_hover_pane:
-        return
-    if _gumball_hover_pos is None:
-        return
-    # window coords -> this region's coords, the same conversion every mouse path
-    # in this module makes
-    x = float(_gumball_hover_pos[0] - region.x) + TOOLTIP_OFFSET_PX[0]
-    y = float(_gumball_hover_pos[1] - region.y) + TOOLTIP_OFFSET_PX[1]
-    try:
-        for i, line in enumerate(lines):
-            _draw_text(x, y - i * TOOLTIP_LINE_PX, line,
-                       TOOLTIP_FONT_SIZE, TOOLTIP_COLOR)
-    except Exception as e:  # noqa: BLE001
-        print(f"[narwhal3d] gumball tooltip draw failed: {e!r}")
-
-
 #: application-defined: how dark a face seen edge-on is, relative to one seen face-on.
 GUMBALL_SOLID_SHADE_MIN = 0.55
 
@@ -25018,6 +24582,8 @@ def _attach_window_chrome():
 def register():
     for cls in CLASSES:
         bpy.utils.register_class(cls)
+    from . import filedialog
+    filedialog.set_prompter(_open_question)
 
     # The MENU BAR is installed here, not in the `_setup` timer, and that is not a
     # style choice: nothing can make Blender's topbar repaint once it has been
@@ -25104,6 +24670,8 @@ def register():
 
 def unregister():
     global _window_chrome_handle
+    from . import filedialog
+    filedialog.set_prompter(None)
     _uninstall_preclose()
     library_panel.close()
     _ai_shutdown()

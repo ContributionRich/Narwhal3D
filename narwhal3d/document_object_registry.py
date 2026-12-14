@@ -193,8 +193,6 @@ class Binding:
         model = self.model()
         rollback = None
         applying = False
-        bindings = sys.modules[model.__module__]._BINDINGS
-        prior_owner = bindings['owner']
         try:
             kernel = sys.modules.get("narwhal3d.kernel")
             if getattr(kernel, "_STORE", None) is not None:
@@ -240,7 +238,6 @@ class Binding:
                 ticket.abort()
             if rollback is not None:
                 rollback.restore()
-            bindings['owner'] = prior_owner
             raise
         finally:
             if rollback is not None:

@@ -53,6 +53,8 @@ pub enum CommandId {
     Arc = 16,
     Ellipse = 17,
     Rectangle = 26,
+    /// #713: the planar-surface twin of `Rectangle` (the same corner machine).
+    Plane = 27,
 }
 
 impl CommandId {
@@ -80,6 +82,7 @@ impl CommandId {
             16 => Some(Self::Arc),
             17 => Some(Self::Ellipse),
             26 => Some(Self::Rectangle),
+            27 => Some(Self::Plane),
             _ => None,
         }
     }
@@ -104,6 +107,7 @@ impl CommandId {
         static BOOLEAN_INTERSECTION: OnceLock<Arc<Descriptor>> = OnceLock::new();
         static BOX: OnceLock<Arc<Descriptor>> = OnceLock::new();
         static RECTANGLE: OnceLock<Arc<Descriptor>> = OnceLock::new();
+        static PLANE: OnceLock<Arc<Descriptor>> = OnceLock::new();
         // MEASURED: commands.py RotateCmd / ScaleCmd / MirrorCmd (_TransformCmd: preselect 1,
         // cancel_on_empty_set; options in order; `Copy` defaults No, Mirror's Yes).
         let transform =
@@ -395,6 +399,37 @@ impl CommandId {
             // MEASURED: commands.py RectangleCmd (#320). Dynamic steps/modes are owned by
             // `rectangle::RectangleState`; the descriptor supplies the canonical option list
             // and initial steps.
+            // MEASURED: commands.py PlaneCmd (#713): Rectangle's corner modes without
+            // Rounded, in Python's option order; Center is declared and refused by name.
+            Self::Plane => PLANE
+                .get_or_init(|| {
+                    let mode = |name: &str| OptionSpec {
+                        name: name.into(),
+                        kind: OptionKind::Mode,
+                        default: None,
+                    };
+                    Arc::new(Descriptor {
+                        name: "Plane".into(),
+                        steps: vec![
+                            (rectangle::PLANE_FIRST_PROMPT.into(), StepKind::Point),
+                            (rectangle::OTHER_PROMPT.into(), StepKind::Distance),
+                        ],
+                        variable_points: false,
+                        options: vec![
+                            mode("3Point"),
+                            mode("EdgeMidpoint"),
+                            mode("Vertical"),
+                            mode("Center"),
+                            mode("AroundCurve"),
+                        ],
+                        preselect_names: 0,
+                        cancel_on_empty_set: false,
+                        silent_empty_cancel: false,
+                        mode_switches: Vec::new(),
+                        step_options: Vec::new(),
+                    })
+                })
+                .clone(),
             Self::Rectangle => RECTANGLE
                 .get_or_init(|| {
                     let mode = |name: &str| OptionSpec {
@@ -704,6 +739,10 @@ pub enum EffectKind {
     /// corners `{c0, c1, c2, c3}` and, when Rounded is active, a fifth entry `[radius, 0, 0]`;
     /// the reply/claim `point` is `c0`.
     CreateRectangle = 28,
+    /// One exact planar surface (#713 Plane): `nc_session_effect_points` gives the four
+    /// ordered world corners `{c0, c1, c2, c3}` of its rectangular boundary; the host caps
+    /// that closed boundary into ONE planar face. The reply/claim `point` is `c0`.
+    CreatePlanarSurface = 29,
     /// A non-catalog command's `execute`; Rust-level only, never on the C ABI.
     Execute = 1000,
 }
@@ -770,6 +809,8 @@ pub enum Payload {
     CreateEllipse(ellipse::EllipseGeometry),
     /// Four ordered world corners and optional Rounded corner radius.
     CreateRectangle([[f64; 3]; 4], Option<f64>),
+    /// Four ordered world corners of a planar surface's rectangular boundary (#713).
+    CreatePlanarSurface([[f64; 3]; 4]),
     Execute(Vec<Arg>),
 }
 
@@ -811,6 +852,7 @@ impl Effect {
             Payload::CreateArc(..) => EffectKind::CreateArc,
             Payload::CreateEllipse(..) => EffectKind::CreateEllipse,
             Payload::CreateRectangle(..) => EffectKind::CreateRectangle,
+            Payload::CreatePlanarSurface(_) => EffectKind::CreatePlanarSurface,
             Payload::Execute(_) => EffectKind::Execute,
         }
     }
@@ -983,7 +1025,7 @@ pub struct Session {
     arc_flow: crate::arc::ArcFlow,
     /// Active construction mode for `Ellipse` (#323).
     ellipse_mode: ellipse::Mode,
-    /// State machine for `CommandId::Rectangle` (#320).
+    /// State machine for `CommandId::Rectangle` (#320) and `CommandId::Plane` (#713).
     rectangle: Option<RectangleState>,
     /// Line: active native mode (`Vertical`, `Angled`, `FourPoint`, `Bisector`), if any.
     line_mode: Option<LineMode>,
@@ -1088,7 +1130,13 @@ impl Session {
             cylinder_diameter: false,
             arc_flow: crate::arc::ArcFlow::Center,
             ellipse_mode: ellipse::Mode::Default,
-            rectangle: (command == Some(CommandId::Rectangle)).then(RectangleState::new),
+            rectangle: match command {
+                Some(CommandId::Rectangle) => Some(RectangleState::new()),
+                Some(CommandId::Plane) => {
+                    Some(RectangleState::for_family(rectangle::Family::Plane))
+                }
+                _ => None,
+            },
             line_mode: None,
         };
         session.after(0, step)
@@ -1334,10 +1382,10 @@ impl Session {
                             return (self, reply);
                         }
                     },
-                    Some(CommandId::Rectangle) => match self
+                    Some(CommandId::Rectangle | CommandId::Plane) => match self
                         .rectangle
                         .as_ref()
-                        .expect("Rectangle session owns RectangleState")
+                        .expect("Rectangle/Plane session owns RectangleState")
                         .build_payload(&self.cplane)
                     {
                         Ok(payload) => payload,
@@ -1372,6 +1420,7 @@ impl Session {
                             self.arc_flow,
                             &self.protocol.args,
                             self.normal,
+                            crate::arc::clockwise(&self.protocol),
                         ) {
                             Ok([start, on_arc, end]) => Payload::CreateArc(start, on_arc, end),
                             Err(reason) => {
@@ -2955,6 +3004,10 @@ impl Session {
             },
             Input::Point(p) => next.protocol.feed_point(p).ok_or(Error::Unsupported)?,
         };
+        if self.command == Some(CommandId::Arc) {
+            step =
+                crate::arc::guard_options(next.arc_flow, &self.protocol, &mut next.protocol, step);
+        }
         if self.command == Some(CommandId::Arc) && step.next == Next::Execute {
             if let Some(reprompt) =
                 crate::arc::validate_angle_step(next.arc_flow, &mut next.protocol)
@@ -3279,6 +3332,7 @@ impl Session {
                 Some([f1, f2]) => vec![geom.center, geom.axis1, geom.axis2, f1, f2],
                 None => vec![geom.center, geom.axis1, geom.axis2],
             },
+            Payload::CreatePlanarSurface(corners) => corners.to_vec(),
             Payload::CreateRectangle(corners, radius) => {
                 let mut pts = corners.to_vec();
                 if let Some(r) = radius {
@@ -3341,6 +3395,7 @@ impl Session {
                 | EffectKind::CreateArc
                 | EffectKind::CreateEllipse
                 | EffectKind::CreateRectangle
+                | EffectKind::CreatePlanarSurface
         );
         let (transition, message) = match outcome {
             Outcome::Applied { revision, text } if pending.kind().is_boolean() => {
@@ -3497,6 +3552,16 @@ impl Session {
                             "Created {text} (a={}, b={})",
                             text::format_g(la),
                             text::format_g(lb)
+                        )
+                    }
+                    Payload::CreatePlanarSurface(c) => {
+                        // MEASURED `PlaneCmd.execute`: f"Created {name} (planar surface,
+                        // area {area:g})". The area of the exact rectangle is its two sides'
+                        // product (the OCCT face measure the Python twin printed).
+                        let area = text::dist(c[0], c[1]) * text::dist(c[1], c[2]);
+                        format!(
+                            "Created {text} (planar surface, area {})",
+                            text::format_g(area)
                         )
                     }
                     Payload::CreateRectangle(_, Some(radius)) => {

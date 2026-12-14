@@ -27,6 +27,7 @@ import uuid
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -687,7 +688,7 @@ class ProductionBindingTests(unittest.TestCase):
     def test_host_binding_set_is_retired(self):
         """A1 slice 3b: Undo/Redo and rollbacks restore bindings with no host object
         list -- the retired `ever` set must not come back."""
-        self.assertEqual(set(model_module._BINDINGS), {'owner'})
+        self.assertFalse(hasattr(model_module, '_BINDINGS'))
         source = (ROOT / 'narwhal3d' / 'model.py').read_text()
         self.assertNotIn('"ever"', source)
         self.assertNotIn("'ever'", source)
@@ -971,6 +972,58 @@ class ProductionBindingTests(unittest.TestCase):
         candidate.snapshot()
         self.assertEqual(kernel.object_master_handle(oid), handle)
 
+    def test_candidate_undo_never_restores_its_bindings_into_the_document(self):
+        """A1 step 5: a candidate is `other` natively, so its own Undo history never
+        returns ITS record's bindings (fresh masters, same UUIDs) to the document."""
+        model = published()
+        oid, _ = model.add_object(drilled_box(), 'part', 0)
+        candidate = library_geometry._clone_subset(model)
+        history = History(candidate)
+        history.step('Delete', lambda: candidate.remove_object(oid))
+        # The document moves on after the candidate's record: Undo there must not put
+        # the document's object back to the binding that record captured.
+        self.assertTrue(model.replace_geometry(oid, drilled_box()))
+        handle = kernel.object_master_handle(oid)
+        self.assertIsNotNone(handle)
+        self.assertEqual(history.undo(), 'Delete')
+        self.assertIsNotNone(candidate.file.Objects.FindId(oid))
+        self.assertEqual(kernel.object_master_handle(oid), handle)
+
+    def test_a_refused_claim_is_never_ownership(self):
+        """A role read that is stale by the claim (`claim` read, then refused natively)
+        leaves the model without the bindings: claim_bindings answers False."""
+        model = published()
+        oid, _ = model.add_object(drilled_box(), 'part', 0)
+        handle = kernel.object_master_handle(oid)
+        candidate = library_geometry._clone_subset(model)
+        native = candidate._object_registry.native
+        with mock.patch.object(native, 'binding_role', return_value='claim'):
+            self.assertFalse(model_module.claim_bindings(candidate))
+        self.assertEqual(kernel.object_master_handle(oid), handle)
+
+    def test_published_document_claims_at_its_first_edit(self):
+        """A1 step 5: a model the application state names but has not claimed for yet
+        (`designate_document` only) takes the bindings at its first edit."""
+        previous = published()
+        old, _ = previous.add_object(drilled_box(), 'old', 0)
+        successor = NarwhalModel()
+        state.app_state.model, state.app_state.ctx = successor, commands.NarwhalContext(successor)
+        try:
+            self.assertIsNotNone(kernel.object_master_handle(old), 'designation alone claimed')
+            oid, _ = successor.add_object(drilled_box(), 'new', 0)
+            self.assertIsNotNone(kernel.object_master_handle(oid), 'the first edit did not claim')
+            self.assertIsNone(kernel.object_master_handle(old))
+        finally:
+            published()
+
+    def test_headless_most_recently_edited_model_owns_the_bindings(self):
+        """A1 step 5, owner decision: with no application state the model most recently
+        edited owns the bindings (a NEW process that never imports `narwhal3d.state`)."""
+        result = subprocess.run([sys.executable, '-B', '-c', HEADLESS_CHILD], cwd=ROOT,
+                                capture_output=True, text=True, timeout=600)
+        self.assertEqual(result.returncode, 0, result.stdout[-3000:] + result.stderr[-3000:])
+        self.assertIn('HEADLESS-CHILD OK', result.stdout)
+
     def test_document_switch_releases_previous_bindings(self):
         old = published()
         oid, _ = old.add_object(drilled_box(), 'old', 0)
@@ -1040,6 +1093,27 @@ class ProductionBindingTests(unittest.TestCase):
                                     capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stdout[-3000:] + result.stderr[-3000:])
         self.assertIn('RELOAD-CHILD OK', result.stdout)
+
+
+HEADLESS_CHILD = r"""
+import sys
+sys.path.insert(0, '.')
+from narwhal3d import bridge, kernel
+from narwhal3d.model import NarwhalModel
+assert 'narwhal3d.state' not in sys.modules, 'the headless child imported the application state'
+def part(x):
+    box = bridge.make_box((x, 0, 0), (10, 10, 0), 10)
+    return bridge.boolean_brep(box, bridge.make_cylinder((x + 3, 5, -1), 1, 12), 'DIFFERENCE')
+bound = lambda oid: kernel.object_master_handle(oid) is not None
+first, second = NarwhalModel(), NarwhalModel()
+a, _ = first.add_object(part(0), 'a', 0)
+assert bound(a), 'the first edited model did not claim'
+b, _ = second.add_object(part(20), 'b', 0)
+assert (bound(a), bound(b)) == (False, True), 'the most recently edited model does not own'
+first.add_object(part(40), 'a2', 0)
+assert (bound(a), bound(b)) == (True, False), 'an earlier model did not reclaim at its edit'
+print('HEADLESS-CHILD OK')
+"""
 
 
 def reload_child(folder):
@@ -1139,29 +1213,31 @@ MUTANTS = [
     ('narwhal3d/document_object_registry.py',
      '            model._publish_snapshot_masters(master_index)\n', '            pass\n'),
     # The whole-document publication no longer releases what it does not list.
-    ('narwhal3d/model.py', 'registry.native.publish_masters((), data, complete=True)\n    else:',
-     'registry.native.publish_masters((), data, complete=False)\n    else:'),
-    # A claim names the owner but publishes nothing.
-    ('narwhal3d/model.py', '        if publish:\n            _publish_masters(model)',
-     '        if False:\n            _publish_masters(model)'),
-    # The document never names its registry as the binding owner.
-    ('narwhal3d/model.py',
-     '        kernel.master_store().set_binding_owner(model._object_registry.native.handle)',
-     '        pass'),
+    # A claim takes the bindings but publishes nothing.
+    ('narwhal3d/model.py', '                if publish and not registry.suspended else b"")',
+     '                if False else b"")'),
+    # A model application_core allows a claim (the published document, or headless the
+    # most recently edited one) never claims.
+    ('narwhal3d/model.py', '    if claim or role == "claim":', '    if claim:'),
+    # A refused claim is treated as the bindings' owner.
+    ('narwhal3d/model.py', '        if not registry.native.claim_masters(data):\n            return None',
+     '        registry.native.claim_masters(data)'),
     # The observer's witness is not what the registry receives for a named object.
     ('narwhal3d/model.py', 'registry.native.publish_masters(ids, registry.observer.masters(model.file, ids))',
      'registry.native.publish_masters(ids, registry.observer.masters(model.file, ()))'),
     # Undo/Redo does not return objects to the record's bindings.
     ('narwhal3d/model.py', '            binding.restore_bindings(masters)', '            pass'),
-    # The retired host `ever` set is reintroduced.
-    ('narwhal3d/model.py', '_BINDINGS = {"owner": None}', '_BINDINGS = {"owner": None, "ever": set()}'),
     # Publishing a document (File > Open / New) does not claim its bindings.
-    ('narwhal3d/state.py', '            model.rebind_object_masters()', '            pass'),
+    ('narwhal3d/state.py', '            _model_module.claim_bindings(model)\n            grip_vis',
+     '            pass\n            grip_vis'),
+    # The application state's model is never named natively as the published document.
+    ('narwhal3d/state.py', '            _model_module.designate_document(value)', '            pass'),
     # A committed reload does not bind the reopened document.
-    ('narwhal3d/narwhal_document.py', '        model.rebind_object_masters()', '        pass'),
+    ('narwhal3d/narwhal_document.py', '        sys.modules[type(model).__module__].claim_bindings(model)',
+     '        pass'),
     # Any model -- a library candidate too -- drives the document's bindings.
-    ('narwhal3d/model.py', '    if app is not None and getattr(app, "model", None) is not model:',
-     '    if False:'),
+    ('narwhal3d/model.py', '    if role == "other":\n        return None',
+     '    if False:\n        return None'),
     # A released master still bound at collection time is forgotten, never collected.
     ('narwhal3d/kernel/__init__.py', '                _MASTER_DEFERRED.add(key)',
      '                pass'),

@@ -392,11 +392,6 @@ def _extract_exact_target_faces(target, target_name="target"):
     )
 
 
-def _extract_exact_nurbs_surfaces(target, target_name="target"):
-    """Extract exact `r3.NurbsSurface` face(s) from `target`, refusing proxies."""
-    return [ns for ns, _loops in _extract_exact_target_faces(target, target_name=target_name)]
-
-
 def _nurbs_surface_arrays(srf):
     """Extract `(degree_u, degree_v, cv_u, cv_v, knots_u, knots_v, cvs_xyzw)`."""
     degree_u = int(srf.OrderU) - 1

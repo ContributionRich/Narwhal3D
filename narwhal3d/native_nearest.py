@@ -18,7 +18,6 @@ import ctypes
 import math
 import os
 from pathlib import Path
-import random
 import struct
 import sys
 import threading
@@ -705,7 +704,6 @@ SURFACE_OFFSET_DECLINED = ("surface offset refused: the surface has a zero weigh
                            "not read")
 SURFACE_OFFSET_TOO_LARGE = ("surface offset refused: refining the surface would pass the "
                             "control point limit")
-_SURFACE_WITNESS_SEED = 20261126
 _surface_offset_fn = None
 _native_surface_offset_calls = 0
 
@@ -773,31 +771,6 @@ def surface_offset_fit(surface, distance, tolerance, max_refine):
     if not isinstance(result, r3.NurbsSurface):
         raise NativeNearestError("surface offset record does not decode to a NurbsSurface")
     return result, deviation.value, code == _SURFACE_FIT
-
-
-def _surface_offset_witnesses():
-    """``(surface, distance, tolerance, max_refine)``: the surface witnesses of the grid and
-    display parity checks (and, with these parameters, rows of the frozen surface offset
-    fixture). Irregular doubles, where a fused multiply-add would round most products
-    differently. A rational sphere off the origin,
-    whose poles take EvNormal's singular-point branch, and a non-rational cubic-by-quadratic
-    bump on non-uniform knots in shifted domains, each refined at least once."""
-    rng = random.Random(_SURFACE_WITNESS_SEED)
-    sphere = r3.Sphere(r3.Point3d(rng.uniform(-3.0, 3.0), rng.uniform(-3.0, 3.0), 0.0),
-                       rng.uniform(4.0, 6.0)).ToNurbsSurface()
-    bump = r3.NurbsSurface.Create(3, False, 4, 3, 6, 5)
-    for i in range(6):
-        for j in range(5):
-            bump.Points[i, j] = r3.Point4d(i * rng.uniform(1.8, 2.2), j * rng.uniform(1.8, 2.2),
-                                           math.sin(i * 0.9) * math.cos(j * 0.7)
-                                           * rng.uniform(0.4, 0.6), 1.0)
-    for knots, order, count in ((bump.KnotsU, 4, 6), (bump.KnotsV, 3, 5)):
-        inner = sorted(rng.uniform(0.5, 9.5) for _ in range(count - order))
-        a, b = rng.uniform(-9.0, -1.0), rng.uniform(2.0, 9.0)
-        for i, k in enumerate([0.0] * (order - 1) + inner + [10.0] * (order - 1)):
-            knots[i] = a + (b - a) * k / 10.0
-    return [(sphere, rng.uniform(0.6, 0.9), 3e-2, 6),
-            (bump, -rng.uniform(0.3, 0.5), 6e-2, 6)]
 
 
 # Surface display grids (narwhal_pure_core_surface_grid, native/pure_core/src/surface_offset.rs):
@@ -1148,8 +1121,6 @@ def dxf_approx_points(curve, tol, t0, t1):
             raise NativeNearestError(f"DXF approximation protocol status {code}")
         capacity = count.value
     raise NativeNearestError("DXF approximation room protocol")
-
-
 
 
 _PLANAR_AREA_NO_REGION = 3

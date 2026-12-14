@@ -463,6 +463,8 @@ run "native Point command pilot (Blender host, one Undo record)" \
     "$BLENDER" -b --factory-startup --python-exit-code 1 --python spike/test_native_point_pilot.py
 run "native Rectangle command (Blender host, exact curve, one Undo record, published revision)" \
     "$BLENDER" -b --factory-startup --python-exit-code 1 --python spike/test_rectangle_command_core.py
+run "Layer colour popup (in-app Blender colour picker, no host program)" \
+    "$BLENDER" -b --factory-startup --python-exit-code 1 --python spike/test_layer_color_popup.py
 run "native document adapter host proof (create, delete, modes, move, copy, rotate, scale, mirror; one Undo record)" \
     env NARWHAL_DOCUMENT_ADAPTER="$ADAPTER_BUILD/build/_narwhal_document_adapter.so" \
     "$BLENDER" -b --factory-startup --python-exit-code 1 --python spike/test_native_document_adapter_host.py
@@ -1012,6 +1014,7 @@ BLENDER_SUITES=(
     spike/test_boolean_multiple.py
     spike/test_report141_snap.py
     spike/test_curve_display_copy_explode.py
+    spike/test_typed_object_sets.py
     spike/test_brep_picker_source_cache.py
     spike/test_properties_source_cache.py
     spike/test_polycurve_joint_delete.py

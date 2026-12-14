@@ -1057,7 +1057,7 @@ def commit_masters(model) -> int:
         installed = kernel.replace_document_masters(bindings)
         # The published document's objects bind to their fresh masters (UUIDs are
         # stable across a save); a library/import candidate binds nothing.
-        model.rebind_object_masters()
+        sys.modules[type(model).__module__].claim_bindings(model)
     except Exception as exc:  # noqa: BLE001
         raise NarwhalDocumentError(f"could not commit exact master registry: {exc}") from exc
     model._native_master_bindings = None

@@ -19,6 +19,10 @@
 //!   selected curve, snaps the centre pick onto it and feeds `Input::CurvePoint` with the
 //!   exact curve point and tangent.
 //! - `Rounded` (corner arc radius or pass-through point; combines with every shape)
+//!
+//! `Family::Plane` (#713, MEASURED from the retired Python `PlaneCmd`) runs the same machine
+//! for `CommandId::Plane`: Plane's prompts and name, no `Rounded`, `Center` refused by name,
+//! and a `CreatePlanarSurface` effect that the host caps into one exact planar face.
 use crate::engine::{Input, Payload};
 use crate::protocol::{strip, Arg, CPlane, Context, Next, Protocol, Step, StepKind};
 use crate::text;
@@ -28,6 +32,8 @@ use narwhal_pure_core::primitive_modes::{
 };
 
 pub const FIRST_PROMPT: &str = "First corner of rectangle:";
+/// MEASURED `PlaneCmd.FIRST_PROMPT` (#713).
+pub const PLANE_FIRST_PROMPT: &str = "First corner of plane:";
 pub const OTHER_PROMPT: &str = "Other corner or length:";
 pub const WIDTH_PROMPT: &str = "Width. Press Enter to use length:";
 pub const ROUNDED_PROMPT: &str = "Radius or point for rounded corner to pass through:";
@@ -97,8 +103,10 @@ pub struct RectSnapshot {
 }
 
 impl RectStep {
-    fn prompt(self) -> &'static str {
+    fn prompt(self, family: Family) -> &'static str {
         match self {
+            Self::FirstCorner if family == Family::Plane => PLANE_FIRST_PROMPT,
+            Self::CurveCenter if family == Family::Plane => "Center of plane:",
             Self::FirstCorner => FIRST_PROMPT,
             Self::OtherOrLength => OTHER_PROMPT,
             Self::Width => WIDTH_PROMPT,
@@ -145,8 +153,27 @@ impl RectStep {
     }
 }
 
+/// Which command drives the shared corner machine. `Plane` (#713) is the surface twin of
+/// `Rectangle`: the same corner modes (no `Center`, no `Rounded`), its own prompts and
+/// command name in every message, and a `CreatePlanarSurface` effect instead of a curve.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Family {
+    Rectangle,
+    Plane,
+}
+
+impl Family {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Rectangle => "Rectangle",
+            Self::Plane => "Plane",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct RectangleState {
+    family: Family,
     mode: RectMode,
     rounded: bool,
     steps: Vec<RectStep>,
@@ -164,7 +191,13 @@ impl Default for RectangleState {
 
 impl RectangleState {
     pub fn new() -> Self {
+        Self::for_family(Family::Rectangle)
+    }
+
+    /// The corner machine for `family` (`Plane`: MEASURED `PlaneCmd`, #713).
+    pub fn for_family(family: Family) -> Self {
         Self {
+            family,
             mode: RectMode::Default,
             rounded: false,
             steps: vec![RectStep::FirstCorner, RectStep::OtherOrLength],
@@ -175,7 +208,39 @@ impl RectangleState {
     }
 
     pub fn current_prompt(&self) -> Option<&'static str> {
-        self.steps.get(self.step_index).map(|s| s.prompt())
+        self.steps
+            .get(self.step_index)
+            .map(|s| s.prompt(self.family))
+    }
+
+    pub fn family(&self) -> Family {
+        self.family
+    }
+
+    fn name(&self) -> &'static str {
+        self.family.name()
+    }
+
+    fn is_rectangle(&self) -> bool {
+        self.family == Family::Rectangle
+    }
+
+    /// `three_point_corners`; MEASURED `PlaneCmd.execute` reports the builder's refusal
+    /// as f"Plane: {e}" where Rectangle surfaced it verbatim.
+    fn three_point(
+        &self,
+        a: [f64; 3],
+        b: [f64; 3],
+        side: [f64; 3],
+        cplane: &CPlane,
+    ) -> Result<[[f64; 3]; 4], String> {
+        three_point_corners(a, b, side, cplane).map_err(|e| {
+            if self.is_rectangle() {
+                e
+            } else {
+                format!("{}: {e}", self.name())
+            }
+        })
     }
 
     pub fn snapshot(&self) -> RectSnapshot {
@@ -193,13 +258,18 @@ impl RectangleState {
         // MEASURED `RectangleCmd.permits_ortho`: 3Point's and EdgeMidpoint's second pick is
         // an EDGE direction and keeps Ortho; the opposite corner ("Other corner", "Corner:")
         // does not.
-        let permits_ortho = matches!(
-            self.mode,
-            RectMode::ThreePoint | RectMode::Vertical | RectMode::EdgeMidpoint
-        ) || !matches!(
-            step,
-            RectStep::OtherOrLength | RectStep::CenterCorner | RectStep::CurveCorner
-        );
+        // MEASURED `_LengthWidthMixin.permits_ortho` (Plane): only "Other corner" refuses.
+        let permits_ortho = if self.family == Family::Plane {
+            step != RectStep::OtherOrLength
+        } else {
+            matches!(
+                self.mode,
+                RectMode::ThreePoint | RectMode::Vertical | RectMode::EdgeMidpoint
+            ) || !matches!(
+                step,
+                RectStep::OtherOrLength | RectStep::CenterCorner | RectStep::CurveCorner
+            )
+        };
         if permits_ortho {
             flags |= RECT_FLAG_PERMITS_ORTHO;
         }
@@ -279,9 +349,10 @@ impl RectangleState {
         match name {
             "Vertical" => {
                 if !self.args.is_empty() {
-                    return stay(Some(
-                        "Rectangle: Vertical is chosen before the first point".into(),
-                    ));
+                    return stay(Some(format!(
+                        "{}: Vertical is chosen before the first point",
+                        self.name()
+                    )));
                 }
                 self.mode = RectMode::Vertical;
                 self.steps = vec![
@@ -297,25 +368,28 @@ impl RectangleState {
             }
             "EdgeMidpoint" => {
                 if !self.args.is_empty() {
-                    return stay(Some(
-                        "Rectangle: EdgeMidpoint is chosen before the first point".into(),
-                    ));
+                    return stay(Some(format!(
+                        "{}: EdgeMidpoint is chosen before the first point",
+                        self.name()
+                    )));
                 }
                 self.mode = RectMode::EdgeMidpoint;
                 self.steps = vec![RectStep::EdgeMid, RectStep::EdgeEnd, RectStep::EdgeOpposite];
                 if self.rounded {
                     self.steps.push(RectStep::RoundedRadius);
                 }
-                stay(Some(
+                // MEASURED `PlaneCmd.on_mode`: Plane switches silently.
+                stay(self.is_rectangle().then(|| {
                     "Rectangle: EdgeMidpoint mode -- pick the midpoint of the first edge, an end of that edge, then a point on the opposite side."
-                        .into(),
-                ))
+                        .into()
+                }))
             }
             "AroundCurve" => {
                 if !self.args.is_empty() {
-                    return stay(Some(
-                        "Rectangle: AroundCurve is chosen before the first point".into(),
-                    ));
+                    return stay(Some(format!(
+                        "{}: AroundCurve is chosen before the first point",
+                        self.name()
+                    )));
                 }
                 self.mode = RectMode::AroundCurve;
                 self.steps = vec![
@@ -327,22 +401,31 @@ impl RectangleState {
                 if self.rounded {
                     self.steps.push(RectStep::RoundedRadius);
                 }
-                stay(Some(
-                    "Rectangle: AroundCurve mode -- select a curve, pick the center on the curve, then a corner."
-                        .into(),
-                ))
+                stay(Some(format!(
+                    "{}: AroundCurve mode -- select a curve, pick the center on the curve, then a corner.",
+                    self.name()
+                )))
             }
-            "Center" => {
+            // MEASURED `PlaneCmd.on_mode`: Plane does not build Center (refused by name).
+            "Center" if self.is_rectangle() => {
                 self.mode = RectMode::Center;
                 self.steps = vec![RectStep::Center, RectStep::CenterCorner];
                 if self.rounded {
                     self.steps.push(RectStep::RoundedRadius);
                 }
-                stay(Some(
-                    "Rectangle: Center mode -- pick the centre, then a corner.".into(),
-                ))
+                stay(Some(format!(
+                    "{}: Center mode -- pick the centre, then a corner.",
+                    self.name()
+                )))
             }
             "3Point" => {
+                // MEASURED `PlaneCmd.on_mode`: Plane's 3Point is chosen before the first point.
+                if !self.is_rectangle() && !self.args.is_empty() {
+                    return stay(Some(format!(
+                        "{}: 3Point is chosen before the first point",
+                        self.name()
+                    )));
+                }
                 self.mode = RectMode::ThreePoint;
                 self.steps = vec![
                     RectStep::ThreeCorner1,
@@ -352,12 +435,12 @@ impl RectangleState {
                 if self.rounded {
                     self.steps.push(RectStep::RoundedRadius);
                 }
-                stay(Some(
+                stay(self.is_rectangle().then(|| {
                     "Rectangle: 3Point mode -- pick two adjacent corners, then a point on the opposite side."
-                        .into(),
-                ))
+                        .into()
+                }))
             }
-            "Rounded" => {
+            "Rounded" if self.is_rectangle() => {
                 if !self.rounded {
                     self.rounded = true;
                     if self.steps.last() != Some(&RectStep::RoundedRadius) {
@@ -370,14 +453,15 @@ impl RectangleState {
                 ))
             }
             other => stay(Some(format!(
-                "Rectangle: the {other} option is not implemented yet"
+                "{}: the {other} option is not implemented yet",
+                self.name()
             ))),
         }
     }
 
     pub fn feed(&mut self, protocol: &Protocol, input: Input<'_>, ctx: &Context<'_>) -> Step {
         match input {
-            Input::Cancel => finish(Some("Rectangle cancelled".into())),
+            Input::Cancel => finish(Some(format!("{} cancelled", self.name()))),
             Input::Enter => self.handle_enter(),
             Input::Point(p) => self.handle_point(p, ctx),
             Input::CurvePoint(p, tangent) => self.handle_curve_point(p, tangent),
@@ -393,7 +477,7 @@ impl RectangleState {
                 if let Some(len) = self.typed_length() {
                     return self.advance(Arg::Number(len.abs()));
                 }
-                finish(Some("Rectangle cancelled".into()))
+                finish(Some(format!("{} cancelled", self.name())))
             }
             Some(RectStep::VertHeight) => {
                 if let (Some(Arg::Point(a)), Some(Arg::Point(b))) =
@@ -401,9 +485,9 @@ impl RectangleState {
                 {
                     return self.advance(Arg::Number(text::dist(*a, *b)));
                 }
-                finish(Some("Rectangle cancelled".into()))
+                finish(Some(format!("{} cancelled", self.name())))
             }
-            _ => finish(Some("Rectangle cancelled".into())),
+            _ => finish(Some(format!("{} cancelled", self.name()))),
         }
     }
 
@@ -412,14 +496,16 @@ impl RectangleState {
     /// degenerate tangent is refused at the pick (Python refused it at commit).
     fn handle_curve_point(&mut self, point: [f64; 3], tangent: [f64; 3]) -> Step {
         if self.current_step() != Some(RectStep::CurveCenter) {
-            return stay(Some(
-                "Rectangle: a curve point is only accepted at the AroundCurve centre".into(),
-            ));
+            return stay(Some(format!(
+                "{}: a curve point is only accepted at the AroundCurve centre",
+                self.name()
+            )));
         }
         if !tangent.iter().all(|v| v.is_finite()) || normalize(tangent).is_none() {
-            return finish(Some(
-                "Rectangle: the curve has a degenerate tangent at that point".into(),
-            ));
+            return finish(Some(format!(
+                "{}: the curve has a degenerate tangent at that point",
+                self.name()
+            )));
         }
         self.curve_tangent = Some(tangent);
         self.advance(Arg::Point(point))
@@ -427,22 +513,24 @@ impl RectangleState {
 
     fn handle_point(&mut self, point: [f64; 3], ctx: &Context<'_>) -> Step {
         let Some(step) = self.current_step() else {
-            return finish(Some("Rectangle cancelled".into()));
+            return finish(Some(format!("{} cancelled", self.name())));
         };
         match step {
-            RectStep::CurveSelect => stay(Some(
-                "Rectangle: select a curve (AroundCurve requires a curve)".into(),
-            )),
-            RectStep::CurveCenter => stay(Some(
-                "Rectangle: the AroundCurve centre must be snapped onto the selected curve".into(),
-            )),
+            RectStep::CurveSelect => stay(Some(format!(
+                "{}: select a curve (AroundCurve requires a curve)",
+                self.name()
+            ))),
+            RectStep::CurveCenter => stay(Some(format!(
+                "{}: the AroundCurve centre must be snapped onto the selected curve",
+                self.name()
+            ))),
             RectStep::Width => {
                 let Some(Arg::Point(c1)) = self.args.first() else {
-                    return stay(Some("Rectangle: the width must not be zero".into()));
+                    return stay(Some(format!("{}: the width must not be zero", self.name())));
                 };
                 let value = dot(sub(point, *c1), ctx.cplane.y);
                 if value.abs() < ZERO_TOL {
-                    return stay(Some("Rectangle: the width must not be zero".into()));
+                    return stay(Some(format!("{}: the width must not be zero", self.name())));
                 }
                 self.advance(Arg::Number(value))
             }
@@ -468,7 +556,7 @@ impl RectangleState {
             return self.handle_enter();
         }
         let Some(step) = self.current_step() else {
-            return finish(Some("Rectangle cancelled".into()));
+            return finish(Some(format!("{} cancelled", self.name())));
         };
         let numeric_wins = step.kind() == StepKind::Distance
             && text::parse_number(stripped, ctx.model_unit).is_ok();
@@ -484,7 +572,10 @@ impl RectangleState {
             RectStep::OtherOrLength => {
                 if let Ok(value) = text::parse_number(stripped, ctx.model_unit) {
                     if value.abs() < ZERO_TOL {
-                        return stay(Some("Rectangle: the length must not be zero".into()));
+                        return stay(Some(format!(
+                            "{}: the length must not be zero",
+                            self.name()
+                        )));
                     }
                     self.steps.insert(self.step_index + 1, RectStep::Width);
                     return self.advance(Arg::Number(value));
@@ -497,7 +588,7 @@ impl RectangleState {
             RectStep::Width => {
                 if let Ok(value) = text::parse_number(stripped, ctx.model_unit) {
                     if value.abs() < ZERO_TOL {
-                        return stay(Some("Rectangle: the width must not be zero".into()));
+                        return stay(Some(format!("{}: the width must not be zero", self.name())));
                     }
                     return self.advance(Arg::Number(value));
                 }
@@ -571,12 +662,12 @@ impl RectangleState {
         match self.mode {
             RectMode::Default => {
                 let Some(Arg::Point(c1)) = self.args.first() else {
-                    return Err("Rectangle: missing first corner".into());
+                    return Err(format!("{}: missing first corner", self.name()));
                 };
                 let c1 = *c1;
                 let c2 = if let Some(len) = self.typed_length() {
                     let Some(Arg::Number(width)) = self.args.get(2) else {
-                        return Err("Rectangle: missing width".into());
+                        return Err(format!("{}: missing width", self.name()));
                     };
                     let width = *width;
                     [
@@ -586,23 +677,23 @@ impl RectangleState {
                     ]
                 } else {
                     let Some(Arg::Point(c2)) = self.args.get(1) else {
-                        return Err("Rectangle: missing opposite corner".into());
+                        return Err(format!("{}: missing opposite corner", self.name()));
                     };
                     *c2
                 };
-                axis_aligned_corners(c1, c2, cplane, "the two corners")
+                axis_aligned_corners(self.name(), c1, c2, cplane, "the two corners")
             }
             RectMode::Center => {
                 let (Some(Arg::Point(centre)), Some(Arg::Point(corner))) =
                     (self.args.first(), self.args.get(1))
                 else {
-                    return Err("Rectangle: missing centre or corner".into());
+                    return Err(format!("{}: missing centre or corner", self.name()));
                 };
                 let (centre, corner) = (*centre, *corner);
                 let [cu, cv, wc] = cplane.from_world(centre);
                 let [ku, kv, _] = cplane.from_world(corner);
                 if (ku - cu).abs() < AREA_TOL || (kv - cv).abs() < AREA_TOL {
-                    return Err(zero_area("the centre and the corner"));
+                    return Err(zero_area(self.name(), "the centre and the corner"));
                 }
                 let corner_at_wc = cplane.to_world(ku, kv, wc);
                 let opposite = [
@@ -610,7 +701,13 @@ impl RectangleState {
                     2.0 * centre[1] - corner_at_wc[1],
                     2.0 * centre[2] - corner_at_wc[2],
                 ];
-                axis_aligned_corners(corner_at_wc, opposite, cplane, "the centre and the corner")
+                axis_aligned_corners(
+                    self.name(),
+                    corner_at_wc,
+                    opposite,
+                    cplane,
+                    "the centre and the corner",
+                )
             }
             RectMode::ThreePoint => {
                 let (Some(Arg::Point(a)), Some(Arg::Point(b)), Some(Arg::Point(side))) =
@@ -618,25 +715,32 @@ impl RectangleState {
                 else {
                     return Err("3Point rectangle: missing corner points".into());
                 };
-                three_point_corners(*a, *b, *side, cplane)
+                self.three_point(*a, *b, *side, cplane)
             }
             RectMode::EdgeMidpoint => {
                 let (Some(Arg::Point(m)), Some(Arg::Point(e)), Some(Arg::Point(side))) =
                     (self.args.first(), self.args.get(1), self.args.get(2))
                 else {
-                    return Err("Rectangle: missing EdgeMidpoint points".into());
+                    return Err(format!("{}: missing EdgeMidpoint points", self.name()));
                 };
                 // MEASURED `bridge.make_rectangle_edge_midpoint` + `RectangleCmd.execute`:
-                // the solver's refusals surface as "Rectangle: EdgeMidpoint: ...".
+                // the solver's refusals surface as "<Family>: EdgeMidpoint: ...".
                 solve_rect_edge_midpoint(*m, *e, *side, cplane.x, cplane.y).map_err(|rc| match rc {
                     ERR_DEGENERATE => {
-                        "Rectangle: EdgeMidpoint: the midpoint and edge end must differ".to_owned()
+                        format!(
+                            "{}: EdgeMidpoint: the midpoint and edge end must differ",
+                            self.name()
+                        )
                     }
                     ERR_DEGENERATE_SIDE => {
-                        "Rectangle: EdgeMidpoint: the side point lies on the edge line".to_owned()
+                        format!(
+                            "{}: EdgeMidpoint: the side point lies on the edge line",
+                            self.name()
+                        )
                     }
                     other => format!(
-                        "Rectangle: EdgeMidpoint: the native solver returned error code {other}"
+                        "{}: EdgeMidpoint: the native solver returned error code {other}",
+                        self.name()
                     ),
                 })
             }
@@ -644,13 +748,19 @@ impl RectangleState {
                 let (Some(Arg::Point(centre)), Some(Arg::Point(corner)), Some(tangent)) =
                     (self.args.get(1), self.args.get(2), self.curve_tangent)
                 else {
-                    return Err("Rectangle: missing AroundCurve curve point or corner".into());
+                    return Err(format!(
+                        "{}: missing AroundCurve curve point or corner",
+                        self.name()
+                    ));
                 };
                 let centre = *centre;
                 // MEASURED `_AroundCurveRectMixin._around_curve_boundary`: the in-plane
                 // basis is the perpendicular curve frame with the CPlane normal as up hint.
                 let [x, y, _] = perpendicular_curve_basis(tangent, cplane.z).ok_or_else(|| {
-                    "Rectangle: the curve has a degenerate tangent at that point".to_owned()
+                    format!(
+                        "{}: the curve has a degenerate tangent at that point",
+                        self.name()
+                    )
                 })?;
                 let perp = CPlane {
                     origin: centre,
@@ -661,7 +771,7 @@ impl RectangleState {
                 let [cu, cv, wc] = perp.from_world(centre);
                 let [ku, kv, _] = perp.from_world(*corner);
                 if (ku - cu).abs() < AREA_TOL || (kv - cv).abs() < AREA_TOL {
-                    return Err(zero_area("the centre and the corner"));
+                    return Err(zero_area(self.name(), "the centre and the corner"));
                 }
                 let corner = perp.to_world(ku, kv, wc);
                 let opposite = [
@@ -669,7 +779,13 @@ impl RectangleState {
                     2.0 * centre[1] - corner[1],
                     2.0 * centre[2] - corner[2],
                 ];
-                axis_aligned_corners(corner, opposite, &perp, "the centre and the corner")
+                axis_aligned_corners(
+                    self.name(),
+                    corner,
+                    opposite,
+                    &perp,
+                    "the centre and the corner",
+                )
             }
             RectMode::Vertical => {
                 let (
@@ -684,7 +800,10 @@ impl RectangleState {
                     self.args.get(3),
                 )
                 else {
-                    return Err("Rectangle: missing vertical rectangle inputs".into());
+                    return Err(format!(
+                        "{}: missing vertical rectangle inputs",
+                        self.name()
+                    ));
                 };
                 let (a, b, h_raw, pick) = (*a, *b, *h_raw, *pick);
                 let n = cplane.z;
@@ -695,13 +814,18 @@ impl RectangleState {
                 };
                 let h = h_raw.abs();
                 if text::dist(a, b) <= ZERO_TOL || h <= ZERO_TOL {
-                    return Err("Rectangle: the edge and the height must not be zero".into());
+                    return Err(format!(
+                        "{}: the edge and the height must not be zero",
+                        self.name()
+                    ));
                 }
                 let e_raw = sub(b, a);
                 let e_proj = sub(e_raw, scale(n, dot(e_raw, n)));
                 let e = normalize(e_proj).ok_or_else(|| {
-                    "Rectangle: the edge must not run along the construction plane normal"
-                        .to_owned()
+                    format!(
+                        "{}: the edge must not run along the construction plane normal",
+                        self.name()
+                    )
                 })?;
                 // Project `b` into the active CPlane through `a` so an edge end at a
                 // different elevation does not tilt the edge or shrink height != |h|.
@@ -713,7 +837,7 @@ impl RectangleState {
                     y: n,
                     z: cross(e, n),
                 };
-                three_point_corners(a, b_proj, side, &vplane)
+                self.three_point(a, b_proj, side, &vplane)
             }
         }
     }
@@ -721,17 +845,21 @@ impl RectangleState {
     pub fn build_payload(&self, cplane: &CPlane) -> Result<Payload, String> {
         let corners = self.plain_corners(cplane)?;
         if !corners.iter().flatten().all(|v| v.is_finite()) {
-            return Err("Rectangle: the rectangle is not finite".into());
+            return Err(format!("{}: the rectangle is not finite", self.name()));
+        }
+        if self.family == Family::Plane {
+            // MEASURED `PlaneCmd.execute`: the closed rectangle capped into ONE exact planar face.
+            return Ok(Payload::CreatePlanarSurface(corners));
         }
         if !self.rounded {
             return Ok(Payload::CreateRectangle(corners, None));
         }
         let Some(Arg::Number(radius)) = self.args.last() else {
-            return Err("Rectangle: missing corner radius".into());
+            return Err(format!("{}: missing corner radius", self.name()));
         };
         let radius = *radius;
         if !radius.is_finite() {
-            return Err("Rectangle: the rectangle is not finite".into());
+            return Err(format!("{}: the rectangle is not finite", self.name()));
         }
         if radius < 0.0 {
             return Err("Rounded rectangle: the corner radius cannot be negative".into());
@@ -775,11 +903,12 @@ fn finish(message: Option<String>) -> Step {
     }
 }
 
-fn zero_area(what: &str) -> String {
-    format!("Rectangle: {what} must differ in both directions -- that rectangle would have no area")
+fn zero_area(name: &str, what: &str) -> String {
+    format!("{name}: {what} must differ in both directions -- that rectangle would have no area")
 }
 
 fn axis_aligned_corners(
+    name: &str,
     c1: [f64; 3],
     c2: [f64; 3],
     cplane: &CPlane,
@@ -788,7 +917,7 @@ fn axis_aligned_corners(
     let [u1, v1, w1] = cplane.from_world(c1);
     let [u2, v2, _] = cplane.from_world(c2);
     if (u1 - u2).abs() < AREA_TOL || (v1 - v2).abs() < AREA_TOL {
-        return Err(zero_area(what));
+        return Err(zero_area(name, what));
     }
     let (u0, u1_) = (u1.min(u2), u1.max(u2));
     let (v0, v1_) = (v1.min(v2), v1.max(v2));

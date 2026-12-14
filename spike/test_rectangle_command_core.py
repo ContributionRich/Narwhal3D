@@ -5,7 +5,8 @@ against the compiled application-core library on every platform (no bpy
 required), verifies named refusal with no Python fallback when the library is
 absent, and when `rhino3dm` is available verifies full `RectangleCmd` host
 execution, exact curve properties (closed polyline and rational degree-2 NURBS
-corner arcs for Rounded), Undo/Redo, and save/reload round-trip.
+corner arcs for Rounded), Undo/Redo, and save/reload round-trip. Section 4 covers
+`Plane` (#713), the same session as one exact planar face (CREATE_PLANAR_SURFACE).
 """
 from __future__ import annotations
 
@@ -313,6 +314,99 @@ else:
     rgeom = ctx.model.file.Objects[0].Geometry
     check(isinstance(rgeom, r3.PolyCurve) and rgeom.IsClosed,
           "Redo restores the exact closed PolyCurve")
+
+print("\n-- 4. Plane (#713): the Rectangle corner machine -> one exact planar surface --")
+s = native_command.Session(native_command.COMMAND_PLANE, 3, cplane.WORLD_TOP, "Millimeters")
+try:
+    first = s.first
+    r1 = s.feed(native_command.INPUT_TEXT, "Center", 3, cplane.WORLD_TOP, "Millimeters")
+    r2 = s.feed(native_command.INPUT_TEXT, "1,2,0", 3, cplane.WORLD_TOP, "Millimeters")
+    r3_ = s.feed(native_command.INPUT_TEXT, "3Point", 3, cplane.WORLD_TOP, "Millimeters")
+    eff = s.feed(native_command.INPUT_TEXT, "5,4,0", 3, cplane.WORLD_TOP, "Millimeters")
+    pts = s.effect_points(eff)
+    done = s.resolve(eff, native_command.APPLIED, 4, "Plane 1")
+finally:
+    s.close()
+check(first.prompt.startswith("First corner of plane (") and "Rounded" not in first.prompt,
+      f"Plane prompts with Plane's option list ({first.prompt!r})")
+check(r1.message == "Plane: the Center option is not implemented yet"
+      and r3_.message == "Plane: 3Point is chosen before the first point",
+      f"Plane refuses Center and a late 3Point by name ({r1.message!r}, {r3_.message!r})")
+check(eff.effect_kind == native_command.EFFECT_CREATE_PLANAR_SURFACE and len(pts) == 4
+      and near3(pts[0], (1, 2, 0)) and near3(pts[2], (5, 4, 0)),
+      f"Plane emits CREATE_PLANAR_SURFACE with the four corners ({eff.effect_kind}, {pts})")
+check(done.message == "Created Plane 1 (planar surface, area 8)",
+      f"Plane APPLIED reports the exact area ({done.message!r})")
+
+try:
+    import rhino3dm as r3
+except ImportError:
+    print("  skip rhino3dm not installed in this Python interpreter")
+else:
+    import tempfile
+    kernel = _load("narwhal3d.kernel", "narwhal3d/kernel/__init__.py") \
+        if "narwhal3d.kernel" not in sys.modules else sys.modules["narwhal3d.kernel"]
+    ctx = commands.NarwhalContext(model.NarwhalModel())
+    tilt = cplane.CPlane((1.0, 2.0, 3.0), (0.6, 0.8, 0.0), (-0.48, 0.36, 0.8))
+    ctx.active_cplane = lambda: tilt
+    cmd = commands.PlaneCmd()
+    cmd.begin(ctx)
+    for line in ("0,0,0", "4", "2.5"):
+        msg, done = cmd.feed(line, ctx)
+    check(done and msg == f"Created {ctx.model.file.Objects[0].Attributes.Name} (planar surface, area 10)"
+          and len(ctx.model.file.Objects) == 1
+          and ctx.model.file.Objects[0].Attributes.Name.startswith("Plane"),
+          f"host PlaneCmd created one planar surface named Plane ({msg!r})")
+    check(len(ctx.undo._undo) == 1 and ctx.undo.undo_name == "Plane",
+          f"exactly one Undo record named Plane ({len(ctx.undo._undo)})")
+    geom = ctx.model.file.Objects[0].Geometry
+    recipe = kernel.recipe_of(geom)
+    check(isinstance(geom, r3.Brep) and kernel.face_summary(geom) == (1, 1)
+          and not kernel.looks_tessellated(geom) and kernel.honesty_problem(geom) is None,
+          f"Plane is ONE exact PLANE face ({kernel.face_summary(geom)})")
+    check(isinstance(recipe, dict) and recipe.get("kind") == "planar_face",
+          f"Plane keeps its planar_face recipe ({recipe and recipe.get('kind')})")
+    face = geom.Faces[0]
+    n = face.NormalAt(0.5 * (face.Domain(0).T0 + face.Domain(0).T1),
+                      0.5 * (face.Domain(1).T0 + face.Domain(1).T1))
+    check(abs(abs(n.X * 0.64 + n.Y * -0.48 + n.Z * 0.6) - 1.0) < 1e-9,
+          "the face lies in the active CPlane (normal = CPlane z)")
+    with tempfile.NamedTemporaryFile(suffix=".3dm", delete=False) as tmp:
+        tmp_path = tmp.name
+    try:
+        ctx.model.save(tmp_path)
+        reloaded = model.NarwhalModel.load(tmp_path)
+        rgeom = reloaded.file.Objects[0].Geometry
+        rrec = kernel.recipe_of(rgeom)
+        check(kernel.face_summary(rgeom) == (1, 1) and isinstance(rrec, dict)
+              and rrec.get("kind") == "planar_face",
+              "reloaded Plane is still one PLANE face with its recipe")
+    finally:
+        os.unlink(tmp_path)
+    check(ctx.undo_last() == "Plane" and len(ctx.model.file.Objects) == 0, "Undo removes Plane")
+    check(ctx.redo_last() == "Plane" and len(ctx.model.file.Objects) == 1, "Redo restores Plane")
+
+    # A failed acknowledgement after insertion rolls the document back and leaves no record.
+    before = len(ctx.undo._undo)
+    _resolve = native_command.Session.resolve
+
+    def _failing_resolve(self, reply, outcome, revision, text):
+        raise native_command.CommandError("injected acknowledgement failure")
+
+    cmd = commands.PlaneCmd()
+    cmd.begin(ctx)
+    cmd.feed("10,10,0", ctx)
+    native_command.Session.resolve = _failing_resolve
+    try:
+        raised = False
+        try:
+            cmd.feed("12,13,0", ctx)
+        except native_command.CommandError:
+            raised = True
+    finally:
+        native_command.Session.resolve = _resolve
+    check(raised and len(ctx.model.file.Objects) == 1 and len(ctx.undo._undo) == before,
+          "a failed Plane acknowledgement unwinds the insertion and its Undo record")
 
 print(f"\n{checks - len(failures)}/{checks} passed")
 if failures:

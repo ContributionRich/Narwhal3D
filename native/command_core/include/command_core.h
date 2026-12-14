@@ -58,6 +58,7 @@ extern "C" {
  * 18 ExtrudeCrv, 23 Loft, 24 FilletEdge, 25 ChamferEdge. */
 #define NC_COMMAND_ELLIPSE 17u /* #323: Default/Corner/Diameter/Vertical/FromFoci+MarkFoci native; AroundCurve: host compatibility path */
 #define NC_COMMAND_RECTANGLE 26u /* #320: corners, length/width, Center, 3Point, Vertical, EdgeMidpoint, AroundCurve, Rounded in active CPlane */
+#define NC_COMMAND_PLANE 27u /* #713: Rectangle's corner machine (no Center/Rounded) -> one exact planar surface */
 
 #define NC_INPUT_ENTER 1u
 #define NC_INPUT_CANCEL 2u
@@ -131,6 +132,11 @@ extern "C" {
  * {c0, c1, c2, c3} and, when Rounded is active, a fifth entry {radius, 0, 0}; point[] = c0.
  * APPLIED as CREATE_POINT; when Rounded is active the message adds " (corners R<%g>)". */
 #define NC_EFFECT_CREATE_RECTANGLE 28u
+/* One exact planar surface (#713 Plane): nc_session_effect_points gives the four ordered world
+ * corners {c0, c1, c2, c3} of its rectangular boundary; point[] = c0. The host caps the closed
+ * boundary into ONE planar face. APPLIED as CREATE_POINT; the message is
+ * "Created <name> (planar surface, area <%g>)". */
+#define NC_EFFECT_CREATE_PLANAR_SURFACE 29u
 
 #define NC_POLYGON_FLAG_INSCRIBED 1u
 #define NC_POLYGON_FLAG_EDGE 2u
@@ -152,7 +158,7 @@ extern "C" {
 
 #define NC_REPLY_CLEAR_SELECTION 1u /* host must clear the viewport selection */
 
-/* Active Rectangle session state (#320): read-only snapshot for host preview,
+/* Active Rectangle or Plane session state (#320, #713): read-only snapshot for host preview,
  * command-bar step kind, ortho permission and axis constraint. */
 #define NC_RECT_MODE_DEFAULT 0u
 #define NC_RECT_MODE_CENTER 1u
@@ -199,7 +205,7 @@ typedef struct {
     uint32_t steps[8];   /* the whole NC_RECT_STEP_* list, so the host shows every prompt */
 } NcRectangleState;
 
-/* APPLIED: CREATE_POINT/CREATE_LINE/CREATE_CIRCLE/CREATE_BOX/CREATE_CYLINDER/CREATE_ELLIPSE/CREATE_RECTANGLE revision > effect_revision, text = display name.
+/* APPLIED: CREATE_POINT/CREATE_LINE/CREATE_CIRCLE/CREATE_BOX/CREATE_CYLINDER/CREATE_ELLIPSE/CREATE_RECTANGLE/CREATE_PLANAR_SURFACE revision > effect_revision, text = display name.
  * HIDE/LOCK/SHOW/UNLOCK/TRANSLATE text = changed count in canonical decimal
  * (HIDE/LOCK/TRANSLATE: no more than the name count); revision >= effect_revision (an attribute edit is journalled
  * and published by the next observed capture).
@@ -368,7 +374,7 @@ int32_t nc_session_set_cylinder_sticky(NcSession session, double radius, double 
 /* Read-only world points collected so far in an active session (#322, for host preview).
  * request and effect must be zero; NC_CLOSED once finished. */
 int32_t nc_session_preview_points(NcSession session, NcEffectPoints *points);
-/* Read-only snapshot of an active/awaiting Rectangle session (#320). */
+/* Read-only snapshot of an active/awaiting Rectangle or Plane session (#320, #713). */
 int32_t nc_session_rectangle_state(NcSession session, NcRectangleState *out);
 /* Valid in every state; the handle is stale afterwards and is never reissued.
  * Handles are lifetime checks, not capabilities: in-process callers can guess them. */
@@ -595,6 +601,73 @@ typedef struct {
 
 int32_t nc_selection_compute(NcSelectionRequest *request);
 int32_t nc_selection_report(NcSelectionRequest *request);
+
+/* Mode families (#729 HideSwap/LockSwap, #730 ShowSelected/UnlockSelected): one
+ * decision over a snapshot of object modes (0 Normal, 1 Hidden, 2 Locked; any other
+ * byte never changes). `targets` are snapshot rows: the preselection at BEGIN, the
+ * prompt's objects at CONFIRM (selected forms only). On NC_OK `outcome` is READY
+ * (`new_modes` holds every row's Mode, `changed` rows differ), NO_CHANGE (no Undo
+ * record; an empty message is silent) or PROMPT (open the selection prompt). On
+ * NC_CAPACITY only message_len is written. NC_MALFORMED writes nothing. */
+#define NC_MODE_PLAN_HIDE_SWAP 1u
+#define NC_MODE_PLAN_LOCK_SWAP 2u
+#define NC_MODE_PLAN_SHOW_SELECTED 3u
+#define NC_MODE_PLAN_UNLOCK_SELECTED 4u
+#define NC_MODE_PLAN_BEGIN 0u
+#define NC_MODE_PLAN_CONFIRM 1u
+#define NC_MODE_PLAN_READY 0u
+#define NC_MODE_PLAN_NO_CHANGE 1u
+#define NC_MODE_PLAN_PROMPT 2u
+
+typedef struct NcModePlanRequest {
+    uint32_t version;
+    uint32_t size;
+    uint32_t operation;
+    uint32_t phase;
+    const uint8_t *modes;
+    size_t count;
+    const uint32_t *targets;
+    size_t target_count;
+    uint8_t *new_modes;
+    uint32_t outcome;
+    uint32_t changed;
+    uint8_t *message;
+    size_t message_capacity;
+    size_t message_len;
+} NcModePlanRequest;
+
+int32_t nc_mode_plan(NcModePlanRequest *request);
+
+/* PlanarSrf (#715): native/command_core/src/other_commands/planarsrf_plan.rs drives the V1
+ * session over the resolved selection. One row per selected item. PLAN: outcome DONE with
+ * the message (no usable / no closed curve), or BUILD with build[i] = 1 for the rows the
+ * host hands to its exact planar-surface builder. RESULT (after the host built `built`
+ * surfaces; names = each row's name followed by NUL): DONE with the message to print
+ * (empty = silent). NC_CAPACITY sets message_len; retry with a larger buffer. */
+#define NC_PLANARSRF_CURVE 1u
+#define NC_PLANARSRF_CLOSED 2u
+#define NC_PLANARSRF_PLAN 0u
+#define NC_PLANARSRF_RESULT 1u
+#define NC_PLANARSRF_BUILD 0u
+#define NC_PLANARSRF_DONE 1u
+
+typedef struct NcPlanarSrfPlan {
+    uint32_t version;
+    uint32_t size;
+    uint32_t phase;
+    uint32_t outcome;
+    const uint8_t *rows;
+    size_t count;
+    const uint8_t *names;
+    size_t names_len;
+    size_t built;
+    uint8_t *build;
+    uint8_t *message;
+    size_t message_capacity;
+    size_t message_len;
+} NcPlanarSrfPlan;
+
+int32_t nc_planarsrf_plan(NcPlanarSrfPlan *request);
 
 #ifdef __cplusplus
 }

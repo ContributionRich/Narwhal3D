@@ -27,6 +27,30 @@ def function(path, name, namespace):
     return namespace[name]
 
 
+class BuildLabelTests(unittest.TestCase):
+    def test_build_label_reads_files_never_a_host_program(self):
+        import json, os, tempfile
+        with tempfile.TemporaryDirectory() as root, \
+                patch('subprocess.run', side_effect=AssertionError('host program')):
+            ns = dict(os=os, _ROOT=root)
+            function(ROOT / 'narwhal3d/ui.py', '_checkout_head', ns)
+            label = function(ROOT / 'narwhal3d/ui.py', 'build_label', ns)
+            git = os.path.join(root, '.git')
+            os.makedirs(os.path.join(git, 'refs/heads'))
+            with open(os.path.join(git, 'HEAD'), 'w') as handle:
+                handle.write('ref: refs/heads/main\n')
+            with open(os.path.join(git, 'packed-refs'), 'w') as handle:
+                handle.write('# pack\n' + 'ab' * 20 + ' refs/heads/main\n')
+            self.assertEqual(label(), 'abababab (source checkout)')
+            with open(os.path.join(git, 'refs/heads/main'), 'w') as handle:
+                handle.write('cd' * 20 + '\n')
+            self.assertEqual(label(), 'cdcdcdcd (source checkout)')
+            os.makedirs(os.path.join(root, 'packaging'))
+            with open(os.path.join(root, 'packaging/release-manifest.json'), 'w') as handle:
+                json.dump({'identity': {'version': '0.4.1', 'source_revision': 'ef' * 20}}, handle)
+            self.assertEqual(label(), '0.4.1 efefefef')
+
+
 class ConsumerTests(unittest.TestCase):
     def setUp(self):
         self.st = state.AppState()
@@ -86,10 +110,10 @@ class ConsumerTests(unittest.TestCase):
         completion = function(ROOT / 'narwhal3d/ui.py', '_completion_rows_for', ns)
         self.assertEqual(completion(st, 120), cmdbar.completion_rows_for_bar(['Line', 'Loft'], 120, 220))
         ns = dict(app_state=st, selected_display_names=lambda: [], active_pane_area=lambda: None,
-                  _view3d_areas=lambda: [], _ROOT=str(ROOT), bpy=types.SimpleNamespace(context=types.SimpleNamespace(window=None)))
+                  _view3d_areas=lambda: [], _ROOT=str(ROOT), build_label=lambda: 'test-build', bpy=types.SimpleNamespace(context=types.SimpleNamespace(window=None)))
         context = function(ROOT / 'narwhal3d/ui.py', '_bug_context', ns)
-        with patch('subprocess.run', return_value=types.SimpleNamespace(stdout='test-build')):
-            rows, _ = context()
+        rows, _ = context()
+        self.assertEqual(dict(rows)['Build'], 'test-build')
         self.assertEqual(dict(rows)['Recent command line (oldest first)'], [f'line{i}' for i in range(205, 220)])
 
     def test_unchanged_recall_body_and_direct_ui_edge_append(self):

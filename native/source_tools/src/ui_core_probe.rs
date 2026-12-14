@@ -88,7 +88,7 @@ pub trait UiLib {
 }
 
 /// Additive ABIs that must each report 1, with their refusal messages.
-pub const PANEL_ABIS: [(&str, &str); 31] = [
+pub const PANEL_ABIS: [(&str, &str); 32] = [
     ("narwhal_ui_glyph_abi", "glyph"),
     ("narwhal_ui_grid_render_abi", "grid_render"),
     ("narwhal_ui_sidebar_layout_abi", "sidebar_layout"),
@@ -111,6 +111,7 @@ pub const PANEL_ABIS: [(&str, &str); 31] = [
     ("narwhal_ui_sweep_marker_abi", "sweep_marker"),
     ("narwhal_ui_gumball_widget_abi", "gumball_widget"),
     ("narwhal_ui_right_dock_abi", "right_dock"),
+    ("narwhal_ui_brep_preview_abi", "brep_preview"),
     ("narwhal_ui_layers_panel_abi", "layers_panel"),
     ("narwhal_ui_pointer_abi", "pointer"),
     ("narwhal_ui_text_layout_abi", "text layout"),

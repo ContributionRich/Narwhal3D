@@ -1,208 +1,105 @@
-"""Library-only UI subobject snapshot model (#827) -- explicitly NOT a native adapter.
+"""Thin fail-closed ctypes adapter for native/ui_core BRep preview ABI 1 (#827).
 
-The Rust model in ``native/ui_core/src/ui_subobject_preview_snapshot.rs``
-is a library-only foundation: it exports no bounded C ABI, so there is no
-native function for this module to bind or call. Loading a
-``libnarwhal_ui_core`` shared library therefore establishes *no* delegation,
-and nothing here may be credited as native retirement of the Python twin in
-``narwhal3d/ui.py`` (the ledger entry stays ``status=twin``,
-``native_adapter=null``).
-
-Consequently the public native entry points below are explicitly
-unavailable: they raise :class:`NativeUnavailableError` instead of returning
-a successful-looking result computed in Python. The production paint path
-keeps using the authoritative Python bodies in ``narwhal3d/ui.py``.
-
-No Python twin is grown here: the authoritative implementation remains the
-existing one in ``narwhal3d/ui.py`` until a real bounded native adapter is
-qualified.
-
-Library discovery refuses missing/stale libraries instead of silently
-falling back: a configured ``NARWHAL_UI_CORE_LIBRARY`` that is empty or does
-not exist raises, and a library that fails to load or lacks the required
-snapshot ABI symbol (:data:`REQUIRED_SYMBOLS`) raises
-:class:`StaleLibraryError`. Unconfigured discovery considers only the exact
-platform filename (:data:`LIBRARY_NAME`) -- never another platform's
-filename, a versioned suffix, or a glob match.
+`preview_wireframe` is the host's prospective wireframe of one BRep part during a
+Gumball subobject drag: `narwhal_ui_brep_preview_wireframe` computes it in Rust
+(native/ui_core/src/ui_subobject_preview_snapshot.rs). Python only flattens the
+part's display samples and unpacks the polylines; there is no Python computation
+to fall back to. A missing library or ABI raises :class:`PreviewNativeError`, and
+a refusal (a missing subobject, non-finite or duplicate geometry, a bound) raises
+it by name.
 """
 from __future__ import annotations
 
 import ctypes as C
-import os
-import platform
-import sys
-from pathlib import Path
-from typing import Any, Optional, Sequence, Tuple
 
-#: All platform library filenames. ``LIBRARY_NAME`` is the one actual
-#: filename for this platform; discovery uses it verbatim and never indexes
-#: a platform-selected string (the previous bug searched for a
-#: one-character filename such as ``"i"``).
-LIBRARY_NAMES = (
-    "narwhal_ui_core.dll",
-    "libnarwhal_ui_core.so",
-)
+from . import native_textfield
 
-_LIBRARY_BY_PLATFORM = {
-    "win32": "narwhal_ui_core.dll",
-    "linux": "libnarwhal_ui_core.so",
-}
-#: Actual filename for this platform, or ``None`` on an unsupported platform.
-LIBRARY_NAME: str | None = _LIBRARY_BY_PLATFORM.get(sys.platform)
+ABI_VERSION = 1
+_KINDS = {"Vertex": 0, "Edge": 1, "Face": 2}
+_REFUSALS = {1: "invalid preview arguments", 2: "missing subobject",
+             4: "invalid preview geometry", 5: "preview limit exceeded"}
+_SHORT = 3
 
-#: Symbols a library must export before it can be treated as the snapshot
-#: host library. No current ``libnarwhal_ui_core`` build exports these (the
-#: Rust model has no FFI module yet), so any existing build is stale for
-#: this feature and must be refused rather than silently credited.
-REQUIRED_SYMBOLS = ("narwhal_ui_subobject_snapshot_abi",)
+_U64P = C.POINTER(C.c_uint64)
+_F64P = C.POINTER(C.c_double)
+_bound = [None, None]
 
 
-class NativeUnavailableError(RuntimeError):
-    """The native snapshot is explicitly unavailable (library-only model)."""
+class PreviewNativeError(RuntimeError):
+    """The native BRep preview ABI is unavailable or refused the part."""
 
 
-class StaleLibraryError(NativeUnavailableError):
-    """A configured/found library is unloadable or lacks the snapshot ABI."""
-
-
-def _artifacts_dir() -> Path:
-    """``artifacts/ui-core/<system>-<machine>`` (house layout, cf. native_ui_theme)."""
-    system = {"win32": "windows"}.get(sys.platform, sys.platform)
-    raw_machine = platform.machine().lower()
-    machine = {"amd64": "x86_64", "aarch64": "arm64"}.get(raw_machine, raw_machine)
-    repo_root = Path(__file__).resolve().parents[1]
-    return repo_root / "artifacts" / "ui-core" / f"{system}-{machine}"
-
-
-def _find_library(search_dirs: Optional[Sequence[Path]] = None) -> Path | None:
-    """Locate the ui-core library.
-
-    ``search_dirs`` injects the directories searched for :data:`LIBRARY_NAME`
-    (tests use a private temporary tree); by default the packaged native
-    directory and the platform artifacts directory are searched. When
-    directories are injected they are authoritative: the
-    ``NARWHAL_UI_CORE_LIBRARY`` override is not consulted, so a private
-    injected tree can never be bypassed by (or fall back to) a configured
-    or real staged artifact path.
-    """
-    if search_dirs is None:
-        configured = os.environ.get("NARWHAL_UI_CORE_LIBRARY")
-        if configured is not None:
-            if not configured:
-                raise NativeUnavailableError("empty NARWHAL_UI_CORE_LIBRARY path")
-            p = Path(configured)
-            if p.is_file():
-                return p
-            raise NativeUnavailableError(
-                f"NARWHAL_UI_CORE_LIBRARY path does not exist: {p}"
-            )
-
-    if LIBRARY_NAME is None:
-        return None
-    # Exact platform filename only: no glob, no other-platform name, no
-    # versioned suffix. A wrong-platform or stale-suffixed file in these
-    # directories is simply not a candidate here; ``load_library`` then
-    # reports the snapshot library as not found instead of crediting it.
-    module_dir = Path(__file__).resolve().parent
-    directories = (
-        (module_dir / "native", _artifacts_dir())
-        if search_dirs is None
-        else tuple(Path(directory) for directory in search_dirs)
-    )
-    for directory in directories:
-        candidate = directory / LIBRARY_NAME
-        if candidate.is_file():
-            return candidate
-
-    return None
-
-
-def load_library(
-    path: str | Path | None = None,
-    search_dirs: Optional[Sequence[Path]] = None,
-):
-    """Load the ui-core library, refusing missing/stale libraries.
-
-    Raises :class:`NativeUnavailableError` when no library is found and
-    :class:`StaleLibraryError` when a found/configured library cannot be
-    loaded or does not export :data:`REQUIRED_SYMBOLS`. Never silently
-    substitutes a Python result for a failed native load. An explicit
-    ``path`` wins; otherwise ``search_dirs`` (when given) is injected into
-    :func:`_find_library` and is authoritative over the environment
-    override and the real staged-artifact locations.
-    """
-    p = Path(path) if path is not None else _find_library(search_dirs)
-    if p is None:
-        raise NativeUnavailableError(
-            "libnarwhal_ui_core not found: the subobject snapshot Rust model "
-            "is library-only and no bounded ABI is bound in this module"
-        )
-    if not p.is_file():
-        raise NativeUnavailableError(f"library path does not exist: {p}")
+def _function():
     try:
-        lib = C.CDLL(str(p))
-    except OSError as exc:
-        raise StaleLibraryError(
-            f"refusing stale/unloadable library {p}: {exc}"
-        ) from exc
-    missing = [name for name in REQUIRED_SYMBOLS if not hasattr(lib, name)]
-    if missing:
-        raise StaleLibraryError(
-            f"refusing stale library {p}: missing required subobject "
-            f"snapshot ABI symbols {missing}"
-        )
-    return lib
-
-
-# Internal alias kept for callers that used the private name.
-_load_library = load_library
-
-
-def native_available() -> bool:
-    """True only if a library exporting the snapshot ABI actually loads."""
+        lib = native_textfield.library()
+    except RuntimeError as exc:
+        raise PreviewNativeError("required native UI BRep preview ABI 1 is unavailable") from exc
+    if _bound[0] is lib:
+        return _bound[1]
     try:
-        load_library()
-    except NativeUnavailableError:
-        return False
-    return True
+        abi = lib.narwhal_ui_brep_preview_abi
+        abi.argtypes, abi.restype = [], C.c_uint32
+        if int(abi()) != ABI_VERSION:
+            raise PreviewNativeError("narwhal_ui_brep_preview_abi mismatch")
+        fn = lib.narwhal_ui_brep_preview_wireframe
+    except AttributeError as exc:
+        raise PreviewNativeError("narwhal_ui_core lacks BRep preview ABI 1") from exc
+    fn.argtypes = ([_U64P, _F64P, C.c_size_t, _U64P, _U64P, C.c_size_t, _F64P, C.c_size_t,
+                    _U64P, _U64P, C.c_size_t, _F64P, C.c_size_t, C.c_uint32, C.c_uint64,
+                    _F64P, _F64P, C.c_size_t, _U64P, C.c_size_t, C.POINTER(C.c_size_t)])
+    fn.restype = C.c_uint32
+    _bound[:] = [lib, fn]
+    return fn
 
 
-def _unavailable(what: str) -> NativeUnavailableError:
-    return NativeUnavailableError(
-        f"native {what} is unavailable: the Rust subobject snapshot model "
-        "is library-only (no bounded ABI is exported or bound here); use "
-        "the Python twin in narwhal3d/ui.py"
-    )
+def _array(kind, values):
+    values = list(values)
+    return (kind * max(1, len(values)))(*values)
 
 
-# ---------------------------------------------------------------------------
-# Public native entry points: explicitly unavailable (library-only model)
-# ---------------------------------------------------------------------------
-
-def brep_preview_wireframe(
-    parts: Sequence[dict],
-    part: Tuple[str, int, int],  # (name, kind, sub_id)
-    vector: Tuple[float, float, float],
-) -> list[list[tuple[float, float, float]]]:
-    """Unavailable by design: no native ABI is bound (see module docstring)."""
-    raise _unavailable("brep_preview_wireframe")
-
-
-def subobject_highlight_keys(
-    selected_keys: Sequence[Tuple[str, int, int]],
-    command_edge_keys: Sequence[Tuple[str, int, int]],
-    frozen_drag_part: Optional[Any] = None,
-) -> set[Tuple[str, int, int]]:
-    """Unavailable by design: no native ABI is bound (see module docstring)."""
-    raise _unavailable("subobject_highlight_keys")
-
-
-def subobject_snapshot(
-    parts: Sequence[dict],
-    selected_keys: Sequence[Tuple[str, int, int]],
-    delta: Tuple[float, float, float],
-    projector: Optional[Any] = None,
-    revision: int = 7,
-) -> dict:
-    """Unavailable by design: no native ABI is bound (see module docstring)."""
-    raise _unavailable("subobject_snapshot")
+def preview_wireframe(parts, part, vector):
+    """Display-only prospective edge polylines for one translated BRep part:
+    `parts` holds ``vertices`` ``(id, xyz)``, ``edges`` ``(id, [xyz...])`` and
+    ``faces`` ``(id, [(a, b, c)...])``; `part` is ``(name, kind, index)``."""
+    if not parts or not part:
+        return []
+    fn = _function()
+    _name, kind, sub_id = part
+    if kind not in _KINDS:
+        raise PreviewNativeError(f"unknown subobject kind {kind!r}")
+    delta = tuple(float(v) for v in vector)
+    if len(delta) != 3:
+        raise PreviewNativeError("preview delta must be XYZ")
+    vertices = list(parts.get("vertices", ()))
+    edges = list(parts.get("edges", ()))
+    faces = list(parts.get("faces", ()))
+    edge_offsets, total = [0], 0
+    for _eid, line in edges:
+        total += len(line)
+        edge_offsets.append(total)
+    face_offsets, triangles = [0], 0
+    for _fid, tris in faces:
+        triangles += len(tris)
+        face_offsets.append(triangles)
+    out_xyz = (C.c_double * max(1, 3 * total))()
+    out_offsets = (C.c_uint64 * (len(edges) + 1))()
+    lines = C.c_size_t()
+    status = fn(
+        _array(C.c_uint64, (int(i) for i, _p in vertices)),
+        _array(C.c_double, (float(v) for _i, p in vertices for v in p)), len(vertices),
+        _array(C.c_uint64, (int(i) for i, _l in edges)), _array(C.c_uint64, edge_offsets),
+        len(edges), _array(C.c_double, (float(v) for _i, l in edges for p in l for v in p)),
+        total, _array(C.c_uint64, (int(i) for i, _t in faces)),
+        _array(C.c_uint64, face_offsets), len(faces),
+        _array(C.c_double, (float(v) for _i, t in faces for tri in t for p in tri for v in p)),
+        triangles, _KINDS[kind], int(sub_id),
+        _array(C.c_double, delta), out_xyz, total,
+        out_offsets, len(out_offsets), C.byref(lines))
+    if status != 0:
+        reason = "preview output buffer too small" if status == _SHORT else _REFUSALS.get(
+            int(status), f"status {int(status)}")
+        raise PreviewNativeError(f"native BRep preview refused: {reason}")
+    flat = out_xyz
+    return [[(flat[3 * k], flat[3 * k + 1], flat[3 * k + 2])
+             for k in range(out_offsets[i], out_offsets[i + 1])]
+            for i in range(lines.value)]

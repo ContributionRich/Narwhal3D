@@ -350,13 +350,15 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and B8c: unsupported platform source-build suite removed.
 // and g32-prupd: + native Line UI-state suite.
 // and g32-int: release-package contracts run label renamed (reviewed replacement).
+// and g32-pkg: + in-app layer colour popup Blender suite.
+// and g32-bh: + typed object sets Blender suite.
 const REVIEWED_DISPATCH_SHA: &str =
-    "606a1dbb63424144549d171f37fa2acdcfef0d7b5143da46a8a15994162b7c6a";
+    "b8e19ba5ec20120a1d20129acb0ccbb8a0062f634a37df99344c4ab6779c71fa";
 // g32-rect: + Rectangle (#415/#320) Blender host suite with EdgeMidpoint/AroundCurve native.
 // g32-prupd: + native Line UI-state suite (#620/#219).
 // g32-perf: + save-after-open reuse, save preview framing, drag redraw scope suites,
 // and native_master_ref recipes with every older save.
-const REVIEWED_ADDITIONS: [&str; 124] = [
+const REVIEWED_ADDITIONS: [&str; 126] = [
     r#"run "Rust CAD boundary-wire patcher compilation" rustc +1.95.0 --edition=2024 --test \
     blender_patches/boundary_wire_patcher.rs -o "$HOST_CORE_TEST_DIR/boundary-patcher"
 "#,
@@ -513,6 +515,9 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
     r#"run "native_master_ref recipes and every older save" env PYTHONPATH="$ROOT/vendor/occt" \
     NARWHAL_DOCUMENT_CORE="$DOCUMENT_CORE" "$BLENDER" -b --factory-startup --python-exit-code 1 \
     --python spike/test_native_master_ref.py
+"#,
+    // g32-bh: BH-0003 typed object sets Blender suite.
+    r#"    spike/test_typed_object_sets.py
 "#,
     r#"    spike/test_picture_around_curve.py
 "#,
@@ -709,6 +714,10 @@ fi
 "#,
     r#"run "native Rectangle command (Blender host, exact curve, one Undo record, published revision)" \
     "$BLENDER" -b --factory-startup --python-exit-code 1 --python spike/test_rectangle_command_core.py
+"#,
+    // g32-pkg: in-app layer colour popup replaces the kdialog/zenity colour picker.
+    r#"run "Layer colour popup (in-app Blender colour picker, no host program)" \
+    "$BLENDER" -b --factory-startup --python-exit-code 1 --python spike/test_layer_color_popup.py
 "#,
     r#"    spike/test_line_native.py
 "#,

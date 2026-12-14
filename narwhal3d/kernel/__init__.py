@@ -370,7 +370,6 @@ class _NativeMasterStore:
             'drop_v1': ([c.c_char_p, c.c_size_t, c.c_uint64], c.c_int32),
             'clear_v1': ([], c.c_int32),
             'stats_v1': ([u64p, u64p, u64p], c.c_int32),
-            'binding_owner_v1': ([c.c_uint64], c.c_int32),
             'object_v1': ([c.c_char_p, u64p, c.c_void_p, c.c_size_t], c.c_int64),
             'object_stats_v1': ([u64p], c.c_int32),
             'snapshot_equal_v1': ([c.c_uint64, c.c_uint64, u8p], c.c_int32),
@@ -478,11 +477,6 @@ class _NativeMasterStore:
         n = self._c.c_uint64()
         self._check(self._rollback_stats_v1(self._c.byref(n)), 'rollback stats')
         return n.value
-
-    def set_binding_owner(self, owner):
-        """Name the object-registry owner whose publications derive the bindings
-        (0: none); another owner starts from none (A1 step 4)."""
-        self._check(self._binding_owner_v1(int(owner)), 'refused the binding owner')
 
     def object(self, object_id):
         """The live handle ``(key, generation)`` bound to `object_id`, or None."""

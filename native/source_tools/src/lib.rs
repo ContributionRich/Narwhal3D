@@ -1,5 +1,6 @@
 pub mod app_gate;
 mod audit_cases;
+pub mod bundle_deps;
 pub mod checks;
 pub mod fetch_locked;
 pub mod gate_runner;
@@ -14,6 +15,7 @@ pub mod pure_gate;
 pub mod python_retirement;
 pub mod python_sdk;
 pub mod registry_mutations;
+pub mod runtime_libs;
 mod strict_json;
 pub mod ui_asset_admission;
 pub mod ui_core_probe;

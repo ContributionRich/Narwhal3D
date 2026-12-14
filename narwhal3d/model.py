@@ -49,51 +49,65 @@ def _loaded_kernel():
 # (`index`, and `masters` for named objects) bind or release natively. Python only
 # names WHICH model is the document and WHEN to publish.
 #
-# Exactly ONE model drives the bindings: the published document (`state.app_state.model`).
-# Other models share UUIDs with it -- a library candidate is the document re-decoded --
-# and application_core ignores their publications. Without an application state
-# (headless tools and suites) the model most recently edited owns them. A change of
-# owner starts natively from no bindings.
+# Exactly ONE model drives the bindings, and application_core decides which (A1 step
+# 5): the published document (`state.app_state.model`, named natively through
+# `designate_document` whenever the application state's model is set) or, with no
+# application state (headless tools and suites), the model most recently edited.
+# Every other model is `other` and never publishes. A change of owner starts natively
+# from no bindings, and the claim carries the document's complete witness.
 #
 # Publication points: table Add/Delete (immediate, so a new master is pinned at once),
 # each snapshot (the whole document, before its record captures the bindings), native
 # adapter edits (their own `index` publication), Undo/Redo (`restore`: the record's
 # native capture, exactly, through application_core's capture-owned delta) and a claim.
-_BINDINGS = {"owner": None}
 
 
 def _binding_kernel(model, claim=False, *, publish=True):
-    """The kernel if `model` owns the object bindings (claiming them when it is the
-    document and the previous owner is another model), else None."""
+    """The kernel if `model` drives the object bindings (claiming them natively when
+    application_core allows it a claim, or `claim` asks to republish), else None.
+    `publish=False` claims without the complete witness: the caller publishes."""
     kernel = _loaded_kernel()
     if kernel is None or getattr(kernel, "_STORE", None) is None:
         return None              # no exact master exists in this process: nothing to bind
-    state = sys.modules.get("narwhal3d.state")
-    app = getattr(state, "app_state", None)
-    if app is not None and getattr(app, "model", None) is not model:
+    registry = model._object_registry
+    role = registry.native.binding_role()
+    if role == "other":
         return None              # a candidate / helper model never drives the bindings
-    owner = _BINDINGS["owner"]
-    if claim or owner is None or owner() is not model:
-        _BINDINGS["owner"] = _weakref.ref(model)
-        # When the model is collected its registry owner closes, which drops its
-        # bindings natively (`registry_owner_closed`).
-        kernel.master_store().set_binding_owner(model._object_registry.native.handle)
-        if publish:
-            _publish_masters(model)
+    if claim or role == "claim":
+        data = (registry.observer.index(model.file)
+                if publish and not registry.suspended else b"")
+        if not registry.native.claim_masters(data):
+            return None
     return kernel
 
 
-def _publish_masters(model, ids=None):
-    """Publish `model`'s master keys to application_core: just `ids`, or (None) the
-    whole document, which also releases every bound object it no longer holds."""
+def claim_bindings(model) -> bool:
+    """Bind every object of `model` to the master its geometry names, now (File >
+    Open/New, a committed reload). Object UUIDs are stable across a save, so a reopened
+    document binds the same identities. False (nothing done) when application_core
+    refuses the claim -- a library or import candidate."""
+    return _binding_kernel(model, claim=True) is not None
+
+
+def designate_document(model):
+    """The application state publishes `model` (one without a registry: no document);
+    application_core lets only it claim."""
+    native = getattr(getattr(model, "_object_registry", None), "native", None)
+    if hasattr(native, "designate_document"):
+        return native.designate_document()
+    api = _registry_api().native
+    try:
+        api.designate_no_document()
+    except api.RegistryUnavailable:
+        pass                     # no application core: no model can hold a binding
+
+
+def _publish_masters(model, ids):
+    """Publish the master keys of `model`'s objects `ids` to application_core."""
     registry = model._object_registry
     if registry.suspended:
         return                   # a restore keeps bindings exact itself
-    if ids is None:
-        data = registry.observer.index(model.file)
-        registry.native.publish_masters((), data, complete=True)
-    else:
-        registry.native.publish_masters(ids, registry.observer.masters(model.file, ids))
+    registry.native.publish_masters(ids, registry.observer.masters(model.file, ids))
 
 
 def _table_published(table, oid):
@@ -1537,13 +1551,6 @@ class NarwhalModel:
             raise RuntimeError('geometry replacement changed the requested UUID')
         return True
 
-    def rebind_object_masters(self) -> bool:
-        """Bind every object to the master its geometry names, after masters were
-        installed wholesale (a committed reload). Object UUIDs are stable across a save,
-        so the reopened document binds the same identities. False (nothing done) when
-        this model does not own the bindings -- a library or import candidate."""
-        return _binding_kernel(self, claim=True) is not None
-
     def object_count(self) -> int:
         return self._object_registry.count()
 
@@ -1809,8 +1816,11 @@ class NarwhalModel:
         return data
 
     def _publish_snapshot_masters(self, data):
-        if _binding_kernel(self, publish=False) is not None:
-            self._object_registry.native.publish_masters((), data, complete=True)
+        """Bind the whole document from the snapshot's witness `data`: one native claim
+        and complete publication, refused natively for a model that is not the document."""
+        kernel = _loaded_kernel()
+        if kernel is not None and getattr(kernel, "_STORE", None) is not None:
+            self._object_registry.native.claim_masters(data)
 
     def rollback_scope(self):
         """A failed command's native rollback scope over the exact masters

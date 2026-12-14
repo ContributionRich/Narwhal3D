@@ -468,3 +468,33 @@ fn rollback_bindings_returns_every_live_binding_natively() {
     assert_eq!(store.rollback_bindings(snap), Err(ROLLBACK_SCOPE));
     assert_eq!(store.rollback_bindings(snap + 999), Err(ABSENT));
 }
+
+/// A1 step 5: a closed published document leaves none, so a later owner that reuses
+/// its handle (a test registry numbers from 1 again) never inherits the claim.
+#[test]
+fn a_closed_published_document_leaves_no_document_that_may_claim() {
+    let mut store = Store::default();
+    assert_eq!(store.binding_role(7), BindingRole::Claim, "headless claims");
+    assert_eq!(
+        (store.binding_role(0), store.claim_bindings(0)),
+        (BindingRole::Other, false),
+        "no registry owner ever holds the bindings"
+    );
+    store.designate_document(7);
+    assert_eq!(store.binding_role(8), BindingRole::Other);
+    assert!(store.claim_bindings(7));
+    assert_eq!(store.binding_role(7), BindingRole::Owner);
+    store.registry_owner_closed(8);
+    assert_eq!(
+        store.binding_role(7),
+        BindingRole::Owner,
+        "only its own close"
+    );
+    store.registry_owner_closed(7);
+    assert_eq!(
+        (store.binding_role(7), store.claim_bindings(7)),
+        (BindingRole::Other, false),
+        "a reused handle inherited the closed document's claim"
+    );
+    assert_eq!(store.binding_owner(), 0);
+}
