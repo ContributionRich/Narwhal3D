@@ -3915,6 +3915,29 @@
       },
       "issue": 374,
       "note": "Deleted the Python layout arithmetic in rightpanel.py (name_column_width, title_buttons bodies) and the inline layer click/scroll/search/filter bodies in ui.py (layer_panel_click, layer_search_focus, layer rename keys); the hosts keep only Blender drawing and document glue."
+    },
+    {
+      "id": "shell-left-press-claim-order-and-wheel",
+      "python_file": "narwhal3d/ui.py",
+      "symbols": [
+        "_shell_scroll_at"
+      ],
+      "bytes": 1222,
+      "native_adapter": null,
+      "native_replacement": "native/ui_core/src/routing.rs narwhal_ui_pointer_plan",
+      "status": "retired",
+      "reachable": "none: the modal's pending-menu release, tab-strip/tool/layer wheel and left-press claim order are planned by narwhal_ui_pointer_plan through shell_input.pointer_plan, which raises when ui_core pointer ABI 1 is unavailable; Python only snapshots hits and executes the claimed action",
+      "evidence": {
+        "tests": [
+          "native/ui_core/src/routing.rs",
+          "spike/test_shell_input.py"
+        ],
+        "mutants": [
+          "spike/test_shell_input.py --mutations: 18 assertion mutants RED including shifted pointer hit bits; restored GREEN"
+        ]
+      },
+      "issue": 365,
+      "note": "Deleted _shell_scroll_at and the hand-ordered left-press claim ladder (about 530 lines) from NARWHAL_OT_command_input.modal; the modal keeps one dispatch per Rust-claimed action."
     }
   ]
 }
