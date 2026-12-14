@@ -593,7 +593,7 @@ fn eval_kind(
             if distance == 0.0 {
                 return Err(refuse("the offset distance must not be zero"));
             }
-            let solid = recipe.get("solid").is_some_and(truthy);
+            let solid = truthy(recipe.get("solid"), false);
             operand(a)?;
             let status = unsafe {
                 narwhal_occt_adapter_replay_offset(replay.context(), distance, u32::from(solid))

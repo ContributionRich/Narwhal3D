@@ -974,8 +974,8 @@ extern "C" std::int32_t narwhal_occt_adapter_replay_thick_surface(void* const co
   });
 }
 
-// occt_backend.offset_shape (OffsetSrf on joined polysurfaces and closed solids,
-// sharp corner mode). A closed solid offsets to the offset closed solid (no hollow
+// OffsetSrf on joined polysurfaces and closed solids
+// (sharp corner mode). A closed solid offsets to the offset closed solid (no hollow
 // cavity); an open polysurface thickens into a closed solid when solid != 0.
 extern "C" std::int32_t narwhal_occt_adapter_replay_offset(void* const context,
                                                            const double distance,
