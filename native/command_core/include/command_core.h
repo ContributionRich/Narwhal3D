@@ -608,6 +608,37 @@ typedef struct NcModePlanRequest {
 
 int32_t nc_mode_plan(NcModePlanRequest *request);
 
+/* PlanarSrf (#715): native/command_core/src/other_commands/planarsrf_plan.rs drives the V1
+ * session over the resolved selection. One row per selected item. PLAN: outcome DONE with
+ * the message (no usable / no closed curve), or BUILD with build[i] = 1 for the rows the
+ * host hands to its exact planar-surface builder. RESULT (after the host built `built`
+ * surfaces; names = each row's name followed by NUL): DONE with the message to print
+ * (empty = silent). NC_CAPACITY sets message_len; retry with a larger buffer. */
+#define NC_PLANARSRF_CURVE 1u
+#define NC_PLANARSRF_CLOSED 2u
+#define NC_PLANARSRF_PLAN 0u
+#define NC_PLANARSRF_RESULT 1u
+#define NC_PLANARSRF_BUILD 0u
+#define NC_PLANARSRF_DONE 1u
+
+typedef struct NcPlanarSrfPlan {
+    uint32_t version;
+    uint32_t size;
+    uint32_t phase;
+    uint32_t outcome;
+    const uint8_t *rows;
+    size_t count;
+    const uint8_t *names;
+    size_t names_len;
+    size_t built;
+    uint8_t *build;
+    uint8_t *message;
+    size_t message_capacity;
+    size_t message_len;
+} NcPlanarSrfPlan;
+
+int32_t nc_planarsrf_plan(NcPlanarSrfPlan *request);
+
 #ifdef __cplusplus
 }
 #endif

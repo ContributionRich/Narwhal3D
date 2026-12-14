@@ -738,6 +738,29 @@ int main(void) {
     CHECK(nc_mode_plan(&mp) == NC_OK && mp.outcome == NC_MODE_PLAN_READY && mp.changed == 2);
     CHECK(mp_new[0] == 1 && mp_new[1] == 0 && mp_new[2] == 2);
     CHECK(mp.message_len == 30 && memcmp(mp_message, "Hid 1 object, showed 1 object.", 30) == 0);
+    /* PlanarSrf (#715): a closed curve goes to the builder; the non-curve is ignored by name. */
+    const uint8_t ps_rows[2] = {NC_PLANARSRF_CURVE | NC_PLANARSRF_CLOSED, 0};
+    const char ps_names[] = "S\0B";
+    uint8_t ps_build[2] = {9, 9};
+    char ps_message[64];
+    NcPlanarSrfPlan ps;
+    memset(&ps, 0, sizeof ps);
+    ps.version = NC_ABI_VERSION;
+    ps.size = sizeof ps;
+    ps.phase = NC_PLANARSRF_PLAN;
+    ps.rows = ps_rows;
+    ps.count = 2;
+    ps.build = ps_build;
+    ps.message = (uint8_t *)ps_message;
+    ps.message_capacity = sizeof ps_message;
+    CHECK(nc_planarsrf_plan(&ps) == NC_OK && ps.outcome == NC_PLANARSRF_BUILD);
+    CHECK(ps_build[0] == 1 && ps_build[1] == 0);
+    ps.phase = NC_PLANARSRF_RESULT;
+    ps.names = (const uint8_t *)ps_names;
+    ps.names_len = sizeof ps_names; /* "S\0B\0" */
+    ps.built = 1;
+    CHECK(nc_planarsrf_plan(&ps) == NC_OK && ps.outcome == NC_PLANARSRF_DONE);
+    CHECK(ps.message_len == 22 && memcmp(ps_message, "Not curves, ignored: B", 22) == 0);
     puts("command-core C ABI witness: ok");
     return 0;
 }

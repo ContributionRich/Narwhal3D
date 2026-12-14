@@ -296,6 +296,23 @@ Undo record) and prints the returned message. These commands take no `NC_COMMAND
 
 Rows sharing a display name are each decided from their own Mode (OURS).
 
+## `PlanarSrf`: `nc_planarsrf_plan` (#715)
+
+`PlanarSrf` is decided natively by one stateless export over the resolved selection
+(`src/other_commands/planarsrf_plan.rs`), which drives the V1 session in
+`other_commands/planarsrf.rs`. The host resolves each selected name to a curve (a document
+query) and passes one row per item (`NC_PLANARSRF_CURVE`, `NC_PLANARSRF_CLOSED`); it builds
+the exact planar surfaces (`bridge.make_planar_srf`) only from the rows the plan sends, adds
+them in its one Undo record, and prints the returned message. It takes no `NC_COMMAND` ID.
+
+| call | result |
+|---|---|
+| PLAN, no curve | DONE "PlanarSrf: select planar curves" |
+| PLAN, no closed curve | DONE "No faces were made. Curve must be closed and planar." (MEASURED) |
+| PLAN, otherwise | BUILD: every curve row (open ones too: the builder refuses the batch by name) |
+| RESULT, `built` > 0 | DONE, silent, or "Not curves, ignored: <names>" |
+| RESULT, `built` = 0 | DONE "PlanarSrf: exact service built no surfaces" (OURS) |
+
 ## `Rectangle` modes (#320, #556, #564)
 
 All six Rectangle options run natively (`src/rectangle.rs`): the default corners,

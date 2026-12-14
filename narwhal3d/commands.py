@@ -8065,25 +8065,28 @@ class PlanarSrfCmd(Command):
     cancel_on_empty_set = True
 
     def execute(self, ctx: NarwhalContext):
+        # #715: the selection policy and messages are decided natively
+        # (`native_command.planarsrf_plan`); the host resolves curves, builds, and adds.
         try:
             curves, bad = _curves_named(ctx, self.args[0] if self.args else [])
         except curve_inputs.CurveInputError as exc:
             return f"PlanarSrf: {exc}", True
-        if not curves:
-            return "PlanarSrf: select planar curves", True
-        if not any(g.IsClosed for _n, g in curves):
-            # MEASURED (research_all_13 #106): an open curve alone.
-            return "No faces were made. Curve must be closed and planar.", True
+        nc = native_command
+        rows = [nc.PLANARSRF_CURVE | (nc.PLANARSRF_CLOSED if g.IsClosed else 0)
+                for _n, g in curves] + [0] * len(bad)
+        build, message = nc.planarsrf_plan(nc.PLANARSRF_PLAN, rows)
+        if build is None:
+            return message, True
         try:
-            pieces = bridge.make_planar_srf([g for _n, g in curves])
+            pieces = bridge.make_planar_srf([g for (_n, g), b in zip(curves, build) if b])
         except ValueError as e:
             return f"PlanarSrf: {e}", True
         for g in pieces:
             ctx.add_geometry(g, "Surface")
-        # MEASURED (#106): a successful PlanarSrf prints nothing.
-        if bad:
-            return f"Not curves, ignored: {', '.join(bad)}", True
-        return None, True
+        # Only non-curve rows are ever named (ignored); curve rows carry no name.
+        message = nc.planarsrf_plan(nc.PLANARSRF_RESULT, rows, [""] * len(curves) + bad,
+                                    len(pieces))[1]
+        return message or None, True
 
 
 class EdgeSrfCmd(Command):
