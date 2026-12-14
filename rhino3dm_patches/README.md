@@ -119,7 +119,7 @@ success receipt. There is deliberately no in-place installed-runtime switch.
 `scripts/bootstrap_dev_linux.sh` requires the same explicit source selection
 and invokes this real installer for a fresh development runtime. Its runtime
 marker records the **selected** wheel/module/receipt, not the stock artifact
-when snapshot was selected. `scripts/assemble_linux_release.py` requires an
+when snapshot was selected. `scripts/source_tools.sh linux-release assemble` requires an
 explicit stock source/cache and verifies installed baseline bytes; snapshot
 release assembly remains refused pending independent qualification. It does
 not install a wheel or qualify the patched runtime.

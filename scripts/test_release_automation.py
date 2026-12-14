@@ -12,9 +12,6 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
-import assemble_linux_release as linux
-import verify_linux_release as linux_verify
-import verify_windows_release as windows
 import build_linux_native as builder
 
 
@@ -34,43 +31,6 @@ class AutomationPackaging(unittest.TestCase):
         return dict(suite="exact Cap startup", exact_faces=3, closed=True,
                     recipe_verified=True, supervised=True, shifted_cone=True)
 
-    def test_builder_produces_every_required_native_component(self):
-        self.assertEqual(set(linux.NATIVE_COMPONENTS),
-                         {name for names in builder.COMPONENTS.values() for name in names})
-
-    def test_windows_geometry_exports_cover_current_surfacing_abi(self):
-        self.assertTrue({"narwhal_geometry_core_prepare_freeform_v1", "narwhal_geometry_core_recipe_replay_v1",
-                         "narwhal_geometry_core_resolve_edge_targets_v1", "narwhal_geometry_core_step_export_v1",
-                         "narwhal_geometry_core_sweep1_freeform_approx_v1",
-                         "narwhal_geometry_core_sweep1_parallel_v1"}
-                        <= set(windows.GEOMETRY_CORE_EXPORTS))
-        self.assertEqual(len(windows.GEOMETRY_CORE_EXPORTS), 29)
-        self.assertEqual(tuple(windows.GEOMETRY_CORE_EXPORTS), builder.GEOMETRY_CORE_EXPORTS)
-        self.assertTrue({"narwhal_geometry_core_cap_exact_v1", "narwhal_geometry_core_verify_cap_v1"}
-                        <= set(windows.GEOMETRY_CORE_EXPORTS))
-        self.assertTrue({"narwhal_geometry_core_join_exact_v1",
-                         "narwhal_geometry_core_join_mapped_v1",
-                         "narwhal_geometry_core_verify_join_v1"} <= set(windows.GEOMETRY_CORE_EXPORTS))
-
-    def test_windows_geometry_canonical_exports_remain_exact(self):
-        required = tuple(sorted(windows.GEOMETRY_CORE_EXPORTS))
-        good = {'machine': 'pe32plus-x86-64', 'exports': required,
-                'dependencies': tuple(prefix + 'fixture.dll'
-                                      for prefix in windows.GEOMETRY_REQUIRED_OCCT_IMPORT_PREFIXES)}
-        with patch.object(windows, 'inspect_pe_dll', return_value=good):
-            try:
-                actual = windows.verify_geometry_core_identity(Path('fixture.dll'))
-            except windows.VerificationError as error:
-                self.fail(f'valid canonical PE export order refused: {error}')
-            self.assertEqual(actual, good)
-        bad = [required[:i] + required[i + 1:] for i in range(len(required))]
-        bad += [required + (required[0],),
-                required + ('narwhal_geometry_core_unexpected_v1',)]
-        for exports in bad:
-            with self.subTest(exports=exports), patch.object(
-                    windows, 'inspect_pe_dll', return_value=dict(good, exports=exports)):
-                with self.assertRaises(windows.VerificationError):
-                    windows.verify_geometry_core_identity(Path('fixture.dll'))
 
     def test_geometry_join_probe_refuses_missing_capability_exports_and_semantics(self):
         semantics = dict(suite="exact Join startup", exact_faces=3, closed=True,
@@ -150,48 +110,6 @@ class AutomationPackaging(unittest.TestCase):
             receipt.write_text(json.dumps(record))
             self.assertEqual(builder.verify_geometry_core_source(root, root), record)
 
-    def test_geometry_manifest_requires_current_sources_and_join_semantics(self):
-        record = dict(source_inputs=builder.geometry_source_inventory(ROOT),
-            geometry_core=dict(abi=4, capabilities=8191, exports=list(builder.GEOMETRY_CORE_EXPORTS),
-                join_semantics=dict(suite="exact Join startup", exact_faces=3, closed=True,
-                                    operand_count=3, recipe_verified=True), cap_semantics=self.cap_semantics()))
-        linux_verify.verify_geometry_core_manifest({"libnarwhal_geometry_core.so": record})
-        for key in ("source_inputs", "geometry_core"):
-            damaged = dict(record)
-            del damaged[key]
-            with self.assertRaises(linux_verify.VerificationError):
-                linux_verify.verify_geometry_core_manifest({"libnarwhal_geometry_core.so": damaged})
-        for damaged_probe in (
-                dict(record["geometry_core"],
-                     cap_semantics=dict(self.cap_semantics(), shifted_cone=False)),
-                dict(record["geometry_core"], capabilities=511),
-                dict(record["geometry_core"],
-                     join_semantics=dict(record["geometry_core"]["join_semantics"], operand_count=2))):
-            with self.assertRaises(linux_verify.VerificationError):
-                linux_verify.verify_geometry_core_manifest(
-                    {"libnarwhal_geometry_core.so": dict(record, geometry_core=damaged_probe)})
-        linux_verify.verify_geometry_core_manifest({"libnarwhal_geometry_core.so": record})
-
-    def test_windows_automation_exports_are_required(self):
-        required = ["narwhal_workflow_abi", "narwhal_workflow_api_revision", "narwhal_workflow_json"]
-        good = {"machine": 0x8664, "exports": required}
-        with patch.object(windows, "inspect_pe_dll", return_value=good):
-            self.assertEqual(windows.verify_automation_core_identity(Path("fixture.dll")), good)
-        for exports in ([required[:i] + required[i + 1:] for i in range(len(required))]
-                        + [[], required + ["unexpected_workflow_export"]]):
-            with patch.object(windows, "inspect_pe_dll", return_value=dict(good, exports=exports)):
-                with self.assertRaises(windows.VerificationError):
-                    windows.verify_automation_core_identity(Path("fixture.dll"))
-
-    def test_manifest_sets_include_library_and_unix_server(self):
-        for module in (linux, linux_verify):
-            self.assertIn("libnarwhal_automation.so", module.NATIVE_COMPONENTS)
-            self.assertIn("narwhal-automation", module.NATIVE_COMPONENTS)
-            self.assertEqual(module.NATIVE_LIBRARY_ABIS["libnarwhal_automation.so"], ("narwhal_workflow_abi", 1))
-        self.assertEqual(linux.NATIVE_COMPONENTS, linux_verify.NATIVE_COMPONENTS)
-        self.assertEqual(windows.NATIVE_COMPONENT_PATHS["narwhal_automation.dll"],
-                         "app/runtime/windows-x86_64/bin/narwhal_automation.dll")
-        self.assertNotIn("narwhal-automation.exe", windows.NATIVE_COMPONENT_PATHS)
 
     def test_installed_libraries_resolve_on_all_three_platforms(self):
         load = resolver()

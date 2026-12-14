@@ -13,16 +13,9 @@ import unittest
 from unittest.mock import patch
 
 import assemble_macos_release as mac
-import assemble_linux_release as linux
 
 
 class PackageTests(unittest.TestCase):
-    def test_appimage_compression_keeps_explicit_cpu_and_memory_bounds(self):
-        command = linux.appimagetool_command(Path("tool"), Path("runtime"), Path("appdir"), Path("appimage"))
-        self.assertEqual(command[2:4], ["--runtime-file", "runtime"])
-        self.assertIn("--mksquashfs-opt=4", command)
-        self.assertIn("--mksquashfs-opt=512M", command)
-        self.assertEqual(command[-2:], ["appdir", "appimage"])
 
     def test_mac_inventory_tracks_bytes_and_rejects_escaping_links(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -302,32 +295,11 @@ class PackageTests(unittest.TestCase):
             self.assertEqual(log.read_text(encoding="utf-8"), "")
             self.assertFalse(Path(str(output) + ".build.json").exists())
 
-    def test_linux_picture_tracer_must_actually_trace(self):
-        # 0.4.11 shipped without the TracePicture helper; presence alone is not enough.
-        import os
-        import stat
+    def test_picture_tracer_licenses_are_present(self):
+        # The executed tracer gate is native/source_tools linux_release_tests.rs.
         root = Path(__file__).resolve().parents[1]
-        with tempfile.TemporaryDirectory() as folder:
-            def fake(body):
-                path = Path(folder) / "fake-tracer"
-                path.write_text("#!/bin/sh\n" + body + "\n")
-                path.chmod(path.stat().st_mode | stat.S_IXUSR)
-                return path
-            for body in ("exit 2", "echo not-json", "echo '{\"loops\": []}'",
-                         "echo '{\"loops\": [{\"closed\": false, \"nodes\": [1, 2, 3, 4]}]}'"):
-                with self.assertRaises(linux.ReleaseError, msg=body):
-                    linux.probe_picture_trace(fake(body))
-            real = Path(os.environ.get("NARWHAL3D_PICTURE_TRACE") or
-                        root / "native/picture_trace/target/release/narwhal-picture-trace")
-            if not real.is_file():
-                self.skipTest("picture tracer not built (scripts/setup_dev_native.sh)")
-            result = linux.probe_picture_trace(real)
-            self.assertEqual(result["loops"], 1)
-            self.assertGreaterEqual(result["nodes"], 4)
-        self.assertIn("narwhal-picture-trace", linux.NATIVE_COMPONENTS)
         for name in ("PictureTrace-Rust-Dependencies.txt", "VectorCraft-MIT.txt",
                      "VectorCraft-Apache-2.0.txt", "VectorCraft-NOTICE.txt"):
-            self.assertIn(name, linux.REQUIRED_LICENSE_FILES)
             self.assertTrue((root / "licenses" / name).is_file(), name)
 
 

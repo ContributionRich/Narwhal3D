@@ -481,25 +481,8 @@ mod producer_tests {
         assert!(!root.join("no-runtime").exists());
         fs::remove_dir_all(root).unwrap();
     }
-    #[test]
-    fn release_snapshot_refused() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        output(Command::new("python3").args(["-I","-B","-c",r#"
-import sys
-sys.path.insert(0, sys.argv[1])
-import assemble_linux_release as release
-# If the release guard is removed, stop before SDK or filesystem side effects.
-def forbidden(*a, **k): raise AssertionError('release guard bypassed')
-release.sdk_tool = forbidden
-args = release.build_parser().parse_args(['--sdk-source', 'snapshot', '--version', '0.4.12', '--source-revision', 'a'*40, '--source-date-epoch', '1'])
-try:
-    release.assemble(args)
-except release.ReleaseError as e:
-    assert 'snapshot SDK is not release-qualified' in str(e), str(e)
-else:
-    raise AssertionError('unqualified snapshot accepted for release')
-"#]).arg(root.join("scripts"))).unwrap();
-    }
+    // release_snapshot_refused moved to linux_release_tests.rs
+    // (snapshot_sdk_is_refused_before_any_side_effect) with the Rust assembler.
     /// Python is unavoidable here: exercise the real extension admission boundary.
     #[test]
     #[ignore = "requires SNAPSHOT_PACKAGE_PYTHON, SNAPSHOT_INSTALLED, SNAPSHOT_OBSERVER_RECEIPT and SNAPSHOT_OBSERVER_LIBRARY"]

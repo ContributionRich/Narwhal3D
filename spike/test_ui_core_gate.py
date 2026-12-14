@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
 """Gate/registration regressions and in-memory mutants; no Cargo, GUI or deployment.
 
-Python is required to exercise the Python orchestration boundary. Synthetic ctypes
-functions execute the SAME packaging probe text used by the real gate; no source
-checkout, retained library, compiler cache or live module is mutated.
+Python is required to exercise the Python orchestration boundary. The executed probe
+is the native source_tools ui_core_probe child, replaced here by a fake transport; no
+source checkout, retained library, compiler cache or live module is mutated.
 """
 from contextlib import ExitStack, nullcontext, redirect_stdout
-import ctypes
 import importlib.util
 import io
 import json
@@ -15,7 +14,6 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -23,7 +21,6 @@ ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / 'scripts/check_ui_core.py'
 SOURCE = SCRIPT.read_text()
 sys.path.insert(0, str(ROOT / 'scripts'))
-from test_release_ui_core import add_transcript_fixture, add_content_fixture
 
 EXPORTS = ('narwhal_editor_abi',
  'narwhal_editor_close',
@@ -205,60 +202,9 @@ def load(source=SOURCE):
     return module
 
 
-def fake_library(editor=1, popup=1, size=88, missing=(), read_status=0, close_status=0,
-                 transcript=1, capabilities=7, request_bytes=40, reply_bytes=56, transcript_fault=''):
-    lib = SimpleNamespace(**{name: lambda *args: 0 for name in EXPORTS})
-    lib.narwhal_editor_abi = lambda: editor
-    lib.narwhal_popup_abi = lambda: popup
-    def edit(handle, op, value, flags, text, length, output, capacity):
-        if capacity != size:
-            return 1
-        state = output._obj
-        state.handle, state.revision, state.text_revision, state.length = 7, 1, 1, length
-        return 0
-    def read(handle, revision, start, output, count):
-        output[0] = 65
-        return read_status
-    lib.narwhal_editor_edit = edit
-    lib.narwhal_editor_read = read
-    lib.narwhal_editor_close = lambda handle: close_status
-    add_transcript_fixture(lib, transcript, capabilities, request_bytes, reply_bytes, transcript_fault)
-    add_content_fixture(lib)
-    lib.narwhal_ui_glyph_abi = lambda: 1
-    lib.narwhal_ui_grid_render_abi = lambda: 1
-    lib.narwhal_ui_sidebar_layout_abi = lambda: 1
-    lib.narwhal_ui_snap_marker_abi = lambda: 1
-    lib.narwhal_ui_picture_ghost_abi = lambda: 1
-    lib.narwhal_ui_preview_pass_abi = lambda: 1
-    lib.narwhal_ui_grip_visibility_abi = lambda: 1
-    lib.narwhal_ui_hover_highlight_abi = lambda: 1
-    lib.narwhal_ui_popup_paint_abi = lambda: 1
-    lib.narwhal_ui_keymap_policy_abi = lambda: 1
-    lib.narwhal_ui_cmdbar_abi = lambda: 1
-    lib.narwhal_ui_completion_abi = lambda: 1
-    lib.narwhal_ui_curve_pass_abi = lambda: 1
-    lib.narwhal_ui_library_panel_abi = lambda: 1
-    lib.narwhal_ui_statusbar_abi = lambda: 1
-    lib.narwhal_ui_object_properties_abi = lambda: 1
-    lib.narwhal_ui_grid_settings_abi = lambda: 1
-    lib.narwhal_ui_orbit_pivot_abi = lambda: 1
-    lib.narwhal_ui_rebuild_popup_abi = lambda: 1
-    lib.narwhal_ui_report_panel_abi = lambda: 1
-    lib.narwhal_ui_sweep_marker_abi = lambda: 1
-    lib.narwhal_ui_gumball_widget_abi = lambda: 1
-    lib.narwhal_ui_right_dock_abi = lambda: 1
-    lib.narwhal_ui_layers_panel_abi = lambda: 1
-    lib.narwhal_ui_pointer_abi = lambda: 1
-    lib.narwhal_ui_text_layout_abi = lambda: 1
-    lib.narwhal_ui_theme_abi = lambda: 1
-    lib.narwhal_ui_ai_panel_abi = lambda: 1
-    lib.narwhal_ui_nav_abi = lambda: 1
-    lib.narwhal_ui_toolbar_abi = lambda: 1
-    lib.narwhal_ui_viewport_chrome_abi = lambda: 1
-    lib.narwhal_ui_selection_gesture_abi = lambda: 1
-    for name in missing:
-        delattr(lib, name)
-    return lib
+IDENTITY = dict(content_abi=1, editor_abi=1, popup_abi=1, state_bytes=88, transcript_abi=1,
+                transcript_capabilities=7, transcript_request_bytes=40, transcript_reply_bytes=56,
+                exports=list(EXPORTS))
 
 
 class Fixture:
@@ -277,12 +223,14 @@ class Fixture:
         self.library = self.target / 'release' / self.gate.LIBRARY
         self.manifest = self.library.parent / self.gate.common.UI_CORE_SOURCE
         self.calls, self.fail, self.after = [], None, lambda step: None
-        self.lib = fake_library()
+        self.probe_ok = True
         self.stack.enter_context(patch.object(self.gate.sys, 'platform', 'linux'))
         self.stack.enter_context(patch.object(self.gate.platform, 'machine', return_value='x86_64'))
         self.slot = self.stack.enter_context(patch.object(self.gate, 'build_slot', side_effect=nullcontext))
         self.run = self.stack.enter_context(patch.object(self.gate.subprocess, 'run', side_effect=self.fake_run))
-        self.stack.enter_context(patch.object(ctypes, 'CDLL', side_effect=lambda path: self.lib))
+        # The executed probe is the native source_tools ui_core_probe child (its contract
+        # cases live in linux_release_tests::ui_core_probe_executes_every_contract).
+        self.stack.enter_context(patch.object(self.gate.common._native, '_rpc', side_effect=self.fake_rpc))
         self.output = self.stack.enter_context(redirect_stdout(io.StringIO()))
         return self
 
@@ -300,18 +248,15 @@ class Fixture:
                 self.library.write_bytes(b'new synthetic binary')
             self.after(step)
             return subprocess.CompletedProcess(command, 0)
-        self.calls.append(('abi', command, kwargs))
-        if self.fail == 'abi':
-            raise subprocess.CalledProcessError(1, command)
-        index = command.index('-c')
-        out = io.StringIO()
-        with patch.object(sys, 'argv', ['-c', *command[index + 2:]]), redirect_stdout(out):
-            try:
-                exec(compile(command[index + 1], 'actual-ui-core-probe', 'exec'), {})
-            except Exception as exc:
-                raise subprocess.CalledProcessError(1, command, stderr=str(exc)) from exc
+        raise AssertionError(f'unexpected subprocess: {command}')
+
+    def fake_rpc(self, op, **arguments):
+        assert op == 'ui_core_probe' and set(arguments) == {'library', 'environment'}, (op, arguments)
+        self.calls.append(('abi', op, arguments))
+        if self.fail == 'abi' or not self.probe_ok:
+            raise self.gate.common._native.AuditError('ui-core ABI mismatch')
         self.after('abi')
-        return subprocess.CompletedProcess(command, 0, stdout=out.getvalue())
+        return dict(IDENTITY)
 
     def build(self):
         return self.gate.build(self.root, self.target)
@@ -362,9 +307,8 @@ class GateTests(unittest.TestCase):
                 if step == 'clippy':
                     self.assertEqual(command[-3:], ['--', '-D', 'warnings'])
                     self.assertIn('--all-targets', command)
-            self.assertIn('-I', f.calls[-1][1])
-            self.assertIn('-B', f.calls[-1][1])
-            self.assertEqual(f.calls[-1][2]['timeout'], 30)
+            # The executed probe is the native child, asked about exactly the built library.
+            self.assertEqual(f.calls[-1][1:], ('ui_core_probe', {'library': str(f.library), 'environment': None}))
             self.assertFalse((f.root / 'artifacts').exists())
             self.assertFalse((f.root / 'narwhal3d').exists())
 
@@ -378,16 +322,14 @@ class GateTests(unittest.TestCase):
                 self.assertFalse(f.manifest.exists())
 
     def test_every_missing_export_and_wrong_abi_state_rejected(self):
-        cases = [dict(editor=2), dict(popup=2), dict(size=96), dict(read_status=1), dict(close_status=1),
-                 dict(transcript=2), dict(capabilities=3), dict(request_bytes=48), dict(reply_bytes=64)]
-        cases += [dict(transcript_fault=kind) for kind in ('append', 'bytes', 'release', 'close', 'huge-bytes')]
-        cases += [dict(missing=(name,)) for name in EXPORTS]
-        for options in cases:
-            with self.subTest(options=options), self.fixture() as f:
-                f.lib = fake_library(**options)
-                with self.assertRaises(ValueError):
-                    f.build()
-                self.assertFalse(f.manifest.exists())
+        # The missing-export, wrong-ABI and transcript fault matrix runs against the
+        # native probe in Rust; here the gate must refuse whatever the probe refuses.
+        with self.fixture() as f:
+            f.probe_ok = False
+            with self.assertRaises(ValueError):
+                f.build()
+            self.assertFalse(f.manifest.exists())
+            self.assertEqual([x[0] for x in f.calls][-1], 'abi')
 
     def test_source_and_binary_drift_during_build(self):
         for kind in ('edit', 'add', 'delete', 'binary'):

@@ -233,7 +233,7 @@ fn actual_producer_append_and_exit_mutants_are_red_then_restored_green() {
     assert_eq!(runner(), source, "shared producer bytes changed");
 }
 
-const PREFLIGHTS: [(&str, &str); 4] = [
+const PREFLIGHTS: [(&str, &str); 3] = [
     (
         "preflight: exact native provenance",
         "spike/test_native_runtime_provenance.py",
@@ -245,10 +245,6 @@ const PREFLIGHTS: [(&str, &str); 4] = [
     (
         "preflight: Windows build contracts",
         "spike/test_windows_build.py",
-    ),
-    (
-        "preflight: Linux release contracts",
-        "spike/test_linux_release.py",
     ),
 ];
 // Reviewed full dispatch and suite-array identity, including Windows dialog contracts
@@ -347,8 +343,9 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // natq: union of #421/#446/#558/#573 suite registrations on base 808fb2de.
 // Gate31 prep: blender-N groups wait for automation-core (their AI host suites load its
 // debug library) and the AI review cache moves to disk-backed /var/tmp; no suite added.
+// gate32: Windows release self-check now runs the Rust source_tools port.
 const REVIEWED_DISPATCH_SHA: &str =
-    "115fb5918cf5b586debe9668ee77497fbc11197766a9f149feb86e86d7ad7372";
+    "83573d6b524beeff356435d584a01a67c6b3c833eadf60231c034e9225c3bdda";
 // g32-rect: + Rectangle (#415/#320) Blender host suite with EdgeMidpoint/AroundCurve native.
 const REVIEWED_ADDITIONS: [&str; 120] = [
     r#"run "Rust CAD boundary-wire patcher compilation" rustc +1.95.0 --edition=2024 --test \
@@ -698,7 +695,7 @@ fi
 ];
 // (current, HEAD9853d5b1) text: each current text must occur exactly once and is restored
 // to its reviewed base before the base identity is checked.
-const REVIEWED_REPLACEMENTS: [(&str, &str); 30] = [
+const REVIEWED_REPLACEMENTS: [(&str, &str); 34] = [
     // Gate31 prep: blender-N groups also wait for automation-core (debug library race).
     (
         "gate_group \"blender-$((gate_index / 32 + 1))\" --after native-products,ui-core,observer,automation-core $gate_uses",
@@ -708,6 +705,36 @@ const REVIEWED_REPLACEMENTS: [(&str, &str); 30] = [
     (
         "AI_REVIEW_TARGET=\"/var/tmp/narwhal3d-ai-sustained-v4\"",
         "AI_REVIEW_TARGET=\"/tmp/narwhal3d-ai-sustained-v4\"",
+    ),
+    // gate32: Linux release assembler/verifier ported to Rust (source_tools linux-release);
+    // its self-check covers both, and the completeness/preflight suites are Rust tests.
+    (
+        r#"run "packaging: assemble release" scripts/source_tools.sh linux-release self-check
+"#,
+        r#"run "packaging: assemble release" "$PYTHON" scripts/assemble_linux_release.py --self-check
+"#,
+    ),
+    (
+        r#"    "$PYTHON" spike/test_ui_core_gate.py
+run "packaging: public-tree audit""#,
+        r#"    "$PYTHON" spike/test_ui_core_gate.py
+run "packaging: verify release" "$PYTHON" scripts/verify_linux_release.py --self-check
+run "packaging: cross-platform completeness" "$PYTHON" spike/test_package_completeness.py
+run "packaging: public-tree audit""#,
+    ),
+    (
+        r#"-B spike/test_windows_build.py
+gate_group source-tools"#,
+        r#"-B spike/test_windows_build.py
+run "preflight: Linux release contracts" "$PYTHON" -B spike/test_linux_release.py
+gate_group source-tools"#,
+    ),
+    // gate32: Windows release assembler/verifier ported to Rust (source_tools windows-release).
+    (
+        r#"run "packaging: assemble Windows release" scripts/source_tools.sh windows-release self-check
+"#,
+        r#"run "packaging: assemble Windows release" "$PYTHON" scripts/assemble_windows_release.py --self-check
+"#,
     ),
     (
         r#"    spike/test_preferences.py
