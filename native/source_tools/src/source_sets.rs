@@ -162,6 +162,7 @@ const COMPLETENESS_SOURCES: &[&str] = &[
     "native/ui_core/src/sidebar_layout_tests.rs",
     "native/ui_core/src/ui_subobject_preview_snapshot.rs",
     "native/ui_core/tests/ui_subobject_preview_snapshot.rs",
+    "native/ui_core/tests/data/brep_preview_wireframe_golden.json",
     "native/ui_core/src/ui_snap_marker.rs",
     "native/ui_core/tests/ui_snap_marker.rs",
     "native/ui_core/src/ui_picture_ghost.rs",

@@ -59,6 +59,7 @@ from . import native_text_layout
 from . import glyphs
 from . import shell_popup
 from . import selection_menu
+from . import native_subobject_snapshot
 from . import pick_candidates
 from . import shell_input
 from . import grid_render
@@ -18646,61 +18647,6 @@ def _edge_radius_event(event):
     return edge_handles.handle_event(event)
 
 
-def _brep_preview_wireframe(parts, part, vector):
-    """Display-only prospective edge polylines for one translated BRep part."""
-    if not parts or not part:
-        return []
-    _name, kind, sub_id = part
-    edges = list(parts.get("edges", ()))
-    vertices = dict(parts.get("vertices", ()))
-    all_points = list(vertices.values())
-    if not all_points:
-        all_points = [point for _eid, line in edges for point in line]
-    if not all_points:
-        return []
-    span = max(max(p[axis] for p in all_points) - min(p[axis] for p in all_points)
-               for axis in range(3))
-    tolerance = max(1e-8, span * 1e-7)
-
-    moved_points = []
-    selected_edge = int(sub_id) if kind == subobject.EDGE else None
-    if selected_edge is not None:
-        selected_line = next((line for edge_id, line in edges
-                              if int(edge_id) == selected_edge), ())
-        if selected_line:
-            moved_points = [selected_line[0], selected_line[-1]]
-    elif kind == subobject.VERTEX and int(sub_id) in vertices:
-        moved_points = [vertices[int(sub_id)]]
-    elif kind == subobject.FACE:
-        triangles = dict(parts.get("faces", ())).get(int(sub_id), ())
-        moved_points = [point for triangle in triangles for point in triangle]
-
-    def moved(point):
-        return any(math.dist(point, candidate) <= tolerance for candidate in moved_points)
-
-    delta = tuple(float(value) for value in vector)
-    result = []
-    for edge_id, source in edges:
-        line = [tuple(float(value) for value in point) for point in source]
-        if not line:
-            continue
-        if selected_edge == int(edge_id):
-            weights = [1.0] * len(line)
-        elif kind == subobject.FACE and moved(line[0]) and moved(line[-1]):
-            weights = [1.0] * len(line)
-        else:
-            first, last = moved(line[0]), moved(line[-1])
-            denominator = max(1, len(line) - 1)
-            weights = [max((1.0 - i / denominator) if first else 0.0,
-                           (i / denominator) if last else 0.0)
-                       for i in range(len(line))]
-        result.append([
-            tuple(point[axis] + weights[i] * delta[axis] for axis in range(3))
-            for i, point in enumerate(line)
-        ])
-    return result
-
-
 def _subobject_highlight_keys():
     """Selected/command parts plus the frozen solid part owned by an active drag."""
     keys = set(_selected_subobjects) | set(_command_edge_selection_keys())
@@ -18723,7 +18669,8 @@ def draw_subobject_highlight(region, rv3d, shader, batch_for_shader):
     if drag is not None and drag.get("brep_part") is not None:
         part = tuple(drag["brep_part"])
         parts = _brep_parts_all({part[0]}).get(part[0]) or {}
-        for line in _brep_preview_wireframe(
+        # The prospective wireframe is ui_core's (BRep preview ABI 1, #827).
+        for line in native_subobject_snapshot.preview_wireframe(
                 parts, part, drag.get("brep_vec") or (0.0, 0.0, 0.0)):
             positions = [_project_2d(region, rv3d, point) for point in line]
             for a, b in zip(positions, positions[1:]):

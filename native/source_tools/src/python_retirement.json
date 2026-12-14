@@ -4039,22 +4039,48 @@
       "id": "ui-brep-subobject-preview-snapshot",
       "python_file": "narwhal3d/ui.py",
       "symbols": [
-        "_brep_preview_wireframe",
-        "_subobject_highlight_keys"
+        "_brep_preview_wireframe"
       ],
-      "bytes": 2625,
-      "native_adapter": null,
-      "native_replacement": "native/ui_core/src/ui_subobject_preview_snapshot.rs subobject_snapshot",
-      "status": "twin",
-      "reachable": "draw_subobject_highlight calls _brep_preview_wireframe for the frozen gumball drag part and _subobject_highlight_keys for the selected/command/frozen key union; production still runs the Python computation until a real bounded ABI and host adapter consume the native snapshot (the Rust model is library-only; narwhal3d/native_subobject_snapshot.py is explicitly unavailable and credits no delegation)",
+      "bytes": 2282,
+      "native_adapter": "narwhal3d/native_subobject_snapshot.py",
+      "native_replacement": "native/ui_core/src/ui_subobject_preview_snapshot.rs narwhal_ui_brep_preview_wireframe (BRep preview ABI 1)",
+      "status": "retired",
+      "reachable": "none: draw_subobject_highlight calls native_subobject_snapshot.preview_wireframe, which raises PreviewNativeError when ui_core or the ABI is missing and on every native refusal; the Python body is deleted",
       "evidence": {
         "tests": [
-          "native/ui_core/tests/ui_subobject_preview_snapshot.rs"
+          "native/ui_core/tests/ui_subobject_preview_snapshot.rs::preview_abi_equals_the_retired_python_wireframe_bit_for_bit",
+          "native/ui_core/tests/ui_subobject_preview_snapshot.rs::preview_abi_refuses_by_status_and_reports_short_buffers",
+          "native/ui_core/tests/data/brep_preview_wireframe_golden.json",
+          "spike/test_bug102_live.py"
         ],
-        "mutants": []
+        "mutants": [
+          "native/ui_core/src/ui_subobject_preview_snapshot.rs brep_preview_wireframe tolerance span*1e-7 -> span*1e-9: frozen Python golden RED",
+          "native/ui_core/src/ui_subobject_preview_snapshot.rs taper head.max(tail) -> head + tail: frozen Python golden (closed seam-vertex case) RED",
+          "narwhal3d/ui.py draw_subobject_highlight passes a zero delta: spike/test_bug102_live.py native wireframe paint check RED"
+        ]
       },
       "issue": 827,
-      "note": "Native model landed with literal taper/highlight controls and one observed RED mutation (adjacent-edge taper replaced by full translation: neighbor z=[2,2,2] instead of [2,1,0]). The Python twin is NOT retired: wiring the snapshot into the Blender host paint path is deferred, so the production bytes remain. narwhal3d/native_subobject_snapshot.py keeps the feature explicitly unavailable/library-only (missing/stale library refusal, no successful-looking empty packet) until a real bounded ABI is bound."
+      "note": "Retired at gate 32 (osa). 35 outputs of the Python body (cube vertex/edge/face drags, a closed seam edge, random sampled curved parts) were frozen as IEEE-754 bit patterns before deletion; the C ABI reproduces them bit for bit. One OURS change: a dragged subobject missing from its part is refused by name (PREVIEW_ERR_MISSING) where Python drew the part unmoved. The library-only native_subobject_snapshot.py (8,329 B) and its unregistered unavailability test (9,013 B) were replaced by the 4.4 KB adapter."
+    },
+    {
+      "id": "ui-subobject-highlight-keys",
+      "python_file": "narwhal3d/ui.py",
+      "symbols": [
+        "_subobject_highlight_keys"
+      ],
+      "bytes": 341,
+      "native_adapter": null,
+      "native_replacement": "native/ui_core/src/ui_subobject_preview_snapshot.rs subobject_highlight_keys",
+      "status": "twin",
+      "reachable": "draw_subobject_highlight and the highlight redraw test union the Python-owned selected/command subobject keys and the frozen drag part",
+      "evidence": {
+        "tests": [
+          "native/ui_core/tests/ui_subobject_preview_snapshot.rs",
+          "spike/test_bug102_live.py"
+        ]
+      },
+      "issue": 827,
+      "note": "Split from ui-brep-subobject-preview-snapshot at gate 32. The union reads selection state that Python still owns; it retires when that state moves to ui_core (A4), not through a per-frame ABI for a three-set union."
     },
     {
       "id": "polyhedron-signed-volume-inline",
