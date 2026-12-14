@@ -71,6 +71,7 @@ APPLICATION_CORE_EXPORTS = (
     "nc_session_claim", "nc_session_effect_names", "nc_session_effect_points",
     "nc_session_polygon_state", "nc_session_set_cylinder_sticky",
     "nc_session_preview_points",
+    "nc_session_rectangle_state",
     # Command catalog (#204): exports 10-14.
     "nc_catalog_configure", "nc_catalog_count", "nc_catalog_entry",
     "nc_catalog_resolve", "nc_catalog_alias",

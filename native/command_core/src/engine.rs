@@ -23,6 +23,7 @@ use crate::protocol::{
     Arg, CPlane, Context, Descriptor, ModeSwitch, Next, OptionEvent, OptionKind, OptionSpec,
     Protocol, Step, StepKind, Value,
 };
+use crate::rectangle::{self, RectangleState};
 use crate::text;
 use std::sync::{Arc, OnceLock};
 
@@ -51,6 +52,7 @@ pub enum CommandId {
     Cylinder = 15,
     Arc = 16,
     Ellipse = 17,
+    Rectangle = 26,
 }
 
 impl CommandId {
@@ -77,6 +79,7 @@ impl CommandId {
             15 => Some(Self::Cylinder),
             16 => Some(Self::Arc),
             17 => Some(Self::Ellipse),
+            26 => Some(Self::Rectangle),
             _ => None,
         }
     }
@@ -100,6 +103,7 @@ impl CommandId {
         static BOOLEAN_DIFFERENCE: OnceLock<Arc<Descriptor>> = OnceLock::new();
         static BOOLEAN_INTERSECTION: OnceLock<Arc<Descriptor>> = OnceLock::new();
         static BOX: OnceLock<Arc<Descriptor>> = OnceLock::new();
+        static RECTANGLE: OnceLock<Arc<Descriptor>> = OnceLock::new();
         // MEASURED: commands.py RotateCmd / ScaleCmd / MirrorCmd (_TransformCmd: preselect 1,
         // cancel_on_empty_set; options in order; `Copy` defaults No, Mirror's Yes).
         let transform =
@@ -387,6 +391,39 @@ impl CommandId {
             // path (`Unsupported`).
             Self::Cylinder => cylinder_descriptor(false),
             Self::Ellipse => ellipse::descriptor(),
+            // MEASURED: commands.py RectangleCmd (#320). Dynamic steps/modes are owned by
+            // `rectangle::RectangleState`; the descriptor supplies the canonical option list
+            // and initial steps.
+            Self::Rectangle => RECTANGLE
+                .get_or_init(|| {
+                    let mode = |name: &str| OptionSpec {
+                        name: name.into(),
+                        kind: OptionKind::Mode,
+                        default: None,
+                    };
+                    Arc::new(Descriptor {
+                        name: "Rectangle".into(),
+                        steps: vec![
+                            (rectangle::FIRST_PROMPT.into(), StepKind::Point),
+                            (rectangle::OTHER_PROMPT.into(), StepKind::Distance),
+                        ],
+                        variable_points: false,
+                        options: vec![
+                            mode("3Point"),
+                            mode("EdgeMidpoint"),
+                            mode("Vertical"),
+                            mode("Center"),
+                            mode("AroundCurve"),
+                            mode("Rounded"),
+                        ],
+                        preselect_names: 0,
+                        cancel_on_empty_set: false,
+                        silent_empty_cancel: false,
+                        mode_switches: Vec::new(),
+                        step_options: Vec::new(),
+                    })
+                })
+                .clone(),
             // MEASURED: commands.py CopyCmd (_FromToTransformCmd: preselect 1,
             // cancel_on_empty_set; options in order). The TO step repeats (`Session::
             // copy_to`). Every option is the host's compatibility path (`Unsupported`).
@@ -554,6 +591,9 @@ pub enum Input<'a> {
     Point([f64; 3]),
     /// One typed command-line line (empty for Enter) with the live viewport cursor (WORLD).
     TextWithCursor(&'a str, [f64; 3]),
+    /// A host-resolved WORLD point ON a selected curve and the curve tangent there
+    /// (Rectangle AroundCurve centre, #564). Only Rectangle accepts it.
+    CurvePoint([f64; 3], [f64; 3]),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -659,6 +699,10 @@ pub enum EffectKind {
     /// `[center, axis1, axis2]` (or `[center, axis1, axis2, focus1, focus2]` when
     /// `FromFoci` + `MarkFoci=Yes`); the reply/claim `point` is `center`.
     CreateEllipse = 18,
+    /// One exact rectangle (#320): `nc_session_effect_points` gives the four ordered world
+    /// corners `{c0, c1, c2, c3}` and, when Rounded is active, a fifth entry `[radius, 0, 0]`;
+    /// the reply/claim `point` is `c0`.
+    CreateRectangle = 28,
     /// A non-catalog command's `execute`; Rust-level only, never on the C ABI.
     Execute = 1000,
 }
@@ -723,6 +767,8 @@ pub enum Payload {
     },
     /// Exact world-space ellipse (center, axis1, axis2) and optional focus markers.
     CreateEllipse(ellipse::EllipseGeometry),
+    /// Four ordered world corners and optional Rounded corner radius.
+    CreateRectangle([[f64; 3]; 4], Option<f64>),
     Execute(Vec<Arg>),
 }
 
@@ -763,6 +809,7 @@ impl Effect {
             Payload::CreateCylinder(..) => EffectKind::CreateCylinder,
             Payload::CreateArc(..) => EffectKind::CreateArc,
             Payload::CreateEllipse(..) => EffectKind::CreateEllipse,
+            Payload::CreateRectangle(..) => EffectKind::CreateRectangle,
             Payload::Execute(_) => EffectKind::Execute,
         }
     }
@@ -935,6 +982,8 @@ pub struct Session {
     arc_flow: crate::arc::ArcFlow,
     /// Active construction mode for `Ellipse` (#323).
     ellipse_mode: ellipse::Mode,
+    /// State machine for `CommandId::Rectangle` (#320).
+    rectangle: Option<RectangleState>,
 }
 
 fn cylinder_descriptor(diameter: bool) -> Arc<Descriptor> {
@@ -1036,6 +1085,7 @@ impl Session {
             cylinder_diameter: false,
             arc_flow: crate::arc::ArcFlow::Center,
             ellipse_mode: ellipse::Mode::Default,
+            rectangle: (command == Some(CommandId::Rectangle)).then(RectangleState::new),
         };
         session.after(0, step)
     }
@@ -1083,6 +1133,18 @@ impl Session {
             return Err(Error::Unsupported);
         }
         Ok(self.polygon.snapshot(&self.protocol))
+    }
+
+    /// Read-only snapshot of an active/awaiting Rectangle session's mode, step,
+    /// ortho/distance flags, and accepted points/scalar for host preview & UI (#320).
+    pub fn rectangle_state(&self) -> Result<rectangle::RectSnapshot, Error> {
+        if self.state == State::Finished {
+            return Err(Error::Closed);
+        }
+        let Some(rect) = &self.rectangle else {
+            return Err(Error::Unsupported);
+        };
+        Ok(rect.snapshot())
     }
 
     fn name(&self) -> &str {
@@ -1191,6 +1253,24 @@ impl Session {
                         Err(reason) => {
                             // MEASURED `CircleCmd.execute`: "Radius must be positive" ENDS the
                             // command (done=True) rather than re-prompting.
+                            self.state = State::Finished;
+                            let reply = self.reply(
+                                request,
+                                Transition::Cancelled,
+                                Some(reason),
+                                clear_selection,
+                            );
+                            return (self, reply);
+                        }
+                    },
+                    Some(CommandId::Rectangle) => match self
+                        .rectangle
+                        .as_ref()
+                        .expect("Rectangle session owns RectangleState")
+                        .build_payload(&self.cplane)
+                    {
+                        Ok(payload) => payload,
+                        Err(reason) => {
                             self.state = State::Finished;
                             let reply = self.reply(
                                 request,
@@ -1392,6 +1472,9 @@ impl Session {
     /// MEASURED `LineCmd._sync_middle_prompt`: with BothSides on, the first prompt of
     /// the plain line is "Middle of line".
     fn first_prompt(&self) -> Option<&'static str> {
+        if let Some(rect) = &self.rectangle {
+            return rect.current_prompt();
+        }
         let both = matches!(
             self.protocol.option_value("BothSides"),
             Some(Value::Bool(true))
@@ -2319,6 +2402,11 @@ impl Session {
             {
                 return Err(Error::Malformed)
             }
+            Input::CurvePoint(p, t)
+                if self.rectangle.is_none() || !p.iter().chain(t.iter()).all(|v| v.is_finite()) =>
+            {
+                return Err(Error::Malformed)
+            }
             _ => {}
         }
         // OURS: only Box reads the live cursor; every other family sees the typed line.
@@ -2354,6 +2442,10 @@ impl Session {
                     return Ok(next.after(request, step));
                 }
             }
+        }
+        if let Some(rect) = next.rectangle.as_mut() {
+            let step = rect.feed(&next.protocol, input, ctx);
+            return Ok(next.after(request, step));
         }
         if let Some(hosted) = self.host_options() {
             if let Input::Text(t) = input {
@@ -2501,6 +2593,8 @@ impl Session {
                 && !next.protocol.has_pending_option()
             {
                 match input {
+                    // Refused before dispatch: only Rectangle accepts a curve point (#564).
+                    Input::CurvePoint(..) => return Err(Error::Malformed),
                     Input::Enter => {
                         return Ok(next.after(
                             request,
@@ -2559,6 +2653,8 @@ impl Session {
                 }
             }
             let (mut step, event) = match input {
+                // Refused before dispatch: only Rectangle accepts a curve point (#564).
+                Input::CurvePoint(..) => return Err(Error::Malformed),
                 Input::Enter => next.protocol.feed_text_with_option_event("", ctx),
                 Input::Text(t) | Input::TextWithCursor(t, _) => {
                     next.protocol.feed_text_with_option_event(t, ctx)
@@ -2616,6 +2712,8 @@ impl Session {
             }
         }
         let mut step = match input {
+            // Refused before dispatch: only Rectangle accepts a curve point (#564).
+            Input::CurvePoint(..) => return Err(Error::Malformed),
             Input::Cancel => Step {
                 message: Some(format!("{} cancelled", self.name())),
                 next: Next::Finish,
@@ -2783,6 +2881,8 @@ impl Session {
         }
         if self.mirror_mode == MirrorMode::Object && self.protocol.step_index == 1 {
             return match input {
+                // Refused before dispatch: only Rectangle accepts a curve point (#564).
+                Input::CurvePoint(..) => return Err(Error::Malformed),
                 Input::Point(origin) => {
                     self.mirror_plane = Some((origin, ctx.cplane.z));
                     Ok(Some(Step {
@@ -2978,6 +3078,13 @@ impl Session {
                 Some([f1, f2]) => vec![geom.center, geom.axis1, geom.axis2, f1, f2],
                 None => vec![geom.center, geom.axis1, geom.axis2],
             },
+            Payload::CreateRectangle(corners, radius) => {
+                let mut pts = corners.to_vec();
+                if let Some(r) = radius {
+                    pts.push([r, 0.0, 0.0]);
+                }
+                pts
+            }
             _ => Vec::new(),
         })
     }
@@ -3032,6 +3139,7 @@ impl Session {
                 | EffectKind::CreateCylinder
                 | EffectKind::CreateArc
                 | EffectKind::CreateEllipse
+                | EffectKind::CreateRectangle
         );
         let (transition, message) = match outcome {
             Outcome::Applied { revision, text } if pending.kind().is_boolean() => {
@@ -3189,6 +3297,10 @@ impl Session {
                             text::format_g(la),
                             text::format_g(lb)
                         )
+                    }
+                    Payload::CreateRectangle(_, Some(radius)) => {
+                        // MEASURED `RectangleCmd.execute`: f"Created {name} (corners R{radius:g})".
+                        format!("Created {text} (corners R{})", text::format_g(*radius))
                     }
                     _ if creates => format!("Created {text}"),
                     _ => text.to_owned(),

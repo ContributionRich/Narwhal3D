@@ -253,7 +253,7 @@ Python builds a non-finite curve.
 ## Reserved ABI numbers (gate 31)
 
 Several command-family PRs (#562/#610 Box, #563/#611 Cylinder, #607 Arc, #608 Ellipse,
-#609 ExtrudeCrv, #612 Polygon, #613 Boolean, #617 Loft, #618 Fillet/Chamfer) each claimed
+#609 ExtrudeCrv, #612 Polygon, #613 Boolean, #617 Loft, #618 Fillet/Chamfer, #415 Rectangle) each claimed
 `NC_COMMAND` 14 and `NC_EFFECT` 13, and effect kinds 13 and 14 already belong to the
 base's rigid transforms. The numbers below are reserved so they can land in any order. They
 are **not implemented**: `CommandId::from_raw` refuses them, so `nc_session_create` returns
@@ -272,8 +272,22 @@ family adds its variant with exactly this value and removes its rows from
 | Boolean | 20 `BOOLEAN_UNION`, 21 `BOOLEAN_DIFFERENCE`, 22 `BOOLEAN_INTERSECTION` | 22 `BOOLEAN_UNION`, 23 `BOOLEAN_DIFFERENCE`, 24 `BOOLEAN_INTERSECTION` |
 | Loft | 23 `LOFT` | 25 `CREATE_LOFT` |
 | Fillet/Chamfer | 24 `FILLET_EDGE`, 25 `CHAMFER_EDGE` | 26 `FILLET_EDGES`, 27 `CHAMFER_EDGES` |
+| Rectangle (#320, implemented) | 26 `RECTANGLE` | 28 `CREATE_RECTANGLE` |
 
-The next free values are command 26 and effect kind 28.
+The next free values are command 27 and effect kind 29.
+
+## `Rectangle` modes (#320, #556, #564)
+
+All six Rectangle options run natively (`src/rectangle.rs`): the default corners,
+`3Point`, `EdgeMidpoint`, `Vertical`, `Center`, `AroundCurve` and `Rounded`. EdgeMidpoint
+solves its corners with `narwhal_pure_core::primitive_modes::solve_rect_edge_midpoint`.
+AroundCurve takes the frame perpendicular to the curve tangent from
+`narwhal_pure_core::picture_frame::perpendicular_curve_basis`, with the CPlane normal as
+the up hint. The host only resolves the selected curve, snaps the centre pick onto it,
+and feeds `NC_INPUT_CURVE_POINT` (7): `point` is the curve point and `text` is the tangent
+as `"x,y,z"`. Every other session refuses that input kind as MALFORMED.
+`nc_session_rectangle_state` reports the whole step list (`steps`, `step_count`,
+`step_index`), so the host can show every prompt and each step's kind.
 
 ## `BooleanUnion`, `BooleanDifference`, `BooleanIntersection` (#228)
 

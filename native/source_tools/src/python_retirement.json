@@ -4929,6 +4929,70 @@
       },
       "issue": null,
       "note": "A1 slice 3b: the host `ever` set (every UUID published in the process, model.py `_BINDINGS['ever']`) and the object-list restore routes it fed are deleted. Undo/Redo returns every live binding to the record's capture through application_core's capture-owned delta (prepare_live_v1 freezes the active domain natively from the live bindings, read_v1, apply_v1 refusing STALE, release_v1); a failed-command rollback uses narwhal_master_rollback_restore_v1 whole == 2. No host object list, no fallback: a route without the native delta refuses by name (binding_restore_delta_route_unavailable / binding_restore_delta_unavailable)."
+    },
+    {
+      "id": "rectangle-cmd-python-policy",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "_corner_count",
+        "_parse_other_corner",
+        "_parse_width",
+        "_opposite_corner",
+        "_plain_rectangle",
+        "ZERO_AREA"
+      ],
+      "bytes": 11520,
+      "native_adapter": "narwhal3d/native_command.py COMMAND_RECTANGLE / EFFECT_CREATE_RECTANGLE",
+      "native_replacement": "native/command_core/src/rectangle.rs CommandId::Rectangle (registered in catalog.rs NATIVE)",
+      "status": "retired",
+      "reachable": "none: RectangleCmd always runs through native_command.Session(COMMAND_RECTANGLE) with no Python fallback",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/sessions.rs",
+          "spike/test_rectangle_command_core.py",
+          "spike/test_curve_options.py"
+        ],
+        "mutants": [
+          "native/command_core/src/rectangle.rs axis_aligned_corners drops CPlane transform: Rust sessions.rs and Python test_rectangle_command_core.py RED",
+          "native/command_core/src/rectangle.rs snapshot permits_ortho disabled (false && permits_ortho): Rust sessions.rs rectangle_state_query_zero_radius_elevated_3point_and_vertical_projection RED",
+          "native/command_core/src/rectangle.rs build_payload r=0 check radius <= ZERO_TOL -> radius < -1.0: Rust sessions.rs rectangle_state_query_zero_radius_elevated_3point_and_vertical_projection RED (emits 5 points instead of 4)",
+          "native/command_core/src/rectangle.rs Vertical corners three_point_corners(a, b_proj, ...) -> (a, b, ...): Rust sessions.rs rectangle_state_query_zero_radius_elevated_3point_and_vertical_projection RED (pts[1] elevated instead of [4,0,0])"
+        ]
+      },
+      "issue": 320,
+      "note": "Superseded RectangleCmd step/option policy, length/width/rounded-corner parsing, and plain rectangle geometry planning moved to native/command_core/src/rectangle.rs. _VerticalRectMixin stays for PlaneCmd (out of scope)."
+    },
+    {
+      "id": "rectangle-edge-midpoint-around-curve-python",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "RectangleCmd._feed",
+        "RectangleCmd._curve_point",
+        "RectangleCmd._sync_preview"
+      ],
+      "bytes": 2209,
+      "native_adapter": "narwhal3d/native_command.py",
+      "native_replacement": "native/command_core/src/rectangle.rs RectMode::EdgeMidpoint / RectMode::AroundCurve (NC_INPUT_CURVE_POINT; narwhal_pure_core solve_rect_edge_midpoint and perpendicular_curve_basis)",
+      "status": "retired",
+      "reachable": "none: RectangleCmd EdgeMidpoint and AroundCurve run in the native Rectangle session; the host only resolves the selected curve, snaps the centre onto it and evaluates its tangent",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/sessions.rs",
+          "spike/test_rectangle_plane_around_curve.py",
+          "spike/test_primitive_modes.py",
+          "spike/test_curve_options.py",
+          "spike/test_rectangle_command_core.py",
+          "spike/test_primitive_edge_midpoint_host.py"
+        ],
+        "mutants": [
+          "native/command_core/src/rectangle.rs EdgeMidpoint solve_rect_edge_midpoint(*m, *e, ..) -> (*e, *m, ..): sessions.rs rectangle_edge_midpoint_world_rotated_rounded_and_refusals RED; through the application core spike/test_primitive_modes.py (4 failures) and spike/test_curve_options.py (3 failures) RED",
+          "native/command_core/src/rectangle.rs AroundCurve perpendicular_curve_basis(tangent, cplane.z) -> (cplane.z, tangent): sessions.rs rectangle_around_curve_perpendicular_frame_rounded_and_refusals RED",
+          "narwhal3d/commands.py RectangleCmd._feed feeds the CPlane normal instead of the curve tangent: spike/test_rectangle_plane_around_curve.py 44/47 RED (arc and NURBS normals)"
+        ]
+      },
+      "issue": 320,
+      "note": "Inline retirement: the gate-31 Python RectangleCmd EdgeMidpoint (#556) and AroundCurve (#564) on_mode branches, the _plain_rectangle/execute corner planning for both modes and their Ortho/mode bookkeeping were deleted; the remaining host methods only feed the native session (curve lookup, centre snap and tangent are document queries). _AroundCurveRectMixin and bridge.make_rectangle_edge_midpoint stay for PlaneCmd.",
+      "inline": true
     }
   ]
 }
