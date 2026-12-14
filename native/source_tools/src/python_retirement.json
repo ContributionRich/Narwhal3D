@@ -605,8 +605,6 @@
       "id": "command-search-matching",
       "python_file": "narwhal3d/cmdbar.py",
       "symbols": [
-        "match_commands",
-        "fuzzy_matches",
         "_fuzzy_positions",
         "_fuzzy_score",
         "_fuzzy_tiebreak"
@@ -614,17 +612,24 @@
       "bytes": 4717,
       "native_adapter": "narwhal3d/native_command_search.py",
       "native_replacement": "native/pure_core/src/command_search.rs",
-      "status": "twin",
-      "reachable": "fewer than 128 names without force, non-ASCII text, size caps, a missing library or any exception run Python",
+      "status": "retired",
+      "reachable": "none: the 128-name threshold is gone and Rust matches UTF-8 (Unicode default lower-casing, code-point positions and lengths); a missing library, a size cap, an i64-overflowing usage count or a malformed reply raises CommandSearchUnavailable by name",
       "evidence": {
         "tests": [
           "spike/test_native_search02_adapter.py",
-          "native/pure_core/tests/command_search_host_cases.rs"
+          "native/pure_core/tests/command_search_host_cases.rs",
+          "native/pure_core/src/command_search_tests_02.rs::utf8_names_fold_case_like_python_str_lower",
+          "native/pure_core/src/command_search_tests_02.rs::utf8_fuzzy_positions_and_lengths_count_code_points",
+          "native/pure_core/src/command_search_tests_02.rs::invalid_utf8_name_bytes_are_refused_by_both_exports"
         ],
-        "mutants": []
+        "mutants": [
+          "native/pure_core/src/command_search.rs lower(): value.to_lowercase() -> value.to_string() for non-ASCII: utf8_names_fold_case_like_python_str_lower RED",
+          "native/pure_core/src/command_search.rs fuzzy tiebreak char_len -> byte len: utf8_fuzzy_positions_and_lengths_count_code_points RED",
+          "python_retirement reintroduction: restoring _fuzzy_score in narwhal3d/cmdbar.py reports `retired symbol is still defined`; restoring the adapter's Python-fallback except reports an uncovered fallback marker"
+        ]
       },
       "issue": 362,
-      "note": "match_commands/fuzzy_matches are the public entry points; only their inline Python bodies and the fuzzy helpers are the twin."
+      "note": "Retired at gate 32 (B2). The inline Python bodies of match_commands/fuzzy_matches were deleted with the three fuzzy helpers; both public entry points now only delegate to native_command_search."
     },
     {
       "id": "cdr-python-reader",
@@ -688,23 +693,27 @@
       ],
       "bytes": 3167,
       "native_adapter": "narwhal3d/native_pure.py",
-      "native_replacement": "native/pure_core/src/obj.rs narwhal_pure_core_decode_obj",
-      "status": "twin",
-      "reachable": "malformed OBJ input: Rust error codes carry no line number, so Python re-parses to raise the line-numbered ValueError; also inputs over 512 MiB",
+      "native_replacement": "native/pure_core/src/obj.rs narwhal_pure_core_decode_obj, narwhal_pure_core_obj_decode_error",
+      "status": "retired",
+      "inline": true,
+      "reachable": "none: narwhal_pure_core_obj_decode_error names the 1-based line and offending token of every rejection, so read_obj raises the line-numbered ValueError without re-parsing; a missing library, absent exports or a malformed packed reply raise NativePureError by name",
       "evidence": {
         "tests": [
           "spike/test_native_obj.py",
           "native/pure_core/tests/obj_golden.rs",
           "native/pure_core/tests/obj_golden.rs::test_22_obj_original22_fixture_pin_schema_and_tamper_detection",
           "native/pure_core/tests/obj_host_cases.rs",
+          "native/pure_core/tests/obj_host_cases.rs::reader_errors_name_the_physical_line_and_token",
           "native/pure_core/tests/obj_host_cases.rs::test_22_writer_small_latin1_and_empty_bytes",
           "native/pure_core/tests/obj_host_cases.rs::test_22_writer_refuses_invalid_faces_and_nonfinite_vertices",
           "native/pure_core/tests/obj_host_cases.rs::test_22_reader_independent_negative_indices_four_face_forms_and_coordinates"
         ],
-        "mutants": []
+        "mutants": [
+          "native/pure_core/src/obj.rs logical-line start index + 1 -> + 0: reader_errors_name_the_physical_line_and_token RED"
+        ]
       },
       "issue": 327,
-      "note": "Inline: the Python parser body of read_obj (lines 111-201 at 46296c44), not the whole function."
+      "note": "Inline: the Python parser body of read_obj (lines 111-201 at 46296c44) and the latin-1 fallback re-parse were deleted at gate 32 (B2); read_obj keeps only the native decode and the located-error message."
     },
     {
       "id": "osnap-intersection-perp-tan",
@@ -745,16 +754,16 @@
       "note": "Python Perp/Tan/Int candidates (3 fixture bases, Int-only and a 408-row scene) were frozen before deletion and equal the native rows bit-exactly. _near_on_screen stays as osnap-near-scalar."
     },
     {
-      "id": "osnap-near-scalar",
+      "id": "osnap-screen-static-scoring-fallback",
       "python_file": "narwhal3d/osnap.py",
       "symbols": [
-        "_near_on_screen"
+        "candidates"
       ],
-      "bytes": 1157,
+      "bytes": 3147,
       "native_adapter": "narwhal3d/native_selection.py",
-      "native_replacement": "native/selection_core/src/lib.rs narwhal_nearest_projected_polylines_f64",
+      "native_replacement": "native/selection_core/src/lib.rs narwhal_discrete_snap_survivors_f64, narwhal_projected_snap_distances_f64",
       "status": "twin",
-      "reachable": "not by library absence (that refuses by name); by API design when a caller passes no project_near_batch, and when the native Near batch returns malformed rows",
+      "reachable": "best_on_screen: when discrete_batch / project_distance_batch is absent, answers None (ui.snap_at turns non-refusal exceptions into None) or returns malformed rows, the Python candidates() pipeline and the scalar/packed projected-pixel scoring run instead",
       "evidence": {
         "tests": [
           "spike/test_osnap_native_parity.py",
@@ -765,7 +774,33 @@
         "mutants": []
       },
       "issue": 330,
-      "note": "Split from osnap-intersection-perp-tan on 2026-12-08 when the selection core became required."
+      "note": "Ledgered at gate 32 (B2), MEASURED: this live fallback was previously covered only implicitly by osnap-near-scalar naming native_selection.py. bytes are the whole candidates() function (MEASURED 3,147 B at gate 32); it also serves the world-space best(), so only its screen-snap use is a twin."
+    },
+    {
+      "id": "osnap-near-scalar",
+      "python_file": "narwhal3d/osnap.py",
+      "symbols": [
+        "_near_on_screen"
+      ],
+      "bytes": 1157,
+      "native_adapter": "narwhal3d/native_selection.py",
+      "native_replacement": "native/selection_core/src/lib.rs narwhal_nearest_projected_polylines_f64",
+      "status": "retired",
+      "reachable": "none: best_on_screen requires project_near_batch for Near; no batch or a batch answering None raises SelectionCoreUnavailable, malformed rows raise SelectionCoreFault",
+      "evidence": {
+        "tests": [
+          "spike/test_osnap_native_parity.py",
+          "spike/test_native_selection.py",
+          "spike/test_snap_cache.py",
+          "native/selection_core/tests/selection26_static.rs",
+          "native/selection_core/tests/selection26_random.rs"
+        ],
+        "mutants": [
+          "native/selection_core/src/lib.rs narwhal_nearest_projected_polylines_f64 best_parameter = parameter -> 1.0 - parameter: selection26_random replay_near250 RED"
+        ]
+      },
+      "issue": 330,
+      "note": "Retired at gate 32 (B2). Split from osnap-intersection-perp-tan on 2026-12-08 when the selection core became required."
     },
     {
       "id": "osnap-aabb-screen-rects",

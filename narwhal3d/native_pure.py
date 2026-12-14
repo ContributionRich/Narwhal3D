@@ -3,15 +3,15 @@
 This is a typed FFI adapter over the ``native/pure_core`` C ABI (see
 ``native/pure_core/README.md``). It owns no document geometry and never lets a
 Rust-owned pointer cross the call. Python marshals caller-owned buffers and
-validates native output before returning host objects. Optional parser/decoder
-routes may decline to their existing caller fallback; required format encoders
-live in separate adapters, not here.
+validates native output before returning host objects. A route that cannot
+answer returns ``None`` and its caller refuses by name (OBJ decode, joinchain,
+the OBJ packer); required format encoders live in separate adapters, not here.
 
 Discovery is deliberately conservative and matches ``native_selection.py``:
 the library is loaded only from the explicit ``NARWHAL_PURE_CORE`` path, or
 from the adjacent packaged location. There is no other auto-discovery and no binary is enabled by
-assumption. Any discovery, ABI, input, or call failure returns ``None`` so the
-caller runs the unchanged Python implementation.
+assumption. Any discovery, ABI, input, or call failure returns ``None``; the
+retired Python parsers are not run in its place.
 
 Native and Python results are byte/structure-identical. Only routes that a production
 module calls live here; direct routes no production path could activate (the legacy
@@ -821,7 +821,7 @@ def _native_joinchain(starts, ends, tol):
             u8_arr.from_buffer(member_rev),
             ctypes.byref(out_n_chains), ctypes.byref(out_n_members),
         )
-    except Exception:  # noqa: BLE001 -- any failure degrades to the fallback
+    except Exception:  # noqa: BLE001 -- None: joinchain.py raises by name
         return None
     if rc != 0:
         return None
@@ -848,7 +848,7 @@ def _pack_obj_unchecked(meshes):
     """
     try:
         meshes = list(meshes)
-    except Exception:  # noqa: BLE001 -- any failure degrades to the fallback
+    except Exception:  # noqa: BLE001 -- None: native_obj.encode_obj raises by name
         return None
     mesh_count = len(meshes)
     if mesh_count > _MAX_OBJ_MESHES:
@@ -934,7 +934,7 @@ def _decode_obj_raw(data: bytes) -> Optional[bytes]:
         if dec_fn(dbuf, n, cbuf, size) != 0:
             return None
         return bytes(cbuf)
-    except Exception:  # noqa: BLE001 -- any failure degrades to fallback
+    except Exception:  # noqa: BLE001 -- None: obj_reader.read_obj refuses by name
         return None
 
 
@@ -947,7 +947,7 @@ def decode_obj(data: bytes, file_base: str = None) -> Optional[tuple]:
     ints, kept at the file's polygon degree). ``ignored`` is a
     ``{kind: count}`` dict of the non-geometry commands the file carried.
 
-    ``None`` means "use the unchanged Python reader" -- the library is
+    ``None`` means the native decode could not answer -- the library is
     unavailable, it predates the OBJ decode exports, the ABI is wrong, the
     file is rejected (a ``v`` with too few coordinates, a face index that does
     not resolve to a real vertex, or a non-integer face token), or the packed
@@ -965,7 +965,7 @@ def decode_obj(data: bytes, file_base: str = None) -> Optional[tuple]:
         return None
     try:
         meshes, ignored = _parse_obj_packed(raw, file_base)
-    except Exception:  # noqa: BLE001 -- malformed output degrades to fallback
+    except Exception:  # noqa: BLE001 -- malformed output: obj_reader refuses by name
         return None
     # A fully successful native decode: record the route activation so a
     # production caller that silently forces the Python path is detectable.

@@ -508,14 +508,17 @@ def near_differential():
     first = None
     for index, (view_name, rv3d, region) in enumerate(views):
         project, batch = hooks(region, rv3d)
+        # Near itself is native-only (the scalar Near twin is retired), so the
+        # scalar pipeline here is the Python discrete route plus the native Near.
+        scalar = dict(SCALAR, project_near_batch=batch["project_near_batch"])
         for cursor in near_cursors(index, rv3d, region):
             for modes in NEAR_SETS:
                 discrete_modes = tuple(m for m in modes if m != S.NEAR)
                 for base in (NEAR_BASES if S.PERP in modes else (None,)):
                     discrete = osnap.best_on_screen(targets, cursor, discrete_modes, project,
-                                                    RADIUS, plane, base=base, **SCALAR)
+                                                    RADIUS, plane, base=base, **scalar)
                     expected = osnap.best_on_screen(targets, cursor, modes, project,
-                                                    RADIUS, plane, base=base, **SCALAR)
+                                                    RADIUS, plane, base=base, **scalar)
                     actual = osnap.best_on_screen(targets, cursor, modes, project,
                                                   RADIUS, plane, base=base, **batch)
                     counts["cursors"] += 1
@@ -547,6 +550,20 @@ check(near_counts["discrete_in_reach"] > 500,
       "the Near cases include many with a discrete snap in reach (Near must not win)")
 check(near_counts["near_wins"] > 200,
       "the Near cases include many with no discrete snap in reach (Near answers)")
+
+# The scalar Near twin is retired: Near without the native batch, or with a batch
+# that answers None, is refused by name rather than computed in Python.
+for refused_batch in (None, lambda _polylines, _mouse: None):
+    refused_project = hooks(views[1][2], views[1][1])[0]
+    try:
+        osnap.best_on_screen(targets, (4.0, 1.0, 0.0), (S.NEAR,), refused_project,
+                             RADIUS, plane, project_near_batch=refused_batch)
+    except native_selection.SelectionCoreUnavailable:
+        refused = True
+    else:
+        refused = False
+    check(refused, "Near without a native projected batch is refused by name "
+          f"({'no batch' if refused_batch is None else 'batch answered None'})")
 
 # The differential must be able to see a Near-priority change. Flip the scalar
 # pipeline's rule so Near competes with the discrete snaps, and require a difference.
