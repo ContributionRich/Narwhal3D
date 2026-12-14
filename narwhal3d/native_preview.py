@@ -218,7 +218,9 @@ def _sample(op, data, segments, flags=0):
     values = array.array("d", data)
     # Buffer sizing is host marshalling, not sampling. Bound before allocating.
     capacity = (15 if op == 6 else (n + 1) * 9 if op == 5 else
-                (n + 1) * 3 + 6 if op == 4 else (n + 1) * 3)
+                (n + 1) * 3 + 6 if op == 4 else (n + 2) * 3 if op == 8 else
+                (n + 1) * 3 + 9 if op == 10 else (2 * n + 1) * 3 if op == 12 else
+                6 if op == 13 else (n + 1) * 3)
     output = array.array("d", bytes(capacity * 8))
     meta = Metadata()
     code = fn(op, (C.c_double * len(values)).from_buffer(values), len(values),
@@ -263,6 +265,55 @@ def rectangle(plane, corner, opposite):
     other = _point(plane.from_world(opposite))
     local = _sample(6, first + other[:2] + first[2:], 0)[0]
     return [plane.to_world(*p) for p in local]
+
+
+def arc_through(start, end, through, segments):
+    """Three-point arc samples, or [] when the points are collinear/coincident."""
+    rows = _sample(7, _point(start) + _point(end) + _point(through), segments)
+    return rows[0] if rows else []
+
+
+def arc_about(center, start, cursor, zaxis, segments):
+    """CCW arc about `center` from `start` to the cursor angle: None (zero radius),
+    [] (zero sweep: draw only the radius line) or the arc samples."""
+    rows = _sample(8, _point(center) + _point(start) + _point(cursor) + _point(zaxis), segments)
+    if not rows:
+        return None
+    return [] if len(rows[0]) == 2 else rows[0]
+
+
+def parabola(p0, p1, end, segments, *, vertex_first=False, half=False):
+    """Parabola preview rows from (focus, direction) or (vertex, focus) to `end`."""
+    return _sample(9, _point(p0) + _point(p1) + _point(end), segments,
+                   (1 if vertex_first else 0) | (2 if half else 0))
+
+
+def conic(start, apex, end, through, segments):
+    """Control polygon, then the rational conic through `through` when it is inside."""
+    return _sample(10, _point(start) + _point(apex) + _point(end) + _point(through), segments)
+
+
+def ellipse_variant(p0, p1, p2, zaxis, segments, *, foci):
+    """Diameter (axis ends, second-axis point) or FromFoci (foci, point on curve) ellipse."""
+    return _sample(11, _point(p0) + _point(p1) + _point(p2) + _point(zaxis), segments, int(bool(foci)))
+
+
+def star(plane, center, outer, cursor, sides, *, stage):
+    """Star polygon (stage 1: the live polygon; 2: alternating radii) in the host plane."""
+    c, o, q = (_point(plane.from_world(p)) for p in (center, outer, cursor))
+    rows = _sample(12, c[:2] + o[:2] + q[:2], sides, stage)
+    return [[plane.to_world(*p) for p in row] for row in rows]
+
+
+def polygon_edge(plane, start, end, sides, *, flip):
+    """Edge-defined regular polygon: Rust solves the local frame, op 3 samples it."""
+    a, b = _point(plane.from_world(start)), _point(plane.from_world(end))
+    rows = _sample(13, a + b[:2] + (-1.0 if flip else 1.0,), sides)
+    if not rows:
+        return []
+    (cu, cv, w), (radius, start_angle, _) = rows[0]
+    return polygon(plane, plane.to_world(cu, cv, w), radius, sides,
+                   start_angle=start_angle, direction=-1.0 if flip else 1.0)
 
 
 def picked_ellipse(points, cursor, segments):
@@ -564,8 +615,10 @@ MAX_EXTRUDECRV_ROWS = 100_000
 MAX_EXTRUDECRV_VALUES = 3_000_000
 
 
-def extrudecrv(profiles, origin, direction, cursor, *, both_sides=False, dir_pick=None, dir_base=None):
-    """Required native untapered multi-profile ExtrudeCrv preview packet (display only)."""
+def extrudecrv(profiles, origin, direction, cursor, *, both_sides=False, dir_pick=None, dir_base=None,
+               draft=0.0, flip=False):
+    """Required native multi-profile ExtrudeCrv preview packet (display only). A nonzero
+    `draft` (degrees) draws the APPROXIMATE tapered top; `flip` is FlipAngle."""
     _bind("extrudecrv")
     coords, offsets = _wires(profiles)
     flags = 1 if both_sides else 0
@@ -577,11 +630,14 @@ def extrudecrv(profiles, origin, direction, cursor, *, both_sides=False, dir_pic
         flags |= 2
     elif dir_pick is None:
         params = _point(origin) + _point(direction) + _point(cursor)
+        if _scalar(draft) != 0.0:
+            params += (_scalar(draft),)
+            flags |= 8 if flip else 0
     else:
         raise PreviewInputError(f"unsupported extrudecrv dir_pick mode: {dir_pick!r}")
     return _rows("extrudecrv", (_dbuf(coords), len(coords),
                                 (C.c_size_t * len(offsets))(*offsets) if offsets else None, len(offsets),
-                                _dbuf(params), 9, flags),
+                                _dbuf(params), len(params), flags),
                  max_rows=MAX_EXTRUDECRV_ROWS, max_values=MAX_EXTRUDECRV_VALUES,
                  counters=("_native_calls", "_extrudecrv_calls"))
 

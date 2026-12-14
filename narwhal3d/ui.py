@@ -482,14 +482,6 @@ def suppress_region_toggle_chips():
     return not apps.show_regions_visibility_toggle
 
 
-def region_toggle_chips_suppressed():
-    """True when the collapsed-region chevrons are suppressed (for the gate)."""
-    apps = getattr(bpy.context.preferences, "apps", None)
-    if apps is None or not hasattr(apps, "show_regions_visibility_toggle"):
-        return False
-    return not apps.show_regions_visibility_toggle
-
-
 def apply_narwhal_theme(preserve_modes=False):
     """Make the viewport look like the reference CAD application's default light scene.
 
@@ -773,30 +765,6 @@ def _hide_viewport_chrome(area):
     for name in ("show_region_header", "show_region_tool_header",
                  "show_region_toolbar", "show_region_ui"):
         _set_attr(sp, name, False)
-
-
-def _show_panel_region(area):
-    """Show `area`'s UI region, which hosts the Osnap and Layers panels.
-
-    `UI` (Blender's N-panel) is the only VIEW_3D region that hosts Python Panels;
-    showing `TOOLS` instead gives Blender's icon-only toolbar. The region sits on the
-    right, so it cannot host a bottom-left Osnap panel without a custom GPU strip.
-    """
-    sp = _view3d_space(area)
-    if sp is None:
-        return False
-    ok = _set_attr(sp, "show_region_ui", True)
-    # Open on OUR tab. The region also carries Blender's own categories (Tool, View,
-    # Animation) and defaults to "Tool", so without this the panel opens on
-    # Blender's tool settings and ours look absent.
-    for region in area.regions:
-        if region.type == "UI":
-            try:
-                region.active_panel_category = "Osnap"
-            except Exception:  # noqa: BLE001
-                pass            # read-only on some builds; the tab is still there
-            break
-    return ok
 
 
 def _viewport_count():
@@ -1295,43 +1263,6 @@ def _setup_command_bar():
             print(f"[narwhal3d] command bar layout failed: {e!r}")
 
 
-def _hide_cmdbar_header():
-    """Remove the leftover Blender `View | Info` header above the command bar.
-
-    Route 1 (primary): `space.show_region_header = False` -- the same pattern as
-    `_hide_viewport_chrome`, so it is the consistent choice and works headless
-    (the property exists on the INFO space; a focused runtime check). Route 2
-    (fallback): the `region_toggle` operator, used only if route 1 is missing
-    or fails on some build. Each route is guarded independently so neither can
-    abort the other or the rest of layout setup.
-    """
-    info = _cmdbar_area()
-    if info is None:
-        return
-    sp = next((s for s in info.spaces if s.type == "INFO"), None)
-    if sp is None:
-        return
-
-    route1 = False
-    if hasattr(sp, "show_region_header"):
-        route1 = _set_attr(sp, "show_region_header", False)
-    else:
-        print("[narwhal3d] INFO space has no show_region_header; trying region_toggle")
-
-    # The region list is only meaningful in a live window (headless shows a
-    # degenerate 1x1 header that is not really "visible"), so only bother with
-    # the operator fallback when route 1 was unavailable.
-    if not route1:
-        hdr = next((r for r in info.regions if r.type == "HEADER"), None)
-        if hdr is None:
-            return
-        try:
-            with bpy.context.temp_override(area=info, region=hdr):
-                bpy.ops.screen.region_toggle(region_type="HEADER")
-        except Exception as e:  # noqa: BLE001
-            print(f"[narwhal3d] could not hide command bar header: {e!r}")
-
-
 def setup_layout():
     """Build the full the reference CAD application layout: four viewports + a TOP command bar.
 
@@ -1493,29 +1424,14 @@ def _set_option_boxes(boxes, line_y=0):
     _option_line_y = line_y
 
 
-def _set_completion_rows(rows):
-    global _completion_rows
-    _completion_rows = list(rows or [])
-
-
 def _set_completion_index(index):
     global _completion_index
     _completion_index = int(index)
 
 
-def get_completion_index():
-    """Which candidate row the highlight points at (for tests/introspection)."""
-    return _completion_index
-
-
 def get_option_boxes():
     """The option hit-boxes the last draw produced (for tests/introspection)."""
     return list(_option_boxes)
-
-
-def get_completion_rows():
-    """The candidate rows the last draw produced (for tests/introspection)."""
-    return list(_completion_rows)
 
 
 def _click_command_bar(win_x, win_y):
@@ -1847,11 +1763,6 @@ def _completion_overlay_rows(st=None):
             for i, name in enumerate(names)]
 
 
-def get_completion_overlay_boxes():
-    """The rows the overlay last drew (for the rendered gate and introspection)."""
-    return list(_completion_overlay_boxes)
-
-
 def draw_completion_overlay():
     """POST_PIXEL draw handler: the floating autocomplete list.
 
@@ -1933,21 +1844,6 @@ def completion_overlay_at(win_x, win_y):
         if wy <= win_y < wy + cmdbar.LINE_H:
             return name
     return None
-
-
-def _cmdbar_region_height():
-    """The height of the command bar's WINDOW region, or None.
-
-    The draw handler measures rows against its *region* height, so the modal must
-    use the same number -- an area is slightly taller than its window region.
-    """
-    area = _cmdbar_area()
-    if area is None:
-        return None
-    region = next((r for r in area.regions if r.type == "WINDOW"), None)
-    if region is None or region.height < 4:
-        return None
-    return region.height
 
 
 def _completion_rows_now(st):
@@ -2464,12 +2360,6 @@ def get_cplane(area):
     label = quat_to_label(tuple(sp.region_3d.view_rotation),
                           sp.region_3d.view_perspective)
     return cplane.FRAME_BY_LABEL.get(label, cplane.WORLD_TOP)
-
-
-def reset_cplanes():
-    """Drop every override, so all panes return to their standard planes."""
-    _cplane_overrides.clear()
-    _tag_redraw_viewports()
 
 
 def all_viewport_cplanes():
@@ -3467,11 +3357,6 @@ _layer_state_key = [None, (0, 0)]
 _layer_state_runs = [0]
 
 
-def layer_panel_rows():
-    """``[(Layer, box)]`` from the last draw, for the gates and the click path."""
-    return list(zip(_layer_row_objs, _layer_rows))
-
-
 def apply_layer_state():
     """Make the viewport obey each LAYER's On/Lock, not just each object's Mode.
 
@@ -4013,11 +3898,6 @@ def _layer_curve_items():
     return items
 
 
-def layer_curve_colors():
-    """``{object name: rgba}`` the curve pass draws in a LAYER colour (for tests)."""
-    return dict(_curve_colour_map())
-
-
 #: ``{"key", "map"}`` behind `_curve_colour_map`; the map object is replaced (never
 #: mutated) on a change, so the curve pass can tell by identity.
 _curve_colour_cache = {"key": None, "map": {}, "builds": 0}
@@ -4237,16 +4117,6 @@ GRID_MAJOR_RGB = design.GRID_MAJOR
 GRID_BG_RGB = design.VIEWPORT_BG
 
 
-def grid_multiplier(rgb, bg=GRID_BG_RGB, blend=None):
-    """The blend colour that turns the background into `rgb` without hiding a curve that
-    crosses the grid. With MULTIPLY (a grid darker than the viewport, the light theme)
-    it is rgb / bg capped at one; with ADDITIVE (a lighter grid, the dark theme) it is
-    (rgb - bg) / 255 floored at zero. `blend` defaults to the active theme's."""
-    if (blend or design.grid_blend()) == "MULTIPLY":
-        return tuple(min(1.0, c / float(b)) for c, b in zip(rgb, bg)) + (1.0,)
-    return tuple(max(0.0, (c - b) / 255.0) for c, b in zip(rgb, bg)) + (1.0,)
-
-
 def _grid_settings_for_area(area):
     """Adapt the  model to the existing finite grid renderer."""
     from . import grid as _grid
@@ -4285,34 +4155,6 @@ def grid_shown_in(space, area=None):
     else:
         visible = s.show_grid or s.show_axes
     return visible and not _is_rendered_space(space)
-
-
-def _grid_batches(plane, area=None):
-    """GPU batches for `plane`'s grid, cached per plane + settings (four panes, four
-    entries; the cache is dropped if CPlane edits ever pile it up)."""
-    from . import grid as _grid
-    from gpu_extras.batch import batch_for_shader
-
-    s = _grid_settings_for_area(area or getattr(bpy.context, "area", None))
-    key = (tuple(plane.origin), tuple(plane.xaxis), tuple(plane.yaxis), s.spacing,
-           s.line_count, s.major_every, s.show_grid, s.show_axes)
-    hit = _grid_batch_cache.get(key)
-    if hit is not None:
-        return hit
-    if len(_grid_batch_cache) > 16:
-        _grid_batch_cache.clear()
-    shader = _uniform_color_shader()
-    segs = _grid.grid_segments(plane, s)
-    colours = {"minor": GRID_MINOR_RGB, "major": GRID_MAJOR_RGB,
-               "xaxis": design.AXIS_X, "yaxis": design.AXIS_Y}
-    batches = []
-    for kind in ("minor", "major", "xaxis", "yaxis"):      # axes last, on top
-        pts = [p for seg in segs[kind] for p in seg]
-        if pts:
-            batches.append((batch_for_shader(shader, "LINES", {"pos": pts}),
-                            grid_multiplier(colours[kind])))
-    _grid_batch_cache[key] = batches
-    return batches
 
 
 def draw_cplane_grid():
@@ -4895,29 +4737,6 @@ def _curve_sync():
     if dec["needs_plan"]:
         _curve_plan(st, [] if dec["should_fold"] else dec["changed_names"])
     return st
-
-
-def curve_pass_stats():
-    """Counters of the curve pass from Rust state + host GPU counters."""
-    st = _curve_pass
-    return native_curve_pass.default_engine().call(
-        native_curve_pass.OP_STATS,
-        {"builds": int(st["builds"]), "errors": int(st["errors"])},
-    )
-
-
-def curve_pass_names():
-    """Names the curve pass draws right now, computed by Rust."""
-    st = _curve_sync()
-    if st is None:
-        return set()
-    coll = bpy.data.collections.get(bridge.CURVE_COLLECTION)
-    present = list(coll.objects.keys()) if coll is not None else []
-    res = native_curve_pass.default_engine().call(
-        native_curve_pass.OP_PASS_NAMES,
-        {"present": present},
-    )
-    return set(res["names"])
 
 
 def draw_curves():
@@ -6038,7 +5857,6 @@ def _draw_ai_transcript(shader, rect, st, sc):
     if thumb_rect is not None:
         shader.bind()
         _draw_round_rect(shader, *thumb_rect, 1.5 * sc, design.rgb01(design.BORDER_STRONG))
-
 
 
 def _ai_draw_action_review(shader, rect, sc):
@@ -8732,19 +8550,6 @@ def sidebar_press_clear():
     return True
 
 
-def sidebar_button_at(mouse_x, mouse_y):
-    """The sidebar `Button` under the window cursor, or None.
-
-    Tested against the cells the last draw recorded, so a click can only hit a button
-    that is actually on screen.
-    """
-    idx = tbar.hit_sidebar(mouse_x, mouse_y,
-                           [(i, a, b, c, d) for i, a, b, c, d in _sidebar_cells])
-    if idx is None or idx >= len(_sidebar_buttons):
-        return None
-    return _sidebar_buttons[idx]
-
-
 def sidebar_click(btn, right=False):
     """Run a sidebar button. Returns a line to log, or None.
 
@@ -9275,11 +9080,6 @@ def _update_pick_cursor(window, event):
         _pick_cursor = want
     except Exception as e:  # noqa: BLE001
         print(f"[narwhal3d] could not set the cursor: {e!r}")
-    return _pick_cursor
-
-
-def pick_cursor():
-    """The cursor the app last set (None = Blender's own), for the harness."""
     return _pick_cursor
 
 
@@ -10811,21 +10611,6 @@ class NARWHAL_OT_osnap_flag(Operator):
         return {"FINISHED"}
 
 
-def osnap_panel_rows():
-    """``[(mode, on, implemented)]`` for the persistent snap MODES only.
-
-    Kept for the `Osnap` command and for tests. The ORDER here is `osnap.PERSISTENT`,
-    the help's prose list; the PANEL draws `views.OSNAP_PANEL_ORDER` instead, which is
-    the order measured from the reference CAD application's own control. Those are different questions and
-    conflating them previously produced the wrong panel order; see
-    `views.OSNAP_PANEL_ORDER`.
-    """
-    settings = snap_settings()
-    enabled = set(settings.enabled) if settings is not None else set()
-    return [(m, m in enabled, m in osnap.IMPLEMENTED)
-            for m in osnap.PERSISTENT]
-
-
 class NARWHAL_OT_toggle_layer(Operator):
     bl_idname = "narwhal.toggle_layer"
     bl_label = "Toggle Layer Visibility"
@@ -10846,17 +10631,6 @@ _context_menu_delay_ms = nav.DEFAULT_CONTEXT_MENU_DELAY_MS
 
 def context_menu_delay_ms():
     """How long the right button must be held for the context menu."""
-    return _context_menu_delay_ms
-
-
-def set_context_menu_delay_ms(ms):
-    """Set the delay. 0 means "menu immediately, and no Enter", as documented."""
-    global _context_menu_delay_ms
-
-    value = _native_nav.validate_context_menu_delay_ms(ms)
-    if value is None:
-        return None
-    _context_menu_delay_ms = value
     return _context_menu_delay_ms
 
 
@@ -11079,26 +10853,6 @@ class NARWHAL_OT_navigate(Operator):
 _mmb_mode = nav.DEFAULT_MMB_MODE
 
 
-def mmb_mode():
-    """The middle-mouse-button mode in force."""
-    return _mmb_mode
-
-
-def set_mmb_mode(mode):
-    """Set the MMB mode. Returns the mode in force afterwards, or None if refused.
-
-    A mode the reference CAD application does not offer is REFUSED rather than stored, the same rule
-    `set_gumball_alignment` follows: storing it and then behaving like something
-    else would leave us claiming a mode we are not in.
-    """
-    global _mmb_mode
-
-    if mode not in nav.MMB_MODES:
-        return None
-    _mmb_mode = mode
-    return _mmb_mode
-
-
 class NARWHAL_OT_navigate_mmb(Operator):
     """Middle-button view manipulation, as `the reference CAD application documentation documents it.
 
@@ -11222,11 +10976,6 @@ def _menu_idname(path):
     safe = "_".join(
         "".join(ch if ch.isalnum() else "_" for ch in part) for part in path)
     return f"NARWHAL_MT_menu_{safe}"[:60]
-
-
-def _implemented_keys():
-    """The command keys we can actually run."""
-    return set(COMMANDS)
 
 
 _preferences_ready = False
@@ -11608,20 +11357,6 @@ def _caption_tree():
         return viewport_menu_data.MENUS.get(viewport_menu_data.MODEL_KIND, ())
     except Exception:  # noqa: BLE001
         return ()
-
-
-def caption_kinds_not_implemented():
-    """The caption-menu kinds we cannot show, because we have no such viewport.
-
-    Rule 4: the reference CAD application's resource carries four and we serve one. Naming the other three
-    keeps that a stated limit rather than a silent omission.
-    """
-    try:
-        kinds = viewport_menu_data.KINDS
-        model = viewport_menu_data.MODEL_KIND
-    except Exception:  # noqa: BLE001
-        return ()
-    return tuple(k for k in kinds if k != model)
 
 
 def _draw_caption_items(layout, path):
@@ -12307,29 +12042,6 @@ def category_hover_update(mouse_x, mouse_y):
     return True
 
 
-def _info_region_at(mouse_x, mouse_y):
-    """``(area, region)`` for the command-bar WINDOW region under the cursor.
-
-    Its own helper because `_view3d_under_mouse` deliberately FALLS BACK to the first
-    viewport, which would claim clicks that belong to the bar -- the trap that made
-    every status-bar click dead once already.
-    """
-    try:
-        areas = list(bpy.context.screen.areas)
-    except Exception:  # noqa: BLE001
-        return None, None
-    for area in areas:
-        if area.type != "INFO":
-            continue
-        for region in area.regions:
-            if region.type != "WINDOW":
-                continue
-            if (region.x <= mouse_x < region.x + region.width
-                    and region.y <= mouse_y < region.y + region.height):
-                return area, region
-    return None, None
-
-
 def toolbar_tab():
     """The active toolbar tab."""
     global _toolbar_tab
@@ -12619,11 +12331,6 @@ _statusbar_cplane_mode = True
 _statusbar_cursor = None
 
 
-def statusbar_cplane_mode():
-    """Host state accessor (Blender viewport/statusbar): True for CPlane, False for World."""
-    return _statusbar_cplane_mode
-
-
 def set_statusbar_cursor(point):
     """Host state mutator (Blender modal pointer tracking): returns True if cursor changed."""
     global _statusbar_cursor
@@ -12750,22 +12457,6 @@ def statusbar_click(pane_id):
     return decision.get("message")
 
 
-def statusbar_right_click(pane_id):
-    """Execute the host action decided by Rust for a right-click on `pane_id`."""
-    decision = sbar.decide_right_click(pane_id)
-    action = decision["action"]
-    if action == "none":
-        return None
-    if action == "message":
-        return decision["message"]
-    name = decision["menu_name"]
-    try:
-        bpy.ops.wm.call_menu(name=name)
-    except Exception as e:  # noqa: BLE001
-        return f"that menu could not open ({e!r})"
-    return name
-
-
 def _statusbar_button_context_menu(self, context):
     """Host glue (`bpy.types.UI_MT_button_context_menu` draw hook) backed by Rust decision."""
     op = getattr(context, "button_operator", None)
@@ -12869,11 +12560,6 @@ def _track_cursor(mouse_x, mouse_y):
 _tracker_running = False
 #: Set by `unregister` to ask the tracker to end on its next event.
 _tracker_stop = False
-
-
-def tracker_running():
-    """True when the always-on cursor tracker is live."""
-    return _tracker_running
 
 
 class NARWHAL_OT_track_mouse(Operator):
@@ -13772,8 +13458,6 @@ def _tag_redraw_statusbar():
         return False
 
 
-
-
 # Application shortcut registration tables (owned by native/ui_core/src/keymap_policy.rs).
 _KEYMAP_TABLES = _keymap_policy.tables()
 SUPPRESS_TARGET_KEYMAPS = _KEYMAP_TABLES["suppress_target_keymaps"]
@@ -13998,11 +13682,6 @@ def _restore_blender_sidebar_panels():
             bpy.utils.register_class(cls)
         except Exception:  # noqa: BLE001
             pass
-
-
-def blender_sidebar_panel_count():
-    """How many of Blender's sidebar panels are still registered (for the gate)."""
-    return len(_blender_sidebar_panels())
 
 
 def _restore_blender_shortcuts():
@@ -14287,11 +13966,6 @@ def typed_changed():
     cmd = app_state.active_command
     if cmd is not None:
         _reapply_constraint_preview(cmd)
-
-
-def pick_constraint():
-    """Host glue: live constraint container."""
-    return _pick_constraint
 
 
 def typed_size_cursor(cmd, cursor, area=None):
@@ -15724,26 +15398,6 @@ _view_motion = {"views": {}, "t": 0.0}
 NAV_QUIET_S = 0.25
 
 
-def _note_view_motion(region, rv3d):
-    """Host glue: read Blender view matrix, delegate motion tracking to Rust."""
-    import time
-
-    view = _rv3d_payload(rv3d)
-    if view is None:
-        return
-    res = native_curve_pass.default_engine().call(
-        native_curve_pass.OP_NOTE_VIEW_MOTION,
-        {
-            "region_ptr": _region_ptr(region),
-            "view_matrix": view[0],
-            "view_distance": view[1],
-            "is_perspective": view[2],
-            "now": time.monotonic(),
-        },
-    )
-    _view_motion["t"] = float(res["motion_t"])
-
-
 def navigating():
     """True while viewport motion or user interaction is within Rust's quiet window."""
     import time
@@ -15935,25 +15589,6 @@ def _retess_queue(pixels_per_unit, visible=None, deferred=None, commit_job=False
             for (p, n, w), idx in zip(res["queue"], res["indices"])]
 
 
-def retessellate_curves_for_zoom(pixels_per_unit):
-    """Host glue: rebuild curves queued by Rust and record their new densities."""
-    rebuilt = []
-    if not pixels_per_unit or pixels_per_unit <= 0.0:
-        return rebuilt
-    eng = native_curve_pass.default_engine()
-    queue = _retess_queue(pixels_per_unit)
-    objects = {ob.name: ob for ob in bpy.data.objects}
-    while queue:
-        _prio, name, geom, want = queue.pop()
-        if bridge.retessellate_curve_for_view(name, geom, pixels_per_unit):
-            eng.call(
-                native_curve_pass.OP_RECORD_DENSITY,
-                {"name": name, "want": int(want), "mesh_state": _mesh_density_state_list(name, objects)},
-            )
-            rebuilt.append(name)
-    return rebuilt
-
-
 #: ``{"key": _doc_key, "items": [(name, geometry, density length), ...]}``
 _density_curve_cache = {"key": None, "items": [], "stale": set()}
 
@@ -16019,16 +15654,6 @@ def _density_item(name, geom):
     except Exception:  # noqa: BLE001
         pass
     return (name, geom, length)
-
-
-def _mesh_vertex_count(name, objects=None):
-    """Vertices in that display object's mesh right now, or None. `objects` is an
-    optional ``{name: object}`` map, for a caller asking about thousands."""
-    try:
-        ob = objects.get(name) if objects is not None else bpy.data.objects.get(name)
-        return len(ob.data.vertices) if ob is not None and ob.data else None
-    except Exception:  # noqa: BLE001
-        return None
 
 
 def _mesh_density_state(name, objects=None):
@@ -17172,10 +16797,6 @@ def delete_selected_control_points(ctx=None):
 #: record is opened at drag start and closed at release, so the whole drag is ONE
 #: undo step however many incremental moves it applies.
 _cp_drag = None
-
-
-def control_point_dragging():
-    return _cp_drag is not None
 
 
 def _cp_drag_begin(area, space, region, rx, ry):
@@ -18638,7 +18259,6 @@ def _command_edge_selection_keys():
         return frozenset()
 
 
-
 def draw_edge_command_handles(region, rv3d, shader, batch_for_shader):
     edge_handles.draw(region, rv3d, shader, batch_for_shader)
 
@@ -19144,26 +18764,6 @@ def _ghost_sources(cmd):
     return _ghost_cache["polys"]
 
 
-def transform_ghost(cmd=None, cursor=None):
-    """``(xform, polylines)`` -- the ghost as WORLD polylines, transformed (for tests)."""
-    cmd = app_state.active_command if cmd is None else cmd
-    cursor = _preview_cursor if cursor is None else cursor
-    xf = live_transform(cmd, cursor)
-    if xf is None:
-        return None, []
-    rows = _xform_rows(xf)
-    out = []
-    for poly in _ghost_sources(cmd):
-        moved = []
-        for x, y, z in poly:
-            v = [rows[r][0] * x + rows[r][1] * y + rows[r][2] * z + rows[r][3]
-                 for r in range(4)]
-            w = v[3] or 1.0
-            moved.append((v[0] / w, v[1] / w, v[2] / w))
-        out.append(moved)
-    return xf, out
-
-
 def _xform_rows(xf):
     return [[xf.M00, xf.M01, xf.M02, xf.M03], [xf.M10, xf.M11, xf.M12, xf.M13],
             [xf.M20, xf.M21, xf.M22, xf.M23], [xf.M30, xf.M31, xf.M32, xf.M33]]
@@ -19378,13 +18978,6 @@ def print_dialog_state():
 
 def print_dialog_open():
     return _print_dialog is not None
-
-
-def _print_dialog_area():
-    if _print_dialog is None:
-        return None
-    key = _print_dialog["pane"]
-    return next((a for a in _view3d_areas() if _pane_key(a) == key), None)
 
 
 #: Hidden-line outlines for printing, kept across dialog opens while the document is
@@ -20141,10 +19734,8 @@ _gumball_hover_pane = None
 #: application-defined: tooltip placement and appearance. The help says a tooltip appears and what
 #: it says, never how it looks. Offset down-right of the cursor so it does not cover
 #: the handle being pointed at, and the lines run DOWNWARD from the first.
-TOOLTIP_OFFSET_PX = (16.0, -6.0)
 TOOLTIP_LINE_PX = 14.0
 TOOLTIP_FONT_SIZE = 11
-TOOLTIP_COLOR = (0.88, 0.88, 0.88, 1.0)
 #: in-progress drag state, or None. See `_gumball_begin` for its shape.
 _gumball_drag = None
 
@@ -20180,15 +19771,6 @@ _gumball_snappy = gumball.DEFAULT_SNAPPY_DRAGGING
 
 def gumball_offset():
     """The widget's relocation offset from its default origin."""
-    return _gumball_offset
-
-
-def relocate_gumball(delta):
-    """Move the widget off its default position by `delta`. Returns the new offset."""
-    global _gumball_offset
-
-    _gumball_offset = gumball.relocate_offset(_gumball_offset, delta)
-    _tag_redraw_viewports()
     return _gumball_offset
 
 
@@ -20302,11 +19884,6 @@ def set_gumball_snappy(on):
     return _gumball_snappy
 
 
-def gumball_copy_mode():
-    """True when the running drag is in Alt-tap copy mode."""
-    return bool(_gumball_drag and _gumball_drag.get("copy"))
-
-
 def gumball_enabled():
     """Is the Gumball widget switched on?"""
     return _gumball_enabled
@@ -20321,16 +19898,6 @@ def set_gumball(on):
     if changed:
         _tag_redraw_viewports()
     return _gumball_enabled
-
-
-def gumball_dragging():
-    """True while a handle is being dragged (tests and the modal both ask)."""
-    return _gumball_drag is not None
-
-
-def gumball_hover():
-    """The key of the highlighted handle (tests read this)."""
-    return _gumball_hover
 
 
 def _selection_world_points():
@@ -22321,11 +21888,6 @@ SELECTION_RECT_FILL_ALPHA = 0.16
 SELECTION_RECT_STROKE_PX = 2.0
 
 
-def selection_dragging():
-    """True while a selection rectangle is being dragged."""
-    return _sel_drag is not None and bool(_sel_drag.get("active", False))
-
-
 def selection_drag_rect():
     """``(pane_key, rect, mode)`` for the live rectangle, or None."""
     st = _sel_drag
@@ -23070,11 +22632,6 @@ def _gumball_is_double_click(key, now=None):
     return False
 
 
-def gumball_relocating():
-    """True while a relocate gesture is armed and waiting for its committing click."""
-    return _gumball_relocate is not None
-
-
 def _gumball_relocate_begin(area, space, region, mouse_x, mouse_y):
     """Arm a relocate gesture if a MOVE arrow or Move-2D handle is under the cursor.
 
@@ -23737,7 +23294,6 @@ def _brep_part_refusal(mode):
     return None
 
 
-
 def _brep_part_frame(default_plane):
     """Reopened : the Gumball on ONE selected FACE is aligned to that face -- its
     z is the face normal, x the default x laid into the face. Verified
@@ -23773,7 +23329,6 @@ def _brep_part_frame(default_plane):
         return cplane.CPlane(default_plane.origin, x, y)
     except ValueError:
         return None
-
 
 
 def _brep_part_offset():
@@ -24373,8 +23928,6 @@ def _gumball_snap_point(st, area, space, region, mouse_x, mouse_y,
     return snap
 
 
-
-
 def _gumball_update(mouse_x, mouse_y, shift_held=None):
     """Advance the running drag to this mouse position.
 
@@ -24748,51 +24301,6 @@ def _gumball_hover_update(area, space, region, mouse_x, mouse_y):
         _gumball_hover = key
         return True
     return False
-
-
-def draw_gumball_tooltip():
-    """POST_PIXEL draw handler: the hovered handle's tooltip, beside the cursor.
-
-    Verified (the reference CAD application documentation): "To show tooltip for handle actions -- Point
-    the mouse cursor to a handle to show the tooltip for actions and modifier keys."
-
-    The lines come from `gumball.TOOLTIPS`, which names the modifier keys we have
-    NOT built as "not implemented" -- so the tooltip cannot promise more than the
-    widget does. That is the whole reason the text lives in the pure module and this
-    function only positions it.
-
-    Drawn only in the pane the cursor is in, and never during a drag: once you have
-    grabbed a handle the tooltip is describing something you are already doing, and
-    it would sit on top of the geometry you are watching.
-    """
-    import bpy
-
-    if _gumball_hover is None or _gumball_drag is not None:
-        return
-    if _gumball_relocate is not None:
-        return
-    lines = gumball.tooltip(_gumball_hover[0])
-    if not lines:
-        return
-    context = bpy.context
-    area = getattr(context, "area", None)
-    region = getattr(context, "region", None)
-    if area is None or area.type != "VIEW_3D" or region is None:
-        return
-    if _gumball_hover_pane is not None and _pane_key(area) != _gumball_hover_pane:
-        return
-    if _gumball_hover_pos is None:
-        return
-    # window coords -> this region's coords, the same conversion every mouse path
-    # in this module makes
-    x = float(_gumball_hover_pos[0] - region.x) + TOOLTIP_OFFSET_PX[0]
-    y = float(_gumball_hover_pos[1] - region.y) + TOOLTIP_OFFSET_PX[1]
-    try:
-        for i, line in enumerate(lines):
-            _draw_text(x, y - i * TOOLTIP_LINE_PX, line,
-                       TOOLTIP_FONT_SIZE, TOOLTIP_COLOR)
-    except Exception as e:  # noqa: BLE001
-        print(f"[narwhal3d] gumball tooltip draw failed: {e!r}")
 
 
 #: application-defined: how dark a face seen edge-on is, relative to one seen face-on.

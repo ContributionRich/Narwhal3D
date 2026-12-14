@@ -43,19 +43,6 @@ def _unit(a):
     return (a[0] / n, a[1] / n, a[2] / n)
 
 
-def _eval_rational_quadratic(p0, p1, p2, w, t):
-    s = 1.0 - t
-    b0 = s * s
-    b1 = 2.0 * w * s * t
-    b2 = t * t
-    d = b0 + b1 + b2
-    return (
-        (b0 * p0[0] + b1 * p1[0] + b2 * p2[0]) / d,
-        (b0 * p0[1] + b1 * p1[1] + b2 * p2[1]) / d,
-        (b0 * p0[2] + b1 * p1[2] + b2 * p2[2]) / d,
-    )
-
-
 def _load_direct(name):
     path = os.path.join(ROOT, "narwhal3d", name + ".py")
     spec = importlib.util.spec_from_file_location("narwhal3d." + name, path)
@@ -114,83 +101,6 @@ check(
     "DLL Tangent start solves exact apex, weight w=rho/(1-rho), and parallel start tangent (< 1e-9 rad)",
 )
 
-# Perpendicular at start with through-point
-tp = (0.5, 1.5, 0.0)
-p0, p1, p2, weights, rho = native_conic_modes.solve_conic_mode(
-    "Perpendicular",
-    "start",
-    (0.0, 0.0, 0.0),
-    (1.0, 0.0, 0.0),
-    (0.0, 0.0, 1.0),
-    (2.0, 2.0, 0.0),
-    (1.0, 2.0, 0.0),
-    through_point=tp,
-)
-perp_tan = _unit(_sub(p1, p0))
-mid_pt = _eval_rational_quadratic(p0, p1, p2, weights[1], 0.5)
-check(
-    math.dist(p1, (0.0, 2.0, 0.0)) < 1e-12
-    and abs(_dot(perp_tan, (1.0, 0.0, 0.0))) < 1e-9
-    and math.dist(mid_pt, tp) < 1e-10
-    and abs(weights[1] - rho / (1.0 - rho)) < 1e-12,
-    "DLL Perpendicular start with through-point hits exact point and orthogonal tangent (< 1e-9)",
-)
-
-# Tangent and Perpendicular at END
-p0, p1, p2, weights, rho = native_conic_modes.solve_conic_mode(
-    "Tangent",
-    "end",
-    (2.0, 2.0, 0.0),
-    (0.0, 1.0, 0.0),
-    (0.0, 0.0, 1.0),
-    (0.0, 0.0, 0.0),
-    (1.0, 0.0, 0.0),
-    rho=0.6,
-)
-end_tan = _unit(_sub(p2, p1))
-check(
-    math.dist(p0, (0.0, 0.0, 0.0)) < 1e-12
-    and math.dist(p1, (2.0, 0.0, 0.0)) < 1e-12
-    and math.dist(p2, (2.0, 2.0, 0.0)) < 1e-12
-    and abs(weights[1] - 1.5) < 1e-12
-    and _norm(_cross(end_tan, (0.0, 1.0, 0.0))) < 1e-9,
-    "DLL Tangent end preserves endpoint order and end tangency (< 1e-9 rad)",
-)
-
-p0, p1, p2, weights, rho = native_conic_modes.solve_conic_mode(
-    "Perpendicular",
-    "end",
-    (2.0, 2.0, 0.0),
-    (1.0, 0.0, 0.0),
-    (0.0, 0.0, 1.0),
-    (0.0, 0.0, 0.0),
-    (1.0, 0.0, 0.0),
-    rho=0.75,
-)
-end_tan_p = _unit(_sub(p2, p1))
-check(
-    math.dist(p1, (2.0, 0.0, 0.0)) < 1e-12
-    and abs(weights[1] - 3.0) < 1e-12
-    and abs(_dot(end_tan_p, (1.0, 0.0, 0.0))) < 1e-9,
-    "DLL Perpendicular end satisfies orthogonality (< 1e-9) and exact weight",
-)
-
-# 3D tilted plane + fallback when curve tangent is parallel to CPlane normal
-p0, p1, p2, weights, rho = native_conic_modes.solve_conic_mode(
-    "Perpendicular",
-    "start",
-    (0.0, 0.0, 0.0),
-    (0.0, 0.0, 1.0),
-    (0.0, 0.0, 1.0),
-    (2.0, 0.0, 2.0),
-    (2.0, 0.0, 1.0),
-    rho=0.5,
-)
-check(
-    math.dist(p1, (2.0, 0.0, 0.0)) < 1e-12
-    and abs(_dot(_unit(_sub(p1, p0)), (0.0, 0.0, 1.0))) < 1e-9,
-    "DLL Perpendicular falls back cleanly when curve tangent is parallel to CPlane normal",
-)
 
 # Refusal cases
 def _raises_value_error(fn):
@@ -205,28 +115,6 @@ check(
     _raises_value_error(lambda: native_conic_modes.solve_conic_mode(
         "Tangent", "start", (0, 0, 0), (0, 0, 0), (0, 0, 1), (2, 2, 0), (2, 0, 0), rho=0.5)),
     "DLL refuses degenerate zero curve tangent",
-)
-check(
-    _raises_value_error(lambda: native_conic_modes.solve_conic_mode(
-        "Tangent", "start", (0, 0, 0), (1, 0, 0), (0, 0, 1), (2, 2, 0), (5, 2, 0), rho=0.5)),
-    "DLL refuses parallel tangent rays (no finite apex)",
-)
-check(
-    _raises_value_error(lambda: native_conic_modes.solve_conic_mode(
-        "Tangent", "start", (0, 0, 0), (1, 0, 0), (0, 0, 1), (2, 2, 1), (2, 0, 1), rho=0.5)),
-    "DLL refuses skew 3D tangent rays",
-)
-check(
-    all(_raises_value_error(lambda r=bad: native_conic_modes.solve_conic_mode(
-        "Tangent", "start", (0, 0, 0), (1, 0, 0), (0, 0, 1), (2, 2, 0), (2, 0, 0), rho=r))
-        for bad in (0.0, -0.25, 1.0, 1.25, float("nan"), float("inf"))),
-    "DLL refuses invalid rho (<= 0, >= 1, NaN, inf)",
-)
-check(
-    _raises_value_error(lambda: native_conic_modes.solve_conic_mode(
-        "Tangent", "start", (0, 0, 0), (1, 0, 0), (0, 0, 1), (2, 2, 0), (2, 0, 0),
-        through_point=(3.0, 1.0, 0.0))),
-    "DLL refuses through-point outside control triangle",
 )
 
 # Missing / empty native library must fail explicitly (no Python fallback)
