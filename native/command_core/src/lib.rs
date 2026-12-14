@@ -386,7 +386,8 @@ fn deliver(out: &mut ReplyRecord, reply: &Reply) -> Result<(), i32> {
                 | engine::Payload::TranslateObjects(_, p)
                 | engine::Payload::CreateLine(p, _)
                 | engine::Payload::CreateCircle(p, ..)
-                | engine::Payload::CreateBox(p, ..) => *p,
+                | engine::Payload::CreateBox(p, ..)
+                | engine::Payload::CreateCylinder(p, ..) => *p,
                 engine::Payload::CreatePolygon { center, .. } => *center,
                 engine::Payload::CreatePolygonPolyline { points, .. } => {
                     points.first().copied().unwrap_or([0.0; 3])
@@ -676,7 +677,8 @@ pub unsafe extern "C" fn nc_session_claim(session: SessionHandle, claim: *mut Cl
             | engine::Payload::TranslateObjects(_, p)
             | engine::Payload::CreateLine(p, _)
             | engine::Payload::CreateCircle(p, ..)
-            | engine::Payload::CreateBox(p, ..) => *p,
+            | engine::Payload::CreateBox(p, ..)
+            | engine::Payload::CreateCylinder(p, ..) => *p,
             engine::Payload::CreatePolygon { center, .. } => *center,
             engine::Payload::CreatePolygonPolyline { points, .. } => {
                 points.first().copied().unwrap_or([0.0; 3])
@@ -854,6 +856,27 @@ pub unsafe extern "C" fn nc_session_polygon_state(
         record.reserved = 0;
         record.points = snap.points;
         OK
+    })
+}
+
+/// Set per-session Cylinder sticky `(radius, height)` defaults supplied by the host (#488).
+#[no_mangle]
+pub extern "C" fn nc_session_set_cylinder_sticky(
+    session: SessionHandle,
+    radius: f64,
+    height: f64,
+) -> i32 {
+    guarded(FAILED, |registry| {
+        let Some(entry) = registry.get(session) else {
+            return STALE;
+        };
+        match entry.session.set_cylinder_sticky(radius, height) {
+            Ok(next) => {
+                entry.session = next;
+                OK
+            }
+            Err(error) => code(error),
+        }
     })
 }
 

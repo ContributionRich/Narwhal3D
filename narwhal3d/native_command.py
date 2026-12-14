@@ -16,7 +16,7 @@ from . import native_document_session
 ABI = 1
 COMMAND_POINT, COMMAND_DELETE, COMMAND_HIDE, COMMAND_LOCK, COMMAND_SHOW, COMMAND_UNLOCK = 1, 2, 3, 4, 5, 6
 COMMAND_MOVE, COMMAND_LINE, COMMAND_COPY, COMMAND_ROTATE, COMMAND_SCALE, COMMAND_MIRROR = range(7, 13)
-COMMAND_CIRCLE, COMMAND_BOX, COMMAND_POLYGON = 13, 14, 19
+COMMAND_CIRCLE, COMMAND_BOX, COMMAND_CYLINDER, COMMAND_POLYGON = 13, 14, 15, 19
 COMMAND_BOOLEAN_UNION, COMMAND_BOOLEAN_DIFFERENCE, COMMAND_BOOLEAN_INTERSECTION = 20, 21, 22
 # Other numbers up to 25, and effect kinds up to 27, are reserved: native/command_core/README.md.
 INPUT_ENTER, INPUT_CANCEL, INPUT_TEXT, INPUT_POINT, INPUT_TEXT_CURSOR = 1, 2, 3, 4, 6
@@ -26,7 +26,7 @@ EFFECT_HIDE_OBJECTS, EFFECT_LOCK_OBJECTS, EFFECT_SHOW_HIDDEN, EFFECT_UNLOCK_LOCK
 EFFECT_TRANSLATE_OBJECTS, EFFECT_CREATE_LINE, EFFECT_COPY_OBJECTS = 7, 8, 9
 EFFECT_TRANSFORM_OBJECTS, EFFECT_COPY_TRANSFORMED, EFFECT_CREATE_CIRCLE = 10, 11, 12
 EFFECT_RIGID_TRANSFORM_OBJECTS, EFFECT_COPY_RIGID_TRANSFORMED = 13, 14
-EFFECT_CREATE_BOX = 15
+EFFECT_CREATE_BOX, EFFECT_CREATE_CYLINDER = 15, 16
 EFFECT_CREATE_POLYGON, EFFECT_CREATE_POLYGON_POLYLINE = 20, 21
 EFFECT_BOOLEAN_UNION, EFFECT_BOOLEAN_DIFFERENCE, EFFECT_BOOLEAN_INTERSECTION = 22, 23, 24
 POLYGON_FLAG_INSCRIBED, POLYGON_FLAG_EDGE, POLYGON_FLAG_STAR, POLYGON_FLAG_FLIP = 1, 2, 4, 8
@@ -146,6 +146,8 @@ def _lib():
             lib.nc_session_effect_points.restype = ctypes.c_int32
             lib.nc_session_polygon_state.argtypes = [_Session, ctypes.POINTER(_PolygonState)]
             lib.nc_session_polygon_state.restype = ctypes.c_int32
+            lib.nc_session_set_cylinder_sticky.argtypes = [_Session, ctypes.c_double, ctypes.c_double]
+            lib.nc_session_set_cylinder_sticky.restype = ctypes.c_int32
             lib.nc_session_destroy.argtypes = [_Session]
             lib.nc_session_destroy.restype = ctypes.c_int32
         except AttributeError as exc:
@@ -285,6 +287,13 @@ class Session:
             bool(flags & POLYGON_FLAG_INSCRIBED), bool(flags & POLYGON_FLAG_EDGE),
             bool(flags & POLYGON_FLAG_STAR), bool(flags & POLYGON_FLAG_FLIP),
             [tuple(record.points[i]) for i in range(record.point_count)])
+
+    def set_cylinder_sticky(self, radius, height):
+        """Pass the host's sticky `(radius, height)` defaults into a Cylinder session (#488)."""
+        status = _lib().nc_session_set_cylinder_sticky(self._handle, float(radius), float(height))
+        if status:
+            kind = Unsupported if status == UNSUPPORTED else CommandError
+            raise kind(f"nc_session_set_cylinder_sticky failed ({status})")
 
     def executor_args(self, effect):
         """`(slot, generation, request, effect)` for a native executor's claim (#234)."""

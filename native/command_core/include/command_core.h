@@ -48,12 +48,13 @@ extern "C" {
 #define NC_COMMAND_MIRROR 12u /* #227: set, plane start/end, 3Point, Copy, XAxis/YAxis/ZAxis, Object */
 #define NC_COMMAND_CIRCLE 13u /* #220: exact circles, size/2Point/3Point/Vertical modes; Deformable/Tangent: host */
 #define NC_COMMAND_BOX 14u    /* #487: corner, other corner or length/width, height; Diagonal/3Point/Vertical/Center: host */
+#define NC_COMMAND_CYLINDER 15u /* #488: base, radius/diameter, end and sticky defaults in the active CPlane; construction modes: host */
 #define NC_COMMAND_POLYGON 19u /* #321: Inscribed/Circumscribed, Edge/Flip, Star/Enter-auto; Vertical/AroundCurve unimplemented */
 #define NC_COMMAND_BOOLEAN_UNION 20u        /* #228: one set, DeleteInput=Yes */
 #define NC_COMMAND_BOOLEAN_DIFFERENCE 21u   /* #228: targets + cutters, DeleteInput=Yes, DeleteCutters=No */
 #define NC_COMMAND_BOOLEAN_INTERSECTION 22u /* #228: two sets, DeleteInput=Yes */
 /* RESERVED, not implemented (NC_UNSUPPORTED until the family lands; table in README.md):
- * 15 Cylinder, 16 Arc, 17 Ellipse, 18 ExtrudeCrv, 23 Loft, 24 FilletEdge, 25 ChamferEdge. */
+ * 16 Arc, 17 Ellipse, 18 ExtrudeCrv, 23 Loft, 24 FilletEdge, 25 ChamferEdge. */
 
 #define NC_INPUT_ENTER 1u
 #define NC_INPUT_CANCEL 2u
@@ -109,7 +110,10 @@ extern "C" {
 /* One exact box (#487): nc_session_effect_points gives {corner1, corner2, {height, 0, 0},
  * plane.origin, plane.x, plane.y, plane.z}; point[] = corner1. APPLIED as CREATE_POINT. */
 #define NC_EFFECT_CREATE_BOX 15u
-/* RESERVED effect kinds, never emitted yet: 16 CREATE_CYLINDER, 17 CREATE_ARC, 18 CREATE_ELLIPSE,
+/* One exact cylinder (#488): nc_session_effect_points gives {centre, frame x axis, frame y axis,
+ * {radius, height, 0}}; point[] = centre. APPLIED as CREATE_POINT. */
+#define NC_EFFECT_CREATE_CYLINDER 16u
+/* RESERVED effect kinds, never emitted yet: 17 CREATE_ARC, 18 CREATE_ELLIPSE,
  * 19 EXTRUDE_CRV, 25 CREATE_LOFT, 26 FILLET_EDGES, 27 CHAMFER_EDGES. */
 
 #define NC_POLYGON_FLAG_INSCRIBED 1u
@@ -119,7 +123,7 @@ extern "C" {
 
 #define NC_REPLY_CLEAR_SELECTION 1u /* host must clear the viewport selection */
 
-/* APPLIED: CREATE_POINT/CREATE_LINE/CREATE_CIRCLE/CREATE_BOX revision > effect_revision, text = display name.
+/* APPLIED: CREATE_POINT/CREATE_LINE/CREATE_CIRCLE/CREATE_BOX/CREATE_CYLINDER revision > effect_revision, text = display name.
  * HIDE/LOCK/SHOW/UNLOCK/TRANSLATE text = changed count in canonical decimal
  * (HIDE/LOCK/TRANSLATE: no more than the name count); revision >= effect_revision (an attribute edit is journalled
  * and published by the next observed capture).
@@ -262,6 +266,12 @@ int32_t nc_session_effect_names(NcSession session, NcEffectNames *names);
 int32_t nc_session_effect_points(NcSession session, NcEffectPoints *points);
 /* Read-only snapshot of live Polygon session state (#321). NC_UNSUPPORTED for other commands. */
 int32_t nc_session_polygon_state(NcSession session, NcPolygonState *out);
+/* Set per-session Cylinder sticky (radius, height) defaults supplied by the host
+ * (single source of truth while the host compatibility path exists, #488).
+ * Values must be finite and positive (else NC_MALFORMED). Returns NC_STALE for
+ * unknown handles, NC_UNSUPPORTED for non-Cylinder sessions, NC_BUSY while an
+ * effect is pending, NC_CLOSED if finished. */
+int32_t nc_session_set_cylinder_sticky(NcSession session, double radius, double height);
 /* Valid in every state; the handle is stale afterwards and is never reissued.
  * Handles are lifetime checks, not capabilities: in-process callers can guess them. */
 int32_t nc_session_destroy(NcSession session);
