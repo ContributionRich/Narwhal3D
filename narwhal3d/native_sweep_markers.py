@@ -167,19 +167,15 @@ class SweepMarkerSession:
         req = SweepMarkerRequest(scale_f, pane_u, cmd_u, guides_rev_u, view_rev_u)
         reply = SweepMarkerReply()
 
-        if count == 0:
+        def call(failure, *arrays):
             status = self._lib.narwhal_ui_sweep_marker_snapshot(
-                C.c_uint64(self._handle),
-                C.byref(req), C.c_size_t(C.sizeof(req)),
-                None, C.c_size_t(0),
-                None, C.c_size_t(0),
-                C.byref(reply), C.c_size_t(C.sizeof(reply)),
-                None, C.c_size_t(0),
-                None, C.c_size_t(0),
-                None, C.c_size_t(0),
-            )
+                C.c_uint64(self._handle), C.byref(req), C.c_size_t(C.sizeof(req)),
+                *arrays[:4], C.byref(reply), C.c_size_t(C.sizeof(reply)), *arrays[4:])
             if status != STATUS_OK:
-                raise SweepMarkerNativeError(f"sweep marker empty snapshot failed: status={status}")
+                raise SweepMarkerNativeError(f"{failure}: status={status}")
+
+        if count == 0:
+            call("sweep marker empty snapshot failed", *(None, C.c_size_t(0)) * 5)
             return SweepMarkerSnapshot(0, (), ())
 
         in_guides = (SweepMarkerGuideInput * count)()
@@ -202,62 +198,36 @@ class SweepMarkerSession:
                 tx = _check_finite(tip[0], "tip_x")
                 ty = _check_finite(tip[1], "tip_y")
                 flags |= GUIDE_FLAG_TIP_VALID
-            in_guides[idx] = SweepMarkerGuideInput(
-                ax, ay, tx, ty, off, len(encoded), flags, 0
-            )
+            in_guides[idx] = SweepMarkerGuideInput(ax, ay, tx, ty, off, len(encoded), flags, 0)
 
         in_labels_len = len(label_chunks)
         in_labels_arr = (C.c_uint8 * in_labels_len).from_buffer(label_chunks) if in_labels_len else None
-
         marker_cap = _check_count(count, MAX_GUIDES, "marker_capacity")
         line_cap = _check_count(count * 6, MAX_LINE_VERTICES, "line_vertex_capacity")
         out_labels_cap = _check_count(in_labels_len, MAX_LABELS_BYTES, "out_labels_capacity")
-
         out_markers = (SweepMarkerDrawItem * marker_cap)() if marker_cap else None
         out_lines = (C.c_double * (line_cap * 2))() if line_cap else None
         out_labels = (C.c_uint8 * out_labels_cap)() if out_labels_cap else None
-
-        status = self._lib.narwhal_ui_sweep_marker_snapshot(
-            C.c_uint64(self._handle),
-            C.byref(req), C.c_size_t(C.sizeof(req)),
-            in_guides, C.c_size_t(count),
-            in_labels_arr, C.c_size_t(in_labels_len),
-            C.byref(reply), C.c_size_t(C.sizeof(reply)),
-            out_markers, C.c_size_t(marker_cap),
-            out_lines, C.c_size_t(line_cap),
-            out_labels, C.c_size_t(out_labels_cap),
-        )
-        if status != STATUS_OK:
-            raise SweepMarkerNativeError(f"narwhal_ui_sweep_marker_snapshot failed: status={status}")
+        call("narwhal_ui_sweep_marker_snapshot failed",
+             in_guides, C.c_size_t(count), in_labels_arr, C.c_size_t(in_labels_len),
+             out_markers, C.c_size_t(marker_cap), out_lines, C.c_size_t(line_cap),
+             out_labels, C.c_size_t(out_labels_cap))
 
         m_count = _check_count(int(reply.marker_count), marker_cap, "reply.marker_count")
         v_count = _check_count(int(reply.line_vertex_count), line_cap, "reply.line_vertex_count")
         l_len = _check_count(int(reply.labels_byte_len), out_labels_cap, "reply.labels_byte_len")
-
-        raw_out_labels = bytes(out_labels[:l_len]) if l_len else b""
-        markers = []
-        for i in range(m_count):
-            it = out_markers[i]
-            lo = int(it.label_off)
-            ll = int(it.label_len)
-            label_text = raw_out_labels[lo:lo + ll].decode("utf-8")
-            markers.append(
-                SweepMarkerView(
-                    index=int(it.index),
-                    x=float(it.x),
-                    y=float(it.y),
-                    dx=float(it.dx),
-                    dy=float(it.dy),
-                    rect=(float(it.rect[0]), float(it.rect[1]), float(it.rect[2]), float(it.rect[3])),
-                    text_x=float(it.text_x),
-                    text_y=float(it.text_y),
-                    text_size=float(it.text_size),
-                    hit_radius=float(it.hit_radius),
-                    label=label_text,
-                )
+        raw = bytes(out_labels[:l_len]) if l_len else b""
+        markers = tuple(
+            SweepMarkerView(
+                int(it.index), float(it.x), float(it.y), float(it.dx), float(it.dy),
+                tuple(float(v) for v in it.rect), float(it.text_x), float(it.text_y),
+                float(it.text_size), float(it.hit_radius),
+                raw[int(it.label_off):int(it.label_off) + int(it.label_len)].decode("utf-8"),
             )
+            for it in out_markers[:m_count]
+        )
         lines = tuple((float(out_lines[i * 2]), float(out_lines[i * 2 + 1])) for i in range(v_count))
-        return SweepMarkerSnapshot(int(reply.revision), tuple(markers), lines)
+        return SweepMarkerSnapshot(int(reply.revision), markers, lines)
 
     def hit(
         self,

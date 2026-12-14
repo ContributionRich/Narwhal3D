@@ -162,24 +162,15 @@ def plan_output(end: str, join: str) -> ExtendOutputPlan:
     out_build = ctypes.c_uint8(0xFF)
     out_replace = ctypes.c_uint8(0xFF)
     out_prepend = ctypes.c_uint8(0xFF)
-    rc = _fns()[0](
-        END_CODES[end],
-        JOIN_CODES[join],
-        ctypes.byref(out_build),
-        ctypes.byref(out_replace),
-        ctypes.byref(out_prepend),
-    )
+    rc = _fns()[0](END_CODES[end], JOIN_CODES[join], ctypes.byref(out_build),
+                   ctypes.byref(out_replace), ctypes.byref(out_prepend))
     if rc != ERR_OK:
         raise ValueError(f"invalid Extend output plan input ({rc})")
     if out_build.value not in (BUILD_MERGED, BUILD_POLYCURVE, BUILD_EXTENSION_ONLY):
         raise RuntimeError(f"Rust curve-extend returned invalid build_mode {out_build.value}")
     if out_replace.value not in (0, 1) or out_prepend.value not in (0, 1):
         raise RuntimeError("Rust curve-extend returned invalid boolean flag")
-    return ExtendOutputPlan(
-        build_mode=int(out_build.value),
-        replace_original=bool(out_replace.value),
-        prepend_extension=bool(out_prepend.value),
-    )
+    return ExtendOutputPlan(int(out_build.value), bool(out_replace.value), bool(out_prepend.value))
 
 
 def line_extension_segment(end_point, outward_tangent, length: float, end: str):
@@ -211,16 +202,8 @@ def arc_extension_angles(
         raise ValueError(f"unknown Extend Join {join!r}; valid: Merge, Yes, No")
     out_lo = ctypes.c_double(0.0)
     out_hi = ctypes.c_double(0.0)
-    rc = _fns()[2](
-        float(radius),
-        float(a0),
-        float(a1),
-        float(length),
-        END_CODES[end],
-        JOIN_CODES[join],
-        ctypes.byref(out_lo),
-        ctypes.byref(out_hi),
-    )
+    rc = _fns()[2](float(radius), float(a0), float(a1), float(length), END_CODES[end],
+                   JOIN_CODES[join], ctypes.byref(out_lo), ctypes.byref(out_hi))
     if rc == ERR_FULL_TURN:
         raise ValueError("arc extension reaches or exceeds a full turn (360 degrees)")
     if rc == ERR_DEGENERATE:
@@ -273,52 +256,36 @@ def _bytes_ptr(raw):
     return buf, buf
 
 
-def parse_end(end):
-    """Normalize `end` via Rust and return `(end_code, canonical_name)`."""
+def _parse(slot, what, value, refusal_code, refusal, names):
     global _native_calls
-    parse_end_fn = _bindings()[0]
-    raw = str(end).encode("utf-8")
+    raw = str(value).encode("utf-8")
     _keep, ptr = _bytes_ptr(raw)
     out = ctypes.c_uint32(0)
-    code = parse_end_fn(ptr, len(raw), ctypes.byref(out))
-    if code == _ERR_UNKNOWN_END:
-        raise ValueError(f"unknown end {end!r}; valid: Start, End")
+    code = _bindings()[slot](ptr, len(raw), ctypes.byref(out))
+    if code == refusal_code:
+        raise ValueError(refusal.format(value))
     if code != _OK:
-        raise NativeExtendError(f"Extend parse_end native protocol failure ({code})")
+        raise NativeExtendError(f"Extend {what} native protocol failure ({code})")
     _native_calls += 1
-    return int(out.value), _END_NAMES[int(out.value)]
+    return int(out.value), names[int(out.value)]
+
+
+def parse_end(end):
+    """Normalize `end` via Rust and return `(end_code, canonical_name)`."""
+    return _parse(0, "parse_end", end, _ERR_UNKNOWN_END,
+                  "unknown end {!r}; valid: Start, End", _END_NAMES)
 
 
 def parse_style(style):
     """Normalize `style` via Rust and return `(style_code, canonical_name)`."""
-    global _native_calls
-    parse_style_fn = _bindings()[1]
-    raw = str(style).encode("utf-8")
-    _keep, ptr = _bytes_ptr(raw)
-    out = ctypes.c_uint32(0)
-    code = parse_style_fn(ptr, len(raw), ctypes.byref(out))
-    if code == _ERR_UNKNOWN_STYLE:
-        raise ValueError(f"unknown Extend type {style!r}; valid: Natural, Line, Arc, Smooth")
-    if code != _OK:
-        raise NativeExtendError(f"Extend parse_style native protocol failure ({code})")
-    _native_calls += 1
-    return int(out.value), _STYLE_NAMES[int(out.value)]
+    return _parse(1, "parse_style", style, _ERR_UNKNOWN_STYLE,
+                  "unknown Extend type {!r}; valid: Natural, Line, Arc, Smooth", _STYLE_NAMES)
 
 
 def parse_join(join):
     """Normalize `join` via Rust and return `(join_code, canonical_name)`."""
-    global _native_calls
-    parse_join_fn = _bindings()[2]
-    raw = str(join).encode("utf-8")
-    _keep, ptr = _bytes_ptr(raw)
-    out = ctypes.c_uint32(0)
-    code = parse_join_fn(ptr, len(raw), ctypes.byref(out))
-    if code == _ERR_UNKNOWN_JOIN:
-        raise ValueError(f"unknown Extend Join {join!r}; valid: Merge, Yes, No")
-    if code != _OK:
-        raise NativeExtendError(f"Extend parse_join native protocol failure ({code})")
-    _native_calls += 1
-    return int(out.value), _JOIN_NAMES[int(out.value)]
+    return _parse(2, "parse_join", join, _ERR_UNKNOWN_JOIN,
+                  "unknown Extend Join {!r}; valid: Merge, Yes, No", _JOIN_NAMES)
 
 
 def natural_style(end_seg_kind):
@@ -422,8 +389,7 @@ def plan(
 
     if end_point is not None and end_tangent is not None:
         has_tan = 1
-        pt_arr = (ctypes.c_double * 3)(float(end_point[0]), float(end_point[1]), float(end_point[2]))
-        tan_arr = (ctypes.c_double * 3)(float(end_tangent[0]), float(end_tangent[1]), float(end_tangent[2]))
+        pt_arr, tan_arr = _vec3(end_point), _vec3(end_tangent)
     else:
         has_tan = 0
         pt_arr = ctypes.cast(0, _DP)
@@ -448,29 +414,10 @@ def plan(
 
     def _call(buf_ptr, buf_cap):
         return plan_fn(
-            int(end_code),
-            int(style_code),
-            int(join_code),
-            float(length),
-            1 if is_closed else 0,
-            int(end_seg_kind),
-            has_poly,
-            poly_ptr,
-            poly_count,
-            has_tan,
-            pt_arr,
-            tan_arr,
-            has_whole_arc,
-            has_end_arc,
-            arc_r,
-            arc_a0,
-            arc_a1,
-            ctypes.byref(out_action),
-            ctypes.byref(out_join),
-            buf_ptr,
-            buf_cap,
-            ctypes.byref(out_needed),
-            out_arc_dom,
+            int(end_code), int(style_code), int(join_code), float(length), 1 if is_closed else 0,
+            int(end_seg_kind), has_poly, poly_ptr, poly_count, has_tan, pt_arr, tan_arr,
+            has_whole_arc, has_end_arc, arc_r, arc_a0, arc_a1, ctypes.byref(out_action),
+            ctypes.byref(out_join), buf_ptr, buf_cap, ctypes.byref(out_needed), out_arc_dom,
             ctypes.byref(out_keep_end),
         )
 
@@ -482,14 +429,8 @@ def plan(
         code = _call(out_ptr, cap)
 
     if code != _OK:
-        _raise_plan_error(
-            code,
-            end_name=end_name,
-            style_raw=style_raw,
-            join_raw=join_raw,
-            length=length,
-            arc_info=arc_info,
-        )
+        _raise_plan_error(code, end_name=end_name, style_raw=style_raw, join_raw=join_raw,
+                          length=length, arc_info=arc_info)
 
     needed = int(out_needed.value)
     points = [
@@ -510,11 +451,8 @@ def check_orient(keep_pt, orig_pt, rev_pt, tol, what, keep_label):
     """Verify arc orientation via Rust; returns True if curve must be reversed."""
     global _native_calls
     orient_fn = _bindings()[5]
-    k_arr = (ctypes.c_double * 3)(float(keep_pt[0]), float(keep_pt[1]), float(keep_pt[2]))
-    o_arr = (ctypes.c_double * 3)(float(orig_pt[0]), float(orig_pt[1]), float(orig_pt[2]))
-    r_arr = (ctypes.c_double * 3)(float(rev_pt[0]), float(rev_pt[1]), float(rev_pt[2]))
     out_rev = ctypes.c_ubyte(0)
-    code = orient_fn(k_arr, o_arr, r_arr, float(tol), ctypes.byref(out_rev))
+    code = orient_fn(_vec3(keep_pt), _vec3(orig_pt), _vec3(rev_pt), float(tol), ctypes.byref(out_rev))
     if code == _ERR_ORIENT_MISMATCH:
         d = math.dist(rev_pt, keep_pt)
         raise ValueError(

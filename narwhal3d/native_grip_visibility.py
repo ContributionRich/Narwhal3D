@@ -280,31 +280,19 @@ class GripVisibilityNative:
         cls_cap = _check_len("out_row_classes", row_n)
         _keep = (prev_buf, sel_buf, exp_buf, sup_buf, grip_buf, row_buf)
 
+        def addr(buf):
+            return C.addressof(buf) if buf is not None else 0
+
         for _ in range(2):
             out_shown = (C.c_uint64 * shown_cap)() if shown_cap else None
             out_sup = (C.c_uint64 * sup_cap)() if sup_cap else None
             out_ret = (_GripKey * ret_cap)() if ret_cap else None
             out_cls = (C.c_uint8 * cls_cap)() if cls_cap else None
             req = _Request(
-                revision=self._rev,
-                pane=pane_id or 0,
-                print_pane=print_pane_id or 0,
-                flags=flags,
-                reserved=0,
-                prev_selection_ptr=prev_ptr, prev_selection_len=prev_n,
-                selection_ptr=sel_ptr, selection_len=sel_n,
-                explicit_ptr=exp_ptr, explicit_len=exp_n,
-                suppressed_ptr=sup_ptr, suppressed_len=sup_n,
-                selected_grips_ptr=grip_ptr, selected_grips_len=grip_n,
-                rows_ptr=row_ptr, rows_len=row_n,
-                out_shown_ptr=C.addressof(out_shown) if out_shown is not None else 0,
-                out_shown_cap=shown_cap,
-                out_suppressed_ptr=C.addressof(out_sup) if out_sup is not None else 0,
-                out_suppressed_cap=sup_cap,
-                out_retained_grips_ptr=C.addressof(out_ret) if out_ret is not None else 0,
-                out_retained_grips_cap=ret_cap,
-                out_row_classes_ptr=C.addressof(out_cls) if out_cls is not None else 0,
-                out_row_classes_cap=cls_cap,
+                self._rev, pane_id or 0, print_pane_id or 0, flags, 0,
+                prev_ptr, prev_n, sel_ptr, sel_n, exp_ptr, exp_n, sup_ptr, sup_n,
+                grip_ptr, grip_n, row_ptr, row_n, addr(out_shown), shown_cap,
+                addr(out_sup), sup_cap, addr(out_ret), ret_cap, addr(out_cls), cls_cap,
             )
             reply = _Reply()
             st = int(self._lib.narwhal_ui_grip_visibility_update(
@@ -312,12 +300,10 @@ class GripVisibilityNative:
                 C.byref(reply), C.sizeof(_Reply),
             ))
             if st == STATUS_OK:
-                shown_out = [int(out_shown[i]) for i in range(int(reply.shown_len))] if out_shown else []
-                sup_out = [int(out_sup[i]) for i in range(int(reply.suppressed_len))] if out_sup else []
-                ret_out = [
-                    (int(out_ret[i].object_id), int(out_ret[i].grip_index))
-                    for i in range(int(reply.retained_grips_len))
-                ] if out_ret else []
+                shown_out = [int(v) for v in out_shown[:int(reply.shown_len)]] if out_shown else []
+                sup_out = [int(v) for v in out_sup[:int(reply.suppressed_len)]] if out_sup else []
+                ret_out = [(int(k.object_id), int(k.grip_index))
+                           for k in out_ret[:int(reply.retained_grips_len)]] if out_ret else []
                 cls_out = bytes(out_cls[: int(reply.row_classes_len)]) if out_cls else b""
                 return shown_out, sup_out, ret_out, bool(reply.print_pane_suppressed), cls_out
             if st == STATUS_ERR_SHORT:

@@ -312,7 +312,8 @@ def filter_layer_indices(names, query):
     return [int(out[i]) for i in range(int(out_count.value))]
 
 
-def _interact(req):
+def _interact(op, flags=0, last_click_row=-1, **fields):
+    req = LayersInteractRequest(op=op, flags=flags, last_click_row=last_click_row, **fields)
     rep = LayersInteractReply()
     rc = library().narwhal_ui_layers_panel_interact(
         C.byref(req), C.sizeof(req), C.byref(rep), C.sizeof(rep),
@@ -322,70 +323,62 @@ def _interact(req):
     return rep
 
 
+def _grid(row_index, column_index, row_count, column_count):
+    return dict(row_index=int(row_index), column_index=int(column_index),
+                row_count=int(row_count), column_count=int(column_count))
+
+
 def press(row_index, column_index, row_count, column_count, now, last_click_time,
           last_click_row, double_click_seconds, is_editing):
-    flags = INTERACT_FLAG_ACTIVE if is_editing else 0
-    rep = _interact(LayersInteractRequest(
-        INTERACT_OP_PRESS, flags, int(row_index), int(column_index), int(row_count),
-        int(column_count), 0, 0, float(now), float(last_click_time),
+    rep = _interact(
+        INTERACT_OP_PRESS, INTERACT_FLAG_ACTIVE if is_editing else 0,
         -1 if last_click_row is None else int(last_click_row),
-        float(double_click_seconds), 0.0, 0.0, 0.0, 0.0,
-    ))
+        now=float(now), last_click_time=float(last_click_time),
+        double_click_seconds=float(double_click_seconds),
+        **_grid(row_index, column_index, row_count, column_count),
+    )
     new_row = None if rep.new_last_click_row < 0 else int(rep.new_last_click_row)
     return (int(rep.action), bool(rep.flags & PRESS_FLAG_COMMIT_RENAME_FIRST),
             (rep.new_last_click_time, new_row))
 
 
 def click(row_index, column_index, row_count, column_count):
-    rep = _interact(LayersInteractRequest(
-        INTERACT_OP_CLICK, 0, int(row_index), int(column_index), int(row_count),
-        int(column_count), 0, 0, 0.0, 0.0, -1, 0.0, 0.0, 0.0, 0.0, 0.0,
-    ))
-    return int(rep.action)
+    return int(_interact(INTERACT_OP_CLICK, **_grid(row_index, column_index, row_count, column_count)).action)
+
+
+def _key(op, active, kind, shift):
+    flags = (INTERACT_FLAG_ACTIVE if active else 0) | (INTERACT_FLAG_SHIFT if shift else 0)
+    rep = _interact(op, flags, key_kind=_KEY_KINDS.get(kind, 0))
+    return int(rep.action), int(rep.flags)
 
 
 def rename_key(is_editing, kind, shift=False):
-    flags = (INTERACT_FLAG_ACTIVE if is_editing else 0) | (INTERACT_FLAG_SHIFT if shift else 0)
-    rep = _interact(LayersInteractRequest(
-        INTERACT_OP_RENAME_KEY, flags, 0, 0, 0, 0, _KEY_KINDS.get(kind, 0), 0,
-        0.0, 0.0, -1, 0.0, 0.0, 0.0, 0.0, 0.0,
-    ))
-    return int(rep.action), int(rep.flags)
+    return _key(INTERACT_OP_RENAME_KEY, is_editing, kind, shift)
 
 
 def search_key(is_focused, kind, shift=False):
-    flags = (INTERACT_FLAG_ACTIVE if is_focused else 0) | (INTERACT_FLAG_SHIFT if shift else 0)
-    rep = _interact(LayersInteractRequest(
-        INTERACT_OP_SEARCH_KEY, flags, 0, 0, 0, 0, _KEY_KINDS.get(kind, 0), 0,
-        0.0, 0.0, -1, 0.0, 0.0, 0.0, 0.0, 0.0,
-    ))
-    return int(rep.action), int(rep.flags)
+    return _key(INTERACT_OP_SEARCH_KEY, is_focused, kind, shift)
 
 
 def scroll_step(offset, max_offset, direction, row_h):
-    rep = _interact(LayersInteractRequest(
-        INTERACT_OP_SCROLL_STEP, 0, 0, 0, 0, 0, 0, 0, 0.0, 0.0, -1, 0.0,
-        float(offset), float(max_offset), float(direction), float(row_h),
-    ))
-    return rep.new_offset
+    return _interact(INTERACT_OP_SCROLL_STEP, offset=float(offset), max_offset=float(max_offset),
+                     direction=float(direction), row_h=float(row_h)).new_offset
+
+
+_FIELD_EDITS = {
+    KEY_ACTION_BACKSPACE: lambda f, sel, ch: f.backspace(),
+    KEY_ACTION_DELETE: lambda f, sel, ch: f.delete(),
+    KEY_ACTION_SELECT_ALL: lambda f, sel, ch: f.select_all(),
+    KEY_ACTION_MOVE_LEFT: lambda f, sel, ch: f.move(-1, select=sel),
+    KEY_ACTION_MOVE_RIGHT: lambda f, sel, ch: f.move(1, select=sel),
+    KEY_ACTION_HOME: lambda f, sel, ch: f.home(select=sel),
+    KEY_ACTION_END: lambda f, sel, ch: f.end(select=sel),
+    KEY_ACTION_INSERT: lambda f, sel, ch: f.insert(ch),
+}
 
 
 def apply_field_edit(field, action, flags, char=""):
     """Apply a Rust-classified TextField editing action to the persistent editor."""
-    sel = bool(flags & KEY_FLAG_SELECT)
-    if action == KEY_ACTION_BACKSPACE:
-        field.backspace()
-    elif action == KEY_ACTION_DELETE:
-        field.delete()
-    elif action == KEY_ACTION_SELECT_ALL:
-        field.select_all()
-    elif action == KEY_ACTION_MOVE_LEFT:
-        field.move(-1, select=sel)
-    elif action == KEY_ACTION_MOVE_RIGHT:
-        field.move(1, select=sel)
-    elif action == KEY_ACTION_HOME:
-        field.home(select=sel)
-    elif action == KEY_ACTION_END:
-        field.end(select=sel)
-    elif action == KEY_ACTION_INSERT:
-        field.insert(char)
+    edit = _FIELD_EDITS.get(action)
+    if edit is not None:
+        edit(field, bool(flags & KEY_FLAG_SELECT), char)

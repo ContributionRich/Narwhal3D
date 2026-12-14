@@ -159,22 +159,8 @@ def popup_paint_snapshot(
 
     encoded_colors, opaque_map = _encode_theme_colors(theme)
     req = _PaintRequest(
-        layout_revision=rev,
-        expected_layout_revision=exp_rev,
-        window_id=win_id,
-        region_bounds=_require_rect4(region_bounds, 'region_bounds'),
-        scale=s,
-        chip_radius=float(theme['chip_radius']),
-        menu_bg=encoded_colors['menu_bg'],
-        border_strong=encoded_colors['border_strong'],
-        border=encoded_colors['border'],
-        accent=encoded_colors['accent'],
-        text=encoded_colors['text'],
-        text_muted=encoded_colors['text_muted'],
-        text_disabled=encoded_colors['text_disabled'],
-        bar_text_strong=encoded_colors['bar_text_strong'],
-        danger_normal=encoded_colors['danger_normal'],
-        danger_selected=encoded_colors['danger_selected'],
+        rev, exp_rev, win_id, _require_rect4(region_bounds, 'region_bounds'), s,
+        float(theme['chip_radius']), *(encoded_colors[k] for k in _THEME_SLOTS),
     )
 
     strings = bytearray()
@@ -204,29 +190,12 @@ def popup_paint_snapshot(
             sc_width = float(measure_shortcut(shortcut)) if shortcut else 0.0
             if not math.isfinite(sc_width) or sc_width < 0.0:
                 raise ValueError('shortcut width must be finite and non-negative')
-            flags = 0
-            if row.get('separator'):
-                flags |= ROW_FLAG_SEPARATOR
-            if row.get('enabled', True):
-                flags |= ROW_FLAG_ENABLED
-            if row.get('children'):
-                flags |= ROW_FLAG_HAS_CHILDREN
-            if row.get('action') is not None:
-                flags |= ROW_FLAG_HAS_ACTION
-            if row.get('danger'):
-                flags |= ROW_FLAG_DANGER
-            if row.get('checked'):
-                flags |= ROW_FLAG_CHECKED
-            row_list.append(_PaintRow(
-                rect=_require_rect4(row_rects[idx], 'row rect'),
-                shortcut_width=sc_width,
-                label_off=label_off,
-                label_len=label_len,
-                shortcut_off=sc_off,
-                shortcut_len=sc_len,
-                flags=flags,
-                reserved=0,
-            ))
+            flags = sum(bit for bit, on in (
+                (ROW_FLAG_SEPARATOR, row.get('separator')), (ROW_FLAG_ENABLED, row.get('enabled', True)),
+                (ROW_FLAG_HAS_CHILDREN, row.get('children')), (ROW_FLAG_HAS_ACTION, row.get('action') is not None),
+                (ROW_FLAG_DANGER, row.get('danger')), (ROW_FLAG_CHECKED, row.get('checked'))) if on)
+            row_list.append(_PaintRow(_require_rect4(row_rects[idx], 'row rect'), sc_width,
+                                      label_off, label_len, sc_off, sc_len, flags, 0))
         t_off, t_len = push_str(panel.title)
         p_flags = 0
         up_rect = _Rect4(0.0, 0.0, 0.0, 0.0)
@@ -244,19 +213,9 @@ def popup_paint_snapshot(
                 raise ValueError('panel.selected must be None or an int in 0..len(rows)-1')
             sel = panel.selected
         panel_list.append(_PaintPanel(
-            row_start=row_start,
-            row_count=len(rows),
-            selected=sel,
-            rect=_require_rect4(panel.rect, 'panel.rect'),
-            body=_require_rect4(panel.body, 'panel.body'),
-            up=up_rect,
-            down=down_rect,
-            offset=float(panel.offset),
-            max_scroll=float(panel.max_scroll),
-            title_off=t_off,
-            title_len=t_len,
-            flags=p_flags,
-            reserved=0,
+            row_start, len(rows), sel, _require_rect4(panel.rect, 'panel.rect'),
+            _require_rect4(panel.body, 'panel.body'), up_rect, down_rect, float(panel.offset),
+            float(panel.max_scroll), t_off, t_len, p_flags, 0,
         ))
 
     p_buf = (_PaintPanel * len(panel_list))(*panel_list) if panel_list else None
@@ -266,14 +225,10 @@ def popup_paint_snapshot(
 
     needed_items = C.c_size_t(0)
     needed_text = C.c_size_t(0)
+    inputs = (C.byref(req), C.sizeof(req), p_buf, len(panel_list), r_buf, len(row_list),
+              s_ptr, len(s_bytes))
     rc = lib.narwhal_ui_popup_paint_snapshot(
-        C.byref(req), C.sizeof(req),
-        p_buf, len(panel_list),
-        r_buf, len(row_list),
-        s_ptr, len(s_bytes),
-        None, 0, C.byref(needed_items),
-        None, 0, C.byref(needed_text),
-    )
+        *inputs, None, 0, C.byref(needed_items), None, 0, C.byref(needed_text))
     if rc == 0 and needed_items.value == 0:
         return []
     if rc != 3:
@@ -286,13 +241,8 @@ def popup_paint_snapshot(
     got_items = C.c_size_t(0)
     got_text = C.c_size_t(0)
     rc = lib.narwhal_ui_popup_paint_snapshot(
-        C.byref(req), C.sizeof(req),
-        p_buf, len(panel_list),
-        r_buf, len(row_list),
-        s_ptr, len(s_bytes),
-        out_items, needed_items.value, C.byref(got_items),
-        out_text, needed_text.value, C.byref(got_text),
-    )
+        *inputs, out_items, needed_items.value, C.byref(got_items),
+        out_text, needed_text.value, C.byref(got_text))
     if rc != 0:
         raise RuntimeError(f'narwhal_ui_popup_paint_snapshot failed ({rc})')
     raw_text = out_text.raw[:got_text.value] if out_text is not None else b''
@@ -302,14 +252,6 @@ def popup_paint_snapshot(
         text = raw_text[it.text_off:it.text_off + it.text_len].decode('utf-8') if it.text_len else ''
         c_tup = tuple(it.color)
         b_tup = tuple(it.border_color)
-        result.append((
-            it.kind,
-            tuple(it.rect),
-            (it.origin[0], it.origin[1]),
-            it.font_size,
-            it.radius,
-            opaque_map.get(c_tup, c_tup),
-            opaque_map.get(b_tup, b_tup),
-            text,
-        ))
+        result.append((it.kind, tuple(it.rect), (it.origin[0], it.origin[1]), it.font_size,
+                       it.radius, opaque_map.get(c_tup, c_tup), opaque_map.get(b_tup, b_tup), text))
     return result
