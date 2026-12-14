@@ -47,7 +47,8 @@ COMMAND_EXPORTS = ("nc_abi_version", "nc_session_count", "nc_session_create",
                    # Command controller (#206): exports 15-16.
                    "nc_controller_begin", "nc_controller_report",
                    # Selection family (#223): exports 17-18.
-                   "nc_selection_compute", "nc_selection_report")
+                   "nc_selection_compute", "nc_selection_report",
+                   "nc_mode_plan")
 REGISTRY_EXPORTS = ("narwhal_object_observation_abi", "narwhal_object_registry_abi",
                     "narwhal_object_registry_json", "narwhal_object_registry_observe")
 # Historical Windows exports plus required additive load/save job exports; synthetic PE qualification only.
