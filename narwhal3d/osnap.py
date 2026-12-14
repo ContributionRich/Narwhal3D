@@ -853,35 +853,6 @@ def _refine_near(target, point):
     return point
 
 
-def _near_on_screen(target, project, mouse):
-    """`Near` measured on screen: the curve point whose projection is nearest the mouse.
-
-    Found on the projected polyline, lifted back to 3-D by the segment parameter, then
-    made exact on the real curve when the target carries one.
-    """
-    pts = tuple(target.points or ())
-    if len(pts) < 2:
-        return None
-    proj = [project(q) for q in pts]
-    best3, best_d = None, math.inf
-    mx, my = mouse
-    for i in range(len(pts) - 1):
-        a, b = proj[i], proj[i + 1]
-        if a is None or b is None:
-            continue
-        dx, dy = b[0] - a[0], b[1] - a[1]
-        den = dx * dx + dy * dy
-        t = 0.0 if den <= 0.0 else max(0.0, min(1.0, ((mx - a[0]) * dx
-                                                     + (my - a[1]) * dy) / den))
-        d = math.hypot(a[0] + dx * t - mx, a[1] + dy * t - my)
-        if d < best_d:
-            p0, p1 = pts[i], pts[i + 1]
-            best_d = d
-            best3 = (p0[0] + (p1[0] - p0[0]) * t, p0[1] + (p1[1] - p0[1]) * t,
-                     p0[2] + (p1[2] - p0[2]) * t)
-    return None if best3 is None else _refine_near(target, best3)
-
-
 def _native_dynamic_scored(targets, wanted, base, mouse, radius_px,
                            project_distance_batch):
     """The `Perp`, `Tan` and `Int` snaps within `radius_px`, scored in pixels by
@@ -1002,26 +973,29 @@ def best_on_screen(targets, cursor, modes, project, radius_px, plane=None, *,
         native_static = False
     if NEAR in wanted:
         near_targets = [target for target in targets if not target.is_point]
-        coarse = None
-        if project_near_batch is not None and near_targets:
-            try:
-                coarse = tuple(project_near_batch(
-                    tuple(target.points for target in near_targets), mouse))
-                if len(coarse) != len(near_targets):
-                    raise ValueError("projected Near batch length mismatch")
-                for point in coarse:
-                    if point is not None and (len(point) != 3
-                                              or not all(math.isfinite(float(value))
-                                                         for value in point)):
-                        raise ValueError("projected Near points must be finite XYZ")
-            except _NATIVE_REFUSALS:
-                raise
-            except Exception:  # noqa: BLE001 -- complete scalar Near fallback
-                coarse = None
-        if coarse is None:
-            near_points = [(_near_on_screen(target, project, mouse), target)
-                           for target in near_targets]
-        else:
+        near_points = []
+        if near_targets:
+            # Near is measured on screen by the selection core only. The scalar
+            # Python twin was retired (ledger: osnap-near-scalar); a caller without
+            # the batch, or a batch that fails its contract, is refused by name.
+            if project_near_batch is None:
+                raise native_selection.SelectionCoreUnavailable(
+                    "Near osnap requires project_near_batch (native selection core)")
+            coarse = project_near_batch(
+                tuple(target.points for target in near_targets), mouse)
+            if coarse is None:
+                raise native_selection.SelectionCoreUnavailable(
+                    "native projected Near batch unavailable")
+            coarse = tuple(coarse)
+            if len(coarse) != len(near_targets):
+                raise native_selection.SelectionCoreFault(
+                    "projected Near batch length mismatch")
+            for point in coarse:
+                if point is not None and (len(point) != 3
+                                          or not all(math.isfinite(float(value))
+                                                     for value in point)):
+                    raise native_selection.SelectionCoreFault(
+                        "projected Near points must be finite XYZ")
             near_points = [(None if point is None else _refine_near(target, point), target)
                            for point, target in zip(coarse, near_targets)]
         for point, target in near_points:
