@@ -600,7 +600,7 @@ fn main() {
         report["steps"]["direct_abi"]["command"],
         "Rust typed C ABI probe"
     );
-    assert_eq!(report["steps"].as_object().unwrap().len(), 23);
+    assert_eq!(report["steps"].as_object().unwrap().len(), 24);
     assert_eq!(
         report["steps"]["adapter"]["manifest"],
         json!(["spike/test_native_calc.py"])
