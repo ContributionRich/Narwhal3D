@@ -1191,6 +1191,15 @@ uint32_t narwhal_ui_right_dock_hit(
 uint32_t narwhal_ui_display_panel_layout(
     const NarwhalDisplayLayoutInput *input, NarwhalDisplayLayout *out,
     double *modes, double *viewports);
+/* Print Dialog ABI 1 (A4 #3): Print dialog column/row/button/preview layout, open-list
+ * placement, hit test, notes box, page sheet and preview polylines. `op` 0 text width,
+ * 1 layout, 2 dropdown, 3 hit, 4 notes, 5 page rect, 6 preview lines; UTF-8 JSON in and
+ * out. Status: 0 OK, 1 ERR_ARG (bad op/pointer/JSON/schema or non-finite number; nothing
+ * written), 3 ERR_SHORT (needed bytes written to *required_out only). */
+uint32_t narwhal_ui_print_dialog_abi(void);
+uint32_t narwhal_ui_print_dialog_call(
+    uint32_t op, const uint8_t *input, size_t input_len, uint8_t *out, size_t out_cap,
+    size_t *required_out);
 /* BRep Preview ABI 1 (#827): the display-only prospective wireframe of one BRep
  * part whose subobject (kind 0 vertex, 1 edge, 2 face; `index`) is dragged by
  * `delta`. Edges and faces are grouped by `count + 1` offsets (faces: nine values

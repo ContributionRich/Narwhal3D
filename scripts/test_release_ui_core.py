@@ -147,6 +147,8 @@ EXPORTS = ('narwhal_editor_abi',
  'narwhal_ui_preview_pass_abi',
  'narwhal_ui_preview_pass_build',
  'narwhal_ui_preview_pass_color',
+ 'narwhal_ui_print_dialog_abi',
+ 'narwhal_ui_print_dialog_call',
  'narwhal_ui_rebuild_popup_abi',
  'narwhal_ui_rebuild_popup_call',
  'narwhal_ui_rebuild_popup_create',
@@ -327,7 +329,9 @@ class UiPackaging(unittest.TestCase):
             "narwhal_ui_core", "itoa", "memchr", "proc-macro2", "quote", "serde",
             "serde_core", "serde_derive", "serde_json", "syn", "unicode-ident", "zmij"})
         manifest = tomllib.loads((ROOT / "native/ui_core/Cargo.toml").read_text())
-        self.assertEqual(manifest.get("dependencies"), {"serde_json": "=1.0.154"})
+        # float_roundtrip: JSON ABIs (print dialog) need exact f64 parsing; no new crate.
+        self.assertEqual(manifest.get("dependencies"), {"serde_json": {
+            "version": "=1.0.154", "features": ["float_roundtrip"]}})
         self.assertNotIn("dev-dependencies", manifest)
         self.assertEqual((ROOT / "native/ui_core/LICENSE").read_bytes(),
                          (ROOT / "licenses/GPL-3.0-or-later.txt").read_bytes())
