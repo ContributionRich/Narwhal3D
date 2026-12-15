@@ -12,6 +12,10 @@ description = "Native acceleration core for Narwhal 3D's pure interchange and pa
 default = ["c-abi"]
 c-abi = []
 
+[dependencies]
+# Flate for PDF content/object streams (pure Rust, MIT/Apache-2.0; same pin as application_core).
+flate2 = { version = "=1.1.10", default-features = false, features = ["rust_backend"] }
+
 [lib]
 name = "narwhal_pure_core"
 crate-type = ["cdylib", "rlib"]

@@ -1,4 +1,8 @@
 //! Packed command-name search for the interactive command line.
+//!
+//! The only implementation of command-name matching: names and queries are UTF-8,
+//! case folding is Unicode default lower-casing (the same mapping as Python's
+//! `str.lower`), and fuzzy positions and name lengths count code points.
 
 const ERR_NULL: i32 = -1;
 const ERR_INPUT: i32 = -2;
@@ -15,7 +19,7 @@ fn admitted(query_len: usize, names_concat_len: usize, name_count: usize) -> boo
 }
 
 struct Names<'a> {
-    values: Vec<&'a [u8]>,
+    values: Vec<&'a str>,
 }
 
 unsafe fn prepare<'a>(
@@ -34,10 +38,7 @@ unsafe fn prepare<'a>(
         if end > bytes.len() {
             return Err(ERR_INPUT);
         }
-        let value = &bytes[offset..end];
-        if !value.is_ascii() {
-            return Err(ERR_INPUT);
-        }
+        let value = std::str::from_utf8(&bytes[offset..end]).map_err(|_| ERR_INPUT)?;
         values.push(value);
         offset = end;
     }
@@ -47,11 +48,15 @@ unsafe fn prepare<'a>(
     Ok(Names { values })
 }
 
-fn lower(value: &[u8]) -> Vec<u8> {
-    value.iter().map(u8::to_ascii_lowercase).collect()
+fn lower(value: &str) -> String {
+    if value.is_ascii() {
+        value.to_ascii_lowercase()
+    } else {
+        value.to_lowercase()
+    }
 }
 
-fn prefix_rank(name: &[u8], query: &[u8], query_low: &[u8], low: &[u8]) -> u8 {
+fn prefix_rank(name: &str, query: &str, query_low: &str, low: &str) -> u8 {
     if low == query_low {
         0
     } else if name.starts_with(query) {
@@ -64,12 +69,12 @@ fn prefix_rank(name: &[u8], query: &[u8], query_low: &[u8], low: &[u8]) -> u8 {
 /// Orders entries that already match the prefix. Each rank is computed once; the
 /// original index is the final key, so the order is total even for duplicate names.
 fn ranked_prefix(
-    query: &[u8],
-    query_low: &[u8],
+    query: &str,
+    query_low: &str,
     names: &Names<'_>,
-    entries: Vec<(usize, &[u8])>,
+    entries: Vec<(usize, &str)>,
 ) -> Vec<usize> {
-    let mut keyed: Vec<(u8, &[u8], usize)> = entries
+    let mut keyed: Vec<(u8, &str, usize)> = entries
         .into_iter()
         .map(|(index, low)| {
             (
@@ -83,30 +88,34 @@ fn ranked_prefix(
     keyed.into_iter().map(|(_, _, index)| index).collect()
 }
 
-fn prefix_indices(query: &[u8], names: &Names<'_>) -> Vec<usize> {
+fn prefix_indices(query: &str, names: &Names<'_>) -> Vec<usize> {
     let query_low = lower(query);
-    let hits: Vec<(usize, Vec<u8>)> = names
+    let hits: Vec<(usize, String)> = names
         .values
         .iter()
         .enumerate()
-        .filter(|(_, name)| {
-            name.len() >= query.len() && name[..query.len()].eq_ignore_ascii_case(query)
-        })
         .map(|(index, name)| (index, lower(name)))
+        .filter(|(_, low)| low.starts_with(query_low.as_str()))
         .collect();
-    let entries: Vec<(usize, &[u8])> = hits
+    let entries: Vec<(usize, &str)> = hits
         .iter()
-        .map(|(index, low)| (*index, low.as_slice()))
+        .map(|(index, low)| (*index, low.as_str()))
         .collect();
     ranked_prefix(query, &query_low, names, entries)
 }
 
-fn fuzzy_score(query_low: &[u8], name_low: &[u8]) -> Option<(usize, usize)> {
+/// Greedy left-to-right subsequence match, in code points: `(first, span)` of the
+/// matched positions, or `None` when `query_low` is not a subsequence. OURS: the
+/// reference application does not define "how closely they match".
+fn fuzzy_score(query_low: &str, name_low: &str) -> Option<(usize, usize)> {
+    let name_low: Vec<char> = name_low.chars().collect();
     let mut start = 0usize;
     let mut first = None;
     let mut last = 0usize;
-    for wanted in query_low {
-        let relative = name_low[start..].iter().position(|value| value == wanted)?;
+    for wanted in query_low.chars() {
+        let relative = name_low[start..]
+            .iter()
+            .position(|&value| value == wanted)?;
         last = start + relative;
         first.get_or_insert(last);
         start = last + 1;
@@ -115,20 +124,25 @@ fn fuzzy_score(query_low: &[u8], name_low: &[u8]) -> Option<(usize, usize)> {
     Some((first, last - first + 1))
 }
 
-fn fuzzy_indices(query: &[u8], names: &Names<'_>, usage: &[i64]) -> (Vec<usize>, Vec<usize>) {
+fn fuzzy_indices(query: &str, names: &Names<'_>, usage: &[i64]) -> (Vec<usize>, Vec<usize>) {
     let query_low = lower(query);
-    let lowered: Vec<Vec<u8>> = names.values.iter().map(|name| lower(name)).collect();
-    let exact_entries: Vec<(usize, &[u8])> = lowered
+    let lowered: Vec<String> = names.values.iter().map(|name| lower(name)).collect();
+    let exact_entries: Vec<(usize, &str)> = lowered
         .iter()
         .enumerate()
-        .filter(|(_, low)| low.starts_with(&query_low))
-        .map(|(index, low)| (index, low.as_slice()))
+        .filter(|(_, low)| low.starts_with(query_low.as_str()))
+        .map(|(index, low)| (index, low.as_str()))
         .collect();
     let exact = ranked_prefix(query, &query_low, names, exact_entries);
+    let char_len: Vec<usize> = names
+        .values
+        .iter()
+        .map(|name| name.chars().count())
+        .collect();
     let mut inexact: Vec<(usize, usize, usize)> = lowered
         .iter()
         .enumerate()
-        .filter(|(_, name)| !name.starts_with(&query_low))
+        .filter(|(_, name)| !name.starts_with(query_low.as_str()))
         .filter_map(|(index, name)| {
             fuzzy_score(&query_low, name).map(|(first, span)| (index, first, span))
         })
@@ -139,7 +153,7 @@ fn fuzzy_indices(query: &[u8], names: &Names<'_>, usage: &[i64]) -> (Vec<usize>,
                 .cmp(&right_first)
                 .then_with(|| left_span.cmp(&right_span))
                 .then_with(|| usage[right].cmp(&usage[left]))
-                .then_with(|| names.values[left].len().cmp(&names.values[right].len()))
+                .then_with(|| char_len[left].cmp(&char_len[right]))
                 .then_with(|| lowered[left].cmp(&lowered[right]))
                 .then_with(|| left.cmp(&right))
         },
@@ -180,8 +194,10 @@ pub unsafe extern "C" fn narwhal_pure_core_command_prefix(
         return ERR_SIZE;
     }
     let query = match crate::checked_slice(query, query_len) {
-        Some(value) if value.is_ascii() => value,
-        Some(_) => return ERR_INPUT,
+        Some(value) => match std::str::from_utf8(value) {
+            Ok(text) => text,
+            Err(_) => return ERR_INPUT,
+        },
         None => return ERR_NULL,
     };
     let names = match prepare(names_concat, names_concat_len, name_lens, name_count) {
@@ -236,8 +252,10 @@ pub unsafe extern "C" fn narwhal_pure_core_command_fuzzy(
         return ERR_SIZE;
     }
     let query = match crate::checked_slice(query, query_len) {
-        Some(value) if value.is_ascii() => value,
-        Some(_) => return ERR_INPUT,
+        Some(value) => match std::str::from_utf8(value) {
+            Ok(text) => text,
+            Err(_) => return ERR_INPUT,
+        },
         None => return ERR_NULL,
     };
     let names = match prepare(names_concat, names_concat_len, name_lens, name_count) {
@@ -289,12 +307,12 @@ mod tests {
         let (concat, lens, names) = names_fixture();
         let prepared = unsafe { prepare(concat.as_ptr(), concat.len(), lens.as_ptr(), lens.len()) }
             .expect("fixture");
-        let got: Vec<&str> = prefix_indices(b"Li", &prepared)
+        let got: Vec<&str> = prefix_indices("Li", &prepared)
             .into_iter()
             .map(|index| names[index])
             .collect();
         assert_eq!(got, vec!["Limit", "Line", "LinearDimension", "line"]);
-        let exact: Vec<&str> = prefix_indices(b"line", &prepared)
+        let exact: Vec<&str> = prefix_indices("line", &prepared)
             .into_iter()
             .map(|index| names[index])
             .collect();
@@ -313,7 +331,7 @@ mod tests {
         let prepared = unsafe { prepare(concat.as_ptr(), concat.len(), lens.as_ptr(), lens.len()) }
             .expect("fixture");
         let usage = [0_i64, 5, 99, 0];
-        let (exact, inexact) = fuzzy_indices(b"ab", &prepared, &usage);
+        let (exact, inexact) = fuzzy_indices("ab", &prepared, &usage);
         assert_eq!(exact, vec![2]);
         assert_eq!(inexact, vec![1, 3, 0]);
 
@@ -326,7 +344,7 @@ mod tests {
         let lens: Vec<i64> = names.iter().map(|name| name.len() as i64).collect();
         let prepared = unsafe { prepare(concat.as_ptr(), concat.len(), lens.as_ptr(), lens.len()) }
             .expect("fixture");
-        assert_eq!(fuzzy_indices(b"ae", &prepared, &[0, 0]).1, vec![0, 1]);
+        assert_eq!(fuzzy_indices("ae", &prepared, &[0, 0]).1, vec![0, 1]);
     }
 
     #[test]

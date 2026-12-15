@@ -985,7 +985,7 @@ pub struct SvgImportPlan {
     pub items: Vec<PlanItem>,
 }
 
-fn cubic_is_straight(b: &[f64; 8]) -> bool {
+pub(crate) fn cubic_is_straight(b: &[f64; 8]) -> bool {
     let (p0x, p0y) = (b[0], b[1]);
     let (c1x, c1y) = (b[2], b[3]);
     let (c2x, c2y) = (b[4], b[5]);

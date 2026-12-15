@@ -32,8 +32,6 @@ def _default_library() -> Path:
     name = (
         "narwhal_automation.dll"
         if sys.platform == "win32"
-        else "libnarwhal_automation.dylib"
-        if sys.platform == "darwin"
         else "libnarwhal_automation.so"
     )
     candidate = ROOT / "native/automation_core/target/debug" / name

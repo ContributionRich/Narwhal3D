@@ -4,6 +4,7 @@ from __future__ import annotations
 from collections import OrderedDict
 import contextlib
 from copy import deepcopy
+import base64
 import hashlib
 import importlib
 import json
@@ -23,6 +24,10 @@ from .document_compat import schema1_volume
 
 FORMAT = "Narwhal 3D Document"
 SCHEMA = 1
+#: Schema 2 = schema 1 + `native_master_ref` recipes, each resolving to its OWN object's
+#: `masters/<uuid>.brep` member by sha256. Written only when a ref is actually kept, so a
+#: file without one stays readable by schema-1 builds.
+SCHEMA_REF = 2
 EXTENSION = ".narwhal"
 MASTER_ENCODING = "OCCT BinTools"
 MASTER_DIGEST_KEY = "Narwhal3D:NativeMasterSHA256"
@@ -71,17 +76,20 @@ def _shape_summary_contract():
 
 
 def _shape_record(file_object, shape, member: str, digest: str, *,
-                  reuse_save_summary: bool = False) -> dict:
+                  reuse_save_summary: bool = False, summary_contract=None) -> dict:
     """Measure a master; Save alone may reuse its freshly serialized SHA witness.
 
     The opt-in requires the digest of this shape's just-produced BinTools bytes.
     Arbitrary callers (including archive/load paths) always measure independently.
     Python only coordinates the native measurements; no geometry is approximated.
+    `summary_contract`: the caller's `_shape_summary_contract()` for this whole save.
+    MEASURED: recomputing it per master (runtime identity walks the loader inventory)
+    cost ~49 ms per exact solid -- 1.6 s of a 33-solid Save, on the main thread.
     """
     wrapper_type = type(shape).__name__
     key = None
     if reuse_save_summary:
-        key = (_shape_summary_contract(), digest, wrapper_type, int(shape.ShapeType().value))
+        key = (summary_contract or _shape_summary_contract(), digest, wrapper_type, int(shape.ShapeType().value))
         cached = _shape_summaries.get(key)
         if cached is not None:
             _shape_summaries.move_to_end(key)
@@ -113,11 +121,33 @@ def _shape_record(file_object, shape, member: str, digest: str, *,
         "volume": volume,
     }
     if key is not None:
-        _shape_summaries[key] = deepcopy(summary)
-        _shape_summaries.move_to_end(key)
-        while len(_shape_summaries) > MAX_SHAPE_SUMMARIES:
-            _shape_summaries.popitem(last=False)
+        _remember_summary(key, summary)
     return dict(summary, object_id=_object_uuid(file_object), member=member, sha256=digest)
+
+
+def _remember_summary(key, summary):
+    _shape_summaries[key] = deepcopy(summary)
+    _shape_summaries.move_to_end(key)
+    while len(_shape_summaries) > MAX_SHAPE_SUMMARIES:
+        _shape_summaries.popitem(last=False)
+
+
+def _remember_open_summary(contract, shape, summary):
+    """Seed Save's summary cache with a master Open has just measured IN THIS PROCESS.
+
+    MEASURED (reported 113-object file, 33 exact solids): the first Save after Open
+    re-measured every master on the main thread -- 8.0 s, 6.8 s of it the exact
+    `tight_bbox` -- although Open had measured the same shapes moments earlier. The key
+    is Save's own: this process's contract and the digest of the bytes Save itself will
+    serialize, so any later change of the master (or the runtime) misses the cache and
+    is measured afresh. Archive claims are never cached; only these local measurements.
+    """
+    _occt_version, bintools_format = _format_contract()
+    data = bytes(occt_backend.shape_to_bytes(
+        shape, triangles=False, format_version=bintools_format))
+    digest = hashlib.sha256(data).hexdigest()
+    _remember_summary((contract, digest, type(shape).__name__,
+                       int(shape.ShapeType().value)), summary)
 
 
 #: Worker refusals that mean an object's construction RECIPE can no longer be proven to
@@ -372,6 +402,10 @@ def _stage(model, target: str | os.PathLike) -> StagedSave:
         exact_total = 0
         object_ids = []
         digest_restore = []
+        member_digests = {}
+        recipe_restore = []
+        refs_kept = 0
+        summary_contract = None
         try:
             for file_object in model.file.Objects:
                 object_id = _object_uuid(file_object)
@@ -411,9 +445,20 @@ def _stage(model, target: str | os.PathLike) -> StagedSave:
                     raise NarwhalDocumentError("exact master payloads exceed 2 GiB")
                 digest = hashlib.sha256(data).hexdigest()
                 member = f"masters/{object_id}.brep"
+                if _snapshot_recipe_differs(geometry, digest):
+                    # A bare snapshot recipe (no construction history) of another
+                    # encoding: the master is the geometry, so the recipe becomes the
+                    # master's own bytes -- a ref to this member, proven by digest on Open.
+                    kernel.record_recipe(geometry, {
+                        "kind": "native_master", "encoding": "OCCT BinTools",
+                        "wrapper_type": type(master).__name__,
+                        "data": base64.b64encode(data).decode("ascii")})
                 (root / member).write_bytes(data)
+                if summary_contract is None:
+                    summary_contract = _shape_summary_contract()   # once per Save
                 records.append(_shape_record(
-                    file_object, master, member, digest, reuse_save_summary=True))
+                    file_object, master, member, digest, reuse_save_summary=True,
+                    summary_contract=summary_contract))
                 geometry = file_object.Geometry
                 getter = getattr(geometry, "GetUserString", None)
                 setter = getattr(geometry, "SetUserString", None)
@@ -423,10 +468,23 @@ def _stage(model, target: str | os.PathLike) -> StagedSave:
                 if setter(MASTER_DIGEST_KEY, digest) is False:
                     raise NarwhalDocumentError("exact proxy refused its native digest binding")
                 digest_restore.append((geometry, old))
+                member_digests[object_id] = digest
                 if len(records) > MAX_MASTERS:
                     raise NarwhalDocumentError("document has more than 10,000 exact masters")
             if len(object_ids) != len(set(object_ids)):
                 raise NarwhalDocumentError("document contains duplicate object UUIDs")
+            # A ref stays a ref only when it names this object's own member written
+            # above; any other ref (a moved snapshot, a master-less object) carries
+            # its exact bytes into the file, exactly as schema 1 always did.
+            for file_object in model.file.Objects:
+                geometry = file_object.Geometry
+                sha = kernel.recipe_ref_sha(geometry)
+                if sha is None:
+                    continue
+                if member_digests.get(_object_uuid(file_object)) == sha:
+                    refs_kept += 1
+                    continue
+                recipe_restore.append((geometry, kernel.embed_recipe(geometry)))
             document_path = root / "document.3dm"
             # The file's own object names, exactly as .3dm Save writes them.
             names_written = getattr(model, "file_names_written", None)
@@ -436,6 +494,11 @@ def _stage(model, target: str | os.PathLike) -> StagedSave:
             # Display-only preview for file managers and Recent; never fails the save.
             file_preview.attach(document_path, model)
         finally:
+            for geometry, old in recipe_restore:
+                try:
+                    geometry.SetUserString(kernel.RECIPE_KEY, old)
+                except Exception:  # noqa: BLE001
+                    pass
             for geometry, old in digest_restore:
                 try:
                     geometry.SetUserString(MASTER_DIGEST_KEY, old or "")
@@ -443,7 +506,7 @@ def _stage(model, target: str | os.PathLike) -> StagedSave:
                     pass
         manifest = {
             "format": FORMAT,
-            "schema": SCHEMA,
+            "schema": SCHEMA_REF if refs_kept else SCHEMA,
             "summary_codec": "schema1-v1",
             "document_member": "document.3dm",
             "master_encoding": MASTER_ENCODING,
@@ -529,7 +592,7 @@ def _runtime_command(script: str, root: Path) -> tuple[str, ...]:
     # The validator needs OCCT/openNURBS, not a Blender UI/process. Stay within
     # this runtime's bundled Python; never select an arbitrary PATH interpreter.
     prefix = Path(sys.prefix).resolve()
-    if sys.platform != 'darwin' and prefix.name.lower() == 'python':
+    if prefix.name.lower() == 'python':
         names = ('bin/python.exe', 'python.exe') if sys.platform == 'win32' else (f'bin/python{sys.version_info.major}.{sys.version_info.minor}',)
         bundled = next((prefix / name for name in names if (prefix / name).is_file()), None)
         if bundled is not None:
@@ -538,7 +601,6 @@ def _runtime_command(script: str, root: Path) -> tuple[str, ...]:
         project = Path(__file__).resolve().parents[1]
         candidates = (
             project.parent / "runtime" / "blender.exe",
-            project.parent / "runtime" / "Blender.app" / "Contents" / "MacOS" / "Blender",
             project / "tools" / "blender-patched" / "blender",
             project / "tools" / "blender-5.2.2-linux-x64" / "blender",
         )
@@ -786,6 +848,7 @@ def _hydrate_load(prepared):
     model.adopted = (0, [])
     objects = {_object_uuid(item): item for item in model.file.Objects}
     bindings = []
+    summary_contract = None
     replay_ids = _recipe_identity_hint(validated)
     for object_id, record in record_by_id.items():
         path = validated / f"{object_id}.brep"
@@ -860,7 +923,42 @@ def _hydrate_load(prepared):
         # receipt nor an archive digest authorizes replacing the decoded shape.
         # Retaining the constructor avoids another gp_Dir normalization on
         # every Open/Save, without redefining any persisted geometry.
-        recipe = kernel.recipe_of(proxy)
+        try:
+            # The worker proved the member hashes to record["sha256"]. A recipe that is a
+            # snapshot of exactly that member -- a schema-2 ref, or an old embedded copy --
+            # is held as a ref to it; a ref to anything else is refused by name.
+            ref_sha = kernel.recipe_ref_sha(proxy)
+            if ref_sha is not None:
+                recipe = json.loads(proxy.GetUserString(kernel.RECIPE_KEY))
+                if ref_sha != record.get("sha256"):
+                    # Never another object's or a stale value: refused by name.
+                    raise kernel.MasterRefUnresolved(
+                        f"native_master_ref {str(ref_sha)[:16]} is not this object's master")
+            else:
+                recipe = kernel.recipe_of(proxy)
+            own_snapshot = _own_native_master(recipe, record.get("sha256"))
+            if own_snapshot is not None:
+                # The ref names the member exactly as written (record["sha256"]): its
+                # bytes come from the embedded copy or the unpacked member, re-hashed.
+                original = (occt_backend.native_master_bytes(recipe) if own_snapshot == "embedded"
+                            else (prepared.payload / "masters" / f"{object_id}.brep").read_bytes())
+                kernel.register_ref_bytes(original, record.get("sha256"))
+                ref = {key: value for key, value in recipe.items() if key != "data"}
+                ref.update(kind=kernel.REF_KIND, encoding="OCCT BinTools", sha256=record["sha256"])
+                if not proxy.SetUserString(kernel.RECIPE_KEY, json.dumps(ref, sort_keys=True)):
+                    raise NarwhalDocumentError(
+                        f"exact master {object_id} recipe cannot be recorded")
+            elif ref_sha is not None:
+                recipe = kernel.recipe_of(proxy)
+            elif isinstance(recipe, dict) and recipe.get("kind") == "native_master":
+                # An old file's embedded snapshot of other bytes: same recipe, held as a
+                # verified in-process ref (Save writes it back embedded or re-based).
+                kernel.record_recipe(proxy, recipe)
+        except kernel.KernelError as exc:
+            raise NarwhalDocumentError(
+                f"exact master {object_id} recipe cannot be resolved: {exc}") from exc
+        if own_snapshot is not None:
+            recipe = kernel.recipe_of(proxy)       # the ref just recorded, resolved
         if recipe is not None and (replay_ids is None or object_id in replay_ids):
             try:
                 recipe_shape = occt_backend.from_recipe(recipe)
@@ -872,12 +970,59 @@ def _hydrate_load(prepared):
             except Exception as exc:  # noqa: BLE001
                 raise NarwhalDocumentError(
                     f"exact master {object_id} recipe identity cannot be checked: {exc}") from exc
+        if summary_contract is None:
+            summary_contract = _shape_summary_contract()
+        _remember_open_summary(summary_contract, shape, {
+            "wrapper_type": type(shape).__name__,
+            "shape_enum": int(shape.ShapeType().value),
+            "airtight": airtight, "face_types": face_types,
+            "bounds": actual_bounds, "volume": volume})
         bindings.append((file_object.Geometry, shape))
         yield None  # UI may process events between independent exact masters.
     model._native_master_bindings = tuple(bindings)
     model.rehydrated = (len(bindings), 0)
     model.last_save_warnings = []
     return model
+
+
+_IDENTITY_XFORM = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0,
+                   0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]
+
+
+def _snapshot_recipe_differs(geometry, digest):
+    """True when `geometry`'s recipe is a top-level exact snapshot (`native_master` or
+    its ref) whose bytes are not the member `digest` being written."""
+    sha = kernel.recipe_ref_sha(geometry)
+    if sha is not None:
+        return sha != digest
+    raw = geometry.GetUserString(kernel.RECIPE_KEY) or ""
+    if '"kind": "native_master"' not in raw:
+        return False
+    try:
+        recipe = json.loads(raw)
+    except ValueError:
+        return False
+    return isinstance(recipe, dict) and recipe.get("kind") == "native_master"
+
+
+def _own_native_master(recipe, sha256):
+    """"ref"/"embedded" when `recipe` is a top-level exact snapshot of exactly the bytes
+    with `sha256` and no (or the identity) transform; otherwise None."""
+    if (not isinstance(recipe, dict) or not sha256
+            or recipe.get("kind") not in ("native_master", kernel.REF_KIND)):
+        return None
+    xform = recipe.get("xform")
+    if xform and [float(v) for v in xform] != _IDENTITY_XFORM:
+        return None
+    if recipe["kind"] == kernel.REF_KIND:
+        return "ref" if recipe.get("sha256") == sha256 else None   # worker-verified member
+    try:
+        data = occt_backend.native_master_bytes(recipe)
+    except Exception:  # noqa: BLE001 -- malformed data proves nothing; replay decides
+        return None
+    if hashlib.sha256(data).hexdigest() != sha256:
+        return None
+    return "embedded"
 
 
 #: Written by the worker (document_worker.RECIPE_IDENTITY_FILE; a test holds them equal).
@@ -912,7 +1057,7 @@ def commit_masters(model) -> int:
         installed = kernel.replace_document_masters(bindings)
         # The published document's objects bind to their fresh masters (UUIDs are
         # stable across a save); a library/import candidate binds nothing.
-        model.rebind_object_masters()
+        sys.modules[type(model).__module__].claim_bindings(model)
     except Exception as exc:  # noqa: BLE001
         raise NarwhalDocumentError(f"could not commit exact master registry: {exc}") from exc
     model._native_master_bindings = None

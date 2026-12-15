@@ -1,8 +1,11 @@
-"""Host release-builder, assembler and verifier packaging contracts.
+"""Actual native-library, host packaging and source-admission contracts.
 
-Pure ABI semantics, negative controls, library admission, closure and driver
-lifecycle tests live in native/source_tools/tests/{pure_gate,pure_mutations,pure_admission}.rs.
-These tests retain only the Python release builder/assembler/verifier contracts.
+Pure ABI semantics, negative controls and driver lifecycle tests live in
+native/source_tools/tests/pure_gate.rs and pure_mutations.rs; the public-closure,
+frozen-capture and copied-library admission cases live in
+native/source_tools/tests/pure_packaging_closure.rs, and the joint-removal source
+and real-library cases in native/source_tools/tests/pure_admission.rs. These tests
+retain only what drives the Python release scripts (build) and the Python AST.
 """
 from __future__ import annotations
 
@@ -22,18 +25,12 @@ import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 import check_pure_core as gate
 import build_linux_native as linux_build
-import build_macos_native as mac_build
-import assemble_linux_release as linux_assemble
-import assemble_macos_release as mac_assemble
-import assemble_windows_release as win_assemble
-import verify_linux_release as linux_verify
-import verify_windows_release as win_verify
 
 
 ROUND23_ADDED_EXPORTS = tuple("narwhal_pure_core_"+name for name in ('vector_encode_v1', 'vector_len_v1', 'vector_copy_v1', 'vector_free_v1', 'vector_validate_v1', 'dxf_owned_abi_version', 'dxf_owned_colors', 'dxf_owned_units', 'dxf_owned_capacity', 'dxf_owned_encode', 'tween_plan_v1', 'tween_knots_v1', 'tween_lengths_v1'))
@@ -108,6 +105,9 @@ def pe_fixture(*, parser_abi=2, missing="", svg_abi=14, alias_abi=1, dxf_abi=2, 
 
 
 class PackageTests(unittest.TestCase):
+
+
+
     def test_linux_build_inventory_tracks_new_header_and_capture_bytes(self):
         paths = ("native/pure_core/tests/catenary_v2.h",
                  "native/pure_core/tests/fixtures/stl_prefix_headers.bin",
@@ -151,160 +151,11 @@ class PackageTests(unittest.TestCase):
                     linux_build.main()
             self.assertFalse((output / "bin/libnarwhal_pure_core.so").exists())
 
-    def test_linux_assembler_rejects_parser_failure(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            directory = Path(tmp)
-            for name in linux_assemble.NATIVE_COMPONENTS:
-                (directory / name).write_bytes(b"fixture")
-                (directory / name).chmod(0o755)
-            (directory / "narwhal-welcome").write_bytes(b" ".join((
-                b"--runtime is required", b"--bootstrap is required", b"NARWHAL3D_WELCOME_REQUEST",
-                b"NARWHAL3D_VERSION", b"releases?per_page=20", b"download sha256 does not match",
-                b"could not atomically replace current AppImage")))
-            doc = directory / "narwhal-document-core"
-            import verify_document_core
-            manifest = {"artifacts": [{"platform": "linux-x86_64", "size": doc.stat().st_size,
-                                      "sha256": linux_assemble.sha256_file(doc)}], "source_aggregate_sha256": "fixture"}
-            with patch.object(verify_document_core, "verify_directory", return_value=manifest), \
-                    patch.object(linux_assemble, "probe_supervisor_memory"), \
-                    patch.object(linux_assemble, "scan_runtime_glibc", return_value=((2, 28), "fixture")), \
-                    patch.object(linux_assemble, "probe_native_library_abi", return_value=1), \
-                    patch.object(linux_assemble, "probe_pure_core_parser", side_effect=ValueError("parser refused")):
-                with self.assertRaisesRegex(linux_assemble.ReleaseError, "parser refused"):
-                    linux_assemble.validate_native_components(directory, directory, directory)
-
-    def test_linux_verifier_executes_adjacent_parser(self):
-        with patch.object(linux_verify, "probe_pure_core_parser", side_effect=ValueError("parser refused")) as probe:
-            with self.assertRaisesRegex(linux_verify.VerificationError, "parser refused"):
-                linux_verify.verify_native_library_abis(Path("app"), Path("python"), {"ENV": "value"})
-            probe.assert_called_once_with(Path("app/narwhal3d/native/libnarwhal_pure_core.so"),
-                                          Path("python"), env={"ENV": "value"})
-
-    def test_linux_manifest_requires_parser_evidence(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            app = root / linux_verify.APP_ROOT_RELATIVE
-            runtime, adjacent = app / linux_verify.NATIVE_COMPONENT_RELATIVE, app / "narwhal3d/native"
-            runtime.mkdir(parents=True)
-            adjacent.mkdir(parents=True)
-            records = {"required_glibc": "2.28"}
-            for name in linux_verify.NATIVE_COMPONENTS:
-                file = runtime / name
-                file.write_bytes(name.encode())
-                records[name] = {"size": file.stat().st_size, "sha256": linux_verify.sha256_file(file)}
-                if name in linux_verify.PACKAGED_ACCELERATORS:
-                    (adjacent / name).write_bytes(file.read_bytes())
-            for name, (_, abi) in linux_verify.NATIVE_LIBRARY_ABIS.items():
-                records[name]["abi"] = abi
-            records["libnarwhal_application_core.so"].update(history_abi=1, exports=list(linux_verify.APPLICATION_CORE_EXPORTS))
-            records["narwhal-welcome"]["launch_contract"] = 1
-            pure = records["libnarwhal_pure_core.so"]
-            pure.update(gate.PURE_CORE_PARSE_IDENTITY)
-            observer = adjacent / "document-observer"
-            observer.mkdir()
-            (observer / "_narwhal_document_observer.so").write_bytes(b"observer")
-            (observer / "build.json").write_text("{}\n")
-            records["document-observer"] = {"sha256": linux_verify.sha256_file(observer / "_narwhal_document_observer.so"),
-                                            "qualification": "fixture"}
-            linux_verify.verify_native_manifest(root, records)
-            for key in ("parse_abi", "parser_exports", "reply_bytes"):
-                saved = pure.pop(key)
-                with self.assertRaisesRegex(linux_verify.VerificationError, "parser"):
-                    linux_verify.verify_native_manifest(root, records)
-                pure[key] = saved
-            linux_verify.verify_native_manifest(root, records)
-
-    def test_windows_static_identity_and_native_execution(self):
-        exports = ("narwhal_pure_core_abi_version", *gate.PURE_CORE_PARSE_EXPORTS, *gate.PURE_CORE_RETIREMENT_EXPORTS, *POLYLINE_EXPORTS)
-        identity = {"machine": "pe32plus-x86-64", "exports": exports}
-        with patch.object(win_verify, "inspect_pe_dll", return_value=identity) as inspect:
-            with patch.object(sys, "platform", "linux"), patch.object(win_verify, "probe_pure_core_parser") as probe:
-                record = win_verify.pure_core_record(Path("core.dll"))
-                self.assertEqual(record["parse_abi"], 2)
-                probe.assert_not_called()
-            self.assertEqual(inspect.call_args.kwargs["constant_exports"],
-                             {"narwhal_pure_core_abi_version": 1, "narwhal_pure_core_parse_abi": 2,
-                                  "narwhal_pure_core_calc_abi2": 2, "narwhal_pure_core_bearing_abi2": 2,
-                                  "narwhal_pure_core_coords_owned_abi1": 1,
-                                  "narwhal_pure_core_svgpath_owned_version": 14, "narwhal_pure_core_alias_identity": 1,
-                          "narwhal_pure_core_dxf_owned_abi_version": 2,
-                          "narwhal_pure_core_dxf_reader24_abi_version": 1,
-                          "narwhal_pure_core_divide_abi_version": 1})
-            with patch.object(sys, "platform", "win32"), patch.object(win_verify, "probe_pure_core_parser", side_effect=ValueError("semantic mutant")):
-                with self.assertRaisesRegex(win_verify.VerificationError, "semantic mutant"):
-                    win_verify.pure_core_record(Path("core.dll"))
-        for missing in gate.PURE_CORE_PARSE_EXPORTS:
-            with patch.object(win_verify, "inspect_pe_dll", return_value={**identity, "exports": tuple(e for e in exports if e != missing)}):
-                with self.assertRaisesRegex(win_verify.VerificationError, "parser ABI exports"):
-                    win_verify.verify_pure_core_identity(Path("old.dll"))
-
-    def test_windows_pe_missing_exports_and_wrong_parser_abi(self):
-        with tempfile.TemporaryDirectory() as tmp, patch.object(sys, "platform", "linux"):
-            path = Path(tmp) / "core.dll"
-            path.write_bytes(pe_fixture())
-            self.assertEqual(win_verify.pure_core_record(path)["parse_abi"], 2)
-            for kwargs in ({"parser_abi": 1}, {"svg_abi": 1}, {"alias_abi": 14}, {"dxf_abi": 1}, {"reader_abi": 2},
-                           *({"missing": name} for name in (*gate.PURE_CORE_PARSE_EXPORTS,*gate.PURE_CORE_RETIREMENT_EXPORTS, *POLYLINE_EXPORTS)),
-                           {"missing": "narwhal_pure_core_parse_abi"},
-                           {"missing": "narwhal_pure_core_parse_v2"}):
-                path.write_bytes(pe_fixture(**kwargs))
-                with self.assertRaises(win_verify.VerificationError):
-                    win_verify.pure_core_record(path)
-            path.write_bytes(pe_fixture())
-            self.assertEqual(win_verify.pure_core_record(path)["parse_abi"], 2)
-
-    def test_windows_manifest_parser_identity_is_rechecked(self):
-        tree = ast.parse(inspect.getsource(win_verify.verify_directory))
-        branch = next(node for node in ast.walk(tree) if isinstance(node, ast.If)
-                      and ast.unparse(node.test) == "filename == 'narwhal_pure_core.dll'")
-        code = compile(ast.Module(body=[branch], type_ignores=[]), "<windows-parser-record>", "exec")
-        expected = {"abi": 1, "parse_abi": 2, "exports": list(gate.PURE_CORE_PARSE_EXPORTS),
-                    "machine": "pe32plus-x86-64"}
-        with patch.object(win_verify, "pure_core_record", return_value=expected) as probe:
-            for field in (None, "parse_abi", "exports"):
-                record = dict(expected)
-                if field:
-                    del record[field]
-                scope = dict(vars(win_verify), filename="narwhal_pure_core.dll", path=Path("core.dll"), record=record)
-                if field:
-                    with self.assertRaisesRegex(win_verify.VerificationError, "parser manifest"):
-                        exec(code, scope)
-                else:
-                    exec(code, scope)
-            self.assertEqual(probe.call_count, 3)
-
-    def test_windows_assembly_calls_parser_gate(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            (root / "core.dll").write_bytes(b"fixture")
-            with patch.dict(win_verify.NATIVE_COMPONENT_PATHS, {"narwhal_pure_core.dll": "core.dll"}, clear=True), \
-                    patch.object(win_verify, "verify_application_core_copies"), patch.object(win_verify, "verify_application_core_source"), \
-                    patch.object(win_verify, "pure_core_record", side_effect=win_verify.VerificationError("parser refused")):
-                with self.assertRaisesRegex(win_verify.VerificationError, "parser refused"):
-                    win_assemble.native_records(root)
-
-    def test_macos_package_executes_runtime_parser(self):
-        with patch.object(mac_assemble, "probe_pure_core_parser", side_effect=ValueError("parser refused")) as probe:
-            with self.assertRaisesRegex(ValueError, "parser refused"):
-                mac_assemble.verify_pure_core(Path("app"), Path("python"))
-            probe.assert_called_once_with(Path("app/runtime/macos-arm64/bin/libnarwhal_pure_core.dylib"), Path("python"))
 
     def test_platform_entrypoints_retain_parser_and_existing_cores(self):
-        # Source wiring coverage for build/DMG entrypoints that require native OS tools.
-        for module, function, count in ((mac_build, "probe_pure_core_parser", 2),
-                                        (mac_assemble, "verify_pure_core", 2)):
-            tree = ast.parse(Path(module.__file__).read_text())
-            calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call)
-                     and isinstance(n.func, ast.Name) and n.func.id == function]
-            self.assertEqual(len(calls), count)
         script = (ROOT / "scripts/build_windows_preview.ps1").read_text()
-        self.assertIn("from verify_windows_release import pure_core_record", script)
-        self.assertIn("print(pure_core_record(Path(sys.argv[2])))", script)
-        self.assertEqual(script.count("$PureParserProbe, $NarwhalSource, $PureCoreTarget)"), 2)
-        self.assertIn("libnarwhal_ui_core.so", linux_verify.NATIVE_COMPONENTS)
-        self.assertIn("libnarwhal_application_core.so", linux_verify.NATIVE_COMPONENTS)
-        self.assertIn("narwhal_ui_core.dll", win_verify.NATIVE_COMPONENT_PATHS)
-        self.assertIn("narwhal_application_core.dll", win_verify.NATIVE_COMPONENT_PATHS)
+        # Built and packaged pure cores both pass the Rust Windows identity/probe gate.
+        self.assertEqual(script.count("@('windows-release', 'identity', 'pure-core', $PureCoreTarget)"), 2)
 
 
 class RetirementPackageTests(unittest.TestCase):
@@ -344,8 +195,6 @@ class RetirementPackageTests(unittest.TestCase):
     def test_linux_entrypoints_and_source_gate_refuse_retirement_failure(self):
         for module,method in (
             (linux_build,"test_linux_build_refuses_before_staging"),
-            (linux_assemble,"test_linux_assembler_rejects_parser_failure"),
-            (linux_verify,"test_linux_verifier_executes_adjacent_parser"),
         ):
             with self.subTest(module=module.__name__): self.assert_entrypoint_refuses(module,method)
         with patch.object(gate,"probe_pure_core_parser",return_value=gate.PURE_CORE_PARSE_IDENTITY), \
@@ -353,53 +202,8 @@ class RetirementPackageTests(unittest.TestCase):
             with self.assertRaisesRegex(gate.GateError,"retirement refused"): gate.step_direct_abi(Path("core.so"))
             probe.assert_called_once()
 
-    def test_windows_static_and_native_retirement_refusal(self):
-        exports = ("narwhal_pure_core_abi_version",*gate.PURE_CORE_PARSE_EXPORTS,*gate.PURE_CORE_RETIREMENT_EXPORTS, *POLYLINE_EXPORTS)
-        identity = {"machine":"pe32plus-x86-64","exports":exports}
-        for missing in gate.PURE_CORE_RETIREMENT_EXPORTS:
-            with self.subTest(missing=missing), patch.object(win_verify,"inspect_pe_dll",return_value={
-                    **identity,"exports":tuple(e for e in exports if e != missing)}):
-                with self.assertRaisesRegex(win_verify.VerificationError,"retirement"):
-                    win_verify.verify_pure_core_identity(Path("core.dll"))
-        with patch.object(win_verify,"inspect_pe_dll",return_value=identity), \
-                patch.object(win_verify,"probe_pure_core_parser",return_value=gate.PURE_CORE_PARSE_IDENTITY), \
-                patch.object(win_verify,"probe_pure_core_retirement",side_effect=ValueError("retirement refused")) as probe:
-            with patch.object(sys,"platform","linux"):
-                win_verify.pure_core_record(Path("core.dll"))
-                probe.assert_not_called() # no fake cross-host semantic claim
-            with patch.object(sys,"platform","win32"):
-                with self.assertRaisesRegex(win_verify.VerificationError,"retirement refused"):
-                    win_verify.pure_core_record(Path("core.dll"))
-                probe.assert_called_once_with(Path("core.dll"))
-
-    def test_windows_assembler_rejects_actual_pe_missing_new_owners_and_wrong_dxf_version(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            with patch.dict(win_verify.NATIVE_COMPONENT_PATHS,{'narwhal_pure_core.dll':'core.dll'},clear=True), \
-                    patch.object(win_verify,'verify_application_core_copies'), \
-                    patch.object(win_verify,'verify_application_core_source'), patch.object(sys,'platform','linux'):
-                for missing in ROUND23_ADDED_EXPORTS + ROUND24_ADDED_EXPORTS:
-                    (root/'core.dll').write_bytes(pe_fixture(missing=missing))
-                    with self.subTest(missing=missing), self.assertRaises(win_verify.VerificationError):
-                        win_assemble.native_records(root)
-                (root/'core.dll').write_bytes(pe_fixture(dxf_abi=1))
-                with self.assertRaises(win_verify.VerificationError):
-                    win_assemble.native_records(root)
-
-    def test_windows_actual_pe_admission_bypass_is_red_then_green(self):
-        method = 'test_windows_assembler_rejects_actual_pe_missing_new_owners_and_wrong_dxf_version'
-        with patch.object(win_verify,'pure_core_record',return_value={}):
-            result = unittest.TestResult()
-            RetirementPackageTests(method).run(result)
-            self.assertFalse(result.wasSuccessful())
-        restored = unittest.TestResult()
-        RetirementPackageTests(method).run(restored)
-        self.assertTrue(restored.wasSuccessful(),restored.errors or restored.failures)
-
     def test_required_probe_bypass_mutants_turn_refusal_tests_red(self):
-        cases = ((linux_build,"main","test_linux_build_refuses_before_staging"),
-                 (linux_assemble,"validate_native_components","test_linux_assembler_rejects_parser_failure"),
-                 (linux_verify,"verify_native_library_abis","test_linux_verifier_executes_adjacent_parser"))
+        cases = ((linux_build,"main","test_linux_build_refuses_before_staging"),)
         for module,function,method in cases:
             class Bypass(ast.NodeTransformer):
                 def visit_Call(self,node):
@@ -412,23 +216,13 @@ class RetirementPackageTests(unittest.TestCase):
             with self.subTest(module=module.__name__), patch.object(module,function,namespace[function]), redirect_stdout(io.StringIO()):
                 with self.assertRaises(AssertionError): self.assert_entrypoint_refuses(module,method)
             self.assert_entrypoint_refuses(module,method)
-        # Native Windows semantic execution is independently load-bearing too.
-        tree = ast.parse(inspect.getsource(win_verify.verify_pure_core_identity))
-        tree = ast.fix_missing_locations(Bypass().visit(tree))
-        namespace = {}
-        exec(compile(tree,"<windows-retirement-bypass>","exec"),vars(win_verify),namespace)
-        with patch.object(win_verify,"verify_pure_core_identity",namespace["verify_pure_core_identity"]):
-            result = unittest.TestResult()
-            RetirementPackageTests("test_windows_static_and_native_retirement_refusal").run(result)
-            self.assertFalse(result.wasSuccessful(),"Windows retirement bypass survived")
-        restored = unittest.TestResult()
-        RetirementPackageTests("test_windows_static_and_native_retirement_refusal").run(restored)
-        self.assertTrue(restored.wasSuccessful(),restored.errors or restored.failures)
+
+
 
 
 @unittest.skipUnless(sys.platform.startswith("linux"), "Linux copied-ELF fixtures; native Windows semantics run in its verifier")
-class LinuxBuilderStaleElfTests(unittest.TestCase):
-    """Exercise build_linux_native.py against private temporary stale ELF copies."""
+class ActualRound23ProbeTests(unittest.TestCase):
+    """Execute the real ABI; malformed libraries are private temporary ELF copies."""
     def setUp(self):
         self.library = Path(os.environ.get('NARWHAL_PURE_CORE',
             ROOT/'native/pure_core/target/x86_64-unknown-linux-gnu/release/libnarwhal_pure_core.so'))
@@ -440,6 +234,10 @@ class LinuxBuilderStaleElfTests(unittest.TestCase):
         self.entries = module.elf_export_entries(self.original)
         self.temp = tempfile.TemporaryDirectory(prefix='pure-owned23-')
         self.addCleanup(self.temp.cleanup)
+        self.copied = Path(self.temp.name)/'core.so'
+
+
+
 
     def test_linux_builder_real_stale_library_refused_before_staging(self):
         data = bytearray(self.original)
@@ -466,6 +264,41 @@ class LinuxBuilderStaleElfTests(unittest.TestCase):
         receipt = json.loads((output/'pure_core-build-receipt.json').read_text())
         self.assertNotIn('pure_core_retirement',receipt)
 
+
+
+class Round23ClosureTests(unittest.TestCase):
+
+
+
+    def test_import_fixture_respects_qualified_library_and_root_default(self):
+        tree = ast.parse((ROOT/'spike/test_import.py').read_text())
+        assignment = next(n for n in tree.body if isinstance(n,ast.Assign)
+                          and any(isinstance(t,ast.Name) and t.id=='PURE_LIB' for t in n.targets))
+        def require_environment(node):
+            code = compile(ast.fix_missing_locations(ast.Module(body=[node],type_ignores=[])),
+                           '<import-library-fixture>','exec')
+            scope = {'os':os,'ROOT':'/owned/test-root'}
+            with patch.dict(os.environ,{'NARWHAL_PURE_CORE':'/qualified/round23.so'}):
+                exec(code,scope)
+                self.assertEqual(scope['PURE_LIB'],'/qualified/round23.so')
+            with patch.dict(os.environ,clear=True):
+                exec(code,scope)
+                self.assertEqual(scope['PURE_LIB'],'/owned/test-root/native/pure_core/target/x86_64-unknown-linux-gnu/release/libnarwhal_pure_core.so')
+        require_environment(assignment)
+        mutant = ast.parse(ast.unparse(assignment)).body[0]
+        self.assertIsInstance(mutant.value,ast.BoolOp)
+        mutant.value = mutant.value.values[1]
+        with self.assertRaises(AssertionError): require_environment(mutant)
+        require_environment(assignment)
+
+
+
+@unittest.skipUnless(sys.platform.startswith('linux'), 'copied ELF faults; native Windows semantics run in its verifier')
+class ActualRound24ProbeTests(unittest.TestCase):
+    setUp = ActualRound23ProbeTests.setUp
+
+
+
     def test_linux_builder_refuses_real_parser_working_stale23_before_staging(self):
         data = bytearray(self.original)
         for name in ROUND24_ADDED_EXPORTS:
@@ -489,45 +322,31 @@ class LinuxBuilderStaleElfTests(unittest.TestCase):
         self.assertFalse((output/'bin/libnarwhal_pure_core.so').exists())
 
 
+
+
+
+
 class GuardMutationTests(unittest.TestCase):
-    def test_linux_build_inventory_guard_goes_red(self):
-        inventory = linux_build.inventory
+
+    def test_linux_build_inventory_capture_guard_goes_red(self):
+        # The policy-side round-22 guards are mutation-tested in
+        # native/source_tools/tests/pure_packaging_closure.rs; this keeps the
+        # Python builder's inventory guard.
         method = "test_linux_build_inventory_tracks_new_header_and_capture_bytes"
-        with patch.object(linux_build, "inventory", side_effect=lambda *args: {
-            k: v for k, v in inventory(*args).items() if not k.endswith(".bin")
-        }):
+        inventory = linux_build.inventory
+        with patch.object(linux_build,"inventory",side_effect=lambda *args: {
+                k:v for k,v in inventory(*args).items() if not k.endswith(".bin")}):
             result = unittest.TestResult()
             PackageTests(method).run(result)
-            self.assertFalse(result.wasSuccessful(), "inventory guard mutation survived")
+            self.assertFalse(result.wasSuccessful(), "round22 qualification guard mutation survived")
         restored = unittest.TestResult()
         PackageTests(method).run(restored)
         self.assertTrue(restored.wasSuccessful(), restored.errors or restored.failures)
-
-    def test_windows_additive_export_admission_is_load_bearing(self):
-        original=win_verify.verify_pure_core_identity
-        source=inspect.getsource(original)
-        old='        if identity["exports"].count(name) != 1:'
-        self.assertEqual(source.count(old),1)
-        namespace={}
-        exec(compile(source.replace(old,'        if False:',1),'<windows-additive-export-mutant>','exec'),
-             vars(win_verify),namespace)
-        with patch.object(win_verify,'verify_pure_core_identity',namespace['verify_pure_core_identity']):
-            red=unittest.TestResult()
-            PackageTests('test_windows_pe_missing_exports_and_wrong_parser_abi').run(red)
-            self.assertTrue(red.failures,'omitted additive export admission must fail the actual PE refusal test')
-            self.assertFalse(red.errors)
-        green=unittest.TestResult()
-        PackageTests('test_windows_pe_missing_exports_and_wrong_parser_abi').run(green)
-        self.assertTrue(green.wasSuccessful(),green.errors or green.failures)
 
     def test_packaging_tests_go_red_when_parser_probes_are_bypassed(self):
         # Mutate copied function ASTs in memory: no live source/bytecode writes.
         cases = (
             (linux_build, "main", "probe_pure_core_parser", PackageTests, "test_linux_build_refuses_before_staging"),
-            (linux_assemble, "validate_native_components", "probe_pure_core_parser", PackageTests, "test_linux_assembler_rejects_parser_failure"),
-            (linux_verify, "verify_native_library_abis", "probe_pure_core_parser", PackageTests, "test_linux_verifier_executes_adjacent_parser"),
-            (mac_assemble, "verify_pure_core", "probe_pure_core_parser", PackageTests, "test_macos_package_executes_runtime_parser"),
-            (win_verify, "verify_pure_core_identity", "probe_pure_core_parser", PackageTests, "test_windows_static_identity_and_native_execution"),
         )
         for module, function, probe, case, method in cases:
             with self.subTest(function=module.__name__ + "." + function):
@@ -551,9 +370,7 @@ class GuardMutationTests(unittest.TestCase):
 
 class JointAdmissionTests(unittest.TestCase):
     def test_all_package_entrypoints_require_joint(self):
-        for module, function in ((linux_build, "main"),
-                                 (linux_assemble, "validate_native_components"),
-                                 (linux_verify, "verify_native_library_abis")):
+        for module, function in ((linux_build, "main"),):
             tree = ast.parse(inspect.getsource(getattr(module, function)))
             calls = [node.func.id for node in ast.walk(tree)
                      if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)]

@@ -66,6 +66,7 @@ def _app():
 
 def _export_3dm(model, objs, path):
     import rhino3dm as r3
+    from . import kernel
 
     out = r3.File3dm()
     try:
@@ -77,6 +78,7 @@ def _export_3dm(model, objs, path):
         out.Layers.Add(model.file.Layers[i])
     for obj in objs:
         geom = obj.Geometry.Duplicate()
+        kernel.embed_recipe(geom)      # the file leaves this process: carry exact bytes
         out.Objects.Add(geom, obj.Attributes)
     tmp = f"{path}.saving-{os.getpid()}.tmp"
     if not out.Write(tmp, 8):
@@ -438,7 +440,7 @@ class ExportCmd(commands.Command):
             if status == filedialog.UNAVAILABLE:
                 self.args = self.args[:1]
                 self.step_index = 1
-                return ("No file dialog is available (kdialog / zenity) -- type the "
+                return ("No file dialog is available (desktop portal) -- type the "
                         "file name (" + " ".join(FORMATS) + ")."), False
         ok, msg = export_objects(model, objs, target,
                                  tolerance=self.opt.get("Tolerance") or None,

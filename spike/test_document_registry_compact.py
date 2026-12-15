@@ -85,7 +85,7 @@ class CompactIntegration(unittest.TestCase):
         provider = self.observer._compact_provider
         self.assertIs(provider.library, core)
         self.assertEqual(provider.table.size, ctypes.sizeof(provider.table))
-        self.assertEqual(provider.table.version, 1)
+        self.assertEqual(provider.table.version, 2)
         self.assertEqual(provider.table.abi(), 1)
         self.assertFalse(self.observer.compact_status()['hard_resource_isolation'])
         m.add_object(r3.Circle(3).ToNurbsCurve(), 'exact')
@@ -186,13 +186,14 @@ class CompactIntegration(unittest.TestCase):
         m.add_object(r3.Point(r3.Point3d(2,0,0)), 'second')
         before = m.snapshot()
         provider = self.observer._compact_provider
-        function = type(provider.table.file)(('narwhal_runtime_hash_file_v1', provider.library))
+        # Small rows hash in memory, so the failure is injected on the `bytes` entry.
+        function = type(provider.table.bytes)(('narwhal_runtime_hash_bytes_v1', provider.library))
         calls = [0]
         @type(function)
         def fail_second(*fields):
             calls[0] += 1
             return -1 if calls[0] % 2 == 0 else function(*fields)
-        provider.table.file = fail_second
+        provider.table.bytes = fail_second
         # libffi can lazily allocate its own backing fd; warm before baseline.
         with self.assertRaisesRegex(RuntimeError, 'hash failed'):
             m.snapshot()
@@ -203,12 +204,12 @@ class CompactIntegration(unittest.TestCase):
                     m.snapshot()
                 self.assertFalse(m._object_registry.native.info()['pending'])
                 self.assertEqual(len(list(Path('/proc/self/fd').iterdir())), count)
-            provider.table.version = 2
+            provider.table.version = 1
             with self.assertRaisesRegex(RuntimeError, 'ABI mismatch'):
                 m.snapshot()
         finally:
-            provider.table.version = 1
-            provider.table.file = function
+            provider.table.version = 2
+            provider.table.bytes = function
         self.assertEqual(len(m.snapshot()), len(before))
 
     def test_capsule_table_survives_observer_retirement_during_hash(self):
@@ -216,7 +217,7 @@ class CompactIntegration(unittest.TestCase):
         m.add_object(r3.Point(r3.Point3d(1,0,0)), 'lifetime')
         provider = self.observer._compact_provider
         reference = weakref.ref(provider)
-        function = type(provider.table.file)(('narwhal_runtime_hash_file_v1', provider.library))
+        function = type(provider.table.bytes)(('narwhal_runtime_hash_bytes_v1', provider.library))
         observed = []
         @type(function)
         def retire(*fields):
@@ -224,7 +225,7 @@ class CompactIntegration(unittest.TestCase):
             gc.collect()
             observed.append(reference() is not None)
             return function(*fields)
-        provider.table.file = retire
+        provider.table.bytes = retire
         del provider
         data = self.observer.observe(m.file)
         self.assertEqual(data[:8], b'NWWIT01\0')
@@ -274,7 +275,7 @@ class CompactIntegration(unittest.TestCase):
         print(result.stdout, flush=True)
         from narwhal3d import undo, state
         self.enterContext(patch.object(state.app_state, 'model', m))
-        model._binding_kernel(m, claim=True)
+        model.claim_bindings(m)
         self.assertIsNotNone(kernel.object_master_handle(master_id))
         # One real Undo step around the edit: the native history captures the exact
         # masters with the payload, and Undo/Redo restore through that capture only.
@@ -331,7 +332,7 @@ class CompactIntegration(unittest.TestCase):
             with self.assertRaisesRegex(model._registry_api().native.RegistryError, 'authority_invalid'):
                 m.snapshot()
             with self.assertRaisesRegex(model._registry_api().native.RegistryError, 'authority_invalid'):
-                model._publish_masters(m)
+                model.claim_bindings(m)
             self.assertEqual(kernel.object_master_handle(master_id), bound)
             self.assertIs(kernel.master_of(m.file.Objects.FindId(master_id).Geometry), master)
             self.assertIs(m._base, base)
@@ -384,7 +385,9 @@ class CompactIntegration(unittest.TestCase):
         def canceled_after_publication(data):
             publish(data)
             # Exercise real partial binding side effects before cancellation.
-            store.set_binding_owner(0)
+            hand = kernel._load_application_core().narwhal_master_store_binding_owner_v1
+            hand.argtypes, hand.restype = [ctypes.c_uint64], ctypes.c_int32
+            self.assertEqual(hand(0), 0)
             raise KeyboardInterrupt()
         with patch.object(m, '_publish_snapshot_masters', canceled_after_publication):
             with self.assertRaises(KeyboardInterrupt):
