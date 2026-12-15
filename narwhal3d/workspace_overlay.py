@@ -28,12 +28,11 @@ def belongs_to(key):
 
 def region(ui):
     """The union of visible 3D WINDOW regions, in native window pixels."""
-    regions = [r for area in ui._view3d_areas() for r in area.regions
-               if r.type == "WINDOW" and r.width > 0 and r.height > 0]
-    if not regions:
+    from . import native_popup_paint
+    raw = [(r.x, r.y, r.width, r.height, r.type == "WINDOW")
+           for area in ui._view3d_areas() for r in area.regions]
+    bounds = native_popup_paint.workspace_bounds(raw)
+    if bounds is None:
         return None
-    x = min(r.x for r in regions)
-    y = min(r.y for r in regions)
-    right = max(r.x + r.width for r in regions)
-    top = max(r.y + r.height for r in regions)
-    return Workspace(x, y, right - x, top - y)
+    x, y, width, height = bounds
+    return Workspace(int(x), int(y), int(width), int(height))

@@ -515,7 +515,8 @@ def legacy_distance_to_curve(curve, point, n=256):
     """`bridge.distance_to_curve` before the change: one PointAt per sample."""
     px, py, pz = point
     best = math.inf
-    for p in bridge.sample_curve(curve, n):
+    d = curve.Domain
+    for p in (curve.PointAt(d.T0 + (d.T1 - d.T0) * i / n) for i in range(n + 1)):
         best = min(best, math.dist((px, py, pz), (p.X, p.Y, p.Z)))
     return best
 

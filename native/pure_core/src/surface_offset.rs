@@ -947,6 +947,200 @@ pub unsafe extern "C" fn narwhal_pure_core_surface_grid(
     0
 }
 
+/// Maximum number of explicit raw `(u, v)` pairs accepted by
+/// `narwhal_pure_core_surface_samples_v1`.
+pub const MAX_SURFACE_SAMPLES: usize = 32;
+
+/// Compute the oriented unit normal strictly from raw first partial derivatives
+/// `ds = dP/du` and `dt = dP/dv`. Refuses zero, parallel, non-finite derivatives
+/// or singular normals; never substitutes a limiting normal or finite difference.
+fn strict_sample_normal(ds: P3, dt: P3) -> Result<P3, Declined> {
+    if !ds.iter().chain(&dt).all(|x| x.is_finite()) {
+        return Err(Declined);
+    }
+    let len_ds = length(ds);
+    let len_dt = length(dt);
+    if !len_ds.is_finite() || !len_dt.is_finite() || len_ds == 0.0 || len_dt == 0.0 {
+        return Err(Declined);
+    }
+    let Some(tu) = on_unitize(ds) else {
+        return Err(Declined);
+    };
+    let Some(tv) = on_unitize(dt) else {
+        return Err(Declined);
+    };
+    if !tu.iter().chain(&tv).all(|x| x.is_finite()) {
+        return Err(Declined);
+    }
+    let raw_normal = cross(tu, tv);
+    let n_len = length(raw_normal);
+    if !n_len.is_finite() || n_len <= ON_SQRT_EPSILON {
+        return Err(Declined);
+    }
+    let Some(normal) = on_unitize(raw_normal) else {
+        return Err(Declined);
+    };
+    if !normal.iter().all(|x| x.is_finite()) {
+        return Err(Declined);
+    }
+    Ok(normal)
+}
+
+/// Evaluate exact point, raw first partial derivatives (`dP/du`, `dP/dv`), and oriented unit
+/// normal at `pair_count` (`1..=32`) explicit raw `(u, v)` pairs on an exact surface record
+/// (`ON_NurbsSurface`, `ON_PlaneSurface`, `ON_RevSurface`, or `ON_Extrusion`, user data ignored).
+///
+/// Output layout: 12 doubles per pair in the declared order
+/// `[P.x, P.y, P.z, dPdu.x, dPdu.y, dPdu.z, dPdv.x, dPdv.y, dPdv.z, N.x, N.y, N.z]`.
+///
+/// Returns `0` on success; `NOT_RECOGNISED` (`1`) for an unrecognised/invalid record or
+/// zero/parallel/non-finite derivatives or singular normal at any pair; `ERR_INPUT` (`-2`) for
+/// non-finite or out-of-domain `(u, v)` pairs; `ERR_SIZE` (`-3`) for `pair_count == 0`,
+/// `pair_count > 32`, or `capacity < 12 * pair_count`; `ERR_NULL` (`-1`) for a null, misaligned,
+/// or overlapping pointer. Nothing is written to `out_samples` unless it returns `0`.
+///
+/// # Safety
+///
+/// `record` must reference `record_len` readable bytes, `uvs` `2 * pair_count` readable doubles,
+/// and `out_samples` `capacity` writable doubles (need not be initialized).
+#[cfg_attr(feature = "c-abi", no_mangle)]
+pub unsafe extern "C" fn narwhal_pure_core_surface_samples_v1(
+    record: *const u8,
+    record_len: usize,
+    uvs: *const f64,
+    pair_count: usize,
+    out_samples: *mut f64,
+    capacity: usize,
+) -> i32 {
+    if pair_count == 0 || pair_count > MAX_SURFACE_SAMPLES {
+        return ERR_SIZE;
+    }
+    let Some(needed) = pair_count.checked_mul(12) else {
+        return ERR_SIZE;
+    };
+    let Some(uv_len) = pair_count.checked_mul(2) else {
+        return ERR_SIZE;
+    };
+    if capacity < needed {
+        return ERR_SIZE;
+    }
+    if record.is_null() || uvs.is_null() || out_samples.is_null() {
+        return ERR_NULL;
+    }
+    if !crate::raw_span_is_valid(out_samples.cast_const(), capacity) {
+        return ERR_NULL;
+    }
+    let ranges = (
+        region(record, record_len),
+        region(uvs, uv_len),
+        region(out_samples.cast_const(), capacity),
+    );
+    let (Some(rr), Some(ur), Some(or)) = ranges else {
+        return ERR_NULL;
+    };
+    if !separate(&[rr, ur], &[or]) {
+        return ERR_NULL;
+    }
+    let (Some(data), Some(uv_slice)) = (
+        (unsafe { crate::checked_slice(record, record_len) }),
+        (unsafe { crate::checked_slice(uvs, uv_len) }),
+    ) else {
+        return ERR_NULL;
+    };
+    if !uv_slice.iter().all(|x| x.is_finite()) {
+        return ERR_INPUT;
+    }
+    let Some(data) = crate::nurbs_record::without_user_data(data) else {
+        return NOT_RECOGNISED;
+    };
+    let data = &data[..];
+    let mut samples = Vec::with_capacity(needed);
+    if let Some(srf) = read_surface(data) {
+        if !surface_is_valid(&srf)
+            || !srf
+                .knots
+                .iter()
+                .flatten()
+                .chain(&srf.cvs)
+                .all(|v| v.is_finite())
+        {
+            return NOT_RECOGNISED;
+        }
+        let (u0, u1) = domain(&srf, 0);
+        let (v0, v1) = domain(&srf, 1);
+        if !u0.is_finite()
+            || !u1.is_finite()
+            || !v0.is_finite()
+            || !v1.is_finite()
+            || u0 >= u1
+            || v0 >= v1
+        {
+            return NOT_RECOGNISED;
+        }
+        for pair in uv_slice.chunks_exact(2) {
+            let (Some(&u), Some(&v)) = (pair.first(), pair.get(1)) else {
+                return ERR_INPUT;
+            };
+            if !(u0..=u1).contains(&u) || !(v0..=v1).contains(&v) {
+                return ERR_INPUT;
+            }
+            let Ok([p, ds, dt, ..]) = evaluate(&srf, u, v, 1, 0) else {
+                return NOT_RECOGNISED;
+            };
+            let Ok(n) = strict_sample_normal(ds, dt) else {
+                return NOT_RECOGNISED;
+            };
+            samples.extend(p);
+            samples.extend(ds);
+            samples.extend(dt);
+            samples.extend(n);
+        }
+    } else if let Some(srf) = crate::surface_record::read(data) {
+        let (Ok((u0, u1)), Ok((v0, v1))) = (srf.domain(0), srf.domain(1)) else {
+            return NOT_RECOGNISED;
+        };
+        if !u0.is_finite()
+            || !u1.is_finite()
+            || !v0.is_finite()
+            || !v1.is_finite()
+            || u0 >= u1
+            || v0 >= v1
+        {
+            return NOT_RECOGNISED;
+        }
+        for pair in uv_slice.chunks_exact(2) {
+            let (Some(&u), Some(&v)) = (pair.first(), pair.get(1)) else {
+                return ERR_INPUT;
+            };
+            if !(u0..=u1).contains(&u) || !(v0..=v1).contains(&v) {
+                return ERR_INPUT;
+            }
+            let Ok([p, ds, dt, ..]) = srf.evaluate(u, v, 1, 0) else {
+                return NOT_RECOGNISED;
+            };
+            let Ok(n) = strict_sample_normal(ds, dt) else {
+                return NOT_RECOGNISED;
+            };
+            samples.extend(p);
+            samples.extend(ds);
+            samples.extend(dt);
+            samples.extend(n);
+        }
+    } else {
+        return NOT_RECOGNISED;
+    }
+    if samples.len() != needed {
+        return NOT_RECOGNISED;
+    }
+    // SAFETY: `out_samples` was validated for alignment, non-null, capacity >= needed,
+    // and non-overlap with all input spans above. `copy_nonoverlapping` writes without
+    // forming `&mut [f64]` over potentially uninitialized caller memory.
+    unsafe {
+        std::ptr::copy_nonoverlapping(samples.as_ptr(), out_samples, samples.len());
+    }
+    0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

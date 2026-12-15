@@ -123,6 +123,8 @@ DEFAULTS = {
     "ortho": False,
     "gumball": True,
     "gumball_alignment": "CPlane",
+    # OURS: neither the command page nor the Gumball options page gives a default; off by default.
+    "gumball_rotate_view_around": False,
     "viewport_tabs": True,
     # Percent; 0 is Automatic (uiscale.auto_scale from the window size).
     "interface_scale": 0,

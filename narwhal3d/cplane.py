@@ -1,179 +1,255 @@
-"""Construction planes: the reference CAD application's per-viewport coordinate system. **No `bpy`.**
+"""Construction planes: per-viewport orthonormal coordinate frames (**no `bpy`**).
 
-No Blender imports: this module must be importable from a plain Python
-interpreter (no `bpy`) so the picking math can run without launching Blender.
-Keep it free of any `bpy` reference and of
-relative (package) imports, exactly like `views.py`.
-
-What a CPlane actually is
--------------------------
-the reference CAD application's help is explicit that this is not a detail (commands/cplane.htm):
-
-    "The CPlane command sets the origin and orientation of the construction
-    plane in the active viewport ... A construction plane is like a tabletop
-    that the cursor normally moves on. The construction plane has an origin,
-    x and y axes, and a grid ... The construction plane represents the local
-    coordinate system for the viewport and can be different from the world
-    coordinate system."
-
-So a CPlane is an orthonormal **frame** -- origin plus x/y/z axes -- held
-**per viewport**, and it is the local coordinate system in which that viewport
-interprets input. Three consequences that a bare normal cannot express:
-
-* **Typed points are CPlane coordinates.** ``1,2,3`` means 1 along the CPlane x
-  axis, 2 along its y axis, 3 along its normal -- not world XYZ.
-* **The grid IS the CPlane, drawn.** documentproperties/grid.htm: "The grid is
-  an array of lines lying on a portion of the construction plane in the
-  viewport" and "The construction plane is infinite." A grid in every viewport
-  is therefore a *consequence* of every viewport having a CPlane, not a separate
-  cosmetic feature.
-* **Rotation about the normal is meaningful** (``CPlane Rotate``), and a normal
-  alone has no way to record it.
-
-How the standard frames were established (measured, not recalled)
-----------------------------------------------------------------
-``rhino3dm`` exposes only three canonical planes (``WorldXY``, ``WorldYZ``,
-``WorldZX``); the reference CAD application's *named* CPlanes are an application concept, and a ``.3dm``
-``ViewportInfo`` does not store the construction plane. The shipped templates do store each
-viewport's camera frame, and the CPlane of a standard view is by definition the
-viewport's own plane, giving::
-
-    x axis = camera direction X camera up     (screen right)
-    y axis = camera up                        (screen up)
-    z axis = -camera direction                (toward the viewer)
-
-Applied to the measured template cameras (Small Objects - Millimeters), that rule
-reproduces ``rhino3dm.Plane.WorldXY`` for **Top** and ``WorldYZ`` for **Right**
-exactly -- two independent sources agreeing, which is what validates the rule.
-**Front** then follows from the same validated rule rather than from memory.
-
-``BOTTOM``/``BACK``/``LEFT`` are derived with that same rule, but their camera
-``up`` could NOT be measured (the reference CAD application's default template stores only the four
-standard viewports), so they are marked as derived below. Treat them as the
-weakest claim in this module.
+All vector, frame, camera-plane, and ray math lives in ``native/pure_core/src/cplane.rs``.
+This module is a thin value holder and fail-closed ctypes adapter with no Python math
+fallback and no relative imports.
 """
 from __future__ import annotations
 
-_EPS = 1e-9
+import ctypes
+import os
+from pathlib import Path
+import sys
+import threading
+
+_ABI_VERSION = 1
+_CPLANE_MATH_ABI_VERSION = 1
+_FRAME_LEN = 9
+
+_OK = 0
+_ERR_ABI = -1
+_ERR_DEGENERATE = -2
+_ERR_NOT_PERPENDICULAR = -3
+
+_DoubleP = ctypes.POINTER(ctypes.c_double)
+_UInt8P = ctypes.POINTER(ctypes.c_uint8)
+_D3 = ctypes.c_double * 3
+_D9 = ctypes.c_double * 9
+
+_LIBRARY_NAME = (
+    "narwhal_pure_core.dll" if sys.platform == "win32" else "libnarwhal_pure_core.so"
+)
+_PACKAGED_LIBRARY = str(Path(__file__).resolve().parent / "native" / _LIBRARY_NAME)
+
+_lock = threading.Lock()
+_cached_exports: dict[str, ctypes._CFuncPtr] | None = None
+
+
+class CPlaneCoreUnavailable(RuntimeError):
+    """Raised when the required native pure_core CPlane math ABI is unavailable."""
+
+
+def reload_binding():
+    """Clear the cached library binding so the next call requalifies the native library."""
+    global _cached_exports
+    with _lock:
+        _cached_exports = None
+
+
+def _load_exports() -> dict[str, ctypes._CFuncPtr]:
+    global _cached_exports
+    if _cached_exports is not None:
+        return _cached_exports
+    with _lock:
+        if _cached_exports is not None:
+            return _cached_exports
+        path = os.environ.get("NARWHAL_PURE_CORE") or _PACKAGED_LIBRARY
+        try:
+            lib = ctypes.CDLL(path)
+            abi = lib.narwhal_pure_core_abi_version
+            abi.argtypes, abi.restype = [], ctypes.c_uint32
+            if abi() != _ABI_VERSION:
+                raise CPlaneCoreUnavailable(
+                    f"CPlane native library {path!r} returned unsupported ABI version"
+                )
+            cp_abi = lib.narwhal_pure_core_cplane_abi
+            cp_abi.argtypes, cp_abi.restype = [], ctypes.c_uint32
+            if cp_abi() != _CPLANE_MATH_ABI_VERSION:
+                raise CPlaneCoreUnavailable(
+                    f"CPlane native library {path!r} returned unsupported cplane ABI"
+                )
+
+            specs = (
+                ("dot", "narwhal_pure_core_cplane_dot", [_DoubleP, _DoubleP, _DoubleP]),
+                ("cross", "narwhal_pure_core_cplane_cross", [_DoubleP, _DoubleP, _DoubleP]),
+                ("normalize", "narwhal_pure_core_cplane_normalize", [_DoubleP, _DoubleP]),
+                ("frame_init", "narwhal_pure_core_cplane_frame_init",
+                 [_DoubleP, _DoubleP, _DoubleP, _DoubleP, ctypes.c_size_t]),
+                ("to_world", "narwhal_pure_core_cplane_to_world", [_DoubleP, _DoubleP, _DoubleP]),
+                ("from_world", "narwhal_pure_core_cplane_from_world",
+                 [_DoubleP, _DoubleP, _DoubleP]),
+                ("vector_to_world", "narwhal_pure_core_cplane_vector_to_world",
+                 [_DoubleP, _DoubleP, _DoubleP]),
+                ("elevated", "narwhal_pure_core_cplane_elevated",
+                 [_DoubleP, ctypes.c_double, _DoubleP, ctypes.c_size_t]),
+                ("frames_equal", "narwhal_pure_core_cplane_frames_equal",
+                 [_DoubleP, _DoubleP, _UInt8P]),
+                ("from_camera", "narwhal_pure_core_cplane_from_camera",
+                 [_DoubleP, _DoubleP, _DoubleP, _DoubleP, ctypes.c_size_t]),
+                ("ray_axis_point", "narwhal_pure_core_cplane_ray_axis_point",
+                 [_DoubleP, _DoubleP, _DoubleP, _DoubleP, _DoubleP]),
+                ("ray_plane_intersect", "narwhal_pure_core_cplane_ray_plane_intersect",
+                 [_DoubleP, _DoubleP, _DoubleP, _DoubleP, _DoubleP]),
+            )
+            exports: dict[str, ctypes._CFuncPtr] = {}
+            for key, symbol, argtypes in specs:
+                fn = getattr(lib, symbol)
+                fn.argtypes = argtypes
+                fn.restype = ctypes.c_int32
+                exports[key] = fn
+        except CPlaneCoreUnavailable:
+            raise
+        except (OSError, AttributeError) as exc:
+            raise CPlaneCoreUnavailable(
+                f"Required CPlane native library unavailable at {path!r}: {exc}"
+            ) from exc
+        _cached_exports = exports
+        return exports
+
+
+def _vec3(v):
+    return _D3(float(v[0]), float(v[1]), float(v[2]))
+
+
+def _frame9(plane):
+    o, x, y = plane.origin, plane.xaxis, plane.yaxis
+    return _D9(
+        float(o[0]), float(o[1]), float(o[2]),
+        float(x[0]), float(x[1]), float(x[2]),
+        float(y[0]), float(y[1]), float(y[2]),
+    )
+
+
+def _unpack_frame(buf) -> CPlane:
+    return CPlane._from_validated(
+        (buf[0], buf[1], buf[2]),
+        (buf[3], buf[4], buf[5]),
+        (buf[6], buf[7], buf[8]),
+    )
 
 
 def dot(a, b):
-    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+    out = ctypes.c_double()
+    rc = _load_exports()["dot"](_vec3(a), _vec3(b), ctypes.byref(out))
+    if rc != _OK:
+        raise ValueError("dot requires finite 3D vectors")
+    return out.value
 
 
 def cross(a, b):
-    return (a[1] * b[2] - a[2] * b[1],
-            a[2] * b[0] - a[0] * b[2],
-            a[0] * b[1] - a[1] * b[0])
+    out = _D3()
+    rc = _load_exports()["cross"](_vec3(a), _vec3(b), out)
+    if rc != _OK:
+        raise ValueError("cross requires finite 3D vectors")
+    return (out[0], out[1], out[2])
 
 
 def normalize(v):
     """Unit vector, or None when `v` is (nearly) zero-length."""
-    length = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]) ** 0.5
-    if length < _EPS:
+    out = _D3()
+    rc = _load_exports()["normalize"](_vec3(v), out)
+    if rc == _ERR_DEGENERATE:
         return None
-    return (v[0] / length, v[1] / length, v[2] / length)
+    if rc != _OK:
+        raise ValueError("normalize requires a finite 3D vector")
+    return (out[0], out[1], out[2])
 
 
 class CPlane:
-    """An origin plus an orthonormal x/y frame -- the reference CAD application's construction plane.
-
-    The z axis (the normal) is derived as ``x X y``, so a CPlane is always
-    right-handed and cannot drift out of sync with its own axes.
-    """
+    """An origin plus an orthonormal x/y frame -- per-viewport construction plane."""
 
     __slots__ = ("origin", "xaxis", "yaxis")
 
+    @classmethod
+    def _from_validated(cls, origin, xaxis, yaxis):
+        obj = cls.__new__(cls)
+        obj.origin = origin
+        obj.xaxis = xaxis
+        obj.yaxis = yaxis
+        return obj
+
     def __init__(self, origin=(0.0, 0.0, 0.0), xaxis=(1.0, 0.0, 0.0),
                  yaxis=(0.0, 1.0, 0.0)):
-        x = normalize(xaxis)
-        y = normalize(yaxis)
-        if x is None or y is None:
+        out = _D9()
+        rc = _load_exports()["frame_init"](
+            _vec3(origin), _vec3(xaxis), _vec3(yaxis), out, _FRAME_LEN
+        )
+        if rc == _ERR_DEGENERATE:
             raise ValueError("CPlane axes must be non-zero")
-        if abs(dot(x, y)) > 1e-6:
+        if rc == _ERR_NOT_PERPENDICULAR:
+            x, y = normalize(xaxis), normalize(yaxis)
             raise ValueError(
-                f"CPlane axes must be perpendicular (x.y={dot(x, y):.6f})")
-        self.origin = tuple(float(c) for c in origin)
-        self.xaxis = x
-        self.yaxis = y
-
-    # -- derived ----------------------------------------------------------
+                f"CPlane axes must be perpendicular (x.y={dot(x, y):.6f})"
+            )
+        if rc != _OK:
+            raise ValueError("CPlane origin and axes must be finite")
+        self.origin = (out[0], out[1], out[2])
+        self.xaxis = (out[3], out[4], out[5])
+        self.yaxis = (out[6], out[7], out[8])
 
     @property
     def zaxis(self):
         """The plane normal, always ``x X y`` so the frame stays right-handed."""
         return cross(self.xaxis, self.yaxis)
 
-    #: the reference CAD application's help calls this the plane normal; same thing, kinder name.
     normal = zaxis
 
     def as_origin_normal(self):
         """``(origin, normal)`` -- the shape :func:`ray_plane_intersect` takes."""
         return self.origin, self.zaxis
 
-    # -- coordinates ------------------------------------------------------
-
     def to_world(self, u, v, w=0.0):
-        """CPlane coordinates -> world. This is how the reference CAD application reads a typed point.
-
-        ``to_world(1, 2, 3)`` is 1 along the x axis, 2 along the y axis and 3
-        along the normal, measured from the CPlane origin.
-        """
-        ox, oy, oz = self.origin
-        xa, ya, za = self.xaxis, self.yaxis, self.zaxis
-        return (ox + xa[0] * u + ya[0] * v + za[0] * w,
-                oy + xa[1] * u + ya[1] * v + za[1] * w,
-                oz + xa[2] * u + ya[2] * v + za[2] * w)
+        """CPlane coordinates -> world."""
+        out = _D3()
+        rc = _load_exports()["to_world"](
+            _frame9(self), _D3(float(u), float(v), float(w)), out
+        )
+        if rc != _OK:
+            raise ValueError("to_world requires finite coordinates")
+        return (out[0], out[1], out[2])
 
     def from_world(self, point):
-        """World -> CPlane coordinates ``(u, v, w)``.
-
-        The inverse of :meth:`to_world`. Because the frame is orthonormal the
-        inverse is just a projection onto each axis, so no matrix solve is
-        needed.
-        """
-        d = (point[0] - self.origin[0],
-             point[1] - self.origin[1],
-             point[2] - self.origin[2])
-        return dot(d, self.xaxis), dot(d, self.yaxis), dot(d, self.zaxis)
+        """World -> CPlane coordinates ``(u, v, w)``."""
+        out = _D3()
+        rc = _load_exports()["from_world"](_frame9(self), _vec3(point), out)
+        if rc != _OK:
+            raise ValueError("from_world requires finite coordinates")
+        return (out[0], out[1], out[2])
 
     def vector_to_world(self, u, v, w=0.0):
-        """A CPlane-space DIRECTION -> world, ignoring the origin.
-
-        Needed by the reference CAD application's relative coordinates: ``r2,3`` means "2 along the
-        CPlane x axis and 3 along its y axis **from the previous point**", so the
-        offset must be rotated into world space without being translated to the
-        CPlane origin.
-        """
-        xa, ya, za = self.xaxis, self.yaxis, self.zaxis
-        return (xa[0] * u + ya[0] * v + za[0] * w,
-                xa[1] * u + ya[1] * v + za[1] * w,
-                xa[2] * u + ya[2] * v + za[2] * w)
-
-    # -- the CPlane command's edits, as pure transformations ---------------
+        """A CPlane-space direction -> world, ignoring the origin."""
+        out = _D3()
+        rc = _load_exports()["vector_to_world"](
+            _frame9(self), _D3(float(u), float(v), float(w)), out
+        )
+        if rc != _OK:
+            raise ValueError("vector_to_world requires finite coordinates")
+        return (out[0], out[1], out[2])
 
     def moved_to(self, origin):
         """Same orientation, new origin (``CPlane Origin``)."""
         return CPlane(origin, self.xaxis, self.yaxis)
 
     def elevated(self, distance):
-        """Shift the origin along the normal (``CPlane Elevation``).
-
-        the reference CAD application: "Positive numbers move the construction plane up along the
-        positive z axis. Negative numbers move the construction plane down."
-        """
-        z = self.zaxis
-        return CPlane((self.origin[0] + z[0] * distance,
-                       self.origin[1] + z[1] * distance,
-                       self.origin[2] + z[2] * distance),
-                      self.xaxis, self.yaxis)
+        """Shift the origin along the normal (``CPlane Elevation``)."""
+        out = _D9()
+        rc = _load_exports()["elevated"](
+            _frame9(self), float(distance), out, _FRAME_LEN
+        )
+        if rc != _OK:
+            raise ValueError("elevated requires a finite distance and valid frame")
+        return _unpack_frame(out)
 
     def __eq__(self, other):
         if not isinstance(other, CPlane):
             return NotImplemented
-        return all(abs(a - b) < 1e-9 for a, b in
-                   zip(self.origin + self.xaxis + self.yaxis,
-                       other.origin + other.xaxis + other.yaxis))
+        out = ctypes.c_uint8()
+        rc = _load_exports()["frames_equal"](
+            _frame9(self), _frame9(other), ctypes.byref(out)
+        )
+        if rc != _OK:
+            return False
+        return bool(out.value)
 
     def __repr__(self):  # pragma: no cover - debugging aid
         return (f"CPlane(origin={self.origin}, xaxis={self.xaxis}, "
@@ -181,46 +257,25 @@ class CPlane:
 
 
 def from_camera(direction, up, origin=(0.0, 0.0, 0.0)):
-    """The CPlane of a standard view, from its camera frame.
-
-    ``x = direction X up``, ``y = up``, ``z = -direction``. This is the rule
-    validated against the shipped templates: it reproduces ``WorldXY`` for Top
-    and ``WorldYZ`` for Right (see the module docstring). Returns ``None`` if the
-    camera frame is degenerate (direction parallel to up).
-    """
-    d = normalize(direction)
-    u = normalize(up)
-    if d is None or u is None:
+    """The CPlane of a view from its camera frame, or None when degenerate."""
+    out = _D9()
+    rc = _load_exports()["from_camera"](
+        _vec3(direction), _vec3(up), _vec3(origin), out, _FRAME_LEN
+    )
+    if rc == _ERR_DEGENERATE:
         return None
-    x = normalize(cross(d, u))
-    if x is None:
-        return None                      # looking straight along `up`
-    # re-derive y from x and the view axis so the frame is exactly orthonormal
-    # even when the supplied `up` is not quite perpendicular to `direction`.
-    y = normalize(cross((-d[0], -d[1], -d[2]), x))
-    if y is None:
-        return None
-    return CPlane(origin, x, y)
+    if rc != _OK:
+        raise ValueError("from_camera requires finite 3D vectors")
+    return _unpack_frame(out)
 
 
-# ---------------------------------------------------------------------------
-# the named world CPlanes (CPlane > World > Top/Bottom/Front/Back/Left/Right)
-#
-# MEASURED/CROSS-VALIDATED: TOP matches rhino3dm Plane.WorldXY, RIGHT matches
-# Plane.WorldYZ, both also reproduced from the template camera frames.
-# FRONT follows from the same validated rule.
-# DERIVED ONLY: BOTTOM/BACK/LEFT -- the default template stores just the four
-# standard viewports, so their camera `up` was not measurable. Weakest claim here.
-# ---------------------------------------------------------------------------
+WORLD_TOP = CPlane._from_validated((0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0))
+WORLD_FRONT = CPlane._from_validated((0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 0.0, 1.0))
+WORLD_RIGHT = CPlane._from_validated((0.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))
+WORLD_BOTTOM = CPlane._from_validated((0.0, 0.0, 0.0), (-1.0, 0.0, 0.0), (0.0, 1.0, 0.0))
+WORLD_BACK = CPlane._from_validated((0.0, 0.0, 0.0), (-1.0, 0.0, 0.0), (0.0, 0.0, 1.0))
+WORLD_LEFT = CPlane._from_validated((0.0, 0.0, 0.0), (0.0, -1.0, 0.0), (0.0, 0.0, 1.0))
 
-WORLD_TOP = CPlane((0, 0, 0), (1, 0, 0), (0, 1, 0))      # = rhino3dm WorldXY
-WORLD_FRONT = CPlane((0, 0, 0), (1, 0, 0), (0, 0, 1))    # normal -Y
-WORLD_RIGHT = CPlane((0, 0, 0), (0, 1, 0), (0, 0, 1))    # = rhino3dm WorldYZ
-WORLD_BOTTOM = CPlane((0, 0, 0), (-1, 0, 0), (0, 1, 0))  # derived
-WORLD_BACK = CPlane((0, 0, 0), (-1, 0, 0), (0, 0, 1))    # derived
-WORLD_LEFT = CPlane((0, 0, 0), (0, -1, 0), (0, 0, 1))    # derived
-
-#: `CPlane > World` takes exactly these six names.
 WORLD_CPLANES = {
     "Top": WORLD_TOP,
     "Bottom": WORLD_BOTTOM,
@@ -230,33 +285,18 @@ WORLD_CPLANES = {
     "Right": WORLD_RIGHT,
 }
 
-# ---------------------------------------------------------------------------
-# backward-compatible (origin, normal) pairs
-#
-# Earlier callers used plain ``(origin, normal)`` tuples and `ui.pick_point` still consumes
-# that shape, so they are kept and derived from the frames above -- one source of
-# truth, and a frame/normal disagreement becomes impossible.
-# ---------------------------------------------------------------------------
+TOP = ((0.0, 0.0, 0.0), (0.0, 0.0, 1.0))
+FRONT = ((0.0, 0.0, 0.0), (0.0, -1.0, 0.0))
+RIGHT = ((0.0, 0.0, 0.0), (1.0, 0.0, 0.0))
 
-TOP = WORLD_TOP.as_origin_normal()      # XY plane, z = 0, normal +Z
-FRONT = WORLD_FRONT.as_origin_normal()  # XZ plane, y = 0, normal -Y
-RIGHT = WORLD_RIGHT.as_origin_normal()  # YZ plane, x = 0, normal +X
-
-# view label -> CPlane. `views.quat_to_label` returns one of these labels
-# ("Top", "Front", "Right", "Perspective", "Custom").
-#
-# the reference CAD application: "the reference CAD application's standard viewports come with construction planes that
-# correspond to the viewport. The default Perspective viewport, however, uses
-# the world Top" (commands/cplane.htm).
 CPLANE_BY_LABEL = {
     "Top": TOP,
     "Front": FRONT,
     "Right": RIGHT,
-    "Perspective": TOP,   # the reference CAD application: the default Perspective viewport uses World Top
-    "Custom": TOP,        # unknown orientation -> pick on World Top (the ground)
+    "Perspective": TOP,
+    "Custom": TOP,
 }
 
-#: the same mapping as full frames, for everything a bare normal cannot do
 FRAME_BY_LABEL = {
     "Top": WORLD_TOP,
     "Front": WORLD_FRONT,
@@ -267,58 +307,18 @@ FRAME_BY_LABEL = {
 
 
 def ray_axis_point(origin, direction, axis_origin, axis_direction):
-    """The point on an AXIS nearest to a view ray. Returns an (x, y, z) tuple, or None.
-
-    `ray_plane_intersect` turns a click into a point against the pane's CPlane. For a
-    HEIGHT or DISTANCE pick that is wrong whenever the CPlane is perpendicular to the thing
-    being measured: in a Perspective pane the CPlane is world XY, so **every click lands at
-    z = 0**, and the extrusion distance -- the projection onto the profile's Z normal -- came
-    out as 0 every time. `ExtrudeCrv` therefore did nothing in Perspective, and `Cylinder` and
-    `Cone` had the same defect for the same reason.
-
-    the reference CAD application constrains such a pick to the AXIS (its elevator / direction constraint), so the
-    answer is the point on the axis closest to the ray -- the standard closest-approach of two
-    skew lines. Writing
-
-        p(t) = axis_origin + t * a      (the axis)
-        q(s) = origin      + s * d      (the view ray)
-
-    the closest approach satisfies two linear equations in s and t; solving for `t` gives
-
-        t = ((d.d)(w.a) - (d.a)(w.d)) / ((a.a)(d.d) - (a.d)^2)      with w = origin - axis_origin
-
-    The denominator vanishes exactly when the ray is PARALLEL to the axis, which is the case
-    where a click genuinely carries no information about distance along it -- so that returns
-    None rather than a huge or arbitrary number.
-    """
-    ax, ay, az = (float(axis_direction[0]), float(axis_direction[1]),
-                  float(axis_direction[2]))
-    dx, dy, dz = float(direction[0]), float(direction[1]), float(direction[2])
-    ox, oy, oz = float(axis_origin[0]), float(axis_origin[1]), float(axis_origin[2])
-    wx, wy, wz = float(origin[0]) - ox, float(origin[1]) - oy, float(origin[2]) - oz
-
-    aa = ax * ax + ay * ay + az * az
-    dd = dx * dx + dy * dy + dz * dz
-    ad = ax * dx + ay * dy + az * dz
-    wa = wx * ax + wy * ay + wz * az
-    wd = wx * dx + wy * dy + wz * dz
-
-    denom = aa * dd - ad * ad
-    if aa <= 0.0 or dd <= 0.0 or abs(denom) < 1e-12:
-        return None                 # degenerate axis/ray, or the ray is parallel to the axis
-    # With w = ray_origin - axis_origin (the convention used above), this IS the axis
-    # parameter -- no extra negation. Negating `t` would mirror every pick through the base,
-    # so a click 7 above would return 7 below. The sign follows directly from:
-    #
-    #     w = (0, -20, 7), a = (0,0,1), d = (0,1,0)  ->  aa=1, dd=1, ad=0, wa=7, wd=-20
-    #     t = (1*7 - 0*(-20)) / 1 = 7                ->  the point at z=+7, as clicked.
-    #
-    # The worked example also fixes the sign for points below the base.
-    t = (dd * wa - ad * wd) / denom
-    return (ox + ax * t, oy + ay * t, oz + az * t)
+    """The point on an axis nearest to a view ray, or None when parallel/degenerate."""
+    out = _D3()
+    rc = _load_exports()["ray_axis_point"](
+        _vec3(origin), _vec3(direction), _vec3(axis_origin), _vec3(axis_direction), out
+    )
+    if rc == _ERR_DEGENERATE:
+        return None
+    if rc != _OK:
+        raise ValueError("ray_axis_point requires finite 3D vectors")
+    return (out[0], out[1], out[2])
 
 
-#: OURS: bounded per-viewport history depth for `CPlane Undo` / `CPlane Redo`.
 DEFAULT_CPLANE_HISTORY_LIMIT = 100
 
 
@@ -333,12 +333,7 @@ def _native_cplane_ops():
 
 
 class CPlaneHistory:
-    """Thin wrapper around the Rust-owned bounded per-viewport CPlane undo/redo stack.
-
-    All undo/redo stack storage, eviction, and frame equality checks live in
-    ``native/pure_core/src/cplane_ops.rs`` via ``native_cplane_ops.NativeCPlaneHistory``.
-    No Python stack fallback exists.
-    """
+    """Thin wrapper around the Rust-owned bounded per-viewport CPlane undo/redo stack."""
 
     __slots__ = ("max_entries", "_native")
 
@@ -350,7 +345,6 @@ class CPlaneHistory:
         self._native.close()
 
     def record(self, viewport_key, previous_plane, new_plane) -> bool:
-        """Record a transition from `previous_plane` to `new_plane` for `viewport_key`."""
         return self._native.record(viewport_key, previous_plane, new_plane)
 
     def can_undo(self, viewport_key) -> bool:
@@ -363,14 +357,12 @@ class CPlaneHistory:
         return self._native.peek_undo(viewport_key, plane_cls=CPlane)
 
     def commit_undo(self, viewport_key, current_plane):
-        """Pop the top undo entry and push `current_plane` to redo."""
         return self._native.commit_undo(viewport_key, current_plane, plane_cls=CPlane)
 
     def peek_redo(self, viewport_key):
         return self._native.peek_redo(viewport_key, plane_cls=CPlane)
 
     def commit_redo(self, viewport_key, current_plane):
-        """Pop the top redo entry and push `current_plane` to undo."""
         return self._native.commit_redo(viewport_key, current_plane, plane_cls=CPlane)
 
     def undo(self, viewport_key, current_plane):
@@ -384,25 +376,13 @@ class CPlaneHistory:
 
 
 def ray_plane_intersect(origin, direction, plane_origin, plane_normal):
-    """Intersect a ray with a plane. Returns an (x, y, z) tuple, or None.
-
-    Ray:   p(t) = origin + t * direction,   t in [0, +inf)  (t < 0 = behind cam)
-    Plane: the set of points q with dot(q - plane_origin, plane_normal) == 0
-
-    Solving  dot(origin + t*direction, n) = dot(plane_origin, n)
-    gives      t = (dot(plane_origin, n) - dot(origin, n)) / dot(direction, n)
-
-    Returns None when the ray is (nearly) parallel to the plane
-    (|dot(direction, n)| < eps) or when the hit is behind the camera (t < 0).
-    """
-    n = plane_normal
-    denom = dot(direction, n)
-    if abs(denom) < _EPS:
-        return None                    # ray parallel to the plane -> no unique hit
-    t = dot(plane_origin, n) - dot(origin, n)
-    t = t / denom
-    if t < 0.0:
-        return None                    # intersection behind the camera
-    return (origin[0] + direction[0] * t,
-            origin[1] + direction[1] * t,
-            origin[2] + direction[2] * t)
+    """Intersect a ray with a plane, returning `(x, y, z)` or None."""
+    out = _D3()
+    rc = _load_exports()["ray_plane_intersect"](
+        _vec3(origin), _vec3(direction), _vec3(plane_origin), _vec3(plane_normal), out
+    )
+    if rc == _ERR_DEGENERATE:
+        return None
+    if rc != _OK:
+        raise ValueError("ray_plane_intersect requires finite 3D vectors")
+    return (out[0], out[1], out[2])

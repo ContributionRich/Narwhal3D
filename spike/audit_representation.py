@@ -202,6 +202,19 @@ row("shell_occt (10-cube, top removed)", "11 planar, closed",
 row("offset_surface_solid (open cylinder wall)", "2 curved + 2 planar",
     lambda: bridge.offset_surface_solid(bridge.make_revolve(
         bridge.make_line((5, 0, 0), (5, 0, 10)), (0, 0, 0), (0, 0, 1)), 1.0))
+row("offset_polysurface_occt (10-cube +1)", "6 planar, closed",
+    lambda: bridge.offset_polysurface_occt(
+        bridge.make_box((0, 0, 0), (10, 10, 0), 10.0), 1.0, solid=True))
+row("offset_polysurface_occt (drilled box +0.5)", "1 curved + 6 planar",
+    lambda: bridge.offset_polysurface_occt(
+        bridge.boolean_brep(
+            bridge.make_box((0, 0, 0), (10, 10, 0), 10.0),
+            bridge.make_cylinder((5, 5, -1), 2.0, 12.0),
+            "DIFFERENCE",
+        ),
+        0.5,
+        solid=True,
+    ))
 # A cylinder scaled (2,1,1) is an elliptic cylinder with one smooth side.
 row("transform_geometry (cylinder scaled 2,1,1)", "1 curved + 2 planar",
     lambda: bridge.transform_geometry(
@@ -296,6 +309,11 @@ row("make_cone(solid=False)", "1 curved, open",
     lambda: bridge.make_cone((0, 0, 0), 2.0, 5.0, solid=False), closure="open")
 row("make_pyramid(solid=False)", "5 planes, open",
     lambda: bridge.make_pyramid((0, 0, 0), 2.0, 5, 3.0, solid=False), closure="open")
+row("make_truncated_pyramid", "7 planes",
+    lambda: bridge.make_truncated_pyramid((0, 0, 0), 2.0, 1.0, 5, 3.0))
+row("make_truncated_pyramid(solid=False)", "5 planes, open",
+    lambda: bridge.make_truncated_pyramid((0, 0, 0), 2.0, 1.0, 5, 3.0, solid=False),
+    closure="open")
 
 # --- constructed solids ---------------------------------------------------
 row("make_extrusion(circle)", "3 faces, 1 curved",
@@ -303,6 +321,9 @@ row("make_extrusion(circle)", "3 faces, 1 curved",
 row("make_extrusion(square)", "6 planar",
     lambda: bridge.make_extrusion(
         r3.PolylineCurve([r3.Point3d(*p) for p in SQUARE]), 4.0))
+row("extrude_curve_to_point(circle)", "2 faces, 1 curved",
+    lambda: bridge.extrude_curve_to_point(
+        bridge.make_circle((0, 0, 0), 1.0), (0, 0, 2), solid=True))
 row("make_revolve(line)", "curved, open",
     lambda: bridge.make_revolve(
         r3.LineCurve(r3.Point3d(2, 0, 0), r3.Point3d(2, 0, 5)),
@@ -480,6 +501,8 @@ crow("make_interpolated_curve", True,
 crow("make_rectangle", False, lambda: bridge.make_rectangle((0, 0, 0), (4, 3, 0)))
 crow("make_rectangle_3point", False,
      lambda: bridge.make_rectangle_3point((0, 0, 0), (4, 0, 0), (4, 3, 0)))
+crow("make_rectangle_edge_midpoint", False,
+     lambda: bridge.make_rectangle_edge_midpoint((0, 0, 0), (5, 0, 0), (2, 3, 0)))
 crow("make_polygon(6)", False, lambda: bridge.make_polygon((0, 0, 0), 5.0, 6))
 # Rounded-rectangle sides are lines, but each corner must be a true arc.
 # The polycurve as a whole has no single degree, so the corner segment is what is
@@ -746,6 +769,9 @@ srow("loft_brep([3 circles], Smooth)",
 srow("make_extrude_srf_to_boundary(disc to sphere)",
      lambda: bridge.make_extrude_srf_to_boundary(_ETB_DISC(), _ETB_BALL(),
                                                  direction=(0, 0, 1)))
+srow("extrude_curve_to_point(circle)",
+     lambda: bridge.extrude_curve_to_point(
+         bridge.make_circle((0, 0, 0), 1.0), (0, 0, 2), solid=True), direction=0)
 srow("make_revolve(curved profile)",
      lambda: bridge.make_revolve(bridge.make_arc((2, 0, 0), (4, 0, 3), (2, 0, 6)),
                                  (0, 0, 0), (0, 0, 1)), direction=0)
@@ -921,6 +947,54 @@ try:
     ) < 1e-6 and abs(_db5.Max.X - 8.0) < 1e-9
     COHERENCE.append(("a NON-UNIFORM scale: the exact shape matches the document", ok5,
                       f"exact {_bb5}, document x to {_db5.Max.X:g}"))
+
+    # (f) Flipping an open master-bearing surface must flip master AND proxy together.
+    from OCP.BRepAdaptor import BRepAdaptor_Surface as _SurfAd5
+    from OCP.gp import gp_Pnt as _GpPnt5, gp_Vec as _GpVec5
+    from OCP.TopAbs import TopAbs_REVERSED as _REV5
+
+    def _master_center_normal(shape):
+        face = _ob5.unique_faces(shape)[0]
+        sa = _SurfAd5(face)
+        u = 0.5 * (sa.FirstUParameter() + sa.LastUParameter())
+        v = 0.5 * (sa.FirstVParameter() + sa.LastVParameter())
+        p, du, dv = _GpPnt5(), _GpVec5(), _GpVec5()
+        sa.D1(u, v, p, du, dv)
+        n = du.Crossed(dv)
+        if face.Orientation() == _REV5:
+            n.Reverse()
+        mag = n.Magnitude()
+        return (n.X() / mag, n.Y() / mag, n.Z() / mag)
+
+    def _proxy_center_normal(brep):
+        face = brep.Faces[0]
+        u = 0.5 * (face.Domain(0).T0 + face.Domain(0).T1)
+        v = 0.5 * (face.Domain(1).T0 + face.Domain(1).T1)
+        n = face.NormalAt(u, v)
+        s = -1.0 if face.OrientationIsReversed else 1.0
+        mag = math.hypot(n.X, n.Y, n.Z)
+        return (s * n.X / mag, s * n.Y / mag, s * n.Z / mag)
+
+    _arc5 = r3.Arc(r3.Point3d(0.0, 0.0, 0.0), 4.0, math.pi / 2).ToNurbsCurve()
+    _open5 = bridge.extrude_curve(_arc5, 4.0, direction=(0.0, 0.0, 1.0), solid=False)
+    _n_before = _master_center_normal(kernel.master_of(_open5))
+    _flipped5 = bridge.reverse_geometry(_open5)
+    _n_after = _master_center_normal(kernel.master_of(_flipped5))
+    _dot_flip = sum(a * b for a, b in zip(_n_before, _n_after))
+    # Compare proxy and master at the SAME point: the proxy's domain midpoint and the
+    # master's UV midpoint are different points on a curved face (dot 0.75 measured on
+    # this quarter cylinder). The proxy is the display mesh, so its facet normal deviates
+    # by the chord angle (~2 deg measured); a wrong orientation reads ~-1.
+    _pf5 = _flipped5.Faces[0]
+    _pt5 = _pf5.PointAt(0.5 * (_pf5.Domain(0).T0 + _pf5.Domain(0).T1),
+                        0.5 * (_pf5.Domain(1).T0 + _pf5.Domain(1).T1))
+    from narwhal3d.kernel import occt_backend as _ob5
+    _mn5 = _ob5.closest_point_and_normal_on_shape(
+        kernel.master_of(_flipped5), (_pt5.X, _pt5.Y, _pt5.Z))[2]
+    _dot_proxy = sum(a * b for a, b in zip(_mn5, _proxy_center_normal(_flipped5)))
+    COHERENCE.append(("a flipped open surface: master flips and proxy agrees",
+                      _dot_flip < -0.999999 and _dot_proxy > 0.99,
+                      f"master dot {_dot_flip:.6f}, proxy dot {_dot_proxy:.6f}"))
 except Exception as e:  # noqa: BLE001
     COHERENCE.append(("gate 5 could not run", False, repr(e)[:70]))
 
@@ -1012,6 +1086,63 @@ try:
             ROUNDTRIP.append(("airtight after reload", _ob6.is_airtight(_m6b), ""))
             ROUNDTRIP.append(("and honest again", kernel.honesty_problem(_g6) is None,
                               f"describe: {kernel.describe(_g6)[:46]}"))
+
+    # Flipped open surface save/reload round-trip via native `reverse` recipe
+    _arc6 = r3.Arc(r3.Point3d(0.0, 0.0, 0.0), 4.0, math.pi / 2).ToNurbsCurve()
+    _open6 = bridge.extrude_curve(_arc6, 4.0, direction=(0.0, 0.0, 1.0), solid=False)
+    _n6_orig = _master_center_normal(kernel.master_of(_open6))
+    _flip6 = bridge.reverse_geometry(_open6)
+    _flip_path = os.path.join(ROOT, "artifacts", "audit_flip_roundtrip.3dm")
+    os.makedirs(os.path.dirname(_flip_path), exist_ok=True)
+    _ff6 = r3.File3dm()
+    _ff6.Objects.AddBrep(_flip6)
+    _ff6.Write(_flip_path, 8)
+    _fback6 = r3.File3dm.Read(_flip_path)
+    _fgeoms6 = [o.Geometry for o in _fback6.Objects]
+    kernel.forget_masters()
+    _frestored, _flost = bridge.rehydrate_document(_fgeoms6)
+    _fm6 = kernel.master_of(_fgeoms6[0]) if _fgeoms6 else None
+    _fdot6 = (sum(a * b for a, b in zip(_n6_orig, _master_center_normal(_fm6)))
+              if _fm6 is not None else 0.0)
+    ROUNDTRIP.append(("a flipped open surface survives save/reload (reverse recipe)",
+                      _frestored == 1 and _flost == 0 and _fdot6 < -0.999999,
+                      f"restored={_frestored} lost={_flost} dot={_fdot6:.6f}"))
+
+    # Pipe Cap=Round and Thick (Flat/Round/None) save/reload round trips
+    # Exact polysurface/solid offset save, reload, and re-offset round trip (#464)
+    _off_box = bridge.make_box((0, 0, 0), (10, 10, 0), 10.0)
+    _off_1 = bridge.offset_polysurface_occt(_off_box, 1.0, solid=True)
+    _off_path = os.path.join(ROOT, "artifacts", "audit_offset_roundtrip.3dm")
+    os.makedirs(os.path.dirname(_off_path), exist_ok=True)
+    _fo = r3.File3dm()
+    _fo.Objects.AddBrep(_off_1)
+    _fo.Write(_off_path, 8)
+    _oback = r3.File3dm.Read(_off_path)
+    _ogeoms = [o.Geometry for o in _oback.Objects]
+    kernel.forget_masters()
+    _orest, _olost = bridge.rehydrate_document(_ogeoms)
+    ROUNDTRIP.append(("offset solid rehydrates after reload",
+                      _orest == 1 and _olost == 0,
+                      f"restored={_orest} lost={_olost}"))
+    _om = kernel.master_of(_ogeoms[0]) if _ogeoms else None
+    if _om is None:
+        ROUNDTRIP.append(("offset solid rebuilt exact master", False, "no master"))
+    else:
+        _ov1 = _ob6.volume(_om)
+        ROUNDTRIP.append(("offset solid exact after reload (vol 1728)",
+                          _ob6.face_types(_om) == {"PLANE": 6}
+                          and abs(_ov1 - 1728.0) < 1e-9
+                          and _ob6.is_airtight(_om),
+                          f"{_ob6.face_types(_om)} vol {_ov1:.6f}"))
+        _off_2 = bridge.offset_polysurface_occt(_ogeoms[0], 0.5, solid=True)
+        _om2 = kernel.master_of(_off_2)
+        _ov2 = _ob6.volume(_om2) if _om2 is not None else -1.0
+        ROUNDTRIP.append(("offset again after reload (vol 2197)",
+                          _om2 is not None
+                          and _ob6.face_types(_om2) == {"PLANE": 6}
+                          and abs(_ov2 - 2197.0) < 1e-9
+                          and _ob6.is_airtight(_om2),
+                          f"vol {_ov2:.6f} (wanted 2197.0)"))
 
     # Pipe Cap=Round and Thick (Flat/Round/None) save/reload round trips
     _pipe_cases = [
