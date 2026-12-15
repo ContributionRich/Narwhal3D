@@ -688,6 +688,18 @@ pub fn primitive_candidates(
     radius: f64,
     tol: f64,
 ) -> Result<Vec<PrimitiveCandidate>, i32> {
+    primitive_candidates_within(pa, pb, radius, tol, true)
+}
+
+/// As `primitive_candidates`; `bounded = false` also keeps tangent points past an input's
+/// extent (the caller extends that input exactly).
+fn primitive_candidates_within(
+    pa: Primitive3,
+    pb: Primitive3,
+    radius: f64,
+    tol: f64,
+    bounded: bool,
+) -> Result<Vec<PrimitiveCandidate>, i32> {
     if !radius.is_finite() || !tol.is_finite() || tol < 0.0 {
         return Err(ERR_INPUT);
     }
@@ -722,7 +734,7 @@ pub fn primitive_candidates(
                 }
                 let ta3 = from_plane(tan_a, pl.origin, pl.x_axis, pl.y_axis);
                 let tb3 = from_plane(tan_b, pl.origin, pl.x_axis, pl.y_axis);
-                if !on_input(pa, ta3) || !on_input(pb, tb3) {
+                if bounded && (!on_input(pa, ta3) || !on_input(pb, tb3)) {
                     continue;
                 }
                 let c3 = from_plane(c, pl.origin, pl.x_axis, pl.y_axis);
@@ -1043,6 +1055,21 @@ fn arc_circle_extension(prim: Primitive3, pt3: P3) -> Option<(u32, P3, f64)> {
     }
 }
 
+/// Straight extension a line needs to reach its foot `pt3`: `Some(0)` within the segment,
+/// `Some(len)` past one end; non-lines give `Some(0)`, a degenerate line `None`.
+fn line_extension(prim: Primitive3, pt3: P3) -> Option<f64> {
+    let Primitive3::Line { p0, p1 } = prim else {
+        return Some(0.0);
+    };
+    let d = sub3(p1, p0);
+    let len = dot3(d, d).sqrt();
+    if len < 1e-12 {
+        return None;
+    }
+    let s = dot3(sub3(pt3, p0), d) / len;
+    Some((-s).max(0.0) + (s - len).max(0.0))
+}
+
 /// `ExtendArcsBy=Arc` primitive fillet: arcs act as their full circles, and an arc whose
 /// tangent point falls outside its span is extended along that circle (radius kept).
 /// Picks the candidate with the least total extension, then the smallest sweep.
@@ -1055,12 +1082,18 @@ fn fillet_primitives_arc_ext(
     if !matches!(pa, Primitive3::Arc { .. }) && !matches!(pb, Primitive3::Arc { .. }) {
         return Err(ERR_NO_FIT);
     }
-    let cands = primitive_candidates(arc_as_circle(pa), arc_as_circle(pb), radius, tol)?;
+    let cands =
+        primitive_candidates_within(arc_as_circle(pa), arc_as_circle(pb), radius, tol, false)?;
     let mut best: Option<(f64, PrimitiveFilletExtSolution)> = None;
     for cand in cands {
         let ea = arc_circle_extension(pa, cand.ta3);
         let eb = arc_circle_extension(pb, cand.tb3);
-        let ext_len = ea.map_or(0.0, |e| e.2) + eb.map_or(0.0, |e| e.2);
+        // Lines extend straight (exact), as line/line fillets already do.
+        let (Some(la), Some(lb)) = (line_extension(pa, cand.ta3), line_extension(pb, cand.tb3))
+        else {
+            continue;
+        };
+        let ext_len = ea.map_or(0.0, |e| e.2) + eb.map_or(0.0, |e| e.2) + la + lb;
         let Some(mid) = arc_midpoint(cand.centre, cand.ta3, cand.tb3, radius) else {
             continue;
         };
@@ -2735,6 +2768,7 @@ fn walk_back_extended_arm(
     ))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn smooth_chamfer_extend_one(
     kind: ExtKind,
     ext_curve: &Nurbs,
@@ -4663,9 +4697,13 @@ mod tests {
                 assert_close(dist3(sol.centre, t_line), 1.0, 1e-9, "line tangent radius");
                 assert_close(dist3(sol.centre, t_arc), 1.0, 1e-9, "arc tangent radius");
                 assert_close(dist3(sol.centre, sol.mid), 1.0, 1e-9, "fillet mid radius");
-                assert!(
-                    on_input(line, t_line),
-                    "{tag}: line tangent point on the segment"
+                // On the (straight-extended) line: zero cross product with its direction.
+                let ld = unit3(sub3(l1, l0));
+                assert_close(
+                    dist3(cross3(sub3(t_line, l0), ld), [0.0; 3]),
+                    0.0,
+                    1e-9,
+                    "on line",
                 );
                 let dc = dist3(sol.centre, ac);
                 assert!(
@@ -5678,12 +5716,16 @@ mod tests {
             p1: [-5.0, 30.0, 0.0],
         };
 
-        // ExtendArcsBy=Arc: even the full circle (r = 10) has no tangent R1 arc whose
-        // tangent point lands on the segment y in [20, 30], so this stays ERR_NO_FIT.
-        assert_eq!(
-            fillet_primitives_ext(arc, line, 1.0, 1e-7, EXTEND_ARCS_ARC).unwrap_err(),
-            ERR_NO_FIT
-        );
+        // ExtendArcsBy=Arc (BH-0018): the arc runs on along its circle (r = 10) and the
+        // segment extends straight down: centre (-4, sqrt(105)) at distance 11 from the
+        // origin, tangent to x = -5 at (-5, sqrt(105)).
+        let fa = fillet_primitives_ext(arc, line, 1.0, 1e-7, EXTEND_ARCS_ARC)
+            .expect("ExtendArcsBy=Arc extends the arc along its circle");
+        let y = 105.0_f64.sqrt();
+        assert_pt_close(fa.centre, [-4.0, y, 0.0], 1e-9, "arc-mode centre");
+        assert_pt_close(fa.tb3, [-5.0, y, 0.0], 1e-9, "arc-mode tangent on x=-5");
+        assert_close(dist3(fa.ta3, [0.0; 3]), 10.0, 1e-9, "arc tangent on circle");
+        assert_eq!(fa.ext_mode_a, EXT_MODE_ARC_END_ARC);
 
         // ExtendArcsBy=Line: tangent line at (0, 10) dir (-1, 0) meets x = -5 at (-5, 10);
         // fillet radius 1 has center (-4, 11), ta3 = (-4, 10), tb3 = (-5, 11).
@@ -5768,10 +5810,13 @@ mod tests {
             p0: [20.0, -5.0, 0.0],
             p1: [30.0, -5.0, 0.0],
         };
-        assert_eq!(
-            fillet_primitives_ext(arc, line_start, 1.0, 1e-7, EXTEND_ARCS_ARC).unwrap_err(),
-            ERR_NO_FIT
-        );
+        // ExtendArcsBy=Arc: the mirror image of the END case -- the arc runs on past its
+        // START along the circle; the segment extends straight back to x = sqrt(105).
+        let fas = fillet_primitives_ext(arc, line_start, 1.0, 1e-7, EXTEND_ARCS_ARC)
+            .expect("ExtendArcsBy=Arc at the arc start");
+        let y = 105.0_f64.sqrt();
+        assert_pt_close(fas.centre, [y, -4.0, 0.0], 1e-9, "arc-mode start centre");
+        assert_eq!(fas.ext_mode_a, EXT_MODE_ARC_START_ARC);
         let fstart = fillet_primitives_ext(arc, line_start, 1.0, 1e-7, EXTEND_ARCS_LINE)
             .expect("ExtendArcsBy=Line fillet at arc start must succeed");
         assert_pt_close(
