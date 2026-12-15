@@ -293,6 +293,7 @@
       "spike/test_gumball_region_extrude.py",
       "spike/test_gumball_alt_copy_perf.py",
       "spike/test_drag_redraw_scope.py",
+      "spike/test_drag_grip_cache.py",
       "spike/test_gumball_extrude_scale_gui.py",
       "spike/test_bug102_live.py",
       "spike/test_local_move_scale.py",

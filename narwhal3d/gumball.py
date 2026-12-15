@@ -750,11 +750,43 @@ def build_cached(origin, plane, size, view_dir=None, extrude=False):
         return build(origin, plane, size, view_dir=view_dir, extrude=extrude)
     handles = _build_cache.pop(key, None)
     if handles is None:
-        handles = build(origin, plane, size, view_dir=view_dir, extrude=extrude)
+        # MEASURED (a live grip drag): the widget follows the dragged grip, so its
+        # ORIGIN moves on every mouse event and every pane rebuilt it (~19 ms of a
+        # ~55 ms event). Everything else `build` reads is unchanged, and the widget is
+        # its shape around the origin moved by the origin: built once at the world
+        # origin and translated here. Display and hit-test only.
+        shape_key = key[1:]
+        shape = _shape_cache.pop(shape_key, None)
+        if shape is None:
+            shape = build((0.0, 0.0, 0.0), plane, size, view_dir=view_dir, extrude=extrude)
+            while len(_shape_cache) >= _BUILD_CACHE_SIZE:
+                _shape_cache.pop(next(iter(_shape_cache)))
+        _shape_cache[shape_key] = shape
+        handles = _translated(shape, key[0])
         while len(_build_cache) >= _BUILD_CACHE_SIZE:
             _build_cache.pop(next(iter(_build_cache)))
     _build_cache[key] = handles
     return handles
+
+
+#: `build_cached`'s widgets built at the world origin, keyed without the origin.
+_shape_cache = {}
+
+
+def _translated(handles, origin):
+    """Copies of `handles` moved by `origin` (points only; normals are directions)."""
+    ox, oy, oz = origin
+
+    def mv(p):
+        return None if p is None else (p[0] + ox, p[1] + oy, p[2] + oz)
+
+    out = []
+    for h in handles:
+        out.append(Handle(h.kind, h.axis,
+                          [[mv(p) for p in pl] for pl in h.polylines],
+                          [[mv(p) for p in pl] for pl in h.hot], h.color, h.label,
+                          [(mv(t[0]), mv(t[1]), mv(t[2])) + tuple(t[3:]) for t in h.solids]))
+    return out
 
 
 #: Pick tolerance margin for the MENU BALL, in pixels: it is picked against its own

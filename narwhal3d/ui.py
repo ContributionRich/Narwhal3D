@@ -1353,6 +1353,11 @@ def _drag_in_progress():
     return _gumball_drag is not None or _cp_drag is not None
 
 
+def _drag_token():
+    """The running Gumball / grip drag's state object (identity = this drag), or None."""
+    return _gumball_drag if _gumball_drag is not None else _cp_drag
+
+
 def _redraw_targets(areas):
     """The areas `_tag_redraw_viewports` repaints: every 3D pane, and the dock bands
     unless a drag is running."""
@@ -3373,7 +3378,32 @@ _layer_state_key = [None, (0, 0)]
 _layer_state_runs = [0]
 
 
+#: ``[drag state, _curve_dg["vis"]]`` of the last layer-state check made DURING a drag.
+_layer_state_drag = [None, None]
+
+
 def apply_layer_state():
+    """`_apply_layer_state_pass`, checked once per Gumball / grip drag.
+
+    MEASURED (a live control-point drag, py-spy): this ran several times per mouse
+    event (every `_tag_redraw_viewports` and every pane's curve sync) and only its
+    early-out key -- each layer's On/Lock read through the watched layer table -- was
+    ~17 % of the drag. Nothing a drag does can change a layer's or an object's On/Lock,
+    so once a drag has been checked the result stands until the scene population moves
+    (`_curve_dg["vis"]`: a fallback full rebuild mid-drag) or the drag ends. Every drag
+    end clears its state and repaints, which runs the full check again.
+    """
+    drag = _drag_token()
+    if drag is not None and _layer_state_drag[0] is drag \
+            and _layer_state_drag[1] == _curve_dg["vis"]:
+        return _layer_state_key[1]
+    out = _apply_layer_state_pass()
+    _layer_state_drag[0] = drag
+    _layer_state_drag[1] = _curve_dg["vis"] if drag is not None else None
+    return out
+
+
+def _apply_layer_state_pass():
     """Make the viewport obey each LAYER's On/Lock, not just each object's Mode.
 
     `bridge.apply_document_visibility`  already honours an
@@ -4033,10 +4063,17 @@ def _curve_colour_map():
     model = getattr(app_state, "model", None)
     if model is None:
         return {}
+    c = _curve_colour_cache
+    # MEASURED (a live grip drag): reading the layer table here was ~2 % of the
+    # drag, once per pane per event. A drag changes no layer and no object's layer, so
+    # the map this drag already built stands until the drag ends.
+    drag = _drag_token()
+    if drag is not None and c.get("drag") is drag and c.get("map") is not None:
+        return c["map"]
+    c["drag"] = drag
     layers = model.layers()
     key = (_doc_key(), tuple(tuple(i["color"]) for i in layers),
            tuple(i["visible"] for i in layers))
-    c = _curve_colour_cache
     if key[0] is not None and c["key"] == key:
         return c["map"]
     import rhino3dm as r3
@@ -16522,7 +16559,8 @@ def _cp_rows():
         oid = (name, str(attrs.Id))
         pts = per.get(oid)
         if pts is None:
-            pts = per[oid] = bridge.control_points(geom)
+            with bridge.grip_table_scope(_drag_token()):
+                pts = per[oid] = bridge.control_points(geom)
         for i, pt in enumerate(pts):
             out.append((name, i, pt))
     _cp_cache["key"], _cp_cache["out"] = key, out
@@ -16583,7 +16621,8 @@ def split_by_control_points(names):
         oid = (dname, str(attrs.Id))
         pts = per.get(oid)
         if pts is None:
-            pts = per[oid] = bridge.control_points(geom)
+            with bridge.grip_table_scope(_drag_token()):
+                pts = per[oid] = bridge.control_points(geom)
         (shown if pts else empty).append(name)
     return shown, empty
 
@@ -16864,7 +16903,8 @@ def _edit_control_points(label, fn):
             # "tears". Snapshotting first fixes it without special-casing seams:
             # coincident CVs produce the SAME target, so applying both is idempotent.
             # (`bridge.map_control_points` plans from the originals the same way.)
-            moved += bridge.map_control_points(geom, by_name[name], fn)
+            with bridge.grip_table_scope(_drag_token()):
+                moved += bridge.map_control_points(geom, by_name[name], fn)
     finally:
         ctx.end_undo()
     if moved:
@@ -17148,7 +17188,8 @@ def _polygon_draw_runs(polys):
             hits = by_name.get(name, ())
             if hits:
                 try:
-                    flat[name] = _flat_polygon_spans(hits[0][1][3])
+                    with bridge.grip_table_scope(_drag_token()):
+                        flat[name] = _flat_polygon_spans(hits[0][1][3])
                 except Exception:  # noqa: BLE001 (draw it whole)
                     pass
     runs = []
