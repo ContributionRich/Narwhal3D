@@ -23733,14 +23733,19 @@ def _gumball_toggle_copy():
     made = []
     try:
         ctx = app_state.ctx
-        pairs = []
-        for ob in bridge.selected_display_objects():
-            name = commands._duplicate_with_transform(ctx, ob.name, back, "Copy")
-            if name:
-                made.append(name)
-                pairs.append((ob.name, name))
-        # the same rule as the Copy command: copied groups become NEW groups
-        commands._group_copies(ctx, pairs)
+
+        def make():
+            pairs = []
+            for ob in bridge.selected_display_objects():
+                name = commands._duplicate_with_transform(ctx, ob.name, back, "Copy")
+                if name:
+                    made.append(name)
+                    pairs.append((ob.name, name))
+            # the same rule as the Copy command: copied groups become NEW groups
+            commands._group_copies(ctx, pairs)
+
+        # #493: all or nothing -- a refused copy rolls back the copies already made.
+        commands._all_or_nothing_copies(ctx, make, "Copy")
     except Exception as e:  # noqa: BLE001
         st["copy"] = False
         return f"Gumball: copy failed ({e!r})"

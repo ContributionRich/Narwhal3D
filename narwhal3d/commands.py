@@ -1848,6 +1848,28 @@ class NarwhalContext:
 
     def _add_geometry(self, geom, base_name, layer_index, publication=None, attributes=None,
                       clone_source=None):
+        # #493: a copy outside any open record owns its Undo step, so a refused native
+        # display clone abandons that step instead of leaving an empty one behind.
+        stack = self.undo
+        owns = (publication is None and clone_source is not None
+                and stack.enabled and not stack.recording)
+        if not owns:
+            return self._add_geometry_body(geom, base_name, layer_index, publication,
+                                           attributes, clone_source)
+        stack.begin(base_name)
+        try:
+            added = self._add_geometry_body(geom, base_name, layer_index, publication,
+                                            attributes, clone_source)
+        except BaseException:
+            if stack.recording:
+                stack.abandon()
+            raise
+        if stack.recording:
+            stack.end()
+        return added
+
+    def _add_geometry_body(self, geom, base_name, layer_index, publication, attributes,
+                           clone_source):
         import bpy
 
         def check():
@@ -12142,14 +12164,53 @@ def _copy_set(ctx: NarwhalContext, names, xform_of, base_name):
     """ONE copy set: each named object duplicated by ``xform_of(name)`` (an r3.Transform),
     then grouped like its original (`_group_copies`; #150: a mirrored group stays a
     group). Returns the copies' display names in creation order."""
-    made, pairs = [], []
-    for nm in names:
-        copy = _duplicate_with_transform(ctx, nm, xform_of(nm), base_name)
-        if copy:
-            made.append(copy)
-            pairs.append((nm, copy))
-    _group_copies(ctx, pairs)
-    return made
+    def make():
+        made, pairs = [], []
+        for nm in names:
+            copy = _duplicate_with_transform(ctx, nm, xform_of(nm), base_name)
+            if copy:
+                made.append(copy)
+                pairs.append((nm, copy))
+        _group_copies(ctx, pairs)
+        return made
+
+    return _all_or_nothing_copies(ctx, make, base_name)
+
+
+def _all_or_nothing_copies(ctx: NarwhalContext, make, base_name="Copy"):
+    """#493: one copy set is all or nothing.
+
+    ``make()`` makes every copy of the set and returns its result. If any copy is refused
+    (or anything else raises), the copies already made are rolled back with the rest of
+    the document, the copy names are released and SelLast's created batch is restored,
+    then the error is re-raised. Outside an open record the set is ONE Undo step that a
+    refusal abandons, so a refused set leaves no Undo step at all. Inside a caller's
+    record (a command, a Gumball drag) the record stays the caller's.
+    """
+    stack = ctx.undo
+    owns = stack.enabled and not stack.recording
+    baseline = ctx.model.snapshot()
+    counters = dict(ctx.counters)
+    created = selection_state.snapshot_created(ctx.model)
+    if owns:
+        stack.begin(base_name)
+    try:
+        result = make()
+    except BaseException:
+        try:
+            if not NarwhalContext._same_publication_document(baseline, ctx.model.snapshot()):
+                ctx.model.validate_restore(baseline)
+                ctx._restore_document(baseline)
+            ctx.counters.clear()
+            ctx.counters.update(counters)
+            selection_state.restore_created(ctx.model, created)
+        finally:
+            if owns and stack.recording:
+                stack.abandon()
+        raise
+    if owns and stack.recording:
+        stack.end()
+    return result
 
 
 def _group_copies(ctx: NarwhalContext, pairs):

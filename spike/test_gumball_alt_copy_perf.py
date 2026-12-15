@@ -251,7 +251,7 @@ try:
     bridge._NATIVE_MESH_CLONE = (lambda request, result: 7, MeshClone, Result)
     try:
         commands._duplicate_with_transform(
-            ctx, src, bridge.translation_xform((0.0, 30.0, 0.0)))
+            ctx, src, bridge.translation_xform((0.0, 30.0, 0.0)), "Copy")
     except bridge.NativeScenePublishRefused as exc:
         refusal = exc
 finally:
@@ -268,6 +268,51 @@ check({m.name for m in bpy.data.meshes} == blender_meshes0,
 check(list(ctx.undo.undo_names()) == undo0, "the Undo stack is unchanged",
       (ctx.undo.undo_names(), undo0))
 check(dict(ctx.counters) == counters0, "the copy's name is not consumed",
+      (ctx.counters, counters0))
+
+print("\n-- a refused second copy rolls the whole copy set back --")
+ctx = app_state.ctx
+second = ctx.add_geometry(drilled_fillet(), "Solid")[1]
+_fn, MeshClone, Result = bridge._native_mesh_clone()
+_saved_clone = bridge._NATIVE_MESH_CLONE
+model_names0 = {o.Attributes.Name for o in ctx.model.file.Objects}
+blender_objects0 = {o.name for o in bpy.data.objects}
+blender_meshes0 = {m.name for m in bpy.data.meshes}
+undo0 = list(ctx.undo.undo_names())
+counters0 = dict(ctx.counters)
+clone_calls = []
+
+
+def _first_clone_then_refuse(request, result):
+    clone_calls.append(1)
+    return _fn(request, result) if len(clone_calls) == 1 else 7
+
+
+refusal = None
+try:
+    bridge._NATIVE_MESH_CLONE = (_first_clone_then_refuse, MeshClone, Result)
+    try:
+        commands._copy_set(ctx, [src, second],
+                           lambda _nm: bridge.translation_xform((0.0, 40.0, 0.0)), "Copy")
+    except bridge.NativeScenePublishRefused as exc:
+        refusal = exc
+finally:
+    bridge._NATIVE_MESH_CLONE = _saved_clone
+check(len(clone_calls) == 2, "the first copy cloned and the second was refused", clone_calls)
+check(refusal is not None and "refused" in str(refusal),
+      "the refused second copy is reported by name", repr(refusal))
+check({o.Attributes.Name for o in ctx.model.file.Objects} == model_names0,
+      "the first copy is rolled back from the model too",
+      {o.Attributes.Name for o in ctx.model.file.Objects} ^ model_names0)
+check({o.name for o in bpy.data.objects} == blender_objects0,
+      "no Blender object of the set is left behind",
+      {o.name for o in bpy.data.objects} ^ blender_objects0)
+check({m.name for m in bpy.data.meshes} == blender_meshes0,
+      "no Blender mesh of the set is left behind",
+      {m.name for m in bpy.data.meshes} ^ blender_meshes0)
+check(list(ctx.undo.undo_names()) == undo0, "the refused set leaves no Undo step",
+      (ctx.undo.undo_names(), undo0))
+check(dict(ctx.counters) == counters0, "no copy name of the set is consumed",
       (ctx.counters, counters0))
 
 print("\n-- the carried display mesh: rigid motions only, composed correctly --")
