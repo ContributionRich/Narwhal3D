@@ -190,7 +190,6 @@ class NativePlatformTests(unittest.TestCase):
     def test_windows_backend_is_native_only_and_delegates(self):
         old_platform = filedialog.sys.platform
         old_headless = filedialog.headless
-        old_which = filedialog.shutil.which
         calls = []
         old_save = native.save_file
         old_open = native.open_file
@@ -201,7 +200,6 @@ class NativePlatformTests(unittest.TestCase):
             native.ask_yes_no_cancel = lambda *args: calls.append(("ask", args)) or (native.OK, "yes")
             filedialog.sys.platform = "win32"
             filedialog.headless = lambda: False
-            filedialog.shutil.which = lambda name: self.fail(f"Linux probe on Windows: {name}")
             filedialog.set_backend(None)
             backend = filedialog.backend()
             if not isinstance(backend, filedialog._WindowsNative):
@@ -218,10 +216,137 @@ class NativePlatformTests(unittest.TestCase):
         finally:
             filedialog.sys.platform = old_platform
             filedialog.headless = old_headless
-            filedialog.shutil.which = old_which
             native.save_file = old_save
             native.open_file = old_open
             native.ask_yes_no_cancel = old_ask
+
+    def test_linux_backend_uses_the_portal_first(self):
+        old = (filedialog.sys.platform, filedialog.headless, native.save_file, native.open_file)
+        calls = []
+        try:
+            native.save_file = lambda *args: calls.append("portal-save") or (native.OK, "/p.3dm")
+            native.open_file = lambda *args: calls.append("portal-open") or (native.CANCEL, None)
+            filedialog.sys.platform = "linux"
+            filedialog.headless = lambda: False
+            filedialog.set_backend(None)
+            filedialog.set_prompter(None)
+            backend = filedialog.backend()
+            self.assertIsInstance(backend, filedialog._LinuxPortal)
+            self.assertEqual(backend.save("T", "/s", ()), (native.OK, "/p.3dm"))
+            self.assertEqual(backend.open("T", "/s", ()), (native.CANCEL, None))
+            # no in-app popup registered (no window): nobody to ask
+            self.assertEqual(filedialog.ask_yes_no_cancel("T", "M", replay=lambda: None),
+                             (filedialog.UNAVAILABLE, None))
+            self.assertEqual(calls, ["portal-save", "portal-open"])
+            native.open_file = lambda *args: (native.UNAVAILABLE, None)
+            self.assertEqual(backend.open("T", "/s", ()), (filedialog.UNAVAILABLE, None))
+            native.save_file = lambda *args: (native.ERROR, None)
+            self.assertEqual(backend.save("T", "/s", ()), (filedialog.UNAVAILABLE, None))
+            source = open(os.path.join(ROOT, "narwhal3d", "filedialog.py"), encoding="utf-8").read()
+            for word in ("subprocess", "kdialog", "zenity", "shutil"):
+                self.assertNotIn(word, source)
+        finally:
+            (filedialog.sys.platform, filedialog.headless, native.save_file, native.open_file) = old
+            filedialog.set_backend(None)
+
+    def test_in_app_question_replays_the_caller_with_the_answer(self):
+        old = (filedialog.sys.platform, filedialog.headless)
+        opened, got = [], []
+        try:
+            filedialog.sys.platform = "linux"
+            filedialog.headless = lambda: False
+            filedialog.set_backend(None)
+            filedialog.set_prompter(lambda title, text: opened.append((title, text)) or True)
+
+            def caller():
+                got.append(filedialog.ask_yes_no_cancel("T", "Save?", replay=caller))
+
+            caller()
+            self.assertEqual(got, [(filedialog.PENDING, None)])
+            caller()                            # asked again while up: no second popup
+            self.assertEqual(opened, [("T", "Save?")])
+            self.assertEqual(filedialog.answer("T", "Save?", filedialog.OK, "no"), True)
+            # both waiting callers re-ran and received the answer, once each
+            self.assertEqual(got[2:], [(filedialog.OK, "no"), (filedialog.OK, "no")])
+            # the answer is not kept: the next question opens a new popup
+            self.assertEqual(filedialog.answer("T", "Save?", filedialog.OK, "yes"), False)
+            self.assertEqual(filedialog.ask_yes_no_cancel("T", "Save?", replay=lambda: None),
+                             (filedialog.PENDING, None))
+            self.assertEqual(len(opened), 2)
+            filedialog.answer("T", "Save?", filedialog.CANCEL)
+            # a caller that cannot be replayed is never left waiting forever
+            self.assertEqual(filedialog.ask_yes_no_cancel("T", "Other?"),
+                             (filedialog.UNAVAILABLE, None))
+            self.assertEqual(len(opened), 2)
+            # a popup that could not open answers UNAVAILABLE
+            filedialog.set_prompter(lambda title, text: False)
+            self.assertEqual(filedialog.ask_yes_no_cancel("T", "Save?", replay=caller),
+                             (filedialog.UNAVAILABLE, None))
+        finally:
+            filedialog.sys.platform, filedialog.headless = old
+            filedialog.set_prompter(None)
+            filedialog.set_backend(None)
+
+    def test_library_replace_proceeds_only_on_yes(self):
+        # import_package alone: the panel module needs the built ui_core library
+        import ast
+        source = (ROOT / "narwhal3d" / "library_panel.py").read_text(encoding="utf-8")
+        node = next(n for n in ast.parse(source).body
+                    if isinstance(n, ast.FunctionDef) and n.name == "import_package")
+        library_panel = types.SimpleNamespace()
+        ns = {"filedialog": filedialog, "store": lambda: None}
+        exec(compile(ast.unparse(node), "library_panel.py", "exec"), ns)
+        library_panel.import_package = ns["import_package"]
+        jobs, asked = [], []
+
+        class Ask:
+            def __init__(self, reply):
+                self.reply = reply
+
+            def ask(self, title, text):
+                asked.append(title)
+                return self.reply
+        try:
+            ns["_background"] = lambda fn, message, *a: jobs.append(message)
+            ns["_schedule"] = lambda fn: fn()
+            for reply, want in (((filedialog.OK, "yes"), ["Library imported"]),
+                                ((filedialog.OK, "no"), []), ((filedialog.CANCEL, None), []),
+                                ((filedialog.UNAVAILABLE, None), [])):
+                jobs.clear()
+                filedialog.set_backend(Ask(reply))
+                library_panel.import_package("/x.narwhallib", True)
+                self.assertEqual(jobs, want, reply)
+            asked.clear()
+            library_panel.import_package("/x.narwhallib", False)    # merge never asks
+            self.assertEqual((asked, jobs), ([], ["Library imported"]))
+        finally:
+            filedialog.set_backend(None)
+
+    def test_font_path_transport_and_retry(self):
+        fake = FakeCDLL()
+        seen = []
+        path = "/usr/share/fonts/" + "x" * 5000 + "/Liberation Sans.ttf"
+
+        def font(family, output, capacity, required):
+            seen.append((_text(family), capacity))
+            data = path.encode()
+            ctypes.cast(required, ctypes.POINTER(ctypes.c_size_t))[0] = len(data) + 1
+            if fake.font_status != native._STATUS_OK:
+                return fake.font_status
+            if capacity < len(data) + 1:
+                return native._STATUS_ERROR
+            ctypes.memmove(output, data + b"\0", len(data) + 1)
+            return native._STATUS_OK
+        fake.font_status = native._STATUS_OK
+        fake.narwhal_platform_font_path_v1 = _Function(font)
+        _install(fake)
+        self.assertEqual(native.font_path("Arial"), (native.OK, path))
+        self.assertEqual(seen, [("Arial", 4096), ("Arial", len(path) + 1)])
+        fake.font_status = native._STATUS_UNAVAILABLE
+        self.assertEqual(native.font_path("Arial"), (native.UNAVAILABLE, None))
+        older = FakeCDLL()
+        _install(older)
+        self.assertEqual(native.font_path("Arial"), (native.UNAVAILABLE, None))
 
     def test_source_boundaries(self):
         native_source = Path(native.__file__).read_text(encoding="utf-8")

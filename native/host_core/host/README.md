@@ -183,7 +183,7 @@ qualification creates an owned secondary window, lets native work queue between
 ticks, then closes that window through the actual host operator. Admission requires
 pending cancellation strictly inside that close call, before subsequent file
 replacement. Missing close phases or a cancellation elsewhere cannot satisfy it;
-a range-check producer mutation went RED and restoration passed. Windows/macOS,
+a range-check producer mutation went RED and restoration passed. Windows,
 primary-window close, general host services and Python-free application startup
 are not qualified by this pilot. The scheduling extension also passed a rebuilt
 Linux/software-OpenGL candidate: a queued callback before replacement, cancellation

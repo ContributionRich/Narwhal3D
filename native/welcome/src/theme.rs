@@ -28,9 +28,6 @@ fn settings_path(os: &str, env: &impl Fn(&str) -> Option<OsString>) -> Option<Pa
     }
     match os {
         "windows" => path("APPDATA").map(|p| p.join("Narwhal3D/preferences.json")),
-        "macos" => {
-            path("HOME").map(|p| p.join("Library/Application Support/Narwhal3D/preferences.json"))
-        }
         _ => path("XDG_CONFIG_HOME")
             .or_else(|| path("HOME").map(|p| p.join(".config")))
             .map(|p| p.join("narwhal3d/preferences.json")),
@@ -238,10 +235,6 @@ mod tests {
         for (os, expected) in [
             ("linux", "/xdg/narwhal3d/preferences.json"),
             ("windows", "/roaming/Narwhal3D/preferences.json"),
-            (
-                "macos",
-                "/home/test/Library/Application Support/Narwhal3D/preferences.json",
-            ),
         ] {
             assert_eq!(
                 settings_path(os, &env(&values)),

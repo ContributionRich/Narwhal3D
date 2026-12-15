@@ -1,8 +1,21 @@
 # Narwhal platform core
 
-`narwhal-platform-core` is a dependency-free Rust 2021 `cdylib`/`staticlib` for
-native desktop dialogs. It does not launch Explorer, a shell, or a helper
-process.
+`narwhal-platform-core` is a Rust 2021 `cdylib`/`staticlib` for native desktop
+dialogs. It does not launch Explorer, a shell, or a helper process.
+
+**Dependencies:** on Windows it has none. On Linux it depends on `ashpd`
+(=0.11.1, MIT) and `pollster` (=0.4.0, Apache-2.0/MIT), which pull in `zbus` and
+its async runtime crates, and on `fontdb` (=0.24.0, MIT, with `ttf-parser`) for
+`narwhal_platform_font_path_v1`, the font-file lookup that replaces `fc-match` — all statically linked, all permissive licenses,
+listed with their license-file hashes in `licenses/Native-Rust-Dependencies.txt`.
+`rfd` was deliberately not used: its portal backend falls back to running the
+host `zenity` program.
+
+On Linux the file pickers are the XDG desktop portal's `FileChooser` over the
+session D-Bus, so the desktop (KDE, GNOME, ...) shows its own dialog. When no
+session bus or portal answers, the export returns `NARWHAL_PLATFORM_UNAVAILABLE`
+so the application can offer its typed-path fallback. The portal has no
+Yes/No/Cancel question, so the message-box export stays unavailable on Linux.
 
 On Windows it imports the Unicode Win32 APIs directly:
 

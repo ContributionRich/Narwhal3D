@@ -323,7 +323,7 @@ changed kernel representation can conservatively refuse; kernel migration must
 be qualified rather than bypassing that binding. The outer transform applies
 after verification, so composed/moved solids retain exact manufacturing geometry.
 
-Current qualification is Linux source/native/SDK only. New Windows/macOS runtime
+Current qualification is Linux source/native/SDK only. New Windows runtime
 and release-package qualification is not implied. The Join command does not add
 an AI modeling action.
 
@@ -382,7 +382,7 @@ booleans and analytic/NURBS STEP export. Native `cap::` tests cover ABI metadata
 untouched short output buffers, limits, planar/nonplanar/self-crossing inputs,
 exact cylinder/annular volumes and byte-exact snapshot binding. Deliberate native
 and producer/glue mutations were observed red and restored. This is Linux source
-qualification only, not Windows/macOS or portable release-binary admission.
+qualification only, not Windows or portable release-binary admission.
 
 ### Cap hostile-input containment (source review follow-up)
 
@@ -398,7 +398,7 @@ local decoding. No Python supervisor fallback is reachable.
 
 The worker has a 30-second Rust deadline and 4096 MiB memory ceiling (Linux address
 space / Windows job memory), bounded output draining, and process-tree teardown.
-macOS fails closed pending containment qualification. Requests are limited to
+Requests are limited to
 32 MiB aggregate JSON/binary inputs; freshly generated binary output to 32 MiB,
 recipe/report output to 64 MiB. Writes are fixed-name files in a private temporary
 directory; it is removed after success/refusal. Parent-side decoding is restricted

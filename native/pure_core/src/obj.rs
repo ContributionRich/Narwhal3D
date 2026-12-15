@@ -881,7 +881,21 @@ impl ObjOut {
 /// the file is malformed (a `v` with too few coordinates, a face index that
 /// does not resolve to a real vertex, or a non-latin-1 mesh name). A dangling
 /// `\` continuation at end-of-file is still emitted (matching `read_obj`).
+/// A decode rejection: the error code, the 1-based physical line where the
+/// offending logical line began (0 when no line applies), and the offending
+/// token (the face token, or the line's command for a `v`/short-face error).
+#[derive(Debug, PartialEq)]
+pub(crate) struct ObjError {
+    pub(crate) code: i32,
+    pub(crate) line: i64,
+    pub(crate) token: Vec<u8>,
+}
+
 fn parse_obj(data: &[u8]) -> Result<ObjOut, i32> {
+    parse_obj_located(data).map_err(|error| error.code)
+}
+
+fn parse_obj_located(data: &[u8]) -> Result<ObjOut, ObjError> {
     let mut out = ObjOut {
         names: Vec::new(),
         vcounts: Vec::new(),
@@ -955,11 +969,15 @@ fn parse_obj(data: &[u8]) -> Result<ObjOut, i32> {
     // rstripped (`trim_ascii_end` == Python's `str.rstrip()` whitespace set),
     // and the next physical line is joined on. A dangling continuation at EOF
     // is still emitted.
-    let mut logical: Vec<Vec<u8>> = Vec::new();
+    let mut logical: Vec<(i64, Vec<u8>)> = Vec::new();
     let mut buf: Option<Vec<u8>> = None;
-    for raw in phys {
+    let mut buf_start = 0i64;
+    for (index, raw) in phys.into_iter().enumerate() {
         match buf.take() {
-            None => buf = Some(raw.to_vec()),
+            None => {
+                buf = Some(raw.to_vec());
+                buf_start = i64::try_from(index).unwrap_or(i64::MAX - 1) + 1;
+            }
             Some(prev) => {
                 let mut b = prev;
                 b.push(b' ');
@@ -975,13 +993,18 @@ fn parse_obj(data: &[u8]) -> Result<ObjOut, i32> {
             buf = Some(b);
             continue;
         }
-        logical.push(buf.take().expect("buffer is set"));
+        logical.push((buf_start, buf.take().expect("buffer is set")));
     }
     if let Some(b) = buf {
-        logical.push(b);
+        logical.push((buf_start, b));
     }
 
-    for line in &logical {
+    for (line_no, line) in &logical {
+        let at = |code: i32, token: &[u8]| ObjError {
+            code,
+            line: *line_no,
+            token: token.to_vec(),
+        };
         let toks = split_tokens(line);
         if toks.is_empty() {
             continue;
@@ -993,39 +1016,41 @@ fn parse_obj(data: &[u8]) -> Result<ObjOut, i32> {
         let cmd = latin1_lower(first);
         if cmd == b"v" {
             if toks.len() < 4 {
-                return Err(ERR_OBJ_V);
+                return Err(at(ERR_OBJ_V, first));
             }
-            let x = parse_f64(toks[1]).ok_or(ERR_OBJ_V)?;
-            let y = parse_f64(toks[2]).ok_or(ERR_OBJ_V)?;
-            let z = parse_f64(toks[3]).ok_or(ERR_OBJ_V)?;
+            let x = parse_f64(toks[1]).ok_or_else(|| at(ERR_OBJ_V, toks[1]))?;
+            let y = parse_f64(toks[2]).ok_or_else(|| at(ERR_OBJ_V, toks[2]))?;
+            let z = parse_f64(toks[3]).ok_or_else(|| at(ERR_OBJ_V, toks[3]))?;
             cur_verts.extend_from_slice(&[x, y, z]);
-            global_vcount = global_vcount.checked_add(1).ok_or(ERR_OBJ_V)?;
+            global_vcount = global_vcount
+                .checked_add(1)
+                .ok_or_else(|| at(ERR_OBJ_V, first))?;
         } else if cmd == b"f" {
             if toks.len() < 4 {
-                return Err(ERR_OBJ_FACE_TOKEN);
+                return Err(at(ERR_OBJ_FACE_TOKEN, first));
             }
             let mut idxs: Vec<i64> = Vec::new();
             for token in &toks[1..] {
                 let first_part = token.split(|&c| c == b'/').next().unwrap_or(token);
-                let val = parse_i64(first_part).ok_or(ERR_OBJ_FACE_TOKEN)?;
+                let val = parse_i64(first_part).ok_or_else(|| at(ERR_OBJ_FACE_TOKEN, token))?;
                 let g: i64 = if val > 0 {
                     val
                 } else {
                     global_vcount
                         .checked_add(val)
                         .and_then(|n| n.checked_add(1))
-                        .ok_or(ERR_OBJ_FACE)?
+                        .ok_or_else(|| at(ERR_OBJ_FACE, token))?
                 };
                 let local = g
                     .checked_sub(1)
                     .and_then(|n| n.checked_sub(mesh_voffset))
-                    .ok_or(ERR_OBJ_FACE)?;
+                    .ok_or_else(|| at(ERR_OBJ_FACE, token))?;
                 // `cur_verts` holds three f64s per vertex, so the vertex
                 // count is `len / 3` -- using `len` directly would let a face
                 // index in `[count, 3*count)` resolve to a real local index and
                 // be wrongly accepted, where `read_obj` rejects it.
                 if local < 0 || local >= cur_verts.len() as i64 / 3 {
-                    return Err(ERR_OBJ_FACE);
+                    return Err(at(ERR_OBJ_FACE, token));
                 }
                 idxs.push(local);
             }
@@ -1042,7 +1067,7 @@ fn parse_obj(data: &[u8]) -> Result<ObjOut, i32> {
             cur_name = toks.get(1).map(|t| t.to_vec()).unwrap_or_default();
         } else {
             let count = ignored.entry(cmd).or_insert(0i64);
-            *count = count.checked_add(1).ok_or(ERR_INPUT)?;
+            *count = count.checked_add(1).ok_or_else(|| at(ERR_INPUT, first))?;
         }
     }
     flush(
@@ -1084,6 +1109,62 @@ pub unsafe extern "C" fn narwhal_pure_core_obj_decode_size(
             .unwrap_or(ERR_SIZE as i64),
         Err(code) => code as i64,
     }
+}
+
+/// Locate why *data* does not decode. Returns 0 when it decodes (outputs zeroed),
+/// otherwise the same negative code `narwhal_pure_core_obj_decode_size` returns,
+/// with `out_line` set to the 1-based physical line where the offending logical
+/// line began and up to `token_capacity` bytes of the offending token copied to
+/// `out_token` (`out_token_len` receives the token's full length). This is what
+/// lets the host name the line without re-parsing the file in Python.
+///
+/// # Safety
+///
+/// `data` must be readable for `data_len` bytes (null only when `data_len == 0`);
+/// `out_token` writable for `token_capacity` bytes (null only when it is 0);
+/// `out_line` and `out_token_len` writable.
+#[cfg_attr(feature = "c-abi", no_mangle)]
+pub unsafe extern "C" fn narwhal_pure_core_obj_decode_error(
+    data: *const u8,
+    data_len: usize,
+    out_line: *mut i64,
+    out_token: *mut u8,
+    token_capacity: usize,
+    out_token_len: *mut i64,
+) -> i32 {
+    if out_line.is_null() || out_token_len.is_null() {
+        return ERR_NULL;
+    }
+    *out_line = 0;
+    *out_token_len = 0;
+    if data.is_null() {
+        return if data_len == 0 { 0 } else { ERR_NULL };
+    }
+    let bytes = match unsafe { crate::checked_slice(data, data_len) } {
+        Some(bytes) => bytes,
+        None => return ERR_SIZE,
+    };
+    let error = match parse_obj_located(bytes) {
+        Ok(out) => {
+            return if out.packed_len().is_some() {
+                0
+            } else {
+                ERR_SIZE
+            }
+        }
+        Err(error) => error,
+    };
+    if token_capacity > 0 {
+        let out = match unsafe { crate::checked_slice_mut(out_token, token_capacity) } {
+            Some(out) => out,
+            None => return ERR_NULL,
+        };
+        let copied = error.token.len().min(token_capacity);
+        out[..copied].copy_from_slice(&error.token[..copied]);
+    }
+    *out_line = error.line;
+    *out_token_len = i64::try_from(error.token.len()).unwrap_or(i64::MAX);
+    error.code
 }
 
 /// Decode *data* (a complete OBJ file) into a caller-owned packed buffer of

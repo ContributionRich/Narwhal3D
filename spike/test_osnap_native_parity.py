@@ -1,4 +1,4 @@
-"""Object snaps through selection_core: the same snap as the scalar pipeline, and faster.
+"""Object snaps through selection_core: the same snap as the retired scalar pipeline.
 
 Run under Blender (the scalar reference projects with Blender's own
 `location_3d_to_region_2d`):
@@ -6,27 +6,25 @@ Run under Blender (the scalar reference projects with Blender's own
       tools/blender-patched/blender -b --factory-startup --python-exit-code 1 \
       --python spike/test_osnap_native_parity.py
 
-The selection core is REQUIRED: Perp, Tan and Int have no Python implementation.
-Their candidates must equal the retired Python pipeline's, frozen before deletion
-(native/selection_core/tests/data/osnap_python_capture.json). Then the real
-`osnap.best_on_screen` runs with the batch hooks `ui.snap_at` passes (the fused
-route) and without them (scalar static candidates and Blender's own projection).
-For END, MID, CEN, QUAD, KNOT, POINT, INT, PERP and TAN, alone and together, in
-three views and at hundreds of cursor positions, the chosen (mode, point, target,
-distance) must be identical. The fixtures include exact ties within a mode (a
-shared end, coincident midpoints, Perp feet and intersections on overlapping
-curves), so the target order that breaks them is checked too. On the fused
-route `osnap.candidates` must not run. VERTEX is not implemented and Near is
-the nearest-point search's (spike/test_native_nearest.py); Near as a fallback
-to END, INT and PERP is checked at the end of this file.
+The selection core is REQUIRED: there is no Python snap candidate pipeline.
+Perp/Tan/Int candidates must equal the retired Python pipeline's, frozen before
+deletion (native/selection_core/tests/data/osnap_python_capture.json). The
+static candidates and the scalar projected-pixel scoring were retired at gate 32
+(ledger: osnap-screen-static-scoring-fallback); their `best_on_screen` answers for
+END, MID, CEN, QUAD, KNOT, POINT, INT, PERP and TAN, alone and together, in four
+views and at thousands of cursor positions (with exact ties inside one mode), and
+for Near as a fallback to END, INT and PERP, were frozen as SHA-256 digests in
+native/selection_core/tests/data/osnap_screen_capture.json. The native route must
+reproduce every (mode, point, target, distance) bit for bit, and every missing or
+failing hook is refused by name.
 """
+import hashlib
 import json
 import math
 import os
 from pathlib import Path
 import random
 import sys
-import time
 import types
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -131,10 +129,6 @@ def hooks(region, rv3d):
         q = v3u.location_3d_to_region_2d(region, rv3d, Vector(point))
         return None if q is None else (q.x, q.y)
 
-    def project_batch(points):
-        return native_selection.project_display_points(
-            points, matrix, region.width, region.height)
-
     def project_distance_batch(points, mouse, radius):
         return native_selection.projected_snap_distances(
             points, matrix, region.width, region.height, mouse, radius)
@@ -147,7 +141,7 @@ def hooks(region, rv3d):
         return native_selection.discrete_snap_survivors(
             targets, modes, plane, matrix, region.width, region.height, mouse, radius)
 
-    return project, dict(project_batch=project_batch, project_near_batch=project_near_batch,
+    return project, dict(project_near_batch=project_near_batch,
                          project_distance_batch=project_distance_batch,
                          discrete_batch=discrete_batch)
 
@@ -173,8 +167,16 @@ def use_library(on):
     os.environ["NARWHAL_SELECTION_CORE"] = LIBRARY if on else LIBRARY + ".absent"
 
 
-# The un-fused reference: scalar static candidates and per-point projection.
-SCALAR = {}
+
+def digest_key(snap):
+    if snap is None:
+        return "None"
+    return "|".join((snap.mode, ",".join(float(v).hex() for v in snap.point),
+                     snap.target.name, float(snap.distance).hex()))
+
+
+def digest(rows):
+    return hashlib.sha256("\n".join(rows).encode()).hexdigest()
 
 
 S = osnap
@@ -183,6 +185,7 @@ MODE_SETS = ([(mode,) for mode in STATIC + (S.INT, S.PERP, S.TAN)]
              + [STATIC + (S.INT, S.PERP, S.TAN), (S.END, S.INT), (S.MID, S.PERP, S.TAN),
                 (S.INT, S.PERP), (S.CEN, S.QUAD, S.TAN), (S.PERP, S.TAN)])
 RADIUS = 10.0
+DATA = Path(ROOT) / "native/selection_core/tests/data"
 
 targets = fixtures()
 plane = cplane.WORLD_TOP
@@ -193,15 +196,33 @@ bases = (None, (3.0, 5.0, 0.0), (6.0, -2.0, 0.0), (1.0, 1.0, 0.0))
 use_library(True)
 check(native_selection.available(), f"selection_core loads from {LIBRARY}")
 
-# Perp/Tan/Int candidates against the retired Python pipeline's frozen output.
-CAPTURE = json.loads((Path(ROOT) / "native/selection_core/tests/data/osnap_python_capture.json")
-                     .read_text())
+CAPTURE = json.loads((DATA / "osnap_python_capture.json").read_text())
+SCREEN = json.loads((DATA / "osnap_screen_capture.json").read_text())
+
+check(not any(hasattr(osnap, name) for name in (
+          "candidates", "best", "intersection_targets", "quadrant_points",
+          "segment_midpoints", "arc_length_midpoint", "_target_mids", "_target_quads",
+          "perpendicular_points", "tangent_points", "_segments_cross", "_bbox_overlap",
+          "_seg_bbox", "segments_screen_distance")),
+      "the retired Python snap candidate, Perp/Tan/Int and segment-distance code is absent")
+check("project_batch" not in osnap.best_on_screen.__code__.co_varnames,
+      "best_on_screen has no packed or scalar projected-pixel scoring hook")
 
 
 def dynamic_rows(scene, base):
-    return [[snap.mode, snap.target.name, [float(value) for value in snap.point]]
-            for snap in osnap.candidates(scene, (0.0, 0.0, 0.0), (S.PERP, S.TAN, S.INT),
-                                         None, base=base)]
+    """Perp/Tan by target (Perp first), then Int: the retired pipeline's order."""
+    wanted = {S.PERP, S.TAN, S.INT}
+    rows = []
+    if base is not None:
+        by_target = osnap._native_perp_tan(scene, wanted, base)
+        for target, points in zip(scene, by_target):
+            for mode in (S.PERP, S.TAN):
+                rows.extend([mode, target.name, [float(v) for v in p]] for p in points[mode])
+    curve_targets = osnap._int_targets(scene)
+    if len(curve_targets) >= 2:
+        rows.extend([S.INT, target.name, [float(v) for v in p]]
+                    for p, target in osnap._native_intersections(curve_targets))
+    return rows
 
 
 many_scene = []
@@ -217,14 +238,10 @@ golden_ok = (all(dynamic_rows(targets, eval(base)) == rows  # noqa: S307 -- repr
 check(golden_ok and len(CAPTURE["fixtures"]) == 3 and len(CAPTURE["many_scene"]) > 300,
       "native Perp/Tan/Int candidates equal the retired Python pipeline's frozen rows "
       "(points bit-exact, target order kept)")
-check(not any(hasattr(osnap, name) for name in (
-          "perpendicular_points", "tangent_points", "_segments_cross", "_bbox_overlap",
-          "_seg_bbox", "segments_screen_distance")),
-      "the retired Python Perp/Tan/Int and segment-distance code is absent")
 use_library(False)
 native_selection._reset_for_tests()
 try:
-    osnap.candidates(targets, (0.0, 0.0, 0.0), (S.PERP,), None, base=(3.0, 5.0, 0.0))
+    osnap._native_perp_tan(targets, {S.PERP}, (3.0, 5.0, 0.0))
 except native_selection.SelectionCoreUnavailable as exc:
     absent_refusal = str(exc)
 else:
@@ -235,28 +252,26 @@ check(absent_refusal.startswith(
       and LIBRARY + ".absent" in absent_refusal,
       "without the selection core Perp refuses by name instead of running Python")
 
-real_candidates = osnap.candidates
-candidate_calls = [0]
-
-
-def counted_candidates(*args, **kwargs):
-    candidate_calls[0] += 1
-    return real_candidates(*args, **kwargs)
-
-
-osnap.candidates = counted_candidates
+# Every candidate, natively: with a matrix that projects every point onto the mouse,
+# the static survivors are all static candidates, and the dynamic rows all of Perp,
+# Tan and Int. The capture's cursors were built from these points.
+ON_MOUSE = np.zeros((4, 4))
+ON_MOUSE[3, 3] = 1.0
+all_modes = STATIC + (S.INT, S.PERP, S.TAN)
+offered = {}
+static_rows = native_selection.discrete_snap_survivors(
+    targets, STATIC, plane, ON_MOUSE, 100, 100, (50.0, 50.0), 1.0)
+for base in bases:
+    for point, target_index, mode, _distance in static_rows:
+        offered.setdefault((base, mode, tuple(float(v) for v in point)), set()).add(
+            targets[int(target_index)].name)
+    for point, mode, target in osnap._native_dynamic_world(targets, set(all_modes), base):
+        offered.setdefault((base, mode, tuple(float(v) for v in point)), set()).add(target.name)
+check(len(offered) == 700, f"the fixtures offer the captured 700 candidates ({len(offered)})")
 
 rng = random.Random(73)
-compared = mismatched = hits = tie_hits = equidistant = 0
-native_calls = fallback_calls = 0
-first_mismatch = None
-all_modes = STATIC + (S.INT, S.PERP, S.TAN)
-# Which targets offer each (mode, point), per base: a hit on a point that two
-# targets offer is an exact tie that only the target order breaks.
-offered = {}
-for base in bases:
-    for snap in real_candidates(targets, (0.0, 0.0, 0.0), all_modes, plane, base=base):
-        offered.setdefault((base, snap.mode, snap.point), set()).add(snap.target.name)
+compared = hits = tie_hits = equidistant = 0
+matrix_ok = {}
 for view_name, rv3d, region in views:
     project, batch = hooks(region, rv3d)
     # Cursor positions: on a sample of the candidates (exactly and jittered within
@@ -295,28 +310,21 @@ for view_name, rv3d, region in views:
         for pixel in halfway:
             cursors.append(unproject(region, rv3d, pixel, (0.0, 0.0, 0.0)))
         halfway = set(cursors[-len(halfway):]) if halfway else set()
+    rows = []
     for modes in MODE_SETS:
         for base in (bases if set(modes) & {S.PERP, S.TAN} else (None,)):
             for cursor in cursors:
-                before = candidate_calls[0]
-                expected = osnap.best_on_screen(targets, cursor, modes, project, RADIUS,
-                                                plane, base=base, **SCALAR)
-                fallback_calls += candidate_calls[0] - before
-                before = candidate_calls[0]
                 actual = osnap.best_on_screen(targets, cursor, modes, project, RADIUS,
                                               plane, base=base, **batch)
-                native_calls += candidate_calls[0] - before
+                rows.append(digest_key(actual))
                 compared += 1
-                if expected is not None:
+                if actual is not None:
                     hits += 1
                     tie_hits += len(offered.get(
-                        (base, expected.mode, expected.point), ())) > 1
+                        (base, actual.mode, tuple(float(v) for v in actual.point)), ())) > 1
                     equidistant += cursor in halfway
-                if key(actual) != key(expected):
-                    mismatched += 1
-                    if first_mismatch is None:
-                        first_mismatch = (view_name, modes, base, cursor,
-                                          key(expected), key(actual))
+    frozen = SCREEN["matrix"][view_name]
+    matrix_ok[view_name] = len(rows) == frozen["rows"] and digest(rows) == frozen["sha256"]
 
 print(f"  {compared} snaps compared ({hits} hits, {tie_hits} on a tied point, "
       f"{equidistant} halfway between two)")
@@ -324,19 +332,13 @@ check(compared > 5000 and hits > compared // 5,
       "the matrix covers every mode and view with many hits")
 check(tie_hits > 100, "the fixtures produce exact ties between targets in one mode")
 check(equidistant > 50, "the exact view produces exact ties between points in one mode")
-check(mismatched == 0, "fused native and scalar pipelines choose the identical snap"
-      + ("" if first_mismatch is None else f": first mismatch {first_mismatch}"))
-check(native_calls == 0, "the fused route never runs the scalar candidate pipeline")
-check(fallback_calls > 0, "without batch hooks the scalar candidate pipeline runs")
+check(all(matrix_ok.values()) and len(matrix_ok) == 4,
+      f"the native route chooses the retired scalar pipeline's snap, bit for bit ({matrix_ok})")
 
-# Mid's points are `_target_mids`' (with `arc_length_midpoint`), bit for bit, on uneven
-# polylines (CPython's `math.dist` and compensated `sum`, not a naive norm/sum).
-use_library(True)
+# Mid's points equal the retired `_target_mids`' (with `arc_length_midpoint`), bit for
+# bit, on uneven polylines.
 arc_rng = random.Random(7300)
-arc_checked = arc_differ = 0
-# Every point projects onto the mouse, so no candidate leaves the radius.
-ON_MOUSE = np.zeros((4, 4))
-ON_MOUSE[3, 3] = 1.0
+mids = []
 for _ in range(400):
     count = arc_rng.randint(2, 40)
     scale = 10.0 ** arc_rng.uniform(-3, 4)
@@ -344,24 +346,23 @@ for _ in range(400):
     target = osnap.SnapTarget(points=points, vertices=points, closed=arc_rng.random() < 0.3)
     rows = native_selection.discrete_snap_survivors(
         (target,), (S.MID,), plane, ON_MOUSE, 100, 100, (50.0, 50.0), 1.0)
-    arc_checked += 1
-    arc_differ += [row[0] for row in rows or ()] != list(osnap._target_mids(target))
-check(arc_checked == 400 and arc_differ == 0,
-      f"native Mid points are bit-identical ({arc_differ} of {arc_checked} differ)")
+    mids.append(";".join(",".join(float(v).hex() for v in row[0]) for row in rows or ()))
+check(len(mids) == SCREEN["mid"]["rows"] and digest(mids) == SCREEN["mid"]["sha256"],
+      "native Mid points are bit-identical to the retired Python Mid points")
 
-# Every Int/Perp/Tan reached the snap in at least one view, from the native route.
+# Every mode reaches the snap in at least one view.
 seen = set()
-use_library(True)
 for view_name, rv3d, region in views:
     project, batch = hooks(region, rv3d)
-    for snap in real_candidates(targets, (0.0, 0.0, 0.0), all_modes, plane,
-                                base=(3.0, 5.0, 0.0)):
-        pixel = project(snap.point)
+    for (base, mode, point) in offered:
+        if base != (3.0, 5.0, 0.0):
+            continue
+        pixel = project(point)
         if pixel is None:
             continue
-        cursor = unproject(region, rv3d, pixel, snap.point)
-        got = osnap.best_on_screen(targets, cursor, (snap.mode,), project, RADIUS,
-                                   plane, base=(3.0, 5.0, 0.0), **batch)
+        cursor = unproject(region, rv3d, pixel, point)
+        got = osnap.best_on_screen(targets, cursor, (mode,), project, RADIUS,
+                                   plane, base=base, **batch)
         if got is not None:
             seen.add(got.mode)
 check(set(all_modes) <= seen, f"each mode is chosen through the native route ({sorted(seen)})")
@@ -370,101 +371,89 @@ check(set(all_modes) <= seen, f"each mode is chosen through the native route ({s
 # malformed native Perp row is a named fault.
 project, batch = hooks(views[0][2], views[0][1])
 cursor = unproject(views[0][2], views[0][1], project((5.0, 0.0, 0.0)), (5.0, 0.0, 0.0))
-use_library(True)
 reference = osnap.best_on_screen(targets, cursor, all_modes, project, RADIUS, plane,
                                  base=(3.0, 5.0, 0.0), **batch)
 real_int = native_selection.intersection_points
 without_int = osnap.best_on_screen(targets, cursor, tuple(m for m in all_modes if m != S.INT),
                                    project, RADIUS, plane, base=(3.0, 5.0, 0.0), **batch)
 native_selection.intersection_points = lambda *_a, **_k: None
-before = candidate_calls[0]
 declined = osnap.best_on_screen(targets, cursor, all_modes, project, RADIUS, plane,
                                 base=(3.0, 5.0, 0.0), **batch)
 native_selection.intersection_points = real_int
-check(candidate_calls[0] == before and key(declined) == key(without_int)
-      and key(reference) != key(without_int),
-      "a declined native Int offers no Int snap and runs no Python candidates")
+check(key(declined) == key(without_int) and key(reference) != key(without_int),
+      "a declined native Int offers no Int snap")
 
-# Without the library the fused route refuses by name; it never reruns the scalar
-# candidates (End here has a scalar twin that must not be reached silently).
+
+def refusal(call):
+    try:
+        call()
+    except native_selection.SelectionCoreUnavailable:
+        return "unavailable"
+    except native_selection.SelectionCoreFault:
+        return "fault"
+    return None
+
+
 use_library(False)
-before = candidate_calls[0]
-try:
-    osnap.best_on_screen(targets, cursor, (S.END,), project, RADIUS, plane, **batch)
-except native_selection.SelectionCoreUnavailable:
-    fused_refused = True
-else:
-    fused_refused = False
+check(refusal(lambda: osnap.best_on_screen(targets, cursor, (S.END,), project, RADIUS,
+                                           plane, **batch)) == "unavailable",
+      "without the selection core the screen snap refuses by name")
 use_library(True)
-check(fused_refused and candidate_calls[0] == before,
-      "without the selection core the fused snap route refuses by name, no scalar rerun")
 real_pt = native_selection.perpendicular_tangent_points
 native_selection.perpendicular_tangent_points = (
     lambda *_a, **_k: (((0.0, 0.0, 0.0), 99, "Perp"),))
-try:
-    osnap.best_on_screen(targets, cursor, all_modes, project, RADIUS, plane,
-                         base=(3.0, 5.0, 0.0), **batch)
-except native_selection.SelectionCoreFault:
-    malformed_fault = True
-else:
-    malformed_fault = False
+malformed_perp = refusal(lambda: osnap.best_on_screen(
+    targets, cursor, all_modes, project, RADIUS, plane, base=(3.0, 5.0, 0.0), **batch))
 native_selection.perpendicular_tangent_points = real_pt
-check(malformed_fault, "a malformed native Perp row is a named fault, not a Python rerun")
-no_distance = dict(batch, project_distance_batch=None)
-before = candidate_calls[0]
-unscored = osnap.best_on_screen(targets, cursor, (S.INT,), project, RADIUS, plane,
-                                **no_distance)
-check(candidate_calls[0] > before and unscored is not None and unscored.mode == S.INT,
-      "without the distance batch Int is scored by the scalar projection")
-osnap.candidates = real_candidates
+check(malformed_perp == "fault", "a malformed native Perp row is a named fault")
 
-# Per move: the old route with Int/Perp/Tan on (Python candidates, native scoring)
-# against the fused native route, on a scene of many targets.
-many = []
-for k in range(400):
-    x, y = (k % 20) * 1.3, (k // 20) * 1.1
-    many.append(line((x, y, 0.0), (x + 1.7, y + 0.9, 0.0), n=16, name=f"L{k}"))
-    if k % 4 == 0:
-        many.append(circle((x + 0.5, y + 0.5), 0.4, n=48, name=f"C{k}"))
-many = tuple(many)
-rv3d, region = top_ortho(scale=0.06)
-project, batch = hooks(region, rv3d)
-old_route = dict(batch, discrete_batch=None)
-moves = [unproject(region, rv3d, (rng.uniform(0, region.width),
-                                  rng.uniform(0, region.height)), (0, 0, 0))
-         for _ in range(60)]
-modes = (S.END, S.MID, S.CEN, S.QUAD, S.INT, S.PERP, S.TAN)
-use_library(True)
-for hook in (old_route, batch):        # warm the pack caches
-    osnap.best_on_screen(many, moves[0], modes, project, RADIUS, plane,
-                         base=(1.0, 1.0, 0.0), **hook)
-
-
-def per_move(hook):
-    best = math.inf
-    for _ in range(3):
-        start = time.perf_counter()
-        for cursor in moves:
-            osnap.best_on_screen(many, cursor, modes, project, RADIUS, plane,
-                                 base=(1.0, 1.0, 0.0), **hook)
-        best = min(best, (time.perf_counter() - start) / len(moves))
-    return best
-
-
-old_time, new_time = per_move(old_route), per_move(batch)
-same = all(key(osnap.best_on_screen(many, c, modes, project, RADIUS, plane,
-                                    base=(1.0, 1.0, 0.0), **old_route))
-           == key(osnap.best_on_screen(many, c, modes, project, RADIUS, plane,
-                                       base=(1.0, 1.0, 0.0), **batch)) for c in moves)
-print(f"  per move, {len(many)} targets: old route {old_time * 1e3:.2f} ms, "
-      f"native {new_time * 1e3:.2f} ms ({old_time / new_time:.1f}x)")
-check(same, "the timed scene picks the same snap on both routes")
-check(new_time < old_time, "the native route is faster per move than the old route")
+# The retired fallbacks: a missing hook or one answering None is refused by name,
+# a malformed answer is a named fault. Nothing reruns a Python pipeline.
+refusal_cases = (
+    ("no discrete batch", (S.END,), dict(batch, discrete_batch=None), "unavailable"),
+    ("discrete batch answers None", (S.END,),
+     dict(batch, discrete_batch=lambda *_a: None), "unavailable"),
+    ("discrete row out of range", (S.END,),
+     dict(batch, discrete_batch=lambda *_a: (((0.0, 0.0, 0.0), 999, S.END, 0.0),)), "fault"),
+    ("discrete row of an unwanted mode", (S.END,),
+     dict(batch, discrete_batch=lambda *_a: (((0.0, 0.0, 0.0), 0, S.MID, 0.0),)), "fault"),
+    ("discrete row beyond the radius", (S.END,),
+     dict(batch, discrete_batch=lambda *_a: (((0.0, 0.0, 0.0), 0, S.END, RADIUS * 2),)),
+     "fault"),
+    ("discrete row not a 4-tuple", (S.END,),
+     dict(batch, discrete_batch=lambda *_a: ((0.0, 0.0),)), "fault"),
+    ("no distance batch for Int", (S.INT,), dict(batch, project_distance_batch=None),
+     "unavailable"),
+    ("distance batch answers None", (S.INT,),
+     dict(batch, project_distance_batch=lambda *_a: None), "unavailable"),
+    ("distance survivor out of range", (S.INT,),
+     dict(batch, project_distance_batch=lambda *_a: ((10 ** 6,), (0.0,))), "fault"),
+    ("distance survivors unordered", (S.INT,),
+     dict(batch, project_distance_batch=lambda *_a: ((1, 0), (0.0, 0.0))), "fault"),
+    ("distance beyond the radius", (S.INT,),
+     dict(batch, project_distance_batch=lambda *_a: ((0,), (RADIUS * 2,))), "fault"),
+    ("distance answer not a pair", (S.INT,),
+     dict(batch, project_distance_batch=lambda *_a: (0,)), "fault"),
+)
+for label, modes, hook, expected in refusal_cases:
+    got = refusal(lambda modes=modes, hook=hook: osnap.best_on_screen(
+        targets, cursor, modes, project, RADIUS, plane, **hook))
+    check(got == expected, f"{label}: {expected} by name ({got})")
+check(refusal(lambda: osnap.best_on_screen(
+          targets, cursor, (S.NEAR,), project, RADIUS, plane,
+          **dict(batch, project_distance_batch=None))) == "unavailable",
+      "Near without the distance batch is refused by name, not scored in Python")
+try:
+    osnap.best_on_screen(targets, cursor, (S.END,), project, None, plane, **batch)
+except ValueError:
+    no_radius = True
+else:
+    no_radius = False
+check(no_radius, "screen Osnap without a pixel radius is refused, never unlimited")
 
 # Near is a FALLBACK to the discrete snaps. A discrete snap in reach is the answer,
-# even where Near is closer (the Python pipeline's `pool` rule; the native route
-# returns before Near is considered). With none in reach, Near answers, and it may
-# use the scalar pipeline. END, INT and PERP each with NEAR, per view and cursor.
+# even where Near is closer. With none in reach, Near answers. END, INT and PERP each
+# with NEAR, per view and cursor, against the retired pipeline's frozen answers.
 NEAR_SETS = ((S.END, S.NEAR), (S.INT, S.NEAR), (S.PERP, S.NEAR))
 NEAR_BASES = (bases[1], bases[2])
 
@@ -501,46 +490,43 @@ def near_cursors(view_index, rv3d, region):
 
 
 def near_differential():
-    """Fused `best_on_screen` against the scalar pipeline, for every NEAR set.
-    Returns the counts and the first mismatch."""
-    counts = {"cursors": 0, "discrete_in_reach": 0, "near_wins": 0, "mismatches": 0,
+    """Native `best_on_screen` for every NEAR set, against the frozen digests.
+    Returns the counts and the views that differ."""
+    counts = {"cursors": 0, "discrete_in_reach": 0, "near_wins": 0,
               "near_beats_discrete": 0, "non_near_without_discrete": 0}
-    first = None
+    differ = []
     for index, (view_name, rv3d, region) in enumerate(views):
         project, batch = hooks(region, rv3d)
+        rows = []
         for cursor in near_cursors(index, rv3d, region):
             for modes in NEAR_SETS:
                 discrete_modes = tuple(m for m in modes if m != S.NEAR)
                 for base in (NEAR_BASES if S.PERP in modes else (None,)):
                     discrete = osnap.best_on_screen(targets, cursor, discrete_modes, project,
-                                                    RADIUS, plane, base=base, **SCALAR)
-                    expected = osnap.best_on_screen(targets, cursor, modes, project,
-                                                    RADIUS, plane, base=base, **SCALAR)
+                                                    RADIUS, plane, base=base, **batch)
                     actual = osnap.best_on_screen(targets, cursor, modes, project,
                                                   RADIUS, plane, base=base, **batch)
+                    rows.append(digest_key(actual))
                     counts["cursors"] += 1
                     if discrete is not None:
                         counts["discrete_in_reach"] += 1
-                        if any(s is None or s.mode == S.NEAR for s in (expected, actual)):
+                        if actual is None or actual.mode == S.NEAR:
                             counts["near_beats_discrete"] += 1
                     elif actual is not None:
                         if actual.mode == S.NEAR:
                             counts["near_wins"] += 1
                         else:
                             counts["non_near_without_discrete"] += 1
-                    if key(actual) != key(expected):
-                        counts["mismatches"] += 1
-                        if first is None:
-                            first = (view_name, modes, base, cursor, key(expected), key(actual))
-    return counts, first
+        frozen = SCREEN["near"][view_name]
+        if len(rows) != frozen["rows"] or digest(rows) != frozen["sha256"]:
+            differ.append(view_name)
+    return counts, differ
 
 
-use_library(True)
-near_counts, near_first = near_differential()
+near_counts, near_differ = near_differential()
 print(f"  Near with discrete: {near_counts}")
-check(near_counts["mismatches"] == 0,
-      "Near with a discrete mode: fused native and scalar pipelines choose the identical snap"
-      + ("" if near_first is None else f": first mismatch {near_first}"))
+check(not near_differ,
+      f"Near with a discrete mode: the native route equals the frozen answers (differ: {near_differ})")
 check(near_counts["near_beats_discrete"] == 0 and near_counts["non_near_without_discrete"] == 0,
       "Near is a fallback: a discrete snap in reach always wins, and Near answers only without one")
 check(near_counts["discrete_in_reach"] > 500,
@@ -548,18 +534,31 @@ check(near_counts["discrete_in_reach"] > 500,
 check(near_counts["near_wins"] > 200,
       "the Near cases include many with no discrete snap in reach (Near answers)")
 
-# The differential must be able to see a Near-priority change. Flip the scalar
-# pipeline's rule so Near competes with the discrete snaps, and require a difference.
+# The scalar Near twin is retired: Near without the native batch, or with a batch
+# that answers None, is refused by name rather than computed in Python.
+for refused_batch in (None, lambda _polylines, _mouse: None):
+    refused_project, refused_hooks = hooks(views[1][2], views[1][1])
+    try:
+        osnap.best_on_screen(targets, (4.0, 1.0, 0.0), (S.NEAR,), refused_project,
+                             RADIUS, plane, **dict(refused_hooks, project_near_batch=refused_batch))
+    except native_selection.SelectionCoreUnavailable:
+        refused = True
+    else:
+        refused = False
+    check(refused, "Near without a native projected batch is refused by name "
+          f"({'no batch' if refused_batch is None else 'batch answered None'})")
+
+# The digests must be able to see a Near-priority change. Let Near compete with the
+# discrete snaps and require a difference from the frozen answers.
 saved_rule = osnap.NEAR_IS_FALLBACK
 osnap.NEAR_IS_FALLBACK = False
 try:
-    use_library(True)
-    mutant_counts, _mutant_first = near_differential()
+    mutant_counts, mutant_differ = near_differential()
 finally:
     osnap.NEAR_IS_FALLBACK = saved_rule
-print(f"  Near as a competitor (mutation): {mutant_counts}")
-check(mutant_counts["mismatches"] + mutant_counts["near_beats_discrete"] > 0,
-      "mutation witness: with NEAR_IS_FALLBACK=False the Near differential detects the change")
+print(f"  Near as a competitor (mutation): {mutant_counts}, differ {mutant_differ}")
+check(mutant_differ and mutant_counts["near_beats_discrete"] > 0,
+      "mutation witness: with NEAR_IS_FALLBACK=False the Near digests detect the change")
 check(osnap.NEAR_IS_FALLBACK is saved_rule, "NEAR_IS_FALLBACK is restored after the mutation")
 
 failed = [label for ok, label in checks if not ok]

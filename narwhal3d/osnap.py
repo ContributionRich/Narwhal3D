@@ -43,7 +43,7 @@ Two documented facts recorded here because they constrain future work:
 * `Perp` and `Tan` are *"not effective for the first point of a command"* -- they
   need a previous point to be perpendicular/tangent **to**, so they can only ever
   work from the second pick onward. That previous point is passed to
-  :func:`best`/:func:`candidates` as the keyword-only `base`; with no `base` they
+  :func:`best_on_screen` as the keyword-only `base`; with no `base` they
   contribute nothing (they are never silently swapped for another snap).
 * `Project` *"projects any object snap to the current construction plane"*.
 
@@ -182,7 +182,7 @@ class SnapTarget:
     locked
         Whether this object is locked. A plain bool, the same shape as
         `curve`: the engine excludes locked targets unless `SnapToLocked` is on
-        (`best(..., snap_to_locked=True)`). MEASURED default is False -- the reference CAD application
+        (`best_on_screen(..., snap_to_locked=True)`). MEASURED default is False -- the reference CAD application
         ships a *setting that turns snapping to locked objects ON*
         (options/modeling_aids.htm), which is proof the default is OFF. Populated
         by `bridge.snap_targets` from the object's Mode; hand-built pure tests
@@ -190,7 +190,7 @@ class SnapTarget:
     """
 
     __slots__ = ("points", "vertices", "knots", "center", "closed", "is_point",
-                 "name", "curve", "locked", "_mids", "_quad", "_near")
+                 "name", "curve", "locked", "_near")
 
     def __init__(self, points=(), vertices=(), knots=(), center=None,
                  closed=False, is_point=False, name="", curve=None, locked=False):
@@ -203,8 +203,6 @@ class SnapTarget:
         self.name = name
         self.curve = curve
         self.locked = bool(locked)
-        self._mids = None            # `_target_mids`' answer, once computed
-        self._quad = None            # (plane key, `quadrant_points`' answer)
         self._near = None            # `nearest.NearCache` for the exact Near point
 
     @classmethod
@@ -224,8 +222,6 @@ class SnapTarget:
         t.name = name
         t.curve = curve
         t.locked = bool(locked)
-        t._mids = None
-        t._quad = None
         t._near = None
         return t
 
@@ -367,40 +363,6 @@ def _dist(a, b):
     return math.dist(a, b)
 
 
-def _polyline_length(points):
-    return sum(map(math.dist, points[:-1], points[1:]))
-
-
-def arc_length_midpoint(points):
-    """The point half way ALONG a sampled curve, or None if it has no length.
-
-    Not the average of the samples and not the middle sample -- those are both
-    wrong for an unevenly sampled or curved shape. This walks the polyline to the
-    half-length position and interpolates within the straddling segment.
-    """
-    pts = tuple(points or ())
-    if len(pts) < 2:
-        return None
-    total = _polyline_length(pts)
-    if total <= 0.0:
-        return None
-    half = total / 2.0
-    walked = 0.0
-    dist = math.dist
-    for i in range(len(pts) - 1):
-        a, b = pts[i], pts[i + 1]
-        seg = dist(a, b)
-        if seg <= 0.0:
-            continue
-        if walked + seg >= half:
-            t = (half - walked) / seg
-            return (a[0] + (b[0] - a[0]) * t,
-                    a[1] + (b[1] - a[1]) * t,
-                    a[2] + (b[2] - a[2]) * t)
-        walked += seg
-    return pts[-1]
-
-
 def nearest_on_polyline(points, cursor):
     """The closest point to `cursor` ON the sampled curve, or None.
 
@@ -448,7 +410,7 @@ def _exact_near(target, curve, point):
     NURBS form cached on the target) or, without the library, the Python
     `closest_point_on_curve`. Both return the same point, bit for bit.
 
-    The cache lives on the target like `_mids` and `_quad`: targets are rebuilt from
+    The cache lives on the target: targets are rebuilt from
     the document whenever an edit invalidates the snap cache, so it never outlives
     the curve it was packed from.
     """
@@ -480,90 +442,6 @@ def _project_on_segment(a, b, p):
     t = ((p[0] - ax) * dx + (p[1] - ay) * dy + (p[2] - az) * dz) / denom
     t = max(0.0, min(1.0, t))
     return (ax + dx * t, ay + dy * t, az + dz * t)
-
-
-def quadrant_points(points, plane):
-    """The `Quad` snap points of a sampled curve, in world coordinates.
-
-    The help is specific, and CPlane-relative: "Snap to the point on a curve that
-    is at the maximum x or y point relative to the **current construction
-    plane**." ... "The quadrant points of circles and arcs are at the extremes in
-    each construction plane axis direction."
-
-    So the extremes are found in the PLANE's coordinates -- which means a circle
-    drawn on Front has its quadrants at the Front plane's extremes, not at world
-    X/Y extremes. Returns up to four points (min/max of each in-plane axis).
-    """
-    pts = tuple(points or ())
-    if not pts or plane is None:
-        return ()
-    xa = getattr(plane, "xaxis", None)
-    ya = getattr(plane, "yaxis", None)
-    org = getattr(plane, "origin", None)
-    if xa is not None and ya is not None and org is not None:
-        # Inline `plane.from_world`'s u and v because w is not needed. Calling the full
-        # conversion and re-deriving the plane normal for hundreds of targets adds
-        # substantial pointer-move latency.
-        ox, oy, oz = org
-        x0, x1, x2 = xa
-        y0, y1, y2 = ya
-        umin = umax = vmin = vmax = None
-        for p in pts:
-            d0, d1, d2 = p[0] - ox, p[1] - oy, p[2] - oz
-            u = d0 * x0 + d1 * x1 + d2 * x2
-            v = d0 * y0 + d1 * y1 + d2 * y2
-            if umin is None:
-                umin = umax = (u, p)
-                vmin = vmax = (v, p)
-                continue
-            # strict comparisons: the FIRST extreme wins, as `min`/`max` choose
-            if u < umin[0]:
-                umin = (u, p)
-            if u > umax[0]:
-                umax = (u, p)
-            if v < vmin[0]:
-                vmin = (v, p)
-            if v > vmax[0]:
-                vmax = (v, p)
-        out = [umin[1], umax[1], vmin[1], vmax[1]]
-    else:
-        local = [(plane.from_world(p), p) for p in pts]
-        out = []
-        for axis in (0, 1):                     # the plane's x, then its y
-            lo = min(local, key=lambda lp: lp[0][axis])[1]
-            hi = max(local, key=lambda lp: lp[0][axis])[1]
-            out.append(lo)
-            out.append(hi)
-    # de-duplicate while keeping order (a degenerate curve can repeat a point)
-    unique = []
-    for p in out:
-        if not any(_dist(p, q) < 1e-9 for q in unique):
-            unique.append(p)
-    return tuple(unique)
-
-
-def segment_midpoints(vertices, closed=False):
-    """Midpoints between consecutive corners -- the `Mid` snap on a polycurve.
-
-    The help lists "polycurve segment" as a `Mid` target, so a polyline offers a
-    midpoint per segment, not just one for the whole curve.
-
-    A closed curve's `vertices` hold the seam once (`bridge.curve_snap_target` drops the
-    repeated last point, so `End` does not offer it twice). Walking consecutive
-    pairs alone therefore never reached the CLOSING segment, last corner -> first,
-    and it had no `Mid`. With `closed`, that segment is included -- but only when
-    there are 3+ corners and the ends really differ: a closed smooth curve carries
-    just its seam, and a hand-built list that still repeats the seam has no
-    closing segment left to add.
-    """
-    verts = tuple(vertices or ())
-    pairs = [(verts[i], verts[i + 1]) for i in range(len(verts) - 1)]
-    if closed and len(verts) >= 3 and _dist(verts[-1], verts[0]) > 1e-12:
-        pairs.append((verts[-1], verts[0]))
-    return tuple(
-        ((a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0, (a[2] + b[2]) / 2.0)
-        for a, b in pairs
-    )
 
 
 # -- `Perp` and `Tan`: both need the PREVIOUS picked point (`base`) -----------
@@ -636,204 +514,16 @@ def _native_perp_tan(targets, wanted, base):
     return by_target
 
 
-def intersection_targets(targets, cursor, tol=1e-6):
-    """The `Int` snaps: where any TWO of `targets` cross, as a list of Snap.
-
-    `Int` is "intersections of curves" (user_interface/object_snaps.htm) -- a
-    CROSS-TARGET computation, so it is a separate pass over PAIRS of targets,
-    not part of the per-target loop in :func:`candidates`. Each target's
-    sampled segments are pre-filtered by bounding box in selection_core before the
-    closest-points test, which bounds the O(n^2) cost. Self-intersection of one curve
-    is not attempted: the reference CAD application's `Int` is between objects, and a single straight
-    line correctly yields none.
-    """
-    found = []
-    curve_targets = _int_targets(targets)
-    if len(curve_targets) < 2:
-        return found
-    return [Snap(point, INT, _dist(point, cursor), target)
-            for point, target in _native_intersections(curve_targets, tol)]
-
-
-# ---------------------------------------------------------------------------
-# the engine
-# ---------------------------------------------------------------------------
-
-# A target's `Mid` and `Quad` points depend only on the target (and, for `Quad`, the
-# CPlane), never on the cursor -- so they are computed once and kept ON the target.
-# Recomputing them for every nearby target added tens of milliseconds to each mouse move.
-# Targets are never mutated after construction.
-
-def _target_mids(target):
-    """`Mid`'s points for `target`: each segment's midpoint, plus the whole curve's
-    arc-length midpoint when it is not one of those. Cached on the target."""
-    mids = getattr(target, "_mids", None)
-    if mids is None:
-        mids = list(segment_midpoints(target.vertices, target.closed))
-        whole = arc_length_midpoint(target.points)
-        if whole is not None and not any(_dist(whole, m) < 1e-9 for m in mids):
-            mids.append(whole)
-        mids = tuple(mids)
-        try:
-            target._mids = mids
-        except AttributeError:       # a hand-built stand-in without the slot
-            pass
-    return mids
-
-
-def _plane_key(plane):
-    try:
-        return (tuple(plane.origin), tuple(plane.xaxis), tuple(plane.yaxis))
-    except Exception:  # noqa: BLE001 - an object with only `from_world`: never cached
-        return None
-
-
-def _target_quads(target, plane):
-    """`quadrant_points(target.points, plane)`, cached on the target per CPlane."""
-    key = _plane_key(plane)
-    hit = getattr(target, "_quad", None)
-    if key is not None and hit is not None and hit[0] == key:
-        return hit[1]
-    quads = quadrant_points(target.points, plane)
-    if key is not None:
-        try:
-            target._quad = (key, quads)
-        except AttributeError:
-            pass
-    return quads
-
-
-def candidates(targets, cursor, modes, plane=None, *, base=None):
-    """Every snap point the enabled `modes` find, as a list of :class:`Snap`.
-
-    Unsorted and unfiltered by radius -- :func:`best` does that. Split out so
-    tests can inspect what each mode contributes.
-
-    `Int` is a CROSS-TARGET snap (where two curves meet), so it is not part of
-    the per-target loop below -- it runs once over the pair of targets, after it.
-
-    `base` is the PREVIOUSLY picked point, keyword-only and defaulting to None.
-    `Perp` and `Tan` are computed relative to it; with `base is None` they
-    contribute nothing at all (and are never quietly replaced by another snap),
-    which is exactly the help's "not effective for the first point of a command".
-    """
-    found = []
-    wanted = {m for m in (modes or ()) if is_implemented(m)}
-    if not wanted:
-        return found
-    targets = tuple(targets or ())
-    dynamic_by_target = None
-    if base is not None and (PERP in wanted or TAN in wanted):
-        dynamic_by_target = _native_perp_tan(targets, wanted, base)
-
-    for target_index, target in enumerate(targets):
-        if target.is_point:
-            if POINT in wanted:
-                loc = target.points[0] if target.points else None
-                if loc is not None:
-                    found.append(Snap(loc, POINT, _dist(loc, cursor), target))
-            continue
-
-        if END in wanted:
-            for v in target.vertices:
-                found.append(Snap(v, END, _dist(v, cursor), target))
-
-        if MID in wanted:
-            for m in _target_mids(target):
-                found.append(Snap(m, MID, _dist(m, cursor), target))
-
-        if CEN in wanted and target.center is not None:
-            found.append(Snap(target.center, CEN,
-                              _dist(target.center, cursor), target))
-
-        if QUAD in wanted and plane is not None:
-            for q in _target_quads(target, plane):
-                found.append(Snap(q, QUAD, _dist(q, cursor), target))
-
-        if NEAR in wanted:
-            n = _nearest_on_target(target, cursor)
-            if n is not None:
-                found.append(Snap(n, NEAR, _dist(n, cursor), target))
-
-        # `Knot`: "a knot on a curve or surface". The bridge populates `knots`
-        # from a NurbsCurve's interior knots; an empty field simply offers none,
-        # which is how a straight line / polyline (no interior knots) behaves.
-        if KNOT in wanted:
-            for k in target.knots:
-                found.append(Snap(k, KNOT, _dist(k, cursor), target))
-
-        # `Perp`/`Tan`: only with a previous point. No `base` -> no contribution,
-        # never a silent fallback (house rule 4).
-        if PERP in wanted and base is not None:
-            for p in dynamic_by_target[target_index][PERP]:
-                found.append(Snap(p, PERP, _dist(p, cursor), target))
-
-        if TAN in wanted and base is not None:
-            for p in dynamic_by_target[target_index][TAN]:
-                found.append(Snap(p, TAN, _dist(p, cursor), target))
-
-    if INT in wanted:
-        found.extend(intersection_targets(targets, cursor))
-
-    return found
-
-
-def best(targets, cursor, modes, plane=None, radius=None, *, base=None,
-         snap_to_locked=False):
-    """The snap the marker should jump to, or None.
-
-    `radius` is a WORLD distance (the caller converts the reference CAD application's pixel radius -- see
-    the module docstring). None means "no limit", which is only useful in tests.
-
-    `base` (keyword-only, default None) is the previously picked point that
-    `Perp`/`Tan` need; it is threaded straight through to :func:`candidates`.
-    Every existing caller that omits it keeps its exact behaviour.
-
-    `snap_to_locked` (keyword-only, default False) controls `SnapToLocked`.
-    While False -- the MEASURED the reference CAD application default -- targets flagged `locked` are
-    dropped BEFORE any snap is computed, so a locked object can never be the
-    answer. This is the one place the engine filters targets, the same spot the
-    `exclude_names` pre-filter feeds; doing it here rather than in each snap mode
-    means every mode (End, Mid, Near, ...) honours it at once. The default is
-    False, so every existing caller excludes locked objects automatically.
-
-    `Near` is applied as a FALLBACK rather than a competitor: it matches anywhere
-    along a curve, so on distance alone it would always beat `End`/`Mid`/`Cen` and
-    those snaps would become unreachable. This is an inference, not a documented
-    rule (:data:`NEAR_IS_FALLBACK`).
-
-    Ties break on the mode's order in :data:`PERSISTENT`, so the answer is stable
-    rather than dependent on object order -- a snap that flickers between two
-    equally close candidates would be worse than either.
-    """
-    if not snap_to_locked:
-        targets = [t for t in targets if not getattr(t, "locked", False)]
-    found = candidates(targets, cursor, modes, plane, base=base)
-    if radius is not None:
-        found = [s for s in found if s.distance <= radius]
-    if not found:
-        return None
-
-    discrete = [s for s in found if s.mode != NEAR]
-    pool = discrete if (discrete and NEAR_IS_FALLBACK) else found
-    if not pool:
-        pool = found
-
-    order = {name: i for i, name in enumerate(PERSISTENT)}
-    return min(pool, key=lambda s: (round(s.distance, 9),
-                                    order.get(s.mode, len(order))))
-
-
 # ---------------------------------------------------------------------------
 # Snapping is measured on screen, in pixels
 # ---------------------------------------------------------------------------
 #
 # World-distance snapping fails when target geometry is away from the construction plane.
 # In the Top pane, a cursor 2 px from a line end at z=5 or a box corner at z=10 found no snap,
-# while Front/Right snapped the same targets. `best` measures the WORLD distance from
-# the cursor's point ON THE CPLANE (z=0) to each target, so anything above or below
-# the CPlane -- a box's top, a raised curve -- lay 5 or 10 units "away" and was out of
-# range however close it looked.
+# while Front/Right snapped the same targets. The retired world-space `best` measured
+# the WORLD distance from the cursor's point ON THE CPLANE (z=0) to each target, so
+# anything above or below the CPlane -- a box's top, a raised curve -- lay 5 or 10
+# units "away" and was out of range however close it looked.
 #
 # the reference CAD application's radius is in PIXELS ("Osnap cursor sensitivity ... in pixels",
 # options/modeling_aids.htm), i.e. it is measured where the user is looking: on the
@@ -853,45 +543,56 @@ def _refine_near(target, point):
     return point
 
 
-def _near_on_screen(target, project, mouse):
-    """`Near` measured on screen: the curve point whose projection is nearest the mouse.
+def _scored_rows(indices, distances, world, radius_px):
+    """`project_distance_batch`'s survivors as :class:`Snap`, contract-checked.
 
-    Found on the projected polyline, lifted back to 3-D by the segment parameter, then
-    made exact on the real curve when the target carries one.
-    """
-    pts = tuple(target.points or ())
-    if len(pts) < 2:
-        return None
-    proj = [project(q) for q in pts]
-    best3, best_d = None, math.inf
-    mx, my = mouse
-    for i in range(len(pts) - 1):
-        a, b = proj[i], proj[i + 1]
-        if a is None or b is None:
-            continue
-        dx, dy = b[0] - a[0], b[1] - a[1]
-        den = dx * dx + dy * dy
-        t = 0.0 if den <= 0.0 else max(0.0, min(1.0, ((mx - a[0]) * dx
-                                                     + (my - a[1]) * dy) / den))
-        d = math.hypot(a[0] + dx * t - mx, a[1] + dy * t - my)
-        if d < best_d:
-            p0, p1 = pts[i], pts[i + 1]
-            best_d = d
-            best3 = (p0[0] + (p1[0] - p0[0]) * t, p0[1] + (p1[1] - p0[1]) * t,
-                     p0[2] + (p1[2] - p0[2]) * t)
-    return None if best3 is None else _refine_near(target, best3)
+    `world` holds ``(point, mode, target)`` rows; a malformed answer is a named
+    :class:`native_selection.SelectionCoreFault`, never a Python rescore."""
+    if len(indices) != len(distances) or len(indices) > len(world):
+        raise native_selection.SelectionCoreFault(
+            "projected snap-distance survivor lengths differ")
+    scored = []
+    previous = -1
+    for raw_index, raw_distance in zip(indices, distances):
+        if not isinstance(raw_index, numbers.Integral):
+            raise native_selection.SelectionCoreFault(
+                "snap-distance candidate index must be integral")
+        index = int(raw_index)
+        distance = float(raw_distance)
+        if (index <= previous or index >= len(world)
+                or not math.isfinite(distance) or not 0.0 <= distance <= radius_px):
+            raise native_selection.SelectionCoreFault(
+                "projected snap-distance survivor is invalid")
+        point, mode, target = world[index]
+        scored.append(Snap(point, mode, distance, target))
+        previous = index
+    return scored
 
 
-def _native_dynamic_scored(targets, wanted, base, mouse, radius_px,
-                           project_distance_batch):
-    """The `Perp`, `Tan` and `Int` snaps within `radius_px`, scored in pixels by
-    `project_distance_batch`, all from selection_core; None when any part cannot
-    run natively.
+def _project_distances(project_distance_batch, world, mouse, radius_px):
+    """Score ``(point, mode, target)`` rows in pixels through the selection core."""
+    if not world:
+        return []
+    if project_distance_batch is None:
+        raise native_selection.SelectionCoreUnavailable(
+            "screen Osnap requires project_distance_batch (native selection core)")
+    answer = project_distance_batch(
+        tuple(point for point, _mode, _target in world), mouse, radius_px)
+    if answer is None:
+        raise native_selection.SelectionCoreUnavailable(
+            "native projected snap-distance batch unavailable")
+    try:
+        indices, distances = answer
+    except (TypeError, ValueError):
+        raise native_selection.SelectionCoreFault(
+            "projected snap-distance batch must be (indices, distances)") from None
+    return _scored_rows(indices, distances, world, radius_px)
 
-    Rows are in :func:`candidates`' order for each mode (Perp, then Tan, by target;
-    then Int), which is the order :func:`best_on_screen`'s ``min`` breaks an exact
-    tie in, so the chosen snap matches the Python pipeline's.
-    """
+
+def _native_dynamic_world(targets, wanted, base):
+    """The `Perp`, `Tan` and `Int` candidates from selection_core, as
+    ``(point, mode, target)`` rows in a stable order (Perp, then Tan, by target;
+    then Int), which is the order an exact distance tie is broken in."""
     world = []
     if base is not None and (PERP in wanted or TAN in wanted):
         by_target = _native_perp_tan(targets, wanted, base)
@@ -902,208 +603,50 @@ def _native_dynamic_scored(targets, wanted, base, mouse, radius_px,
     if INT in wanted:
         curve_targets = _int_targets(targets)
         if len(curve_targets) >= 2:
-            rows = _native_intersections(curve_targets)
-            world.extend((point, INT, target) for point, target in rows)
-    if not world:
-        return []
-    if project_distance_batch is None:
-        return None
-    indices, distances = project_distance_batch(
-        tuple(point for point, _mode, _target in world), mouse, radius_px)
-    if len(indices) != len(distances) or len(indices) > len(world):
-        raise ValueError("projected snap-distance survivor lengths differ")
-    scored = []
-    previous = -1
-    for raw_index, raw_distance in zip(indices, distances):
-        if not isinstance(raw_index, numbers.Integral):
-            raise ValueError("snap-distance candidate index must be integral")
-        index = int(raw_index)
-        distance = float(raw_distance)
-        if (index <= previous or index >= len(world)
-                or not math.isfinite(distance) or not 0.0 <= distance <= radius_px):
-            raise ValueError("projected snap-distance survivor is invalid")
-        point, mode, target = world[index]
-        scored.append(Snap(point, mode, distance, target))
-        previous = index
-    return scored
+            world.extend((point, INT, target)
+                         for point, target in _native_intersections(curve_targets))
+    return world
 
 
-def best_on_screen(targets, cursor, modes, project, radius_px, plane=None, *,
-                   base=None, snap_to_locked=False, project_batch=None,
-                   project_near_batch=None, project_distance_batch=None,
-                   discrete_batch=None, mouse=None):
-    """:func:`best`, with distance measured in SCREEN PIXELS. See the block comment.
+def _native_dynamic_scored(targets, wanted, base, mouse, radius_px,
+                           project_distance_batch):
+    """The `Perp`, `Tan` and `Int` snaps within `radius_px`, scored in pixels by
+    `project_distance_batch`, all from selection_core."""
+    return _project_distances(project_distance_batch,
+                              _native_dynamic_world(targets, wanted, base),
+                              mouse, radius_px)
 
-    `project` maps a world point to ``(x, y)`` pixels, or None when it cannot be seen
-    (behind a perspective camera). `mouse`, when supplied by the actual input
-    event, is authoritative; otherwise the world `cursor` is projected. This
-    avoids reprojecting an ill-conditioned CPlane hit at a perspective horizon.
-    ``project_batch`` may return packed ``(pixels, visibility)`` for all
-    candidate points; malformed or failed batches rerun the scalar projector for
-    every candidate. Every other rule -- `Near` as a fallback, ties broken by mode
-    order, locked targets dropped -- is :func:`best`'s, unchanged.
-    """
-    # The real event position is authoritative. At a CPlane horizon the world
-    # intersection can be enormous, and projecting it back loses the mouse at
-    # close zoom. Pure callers may still supply only a world cursor.
-    mouse = mouse if mouse is not None else project(cursor) if cursor is not None else None
-    if mouse is None:
-        return None
-    targets = tuple(targets or ())
-    if not snap_to_locked:
-        targets = tuple(t for t in targets if not getattr(t, "locked", False))
-    wanted = tuple(m for m in (modes or ()) if is_implemented(m))
-    native_static = False
-    found = None
-    dynamic_modes = {INT, NEAR, PERP, TAN}
-    static_wanted = tuple(mode for mode in wanted if mode not in dynamic_modes)
-    # Near is a fallback, so its presence must not disable the fused Rust stage.
-    # Int/Perp/Tan join it through `_native_dynamic_scored`; any part that cannot
-    # run natively sends every mode back to `candidates`.
-    if (discrete_batch is not None and radius_px is not None and plane is not None
-            and (static_wanted or set(wanted) & {INT, PERP, TAN})):
+
+def _native_static_rows(discrete_batch, targets, static_wanted, plane, mouse, radius_px):
+    """End/Mid/Cen/Quad/Point/Knot survivors from selection_core, as :class:`Snap`."""
+    if discrete_batch is None:
+        raise native_selection.SelectionCoreUnavailable(
+            "screen Osnap requires discrete_batch (native selection core)")
+    rows = discrete_batch(targets, static_wanted, plane, mouse, radius_px)
+    if rows is None:
+        raise native_selection.SelectionCoreUnavailable(
+            "native discrete Osnap batch unavailable")
+    found = []
+    for row in rows:
         try:
-            native_found = []
-            rows = (discrete_batch(targets, static_wanted, plane, mouse, radius_px)
-                    if static_wanted else ())
-            if rows is None:
-                raise ValueError("native discrete snaps unavailable")
-            for point, target_index, mode, distance in rows:
-                if (not isinstance(target_index, numbers.Integral)
-                        or not 0 <= int(target_index) < len(targets)
-                        or mode not in static_wanted or mode in dynamic_modes
-                        or len(point) != 3
-                        or not all(math.isfinite(float(value)) for value in point)
-                        or not math.isfinite(float(distance))
-                        or not 0.0 <= float(distance) <= radius_px):
-                    raise ValueError("invalid native discrete snap row")
-                native_found.append(Snap(
-                    point, mode, distance, targets[int(target_index)]))
-            dynamic = _native_dynamic_scored(targets, wanted, base, mouse, radius_px,
-                                             project_distance_batch)
-            if dynamic is None:
-                raise ValueError("native Int/Perp/Tan snaps unavailable")
-            found = native_found + dynamic
-            native_static = True
-        except _NATIVE_REFUSALS:
-            raise
-        except Exception:  # noqa: BLE001 -- complete candidate fallback
-            found = None
-    if native_static and found:
-        order = {name: i for i, name in enumerate(PERSISTENT)}
-        return min(found, key=lambda snap: (
-            round(snap.distance, 9), order.get(snap.mode, len(order))))
-    if found is None:
-        found = candidates(targets, cursor, tuple(m for m in wanted if m != NEAR),
-                           plane, base=base)
-    elif native_static:
-        # An authoritative static miss proceeds to Near, whose result still
-        # needs screen-distance scoring below.
-        native_static = False
-    if NEAR in wanted:
-        near_targets = [target for target in targets if not target.is_point]
-        coarse = None
-        if project_near_batch is not None and near_targets:
-            try:
-                coarse = tuple(project_near_batch(
-                    tuple(target.points for target in near_targets), mouse))
-                if len(coarse) != len(near_targets):
-                    raise ValueError("projected Near batch length mismatch")
-                for point in coarse:
-                    if point is not None and (len(point) != 3
-                                              or not all(math.isfinite(float(value))
-                                                         for value in point)):
-                        raise ValueError("projected Near points must be finite XYZ")
-            except _NATIVE_REFUSALS:
-                raise
-            except Exception:  # noqa: BLE001 -- complete scalar Near fallback
-                coarse = None
-        if coarse is None:
-            near_points = [(_near_on_screen(target, project, mouse), target)
-                           for target in near_targets]
-        else:
-            near_points = [(None if point is None else _refine_near(target, point), target)
-                           for point, target in zip(coarse, near_targets)]
-        for point, target in near_points:
-            # A coarse chord can be far from a detailed imported curve. Refining
-            # toward that chord, rather than the cursor, can miss even a cursor
-            # exactly ON the curve. Keep the projected candidate for off-plane
-            # views, but also score the Rust-backed exact cursor query. Python
-            # only coordinates the SDK target and the viewport projection here.
-            if getattr(target, "curve", None) is not None:
-                exact = _nearest_on_target(target, cursor)
-                if exact is not None:
-                    found.append(Snap(exact, NEAR, 0.0, target))
-            if point is not None:
-                found.append(Snap(point, NEAR, 0.0, target))
-    scored = found if native_static else None
-    if scored is None and project_distance_batch is not None and found and radius_px is not None:
-        try:
-            indices, distances = project_distance_batch(
-                tuple(s.point for s in found), mouse, radius_px)
-            if len(indices) != len(distances) or len(indices) > len(found):
-                raise ValueError("projected snap-distance survivor lengths differ")
-            distance_scored = []
-            previous = -1
-            for raw_index, raw_distance in zip(indices, distances):
-                if not isinstance(raw_index, numbers.Integral):
-                    raise ValueError("snap-distance candidate index must be integral")
-                index = int(raw_index)
-                distance = float(raw_distance)
-                if (index <= previous or index >= len(found)
-                        or not math.isfinite(distance)
-                        or not 0.0 <= distance <= radius_px):
-                    raise ValueError("projected snap-distance survivor is invalid")
-                s = found[index]
-                distance_scored.append(Snap(s.point, s.mode, distance, s.target))
-                previous = index
-            scored = distance_scored
-        except _NATIVE_REFUSALS:
-            raise
-        except Exception:  # noqa: BLE001 -- projected-pixel fallback remains complete
-            scored = None
-    if scored is None and project_batch is not None and found:
-        try:
-            projected = project_batch(tuple(s.point for s in found))
-            if projected is not None:
-                pixels, visible = projected
-                if len(pixels) != len(found) or len(visible) != len(found):
-                    raise ValueError("projected candidate batch length mismatch")
-                batch_scored = []
-                for index, s in enumerate(found):
-                    raw_flag = visible[index]
-                    if not isinstance(raw_flag, numbers.Integral):
-                        raise ValueError("projected candidate visibility must be an integer")
-                    flag = int(raw_flag)
-                    if flag not in (0, 1):
-                        raise ValueError("projected candidate visibility must be zero/one")
-                    q = pixels[index]
-                    if len(q) != 2:
-                        raise ValueError("projected candidate pixels must be XY pairs")
-                    qx, qy = float(q[0]), float(q[1])
-                    if flag == 0:
-                        if not math.isnan(qx) or not math.isnan(qy):
-                            raise ValueError("hidden projected candidate pixels must be NaN")
-                        continue
-                    if not math.isfinite(qx) or not math.isfinite(qy):
-                        raise ValueError("visible projected candidate must be finite")
-                    d = math.hypot(qx - mouse[0], qy - mouse[1])
-                    if radius_px is None or d <= radius_px:
-                        batch_scored.append(Snap(s.point, s.mode, d, s.target))
-                scored = batch_scored
-        except _NATIVE_REFUSALS:
-            raise
-        except Exception:  # noqa: BLE001 -- optional acceleration must fail closed
-            scored = None
-    if scored is None:
-        scored = []
-        for s in found:
-            q = project(s.point)
-            if q is None:
-                continue
-            d = math.hypot(q[0] - mouse[0], q[1] - mouse[1])
-            if radius_px is None or d <= radius_px:
-                scored.append(Snap(s.point, s.mode, d, s.target))
+            point, target_index, mode, distance = row
+            valid = (isinstance(target_index, numbers.Integral)
+                     and 0 <= int(target_index) < len(targets)
+                     and mode in static_wanted
+                     and len(point) == 3
+                     and all(math.isfinite(float(value)) for value in point)
+                     and math.isfinite(float(distance))
+                     and 0.0 <= float(distance) <= radius_px)
+        except (TypeError, ValueError):
+            valid = False
+        if not valid:
+            raise native_selection.SelectionCoreFault("invalid native discrete snap row")
+        found.append(Snap(point, mode, distance, targets[int(target_index)]))
+    return found
+
+
+def _choose(scored):
+    """`Near` as a fallback, then ties broken by :data:`PERSISTENT` order."""
     if not scored:
         return None
     discrete = [s for s in scored if s.mode != NEAR]
@@ -1111,6 +654,95 @@ def best_on_screen(targets, cursor, modes, project, radius_px, plane=None, *,
     order = {name: i for i, name in enumerate(PERSISTENT)}
     return min(pool, key=lambda s: (round(s.distance, 9),
                                     order.get(s.mode, len(order))))
+
+
+def best_on_screen(targets, cursor, modes, project, radius_px, plane=None, *,
+                   base=None, snap_to_locked=False, project_near_batch=None,
+                   project_distance_batch=None, discrete_batch=None, mouse=None):
+    """The snap the marker should jump to, or None, with distance measured in
+    SCREEN PIXELS. See the block comment.
+
+    `project` maps a world point to ``(x, y)`` pixels, or None when it cannot be
+    seen; it is used only to place the mouse when no `mouse` is supplied. `mouse`,
+    when supplied by the actual input event, is authoritative. This avoids
+    reprojecting an ill-conditioned CPlane hit at a perspective horizon.
+
+    Every candidate and every pixel distance comes from the selection core through
+    the batch hooks `ui.snap_at` supplies: `discrete_batch` (End, Mid, Cen, Quad,
+    Point, Knot), `project_distance_batch` (Perp, Tan, Int and Near scoring) and
+    `project_near_batch` (Near). The Python candidate pipeline and its scalar and
+    packed projected-pixel scoring are retired (ledger:
+    osnap-screen-static-scoring-fallback): a missing hook, or a hook answering
+    None, raises :class:`native_selection.SelectionCoreUnavailable`, and malformed
+    rows raise :class:`native_selection.SelectionCoreFault`.
+
+    `Near` is a FALLBACK (:data:`NEAR_IS_FALLBACK`), ties break on the mode's order
+    in :data:`PERSISTENT`, and locked targets are dropped unless `snap_to_locked`.
+    """
+    mouse = mouse if mouse is not None else project(cursor) if cursor is not None else None
+    if mouse is None:
+        return None
+    targets = tuple(targets or ())
+    if not snap_to_locked:
+        targets = tuple(t for t in targets if not getattr(t, "locked", False))
+    wanted = tuple(m for m in (modes or ()) if is_implemented(m))
+    if not wanted:
+        return None
+    if radius_px is None or not math.isfinite(float(radius_px)) or radius_px < 0.0:
+        raise ValueError("screen Osnap needs a finite non-negative pixel radius")
+    radius_px = float(radius_px)
+    dynamic_modes = {INT, NEAR, PERP, TAN}
+    static_wanted = tuple(mode for mode in wanted if mode not in dynamic_modes)
+    found = []
+    if static_wanted:
+        if plane is None:
+            raise ValueError("screen Osnap needs the active construction plane")
+        found = _native_static_rows(discrete_batch, targets, static_wanted, plane,
+                                    mouse, radius_px)
+    if set(wanted) & {INT, PERP, TAN}:
+        found += _native_dynamic_scored(targets, wanted, base, mouse, radius_px,
+                                        project_distance_batch)
+    if found and NEAR_IS_FALLBACK:
+        # A discrete snap in reach always wins; Near is not even computed.
+        return _choose(found)
+    if NEAR in wanted:
+        near_targets = [target for target in targets if not target.is_point]
+        near_world = []
+        if near_targets:
+            # Near is measured on screen by the selection core only. The scalar
+            # Python twin was retired (ledger: osnap-near-scalar); a caller without
+            # the batch, or a batch that fails its contract, is refused by name.
+            if project_near_batch is None:
+                raise native_selection.SelectionCoreUnavailable(
+                    "Near osnap requires project_near_batch (native selection core)")
+            coarse = project_near_batch(
+                tuple(target.points for target in near_targets), mouse)
+            if coarse is None:
+                raise native_selection.SelectionCoreUnavailable(
+                    "native projected Near batch unavailable")
+            coarse = tuple(coarse)
+            if len(coarse) != len(near_targets):
+                raise native_selection.SelectionCoreFault(
+                    "projected Near batch length mismatch")
+            for point in coarse:
+                if point is not None and (len(point) != 3
+                                          or not all(math.isfinite(float(value))
+                                                     for value in point)):
+                    raise native_selection.SelectionCoreFault(
+                        "projected Near points must be finite XYZ")
+            for point, target in zip(coarse, near_targets):
+                # A coarse chord can be far from a detailed imported curve. Refining
+                # toward that chord, rather than the cursor, can miss even a cursor
+                # exactly ON the curve. Keep the projected candidate for off-plane
+                # views, but also score the Rust-backed exact cursor query.
+                if getattr(target, "curve", None) is not None:
+                    exact = _nearest_on_target(target, cursor)
+                    if exact is not None:
+                        near_world.append((exact, NEAR, target))
+                if point is not None:
+                    near_world.append((_refine_near(target, point), NEAR, target))
+        found += _project_distances(project_distance_batch, near_world, mouse, radius_px)
+    return _choose(found)
 
 
 # ---------------------------------------------------------------------------

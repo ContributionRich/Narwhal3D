@@ -99,7 +99,7 @@ Foreign-format imports and some scene/thumbnail work still use the main thread; 
 - **STEP** is the recommended interchange format for exact solid geometry.
 - Other supported formats include **`.3dm`, DXF, SVG, OBJ, STL, and CorelDRAW**, with different capabilities and limitations for each.
 
-Some solids cannot yet be exported as exact `.3dm` geometry, and the macOS package does not include the exact-save helper yet. Use STEP for exact solid exchange, and check the [format and geometry details](docs/technical-reference.md#geometry-model) before depending on a particular workflow.
+Some solids cannot yet be exported as exact `.3dm` geometry. Use STEP for exact solid exchange, and check the [format and geometry details](docs/technical-reference.md#geometry-model) before depending on a particular workflow.
 
 ## Help shape Narwhal
 

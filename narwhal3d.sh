@@ -13,7 +13,6 @@ runtime_platform="$(uname -s 2>/dev/null || printf unknown)"
 runtime_arch="$(uname -m 2>/dev/null || printf unknown)"
 case "$runtime_platform" in
   Linux*) runtime_platform=linux ;;
-  Darwin*) runtime_platform=macos ;;
   MINGW*|MSYS*|CYGWIN*) runtime_platform=windows ;;
   *) runtime_platform="$(printf '%s' "$runtime_platform" | tr '[:upper:]' '[:lower:]')" ;;
 esac
@@ -24,20 +23,13 @@ esac
 case "${runtime_platform}-${runtime_arch}" in
   linux-x86_64) native_target=x86_64-unknown-linux-gnu ;;
   linux-arm64) native_target=aarch64-unknown-linux-gnu ;;
-  macos-x86_64) native_target=x86_64-apple-darwin ;;
-  macos-arm64) native_target=aarch64-apple-darwin ;;
   windows-x86_64) native_target=x86_64-pc-windows-msvc ;;
   *) native_target= ;;
 esac
 
 # Prefer the patched application runtime when it is available, then the stock bundle.
-if [ "$runtime_platform" = macos ]; then
-  BLENDER="${ROOT}/tools/blender-patched/Blender.app/Contents/MacOS/Blender"
-  [ -x "$BLENDER" ] || BLENDER="${ROOT}/tools/Blender.app/Contents/MacOS/Blender"
-else
-  BLENDER="${ROOT}/tools/blender-patched/blender"
-  [ -x "$BLENDER" ] || BLENDER="${ROOT}/tools/blender-5.2.2-linux-x64/blender"
-fi
+BLENDER="${ROOT}/tools/blender-patched/blender"
+[ -x "$BLENDER" ] || BLENDER="${ROOT}/tools/blender-5.2.2-linux-x64/blender"
 
 LOCAL_RUNTIME_BIN="$ROOT/runtime/${runtime_platform}-${runtime_arch}/bin"
 case "$runtime_platform" in
@@ -50,16 +42,22 @@ case "$runtime_platform" in
     else
       OCCT_LIBRARY_DIR="${ROOT}/tools/blender-5.2.2-linux-x64/5.2/python/lib/python3.13/site-packages/cadquery_ocp_novtk.libs"
     fi
+    # Packaged C/C++ runtime libraries (zlib, expat, ... and, in lib/cxx, libstdc++ and
+    # libgcc_s): a release never takes them from the host. The welcome supervisor drops
+    # lib/cxx for the runtime when the host's libstdc++ is newer (drivers may need it).
+    # Must match linux_release::release_library_path.
+    BUNDLED_LIBRARY_DIR="${ROOT}/lib"
+    BUNDLED_CXX_DIR="${ROOT}/lib/cxx"
     if [ -d "$OCCT_LIBRARY_DIR" ]; then
       # Deliberately replace, rather than append, inherited host lookup paths.
       LD_LIBRARY_PATH="$OCCT_LIBRARY_DIR"
+      [ ! -d "$BUNDLED_LIBRARY_DIR" ] || LD_LIBRARY_PATH="$BUNDLED_LIBRARY_DIR:$LD_LIBRARY_PATH"
+      if [ -d "$BUNDLED_CXX_DIR" ]; then
+        LD_LIBRARY_PATH="$BUNDLED_CXX_DIR:$LD_LIBRARY_PATH"
+        export NARWHAL3D_BUNDLED_CXX_DIR="$BUNDLED_CXX_DIR"
+      fi
       export LD_LIBRARY_PATH
     fi
-    ;;
-  macos)
-    native_prefix=lib
-    native_suffix=.dylib
-    document_core_name=narwhal-document-core
     ;;
   windows)
     native_prefix=
@@ -103,6 +101,18 @@ set_native_library NARWHAL_PLATFORM_CORE "${native_prefix}narwhal_platform_core$
 dev_brep_writer="$ROOT/artifacts/brep-writer/${runtime_platform}-${runtime_arch}/brep_writer-${runtime_platform}-${runtime_arch}"
 if [[ -z "${NARWHAL3D_BREP_WRITER:-}" && -x "$dev_brep_writer" ]]; then
   export NARWHAL3D_BREP_WRITER="$dev_brep_writer"
+fi
+# MANDATORY in a source checkout (packages ship kernel/bin/brep_writer-*). Without it every
+# exact solid becomes a triangulated proxy (MEASURED ~800x larger). Explicit opt-out:
+# NARWHAL3D_ALLOW_NO_BREP_WRITER=1. --install/--uninstall only write desktop integration and
+# never save geometry, so they do not need the helper.
+shipped_brep_writer="$ROOT/narwhal3d/kernel/bin/brep_writer-${runtime_platform}-${runtime_arch}"
+if [[ "${1:-}" != --install && "${1:-}" != --uninstall \
+      && -z "${NARWHAL3D_ALLOW_NO_BREP_WRITER:-}" && ! -x "${NARWHAL3D_BREP_WRITER:-}" \
+      && ! -x "$shipped_brep_writer" && ! -x "$shipped_brep_writer.exe" ]]; then
+  echo "error: BrepWriterMissing: the exact-save helper (brep_writer ONBREP 1) is not available;" \
+       "run scripts/setup_dev_native.sh, or set NARWHAL3D_ALLOW_NO_BREP_WRITER=1 to run degraded on purpose" >&2
+  exit 2
 fi
 
 if [[ "${NARWHAL3D_LAUNCHER_TEST:-}" == native-paths ]]; then
@@ -283,9 +293,14 @@ if [[ "$runtime_platform" == linux ]]; then
   if [[ "${NARWHAL3D_APPIMAGE:-0}" == 1 && -x "$WELCOME" ]]; then
     export NARWHAL3D_WELCOME_PREFLIGHT="$native_python"
   elif [[ ! -x "$native_python" ]] || ! "$native_python" -I -B "$ROOT/launch/check_native.py"; then
+    # No host dialog program: stderr, plus a log a desktop launch can be read from.
+    startup_log="${NARWHAL3D_DATA_DIR:-$HOME/.local/share/narwhal3d}/startup-error.log"
+    startup_error='Narwhal 3D cannot start because required native components are missing or incompatible. Rebuild or reinstall matching components. No modeling window was opened.'
     echo "[narwhal3d] required native startup check failed; graphical runtime not launched" >&2
-    if [[ "${NARWHAL3D_NO_DIALOGS:-0}" != 1 ]] && command -v kdialog >/dev/null 2>&1; then
-      timeout 30 kdialog --error 'Narwhal 3D cannot start because required native components are missing or incompatible. Rebuild or reinstall matching components. No modeling window was opened.' || true
+    echo "[narwhal3d] $startup_error" >&2
+    if mkdir -p "${startup_log%/*}" 2>/dev/null \
+        && printf '%(%Y-%m-%dT%H:%M:%S%z)T %s\n' -1 "$startup_error" >>"$startup_log" 2>/dev/null; then
+      echo "[narwhal3d] written to $startup_log" >&2
     fi
     exit 2
   fi

@@ -35,7 +35,6 @@ class TessellationInputError(ValueError):
 
 def _library_name():
     return ("narwhal_pure_core.dll" if sys.platform == "win32" else
-            "libnarwhal_pure_core.dylib" if sys.platform == "darwin" else
             "libnarwhal_pure_core.so")
 
 

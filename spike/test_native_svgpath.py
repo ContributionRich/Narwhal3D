@@ -95,7 +95,7 @@ def _():
             self.narwhal_pure_core_abi_version = lambda: core
             self.narwhal_pure_core_svgpath_owned_version = lambda: owned
             self.narwhal_pure_core_svgpath_owned = lambda *a: 0
-    for plat, suf in (('linux', 'libnarwhal_pure_core.so'), ('darwin', 'libnarwhal_pure_core.dylib'), ('win32', 'narwhal_pure_core.dll')):
+    for plat, suf in (('linux', 'libnarwhal_pure_core.so'), ('win32', 'narwhal_pure_core.dll')):
         with patch.dict(os.environ):
             os.environ.pop('NARWHAL_PURE_CORE', None)
             with po(N, '_binding', None), po(N.sys, 'platform', plat), po(N.C, 'CDLL', return_value=Lib()) as ld:
