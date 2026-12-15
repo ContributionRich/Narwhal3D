@@ -182,8 +182,9 @@ New:
 - `native/ui_core/src/popup_tests.rs` — Rust/ABI regressions.
 - `native/ui_core/POPUP.md` — this contract and receipts.
 - `narwhal3d/native_popup.py` — ctypes/metric/action/lifetime/read-view glue.
-- `spike/test_ui_core_popup.py` — unchanged original tests rebound to native plus
-  differential/ownership/failure/traffic/C-header checks.
+- `native/ui_core/tests/{popup28_native,editor_popup_abi}.rs` — native Rust popup
+  trace, ABI, traffic, and stateful metric checks; `spike/test_ui_core_popup_failure.py`
+  retains Python host-boundary and failure-escrow smoke.
 - `spike/test_ui_core_popup_mutations.py` — disposable copied-source mutants.
 - `spike/test_ui_core_popup_gui.py` — explicit-backend wrapper around Main's
   **unchanged** `test_selection_visibility_07.py` body.
@@ -249,7 +250,7 @@ Reproduce from repository root (create `/var/tmp/nwp` as a private directory fir
 ```sh
 TMPDIR=/var/tmp/nwp systemd-run --user --scope --quiet -p MemoryMax=1G -p MemorySwapMax=0 flock -w 60 "${NARWHAL_LOCK_DIR:-/tmp}/narwhal3d-heavy-build.lock" cargo test --manifest-path native/ui_core/Cargo.toml --target-dir /var/tmp/nwp/target -j 1
 TMPDIR=/var/tmp/nwp systemd-run --user --scope --quiet -p MemoryMax=1G -p MemorySwapMax=0 flock -w 60 "${NARWHAL_LOCK_DIR:-/tmp}/narwhal3d-heavy-build.lock" cargo build --release --manifest-path native/ui_core/Cargo.toml --target-dir /var/tmp/nwp/target -j 1
-TMPDIR=/var/tmp/nwp NARWHAL_UI_CORE_LIBRARY=/var/tmp/nwp/target/release/libnarwhal_ui_core.so python3 -B spike/test_ui_core_popup.py
+TMPDIR=/var/tmp/nwp NARWHAL_UI_CORE_LIBRARY=/var/tmp/nwp/target/release/libnarwhal_ui_core.so python3 -B spike/test_ui_core_popup_failure.py
 TMPDIR=/var/tmp/nwp NARWHAL_UI_CORE_LIBRARY=/var/tmp/nwp/target/release/libnarwhal_ui_core.so python3 -B spike/test_ui_core_popup_mutations.py
 TMPDIR=/var/tmp/nwp NARWHAL_UI_CORE_LIBRARY=/var/tmp/nwp/target/release/libnarwhal_ui_core.so python3 -B spike/test_ui_core_popup_gui.py --launch
 TMPDIR=/var/tmp/nwp NARWHAL_UI_CORE_LIBRARY=/var/tmp/nwp/target/release/libnarwhal_ui_core.so python3 -B spike/test_ui_core_popup_gui.py --launch --legacy

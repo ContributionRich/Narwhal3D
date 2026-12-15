@@ -19,6 +19,7 @@ cylinder	Cylinder	CylinderCmd
 cone	Cone	ConeCmd
 rectangle	Rectangle	RectangleCmd
 plane	Plane	PlaneCmd
+planethroughpt	PlaneThroughPt	PlaneThroughPtCmd
 ellipse	Ellipse	EllipseCmd
 polygon	Polygon	PolygonCmd
 arc	Arc	ArcCmd
@@ -48,6 +49,7 @@ orient	Orient	OrientCmd
 orient3pt	Orient3Pt	Orient3PtCmd
 arraypolar	ArrayPolar	ArrayPolarCmd
 mirror	Mirror	MirrorCmd
+distribute	Distribute	DistributeCmd
 delete	Delete	DeleteCmd
 join	Join	JoinCmd
 joincopy	JoinCopy	JoinCopyCmd
@@ -60,6 +62,7 @@ divide	Divide	DivideCmd
 extractwireframe	ExtractWireframe	ExtractWireframeCmd
 select	Select	SelectCmd
 zoom	Zoom	ZoomCmd
+plan	Plan	PlanCmd
 undo	Undo	UndoCmd
 redo	Redo	RedoCmd
 clearundo	ClearUndo	ClearUndoCmd
@@ -164,6 +167,7 @@ planarsrf	PlanarSrf	PlanarSrfCmd
 edgesrf	EdgeSrf	EdgeSrfCmd
 extrudesrf	ExtrudeSrf	ExtrudeSrfCmd
 extrudecrvtapered	ExtrudeCrvTapered	ExtrudeCrvTaperedCmd
+extrudecrvtopoint	ExtrudeCrvToPoint	ExtrudeCrvToPointCmd
 shell	Shell	ShellCmd
 offsetsrf	OffsetSrf	OffsetSrfCmd
 pipe	Pipe	PipeCmd

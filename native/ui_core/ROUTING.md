@@ -36,7 +36,7 @@ most 12 `{kind, detail}` stages ending at the first unconditional one.
 plans twice: once on entry (exit confirmation precedes popups) and once after the
 popup owners (they may change which owners are live). The original code read live
 state at each branch, and nothing between the second snapshot and a claiming branch
-changes another owner's bit. The branches execute these stages:
+changes another holder's bit. The branches execute these stages:
 
 * exit confirmation, layer row (RMB/F2), flyout close/click-through, dock right-click;
 * `field_key` for layer rename, layer search, AI chat, Bug Report and Print dialog.
@@ -59,6 +59,16 @@ Why a separate modal ABI and not route ABI 2: route ABI 1 is a stateless, fixed
 8-byte reply already in the packaging contract. The plan returns a variable-length
 list and the guard has handle lifetime. Separate ABIs version independently, and
 the console path stays unchanged.
+
+## Host-integrated: pointer claim order, shell-chrome & pending-menu release (pointer ABI 1, #365)
+
+`narwhal_ui_pointer_abi` (returns `1`) and `narwhal_ui_pointer_plan` extend
+`routing.rs` / `modal_ffi.rs` with stateless ordered pointer-routing plans across
+four phases: `TitleDoubleClick` (0), `ShellChrome` (1), `ModalPointer` (2), and
+`ToolScroll` (3). Python snapshots which chrome/viewport hit rects contain the
+pointer into a 37-bit `PTR_*` bitmask (`shell_input.pointer_bits`), calls
+`shell_input.pointer_plan`, and executes the returned ordered stages (up to 12,
+ending at a terminal stage). A missing export or ABI mismatch fails closed.
 
 ## Known finding (documented, deliberately not fixed)
 

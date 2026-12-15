@@ -32,9 +32,15 @@ assert color(SimpleNamespace(name="Curve")) == ns["WIRE_COLOR"] + (1.0,), "missi
 ns["app_state"].model = None
 assert color(SimpleNamespace(name="Curve")) == ns["WIRE_COLOR"] + (1.0,), "no document"
 draw = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "draw_command_preview")
-assert any(isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and
-           n.func.attr == "uniform_float" and len(n.args) == 2 and
-           isinstance(n.args[0], ast.Constant) and n.args[0].value == "color" and
-           isinstance(n.args[1], ast.Call) and isinstance(n.args[1].func, ast.Name) and
-           n.args[1].func.id == "command_preview_color" for n in ast.walk(draw)), "live draw uses layer colour"
+uploads = [n for n in ast.walk(draw) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+           and n.func.attr == "uniform_float" and len(n.args) == 2
+           and isinstance(n.args[0], ast.Constant) and n.args[0].value == "color"]
+# The live layer colour is decided once in Rust and carried in each stroke packet; the
+# host must upload that packet colour, never recompute it per stroke (#824 review).
+assert uploads and all(isinstance(n.args[1], ast.Name) and n.args[1].id == "_rgba" for n in uploads), \
+    "live draw uploads the packet colour"
+build = [n for n in ast.walk(draw) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+         and n.func.attr == "build_preview_pass"]
+assert len(build) == 1 and any(isinstance(a, ast.Name) and a.id == "_layer_rgb" for a in build[0].args), \
+    "packet built from the live destination layer"
 print("PASS: sketch previews use the live destination-layer colour; operation highlights unchanged")

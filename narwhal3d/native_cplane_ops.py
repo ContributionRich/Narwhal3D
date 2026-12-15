@@ -15,6 +15,7 @@ import threading
 _ABI_VERSION = 1
 _CPLANE_ABI_VERSION = 2
 _FRAME_LEN = 9
+_QUAT_LEN = 4
 
 OK = 0
 ERR_SHORT = 1
@@ -109,6 +110,10 @@ def _load_exports():
             ]
             fn_srf.restype = ctypes.c_int32
 
+            fn_move_origin = lib.narwhal_pure_core_cplane_move_origin
+            fn_move_origin.argtypes = [_DoubleP, _DoubleP, _DoubleP, ctypes.c_size_t]
+            fn_move_origin.restype = ctypes.c_int32
+
             fn_through = lib.narwhal_pure_core_cplane_through
             fn_through.argtypes = [_DoubleP, _DoubleP, _DoubleP, ctypes.c_size_t]
             fn_through.restype = ctypes.c_int32
@@ -116,6 +121,10 @@ def _load_exports():
             fn_xz = lib.narwhal_pure_core_cplane_from_xz
             fn_xz.argtypes = [_DoubleP, _DoubleP, _DoubleP, _DoubleP, ctypes.c_size_t]
             fn_xz.restype = ctypes.c_int32
+
+            fn_plan_quat = lib.narwhal_pure_core_cplane_plan_quaternion
+            fn_plan_quat.argtypes = [_DoubleP, _DoubleP, _DoubleP, ctypes.c_size_t]
+            fn_plan_quat.restype = ctypes.c_int32
 
             fn_h_new = lib.narwhal_pure_core_cplane_history_new
             fn_h_new.argtypes = [ctypes.c_size_t]
@@ -195,8 +204,10 @@ def _load_exports():
                 "rotate_axis_ref": fn_rot_ref,
                 "curve_perp": fn_curve,
                 "surface_tangent": fn_srf,
+                "move_origin": fn_move_origin,
                 "through": fn_through,
                 "from_xz": fn_xz,
+                "plan_quaternion": fn_plan_quat,
                 "history_new": fn_h_new,
                 "history_free": fn_h_free,
                 "history_record": fn_h_record,
@@ -344,6 +355,15 @@ def cplane_surface_tangent(point, du, dv, normal, *, plane_cls=None):
     return _make_plane(out, "Surface", plane_cls=plane_cls)
 
 
+def cplane_move_origin(plane, origin, *, plane_cls=None):
+    """Move `plane`'s origin to `origin` while preserving its orientation."""
+    fn = _load_exports()["move_origin"]
+    out = (ctypes.c_double * _FRAME_LEN)()
+    rc = fn(_frame9(plane), _vec3(origin, "origin"), out, _FRAME_LEN)
+    _check_status(rc, "Origin", "invalid CPlane frame or target origin")
+    return _make_plane(out, "Origin", plane_cls=plane_cls)
+
+
 def cplane_through(plane, point, *, plane_cls=None):
     """Move `plane` along its normal so it passes through `point`."""
     fn = _load_exports()["through"]
@@ -366,6 +386,18 @@ def cplane_from_xz(origin, x_hint, z_axis, *, plane_cls=None):
     )
     _check_status(rc, "Object", "degenerate plane normal or axes")
     return _make_plane(out, "Object", plane_cls=plane_cls)
+
+
+def cplane_plan_quaternion(xaxis, yaxis) -> tuple[float, float, float, float]:
+    """Compute unit view quaternion ``(w, x, y, z)`` looking down a CPlane's Z axis."""
+    fn = _load_exports()["plan_quaternion"]
+    out = (ctypes.c_double * _QUAT_LEN)()
+    rc = fn(_vec3(xaxis, "xaxis"), _vec3(yaxis, "yaxis"), out, _QUAT_LEN)
+    _check_status(rc, "Plan", "CPlane axes must be finite, non-zero, and perpendicular")
+    vals = tuple(float(out[i]) for i in range(_QUAT_LEN))
+    if not all(math.isfinite(v) for v in vals):
+        raise RuntimeError("CPlane native Plan returned non-finite quaternion")
+    return vals
 
 
 class NativeCPlaneHistory:

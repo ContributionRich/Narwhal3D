@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Uniform curve samples in Rust: the same points as `bridge.sample_curve`.
+"""Uniform curve samples in Rust: the same points as the SDK's `PointAt`.
 
 Run with the bundled runtime (it carries rhino3dm); the library defaults to the
 gate's release build:
@@ -7,12 +7,13 @@ gate's release build:
       tools/blender-patched/5.2/python/bin/python3.13 spike/test_native_curve_samples.py
 
 Parity is exact: on a `NurbsCurve`, `bridge.sample_curve_xyz` returns the points
-`sample_curve` gives, bit for bit. Rust evaluates the curve with the Near snap's port
+`PointAt` gives, bit for bit. Rust evaluates the curve with the Near snap's port
 of openNURBS's `ON_NurbsCurve::Evaluate` (`native/pure_core/src/nearest.rs`) at the
 parameters Python computes, `T0 + (T1 - T0) * i / n`, on the curve's own `Domain`.
-A `LineCurve` takes the Rust line route where it is qualified (spike/test_line_samples.py),
-with the same bits, and so do a `PolylineCurve` (spike/test_polyline_samples.py) and a
-`PolyCurve` (spike/test_polycurve_samples.py). Other curves keep `sample_curve`.
+A `LineCurve` takes the Rust line route (spike/test_line_samples.py), with the same bits, and
+so do a `PolylineCurve` (spike/test_polyline_samples.py) and a `PolyCurve` or `ArcCurve`
+(spike/test_polycurve_samples.py). There is no `PointAt` route: any other curve, or a missing
+library, is refused by name.
 """
 import importlib.util
 import math
@@ -56,7 +57,10 @@ def check(ok, label):
 
 
 def python_samples(curve, n):
-    return [(p.X, p.Y, p.Z) for p in bridge.sample_curve(curve, n)]
+    """The SDK's own PointAt at `sample`'s parameters (this test's reference)."""
+    d = curve.Domain
+    return [(p.X, p.Y, p.Z) for p in (curve.PointAt(d.T0 + (d.T1 - d.T0) * i / n)
+                                      for i in range(n + 1))]
 
 
 def cpc(points, degree=3):
@@ -100,30 +104,34 @@ POLYLINES = {
     "degree-1 control curve (a PolylineCurve)": cpc([(0, 0, 0), (2, 4, 0), (5, -1, 0)], 1),
 }
 
-check(native.sample(NURBS["circle"], 4) is not None, f"the pure-core library samples ({LIBRARY})")
+check(len(native.sample(NURBS["circle"], 4)) == 5, f"the pure-core library samples ({LIBRARY})")
 
-print("\n-- parity: native samples == sample_curve's PointAt, bit for bit --")
+print("\n-- parity: native samples == PointAt, bit for bit --")
 for name, curve in NURBS.items():
     results = [(n, native.sample(curve, n), python_samples(curve, n)) for n in (1, 2, 7, 48, 217)]
     differ = [n for n, got, want in results if got != want]
     check(not differ, f"{name}: {len(results)} sample counts, differing at {differ or 'none'}")
 joined = polycurve()
+before = native._native_polycurve_sample_calls
 check(bridge.sample_curve_xyz(joined, 12) == python_samples(joined, 12)
-      and (native.sample(joined, 12) is not None)
-      == (native.polycurve_sample_capability() == "qualified"),
-      f"poly curve: sample_curve's bits, through Rust only where qualified "
-      f"({native.polycurve_sample_capability()})")
+      and native._native_polycurve_sample_calls == before + 1,
+      "poly curve: PointAt's bits, through Rust")
 for name, curve in POLYLINES.items():
+    before = native._native_polyline_sample_calls
     check(type(curve) is r3.PolylineCurve
           and bridge.sample_curve_xyz(curve, 12) == python_samples(curve, 12)
-          and (native.sample(curve, 12) is not None)
-          == (native.polyline_sample_capability() == "qualified"),
-          f"{name}: sample_curve's bits, through Rust only where qualified "
-          f"({native.polyline_sample_capability()})")
+          and native._native_polyline_sample_calls == before + 1,
+          f"{name}: PointAt's bits, through Rust")
 seg = r3.LineCurve(r3.Point3d(0, 0, 0), r3.Point3d(10, 3, 1))
+before = native._native_line_calls
 check(bridge.sample_curve_xyz(seg, 12) == python_samples(seg, 12)
-      and (native.sample(seg, 12) is not None) == (native.line_capability() == "qualified"),
-      f"LineCurve: sample_curve's bits, through Rust only where qualified ({native.line_capability()})")
+      and native._native_line_calls == before + 1,
+      "LineCurve: PointAt's bits, through Rust")
+arc = r3.ArcCurve.CreateFromArc(r3.Arc(r3.Point3d(0, 0, 0), r3.Point3d(3, 4, 2), r3.Point3d(7, 1, -1)))
+before = native._native_arc_sample_calls
+check(bridge.sample_curve_xyz(arc, 12) == python_samples(arc, 12)
+      and native._native_arc_sample_calls == before + 1,
+      "ArcCurve: PointAt's bits, through Rust")
 
 print("\n-- random curves: degrees 1-5, rational, multiple knots, shifted domains --")
 
@@ -164,7 +172,7 @@ for _ in range(150):
 check(curves > 100 and rationals > 30 and total > 10_000 and differ == 0,
       f"{total} points on {curves} random curves ({rationals} rational): {differ} sample lists differ")
 
-print("\n-- callers take the Rust route; without the library they sample in Python --")
+print("\n-- callers take the Rust route; without the library they refuse by name --")
 curve = NURBS["InterpCrv, 10 points"]
 before = native._native_sample_calls
 got = bridge.sample_curve_xyz(curve, 40)
@@ -184,9 +192,9 @@ def snap_fields(target):
 
 
 def python_snap_target(curve, samples=bridge.SNAP_SAMPLES):
-    """`curve_snap_target` with its samples forced through the `PointAt` loop."""
+    """`curve_snap_target` on the SDK's own PointAt samples (this test's reference)."""
     real = native.sample
-    native.sample = lambda curve, n: None
+    native.sample = lambda curve, n, brep=None: python_samples(curve, n)
     try:
         return bridge.curve_snap_target(curve, name="c", samples=samples)
     finally:
@@ -211,13 +219,22 @@ check(native._native_sample_calls == before and line_target is not None
 os.environ["NARWHAL_PURE_CORE"] = os.path.join(ROOT, "no-such-library.so")
 try:
     before = native._native_sample_calls
-    fallback = bridge.sample_curve_xyz(curve, 40)
-    check(native._native_sample_calls == before and fallback == got,
-          "without the library sample_curve answers, with the same points")
-    fallback_target = bridge.curve_snap_target(curve, name="c")
-    check(native._native_sample_calls == before and fallback_target is not None
-          and snap_fields(fallback_target) == snap_fields(python_snap_target(curve)),
-          "without the library curve_snap_target samples with PointAt, the same target")
+    try:
+        bridge.sample_curve_xyz(curve, 40)
+        missing = "answered"
+    except native.NativeNearestError as exc:
+        missing = str(exc)
+    check(native._native_sample_calls == before
+          and missing.startswith("required curve sample library missing"),
+          f"without the library sample_curve_xyz refuses by name ({missing[:60]})")
+    try:
+        bridge.curve_snap_target(curve, name="c")
+        missing = "answered"
+    except native.NativeNearestError as exc:
+        missing = str(exc)
+    check(native._native_sample_calls == before
+          and missing.startswith("required curve sample library missing"),
+          "without the library curve_snap_target refuses by name too (it never calls PointAt)")
 finally:
     os.environ["NARWHAL_PURE_CORE"] = LIBRARY
 

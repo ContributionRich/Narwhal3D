@@ -11,7 +11,7 @@ Python justification: this drives the Python-owned save paths (model.save, the `
 staging and its background half) of a live rhino3dm document; the native writer, reader,
 record extraction (C++) and record diff/ledger tools (Rust) are tested in their crates.
 
-The APP side runs with the runtime's stock rhino3dm, as the owner's app does; only the job
+The APP side runs with the runtime's stock rhino3dm, as the holder's app does; only the job
 process gets the snapshot SDK the mirror is qualified against:
   NARWHAL_DOCUMENT_MIRROR=<qualified _narwhal_document_mirror.so with build.json> \\
   NARWHAL_DOCUMENT_MIRROR_SDK=<snapshot SDK prefix> NARWHAL_DOCUMENT_CORE=<narwhal-document-core> \\

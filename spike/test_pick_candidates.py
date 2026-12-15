@@ -569,8 +569,9 @@ class PickCandidateTests(unittest.TestCase):
         profile = r3.Circle(r3.Point3d(0,0,0), .25).ToNurbsCurve()
         _, name = ctx.add_geometry(bridge.extrude_curve(profile,.3), 'LatencyExtrusion', 0)
         ctx.undo.clear()
-        kernel.forget_masters()  # simulate a cold recipe-only process, AFTER display creation
-        self.assertIsNone(kernel.master_of(ctx.model.file.Objects.FindId(ctx.model.object_id_by_name(name)).Geometry))
+        source = ctx.model.file.Objects.FindId(ctx.model.object_id_by_name(name)).Geometry
+        exact = kernel.master_store_entry(source)
+        self.assertIsNotNone(exact)
         self.space.shading.type = 'SOLID'
         def hits():
             return [c.key for c in picker.at(ui,None,self.space,self.region,400,300)]
@@ -583,9 +584,19 @@ class PickCandidateTests(unittest.TestCase):
                 self.assertEqual((name,'Object',0) in keys, expected)
                 self.assertEqual((parts.call_count,sub.call_count,replay.call_count,prism.call_count),
                                  (0,0,0,0), 'cold/warm ordinary picks must never construct exact geometry')
-        picker.clear();picker._objects.clear()
-        assert_display_only(True)
-        assert_display_only(True)
+        with kernel.master_rollback() as masters:
+            kernel.forget_masters()  # cold recipe-only picking, not a valid editing session
+            try:
+                self.assertIsNone(kernel.master_of(source))
+                picker.clear();picker._objects.clear()
+                assert_display_only(True)
+                assert_display_only(True)
+                self.assertIsNone(kernel.master_of(source), 'ordinary picking must leave masters cold')
+            finally:
+                masters.restore()
+        self.assertEqual(kernel.master_store_entry(source), exact,
+                         'edits resume with the original exact entry, generation and recipe')
+        self.assertIsNotNone(kernel.master_of(source))
         ctx.begin_undo('unrelated line')
         ctx.add_geometry(bridge.make_line((2,2,0),(3,2,0)), 'LatencyLine', 0)
         ctx.end_undo()

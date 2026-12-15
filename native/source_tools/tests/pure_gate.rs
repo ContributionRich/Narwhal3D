@@ -96,7 +96,7 @@ fn fixture(name: &str) -> Value {
 #[test]
 fn all_original_abi_calls_have_actual_producer_and_identity_evidence() {
     let cases = fixture("cases.json");
-    assert_eq!(cases.as_array().unwrap().len(), 19);
+    assert_eq!(cases.as_array().unwrap().len(), 20);
     assert_eq!(
         cases
             .as_array()
@@ -104,7 +104,7 @@ fn all_original_abi_calls_have_actual_producer_and_identity_evidence() {
             .iter()
             .map(|c| c["calls"].as_array().unwrap().len())
             .sum::<usize>(),
-        411
+        417
     );
     for c in cases.as_array().unwrap() {
         let got=rpc(json!({"op":"pure_probe","root":root(),"library":library(),"name":c["name"],"expected_identity":c["identity"]})).unwrap();
@@ -600,7 +600,28 @@ fn main() {
         report["steps"]["direct_abi"]["command"],
         "Rust typed C ABI probe"
     );
-    assert_eq!(report["steps"].as_object().unwrap().len(), 23);
+    // Derived from source, not a literal: every step the run action declares,
+    // exactly once and in order (a literal count went stale when #637 added windows_check).
+    let source = fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/pure_gate.rs"),
+    )
+    .unwrap();
+    let marker = "let mut steps = serde_json::Map::new();\n            for name in [";
+    assert_eq!(source.matches(marker).count(), 1, "run step list anchor");
+    let list = &source[source.find(marker).unwrap() + marker.len()..];
+    let list = &list[..list.find(']').unwrap()];
+    let declared: Vec<String> = list
+        .split(',')
+        .map(|item| item.trim().trim_matches('"').to_string())
+        .filter(|item| !item.is_empty())
+        .collect();
+    assert!(declared.len() >= 20 && declared.contains(&"windows_check".to_string()));
+    let ran: Vec<String> = report["steps"].as_object().unwrap().keys().cloned().collect();
+    let mut expected = declared.clone();
+    expected.sort();
+    let mut actual = ran.clone();
+    actual.sort();
+    assert_eq!(actual, expected, "pure gate steps differ from the declared run list");
     assert_eq!(
         report["steps"]["adapter"]["manifest"],
         json!(["spike/test_native_calc.py"])
@@ -990,7 +1011,6 @@ fn main() {
 fn pure_core_manifest_is_exactly_the_reviewed_suite_set() {
     let expected: std::collections::BTreeSet<&str> = [
         "spike/portfolio_review/test_metadata.py",
-        "spike/test_aci_colors.py",
         "spike/test_alias_owned.py",
         "spike/test_catenary.py",
         "spike/test_catenary_owned.py",
@@ -1036,13 +1056,8 @@ fn pure_core_manifest_is_exactly_the_reviewed_suite_set() {
         "spike/test_polyline_samples.py",
         "spike/test_preview24_boundaries.py",
         "spike/test_preview_curve_native.py",
-        "spike/test_printwidths_contract.py",
         "spike/test_printwidths_owned.py",
-        "spike/test_pure_core_line_samples_gate.py",
-        "spike/test_pure_core_nurbs_record_gate.py",
         "spike/test_pure_core_packaging.py",
-        "spike/test_pure_core_polycurve_samples_gate.py",
-        "spike/test_pure_core_polyline_samples_gate.py",
         "spike/test_rebuild_owned.py",
         "spike/test_rebuild_performance.py",
         "spike/test_stl_import_boundary.py",
@@ -1051,13 +1066,11 @@ fn pure_core_manifest_is_exactly_the_reviewed_suite_set() {
         "spike/test_surface_offset.py",
         "spike/test_svg_import_native.py",
         "spike/test_unit_ops_owned.py",
-        "spike/test_unit_table_owned.py",
-        "spike/test_unitformat_contract.py",
         "spike/test_unitformat_owned.py",
     ]
     .into_iter()
     .collect();
-    assert_eq!(expected.len(), 65);
+    assert_eq!(expected.len(), 57);
     let metadata = rpc(json!({"op":"pure_gate_metadata"})).unwrap();
     // The wire form the Python callers decode: a tuple of suite paths.
     let actual: std::collections::BTreeSet<&str> = metadata["PURE_CORE_PYTESTS"]["$tuple"]

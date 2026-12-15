@@ -168,6 +168,11 @@ poly = CURVES["PolylineCurve"]
 check(bridge.curve_display_segments(poly) == len(native.display_samples(poly, bridge.CURVE_CHORD_TOL)[0]) - 1
       and native._native_calls == before + 2,
       "curve_display_segments counts a PolylineCurve's samples through Rust")
+before_stitch = native._stitch_calls
+pc = CURVES["PolyCurve (line, arc, cubic)"]
+pc_pts = bridge._curve_display_points(pc, bridge.display_tolerance(pc))
+check(len(pc_pts) >= 2 and native._stitch_calls == before_stitch + 1,
+      "_curve_display_points stitches PolyCurve segments through Rust")
 
 print("\n-- a missing library is an error, not a fallback --")
 os.environ["NARWHAL_PURE_CORE"] = os.path.join(ROOT, "no-such-library.so")
