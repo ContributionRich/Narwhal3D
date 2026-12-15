@@ -423,6 +423,65 @@ class RdkAttributeOrder(unittest.TestCase):
                          "native save differs from rhino3dm's save; see source line")
 
 
+    def test_save_job_writes_a_document_rhino3dm_resaves_differently(self):
+        """MEASURED (owner corpus, 2026-12-15): a rhino3dm read+save is not a fixed point --
+        the file holds the RDK attributes "cba", a read holds "abc", and rhino3dm's own save
+        of that read writes "abc". The save job reads the app's save, so the native file can
+        only equal rhino3dm's own save of what it read; it is accepted when every record that
+        differs from the save is one rhino3dm's own re-save changes too."""
+        import ctypes
+        import importlib.machinery
+        import importlib.util
+        from unittest import mock
+        sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+        from narwhal3d import mirror_job, native_document_mirror as ndm
+        write = ctypes.PyDLL(ARGS.library).nwm_test_rdk_order_write
+        write.argtypes, write.restype = [ctypes.c_char_p], ctypes.c_int
+        scratch = Path(tempfile.mkdtemp(dir=WORK))
+        saved = scratch / "rhino3dm.3dm"
+        self.assertEqual(write(str(saved).encode()), 0, "native fixture file was not written")
+        (scratch / "archive-path").write_text(str(saved), encoding="utf-8")
+        loader = importlib.machinery.ExtensionFileLoader("_narwhal_document_mirror", ARGS.library)
+        module = importlib.util.module_from_spec(
+            importlib.util.spec_from_file_location("_narwhal_document_mirror", ARGS.library, loader=loader))
+        loader.exec_module(module)
+        with mock.patch.object(ndm, "load", lambda: module), mock.patch.dict(ndm._loaded, {"digest": "test"}):
+            report = mirror_job.run(scratch, "write")
+        self.assertEqual((report["outcome"], report.get("reason")), ("written", None), report)
+
+    def test_subd_serial_number_is_not_compared(self):
+        """MEASURED (owner corpus, 2026-12-15): a SubD archive holds the runtime
+        GeometryContentSerialNumber, so two reads of one file recorded different SubD bytes
+        and every document holding a SubD was a native mismatch. The record leaves exactly
+        that counter out; the save job then writes the file."""
+        import ctypes
+        import importlib.machinery
+        import importlib.util
+        from unittest import mock
+        sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+        from narwhal3d import mirror_job, native_document_mirror as ndm
+        write = ctypes.PyDLL(ARGS.library).nwm_test_subd_write
+        write.argtypes, write.restype = [ctypes.c_char_p, ctypes.c_int], ctypes.c_int
+        scratch = Path(tempfile.mkdtemp(dir=WORK))
+        saved, taller = scratch / "rhino3dm.3dm", scratch / "taller.3dm"
+        self.assertEqual(write(str(saved).encode(), 2), 0, "native SubD fixture file was not written")
+        self.assertEqual(write(str(taller).encode(), 3), 0, "native SubD fixture file was not written")
+        loader = importlib.machinery.ExtensionFileLoader("_narwhal_document_mirror", ARGS.library)
+        module = importlib.util.module_from_spec(
+            importlib.util.spec_from_file_location("_narwhal_document_mirror", ARGS.library, loader=loader))
+        loader.exec_module(module)
+        first, second = module.records(module.read(str(saved))), module.records(module.read(str(saved)))
+        self.assertEqual(first, second, "two reads of one file record the same SubD")
+        other = module.records(module.read(str(taller)))
+        self.assertNotEqual(first, other, "the SubD itself is compared")
+        live = r3.File3dm.Read(str(saved))
+        self.assertEqual([o.Geometry.ObjectType for o in live.Objects], [r3.ObjectType.SubD])
+        (scratch / "archive-path").write_text(str(saved), encoding="utf-8")
+        with mock.patch.object(ndm, "load", lambda: module), mock.patch.dict(ndm._loaded, {"digest": "test"}):
+            report = mirror_job.run(scratch, "write")
+        self.assertEqual((report["outcome"], report.get("reason")), ("written", None), report)
+
+
 class Parity(unittest.TestCase):
     def setUp(self):
         self.dir = Path(tempfile.mkdtemp(dir=WORK))
@@ -805,15 +864,14 @@ class Parity(unittest.TestCase):
         native, encoded = self.path("embedded-native.3dm"), self.path("embedded-encoded.3dm")
         same_second()
         M.write(mirror, native)
-        Path(encoded).write_bytes(base64.b64decode(live.Encode()))
-        def without_files(path):
-            # rhino3dm exposes no embedded file id: the two records of a read that no other
-            # read shares are its embedded files (every other id is written and re-read).
-            once, twice = M.digests(M.read(path)), M.digests(M.read(path))
-            kept = [d for d in once if d in twice]
-            self.assertEqual(len(once) - len(kept), 2)
-            return kept
-        self.assertEqual(without_files(native), without_files(encoded))
+        # rhino3dm's own version-8 save (the app's save): CompressedLength is the size of
+        # the archive segment a read consumed, so Encode's archive family would differ.
+        self.assertTrue(live.Write(encoded, 8))
+        # Every read gives each embedded file a fresh id, so records key them by index:
+        # two separate reads of one file, and the native and rhino3dm saves, compare equal.
+        for path in (native, encoded):
+            self.assertEqual(M.records(M.read(path)), M.records(M.read(path)))
+        self.assertEqual(M.records(M.read(native)), M.records(M.read(encoded)))
         for path in (native, encoded):
             back = r3.File3dm.Read(path)
             self.assertEqual(list(back.EmbeddedFilePaths()), ["/public/first.bin", "C:/public/second.bin"])
@@ -823,6 +881,41 @@ class Parity(unittest.TestCase):
                 self.assertEqual(base64.b64decode(back.GetEmbeddedFileAsBase64(name)), PUBLIC_PAYLOAD)
         self.assertEqual([(x.Filename, x.Length) for x in live.EmbeddedFiles],
                          [("/public/first.bin", 300), ("C:/public/second.bin", 300)])
+
+    def test_large_embedded_file_is_carried_exactly(self):
+        """MEASURED: an owner document embeds a 41 MB image; the 16 MiB per-object cap
+        refused its build ("cannot serialize an embedded file"). An incompressible 17 MiB
+        public payload, read from a save, must write natively record for record, and its
+        record must still see every payload byte."""
+        import hashlib
+        work = Path(tempfile.mkdtemp(dir=WORK))
+        payload = b"".join(hashlib.sha256(i.to_bytes(4, "little")).digest() for i in range(17 * 32768))
+        base, _ids = fixture()
+        self.assertTrue(base.Write(str(work / "base.3dm"), 8))
+
+        def saved_with(data, name):
+            (work / "large.bin").write_bytes(data)
+            f = r3.File3dm.Read(str(work / "base.3dm"))        # same document, same ids
+            item = r3.EmbeddedFile.Read(str(work / "large.bin"))
+            item.Filename = "/public/large.bin"
+            f.EmbeddedFiles.Add(item)
+            self.assertTrue(f.Write(str(work / name), 8))
+            return str(work / name)
+
+        live = r3.File3dm.Read(saved_with(payload, "large.3dm"))
+        self.assertEqual([x.Length for x in live.EmbeddedFiles], [len(payload)])
+        mirror = self.built(live)
+        native, saved = self.path("large-native.3dm"), self.path("large-saved.3dm")
+        M.write(mirror, native)
+        self.assertTrue(live.Write(saved, 8))
+        self.assertEqual(M.records(M.read(native)), M.records(M.read(saved)))
+        back = r3.File3dm.Read(native)
+        self.assertEqual(base64.b64decode(back.GetEmbeddedFileAsBase64("/public/large.bin")), payload)
+        # The digest is of every payload byte: one changed byte is a different record.
+        again = saved_with(payload, "again.3dm")
+        changed = saved_with(payload[:-1] + bytes([payload[-1] ^ 1]), "changed.3dm")
+        self.assertEqual(M.records(M.read(again)), M.records(M.read(str(work / "large.3dm"))))
+        self.assertNotEqual(M.records(M.read(changed)), M.records(M.read(again)))
 
     def test_materials_and_linetypes_are_carried_exactly(self):
         live, _ids = rich_document()
@@ -1104,6 +1197,8 @@ def main():
                   "test_slot_userdata_transfer": SlotUserDataTransfer,
                   "test_nested_userdata_transfer": NestedUserDataTransfer,
                   "test_rdk_attribute_order": RdkAttributeOrder,
+                  "test_subd_serial_number_is_not_compared": RdkAttributeOrder,
+                  "test_save_job_writes_a_document_rhino3dm_resaves_differently": RdkAttributeOrder,
                   "test_native_tables_are_carried_exactly": NativeTables}
     component_only = ARGS.case in components
     if not component_only:

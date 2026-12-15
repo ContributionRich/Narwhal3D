@@ -727,6 +727,18 @@ pub unsafe extern "C" fn nwm_uncarried(inventory: *const u8, len: usize, out: *m
     })
 }
 
+/// SHA-256 of `len` bytes into `out` (32 bytes): the record of an embedded file carries
+/// the digest of its archive, so a payload larger than a record field is still compared
+/// exactly.
+///
+/// # Safety
+/// `data` is readable for `len` bytes (or `len` is 0) and `out` is writable for 32 bytes.
+#[no_mangle]
+pub unsafe extern "C" fn nwm_sha256(data: *const u8, len: usize, out: *mut u8) {
+    let digest = sha(slice(data, len));
+    std::ptr::copy_nonoverlapping(digest.as_ptr(), out, 32);
+}
+
 /// # Safety
 /// As for `nwm_compare`.
 #[no_mangle]

@@ -38,6 +38,7 @@ int nwm_compare(const unsigned char*, size_t, const unsigned char*, size_t, NwmB
 int nwm_digests(const unsigned char*, size_t, NwmBuffer*);
 int nwm_plan(const unsigned char*, size_t, const unsigned char*, size_t, const unsigned char*, size_t, NwmBuffer*);
 int nwm_uncarried(const unsigned char*, size_t, NwmBuffer*);
+void nwm_sha256(const unsigned char*, size_t, unsigned char*);
 void nwm_free(NwmBuffer);
 struct NwmCache;
 NwmCache* nwm_cache_new();
@@ -77,9 +78,18 @@ void blob(Bytes& out, const void* data, size_t size) {
     u32(out, static_cast<uint32_t>(size));
     append(out, data, size);
 }
+// MEASURED (owner corpus, 2026-12-15): a document object or embedded file may be far larger
+// than a record field (a 375 MB mesh, a 41 MB embedded image), which the 16 MiB object cap
+// refused at build. An archive is bounded by the stream cap; a field past the record field
+// limit is carried as the SHA-256 of every byte, so the comparison stays exact.
+constexpr unsigned char large_field_tag[] = {'N', 'W', 'M', '-', 'S', 'H', 'A', '2', '5', '6', 0};
 void field(Bytes& out, unsigned char tag, const Bytes& value) {
     out.push_back(tag);
-    blob(out, value.data(), value.size());
+    if (value.size() <= max_object) return blob(out, value.data(), value.size());
+    Bytes digest(large_field_tag, large_field_tag + sizeof large_field_tag);
+    digest.resize(sizeof large_field_tag + 32);
+    nwm_sha256(value.data(), value.size(), digest.data() + sizeof large_field_tag);
+    blob(out, digest.data(), digest.size());
 }
 Bytes utf8(const ON_wString& text) {
     const ON_String s(text);
@@ -100,14 +110,14 @@ Bytes i32(int v) {
 // CRC words and userdata copy counters are bookkeeping, every payload byte remains.
 class Archive : public ON_Write3dmBufferArchive {
 public:
-    explicit Archive(bool canonical) : ON_Write3dmBufferArchive(0, max_object, archive_3dm_version, ON::Version()), canonical(canonical) {}
+    explicit Archive(bool canonical) : ON_Write3dmBufferArchive(0, max_stream, archive_3dm_version, ON::Version()), canonical(canonical) {}
     std::vector<std::pair<size_t, size_t>> bookkeeping;
     const bool canonical;
 protected:
     size_t Internal_WriteOverride(size_t count, const void* data) override {
         ON_3DM_BIG_CHUNK chunk;
         const auto position = CurrentPosition();
-        if (position > max_object || count > max_object - position) return 0;
+        if (position > max_stream || count > max_stream - position) return 0;
         if (canonical && count == 8 && GetCurrentChunk(chunk) > 0 && chunk.m_bLongChunk
             && position + count == chunk.m_start_offset) {
             const auto crc = chunk.SizeofCRC();
@@ -384,6 +394,55 @@ void carry_userdata(const ON_Object& object, ON_Object& target, bool goo_carried
     }
 }
 
+// One canonical write of an object in OUR runtime: (archive bytes, bookkeeping).
+std::pair<Bytes, std::vector<std::pair<size_t, size_t>>> canonical_write(const ON_Object& object) {
+    Archive archive(true);
+    if (!archive.WriteObject(object)) throw std::runtime_error("mirror serialization failed or exceeded limit");
+    const auto* data = static_cast<const unsigned char*>(archive.Buffer());
+    return {Bytes(data, data + archive.SizeOfArchive()), archive.bookkeeping};
+}
+
+// MEASURED (opennurbs_subd_archive.cpp ON_SubDimple::Write, minor version 3): a SubD archive
+// holds its RUNTIME GeometryContentSerialNumber, a process-wide counter openNURBS itself calls
+// "a bad idea" and keeps only so older readers can read the file. It is not document content:
+// two reads of one file in one process recorded different SubD bytes, and every owner
+// document holding a SubD reported a native mismatch in that one field. The comparison zeroes
+// exactly those 8 bytes, located by writing our runtime's copy with two known serial numbers;
+// if anything else moves, nothing is zeroed and the record stays as written.
+void canonicalize_subd_serial(Bytes& out, const Bytes& raw) {
+    ON_Read3dmBufferArchive in(raw.size(), raw.data(), false, archive_3dm_version, ON::Version());
+    in.SetReferencedComponentIndexMapping(false);
+    ON_Object* read = nullptr;
+    const int rc = in.ReadObject(&read);
+    std::unique_ptr<ON_Object> owned(read);
+    ON_SubD* subd = rc == 1 ? ON_SubD::Cast(owned.get()) : nullptr;
+    if (!subd) return;
+    const ON__UINT64 first = subd->GeometryContentSerialNumber();
+    auto a = canonical_write(*subd);
+    const ON__UINT64 second = subd->ChangeGeometryContentSerialNumberForExperts(true);
+    auto b = canonical_write(*subd);
+    canonicalize(a.first, a.second);
+    canonicalize(b.first, b.second);
+    if (first == second || a.first.size() != out.size() || b.first.size() != out.size()) return;
+    unsigned char want_a[8], want_b[8];
+    for (int i = 0; i < 8; ++i) {
+        want_a[i] = static_cast<unsigned char>(first >> (8 * i));
+        want_b[i] = static_cast<unsigned char>(second >> (8 * i));
+    }
+    size_t at = SIZE_MAX;
+    for (size_t p = 0; p + 8 <= out.size(); ++p)
+        if (!std::memcmp(&a.first[p], want_a, 8) && !std::memcmp(&b.first[p], want_b, 8)) {
+            if (at != SIZE_MAX) return;                     // ambiguous: zero nothing
+            at = p;
+        }
+    if (at == SIZE_MAX) return;
+    for (size_t p = 0; p < out.size(); ++p) {
+        const bool serial = p >= at && p < at + 8;
+        if (!serial && (a.first[p] != b.first[p] || a.first[p] != out[p])) return;
+    }
+    std::fill(out.begin() + at, out.begin() + at + 8, 0);
+}
+
 Bytes write_copy(const ON_Object& object, std::unique_ptr<ON_Object> copy, bool canonical, bool goo_carried) {
     if (!copy) throw std::runtime_error("mirror duplication failed");
     if (auto* brep = dynamic_cast<ON_Brep*>(copy.get())) { (void)brep->IsSolid(); (void)brep->BoundingBox(); }
@@ -392,7 +451,11 @@ Bytes write_copy(const ON_Object& object, std::unique_ptr<ON_Object> copy, bool 
     if (!archive.WriteObject(*copy)) throw std::runtime_error("mirror serialization failed or exceeded limit");
     const auto* data = static_cast<const unsigned char*>(archive.Buffer());
     Bytes out(data, data + archive.SizeOfArchive());
+    // Either runtime's SubD (the class registry differs, the class name does not).
+    const bool subd = canonical && !std::strcmp(copy->ClassId()->ClassName(), "ON_SubD");
+    const Bytes raw = subd ? out : Bytes();
     canonicalize(out, archive.bookkeeping);
+    if (subd) canonicalize_subd_serial(out, raw);
     return out;
 }
 
@@ -555,8 +618,13 @@ std::vector<const ON_ModelComponent*> components(const ONX_Model& model, ON_Mode
 }
 
 // A component's record id: its UUID, or (nil UUID) a synthetic id from table and index.
+// An embedded file is always identified by index: MEASURED, no writer persists its id and
+// every read assigns a FRESH one, so two reads of the same file disagreed on every embedded
+// file record (the shadow compared a native write with a save it read separately). The
+// index is persistent: every writer emits embedded files in component order.
 Bytes component_id(const ComponentTable& table, const ON_ModelComponent& component) {
-    if (!ON_UuidIsNil(component.Id())) return id_bytes(component.Id());
+    if (table.type != ON_ModelComponent::Type::EmbeddedFile && !ON_UuidIsNil(component.Id()))
+        return id_bytes(component.Id());
     char synthetic[37] = {};
     std::snprintf(synthetic, sizeof synthetic, "00000000-0000-%04x-0000-%012x", table.code,
                   static_cast<unsigned>(component.Index()));
@@ -595,7 +663,7 @@ std::unique_ptr<ON_ModelComponent> copy_embedded_file(const ON_ModelComponent& l
     const size_t compressed = source.CompressedLength();
     std::string tried;
     for (const int version : {archive_3dm_version, 5}) {
-        ON_Write3dmBufferArchive out(0, max_object, version, ON::Version());
+        ON_Write3dmBufferArchive out(0, max_stream, version, ON::Version());
         if (!source.Write(out)) throw std::runtime_error("mirror cannot serialize an embedded file");
         // MEASURED: Read applies ON_FileSystemPath::CleanPath to the stored name ("C:/a/b.bin"
         // reads back "/a/b.bin" on Linux): keep the name exactly as the source writes it.

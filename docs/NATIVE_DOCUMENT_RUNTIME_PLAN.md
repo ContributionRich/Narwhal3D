@@ -75,9 +75,11 @@ x86_64 only.
 With `document_writer = native`, the background half of a `.narwhal` save runs the same job
 on the staged `document.3dm` (rhino3dm's write, preview included) and then:
 
-1. the native and rhino3dm record streams must be equal (else `mismatch`);
-2. rhino3dm reads the native file back and must see exactly what it saw in its own save
-   (else `refused`, stage `verify`);
+1. the native and rhino3dm record streams must be equal, or every record that differs must
+   be one that rhino3dm's own read+save of the same document also changes, with the native
+   writer reproducing that re-save exactly (else `mismatch`; see below);
+2. rhino3dm reads the native file back and must see exactly what it saw in its own save,
+   under the same rule (else `refused`, stage `verify`);
 3. the app re-hashes the native file it copies and must get the hash the job verified
    (else `refused`, stage `handover`);
 
@@ -89,6 +91,30 @@ writer refused this save (...); it was written by rhino3dm") and a ledger line: 
 rhino3dm's, never silently. Interchange `.3dm` exports stay rhino3dm-written and shadowed.
 
 Revert: set `document_writer` back to `"rhino3dm"` (or `NARWHAL_DOCUMENT_WRITER=rhino3dm`).
+
+Why records rhino3dm itself rewrites are accepted (MEASURED, owner corpus 2026-12-15): a
+rhino3dm read+save is not a fixed point. Reopening a save and saving it again, in the app's
+own runtime too, reverses the attribute order of the RDK document and render content XML (a
+read prepends each attribute) and rewrites cached mesh bytes of geometry authored elsewhere.
+The job reads the app's save, so its native file can only equal rhino3dm's own save of what
+it read. When the streams differ, the job saves the document it read with rhino3dm and
+writes it natively, both in its scratch folder (file references are relative to the
+archive's folder, so they are compared like for like); the two must be record-for-record
+equal, and every record in which the native file differs from the app's save must also
+differ in rhino3dm's own re-save. A changed record rhino3dm does not rewrite stays a
+mismatch (mutant `resave-excuses-everything`).
+
+What the record comparison leaves out, and why (MEASURED, same corpus):
+
+* an embedded file's component id: no writer persists it and every read assigns a fresh one;
+  embedded files are identified by index, as every writer emits them in component order;
+* a SubD's runtime `GeometryContentSerialNumber`, which openNURBS still writes into the SubD
+  archive for old readers: two reads of one file recorded different SubD bytes. Exactly those
+  8 bytes are zeroed, located by writing the SubD with two known serial numbers; if anything
+  else moves, nothing is zeroed.
+
+A field past the 16 MiB record field limit (an owner document holds a 375 MB mesh, another a
+41 MB embedded image) is compared through the SHA-256 of every byte instead of being refused.
 
 ## S4 flip criteria (exact)
 
