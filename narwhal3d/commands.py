@@ -4544,7 +4544,7 @@ def _append_nurbs_surface_points(pts, ns):
             _append_point4d(pts, grid.GetPoint(u, v))
 
 
-def _extract_fit_points(names, ctx):
+def _extract_fit_points(names, ctx, plane=None):
     """Collect 3D world points from selected document objects for `FitPoints`.
 
     OURS: Extracts locations from `r3.Point`, `r3.PointCloud`, `r3.Mesh`
@@ -4552,11 +4552,21 @@ def _extract_fit_points(names, ctx):
     `r3.NurbsSurface` `(u, v)` control grids, single-face `r3.Brep` surface
     control grids, and multi-face `r3.Brep` vertices (plus duck-typed test
     doubles).
+
+    An item that names no object is a TYPED coordinate (the FitPoints step sets
+    `typed_set_is_names = False`), parsed on `plane` exactly as Circle FitPoints
+    does (BH-0012: they were dropped silently); one that parses as neither is
+    refused by name with ValueError.
     """
     pts = []
     for name in names:
         geom = ctx.geom_by_name(name)
         if geom is None:
+            try:
+                pts.append(tuple(float(c) for c in
+                                 parse_point(name, plane, pts[-1] if pts else None)))
+            except ValueError:
+                raise ValueError(f"FitPoints: object {name!r} not found") from None
             continue
         if isinstance(geom, r3.Point):
             loc = geom.Location
@@ -4778,7 +4788,7 @@ class _PrimitiveModesMixin:
                     self.args[0], self.args[1], self.args[2]
                 )
             elif mode == "FitPoints" and self._has_height() and len(self.args) == 1:
-                pts = _extract_fit_points(self.args[0], ctx)
+                pts = _extract_fit_points(self.args[0], ctx, plane)
                 self._cached_base_frame = native_primitive_modes.solve_fit_circle(pts)
         except (ValueError, native_primitive_modes.NativePrimitiveModesError) as exc:
             return f"{self.name}: {exc}"
@@ -4953,12 +4963,12 @@ class _PrimitiveModesMixin:
 
         if mode == "FitPoints":
             if self._primitive_kind == "sphere":
-                pts = _extract_fit_points(self.args[0], ctx)
+                pts = _extract_fit_points(self.args[0], ctx, plane)
                 frame = native_primitive_modes.solve_fit_sphere(pts)
                 return frame, None
             frame = getattr(self, "_cached_base_frame", None)
             if frame is None:
-                pts = _extract_fit_points(self.args[0], ctx)
+                pts = _extract_fit_points(self.args[0], ctx, plane)
                 frame = native_primitive_modes.solve_fit_circle(pts)
             height = self.args[1]
             return frame, height
