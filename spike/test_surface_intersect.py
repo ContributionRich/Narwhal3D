@@ -476,7 +476,25 @@ def _run_native_document_suite():
     ctx.add(plane[0] if isinstance(plane, (list, tuple)) else plane, "PlaneZ4")
     before = [(o.Attributes.Name, o.Geometry.ObjectType) for o in ctx.file.Objects]
     real_load = native_geometry._load_locked
-    native_geometry._load_locked = lambda: types.SimpleNamespace(library=object())
+    with native_geometry._lock:
+        real_binding = real_load()
+
+    class _WithoutSection:
+        """The real library and binding, minus only the section export, so every other
+        native call (exact-surface classification included) still works."""
+
+        def __init__(self, inner, library=None):
+            self._inner, self._library = inner, library
+
+        def __getattr__(self, name):
+            if name == "narwhal_geometry_core_shape_section_v1":
+                raise AttributeError(name)
+            if name == "library" and self._library is not None:
+                return self._library
+            return getattr(self._inner, name)
+
+    stripped = _WithoutSection(real_binding, _WithoutSection(real_binding.library))
+    native_geometry._load_locked = lambda: stripped
     try:
         msg, done = run_intersect(ctx, ["Cyl5", "PlaneZ4"])
     finally:
