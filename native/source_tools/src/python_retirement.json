@@ -4841,6 +4841,33 @@
         ]
       },
       "issue": 303
+    },
+    {
+      "id": "occt-python-surface-section",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "shape_section"
+      ],
+      "bytes": 1192,
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/recipe_profiles.rs shape_section + narwhal_geometry_core_shape_section_v1, cpp/recipe_profiles.inc narwhal_occt_adapter_replay_shape_section (BRepAlgoAPI_Section with PCurveOn1 + Approximation, BuildCurves3d, degenerated edges skipped, edges serialized as line/arc/nurbs like _edge_recipe); occt_backend.shape_section is now ctypes/JSON transport only",
+      "status": "retired",
+      "reachable": "none: IntersectCmd._surface_surface_curves calls occt_backend.shape_section, which runs only the native export; a library without narwhal_geometry_core_shape_section_v1 raises KernelError naming it and the command adds nothing",
+      "evidence": {
+        "tests": [
+          "native/geometry_core/src/recipe_profiles.rs::shape_section_tests",
+          "spike/test_surface_intersect.py"
+        ],
+        "mutants": [
+          "cpp/recipe_profiles.inc Approximation(Standard_False): perpendicular_cylinders_are_exact_high_order_splines_on_both_walls RED",
+          "cpp/recipe_profiles.inc circle branch disabled (circle written as a spline): cylinder_by_plane_is_an_exact_circle RED",
+          "cpp/recipe_profiles.inc line branch disabled (line written as a spline): plane_by_plane_is_one_exact_line RED",
+          "cpp/recipe_profiles.inc end knots kept on the flat knot vector: perpendicular_cylinders_are_exact_high_order_splines_on_both_walls RED"
+        ]
+      },
+      "issue": 461,
+      "note": "Inline retirement: deleted the OCP section body of shape_section (835 bytes) and its OCP imports (357 bytes): BRepAlgoAPI_Section (from OCP.BRepAlgoAPI import line, 52 bytes), BRep_Tool (35), BRepLib (36), TopAbs_ShapeEnum (44), TopExp (34), TopoDS (34), IndexedMap_TopoDS_Shape_TopTools_ShapeMapHasher as TopTools_IndexedMapOfShape (34 + 87, two lines). The function stays as a thin ctypes caller (net +633 bytes in occt_backend.py). Expected values in the Rust tests are closed forms (the plane x plane line, the r=3 circle at z=5, both cylinder equations sampled 17 times per curve), not native-versus-Python comparisons. Two mutants survive and are not claimed: keeping degenerated edges (no test input produces one; cone apex, sphere pole and sphere-through-poles sections were probed) and not reversing a REVERSED edge's spline (the closed loops tested look the same either way).",
+      "inline": true
     }
   ]
 }

@@ -2244,52 +2244,56 @@ def curve_shape_intersection(profile, shape, tol=1e-7):
 
 
 def shape_section(shape_a, shape_b):
-    """Exact intersection edge curves between two OCCT shapes via ``BRepAlgoAPI_Section``.
+    """Exact intersection edge curves between two OCCT shapes.
 
-    Returns a list of serialized curve recipe dicts (from :func:`_edge_recipe`: exact
-    ``line``, exact ``arc`` / full circle, or exact Euclidean ``nurbs``). Returns ``[]``
-    when the two shapes are disjoint or produce no intersection edges.
-
-    Uses ``Approximation(True)`` so non-analytic space intersections (e.g. perpendicular
-    cylinders) are emitted as exact high-order B-splines (degree >= 2) rather than
-    degree-1 polylines, while analytic intersections (e.g. cylinder x plane -> circle,
-    plane x plane -> line) retain their exact analytic curve type.
+    NATIVE (`narwhal_geometry_core_shape_section_v1`): BRepAlgoAPI_Section with PCurveOn1
+    and Approximation, so analytic intersections keep their exact type (plane x plane ->
+    ``line``, cylinder x plane -> ``arc``) and non-analytic ones come back as exact
+    B-splines of degree >= 2 (``nurbs``). Returns the curve recipe dicts in the section's
+    edge order, degenerated edges skipped; ``[]`` when the shapes do not meet. A missing
+    or stale library is refused by name; there is no Python section.
     """
     _need()
-    from OCP.BRep import BRep_Tool
-    from OCP.BRepAlgoAPI import BRepAlgoAPI_Section
-    from OCP.BRepLib import BRepLib
-    from OCP.TopAbs import TopAbs_ShapeEnum
-    from OCP.TopExp import TopExp
-    from OCP.TopoDS import TopoDS
-    from OCP.collections import (
-        IndexedMap_TopoDS_Shape_TopTools_ShapeMapHasher as TopTools_IndexedMapOfShape)
+    import ctypes
+    import json
+    from .. import native_geometry
 
     if shape_a is None or shape_b is None:
         raise KernelError("shape_section requires two exact OCCT shapes")
     try:
-        section = BRepAlgoAPI_Section(shape_a, shape_b, False)
-        section.ComputePCurveOn1(True)
-        section.Approximation(True)
-        section.Build()
-    except Exception as exc:  # noqa: BLE001
-        raise KernelError(f"surface/surface section failed: {exc}") from exc
-    if not section.IsDone():
-        raise KernelError("surface/surface section did not converge")
-    result = section.Shape()
-    if result.IsNull():
-        return []
-    BRepLib.BuildCurves3d_s(result)
-    emap = TopTools_IndexedMapOfShape()
-    TopExp.MapShapes_s(result, TopAbs_ShapeEnum.TopAbs_EDGE, emap)
-    curves = []
-    for idx in range(1, emap.Extent() + 1):
-        edge = TopoDS.Edge(emap.FindKey(idx))
-        if BRep_Tool.Degenerated_s(edge):
-            continue
-        curves.append(_edge_recipe(edge))
+        payload = json.dumps({"a": native_master_recipe(shape_a),
+                              "b": native_master_recipe(shape_b)}, allow_nan=False).encode()
+    except (TypeError, ValueError) as exc:
+        raise KernelError(f"the surface section input is not exact JSON data: {exc}") from exc
+    detail = ctypes.create_string_buffer(1024)
+    with native_geometry._lock:
+        binding = native_geometry._load_locked()
+        if binding is None or not hasattr(binding.library,
+                                          "narwhal_geometry_core_shape_section_v1"):
+            raise KernelError("native surface section unavailable: the geometry-core library "
+                              "has no narwhal_geometry_core_shape_section_v1; rebuild or "
+                              "reinstall matching native components")
+        fn = binding.library.narwhal_geometry_core_shape_section_v1
+        fn.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_char_p, ctypes.c_size_t,
+                       ctypes.c_char_p, ctypes.c_size_t]
+        fn.restype = ctypes.c_int64
+        capacity = 1 << 16
+        while True:
+            out = ctypes.create_string_buffer(capacity)
+            size = fn(payload, len(payload), out, capacity, detail, len(detail))
+            if size < 0:
+                raise KernelError(detail.value.decode(errors="replace")
+                                  or f"the surface/surface section failed ({size})")
+            if size <= capacity:
+                break
+            capacity = size
+    try:
+        curves = json.loads(out.raw[:size])
+    except ValueError as exc:
+        raise KernelError(f"the native surface section returned invalid JSON: {exc}") from exc
+    if not isinstance(curves, list):
+        raise KernelError("the native surface section did not return a list")
     return curves
-
 
 def planar_polyhedron(shape):
     """Return `shape` as ``(vertices, faces, edges)``, or raise KernelError.

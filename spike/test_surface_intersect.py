@@ -460,7 +460,58 @@ def _run_command_suite():
           f"InfinitePlane=Yes with multiple surfaces refused cleanly ({m6!r})")
 
 
+def _run_native_document_suite():
+    """The native section in a document: a missing export is a named refusal that leaves the
+    document as it was, and the created curves survive a .3dm save and reopen unchanged."""
+    if not LIVE_OCCT:
+        print("  (native section document checks need live OCCT; not run here)")
+        return
+    from narwhal3d import native_geometry
+    import tempfile
+
+    # G1: the library lacks narwhal_geometry_core_shape_section_v1 -> named, nothing added.
+    ctx = UndoableCtx()
+    ctx.add(bridge.make_cylinder((0, 0, 0), 5.0, 10.0), "Cyl5")
+    plane = bridge.make_planar_srf([bridge.make_rectangle((-10, -10, 4), (10, 10, 4))])
+    ctx.add(plane[0] if isinstance(plane, (list, tuple)) else plane, "PlaneZ4")
+    before = [(o.Attributes.Name, o.Geometry.ObjectType) for o in ctx.file.Objects]
+    real_load = native_geometry._load_locked
+    native_geometry._load_locked = lambda: types.SimpleNamespace(library=object())
+    try:
+        msg, done = run_intersect(ctx, ["Cyl5", "PlaneZ4"])
+    finally:
+        native_geometry._load_locked = real_load
+    after = [(o.Attributes.Name, o.Geometry.ObjectType) for o in ctx.file.Objects]
+    check(done and "narwhal_geometry_core_shape_section_v1" in msg,
+          f"missing native section export is refused by name ({msg!r})")
+    check(after == before and not ctx._undo_stack,
+          f"the refusal leaves the document and the Undo history unchanged ({len(after)} objects)")
+
+    # G2: the same command with the real export adds the exact circle; save + reopen keeps it.
+    msg, done = run_intersect(ctx, ["Cyl5", "PlaneZ4"])
+    crvs = ctx.curves()
+    check(done and len(crvs) == 1, f"native section adds 1 curve after the refusal ({msg!r})")
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, "section.3dm")
+        check(ctx.file.Write(path, 8), "document with the section curve saves")
+        back = r3.File3dm.Read(path)
+    reopened = [o.Geometry for o in back.Objects if isinstance(o.Geometry, r3.Curve)]
+    check(len(reopened) == 1, f"reopened document has the 1 section curve ({len(reopened)})")
+    if crvs and reopened:
+        a, b = crvs[0].ToNurbsCurve(), reopened[0].ToNurbsCurve()
+        same = (a.Degree == b.Degree and len(a.Points) == len(b.Points)
+                and all((a.Points[i].X, a.Points[i].Y, a.Points[i].Z, a.Points[i].W)
+                        == (b.Points[i].X, b.Points[i].Y, b.Points[i].Z, b.Points[i].W)
+                        for i in range(len(a.Points)))
+                and list(a.Knots) == list(b.Knots))
+        check(same, "save + reopen keeps the exact curve (same degree, control points, weights, knots)")
+        err = max(abs(math.hypot(p.X, p.Y) - 5.0) + abs(p.Z - 4.0) for p in sample_curve(reopened[0], 200))
+        check(err <= 1e-9, f"reopened curve is still the r=5 circle at z=4 (error {err:.3e})")
+    check(ctx.undo_once() and len(ctx.curves()) == 0, "one Undo removes the native section curve")
+
+
 _run_command_suite()
+_run_native_document_suite()
 
 print(f"\n{checks - len(failures)}/{checks} checks passed")
 if failures:
