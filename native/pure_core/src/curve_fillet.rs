@@ -65,6 +65,11 @@ pub const EXTEND_ARCS_LINE: u32 = 1;
 pub const EXT_MODE_NONE: u32 = 0;
 pub const EXT_MODE_ARC_START_LINE: u32 = 1;
 pub const EXT_MODE_ARC_END_LINE: u32 = 2;
+/// `ExtendArcsBy=Arc`: the arc is extended along its own circle (radius kept) past its
+/// START (resp. END) angle. `ext_anchor` then carries the exact on-circle MIDPOINT of the
+/// whole extended arc, so the host rebuilds it as a single exact 3-point arc.
+pub const EXT_MODE_ARC_START_ARC: u32 = 3;
+pub const EXT_MODE_ARC_END_ARC: u32 = 4;
 
 const MAX_NEWTON_ITERS: usize = 80;
 const NEWTON_STEP_TOL: f64 = 1e-12;
@@ -980,8 +985,246 @@ fn fillet_ray_against_circle_or_arc(
     }
 }
 
-/// Closed-form primitive/primitive fillet supporting `ExtendArcsBy=Arc` (unchanged) and
-/// `ExtendArcsBy=Line` (extend a short arc by a tangent line at its end).
+/// The same circle as an arc primitive (an arc's `ExtendArcsBy=Arc` locus).
+fn arc_as_circle(prim: Primitive3) -> Primitive3 {
+    match prim {
+        Primitive3::Arc {
+            center,
+            radius,
+            plane,
+            ..
+        } => Primitive3::Circle {
+            center,
+            radius,
+            plane,
+        },
+        other => other,
+    }
+}
+
+/// `ExtendArcsBy=Arc` extension needed for `prim` to reach the on-circle point `pt3`.
+/// `None` when `pt3` already lies within the span (or `prim` is not an arc); otherwise
+/// `(mode, midpoint of the extended arc, extension length r * gap)`, extending the
+/// nearer end by the smaller angular gap.
+fn arc_circle_extension(prim: Primitive3, pt3: P3) -> Option<(u32, P3, f64)> {
+    let Primitive3::Arc {
+        center,
+        radius,
+        plane,
+        start_angle,
+        end_angle,
+    } = prim
+    else {
+        return None;
+    };
+    let phi = arc_angle(plane, center, pt3);
+    if angle_in_span(phi, start_angle, end_angle) {
+        return None;
+    }
+    let tau = 2.0 * std::f64::consts::PI;
+    let gap_end = (phi - end_angle).rem_euclid(tau);
+    let gap_start = (start_angle - phi).rem_euclid(tau);
+    if gap_end <= gap_start {
+        let mid = arc_point_3d(
+            center,
+            radius,
+            plane,
+            0.5 * (start_angle + end_angle + gap_end),
+        );
+        Some((EXT_MODE_ARC_END_ARC, mid, radius * gap_end))
+    } else {
+        let mid = arc_point_3d(
+            center,
+            radius,
+            plane,
+            0.5 * (start_angle - gap_start + end_angle),
+        );
+        Some((EXT_MODE_ARC_START_ARC, mid, radius * gap_start))
+    }
+}
+
+/// `ExtendArcsBy=Arc` primitive fillet: arcs act as their full circles, and an arc whose
+/// tangent point falls outside its span is extended along that circle (radius kept).
+/// Picks the candidate with the least total extension, then the smallest sweep.
+fn fillet_primitives_arc_ext(
+    pa: Primitive3,
+    pb: Primitive3,
+    radius: f64,
+    tol: f64,
+) -> Result<PrimitiveFilletExtSolution, i32> {
+    if !matches!(pa, Primitive3::Arc { .. }) && !matches!(pb, Primitive3::Arc { .. }) {
+        return Err(ERR_NO_FIT);
+    }
+    let cands = primitive_candidates(arc_as_circle(pa), arc_as_circle(pb), radius, tol)?;
+    let mut best: Option<(f64, PrimitiveFilletExtSolution)> = None;
+    for cand in cands {
+        let ea = arc_circle_extension(pa, cand.ta3);
+        let eb = arc_circle_extension(pb, cand.tb3);
+        let ext_len = ea.map_or(0.0, |e| e.2) + eb.map_or(0.0, |e| e.2);
+        let Some(mid) = arc_midpoint(cand.centre, cand.ta3, cand.tb3, radius) else {
+            continue;
+        };
+        let sol = PrimitiveFilletExtSolution {
+            centre: cand.centre,
+            ta3: cand.ta3,
+            mid,
+            tb3: cand.tb3,
+            normal: cand.normal,
+            sweep: cand.sweep,
+            ext_mode_a: ea.map_or(EXT_MODE_NONE, |e| e.0),
+            ext_anchor_a: ea.map_or([0.0; 3], |e| e.1),
+            ext_mode_b: eb.map_or(EXT_MODE_NONE, |e| e.0),
+            ext_anchor_b: eb.map_or([0.0; 3], |e| e.1),
+        };
+        if best.is_none_or(|(b_len, b)| {
+            ext_len < b_len - 1e-12 || (ext_len <= b_len + 1e-12 && sol.sweep < b.sweep)
+        }) {
+            best = Some((ext_len, sol));
+        }
+    }
+    best.map(|(_, s)| s).ok_or(ERR_NO_FIT)
+}
+
+/// Walk `dist` back along an arc's circle from the corner `q` (outside the span) toward the
+/// arc body. Returns `(point, arm, mode, anchor)`; `mode`/`anchor` describe an extension
+/// still needed when the chamfer point stays outside the original span.
+fn walk_back_arc_circle_ext(
+    prim: Primitive3,
+    q: P3,
+    dist: f64,
+) -> Result<(P3, f64, u32, P3, f64), f64> {
+    let Primitive3::Arc {
+        center,
+        radius,
+        plane,
+        start_angle,
+        end_angle,
+    } = prim
+    else {
+        return Err(0.0);
+    };
+    let Some((mode, _, gap_len)) = arc_circle_extension(prim, q) else {
+        return Err(0.0);
+    };
+    let arm = gap_len + radius * (end_angle - start_angle).abs();
+    if dist > arm + 1e-12 {
+        return Err(arm);
+    }
+    let phi = if mode == EXT_MODE_ARC_END_ARC {
+        end_angle + (gap_len - dist) / radius
+    } else {
+        start_angle - (gap_len - dist) / radius
+    };
+    let pt = arc_point_3d(center, radius, plane, phi);
+    match arc_circle_extension(prim, pt) {
+        Some((m, mid, _)) if dist < gap_len - 1e-12 => Ok((pt, arm, m, mid, gap_len)),
+        _ => Ok((pt, arm, EXT_MODE_NONE, [0.0; 3], gap_len)),
+    }
+}
+
+/// Points where the two primitives meet once every arc is taken as its full circle
+/// (lines stay bounded segments).
+fn relaxed_meeting_points(pa: Primitive3, pb: Primitive3) -> Vec<P3> {
+    let pl = common_plane(pa, pb);
+    let la = to_plane(arc_as_circle(pa), pl);
+    let lb = to_plane(arc_as_circle(pb), pl);
+    let (pts, n) = match (la, lb) {
+        (Primitive2::Line { p0, p1 }, Primitive2::Circle { center, radius })
+        | (Primitive2::Circle { center, radius }, Primitive2::Line { p0, p1 }) => {
+            line_circle_2d(p0, unit2(sub2(p1, p0)), center, radius)
+        }
+        (
+            Primitive2::Circle {
+                center: c0,
+                radius: r0,
+            },
+            Primitive2::Circle {
+                center: c1,
+                radius: r1,
+            },
+        ) => circle_circle_2d(c0, r0, c1, r1),
+        _ => ([None, None], 0),
+    };
+    pts.into_iter()
+        .take(n)
+        .flatten()
+        .map(|p| from_plane(p, pl.origin, pl.x_axis, pl.y_axis))
+        .filter(|&q| {
+            let in_line = |p: Primitive3| !matches!(p, Primitive3::Line { .. }) || on_input(p, q);
+            in_line(pa) && in_line(pb)
+        })
+        .collect()
+}
+
+/// Walk `dist` from corner `q` along a primitive that `q` lies ON (line or within-span arc).
+fn walk_back_on_primitive(prim: Primitive3, q: P3, dist: f64) -> Result<(P3, f64), f64> {
+    match prim {
+        Primitive3::Line { p0, p1 } => {
+            let far = if dist3(q, p1) >= dist3(q, p0) { p1 } else { p0 };
+            let arm = dist3(q, far);
+            if dist > arm + 1e-12 {
+                return Err(arm);
+            }
+            Ok((add3(q, scale3(unit3(sub3(far, q)), dist)), arm))
+        }
+        _ => walk_back_arc_or_circle(prim, q, dist),
+    }
+}
+
+/// `ExtendArcsBy=Arc` primitive chamfer: an arc is extended along its circle until it meets
+/// the other curve, then the chamfer distances are measured back from that corner.
+fn chamfer_primitives_arc_ext(
+    pa: Primitive3,
+    pb: Primitive3,
+    dist_a: f64,
+    dist_b: f64,
+) -> Result<PrimitiveChamferExtSolution, (i32, f64, f64)> {
+    let mut best: Option<(f64, PrimitiveChamferExtSolution)> = None;
+    let mut too_large: Option<(f64, f64)> = None;
+    let side = |prim: Primitive3, q: P3, dist: f64| -> Result<(P3, f64, u32, P3, f64), f64> {
+        if arc_circle_extension(prim, q).is_some() {
+            walk_back_arc_circle_ext(prim, q, dist)
+        } else {
+            walk_back_on_primitive(prim, q, dist)
+                .map(|(p, arm)| (p, arm, EXT_MODE_NONE, [0.0; 3], 0.0))
+        }
+    };
+    for q in relaxed_meeting_points(pa, pb) {
+        match (side(pa, q, dist_a), side(pb, q, dist_b)) {
+            (Ok((pa3, arm_a, em_a, anc_a, ga)), Ok((pb3, arm_b, em_b, anc_b, gb))) => {
+                let sol = PrimitiveChamferExtSolution {
+                    pa3,
+                    pb3,
+                    arm_a,
+                    arm_b,
+                    ext_mode_a: em_a,
+                    ext_anchor_a: anc_a,
+                    ext_mode_b: em_b,
+                    ext_anchor_b: anc_b,
+                };
+                if best.is_none_or(|(b_len, _)| ga + gb < b_len) {
+                    best = Some((ga + gb, sol));
+                }
+            }
+            (Err(arm_a), Ok((_, arm_b, ..)))
+            | (Ok((_, arm_a, ..)), Err(arm_b))
+            | (Err(arm_a), Err(arm_b)) => {
+                too_large = Some((arm_a, arm_b));
+            }
+        }
+    }
+    if let Some((_, sol)) = best {
+        return Ok(sol);
+    }
+    if let Some((arm_a, arm_b)) = too_large {
+        return Err((ERR_DIST_TOO_LARGE, arm_a, arm_b));
+    }
+    Err((ERR_NO_HITS, 0.0, 0.0))
+}
+
+/// Closed-form primitive/primitive fillet supporting `ExtendArcsBy=Arc` (extend a short arc
+/// along its own circle, radius kept) and `ExtendArcsBy=Line` (extend a short arc by a
+/// tangent line at its end).
 pub fn fillet_primitives_ext(
     pa: Primitive3,
     pb: Primitive3,
@@ -1012,6 +1255,9 @@ pub fn fillet_primitives_ext(
                 ext_mode_b: EXT_MODE_NONE,
                 ext_anchor_b: [0.0; 3],
             });
+        }
+        Err(ERR_NO_FIT) if extend_arcs_by == EXTEND_ARCS_ARC => {
+            return fillet_primitives_arc_ext(pa, pb, radius, tol);
         }
         Err(code) if extend_arcs_by == EXTEND_ARCS_ARC => return Err(code),
         Err(ERR_CONCENTRIC) => return Err(ERR_CONCENTRIC),
@@ -1256,8 +1502,8 @@ pub fn chamfer_primitives_ext(
     if extend_arcs_by != EXTEND_ARCS_ARC && extend_arcs_by != EXTEND_ARCS_LINE {
         return Err((ERR_INPUT, 0.0, 0.0));
     }
-    if extend_arcs_by != EXTEND_ARCS_LINE {
-        return Err((ERR_NO_HITS, 0.0, 0.0));
+    if extend_arcs_by == EXTEND_ARCS_ARC {
+        return chamfer_primitives_arc_ext(pa, pb, dist_a, dist_b);
     }
 
     let rays_a = arc_tangent_rays(pa);
@@ -2039,6 +2285,55 @@ pub fn build_smooth_extension_bezier(
     Some([q0, q1, q2, q3])
 }
 
+/// How an open freeform curve is extended to meet the other curve
+/// (`ExtendOtherCurvesBy`): `Line` (the documented default) or `Smooth`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExtKind {
+    Line,
+    Smooth,
+}
+
+/// Exact tangent-LINE extension of `curve` at `at_start`/end, as a single-span cubic
+/// Bezier whose control points are collinear and equally spaced: `Q_i = P0 + (i L / 3) T`.
+/// That Bezier IS the straight segment `P0 -> P0 + L T` (uniformly parametrised), so it is
+/// geometrically exact, and de Casteljau subdivision keeps it collinear. Position and unit
+/// tangent match the curve at the joint (G1), exactly what `ExtendOtherCurvesBy=Line`
+/// documents ("the curve is extended with a tangent line").
+pub fn build_line_extension_bezier(curve: &Nurbs, at_start: bool, length: f64) -> Option<[P3; 4]> {
+    if !length.is_finite() || length <= 0.0 {
+        return None;
+    }
+    let (t0, t1) = curve.domain();
+    let t_end = if at_start { t0 } else { t1 };
+    let [p0, d1_raw] = curve.point_and_tangent(t_end);
+    if !(finite3(p0) && finite3(d1_raw)) {
+        return None;
+    }
+    let v1 = if at_start {
+        scale3(d1_raw, -1.0)
+    } else {
+        d1_raw
+    };
+    let t_hat = unit3(v1);
+    if is_zero3(t_hat) {
+        return None;
+    }
+    let q = |k: f64| add3(p0, scale3(t_hat, k * length / 3.0));
+    Some([p0, q(1.0), q(2.0), q(3.0)])
+}
+
+fn build_extension_bezier(
+    kind: ExtKind,
+    curve: &Nurbs,
+    at_start: bool,
+    length: f64,
+) -> Option<[P3; 4]> {
+    match kind {
+        ExtKind::Line => build_line_extension_bezier(curve, at_start, length),
+        ExtKind::Smooth => build_smooth_extension_bezier(curve, at_start, length),
+    }
+}
+
 /// Refine a seed `(u_init, tb_init)` to a transversal crossing of `ext` (`u in [0, 1]`)
 /// and `target` using damped 2-variable Gauss-Newton on `||ext(u) - target(tb)||^2`.
 fn refine_crossing_nurbs(
@@ -2171,6 +2466,7 @@ fn extension_ends_ordered(curve: &Nurbs, other: &Nurbs, closed_other: bool) -> [
 }
 
 fn smooth_fillet_extend_one(
+    kind: ExtKind,
     ext_curve: &Nurbs,
     other: &Nurbs,
     closed_other: bool,
@@ -2181,8 +2477,7 @@ fn smooth_fillet_extend_one(
     for (at_start, d_gap) in extension_ends_ordered(ext_curve, other, closed_other) {
         let base_len = (2.0 * d_gap + 2.0 * radius).max(1.0);
         for &scale in &SMOOTH_EXT_SCALES {
-            let Some(ext_cvs) =
-                build_smooth_extension_bezier(ext_curve, at_start, base_len * scale)
+            let Some(ext_cvs) = build_extension_bezier(kind, ext_curve, at_start, base_len * scale)
             else {
                 break;
             };
@@ -2237,6 +2532,34 @@ pub fn fillet_general_nurbs_smooth(
     radius: f64,
     tol: f64,
 ) -> Result<SmoothGeneralFilletSolution, i32> {
+    fillet_general_nurbs_extended(
+        ExtKind::Smooth,
+        a,
+        closed_a,
+        b,
+        closed_b,
+        allow_extend_a,
+        allow_extend_b,
+        radius,
+        tol,
+    )
+}
+
+/// General NURBS curve/curve fillet, extending an open curve by `kind`
+/// (`ExtendOtherCurvesBy=Line` tangent line, or `Smooth`) when the tangent arc does not
+/// land within the curves' extents.
+#[allow(clippy::too_many_arguments)]
+pub fn fillet_general_nurbs_extended(
+    kind: ExtKind,
+    a: &Nurbs,
+    closed_a: bool,
+    b: &Nurbs,
+    closed_b: bool,
+    allow_extend_a: bool,
+    allow_extend_b: bool,
+    radius: f64,
+    tol: f64,
+) -> Result<SmoothGeneralFilletSolution, i32> {
     if !radius.is_finite() || !tol.is_finite() || tol < 0.0 {
         return Err(ERR_INPUT);
     }
@@ -2254,7 +2577,9 @@ pub fn fillet_general_nurbs_smooth(
         Err(code) => code,
     };
     if allow_extend_a && !closed_a {
-        if let Some((sol, ext_a)) = smooth_fillet_extend_one(a, b, closed_b, true, radius, tol) {
+        if let Some((sol, ext_a)) =
+            smooth_fillet_extend_one(kind, a, b, closed_b, true, radius, tol)
+        {
             return Ok(SmoothGeneralFilletSolution {
                 fillet: sol,
                 ext_a: Some(ext_a),
@@ -2263,7 +2588,9 @@ pub fn fillet_general_nurbs_smooth(
         }
     }
     if allow_extend_b && !closed_b {
-        if let Some((sol, ext_b)) = smooth_fillet_extend_one(b, a, closed_a, false, radius, tol) {
+        if let Some((sol, ext_b)) =
+            smooth_fillet_extend_one(kind, b, a, closed_a, false, radius, tol)
+        {
             return Ok(SmoothGeneralFilletSolution {
                 fillet: sol,
                 ext_a: None,
@@ -2277,8 +2604,8 @@ pub fn fillet_general_nurbs_smooth(
                 let base_len = (2.0 * d_a.max(d_b) + 2.0 * radius).max(1.0);
                 for &scale in &SMOOTH_EXT_SCALES {
                     let (Some(ea_cvs), Some(eb_cvs)) = (
-                        build_smooth_extension_bezier(a, a_start, base_len * scale),
-                        build_smooth_extension_bezier(b, b_start, base_len * scale),
+                        build_extension_bezier(kind, a, a_start, base_len * scale),
+                        build_extension_bezier(kind, b, b_start, base_len * scale),
                     ) else {
                         break;
                     };
@@ -2409,6 +2736,7 @@ fn walk_back_extended_arm(
 }
 
 fn smooth_chamfer_extend_one(
+    kind: ExtKind,
     ext_curve: &Nurbs,
     other: &Nurbs,
     closed_other: bool,
@@ -2420,8 +2748,7 @@ fn smooth_chamfer_extend_one(
     for (at_start, d_gap) in extension_ends_ordered(ext_curve, other, closed_other) {
         let base_len = (2.0 * d_gap + 2.0 * (dist_ext + dist_other)).max(1.0);
         for &scale in &SMOOTH_EXT_SCALES {
-            let Some(ext_cvs) =
-                build_smooth_extension_bezier(ext_curve, at_start, base_len * scale)
+            let Some(ext_cvs) = build_extension_bezier(kind, ext_curve, at_start, base_len * scale)
             else {
                 break;
             };
@@ -2515,6 +2842,35 @@ pub fn chamfer_general_nurbs_smooth(
     dist_a: f64,
     dist_b: f64,
 ) -> Result<SmoothGeneralChamferSolution, (i32, f64, f64)> {
+    chamfer_general_nurbs_extended(
+        ExtKind::Smooth,
+        a,
+        closed_a,
+        b,
+        closed_b,
+        hits,
+        allow_extend_a,
+        allow_extend_b,
+        dist_a,
+        dist_b,
+    )
+}
+
+/// General NURBS curve/curve chamfer, extending an open curve by `kind` when the curves
+/// do not meet (`ExtendOtherCurvesBy=Line` tangent line, or `Smooth`).
+#[allow(clippy::too_many_arguments)]
+pub fn chamfer_general_nurbs_extended(
+    kind: ExtKind,
+    a: &Nurbs,
+    closed_a: bool,
+    b: &Nurbs,
+    closed_b: bool,
+    hits: &[(P3, f64, f64)],
+    allow_extend_a: bool,
+    allow_extend_b: bool,
+    dist_a: f64,
+    dist_b: f64,
+) -> Result<SmoothGeneralChamferSolution, (i32, f64, f64)> {
     if !dist_a.is_finite() || !dist_b.is_finite() {
         return Err((ERR_INPUT, 0.0, 0.0));
     }
@@ -2532,14 +2888,14 @@ pub fn chamfer_general_nurbs_smooth(
     let mut saved_err: Option<(i32, f64, f64)> = None;
     if allow_extend_a && !closed_a {
         if let Some(sol) =
-            smooth_chamfer_extend_one(a, b, closed_b, true, dist_a, dist_b, &mut saved_err)
+            smooth_chamfer_extend_one(kind, a, b, closed_b, true, dist_a, dist_b, &mut saved_err)
         {
             return Ok(sol);
         }
     }
     if allow_extend_b && !closed_b {
         if let Some(sol) =
-            smooth_chamfer_extend_one(b, a, closed_a, false, dist_b, dist_a, &mut saved_err)
+            smooth_chamfer_extend_one(kind, b, a, closed_a, false, dist_b, dist_a, &mut saved_err)
         {
             return Ok(sol);
         }
@@ -2550,8 +2906,8 @@ pub fn chamfer_general_nurbs_smooth(
                 let base_len = (2.0 * d_a.max(d_b) + 2.0 * (dist_a + dist_b)).max(1.0);
                 for &scale in &SMOOTH_EXT_SCALES {
                     let (Some(ea_cvs), Some(eb_cvs)) = (
-                        build_smooth_extension_bezier(a, a_start, base_len * scale),
-                        build_smooth_extension_bezier(b, b_start, base_len * scale),
+                        build_extension_bezier(kind, a, a_start, base_len * scale),
+                        build_extension_bezier(kind, b, b_start, base_len * scale),
                     ) else {
                         break;
                     };
@@ -3624,6 +3980,109 @@ pub unsafe extern "C" fn narwhal_pure_core_curve_fillet_general_nurbs_smooth_v1(
     tol: f64,
     out: *mut f64,
 ) -> i32 {
+    unsafe {
+        fillet_general_nurbs_ext_ffi(
+            ExtKind::Smooth,
+            order_a,
+            knots_a,
+            knot_count_a,
+            cvs_a,
+            cv_count_a,
+            rational_a,
+            closed_a,
+            order_b,
+            knots_b,
+            knot_count_b,
+            cvs_b,
+            cv_count_b,
+            rational_b,
+            closed_b,
+            allow_extend_a,
+            allow_extend_b,
+            radius,
+            tol,
+            out,
+        )
+    }
+}
+
+/// Same contract as `narwhal_pure_core_curve_fillet_general_nurbs_smooth_v1`, but an open
+/// curve is extended by an exact tangent LINE (`ExtendOtherCurvesBy=Line`, the default).
+///
+/// # Safety
+/// As `narwhal_pure_core_curve_fillet_general_nurbs_smooth_v1`.
+#[allow(clippy::too_many_arguments)]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+pub unsafe extern "C" fn narwhal_pure_core_curve_fillet_general_nurbs_line_ext_v1(
+    order_a: usize,
+    knots_a: *const f64,
+    knot_count_a: usize,
+    cvs_a: *const f64,
+    cv_count_a: usize,
+    rational_a: u8,
+    closed_a: u8,
+    order_b: usize,
+    knots_b: *const f64,
+    knot_count_b: usize,
+    cvs_b: *const f64,
+    cv_count_b: usize,
+    rational_b: u8,
+    closed_b: u8,
+    allow_extend_a: u8,
+    allow_extend_b: u8,
+    radius: f64,
+    tol: f64,
+    out: *mut f64,
+) -> i32 {
+    unsafe {
+        fillet_general_nurbs_ext_ffi(
+            ExtKind::Line,
+            order_a,
+            knots_a,
+            knot_count_a,
+            cvs_a,
+            cv_count_a,
+            rational_a,
+            closed_a,
+            order_b,
+            knots_b,
+            knot_count_b,
+            cvs_b,
+            cv_count_b,
+            rational_b,
+            closed_b,
+            allow_extend_a,
+            allow_extend_b,
+            radius,
+            tol,
+            out,
+        )
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe fn fillet_general_nurbs_ext_ffi(
+    kind: ExtKind,
+    order_a: usize,
+    knots_a: *const f64,
+    knot_count_a: usize,
+    cvs_a: *const f64,
+    cv_count_a: usize,
+    rational_a: u8,
+    closed_a: u8,
+    order_b: usize,
+    knots_b: *const f64,
+    knot_count_b: usize,
+    cvs_b: *const f64,
+    cv_count_b: usize,
+    rational_b: u8,
+    closed_b: u8,
+    allow_extend_a: u8,
+    allow_extend_b: u8,
+    radius: f64,
+    tol: f64,
+    out: *mut f64,
+) -> i32 {
     if !raw_span_is_valid(out.cast_const(), 41) {
         return ERR_NULL;
     }
@@ -3667,7 +4126,8 @@ pub unsafe extern "C" fn narwhal_pure_core_curve_fillet_general_nurbs_smooth_v1(
         Ok(v) => v,
         Err(code) => return code,
     };
-    match fillet_general_nurbs_smooth(
+    match fillet_general_nurbs_extended(
+        kind,
         &na,
         closed_a != 0,
         &nb,
@@ -3722,6 +4182,125 @@ pub unsafe extern "C" fn narwhal_pure_core_curve_fillet_general_nurbs_smooth_v1(
 #[allow(clippy::too_many_arguments)]
 #[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_curve_chamfer_general_nurbs_smooth_v1(
+    order_a: usize,
+    knots_a: *const f64,
+    knot_count_a: usize,
+    cvs_a: *const f64,
+    cv_count_a: usize,
+    rational_a: u8,
+    closed_a: u8,
+    order_b: usize,
+    knots_b: *const f64,
+    knot_count_b: usize,
+    cvs_b: *const f64,
+    cv_count_b: usize,
+    rational_b: u8,
+    closed_b: u8,
+    hits_xyz: *const f64,
+    hits_ta: *const f64,
+    hits_tb: *const f64,
+    hit_count: usize,
+    allow_extend_a: u8,
+    allow_extend_b: u8,
+    dist_a: f64,
+    dist_b: f64,
+    out: *mut f64,
+) -> i32 {
+    unsafe {
+        chamfer_general_nurbs_ext_ffi(
+            ExtKind::Smooth,
+            order_a,
+            knots_a,
+            knot_count_a,
+            cvs_a,
+            cv_count_a,
+            rational_a,
+            closed_a,
+            order_b,
+            knots_b,
+            knot_count_b,
+            cvs_b,
+            cv_count_b,
+            rational_b,
+            closed_b,
+            hits_xyz,
+            hits_ta,
+            hits_tb,
+            hit_count,
+            allow_extend_a,
+            allow_extend_b,
+            dist_a,
+            dist_b,
+            out,
+        )
+    }
+}
+
+/// Same contract as `narwhal_pure_core_curve_chamfer_general_nurbs_smooth_v1`, but an open
+/// curve is extended by an exact tangent LINE (`ExtendOtherCurvesBy=Line`, the default).
+///
+/// # Safety
+/// As `narwhal_pure_core_curve_chamfer_general_nurbs_smooth_v1`.
+#[allow(clippy::too_many_arguments)]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+pub unsafe extern "C" fn narwhal_pure_core_curve_chamfer_general_nurbs_line_ext_v1(
+    order_a: usize,
+    knots_a: *const f64,
+    knot_count_a: usize,
+    cvs_a: *const f64,
+    cv_count_a: usize,
+    rational_a: u8,
+    closed_a: u8,
+    order_b: usize,
+    knots_b: *const f64,
+    knot_count_b: usize,
+    cvs_b: *const f64,
+    cv_count_b: usize,
+    rational_b: u8,
+    closed_b: u8,
+    hits_xyz: *const f64,
+    hits_ta: *const f64,
+    hits_tb: *const f64,
+    hit_count: usize,
+    allow_extend_a: u8,
+    allow_extend_b: u8,
+    dist_a: f64,
+    dist_b: f64,
+    out: *mut f64,
+) -> i32 {
+    unsafe {
+        chamfer_general_nurbs_ext_ffi(
+            ExtKind::Line,
+            order_a,
+            knots_a,
+            knot_count_a,
+            cvs_a,
+            cv_count_a,
+            rational_a,
+            closed_a,
+            order_b,
+            knots_b,
+            knot_count_b,
+            cvs_b,
+            cv_count_b,
+            rational_b,
+            closed_b,
+            hits_xyz,
+            hits_ta,
+            hits_tb,
+            hit_count,
+            allow_extend_a,
+            allow_extend_b,
+            dist_a,
+            dist_b,
+            out,
+        )
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe fn chamfer_general_nurbs_ext_ffi(
+    kind: ExtKind,
     order_a: usize,
     knots_a: *const f64,
     knot_count_a: usize,
@@ -3821,7 +4400,8 @@ pub unsafe extern "C" fn narwhal_pure_core_curve_chamfer_general_nurbs_smooth_v1
         }
         hits.push((p, ta, tb));
     }
-    match chamfer_general_nurbs_smooth(
+    match chamfer_general_nurbs_extended(
+        kind,
         &na,
         closed_a != 0,
         &nb,
@@ -4004,6 +4584,278 @@ mod tests {
             y_axis: [0.0, 1.0, 0.0],
             z_axis: [0.0, 0.0, 1.0],
         }
+    }
+
+    /// Counter-clockwise (XY) arc through three points, as `Primitive3::Arc`.
+    fn arc_through(p0: P3, pm: P3, p1: P3) -> Primitive3 {
+        let (ax, ay, bx, by, cx, cy) = (p0[0], p0[1], pm[0], pm[1], p1[0], p1[1]);
+        let d = 2.0 * (ax * (by - cy) + bx * (cy - ay) + cx * (ay - by));
+        let sq = |x: f64, y: f64| x * x + y * y;
+        let ux = (sq(ax, ay) * (by - cy) + sq(bx, by) * (cy - ay) + sq(cx, cy) * (ay - by)) / d;
+        let uy = (sq(ax, ay) * (cx - bx) + sq(bx, by) * (ax - cx) + sq(cx, cy) * (bx - ax)) / d;
+        let center = [ux, uy, 0.0];
+        let ang = |p: P3| (p[1] - uy).atan2(p[0] - ux);
+        let tau = 2.0 * std::f64::consts::PI;
+        let (a0, am, a1) = (ang(p0), ang(pm), ang(p1));
+        let ccw = (am - a0).rem_euclid(tau) < (a1 - a0).rem_euclid(tau);
+        let (s, e) = if ccw { (a0, a1) } else { (a1, a0) };
+        Primitive3::Arc {
+            center,
+            radius: dist3(center, p0),
+            plane: xy_plane(),
+            start_angle: s,
+            end_angle: s + (e - s).rem_euclid(tau),
+        }
+    }
+
+    const ARC_MAIN: [P3; 3] = [[4.0, 0.0, 0.0], [4.2, 1.5, 0.0], [6.0, 2.0, 0.0]];
+    const ARC_SHORT: [P3; 3] = [[4.0, 0.0, 0.0], [4.15, 0.5, 0.0], [4.5, 0.8, 0.0]];
+
+    /// BH-0018: the documented DEFAULT `ExtendArcsBy=Arc` extends an arc along its own
+    /// circle ("maintaining its radius"). Each config forces the tangent point outside the
+    /// arc's span, so the no-extension solver refuses and the extension is required.
+    #[test]
+    fn bh0018_extend_arcs_by_arc_extends_along_the_circle() {
+        let configs: [(&str, P3, P3, [P3; 3]); 6] = [
+            ("Z1", [4.0, -2.0, 0.0], [7.0, -1.5, 0.0], ARC_MAIN),
+            ("Z2", [3.0, -2.5, 0.0], [8.0, -1.0, 0.0], ARC_MAIN),
+            ("Z3", [5.0, -3.0, 0.0], [9.0, -2.0, 0.0], ARC_MAIN),
+            ("Z4", [6.0, -1.0, 0.0], [8.5, 0.5, 0.0], ARC_MAIN),
+            ("Z5", [5.0, -1.5, 0.0], [8.0, -0.5, 0.0], ARC_SHORT),
+            ("Z6", [2.0, -2.0, 0.0], [6.0, -2.5, 0.0], ARC_SHORT),
+        ];
+        for (tag, l0, l1, ap) in configs {
+            let line = Primitive3::Line { p0: l0, p1: l1 };
+            let arc = arc_through(ap[0], ap[1], ap[2]);
+            let Primitive3::Arc {
+                center: ac,
+                radius: ar,
+                plane,
+                start_angle: sa,
+                end_angle: ea,
+            } = arc
+            else {
+                unreachable!()
+            };
+            assert_eq!(
+                fillet_primitives(line, arc, 1.0, 1e-7).unwrap_err(),
+                ERR_NO_FIT,
+                "{tag}: extension must be required"
+            );
+            for (pa, pb, arc_is_b) in [(line, arc, true), (arc, line, false)] {
+                let sol = fillet_primitives_ext(pa, pb, 1.0, 1e-7, EXTEND_ARCS_ARC)
+                    .unwrap_or_else(|e| panic!("{tag}: ExtendArcsBy=Arc refused ({e})"));
+                let (t_line, t_arc, mode, anchor) = if arc_is_b {
+                    (sol.ta3, sol.tb3, sol.ext_mode_b, sol.ext_anchor_b)
+                } else {
+                    (sol.tb3, sol.ta3, sol.ext_mode_a, sol.ext_anchor_a)
+                };
+                assert_eq!(
+                    if arc_is_b {
+                        sol.ext_mode_a
+                    } else {
+                        sol.ext_mode_b
+                    },
+                    EXT_MODE_NONE,
+                    "{tag}: the line is not extended"
+                );
+                // Exact tangency: fillet arc radius 1, touching the line and the circle.
+                assert_close(dist3(sol.centre, t_line), 1.0, 1e-9, "line tangent radius");
+                assert_close(dist3(sol.centre, t_arc), 1.0, 1e-9, "arc tangent radius");
+                assert_close(dist3(sol.centre, sol.mid), 1.0, 1e-9, "fillet mid radius");
+                assert!(
+                    on_input(line, t_line),
+                    "{tag}: line tangent point on the segment"
+                );
+                let dc = dist3(sol.centre, ac);
+                assert!(
+                    (dc - (ar + 1.0)).abs() < 1e-9 || (dc - (ar - 1.0)).abs() < 1e-9,
+                    "{tag}: fillet circle tangent to the arc's circle (dc={dc})"
+                );
+                // Radius maintained: the tangent point and the extended arc's midpoint lie
+                // ON the original circle, outside the original span.
+                assert_close(
+                    dist3(t_arc, ac),
+                    ar,
+                    1e-9,
+                    "arc tangent point on the circle",
+                );
+                assert!(
+                    !on_input(arc, t_arc),
+                    "{tag}: tangent point is past the arc"
+                );
+                assert!(
+                    mode == EXT_MODE_ARC_START_ARC || mode == EXT_MODE_ARC_END_ARC,
+                    "{tag}: arc must be extended along its circle, got mode {mode}"
+                );
+                assert_close(
+                    dist3(anchor, ac),
+                    ar,
+                    1e-9,
+                    "extended-arc midpoint on circle",
+                );
+                // The midpoint bisects the extended arc [kept end .. tangent point].
+                let kept = if mode == EXT_MODE_ARC_END_ARC { sa } else { ea };
+                let kept3 = arc_point_3d(ac, ar, plane, kept);
+                assert_close(
+                    dist3(anchor, kept3),
+                    dist3(anchor, t_arc),
+                    1e-9,
+                    "midpoint equidistant from both ends of the extended arc",
+                );
+                // The extended arc contains the original arc: the midpoint is past the
+                // original mid when extending at the end (and before it at the start).
+                let rel = (arc_angle(plane, ac, anchor) - sa).rem_euclid(std::f64::consts::TAU);
+                if mode == EXT_MODE_ARC_END_ARC {
+                    assert!(
+                        rel > 0.5 * (ea - sa),
+                        "{tag}: END midpoint past original mid"
+                    );
+                } else {
+                    assert!(
+                        rel > ea - sa || rel < 0.5 * (ea - sa),
+                        "{tag}: START midpoint before original mid"
+                    );
+                }
+            }
+        }
+    }
+
+    /// BH-0018 chamfer side (Z1c, Z5c): the arc's circle never reaches the line, so a
+    /// radius-keeping extension has no corner -- an honest refusal, not a silent fallback.
+    /// A line that DOES cross the extended circle gets an exact on-circle chamfer point.
+    #[test]
+    fn bh0018_chamfer_extend_arcs_by_arc() {
+        for (tag, l0, l1, ap) in [
+            ("Z1c", [4.0, -2.0, 0.0], [7.0, -1.5, 0.0], ARC_MAIN),
+            ("Z5c", [5.0, -1.5, 0.0], [8.0, -0.5, 0.0], ARC_SHORT),
+        ] {
+            let line = Primitive3::Line { p0: l0, p1: l1 };
+            let arc = arc_through(ap[0], ap[1], ap[2]);
+            assert_eq!(
+                chamfer_primitives_ext(line, arc, 1.0, 1.0, 1e-7, EXTEND_ARCS_ARC)
+                    .unwrap_err()
+                    .0,
+                ERR_NO_HITS,
+                "{tag}"
+            );
+            assert!(chamfer_primitives_ext(line, arc, 1.0, 1.0, 1e-7, EXTEND_ARCS_LINE).is_ok());
+        }
+        // Arc centre origin r = 10, 0..90 deg; horizontal line y = -5 from x = 0 to 20.
+        // The circle crosses it at (sqrt(75), -5), angle -30 deg: past the START by 30 deg.
+        let arc = Primitive3::Arc {
+            center: [0.0; 3],
+            radius: 10.0,
+            plane: xy_plane(),
+            start_angle: 0.0,
+            end_angle: std::f64::consts::FRAC_PI_2,
+        };
+        let line = Primitive3::Line {
+            p0: [0.0, -5.0, 0.0],
+            p1: [20.0, -5.0, 0.0],
+        };
+        let q = [75.0_f64.sqrt(), -5.0, 0.0];
+        let sol = chamfer_primitives_ext(arc, line, 1.0, 2.0, 1e-7, EXTEND_ARCS_ARC)
+            .expect("ExtendArcsBy=Arc chamfer");
+        let phi = -std::f64::consts::FRAC_PI_6 + 0.1;
+        assert_pt_close(
+            sol.pa3,
+            [10.0 * phi.cos(), 10.0 * phi.sin(), 0.0],
+            1e-9,
+            "arc walk",
+        );
+        assert_pt_close(sol.pb3, [q[0] + 2.0, -5.0, 0.0], 1e-9, "line walk");
+        assert_eq!(sol.ext_mode_a, EXT_MODE_ARC_START_ARC);
+        let mid_phi = 0.5 * (phi + std::f64::consts::FRAC_PI_2);
+        assert_pt_close(
+            sol.ext_anchor_a,
+            [10.0 * mid_phi.cos(), 10.0 * mid_phi.sin(), 0.0],
+            1e-9,
+            "extended arc midpoint",
+        );
+        assert_eq!(sol.ext_mode_b, EXT_MODE_NONE);
+        assert_close(
+            sol.arm_a,
+            10.0 * (std::f64::consts::FRAC_PI_6 + std::f64::consts::FRAC_PI_2),
+            1e-9,
+            "arm",
+        );
+        // Walking past the extension lands back inside the original span: no extension.
+        let deep = chamfer_primitives_ext(arc, line, 7.0, 1.0, 1e-7, EXTEND_ARCS_ARC).unwrap();
+        assert_eq!(deep.ext_mode_a, EXT_MODE_NONE);
+        let phi2 = -std::f64::consts::FRAC_PI_6 + 0.7;
+        assert_pt_close(
+            deep.pa3,
+            [10.0 * phi2.cos(), 10.0 * phi2.sin(), 0.0],
+            1e-9,
+            "deep",
+        );
+    }
+
+    /// BH-0018 Y3: two non-meeting freeform cubics; default `ExtendOtherCurvesBy=Line`
+    /// extends with an exact tangent LINE. A's end tangent (1, 0.6) passes through B's start.
+    #[test]
+    fn bh0018_extend_other_curves_by_line() {
+        let raw = |p: [[f64; 2]; 4]| -> Vec<f64> {
+            p.iter().flat_map(|q| [q[0], q[1], 0.0, 1.0]).collect()
+        };
+        let (ra, rb) = (
+            raw([[0.0, 0.0], [1.0, 0.6], [2.0, 0.4], [3.0, 1.0]]),
+            raw([[5.0, 2.2], [6.0, 1.6], [7.0, 1.9], [8.0, 1.2]]),
+        );
+        let a = Nurbs::new(4, &CUBIC_BEZIER_KNOTS, &ra, false).unwrap();
+        let b = Nurbs::new(4, &CUBIC_BEZIER_KNOTS, &rb, false).unwrap();
+        assert!(fillet_general_nurbs(&a, false, &b, false, 1.0, 1e-7).is_err());
+        let sol = fillet_general_nurbs_extended(
+            ExtKind::Line,
+            &a,
+            false,
+            &b,
+            false,
+            true,
+            true,
+            1.0,
+            1e-7,
+        )
+        .expect("ExtendOtherCurvesBy=Line fillet");
+        let f = sol.fillet;
+        assert_close(dist3(f.centre, f.fa3), 1.0, 1e-6, "radius at A");
+        assert_close(dist3(f.centre, f.fb3), 1.0, 1e-6, "radius at B");
+        let mut exts = 0;
+        for ext in [sol.ext_a, sol.ext_b].into_iter().flatten() {
+            exts += 1;
+            let c = ext.cvs;
+            let d = sub3(c[3], c[0]);
+            for (i, q) in c.iter().enumerate() {
+                // Collinear and equally spaced: the segment is an exact straight line.
+                let want = add3(c[0], scale3(d, i as f64 / 3.0));
+                assert_pt_close(*q, want, 1e-12, "line extension control point");
+            }
+        }
+        assert!(exts >= 1, "an extension must have been needed");
+        let ea = sol
+            .ext_a
+            .expect("A is extended (its tangent ray reaches B)");
+        assert_eq!(ea.end, EXT_END);
+        assert_pt_close(
+            ea.cvs[0],
+            [3.0, 1.0, 0.0],
+            1e-12,
+            "extension starts at A's end",
+        );
+        let d = unit3(sub3(ea.cvs[3], ea.cvs[0]));
+        let t = unit3([1.0, 0.6, 0.0]);
+        assert_pt_close(d, t, 1e-12, "extension is tangent to A");
+        // The fillet's A-side tangent point lies on that line.
+        assert_close(
+            dist3(cross3(sub3(f.fa3, ea.cvs[0]), t), [0.0; 3]),
+            0.0,
+            1e-6,
+            "on line",
+        );
+        // Smooth kind is untouched and differs (curvature-continuous, not a line).
+        let sm = fillet_general_nurbs_smooth(&a, false, &b, false, true, true, 1.0, 1e-7).unwrap();
+        assert!(dist3(sm.fillet.centre, f.centre) > 1e-6);
     }
 
     fn assert_close(actual: f64, expected: f64, tol: f64, label: &str) {
@@ -4826,7 +5678,8 @@ mod tests {
             p1: [-5.0, 30.0, 0.0],
         };
 
-        // ExtendArcsBy=Arc remains unchanged (ERR_NO_FIT since inputs don't reach).
+        // ExtendArcsBy=Arc: even the full circle (r = 10) has no tangent R1 arc whose
+        // tangent point lands on the segment y in [20, 30], so this stays ERR_NO_FIT.
         assert_eq!(
             fillet_primitives_ext(arc, line, 1.0, 1e-7, EXTEND_ARCS_ARC).unwrap_err(),
             ERR_NO_FIT
