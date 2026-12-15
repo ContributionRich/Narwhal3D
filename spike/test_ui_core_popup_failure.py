@@ -1,269 +1,305 @@
-"""Runtime popup failure boundary: real native owner, no bpy required.
-
-NARWHAL_UI_CORE_LIBRARY=... python3 -B spike/test_ui_core_popup_failure.py
-Source compiled directly, including for disposable-source mutation controls.
-"""
-import io
-import sys
-import unittest
-from types import SimpleNamespace as NS
+"""Trimmed popup host-boundary & failure-escrow smoke (NARWHAL_UI_CORE_LIBRARY, no bpy)."""
+import ctypes as C, gc, importlib.util, io, os, sys, unittest, weakref
+from pathlib import Path
+from types import ModuleType, SimpleNamespace as NS
 from unittest.mock import patch
 
-import test_ui_core_popup as fixture
+REPO_ROOT = Path(__file__).resolve().parents[1]
+SRC_ROOT = Path(os.environ.get("UI_CORE_POPUP_SOURCE", REPO_ROOT))
+PKG = ModuleType("_popup_failure_smoke")
+PKG.__path__ = [str(SRC_ROOT / "narwhal3d"), str(REPO_ROOT / "narwhal3d")]
+sys.modules[PKG.__name__] = PKG
+po, pd = patch.object, patch.dict
+NOOP = lambda *a: None  # noqa: E731
+LEAF = [{"label": "leaf", "action": 1}]
+PARENT = [{"label": "parent", "children": [{"label": "bad", "action": 1}]}]
+APP = "narwhal_popup_apply"
+def _win(**kw): return NS(width=1000, height=800, screen=NS(areas=[]), **kw)
 
-popup, native, event, point = fixture.popup, fixture.native, fixture.event, fixture.point
+
+def _path(rel):
+    p = SRC_ROOT / rel
+    return p if p.exists() else REPO_ROOT / rel
 
 
-class RuntimeFailureTests(unittest.TestCase):
-    def setUp(self):
-        self.models = []
-        self.messages = []
-        self.window = NS(width=1000, height=800, screen=NS(areas=[]))
-        self.context = NS(window=self.window)
-        fixture.pkg.ui = NS(_text_width=lambda t, s: len(t) * s,
-                            app_state=NS(log=self.messages.append))
-        fixture.pkg.uiscale = NS(current=lambda: 1)
-        self.registration = patch.object(popup, 'register')
-        self.registration.start()
+def _load(name, rel):
+    path = _path(rel)
+    spec = importlib.util.spec_from_file_location(name, path)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    exec(compile(path.read_text(encoding="utf-8"), str(path), "exec"), mod.__dict__)
+    return mod
+
+
+_load(PKG.__name__ + ".native_textfield", "narwhal3d/native_textfield.py")
+native = _load(PKG.__name__ + ".native_popup", "narwhal3d/native_popup.py")
+popup = _load(PKG.__name__ + ".shell_popup", "narwhal3d/shell_popup.py")
+
+
+def _ev(k, v="PRESS", xy=(0, 0)):
+    return NS(type=k, value=v, mouse_region_x=xy[0], mouse_region_y=xy[1],
+              mouse_x=xy[0], mouse_y=xy[1], shift=False, ctrl=False, alt=False, oskey=False)
+
+
+def _pt(m):
+    r = m.panels[0].row_rects[0]
+    return ((r[0] + r[2]) * 0.5, (r[1] + r[3]) * 0.5)
+
+
+class PopupHostFailureSmokeTests(unittest.TestCase):
+    def _reset(self):
         popup._model = popup._window = None
-        if hasattr(popup, '_failure_releases'):
+        if hasattr(popup, "_failure_releases"):
             popup._failure_releases.clear()
+
+    def setUp(self):
+        self.models, self.messages = [], []
+        self.win = _win()
+        self.ctx = NS(window=self.win, region=NS(type="WINDOW", width=1000, height=800))
+        PKG.ui = NS(_text_width=lambda t, s: len(t) * s, app_state=NS(log=self.messages.append))
+        PKG.uiscale = NS(current=lambda: 1)
+        self.reg = po(popup, "register")
+        self.reg.start()
+        self._reset()
 
     def tearDown(self):
-        for model in self.models:
-            model.dispose()
-        popup._model = popup._window = None
-        if hasattr(popup, '_failure_releases'):
-            popup._failure_releases.clear()
-        self.registration.stop()
+        for m in self.models:
+            m.dispose()
+        self._reset()
+        self.reg.stop()
 
-    def open(self, callback=None, rows=None, context=None):
-        m = popup.open(rows if rows is not None else [
-            {'label': 'parent', 'children': [{'label': 'bad metric', 'action': 1}]}],
-            (100, 600), 'Failure', callback or (lambda *a: None),
-            context=context or self.context)
+    def _err(self, exc, fn, rx=None):
+        with (self.assertRaisesRegex(exc, rx) if rx else self.assertRaises(exc)):
+            fn()
+
+    def _np(self, rows=None, cb=NOOP):
+        m = native.NativePopup((1000, 800), 1.0)
+        self.models.append(m)
+        return m.open(LEAF if rows is None else rows, (100, 500), "T", cb)
+
+    def _open(self, cb=NOOP, rows=None, ctx=None):
+        m = popup.open(PARENT if rows is None else rows, (100, 600), "F", cb, context=ctx or self.ctx)
         self.models.append(m)
         return m
 
-    def send(self, key, value='PRESS', pos=(0, 0), context=None):
+    def _no_escape(self, fn):
         try:
-            return popup.handle_event(event(key, value, pos), context or self.context)
+            return fn()
         except Exception as exc:
-            self.fail('exception escaped command modal: ' + repr(exc))
+            self.fail(f"boundary escaped: {exc!r}")
 
-    def break_metric(self, m):
+    def _send(self, k, v="PRESS", xy=(0, 0), ctx=None):
+        return self._no_escape(lambda: popup.handle_event(_ev(k, v, xy), ctx or self.ctx))
+
+    def _rel(self, k, xy=(0, 0), ctx=None):
+        return self._send(k, "RELEASE", xy, ctx)
+
+    def _break(self, m):
         calls = []
-        def measure(text, size):
-            calls.append(text)
-            if text == 'bad metric':
-                raise LookupError('injected lazy metric failure')
+        def measure(t, s):
+            calls.append(t)
+            if t == "bad":
+                raise LookupError("metric fail")
             return 30
         m.measure = measure
         return calls
 
-    def assert_detached(self, m):
+    def _det(self, m):
         self.assertIsNone(popup._model)
         self.assertFalse(m.is_open)
         self.assertEqual(m.lib.narwhal_popup_destroy(m.handle), 2)
         self.assertEqual(len(self.messages), 1)
-        self.assertIn('not replayed', self.messages[0])
-
-    def test_lazy_keyboard_failure_reports_detaches_and_shields_pending_keys(self):
-        m = self.open()
-        calls = self.break_metric(m)
-        self.assertTrue(self.send('HOME'))  # Deliberately leave its release pending.
-        self.assertTrue(self.send('RIGHT_ARROW'))
-        self.assert_detached(m)
-        self.assertIn('injected lazy metric failure', self.messages[0])
-        self.assertTrue(self.send('HOME', 'RELEASE'))
-        self.assertTrue(self.send('RIGHT_ARROW', 'RELEASE'))
-        self.assertFalse(self.send('RIGHT_ARROW', 'RELEASE'))
-        self.assertFalse(self.send('B'))
-        self.assertEqual(calls.count('bad metric'), 1)
-
-    def test_lazy_mouse_failure_shields_press_and_prior_mouse_key(self):
-        m = self.open()
-        pos = point(m)
-        self.assertTrue(self.send('BUTTON7MOUSE', pos=pos))
-        self.break_metric(m)
-        self.assertTrue(self.send('LEFTMOUSE', pos=pos))
-        self.assert_detached(m)
-        for key in ('BUTTON7MOUSE', 'LEFTMOUSE'):
-            self.assertTrue(self.send(key, 'RELEASE', pos))
-            self.assertFalse(self.send(key, 'RELEASE', pos))
-
-    def test_hover_failure_does_not_invent_guard(self):
-        m = self.open()
-        self.break_metric(m)
-        self.assertTrue(self.send('MOUSEMOVE', 'NOTHING', point(m)))
-        self.assert_detached(m)
-        self.assertFalse(self.send('LEFTMOUSE', 'RELEASE'))
-
-    def test_callback_replacement_then_raise_is_preserved_exactly_once(self):
-        calls = []
-        def callback(*args):
-            calls.append(args)
-            self.open(rows=[{'label': 'replacement', 'action': 2}])
-            raise LookupError('callback after replacement')
-        m = self.open(callback, [{'label': 'activate', 'action': 1}])
-        self.send('HOME')
-        self.assertTrue(self.send('RET'))
-        replacement = self.models[-1]
-        self.assertIs(popup._model, replacement)
-        self.assertTrue(replacement.is_open)
-        self.assertFalse(m.is_open)
-        self.assertEqual(calls, [(1, None)])
-        self.assertEqual(len(self.messages), 1)
-        popup.close()
-        self.assertTrue(self.send('HOME', 'RELEASE'))
-        self.assertTrue(self.send('RET', 'RELEASE'))
-        self.assertFalse(self.send('B'))
-
-    def test_callback_raise_without_replacement_keeps_release_shield(self):
-        def callback(*args):
-            raise LookupError('callback failed')
-        m = self.open(callback, [{'label': 'activate', 'action': 1}])
-        self.send('HOME')
-        self.assertTrue(self.send('RET'))
-        self.assert_detached(m)
-        self.assertTrue(self.send('RET', 'RELEASE'))
-        self.assertFalse(self.send('B'))
-
-    def test_resize_failure_is_inside_event_boundary(self):
-        m = self.open()
-        self.send('HOME')
-        with patch.object(m, 'resize', side_effect=OSError('resize failed')):
-            self.assertTrue(self.send('LEFTMOUSE'))
-        self.assert_detached(m)
-        self.assertTrue(self.send('HOME', 'RELEASE'))
-        self.assertTrue(self.send('LEFTMOUSE', 'RELEASE'))
-
-    def test_draw_failure_preserves_native_guards_before_disposal(self):
-        m = self.open(rows=[{'label': 'leaf', 'action': 1}])
-        # Include direct native input: the shell must read Rust's guards, not
-        # maintain a second normal-operation keyboard/mouse state machine.
-        m.handle_event(event('HOME'))
-        m.handle_event(event('LEFTMOUSE', 'PRESS', point(m)))
-        self.context.region = NS(type='WINDOW', width=1000, height=800)
-        with patch.dict(sys.modules, {'blf': NS(), 'gpu': NS(), 'bpy': NS(context=self.context)}), \
-                patch.object(m, 'resize', side_effect=OSError('draw resize failed')):
-            try:
-                popup._draw_current()
-            except Exception as exc:
-                self.fail('exception escaped draw handler: ' + repr(exc))
-        self.assert_detached(m)
-        self.assertTrue(self.send('HOME', 'RELEASE'))
-        self.assertTrue(self.send('LEFTMOUSE', 'RELEASE'))
-        self.assertFalse(self.send('B'))
-
-    def test_window_draw_failure_and_callback_replacement(self):
-        m = self.open()
-        m.handle_event(event('HOME'))
-        with patch.dict(sys.modules, {'bpy': NS(context=self.context)}), \
-                patch.object(popup, 'draw', side_effect=OSError('window paint failed')):
-            try:
-                popup._draw_window()
-            except Exception as exc:
-                self.fail('exception escaped window draw handler: ' + repr(exc))
-        self.assert_detached(m)
-        self.assertTrue(self.send('HOME', 'RELEASE'))
+        self.assertIn("not replayed", self.messages[0])
         self.messages.clear()
-        m = self.open()
-        def draw(*args):
-            self.open(rows=[{'label': 'replacement', 'action': 1}])
-            raise OSError('paint callback replaced popup')
-        with patch.dict(sys.modules, {'bpy': NS(context=self.context)}), \
-                patch.object(popup, 'draw', side_effect=draw):
+
+    def test_native_adapter_faults_payload_gc_guards_and_legacy_refusal(self):
+        eq, ok, no, err, rel, opn, np_ = self.assertEqual, self.assertTrue, self.assertFalse, self._err, self._rel, self._open, self._np
+        drv = _load("_popup_gui_policy_smoke", "spike/test_ui_core_popup_gui.py")
+        with pd(sys.modules, {"fcntl": NS()}), po(sys, "argv", ["t", "--legacy"]), po(drv.tempfile, "mkdtemp") as mk:
+            err(ValueError, drv.launch, "--legacy was retired")
+            mk.assert_not_called()
+        with po(native, "library", return_value=None):
+            err(RuntimeError, lambda: native.model((1000, 800), 1, None), "required native")
+        calls = []
+        m = np_([{"label": "dis", "action": 1, "enabled": False}, {"label": "sub", "children": [{"label": "ok", "action": 2}]}], lambda *a: calls.append(a))
+        rows_ref = m.panels[0].rows
+        m.handle_event(_ev("MOUSEMOVE", "NOTHING", _pt(m)))
+        self.assertIs(m.panels[0].rows, rows_ref)
+        m.handle_event(_ev("HOME"))
+        eq(m.panels[0].selected, 0)
+        w0 = m.panels[0].rect
+        m.resize((300, 200))
+        self.assertNotEqual(m.panels[0].rect, w0)
+        m.handle_event(_ev("RET"))
+        eq(calls, [(None, "dis: not implemented yet")])
+        h = m.handle
+        m.dispose()
+        eq(m.lib.narwhal_popup_destroy(h), 2)
+        m2 = np_()
+        orig = m2.lib.narwhal_popup_apply
+        def corrupt(*a):
+            rc = orig(*a)
+            C.cast(a[-2], C.POINTER(native.Reply)).contents.panels = 65
+            return rc
+        with po(m2.lib, APP, side_effect=corrupt):
+            err(RuntimeError, lambda: m2.handle_event(_ev("HOME")), "invalid popup reply")
+        err(RuntimeError, lambda: m2.handle_event(_ev("LEFTMOUSE")), "not replayed")
+        m3 = np_()
+        h3, orig3 = m3.handle, m3.lib.narwhal_popup_apply
+        with po(m3.lib, APP, side_effect=lambda *a: (orig3(*a), (_ for _ in ()).throw(OSError("ffi")))):
+            err(OSError, lambda: m3.handle_event(_ev("HOME")), "ffi")
+        eq(m3.lib.narwhal_popup_destroy(h3), 2)
+        m4 = np_()
+        m4.measure = lambda *a: (m4.dispose(), 10.0)[1]
+        err(RuntimeError, lambda: m4.open([], (0, 0), "R", NOOP), "recursive popup disposal")
+        obj = type("P", (), {})()
+        ref, m5 = weakref.ref(obj), np_([{"label": "x", "action": obj}])
+        del obj
+        m5.close()
+        gc.collect()
+        self.assertIsNone(ref())
+        other = NS(window=_win(other=True))
+        a = opn(rows=[])
+        a.handle_event(_ev("BUTTON7MOUSE"))
+        b = opn(rows=[])
+        no(a.is_open)
+        b.close()
+        ok(rel("BUTTON7MOUSE"))
+        b.open([], (0, 0), "", NOOP)
+        b.handle_event(_ev("PEN"))
+        opn(rows=[], ctx=other).close()
+        no(rel("PEN") or rel("PEN", ctx=other))
+        prev = opn(rows=LEAF)
+        PKG.ui = NS(_text_width=lambda t, s: (_ for _ in ()).throw(LookupError("font")), app_state=NS(log=self.messages.append))
+        err(LookupError, lambda: popup.open([], (100, 500), "", NOOP, context=NS(window=None), window_size=(1000, 800)), "font")
+        self.assertIs(popup._model, prev)
+        ok(prev.is_open)
+
+    def test_shell_popup_failure_escrow_all_boundaries(self):
+        ok, no, eq, send, rel, opn, det = self.assertTrue, self.assertFalse, self.assertEqual, self._send, self._rel, self._open, self._det
+        H, R, L = "HOME", "RIGHT_ARROW", "LEFTMOUSE"
+        m = opn()
+        calls = self._break(m)
+        ok(send(H) and send(R))
+        det(m)
+        ok(rel(H) and rel(R))
+        no(rel(R) or send("B"))
+        eq(calls.count("bad"), 1)
+        m = opn()
+        self._break(m)
+        ok(send("MOUSEMOVE", "NOTHING", _pt(m)))
+        det(m)
+        no(rel(L))
+        cb_calls = []
+        def cb_repl(*a):
+            cb_calls.append(a)
+            opn(rows=[{"label": "repl", "action": 2}])
+            raise LookupError("after replace")
+        m = opn(cb_repl, LEAF)
+        send(H)
+        ok(send("RET"))
+        self.assertIs(popup._model, self.models[-1])
+        ok(self.models[-1].is_open and not m.is_open)
+        eq(cb_calls, [(1, None)])
+        popup.close()
+        ok(rel(H) and rel("RET"))
+        self.messages.clear()
+        m = opn(lambda *a: (_ for _ in ()).throw(LookupError("cb")), LEAF)
+        send(H)
+        ok(send("RET"))
+        det(m)
+        ok(rel("RET") and not send("B"))
+        m = opn(rows=LEAF)
+        send(H)
+        with po(m, "resize", side_effect=OSError("rsz")):
+            ok(send(L))
+        det(m)
+        ok(rel(H) and rel(L))
+        m = opn(rows=LEAF)
+        pos = _pt(m)
+        send(L, xy=pos)
+        with po(m, "resize", side_effect=OSError("rel")):
+            ok(rel(L, pos))
+        det(m)
+        no(rel(L, pos))
+        m = opn(rows=LEAF)
+        m.handle_event(_ev(H))
+        with pd(sys.modules, {"blf": NS(), "gpu": NS(), "bpy": NS(context=self.ctx)}), po(m, "resize", side_effect=OSError("drw")):
+            self._no_escape(popup._draw_current)
+        det(m)
+        ok(rel(H))
+        m = opn()
+        m.handle_event(_ev(H))
+        with pd(sys.modules, {"bpy": NS(context=self.ctx)}), po(popup, "draw", side_effect=OSError("wdrw")):
+            self._no_escape(popup._draw_window)
+        det(m)
+        ok(rel(H))
+        m = opn()
+        def draw_repl(*a):
+            opn(rows=LEAF)
+            raise OSError("wrepl")
+        with pd(sys.modules, {"bpy": NS(context=self.ctx)}), po(popup, "draw", side_effect=draw_repl):
             popup._draw_window()
         self.assertIs(popup._model, self.models[-1])
-        self.assertTrue(popup.is_open())
-        self.assertFalse(m.is_open)
-        self.assertEqual(len(self.messages), 1)
-
-    def test_close_failure_keeps_guards(self):
-        m = self.open()
-        m.handle_event(event('HOME'))
-        with patch.object(m, 'close', side_effect=OSError('dismiss failed')):
+        ok(popup.is_open() and not m.is_open)
+        popup.close()
+        self.messages.clear()
+        m = opn()
+        send(H)
+        orig, seen = m.lib.narwhal_popup_apply, []
+        with po(m.lib, APP, side_effect=lambda *a: (seen.append(1), orig(*a), (_ for _ in ()).throw(OSError("tx")))):
+            ok(send("A"))
+        det(m)
+        eq(len(seen), 1)
+        ok(rel(H) and rel("A"))
+        m = opn()
+        self._break(m)
+        send(H)
+        send(R)
+        opn(rows=[])
+        popup.close()
+        other = NS(window=_win(other=True))
+        no(rel(H, ctx=other))
+        ok(rel(H))
+        opn(rows=[], ctx=other)
+        popup.close()
+        no(rel(R, ctx=other))
+        self.messages.clear()
+        m = opn()
+        m.handle_event(_ev(H))
+        with po(m, "close", side_effect=OSError("cls")):
             popup.close()
-        self.assert_detached(m)
-        self.assertTrue(self.send('HOME', 'RELEASE'))
-        self.assertFalse(self.send('B'))
+        det(m)
+        ok(rel(H))
+        m = opn()
+        self._break(m)
+        PKG.ui.app_state.log = lambda *_: (_ for _ in ()).throw(OSError("log"))
+        with patch("sys.stderr", new_callable=io.StringIO) as serr:
+            send(H)
+            ok(send(R))
+        self.assertIn("metric fail", serr.getvalue())
+        p4 = popup.open([], (0, 0), "", NOOP, window_size=(1000, 800))
+        self.models.append(p4)
+        with pd(sys.modules, {"bpy": NS(types=NS())}):
+            popup.unregister()
+        no(p4.is_open)
 
-    def test_failed_release_is_not_guarded_a_second_time(self):
-        m = self.open(rows=[{'label': 'leaf', 'action': 1}])
-        pos = point(m)
-        self.send('LEFTMOUSE', pos=pos)
-        with patch.object(m, 'resize', side_effect=OSError('release resize failed')):
-            self.assertTrue(self.send('LEFTMOUSE', 'RELEASE', pos))
-        self.assert_detached(m)
-        self.assertFalse(self.send('LEFTMOUSE', 'RELEASE', pos))
-
-    def test_native_failure_after_mutation_cannot_reach_picker_or_replay(self):
-        m = self.open()
-        self.send('HOME')
-        original = m.lib.narwhal_popup_apply
-        calls = []
-        def fail(*args):
-            calls.append(1)
-            original(*args)
-            raise OSError('transport failed after mutation')
-        with patch.object(m.lib, 'narwhal_popup_apply', side_effect=fail):
-            self.assertTrue(self.send('A'))
-        self.assert_detached(m)
-        self.assertEqual(len(calls), 1)
-        self.assertTrue(self.send('HOME', 'RELEASE'))
-        self.assertTrue(self.send('A', 'RELEASE'))
-        self.assertFalse(self.send('B'))
-
-    def test_failed_guards_survive_same_window_reopen_not_other_window(self):
-        m = self.open()
-        self.break_metric(m)
-        self.send('HOME')
-        self.send('RIGHT_ARROW')
-        self.open(rows=[])
-        popup.close()
-        other = NS(window=NS(width=1000, height=800, screen=NS(areas=[]), other=True))
-        self.assertFalse(self.send('HOME', 'RELEASE', context=other))
-        self.assertTrue(self.send('HOME', 'RELEASE'))
-        self.open(rows=[], context=other)
-        popup.close()
-        self.assertFalse(self.send('RIGHT_ARROW', 'RELEASE', context=other))
-
-    def test_report_failure_cannot_disable_input(self):
-        m = self.open()
-        self.break_metric(m)
-        fixture.pkg.ui.app_state.log = lambda *_: (_ for _ in ()).throw(OSError('log failed'))
-        with patch('sys.stderr', new_callable=io.StringIO) as stderr:
-            self.send('HOME')
-            self.assertTrue(self.send('RIGHT_ARROW'))
-        self.assertIn('injected lazy metric failure', stderr.getvalue())
-        self.assertIsNone(popup._model)
-        self.assertFalse(self.send('B'))
-
-
-class TreeBoundsTests(unittest.TestCase):
-    def test_bound_checked_before_copy_and_consumption_is_bounded(self):
+    def test_tree_bounds_flat_and_nested_pre_copy(self):
         for nested in (False, True):
             copied, pulled = [], []
             class Row:
-                def keys(self):
-                    copied.append(1)
-                    return ['label']
-                def __getitem__(self, key):
-                    return 'leaf'
+                def keys(self): copied.append(1); return ["label"]
+                def __getitem__(self, k): return "leaf"
             def rows():
                 for i in range(native.MAX_ROWS + 2):
                     pulled.append(i)
-                    if i == native.MAX_ROWS + 1:
-                        raise AssertionError('unbounded iterable consumption')
+                    if i == native.MAX_ROWS + 1: raise AssertionError("unbounded")
                     yield Row()
-            source = [{'label': 'parent', 'children': rows()}] if nested else rows()
-            with self.assertRaisesRegex(ValueError, '65536'):
-                native._tree(source)
-            budget = native.MAX_ROWS - int(nested)
-            self.assertEqual(len(copied), budget)
-            self.assertEqual(len(pulled), budget + 1)
+            src = [{"label": "p", "children": rows()}] if nested else rows()
+            self._err(ValueError, lambda src=src: native._tree(src), "65536")
+            b = native.MAX_ROWS - int(nested)
+            self.assertEqual((len(copied), len(pulled)), (b, b + 1))
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     unittest.main()

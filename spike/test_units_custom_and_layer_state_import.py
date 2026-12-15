@@ -528,7 +528,6 @@ class CustomUnitsAndLayerStateHostTests(unittest.TestCase):
             ("project", "narwhal3d/project.py"),
             ("extend", "narwhal3d/extend.py"),
             ("named_cplanes", "narwhal3d/named_cplanes.py"),
-            ("isolate_state", "narwhal3d/isolate_state.py"),
             ("selection_state", "narwhal3d/selection_state.py"),
             ("grid_settings", "narwhal3d/grid_settings.py"),
             ("alias_table", "narwhal3d/alias_table.py"),

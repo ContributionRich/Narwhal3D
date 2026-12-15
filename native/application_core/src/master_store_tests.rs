@@ -284,3 +284,165 @@ fn snapshot_equality_sees_entries_recipes_and_bindings() {
     assert_eq!(store.snapshots_equal(first, grown), Ok(false));
     assert_eq!(store.snapshots_equal(first, grown + 9), Err(ABSENT));
 }
+
+#[test]
+fn rollback_token_restores_exact_entries_and_bindings_then_rust_frees_it() {
+    let (mut store, g) = store_with("m-a", b"exact-a");
+    store.bind_object(&A, b"m-a", g).unwrap();
+    let token = store.rollback_take().unwrap();
+    assert_eq!(store.open_rollbacks(), 1);
+    // The command changes the document: a new master, A rebound, the old one collected.
+    let (g2, _) = store.put(b"m-b", b"exact-b", b"TopoDS_Solid").unwrap();
+    store.bind_object(&A, b"m-b", g2).unwrap();
+    store.drop_key(b"m-a", g).unwrap();
+    // A failed command rolls back by named keys and objects.
+    assert_eq!(store.rollback_restore(token, false, b"m-a", &A), Ok((1, 1)));
+    assert_eq!(store.read(b"m-a", 0, g).unwrap(), b"exact-a");
+    assert_eq!(store.object_master(&A).unwrap().1, g);
+    // A history route never restores or releases a rollback token.
+    assert_eq!(store.release(token), Err(ROLLBACK_SCOPE));
+    assert!(store.is_rollback(token));
+    assert_eq!(
+        store.rollback_restore(token, true, b"m-a", &[]),
+        Err(INVALID)
+    );
+    assert_eq!(
+        store.rollback_restore(token, false, b"", &A[..15]),
+        Err(INVALID)
+    );
+    assert_eq!(store.rollback_release(token), Ok(1));
+    assert_eq!(store.stats().1, 0, "Rust freed the capture");
+    assert_eq!(store.rollback_restore(token, true, b"", &[]), Err(ABSENT));
+    assert_eq!(store.rollback_release(token), Err(ABSENT));
+    // A history snapshot is not a rollback token.
+    let held = store.snapshot().unwrap();
+    assert_eq!(
+        store.rollback_restore(held, true, b"", &[]),
+        Err(ROLLBACK_SCOPE)
+    );
+    assert_eq!(store.rollback_release(held), Err(ABSENT));
+}
+
+#[test]
+fn rollback_whole_and_scopes_close_their_nested_scopes() {
+    let (mut store, g) = store_with("m-a", b"a");
+    store.bind_object(&A, b"m-a", g).unwrap();
+    let outer = store.rollback_take().unwrap();
+    store.unbind_object(&A).unwrap();
+    store.drop_key(b"m-a", g).unwrap();
+    let inner = store.rollback_take().unwrap();
+    let leaked = store.rollback_take().unwrap();
+    store.put(b"m-c", b"c", b"T").unwrap();
+    assert_eq!(store.rollback_restore(outer, true, b"", &[]), Ok((1, 0)));
+    assert_eq!(
+        store.object_master(&A).unwrap().1,
+        g,
+        "whole restores bindings"
+    );
+    // Closing `inner` frees `leaked` too (never released by the host), not `outer`.
+    assert_eq!(store.rollback_release(inner), Ok(2));
+    assert!(store.is_rollback(outer) && !store.is_rollback(leaked));
+    assert_eq!(store.rollback_restore(leaked, true, b"", &[]), Err(ABSENT));
+    assert_eq!(store.rollback_release(outer), Ok(1));
+    assert_eq!((store.open_rollbacks(), store.stats().1), (0, 0));
+}
+
+#[test]
+fn rollback_scopes_are_bounded() {
+    let mut store = Store::default();
+    for _ in 0..MAX_ROLLBACKS {
+        store.rollback_take().unwrap();
+    }
+    assert_eq!(store.rollback_take(), Err(LIMIT));
+}
+
+#[test]
+fn only_the_binding_owner_derives_bindings_and_ids_parse_exactly() {
+    let (mut store, generation) = store_with("m-a", b"exact");
+    let (g2, _) = store.put(b"m-b", b"other", b"TopoDS_Solid").unwrap();
+    let one = object_id_of("00000000-0000-0000-0000-000000000001").unwrap();
+    let two = object_id_of("ffffffff-0000-0000-0000-0000000000a2").unwrap();
+    assert_eq!(two[0], 0xff);
+    assert_eq!(two[15], 0xa2);
+    let handle =
+        |s: &Store, id: ObjectId| s.object_master(&id).ok().map(|(k, g)| (k.to_string(), g));
+    let rows = [(one, "m-a"), (two, "m-a")];
+    assert_eq!(
+        store.document_published(7, &rows, &[]),
+        Ok((0, 0)),
+        "no owner named yet"
+    );
+    store.set_binding_owner(7);
+    assert_eq!(
+        store.document_published(8, &rows, &[]),
+        Ok((0, 0)),
+        "another owner"
+    );
+    assert_eq!(store.document_published(0, &rows, &[]), Ok((0, 0)));
+    assert_eq!(store.document_published(7, &rows, &[]), Ok((2, 0)));
+    assert_eq!(handle(&store, one), Some(("m-a".into(), generation)));
+    // Republishing the same witness changes nothing (and copies nothing).
+    let before = store.snapshot().unwrap();
+    assert_eq!(store.document_published(7, &rows, &[]), Ok((0, 0)));
+    let after = store.snapshot().unwrap();
+    assert!(store.snapshots_equal(before, after).unwrap());
+    // An in-place edit names a NEW key: rebinds to its live generation.
+    assert_eq!(
+        store.document_published(7, &[(one, "m-b")], &[]),
+        Ok((1, 0))
+    );
+    assert_eq!(handle(&store, one), Some(("m-b".into(), g2)));
+    // No key, or a key that is not live: unbound, never a guessed handle.
+    assert_eq!(
+        store.document_published(7, &[(one, ""), (two, "m-gone")], &[]),
+        Ok((0, 2))
+    );
+    assert_eq!(handle(&store, one), None);
+    assert_eq!(handle(&store, two), None);
+    // Absent objects unbind; duplicates count once.
+    store.document_published(7, &rows, &[]).unwrap();
+    assert_eq!(store.document_published(7, &[], &[one, one]), Ok((0, 1)));
+    assert_eq!(handle(&store, one), None);
+    assert!(handle(&store, two).is_some());
+    store.registry_owner_closed(8);
+    assert_eq!(
+        store.document_published(7, &[], &[two]),
+        Ok((0, 1)),
+        "only its own close"
+    );
+    // Re-naming the same owner keeps its bindings; another owner starts from none.
+    store.document_published(7, &rows, &[]).unwrap();
+    store.set_binding_owner(7);
+    assert!(
+        handle(&store, one).is_some(),
+        "re-claiming dropped the bindings"
+    );
+    store.set_binding_owner(9);
+    assert_eq!(
+        (handle(&store, one), handle(&store, two)),
+        (None, None),
+        "another document kept them"
+    );
+    store.set_binding_owner(7);
+    store.document_published(7, &rows, &[]).unwrap();
+    store.registry_owner_closed(7);
+    assert_eq!(
+        handle(&store, one),
+        None,
+        "a closed holder's bindings outlived it"
+    );
+    assert_eq!(
+        store.document_published(7, &rows, &[]),
+        Ok((0, 0)),
+        "closed owner"
+    );
+    for bad in [
+        "",
+        "00000000-0000-0000-0000-000000000000",
+        "0000000000000000000000000000000001",
+        "00000000-0000-0000-0000-00000000000g",
+        "00000000+0000-0000-0000-000000000001",
+    ] {
+        assert_eq!(object_id_of(bad), None, "{bad}");
+    }
+}

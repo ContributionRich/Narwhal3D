@@ -286,6 +286,70 @@ check('**AI diagnostics' not in br.format_report(11,'t','bug','AI stopped',[]),
       'ordinary reports contain no AI trace when not opted in')
 check('AI diagnostics' in br.github_body(ai_entry),'native structural AI diagnostics survive user-reviewed GitHub formatting')
 
+# --- #363 native text-layout activation: kerning parity, scale epoch reset, fail-closed stale epoch ---
+ntl = importlib.import_module("narwhal3d.native_text_layout")
+
+
+def _kerning_measure(text):
+    total = 10.0 * len(text)
+    total -= 9.0 * text.count("AV")
+    return total
+
+
+k_text = "AVAVAV next"
+per_char_w = sum(_kerning_measure(ch) for ch in "AVAVAV")
+host_w = _kerning_measure("AVAVAV")
+k_st = br.ReportState(text=k_text, focus=True)
+k_box = (0.0, 0.0, 60.0, 200.0)  # inner width at scale 1.0 = 60 - 20 = 40.0
+k_view = br.text_view(k_st, k_box, _kerning_measure, scale=1.0)
+check(per_char_w > 40.0 and host_w <= 40.0 and k_view["spans"] == [(0, 7), (7, 11)],
+      "kerning pair wrap point differs from per-char sum and matches host substring width",
+      f"spans={k_view['spans']}")
+k_sess = k_view["session"]
+cb_after_first = k_sess.stats().callback_count
+# Second redraw at same epoch hits Rust cache with 0 new host callbacks
+k_view2 = br.text_view(k_st, k_box, _kerning_measure, scale=1.0)
+check(k_sess.stats().callback_count == cb_after_first and k_sess.stats().cache_hits > 0,
+      "repeated redraw at the same epoch serves cached substring metrics with 0 new callbacks",
+      f"cb {cb_after_first} -> {k_sess.stats().callback_count}")
+# Interface-scale change advances epoch and invalidates cache; stale view/epoch fails closed
+resets_before = k_sess.stats().epoch_resets
+k_view_scaled = br.text_view(k_st, k_box, _kerning_measure, scale=2.0)
+check(k_view_scaled["epoch"] != k_view["epoch"]
+      and k_sess.stats().epoch_resets == resets_before + 1,
+      "interface-scale change advances TextMetricEpoch and resets cache")
+stale_rejected = False
+try:
+    br.index_at_point(k_st, k_view, k_view["x0"] + 5.0, k_view["top"] - 5.0, _kerning_measure)
+except ntl.StaleMetricEpochError:
+    stale_rejected = True
+check(stale_rejected, "stale view/epoch fails closed with StaleMetricEpochError")
+
+# Mutating field_of(st) directly advances live Rust text_revision in TextMetricEpoch
+rev_before = k_view_scaled["epoch"].text_revision
+br.field_of(k_st).insert("!")
+k_st.text = br.field_of(k_st).text
+k_view_edited = br.text_view(k_st, k_box, _kerning_measure, scale=2.0)
+check(k_view_edited["epoch"].text_revision > rev_before,
+      "mutating field_of(st) advances live TextMetricEpoch.text_revision",
+      f"{rev_before} -> {k_view_edited['epoch'].text_revision}")
+
+# HiDPI (scale=2.0): text_view -> key('down', scale=2.0) -> click(view=view) preserves epoch
+hi_st = br.ReportState(text="first line\nsecond line", focus=True)
+hi_lay = br.layout((0, 0, 400, 1200), scale=2.0)
+hi_view = br.text_view(hi_st, hi_lay["box"], _kerning_measure, scale=2.0)
+br.field_of(hi_st).set_caret(2)
+hi_did_key = br.key(hi_st, "down", measure=_kerning_measure, width=hi_view["width"], scale=2.0)
+hi_did_click = br.click(
+    hi_st, hi_lay,
+    hi_view["x0"] + 15.0, hi_view["top"] - 0.5 * hi_view["line_h"],
+    view=hi_view, measure=_kerning_measure,
+)
+check(hi_did_key == "moved" and hi_did_click == "focus"
+      and hi_view["session"].epoch == hi_view["epoch"]
+      and hi_view["epoch"].dpi_scale == 2.0,
+      "HiDPI scale=2.0 text_view -> key('down') -> click preserves epoch without StaleMetricEpochError")
+
 failed = [r for r in results if not r[0]]
 for ok, label, detail in results:
     print(f"  {'PASS' if ok else 'FAIL'}  {label}" + (f"  -- {detail}" if not ok else ""))

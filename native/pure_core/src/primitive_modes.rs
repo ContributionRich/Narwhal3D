@@ -19,9 +19,13 @@ pub const OK: i32 = 0;
 pub const ERR_SHORT: i32 = 1;
 pub const ERR_INVALID: i32 = -1;
 pub const ERR_DEGENERATE: i32 = -2;
+pub const ERR_DEGENERATE_SIDE: i32 = -3;
 
 /// Number of `f64` values in the serialized output frame.
 pub const FRAME_LEN: usize = 13;
+
+/// Number of `f64` values in serialized rectangle corners (`4 * 3`).
+pub const RECT_CORNERS_LEN: usize = 12;
 
 /// OURS: Conservative point-count admission cap for `FitPoints` to bound memory
 /// and runtime on malformed or hostile inputs.
@@ -616,10 +620,83 @@ fn read_vec3(ptr: *const f64) -> Option<[f64; 3]> {
     Some([slice[0], slice[1], slice[2]])
 }
 
-fn validate_out_and_overlaps(
+/// Solve `Rectangle` / `Plane` `EdgeMidpoint` mode: given the midpoint `M` of
+/// the first edge, an endpoint `E` of that edge, a location `S` on the opposite
+/// side, and the active CPlane basis `(plane_xaxis, plane_yaxis)`, return the
+/// four world-space corners `[P0, P1, P2, P3]` in order around the rectangle.
+///
+/// OURS (#450): Project both the half-edge `E - M` and the side offset `S - M`
+/// into the active CPlane `(x, y)` plane so rotated and non-World CPlanes
+/// rotate the corners cleanly while preserving `M`'s elevation. The first edge
+/// spans `P0 = M - h` to `P1 = M + h` (full length `2 * |h|`). The width vector
+/// `w` is the in-plane component of `S - M` perpendicular to `u = h / |h|`,
+/// giving `P2 = M + h + w` and `P3 = M - h + w`.
+///
+/// Refuses with:
+/// - `ERR_INVALID` on non-finite coordinates;
+/// - `ERR_DEGENERATE` on a degenerate CPlane basis or zero-length half-edge (`|h| <= EPS`);
+/// - `ERR_DEGENERATE_SIDE` when `S` lies on the edge line (`|w| <= EPS * |s|.max(1.0)`).
+pub fn solve_rect_edge_midpoint(
+    midpoint: [f64; 3],
+    edge_end: [f64; 3],
+    side_point: [f64; 3],
+    plane_xaxis: [f64; 3],
+    plane_yaxis: [f64; 3],
+) -> Result<[[f64; 3]; 4], i32> {
+    if !all_finite3(midpoint)
+        || !all_finite3(edge_end)
+        || !all_finite3(side_point)
+        || !all_finite3(plane_xaxis)
+        || !all_finite3(plane_yaxis)
+    {
+        return Err(ERR_INVALID);
+    }
+    let Some(z) = normalize3(cross3(plane_xaxis, plane_yaxis)) else {
+        return Err(ERR_DEGENERATE);
+    };
+    let Some((x, y, _z)) = frame_from_normal(z, Some(plane_xaxis), Some(plane_yaxis)) else {
+        return Err(ERR_DEGENERATE);
+    };
+
+    let raw_h = sub3(edge_end, midpoint);
+    let hu = dot3(raw_h, x);
+    let hv = dot3(raw_h, y);
+    let h = add3(scale3(x, hu), scale3(y, hv));
+    let h_len = norm3(h);
+    if !h_len.is_finite() || h_len <= EPS {
+        return Err(ERR_DEGENERATE);
+    }
+    let u = scale3(h, 1.0 / h_len);
+
+    let raw_s = sub3(side_point, midpoint);
+    let su = dot3(raw_s, x);
+    let sv = dot3(raw_s, y);
+    let s = add3(scale3(x, su), scale3(y, sv));
+    let s_len = norm3(s);
+    if !s_len.is_finite() {
+        return Err(ERR_INVALID);
+    }
+    let w = sub3(s, scale3(u, dot3(s, u)));
+    let w_len = norm3(w);
+    if !w_len.is_finite() || w_len <= EPS * s_len.max(1.0) {
+        return Err(ERR_DEGENERATE_SIDE);
+    }
+
+    let p0 = sub3(midpoint, h);
+    let p1 = add3(midpoint, h);
+    let p2 = add3(p1, w);
+    let p3 = add3(p0, w);
+    if !all_finite3(p0) || !all_finite3(p1) || !all_finite3(p2) || !all_finite3(p3) {
+        return Err(ERR_DEGENERATE);
+    }
+    Ok([p0, p1, p2, p3])
+}
+
+fn validate_out_and_overlaps_n(
     inputs: &[(*const f64, usize)],
     out: *mut f64,
     out_len: usize,
+    min_len: usize,
 ) -> Result<(), i32> {
     if !raw_span_is_valid(out.cast_const(), out_len) {
         return Err(ERR_INVALID);
@@ -632,13 +709,88 @@ fn validate_out_and_overlaps(
             return Err(ERR_INVALID);
         }
     }
-    if out_len < FRAME_LEN {
+    if out_len < min_len {
         return Err(ERR_SHORT);
     }
     if out.is_null() {
         return Err(ERR_INVALID);
     }
     Ok(())
+}
+
+fn validate_out_and_overlaps(
+    inputs: &[(*const f64, usize)],
+    out: *mut f64,
+    out_len: usize,
+) -> Result<(), i32> {
+    validate_out_and_overlaps_n(inputs, out, out_len, FRAME_LEN)
+}
+
+/// C ABI wrapper for [`solve_rect_edge_midpoint`].
+///
+/// Writes 12 `f64` values `[p0x, p0y, p0z, p1x, p1y, p1z, p2x, p2y, p2z, p3x, p3y, p3z]`
+/// on success (`OK`), and writes nothing on any error.
+///
+/// # Safety
+/// `midpoint`, `edge_end`, `side_point`, `plane_x`, and `plane_y` must each reference
+/// 3 initialized `f64` values; `out` must reference `out_len` writable `f64` slots
+/// disjoint from all input spans.
+#[cfg_attr(feature = "c-abi", no_mangle)]
+pub unsafe extern "C" fn narwhal_pure_core_rect_edge_midpoint_v1(
+    midpoint: *const f64,
+    edge_end: *const f64,
+    side_point: *const f64,
+    plane_x: *const f64,
+    plane_y: *const f64,
+    out: *mut f64,
+    out_len: usize,
+) -> i32 {
+    if let Err(code) = validate_out_and_overlaps_n(
+        &[
+            (midpoint, 3),
+            (edge_end, 3),
+            (side_point, 3),
+            (plane_x, 3),
+            (plane_y, 3),
+        ],
+        out,
+        out_len,
+        RECT_CORNERS_LEN,
+    ) {
+        return code;
+    }
+    let (Some(m), Some(e), Some(s), Some(px), Some(py)) = (
+        read_vec3(midpoint),
+        read_vec3(edge_end),
+        read_vec3(side_point),
+        read_vec3(plane_x),
+        read_vec3(plane_y),
+    ) else {
+        return ERR_INVALID;
+    };
+    match solve_rect_edge_midpoint(m, e, s, px, py) {
+        Ok(corners) => {
+            let flat: [f64; RECT_CORNERS_LEN] = [
+                corners[0][0],
+                corners[0][1],
+                corners[0][2],
+                corners[1][0],
+                corners[1][1],
+                corners[1][2],
+                corners[2][0],
+                corners[2][1],
+                corners[2][2],
+                corners[3][0],
+                corners[3][1],
+                corners[3][2],
+            ];
+            unsafe {
+                std::ptr::copy_nonoverlapping(flat.as_ptr(), out, RECT_CORNERS_LEN);
+            }
+            OK
+        }
+        Err(code) => code,
+    }
 }
 
 unsafe fn write_frame(out: *mut f64, frame: PrimitiveFrame) -> i32 {
@@ -1213,5 +1365,238 @@ mod tests {
             )
         };
         assert_eq!(rc_s_overlap, ERR_INVALID);
+    }
+
+    #[test]
+    fn rect_edge_midpoint_world_top_positive_and_negative_side() {
+        let px = [1.0, 0.0, 0.0];
+        let py = [0.0, 1.0, 0.0];
+
+        let corners =
+            solve_rect_edge_midpoint([0.0, 0.0, 0.0], [5.0, 0.0, 0.0], [2.0, 3.0, 0.0], px, py)
+                .expect("world top positive side");
+        assert!(approx3(corners[0], [-5.0, 0.0, 0.0], 1e-12));
+        assert!(approx3(corners[1], [5.0, 0.0, 0.0], 1e-12));
+        assert!(approx3(corners[2], [5.0, 3.0, 0.0], 1e-12));
+        assert!(approx3(corners[3], [-5.0, 3.0, 0.0], 1e-12));
+
+        let neg =
+            solve_rect_edge_midpoint([0.0, 0.0, 0.0], [5.0, 0.0, 0.0], [2.0, -3.0, 0.0], px, py)
+                .expect("world top negative side");
+        assert!(approx3(neg[0], [-5.0, 0.0, 0.0], 1e-12));
+        assert!(approx3(neg[1], [5.0, 0.0, 0.0], 1e-12));
+        assert!(approx3(neg[2], [5.0, -3.0, 0.0], 1e-12));
+        assert!(approx3(neg[3], [-5.0, -3.0, 0.0], 1e-12));
+    }
+
+    #[test]
+    fn rect_edge_midpoint_rotated_cplane_30_deg() {
+        let angle = std::f64::consts::FRAC_PI_6; // 30 degrees about Z
+        let (s, c) = angle.sin_cos();
+        let px = [c, s, 0.0];
+        let py = [-s, c, 0.0];
+        let m = [0.0, 0.0, 0.0];
+        let e = [5.0 * px[0], 5.0 * px[1], 0.0];
+        let side = [2.0 * px[0] + 3.0 * py[0], 2.0 * px[1] + 3.0 * py[1], 0.0];
+
+        let corners = solve_rect_edge_midpoint(m, e, side, px, py).expect("rotated CPlane");
+        let exp = [
+            [-5.0 * px[0], -5.0 * px[1], 0.0],
+            [5.0 * px[0], 5.0 * px[1], 0.0],
+            [5.0 * px[0] + 3.0 * py[0], 5.0 * px[1] + 3.0 * py[1], 0.0],
+            [-5.0 * px[0] + 3.0 * py[0], -5.0 * px[1] + 3.0 * py[1], 0.0],
+        ];
+        for i in 0..4 {
+            assert!(approx3(corners[i], exp[i], 1e-12));
+        }
+    }
+
+    #[test]
+    fn rect_edge_midpoint_preserves_midpoint_elevation() {
+        let px = [1.0, 0.0, 0.0];
+        let py = [0.0, 1.0, 0.0];
+        let corners =
+            solve_rect_edge_midpoint([0.0, 0.0, 5.0], [5.0, 0.0, 10.0], [2.0, 3.0, -4.0], px, py)
+                .expect("elevation preservation");
+        assert!(approx3(corners[0], [-5.0, 0.0, 5.0], 1e-12));
+        assert!(approx3(corners[1], [5.0, 0.0, 5.0], 1e-12));
+        assert!(approx3(corners[2], [5.0, 3.0, 5.0], 1e-12));
+        assert!(approx3(corners[3], [-5.0, 3.0, 5.0], 1e-12));
+    }
+
+    #[test]
+    fn rect_edge_midpoint_rejects_degenerate_and_non_finite() {
+        let px = [1.0, 0.0, 0.0];
+        let py = [0.0, 1.0, 0.0];
+        // Zero-length edge (E == M)
+        assert_eq!(
+            solve_rect_edge_midpoint([1.0, 2.0, 0.0], [1.0, 2.0, 0.0], [1.0, 5.0, 0.0], px, py),
+            Err(ERR_DEGENERATE)
+        );
+        // Side point on the edge line
+        assert_eq!(
+            solve_rect_edge_midpoint([0.0, 0.0, 0.0], [5.0, 0.0, 0.0], [9.0, 0.0, 0.0], px, py),
+            Err(ERR_DEGENERATE_SIDE)
+        );
+        // Degenerate CPlane basis
+        assert_eq!(
+            solve_rect_edge_midpoint([0.0, 0.0, 0.0], [5.0, 0.0, 0.0], [2.0, 3.0, 0.0], px, px),
+            Err(ERR_DEGENERATE)
+        );
+        // Non-finite inputs
+        assert_eq!(
+            solve_rect_edge_midpoint(
+                [f64::NAN, 0.0, 0.0],
+                [5.0, 0.0, 0.0],
+                [2.0, 3.0, 0.0],
+                px,
+                py
+            ),
+            Err(ERR_INVALID)
+        );
+        assert_eq!(
+            solve_rect_edge_midpoint(
+                [0.0, 0.0, 0.0],
+                [5.0, 0.0, 0.0],
+                [2.0, f64::INFINITY, 0.0],
+                px,
+                py
+            ),
+            Err(ERR_INVALID)
+        );
+    }
+
+    #[test]
+    fn ffi_rect_edge_midpoint_safety_and_zero_writes_on_error() {
+        let m = [0.0, 0.0, 0.0];
+        let e = [5.0, 0.0, 0.0];
+        let s = [2.0, 3.0, 0.0];
+        let px = [1.0, 0.0, 0.0];
+        let py = [0.0, 1.0, 0.0];
+
+        // Short buffer with MaybeUninit -> ERR_SHORT
+        let mut short_buf = [MaybeUninit::<f64>::uninit(); RECT_CORNERS_LEN - 1];
+        let rc_short = unsafe {
+            narwhal_pure_core_rect_edge_midpoint_v1(
+                m.as_ptr(),
+                e.as_ptr(),
+                s.as_ptr(),
+                px.as_ptr(),
+                py.as_ptr(),
+                short_buf.as_mut_ptr().cast::<f64>(),
+                short_buf.len(),
+            )
+        };
+        assert_eq!(rc_short, ERR_SHORT);
+
+        // Valid MaybeUninit output buffer -> OK with exact corners
+        let mut out_buf = [MaybeUninit::<f64>::uninit(); RECT_CORNERS_LEN];
+        let rc_ok = unsafe {
+            narwhal_pure_core_rect_edge_midpoint_v1(
+                m.as_ptr(),
+                e.as_ptr(),
+                s.as_ptr(),
+                px.as_ptr(),
+                py.as_ptr(),
+                out_buf.as_mut_ptr().cast::<f64>(),
+                out_buf.len(),
+            )
+        };
+        assert_eq!(rc_ok, OK);
+        let vals: [f64; RECT_CORNERS_LEN] =
+            std::array::from_fn(|i| unsafe { out_buf[i].assume_init() });
+        assert!(approx3(
+            [vals[0], vals[1], vals[2]],
+            [-5.0, 0.0, 0.0],
+            1e-12
+        ));
+        assert!(approx3([vals[3], vals[4], vals[5]], [5.0, 0.0, 0.0], 1e-12));
+        assert!(approx3([vals[6], vals[7], vals[8]], [5.0, 3.0, 0.0], 1e-12));
+        assert!(approx3(
+            [vals[9], vals[10], vals[11]],
+            [-5.0, 3.0, 0.0],
+            1e-12
+        ));
+
+        // Null pointer rejection + zero writes on error
+        let sentinel = [42.25f64; RECT_CORNERS_LEN];
+        let mut guarded = sentinel;
+        let rc_null_in = unsafe {
+            narwhal_pure_core_rect_edge_midpoint_v1(
+                std::ptr::null(),
+                e.as_ptr(),
+                s.as_ptr(),
+                px.as_ptr(),
+                py.as_ptr(),
+                guarded.as_mut_ptr(),
+                guarded.len(),
+            )
+        };
+        assert_eq!(rc_null_in, ERR_INVALID);
+        assert_eq!(guarded, sentinel);
+
+        let rc_null_out = unsafe {
+            narwhal_pure_core_rect_edge_midpoint_v1(
+                m.as_ptr(),
+                e.as_ptr(),
+                s.as_ptr(),
+                px.as_ptr(),
+                py.as_ptr(),
+                std::ptr::null_mut(),
+                RECT_CORNERS_LEN,
+            )
+        };
+        assert_eq!(rc_null_out, ERR_INVALID);
+
+        // Non-finite input -> ERR_INVALID, zero writes
+        let bad_e = [f64::NAN, 0.0, 0.0];
+        let rc_nan = unsafe {
+            narwhal_pure_core_rect_edge_midpoint_v1(
+                m.as_ptr(),
+                bad_e.as_ptr(),
+                s.as_ptr(),
+                px.as_ptr(),
+                py.as_ptr(),
+                guarded.as_mut_ptr(),
+                guarded.len(),
+            )
+        };
+        assert_eq!(rc_nan, ERR_INVALID);
+        assert_eq!(guarded, sentinel);
+
+        // Degenerate input -> ERR_DEGENERATE_SIDE, zero writes
+        let col_s = [7.0, 0.0, 0.0];
+        let rc_deg = unsafe {
+            narwhal_pure_core_rect_edge_midpoint_v1(
+                m.as_ptr(),
+                e.as_ptr(),
+                col_s.as_ptr(),
+                px.as_ptr(),
+                py.as_ptr(),
+                guarded.as_mut_ptr(),
+                guarded.len(),
+            )
+        };
+        assert_eq!(rc_deg, ERR_DEGENERATE_SIDE);
+        assert_eq!(guarded, sentinel);
+
+        // Overlapping input/output -> ERR_INVALID, zero writes
+        let mut shared = [7.0f64; RECT_CORNERS_LEN];
+        shared[0] = 0.0;
+        shared[3] = 5.0;
+        let before = shared;
+        let rc_overlap = unsafe {
+            narwhal_pure_core_rect_edge_midpoint_v1(
+                shared.as_ptr(),
+                shared.as_ptr().add(3),
+                s.as_ptr(),
+                px.as_ptr(),
+                py.as_ptr(),
+                shared.as_mut_ptr(),
+                shared.len(),
+            )
+        };
+        assert_eq!(rc_overlap, ERR_INVALID);
+        assert_eq!(shared, before);
     }
 }

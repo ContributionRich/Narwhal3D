@@ -317,6 +317,11 @@ def rotate_frame(plane, axis_dir, angle):
 #: AutoReset is off by default, so a rotated widget keeps its turned orientation.
 DEFAULT_AUTORESET = False
 
+#: OURS: neither the command page nor the Gumball options page gives a default for
+#: "Rotate View Around Gumball"; off by default so orbit matches the usual view centre
+#: until the user opts in.
+DEFAULT_ROTATE_VIEW_AROUND = False
+
 #: OURS: within this angle of the view direction an axis points (almost) straight at
 #: the viewer, so its arrow and scale handle project onto the widget origin -- see
 #: `axis_faces_viewer`. The help states no threshold.
@@ -774,7 +779,7 @@ EXTRUDE_PLANE = "extrude_plane"
 #: face's outward normal and extrudes it inward/outward via exact push/pull.
 EXTRUDE_SCALE = "extrude_scale"
 #: All implemented Gumball extrude drag modes.
-EXTRUDE_MODES = frozenset({EXTRUDE_AXIS, EXTRUDE_PLANE, EXTRUDE_SCALE})
+EXTRUDE_MODES = frozenset({EXTRUDE_AXIS, EXTRUDE_PLANE, EXTRUDE_SCALE, EXTRUDE_OPEN})
 
 
 def mode_is_implemented(mode):
@@ -784,8 +789,6 @@ def mode_is_implemented(mode):
 
 def mode_not_implemented_message(mode, kind=None):
     """Explain an unavailable Narwhal Gumball mode without substituting behavior."""
-    if mode == EXTRUDE_OPEN:
-        return "Gumball: Ctrl-drag Open Extrude from the dot is not implemented yet"
     if mode == EXTRUDE_BOTH:
         return "Gumball: Shift-drag Both Sides from the dot is not implemented yet"
     if mode == EXTRUDE:
@@ -1502,7 +1505,7 @@ MENU_ENTRIES = (
     ("Snappy Dragging", "snappy", True),
     ("Smooth Dragging", "smooth", True),
     ("Merge faces after extrude", "merge_faces", False),
-    ("Rotate View Around Gumball", "rotate_view_around", False),
+    ("Rotate View Around Gumball", "rotate_view_around", True),
     ("Drag Strength", "drag_strength", True),
     ("Settings...", "settings", False),
 )
@@ -1663,7 +1666,7 @@ TOOLTIPS = {
     ORIGIN: ("Drag to move freely",
              "Tap Alt while dragging to copy"),
     EXTRUDE_HANDLE: ("Drag to extrude along the axis",
-                     "Ctrl Open Extrude - not implemented yet",
+                     "Ctrl to extrude open along the axis",
                      "Shift Both Sides - not implemented yet"),
     MENU: ("Click to open the Gumball menu",),
 }

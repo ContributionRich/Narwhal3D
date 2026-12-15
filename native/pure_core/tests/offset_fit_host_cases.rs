@@ -88,9 +88,9 @@ fn f64_slice_le_bytes(vals: &[f64]) -> Vec<u8> {
     out
 }
 
-#[test]
-fn frozen_offset_fit_witnesses_match_linux_capture() {
-    let text = include_str!("fixtures/offset_fit_witnesses.txt");
+/// Replays every row of a frozen offset fixture; returns (rows, fits, no-fits, refusals,
+/// the fits' aggregate bits).
+fn replay(text: &str, declined: &[usize]) -> (usize, usize, usize, usize, Vec<u8>) {
     let mut rows = 0usize;
     let mut ok_rows = 0usize;
     let mut no_fit_rows = 0usize;
@@ -136,6 +136,15 @@ fn frozen_offset_fit_witnesses_match_linux_capture() {
                 &mut out_dev,
             )
         };
+        if declined.contains(&idx) {
+            // The retired Python route went on with a zero tangent here; Rust declines by
+            // name, and nothing is written.
+            assert_eq!(rc, 1, "row {idx}: expected the named decline");
+            assert!(out_cvs.iter().all(|&v| v == -9.0) && out_dev == -9.0);
+            assert_eq!(out_counts, [7, 7]);
+            rows += 1;
+            continue;
+        }
         assert_eq!(rc, expected_rc, "witness row {idx}: status mismatch");
 
         if expected_rc == 0 {
@@ -191,6 +200,13 @@ fn frozen_offset_fit_witnesses_match_linux_capture() {
         }
         rows += 1;
     }
+    (rows, ok_rows, no_fit_rows, refused_rows, aggregate_bits)
+}
+
+#[test]
+fn frozen_offset_fit_witnesses_match_linux_capture() {
+    let text = include_str!("fixtures/offset_fit_witnesses.txt");
+    let (rows, ok_rows, no_fit_rows, refused_rows, aggregate_bits) = replay(text, &[]);
 
     assert_eq!(rows, 10);
     assert_eq!(ok_rows, 4);
@@ -200,6 +216,28 @@ fn frozen_offset_fit_witnesses_match_linux_capture() {
         sha256_hex(&aggregate_bits),
         "547ef461308f11b3af3535e52025b6f2a8db303a8dd1730e132b9b8baa9e2ac6"
     );
+}
+
+/// Row 253 (the doubled-control-point fixture: three coincident control points, where
+/// neither derivative defines a tangent).
+const DECLINED_ROWS: [usize; 1] = [253];
+
+/// Every curve the retired `spike/test_offset_fit.py` routed (100 smooth random curves, seed
+/// 20261124; 150 random curves with corners, cusps and kinked seams, seed 20261125; and its
+/// fixtures, including a doubled control point and a zero first derivative at the start,
+/// which take openNURBS's l'Hopital tangent), with the retired Python route's answer on
+/// rhino3dm 8.35.0 Linux x86_64, bit for bit.
+#[test]
+fn frozen_python_route_answers_match_on_random_curves() {
+    let text = include_str!("fixtures/offset_fit_random_linux.txt");
+    let (rows, ok_rows, no_fit_rows, refused_rows, _) = replay(text, &DECLINED_ROWS);
+    assert_eq!(rows, 258);
+    assert_eq!(ok_rows, 115);
+    assert_eq!(
+        no_fit_rows, 24,
+        "25 no-fits, less row 253, which is declined"
+    );
+    assert_eq!(refused_rows, 118);
 }
 
 #[test]

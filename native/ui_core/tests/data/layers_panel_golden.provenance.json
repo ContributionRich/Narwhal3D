@@ -1,0 +1,13 @@
+{
+  "capture": "pre-retirement Python outputs executed from HEAD narwhal3d/rightpanel.py before Rust port (#374)",
+  "command": "python capture_layers_panel_golden (pre-retirement narwhal3d/rightpanel.py)",
+  "fixture_bytes": 20291,
+  "fixture_path": "native/ui_core/tests/data/layers_panel_golden.json",
+  "fixture_sha256": "47f2ab99057fd4dabeb73aeec026eef747a1cf66e0599e075e8200d70d7fd7c2",
+  "issue": 374,
+  "source_commit": "dd82ccdd5a8a218df8fe0ed691bbb8f0d7853f61",
+  "sources": {
+    "narwhal3d/rightpanel.py": "859165a30ab26f1afa0ea3c4405e460583ebb4c4e59c05cb2d29342dac0292be",
+    "narwhal3d/ui.py": "37275007b924c1718db535f52d72fce2c821babe0e8d6e1fd1a8ba64df1972be"
+  }
+}

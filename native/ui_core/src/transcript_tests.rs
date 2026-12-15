@@ -263,3 +263,77 @@ fn transcript_clone_and_last_command() {
         );
     }
 }
+#[test]
+fn command_history_ring_search_and_clear_contract() {
+    // 500-line ring cap: oldest drops at 501, keeping line1..=line500.
+    let mut ring = Transcript::new(500, true, false);
+    for i in 0..501 {
+        ring.append(vec![cp(&format!("line{i}"))]).unwrap();
+    }
+    assert_eq!(ring.lines.len(), 500);
+    assert_eq!(&*ring.lines[0], &cp("line1"));
+    assert_eq!(&*ring.lines[499], &cp("line500"));
+    assert!(ring.search(&cp("line0")).unwrap().is_empty());
+
+    // Small cap and duplicate-entry overwrite preserve ring order.
+    let mut small = Transcript::new(3, true, false);
+    for i in 0..5 {
+        small.append(vec![cp(&format!("c{i}"))]).unwrap();
+    }
+    assert_eq!(
+        small.range(0, small.lines.len() as i64, 1).unwrap(),
+        vec![&cp("c2")[..], &cp("c3")[..], &cp("c4")[..]]
+    );
+    let mut dup = Transcript::new(2, true, false);
+    dup.append(vec![cp("a"), cp("b"), cp("a")]).unwrap();
+    assert_eq!(
+        dup.range(0, dup.lines.len() as i64, 1).unwrap(),
+        vec![&cp("b")[..], &cp("a")[..]]
+    );
+
+    // Trailing CR/LF stripped, tail ranges, case-insensitive search, empty needle refused.
+    let mut hist = Transcript::new(10, true, false);
+    hist.append(vec![cp("_Line\n"), cp("_Circle\r")]).unwrap();
+    assert_eq!(
+        hist.range(0, hist.lines.len() as i64, 1).unwrap(),
+        vec![&cp("_Line")[..], &cp("_Circle")[..]]
+    );
+    hist.prune(hist.lines.len()).unwrap();
+    assert!(hist.lines.is_empty());
+    hist.append(vec![
+        cp("_Line 0,0,0 1,1,0"),
+        cp("_Circle 5,5 10"),
+        cp("_Line 0,0,0 -1,0,0"),
+        cp("_SelNone"),
+    ])
+    .unwrap();
+    assert_eq!(hist.range(4, 4, 1).unwrap().len(), 0);
+    assert_eq!(hist.range(3, 4, 1).unwrap(), vec![&cp("_SelNone")[..]]);
+    assert_eq!(
+        hist.range(2, 4, 1).unwrap(),
+        vec![&cp("_Line 0,0,0 -1,0,0")[..], &cp("_SelNone")[..]]
+    );
+    assert_eq!(hist.search(&cp("line")).unwrap(), vec![0, 2]);
+    assert_eq!(hist.search(&cp("LINE")).unwrap(), vec![0, 2]);
+    assert_eq!(hist.search(&cp("circle")).unwrap(), vec![1]);
+    assert_eq!(hist.search(&cp("0,0,0")).unwrap(), vec![0, 2]);
+    assert_eq!(hist.search(&cp("SelNone")).unwrap(), vec![3]);
+    assert!(hist.search(&cp("zzz")).unwrap().is_empty());
+    assert_eq!(hist.search(&[]), Err(1));
+
+    // Search indices re-index after ring eviction.
+    let mut reindex = Transcript::new(2, true, false);
+    reindex.append(vec![cp("_Line")]).unwrap();
+    reindex.append(vec![cp("_Box")]).unwrap();
+    reindex.append(vec![cp("_Line")]).unwrap();
+    assert_eq!(reindex.search(&cp("Line")).unwrap(), vec![1]);
+
+    // Clear drops every line and leaves the buffer usable again.
+    hist.prune(hist.lines.len()).unwrap();
+    assert!(hist.lines.is_empty());
+    hist.append(vec![cp("again")]).unwrap();
+    assert_eq!(
+        hist.range(0, hist.lines.len() as i64, 1).unwrap(),
+        vec![&cp("again")[..]]
+    );
+}

@@ -42,6 +42,16 @@ pub(crate) enum Request {
         history: u64,
         payload: u64,
     },
+    TakeMasters {
+        history: u64,
+        payload: u64,
+        #[serde(default, deserialize_with = "nullable")]
+        rollback: Option<u64>,
+    },
+    PayloadMasters {
+        history: u64,
+        payload: u64,
+    },
     Begin {
         history: u64,
         name: String,
@@ -133,6 +143,8 @@ impl Request {
             | Self::Info { history }
             | Self::RegisterPayload { history }
             | Self::DropPayload { history, .. }
+            | Self::TakeMasters { history, .. }
+            | Self::PayloadMasters { history, .. }
             | Self::Begin { history, .. }
             | Self::Capture { history, .. }
             | Self::End { history }
@@ -217,6 +229,9 @@ pub(crate) enum Output {
     Garbage {
         payloads: Vec<u64>,
     },
+    Masters {
+        masters: Option<u64>,
+    },
 }
 #[derive(Serialize)]
 pub(crate) struct Header {
@@ -269,6 +284,10 @@ struct History {
     payloads: HashMap<u64, usize>,
     garbage: BTreeSet<u64>,
     pending: Option<Pending>,
+    /// Payload -> exact master capture (`master_store` snapshot) this history OWNS.
+    /// Released natively when the payload retires, so a record's masters live exactly
+    /// as long as the record that can restore them.
+    masters: HashMap<u64, u64>,
 }
 #[derive(Default)]
 struct Budget {
@@ -320,6 +339,7 @@ impl Registry {
                 payloads: HashMap::new(),
                 garbage: BTreeSet::new(),
                 pending: None,
+                masters: HashMap::new(),
             };
             let info = Some(h.header());
             self.histories.insert(id, h);
@@ -335,7 +355,10 @@ impl Registry {
             self.budget.payloads -= h.payloads.len();
             self.budget.names -= h.records.values().map(|r| r.name.len()).sum::<usize>();
             self.budget.leases -= h.records.values().map(|r| r.leases).sum::<usize>();
-            self.histories.remove(&id);
+            let h = self.histories.remove(&id).unwrap();
+            for snapshot in h.masters.into_values() {
+                let _ = crate::master_store::release_snapshot(snapshot);
+            }
             return Ok(Reply {
                 result: Output::Null,
                 info: None,
@@ -346,6 +369,62 @@ impl Registry {
             result,
             info: Some(h.header()),
         })
+    }
+}
+/// `restore_masters` statuses beyond the shared `master_store` codes.
+pub const HISTORY_UNKNOWN: i32 = 10;
+pub const PAYLOAD_UNKNOWN: i32 = 11;
+pub const NO_MASTERS: i32 = 12;
+
+impl Registry {
+    /// Undo/Redo restore driven by the history: reinstate, from the exact master
+    /// capture `payload` OWNS, the entries named by `keys` (`\n`-separated, binary,
+    /// never JSON) and then return each object in `objects` (concatenated 16-byte
+    /// UUIDs) to its captured binding. Each list is validated as a whole by the store
+    /// before it changes anything. Returns (entries reinstated, bindings changed).
+    /// No fallback: an unknown history/payload or a payload with no capture refuses.
+    pub(crate) fn restore_masters(
+        &self,
+        history: u64,
+        payload: u64,
+        keys: &[u8],
+        objects: &[u8],
+    ) -> std::result::Result<(u64, u64), i32> {
+        let h = self.histories.get(&history).ok_or(HISTORY_UNKNOWN)?;
+        if !h.payloads.contains_key(&payload) {
+            return Err(PAYLOAD_UNKNOWN);
+        }
+        let capture = *h.masters.get(&payload).ok_or(NO_MASTERS)?;
+        crate::master_store::with_store(|s| {
+            let restored = if keys.is_empty() {
+                0
+            } else {
+                s.restore(capture, Some(keys))?
+            };
+            let changed = if objects.is_empty() {
+                0
+            } else {
+                s.restore_objects(capture, objects)?
+            };
+            Ok((restored, changed))
+        })
+    }
+
+    /// Validate `history`/`payload` exactly as `restore_masters` does and
+    /// return the master capture handle `payload` owns, so a caller can pin
+    /// that capture's bindings (see `binding_restore_delta`). Read-only: an
+    /// unknown history, payload, or payload without masters refuses with
+    /// HISTORY_UNKNOWN / PAYLOAD_UNKNOWN / NO_MASTERS and changes nothing.
+    pub(crate) fn prepare_binding_restore_delta(
+        &self,
+        history: u64,
+        payload: u64,
+    ) -> std::result::Result<u64, i32> {
+        let h = self.histories.get(&history).ok_or(HISTORY_UNKNOWN)?;
+        if !h.payloads.contains_key(&payload) {
+            return Err(PAYLOAD_UNKNOWN);
+        }
+        h.masters.get(&payload).copied().ok_or(NO_MASTERS)
     }
 }
 impl History {
@@ -398,6 +477,12 @@ impl History {
             if *refs == 0 {
                 self.garbage.insert(id);
             }
+        }
+    }
+    fn release_masters(&mut self, payload: u64) {
+        if let Some(snapshot) = self.masters.remove(&payload) {
+            // ABSENT cannot happen: only this history may release an adopted capture.
+            let _ = crate::master_store::release_snapshot(snapshot);
         }
     }
     fn reap(&mut self, id: u64, budget: &mut Budget) {
@@ -456,8 +541,32 @@ impl History {
                 }
                 self.payloads.remove(&payload);
                 self.garbage.remove(&payload);
+                self.release_masters(payload);
                 budget.payloads -= 1;
                 Output::Null
+            }
+            TakeMasters {
+                payload, rollback, ..
+            } => {
+                self.payload(Some(payload))?;
+                if self.masters.contains_key(&payload) {
+                    return Err("masters_attached");
+                }
+                use crate::master_store as ms;
+                let capture = ms::take_for_history(rollback).map_err(|code| match code {
+                    ms::ABSENT => "masters_rollback_closed",
+                    ms::ROLLBACK_SCOPE => "masters_not_rollback",
+                    ms::LIMIT => "masters_limit",
+                    _ => "masters_unavailable",
+                })?;
+                self.masters.insert(payload, capture);
+                Output::Null
+            }
+            PayloadMasters { payload, .. } => {
+                self.payload(Some(payload))?;
+                Output::Masters {
+                    masters: self.masters.get(&payload).copied(),
+                }
             }
             Begin { name, .. } => {
                 name_check(&name)?;
@@ -768,6 +877,7 @@ impl History {
                 for id in payloads {
                     self.garbage.remove(&id);
                     self.payloads.remove(&id);
+                    self.release_masters(id);
                     budget.payloads -= 1;
                 }
                 Output::Null

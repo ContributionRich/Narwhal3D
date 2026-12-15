@@ -1,31 +1,22 @@
 #!/usr/bin/env python3
-"""Free-form offsets fitted in Rust: the same fit, bit for bit, on the platforms measured.
+"""Free-form offsets fitted in Rust: the host adapter and its refusals.
 
 Run with the bundled runtime (it carries rhino3dm):
   scripts/run_suite.sh spike/test_offset_fit.py
 
 `offset._compact_offset` hands a free-form `NurbsCurve`'s `Encode()` record to Rust
 (native/pure_core/src/offset.rs and offset_boundary.rs, through `native_nearest.offset_fit`).
-Rust runs the Python route's smooth interpolate-and-check loop, and its boundary-preserving fit
-for a C0 corner, a cusp or a kinked closed seam, with openNURBS's Evaluate, EvTangent,
-EvCurvature, Trim, line-line intersection, SetDomain, IsValid and IsClosed (eb92af3) ported.
-Parity is checked on the packed bytes of every control point, knot and deviation against
-`offset._python_compact_offset`, and on its refusals. Rust leaves a degenerate tangent to the
-Python route, so those offsets keep the Python route's results too. The route needs a platform in
-`native_nearest.OFFSET_QUALIFIED_PLATFORMS` (Linux x86-64, where this suite measures it) AND
-the loaded rhino3dm passing the parity check on the witness curves. Malformed calls go to the
-export in a child process, so an abort fails a check.
+That is the only route: the Python twin is retired, and its answers on every curve this
+suite used to compare (250 random curves and the fixtures) are frozen, bit for bit, in
+native/pure_core/tests/offset_fit_host_cases.rs. This suite checks what only the host can:
+the adapter builds the fit Rust returns (including one larger than its first buffers), each
+refusal reaches the Offset command by name and is never fitted another way, and a missing
+library is an error, not a fallback.
 """
-import base64
 import importlib.util
-import json
 import math
 import os
-import platform
-import random
-import subprocess
 import sys
-import time
 import types
 
 import rhino3dm as r3
@@ -53,9 +44,9 @@ for name in ("cplane", "nurbs_data", "native_nearest", "offset"):
     load(name)
 native = sys.modules["narwhal3d.native_nearest"]
 off = sys.modules["narwhal3d.offset"]
-bridge = load("bridge")
 checks = []
 Z = (0.0, 0.0, 1.0)
+P = r3.Point3d
 
 
 def check(ok, label):
@@ -63,213 +54,45 @@ def check(ok, label):
     print(f"  {'ok  ' if ok else 'FAIL'} {label}")
 
 
-def bits(result):
-    if result is None:
-        return None
-    if result.curve is None:
-        return ("refused", result.warning)
-    return native._offset_bits(result.curve, result.max_deviation)
+def true_offset_error(curve, fit, distance, samples=2000):
+    """Independent pointwise error against C(t) + distance * unit(Z x T(t))."""
+    d, f = curve.Domain, fit.Domain
+    worst = 0.0
+    for i in range(samples + 1):
+        u = i / samples
+        t = d.T0 + (d.T1 - d.T0) * u
+        p, v = curve.PointAt(t), curve.TangentAt(t)
+        length = math.hypot(v.X, v.Y)
+        if length == 0.0:
+            continue
+        q = fit.PointAt(f.T0 + (f.T1 - f.T0) * u)
+        worst = max(worst, math.dist((p.X - distance * v.Y / length,
+                                      p.Y + distance * v.X / length, p.Z), (q.X, q.Y, q.Z)))
+    return worst
 
 
-def routed(curve, distance, n, tolerance):
-    """(Rust-routed result, whether Rust decided it)."""
+def routed(curve, distance, tolerance):
     before = native._native_offset_calls
-    result = off._compact_offset(curve, distance, n, tolerance)
+    result = off._compact_offset(curve, distance, Z, tolerance)
     return result, native._native_offset_calls == before + 1
 
 
-here = (platform.system().lower(), platform.machine())
-qualified = (sys.platform, platform.machine()) in native.OFFSET_QUALIFIED_PLATFORMS
-
-print("\n-- the route is live where qualified --")
-start = time.perf_counter()
-capability = native.offset_capability(off._python_compact_offset)
-cost = time.perf_counter() - start
-if qualified:
-    check(capability == "qualified",
-          f"{sys.platform}/{platform.machine()} qualifies (one-time parity check {cost * 1e3:.0f} ms)")
-else:
-    check(capability.startswith("not qualified"), f"{capability!r} on an unqualified platform")
-
-
-def random_curve(rng, kind):
-    k = rng.randint(5, 14)
-    if kind == "closed":
-        return r3.NurbsCurve.Create(True, 3, [
-            r3.Point3d(math.cos(2 * math.pi * i / k) * rng.uniform(8, 12),
-                       math.sin(2 * math.pi * i / k) * rng.uniform(8, 12), 0.0)
-            for i in range(k)])
-    z = (lambda: rng.uniform(-1, 1)) if kind == "tilted" else (lambda: 0.0)
-    curve = r3.NurbsCurve.CreateControlPointCurve(
-        [r3.Point3d(i * rng.uniform(5, 12), rng.uniform(-6, 6), z()) for i in range(k)],
-        2 if kind == "degree 2" else 3)
-    if kind == "rational":
-        for i in range(1, len(curve.Points) - 1):
-            p, w = curve.Points[i], rng.uniform(0.5, 2.0)
-            curve.Points[i] = r3.Point4d(p.X * w, p.Y * w, p.Z * w, w)
-    return curve
-
-
-print("\n-- random smooth curves: Rust's fit or no-fit is the Python route's, bit for bit --")
-rng = random.Random(20261124)
-KINDS = ("open", "closed", "rational", "degree 2", "tilted")
-mismatches, decided, left, per_kind = [], 0, 0, {kind: 0 for kind in KINDS}
-rust_s = python_s = 0.0
-for trial in range(100):
-    kind = KINDS[trial % len(KINDS)]
-    curve = random_curve(rng, kind)
-    if rng.random() < 0.5:
-        curve.Domain = r3.Interval(rng.uniform(-50, 0), rng.uniform(1, 80))
-    distance = rng.choice((1.0, -1.0, 0.37, 2.5, -4.2)) * rng.uniform(0.2, 1.5)
-    n = Z if kind != "tilted" else off._unit((rng.uniform(-.1, .1), rng.uniform(-.1, .1), 1.0))
-    tolerance = rng.choice((1e-2, 1e-3, 1e-4))
-    t = time.perf_counter()
-    got, by_rust = routed(curve, distance, n, tolerance)
-    rust_s += time.perf_counter() - t
-    t = time.perf_counter()
-    want = off._python_compact_offset(curve, distance, n, tolerance)
-    python_s += time.perf_counter() - t
-    if bits(got) != bits(want):
-        mismatches.append((trial, kind))
-    if by_rust:
-        decided += 1
-        per_kind[kind] += 1
-    else:
-        left += 1
-check(not mismatches, f"100 random curves give the Python route's bits (mismatches: {mismatches})")
-check(not qualified or (all(per_kind.values()) and left == 0),
-      f"Rust decided {decided} (per kind {per_kind}); {left} went to Python")
-print(f"  Rust route {rust_s * 1e3:.0f} ms, Python route {python_s * 1e3:.0f} ms in total")
-
-print("\n-- random curves with boundaries: Rust's fit or refusal is the Python route's, bit for bit --")
-COVERED = {"fill": 0, "trim": 0, "cusp": 0}
-real_line_piece, real_inner_trim = off._line_piece, off._inner_trim_param
-real_cusps = off._cusp_parameters
-
-
-def counted_line_piece(a, b):
-    COVERED["fill"] += 1
-    return real_line_piece(a, b)
-
-
-def counted_inner_trim(*args):
-    t = real_inner_trim(*args)
-    COVERED["trim"] += t is not None
-    return t
-
-
-def counted_cusps(*args):
-    found = real_cusps(*args)
-    COVERED["cusp"] += len(found)
-    return found
-
-
-def kinked(rng, spread, rational=False):
-    """A cubic of 2-4 pieces joined at triple knots, each turning a little at its corner;
-    a rational one weights the control points between the corners."""
-    pieces = rng.randint(2, 4)
-    pts = [r3.Point3d(i * rng.uniform(3, 4), rng.uniform(-spread, spread), 0.0)
-           for i in range(3 * pieces + 1)]
-    curve = r3.NurbsCurve(3, rational, 4, len(pts))
-    for i, p in enumerate(pts):
-        w = rng.uniform(0.7, 1.4) if rational and i % 3 else 1.0
-        curve.Points[i] = r3.Point4d(p.X * w, p.Y * w, p.Z * w, w)
-    for i, k in enumerate(float(j // 3) for j in range(3, 3 * pieces + 6)):
-        curve.Knots[i] = k
-    return curve
-
-
-def boundary_curve(rng, kind):
-    if kind in ("corner", "wide", "rational corner"):
-        curve = kinked(rng, 0.45 if kind == "wide" else 0.15, kind == "rational corner")
-        return curve, rng.choice((1.0, -1.0)) * rng.uniform(0.3, 1.5)
-    if kind == "cusp":
-        return (r3.NurbsCurve.CreateControlPointCurve(
-            [r3.Point3d(i * 10.0, math.sin(i * rng.uniform(0.5, 0.9)) * rng.uniform(5, 9), 0.0)
-             for i in range(rng.randint(6, 12))], 3),
-            rng.choice((1.0, -1.0)) * rng.uniform(5, 40))
-    k = rng.randint(5, 9)
-    pts = [r3.Point3d(math.cos(2 * math.pi * i / k) * rng.uniform(8, 12),
-                      math.sin(2 * math.pi * i / k) * rng.uniform(8, 12), 0.0) for i in range(k)]
-    return (r3.NurbsCurve.CreateControlPointCurve(pts + pts[:1], 3),
-            rng.choice((1.0, -1.0)) * rng.uniform(0.3, 2.0))
-
-
-rng = random.Random(20261125)
-BOUNDARY_KINDS = ("corner", "wide", "rational corner", "cusp", "kinked seam")
-mismatches, outcomes = [], {}
-rust_s = python_s = 0.0
-off._line_piece, off._inner_trim_param = counted_line_piece, counted_inner_trim
-off._cusp_parameters = counted_cusps
-try:
-    for trial in range(150):
-        kind = BOUNDARY_KINDS[trial % len(BOUNDARY_KINDS)]
-        curve, distance = boundary_curve(rng, kind)
-        if rng.random() < 0.5:
-            curve.Domain = r3.Interval(rng.uniform(-50, 0), rng.uniform(1, 80))
-        tolerance = rng.choice((1e-1, 5e-2, 1e-2, 1e-3))
-        t = time.perf_counter()
-        got, by_rust = routed(curve, distance, Z, tolerance)
-        rust_s += time.perf_counter() - t
-        t = time.perf_counter()
-        want = off._python_compact_offset(curve, distance, Z, tolerance)
-        python_s += time.perf_counter() - t
-        if bits(got) != bits(want):
-            mismatches.append((trial, kind))
-        outcome = ("Rust " if by_rust else "Python ") + (
-            "none" if want is None else "refused" if want.curve is None else "fit")
-        outcomes[outcome] = outcomes.get(outcome, 0) + 1
-finally:
-    off._line_piece, off._inner_trim_param = real_line_piece, real_inner_trim
-    off._cusp_parameters = real_cusps
-check(not mismatches, f"150 random curves give the Python route's bits (mismatches: {mismatches})")
-check(not qualified or (outcomes.get("Rust fit", 0) >= 50 and outcomes.get("Rust refused", 0) >= 30
-                        and sum(v for k, v in outcomes.items() if k.startswith("Python")) <= 3),
-      f"Rust decided the fits and the refusals: {outcomes}")
-check(all(v >= 20 for v in COVERED.values()),
-      f"the Python reference took every corner branch: {COVERED} (straight fills, inner trims, cusps)")
-print(f"  Rust route {rust_s * 1e3:.0f} ms, Python route {python_s * 1e3:.0f} ms in total")
-
-print("\n-- fixtures --")
+print("\n-- fits: the adapter builds the curve Rust returns --")
 smooth = r3.NurbsCurve.Create(True, 3, [
-    r3.Point3d((4 + 0.3 * math.cos(3 * a)) * math.cos(a), (2 + 0.15 * math.sin(2 * a)) * math.sin(a), 0)
+    P((4 + 0.3 * math.cos(3 * a)) * math.cos(a), (2 + 0.15 * math.sin(2 * a)) * math.sin(a), 0)
     for a in (2 * math.pi * i / 14 for i in range(14))])
 for distance in (.25, -.25):
-    got, by_rust = routed(smooth, distance, Z, 1e-3)
-    check(bits(got) == bits(off._python_compact_offset(smooth, distance, Z, 1e-3))
-          and got.curve.IsClosed and (by_rust or not qualified),
-          f"the compact suite's closed cubic at {distance}: a closed fit, the Python route's bits")
-wave = r3.NurbsCurve.CreateControlPointCurve(
-    [r3.Point3d(i * 10.0, math.sin(i * 0.6) * 8.0, 0.0) for i in range(12)], 3)
-got, by_rust = routed(wave, 1.0, Z, 1e-300)
-check(got is None and off._python_compact_offset(wave, 1.0, Z, 1e-300) is None
-      and (by_rust or not qualified), "an unreachable tolerance is no fit, decided in Rust")
-corner = r3.NurbsCurve.CreateControlPointCurve(
-    [r3.Point3d(0, 0, 0), r3.Point3d(3, 2, 0), r3.Point3d(6, 0, 0), r3.Point3d(6, 0, 0),
-     r3.Point3d(6, 0, 0), r3.Point3d(9, 3, 0), r3.Point3d(12, 1, 0)], 3)
-cusped = r3.NurbsCurve.CreateControlPointCurve(
-    [r3.Point3d(i * 10.0, math.sin(i * 0.6) * 8.0, 0.0) for i in range(12)], 3)
+    got, by_rust = routed(smooth, distance, 1e-3)
+    check(by_rust and got.curve is not None and got.curve.IsClosed and got.curve.IsValid
+          and got.max_deviation <= 0.8e-3
+          and true_offset_error(smooth, got.curve, distance) <= 1e-3,
+          f"a closed cubic at {distance}: a closed valid fit within tolerance, from Rust")
 stalled = r3.NurbsCurve.CreateControlPointCurve(
-    [r3.Point3d(0, 0, 0), r3.Point3d(0, 0, 0), r3.Point3d(4, 3, 0), r3.Point3d(9, -1, 0),
-     r3.Point3d(13, 2, 0)], 3)
-for label, curve, distance in (("a doubled control point (a stalled tangent)", corner, 0.3),
-                               ("a zero first derivative at the start", stalled, 0.4)):
-    got, by_rust = routed(curve, distance, Z, 1e-3)
-    check(not by_rust and bits(got) == bits(off._python_compact_offset(curve, distance, Z, 1e-3)),
-          f"{label} goes to the Python route, with its result")
-got, by_rust = routed(cusped, 200.0, Z, 1e-3)
-check((by_rust or not qualified) and bits(got) == bits(off._python_compact_offset(cusped, 200.0, Z, 1e-3)),
-      "an offset past the radius of curvature (cusps) is decided in Rust, with the Python route's result")
-square = r3.NurbsCurve(3, False, 4, 7)
-for i, (x, y) in enumerate(((0, 0), (1, 0), (2, 0), (3, 0), (3, 1), (3, 2), (3, 3))):
-    square.Points[i] = r3.Point4d(x, y, 0.0, 1.0)
-for i, k in enumerate((0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 2.0, 2.0, 2.0)):
-    square.Knots[i] = k
-got, by_rust = routed(square, 0.5, Z, 1e-3)
-want = off._python_compact_offset(square, 0.5, Z, 1e-3)
-check((by_rust or not qualified) and got.curve is None and want.curve is None
-      and got.warning == want.warning == off._BOUNDARY_REFUSAL,
-      "a right-angle corner is refused in Rust with the Python route's warning")
+    [P(0, 0, 0), P(0, 0, 0), P(4, 3, 0), P(9, -1, 0), P(13, 2, 0)], 3)
+got, by_rust = routed(stalled, 0.4, 1e-3)
+check(by_rust and got.curve is not None and got.warning == ""
+      and true_offset_error(stalled, got.curve, 0.4) <= 1e-3,
+      "a zero first derivative at the start takes the l'Hopital tangent and is fitted in Rust")
 zigzag = r3.NurbsCurve(3, False, 4, 181)
 at, heading = (0.0, 0.0), 0.0
 zigzag.Points[0] = r3.Point4d(0.0, 0.0, 0.0, 1.0)
@@ -280,30 +103,73 @@ for piece in range(60):
         zigzag.Points[3 * piece + j + 1] = r3.Point4d(at[0], at[1], 0.0, 1.0)
 for i in range(183):
     zigzag.Knots[i] = float((i + 3) // 3 - 1)
-got, by_rust = routed(zigzag, 1.0, Z, 0.05)
-check((by_rust or not qualified) and len(got.curve.Points) > native.OFFSET_MAX_FIT_CVS
-      and bits(got) == bits(off._python_compact_offset(zigzag, 1.0, Z, 0.05)),
-      f"a fit larger than the first buffers ({len(got.curve.Points)} controls) is fetched again "
-      "at its size")
+got, by_rust = routed(zigzag, 1.0, 0.05)
+check(by_rust and got.curve is not None and len(got.curve.Points) > native.OFFSET_MAX_FIT_CVS
+      and got.curve.IsValid and len(got.curve.Knots) == len(got.curve.Points) + 2
+      and true_offset_error(zigzag, got.curve, 1.0) <= 0.05,
+      f"a fit larger than the first buffers ({len(got.curve.Points) if got and got.curve else 0} "
+      "controls) is fetched again at its size")
+
+print("\n-- refusals reach the command by name, and nothing else is fitted --")
+wave = r3.NurbsCurve.CreateControlPointCurve(
+    [P(i * 10.0, math.sin(i * 0.6) * 8.0, 0.0) for i in range(12)], 3)
+got, by_rust = routed(wave, 1.0, 1e-300)
+check(got is None and by_rust, "an unreachable tolerance is no compact fit, decided in Rust")
+square = r3.NurbsCurve(3, False, 4, 7)
+for i, (x, y) in enumerate(((0, 0), (1, 0), (2, 0), (3, 0), (3, 1), (3, 2), (3, 3))):
+    square.Points[i] = r3.Point4d(x, y, 0.0, 1.0)
+for i, k in enumerate((0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 2.0, 2.0, 2.0)):
+    square.Knots[i] = k
+got, by_rust = routed(square, 0.5, 1e-3)
+check(by_rust and got.curve is None and got.warning == off._BOUNDARY_REFUSAL,
+      "a right-angle corner is refused in Rust with the boundary warning")
+corner = r3.NurbsCurve.CreateControlPointCurve(
+    [P(0, 0, 0), P(3, 2, 0), P(6, 0, 0), P(6, 0, 0), P(6, 0, 0), P(9, 3, 0), P(12, 1, 0)], 3)
+got, by_rust = routed(corner, 0.3, 1e-3)
+check(by_rust and got is not None and got.curve is None and got.warning == native.OFFSET_DECLINED,
+      "three coincident control points (no tangent from either derivative) are refused by name")
+real_polygon = off._offset_control_polygon_approx
+
+
+def no_polygon(*args, **kwargs):
+    raise AssertionError("a named refusal reached the control-polygon fit")
+
+
+off._offset_control_polygon_approx = no_polygon
+try:
+    result = off.curve_offset(corner, 0.3, Z, "Sharp", 1e-3)
+    check(result.curve is None and result.warning == native.OFFSET_DECLINED,
+          "the Offset command reports that refusal and never fits it another way")
+except AssertionError as exc:
+    check(False, str(exc))
+finally:
+    off._offset_control_polygon_approx = real_polygon
 check(off._compact_offset(r3.NurbsCurve.CreateControlPointCurve(
-          [r3.Point3d(0, 0, 0), r3.Point3d(2, 3, 0), r3.Point3d(5, 0, 0)], 1), 1.0, Z, 1e-3) is None,
+          [P(0, 0, 0), P(2, 3, 0), P(5, 0, 0)], 1), 1.0, Z, 1e-3) is None,
       "a degree-1 curve is not a compact offset, as before")
+try:
+    native.offset_fit(wave, 0.0, Z, 1e-3)
+    check(False, "a zero distance is refused before the export")
+except ValueError:
+    check(True, "a zero distance is refused before the export")
 
-print("\n-- bridge.offset_curve: the Offset command's result is unchanged --")
-real = native.offset_fit
-for curve in (wave, smooth):
-    for distance in (0.5, -1.5):
-        a = bridge.offset_curve(curve, distance, tolerance=1e-3)
-        native.offset_fit = lambda *args: None
-        try:
-            b = bridge.offset_curve(curve, distance, tolerance=1e-3)
-        finally:
-            native.offset_fit = real
-        check(bits(a) == bits(b) and a.warning == b.warning,
-              f"{'closed' if curve.IsClosed else 'open'} curve at {distance}: "
-              f"{len(a.curve.Points)} controls, deviation {a.max_deviation:.2e}")
+print("\n-- the library is required: no fallback --")
+real_fn, real_env = native._offset_fn, os.environ.get("NARWHAL_PURE_CORE")
+native._offset_fn = None
+os.environ["NARWHAL_PURE_CORE"] = os.path.join(ROOT, "no-such-library.so")
+try:
+    off._compact_offset(wave, 1.0, Z, 1e-3)
+    check(False, "a missing library raises NativeNearestError")
+except native.NativeNearestError:
+    check(True, "a missing library raises NativeNearestError")
+finally:
+    native._offset_fn = real_fn
+    os.environ["NARWHAL_PURE_CORE"] = real_env
+check(not hasattr(off, "_python_compact_offset") and not hasattr(native, "_offset_parity")
+      and not hasattr(native, "OFFSET_QUALIFIED_PLATFORMS"),
+      "the Python twin, its parity witnesses and its platform gate are retired")
 
-print("\n-- qualification: the probe, the platform set, and the parity check --")
+print("\n-- qualification: the probe --")
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
 import check_pure_core as gate  # noqa: E402
 
@@ -314,54 +180,12 @@ except ValueError as exc:
     identity = str(exc)
 check(identity == gate.PURE_CORE_OFFSET_FIT_IDENTITY,
       "the probe gives the pinned witness fits, and the refusals their pinned statuses")
-for label, bad_path in (("missing library", gate.Path(ROOT) / "no-such-library.so"),):
-    try:
-        gate.probe_pure_core_offset_fit(bad_path)
-        refused = False
-    except ValueError:
-        refused = True
-    check(refused, f"a {label} is refused by the probe")
-libm = next((q for q in ("/lib64/libm.so.6", "/usr/lib64/libm.so.6",
-                         "/usr/lib/x86_64-linux-gnu/libm.so.6") if os.path.isfile(q)), None)
-if sys.platform == "linux" and libm:
-    try:
-        gate.probe_pure_core_offset_fit(gate.Path(libm))
-        refused = False
-    except ValueError:
-        refused = True
-    check(refused, "libm, which lacks the pure-core exports, is refused by the probe")
-check(native.OFFSET_QUALIFIED_PLATFORMS == gate.PURE_CORE_OFFSET_FIT_QUALIFIED_PLATFORMS,
-      "the runtime platform set equals the qualification record in check_pure_core")
-real_platform, real_machine = sys.platform, platform.machine
 try:
-    for plat, machine in (("win32", "AMD64"), ("linux", "aarch64"), ("darwin", "arm64")):
-        sys.platform, platform.machine = plat, (lambda m=machine: m)
-        native._offset_state = None
-        before = native._native_offset_calls
-        check(native.offset_capability(off._python_compact_offset)
-              .startswith(f"not qualified on {plat}/{machine}")
-              and native.offset_fit(wave, 1.0, Z, 0.01, off._python_compact_offset) is None
-              and native._native_offset_calls == before,
-              f"{plat}/{machine} keeps the Python route")
-finally:
-    sys.platform, platform.machine = real_platform, real_machine
-    native._offset_state = None
-
-
-def nudged(curve, distance, normal, tolerance):
-    result = off._python_compact_offset(curve, distance, normal, tolerance)
-    p = result.curve.Points[1]
-    result.curve.Points[1] = r3.Point4d(math.nextafter(p.X, math.inf), p.Y, p.Z, p.W)
-    return result
-
-
-native._offset_state = None
-check("differs" in native.offset_capability(nudged)
-      and native.offset_fit(wave, 1.0, Z, 0.01, nudged) is None,
-      "an SDK that fails the witness parity keeps the Python route")
-native._offset_state = None
-check(native.offset_capability(off._python_compact_offset) == "qualified" or not qualified,
-      "the parity check passes again with the real SDK")
+    gate.probe_pure_core_offset_fit(gate.Path(ROOT) / "no-such-library.so")
+    refused = False
+except ValueError:
+    refused = True
+check(refused, "a missing library is refused by the probe")
 
 passed = sum(ok for ok, _ in checks)
 print(f"\n{passed}/{len(checks)} passed")

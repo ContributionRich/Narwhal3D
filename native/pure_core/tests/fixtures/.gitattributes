@@ -7,3 +7,4 @@ offset_fit_witnesses.txt -whitespace
 surface_offset_witnesses.txt -whitespace
 surface_display_witnesses.txt -whitespace
 planar_area_witnesses.txt -whitespace
+surface_offset_periodic.txt -whitespace

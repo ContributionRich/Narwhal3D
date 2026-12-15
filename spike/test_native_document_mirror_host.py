@@ -194,8 +194,7 @@ try:
                               for o in model.file.Objects),
             "display": sorted(o.name for o in bpy.data.objects),
             "undo": (info["undo_count"], info["redo_count"], info["open_record"]),
-            "created": {k: list(v) for k, v in commands.selection_state._state.get(model, {}).items()
-                        if k in ("created", "batch")},
+            "created": commands.selection_state.created_state(model),
             "sessions": native_command._lib().nc_session_count(),
         }
 

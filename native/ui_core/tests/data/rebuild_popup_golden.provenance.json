@@ -1,0 +1,13 @@
+{
+  "capture": "pre-retirement Python outputs executed from HEAD narwhal3d/rebuild_popup.py and narwhal3d/rebuild.py",
+  "command": "python capture_rebuild_popup_golden.py",
+  "fixture_bytes": 39707,
+  "fixture_path": "native/ui_core/tests/data/rebuild_popup_golden.json",
+  "fixture_sha256": "65e879c75765c2f2320ff4f4d24c067b897caa663c43f009a6e54c65eb912f01",
+  "issue": 376,
+  "source_commit": "dd82ccdd5a8a218df8fe0ed691bbb8f0d7853f61",
+  "sources": {
+    "narwhal3d/rebuild.py": "b47b6c8139484c5a77425a0ab4b3bc2cd6d4d4770f58fab310ba98b126211180",
+    "narwhal3d/rebuild_popup.py": "1010d8615175ce09bb618587cb477b6be3793f6dd1a87b719609a622fdbc44fd"
+  }
+}

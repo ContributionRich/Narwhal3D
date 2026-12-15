@@ -131,6 +131,29 @@ fn cpp_shim_real_rust_abi() {
         lifetime_markers.contains("\"phase\":\"invalidate_refused\",\"status\":5"),
         "{lifetime_markers}"
     );
+    let primary_close = Command::new(&executable)
+        .arg("primary_close")
+        .output()
+        .unwrap();
+    let primary_log = String::from_utf8(primary_close.stderr).unwrap();
+    assert!(primary_close.status.success(), "{primary_log}");
+    let cancelled_pos = primary_log
+        .find("\"phase\":\"queue_cancelled\",\"status\":0,\"value\":4")
+        .expect(&primary_log);
+    let invalidate_pos = primary_log
+        .find("\"phase\":\"invalidate\",\"status\":0")
+        .expect(&primary_log);
+    let teardown_pos = primary_log
+        .find("\"phase\":\"teardown\",\"status\":0")
+        .expect(&primary_log);
+    assert!(
+        cancelled_pos < invalidate_pos && invalidate_pos < teardown_pos,
+        "primary-window close must cancel queued tasks before teardown: {primary_log}"
+    );
+    assert!(
+        !primary_log.contains("error"),
+        "unexpected error marker during primary_close: {primary_log}"
+    );
     let stress = Command::new(&executable).arg("stress").output().unwrap();
     assert!(stress.status.success());
     let bounded = String::from_utf8(stress.stderr).unwrap();

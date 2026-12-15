@@ -28,7 +28,13 @@ pub fn classify(code: &str) -> (&'static str, &'static str) {
         | "resume_document_fingerprint_required"
         | "resume_committed_object_missing"
         | "resume_current_read_required"
-        | "stale_document_revision" => ("stale_context", "refresh_scope"),
+        | "stale_document_revision"
+        | "stale_pin"
+        | "stale_catalog_digest"
+        | "modeling_scope_revision_changed"
+        | "modeling_scope_revoked"
+        | "modeling_scope_context_mismatch"
+        | "turn_intent_changed" => ("stale_context", "refresh_scope"),
         "cancelled" => ("cancelled", "fresh_request"),
         "timeout" => ("timeout", "fresh_request"),
         "turn_budget"
@@ -40,7 +46,12 @@ pub fn classify(code: &str) -> (&'static str, &'static str) {
         | "output_token_limit"
         | "normalized_output_limit"
         | "response_size_limit"
-        | "tool_call_limit" => ("policy_limit", "reduce_scope"),
+        | "tool_call_limit"
+        | "pin_limit"
+        | "modeling_scope_output_limit"
+        | "scope_source_limit"
+        | "scope_replacement_limit"
+        | "scope_operation_limit" => ("policy_limit", "reduce_scope"),
         // Distinct from tool_call_limit: too many calls in ONE reply (split the
         // batch across replies) vs. one call's arguments too large (shrink them).
         "tool_argument_limit" => ("policy_limit", "reduce_arguments"),
@@ -55,9 +66,14 @@ pub fn classify(code: &str) -> (&'static str, &'static str) {
         | "approval_required"
         | "box_approval_required"
         | "resume_reads_not_authorized" => ("permission_denied", "request_consent"),
-        "capsule_authority_forbidden" | "capsule_forbidden_field" => {
-            ("permission_denied", "correct_request")
-        }
+        "capsule_authority_forbidden"
+        | "capsule_forbidden_field"
+        | "tool_not_negotiated"
+        | "modeling_scope_not_authorized"
+        | "modeling_scope_source_denied"
+        | "modeling_scope_replacement_denied"
+        | "modeling_scope_operation_denied" => ("permission_denied", "correct_request"),
+        "inspection_only" => ("permission_denied", "use_normal_turn"),
         "unsupported_tool"
         | "unsupported_response_block"
         | "unsupported_response_field"
@@ -161,12 +177,26 @@ fn operation(op: &str) -> bool {
             | "compatible_short_reasoning"
             | "export_resume_capsule"
             | "resume_from_capsule"
+            | "open_pinned_read"
+            | "begin_pinned_read_page"
+            | "commit_pinned_read_chunk"
+            | "close_pinned_read"
+            | "reconcile_resume_capsule"
+            | "set_tool_subset"
     )
 }
 fn safe_code(code: &str) -> &'static str {
     match code {
         "boolean_requires_airtight_solids" => "boolean_requires_airtight_solids",
         "curve_inspection_unavailable" => "curve_inspection_unavailable",
+        "loft_input_report_unavailable" => "loft_input_report_unavailable",
+        "loft_input_report_context_stale" => "loft_input_report_context_stale",
+        "loft_input_report_stale" => "loft_input_report_stale",
+        "loft_input_report_context_unavailable" => "loft_input_report_context_unavailable",
+        "curve_not_found" => "curve_not_found",
+        "proxy_only_shape_refused" => "proxy_only_shape_refused",
+        "exact_curve_required" => "exact_curve_required",
+        "invalid_loft_input_report_arguments" => "invalid_loft_input_report_arguments",
         "view_framing_unavailable" => "view_framing_unavailable",
         "truncated_response" => "truncated_response",
         "output_token_limit" => "output_token_limit",
@@ -205,6 +235,11 @@ fn safe_code(code: &str) -> &'static str {
         "visual_cancelled" => "visual_cancelled",
         "invalid_viewport_image" => "invalid_viewport_image",
         "tool_result_budget" => "tool_result_budget",
+        "tool_not_negotiated" => "tool_not_negotiated",
+        "stale_catalog_digest" => "stale_catalog_digest",
+        "unknown_tool_name" => "unknown_tool_name",
+        "duplicate_tool_name" => "duplicate_tool_name",
+        "tool_subset_limit" => "tool_subset_limit",
         "context_budget" => "context_budget",
         "turn_budget" => "turn_budget",
         "action_budget" => "action_budget",
@@ -225,6 +260,11 @@ fn safe_code(code: &str) -> &'static str {
         "resume_reads_not_authorized" => "resume_reads_not_authorized",
         "capsule_forbidden_field" => "capsule_forbidden_field",
         "capsule_authority_forbidden" => "capsule_authority_forbidden",
+        "reconcile_invalid_observation" => "reconcile_invalid_observation",
+        "reconcile_invalid_baseline" => "reconcile_invalid_baseline",
+        "reconcile_budget_invalid" => "reconcile_budget_invalid",
+        "reconcile_report_size_budget" => "reconcile_report_size_budget",
+        "invalid_reconciliation_arguments" => "invalid_reconciliation_arguments",
         _ => "local_rejection",
     }
 }
@@ -303,6 +343,7 @@ impl Trace {
                     "compatible_short_reasoning" => "compatible_short_reasoning",
                     "resume_capsule" => "resume_capsule",
                     "resumed" => "resumed",
+                    "resume_reconciliation_report" => "resume_reconciliation_report",
                     _ => "other",
                 };
                 let calls = value["response"]["tool_calls"].as_array();

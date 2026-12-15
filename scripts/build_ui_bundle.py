@@ -9,12 +9,11 @@ from __future__ import annotations
 
 import argparse
 import ast
-import datetime
+import base64
 import hashlib
 import json
 import os
 from pathlib import Path, PurePosixPath
-import re
 import shutil
 import subprocess
 import sys
@@ -24,6 +23,8 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'spike'))
 import memory_bound  # noqa: E402
+sys.path.insert(0, str(ROOT / 'scripts'))
+import source_tools  # noqa: E402
 BLENDER = ROOT / "tools/blender-patched/blender"
 NAME = "Narwhal3D-UI-Designer"
 MAX_FILE = 16 * 1024 * 1024
@@ -44,8 +45,8 @@ ENTRY_POINTS = (
 )
 EXTRA_SOURCE = (
     "blender_patches/app_drawn.patch", "blender_patches/apply_app_drawn.py",
-    "blender_patches/apply_window_overlay.py",
-    "blender_patches/apply_statusbar_height.py",
+    "blender_patches/apply_window_overlay.rs",
+    "blender_patches/apply_statusbar_height.rs",
     "blender_patches/apply_deferred_first_present.py",
     "blender_patches/apply_narwhal3d_branding.py",
     "scripts/build_ui_bundle.py", "scripts/ui_bundle_export.py", "native/source_tools/src/publication.json",
@@ -78,26 +79,40 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def _rust(op, **arguments):
+    try:
+        return source_tools.ui_asset_admission(op, **arguments)
+    except source_tools.AuditError as error:
+        raise ValueError(str(error)) from error
+
+
+def _malformed(op):
+    return ValueError(f"malformed source_tools result for {op}")
+
+
 def safe_name(name):
-    p = PurePosixPath(name)
-    if (not name or name != p.as_posix() or p.is_absolute() or "\\" in name
-            or ":" in name or any(part in ("..", ".") for part in p.parts)
-            or any(part in FORBIDDEN_PARTS or part == ".env" or part.startswith(".env.") for part in p.parts)
-            or p.suffix.lower() in FORBIDDEN_SUFFIXES):
-        raise ValueError(f"unsafe/excluded bundle path: {name}")
-    return p
+    result = _rust("safe_name", name=name)
+    if not isinstance(result, dict) or result.get("ok") is not True:
+        raise _malformed("safe_name")
+    return name
+
+
+def safe_names(names):
+    # One batched request for the whole bulk input; never one process per name.
+    names = [str(name) for name in names]
+    result = _rust("safe_names", names=names)
+    if not isinstance(result, dict) or result.get("ok") is not True \
+            or not isinstance(result.get("names"), list) \
+            or result["names"] != names:
+        raise _malformed("safe_names")
+    return names
 
 
 def read_input(root, rel):
-    safe_name(rel)
-    p = root / rel
-    if any(part.is_symlink() for part in (p, *p.parents) if part != root.parent):
-        raise ValueError(f"symlink input refused: {rel}")
-    if not p.is_file():
-        raise ValueError(f"required input missing: {rel}")
-    if p.stat().st_size > MAX_FILE:
-        raise ValueError(f"oversized input: {rel}")
-    return p.read_bytes()
+    result = _rust("read_input", root=str(root), rel=rel)
+    if not isinstance(result, (bytes, bytearray)):
+        raise _malformed("read_input")
+    return bytes(result)
 
 
 def module_path(root, dotted):
@@ -183,138 +198,72 @@ def source_inventory(root=ROOT):
 
 
 def asset_inventory(root=ROOT):
-    assets = {}
-    for base in ASSET_ROOTS:
-        directory = root / base
-        if not directory.is_dir():
-            raise ValueError(f"required asset directory missing: {base}")
-        for path in sorted(directory.rglob("*")):
-            if path.is_symlink():
-                raise ValueError(f"symlink asset refused: {path.relative_to(root)}")
-            if path.is_dir():
-                continue
-            if path.suffix.lower() not in {".png", ".svg", ".md", ".ttf", ".otf", ".woff", ".woff2"}:
-                raise ValueError(f"unreviewed asset type: {path.relative_to(root)}")
-            rel = path.relative_to(root).as_posix()
-            assets[rel] = read_input(root, rel)
-    for rel in ("launch/narwhal3d.png", "blender_patches/narwhal3d_app_icon.svg"):
-        assets[rel] = read_input(root, rel)
-    # Catch deletion of even unused tracked artwork, not just icons in the data.
-    if (root / ".git").exists():
-        result = subprocess.run(["git", "--no-pager", "ls-files", "-z", "--", *ASSET_ROOTS],
-                                cwd=root, check=True, capture_output=True, timeout=30)
-        for rel in result.stdout.decode().split("\0"):
-            if rel and rel not in assets:
-                raise ValueError(f"tracked asset missing: {rel}")
-    return assets
+    result = _rust("asset_inventory", root=str(root))
+    if not isinstance(result, dict) or result.get("ok") is not True \
+            or not isinstance(result.get("assets"), dict):
+        raise _malformed("asset_inventory")
+    assets = result["assets"]
+    if any(not isinstance(rel, str) or not isinstance(data, (bytes, bytearray))
+           for rel, data in assets.items()):
+        raise _malformed("asset_inventory")
+    return {rel: bytes(data) for rel, data in assets.items()}
 
 
 def asset_destination(rel):
-    if rel.startswith("narwhal3d/icons/"):
-        return rel.replace("narwhal3d/icons/", "assets/icons/", 1)
-    if rel.startswith("artwork/"):
-        return "assets/" + rel
-    return "assets/branding/" + Path(rel).name
+    result = _rust("asset_destination", rel=rel)
+    if not isinstance(result, dict) or result.get("ok") is not True \
+            or not isinstance(result.get("destination"), str) or not result["destination"]:
+        raise _malformed("asset_destination")
+    return result["destination"]
+
+
+def _native():
+    # Narrow transport adapter: the orchestration/serialization engine is Rust.
+    sys.path.insert(0, str(ROOT / 'scripts'))
+    import source_tools
+    return source_tools
 
 
 def clean_env(home):
-    # Do NOT inherit provider keys, Python hooks, model paths or preference roots.
-    env = {"PATH": "/usr/bin:/bin", "HOME": str(home), "LANG": "C.UTF-8",
-           "XDG_CONFIG_HOME": str(home / "config"), "XDG_DATA_HOME": str(home / "data"),
-           "XDG_CACHE_HOME": str(home / "cache"), "PYTHONDONTWRITEBYTECODE": "1",
-           "NARWHAL3D_NO_DIALOGS": "1", "NARWHAL3D_THEME": "light"}
-    return env
-
-
-def export_data(out, root=ROOT):
-    out.mkdir(parents=True)
-    with tempfile.TemporaryDirectory(prefix="narwhal-ui-home-") as home:
-        result = subprocess.run(
-            [str(BLENDER), "-b", "--factory-startup", "--python-exit-code", "1",
-             "--python", str(root / "scripts/ui_bundle_export.py"), "--", str(out)],
-            cwd=root, env=clean_env(Path(home)), capture_output=True, text=True, timeout=240)
-        if result.returncode or "UI DATA EXPORTED:" not in result.stdout:
-            raise RuntimeError("UI export failed (no fallback data):\n" + result.stdout[-2500:] + result.stderr[-1500:])
-        print(next(line for line in result.stdout.splitlines() if line.startswith("UI DATA EXPORTED:")))
-    return json.loads((out / "ui_data.json").read_text())
+    # Host boundary for existing fixtures; the allowlist itself lives in Rust.
+    return _native().rpc('ui_clean_env', home=str(home))
 
 
 def write_json(path, value):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(value, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    # Host boundary for existing fixtures; Rust owns the frozen JSON shape.
+    _native().rpc('ui_write_json', path=str(path), value=value)
+
+
+def _ui_offline_rpc(action, **arguments):
+    # Rust owns UI stage integrity and offline closure; Python only transports
+    # paths/values for those actions. ZIP is deliberately not routed here yet:
+    # production ZIP activation waits for the qualified T10 shared boundary
+    # (packaging/windows/portable/src/archive.rs), so validate_zip/make_zip
+    # below retain their original Python bodies instead of a substitute parser.
+    # Lazy import keeps module import side-effect free (source_tools
+    # builds/launches the Rust CLI on first use).
+    scripts_dir = str(ROOT / "scripts")
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+    from source_tools import _rpc, AuditError
+    try:
+        return _rpc("ui_offline_package", action=action, **arguments)
+    except AuditError as error:
+        raise ValueError(str(error)) from error
 
 
 def icon_names(value):
-    found = set()
-    if isinstance(value, dict):
-        for key, item in value.items():
-            if key == "icon" and item:
-                found.add(item)
-            found.update(icon_names(item))
-    elif isinstance(value, list):
-        for item in value:
-            found.update(icon_names(item))
-    return found
+    return set(_ui_offline_rpc("icon_names", value=value)["icons"])
 
 
 def validate_stage(stage, expected_inputs):
-    manifest = json.loads((stage / "MANIFEST.json").read_text())
-    entries = manifest["files"]
-    actual = {p.relative_to(stage).as_posix() for p in stage.rglob("*") if p.is_file()}
-    if any(p.is_symlink() for p in stage.rglob("*")):
-        raise ValueError("symlink in stage")
-    if actual != set(entries) | {"MANIFEST.json"}:
-        raise ValueError("manifest coverage mismatch")
-    if manifest["inputs"] != expected_inputs:
-        raise ValueError("source/asset input coverage mismatch")
-    total = 0
-    for name, record in entries.items():
-        safe_name(name)
-        data = (stage / name).read_bytes()
-        total += len(data)
-        if len(data) > MAX_FILE or record != {"sha256": digest(data), "bytes": len(data)}:
-            raise ValueError(f"hash/size mismatch: {name}")
-    if total > MAX_TOTAL:
-        raise ValueError("bundle size limit exceeded")
-    for origin, record in expected_inputs.items():
-        safe_name(origin)
-        dest = record["bundle_path"]
-        if dest not in entries or entries[dest]["sha256"] != record["sha256"]:
-            raise ValueError(f"required source/asset omitted or altered: {origin}")
-    data = json.loads((stage / "data/ui_data.json").read_text())
-    for icon in icon_names(data):
-        safe_name(icon)
-        if "assets/icons/" + icon not in entries:
-            raise ValueError(f"required UI icon missing: {icon}")
-    coverage = json.loads((stage / "data/coverage.json").read_text())
-    for paths in coverage["surfaces"].values():
-        for path in paths:
-            if path not in entries:
-                raise ValueError(f"UI surface source omitted: {path}")
-    # All browser resources are relative and present; no network runtime or fetch.
-    browser_files = {"index.html", "playground/style.css", "playground/app.js"}
-    browser_files.update(name for name in entries
-                         if name.startswith("playground/") and Path(name).suffix in {".css", ".js"})
-    for rel in sorted(browser_files):
-        text = (stage / rel).read_text()
-        if re.search(r"\b(?:fetch|XMLHttpRequest|WebSocket|sendBeacon)\s*\(", text):
-            raise ValueError(f"network API in playground: {rel}")
-        refs = re.findall(r'(?:src|href)=["\']([^"\']+)', text)
-        refs += re.findall(r'url\(["\']?([^\)"\']+)', text)
-        for ref in refs:
-            if ref.startswith(("#", "data:")):
-                continue
-            safe_name(ref)
-            # CSS URLs are stylesheet-relative. DOM src/href assigned by JS,
-            # like HTML attributes, resolve against index.html's document URL.
-            parent = PurePosixPath(rel).parent if rel.endswith('.css') else PurePosixPath('.')
-            target = str(parent / ref)
-            if target not in entries:
-                raise ValueError(f"missing/offline-unsafe browser resource: {target}")
-    return len(entries)
+    return _ui_offline_rpc("validate_stage", stage=str(stage),
+                           expected_inputs=expected_inputs)["files"]
 
 
 def validate_zip(path, stage):
+    # Retained production ZIP caller until the T10 shared archive boundary
+    # lands (#807 forbids a second Rust ZIP parser/helper in the meantime).
     expected = {p.relative_to(stage).as_posix(): p for p in stage.rglob("*") if p.is_file()}
     with zipfile.ZipFile(path) as archive:
         names = archive.namelist()
@@ -325,8 +274,8 @@ def validate_zip(path, stage):
             raise ValueError("ZIP coverage mismatch")
         if sum(i.file_size for i in archive.infolist()) > MAX_TOTAL:
             raise ValueError("ZIP uncompressed size limit")
+        safe_names(info.filename for info in archive.infolist())
         for info in archive.infolist():
-            safe_name(info.filename)
             if (info.external_attr >> 16) & 0o170000 == 0o120000:
                 raise ValueError("ZIP symlink refused")
             rel = info.filename.removeprefix(NAME + "/")
@@ -344,65 +293,39 @@ def make_zip(path, stage):
     validate_zip(path, stage)
 
 
-def prepare(stage, root=ROOT):
-    sources, assets = source_inventory(root), asset_inventory(root)
-    inputs = {}
-    for collection, destination in ((sources, lambda rel: "source/" + rel), (assets, asset_destination)):
-        for rel, data in sorted(collection.items()):
-            dst = destination(rel)
-            target = stage / dst
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(data)
-            inputs[rel] = {"bundle_path": dst, "sha256": digest(data), "bytes": len(data)}
-    preview_files = [("scripts/ui_bundle/index.html", "index.html"),
-                     ("docs/UI_DESIGNER_BUNDLE.md", "README.md")]
-    preview_files += [("scripts/ui_bundle/" + name, "playground/" + name)
-                      for name in PLAYGROUND_FILES]
-    for src, dst in preview_files:
-        data = read_input(root, src)
-        target = stage / dst
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(data)
-        inputs[src] = {"bundle_path": dst, "sha256": digest(data), "bytes": len(data)}
-    data = export_data(stage / "data", root)
+def source_symbols(sources):
+    # UI source-closure job ownership: retained verbatim as a probe payload.
     symbols = {}
     for rel, content in sources.items():
         if rel.endswith(".py"):
             symbols[rel] = [{"name": n.name, "line": n.lineno, "end_line": n.end_lineno,
                              "kind": type(n).__name__} for n in ast.walk(ast.parse(content))
                             if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))]
-    write_json(stage / "data/source_symbols.json", symbols)
-    write_json(stage / "data/coverage.json", {
-        "surfaces": {k: ["source/narwhal3d/" + n for n in v] for k, v in SURFACES.items()},
-        "native_ui_sources": list(NATIVE_ROOTS),
-        "source_count": len(sources), "asset_count": len(assets),
-        "source_rule": "UI entry points + recursive local Python imports + reviewed public sources of named native UI crates; source only, not runnable app",
-        "package_modules_outside_closure": sorted(p.relative_to(root).as_posix() for p in (root / "narwhal3d").rglob("*.py")
-                                                  if "__pycache__" not in p.parts and p.relative_to(root).as_posix() not in sources),
-        "screenshots": {"status": "reference included", "files": ["playground/references/workspace-light.png"], "reason": "Inspected blank application UI-report capture; no user document or VM imagery"},
-        "fonts": {"actual": "Blender blf font_id 0; runtime-supplied UI font", "source": "source/narwhal3d/ui.py:_DEFAULT_FONT_ID",
-                  "packaged": "Inter.woff2 from Blender source (OFL-1.1) and Ubuntu-Light.ttf from egui default fonts (UFL), original files and license notices included",
-                  "playground": "Matching font files; browser and BLF/egui rasterization can differ"},
-        "mocks": ["browser interactions", "sample document/layers/properties", "AI transcript/status/model discovery", "bug draft", "viewport grid"],
-        "editable_preview": ["all authored menus and submenus", "all category tools and flyouts", "five inspector panels", "AI settings", "welcome New/Recent/Open/About/loading", "Print Setup", "overlap picker", "units and tolerance", "Fillet Radius", "Gumball and all three context menus", "viewport tab menus", "View preferences", "file/color/save prompts as OS-layout approximations"],
-                "browser_validation": "Run source/scripts/ui_bundle/test_preview.cjs against an extracted package; receipts are separate from source-backed layout coverage",
-                        "source_only": ["CAD geometry and command execution", "unmodeled command-specific dialogs/operators: inspect source_symbols.json"],
-        "excluded": ["credentials and environment values", "preferences and recent files", "user models", "bug report content", "VM captures", "More_Data", "vendor/runtime", "compiled artifacts", "old design packs"],
-        "categories": len(data["categories"]), "menus": len(data["menus"]),
-        "inspector_tabs": [t["name"] for t in data["inspector_tabs"]],
-    })
-    # Refuse a mixed snapshot when Main changes source/assets during export.
-    now_sources, now_assets = source_inventory(root), asset_inventory(root)
-    if sources != now_sources or assets != now_assets:
-        raise ValueError("working source/assets changed during export; wait for Main and retry")
-    for rel, record in inputs.items():
-        if digest(read_input(root, rel)) != record["sha256"]:
-            raise ValueError(f"input changed during export: {rel}")
-    files = {p.relative_to(stage).as_posix(): {"sha256": digest(p.read_bytes()), "bytes": p.stat().st_size}
-             for p in sorted(stage.rglob("*")) if p.is_file()}
-    write_json(stage / "MANIFEST.json", {"schema": 1, "created_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
-                                        "provenance": "Exact working-tree bytes, NOT a commit snapshot. Inputs rechecked after export.",
-                                        "files": files, "inputs": inputs})
+    return symbols
+
+
+def inventory_packet(root=ROOT):
+    # Narrow compatibility adapter: dependency/asset helpers remain Python hosts.
+    sources, assets = source_inventory(root), asset_inventory(root)
+    preview = {"scripts/ui_bundle/index.html": read_input(root, "scripts/ui_bundle/index.html"),
+               "docs/UI_DESIGNER_BUNDLE.md": read_input(root, "docs/UI_DESIGNER_BUNDLE.md")}
+    for name in PLAYGROUND_FILES:
+        rel = "scripts/ui_bundle/" + name
+        preview[rel] = read_input(root, rel)
+
+    def packet(collection):
+        return {rel: base64.b64encode(data).decode('ascii') for rel, data in collection.items()}
+
+    return {"sources": packet(sources), "assets": packet(assets),
+            "preview": packet(preview), "symbols": source_symbols(sources)}
+
+
+def _native_prepare(stage, root=ROOT):
+    reply = _native().rpc('ui_export_prepare', root=str(root), stage=str(stage), python=sys.executable)
+    marker = reply.pop('export_marker', None)
+    if marker:
+        print(marker)
+    inputs = reply['inputs']
     validate_stage(stage, inputs)
     return inputs
 
@@ -413,7 +336,11 @@ def main():
     parser.add_argument("--no-shots", action="store_true", help="compatibility flag; GUI capture is always disabled")
     parser.add_argument("--out", type=Path, default=ROOT / "dist")
     parser.add_argument("--under-cap", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--emit-inventory", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if args.emit_inventory:
+        print(json.dumps(inventory_packet()))
+        return
     if not args.under_cap:
         command = [*memory_bound.prefix("3G", scope=False, properties=(
                        "TasksMax=128", "RuntimeMaxSec=330", "TimeoutStopSec=3",
@@ -423,7 +350,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="narwhal-ui-bundle-") as tmp:
         stage = Path(tmp) / NAME
         stage.mkdir()
-        inputs = prepare(stage)
+        inputs = _native_prepare(stage)
         archive = Path(tmp) / (NAME + ".zip")
         make_zip(archive, stage)
         print(f"Validated {len(inputs)} real source/asset inputs; ZIP {archive.stat().st_size / 1e6:.2f} MB")

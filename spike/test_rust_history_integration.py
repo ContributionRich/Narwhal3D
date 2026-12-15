@@ -567,7 +567,7 @@ class BlenderTests(unittest.TestCase):
         if display:
             fault = patch.object(bridge, 'refresh_display_objects', side_effect=error)
         else:
-            def partial(snapshot):
+            def partial(snapshot, rollback=None):
                 self.m._document_metadata.restore(snapshot.strings)
                 raise error
             fault = patch.object(self.m, 'restore', partial)
@@ -608,7 +608,7 @@ class BlenderTests(unittest.TestCase):
         target = self.save()
         before = history(self.s)
         error = RuntimeError('partial restore before acknowledgement')
-        def partial(snapshot):
+        def partial(snapshot, rollback=None):
             self.m._document_metadata.restore(snapshot.strings)
             raise error
         with patch.object(self.m, 'restore', partial):
@@ -773,14 +773,14 @@ class BlenderTests(unittest.TestCase):
         self.text('after')
         actual = self.m.restore
         seen = []
-        def callback(snapshot):
+        def callback(snapshot, rollback=None):
             for name, action in (
                     ('begin', lambda: self.ctx.begin_undo('reentrant')), ('clear', self.s.clear),
                     ('undo', self.ctx.undo_last), ('redo', self.ctx.redo_last)):
                 with self.assertRaisesRegex(nh.HistoryError, 'navigation_busy', msg='reentrant ' + name):
                     action()
                 seen.append(name)
-            return actual(snapshot)
+            return actual(snapshot, rollback)
         with patch.object(self.m, 'restore', callback):
             self.assertEqual(self.ctx.undo_last(), 'SetDocumentUserText')
         self.assertEqual(seen, ['begin', 'clear', 'undo', 'redo'])

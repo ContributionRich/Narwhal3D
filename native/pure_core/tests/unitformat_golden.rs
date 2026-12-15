@@ -34,7 +34,9 @@
 use std::env;
 use std::path::Path;
 
-use narwhal_pure_core::unitformat::narwhal_pure_core_unitformat_format;
+use narwhal_pure_core::unitformat::{
+    narwhal_pure_core_unitformat_format, narwhal_pure_core_unitformat_resolve_mode,
+};
 
 const EXPECTED_COUNT: u32 = 43791;
 const EXPECTED_PROVENANCE: &str = "spike/unitformat_reference.py";
@@ -42,6 +44,7 @@ const UF_OK: i32 = 0;
 const UF_PRECISION_RANGE: i32 = 10;
 const UF_NAN: i32 = 11;
 const UF_INVALID_OP: i32 = 12;
+const UF_UNSUPPORTED: i32 = 13;
 const UF_SHORT_BUFFER: i32 = 14;
 
 /// FNV-1a 64, byte-identical to the generator's implementation.
@@ -261,4 +264,130 @@ fn unitformat_golden_replays_the_original_reference_engine() {
         err_by_code[UF_INVALID_OP as usize] > 0,
         "unitformat_golden: no INVALID_OP cases replayed"
     );
+}
+
+fn format_via_abi(value: f64, mode_name: &str, precision: i64) -> Result<String, i32> {
+    let mode_bytes = mode_name.as_bytes();
+    let mode_code =
+        unsafe { narwhal_pure_core_unitformat_resolve_mode(mode_bytes.as_ptr(), mode_bytes.len()) };
+    if !(0..=2).contains(&mode_code) {
+        return Err(mode_code);
+    }
+    let mut out = [0u8; 256];
+    let mut needed = 0usize;
+    let code = unsafe {
+        narwhal_pure_core_unitformat_format(
+            value,
+            mode_code as u32,
+            precision,
+            28,
+            out.as_mut_ptr(),
+            out.len(),
+            &mut needed,
+        )
+    };
+    if code != UF_OK {
+        return Err(code);
+    }
+    Ok(String::from_utf8(out[..needed].to_vec()).expect("valid UTF-8"))
+}
+
+#[test]
+fn unitformat_contract_decimal_rounding_and_negative() {
+    assert_eq!(format_via_abi(1.25, "Decimal", 2), Ok("1.25".into()));
+    assert_eq!(format_via_abi(1.25, "decimal", 2), Ok("1.25".into()));
+    assert_eq!(format_via_abi(1.2345, "Decimal", 0), Ok("1".into()));
+    assert_eq!(format_via_abi(1.5, "Decimal", 0), Ok("2".into()));
+    assert_eq!(format_via_abi(1.2345, "Decimal", 1), Ok("1.2".into()));
+    assert_eq!(format_via_abi(1.2345, "Decimal", 2), Ok("1.23".into()));
+    assert_eq!(format_via_abi(1.2345, "Decimal", 3), Ok("1.235".into()));
+    assert_eq!(format_via_abi(1.23456, "Decimal", 4), Ok("1.2346".into()));
+    assert_eq!(format_via_abi(0.1, "Decimal", 2), Ok("0.10".into()));
+    assert_eq!(format_via_abi(100.0, "Decimal", 0), Ok("100".into()));
+    assert_eq!(format_via_abi(-1.2345, "Decimal", 2), Ok("-1.23".into()));
+    assert_eq!(format_via_abi(-0.00001, "Decimal", 2), Ok("-0.00".into()));
+}
+
+#[test]
+fn unitformat_contract_fractional_reduction_and_denom_one() {
+    assert_eq!(format_via_abi(1.75, "Fractional", 16), Ok("1-3/4".into()));
+    assert_eq!(format_via_abi(1.25, "Fractional", 4), Ok("1-1/4".into()));
+    assert_eq!(format_via_abi(1.5, "Fractional", 4), Ok("1-1/2".into()));
+    assert_eq!(format_via_abi(1.75, "Fractional", 4), Ok("1-3/4".into()));
+    assert_eq!(format_via_abi(2.0, "Fractional", 4), Ok("2".into()));
+    assert_eq!(format_via_abi(0.25, "Fractional", 4), Ok("1/4".into()));
+    assert_eq!(format_via_abi(1.4, "Fractional", 1), Ok("1".into()));
+    assert_eq!(format_via_abi(1.6, "Fractional", 1), Ok("2".into()));
+    assert_eq!(format_via_abi(1.5, "Fractional", 1), Ok("2".into()));
+}
+
+#[test]
+fn unitformat_contract_feet_and_inches_carries_and_zero() {
+    assert_eq!(
+        format_via_abi(30.5, "Feet & Inches", 16),
+        Ok("2'-6 1/2\"".into())
+    );
+    assert_eq!(
+        format_via_abi(3.5, "Feet & Inches", 16),
+        Ok("3 1/2\"".into())
+    );
+    assert_eq!(format_via_abi(1.0, "Feet & Inches", 16), Ok("1\"".into()));
+    assert_eq!(
+        format_via_abi(12.0, "Feet & Inches", 16),
+        Ok("1'-0\"".into())
+    );
+    assert_eq!(
+        format_via_abi(12.25, "Feet & Inches", 16),
+        Ok("1'-1/4\"".into())
+    );
+    assert_eq!(
+        format_via_abi(-30.5, "Feet & Inches", 16),
+        Ok("-2'-6 1/2\"".into())
+    );
+    assert_eq!(
+        format_via_abi(-1.5, "Feet & Inches", 16),
+        Ok("-1 1/2\"".into())
+    );
+
+    // Carry across fraction and foot boundaries
+    assert_eq!(format_via_abi(0.99999, "Fractional", 16), Ok("1".into()));
+    assert_eq!(
+        format_via_abi(0.99999, "Feet & Inches", 16),
+        Ok("1\"".into())
+    );
+    assert_eq!(
+        format_via_abi(11.99999, "Feet & Inches", 16),
+        Ok("1'-0\"".into())
+    );
+
+    // Zero in each mode
+    assert_eq!(format_via_abi(0.0, "Decimal", 2), Ok("0.00".into()));
+    assert_eq!(format_via_abi(0.0, "Fractional", 16), Ok("0".into()));
+    assert_eq!(format_via_abi(0.0, "Feet & Inches", 16), Ok("0\"".into()));
+}
+
+#[test]
+fn unitformat_contract_mode_resolution_and_precision_range() {
+    for bad_mode in ["Imperial", "metric", ""] {
+        assert_eq!(format_via_abi(1.0, bad_mode, 2), Err(UF_UNSUPPORTED));
+    }
+
+    let padded = format!("\u{2007}{}decimal\u{2007}", " ".repeat(1500));
+    assert_eq!(format_via_abi(1.25, &padded, 2), Ok("1.25".into()));
+
+    let too_long = format!("{}decimal", " ".repeat(1024 * 1024 + 1));
+    assert_eq!(format_via_abi(1.25, &too_long, 2), Err(UF_UNSUPPORTED));
+
+    for bad_prec in [-1, 4096] {
+        assert_eq!(
+            format_via_abi(1.0, "Decimal", bad_prec),
+            Err(UF_PRECISION_RANGE)
+        );
+    }
+    for bad_denom in [0, -4, 4096] {
+        assert_eq!(
+            format_via_abi(1.0, "Fractional", bad_denom),
+            Err(UF_PRECISION_RANGE)
+        );
+    }
 }

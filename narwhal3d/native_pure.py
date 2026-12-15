@@ -27,6 +27,7 @@ from __future__ import annotations
 import array
 import ctypes
 import functools
+import itertools
 import json
 import math
 import os
@@ -40,6 +41,8 @@ _ABI_VERSION = 1
 _ENV_PATH = "NARWHAL_PURE_CORE"
 _DoubleP = ctypes.POINTER(ctypes.c_double)
 _ByteP = ctypes.POINTER(ctypes.c_ubyte)
+_UInt32P = ctypes.POINTER(ctypes.c_uint32)
+_SizeP = ctypes.POINTER(ctypes.c_size_t)
 _lock = threading.Lock()
 _signature: str | None = None
 _native_binding: Any = None
@@ -1079,6 +1082,9 @@ def _reset_for_tests() -> None:
     global _jc_signature, _jc_binding, _native_joinchain_calls
     global _gs_signature, _gs_binding, _native_gridsnap_calls
     global _gs3_signature, _gs3_binding, _native_gridsnap3_calls
+    global _weld_signature, _weld_binding, _native_weld_calls
+    global _cbb_signature, _cbb_binding, _native_curve_bbox_calls
+    global _incsave_signature, _incsave_binding
     with _lock:
         _signature = None
         _native_binding = None
@@ -1099,8 +1105,97 @@ def _reset_for_tests() -> None:
         _jc_signature = None
         _jc_binding = None
         _native_joinchain_calls = 0
+        _weld_signature = None
+        _weld_binding = None
+        _native_weld_calls = 0
+        _cbb_signature = None
+        _cbb_binding = None
+        _native_curve_bbox_calls = 0
+        _incsave_signature = None
+        _incsave_binding = None
         _cached_macro_json.cache_clear()
         _cached_macro_plan_json.cache_clear()
+
+
+class NativePureError(RuntimeError):
+    """Required native pure-core binding is missing, stale, or violated its protocol."""
+
+
+_CBB_SENTINEL_BITS = 0x7FF8000000000017
+_CBB_SENTINEL = ctypes.c_double.from_buffer_copy(
+    _CBB_SENTINEL_BITS.to_bytes(8, sys.byteorder)
+).value
+_cbb_signature: str | None = None
+_cbb_binding: Any = None
+_native_curve_bbox_calls = 0
+
+
+def _curve_bbox_binding():
+    """Return the required ABI-1 tight NURBS curve bounding-box export."""
+    global _cbb_signature, _cbb_binding
+    explicit = os.environ.get(_ENV_PATH)
+    signature = explicit or "<packaged>"
+    if _cbb_signature == signature and _cbb_binding is not None:
+        return _cbb_binding
+    path = Path(explicit).expanduser() if explicit else _PACKAGED_LIBRARY
+    with _lock:
+        if _cbb_signature == signature and _cbb_binding is not None:
+            return _cbb_binding
+        try:
+            library = ctypes.CDLL(str(path))
+            version = library.narwhal_pure_core_abi_version
+            version.argtypes = []
+            version.restype = ctypes.c_uint32
+            if version() != _ABI_VERSION:
+                raise NativePureError(f"native pure-core ABI mismatch: {path}")
+            fn = library.narwhal_pure_core_bounding_box_nurbs_curve_v1
+            fn.argtypes = [
+                ctypes.c_size_t, _DoubleP, ctypes.c_size_t,
+                _DoubleP, ctypes.c_size_t, ctypes.c_ubyte,
+                _DoubleP, ctypes.c_size_t,
+            ]
+            fn.restype = ctypes.c_int32
+        except (AttributeError, OSError) as exc:
+            raise NativePureError(
+                f"required pure-core curve bounding-box library missing or stale: {path}: {exc}"
+            ) from exc
+        _cbb_signature = signature
+        _cbb_binding = fn
+        return fn
+
+
+def curve_bounding_box(order: int, knots, cvs, rational: bool):
+    """Tight ``((min_x, min_y, min_z), (max_x, max_y, max_z))`` of a NURBS curve in Rust.
+
+    ``knots`` is the openNURBS knot sequence (``cv_count + order - 2`` values) and ``cvs``
+    is the flat homogeneous ``[x*w, y*w, z*w, w, ...]`` sequence. Required native route with
+    no Python fallback.
+    """
+    global _native_curve_bbox_calls
+    fn = _curve_bbox_binding()
+    k_buf = knots if isinstance(knots, array.array) and knots.typecode == "d" else array.array("d", knots)
+    c_buf = cvs if isinstance(cvs, array.array) and cvs.typecode == "d" else array.array("d", cvs)
+    if len(c_buf) % 4 != 0:
+        raise ValueError("curve control points must be a flat sequence of 4-tuples (x*w, y*w, z*w, w)")
+    cv_count = len(c_buf) // 4
+    out = array.array("d", [_CBB_SENTINEL]) * 6
+    k_view = (ctypes.c_double * len(k_buf)).from_buffer(k_buf) if k_buf else None
+    c_view = (ctypes.c_double * len(c_buf)).from_buffer(c_buf) if c_buf else None
+    out_view = (ctypes.c_double * 6).from_buffer(out)
+    try:
+        code = fn(int(order), k_view, len(k_buf), c_view, cv_count, 1 if rational else 0, out_view, 6)
+    except (ctypes.ArgumentError, OSError, TypeError, ValueError, OverflowError) as exc:
+        raise NativePureError(f"curve bounding-box native ABI call failed: {exc}") from exc
+    if code != 0:
+        if any(ctypes.c_uint64.from_buffer_copy(ctypes.c_double(v)).value != _CBB_SENTINEL_BITS for v in out):
+            raise NativePureError("curve bounding-box native error wrote output buffer")
+        if code == -2:
+            raise ValueError("invalid NURBS curve data for tight bounding box")
+        raise NativePureError(f"curve bounding-box native protocol failure ({code})")
+    if not all(math.isfinite(v) for v in out):
+        raise NativePureError("curve bounding-box native returned non-finite output")
+    _native_curve_bbox_calls += 1
+    return (out[0], out[1], out[2]), (out[3], out[4], out[5])
 
 
 def remove_join_cv(order, knots, cvs, joint):
@@ -1126,3 +1221,167 @@ def remove_join_cv(order, knots, cvs, joint):
         return (out_k, out_c) if code == 0 else None
     except (AttributeError, OSError, TypeError, ValueError, OverflowError):
         return None
+
+
+_weld_signature: str | None = None
+_weld_binding: Any = None
+_native_weld_calls = 0
+
+
+def _required_weld_binding():
+    """Resolve the required native mesh-weld export; raise if unavailable."""
+    global _weld_signature, _weld_binding
+    configured = os.environ.get(_ENV_PATH)
+    signature = configured if configured is not None else "<packaged>"
+    if _weld_binding is not None and signature == _weld_signature and configured != "":
+        return _weld_binding
+    with _lock:
+        if _weld_binding is not None and signature == _weld_signature and configured != "":
+            return _weld_binding
+        path = Path(configured).expanduser() if configured else _PACKAGED_LIBRARY
+        try:
+            if configured == "" or not path.is_file():
+                raise OSError("native pure-core library is missing")
+            lib = ctypes.CDLL(str(path))
+            version = lib.narwhal_pure_core_abi_version
+            version.argtypes, version.restype = [], ctypes.c_uint32
+            if version() != _ABI_VERSION:
+                raise RuntimeError("pure-core ABI 1 required")
+            fn = lib.narwhal_pure_core_weld_mesh_v1
+            fn.argtypes = [
+                _DoubleP, ctypes.c_size_t, _UInt32P, ctypes.c_size_t, ctypes.c_double,
+                _DoubleP, ctypes.c_size_t, _UInt32P, ctypes.c_size_t, _UInt32P, ctypes.c_size_t,
+                _SizeP, _SizeP,
+            ]
+            fn.restype = ctypes.c_int32
+        except (OSError, AttributeError, RuntimeError) as exc:
+            raise RuntimeError(
+                "Required Rust mesh weld unavailable; build or reinstall the current pure core"
+            ) from exc
+        _weld_binding, _weld_signature = fn, signature
+        return fn
+
+
+def weld_with_remap(verts, tris, tol: float):
+    """Weld coincident vertices in Rust. Returns ``(out_verts, out_tris, remap)``."""
+    global _native_weld_calls
+    fn = _required_weld_binding()
+    n_verts = len(verts)
+    n_tris = len(tris)
+    in_v = array.array("d", itertools.chain.from_iterable(verts))
+    if len(in_v) != n_verts * 3:
+        raise ValueError("weld_with_remap: each vertex must have 3 coordinates")
+    in_t = array.array("I", itertools.chain.from_iterable(tris))
+    if len(in_t) != n_tris * 3:
+        raise ValueError("weld_with_remap: each triangle must have 3 indices")
+    out_v = array.array("d", [0.0]) * (n_verts * 3) if n_verts else array.array("d")
+    out_t = array.array("I", [0]) * (n_tris * 3) if n_tris else array.array("I")
+    out_r = array.array("I", [0]) * n_verts if n_verts else array.array("I")
+    out_nv = ctypes.c_size_t(0)
+    out_nt = ctypes.c_size_t(0)
+    p_in_v = (ctypes.c_double * len(in_v)).from_buffer(in_v) if n_verts else None
+    p_in_t = (ctypes.c_uint32 * len(in_t)).from_buffer(in_t) if n_tris else None
+    p_out_v = (ctypes.c_double * len(out_v)).from_buffer(out_v) if n_verts else None
+    p_out_t = (ctypes.c_uint32 * len(out_t)).from_buffer(out_t) if n_tris else None
+    p_out_r = (ctypes.c_uint32 * len(out_r)).from_buffer(out_r) if n_verts else None
+    rc = fn(
+        p_in_v, n_verts, p_in_t, n_tris, float(tol),
+        p_out_v, len(out_v), p_out_t, len(out_t), p_out_r, len(out_r),
+        ctypes.byref(out_nv), ctypes.byref(out_nt),
+    )
+    if rc != 0:
+        raise ValueError(f"narwhal_pure_core_weld_mesh_v1 failed (code={rc})")
+    _native_weld_calls += 1
+    v_it = itertools.islice(out_v, out_nv.value * 3)
+    t_it = itertools.islice(out_t, out_nt.value * 3)
+    return list(zip(v_it, v_it, v_it)), list(zip(t_it, t_it, t_it)), out_r.tolist()
+
+
+class NativeIncrementalSaveError(RuntimeError):
+    """Required native IncrementalSave filename computation failed or is unavailable."""
+
+
+_incsave_signature: tuple[str, str | None] | None = None
+_incsave_binding: Any = None
+
+
+def _incremental_save_binding():
+    global _incsave_signature, _incsave_binding
+    explicit = os.environ.get(_ENV_PATH)
+    if explicit == "":
+        raise NativeIncrementalSaveError("NARWHAL_PURE_CORE is empty; refusing fallback")
+    sig = ("env", explicit) if explicit is not None else ("packaged", None)
+    if _incsave_signature == sig and _incsave_binding is not None:
+        return _incsave_binding
+    path = Path(explicit).expanduser() if explicit is not None else _PACKAGED_LIBRARY
+    with _lock:
+        if _incsave_signature == sig and _incsave_binding is not None:
+            return _incsave_binding
+        try:
+            lib = ctypes.CDLL(str(path))
+            ver = lib.narwhal_pure_core_abi_version
+            ver.argtypes, ver.restype = [], ctypes.c_uint32
+            if ver() != _ABI_VERSION:
+                raise NativeIncrementalSaveError(f"IncrementalSave native ABI mismatch: {path}")
+            fn = lib.narwhal_pure_core_incremental_save_name_v1
+            fn.argtypes = [
+                _ByteP, ctypes.c_size_t, _ByteP, ctypes.c_size_t,
+                ctypes.c_uint32, _ByteP, ctypes.c_size_t, ctypes.POINTER(ctypes.c_size_t),
+            ]
+            fn.restype = ctypes.c_int32
+        except NativeIncrementalSaveError:
+            raise
+        except (AttributeError, OSError) as exc:
+            raise NativeIncrementalSaveError(
+                f"required IncrementalSave native library missing or stale: {path}: {exc}"
+            ) from exc
+        _incsave_signature, _incsave_binding = sig, (fn, lib)
+        return _incsave_binding
+
+
+def next_incremental_save_name(
+    current_name: str, existing_names=(), *, case_insensitive: bool = False
+) -> str:
+    """Compute the next sequentially-numbered filename via Rust (no Python fallback)."""
+    if not isinstance(current_name, str):
+        raise NativeIncrementalSaveError("IncrementalSave: filename must be a string")
+    fn, _lib = _incremental_save_binding()
+    try:
+        cur_bytes = current_name.encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise NativeIncrementalSaveError("IncrementalSave: invalid UTF-8 in filename") from exc
+    cur_raw = _byte_input(cur_bytes, 4096)
+    if cur_raw is None:
+        raise NativeIncrementalSaveError("IncrementalSave: filename exceeds native length limit")
+    parts = []
+    for item in existing_names:
+        if not isinstance(item, str) or "\0" in item:
+            raise NativeIncrementalSaveError("IncrementalSave: invalid sibling filename")
+        try:
+            parts.append(item.encode("utf-8"))
+        except UnicodeEncodeError:
+            continue
+    ex_raw = _byte_input(b"\0".join(parts), 16 * 1024 * 1024)
+    if ex_raw is None:
+        raise NativeIncrementalSaveError("IncrementalSave: directory listing exceeds native limit")
+    flags = 1 if case_insensitive else 0
+    cap = min(max(cur_raw[2] + 32, 256), 8192)
+    out_len = ctypes.c_size_t(0)
+    for _ in range(2):
+        out_buf = (ctypes.c_ubyte * cap)()
+        rc = fn(cur_raw[1], cur_raw[2], ex_raw[1], ex_raw[2], flags, out_buf, cap, ctypes.byref(out_len))
+        if rc == 0:
+            return bytes(out_buf[:out_len.value]).decode("utf-8")
+        if rc == 1 and 0 < out_len.value <= 8192:
+            cap = out_len.value
+            continue
+        reasons = {
+            -2: "file name has an empty stem",
+            -3: "sequence number overflow",
+            -4: "no free incremental filename found within 10,000 steps",
+            -5: "invalid UTF-8 in filename",
+        }
+        raise NativeIncrementalSaveError(
+            f"IncrementalSave: {reasons.get(rc, f'native computation failed (code {rc})')}"
+        )
+    raise NativeIncrementalSaveError("IncrementalSave: output buffer sizing failed")

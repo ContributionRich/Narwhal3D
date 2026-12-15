@@ -22,10 +22,7 @@ because they provide an independent exact path.
 Tolerance comes from `units.py` (the document's absolute tolerance), never a
 literal.
 """
-import bisect
 import math
-
-import rhino3dm as r3
 
 try:                                  # normal import, inside the addon package
     from . import units
@@ -107,75 +104,35 @@ class PreparedLength:
         return self.parameters_at((s,), tolerance)[0]
 
     def parameters_at(self, lengths, tolerance=None):
-        """:meth:`parameter_at` for each of `lengths`, in one native call when it can.
-
-        With the pure-core library loaded a `NurbsCurve` is inverted in Rust
-        (`native_arclength`), which repeats `_invert` bit for bit (measured on Linux/glibc).
-        MEASURED (i7-9700K,
-        a 30-point cubic): 1.15 ms per length in Python, most of it the `DerivativeAt`
-        calls of each Newton step's span integral. A length Rust hands back (outside
-        the curve, or the table's end branch) is answered by `_invert` here, so its
-        result or error is the Python's.
+        """:meth:`parameter_at` for each of `lengths`, in one Rust call
+        (`native_arclength`): Newton on the prepared span table with the curve's own
+        openNURBS evaluator, for every curve class. A length outside ``[0, total]``
+        (beyond the tolerance) is REFUSED (ValueError), not clamped.
+        MEASURED (i7-9700K, a 30-point cubic): 1.15 ms per length in the retired Python.
         """
         tol = default_tolerance() if tolerance is None else float(tolerance)
-        lengths = list(lengths)
-        native = None
-        if self._packed is not None:
-            try:
-                from . import native_arclength
-            except ImportError:       # direct file-path loading, without a package
-                import native_arclength
-            native = native_arclength.parameters_at(self._packed, lengths, tol)
-        if native is None:
-            return [_invert(self._curve, self._table, s, tol) for s in lengths]
-        return [t if done else _invert(self._curve, self._table, s, tol)
-                for s, (t, done) in zip(lengths, native)]
+        lengths = [float(s) for s in lengths]
+        answers = _native_arclength().parameters_at(self._packed, lengths, tol)
+        out = []
+        for s, (t, inside) in zip(lengths, answers):
+            if not inside:
+                raise ValueError(f"arc length {s} is outside the curve [0, {self.total}]")
+            out.append(t)
+        return out
 
 
-def _native_pack(curve, table):
-    """The Rust packing of a prepared curve, or None (not a NurbsCurve, no library)."""
-    if not isinstance(curve, r3.NurbsCurve):
-        return None
+def _native_arclength():
     try:
         from . import native_arclength
     except ImportError:               # direct file-path loading, without a package
         import native_arclength
+    return native_arclength
+
+
+def _native_pack(curve, table):
+    """The Rust packing of a prepared curve (its record and span table)."""
     nodes, weights = _gauss_legendre(_GL_ORDER)
-    return native_arclength.pack(curve, table, nodes, weights)
-
-
-def _invert(curve, table, s, tolerance):
-    tol = default_tolerance() if tolerance is None else float(tolerance)
-    d = curve.Domain
-    total = table.total
-    length_to = lambda t: _length_to(curve, table, t)
-    if s < -tol or s > total + tol:
-        raise ValueError(f"arc length {s} is outside the curve [0, {total}]")
-    s = min(max(s, 0.0), total)
-    if s <= tol:
-        return d.T0
-    if s >= total - tol:
-        return d.T1
-
-    # seed with the linear-in-t guess, then Newton; bisection-guarded so a near-
-    # cusp (tiny |C'|) cannot throw the step out of the domain.
-    lo, hi = d.T0, d.T1
-    t = d.T0 + (d.T1 - d.T0) * (s / total)
-    for _ in range(60):
-        f = length_to(t) - s
-        if abs(f) <= tol * 1e-3:
-            break
-        if f > 0:
-            hi = t
-        else:
-            lo = t
-        speed = _speed(curve, t)
-        if speed > _PARAM_EPS:
-            step = t - f / speed
-        else:
-            step = 0.5 * (lo + hi)
-        t = step if lo < step < hi else 0.5 * (lo + hi)
-    return t
+    return _native_arclength().pack(curve, table, nodes, weights)
 
 
 # ---------------------------------------------------------------------------
@@ -239,11 +196,11 @@ def _speed(curve, t):
 class _Table:
     """One NURBS curve's span integrals, summed in `length_of`'s order."""
 
-    __slots__ = ("t0", "t1", "knots", "cuts", "cum", "total")
+    __slots__ = ("t0", "t1", "knots", "cuts", "cum", "total", "exact")
 
-    def __init__(self, t0, t1, knots, cuts, cum, total):
+    def __init__(self, t0, t1, knots, cuts, cum, total, exact):
         self.t0, self.t1, self.knots, self.cuts = t0, t1, knots, cuts
-        self.cum, self.total = cum, total
+        self.cum, self.total, self.exact = cum, total, exact
 
 
 
@@ -260,24 +217,14 @@ def _prepare(curve):
     cum = [0.0]
     for lo, hi in zip(cuts[:-1], cuts[1:]):
         cum.append(cum[-1] + _gauss_span(curve, lo, hi))
+    exact = None
     if t1 - t0 <= _PARAM_EPS:
         total = length_of(curve)
     else:
         # length_of's whole-curve sum is these same span integrals, in the same order
         exact = _analytic_length(curve)
         total = cum[-1] if exact is None else exact
-    return _Table(t0, t1, knots, cuts, cum, total)
-
-
-def _length_to(curve, table, t):
-    """``length_of(curve, table.t0, t)``, from the table where it applies.
-
-    The edge and reversed cases take `length_of` itself, which handles them.
-    """
-    if not (t - table.t0 > _PARAM_EPS and abs(t - table.t1) > _PARAM_EPS):
-        return length_of(curve, table.t0, t)
-    k = bisect.bisect_left(table.knots, t - _PARAM_EPS)
-    return table.cum[k] + _gauss_span(curve, table.cuts[k], t)
+    return _Table(t0, t1, knots, cuts, cum, total, exact is not None)
 
 
 def _gauss_legendre(n):

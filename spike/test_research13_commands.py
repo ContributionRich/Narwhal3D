@@ -136,7 +136,8 @@ lo, hi = ob.tight_bbox(m) if m is not None else ((0, 0, 0), (0, 0, 0))
 check(done and m is not None and lo[0] < -1.999 and hi[0] < 1e-6 and lo[1] > -1e-6,
       f"start 90 + revolution 90: the quarter from 90 to 180 degrees ({lo}, {hi})")
 # OURS (#52): DeleteInput=Yes deletes the profile; FullCircle skips revolution-angle prompt;
-# Output=SubD, SplitAtTangents=Yes, and Deformable=Yes refuse explicitly by name.
+# Output=SubD and Deformable=Yes refuse explicitly by name; SplitAtTangents=Yes is
+# implemented for Surface output (#344, 27fe58db) and is accepted.
 ctx = Ctx()
 ctx.add(bridge.make_line((1, 0, 0), (2, 0, 0)), "ProfDel")
 c, msg, done = drive("revolve", ["DeleteInput=Yes", "0,0,0", "0,0,1", "0", "FullCircle"], ctx, select=["ProfDel"])
@@ -148,7 +149,6 @@ ctx.add(bridge.make_line((1, 0, 0), (2, 0, 0)), "ProfKeep")
 c, msg, done = drive("revolve", [], ctx, select=["ProfKeep"])
 for opt_input, expected_key in (
     ("Output=SubD", "Output=SubD"),
-    ("SplitAtTangents=Yes", "SplitAtTangents"),
     ("Deformable=Yes", "Deformable"),
 ):
     omsg, odone = c.feed(opt_input, ctx)
@@ -156,6 +156,9 @@ for opt_input, expected_key in (
           f"Revolve {opt_input} refused by name ({omsg!r})")
 check(c.opt["Output"] == "Surface" and c.opt["SplitAtTangents"] is False and c.opt["Deformable"] is False,
       "Revolve refused options do not stick")
+omsg, odone = c.feed("SplitAtTangents=Yes", ctx)
+check((not odone) and "not implemented" not in (omsg or "") and c.opt["SplitAtTangents"] is True,
+      f"Revolve SplitAtTangents=Yes is accepted and sticks (#344) ({omsg!r})")
 
 # --- 092 Offset ----------------------------------------------------------------------
 print("-- 092 Offset --")
@@ -621,8 +624,6 @@ segs = preview.segments("array", c.args, (4, 2, 0), TOP, resolve=ctx.geom_by_nam
 check(len(segs) == 1 and {(round(p[0], 9), round(p[1], 9)) for p in segs[0]}
       == {(2.0, 0.0), (4.0, 0.0), (4.0, 2.0), (2.0, 2.0)},
       f"'Other corner': the cell rectangle from the corner to the cursor ({segs})")
-msg, done = c.feed("5", ctx)
-check(not done and "not implemented" in (msg or ""), f"a typed cell length says so ({msg!r})")
 msg, done = c.feed("4,2.5,0", ctx)
 check(not done and base(c.prompt).rstrip(":") == "Press Enter to accept"
       and c.args[4:6] == [2.0, 2.5], f"the second corner gives XSpacing 2, YSpacing 2.5 ({c.args})")
@@ -633,6 +634,16 @@ check(spots == [(0.0, 2.5), (2.0, 0.0), (2.0, 2.5), (4.0, 0.0), (4.0, 2.5)],
 msg, done = c.feed("", ctx)
 locs = sorted((round(g.Location.X, 9), round(g.Location.Y, 9)) for g in ctx.added)
 check(done and locs == spots, f"Enter creates them ({locs}; {msg!r})")
+ctx_len = Ctx(TOP)
+ctx_len.add(r3.Point(r3.Point3d(0, 0, 0)), "P")
+c_len, msg, done = drive("array", ["3", "2", "1", "2,0,0", "5"], ctx_len, select=["P"])
+check(not done and base(c_len.prompt).rstrip(":") == "Y spacing or first reference point <5>",
+      f"a typed cell length sets X spacing and prompts for Y ({c_len.prompt!r})")
+msg, done = c_len.feed("", ctx_len)
+msg, done = c_len.feed("", ctx_len)
+locs_len = sorted((round(g.Location.X, 9), round(g.Location.Y, 9)) for g in ctx_len.added)
+check(done and locs_len == [(0.0, 5.0), (5.0, 0.0), (5.0, 5.0), (10.0, 0.0), (10.0, 5.0)],
+      f"typed length + Enter at Y uses width for Y ({locs_len}; {msg!r})")
 c, msg, done = drive("array", ["2", "2", "1", "0,0,0", "-2,3,0", ""], Ctx(TOP), select=["P"])
 check(done and c.args[4:6] == [-2.0, 3.0], f"a corner toward -X arrays toward -X ({c.args})")
 
@@ -1291,13 +1302,18 @@ check(done and rec is not None and rec.get("remove") == [top_id] and top_id != b
 # EditThickness (#54): replay the durable shell recipe with a new wall thickness; refuse
 # non-shelled solids by name with no document change.
 shell_name = f"Shell{len(ctx.added)}"
+shell_id = ctx.model.object_id_by_name(shell_name)
+n_created = len(ctx.added)
 c_ed, msg_ed, done_ed = drive("shell", ["EditThickness", "0.5"], ctx, select=[shell_name])
-ed_out = ctx.added[-1] if ctx.added else None
+ed_out = ctx.geom_by_name(shell_name)  # EditThickness replaces, rather than creates.
 ed_rec = kernel.recipe_of(ed_out) if ed_out is not None else None
 ed_m = kernel.master_of(ed_out) if ed_out is not None else None
-check(done_ed and ed_rec is not None and ed_rec.get("kind") == "shell"
+check(done_ed and len(ctx.added) == n_created
+      and ctx.model.object_id_by_name(shell_name) == shell_id
+      and ed_rec is not None and ed_rec.get("kind") == "shell"
       and ed_rec.get("remove") == [top_id] and abs(ed_rec.get("thickness", 0.0) - 0.5) < 1e-9
-      and ed_m is not None and abs(ob.volume(ed_m) - (48.0 - 3.0 * 3.0 * 2.5)) < 1e-6,
+      and ed_m is not None and ob.is_airtight(ed_m)
+      and abs(ob.volume(ed_m) - (48.0 - 3.0 * 3.0 * 2.5)) < 1e-6,
       f"Shell EditThickness: replays durable shell recipe to t=0.5 ({msg_ed!r}, "
       f"vol={ed_m and ob.volume(ed_m)})")
 n_before_refuse = len(ctx.added)
