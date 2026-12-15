@@ -352,6 +352,7 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and g32-int: release-package contracts run label renamed (reviewed replacement).
 // and g32-pkg: + in-app layer colour popup Blender suite.
 // and g32-bh: + typed object sets Blender suite.
+// and g32-perf2: + native_master_ref recipes suite.
 const REVIEWED_DISPATCH_SHA: &str =
     "b8e19ba5ec20120a1d20129acb0ccbb8a0062f634a37df99344c4ab6779c71fa";
 // g32-rect: + Rectangle (#415/#320) Blender host suite with EdgeMidpoint/AroundCurve native.
@@ -512,12 +513,12 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
 "#,
     r#"    spike/test_drag_redraw_scope.py
 "#,
+    // g32-bh: BH-0003 typed object sets Blender suite.
+    r#"    spike/test_typed_object_sets.py
+"#,
     r#"run "native_master_ref recipes and every older save" env PYTHONPATH="$ROOT/vendor/occt" \
     NARWHAL_DOCUMENT_CORE="$DOCUMENT_CORE" "$BLENDER" -b --factory-startup --python-exit-code 1 \
     --python spike/test_native_master_ref.py
-"#,
-    // g32-bh: BH-0003 typed object sets Blender suite.
-    r#"    spike/test_typed_object_sets.py
 "#,
     r#"    spike/test_picture_around_curve.py
 "#,
