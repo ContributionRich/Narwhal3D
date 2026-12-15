@@ -160,12 +160,7 @@ pub fn resolve_runtime(
             .join(key)
             .join(server_name),
     ])?;
-    let mut app_candidates: Vec<PathBuf> = if key.starts_with("macos-") {
-        vec![
-            root.join("tools/blender-patched/Blender.app/Contents/MacOS/Blender"),
-            root.join("tools/Blender.app/Contents/MacOS/Blender"),
-        ]
-    } else if windows {
+    let mut app_candidates: Vec<PathBuf> = if windows {
         vec![
             root.join("tools/blender-patched/blender.exe"),
             root.join("tools/blender-5.2.2-windows-x64/blender.exe"),
@@ -327,16 +322,12 @@ pub fn application_environment(
     let target = match runtime.key.as_str() {
         "linux-x86_64" => "x86_64-unknown-linux-gnu",
         "linux-arm64" => "aarch64-unknown-linux-gnu",
-        "macos-x86_64" => "x86_64-apple-darwin",
-        "macos-arm64" => "aarch64-apple-darwin",
         "windows-x86_64" => "x86_64-pc-windows-msvc",
         "windows-arm64" => "aarch64-pc-windows-msvc",
         _ => return Err(ERR_UNSUPPORTED_PLATFORM),
     };
     let (prefix, suffix) = if windows {
         ("", ".dll")
-    } else if runtime.key.starts_with("macos-") {
-        ("lib", ".dylib")
     } else {
         ("lib", ".so")
     };
@@ -1074,13 +1065,6 @@ mod tests {
         );
         assert!(path_string(&plan.app).ends_with("blender-5.2.2-windows-x64/blender.exe"));
         assert_eq!(plan.version, "source-unversioned");
-        // macOS application candidate.
-        let mac = TempRoot::new("maccandidates");
-        touch_executable(&mac, "runtime/macos-arm64/bin/narwhal-automation");
-        touch_executable(&mac, "tools/Blender.app/Contents/MacOS/Blender");
-        touch(&mac, "launch/bootstrap.py", b"");
-        let plan = resolve_runtime(&mac.0, "macos-arm64", &env_of(&[])).unwrap();
-        assert!(path_string(&plan.app).ends_with("tools/Blender.app/Contents/MacOS/Blender"));
     }
 
     #[cfg(unix)]

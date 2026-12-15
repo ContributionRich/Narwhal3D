@@ -2,7 +2,7 @@
 # openNURBS source archive, mirroring scripts/build_brep_writer_source.sh. This is an explicit
 # developer command for a Windows build guest: nothing downloads or compiles it at runtime, and
 # it writes only to -WorkDir and -Out, never into a Narwhal source tree. Release assembly takes
-# the -Out directory explicitly through assemble_windows_release.py --exact-save-helper-dir.
+# the -Out directory explicitly through `windows-release assemble --exact-save-helper-dir`.
 # -SelfCheck only validates this script's pinned identity and compile policy (no build).
 #   powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build_brep_writer_windows.ps1 `
 #     -Archive C:\inputs\opennurbs-eb92af3ba1806b0a34a99aba0d3bda83e3d46083.tar.gz `

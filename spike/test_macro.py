@@ -15,7 +15,6 @@ import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LIB_NAME = ("narwhal_pure_core.dll" if sys.platform == "win32" else
-            "libnarwhal_pure_core.dylib" if sys.platform == "darwin" else
             "libnarwhal_pure_core.so")
 
 

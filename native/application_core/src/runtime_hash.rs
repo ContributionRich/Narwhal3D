@@ -75,6 +75,47 @@ fn digest(descriptor: usize, expected_size: u64) -> Result<[u8; 32], i32> {
     }
     Ok(hash.finalize().into())
 }
+/// Hash `length` caller-owned bytes in memory: the same SHA256 as hashing a file of those
+/// bytes, without the spool round trip. Small compact-observation rows (the common case)
+/// spent more time in per-row file syscalls than in hashing. Same status codes as the
+/// file form: 3 limit, 5 panic, 6 output (null data with a nonzero length is 6 too).
+///
+/// # Safety
+/// `data` addresses `length` readable bytes held unchanged for this call; output addresses
+/// capacity writable bytes (exactly 32), exclusively held. No pointer is retained.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn narwhal_runtime_hash_bytes_v1(
+    data: *const u8,
+    length: u64,
+    output: *mut u8,
+    capacity: usize,
+) -> i32 {
+    if output.is_null() || capacity != 32 || (data.is_null() && length != 0) {
+        return 6;
+    }
+    if length > MAX_BYTES || usize::try_from(length).is_err() {
+        return 3;
+    }
+    let value = catch_unwind(AssertUnwindSafe(|| {
+        let bytes: &[u8] = if length == 0 {
+            &[]
+        } else {
+            // SAFETY: the caller's contract above: `length` readable, unchanging bytes.
+            unsafe { std::slice::from_raw_parts(data, length as usize) }
+        };
+        let digest: [u8; 32] = Sha256::digest(bytes).into();
+        digest
+    }));
+    match value {
+        Ok(bytes) => {
+            // SAFETY: validated capacity plus the caller's exclusive output contract.
+            unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), output, 32) };
+            0
+        }
+        Err(_) => 5,
+    }
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn narwhal_runtime_hash_abi() -> u32 {
     1

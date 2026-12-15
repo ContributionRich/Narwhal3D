@@ -65,6 +65,18 @@ MUTATIONS = (
      ' throw std::runtime_error("render-light observation not implemented yet");'
      '\n    const unsigned count = model.ActiveComponentCount(ON_ModelComponent::Type::ModelGeometry);',
      'test_compact_route_observes_a_render_light_document'),
+    ('compact-omit-attributes',
+     'const uint64_t attributes_length = compact_archive(spool, 8 + geometry_length, *attributes);',
+     'const uint64_t attributes_length = attributes ? 1 : 0;',
+     'test_compact_witness_matches_legacy_and_detects_each_change'),
+    ('compact-spool-not-reset',
+     'else spool_owner->reset();',
+     'else {}',
+     'test_compact_witness_matches_legacy_and_detects_each_change'),
+    ('compact-memory-hash-short',
+     'provider.bytes(window.data(), size, result.data()',
+     'provider.bytes(window.data(), size ? size - 1 : 0, result.data()',
+     'test_compact_witness_matches_legacy_and_detects_each_change'),
     ('object-count-lights',
      'return PyLong_FromUnsignedLong(bound->m_model->ActiveComponentCount(ON_ModelComponent::Type::ModelGeometry));',
      'return PyLong_FromUnsignedLong(bound->m_model->ActiveComponentCount(ON_ModelComponent::Type::ModelGeometry)'
@@ -177,7 +189,7 @@ def main():
     parser.add_argument('--compact-bounds-checker', type=Path, help='Rust model_bounds actual size assertions')
     parser.add_argument('--compact-checker', type=Path, help='Rust compact-observer-check final-byte oracle')
     parser.add_argument('--compact-fixture', type=Path,
-                        help='Linux opt-in: native model_fixture.cpp real >128MiB document; no default activation')
+                        help='Linux compact proof: native model_fixture.cpp real >128MiB document (check_document_observer builds it)')
     args = parser.parse_args()
     if WINDOWS:
         if args.pic_build is not None or any(item is None for item in (

@@ -17,14 +17,13 @@ _LIMIT = 8 * 1024 * 1024
 @lru_cache(maxsize=1)
 def _binding():
     name = ('narwhal_ui_core.dll' if sys.platform == 'win32' else
-            'libnarwhal_ui_core.dylib' if sys.platform == 'darwin' else
             'libnarwhal_ui_core.so')
     configured = os.environ.get('NARWHAL_UI_CORE_LIBRARY')
     path = Path(configured) if configured else Path(__file__).with_name('native') / name
     if configured == '':
         raise RuntimeError('empty NARWHAL_UI_CORE_LIBRARY path')
     if configured is None and not path.is_file():
-        system = {'win32': 'windows', 'darwin': 'macos'}.get(sys.platform, sys.platform)
+        system = {'win32': 'windows'}.get(sys.platform, sys.platform)
         machine = {'amd64': 'x86_64', 'aarch64': 'arm64'}.get(
             platform.machine().lower(), platform.machine().lower())
         path = Path(__file__).resolve().parents[1] / 'artifacts/ui-core' / (system + '-' + machine) / name

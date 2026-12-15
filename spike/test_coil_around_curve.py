@@ -14,11 +14,6 @@ def _default_lib_path():
             os.path.join(ROOT, "native", "pure_core", "target", "release", "narwhal_pure_core.dll"),
             os.path.join(ROOT, "narwhal3d", "native", "narwhal_pure_core.dll"),
         )
-    elif sys.platform == "darwin":
-        candidates = (
-            os.path.join(ROOT, "native", "pure_core", "target", "release", "libnarwhal_pure_core.dylib"),
-            os.path.join(ROOT, "narwhal3d", "native", "libnarwhal_pure_core.dylib"),
-        )
     else:
         candidates = (
             os.path.join(ROOT, "native", "pure_core", "target",

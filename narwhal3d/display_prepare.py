@@ -83,8 +83,6 @@ class DisplayJob:
         self.folder = None
         self.streams = []
         # Fail closed on unsupported/unqualified runtimes; no in-process fallback.
-        if sys.platform == 'darwin':
-            raise DisplayPreparationError('display_worker_macos_containment_not_qualified')
         supervisor = converter_process._supervisor()
         if supervisor is None:
             raise DisplayPreparationError('display_supervisor_unavailable')

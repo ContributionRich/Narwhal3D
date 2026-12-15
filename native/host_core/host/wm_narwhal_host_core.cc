@@ -735,7 +735,7 @@ bool WM_narwhal_host_core_exit() noexcept
 // wm_event_do_handlers iteration, under the session's in-flight fence. Main thread
 // only, on by default (A7 flip), refused during shutdown and guarded replacement. No
 // Python object or Blender pointer crosses this boundary. Exported through the
-// Unix version script; not qualified on Windows/macOS.
+// Unix version script; not qualified on Windows.
 #if defined(__GNUC__)
 #  define NARWHAL_HOST_CORE_EXPORT __attribute__((visibility("default")))
 #else

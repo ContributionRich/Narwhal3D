@@ -436,6 +436,9 @@ def check():
     observer = load_observer()
     registry = Registry()
     try:
+        # As document_object_registry.Binding does: admit the registry's core for the
+        # default compact witness (refuses loudly without a source-qualified proof).
+        observer.bind_core(registry._library)
         registry.track()
         probe = rhino3dm.File3dm()
         registry.sync_index(observer.index(probe))

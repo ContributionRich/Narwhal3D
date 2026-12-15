@@ -358,12 +358,45 @@ def polygon_polyline(plane, center, radius, sides, inscribed=True, *,
                    start_angle=start_angle, direction=direction)
 
 
-
 def _variant_preview(name, args, cursor, plane, cmd, resolve=None):
     """Previews of the measured command variants (research_preview_14 R10), or None when the
     running command is not in one. Display only."""
     pts = [tuple(a) for a in args if _is_point(a)]
     cur = tuple(cursor)
+    if name == "line":
+        mode = getattr(cmd, "_line_mode", None)
+        both = bool((getattr(cmd, "opt", None) or {}).get("BothSides"))
+        if mode is None:
+            if not pts:
+                return []
+            if both:
+                other = tuple(2.0 * pts[0][k] - cur[k] for k in range(3))
+                return [[other, cur]]
+            return [[pts[0], cur]]
+        if mode in ("Vertical", "Angled", "FourPoint", "Bisector"):
+            if not pts:
+                return []
+            if mode != "Vertical":
+                if len(pts) == 1:
+                    return [[pts[0], cur]]
+                if len(args) == 2:
+                    if mode == "Bisector":
+                        return [[pts[0], pts[1]], [pts[0], cur]]
+                    return [[pts[0], pts[1]]]
+            if mode == "Vertical":
+                axis = (pts[0], tuple(float(c) for c in plane.zaxis))
+            else:
+                axis = getattr(cmd, "_native_axis", None)
+            if axis is None:
+                return []
+            try:
+                from . import native_line_modes
+            except ImportError:
+                import native_line_modes
+            res = native_line_modes.project_end(
+                axis[0], axis[1], cur, is_point=True, both_sides=both)
+            return [] if isinstance(res, str) else [[res[0], res[1]]]
+        return None
     if name == "circle" and getattr(cmd, "_points_mode", None) in ("2Point", "3Point"):
         needed = 1 if cmd._points_mode == "2Point" else 2
         if len(pts) < needed:
@@ -450,26 +483,9 @@ def _variant_preview(name, args, cursor, plane, cmd, resolve=None):
     if name == "ellipse" and getattr(cmd, "_flow", None) in ("Diameter", "FromFoci") and pts:
         if len(pts) == 1:
             return [[pts[0], cur]]
-        if cmd._flow == "Diameter":
-            center = tuple((pts[0][i] + pts[1][i]) / 2 for i in range(3))
-            a_end, w = pts[1], _sub(pts[2] if len(pts) > 2 else cur, center)
-            u = _sub(a_end, center)
-            uu = dot(u, u) or 1.0
-            v = tuple(w[i] - dot(w, u) / uu * u[i] for i in range(3))
-        else:
-            f1, f2, on = pts[0], pts[1], (pts[2] if len(pts) > 2 else cur)
-            center = tuple((f1[i] + f2[i]) / 2 for i in range(3))
-            c = _length(_sub(f2, f1)) / 2
-            a = (_length(_sub(on, f1)) + _length(_sub(on, f2))) / 2
-            e = _unit3(_sub(f2, f1))
-            if e is None or a <= c:
-                return [[f1, f2]]
-            n = _unit3(_cross3(_sub(f2, f1), _sub(on, f1))) or tuple(plane.zaxis)
-            u = tuple(a * e[i] for i in range(3))
-            v = tuple(math.sqrt(a * a - c * c) * x for x in _cross3(n, e))
-        ring = [tuple(center[i] + u[i] * math.cos(t) + v[i] * math.sin(t) for i in range(3))
-                for t in (2 * math.pi * k / CIRCLE_SEGMENTS for k in range(CIRCLE_SEGMENTS + 1))]
-        return [ring]
+        from .native_preview import ellipse_variant
+        return ellipse_variant(pts[0], pts[1], pts[2] if len(pts) > 2 else cur, plane.zaxis,
+                               CIRCLE_SEGMENTS, foci=cmd._flow == "FromFoci")
     if name in ("rectangle", "plane") and getattr(cmd, "_vertical_rect", False) and pts:
         if len(pts) == 1:
             return [[pts[0], cur]]                     # MEASURED: a rubber line along the edge
@@ -515,24 +531,9 @@ def _variant_preview(name, args, cursor, plane, cmd, resolve=None):
             outer = cur
         else:
             outer = pts[1]
-        n = int(cmd.preview_num_sides())             # the native session's count
-        cu, cv, _ = plane.from_world(pts[0])
-        pu, pv, _ = plane.from_world(outer)
-        r1 = math.hypot(pu - cu, pv - cv)
-        if r1 <= 1e-12:
-            return []
-        a0 = math.atan2(pv - cv, pu - cu)
-        if len(pts) == 1:                                # MEASURED: the live polygon first
-            ring = [plane.to_world(cu + r1 * math.cos(a0 + 2 * math.pi * k / n),
-                                   cv + r1 * math.sin(a0 + 2 * math.pi * k / n), 0.0)
-                    for k in range(n + 1)]
-            return [ring]
-        cw = plane.from_world(cur)
-        r2 = math.hypot(cw[0] - cu, cw[1] - cv)
-        ring = [plane.to_world(cu + (r1 if k % 2 == 0 else r2) * math.cos(a0 + math.pi * k / n),
-                               cv + (r1 if k % 2 == 0 else r2) * math.sin(a0 + math.pi * k / n),
-                               0.0) for k in range(2 * n + 1)]
-        return [ring]
+        from .native_preview import star
+        return star(plane, pts[0], outer, cur, int(cmd.preview_num_sides()),
+                    stage=1 if len(pts) == 1 else 2)
     return None
 
 
@@ -558,20 +559,8 @@ def preview_polygon(args, cursor, plane, cmd=None):
         sides = int(count)
         if getattr(cmd, '_edge', False):
             end = args[1] if len(args) >= 2 else cursor
-            au, av, aw = plane.from_world(center)
-            bu, bv, _ = plane.from_world(end)
-            du, dv = bu - au, bv - av
-            length = math.hypot(du, dv)
-            if length <= 1e-12:
-                return []
-            direction = -1.0 if cmd.opt.get('Flip') else 1.0
-            # DERIVED: edge midpoint + signed left-normal apothem. Retain the
-            # start's elevation, matching PolygonCmd._edge_polygon's projection.
-            offset = direction / (2.0 * math.tan(math.pi / sides))
-            cu, cv = (au + bu) / 2.0 - dv * offset, (av + bv) / 2.0 + du * offset
-            poly = polygon_polyline(plane, plane.to_world(cu, cv, aw),
-                length / (2.0 * math.sin(math.pi / sides)), sides,
-                start_angle=math.atan2(av - cv, au - cu), direction=direction)
+            from .native_preview import polygon_edge
+            poly = polygon_edge(plane, center, end, sides, flip=bool(cmd.opt.get('Flip')))
             return [poly] if poly else []
     start_angle = 0.0
     if cmd is not None:
@@ -621,28 +610,6 @@ def _ring(center, u, v, radius, segments=CIRCLE_SEGMENTS):
     """Display ring, retaining its distinct radius-first arithmetic grouping."""
     from .native_preview import ring
     return ring(center, u, v, radius, segments)
-
-
-def _along(point, direction, length):
-    return tuple(point[k] + direction[k] * length for k in range(3))
-
-
-def _signed_height(cursor, base, plane):
-    n = plane.zaxis
-    return sum((cursor[k] - base[k]) * n[k] for k in range(3))
-
-
-def _size_and_ring(args, cursor, plane):
-    """The first radius step shared by Torus / Tube / TruncatedCone: a circle about the
-    centre, its radius the cursor's distance from it (as the DISTANCE step measures)."""
-    center = args[0]
-    radius = float(args[1]) if len(args) >= 2 else _length(_sub(cursor, center))
-    return center, radius, circle_polyline(plane, center, radius)
-
-
-def _cardinals(ring):
-    return [ring[i] for i in (0, CIRCLE_SEGMENTS // 4, CIRCLE_SEGMENTS // 2,
-                              3 * CIRCLE_SEGMENTS // 4)]
 
 
 def preview_torus(args, cursor, plane):
@@ -751,104 +718,22 @@ def preview_cone(args, cursor, plane):
 
 
 def _arc_polyline(start, end, through, segments=CIRCLE_SEGMENTS):
-    """The arc through three world points, as a list of points (preview math).
-
-    This is pure preview geometry: the committed curve is built by
-    bridge.make_arc via rhino3dm. Here we find the circumcircle of the triangle
-    (start, through, end) and sample the arc from `start` to `end` that passes
-    through `through` -- which is exactly what the reference CAD application's default three-point arc
-    is. Returns [] when the points are degenerate (collinear / coincident), in
-    which case there is no arc to show.
-    """
-    def _cross(a, b):
-        return (a[1] * b[2] - a[2] * b[1],
-                a[2] * b[0] - a[0] * b[2],
-                a[0] * b[1] - a[1] * b[0])
-
-    ab = _sub(end, start)
-    ac = _sub(through, start)
-    n = _cross(ab, ac)
-    nl = _length(n)
-    if nl < 1e-9:
-        return []                       # collinear: no arc
-    n = (n[0] / nl, n[1] / nl, n[2] / nl)
-    # an in-plane basis, u along start->end, v completing the right-hand frame
-    # (u was once ab / |ab x ac|, which is a unit vector only by coincidence)
-    L = _length(ab)
-    if L < 1e-12:
-        return []
-    u = (ab[0] / L, ab[1] / L, ab[2] / L)
-    v = _cross(n, u)
-    # circumcentre: solve for O in the plane with |O-A|==|O-B|==|O-C|.
-    # O = A + s*u + t*v. From |O-A|^2 == |O-B|^2:  -2*B.A' + |B|^2 ... in 2D
-    # in-plane coords (a=0), b=(L,0), c=(cx,cy): O=(L/2, (cx^2+cy^2-2*cx*L/2)/(2*cy))
-    cx = dot(ac, u)
-    cy = dot(ac, v)
-    if abs(cy) < 1e-9:
-        return []                       # degenerate in-plane
-    ox = L / 2.0
-    oy = (cx * cx + cy * cy - 2.0 * cx * (L / 2.0)) / (2.0 * cy)
-    O = (start[0] + u[0] * ox + v[0] * oy,
-         start[1] + u[1] * ox + v[1] * oy,
-         start[2] + u[2] * ox + v[2] * oy)
-    R = _length(_sub(start, O))
-    if R < 1e-9:
-        return []
-
-    def _angle(p):
-        d = _sub(p, O)
-        return math.atan2(dot(d, v), dot(d, u))
-
-    a0, a1, ac_ = _angle(start), _angle(end), _angle(through)
-
-    def _in_sweep(x, s, e):
-        sweep = (e - s) % (2.0 * math.pi)
-        pos = (x - s) % (2.0 * math.pi)
-        return pos <= sweep + 1e-9
-
-    # choose the sweep from a0 to a1 that contains the through-point's angle
-    if _in_sweep(ac_, a0, a1):
-        a_start, a_end, step_dir = a0, a1, +1
-    else:
-        a_start, a_end, step_dir = a0, a1, -1
-
-    def _at(angle):
-        c, s = math.cos(angle) * R, math.sin(angle) * R
-        return (O[0] + u[0] * c + v[0] * s,
-                O[1] + u[1] * c + v[1] * s,
-                O[2] + u[2] * c + v[2] * s)
-
-    # normalise the sweep to a positive fraction of the circle, then sample it
-    sweep = (a_end - a_start) % (2.0 * math.pi)
-    if step_dir < 0:
-        sweep = 2.0 * math.pi - sweep
-        sweep = sweep % (2.0 * math.pi)
-    pts = []
-    for i in range(segments + 1):
-        t = i / segments * sweep
-        pts.append(_at(a_start + step_dir * t))
-    return pts
+    """The arc from `start` to `end` through `through` (pure_core sampler op 7), or []
+    when the points are collinear/coincident. Display only: the committed curve is
+    bridge.make_arc."""
+    from .native_preview import arc_through
+    return arc_through(start, end, through, segments)
 
 
 def _center_arc_preview(center, start, cursor, plane):
     """The counter-clockwise arc about `center` from `start` to the cursor's angle, in the
-    CPlane (as `ArcCmd._center_arc` builds it), plus the two construction lines."""
-    z = tuple(plane.zaxis)
-    d0 = _sub(start, center)
-    d0 = tuple(d0[i] - dot(d0, z) * z[i] for i in range(3))
-    r = _length(d0)
-    if r <= 1e-12:
+    CPlane (as `ArcCmd._center_arc` builds it), plus the two construction lines. The arc
+    is pure_core sampler op 8; the construction lines keep the host pick objects."""
+    from .native_preview import arc_about
+    arc = arc_about(center, start, cursor, plane.zaxis, CIRCLE_SEGMENTS)
+    if arc is None:
         return []
-    u = tuple(c / r for c in d0)
-    v = _cross3(z, u)
-    de = _sub(cursor, center)
-    phi = math.atan2(dot(de, v), dot(de, u)) % (2 * math.pi)
-    if phi <= 1e-9:
-        return [[center, start]]
-    n = max(2, int(CIRCLE_SEGMENTS * phi / (2 * math.pi)) + 1)
-    arc = [tuple(center[i] + r * (math.cos(phi * k / n) * u[i] + math.sin(phi * k / n) * v[i])
-                 for i in range(3)) for k in range(n + 1)]
-    return [arc, [center, start], [center, tuple(cursor)]]
+    return [arc, [center, start], [center, tuple(cursor)]] if arc else [[center, start]]
 
 
 def preview_arc(args, cursor, plane, cmd=None):
@@ -883,33 +768,6 @@ def preview_arc(args, cursor, plane, cmd=None):
     return [[pts[0], pts[1], pts[2]]]
 
 
-def _taper_profile(profile, height, draft_deg, flip):
-    """APPROXIMATE (preview only): the top profile of a tapered extrusion.
-
-    Each sample moves toward (positive draft) or away from (FlipAngle) the profile's centroid
-    by |height| * tan(draft). That is exact for a circle -- the committed shape is a cone
-    frustum -- and close for other profiles, whose committed top is a true offset curve built
-    by OCCT MakeDraft. Inward-for-positive matches the native `extrusion` recipe replay (recipe_composite.inc).
-    """
-    inset = abs(height) * math.tan(math.radians(draft_deg))
-    if flip:
-        inset = -inset
-    n = len(profile)
-    closed = n > 2 and _length(_sub(profile[0], profile[-1])) < 1e-9
-    pts = profile[:-1] if closed else profile
-    c = tuple(sum(p[i] for p in pts) / len(pts) for i in range(3))
-    out = []
-    for p in profile:
-        v = _sub(c, p)
-        d = _length(v)
-        if d < 1e-12:
-            out.append(p)
-            continue
-        out.append((p[0] + v[0] / d * inset, p[1] + v[1] / d * inset,
-                    p[2] + v[2] / d * inset))
-    return out
-
-
 def preview_extrudecrv(args, cursor, plane, resolve, cmd=None):
     """`ExtrudeCrv`: the profile, a ghost of it at the picked height, and the side edges.
 
@@ -917,7 +775,7 @@ def preview_extrudecrv(args, cursor, plane, resolve, cmd=None):
     `Direction` (the two picked points replace the profile normal; while they are
     still being picked, only the direction rubber-band is drawn), `BothSides` (the ghost is
     drawn at -h and +h with the side edges spanning both, as the commit does from -direction
-    to +direction), and `ExtrudeCrvTapered`'s DraftAngle / FlipAngle (see `_taper_profile`,
+    to +direction), and `ExtrudeCrvTapered`'s DraftAngle / FlipAngle (pure_core `taper_profile_approx`,
     which is approximate and says so).
 
     Accepting a picked point for the distance is only half of interactive extrusion;
@@ -997,34 +855,9 @@ def preview_extrudecrv(args, cursor, plane, resolve, cmd=None):
     if start is None:
         start = profiles[0][0]
     draft = cmd._draft() if cmd is not None and hasattr(cmd, "_draft") else None
-    if draft in (None, 0, 0.0):
-        return _native_extrudecrv(
-            profiles, start, direction, cursor, both_sides=both_sides)
-
-    # Tapered preview remains outside the untapered native packet (#750).
-    height = dot(_sub(cursor, start), direction)
-    if abs(height) < 1e-12:
-        return [list(profile) for profile in profiles]
-
-    def shifted(pts, h):
-        return [(p[0] + direction[0] * h, p[1] + direction[1] * h, p[2] + direction[2] * h)
-                for p in pts]
-
-    out = []
-    for profile in profiles:
-        top_base = _taper_profile(
-            profile, height, float(draft), bool(opt.get("FlipAngle")))
-        top = shifted(top_base, height)
-        bottom = shifted(profile, -height) if both_sides else None
-        out.extend([list(profile), top])
-        if bottom is not None:
-            out.append(bottom)
-        # A few side edges rather than one per sample: enough to read as a solid, few enough
-        # not to smother the shape in lines. Apply the same density to every selected profile.
-        step = max(1, len(profile) // 8)
-        for i in range(0, len(profile), step):
-            out.append([bottom[i] if bottom is not None else profile[i], top[i]])
-    return out
+    return _native_extrudecrv(
+        profiles, start, direction, cursor, both_sides=both_sides,
+        draft=0.0 if draft in (None, 0, 0.0) else float(draft), flip=bool(opt.get("FlipAngle")))
 
 
 def preview_extrudesrf(args, cursor, plane, resolve, cmd=None):
@@ -1188,16 +1021,6 @@ def preview_handlecurve(args, cursor, plane, cmd=None):
     return guides + ([curve] if curve else [])
 
 
-def _quadratic_preview(p0, p1, p2):
-    points = []
-    for index in range(65):
-        t = index / 64.0
-        s = 1.0 - t
-        points.append(tuple(s * s * p0[k] + 2.0 * s * t * p1[k] + t * t * p2[k]
-                            for k in range(3)))
-    return points
-
-
 def preview_catenary(args, cursor, plane, cmd=None):
     """Display-only catenary preview; required Rust owns sag solving and sampling."""
     from .native_preview import catenary
@@ -1309,45 +1132,10 @@ def preview_parabola(args, cursor, plane, cmd=None):
         return []
     if len(points) < 2:
         return [points + [tuple(cursor)]]
-    end = tuple(cursor)
+    from .native_preview import parabola
     construction = getattr(cmd, "_construction", "Focus")
-    if construction == "Vertex":
-        vertex, focus = points[:2]
-        axis = _unit3(_sub(focus, vertex))
-        if axis is None:
-            return [[vertex, focus, end]]
-        a = _length(_sub(focus, vertex))
-    else:
-        focus, direction = points[:2]
-        axis = _unit3(_sub(direction, focus))
-        if axis is None:
-            return [[focus, direction, end]]
-        delta = _sub(end, focus)
-        x = dot(delta, axis)
-        transverse = _sub(delta, tuple(x * axis[k] for k in range(3)))
-        y = _length(transverse)
-        a = (-x + math.sqrt(x * x + y * y)) / 2.0
-        if a <= 1e-12:
-            return [[focus, direction, end]]
-        vertex = tuple(focus[k] - a * axis[k] for k in range(3))
-    delta = _sub(end, vertex)
-    axial = dot(delta, axis)
-    transverse_vector = _sub(delta, tuple(axial * axis[k] for k in range(3)))
-    transverse = _length(transverse_vector)
-    side = _unit3(transverse_vector)
-    if side is None or a <= 1e-12:
-        return [[vertex, end]]
-    axial = transverse * transverse / (4.0 * a)
-    endpoint = tuple(vertex[k] + axial * axis[k] + transverse * side[k]
-                     for k in range(3))
-    u = transverse / (2.0 * a)
-    if bool(getattr(cmd, "opt", {}).get("Half")):
-        control = tuple(vertex[k] + a * u * side[k] for k in range(3))
-        return [_quadratic_preview(vertex, control, endpoint)]
-    other = tuple(vertex[k] + axial * axis[k] - transverse * side[k]
-                  for k in range(3))
-    middle = tuple(vertex[k] - axial * axis[k] for k in range(3))
-    return [_quadratic_preview(other, middle, endpoint)]
+    return parabola(points[0], points[1], tuple(cursor), 64, vertex_first=construction == "Vertex",
+                    half=bool(getattr(cmd, "opt", {}).get("Half")))
 
 
 def preview_conic(args, cursor, plane, cmd=None):
@@ -1420,30 +1208,8 @@ def preview_conic(args, cursor, plane, cmd=None):
         start, apex, end = points[:3]
     else:
         start, end, apex = points[:3]
-    q = tuple(cursor)
-    v0, v1, v2 = _sub(apex, start), _sub(end, start), _sub(q, start)
-    d00, d01, d11 = dot(v0, v0), dot(v0, v1), dot(v1, v1)
-    denominator = d00 * d11 - d01 * d01
-    if abs(denominator) <= 1e-18:
-        return [[start, apex, end]]
-    l1 = (d11 * dot(v2, v0) - d01 * dot(v2, v1)) / denominator
-    l2 = (d00 * dot(v2, v1) - d01 * dot(v2, v0)) / denominator
-    l0 = 1.0 - l1 - l2
-    if min(l0, l1, l2) <= 0.0:
-        return [[start, apex, end]]
-    root0, root2 = math.sqrt(l0), math.sqrt(l2)
-    through_t = root2 / (root0 + root2)
-    base = 2.0 * through_t * (1.0 - through_t)
-    full = (1.0 - through_t) ** 2 / l0
-    weight = l1 * full / base
-    curve = []
-    for index in range(65):
-        t = index / 64.0
-        s = 1.0 - t
-        divisor = s * s + 2.0 * weight * s * t + t * t
-        curve.append(tuple((s * s * start[k] + 2.0 * weight * s * t * apex[k]
-                            + t * t * end[k]) / divisor for k in range(3)))
-    return [[start, apex, end], curve]
+    from .native_preview import conic
+    return conic(start, apex, end, tuple(cursor), 64)
 
 
 def preview_helix(args, cursor, plane, cmd=None):
