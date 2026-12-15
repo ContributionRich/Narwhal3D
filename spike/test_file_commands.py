@@ -227,6 +227,21 @@ def run():
           "New asks under the Narwhal 3D title; Cancel keeps the model",
           f"titles={titles} asked={asked} {last()!r}")
 
+    # -- 8b. in-app question (Linux): New waits, then runs again with the answer --
+    shown = []
+    filedialog.set_backend(type("InApp", (), {"in_app": True})())
+    filedialog.set_prompter(lambda title, text: shown.append(text) or True)
+    try:
+        app_state.feed_line("New")
+        waited = len(app_state.model.file.Objects) == 2 and "answer" in last()
+        filedialog.answer("Narwhal 3D", shown[0] if shown else "", CANCEL)
+        kept = len(app_state.model.file.Objects) == 2 and "cancelled" in last()
+        check(waited and kept and len(shown) == 1,
+              "in-app question: New waits for the popup; Cancel then keeps the model",
+              f"shown={shown} {last()!r}")
+    finally:
+        filedialog.set_prompter(None)
+
     # -- 9. New, answer No: empty Untitled model, nothing written ----------------
     before = objects_in(p4)
     fake = Fake(ask=[(OK, "no")])

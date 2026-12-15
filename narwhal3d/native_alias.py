@@ -61,7 +61,6 @@ def _required_binding():
                 and _bound is cached[1] and _signature == signature):
             return cached[1]
         suffix = ('narwhal_pure_core.dll' if sys.platform == 'win32' else
-                  'libnarwhal_pure_core.dylib' if sys.platform == 'darwin' else
                   'libnarwhal_pure_core.so')
         path = (Path(explicit).expanduser() if explicit else
                 Path(__file__).resolve().parent / 'native' / suffix)

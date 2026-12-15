@@ -4,7 +4,7 @@ Linux-only test orchestration, licensed GPL-3.0-or-later under the repository
 LICENSE. Dependencies are pinned to existing serde_json 1.0.154 and sha2 0.10.9.
 This tool replaces six retired Python orchestration drivers, not SDK clients or
 production logic. It is not shipped in application packages and has no Windows
-or macOS execution qualification.
+or other execution qualification.
 
 ## Invocation and required source gate
 

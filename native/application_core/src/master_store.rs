@@ -98,7 +98,14 @@ pub(crate) struct PinnedBinding {
     pub(crate) sha256: [u8; 32],
     pub(crate) wrapper: Arc<str>,
     pub(crate) recipe: Option<Arc<str>>,
+    /// The exact captured entry itself, so applying the delta reinstates the very
+    /// `Arc` the capture holds (never an equal copy).
+    pub(crate) entry: Arc<Entry>,
 }
+
+/// The live bindings a delta was prepared against: shared, so any later change to
+/// them copies on write and is detected as STALE by pointer identity.
+pub(crate) type BindingBasis = Arc<Objects>;
 
 impl Capture {
     /// Read-only view of every captured binding with its exact entry pinned,
@@ -119,6 +126,7 @@ impl Capture {
                 sha256: entry.sha256,
                 wrapper: entry.wrapper.clone(),
                 recipe: entry.recipe.clone(),
+                entry: entry.clone(),
             });
         }
         pins.sort_by_key(|pin| pin.object);
@@ -139,6 +147,24 @@ pub(crate) struct Store {
     /// The object-registry owner whose document edits drive the bindings (0: none).
     /// Exactly one document writes the bindings: a candidate model shares its UUIDs.
     binding_holder: u64,
+    /// The published document (A1 step 5), set by the host's document switch:
+    /// None while no application state exists (headless: the most recently edited
+    /// document claims the bindings), Some(0) when the published document has no
+    /// registry, else that document's registry owner, the only one that may claim.
+    designated: Option<u64>,
+}
+
+/// Which part a registry owner plays in the bindings ([`Store::binding_role`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BindingRole {
+    /// It holds the bindings.
+    Owner,
+    /// It does not hold them but may claim them (it is the published document, or
+    /// no document is published and it is the most recently edited one).
+    Claim,
+    /// Another document is published: it never claims, even while it still holds
+    /// the bindings from before the switch.
+    Other,
 }
 
 fn valid_object(object: &[u8]) -> Option<ObjectId> {
@@ -389,10 +415,51 @@ impl Store {
         self.binding_holder
     }
 
-    /// A registry owner closed: it no longer drives the bindings.
+    /// A registry owner closed: it no longer drives the bindings, and a closed
+    /// published document leaves no document that may claim them.
     pub(crate) fn registry_owner_closed(&mut self, holder: u64) {
         if holder != 0 && holder == self.binding_holder {
             self.set_binding_owner(0);
+        }
+        if holder != 0 && self.designated == Some(holder) {
+            self.designated = Some(0);
+        }
+    }
+
+    /// The host published `holder`'s document (File > New/Open, or the application
+    /// state's model); 0 publishes a document without a registry. Only that owner may
+    /// claim the bindings from now on. The current holder keeps them until it does.
+    pub(crate) fn designate_document(&mut self, holder: u64) {
+        self.designated = Some(holder);
+    }
+
+    /// No application state: the headless most-recently-edited rule (tests only).
+    #[cfg(test)]
+    pub(crate) fn reset_designation(&mut self) {
+        self.designated = None;
+    }
+
+    /// `holder`'s part in the bindings.
+    pub(crate) fn binding_role(&self, holder: u64) -> BindingRole {
+        if holder == 0 || matches!(self.designated, Some(d) if d != holder) {
+            BindingRole::Other
+        } else if holder == self.binding_holder {
+            BindingRole::Owner
+        } else {
+            BindingRole::Claim
+        }
+    }
+
+    /// `holder` claims the bindings when its role allows: it becomes the binding
+    /// owner (a new owner starts from none). False, changing nothing, for `Other`.
+    pub(crate) fn claim_bindings(&mut self, holder: u64) -> bool {
+        match self.binding_role(holder) {
+            BindingRole::Other => false,
+            BindingRole::Owner => true,
+            BindingRole::Claim => {
+                self.set_binding_owner(holder);
+                true
+            }
         }
     }
 
@@ -533,6 +600,43 @@ impl Store {
         Ok((restored, changed))
     }
 
+    /// Roll every LIVE object binding back to open scope `token`'s capture (A1
+    /// slice 3b): each captured binding's exact entry is reinstated, then the
+    /// bindings become the captured ones -- objects bound since are unbound. The
+    /// active domain is the live table itself, never a host list. Returns how many
+    /// bindings changed.
+    pub(crate) fn rollback_bindings(&mut self, token: u64) -> Result<u64, i32> {
+        if !self.rollbacks.contains(&token) {
+            return Err(if self.snapshots.contains_key(&token) {
+                ROLLBACK_SCOPE
+            } else {
+                ABSENT
+            });
+        }
+        let captured = self.snapshots.get(&token).ok_or(ABSENT)?.clone();
+        let pins = captured.binding_restore_delta_view()?;
+        let mut chosen: Vec<(Arc<str>, Arc<Entry>)> = Vec::new();
+        for pin in &pins {
+            self.consider(&mut chosen, &pin.key, &pin.entry)?;
+        }
+        self.reinstate(chosen)?;
+        if Arc::ptr_eq(&self.objects, &captured.objects) {
+            return Ok(0);
+        }
+        let changed = self
+            .objects
+            .iter()
+            .filter(|(id, b)| captured.objects.get(*id) != Some(*b))
+            .count()
+            + captured
+                .objects
+                .keys()
+                .filter(|id| !self.objects.contains_key(*id))
+                .count();
+        self.objects = captured.objects.clone();
+        Ok(changed as u64)
+    }
+
     pub(crate) fn open_rollbacks(&self) -> u64 {
         self.rollbacks.len() as u64
     }
@@ -666,6 +770,66 @@ impl Store {
         capture.binding_restore_delta_view()
     }
 
+    /// The live bound objects (sorted) and the shared basis they were read from:
+    /// the native active domain of a live binding-restore delta (#631 slice 3b).
+    pub(crate) fn live_binding_domain(&self) -> (Vec<ObjectId>, BindingBasis) {
+        let mut ids: Vec<ObjectId> = self.objects.keys().copied().collect();
+        ids.sort_unstable();
+        (ids, self.objects.clone())
+    }
+
+    /// Apply a prepared binding-restore delta to the LIVE bindings: unbind every
+    /// removal, reinstate every pinned entry and bind its object to it. Refuses
+    /// STALE when the live bindings changed since `basis` was read (the removal set
+    /// would no longer be exact). Validated as a whole before anything changes.
+    /// Returns how many bindings changed.
+    pub(crate) fn apply_binding_delta(
+        &mut self,
+        basis: &BindingBasis,
+        removals: &[ObjectId],
+        pins: &[PinnedBinding],
+    ) -> Result<u64, i32> {
+        if !Arc::ptr_eq(&self.objects, basis) {
+            return Err(crate::binding_restore_delta::STALE);
+        }
+        let mut chosen: Vec<(Arc<str>, Arc<Entry>)> = Vec::new();
+        let mut plan: Vec<(ObjectId, Option<Binding>)> = Vec::new();
+        for id in removals {
+            if self.objects.contains_key(id) {
+                plan.push((*id, None));
+            }
+        }
+        for pin in pins {
+            self.consider(&mut chosen, &pin.key, &pin.entry)?;
+            let want = Binding {
+                key: pin.key.clone(),
+                generation: pin.generation,
+            };
+            if self.objects.get(&pin.object) != Some(&want) {
+                plan.push((pin.object, Some(want)));
+            }
+        }
+        let grown = plan
+            .iter()
+            .filter(|(id, want)| want.is_some() && !self.objects.contains_key(id))
+            .count();
+        if self.objects.len() + grown > MAX_ENTRIES {
+            return Err(LIMIT);
+        }
+        self.reinstate(chosen)?;
+        let count = plan.len() as u64;
+        if !plan.is_empty() {
+            let objects = Arc::make_mut(&mut self.objects);
+            for (id, want) in plan {
+                match want {
+                    Some(binding) => objects.insert(id, binding),
+                    None => objects.remove(&id),
+                };
+            }
+        }
+        Ok(count)
+    }
+
     pub(crate) fn stats(&self) -> (u64, u64, u64) {
         let bytes = self.table.values().map(|e| e.data.len() as u64).sum();
         (self.table.len() as u64, self.snapshots.len() as u64, bytes)
@@ -753,6 +917,24 @@ pub(crate) fn document_published(
     })
 }
 
+/// Process-store hook for the object registry: the host published `holder`'s document.
+pub(crate) fn designate_document(holder: u64) -> Result<(), i32> {
+    with_store(|store| {
+        store.designate_document(holder);
+        Ok(())
+    })
+}
+
+/// Process-store hook for the object registry: `holder`'s binding role.
+pub(crate) fn binding_role(holder: u64) -> Result<BindingRole, i32> {
+    with_store(|store| Ok(store.binding_role(holder)))
+}
+
+/// Process-store hook for the object registry: `holder` claims the bindings.
+pub(crate) fn claim_bindings(holder: u64) -> Result<bool, i32> {
+    with_store(|store| Ok(store.claim_bindings(holder)))
+}
+
 /// Process-store hook for the object registry: `owner` closed.
 pub(crate) fn registry_owner_closed(holder: u64) {
     let _ = with_store(|store| {
@@ -765,6 +947,12 @@ pub(crate) fn registry_owner_closed(holder: u64) {
 pub(crate) fn release_snapshot(handle: u64) -> Result<(), i32> {
     with_store(|store| store.release(handle))
 }
+
+/// The process store's bindings, binding holder and published document are global, and
+/// each test registry numbers its owners from 1: a test that binds objects in it or
+/// changes who holds the bindings runs under this lock (a claim drops every binding).
+#[cfg(test)]
+pub(crate) static BINDINGS_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 pub(crate) fn with_store<T>(f: impl FnOnce(&mut Store) -> Result<T, i32>) -> Result<T, i32> {
     catch_unwind(AssertUnwindSafe(|| {
@@ -1164,8 +1352,9 @@ pub unsafe extern "C" fn narwhal_master_rollback_take_v1(token: *mut u64) -> i32
     }
 }
 
-/// Roll back to open scope `token` (see `Store::rollback_restore`). `whole` != 0:
-/// every captured entry and binding (keys/objects empty). Otherwise `keys` is a
+/// Roll back to open scope `token` (see `Store::rollback_restore`). `whole` == 1:
+/// every captured entry and binding (keys/objects empty). `whole` == 2: every live
+/// object binding only (`Store::rollback_bindings`; keys/objects empty). Otherwise `keys` is a
 /// `\n`-separated master-key list and `objects` holds `16 * count` UUID bytes.
 ///
 /// # Safety
@@ -1181,7 +1370,7 @@ pub unsafe extern "C" fn narwhal_master_rollback_restore_v1(
     restored: *mut u64,
     changed: *mut u64,
 ) -> i32 {
-    if restored.is_null() || changed.is_null() || whole > 1 {
+    if restored.is_null() || changed.is_null() || whole > 2 {
         return INVALID;
     }
     let Some(len) = count.checked_mul(16) else {
@@ -1193,7 +1382,15 @@ pub unsafe extern "C" fn narwhal_master_rollback_restore_v1(
     }) else {
         return INVALID;
     };
-    match with_store(|s| s.rollback_restore(token, whole == 1, keys, objects)) {
+    let result = if whole == 2 {
+        if !keys.is_empty() || !objects.is_empty() {
+            return INVALID;
+        }
+        with_store(|s| s.rollback_bindings(token).map(|c| (0, c)))
+    } else {
+        with_store(|s| s.rollback_restore(token, whole == 1, keys, objects))
+    };
+    match result {
         Ok((r, c)) => {
             // SAFETY: caller provided one exclusive u64 each.
             unsafe {

@@ -155,6 +155,17 @@ def elf_export_entries(data):
     return exports
 
 
+def compact_closure():
+    """The source files the default Linux compact witness admission hashes
+    (native_document_observer.compact_sources): a source launch carries them."""
+    sys.path.insert(0, str(ROOT))
+    try:
+        from narwhal3d.native_document_observer import compact_sources
+    finally:
+        sys.path.remove(str(ROOT))
+    return compact_sources(ROOT)
+
+
 class DesktopNativeStartup(unittest.TestCase):
     def setUp(self):
         self.temp=tempfile.TemporaryDirectory(prefix='desktop-native-')
@@ -166,6 +177,9 @@ class DesktopNativeStartup(unittest.TestCase):
         shutil.copy2(ROOT/'launch/check_native.py',self.root/'launch/check_native.py')
         shutil.copytree(ROOT / "narwhal3d", self.root / "narwhal3d", dirs_exist_ok=True,
                         ignore=shutil.ignore_patterns("__pycache__", "native", "bin"))
+        for relative in compact_closure():
+            (self.root / relative).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(ROOT / relative, self.root / relative)
         supervisor = self.root / "artifacts/converter-supervisor/linux-x86_64/narwhal-converter-supervisor"
         supervisor.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(ROOT / "native/converter_supervisor/target/release/narwhal-converter-supervisor", supervisor)
@@ -261,6 +275,15 @@ class DesktopNativeStartup(unittest.TestCase):
         healthy = self.run_launcher()
         self.assertEqual(healthy.returncode,0,healthy.stdout+healthy.stderr)
         self.assertTrue(self.started.exists())
+
+    def test_missing_brep_writer_refuses_by_name_before_graphical_start(self):
+        # Without the exact-save helper every exact solid becomes a triangulated proxy
+        # (MEASURED ~800x larger to save/observe), so a missing helper refuses by name.
+        (self.root / 'narwhal3d/kernel/bin/brep_writer-linux-x86_64').unlink()
+        result = self.run_launcher()
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn('BrepWriterMissing', result.stderr)
+        self.assertFalse(self.started.exists(), 'graphical runtime started without the helper')
 
     def test_parser_working_wrong_core_abi_blocks_graphical_start(self):
         data = bytearray(self.pure_library().read_bytes())

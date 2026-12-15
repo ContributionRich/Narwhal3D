@@ -798,3 +798,85 @@ fn c_abi_maybe_uninit_outputs_and_sentinel_controls() {
         assert!(s_offsets[9..].iter().all(|&v| v == OFFSET_SENTINEL));
     }
 }
+
+fn taper_hex(field: &str) -> Vec<f64> {
+    field
+        .split(',')
+        .map(|v| f64::from_bits(u64::from_str_radix(v, 16).unwrap()))
+        .collect()
+}
+
+/// The APPROXIMATE tapered top replays bits captured from the retired CPython 3.13
+/// `preview._taper_profile` route (closed circle, open triangle, zigzag and 30 seeded random profiles; draft
+/// +/-; BothSides; FlipAngle). 40,000 randomized cases matched before deletion.
+#[test]
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn tapered_top_matches_retired_python_bits() {
+    let mut seen = 0;
+    for line in include_str!("data/extrudecrv_taper_frozen.tsv").lines() {
+        if line.starts_with('#') {
+            continue;
+        }
+        let f: Vec<&str> = line.split('\t').collect();
+        let flags: u32 = f[0].parse().unwrap();
+        let coords = taper_hex(f[1]);
+        let params = taper_hex(f[2]);
+        let lengths: Vec<usize> = f[3].split(',').map(|v| v.parse().unwrap()).collect();
+        let want = taper_hex(f[4]);
+        let rows = narwhal_pure_core::preview_compute_extrudecrv::compute_extrudecrv_packet(
+            &coords,
+            &[0, coords.len() / 3],
+            &params,
+            flags,
+        )
+        .unwrap();
+        assert_eq!(rows.iter().map(Vec::len).collect::<Vec<_>>(), lengths);
+        let got: Vec<u64> = rows
+            .iter()
+            .flatten()
+            .flatten()
+            .map(|v| v.to_bits())
+            .collect();
+        assert_eq!(
+            got,
+            want.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+            "{line:.40}"
+        );
+        seen += 1;
+    }
+    assert_eq!(seen, 66);
+}
+
+#[test]
+fn tapered_top_insets_a_circle_and_refuses_bad_draft() {
+    use narwhal_pure_core::preview_compute_extrudecrv::compute_extrudecrv_packet as packet;
+    let circle: Vec<f64> = (0..=16)
+        .flat_map(|i| {
+            let a = std::f64::consts::TAU * (i % 16) as f64 / 16.0;
+            [2.0 * a.cos(), 2.0 * a.sin(), 0.0]
+        })
+        .collect();
+    let offs = [0, 17];
+    // height 1, draft 45 deg: the top radius is 2 - 1 (inward), FlipAngle 2 + 1.
+    for (flags, radius) in [(0, 1.0), (8, 3.0)] {
+        let p = [2.0, 0.0, 0.0, 0.0, 0.0, 1.0, 9.0, 9.0, 1.0, 45.0];
+        let rows = packet(&circle, &offs, &p, flags).unwrap();
+        for q in &rows[1] {
+            assert!((q[0].hypot(q[1]) - radius).abs() < 1e-12 && (q[2] - 1.0).abs() < 1e-12);
+        }
+    }
+    let p = [2.0, 0.0, 0.0, 0.0, 0.0, 1.0, 9.0, 9.0, 1.0];
+    assert_eq!(
+        packet(&circle, &offs, &[&p[..], &[f64::NAN]].concat(), 0),
+        Err(-2)
+    );
+    assert_eq!(
+        packet(&circle, &offs, &p, 8),
+        Err(-2),
+        "FlipAngle without a draft"
+    );
+    assert_eq!(
+        packet(&circle, &offs, &[&p[..], &[1.0, 2.0]].concat(), 0),
+        Err(-2)
+    );
+}

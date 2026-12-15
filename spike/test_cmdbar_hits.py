@@ -27,10 +27,20 @@ Run: tools/blender-5.2.2-linux-x64/5.2/python/bin/python3.13 spike/test_cmdbar_h
 import importlib.util
 import os
 import sys
+import types
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
+# A bpy-free stand-in package, so cmdbar's relative import of its Rust command
+# search adapter resolves without importing narwhal3d/__init__ (which needs bpy).
+_PACKAGE = "narwhal_cmdbar_test_pkg"
+_package = types.ModuleType(_PACKAGE)
+_package.__path__ = [os.path.join(ROOT, "narwhal3d")]
+sys.modules[_PACKAGE] = _package
+
+
 def _load(name, filename):
+    name = _PACKAGE + "." + name
     spec = importlib.util.spec_from_file_location(
         name, os.path.join(ROOT, "narwhal3d", filename))
     mod = importlib.util.module_from_spec(spec)
@@ -38,8 +48,8 @@ def _load(name, filename):
     spec.loader.exec_module(mod)
     return mod
 
-cmdbar = _load("narwhal_cmdbar_test", "cmdbar.py")
-opts = _load("narwhal_options_test", "options.py")
+cmdbar = _load("cmdbar", "cmdbar.py")
+opts = _load("options", "options.py")
 
 results = []
 

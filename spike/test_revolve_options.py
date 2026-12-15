@@ -417,34 +417,34 @@ class RevolveNativeTests(unittest.TestCase):
         )
         # Missing library fails closed without Python fallback.
         with patch.dict(os.environ, {"NARWHAL_PURE_CORE": str(ROOT / "missing_revolve_preview.dll")}):
-            with patch.object(native_preview, "_revolve_cache", None):
+            with patch.dict(native_preview._libs, clear=True):
                 with self.assertRaises(native_preview.NativePreviewError):
                     preview.preview_revolve(["Prof", o, e], cursor, cplane.WORLD_TOP, resolve=ctx.geom_by_name, cmd=cmd)
         # Protocol guards: pass-2 metadata mismatch, non-monotonic offsets, rows==0 with nonzero values.
         def bad_zero_rows(*args):
-            meta = ctypes.cast(args[-1], ctypes.POINTER(native_preview.RevolveMetadata)).contents
+            meta = ctypes.cast(args[-1], ctypes.POINTER(native_preview._M2)).contents
             meta.rows, meta.values = 0, 6
             return 0
-        with patch.object(native_preview, "_revolve_binding", return_value=bad_zero_rows):
+        with patch.object(native_preview, "_bind", return_value=bad_zero_rows):
             with self.assertRaises(native_preview.NativePreviewError):
                 native_preview.revolve([], cursor)
 
         calls = []
         def bad_pass2_meta(*args):
-            meta = ctypes.cast(args[-1], ctypes.POINTER(native_preview.RevolveMetadata)).contents
+            meta = ctypes.cast(args[-1], ctypes.POINTER(native_preview._M2)).contents
             calls.append(1)
             if len(calls) == 1:
                 meta.rows, meta.values = 1, 6
                 return -3
             meta.rows, meta.values = 1, 9
             return 0
-        with patch.object(native_preview, "_revolve_binding", return_value=bad_pass2_meta):
+        with patch.object(native_preview, "_bind", return_value=bad_pass2_meta):
             with self.assertRaises(native_preview.NativePreviewError):
                 native_preview.revolve([o], cursor)
 
         calls2 = []
         def bad_offsets(*args):
-            meta = ctypes.cast(args[-1], ctypes.POINTER(native_preview.RevolveMetadata)).contents
+            meta = ctypes.cast(args[-1], ctypes.POINTER(native_preview._M2)).contents
             calls2.append(1)
             if len(calls2) == 1:
                 meta.rows, meta.values = 2, 6
@@ -453,7 +453,7 @@ class RevolveNativeTests(unittest.TestCase):
             offs = ctypes.cast(args[7], ctypes.POINTER(ctypes.c_size_t))
             offs[0], offs[1], offs[2] = 0, 2, 1
             return 0
-        with patch.object(native_preview, "_revolve_binding", return_value=bad_offsets):
+        with patch.object(native_preview, "_bind", return_value=bad_offsets):
             with self.assertRaises(native_preview.NativePreviewError):
                 native_preview.revolve([o], cursor)
         # Preview motion and cancel leave document and Undo depth unchanged.
@@ -471,7 +471,7 @@ class RevolveNativeTests(unittest.TestCase):
 
         # 1. Missing required native library through production dispatcher preview.segments.
         with patch.dict(os.environ, {"NARWHAL_PURE_CORE": str(ROOT / "missing_revolve_preview.dll")}):
-            with patch.object(native_preview, "_revolve_cache", None):
+            with patch.dict(native_preview._libs, clear=True):
                 with self.assertLogs("narwhal3d.preview", level=logging.WARNING) as logs:
                     rows = preview.segments(
                         "revolve", ["Prof", o, e], cursor, cplane.WORLD_TOP,
@@ -486,7 +486,7 @@ class RevolveNativeTests(unittest.TestCase):
 
         # 2. Stale/mismatched ABI version through preview.segments.
         stale_lib = types.SimpleNamespace(narwhal_pure_core_abi_version=lambda: 999)
-        with patch.object(native_preview, "_revolve_cache", None), \
+        with patch.dict(native_preview._libs, clear=True), \
                 patch.object(native_preview.C, "CDLL", return_value=stale_lib):
             with self.assertLogs("narwhal3d.preview", level=logging.WARNING) as logs:
                 rows = preview.segments(
@@ -504,7 +504,7 @@ class RevolveNativeTests(unittest.TestCase):
         calls = []
 
         def bad_pass2_meta(*args):
-            meta = ctypes.cast(args[-1], ctypes.POINTER(native_preview.RevolveMetadata)).contents
+            meta = ctypes.cast(args[-1], ctypes.POINTER(native_preview._M2)).contents
             calls.append(1)
             if len(calls) == 1:
                 meta.rows, meta.values = 1, 6
@@ -512,7 +512,7 @@ class RevolveNativeTests(unittest.TestCase):
             meta.rows, meta.values = 1, 9
             return 0
 
-        with patch.object(native_preview, "_revolve_binding", return_value=bad_pass2_meta):
+        with patch.object(native_preview, "_bind", return_value=bad_pass2_meta):
             with self.assertLogs("narwhal3d.preview", level=logging.WARNING) as logs:
                 rows = preview.segments(
                     "revolve", ["Prof", o, e], cursor, cplane.WORLD_TOP,

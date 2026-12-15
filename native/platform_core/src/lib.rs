@@ -7,6 +7,10 @@ mod default_extension;
 mod dialog_regressions;
 #[cfg(any(windows, test))]
 mod dialog_start;
+#[cfg(not(windows))]
+mod fonts;
+#[cfg(target_os = "linux")]
+mod portal;
 
 use std::collections::VecDeque;
 #[cfg(windows)]
@@ -16,7 +20,7 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr;
 use std::slice;
 use std::str;
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "linux", test))]
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
@@ -33,10 +37,10 @@ const ERROR_INVALID_UTF8: u32 = 3;
 const ERROR_EMBEDDED_NUL: u32 = 4;
 #[cfg(windows)]
 const ERROR_INVALID_WINDOW: u32 = 5;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 const ERROR_SYSTEM: u32 = 6;
 const ERROR_INVALID_TOKEN: u32 = 7;
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "linux", test))]
 const ERROR_PENDING_FULL: u32 = 8;
 #[cfg(windows)]
 const ERROR_INVALID_PATH_ENCODING: u32 = 9;
@@ -56,7 +60,7 @@ const MAX_FILTERS: usize = 64;
 const MAX_FILTER_FIELD_BYTES: usize = 4 * 1024;
 const MAX_FILTER_UTF16_UNITS: usize = 64 * 1024;
 const MAX_OUTPUT_BYTES: usize = 512 * 1024;
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "linux", test))]
 const MAX_PENDING_RESULTS: usize = 32;
 
 #[repr(C)]
@@ -266,14 +270,14 @@ struct PendingResult {
 }
 
 static PENDING: OnceLock<Mutex<VecDeque<PendingResult>>> = OnceLock::new();
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "linux", test))]
 static NEXT_TOKEN: AtomicU64 = AtomicU64::new(1);
 
 fn pending_results() -> &'static Mutex<VecDeque<PendingResult>> {
     PENDING.get_or_init(|| Mutex::new(VecDeque::new()))
 }
 
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "linux", test))]
 fn next_token() -> u64 {
     loop {
         let token = NEXT_TOKEN.fetch_add(1, Ordering::Relaxed);
@@ -283,7 +287,7 @@ fn next_token() -> u64 {
     }
 }
 
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "linux", test))]
 fn retain_path(path: Vec<u8>) -> Result<u64, AbiError> {
     let mut pending = pending_results()
         .lock()
@@ -321,7 +325,7 @@ unsafe fn copy_bytes(output: *mut u8, capacity: usize, bytes: &[u8]) -> Result<b
     Ok(true)
 }
 
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "linux", test))]
 unsafe fn finish_selected_path(
     path: String,
     output: *mut u8,
@@ -626,7 +630,45 @@ unsafe fn file_dialog_impl(
                 }
                 _ => set_dialog_error(&mut output, AbiError(ERROR_SYSTEM)),
             }
-            #[cfg(not(windows))]
+            #[cfg(target_os = "linux")]
+            {
+                let _ = request.owner_window;
+                let decoded = portal::decode_filters(&filters);
+                match portal::show_file_dialog(
+                    request.dialog_kind == DIALOG_SAVE,
+                    title,
+                    start_path,
+                    &decoded,
+                ) {
+                    Err(portal::PortalError::Unavailable) => {
+                        output.status = STATUS_UNAVAILABLE;
+                        output.error_code = ERROR_NONE;
+                    }
+                    Err(portal::PortalError::Failed) => {
+                        set_dialog_error(&mut output, AbiError(ERROR_SYSTEM))
+                    }
+                    Ok(None) => {
+                        output.status = STATUS_CANCEL;
+                        output.error_code = ERROR_NONE;
+                    }
+                    Ok(Some(path)) => {
+                        let index = portal::filter_index(std::path::Path::new(&path), &decoded);
+                        // SAFETY: The caller-owned output contract was validated above.
+                        if let Err(error) = unsafe {
+                            finish_selected_path(
+                                path,
+                                request.output,
+                                request.output_capacity,
+                                index,
+                                &mut output,
+                            )
+                        } {
+                            set_dialog_error(&mut output, error);
+                        }
+                    }
+                }
+            }
+            #[cfg(not(any(windows, target_os = "linux")))]
             {
                 let _ = (title, start_path, filters, request.owner_window);
                 output.status = STATUS_UNAVAILABLE;
@@ -761,6 +803,63 @@ unsafe fn copy_result_impl(
     // SAFETY: Writability of the result record is the caller contract.
     unsafe { ptr::write(result, output) };
     status
+}
+
+/// Writes the font file path for a family name (UTF-8, NUL-terminated) into
+/// caller-owned storage. `STATUS_OK`: written; `STATUS_UNAVAILABLE`: no system
+/// font (use the built-in font); `STATUS_ERROR`: invalid input, or `capacity`
+/// too small (then `*required` holds the needed size including the NUL).
+///
+/// # Safety
+///
+/// `family` must satisfy its declared length; `output` must reference
+/// `capacity` writable bytes; `required` must be a writable `usize`.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_platform_font_path_v1(
+    family: NarwhalUtf8Slice,
+    output: *mut u8,
+    capacity: usize,
+    required: *mut usize,
+) -> i32 {
+    catch_unwind(AssertUnwindSafe(|| unsafe {
+        font_path_impl(family, output, capacity, required)
+    }))
+    .unwrap_or(STATUS_ERROR)
+}
+
+unsafe fn font_path_impl(
+    family: NarwhalUtf8Slice,
+    output: *mut u8,
+    capacity: usize,
+    required: *mut usize,
+) -> i32 {
+    if !valid_object_pointer(required) {
+        return STATUS_ERROR;
+    }
+    // SAFETY: The family slice is governed by the C ABI contract.
+    let Ok(family) = (unsafe { utf8_slice(family, MAX_TITLE_BYTES) }) else {
+        return STATUS_ERROR;
+    };
+    #[cfg(not(windows))]
+    let found = fonts::system_lookup(family);
+    #[cfg(windows)]
+    let found: Option<std::path::PathBuf> = {
+        let _ = family;
+        None
+    };
+    let Some(path) = found else {
+        // SAFETY: `required` was checked above.
+        unsafe { required.write(0) };
+        return STATUS_UNAVAILABLE;
+    };
+    let bytes = path.to_string_lossy().into_owned().into_bytes();
+    // SAFETY: `required` was checked above.
+    unsafe { required.write(bytes.len() + 1) };
+    // SAFETY: `copy_bytes` validates the caller-owned destination contract.
+    match unsafe { copy_bytes(output, capacity, &bytes) } {
+        Ok(true) => STATUS_OK,
+        _ => STATUS_ERROR,
+    }
 }
 
 #[no_mangle]
@@ -1053,6 +1152,11 @@ mod tests {
     #[cfg(not(windows))]
     #[test]
     fn exported_dialogs_are_unavailable_off_windows() {
+        // Never reach the developer's real desktop portal from a test.
+        std::env::set_var(
+            "DBUS_SESSION_BUS_ADDRESS",
+            "unix:path=/nonexistent/narwhal-bus",
+        );
         let request = NarwhalFileDialogRequestV1 {
             struct_size: size_of::<NarwhalFileDialogRequestV1>() as u32,
             abi_version: ABI_VERSION,

@@ -39,6 +39,14 @@ DEV_BREP_WRITER="$ROOT/artifacts/brep-writer/linux-x86_64/brep_writer-linux-x86_
 if [[ -z "${NARWHAL3D_BREP_WRITER:-}" && -x "$DEV_BREP_WRITER" ]]; then
     export NARWHAL3D_BREP_WRITER="$DEV_BREP_WRITER"
 fi
+# MANDATORY (measured: without it every exact solid is a triangulated proxy, ~800x larger to
+# save, observe and keep in memory). NARWHAL3D_ALLOW_NO_BREP_WRITER=1 is the explicit opt-out.
+if [[ -z "${NARWHAL3D_ALLOW_NO_BREP_WRITER:-}" && ! -x "${NARWHAL3D_BREP_WRITER:-}" ]]; then
+    echo "error: BrepWriterMissing: the exact-save helper (brep_writer ONBREP 1) is not available" \
+         "(NARWHAL3D_BREP_WRITER=${NARWHAL3D_BREP_WRITER:-unset}); run scripts/setup_dev_native.sh," \
+         "or set NARWHAL3D_ALLOW_NO_BREP_WRITER=1 to run degraded on purpose" >&2
+    exit 2
+fi
 # Icon fixtures need an isolated Pillow interpreter; scripts/setup_dev_native.sh creates one.
 ICON_TEST_PYTHON="${XDG_CACHE_HOME:-$HOME/.cache}/narwhal3d/icon-test-venv/bin/python"
 if [[ -z "${NARWHAL3D_TEST_PYTHON:-}" && -x "$ICON_TEST_PYTHON" ]]; then
@@ -226,9 +234,9 @@ fi
 
 gate_group packaging --uses heavy
 run "packaging: fetch lock" scripts/source_tools.sh fetch-locked --self-check
-run "packaging: assemble release" "$PYTHON" scripts/assemble_linux_release.py --self-check
-run "packaging: assemble Windows release" "$PYTHON" scripts/assemble_windows_release.py --self-check
-run "packaging: EXE and DMG contracts" "$PYTHON" scripts/test_release_packages.py
+run "packaging: assemble release" scripts/source_tools.sh linux-release self-check
+run "packaging: assemble Windows release" scripts/source_tools.sh windows-release self-check
+run "packaging: release package contracts" "$PYTHON" scripts/test_release_packages.py
 run "packaging: native automation coverage" "$PYTHON" scripts/test_release_automation.py
 run "packaging: application-core coverage" "$PYTHON" scripts/test_release_application_core.py
 run "packaging: native-only parser coverage" "$PYTHON" spike/test_pure_core_packaging.py
@@ -236,8 +244,6 @@ run "packaging: UI-core editor/popup coverage" env TMPDIR="${TMPDIR:-/var/tmp}" 
     "$PYTHON" scripts/test_release_ui_core.py
 run "UI-core source gate contracts + mutations" env TMPDIR="${TMPDIR:-/var/tmp}" \
     "$PYTHON" spike/test_ui_core_gate.py
-run "packaging: verify release" "$PYTHON" scripts/verify_linux_release.py --self-check
-run "packaging: cross-platform completeness" "$PYTHON" spike/test_package_completeness.py
 run "packaging: public-tree audit" scripts/source_tools.sh audit --self-check
 run "native-only retirement policy + mutations" "$PYTHON" -B spike/test_native_only_policy.py
 run "Python retirement ledger" scripts/source_tools.sh python-retirement
@@ -247,7 +253,6 @@ run "public project organization" scripts/source_tools.sh project
 run "preflight: exact native provenance" "$PYTHON" -B spike/test_native_runtime_provenance.py
 run "preflight: native presentation provenance" "$PYTHON" -B spike/test_deferred_present_patch.py
 run "preflight: Windows build contracts" "$PYTHON" -B spike/test_windows_build.py
-run "preflight: Linux release contracts" "$PYTHON" -B spike/test_linux_release.py
 gate_group source-tools --after packaging
 run "source-tools Rust contracts" scripts/source_tools.sh test
 run "public preview and document producer qualification" "$PYTHON" scripts/test_source_tools_host.py
@@ -326,8 +331,6 @@ if [[ -n "${NARWHAL_BLENDER_SOURCE:-}" ]]; then
     run "Native preclose default/approval and mutation contracts" env \
         NARWHAL_SHUTDOWN_ARTIFACTS="$PRECLOSE_TEST_DIR/native-results" "$PRECLOSE_TEST_DIR/native-contract"
 fi
-run "packaging: macOS source build" "$PYTHON" spike/test_macos_source.py
-run "packaging: macOS native build contracts" "$PYTHON" scripts/test_macos_runtime.py
 run "native presentation: OpenGL and Metal-only guards" "$PYTHON" scripts/test_present_backends.py
 
 # Required parsers and document sessions must be ready before UI caller imports.
@@ -466,6 +469,10 @@ gate_group desktop --after ui-core,observer,adapter-build --uses gui
 run "Rust document-session integration" "$PYTHON" spike/test_document_session_integration.py --launch
 run "native Point command pilot (Blender host, one Undo record)" \
     "$BLENDER" -b --factory-startup --python-exit-code 1 --python spike/test_native_point_pilot.py
+run "native Rectangle command (Blender host, exact curve, one Undo record, published revision)" \
+    "$BLENDER" -b --factory-startup --python-exit-code 1 --python spike/test_rectangle_command_core.py
+run "Layer colour popup (in-app Blender colour picker, no host program)" \
+    "$BLENDER" -b --factory-startup --python-exit-code 1 --python spike/test_layer_color_popup.py
 run "native document adapter host proof (create, delete, modes, move, copy, rotate, scale, mirror; one Undo record)" \
     env NARWHAL_DOCUMENT_ADAPTER="$ADAPTER_BUILD/build/_narwhal_document_adapter.so" \
     "$BLENDER" -b --factory-startup --python-exit-code 1 --python spike/test_native_document_adapter_host.py
@@ -777,6 +784,7 @@ PURE_SUITES=(
     spike/test_array_linear_spacing.py
     spike/test_array_polar_partial_fill.py
     spike/test_line_modes.py
+    spike/test_line_native.py
     spike/test_pyramid_preview.py
     spike/test_solid_previews.py
     spike/test_primitive_modes.py
@@ -1015,6 +1023,7 @@ BLENDER_SUITES=(
     spike/test_boolean_multiple.py
     spike/test_report141_snap.py
     spike/test_curve_display_copy_explode.py
+    spike/test_typed_object_sets.py
     spike/test_brep_picker_source_cache.py
     spike/test_properties_source_cache.py
     spike/test_polycurve_joint_delete.py
@@ -1035,6 +1044,10 @@ BLENDER_SUITES=(
     spike/test_group_copy.py
     spike/test_gumball_region_extrude.py
     spike/test_gumball_alt_copy_perf.py
+    spike/test_drag_redraw_scope.py
+    spike/test_drag_grip_cache.py
+    spike/test_grip_drag_first_move.py
+    spike/test_drag_undo_precapture.py
     spike/test_gumball_align_object_ui.py
     spike/test_extrude_mixed_profiles.py
     spike/test_bug102_live.py
@@ -1068,6 +1081,8 @@ BLENDER_SUITES=(
     spike/test_document_save_repair.py
     spike/test_native_master_store.py
     spike/test_document_save_never_blocked.py
+    spike/test_save_after_open_summary_reuse.py
+    spike/test_save_preview_framing.py
     spike/test_save_queue.py
     spike/test_crash_recovery.py
     spike/test_document_exact_work.py
@@ -1123,6 +1138,9 @@ run "native document round trip" env PYTHONPATH="$ROOT/vendor/occt" \
 run "native document historical compatibility" env PYTHONPATH="$ROOT/vendor/occt" \
     NARWHAL_DOCUMENT_CORE="$DOCUMENT_CORE" "$BLENDER" -b --factory-startup --python-exit-code 1 \
     --python spike/test_document_compatibility.py
+run "native_master_ref recipes and every older save" env PYTHONPATH="$ROOT/vendor/occt" \
+    NARWHAL_DOCUMENT_CORE="$DOCUMENT_CORE" "$BLENDER" -b --factory-startup --python-exit-code 1 \
+    --python spike/test_native_master_ref.py
 # Stage-1/3 native document mirror (#234 plan): Linux development only, OFF by default,
 # never staged into releases. rhino3dm stays the document authority.
 MIRROR_WORK="$RUN_SCRATCH/document-mirror"
@@ -1174,6 +1192,9 @@ run "document observer lifetime qualifier snapshot-SDK mutations (disposable cop
     --rust-check "$OBSERVER_TARGET/debug/examples/observation_check"
 # The snapshot-SDK pair gets its own native master lifetime proof (observed GREEN/RED runs
 # bound to the snapshot host hash), then the unmodified lifetime suites under that SDK.
+# The snapshot pair is qualified as the ordinary NWOBS01 observer only (qualify_lifetime.py
+# runs it with NARWHAL_COMPACT_OBSERVER=0); the compact Linux default is proven on the stock
+# pair by the observer gate, so these two suites select the format this pair is qualified for.
 run "document observer lifetime qualification against the snapshot SDK (disposable copy)" \
     env PYTHONPATH="$SNAPSHOT_SDK:$PYTHONPATH" "$PYTHON" -B "$MIRROR_APP/native/document_observer/qualify_lifetime.py" \
     --sdk-source snapshot --receipt "$SNAPSHOT_OBSERVER/build.json" \
@@ -1181,9 +1202,9 @@ run "document observer lifetime qualification against the snapshot SDK (disposab
     --python-include "$OBSERVER_INCLUDE" --core "$NARWHAL_APPLICATION_CORE" \
     --rust-check "$OBSERVER_TARGET/debug/examples/observation_check" \
     --output "$MIRROR_WORK/lifetime-qualification" --stage-dev
-run "document observer native master lifetime against the snapshot SDK" env PYTHONPATH="$SNAPSHOT_SDK:$PYTHONPATH" \
+run "document observer native master lifetime against the snapshot SDK" env PYTHONPATH="$SNAPSHOT_SDK:$PYTHONPATH" NARWHAL_COMPACT_OBSERVER=0 \
     "$PYTHON" "$MIRROR_APP/native/document_observer/test_master_lifetime.py"
-run "document observer product master lifetime against the snapshot SDK" env PYTHONPATH="$SNAPSHOT_SDK:$PYTHONPATH" \
+run "document observer product master lifetime against the snapshot SDK" env PYTHONPATH="$SNAPSHOT_SDK:$PYTHONPATH" NARWHAL_COMPACT_OBSERVER=0 \
     "$PYTHON" "$MIRROR_APP/native/document_observer/test_master_lifetime_product.py"
 run "document adapter contracts and SDK selection against the snapshot SDK" env PYTHONPATH="$SNAPSHOT_SDK:$PYTHONPATH" \
     "$PYTHON" -B native/document_adapter/test_adapter.py --library "$ADAPTER_BUILD/build/_narwhal_document_adapter.so" \

@@ -2,9 +2,10 @@
 
 the reference CAD application's Save / Save As / Open / New use the operating system's own dialogs. On
 Windows uses the Rust ``platform_core`` ABI for Explorer-style native dialogs. On
-Linux there is no single native API, so this asks the desktop's own dialog tool:
-``kdialog`` for KDE first, then ``zenity`` for GNOME/GTK. Either gives the user the same dialog
-every other application on the desktop shows. If neither exists, every function
+Linux the same ABI asks the XDG desktop portal over D-Bus, so the desktop shows its own
+chooser without running any host program; the portal has no yes/no/cancel question,
+so on Linux that is an in-app Blender popup (``PENDING`` until answered). If nothing
+answers, every function
 answers ``UNAVAILABLE`` and the commands fall back to a command-line prompt for the
 file name -- never to a silent default path.
 
@@ -12,27 +13,28 @@ Every function returns ``(status, value)``:
 
 * ``OK``          -- the user answered; `value` is the path / "yes" / "no";
 * ``CANCEL``      -- the user dismissed the dialog;
-* ``UNAVAILABLE`` -- no dialog tool exists.
+* ``UNAVAILABLE`` -- no dialog tool exists;
+* ``PENDING``     -- (question only) the in-app popup is up; the replay gets the answer.
 
 The backend is swappable (:func:`set_backend`) so the commands can be tested without a
 desktop. A backend is any object with ``save(title, start, filters)``,
-``open(title, start, filters)`` and ``ask(title, text)`` methods returning the tuples
+``open(title, start, filters)`` and ``ask(title, text)`` methods (or ``in_app = True``
+for the popup question) returning the tuples
 above.
 
-The calls BLOCK, as a modal dialog does in the reference CAD application: the viewport waits until the user
+The file choosers BLOCK, as a modal dialog does in the reference CAD application: the viewport waits until the user
 answers.
 """
 from __future__ import annotations
 
 import os
-import shutil
-import subprocess
 import sys
 
 OK = "ok"
 CANCEL = "cancel"
 UNAVAILABLE = "unavailable"
 ERROR = "error"
+PENDING = "pending"
 
 #: (description, glob) -- what the reference CAD application's own dialog lists for a 3dm file
 NARWHAL_3DM = (("the reference CAD application 3D Models", "*.3dm"),)
@@ -59,71 +61,66 @@ class _WindowsNative:
         return self._safe(native_platform.ask_yes_no_cancel(title, text))
 
 
-class _Kdialog:
-    """KDE's dialog tool. Exit 0 = answered, 1 = cancel/No, 2 = Cancel (3-button)."""
+class _LinuxPortal:
+    """Portal file choosers through ``platform_core``; the question is an in-app popup."""
 
-    exe = "kdialog"
-
-    @staticmethod
-    def _filter(filters):
-        # kdialog: "*.3dm|the reference CAD application 3D Models"; several separated by newlines
-        return "\n".join(f"{glob}|{desc} ({glob})" for desc, glob in filters)
-
-    def _run(self, args):
-        r = subprocess.run([self.exe] + args, capture_output=True, text=True)
-        return r.returncode, r.stdout.strip()
+    def _chooser(self, method, title, start, filters):
+        from . import native_platform
+        status, value = getattr(native_platform, method)(title, start, filters)
+        if status in (native_platform.UNAVAILABLE, native_platform.ERROR):
+            return UNAVAILABLE, None
+        return status, value
 
     def save(self, title, start, filters):
-        rc, out = self._run(["--title", title, "--getsavefilename", start,
-                             self._filter(filters)])
-        return (OK, out) if rc == 0 and out else (CANCEL, None)
+        return self._chooser("save_file", title, start, filters)
 
     def open(self, title, start, filters):
-        rc, out = self._run(["--title", title, "--getopenfilename", start,
-                             self._filter(filters)])
-        return (OK, out) if rc == 0 and out else (CANCEL, None)
+        return self._chooser("open_file", title, start, filters)
 
-    def ask(self, title, text):
-        rc, _out = self._run(["--title", title, "--warningyesnocancel", text])
-        return {0: (OK, "yes"), 1: (OK, "no")}.get(rc, (CANCEL, None))
+    in_app = True        # the question is asked by `_in_app_ask`, never by a program
 
 
-class _Zenity:
-    """GNOME's dialog tool."""
+# The in-app question (Linux): a Blender popup cannot block, so asking returns
+# ``PENDING`` and the caller's `replay` runs again once the user answers; that second
+# call consumes the answer. `_prompter(title, text)` opens the popup (set by ``ui``).
+_prompter = None
+_waiting = {}      # (title, text) -> [replay, ...] while the popup is up
+_answers = {}      # (title, text) -> (status, value) during the replays only
 
-    exe = "zenity"
 
-    @staticmethod
-    def _filter(filters):
-        out = []
-        for desc, glob in filters:
-            out += ["--file-filter", f"{desc} | {glob}"]
-        return out
+def set_prompter(prompter):
+    """``prompter(title, text) -> bool`` opens the in-app popup; ``None`` removes it."""
+    global _prompter
+    _prompter = prompter
+    if prompter is None:
+        _waiting.clear()
 
-    def _run(self, args):
-        r = subprocess.run([self.exe] + args, capture_output=True, text=True)
-        return r.returncode, r.stdout.strip()
 
-    def save(self, title, start, filters):
-        rc, out = self._run(["--file-selection", "--save", "--confirm-overwrite",
-                             f"--title={title}", f"--filename={start}"]
-                            + self._filter(filters))
-        return (OK, out) if rc == 0 and out else (CANCEL, None)
+def _in_app_ask(title, text):
+    key = (title, text)
+    if key in _waiting:
+        return PENDING, None
+    if _prompter is None or not _prompter(title, text):
+        return UNAVAILABLE, None
+    _waiting[key] = []
+    return PENDING, None
 
-    def open(self, title, start, filters):
-        rc, out = self._run(["--file-selection", f"--title={title}",
-                             f"--filename={start}"] + self._filter(filters))
-        return (OK, out) if rc == 0 and out else (CANCEL, None)
 
-    def ask(self, title, text):
-        rc, out = self._run(["--question", f"--title={title}", f"--text={text}",
-                             "--ok-label=Yes", "--cancel-label=No",
-                             "--extra-button=Cancel"])
-        if rc == 0:
-            return OK, "yes"
-        if out == "Cancel":
-            return CANCEL, None
-        return OK, "no"
+def answer(title, text, status, value=None):
+    """The popup's answer: run the waiting replays, which consume it. A question
+    nobody is waiting for (already answered) is ignored and returns False."""
+    key = (title, text)
+    replays = _waiting.pop(key, None)
+    if replays is None:
+        return False
+    _answers[key] = (status, value)
+    try:
+        for replay in replays:
+            replay()
+    finally:
+        # never let a stale answer settle a later, unrelated question
+        _answers.pop(key, None)
+    return True
 
 
 _backend = None
@@ -166,10 +163,7 @@ def backend():
     if sys.platform == "win32":
         _backend = _WindowsNative()
         return _backend
-    for cls in (_Kdialog, _Zenity):
-        if shutil.which(cls.exe):
-            _backend = cls()
-            break
+    _backend = _LinuxPortal()
     return _backend
 
 
@@ -183,15 +177,29 @@ def ask_open_path(title, start, filters=NARWHAL_3DM):
     return b.open(title, start, filters) if b is not None else (UNAVAILABLE, None)
 
 
-def ask_yes_no_cancel(title, text):
+def ask_yes_no_cancel(title, text, replay=None):
+    """Yes/No/Cancel. ``PENDING`` means an in-app popup is up: `replay` (required to
+    get the answer) is called once it is answered, and asks again to receive it."""
+    key = (title, text)
+    if key in _answers:
+        return _answers[key]
     b = backend()
-    return b.ask(title, text) if b is not None else (UNAVAILABLE, None)
+    if b is None:
+        return UNAVAILABLE, None
+    if not getattr(b, "in_app", False):
+        return b.ask(title, text)
+    if replay is None:               # nobody could receive the answer
+        return UNAVAILABLE, None
+    status, value = _in_app_ask(title, text)
+    if status == PENDING:
+        _waiting[(title, text)].append(replay)
+    return status, value
 
 
 def unavailable_hint():
     if sys.platform == "win32":
         return "No native Windows file dialog is available -- type the file name."
-    return "No file dialog is available (kdialog / zenity) -- type the file name."
+    return "No file dialog is available (desktop portal) -- type the file name."
 
 
 def start_dir(path=None):

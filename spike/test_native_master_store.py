@@ -27,6 +27,7 @@ import uuid
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -483,23 +484,30 @@ class ProductionBindingTests(unittest.TestCase):
         return states + visited
 
     def test_history_drives_restore_byte_identical_per_state(self):
-        """A1 steps 1+2: Undo/Redo restore is driven by the history (`restore_masters`, by
-        payload, binary lists) from captures the history took itself, and every state
+        """A1 steps 1+2 and slice 3b: Undo/Redo restore is driven by the history
+        (`restore_masters` for keys, the capture-owned binding delta for objects, never a
+        host object list) from captures the history took itself, and every state
         visited by Undo x3 / Redo x3 is byte-identical (SHA256) to the state it names."""
         from narwhal3d.native_history import NativeUndoStack
-        calls = []
-        native = NativeUndoStack.restore_masters
+        calls, deltas = [], []
+        native, delta = NativeUndoStack.restore_masters, NativeUndoStack.restore_bindings
 
         def counted(stack, payload, keys, objects):
             calls.append((len(keys), len(objects)))
             return native(stack, payload, keys, objects)
+
+        def counted_delta(stack, payload):
+            deltas.append(payload)
+            return delta(stack, payload)
         NativeUndoStack.restore_masters = counted
+        NativeUndoStack.restore_bindings = counted_delta
         try:
             routed = self._sha_chain()
         finally:
-            NativeUndoStack.restore_masters = native
-        self.assertTrue(any(k for k, _ in calls) and any(o for _, o in calls),
-                        f'Undo/Redo did not restore keys and objects natively: {calls}')
+            NativeUndoStack.restore_masters, NativeUndoStack.restore_bindings = native, delta
+        self.assertTrue(any(k for k, _ in calls) and not any(o for _, o in calls),
+                        f'Undo/Redo keys not restored natively, or a host object list: {calls}')
+        self.assertGreaterEqual(len(deltas), 6, 'Undo/Redo bindings bypassed the native delta')
         self.assertEqual(len(routed), 10)
 
     def test_native_bindings_sha256_identical_across_full_edit_chain(self):
@@ -677,6 +685,56 @@ class ProductionBindingTests(unittest.TestCase):
                 store.snapshots_equal(token, token)   # Rust freed the rollback capture
         return states
 
+    def test_host_binding_set_is_retired(self):
+        """A1 slice 3b: Undo/Redo and rollbacks restore bindings with no host object
+        list -- the retired `ever` set must not come back."""
+        self.assertFalse(hasattr(model_module, '_BINDINGS'))
+        source = (ROOT / 'narwhal3d' / 'model.py').read_text()
+        self.assertNotIn('"ever"', source)
+        self.assertNotIn("'ever'", source)
+
+    def test_binding_delta_header_and_refusal_raise_by_name(self):
+        """The live delta's header must name this token, history and payload, and an
+        apply refusal is raised by name; either way the token is released natively."""
+        from narwhal3d.native_history import HistoryError
+        model = published()
+        ctx = HeadlessContext(model)
+        model.add_object(drilled_box(), 'target', 0)
+        ctx.selection = ['target']
+        run_command(ctx, 'move', ['0,0,0', '5,0,0'])
+        stack = ctx.undo._backend
+        value = next(v for v in stack._arena.values() if getattr(v, 'masters', None))
+        real, seen = stack._library, []
+
+        class Lib:
+            def __init__(self, **over):
+                self.over = over
+
+            def __getattr__(self, name):
+                return self.over.get(name.rsplit('_restore_delta_', 1)[-1]) or getattr(real, name)
+
+        def corrupt_read(token, buf, size):
+            seen.append(token)
+            n = real.narwhal_binding_restore_delta_read_v1(token, buf, size)
+            if buf is not None and size >= 48:
+                buf[16] = bytes([buf.raw[16] ^ 1])
+            return n
+
+        def stale_apply(token, changed):
+            seen.append(token)
+            return 14
+        for over, code in (({'read_v1': corrupt_read}, 'binding_delta_header_mismatch'),
+                           ({'apply_v1': stale_apply}, 'binding_delta_stale')):
+            stack._library = Lib(**over)
+            try:
+                with self.assertRaises(HistoryError) as caught:
+                    value.masters.restore_bindings()
+            finally:
+                stack._library = real
+            self.assertEqual(caught.exception.code, code)
+            self.assertLess(real.narwhal_binding_restore_delta_read_v1(seen[-1], None, 0), 0,
+                            'the refused delta was not released')
+
     def test_failed_command_rolls_back_through_native_token(self):
         """A1 step 3: a failed command rolls the exact masters back through its native
         rollback scope, byte-identical to the pre-command state, and Rust frees the
@@ -684,23 +742,23 @@ class ProductionBindingTests(unittest.TestCase):
         by name (a bare snapshot has no master route of its own)."""
         from narwhal3d.native_history import _HistoryMasters
         calls = []
-        native = kernel.MasterRollback.restore_objects
+        native = kernel.MasterRollback.restore_bindings
 
-        def counted(token, objects):
+        def counted(token):
             calls.append(token.token)
-            return native(token, objects)
+            return native(token)
 
         def refuse(*_a, **_k):
             raise AssertionError('a rollback used a history capture')
-        routes = _HistoryMasters.restore, _HistoryMasters.restore_objects
-        kernel.MasterRollback.restore_objects = counted
-        _HistoryMasters.restore = _HistoryMasters.restore_objects = refuse
+        routes = _HistoryMasters.restore, _HistoryMasters.restore_bindings
+        kernel.MasterRollback.restore_bindings = counted
+        _HistoryMasters.restore = _HistoryMasters.restore_bindings = refuse
         try:
             self._rollback_chain()
             self.assertTrue(calls, 'the rollback did not use its native token')
         finally:
-            kernel.MasterRollback.restore_objects = native
-            _HistoryMasters.restore, _HistoryMasters.restore_objects = routes
+            kernel.MasterRollback.restore_bindings = native
+            _HistoryMasters.restore, _HistoryMasters.restore_bindings = routes
         scope = model_module.NarwhalModel.rollback_scope
         model_module.NarwhalModel.rollback_scope = lambda self: None
         try:
@@ -818,8 +876,11 @@ class ProductionBindingTests(unittest.TestCase):
         ctx.undo.clear()
         gc.collect()
         with self.assertRaises(HistoryError) as caught:
-            snap.restore_objects([self.ids(model)['target']])
+            snap.restore_bindings()
         self.assertIn(caught.exception.code, ('invalid_payload',))
+        with self.assertRaises(HistoryError) as caught:
+            snap.restore(['m-any'])
+        self.assertEqual(caught.exception.code, 'invalid_payload')
         # A snapshot no history registered has no master route: refused by name.
         with self.assertRaisesRegex(kernel.KernelError, 'masters_not_history_owned'):
             model.restore(model.snapshot())
@@ -911,6 +972,58 @@ class ProductionBindingTests(unittest.TestCase):
         candidate.snapshot()
         self.assertEqual(kernel.object_master_handle(oid), handle)
 
+    def test_candidate_undo_never_restores_its_bindings_into_the_document(self):
+        """A1 step 5: a candidate is `other` natively, so its own Undo history never
+        returns ITS record's bindings (fresh masters, same UUIDs) to the document."""
+        model = published()
+        oid, _ = model.add_object(drilled_box(), 'part', 0)
+        candidate = library_geometry._clone_subset(model)
+        history = History(candidate)
+        history.step('Delete', lambda: candidate.remove_object(oid))
+        # The document moves on after the candidate's record: Undo there must not put
+        # the document's object back to the binding that record captured.
+        self.assertTrue(model.replace_geometry(oid, drilled_box()))
+        handle = kernel.object_master_handle(oid)
+        self.assertIsNotNone(handle)
+        self.assertEqual(history.undo(), 'Delete')
+        self.assertIsNotNone(candidate.file.Objects.FindId(oid))
+        self.assertEqual(kernel.object_master_handle(oid), handle)
+
+    def test_a_refused_claim_is_never_ownership(self):
+        """A role read that is stale by the claim (`claim` read, then refused natively)
+        leaves the model without the bindings: claim_bindings answers False."""
+        model = published()
+        oid, _ = model.add_object(drilled_box(), 'part', 0)
+        handle = kernel.object_master_handle(oid)
+        candidate = library_geometry._clone_subset(model)
+        native = candidate._object_registry.native
+        with mock.patch.object(native, 'binding_role', return_value='claim'):
+            self.assertFalse(model_module.claim_bindings(candidate))
+        self.assertEqual(kernel.object_master_handle(oid), handle)
+
+    def test_published_document_claims_at_its_first_edit(self):
+        """A1 step 5: a model the application state names but has not claimed for yet
+        (`designate_document` only) takes the bindings at its first edit."""
+        previous = published()
+        old, _ = previous.add_object(drilled_box(), 'old', 0)
+        successor = NarwhalModel()
+        state.app_state.model, state.app_state.ctx = successor, commands.NarwhalContext(successor)
+        try:
+            self.assertIsNotNone(kernel.object_master_handle(old), 'designation alone claimed')
+            oid, _ = successor.add_object(drilled_box(), 'new', 0)
+            self.assertIsNotNone(kernel.object_master_handle(oid), 'the first edit did not claim')
+            self.assertIsNone(kernel.object_master_handle(old))
+        finally:
+            published()
+
+    def test_headless_most_recently_edited_model_owns_the_bindings(self):
+        """A1 step 5, owner decision: with no application state the model most recently
+        edited owns the bindings (a NEW process that never imports `narwhal3d.state`)."""
+        result = subprocess.run([sys.executable, '-B', '-c', HEADLESS_CHILD], cwd=ROOT,
+                                capture_output=True, text=True, timeout=600)
+        self.assertEqual(result.returncode, 0, result.stdout[-3000:] + result.stderr[-3000:])
+        self.assertIn('HEADLESS-CHILD OK', result.stdout)
+
     def test_document_switch_releases_previous_bindings(self):
         old = published()
         oid, _ = old.add_object(drilled_box(), 'old', 0)
@@ -982,6 +1095,27 @@ class ProductionBindingTests(unittest.TestCase):
         self.assertIn('RELOAD-CHILD OK', result.stdout)
 
 
+HEADLESS_CHILD = r"""
+import sys
+sys.path.insert(0, '.')
+from narwhal3d import bridge, kernel
+from narwhal3d.model import NarwhalModel
+assert 'narwhal3d.state' not in sys.modules, 'the headless child imported the application state'
+def part(x):
+    box = bridge.make_box((x, 0, 0), (10, 10, 0), 10)
+    return bridge.boolean_brep(box, bridge.make_cylinder((x + 3, 5, -1), 1, 12), 'DIFFERENCE')
+bound = lambda oid: kernel.object_master_handle(oid) is not None
+first, second = NarwhalModel(), NarwhalModel()
+a, _ = first.add_object(part(0), 'a', 0)
+assert bound(a), 'the first edited model did not claim'
+b, _ = second.add_object(part(20), 'b', 0)
+assert (bound(a), bound(b)) == (False, True), 'the most recently edited model does not own'
+first.add_object(part(40), 'a2', 0)
+assert (bound(a), bound(b)) == (True, False), 'an earlier model did not reclaim at its edit'
+print('HEADLESS-CHILD OK')
+"""
+
+
 def reload_child(folder):
     """A NEW process: open the saved document through the production publication."""
     folder = Path(folder)
@@ -1045,15 +1179,28 @@ MUTANTS = [
     ('narwhal3d/native_history.py',
      'return self._stack.restore_masters(self._payload, data, b"")[0] if data else 0',
      'return self._stack.restore_masters(self._payload, b"", b"")[0] if data else 0'),
-    # The history restore drops the object list (bindings stay as they are).
+    # -- A1 slice 3b: Undo/Redo bindings through the native capture-owned delta --
+    # The delta is prepared, read and released but never applied.
     ('narwhal3d/native_history.py',
-     '        return self._stack.restore_masters(self._payload, b"", data)[1]',
-     '        return self._stack.restore_masters(self._payload, b"", b"")[1]'),
+     '                status = apply(token.value, ctypes.byref(changed))',
+     '                status = 0'),
+    # The delta is applied against a released (stale) token.
+    ('narwhal3d/native_history.py',
+     '                status = apply(token.value, ctypes.byref(changed))',
+     '                release(token.value)\n                status = apply(token.value, ctypes.byref(changed))'),
+    # The delta's header is not checked against this history and payload.
+    ('narwhal3d/native_history.py',
+     '"<IIQQQ", buf.raw) != (1, 48, token.value, self._handle, payload):',
+     '"<IIQQQ", buf.raw) is None:'),
+    # A refused delta is swallowed instead of raised by name.
+    ('narwhal3d/native_history.py',
+     '                if status:\n                    raise refuse(status)\n            finally:',
+     '                pass\n            finally:'),
+    # Undo/Redo routes bindings nowhere (the kernel glue does nothing).
+    ('narwhal3d/kernel/__init__.py', '    return route()\n', '    return 0\n'),
     # A refusal is swallowed instead of raised by name.
     ('narwhal3d/native_history.py', '                raise HistoryError(code)',
      '                return 0, 0'),
-    # Undo forgets the record's object bindings.
-    ('narwhal3d/kernel/__init__.py', '        snapshot.restore_objects(objects)', '        pass'),
     # A changed copy rewrites the shared key instead of publishing a new one.
     ('narwhal3d/kernel/__init__.py', '    key = f"m-{uuid.uuid4().hex}"\n    _publish_master(key, shape)',
      '    key = master_key_of(proxy) or f"m-{uuid.uuid4().hex}"\n    _evict(key)\n'
@@ -1063,32 +1210,34 @@ MUTANTS = [
     ('narwhal3d/model.py', '            _publish_masters(m, [oid])\n            return',
      '            return'),
     # A snapshot does not publish the document before its record captures bindings.
-    ('narwhal3d/model.py', '            # key), unknown-extent edits and removals, derived natively.\n'
-     '            _publish_masters(self)', '            pass'),
+    ('narwhal3d/document_object_registry.py',
+     '            model._publish_snapshot_masters(master_index)\n', '            pass\n'),
     # The whole-document publication no longer releases what it does not list.
-    ('narwhal3d/model.py', 'registry.native.publish_masters((), data, complete=True)',
-     'registry.native.publish_masters((), data, complete=False)'),
-    # A claim names the owner but publishes nothing.
-    ('narwhal3d/model.py', '        kernel.master_store().set_binding_owner(model._object_registry.native.handle)\n'
-     '        _publish_masters(model)',
-     '        kernel.master_store().set_binding_owner(model._object_registry.native.handle)'),
-    # The document never names its registry as the binding owner.
-    ('narwhal3d/model.py',
-     '        kernel.master_store().set_binding_owner(model._object_registry.native.handle)',
-     '        pass'),
+    # A claim takes the bindings but publishes nothing.
+    ('narwhal3d/model.py', '                if publish and not registry.suspended else b"")',
+     '                if False else b"")'),
+    # A model application_core allows a claim (the published document, or headless the
+    # most recently edited one) never claims.
+    ('narwhal3d/model.py', '    if claim or role == "claim":', '    if claim:'),
+    # A refused claim is treated as the bindings' owner.
+    ('narwhal3d/model.py', '        if not registry.native.claim_masters(data):\n            return None',
+     '        registry.native.claim_masters(data)'),
     # The observer's witness is not what the registry receives for a named object.
     ('narwhal3d/model.py', 'registry.native.publish_masters(ids, registry.observer.masters(model.file, ids))',
      'registry.native.publish_masters(ids, registry.observer.masters(model.file, ()))'),
     # Undo/Redo does not return objects to the record's bindings.
-    ('narwhal3d/model.py', '            binding.master_store_restore(masters, (), objects=_BINDINGS["ever"])',
-     '            pass'),
+    ('narwhal3d/model.py', '            binding.restore_bindings(masters)', '            pass'),
     # Publishing a document (File > Open / New) does not claim its bindings.
-    ('narwhal3d/state.py', '            model.rebind_object_masters()', '            pass'),
+    ('narwhal3d/state.py', '            _model_module.claim_bindings(model)\n            grip_vis',
+     '            pass\n            grip_vis'),
+    # The application state's model is never named natively as the published document.
+    ('narwhal3d/state.py', '            _model_module.designate_document(value)', '            pass'),
     # A committed reload does not bind the reopened document.
-    ('narwhal3d/narwhal_document.py', '        model.rebind_object_masters()', '        pass'),
+    ('narwhal3d/narwhal_document.py', '        sys.modules[type(model).__module__].claim_bindings(model)',
+     '        pass'),
     # Any model -- a library candidate too -- drives the document's bindings.
-    ('narwhal3d/model.py', '    if app is not None and getattr(app, "model", None) is not model:',
-     '    if False:'),
+    ('narwhal3d/model.py', '    if role == "other":\n        return None',
+     '    if False:\n        return None'),
     # A released master still bound at collection time is forgotten, never collected.
     ('narwhal3d/kernel/__init__.py', '                _MASTER_DEFERRED.add(key)',
      '                pass'),
@@ -1097,9 +1246,9 @@ MUTANTS = [
     ('narwhal3d/kernel/__init__.py',
      "return master_store().rollback_restore(self.token, keys=data)[0] if data else 0",
      "return master_store().rollback_restore(self.token, keys=b'')[0] if data else 0"),
-    # The rollback scope drops the object list (bindings stay as the command left them).
+    # The rollback scope leaves the bindings as the command left them.
     ('narwhal3d/kernel/__init__.py',
-     "        return master_store().rollback_restore(self.token, objects=data)[1]",
+     "        return master_store().rollback_restore(self.token, whole=2)[1]",
      "        return 0"),
     # Closing a scope no longer frees its capture natively.
     ('narwhal3d/kernel/__init__.py', '                master_store().rollback_release(token)',

@@ -36,7 +36,7 @@ def _binding():
     if _cache is not None and _cache[0] == sig:
         return _cache[1]
     lib_name = ("narwhal_pure_core.dll" if sys.platform == "win32" else
-                "libnarwhal_pure_core.dylib" if sys.platform == "darwin" else "libnarwhal_pure_core.so")
+                "libnarwhal_pure_core.so")
     path = Path(sig[1]).expanduser() if sig[0] == "env" else Path(__file__).resolve().parent / "native" / lib_name
     with _lock:
         if _cache is not None and _cache[0] == sig:

@@ -58,7 +58,7 @@ class KeymapPolicyAdapterTest(unittest.TestCase):
         defined = [n.name for n in tree.body if isinstance(n, ast.ClassDef)
                    and n.name.startswith(("NARWHAL_OT_", "NARWHAL_MT_", "NARWHAL_PT_"))]
         classes = kp.tables()["classes"]
-        self.assertEqual(len(classes), 52)
+        self.assertEqual(len(classes), 54)
         self.assertEqual(len(set(classes)), len(classes))
         self.assertEqual(sorted(classes), sorted(defined))
         self.assertEqual(kp.tables()["host_sidebar_categories"], ("Tool", "View", "Item", "Animation"))
