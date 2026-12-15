@@ -791,6 +791,15 @@ PURE_SUITES=(
     spike/test_pyramid_preview.py
     spike/test_solid_previews.py
     spike/test_primitive_modes.py
+    spike/test_closec_endpoints_not_closed.py
+    spike/test_primitive_mode_enter_cancels.py
+    spike/test_fitpoints_typed_dropped.py
+    spike/test_cylinder_vertical_semantics.py
+    spike/test_revolve_tangent_default_fails.py
+    spike/test_undo_identity_phantoms.py
+    spike/test_polygon_automatic_ignored.py
+    spike/test_deformable_silent_noop.py
+    spike/test_ellipse_markfoci_ignored.py
     spike/test_t117.py
     spike/test_divide.py
     spike/test_divide_split_equal_chord.py

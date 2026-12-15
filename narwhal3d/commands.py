@@ -2348,27 +2348,53 @@ class _StickySizeMixin:
             cls._sticky_values = dict(cls._sticky_defaults)
         return cls._sticky_values
 
-    def _sticky_on(self):
+    def _sticky_key(self):
+        """The `_sticky_defaults` key whose default the CURRENT step shows, or None.
+
+        Normally that is the step's own index, while the step is the command's own. A
+        primitive construction mode (2Point, FitPoints, AroundCurve, Orientation, ...)
+        moves the height / radius DISTANCE step to another index; that step keeps its
+        ROLE, so it keeps the role's default (BH-0011: Enter there cancelled the whole
+        command, MEASURED, while the reference prompt shows and accepts the default)."""
         idx = self.step_index
-        return (self.pending_option is None and idx in self._sticky_defaults
-                and idx < len(self.steps) and idx < len(type(self).steps)
-                and self.steps[idx] == type(self).steps[idx]
-                and not getattr(self, "_points_mode", None)
-                and not getattr(self, "_tangent", False))
+        cls = type(self)
+        if (self.pending_option is not None or getattr(self, "_tangent", False)
+                or idx >= len(self.steps)):
+            return None
+        if not getattr(self, "_points_mode", None):
+            if (idx in self._sticky_defaults and idx < len(cls.steps)
+                    and self.steps[idx] == cls.steps[idx]):
+                return idx
+            return None
+        if self.steps[idx][1] != DISTANCE:
+            return None
+        has_height = getattr(self, "_has_height", lambda: False)()
+        if has_height and idx == getattr(self, "_height_step_index", -1):
+            key = getattr(cls, "_height_step_index", -1)
+        elif idx == getattr(self, "_size_step_index", -1):
+            key = getattr(cls, "_size_step_index", -1)
+        else:
+            return None
+        return key if key in self._sticky_defaults else None
+
+    def _sticky_on(self):
+        return self._sticky_key() is not None
 
     @property
     def prompt(self):
         base = super().prompt
-        if self._sticky_on():
+        key = self._sticky_key()
+        if key is not None:
             label = self.steps[self.step_index][0][:-1]
             if base.startswith(label):
-                value = self._sticky_store()[self.step_index]
+                value = self._sticky_store()[key]
                 return f"{label} <{value:.3f}>" + base[len(label):]
         return base
 
     def _enter_default(self, ctx):
-        if self._sticky_on():
-            return float(self._sticky_store()[self.step_index])
+        key = self._sticky_key()
+        if key is not None:
+            return float(self._sticky_store()[key])
         return super()._enter_default(ctx)
 
     def _feed(self, text, ctx):
@@ -3606,6 +3632,12 @@ class CircleCmd(_StickySizeMixin, SizeStepMixin, Command):
         return super()._enter_default(ctx)
 
     def on_option_set(self, option, value, ctx):
+        if option.name == "Deformable" and value:
+            # BH-0008: the NURBS approximation (with its Degree/PointCount prompts) is
+            # not built, so Deformable is refused by name -- exactly as Arc and Ellipse
+            # refuse it -- rather than confirmed and then ignored.
+            self.opt["Deformable"] = False
+            return "Circle: the Deformable option is not implemented yet", False
         pm = getattr(self, "_points_mode", None)
         if pm and option.kind == opts.VALUE:
             return (f"Circle: {option.name} sets the size of a centre-and-radius circle; "
@@ -4518,7 +4550,7 @@ def _append_nurbs_surface_points(pts, ns):
             _append_point4d(pts, grid.GetPoint(u, v))
 
 
-def _extract_fit_points(names, ctx):
+def _extract_fit_points(names, ctx, plane=None):
     """Collect 3D world points from selected document objects for `FitPoints`.
 
     OURS: Extracts locations from `r3.Point`, `r3.PointCloud`, `r3.Mesh`
@@ -4526,11 +4558,21 @@ def _extract_fit_points(names, ctx):
     `r3.NurbsSurface` `(u, v)` control grids, single-face `r3.Brep` surface
     control grids, and multi-face `r3.Brep` vertices (plus duck-typed test
     doubles).
+
+    An item that names no object is a TYPED coordinate (the FitPoints step sets
+    `typed_set_is_names = False`), parsed on `plane` exactly as Circle FitPoints
+    does (BH-0012: they were dropped silently); one that parses as neither is
+    refused by name with ValueError.
     """
     pts = []
     for name in names:
         geom = ctx.geom_by_name(name)
         if geom is None:
+            try:
+                pts.append(tuple(float(c) for c in
+                                 parse_point(name, plane, pts[-1] if pts else None)))
+            except ValueError:
+                raise ValueError(f"FitPoints: object {name!r} not found") from None
             continue
         if isinstance(geom, r3.Point):
             loc = geom.Location
@@ -4570,6 +4612,19 @@ def _extract_fit_points(names, ctx):
             loc = geom.Location
             pts.append((float(loc.X), float(loc.Y), float(loc.Z)))
     return pts
+
+
+def _vertical_axis_frame(center, pick, plane, locked_radius=0.0):
+    """The Cylinder/Cone `Vertical` base frame: the active CPlane's axes at `center`.
+
+    The radius is `locked_radius` when one was typed, else the distance to `pick`.
+    """
+    radius = float(locked_radius) if locked_radius else math.dist(center, pick)
+    if not math.isfinite(radius) or radius <= 1e-12:
+        raise ValueError("pick away from the centre to set the radius")
+    return native_primitive_modes.PrimitiveFrame(
+        tuple(float(c) for c in center), radius,
+        tuple(plane.xaxis), tuple(plane.yaxis), tuple(plane.zaxis))
 
 
 def _resolve_curve_point_and_tangent(curve_name, pick, ctx):
@@ -4664,9 +4719,11 @@ class _PrimitiveModesMixin:
             return f"{self.name}: 3Point mode", False
 
         if name == "Vertical":
-            # OURS: Base circle lies perpendicular to the active CPlane
-            # (mirroring `Circle Vertical`), and height runs along that
-            # vertical plane's normal.
+            # MEASURED (reference help, Cylinder/Cone): "Creates a cylinder perpendicular
+            # to the construction plane. The CPlane +Z direction defines the positive
+            # direction when you type a number to set the height." -- the AXIS is the
+            # CPlane normal and the base circle lies in the CPlane (BH-0013; this is
+            # NOT Circle Vertical, which stands the circle itself up).
             self.steps = [
                 (self._base_prompt, POINT),
                 ("Radius:", POINT),
@@ -4752,7 +4809,7 @@ class _PrimitiveModesMixin:
                     self.args[0], self.args[1], self.args[2]
                 )
             elif mode == "FitPoints" and self._has_height() and len(self.args) == 1:
-                pts = _extract_fit_points(self.args[0], ctx)
+                pts = _extract_fit_points(self.args[0], ctx, plane)
                 self._cached_base_frame = native_primitive_modes.solve_fit_circle(pts)
         except (ValueError, native_primitive_modes.NativePrimitiveModesError) as exc:
             return f"{self.name}: {exc}"
@@ -4833,9 +4890,7 @@ class _PrimitiveModesMixin:
                 else:
                     locked = 0.0
                 try:
-                    frame = native_primitive_modes.solve_vertical(
-                        center, pick, plane.zaxis, locked
-                    )
+                    frame = _vertical_axis_frame(center, pick, plane, locked)
                 except ValueError as exc:
                     return f"{self.name}: {exc}", False
                 except native_primitive_modes.NativePrimitiveModesError as exc:
@@ -4894,9 +4949,7 @@ class _PrimitiveModesMixin:
                     if self._locked_radius is not None
                     else 0.0
                 )
-                frame = native_primitive_modes.solve_vertical(
-                    center, pick, plane.zaxis, locked
-                )
+                frame = _vertical_axis_frame(center, pick, plane, locked)
             height = self.args[2]
             return frame, height
 
@@ -4927,12 +4980,12 @@ class _PrimitiveModesMixin:
 
         if mode == "FitPoints":
             if self._primitive_kind == "sphere":
-                pts = _extract_fit_points(self.args[0], ctx)
+                pts = _extract_fit_points(self.args[0], ctx, plane)
                 frame = native_primitive_modes.solve_fit_sphere(pts)
                 return frame, None
             frame = getattr(self, "_cached_base_frame", None)
             if frame is None:
-                pts = _extract_fit_points(self.args[0], ctx)
+                pts = _extract_fit_points(self.args[0], ctx, plane)
                 frame = native_primitive_modes.solve_fit_circle(pts)
             height = self.args[1]
             return frame, height
@@ -9939,6 +9992,16 @@ def _first_document_object(index, name):
     return rows[0] if rows else None
 
 
+def _is_identity_transform(xform) -> bool:
+    """True when every entry of `xform` is EXACTLY the identity's (no tolerance:
+    any real change, however small, is still a change)."""
+    try:
+        return all(float(getattr(xform, f"M{i}{j}")) == (1.0 if i == j else 0.0)
+                   for i in range(4) for j in range(4))
+    except (AttributeError, TypeError, ValueError):
+        return False
+
+
 def _apply_transform_to_selection(ctx: NarwhalContext, xform: r3.Transform,
                                   per_object=None):
     """Apply a rhino3dm Transform to selected objects, in the document and the view.
@@ -9960,6 +10023,12 @@ def _apply_transform_to_selection(ctx: NarwhalContext, xform: r3.Transform,
     suites) the geometry is still transformed and only the display matrix is skipped, so
     the transform commands are testable for real rather than through a patched helper.
     """
+    if per_object is None and _is_identity_transform(xform):
+        # BH-0006: an identity transform (zero move, 0 degree rotate, scale 1, a
+        # gumball release where it was pressed) changes nothing, so it moves no
+        # object and leaves no undo record ("a command that changed nothing
+        # leaves no undo step").
+        return []
     # the document is about to change, so snapshot it first. This is the
     # path the Gumball's drags take, which is exactly what had no undo.
     ctx.note_change("Transform")
@@ -10716,6 +10785,8 @@ class _TransformCmd(Command):
         if copy:
             made = _copy_set(ctx, names, lambda _nm: xform, self.name)
             return f"{self.verb} {len(made)} copy(ies): {', '.join(made)}", True
+        if _is_identity_transform(xform):
+            return f"{self.name}: the transform changes nothing; no object was changed", True
         moved = _apply_transform_to_selection(ctx, xform)
         return f"{self.verb} {len(moved)} object(s)", True
 
@@ -11189,6 +11260,8 @@ class MoveCmd(_NativeEffectCommand, _FromToTransformCmd):
             return "Nothing selected", True
         dx, dy, dz = self._delta()
         xform = r3.Transform.Translation(dx, dy, dz)
+        if _is_identity_transform(xform):
+            return "Move: zero displacement; no object was moved", True
         previous = [o.name for o in ctx.selected_objects()]
         if self._normal_mode and previous != names and hasattr(ctx, "select_by_names"):
             ctx.select_by_names(names)
@@ -13739,34 +13812,40 @@ class CloseCrvCmd(Command):
             if tol == 0 or gap <= tol:
                 # Close by moving the last endpoint to coincide with the first.
                 n = bridge.control_point_count(geom)
-                if n >= 2:
-                    ctx.note_change(self.name)
-                    bridge.set_control_point(geom, n - 1, start)
+                if n < 2:
+                    left_open += 1
+                    continue
+                ctx.note_change(self.name)
+                bridge.set_control_point(geom, n - 1, start)
+                if geom.IsClosed:
                     moved += 1
-                else:
-                    left_open += 1
-            else:
-                if close_wide:
-                    # Close by adding a line segment from end to start.
-                    line = bridge.make_line(end, start)
-                    joined = bridge.join_curves(
-                        [(0, geom), (1, line)], tol)
-                    if joined:
-                        _keys, new_geom, _closed = joined[0]
-                        ctx.note_change(self.name)
-                        layer_index = _layer_index_of(ctx, name)
-                        oid = ctx.model.object_id_by_name(name)
-                        if oid is not None:
-                            ctx.model.remove_object(oid)
-                        ob = ctx.object_by_name(name)
-                        if ob is not None:
-                            _remove_object_from_scene(ob)
-                        ctx.add_geometry(new_geom, "Curve", layer_index)
-                        added += 1
-                    else:
-                        left_open += 1
-                else:
-                    left_open += 1
+                    continue
+                # BH-0019 (OURS): the move left the curve OPEN -- MEASURED for a
+                # 3-vertex polyline, which collapses to a back-and-forth line
+                # that is not a closed curve. Undo the move and close it with a
+                # segment instead, reported as such, never as "moved".
+                bridge.set_control_point(geom, n - 1, end)
+            if not close_wide and (tol > 0 and gap > tol):
+                left_open += 1
+                continue
+            # Close by adding a line segment from end to start. The segment
+            # shares both endpoints exactly, so a zero tolerance still joins.
+            line = bridge.make_line(end, start)
+            joined = bridge.join_curves([(0, geom), (1, line)], max(tol, 1e-9))
+            if not joined or not joined[0][2]:
+                left_open += 1
+                continue
+            _keys, new_geom, _closed = joined[0]
+            ctx.note_change(self.name)
+            layer_index = _layer_index_of(ctx, name)
+            oid = ctx.model.object_id_by_name(name)
+            if oid is not None:
+                ctx.model.remove_object(oid)
+            ob = ctx.object_by_name(name)
+            if ob is not None:
+                _remove_object_from_scene(ob)
+            ctx.add_geometry(new_geom, "Curve", layer_index)
+            added += 1
 
         # Build the report in the order: "adding segments" first,
         # then "moving endpoints".
