@@ -4,18 +4,18 @@
 
 Build commands below run from the repository root. For a quick introduction and current workspace screenshots, see the main README.
 
-For the Linux, Windows and Mac release pipeline, use
+For the Linux and Windows release pipeline, use
 [the current release procedure](../packaging/RELEASING.md). The detailed 0.4.7 asset
 hashes, commands and acceptance results below are historical baselines, not proof
 that a newly assembled package passed those gates.
 
-Narwhal 3D is a free, open-source, command-driven NURBS CAD application. Release downloads are available for Linux x86_64 (AppImage) and as an early Windows x86_64 preview (portable EXE), both for 0.4.15. No Mac build has been made for this line. It ships as one application bundle: a Narwhal launcher and interface on top of a bundled, open-source viewport runtime.
+Narwhal 3D is a free, open-source, command-driven NURBS CAD application. Release downloads are available for Linux x86_64 (AppImage) and as an early Windows x86_64 preview (portable EXE), both for 0.4.15. It ships as one application bundle: a Narwhal launcher and interface on top of a bundled, open-source viewport runtime.
 
 **Licence:** [GPL-3.0-or-later](../LICENSE). Contributions and dependencies must be GPL-compatible; see [CONTRIBUTING.md](../CONTRIBUTING.md).
 
 > **Project status:** extremely early prerelease. Save important work often and verify manufacturing output before production use. Release numbering is intentionally frozen on the `0.4.x` line until the project owner explicitly lifts that cap.
 
-[Current status](../STATUS.md) · [Roadmap](../ROADMAP.md) · [Feature gaps](gaps.md) · [Windows build preparation](windows-build.md) · [Experimental macOS source build](macos-build.md) · [Compatibility and independence](../COMPATIBILITY.md) · [Contributing](../CONTRIBUTING.md) · [Support](../SUPPORT.md) · [Security](../SECURITY.md)
+[Current status](../STATUS.md) · [Roadmap](../ROADMAP.md) · [Feature gaps](gaps.md) · [Windows build preparation](windows-build.md) · [Compatibility and independence](../COMPATIBILITY.md) · [Contributing](../CONTRIBUTING.md) · [Support](../SUPPORT.md) · [Security](../SECURITY.md)
 
 ## Command workflow
 
@@ -25,7 +25,7 @@ The command line, viewport picks, menus, and toolbars all enter the same command
 
 Current-source Join and JoinCopy accept exact Brep surface groups and keep the existing curve route. Surface sewing uses twice the document absolute tolerance exactly once; a default 0.01 document supplies 0.02. Connected groups must consume at least two inputs; singletons and existing solids stay separate. Mesh/SubD and unsupported, invalid, duplicate, nonmanifold or surface/trim-changing cases refuse explicitly. The source-feature/tolerance guard is unit-covariant, not a fixed 0.01 ceiling. This is conservative exact sewing, not a boolean, cap or general healing operation.
 
-Native-traced group membership and nested operand recipes bind the exact result. Open groups stay open; valid closed oriented shells become checked solids with unchanged analytic faces. Join consumes only joined groups, JoinCopy preserves originals, and staged multiresult publication retains one Undo history and scoped rollback without overwriting unrelated callback edits. An older core, missing verifier or missing exact writer cannot silently select a mesh/Python fallback. Linux source qualification does not certify a new package, Windows/macOS execution or complete reference-application parity. The current typed AI catalog also exposes bounded Join/Cap as described below.
+Native-traced group membership and nested operand recipes bind the exact result. Open groups stay open; valid closed oriented shells become checked solids with unchanged analytic faces. Join consumes only joined groups, JoinCopy preserves originals, and staged multiresult publication retains one Undo history and scoped rollback without overwriting unrelated callback edits. An older core, missing verifier or missing exact writer cannot silently select a mesh/Python fallback. Linux source qualification does not certify a new package, Windows execution or complete reference-application parity. The current typed AI catalog also exposes bounded Join/Cap as described below.
 
 ## Geometry model
 
@@ -36,7 +36,7 @@ Narwhal keeps document geometry separate from viewport tessellation:
 - Triangles generated for shaded display are not treated as manufacturing geometry.
 - STEP export refuses geometry that has no exact analytic representation.
 
-Narwhal's active project format is `.narwhal`: a dependency-free Rust-validated container holding the complete `.3dm` metadata/document payload plus exact checksum-protected OCCT BReps for every analytic master. It reopens solids directly from those exact payloads without the optional openNURBS writer or recipe reconstruction. `.3dm` remains a supported Import/Open/Export interchange format and uses the MIT-licensed `rhino3dm` package. The public source includes Narwhal's independently authored, bounded ONBREP helper and a build recipe pinned to an exact official openNURBS revision. The Linux and Windows releases (0.4.10 onward) bundle the linked helper: official documentation says commercial use is encouraged and unrestricted while the repository `LICENSE` says “All Rights Reserved”, and the project owner decided on 2026-11-02 to redistribute on the basis of the documentation. The macOS package does not bundle it yet; there some OCCT-created multi-face solids cannot be encoded as exact `.3dm` Breps. Narwhal reports the limitation when saving; use STEP for exact solid interchange. It never presents a faceted STEP fallback as exact geometry.
+Narwhal's active project format is `.narwhal`: a dependency-free Rust-validated container holding the complete `.3dm` metadata/document payload plus exact checksum-protected OCCT BReps for every analytic master. It reopens solids directly from those exact payloads without the optional openNURBS writer or recipe reconstruction. `.3dm` remains a supported Import/Open/Export interchange format and uses the MIT-licensed `rhino3dm` package. The public source includes Narwhal's independently authored, bounded ONBREP helper and a build recipe pinned to an exact official openNURBS revision. The Linux and Windows releases (0.4.10 onward) bundle the linked helper: official documentation says commercial use is encouraged and unrestricted while the repository `LICENSE` says “All Rights Reserved”, and the project owner decided on 2026-11-02 to redistribute on the basis of the documentation. If some OCCT-created multi-face solids cannot be encoded as exact `.3dm` Breps, Narwhal reports the limitation when saving; use STEP for exact solid interchange. It never presents a faceted STEP fallback as exact geometry.
 
 ## Install on Linux x86_64
 
@@ -73,12 +73,6 @@ Both 0.4.7 shipping assets were assembled from public source revision `94534c954
 | `Narwhal_3D-0.4.7-Windows-x86_64.zip` | 355,197,176 | `23015f7338358f7fd62fcabada325bd615d06f0eb9f0898cac3279d0eb638290` |
 
 SHA-256 checks integrity, not publisher authentication. Neither asset is cryptographically signed.
-
-## Experimental macOS source build
-
-macOS is not maintained or targeted for current releases. The old 0.4.8 package remains archived; it is not a current supported download. Mac users on macOS 14 or newer can try the [experimental source-build guide](macos-build.md), which builds the pinned Blender runtime and Narwhal Rust helpers for the Mac's current architecture. Exact CPython 3.13 geometry wheels are available for both Apple Silicon and Intel.
-
-The result is an unsigned, unnotarized community build—not a supported release or universal binary—and has not yet passed Narwhal's macOS GUI/GPU, exact-geometry, save/reload, packaging, signing, or notarization gates. Reports from people who compile it are welcome.
 
 ## Develop from source
 
@@ -117,29 +111,41 @@ scripts/source_tools.sh fetch-locked \
   --cache-dir ~/.cache/narwhal3d/artifacts \
   appimagetool appimage-runtime
 
+# Packaged C/C++ runtime libraries (conda-forge, pinned and hashed in
+# packaging/linux-runtime-libs.lock.json); the release never uses the host's.
+scripts/source_tools.sh runtime-libs fetch --output artifacts/runtime-libs
+
 REVISION=$(git rev-parse HEAD)
 EPOCH=$(git show -s --format=%ct HEAD)
 
-python3 scripts/assemble_linux_release.py \
+scripts/source_tools.sh linux-release assemble \
   --version 0.4.7 \
   --source-revision "$REVISION" \
   --source-date-epoch "$EPOCH" \
   --source-root . \
+  --sdk-source stock \
+  --sdk-build tools/rhino3dm-sdk \
   --runtime-dir tools/blender-patched \
   --native-components-dir runtime/linux-x86_64/bin \
+  --pdf-renderer-dir artifacts/pdf-renderer \
   --document-core-artifacts artifacts/document-core \
+  --exact-save-helper-dir artifacts/exact-save \
+  --runtime-libs-dir artifacts/runtime-libs \
   --appimagetool ~/.cache/narwhal3d/artifacts/appimagetool-x86_64.AppImage \
   --appimage-runtime ~/.cache/narwhal3d/artifacts/runtime-x86_64 \
   --output-dir dist
 
-python3 scripts/verify_linux_release.py \
+scripts/source_tools.sh linux-release verify \
   dist/Narwhal_3D-0.4.7-x86_64.AppImage \
   --expected-version 0.4.7 \
   --expected-source-revision "$REVISION" \
   --expected-source-date-epoch "$EPOCH"
 ```
 
-Assembly fails closed unless the native binary identity, patch hashes, source commit, Python dependencies, notices, paths, and symlinks all pass. It emits the AppImage, a SHA-256 sidecar, and a retained AppDir for diagnostics.
+Assembly and verification also run `narwhal-source-tools bundle-deps --release`: every
+dependency of every packaged ELF must resolve inside the package under the launcher's
+library path (glibc and the user's display/GPU/audio session libraries excepted, each
+named in `native/source_tools/src/bundle_deps.rs`). Assembly fails closed unless the native binary identity, patch hashes, source commit, Python dependencies, notices, paths, and symlinks all pass. It emits the AppImage, a SHA-256 sidecar, and a retained AppDir for diagnostics.
 
 ## AI assistant and MCP
 
@@ -153,7 +159,7 @@ Viewport image sharing needs separate one-shot approval. STEP/selected-object 3d
 
 The external MCP launcher uses Unix stdio and starts one new app per launch; attachment to an existing app remains unsupported. Default `--read-only` exposes exactly nine metadata tools. Explicit `--modeling` adds reviewed typed modeling, inspection/framing and locally approved export; external modeling never inherits in-app Build authority. Matching native API9 library/server and rebuilt converter supervisor are required. This workflow is included in 0.4.14; older 0.4.13 downloads are unchanged. See the [launcher](../scripts/narwhal_mcp.py).
 
-**Platform limits:** the external automation/MCP server and inherited-FD launcher remain Unix-only; Windows in-app AI uses the separate native library. Final 0.4.14 Windows acceptance covered the source-qualified MSVC libraries, closed-default startup, exact Join/Cap, 49 actual-host AI tests, save/reload, TracePicture and real portable upgrade/recovery. Earlier supervisor tests separately exercised child/grandchild cancellation, timeout and memory guards. These are scoped Windows 11 software-OpenGL VM results, not physical-GPU certification or every possible geometry job. macOS worker containment remains unqualified and refuses explicitly.
+**Platform limits:** the external automation/MCP server and inherited-FD launcher remain Unix-only; Windows in-app AI uses the separate native library. Final 0.4.14 Windows acceptance covered the source-qualified MSVC libraries, closed-default startup, exact Join/Cap, 49 actual-host AI tests, save/reload, TracePicture and real portable upgrade/recovery. Earlier supervisor tests separately exercised child/grandchild cancellation, timeout and memory guards. These are scoped Windows 11 software-OpenGL VM results, not physical-GPU certification or every possible geometry job.
 
 The [read-tool catalog](../native/automation_core/src/catalog.rs#L8-L54) defines these nine dotted MCP names:
 
@@ -359,7 +365,7 @@ output. Fixed files live in a disposable private directory. Untrusted BinTools
 source/snapshot/result decoding occurs in that worker, not in the app parent;
 only freshly admitted and verified output is decoded by the parent. The raw C ABI
 is not itself an allocation sandbox: direct callers must isolate untrusted decode.
-macOS Cap containment explicitly refuses pending qualification. Final 0.4.14 Windows package acceptance additionally qualified actual OCP Cap jobs, including conical save/reload, using the shipped MSVC library; it does not certify every possible input.
+Final 0.4.14 Windows package acceptance additionally qualified actual OCP Cap jobs, including conical save/reload, using the shipped MSVC library; it does not certify every possible input.
 
 The typed AI batch catalog now includes `join` (2–16 exact Breps, exactly one
 connected group consuming every source) and `cap` (one verified airtight result).
@@ -390,7 +396,7 @@ not by segmenting rational U as if it were angle U. The analytic master remains
 unchanged; trim/iso flags are not forced and geometry is not approximated. Startup
 and package admission require the converter export and a three-face conical Cap
 with volume 98π, alongside the cylinder and tamper-rejection checks. Source checks
-are not certification of Windows/macOS jobs or a new release.
+are not certification of Windows jobs or a new release.
 
 ## Qualification-gated curve-query acceleration
 
@@ -404,7 +410,7 @@ native record routes. They preserve the loaded SDK's parameter domains, Split/Tr
 behavior, discontinuities, operation order and refusal semantics; ordinary NURBS
 routes retain their existing golden answers. These routes require both a qualified
 Linux x86_64 platform and bit-identical runtime SDK witnesses. Failure or an older
-library retains the existing recursion/callback route. Windows/macOS execution of
+library retains the existing recursion/callback route. Windows execution of
 these new direct polyline routes is not qualified and remains disabled, even when
 the exports are compiled. Bit parity on the recorded witnesses is not a claim of
 complete CAD-command equivalence or certified global intersection/distance error.

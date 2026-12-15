@@ -187,7 +187,7 @@ the full site map: `docs/NATIVE_INPUT_EVENTS.md`.
   Queue close rejects input dispatch and capture with CLOSED.
 
 Not provided: IME composition, tablet/NDOF/trackpad gestures, multi-window publication
-by the pilot, and Windows/macOS hosts. No Python timer, modal operator or class
+by the pilot, and Windows hosts. No Python timer, modal operator or class
 registration has been moved onto this service yet; see the design note.
 
 ## Validation (run from this directory)
@@ -242,7 +242,7 @@ and scalar callbacks, explicit invalidation during factory-file replacement, and
 normal-quit teardown. The runtime was built from the pinned Blender source; no
 installed owner runtime or release asset was replaced. A real default-off trace
 was rejected when enabled-pilot evidence was required. This does not qualify
-Windows/macOS host integration, arbitrary callback plugins, general document
+Windows host integration, arbitrary callback plugins, general document
 services, window-close GUI coverage, or Python-free application startup. Those
 remain separate tasks. See `host/actual_host.rs` and `host/README.md`.
 
@@ -253,13 +253,13 @@ quit. The installed application and release assets were not replaced. Focused Ru
 C ABI, C++ contention/lifetime and patcher checks passed. Producer mutations disabling
 invalidation cancellation, reversing FIFO, delaying invalidation bookkeeping until
 receipt cleanup and requiring reexecution of completed receipts each went RED;
-restored producers passed. This does not qualify Windows/macOS, physical GPUs,
+restored producers passed. This does not qualify Windows, physical GPUs,
 primary-window close, or the complete #233 host-services assignment.
 A follow-up actual Linux GUI qualification creates and closes an owned secondary
 window before file replacement, requiring pending-task cancellation strictly inside
 the native close call. A mutation accepting a cancellation elsewhere in the trace
 went RED; restored trace admission and actual GUI runs passed. This does not qualify
-Windows/macOS window handling or closing a dirty primary application window.
+Windows window handling or closing a dirty primary application window.
 
 ## Native startup profile (#218, blocker A6)
 

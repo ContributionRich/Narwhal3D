@@ -27,6 +27,30 @@ def function(path, name, namespace):
     return namespace[name]
 
 
+class BuildLabelTests(unittest.TestCase):
+    def test_build_label_reads_files_never_a_host_program(self):
+        import json, os, tempfile
+        with tempfile.TemporaryDirectory() as root, \
+                patch('subprocess.run', side_effect=AssertionError('host program')):
+            ns = dict(os=os, _ROOT=root)
+            function(ROOT / 'narwhal3d/ui.py', '_checkout_head', ns)
+            label = function(ROOT / 'narwhal3d/ui.py', 'build_label', ns)
+            git = os.path.join(root, '.git')
+            os.makedirs(os.path.join(git, 'refs/heads'))
+            with open(os.path.join(git, 'HEAD'), 'w') as handle:
+                handle.write('ref: refs/heads/main\n')
+            with open(os.path.join(git, 'packed-refs'), 'w') as handle:
+                handle.write('# pack\n' + 'ab' * 20 + ' refs/heads/main\n')
+            self.assertEqual(label(), 'abababab (source checkout)')
+            with open(os.path.join(git, 'refs/heads/main'), 'w') as handle:
+                handle.write('cd' * 20 + '\n')
+            self.assertEqual(label(), 'cdcdcdcd (source checkout)')
+            os.makedirs(os.path.join(root, 'packaging'))
+            with open(os.path.join(root, 'packaging/release-manifest.json'), 'w') as handle:
+                json.dump({'identity': {'version': '0.4.1', 'source_revision': 'ef' * 20}}, handle)
+            self.assertEqual(label(), '0.4.1 efefefef')
+
+
 class ConsumerTests(unittest.TestCase):
     def setUp(self):
         self.st = state.AppState()
@@ -62,7 +86,10 @@ class ConsumerTests(unittest.TestCase):
         # for #56: CLEAR on STOP calls active_command.on_cancel() so FilletEdge and
         # ChamferEdge preserve PreviousEdgeSelection on cancel. Re-pinned for #825:
         # set_model resets the native grip-visibility id table at the document
-        # lifecycle boundary. Any OTHER change still fails here.
+        # lifecycle boundary. Re-pinned for A1 step 5: AppState.__setattr__ designates
+        # the published document and set_model claims bindings through the native-owned
+        # model.claim_bindings (Python keeps no binding owner). Any OTHER change still
+        # fails here.
         tree = ast.parse((ROOT / 'narwhal3d/state.py').read_text())
         def normalized(tree):
             tree.body = [n for n in tree.body if not (isinstance(n, ast.ImportFrom) and n.module == 'command_transcript')]
@@ -74,7 +101,7 @@ class ConsumerTests(unittest.TestCase):
             init.body = [n for n in init.body if not history_assignment(n)]
             return ast.dump(tree, include_attributes=False)
         self.assertEqual(hashlib.sha256(normalized(tree).encode()).hexdigest(),
-                         'e13b3c514a7c93926cce6f9ce36e6cfc6d7b757a2d9e13be3b8776f998698556')
+                         '22fd2cd0746ea843beee20c5de883810f0d7d536db4253843baf0763395f611e')
 
     def test_visible_completion_and_recent_bug_context(self):
         st = self.st
@@ -86,10 +113,10 @@ class ConsumerTests(unittest.TestCase):
         completion = function(ROOT / 'narwhal3d/ui.py', '_completion_rows_for', ns)
         self.assertEqual(completion(st, 120), cmdbar.completion_rows_for_bar(['Line', 'Loft'], 120, 220))
         ns = dict(app_state=st, selected_display_names=lambda: [], active_pane_area=lambda: None,
-                  _view3d_areas=lambda: [], _ROOT=str(ROOT), bpy=types.SimpleNamespace(context=types.SimpleNamespace(window=None)))
+                  _view3d_areas=lambda: [], _ROOT=str(ROOT), build_label=lambda: 'test-build', bpy=types.SimpleNamespace(context=types.SimpleNamespace(window=None)))
         context = function(ROOT / 'narwhal3d/ui.py', '_bug_context', ns)
-        with patch('subprocess.run', return_value=types.SimpleNamespace(stdout='test-build')):
-            rows, _ = context()
+        rows, _ = context()
+        self.assertEqual(dict(rows)['Build'], 'test-build')
         self.assertEqual(dict(rows)['Recent command line (oldest first)'], [f'line{i}' for i in range(205, 220)])
 
     def test_unchanged_recall_body_and_direct_ui_edge_append(self):

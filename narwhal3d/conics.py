@@ -90,14 +90,6 @@ def hyperbola_from_mode(mode, p_a, p_b, p_end, *, coeff_a=0.0, coeff_b=0.0):
     return curve, sol
 
 
-def hyperbola_from_center(center, focus, end):
-    """Exact rational-quadratic hyperbola branch, symmetric about the transverse axis."""
-    h, k, rat, _v, _f, _rho, a, b = _native.conic_net(
-        _native.CONIC_KIND_HYPERBOLA_CENTER, center, focus, end
-    )
-    return _curve_from_net(h, k, rat), a, b
-
-
 def make_rational_quadratic(p0, p1, p2, weights):
     """Build one exact rational quadratic NURBS from solved control net and weights."""
     curve = r3.NurbsCurve(3, True, 3, 3)

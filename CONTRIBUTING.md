@@ -129,7 +129,7 @@ For focused invocations, external targets, explicit SDK interpreter, resource/lo
 admission, immutable catalogs and optional legacy-fixture limits, see
 [the driver guide](native/automation_test_driver/README.md). Never put mutation
 targets or scratch worktrees inside the repository. This is source-test tooling,
-not a Windows/macOS application capability or a published-release change.
+not a Windows application capability or a published-release change.
 
 ### Authored UI content qualification
 

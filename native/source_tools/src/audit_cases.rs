@@ -23,13 +23,6 @@ pub fn self_check(root: &Path, c: &Value) -> Result<Value, String> {
         safe.insert(p, ("100755".into(), b"#!/bin/sh\nexit 0\n".to_vec()));
     }
     safe.insert(
-        "Build-Narwhal3D-macOS.command".into(),
-        (
-            "100755".into(),
-            ["#!/bin/sh\nexit 0\n"].concat().into_bytes(),
-        ),
-    );
-    safe.insert(
         "native/automation_core/src/approval_lifecycle.rs".into(),
         (
             "100644".into(),
@@ -116,13 +109,6 @@ pub fn self_check(root: &Path, c: &Value) -> Result<Value, String> {
             ["pub struct Ticket {\n    pub own", "er: Token,\n}\n"]
                 .concat()
                 .into_bytes(),
-        ),
-    );
-    safe.insert(
-        "scripts/build_macos_source.sh".into(),
-        (
-            "100755".into(),
-            ["#!/bin/sh\nexit 0\n"].concat().into_bytes(),
         ),
     );
     safe.insert(

@@ -605,8 +605,6 @@
       "id": "command-search-matching",
       "python_file": "narwhal3d/cmdbar.py",
       "symbols": [
-        "match_commands",
-        "fuzzy_matches",
         "_fuzzy_positions",
         "_fuzzy_score",
         "_fuzzy_tiebreak"
@@ -614,17 +612,24 @@
       "bytes": 4717,
       "native_adapter": "narwhal3d/native_command_search.py",
       "native_replacement": "native/pure_core/src/command_search.rs",
-      "status": "twin",
-      "reachable": "fewer than 128 names without force, non-ASCII text, size caps, a missing library or any exception run Python",
+      "status": "retired",
+      "reachable": "none: the 128-name threshold is gone and Rust matches UTF-8 (Unicode default lower-casing, code-point positions and lengths); a missing library, a size cap, an i64-overflowing usage count or a malformed reply raises CommandSearchUnavailable by name",
       "evidence": {
         "tests": [
           "spike/test_native_search02_adapter.py",
-          "native/pure_core/tests/command_search_host_cases.rs"
+          "native/pure_core/tests/command_search_host_cases.rs",
+          "native/pure_core/src/command_search_tests_02.rs::utf8_names_fold_case_like_python_str_lower",
+          "native/pure_core/src/command_search_tests_02.rs::utf8_fuzzy_positions_and_lengths_count_code_points",
+          "native/pure_core/src/command_search_tests_02.rs::invalid_utf8_name_bytes_are_refused_by_both_exports"
         ],
-        "mutants": []
+        "mutants": [
+          "native/pure_core/src/command_search.rs lower(): value.to_lowercase() -> value.to_string() for non-ASCII: utf8_names_fold_case_like_python_str_lower RED",
+          "native/pure_core/src/command_search.rs fuzzy tiebreak char_len -> byte len: utf8_fuzzy_positions_and_lengths_count_code_points RED",
+          "python_retirement reintroduction: restoring _fuzzy_score in narwhal3d/cmdbar.py reports `retired symbol is still defined`; restoring the adapter's Python-fallback except reports an uncovered fallback marker"
+        ]
       },
       "issue": 362,
-      "note": "match_commands/fuzzy_matches are the public entry points; only their inline Python bodies and the fuzzy helpers are the twin."
+      "note": "Retired at gate 32 (B2). The inline Python bodies of match_commands/fuzzy_matches were deleted with the three fuzzy helpers; both public entry points now only delegate to native_command_search."
     },
     {
       "id": "cdr-python-reader",
@@ -688,23 +693,27 @@
       ],
       "bytes": 3167,
       "native_adapter": "narwhal3d/native_pure.py",
-      "native_replacement": "native/pure_core/src/obj.rs narwhal_pure_core_decode_obj",
-      "status": "twin",
-      "reachable": "malformed OBJ input: Rust error codes carry no line number, so Python re-parses to raise the line-numbered ValueError; also inputs over 512 MiB",
+      "native_replacement": "native/pure_core/src/obj.rs narwhal_pure_core_decode_obj, narwhal_pure_core_obj_decode_error",
+      "status": "retired",
+      "inline": true,
+      "reachable": "none: narwhal_pure_core_obj_decode_error names the 1-based line and offending token of every rejection, so read_obj raises the line-numbered ValueError without re-parsing; a missing library, absent exports or a malformed packed reply raise NativePureError by name",
       "evidence": {
         "tests": [
           "spike/test_native_obj.py",
           "native/pure_core/tests/obj_golden.rs",
           "native/pure_core/tests/obj_golden.rs::test_22_obj_original22_fixture_pin_schema_and_tamper_detection",
           "native/pure_core/tests/obj_host_cases.rs",
+          "native/pure_core/tests/obj_host_cases.rs::reader_errors_name_the_physical_line_and_token",
           "native/pure_core/tests/obj_host_cases.rs::test_22_writer_small_latin1_and_empty_bytes",
           "native/pure_core/tests/obj_host_cases.rs::test_22_writer_refuses_invalid_faces_and_nonfinite_vertices",
           "native/pure_core/tests/obj_host_cases.rs::test_22_reader_independent_negative_indices_four_face_forms_and_coordinates"
         ],
-        "mutants": []
+        "mutants": [
+          "native/pure_core/src/obj.rs logical-line start index + 1 -> + 0: reader_errors_name_the_physical_line_and_token RED"
+        ]
       },
       "issue": 327,
-      "note": "Inline: the Python parser body of read_obj (lines 111-201 at 46296c44), not the whole function."
+      "note": "Inline: the Python parser body of read_obj (lines 111-201 at 46296c44) and the latin-1 fallback re-parse were deleted at gate 32 (B2); read_obj keeps only the native decode and the located-error message."
     },
     {
       "id": "osnap-intersection-perp-tan",
@@ -745,6 +754,47 @@
       "note": "Python Perp/Tan/Int candidates (3 fixture bases, Int-only and a 408-row scene) were frozen before deletion and equal the native rows bit-exactly. _near_on_screen stays as osnap-near-scalar."
     },
     {
+      "id": "osnap-screen-static-scoring-fallback",
+      "python_file": "narwhal3d/osnap.py",
+      "symbols": [
+        "candidates",
+        "best",
+        "intersection_targets",
+        "quadrant_points",
+        "segment_midpoints",
+        "arc_length_midpoint",
+        "_target_mids",
+        "_target_quads"
+      ],
+      "bytes": 15313,
+      "native_adapter": "narwhal3d/native_selection.py",
+      "native_replacement": "native/selection_core/src/lib.rs narwhal_discrete_snap_survivors_f64, narwhal_projected_snap_distances_f64",
+      "status": "retired",
+      "reachable": "none: best_on_screen requires discrete_batch for End/Mid/Cen/Quad/Point/Knot and project_distance_batch for Perp/Tan/Int/Near scoring; a missing hook or one answering None raises SelectionCoreUnavailable, malformed rows raise SelectionCoreFault; ui.snap_at's hooks no longer turn exceptions into None, and the packed project_batch and scalar project() scoring are deleted",
+      "evidence": {
+        "tests": [
+          "spike/test_osnap_native_parity.py",
+          "native/selection_core/tests/data/osnap_screen_capture.json",
+          "spike/test_native_selection.py",
+          "spike/test_snap_cache.py",
+          "spike/test_control_point_osnap.py",
+          "spike/test_report121_124.py",
+          "native/selection_core/tests/selection26_static.rs",
+          "native/selection_core/tests/selection26_random.rs"
+        ],
+        "mutants": [
+          "narwhal3d/osnap.py _native_static_rows returns [] when discrete_batch answers None: spike/test_osnap_native_parity.py 'discrete batch answers None' RED",
+          "narwhal3d/osnap.py _choose PERSISTENT tie order negated: frozen matrix digests (all four views) RED",
+          "narwhal3d/osnap.py _native_static_rows binds every row to targets[0]: frozen matrix and Near digests RED",
+          "narwhal3d/osnap.py _scored_rows radius bound dropped: 'distance beyond the radius' fault check RED",
+          "narwhal3d/osnap.py best_on_screen ignores the event mouse: spike/test_report121_124.py test_event_mouse RED",
+          "narwhal3d/ui.py snap_at discrete_batch answers None: spike/test_native_selection.py snap_at routing RED"
+        ]
+      },
+      "issue": 330,
+      "note": "Retired at gate 32 (osa). Before deletion the Python pipeline's best_on_screen answers (37,080 matrix snaps over four views, 2,432 Near-fallback snaps, 400 Mid point sets) were frozen as SHA-256 digests in osnap_screen_capture.json; the native route reproduces them bit for bit. bytes are MEASURED: osnap.py 55,033 -> 39,720 B (the candidate pipeline, world-space best() and their Mid/Quad/Int helpers); ui.py lost the project_batch hook and the exception-swallowing wrappers (-1,010 B)."
+    },
+    {
       "id": "osnap-near-scalar",
       "python_file": "narwhal3d/osnap.py",
       "symbols": [
@@ -753,19 +803,22 @@
       "bytes": 1157,
       "native_adapter": "narwhal3d/native_selection.py",
       "native_replacement": "native/selection_core/src/lib.rs narwhal_nearest_projected_polylines_f64",
-      "status": "twin",
-      "reachable": "not by library absence (that refuses by name); by API design when a caller passes no project_near_batch, and when the native Near batch returns malformed rows",
+      "status": "retired",
+      "reachable": "none: best_on_screen requires project_near_batch for Near; no batch or a batch answering None raises SelectionCoreUnavailable, malformed rows raise SelectionCoreFault",
       "evidence": {
         "tests": [
           "spike/test_osnap_native_parity.py",
           "spike/test_native_selection.py",
+          "spike/test_snap_cache.py",
           "native/selection_core/tests/selection26_static.rs",
           "native/selection_core/tests/selection26_random.rs"
         ],
-        "mutants": []
+        "mutants": [
+          "native/selection_core/src/lib.rs narwhal_nearest_projected_polylines_f64 best_parameter = parameter -> 1.0 - parameter: selection26_random replay_near250 RED"
+        ]
       },
       "issue": 330,
-      "note": "Split from osnap-intersection-perp-tan on 2026-12-08 when the selection core became required."
+      "note": "Retired at gate 32 (B2). Split from osnap-intersection-perp-tan on 2026-12-08 when the selection core became required."
     },
     {
       "id": "osnap-aabb-screen-rects",
@@ -2010,7 +2063,7 @@
       "native_adapter": null,
       "native_replacement": "blender_patches/native_painter/wm_narwhal_painter.cc paints every Draw-list ABI 4 list recorded through native/ui_core/src/draw_list.rs (narwhal_ui_draw_list_*); the runtime module is blender_patches/native_painter/bpy_narwhal_painter.cc",
       "status": "retired",
-      "reachable": "none: on Linux the native painter is the only painter (native_painter.NATIVE); bootstrap's require() refuses a runtime without the painter or a UI core without Draw-list ABI 4 by name. Windows and macOS runtimes are not built with the painter yet, so their host painter is still live and was not retired",
+      "reachable": "none: on Linux the native painter is the only painter (native_painter.NATIVE); bootstrap's require() refuses a runtime without the painter or a UI core without Draw-list ABI 4 by name. The Windows runtime is not built with the painter yet, so its host painter is still live and was not retired",
       "evidence": {
         "tests": [
           "spike/test_native_painter_gui.py",
@@ -3608,21 +3661,31 @@
       "id": "planarsrf-offline-v1-foundation",
       "python_file": "narwhal3d/commands.py",
       "symbols": [
-        "PlanarSrfCmd"
+        "PlanarSrfCmd.execute"
       ],
-      "bytes": 1594,
-      "native_adapter": null,
-      "native_replacement": "native/command_core/src/other_commands/planarsrf.rs other_commands::planarsrf::v1::Session (offline V1 foundation only; not production-activated)",
-      "status": "twin",
-      "reachable": "production: PlanarSrfCmd in narwhal3d/commands.py is the only production route; the Rust v1 session is an offline planning foundation with no catalog ID, executor, C ABI or host dispatch, so Python remains reachable on every invocation until a separately qualified activation proves real document effects",
+      "bytes": 535,
+      "native_adapter": "narwhal3d/native_command.py planarsrf_plan",
+      "native_replacement": "native/command_core/src/other_commands/planarsrf_plan.rs nc_planarsrf_plan (drives other_commands::planarsrf::v1::Session)",
+      "status": "retired",
+      "reachable": "none: PlanarSrfCmd.execute always calls native_command.planarsrf_plan (PLAN, then RESULT after the build); Python only resolves the selected names to curves, runs bridge.make_planar_srf on the rows the plan sends and adds the surfaces; a refused plan raises CommandError by name",
       "evidence": {
         "tests": [
-          "native/command_core/tests/other_commands_planarsrf.rs"
+          "native/command_core/tests/other_commands_planarsrf_plan.rs",
+          "native/command_core/tests/other_commands_planarsrf.rs",
+          "native/command_core/tests/abi.c",
+          "spike/test_curve_consumer_inputs.py",
+          "spike/test_research13_commands.py",
+          "spike/test_surface_cmds.py"
         ],
-        "mutants": []
+        "mutants": [
+          "native/command_core/src/other_commands/planarsrf_plan.rs build mask / ignored-name separator / selection diagnostic dropped / zero built not refused: other_commands_planarsrf_plan.rs RED each; restored GREEN",
+          "narwhal3d/commands.py closed flag dropped, build mask inverted, ignored names dropped, refusal message dropped: spike/test_curve_consumer_inputs.py RED each (and test_research13_commands 184/190 for the first two and the fourth); restored GREEN",
+          "narwhal3d/native_command.py planarsrf_plan treats DONE as BUILD: spike/test_curve_consumer_inputs.py RED; restored GREEN"
+        ]
       },
       "issue": 715,
-      "note": "Pending foundation (#715): records the named retirement target only. This change retires 0 Python bytes; PlanarSrfCmd and bridge.make_planar_srf stay in production until equivalent real producer coverage and observed host mutations qualify activation, at which point the Python bodies are deleted and this entry is updated. bytes = the PlanarSrfCmd class block in commands.py (lines 7945-7977 at the implementation base)."
+      "inline": true,
+      "note": "Gate 32 inline retirement: PlanarSrfCmd.execute's decision body (the no-curve and no-closed-curve refusals and the ignored-names message) was deleted; execute remains as the host boundary. bytes = the deleted lines (git diff). Parity: a scratch trace of 19 selections (holes, islands, separate, non-coplanar, open, non-curves, unknown names, typed and preselected) was identical before and after in messages, faces, loops, areas and recipes. Net Python: commands.py +278 bytes and native_command.py +1477 bytes of ctypes marshalling for the native decision (a net increase until the host boundary itself moves to Rust)."
     },
     {
       "id": "preview-array-repeated-wires",
@@ -3683,19 +3746,26 @@
         "LockSwapCmd"
       ],
       "bytes": 2987,
-      "native_replacement": "native/command_core/src/other_commands/mode_swaps.rs other_commands::mode_swaps::v1::Session",
-      "status": "twin",
-      "reachable": "production HideSwap and LockSwap still execute _SwapModeCmd.execute in narwhal3d/commands.py; the offline Rust v1::Session foundation is not yet activated in runtime dispatch",
+      "native_replacement": "native/command_core/src/other_commands/mode_plan.rs nc_mode_plan (drives other_commands::mode_swaps::v1::Session)",
+      "status": "retired",
+      "reachable": "none: HideSwap/LockSwap always call native_command.mode_plan; Python only snapshots Mode bytes, writes the planned modes after note_change (one Undo record) and prints the native message; a refused plan raises CommandError by name",
       "evidence": {
         "tests": [
-          "native/command_core/tests/other_commands_mode_swaps.rs"
+          "native/command_core/tests/other_commands_mode_plan.rs",
+          "native/command_core/tests/other_commands_mode_swaps.rs",
+          "native/command_core/tests/abi.c",
+          "spike/test_visibility.py"
         ],
         "mutants": [
-          "native/command_core/src/other_commands/mode_swaps.rs target_mode (HideSwap, Locked) => Some(Hidden): hide_swap_abc_identical_names_excludes_locked_and_is_involution and zero_eligible_objects_produces_no_change_and_no_plan RED"
+          "native/command_core/src/other_commands/mode_swaps.rs target_mode (HideSwap, Locked) => Some(Hidden): hide_swap_abc_identical_names_excludes_locked_and_is_involution and zero_eligible_objects_produces_no_change_and_no_plan RED",
+          "native/command_core/src/other_commands/mode_plan.rs swap direction count (new == b -> new != b): hide_swap_swaps_both_directions_and_leaves_locked_alone, lock_swap_swaps_both_directions_and_leaves_hidden_alone, swap_single_direction_counts RED; restored GREEN",
+          "narwhal3d/commands.py _NativeModeCmd write guard (mode != old -> mode == old): spike/test_visibility.py 14 checks RED; restored GREEN"
         ]
       },
       "issue": 729,
-      "note": "Offline Rust v1::Session and PlanV1 planning foundation for HideSwap/LockSwap (#729). Runtime activation, host Undo/reload qualification, and Python retirement are deferred to a follow-up activation PR."
+      "note": "Gate 32 B10 inline retirement: the Python decision bodies of _SwapModeCmd.execute, HideSwapCmd._message and LockSwapCmd._message (and _plural) were deleted; the classes remain as the host boundary. bytes MEASURED at a422ed51. Wording (OURS, unmeasured) moved to Rust unchanged.",
+      "native_adapter": "narwhal3d/native_command.py",
+      "inline": true
     },
     {
       "id": "preview-truncatedcone-frustum-wire",
@@ -3965,43 +4035,91 @@
       "id": "plane-command-v1-foundation",
       "python_file": "narwhal3d/commands.py",
       "symbols": [
-        "PlaneCmd"
+        "_LengthWidthMixin",
+        "_VerticalRectMixin",
+        "_AroundCurveRectMixin",
+        "PlaneCmd.on_mode",
+        "PlaneCmd.execute",
+        "PlaneCmd._apply_option",
+        "PlaneCmd._enter_default"
       ],
-      "bytes": 6210,
-      "native_replacement": "native/command_core/src/other_commands/plane.rs",
-      "status": "twin",
-      "reachable": "always: native/command_core/src/other_commands/plane.rs is an offline Rust V1 foundation with no C ABI, catalog CommandId, adapter or host dispatch, so the Python PlaneCmd is the only production route and runs for every Plane invocation",
+      "bytes": 16801,
+      "native_adapter": "narwhal3d/native_command.py COMMAND_PLANE / EFFECT_CREATE_PLANAR_SURFACE",
+      "native_replacement": "native/command_core/src/rectangle.rs Family::Plane driven by CommandId::Plane (27, registered in catalog.rs NATIVE)",
+      "status": "retired",
+      "reachable": "none: PlaneCmd is a RectangleCmd host that always runs through native_command.Session(COMMAND_PLANE) with no Python fallback; Python only caps the acknowledged CREATE_PLANAR_SURFACE corners with bridge.make_planar_srf inside the one-record Undo publication",
       "evidence": {
         "tests": [
-          "native/command_core/tests/other_commands_plane.rs"
+          "native/command_core/tests/sessions.rs::plane_default_corners_typed_length_and_exact_area_message",
+          "native/command_core/tests/sessions.rs::plane_modes_follow_plane_cmd_not_rectangle",
+          "native/command_core/tests/catalog_abi.rs",
+          "native/command_core/tests/abi.c",
+          "native/command_core/tests/other_commands_plane.rs",
+          "spike/test_rectangle_command_core.py",
+          "spike/test_rectangle_plane_around_curve.py",
+          "spike/test_primitive_modes.py",
+          "spike/test_curve_options.py",
+          "spike/test_primitive_edge_midpoint_host.py"
         ],
         "mutants": [
-          "native/command_core/src/other_commands/plane.rs emits PlaneProducerV1::RectangleCurve instead of ExactPlanarFace for completed corners: default_corners_emit_planar_surface_not_a_curve RED (left RectangleCurve, right ExactPlanarFace), restored GREEN"
+          "native/command_core/src/rectangle.rs build_payload Plane branch disabled (Plane emits CREATE_RECTANGLE): sessions.rs plane_* 2 RED; restored GREEN",
+          "native/command_core/src/engine.rs Plane area c01*c12 -> c01*c01: sessions.rs plane_* 2 RED; restored GREEN",
+          "native/command_core/src/rectangle.rs Plane late-3Point guard removed / Center accepted / silent 3Point and EdgeMidpoint messages / Plane Ortho branch / Plane centre prompt / 3Point refusal prefix: plane_modes_follow_plane_cmd_not_rectangle RED each; restored GREEN",
+          "narwhal3d/commands.py PlaneCmd._effect_geometry returns the boundary curve: spike/test_rectangle_command_core.py RED (face_summary (0, 0), no planar_face recipe); restored GREEN",
+          "narwhal3d/commands.py PlaneCmd.COMMAND = COMMAND_RECTANGLE: spike/test_rectangle_command_core.py RED (unexpected effect 28); restored GREEN",
+          "narwhal3d/commands.py RectangleCmd base name literal \"Rectangle\": spike/test_rectangle_command_core.py RED (Plane named Rectangle1); restored GREEN",
+          "narwhal3d/commands.py RectangleCmd.feed without _unwind: spike/test_rectangle_command_core.py RED (failed Plane acknowledgement keeps the insertion); restored GREEN"
         ]
       },
       "issue": 713,
-      "note": "Offline foundation only (#713): the Rust v1 session covers Default/ThreePoint/Vertical corner collection and emits a planar-surface plan intent, but no host activation, exact corner-resolution service wiring or Python retirement has happened; PlaneCmd remains the production implementation and this entry must stay twin (pending) until a separately qualified activation deletes it."
+      "note": "Gate 32: PlaneCmd's Python corner policy (mode branches, length/width parsing, vertical/around-curve/3Point/EdgeMidpoint boundaries, Enter defaults, Ortho) and the three mixins were deleted; PlaneCmd is now a RectangleCmd subclass with Plane's prompts/options and a make_planar_srf effect. bytes = net commands.py reduction measured against c2fa54f1 (_resolve_around_curve_target moved into RectangleCmd). Parity: a scratch trace of 118 input scripts (World Top/Front/tilted CPlanes, cursor sign both ways) gave identical messages, prompts, step lists, Ortho flags, face vertices, normals, face_summary, recipes and Undo for 110; the other 8 are Rectangle's native corrections inherited by Plane: an AroundCurve curve name that does not resolve is refused at selection rather than at commit (same message), a Vertical edge end at another elevation is projected into the CPlane, and the done message reports the true area of a huge 3Point rectangle where OCCT measured 0. The offline other_commands/plane.rs v1 foundation stays a Rust-only design artifact."
     },
     {
       "id": "ui-brep-subobject-preview-snapshot",
       "python_file": "narwhal3d/ui.py",
       "symbols": [
-        "_brep_preview_wireframe",
-        "_subobject_highlight_keys"
+        "_brep_preview_wireframe"
       ],
-      "bytes": 2625,
-      "native_adapter": null,
-      "native_replacement": "native/ui_core/src/ui_subobject_preview_snapshot.rs subobject_snapshot",
-      "status": "twin",
-      "reachable": "draw_subobject_highlight calls _brep_preview_wireframe for the frozen gumball drag part and _subobject_highlight_keys for the selected/command/frozen key union; production still runs the Python computation until a real bounded ABI and host adapter consume the native snapshot (the Rust model is library-only; narwhal3d/native_subobject_snapshot.py is explicitly unavailable and credits no delegation)",
+      "bytes": 2282,
+      "native_adapter": "narwhal3d/native_subobject_snapshot.py",
+      "native_replacement": "native/ui_core/src/ui_subobject_preview_snapshot.rs narwhal_ui_brep_preview_wireframe (BRep preview ABI 1)",
+      "status": "retired",
+      "reachable": "none: draw_subobject_highlight calls native_subobject_snapshot.preview_wireframe, which raises PreviewNativeError when ui_core or the ABI is missing and on every native refusal; the Python body is deleted",
       "evidence": {
         "tests": [
-          "native/ui_core/tests/ui_subobject_preview_snapshot.rs"
+          "native/ui_core/tests/ui_subobject_preview_snapshot.rs::preview_abi_equals_the_retired_python_wireframe_bit_for_bit",
+          "native/ui_core/tests/ui_subobject_preview_snapshot.rs::preview_abi_refuses_by_status_and_reports_short_buffers",
+          "native/ui_core/tests/data/brep_preview_wireframe_golden.json",
+          "spike/test_bug102_live.py"
         ],
-        "mutants": []
+        "mutants": [
+          "native/ui_core/src/ui_subobject_preview_snapshot.rs brep_preview_wireframe tolerance span*1e-7 -> span*1e-9: frozen Python golden RED",
+          "native/ui_core/src/ui_subobject_preview_snapshot.rs taper head.max(tail) -> head + tail: frozen Python golden (closed seam-vertex case) RED",
+          "narwhal3d/ui.py draw_subobject_highlight passes a zero delta: spike/test_bug102_live.py native wireframe paint check RED"
+        ]
       },
       "issue": 827,
-      "note": "Native model landed with literal taper/highlight controls and one observed RED mutation (adjacent-edge taper replaced by full translation: neighbor z=[2,2,2] instead of [2,1,0]). The Python twin is NOT retired: wiring the snapshot into the Blender host paint path is deferred, so the production bytes remain. narwhal3d/native_subobject_snapshot.py keeps the feature explicitly unavailable/library-only (missing/stale library refusal, no successful-looking empty packet) until a real bounded ABI is bound."
+      "note": "Retired at gate 32 (osa). 35 outputs of the Python body (cube vertex/edge/face drags, a closed seam edge, random sampled curved parts) were frozen as IEEE-754 bit patterns before deletion; the C ABI reproduces them bit for bit. One OURS change: a dragged subobject missing from its part is refused by name (PREVIEW_ERR_MISSING) where Python drew the part unmoved. The library-only native_subobject_snapshot.py (8,329 B) and its unregistered unavailability test (9,013 B) were replaced by the 4.4 KB adapter."
+    },
+    {
+      "id": "ui-subobject-highlight-keys",
+      "python_file": "narwhal3d/ui.py",
+      "symbols": [
+        "_subobject_highlight_keys"
+      ],
+      "bytes": 341,
+      "native_adapter": null,
+      "native_replacement": "native/ui_core/src/ui_subobject_preview_snapshot.rs subobject_highlight_keys",
+      "status": "twin",
+      "reachable": "draw_subobject_highlight and the highlight redraw test union the Python-owned selected/command subobject keys and the frozen drag part",
+      "evidence": {
+        "tests": [
+          "native/ui_core/tests/ui_subobject_preview_snapshot.rs",
+          "spike/test_bug102_live.py"
+        ]
+      },
+      "issue": 827,
+      "note": "Split from ui-brep-subobject-preview-snapshot at gate 32. The union reads selection state that Python still owns; it retires when that state moves to ui_core (A4), not through a per-frame ABI for a three-set union."
     },
     {
       "id": "polyhedron-signed-volume-inline",
@@ -4104,7 +4222,7 @@
       "issue": 750,
       "note": "Inline retirement: deleted the untapered ExtrudeCrv Python height/shift/connector and direction-pick packet builder inside preview_extrudecrv; host wrapper remains for curve resolution, bridge.sample_curve_xyz, and the separately scoped tapered preview branch."
     },
-   {
+    {
       "id": "display-loops-plane-basis-projection",
       "python_file": "narwhal3d/tessellate.py",
       "symbols": [
@@ -4129,7 +4247,7 @@
       "note": "Inline retirement: deleted the Python plane-basis normalization/cross-product body and bulk loop projection body from narwhal3d/tessellate.py::plane_basis and project_to_plane; thin calls remain to route callers through narwhal3d/native_tessellate.py, preserving the OURS zero-normal compatibility basis ((1,0,0),(0,1,0)) in Rust.",
       "inline": true
     },
-   {
+    {
       "id": "display-piece-needs",
       "python_file": "narwhal3d/tessellate.py",
       "symbols": [
@@ -4154,7 +4272,7 @@
       "issue": 754,
       "note": "Deleted _turn and the Python numeric bodies of piece_needs and piece_segments_for in narwhal3d/tessellate.py (-3190 bytes); thin delegation wrappers remain for bridge._edge_display_segments and host callers."
     },
-   {
+    {
       "id": "extrusion-display-canonical-frame",
       "python_file": "narwhal3d/bridge.py",
       "symbols": [
@@ -4696,18 +4814,23 @@
         "UnlockSelectedCmd"
       ],
       "bytes": 3227,
-      "native_adapter": null,
-      "native_replacement": "native/command_core/src/other_commands/selected_modes.rs other_commands::selected_modes::v1::Session",
-      "status": "twin",
-      "reachable": "all production ShowSelected and UnlockSelected runs execute Python until separately qualified runtime activation binds this offline V1 session",
+      "native_adapter": "narwhal3d/native_command.py",
+      "native_replacement": "native/command_core/src/other_commands/mode_plan.rs nc_mode_plan (drives other_commands::selected_modes::v1::Session and answers its ResolveStateSelection service from the same snapshot)",
+      "status": "retired",
+      "reachable": "none: ShowSelected/UnlockSelected begin and execute always call native_command.mode_plan (BEGIN with the preselection, CONFIRM with the prompt selection); Python only maps names to rows and writes the planned modes",
       "evidence": {
         "tests": [
-          "native/command_core/tests/other_commands_selected_modes.rs"
+          "native/command_core/tests/other_commands_mode_plan.rs",
+          "native/command_core/tests/other_commands_selected_modes.rs",
+          "spike/test_visibility.py"
         ],
-        "mutants": []
+        "mutants": [
+          "native/command_core/src/other_commands/mode_plan.rs selected patch target MODE_NORMAL -> MODE_LOCKED: 3 Rust tests (confirm_releases_only_the_named_objects_in_state, a_preselection_in_the_state_runs_at_once_only_on_that_object, rows_sharing_a_name_are_decided_from_their_own_mode) and spike/test_visibility.py 4 checks RED; restored GREEN"
+        ]
       },
       "issue": 730,
-      "note": "Offline native V1 session foundation landed for #730; production command ID allocation, Executor::Native activation, host dispatch wiring, and Python retirement remain deferred."
+      "note": "Gate 32 B10 inline retirement: the Python eligibility, preselection admission, no-hidden early exit and message bodies of _SelectedStateCmd/ShowSelectedCmd/UnlockSelectedCmd and _VisibilityCmd._mode_of were deleted. OURS: rows sharing a name are now decided from their own Mode (Python decided by the first object of the name and wrote every object of it).",
+      "inline": true
     },
     {
       "id": "history-commands-admission-consent",
@@ -4841,6 +4964,1282 @@
         ]
       },
       "issue": 303
+    },
+    {
+      "id": "binding-restore-history-object-list",
+      "python_file": "narwhal3d/native_history.py",
+      "symbols": [
+        "_HistoryMasters.restore_objects"
+      ],
+      "bytes": 205,
+      "native_adapter": null,
+      "native_replacement": "native/application_core/src/binding_restore_delta.rs narwhal_binding_restore_delta_prepare_live_v1 / narwhal_binding_restore_delta_apply_v1 (master_store.rs Store::apply_binding_delta)",
+      "status": "retired",
+      "reachable": "none: model.NarwhalModel._restore_objects calls kernel.restore_bindings, which calls _HistoryMasters.restore_bindings (native delta) and refuses by name without it",
+      "evidence": {
+        "tests": [
+          "spike/test_native_master_store.py",
+          "native/application_core/tests/binding_restore_delta.rs",
+          "native/application_core/src/master_store_tests.rs"
+        ],
+        "mutants": [
+          "spike/test_native_master_store.py: delta prepared/read/released but never applied RED",
+          "spike/test_native_master_store.py: delta applied against a released (stale) token RED",
+          "spike/test_native_master_store.py: `_BINDINGS` `ever` set reintroduced in model.py RED (test_host_binding_set_is_retired)",
+          "native/application_core/src/master_store.rs apply_binding_delta removals skipped: live_delta_restores_the_capture_exactly_and_once RED",
+          "native/application_core/src/master_store.rs apply_binding_delta STALE basis check disabled: live_delta_refuses_stale_bindings_and_offline_deltas RED"
+        ]
+      },
+      "issue": null,
+      "note": "A1 slice 3b: the host `ever` set (every UUID published in the process, model.py `_BINDINGS['ever']`) and the object-list restore routes it fed are deleted. Undo/Redo returns every live binding to the record's capture through application_core's capture-owned delta (prepare_live_v1 freezes the active domain natively from the live bindings, read_v1, apply_v1 refusing STALE, release_v1); a failed-command rollback uses narwhal_master_rollback_restore_v1 whole == 2. No host object list, no fallback: a route without the native delta refuses by name (binding_restore_delta_route_unavailable / binding_restore_delta_unavailable)."
+    },
+    {
+      "id": "binding-restore-rollback-object-list",
+      "python_file": "narwhal3d/kernel/__init__.py",
+      "symbols": [
+        "MasterRollback.restore_objects"
+      ],
+      "bytes": 268,
+      "native_adapter": null,
+      "native_replacement": "native/application_core/src/master_store.rs Store::rollback_bindings via narwhal_master_rollback_restore_v1 whole == 2",
+      "status": "retired",
+      "reachable": "none: a failed-command rollback reaches MasterRollback.restore_bindings, which takes no host object list",
+      "evidence": {
+        "tests": [
+          "spike/test_native_master_store.py",
+          "native/application_core/tests/binding_restore_delta.rs",
+          "native/application_core/src/master_store_tests.rs"
+        ],
+        "mutants": [
+          "spike/test_native_master_store.py: rollback restore_bindings returns 0 without the native call RED",
+          "native/application_core/src/master_store.rs rollback_bindings leaves live bindings: rollback_bindings_returns_every_live_binding_natively RED"
+        ]
+      },
+      "issue": null,
+      "note": "A1 slice 3b: the host `ever` set (every UUID published in the process, model.py `_BINDINGS['ever']`) and the object-list restore routes it fed are deleted. Undo/Redo returns every live binding to the record's capture through application_core's capture-owned delta (prepare_live_v1 freezes the active domain natively from the live bindings, read_v1, apply_v1 refusing STALE, release_v1); a failed-command rollback uses narwhal_master_rollback_restore_v1 whole == 2. No host object list, no fallback: a route without the native delta refuses by name (binding_restore_delta_route_unavailable / binding_restore_delta_unavailable)."
+    },
+    {
+      "id": "binding-owner-host-claim",
+      "python_file": "narwhal3d/model.py",
+      "symbols": [
+        "_BINDINGS",
+        "NarwhalModel.rebind_object_masters"
+      ],
+      "bytes": 473,
+      "native_adapter": "narwhal3d/native_object_registry.py",
+      "native_replacement": "native/application_core/src/master_store.rs Store::designate_document / binding_role / claim_bindings via object_registry.rs designate_document, binding_role and claim_masters (live_objects.rs Registry::live_claim)",
+      "status": "retired",
+      "reachable": "none: the owner weakref and rebind_object_masters are deleted; state.py, narwhal_document.commit_masters and _binding_kernel call model.claim_bindings / binding_role, which application_core answers",
+      "evidence": {
+        "tests": [
+          "spike/test_native_master_store.py",
+          "native/application_core/src/object_registry_tests.rs",
+          "native/application_core/src/master_store_tests.rs"
+        ],
+        "mutants": [
+          "spike/test_native_master_store.py: a model application_core allows a claim never claims (`if claim:`) RED (test_published_document_claims_at_its_first_edit)",
+          "spike/test_native_master_store.py: a refused claim treated as ownership RED (test_a_refused_claim_is_never_ownership)",
+          "spike/test_native_master_store.py: an `other` model drives the bindings RED (test_candidate_undo_never_restores_its_bindings_into_the_document)",
+          "spike/test_native_master_store.py: the application state's model never designated RED",
+          "native/application_core/src/master_store.rs binding_role ignores the published document: claim_masters_enforces_the_published_document_and_headless_rules RED",
+          "native/application_core/src/master_store.rs claim_bindings leaves the holder: claim_masters_enforces_the_published_document_and_headless_rules RED",
+          "native/application_core/src/live_objects.rs live_claim publishes after a refused claim: claim_masters_enforces_the_published_document_and_headless_rules RED",
+          "native/application_core/src/master_store.rs registry_owner_closed keeps the closed designation: a_closed_published_document_leaves_no_document_that_may_claim RED"
+        ]
+      },
+      "issue": null,
+      "note": "A1 step 5: application_core decides who drives the exact-master bindings. The host names the published document with the registry op designate_document (AppState.__setattr__ on `model`); binding_role answers owner/claim/other and claim_masters is the claim plus the complete NWIDX02 witness in one request. Python keeps no owner; model.claim_bindings (File > Open/New, committed reload) and _binding_kernel ask natively. Behavior preserved exactly, including the headless rule (no application state: the most recently edited model owns), pinned natively by claim_masters_enforces_the_published_document_and_headless_rules and in a new process by test_headless_most_recently_edited_model_owns_the_bindings."
+    },
+    {
+      "id": "binding-owner-kernel-call",
+      "python_file": "narwhal3d/kernel/__init__.py",
+      "symbols": [
+        "_NativeMasterStore.set_binding_owner"
+      ],
+      "bytes": 272,
+      "native_adapter": "narwhal3d/native_object_registry.py",
+      "native_replacement": "native/application_core/src/master_store.rs Store::claim_bindings (claim_masters registry op); narwhal_master_store_binding_owner_v1 stays as the core's export for qualification only",
+      "status": "retired",
+      "reachable": "none: no host code names the binding owner; claims go through the registry's claim_masters",
+      "evidence": {
+        "tests": [
+          "spike/test_native_master_store.py",
+          "native/application_core/src/object_registry_tests.rs",
+          "native/application_core/src/master_store_tests.rs"
+        ],
+        "mutants": [
+          "native/application_core/src/master_store.rs binding_role lets owner 0 claim: a_closed_published_document_leaves_no_document_that_may_claim RED",
+          "native/application_core/src/master_store.rs claim_bindings leaves the holder: a_closed_published_document_leaves_no_document_that_may_claim RED"
+        ]
+      },
+      "issue": null,
+      "note": "A1 step 5: application_core decides who drives the exact-master bindings. The host names the published document with the registry op designate_document (AppState.__setattr__ on `model`); binding_role answers owner/claim/other and claim_masters is the claim plus the complete NWIDX02 witness in one request. Python keeps no owner; model.claim_bindings (File > Open/New, committed reload) and _binding_kernel ask natively. Behavior preserved exactly, including the headless rule (no application state: the most recently edited model owns), pinned natively by claim_masters_enforces_the_published_document_and_headless_rules and in a new process by test_headless_most_recently_edited_model_owns_the_bindings."
+    },
+    {
+      "id": "rectangle-cmd-python-policy",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "_corner_count",
+        "_parse_other_corner",
+        "_parse_width",
+        "_opposite_corner",
+        "_plain_rectangle",
+        "ZERO_AREA"
+      ],
+      "bytes": 11520,
+      "native_adapter": "narwhal3d/native_command.py COMMAND_RECTANGLE / EFFECT_CREATE_RECTANGLE",
+      "native_replacement": "native/command_core/src/rectangle.rs CommandId::Rectangle (registered in catalog.rs NATIVE)",
+      "status": "retired",
+      "reachable": "none: RectangleCmd always runs through native_command.Session(COMMAND_RECTANGLE) with no Python fallback",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/sessions.rs",
+          "spike/test_rectangle_command_core.py",
+          "spike/test_curve_options.py"
+        ],
+        "mutants": [
+          "native/command_core/src/rectangle.rs axis_aligned_corners drops CPlane transform: Rust sessions.rs and Python test_rectangle_command_core.py RED",
+          "native/command_core/src/rectangle.rs snapshot permits_ortho disabled (false && permits_ortho): Rust sessions.rs rectangle_state_query_zero_radius_elevated_3point_and_vertical_projection RED",
+          "native/command_core/src/rectangle.rs build_payload r=0 check radius <= ZERO_TOL -> radius < -1.0: Rust sessions.rs rectangle_state_query_zero_radius_elevated_3point_and_vertical_projection RED (emits 5 points instead of 4)",
+          "native/command_core/src/rectangle.rs Vertical corners three_point_corners(a, b_proj, ...) -> (a, b, ...): Rust sessions.rs rectangle_state_query_zero_radius_elevated_3point_and_vertical_projection RED (pts[1] elevated instead of [4,0,0])"
+        ]
+      },
+      "issue": 320,
+      "note": "Superseded RectangleCmd step/option policy, length/width/rounded-corner parsing, and plain rectangle geometry planning moved to native/command_core/src/rectangle.rs. _VerticalRectMixin stays for PlaneCmd (out of scope)."
+    },
+    {
+      "id": "rectangle-edge-midpoint-around-curve-python",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "RectangleCmd._feed",
+        "RectangleCmd._curve_point",
+        "RectangleCmd._sync_preview"
+      ],
+      "bytes": 2209,
+      "native_adapter": "narwhal3d/native_command.py",
+      "native_replacement": "native/command_core/src/rectangle.rs RectMode::EdgeMidpoint / RectMode::AroundCurve (NC_INPUT_CURVE_POINT; narwhal_pure_core solve_rect_edge_midpoint and perpendicular_curve_basis)",
+      "status": "retired",
+      "reachable": "none: RectangleCmd EdgeMidpoint and AroundCurve run in the native Rectangle session; the host only resolves the selected curve, snaps the centre onto it and evaluates its tangent",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/sessions.rs",
+          "spike/test_rectangle_plane_around_curve.py",
+          "spike/test_primitive_modes.py",
+          "spike/test_curve_options.py",
+          "spike/test_rectangle_command_core.py",
+          "spike/test_primitive_edge_midpoint_host.py"
+        ],
+        "mutants": [
+          "native/command_core/src/rectangle.rs EdgeMidpoint solve_rect_edge_midpoint(*m, *e, ..) -> (*e, *m, ..): sessions.rs rectangle_edge_midpoint_world_rotated_rounded_and_refusals RED; through the application core spike/test_primitive_modes.py (4 failures) and spike/test_curve_options.py (3 failures) RED",
+          "native/command_core/src/rectangle.rs AroundCurve perpendicular_curve_basis(tangent, cplane.z) -> (cplane.z, tangent): sessions.rs rectangle_around_curve_perpendicular_frame_rounded_and_refusals RED",
+          "narwhal3d/commands.py RectangleCmd._feed feeds the CPlane normal instead of the curve tangent: spike/test_rectangle_plane_around_curve.py 44/47 RED (arc and NURBS normals)"
+        ]
+      },
+      "issue": 320,
+      "note": "Inline retirement: the gate-31 Python RectangleCmd EdgeMidpoint (#556) and AroundCurve (#564) on_mode branches, the _plain_rectangle/execute corner planning for both modes and their Ortho/mode bookkeeping were deleted; the remaining host methods only feed the native session (curve lookup, centre snap and tangent are document queries). _AroundCurveRectMixin and bridge.make_rectangle_edge_midpoint stay for PlaneCmd.",
+      "inline": true
+    },
+    {
+      "id": "native-preview-per-command-adapters",
+      "python_file": "narwhal3d/native_preview.py",
+      "symbols": [
+        "_binding",
+        "_coil_binding",
+        "_array_binding",
+        "_extrudesrf_binding",
+        "_tcone_binding",
+        "_curve_packet_binding",
+        "_pyramid_binding",
+        "_tube_binding",
+        "_srfpt_binding",
+        "_torus_binding",
+        "_cone_binding",
+        "_arraypolar_binding",
+        "_revolve_binding",
+        "_rotate3d_binding",
+        "_catenary_binding",
+        "_extrudecrv_binding",
+        "_sphere_binding",
+        "_angle_binding",
+        "_picture_binding",
+        "ExtrudeSrfMetadata",
+        "CoilPreviewMetadata",
+        "ArrayMetadata",
+        "TruncatedConeMetadata",
+        "CurvePacketMetadata",
+        "PyramidMetadata",
+        "TubeMetadata",
+        "SrfPtMetadata",
+        "TorusPacketMeta",
+        "ConePacketMeta",
+        "PacketMetadata",
+        "RevolveMetadata",
+        "Rotate3dMetadata",
+        "PacketMeta",
+        "ExtrudeCrvMetadata",
+        "SphereMetadata",
+        "AngleMetadata"
+      ],
+      "bytes": 75595,
+      "native_adapter": "narwhal3d/native_preview.py",
+      "native_replacement": "native/pure_core/src/preview_primitives.rs and the existing narwhal_pure_core_preview_*_v1 row-packet exports, reached through one table (_SIGS), one loader (_native) and one size-query/fill/validate protocol (_rows)",
+      "status": "retired",
+      "reachable": "none: every row-packet preview family calls _rows(family, head) and the special ABIs call _native(symbol, argtypes); no per-command binding, metadata class or protocol copy remains, and a missing/stale library still raises NativePreviewError with no Python fallback",
+      "evidence": {
+        "tests": [
+          "spike/test_preview24_boundaries.py::test_generic_packet_dispatch_guards",
+          "spike/test_preview24_boundaries.py",
+          "spike/test_revolve_options.py",
+          "spike/test_native_coil_preview.py",
+          "spike/test_array_polar_partial_fill.py",
+          "spike/test_array_linear_spacing.py",
+          "spike/test_preview_curve_native.py"
+        ],
+        "mutants": [
+          "narwhal3d/native_preview.py _rows x/y slice swap: spike/test_preview24_boundaries.py (6 failures), spike/test_revolve_options.py and the old-vs-new differential RED",
+          "narwhal3d/native_preview.py revolve has_frame forced 0: spike/test_revolve_options.py (2 failures) RED",
+          "narwhal3d/native_preview.py coil ReverseTwist flag dropped: spike/test_native_coil_preview.py RED",
+          "narwhal3d/native_preview.py torus stage clamped to 2: test_generic_packet_dispatch_guards RED",
+          "narwhal3d/native_preview.py _rows interior offset monotonicity check removed: test_generic_packet_dispatch_guards RED"
+        ]
+      },
+      "note": "Gate-32 B6. An out-of-tree differential compared 383c7770's module with the dispatcher over 29 families (oblique and world frames, NaN/inf, out-of-range segments, every stage): 0 mismatches over 2 seeds x 400 cases, identical exception types and native call counters, before the per-command adapters were deleted."
+    },
+    {
+      "id": "native-grip-visibility-ctypes-binding-boilerplate",
+      "python_file": "narwhal3d/native_grip_visibility.py",
+      "symbols": [
+        "_bound"
+      ],
+      "bytes": 2279,
+      "native_adapter": "narwhal3d/native_grip_visibility.py",
+      "native_replacement": "narwhal3d/native_abi.py Binding/struct declarative ctypes layer (gate-32 B7)",
+      "status": "retired",
+      "reachable": "none: per-adapter library loader, ABI gate, argtypes/restype setup and refusal wrapping now run through native_abi.Binding; every failure still raises the adapter's named error with no Python fallback",
+      "evidence": {
+        "tests": [
+          "spike/test_ui_grip_visibility.py"
+        ],
+        "mutants": [
+          "narwhal_ui_grip_visibility_update argtype *_Request -> *_Reply: spike/test_ui_grip_visibility.py RED (ctypes.ArgumentError), GREEN after restore"
+        ]
+      },
+      "note": "Consolidation, not a Rust port; the shared narwhal3d/native_abi.py adds 7078 bytes back across all eight entries: 21369 -> 19090 bytes at 383c7770; public functions, error classes and refusal paths preserved (scratch differential run against 383c7770 matched outputs and refusal classes)."
+    },
+    {
+      "id": "native-layers-panel-ctypes-binding-boilerplate",
+      "python_file": "narwhal3d/native_layers_panel.py",
+      "symbols": [
+        "_bound"
+      ],
+      "bytes": 3615,
+      "native_adapter": "narwhal3d/native_layers_panel.py",
+      "native_replacement": "narwhal3d/native_abi.py Binding/struct declarative ctypes layer (gate-32 B7)",
+      "status": "retired",
+      "reachable": "none: per-adapter library loader, ABI gate, argtypes/restype setup and refusal wrapping now run through native_abi.Binding; every failure still raises the adapter's named error with no Python fallback",
+      "evidence": {
+        "tests": [
+          "spike/test_rightpanel.py"
+        ],
+        "mutants": [
+          "narwhal_ui_layers_panel_filter argtype *u64 -> *u32: spike/test_rightpanel.py RED (ctypes.ArgumentError), GREEN after restore"
+        ]
+      },
+      "note": "Consolidation, not a Rust port: 17854 -> 14239 bytes at 383c7770; public functions, error classes and refusal paths preserved (scratch differential run against 383c7770 matched outputs and refusal classes)."
+    },
+    {
+      "id": "native-selection-gesture-ctypes-binding-boilerplate",
+      "python_file": "narwhal3d/native_selection_gesture.py",
+      "symbols": [
+        "_bound"
+      ],
+      "bytes": 5464,
+      "native_adapter": "narwhal3d/native_selection_gesture.py",
+      "native_replacement": "narwhal3d/native_abi.py Binding/struct declarative ctypes layer (gate-32 B7)",
+      "status": "retired",
+      "reachable": "none: per-adapter library loader, ABI gate, argtypes/restype setup and refusal wrapping now run through native_abi.Binding; every failure still raises the adapter's named error with no Python fallback",
+      "evidence": {
+        "tests": [
+          "spike/test_ui_selection_gesture.py"
+        ],
+        "mutants": [
+          "narwhal_ui_click_policy_v1 argtype *ClickPolicyInput -> *ClickPolicyOutput: spike/test_ui_selection_gesture.py RED (errors=2), GREEN after restore"
+        ]
+      },
+      "note": "Consolidation, not a Rust port: 17679 -> 12215 bytes at 383c7770; public functions, error classes and refusal paths preserved (scratch differential run against 383c7770 matched outputs and refusal classes)."
+    },
+    {
+      "id": "native-extend-ctypes-binding-boilerplate",
+      "python_file": "narwhal3d/native_extend.py",
+      "symbols": [
+        "_signature_from_env",
+        "_library_name",
+        "_lock",
+        "_cache",
+        "_U32P",
+        "_SIZEP"
+      ],
+      "bytes": 5666,
+      "native_adapter": "narwhal3d/native_extend.py",
+      "native_replacement": "narwhal3d/native_abi.py Binding/struct declarative ctypes layer (gate-32 B7)",
+      "status": "retired",
+      "reachable": "none: per-adapter library loader, ABI gate, argtypes/restype setup and refusal wrapping now run through native_abi.Binding; every failure still raises the adapter's named error with no Python fallback",
+      "evidence": {
+        "tests": [
+          "spike/test_extend_join_modes.py"
+        ],
+        "mutants": [
+          "narwhal_pure_core_extend_line_segment_v1 argtype f64 length -> u32: spike/test_extend_join_modes.py RED (ctypes.ArgumentError), GREEN after restore"
+        ]
+      },
+      "note": "Consolidation, not a Rust port: 23171 -> 17505 bytes at 383c7770; public functions, error classes and refusal paths preserved (scratch differential run against 383c7770 matched outputs and refusal classes)."
+    },
+    {
+      "id": "native-popup-paint-ctypes-binding-boilerplate",
+      "python_file": "narwhal3d/native_popup_paint.py",
+      "symbols": [
+        "_bound",
+        "_U64_MAX"
+      ],
+      "bytes": 4048,
+      "native_adapter": "narwhal3d/native_popup_paint.py",
+      "native_replacement": "narwhal3d/native_abi.py Binding/struct declarative ctypes layer (gate-32 B7)",
+      "status": "retired",
+      "reachable": "none: per-adapter library loader, ABI gate, argtypes/restype setup and refusal wrapping now run through native_abi.Binding; every failure still raises the adapter's named error with no Python fallback",
+      "evidence": {
+        "tests": [
+          "spike/test_shell_popup.py"
+        ],
+        "mutants": [
+          "narwhal_ui_popup_region_rect argtype origin *f64 -> *u32: spike/test_shell_popup.py RED (errors=1), GREEN after restore"
+        ]
+      },
+      "note": "Consolidation, not a Rust port: 14478 -> 10430 bytes at 383c7770; public functions, error classes and refusal paths preserved (scratch differential run against 383c7770 matched outputs and refusal classes)."
+    },
+    {
+      "id": "native-sweep-markers-ctypes-binding-boilerplate",
+      "python_file": "narwhal3d/native_sweep_markers.py",
+      "symbols": [
+        "_LIB"
+      ],
+      "bytes": 3372,
+      "native_adapter": "narwhal3d/native_sweep_markers.py",
+      "native_replacement": "narwhal3d/native_abi.py Binding/struct declarative ctypes layer (gate-32 B7)",
+      "status": "retired",
+      "reachable": "none: per-adapter library loader, ABI gate, argtypes/restype setup and refusal wrapping now run through native_abi.Binding; every failure still raises the adapter's named error with no Python fallback",
+      "evidence": {
+        "tests": [
+          "spike/test_ui_sweep_markers.py"
+        ],
+        "mutants": [
+          "narwhal_ui_sweep_marker_hit argtype *SweepMarkerHitRequest -> *SweepMarkerRequest: spike/test_ui_sweep_markers.py RED (errors=4), GREEN after restore"
+        ]
+      },
+      "note": "Consolidation, not a Rust port: 14289 -> 10917 bytes at 383c7770; public functions, error classes and refusal paths preserved (scratch differential run against 383c7770 matched outputs and refusal classes)."
+    },
+    {
+      "id": "native-sweep-frames-ctypes-binding-boilerplate",
+      "python_file": "narwhal3d/native_sweep_frames.py",
+      "symbols": [
+        "_signature_from_env",
+        "_lock",
+        "_cache",
+        "_SIZEP"
+      ],
+      "bytes": 4438,
+      "native_adapter": "narwhal3d/native_sweep_frames.py",
+      "native_replacement": "narwhal3d/native_abi.py Binding/struct declarative ctypes layer (gate-32 B7)",
+      "status": "retired",
+      "reachable": "none: per-adapter library loader, ABI gate, argtypes/restype setup and refusal wrapping now run through native_abi.Binding; every failure still raises the adapter's named error with no Python fallback",
+      "evidence": {
+        "tests": [
+          "spike/test_sweep_frames_native.py"
+        ],
+        "mutants": [
+          "narwhal_pure_core_sweep1_frames_v1 argtype style u32 -> u8: spike/test_sweep_frames_native.py RED, GREEN after restore"
+        ]
+      },
+      "note": "Consolidation, not a Rust port: 13120 -> 8682 bytes at 383c7770; public functions, error classes and refusal paths preserved (scratch differential run against 383c7770 matched outputs and refusal classes)."
+    },
+    {
+      "id": "native-hover-highlight-ctypes-binding-boilerplate",
+      "python_file": "narwhal3d/native_hover_highlight.py",
+      "symbols": [
+        "_bound_lib",
+        "_fn_snapshot"
+      ],
+      "bytes": 3580,
+      "native_adapter": "narwhal3d/native_hover_highlight.py",
+      "native_replacement": "narwhal3d/native_abi.py Binding/struct declarative ctypes layer (gate-32 B7)",
+      "status": "retired",
+      "reachable": "none: per-adapter library loader, ABI gate, argtypes/restype setup and refusal wrapping now run through native_abi.Binding; every failure still raises the adapter's named error with no Python fallback",
+      "evidence": {
+        "tests": [
+          "native/ui_core/tests/ui_hover_highlight_snapshot.rs"
+        ],
+        "mutants": [
+          "narwhal_ui_hover_highlight_snapshot argtype *_ProjectedPoint -> *_Span: scratch old-vs-new differential run RED (3 snapshot cases), GREEN after restore; no repository Python test exercises this adapter"
+        ]
+      },
+      "note": "Consolidation, not a Rust port: 10988 -> 7408 bytes at 383c7770; public functions, error classes and refusal paths preserved (scratch differential run against 383c7770 matched outputs and refusal classes)."
+    },
+    {
+      "id": "gumball-widget-geometry-pick",
+      "python_file": "narwhal3d/gumball.py",
+      "symbols": [
+        "_cone",
+        "_cube",
+        "_sphere",
+        "_extrude_handle",
+        "_arrow",
+        "_dashed_segment",
+        "_scale_handle",
+        "_rotate_arc",
+        "_menu_ball",
+        "_origin_marker",
+        "plane_visible",
+        "_plane_handle",
+        "axis_faces_viewer",
+        "axis_edge_on",
+        "_point_segment_distance_2d",
+        "polyline_distance_2d",
+        "menu_pick_tolerance_px",
+        "pick",
+        "CONE_SEGMENTS",
+        "AXIS_COLORS",
+        "ORIGIN_COLOR",
+        "MENU_BALL_DIAGONAL",
+        "AXIS_HIDE_ANGLE_DEG"
+      ],
+      "bytes": 20380,
+      "native_adapter": null,
+      "native_replacement": "native/ui_core/src/ui_gumball_widget.rs narwhal_ui_gumball_build / narwhal_ui_gumball_pick / narwhal_ui_gumball_shade",
+      "status": "retired",
+      "reachable": "none: gumball.build/pick_scored/shade_solids call ui_core and raise GumballNativeError by name; ui._gumball_pick takes selection_core distances, whose missing query now raises SelectionCoreUnavailable instead of answering None",
+      "evidence": {
+        "tests": [
+          "native/ui_core/tests/ui_gumball_widget.rs",
+          "native/ui_core/tests/data/gumball_widget_golden.json",
+          "spike/test_gumball_native_pick.py",
+          "spike/test_gumball_extrude_face.py"
+        ],
+        "mutants": [
+          "native/ui_core/src/ui_gumball_widget.rs pick_scored tie-break d < bd -> d <= bd: pick_holds_each_handle_to_its_own_tolerance_and_keeps_earlier_ties RED",
+          "native/ui_core/src/ui_gumball_widget.rs arrow shaft gap lo = extrude_at - extrude_radius -> extrude_at - 2*extrude_radius: build_matches_retired_python_digest RED"
+        ]
+      },
+      "issue": 0,
+      "note": "Gate 32 B3 (A4 #1). Also retired with it: ui._gumball_projected and the Python projection/pick fallback in ui._gumball_native_scored/_gumball_hit/_gumball_begin/relocate (about 1.4 KB of ui.py), and the back-face/shade loop of ui.gumball_solid_triangles. bytes MEASURED as the whole retired gumball.py definitions at 383c7770. The PROPORTIONS/SIZES_PX table stays in gumball.py as the host configuration passed to Rust."
+    },
+    {
+      "id": "right-dock-layout-hit",
+      "python_file": "narwhal3d/rightpanel.py",
+      "symbols": [
+        "layout",
+        "hit_tab",
+        "display_panel_layout",
+        "display_panel_hit"
+      ],
+      "bytes": 5076,
+      "native_adapter": null,
+      "native_replacement": "native/ui_core/src/ui_right_dock.rs narwhal_ui_right_dock_layout / narwhal_ui_right_dock_hit / narwhal_ui_display_panel_layout",
+      "status": "retired",
+      "inline": true,
+      "reachable": "none: the four functions are thin ctypes calls that raise RightDockNativeError by name; ui.right_tab_at, ui.display_panel_hit and ui.properties_details_button_at reach Rust through them",
+      "evidence": {
+        "tests": [
+          "native/ui_core/tests/ui_right_dock.rs",
+          "native/ui_core/tests/data/right_dock_golden.json",
+          "spike/test_rightpanel.py",
+          "spike/test_ui_v44_panels.py"
+        ],
+        "mutants": [
+          "native/ui_core/src/ui_right_dock.rs display mode minimum width row_h*76/30 -> row_h*70/30: display_layout_matches_retired_python RED",
+          "native/ui_core/src/ui_right_dock.rs half-open hit x < x1 -> x <= x1: hit_box_is_half_open_unless_closed RED"
+        ]
+      },
+      "issue": 0,
+      "note": "Gate 32 B4 (A4 #2). Inline retirement: the Python bodies of layout, hit_tab, display_panel_layout and display_panel_hit (and the closed box test in ui.properties_details_button_at) were deleted; the names remain as ctypes adapters. bytes MEASURED as those four definitions at 383c7770. Outputs are identical including int/float typing (golden of 10 band and 7 Display layouts)."
+    },
+    {
+      "id": "line-command-modes-policy-methods",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "LineCmd.on_option_set",
+        "LineCmd._sync_middle_prompt",
+        "LineCmd._normal"
+      ],
+      "bytes": 608,
+      "native_adapter": "narwhal3d/native_command.py",
+      "native_replacement": "native/command_core/src/engine.rs Session::line_state / Session::line_with_mode / nc_session_line_state (CommandId::Line)",
+      "status": "retired",
+      "reachable": "none: Plain, BothSides, Vertical, Angled, FourPoint, and Bisector execute unconditionally in native/command_core and publish UI/preview/axis state via nc_session_line_state; Normal, Perpendicular, Tangent, and Extension hand off via NC_UNSUPPORTED to host curve/surface handlers backed by native_line_modes",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/sessions.rs",
+          "spike/test_line_native.py",
+          "spike/test_pure_core_line_modes.py"
+        ],
+        "mutants": [
+          "native/command_core/src/engine.rs Session::line_state omits LINE_FLAG_HAS_AXIS: line_state_tracks_modes_args_and_axis_in_non_world_cplane (left flags=0, right flags=2) and 10 spike/test_line_native.py assertions RED, restored GREEN",
+          "narwhal3d/commands.py _NativeLineCmd._sync_native_state sets self.opt['BothSides'] = False: 3 spike/test_line_native.py BothSides parity assertions across Top/Front/Right RED, restored GREEN"
+        ]
+      },
+      "issue": 219,
+      "note": "Retired LineCmd.on_option_set, LineCmd._sync_middle_prompt, and LineCmd._normal into native/command_core Session::line_state and _NativeLineCmd._sync_native_state."
+    },
+    {
+      "id": "line-command-modes-inline-policy",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "LineCmd.on_mode",
+        "LineCmd._direction",
+        "LineCmd.execute"
+      ],
+      "inline": true,
+      "bytes": 2271,
+      "native_adapter": "narwhal3d/native_command.py",
+      "native_replacement": "native/command_core/src/engine.rs Session::line_state / Session::line_with_mode / nc_session_line_state (CommandId::Line)",
+      "status": "retired",
+      "reachable": "none: Vertical, Angled, FourPoint, Bisector, and plain two-point/BothSides execution live exclusively in native/command_core; Python retains only host curve/surface compatibility branches (Normal, Perpendicular, Tangent, Extension) delegated via NC_UNSUPPORTED",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/sessions.rs",
+          "spike/test_line_native.py",
+          "spike/test_pure_core_line_modes.py"
+        ],
+        "mutants": [
+          "native/command_core/src/engine.rs Session::line_state omits LINE_FLAG_HAS_AXIS: line_state_tracks_modes_args_and_axis_in_non_world_cplane and 10 spike/test_line_native.py assertions RED, restored GREEN",
+          "narwhal3d/commands.py _NativeLineCmd._sync_native_state sets self.opt['BothSides'] = False: 3 spike/test_line_native.py BothSides parity assertions across Top/Front/Right RED, restored GREEN"
+        ]
+      },
+      "issue": 219,
+      "note": "Inline retirement: removed Vertical, Angled, FourPoint, Bisector, and plain two-point/BothSides branches from LineCmd._MODE_STEPS (-575 B), LineCmd.on_mode (-184 B), LineCmd._direction (-1262 B), and LineCmd.execute (-250 B); only host curve/surface compatibility branches (Normal, Perpendicular, Tangent, Extension) remain in Python calling native_line_modes."
+    },
+    {
+      "id": "preview-arc-sampling",
+      "python_file": "narwhal3d/preview.py",
+      "symbols": [
+        "_arc_polyline",
+        "_center_arc_preview"
+      ],
+      "bytes": 3858,
+      "native_adapter": "narwhal3d/native_preview.py arc_through / arc_about",
+      "native_replacement": "native/pure_core/src/preview_primitives.rs narwhal_pure_core_preview_sample_v1 op 7 (three-point arc) and op 8 (centre arc)",
+      "status": "retired",
+      "inline": true,
+      "reachable": "none: both names are thin calls into native_preview.arc_through / arc_about, which refuse a missing or stale library and nonfinite input by name",
+      "evidence": {
+        "tests": [
+          "native/pure_core/tests/preview_arc_frozen.rs",
+          "spike/test_arc_native.py",
+          "spike/test_parabola3pt.py",
+          "spike/test_circle_modes.py"
+        ],
+        "mutants": [
+          "native/pure_core/src/preview_primitives.rs py_length powf(black_box(0.5)) -> powf(0.5) (LLVM lowers to sqrt): arcs_match_retired_python_bits_through_c_abi RED",
+          "native/pure_core/src/preview_primitives.rs three-point sweep direction flipped: both arc tests RED",
+          "native/pure_core/src/preview_primitives.rs centre-arc minimum spans 2 -> 3: arc_shapes_and_refusals RED",
+          "native/pure_core/src/preview_primitives.rs ops 7/8 accept nonzero flags: arc_shapes_and_refusals RED"
+        ]
+      },
+      "issue": 0,
+      "note": "Gate 32 prev2. The display-only arc samplers of Arc (three-point and Center routes) and Parabola's Default stand-in moved to the pure_core preview sampler. A randomized differential of 400,000 cases against the deleted Python bodies matched bit for bit (Linux glibc); a frozen 13-case corpus captured from the originals replays through the C ABI. The host keeps only construction lines that reuse the caller's pick objects. Nonfinite picks are now refused by name instead of drawing NaN. bytes MEASURED as the two definitions at a422ed51."
+    },
+    {
+      "id": "preview-parabola-conic-sampling",
+      "python_file": "narwhal3d/preview.py",
+      "symbols": [
+        "preview_parabola",
+        "preview_conic"
+      ],
+      "bytes": 2929,
+      "native_adapter": "narwhal3d/native_preview.py parabola / conic",
+      "native_replacement": "native/pure_core/src/preview_primitives.rs narwhal_pure_core_preview_sample_v1 op 9 (parabola, flags vertex/half) and op 10 (three-point rational conic)",
+      "status": "retired",
+      "inline": true,
+      "reachable": "none: preview_parabola and the unconstrained preview_conic branch keep only pick extraction and option routing, then call native_preview.parabola / conic, which refuse a missing or stale library and nonfinite input by name",
+      "evidence": {
+        "tests": [
+          "native/pure_core/tests/preview_arc_frozen.rs",
+          "native/pure_core/tests/data/preview_conics_frozen.tsv",
+          "spike/test_parabola.py",
+          "spike/test_parabola3pt.py",
+          "spike/test_conic.py",
+          "spike/test_conic_modes.py"
+        ],
+        "mutants": [
+          "focus-route vertex offset sign (-x -> x): parabolas_and_conics_match_retired_python_bits_through_c_abi RED",
+          "Half flag inverted: both parabola tests RED",
+          "conic inside test drops l2: parabola_and_conic_shapes_and_refusals RED",
+          "op 9 accepts flags > 3: parabola_and_conic_shapes_and_refusals RED"
+        ]
+      },
+      "issue": 0,
+      "note": "Gate 32 prev2. A 900,000-case randomized differential (parabola Focus/Vertex x Half, conic inside/outside, apex-first both ways) against the deleted Python matched bit for bit on Linux glibc; 25 frozen cases replay through the C ABI. CPython (1-t)**2 is kept as libm pow with an opaque exponent (the x*x mutant is equivalent on the measured inputs). bytes MEASURED as the deleted lines of narwhal3d/preview.py. Inline in preview_parabola (geometry body) and preview_conic (unconstrained weight solve and sampling); the helper _quadratic_preview was deleted whole and is counted in bytes."
+    },
+    {
+      "id": "preview-extrudecrv-taper",
+      "python_file": "narwhal3d/preview.py",
+      "symbols": [
+        "preview_extrudecrv"
+      ],
+      "bytes": 2421,
+      "native_adapter": "narwhal3d/native_preview.py extrudecrv(draft=, flip=)",
+      "native_replacement": "native/pure_core/src/preview_compute_extrudecrv.rs taper_profile_approx via narwhal_pure_core_preview_extrudecrv_v1 (tenth params value = draft degrees, FLAG_FLIP_ANGLE)",
+      "status": "retired",
+      "inline": true,
+      "reachable": "none: preview_extrudecrv passes the draft and FlipAngle to the one native packet; a missing or stale library and nonfinite input are refused by name",
+      "evidence": {
+        "tests": [
+          "native/pure_core/tests/preview_compute_extrudecrv.rs",
+          "native/pure_core/tests/data/extrudecrv_taper_frozen.tsv",
+          "spike/test_extrude_preview.py",
+          "spike/test_extrude_tapered_smooth.py",
+          "spike/test_preview24_boundaries.py"
+        ],
+        "mutants": [
+          "naive f64 sum instead of CPython Neumaier sum for the centroid: tapered_top_matches_retired_python_bits RED",
+          "closed profile keeps the duplicate end point in the centroid: both taper tests RED",
+          "FlipAngle ignored: both taper tests RED",
+          "pow(.,0.5) replaced by sqrt: tapered_top_matches_retired_python_bits RED (after the corpus gained 30 seeded random profiles; the first 36-case corpus let it survive)"
+        ]
+      },
+      "issue": 0,
+      "note": "Gate 32 prev2. The approximation is kept and named (taper_profile_approx, APPROXIMATE in its doc): exact for a circle, the committed top is OCCT MakeDraft. 40,000 randomized multi-profile cases (open/closed/degenerate, drafts +/-, BothSides, FlipAngle) matched the deleted Python bit for bit on Linux glibc; 66 frozen cases replay in Rust. bytes MEASURED as the deleted lines of narwhal3d/preview.py. Inline in preview_extrudecrv (tapered branch: height, shift, connectors); the helper _taper_profile was deleted whole and is counted in bytes."
+    },
+    {
+      "id": "preview-ellipse-diameter-foci",
+      "python_file": "narwhal3d/preview.py",
+      "symbols": [
+        "_variant_preview"
+      ],
+      "bytes": 1119,
+      "native_adapter": "narwhal3d/native_preview.py ellipse_variant",
+      "native_replacement": "native/pure_core/src/preview_primitives.rs narwhal_pure_core_preview_sample_v1 op 11 (flags: FromFoci)",
+      "status": "retired",
+      "inline": true,
+      "reachable": "none: the ellipse branch of _variant_preview keeps the one-pick rubber line and calls native_preview.ellipse_variant",
+      "evidence": {
+        "tests": [
+          "native/pure_core/tests/preview_arc_frozen.rs",
+          "native/pure_core/tests/data/preview_conics_frozen.tsv",
+          "spike/test_ellipse_native.py",
+          "spike/test_primitive_modes.py"
+        ],
+        "mutants": [
+          "a > c -> a >= c: two Rust tests RED",
+          "CPlane-normal fallback replaced by world Z: frozen corpus RED",
+          "sqrt(a*a-c*c) -> pow(.,0.5): frozen corpus RED (cases where they differ were searched for and added)",
+          "op 11 accepts flags > 1: diameter_and_foci_ellipses RED"
+        ]
+      },
+      "issue": 0,
+      "note": "Gate 32 prev2. 300,000 randomized cases (both flows, coincident picks, points on the focal segment, two CPlane normals) matched the deleted Python bit for bit on Linux glibc; 44 frozen cases replay in Rust. The uu==0 default is an equivalent mutant (u is zero then). bytes MEASURED as the deleted lines. Inline in _variant_preview (ellipse Diameter/FromFoci frame and sampling)."
+    },
+    {
+      "id": "preview-polygon-star-edge",
+      "python_file": "narwhal3d/preview.py",
+      "symbols": [
+        "_variant_preview",
+        "preview_polygon"
+      ],
+      "bytes": 1809,
+      "native_adapter": "narwhal3d/native_preview.py star, polygon_edge",
+      "native_replacement": "native/pure_core/src/preview_primitives.rs narwhal_pure_core_preview_sample_v1 ops 12 (star, CPlane-local) and 13 (edge-polygon frame, CPlane-local)",
+      "status": "retired",
+      "inline": true,
+      "reachable": "none: the star branch of _variant_preview and the edge branch of preview_polygon only map host CPlane coordinates and call native_preview.star / polygon_edge",
+      "evidence": {
+        "tests": [
+          "native/pure_core/tests/preview_polygon_frozen.rs",
+          "native/pure_core/tests/data/preview_polygon_frozen.tsv",
+          "spike/test_polygon_behavior.py",
+          "spike/test_curve_options.py"
+        ],
+        "mutants": [
+          "star radii parity swapped: both Rust tests RED",
+          "edge centre offset sign flipped: frozen corpus RED",
+          "r1 <= 1e-12 -> r1 <= 0.0: frozen corpus RED",
+          "op 13 accepts a non-unit Flip direction: star_and_edge_polygon_shapes_and_refusals RED",
+          "CPython vector_norm hypot -> libm hypot (star radius and edge length, separately): frozen corpus RED (distinguishing cases searched for and added; the first corpus let both survive)"
+        ]
+      },
+      "issue": 0,
+      "note": "Gate 32 prev2. The host plane callbacks (from_world / to_world) stay in Python; Rust computes in CPlane-local coordinates. 380,000 randomized cases on random CPlanes (coincident picks, zero radius, both Flip states, 3..40 sides) matched the deleted Python end to end on Linux glibc; 102 frozen cases replay in Rust. direction/(2 tan) vs 0.5 direction/tan is an equivalent mutant for direction = +/-1. bytes MEASURED as the deleted lines. Inline in _variant_preview (star radii, phase, vertices) and preview_polygon (edge centre, radius, phase)."
+    },
+    {
+      "id": "dead-code-ui-g32",
+      "python_file": "narwhal3d/ui.py",
+      "symbols": [
+        "_cmdbar_region_height",
+        "_grid_batches",
+        "_hide_cmdbar_header",
+        "_implemented_keys",
+        "_info_region_at",
+        "_mesh_vertex_count",
+        "_note_view_motion",
+        "_print_dialog_area",
+        "_set_completion_rows",
+        "_show_panel_region",
+        "blender_sidebar_panel_count",
+        "caption_kinds_not_implemented",
+        "control_point_dragging",
+        "curve_pass_names",
+        "curve_pass_stats",
+        "draw_gumball_tooltip",
+        "get_completion_index",
+        "get_completion_overlay_boxes",
+        "get_completion_rows",
+        "grid_multiplier",
+        "gumball_copy_mode",
+        "gumball_dragging",
+        "gumball_hover",
+        "gumball_relocating",
+        "layer_curve_colors",
+        "layer_panel_rows",
+        "mmb_mode",
+        "osnap_panel_rows",
+        "pick_constraint",
+        "pick_cursor",
+        "region_toggle_chips_suppressed",
+        "relocate_gumball",
+        "reset_cplanes",
+        "retessellate_curves_for_zoom",
+        "selection_dragging",
+        "set_context_menu_delay_ms",
+        "set_mmb_mode",
+        "sidebar_button_at",
+        "statusbar_cplane_mode",
+        "statusbar_right_click",
+        "tracker_running",
+        "transform_ghost"
+      ],
+      "bytes": 17265,
+      "native_adapter": null,
+      "native_replacement": "none: no caller anywhere in the tracked tree (production, tests, scripts, Rust, packaging; no getattr/string dispatch), found by a transitive unreferenced-definition sweep",
+      "status": "retired",
+      "reachable": "none: every symbol's name occurred only at its own definition, or only inside another retired definition",
+      "evidence": {
+        "tests": [
+          "native/source_tools/tests/python_retirement.rs",
+          "spike/test_ui_bundle.py"
+        ],
+        "mutants": [
+          "retired symbol reintroduced (contract test reintroducing_any_retired_symbol_is_red, every symbol): ledger check RED",
+          "preview._cardinals restored in the working tree: committed_ledger_passes_against_this_tree RED, then GREEN on removal"
+        ]
+      },
+      "issue": 0,
+      "note": "Gate 32 prev2 dead-code sweep. A word-level reference count over every tracked text file (excluding Markdown and this ledger), iterated until no definition dropped out, found the symbols; the 258 pure suites were run before and after. Also deleted: TOOLTIP_OFFSET_PX and TOOLTIP_COLOR (only draw_gumball_tooltip read them; TOOLTIP_LINE_PX / TOOLTIP_FONT_SIZE stay registered with uiscale). bytes MEASURED as the deleted lines."
+    },
+    {
+      "id": "dead-code-bridge-g32",
+      "python_file": "narwhal3d/bridge.py",
+      "symbols": [
+        "_grid_normals",
+        "_prefetch_holes",
+        "_sample_params",
+        "analytic_face_report",
+        "curve_to_bmesh",
+        "edge_curve_data",
+        "sample_surface_grid",
+        "sample_surface_normals",
+        "snap_index"
+      ],
+      "bytes": 4198,
+      "native_adapter": null,
+      "native_replacement": "none: no caller anywhere in the tracked tree (production, tests, scripts, Rust, packaging; no getattr/string dispatch), found by a transitive unreferenced-definition sweep",
+      "status": "retired",
+      "reachable": "none: every symbol's name occurred only at its own definition, or only inside another retired definition",
+      "evidence": {
+        "tests": [
+          "native/source_tools/tests/python_retirement.rs",
+          "spike/test_tessellate.py"
+        ],
+        "mutants": [
+          "retired symbol reintroduced (contract test reintroducing_any_retired_symbol_is_red, every symbol): ledger check RED",
+          "preview._cardinals restored in the working tree: committed_ledger_passes_against_this_tree RED, then GREEN on removal"
+        ]
+      },
+      "issue": 0,
+      "note": "Gate 32 prev2 dead-code sweep. A word-level reference count over every tracked text file (excluding Markdown and this ledger), iterated until no definition dropped out, found the symbols; the 258 pure suites were run before and after. bytes MEASURED as the deleted lines."
+    },
+    {
+      "id": "dead-code-ai-modeling-g32",
+      "python_file": "narwhal3d/ai_modeling.py",
+      "symbols": [
+        "inspect_staged_impact"
+      ],
+      "bytes": 2476,
+      "native_adapter": null,
+      "native_replacement": "none: no caller anywhere in the tracked tree (production, tests, scripts, Rust, packaging; no getattr/string dispatch), found by a transitive unreferenced-definition sweep",
+      "status": "retired",
+      "reachable": "none: every symbol's name occurred only at its own definition, or only inside another retired definition",
+      "evidence": {
+        "tests": [
+          "native/source_tools/tests/python_retirement.rs",
+          "spike/test_ai_modeling_host.py"
+        ],
+        "mutants": [
+          "retired symbol reintroduced (contract test reintroducing_any_retired_symbol_is_red, every symbol): ledger check RED",
+          "preview._cardinals restored in the working tree: committed_ledger_passes_against_this_tree RED, then GREEN on removal"
+        ]
+      },
+      "issue": 0,
+      "note": "Gate 32 prev2 dead-code sweep. A word-level reference count over every tracked text file (excluding Markdown and this ledger), iterated until no definition dropped out, found the symbols; the 258 pure suites were run before and after. bytes MEASURED as the deleted lines."
+    },
+    {
+      "id": "dead-code-native-nearest-g32",
+      "python_file": "narwhal3d/native_nearest.py",
+      "symbols": [
+        "_surface_offset_witnesses"
+      ],
+      "bytes": 1581,
+      "native_adapter": null,
+      "native_replacement": "none: no caller anywhere in the tracked tree (production, tests, scripts, Rust, packaging; no getattr/string dispatch), found by a transitive unreferenced-definition sweep",
+      "status": "retired",
+      "reachable": "none: every symbol's name occurred only at its own definition, or only inside another retired definition",
+      "evidence": {
+        "tests": [
+          "native/source_tools/tests/python_retirement.rs",
+          "spike/test_native_nearest.py"
+        ],
+        "mutants": [
+          "retired symbol reintroduced (contract test reintroducing_any_retired_symbol_is_red, every symbol): ledger check RED",
+          "preview._cardinals restored in the working tree: committed_ledger_passes_against_this_tree RED, then GREEN on removal"
+        ]
+      },
+      "issue": 0,
+      "note": "Gate 32 prev2 dead-code sweep. A word-level reference count over every tracked text file (excluding Markdown and this ledger), iterated until no definition dropped out, found the symbols; the 258 pure suites were run before and after. Also deleted: _SURFACE_WITNESS_SEED and the random import, read only by _surface_offset_witnesses (the grid and display parity checks that called it were retired earlier). bytes MEASURED as the deleted lines."
+    },
+    {
+      "id": "dead-code-occt-backend-g32",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "_neg",
+        "_outward",
+        "_turn_degrees",
+        "document_kernel_identity",
+        "edge_visibility_counts"
+      ],
+      "bytes": 1324,
+      "native_adapter": null,
+      "native_replacement": "none: no caller anywhere in the tracked tree (production, tests, scripts, Rust, packaging; no getattr/string dispatch), found by a transitive unreferenced-definition sweep",
+      "status": "retired",
+      "reachable": "none: every symbol's name occurred only at its own definition, or only inside another retired definition",
+      "evidence": {
+        "tests": [
+          "native/source_tools/tests/python_retirement.rs",
+          "spike/audit_representation.py"
+        ],
+        "mutants": [
+          "retired symbol reintroduced (contract test reintroducing_any_retired_symbol_is_red, every symbol): ledger check RED",
+          "preview._cardinals restored in the working tree: committed_ledger_passes_against_this_tree RED, then GREEN on removal"
+        ]
+      },
+      "issue": 0,
+      "note": "Gate 32 prev2 dead-code sweep. A word-level reference count over every tracked text file (excluding Markdown and this ledger), iterated until no definition dropped out, found the symbols; the 258 pure suites were run before and after. bytes MEASURED as the deleted lines."
+    },
+    {
+      "id": "dead-code-native-geometry-g32",
+      "python_file": "narwhal3d/native_geometry.py",
+      "symbols": [
+        "verify_join"
+      ],
+      "bytes": 1188,
+      "native_adapter": null,
+      "native_replacement": "none: no caller anywhere in the tracked tree (production, tests, scripts, Rust, packaging; no getattr/string dispatch), found by a transitive unreferenced-definition sweep",
+      "status": "retired",
+      "reachable": "none: every symbol's name occurred only at its own definition, or only inside another retired definition",
+      "evidence": {
+        "tests": [
+          "native/source_tools/tests/python_retirement.rs",
+          "spike/test_native_geometry.py"
+        ],
+        "mutants": [
+          "retired symbol reintroduced (contract test reintroducing_any_retired_symbol_is_red, every symbol): ledger check RED",
+          "preview._cardinals restored in the working tree: committed_ledger_passes_against_this_tree RED, then GREEN on removal"
+        ]
+      },
+      "issue": 0,
+      "note": "Gate 32 prev2 dead-code sweep. A word-level reference count over every tracked text file (excluding Markdown and this ledger), iterated until no definition dropped out, found the symbols; the 258 pure suites were run before and after. bytes MEASURED as the deleted lines."
+    },
+    {
+      "id": "dead-code-preview-g32",
+      "python_file": "narwhal3d/preview.py",
+      "symbols": [
+        "_along",
+        "_cardinals",
+        "_signed_height",
+        "_size_and_ring"
+      ],
+      "bytes": 782,
+      "native_adapter": null,
+      "native_replacement": "none: no caller anywhere in the tracked tree (production, tests, scripts, Rust, packaging; no getattr/string dispatch), found by a transitive unreferenced-definition sweep",
+      "status": "retired",
+      "reachable": "none: every symbol's name occurred only at its own definition, or only inside another retired definition",
+      "evidence": {
+        "tests": [
+          "native/source_tools/tests/python_retirement.rs",
+          "spike/test_preview24_boundaries.py"
+        ],
+        "mutants": [
+          "retired symbol reintroduced (contract test reintroducing_any_retired_symbol_is_red, every symbol): ledger check RED",
+          "preview._cardinals restored in the working tree: committed_ledger_passes_against_this_tree RED, then GREEN on removal"
+        ]
+      },
+      "issue": 0,
+      "note": "Gate 32 prev2 dead-code sweep. A word-level reference count over every tracked text file (excluding Markdown and this ledger), iterated until no definition dropped out, found the symbols; the 258 pure suites were run before and after. bytes MEASURED as the deleted lines."
+    },
+    {
+      "id": "dead-code-navigate-g32",
+      "python_file": "narwhal3d/navigate.py",
+      "symbols": [
+        "context_menu_commands"
+      ],
+      "bytes": 534,
+      "native_adapter": null,
+      "native_replacement": "none: no caller anywhere in the tracked tree (production, tests, scripts, Rust, packaging; no getattr/string dispatch), found by a transitive unreferenced-definition sweep",
+      "status": "retired",
+      "reachable": "none: every symbol's name occurred only at its own definition, or only inside another retired definition",
+      "evidence": {
+        "tests": [
+          "native/source_tools/tests/python_retirement.rs",
+          "spike/test_visibility.py"
+        ],
+        "mutants": [
+          "retired symbol reintroduced (contract test reintroducing_any_retired_symbol_is_red, every symbol): ledger check RED",
+          "preview._cardinals restored in the working tree: committed_ledger_passes_against_this_tree RED, then GREEN on removal"
+        ]
+      },
+      "issue": 0,
+      "note": "Gate 32 prev2 dead-code sweep. A word-level reference count over every tracked text file (excluding Markdown and this ledger), iterated until no definition dropped out, found the symbols; the 258 pure suites were run before and after. bytes MEASURED as the deleted lines."
+    },
+    {
+      "id": "dead-code-ai-transport-g32",
+      "python_file": "narwhal3d/ai_transport.py",
+      "symbols": [
+        "cancel_native_http"
+      ],
+      "bytes": 414,
+      "native_adapter": null,
+      "native_replacement": "none: no caller anywhere in the tracked tree (production, tests, scripts, Rust, packaging; no getattr/string dispatch), found by a transitive unreferenced-definition sweep",
+      "status": "retired",
+      "reachable": "none: every symbol's name occurred only at its own definition, or only inside another retired definition",
+      "evidence": {
+        "tests": [
+          "native/source_tools/tests/python_retirement.rs",
+          "spike/test_ai_transport.py"
+        ],
+        "mutants": [
+          "retired symbol reintroduced (contract test reintroducing_any_retired_symbol_is_red, every symbol): ledger check RED",
+          "preview._cardinals restored in the working tree: committed_ledger_passes_against_this_tree RED, then GREEN on removal"
+        ]
+      },
+      "issue": 0,
+      "note": "Gate 32 prev2 dead-code sweep. A word-level reference count over every tracked text file (excluding Markdown and this ledger), iterated until no definition dropped out, found the symbols; the 258 pure suites were run before and after. bytes MEASURED as the deleted lines."
+    },
+    {
+      "id": "dead-code-conics-g32",
+      "python_file": "narwhal3d/conics.py",
+      "symbols": [
+        "hyperbola_from_center"
+      ],
+      "bytes": 308,
+      "native_adapter": null,
+      "native_replacement": "none: no caller anywhere in the tracked tree (production, tests, scripts, Rust, packaging; no getattr/string dispatch), found by a transitive unreferenced-definition sweep",
+      "status": "retired",
+      "reachable": "none: every symbol's name occurred only at its own definition, or only inside another retired definition",
+      "evidence": {
+        "tests": [
+          "native/source_tools/tests/python_retirement.rs",
+          "spike/test_conic.py"
+        ],
+        "mutants": [
+          "retired symbol reintroduced (contract test reintroducing_any_retired_symbol_is_red, every symbol): ledger check RED",
+          "preview._cardinals restored in the working tree: committed_ledger_passes_against_this_tree RED, then GREEN on removal"
+        ]
+      },
+      "issue": 0,
+      "note": "Gate 32 prev2 dead-code sweep. A word-level reference count over every tracked text file (excluding Markdown and this ledger), iterated until no definition dropped out, found the symbols; the 258 pure suites were run before and after. bytes MEASURED as the deleted lines."
+    },
+    {
+      "id": "dead-code-printwidths-g32",
+      "python_file": "narwhal3d/printwidths.py",
+      "symbols": [
+        "_widths_from_text"
+      ],
+      "bytes": 295,
+      "native_adapter": null,
+      "native_replacement": "none: no caller anywhere in the tracked tree (production, tests, scripts, Rust, packaging; no getattr/string dispatch), found by a transitive unreferenced-definition sweep",
+      "status": "retired",
+      "reachable": "none: every symbol's name occurred only at its own definition, or only inside another retired definition",
+      "evidence": {
+        "tests": [
+          "native/source_tools/tests/python_retirement.rs",
+          "spike/test_printwidths_owned.py"
+        ],
+        "mutants": [
+          "retired symbol reintroduced (contract test reintroducing_any_retired_symbol_is_red, every symbol): ledger check RED",
+          "preview._cardinals restored in the working tree: committed_ledger_passes_against_this_tree RED, then GREEN on removal"
+        ]
+      },
+      "issue": 0,
+      "note": "Gate 32 prev2 dead-code sweep. A word-level reference count over every tracked text file (excluding Markdown and this ledger), iterated until no definition dropped out, found the symbols; the 258 pure suites were run before and after. bytes MEASURED as the deleted lines."
+    },
+    {
+      "id": "dead-code-views-g32",
+      "python_file": "narwhal3d/views.py",
+      "symbols": [
+        "menu_theme",
+        "ui_rgba"
+      ],
+      "bytes": 297,
+      "native_adapter": null,
+      "native_replacement": "none: no caller anywhere in the tracked tree (production, tests, scripts, Rust, packaging; no getattr/string dispatch), found by a transitive unreferenced-definition sweep",
+      "status": "retired",
+      "reachable": "none: every symbol's name occurred only at its own definition, or only inside another retired definition",
+      "evidence": {
+        "tests": [
+          "native/source_tools/tests/python_retirement.rs",
+          "spike/test_views.py"
+        ],
+        "mutants": [
+          "retired symbol reintroduced (contract test reintroducing_any_retired_symbol_is_red, every symbol): ledger check RED",
+          "preview._cardinals restored in the working tree: committed_ledger_passes_against_this_tree RED, then GREEN on removal"
+        ]
+      },
+      "issue": 0,
+      "note": "Gate 32 prev2 dead-code sweep. A word-level reference count over every tracked text file (excluding Markdown and this ledger), iterated until no definition dropped out, found the symbols; the 258 pure suites were run before and after. bytes MEASURED as the deleted lines."
+    },
+    {
+      "id": "dead-code-project-g32",
+      "python_file": "narwhal3d/project.py",
+      "symbols": [
+        "_extract_exact_nurbs_surfaces"
+      ],
+      "bytes": 245,
+      "native_adapter": null,
+      "native_replacement": "none: no caller anywhere in the tracked tree (production, tests, scripts, Rust, packaging; no getattr/string dispatch), found by a transitive unreferenced-definition sweep",
+      "status": "retired",
+      "reachable": "none: every symbol's name occurred only at its own definition, or only inside another retired definition",
+      "evidence": {
+        "tests": [
+          "native/source_tools/tests/python_retirement.rs",
+          "spike/test_project_cmd.py"
+        ],
+        "mutants": [
+          "retired symbol reintroduced (contract test reintroducing_any_retired_symbol_is_red, every symbol): ledger check RED",
+          "preview._cardinals restored in the working tree: committed_ledger_passes_against_this_tree RED, then GREEN on removal"
+        ]
+      },
+      "issue": 0,
+      "note": "Gate 32 prev2 dead-code sweep. A word-level reference count over every tracked text file (excluding Markdown and this ledger), iterated until no definition dropped out, found the symbols; the 258 pure suites were run before and after. bytes MEASURED as the deleted lines."
+    },
+    {
+      "id": "dead-code-interpolate-g32",
+      "python_file": "narwhal3d/interpolate.py",
+      "symbols": [
+        "periodic_knots"
+      ],
+      "bytes": 222,
+      "native_adapter": null,
+      "native_replacement": "none: no caller anywhere in the tracked tree (production, tests, scripts, Rust, packaging; no getattr/string dispatch), found by a transitive unreferenced-definition sweep",
+      "status": "retired",
+      "reachable": "none: every symbol's name occurred only at its own definition, or only inside another retired definition",
+      "evidence": {
+        "tests": [
+          "native/source_tools/tests/python_retirement.rs",
+          "spike/test_interpolate.py"
+        ],
+        "mutants": [
+          "retired symbol reintroduced (contract test reintroducing_any_retired_symbol_is_red, every symbol): ledger check RED",
+          "preview._cardinals restored in the working tree: committed_ledger_passes_against_this_tree RED, then GREEN on removal"
+        ]
+      },
+      "issue": 0,
+      "note": "Gate 32 prev2 dead-code sweep. A word-level reference count over every tracked text file (excluding Markdown and this ledger), iterated until no definition dropped out, found the symbols; the 258 pure suites were run before and after. bytes MEASURED as the deleted lines."
+    },
+    {
+      "id": "dead-code-menubar-g32",
+      "python_file": "narwhal3d/menubar.py",
+      "symbols": [
+        "resource_menu_labels_verbatim"
+      ],
+      "bytes": 179,
+      "native_adapter": null,
+      "native_replacement": "none: no caller anywhere in the tracked tree (production, tests, scripts, Rust, packaging; no getattr/string dispatch), found by a transitive unreferenced-definition sweep",
+      "status": "retired",
+      "reachable": "none: every symbol's name occurred only at its own definition, or only inside another retired definition",
+      "evidence": {
+        "tests": [
+          "native/source_tools/tests/python_retirement.rs",
+          "spike/test_menubar_resource.py"
+        ],
+        "mutants": [
+          "retired symbol reintroduced (contract test reintroducing_any_retired_symbol_is_red, every symbol): ledger check RED",
+          "preview._cardinals restored in the working tree: committed_ledger_passes_against_this_tree RED, then GREEN on removal"
+        ]
+      },
+      "issue": 0,
+      "note": "Gate 32 prev2 dead-code sweep. A word-level reference count over every tracked text file (excluding Markdown and this ledger), iterated until no definition dropped out, found the symbols; the 258 pure suites were run before and after. bytes MEASURED as the deleted lines."
+    },
+    {
+      "id": "dead-code-native-curve-pass-g32",
+      "python_file": "narwhal3d/native_curve_pass.py",
+      "symbols": [
+        "reset_default_engine"
+      ],
+      "bytes": 162,
+      "native_adapter": null,
+      "native_replacement": "none: no caller anywhere in the tracked tree (production, tests, scripts, Rust, packaging; no getattr/string dispatch), found by a transitive unreferenced-definition sweep",
+      "status": "retired",
+      "reachable": "none: every symbol's name occurred only at its own definition, or only inside another retired definition",
+      "evidence": {
+        "tests": [
+          "native/source_tools/tests/python_retirement.rs",
+          "spike/test_ui_curve_pass.py"
+        ],
+        "mutants": [
+          "retired symbol reintroduced (contract test reintroducing_any_retired_symbol_is_red, every symbol): ledger check RED",
+          "preview._cardinals restored in the working tree: committed_ledger_passes_against_this_tree RED, then GREEN on removal"
+        ]
+      },
+      "issue": 0,
+      "note": "Gate 32 prev2 dead-code sweep. A word-level reference count over every tracked text file (excluding Markdown and this ledger), iterated until no definition dropped out, found the symbols; the 258 pure suites were run before and after. bytes MEASURED as the deleted lines."
+    },
+    {
+      "id": "dead-code-picture-g32",
+      "python_file": "narwhal3d/picture.py",
+      "symbols": [
+        "material_name"
+      ],
+      "bytes": 146,
+      "native_adapter": null,
+      "native_replacement": "none: no caller anywhere in the tracked tree (production, tests, scripts, Rust, packaging; no getattr/string dispatch), found by a transitive unreferenced-definition sweep",
+      "status": "retired",
+      "reachable": "none: every symbol's name occurred only at its own definition, or only inside another retired definition",
+      "evidence": {
+        "tests": [
+          "native/source_tools/tests/python_retirement.rs",
+          "spike/test_picture.py"
+        ],
+        "mutants": [
+          "retired symbol reintroduced (contract test reintroducing_any_retired_symbol_is_red, every symbol): ledger check RED",
+          "preview._cardinals restored in the working tree: committed_ledger_passes_against_this_tree RED, then GREEN on removal"
+        ]
+      },
+      "issue": 0,
+      "note": "Gate 32 prev2 dead-code sweep. A word-level reference count over every tracked text file (excluding Markdown and this ledger), iterated until no definition dropped out, found the symbols; the 258 pure suites were run before and after. bytes MEASURED as the deleted lines."
+    },
+    {
+      "id": "dead-code-menubar-resource-data-g32",
+      "python_file": "narwhal3d/menubar_resource_data.py",
+      "symbols": [
+        "_item",
+        "_todo"
+      ],
+      "bytes": 145,
+      "native_adapter": null,
+      "native_replacement": "none: no caller anywhere in the tracked tree (production, tests, scripts, Rust, packaging; no getattr/string dispatch), found by a transitive unreferenced-definition sweep",
+      "status": "retired",
+      "reachable": "none: every symbol's name occurred only at its own definition, or only inside another retired definition",
+      "evidence": {
+        "tests": [
+          "native/source_tools/tests/python_retirement.rs",
+          "spike/test_menubar_resource.py"
+        ],
+        "mutants": [
+          "retired symbol reintroduced (contract test reintroducing_any_retired_symbol_is_red, every symbol): ledger check RED",
+          "preview._cardinals restored in the working tree: committed_ledger_passes_against_this_tree RED, then GREEN on removal"
+        ]
+      },
+      "issue": 0,
+      "note": "Gate 32 prev2 dead-code sweep. A word-level reference count over every tracked text file (excluding Markdown and this ledger), iterated until no definition dropped out, found the symbols; the 258 pure suites were run before and after. bytes MEASURED as the deleted lines."
+    },
+    {
+      "id": "dead-code-stl-writer-g32",
+      "python_file": "narwhal3d/stl_writer.py",
+      "symbols": [
+        "_read_ascii"
+      ],
+      "bytes": 93,
+      "native_adapter": null,
+      "native_replacement": "none: no caller anywhere in the tracked tree (production, tests, scripts, Rust, packaging; no getattr/string dispatch), found by a transitive unreferenced-definition sweep",
+      "status": "retired",
+      "reachable": "none: every symbol's name occurred only at its own definition, or only inside another retired definition",
+      "evidence": {
+        "tests": [
+          "native/source_tools/tests/python_retirement.rs",
+          "spike/test_native_stl.py"
+        ],
+        "mutants": [
+          "retired symbol reintroduced (contract test reintroducing_any_retired_symbol_is_red, every symbol): ledger check RED",
+          "preview._cardinals restored in the working tree: committed_ledger_passes_against_this_tree RED, then GREEN on removal"
+        ]
+      },
+      "issue": 0,
+      "note": "Gate 32 prev2 dead-code sweep. A word-level reference count over every tracked text file (excluding Markdown and this ledger), iterated until no definition dropped out, found the symbols; the 258 pure suites were run before and after. bytes MEASURED as the deleted lines."
+    },
+    {
+      "id": "dead-code-rebuild-popup-g32",
+      "python_file": "narwhal3d/rebuild_popup.py",
+      "symbols": [
+        "_focus_order"
+      ],
+      "bytes": 84,
+      "native_adapter": null,
+      "native_replacement": "none: no caller anywhere in the tracked tree (production, tests, scripts, Rust, packaging; no getattr/string dispatch), found by a transitive unreferenced-definition sweep",
+      "status": "retired",
+      "reachable": "none: every symbol's name occurred only at its own definition, or only inside another retired definition",
+      "evidence": {
+        "tests": [
+          "native/source_tools/tests/python_retirement.rs",
+          "spike/test_rebuild_popup.py"
+        ],
+        "mutants": [
+          "retired symbol reintroduced (contract test reintroducing_any_retired_symbol_is_red, every symbol): ledger check RED",
+          "preview._cardinals restored in the working tree: committed_ledger_passes_against_this_tree RED, then GREEN on removal"
+        ]
+      },
+      "issue": 0,
+      "note": "Gate 32 prev2 dead-code sweep. A word-level reference count over every tracked text file (excluding Markdown and this ledger), iterated until no definition dropped out, found the symbols; the 258 pure suites were run before and after. bytes MEASURED as the deleted lines."
+    },
+    {
+      "id": "pdf-ai-external-converter-import",
+      "python_file": "narwhal3d/vector_import.py",
+      "symbols": [
+        "VectorImportError",
+        "_need",
+        "_run",
+        "_is_pdf",
+        "_page_count",
+        "_legacy_ai_to_pdf",
+        "_pdf_page_to_svg",
+        "converted_svg_pages"
+      ],
+      "bytes": 5943,
+      "native_adapter": "narwhal3d/native_svg_import.py",
+      "native_replacement": "native/pure_core/src/pdf_import.rs narwhal_pure_core_pdf_import_plan_v1 via narwhal3d/native_svg_import.py plan_pdf_bytes",
+      "status": "retired",
+      "reachable": "none: import_commands._read_pdf_ai calls native_svg_import.plan_pdf_bytes; PDF/PDF-compatible AI are parsed in Rust with no Inkscape, pdfinfo or Ghostscript; legacy PostScript-only AI/EPS and encrypted PDFs are refused by name",
+      "evidence": {
+        "tests": [
+          "native/pure_core/tests/pdf_import_golden.rs",
+          "spike/test_import.py"
+        ],
+        "mutants": [
+          "native/pure_core/src/pdf_import.rs cm concat order swapped: ctm_and_nested_save_restore_compose_in_pdf_order RED",
+          "native/pure_core/src/pdf_import.rs v operator first handle = second operand: lines_curves_and_rectangles_are_exact_operand_coordinates RED",
+          "native/pure_core/src/pdf_import.rs form /Matrix ignored: form_xobjects_apply_their_matrix_and_skip_images_and_text RED",
+          "native/pure_core/src/pdf_import.rs /Encrypt check disabled: encrypted_and_legacy_postscript_are_refused_by_name RED",
+          "native/pure_core/src/pdf_import.rs xref-stream type-2 entries dropped: xref_streams_object_streams_and_flate_with_png_predictor RED",
+          "native/pure_core/src/pdf_import.rs MediaBox origin instead of CropBox: every_page_is_counted_and_stacked_from_its_crop_box RED",
+          "narwhal3d/import_commands.py PDF-compatible AI note dropped: spike/test_import.py RED"
+        ]
+      },
+      "issue": null
     },
     {
       "id": "occt-python-surface-section",

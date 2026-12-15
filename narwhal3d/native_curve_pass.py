@@ -133,8 +133,3 @@ def default_engine() -> CurvePassNative:
     return _default_engine
 
 
-def reset_default_engine() -> None:
-    global _default_engine
-    if _default_engine is not None:
-        _default_engine.close()
-        _default_engine = None

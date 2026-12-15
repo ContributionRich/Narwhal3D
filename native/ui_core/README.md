@@ -67,7 +67,7 @@ Clipboard, font measurement, drawing and event handling are outside this core.
 
 - Development override: `NARWHAL_UI_CORE_LIBRARY=/absolute/path/to/library`.
 - Default: beside `native_textfield.py`, under `native/`, with platform name
-  `libnarwhal_ui_core.so`, `libnarwhal_ui_core.dylib` or `narwhal_ui_core.dll`.
+  `libnarwhal_ui_core.so` or `narwhal_ui_core.dll`.
 - Source-development discovery also checks `artifacts/ui-core/<platform>/` when
   the adjacent default slot is absent; it is another native slot, not a fallback engine.
 - Missing default/configured library, bad ABI or missing required export: explicit error.
@@ -272,6 +272,15 @@ Popup paint snapshots + workspace region bounds add `narwhal_ui_popup_paint_abi`
 Revisioned sweep orientation marker draw/hit snapshots add `narwhal_ui_sweep_marker_abi`,
 `narwhal_ui_sweep_marker_create`, `narwhal_ui_sweep_marker_destroy`, `narwhal_ui_sweep_marker_snapshot`,
 `narwhal_ui_sweep_marker_hit` (sweep-marker ABI1, `#828`).
+Gumball widget handle geometry, solid shading and picking add `narwhal_ui_gumball_widget_abi`,
+`narwhal_ui_gumball_build`, `narwhal_ui_gumball_pick`, `narwhal_ui_gumball_shade`
+(gumball-widget ABI1, A4 #1; the Python twin in `gumball.py` is retired).
+Right-dock band/tab boxes, Display panel boxes and their hit tests add `narwhal_ui_right_dock_abi`,
+`narwhal_ui_right_dock_layout`, `narwhal_ui_right_dock_hit`, `narwhal_ui_display_panel_layout`
+(right-dock ABI1, A4 #2; the Python twin in `rightpanel.py` is retired).
+The Gumball subobject drag's prospective BRep wireframe adds `narwhal_ui_brep_preview_abi`,
+`narwhal_ui_brep_preview_wireframe` (BRep preview ABI1, `#827`; the Python twin
+`ui._brep_preview_wireframe` is retired).
 Viewport hover highlight choice precedence, validity masks and geometry assembly add
 `narwhal_ui_hover_highlight_abi`, `narwhal_ui_hover_highlight_snapshot` (hover-highlight ABI1, `#826`).
 Command preview-pass ordered stroke geometry + layer-colour decision add
@@ -295,5 +304,5 @@ This is not per-frame numeric shell transport. Numeric shell changes and unrelat
 source tooling are not active. Interleaved NVIDIA frame-time ranges overlapped
 (original mean 8.802 ms, candidate 8.956 ms); no startup speedup or broad performance
 parity is claimed. Safety admission remains required. Linux host and portable
-qualification are separate; no new actual Windows/MSVC or macOS qualification is
+qualification are separate; no new actual Windows/MSVC qualification is
 implied by source/package contract checks.

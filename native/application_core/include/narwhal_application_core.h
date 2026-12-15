@@ -72,6 +72,10 @@ ptrdiff_t narwhal_save_jobs_json(const uint8_t *input, size_t length,
 uint32_t narwhal_runtime_hash_abi(void);
 int32_t narwhal_runtime_hash_file_v1(uintptr_t descriptor, uint64_t expected_size,
                                     uint8_t *output, size_t capacity);
+/* The same SHA256 over length caller-owned bytes held unchanged for the call (no file).
+ * 0 success; 3 size limit; 5 panic; 6 output or null data with nonzero length. */
+int32_t narwhal_runtime_hash_bytes_v1(const uint8_t *data, uint64_t length,
+                                     uint8_t *output, size_t capacity);
 /* Exact master/recipe store ABI2 (master_store.rs). Per master key: OCCT BinTools
  * bytes (opaque here, SHA256-verified on read), wrapper type, recipe JSON object.
  * Live keys are immutable (put on a live key -> 4); generations are unique, >0.
@@ -150,7 +154,9 @@ ptrdiff_t narwhal_selection_state_json(const uint8_t *input, size_t length,
  * many (`freed` may be NULL). A history adopts a COPY of an open scope's capture when
  * a pre-command baseline becomes a record's `before` (`take_masters` with `rollback`);
  * the scope stays its command's. A history capture used here -> 13. At most 4096
- * open scopes (5, limit).
+ * open scopes (5, limit). restore_v1 with whole == 2 (keys/objects empty) returns
+ * every LIVE object binding to the capture natively -- objects bound since are
+ * unbound -- with no host object list (A1 slice 3b).
  */
 int32_t narwhal_master_rollback_take_v1(uint64_t *token);
 int32_t narwhal_master_rollback_restore_v1(uint64_t token, uint32_t whole,
