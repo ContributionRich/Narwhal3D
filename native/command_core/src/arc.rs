@@ -1,0 +1,375 @@
+//! Native `Arc` command family (#322): step/option policy, mode transitions and
+//! exact three-point arc geometry on the active CPlane.
+//!
+//! Native variants (port of `narwhal3d/commands.py::ArcCmd`):
+//! - `Center` (default): Center of arc -> Start of arc -> End point or angle
+//!   (typed sweep angle in `(-360, 0) U (0, 360)` degrees or end point projected onto
+//!   the active CPlane).
+//! - `StartPoint`: Start of arc -> End of arc -> Point on arc (3D arc through three points).
+//! - `ThroughPoint`: continues `StartPoint` before the end point is picked; refused otherwise.
+//! - `Direction`: Start of arc -> Direction at start -> End of arc (exact tangent start).
+//! - `Midpoint`: Midpoint of arc -> End of arc -> Point on arc (symmetric arc from exact
+//!   3D circumcenter).
+//!
+//! Compatibility path (handed to the host with `Error::Unsupported` before the first point):
+//! - `Tangent`: requires document curve picking and the tangent-circle solver.
+//!
+//! Option toggles/values (`Deformable`, `Radius`, `Counterclockwise`, `Clockwise`) are
+//! owned by the shared protocol state and reflected in prompts; exact curve construction
+//! is emitted as `Payload::CreateArc(start, on_arc, end)`.
+use crate::engine::Error;
+use crate::protocol::{
+    Arg, Descriptor, Next, OptionKind, OptionSpec, Protocol, Step, StepKind, Value,
+};
+use std::f64::consts::PI;
+use std::sync::{Arc, OnceLock};
+
+/// Active native construction flow for `Arc`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ArcFlow {
+    #[default]
+    Center,
+    StartPoint,
+    Direction,
+    Midpoint,
+}
+
+/// MEASURED `ArcCmd` descriptor (steps and options in declaration order).
+pub fn descriptor() -> Arc<Descriptor> {
+    static ARC: OnceLock<Arc<Descriptor>> = OnceLock::new();
+    ARC.get_or_init(|| {
+        let mode = |name: &str| OptionSpec {
+            name: name.into(),
+            kind: OptionKind::Mode,
+            default: None,
+        };
+        let toggle = |name: &str| OptionSpec {
+            name: name.into(),
+            kind: OptionKind::Toggle,
+            default: Some(Value::Bool(false)),
+        };
+        Arc::new(Descriptor {
+            name: "Arc".into(),
+            steps: vec![
+                ("Center of arc:".into(), StepKind::Point),
+                ("Start of arc:".into(), StepKind::Point),
+                ("End point or angle:".into(), StepKind::DistanceOrPoint),
+            ],
+            variable_points: false,
+            options: vec![
+                mode("Center"),
+                mode("Midpoint"),
+                toggle("Deformable"),
+                mode("StartPoint"),
+                mode("Direction"),
+                mode("ThroughPoint"),
+                mode("Tangent"),
+                OptionSpec {
+                    name: "Radius".into(),
+                    kind: OptionKind::NumberValue,
+                    default: None,
+                },
+                toggle("Counterclockwise"),
+                toggle("Clockwise"),
+            ],
+            preselect_names: 0,
+            cancel_on_empty_set: false,
+            silent_empty_cancel: false,
+            mode_switches: Vec::new(),
+            step_options: Vec::new(),
+        })
+    })
+    .clone()
+}
+
+/// Prompt base string for the current flow and step index.
+pub fn step_prompt(flow: ArcFlow, step_index: usize) -> Option<&'static str> {
+    let prompts: [&str; 3] = match flow {
+        ArcFlow::Center => ["Center of arc:", "Start of arc:", "End point or angle:"],
+        ArcFlow::StartPoint => ["Start of arc:", "End of arc:", "Point on arc:"],
+        ArcFlow::Direction => ["Start of arc:", "Direction at start:", "End of arc:"],
+        ArcFlow::Midpoint => ["Midpoint of arc:", "End of arc:", "Point on arc:"],
+    };
+    prompts.get(step_index).copied()
+}
+
+/// Handle a MODE option selection for `Arc`.
+///
+/// Returns `Err(Error::Unsupported)` when `Tangent` is chosen before the first point
+/// so the host compatibility path can take over without changing session state.
+pub fn handle_mode(flow: &mut ArcFlow, protocol: &mut Protocol, mode: &str) -> Result<Step, Error> {
+    let target = match mode {
+        "Center" => Some(ArcFlow::Center),
+        "StartPoint" => Some(ArcFlow::StartPoint),
+        "Direction" => Some(ArcFlow::Direction),
+        "Midpoint" => Some(ArcFlow::Midpoint),
+        _ => None,
+    };
+    if let Some(next_flow) = target {
+        if !protocol.args.is_empty() {
+            return Ok(Step {
+                message: Some(format!("Arc: {mode} is chosen before the first point")),
+                next: Next::Continue,
+                clear_selection: false,
+            });
+        }
+        *flow = next_flow;
+        let last_kind = if next_flow == ArcFlow::Center {
+            None
+        } else {
+            Some(StepKind::Point)
+        };
+        protocol.set_last_step_kind(last_kind);
+        return Ok(Step {
+            message: Some(format!("Arc: {mode} mode")),
+            next: Next::Continue,
+            clear_selection: false,
+        });
+    }
+    if mode == "ThroughPoint" {
+        let message = if *flow != ArcFlow::StartPoint {
+            "Arc: ThroughPoint follows StartPoint; choose StartPoint first"
+        } else if protocol.step_index > 1 {
+            "Arc: ThroughPoint is chosen before the end of the arc"
+        } else {
+            "Arc: ThroughPoint -- pick the end, then a point the arc passes through"
+        };
+        return Ok(Step {
+            message: Some(message.into()),
+            next: Next::Continue,
+            clear_selection: false,
+        });
+    }
+    if mode == "Tangent" {
+        if protocol.args.is_empty() {
+            return Err(Error::Unsupported);
+        }
+        return Ok(Step {
+            message: Some("Arc: Tangent is chosen before the first point".into()),
+            next: Next::Continue,
+            clear_selection: false,
+        });
+    }
+    Ok(Step {
+        message: Some(format!("Arc: the {mode} option is not implemented yet")),
+        next: Next::Continue,
+        clear_selection: false,
+    })
+}
+
+/// Validate a typed sweep angle at step 2 of `Center` flow.
+///
+/// MEASURED `ArcCmd._parse_distance`: an angle outside `(-360, 0) U (0, 360)` re-prompts
+/// step 2 without ending the command.
+pub fn validate_angle_step(flow: ArcFlow, protocol: &mut Protocol) -> Option<Step> {
+    if flow != ArcFlow::Center {
+        return None;
+    }
+    if let Some(&Arg::Number(angle)) = protocol.args.get(2) {
+        if !angle.is_finite() || angle == 0.0 || angle.abs() >= 360.0 {
+            protocol.retract();
+            return Some(Step {
+                message: Some("Arc: the angle must be between -360 and 360 degrees, not 0".into()),
+                next: Next::Continue,
+                clear_selection: false,
+            });
+        }
+    }
+    None
+}
+
+/// Compute exact three-point arc `[start, on_arc, end]` in world coordinates for the
+/// active native flow.
+pub fn compute_arc(
+    flow: ArcFlow,
+    args: &[Arg],
+    cplane_z: [f64; 3],
+) -> Result<[[f64; 3]; 3], String> {
+    let pts = match flow {
+        ArcFlow::Center => center_arc(args, cplane_z)?,
+        ArcFlow::StartPoint => start_point_arc(args)?,
+        ArcFlow::Direction => direction_arc(args)?,
+        ArcFlow::Midpoint => midpoint_arc(args)?,
+    };
+    if !pts.iter().all(|p| p.iter().all(|coord| coord.is_finite())) {
+        return Err("Arc: the arc is not finite".into());
+    }
+    let e1 = sub(pts[1], pts[0]);
+    let e2 = sub(pts[2], pts[0]);
+    let c = cross(e1, e2);
+    if dot(c, c) < 1e-18 {
+        return Err("Arc: the three points are collinear and cannot define an arc".into());
+    }
+    Ok(pts)
+}
+
+fn center_arc(args: &[Arg], z: [f64; 3]) -> Result<[[f64; 3]; 3], String> {
+    let (Some(Arg::Point(center)), Some(Arg::Point(start)), Some(end)) =
+        (args.first(), args.get(1), args.get(2))
+    else {
+        return Err("Arc: missing Center mode arguments".into());
+    };
+    let d0_raw = sub(*start, *center);
+    let proj = dot(d0_raw, z);
+    let d0 = [
+        d0_raw[0] - proj * z[0],
+        d0_raw[1] - proj * z[1],
+        d0_raw[2] - proj * z[2],
+    ];
+    let r = dot(d0, d0).sqrt();
+    if !r.is_finite() || r <= 1e-12 {
+        return Err("Arc: the start point is at the center".into());
+    }
+    let u = [d0[0] / r, d0[1] / r, d0[2] / r];
+    let v = cross(z, u);
+    let phi = match end {
+        Arg::Number(deg) => deg.to_radians(),
+        Arg::Point(end_pt) => {
+            let de = sub(*end_pt, *center);
+            let du = dot(de, u);
+            let dv = dot(de, v);
+            let angle = dv.atan2(du).rem_euclid(2.0 * PI);
+            if angle <= 1e-12 || du.hypot(dv) <= 1e-12 {
+                return Err("Arc: the end point gives no angle from the start".into());
+            }
+            angle
+        }
+        _ => return Err("Arc: invalid end point or angle".into()),
+    };
+    let start_p = sweep(*center, u, v, r, 0.0);
+    let mid_p = sweep(*center, u, v, r, phi * 0.5);
+    let end_p = sweep(*center, u, v, r, phi);
+    Ok([start_p, mid_p, end_p])
+}
+
+fn start_point_arc(args: &[Arg]) -> Result<[[f64; 3]; 3], String> {
+    let (Some(Arg::Point(start)), Some(Arg::Point(end)), Some(Arg::Point(on_arc))) =
+        (args.first(), args.get(1), args.get(2))
+    else {
+        return Err("Arc: missing StartPoint mode arguments".into());
+    };
+    Ok([*start, *on_arc, *end])
+}
+
+fn direction_arc(args: &[Arg]) -> Result<[[f64; 3]; 3], String> {
+    let (Some(Arg::Point(start)), Some(Arg::Point(direction)), Some(Arg::Point(end))) =
+        (args.first(), args.get(1), args.get(2))
+    else {
+        return Err("Arc: missing Direction mode arguments".into());
+    };
+    let t = normalize(sub(*direction, *start));
+    let c = sub(*end, *start);
+    let cc = dot(c, c);
+    let Some(t) = t else {
+        return Err("Arc: the direction and the end must differ from the start".into());
+    };
+    if cc <= 1e-24 {
+        return Err("Arc: the direction and the end must differ from the start".into());
+    }
+    let ct = dot(c, t);
+    let n_raw = [c[0] - ct * t[0], c[1] - ct * t[1], c[2] - ct * t[2]];
+    let nl = dot(n_raw, n_raw).sqrt();
+    if !nl.is_finite() || nl <= 1e-12 * cc.sqrt() {
+        return Err("Arc: the end lies on the start direction, so the arc would be a line".into());
+    }
+    let n = [n_raw[0] / nl, n_raw[1] / nl, n_raw[2] / nl];
+    let cn = dot(c, n);
+    let r = cc / (2.0 * cn);
+    let center = [
+        start[0] + r * n[0],
+        start[1] + r * n[1],
+        start[2] + r * n[2],
+    ];
+    let u = [-n[0], -n[1], -n[2]];
+    let theta = cn.atan2(ct);
+    Ok([
+        *start,
+        sweep(center, u, t, r, theta),
+        sweep(center, u, t, r, 2.0 * theta),
+    ])
+}
+
+fn midpoint_arc(args: &[Arg]) -> Result<[[f64; 3]; 3], String> {
+    let (Some(Arg::Point(mid)), Some(Arg::Point(end)), Some(Arg::Point(on_arc))) =
+        (args.first(), args.get(1), args.get(2))
+    else {
+        return Err("Arc: missing Midpoint mode arguments".into());
+    };
+    // Exact 3D circumcenter of (mid, on_arc, end).
+    let a = sub(*on_arc, *mid);
+    let b = sub(*end, *mid);
+    let n = cross(a, b);
+    let nn = dot(n, n);
+    let aa = dot(a, a);
+    let bb = dot(b, b);
+    if !nn.is_finite() || nn <= 1e-24 * (aa * bb).max(1e-300) {
+        return Err("Arc: the midpoint, end and point on arc must not be collinear".into());
+    }
+    let bn = cross(b, n);
+    let na = cross(n, a);
+    let inv = 0.5 / nn;
+    let center = [
+        mid[0] + (aa * bn[0] + bb * na[0]) * inv,
+        mid[1] + (aa * bn[1] + bb * na[1]) * inv,
+        mid[2] + (aa * bn[2] + bb * na[2]) * inv,
+    ];
+    let Some(u) = normalize(sub(*mid, center)) else {
+        return Err("Arc: the midpoint, end and point on arc must not be collinear".into());
+    };
+    let e = sub(*end, center);
+    let r = dot(e, e).sqrt();
+    if !r.is_finite() || r <= 1e-12 {
+        return Err("Arc: the midpoint, end and point on arc must not be collinear".into());
+    }
+    let along = dot(e, u);
+    if along <= -r * (1.0 - 1e-12) {
+        return Err(
+            "Arc: the end is opposite the midpoint, so the arc would be a whole circle".into(),
+        );
+    }
+    let start = [
+        center[0] + 2.0 * along * u[0] - e[0],
+        center[1] + 2.0 * along * u[1] - e[1],
+        center[2] + 2.0 * along * u[2] - e[2],
+    ];
+    let p = sub(*on_arc, center);
+    if dot(p, u) < along - 1e-9 * r {
+        return Err(
+            "Arc: the point on arc must lie between the start and the end of the arc".into(),
+        );
+    }
+    Ok([start, *mid, *end])
+}
+
+fn sweep(center: [f64; 3], u: [f64; 3], v: [f64; 3], r: f64, phi: f64) -> [f64; 3] {
+    let (c, s) = (phi.cos(), phi.sin());
+    [
+        center[0] + r * (c * u[0] + s * v[0]),
+        center[1] + r * (c * u[1] + s * v[1]),
+        center[2] + r * (c * u[2] + s * v[2]),
+    ]
+}
+
+fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+fn normalize(v: [f64; 3]) -> Option<[f64; 3]> {
+    let len = dot(v, v).sqrt();
+    if !len.is_finite() || len <= 1e-12 {
+        return None;
+    }
+    Some([v[0] / len, v[1] / len, v[2] / len])
+}

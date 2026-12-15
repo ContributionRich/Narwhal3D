@@ -141,6 +141,17 @@ uint32_t narwhal_ui_modal_guard(uint64_t handle, uint32_t op, const uint8_t *key
     size_t key_len, const uint8_t *value, size_t value_len, const uint8_t *names,
     size_t names_len, uint32_t flags, uint64_t *out);
 
+/* Pointer plan ABI 1 (#365): stateless ordered pointer-claim plan for title
+ * double-click (phase 0), shell chrome (phase 1), modal pointer cascade (phase 2),
+ * and tool scroll (phase 3). hits is a 37-bit PTR_* mask. Writes count (1..=12)
+ * NarwhalModalStage entries; capacity >= 12. Status: 0 OK, 1 argument/aliasing,
+ * 3 capacity < 12 (nothing written). */
+uint32_t narwhal_ui_pointer_abi(void);
+uint32_t narwhal_ui_pointer_plan(uint32_t phase, const uint8_t *key, size_t key_len,
+    const uint8_t *value, size_t value_len, const uint32_t *unicode,
+    size_t unicode_len, const uint32_t *ascii, size_t ascii_len, uint32_t flags,
+    uint64_t hits, NarwhalModalStage *output, size_t capacity, size_t *count);
+
 /* Glyph ABI 1: stateless bounded batch panel glyph triangle construction.
  * Limits: <= 4096 specs, <= 65536 points, <= 1024 segments, <= 262144 vertices,
  * finite coordinates with |v| <= 1e12, nonnegative r/size/width.
@@ -419,6 +430,868 @@ uint32_t narwhal_ui_curve_pass_destroy(uint64_t handle);
 uint32_t narwhal_ui_curve_pass_call(uint64_t handle, uint32_t op,
     const uint8_t *input, size_t input_len, uint8_t *output, size_t capacity,
     size_t *required);
+
+/* Library Panel ABI 1 (#388): Library dock panel event routing, hover animation,
+ * drag-to-insert ghost geometry, menu construction, form flow, and draw layout.
+ * Buffers are caller-owned, valid, aligned, and pairwise non-overlapping.
+ * Status 0 OK, 1 ERR_ARG, 2 ERR_HANDLE, 3 ERR_SHORT (writes needed bytes to
+ * *required, no mutation), 4 ERR_POISON. */
+uint32_t narwhal_ui_library_panel_abi(void);
+uint32_t narwhal_ui_library_panel_create(uint64_t *handle_out);
+uint32_t narwhal_ui_library_panel_destroy(uint64_t handle);
+uint32_t narwhal_ui_library_panel_call(uint64_t handle, uint32_t op,
+    const uint8_t *input, size_t input_len, uint8_t *output, size_t capacity,
+    size_t *required);
+/* AI Panel ABI 1 (#378): review-keyboard reachability, transcript scroll/focus,
+ * click routing, panel chrome/anchor geometry, and transcript bubble layout.
+ * Buffers are caller-owned, aligned, and pairwise non-overlapping.
+ * Status 0 OK, 1 invalid/size/overlap/non-finite/bound, 3 output too short. */
+typedef struct NarwhalAiReviewEventReq {
+    uint32_t has_pending, drawn_matches_pending, review_fits, current_focus;
+    uint32_t drawn_focus, composer_focused, event_key, event_value;
+    uint32_t is_repeat, inside_transcript;
+} NarwhalAiReviewEventReq;
+typedef struct NarwhalAiReviewEventReply {
+    uint32_t handled, redraw, next_focus, clear_composer_focus;
+    uint32_t clear_chat_focus, decision;
+} NarwhalAiReviewEventReply;
+typedef struct NarwhalAiTranscriptEventReq {
+    uint32_t op, panel_open, has_layout, inside_transcript;
+    uint32_t chat_focus, event_key, event_value, reserved;
+    double chat_offset, content_height, viewport_height, scale;
+} NarwhalAiTranscriptEventReq;
+typedef struct NarwhalAiTranscriptEventReply {
+    uint32_t handled, redraw, next_chat_focus, composer_focus_op;
+    double next_chat_offset;
+} NarwhalAiTranscriptEventReply;
+typedef struct NarwhalAiPanelClickReq {
+    double x, y;
+    double transcript_rect[4], approve_rect[4], reject_rect[4], input_rect[4];
+    double send_rect[4], new_rect[4], settings_rect[4], mode_toggle_rect[4];
+    uint32_t has_action_pending, has_approve_rect, has_reject_rect, is_sending;
+    uint32_t composer_focused, has_external_hit, external_hit_action, reserved;
+} NarwhalAiPanelClickReq;
+typedef struct NarwhalAiPanelClickReply {
+    uint32_t action, next_chat_focus, update_chat_focus;
+    uint32_t clear_composer_focus, redraw, reserved;
+} NarwhalAiPanelClickReply;
+typedef struct NarwhalAiPanelChromeReq {
+    double scale;
+    double title_rect[4], mode_rect[4], connection_rect[4], input_rect[4], status_rect[4];
+    double transcript_width, region_x, region_y;
+    double settings_rect[4];
+    double window_w, window_h, fallback_dx, fallback_dy;
+    uint32_t has_settings_rect, building, has_error, ai_status, has_action_pending, reserved;
+} NarwhalAiPanelChromeReq;
+typedef struct NarwhalAiPanelChromeReply {
+    double heading_width, switch_left, switch_cy, thumb_x;
+    double connection_dot_x, connection_dot_y, connection_text_x, connection_text_w;
+    double settings_anchor_x, settings_anchor_y;
+    double chat_text_width_normal, chat_text_width_status;
+    uint32_t title_visible, mode_visible, connection_visible, input_visible;
+    uint32_t send_is_cancel, status_text_key, status_max_lines, reserved;
+} NarwhalAiPanelChromeReply;
+typedef struct NarwhalAiTranscriptItemInDesc {
+    uint32_t role, line_count;
+    double max_line_width;
+} NarwhalAiTranscriptItemInDesc;
+typedef struct NarwhalAiTranscriptItemOutDesc {
+    uint32_t role, reserved;
+    double left, top, width, bubble[4], padding, line_h;
+} NarwhalAiTranscriptItemOutDesc;
+typedef struct NarwhalAiTranscriptBoxItemDesc {
+    uint64_t msg_id;
+    double top, bubble[4];
+} NarwhalAiTranscriptBoxItemDesc;
+typedef struct NarwhalAiTranscriptViewReq {
+    double content_height, rect[4], offset, scale;
+} NarwhalAiTranscriptViewReq;
+typedef struct NarwhalAiVisibleItemDesc {
+    uint32_t index, reserved;
+    double screen_bubble[4], screen_top;
+} NarwhalAiVisibleItemDesc;
+typedef struct NarwhalAiScrollbarThumbDesc {
+    uint32_t visible, reserved;
+    double rect[4];
+} NarwhalAiScrollbarThumbDesc;
+typedef struct NarwhalAiAnchoredOffsetReq {
+    double old_height, old_rect[4], new_height, new_rect[4], offset;
+} NarwhalAiAnchoredOffsetReq;
+uint32_t narwhal_ui_ai_panel_abi(void);
+uint32_t narwhal_ui_ai_panel_tables_v1(
+    uint8_t *out_json, size_t out_capacity, size_t *out_len);
+uint32_t narwhal_ui_ai_panel_review_event_v1(
+    const NarwhalAiReviewEventReq *req, size_t req_size,
+    NarwhalAiReviewEventReply *out, size_t out_size);
+uint32_t narwhal_ui_ai_panel_transcript_event_v1(
+    const NarwhalAiTranscriptEventReq *req, size_t req_size,
+    NarwhalAiTranscriptEventReply *out, size_t out_size);
+uint32_t narwhal_ui_ai_panel_click_v1(
+    const NarwhalAiPanelClickReq *req, size_t req_size,
+    NarwhalAiPanelClickReply *out, size_t out_size);
+uint32_t narwhal_ui_ai_panel_chrome_v1(
+    const NarwhalAiPanelChromeReq *req, size_t req_size,
+    NarwhalAiPanelChromeReply *out, size_t out_size);
+uint32_t narwhal_ui_ai_panel_transcript_layout_v1(
+    double width, double scale,
+    const NarwhalAiTranscriptItemInDesc *items, size_t item_count,
+    NarwhalAiTranscriptItemOutDesc *out_items, size_t out_capacity,
+    size_t *out_count, double *out_height);
+uint32_t narwhal_ui_ai_panel_transcript_view_v1(
+    const NarwhalAiTranscriptViewReq *req, size_t req_size,
+    const NarwhalAiTranscriptBoxItemDesc *items, size_t item_count,
+    NarwhalAiVisibleItemDesc *out_visible, size_t out_capacity,
+    size_t *out_count, double *out_offset, NarwhalAiScrollbarThumbDesc *out_thumb);
+uint32_t narwhal_ui_ai_panel_anchored_offset_v1(
+    const NarwhalAiAnchoredOffsetReq *req, size_t req_size,
+    const NarwhalAiTranscriptBoxItemDesc *old_items, size_t old_count,
+    const NarwhalAiTranscriptBoxItemDesc *new_items, size_t new_count,
+    double *out_offset);
+/* Grid Render ABI 1 (#477): CPlane analytic grid parameter validation and
+ * uniform computation. Input=40 bytes, Params=32 bytes on 64-bit targets.
+ * flags: bit 0=show_grid, bit 1=show_axes; other bits and reserved must be 0.
+ * Buffers must be non-null, aligned, and pairwise non-overlapping.
+ * Status: 0 OK (*out_visible=1 drawable, 0 hidden/non-positive spacing),
+ * 1 ERR_ARG, 2 ERR_LINE_WIDTH, 3 ERR_RANGE. Zero writes on error. */
+typedef struct NarwhalGridRenderInput {
+    double spacing;
+    int64_t line_count;
+    int64_t major_every;
+    double line_width;
+    uint32_t flags, reserved;
+} NarwhalGridRenderInput;
+typedef struct NarwhalGridRenderParams {
+    double spacing, line_count, major_every, line_width;
+} NarwhalGridRenderParams;
+uint32_t narwhal_ui_grid_render_abi(void);
+uint32_t narwhal_ui_grid_render_parameters(
+    const NarwhalGridRenderInput *input, size_t input_bytes,
+    NarwhalGridRenderParams *output, size_t output_bytes,
+    uint32_t *out_visible);
+
+/* Left tool palette layout (sidebar-layout ABI 1): JSON request -> JSON reply,
+ * two-call sizing like narwhal_ui_content_read. Status 0 ok, 1 bad pointer,
+ * 2 malformed request, 3 size limit. */
+uint32_t narwhal_ui_sidebar_layout_abi(void);
+uint32_t narwhal_ui_sidebar_layout_query(
+    uint32_t op, const uint8_t *input, size_t input_len,
+    uint8_t *output, size_t capacity, size_t *required);
+/* Status-bar ABI 1 (#370): stateless UTF-8 JSON evaluation for pane model,
+ * coordinate/compact formatting, cell layout, layer resolution, and click/
+ * right-click/context-menu/unit/tolerance decisions. Buffers are caller-owned,
+ * valid, and non-overlapping (overlap rejected with status 1 before any read/write).
+ * Status: 0 OK, 1 bad descriptor/pointer/alignment/overlap/op, 2 schema, 3 short/bound. */
+uint32_t narwhal_ui_statusbar_abi(void);
+uint32_t narwhal_ui_statusbar_eval(uint32_t op, const uint8_t *input,
+    size_t input_len, uint8_t *output, size_t capacity, size_t *required);
+/* Viewport navigation & view math ABI 1 (#367):
+ * NavActionReply=16 bytes, RmbStepRequest=64 bytes, RmbStepReply=24 bytes,
+ * ViewMathRequest=88 bytes, ViewMathReply=24 bytes.
+ * Status: 0 OK, 1 bad descriptor/pointer/alignment/size/aliasing/argument, 3 short/bound. */
+typedef struct NarwhalNavActionReply {
+    uint32_t action, blender_op, implemented, reserved;
+} NarwhalNavActionReply;
+typedef struct NarwhalRmbStepRequest {
+    uint32_t op, flags;
+    int64_t delay_ms_int;
+    double a, b, c, d, e, f;
+} NarwhalRmbStepRequest;
+typedef struct NarwhalRmbStepReply {
+    uint32_t outcome, valid;
+    int64_t delay_ms_int;
+    double moved_px;
+} NarwhalRmbStepReply;
+typedef struct NarwhalViewMathRequest {
+    uint32_t op, flags;
+    double v[10];
+} NarwhalViewMathRequest;
+typedef struct NarwhalViewMathReply {
+    uint32_t code, flag;
+    double out0, out1;
+} NarwhalViewMathReply;
+uint32_t narwhal_ui_nav_abi(void);
+uint32_t narwhal_ui_nav_map(uint32_t op, uint32_t arg0, uint32_t mods,
+    NarwhalNavActionReply *output, size_t output_bytes);
+uint32_t narwhal_ui_nav_rmb_step(const NarwhalRmbStepRequest *request, size_t request_bytes,
+    NarwhalRmbStepReply *output, size_t output_bytes);
+uint32_t narwhal_ui_nav_is_competitor(const uint8_t *keymap, size_t keymap_len,
+    const uint8_t *idname, size_t idname_len, uint32_t *output);
+uint32_t narwhal_ui_nav_mmb_message(const uint8_t *mode, size_t mode_len,
+    uint8_t *out_buf, size_t out_cap, size_t *out_len);
+uint32_t narwhal_ui_nav_tables(uint8_t *out_buf, size_t out_cap, size_t *out_len);
+uint32_t narwhal_ui_view_math(const NarwhalViewMathRequest *request, size_t request_bytes,
+    NarwhalViewMathReply *output, size_t output_bytes);
+uint32_t narwhal_ui_view_scene_extent(double grid_extent, const double *mins,
+    const double *maxs, size_t box_count, double *out_center, double *out_radius);
+/* Toolbar tab-row, scroll-layout & button presentation ABI 1 (#371).
+ * CellInput=40 bytes, Cell=72 bytes, Hit=80 bytes, Request=128 bytes, Reply=136 bytes.
+ * apply op: 0=create category scroll, 1=publish category scroll,
+ * 2=create context scroll, 3=publish context scroll, 4=create tab row,
+ * 5=create category boxes, 6=create scroll cells, 7=destroy.
+ * hit flags: 1=tab-row vertical strip hit, 2=check flyout corner on full cell.
+ * query op: 0=bounded_scroll_offset, 1=context_grid, 2=scroll_indicator,
+ * 3=category_icon, 4=macro_lines_from_steps, 5=button_hover_text,
+ * 6=activation_plan, 7=tab_meta, 8=coverage.
+ * Status: 0 OK, 1 bad descriptor/pointer/size/aliasing/argument,
+ * 2 stale handle/revision/schema, 3 bound/short capacity, 4 poisoned/content error. */
+typedef struct NarwhalToolbarCellInput {
+    uint64_t index;
+    double rect[4];
+} NarwhalToolbarCellInput;
+typedef struct NarwhalToolbarCell {
+    uint64_t index;
+    double rect[4], hit_rect[4];
+} NarwhalToolbarCell;
+typedef struct NarwhalToolbarHit {
+    uint32_t kind, reserved;
+    int64_t index;
+    double rect[4], hit_rect[4];
+} NarwhalToolbarHit;
+typedef struct NarwhalToolbarRequest {
+    uint32_t op, flags;
+    uint64_t count, columns;
+    double viewport[4];
+    double offset, x_offset, item_size, gap, pad, width, x0, row_top, row_h;
+} NarwhalToolbarRequest;
+typedef struct NarwhalToolbarReply {
+    uint64_t handle, revision, cell_count, total, hidden;
+    double offset, max_offset, content_extent;
+    double x_offset, max_x_offset, content_width;
+    double viewport[4];
+    double row_top, row_h;
+} NarwhalToolbarReply;
+uint32_t narwhal_ui_toolbar_abi(void);
+uint32_t narwhal_ui_toolbar_apply(uint64_t handle,
+    const NarwhalToolbarRequest *request, size_t request_bytes,
+    const double *widths, size_t width_count,
+    const NarwhalToolbarCellInput *cells, size_t cell_count,
+    NarwhalToolbarReply *output, size_t output_bytes);
+uint32_t narwhal_ui_toolbar_read(uint64_t handle, uint64_t revision,
+    size_t start, NarwhalToolbarCell *output, size_t capacity, size_t *total);
+uint32_t narwhal_ui_toolbar_hit(uint64_t handle, uint64_t revision,
+    double x, double y, uint32_t flags, double pad, double mark, double hot,
+    NarwhalToolbarHit *output, size_t output_bytes);
+uint32_t narwhal_ui_toolbar_query(uint32_t op, const uint8_t *input,
+    size_t input_len, uint8_t *output, size_t capacity, size_t *required);
+/* Viewport chrome geometry ABI 1 (#369, #212): immutable revisioned draw/hit
+ * snapshots for title chip, title arrow, corner button, tab strip & wheel
+ * cycling, and Osnap panel rows.
+ * TabInput=32, OsnapInput=40, Request=272, Reply=496, Item=80, Hit=56 bytes.
+ * apply op: 0=create+publish (handle==0), 1=publish (handle!=0), 2=destroy.
+ * Status: 0 OK, 1 bad descriptor/pointer/alignment/size/aliasing/argument,
+ * 2 stale handle/revision, 3 bound/range, 4 poisoned registry. */
+typedef struct NarwhalViewportChromeTabInput {
+    double text_width, explicit_x0, explicit_x1;
+    uint32_t flags, reserved;
+} NarwhalViewportChromeTabInput;
+typedef struct NarwhalViewportChromeOsnapInput {
+    double explicit_rect[4];
+    uint32_t flags, reserved;
+} NarwhalViewportChromeOsnapInput;
+typedef struct NarwhalViewportChromeRequest {
+    uint32_t op, flags;
+    double region_w, region_h, text_w, text_h, label_pad, chip_pad_x, chip_pad_y;
+    double arrow_w, arrow_half, arrow_h, corner_size, corner_inset;
+    double explicit_title_rect[4], explicit_corner_rect[4];
+    double tab_strip_x0, tab_strip_y, tab_h, tab_pad_x, tab_gap;
+    double osnap_x0, osnap_y_bottom, osnap_width, osnap_row_h, osnap_title_h;
+    double osnap_pad, osnap_box;
+    uint64_t osnap_row_count_override;
+} NarwhalViewportChromeRequest;
+typedef struct NarwhalViewportChromeReply {
+    uint64_t handle, revision, item_count, tab_count, osnap_row_count;
+    uint32_t corner_glyph_count, present_mask;
+    double baseline_y, title_rect[4], arrow_rect[4], menu_rect[4];
+    double arrow_triangle[3][2], corner_rect[4], corner_glyph_segments[6][4];
+    double osnap_panel_rect[4], osnap_header_rect[4], osnap_total_height;
+} NarwhalViewportChromeReply;
+typedef struct NarwhalViewportChromeItem {
+    uint32_t kind, flags;
+    int64_t index;
+    double rect[4], aux_rect[4];
+} NarwhalViewportChromeItem;
+typedef struct NarwhalViewportChromeHit {
+    uint32_t kind, flags;
+    int64_t index;
+    uint64_t item_index;
+    double rect[4];
+} NarwhalViewportChromeHit;
+uint32_t narwhal_ui_viewport_chrome_abi(void);
+uint32_t narwhal_ui_viewport_chrome_apply(uint64_t handle,
+    const NarwhalViewportChromeRequest *request, size_t request_bytes,
+    const NarwhalViewportChromeTabInput *tabs, size_t tab_count,
+    const NarwhalViewportChromeOsnapInput *osnap_rows, size_t osnap_count,
+    NarwhalViewportChromeReply *output, size_t output_bytes);
+uint32_t narwhal_ui_viewport_chrome_read(uint64_t handle, uint64_t revision,
+    size_t start, NarwhalViewportChromeItem *output, size_t capacity, size_t *total);
+uint32_t narwhal_ui_viewport_chrome_hit(uint64_t handle, uint64_t revision,
+    uint32_t target_mask, double x, double y,
+    NarwhalViewportChromeHit *output, size_t output_bytes);
+uint32_t narwhal_ui_viewport_chrome_cycle_tab(uint64_t handle, uint64_t revision,
+    int64_t current_index, int64_t delta, int64_t *out_index);
+/* Object Properties ABI 1 (#524): stateless validation, capability lookup,
+ * and multi-selection aggregation over UTF-8 JSON buffers. Buffers are
+ * caller-owned, valid, aligned, and pairwise non-overlapping. Status 0 OK,
+ * 1 invalid argument/pointer/overlap/UTF-8/JSON/op, 3 output too short
+ * (writes required byte count to *out_len). */
+uint32_t narwhal_ui_object_properties_abi(void);
+uint32_t narwhal_ui_object_properties_call(uint32_t op,
+    const uint8_t *input, size_t input_len, uint8_t *out_json,
+    size_t out_capacity, size_t *out_len);
+/* Grid Settings ABI 1 (#521): Document Properties > Grid validation,
+ * serialization, application planning, and per-viewport settings store.
+ * Buffers are caller-owned, valid, aligned, and pairwise non-overlapping.
+ * Status 0 OK, 1 ERR_ARG, 2 ERR_HANDLE, 3 ERR_SHORT (writes needed bytes to
+ * *required, no mutation), 4 ERR_POISON. */
+uint32_t narwhal_ui_grid_settings_abi(void);
+uint32_t narwhal_ui_grid_settings_create(uint64_t *handle_out);
+uint32_t narwhal_ui_grid_settings_destroy(uint64_t handle);
+uint32_t narwhal_ui_grid_settings_call(uint64_t handle, uint32_t op,
+    const uint8_t *input, size_t input_len, uint8_t *output, size_t capacity,
+    size_t *required);
+/* Orbit Pivot ABI 1 (#512): Gumball orbit-pivot selection policy and turntable
+ * orbit step math. Pure: no registry or allocation. Status 0 OK, 1 ERR_ARG
+ * (nothing written). */
+typedef struct {
+    uint8_t rotate_around_gumball;
+    uint8_t gumball_visible;
+    uint8_t _pad[6];
+    double gumball_origin[3];
+    double view_location[3];
+} NarwhalOrbitPivotResolveInput;
+
+typedef struct {
+    uint8_t use_gumball_pivot;
+    uint8_t _pad[7];
+    double pivot[3];
+} NarwhalOrbitPivotResolveOutput;
+
+typedef struct {
+    double view_location[3];
+    double view_rotation_wxyz[4];
+    double pivot[3];
+    double dx_px;
+    double dy_px;
+    double sensitivity;
+} NarwhalOrbitPivotStepInput;
+
+typedef struct {
+    double view_location[3];
+    double view_rotation_wxyz[4];
+} NarwhalOrbitPivotStepOutput;
+
+uint32_t narwhal_ui_orbit_pivot_abi(void);
+uint32_t narwhal_ui_orbit_pivot_resolve(
+    const NarwhalOrbitPivotResolveInput *input, size_t input_bytes,
+    NarwhalOrbitPivotResolveOutput *output, size_t output_bytes);
+uint32_t narwhal_ui_orbit_pivot_step(
+    const NarwhalOrbitPivotStepInput *input, size_t input_bytes,
+    NarwhalOrbitPivotStepOutput *output, size_t output_bytes);
+/* Curve Rebuild Popup ABI 1 (#376): curve Rebuild popup model, layout, hit-testing,
+ * focus ring, and input state machine. Buffers are caller-owned, valid, aligned, and
+ * pairwise non-overlapping. Status: 0 OK, 1 ERR_ARG, 2 ERR_HANDLE, 3 ERR_SHORT
+ * (writes needed bytes to *required_out, no mutation), 4 ERR_POISON. */
+typedef uint32_t (*NarwhalRebuildPopupMeasureFn)(
+    const uint8_t *text_ptr, size_t text_len, double size_px, void *ctx, double *width_out);
+uint32_t narwhal_ui_rebuild_popup_abi(void);
+uint32_t narwhal_ui_rebuild_popup_create(
+    const uint8_t *input, size_t input_len, uint64_t *handle_out);
+uint32_t narwhal_ui_rebuild_popup_destroy(uint64_t handle);
+uint32_t narwhal_ui_rebuild_popup_call(uint64_t handle, uint32_t op,
+    const uint8_t *input, size_t input_len,
+    NarwhalRebuildPopupMeasureFn measure_cb, void *measure_ctx,
+    uint8_t *output, size_t capacity, size_t *required_out);
+/* Bug Report Panel ABI 1 (#363): panel layout, hit testing, chip packing,
+ * interaction transitions, report numbering, Markdown formatting, and GitHub URLs.
+ * Struct sizes on 64-bit targets: Layout=320, State=32, Action=64, ChipPlacement=24.
+ * Status: 0 OK, 1 invalid/null/unaligned/overlap/UTF-8/flags/bound,
+ * 3 short output buffer (*out_count / *out_len receives required size; no writes). */
+typedef struct NarwhalReportPanelLayout {
+    double title[4], category[4], box_rect[4];
+    double checks[5][4];
+    double submit[4], status[4];
+} NarwhalReportPanelLayout;
+typedef struct NarwhalReportPanelState {
+    uint32_t focus, flags;
+    int64_t scroll;
+    double goal_x;
+    uint64_t reserved;
+} NarwhalReportPanelState;
+typedef struct NarwhalReportPanelAction {
+    uint32_t code, detail, editor_op, flags;
+    int64_t result_i64, view_rows;
+    double view_line_h, view_x0, view_top, view_width;
+} NarwhalReportPanelAction;
+typedef struct NarwhalReportChipPlacement {
+    uint32_t row, index;
+    double x, width;
+} NarwhalReportChipPlacement;
+uint32_t narwhal_ui_report_panel_abi(void);
+uint32_t narwhal_ui_report_panel_layout_v1(double x0, double y0, double x1,
+    double y1, double scale, NarwhalReportPanelLayout *out_layout,
+    size_t layout_bytes);
+uint32_t narwhal_ui_report_panel_interact_v1(uint32_t op,
+    const NarwhalReportPanelLayout *layout, size_t layout_bytes,
+    NarwhalReportPanelState *state, size_t state_bytes,
+    double x, double y, uint32_t flags, int64_t arg0, int64_t arg1,
+    NarwhalReportPanelAction *out_action, size_t action_bytes);
+uint32_t narwhal_ui_report_panel_chip_rows_v1(double width, double gap,
+    double label_pad, const double *label_widths, size_t label_count,
+    NarwhalReportChipPlacement *out_chips, size_t out_capacity,
+    size_t *out_count);
+uint32_t narwhal_ui_report_panel_text_op_v1(uint32_t op,
+    const uint8_t *input_utf8, size_t input_len,
+    uint8_t *out_utf8, size_t out_capacity, size_t *out_len);
+/* Snap Marker ABI 1 (#822): pane-local physical-pixel cursor snap marker outline
+ * (4 open-box segments / 8 ordered endpoints, zero filled triangles) and label
+ * placement (x + h + 4, y + h - 2). Input=152 bytes, Output=248 bytes on 64-bit.
+ * flags: bit 0=has_snap_pane, bit 1=has_projected_xy; other bits and reserved must be 0.
+ * Writable outputs must not overlap each other or any input buffer.
+ * Status: 0 OK (visible=0 for pane mismatch or projection miss, not an error),
+ * 1 ERR_ARG (zero writes), 3 ERR_SHORT (writes *out_label_needed only; output and
+ * out_label untouched), 4 ERR_OVERFLOW (zero writes). */
+typedef struct NarwhalSnapMarkerInput {
+    int64_t pane_x, pane_y;
+    int64_t snap_pane_x, snap_pane_y;
+    double projected_x, projected_y;
+    double half_size;
+    double outline_color[4];
+    double label_color[4];
+    double label_font_size;
+    uint64_t revision;
+    uint32_t label_font_id;
+    uint32_t flags;
+    uint32_t reserved[2];
+} NarwhalSnapMarkerInput;
+typedef struct NarwhalSnapMarkerOutput {
+    uint64_t revision;
+    uint32_t visible;
+    uint32_t endpoint_count;
+    uint32_t has_label;
+    uint32_t label_font_id;
+    double endpoints[16];
+    double label_baseline[2];
+    double outline_color[4];
+    double label_color[4];
+    double label_font_size;
+    uint64_t label_len;
+} NarwhalSnapMarkerOutput;
+uint32_t narwhal_ui_snap_marker_abi(void);
+uint32_t narwhal_ui_snap_marker_build(
+    const NarwhalSnapMarkerInput *input, size_t input_bytes,
+    const uint8_t *label_utf8, size_t label_len,
+    NarwhalSnapMarkerOutput *output, size_t output_bytes,
+    uint8_t *out_label, size_t out_label_capacity,
+    size_t *out_label_needed);
+/* Picture Ghost Placement ABI 1 (#823): world-space Picture preview quad
+ * corners, two-triangle indices/vertices/UVs, and 8-endpoint outline.
+ * Input=88 bytes, Snapshot=584 bytes on 64-bit targets.
+ * flags: bit 0=has_preview, bit 1=texture_available; other bits & reserved=0.
+ * texture_status: 0=not_applicable (empty), 1=available, 2=unavailable.
+ * Buffers must be non-null, aligned, and non-overlapping.
+ * Status: 0 OK, 1 ERR_ARG, 2 ERR_NONFINITE, 3 ERR_CAPACITY (output too short).
+ * Zero writes to output on any error. */
+typedef struct NarwhalPictureGhostInput {
+    double origin[3];
+    double u[3];
+    double v[3];
+    uint64_t revision;
+    uint32_t flags, reserved;
+} NarwhalPictureGhostInput;
+typedef struct NarwhalPictureGhostSnapshot {
+    uint64_t revision;
+    uint32_t has_preview, texture_status;
+    uint32_t corner_count, triangle_index_count;
+    uint32_t triangle_vertex_count, outline_endpoint_count;
+    uint32_t triangle_indices[6];
+    double corners[4][3];
+    double triangle_vertices[6][3];
+    double triangle_uvs[6][2];
+    double outline_endpoints[8][3];
+} NarwhalPictureGhostSnapshot;
+uint32_t narwhal_ui_picture_ghost_abi(void);
+uint32_t narwhal_ui_picture_ghost_layout(
+    const NarwhalPictureGhostInput *input, size_t input_bytes,
+    NarwhalPictureGhostSnapshot *output, size_t output_bytes);
+/* Preview Pass ABI 1 (#824): ordered world-space stroke geometry (E, D, S) and
+ * layer-colour decision. ColorInput=64 bytes, PolylineSpan=16 bytes,
+ * StrokeOut=56 bytes on 64-bit targets. All buffers are caller-owned, aligned,
+ * and pairwise non-overlapping.
+ * Status: 0 OK, 1 ERR_ARG (zero writes), 3 ERR_SHORT (when output capacity is
+ * too small, writes needed counts to *out_stroke_count/*out_endpoint_count and
+ * leaves out_strokes/out_endpoints untouched). */
+typedef struct NarwhalPreviewColorInput {
+    double theme_wire[3];
+    double operation_color[4];
+    uint8_t layer_rgb[3];
+    uint8_t has_layer_rgb;
+    uint32_t reserved;
+} NarwhalPreviewColorInput;
+typedef struct NarwhalPreviewPolylineSpan {
+    uint32_t kind, point_start, point_count, reserved;
+} NarwhalPreviewPolylineSpan;
+typedef struct NarwhalPreviewStrokeOut {
+    uint32_t kind, endpoint_start, endpoint_count, reserved;
+    double color[4];
+    uint64_t revision;
+} NarwhalPreviewStrokeOut;
+uint32_t narwhal_ui_preview_pass_abi(void);
+uint32_t narwhal_ui_preview_pass_color(
+    const uint8_t *command_kind, size_t command_kind_len,
+    const NarwhalPreviewColorInput *input, size_t input_bytes,
+    double *out_rgba, size_t out_len);
+uint32_t narwhal_ui_preview_pass_build(
+    const uint8_t *command_kind, size_t command_kind_len,
+    const NarwhalPreviewColorInput *color_input, size_t color_input_bytes,
+    uint64_t revision,
+    const NarwhalPreviewPolylineSpan *spans, size_t span_count,
+    const double *points, size_t point_count,
+    NarwhalPreviewStrokeOut *out_strokes, size_t stroke_capacity,
+    size_t *out_stroke_count,
+    double *out_endpoints, size_t endpoint_capacity,
+    size_t *out_endpoint_count);
+/* Grip Visibility ABI 1 (#825): automatic single-selection control-point display,
+ * PointsOff suppression reset, visible-grip pruning, print-pane suppression, and
+ * per-row marker classification. Object/pane IDs are opaque u64 values independent
+ * of display labels. Buffers must be caller-owned, aligned, and output buffers
+ * pairwise non-overlapping with every other buffer.
+ * flags: bit 0=has_pane, bit 1=has_print_pane, bit 2=seed_prev_selection.
+ * row kind: 0=DocumentPoint (DefaultPoint), 1=ControlPoint.
+ * out_row_classes bytes: 0=DefaultPoint (RoundControlPoint), 1=ControlPoint,
+ * 2=ActiveControlPoint (ActivePoint).
+ * Status: 0 OK, 1 ERR_ARG, 2 ERR_STALE (handle/revision), 3 ERR_SHORT (writes
+ * required lengths to *output, leaves all output arrays untouched and state
+ * unmutated), 4 ERR_BOUND, 5 ERR_POISON. */
+typedef struct NarwhalGripKey {
+    uint64_t object_id;
+    uint32_t grip_index;
+    uint32_t reserved;
+} NarwhalGripKey;
+typedef struct NarwhalPointRowInput {
+    uint32_t kind;
+    uint32_t grip_index;
+    uint64_t object_id;
+} NarwhalPointRowInput;
+typedef struct NarwhalGripVisibilityRequest {
+    uint64_t revision;
+    uint64_t pane;
+    uint64_t print_pane;
+    uint32_t flags;
+    uint32_t reserved;
+    const uint64_t *prev_selection_ptr;
+    size_t prev_selection_len;
+    const uint64_t *selection_ptr;
+    size_t selection_len;
+    const uint64_t *explicit_ptr;
+    size_t explicit_len;
+    const uint64_t *suppressed_ptr;
+    size_t suppressed_len;
+    const NarwhalGripKey *selected_grips_ptr;
+    size_t selected_grips_len;
+    const NarwhalPointRowInput *rows_ptr;
+    size_t rows_len;
+    uint64_t *out_shown_ptr;
+    size_t out_shown_cap;
+    uint64_t *out_suppressed_ptr;
+    size_t out_suppressed_cap;
+    NarwhalGripKey *out_retained_grips_ptr;
+    size_t out_retained_grips_cap;
+    uint8_t *out_row_classes_ptr;
+    size_t out_row_classes_cap;
+} NarwhalGripVisibilityRequest;
+typedef struct NarwhalGripVisibilityReply {
+    uint64_t revision;
+    size_t shown_len;
+    size_t suppressed_len;
+    size_t retained_grips_len;
+    size_t row_classes_len;
+    uint32_t print_pane_suppressed;
+    uint32_t reserved;
+} NarwhalGripVisibilityReply;
+uint32_t narwhal_ui_grip_visibility_abi(void);
+uint32_t narwhal_ui_grip_visibility_create(uint64_t *out_handle);
+uint32_t narwhal_ui_grip_visibility_destroy(uint64_t handle);
+uint32_t narwhal_ui_grip_visibility_update(uint64_t handle,
+    const NarwhalGripVisibilityRequest *request, size_t request_bytes,
+    NarwhalGripVisibilityReply *output, size_t output_bytes);
+/* Hover Highlight Snapshot ABI 1 (#826): viewport hover highlight choice
+ * precedence, validity masks, and geometry assembly.
+ * ProjectedPoint=24, Span=8, TargetDesc=24, Request=112, PointSquare=32,
+ * Point2D=16, SnapshotMeta=128 bytes on 64-bit targets.
+ * flags: bit 0=HAS_CHOICE, bit 1=GUIDE_PRESENT; other bits/reserved must be 0.
+ * Buffers must be aligned and pairwise non-overlapping with every output.
+ * Status: 0 OK, 1 ERR_ARG, 2 ERR_STALE, 3 ERR_SHORT (writes required counts
+ * to *out_meta with zero writes to geometry buffers), 4 ERR_BOUND. */
+typedef struct NarwhalHoverProjectedPoint {
+    double x, y;
+    uint32_t valid, reserved;
+} NarwhalHoverProjectedPoint;
+typedef struct NarwhalHoverSpan {
+    uint32_t start, len;
+} NarwhalHoverSpan;
+typedef struct NarwhalHoverTargetDesc {
+    uint32_t point_start, point_count;
+    uint32_t polyline_start, polyline_count;
+    uint32_t triangle_start, triangle_count;
+} NarwhalHoverTargetDesc;
+typedef struct NarwhalHoverRequest {
+    uint64_t revision, min_revision;
+    double color[4];
+    NarwhalHoverTargetDesc choice;
+    NarwhalHoverTargetDesc base;
+    uint32_t ext_ghost_polyline_start, ext_ghost_polyline_count;
+    uint32_t flags, reserved;
+} NarwhalHoverRequest;
+typedef struct NarwhalHoverPointSquare {
+    double x0, y0, x1, y1;
+} NarwhalHoverPointSquare;
+typedef struct NarwhalHoverPoint2D {
+    double x, y;
+} NarwhalHoverPoint2D;
+typedef struct NarwhalHoverSnapshotMeta {
+    uint64_t revision, point_square_count, line_vertex_count, tri_vertex_count;
+    double point_color[4], line_color[4], face_color[4];
+} NarwhalHoverSnapshotMeta;
+uint32_t narwhal_ui_hover_highlight_abi(void);
+uint32_t narwhal_ui_hover_highlight_snapshot(
+    const NarwhalHoverRequest *request, size_t request_bytes,
+    const NarwhalHoverProjectedPoint *projected_points, size_t projected_point_count,
+    const NarwhalHoverSpan *polylines, size_t polyline_count,
+    NarwhalHoverPointSquare *out_point_squares, size_t point_square_capacity,
+    NarwhalHoverPoint2D *out_line_vertices, size_t line_vertex_capacity,
+    NarwhalHoverPoint2D *out_tri_vertices, size_t tri_vertex_capacity,
+    NarwhalHoverSnapshotMeta *out_meta, size_t meta_bytes);
+/* Sweep Marker Draw & Hit ABI 1 (#828): revisioned projected orientation marker
+ * geometry and closed-circle click hit classification.
+ * Request=40 bytes, GuideInput=48 bytes, Reply=32 bytes, DrawItem=120 bytes,
+ * HitRequest=64 bytes, HitReply=16 bytes on 64-bit targets.
+ * GuideInput flags: bit 0=anchor_valid, bit 1=tip_valid; other bits and reserved must be 0.
+ * HitRequest modifiers: bit 0=shift, bit 1=ctrl; other bits and reserved must be 0.
+ * HitReply kind: 0=None, 1=One(index), 2=Overlap, 3=ModifierRefusal.
+ * Status: 0 OK, 1 ERR_ARG, 2 ERR_STALE (unknown handle / stale revision / context mismatch),
+ * 3 ERR_BOUND, 4 ERR_POISON, 5 ERR_SHORT (writes required counts to *out_reply with
+ * revision=0, leaves output arrays untouched, does not mutate handle). */
+typedef struct NarwhalSweepMarkerRequest {
+    double scale;
+    uint64_t pane_id, command_id, guides_revision, view_revision;
+} NarwhalSweepMarkerRequest;
+typedef struct NarwhalSweepMarkerGuideInput {
+    double anchor_x, anchor_y, tip_x, tip_y;
+    uint32_t label_off, label_len, flags, reserved;
+} NarwhalSweepMarkerGuideInput;
+typedef struct NarwhalSweepMarkerReply {
+    uint64_t revision, marker_count, line_vertex_count, labels_byte_len;
+} NarwhalSweepMarkerReply;
+typedef struct NarwhalSweepMarkerDrawItem {
+    uint64_t index;
+    double x, y, dx, dy;
+    double rect[4];
+    double text_x, text_y, text_size, hit_radius;
+    uint32_t label_off, label_len, flags, reserved;
+} NarwhalSweepMarkerDrawItem;
+typedef struct NarwhalSweepMarkerHitRequest {
+    uint64_t snapshot_revision, pane_id, command_id, guides_revision, view_revision;
+    double pointer_x, pointer_y;
+    uint32_t modifiers, reserved;
+} NarwhalSweepMarkerHitRequest;
+typedef struct NarwhalSweepMarkerHitReply {
+    uint32_t kind, reserved;
+    uint64_t index;
+} NarwhalSweepMarkerHitReply;
+uint32_t narwhal_ui_sweep_marker_abi(void);
+uint32_t narwhal_ui_sweep_marker_create(uint64_t *out_handle);
+uint32_t narwhal_ui_sweep_marker_destroy(uint64_t handle);
+uint32_t narwhal_ui_sweep_marker_snapshot(
+    uint64_t handle,
+    const NarwhalSweepMarkerRequest *request, size_t request_bytes,
+    const NarwhalSweepMarkerGuideInput *guides, size_t guide_count,
+    const uint8_t *labels_utf8, size_t labels_len,
+    NarwhalSweepMarkerReply *out_reply, size_t reply_bytes,
+    NarwhalSweepMarkerDrawItem *out_markers, size_t marker_capacity,
+    double *out_lines, size_t line_vertex_capacity,
+    uint8_t *out_labels_utf8, size_t out_labels_capacity);
+uint32_t narwhal_ui_sweep_marker_hit(
+    uint64_t handle,
+    const NarwhalSweepMarkerHitRequest *request, size_t request_bytes,
+    NarwhalSweepMarkerHitReply *out_reply, size_t reply_bytes);
+/* Popup Paint & Workspace Bounds ABI 1 (#829): region-local clipped popup
+ * decoration snapshots, rectangle intersection/translation, and read-only
+ * workspace WINDOW region union. Buffers must be valid, aligned, and pairwise
+ * non-overlapping. Status: 0 OK, 1 ERR_ARG, 2 ERR_STALE, 3 ERR_SHORT (writes
+ * needed counts only, leaving item/text buffers untouched), 4 ERR_BOUND. */
+typedef struct NarwhalWorkspaceRegion {
+    double x, y, width, height;
+    uint32_t is_window, reserved;
+} NarwhalWorkspaceRegion;
+typedef struct NarwhalPopupPaintRequest {
+    uint64_t layout_revision, expected_layout_revision, window_id;
+    double region_bounds[4];
+    double scale, chip_radius;
+    double menu_bg[4], border_strong[4], border[4], accent[4];
+    double text[4], text_muted[4], text_disabled[4], bar_text_strong[4];
+    double danger_normal[4], danger_selected[4];
+} NarwhalPopupPaintRequest;
+typedef struct NarwhalPopupPaintPanel {
+    uint64_t row_start, row_count;
+    int64_t selected;
+    double rect[4], body[4], up[4], down[4];
+    double offset, max_scroll;
+    uint32_t title_off, title_len, flags, reserved;
+} NarwhalPopupPaintPanel;
+typedef struct NarwhalPopupPaintRow {
+    double rect[4];
+    double shortcut_width;
+    uint32_t label_off, label_len, shortcut_off, shortcut_len, flags, reserved;
+} NarwhalPopupPaintRow;
+typedef struct NarwhalPopupPaintItem {
+    uint32_t kind, panel_index;
+    int64_t row_index;
+    double rect[4];
+    double origin[2];
+    double font_size, radius;
+    double color[4], border_color[4];
+    uint32_t text_off, text_len;
+} NarwhalPopupPaintItem;
+uint32_t narwhal_ui_popup_paint_abi(void);
+uint32_t narwhal_ui_popup_rect_intersect(const double *a, const double *b,
+    double *out_rect, uint32_t *out_nonempty);
+uint32_t narwhal_ui_popup_region_rect(const double *rect, const double *origin,
+    double *out_rect);
+uint32_t narwhal_ui_workspace_bounds(const NarwhalWorkspaceRegion *regions,
+    size_t region_count, double *out_rect, uint32_t *out_nonempty);
+uint32_t narwhal_ui_popup_paint_snapshot(
+    const NarwhalPopupPaintRequest *request, size_t request_bytes,
+    const NarwhalPopupPaintPanel *panels, size_t panel_count,
+    const NarwhalPopupPaintRow *rows, size_t row_count,
+    const uint8_t *strings, size_t strings_len,
+    NarwhalPopupPaintItem *out_items, size_t item_capacity,
+    size_t *out_item_count,
+    uint8_t *out_text, size_t text_capacity,
+    size_t *out_text_bytes);
+/* Selection Gesture ABI 1 (#385): selection drag gesture, trim drag sampling
+ * and latch transitions, click-select policy, group candidate collapsing, and
+ * lone-cutter exclusion. Buffers are caller-owned, valid, aligned, and pairwise
+ * non-overlapping. Status 0 OK, 1 INVALID, 3 SHORT. */
+typedef struct NarwhalSelectionDragInput {
+    double start_x, start_y, now_x, now_y;
+    uint32_t op, flags;
+} NarwhalSelectionDragInput;
+typedef struct NarwhalSelectionDragOutput {
+    double min_x, min_y, max_x, max_y;
+    uint32_t is_click, active, has_rect, drag_mode, action, outcome;
+} NarwhalSelectionDragOutput;
+typedef struct NarwhalTrimDragInput {
+    double start_x, start_y, last_x, last_y, now_x, now_y, sample_px;
+    uint32_t op, flags;
+} NarwhalTrimDragInput;
+typedef struct NarwhalTrimSamplePoint {
+    double rx, ry;
+} NarwhalTrimSamplePoint;
+typedef struct NarwhalTrimDragOutput {
+    double min_x, min_y, max_x, max_y;
+    uint64_t sample_count;
+    uint32_t active, next_latched, should_feed, has_rect, drag_mode, reserved;
+} NarwhalTrimDragOutput;
+typedef struct NarwhalClickPolicyInput {
+    double region_x, region_y, rx, ry;
+    uint32_t op, flags;
+    int32_t step_index;
+    uint32_t steps_len, mode, subobject_kind, count_a, count_b;
+} NarwhalClickPolicyInput;
+typedef struct NarwhalClickPolicyOutput {
+    double anchor_x, anchor_y;
+    uint32_t allowed, action, clear_subobjects, fallback_to_object, route, reserved;
+} NarwhalClickPolicyOutput;
+typedef struct NarwhalGroupedCandidateOut {
+    uint32_t target_slot, is_primary, group_size;
+} NarwhalGroupedCandidateOut;
+uint32_t narwhal_ui_selection_gesture_abi(void);
+uint32_t narwhal_ui_selection_drag_eval_v1(
+    const NarwhalSelectionDragInput *input, NarwhalSelectionDragOutput *output);
+uint32_t narwhal_ui_trim_drag_plan_v1(
+    const NarwhalTrimDragInput *input, NarwhalTrimSamplePoint *out_samples,
+    size_t out_capacity, NarwhalTrimDragOutput *out_result);
+uint32_t narwhal_ui_click_policy_v1(
+    const NarwhalClickPolicyInput *input, NarwhalClickPolicyOutput *output);
+uint32_t narwhal_ui_group_candidates_v1(
+    const uint32_t *group_keys, const uint32_t *group_sizes, size_t count,
+    NarwhalGroupedCandidateOut *out_entries, size_t out_capacity,
+    size_t *out_count);
+uint32_t narwhal_ui_trim_excluded_v1(
+    const uint8_t *names, size_t names_len, const uint32_t *offsets,
+    const uint32_t *lens, size_t count, int32_t *out_index);
+/* Layers panel ABI 1 (#374): list layout, bounded scrolling, hit testing,
+ * Unicode casefold filtering, and interaction state machine.
+ * Status: 0 OK, 1 bad descriptor/pointer/alignment/overlap/argument,
+ * 3 short output buffer or bound exceeded. */
+typedef struct NarwhalLayersMetrics {
+    double header_h, row_h, name_col_w, narrow_col_w, search_h, search_pad;
+    uint32_t column_count, reserved;
+} NarwhalLayersMetrics;
+typedef struct NarwhalLayersCell {
+    int64_t index;
+    double rect[4];
+} NarwhalLayersCell;
+typedef struct NarwhalLayersDivider {
+    double x, y0, y1;
+} NarwhalLayersDivider;
+typedef struct NarwhalLayersLayoutRequest {
+    uint32_t op, flags;
+    double body[4];
+    double offset, width;
+    int64_t n_rows, column_index;
+    NarwhalLayersMetrics metrics;
+} NarwhalLayersLayoutRequest;
+typedef struct NarwhalLayersLayoutReply {
+    uint32_t has_search, reserved;
+    double search[4], header[4], viewport[4], list[4], cell_rect[4];
+    double name_col_width, col_x0, col_x1, offset, max_offset, content_extent;
+    uint64_t total, cell_count, divider_count;
+} NarwhalLayersLayoutReply;
+typedef struct NarwhalLayersHitRequest {
+    uint32_t op, flags;
+    double x, y;
+    double box_rect[4];
+    NarwhalLayersMetrics metrics;
+} NarwhalLayersHitRequest;
+typedef struct NarwhalLayersHitReply {
+    uint32_t hit, reserved;
+    int64_t row_index, column_index;
+} NarwhalLayersHitReply;
+typedef struct NarwhalLayersInteractRequest {
+    uint32_t op, flags;
+    int64_t row_index, column_index, row_count, column_count;
+    uint32_t key_kind, reserved;
+    double now, last_click_time;
+    int64_t last_click_row;
+    double double_click_seconds, offset, max_offset, direction, row_h;
+} NarwhalLayersInteractRequest;
+typedef struct NarwhalLayersInteractReply {
+    uint32_t action, flags;
+    double new_last_click_time;
+    int64_t new_last_click_row;
+    double new_offset;
+} NarwhalLayersInteractReply;
+uint32_t narwhal_ui_layers_panel_abi(void);
+uint32_t narwhal_ui_layers_panel_layout(
+    const NarwhalLayersLayoutRequest *request, size_t request_bytes,
+    const int64_t *indices, size_t index_count,
+    NarwhalLayersCell *cells_out, NarwhalLayersCell *hit_cells_out, size_t cell_capacity,
+    NarwhalLayersDivider *dividers_out, size_t divider_capacity,
+    NarwhalLayersLayoutReply *reply_out, size_t reply_bytes);
+uint32_t narwhal_ui_layers_panel_hit(
+    const NarwhalLayersHitRequest *request, size_t request_bytes,
+    const NarwhalLayersCell *cells, size_t cell_count,
+    const NarwhalLayersCell *hit_cells, size_t hit_cell_count,
+    NarwhalLayersHitReply *reply_out, size_t reply_bytes);
+uint32_t narwhal_ui_layers_panel_filter(
+    const uint8_t *query_utf8, size_t query_len,
+    const uint8_t *names_utf8, size_t names_len,
+    const uint64_t *name_offsets, size_t name_count,
+    uint64_t *out_indices, size_t out_capacity, size_t *out_count);
+uint32_t narwhal_ui_layers_panel_interact(
+    const NarwhalLayersInteractRequest *request, size_t request_bytes,
+    NarwhalLayersInteractReply *reply_out, size_t reply_bytes);
 
 #ifdef __cplusplus
 }

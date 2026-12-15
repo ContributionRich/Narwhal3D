@@ -1,6 +1,8 @@
 # MEASURED 2026-12-03: state.py resolve_command (AST-extracted, exec'd verbatim) over the live registry.
 # typed (escaped)<TAB>resolved key or -
 # 2026-12-10: ah, hv, ma and mh re-derived with MatchCrvDir registered (its name joins the fuzzy candidates); the native resolver is now the only implementation.
+# 2026-12-11: dy, uy, pramid and prmd re-derived with TruncatedPyramid registered (its name joins the fuzzy candidates, making those four ambiguous).
+# 2026-12-11: in re-derived with IncrementalSave registered (alphabetically first prefix match before insertknot).
 a	addtogroup
 b	blendcrv
 c	cageedit
@@ -34,7 +36,7 @@ ad	addtogroup
 ae	-
 af	-
 ag	-
-ah	matchcrvdir
+ah	-
 ai	-
 aj	-
 ak	snaptolocked
@@ -129,7 +131,7 @@ du	dupborder
 dv	-
 dw	hideswap
 dx	-
-dy	setdisplaymode
+dy	-
 dz	-
 ea	-
 eb	-
@@ -248,7 +250,7 @@ ij	-
 ik	insertknot
 il	-
 im	import
-in	insertknot
+in	incrementalsave
 io	-
 ip	-
 iq	-
@@ -320,7 +322,7 @@ ld	-
 le	length
 lf	-
 lg	-
-lh	length
+lh	-
 li	line
 lj	-
 lk	-
@@ -372,7 +374,7 @@ nd	-
 ne	new
 nf	-
 ng	-
-nh	length
+nh	-
 ni	-
 nj	-
 nk	-
@@ -424,11 +426,11 @@ pd	-
 pe	-
 pf	-
 pg	-
-ph	sphere
+ph	-
 pi	picture
 pj	-
 pk	snaptolocked
-pl	planarsrf
+pl	plan
 pm	-
 pn	-
 po	point
@@ -571,7 +573,7 @@ uu	-
 uv	-
 uw	-
 ux	-
-uy	curvethroughpolyline
+uy	-
 uz	-
 va	-
 vb	-
@@ -781,7 +783,7 @@ cne	-
 rectangl	rectangle
 rctangle	rectangle
 rcage	rectangle
-plan	planarsrf
+plan	plan
 pane	-
 pae	-
 ellips	ellipse
@@ -1180,6 +1182,9 @@ etrudesrf	extrudesrf
 extrudecrvtapere	extrudecrvtapered
 etrudecrvtapered	extrudecrvtapered
 etuertprd	extrudecrvtapered
+extrudecrvtopoin	extrudecrvtopoint
+etrudecrvtopoint	extrudecrvtopoint
+etuertpit	extrudecrvtopoint
 shel	shell
 sell	sellast
 sel	selall
@@ -1230,8 +1235,8 @@ tuctdoe	truncatedcone
 tub	tube
 tbe	-
 pyrami	pyramid
-pramid	pyramid
-prmd	pyramid
+pramid	-
+prmd	-
 srfp	srfpt
 sfpt	-
 sft	-

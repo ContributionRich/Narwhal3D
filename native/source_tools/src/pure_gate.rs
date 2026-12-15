@@ -827,6 +827,7 @@ pub fn step(
                 "offset_fit" => "PURE_CORE_OFFSET_FIT_PROBE",
                 "surface_offset" => "PURE_CORE_SURFACE_OFFSET_PROBE",
                 "surface_grid" => "PURE_CORE_SURFACE_GRID_PROBE",
+                "surface_samples" => "PURE_CORE_SURFACE_SAMPLES_PROBE",
                 "surface_display" => "PURE_CORE_SURFACE_DISPLAY_PROBE",
                 "svg_unit" => "PURE_CORE_SVG_UNIT_PROBE",
                 "dxf_approx" => "PURE_CORE_DXF_APPROX_PROBE",
@@ -907,6 +908,7 @@ pub fn dispatch(request: &Value, public: &Value) -> Result<Value, String> {
                 "planar_area",
                 "surface_offset",
                 "surface_grid",
+                "surface_samples",
                 "surface_display",
                 "svg_unit",
                 "adapter",
@@ -975,30 +977,186 @@ fn python_top_level_def_body<'a>(source: &'a str, name: &str) -> Result<Vec<&'a 
     Ok(body)
 }
 
+/// The code of a Python source with every comment and every string literal's
+/// contents replaced by spaces. Line breaks and byte offsets are kept, so the
+/// line-structured checks below still see the same lines; only text that the
+/// Python AST would not parse as code (comments, literal contents) disappears.
+/// This replaces the AST view the admission contract used before, so a call
+/// written only in a comment or a string is never admitted as a consumer.
+pub fn python_code_only(source: &str) -> String {
+    let b = source.as_bytes();
+    let mut out = b.to_vec();
+    let blank = |out: &mut Vec<u8>, i: usize| {
+        if out[i] != b'\n' && out[i] != b'\r' {
+            out[i] = b' ';
+        }
+    };
+    let mut i = 0;
+    while i < b.len() {
+        let c = b[i];
+        if c == b'#' {
+            while i < b.len() && b[i] != b'\n' {
+                blank(&mut out, i);
+                i += 1;
+            }
+            continue;
+        }
+        if c == b'\'' || c == b'"' {
+            // Prefix letters (r, b, f, u and pairs) directly before the quote.
+            let mut p = i;
+            while p > 0 && b"rRbBfFuU".contains(&b[p - 1]) {
+                p -= 1;
+            }
+            let prefix_ok = p == 0 || !(b[p - 1].is_ascii_alphanumeric() || b[p - 1] == b'_');
+            let raw = prefix_ok && b[p..i].iter().any(|x| *x == b'r' || *x == b'R');
+            let triple = i + 2 < b.len() && b[i + 1] == c && b[i + 2] == c;
+            let open = if triple { 3 } else { 1 };
+            let mut j = i + open;
+            loop {
+                if j >= b.len() {
+                    break;
+                }
+                if b[j] == b'\\' && !raw {
+                    blank(&mut out, j);
+                    if j + 1 < b.len() {
+                        blank(&mut out, j + 1);
+                    }
+                    j += 2;
+                    continue;
+                }
+                if b[j] == b'\\' && raw && j + 1 < b.len() && b[j + 1] == c {
+                    // A raw literal still cannot end on an escaped quote.
+                    blank(&mut out, j);
+                    blank(&mut out, j + 1);
+                    j += 2;
+                    continue;
+                }
+                if triple {
+                    if j + 2 < b.len() && b[j] == c && b[j + 1] == c && b[j + 2] == c {
+                        j += 3;
+                        break;
+                    }
+                } else if b[j] == c || b[j] == b'\n' {
+                    j += 1;
+                    break;
+                }
+                blank(&mut out, j);
+                j += 1;
+            }
+            i = j;
+            continue;
+        }
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn is_ident_start(b: u8) -> bool {
+    b.is_ascii_alphabetic() || b == b'_'
+}
+
+fn is_ident(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
+}
+
+/// Every identifier token of Python code (run `python_code_only` first).
+fn python_identifiers(code: &str) -> BTreeSet<&str> {
+    let b = code.as_bytes();
+    let mut out = BTreeSet::new();
+    let mut i = 0;
+    while i < b.len() {
+        if is_ident_start(b[i]) && (i == 0 || !is_ident(b[i - 1])) {
+            let s = i;
+            while i < b.len() && is_ident(b[i]) {
+                i += 1;
+            }
+            out.insert(&code[s..i]);
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
+/// The `(name, attribute)` pairs of every call `name.attribute(...)` in Python
+/// code (run `python_code_only` first) whose receiver is a bare name, as the
+/// AST `Call(func=Attribute(value=Name))` contract required: a renamed
+/// `name.unused_attribute(` call or an `obj.name.attribute(` chain is not one.
+pub fn python_attribute_calls(code: &str) -> BTreeSet<(String, String)> {
+    let b = code.as_bytes();
+    let skip_ws = |mut k: usize| {
+        while k < b.len() && matches!(b[k], b' ' | b'\t' | b'\n' | b'\r' | b'\\') {
+            k += 1;
+        }
+        k
+    };
+    let mut out = BTreeSet::new();
+    let mut i = 0;
+    while i < b.len() {
+        if !(is_ident_start(b[i]) && (i == 0 || !is_ident(b[i - 1]))) {
+            i += 1;
+            continue;
+        }
+        let s = i;
+        while i < b.len() && is_ident(b[i]) {
+            i += 1;
+        }
+        let name = &code[s..i];
+        let mut back = s;
+        while back > 0 && matches!(b[back - 1], b' ' | b'\t' | b'\n' | b'\r' | b'\\') {
+            back -= 1;
+        }
+        if back > 0 && b[back - 1] == b'.' {
+            continue;
+        }
+        let dot = skip_ws(i);
+        if dot >= b.len() || b[dot] != b'.' {
+            continue;
+        }
+        let a = skip_ws(dot + 1);
+        if a >= b.len() || !is_ident_start(b[a]) {
+            continue;
+        }
+        let mut e = a;
+        while e < b.len() && is_ident(b[e]) {
+            e += 1;
+        }
+        let paren = skip_ws(e);
+        if paren < b.len() && b[paren] == b'(' {
+            out.insert((name.to_owned(), code[a..e].to_owned()));
+        }
+    }
+    out
+}
+
 /// Verifies `launch/check_native.py` startup admission contracts without importing
 /// developer scripts or test helpers.
 pub fn verify_startup_admission_source(source: &str) -> Result<(), String> {
     if source.contains("check_pure_core") {
         return Err("startup admission must not reference check_pure_core".into());
     }
-    for raw in source.lines() {
-        let trimmed = raw.trim_start();
-        if trimmed.starts_with("from scripts.")
-            || trimmed.starts_with("from scripts ")
-            || trimmed.starts_with("from spike.")
-            || trimmed.starts_with("from spike ")
-        {
-            return Err(format!(
-                "startup admission must not import developer scripts or tests: {trimmed}"
-            ));
+    let code = python_code_only(source);
+    for (raw, line) in source.lines().zip(code.lines()) {
+        let mut words = line.split_whitespace();
+        if words.next() == Some("from") {
+            if let Some(module) = words.next() {
+                let root = module.split('.').next().unwrap_or("");
+                if root == "scripts" || root == "spike" {
+                    return Err(format!(
+                        "startup admission must not import developer scripts or tests: {}",
+                        raw.trim()
+                    ));
+                }
+            }
         }
     }
-    let check_body = python_top_level_def_body(source, "check")?;
+    let check_body = python_top_level_def_body(&code, "check")?;
     let mut top_calls = Vec::new();
     for line in &check_body {
         if let Some(rest) = line.strip_prefix("    ") {
             if !rest.starts_with(' ') && !rest.starts_with('#') {
                 if let Some((callee, _)) = rest.split_once('(') {
+                    let callee = callee.trim_end();
                     if !callee.is_empty()
                         && callee
                             .bytes()
@@ -1025,7 +1183,8 @@ pub fn verify_startup_admission_source(source: &str) -> Result<(), String> {
             ));
         }
     }
-    let geom_body = python_top_level_def_body(source, "check_geometry_consumers")?.join("\n");
+    let geom_code = python_top_level_def_body(&code, "check_geometry_consumers")?.join("\n");
+    let geom_names = python_identifiers(&geom_code);
     for symbol in [
         "join_exact_available",
         "join_breps",
@@ -1034,32 +1193,36 @@ pub fn verify_startup_admission_source(source: &str) -> Result<(), String> {
         "face_types",
         "volume",
     ] {
-        if !geom_body.contains(symbol) {
+        if !geom_names.contains(symbol) {
             return Err(format!(
                 "startup geometry admission missing required call: {symbol}"
             ));
         }
     }
-    if geom_body.contains("test_join") {
+    let geom_raw = python_top_level_def_body(source, "check_geometry_consumers")?.join("\n");
+    if geom_raw.contains("test_join") {
         return Err("startup geometry admission must not call test_join".into());
     }
-    if source.contains("dxf_reader.read_dxf(") {
+    let calls = python_attribute_calls(&code);
+    if source.contains("dxf_reader.read_dxf(")
+        || calls.contains(&("dxf_reader".to_owned(), "read_dxf".to_owned()))
+    {
         return Err("startup admission must not call legacy dxf_reader.read_dxf".into());
     }
-    for call in [
-        "native_tessellate.ear_clip(",
-        "native_tessellate.signed_area(",
-        "native_bspline.control_point_curve_polyline(",
-        "native_preview.rectangle(",
-        "native_preview.ring(",
-        "native_dxf_reader.decode_dxf(",
-        "native_nearest.PackedCurve(",
-        "native_nearest.search(",
-        "native_nearest.pack(",
+    for (module, method) in [
+        ("native_tessellate", "ear_clip"),
+        ("native_tessellate", "signed_area"),
+        ("native_bspline", "control_point_curve_polyline"),
+        ("native_preview", "rectangle"),
+        ("native_preview", "ring"),
+        ("native_dxf_reader", "decode_dxf"),
+        ("native_nearest", "PackedCurve"),
+        ("native_nearest", "search"),
+        ("native_nearest", "pack"),
     ] {
-        if !source.contains(call) {
+        if !calls.contains(&(module.to_owned(), method.to_owned())) {
             return Err(format!(
-                "startup admission missing direct runtime consumer call: {call}"
+                "startup admission missing direct runtime consumer call: {module}.{method}("
             ));
         }
     }

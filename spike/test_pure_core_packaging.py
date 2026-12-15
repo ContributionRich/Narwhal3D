@@ -60,9 +60,12 @@ ROUND24_NATIVE_FILES = {
 ROUND24_MODULES = {"native/pure_core/src/preview_primitives.rs"}
 
 
-POLYLINE_EXPORTS = ("narwhal_pure_core_curve_curve_record_hits", "narwhal_pure_core_nearest_on_polyline", "narwhal_pure_core_polyline_samples", "narwhal_pure_core_polycurve_samples", "narwhal_pure_core_remove_join_cv_v1",
+POLYLINE_EXPORTS = ("narwhal_pure_core_curve_curve_record_hits", "narwhal_pure_core_nearest_on_polyline", "narwhal_pure_core_line_samples", "narwhal_pure_core_polyline_samples", "narwhal_pure_core_polycurve_samples", "narwhal_pure_core_brep_edge_samples", "narwhal_pure_core_remove_join_cv_v1",
                     "narwhal_pure_core_offset_fit", "narwhal_pure_core_surface_offset", "narwhal_pure_core_surface_grid", "narwhal_pure_core_surface_display_params", "narwhal_pure_core_dxf_approx_points", "narwhal_pure_core_planar_area_centroid",
-                    "narwhal_pure_core_curve_plane_v1", "narwhal_pure_core_closed_curve_area_v1", "narwhal_pure_core_combine_centroids_v1", "narwhal_pure_core_angle_between_v1")
+                    "narwhal_pure_core_curve_plane_v1", "narwhal_pure_core_closed_curve_area_v1", "narwhal_pure_core_combine_centroids_v1", "narwhal_pure_core_angle_between_v1",
+                    "narwhal_pure_core_divide_abi_version", "narwhal_pure_core_divide_polyline_v1",
+                    "narwhal_pure_core_sweep_rail_stations_v1", "narwhal_pure_core_sweep1_frames_v1", "narwhal_pure_core_sweep2_frames_v1",
+                    "narwhal_pure_core_conic_net_v1")
 
 
 def pe_fixture(*, parser_abi=2, missing="", svg_abi=14, alias_abi=1, dxf_abi=2, reader_abi=1):
@@ -225,7 +228,8 @@ class PackageTests(unittest.TestCase):
                                   "narwhal_pure_core_coords_owned_abi1": 1,
                                   "narwhal_pure_core_svgpath_owned_version": 14, "narwhal_pure_core_alias_identity": 1,
                           "narwhal_pure_core_dxf_owned_abi_version": 2,
-                          "narwhal_pure_core_dxf_reader24_abi_version": 1})
+                          "narwhal_pure_core_dxf_reader24_abi_version": 1,
+                          "narwhal_pure_core_divide_abi_version": 1})
             with patch.object(sys, "platform", "win32"), patch.object(win_verify, "probe_pure_core_parser", side_effect=ValueError("semantic mutant")):
                 with self.assertRaisesRegex(win_verify.VerificationError, "semantic mutant"):
                     win_verify.pure_core_record(Path("core.dll"))

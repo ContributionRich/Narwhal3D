@@ -458,11 +458,25 @@ fn check_round20_closure(root: &Path, meta: &Value, public: &Value) -> Result<()
     if closure.into_iter().collect::<BTreeSet<_>>() != expected_files {
         return Err("RUST_INTEGRATION_FILES closure mismatch".into());
     }
+    // Derived from the tree, never pinned: one suite per
+    // native/pure_core/tests/*.rs, each listed once.
     let suites = strings(&meta["RUST_INTEGRATION_SUITES"]);
-    if suites.len() != 67 {
+    let unique: BTreeSet<String> = suites.iter().cloned().collect();
+    if unique.len() != suites.len() {
+        return Err("RUST_INTEGRATION_SUITES lists a suite twice".into());
+    }
+    let on_disk: BTreeSet<String> = fs::read_dir(root.join("native/pure_core/tests"))
+        .map_err(|e| e.to_string())?
+        .filter_map(|entry| {
+            let path = entry.ok()?.path();
+            (path.extension()? == "rs").then(|| path.file_stem()?.to_str().map(str::to_owned))?
+        })
+        .collect();
+    if unique != on_disk {
         return Err(format!(
-            "expected 67 integration suites, got {}",
-            suites.len()
+            "RUST_INTEGRATION_SUITES differs from native/pure_core/tests/*.rs: listed-only {:?}, disk-only {:?}",
+            unique.difference(&on_disk).collect::<Vec<_>>(),
+            on_disk.difference(&unique).collect::<Vec<_>>()
         ));
     }
     for suite in [
@@ -475,6 +489,9 @@ fn check_round20_closure(root: &Path, meta: &Value, public: &Value) -> Result<()
         "options29_prompt",
         "options29_prompt_ffi",
         "options29_registration",
+        "options_coerce_prompt",
+        "preview_compute_truncatedcone",
+        "preview_compute_tube",
     ] {
         if !suites.iter().any(|s| s == suite) {
             return Err(format!("missing integration suite: {suite}"));
@@ -516,6 +533,23 @@ fn round20_public_closure_retains_host_suites() {
             "host omission survived: {host}"
         );
     }
+    let listed = strings(&meta["RUST_INTEGRATION_SUITES"]);
+    let mut doubled = meta.clone();
+    doubled["RUST_INTEGRATION_SUITES"] = json!(listed
+        .iter()
+        .cloned()
+        .chain(std::iter::once(listed[0].clone()))
+        .collect::<Vec<_>>());
+    assert!(
+        check_round20_closure(&root, &doubled, &public).is_err(),
+        "duplicate suite survived"
+    );
+    let mut dropped = meta.clone();
+    dropped["RUST_INTEGRATION_SUITES"] = json!(listed[1..].to_vec());
+    assert!(
+        check_round20_closure(&root, &dropped, &public).is_err(),
+        "unlisted on-disk suite survived"
+    );
 }
 
 fn check_round22_obj_routes(
@@ -625,7 +659,7 @@ fn check_round23_closure(
     let native_files: BTreeSet<String> = strings(&public["NATIVE_FILES"]).into_iter().collect();
     for path in ROUND23_NATIVE_FILES {
         if !closure.contains(*path) || !native_files.contains(*path) {
-            return Err(format!("missing Round 23 native file: {path}"));
+            return Err(format!("missing ROUND23 native file: {path}"));
         }
     }
     let suites: BTreeSet<String> = strings(&meta["RUST_INTEGRATION_SUITES"])
@@ -639,7 +673,7 @@ fn check_round23_closure(
         "encoder_legacy_abi",
     ] {
         if !suites.contains(suite) {
-            return Err(format!("missing Round 23 suite: {suite}"));
+            return Err(format!("missing ROUND23 suite: {suite}"));
         }
     }
     let pytests: BTreeSet<String> = strings(&meta["PURE_CORE_PYTESTS"]).into_iter().collect();
@@ -649,7 +683,7 @@ fn check_round23_closure(
         "spike/test_native_admission_owned.py",
     ] {
         if !pytests.contains(host) || !test_files.contains(host) {
-            return Err(format!("missing Round 23 host: {host}"));
+            return Err(format!("missing ROUND23 host: {host}"));
         }
     }
     for module in [
@@ -657,7 +691,7 @@ fn check_round23_closure(
         "narwhal3d/native_vector_export.py",
     ] {
         if !narwhal_files.iter().any(|p| p == module) {
-            return Err(format!("missing Round 23 module: {module}"));
+            return Err(format!("missing ROUND23 module: {module}"));
         }
     }
     if meta["PURE_CORE_RETIREMENT_IDENTITY"]["retirement_abi"] != 26 {
@@ -668,7 +702,7 @@ fn check_round23_closure(
         .collect();
     for name in ROUND23_ADDED_EXPORTS {
         if !exports.contains(*name) {
-            return Err(format!("missing Round 23 export: {name}"));
+            return Err(format!("missing ROUND23 export: {name}"));
         }
     }
     Ok(())
@@ -786,12 +820,12 @@ fn check_round24_closure(
         .collect();
     for path in ROUND24_NATIVE_FILES {
         if !closure.contains(*path) || !native_files.contains(*path) {
-            return Err(format!("missing Round 24 native file: {path}"));
+            return Err(format!("missing ROUND24 native file: {path}"));
         }
     }
     for module in ROUND24_MODULES {
         if !native_files.contains(*module) || !required_modules.contains(*module) {
-            return Err(format!("missing Round 24 required module: {module}"));
+            return Err(format!("missing ROUND24 required module: {module}"));
         }
     }
     let suites: BTreeSet<String> = strings(&meta["RUST_INTEGRATION_SUITES"])
@@ -799,7 +833,7 @@ fn check_round24_closure(
         .collect();
     for suite in ["earclip24_golden", "preview24_golden", "dxf_reader24"] {
         if !suites.contains(suite) {
-            return Err(format!("missing Round 24 suite: {suite}"));
+            return Err(format!("missing ROUND24 suite: {suite}"));
         }
     }
     let pytests: BTreeSet<String> = strings(&meta["PURE_CORE_PYTESTS"]).into_iter().collect();
@@ -809,7 +843,7 @@ fn check_round24_closure(
         "spike/test_dxf_reader24_boundaries.py",
     ] {
         if !pytests.contains(host) || !test_files.contains(host) {
-            return Err(format!("missing Round 24 host: {host}"));
+            return Err(format!("missing ROUND24 host: {host}"));
         }
     }
     if !test_files.contains("spike/dxf_reader24_fixtures.py") {
@@ -821,7 +855,7 @@ fn check_round24_closure(
         "narwhal3d/dxf_reader.py",
     ] {
         if !narwhal_files.iter().any(|p| p == module) {
-            return Err(format!("missing Round 24 Python module: {module}"));
+            return Err(format!("missing ROUND24 Python module: {module}"));
         }
     }
     let exports: BTreeSet<String> = strings(&meta["PURE_CORE_RETIREMENT_EXPORTS"])
@@ -1018,7 +1052,7 @@ fn startup_admission_source_guards_and_mutations() {
         );
     }
 
-    // Removing any Round 24 or nearest direct runtime consumer must fail.
+    // Removing any ROUND24 or nearest direct runtime consumer must fail.
     for call in [
         "native_tessellate.ear_clip",
         "native_tessellate.signed_area",
@@ -1037,6 +1071,55 @@ fn startup_admission_source_guards_and_mutations() {
             "removed runtime consumer survived: {call}"
         );
     }
+
+    // A consumer that survives only as text is not a call: renaming the real call
+    // while the original spelling remains in a comment, a string, a docstring or
+    // behind another receiver must still fail (the former AST `Call` contract).
+    for call in [
+        "native_tessellate.ear_clip",
+        "native_bspline.control_point_curve_polyline",
+        "native_preview.rectangle",
+        "native_dxf_reader.decode_dxf",
+        "native_nearest.search",
+    ] {
+        let renamed = source.replace(call, &call.replacen('.', ".unused_", 1));
+        for decoy in [
+            format!("\n# {call}(\n"),
+            format!("\n_DECOY = '{call}('\n"),
+            format!("\n_DECOY = \"\"\"\n{call}(\n\"\"\"\n"),
+            format!("\n_DECOY = rb'{call}('\n"),
+            format!("\nholder.{call}()\n"),
+        ] {
+            let mut mutated = renamed.clone();
+            mutated.push_str(&decoy);
+            assert!(
+                gate::verify_startup_admission_source(&mutated).is_err(),
+                "text-only consumer was admitted: {decoy:?}"
+            );
+        }
+    }
+
+    // Developer imports stay refused however the whitespace is written.
+    for forbidden in [
+        "\nfrom  scripts import x\n",
+        "\nfrom\tspike.helper import y\n",
+    ] {
+        let mut mutated = source.clone();
+        mutated.push_str(forbidden);
+        assert!(
+            gate::verify_startup_admission_source(&mutated).is_err(),
+            "forbidden startup import survived: {forbidden:?}"
+        );
+    }
+
+    // Formatting is not semantics: a real call written with extra spaces is
+    // still the required consumer.
+    let spaced = source.replacen(
+        "native_preview.rectangle(",
+        "native_preview . rectangle (",
+        1,
+    );
+    gate::verify_startup_admission_source(&spaced).unwrap();
 
     // Removing any exact Join geometry symbol or reintroducing test_join must fail.
     for sym in [

@@ -100,3 +100,118 @@ extern "C" std::int32_t narwhal_occt_adapter_replay_draft(
     return kOk;
   });
 }
+
+// OURS: Tapered extrusion with Corners=Smooth (G2 degree-5 Bezier corner blends).
+// `corner_poles` carries `corner_count` corners, each 36 doubles: 6 base poles (18 doubles)
+// followed by 6 top poles (18 doubles). Builds degree-(5, 1) BSpline corner faces and planar
+// tapered side faces, plus planar base/top caps when `solid == 1`, sewn into an airtight solid.
+extern "C" std::int32_t narwhal_occt_adapter_replay_draft_smooth(
+    void* const context, const double* const corner_poles, const std::size_t corner_count,
+    const std::uint32_t solid) noexcept {
+  if (corner_poles == nullptr || corner_count < 3 || solid > 1) {
+    return kInvalidArgument;
+  }
+  return replay_guard(context, [&](RecipeReplay& replay) {
+    auto pt = [&](const std::size_t corner, const std::size_t slot) -> gp_Pnt {
+      const double* const p = corner_poles + (corner * 36 + slot * 3);
+      return gp_Pnt(p[0], p[1], p[2]);
+    };
+
+    TColStd_Array1OfReal knots_u(1, 2);
+    knots_u.SetValue(1, 0.0);
+    knots_u.SetValue(2, 1.0);
+    TColStd_Array1OfInteger mults_u(1, 2);
+    mults_u.SetValue(1, 6);
+    mults_u.SetValue(2, 6);
+    TColStd_Array1OfReal knots_v(1, 2);
+    knots_v.SetValue(1, 0.0);
+    knots_v.SetValue(2, 1.0);
+    TColStd_Array1OfInteger mults_v(1, 2);
+    mults_v.SetValue(1, 2);
+    mults_v.SetValue(2, 2);
+
+    BRepBuilderAPI_Sewing sew(1e-6);
+    BRepBuilderAPI_MakeWire base_wire;
+    BRepBuilderAPI_MakeWire top_wire;
+
+    for (std::size_t i = 0; i < corner_count; ++i) {
+      const std::size_t next = (i + 1) % corner_count;
+
+      TColgp_Array2OfPnt surf_poles(1, 6, 1, 2);
+      TColgp_Array1OfPnt base_curve_poles(1, 6);
+      TColgp_Array1OfPnt top_curve_poles(1, 6);
+      for (int k = 0; k < 6; ++k) {
+        const gp_Pnt bp = pt(i, static_cast<std::size_t>(k));
+        const gp_Pnt tp = pt(i, static_cast<std::size_t>(6 + k));
+        surf_poles.SetValue(k + 1, 1, bp);
+        surf_poles.SetValue(k + 1, 2, tp);
+        base_curve_poles.SetValue(k + 1, bp);
+        top_curve_poles.SetValue(k + 1, tp);
+      }
+
+      const Handle(Geom_BSplineSurface) blend_surf =
+          new Geom_BSplineSurface(surf_poles, knots_u, knots_v, mults_u, mults_v, 5, 1);
+      BRepBuilderAPI_MakeFace make_blend(blend_surf, 1e-6);
+      if (!make_blend.IsDone()) return kKernelFailure;
+      sew.Add(make_blend.Face());
+
+      const Handle(Geom_BSplineCurve) base_blend_crv =
+          new Geom_BSplineCurve(base_curve_poles, knots_u, mults_u, 5);
+      const Handle(Geom_BSplineCurve) top_blend_crv =
+          new Geom_BSplineCurve(top_curve_poles, knots_u, mults_u, 5);
+      BRepBuilderAPI_MakeEdge base_blend_edge(base_blend_crv);
+      BRepBuilderAPI_MakeEdge top_blend_edge(top_blend_crv);
+      if (!base_blend_edge.IsDone() || !top_blend_edge.IsDone()) return kKernelFailure;
+      base_wire.Add(base_blend_edge.Edge());
+      top_wire.Add(top_blend_edge.Edge());
+
+      const gp_Pnt b0 = pt(i, 5);
+      const gp_Pnt b1 = pt(next, 0);
+      const gp_Pnt t1 = pt(next, 6);
+      const gp_Pnt t0 = pt(i, 11);
+      BRepBuilderAPI_MakeEdge e_bot(b0, b1);
+      BRepBuilderAPI_MakeEdge e_right(b1, t1);
+      BRepBuilderAPI_MakeEdge e_top(t1, t0);
+      BRepBuilderAPI_MakeEdge e_left(t0, b0);
+      if (!e_bot.IsDone() || !e_right.IsDone() || !e_top.IsDone() || !e_left.IsDone()) {
+        return kKernelFailure;
+      }
+      BRepBuilderAPI_MakeWire side_wire(e_bot.Edge(), e_right.Edge(), e_top.Edge(), e_left.Edge());
+      if (!side_wire.IsDone()) return kKernelFailure;
+      BRepBuilderAPI_MakeFace make_side(side_wire.Wire(), true);
+      if (!make_side.IsDone()) return kKernelFailure;
+      sew.Add(make_side.Face());
+
+      BRepBuilderAPI_MakeEdge base_line_edge(b0, b1);
+      BRepBuilderAPI_MakeEdge top_line_edge(t0, t1);
+      if (!base_line_edge.IsDone() || !top_line_edge.IsDone()) return kKernelFailure;
+      base_wire.Add(base_line_edge.Edge());
+      top_wire.Add(top_line_edge.Edge());
+    }
+
+    if (solid == 1) {
+      if (!base_wire.IsDone() || !top_wire.IsDone()) return kKernelFailure;
+      BRepBuilderAPI_MakeFace make_base(base_wire.Wire(), true);
+      BRepBuilderAPI_MakeFace make_top(top_wire.Wire(), true);
+      if (!make_base.IsDone() || !make_top.IsDone()) return kKernelFailure;
+      sew.Add(make_base.Face());
+      sew.Add(make_top.Face());
+    }
+
+    sew.Perform();
+    TopoDS_Shape result = sew.SewedShape();
+    if (solid == 1) {
+      if (result.ShapeType() != TopAbs_SHELL || sew.NbFreeEdges() != 0) {
+        return kKernelFailure;
+      }
+      BRepBuilderAPI_MakeSolid make_solid(TopoDS::Shell(result));
+      if (!make_solid.IsDone()) return kKernelFailure;
+      ShapeFix_Solid fixer(make_solid.Solid());
+      fixer.Perform();
+      result = fixer.Solid();
+    }
+    if (!BRepCheck_Analyzer(result).IsValid()) return kKernelFailure;
+    replay.stack.push_back(result);
+    return kOk;
+  });
+}

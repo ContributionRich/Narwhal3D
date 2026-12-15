@@ -17,10 +17,7 @@
       "spike/test_numparse_owned.py",
       "spike/test_pure_core_packaging.py",
       "spike/test_native_calc.py",
-      "spike/test_aci_colors.py",
-      "spike/test_printwidths_contract.py",
       "spike/test_printwidths_owned.py",
-      "spike/test_unitformat_contract.py",
       "spike/test_unitformat_owned.py",
       "spike/portfolio_review/test_metadata.py",
       "spike/test_native_bearing.py",
@@ -40,12 +37,8 @@
       "spike/test_catenary.py",
       "spike/test_catenary_owned.py",
       "spike/test_native_intersect.py",
-      "spike/test_pure_core_nurbs_record_gate.py",
-      "spike/test_pure_core_line_samples_gate.py",
       "spike/test_line_samples.py",
-      "spike/test_pure_core_polyline_samples_gate.py",
       "spike/test_polyline_samples.py",
-      "spike/test_pure_core_polycurve_samples_gate.py",
       "spike/test_polycurve_samples.py",
       "spike/test_offset_fit.py",
       "spike/test_planar_area.py",
@@ -58,7 +51,6 @@
       "spike/test_preview24_boundaries.py",
       "spike/test_native_tessellate.py",
       "spike/test_native_unit_table.py",
-      "spike/test_unit_table_owned.py",
       "spike/test_unit_ops_owned.py",
       "spike/test_native_nearest.py",
       "spike/test_rebuild_performance.py",
@@ -120,6 +112,16 @@
       "encoder_legacy_abi",
       "earclip24_golden",
       "preview24_golden",
+      "preview_compute_array",
+      "preview_compute_extrudesrf",
+      "preview_compute_truncatedcone",
+      "preview_compute_pyramid",
+      "preview_compute_curve",
+      "preview_compute_tube",
+      "preview_compute_extrudecrv",
+      "preview_compute_sphere",
+      "preview_compute_angle",
+      "preview_compute_picture",
       "dxf_reader24",
       "dxf_legacy_abi",
       "nearest25_golden",
@@ -131,6 +133,7 @@
       "options29_prompt",
       "options29_prompt_ffi",
       "options29_registration",
+      "options_coerce_prompt",
       "pickconstraint_host_cases",
       "nearest_host_cases",
       "curvex_host_cases",
@@ -142,7 +145,38 @@
       "surface_records_frozen",
       "dxf_approx_frozen",
       "loft_alignment_frozen",
-      "planar_area_host_cases"
+      "display_record_frozen",
+      "curvex_arc_frozen",
+      "arclength_record_frozen",
+      "planar_area_host_cases",
+      "aci_colors_host_cases",
+      "metadata_host_cases",
+      "printwidths_host_cases",
+      "line_samples_host_cases",
+      "nurbs_record_host_cases",
+      "preview_compute_polycurve_stitch",
+      "preview_compute_exact_admission",
+      "preview_compute_srfpt",
+      "preview_compute_torus",
+      "preview_compute_cone",
+      "preview_compute_arraypolar",
+      "preview_compute_revolve",
+      "preview_compute_rotate3d",
+      "preview_compute_catenary",
+      "preview_compute_polyhedron_winding",
+      "preview_compute_affine_coordination",
+      "preview_compute_coil",
+      "surface_samples_v1",
+      "preview_compute_plane_loop_projection",
+      "preview_compute_display_piece_needs",
+      "preview_compute_extrusion_canonical",
+      "preview_compute_rigid_display",
+      "preview_compute_mesh_record",
+      "preview_compute_mesh_tree",
+      "preview_compute_trim_loop_display",
+      "divide_golden",
+      "sweep_frames",
+      "conics_net"
     ]
   },
   "RUST_INTEGRATION_FILES": {
@@ -156,13 +190,23 @@
       "native/pure_core/tests/surface_offset_host_cases.rs",
       "native/pure_core/tests/surface_display_host_cases.rs",
       "native/pure_core/tests/planar_area_host_cases.rs",
+      "native/pure_core/tests/preview_compute_polyhedron_winding.rs",
+      "native/pure_core/tests/preview_compute_plane_loop_projection.rs",
+      "native/pure_core/tests/preview_compute_extrusion_canonical.rs",
       "native/pure_core/tests/dxf_approx_frozen.rs",
       "native/pure_core/tests/surface_records_frozen.rs",
       "native/pure_core/tests/loft_alignment_frozen.rs",
+      "native/pure_core/tests/display_record_frozen.rs",
+      "native/pure_core/tests/curvex_arc_frozen.rs",
+      "native/pure_core/tests/arclength_record_frozen.rs",
       "native/pure_core/tests/fixtures/offset_fit_witnesses.txt",
       "native/pure_core/tests/fixtures/offset_fit_random_linux.txt",
       "native/pure_core/tests/fixtures/dxf_approx_frozen_linux.txt",
       "native/pure_core/tests/fixtures/loft_alignment_frozen_linux.txt",
+      "native/pure_core/tests/fixtures/display_record_frozen_linux.txt",
+      "native/pure_core/tests/fixtures/curvex_arc_frozen_linux.tsv",
+      "native/pure_core/tests/fixtures/curvex_arc_parts_linux.tsv",
+      "native/pure_core/tests/fixtures/arclength_record_frozen_linux.txt",
       "native/pure_core/tests/fixtures/surface_records_frozen_linux.txt",
       "native/pure_core/tests/fixtures/surface_records_eval_linux.txt",
       "native/pure_core/tests/fixtures/surface_records_more_linux.txt",
@@ -172,9 +216,12 @@
       "native/pure_core/tests/fixtures/surface_offset_periodic.txt",
       "native/pure_core/tests/fixtures/surface_display_witnesses.txt",
       "native/pure_core/tests/fixtures/surface_display_random_linux.txt",
+      "native/pure_core/tests/fixtures/surface_grid_frozen_linux.txt",
+      "native/pure_core/tests/fixtures/surface_grid_poles_linux.txt",
       "native/pure_core/tests/fixtures/planar_area_witnesses.txt",
       "native/pure_core/tests/fixtures/issue332_host_cases_provenance.txt",
       "native/pure_core/tests/dxf_legacy_abi.rs",
+      "native/pure_core/tests/sweep_frames.rs",
       "native/pure_core/tests/dxf_legacy_abi.h",
       "native/pure_core/tests/fixtures/dxf_legacy_abi/README.md",
       "native/pure_core/tests/fixtures/dxf_legacy_abi/analytic.dxf",
@@ -199,6 +246,15 @@
       "native/pure_core/tests/fixtures/earclip24_safety.json",
       "native/pure_core/tests/preview24_api.h",
       "native/pure_core/tests/preview24_golden.rs",
+      "native/pure_core/tests/preview_compute_array.rs",
+      "native/pure_core/tests/preview_compute_truncatedcone.rs",
+      "native/pure_core/tests/preview_compute_tube.rs",
+      "native/pure_core/tests/preview_compute_extrudecrv.rs",
+      "native/pure_core/tests/preview_compute_display_piece_needs.rs",
+      "native/pure_core/tests/preview_compute_mesh_tree.rs",
+      "native/pure_core/tests/preview_compute_sphere.rs",
+      "native/pure_core/tests/preview_compute_angle.rs",
+      "native/pure_core/tests/preview_compute_picture.rs",
       "native/pure_core/tests/dxf_owned.h",
       "native/pure_core/tests/dxf_owned.rs",
       "native/pure_core/tests/encoder_legacy_abi.rs",
@@ -378,6 +434,9 @@
       "native/pure_core/tests/svgpath_golden.rs",
       "native/pure_core/tests/unit_golden.rs",
       "native/pure_core/tests/unitformat_golden.rs",
+      "native/pure_core/tests/aci_colors_host_cases.rs",
+      "native/pure_core/tests/metadata_host_cases.rs",
+      "native/pure_core/tests/printwidths_host_cases.rs",
       "native/pure_core/tests/nearest25_api.h",
       "native/pure_core/tests/nearest25_golden.rs",
       "native/pure_core/tests/fixtures/nearest25_callbacks_linux.tsv",
@@ -394,6 +453,7 @@
       "native/pure_core/tests/options29_prompt.rs",
       "native/pure_core/tests/options29_prompt_ffi.rs",
       "native/pure_core/tests/options29_registration.rs",
+      "native/pure_core/tests/options_coerce_prompt.rs",
       "native/pure_core/tests/pickconstraint_host_cases.rs",
       "native/pure_core/tests/fixtures/pickconstraint_host_cases.tsv",
       "native/pure_core/tests/fixtures/pickconstraint_host_cases.provenance.json",
@@ -402,17 +462,70 @@
       "native/pure_core/tests/curvex_record_witnesses.rs",
       "native/pure_core/tests/fixtures/curvex_record_witnesses_linux.tsv",
       "native/pure_core/tests/sample_witnesses.rs",
-      "native/pure_core/tests/fixtures/sample_witnesses_linux.tsv"
+      "native/pure_core/tests/fixtures/sample_witnesses_linux.tsv",
+      "native/pure_core/tests/line_samples_host_cases.rs",
+      "native/pure_core/tests/nurbs_record_host_cases.rs",
+      "native/pure_core/tests/preview_compute_polycurve_stitch.rs",
+      "native/pure_core/tests/preview_compute_exact_admission.rs",
+      "native/pure_core/tests/preview_compute_extrudesrf.rs",
+      "native/pure_core/tests/preview_compute_pyramid.rs",
+      "native/pure_core/tests/preview_compute_curve.rs",
+      "native/pure_core/tests/preview_compute_srfpt.rs",
+      "native/pure_core/tests/preview_compute_torus.rs",
+      "native/pure_core/tests/preview_compute_cone.rs",
+      "native/pure_core/tests/preview_compute_arraypolar.rs",
+      "native/pure_core/tests/preview_compute_revolve.rs",
+      "native/pure_core/tests/preview_compute_rotate3d.rs",
+      "native/pure_core/tests/preview_compute_catenary.rs",
+      "native/pure_core/tests/preview_compute_affine_coordination.rs",
+      "native/pure_core/tests/preview_compute_coil.rs",
+      "native/pure_core/tests/surface_samples_v1.rs",
+      "native/pure_core/tests/preview_compute_rigid_display.rs",
+      "native/pure_core/tests/preview_compute_mesh_record.rs",
+      "native/pure_core/tests/preview_compute_trim_loop_display.rs",
+      "native/pure_core/tests/divide_golden.rs",
+      "native/pure_core/tests/conics_net.rs"
     ]
   },
   "RUST_REQUIRED_MODULE_FILES": {
     "$tuple": [
       "native/pure_core/src/remove_join_cv.rs",
+      "native/pure_core/src/preview_compute_truncatedcone.rs",
+      "native/pure_core/src/preview_compute_pyramid.rs",
+      "native/pure_core/src/preview_compute_curve.rs",
+      "native/pure_core/src/preview_compute_extrusion_canonical.rs",
+      "native/pure_core/src/preview_compute_trim_loop_display.rs",
+      "native/pure_core/src/preview_compute_picture.rs",
       "native/pure_core/src/preview_primitives.rs",
+      "native/pure_core/src/preview_compute_array.rs",
+      "native/pure_core/src/preview_compute_extrudesrf.rs",
+      "native/pure_core/src/preview_compute_tube.rs",
+      "native/pure_core/src/preview_compute_extrudecrv.rs",
+      "native/pure_core/src/preview_compute_display_piece_needs.rs",
+      "native/pure_core/src/preview_compute_mesh_record.rs",
+      "native/pure_core/src/preview_compute_mesh_tree.rs",
+      "native/pure_core/src/preview_compute_sphere.rs",
+      "native/pure_core/src/preview_compute_angle.rs",
       "native/pure_core/src/options_owned.rs",
       "native/pure_core/src/options_ffi.rs",
       "native/pure_core/src/options_prompt.rs",
-      "native/pure_core/src/coords_message.rs"
+      "native/pure_core/src/options_coerce.rs",
+      "native/pure_core/src/coords_message.rs",
+      "native/pure_core/src/preview_compute_polycurve_stitch.rs",
+      "native/pure_core/src/preview_compute_exact_admission.rs",
+      "native/pure_core/src/preview_compute_srfpt.rs",
+      "native/pure_core/src/preview_compute_cone.rs",
+      "native/pure_core/src/preview_compute_torus.rs",
+      "native/pure_core/src/preview_compute_arraypolar.rs",
+      "native/pure_core/src/preview_compute_revolve.rs",
+      "native/pure_core/src/preview_compute_rotate3d.rs",
+      "native/pure_core/src/preview_compute_catenary.rs",
+      "native/pure_core/src/preview_compute_polyhedron_winding.rs",
+      "native/pure_core/src/preview_compute_affine_coordination.rs",
+      "native/pure_core/src/preview_compute_coil.rs",
+      "native/pure_core/src/coords_message.rs",
+      "native/pure_core/src/preview_compute_plane_loop_projection.rs",
+      "native/pure_core/src/preview_compute_rigid_display.rs"
     ]
   },
   "PURE_CORE_PARSE_EXPORTS": {
@@ -589,11 +702,6 @@
     "rows_sha256": "631022ee75f768e417a7e478b1aadb83b432dbc3c037395ac3133306d5f326c9"
   },
   "PURE_CORE_CURVE_HITS_EXPORT": "narwhal_pure_core_curve_curve_hits",
-  "PURE_CORE_CURVE_HITS_QUALIFIED_PLATFORMS": {
-    "$set": [
-      "linux"
-    ]
-  },
   "PURE_CORE_CURVE_HITS_IDENTITY": {
     "export": "narwhal_pure_core_curve_curve_hits",
     "hits": [
@@ -608,16 +716,6 @@
     "hits_sha256": "2026c8b8c27d50195edbca80fdcf337725e50254662e0dd219112c0add05c8c0"
   },
   "PURE_CORE_CURVE_RECORD_HITS_EXPORT": "narwhal_pure_core_curve_curve_record_hits",
-  "PURE_CORE_CURVE_RECORD_HITS_QUALIFIED_PLATFORMS": {
-    "$set": [
-      {
-        "$tuple": [
-          "linux",
-          "x86_64"
-        ]
-      }
-    ]
-  },
   "PURE_CORE_CURVE_RECORD_HITS_IDENTITY": {
     "export": "narwhal_pure_core_curve_curve_record_hits",
     "hits": [
@@ -672,16 +770,6 @@
     "doubles_sha256": "6f3facbb9fc448fa7657373da28646026bde86931affde966ed527d9fe9e2ff1"
   },
   "PURE_CORE_LINE_SAMPLES_EXPORT": "narwhal_pure_core_line_samples",
-  "PURE_CORE_LINE_SAMPLES_QUALIFIED_PLATFORMS": {
-    "$set": [
-      {
-        "$tuple": [
-          "linux",
-          "x86_64"
-        ]
-      }
-    ]
-  },
   "PURE_CORE_LINE_SAMPLES_IDENTITY": {
     "export": "narwhal_pure_core_line_samples",
     "empty_domain_status": -2,
@@ -694,16 +782,6 @@
     "samples_sha256": "42e441d8a0645d7f7e5678549a3058fbc64f62dbe77325ac0f4c2f97573880ea"
   },
   "PURE_CORE_POLYLINE_SAMPLES_EXPORT": "narwhal_pure_core_polyline_samples",
-  "PURE_CORE_POLYLINE_SAMPLES_QUALIFIED_PLATFORMS": {
-    "$set": [
-      {
-        "$tuple": [
-          "linux",
-          "x86_64"
-        ]
-      }
-    ]
-  },
   "PURE_CORE_POLYLINE_SAMPLES_IDENTITY": {
     "export": "narwhal_pure_core_polyline_samples",
     "unrecognised_record_status": 1,
@@ -715,16 +793,6 @@
     "samples_sha256": "a25e9b1a93ca29dad896070a792adb6be8a68c3d138f058e9e47cb9df8585580"
   },
   "PURE_CORE_POLYCURVE_SAMPLES_EXPORT": "narwhal_pure_core_polycurve_samples",
-  "PURE_CORE_POLYCURVE_SAMPLES_QUALIFIED_PLATFORMS": {
-    "$set": [
-      {
-        "$tuple": [
-          "linux",
-          "x86_64"
-        ]
-      }
-    ]
-  },
   "PURE_CORE_POLYCURVE_SAMPLES_IDENTITY": {
     "export": "narwhal_pure_core_polycurve_samples",
     "unrecognised_record_status": 1,
@@ -764,16 +832,6 @@
     "surfaces_sha256": "6205d0311b01f7a5934e798d06f7d62426ccba18dcaf472c6d26820f785b52e3"
   },
   "PURE_CORE_SURFACE_GRID_EXPORT": "narwhal_pure_core_surface_grid",
-  "PURE_CORE_SURFACE_GRID_QUALIFIED_PLATFORMS": {
-    "$set": [
-      {
-        "$tuple": [
-          "linux",
-          "x86_64"
-        ]
-      }
-    ]
-  },
   "PURE_CORE_SURFACE_GRID_IDENTITY": {
     "export": "narwhal_pure_core_surface_grid",
     "unrecognised_record_status": 1,
@@ -843,5 +901,15 @@
     "null_out_status": -1,
     "refusals_write": false,
     "results_sha256": "6ebb1c8fba48c260fbfcbfc35e931b628c414064f2503ad8ee5dce91f58c553b"
+  },
+  "PURE_CORE_SURFACE_SAMPLES_EXPORT": "narwhal_pure_core_surface_samples_v1",
+  "PURE_CORE_SURFACE_SAMPLES_IDENTITY": {
+    "export": "narwhal_pure_core_surface_samples_v1",
+    "unrecognised_record_status": 1,
+    "nan_parameter_status": -2,
+    "short_buffer_status": -3,
+    "null_record_status": -1,
+    "refusals_write": false,
+    "samples_sha256": "c686c65ed5e4fff6f7c55fd1c23f2d7f117d96690580a40b4547a05c0af0efda"
   }
 }

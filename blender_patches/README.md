@@ -58,7 +58,19 @@ hides every manifold edge; split/non-manifold boundaries remain. The application
 Extrusions and Surfaces, whose exact Brep edges are already split by `bridge._tessellation_bmesh`.
 Real mesh objects stay unflagged and may show their actual polygon topology.
 
-Apply with `python3 blender_patches/apply_cad_boundary_wires.py`. The headless wiring gate is
+Apply with the Rust patcher (all anchors are validated before any file is written):
+
+```sh
+rustc --edition 2024 blender_patches/boundary_wire_patcher.rs -o /tmp/boundary_wire_patcher
+/tmp/boundary_wire_patcher --source /absolute/blender-source/source/blender
+/tmp/boundary_wire_patcher --source /absolute/blender-source/source/blender --check
+```
+
+Positional `SOURCE/source/blender` is also accepted. Without a source argument it defaults
+to `tools/blender-src/source/blender` from the project root, matching the retired Python
+patcher. The patcher refuses symlinked roots/ancestors/leaves before reading or writing.
+Tests: `rustc --test` on `boundary_wire_patcher.rs` (exact full-file payloads,
+idempotence, producer-mutation refusal, symlink refusal). The headless wiring gate is
 in `spike/test_complex_import.py`; `spike/cad_wire_gui_check.py` verifies real pixels in both
 Shaded and Wireframe and proves actual mesh objects retain their topology.
 
