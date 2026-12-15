@@ -1393,17 +1393,11 @@ fn line_enter_and_escape_cancel_and_typos_re_prompt() {
 
 #[test]
 fn line_modes_the_host_performs_are_unsupported_before_the_start() {
-    // Normal, Vertical, Angled, FourPoint, Bisector, Perpendicular, Tangent and Extension
-    // are the host's compatibility path: refused unchanged, so the host can hand the line over.
+    // Normal, Perpendicular, Tangent and Extension need a host curve/surface query:
+    // refused unchanged before the start point so the host can run its compatibility path.
     for typed in [
         "Normal",
         "n",
-        "Vertical",
-        "v",
-        "Angled",
-        "a",
-        "FourPoint",
-        "Bisector",
         "Perpendicular",
         "p",
         "Tangent",
@@ -1422,7 +1416,8 @@ fn line_modes_the_host_performs_are_unsupported_before_the_start() {
         assert_eq!(start.prompt, LINE_END, "{typed}");
         nc_session_destroy(s);
     }
-    // After the start point Python answers instead of switching (MEASURED on_mode).
+    // After the start point Python answers instead of switching (MEASURED on_mode),
+    // for both host modes and native modes.
     let s = line(0);
     feed(s, &text(1, 0, "0,0,0")).unwrap();
     for (request, mode) in (2..).zip([
@@ -1448,6 +1443,322 @@ fn line_modes_the_host_performs_are_unsupported_before_the_start() {
     nc_session_destroy(s);
 }
 
+const LINE_OPTS_NO: &str = "( BothSides=No  Normal  Angled  Vertical  FourPoint  Bisector  Perpendicular  Tangent  Extension ):";
+const LINE_OPTS_YES: &str = "( BothSides=Yes  Normal  Angled  Vertical  FourPoint  Bisector  Perpendicular  Tangent  Extension ):";
+
+fn approx_eq3(a: [f64; 3], b: [f64; 3], tol: f64) -> bool {
+    (a[0] - b[0]).abs() <= tol && (a[1] - b[1]).abs() <= tol && (a[2] - b[2]).abs() <= tol
+}
+
+#[test]
+fn line_vertical_uses_cplane_normal_typed_or_picked_and_both_sides() {
+    // MEASURED Python LineCmd Vertical:
+    // - announces Vertical mode, keeps "Start of line" (even when BothSides=Yes),
+    // - typed length or picked point projects onto the active CPlane normal,
+    // - zero projection re-prompts "End of line" silently,
+    // - typos re-prompt with the parser's message, Enter/Esc cancels.
+    let s = line(0);
+    let m = feed(s, &text(1, 0, "Vertical")).unwrap();
+    assert_eq!(
+        (m.transition, m.message.as_str(), m.prompt.as_str()),
+        (
+            1,
+            "Line: Vertical mode -- pick the start, then the end or a length.",
+            LINE_START
+        )
+    );
+    let typo = feed(s, &text(2, 0, "not_a_pt")).unwrap();
+    assert_eq!(
+        (typo.transition, typo.prompt.as_str()),
+        (1, LINE_START),
+        "invalid start re-prompts"
+    );
+    assert!(typo.message.contains("not a number"));
+    let start = feed(s, &text(3, 0, "1,2,0")).unwrap();
+    assert_eq!((start.transition, start.prompt.as_str()), (1, LINE_END));
+    // Zero-length typed and zero-projection pick both re-prompt silently.
+    let z0 = feed(s, &text(4, 0, "0")).unwrap();
+    assert_eq!(
+        (z0.transition, z0.prompt.as_str(), z0.message.as_str()),
+        (1, LINE_END, "")
+    );
+    let z1 = feed(s, &point(5, 0, [9.0, 9.0, 0.0])).unwrap();
+    assert_eq!(
+        (z1.transition, z1.prompt.as_str(), z1.message.as_str()),
+        (1, LINE_END, "")
+    );
+    let bad_end = feed(s, &text(6, 0, "bad")).unwrap();
+    assert_eq!((bad_end.transition, bad_end.prompt.as_str()), (1, LINE_END));
+    assert!(bad_end.message.contains("not a number"));
+    // Picked point projects onto World Top normal (0,0,1).
+    let e = feed(s, &point(7, 0, [5.0, -3.0, 4.5])).unwrap();
+    assert_eq!((e.transition, e.effect_kind), (2, 8));
+    assert_eq!(
+        effect_points(s, 7, e.effect).unwrap(),
+        [[1.0, 2.0, 0.0], [1.0, 2.0, 4.5]]
+    );
+    let done = resolve(s, &outcome(7, e.effect, 1, OUTCOME_APPLIED, "Line1")).unwrap();
+    assert_eq!(
+        (done.transition, done.message.as_str()),
+        (3, "Created Line1")
+    );
+    nc_session_destroy(s);
+
+    // Front CPlane (normal = (0,-1,0)), BothSides=Yes before Vertical:
+    // BothSides does NOT keep "Middle of line" once Vertical is active; typed length 3 mirrors.
+    let ctx = front("Millimeters", &[]);
+    let s = line(0);
+    let bs = feed(s, &with_context(text(1, 0, "b=yes"), &ctx)).unwrap();
+    assert_eq!(bs.prompt, LINE_MIDDLE);
+    let v = feed(s, &with_context(text(2, 0, "v"), &ctx)).unwrap();
+    assert_eq!(
+        v.prompt,
+        format!("Start of line {LINE_OPTS_YES}"),
+        "Vertical resets step 0 prompt from Middle of line to Start of line"
+    );
+    feed(s, &with_context(text(3, 0, "w0,4,0"), &ctx)).unwrap();
+    let e = feed(s, &with_context(text(4, 0, "3"), &ctx)).unwrap();
+    assert_eq!(
+        effect_points(s, 4, e.effect).unwrap(),
+        [[0.0, 7.0, 0.0], [0.0, 1.0, 0.0]]
+    );
+    nc_session_destroy(s);
+
+    // Enter cancels cleanly in Vertical mode.
+    let s = line(0);
+    feed(s, &text(1, 0, "v")).unwrap();
+    let c = feed(s, &input(2, 0, INPUT_ENTER)).unwrap();
+    assert_eq!((c.transition, c.message.as_str()), (4, "Line cancelled"));
+    nc_session_destroy(s);
+}
+
+#[test]
+fn line_angled_rotates_base_about_cplane_normal_and_projects_end() {
+    // MEASURED spike/test_line_modes.py: Angled 45 deg in Front CPlane,
+    // base w0,0,0 -> w4,0,0, end w2,0,0 -> (0,0,0)-(1,0,1), length sqrt(2).
+    let ctx = front("Millimeters", &[]);
+    let s = line(0);
+    let p0 = feed(s, &with_context(text(1, 0, "Angled"), &ctx)).unwrap();
+    assert_eq!(
+        (p0.transition, p0.message.as_str(), p0.prompt.as_str()),
+        (1, "", format!("Start of base line {LINE_OPTS_NO}").as_str())
+    );
+    let p1 = feed(s, &with_context(text(2, 0, "w0,0,0"), &ctx)).unwrap();
+    assert_eq!(p1.prompt, format!("End of base line {LINE_OPTS_NO}"));
+    // Switching mode after first point is refused in place.
+    let late = feed(s, &with_context(text(3, 0, "Vertical"), &ctx)).unwrap();
+    assert_eq!(
+        (late.transition, late.message.as_str(), late.prompt.as_str()),
+        (
+            1,
+            "Line: Vertical is chosen before the start point",
+            format!("End of base line {LINE_OPTS_NO}").as_str()
+        )
+    );
+    let p2 = feed(s, &with_context(text(4, 0, "w4,0,0"), &ctx)).unwrap();
+    assert_eq!(p2.prompt, format!("Pivot angle {LINE_OPTS_NO}"));
+    // Invalid angle re-prompts Pivot angle; a pick at Pivot angle is UNSUPPORTED (unchanged).
+    let bad = feed(s, &with_context(text(5, 0, "oops"), &ctx)).unwrap();
+    assert_eq!(bad.prompt, format!("Pivot angle {LINE_OPTS_NO}"));
+    assert!(bad.message.contains("not a number"));
+    assert_eq!(
+        feed(s, &point(6, 0, [1.0, 0.0, 0.0])).err(),
+        Some(UNSUPPORTED)
+    );
+    let p3 = feed(s, &with_context(text(6, 0, "45"), &ctx)).unwrap();
+    assert_eq!(p3.prompt, LINE_END);
+    let e = feed(s, &with_context(text(7, 0, "w2,0,0"), &ctx)).unwrap();
+    assert_eq!((e.transition, e.effect_kind), (2, 8));
+    let pts = effect_points(s, 7, e.effect).unwrap();
+    assert!(approx_eq3(pts[0], [0.0, 0.0, 0.0], 1e-12), "{pts:?}");
+    assert!(approx_eq3(pts[1], [1.0, 0.0, 1.0], 1e-12), "{pts:?}");
+    nc_session_destroy(s);
+
+    // MEASURED: Angled 90 in Top with typed length 3 and BothSides=Yes -> (0,-3,0)-(0,3,0);
+    // also tests switching from Vertical to Angled before the start point.
+    let s = line(0);
+    feed(s, &text(1, 0, "v")).unwrap();
+    let sw = feed(s, &text(2, 0, "a")).unwrap();
+    assert_eq!(
+        (sw.transition, sw.message.as_str(), sw.prompt.as_str()),
+        (1, "", format!("Start of base line {LINE_OPTS_NO}").as_str())
+    );
+    feed(s, &text(3, 0, "0,0,0")).unwrap();
+    feed(s, &text(4, 0, "4,0,0")).unwrap();
+    feed(s, &text(5, 0, "90")).unwrap();
+    feed(s, &text(6, 0, "b=yes")).unwrap();
+    // Zero-length end re-prompts silently.
+    let z = feed(s, &text(7, 0, "0")).unwrap();
+    assert_eq!(
+        (z.transition, z.message.as_str(), z.prompt.as_str()),
+        (1, "", LINE_END_BOTH)
+    );
+    let e = feed(s, &text(8, 0, "3")).unwrap();
+    let pts = effect_points(s, 8, e.effect).unwrap();
+    assert!(approx_eq3(pts[0], [0.0, -3.0, 0.0], 1e-12), "{pts:?}");
+    assert!(approx_eq3(pts[1], [0.0, 3.0, 0.0], 1e-12), "{pts:?}");
+    nc_session_destroy(s);
+
+    // Degenerate base line finishes with Python's exact refusal.
+    let s = line(0);
+    feed(s, &text(1, 0, "Angled")).unwrap();
+    feed(s, &text(2, 0, "1,1,0")).unwrap();
+    feed(s, &text(3, 0, "1,1,0")).unwrap();
+    feed(s, &text(4, 0, "45")).unwrap();
+    let r = feed(s, &text(5, 0, "3")).unwrap();
+    assert_eq!(
+        (r.transition, r.effect, r.message.as_str()),
+        (4, 0, "Line: the base line has no length")
+    );
+    nc_session_destroy(s);
+}
+
+#[test]
+fn line_four_point_projects_onto_base_direction_from_third_point() {
+    // MEASURED spike/test_line_modes.py:
+    // FourPoint: base (0,0,0)-(4,0,0), start (1,2,0), end (7,5,0) -> (1,2,0)-(7,2,0).
+    let s = line(0);
+    let p0 = feed(s, &text(1, 0, "FourPoint")).unwrap();
+    assert_eq!(
+        (p0.transition, p0.message.as_str(), p0.prompt.as_str()),
+        (1, "", format!("Start of base line {LINE_OPTS_NO}").as_str())
+    );
+    let p1 = feed(s, &text(2, 0, "0,0,0")).unwrap();
+    assert_eq!(p1.prompt, format!("End of base line {LINE_OPTS_NO}"));
+    let p2 = feed(s, &text(3, 0, "4,0,0")).unwrap();
+    assert_eq!(p2.prompt, LINE_START);
+    let bad = feed(s, &text(4, 0, "xyz")).unwrap();
+    assert_eq!((bad.transition, bad.prompt.as_str()), (1, LINE_START));
+    assert!(bad.message.contains("not a number"));
+    let p3 = feed(s, &text(5, 0, "1,2,0")).unwrap();
+    assert_eq!(p3.prompt, LINE_END);
+    // Point perpendicular to base direction from (1,2,0) has zero projection -> re-prompts silently.
+    let z = feed(s, &text(6, 0, "1,9,0")).unwrap();
+    assert_eq!(
+        (z.transition, z.message.as_str(), z.prompt.as_str()),
+        (1, "", LINE_END)
+    );
+    let e = feed(s, &text(7, 0, "7,5,0")).unwrap();
+    assert_eq!((e.transition, e.effect_kind), (2, 8));
+    let pts = effect_points(s, 7, e.effect).unwrap();
+    assert!(approx_eq3(pts[0], [1.0, 2.0, 0.0], 1e-12), "{pts:?}");
+    assert!(approx_eq3(pts[1], [7.0, 2.0, 0.0], 1e-12), "{pts:?}");
+    nc_session_destroy(s);
+
+    // Typed length with BothSides=Yes and abbreviation "f".
+    let s = line(0);
+    feed(s, &text(1, 0, "f")).unwrap();
+    feed(s, &text(2, 0, "b=yes")).unwrap();
+    feed(s, &text(3, 0, "0,0,0")).unwrap();
+    feed(s, &text(4, 0, "4,0,0")).unwrap();
+    feed(s, &text(5, 0, "1,2,0")).unwrap();
+    let e = feed(s, &text(6, 0, "5")).unwrap();
+    let pts = effect_points(s, 6, e.effect).unwrap();
+    assert!(approx_eq3(pts[0], [-4.0, 2.0, 0.0], 1e-12), "{pts:?}");
+    assert!(approx_eq3(pts[1], [6.0, 2.0, 0.0], 1e-12), "{pts:?}");
+    nc_session_destroy(s);
+
+    // Degenerate base line finishes with Python's exact refusal.
+    let s = line(0);
+    feed(s, &text(1, 0, "f")).unwrap();
+    feed(s, &text(2, 0, "2,2,0")).unwrap();
+    feed(s, &text(3, 0, "2,2,0")).unwrap();
+    feed(s, &text(4, 0, "1,0,0")).unwrap();
+    let r = feed(s, &text(5, 0, "5")).unwrap();
+    assert_eq!(
+        (r.transition, r.effect, r.message.as_str()),
+        (4, 0, "Line: the base line has no length")
+    );
+    nc_session_destroy(s);
+}
+
+#[test]
+fn line_bisector_bisects_angle_and_refuses_degenerate_arms_or_straight_angle() {
+    // MEASURED spike/test_line_modes.py:
+    // Bisector: (0,0,0), (2,0,0), (0,2,0), end (3,3,0) -> (0,0,0)-(3,3,0).
+    let s = line(0);
+    let p0 = feed(s, &text(1, 0, "Bisector")).unwrap();
+    assert_eq!(
+        (p0.transition, p0.message.as_str(), p0.prompt.as_str()),
+        (
+            1,
+            "",
+            format!("Start of bisector line {LINE_OPTS_NO}").as_str()
+        )
+    );
+    let p1 = feed(s, &text(2, 0, "0,0,0")).unwrap();
+    assert_eq!(
+        p1.prompt,
+        format!("Start of angle to bisect {LINE_OPTS_NO}")
+    );
+    let bad = feed(s, &text(3, 0, "bad")).unwrap();
+    assert_eq!(
+        bad.prompt,
+        format!("Start of angle to bisect {LINE_OPTS_NO}")
+    );
+    assert!(bad.message.contains("not a number"));
+    let p2 = feed(s, &text(4, 0, "2,0,0")).unwrap();
+    assert_eq!(p2.prompt, format!("End of angle to bisect {LINE_OPTS_NO}"));
+    let p3 = feed(s, &text(5, 0, "0,2,0")).unwrap();
+    assert_eq!(p3.prompt, LINE_END);
+    // Zero-length projection onto (1,1,0) re-prompts silently.
+    let z = feed(s, &text(6, 0, "2,-2,0")).unwrap();
+    assert_eq!(
+        (z.transition, z.message.as_str(), z.prompt.as_str()),
+        (1, "", LINE_END)
+    );
+    let e = feed(s, &text(7, 0, "3,3,0")).unwrap();
+    assert_eq!((e.transition, e.effect_kind), (2, 8));
+    let pts = effect_points(s, 7, e.effect).unwrap();
+    assert!(approx_eq3(pts[0], [0.0, 0.0, 0.0], 1e-12), "{pts:?}");
+    assert!(approx_eq3(pts[1], [3.0, 3.0, 0.0], 1e-12), "{pts:?}");
+    nc_session_destroy(s);
+
+    // Abbreviation "bi" + typed length + BothSides=Yes.
+    let s = line(0);
+    feed(s, &text(1, 0, "bi")).unwrap();
+    feed(s, &text(2, 0, "b=yes")).unwrap();
+    feed(s, &text(3, 0, "0,0,0")).unwrap();
+    feed(s, &text(4, 0, "1,0,0")).unwrap();
+    feed(s, &text(5, 0, "0,1,0")).unwrap();
+    let e = feed(s, &text(6, 0, "2")).unwrap();
+    let s2 = 2.0_f64.sqrt();
+    let pts = effect_points(s, 6, e.effect).unwrap();
+    assert!(approx_eq3(pts[0], [-s2, -s2, 0.0], 1e-12), "{pts:?}");
+    assert!(approx_eq3(pts[1], [s2, s2, 0.0], 1e-12), "{pts:?}");
+    nc_session_destroy(s);
+
+    // Zero-length arm refusal.
+    let s = line(0);
+    feed(s, &text(1, 0, "bi")).unwrap();
+    feed(s, &text(2, 0, "0,0,0")).unwrap();
+    feed(s, &text(3, 0, "0,0,0")).unwrap();
+    feed(s, &text(4, 0, "0,2,0")).unwrap();
+    let r = feed(s, &text(5, 0, "3")).unwrap();
+    assert_eq!(
+        (r.transition, r.effect, r.message.as_str()),
+        (4, 0, "Line: an arm of the angle has no length")
+    );
+    nc_session_destroy(s);
+
+    // Straight (180 degree) angle refusal.
+    let s = line(0);
+    feed(s, &text(1, 0, "bi")).unwrap();
+    feed(s, &text(2, 0, "0,0,0")).unwrap();
+    feed(s, &text(3, 0, "2,0,0")).unwrap();
+    feed(s, &text(4, 0, "-2,0,0")).unwrap();
+    let r = feed(s, &text(5, 0, "3")).unwrap();
+    assert_eq!(
+        (r.transition, r.effect, r.message.as_str()),
+        (
+            4,
+            0,
+            "Line: a straight (180 degree) angle has no single bisector"
+        )
+    );
+    nc_session_destroy(s);
+}
+
 #[test]
 fn line_refuses_a_line_that_is_not_finite() {
     // OURS: Python builds a NaN curve here (MEASURED); natively nothing is created.
@@ -1466,6 +1777,226 @@ fn line_refuses_a_line_that_is_not_finite() {
     let e = feed(s, &text(2, 0, "1e308,0,0")).unwrap();
     assert_eq!(effect_points(s, 2, e.effect).unwrap()[1], [1e308, 0.0, 0.0]);
     nc_session_destroy(s);
+}
+
+fn read_line_state(s: SessionHandle) -> Result<LineStateRecord, i32> {
+    let mut rec = LineStateRecord {
+        version: ABI_VERSION,
+        size: size_of::<LineStateRecord>() as u32,
+        step_index: u32::MAX,
+        pending_option: u32::MAX,
+        mode: u32::MAX,
+        flags: u32::MAX,
+        arg_count: u32::MAX,
+        reserved: 0,
+        arg_kinds: [u32::MAX; 4],
+        args: [[f64::NAN; 3]; 4],
+        axis_origin: [f64::NAN; 3],
+        axis_dir: [f64::NAN; 3],
+    };
+    let status = unsafe { nc_session_line_state(s, &mut rec) };
+    if status == OK {
+        Ok(rec)
+    } else {
+        Err(status)
+    }
+}
+
+#[test]
+fn line_state_tracks_plain_both_sides_and_retraction() {
+    let s = line(0);
+    let st0 = read_line_state(s).unwrap();
+    assert_eq!(
+        (
+            st0.step_index,
+            st0.pending_option,
+            st0.mode,
+            st0.flags,
+            st0.arg_count
+        ),
+        (0, 0, engine::LINE_MODE_PLAIN, 0, 0)
+    );
+    feed(s, &text(1, 0, "b=yes")).unwrap();
+    let st1 = read_line_state(s).unwrap();
+    assert_eq!(
+        (st1.step_index, st1.mode, st1.flags, st1.arg_count),
+        (0, engine::LINE_MODE_PLAIN, engine::LINE_FLAG_BOTH_SIDES, 0)
+    );
+    feed(s, &text(2, 0, "1,2,3")).unwrap();
+    let st2 = read_line_state(s).unwrap();
+    assert_eq!(
+        (
+            st2.step_index,
+            st2.mode,
+            st2.flags,
+            st2.arg_count,
+            st2.arg_kinds[0]
+        ),
+        (
+            1,
+            engine::LINE_MODE_PLAIN,
+            engine::LINE_FLAG_BOTH_SIDES,
+            1,
+            engine::LINE_ARG_POINT
+        )
+    );
+    assert_eq!(st2.args[0], [1.0, 2.0, 3.0]);
+    // Zero-length end retracts back to step 1 without losing arg 0 or BothSides.
+    feed(s, &text(3, 0, "1,2,3")).unwrap();
+    let st3 = read_line_state(s).unwrap();
+    assert_eq!(
+        (st3.step_index, st3.flags, st3.arg_count),
+        (1, engine::LINE_FLAG_BOTH_SIDES, 1)
+    );
+    assert_eq!(st3.args[0], [1.0, 2.0, 3.0]);
+    nc_session_destroy(s);
+}
+
+#[test]
+fn line_state_tracks_modes_args_and_axis_in_non_world_cplane() {
+    // Vertical in Front CPlane: normal is (0, -1, 0).
+    let ctx = front("Millimeters", &[]);
+    let s = line(0);
+    feed(s, &with_context(text(1, 0, "Vertical"), &ctx)).unwrap();
+    let st0 = read_line_state(s).unwrap();
+    assert_eq!(
+        (st0.step_index, st0.mode, st0.flags, st0.arg_count),
+        (0, engine::LINE_MODE_VERTICAL, 0, 0)
+    );
+    feed(s, &with_context(text(2, 0, "1,2,0"), &ctx)).unwrap();
+    let st1 = read_line_state(s).unwrap();
+    assert_eq!(
+        (
+            st1.step_index,
+            st1.mode,
+            st1.flags,
+            st1.arg_count,
+            st1.arg_kinds[0]
+        ),
+        (
+            1,
+            engine::LINE_MODE_VERTICAL,
+            engine::LINE_FLAG_HAS_AXIS,
+            1,
+            engine::LINE_ARG_POINT
+        )
+    );
+    assert!(approx_eq3(st1.args[0], [1.0, 4.0, 2.0], 1e-12));
+    assert!(approx_eq3(st1.axis_origin, [1.0, 4.0, 2.0], 1e-12));
+    assert!(approx_eq3(st1.axis_dir, [0.0, -1.0, 0.0], 1e-12));
+    nc_session_destroy(s);
+
+    // Angled 45 deg in Front CPlane: base (0,0,0)->(4,0,0), axis_dir = (1/sqrt2, 0, 1/sqrt2).
+    let s = line(0);
+    feed(s, &with_context(text(1, 0, "Angled"), &ctx)).unwrap();
+    feed(s, &with_context(text(2, 0, "w0,0,0"), &ctx)).unwrap();
+    feed(s, &with_context(text(3, 0, "w4,0,0"), &ctx)).unwrap();
+    let st_angle = read_line_state(s).unwrap();
+    assert_eq!(
+        (
+            st_angle.step_index,
+            st_angle.mode,
+            st_angle.flags & engine::LINE_FLAG_HAS_AXIS,
+            st_angle.arg_count
+        ),
+        (2, engine::LINE_MODE_ANGLED, 0, 2)
+    );
+    feed(s, &with_context(text(4, 0, "45"), &ctx)).unwrap();
+    let st_end = read_line_state(s).unwrap();
+    assert_eq!(
+        (
+            st_end.step_index,
+            st_end.mode,
+            st_end.flags,
+            st_end.arg_count,
+            st_end.arg_kinds[0],
+            st_end.arg_kinds[1],
+            st_end.arg_kinds[2],
+        ),
+        (
+            3,
+            engine::LINE_MODE_ANGLED,
+            engine::LINE_FLAG_HAS_AXIS,
+            3,
+            engine::LINE_ARG_POINT,
+            engine::LINE_ARG_POINT,
+            engine::LINE_ARG_NUMBER,
+        )
+    );
+    assert_eq!(st_end.args[2][0], 45.0);
+    let inv_s2 = std::f64::consts::FRAC_1_SQRT_2;
+    assert!(approx_eq3(st_end.axis_origin, [0.0, 0.0, 0.0], 1e-12));
+    assert!(approx_eq3(st_end.axis_dir, [inv_s2, 0.0, inv_s2], 1e-12));
+    nc_session_destroy(s);
+
+    // FourPoint and Bisector also publish HAS_AXIS and exact origin/dir at step 3.
+    let s = line(0);
+    feed(s, &text(1, 0, "FourPoint")).unwrap();
+    feed(s, &text(2, 0, "0,0,0")).unwrap();
+    feed(s, &text(3, 0, "0,4,0")).unwrap();
+    feed(s, &text(4, 0, "5,6,0")).unwrap();
+    let st_fp = read_line_state(s).unwrap();
+    assert_eq!(
+        (st_fp.step_index, st_fp.mode, st_fp.flags),
+        (3, engine::LINE_MODE_FOUR_POINT, engine::LINE_FLAG_HAS_AXIS)
+    );
+    assert!(approx_eq3(st_fp.axis_origin, [5.0, 6.0, 0.0], 1e-12));
+    assert!(approx_eq3(st_fp.axis_dir, [0.0, 1.0, 0.0], 1e-12));
+    nc_session_destroy(s);
+
+    let s = line(0);
+    feed(s, &text(1, 0, "Bisector")).unwrap();
+    feed(s, &text(2, 0, "1,2,0")).unwrap();
+    feed(s, &text(3, 0, "3,2,0")).unwrap();
+    feed(s, &text(4, 0, "1,4,0")).unwrap();
+    let st_bi = read_line_state(s).unwrap();
+    assert_eq!(
+        (st_bi.step_index, st_bi.mode, st_bi.flags),
+        (3, engine::LINE_MODE_BISECTOR, engine::LINE_FLAG_HAS_AXIS)
+    );
+    assert!(approx_eq3(st_bi.axis_origin, [1.0, 2.0, 0.0], 1e-12));
+    assert!(approx_eq3(st_bi.axis_dir, [inv_s2, inv_s2, 0.0], 1e-12));
+    nc_session_destroy(s);
+}
+
+#[test]
+fn line_state_validates_record_and_rejects_non_line_or_stale() {
+    assert_eq!(
+        unsafe { nc_session_line_state(SessionHandle::default(), ptr::null_mut()) },
+        MALFORMED
+    );
+    let s = line(0);
+    let mut rec = LineStateRecord {
+        version: ABI_VERSION + 1,
+        size: size_of::<LineStateRecord>() as u32,
+        step_index: 0,
+        pending_option: 0,
+        mode: 0,
+        flags: 0,
+        arg_count: 0,
+        reserved: 0,
+        arg_kinds: [0; 4],
+        args: [[0.0; 3]; 4],
+        axis_origin: [0.0; 3],
+        axis_dir: [0.0; 3],
+    };
+    assert_eq!(
+        unsafe { nc_session_line_state(s, &mut rec) },
+        VERSION_MISMATCH
+    );
+    rec.version = ABI_VERSION;
+    rec.reserved = 1;
+    assert_eq!(unsafe { nc_session_line_state(s, &mut rec) }, MALFORMED);
+    rec.reserved = 0;
+    rec.size -= 4;
+    assert_eq!(unsafe { nc_session_line_state(s, &mut rec) }, MALFORMED);
+    rec.size = size_of::<LineStateRecord>() as u32;
+    nc_session_destroy(s);
+    assert_eq!(unsafe { nc_session_line_state(s, &mut rec) }, STALE);
+
+    let (pt, _) = create_command(1, 0, &top(&[]));
+    assert_eq!(unsafe { nc_session_line_state(pt, &mut rec) }, UNSUPPORTED);
+    nc_session_destroy(pt);
 }
 
 #[test]
@@ -3927,8 +4458,8 @@ fn reserved_command_ids_and_effect_kinds_are_refused_and_never_collide() {
     // Defined and reserved values together cover 1..=N with no gap and no overlap, so an
     // implemented family keeps its reserved number and nobody can claim a reserved one.
     for (table, used, last) in [
-        (RESERVED_COMMAND_IDS, &commands, 25),
-        (RESERVED_EFFECT_KINDS, &effects, 27),
+        (RESERVED_COMMAND_IDS, &commands, 27),
+        (RESERVED_EFFECT_KINDS, &effects, 29),
     ] {
         let mut all: Vec<u32> = used.clone();
         for &(value, name) in table {
@@ -5246,4 +5777,880 @@ fn ellipse_collected_points_checks_capacity_and_malformed_records() {
     nc_session_destroy(s);
     rec.request = 0;
     assert_eq!(unsafe { nc_session_preview_points(s, &mut rec) }, STALE);
+}
+
+// ---------------------------------------------------------------- Rectangle (#320)
+
+fn rectangle(revision: u64) -> SessionHandle {
+    let config = SessionConfig {
+        version: ABI_VERSION,
+        size: size_of::<SessionConfig>() as u32,
+        command: 26, // CommandId::Rectangle
+        reserved: 0,
+        document_revision: revision,
+        context: ptr::null(),
+    };
+    let mut b = Buffers::new(256);
+    let mut r = b.record();
+    let created = unsafe { nc_session_create(&config, &mut r) };
+    assert_eq!(created.status, OK);
+    assert_eq!(seen(&r, &b).transition, 1);
+    created.session
+}
+
+fn rect_prompt(base: &str) -> String {
+    format!("{base} ( 3Point  EdgeMidpoint  Vertical  Center  AroundCurve  Rounded ):")
+}
+
+fn rect_approx3(a: [f64; 3], b: [f64; 3], tol: f64) -> bool {
+    (a[0] - b[0]).abs() <= tol && (a[1] - b[1]).abs() <= tol && (a[2] - b[2]).abs() <= tol
+}
+
+#[test]
+fn rectangle_default_corners_and_non_world_cplane_and_elevation() {
+    // Default corners on World Top with elevation (#151): first corner z=3 sets plane.
+    let s = rectangle(10);
+    let r1 = feed(s, &text(1, 10, "w0,0,3")).unwrap();
+    assert_eq!(r1.transition, 1);
+    assert_eq!(r1.prompt, rect_prompt("Other corner or length"));
+    let r2 = feed(s, &text(2, 10, "w4,2,0")).unwrap();
+    assert_eq!((r2.transition, r2.effect_kind), (2, 28));
+    let pts = effect_points(s, 2, r2.effect).unwrap();
+    assert_eq!(pts.len(), 4);
+    assert!(rect_approx3(pts[0], [0.0, 0.0, 3.0], 1e-12));
+    assert!(rect_approx3(pts[1], [4.0, 0.0, 3.0], 1e-12));
+    assert!(rect_approx3(pts[2], [4.0, 2.0, 3.0], 1e-12));
+    assert!(rect_approx3(pts[3], [0.0, 2.0, 3.0], 1e-12));
+    let done = resolve(
+        s,
+        &outcome(2, r2.effect, 11, OUTCOME_APPLIED, "Rectangle 1"),
+    )
+    .unwrap();
+    assert_eq!(
+        (done.transition, done.message.as_str()),
+        (3, "Created Rectangle 1")
+    );
+    nc_session_destroy(s);
+
+    // Non-world active CPlane (Front: x=(1,0,0), y=(0,0,1), z=(0,-1,0)):
+    // typed local (1,2) and (5,7) must lie in world y=0, x in [1,5], z in [2,7].
+    let unit = b"Millimeters";
+    let front = ContextRecord {
+        version: ABI_VERSION,
+        size: size_of::<ContextRecord>() as u32,
+        origin: [0.0, 0.0, 0.0],
+        xaxis: [1.0, 0.0, 0.0],
+        yaxis: [0.0, 0.0, 1.0],
+        zaxis: [0.0, -1.0, 0.0],
+        model_unit: unit.as_ptr(),
+        model_unit_len: unit.len(),
+        selection: ptr::null(),
+        selection_len: 0,
+    };
+    let s = rectangle(0);
+    let mut i1 = text(1, 0, "1,2");
+    i1.context = &front;
+    feed(s, &i1).unwrap();
+    let mut i2 = text(2, 0, "5,7");
+    i2.context = &front;
+    let eff = feed(s, &i2).unwrap();
+    assert_eq!((eff.transition, eff.effect_kind), (2, 28));
+    let pts = effect_points(s, 2, eff.effect).unwrap();
+    assert_eq!(pts.len(), 4);
+    assert!(rect_approx3(pts[0], [1.0, 0.0, 2.0], 1e-12));
+    assert!(rect_approx3(pts[1], [5.0, 0.0, 2.0], 1e-12));
+    assert!(rect_approx3(pts[2], [5.0, 0.0, 7.0], 1e-12));
+    assert!(rect_approx3(pts[3], [1.0, 0.0, 7.0], 1e-12));
+    nc_session_destroy(s);
+}
+
+#[test]
+fn rectangle_typed_length_width_and_enter_square_and_numeric_precedence() {
+    // At "Other corner or length:", typing "3" is length 3 (NOT 3Point!).
+    // Pressing Enter at "Width. Press Enter to use length:" makes a 3x3 square.
+    let s = rectangle(0);
+    feed(s, &text(1, 0, "1,2,0")).unwrap();
+    let r2 = feed(s, &text(2, 0, "3")).unwrap();
+    assert_eq!(r2.transition, 1);
+    assert_eq!(r2.prompt, rect_prompt("Width. Press Enter to use length"));
+    let eff = feed(s, &input(3, 0, INPUT_ENTER)).unwrap();
+    assert_eq!((eff.transition, eff.effect_kind), (2, 28));
+    let pts = effect_points(s, 3, eff.effect).unwrap();
+    assert!(rect_approx3(pts[0], [1.0, 2.0, 0.0], 1e-12));
+    assert!(rect_approx3(pts[2], [4.0, 5.0, 0.0], 1e-12));
+    nc_session_destroy(s);
+
+    // Zero length / zero width re-prompt without ending the command.
+    let s = rectangle(0);
+    feed(s, &text(1, 0, "0,0,0")).unwrap();
+    let bad_len = feed(s, &text(2, 0, "0")).unwrap();
+    assert_eq!(bad_len.transition, 1);
+    assert_eq!(bad_len.message, "Rectangle: the length must not be zero");
+    assert_eq!(bad_len.prompt, rect_prompt("Other corner or length"));
+    feed(s, &text(3, 0, "10")).unwrap();
+    let bad_w = feed(s, &text(4, 0, "0")).unwrap();
+    assert_eq!(bad_w.transition, 1);
+    assert_eq!(bad_w.message, "Rectangle: the width must not be zero");
+    assert_eq!(
+        bad_w.prompt,
+        rect_prompt("Width. Press Enter to use length")
+    );
+    let eff = feed(s, &text(5, 0, "6")).unwrap();
+    assert_eq!((eff.transition, eff.effect_kind), (2, 28));
+    let pts = effect_points(s, 5, eff.effect).unwrap();
+    assert!(rect_approx3(pts[2], [10.0, 6.0, 0.0], 1e-12));
+    nc_session_destroy(s);
+}
+
+#[test]
+fn rectangle_center_3point_vertical_and_rounded_variants() {
+    // Center mode at elevation z=2 (#151): centre (5,3,2), corner (10,6,0) -> [0..10]x[0..6] at z=2.
+    let s = rectangle(0);
+    let r = feed(s, &text(1, 0, "Center")).unwrap();
+    assert_eq!(r.prompt, rect_prompt("Center"));
+    assert_eq!(
+        r.message,
+        "Rectangle: Center mode -- pick the centre, then a corner."
+    );
+    let r = feed(s, &text(2, 0, "w5,3,2")).unwrap();
+    assert_eq!(r.prompt, rect_prompt("Corner"));
+    let eff = feed(s, &text(3, 0, "w10,6,0")).unwrap();
+    assert_eq!((eff.transition, eff.effect_kind), (2, 28));
+    let pts = effect_points(s, 3, eff.effect).unwrap();
+    assert!(rect_approx3(pts[0], [0.0, 0.0, 2.0], 1e-12));
+    assert!(rect_approx3(pts[2], [10.0, 6.0, 2.0], 1e-12));
+    nc_session_destroy(s);
+
+    // 3Point mode: rotated 3-4-5 edge from (0,0,0) to (3,4,0), side at (-4,3,0) -> width 5.
+    let s = rectangle(0);
+    let r = feed(s, &text(1, 0, "3P")).unwrap();
+    assert_eq!(r.prompt, rect_prompt("Corner 1"));
+    feed(s, &text(2, 0, "0,0,0")).unwrap();
+    feed(s, &text(3, 0, "3,4,0")).unwrap();
+    let eff = feed(s, &text(4, 0, "-4,3,0")).unwrap();
+    assert_eq!((eff.transition, eff.effect_kind), (2, 28));
+    let pts = effect_points(s, 4, eff.effect).unwrap();
+    assert_eq!(pts.len(), 4);
+    assert!(rect_approx3(pts[0], [0.0, 0.0, 0.0], 1e-12));
+    assert!(rect_approx3(pts[1], [3.0, 4.0, 0.0], 1e-12));
+    assert!(rect_approx3(pts[2], [-1.0, 7.0, 0.0], 1e-12));
+    assert!(rect_approx3(pts[3], [-4.0, 3.0, 0.0], 1e-12));
+    nc_session_destroy(s);
+
+    // Vertical mode: edge (0,0,0)->(4,0,0), Enter uses width=4, pick below z=-1 -> z=-4.
+    let s = rectangle(0);
+    let r = feed(s, &text(1, 0, "Vertical")).unwrap();
+    assert_eq!(r.prompt, rect_prompt("Start of edge"));
+    assert_eq!(r.message, "");
+    feed(s, &text(2, 0, "0,0,0")).unwrap();
+    feed(s, &text(3, 0, "4,0,0")).unwrap();
+    let r = feed(s, &input(4, 0, INPUT_ENTER)).unwrap();
+    assert_eq!(r.prompt, rect_prompt("Choose rectangle"));
+    let eff = feed(s, &text(5, 0, "2,0,-1")).unwrap();
+    assert_eq!((eff.transition, eff.effect_kind), (2, 28));
+    let pts = effect_points(s, 5, eff.effect).unwrap();
+    assert!(rect_approx3(pts[0], [0.0, 0.0, 0.0], 1e-12));
+    assert!(rect_approx3(pts[1], [4.0, 0.0, 0.0], 1e-12));
+    assert!(rect_approx3(pts[2], [4.0, 0.0, -4.0], 1e-12));
+    assert!(rect_approx3(pts[3], [0.0, 0.0, -4.0], 1e-12));
+    nc_session_destroy(s);
+
+    // Rounded + pass-through point on R2 arc at (2 - sqrt(2), 2 - sqrt(2), 0):
+    // must solve back to radius = 2.0 and format "Created Rectangle 1 (corners R2)".
+    let s = rectangle(5);
+    feed(s, &text(1, 5, "Rounded")).unwrap();
+    feed(s, &text(2, 5, "0,0,0")).unwrap();
+    let r = feed(s, &text(3, 5, "10,6,0")).unwrap();
+    assert_eq!(
+        r.prompt,
+        rect_prompt("Radius or point for rounded corner to pass through")
+    );
+    let pt = 2.0 - 2.0_f64.sqrt();
+    let eff = feed(s, &point(4, 5, [pt, pt, 0.0])).unwrap();
+    assert_eq!((eff.transition, eff.effect_kind), (2, 28));
+    let pts = effect_points(s, 4, eff.effect).unwrap();
+    assert_eq!(pts.len(), 5);
+    assert!((pts[4][0] - 2.0).abs() < 1e-12, "got r={}", pts[4][0]);
+    let done = resolve(
+        s,
+        &outcome(4, eff.effect, 6, OUTCOME_APPLIED, "Rectangle 1"),
+    )
+    .unwrap();
+    assert_eq!(
+        (done.transition, done.message.as_str()),
+        (3, "Created Rectangle 1 (corners R2)")
+    );
+    nc_session_destroy(s);
+}
+
+#[test]
+fn rectangle_refusals_invalid_retry_and_enter_escape_cancel() {
+    // EdgeMidpoint (#556) and AroundCurve (#564) are implemented modes, chosen before the
+    // first point; after it they refuse by name and keep the step.
+    let s = rectangle(0);
+    for (req, opt) in [(1, "EdgeMidpoint"), (2, "AroundCurve")] {
+        let r = feed(s, &text(req, 0, opt)).unwrap();
+        assert_eq!(r.transition, 1);
+        assert!(r.message.starts_with(&format!("Rectangle: {opt} mode -- ")));
+        assert!(!r.message.contains("not implemented"));
+    }
+    nc_session_destroy(s);
+    let s = rectangle(0);
+    feed(s, &text(1, 0, "0,0,0")).unwrap();
+    for (req, opt) in [(2, "EdgeMidpoint"), (3, "AroundCurve")] {
+        let r = feed(s, &text(req, 0, opt)).unwrap();
+        assert_eq!(
+            r.message,
+            format!("Rectangle: {opt} is chosen before the first point")
+        );
+        assert_eq!(r.prompt, rect_prompt("Other corner or length"));
+    }
+    nc_session_destroy(s);
+    let s = rectangle(0);
+    // Invalid input retries at the same step.
+    let typo = feed(s, &text(3, 0, "not_a_point")).unwrap();
+    assert_eq!(typo.transition, 1);
+    assert_eq!(typo.prompt, rect_prompt("First corner of rectangle"));
+    // Vertical after first point refuses and stays at Other corner.
+    feed(s, &text(4, 0, "0,0,0")).unwrap();
+    let late_v = feed(s, &text(5, 0, "Vertical")).unwrap();
+    assert_eq!(late_v.transition, 1);
+    assert_eq!(
+        late_v.message,
+        "Rectangle: Vertical is chosen before the first point"
+    );
+    assert_eq!(late_v.prompt, rect_prompt("Other corner or length"));
+    // Escape cancels with no effect.
+    let esc = feed(s, &input(6, 0, INPUT_CANCEL)).unwrap();
+    assert_eq!(
+        (esc.transition, esc.effect, esc.message.as_str()),
+        (4, 0, "Rectangle cancelled")
+    );
+    nc_session_destroy(s);
+
+    // Zero-area default & Center & oversized Rounded radius refuse with no effect.
+    let s = rectangle(0);
+    feed(s, &text(1, 0, "0,0,0")).unwrap();
+    let flat = feed(s, &text(2, 0, "10,0,0")).unwrap();
+    assert_eq!(flat.transition, 4);
+    assert!(flat.message.contains("no area"));
+    nc_session_destroy(s);
+
+    let s = rectangle(0);
+    feed(s, &text(1, 0, "Rounded")).unwrap();
+    feed(s, &text(2, 0, "0,0,0")).unwrap();
+    feed(s, &text(3, 0, "10,6,0")).unwrap();
+    let big = feed(s, &text(4, 0, "4")).unwrap();
+    assert_eq!(big.transition, 4);
+    assert!(big.message.contains("larger than half the shorter side"));
+    nc_session_destroy(s);
+
+    // Enter at first corner cancels cleanly.
+    let s = rectangle(0);
+    let done = feed(s, &input(1, 0, INPUT_ENTER)).unwrap();
+    assert_eq!(
+        (done.transition, done.effect, done.message.as_str()),
+        (4, 0, "Rectangle cancelled")
+    );
+    nc_session_destroy(s);
+}
+
+fn curve_point(request: u64, p: [f64; 3], tangent: &str) -> InputRecord {
+    InputRecord {
+        point: p,
+        text: tangent.as_ptr(),
+        text_len: tangent.len(),
+        ..input(request, 0, INPUT_CURVE_POINT)
+    }
+}
+
+fn rect_effect(s: SessionHandle, request: u64, r: &Seen) -> Vec<[f64; 3]> {
+    assert_eq!((r.transition, r.effect_kind), (2, 28), "{}", r.message);
+    effect_points(s, request, r.effect).unwrap()
+}
+
+#[test]
+fn rectangle_edge_midpoint_world_rotated_rounded_and_refusals() {
+    use narwhal_command_core::rectangle::{RectMode, RectStep, RECT_FLAG_PERMITS_ORTHO};
+    // MEASURED spike/test_primitive_modes.py TestRectPlaneEdgeMidpoint: M=(0,0,0), E=(5,0,0).
+    for (side, y) in [("2,3,0", 3.0), ("2,-3,0", -3.0)] {
+        let s = rectangle(0);
+        let m = feed(s, &text(1, 0, "EdgeMidpoint")).unwrap();
+        assert_eq!(
+            m.message,
+            "Rectangle: EdgeMidpoint mode -- pick the midpoint of the first edge, an end of that edge, then a point on the opposite side."
+        );
+        assert_eq!(m.prompt, rect_prompt("Midpoint of first edge"));
+        let st = rect_state(s).unwrap();
+        assert_eq!(st.mode, RectMode::EdgeMidpoint as u32);
+        assert_eq!(st.step_count, 3);
+        assert_eq!(
+            st.steps[..3],
+            [
+                RectStep::EdgeMid as u32,
+                RectStep::EdgeEnd as u32,
+                RectStep::EdgeOpposite as u32
+            ]
+        );
+        assert_eq!(
+            feed(s, &text(2, 0, "0,0,0")).unwrap().prompt,
+            rect_prompt("End of first edge")
+        );
+        let st = rect_state(s).unwrap();
+        assert_eq!(st.step_index, 1);
+        assert_ne!(
+            st.flags & RECT_FLAG_PERMITS_ORTHO,
+            0,
+            "the edge end keeps Ortho"
+        );
+        assert_eq!(
+            feed(s, &text(3, 0, "5,0,0")).unwrap().prompt,
+            rect_prompt("Opposite side")
+        );
+        let r = feed(s, &text(4, 0, side)).unwrap();
+        let pts = rect_effect(s, 4, &r);
+        assert_eq!(
+            pts,
+            vec![
+                [-5.0, 0.0, 0.0],
+                [5.0, 0.0, 0.0],
+                [5.0, y, 0.0],
+                [-5.0, y, 0.0]
+            ]
+        );
+        nc_session_destroy(s);
+    }
+
+    // 30-degree rotated CPlane: corners are the CPlane-local rectangle mapped to world.
+    let (sn, cs) = std::f64::consts::FRAC_PI_6.sin_cos();
+    let rot = ContextRecord {
+        origin: [0.0; 3],
+        xaxis: [cs, sn, 0.0],
+        yaxis: [-sn, cs, 0.0],
+        zaxis: [0.0, 0.0, 1.0],
+        ..front("Millimeters", &[])
+    };
+    let s = rectangle(0);
+    for (req, t) in [(1, "EdgeMidpoint"), (2, "0,0,0"), (3, "5,0,0")] {
+        feed(s, &with_context(text(req, 0, t), &rot)).unwrap();
+    }
+    let r = feed(s, &with_context(text(4, 0, "2,3,0"), &rot)).unwrap();
+    let pts = rect_effect(s, 4, &r);
+    let world = |u: f64, v: f64| [u * cs - v * sn, u * sn + v * cs, 0.0];
+    for (got, want) in pts.iter().zip([
+        world(-5.0, 0.0),
+        world(5.0, 0.0),
+        world(5.0, 3.0),
+        world(-5.0, 3.0),
+    ]) {
+        assert!(rect_approx3(*got, want, 1e-12), "{got:?} vs {want:?}");
+    }
+    nc_session_destroy(s);
+
+    // EdgeMidpoint + Rounded: the radius follows the three picks.
+    let s = rectangle(0);
+    for (req, t) in [
+        (1, "EdgeMidpoint"),
+        (2, "Rounded"),
+        (3, "0,0,0"),
+        (4, "5,0,0"),
+        (5, "2,3,0"),
+    ] {
+        assert_eq!(feed(s, &text(req, 0, t)).unwrap().transition, 1, "{t}");
+    }
+    let r = feed(s, &text(6, 0, "0.5")).unwrap();
+    let pts = rect_effect(s, 6, &r);
+    assert_eq!(pts.len(), 5);
+    assert_eq!(pts[4][0], 0.5);
+    let done = resolve(s, &outcome(6, r.effect, 1, OUTCOME_APPLIED, "Rectangle 1")).unwrap();
+    assert_eq!(done.message, "Created Rectangle 1 (corners R0.5)");
+    nc_session_destroy(s);
+
+    // Vertical then EdgeMidpoint: the later shape replaces the earlier one.
+    let s = rectangle(0);
+    for (req, t) in [
+        (1, "Vertical"),
+        (2, "EdgeMidpoint"),
+        (3, "0,0,0"),
+        (4, "5,0,0"),
+    ] {
+        feed(s, &text(req, 0, t)).unwrap();
+    }
+    let r = feed(s, &text(5, 0, "2,3,0")).unwrap();
+    assert_eq!(rect_effect(s, 5, &r)[2], [5.0, 3.0, 0.0]);
+    nc_session_destroy(s);
+
+    // Refusals by name, no effect: zero-length edge, side point on the edge line.
+    for (picks, why) in [
+        (
+            ["1,2,0", "1,2,0", "1,5,0"],
+            "Rectangle: EdgeMidpoint: the midpoint and edge end must differ",
+        ),
+        (
+            ["0,0,0", "5,0,0", "8,0,0"],
+            "Rectangle: EdgeMidpoint: the side point lies on the edge line",
+        ),
+    ] {
+        let s = rectangle(0);
+        feed(s, &text(1, 0, "EdgeMidpoint")).unwrap();
+        feed(s, &text(2, 0, picks[0])).unwrap();
+        feed(s, &text(3, 0, picks[1])).unwrap();
+        let r = feed(s, &text(4, 0, picks[2])).unwrap();
+        assert_eq!((r.transition, r.effect, r.message.as_str()), (4, 0, why));
+        nc_session_destroy(s);
+    }
+}
+
+#[test]
+fn rectangle_around_curve_perpendicular_frame_rounded_and_refusals() {
+    use narwhal_command_core::rectangle::{
+        RectMode, RectStep, RECT_FLAG_PERMITS_ORTHO, RECT_FLAG_STEP_OBJECTS,
+    };
+    let s = rectangle(0);
+    let m = feed(s, &text(1, 0, "AroundCurve")).unwrap();
+    assert_eq!(
+        m.message,
+        "Rectangle: AroundCurve mode -- select a curve, pick the center on the curve, then a corner."
+    );
+    assert_eq!(m.prompt, rect_prompt("Select curve"));
+    let st = rect_state(s).unwrap();
+    assert_eq!(st.mode, RectMode::AroundCurve as u32);
+    assert_ne!(st.flags & RECT_FLAG_STEP_OBJECTS, 0);
+    assert_eq!(
+        st.steps[..st.step_count as usize],
+        [
+            RectStep::CurveSelect as u32,
+            RectStep::CurveCenter as u32,
+            RectStep::CurveCorner as u32
+        ]
+    );
+    // A viewport point is not a curve; a curve point before the centre step is refused.
+    assert!(feed(s, &point(2, 0, [1.0, 2.0, 3.0]))
+        .unwrap()
+        .message
+        .contains("requires a curve"));
+    let early = feed(s, &curve_point(3, [0.0; 3], "0,0,1")).unwrap();
+    assert!(early
+        .message
+        .contains("only accepted at the AroundCurve centre"));
+    let sel = feed(s, &text(4, 0, "ZLine 1")).unwrap();
+    assert_eq!(sel.prompt, rect_prompt("Center of rectangle"));
+    // An unsnapped centre is refused: the host must put it on the curve.
+    let raw = feed(s, &text(5, 0, "0,0,4")).unwrap();
+    assert_eq!(
+        (raw.transition, raw.prompt.clone()),
+        (1, rect_prompt("Center of rectangle"))
+    );
+    assert!(raw.message.contains("snapped onto the selected curve"));
+    let c = feed(s, &curve_point(6, [0.0, 0.0, 4.0], "0.0,0.0,10.0")).unwrap();
+    assert_eq!(c.prompt, rect_prompt("Corner"));
+    let st = rect_state(s).unwrap();
+    assert_eq!(
+        st.flags & RECT_FLAG_PERMITS_ORTHO,
+        0,
+        "the corner does not take Ortho"
+    );
+    // Line along +Z, CPlane normal +Z: the frame falls back to x=(1,0,0), y=(0,1,0) at z=4;
+    // the off-plane corner (3,2,9) is projected into z=4.
+    let r = feed(s, &text(7, 0, "3,2,9")).unwrap();
+    assert_eq!(
+        rect_effect(s, 7, &r),
+        vec![
+            [-3.0, -2.0, 4.0],
+            [3.0, -2.0, 4.0],
+            [3.0, 2.0, 4.0],
+            [-3.0, 2.0, 4.0]
+        ]
+    );
+    let done = resolve(s, &outcome(7, r.effect, 1, OUTCOME_APPLIED, "Rectangle 1")).unwrap();
+    assert_eq!(done.message, "Created Rectangle 1");
+    nc_session_destroy(s);
+
+    // A tilted tangent: every corner lies in the plane perpendicular to it, centred on the
+    // curve point.
+    let p = [7.0, 7.0, 1.0];
+    let t: [f64; 3] = [-1.0, 1.0, 0.5];
+    let s = rectangle(0);
+    feed(s, &text(1, 0, "AroundCurve")).unwrap();
+    feed(s, &text(2, 0, "Arc 1")).unwrap();
+    feed(s, &curve_point(3, p, "-1,1,0.5")).unwrap();
+    let r = feed(s, &text(4, 0, "9,9,4")).unwrap();
+    let pts = rect_effect(s, 4, &r);
+    let tl = (t[0] * t[0] + t[1] * t[1] + t[2] * t[2]).sqrt();
+    let mut centre = [0.0; 3];
+    for q in &pts {
+        let d = (q[0] - p[0]) * t[0] + (q[1] - p[1]) * t[1] + (q[2] - p[2]) * t[2];
+        assert!(
+            (d / tl).abs() < 1e-12,
+            "corner {q:?} off the perpendicular plane"
+        );
+        for k in 0..3 {
+            centre[k] += q[k] / 4.0;
+        }
+    }
+    assert!(rect_approx3(centre, p, 1e-12));
+    nc_session_destroy(s);
+
+    // Rounded + AroundCurve; zero-area corner; degenerate tangent; malformed curve points.
+    let s = rectangle(0);
+    for (req, t) in [(1, "AroundCurve"), (2, "Rounded"), (3, "ZLine 1")] {
+        feed(s, &text(req, 0, t)).unwrap();
+    }
+    feed(s, &curve_point(4, [0.0, 0.0, 4.0], "0,0,1")).unwrap();
+    feed(s, &text(5, 0, "3,2,4")).unwrap();
+    let r = feed(s, &text(6, 0, "0.5")).unwrap();
+    assert_eq!(rect_effect(s, 6, &r).len(), 5);
+    nc_session_destroy(s);
+
+    let s = rectangle(0);
+    feed(s, &text(1, 0, "AroundCurve")).unwrap();
+    feed(s, &text(2, 0, "ZLine 1")).unwrap();
+    assert_eq!(
+        feed(s, &curve_point(3, [0.0; 3], "0,0")).err(),
+        Some(MALFORMED)
+    );
+    assert_eq!(
+        feed(s, &curve_point(3, [0.0; 3], "0,0,nan")).err(),
+        Some(MALFORMED)
+    );
+    feed(s, &curve_point(3, [0.0, 0.0, 4.0], "0,0,1")).unwrap();
+    let flat = feed(s, &text(4, 0, "3,0,4")).unwrap();
+    assert_eq!((flat.transition, flat.effect), (4, 0));
+    assert_eq!(
+        flat.message,
+        "Rectangle: the centre and the corner must differ in both directions -- that rectangle would have no area"
+    );
+    nc_session_destroy(s);
+
+    let s = rectangle(0);
+    feed(s, &text(1, 0, "AroundCurve")).unwrap();
+    feed(s, &text(2, 0, "ZLine 1")).unwrap();
+    let degenerate = feed(s, &curve_point(3, [0.0; 3], "0,0,0")).unwrap();
+    assert_eq!(
+        (degenerate.transition, degenerate.message.as_str()),
+        (
+            4,
+            "Rectangle: the curve has a degenerate tangent at that point"
+        )
+    );
+    nc_session_destroy(s);
+
+    // Only Rectangle accepts a curve point.
+    let (pt_s, _) = create(0);
+    assert_eq!(
+        feed(pt_s, &curve_point(1, [0.0; 3], "0,0,1")).err(),
+        Some(MALFORMED)
+    );
+    nc_session_destroy(pt_s);
+}
+
+fn rect_state(s: SessionHandle) -> Result<RectangleStateRecord, i32> {
+    let mut rec = RectangleStateRecord {
+        version: ABI_VERSION,
+        size: size_of::<RectangleStateRecord>() as u32,
+        mode: 0,
+        step: 0,
+        flags: 0,
+        point_count: 0,
+        scalar: 0.0,
+        points: [[0.0; 3]; 4],
+        step_index: u32::MAX,
+        step_count: u32::MAX,
+        steps: [u32::MAX; 8],
+    };
+    match unsafe { nc_session_rectangle_state(s, &mut rec) } {
+        OK => Ok(rec),
+        status => Err(status),
+    }
+}
+
+#[test]
+fn rectangle_state_query_zero_radius_elevated_3point_and_vertical_projection() {
+    use narwhal_command_core::rectangle::{
+        RectMode, RectStep, RECT_FLAG_HAS_TYPED_LENGTH, RECT_FLAG_HAS_VERT_HEIGHT,
+        RECT_FLAG_PERMITS_ORTHO, RECT_FLAG_ROUNDED, RECT_FLAG_STEP_DISTANCE,
+    };
+
+    // 1. State query tracks accepted points, mode, step, flags, and scalar without re-parsing.
+    let s = rectangle(0);
+    let st = rect_state(s).unwrap();
+    assert_eq!(
+        (st.mode, st.step, st.point_count),
+        (RectMode::Default as u32, RectStep::FirstCorner as u32, 0)
+    );
+    assert_ne!(st.flags & RECT_FLAG_PERMITS_ORTHO, 0);
+    assert_eq!(st.flags & RECT_FLAG_STEP_DISTANCE, 0);
+
+    feed(s, &text(1, 0, "1,2,3")).unwrap();
+    let st = rect_state(s).unwrap();
+    assert_eq!(st.step, RectStep::OtherOrLength as u32);
+    assert_eq!(st.point_count, 1);
+    assert!(rect_approx3(st.points[0], [1.0, 2.0, 3.0], 1e-12));
+    assert_eq!(st.flags & RECT_FLAG_PERMITS_ORTHO, 0);
+    assert_ne!(st.flags & RECT_FLAG_STEP_DISTANCE, 0);
+
+    feed(s, &text(2, 0, "10")).unwrap();
+    let st = rect_state(s).unwrap();
+    assert_eq!(st.step, RectStep::Width as u32);
+    assert_ne!(st.flags & RECT_FLAG_HAS_TYPED_LENGTH, 0);
+    assert!((st.scalar - 10.0).abs() < 1e-12);
+
+    feed(s, &text(3, 0, "Rounded")).unwrap();
+    let st = rect_state(s).unwrap();
+    assert_ne!(st.flags & RECT_FLAG_ROUNDED, 0);
+
+    // Non-Rectangle session returns UNSUPPORTED; closed session returns CLOSED; null -> MALFORMED.
+    let (pt_s, _) = create(0);
+    assert_eq!(rect_state(pt_s).err(), Some(UNSUPPORTED));
+    nc_session_destroy(pt_s);
+    assert_eq!(
+        unsafe { nc_session_rectangle_state(s, ptr::null_mut()) },
+        MALFORMED
+    );
+    feed(s, &input(4, 0, INPUT_CANCEL)).unwrap();
+    assert_eq!(rect_state(s).err(), Some(CLOSED));
+    nc_session_destroy(s);
+
+    // 2. Rounded with radius == 0 emits a plain 4-point sharp rectangle (no degenerate arcs).
+    let s = rectangle(10);
+    feed(s, &text(1, 10, "Rounded")).unwrap();
+    feed(s, &text(2, 10, "0,0,0")).unwrap();
+    feed(s, &text(3, 10, "10,6,0")).unwrap();
+    let eff = feed(s, &text(4, 10, "0")).unwrap();
+    assert_eq!((eff.transition, eff.effect_kind), (2, 28));
+    let pts = effect_points(s, 4, eff.effect).unwrap();
+    assert_eq!(pts.len(), 4, "r=0 emits plain 4-corner rectangle");
+    let done = resolve(
+        s,
+        &outcome(4, eff.effect, 11, OUTCOME_APPLIED, "Rectangle 1"),
+    )
+    .unwrap();
+    assert_eq!(
+        (done.transition, done.message.as_str()),
+        (3, "Created Rectangle 1")
+    );
+    nc_session_destroy(s);
+
+    // 3. Elevated 3Point matches bridge.py::make_rectangle_3point (projects onto active CPlane w=0).
+    let s = rectangle(0);
+    feed(s, &text(1, 0, "3Point")).unwrap();
+    feed(s, &text(2, 0, "w0,0,5")).unwrap();
+    feed(s, &text(3, 0, "w3,4,5")).unwrap();
+    let eff = feed(s, &text(4, 0, "w-4,3,5")).unwrap();
+    assert_eq!((eff.transition, eff.effect_kind), (2, 28));
+    let pts = effect_points(s, 4, eff.effect).unwrap();
+    assert_eq!(pts.len(), 4);
+    assert!(rect_approx3(pts[0], [0.0, 0.0, 0.0], 1e-12));
+    assert!(rect_approx3(pts[1], [3.0, 4.0, 0.0], 1e-12));
+    assert!(rect_approx3(pts[2], [-1.0, 7.0, 0.0], 1e-12));
+    assert!(rect_approx3(pts[3], [-4.0, 3.0, 0.0], 1e-12));
+    nc_session_destroy(s);
+
+    // 4. Vertical with elevated edge end b=(4,0,3) projects b into active CPlane through a=(0,0,0)
+    // so the edge stays horizontal and the vertical height equals the typed height (5.0).
+    let s = rectangle(0);
+    feed(s, &text(1, 0, "Vertical")).unwrap();
+    feed(s, &text(2, 0, "0,0,0")).unwrap();
+    feed(s, &text(3, 0, "w4,0,3")).unwrap();
+    feed(s, &text(4, 0, "5")).unwrap();
+    let st = rect_state(s).unwrap();
+    assert_eq!(st.mode, RectMode::Vertical as u32);
+    assert_ne!(st.flags & RECT_FLAG_HAS_VERT_HEIGHT, 0);
+    assert!((st.scalar - 5.0).abs() < 1e-12);
+    let eff = feed(s, &text(5, 0, "w2,0,1")).unwrap();
+    assert_eq!((eff.transition, eff.effect_kind), (2, 28));
+    let pts = effect_points(s, 5, eff.effect).unwrap();
+    assert_eq!(pts.len(), 4);
+    assert!(rect_approx3(pts[0], [0.0, 0.0, 0.0], 1e-12));
+    assert!(rect_approx3(pts[1], [4.0, 0.0, 0.0], 1e-12));
+    assert!(rect_approx3(pts[2], [4.0, 0.0, 5.0], 1e-12));
+    assert!(rect_approx3(pts[3], [0.0, 0.0, 5.0], 1e-12));
+    nc_session_destroy(s);
+}
+
+// ---------------------------------------------------------------- Plane (#713)
+// MEASURED `PlaneCmd` (commands.py at c2fa54f1, the Python twin this session replaces): the
+// Rectangle corner machine with the Plane name, prompts and option list, emitting one
+// CREATE_PLANAR_SURFACE (29) effect whose four corners the host caps into ONE planar face.
+
+fn plane(revision: u64) -> SessionHandle {
+    let mut b = Buffers::new(256);
+    let mut r = b.record();
+    let created = unsafe { nc_session_create(&config(27, revision), &mut r) };
+    assert_eq!(created.status, OK);
+    let first = seen(&r, &b);
+    assert_eq!(first.transition, 1);
+    assert_eq!(first.prompt, plane_prompt("First corner of plane"));
+    created.session
+}
+
+fn plane_prompt(base: &str) -> String {
+    format!("{base} ( 3Point  EdgeMidpoint  Vertical  Center  AroundCurve ):")
+}
+
+fn plane_effect(s: SessionHandle, request: u64, r: &Seen) -> Vec<[f64; 3]> {
+    assert_eq!((r.transition, r.effect_kind), (2, 29), "{}", r.message);
+    effect_points(s, request, r.effect).unwrap()
+}
+
+#[test]
+fn plane_default_corners_typed_length_and_exact_area_message() {
+    let s = plane(10);
+    let r1 = feed(s, &text(1, 10, "5,3,2")).unwrap();
+    assert_eq!(r1.prompt, plane_prompt("Other corner or length"));
+    let r2 = feed(s, &text(2, 10, "0,0,7")).unwrap();
+    let pts = plane_effect(s, 2, &r2);
+    // Python's `make_rectangle` order, at the first corner's elevation.
+    assert_eq!(
+        pts,
+        vec![
+            [0.0, 0.0, 2.0],
+            [5.0, 0.0, 2.0],
+            [5.0, 3.0, 2.0],
+            [0.0, 3.0, 2.0]
+        ]
+    );
+    let done = resolve(s, &outcome(2, r2.effect, 11, OUTCOME_APPLIED, "Plane 1")).unwrap();
+    assert_eq!(
+        (done.transition, done.message.as_str()),
+        (3, "Created Plane 1 (planar surface, area 15)")
+    );
+    nc_session_destroy(s);
+
+    // A typed length asks for the width; Enter there makes the square.
+    let s = plane(0);
+    feed(s, &text(1, 0, "1,2,0")).unwrap();
+    let w = feed(s, &text(2, 0, "2.5")).unwrap();
+    assert_eq!(w.prompt, plane_prompt("Width. Press Enter to use length"));
+    let eff = feed(s, &input(3, 0, INPUT_ENTER)).unwrap();
+    let pts = plane_effect(s, 3, &eff);
+    assert!(rect_approx3(pts[2], [3.5, 4.5, 0.0], 1e-12));
+    let done = resolve(s, &outcome(3, eff.effect, 1, OUTCOME_APPLIED, "Plane 2")).unwrap();
+    assert_eq!(done.message, "Created Plane 2 (planar surface, area 6.25)");
+    nc_session_destroy(s);
+
+    // Refusals carry the Plane name.
+    let s = plane(0);
+    feed(s, &text(1, 0, "0,0,0")).unwrap();
+    assert_eq!(
+        feed(s, &text(2, 0, "0")).unwrap().message,
+        "Plane: the length must not be zero"
+    );
+    let flat = feed(s, &text(3, 0, "5,0,0")).unwrap();
+    assert_eq!(
+        (flat.transition, flat.message.as_str()),
+        (
+            4,
+            "Plane: the two corners must differ in both directions -- that rectangle would have no area"
+        )
+    );
+    nc_session_destroy(s);
+    let s = plane(0);
+    let c = feed(s, &input(1, 0, INPUT_ENTER)).unwrap();
+    assert_eq!((c.transition, c.message.as_str()), (4, "Plane cancelled"));
+    nc_session_destroy(s);
+}
+
+#[test]
+fn plane_modes_follow_plane_cmd_not_rectangle() {
+    use narwhal_command_core::rectangle::{RectMode, RECT_FLAG_PERMITS_ORTHO};
+    // 3Point and EdgeMidpoint switch silently; Center is refused by name; Rounded is no
+    // Plane option, so it is read as a (bad) point.
+    let s = plane(0);
+    let m = feed(s, &text(1, 0, "Center")).unwrap();
+    assert_eq!(
+        (m.transition, m.message.as_str()),
+        (1, "Plane: the Center option is not implemented yet")
+    );
+    assert_eq!(rect_state(s).unwrap().mode, RectMode::Default as u32);
+    let m = feed(s, &text(2, 0, "3Point")).unwrap();
+    assert_eq!((m.transition, m.message.as_str()), (1, ""));
+    assert_eq!(m.prompt, plane_prompt("Corner 1"));
+    feed(s, &text(3, 0, "0,0,0")).unwrap();
+    feed(s, &text(4, 0, "4,0,0")).unwrap();
+    let eff = feed(s, &text(5, 0, "1,2,0")).unwrap();
+    let pts = plane_effect(s, 5, &eff);
+    assert!(rect_approx3(pts[2], [4.0, 2.0, 0.0], 1e-12));
+    nc_session_destroy(s);
+
+    let s = plane(0);
+    let r = feed(s, &text(1, 0, "Rounded")).unwrap();
+    assert_eq!(r.transition, 1);
+    assert!(!r.message.contains("Rounded --"), "{}", r.message);
+    feed(s, &text(2, 0, "0,0,0")).unwrap();
+    let late = feed(s, &text(3, 0, "3Point")).unwrap();
+    assert_eq!(
+        late.message,
+        "Plane: 3Point is chosen before the first point"
+    );
+    assert_eq!(rect_state(s).unwrap().mode, RectMode::Default as u32);
+    let st = rect_state(s).unwrap();
+    assert_eq!(
+        st.flags & RECT_FLAG_PERMITS_ORTHO,
+        0,
+        "Other corner refuses Ortho"
+    );
+    nc_session_destroy(s);
+
+    let s = plane(0);
+    let m = feed(s, &text(1, 0, "EdgeMidpoint")).unwrap();
+    assert_eq!(
+        (m.message.as_str(), m.prompt.clone()),
+        ("", plane_prompt("Midpoint of first edge"))
+    );
+    feed(s, &text(2, 0, "0,0,0")).unwrap();
+    feed(s, &text(3, 0, "0,0,0")).unwrap();
+    let bad = feed(s, &text(4, 0, "2,3,0")).unwrap();
+    assert_eq!(
+        (bad.transition, bad.message.as_str()),
+        (
+            4,
+            "Plane: EdgeMidpoint: the midpoint and edge end must differ"
+        )
+    );
+    nc_session_destroy(s);
+
+    // The 3Point builder's refusal is prefixed with the command name (Rectangle's is not).
+    let s = plane(0);
+    feed(s, &text(1, 0, "3Point")).unwrap();
+    feed(s, &text(2, 0, "0,0,0")).unwrap();
+    feed(s, &text(3, 0, "0,0,0")).unwrap();
+    let bad = feed(s, &text(4, 0, "1,2,0")).unwrap();
+    assert_eq!(
+        bad.message,
+        "Plane: 3Point rectangle: the two adjacent corners must differ (they are 0 apart)"
+    );
+    nc_session_destroy(s);
+
+    // AroundCurve: Plane's centre prompt, and its corner keeps Ortho (Python's mixin).
+    let s = plane(0);
+    let m = feed(s, &text(1, 0, "AroundCurve")).unwrap();
+    assert_eq!(
+        m.message,
+        "Plane: AroundCurve mode -- select a curve, pick the center on the curve, then a corner."
+    );
+    let sel = feed(s, &text(2, 0, "ZLine 1")).unwrap();
+    assert_eq!(sel.prompt, plane_prompt("Center of plane"));
+    let c = feed(s, &curve_point(3, [0.0, 0.0, 4.0], "0,0,10")).unwrap();
+    assert_eq!(c.prompt, plane_prompt("Corner"));
+    assert_ne!(rect_state(s).unwrap().flags & RECT_FLAG_PERMITS_ORTHO, 0);
+    let eff = feed(s, &text(4, 0, "2,3,4")).unwrap();
+    let pts = plane_effect(s, 4, &eff);
+    assert!(pts.iter().all(|p| (p[2] - 4.0).abs() < 1e-12));
+    let done = resolve(s, &outcome(4, eff.effect, 1, OUTCOME_APPLIED, "Plane 3")).unwrap();
+    assert_eq!(done.message, "Created Plane 3 (planar surface, area 24)");
+    nc_session_destroy(s);
+
+    // Vertical: Enter at the height uses the edge length; the side pick chooses below.
+    let s = plane(0);
+    assert_eq!(feed(s, &text(1, 0, "Vertical")).unwrap().message, "");
+    feed(s, &text(2, 0, "0,0,0")).unwrap();
+    feed(s, &text(3, 0, "4,0,0")).unwrap();
+    feed(s, &input(4, 0, INPUT_ENTER)).unwrap();
+    let eff = feed(s, &text(5, 0, "1,0,-2")).unwrap();
+    let pts = plane_effect(s, 5, &eff);
+    assert!(pts
+        .iter()
+        .any(|p| rect_approx3(*p, [4.0, 0.0, -4.0], 1e-12)));
+    nc_session_destroy(s);
 }

@@ -14,9 +14,17 @@
 //! Compatibility path (handed to the host with `Error::Unsupported` before the first point):
 //! - `Tangent`: requires document curve picking and the tangent-circle solver.
 //!
-//! Option toggles/values (`Deformable`, `Radius`, `Counterclockwise`, `Clockwise`) are
-//! owned by the shared protocol state and reflected in prompts; exact curve construction
-//! is emitted as `Payload::CreateArc(start, on_arc, end)`.
+//! Option toggles/values are owned by the shared protocol state and reflected in prompts;
+//! exact curve construction is emitted as `Payload::CreateArc(start, on_arc, end)`.
+//! `guard_options` keeps every confirmed option honest (BH-0004):
+//! - `Clockwise` / `Counterclockwise` (MEASURED, the reference Arc help: "Draws the arc in a
+//!   clockwise direction from the start point") choose the Center flow's sweep direction
+//!   and are mutually exclusive. The other flows are fixed by their picked points, so the
+//!   toggles are refused there by name.
+//! - `Deformable` (MEASURED: a degree-3 NURBS approximation) is refused by name: not
+//!   implemented yet, and never confirmed as applied.
+//! - `Radius` belongs to the `Tangent` flow (MEASURED); the host replays it on hand-off,
+//!   so it is stored, and the reply says it is used only by Tangent.
 use crate::engine::Error;
 use crate::protocol::{
     Arg, Descriptor, Next, OptionKind, OptionSpec, Protocol, Step, StepKind, Value,
@@ -178,15 +186,84 @@ pub fn validate_angle_step(flow: ArcFlow, protocol: &mut Protocol) -> Option<Ste
     None
 }
 
+/// Whether the stored direction toggles ask for a clockwise sweep.
+pub fn clockwise(protocol: &Protocol) -> bool {
+    matches!(protocol.option_value("Clockwise"), Some(Value::Bool(true)))
+}
+
+fn option_changed(before: &Protocol, after: &Protocol, name: &str) -> bool {
+    before.option_value(name) != after.option_value(name)
+}
+
+fn refuse(message: String) -> Step {
+    Step {
+        message: Some(message),
+        next: Next::Continue,
+        clear_selection: false,
+    }
+}
+
+/// Keep Arc's option replies truthful after one line was fed (BH-0004).
+///
+/// `before` is the protocol state before the line, `after` the state it produced.
+/// Returns the replacement step when an option change must be refused or explained.
+pub fn guard_options(flow: ArcFlow, before: &Protocol, after: &mut Protocol, step: Step) -> Step {
+    if option_changed(before, after, "Deformable") {
+        let previous = before
+            .option_value("Deformable")
+            .cloned()
+            .unwrap_or(Value::Bool(false));
+        after.set_option_value("Deformable", previous);
+        return refuse("Arc: the Deformable option is not implemented yet".into());
+    }
+    for (name, other) in [
+        ("Clockwise", "Counterclockwise"),
+        ("Counterclockwise", "Clockwise"),
+    ] {
+        if !option_changed(before, after, name) {
+            continue;
+        }
+        if flow != ArcFlow::Center {
+            let previous = before
+                .option_value(name)
+                .cloned()
+                .unwrap_or(Value::Bool(false));
+            after.set_option_value(name, previous);
+            return refuse(format!(
+                "Arc: {name} applies to the Center flow; this flow's direction is set by its points"
+            ));
+        }
+        if matches!(after.option_value(name), Some(Value::Bool(true))) {
+            after.set_option_value(other, Value::Bool(false));
+        }
+        return step;
+    }
+    if option_changed(before, after, "Radius") {
+        if let (Some(Value::Number(_)), Some(confirmed)) =
+            (after.option_value("Radius"), step.message.as_deref())
+        {
+            return refuse(format!(
+                "{confirmed} (used by Tangent; choose Tangent to draw a tangent arc)"
+            ));
+        }
+    }
+    step
+}
+
 /// Compute exact three-point arc `[start, on_arc, end]` in world coordinates for the
-/// active native flow.
+/// active native flow. `clockwise` reverses the Center flow's sweep; the other flows
+/// are fixed by their points and refuse it.
 pub fn compute_arc(
     flow: ArcFlow,
     args: &[Arg],
     cplane_z: [f64; 3],
+    clockwise: bool,
 ) -> Result<[[f64; 3]; 3], String> {
+    if clockwise && flow != ArcFlow::Center {
+        return Err("Arc: Clockwise applies to the Center flow only".into());
+    }
     let pts = match flow {
-        ArcFlow::Center => center_arc(args, cplane_z)?,
+        ArcFlow::Center => center_arc(args, cplane_z, clockwise)?,
         ArcFlow::StartPoint => start_point_arc(args)?,
         ArcFlow::Direction => direction_arc(args)?,
         ArcFlow::Midpoint => midpoint_arc(args)?,
@@ -203,7 +280,7 @@ pub fn compute_arc(
     Ok(pts)
 }
 
-fn center_arc(args: &[Arg], z: [f64; 3]) -> Result<[[f64; 3]; 3], String> {
+fn center_arc(args: &[Arg], z: [f64; 3], clockwise: bool) -> Result<[[f64; 3]; 3], String> {
     let (Some(Arg::Point(center)), Some(Arg::Point(start)), Some(end)) =
         (args.first(), args.get(1), args.get(2))
     else {
@@ -235,6 +312,13 @@ fn center_arc(args: &[Arg], z: [f64; 3]) -> Result<[[f64; 3]; 3], String> {
             angle
         }
         _ => return Err("Arc: invalid end point or angle".into()),
+    };
+    // Clockwise: a typed angle sweeps the other way round; a picked end keeps its
+    // position and the arc takes the complementary (clockwise) way to it.
+    let phi = match (clockwise, end) {
+        (false, _) => phi,
+        (true, Arg::Number(_)) => -phi,
+        (true, _) => phi - 2.0 * PI,
     };
     let start_p = sweep(*center, u, v, r, 0.0);
     let mid_p = sweep(*center, u, v, r, phi * 0.5);

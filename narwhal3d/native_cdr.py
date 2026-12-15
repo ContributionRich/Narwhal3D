@@ -37,8 +37,6 @@ class NativeCDRRefusal(ValueError):
 def _names():
     if sys.platform.startswith("win"):
         return "narwhal_cdr_core.dll"
-    if sys.platform == "darwin":
-        return "libnarwhal_cdr_core.dylib"
     return "libnarwhal_cdr_core.so"
 
 

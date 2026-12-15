@@ -24,8 +24,6 @@ def _binding(path):
     suffix = (
         "narwhal_pure_core.dll"
         if sys.platform == "win32"
-        else "libnarwhal_pure_core.dylib"
-        if sys.platform == "darwin"
         else "libnarwhal_pure_core.so"
     )
     library_path = Path(path).expanduser() if path else Path(__file__).parent / "native" / suffix

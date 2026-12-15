@@ -25,6 +25,7 @@ _Static_assert(sizeof(NcEffectPoints) == 48, "effect points");
 _Static_assert(sizeof(NcSelectionObject) == 80, "selection object");
 _Static_assert(sizeof(NcSelectionRequest) == 168, "selection request");
 _Static_assert(sizeof(NcPolygonState) == 80, "polygon state");
+_Static_assert(sizeof(NcModePlanRequest) == 88, "mode plan request");
 
 static char prompt[256], message[128]; /* Circle's prompt is 167 bytes */
 
@@ -605,6 +606,120 @@ int main(void) {
     CHECK(nc_session_destroy(created.session) == NC_OK);
     CHECK(nc_session_count() == 0);
 
+    /* Rectangle (#320): two opposite corners become one CREATE_RECTANGLE effect whose
+     * points are the four ordered world corners; the claim's point is c0. */
+    NcSessionConfig recting = {NC_ABI_VERSION, sizeof recting, NC_COMMAND_RECTANGLE, 0, 6, NULL};
+    r = reply();
+    created = nc_session_create(&recting, &r);
+    CHECK(created.status == NC_OK && r.transition == NC_TRANSITION_PROMPT);
+    NcRectangleState rstate;
+    memset(&rstate, 0, sizeof rstate);
+    rstate.version = NC_ABI_VERSION;
+    rstate.size = sizeof rstate;
+    CHECK(nc_session_rectangle_state(created.session, &rstate) == NC_OK);
+    CHECK(rstate.mode == NC_RECT_MODE_DEFAULT && rstate.step == NC_RECT_STEP_FIRST_CORNER);
+    CHECK(rstate.point_count == 0 && (rstate.flags & NC_RECT_FLAG_PERMITS_ORTHO) != 0);
+    const char *rect_answers[2] = {"0,0,0", "10,6,0"};
+    for (int i = 0; i < 2; ++i) {
+        memset(&input, 0, sizeof input);
+        input.version = NC_ABI_VERSION;
+        input.size = sizeof input;
+        input.request = (uint64_t)i + 1;
+        input.document_revision = 6;
+        input.kind = NC_INPUT_TEXT;
+        input.text = (const uint8_t *)rect_answers[i];
+        input.text_len = strlen(rect_answers[i]);
+        r = reply();
+        CHECK(nc_session_feed(created.session, &input, &r) == NC_OK);
+    }
+    CHECK(r.transition == NC_TRANSITION_EFFECT && r.effect_kind == NC_EFFECT_CREATE_RECTANGLE);
+    CHECK(r.point[0] == 0.0 && r.point[1] == 0.0 && r.point[2] == 0.0);
+    double rect_out[4][3];
+    memset(&points, 0, sizeof points);
+    points.version = NC_ABI_VERSION;
+    points.size = sizeof points;
+    points.request = 2;
+    points.effect = r.effect;
+    points.points = rect_out;
+    points.points_capacity = 4;
+    CHECK(nc_session_effect_points(created.session, &points) == NC_OK && points.count == 4);
+    CHECK(rect_out[0][0] == 0.0 && rect_out[0][1] == 0.0 && rect_out[0][2] == 0.0);
+    CHECK(rect_out[1][0] == 10.0 && rect_out[1][1] == 0.0 && rect_out[1][2] == 0.0);
+    CHECK(rect_out[2][0] == 10.0 && rect_out[2][1] == 6.0 && rect_out[2][2] == 0.0);
+    CHECK(rect_out[3][0] == 0.0 && rect_out[3][1] == 6.0 && rect_out[3][2] == 0.0);
+    CHECK(nc_session_destroy(created.session) == NC_OK);
+    CHECK(nc_session_count() == 0);
+
+    /* Plane (#713): the same two corners become one CREATE_PLANAR_SURFACE effect (the
+     * four ordered world corners of the boundary), and APPLIED reports the exact area. */
+    NcSessionConfig planing = {NC_ABI_VERSION, sizeof planing, NC_COMMAND_PLANE, 0, 6, NULL};
+    r = reply();
+    created = nc_session_create(&planing, &r);
+    CHECK(created.status == NC_OK && r.transition == NC_TRANSITION_PROMPT);
+    CHECK(r.prompt_len == strlen("First corner of plane ( 3Point  EdgeMidpoint  Vertical  Center  AroundCurve ):"));
+    CHECK(memcmp(prompt, "First corner of plane ( 3Point  EdgeMidpoint  Vertical  Center  AroundCurve ):", r.prompt_len) == 0);
+    memset(&rstate, 0, sizeof rstate);
+    rstate.version = NC_ABI_VERSION;
+    rstate.size = sizeof rstate;
+    CHECK(nc_session_rectangle_state(created.session, &rstate) == NC_OK);
+    CHECK(rstate.mode == NC_RECT_MODE_DEFAULT && rstate.step == NC_RECT_STEP_FIRST_CORNER);
+    for (int i = 0; i < 2; ++i) {
+        memset(&input, 0, sizeof input);
+        input.version = NC_ABI_VERSION;
+        input.size = sizeof input;
+        input.request = (uint64_t)i + 1;
+        input.document_revision = 6;
+        input.kind = NC_INPUT_TEXT;
+        input.text = (const uint8_t *)rect_answers[i];
+        input.text_len = strlen(rect_answers[i]);
+        r = reply();
+        CHECK(nc_session_feed(created.session, &input, &r) == NC_OK);
+    }
+    CHECK(r.transition == NC_TRANSITION_EFFECT && r.effect_kind == NC_EFFECT_CREATE_PLANAR_SURFACE);
+    memset(&points, 0, sizeof points);
+    points.version = NC_ABI_VERSION;
+    points.size = sizeof points;
+    points.request = 2;
+    points.effect = r.effect;
+    points.points = rect_out;
+    points.points_capacity = 4;
+    CHECK(nc_session_effect_points(created.session, &points) == NC_OK && points.count == 4);
+    CHECK(rect_out[2][0] == 10.0 && rect_out[2][1] == 6.0 && rect_out[3][1] == 6.0);
+    CHECK(nc_session_destroy(created.session) == NC_OK);
+    CHECK(nc_session_count() == 0);
+
+    /* Rectangle AroundCurve (#564): the whole step list is reported, and the centre is a
+     * host-snapped NC_INPUT_CURVE_POINT (point on the curve, tangent "x,y,z" in text). */
+    r = reply();
+    created = nc_session_create(&recting, &r);
+    CHECK(created.status == NC_OK);
+    const char *around[3] = {"AroundCurve", "ZLine 1", "0,0,1"};
+    for (int i = 0; i < 3; ++i) {
+        memset(&input, 0, sizeof input);
+        input.version = NC_ABI_VERSION;
+        input.size = sizeof input;
+        input.request = (uint64_t)i + 1;
+        input.document_revision = 6;
+        input.kind = i == 2 ? NC_INPUT_CURVE_POINT : NC_INPUT_TEXT;
+        if (i == 2) {
+            input.point[2] = 4.0;
+        }
+        input.text = (const uint8_t *)around[i];
+        input.text_len = strlen(around[i]);
+        r = reply();
+        CHECK(nc_session_feed(created.session, &input, &r) == NC_OK && r.transition == NC_TRANSITION_PROMPT);
+        memset(&rstate, 0, sizeof rstate);
+        rstate.version = NC_ABI_VERSION;
+        rstate.size = sizeof rstate;
+        CHECK(nc_session_rectangle_state(created.session, &rstate) == NC_OK);
+        CHECK(rstate.mode == NC_RECT_MODE_AROUND_CURVE && rstate.step_count == 3);
+        CHECK(rstate.steps[0] == NC_RECT_STEP_CURVE_SELECT && rstate.steps[1] == NC_RECT_STEP_CURVE_CENTER);
+        CHECK(rstate.steps[2] == NC_RECT_STEP_CURVE_CORNER && rstate.step_index == (uint32_t)(i == 0 ? 0 : i));
+    }
+    CHECK(rstate.step == NC_RECT_STEP_CURVE_CORNER && rstate.point_count == 1 && rstate.points[0][2] == 4.0);
+    CHECK(nc_session_destroy(created.session) == NC_OK);
+    CHECK(nc_session_count() == 0);
+
     /* Selection (#223): SelAll takes the visible line, never the hidden one. */
     NcSelectionObject objs[2] = {{(const uint8_t *)"L1", 2, NC_OBJECT_CURVE, 0, 0, 0, NULL, 0, NULL, 0, NULL, 0},
                                  {(const uint8_t *)"H", 1, NC_OBJECT_CURVE, NC_OBJECT_HIDDEN, 0, 0, NULL, 0, NULL, 0, NULL, 0}};
@@ -649,6 +764,77 @@ int main(void) {
     CHECK(r.transition == NC_TRANSITION_EFFECT && r.effect_kind == NC_EFFECT_CREATE_POLYGON);
     CHECK(nc_session_destroy(created.session) == NC_OK);
     CHECK(nc_session_count() == 0);
+    /* Line (#219): nc_session_line_state reports Vertical/Angled/BothSides state and axis. */
+    NcSessionConfig lining_v = {NC_ABI_VERSION, sizeof lining_v, NC_COMMAND_LINE, 0, 9, NULL};
+    r = reply();
+    created = nc_session_create(&lining_v, &r);
+    CHECK(created.status == NC_OK && r.transition == NC_TRANSITION_PROMPT);
+    const char *linputs[3] = {"BothSides=Yes", "Vertical", "1,2,0"};
+    for (int i = 0; i < 3; ++i) {
+        memset(&input, 0, sizeof input);
+        input.version = NC_ABI_VERSION;
+        input.size = sizeof input;
+        input.request = (uint64_t)i + 1;
+        input.document_revision = 9;
+        input.kind = NC_INPUT_TEXT;
+        input.text = (const uint8_t *)linputs[i];
+        input.text_len = strlen(linputs[i]);
+        r = reply();
+        CHECK(nc_session_feed(created.session, &input, &r) == NC_OK);
+    }
+    NcLineState lstate;
+    memset(&lstate, 0, sizeof lstate);
+    lstate.version = NC_ABI_VERSION;
+    lstate.size = sizeof lstate;
+    CHECK(nc_session_line_state(created.session, &lstate) == NC_OK);
+    CHECK(lstate.step_index == 1 && lstate.pending_option == 0 && lstate.mode == NC_LINE_MODE_VERTICAL);
+    CHECK(lstate.flags == (NC_LINE_FLAG_BOTH_SIDES | NC_LINE_FLAG_HAS_AXIS));
+    CHECK(lstate.arg_count == 1 && lstate.arg_kinds[0] == NC_LINE_ARG_POINT);
+    CHECK(lstate.args[0][0] == 1.0 && lstate.args[0][1] == 2.0 && lstate.args[0][2] == 0.0);
+    CHECK(lstate.axis_origin[0] == 1.0 && lstate.axis_origin[1] == 2.0 && lstate.axis_dir[2] == 1.0);
+    CHECK(nc_session_destroy(created.session) == NC_OK);
+    CHECK(nc_session_count() == 0);
+    /* Mode families (#729/#730): HideSwap hides the visible row, shows the hidden one. */
+    const uint8_t mp_modes[3] = {0, 1, 2};
+    uint8_t mp_new[3] = {9, 9, 9};
+    char mp_message[64];
+    NcModePlanRequest mp;
+    memset(&mp, 0, sizeof mp);
+    mp.version = NC_ABI_VERSION;
+    mp.size = sizeof mp;
+    mp.operation = NC_MODE_PLAN_HIDE_SWAP;
+    mp.phase = NC_MODE_PLAN_BEGIN;
+    mp.modes = mp_modes;
+    mp.count = 3;
+    mp.new_modes = mp_new;
+    mp.message = (uint8_t *)mp_message;
+    mp.message_capacity = sizeof mp_message;
+    CHECK(nc_mode_plan(&mp) == NC_OK && mp.outcome == NC_MODE_PLAN_READY && mp.changed == 2);
+    CHECK(mp_new[0] == 1 && mp_new[1] == 0 && mp_new[2] == 2);
+    CHECK(mp.message_len == 30 && memcmp(mp_message, "Hid 1 object, showed 1 object.", 30) == 0);
+    /* PlanarSrf (#715): a closed curve goes to the builder; the non-curve is ignored by name. */
+    const uint8_t ps_rows[2] = {NC_PLANARSRF_CURVE | NC_PLANARSRF_CLOSED, 0};
+    const char ps_names[] = "S\0B";
+    uint8_t ps_build[2] = {9, 9};
+    char ps_message[64];
+    NcPlanarSrfPlan ps;
+    memset(&ps, 0, sizeof ps);
+    ps.version = NC_ABI_VERSION;
+    ps.size = sizeof ps;
+    ps.phase = NC_PLANARSRF_PLAN;
+    ps.rows = ps_rows;
+    ps.count = 2;
+    ps.build = ps_build;
+    ps.message = (uint8_t *)ps_message;
+    ps.message_capacity = sizeof ps_message;
+    CHECK(nc_planarsrf_plan(&ps) == NC_OK && ps.outcome == NC_PLANARSRF_BUILD);
+    CHECK(ps_build[0] == 1 && ps_build[1] == 0);
+    ps.phase = NC_PLANARSRF_RESULT;
+    ps.names = (const uint8_t *)ps_names;
+    ps.names_len = sizeof ps_names; /* "S\0B\0" */
+    ps.built = 1;
+    CHECK(nc_planarsrf_plan(&ps) == NC_OK && ps.outcome == NC_PLANARSRF_DONE);
+    CHECK(ps.message_len == 22 && memcmp(ps_message, "Not curves, ignored: B", 22) == 0);
     puts("command-core C ABI witness: ok");
     return 0;
 }

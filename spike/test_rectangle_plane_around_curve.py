@@ -53,9 +53,11 @@ class _HeadlessModel:
 
     def __init__(self):
         self._items = []
+        self._revision = 0
 
     def add_object(self, geom, name):
         self._items.append((name, geom))
+        self._revision += 1
         return name, name
 
     def snapshot(self):
@@ -63,6 +65,15 @@ class _HeadlessModel:
 
     def restore(self, snap):
         self._items = list(snap)
+        self._revision += 1
+
+    # The native Rectangle session (#415) binds its effect to the registry revision and
+    # holds a rollback scope across the publication; this store has nothing to roll back.
+    def object_registry_revision(self):
+        return {"revision": self._revision}
+
+    def rollback_scope(self):
+        return types.SimpleNamespace(release=lambda: None)
 
     def geom_by_name(self, name):
         for nm, g in self._items:
@@ -81,6 +92,7 @@ class Ctx:
         self.model = _HeadlessModel()
         self.plane = plane or cplane.WORLD_TOP
         self.undo = undo.UndoStack()
+        self.counters = {}
         self.n = 0
         self._selected = []
 

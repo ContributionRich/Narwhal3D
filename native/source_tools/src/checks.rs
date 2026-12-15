@@ -439,7 +439,6 @@ pub fn project(root: &Path, c: &Value) -> Result<Value, String> {
         "docs/gaps.md",
         "docs/github-project.md",
         "docs/windows-build.md",
-        "docs/macos-build.md",
         "docs/technical-reference.md",
         "docs/contributing-with-ai.md",
     ];
@@ -605,16 +604,14 @@ pub fn project(root: &Path, c: &Value) -> Result<Value, String> {
                 "docs/images/bugreport.png",
                 "scripts/collect_windows_build_info.ps1",
                 "scripts/build_windows_preview.ps1",
-                "scripts/assemble_windows_release.py",
-                "scripts/verify_windows_release.py",
+                "native/source_tools/src/windows_release.rs",
+                "native/source_tools/src/windows_assemble.rs",
                 "scripts/release_policy.py",
                 "spike/test_windows_collector.py",
                 "spike/test_windows_release.py",
-                "spike/test_linux_release.py",
-                "spike/test_package_completeness.py",
+                "native/source_tools/src/linux_release.rs",
+                "native/source_tools/src/linux_assemble.rs",
                 "spike/test_release_policy.py",
-                "scripts/build_macos_source.sh",
-                "spike/test_macos_source.py",
             ]
             .iter()
             .all(|p| public.contains(*p)),
