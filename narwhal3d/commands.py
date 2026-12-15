@@ -9133,6 +9133,7 @@ class OffsetSrfCmd(Command):
             if res.curve is None:
                 return f"OffsetSrf: {res.warning or 'the offset failed'}", True
             out = r3.Brep.CreateFromSurface(res.curve)
+            bridge.register_exact_output(out)
             base = "Surface"
         if self.opt.get("DeleteInput"):
             ob = ctx.object_by_name(name) if hasattr(ctx, "object_by_name") else None
@@ -16837,9 +16838,27 @@ class BoundingBoxCmd(Command):
 
             return self._recorded(ctx, add_curves), True
 
+        # A zero-thickness box has no solid (`make_box` crashed on CreateFromBox -> None).
+        # MEASURED (BoundingBox help): "If the objects are coplanar and parallel to a world
+        # plane or a CPlane, the bounding box may be a rectangle." So flat bounds give ONE
+        # rectangle; a line or point has neither and is refused by name.
+        flat = {}
+        for label, bounds in groups:
+            rects = bounding_boxes.face_rectangles(bounds, frame)
+            if len(rects) == 1:
+                flat[label] = rects[0]
+            elif len(rects) != 6:
+                return ("BoundingBox: Output=Solids needs a planar or 3D bounding box; "
+                        f"{label} is a line or a point"), True
+
         def add_boxes():
             reports = []
             for label, bounds in groups:
+                if label in flat:
+                    _obj_id, display_name = ctx.add_geometry(
+                        bridge.make_polyline(flat[label], degree=1), "BoundingBox")
+                    reports.append(bounding_boxes.report(display_name, bounds))
+                    continue
                 minimum, maximum = bounds
                 # make_box builds in the frame's local XY plane. Shift its origin
                 # to the lower normal extreme so the exact producer preserves W.
@@ -20010,6 +20029,17 @@ class BlendCrvCmd(Command):
 # Rebuild (curves and single untrimmed NURBS surfaces)
 # ---------------------------------------------------------------------------
 
+
+def _own_exact_surface(kernel, geom):
+    """True when `geom`'s master was built from its OWN exact faces
+    (`bridge.register_exact_output`): no recipe, document form ``exact``, one face. The
+    document NURBS is then the geometry itself, so rebuilding it is rebuilding the shape."""
+    try:
+        return (kernel.recipe_of(geom) is None and len(geom.Faces) == 1
+                and geom.GetUserString(kernel.DOCUMENT_FORM_KEY) == "exact")
+    except Exception:  # noqa: BLE001
+        return False
+
 class RebuildCmd(Command):
     """`Rebuild` (curves and single untrimmed NURBS surfaces) -- the command behavior
     (`rebuild.py` + `native/pure_core/src/fit.rs` hold the fit).
@@ -20112,6 +20142,8 @@ class RebuildCmd(Command):
             kernel = bridge._kernel()
             has_master = (kernel.master_of(geom) is not None
                           or kernel.recipe_of(geom) is not None)
+            if has_master and _own_exact_surface(kernel, geom):
+                has_master = False
             if has_master:
                 kind = "solids" if geom.IsSolid else "surfaces"
                 return None, f"rebuilding {kind} with an analytic master is not implemented yet"
@@ -20192,6 +20224,8 @@ class RebuildCmd(Command):
             if out_geom is None or not out_geom.IsValid:
                 skipped.append(f"{nm} (the rebuilt surface is not valid)")
                 continue
+            if isinstance(out_geom, r3.Brep):
+                bridge.register_exact_output(out_geom)
             notes += info["notes"]
             worst = max(worst, info["deviation"])
             if delete_input and not current:

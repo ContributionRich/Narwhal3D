@@ -800,10 +800,12 @@ PURE_SUITES=(
     spike/test_extend_join_modes.py
     spike/test_changedegree_lower.py
     spike/test_split_isocurve_shrink.py
+    spike/test_planar_face_step_export.py
     spike/test_cut_policy.py
     spike/test_insertknot.py
     spike/test_join.py
     spike/test_explode.py
+    spike/test_explode_primitive_step_export.py
     spike/test_document_registry_tracking.py
     spike/test_document_registry_baseline.py
     spike/test_document_registry_model.py
@@ -827,12 +829,14 @@ PURE_SUITES=(
     spike/test_dxf_approx.py
     spike/test_surface_offset.py
     spike/test_rebuild_surface.py
+    spike/test_rebuild_surface_step_export.py
     spike/test_planar_area.py
     spike/test_surface_mass.py
     spike/test_surface_grid.py
     spike/test_surface_display_params.py
     spike/test_offset_compact.py
     spike/test_offset_options.py
+    spike/test_offsetsrf_solidno_step.py
     spike/test_offset_report127.py
     spike/test_report121_124.py
     spike/test_extrusion_creases.py

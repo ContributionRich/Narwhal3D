@@ -357,15 +357,17 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and g32 diag2: the two snapshot-SDK master lifetime suites select NWOBS01 (NARWHAL_COMPACT_OBSERVER=0),
 // the format that snapshot pair is qualified for; no suite added or removed.
 // and g33-compactpkg: + compact observer packaged admission / stray-source closure suite.
+// and g33-export: + four exact-producer in-session export suites.
 const REVIEWED_DISPATCH_SHA: &str =
-    "03eb4d709417ce4c7dcdb0f9172d2c7f7a14cc8aaaf77838a52fcad60956f420";
+    "071842bd01aa7083b417d2c0f6b40f7b3838952c03666ed5c5c48fe521a5725f";
 // g32-rect: + Rectangle (#415/#320) Blender host suite with EdgeMidpoint/AroundCurve native.
 // g32-prupd: + native Line UI-state suite (#620/#219).
 // g32-perf: + save-after-open reuse, save preview framing, drag redraw scope suites,
 // and native_master_ref recipes with every older save; g32-perf2: + #160 first-move guard;
 // g32-drag2: + drag grip-table cache and drag Undo pre-capture suites;
-// g33-compactpkg: + compact observer packaged admission suite.
-const REVIEWED_ADDITIONS: [&str; 130] = [
+// g33-compactpkg: + compact observer packaged admission suite;
+// g33-export: + four exact-producer in-session export suites.
+const REVIEWED_ADDITIONS: [&str; 134] = [
     r#"run "Rust CAD boundary-wire patcher compilation" rustc +1.95.0 --edition=2024 --test \
     blender_patches/boundary_wire_patcher.rs -o "$HOST_CORE_TEST_DIR/boundary-patcher"
 "#,
@@ -530,6 +532,15 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
 "#,
     // g32-bh: BH-0003 typed object sets Blender suite.
     r#"    spike/test_typed_object_sets.py
+"#,
+    // g33-export: BH-0014/0020/0021/0022 in-session export of exact producer output.
+    r#"    spike/test_planar_face_step_export.py
+"#,
+    r#"    spike/test_explode_primitive_step_export.py
+"#,
+    r#"    spike/test_offsetsrf_solidno_step.py
+"#,
+    r#"    spike/test_rebuild_surface_step_export.py
 "#,
     // g33-compactpkg: source-free package compact admission and declared-closure suite.
     r#"run "compact observer packaged (source-free) admission and stray-source closure" "$PYTHON" -B \
