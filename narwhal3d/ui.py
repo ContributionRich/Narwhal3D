@@ -15086,6 +15086,47 @@ def _undo_base_tick():
     return None
 
 
+#: True while the idle Undo pre-capture timer is armed
+_undo_precapture_armed = [False]
+
+
+def _note_undo_precapture_needed():
+    """From the Gumball / grip draw (cheap): something is selected that a drag could
+    move, so take the drag's Undo "before" snapshot in idle time.
+
+    MEASURED (0160.3dm, Curve740 grip 5): the first drag move took ~600 ms, ~470 of it
+    the Undo snapshot of the drag's first `note_change`. The snapshot depends on the
+    document only, not on the selection, so one pre-capture per document state.
+    """
+    if _undo_precapture_armed[0] or bpy.app.background:
+        return
+    model = getattr(app_state, "model", None)
+    if model is None or not hasattr(model, "precapture_snapshot"):
+        return
+    if model.precaptured_key() == _doc_key():
+        return
+    _undo_precapture_armed[0] = True
+    try:
+        bpy.app.timers.register(_undo_precapture_tick, first_interval=NAV_QUIET_S)
+    except Exception:  # noqa: BLE001
+        _undo_precapture_armed[0] = False
+
+
+def _undo_precapture_tick():
+    """Cancellable: waits while anyone navigates, drags or runs a command, and takes
+    nothing while an Undo record is open (its "before" is already decided)."""
+    if navigating() or _gumball_drag is not None or app_state.active_command is not None:
+        return NAV_QUIET_S
+    _undo_precapture_armed[0] = False
+    try:
+        ctx, model = app_state.ctx, app_state.model
+        if model is not None and ctx is not None and ctx.undo.enabled and not ctx.undo.recording:
+            model.precapture_snapshot(_doc_key)
+    except Exception as e:  # noqa: BLE001
+        print(f"[narwhal3d] idle undo pre-capture failed: {e!r}")
+    return None
+
+
 def _note_snap_index_needed():
     """From the draw pass (cheap): arm the idle-time snap-index build when the index
     is missing or out of date for this document state.
@@ -17659,6 +17700,8 @@ def draw_point_markers():
     _draw_sweep_orientation_guides(area, region, rv3d)
     doc_pts = _document_point_locations()
     rows = _cp_rows()
+    if rows:
+        _note_undo_precapture_needed()     # a grip drag's Undo snapshot, in idle time
     # The control polygon, dashed, joining each object's control points in order.
     # Drawn FIRST, under the markers -- see below.
     raw_polys = _control_polygons_cached(rows)
@@ -24641,6 +24684,7 @@ def draw_gumball():
         return
     # a drag's first snap should not have to sample its neighbourhood (see above)
     _note_gumball_warm(_frame[0], _frame[1])
+    _note_undo_precapture_needed()        # ...nor take its Undo snapshot
 
     try:
         import gpu

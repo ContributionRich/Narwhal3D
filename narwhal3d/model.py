@@ -1708,6 +1708,88 @@ class NarwhalModel:
         self._mirror_event("snapshot")
         return out
 
+    # -- idle pre-captured Undo "before" snapshot -------------------------------
+    #
+    # MEASURED (0160.3dm, Curve740 grip 5): a drag's first move paid ~470 ms for its
+    # Undo "before" snapshot -- three verified native observations plus the registry
+    # capture. The same full, verified `snapshot()` is taken at idle instead, and the
+    # drag's `note_change` REUSES it only when it provably still describes the
+    # document; otherwise it takes a fresh one exactly as before. The verification
+    # observations are not skipped, only moved to idle time. Host glue: it holds
+    # opaque Undo/rhino3dm handles; the proof is a tuple compare with no computation.
+
+    #: ``(snapshot, proof, key_fn, key)`` or None -- see `precapture_snapshot`
+    _precaptured = None
+
+    def _precapture_proof(self, snap):
+        """What must be unchanged for `snap` to describe the document, or None.
+
+        The model's base is still `snap` (any later snapshot or an unattributed
+        change replaces / clears it), the File3dm is the same object, the change
+        journal has not moved (every object write through the watched wrappers),
+        the native registry revision/count are unchanged and nothing is marked dirty.
+        """
+        reg = self._object_registry
+        if reg.suspended or self._base is not snap or self._base_file is not self.file:
+            return None
+        serial, every, active = journal_state()
+        if not active:
+            return None
+        if reg.dirty():
+            return None
+        info = reg.native.info()
+        return (id(self.file), serial, every, info.get('revision'), info.get('count'))
+
+    def _precapture_holds(self, held):
+        snap, proof, key_fn, key = held
+        try:
+            return key_fn() == key and self._precapture_proof(snap) == proof
+        except Exception:  # noqa: BLE001 -- unprovable is stale
+            return False
+
+    def precaptured_key(self):
+        """The `key_fn()` value the held pre-capture was taken at (cheap; no proof)."""
+        held = self._precaptured
+        return None if held is None else held[3]
+
+    def precapture_snapshot(self, key_fn):
+        """Take the Undo "before" snapshot NOW (idle) for a later `take_precaptured`.
+
+        `key_fn` is the caller's document-state stamp (`ui._doc_key`); it must be
+        equal again at reuse. Returns True when a pre-capture is held afterwards.
+        """
+        held = self._precaptured
+        if held is not None and self._precapture_holds(held):
+            return True
+        self._precaptured = None
+        key = key_fn()
+        snap = self.snapshot()
+        proof = self._precapture_proof(snap)
+        if proof is None or key_fn() != key:
+            return False
+        self._precaptured = (snap, proof, key_fn, key)
+        return True
+
+    def discard_precaptured(self):
+        self._precaptured = None
+
+    def take_precaptured(self):
+        """The held pre-capture if it provably still describes the document, else None.
+
+        Consumed either way (one record, one snapshot). Non-object tables (settings,
+        metadata, layers, groups, materials, linetypes) are re-read now, exactly as a
+        fresh snapshot reads them, so only the verified object rows are reused.
+        """
+        held, self._precaptured = self._precaptured, None
+        if held is None or not self._precapture_holds(held):
+            return None
+        snap = held[0]
+        fresh = self._snapshot_document({}, {})
+        for field in ('settings', 'strings', 'layers', 'groups', 'materials',
+                      'material_layers', 'linetypes', 'linetype_layers'):
+            setattr(snap, field, getattr(fresh, field))
+        return snap
+
     def material_records(self):
         """Detached openNURBS definitions in index order, including material IDs.
 

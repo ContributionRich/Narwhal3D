@@ -1478,7 +1478,11 @@ class NarwhalContext:
         implicit = not self.undo.recording
         if implicit:
             self.undo.begin(name or "Change")
-        captured = self.undo.capture(self.model.snapshot())
+        # an idle pre-capture is reused only when it provably still describes the
+        # document (`NarwhalModel.take_precaptured`); otherwise a fresh snapshot
+        take = getattr(self.model, "take_precaptured", None)
+        snap = take() if take is not None else None
+        captured = self.undo.capture(snap if snap is not None else self.model.snapshot())
         if implicit:
             # nobody is bracketing this change, so close it right away and let it
             # stand on its own as one undo step
