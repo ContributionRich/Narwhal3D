@@ -455,6 +455,7 @@
       "native/document_observer/tests/src/bin/qualify.rs",
       "native/document_observer/tests/tests/gate_contracts.rs",
       "native/document_observer/tests/tests/package_contracts.rs",
+      "native/document_observer/tests/tests/pinned_literals.rs",
       "native/document_observer/tests/tests/qualify_contracts.rs",
       "spike/test_document_registry_compact.py",
       "native/geometry_core/Cargo.lock",
