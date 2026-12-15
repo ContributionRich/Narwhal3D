@@ -356,14 +356,16 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and g32-drag2: + drag grip-table cache and drag Undo pre-capture suites.
 // and g32 diag2: the two snapshot-SDK master lifetime suites select NWOBS01 (NARWHAL_COMPACT_OBSERVER=0),
 // the format that snapshot pair is qualified for; no suite added or removed.
+// and g33-compactpkg: + compact observer packaged admission / stray-source closure suite.
 const REVIEWED_DISPATCH_SHA: &str =
-    "368e938fadcf017643d0c4bee060ee75305186c0bc24c7c474f298c0c0d5ff95";
+    "03eb4d709417ce4c7dcdb0f9172d2c7f7a14cc8aaaf77838a52fcad60956f420";
 // g32-rect: + Rectangle (#415/#320) Blender host suite with EdgeMidpoint/AroundCurve native.
 // g32-prupd: + native Line UI-state suite (#620/#219).
 // g32-perf: + save-after-open reuse, save preview framing, drag redraw scope suites,
 // and native_master_ref recipes with every older save; g32-perf2: + #160 first-move guard;
-// g32-drag2: + drag grip-table cache and drag Undo pre-capture suites.
-const REVIEWED_ADDITIONS: [&str; 129] = [
+// g32-drag2: + drag grip-table cache and drag Undo pre-capture suites;
+// g33-compactpkg: + compact observer packaged admission suite.
+const REVIEWED_ADDITIONS: [&str; 130] = [
     r#"run "Rust CAD boundary-wire patcher compilation" rustc +1.95.0 --edition=2024 --test \
     blender_patches/boundary_wire_patcher.rs -o "$HOST_CORE_TEST_DIR/boundary-patcher"
 "#,
@@ -528,6 +530,11 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
 "#,
     // g32-bh: BH-0003 typed object sets Blender suite.
     r#"    spike/test_typed_object_sets.py
+"#,
+    // g33-compactpkg: source-free package compact admission and declared-closure suite.
+    r#"run "compact observer packaged (source-free) admission and stray-source closure" "$PYTHON" -B \
+    spike/test_compact_package_admission.py --library "$OBSERVER_DIR/_narwhal_document_observer.so" \
+    --core "$NARWHAL_APPLICATION_CORE" --mutations
 "#,
     r#"run "native_master_ref recipes and every older save" env PYTHONPATH="$ROOT/vendor/occt" \
     NARWHAL_DOCUMENT_CORE="$DOCUMENT_CORE" "$BLENDER" -b --factory-startup --python-exit-code 1 \

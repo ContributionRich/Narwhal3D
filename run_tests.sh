@@ -376,6 +376,9 @@ run "compact observer qualification tools" cargo +1.95.0 build --locked --offlin
 run "compact observer actual-host large fixture, provider and rollback mutations" \
     "$RUN_SCRATCH/compact-tools/debug/qualify" "$ROOT" "$PYTHON" "$OBSERVER_WORK" "$OBSERVER_INCLUDE" \
     "$NARWHAL_APPLICATION_CORE" "$RUN_SCRATCH/compact-observer" "$OBSERVER_TARGET/debug/examples/observation_check"
+run "compact observer packaged (source-free) admission and stray-source closure" "$PYTHON" -B \
+    spike/test_compact_package_admission.py --library "$OBSERVER_DIR/_narwhal_document_observer.so" \
+    --core "$NARWHAL_APPLICATION_CORE" --mutations
 run "document observer lifetime qualification" "$PYTHON" -B native/document_observer/qualify_lifetime.py \
     --receipt "$OBSERVER_DIR/build.json" --library "$OBSERVER_DIR/_narwhal_document_observer.so" \
     --python "$PYTHON" --python-include "$OBSERVER_INCLUDE" --core "$NARWHAL_APPLICATION_CORE" \

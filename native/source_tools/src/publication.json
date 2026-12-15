@@ -1316,6 +1316,7 @@
       "native/document_observer/tests/src/bin/model_bounds.rs",
       "native/document_observer/tests/src/bin/qualify.rs",
       "spike/test_document_registry_compact.py",
+      "spike/test_compact_package_admission.py",
       "native/ui_core/tests/editor27_golden.rs",
       "native/ui_core/tests/editor_popup_abi.rs",
       "native/ui_core/tests/unicode28_golden.rs",

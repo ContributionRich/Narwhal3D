@@ -1168,6 +1168,12 @@ pub fn verify_native_manifest(appdir: &Path, native: &Value) -> R<()> {
     {
         return Err("invalid packaged document observer record".into());
     }
+    // Linux defaults to compact NWWIT01; a source-free package must carry a
+    // binary-bound compact proof or the installed app refuses to start.
+    crate::windows_assemble::verify_compact_package(
+        &app_root,
+        &packaged.join("libnarwhal_application_core.so"),
+    )?;
     for (name, _, abi) in NATIVE_LIBRARY_ABIS {
         if records[name]["abi"] != json!(abi) {
             return Err(format!("native manifest has the wrong {name} ABI"));

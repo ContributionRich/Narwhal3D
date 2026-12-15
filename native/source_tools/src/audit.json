@@ -445,6 +445,7 @@
       "native/document_observer/tests/src/bin/model_bounds.rs",
       "native/document_observer/tests/src/bin/qualify.rs",
       "spike/test_document_registry_compact.py",
+      "spike/test_compact_package_admission.py",
       "native/geometry_core/Cargo.lock",
       "native/geometry_core/Cargo.toml",
       "native/geometry_core/build.rs",
