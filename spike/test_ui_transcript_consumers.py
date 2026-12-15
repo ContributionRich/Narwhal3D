@@ -86,7 +86,10 @@ class ConsumerTests(unittest.TestCase):
         # for #56: CLEAR on STOP calls active_command.on_cancel() so FilletEdge and
         # ChamferEdge preserve PreviousEdgeSelection on cancel. Re-pinned for #825:
         # set_model resets the native grip-visibility id table at the document
-        # lifecycle boundary. Any OTHER change still fails here.
+        # lifecycle boundary. Re-pinned for A1 step 5: AppState.__setattr__ designates
+        # the published document and set_model claims bindings through the native-owned
+        # model.claim_bindings (Python keeps no binding owner). Any OTHER change still
+        # fails here.
         tree = ast.parse((ROOT / 'narwhal3d/state.py').read_text())
         def normalized(tree):
             tree.body = [n for n in tree.body if not (isinstance(n, ast.ImportFrom) and n.module == 'command_transcript')]
@@ -98,7 +101,7 @@ class ConsumerTests(unittest.TestCase):
             init.body = [n for n in init.body if not history_assignment(n)]
             return ast.dump(tree, include_attributes=False)
         self.assertEqual(hashlib.sha256(normalized(tree).encode()).hexdigest(),
-                         'e13b3c514a7c93926cce6f9ce36e6cfc6d7b757a2d9e13be3b8776f998698556')
+                         '22fd2cd0746ea843beee20c5de883810f0d7d536db4253843baf0763395f611e')
 
     def test_visible_completion_and_recent_bug_context(self):
         st = self.st
