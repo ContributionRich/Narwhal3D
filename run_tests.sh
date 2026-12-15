@@ -988,6 +988,7 @@ PURE_SUITES=(
     spike/test_native_search02_adapter.py
     spike/test_coil_owned.py
     spike/test_native_intersect.py
+    spike/test_surface_intersect.py
     spike/test_pure_core_line_samples_gate.py
     spike/test_pure_core_polyline_samples_gate.py
     spike/test_pure_core_polycurve_samples_gate.py

@@ -361,8 +361,9 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and g33-cmds: + nine bug-hunt command repro suites in PURE_SUITES.
 // and g33-adopt: + sub-tolerance edge adoption suite.
 // and g33-dir: + Dir display suite (PURE_SUITES) and Dir live GUI suite (BH-0024).
+// and g33-prs2: + #578 surface x surface Intersect suite (PURE_SUITES).
 const REVIEWED_DISPATCH_SHA: &str =
-    "24af49d19db5f7b87d1258290dbeed155a1975a1727850fcc94d3f20ed9d8bff";
+    "7fe9951c32d09cad0e97def55ecc021a77988a267f09a004436bb7331b157376";
 // g32-rect: + Rectangle (#415/#320) Blender host suite with EdgeMidpoint/AroundCurve native.
 // g32-prupd: + native Line UI-state suite (#620/#219).
 // g32-perf: + save-after-open reuse, save preview framing, drag redraw scope suites,
@@ -373,7 +374,10 @@ const REVIEWED_DISPATCH_SHA: &str =
 // g33-cmds: + nine bug-hunt command repro suites (BH-0006..0013, BH-0019).
 // g33-adopt: + sub-tolerance edge adoption suite.
 // g33-dir: + Dir display and Dir live GUI suites (BH-0024).
-const REVIEWED_ADDITIONS: [&str; 146] = [
+// g33-prs2: + #578 surface x surface Intersect suite (PURE_SUITES).
+const REVIEWED_ADDITIONS: [&str; 147] = [
+    r#"    spike/test_surface_intersect.py
+"#,
     r#"    spike/test_dir_display.py
 "#,
     r#"    run "Dir arrows, click flip and hover live" "$PYTHON" -B spike/test_dir_gui.py --launch
