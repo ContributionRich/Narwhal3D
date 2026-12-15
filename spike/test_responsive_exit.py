@@ -338,7 +338,8 @@ class ResponsiveExit(unittest.TestCase):
                       _console_focus=False, _ai={'state': idle}, _bug={'state': idle},
                       layer_rename_editing=lambda: False, layer_search_focused=lambda: False,
                       ai_panel_open=lambda: False, bug_panel_dragging=lambda: False,
-                      bug_panel_open=lambda: False)
+                      bug_panel_open=lambda: False,
+                      _drag_pending={})  # no coalesced drag move waiting (idle)
             for name in ('_sidebar_flyout_state', '_print_dialog', '_gumball_drag',
                          '_gumball_relocate', '_cp_drag', '_trim_drag', '_sel_drag',
                          '_pending_menu'):

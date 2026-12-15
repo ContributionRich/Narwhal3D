@@ -421,7 +421,8 @@ class BlenderTests(unittest.TestCase):
         app.mark_saved()
         original = geometry(self.m)
         saved_id = self.s.state_id
-        with patch.object(self.m, 'snapshot', wraps=self.m.snapshot) as snapshot:
+        with patch.object(self.m, 'snapshot', wraps=self.m.snapshot) as snapshot, \
+                patch.object(self.s, 'capture', wraps=self.s.capture) as capture:
             self.ctx.begin_undo('capture once')
             self.assertEqual(snapshot.call_count, 0)
             self.assertIs(self.ctx.note_change(), True)
@@ -437,10 +438,17 @@ class BlenderTests(unittest.TestCase):
             self.text('edited')
             self.feed('Line', 'w10,20,30', 'w40,60,30')
             self.assertEqual(self.m.object_count(), 2)
+            # Native Line (#219, 32a4afed) observes the published registry revision with
+            # model.snapshot(); that is an observation, not an Undo capture.
+            observed = snapshot.call_count
             self.assertIs(self.ctx.note_change('after actual edits'), False)
-            self.assertEqual(snapshot.call_count, 1, 'mutation hooks recaptured the open record')
+            self.assertEqual(snapshot.call_count, observed,
+                             'repeated note_change took another model snapshot')
+            self.assertEqual(capture.call_count, 1, 'mutation hooks recaptured the open record')
+            self.assertIs(self.s._open.before, first)
             self.assertTrue(self.ctx.end_undo())
-            self.assertEqual(snapshot.call_count, 1)
+            self.assertEqual(snapshot.call_count, observed)
+            self.assertEqual(capture.call_count, 1)
             self.assertIs(self.s._undo[-1].before, first)
         edited = geometry(self.m)
         self.assertEqual(self.s.undo_names(), ['capture once'])

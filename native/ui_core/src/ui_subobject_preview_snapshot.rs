@@ -596,3 +596,228 @@ fn push_segment(out: &mut Vec<[Point2; 2]>, start: Point2, end: Point2) -> Resul
     out.push([start, end]);
     Ok(())
 }
+
+// ---------------------------------------------------------------------------
+// BRep preview wireframe C ABI 1 (#827): the host's `_brep_preview_wireframe`.
+// ---------------------------------------------------------------------------
+
+/// Success.
+pub const PREVIEW_OK: u32 = 0;
+/// A null, misaligned, overlapping, inconsistent or oversized argument.
+pub const PREVIEW_ERR_ARG: u32 = 1;
+/// The moved subobject is not in the part (`MissingSubobject`).
+pub const PREVIEW_ERR_MISSING: u32 = 2;
+/// The output buffers are too small; nothing was written but `out_line_count`.
+pub const PREVIEW_ERR_SHORT: u32 = 3;
+/// Non-finite or duplicate geometry, a non-finite delta or an overflowing result.
+pub const PREVIEW_ERR_GEOMETRY: u32 = 4;
+/// A sample or output bound was exceeded.
+pub const PREVIEW_ERR_LIMIT: u32 = 5;
+
+#[no_mangle]
+pub extern "C" fn narwhal_ui_brep_preview_abi() -> u32 {
+    1
+}
+
+/// A readable `len`-element slice, or None for a null/misaligned pointer with
+/// `len > 0`. A zero length never reads the pointer.
+unsafe fn ffi_slice<'a, T>(ptr: *const T, len: usize) -> Option<&'a [T]> {
+    if len == 0 {
+        return Some(&[]);
+    }
+    if ptr.is_null() || !(ptr as usize).is_multiple_of(std::mem::align_of::<T>()) {
+        return None;
+    }
+    len.checked_mul(std::mem::size_of::<T>())?;
+    Some(std::slice::from_raw_parts(ptr, len))
+}
+
+fn ffi_point(xyz: &[f64], index: usize) -> Point3 {
+    Point3::new(xyz[3 * index], xyz[3 * index + 1], xyz[3 * index + 2])
+}
+
+/// Split `count` groups by `offsets` (`count + 1` entries, starting at 0,
+/// non-decreasing, ending at `total`).
+fn ffi_groups(offsets: &[u64], count: usize, total: usize) -> Option<Vec<(usize, usize)>> {
+    if offsets.len() != count.checked_add(1)? || offsets[0] != 0 {
+        return None;
+    }
+    let mut groups = Vec::with_capacity(count);
+    for pair in offsets.windows(2) {
+        let (start, end) = (
+            usize::try_from(pair[0]).ok()?,
+            usize::try_from(pair[1]).ok()?,
+        );
+        if end < start || end > total {
+            return None;
+        }
+        groups.push((start, end));
+    }
+    (offsets[count] == total as u64).then_some(groups)
+}
+
+fn ffi_status(error: &UiError) -> u32 {
+    match error {
+        UiError::MissingSubobject { .. } | UiError::MissingPart { .. } => PREVIEW_ERR_MISSING,
+        UiError::LimitExceeded { .. } => PREVIEW_ERR_LIMIT,
+        _ => PREVIEW_ERR_GEOMETRY,
+    }
+}
+
+/// The display-only prospective wireframe of one BRep part whose `kind`
+/// (0 vertex, 1 edge, 2 face) subobject `index` is dragged by `delta`
+/// ([`brep_preview_wireframe`]).
+///
+/// Vertices are `vertex_count` ids and XYZ triples. Edge `i` is `edge_ids[i]` with
+/// the XYZ samples `edge_offsets[i]..edge_offsets[i + 1]` of `edge_xyz`
+/// (`edge_count + 1` offsets ending at `edge_point_count`). Face `i` is
+/// `face_ids[i]` with the triangles `face_offsets[i]..face_offsets[i + 1]` of
+/// `face_xyz` (nine values per triangle). One output polyline per non-empty edge,
+/// source-ordered: `out_offsets` gets `line_count + 1` entries and `out_xyz` the
+/// samples. `*out_line_count` is always written on `PREVIEW_OK` and
+/// `PREVIEW_ERR_SHORT`; nothing else is written unless the status is OK.
+///
+/// # Safety
+/// Every non-null pointer must be valid for its stated element count and
+/// aligned; output buffers must not overlap the inputs.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn narwhal_ui_brep_preview_wireframe(
+    vertex_ids: *const u64,
+    vertex_xyz: *const f64,
+    vertex_count: usize,
+    edge_ids: *const u64,
+    edge_offsets: *const u64,
+    edge_count: usize,
+    edge_xyz: *const f64,
+    edge_point_count: usize,
+    face_ids: *const u64,
+    face_offsets: *const u64,
+    face_count: usize,
+    face_xyz: *const f64,
+    face_triangle_count: usize,
+    kind: u32,
+    index: u64,
+    delta: *const f64,
+    out_xyz: *mut f64,
+    out_point_capacity: usize,
+    out_offsets: *mut u64,
+    out_offset_capacity: usize,
+    out_line_count: *mut usize,
+) -> u32 {
+    if vertex_count > MAX_SAMPLES
+        || edge_count > MAX_OUTPUT
+        || edge_point_count > MAX_OUTPUT
+        || face_count > MAX_OUTPUT
+        || face_triangle_count > MAX_OUTPUT
+    {
+        return PREVIEW_ERR_LIMIT;
+    }
+    let kind = match kind {
+        0 => SubobjectKind::Vertex,
+        1 => SubobjectKind::Edge,
+        2 => SubobjectKind::Face,
+        _ => return PREVIEW_ERR_ARG,
+    };
+    let (
+        Some(vertex_ids),
+        Some(vertex_xyz),
+        Some(edge_ids),
+        Some(edge_offsets),
+        Some(edge_xyz),
+        Some(face_ids),
+        Some(face_offsets),
+        Some(face_xyz),
+        Some(delta),
+    ) = (
+        ffi_slice(vertex_ids, vertex_count),
+        ffi_slice(vertex_xyz, vertex_count * 3),
+        ffi_slice(edge_ids, edge_count),
+        ffi_slice(edge_offsets, edge_count + 1),
+        ffi_slice(edge_xyz, edge_point_count * 3),
+        ffi_slice(face_ids, face_count),
+        ffi_slice(face_offsets, face_count + 1),
+        ffi_slice(face_xyz, face_triangle_count * 9),
+        ffi_slice(delta, 3),
+    )
+    else {
+        return PREVIEW_ERR_ARG;
+    };
+    if out_line_count.is_null()
+        || !(out_line_count as usize).is_multiple_of(std::mem::align_of::<usize>())
+    {
+        return PREVIEW_ERR_ARG;
+    }
+    let (Some(edge_groups), Some(face_groups)) = (
+        ffi_groups(edge_offsets, edge_count, edge_point_count),
+        ffi_groups(face_offsets, face_count, face_triangle_count),
+    ) else {
+        return PREVIEW_ERR_ARG;
+    };
+    let geometry = PartGeometry {
+        vertices: (0..vertex_count)
+            .map(|i| (vertex_ids[i], ffi_point(vertex_xyz, i)))
+            .collect(),
+        edges: edge_groups
+            .iter()
+            .zip(edge_ids)
+            .map(|(&(start, end), &id)| {
+                (id, (start..end).map(|i| ffi_point(edge_xyz, i)).collect())
+            })
+            .collect(),
+        faces: face_groups
+            .iter()
+            .zip(face_ids)
+            .map(|(&(start, end), &id)| {
+                let triangles = (start..end)
+                    .map(|t| {
+                        [
+                            ffi_point(face_xyz, 3 * t),
+                            ffi_point(face_xyz, 3 * t + 1),
+                            ffi_point(face_xyz, 3 * t + 2),
+                        ]
+                    })
+                    .collect();
+                (id, triangles)
+            })
+            .collect(),
+    };
+    let part = ScenePart::new(0, 0, geometry);
+    let lines = match brep_preview_wireframe(
+        &part,
+        SubobjectKey::new(0, kind, index),
+        [delta[0], delta[1], delta[2]],
+    ) {
+        Ok(lines) => lines,
+        Err(error) => return ffi_status(&error),
+    };
+    let points: usize = lines.iter().map(Vec::len).sum();
+    *out_line_count = lines.len();
+    if points > out_point_capacity || lines.len() + 1 > out_offset_capacity {
+        return PREVIEW_ERR_SHORT;
+    }
+    let aligned = |ptr: usize, align: usize| ptr != 0 && ptr.is_multiple_of(align);
+    if (points > 0 && !aligned(out_xyz as usize, std::mem::align_of::<f64>()))
+        || !aligned(out_offsets as usize, std::mem::align_of::<u64>())
+    {
+        return PREVIEW_ERR_ARG;
+    }
+    let xyz: &mut [f64] = if points == 0 {
+        &mut []
+    } else {
+        std::slice::from_raw_parts_mut(out_xyz, points * 3)
+    };
+    let offsets = std::slice::from_raw_parts_mut(out_offsets, lines.len() + 1);
+    let mut cursor = 0usize;
+    offsets[0] = 0;
+    for (line_index, line) in lines.iter().enumerate() {
+        for point in line {
+            xyz[3 * cursor] = point.x;
+            xyz[3 * cursor + 1] = point.y;
+            xyz[3 * cursor + 2] = point.z;
+            cursor += 1;
+        }
+        offsets[line_index + 1] = cursor as u64;
+    }
+    PREVIEW_OK
+}

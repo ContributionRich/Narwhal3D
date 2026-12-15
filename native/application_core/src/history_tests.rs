@@ -338,6 +338,9 @@ mod masters {
     /// even though the live store no longer holds the undone key.
     #[test]
     fn undo_redo_restores_exact_masters_from_history_owned_captures() {
+        let _serial = ms::BINDINGS_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let object = *b"a1-history-obj-1";
         let (box_key, moved_key) = (b"m-a1h-box".as_slice(), b"m-a1h-moved".as_slice());
         let (box_bytes, moved_bytes) = (b"BinTools box @0".to_vec(), b"BinTools box @dx".to_vec());
@@ -441,6 +444,9 @@ mod masters {
     /// never by a capture handle the host names.
     #[test]
     fn history_restore_masters_reinstates_keys_and_bindings_by_payload() {
+        let _serial = ms::BINDINGS_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let object = *b"a1-history-obj-2";
         let (k0, k1) = (b"m-a1r-box".as_slice(), b"m-a1r-moved".as_slice());
         let (b0, b1) = (b"BinTools r box".to_vec(), b"BinTools r moved".to_vec());
@@ -506,6 +512,9 @@ mod masters {
     /// AFTER it carries the state of its rollback scope, not the state at record time.
     #[test]
     fn a_late_baseline_adopts_its_rollback_scope_state_not_the_present() {
+        let _serial = ms::BINDINGS_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let object = *b"a1-history-obj-3";
         let (k0, k1) = (b"m-a1b-box".as_slice(), b"m-a1b-moved".as_slice());
         let (b0, b1) = (b"BinTools b box".to_vec(), b"BinTools b moved".to_vec());

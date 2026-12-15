@@ -260,16 +260,16 @@ This is a substantial preview, not feature parity. See [docs/gaps.md](docs/gaps.
 
 ## Phase 10 — Cross-platform and native integration
 
-**Goal:** deliver one cohesive application on Linux, Windows, and macOS, then remove add-on-style bootstrapping.
+**Goal:** deliver one cohesive application on Linux and Windows, then remove add-on-style bootstrapping.
 
 ### Platform abstraction
 
 Create stable services for resource discovery, user directories, file associations, URL/folder opening, clipboard, modifiers, theme/scale, crash logs, and optional integrations.
 
-### Windows and macOS
+
+### Windows
 
 - signed Windows installer and portable build;
-- signed/notarized macOS application bundle;
 - native file associations, paths, scaling, menus, shortcuts, trackpads, and permission handling;
 - platform-specific GPU and input validation.
 

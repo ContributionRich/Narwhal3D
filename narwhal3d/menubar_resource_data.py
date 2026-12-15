@@ -5,14 +5,6 @@ from . import native_ui_content as _content
 globals().update(_content.resource("menubar_resource_data"))
 
 
-def _item(label, command):
-    return ("item", label, "", command)
-
-
-def _todo(label, command):
-    return _item(label + TODO_SUFFIX, command)
-
-
 def _sep():
     return ("sep", "", "", None)
 

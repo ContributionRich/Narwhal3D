@@ -172,8 +172,6 @@ class DiscoveryTests(unittest.TestCase):
             ("linux", "x86_64", "linux-x86_64", "libnarwhal_application_core.so"),
             ("linux", "aarch64", "linux-arm64", "libnarwhal_application_core.so"),
             ("win32", "AMD64", "windows-x86_64", "narwhal_application_core.dll"),
-            ("darwin", "arm64", "macos-arm64", "libnarwhal_application_core.dylib"),
-            ("darwin", "x86_64", "macos-x86_64", "libnarwhal_application_core.dylib"),
         ):
             with self.subTest(system=system, machine=machine), \
                     mock.patch.object(sys, "platform", system), \

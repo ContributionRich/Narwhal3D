@@ -323,6 +323,5 @@ wrappers it caught.
 Platform status: **Linux x86_64 and Windows x86_64 development qualification.** On Windows
 the contract suite, fault builds and compiled mutants have run against the pinned host, and
 the loader pins that host per platform (`_HOSTS`). The Blender host proof
-(`spike/test_native_document_adapter_host.py`) has NOT run on Windows. macOS is unqualified
-and refused. The adapter is gated by `run_tests.sh` but is not staged into any release, and
+(`spike/test_native_document_adapter_host.py`) has NOT run on Windows. The adapter is gated by `run_tests.sh` but is not staged into any release, and
 it stays off unless explicitly enabled.

@@ -86,7 +86,6 @@ def _encode_u32(text):
 def _load_binding():
     explicit = os.environ.get("NARWHAL_PURE_CORE")
     name = ("narwhal_pure_core.dll" if sys.platform == "win32" else
-            "libnarwhal_pure_core.dylib" if sys.platform == "darwin" else
             "libnarwhal_pure_core.so")
     path = (Path(explicit).expanduser() if explicit else
             Path(__file__).resolve().parent / "native" / name)

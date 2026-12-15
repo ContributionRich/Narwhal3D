@@ -135,7 +135,7 @@ def _reset_for_tests() -> None:
 def _library_name() -> str:
     if sys.platform == "win32":
         return "narwhal_pure_core.dll"
-    return "libnarwhal_pure_core.dylib" if sys.platform == "darwin" else "libnarwhal_pure_core.so"
+    return "libnarwhal_pure_core.so"
 
 
 def _bind_fn(lib: C.CDLL, name: str, argtypes: list, restype=C.c_int32):

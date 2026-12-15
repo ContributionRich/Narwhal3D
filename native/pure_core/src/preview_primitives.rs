@@ -62,8 +62,278 @@ fn ellipse(
         })
         .collect()
 }
+// CPython float `x % y`: C fmod moved to the divisor's sign.
+fn py_mod(x: f64, y: f64) -> f64 {
+    let m = x % y;
+    if m == 0.0 {
+        0.0_f64.copysign(y)
+    } else if (y < 0.0) != (m < 0.0) {
+        m + y
+    } else {
+        m
+    }
+}
+// CPython `(x) ** 0.5` calls libm pow. A literal 0.5 lets LLVM lower powf to
+// sqrt, which rounds differently, so the exponent is opaque to the optimiser.
+fn py_length(a: Point) -> f64 {
+    dot(a, a).powf(std::hint::black_box(0.5))
+}
+fn cross(a: Point, b: Point) -> Point {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+/// Three-point arc `start -> end` through `through` (n + 1 samples), or no row
+/// when the points are collinear/coincident. Arithmetic order is the retired
+/// Python `preview._arc_polyline`.
+fn arc_through(start: Point, end: Point, through: Point, n: usize) -> Vec<Vec<Point>> {
+    let tau = 2.0 * PI;
+    let (ab, ac) = (sub(end, start), sub(through, start));
+    let normal = cross(ab, ac);
+    let nl = py_length(normal);
+    if nl < 1e-9 {
+        return vec![];
+    }
+    let normal = normal.map(|c| c / nl);
+    let l = py_length(ab);
+    if l < 1e-12 {
+        return vec![];
+    }
+    let u = ab.map(|c| c / l);
+    let v = cross(normal, u);
+    let (cx, cy) = (dot(ac, u), dot(ac, v));
+    if cy.abs() < 1e-9 {
+        return vec![];
+    }
+    let ox = l / 2.0;
+    let oy = (cx * cx + cy * cy - 2.0 * cx * (l / 2.0)) / (2.0 * cy);
+    let o: Point = std::array::from_fn(|i| start[i] + u[i] * ox + v[i] * oy);
+    let r = py_length(sub(start, o));
+    if r < 1e-9 {
+        return vec![];
+    }
+    let angle = |p: Point| {
+        let d = sub(p, o);
+        dot(d, v).atan2(dot(d, u))
+    };
+    let (a0, a1, at) = (angle(start), angle(end), angle(through));
+    let inside = py_mod(at - a0, tau) <= py_mod(a1 - a0, tau) + 1e-9;
+    let step = if inside { 1.0 } else { -1.0 };
+    let mut sweep = py_mod(a1 - a0, tau);
+    if !inside {
+        sweep = py_mod(tau - sweep, tau);
+    }
+    vec![(0..=n)
+        .map(|i| {
+            let a = a0 + step * (i as f64 / n as f64 * sweep);
+            let (c, s) = (a.cos() * r, a.sin() * r);
+            std::array::from_fn(|k| o[k] + u[k] * c + v[k] * s)
+        })
+        .collect()]
+}
+/// Counter-clockwise arc about `center` from `start` to the cursor's angle in
+/// the plane with normal `z`: no row (zero radius), `[center, start]` (zero
+/// sweep), or the arc with max(2, int(n * phi / 2pi) + 1) spans. Arithmetic
+/// order is the retired Python `preview._center_arc_preview`.
+fn arc_about(center: Point, start: Point, cursor: Point, z: Point, n: usize) -> Vec<Vec<Point>> {
+    let tau = 2.0 * PI;
+    let d0 = sub(start, center);
+    let k = dot(d0, z);
+    let d0: Point = std::array::from_fn(|i| d0[i] - k * z[i]);
+    let r = py_length(d0);
+    if r <= 1e-12 {
+        return vec![];
+    }
+    let u = d0.map(|c| c / r);
+    let v = cross(z, u);
+    let de = sub(cursor, center);
+    let phi = py_mod(dot(de, v).atan2(dot(de, u)), tau);
+    if phi <= 1e-9 {
+        return vec![vec![center, start]];
+    }
+    let spans = 2.max((n as f64 * phi / tau) as usize + 1);
+    vec![(0..=spans)
+        .map(|j| {
+            let a = phi * j as f64 / spans as f64;
+            let (c, s) = (a.cos(), a.sin());
+            std::array::from_fn(|i| center[i] + r * (c * u[i] + s * v[i]))
+        })
+        .collect()]
+}
+fn unit(v: Point) -> Option<Point> {
+    let l = py_length(v);
+    (l > 1e-12).then(|| v.map(|c| c / l))
+}
+fn quadratic(p0: Point, p1: Point, p2: Point, n: usize) -> Vec<Point> {
+    (0..=n)
+        .map(|i| {
+            let t = i as f64 / n as f64;
+            let s = 1.0 - t;
+            std::array::from_fn(|k| s * s * p0[k] + 2.0 * s * t * p1[k] + t * t * p2[k])
+        })
+        .collect()
+}
+/// Parabola preview from (focus, direction) or, with flags bit 0, (vertex, focus), to
+/// the end point; flags bit 1 draws the half parabola. Arithmetic order is the
+/// retired Python `preview.preview_parabola`.
+fn parabola(p0: Point, p1: Point, end: Point, n: usize, flags: u32) -> Vec<Vec<Point>> {
+    let (vertex, axis, a) = if flags & 1 != 0 {
+        let Some(axis) = unit(sub(p1, p0)) else {
+            return vec![vec![p0, p1, end]];
+        };
+        (p0, axis, py_length(sub(p1, p0)))
+    } else {
+        let Some(axis) = unit(sub(p1, p0)) else {
+            return vec![vec![p0, p1, end]];
+        };
+        let delta = sub(end, p0);
+        let x = dot(delta, axis);
+        let y = py_length(sub(delta, axis.map(|c| x * c)));
+        let a = (-x + (x * x + y * y).sqrt()) / 2.0;
+        if a <= 1e-12 {
+            return vec![vec![p0, p1, end]];
+        }
+        (std::array::from_fn(|k| p0[k] - a * axis[k]), axis, a)
+    };
+    let delta = sub(end, vertex);
+    let axial = dot(delta, axis);
+    let tv = sub(delta, axis.map(|c| axial * c));
+    let transverse = py_length(tv);
+    let Some(side) = unit(tv) else {
+        return vec![vec![vertex, end]];
+    };
+    if a <= 1e-12 {
+        return vec![vec![vertex, end]];
+    }
+    let axial = transverse * transverse / (4.0 * a);
+    let endpoint = std::array::from_fn(|k| vertex[k] + axial * axis[k] + transverse * side[k]);
+    let u = transverse / (2.0 * a);
+    if flags & 2 != 0 {
+        let control = std::array::from_fn(|k| vertex[k] + a * u * side[k]);
+        return vec![quadratic(vertex, control, endpoint, n)];
+    }
+    let other = std::array::from_fn(|k| vertex[k] + axial * axis[k] - transverse * side[k]);
+    let middle = std::array::from_fn(|k| vertex[k] - axial * axis[k]);
+    vec![quadratic(other, middle, endpoint, n)]
+}
+/// Rational quadratic conic start -> end with apex control through the cursor
+/// (barycentric weight solve), after the control polygon. Arithmetic order is the
+/// retired Python `preview.preview_conic` unconstrained branch.
+fn conic(start: Point, apex: Point, end: Point, q: Point, n: usize) -> Vec<Vec<Point>> {
+    let polygon = vec![start, apex, end];
+    let (v0, v1, v2) = (sub(apex, start), sub(end, start), sub(q, start));
+    let (d00, d01, d11) = (dot(v0, v0), dot(v0, v1), dot(v1, v1));
+    let den = d00 * d11 - d01 * d01;
+    if den.abs() <= 1e-18 {
+        return vec![polygon];
+    }
+    let l1 = (d11 * dot(v2, v0) - d01 * dot(v2, v1)) / den;
+    let l2 = (d00 * dot(v2, v1) - d01 * dot(v2, v0)) / den;
+    let l0 = 1.0 - l1 - l2;
+    if l0.min(l1).min(l2) <= 0.0 {
+        return vec![polygon];
+    }
+    let (r0, r2) = (l0.sqrt(), l2.sqrt());
+    let tt = r2 / (r0 + r2);
+    let base = 2.0 * tt * (1.0 - tt);
+    let full = (1.0 - tt).powf(std::hint::black_box(2.0)) / l0;
+    let w = l1 * full / base;
+    let curve = (0..=n)
+        .map(|i| {
+            let t = i as f64 / n as f64;
+            let s = 1.0 - t;
+            let div = s * s + 2.0 * w * s * t + t * t;
+            std::array::from_fn(|k| {
+                (s * s * start[k] + 2.0 * w * s * t * apex[k] + t * t * end[k]) / div
+            })
+        })
+        .collect();
+    vec![polygon, curve]
+}
+/// Ellipse by `Diameter` (axis end points, then the second-axis point) or, with
+/// `foci`, `FromFoci` (two foci, then a point on the curve), sampled n + 1 times;
+/// `[[f1, f2]]` when the foci cannot bound the point. Arithmetic order is the
+/// retired Python `preview._variant_preview` ellipse branch.
+fn ellipse_variant(
+    p0: Point,
+    p1: Point,
+    p2: Point,
+    z: Point,
+    n: usize,
+    foci: bool,
+) -> Vec<Vec<Point>> {
+    let center: Point = std::array::from_fn(|i| (p0[i] + p1[i]) / 2.0);
+    let (u, v) = if !foci {
+        let (w, u) = (sub(p2, center), sub(p1, center));
+        let uu = dot(u, u);
+        let uu = if uu == 0.0 { 1.0 } else { uu };
+        let k = dot(w, u);
+        (u, std::array::from_fn(|i| w[i] - k / uu * u[i]))
+    } else {
+        let c = py_length(sub(p1, p0)) / 2.0;
+        let a = (py_length(sub(p2, p0)) + py_length(sub(p2, p1))) / 2.0;
+        let Some(e) = unit(sub(p1, p0)).filter(|_| a > c) else {
+            return vec![vec![p0, p1]];
+        };
+        let normal = unit(cross(sub(p1, p0), sub(p2, p0))).unwrap_or(z);
+        let b = (a * a - c * c).sqrt();
+        (e.map(|x| a * x), cross(normal, e).map(|x| b * x))
+    };
+    vec![ellipse(center, u, 1.0, v, 1.0, n, 2)]
+}
+/// Star polygon in CPlane-local `(u, v)`: `d` is the centre, the outer-radius
+/// point and the cursor; `n` sides. Stage 1 is the live polygon through the outer
+/// point, stage 2 alternates the outer and cursor radii over 2n + 1 vertices. No
+/// row when the outer radius vanishes. The host maps the points with its plane.
+/// Arithmetic order is the retired Python `preview._variant_preview` star branch.
+fn star_local(d: &[f64], n: usize, stage: u32) -> Vec<Vec<Point>> {
+    let (cu, cv) = (d[0], d[1]);
+    let r1 = crate::python_norm::hypot2(d[2] - cu, d[3] - cv);
+    if r1 <= 1e-12 {
+        return vec![];
+    }
+    let a0 = (d[3] - cv).atan2(d[2] - cu);
+    let vertex = |r: f64, a: f64| [cu + r * a.cos(), cv + r * a.sin(), 0.0];
+    if stage == 1 {
+        return vec![(0..=n)
+            .map(|k| vertex(r1, a0 + 2.0 * PI * k as f64 / n as f64))
+            .collect()];
+    }
+    let r2 = crate::python_norm::hypot2(d[4] - cu, d[5] - cv);
+    vec![(0..=2 * n)
+        .map(|k| {
+            vertex(
+                if k % 2 == 0 { r1 } else { r2 },
+                a0 + PI * k as f64 / n as f64,
+            )
+        })
+        .collect()]
+}
+/// Edge-defined regular polygon frame in CPlane-local coordinates: `d` is the
+/// first edge end `(u, v, w)`, the second end `(u, v)` and the Flip direction
+/// (+1 or -1). One row `[(cu, cv, w), (radius, start angle, 0)]` for the op 3
+/// polygon, or no row for a zero-length edge. Arithmetic order is the retired
+/// Python `preview.preview_polygon` edge branch.
+fn polygon_edge_frame(d: &[f64], n: usize) -> Vec<Vec<Point>> {
+    let (au, av, aw, bu, bv, direction) = (d[0], d[1], d[2], d[3], d[4], d[5]);
+    let (du, dv) = (bu - au, bv - av);
+    let length = crate::python_norm::hypot2(du, dv);
+    if length <= 1e-12 {
+        return vec![];
+    }
+    let offset = direction / (2.0 * (PI / n as f64).tan());
+    let (cu, cv) = ((au + bu) / 2.0 - dv * offset, (av + bv) / 2.0 + du * offset);
+    let radius = length / (2.0 * (PI / n as f64).sin());
+    vec![vec![[cu, cv, aw], [radius, (av - cv).atan2(au - cu), 0.0]]]
+}
 /// Operations: 1 circle, 2 ring, 3 polygon, 4 picked ellipse, 5 ellipsoid,
-/// 6 rectangle in host callback coordinates. `flags` is inscribed/stage count.
+/// 6 rectangle in host callback coordinates, 7 three-point arc, 8 centre arc,
+/// 9 parabola (flags: vertex construction, half), 10 three-point conic,
+/// 11 Diameter/FromFoci ellipse (flags: foci), 12 local star polygon (flags:
+/// stage 1 or 2; segments = sides), 13 local edge-polygon frame (segments = sides).
+/// `flags` is inscribed/stage count.
 pub fn sample(op: u32, d: &[f64], n: usize, flags: u32) -> Result<Vec<Vec<Point>>, i32> {
     let expected = match op {
         1 | 2 => 10,
@@ -71,6 +341,12 @@ pub fn sample(op: u32, d: &[f64], n: usize, flags: u32) -> Result<Vec<Vec<Point>
         4 => 12,
         5 => 13,
         6 => 6,
+        7 => 9,
+        8 => 12,
+        9 => 9,
+        10 => 12,
+        11 => 12,
+        12 | 13 => 6,
         _ => return Err(-2),
     };
     if d.len() != expected || !d.iter().all(|v| v.is_finite()) {
@@ -79,7 +355,13 @@ pub fn sample(op: u32, d: &[f64], n: usize, flags: u32) -> Result<Vec<Vec<Point>
     if op != 6 && !(1..=MAX_SEGMENTS).contains(&n) {
         return Err(-2);
     }
-    if (matches!(op, 1 | 2 | 6) && flags != 0) || (op == 6 && n != 0) {
+    if ((matches!(op, 1 | 2 | 6..=8 | 10) && flags != 0)
+        || (op == 9 && flags > 3)
+        || (op == 11 && flags > 1)
+        || (op == 12 && !(1..=2).contains(&flags))
+        || (op == 13 && (flags != 0 || n < 3 || d[5].abs() != 1.0)))
+        || (op == 6 && n != 0)
+    {
         return Err(-2);
     }
     let c = point(d, 0);
@@ -188,6 +470,13 @@ pub fn sample(op: u32, d: &[f64], n: usize, flags: u32) -> Result<Vec<Vec<Point>
                 [c[0], c[1], b[2]],
             ]]
         }
+        7 => arc_through(c, point(d, 3), point(d, 6), n),
+        8 => arc_about(c, point(d, 3), point(d, 6), point(d, 9), n),
+        9 => parabola(c, point(d, 3), point(d, 6), n, flags),
+        10 => conic(c, point(d, 3), point(d, 6), point(d, 9), n),
+        11 => ellipse_variant(c, point(d, 3), point(d, 6), point(d, 9), n, flags == 1),
+        12 => star_local(d, n, flags),
+        13 => polygon_edge_frame(d, n),
         _ => unreachable!(),
     };
     if rows.iter().flatten().flatten().any(|v| !v.is_finite()) {
