@@ -178,22 +178,24 @@ fn repo_patch_inputs_symbols_and_snapshot_pins_match_authoritative_sources() {
     assert_eq!(first.inputs.len(), REQUIRED_PATCH_INPUTS.len());
     assert!(REQUIRED_PATCH_INPUTS.windows(2).all(|w| w[0] < w[1]));
 
-    // 2. Cross-check against scripts/assemble_linux_release.py & scripts/verify_linux_release.py.
-    let assembler = fs::read_to_string(root.join("scripts/assemble_linux_release.py"))
-        .expect("read assemble_linux_release.py");
-    let verifier = fs::read_to_string(root.join("scripts/verify_linux_release.py"))
-        .expect("read verify_linux_release.py");
-    for &path in &REQUIRED_PATCH_INPUTS {
-        let quoted = format!("\"{path}\"");
-        assert!(
-            assembler.contains(&quoted),
-            "assemble_linux_release.py missing {path}"
-        );
-        assert!(
-            verifier.contains(&quoted),
-            "verify_linux_release.py missing {path}"
-        );
-    }
+    // 2. Cross-check against the Linux release assembler and verifier. Main ported both to
+    //    Rust (native/source_tools linux-release), and they share one PATCH_INPUTS list.
+    let release = fs::read_to_string(root.join("native/source_tools/src/linux_release.rs"))
+        .expect("read source_tools linux_release.rs");
+    let body = release
+        .split("pub const PATCH_INPUTS: [&str; ")
+        .nth(1)
+        .and_then(|rest| rest.split_once("= ["))
+        .and_then(|(_, list)| list.split_once("];"))
+        .map(|(list, _)| list)
+        .expect("linux_release.rs PATCH_INPUTS");
+    let mut release_inputs: Vec<&str> = body.split('"').skip(1).step_by(2).collect();
+    release_inputs.sort_unstable();
+    assert_eq!(
+        release_inputs,
+        REQUIRED_PATCH_INPUTS.to_vec(),
+        "linux-release PATCH_INPUTS and REQUIRED_PATCH_INPUTS differ"
+    );
 
     // 3. Verify every required C ABI symbol is declared in native/host_core/include/host_core.h.
     let header = fs::read_to_string(root.join("native/host_core/include/host_core.h"))
