@@ -668,6 +668,12 @@ pub fn check_linux_mem_available() -> Result<(), String> {
     Ok(())
 }
 
+/// Reads observer source with CRLF folded to LF, as the retired Python qualifier's
+/// `read_text()` did: multi-line mutation anchors must match a Windows checkout too.
+pub fn read_source_text(path: &Path) -> std::io::Result<String> {
+    Ok(fs::read_to_string(path)?.replace("\r\n", "\n"))
+}
+
 pub fn run_qualify(args: &QualifyArgs) -> Result<(), String> {
     let is_windows = cfg!(windows);
     let root = PathBuf::from(resolve_display(&args.root));
@@ -770,7 +776,7 @@ pub fn run_qualify(args: &QualifyArgs) -> Result<(), String> {
         frozen.insert(p.to_string_lossy().into_owned(), sha256_file(p)?);
     }
 
-    let source = fs::read_to_string(&source_path)
+    let source = read_source_text(&source_path)
         .map_err(|err| format!("failed to read {}: {err}", source_path.display()))?;
     let links = link_inputs(args, is_windows)?;
     for item in &links.needed {
@@ -905,7 +911,7 @@ pub fn run_qualify(args: &QualifyArgs) -> Result<(), String> {
         println!("{label} {status}");
     }
 
-    if fs::read_to_string(&source_path)
+    if read_source_text(&source_path)
         .map_err(|err| format!("failed to re-read observer.cpp: {err}"))?
         != source
     {

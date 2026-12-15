@@ -342,7 +342,8 @@ fn observer_qualify_help_parses_and_lists_all_platform_options() {
 fn every_mutation_anchor_is_unique_in_shared_observer_cpp() {
     let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
     let source =
-        fs::read_to_string(repo_root.join("native/document_observer/observer.cpp")).unwrap();
+        qualify_cmd::read_source_text(&repo_root.join("native/document_observer/observer.cpp"))
+            .unwrap();
     // The NWIDX02/master-binding variants are required by name, so they cannot be
     // dropped by lowering a count.
     for label in [
@@ -373,6 +374,19 @@ fn every_mutation_anchor_is_unique_in_shared_observer_cpp() {
             m.label
         );
     }
+}
+
+#[test]
+fn mutation_anchors_match_a_crlf_checkout() {
+    let multi_line: Vec<_> = MUTATIONS.iter().filter(|m| m.old.contains('\n')).collect();
+    assert!(!multi_line.is_empty());
+    let path = std::env::temp_dir().join(format!("observer-crlf-{}.cpp", std::process::id()));
+    for m in multi_line {
+        fs::write(&path, m.old.replace('\n', "\r\n")).unwrap();
+        let source = qualify_cmd::read_source_text(&path).unwrap();
+        assert_eq!(source.matches(m.old).count(), 1, "{}", m.label);
+    }
+    fs::remove_file(&path).unwrap();
 }
 
 #[test]
