@@ -17,11 +17,15 @@ pub mod fake_host;
 pub mod input;
 
 pub use abi::{
-    abi_config, abi_event, AbsentRuntimeBackend, CallbackHandle, Config, DocumentHandle, Event,
-    HostBackend, HostCoreBackend, ObjectHandle, SdkError, SessionHandle, TaskHandle, TaskState,
-    WindowHandle, TASK_LIMIT, VERSION,
+    abi_config, abi_event, abi_input_key, input_abi, AbsentRuntimeBackend, CallbackHandle, Config,
+    DocumentHandle, Event, HostBackend, HostCoreBackend, InputCallback, InputEvent, InputResult,
+    ObjectHandle, SdkError, SessionHandle, TaskHandle, TaskState, WindowHandle, TASK_LIMIT,
+    VERSION,
 };
-pub use facade::{CallbackRegistration, EventHandler, HostSession};
+pub use facade::{
+    CallbackRegistration, EventHandler, HostSession, InputDisposition, InputHandler,
+    InputRegistration,
+};
 pub use fake_host::{
     run_conformance_suite, ConformanceFailure, ConformanceReport, FakeHost, FaultPolicy,
     TraceEntry, TraceOp,
