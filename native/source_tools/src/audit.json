@@ -1941,6 +1941,7 @@
       "native/source_tools/tests/gate_runner.rs",
       "native/source_tools/tests/pure_gate.rs",
       "native/source_tools/tests/ui_gate.rs",
+      "native/source_tools/tests/ui_gate_literals.rs",
       "native/source_tools/tests/pure_mutations.rs",
       "native/source_tools/tests/registry_mutations.rs",
       "native/source_tools/tests/mutation_build.rs",
