@@ -3322,6 +3322,27 @@
       "note": "Bounded native-option qualification, not Python retirement or default activation. Python remains for legacy compatibility, SDK marshalling, display and one Undo history."
     },
     {
+      "id": "move-normal-python-bridge",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "MoveCmd.feed"
+      ],
+      "bytes": 2961,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/engine.rs Move Normal session (Session::replace_steps_from replaces the FROM/TO tail; signed distance along the surface normal) via narwhal3d/native_command.py",
+      "status": "twin",
+      "reachable": "NARWHAL_DOCUMENT_ADAPTER is opt-in; with it, MoveCmd.feed still resolves the picked surface and the point on it in Python (_surface_faces, _surface_normal_at_point) and feeds the native session a plane whose z axis is the unit normal. Without the adapter, or on a native Unsupported refusal, the Python Move command runs unchanged.",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/sessions.rs",
+          "spike/test_native_document_adapter_host.py"
+        ],
+        "mutants": []
+      },
+      "issue": 224,
+      "note": "Records the remaining Python bridge for Move Normal (#224): surface pick, surface-normal evaluation at the picked point, refusal messages, and the typed-line replay on handoff stay in MoveCmd.feed. The native session owns the Normal step policy and the translation. This change retires 0 Python bytes; the bridge goes when the surface-normal evaluation has a native host entry point."
+    },
+    {
       "id": "command-field-text-layout-inline",
       "python_file": "narwhal3d/ui.py",
       "symbols": [
