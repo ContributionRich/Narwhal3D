@@ -131,6 +131,8 @@ src_normals0 = vertex_normals(src)
 src_bw = getattr(bpy.data.objects[src].data, "narwhal_boundary_wires", None)
 check(want_types.get("TORUS", 0) > 0 and want_types.get("CYLINDER", 0) > 0,
       "fixture is an exact filleted, drilled solid", want_types)
+check(bridge.can_clone_display_object(),
+      "the runtime exports nh_scene_mesh_clone (mandatory for this suite)")
 ctx.select_by_names([src])
 ctx.undo.clear()
 before = {o.Attributes.Name for o in ctx.model.file.Objects}
@@ -151,19 +153,17 @@ with Counter(commands, "apply_transform") as applied, \
     check(meshed.calls == 0,
           "the copy is drawn from its source's display mesh, not re-meshed", meshed.calls)
     check(applied.calls == 1, "the tap flushes the drag so far once", applied.calls)
-    if bridge.can_clone_display_object():
-        check(cloned.calls == 1 and published.calls == 0,
-              "the copy publishes once via nh_scene_mesh_clone, not BMesh rebuild",
-              (cloned.calls, published.calls))
+    check(cloned.calls == 1 and published.calls == 0,
+          "the copy publishes once via nh_scene_mesh_clone, not BMesh rebuild",
+          (cloned.calls, published.calls))
     for _ in range(12):                          # keep dragging in copy mode
         st["total"] += 1.0
         ui._gumball_apply(bridge.translation_xform((1.0, 0.0, 0.0)))
     check(applied.calls == 1,
           "copy-mode frames defer: no exact transform per mouse event", applied.calls)
-    if bridge.can_clone_display_object():
-        check(cloned.calls == 1 and published.calls == 0,
-              "no per-frame display publication while dragging in copy mode",
-              (cloned.calls, published.calls))
+    check(cloned.calls == 1 and published.calls == 0,
+          "no per-frame display publication while dragging in copy mode",
+          (cloned.calls, published.calls))
     line = ui._gumball_end()
     check(applied.calls == 2, "release applies the rest exactly once", applied.calls)
 check(line == "Gumball: moved 19 along x", "the drag reports its total", line)
@@ -191,10 +191,9 @@ if copy is not None:
     check(copy_counts == src_mesh_counts,
           "the copy has identical vertex, edge and triangle counts",
           (copy_counts, src_mesh_counts))
-    if bridge.can_clone_display_object():
-        nrm_diff = float(np.abs(vertex_normals(copy) - src_normals0).max())
-        check(nrm_diff <= 1e-6,
-              "the copy preserves smooth-shading normals within 1e-6", nrm_diff)
+    nrm_diff = float(np.abs(vertex_normals(copy) - src_normals0).max())
+    check(nrm_diff <= 1e-6,
+          "the copy preserves smooth-shading normals within 1e-6", nrm_diff)
     if src_bw is not None:
         check(getattr(copy_ob.data, "narwhal_boundary_wires", None) == src_bw,
               "the copy preserves narwhal_boundary_wires edge overlay")
@@ -235,6 +234,41 @@ ctx = app_state.ctx
 ctx.undo_last()
 names_now = {o.Attributes.Name for o in ctx.model.file.Objects}
 check(names_now == before, "Undo removes the copy", names_now ^ before)
+
+print("\n-- a refused native clone refuses the copy and rolls everything back --")
+ctx = app_state.ctx
+bound = bridge._native_mesh_clone()
+_saved_clone = bridge._NATIVE_MESH_CLONE
+model_names0 = {o.Attributes.Name for o in ctx.model.file.Objects}
+blender_objects0 = {o.name for o in bpy.data.objects}
+blender_meshes0 = {m.name for m in bpy.data.meshes}
+undo0 = list(ctx.undo.undo_names())
+counters0 = dict(ctx.counters)
+refusal = None
+try:
+    _fn, MeshClone, Result = bound
+    # Any nonzero status is a native refusal of nh_scene_mesh_clone.
+    bridge._NATIVE_MESH_CLONE = (lambda request, result: 7, MeshClone, Result)
+    try:
+        commands._duplicate_with_transform(
+            ctx, src, bridge.translation_xform((0.0, 30.0, 0.0)))
+    except bridge.NativeScenePublishRefused as exc:
+        refusal = exc
+finally:
+    bridge._NATIVE_MESH_CLONE = _saved_clone
+check(refusal is not None and "refused" in str(refusal),
+      "a refused native clone is reported by name", repr(refusal))
+check({o.Attributes.Name for o in ctx.model.file.Objects} == model_names0,
+      "no model object is left behind",
+      {o.Attributes.Name for o in ctx.model.file.Objects} ^ model_names0)
+check({o.name for o in bpy.data.objects} == blender_objects0,
+      "no Blender object is left behind", {o.name for o in bpy.data.objects} ^ blender_objects0)
+check({m.name for m in bpy.data.meshes} == blender_meshes0,
+      "no Blender mesh is left behind", {m.name for m in bpy.data.meshes} ^ blender_meshes0)
+check(list(ctx.undo.undo_names()) == undo0, "the Undo stack is unchanged",
+      (ctx.undo.undo_names(), undo0))
+check(dict(ctx.counters) == counters0, "the copy's name is not consumed",
+      (ctx.counters, counters0))
 
 print("\n-- the carried display mesh: rigid motions only, composed correctly --")
 ctx = reset()

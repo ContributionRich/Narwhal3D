@@ -1858,6 +1858,7 @@ class NarwhalContext:
         self.note_change(base_name)
         check()
         _tag_representation(geom)
+        counter = self.counters.get(base_name, 0)
         display_name = self.next_name(base_name)
         obj_id, _attr = self.model.add_object(geom, display_name, layer_index,
                                               attributes=attributes)
@@ -1872,8 +1873,24 @@ class NarwhalContext:
         resolved = (self.model.current_layer_index if layer_index is None
                     else layer_index)
         _assign_picture_material(self.model, obj_id, geom)
-        if publication is None:
-            self._make_display_object(geom, display_name, resolved, clone_source=clone_source)
+        if publication is None and clone_source is not None:
+            # #493: a refused native display clone refuses the copy by name and leaves
+            # nothing behind: no model object, no Blender object or mesh, no name used.
+            allocations = {"objects": [], "meshes": []}
+            try:
+                self._make_display_object(geom, display_name, resolved,
+                                          allocations=allocations, clone_source=clone_source)
+            except Exception:
+                self._remove_publication_allocations(allocations)
+                self.model.remove_object(obj_id)
+                if self.counters.get(base_name) == counter + 1:
+                    if counter:
+                        self.counters[base_name] = counter
+                    else:
+                        self.counters.pop(base_name, None)
+                raise
+        elif publication is None:
+            self._make_display_object(geom, display_name, resolved)
         else:
             display = self._make_display_object(
                 geom, display_name, resolved, allocations=publication["allocations"],
