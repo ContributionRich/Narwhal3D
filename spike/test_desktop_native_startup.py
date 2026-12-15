@@ -262,6 +262,15 @@ class DesktopNativeStartup(unittest.TestCase):
         self.assertEqual(healthy.returncode,0,healthy.stdout+healthy.stderr)
         self.assertTrue(self.started.exists())
 
+    def test_missing_brep_writer_refuses_by_name_before_graphical_start(self):
+        # Without the exact-save helper every exact solid becomes a triangulated proxy
+        # (MEASURED ~800x larger to save/observe), so a missing helper refuses by name.
+        (self.root / 'narwhal3d/kernel/bin/brep_writer-linux-x86_64').unlink()
+        result = self.run_launcher()
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn('BrepWriterMissing', result.stderr)
+        self.assertFalse(self.started.exists(), 'graphical runtime started without the helper')
+
     def test_parser_working_wrong_core_abi_blocks_graphical_start(self):
         data = bytearray(self.pure_library().read_bytes())
         _entry,value,size,section = elf_export_entries(data)['narwhal_pure_core_abi_version']
