@@ -7466,6 +7466,44 @@ def _transform_nonuniform(geom, matrix):
     return new
 
 
+def _planar_similarity(geom, matrix):
+    """The similarity equal to `matrix` on the one plane holding every face of `geom`'s
+    EXACT shape, or None (not exact, a solid, not one plane, or `matrix` reshapes it).
+
+    Measured on a 133-object model: a flat face scaled 0.718 along its own normal took
+    the GTransform route (NURBS rebuild + validity + new proxy, ~110 ms) to end up
+    exactly where it started. The plane comes from the exact OCCT faces, never the
+    display proxy; the matrix math is Rust (`planar_similarity_affine16`).
+    """
+    occt = _occt()
+    if occt is None:
+        return None
+    try:
+        shape = _occt_operand(geom)
+        if shape is None or occt.solid_count(shape) > 0:
+            return None
+        faces = occt.unique_faces(shape)
+        if not faces or len(faces) > 512:
+            return None
+        planes = [occt.face_plane(f) for f in faces]
+        if any(p is None for p in planes):
+            return None
+        o0, n0 = planes[0][0], planes[0][3]
+        ln = math.sqrt(sum(c * c for c in n0))
+        n0 = [c / ln for c in n0]
+        for o, _x, _y, n in planes[1:]:
+            ln = math.sqrt(sum(c * c for c in n))
+            cr = (n0[1] * n[2] - n0[2] * n[1], n0[2] * n[0] - n0[0] * n[2],
+                  n0[0] * n[1] - n0[1] * n[0])
+            if max(abs(c) for c in cr) > 1e-12 * ln:
+                return None
+            if abs(sum(n0[i] * (o[i] - o0[i]) for i in range(3))) > 1e-9:
+                return None
+        return _native_preview().planar_similarity_affine16(matrix, o0, n0)
+    except Exception:  # noqa: BLE001 -- any doubt keeps the general exact route
+        return None
+
+
 def transform_geometry(geom, xform):
     """Move `geom` AND everything that must move with it. Use this, never `.Transform`.
 
@@ -7508,7 +7546,16 @@ def transform_geometry(geom, xform):
     matrix = _xform_matrix(xform)
 
     if isinstance(geom, (r3.Brep, r3.Extrusion)) and not _occt_is_similarity(matrix):
-        return _transform_nonuniform(geom, matrix)
+        # A planar surface needs only what `matrix` does to its OWN plane. When that is a
+        # similarity (a flat part scaled along its normal), the equivalent similarity puts
+        # every point exactly where `matrix` would, without a GTransform rebuild.
+        planar = _planar_similarity(geom, matrix)
+        if planar is None:
+            return _transform_nonuniform(geom, matrix)
+        matrix = planar
+        xform = r3.Transform(1.0)
+        for i, v in enumerate(planar):
+            setattr(xform, f"M{i // 4}{i % 4}", float(v))
 
     master = k.master_of(geom)
     recipe = k.recipe_of(geom)

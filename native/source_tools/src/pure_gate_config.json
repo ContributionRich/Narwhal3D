@@ -488,6 +488,7 @@
       "native/pure_core/tests/preview_compute_rotate3d.rs",
       "native/pure_core/tests/preview_compute_catenary.rs",
       "native/pure_core/tests/preview_compute_affine_coordination.rs",
+      "native/pure_core/tests/preview_compute_affine_planar_similarity.rs",
       "native/pure_core/tests/preview_compute_coil.rs",
       "native/pure_core/tests/surface_samples_v1.rs",
       "native/pure_core/tests/preview_compute_rigid_display.rs",

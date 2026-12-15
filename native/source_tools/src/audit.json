@@ -543,6 +543,7 @@
       "native/pure_core/tests/preview_compute_coil.rs",
       "native/pure_core/src/nearest_polyline_cases.rs",
       "native/pure_core/tests/preview_compute_affine_coordination.rs",
+      "native/pure_core/tests/preview_compute_affine_planar_similarity.rs",
       "native/pure_core/src/nearest_record.rs",
       "native/pure_core/src/numparse.rs",
       "native/pure_core/src/numparse_owned.rs",
