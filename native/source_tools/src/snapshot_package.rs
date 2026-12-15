@@ -488,10 +488,9 @@ mod producer_tests {
 import sys
 sys.path.insert(0, sys.argv[1])
 import assemble_linux_release as release
-import fetch_locked
 # If the release guard is removed, stop before SDK or filesystem side effects.
 def forbidden(*a, **k): raise AssertionError('release guard bypassed')
-fetch_locked.sdk_tool = forbidden
+release.sdk_tool = forbidden
 args = release.build_parser().parse_args(['--sdk-source', 'snapshot', '--version', '0.4.12', '--source-revision', 'a'*40, '--source-date-epoch', '1'])
 try:
     release.assemble(args)

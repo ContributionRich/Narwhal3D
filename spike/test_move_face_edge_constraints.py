@@ -483,6 +483,11 @@ class SolidCommandFlowTests(unittest.TestCase):
             pkg_obj.curve_inputs = ci_stub
 
             kernel_stub = types.ModuleType("narwhal3d.kernel")
+
+            class _StubKernelError(RuntimeError):
+                pass
+
+            kernel_stub.KernelError = _StubKernelError
             sys.modules["narwhal3d.kernel"] = kernel_stub
             pkg_obj.kernel = kernel_stub
 
@@ -504,9 +509,10 @@ class SolidCommandFlowTests(unittest.TestCase):
             undo_log = []
 
             class MockFace:
-                def __init__(self, plane, *, covers=True):
+                def __init__(self, plane, *, covers=True, cover_error=None):
                     self.plane = plane
                     self.covers = covers
+                    self.cover_error = cover_error
 
             class MockGeom(r3_mod.Brep):
                 def __init__(self, shape_tag, faces, edges=None, adjacent=None, adjacent_ids=None):
@@ -535,6 +541,9 @@ class SolidCommandFlowTests(unittest.TestCase):
 
                 @staticmethod
                 def face_covers_translated_face(face, bface, vec):
+                    err = getattr(bface, "cover_error", None)
+                    if err is not None:
+                        raise err
                     return bool(getattr(bface, "covers", True))
 
                 @staticmethod
@@ -789,15 +798,26 @@ class SolidCommandFlowTests(unittest.TestCase):
             self.assertEqual(moves[-1], ("face", 1, (0.0, 0.0, 4.5)))
             self.assertEqual(undo_log[undo_before:], [("begin", "MoveFace"), ("end", None)])
 
-            # 6. MoveFace ToBoundary refusals: tilted, non-covering, parallel, curved, coplanar, missing
+            # 6. MoveFace ToBoundary refusals: tilted, non-covering, OCCT failure, parallel, curved, coplanar, missing
             coplanar_wall = MockGeom(
                 "coplanar",
                 faces=[MockFace(((2.0, 2.0, 3.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0)))],
+            )
+            kernel_err_wall = MockGeom(
+                "kernel_err",
+                faces=[MockFace(
+                    ((2.0, 2.0, 8.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0)),
+                    cover_error=sys.modules["narwhal3d.kernel"].KernelError(
+                        "MoveFace ToBoundary: OCCT common-area coverage check failed "
+                        "(BRepAlgoAPI_Common did not complete)"
+                    ),
+                )],
             )
             for target_name, expect_sub in (
                 ("Tilted", "tilted"),
                 ("Tilted", "not implemented yet"),
                 ("Distant", "does not reach"),
+                ("KernelErr", "BRepAlgoAPI_Common did not complete"),
                 ("Side", "parallel"),
                 ("Curved", "planar"),
                 ("Coplanar", "already lies on the boundary"),
@@ -808,6 +828,7 @@ class SolidCommandFlowTests(unittest.TestCase):
                         "B": box,
                         "Tilted": tilted_wall,
                         "Distant": distant_wall,
+                        "KernelErr": kernel_err_wall,
                         "Side": side_wall,
                         "Curved": curved_wall,
                         "Coplanar": coplanar_wall,

@@ -67,6 +67,9 @@ class AppState:
             # bindings now, not at its first edit, so `kernel.object_master(oid)` answers
             # for an untouched reopened/imported document.
             model.rebind_object_masters()
+            grip_vis = sys.modules.get(__package__ + ".native_grip_visibility")
+            if grip_vis is not None:
+                grip_vis.reset_default_model()
         except Exception:
             for name, value in previous.items():
                 setattr(self, name, value)

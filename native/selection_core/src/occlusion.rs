@@ -117,15 +117,22 @@ pub unsafe extern "C" fn narwhal_occlusion_ray_f64(
         return crate::ERR_NULL;
     }
     let read = |pointer: *const f64| finite3(std::slice::from_raw_parts(pointer, 3));
-    let (Some(origin), Some(direction), Some(lower), Some(upper)) =
-        (read(origin_ptr), read(direction_ptr), read(lower_ptr), read(upper_ptr))
-    else {
+    let (Some(origin), Some(direction), Some(lower), Some(upper)) = (
+        read(origin_ptr),
+        read(direction_ptr),
+        read(lower_ptr),
+        read(upper_ptr),
+    ) else {
         return crate::ERR_INPUT;
     };
-    let length = direction.iter().map(|value| value * value).sum::<f64>().sqrt();
+    let length = direction
+        .iter()
+        .map(|value| value * value)
+        .sum::<f64>()
+        .sqrt();
     if !limit.is_finite()
         || limit < 0.0
-        || !(length > 0.0)
+        || length.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater)
         || (0..3).any(|axis| lower[axis] > upper[axis])
     {
         return crate::ERR_INPUT;
@@ -159,7 +166,10 @@ mod tests {
     /// at clip_end 1e5 the on-face error reached 19x the old 1e-5 relative tolerance,
     /// about three ulps of the 5e4 origin; four is the worst case modelled here.
     fn f32_front_depth(depth: f64, origin: [f64; 3], hit: [f64; 3]) -> f64 {
-        let magnitude = origin.iter().chain(hit.iter()).fold(0.0_f64, |a, v| a.max(v.abs()));
+        let magnitude = origin
+            .iter()
+            .chain(hit.iter())
+            .fold(0.0_f64, |a, v| a.max(v.abs()));
         let ulp = f64::from(f32::EPSILON) * 2.0_f64.powi(magnitude.log2().floor() as i32);
         depth - 4.0 * ulp
     }
@@ -203,7 +213,10 @@ mod tests {
             let (origin, direction, _limit, eye) = scene(clip_end, point);
             let exact = depth(point, eye, direction);
             let front = f32_front_depth(exact, origin, point);
-            assert!(hidden(exact, front, 0.0), "the model must expose the defect at {clip_end}");
+            assert!(
+                hidden(exact, front, 0.0),
+                "the model must expose the defect at {clip_end}"
+            );
         }
     }
 
@@ -253,14 +266,27 @@ mod tests {
         let (lower, upper) = ([1.0e5, 1.0e5, 0.0], [1.0e5 + 1.0, 1.0e5 + 1.0, 1.0]);
         let direction = unit([0.25, -0.35, -1.0]);
         let point = [1.0e5 + 0.5, 1.0e5, 1.0];
-        let eye = [point[0] - direction[0], point[1] - direction[1], point[2] - direction[2]];
-        let origin = [eye[0] + direction[0] * 0.01, eye[1] + direction[1] * 0.01,
-                      eye[2] + direction[2] * 0.01];
+        let eye = [
+            point[0] - direction[0],
+            point[1] - direction[1],
+            point[2] - direction[2],
+        ];
+        let origin = [
+            eye[0] + direction[0] * 0.01,
+            eye[1] + direction[1] * 0.01,
+            eye[2] + direction[2] * 0.01,
+        ];
         let ray = occlusion_ray(origin, direction, 1e3, lower, upper).expect("reaches the box");
         let exact = depth(point, eye, direction);
         let front = f32_front_depth(exact, ray.origin, point);
-        assert!(hidden(exact, front, 0.0), "the relative tolerance alone must lose here");
-        assert!(!hidden(exact, front, ray.slack), "the binary32 slack keeps the edge");
+        assert!(
+            hidden(exact, front, 0.0),
+            "the relative tolerance alone must lose here"
+        );
+        assert!(
+            !hidden(exact, front, ray.slack),
+            "the binary32 slack keeps the edge"
+        );
     }
 
     #[test]
@@ -281,17 +307,52 @@ mod tests {
         let (origin, direction, limit, _eye) = scene(1e5, [310.0, 310.0, 10.0]);
         let mut out = [f64::NAN; 5];
         unsafe {
-            let call = |o: &[f64; 3], d: &[f64; 3], l: f64, lo: &[f64; 3], hi: &[f64; 3], out: &mut [f64; 5]| {
-                narwhal_occlusion_ray_f64(o.as_ptr(), d.as_ptr(), l, lo.as_ptr(), hi.as_ptr(), out.as_mut_ptr())
+            let call = |o: &[f64; 3],
+                        d: &[f64; 3],
+                        l: f64,
+                        lo: &[f64; 3],
+                        hi: &[f64; 3],
+                        out: &mut [f64; 5]| {
+                narwhal_occlusion_ray_f64(
+                    o.as_ptr(),
+                    d.as_ptr(),
+                    l,
+                    lo.as_ptr(),
+                    hi.as_ptr(),
+                    out.as_mut_ptr(),
+                )
             };
-            assert_eq!(call(&origin, &direction, limit, &LOWER, &UPPER, &mut out), 1);
-            assert_eq!(out[3], occlusion_ray(origin, direction, limit, LOWER, UPPER).unwrap().limit);
-            assert_eq!(call(&origin, &[0.0; 3], limit, &LOWER, &UPPER, &mut out), crate::ERR_INPUT);
-            assert_eq!(call(&origin, &direction, f64::NAN, &LOWER, &UPPER, &mut out), crate::ERR_INPUT);
-            assert_eq!(call(&origin, &direction, limit, &UPPER, &LOWER, &mut out), crate::ERR_INPUT);
             assert_eq!(
-                narwhal_occlusion_ray_f64(std::ptr::null(), direction.as_ptr(), limit,
-                    LOWER.as_ptr(), UPPER.as_ptr(), out.as_mut_ptr()),
+                call(&origin, &direction, limit, &LOWER, &UPPER, &mut out),
+                1
+            );
+            assert_eq!(
+                out[3],
+                occlusion_ray(origin, direction, limit, LOWER, UPPER)
+                    .unwrap()
+                    .limit
+            );
+            assert_eq!(
+                call(&origin, &[0.0; 3], limit, &LOWER, &UPPER, &mut out),
+                crate::ERR_INPUT
+            );
+            assert_eq!(
+                call(&origin, &direction, f64::NAN, &LOWER, &UPPER, &mut out),
+                crate::ERR_INPUT
+            );
+            assert_eq!(
+                call(&origin, &direction, limit, &UPPER, &LOWER, &mut out),
+                crate::ERR_INPUT
+            );
+            assert_eq!(
+                narwhal_occlusion_ray_f64(
+                    std::ptr::null(),
+                    direction.as_ptr(),
+                    limit,
+                    LOWER.as_ptr(),
+                    UPPER.as_ptr(),
+                    out.as_mut_ptr()
+                ),
                 crate::ERR_NULL
             );
         }

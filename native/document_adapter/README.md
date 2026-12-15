@@ -24,7 +24,7 @@ same pinned rhino3dm 8.35.0 source, pybind11 conduit and PIC openNURBS archives.
   session table and one object registry.
 * **The registry owns the revision.** The adapter reads it (`info`), claims the session
   effect at that revision, marks the new id, and publishes with the observer's
-  `NWIDX01` index plus a display bind in **one** revision step (`publish`).
+  `NWIDX02` index plus a display bind in **one** revision step (`publish`).
 * **History (Undo) and display stay Python SDK boundaries**, outside this module. The
   host still wraps the call in its single Undo record and redraw.
 
@@ -215,7 +215,7 @@ returns `{"moved": [uuid...], "revision", "message"}`.
    call** has been made.
 3. An effect other than CREATE_POINT, a mismatched base revision or a non-finite point is
    resolved FAILED and raises `Refused`.
-4. The pre-change `NWIDX01` witness is taken. Attributes are created and AddPoint is called.
+4. The pre-change `NWIDX02` witness is taken. Attributes are created and AddPoint is called.
 5. Native verification: exactly one new UUID, every prior row unchanged, an `ON_Point`
    whose location equals the claimed point bitwise, name == label, and the layer and
    identity as requested.

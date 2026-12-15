@@ -11,7 +11,7 @@ policies, and the AppState integration. Historical fallback/handover receipts in
 those documents do not override the current mandatory-native application policy.
 Editor ABI 1 / State88 and the unqualified editor-layout paths below are unchanged.
 
-The source/package contract requires all 56 editor/popup/transcript/content/route/modal/glyph/keymap-policy/cmdbar/text-layout/completion/theme/curve-pass exports.
+The source/package contract requires every export listed in `UI_CORE_EXPORTS` (`scripts/build_linux_native.py`); the source policy derives that list from the `#[no_mangle]` functions in `src/`, so no count is pinned here.
 Source integration, ABI checks and focused receipts are not final installed-runtime,
 cross-platform GUI or release acceptance. Those require matching source inventories
 and their own qualification. Editing this README changes the source inventory and
@@ -137,9 +137,9 @@ All four default production Python layout helpers in `narwhal3d/textfield.py` re
 unchanged until Linux/Blender BLF host qualification passes. They retain exact
 non-additive substring measurements, soft-wrap/caret ties, earlier hit-test ties,
 newline highlight behavior, negative/zero-width behavior and NoProgress refusal.
-`spike/test_ui_core_layout.py` compares results **and callback sequence/errors** with
-frozen pre-retirement DATA in `spike/test_ui_core_golden.py`, including stateful and
-failing callbacks. Public tests do not import the archived executable reference.
+`native/ui_core/tests/text_metrics_layout.rs` compares results against
+frozen pre-retirement DATA in `native/ui_core/tests/data/host_ui31.json`,
+and `spike/test_ui_core_editor.py` retains the host-adapter boundary smoke.
 
 `layout_algorithm.rs`, `text_metrics.rs` and `text_metrics_ffi.rs` expose Text Layout
 ABI 1 (`narwhal_ui_text_layout_abi`, `narwhal_ui_text_metrics_create`,
@@ -177,8 +177,8 @@ From repository root, with at least 4 GiB available desktop RAM, one worker:
 flock -w 60 "${NARWHAL_LOCK_DIR:-/tmp}/narwhal3d-heavy-build.lock" cargo test --manifest-path native/ui_core/Cargo.toml --target-dir /tmp/narwhal-ui-core -j 1
 flock -w 60 "${NARWHAL_LOCK_DIR:-/tmp}/narwhal3d-heavy-build.lock" cargo build --release --manifest-path native/ui_core/Cargo.toml --target-dir /tmp/narwhal-ui-core -j 1
 NARWHAL_UI_CORE_LIBRARY=/tmp/narwhal-ui-core/release/libnarwhal_ui_core.so python3 -B spike/test_ui_core_editor.py
-NARWHAL_UI_CORE_LIBRARY=/tmp/narwhal-ui-core/release/libnarwhal_ui_core.so python3 -B spike/test_ui_core_callers.py
-NARWHAL_UI_CORE_LIBRARY=/tmp/narwhal-ui-core/release/libnarwhal_ui_core.so python3 -B spike/test_ui_core_layout.py
+NARWHAL_UI_CORE_LIBRARY=/tmp/narwhal-ui-core/release/libnarwhal_ui_core.so python3 -B spike/test_ui_core_popup_failure.py
+NARWHAL_UI_CORE_LIBRARY=/tmp/narwhal-ui-core/release/libnarwhal_ui_core.so python3 -B spike/test_ui_core_mutations.py
 scripts/source_tools.sh ui-gate --target-dir /tmp/narwhal-ui-core
 NARWHAL_UI_CORE_LIBRARY=/tmp/narwhal-ui-core/release/libnarwhal_ui_core.so python3 -B spike/test_textfield.py
 ```
@@ -230,7 +230,8 @@ Content/menu ownership adds `narwhal_ui_content_abi` and
 Command-line modal routing adds `narwhal_ui_route_abi` and
 `narwhal_ui_route_console` (route ABI1) and the modal owner plan/release guard add
 `narwhal_ui_modal_abi`, `narwhal_ui_modal_plan`, `narwhal_ui_modal_guard` (modal ABI1,
-[ROUTING.md](ROUTING.md)), and batch panel glyph geometry adds
+[ROUTING.md](ROUTING.md)), pointer-claim / shell-chrome / pending-menu routing adds
+`narwhal_ui_pointer_abi`, `narwhal_ui_pointer_plan` (pointer ABI1, `#365`), and batch panel glyph geometry adds
 `narwhal_ui_glyph_abi`, `narwhal_ui_glyph_batch`, `narwhal_ui_glyph_bounds`
 (glyph ABI1), and bounded command-bar layout & immutable revisioned draw/hit-test
 snapshots add `narwhal_ui_cmdbar_abi`, `narwhal_ui_cmdbar_apply`,
@@ -248,10 +249,42 @@ Exact host-substring text metrics/layout adds
 `narwhal_ui_theme_abi`, `narwhal_ui_scale_compute`, `narwhal_ui_color_convert`,
 `narwhal_ui_theme_query` (theme ABI1, `#386`), keymap/shortcut-competition policy adds
 `narwhal_ui_keymap_policy_abi`, `narwhal_ui_keymap_policy_eval_v1`,
-`narwhal_ui_keymap_policy_tables_v1` (keymap-policy ABI1, `#366`), and viewport curve-pass
+`narwhal_ui_keymap_policy_tables_v1` (keymap-policy ABI1, `#366`), viewport curve-pass
 fold/dirty policy + zoom re-tessellation scheduling add `narwhal_ui_curve_pass_abi`,
 `narwhal_ui_curve_pass_create`, `narwhal_ui_curve_pass_destroy`, `narwhal_ui_curve_pass_call`
-(curve-pass ABI1, `#387`): **56 total exports** besides the 17 painter draw-list exports.
+(curve-pass ABI1, `#387`), CPlane grid parameter/coverage/fade/ink math adds
+`narwhal_ui_grid_render_abi`, `narwhal_ui_grid_render_parameters` (grid-render ABI1,
+`#477`), and the left tool palette layout/hit tests (sidebar grid, flyout corner,
+floating flyout toolbar, tooltip boxes) add `narwhal_ui_sidebar_layout_abi`,
+`narwhal_ui_sidebar_layout_query` (sidebar-layout ABI1, A4), while Library panel policy adds `narwhal_ui_library_panel_abi`,
+`narwhal_ui_library_panel_create`, `narwhal_ui_library_panel_destroy`,
+`narwhal_ui_library_panel_call` (library-panel ABI1): the complete export list, including the 17 painter draw-list exports, is `UI_CORE_EXPORTS`, including nine AI panel ABI1 exports for review events, transcript focus/scroll, chrome and anchored layout.
+Cursor snap marker outline/label placement adds `narwhal_ui_snap_marker_abi`,
+`narwhal_ui_snap_marker_build` (snap-marker ABI1, `#822`).
+Picture placement ghost corners/UVs/outline add `narwhal_ui_picture_ghost_abi`,
+`narwhal_ui_picture_ghost_layout` (picture-ghost ABI1, `#823`).
+Grip visibility / automatic single-selection / suppression / marker classification adds
+`narwhal_ui_grip_visibility_abi`, `narwhal_ui_grip_visibility_create`, `narwhal_ui_grip_visibility_destroy`,
+`narwhal_ui_grip_visibility_update` (grip-visibility ABI1, `#825`).
+Popup paint snapshots + workspace region bounds add `narwhal_ui_popup_paint_abi`,
+`narwhal_ui_popup_paint_snapshot`, `narwhal_ui_popup_rect_intersect`, `narwhal_ui_popup_region_rect`,
+`narwhal_ui_workspace_bounds` (popup-paint ABI1, `#829`).
+Revisioned sweep orientation marker draw/hit snapshots add `narwhal_ui_sweep_marker_abi`,
+`narwhal_ui_sweep_marker_create`, `narwhal_ui_sweep_marker_destroy`, `narwhal_ui_sweep_marker_snapshot`,
+`narwhal_ui_sweep_marker_hit` (sweep-marker ABI1, `#828`).
+Viewport hover highlight choice precedence, validity masks and geometry assembly add
+`narwhal_ui_hover_highlight_abi`, `narwhal_ui_hover_highlight_snapshot` (hover-highlight ABI1, `#826`).
+Command preview-pass ordered stroke geometry + layer-colour decision add
+`narwhal_ui_preview_pass_abi`, `narwhal_ui_preview_pass_color`,
+`narwhal_ui_preview_pass_build` (preview-pass ABI1, `#824`).
+`narwhal_ui_library_panel_call` (library-panel ABI1), selection drag gesture, trim drag, and click-select policy add
+`narwhal_ui_selection_gesture_abi`, `narwhal_ui_selection_drag_eval_v1`,
+`narwhal_ui_trim_drag_plan_v1`, `narwhal_ui_click_policy_v1`,
+`narwhal_ui_group_candidates_v1`, `narwhal_ui_trim_excluded_v1` (selection-gesture ABI1,
+`#385`), and Layers panel layout/scroll/filter/interaction add
+`narwhal_ui_layers_panel_abi`, `narwhal_ui_layers_panel_layout`, `narwhal_ui_layers_panel_hit`,
+`narwhal_ui_layers_panel_filter`, `narwhal_ui_layers_panel_interact` (layers-panel ABI1, `#374`), and left-press claim order, shell-chrome pointer events and pending-menu release add
+`narwhal_ui_pointer_abi` and its plan export (pointer ABI1, `#365`): the complete export list, including the 17 painter draw-list exports, is `UI_CORE_EXPORTS`, including nine AI panel ABI1 exports for review events, transcript focus/scroll, chrome and anchored layout.
 Four data facades now transport Rust-owned authored DATA and menu expansion with
 minimal ctypes glue. Independently frozen typed pre-conversion fixtures preserve
 macro/icon variants, ordering, casefold behavior and six registry cases. Missing

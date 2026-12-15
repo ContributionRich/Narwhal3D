@@ -65,7 +65,7 @@ fn final_registry_matches_the_measured_python_registry_in_order() {
         .into_iter()
         .map(|r| (r[0].clone(), r[1].clone(), r[3].clone()))
         .collect();
-    assert_eq!(want.len(), 194);
+    assert_eq!(want.len(), 200);
     assert_eq!(got, want);
 }
 
@@ -219,7 +219,7 @@ fn unescape(text: &str) -> String {
 fn resolution_matches_python_for_every_measured_input() {
     let catalog = default_catalog();
     let table = rows("command_resolution.tsv");
-    assert_eq!(table.len(), 1255);
+    assert_eq!(table.len(), 1258);
     let mut wrong = Vec::new();
     for row in &table {
         let typed = unescape(&row[0]);
@@ -312,7 +312,7 @@ fn late_registration_replaces_in_place_and_appends_new_names() {
         .iter()
         .position(|e| e.key == "layer")
         .unwrap();
-    assert_eq!(layer, 116);
+    assert_eq!(layer, 119);
     assert_eq!(catalog.entries()[layer].provider, Provider::Layer);
     let save = catalog
         .entries()
@@ -321,7 +321,7 @@ fn late_registration_replaces_in_place_and_appends_new_names() {
         .unwrap();
     assert_eq!(
         (save, catalog.entries()[save].provider),
-        (113, Provider::File)
+        (116, Provider::File)
     );
 
     let mut catalog = catalog;
@@ -333,7 +333,7 @@ fn late_registration_replaces_in_place_and_appends_new_names() {
         .iter()
         .position(|e| e.key == "zoom")
         .unwrap();
-    assert_eq!((zoom, catalog.entries()[zoom].name.as_str()), (59, "ZOOM"));
+    assert_eq!((zoom, catalog.entries()[zoom].name.as_str()), (61, "ZOOM"));
     catalog.register(Provider::Display, "Brand");
     assert_eq!(catalog.entries().last().unwrap().key, "brand");
     assert_eq!(catalog.entries().len(), len + 1);
@@ -370,8 +370,9 @@ fn native_is_claimed_only_for_implemented_commands_with_the_adapter_enabled() {
     });
     let mut got = native(&on);
     got.sort_by_key(|(_, id)| *id as u32);
-    let want: Vec<(String, CommandId)> = (1..)
-        .map_while(CommandId::from_raw)
+    // Reserved numbers leave gaps (README "Reserved ABI numbers"), so scan a bounded range.
+    let want: Vec<(String, CommandId)> = (1..=256)
+        .filter_map(CommandId::from_raw)
         .map(|id| (format!("{id:?}").to_lowercase(), id))
         .collect();
     // Data-driven: a new CommandId (Line, Copy, ...) fails here until NATIVE has its row.
@@ -440,7 +441,7 @@ fn late_providers_register_in_the_order_the_host_reports() {
         "unlisted providers follow in LATE order"
     );
     assert_eq!(
-        catalog.entries()[116].provider,
+        catalog.entries()[119].provider,
         Provider::Layer,
         "replaced in place"
     );

@@ -171,6 +171,7 @@ class PolicyTests(unittest.TestCase):
         # Construct policy-negative tokens so this test source receives the same audit.
         subjects = {
             'narwhal3d/native_transcript.py': b'class subject:\n    pass\n'.replace(b'subject', b'Owner'),
+            'spike/test_ui_transcript_model.py': b'with manager() as subject:\n    pass\n'.replace(b'subject', b'owner'),
             'native/ui_core/src/transcript_ffi.rs': (
                 b'struct Snapshot {\n    subject: u64,\n}\n'
                 b'fn reply(handle: u64, subject: &Transcript) -> Reply { todo!() }\n'
@@ -196,6 +197,10 @@ class PolicyTests(unittest.TestCase):
                 b'class subject:\n    """subject: private attribution"""\n',
                 b'class subject:  # subject: private attribution\n    pass\n',
                 b'subject: Base\n'),
+            'spike/test_ui_transcript_model.py': (
+                b'# with manager() as subject:\n', b'text = "as subject:"\n',
+                b'with manager() as subject:  # subject: private attribution\n    pass\n',
+                b'def unrelated(subject: int):\n    pass\n'),
             'native/application_core/src/object_registry.rs': (
                 b'// subject: u64\n', b'/* subject: u64 */',
                 b'const NOTE: &str = "subject: private";',
@@ -311,6 +316,8 @@ class MutationTests(unittest.TestCase):
             ('numeric DATA hash bypass', patch.object(audit, 'frozen_json_scan', side_effect=lambda p, b: b),
              'test_numeric_json_data_has_reviewed_provenance'),
             ('transcript source omitted', patch.object(public, 'NATIVE_FILES', tuple(p for p in public.NATIVE_FILES if p != 'native/ui_core/src/transcript.rs')),
+             'test_finished_lane_public_dependencies'),
+            ('UI export dropped from the derived list', patch.dict(globals(), source=lambda p: original(p).replace("'narwhal_ui_scale_compute',", '', 1) if p == 'scripts/build_linux_native.py' else original(p)),
              'test_finished_lane_public_dependencies'),
             ('transcript fallback restored', patch.dict(globals(), source=lambda p: original(p) + '\n_legacy = []\n' if p == 'narwhal3d/command_transcript.py' else original(p)),
              'test_product_has_no_retired_engine_or_archive_resolver'),

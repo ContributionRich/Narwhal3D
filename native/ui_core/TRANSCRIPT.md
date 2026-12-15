@@ -162,11 +162,15 @@ TMPDIR=/var/tmp/nwp systemd-run --user --scope --quiet -p MemoryMax=1G -p Memory
 ```
 
 Set `NARWHAL_UI_CORE_LIBRARY` to that target's release library for these scripts:
-- `python3 -B spike/test_command_history.py` (unchanged19 controls).
-- `cargo test --manifest-path native/ui_core/Cargo.toml --lib transcript_` (Rust ABI,
-  model, Unicode 15.1/16 full-domain, and seed 70717 200-cycle stress suites).
-- `python3 -B spike/test_ui_transcript_consumers.py`: host consumer smoke against
-  `AppState`, `cmdbar`, `ui`, and `edge_handles`.
+- `python3 -B spike/test_ui_transcript_model.py` (also run with Blender's python3.13): the
+  `native_transcript.py` / `command_transcript.py` adapters over the real library.
+- `python3 -B spike/test_ui_transcript_mutations.py`: owns compiler lock, external
+  copied sources, assertion-only kills and restored controls. Never nest an outer lock.
+  `--python-only` runs the 15 adapter mutations without a compiler.
+- `cargo test --manifest-path native/ui_core/Cargo.toml --lib transcript_`: Rust ABI, model,
+  ring/search/clear contracts, Unicode 15.1/16 full-domain and seeded stress suites.
+- `spike/test_ui_transcript_consumers.py`: Blender python3.13, `PYTHONPATH=vendor/occt`,
+  OMP/OPENBLAS_NUM_THREADS=1.
 - `scripts/source_tools.sh ui-gate`: Rust UI-core source gate and receipt/ABI verifier.
 - `python3 -B spike/test_ui_transcript_gui.py --launch`: unchanged safe launcher,
   private profile/document, bwrap, no network, own app window, actual event_simulate,

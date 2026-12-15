@@ -9,11 +9,13 @@ available in the active Python environment.
 """
 from __future__ import annotations
 
+import base64
 import ctypes
 import importlib.util
 import os
 from pathlib import Path
 import random
+import subprocess
 import sys
 import tempfile
 import types
@@ -197,6 +199,68 @@ class PurgeGroupsNativeTests(unittest.TestCase):
                 native_purge_groups.NativePurgeGroupsError, "out-of-range count"
             ):
                 native_purge_groups.unused_group_indices(2, [])
+
+    def test_linetype_table_validate_and_empty_constant_contracts(self):
+        empty = native_purge_groups.EMPTY_LINETYPE_TABLE_V50
+        native_purge_groups.linetype_table_validate(empty)
+        self.assertEqual(native_purge_groups.linetype_table_ids(empty), ())
+        self.assertEqual(native_purge_groups.linetype_table_names(empty), ())
+        for bad in (b"", b"not a linetype table", empty[:-1], empty + b"\x00"):
+            with self.assertRaises(ValueError):
+                native_purge_groups.linetype_table_validate(bad)
+        with self.assertRaises(ValueError):
+            native_purge_groups.linetype_table_extract(b"not a 3dm archive")
+        with self.assertRaises(ValueError):
+            native_purge_groups.linetype_table_splice(b"not a 3dm archive", empty)
+
+    @unittest.skipUnless(_HAVE_RHINO3DM, "rhino3dm unavailable")
+    def test_linetype_table_wrapper_free_delete_splice_and_clean_child_exit(self):
+        # Child process verifies exit code 0 (no rhino3dm Linetype wrapper shutdown segfault).
+        script = "\n".join([
+            "import base64, os, sys, tempfile, types",
+            "import rhino3dm as r3",
+            f"root = {str(ROOT)!r}",
+            "pkg = types.ModuleType('narwhal3d')",
+            "pkg.__path__ = [os.path.join(root, 'narwhal3d')]",
+            "pkg.__package__ = 'narwhal3d'",
+            "sys.modules['narwhal3d'] = pkg",
+            "from narwhal3d import native_purge_groups as api",
+            "f = r3.File3dm()",
+            "for lt in (r3.Linetype.Dashed, r3.Linetype.Dots, r3.Linetype.Center, r3.Linetype.Border):",
+            "    f.Linetypes.Add(lt)",
+            "lay = r3.Layer(); lay.Name = 'Used'; lay.LinetypeIndex = 0; f.Layers.Add(lay)",
+            "attr = r3.ObjectAttributes(); attr.Name = 'P1'; attr.LinetypeIndex = 2",
+            "f.Objects.AddPoint(r3.Point3d(0, 0, 0), attr)",
+            "raw0 = base64.b64decode(f.Encode())",
+            "tab0 = api.linetype_table_extract(raw0)",
+            "ids0 = api.linetype_table_ids(tab0)",
+            "names0 = api.linetype_table_names(tab0)",
+            "assert names0 == ('Dashed', 'Dots', 'Center', 'Border'), names0",
+            "unused = api.unused_linetype_indices(len(f.Linetypes), [2, 0])",
+            "assert unused == (1, 3), unused",
+            "for i in unused:",
+            "    f.Linetypes.Delete(ids0[i])",
+            "fd, p = tempfile.mkstemp(suffix='.3dm')",
+            "os.close(fd)",
+            "try:",
+            "    assert f.Write(p, 8)",
+            "    f1 = r3.File3dm.Read(p)",
+            "finally:",
+            "    os.remove(p)",
+            "raw1 = base64.b64decode(f1.Encode())",
+            "tab1 = api.linetype_table_extract(raw1)",
+            "names1 = api.linetype_table_names(tab1)",
+            "assert names1 == ('Dashed', 'Center'), names1",
+            "assert names1[int(f1.Objects[0].Attributes.LinetypeIndex)] == 'Center'",
+            "assert names1[int(f1.Layers[0].LinetypeIndex)] == 'Dashed'",
+            "restored_raw = api.linetype_table_splice(raw1, tab0)",
+            "f2 = r3.File3dm.FromByteArray(restored_raw)",
+            "tab2 = api.linetype_table_extract(base64.b64decode(f2.Encode()))",
+            "assert api.linetype_table_names(tab2) == names0",
+            "assert api.linetype_table_ids(tab2) == ids0",
+        ])
+        proc = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, check=False)
+        self.assertEqual(proc.returncode, 0, f"child exited {proc.returncode}: {proc.stderr}")
 
 
 @unittest.skipUnless(_HAVE_RHINO3DM, "rhino3dm unavailable")

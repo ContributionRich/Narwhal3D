@@ -1,6 +1,9 @@
+pub mod app_gate;
 mod audit_cases;
 pub mod checks;
+pub mod fetch_locked;
 pub mod gate_runner;
+pub mod geometry_artifact_receipt;
 pub mod pdf_bundle;
 pub mod pe_appicon;
 pub mod policy;
@@ -8,8 +11,12 @@ pub mod pure_abi;
 pub mod pure_gate;
 pub mod python_retirement;
 pub mod python_sdk;
+pub mod registry_mutations;
 mod strict_json;
+pub mod ui_asset_admission;
+pub mod ui_export_orchestrator;
 pub mod ui_gate;
+pub mod ui_offline_package;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use regex::{bytes::Regex as BytesRegex, Regex};
 use serde_json::{json, Value};
@@ -750,7 +757,12 @@ pub fn code_provenance_scan(root: &Path, path: &str, blob: &[u8]) -> Vec<u8> {
             let m = m.get(1).unwrap();
             spans.push((m.start(), m.end()));
         }
-    } else if path == "narwhal3d/native_transcript.py" {
+    } else if [
+        "narwhal3d/native_transcript.py",
+        "spike/test_ui_transcript_model.py",
+    ]
+    .contains(&path)
+    {
         if let Ok(tree) = python_sdk::parse(root, blob, "<unknown>") {
             let mut offsets = vec![0];
             for (i, &b) in blob.iter().enumerate() {
@@ -759,6 +771,7 @@ pub fn code_provenance_scan(root: &Path, path: &str, blob: &[u8]) -> Vec<u8> {
                 }
             }
             let class_pattern = BytesRegex::new(r"\Aclass[ \t]+(Owner)[ \t]*:").unwrap();
+            let binding_pattern = BytesRegex::new(r"\Aowner[ \t]*:").unwrap();
             for n in walk_values(&tree) {
                 let line = n["lineno"].as_u64().unwrap_or(0) as usize;
                 let col = n["col_offset"].as_u64().unwrap_or(0) as usize;
@@ -767,7 +780,8 @@ pub fn code_provenance_scan(root: &Path, path: &str, blob: &[u8]) -> Vec<u8> {
                     .copied()
                     .unwrap_or(blob.len())
                     + col;
-                if n["_type"] == "ClassDef"
+                if path == "narwhal3d/native_transcript.py"
+                    && n["_type"] == "ClassDef"
                     && n["name"] == "Owner"
                     && n["bases"].as_array().is_some_and(Vec::is_empty)
                     && n["keywords"].as_array().is_some_and(Vec::is_empty)
@@ -776,6 +790,23 @@ pub fn code_provenance_scan(root: &Path, path: &str, blob: &[u8]) -> Vec<u8> {
                     if let Some(m) = class_pattern.captures(&blob[offset..]) {
                         let m = m.get(1).unwrap();
                         spans.push((offset + m.start(), offset + m.end()));
+                    }
+                }
+                if path == "spike/test_ui_transcript_model.py" && n["_type"] == "With" {
+                    for item in n["items"].as_array().into_iter().flatten() {
+                        let v = &item["optional_vars"];
+                        if v["_type"] == "Name" && v["id"] == "owner" {
+                            let l = v["lineno"].as_u64().unwrap_or(0) as usize;
+                            let c = v["col_offset"].as_u64().unwrap_or(0) as usize;
+                            let at = offsets
+                                .get(l.saturating_sub(1))
+                                .copied()
+                                .unwrap_or(blob.len())
+                                + c;
+                            if at < blob.len() && binding_pattern.is_match(&blob[at..]) {
+                                spans.push((at, at + 5));
+                            }
+                        }
                     }
                 }
             }
@@ -1464,6 +1495,18 @@ pub fn dispatch(request: &Value) -> Result<Value, String> {
             request["name"].as_str().ok_or("probe name missing")?
         )?),
         "pdf_bundle" => pdf_bundle::dispatch(request)?,
+        "ui_offline_package" => ui_offline_package::dispatch(request)?,
+        "geometry_artifact_receipt" => geometry_artifact_receipt::dispatch(request)?,
+        "ui_export_prepare" => ui_export_orchestrator::dispatch(request)?,
+        "ui_clean_env" => json!(ui_export_orchestrator::clean_env(Path::new(
+            request["home"].as_str().ok_or("home argument missing")?
+        ))),
+        "ui_write_json" => {
+            let path = request["path"].as_str().ok_or("write_json path missing")?;
+            let value = request.get("value").cloned().unwrap_or(Value::Null);
+            ui_export_orchestrator::write_json(Path::new(path), &value)?;
+            Value::Null
+        }
         "pure_gate_metadata" => wire(&pure_gate::metadata()),
         "pure_gate" => pure_gate::dispatch(request, &c)?,
         "pure_abi_probe" => pure_abi::probe(
@@ -1508,6 +1551,7 @@ pub fn dispatch(request: &Value) -> Result<Value, String> {
         "self_check" => audit_cases::self_check(&root, &c)?,
         "project" => checks::project(&root, &c)?,
         "python_retirement" => python_retirement::check(&root)?,
+        "ui_asset_admission" => ui_asset_admission::dispatch(request)?,
         "completeness" => checks::completeness(&root, &c)?,
         "public_files" => json!(public_files(&root, &c)?),
         "recursive_files" => json!(recursive_files(&root, path, &c)?),

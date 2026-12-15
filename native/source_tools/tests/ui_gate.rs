@@ -1,7 +1,7 @@
 use narwhal_source_tools::ui_gate::{
     abi_only, build_gate, check_memavailable_kb, expected_identity, heavy_build_lock_path,
     parse_args, run_cli_with_host, source_inventory, verify_library, GateHost, UI_CORE_EXPORTS,
-    UI_CORE_LIBRARY_LINUX, UI_CORE_REQUIRED_SOURCE, UI_CORE_SOURCE_RECEIPT,
+    UI_CORE_FEATURE_ABIS, UI_CORE_LIBRARY_LINUX, UI_CORE_REQUIRED_SOURCE, UI_CORE_SOURCE_RECEIPT,
 };
 use serde_json::{json, Value};
 use std::{
@@ -249,7 +249,6 @@ fn all_failed_steps_invalidate_receipt() {
 
 #[test]
 fn every_missing_export_and_wrong_abi_state_rejected() {
-    assert_eq!(UI_CORE_EXPORTS.len(), 73);
     let unique: BTreeSet<&str> = UI_CORE_EXPORTS.iter().copied().collect();
     assert_eq!(unique.len(), UI_CORE_EXPORTS.len());
 
@@ -323,6 +322,33 @@ fn every_missing_export_and_wrong_abi_state_rejected() {
     }
 }
 
+/// The release builder still owns a Python copy of this contract. Both lists grow with
+/// every ui_core feature, so a stale Rust copy must fail here rather than pass quietly.
+#[test]
+fn gate_contract_matches_release_builder() {
+    let root = narwhal_source_tools::pure_gate::project_root();
+    let text = fs::read_to_string(root.join("scripts/build_linux_native.py")).unwrap();
+    let quoted = regex::Regex::new(r#"['"]([^'"\n]+)['"]"#).unwrap();
+    let tuple = |name: &str| -> Vec<String> {
+        let body = text
+            .split(&format!("\n{name} = ("))
+            .nth(1)
+            .unwrap()
+            .split(')')
+            .next()
+            .unwrap();
+        quoted
+            .captures_iter(body)
+            .map(|c| c[1].to_string())
+            .collect()
+    };
+    assert_eq!(tuple("UI_CORE_EXPORTS"), UI_CORE_EXPORTS);
+    assert_eq!(tuple("UI_CORE_REQUIRED_SOURCE"), UI_CORE_REQUIRED_SOURCE);
+    let abi = regex::Regex::new(r"if lib\.(narwhal_ui_\w+_abi)\(\) != 1").unwrap();
+    let probed: Vec<String> = abi.captures_iter(&text).map(|c| c[1].to_string()).collect();
+    assert_eq!(probed, UI_CORE_FEATURE_ABIS);
+}
+
 #[test]
 fn source_and_binary_drift_during_build() {
     for kind in ["edit", "add", "delete", "binary"] {
@@ -350,7 +376,7 @@ fn source_and_binary_drift_during_build() {
 fn inventory_complete_and_ignores_only_build_caches() {
     let f = Fixture::new("inv");
     let before = source_inventory(&f.root).unwrap();
-    assert_eq!(before.len(), 74);
+    assert_eq!(before.len(), UI_CORE_REQUIRED_SOURCE.len());
     for name in [
         "EXTRA.md",
         "EXTRA2.md",
@@ -695,7 +721,7 @@ fn run_tests_ui_core_registration_contract() {
     assert!(block.contains("scripts/source_tools.sh ui-gate --target-dir \"$UI_CORE_TARGET\""));
     assert!(block.contains("scripts/source_tools.sh ui-gate --library \"$UI_CORE_LIBRARY\""));
     assert!(block.contains("export NARWHAL_UI_CORE_LIBRARY=\"$UI_CORE_LIBRARY\""));
-    assert!(block.contains("for suite in editor popup popup_failure callers layout; do"));
+    assert!(block.contains("for suite in editor popup_failure; do"));
     assert!(block.contains("ERROR: required UI-core source/compiler unavailable"));
     assert!(block.contains("exit 2"));
     assert!(!block.contains("scripts/check_ui_core.py"));
@@ -709,7 +735,7 @@ fn run_tests_ui_core_registration_contract() {
     assert!(!gui.contains("--legacy"));
     assert!(!gui.contains("flock"));
 
-    assert!(text.contains("spike/test_ui_transcript_consumers.py"));
+    assert!(text.contains("for suite in model consumers; do\n    run \"Rust transcript $suite\""));
     assert!(text.contains("spike/test_ui_transcript_gui.py --launch"));
     assert_eq!(text.matches("scripts/test_release_ui_core.py").count(), 1);
     assert!(!text.contains("scripts/check_ui_core.py"));

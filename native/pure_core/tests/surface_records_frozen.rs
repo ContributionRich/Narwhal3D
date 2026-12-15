@@ -12,6 +12,7 @@
 //! gate's libm preload, byte-identical. Every row must be placed by Rust with those bits.
 
 use narwhal_pure_core::surface_display::narwhal_pure_core_surface_display_params;
+use narwhal_pure_core::surface_offset::narwhal_pure_core_surface_grid;
 
 fn decode_hex(s: &str) -> Vec<u8> {
     assert_eq!(s.len() % 2, 0);
@@ -287,4 +288,128 @@ fn retired_suite_and_producer_answers_match_bit_for_bit() {
         .map(|(_, n)| n)
         .sum();
     assert_eq!((total, app, random), (284, 151, 120));
+}
+
+/// `surface.PointAt` / `surface.NormalAt` over `us` x `vs` through the grid export.
+fn grid(record: &[u8], us: &[f64], vs: &[f64]) -> (i32, Vec<f64>, Vec<f64>) {
+    let n = 3 * us.len() * vs.len();
+    let (mut points, mut normals) = (vec![0.0f64; n], vec![0.0f64; n]);
+    let code = unsafe {
+        narwhal_pure_core_surface_grid(
+            record.as_ptr(),
+            record.len(),
+            us.as_ptr(),
+            us.len(),
+            vs.as_ptr(),
+            vs.len(),
+            points.as_mut_ptr(),
+            normals.as_mut_ptr(),
+            n,
+        )
+    };
+    (code, points, normals)
+}
+
+fn hex_doubles(s: &str) -> Vec<f64> {
+    s.split(',')
+        .map(|h| f64::from_le_bytes(decode_hex(h).try_into().unwrap()))
+        .collect()
+}
+
+/// The record a `surface_grid_*` row names: `frozen:<row>`, `more:<row>` or `random:<row>` (a
+/// row of the display fixtures), or `hex` with the record inline.
+fn grid_record(source: &str, inline: &str) -> Vec<u8> {
+    let (file, column) = match source.split(':').next().unwrap() {
+        "frozen" => (include_str!("fixtures/surface_records_frozen_linux.txt"), 1),
+        "more" => (include_str!("fixtures/surface_records_more_linux.txt"), 2),
+        "random" => (include_str!("fixtures/surface_display_random_linux.txt"), 2),
+        "hex" => return decode_hex(inline),
+        other => panic!("unknown source {other}"),
+    };
+    let row: usize = source.split(':').nth(1).unwrap().parse().unwrap();
+    let line = file
+        .lines()
+        .filter(|l| !l.starts_with('#'))
+        .nth(row)
+        .unwrap();
+    decode_hex(line.split('\t').nth(column).unwrap())
+}
+
+/// The display grid of `bridge._build_grid` (PointAt and NormalAt at every node), frozen from
+/// the retired Python route on rhino3dm 8.35.0 Linux x86_64 (captured twice, and again under
+/// the gate's libm preload, byte-identical) for every record of the display fixtures above
+/// (planes, revolved surfaces of every profile class, transposed twins, odd domains,
+/// extrusions, user data, the retired suite's NURBS surfaces and the app's producer faces)
+/// and for cones and spheres whose poles lie on a domain edge, profiles meeting the axis at
+/// an interior polyline vertex, NURBS knot or polycurve joint, and brep sphere faces, each
+/// with its transposed twin, and extrusions whose profile stops (a repeated control point, at
+/// its start and at an interior knot). The grid holds each domain end, six interior nodes and every
+/// span end, so the singular-point branch runs from each side. Rust is the only route.
+#[test]
+fn surface_grid_matches_the_python_route_bit_for_bit() {
+    let text = include_str!("fixtures/surface_grid_frozen_linux.txt");
+    let mut wrong = Vec::new();
+    let mut sources = std::collections::BTreeMap::new();
+    let mut nodes = 0;
+    for (row, line) in text.lines().filter(|l| !l.starts_with('#')).enumerate() {
+        let f: Vec<&str> = line.split('\t').collect();
+        assert_eq!(f.len(), 7, "{line}");
+        let record = grid_record(f[1], f[2]);
+        let (us, vs) = (hex_doubles(f[3]), hex_doubles(f[4]));
+        let (code, points, normals) = grid(&record, &us, &vs);
+        let bytes = |v: &[f64]| v.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>();
+        if code != 0 || sha256_hex(&bytes(&points)) != f[5] || sha256_hex(&bytes(&normals)) != f[6]
+        {
+            wrong.push(format!("{row} {} ({}): status {code}", f[0], f[1]));
+        }
+        nodes += us.len() * vs.len();
+        *sources
+            .entry(f[1].split(':').next().unwrap())
+            .or_insert(0usize) += 1;
+    }
+    assert!(wrong.is_empty(), "{} rows differ: {wrong:?}", wrong.len());
+    let sources: Vec<(&str, usize)> = sources.into_iter().collect();
+    assert_eq!(
+        sources,
+        [
+            ("frozen", 256),
+            ("hex", 122),
+            ("more", 177),
+            ("random", 284)
+        ]
+    );
+    assert!(nodes > 50_000, "{nodes} nodes");
+}
+
+/// rhino3dm's NormalAt bits at the poles (each end of a revolved profile that meets the axis,
+/// at the first, middle and last node around), node by node: the singular-point branch of
+/// `ON_Surface::EvNormal` through `ON_EvNormal` from the side the edge names.
+#[test]
+fn surface_grid_normals_at_the_poles_match_rhino3dm() {
+    let grid_rows: Vec<&str> = include_str!("fixtures/surface_grid_frozen_linux.txt")
+        .lines()
+        .filter(|l| !l.starts_with('#'))
+        .collect();
+    let mut wrong = Vec::new();
+    let mut count = 0;
+    for line in include_str!("fixtures/surface_grid_poles_linux.txt")
+        .lines()
+        .filter(|l| !l.starts_with('#'))
+    {
+        let f: Vec<&str> = line.split('\t').collect();
+        assert_eq!(f.len(), 7, "{line}");
+        let row: usize = f[0].parse().unwrap();
+        let g: Vec<&str> = grid_rows[row].split('\t').collect();
+        assert_eq!(g[0], f[1]);
+        let record = grid_record(g[1], g[2]);
+        let d = |s: &str| hex_doubles(s)[0];
+        let (code, _, n) = grid(&record, &[d(f[2])], &[d(f[3])]);
+        let want = [d(f[4]), d(f[5]), d(f[6])];
+        if code != 0 || n.iter().zip(want).any(|(a, b)| a.to_bits() != b.to_bits()) {
+            wrong.push(format!("{line}: status {code}, got {n:?}"));
+        }
+        count += 1;
+    }
+    assert!(wrong.is_empty(), "{} nodes differ: {wrong:?}", wrong.len());
+    assert!(count > 500, "{count} pole nodes");
 }

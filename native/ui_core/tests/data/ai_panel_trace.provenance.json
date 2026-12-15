@@ -1,0 +1,15 @@
+{
+  "description": "Pre-retirement Python AI panel presentation and scroll behavior parity trace captured from narwhal3d/ai_presentation.py before Rust port (#378).",
+  "source_commit": "dd82ccdd5a8a218df8fe0ed691bbb8f0d7853f61",
+  "source_files": [
+    "narwhal3d/ai_presentation.py",
+    "narwhal3d/ui.py"
+  ],
+  "data_path": "native/ui_core/tests/data/ai_panel_trace.json",
+  "data_bytes": 17605,
+  "data_sha256": "6c5c1d2338d7a4cfdffc0152f959fbd26b1814c979e58c21e9730dfbd93a9853",
+  "transcript_layout_cases": 6,
+  "visible_cases": 8,
+  "scroll_key_cases": 42,
+  "anchored_cases": 3
+}

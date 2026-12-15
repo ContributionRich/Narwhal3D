@@ -1,5 +1,6 @@
 //! BEFORE data captured from the retired Python 3.13 oracle, never the native core.
 //! Calls the public checked-pointer unit_ops ABI, not a second Rust grammar.
+use narwhal_pure_core::numparse::narwhal_pure_core_unit_table as unit_table;
 use narwhal_pure_core::unit_ops::{
     narwhal_pure_core_unit_ops_angle as angle, narwhal_pure_core_unit_ops_parse as parse,
     narwhal_pure_core_unit_ops_scale as scale,
@@ -264,4 +265,123 @@ fn static_before_fixture_counts_and_fingerprints() {
         0x38051c7163a066e5,
         "unit_table.txt"
     );
+}
+
+#[test]
+fn unit_table_c_abi_two_pass_matches_before_fixture() {
+    let mut names_len = 0u64;
+    let mut count = 0u64;
+    // Pass 1: size query with null buffers and zero capacity returns -3.
+    let rc1 = unsafe {
+        unit_table(
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null_mut(),
+            0,
+            &mut names_len,
+            &mut count,
+        )
+    };
+    assert_eq!(rc1, -3);
+    assert_eq!(count, 24);
+    assert_eq!(names_len, 245);
+    assert_eq!(count as usize * std::mem::size_of::<f64>(), 192);
+
+    // Short buffers leave output untouched and return -3.
+    let mut short_names = [0x55u8; 10];
+    let mut short_vals = [f64::from_bits(0x7ff8000000000016); 10];
+    let rc_short = unsafe {
+        unit_table(
+            short_names.as_mut_ptr(),
+            short_names.len(),
+            short_vals.as_mut_ptr(),
+            short_vals.len(),
+            &mut names_len,
+            &mut count,
+        )
+    };
+    assert_eq!(rc_short, -3);
+    assert!(short_names.iter().all(|&b| b == 0x55));
+    assert!(short_vals.iter().all(|v| v.to_bits() == 0x7ff8000000000016));
+
+    // Null output length pointers return -1.
+    unsafe {
+        assert_eq!(
+            unit_table(
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                &mut count
+            ),
+            -1
+        );
+        assert_eq!(
+            unit_table(
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                0,
+                &mut names_len,
+                std::ptr::null_mut()
+            ),
+            -1
+        );
+    }
+
+    // Pass 2: exact buffers return 0 and match BEFORE fixture bit-for-bit in order.
+    let mut names_buf = vec![0u8; names_len as usize];
+    let mut vals_buf = vec![0.0f64; count as usize];
+    let mut out_names_len = 0u64;
+    let mut out_count = 0u64;
+    let rc2 = unsafe {
+        unit_table(
+            names_buf.as_mut_ptr(),
+            names_buf.len(),
+            vals_buf.as_mut_ptr(),
+            vals_buf.len(),
+            &mut out_names_len,
+            &mut out_count,
+        )
+    };
+    assert_eq!(rc2, 0);
+    assert_eq!((out_names_len, out_count), (245, 24));
+
+    let names_str = std::str::from_utf8(&names_buf).expect("valid UTF-8 unit names");
+    let names: Vec<&str> = names_str.split('\n').collect();
+    assert_eq!(names.len(), 24);
+    assert!(names.iter().all(|n| !n.is_empty()));
+    let unique: std::collections::BTreeSet<&str> = names.iter().copied().collect();
+    assert_eq!(unique.len(), 24);
+
+    let before: Vec<(&str, f64)> = include_str!("fixtures/unit_table.txt")
+        .lines()
+        .map(|line| {
+            let mut parts = line.split_whitespace();
+            let name = parts.next().unwrap();
+            let hex = parts.next().unwrap();
+            (name, float(hex))
+        })
+        .collect();
+    assert_eq!(before.len(), 24);
+
+    for ((got_name, got_val), (exp_name, exp_val)) in names.iter().zip(vals_buf.iter()).zip(before)
+    {
+        assert_eq!(*got_name, exp_name);
+        assert!(got_val.is_finite() && *got_val > 0.0);
+        assert_eq!(got_val.to_bits(), exp_val.to_bits(), "{exp_name}");
+    }
+    let by_name: BTreeMap<&str, f64> = names.into_iter().zip(vals_buf).collect();
+    assert_eq!(by_name["Millimeters"], 1.0);
+    assert_eq!(by_name["Inches"], 25.4);
+    assert_eq!(by_name["Miles"], 1_609_344.0);
+}
+
+#[test]
+fn unit_ops_max_4096_codepoint_boundary() {
+    let x4096 = vec![b'x'; 4096];
+    parsed(&x4096, (2, 0, 0), &x4096);
+    let sp4096 = vec![b' '; 4096];
+    parsed(&sp4096, (1, 0, 0), b"");
 }

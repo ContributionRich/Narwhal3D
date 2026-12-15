@@ -94,6 +94,12 @@ impl Vec3 {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum PolycurveSegment {
+    Line { start: Vec3, end: Vec3 },
+    Arc { start: Vec3, mid: Vec3, end: Vec3 },
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum OffsetSegment {
     Line(Vec3, Vec3),
@@ -339,6 +345,568 @@ pub fn offset_polyline(
             out.push(OffsetSegment::Line(a, b));
         }
         if let Some(fill) = fills[i].take() {
+            out.push(fill);
+        }
+    }
+
+    if out.is_empty() {
+        return None;
+    }
+    Some(out)
+}
+
+/// Reconstruct an exact planar circular arc from three distinct coplanar points
+/// `(start, mid, end)` in a plane with unit normal `n`.
+///
+/// Returns `(center, radius, ccw, sweep)` where `ccw` is `true` when the arc
+/// advances counter-clockwise around `+n` and `sweep` is in `(0, 2*pi)`.
+fn arc_from_three_points(
+    start: Vec3,
+    mid: Vec3,
+    end: Vec3,
+    n: Vec3,
+) -> Option<(Vec3, f64, bool, f64)> {
+    if !start.is_finite() || !mid.is_finite() || !end.is_finite() {
+        return None;
+    }
+    let u = mid.sub(start);
+    let v = end.sub(start);
+    let scale = u.norm().max(v.norm());
+    if !scale.is_finite() || scale <= EPS_LEN {
+        return None;
+    }
+    let us = u.scale(1.0 / scale);
+    let vs = v.scale(1.0 / scale);
+    let ws = us.cross(vs);
+    let ws_sq = ws.dot(ws);
+    if !ws_sq.is_finite() || ws_sq <= 1e-20 {
+        return None;
+    }
+    let w_unit = ws.scale(1.0 / ws_sq.sqrt());
+    if !w_unit.is_finite() || w_unit.dot(n).abs() <= 1.0 - 1e-6 {
+        return None;
+    }
+    let us_sq = us.dot(us);
+    let vs_sq = vs.dot(vs);
+    let num_s = ws.cross(us).scale(vs_sq).add(vs.cross(ws).scale(us_sq));
+    let center = start.add(num_s.scale(0.5 * scale / ws_sq));
+    if !center.is_finite() {
+        return None;
+    }
+    let radius = start.dist(center);
+    if !radius.is_finite() || radius <= EPS_LEN {
+        return None;
+    }
+    let tol = 1e-6 * radius.max(1.0);
+    if (mid.dist(center) - radius).abs() > tol || (end.dist(center) - radius).abs() > tol {
+        return None;
+    }
+    let ccw = w_unit.dot(n) > 0.0;
+    let r0 = start.sub(center).unit()?;
+    let r1 = end.sub(center).unit()?;
+    let rm = mid.sub(center).unit()?;
+    let e2 = if ccw { n.cross(r0) } else { r0.cross(n) };
+    let mut sweep = r1.dot(e2).atan2(r1.dot(r0));
+    if sweep <= 0.0 {
+        sweep += std::f64::consts::TAU;
+    }
+    if !sweep.is_finite() || sweep <= 1e-9 || sweep >= std::f64::consts::TAU - 1e-9 {
+        return None;
+    }
+    let mut ang_m = rm.dot(e2).atan2(rm.dot(r0));
+    if ang_m <= 0.0 {
+        ang_m += std::f64::consts::TAU;
+    }
+    if !(1e-9 < ang_m && ang_m < sweep - 1e-9) {
+        return None;
+    }
+    Some((center, radius, ccw, sweep))
+}
+
+#[derive(Debug, Clone, Copy)]
+enum WorkingSeg {
+    Line {
+        start: Vec3,
+        end: Vec3,
+        dir: Vec3,
+    },
+    Arc {
+        center: Vec3,
+        radius: f64,
+        ccw: bool,
+        start: Vec3,
+        end: Vec3,
+        sweep: f64,
+    },
+}
+
+impl WorkingSeg {
+    fn start_point(&self) -> Vec3 {
+        match *self {
+            WorkingSeg::Line { start, .. } | WorkingSeg::Arc { start, .. } => start,
+        }
+    }
+
+    fn end_point(&self) -> Vec3 {
+        match *self {
+            WorkingSeg::Line { end, .. } | WorkingSeg::Arc { end, .. } => end,
+        }
+    }
+
+    fn trim_end(&mut self, p: Vec3, n: Vec3) -> Option<()> {
+        match self {
+            WorkingSeg::Line { start, end, dir } => {
+                if p.sub(*start).dot(*dir) <= EPS_LEN {
+                    return None;
+                }
+                *end = p;
+                Some(())
+            }
+            WorkingSeg::Arc {
+                center,
+                radius,
+                ccw,
+                start,
+                end,
+                sweep,
+            } => {
+                let ang = arc_angle_from_start(*center, *start, p, n, *ccw)?;
+                let min_ang = (EPS_LEN / *radius).max(1e-9);
+                if ang <= min_ang || ang > *sweep + 1e-9 {
+                    return None;
+                }
+                *end = p;
+                *sweep = ang.min(*sweep);
+                Some(())
+            }
+        }
+    }
+
+    fn trim_start(&mut self, p: Vec3, n: Vec3) -> Option<()> {
+        match self {
+            WorkingSeg::Line { start, end, dir } => {
+                if end.sub(p).dot(*dir) <= EPS_LEN {
+                    return None;
+                }
+                *start = p;
+                Some(())
+            }
+            WorkingSeg::Arc {
+                center,
+                radius,
+                ccw,
+                start,
+                end: _,
+                sweep,
+            } => {
+                let ang = arc_angle_from_start(*center, *start, p, n, *ccw)?;
+                let min_ang = (EPS_LEN / *radius).max(1e-9);
+                let remaining = *sweep - ang;
+                if ang < -1e-9 || remaining <= min_ang {
+                    return None;
+                }
+                *start = p;
+                *sweep = remaining;
+                Some(())
+            }
+        }
+    }
+
+    fn to_offset_segment(self, n: Vec3) -> Option<OffsetSegment> {
+        match self {
+            WorkingSeg::Line { start, end, .. } => Some(OffsetSegment::Line(start, end)),
+            WorkingSeg::Arc {
+                center,
+                radius,
+                ccw,
+                start,
+                end,
+                sweep,
+            } => {
+                let r0 = start.sub(center).unit()?;
+                let e2 = if ccw { n.cross(r0) } else { r0.cross(n) };
+                let half = 0.5 * sweep;
+                let rmid = r0.scale(half.cos()).add(e2.scale(half.sin()));
+                let mid = center.add(rmid.scale(radius));
+                if !mid.is_finite() {
+                    return None;
+                }
+                Some(OffsetSegment::Arc { start, mid, end })
+            }
+        }
+    }
+}
+
+fn arc_angle_from_start(center: Vec3, start: Vec3, p: Vec3, n: Vec3, ccw: bool) -> Option<f64> {
+    let r0 = start.sub(center).unit()?;
+    let rp = p.sub(center).unit()?;
+    let e2 = if ccw { n.cross(r0) } else { r0.cross(n) };
+    let mut ang = rp.dot(e2).atan2(rp.dot(r0));
+    if ang < -1e-9 {
+        ang += std::f64::consts::TAU;
+    }
+    if ang < 0.0 {
+        ang = 0.0;
+    }
+    ang.is_finite().then_some(ang)
+}
+
+fn point_on_line_seg(p: Vec3, start: Vec3, end: Vec3, dir: Vec3) -> bool {
+    let len = start.dist(end);
+    let u = p.sub(start).dot(dir);
+    u >= -1e-9 && u <= len + 1e-9
+}
+
+fn point_on_arc_seg(
+    p: Vec3,
+    center: Vec3,
+    radius: f64,
+    ccw: bool,
+    start: Vec3,
+    sweep: f64,
+    n: Vec3,
+) -> bool {
+    if (p.dist(center) - radius).abs() > 1e-6 * radius.max(1.0) {
+        return false;
+    }
+    let Some(ang) = arc_angle_from_start(center, start, p, n, ccw) else {
+        return false;
+    };
+    ang <= sweep + 1e-9
+}
+
+#[allow(clippy::too_many_arguments)]
+fn intersect_line_arc_in_plane(
+    l_start: Vec3,
+    l_end: Vec3,
+    l_dir: Vec3,
+    center: Vec3,
+    radius: f64,
+    ccw: bool,
+    a_start: Vec3,
+    sweep: f64,
+    n: Vec3,
+    e0: Vec3,
+    s1: Vec3,
+) -> Option<Vec3> {
+    let oc = l_start.sub(center);
+    let u_proj = -oc.dot(l_dir);
+    let q = l_start.add(l_dir.scale(u_proj));
+    let h_sq = q.sub(center).dot(q.sub(center));
+    let r_sq = radius * radius;
+    let diff = r_sq - h_sq;
+    let rad_tol = 1e-12 * (r_sq + h_sq).max(1e-24);
+    if !diff.is_finite() || diff < -rad_tol {
+        return None;
+    }
+    let half_chord = diff.max(0.0).sqrt();
+    let candidates = [
+        q.sub(l_dir.scale(half_chord)),
+        q.add(l_dir.scale(half_chord)),
+    ];
+    let mut best: Option<(f64, Vec3)> = None;
+    for cand in candidates {
+        if !cand.is_finite() {
+            continue;
+        }
+        if !point_on_line_seg(cand, l_start, l_end, l_dir)
+            || !point_on_arc_seg(cand, center, radius, ccw, a_start, sweep, n)
+        {
+            continue;
+        }
+        let score = cand.dist(e0) + cand.dist(s1);
+        if best.is_none_or(|(b_score, _)| score < b_score) {
+            best = Some((score, cand));
+        }
+    }
+    best.map(|(_, p)| p)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn intersect_arc_arc_in_plane(
+    c0: Vec3,
+    r0: f64,
+    ccw0: bool,
+    s0: Vec3,
+    sweep0: f64,
+    c1: Vec3,
+    r1: f64,
+    ccw1: bool,
+    s1_arc: Vec3,
+    sweep1: f64,
+    n: Vec3,
+    e0: Vec3,
+    s1: Vec3,
+) -> Option<Vec3> {
+    let d_vec = c1.sub(c0);
+    let d = d_vec.norm();
+    if !d.is_finite() || d <= EPS_LEN {
+        return None;
+    }
+    let sep_tol = 1e-12 * (r0 + r1).max(d).max(1e-12);
+    if d > r0 + r1 + sep_tol || d < (r0 - r1).abs() - sep_tol {
+        return None;
+    }
+    let a = (r0 * r0 - r1 * r1 + d * d) / (2.0 * d);
+    let h_sq = r0 * r0 - a * a;
+    let h_tol = 1e-12 * (r0 * r0 + a * a).max(1e-24);
+    if !h_sq.is_finite() || h_sq < -h_tol {
+        return None;
+    }
+    let h = h_sq.max(0.0).sqrt();
+    let ex = d_vec.scale(1.0 / d);
+    let ey = n.cross(ex);
+    let base = c0.add(ex.scale(a));
+    let candidates = [base.add(ey.scale(h)), base.sub(ey.scale(h))];
+    let mut best: Option<(f64, Vec3)> = None;
+    for cand in candidates {
+        if !cand.is_finite() {
+            continue;
+        }
+        if !point_on_arc_seg(cand, c0, r0, ccw0, s0, sweep0, n)
+            || !point_on_arc_seg(cand, c1, r1, ccw1, s1_arc, sweep1, n)
+        {
+            continue;
+        }
+        let score = cand.dist(e0) + cand.dist(s1);
+        if best.is_none_or(|(b_score, _)| score < b_score) {
+            best = Some((score, cand));
+        }
+    }
+    best.map(|(_, p)| p)
+}
+
+fn intersect_working_segs(
+    seg_a: WorkingSeg,
+    seg_b: WorkingSeg,
+    n: Vec3,
+    e0: Vec3,
+    s1: Vec3,
+) -> Option<Vec3> {
+    match (seg_a, seg_b) {
+        (
+            WorkingSeg::Line {
+                start: sa, dir: da, ..
+            },
+            WorkingSeg::Line {
+                start: sb, dir: db, ..
+            },
+        ) => intersect_lines_in_plane(sa, da, sb, db, n),
+        (
+            WorkingSeg::Line {
+                start: ls,
+                end: le,
+                dir: ld,
+            },
+            WorkingSeg::Arc {
+                center,
+                radius,
+                ccw,
+                start,
+                sweep,
+                ..
+            },
+        )
+        | (
+            WorkingSeg::Arc {
+                center,
+                radius,
+                ccw,
+                start,
+                sweep,
+                ..
+            },
+            WorkingSeg::Line {
+                start: ls,
+                end: le,
+                dir: ld,
+            },
+        ) => intersect_line_arc_in_plane(ls, le, ld, center, radius, ccw, start, sweep, n, e0, s1),
+        (
+            WorkingSeg::Arc {
+                center: c0,
+                radius: r0,
+                ccw: ccw0,
+                start: s0,
+                sweep: sweep0,
+                ..
+            },
+            WorkingSeg::Arc {
+                center: c1,
+                radius: r1,
+                ccw: ccw1,
+                start: s1_arc,
+                sweep: sweep1,
+                ..
+            },
+        ) => intersect_arc_arc_in_plane(
+            c0, r0, ccw0, s0, sweep0, c1, r1, ccw1, s1_arc, sweep1, n, e0, s1,
+        ),
+    }
+}
+
+/// Offset a planar joined line/arc polycurve with `Corner=Round` (`CORNER_ROUND`)
+/// and exact inner-corner trimming (`trim == true`).
+///
+/// - Convex corners are filled with an exact circular arc centered on the
+///   original corner vertex with radius `|distance|`, meeting both adjacent
+///   offset segments with G1 continuity.
+/// - Concave corners are trimmed at the exact line-line, line-arc, or arc-arc
+///   intersection (Sharp treatment).
+/// - Smooth G1 tangent joins need no corner fill.
+pub fn offset_polycurve(
+    raw_segs: &[PolycurveSegment],
+    normal: Vec3,
+    distance: f64,
+    corner_style: u32,
+    trim: bool,
+    closed: bool,
+) -> Option<Vec<OffsetSegment>> {
+    let ns = raw_segs.len();
+    if ns == 0 || ns > MAX_VERTS || !distance.is_finite() || distance.abs() <= 1e-15 {
+        return None;
+    }
+    if corner_style != CORNER_ROUND || !trim {
+        return None;
+    }
+    if closed && ns < 2 {
+        return None;
+    }
+    if !normal.is_finite() {
+        return None;
+    }
+    let n = normal.unit()?;
+
+    let mut orig_start = Vec::with_capacity(ns);
+    let mut orig_end = Vec::with_capacity(ns);
+    let mut orig_start_tan = Vec::with_capacity(ns);
+    let mut orig_end_tan = Vec::with_capacity(ns);
+    let mut working = Vec::with_capacity(ns);
+
+    for seg in raw_segs {
+        match *seg {
+            PolycurveSegment::Line { start, end } => {
+                if !start.is_finite() || !end.is_finite() {
+                    return None;
+                }
+                let dir = end.sub(start).unit()?;
+                if dir.dot(n).abs() > 1e-6 {
+                    return None;
+                }
+                let off_n = n.cross(dir).unit()?;
+                let shift = off_n.scale(distance);
+                let s = start.add(shift);
+                let e = end.add(shift);
+                if !s.is_finite() || !e.is_finite() {
+                    return None;
+                }
+                orig_start.push(start);
+                orig_end.push(end);
+                orig_start_tan.push(dir);
+                orig_end_tan.push(dir);
+                working.push(WorkingSeg::Line {
+                    start: s,
+                    end: e,
+                    dir,
+                });
+            }
+            PolycurveSegment::Arc { start, mid, end } => {
+                let (center, radius, ccw, sweep) = arc_from_three_points(start, mid, end, n)?;
+                let r_start = start.sub(center).unit()?;
+                let r_end = end.sub(center).unit()?;
+                let t_start = if ccw {
+                    n.cross(r_start)
+                } else {
+                    r_start.cross(n)
+                };
+                let t_end = if ccw { n.cross(r_end) } else { r_end.cross(n) };
+                let new_r = if ccw {
+                    radius - distance
+                } else {
+                    radius + distance
+                };
+                if !new_r.is_finite() || new_r <= 1e-9 {
+                    return None;
+                }
+                let s = center.add(r_start.scale(new_r));
+                let e = center.add(r_end.scale(new_r));
+                if !s.is_finite() || !e.is_finite() {
+                    return None;
+                }
+                orig_start.push(start);
+                orig_end.push(end);
+                orig_start_tan.push(t_start);
+                orig_end_tan.push(t_end);
+                working.push(WorkingSeg::Arc {
+                    center,
+                    radius: new_r,
+                    ccw,
+                    start: s,
+                    end: e,
+                    sweep,
+                });
+            }
+        }
+    }
+
+    let corner_count = if closed { ns } else { ns.saturating_sub(1) };
+    let mut fills: Vec<Option<OffsetSegment>> = vec![None; ns];
+
+    for i in 0..corner_count {
+        let j = (i + 1) % ns;
+        let vertex = *orig_end.get(i)?;
+        let next_start = *orig_start.get(j)?;
+        if vertex.dist(next_start) > 1e-6 {
+            return None;
+        }
+        let t0 = *orig_end_tan.get(i)?;
+        let t1 = *orig_start_tan.get(j)?;
+        let seg_i = *working.get(i)?;
+        let seg_j = *working.get(j)?;
+        let e0 = seg_i.end_point();
+        let s1 = seg_j.start_point();
+
+        let turn = t0.cross(t1).dot(n);
+        let cos_ang = t0.dot(t1);
+
+        // Smooth G1 continuation: offset endpoints already meet tangentially.
+        if cos_ang > 1.0 - 1e-12 && e0.dist(s1) < 1e-9 {
+            continue;
+        }
+
+        // Concave (inner) corner: trim both adjacent offset segments at their exact intersection.
+        if turn * distance > EPS_TURN {
+            let p = intersect_working_segs(seg_i, seg_j, n, e0, s1)?;
+            working.get_mut(i)?.trim_end(p, n)?;
+            working.get_mut(j)?.trim_start(p, n)?;
+            continue;
+        }
+
+        // Convex (outer) corner: exact circular arc centered at the corner vertex.
+        if e0.dist(s1) > EPS_LEN {
+            let r0 = e0.sub(vertex).unit()?;
+            let r1 = s1.sub(vertex).unit()?;
+            let sum = r0.add(r1);
+            let rmid = if sum.norm() > 1e-9 { sum.unit()? } else { t0 };
+            let mid = vertex.add(rmid.scale(distance.abs()));
+            if !mid.is_finite() {
+                return None;
+            }
+            if let Some(slot) = fills.get_mut(i) {
+                *slot = Some(OffsetSegment::Arc {
+                    start: e0,
+                    mid,
+                    end: s1,
+                });
+            }
+        }
+    }
+
+    let mut out = Vec::with_capacity(ns * 2);
+    for i in 0..ns {
+        let seg = *working.get(i)?;
+        out.push(seg.to_offset_segment(n)?);
+        if let Some(fill) = fills.get_mut(i).and_then(Option::take) {
             out.push(fill);
         }
     }
@@ -618,6 +1186,202 @@ pub unsafe extern "C" fn narwhal_pure_core_offset_polyline_v1(
     };
     let n = Vec3(normal_slice[0], normal_slice[1], normal_slice[2]);
     let Some(segs) = offset_polyline(&pts, n, distance, corner_style, trim != 0, closed != 0)
+    else {
+        return ERR_INVALID;
+    };
+
+    let needed_segs = segs.len();
+    let needed_doubles: usize = segs.iter().map(OffsetSegment::double_count).sum();
+    unsafe {
+        out_seg_count.write(needed_segs);
+        out_point_doubles.write(needed_doubles);
+    }
+    if kind_cap < needed_segs || point_double_cap < needed_doubles {
+        return ERR_SHORT;
+    }
+
+    let mut kinds = Vec::with_capacity(needed_segs);
+    let mut flat_points = Vec::with_capacity(needed_doubles);
+    for seg in &segs {
+        kinds.push(seg.kind());
+        seg.push_doubles(&mut flat_points);
+    }
+    unsafe {
+        std::ptr::copy_nonoverlapping(kinds.as_ptr(), out_kinds, needed_segs);
+        std::ptr::copy_nonoverlapping(flat_points.as_ptr(), out_points, needed_doubles);
+    }
+    OK
+}
+
+fn unpack_polycurve_segments(kinds: &[u32], points: &[f64]) -> Option<Vec<PolycurveSegment>> {
+    let mut out = Vec::with_capacity(kinds.len());
+    let mut offset = 0usize;
+    for &kind in kinds {
+        match kind {
+            SEG_LINE => {
+                let slice = points.get(offset..offset.checked_add(6)?)?;
+                let a = Vec3(*slice.first()?, *slice.get(1)?, *slice.get(2)?);
+                let b = Vec3(*slice.get(3)?, *slice.get(4)?, *slice.get(5)?);
+                if !a.is_finite() || !b.is_finite() {
+                    return None;
+                }
+                out.push(PolycurveSegment::Line { start: a, end: b });
+                offset += 6;
+            }
+            SEG_ARC => {
+                let slice = points.get(offset..offset.checked_add(9)?)?;
+                let a = Vec3(*slice.first()?, *slice.get(1)?, *slice.get(2)?);
+                let m = Vec3(*slice.get(3)?, *slice.get(4)?, *slice.get(5)?);
+                let b = Vec3(*slice.get(6)?, *slice.get(7)?, *slice.get(8)?);
+                if !a.is_finite() || !m.is_finite() || !b.is_finite() {
+                    return None;
+                }
+                out.push(PolycurveSegment::Arc {
+                    start: a,
+                    mid: m,
+                    end: b,
+                });
+                offset += 9;
+            }
+            _ => return None,
+        }
+    }
+    if offset != points.len() {
+        return None;
+    }
+    Some(out)
+}
+
+/// C ABI: offset a planar joined line/arc polycurve with `Corner=Round`.
+///
+/// # Safety
+/// Caller must pass valid, disjoint buffers for all non-empty spans.
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn narwhal_pure_core_offset_polycurve_v1(
+    in_kinds: *const u32,
+    in_seg_count: usize,
+    in_points: *const f64,
+    in_point_doubles: usize,
+    normal: *const f64,
+    distance: f64,
+    corner_style: u32,
+    trim: u32,
+    closed: u32,
+    out_kinds: *mut u32,
+    kind_cap: usize,
+    out_seg_count: *mut usize,
+    out_points: *mut f64,
+    point_double_cap: usize,
+    out_point_doubles: *mut usize,
+) -> i32 {
+    if in_seg_count == 0 || in_seg_count > MAX_VERTS || trim > 1 || closed > 1 {
+        return ERR_INVALID;
+    }
+    if out_seg_count.is_null()
+        || out_point_doubles.is_null()
+        || !raw_span_is_valid(out_seg_count.cast_const(), 1)
+        || !raw_span_is_valid(out_point_doubles.cast_const(), 1)
+        || !raw_span_is_valid(out_kinds.cast_const(), kind_cap)
+        || !raw_span_is_valid(out_points.cast_const(), point_double_cap)
+    {
+        return ERR_INVALID;
+    }
+    let Some(in_kinds_slice) = (unsafe { checked_slice(in_kinds, in_seg_count) }) else {
+        return ERR_INVALID;
+    };
+    let Some(in_points_slice) = (unsafe { checked_slice(in_points, in_point_doubles) }) else {
+        return ERR_INVALID;
+    };
+    let Some(normal_slice) = (unsafe { checked_slice(normal, 3) }) else {
+        return ERR_INVALID;
+    };
+
+    // Check all input-vs-output and output-vs-output overlaps before any writes.
+    if ranges_overlap(in_kinds, in_seg_count, out_kinds.cast_const(), kind_cap)
+        || ranges_overlap(in_kinds, in_seg_count, out_seg_count.cast_const(), 1)
+        || ranges_overlap(
+            in_kinds,
+            in_seg_count,
+            out_points.cast_const(),
+            point_double_cap,
+        )
+        || ranges_overlap(in_kinds, in_seg_count, out_point_doubles.cast_const(), 1)
+        || ranges_overlap(
+            in_points,
+            in_point_doubles,
+            out_kinds.cast_const(),
+            kind_cap,
+        )
+        || ranges_overlap(in_points, in_point_doubles, out_seg_count.cast_const(), 1)
+        || ranges_overlap(
+            in_points,
+            in_point_doubles,
+            out_points.cast_const(),
+            point_double_cap,
+        )
+        || ranges_overlap(
+            in_points,
+            in_point_doubles,
+            out_point_doubles.cast_const(),
+            1,
+        )
+        || ranges_overlap(normal, 3, out_kinds.cast_const(), kind_cap)
+        || ranges_overlap(normal, 3, out_seg_count.cast_const(), 1)
+        || ranges_overlap(normal, 3, out_points.cast_const(), point_double_cap)
+        || ranges_overlap(normal, 3, out_point_doubles.cast_const(), 1)
+        || ranges_overlap(
+            out_kinds.cast_const(),
+            kind_cap,
+            out_seg_count.cast_const(),
+            1,
+        )
+        || ranges_overlap(
+            out_kinds.cast_const(),
+            kind_cap,
+            out_points.cast_const(),
+            point_double_cap,
+        )
+        || ranges_overlap(
+            out_kinds.cast_const(),
+            kind_cap,
+            out_point_doubles.cast_const(),
+            1,
+        )
+        || ranges_overlap(
+            out_seg_count.cast_const(),
+            1,
+            out_points.cast_const(),
+            point_double_cap,
+        )
+        || ranges_overlap(
+            out_seg_count.cast_const(),
+            1,
+            out_point_doubles.cast_const(),
+            1,
+        )
+        || ranges_overlap(
+            out_points.cast_const(),
+            point_double_cap,
+            out_point_doubles.cast_const(),
+            1,
+        )
+    {
+        return ERR_INVALID;
+    }
+
+    let Some(parsed) = unpack_polycurve_segments(in_kinds_slice, in_points_slice) else {
+        return ERR_INVALID;
+    };
+    let (Some(&nx), Some(&ny), Some(&nz)) = (
+        normal_slice.first(),
+        normal_slice.get(1),
+        normal_slice.get(2),
+    ) else {
+        return ERR_INVALID;
+    };
+    let n = Vec3(nx, ny, nz);
+    let Some(segs) = offset_polycurve(&parsed, n, distance, corner_style, trim != 0, closed != 0)
     else {
         return ERR_INVALID;
     };
@@ -1355,5 +2119,433 @@ mod tests {
         };
         assert_eq!(rc_l_overlap, ERR_INVALID);
         assert_eq!(len_guard, 123);
+    }
+
+    fn exact_xy_enclosed_area(segs: &[OffsetSegment]) -> f64 {
+        let mut area = 0.0;
+        for seg in segs {
+            match *seg {
+                OffsetSegment::Line(a, b) => {
+                    area += 0.5 * (a.0 * b.1 - a.1 * b.0);
+                }
+                OffsetSegment::Arc { start, mid, end } => {
+                    let (_, radius, ccw, sweep) =
+                        arc_from_three_points(start, mid, end, Z).expect("valid planar arc in XY");
+                    let chord_tri = 0.5 * (start.0 * end.1 - start.1 * end.0);
+                    let signed_sweep = if ccw { sweep } else { -sweep };
+                    let cap = 0.5 * radius * radius * (signed_sweep - signed_sweep.sin());
+                    area += chord_tri + cap;
+                }
+                OffsetSegment::SmoothBezier(_) => panic!("unexpected bezier in area helper"),
+            }
+        }
+        area.abs()
+    }
+
+    #[test]
+    fn issue_499_l_polyline_10x10_round_outside_and_inside_exact() {
+        // Issue #499 acceptance: L polyline (0,0)->(10,0)->(10,10), distance 1 outside.
+        let verts = [
+            Vec3(0.0, 0.0, 0.0),
+            Vec3(10.0, 0.0, 0.0),
+            Vec3(10.0, 10.0, 0.0),
+        ];
+        let segs = offset_polyline(&verts, Z, -1.0, CORNER_ROUND, true, false).unwrap();
+        assert_eq!(segs.len(), 3);
+        let corner = Vec3(10.0, 0.0, 0.0);
+        match (&segs[0], &segs[1], &segs[2]) {
+            (
+                OffsetSegment::Line(l0s, l0e),
+                OffsetSegment::Arc { start, mid, end },
+                OffsetSegment::Line(l1s, l1e),
+            ) => {
+                assert!(l0s.dist(Vec3(0.0, -1.0, 0.0)) < 1e-12);
+                assert!(l0e.dist(*start) < 1e-12);
+                assert!(end.dist(*l1s) < 1e-12);
+                assert!(l1e.dist(Vec3(11.0, 10.0, 0.0)) < 1e-12);
+
+                let (center, radius, ccw, sweep) =
+                    arc_from_three_points(*start, *mid, *end, Z).unwrap();
+                assert!(center.dist(corner) < 1e-12);
+                assert!((radius - 1.0).abs() < 1e-12);
+                assert!(ccw);
+                assert!((sweep - std::f64::consts::FRAC_PI_2).abs() < 1e-12);
+
+                // G1 continuity at both arc ends (< 1e-9 rad).
+                let l0_tan = l0e.sub(*l0s).unit().unwrap();
+                let l1_tan = l1e.sub(*l1s).unit().unwrap();
+                let arc_t0 = Z.cross(start.sub(center).unit().unwrap());
+                let arc_t1 = Z.cross(end.sub(center).unit().unwrap());
+                let ang0 = l0_tan.cross(arc_t0).norm().atan2(l0_tan.dot(arc_t0));
+                let ang1 = l1_tan.cross(arc_t1).norm().atan2(l1_tan.dot(arc_t1));
+                assert!(ang0 < 1e-9);
+                assert!(ang1 < 1e-9);
+            }
+            _ => panic!("expected [Line, Arc, Line] for L polyline Round outside offset"),
+        }
+
+        // Same L polyline offset to the inside (+1): concave corner matches Sharp exactly.
+        let inside_round = offset_polyline(&verts, Z, 1.0, CORNER_ROUND, true, false).unwrap();
+        let inside_sharp = offset_polyline(&verts, Z, 1.0, CORNER_SHARP, true, false).unwrap();
+        assert_eq!(inside_round.len(), 2);
+        assert_eq!(inside_round, inside_sharp);
+    }
+
+    #[test]
+    fn issue_499_closed_10x10_square_round_outside_exact_area() {
+        let sq = [
+            Vec3(0.0, 0.0, 0.0),
+            Vec3(10.0, 0.0, 0.0),
+            Vec3(10.0, 10.0, 0.0),
+            Vec3(0.0, 10.0, 0.0),
+            Vec3(0.0, 0.0, 0.0),
+        ];
+        let segs = offset_polyline(&sq, Z, -1.0, CORNER_ROUND, true, true).unwrap();
+        let arc_count = segs
+            .iter()
+            .filter(|s| matches!(s, OffsetSegment::Arc { .. }))
+            .count();
+        assert_eq!(arc_count, 4);
+        assert_eq!(segs.len(), 8);
+        let expected_area = 100.0 + 4.0 * 10.0 * 1.0 + std::f64::consts::PI;
+        let actual_area = exact_xy_enclosed_area(&segs);
+        assert!((actual_area - expected_area).abs() < 1e-9);
+    }
+
+    #[test]
+    fn polycurve_line_arc_round_convex_corner_exact_g1_arc() {
+        // Line (0,0)->(4,0) joined to CCW semicircle from (4,0) through (6,2) to (4,4)
+        // (center (4,2), radius 2). At (4,0): line tangent is (1,0), arc tangent is (1,0)?
+        // Wait: at (4,0) on circle centered at (4,2), r0 = (0,-1), CCW tangent Z x r0 = (1,0) -> smooth!
+        // Use a non-tangent kink: CCW arc from (4,0) through (5,2) to (4,4):
+        // circle passes through (4,0), (5,2), (4,4) -> center (2.5, 2.0), radius 2.5.
+        // At (4,0): r0 = (1.5, -2.0)/2.5 = (0.6, -0.8), CCW tangent = (0.8, 0.6).
+        // Turn at (4,0) from (1,0) to (0.8, 0.6) is +0.6 (left turn).
+        // Distance = -1.0 offsets to outside (convex corner!).
+        let segs = [
+            PolycurveSegment::Line {
+                start: Vec3(0.0, 0.0, 0.0),
+                end: Vec3(4.0, 0.0, 0.0),
+            },
+            PolycurveSegment::Arc {
+                start: Vec3(4.0, 0.0, 0.0),
+                mid: Vec3(5.0, 2.0, 0.0),
+                end: Vec3(4.0, 4.0, 0.0),
+            },
+        ];
+        let out = offset_polycurve(&segs, Z, -1.0, CORNER_ROUND, true, false).unwrap();
+        assert_eq!(out.len(), 3);
+        let corner = Vec3(4.0, 0.0, 0.0);
+        match (&out[0], &out[1], &out[2]) {
+            (
+                OffsetSegment::Line(l0s, l0e),
+                OffsetSegment::Arc {
+                    start: cs,
+                    mid: cm,
+                    end: ce,
+                },
+                OffsetSegment::Arc {
+                    start: as0,
+                    mid: am0,
+                    end: ae0,
+                },
+            ) => {
+                assert!(l0s.dist(Vec3(0.0, -1.0, 0.0)) < 1e-12);
+                assert!(l0e.dist(*cs) < 1e-12);
+                assert!(ce.dist(*as0) < 1e-12);
+                // Corner arc: center (4,0,0), radius 1.0
+                let (cc, cr, ccw_c, _) = arc_from_three_points(*cs, *cm, *ce, Z).unwrap();
+                assert!(cc.dist(corner) < 1e-12);
+                assert!((cr - 1.0).abs() < 1e-12);
+                assert!(ccw_c);
+                // Offset arc: center (2.5, 2.0, 0.0), radius 2.5 - (-1.0) = 3.5
+                let (ac, ar, ccw_a, _) = arc_from_three_points(*as0, *am0, *ae0, Z).unwrap();
+                assert!(ac.dist(Vec3(2.5, 2.0, 0.0)) < 1e-12);
+                assert!((ar - 3.5).abs() < 1e-12);
+                assert!(ccw_a);
+                // G1 continuity at both ends of corner arc (< 1e-9 rad)
+                let t_line = l0e.sub(*l0s).unit().unwrap();
+                let t_c_start = Z.cross(cs.sub(cc).unit().unwrap());
+                let t_c_end = Z.cross(ce.sub(cc).unit().unwrap());
+                let t_a_start = Z.cross(as0.sub(ac).unit().unwrap());
+                let ang_start = t_line.cross(t_c_start).norm().atan2(t_line.dot(t_c_start));
+                let ang_end = t_c_end
+                    .cross(t_a_start)
+                    .norm()
+                    .atan2(t_c_end.dot(t_a_start));
+                assert!(ang_start < 1e-9);
+                assert!(ang_end < 1e-9);
+            }
+            _ => panic!("expected [Line, CornerArc, OffsetArc]"),
+        }
+    }
+
+    #[test]
+    fn polycurve_line_arc_round_concave_corner_trims_sharp() {
+        // Same line + arc with distance = +0.5 (inside, concave corner at (4,0)).
+        // Offset line: y = 0.5. Offset arc: center (2.5, 2.0), radius 2.5 - 0.5 = 2.0.
+        // Exact intersection: (x - 2.5)^2 + (0.5 - 2.0)^2 = 4.0 => (x - 2.5)^2 = 1.75
+        // => x = 2.5 + sqrt(1.75) (right branch near (4,0)).
+        let segs = [
+            PolycurveSegment::Line {
+                start: Vec3(0.0, 0.0, 0.0),
+                end: Vec3(4.0, 0.0, 0.0),
+            },
+            PolycurveSegment::Arc {
+                start: Vec3(4.0, 0.0, 0.0),
+                mid: Vec3(5.0, 2.0, 0.0),
+                end: Vec3(4.0, 4.0, 0.0),
+            },
+        ];
+        let out = offset_polycurve(&segs, Z, 0.5, CORNER_ROUND, true, false).unwrap();
+        assert_eq!(out.len(), 2);
+        let expected_ix = Vec3(2.5 + 1.75_f64.sqrt(), 0.5, 0.0);
+        match (&out[0], &out[1]) {
+            (OffsetSegment::Line(_, le), OffsetSegment::Arc { start, mid, end }) => {
+                assert!(le.dist(expected_ix) < 1e-12);
+                assert!(start.dist(expected_ix) < 1e-12);
+                let (ac, ar, ccw_a, _) = arc_from_three_points(*start, *mid, *end, Z).unwrap();
+                assert!(ac.dist(Vec3(2.5, 2.0, 0.0)) < 1e-12);
+                assert!((ar - 2.0).abs() < 1e-12);
+                assert!(ccw_a);
+            }
+            _ => panic!("expected [Line, Arc] with Sharp concave trim"),
+        }
+    }
+
+    #[test]
+    fn polycurve_closed_d_shape_round_outside_exact_area_and_smooth_stadium() {
+        // Closed D-shape: line (0,4)->(0,0) + CCW semicircle (0,0)->(2,2)->(0,4)
+        // (center (0,2), radius 2). Two 90-degree convex corners at (0,0) and (0,4).
+        let d_shape = [
+            PolycurveSegment::Line {
+                start: Vec3(0.0, 4.0, 0.0),
+                end: Vec3(0.0, 0.0, 0.0),
+            },
+            PolycurveSegment::Arc {
+                start: Vec3(0.0, 0.0, 0.0),
+                mid: Vec3(2.0, 2.0, 0.0),
+                end: Vec3(0.0, 4.0, 0.0),
+            },
+        ];
+        let out = offset_polycurve(&d_shape, Z, -1.0, CORNER_ROUND, true, true).unwrap();
+        // Expect: [Line, CornerArc@(0,0), OffsetArc(r=3), CornerArc@(0,4)]
+        assert_eq!(out.len(), 4);
+        let arc_count = out
+            .iter()
+            .filter(|s| matches!(s, OffsetSegment::Arc { .. }))
+            .count();
+        assert_eq!(arc_count, 3);
+        let expected_area = 4.0 + 5.0 * std::f64::consts::PI;
+        assert!((exact_xy_enclosed_area(&out) - expected_area).abs() < 1e-9);
+
+        // Smooth G1 closed stadium: no extra corner arcs inserted.
+        let stadium = [
+            PolycurveSegment::Line {
+                start: Vec3(0.0, 0.0, 0.0),
+                end: Vec3(4.0, 0.0, 0.0),
+            },
+            PolycurveSegment::Arc {
+                start: Vec3(4.0, 0.0, 0.0),
+                mid: Vec3(5.0, 1.0, 0.0),
+                end: Vec3(4.0, 2.0, 0.0),
+            },
+            PolycurveSegment::Line {
+                start: Vec3(4.0, 2.0, 0.0),
+                end: Vec3(0.0, 2.0, 0.0),
+            },
+            PolycurveSegment::Arc {
+                start: Vec3(0.0, 2.0, 0.0),
+                mid: Vec3(-1.0, 1.0, 0.0),
+                end: Vec3(0.0, 0.0, 0.0),
+            },
+        ];
+        let stadium_out = offset_polycurve(&stadium, Z, -1.0, CORNER_ROUND, true, true).unwrap();
+        assert_eq!(stadium_out.len(), 4);
+        // Stadium area: original rect 4x2 + circle r=1 => offset rect 4x4 + circle r=2 => 16 + 4*pi.
+        let expected_stadium = 16.0 + 4.0 * std::f64::consts::PI;
+        assert!((exact_xy_enclosed_area(&stadium_out) - expected_stadium).abs() < 1e-9);
+    }
+
+    #[test]
+    fn polycurve_arc_arc_convex_and_concave_and_refusals() {
+        // Two CCW arcs meeting at a kink at (0,0):
+        // Arc 0: center (0,2), r=2, from (-2,2) through (-sqrt(2), 2-sqrt(2)) to (0,0) -> end tan (1,0)
+        // Arc 1: center (0,2) shifted? Use center (2,0), r=2, from (0,0) through (2-sqrt(2), -sqrt(2)) to (2,-2) -> start tan (0,-1).
+        // At (0,0): t0 = (1,0), t1 = (0,-1) => turn = -1 (right turn).
+        // Distance = +0.5 => turn * d = -0.5 < 0 (convex!).
+        // Distance = -0.5 => turn * d = +0.5 > 0 (concave!).
+        let s2 = std::f64::consts::SQRT_2;
+        let segs = [
+            PolycurveSegment::Arc {
+                start: Vec3(-2.0, 2.0, 0.0),
+                mid: Vec3(-s2, 2.0 - s2, 0.0),
+                end: Vec3(0.0, 0.0, 0.0),
+            },
+            PolycurveSegment::Arc {
+                start: Vec3(0.0, 0.0, 0.0),
+                mid: Vec3(2.0 - s2, -s2, 0.0),
+                end: Vec3(2.0, -2.0, 0.0),
+            },
+        ];
+        // Convex corner: 3 arcs (offset arc 0, corner arc at (0,0) r=0.5, offset arc 1)
+        let convex = offset_polycurve(&segs, Z, 0.5, CORNER_ROUND, true, false).unwrap();
+        assert_eq!(convex.len(), 3);
+        match convex[1] {
+            OffsetSegment::Arc { start, mid, end } => {
+                let (c, r, _, sweep) = arc_from_three_points(start, mid, end, Z).unwrap();
+                assert!(c.dist(Vec3(0.0, 0.0, 0.0)) < 1e-12);
+                assert!((r - 0.5).abs() < 1e-12);
+                assert!((sweep - std::f64::consts::FRAC_PI_2).abs() < 1e-12);
+            }
+            _ => panic!("expected exact corner arc between two arcs"),
+        }
+
+        // Concave corner: 2 trimmed arcs meeting at circle-circle intersection
+        // Circle 0: center (0,2), r = 2 - (-0.5) = 2.5
+        // Circle 1: center (2,0), r = 2 - (-0.5) = 2.5
+        // Intersection lies on y = x: x^2 + (x-2)^2 = 6.25 => 2x^2 - 4x - 2.25 = 0
+        // => x = 1 - sqrt(2.125) (near (0,0))
+        let concave = offset_polycurve(&segs, Z, -0.5, CORNER_ROUND, true, false).unwrap();
+        assert_eq!(concave.len(), 2);
+        let x_ix = 1.0 - 2.125_f64.sqrt();
+        let expected_ix = Vec3(x_ix, x_ix, 0.0);
+        match (&concave[0], &concave[1]) {
+            (OffsetSegment::Arc { end, .. }, OffsetSegment::Arc { start, .. }) => {
+                assert!(end.dist(expected_ix) < 1e-12);
+                assert!(start.dist(expected_ix) < 1e-12);
+            }
+            _ => panic!("expected two trimmed arcs at concave arc-arc corner"),
+        }
+
+        // Refusals: degenerate inward arc offset (d >= r), non-Round style, trim=false.
+        assert!(offset_polycurve(&segs, Z, 2.0, CORNER_ROUND, true, false).is_none());
+        assert!(offset_polycurve(&segs, Z, 0.5, CORNER_SMOOTH, true, false).is_none());
+        assert!(offset_polycurve(&segs, Z, 0.5, CORNER_CHAMFER, true, false).is_none());
+        assert!(offset_polycurve(&segs, Z, 0.5, CORNER_ROUND, false, false).is_none());
+
+        // Scale-invariant micro-arc (r=1e-6) joined to tangent line with outward offset 2.5e-7.
+        let r_small = 1e-6_f64;
+        let ang45 = std::f64::consts::FRAC_PI_4;
+        let micro_segs = [
+            PolycurveSegment::Line {
+                start: Vec3(-r_small, 0.0, 0.0),
+                end: Vec3(0.0, 0.0, 0.0),
+            },
+            PolycurveSegment::Arc {
+                start: Vec3(0.0, 0.0, 0.0),
+                mid: Vec3(r_small * ang45.sin(), r_small * (1.0 - ang45.cos()), 0.0),
+                end: Vec3(r_small, r_small, 0.0),
+            },
+        ];
+        let micro_out =
+            offset_polycurve(&micro_segs, Z, -2.5e-7, CORNER_ROUND, true, false).unwrap();
+        assert_eq!(micro_out.len(), 2);
+
+        // Disjoint offset line/arc must be rejected (incoming line y=0, CCW arc r=0.001 centered
+        // at (0, 0.0005), inward offset 0.0007504 -> offset r=0.0002496 < line dist 0.0002504).
+        let x0 = (0.001_f64 * 0.001 - 0.0005 * 0.0005).sqrt();
+        let miss_segs = [
+            PolycurveSegment::Line {
+                start: Vec3(-0.002, 0.0, 0.0),
+                end: Vec3(x0, 0.0, 0.0),
+            },
+            PolycurveSegment::Arc {
+                start: Vec3(x0, 0.0, 0.0),
+                mid: Vec3(0.001, 0.0005, 0.0),
+                end: Vec3(x0, 0.001, 0.0),
+            },
+        ];
+        assert!(offset_polycurve(&miss_segs, Z, 0.0007504, CORNER_ROUND, true, false).is_none());
+    }
+
+    #[test]
+    fn ffi_polycurve_maybeuninit_short_ok_and_overlap_checks() {
+        let in_kinds = [SEG_LINE, SEG_ARC];
+        let in_points = [
+            0.0, 0.0, 0.0, 4.0, 0.0, 0.0, // line
+            4.0, 0.0, 0.0, 5.0, 2.0, 0.0, 4.0, 4.0, 0.0, // arc
+        ];
+        let normal = [0.0, 0.0, 1.0];
+        let mut seg_count = MaybeUninit::<usize>::uninit();
+        let mut point_doubles = MaybeUninit::<usize>::uninit();
+
+        let rc_short = unsafe {
+            narwhal_pure_core_offset_polycurve_v1(
+                in_kinds.as_ptr(),
+                in_kinds.len(),
+                in_points.as_ptr(),
+                in_points.len(),
+                normal.as_ptr(),
+                -1.0,
+                CORNER_ROUND,
+                1,
+                0,
+                std::ptr::null_mut(),
+                0,
+                seg_count.as_mut_ptr(),
+                std::ptr::null_mut(),
+                0,
+                point_doubles.as_mut_ptr(),
+            )
+        };
+        assert_eq!(rc_short, ERR_SHORT);
+        assert_eq!(unsafe { seg_count.assume_init() }, 3);
+        assert_eq!(unsafe { point_doubles.assume_init() }, 6 + 9 + 9);
+
+        let mut kinds = [MaybeUninit::<u32>::uninit(); 3];
+        let mut points = [MaybeUninit::<f64>::uninit(); 24];
+        let rc_ok = unsafe {
+            narwhal_pure_core_offset_polycurve_v1(
+                in_kinds.as_ptr(),
+                in_kinds.len(),
+                in_points.as_ptr(),
+                in_points.len(),
+                normal.as_ptr(),
+                -1.0,
+                CORNER_ROUND,
+                1,
+                0,
+                kinds.as_mut_ptr().cast::<u32>(),
+                kinds.len(),
+                seg_count.as_mut_ptr(),
+                points.as_mut_ptr().cast::<f64>(),
+                points.len(),
+                point_doubles.as_mut_ptr(),
+            )
+        };
+        assert_eq!(rc_ok, OK);
+        let k0 = unsafe { kinds[0].assume_init() };
+        let k1 = unsafe { kinds[1].assume_init() };
+        let k2 = unsafe { kinds[2].assume_init() };
+        assert_eq!([k0, k1, k2], [SEG_LINE, SEG_ARC, SEG_ARC]);
+
+        // Overlap rejection: aliasing in_points with out_points
+        let mut aliased = in_points;
+        let mut kinds_ok = [0u32; 3];
+        let mut sc = 777usize;
+        let mut pd = 666usize;
+        let rc_overlap = unsafe {
+            narwhal_pure_core_offset_polycurve_v1(
+                in_kinds.as_ptr(),
+                in_kinds.len(),
+                aliased.as_ptr(),
+                aliased.len(),
+                normal.as_ptr(),
+                -1.0,
+                CORNER_ROUND,
+                1,
+                0,
+                kinds_ok.as_mut_ptr(),
+                kinds_ok.len(),
+                &mut sc,
+                aliased.as_mut_ptr(),
+                aliased.len(),
+                &mut pd,
+            )
+        };
+        assert_eq!(rc_overlap, ERR_INVALID);
+        assert_eq!(sc, 777);
+        assert_eq!(pd, 666);
     }
 }
