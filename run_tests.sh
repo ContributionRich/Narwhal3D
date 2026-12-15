@@ -1096,6 +1096,7 @@ BLENDER_SUITES=(
     spike/test_document_save_repair.py
     spike/test_native_master_store.py
     spike/test_document_save_never_blocked.py
+    spike/test_adopt_degenerate_edges.py
     spike/test_save_after_open_summary_reuse.py
     spike/test_save_preview_framing.py
     spike/test_save_queue.py
