@@ -352,14 +352,16 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and g32-int: release-package contracts run label renamed (reviewed replacement).
 // and g32-pkg: + in-app layer colour popup Blender suite.
 // and g32-bh: + typed object sets Blender suite.
-// and g32-perf2: + native_master_ref recipes suite.
+// and g32-perf2: + native_master_ref recipes suite, #160 first-move guard.
+// and g32-drag2: + drag grip-table cache suite.
 const REVIEWED_DISPATCH_SHA: &str =
-    "84a7fad374088a1b19d4968368f50bb787d21cd15a5cf8335ffcfbee5c83ffc0";
+    "1226263ed1f1bd6121808d0e0bea7de939139058a9206f99a27daba38c2fb763";
 // g32-rect: + Rectangle (#415/#320) Blender host suite with EdgeMidpoint/AroundCurve native.
 // g32-prupd: + native Line UI-state suite (#620/#219).
 // g32-perf: + save-after-open reuse, save preview framing, drag redraw scope suites,
-// and native_master_ref recipes with every older save; g32-perf2: + #160 first-move guard.
-const REVIEWED_ADDITIONS: [&str; 127] = [
+// and native_master_ref recipes with every older save; g32-perf2: + #160 first-move guard;
+// g32-drag2: + drag grip-table cache suite.
+const REVIEWED_ADDITIONS: [&str; 128] = [
     r#"run "Rust CAD boundary-wire patcher compilation" rustc +1.95.0 --edition=2024 --test \
     blender_patches/boundary_wire_patcher.rs -o "$HOST_CORE_TEST_DIR/boundary-patcher"
 "#,
@@ -512,6 +514,9 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
     spike/test_save_preview_framing.py
 "#,
     r#"    spike/test_drag_redraw_scope.py
+"#,
+    // g32-drag2: per-drag layer check and grip-table cache Blender suite.
+    r#"    spike/test_drag_grip_cache.py
 "#,
     // g32-perf2: #160 first grip-drag move regression guard.
     r#"    spike/test_grip_drag_first_move.py
