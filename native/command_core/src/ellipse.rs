@@ -7,7 +7,8 @@
 //! - `Diameter` (start/end of first axis, end of second axis)
 //! - `Vertical` (vertical plane containing the active CPlane normal)
 //! - `FromFoci` (first focus, second focus, point on ellipse) + `MarkFoci` toggle
-//! - `Deformable` toggle (declared parity)
+//! - `Deformable` toggle: declared (MEASURED option list) but refused by name -- the
+//!   NURBS approximation it asks for is not implemented, and never confirmed (BH-0008)
 //!
 //! `AroundCurve` is handed off (`Error::Unsupported` before the first point) to
 //! the host compatibility path, which resolves the target curve and reuses
@@ -18,7 +19,9 @@
 //! Zero panics in production paths. Geometry creation stays in the host's exact
 //! producer (`bridge.make_ellipse` / `bridge.make_point` for `MarkFoci`).
 use crate::engine::Error;
-use crate::protocol::{Arg, CPlane, Descriptor, OptionKind, OptionSpec, StepKind, Value};
+use crate::protocol::{
+    Arg, CPlane, Descriptor, Next, OptionKind, OptionSpec, Protocol, Step, StepKind, Value,
+};
 use crate::text;
 use std::sync::{Arc, OnceLock};
 
@@ -155,6 +158,24 @@ pub fn second_axis_end(center: [f64; 3], a1: [f64; 3], a2: [f64; 3]) -> [f64; 3]
         center[1] + w[1] - k * u[1],
         center[2] + w[2] - k * u[2],
     ]
+}
+
+/// Keep Ellipse's option replies truthful after one line was fed: `Deformable` is
+/// refused by name and left unchanged, exactly as Arc refuses it (BH-0008).
+pub fn guard_options(before: &Protocol, after: &mut Protocol, step: Step) -> Step {
+    if before.option_value("Deformable") != after.option_value("Deformable") {
+        let previous = before
+            .option_value("Deformable")
+            .cloned()
+            .unwrap_or(Value::Bool(false));
+        after.set_option_value("Deformable", previous);
+        return Step {
+            message: Some("Ellipse: the Deformable option is not implemented yet".into()),
+            next: Next::Continue,
+            clear_selection: false,
+        };
+    }
+    step
 }
 
 /// Computes the exact world-space ellipse axes (and optional focus points) from

@@ -3632,6 +3632,12 @@ class CircleCmd(_StickySizeMixin, SizeStepMixin, Command):
         return super()._enter_default(ctx)
 
     def on_option_set(self, option, value, ctx):
+        if option.name == "Deformable" and value:
+            # BH-0008: the NURBS approximation (with its Degree/PointCount prompts) is
+            # not built, so Deformable is refused by name -- exactly as Arc and Ellipse
+            # refuse it -- rather than confirmed and then ignored.
+            self.opt["Deformable"] = False
+            return "Circle: the Deformable option is not implemented yet", False
         pm = getattr(self, "_points_mode", None)
         if pm and option.kind == opts.VALUE:
             return (f"Circle: {option.name} sets the size of a centre-and-radius circle; "

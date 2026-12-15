@@ -5191,10 +5191,13 @@ fn ellipse_default_trace_perpendicular_axis_and_acknowledged_effect() {
 #[test]
 fn ellipse_options_toggles_invalid_retry_and_enter_escape_cancel() {
     let s = ellipse_session(0);
-    // Toggle Deformable and MarkFoci
+    // Deformable is refused by name and stays No (BH-0008); MarkFoci toggles.
     let r = feed(s, &text(1, 0, "Deformable")).unwrap();
-    assert_eq!((r.transition, r.message.as_str()), (1, "Deformable=Yes"));
-    assert!(r.prompt.contains("Deformable=Yes"));
+    assert_eq!(
+        (r.transition, r.message.as_str()),
+        (1, "Ellipse: the Deformable option is not implemented yet")
+    );
+    assert!(!r.prompt.contains("Deformable=Yes"));
     let r = feed(s, &text(2, 0, "MarkFoci")).unwrap();
     assert_eq!((r.transition, r.message.as_str()), (1, "MarkFoci=Yes"));
     assert!(r.prompt.contains("MarkFoci=Yes"));
