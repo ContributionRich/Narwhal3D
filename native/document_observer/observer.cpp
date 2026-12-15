@@ -488,6 +488,11 @@ PyObject* observe_impl(PyObject* obj, bool full, bool raw = false, bool fast_crc
         const unsigned count = model->ActiveComponentCount(ON_ModelComponent::Type::ModelGeometry);
         if (count > max_rows) throw std::runtime_error("observation row limit");
         Bytes output;
+        // Pre-size from the previous observation of the same kind (only a capacity
+        // hint, never content): regrowing a ~20 MB vector cost ~14% of observe().
+        static size_t last_size[3] = {0, 0, 0};
+        const int kind = raw ? 0 : full ? 1 : 2;
+        output.reserve(std::min(max_batch, last_size[kind] + last_size[kind] / 8 + 4096));
         const char* magic = raw ? "NWRAW01\0" : full ? "NWOBS01\0" : "NWIDX02\0";
         append(output, magic, 8);
         u32(output, count);
@@ -518,6 +523,7 @@ PyObject* observe_impl(PyObject* obj, bool full, bool raw = false, bool fast_crc
             }
         }
         if (seen != count) throw std::runtime_error("observation membership changed");
+        last_size[kind] = output.size();
         return PyBytes_FromStringAndSize(reinterpret_cast<const char*>(output.data()),
                                         static_cast<Py_ssize_t>(output.size()));
     } catch (const std::bad_alloc&) {
