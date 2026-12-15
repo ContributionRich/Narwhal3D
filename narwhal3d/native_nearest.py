@@ -1,6 +1,6 @@
 """Required native curve search; Python only reads each curve's exact data once.
 
-Sampling remains the existing optional integration, unchanged below. Analytic
+Display sampling (`sample`) is required Rust too, with no PointAt route. Analytic
 SDK shortcuts remain in nearest.py. No curve is converted to a different NURBS.
 
 A `NurbsCurve` is searched from its control points, weights and knots. A `LineCurve`,
@@ -18,7 +18,6 @@ import ctypes
 import math
 import os
 from pathlib import Path
-import platform
 import random
 import struct
 import sys
@@ -26,7 +25,6 @@ import threading
 import rhino3dm as r3
 _ENV = "NARWHAL_PURE_CORE"
 _lock = threading.Lock()
-_signature = _binding = _sample_binding = None
 _native_calls = _native_sample_calls = _native_many_calls = _native_callback_calls = 0
 _native_record_calls = 0
 _curve_cache = None
@@ -46,6 +44,10 @@ class NearestInputError(ValueError):
     """Nonfinite, malformed or resource-excessive search input."""
 
 
+class SampleRefused(NativeNearestError):
+    """`sample` refuses this curve by name: a class or record Rust does not sample."""
+
+
 def _nurbs_data():
     try:
         from . import nurbs_data
@@ -60,46 +62,6 @@ def _library_name():
     if sys.platform == "darwin":
         return "libnarwhal_pure_core.dylib"
     return "libnarwhal_pure_core.so"
-
-
-def _bindings():
-    """``(nearest, sample)`` from the pure-core library; either is None when missing."""
-    global _signature, _binding, _sample_binding
-    explicit = os.environ.get(_ENV)
-    signature = explicit or "<packaged>"
-    if _signature == signature:
-        return _binding, _sample_binding
-    with _lock:
-        if _signature == signature:
-            return _binding, _sample_binding
-        _signature, _binding, _sample_binding = signature, None, None
-        packaged = Path(__file__).resolve().parent / "native" / _library_name()
-        candidates = (Path(explicit).expanduser(),) if explicit else (packaged,)
-        for path in candidates:
-            if not path.is_file():
-                continue
-            try:
-                lib = ctypes.CDLL(str(path))
-                fn = lib.narwhal_pure_core_nearest_on_nurbs
-            except (AttributeError, OSError):
-                continue
-            fn.argtypes = [ctypes.c_size_t, ctypes.POINTER(ctypes.c_double), ctypes.c_size_t,
-                           ctypes.POINTER(ctypes.c_double), ctypes.c_size_t, ctypes.c_ubyte,
-                           ctypes.c_ubyte, ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double),
-                           ctypes.POINTER(ctypes.c_ubyte)]
-            fn.restype = ctypes.c_int32
-            _binding = fn
-            sample_fn = getattr(lib, "narwhal_pure_core_sample_nurbs", None)
-            if sample_fn is not None:
-                sample_fn.argtypes = [ctypes.c_size_t, ctypes.POINTER(ctypes.c_double), ctypes.c_size_t,
-                                      ctypes.POINTER(ctypes.c_double), ctypes.c_size_t, ctypes.c_ubyte,
-                                      ctypes.c_double, ctypes.c_double, ctypes.c_size_t,
-                                      ctypes.POINTER(ctypes.c_double), ctypes.c_size_t]
-                sample_fn.restype = ctypes.c_int32
-                _sample_binding = sample_fn
-            return _binding, _sample_binding
-        return None, None
-
 
 
 def _required_bindings():
@@ -475,295 +437,166 @@ def search_many(packed, targets):
     return rows
 
 
-def sample(curve, n):
-    """``bridge.sample_curve(curve, n)`` as ``(x, y, z)`` tuples, or ``None``.
+# Display samples (native/pure_core/src/nearest.rs narwhal_pure_core_sample_nurbs and
+# native/pure_core/src/line_samples.rs): `bridge.sample_curve_xyz`'s points, uniform in the
+# curve's own parameter (`T0 + span * i / n`, Python's float order), evaluated in Rust with
+# openNURBS's own operation order (eb92af3, the commit rhino3dm 8.35.0 pins). This is the
+# only route: the PointAt sampling twin is retired, and the SDK's PointAt bits on the witness
+# curves are frozen in native/pure_core/tests/sample_witnesses.rs. The samples are for
+# DISPLAY (previews, wireframes, snap targets), never document geometry.
+#
+# * NurbsCurve: its knots and homogeneous control points (`narwhal_pure_core_sample_nurbs`);
+# * LineCurve: its ends, read through ``curve.Line`` (which keeps a -0.0 that the evaluated
+#   PointAtStart/PointAtEnd lose), and the domain (`narwhal_pure_core_line_samples`);
+# * PolylineCurve: its Encode() record, the only place rhino3dm exposes its parameters
+#   (`narwhal_pure_core_polyline_samples`);
+# * PolyCurve and ArcCurve: their Encode() records (`narwhal_pure_core_polycurve_samples`);
+#   a polycurve's record holds every segment's, and an arc is its plane, radius and angle
+#   interval, evaluated as ON_ArcCurve::Evaluate at the arc's own parameter;
+# * BrepEdge: its own Encode() record (which 3-D curve, reversed or not, the part used and
+#   its domain) and its Brep's (`BrepRecord`, encoded once for all its edges), evaluated as
+#   ON_CurveProxy::Evaluate over the untrimmed curve (`narwhal_pure_core_brep_edge_samples`).
+#
+# The record route costs one Encode() a call, which scales with the curve (MEASURED,
+# i7-9700K: ~4.8 us a cubic segment, ~0.36 us a polyline point); there is no span budget and
+# no other route. A curve of any other class, a record Rust does not read, a request above
+# SAMPLE_MAX_INTERVALS or a missing library is refused by name.
+SAMPLE_MAX_INTERVALS = 1 << 20
+_sample_cache = None            # (library key, (nurbs, line, polyline, record, edge))
+_native_line_calls = _native_polyline_sample_calls = _native_polycurve_sample_calls = 0
+_native_arc_sample_calls = _native_edge_sample_calls = 0
 
-    A `NurbsCurve`, evaluated from its own knots and control points, a `LineCurve`
-    where the line route is qualified (`line_capability`), a `PolylineCurve` where
-    the polyline sample route is (`polyline_sample_capability`), or a `PolyCurve` where
-    the polycurve one is (`polycurve_sample_capability`): each point is bit-identical to
-    ``curve.PointAt`` at the same parameter. ``None`` (any other curve, no library, an
-    unqualified route, or a point openNURBS could not evaluate) keeps the caller's Python
-    sampling.
+
+class BrepRecord:
+    """A Brep's Encode() record, read on first use and shared by all its edges' samples."""
+    __slots__ = ("brep", "_data")
+
+    def __init__(self, brep):
+        self.brep, self._data = brep, None
+
+    @property
+    def data(self):
+        if self._data is None:
+            self._data = base64.b64decode(self.brep.Encode()["data"])
+        return self._data
+
+
+def _sample_bindings():
+    """The five required sample exports; NativeNearestError when the library lacks one."""
+    global _sample_cache
+    key = os.environ.get(_ENV) or "<packaged>"
+    cache = _sample_cache
+    if cache is not None and cache[0] == key:
+        return cache[1]
+    path = (Path(key).expanduser() if key != "<packaged>" else
+            Path(__file__).resolve().parent / "native" / _library_name())
+    with _lock:
+        try:
+            lib = ctypes.CDLL(str(path))
+            nurbs = lib.narwhal_pure_core_sample_nurbs
+            line = lib.narwhal_pure_core_line_samples
+            polyline = lib.narwhal_pure_core_polyline_samples
+            record = lib.narwhal_pure_core_polycurve_samples
+            edge = lib.narwhal_pure_core_brep_edge_samples
+        except (OSError, AttributeError) as exc:
+            raise NativeNearestError(
+                f"required curve sample library missing or stale: {path}: {exc}") from exc
+        nurbs.argtypes = [ctypes.c_size_t, _D, ctypes.c_size_t, _D, ctypes.c_size_t,
+                          ctypes.c_ubyte, ctypes.c_double, ctypes.c_double, ctypes.c_size_t,
+                          _D, ctypes.c_size_t]
+        line.argtypes = [_D, ctypes.c_double, ctypes.c_double, ctypes.c_size_t, _D,
+                         ctypes.c_size_t]
+        for fn in (polyline, record):
+            fn.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_size_t, _D,
+                           ctypes.c_size_t]
+        edge.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_char_p, ctypes.c_size_t,
+                         ctypes.c_size_t, _D, ctypes.c_size_t]
+        for fn in (nurbs, line, polyline, record, edge):
+            fn.restype = ctypes.c_int32
+        _sample_cache = key, (nurbs, line, polyline, record, edge)
+        return _sample_cache[1]
+
+
+def _sample_status(code, kind):
+    """Raise, by name, for a sample export's refusal."""
+    if code == 1:
+        raise SampleRefused(f"display sampling refused: Rust does not read this {kind} record")
+    if code == -2:
+        raise NearestInputError(
+            f"display sampling refused: the {kind} has a non-finite, empty or overflowing "
+            "domain or value")
+    raise NativeNearestError(f"display sampling protocol status {code} for a {kind}")
+
+
+def sample(curve, n, brep=None):
+    """``(x, y, z)`` display samples at ``T0 + (T1 - T0) * i / n`` for i in 0..n, in Rust.
+
+    A NurbsCurve, LineCurve, PolylineCurve, PolyCurve or ArcCurve, or a BrepEdge with its
+    `brep` (a `BrepRecord`), each point bit-identical to ``curve.PointAt`` at the same
+    parameter. Anything else (another curve class, a record
+    Rust does not read: SampleRefused; ``n`` outside 1..SAMPLE_MAX_INTERVALS or a domain whose
+    parameters overflow: NearestInputError; a missing library: NativeNearestError) raises:
+    there is no other sampling route.
     """
-    global _native_sample_calls
-    if type(curve) is r3.LineCurve:
-        return _line_samples(curve, n)
-    if type(curve) is r3.PolylineCurve:
-        return _polyline_samples(curve, n)
-    if type(curve) is r3.PolyCurve:
-        return _polycurve_samples(curve, n)
-    fn = _bindings()[1]
-    if fn is None or not isinstance(curve, r3.NurbsCurve):
-        return None
-    try:
-        n = int(n)
-        if n < 1:
-            return None
-        order, rational, knots, cvs = _nurbs_data().arrays(curve)   # homogeneous CVs
-        domain = curve.Domain
-        out = array.array("d", bytes(8 * 3 * (n + 1)))
-        c_knots = (ctypes.c_double * len(knots)).from_buffer(knots)
-        c_cvs = (ctypes.c_double * len(cvs)).from_buffer(cvs)
-        c_out = (ctypes.c_double * len(out)).from_buffer(out)
-        code = fn(order, c_knots, len(knots), c_cvs, len(cvs) // 4,
-                  int(rational), float(domain.T0), float(domain.T1), n,
-                  c_out, len(out))
-    except Exception:  # noqa: BLE001 -- the Python sampling remains the fallback
-        return None
-    if code != 0:
-        return None
-    _native_sample_calls += 1
-    return list(zip(out[0::3], out[1::3], out[2::3]))
-
-
-# LineCurve samples (narwhal_pure_core_line_samples, native/pure_core/src/line_samples.rs):
-# openNURBS's ON_LineCurve::Evaluate and ON_Line::PointAt (eb92af3) at `sample`'s
-# parameters. Python passes only the ends, read through ``curve.Line`` (which keeps a -0.0
-# that the evaluated PointAtStart/PointAtEnd lose), and the domain. Rust never fuses a
-# multiply-add, but an SDK build that does (clang's default on arm64) rounds PointAt
-# differently. So the route needs a platform in `LINE_QUALIFIED_PLATFORMS`; the SDK's PointAt
-# bits on the witness lines are frozen in native/pure_core/tests/sample_witnesses.rs.
-LINE_QUALIFIED_PLATFORMS = frozenset({("linux", "x86_64")})
-_line_state = None              # (signature, binding or None, capability text)
-_native_line_calls = 0
-
-
-def _here():
-    return sys.platform, platform.machine()
-
-
-def _line_call(fn, curve, n):
-    """Rust's samples of one LineCurve, or None when the export refuses it."""
-    line, d = curve.Line, curve.Domain
-    a, b = line.From, line.To
-    ends = (ctypes.c_double * 6)(a.X, a.Y, a.Z, b.X, b.Y, b.Z)
+    global _native_sample_calls, _native_line_calls, _native_polyline_sample_calls
+    global _native_polycurve_sample_calls, _native_arc_sample_calls, _native_edge_sample_calls
+    n = int(n)
+    if not 1 <= n <= SAMPLE_MAX_INTERVALS:
+        raise NearestInputError(
+            f"display sampling refused: {n} intervals is outside 1..{SAMPLE_MAX_INTERVALS}")
+    nurbs_fn, line_fn, polyline_fn, record_fn, edge_fn = _sample_bindings()
     out = array.array("d", bytes(8 * 3 * (n + 1)))
-    code = fn(ends, float(d.T0), float(d.T1), n,
-              (ctypes.c_double * len(out)).from_buffer(out), len(out))
+    c_out = (ctypes.c_double * len(out)).from_buffer(out)
+    kind = type(curve)
+    if kind is r3.LineCurve:
+        line, d = curve.Line, curve.Domain
+        a, b = line.From, line.To
+        ends = (ctypes.c_double * 6)(a.X, a.Y, a.Z, b.X, b.Y, b.Z)
+        code = line_fn(ends, float(d.T0), float(d.T1), n, c_out, len(out))
+        name = "line"
+    elif kind in (r3.PolylineCurve, r3.PolyCurve, r3.ArcCurve):
+        record = base64.b64decode(curve.Encode()["data"])
+        fn = polyline_fn if kind is r3.PolylineCurve else record_fn
+        code = fn(record, len(record), n, c_out, len(out))
+        name = kind.__name__
+    elif kind is r3.BrepEdge:
+        if not isinstance(brep, BrepRecord):
+            raise SampleRefused("display sampling refused: a BrepEdge is sampled with its "
+                                "Brep's record (BrepRecord)")
+        edge = base64.b64decode(curve.Encode()["data"])
+        data = brep.data
+        code = edge_fn(data, len(data), edge, len(edge), n, c_out, len(out))
+        name = "BrepEdge"
+    elif isinstance(curve, r3.NurbsCurve):
+        order, rational, knots, cvs = _nurbs_data().arrays(curve)   # homogeneous CVs
+        d = curve.Domain
+        code = nurbs_fn(order, (ctypes.c_double * len(knots)).from_buffer(knots), len(knots),
+                        (ctypes.c_double * len(cvs)).from_buffer(cvs), len(cvs) // 4,
+                        int(rational), float(d.T0), float(d.T1), n, c_out, len(out))
+        name = "NurbsCurve"
+    else:
+        raise SampleRefused(f"display sampling refused: Rust does not sample a {kind.__name__}")
     if code != 0:
-        return None
+        _sample_status(code, name)
+    if not all(map(math.isfinite, out)):
+        raise NativeNearestError(f"display sampling returned a non-finite {name} point")
+    if kind is r3.LineCurve:
+        _native_line_calls += 1
+    elif kind is r3.PolylineCurve:
+        _native_polyline_sample_calls += 1
+    elif kind is r3.PolyCurve:
+        _native_polycurve_sample_calls += 1
+    elif kind is r3.ArcCurve:
+        _native_arc_sample_calls += 1
+    elif kind is r3.BrepEdge:
+        _native_edge_sample_calls += 1
+    else:
+        _native_sample_calls += 1
     return list(zip(out[0::3], out[1::3], out[2::3]))
 
 
 def _packed(points):
     return b"".join(struct.pack("<3d", *p) for p in points)
-
-
-def _line_binding():
-    global _line_state
-    signature = (os.environ.get(_ENV) or "<packaged>", _here(), id(r3))
-    state = _line_state
-    if state is not None and state[0] == signature:
-        return state[1]
-    with _lock:
-        state = _line_state
-        if state is not None and state[0] == signature:
-            return state[1]
-        fn, text = None, "line samples export unavailable; lines use PointAt"
-        if signature[1] not in LINE_QUALIFIED_PLATFORMS:
-            text = "not qualified on {}/{}; lines use PointAt".format(*signature[1])
-        else:
-            explicit = os.environ.get(_ENV)
-            path = (Path(explicit).expanduser() if explicit else
-                    Path(__file__).resolve().parent / "native" / _library_name())
-            try:
-                fn = ctypes.CDLL(str(path)).narwhal_pure_core_line_samples
-                fn.argtypes = [_D, ctypes.c_double, ctypes.c_double, ctypes.c_size_t, _D,
-                               ctypes.c_size_t]
-                fn.restype = ctypes.c_int32
-            except (AttributeError, OSError):
-                fn = None
-            if fn is not None:
-                text = "qualified"
-        _line_state = signature, fn, text
-        return fn
-
-
-def line_capability():
-    """``"qualified"`` when lines are sampled in Rust, otherwise the reason they are not."""
-    _line_binding()
-    return _line_state[2]
-
-
-def _line_samples(curve, n):
-    """`sample` for a LineCurve: None (unqualified, or refused by the export) keeps PointAt."""
-    global _native_line_calls
-    fn = _line_binding()
-    if fn is None:
-        return None
-    try:
-        n = int(n)
-        if not 1 <= n <= 1 << 20:
-            return None
-        got = _line_call(fn, curve, n)
-    except Exception:  # noqa: BLE001 -- PointAt remains the route
-        return None
-    if got is not None:
-        _native_line_calls += 1
-    return got
-
-
-# PolylineCurve samples (narwhal_pure_core_polyline_samples, native/pure_core/src/line_samples.rs):
-# ON_PolylineCurve::Evaluate (eb92af3) at `sample`'s parameters, read from the curve's Encode()
-# record, the only place rhino3dm exposes its parameters. Like a line's, the point rounds
-# (1-s)*P[i] + s*P[i+1] product by product, and an SDK build that fuses a multiply-add rounds
-# PointAt differently. So the route needs a platform in POLYLINE_SAMPLES_QUALIFIED_PLATFORMS
-# (witness bits frozen in native/pure_core/tests/sample_witnesses.rs). Any refusal keeps PointAt.
-POLYLINE_SAMPLES_QUALIFIED_PLATFORMS = frozenset({("linux", "x86_64")})
-# MEASURED (i7-9700K): Encode() costs ~0.36 us a point and PointAt ~6.4 us a sample, so
-# reading the record of a polyline over ~18 points per sample costs more than PointAt
-# saves. Longer polylines keep PointAt (a snap target's 129 samples route up to 1032 points).
-POLYLINE_SAMPLES_POINTS_PER_SAMPLE = 8
-_polyline_sample_state = None   # (signature, binding or None, capability text)
-_native_polyline_sample_calls = 0
-
-
-def _polyline_sample_call(fn, record, n):
-    """Rust's samples of one PolylineCurve record, or None when the export refuses it."""
-    out = array.array("d", bytes(8 * 3 * (n + 1)))
-    code = fn(record, len(record), n, (ctypes.c_double * len(out)).from_buffer(out), len(out))
-    if code != 0:
-        return None
-    return list(zip(out[0::3], out[1::3], out[2::3]))
-
-
-def _polyline_sample_binding():
-    global _polyline_sample_state
-    signature = (os.environ.get(_ENV) or "<packaged>", _here(), id(r3))
-    state = _polyline_sample_state
-    if state is not None and state[0] == signature:
-        return state[1]
-    with _lock:
-        state = _polyline_sample_state
-        if state is not None and state[0] == signature:
-            return state[1]
-        fn, text = None, "polyline samples export unavailable; polylines use PointAt"
-        if signature[1] not in POLYLINE_SAMPLES_QUALIFIED_PLATFORMS:
-            text = "not qualified on {}/{}; polylines use PointAt".format(*signature[1])
-        else:
-            explicit = os.environ.get(_ENV)
-            path = (Path(explicit).expanduser() if explicit else
-                    Path(__file__).resolve().parent / "native" / _library_name())
-            try:
-                fn = ctypes.CDLL(str(path)).narwhal_pure_core_polyline_samples
-                fn.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_size_t, _D,
-                               ctypes.c_size_t]
-                fn.restype = ctypes.c_int32
-            except (AttributeError, OSError):
-                fn = None
-            if fn is not None:
-                text = "qualified"
-        _polyline_sample_state = signature, fn, text
-        return fn
-
-
-def polyline_sample_capability():
-    """``"qualified"`` when polylines are sampled in Rust, otherwise the reason they are not."""
-    _polyline_sample_binding()
-    return _polyline_sample_state[2]
-
-
-def _polyline_samples(curve, n):
-    """`sample` for a PolylineCurve: None (unqualified, a polyline too long for its record to
-    pay, or refused by the export) keeps PointAt."""
-    global _native_polyline_sample_calls
-    fn = _polyline_sample_binding()
-    if fn is None:
-        return None
-    try:
-        n = int(n)
-        if not 1 <= n <= 1 << 20 or curve.PointCount > POLYLINE_SAMPLES_POINTS_PER_SAMPLE * (n + 1):
-            return None
-        got = _polyline_sample_call(fn, base64.b64decode(curve.Encode()["data"]), n)
-    except Exception:  # noqa: BLE001 -- PointAt remains the route
-        return None
-    if got is not None:
-        _native_polyline_sample_calls += 1
-    return got
-
-
-# PolyCurve samples (narwhal_pure_core_polycurve_samples, native/pure_core/src/line_samples.rs):
-# ON_PolyCurve::Evaluate (eb92af3) at `sample`'s parameters, read from the curve's Encode()
-# record, which holds every segment's record. Its LineCurve, PolylineCurve, NurbsCurve and
-# nested PolyCurve segments are evaluated in Rust; a record with any other segment class (an
-# ArcCurve read from a file) is refused and keeps PointAt. The segment parameter is mapped as
-# b*s0 + a*s1, and an SDK build that fuses that multiply-add (or a line's or a polyline's)
-# rounds PointAt differently. So the route needs a platform in
-# POLYCURVE_SAMPLES_QUALIFIED_PLATFORMS (witness bits frozen in
-# native/pure_core/tests/sample_witnesses.rs).
-POLYCURVE_SAMPLES_QUALIFIED_PLATFORMS = frozenset({("linux", "x86_64")})
-# MEASURED (i7-9700K): Encode() costs ~4.8 us a cubic segment (one span) and ~0.36 us a
-# polyline point (one span), and a PolyCurve's PointAt ~3.8 us a sample. So the route takes
-# at most one span per 2 samples (64 for a snap target), where even a polycurve of cubics
-# pays; one with more spans keeps PointAt.
-POLYCURVE_SAMPLES_PER_SPAN = 2
-_polycurve_sample_state = None  # (signature, binding or None, capability text)
-_native_polycurve_sample_calls = 0
-
-
-def _polycurve_sample_call(fn, record, n):
-    """Rust's samples of one PolyCurve record, or None when the export refuses it."""
-    out = array.array("d", bytes(8 * 3 * (n + 1)))
-    code = fn(record, len(record), n, (ctypes.c_double * len(out)).from_buffer(out), len(out))
-    if code != 0:
-        return None
-    return list(zip(out[0::3], out[1::3], out[2::3]))
-
-
-def _polycurve_sample_binding():
-    global _polycurve_sample_state
-    signature = (os.environ.get(_ENV) or "<packaged>", _here(), id(r3))
-    state = _polycurve_sample_state
-    if state is not None and state[0] == signature:
-        return state[1]
-    with _lock:
-        state = _polycurve_sample_state
-        if state is not None and state[0] == signature:
-            return state[1]
-        fn, text = None, "polycurve samples export unavailable; polycurves use PointAt"
-        if signature[1] not in POLYCURVE_SAMPLES_QUALIFIED_PLATFORMS:
-            text = "not qualified on {}/{}; polycurves use PointAt".format(*signature[1])
-        else:
-            explicit = os.environ.get(_ENV)
-            path = (Path(explicit).expanduser() if explicit else
-                    Path(__file__).resolve().parent / "native" / _library_name())
-            try:
-                fn = ctypes.CDLL(str(path)).narwhal_pure_core_polycurve_samples
-                fn.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_size_t, _D,
-                               ctypes.c_size_t]
-                fn.restype = ctypes.c_int32
-            except (AttributeError, OSError):
-                fn = None
-            if fn is not None:
-                text = "qualified"
-        _polycurve_sample_state = signature, fn, text
-        return fn
-
-
-def polycurve_sample_capability():
-    """``"qualified"`` when polycurves are sampled in Rust, otherwise the reason they are not."""
-    _polycurve_sample_binding()
-    return _polycurve_sample_state[2]
-
-
-def _polycurve_samples(curve, n):
-    """`sample` for a PolyCurve: None (unqualified, too many spans for its record to pay, or
-    refused by the export) keeps PointAt."""
-    global _native_polycurve_sample_calls
-    fn = _polycurve_sample_binding()
-    if fn is None:
-        return None
-    try:
-        n = int(n)
-        if not 1 <= n <= 1 << 20 or POLYCURVE_SAMPLES_PER_SPAN * curve.SpanCount > n + 1:
-            return None
-        got = _polycurve_sample_call(fn, base64.b64decode(curve.Encode()["data"]), n)
-    except Exception:  # noqa: BLE001 -- PointAt remains the route
-        return None
-    if got is not None:
-        _native_polycurve_sample_calls += 1
-    return got
 
 
 # Free-form offsets (narwhal_pure_core_offset_fit, native/pure_core/src/offset.rs and
@@ -970,47 +803,70 @@ def _surface_offset_witnesses():
 
 
 # Surface display grids (narwhal_pure_core_surface_grid, native/pure_core/src/surface_offset.rs):
-# `bridge._build_grid`'s PointAt / NormalAt at every node of a NurbsSurface's display grid, read
-# from its Encode() record with the same openNURBS ports as the surface offset. A BrepFace is
-# evaluated through its UnderlyingSurface only where the face itself gives the same bits at a
-# few nodes (openNURBS may hold a face's surface transposed, which rhino3dm does not expose).
-# Gated by SURFACE_GRID_QUALIFIED_PLATFORMS and the loaded rhino3dm passing
-# `_surface_grid_parity` on the surface offset witnesses.
-SURFACE_GRID_QUALIFIED_PLATFORMS = frozenset({("linux", "x86_64")})
+# `bridge._build_grid`'s PointAt / NormalAt at every node of a display grid, read from the
+# surface's Encode() record (an ON_NurbsSurface, ON_PlaneSurface, ON_RevSurface or ON_Extrusion)
+# with openNURBS's Evaluate and ON_Surface::EvNormal (and its singular-point branch) ported.
+# This is the only route: the Python twin is retired, and its answers on rhino3dm 8.35.0 Linux
+# x86_64 are frozen as Rust fixtures (native/pure_core/tests/surface_records_frozen.rs). The
+# library is required; a surface Rust cannot evaluate is refused by name, and the display draws
+# no grid for it. A BrepFace goes through its UnderlyingSurface only where the face evaluates
+# and closes as that surface (openNURBS may hold it transposed).
+_SURFACE_GRID_NOT_RECOGNISED = 1
 _SURFACE_GRID_MAX_NODES = 1 << 20
-_surface_grid_state = None          # (signature, binding or None, capability text)
+SURFACE_GRID_UNREAD = ("no display grid: the surface record is not a NURBS, plane, revolved or "
+                       "extrusion surface the display reads, or Rust cannot evaluate it exactly")
+SURFACE_GRID_TOO_LARGE = "no display grid: more nodes than the surface grid export evaluates"
+_surface_grid_fn = None
 _native_surface_grid_calls = 0
 
 
-def _point_normal_grid(surface, us, vs):
-    """The Python route: rhino3dm's PointAt / NormalAt at `us` x `vs`, as tuples."""
-    points, normals = [], []
-    for u in us:
-        prow, nrow = [], []
-        for v in vs:
-            p, n = surface.PointAt(u, v), surface.NormalAt(u, v)
-            prow.append((p.X, p.Y, p.Z))
-            nrow.append((n.X, n.Y, n.Z))
-        points.append(prow)
-        normals.append(nrow)
-    return points, normals
+class SurfaceGridRefused(ValueError):
+    """A surface whose display grid Rust refuses; the message names why."""
+
+
+def _surface_grid_binding():
+    global _surface_grid_fn
+    fn = _surface_grid_fn
+    if fn is not None:
+        return fn
+    with _lock:
+        if _surface_grid_fn is None:
+            explicit = os.environ.get(_ENV)
+            path = (Path(explicit).expanduser() if explicit else
+                    Path(__file__).resolve().parent / "native" / _library_name())
+            try:
+                fn = ctypes.CDLL(str(path)).narwhal_pure_core_surface_grid
+            except (AttributeError, OSError) as exc:
+                raise NativeNearestError(
+                    f"required surface grid export missing: {path}: {exc}") from exc
+            fn.argtypes = [ctypes.c_char_p, ctypes.c_size_t, _D, ctypes.c_size_t, _D,
+                           ctypes.c_size_t, _D, _D, ctypes.c_size_t]
+            fn.restype = ctypes.c_int32
+            _surface_grid_fn = fn
+        return _surface_grid_fn
 
 
 def _surface_grid_call(fn, surface, us, vs):
-    """``(points, normals)`` rows of ``(x, y, z)`` for `surface` when its record is an
-    ON_NurbsSurface, or None."""
+    """``(points, normals)`` rows of ``(x, y, z)`` for `surface`'s record; raises
+    SurfaceGridRefused, by name."""
+    # ctypes allocation/response validation must remain on the host side.
     us, vs = [float(u) for u in us], [float(v) for v in vs]
     nu, nv = len(us), len(vs)
-    if not nu or not nv or nu * nv > _SURFACE_GRID_MAX_NODES:
-        return None
+    if not nu or not nv or not all(math.isfinite(x) for x in us + vs):
+        raise ValueError(f"surface grid: bad parameters ({nu} x {nv})")
+    if nu * nv > _SURFACE_GRID_MAX_NODES:
+        raise SurfaceGridRefused(SURFACE_GRID_TOO_LARGE)
     record = base64.b64decode(surface.Encode()["data"])
     points = array.array("d", bytes(24 * nu * nv))
     normals = array.array("d", bytes(24 * nu * nv))
     code = fn(record, len(record), (ctypes.c_double * nu)(*us), nu, (ctypes.c_double * nv)(*vs),
               nv, (ctypes.c_double * len(points)).from_buffer(points),
               (ctypes.c_double * len(normals)).from_buffer(normals), len(points))
+    if code == _SURFACE_GRID_NOT_RECOGNISED:
+        raise SurfaceGridRefused(SURFACE_GRID_UNREAD)
     if code != 0:
-        return None
+        raise NativeNearestError(f"surface grid export failed with status {code}")
+
     def rows(flat):
         it = iter(flat)
         nodes = list(zip(it, it, it))
@@ -1018,105 +874,89 @@ def _surface_grid_call(fn, surface, us, vs):
     return rows(points), rows(normals)
 
 
-def _grid_bits(grid):
-    return _packed(p for matrix in grid for row in matrix for p in row)
+def surface_grid(surface, us, vs):
+    """PointAt / NormalAt at every node of `us` x `vs`, as ``(points, normals)`` rows of
+    ``(x, y, z)``, for a NurbsSurface, PlaneSurface, RevSurface or Extrusion, or a BrepFace that
+    evaluates as its underlying surface, evaluated in Rust. Raises SurfaceGridRefused, by
+    name, for a surface Rust cannot evaluate; there is no fallback route."""
+    global _native_surface_grid_calls
+    fn = _surface_grid_binding()
+    face = isinstance(surface, r3.BrepFace)
+    # rhino3dm hands a face's surface back as a plain Surface; its record still names its class.
+    source = surface.UnderlyingSurface() if face else surface
+    if not isinstance(source, (r3.Surface, r3.Extrusion)):
+        raise SurfaceGridRefused(SURFACE_GRID_UNREAD)
+    if face and not _face_is_its_surface(surface, source):
+        raise SurfaceGridRefused(SURFACE_DISPLAY_TRANSPOSED)
+    got = _surface_grid_call(fn, source, us, vs)
+    _native_surface_grid_calls += 1
+    return got
 
 
-def _surface_grid_parity(fn):
-    """True when the loaded rhino3dm's PointAt / NormalAt give Rust's bits on the surface offset
-    witnesses, over grids that include their edges (the sphere's poles)."""
-    try:
-        for surface, *_ in _surface_offset_witnesses():
-            du, dv = surface.Domain(0), surface.Domain(1)
-            us = [du.T0 + (du.T1 - du.T0) * i / 7 for i in range(8)]
-            vs = [dv.T0 + (dv.T1 - dv.T0) * j / 5 for j in range(6)]
-            got = _surface_grid_call(fn, surface, us, vs)
-            if got is None or _grid_bits(got) != _grid_bits(_point_normal_grid(surface, us, vs)):
-                return False
-    except Exception:  # noqa: BLE001 -- an SDK that cannot be checked is not qualified
-        return False
-    return True
+# Single untrimmed surface parameter samples (narwhal_pure_core_surface_samples_v1,
+# native/pure_core/src/surface_offset.rs): exact point, raw dP/du, raw dP/dv, and
+# oriented unit normal at up to 32 raw (u, v) pairs. Required native export; never
+# falls back to Python evaluation or finite differences.
+_SURFACE_SAMPLES_MAX_PAIRS = 32
+_surface_samples_v1_fn = None
 
 
-def _surface_grid_binding():
-    global _surface_grid_state
-    signature = (os.environ.get(_ENV) or "<packaged>", _here(), id(r3))
-    state = _surface_grid_state
-    if state is not None and state[0] == signature:
-        return state[1]
+class SurfaceSamplesRefused(ValueError):
+    """A surface whose exact derivative samples Rust refuses; the message names why."""
+
+
+def _surface_samples_v1_binding():
+    global _surface_samples_v1_fn
+    fn = _surface_samples_v1_fn
+    if fn is not None:
+        return fn
     with _lock:
-        state = _surface_grid_state
-        if state is not None and state[0] == signature:
-            return state[1]
-        fn, text = None, "surface grid export unavailable; surface display uses PointAt"
-        if signature[1] not in SURFACE_GRID_QUALIFIED_PLATFORMS:
-            text = "not qualified on {}/{}; surface display uses PointAt".format(*signature[1])
-        else:
+        if _surface_samples_v1_fn is None:
             explicit = os.environ.get(_ENV)
             path = (Path(explicit).expanduser() if explicit else
                     Path(__file__).resolve().parent / "native" / _library_name())
             try:
-                fn = ctypes.CDLL(str(path)).narwhal_pure_core_surface_grid
-                fn.argtypes = [ctypes.c_char_p, ctypes.c_size_t, _D, ctypes.c_size_t, _D,
-                               ctypes.c_size_t, _D, _D, ctypes.c_size_t]
-                fn.restype = ctypes.c_int32
-            except (AttributeError, OSError):
-                fn = None
-            if fn is not None and not _surface_grid_parity(fn):
-                fn = None
-                text = (f"rhino3dm {getattr(r3, '__version__', '?')} differs from the Rust "
-                        "surface grid on the witness surfaces; surface display uses PointAt")
-            elif fn is not None:
-                text = "qualified"
-        _surface_grid_state = signature, fn, text
-        return fn
+                fn = ctypes.CDLL(str(path)).narwhal_pure_core_surface_samples_v1
+            except (AttributeError, OSError) as exc:
+                raise NativeNearestError(
+                    f"required surface samples export missing: {path}: {exc}") from exc
+            fn.argtypes = [ctypes.c_char_p, ctypes.c_size_t, _D, ctypes.c_size_t, _D,
+                           ctypes.c_size_t]
+            fn.restype = ctypes.c_int32
+            _surface_samples_v1_fn = fn
+        return _surface_samples_v1_fn
 
 
-def surface_grid_capability():
-    """``"qualified"`` when surface display grids are evaluated in Rust, otherwise the reason."""
-    _surface_grid_binding()
-    return _surface_grid_state[2]
-
-
-def surface_grid(surface, us, vs):
-    """`_point_normal_grid(surface, us, vs)` through Rust for a NurbsSurface, or a BrepFace whose
-    underlying NurbsSurface gives the face's own bits; None where PointAt must run."""
-    global _native_surface_grid_calls
-    fn = _surface_grid_binding()
-    if fn is None:
-        return None
-    try:
-        face = isinstance(surface, r3.BrepFace)
-        # rhino3dm hands a face's surface back as a plain Surface; its record still names
-        # its class, and the export reads only ON_NurbsSurface records.
-        source = surface.UnderlyingSurface() if face else surface
-        if not isinstance(source, r3.Surface):
-            return None
-        got = _surface_grid_call(fn, source, us, vs)
-        if got is None:
-            return None
-        if face:
-            # The face must evaluate as its surface: at an off-diagonal interior node and at
-            # the grid's corners and middle.
-            du, dv = surface.Domain(0), surface.Domain(1)
-            if (du.T0, du.T1, dv.T0, dv.T1) != tuple(
-                    x for d in (source.Domain(0), source.Domain(1)) for x in (d.T0, d.T1)):
-                return None
-            probe = ([du.T0 + (du.T1 - du.T0) * 0.3], [dv.T0 + (dv.T1 - dv.T0) * 0.7])
-            witness = _surface_grid_call(fn, source, *probe)
-            if witness is None or _grid_bits(witness) != _grid_bits(
-                    _point_normal_grid(surface, *probe)):
-                return None
-            nu, nv = len(us), len(vs)
-            for i, j in {(0, 0), (nu - 1, nv - 1), (nu // 2, nv // 3), (nu // 3, nv - 1)}:
-                p, n = surface.PointAt(us[i], vs[j]), surface.NormalAt(us[i], vs[j])
-                if _packed((got[0][i][j], got[1][i][j])) != _packed(
-                        ((p.X, p.Y, p.Z), (n.X, n.Y, n.Z))):
-                    return None
-    except Exception:  # noqa: BLE001 -- PointAt decides
-        return None
-    _native_surface_grid_calls += 1
-    return got
+def surface_samples_v1(surface, raw_uvs):
+    """Evaluate exact [P.xyz, dPdu.xyz, dPdv.xyz, N.xyz] at up to 32 raw (u, v) pairs
+    via `narwhal_pure_core_surface_samples_v1`. Raises SurfaceSamplesRefused or
+    NativeNearestError by name; no Python fallback."""
+    fn = _surface_samples_v1_binding()
+    face = isinstance(surface, r3.BrepFace)
+    source = surface.UnderlyingSurface() if face else surface
+    if not isinstance(source, (r3.Surface, r3.Extrusion)):
+        raise SurfaceSamplesRefused("requires_single_untrimmed_surface")
+    if face and not _face_is_its_surface(surface, source):
+        raise SurfaceSamplesRefused(SURFACE_DISPLAY_TRANSPOSED)
+    flat_uvs = [float(x) for x in raw_uvs]
+    if not flat_uvs or len(flat_uvs) % 2 != 0:
+        raise SurfaceSamplesRefused("invalid_surface_sample_pairs")
+    pair_count = len(flat_uvs) // 2
+    if pair_count > _SURFACE_SAMPLES_MAX_PAIRS:
+        raise SurfaceSamplesRefused("surface_sample_limit_exceeded")
+    record = base64.b64decode(source.Encode()["data"])
+    out = array.array("d", bytes(8 * 12 * pair_count))
+    code = fn(record, len(record), (ctypes.c_double * len(flat_uvs))(*flat_uvs),
+              pair_count, (ctypes.c_double * len(out)).from_buffer(out), len(out))
+    if code == _SURFACE_GRID_NOT_RECOGNISED:
+        raise SurfaceSamplesRefused("surface_samples_declined")
+    if code == -2:
+        raise SurfaceSamplesRefused("surface_samples_out_of_domain_or_nonfinite")
+    if code == -3:
+        raise SurfaceSamplesRefused("surface_samples_size_refused")
+    if code != 0:
+        raise NativeNearestError(f"surface samples export failed with status {code}")
+    return list(out)
 
 
 # Surface display parameters (narwhal_pure_core_surface_display_params,
@@ -1487,3 +1327,71 @@ def angle_between(u, v):
     if code != 0:
         raise NativeNearestError(f"native angle_between protocol status {code}")
     return float(out.value)
+
+
+_surface_mass_cache = None
+_native_surface_mass_calls = 0
+
+
+def _surface_mass_bindings():
+    """Required pure-core bindings for NURBS surface area/volume quadrature."""
+    global _surface_mass_cache
+    key = os.environ.get(_ENV) or "<packaged>"
+    if _surface_mass_cache is not None and _surface_mass_cache[0] == key:
+        return _surface_mass_cache[1]
+    path = (Path(key).expanduser() if key != "<packaged>" else
+            Path(__file__).resolve().parent / "native" / _library_name())
+    with _lock:
+        if _surface_mass_cache is not None and _surface_mass_cache[0] == key:
+            return _surface_mass_cache[1]
+        try:
+            lib = ctypes.CDLL(str(path))
+            version = lib.narwhal_pure_core_abi_version
+            version.argtypes, version.restype = [], ctypes.c_uint32
+            if version() != 1:
+                raise NativeNearestError("required surface mass ABI version mismatch")
+            rec_fn = lib.narwhal_pure_core_nurbs_surface_mass_record_v1
+            rec_fn.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_ubyte, _D]
+            rec_fn.restype = ctypes.c_int32
+            raw_fn = lib.narwhal_pure_core_nurbs_surface_mass_v1
+            raw_fn.argtypes = [ctypes.c_size_t, ctypes.c_size_t, _D, ctypes.c_size_t,
+                               _D, ctypes.c_size_t, _D, ctypes.c_size_t, ctypes.c_size_t,
+                               ctypes.c_ubyte, ctypes.c_ubyte, _D]
+            raw_fn.restype = ctypes.c_int32
+        except (OSError, AttributeError) as exc:
+            raise NativeNearestError(
+                f"required surface mass library missing or stale: {path}: {exc}") from exc
+        _surface_mass_cache = key, (rec_fn, raw_fn)
+        return _surface_mass_cache[1]
+
+
+def nurbs_surface_mass(surface, orientation_reversed=False):
+    """Required Rust Gauss-Legendre quadrature for an untrimmed NurbsSurface."""
+    global _native_surface_mass_calls
+    rec_fn, raw_fn = _surface_mass_bindings()
+    rev = 1 if orientation_reversed else 0
+    out = (ctypes.c_double * 16)()
+    record = base64.b64decode(surface.Encode()["data"])
+    code = rec_fn(record, len(record), rev, out)
+    if code == _PLANAR_AREA_NOT_RECOGNISED:
+        ku = array.array("d", surface.KnotsU)
+        kv = array.array("d", surface.KnotsV)
+        pts = surface.Points
+        cu, cv = int(pts.CountU), int(pts.CountV)
+        rat = 1 if surface.IsRational else 0
+        cvs = array.array("d")
+        for i in range(cu):
+            for j in range(cv):
+                p = pts[i, j]
+                cvs.extend((p.X, p.Y, p.Z, p.W) if rat else (p.X, p.Y, p.Z))
+        ku_buf = (ctypes.c_double * len(ku)).from_buffer(ku)
+        kv_buf = (ctypes.c_double * len(kv)).from_buffer(kv)
+        cv_buf = (ctypes.c_double * len(cvs)).from_buffer(cvs)
+        code = raw_fn(int(surface.OrderU), int(surface.OrderV), ku_buf, len(ku),
+                      kv_buf, len(kv), cv_buf, cu, cv, rat, rev, out)
+    if code == _PLANAR_AREA_ERR_INPUT:
+        raise NearestInputError("invalid or degenerate NURBS surface for quadrature")
+    if code != 0:
+        raise NativeNearestError(f"native surface mass protocol status {code}")
+    _native_surface_mass_calls += 1
+    return tuple(out)

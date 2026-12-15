@@ -24,6 +24,7 @@ _Static_assert(sizeof(NcControllerAction) == 72, "controller action");
 _Static_assert(sizeof(NcEffectPoints) == 48, "effect points");
 _Static_assert(sizeof(NcSelectionObject) == 80, "selection object");
 _Static_assert(sizeof(NcSelectionRequest) == 168, "selection request");
+_Static_assert(sizeof(NcPolygonState) == 80, "polygon state");
 
 static char prompt[256], message[128]; /* Circle's prompt is 167 bytes */
 
@@ -40,6 +41,18 @@ static NcReply reply(void) {
 }
 
 int main(void) {
+    /* Existing command IDs stay fixed; the only added effect IDs are Scale's 13/14. */
+    const unsigned commands[] = {NC_COMMAND_POINT, NC_COMMAND_DELETE, NC_COMMAND_HIDE,
+        NC_COMMAND_LOCK, NC_COMMAND_SHOW, NC_COMMAND_UNLOCK, NC_COMMAND_MOVE,
+        NC_COMMAND_LINE, NC_COMMAND_COPY, NC_COMMAND_ROTATE, NC_COMMAND_SCALE,
+        NC_COMMAND_MIRROR, NC_COMMAND_CIRCLE};
+    const unsigned effects[] = {NC_EFFECT_CREATE_POINT, NC_EFFECT_DELETE_OBJECTS,
+        NC_EFFECT_HIDE_OBJECTS, NC_EFFECT_LOCK_OBJECTS, NC_EFFECT_SHOW_HIDDEN,
+        NC_EFFECT_UNLOCK_LOCKED, NC_EFFECT_TRANSLATE_OBJECTS, NC_EFFECT_CREATE_LINE,
+        NC_EFFECT_COPY_OBJECTS, NC_EFFECT_TRANSFORM_OBJECTS, NC_EFFECT_COPY_TRANSFORMED,
+        NC_EFFECT_CREATE_CIRCLE, NC_EFFECT_RIGID_TRANSFORM_OBJECTS, NC_EFFECT_COPY_RIGID_TRANSFORMED};
+    for (unsigned i = 0; i < sizeof commands / sizeof commands[0]; ++i) CHECK(commands[i] == i + 1);
+    for (unsigned i = 0; i < sizeof effects / sizeof effects[0]; ++i) CHECK(effects[i] == i + 1);
     CHECK(nc_abi_version() == NC_ABI_VERSION);
     NcSessionConfig config = {NC_ABI_VERSION, sizeof config, NC_COMMAND_POINT, 0, 41, NULL};
     NcReply r = reply();
@@ -159,7 +172,7 @@ int main(void) {
     entry.name_capacity = sizeof cname;
     entry.reason = (uint8_t *)reason;
     entry.reason_capacity = sizeof reason;
-    CHECK(nc_catalog_count() == 194);
+    CHECK(nc_catalog_count() == 200);
     CHECK(nc_catalog_resolve((const uint8_t *)"m", 1, &entry) == NC_OK);
     CHECK(entry.executor == NC_EXECUTOR_HOST && entry.key_len == 4 && memcmp(key, "move", 4) == 0);
     NcCatalogConfig cfg = {NC_ABI_VERSION, sizeof cfg, 1, 7,
@@ -167,14 +180,14 @@ int main(void) {
                             NC_PROVIDER_EXPORT, NC_PROVIDER_DISPLAY, NC_PROVIDER_LAYER, 0}};
     CHECK(nc_catalog_configure(&cfg) == NC_OK);
     CHECK(nc_catalog_resolve((const uint8_t *)"m", 1, &entry) == NC_OK);
-    CHECK(entry.executor == NC_EXECUTOR_NATIVE && entry.command == NC_COMMAND_MOVE && entry.index == 33);
+    CHECK(entry.executor == NC_EXECUTOR_NATIVE && entry.command == NC_COMMAND_MOVE && entry.index == 34);
     CHECK(nc_catalog_resolve((const uint8_t *)"Torus", 5, &entry) == NC_OK);
     CHECK(entry.executor == NC_EXECUTOR_UNAVAILABLE && entry.provider == NC_PROVIDER_SOLID);
     CHECK(nc_catalog_resolve((const uint8_t *)"bxo", 3, &entry) == NC_NOT_FOUND);
     /* the module that did not load follows the reported ones */
-    CHECK(nc_catalog_entry(193, &entry) == NC_OK && entry.name_len == 7 && memcmp(cname, "Pyramid", 7) == 0);
+    CHECK(nc_catalog_entry(199, &entry) == NC_OK && entry.name_len == 16 && memcmp(cname, "TruncatedPyramid", 16) == 0);
     CHECK(entry.executor == NC_EXECUTOR_UNAVAILABLE && entry.reason_len > 0);
-    CHECK(nc_catalog_entry(194, &entry) == NC_NOT_FOUND);
+    CHECK(nc_catalog_entry(200, &entry) == NC_NOT_FOUND);
     char options[32], amessage[96];
     NcCatalogAlias alias;
     memset(&alias, 0, sizeof alias);
@@ -281,6 +294,272 @@ int main(void) {
     CHECK(circle_out[1][0] == 1.0 && circle_out[2][1] == 1.0 && circle_out[3][0] == 2.5);
     CHECK(nc_session_destroy(created.session) == NC_OK);
     CHECK(nc_session_count() == 0);
+    /* Box (#487): corner, typed length/width with negative cursor side, and Enter at height
+     * (taking width 4, not length 10) become one CREATE_BOX effect with 7 points:
+     * {corner1, corner2, {height, 0, 0}, plane.origin, plane.x, plane.y, plane.z}. */
+    NcSessionConfig boxing = {NC_ABI_VERSION, sizeof boxing, NC_COMMAND_BOX, 0, 5, NULL};
+    r = reply();
+    created = nc_session_create(&boxing, &r);
+    CHECK(created.status == NC_OK && r.transition == NC_TRANSITION_PROMPT);
+    const char *box_c1 = "0,0,0", *box_len = "10", *box_wid = "4";
+    memset(&input, 0, sizeof input);
+    input.version = NC_ABI_VERSION;
+    input.size = sizeof input;
+    input.request = 1;
+    input.document_revision = 5;
+    input.kind = NC_INPUT_TEXT;
+    input.text = (const uint8_t *)box_c1;
+    input.text_len = strlen(box_c1);
+    r = reply();
+    CHECK(nc_session_feed(created.session, &input, &r) == NC_OK && r.transition == NC_TRANSITION_PROMPT);
+    memset(&input, 0, sizeof input);
+    input.version = NC_ABI_VERSION;
+    input.size = sizeof input;
+    input.request = 2;
+    input.document_revision = 5;
+    input.kind = NC_INPUT_TEXT_CURSOR;
+    input.point[0] = -5.0; input.point[1] = -5.0; input.point[2] = 0.0;
+    input.text = (const uint8_t *)box_len;
+    input.text_len = strlen(box_len);
+    r = reply();
+    CHECK(nc_session_feed(created.session, &input, &r) == NC_OK && r.transition == NC_TRANSITION_PROMPT);
+    CHECK(r.prompt_len == strlen("Width. Press Enter to use length:"));
+    CHECK(memcmp(prompt, "Width. Press Enter to use length:", r.prompt_len) == 0);
+    input.request = 3;
+    input.text = (const uint8_t *)box_wid;
+    input.text_len = strlen(box_wid);
+    r = reply();
+    CHECK(nc_session_feed(created.session, &input, &r) == NC_OK && r.transition == NC_TRANSITION_PROMPT);
+    CHECK(r.prompt_len == strlen("Height. Press Enter to use width:"));
+    CHECK(memcmp(prompt, "Height. Press Enter to use width:", r.prompt_len) == 0);
+    memset(&input, 0, sizeof input);
+    input.version = NC_ABI_VERSION;
+    input.size = sizeof input;
+    input.request = 4;
+    input.document_revision = 5;
+    input.kind = NC_INPUT_ENTER;
+    r = reply();
+    CHECK(nc_session_feed(created.session, &input, &r) == NC_OK);
+    CHECK(r.transition == NC_TRANSITION_EFFECT && r.effect_kind == NC_EFFECT_CREATE_BOX);
+    CHECK(r.point[0] == 0.0 && r.point[1] == 0.0 && r.point[2] == 0.0);
+    double box_out[7][3];
+    memset(&points, 0, sizeof points);
+    points.version = NC_ABI_VERSION;
+    points.size = sizeof points;
+    points.request = 4;
+    points.effect = r.effect;
+    points.points = box_out;
+    points.points_capacity = 7;
+    CHECK(nc_session_effect_points(created.session, &points) == NC_OK && points.count == 7);
+    CHECK(box_out[0][0] == 0.0 && box_out[0][1] == 0.0 && box_out[0][2] == 0.0);
+    CHECK(box_out[1][0] == -10.0 && box_out[1][1] == -4.0 && box_out[1][2] == 0.0);
+    CHECK(box_out[2][0] == 4.0 && box_out[2][1] == 0.0 && box_out[2][2] == 0.0);
+    CHECK(box_out[3][0] == 0.0 && box_out[3][1] == 0.0 && box_out[3][2] == 0.0);
+    CHECK(box_out[4][0] == 1.0 && box_out[5][1] == 1.0 && box_out[6][2] == 1.0);
+    CHECK(nc_session_destroy(created.session) == NC_OK);
+    CHECK(nc_session_count() == 0);
+
+    /* BooleanDifference (#228): two sets become NC_EFFECT_BOOLEAN_DIFFERENCE with
+     * point[] = {target_count, delete_input, delete_cutters} and names = targets + cutters. */
+    NcText target_sel[1] = {{(const uint8_t *)"Box1", 4}};
+    NcContext target_ctx = {NC_ABI_VERSION, sizeof target_ctx,
+                            {0, 0, 0}, {1, 0, 0}, {0, 1, 0}, {0, 0, 1},
+                            (const uint8_t *)"Millimeters", 11, target_sel, 1};
+    NcSessionConfig bdiff = {NC_ABI_VERSION, sizeof bdiff, NC_COMMAND_BOOLEAN_DIFFERENCE, 0, 7, &target_ctx};
+    r = reply();
+    created = nc_session_create(&bdiff, &r);
+    CHECK(created.status == NC_OK && r.transition == NC_TRANSITION_PROMPT);
+    CHECK((r.flags & NC_REPLY_CLEAR_SELECTION) != 0);
+    NcText cutter_sel[1] = {{(const uint8_t *)"Cyl1", 4}};
+    NcContext cutter_ctx = {NC_ABI_VERSION, sizeof cutter_ctx,
+                            {0, 0, 0}, {1, 0, 0}, {0, 1, 0}, {0, 0, 1},
+                            (const uint8_t *)"Millimeters", 11, cutter_sel, 1};
+    memset(&input, 0, sizeof input);
+    input.version = NC_ABI_VERSION;
+    input.size = sizeof input;
+    input.request = 1;
+    input.document_revision = 7;
+    input.kind = NC_INPUT_ENTER;
+    input.context = &cutter_ctx;
+    r = reply();
+    CHECK(nc_session_feed(created.session, &input, &r) == NC_OK);
+    CHECK(r.transition == NC_TRANSITION_EFFECT && r.effect_kind == NC_EFFECT_BOOLEAN_DIFFERENCE);
+    CHECK(r.point[0] == 1.0 && r.point[1] == 1.0 && r.point[2] == 0.0);
+    uint8_t bool_names_buf[32];
+    NcEffectNames bool_names;
+    memset(&bool_names, 0, sizeof bool_names);
+    bool_names.version = NC_ABI_VERSION;
+    bool_names.size = sizeof bool_names;
+    bool_names.request = 1;
+    bool_names.effect = r.effect;
+    bool_names.names = bool_names_buf;
+    bool_names.names_capacity = sizeof bool_names_buf;
+    CHECK(nc_session_effect_names(created.session, &bool_names) == NC_OK && bool_names.count == 2);
+    CHECK(nc_session_destroy(created.session) == NC_OK);
+    CHECK(nc_session_count() == 0);
+
+    /* Cylinder (#488): base, Diameter=10 -> r=5, end height 10 -> CREATE_CYLINDER. */
+    NcSessionConfig cyl = {NC_ABI_VERSION, sizeof cyl, NC_COMMAND_CYLINDER, 0, 6, NULL};
+    r = reply();
+    created = nc_session_create(&cyl, &r);
+    CHECK(created.status == NC_OK && r.transition == NC_TRANSITION_PROMPT);
+    const char *cyl_answers[4] = {"0,0,0", "Diameter", "10", "10"};
+    for (int i = 0; i < 4; ++i) {
+        memset(&input, 0, sizeof input);
+        input.version = NC_ABI_VERSION;
+        input.size = sizeof input;
+        input.request = (uint64_t)i + 1;
+        input.document_revision = 6;
+        input.kind = NC_INPUT_TEXT;
+        input.text = (const uint8_t *)cyl_answers[i];
+        input.text_len = strlen(cyl_answers[i]);
+        r = reply();
+        CHECK(nc_session_feed(created.session, &input, &r) == NC_OK);
+    }
+    CHECK(r.transition == NC_TRANSITION_EFFECT && r.effect_kind == NC_EFFECT_CREATE_CYLINDER);
+    CHECK(r.point[0] == 0.0 && r.point[1] == 0.0 && r.point[2] == 0.0);
+    double cyl_out[4][3];
+    memset(&points, 0, sizeof points);
+    points.version = NC_ABI_VERSION;
+    points.size = sizeof points;
+    points.request = 4;
+    points.effect = r.effect;
+    points.points = cyl_out;
+    points.points_capacity = 4;
+    CHECK(nc_session_effect_points(created.session, &points) == NC_OK && points.count == 4);
+    CHECK(cyl_out[0][0] == 0.0 && cyl_out[0][1] == 0.0 && cyl_out[0][2] == 0.0);
+    CHECK(cyl_out[1][0] == 1.0 && cyl_out[2][1] == 1.0);
+    CHECK(cyl_out[3][0] == 5.0 && cyl_out[3][1] == 10.0);
+    CHECK(nc_session_set_cylinder_sticky(created.session, 2.0, 2.0) == NC_BUSY);
+    CHECK(nc_session_destroy(created.session) == NC_OK);
+    CHECK(nc_session_count() == 0);
+
+    /* Cylinder per-session sticky (#488): host supplies (3.0, 7.0); Enter uses them. */
+    r = reply();
+    created = nc_session_create(&cyl, &r);
+    CHECK(created.status == NC_OK);
+    CHECK(nc_session_set_cylinder_sticky(created.session, 0.0, 7.0) == NC_MALFORMED);
+    CHECK(nc_session_set_cylinder_sticky(created.session, 3.0, 7.0) == NC_OK);
+    memset(&input, 0, sizeof input);
+    input.version = NC_ABI_VERSION;
+    input.size = sizeof input;
+    input.request = 1;
+    input.document_revision = 6;
+    input.kind = NC_INPUT_TEXT;
+    input.text = (const uint8_t *)"0,0,0";
+    input.text_len = 5;
+    r = reply();
+    CHECK(nc_session_feed(created.session, &input, &r) == NC_OK);
+    for (uint64_t req = 2; req <= 3; ++req) {
+        memset(&input, 0, sizeof input);
+        input.version = NC_ABI_VERSION;
+        input.size = sizeof input;
+        input.request = req;
+        input.document_revision = 6;
+        input.kind = NC_INPUT_ENTER;
+        r = reply();
+        CHECK(nc_session_feed(created.session, &input, &r) == NC_OK);
+    }
+    CHECK(r.transition == NC_TRANSITION_EFFECT && r.effect_kind == NC_EFFECT_CREATE_CYLINDER);
+    memset(&points, 0, sizeof points);
+    points.version = NC_ABI_VERSION;
+    points.size = sizeof points;
+    points.request = 3;
+    points.effect = r.effect;
+    points.points = cyl_out;
+    points.points_capacity = 4;
+    CHECK(nc_session_effect_points(created.session, &points) == NC_OK && points.count == 4);
+    CHECK(cyl_out[3][0] == 3.0 && cyl_out[3][1] == 7.0);
+    CHECK(nc_session_destroy(created.session) == NC_OK);
+    CHECK(nc_session_count() == 0);
+    /* Arc (#322): Center, Start, 90 deg becomes one CREATE_ARC effect whose points are
+     * {start, on_arc, end}; preview_points reads the collected world points before finish. */
+    NcSessionConfig arcing = {NC_ABI_VERSION, sizeof arcing, NC_COMMAND_ARC, 0, 5, NULL};
+    r = reply();
+    created = nc_session_create(&arcing, &r);
+    CHECK(created.status == NC_OK && r.transition == NC_TRANSITION_PROMPT);
+    const char *arc_inputs[3] = {"1,1,0", "4,1,0", "90"};
+    for (int i = 0; i < 3; ++i) {
+        memset(&input, 0, sizeof input);
+        input.version = NC_ABI_VERSION;
+        input.size = sizeof input;
+        input.request = (uint64_t)i + 1;
+        input.document_revision = 5;
+        input.kind = NC_INPUT_TEXT;
+        input.text = (const uint8_t *)arc_inputs[i];
+        input.text_len = strlen(arc_inputs[i]);
+        r = reply();
+        CHECK(nc_session_feed(created.session, &input, &r) == NC_OK);
+        if (i == 1) {
+            double preview_out[2][3];
+            memset(&points, 0, sizeof points);
+            points.version = NC_ABI_VERSION;
+            points.size = sizeof points;
+            points.points = preview_out;
+            points.points_capacity = 2;
+            CHECK(nc_session_preview_points(created.session, &points) == NC_OK && points.count == 2);
+            CHECK(preview_out[0][0] == 1.0 && preview_out[1][0] == 4.0);
+        }
+    }
+    CHECK(r.transition == NC_TRANSITION_EFFECT && r.effect_kind == NC_EFFECT_CREATE_ARC);
+    CHECK(r.point[0] == 4.0 && r.point[1] == 1.0 && r.point[2] == 0.0);
+    double arc_out[3][3];
+    memset(&points, 0, sizeof points);
+    points.version = NC_ABI_VERSION;
+    points.size = sizeof points;
+    points.request = 3;
+    points.effect = r.effect;
+    points.points = arc_out;
+    points.points_capacity = 3;
+    CHECK(nc_session_effect_points(created.session, &points) == NC_OK && points.count == 3);
+    CHECK(arc_out[0][0] == 4.0 && arc_out[0][1] == 1.0);
+    CHECK(arc_out[2][0] > 0.999999 && arc_out[2][0] < 1.000001 && arc_out[2][1] > 3.999999 && arc_out[2][1] < 4.000001);
+    CHECK(nc_session_destroy(created.session) == NC_OK);
+    CHECK(nc_session_count() == 0);
+
+    /* Ellipse (#323): center + two axis ends become one CREATE_ELLIPSE effect whose
+     * points are {center, axis1, axis2}; nc_session_preview_points reports picks along the way. */
+    NcSessionConfig ellipsing = {NC_ABI_VERSION, sizeof ellipsing, NC_COMMAND_ELLIPSE, 0, 7, NULL};
+    r = reply();
+    created = nc_session_create(&ellipsing, &r);
+    CHECK(created.status == NC_OK && r.transition == NC_TRANSITION_PROMPT);
+    const char *ellipse_answers[3] = {"1,1,0", "4,1,0", "2,5,0"};
+    for (int i = 0; i < 3; ++i) {
+        memset(&input, 0, sizeof input);
+        input.version = NC_ABI_VERSION;
+        input.size = sizeof input;
+        input.request = (uint64_t)i + 1;
+        input.document_revision = 7;
+        input.kind = NC_INPUT_TEXT;
+        input.text = (const uint8_t *)ellipse_answers[i];
+        input.text_len = strlen(ellipse_answers[i]);
+        r = reply();
+        CHECK(nc_session_feed(created.session, &input, &r) == NC_OK);
+        if (i == 1) {
+            double collected[3][3];
+            memset(&points, 0, sizeof points);
+            points.version = NC_ABI_VERSION;
+            points.size = sizeof points;
+            points.points = collected;
+            points.points_capacity = 3;
+            CHECK(nc_session_preview_points(created.session, &points) == NC_OK && points.count == 2);
+            CHECK(collected[0][0] == 1.0 && collected[1][0] == 4.0);
+        }
+    }
+    CHECK(r.transition == NC_TRANSITION_EFFECT && r.effect_kind == NC_EFFECT_CREATE_ELLIPSE);
+    CHECK(r.point[0] == 1.0 && r.point[1] == 1.0 && r.point[2] == 0.0);
+    double ellipse_out[3][3];
+    memset(&points, 0, sizeof points);
+    points.version = NC_ABI_VERSION;
+    points.size = sizeof points;
+    points.request = 3;
+    points.effect = r.effect;
+    points.points = ellipse_out;
+    points.points_capacity = 3;
+    CHECK(nc_session_effect_points(created.session, &points) == NC_OK && points.count == 3);
+    CHECK(ellipse_out[0][0] == 1.0 && ellipse_out[1][0] == 4.0 && ellipse_out[2][0] == 1.0 && ellipse_out[2][1] == 5.0);
+    CHECK(nc_session_destroy(created.session) == NC_OK);
+    CHECK(nc_session_count() == 0);
 
     /* Selection (#223): SelAll takes the visible line, never the hidden one. */
     NcSelectionObject objs[2] = {{(const uint8_t *)"L1", 2, NC_OBJECT_CURVE, 0, 0, 0, NULL, 0, NULL, 0, NULL, 0},
@@ -297,6 +576,35 @@ int main(void) {
     sel.rows_capacity = 2;
     CHECK(nc_selection_compute(&sel) == NC_OK && sel.rows_len == 1 && rows[0] == 0);
     CHECK(sel.apply == NC_APPLY_VIEWPORT);
+
+    /* Polygon (#321): nc_session_polygon_state reports live state and CreatePolygon points. */
+    NcSessionConfig polygoning = {NC_ABI_VERSION, sizeof polygoning, NC_COMMAND_POLYGON, 0, 9, NULL};
+    r = reply();
+    created = nc_session_create(&polygoning, &r);
+    CHECK(created.status == NC_OK && r.transition == NC_TRANSITION_PROMPT);
+    NcPolygonState pstate;
+    memset(&pstate, 0, sizeof pstate);
+    pstate.version = NC_ABI_VERSION;
+    pstate.size = sizeof pstate;
+    CHECK(nc_session_polygon_state(created.session, &pstate) == NC_OK);
+    CHECK(pstate.step_index == 0 && pstate.pending_option == 0 && pstate.num_sides == 5);
+    CHECK(pstate.flags == NC_POLYGON_FLAG_INSCRIBED && pstate.point_count == 0);
+    const char *pinputs[2] = {"2,3", "5,7"};
+    for (int i = 0; i < 2; ++i) {
+        memset(&input, 0, sizeof input);
+        input.version = NC_ABI_VERSION;
+        input.size = sizeof input;
+        input.request = (uint64_t)i + 1;
+        input.document_revision = 9;
+        input.kind = NC_INPUT_TEXT;
+        input.text = (const uint8_t *)pinputs[i];
+        input.text_len = strlen(pinputs[i]);
+        r = reply();
+        CHECK(nc_session_feed(created.session, &input, &r) == NC_OK);
+    }
+    CHECK(r.transition == NC_TRANSITION_EFFECT && r.effect_kind == NC_EFFECT_CREATE_POLYGON);
+    CHECK(nc_session_destroy(created.session) == NC_OK);
+    CHECK(nc_session_count() == 0);
     puts("command-core C ABI witness: ok");
     return 0;
 }

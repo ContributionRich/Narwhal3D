@@ -19,6 +19,7 @@ cylinder	Cylinder	CylinderCmd	commands
 cone	Cone	ConeCmd	commands
 rectangle	Rectangle	RectangleCmd	commands
 plane	Plane	PlaneCmd	commands
+planethroughpt	PlaneThroughPt	PlaneThroughPtCmd	commands
 ellipse	Ellipse	EllipseCmd	commands
 polygon	Polygon	PolygonCmd	commands
 arc	Arc	ArcCmd	commands
@@ -48,6 +49,7 @@ orient	Orient	OrientCmd	commands
 orient3pt	Orient3Pt	Orient3PtCmd	commands
 arraypolar	ArrayPolar	ArrayPolarCmd	commands
 mirror	Mirror	MirrorCmd	commands
+distribute	Distribute	DistributeCmd	commands
 delete	Delete	DeleteCmd	commands
 join	Join	JoinCmd	commands
 joincopy	JoinCopy	JoinCopyCmd	commands
@@ -60,6 +62,7 @@ divide	Divide	DivideCmd	commands
 extractwireframe	ExtractWireframe	ExtractWireframeCmd	commands
 select	Select	SelectCmd	commands
 zoom	Zoom	ZoomCmd	commands
+plan	Plan	PlanCmd	commands
 undo	Undo	UndoCmd	commands
 redo	Redo	RedoCmd	commands
 clearundo	ClearUndo	ClearUndoCmd	commands
@@ -164,6 +167,7 @@ planarsrf	PlanarSrf	PlanarSrfCmd	commands
 edgesrf	EdgeSrf	EdgeSrfCmd	commands
 extrudesrf	ExtrudeSrf	ExtrudeSrfCmd	commands
 extrudecrvtapered	ExtrudeCrvTapered	ExtrudeCrvTaperedCmd	commands
+extrudecrvtopoint	ExtrudeCrvToPoint	ExtrudeCrvToPointCmd	commands
 shell	Shell	ShellCmd	commands
 offsetsrf	OffsetSrf	OffsetSrfCmd	commands
 pipe	Pipe	PipeCmd	commands
@@ -184,9 +188,11 @@ ellipsoid	Ellipsoid	EllipsoidCmd	solid_commands
 truncatedcone	TruncatedCone	TruncatedConeCmd	solid_commands
 tube	Tube	TubeCmd	solid_commands
 pyramid	Pyramid	PyramidCmd	solid_commands
+truncatedpyramid	TruncatedPyramid	TruncatedPyramidCmd	solid_commands
 srfpt	SrfPt	SrfPtCmd	surface_commands
 cageedit	CageEdit	CageEditCmd	surface_commands
 saveas	SaveAs	SaveAsCmd	file_commands
+incrementalsave	IncrementalSave	IncrementalSaveCmd	file_commands
 new	New	NewCmd	file_commands
 exit	Exit	ExitCmd	file_commands
 checkforupdates	CheckForUpdates	CheckForUpdatesCmd	file_commands

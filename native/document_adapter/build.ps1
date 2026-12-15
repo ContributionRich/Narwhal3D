@@ -116,4 +116,45 @@ try {
 Move-Item -LiteralPath $Temporary -Destination $Library -Force
 Select-String -LiteralPath $Log -Pattern 'adapter\.cpp.*(warning|error)' | ForEach-Object { Write-Host $_.Line }
 $FaultLabel = if ($Fault) { $Fault } else { 'none' }
-Write-Output "ADAPTER_LIBRARY $Library $(Hash $Library) fault=$FaultLabel"
+$LibraryHash = Hash $Library
+if (-not $Fault) {
+    $ClBanner = (& cmd.exe /d /c "call `"$Vcvars`" >nul && cl 2>&1" | Select-Object -First 1)
+    $Sys32 = Join-Path $env:SystemRoot 'System32'
+    $UcrtPath = Join-Path $Sys32 'ucrtbase.dll'
+    $VcruntimePath = Join-Path $Sys32 'vcruntime140.dll'
+    if (-not (Test-Path -LiteralPath $UcrtPath -PathType Leaf)) {
+        throw "cannot record CRT identity: missing $UcrtPath"
+    }
+    if (-not (Test-Path -LiteralPath $VcruntimePath -PathType Leaf)) {
+        throw "cannot record CRT identity: missing $VcruntimePath"
+    }
+    $UcrtHash = Hash $UcrtPath
+    $VcruntimeHash = Hash $VcruntimePath
+    $ReceiptPath = Join-Path $Out 'build.json'
+    $Receipt = [ordered]@{
+        schema        = 1
+        platform      = 'windows-x86_64'
+        target_triple = 'x86_64-pc-windows-msvc'
+        compiler      = [ordered]@{
+            msvc_cl_version = [string]$ClBanner
+        }
+        crt           = [ordered]@{
+            linkage             = 'dynamic-release (/MD)'
+            ucrtbase_sha256     = $UcrtHash
+            vcruntime140_sha256 = $VcruntimeHash
+        }
+        inputs        = [ordered]@{
+            rhino3dm_sdist_sha256 = $SdistSha256
+            source_sha256         = (Hash $Source)
+        }
+        library       = [ordered]@{
+            filename = '_narwhal_document_adapter.pyd'
+            size     = (Get-Item -LiteralPath $Library).Length
+            sha256   = $LibraryHash
+        }
+        fault         = 'none'
+    }
+    $Receipt | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $ReceiptPath -Encoding UTF8
+    Write-Output "ADAPTER_RECEIPT $ReceiptPath $(Hash $ReceiptPath)"
+}
+Write-Output "ADAPTER_LIBRARY $Library $LibraryHash fault=$FaultLabel"

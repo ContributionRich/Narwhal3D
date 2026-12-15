@@ -42,6 +42,24 @@ pub struct ObserverMutation {
 
 pub const MUTATIONS: &[ObserverMutation] = &[
     ObserverMutation {
+        label: "omit-master-key",
+        old: "const auto key = master_key(*geometry);\n                blob(output, key.data(), key.size());",
+        new: "u32(output, 0);",
+        case: "test_index_and_masters_carry_the_master_key_the_geometry_names",
+    },
+    ObserverMutation {
+        label: "master-key-case-sensitive",
+        old: "ON_wString::EqualOrdinal(entry.m_key, wanted, true)",
+        new: "ON_wString::EqualOrdinal(entry.m_key, wanted, false)",
+        case: "test_index_and_masters_carry_the_master_key_the_geometry_names",
+    },
+    ObserverMutation {
+        label: "masters-lists-everything",
+        old: "if (!seen.insert(id).second) continue;",
+        new: "if (!seen.insert(id).second) {}",
+        case: "test_index_and_masters_carry_the_master_key_the_geometry_names",
+    },
+    ObserverMutation {
         label: "omit-geometry",
         old: "archive(output, *geometry, raw, fast_crc);",
         new: "u32(output, 0);",

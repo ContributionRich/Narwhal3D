@@ -343,8 +343,29 @@ fn every_mutation_anchor_is_unique_in_shared_observer_cpp() {
     let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
     let source =
         fs::read_to_string(repo_root.join("native/document_observer/observer.cpp")).unwrap();
-    assert_eq!(MUTATIONS.len(), 13);
+    // The NWIDX02/master-binding variants are required by name, so they cannot be
+    // dropped by lowering a count.
+    for label in [
+        "omit-master-key",
+        "master-key-case-sensitive",
+        "masters-lists-everything",
+    ] {
+        assert!(
+            MUTATIONS.iter().any(|m| m.label == label
+                && m.case == "test_index_and_masters_carry_the_master_key_the_geometry_names"),
+            "missing master-binding mutation: {label}"
+        );
+    }
+    assert_eq!(MUTATIONS.len(), 16);
+    let host_suite =
+        fs::read_to_string(repo_root.join("spike/test_document_registry_observer.py")).unwrap();
     for m in MUTATIONS {
+        assert!(
+            host_suite.contains(&format!("def {}(", m.case)),
+            "mutation {} names a missing host case: {}",
+            m.label,
+            m.case
+        );
         assert_eq!(
             source.matches(m.old).count(),
             1,

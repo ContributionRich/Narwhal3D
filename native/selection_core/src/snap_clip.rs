@@ -6,12 +6,9 @@ fn lerp(a: [f64; 4], b: [f64; 4], t: f64) -> [f64; 4] {
     std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t)
 }
 
-fn clipped_segment(
-    a: [f64; 4],
-    b: [f64; 4],
-    width: f64,
-    height: f64,
-) -> Option<([f64; 2], [f64; 2], f64, f64, f64, f64)> {
+type ClippedSegment = ([f64; 2], [f64; 2], f64, f64, f64, f64);
+
+fn clipped_segment(a: [f64; 4], b: [f64; 4], width: f64, height: f64) -> Option<ClippedSegment> {
     if !a.iter().chain(b.iter()).all(|x| x.is_finite()) {
         return None;
     }

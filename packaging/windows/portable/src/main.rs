@@ -206,6 +206,15 @@ fn notice(title: &str, text: &str) {
 fn main() {
     // Offline verification is also available on Linux, without launching payloads.
     let args: Vec<_> = std::env::args_os().collect();
+    if args.len() >= 2 && args[1] == "release-orchestrate" {
+        match narwhal_portable_payload::portable_exe_orchestration::run(&args) {
+            Ok(()) => return,
+            Err(error) => {
+                eprintln!("portable release-orchestrate: {error}");
+                std::process::exit(2);
+            }
+        }
+    }
     if args.len() == 7 && args[1] == "--pack" {
         let result = args[5]
             .to_str()

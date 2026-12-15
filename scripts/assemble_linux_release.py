@@ -73,10 +73,14 @@ APPLICATION_CORE_EXPORTS = (
     "narwhal_load_jobs_abi", "narwhal_load_jobs_json",
     "narwhal_save_jobs_abi", "narwhal_save_jobs_json",
     "narwhal_runtime_hash_abi", "narwhal_runtime_hash_file_v1",
+    "narwhal_clipboard_envelope_abi", "narwhal_clipboard_envelope_json",
+    "narwhal_recent_files_abi", "narwhal_recent_files_json",
     # Native command sessions (native/command_core), linked into this library.
     "nc_abi_version", "nc_session_count", "nc_session_create",
     "nc_session_destroy", "nc_session_feed", "nc_session_resolve",
     "nc_session_claim", "nc_session_effect_names", "nc_session_effect_points",
+    "nc_session_polygon_state", "nc_session_set_cylinder_sticky",
+    "nc_session_preview_points",
     # Command catalog (#204): exports 10-14.
     "nc_catalog_configure", "nc_catalog_count", "nc_catalog_entry",
     "nc_catalog_resolve", "nc_catalog_alias",
@@ -135,12 +139,12 @@ RUNTIME_BUILD_EPOCH_KEY = "build_source_date_epoch"
 PATCH_INPUTS = (
     "blender_patches/apply_narwhal3d_branding.py",
     "blender_patches/apply_app_drawn.py",
-    "blender_patches/apply_cad_boundary_wires.py",
+    "blender_patches/boundary_wire_patcher.rs",
     "blender_patches/apply_deferred_first_present.py",
-    "blender_patches/apply_statusbar_height.py",
+    "blender_patches/apply_statusbar_height.rs",
     "blender_patches/narwhal3d_app_icon.svg",
     "blender_patches/narwhal3d_window_icons.json",
-    "blender_patches/apply_window_overlay.py",
+    "blender_patches/apply_window_overlay.rs",
     "blender_patches/apply_preclose.rs",
     "blender_patches/apply_host_core.rs",
     "blender_patches/apply_native_startup.rs",
@@ -659,6 +663,8 @@ def validate_native_components(
                                  f"narwhal_{job_kind}_jobs_abi", 1, occt_library_dir)
     application["runtime_hash_abi"] = probe_native_library_abi(
         directory / "libnarwhal_application_core.so", "narwhal_runtime_hash_abi", 1, occt_library_dir)
+    application["clipboard_envelope_abi"] = probe_native_library_abi(
+        directory / "libnarwhal_application_core.so", "narwhal_clipboard_envelope_abi", 1, occt_library_dir)
     application["exports"] = list(APPLICATION_CORE_EXPORTS)
     try:
         records["libnarwhal_pure_core.so"].update(probe_pure_core_parser(
@@ -847,6 +853,20 @@ def invoke_appimagetool(
     os.chmod(appimage, 0o755)
 
 
+def sdk_tool(action: str, build: Path, *extra: str) -> None:
+    """Transport only: Rust owns SDK pins, receipt/package hashes and export admission."""
+    command = [
+        "cargo", "run", "--offline", "--quiet", "--manifest-path",
+        str(ROOT / "native/source_tools/Cargo.toml"), "--target-dir",
+        str(ROOT / "artifacts/snapshot-packaging-target"), "--bin", "snapshot-package",
+        "--", action, str(build), *extra,
+    ]
+    try:
+        subprocess.run(command, check=True, timeout=120)
+    except (subprocess.SubprocessError, OSError) as exc:
+        raise ReleaseError(f"SDK source verification failed: {exc}") from exc
+
+
 def assemble(args: argparse.Namespace) -> tuple[Path, Path, Path]:
     if not VERSION_RE.fullmatch(args.version):
         raise ReleaseError("--version must contain only letters, digits, dots, underscores, and hyphens")
@@ -862,14 +882,10 @@ def assemble(args: argparse.Namespace) -> tuple[Path, Path, Path]:
     source_root = args.source_root.resolve()
     if args.sdk_source != "stock":
         raise ReleaseError("snapshot SDK is not release-qualified; packaging evidence does not authorize runtime publication")
-    from fetch_locked import sdk_tool, PackagingError
     runtime_dir = args.runtime_dir.resolve()
-    try:
-        sdk_tool("verify-stock", args.sdk_build.resolve(),
-                 str(runtime_dir / "5.2/python/lib/python3.13/site-packages"),
-                 str(runtime_dir / "5.2/python/bin/python3.13"))
-    except PackagingError as exc:
-        raise ReleaseError(str(exc)) from exc
+    sdk_tool("verify-stock", args.sdk_build.resolve(),
+             str(runtime_dir / "5.2/python/lib/python3.13/site-packages"),
+             str(runtime_dir / "5.2/python/bin/python3.13"))
     appimagetool = args.appimagetool.resolve()
     appimage_runtime = args.appimage_runtime.resolve()
     output_dir = args.output_dir.resolve()

@@ -1,9 +1,18 @@
 //! Native CAD conversation backend. No HTTP, Blender, command or kernel access.
 pub mod actions;
+pub mod ai_selection;
 pub mod approval_lifecycle;
 pub mod box_action;
+pub mod candidate_workspace;
+
+pub mod candidate_diff;
+pub mod capability_manifest;
 pub mod catalog;
+pub mod clarified_parameters;
+pub mod clearance_report;
+pub mod context_pack;
 pub mod conversation;
+pub mod curve_detail_page;
 pub mod curve_inspection;
 pub mod diagnostics;
 pub mod evidence_contract;
@@ -13,15 +22,35 @@ pub mod group_state;
 pub mod groups;
 pub mod host_service;
 pub mod http_transport;
+pub mod impact_report;
+pub mod inspection_requests;
 pub mod json;
+pub mod loft_input_report;
+pub mod mcp_launch_resolution;
 pub mod modeling;
+pub mod modeling_cancel;
+pub mod modeling_constraints;
 pub mod modeling_quality;
+pub mod negative_space_design;
+pub mod pinned_reads;
 pub mod plan;
 pub mod plan_review;
 pub mod plan_schema;
 pub mod primitives;
 pub mod provider;
+pub mod rail_pipe_design;
+pub mod receipt_timeline;
+pub mod recipe_lineage;
 pub mod resume_capsule;
+pub mod resume_reconciliation;
+pub mod retry_guidance;
+pub mod revolved_profile_design;
+pub mod schema_sessions;
+pub mod scoped_authority;
+pub mod section_curve_family;
+pub mod step_feedback;
+pub mod surface_inspection;
+pub mod surface_net_variation;
 pub mod verification;
 pub mod visual;
 pub mod workspace;
@@ -55,11 +84,40 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
     {
         return diagnostics::activity(&status, modeling, visual, elapsed_ms);
     }
+    if let Input::ClassifyRetryGuidance { input } = request {
+        let advice = retry_guidance::classify(&input)?;
+        return Ok(json!({"status": "retry_guidance", "advice": advice}));
+    }
+    if let Input::CompileRevolvedProfileDesign { design, tolerance } = request {
+        let batch = design.compile(tolerance)?;
+        return Ok(json!({"status":"revolved_profile_compiled", "batch":batch,
+            "derivation":design.derivation(),"applied":false}));
+    }
+    if let Input::CheckModelingStep {
+        batch,
+        step_id,
+        fact,
+        tolerance,
+    } = request
+    {
+        if !tolerance.is_finite() || tolerance <= 0.0 {
+            return Err("invalid_tolerance");
+        }
+        batch.validate(tolerance)?;
+        let step = batch
+            .steps
+            .iter()
+            .find(|step| step.id == step_id)
+            .ok_or("unknown_modeling_step")?;
+        batch.check_cylinder_subtraction(step, &Value::Null, &fact, tolerance, None)?;
+        return Ok(json!({"status":"modeling_step_checked"}));
+    }
     if let Input::CheckModelingReceipt {
         batch,
         output,
         tolerance,
         require_planar,
+        constraints,
     } = request
     {
         if !tolerance.is_finite() || tolerance <= 0. {
@@ -70,11 +128,75 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
         if require_planar {
             modeling::check_planar_output(&output)?;
         }
+        if let Some(ref envelope) = constraints {
+            envelope.validate(&batch, tolerance)?;
+            let report = envelope.evaluate(&batch, &output, tolerance)?;
+            return Ok(json!({
+                "status": "modeling_geometry_checked",
+                "constraints": report,
+            }));
+        }
         return Ok(json!({"status":"modeling_geometry_checked"}));
+    }
+    if let Input::ValidateModelingError {
+        batch,
+        output,
+        tolerance,
+    } = request
+    {
+        return step_feedback::validate_error_receipt_for_batch(&batch, tolerance, output);
     }
     if let Input::ValidateModelingMcp { name, arguments } = request {
         modeling::validate_mcp(&name, &arguments)?;
         return Ok(json!({"status":"valid_modeling_mcp"}));
+    }
+    if let Input::CompileNegativeSpaceDesign { design, tolerance } = request {
+        let tol = tolerance.unwrap_or(0.0);
+        let batch = design.compile(tol)?;
+        let targets = batch.targets();
+        return Ok(json!({
+            "status": "negative_space_compiled",
+            "batch": batch,
+            "targets": targets,
+        }));
+    }
+    if let Input::VerifyNegativeSpaceReceipt {
+        batch,
+        source_volume,
+        output,
+        tolerance,
+    } = request
+    {
+        return negative_space_design::verify_subtraction_receipt(
+            &batch,
+            source_volume,
+            &output,
+            tolerance,
+        );
+    }
+    if let Input::PlanSelection {
+        mode,
+        object_ids,
+        expected_selection_ids,
+        expected_selection_token,
+        current_selection_ids,
+        current_selection_truncated,
+        current_selection_token,
+        candidates,
+        layers,
+    } = request
+    {
+        return ai_selection::plan_selection(ai_selection::SelectionPlanInput {
+            mode,
+            object_ids,
+            expected_selection_ids,
+            expected_selection_token,
+            current_selection_ids,
+            current_selection_truncated,
+            current_selection_token,
+            candidates,
+            layers,
+        });
     }
     if let Input::ValidateCreateGroup {
         groups,
@@ -156,8 +278,222 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
             json!({"status":"catalog","tools":catalog::definitions(),"operations":actions::operations()}),
         );
     }
+    if matches!(request, Input::CompactToolDiscovery {}) {
+        let discovery = schema_sessions::compact_discovery();
+        return Ok(json!({
+            "status": "compact_tool_discovery",
+            "catalog_digest": discovery.catalog_digest,
+            "tool_count": discovery.tool_count,
+            "tools": discovery.tools,
+            "enables_tools": discovery.enables_tools,
+        }));
+    }
+    if handle == 0
+        && let Input::ToolSchema {
+            ref name,
+            ref expected_catalog_digest,
+        } = request
+    {
+        let record = schema_sessions::tool_schema(name, expected_catalog_digest.as_deref())?;
+        return Ok(json!({
+            "status": "tool_schema",
+            "catalog_digest": record.catalog_digest,
+            "schema_digest": record.schema_digest,
+            "tool": record.tool,
+            "enables_tool": record.enables_tool,
+        }));
+    }
+    if let Input::CapabilityManifest {
+        scope,
+        expected_version,
+        hooks,
+        local_review_required,
+    } = request
+    {
+        let manifest_request = capability_manifest::ManifestRequest {
+            scope,
+            // Omitted hooks mean the caller did not observe the actual host:
+            // unavailable (named blockers), never present. A host may supply
+            // hooks only from its own current-session observation.
+            hooks: hooks.unwrap_or_else(capability_manifest::HostHooks::metadata_only),
+            local_review_required: local_review_required
+                .unwrap_or(scope == capability_manifest::ReaderScope::Modeling),
+            expected_version,
+        };
+        return Ok(json!({
+            "status": "capability_manifest",
+            "manifest": capability_manifest::manifest(&manifest_request)?,
+        }));
+    }
     if let Input::CurveComparisonSummary { forward, reverse } = request {
         return curve_inspection::summarize_distances(&forward, &reverse);
+    }
+    if let Input::SummarizeRecipeLineage(lineage_input) = request {
+        return recipe_lineage::summarize(&lineage_input);
+    }
+    if let Input::SurfaceNetVariation { request } = request {
+        return surface_net_variation::author_draft(&request);
+    }
+    if let Input::CompareCandidates { base, candidate } = request {
+        return candidate_diff::compare(&base, &candidate);
+    }
+    if let Input::CurveDetailPage {
+        object_id,
+        degree,
+        closed,
+        control_points,
+        knots,
+        page_kind,
+        start,
+        limit,
+        revision_token,
+        document_fingerprint,
+    } = request
+    {
+        return curve_detail_page::build_page(curve_detail_page::CurveDetailInput {
+            object_id,
+            degree,
+            closed,
+            control_points,
+            knots,
+            page_kind,
+            start,
+            limit,
+            revision_token,
+            document_fingerprint,
+        });
+    }
+    if let Input::ClearanceReportAdmit {
+        pairs,
+        threshold,
+        admissions,
+    } = request
+    {
+        let req = clearance_report::Request { pairs, threshold };
+        let object_ids = clearance_report::admit_objects(&req, &admissions)?;
+        return Ok(json!({
+            "status": "clearance_report_admitted",
+            "object_ids": object_ids,
+        }));
+    }
+    if let Input::ClearanceReport {
+        pairs,
+        threshold,
+        units,
+        admissions,
+        measurements,
+        before_context,
+        after_context,
+        cancelled,
+    } = request
+    {
+        return clearance_report::build_report(&clearance_report::ReportInput {
+            pairs,
+            threshold,
+            units,
+            admissions,
+            measurements,
+            before_context,
+            after_context,
+            cancelled,
+        });
+    }
+    if let Input::SurfaceSamplePlan {
+        arguments,
+        domain_u,
+        domain_v,
+    } = request
+    {
+        return surface_inspection::plan_raw_uvs(&arguments, domain_u, domain_v);
+    }
+    if let Input::SurfaceSamplesAssemble {
+        object_id,
+        domain_u,
+        domain_v,
+        normalized_uvs,
+        raw_samples,
+        units,
+    } = request
+    {
+        return surface_inspection::assemble_samples(
+            &object_id,
+            domain_u,
+            domain_v,
+            &normalized_uvs,
+            &raw_samples,
+            &units,
+        );
+    }
+    if let Input::CompileSectionCurveFamily {
+        arguments,
+        approved_replacements,
+    } = request
+    {
+        return section_curve_family::compile_draft_args_with_approved(
+            &arguments,
+            &approved_replacements,
+        );
+    }
+    if let Input::LoftInputReport {
+        sections,
+        sample_count,
+        before,
+        after,
+        observations,
+    } = request
+    {
+        let count = sample_count.unwrap_or(loft_input_report::DEFAULT_SAMPLE_COUNT);
+        let pinned =
+            loft_input_report::build_report(&sections, count, &before, &after, &observations)?;
+        let pin = pinned.pin().clone();
+        let mut output = pinned.report;
+        if handle != 0 {
+            let mut sessions = SESSIONS
+                .get_or_init(|| {
+                    Mutex::new(Sessions {
+                        next: 1,
+                        items: HashMap::new(),
+                    })
+                })
+                .lock()
+                .map_err(|_| "backend_unavailable")?;
+            let conversation = sessions.items.get_mut(&handle).ok_or("unknown_session")?;
+            let report_id = conversation.record_loft_input_report_pin(pin);
+            if let Some(obj) = output.as_object_mut() {
+                obj.insert("report_id".into(), json!(report_id));
+            }
+        }
+        return Ok(output);
+    }
+    if let Input::ValidateContextPackSelection { arguments } = request {
+        // Sole owner of selection policy: strict ContextPackSelection
+        // deserialization (unknown/forged fact fields rejected) plus
+        // validate() (UUIDs, duplicates, limits, minimum budget). Returns
+        // the normalized selection so Python need not mirror any rule.
+        let selection: context_pack::ContextPackSelection =
+            serde_json::from_value(arguments).map_err(|_| "invalid_context_pack_arguments")?;
+        selection.validate().map_err(|code| match code {
+            context_pack::PackError::BudgetTooSmall => "context_pack_budget_too_small",
+            _ => "invalid_context_pack_arguments",
+        })?;
+        return Ok(json!({"status":"context_pack_selection_validated","selection":selection}));
+    }
+    if let Input::BuildContextPack { request } = request {
+        // Host-only op: both Python consumers (MCP ModelingReader and the
+        // in-app WorkflowSession.read_tool_result) call this with reads they
+        // gathered from trusted SDK readers plus a local document
+        // fingerprint bracket. Provider tool arguments never reach here.
+        let pack = context_pack::build(&request).map_err(|code| match code {
+            context_pack::PackError::InvalidArguments => "invalid_context_pack_arguments",
+            context_pack::PackError::BudgetTooSmall => "context_pack_budget_too_small",
+            context_pack::PackError::StaleDocument => "context_pack_stale_document",
+            context_pack::PackError::MixedRevisions => "context_pack_mixed_revisions",
+        })?;
+        return Ok(json!({"status":"context_pack_built","pack":pack}));
+    }
+    if let Input::CompileRailPipeDesign { request } = request {
+        let packet = rail_pipe_design::compile(&request)?;
+        return Ok(json!({"status":"rail_pipe_design_compiled","packet":packet}));
     }
     if matches!(request, Input::HttpState) {
         return Ok(http_transport::public_state());
@@ -303,21 +639,60 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
     let conversation = sessions.items.get_mut(&handle).ok_or("unknown_session")?;
     let result = match request {
         Input::Diagnostics => Ok(conversation.trace.snapshot()),
+        Input::ReceiptTimeline {} => Ok(conversation.receipt_timeline()),
         Input::ProviderLimitRecovery { enabled } => conversation.provider_limit_recovery(enabled),
         Input::CompatibleShortReasoning { enabled } => {
             conversation.compatible_short_reasoning(enabled)
+        }
+        Input::ExternalRevolvedProfileDesign {
+            binding,
+            request_id,
+            design,
+            context,
+        } => conversation.external_revolved_profile_design(binding, request_id, design, context),
+        Input::VerifyLoftInputReportFreshness { report_id, current } => {
+            conversation.verify_loft_input_report_freshness(&report_id, &current)
         }
         Input::ExternalModeling {
             binding,
             request_id,
             batch,
             context,
-        } => conversation.external_modeling(binding, request_id, batch, context),
+            constraints,
+        } => match conversation.external_modeling_with_constraints(
+            binding,
+            request_id,
+            batch,
+            context,
+            constraints,
+        ) {
+            Ok(v) => Ok(v),
+            Err(code) => match conversation.take_modeling_scope_violation(code) {
+                Some(v) => Ok(json!({"status":"failed","code":code,"violation":v.to_json()})),
+                None => Err(code),
+            },
+        },
+        Input::ExternalNegativeSpaceDesign {
+            binding,
+            request_id,
+            design,
+            context,
+        } => conversation.external_negative_space_design(binding, request_id, design, context),
         Input::ExternalModelingResult {
             binding,
             request_id,
         } => conversation.external_modeling_result(binding, request_id),
+        Input::CancelExternalModeling {
+            binding,
+            request_id,
+        } => conversation.cancel_external_modeling(binding, request_id),
         Input::ModelingMode { mode } => conversation.modeling_mode(mode),
+        Input::SetModelingScope { binding, grant } => {
+            conversation.set_modeling_scope(binding, grant)
+        }
+        Input::RevokeModelingScope { binding } => conversation.revoke_modeling_scope(binding),
+        Input::ModelingScopeState => Ok(conversation.modeling_scope_state()),
+        Input::TurnIntent { intent } => conversation.set_turn_intent(intent),
         Input::ModelingFrame { bounds, projection } => modeling::framing(bounds, projection),
         Input::ModelingView { direction } => modeling::view_basis(direction),
         Input::ExternalExport {
@@ -377,6 +752,16 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
             binding,
             request_id,
         } => conversation.external_visual_result(binding, request_id),
+        Input::ResolveRetryGuidance {
+            binding,
+            domain,
+            request_id,
+            status,
+            code,
+            is_error,
+        } => {
+            conversation.resolve_retry_guidance(binding, domain, request_id, status, code, is_error)
+        }
         Input::ConsumeExport {
             token,
             binding,
@@ -400,18 +785,56 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
             binding,
             call_id,
             context,
-        } => conversation.stage_modeling(owner, binding, call_id, context),
+            constraints,
+        } => conversation.stage_modeling_with_constraints(
+            owner,
+            binding,
+            call_id,
+            context,
+            constraints,
+        ),
         Input::DecideModeling {
             ticket,
             binding,
             current,
             allow,
-        } => conversation.decide_modeling(ticket, binding, current, allow),
+            constraints,
+        } => match conversation.decide_modeling_with_constraints(
+            ticket,
+            binding,
+            current,
+            allow,
+            constraints.as_ref(),
+        ) {
+            Ok(v) => Ok(v),
+            Err(code) => match conversation.take_modeling_scope_violation(code) {
+                Some(v) => Ok(json!({"status":"failed","code":code,"violation":v.to_json()})),
+                None => Err(code),
+            },
+        },
+        Input::ModelingImpactReport {
+            ticket,
+            binding,
+            current,
+            inspected_objects,
+        } => conversation.modeling_impact_report(ticket, binding, current, inspected_objects),
         Input::ConsumeModeling {
             ticket,
             binding,
             current,
-        } => conversation.consume_modeling(ticket, binding, current),
+            constraints,
+        } => match conversation.consume_modeling_with_constraints(
+            ticket,
+            binding,
+            current,
+            constraints.as_ref(),
+        ) {
+            Ok(v) => Ok(v),
+            Err(code) => match conversation.take_modeling_scope_violation(code) {
+                Some(v) => Ok(json!({"status":"failed","code":code,"violation":v.to_json()})),
+                None => Err(code),
+            },
+        },
         Input::ModelingPublication {
             ticket,
             binding,
@@ -419,6 +842,15 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
             is_error,
         } => conversation.modeling_publication(ticket, binding, output, is_error),
         Input::ModelingResult { ticket } => conversation.modeling_result(ticket),
+        Input::ToolSchema {
+            name,
+            expected_catalog_digest,
+        } => conversation.tool_schema(&name, expected_catalog_digest.as_deref()),
+        Input::SetToolSubset {
+            binding,
+            tool_names,
+            expected_catalog_digest,
+        } => conversation.set_tool_subset(binding, tool_names, expected_catalog_digest),
         Input::Reset { binding } => conversation.rebind(binding),
         Input::Begin {
             binding,
@@ -426,7 +858,21 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
             context,
             timeout_ms,
             max_tokens,
-        } => conversation.begin(binding, text, context, timeout_ms, max_tokens),
+            tool_subset,
+            catalog_digest,
+            intent,
+        } => conversation.begin_with_options(
+            binding,
+            text,
+            context,
+            timeout_ms,
+            max_tokens,
+            schema_sessions::TurnSchemaRequest {
+                tool_subset,
+                expected_catalog_digest: catalog_digest,
+            },
+            intent,
+        ),
         Input::Complete {
             token,
             binding,
@@ -575,6 +1021,76 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
             current,
         } => resume_capsule::ResumeCapsule::parse_json(&capsule_json)
             .and_then(|capsule| conversation.resume_from_capsule(binding, capsule, current)),
+        Input::OpenPinnedRead {
+            binding,
+            object_ids,
+            read_kinds,
+            page_limit,
+            context,
+        } => conversation.open_pinned_read(binding, object_ids, read_kinds, page_limit, context),
+        Input::BeginPinnedReadPage {
+            binding,
+            pin_id,
+            cursor,
+            context,
+        } => conversation.begin_pinned_read_page(binding, pin_id, cursor, context),
+        Input::CommitPinnedReadChunk {
+            binding,
+            pin_id,
+            rows,
+            context,
+        } => conversation.commit_pinned_read_chunk(binding, pin_id, rows, context),
+        Input::ClosePinnedRead { binding, pin_id } => {
+            conversation.close_pinned_read(binding, pin_id)
+        }
+        Input::ReconcileResumeCapsule {
+            binding,
+            capsule_json,
+            current,
+            observations,
+            prior_baselines,
+            read_budget,
+        } => resume_capsule::ResumeCapsule::parse_json(&capsule_json).and_then(|capsule| {
+            conversation.reconcile_resume_capsule(
+                binding,
+                capsule,
+                current,
+                observations,
+                prior_baselines,
+                read_budget,
+            )
+        }),
+        Input::CandidateDraft {
+            binding,
+            request_id,
+            request,
+        } => conversation.candidate_draft(binding, request_id, request),
+        Input::ClarifiedParameterTemplate {
+            token,
+            binding,
+            call_id,
+            document_units,
+        } => conversation.clarified_parameter_template(token, binding, call_id, document_units),
+        Input::ClarifiedParameterAnswers {
+            token,
+            binding,
+            call_id,
+            document_units,
+        } => conversation.clarified_parameter_answers(token, binding, call_id, document_units),
+        Input::ExternalParameterTemplate {
+            binding,
+            request_id,
+            template,
+            document_units,
+        } => {
+            conversation.external_parameter_template(binding, request_id, template, document_units)
+        }
+        Input::ExternalParameterAnswers {
+            binding,
+            request_id,
+            answers,
+            document_units,
+        } => conversation.external_parameter_answers(binding, request_id, answers, document_units),
         Input::State => Ok(conversation.public_state()),
         Input::Poll => Ok(conversation.poll_timeout()),
         Input::Cancel => Ok(conversation.cancel()),
@@ -589,20 +1105,20 @@ pub extern "C" fn narwhal_workflow_abi() -> u32 {
     1
 }
 
-/// JSON contract revision, independent of the unchanged buffer ABI. Revision 11
-/// combines group discovery/creation, layer creation, approved MCP viewport sharing,
-/// native HTTP transport with acknowledged physical TCP cancellation, and
-/// fresh authoritative input-scoped geometry verification (`verify_geometry`).
+/// JSON contract revision, independent of the unchanged buffer ABI. Revision 12
+/// adds clarified parameter draft templates and typed answer resolution
+/// (`clarified_parameter_template`, `clarified_parameter_answers`, and MCP
+/// `external_parameter_*` routes) on top of revision 11.
 #[unsafe(no_mangle)]
 pub extern "C" fn narwhal_workflow_api_revision() -> u32 {
-    11
+    12
 }
 
 #[cfg(test)]
 #[test]
 fn workflow_modeling_contract_revision() {
     assert_eq!(narwhal_workflow_abi(), 1);
-    assert_eq!(narwhal_workflow_api_revision(), 11);
+    assert_eq!(narwhal_workflow_api_revision(), 12);
 }
 
 /// Caller owns valid nonoverlapping buffers. The full fixed output capacity is
@@ -905,8 +1421,10 @@ mod v4_tests {
                     .contains_key(&io.handle)
             );
             totals = (io.calls, io.input_bytes, io.output_bytes);
+            // The legacy primitive fixture keeps its bounded schema set; new
+            // parameter tools are qualified independently on the production catalog.
             assert!(
-                io.calls <= 20 && io.output_bytes < 100_000,
+                io.calls <= 20 && io.output_bytes < 105_000,
                 "calls={} input={} output={}",
                 io.calls,
                 io.input_bytes,

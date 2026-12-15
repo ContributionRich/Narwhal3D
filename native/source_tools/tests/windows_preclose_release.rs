@@ -27,7 +27,7 @@ fn admit(script: &str) -> Result<(), &'static str> {
         "if ($Check) { $PrecloseArguments += '--check' }",
         "Run-Native $PrecloseTool $PrecloseArguments",
         "\nInvoke-PreclosePatch\n",
-        "\nInvoke-PreclosePatch -Check\n$ProvenanceArguments",
+        "\nInvoke-PreclosePatch -Check\n",
         "b'narwhal_defer_close', b'narwhal_close_requested'",
         "for name in ('narwhal_defer_close', 'narwhal_close_requested'):",
         "require(name in bpy.types.WindowManager.bl_rna.properties",
@@ -44,13 +44,21 @@ fn admit(script: &str) -> Result<(), &'static str> {
         .find("$RuntimeBuildRunner =")
         .ok_or("runtime build runner")?;
     let check = script.find("\nInvoke-PreclosePatch -Check\n").unwrap();
+    let provenance = script
+        .find("$ProvenanceArguments =")
+        .ok_or("provenance arguments")?;
     let resume = script
         .find("'require current compiled runtime before resuming packaging'")
         .ok_or("resume admission")?;
     let record = script
         .find("$RecordArguments =")
         .ok_or("record admission")?;
-    if !(patch < compile && compile < check && check < resume && resume < record) {
+    if !(patch < compile
+        && compile < check
+        && check < provenance
+        && provenance < resume
+        && resume < record)
+    {
         return Err("patch/build/check/record order");
     }
     Ok(())

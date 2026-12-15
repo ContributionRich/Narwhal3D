@@ -44,6 +44,63 @@ class DiagnosticTests(unittest.TestCase):
             self.assertIn(required, command)
         self.assertEqual(launch.call_args.kwargs["timeout"], 360)
 
+    def test_malformed_rpc_results_fail_closed(self):
+        def with_result(result, call, *args):
+            with patch.object(b.source_tools, "ui_asset_admission", return_value=result):
+                with self.assertRaises(ValueError):
+                    call(*args)
+
+        # Well-formed results pass through unchanged.
+        with patch.object(b.source_tools, "ui_asset_admission", return_value={"ok": True}):
+            self.assertEqual(b.safe_name("a/b.png"), "a/b.png")
+        with patch.object(b.source_tools, "ui_asset_admission", return_value=b"bytes"):
+            self.assertEqual(b.read_input(ROOT, "a.png"), b"bytes")
+        with patch.object(b.source_tools, "ui_asset_admission",
+                          return_value={"ok": True, "assets": {"a.png": b"x"}}):
+            self.assertEqual(b.asset_inventory(ROOT), {"a.png": b"x"})
+        with patch.object(b.source_tools, "ui_asset_admission",
+                          return_value={"ok": True, "destination": "assets/branding/f.png"}):
+            self.assertEqual(b.asset_destination("launch/f.png"), "assets/branding/f.png")
+        with patch.object(b.source_tools, "ui_asset_admission",
+                          return_value={"ok": True, "names": ["a.png", "b/c.svg"]}):
+            self.assertEqual(b.safe_names(["a.png", "b/c.svg"]), ["a.png", "b/c.svg"])
+        # Malformed shapes raise ValueError, never KeyError/TypeError leaks.
+        for result in (None, "ok", {}, {"ok": False}, {"ok": "true"}, {"assets": {}}):
+            with_result(result, b.safe_name, "a/b.png")
+        for result in (None, "text", 123, {"ok": True}, {"$bytes": "eA=="}):
+            with_result(result, b.read_input, ROOT, "a.png")
+        for result in (None, {}, {"ok": True}, {"ok": True, "assets": []},
+                       {"ok": True, "assets": {"a.png": "text"}},
+                       {"ok": False, "assets": {}}, {"assets": {"a.png": b"x"}}):
+            with_result(result, b.asset_inventory, ROOT)
+        for result in (None, {}, {"ok": True}, {"ok": True, "destination": 123},
+                       {"ok": True, "destination": ""}, {"destination": "assets/x"}):
+            with_result(result, b.asset_destination, "launch/f.png")
+        for result in (None, "ok", {}, {"ok": False}, {"ok": True}, {"ok": True, "names": "a"},
+                       {"ok": True, "names": ["a.png"]}, {"ok": True, "names": ["a.png", 5]}):
+            with_result(result, b.safe_names, ["a.png", "b/c.svg"])
+        # Transport decoding rejects malformed $bytes/$set/$tuple packets.
+        for bad in ({"$bytes": 123}, {"$bytes": "not!base64"}, {"$set": "x"}, {"$tuple": "x"}):
+            with self.assertRaises(b.source_tools.AuditError):
+                b.source_tools._decode(bad)
+
+    def test_safe_names_sends_one_rpc_for_bulk_input(self):
+        calls = []
+
+        def fake(kind, **arguments):
+            calls.append(kind)
+            if kind == "safe_names":
+                return {"ok": True, "names": list(arguments["names"])}
+            return {"ok": True}
+
+        names = [f"narwhal3d/icons/icon{i}.png" for i in range(2635)]
+        with patch.object(b.source_tools, "ui_asset_admission", side_effect=fake):
+            self.assertEqual(b.safe_names(names), names)
+        # One batched request for the whole bulk input, never one process per
+        # name. A regression to the per-name scalar loop records 2635 calls here.
+        self.assertEqual(len(calls), 1, f"expected 1 batched RPC, got {len(calls)}")
+        self.assertEqual(calls[:1], ["safe_names"], "the batched RPC must be kind safe_names")
+
     def test_missing_entry_never_formats_inventory(self):
         class UnprintableInventory(dict):
             formatted = False
@@ -108,8 +165,9 @@ class BundleTests(unittest.TestCase):
             for name in sorted(expected):
                 require_key(self, name, self.assets)
         require_key(self, "native/welcome/src/main.rs", self.sources)
-        for name in (*self.sources, *self.assets):
-            b.safe_name(name)
+        names = [*self.sources, *self.assets]
+        admitted = b.safe_names(names)
+        self.assertEqual(len(admitted), len(names))
         # ICON_SOURCES values name original artwork, not runtime files (e.g.
         # fin.png -> narwhal-fin.png). Use the same resolved inventory as the UI.
         spec = importlib.util.spec_from_file_location("bundle_toolbar_data", ROOT / "narwhal3d/toolbar_data.py")
@@ -122,6 +180,15 @@ class BundleTests(unittest.TestCase):
                   if isinstance(n, ast.Constant) and isinstance(n.value, str) and n.value.endswith(".png")}
         for value in values:
             require_key(self, "narwhal3d/icons/" + value, self.assets)
+
+    def test_real_safe_names_bulk_unsafe_is_atomic(self):
+        names = [f"narwhal3d/icons/icon{i}.png" for i in range(64)]
+        self.assertEqual(b.safe_names(names), names)
+        # One unsafe name anywhere in the bulk refuses the entire batch: the
+        # call raises and no partial admission is ever returned.
+        with self.assertRaises(ValueError) as failure:
+            b.safe_names([*names, "../escape"])
+        self.assertIn("../escape", str(failure.exception))
 
     def test_new_imported_picker_automatically_included_and_missing_import_fails(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -204,6 +271,20 @@ class BundleTests(unittest.TestCase):
                     b.validate_zip(path, stage)
             b.make_zip(path, stage)
 
+    def test_rust_zip_actions_fail_closed_without_taking_over_production_zip(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            stage = Path(tmp) / "stage"
+            stage.mkdir()
+            path = Path(tmp) / "bundle.zip"
+            for action in ("validate_zip", "make_zip"):
+                with self.subTest(action=action), self.assertRaisesRegex(ValueError, "pending T10"):
+                    b._ui_offline_rpc(action, stage=str(stage), zip=str(path))
+                self.assertFalse(path.exists(), f"{action} must not create an archive")
+            # The retained Python caller still owns real ZIP controls.
+            self.fixture(stage)
+            b.make_zip(path, stage)
+            b.validate_zip(path, stage)
+
     def test_paths_and_symlinks_fail_closed(self):
         for name in ("../escape", "/absolute", "a/../../escape", "a\\b", "C:/escape", "a//b",
                      "More_" + "Data/private.png", "source/vendor/font.woff2", "bug_" + "reports/BUG_REPORTS.md",
@@ -285,7 +366,13 @@ if __name__ == "__main__":
         result = subprocess.run([*memory_bound.prefix(
                                      "768M", scope=False, properties=(
                                          "TasksMax=16", "RuntimeMaxSec=60", "TimeoutStopSec=2",
-                                         "KillMode=control-group", "WorkingDirectory=" + str(ROOT))),
+                                         "KillMode=control-group", "WorkingDirectory=" + str(ROOT),
+                                         # A --wait service gets the user manager's environment, not
+                                         # ours: source_tools needs the caller's cargo and its private
+                                         # build cache (gate31 preflight, MEASURED).
+                                         "Environment=PATH=" + os.environ.get("PATH", ""),
+                                         *(["Environment=XDG_CACHE_HOME=" + os.environ["XDG_CACHE_HOME"]]
+                                           if os.environ.get("XDG_CACHE_HOME") else []))),
                                  sys.executable, "-B", str(Path(__file__).resolve()),
                                  "--under-cap", *sys.argv[1:]], timeout=70)
         raise SystemExit(result.returncode)

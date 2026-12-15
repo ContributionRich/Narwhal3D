@@ -134,11 +134,11 @@ fn catalog_abi_contract() {
         assert_eq!(out.record.command, 0);
     }
     let mut out = Out::new(64);
-    assert_eq!(unsafe { nc_catalog_entry(194, &mut out.record) }, NOT_FOUND);
+    assert_eq!(unsafe { nc_catalog_entry(200, &mut out.record) }, NOT_FOUND);
 
     // Resolution follows the Rust resolver; nothing matched is NOT_FOUND.
     let (status, out) = resolve("m");
-    assert_eq!((status, out.key(), out.record.index), (OK, "move", 33));
+    assert_eq!((status, out.key(), out.record.index), (OK, "move", 34));
     assert_eq!(out.record.provider, 0);
     assert_eq!(resolve("bxo").0, NOT_FOUND);
     assert_eq!(resolve("").0, NOT_FOUND);
@@ -170,6 +170,21 @@ fn catalog_abi_contract() {
     assert_eq!(
         (out.record.executor, out.record.command),
         (EXECUTOR_NATIVE, 13)
+    );
+    let (_, out) = resolve("polygon");
+    assert_eq!(
+        (out.record.executor, out.record.command),
+        (EXECUTOR_NATIVE, 19)
+    );
+    let (_, out) = resolve("box");
+    assert_eq!(
+        (out.record.executor, out.record.command),
+        (EXECUTOR_NATIVE, 14)
+    );
+    let (_, out) = resolve("cylinder");
+    assert_eq!(
+        (out.record.executor, out.record.command),
+        (EXECUTOR_NATIVE, 15)
     );
     // A command command_core does not implement stays the host's.
     let (_, out) = resolve("polyline");
@@ -342,13 +357,13 @@ fn the_reported_registration_order_is_the_listing_order() {
     // spike/test_export_cmd.py's measured order: Export first, then the rest.
     assert_eq!(configure(0, &[6, 1, 2, 3, 4, 5, 7, 8]), OK);
     let mut out = Out::new(64);
-    assert_eq!(unsafe { nc_catalog_entry(171, &mut out.record) }, OK);
+    assert_eq!(unsafe { nc_catalog_entry(175, &mut out.record) }, OK);
     assert_eq!(
         (out.key(), out.record.provider),
         ("export", PROVIDER_EXPORT)
     );
-    assert_eq!(unsafe { nc_catalog_entry(172, &mut out.record) }, OK);
+    assert_eq!(unsafe { nc_catalog_entry(176, &mut out.record) }, OK);
     assert_eq!(out.key(), "import");
-    assert_eq!(nc_catalog_count(), 194);
+    assert_eq!(nc_catalog_count(), 200);
     assert_eq!(configure(0, &ALL), OK);
 }

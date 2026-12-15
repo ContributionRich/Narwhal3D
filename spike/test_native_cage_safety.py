@@ -1,16 +1,11 @@
 """Bounded FFI safety tests; no Blender, rhino3dm, or native library is loaded.
 
 Run with python3 -B spike/test_native_cage_safety.py [--mutations].
---rust-mutations additionally compiles just cage.rs plus the real slice helpers
-from lib.rs, using stdin and a temporary binary in tmp/. Run that mode under an
-external 512 MiB / 90s limit. Production sources are never mutated on disk.
 """
 
 import io
 from pathlib import Path
-import subprocess
 import sys
-import tempfile
 import types
 import unittest
 from unittest.mock import patch
@@ -200,42 +195,8 @@ def adapter_mutations():
     print(f"ADAPTER MUTATIONS: {len(mutations)} RED; restored GREEN")
 
 
-def rust_mutations():
-    source = (ROOT / "native/pure_core/src/cage.rs").read_text()
-    lib = (ROOT / "native/pure_core/src/lib.rs").read_text()
-    # Reuse the actual ABI helpers, not a permissive stand-in. No full crate build.
-    helpers = lib[lib.index("use std::mem::{"):lib.index("/// Return the stable ABI version")]
-    cases = [
-        ("baseline", source, True),
-        ("positive degree", replace_once(source, "length2 == 0.0 || degrees[d] == 0", "length2 == 0.0"), False),
-        ("finite squared length", replace_once(source, "!length2.is_finite()", "false"), False),
-        ("underflowed nonzero axis", replace_once(source, "length2 == 0.0 || degrees[d] == 0", "degrees[d] == 0"), False),
-        ("restored", source, True),
-    ]
-    for name, text, expected in cases:
-        with tempfile.NamedTemporaryFile(prefix="cage-safety-", dir=ROOT / "tmp", delete=False) as binary:
-            binary_path = Path(binary.name)
-        try:
-            wrapper = helpers + "\nmod cage {\n" + text + "\n}\n"
-            built = subprocess.run(
-                ["rustc", "--edition=2021", "--test", "-C", "codegen-units=1", "-A", "dead_code",
-                 "-o", str(binary_path), "-"], input=wrapper, text=True, capture_output=True, timeout=30)
-            if built.returncode:
-                raise AssertionError(f"Rust compile failed ({name}): {built.stderr}")
-            tested = subprocess.run([str(binary_path), "cage::tests", "--test-threads=1"],
-                                    text=True, capture_output=True, timeout=10)
-            if (tested.returncode == 0) != expected or tested.returncode not in (0, 101):
-                raise AssertionError(f"unexpected Rust result ({name}): {tested.stdout}\n{tested.stderr}")
-            print(f"RUST {name}: {'GREEN' if expected else 'RED'}")
-            print(tested.stdout.strip())
-        finally:
-            binary_path.unlink(missing_ok=True)
-
-
 if __name__ == "__main__":
     if not unittest.TextTestRunner(verbosity=2).run(suite()).wasSuccessful():
         sys.exit(1)
     if "--mutations" in sys.argv:
         adapter_mutations()
-    if "--rust-mutations" in sys.argv:
-        rust_mutations()

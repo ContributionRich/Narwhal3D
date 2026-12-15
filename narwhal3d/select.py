@@ -1,8 +1,9 @@
 """the reference CAD application's object selection rules. **No `bpy`, no rhino3dm.**
 
-Pure, so every rule is unit-tested without launching Blender
-(spike/test_select.py) -- the same split as `cplane.py`, `osnap.py` and
-`gumball.py`.
+The modifier action, drag direction, rectangle normalisation and click
+tolerance now live in Rust (`native/ui_core/src/selection_gesture.rs`, reached
+through `native_selection_gesture.py`); this module keeps the vocabulary and
+`apply`, the set arithmetic the selection paths share.
 
 Why this exists
 ---------------
@@ -55,47 +56,6 @@ ADD = "add"
 REMOVE = "remove"
 
 
-def modifier_action(shift=False, ctrl=False):
-    """Which selection action the held modifiers ask for.
-
-    MEASURED (commands/selection_commands.htm): Shift adds, Ctrl removes. Both
-    together is not documented; Ctrl (remove) wins, because removing is the more
-    destructive reading and guessing the other way could silently grow a
-    selection the user was trying to shrink.
-    """
-    if ctrl:
-        return REMOVE
-    if shift:
-        return ADD
-    return REPLACE
-
-
-def drag_mode(start_x, end_x):
-    """WINDOW for a left-to-right drag, CROSSING for right-to-left.
-
-    the reference CAD application keys this on the drag's horizontal DIRECTION, not on which edge is
-    which, so a perfectly vertical drag (dx == 0) has no direction to read and is
-    treated as a window -- the stricter of the two, so nothing is selected that
-    the user did not fully enclose.
-    """
-    return CROSSING if (end_x - start_x) < 0 else WINDOW
-
-
-def normalise_rect(x0, y0, x1, y1):
-    """A drag's two corners as ``(min_x, min_y, max_x, max_y)``."""
-    return (min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1))
-
-
-def is_click(x0, y0, x1, y1, tolerance=3.0):
-    """True when press and release are close enough to mean a CLICK, not a drag.
-
-    Without a tolerance every click registers as a zero-size drag rectangle and
-    selects nothing. 3 px is OURS -- the reference CAD application documents the two interactions but not
-    where it draws the line between them.
-    """
-    return abs(x1 - x0) <= tolerance and abs(y1 - y0) <= tolerance
-
-
 # --- applying a hit to a selection ----------------------------------------
 
 def apply(current, hits, action=REPLACE):
@@ -125,3 +85,4 @@ def apply(current, hits, action=REPLACE):
         return [n for n in current if n not in drop]
     # REPLACE -- including the "click away deselects everything" case
     return hits
+

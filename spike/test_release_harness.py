@@ -28,7 +28,7 @@ PURE_ADDITIONS = (
     'test_document_runtime_identity.py',
     'test_curve_inputs.py', 'test_curve_consumer_inputs.py',
     'test_variable_edge_fillet.py', 'test_solid_commands.py', 'test_fillet_handle_input.py',
-    'test_colordialog.py', 'test_preferences.py', 'test_window_overlay_patch.py',
+    'test_colordialog.py', 'test_preferences.py',
     'test_windows_build.py', 'test_release_harness.py', 'test_meshed_master_transform.py',
     'test_automation_bridge.py', 'test_automation_host.py', 'test_ai_settings_popup.py',
     'test_extrude_preview.py', 'test_fillet_preview_latency.py',
@@ -40,7 +40,7 @@ LIVE_SUITES = (
     'test_preferences_gui.py', 'test_window_overlay_gui.py', 'test_native_painter_gui.py',
     'test_gumball_extrude_scale_gui.py',
     'test_face_pick_gui.py',
-    'test_edge_pick_gui.py', 'test_workspace_dialogs_gui.py',
+    'test_edge_pick_gui.py', 'test_split_isocurve_pick_gui.py', 'test_workspace_dialogs_gui.py',
 )
 BUG_LIVE = ('test_right_dock_rmb_gui.py', 'test_project_to_cplane_gui.py',
             'test_report121_124_gui.py', 'test_trim_live_performance_gui.py')
@@ -144,6 +144,7 @@ NEW_SOURCES = (
 
     'native/automation_core/Cargo.toml', 'native/automation_core/Cargo.lock',
     'native/automation_core/src/main.rs', 'native/automation_core/src/protocol.rs',
+    'native/automation_core/src/mcp_launch_resolution.rs',
     'native/geometry_core/src/surfacing.rs', 'native/geometry_core/cpp/sweep_adapter.inc',
     'narwhal3d/automation_tools.py',
     'narwhal3d/automation_host.py', 'narwhal3d/ai_settings_popup.py',
@@ -208,7 +209,8 @@ class HarnessTests(unittest.TestCase):
                     'native/document_adapter/build.sh', 'native/document_adapter/mutate.sh',
                     'native/document_mirror/mutate.sh', 'native/document_mirror/mutate_hooks.sh',
                     'native/document_mirror/mutate_shadow.sh',
-                    'rhino3dm_patches/build_rhino3dm.sh', 'rhino3dm_patches/mutate.sh'):
+                    'rhino3dm_patches/build_rhino3dm.sh', 'rhino3dm_patches/mutate.sh',
+                    'native/automation_core/target/debug/narwhal-automation'):
             path = self.root / rel
             path.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(self.runtime_fixture, path)
@@ -219,6 +221,7 @@ class HarnessTests(unittest.TestCase):
         self.staged = self.root / 'artifacts/automation/linux-x86_64/narwhal-automation'
         self.staged.parent.mkdir(parents=True)
         self.staged.write_text('preserve the staged product server')
+        self.staged.chmod(0o755)  # a staged product server is executable
         # The runner's own Cargo job default (2) is under test, so the caller's
         # CARGO_BUILD_JOBS must not leak into the fixture environment.
         self.env = {k: v for k, v in os.environ.items()
@@ -319,7 +322,7 @@ class HarnessTests(unittest.TestCase):
         self.assertEqual(commands.count(gate), 1)
         self.assertEqual(commands.count(['pure-gate']), 1)
         self.assertLess(commands.index(['pure-gate']), commands.index(gate))
-        self.assertLess(commands.index(['scripts/check_application_core.py', '--stage-dev']), commands.index(gate))
+        self.assertLess(commands.index(['app-gate', '--stage-dev']), commands.index(gate))
         consumers = [row for row in rows if any(arg.startswith(('spike/test_ui_core_', 'spike/test_ui_transcript_',
                                                               'spike/test_desktop_native_startup.py'))
                                                and not arg.endswith('test_ui_core_gate.py') for arg in row['args'])]
@@ -415,7 +418,8 @@ class HarnessTests(unittest.TestCase):
             self.assertEqual(row['env']['PYTHONPATH'].split(os.pathsep)[0], sdk)
             self.assertEqual(row['env']['NARWHAL_MIRROR_TEST_SDK'], sdk)
             self.assertEqual(row['env']['NARWHAL_MIRROR_TEST_ROOT'], str(scratch / 'mirror-app'))
-        self.assertEqual(self.staged.read_text(), 'preserve the staged product server')
+        # #834: the runner stages the launch planner it just built over the product copy.
+        self.assertEqual(self.staged.read_bytes(), self.runtime_fixture.read_bytes())
         source = (self.root / 'run_tests.sh').read_text()
         self.assertIn('timeout --kill-after=5s 180s cargo', source)
         self.assertIn('timeout --kill-after=5s 60s "$PYTHON"', source)
@@ -440,7 +444,7 @@ class HarnessTests(unittest.TestCase):
         self.assert_host_contract(*self.execute('run_tests.sh', CARGO_BUILD_JOBS='2'))
 
     def test_source_failures_do_not_claim_success(self):
-        for name in ('pure-gate', 'scripts/check_application_core.py', 'scripts/check_ui_core.py',
+        for name in ('pure-gate', 'app-gate', 'scripts/check_ui_core.py',
                      'native/automation_core/Cargo.toml', 'spike/test_automation_mcp.py',
                      'spike/test_surfacing_integration.py'):
             with self.subTest(name=name):

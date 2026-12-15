@@ -300,28 +300,28 @@ mod masters {
         })
         .unwrap()
     }
-    fn snapshot() -> u64 {
-        with_store(|s| s.snapshot()).unwrap()
-    }
-    fn attach(r: &mut Registry, h: u64, payload: u64, snapshot: u64) {
+    /// The history takes `payload`'s capture itself, of the live store now.
+    fn take(r: &mut Registry, h: u64, payload: u64) {
         run(
             r,
-            json!({"op":"attach_masters","history":h,"payload":payload,"snapshot":snapshot}),
+            json!({"op":"take_masters","history":h,"payload":payload}),
         );
     }
-    fn owned(r: &mut Registry, h: u64, payload: u64) -> u64 {
+    fn owned_or_none(r: &mut Registry, h: u64, payload: u64) -> Option<u64> {
         run(
             r,
             json!({"op":"payload_masters","history":h,"payload":payload}),
         )["result"]["masters"]
             .as_u64()
-            .unwrap()
+    }
+    fn owned(r: &mut Registry, h: u64, payload: u64) -> u64 {
+        owned_or_none(r, h, payload).unwrap()
     }
     /// Undo/Redo one step: snapshot the present into a fresh payload the history owns,
     /// then restore `object` from the TARGET payload's history-owned capture.
     fn navigate(r: &mut Registry, h: u64, side: &str, object: &[u8; 16]) {
         let current = payload(r, h);
-        attach(r, h, current, snapshot());
+        take(r, h, current);
         let p = run(
             r,
             json!({"op":"prepare_nav","history":h,"direction":side,"current":current}),
@@ -350,8 +350,8 @@ mod masters {
         // Move: one Undo record; before-capture owned by history.
         begin(&mut r, h);
         let before = payload(&mut r, h);
-        let s0 = snapshot();
-        attach(&mut r, h, before, s0);
+        take(&mut r, h, before);
+        let s0 = owned(&mut r, h, before);
         run(&mut r, json!({"op":"capture","history":h,"payload":before}));
         let g2 = with_store(|s| s.put(moved_key, &moved_bytes, b"TopoDS_Solid"))
             .unwrap()
@@ -374,22 +374,35 @@ mod masters {
         );
         navigate(&mut r, h, "undo", &object);
         assert_eq!(bytes_of(&object), box_bytes);
-        // Ownership: one capture per payload, never adopted twice, never unknown.
+        // Ownership: one capture per payload, never taken twice.
         reject(
             &mut r,
-            json!({"op":"attach_masters","history":h,"payload":before,"snapshot":s0}),
+            json!({"op":"take_masters","history":h,"payload":before}),
             "masters_attached",
         );
         let spare = payload(&mut r, h);
+        // Only an OPEN command-rollback scope may be adopted, never a history capture.
         reject(
             &mut r,
-            json!({"op":"attach_masters","history":h,"payload":spare,"snapshot":s0}),
-            "masters_owned",
+            json!({"op":"take_masters","history":h,"payload":spare,"rollback":s0}),
+            "masters_not_rollback",
         );
         reject(
             &mut r,
-            json!({"op":"attach_masters","history":h,"payload":spare,"snapshot":u64::MAX}),
-            "masters_unknown",
+            json!({"op":"take_masters","history":h,"payload":spare,"rollback":u64::MAX}),
+            "masters_rollback_closed",
+        );
+        let token = with_store(|s| s.rollback_take()).unwrap();
+        assert_eq!(with_store(|s| s.rollback_release(token)), Ok(1));
+        reject(
+            &mut r,
+            json!({"op":"take_masters","history":h,"payload":spare,"rollback":token}),
+            "masters_rollback_closed",
+        );
+        assert_eq!(
+            owned_or_none(&mut r, h, spare),
+            None,
+            "a refusal attaches nothing"
         );
         run(
             &mut r,
@@ -412,14 +425,124 @@ mod masters {
         );
         // A dropped payload and a closed history release too.
         let p = payload(&mut r, h);
-        let s = snapshot();
-        attach(&mut r, h, p, s);
+        take(&mut r, h, p);
+        let s = owned(&mut r, h, p);
         run(&mut r, json!({"op":"drop_payload","history":h,"payload":p}));
         assert!(!ms::snapshot_exists(s));
         let p = payload(&mut r, h);
-        let s = snapshot();
-        attach(&mut r, h, p, s);
+        take(&mut r, h, p);
+        let s = owned(&mut r, h, p);
         run(&mut r, json!({"op":"close","history":h}));
         assert!(!ms::snapshot_exists(s));
+    }
+
+    /// Step 1: the HISTORY drives the restore. Move -> Undo -> Redo, each restore taken
+    /// by payload id from the capture that payload owns (binary key and object lists),
+    /// never by a capture handle the host names.
+    #[test]
+    fn history_restore_masters_reinstates_keys_and_bindings_by_payload() {
+        let object = *b"a1-history-obj-2";
+        let (k0, k1) = (b"m-a1r-box".as_slice(), b"m-a1r-moved".as_slice());
+        let (b0, b1) = (b"BinTools r box".to_vec(), b"BinTools r moved".to_vec());
+        let mut r = Registry::default();
+        let h = create(&mut r);
+        let g0 = with_store(|s| s.put(k0, &b0, b"TopoDS_Solid")).unwrap().0;
+        with_store(|s| s.bind_object(&object, k0, g0)).unwrap();
+        begin(&mut r, h);
+        let before = payload(&mut r, h);
+        take(&mut r, h, before);
+        run(&mut r, json!({"op":"capture","history":h,"payload":before}));
+        let g1 = with_store(|s| s.put(k1, &b1, b"TopoDS_Solid")).unwrap().0;
+        with_store(|s| s.bind_object(&object, k1, g1)).unwrap();
+        with_store(|s| s.drop_key(k0, g0)).unwrap();
+        run(&mut r, json!({"op":"end","history":h}));
+        let step = |r: &mut Registry, side: &str, key: &[u8]| -> (u64, u64) {
+            let current = payload(r, h);
+            take(r, h, current);
+            let p = run(
+                r,
+                json!({"op":"prepare_nav","history":h,"direction":side,"current":current}),
+            );
+            let target = p["result"]["target"].as_u64().unwrap();
+            let counts = r.restore_masters(h, target, key, &object).unwrap();
+            let ticket = p["result"]["ticket"].as_u64().unwrap();
+            run(r, json!({"op":"commit_nav","history":h,"ticket":ticket}));
+            counts
+        };
+        assert_eq!(
+            step(&mut r, "undo", k0),
+            (1, 1),
+            "box entry and binding return"
+        );
+        assert_eq!(bytes_of(&object), b0, "Undo: exact box bytes");
+        assert_eq!(
+            step(&mut r, "redo", k1),
+            (0, 1),
+            "moved entry is still live"
+        );
+        assert_eq!(bytes_of(&object), b1, "Redo: exact moved bytes");
+        // Empty lists change nothing; refusals are named, never a silent no-op.
+        assert_eq!(r.restore_masters(h, before, b"", b""), Ok((0, 0)));
+        assert_eq!(
+            r.restore_masters(u64::MAX, before, b"", b""),
+            Err(HISTORY_UNKNOWN)
+        );
+        assert_eq!(
+            r.restore_masters(h, u64::MAX, b"", b""),
+            Err(PAYLOAD_UNKNOWN)
+        );
+        let bare = payload(&mut r, h);
+        assert_eq!(r.restore_masters(h, bare, b"", b""), Err(NO_MASTERS));
+        assert_eq!(
+            r.restore_masters(h, before, b"", b"short"),
+            Err(ms::INVALID),
+            "a ragged object list is refused whole"
+        );
+        assert_eq!(bytes_of(&object), b1, "a refused restore changed nothing");
+        run(&mut r, json!({"op":"close","history":h}));
+    }
+
+    /// Step 2: a baseline taken BEFORE a command and assigned as `record.before`
+    /// AFTER it carries the state of its rollback scope, not the state at record time.
+    #[test]
+    fn a_late_baseline_adopts_its_rollback_scope_state_not_the_present() {
+        let object = *b"a1-history-obj-3";
+        let (k0, k1) = (b"m-a1b-box".as_slice(), b"m-a1b-moved".as_slice());
+        let (b0, b1) = (b"BinTools b box".to_vec(), b"BinTools b moved".to_vec());
+        let mut r = Registry::default();
+        let h = create(&mut r);
+        let g0 = with_store(|s| s.put(k0, &b0, b"TopoDS_Solid")).unwrap().0;
+        with_store(|s| s.bind_object(&object, k0, g0)).unwrap();
+        let scope = with_store(|s| s.rollback_take()).unwrap();
+        // The command changes the master and the binding, then fails.
+        let g1 = with_store(|s| s.put(k1, &b1, b"TopoDS_Solid")).unwrap().0;
+        with_store(|s| s.bind_object(&object, k1, g1)).unwrap();
+        with_store(|s| s.drop_key(k0, g0)).unwrap();
+        begin(&mut r, h);
+        let before = payload(&mut r, h);
+        run(
+            &mut r,
+            json!({"op":"take_masters","history":h,"payload":before,"rollback":scope}),
+        );
+        run(&mut r, json!({"op":"capture","history":h,"payload":before}));
+        // The scope stays its command's: closing it frees only the scope's capture.
+        assert_eq!(with_store(|s| s.rollback_release(scope)), Ok(1));
+        run(&mut r, json!({"op":"end","history":h}));
+        assert_eq!(bytes_of(&object), b1);
+        let current = payload(&mut r, h);
+        take(&mut r, h, current);
+        let p = run(
+            &mut r,
+            json!({"op":"prepare_nav","history":h,"direction":"undo","current":current}),
+        );
+        let target = p["result"]["target"].as_u64().unwrap();
+        assert_eq!(target, before);
+        assert_eq!(r.restore_masters(h, target, k0, &object), Ok((1, 1)));
+        assert_eq!(
+            bytes_of(&object),
+            b0,
+            "Undo restores the BASELINE's exact master"
+        );
+        run(&mut r, json!({"op":"close","history":h}));
     }
 }
