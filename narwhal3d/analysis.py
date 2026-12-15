@@ -1,56 +1,69 @@
 """Numerical analysis of rhino3dm geometry.
 
 rhino3dm 8.35.0 has no AreaMassProperties / VolumeMassProperties classes, so
-these are computed numerically:
+these are computed numerically in Rust (`native/pure_core`):
 
-- curve length by dense sampling (exact for lines/circles at high n)
-- closed planar curve area by the shoelace formula in its plane
-- surface area and solid volume from a triangulated grid of each face's domain
-
-The grid approach is deliberately pure Python over rhino3dm points (no bmesh),
-so it runs headless and in unit tests. Accuracy: exact for flat faces, ~0.2%
-for smooth surfaces at the default 64x64 resolution — commands report results
-as approximate where that matters.
+- curve length by exact Gauss-Legendre quadrature in Rust (refuses by name; no chord fallback)
+- closed planar curve area/centroid by Green's theorem in Rust
+- untrimmed NURBS surface area and divergence-theorem volume by Gauss-Legendre
+  quadrature per knot span in Rust, with reported error estimates (trimmed faces
+  without an exact OCCT master are refused by name)
 """
 from __future__ import annotations
 
 import math
-
-try:                                  # normal import, inside the addon package
-    from . import arclength
-except ImportError:                   # supports loading this module directly, with
-    import os as _os                  # no package context and
-    import sys as _sys                # no narwhal3d on sys.path)
-    _sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
-    import arclength
 
 
 # ---------------------------------------------------------------------------
 # curves
 # ---------------------------------------------------------------------------
 
-def curve_length(curve, n: int = 1024) -> float:
-    """Arc length of a curve, exact to tolerance.
+class CurveLengthError(RuntimeError):
+    """Exact arc length could not be measured for a curve."""
 
-    Was a chord-sampled polyline estimate that UNDER-estimated a curved input
-    (a radius-5 circle came out 31.415876928 vs the true 31.415926536 -- short by
-    4.96e-5). Now delegates to `arclength.length_of` (Gauss-Legendre per knot
-    span). `n` is kept for signature compatibility but is unused -- the exact
-    integrator needs no sample count. Falls back to the old dense sampling only if
-    the exact route raises (a degenerate curve).
-    """
+    def __init__(self, reason: str):
+        super().__init__(reason)
+        self.reason = reason
+
+
+def _native_arclength():
     try:
-        return arclength.length_of(curve)
-    except Exception:  # noqa: BLE001
-        d = curve.Domain
-        t0, t1 = d.T0, d.T1
-        prev = curve.PointAt(t0)
-        total = 0.0
-        for i in range(1, n + 1):
-            p = curve.PointAt(t0 + (t1 - t0) * i / n)
-            total += math.dist((prev.X, prev.Y, prev.Z), (p.X, p.Y, p.Z))
-            prev = p
-        return total
+        from . import native_arclength
+    except ImportError:                   # loaded raw, by file path
+        import os as _os
+        import sys as _sys
+        _sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
+        import native_arclength
+    return native_arclength
+
+
+def _nurbs_segments(curve):
+    seg_count = getattr(curve, "SegmentCount", None)
+    if seg_count is not None and callable(getattr(curve, "SegmentCurve", None)):
+        count = int(seg_count)
+        if count <= 0:
+            raise CurveLengthError("empty polycurve")
+        out = []
+        for i in range(count):
+            seg = curve.SegmentCurve(i)
+            if seg is None:
+                raise CurveLengthError(f"missing segment {i}")
+            out.extend(_nurbs_segments(seg))
+        return out
+    to_nurbs = getattr(curve, "ToNurbsCurve", None)
+    nc = curve if hasattr(curve, "Knots") else (to_nurbs() if callable(to_nurbs) else None)
+    if nc is None:
+        raise CurveLengthError("curve has no NURBS representation")
+    return [nc]
+
+
+def curve_length(curve, n: int = 1024) -> float:
+    """Exact arc length via required Rust quadrature (no chord or Python fallback)."""
+    na = _native_arclength()
+    try:
+        return na.nurbs_length(_nurbs_segments(curve))
+    except na.ArcLengthRefused as exc:
+        raise CurveLengthError(str(exc)) from exc
 
 
 def _native_nearest():
@@ -75,96 +88,152 @@ def closed_curve_area(curve, n: int = 512) -> float | None:
 
 
 # ---------------------------------------------------------------------------
-# surfaces and solids (grid triangulation)
+# surfaces and solids (Rust Gauss-Legendre quadrature per NURBS knot span)
 # ---------------------------------------------------------------------------
 
-def _face_grid(geom, nu: int, nv: int):
-    """Yield triangles (a, b, c) covering every face of a brep/surface."""
-    faces = geom.Faces if hasattr(geom, "Faces") else [geom]
-    for face in faces:
-        du, dv = face.Domain(0), face.Domain(1)
-        grid = [[face.PointAt(du.T0 + (du.T1 - du.T0) * i / nu,
-                              dv.T0 + (dv.T1 - dv.T0) * j / nv)
-                 for j in range(nv + 1)] for i in range(nu + 1)]
-        for i in range(nu):
-            for j in range(nv):
-                a, b = grid[i][j], grid[i + 1][j]
-                c, dpt = grid[i + 1][j + 1], grid[i][j + 1]
-                yield (a, b, c)
-                yield (a, c, dpt)
+class TrimmedFaceError(ValueError):
+    """Refusal when a master-less brep carries a trimmed face."""
 
 
-def _tri_area(a, b, c) -> float:
-    ux, uy, uz = b.X - a.X, b.Y - a.Y, b.Z - a.Z
-    vx, vy, vz = c.X - a.X, c.Y - a.Y, c.Z - a.Z
-    cx, cy, cz = uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx
-    return math.sqrt(cx * cx + cy * cy + cz * cz) / 2.0
+def _nurbs_faces(geom):
+    """Yield `(NurbsSurface, orientation_reversed)` for each untrimmed face of `geom`.
 
-
-def analysis_density(geom, default: int = 64) -> int:
-    """Pick the grid sampling density for area/volume.
-
-    A brep whose every face is DEGREE <= 1 in both directions is exact at nu=1: a
-    bilinear patch is fully determined by its four corners, so one grid cell
-    reproduces it (planar or not). That is true of a mesh-derived boolean result
-    (CreateFromMesh makes degree-1 triangle/quad faces) AND of an analytic box, so
-    nu=1 is both exact and fast. A CURVED face (sphere degree 2, a cylinder wall
-    degree 2) is NOT reproduced by its corners and needs the full grid.
-
-    This replaced a `len(Faces) > 64` heuristic: adaptive boolean meshing now
-    turns a 19k-face union into ~40 degree-1 faces, so face count no longer tells a
-    mesh-derived brep from a primitive -- surface DEGREE does, and exactly (a box was
-    being sampled 64x64 for an answer that is exact at 1x1). Degree beats planarity:
-    a mesh-derived union can carry one slightly non-planar bilinear quad, which is
-    still exact at nu=1. The count check is kept as a cheap fast-path for huge meshes.
+    Refuses any trimmed face with `TrimmedFaceError` rather than measuring its
+    underlying untrimmed surface.
     """
-    try:
+    import rhino3dm as r3
+
+    if isinstance(geom, r3.Extrusion):
+        geom = geom.ToBrep(True)
+    if hasattr(geom, "Faces"):
         faces = geom.Faces
-        n = len(faces)
-        if n > 64:
-            return 1
-        if n > 0 and all(f.Degree(0) <= 1 and f.Degree(1) <= 1 for f in faces):
-            return 1
-    except Exception:  # noqa: BLE001
-        pass
-    return default
+        single = len(faces) == 1
+        for idx, face in enumerate(faces):
+            untrimmed = (bool(geom.IsSurface) if single
+                         else bool(face.DuplicateFace(False).IsSurface))
+            if not untrimmed:
+                raise TrimmedFaceError(
+                    f"trimmed face {idx} cannot be measured without an exact shape "
+                    "(only untrimmed NURBS faces are supported by quadrature)")
+            ns = face.ToNurbsSurface()
+            if ns is None:
+                raise ValueError(f"face {idx} has no NURBS surface form")
+            yield ns, bool(face.OrientationIsReversed)
+        return
+    if isinstance(geom, r3.BrepFace):
+        if not bool(geom.DuplicateFace(False).IsSurface):
+            raise TrimmedFaceError(
+                "trimmed face cannot be measured without an exact shape "
+                "(only untrimmed NURBS faces are supported by quadrature)")
+        ns = geom.ToNurbsSurface()
+        if ns is None:
+            raise ValueError("face has no NURBS surface form")
+        yield ns, bool(geom.OrientationIsReversed)
+        return
+    if isinstance(geom, r3.Surface):
+        ns = geom if isinstance(geom, r3.NurbsSurface) else geom.ToNurbsSurface()
+        if ns is None:
+            raise ValueError("surface has no NURBS surface form")
+        yield ns, False
+        return
+    raise ValueError(f"unsupported geometry for NURBS quadrature: {type(geom).__name__}")
 
 
-def surface_area(geom, nu: int = 64, nv: int = 64) -> float:
-    """Total area of a brep or surface via grid triangulation."""
-    return sum(_tri_area(*t) for t in _face_grid(geom, nu, nv))
+def _nurbs_mass(geom):
+    """Accumulate Rust Gauss-Legendre surface area, volume and first moments."""
+    nn = _native_nearest()
+    area = area_err = vol = vol_err = 0.0
+    a_mom = [0.0, 0.0, 0.0]
+    a_mom_err = [0.0, 0.0, 0.0]
+    v_mom = [0.0, 0.0, 0.0]
+    v_mom_err = [0.0, 0.0, 0.0]
+    for ns, rev in _nurbs_faces(geom):
+        r = nn.nurbs_surface_mass(ns, orientation_reversed=rev)
+        area += r[0]
+        area_err += r[1]
+        vol += r[2]
+        vol_err += r[3]
+        for k in range(3):
+            a_mom[k] += r[4 + k]
+            a_mom_err[k] += r[7 + k]
+            v_mom[k] += r[10 + k]
+            v_mom_err[k] += r[13 + k]
+    return area, area_err, vol, vol_err, a_mom, a_mom_err, v_mom, v_mom_err
 
 
-def solid_volume(geom, nu: int = 64, nv: int = 64) -> float:
-    """Volume enclosed by a closed brep (divergence theorem over the mesh)."""
-    vol = 0.0
-    for a, b, c in _face_grid(geom, nu, nv):
-        vol += (a.X * (b.Y * c.Z - c.Y * b.Z)
-                - a.Y * (b.X * c.Z - c.X * b.Z)
-                + a.Z * (b.X * c.Y - c.X * b.Y)) / 6.0
-    return abs(vol)
+def surface_area_with_error(geom) -> tuple[float, float]:
+    """`(area, err)` of an untrimmed NURBS brep/surface via Rust quadrature."""
+    area, err = _nurbs_mass(geom)[:2]
+    return area, max(err, abs(area) * 1e-14)
+
+
+def solid_volume_with_error(geom) -> tuple[float, float]:
+    """`(volume, err)` of a closed untrimmed NURBS brep via Rust divergence quadrature."""
+    _, _, vol, err = _nurbs_mass(geom)[:4]
+    return abs(vol), max(err, abs(vol) * 1e-14)
+
+
+def surface_area(geom, nu: int | None = None, nv: int | None = None) -> float:
+    """Total area of an untrimmed NURBS brep or surface (`nu`/`nv` unused)."""
+    return surface_area_with_error(geom)[0]
+
+
+def solid_volume(geom, nu: int | None = None, nv: int | None = None) -> float:
+    """Volume enclosed by a closed untrimmed NURBS brep (`nu`/`nv` unused)."""
+    return solid_volume_with_error(geom)[0]
 
 
 # ---------------------------------------------------------------------------
 # bounding boxes
 # ---------------------------------------------------------------------------
 
+class TightBoundingBoxError(RuntimeError):
+    """Exact tight bounding-box computation failed for an analytic master."""
+
+
+def _native_pure():
+    try:
+        from . import native_pure
+    except ImportError:                   # loaded raw, by file path
+        import os as _os
+        import sys as _sys
+        _sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
+        import native_pure
+    return native_pure
+
+
+def _nurbs_data():
+    try:
+        from . import nurbs_data
+    except ImportError:                   # loaded raw, by file path
+        import os as _os
+        import sys as _sys
+        _sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
+        import nurbs_data
+    return nurbs_data
+
+
 def bounding_box(geom):
     """(min_pt, max_pt) as Point3d, tight on the actual geometry.
 
     * a Brep with an analytic master or recipe -> the OCCT shape's tight box. The display
       proxy's box sits INSIDE the true one by up to the chord tolerance (MEASURED: a
-      cylinder proxy read y 2.0084..7.9916 for a true 2..8);
-    * a curve -> :func:`curve_bounding_box`. rhino3dm's `GetBoundingBox` on a NURBS curve
-      is the CONTROL-POINT hull, not the curve (MEASURED: y -4..6 for a true
-      -0.975..1.970), and `GetTightBoundingBox` is the same hull;
+      cylinder proxy read y 2.0084..7.9916 for a true 2..8); a failure raises
+      :class:`TightBoundingBoxError` rather than falling back to the proxy box;
+    * a curve -> required Rust tight NURBS bounding box (``native_pure.curve_bounding_box``).
+      rhino3dm's `GetBoundingBox` on a NURBS curve is the CONTROL-POINT hull, not the curve
+      (MEASURED: y -4..6 for a true -0.975..1.970), and `GetTightBoundingBox` is the same hull;
     * anything else -> `GetBoundingBox`, which is exact for it (a point, a mesh-derived
       brep whose facets ARE the geometry).
     """
     import rhino3dm as r3
 
     if isinstance(geom, r3.Curve):
-        lo, hi = curve_bounding_box(geom)
+        nc = geom if hasattr(geom, "Knots") else geom.ToNurbsCurve()
+        if nc is None:
+            raise ValueError("curve has no NURBS representation")
+        order, rational, knots, cvs = _nurbs_data().arrays(nc)
+        lo, hi = _native_pure().curve_bounding_box(order, knots, cvs, rational)
         return r3.Point3d(*lo), r3.Point3d(*hi)
     if isinstance(geom, r3.Brep):
         shape = occt_shape_of(geom)
@@ -172,52 +241,12 @@ def bounding_box(geom):
             try:
                 lo, hi = _kernel_mods()[1].tight_bbox(shape)
                 return r3.Point3d(*lo), r3.Point3d(*hi)
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as exc:  # noqa: BLE001
+                raise TightBoundingBoxError(
+                    f"exact tight_bbox failed for analytic master: {exc}"
+                ) from exc
     bb = geom.GetBoundingBox()
     return bb.Min, bb.Max
-
-
-def curve_bounding_box(curve, samples_per_span: int = 32):
-    """``((xmin, ymin, zmin), (xmax, ymax, zmax))`` of `curve` ITSELF, to machine precision.
-
-    A coordinate's extremum is at a domain end, a knot (where a C0 kink can put a corner
-    extremum), or a zero of that coordinate's derivative inside a span. Each span is
-    sampled for sign changes of dC/dt and every bracket is bisected to convergence, so the
-    answer is the curve's true box, not its control hull.
-    """
-    nc = curve if hasattr(curve, "Knots") else curve.ToNurbsCurve()
-    d = nc.Domain
-    t0, t1 = d.T0, d.T1
-    breaks = sorted({t0, t1} | {k for k in nc.Knots.ToList() if t0 < k < t1})
-    cands = list(breaks)
-
-    def deriv(t, axis):
-        v = nc.DerivativeAt(t, 1)[1]
-        return (v.X, v.Y, v.Z)[axis]
-
-    for a, b in zip(breaks, breaks[1:]):
-        ts = [a + (b - a) * i / samples_per_span for i in range(samples_per_span + 1)]
-        for axis in range(3):
-            ds = [deriv(t, axis) for t in ts]
-            for (ta, da), (tb, db) in zip(zip(ts, ds), zip(ts[1:], ds[1:])):
-                if da == 0.0:
-                    cands.append(ta)
-                elif (da < 0.0) != (db < 0.0):
-                    lo, hi, flo = ta, tb, da
-                    for _ in range(80):
-                        mid = 0.5 * (lo + hi)
-                        fm = deriv(mid, axis)
-                        if (fm < 0.0) == (flo < 0.0):
-                            lo, flo = mid, fm
-                        else:
-                            hi = mid
-                    cands.append(0.5 * (lo + hi))
-    pts = [nc.PointAt(t) for t in cands]
-    xs = [p.X for p in pts]
-    ys = [p.Y for p in pts]
-    zs = [p.Z for p in pts]
-    return (min(xs), min(ys), min(zs)), (max(xs), max(ys), max(zs))
 
 
 # ---------------------------------------------------------------------------
@@ -344,55 +373,23 @@ def planar_curve_area_centroid(curve):
     return _native_nearest().planar_area_centroid(curve)
 
 
-def _grid_area_centroid(geom, n):
-    area = 0.0
-    acc = [0.0, 0.0, 0.0]
-    for a, b, c in _face_grid(geom, n, n):
-        t = _tri_area(a, b, c)
-        area += t
-        acc[0] += t * (a.X + b.X + c.X) / 3.0
-        acc[1] += t * (a.Y + b.Y + c.Y) / 3.0
-        acc[2] += t * (a.Z + b.Z + c.Z) / 3.0
-    return area, tuple(v / area for v in acc) if area > 0 else None
-
-
-def _grid_volume_centroid(geom, n):
-    """Signed tetrahedra from the origin over the face grid: V = sum v_i, and the centroid
-    is sum v_i (a+b+c)/4 / V -- the divergence theorem, as `solid_volume`."""
-    vol = 0.0
-    acc = [0.0, 0.0, 0.0]
-    for a, b, c in _face_grid(geom, n, n):
-        v = (a.X * (b.Y * c.Z - c.Y * b.Z) - a.Y * (b.X * c.Z - c.X * b.Z)
-             + a.Z * (b.X * c.Y - c.X * b.Y)) / 6.0
-        vol += v
-        acc[0] += v * (a.X + b.X + c.X) / 4.0
-        acc[1] += v * (a.Y + b.Y + c.Y) / 4.0
-        acc[2] += v * (a.Z + b.Z + c.Z) / 4.0
-    return abs(vol), tuple(x / vol for x in acc) if vol else None
-
-
 def grid_centroid(geom, solid):
-    """``(mass, mass_err, centroid, centroid_err)`` for geometry with NO exact shape.
-
-    The same rule as `commands._grid_measure`: all-bilinear faces are exact at n=1;
-    anything curved is taken at n=64 with the error 4/3 |f(64) - f(32)| (the grid is
-    second order). `mass` is the area, or the volume when `solid`.
-    """
-    fn = _grid_volume_centroid if solid else _grid_area_centroid
-    if analysis_density(geom) == 1:
-        m, c = fn(geom, 1)
-        if c is None:
-            return None
-        size = abs(m) ** (1.0 / (3.0 if solid else 2.0))
-        return m, abs(m) * 1e-12, c, (size * 1e-12,) * 3
-    m_hi, c_hi = fn(geom, 64)
-    m_lo, c_lo = fn(geom, 32)
-    if c_hi is None or c_lo is None:
+    """``(mass, mass_err, centroid, centroid_err)`` for untrimmed NURBS with no exact shape."""
+    try:
+        area, area_err, vol, vol_err, a_mom, a_err, v_mom, v_err = _nurbs_mass(geom)
+    except TrimmedFaceError:
         return None
-    size = abs(m_hi) ** (1.0 / (3.0 if solid else 2.0))
-    return (m_hi, max(abs(m_hi - m_lo) * 4.0 / 3.0, abs(m_hi) * 1e-12), c_hi,
-            tuple(max(abs(c_hi[i] - c_lo[i]) * 4.0 / 3.0, size * 1e-12)
-                  for i in range(3)))
+    signed = vol if solid else area
+    mass = abs(signed)
+    if mass <= 0.0:
+        return None
+    m_err = max(vol_err if solid else area_err, mass * 1e-14)
+    mom = v_mom if solid else a_mom
+    mom_err = v_err if solid else a_err
+    c = tuple(mom[k] / signed for k in range(3))
+    size = mass ** (1.0 / (3.0 if solid else 2.0))
+    c_err = tuple(max((mom_err[k] + abs(c[k]) * m_err) / mass, size * 1e-12) for k in range(3))
+    return mass, m_err, c, c_err
 
 
 def exact_centroid(geom, solid):

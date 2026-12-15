@@ -96,6 +96,17 @@ def curve_offset(curve, distance, normal=(0.0, 0.0, 1.0), corner="Sharp",
                 verts = _polyline_verts(curve)
                 if verts is not None and len(verts) >= 2:
                     res = _offset_polyline(verts, distance, n, corner, trim=trim)
+                elif style == "round" and trim:
+                    segs = _line_arc_polycurve_segments(curve)
+                    if segs is not None:
+                        res = _offset_line_arc_polycurve(
+                            segs, distance, n, corner, trim=trim, closed=bool(curve.IsClosed)
+                        )
+                    else:
+                        return OffsetResult(
+                            None, False, 0.0,
+                            f"Offset: Corner={corner} on non-polyline curves is not implemented yet",
+                        )
                 elif style in ("round", "smooth", "chamfer"):
                     return OffsetResult(
                         None, False, 0.0,
@@ -365,6 +376,20 @@ def _offset_polyline(verts, distance, n, corner, *, trim=True):
     return OffsetResult(built, True, 0.0, "")
 
 
+def _offset_line_arc_polycurve(segs, distance, n, corner, *, trim=True, closed=False):
+    style = corner.lower()
+    try:
+        out_segs = _native_offset_corners().offset_polycurve(
+            segs, n, distance, corner=style, trim=trim, closed=closed
+        )
+    except (ValueError, RuntimeError) as exc:
+        return OffsetResult(None, True, 0.0, str(exc))
+    built = _build_curve_from_segments(out_segs)
+    if built is None:
+        return OffsetResult(None, True, 0.0, "degenerate line/arc polycurve offset")
+    return OffsetResult(built, True, 0.0, "")
+
+
 # ---------------------------------------------------------------------------
 # general (approximate) case
 # ---------------------------------------------------------------------------
@@ -373,9 +398,10 @@ def _offset_free_form_approx(curve, distance, n, tolerance, max_samples=512):
     """Approximate a free-form NURBS offset and report the achieved deviation.
 
     A general cubic offset is not polynomial. Smooth single NURBS curves first
-    use a compact cubic interpolant, refined against true offset targets. If that
-    route declines, retain the complete legacy control-polygon refinement and its
-    native/compatibility nearest validation. Results remain honestly approximate."""
+    use a compact cubic interpolant, refined against true offset targets in Rust. A
+    refusal by name is returned as is; where no compact fit meets the tolerance (or
+    the curve is not a NurbsCurve of degree >= 2), the control-polygon refinement and
+    its nearest validation run. Results remain honestly approximate."""
     compact = _compact_offset(curve, distance, n, tolerance)
     if compact is not None:
         return compact
@@ -409,366 +435,25 @@ _BOUNDARY_REFUSAL = ("boundary-preserving free-form offset could not meet tolera
 
 
 def _compact_offset(curve, distance, n, tolerance):
-    """`_python_compact_offset` through Rust where qualified (`native_nearest.offset_fit`):
-    the same fit, bit for bit, or the Python route where Rust leaves the decision to it."""
+    """OURS: a cubic interpolant of TRUE offset targets, fitted and validated in Rust
+    (`native_nearest.offset_fit`, native/pure_core/src/offset.rs): None where no smooth fit
+    meets the tolerance, or an `OffsetResult` with no curve where the offset is refused by
+    name. C0 knots, cusps and kinked seams are fitted piecewise with their boundaries kept.
+    Rational INPUT is never rebuilt/mutated; a general offset is non-rational and
+    approximate. Exact primitive paths never reach here."""
     if not isinstance(curve, r3.NurbsCurve) or curve.Degree < 2:
         return None
     try:
         from . import native_nearest
     except ImportError:  # support direct-file loading outside the package
         import native_nearest
-    native = native_nearest.offset_fit(curve, distance, n, tolerance, _python_compact_offset)
-    if native is None:
-        return _python_compact_offset(curve, distance, n, tolerance)
+    native = native_nearest.offset_fit(curve, distance, n, tolerance)
     if not native:
         return None
     fit, dev = native
     if fit is None:
-        return OffsetResult(None, False, 0.0, _BOUNDARY_REFUSAL)
+        return OffsetResult(None, False, 0.0, dev or _BOUNDARY_REFUSAL)
     return OffsetResult(fit, False, dev, "")
-
-
-def _python_compact_offset(curve, distance, n, tolerance):
-    """OURS: refine a Rust-backed cubic interpolant of TRUE offset targets.
-
-    This is not Rebuild of an already approximate offset. Uniform interpolation
-    parameters retain a correspondence with the source; pointwise error bounds
-    both directions of the sampled locus (unlike one-sided nearest distances).
-    Python only orchestrates existing interpolation/rhino3dm APIs. Their complete
-    compatibility implementation is retained when the qualified native ABI declines.
-
-    Do not fit across joined pieces. C0 knots and kinked seams are fitted
-    independently, with explicit one-sided constraints, never periodicised.
-    Rational INPUT is never rebuilt/mutated; a general offset is non-rational and
-    approximate. Exact primitive paths never reach here.
-    """
-    if not isinstance(curve, r3.NurbsCurve) or curve.Degree < 2:
-        return None
-    d = curve.Domain
-    knots = list(curve.Knots)
-    boundaries = sorted(k for k in set(knots)
-                        if d.T0 < k < d.T1 and knots.count(k) >= curve.Degree)
-    cusps = _cusp_parameters(curve, distance, n)
-    boundaries = sorted(set(boundaries) | set(cusps))
-    kinked_seam = (curve.IsClosed and
-                   _dist(_pt(curve.TangentAtStart), _pt(curve.TangentAtEnd)) > 1e-8)
-    if boundaries or kinked_seam:
-        try:
-            compact = _compact_offset_boundaries(
-                curve, distance, n, tolerance, boundaries, cusps
-            )
-        except ValueError:  # existing interpolation can decline degenerate samples
-            compact = None
-        if compact is not None:
-            return compact
-        # The legacy whole-curve fit would erase these known tangent boundaries.
-        # Refuse explicitly rather than make an unqualified smooth replacement.
-        return OffsetResult(None, False, 0.0, _BOUNDARY_REFUSAL)
-    try:
-        from . import interpolate
-    except ImportError:
-        import interpolate
-    # Leave headroom for unsampled extrema; never increase the caller's tolerance.
-    limit = tolerance * 0.8
-    for count in (16, 24, 36, 54, 64, 81, 122):
-        pts = [_offset_point(curve, d.T0 + (d.T1 - d.T0) * i / count,
-                             distance, n)
-               for i in range(count + (not curve.IsClosed))]
-        try:
-            fit = (interpolate.interpolate_closed_curve(pts, "Uniform")
-                   if curve.IsClosed else
-                   interpolate.interpolate_curve(pts, style="Uniform"))
-        except (ValueError, interpolate.InterpolationError):
-            return None
-        if bool(fit.IsClosed) != bool(curve.IsClosed):
-            continue
-        fit.Domain = r3.Interval(d.T0, d.T1)
-        dev = _offset_correspondence_error(curve, fit, distance, n, 256)
-        if not math.isfinite(dev) or dev > limit:
-            continue
-        dev = _offset_correspondence_error(curve, fit, distance, n, 4096)
-        if math.isfinite(dev) and dev <= limit:
-            return OffsetResult(fit, False, dev, "")
-    return None
-
-
-def _compact_offset_boundaries(curve, distance, n, tolerance, boundaries, cusps=()):
-    """Fit independently on either side of full-multiplicity source knots.
-
-    OURS: a Sharp corner is the apex where the two offset tangent lines meet (the reference
-    application's Sharp: extend the adjacent offset segments). The apex must lie within 20% of the
-    tolerance of the true offset of the corner vertex; a larger corner declines by name,
-    never to a smooth whole-curve replacement. Within that band a small miter moves the
-    one-sided endpoints along their tangents; a larger miter is realised exactly: an outer
-    corner by two straight tangent segments, an inner corner by trimming each span where
-    it crosses the apex. Cusps are boundaries too: a piece between boundaries runs one way
-    (its offset speed keeps one sign), and its endpoint tangents carry that direction, so
-    the cusp is a true kink. Dense TRUE-target validation includes both one-sided limits
-    after all endpoint constraints.
-    """
-    breaks = [curve.Domain.T0] + boundaries + [curve.Domain.T1]
-    spans = [curve.Trim(a, b) for a, b in zip(breaks, breaks[1:])]
-    if any(s is None for s in spans):
-        return None
-    ends = [[_offset_point(s, s.Domain.T0, distance, n),
-             _offset_point(s, s.Domain.T1, distance, n)] for s in spans]
-    joins = len(spans) if curve.IsClosed else len(spans) - 1
-    fills, trim_end, trim_start = {}, {}, {}
-    for i in range(joins):
-        j = (i + 1) % len(spans)
-        a, b = ends[i][1], ends[j][0]
-        u, v = _pt(spans[i].TangentAtEnd), _pt(spans[j].TangentAtStart)
-        if _dist(a, b) < 1e-9:
-            meet = _scale(_add(a, b), 0.5)
-        else:
-            meet = _line_line_point(a, _add(a, u), b, _add(b, v))
-        if (meet is None or not all(math.isfinite(x) for x in meet)
-                or _dist_point_to_line(meet, a, u) > 1e-10
-                or _dist_point_to_line(meet, b, v) > 1e-10):
-            return None
-        vertex = _pt(spans[i].PointAtEnd)
-        if abs(_dist(meet, vertex) - abs(distance)) > tolerance * 0.2:
-            return None
-        if max(_dist(meet, a), _dist(meet, b)) <= tolerance * 0.2:
-            ends[i][1] = ends[j][0] = meet
-            continue
-        along_a = _dot(_sub(meet, a), u)
-        along_b = _dot(_sub(meet, b), v)
-        if along_a >= 0.0 and along_b <= 0.0:
-            fills[i] = (a, meet, b)
-        elif along_a <= 0.0 and along_b >= 0.0:
-            ta = _inner_trim_param(spans[i], meet, distance, n, True, tolerance)
-            tb = _inner_trim_param(spans[j], meet, distance, n, False, tolerance)
-            if ta is None or tb is None:
-                return None
-            trim_end[i], trim_start[j] = ta, tb
-            ends[i][1] = ends[j][0] = meet
-        else:
-            return None
-    for k, t in trim_end.items():
-        spans[k] = spans[k].Trim(spans[k].Domain.T0, t)
-    for k, t in trim_start.items():
-        spans[k] = spans[k].Trim(t, spans[k].Domain.T1)
-    if any(s is None for s in spans):
-        return None
-    fits, worst = [], 0.0
-    try:
-        from . import interpolate, native_interpolate
-    except ImportError:
-        import interpolate
-        import native_interpolate
-    for k, (source, (start, end)) in enumerate(zip(spans, ends)):
-        d = source.Domain
-        accepted = None
-        direction = _offset_direction(source, distance, n)
-        cusp_start, cusp_end = breaks[k] in cusps, breaks[k + 1] in cusps
-        for count in (3, 5, 8, 12, 16, 24, 36, 48, 64, 96):
-            pts = [_offset_point(source, d.T0 + (d.T1 - d.T0) * i / count, distance, n)
-                   for i in range(count + 1)]
-            # Small independent spans need fewer than the public interpolator's
-            # native crossover of 16 points. Reuse the SAME existing ABI directly;
-            # no new solver, binary or global crossover setting is introduced.
-            native = native_interpolate.interpolate(pts, 3, "Uniform")
-            if native is None:
-                fit = interpolate.interpolate_curve(pts, style="Uniform")
-            else:
-                ctrl, knots, degree = native
-                fit = r3.NurbsCurve(3, False, degree + 1, len(ctrl))
-                for k, p in enumerate(ctrl):
-                    fit.Points[k] = r3.Point4d(*p, 1.0)
-                for k, value in enumerate(knots[1:-1]):
-                    fit.Knots[k] = value
-            fit.Domain = r3.Interval(d.T0, d.T1)
-            # Keep each one-sided tangent explicitly. Moving its adjacent control
-            # to the endpoint tangent line constrains direction, not just position.
-            for endpoint, adjacent, target, tangent, at_cusp in (
-                    (0, 1, start, _scale(_pt(source.TangentAtStart), direction), cusp_start),
-                    (len(fit.Points)-1, len(fit.Points)-2, end,
-                     _scale(_pt(source.TangentAtEnd), direction), cusp_end)):
-                old_end = _pt(fit.Points[endpoint])
-                arm = _dot(_sub(_pt(fit.Points[adjacent]), old_end), tangent)
-                if at_cusp:
-                    arm = 0.0  # zero offset speed at a cusp: the handle collapses onto the end
-                elif (endpoint == 0 and arm <= 0) or (endpoint != 0 and arm >= 0):
-                    break  # reversed/cusped span: do not invent a tangent direction
-                fit.Points[endpoint] = r3.Point4d(*target, 1.0)
-                fit.Points[adjacent] = r3.Point4d(*_add(target, _scale(tangent, arm)), 1.0)
-            else:
-                dev = _offset_correspondence_error(source, fit, distance, n, 256)
-                if math.isfinite(dev) and dev <= tolerance * 0.8:
-                    # Keep at least 256 checks per span and at least the smooth
-                    # route's 4096 checks over the full source domain, rather than
-                    # paying 4096 checks for EACH tiny imported Bezier span.
-                    checks = max(256, math.ceil(4096 * (d.T1-d.T0) /
-                                                (curve.Domain.T1-curve.Domain.T0)))
-                    dev = _offset_correspondence_error(source, fit, distance, n, checks)
-                    if math.isfinite(dev) and dev <= tolerance * 0.8:
-                        accepted = fit
-                        worst = max(worst, dev)
-                        break
-        if accepted is None:
-            return None
-        fits.append(accepted)
-    # Concatenate clamped cubic control nets WITHOUT a fit across the joins.
-    # Shared positions, multiplicity-three knots: C0 topology with the measured
-    # one-sided directions intact, including the closed nonperiodic seam.
-    pieces = []
-    for k, fit in enumerate(fits):
-        pieces.append(fit)
-        if k in fills:
-            a, m, b = fills[k]
-            if _dist(a, m) > 1e-12:
-                pieces.append(_line_piece(a, m))
-            if _dist(m, b) > 1e-12:
-                pieces.append(_line_piece(m, b))
-    s = curve.Domain.T0
-    for piece in pieces:
-        length = piece.Domain.T1 - piece.Domain.T0
-        piece.Domain = r3.Interval(s, s + length)
-        s += length
-    controls = list(pieces[0].Points)
-    knots = list(pieces[0].Knots)
-    for piece in pieces[1:]:
-        controls.extend(list(piece.Points)[1:])
-        knots.extend(list(piece.Knots)[3:])
-    out = r3.NurbsCurve(3, False, 4, len(controls))
-    for i, point in enumerate(controls):
-        out.Points[i] = point
-    for i, knot in enumerate(knots):
-        out.Knots[i] = knot
-    if not out.IsValid or bool(out.IsClosed) != bool(curve.IsClosed):
-        return None
-    out.Domain = r3.Interval(curve.Domain.T0, curve.Domain.T1)
-    return OffsetResult(out, False, worst, "")
-
-
-def _line_piece(a, b):
-    """OURS: the straight segment a-b as an exact cubic (collinear control points)."""
-    seg = r3.NurbsCurve(3, False, 4, 4)
-    for k in range(4):
-        seg.Points[k] = r3.Point4d(*_add(a, _scale(_sub(b, a), k / 3.0)), 1.0)
-    for k, value in enumerate((0.0, 0.0, 0.0, 1.0, 1.0, 1.0)):
-        seg.Knots[k] = value
-    seg.Domain = r3.Interval(0.0, _dist(a, b))
-    return seg
-
-
-def _inner_trim_param(span, point, distance, n, end, tolerance):
-    """OURS: the source parameter at which an inner corner's offset reaches `point`.
-
-    On the inner side the two offset pieces overlap, and Sharp trims each back to the
-    apex. Searches inward from the span's end (or start) for the crossing of the apex's
-    tangent plane, and accepts it only if the offset point there is within 20% of the
-    tolerance of `point`; otherwise None.
-    """
-    d = span.Domain
-    edge = d.T1 if end else d.T0
-    direction = _pt(span.TangentAtEnd if end else span.TangentAtStart)
-    step = -1.0 if end else 1.0
-    span_len = d.T1 - d.T0
-
-    def side(t):
-        return _dot(_sub(_offset_point(span, t, distance, n), point), direction)
-
-    at_edge = side(edge)
-    if at_edge == 0.0:
-        return None
-    w = span_len / 64.0
-    while True:
-        t = edge + step * w
-        if side(t) * at_edge <= 0.0:
-            break
-        if w >= span_len:
-            return None
-        w = min(2.0 * w, span_len)
-    outside, inside = edge, t
-    for _ in range(80):
-        mid = 0.5 * (outside + inside)
-        if side(mid) * at_edge > 0.0:
-            outside = mid
-        else:
-            inside = mid
-    if not d.T0 < inside < d.T1:
-        return None
-    if _dist(_offset_point(span, inside, distance, n), point) > tolerance * 0.2:
-        return None
-    return inside
-
-
-def _offset_speed(curve, t, distance, n):
-    """OURS: 1 - distance * kappa_s at t, kappa_s the curvature toward the offset side.
-
-    With N = n x T the offset's derivative is C'(t) * (1 - distance * kappa_s), so the sign
-    is the direction the offset runs, and a zero is a cusp: |distance| equals the radius of
-    curvature on that side. The offset is the true parallel curve and is never refused here.
-    """
-    normal = _unit(_cross(n, _pt(curve.TangentAt(t))))
-    k = curve.CurvatureAt(t)
-    return 1.0 - distance * _dot((k.X, k.Y, k.Z), normal)
-
-
-def _offset_direction(curve, distance, n):
-    """+1 where the offset runs with the curve, -1 where it doubles back between two cusps."""
-    d = curve.Domain
-    return 1.0 if _offset_speed(curve, 0.5 * (d.T0 + d.T1), distance, n) >= 0.0 else -1.0
-
-
-def _cusp_parameters(curve, distance, n, per_span=32):
-    """OURS: parameters where the offset cusps, found per knot span.
-
-    The sign of `_offset_speed` is sampled on a fixed grid of `per_span` steps in each span
-    (rhino3dm CurvatureAt only), and every sign change is bisected to full precision. A cusp
-    pair closer together than the grid is not bracketed: the piece that holds it then fails
-    the validated tolerance rather than passing silently.
-    """
-    d = curve.Domain
-    breaks = sorted({d.T0, d.T1} | {k for k in curve.Knots if d.T0 < k < d.T1})
-    cusps = []
-    for a, b in zip(breaks, breaks[1:]):
-        xs = [a + (b - a) * i / per_span for i in range(per_span + 1)]
-        vals = [_offset_speed(curve, x, distance, n) for x in xs]
-        for i in range(per_span):
-            if vals[i] * vals[i + 1] >= 0.0:
-                continue
-            lo, hi = xs[i], xs[i + 1]
-            for _ in range(60):
-                mid = 0.5 * (lo + hi)
-                if _offset_speed(curve, mid, distance, n) * vals[i] > 0.0:
-                    lo = mid
-                else:
-                    hi = mid
-            cusp = 0.5 * (lo + hi)
-            if min(cusp - a, b - cusp) > 1e-9 * (b - a):
-                cusps.append(cusp)
-    return cusps
-
-
-def _dist_point_to_line(point, origin, tangent):
-    return _dist(_sub(point, origin), _scale(tangent, _dot(_sub(point, origin), tangent)))
-
-
-def _offset_correspondence_error(curve, fit, distance, n, samples):
-    """Conservative sampled pointwise error, including short source/fit knot spans.
-
-    Uniform samples alone can miss a feature on a highly nonuniform source.
-    Check inside every knot span as well, independently of fitting data sites.
-    The value is measured, not a certified continuous supremum.
-    """
-    d = curve.Domain
-    params = {d.T0 + (d.T1 - d.T0) * i / samples
-              for i in range(samples + 1)}
-    for crv in (curve, fit):
-        breaks = sorted({d.T0, d.T1} | {
-            k for k in crv.Knots if d.T0 < k < d.T1})
-        for a, b in zip(breaks, breaks[1:]):
-            params.update(a + (b - a) * i / 16 for i in range(17))
-    worst = 0.0
-    for t in params:
-        error = _dist(_offset_point(curve, t, distance, n), _pt(fit.PointAt(t)))
-        if not math.isfinite(error):
-            return math.inf
-        worst = max(worst, error)
-    return worst
 
 
 def _offset_deviation(curve, fit, distance, n, samples=200):
@@ -826,15 +511,6 @@ def _offset_point(curve, t, distance, n):
     return _add((p.X, p.Y, p.Z), _scale(d, distance))
 
 
-def _line_line_point(a0, b0, a1, b1):
-    ok, u, _v = r3.Intersection.LineLine(
-        r3.Line(r3.Point3d(*a0), r3.Point3d(*b0)),
-        r3.Line(r3.Point3d(*a1), r3.Point3d(*b1)))
-    if not ok:
-        return None
-    return _add(a0, _scale(_sub(b0, a0), u))
-
-
 def _polyline_curve(pts):
     return r3.PolylineCurve([r3.Point3d(*p) for p in pts])
 
@@ -857,6 +533,29 @@ def _polyline_verts(curve):
     except Exception:  # noqa: BLE001
         return None
     return None
+
+
+def _line_arc_polycurve_segments(curve):
+    """Extract exact line/arc segment specs from a joined ``rhino3dm.PolyCurve``."""
+    if not isinstance(curve, r3.PolyCurve) or curve.SegmentCount < 2:
+        return None
+    if bool(curve.HasGap):
+        return None
+    specs = []
+    for i in range(curve.SegmentCount):
+        seg = curve.SegmentCurve(i)
+        if seg is None:
+            return None
+        if _is_linear(seg):
+            specs.append(("line", _pt(seg.PointAtStart), _pt(seg.PointAtEnd)))
+            continue
+        if seg.TryGetCircle() is None and seg.TryGetArc() is not None:
+            dom = seg.Domain
+            mid = _pt(seg.PointAt(0.5 * (dom.T0 + dom.T1)))
+            specs.append(("arc", _pt(seg.PointAtStart), mid, _pt(seg.PointAtEnd)))
+            continue
+        return None
+    return specs
 
 
 def _dist_point_to_curve(curve, p, samples=200):
@@ -939,9 +638,11 @@ def _unit(v):
 # exact except for a plane (whose offset IS a parallel plane). Method: move each
 # control point along the surface normal at its Greville parameter by `distance`
 # (exact for a plane, whose normal is constant); a coarse control net is refined
-# by knot insertion until the sampled deviation meets the tolerance. NormalAt is
-# all that is needed. An offset that inverts the surface (|d| past the radius of
-# curvature -- e.g. a cylinder with d < -r) is REFUSED, not built.
+# by knot insertion until the sampled deviation meets the tolerance. The loop runs
+# in Rust (native/pure_core/src/surface_offset.rs, native_nearest.surface_offset_fit);
+# a surface it cannot decide exactly is refused by name. An offset that inverts the
+# surface (|d| past the radius of curvature -- e.g. a cylinder with d < -r) is
+# REFUSED, not built.
 # ===========================================================================
 
 def surface_offset(surface, distance, tolerance=1e-2, max_refine=6):
@@ -951,7 +652,7 @@ def surface_offset(surface, distance, tolerance=1e-2, max_refine=6):
     result type is shared with the curve offset). `.exact` is True only for a
     plane; otherwise `.max_deviation` is the measured worst error over a sample
     grid, within `tolerance` when achievable. `.curve` is None with a warning when
-    the offset inverts the surface.
+    the offset inverts the surface or Rust refuses it by name.
     """
     ns = surface
     if not (hasattr(ns, "Points") and hasattr(ns.Points, "CountU")):
@@ -972,12 +673,10 @@ def surface_offset(surface, distance, tolerance=1e-2, max_refine=6):
         from . import native_nearest
     except ImportError:  # support direct-file loading outside the package
         import native_nearest
-    outcome = native_nearest.surface_offset_fit(ns, distance, tolerance, max_refine,
-                                                _python_surface_offset)
-    if outcome is None:
-        outcome = _python_surface_offset(ns, distance, tolerance, max_refine)
-    off, dev, within = outcome
+    off, dev, within = native_nearest.surface_offset_fit(ns, distance, tolerance, max_refine)
     if off is None:
+        if isinstance(dev, str):
+            return OffsetResult(None, False, 0.0, dev)
         return OffsetResult(None, False, 0.0,
                             "offset inverts the surface (|distance| exceeds "
                             "the radius of curvature); refused")
@@ -988,82 +687,5 @@ def surface_offset(surface, distance, tolerance=1e-2, max_refine=6):
                         f"tolerance {tolerance}")
 
 
-def _python_surface_offset(ns, distance, tolerance, max_refine):
-    """The refinement loop: ``(offset surface, deviation, within tolerance)``, or
-    ``(None, 0.0, False)`` when the offset inverts the surface. Rust runs the same loop
-    (native_nearest.surface_offset_fit) where qualified."""
-    best = None
-    for level in range(max_refine + 1):
-        work = _refine_surface(ns, level)
-        off = _offset_control_net(work, distance)
-        dev, folded = _offset_surface_quality(ns, off, distance)
-        if folded:
-            return None, 0.0, False
-        best = (off, dev)
-        if dev <= tolerance:
-            return off, dev, True
-    off, dev = best
-    return off, dev, False
-
-
-def _refine_surface(ns, level):
-    """A geometrically identical copy with `level` rounds of span-midpoint knot
-    insertion in both directions -- more control points, so the control-net move
-    approximates the true offset more closely."""
-    work = ns.Duplicate()
-    for _ in range(level):
-        for knots in (work.KnotsU, work.KnotsV):
-            vals = sorted(set(knots.ToList()))
-            for m in [0.5 * (a + b) for a, b in zip(vals[:-1], vals[1:])]:
-                knots.InsertKnot(m, 1)
-    return work
-
-
-def _offset_control_net(work, distance):
-    off = work.Duplicate()
-    ku, kv = work.KnotsU.ToList(), work.KnotsV.ToList()
-    nu, nv = work.Points.CountU, work.Points.CountV
-    deg_u, deg_v = len(ku) - nu + 1, len(kv) - nv + 1
-    du, dv = work.Domain(0), work.Domain(1)
-    for i in range(nu):
-        gu = min(max(_greville(ku, i, deg_u), du.T0), du.T1)
-        for j in range(nv):
-            gv = min(max(_greville(kv, j, deg_v), dv.T0), dv.T1)
-            n = work.NormalAt(gu, gv)
-            cp = work.Points.GetControlPoint(i, j)
-            w = getattr(cp, "W", 1.0) or 1.0
-            lx, ly, lz = cp.X / w, cp.Y / w, cp.Z / w
-            off.Points[i, j] = r3.Point4d((lx + distance * n.X) * w,
-                                          (ly + distance * n.Y) * w,
-                                          (lz + distance * n.Z) * w, w)
-    return off
-
-
 def _greville(knots, i, degree):
     return sum(knots[i:i + degree]) / float(degree)
-
-
-def _offset_surface_quality(ns, off, distance, grid=24):
-    """(worst deviation from the true offset locus, folded?) over a sample grid.
-
-    The true offset at (u,v) is ``ns.PointAt(u,v) + d*ns.NormalAt(u,v)``. `off`
-    shares `ns`'s parameterisation (knot insertion preserves it), so the two are
-    compared at the same (u,v). `folded` is True where the offset surface's normal
-    has REVERSED relative to the original -- the surface has turned inside out.
-    """
-    du, dv = ns.Domain(0), ns.Domain(1)
-    worst = 0.0
-    folded = False
-    for a in range(grid + 1):
-        u = du.T0 + (du.T1 - du.T0) * a / grid
-        for b in range(grid + 1):
-            v = dv.T0 + (dv.T1 - dv.T0) * b / grid
-            p = ns.PointAt(u, v)
-            n = ns.NormalAt(u, v)
-            true = (p.X + distance * n.X, p.Y + distance * n.Y, p.Z + distance * n.Z)
-            q = off.PointAt(u, v)
-            worst = max(worst, math.dist((q.X, q.Y, q.Z), true))
-            no = off.NormalAt(u, v)
-            if no.X * n.X + no.Y * n.Y + no.Z * n.Z < 0:
-                folded = True
-    return worst, folded

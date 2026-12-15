@@ -25,13 +25,14 @@ _MAX_OUTPUT = 8 * 1024 * 1024  # OURS: enough for all 100,000 IDs or one bounded
 _MAX_INPUT = 1024 * 1024
 _MAX_ATTEMPTS = 3
 _BYTE_P = ctypes.POINTER(ctypes.c_ubyte)
-_READ_OPS = frozenset(("info", "record", "records", "garbage", "names", "group_restore_plan"))
+_READ_OPS = frozenset(("info", "record", "records", "garbage", "names", "group_restore_plan",
+                       "payload_masters"))
 _FATAL_CODES = frozenset(("panic", "registry_poisoned", "invalid_history"))
 _CLEANUP_OPS = _READ_OPS | frozenset(("ack_garbage", "release_record",
                                    "retain_record", "drop_payload"))
 _NULL_OPS = frozenset(("info", "close", "drop_payload", "abandon", "enable",
                        "retain_record", "release_record", "set_before", "set_after",
-                       "set_name", "abort_nav", "clear", "ack_garbage"))
+                       "set_name", "abort_nav", "clear", "ack_garbage", "take_masters"))
 _HEADER_UINT = frozenset(("generation", "state_id", "current_serial", "top_serial",
                           "next_serial", "depth", "undo_count", "redo_count",
                           "gc_pending", "record_count", "payload_count"))
@@ -124,6 +125,8 @@ def _validate(op, reply):
         valid_result = _shape(result, {key: lambda v: type(v) is list
                               and len(v) <= maximum and all(_id(i) for i in v)
                               and len(v) == len(set(v))})
+    elif op == "payload_masters":
+        valid_result = _shape(result, {"masters": _nullable_id})
     elif op == "names":
         valid_result = _shape(result, {"names": _names})
     elif op == "record":
@@ -296,6 +299,24 @@ def _cleanup_record(stack_ref, record):
         except Exception:
             # A failed lease release must not let later edits run on unknown state.
             stack._broken = True
+
+
+class _HistoryMasters:
+    """Undo/Redo's master route: the exact capture a history payload owns (Rust)."""
+
+    __slots__ = ("_stack", "_payload")
+
+    def __init__(self, stack, payload):
+        self._stack, self._payload = stack, payload
+
+    def restore(self, keys):
+        data = "\n".join(keys).encode("ascii")
+        return self._stack.restore_masters(self._payload, data, b"")[0] if data else 0
+
+    def restore_objects(self, object_ids):
+        import uuid
+        data = b"".join(uuid.UUID(str(o)).bytes for o in object_ids)
+        return self._stack.restore_masters(self._payload, b"", data)[1]
 
 
 class NativeRecord:
@@ -499,6 +520,7 @@ class NativeUndoStack:
         try:
             self._arena[payload] = value
             self._identity[id(value)] = payload
+            self._adopt_masters(payload, value)
             return payload, True
         except BaseException:
             # A dict insertion may fail before OR after inserting. The argument
@@ -524,6 +546,68 @@ class NativeUndoStack:
             finally:
                 self._draining = was_draining
             raise  # Preserve the original allocation/insertion error.
+
+    def _adopt_masters(self, payload, value):
+        """A document snapshot's payload gets its exact master capture, taken in Rust.
+
+        Of the live store now, or -- for a pre-command baseline, whose ``masters`` is
+        its command's rollback scope -- a copy of that scope's capture: the state when
+        the baseline was taken, not when it became a record's ``before``. From then on
+        the payload's capture is the snapshot's only master route. Host glue only.
+        """
+        if not hasattr(type(value), "masters"):
+            return                      # not a document snapshot: no masters to own
+        if isinstance(value.masters, _HistoryMasters):
+            raise HistoryError("masters_capture_retired")   # never re-captured late
+        self._request("take_masters", payload=payload,
+                      rollback=getattr(value.masters, "token", None))
+        value.masters = _HistoryMasters(self, payload)
+
+    _RESTORE_STATUS = {1: "masters_absent", 2: "masters_generation_mismatch",
+                       3: "masters_invalid", 5: "masters_limit", 6: "masters_corrupt",
+                       7: "panic", 8: "registry_poisoned", 10: "invalid_history",
+                       11: "invalid_payload", 12: "payload_has_no_masters"}
+
+    def restore_masters(self, payload, keys, objects):
+        """Undo/Redo master restore driven by the native history (binary lists).
+
+        Reinstates, from the exact capture `payload` owns, the entries named by `keys`
+        (an ASCII ``\n``-joined key list) and returns each object in `objects`
+        (concatenated 16-byte UUIDs) to its captured binding. Host glue only: Rust
+        resolves the capture and restores it. Raises by name; never falls back.
+        """
+        with self._lock:
+            if self._closed:
+                raise HistoryError("history_closed")
+            if self._broken:
+                raise HistoryProtocolError("history_protocol_failed")
+            function = getattr(self._library, "narwhal_history_restore_masters_v1", None)
+            if function is None:
+                raise _unavailable("history_restore_masters_unavailable")
+            function.argtypes = [ctypes.c_uint64, ctypes.c_uint64, ctypes.c_char_p,
+                                 ctypes.c_size_t, ctypes.c_char_p, ctypes.c_size_t,
+                                 ctypes.POINTER(ctypes.c_uint64),
+                                 ctypes.POINTER(ctypes.c_uint64)]
+            function.restype = ctypes.c_int32
+            if len(objects) % 16:
+                raise HistoryError("masters_invalid")
+            restored, changed = ctypes.c_uint64(), ctypes.c_uint64()
+            status = function(self._handle, payload, bytes(keys) or None, len(keys),
+                              bytes(objects) or None, len(objects) // 16,
+                              ctypes.byref(restored), ctypes.byref(changed))
+            if status:
+                code = self._RESTORE_STATUS.get(status, f"restore_masters_{status}")
+                if code in _FATAL_CODES:
+                    self._broken = True
+                raise HistoryError(code)
+            return restored.value, changed.value
+
+    def payload_masters(self, value):
+        """The native master capture the history owns for `value`'s payload, or None."""
+        payload = self._identity.get(id(value))
+        if payload is None:
+            return None
+        return self._request("payload_masters", payload=payload)["result"]["masters"]
 
     def _forget(self, payload):
         value = self._arena[payload]

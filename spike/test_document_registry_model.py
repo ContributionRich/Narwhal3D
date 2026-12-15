@@ -169,9 +169,19 @@ class ModelRegistryTests(unittest.TestCase):
                 finally:
                     model._SUSPEND[0] -= 1
                 return out
-            with patch.object(self.m,'_snapshot_document',callback):
-                with self.assertRaises(model._registry_api().native.RegistryError):
-                    self.m.snapshot()
+            ticket_type = model._registry_api().native.Ticket
+            native_commit = ticket_type.commit_observed
+            committed = []
+            def confirm(ticket, observation):
+                committed.append(False)
+                reply = native_commit(ticket, observation)
+                committed[-1] = True
+                return reply
+            with patch.object(ticket_type, 'commit_observed', confirm):
+                with patch.object(self.m,'_snapshot_document',callback):
+                    with self.assertRaises(model._registry_api().native.RegistryError):
+                        self.m.snapshot()
+            self.assertEqual(committed, [False], 'callback edit must fail before native publication')
             obj = self.m.file.Objects.FindId(oid)
             if field=='geometry':
                 self.assertEqual(obj.Geometry.Location.X,6.,'failed capture preserves callback edit')

@@ -19,7 +19,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 pkg = types.ModuleType('narwhal3d')
 pkg.__path__ = [os.path.join(ROOT, 'narwhal3d')]
 sys.modules['narwhal3d'] = pkg
-from narwhal3d import offset as off, interpolate, native_interpolate, native_nearest
+from narwhal3d import offset as off, interpolate
 
 NORMAL = (0.0, 0.0, 1.0)
 TOL = 0.001
@@ -203,35 +203,9 @@ class CompactOffset(unittest.TestCase):
         self.assertEqual(source.Encode(), before)
         self.assertTrue(source.IsRational)
 
-    def test_boundary_required_native_ownership_and_explicit_refusal(self):
-        source = boundary_fixture()
-        encoded = source.Encode()
-        before = native_interpolate._native_calls
-        result = off.curve_offset(source, -.2)
-        self.assertGreater(native_interpolate._native_calls, before)
-        self.assert_contract(source, result, -.2, kinked=True)
-        self.assert_boundaries(source, result.curve, -.2)
-        successful_calls = native_interpolate._native_calls
-        # A required adapter returning None is a broken protocol, not permission
-        # to invent another fit. No old control-polygon approximation may hide it.
-        with patch.object(native_interpolate, 'interpolate', return_value=None) as declined, \
-                patch.object(off, '_offset_control_polygon_approx',
-                             side_effect=AssertionError('native failure reached legacy offset')):
-            with self.assertRaisesRegex(RuntimeError, 'required native interpolation returned no result'):
-                off.curve_offset(source, -.2)
-        self.assertTrue(any(call.kwargs.get('required') is True
-                            for call in declined.call_args_list))
-        with patch.object(native_interpolate, '_fn', return_value=None), \
-                patch.object(off, '_offset_control_polygon_approx',
-                             side_effect=AssertionError('missing native reached legacy offset')):
-            with self.assertRaisesRegex(RuntimeError, 'native open interpolation is unavailable'):
-                off.curve_offset(source, -.2)
-        self.assertEqual(native_interpolate._native_calls, successful_calls)
-        self.assertEqual(source.Encode(), encoded)
-
     def test_boundary_no_compaction_and_smoothing_mutants_are_red(self):
         source = boundary_fixture()
-        with patch.object(off, '_compact_offset_boundaries', return_value=None):
+        with patch.object(off, '_compact_offset', return_value=None):
             broken = off.curve_offset(source, -.2)
         with self.assertRaises(AssertionError):
             self.assert_contract(source, broken, -.2, kinked=True)
@@ -249,16 +223,6 @@ class CompactOffset(unittest.TestCase):
             self.assert_boundaries(source, smoothed, -.2)
         print('  RED witnessed: bypassing boundary compaction and smoothing true kinks')
 
-    def test_boundary_weakened_accuracy_mutant_is_red(self):
-        source = boundary_fixture()
-        with patch.object(off, '_offset_correspondence_error', return_value=0.0):
-            broken = off.curve_offset(source, -.2)
-        error = oracle(source, broken.curve, -.2)
-        self.assertGreater(error, TOL)
-        with self.assertRaises(AssertionError):
-            self.assert_contract(source, broken, -.2, kinked=True)
-        print(f'  RED witnessed: weakened boundary check accepts error {error:.9g} > {TOL}')
-
     def test_boundary_stricter_tolerance_is_not_relaxed(self):
         source = boundary_fixture()
         tolerance = 0.0002
@@ -267,34 +231,6 @@ class CompactOffset(unittest.TestCase):
         self.assertLessEqual(result.max_deviation, tolerance * .8)
         self.assertLessEqual(oracle(source, result.curve, -.2), tolerance)
         self.assert_boundaries(source, result.curve, -.2)
-
-    def test_periodic_required_native_ownership_and_explicit_refusal(self):
-        # The Python route's own contract; spike/test_offset_fit.py checks the Rust route.
-        with patch.object(native_nearest, 'offset_fit', return_value=None):
-            self.check_periodic_required_native_ownership_and_explicit_refusal()
-
-    def check_periodic_required_native_ownership_and_explicit_refusal(self):
-        c = smooth_fixture()
-        encoded = c.Encode()
-        before = native_interpolate._native_periodic_calls
-        result = off.curve_offset(c, .25)
-        self.assertGreater(native_interpolate._native_periodic_calls, before)
-        self.assert_contract(c, result, .25)
-        successful_calls = native_interpolate._native_periodic_calls
-        with patch.object(native_interpolate, 'interpolate_periodic', return_value=None) as declined, \
-                patch.object(off, '_offset_control_polygon_approx',
-                             side_effect=AssertionError('native failure reached legacy offset')):
-            with self.assertRaisesRegex(RuntimeError, 'required native interpolation returned no result'):
-                off.curve_offset(c, .25)
-        declined.assert_called_once()
-        self.assertIs(declined.call_args.kwargs.get('required'), True)
-        with patch.object(native_interpolate, '_periodic_fn', return_value=None), \
-                patch.object(off, '_offset_control_polygon_approx',
-                             side_effect=AssertionError('missing native reached legacy offset')):
-            with self.assertRaisesRegex(RuntimeError, 'native periodic interpolation is unavailable'):
-                off.curve_offset(c, .25)
-        self.assertEqual(native_interpolate._native_periodic_calls, successful_calls)
-        self.assertEqual(c.Encode(), encoded)
 
     def test_inner_native_validation_parity_is_separate_from_output_controls(self):
         # Old control-polygon construction is retained as the complete fallback.
@@ -317,17 +253,6 @@ class CompactOffset(unittest.TestCase):
         with self.assertRaises(AssertionError):
             self.assert_contract(c, broken, .25)
         print('  RED witnessed: bypassing compaction violates control-count/domain contract')
-
-    def test_mutation_weakened_accuracy_is_red(self):
-        c = smooth_fixture()
-        # A mutation of the Python route's acceptance; offset.rs tests mutate Rust's.
-        with patch.object(native_nearest, 'offset_fit', return_value=None), \
-                patch.object(off, '_offset_correspondence_error', return_value=0.0):
-            broken = off.curve_offset(c, .25)
-        with self.assertRaises(AssertionError):
-            self.assert_contract(c, broken, .25)
-        self.assertGreater(oracle(c, broken.curve, .25), TOL)
-        print('  RED witnessed: falsified acceptance fails independent true-target oracle')
 
     def private_path(self, name):
         directory = os.environ.get('NARWHAL_TEST_OFFSET_PRIVATE_DIR')

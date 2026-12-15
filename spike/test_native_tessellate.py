@@ -287,15 +287,64 @@ class RequiredEarclip(unittest.TestCase):
         for obsolete in ('_point_in_triangle','_convex_fan','_native_ear_clip',
                          'NATIVE_EAR_CLIP_MIN_POINTS','NATIVE_CONCAVE_MIN_POINTS'):
             self.assertNotIn(obsolete,names)
-        for name in ('ear_clip','signed_area'):
+        for name in ('ear_clip','signed_area','plane_basis','project_to_plane'):
             node = next(n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name==name)
             self.assertFalse(any(isinstance(n,(ast.For,ast.While,ast.BinOp)) for n in ast.walk(node)))
         with patch.object(tessellate,'_triangulation_native',return_value=native):
             self.assertEqual(tessellate.ear_clip(SQUARE),FAN)
             self.assertEqual(tessellate.signed_area(SQUARE),1.)
+            u,v = tessellate.plane_basis((0.,0.,2.))
+            self.assertEqual((u,v),((0.,-1.,0.),(1.,0.,0.)))
+            self.assertEqual(tessellate.plane_basis((0.,0.,0.)),((1.,0.,0.),(0.,1.,0.)))
+            self.assertEqual(tessellate.project_to_plane([(11.,22.,30.),(9.,20.,34.)],(10.,20.,30.),u,v),[(-2.,1.),(0.,-1.)])
+            self.assertEqual(tessellate.project_to_plane([],(0.,0.,0.),u,v),[])
+            self.assertGreaterEqual(native._native_plane_basis_calls,2)
+            self.assertGreaterEqual(native._native_project_calls,2)
+            with self.assertRaises(native.TessellationInputError): tessellate.plane_basis((float('nan'),0.,1.))
             with patch.dict(os.environ,{'NARWHAL_PURE_CORE':'/no/such/required-core.so'}):
                 with self.assertRaises(native.NativeTessellateError): tessellate.ear_clip([])
                 with self.assertRaises(native.NativeTessellateError): tessellate.signed_area([])
+                with self.assertRaises(native.NativeTessellateError): tessellate.plane_basis((0.,0.,1.))
+                with self.assertRaises(native.NativeTessellateError): tessellate.project_to_plane([],(0.,0.,0.),u,v)
+
+    def test_piece_needs_and_segments_route_through_required_rust_abi(self):
+        self.assertFalse(hasattr(tessellate, '_turn'))
+        pts = [(0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (2.0, 0.0, 0.0)]
+        tans = [(1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 1.0, 0.0)]
+        with patch.object(tessellate, '_triangulation_native', return_value=native):
+            before_n, before_s = native._native_piece_needs_calls, native._native_piece_segments_calls
+            needs = tessellate.piece_needs(pts, tans, 0.0, max_angle_deg=90.0)
+            self.assertEqual(len(needs), 2)
+            self.assertAlmostEqual(needs[0], 1.0, places=12)
+            self.assertEqual(needs[1], 0.0)
+            self.assertEqual(tessellate.piece_segments_for(pts, tans, 0.0, max_angle_deg=90.0), 2)
+            self.assertEqual(native._native_piece_needs_calls, before_n + 1)
+            self.assertEqual(native._native_piece_segments_calls, before_s + 1)
+            self.assertEqual(tessellate.piece_needs([], [], 0.01), [])
+            self.assertEqual(tessellate.piece_segments_for([], [], 0.01), 1)
+            with self.assertRaises(native.TessellationInputError):
+                tessellate.piece_needs(pts, tans[:2], 0.01)
+            with self.assertRaises(native.TessellationInputError):
+                tessellate.piece_segments_for(pts, tans, 0.01, maximum=0)
+            with patch.dict(os.environ, {'NARWHAL_PURE_CORE': '/no/such/required-core.so'}):
+                with self.assertRaises(native.NativeTessellateError):
+                    tessellate.piece_needs([], [], 0.01)
+                with self.assertRaises(native.NativeTessellateError):
+                    tessellate.piece_segments_for([], [], 0.01)
+
+    def test_trim_loop_stitch_ctypes_route_and_fail_closed(self):
+        preview_native = load('trim_loop_host_preview', 'narwhal3d/native_preview.py')
+        before = preview_native._trim_loop_calls
+        got = preview_native.stitch_trim_loop_3d([
+            ([(0.0, 0.0, 0.0), (2.0, 0.0, 0.0)], False),
+            ([(2.0, 2.0, 0.0), (2.0, 0.0, 0.0)], True),
+            ([(2.0, 2.0, 0.0), (0.0, 0.0, 0.0)], False),
+        ], tol=1e-7)
+        self.assertEqual(got, [(0.0, 0.0, 0.0), (2.0, 0.0, 0.0), (2.0, 2.0, 0.0)])
+        self.assertEqual(preview_native._trim_loop_calls, before + 1)
+        with patch.dict(os.environ, {'NARWHAL_PURE_CORE': '/no/such/required-core.so'}):
+            with self.assertRaises(preview_native.NativePreviewError):
+                preview_native.stitch_trim_loop_3d([])
 
 
 class GuardMutations(unittest.TestCase):

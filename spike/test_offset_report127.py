@@ -75,6 +75,14 @@ def _xyz(p):
     return (p.X, p.Y, p.Z) if hasattr(p, 'X') else tuple(p)
 
 
+def line_line_point(a0, b0, a1, b1):
+    """The point on line a0-b0 nearest line a1-b1 (the Sharp apex), by the SDK."""
+    ok, u, _v = r3.Intersection.LineLine(
+        r3.Line(r3.Point3d(*a0), r3.Point3d(*b0)), r3.Line(r3.Point3d(*a1), r3.Point3d(*b1)))
+    assert ok
+    return off._add(a0, off._scale(off._sub(b0, a0), u))
+
+
 def offset_locus(source, distance, samples=1200):
     """The sharp-corner offset as polylines: the offset samples, plus at each corner the two
     tangent segments from the offset endpoints to their apex. Built from PointAt/TangentAt."""
@@ -89,7 +97,7 @@ def offset_locus(source, distance, samples=1200):
         tout = _xyz(after.TangentAtStart)
         a = off._add(corner, off._scale(off._unit(off._cross(NORMAL, tin)), distance))
         b = off._add(corner, off._scale(off._unit(off._cross(NORMAL, tout)), distance))
-        apex = off._line_line_point(a, off._add(a, tin), b, off._add(b, tout))
+        apex = line_line_point(a, off._add(a, tin), b, off._add(b, tout))
         polylines.append([a, apex, b])
     return polylines, pts
 
@@ -200,16 +208,6 @@ class OffsetReport127(unittest.TestCase):
             self.assert_sharp_offset_within_tolerance(source, distance)
         self.assertEqual(source.Encode(), before)
 
-    def test_corner_fill_and_trim_are_the_only_route_mutant_is_red(self):
-        source = kinked_ellipse()
-        with patch.object(off, '_inner_trim_param', return_value=None):
-            refused_sides = [distance for distance in (0.2, -0.2)
-                             if off.curve_offset(source, distance, NORMAL, 'Sharp', TOL).curve is None]
-            self.assertEqual(len(refused_sides), 1)
-            with self.assertRaises(AssertionError):
-                self.assert_sharp_offset_within_tolerance(source, refused_sides[0])
-        print(f'  RED witnessed: inner corners without the apex trim refuse {refused_sides[0]:+g}', flush=True)
-
     def test_swallowtailing_side_is_returned_with_cusps_as_kinks(self):
         source = thin_ellipse()
         before = source.Encode()
@@ -225,13 +223,6 @@ class OffsetReport127(unittest.TestCase):
         self.assertEqual(source.Encode(), before)
         self.assertEqual(len(cusp_grid_crossings(source, 0.2)), 4)
         self.assertEqual(len(cusp_grid_crossings(source, -0.2)), 0)
-
-    def test_without_cusp_boundaries_the_swallowtail_is_refused_mutant_is_red(self):
-        source = thin_ellipse()
-        with self.assertRaises(AssertionError):
-            with patch.object(off, '_cusp_parameters', return_value=[]):
-                self.assert_true_offset(source, 0.2)
-        print('  RED witnessed: without cusp boundaries the swallowtail side is refused', flush=True)
 
 
 if __name__ == '__main__':

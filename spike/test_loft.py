@@ -265,32 +265,51 @@ try:
 except ImportError as e:
     print(f"  .. alignment area checks skipped ({e})")
 
-# --- 7c. The alignment and corner decisions run in RUST when the pure core is present,
-#         and agree with the Python fallback on every case above. ------------------
+# --- 7c. The alignment and corner decisions run ONLY in Rust (the Python twins are retired;
+#         their answers are frozen in native/pure_core/tests/loft_alignment_frozen.rs). ----
 try:
     native_surface = sys.modules.get("narwhal3d.native_surface") or _load(
         "narwhal3d.native_surface", "narwhal3d/native_surface.py")
-    if native_surface._lib() is None:
-        print("  .. Rust surface decisions skipped (NARWHAL_PURE_CORE not built)")
-    else:
-        before = native_surface.calls
-        bridge.loft_brep(flipped, style="Normal")
-        bridge.loft_brep(shifted, style="Normal")
-        check(native_surface.calls > before, "loft alignment is decided in Rust")
-        cases = [(bridge._samples(a), bridge._samples(b), closed)
-                 for a, b, closed in ((rows[0], flipped[1], False), (rows[0], rows[1], False),
-                                      (circles[0], shifted[1], True),
-                                      (circles[0], circles[1], True))]
-        check(all(native_surface.should_reverse(*c) == bridge._should_reverse_python(*c)
-                  for c in cases) and [native_surface.should_reverse(*c) for c in cases]
-              == [True, False, True, False],
-              "Rust and Python agree on every reversal decision")
-        corner_cases = ([(0, 0, 0), (1, 0, 0), (0, 1, 0)], [(0, 0, 0), (1, 0, 0)],
-                        [(0, 0, 0), (1, 0, 0), (1, 0, 0)], [(0, 0, 0), (1, 0, 0), (2, 0, 0)])
-        check([native_surface.corner_problem(c, 1e-9) for c in corner_cases]
-              == [bridge._corner_problem_python(c, 1e-9) for c in corner_cases]
-              == [(0, (0, 0)), (1, (0, 0)), (2, (2, 3)), (3, (0, 0))],
-              "Rust and Python agree on every corner-surface verdict")
+    before = native_surface.calls
+    bridge.loft_brep(flipped, style="Normal")
+    bridge.loft_brep(shifted, style="Normal")
+    check(native_surface.calls > before, "loft alignment is decided in Rust")
+    cases = [(bridge._samples(a), bridge._samples(b), closed)
+             for a, b, closed in ((rows[0], flipped[1], False), (rows[0], rows[1], False),
+                                  (circles[0], shifted[1], True),
+                                  (circles[0], circles[1], True))]
+    check([native_surface.should_reverse(*c) for c in cases] == [True, False, True, False],
+          "Rust decides every reversal")
+    corner_cases = ([(0, 0, 0), (1, 0, 0), (0, 1, 0)], [(0, 0, 0), (1, 0, 0)],
+                    [(0, 0, 0), (1, 0, 0), (1, 0, 0)], [(0, 0, 0), (1, 0, 0), (2, 0, 0)],
+                    [], [(float(k), 0.0, 0.0) for k in range(17)])
+    check([native_surface.corner_problem(c, 1e-9) for c in corner_cases]
+          == [(0, (0, 0)), (1, (0, 0)), (2, (2, 3)), (3, (0, 0)), (1, (0, 0)), (1, (0, 0))],
+          "Rust gives every corner-surface verdict, including none and 17 corners")
+    raised, msg = refused(lambda: bridge.make_srf_pt(
+        [(0, 0, 0), (1, 0, 0), (2, 0, 0), (3, 0, 0), (4, 0, 0)]))
+    check(raised and "3 or 4 corner" in msg, f"five corners are refused by name ({msg!r})")
+    nan = float("nan")
+    for label, call in (
+            ("a non-finite section sample",
+             lambda: native_surface.should_reverse([(0, 0, 0), (nan, 0, 0)],
+                                                   [(0, 0, 1), (1, 0, 1)], False)),
+            ("a non-finite seam candidate",
+             lambda: native_surface.nearest_index((0, 0, 0), [(nan, 0, 0)])),
+            ("a non-finite corner",
+             lambda: bridge.make_srf_pt([(0, 0, 0), (1, 0, 0), (0, nan, 0)]))):
+        raised, msg = refused(call)
+        check(raised and msg == native_surface.NOT_FINITE, f"{label} is refused by name")
+    saved = native_surface._lib
+    native_surface._lib = lambda: None
+    try:
+        raised, msg = refused(lambda: bridge.align_loft_sections([rows[0], flipped[1]]))
+    except native_surface.NativeSurfaceError as exc:
+        raised, msg = True, str(exc)
+    finally:
+        native_surface._lib = saved
+    check(raised and "required pure-core surface decisions missing" in msg,
+          "a missing library raises; there is no Python route")
 except NameError as e:
     print(f"  .. Rust surface decisions skipped ({e})")
 

@@ -270,6 +270,74 @@ check(
     "DLL sample_conic refuses non-positive weight and zero segments",
 )
 
+# Direct Rust conic_net verification (Conic, Parabola, Parabola3Pt, Hyperbola)
+net_calls_before = native_conic_modes.native_net_calls()
+ch, ck, cr, _cv, _cf, crho, _ca, _cb = native_conic_modes.conic_net(
+    native_conic_modes.CONIC_KIND_CONIC, (-1.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), scalar=0.25
+)
+check(
+    cr and ck == (0.0, 0.0, 1.0, 1.0) and abs(ch[7] - 1.0 / 3.0) < 1e-14 and abs(crho - 0.25) < 1e-15,
+    "DLL conic_net CONIC produces exact w = rho/(1-rho) homogeneous net",
+)
+_rh, _rk, _rr, _rv, _rf, solved_rho, _ra, _rb = native_conic_modes.conic_net(
+    native_conic_modes.CONIC_KIND_RHO_FROM_POINT,
+    (-1.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), p3=(0.0, 0.4, 0.0)
+)
+check(abs(solved_rho - 0.4) < 1e-12, "DLL conic_net RHO_FROM_POINT solves exact non-0.5 rho")
+ph, pk, pr, pv, pf, _prho, _pa, _pb = native_conic_modes.conic_net(
+    native_conic_modes.CONIC_KIND_PARABOLA_FOCUS, (1.0, 0.0, 0.0), (2.0, 0.0, 0.0), (1.0, 2.0, 0.0)
+)
+check(
+    (not pr) and pk == (0.0, 0.0, 1.0, 1.0) and ph[7] == 1.0
+    and math.dist(pv, (0.0, 0.0, 0.0)) < 1e-12 and math.dist(pf, (1.0, 0.0, 0.0)) < 1e-12,
+    "DLL conic_net PARABOLA_FOCUS produces exact polynomial net with unit middle weight",
+)
+hh, hk, hr, _hv, _hf, _hrho, ha, hb = native_conic_modes.conic_net(
+    native_conic_modes.CONIC_KIND_HYPERBOLA_CENTER, (0.0, 0.0, 0.0), (5.0, 0.0, 0.0), (3.75, 3.0, 0.0)
+)
+check(
+    hr and hk == (0.0, 0.0, 1.0, 1.0) and hh[7] > 1.0 and abs(hh[7] - 1.25) < 1e-12
+    and abs(ha - 3.0) < 1e-12 and abs(hb - 4.0) < 1e-12,
+    "DLL conic_net HYPERBOLA_CENTER produces exact rational net with w > 1, A=3, B=4",
+)
+axis_refused = False
+try:
+    native_conic_modes.conic_net(
+        native_conic_modes.CONIC_KIND_HYPERBOLA_CENTER, (0.0, 0.0, 0.0), (5.0, 0.0, 0.0), (6.0, 0.0, 0.0)
+    )
+except native_conic_modes.HyperbolaEndOnAxis:
+    axis_refused = True
+check(axis_refused, "DLL conic_net HYPERBOLA_CENTER raises distinct HyperbolaEndOnAxis on axis")
+check(
+    _raises_value_error(lambda: native_conic_modes.conic_net(
+        native_conic_modes.CONIC_KIND_CONIC, (-1, 0, 0), (1, 0, 0), (0, 1, 0), scalar=0.0))
+    and _raises_value_error(lambda: native_conic_modes.conic_net(
+        native_conic_modes.CONIC_KIND_CONIC, (-1, 0, 0), (1, 0, 0), (0, 1, 0), scalar=1.0))
+    and _raises_value_error(lambda: native_conic_modes.conic_net(
+        2**32, (-1, 0, 0), (1, 0, 0), (0, 1, 0), scalar=0.5))
+    and _raises_value_error(lambda: native_conic_modes.conic_net(
+        native_conic_modes.CONIC_KIND_CONIC, (1, 0, 0), (1, 0, 0), (0, 1, 0), scalar=0.5))
+    and native_conic_modes.native_net_calls() > net_calls_before,
+    "DLL conic_net refuses boundary rho=0/1, invalid kind, coincident ends, and invokes native export",
+)
+net_missing_failed = False
+os.environ["NARWHAL_PURE_CORE"] = ""
+try:
+    native_conic_modes.reset_cache()
+    try:
+        native_conic_modes.conic_net(
+            native_conic_modes.CONIC_KIND_CONIC, (-1, 0, 0), (1, 0, 0), (0, 1, 0), scalar=0.5
+        )
+    except native_conic_modes.NativeConicModesError:
+        net_missing_failed = True
+finally:
+    if saved_env is None:
+        os.environ.pop("NARWHAL_PURE_CORE", None)
+    else:
+        os.environ["NARWHAL_PURE_CORE"] = saved_env
+    native_conic_modes.reset_cache()
+check(net_missing_failed, "DLL conic_net fails closed with NativeConicModesError when library missing")
+
 # ---------------------------------------------------------------------------
 # 2. Command & preview integration tests (real rhino3dm if installed, else isolated mocks)
 # ---------------------------------------------------------------------------

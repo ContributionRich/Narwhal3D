@@ -1095,7 +1095,8 @@ def _replace_cap(ctx, name, geom):
     witness = source.Geometry.Encode(), source.Attributes.Encode()
     display = ctx.object_by_name(name)
     display_mesh = display.data if display is not None else None
-    baseline = model.snapshot()
+    rollback = kernel.master_rollback()       # the baseline's exact masters
+    baseline = model.baseline(rollback)
     record = ctx.undo._open
     before = record.before if record is not None else None
     counter = ctx.counters.get("Capped", 0)
@@ -1131,11 +1132,8 @@ def _replace_cap(ctx, name, geom):
                     ctx.counters["Capped"] = counter
                 else:
                     ctx.counters.pop("Capped", None)
-            entry = selection_state._state.get(model)
-            if entry is not None and staged[1] not in created_before:
-                entry["created"][:] = [n for n in entry["created"] if n != staged[1]]
-                if staged[1] in entry.get("batch", []):
-                    entry["batch"].remove(staged[1])
+            if staged[1] not in created_before:
+                selection_state.remove_created(model, (staged[1],))
         if record is not None and ctx.undo._open is record:
             if before is not None:
                 record.before = before
@@ -1144,6 +1142,8 @@ def _replace_cap(ctx, name, geom):
             else:
                 record.before = None
         raise
+    finally:
+        rollback.release()
     if display is not None:
         commands._remove_object_from_scene(display)
     file.Objects.Delete(source_id)
@@ -1444,10 +1444,11 @@ class _MoveSubObjectCmd(Command):
             return f"{self.name}: nothing to move", True
         a, b = self.args[2], self.args[3]
         vec = tuple(b[i] - a[i] for i in range(3))
+        from .kernel import KernelError
         try:
             vec = self._constrain(vec, geom, ctx)
             return self._commit_move(ctx, name, geom, vec)
-        except (ValueError, native_solid_constraints.NativeSolidConstraintsError) as e:
+        except (ValueError, KernelError, native_solid_constraints.NativeSolidConstraintsError) as e:
             return f"{self.name}: {e}. Nothing was changed.", True
 
 
@@ -1701,11 +1702,12 @@ class MoveFaceCmd(_MoveSubObjectCmd):
         if (geom is None or self._sub_id is None
                 or self._boundary_name is None or self._boundary_face_id is None):
             return f"{self.name}: nothing to move", True
+        from .kernel import KernelError
         try:
             vec = self._boundary_displacement(geom, ctx)
             delete_names = (self._boundary_name,) if self.opt.get("DeleteBoundary") else ()
             return self._commit_move(ctx, name, geom, vec, delete_names=delete_names)
-        except (ValueError, native_solid_constraints.NativeSolidConstraintsError) as e:
+        except (ValueError, KernelError, native_solid_constraints.NativeSolidConstraintsError) as e:
             return f"{self.name}: {e}. Nothing was changed.", True
 
 
@@ -2177,39 +2179,40 @@ class Sweep1Cmd(_SweepCmd):
         record = getattr(stack, '_open', None)
         previous = record.before if record is not None else None
         file = ctx.model.file
-        baseline = ctx.model.snapshot()
-        try:
-            if record is None or not stack.enabled:
-                raise ValueError("bounded Freeform requires an active Undo record")
-            _, curves = self._resolve_accepted_sources(ctx, (self.args[0], *refs))
-            cache = []
-            for curve in curves[1:]:
-                ends = []
-                for parameter, sign in ((curve.Domain.T0, 1.), (curve.Domain.T1, -1.)):
-                    p, tangent = curve.PointAt(parameter), curve.TangentAt(parameter)
-                    point = (p.X, p.Y, p.Z)
-                    tip = (p.X + sign*tangent.X, p.Y + sign*tangent.Y, p.Z + sign*tangent.Z)
-                    ends.append((point, tip))
-                cache.append(tuple(ends))
-            self.args.append(list(refs))
-            self.steps = list(self.steps) + [(
-                "Align cross sections: click direction markers. Enter to sweep:", OBJECTS_MULTI)]
-            self.step_index = 2
-            self._clear_selection(ctx)
-            self._alignment_selection_stamp = curve_inputs.selection_stamp(ctx.model)
-            self._resolve_accepted_sources(ctx, (self.args[0], *refs))
-            self._direction_cache = tuple(cache)
-            self._section_reverse = [False] * len(refs)
-            self._aligning = True
-            self._refresh_orientation_guides()
-            return "Sweep1: Align cross sections -- click a marker to reverse its direction", False
-        except Exception as exc:
-            from .state import app_state
-            return f"Sweep1: {exc}. Nothing was created.", app_state.active_command is self
-        finally:
-            # Selection callbacks may carry independent edits. Preserve the existing
-            # rollback/history rules even though this new stage creates no geometry.
-            ctx._settle_failed_publication(record, previous, file, baseline)
+        with kernel.master_rollback() as rollback:   # the baseline's exact masters
+            baseline = ctx.model.baseline(rollback)
+            try:
+                if record is None or not stack.enabled:
+                    raise ValueError("bounded Freeform requires an active Undo record")
+                _, curves = self._resolve_accepted_sources(ctx, (self.args[0], *refs))
+                cache = []
+                for curve in curves[1:]:
+                    ends = []
+                    for parameter, sign in ((curve.Domain.T0, 1.), (curve.Domain.T1, -1.)):
+                        p, tangent = curve.PointAt(parameter), curve.TangentAt(parameter)
+                        point = (p.X, p.Y, p.Z)
+                        tip = (p.X + sign*tangent.X, p.Y + sign*tangent.Y, p.Z + sign*tangent.Z)
+                        ends.append((point, tip))
+                    cache.append(tuple(ends))
+                self.args.append(list(refs))
+                self.steps = list(self.steps) + [(
+                    "Align cross sections: click direction markers. Enter to sweep:", OBJECTS_MULTI)]
+                self.step_index = 2
+                self._clear_selection(ctx)
+                self._alignment_selection_stamp = curve_inputs.selection_stamp(ctx.model)
+                self._resolve_accepted_sources(ctx, (self.args[0], *refs))
+                self._direction_cache = tuple(cache)
+                self._section_reverse = [False] * len(refs)
+                self._aligning = True
+                self._refresh_orientation_guides()
+                return "Sweep1: Align cross sections -- click a marker to reverse its direction", False
+            except Exception as exc:
+                from .state import app_state
+                return f"Sweep1: {exc}. Nothing was created.", app_state.active_command is self
+            finally:
+                # Selection callbacks may carry independent edits. Preserve the existing
+                # rollback/history rules even though this new stage creates no geometry.
+                ctx._settle_failed_publication(record, previous, file, baseline)
 
     def _refresh_orientation_guides(self):
         self._orientation_guides = tuple(
@@ -2304,13 +2307,14 @@ class Sweep1Cmd(_SweepCmd):
         before = record.before if record is not None else None
         file = (self._source_environment[3] if self._source_environment is not None
                 else ctx.model.file)
-        baseline = before
+        baseline, rollback = before, None
         try:
             resolve = lambda: self._resolve_accepted_sources(ctx, refs)
             ids, curves = resolve()
             if stack is None or not stack.enabled or record is None:
                 raise ValueError("bounded Freeform requires an active Undo record")
-            baseline = ctx.model.snapshot()
+            rollback = kernel.master_rollback()     # the baseline's exact masters
+            baseline = ctx.model.baseline(rollback)
             required = float(ctx.model.file.Settings.ModelAbsoluteTolerance)
             if not math.isfinite(required) or required < 1e-9:
                 raise ValueError("Freeform document precision is tighter than supported [1e-9, 1e-3]")
@@ -2330,6 +2334,9 @@ class Sweep1Cmd(_SweepCmd):
             from .state import app_state
             return (f"Sweep1 failed: {exc}. Nothing was created.",
                     app_state.active_command is self)
+        finally:
+            if rollback is not None:
+                rollback.release()
 
     def on_mode(self, name, ctx):
         if name in ("Freeform", "Roadlike"):
@@ -2648,29 +2655,91 @@ class PyramidCmd(_PrimitiveCmd):
                                                     self._active_cplane(ctx), self.args[0])
         return super()._parse_distance(text, ctx)
 
+    def _rotated_frame(self, center, plane):
+        x, y, z = _frame(plane)
+        if self._corner is None:
+            return plane
+        v = tuple(self._corner[i] - center[i] for i in range(3))
+        v = tuple(v[i] - _dot(v, z) * z[i] for i in range(3))
+        n = math.sqrt(_dot(v, v))
+        if n <= 0.0:
+            return plane
+        # rhino3dm's inscribed polygon has a corner on +x and its circumscribed one
+        # a side midpoint on +x, so turning +x to the pick puts the
+        # corner (or the midpoint) there in both modes.
+        x = tuple(c / n for c in v)
+        y = (z[1] * x[2] - z[2] * x[1], z[2] * x[0] - z[0] * x[2],
+             z[0] * x[1] - z[1] * x[0])
+        return types.SimpleNamespace(xaxis=x, yaxis=y, zaxis=z)
+
     def _make(self, ctx, plane):
         center, r, h = self.args
-        x, y, z = _frame(plane)
-        frame = plane
-        if self._corner is not None:
-            v = tuple(self._corner[i] - center[i] for i in range(3))
-            v = tuple(v[i] - _dot(v, z) * z[i] for i in range(3))
-            n = math.sqrt(_dot(v, v))
-            if n > 0.0:
-                # rhino3dm's inscribed polygon has a corner on +x and its circumscribed one
-                # a side midpoint on +x, so turning +x to the pick puts the
-                # corner (or the midpoint) there in both modes.
-                x = tuple(c / n for c in v)
-                y = (z[1] * x[2] - z[2] * x[1], z[2] * x[0] - z[0] * x[2],
-                     z[0] * x[1] - z[1] * x[0])
-                frame = types.SimpleNamespace(xaxis=x, yaxis=y, zaxis=z)
+        frame = self._rotated_frame(center, plane)
         return bridge.make_pyramid(center, float(r), int(self.opt.get("NumSides", 5)),
                                    float(h), self.inscribed, frame,
                                    solid=bool(self.opt.get("Solid", True)))
 
 
+class TruncatedPyramidCmd(PyramidCmd):
+    """Draw a truncated pyramid (frustum) from a base polygon, height, and top radius.
+
+    Reuses ``PyramidCmd``'s base-polygon steps, typed-radius lock, ``NumSides``,
+    ``Inscribed``/``Circumscribed``, and ``Solid=No`` (open side band).
+    OURS: the top polygon has the same side count, rotation, and Inscribed/Circumscribed
+    rule as the base, centred on the axis at ``height``.
+    ``DirectionConstraint``, ``Vertical``, ``AroundCurve``, and ``Star`` are declared
+    and refuse by name.
+    """
+    name = "TruncatedPyramid"
+    base_name = "TruncatedPyramid"
+    description = "Draw a truncated pyramid: base centre, corner, height, top radius."
+    steps = [("Center of inscribed truncated pyramid:", POINT),
+             ("Corner of truncated pyramid:", commands.DISTANCE),
+             ("End of truncated pyramid:", commands.DISTANCE),
+             ("Radius at top:", commands.DISTANCE)]
+    _height_step_index = 2
+    options = (opts.Option("NumSides", opts.VALUE, default=5.0, value_kind="number",
+                           help="Specifies the number of sides."),
+               opts.Option("Inscribed", opts.MODE, help="Corners touch the circle."),
+               opts.Option("Circumscribed", opts.MODE, help="Side midpoints touch it."),
+               opts.Option("Solid", opts.TOGGLE, default=True,
+                           help="Fills the base and top with faces to form a closed solid."),
+               ) + _declared(("DirectionConstraint", "Vertical", "AroundCurve", "Star"))
+
+    def __init__(self):
+        super().__init__()
+        self.steps = list(self.steps)
+
+    def on_mode(self, name, ctx):
+        if name in ("Inscribed", "Circumscribed"):
+            self.inscribed = name == "Inscribed"
+            self.steps[0] = (f"Center of {name.lower()} truncated pyramid:", POINT)
+            return f"{self.name}: {name}", False
+        return super().on_mode(name, ctx)
+
+    def _distance_base(self):
+        if len(self.args) == 3:                       # top radius: measured from top centre
+            _x, _y, z = _frame(getattr(self, "_plane", None))
+            c, h = self.args[0], float(self.args[2])
+            return tuple(c[i] + h * z[i] for i in range(3))
+        return super()._distance_base()
+
+    def _parse_distance(self, text, ctx):
+        self._plane = self._active_cplane(ctx)
+        return super()._parse_distance(text, ctx)
+
+    def _make(self, ctx, plane):
+        center, r1, h, r2 = self.args
+        frame = self._rotated_frame(center, plane)
+        return bridge.make_truncated_pyramid(center, float(r1), float(r2),
+                                             int(self.opt.get("NumSides", 5)),
+                                             float(h), self.inscribed, frame,
+                                             solid=bool(self.opt.get("Solid", True)))
+
+
 PROVIDED = (FilletEdgeCmd, ChamferEdgeCmd, CapCmd, Sweep1Cmd, Sweep2Cmd, MoveFaceCmd,
-            MoveEdgeCmd, TorusCmd, EllipsoidCmd, TruncatedConeCmd, TubeCmd, PyramidCmd)
+            MoveEdgeCmd, TorusCmd, EllipsoidCmd, TruncatedConeCmd, TubeCmd, PyramidCmd,
+            TruncatedPyramidCmd)
 for _cls in PROVIDED:
     _inst = _cls()
     commands.COMMANDS[_inst.name.lower()] = _inst

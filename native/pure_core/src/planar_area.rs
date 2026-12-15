@@ -87,7 +87,7 @@ fn finite(p: P3) -> Result<P3, Declined> {
 }
 
 /// `arclength._gauss_legendre(n)`: the nodes and weights of the n-point rule on [-1, 1].
-fn gauss_legendre(n: usize) -> (Vec<f64>, Vec<f64>) {
+pub(crate) fn gauss_legendre(n: usize) -> (Vec<f64>, Vec<f64>) {
     let mut nodes = vec![0.0; n];
     let mut weights = vec![0.0; n];
     let nf = n as f64;

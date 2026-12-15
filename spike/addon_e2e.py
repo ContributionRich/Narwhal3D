@@ -387,14 +387,11 @@ import time as _time
 bool_obj = next((o for o in bpy.data.objects if o.name.startswith("Boolean")), None)
 if bool_obj is not None:
     geom = st.ctx.geom_by_name(bool_obj.name)
-    n = analysis.analysis_density(geom)
     t0 = _time.monotonic()
-    vol_fast = analysis.solid_volume(geom, n, n)
+    vol_fast = analysis.solid_volume(geom)
     elapsed = _time.monotonic() - t0
     print(f"Volume on boolean ({len(geom.Faces)} faces) in {elapsed:.3f}s "
-          f"density={n} vol={vol_fast:.4f}")
-    if n != 1:
-        failures.append(f"expected density 1 for mesh-derived brep, got {n}")
+          f"vol={vol_fast:.4f}")
     if elapsed > 5.0:
         failures.append(f"Volume took {elapsed:.1f}s (>5s limit)")
     if abs(vol_fast - 18.0) > 0.3:

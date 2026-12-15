@@ -1978,4 +1978,764 @@ mod tests {
         assert_eq!(code, 0);
         assert_eq!(output.as_slice(), expected);
     }
+
+    const TEST_19_LEGACY_RIFF_LEN: usize = 1168;
+    const TEST_19_LEGACY_RIFF_DECLARED_SIZE: u32 = 1160;
+    const TEST_19_LEGACY_RIFF_SHA256: &str =
+        "883e1a0443104303f6e44f198c506058f0a38127ac374c39475f729ac295143f";
+
+    fn test_19_sha256_hex(data: &[u8]) -> String {
+        const K: [u32; 64] = [
+            0x428a_2f98,
+            0x7137_4491,
+            0xb5c0_fbcf,
+            0xe9b5_dba5,
+            0x3956_c25b,
+            0x59f1_11f1,
+            0x923f_82a4,
+            0xab1c_5ed5,
+            0xd807_aa98,
+            0x1283_5b01,
+            0x2431_85be,
+            0x550c_7dc3,
+            0x72be_5d74,
+            0x80de_b1fe,
+            0x9bdc_06a7,
+            0xc19b_f174,
+            0xe49b_69c1,
+            0xefbe_4786,
+            0x0fc1_9dc6,
+            0x240c_a1cc,
+            0x2de9_2c6f,
+            0x4a74_84aa,
+            0x5cb0_a9dc,
+            0x76f9_88da,
+            0x983e_5152,
+            0xa831_c66d,
+            0xb003_27c8,
+            0xbf59_7fc7,
+            0xc6e0_0bf3,
+            0xd5a7_9147,
+            0x06ca_6351,
+            0x1429_2967,
+            0x27b7_0a85,
+            0x2e1b_2138,
+            0x4d2c_6dfc,
+            0x5338_0d13,
+            0x650a_7354,
+            0x766a_0abb,
+            0x81c2_c92e,
+            0x9272_2c85,
+            0xa2bf_e8a1,
+            0xa81a_664b,
+            0xc24b_8b70,
+            0xc76c_51a3,
+            0xd192_e819,
+            0xd699_0624,
+            0xf40e_3585,
+            0x106a_a070,
+            0x19a4_c116,
+            0x1e37_6c08,
+            0x2748_774c,
+            0x34b0_bcb5,
+            0x391c_0cb3,
+            0x4ed8_aa4a,
+            0x5b9c_ca4f,
+            0x682e_6ff3,
+            0x748f_82ee,
+            0x78a5_636f,
+            0x84c8_7814,
+            0x8cc7_0208,
+            0x90be_fffa,
+            0xa450_6ceb,
+            0xbef9_a3f7,
+            0xc671_78f2,
+        ];
+        let mut h: [u32; 8] = [
+            0x6a09_e667,
+            0xbb67_ae85,
+            0x3c6e_f372,
+            0xa54f_f53a,
+            0x510e_527f,
+            0x9b05_688c,
+            0x1f83_d9ab,
+            0x5be0_cd19,
+        ];
+        let mut padded = data.to_vec();
+        padded.push(0x80);
+        while (padded.len() % 64) != 56 {
+            padded.push(0);
+        }
+        padded.extend_from_slice(&((data.len() as u64) * 8).to_be_bytes());
+        for block in padded.chunks_exact(64) {
+            let mut w = [0u32; 64];
+            for (i, word) in block.chunks_exact(4).enumerate() {
+                w[i] = u32::from_be_bytes(word.try_into().unwrap());
+            }
+            for i in 16..64 {
+                let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+                let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+                w[i] = w[i - 16]
+                    .wrapping_add(s0)
+                    .wrapping_add(w[i - 7])
+                    .wrapping_add(s1);
+            }
+            let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = h;
+            for i in 0..64 {
+                let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+                let ch = (e & f) ^ ((!e) & g);
+                let t1 = hh
+                    .wrapping_add(s1)
+                    .wrapping_add(ch)
+                    .wrapping_add(K[i])
+                    .wrapping_add(w[i]);
+                let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+                let maj = (a & b) ^ (a & c) ^ (b & c);
+                let t2 = s0.wrapping_add(maj);
+                hh = g;
+                g = f;
+                f = e;
+                e = d.wrapping_add(t1);
+                d = c;
+                c = b;
+                b = a;
+                a = t1.wrapping_add(t2);
+            }
+            for (slot, delta) in h.iter_mut().zip([a, b, c, d, e, f, g, hh]) {
+                *slot = slot.wrapping_add(delta);
+            }
+        }
+        let mut out = String::with_capacity(64);
+        for word in h {
+            use std::fmt::Write as _;
+            let _ = write!(&mut out, "{word:08x}");
+        }
+        out
+    }
+
+    fn test_19_verify_legacy_riff_pin(bytes: &[u8]) -> Result<(), &'static str> {
+        if bytes.len() != TEST_19_LEGACY_RIFF_LEN {
+            return Err("legacy RIFF byte count mismatch");
+        }
+        if &bytes[..4] != b"RIFF" || &bytes[8..12] != b"CDRF" {
+            return Err("legacy RIFF/CDRF header mismatch");
+        }
+        let declared = u32::from_le_bytes(bytes[4..8].try_into().unwrap());
+        if declared != TEST_19_LEGACY_RIFF_DECLARED_SIZE {
+            return Err("legacy RIFF declared size mismatch");
+        }
+        if test_19_sha256_hex(bytes) != TEST_19_LEGACY_RIFF_SHA256 {
+            return Err("legacy RIFF SHA-256 mismatch");
+        }
+        Ok(())
+    }
+
+    fn test_19_two_stroke_request(hairline: bool) -> Request {
+        Request {
+            page_w_mm: 100.0,
+            page_h_mm: 80.0,
+            hairline,
+            title: "Validator".to_owned(),
+            strokes: vec![
+                Stroke {
+                    beziers: vec![[[10.0, 20.0], [20.0, 35.0], [30.0, 5.0], [40.0, 20.0]]],
+                    closed: false,
+                    rgb: [1.0, 0.0, 0.0],
+                    width_mm: 0.25,
+                    layer: "Cut".to_owned(),
+                },
+                Stroke {
+                    beziers: vec![
+                        [[55.0, 15.0], [60.0, 15.0], [65.0, 15.0], [70.0, 15.0]],
+                        [[70.0, 15.0], [70.0, 25.0], [70.0, 35.0], [70.0, 45.0]],
+                        [[70.0, 45.0], [65.0, 45.0], [60.0, 45.0], [55.0, 45.0]],
+                        [[55.0, 45.0], [55.0, 35.0], [55.0, 25.0], [55.0, 15.0]],
+                    ],
+                    closed: true,
+                    rgb: [0.0, 0.0, 1.0],
+                    width_mm: 0.5,
+                    layer: "Outline".to_owned(),
+                },
+            ],
+            layers: vec![
+                Layer {
+                    name: "Cut".to_owned(),
+                    guid_le: [0; 16],
+                },
+                Layer {
+                    name: "Outline".to_owned(),
+                    guid_le: [1; 16],
+                },
+            ],
+        }
+    }
+
+    fn test_19_expand_cmpr_records(riff: &[u8]) -> Vec<u8> {
+        use std::io::Read as _;
+        let mut expanded = Vec::new();
+        let mut pos = 12usize;
+        while pos + 8 <= riff.len() {
+            let length = u32::from_le_bytes(riff[pos + 4..pos + 8].try_into().unwrap()) as usize;
+            let payload = &riff[pos + 8..pos + 8 + length];
+            if &riff[pos..pos + 4] == b"LIST" && payload.starts_with(b"cmpr") {
+                let span = u32::from_le_bytes(payload[4..8].try_into().unwrap()) as usize;
+                let mut decoder = flate2::read::ZlibDecoder::new(&payload[28..28 + span - 8]);
+                decoder.read_to_end(&mut expanded).unwrap();
+            }
+            pos += 8 + length + (length & 1);
+        }
+        expanded
+    }
+
+    #[test]
+    fn test_19_legacy_riff_fixture_pin_and_native_parity() {
+        assert_eq!(
+            test_19_sha256_hex(b""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        let fixture_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/data/legacy_riff_v15_python.bin");
+        let legacy_riff = std::fs::read(&fixture_path).expect("tracked legacy RIFF capture");
+        assert!(test_19_verify_legacy_riff_pin(&legacy_riff).is_ok());
+
+        // Calibration pin must reject both truncated and single-byte-edited copies.
+        assert!(test_19_verify_legacy_riff_pin(&legacy_riff[..legacy_riff.len() - 1]).is_err());
+        let mut edited = legacy_riff.clone();
+        let last = edited.len() - 1;
+        edited[last] ^= 0x01;
+        assert!(test_19_verify_legacy_riff_pin(&edited).is_err());
+
+        // Pin literal decoded values from the frozen capture before parity comparison.
+        let request = test_19_two_stroke_request(true);
+        let meta = metadata(&request).unwrap();
+        let legacy_decoded =
+            serde_json::to_value(crate::reader::decode(&legacy_riff, &meta).unwrap()).unwrap();
+        assert_eq!(legacy_decoded["width_mm"], serde_json::json!(100.0));
+        assert_eq!(legacy_decoded["height_mm"], serde_json::json!(80.0));
+        assert_eq!(legacy_decoded["objects"].as_array().unwrap().len(), 2);
+        assert_eq!(legacy_decoded["objects"][0]["layer"], "Cut");
+        assert_eq!(legacy_decoded["objects"][1]["layer"], "Outline");
+        assert_eq!(
+            legacy_decoded["objects"][0]["rgb"],
+            serde_json::json!([255, 0, 0])
+        );
+        assert_eq!(
+            legacy_decoded["objects"][1]["rgb"],
+            serde_json::json!([0, 0, 255])
+        );
+        assert_eq!(
+            legacy_decoded["objects"][0]["width_mm"],
+            serde_json::json!(0.0762)
+        );
+        assert_eq!(
+            legacy_decoded["objects"][1]["width_mm"],
+            serde_json::json!(0.0762)
+        );
+        assert_eq!(legacy_decoded["objects"][0]["paths"][0]["closed"], false);
+        assert_eq!(legacy_decoded["objects"][1]["paths"][0]["closed"], true);
+
+        // Native RIFF shares literal RIFF/CDRF header and decodes identically to legacy capture.
+        let native_riff = encode(&request).unwrap();
+        assert_eq!(&native_riff[..4], b"RIFF");
+        assert_eq!(&native_riff[8..12], b"CDRF");
+        let native_decoded =
+            serde_json::to_value(crate::reader::decode(&native_riff, &meta).unwrap()).unwrap();
+        assert_eq!(native_decoded, legacy_decoded);
+    }
+
+    #[test]
+    fn test_19_package_validator_abi_rejects_damaged_zip_end_record() {
+        let payload = serde_json::json!({
+            "page_w_mm": 100.0,
+            "page_h_mm": 80.0,
+            "hairline": true,
+            "title": "Validator",
+            "strokes": [
+                {
+                    "beziers": [[[10.0, 20.0], [20.0, 35.0], [30.0, 5.0], [40.0, 20.0]]],
+                    "closed": false,
+                    "rgb": [1.0, 0.0, 0.0],
+                    "width_mm": 0.25,
+                    "layer": "Cut",
+                },
+                {
+                    "beziers": [
+                        [[55.0, 15.0], [60.0, 15.0], [65.0, 15.0], [70.0, 15.0]],
+                        [[70.0, 15.0], [70.0, 25.0], [70.0, 35.0], [70.0, 45.0]],
+                        [[70.0, 45.0], [65.0, 45.0], [60.0, 45.0], [55.0, 45.0]],
+                        [[55.0, 45.0], [55.0, 35.0], [55.0, 25.0], [55.0, 15.0]],
+                    ],
+                    "closed": true,
+                    "rgb": [0.0, 0.0, 1.0],
+                    "width_mm": 0.5,
+                    "layer": "Outline",
+                },
+            ],
+            "layers": [
+                {"name": "Cut", "guid_le": vec![0u8; 16]},
+                {"name": "Outline", "guid_le": vec![1u8; 16]},
+            ],
+        })
+        .to_string()
+        .into_bytes();
+        let mut required = 0usize;
+        // SAFETY: payload is a valid readable slice; required is a valid writable usize.
+        let size_code = unsafe {
+            super::narwhal_cdr_v15_package(
+                payload.as_ptr(),
+                payload.len(),
+                std::ptr::null_mut(),
+                0,
+                &mut required,
+            )
+        };
+        assert_eq!(size_code, 1);
+        assert!(required > 22);
+
+        let mut package = vec![0u8; required];
+        // SAFETY: package addresses `required` writable bytes.
+        let write_code = unsafe {
+            super::narwhal_cdr_v15_package(
+                payload.as_ptr(),
+                payload.len(),
+                package.as_mut_ptr(),
+                package.len(),
+                &mut required,
+            )
+        };
+        assert_eq!(write_code, 0);
+        assert_eq!(required, package.len());
+        assert_eq!(&package[..4], b"PK\x03\x04");
+        let eocd = package.len() - 22;
+        assert_eq!(&package[eocd..eocd + 4], b"PK\x05\x06");
+
+        // SAFETY: package addresses live readable bytes.
+        let ok_code =
+            unsafe { super::narwhal_cdr_v15_validate_package(package.as_ptr(), package.len()) };
+        assert_eq!(ok_code, 0);
+
+        let mut damaged = package;
+        damaged[eocd..eocd + 4].copy_from_slice(b"BAD!");
+        // SAFETY: damaged addresses live readable bytes.
+        let bad_code =
+            unsafe { super::narwhal_cdr_v15_validate_package(damaged.as_ptr(), damaged.len()) };
+        assert_eq!(bad_code, -2);
+
+        // SAFETY: null pointer with zero length is handled safely by the ABI guard.
+        let null_code = unsafe { super::narwhal_cdr_v15_validate_package(std::ptr::null(), 0) };
+        assert_eq!(null_code, -1);
+    }
+
+    #[test]
+    fn test_19_writer_abi_rejects_malformed_json_null_and_missing_layer() {
+        type WriterFn = unsafe extern "C" fn(*const u8, usize, *mut u8, usize, *mut usize) -> i32;
+        let bad = [0xffu8];
+        let inconsistent = serde_json::json!({
+            "page_w_mm": 100.0,
+            "page_h_mm": 80.0,
+            "hairline": false,
+            "strokes": [{
+                "beziers": [[[10.0, 20.0], [20.0, 35.0], [30.0, 5.0], [40.0, 20.0]]],
+                "closed": false,
+                "rgb": [1.0, 0.0, 0.0],
+                "width_mm": 0.25,
+                "layer": "Absent",
+            }],
+            "layers": [{"name": "Other", "guid_le": vec![0u8; 16]}],
+        })
+        .to_string()
+        .into_bytes();
+
+        for func in [
+            super::narwhal_cdr_v15_riff as WriterFn,
+            super::narwhal_cdr_v15_package as WriterFn,
+        ] {
+            let mut required = 123usize;
+            // SAFETY: bad addresses 1 readable byte; required is a valid writable usize.
+            let malformed = unsafe {
+                func(
+                    bad.as_ptr(),
+                    bad.len(),
+                    std::ptr::null_mut(),
+                    0,
+                    &mut required,
+                )
+            };
+            assert_eq!((malformed, required), (-2, 0));
+
+            required = 123;
+            // SAFETY: null input is checked before dereference.
+            let null_empty =
+                unsafe { func(std::ptr::null(), 0, std::ptr::null_mut(), 0, &mut required) };
+            assert_eq!((null_empty, required), (-1, 0));
+
+            required = 123;
+            // SAFETY: null non-empty input is checked before dereference.
+            let null_nonempty =
+                unsafe { func(std::ptr::null(), 1, std::ptr::null_mut(), 0, &mut required) };
+            assert_eq!((null_nonempty, required), (-1, 0));
+
+            required = 999;
+            // SAFETY: inconsistent addresses readable JSON bytes; required is valid.
+            let missing_layer = unsafe {
+                func(
+                    inconsistent.as_ptr(),
+                    inconsistent.len(),
+                    std::ptr::null_mut(),
+                    0,
+                    &mut required,
+                )
+            };
+            assert_eq!((missing_layer, required), (-3, 0));
+        }
+    }
+
+    #[test]
+    fn test_19_distinct_outline_styles_and_large_riff_envelope() {
+        let base_bezier = vec![[[10.0, 20.0], [20.0, 35.0], [30.0, 5.0], [40.0, 20.0]]];
+        let close_request = Request {
+            page_w_mm: 100.0,
+            page_h_mm: 80.0,
+            hairline: false,
+            title: "CloseWidths".to_owned(),
+            strokes: vec![
+                Stroke {
+                    beziers: base_bezier.clone(),
+                    closed: false,
+                    rgb: [0.0, 0.0, 0.0],
+                    width_mm: 0.25001,
+                    layer: "Cut".to_owned(),
+                },
+                Stroke {
+                    beziers: base_bezier,
+                    closed: false,
+                    rgb: [0.0, 0.0, 0.0],
+                    width_mm: 0.25002,
+                    layer: "Cut".to_owned(),
+                },
+            ],
+            layers: vec![Layer {
+                name: "Cut".to_owned(),
+                guid_le: [0; 16],
+            }],
+        };
+        let close_riff = encode(&close_request).unwrap();
+        let close_expanded = test_19_expand_cmpr_records(&close_riff);
+        assert_eq!(
+            close_expanded
+                .windows(4)
+                .filter(|window| *window == b"outl")
+                .count(),
+            3
+        );
+        let close_meta = metadata(&close_request).unwrap();
+        let close_decoded =
+            serde_json::to_value(crate::reader::decode(&close_riff, &close_meta).unwrap()).unwrap();
+        assert_eq!(close_decoded["objects"].as_array().unwrap().len(), 2);
+
+        // Ordinary 0.25 / 0.5 widths also stay distinct beside the default no-outline style.
+        let ordinary_request = test_19_two_stroke_request(false);
+        let ordinary_riff = encode(&ordinary_request).unwrap();
+        let ordinary_expanded = test_19_expand_cmpr_records(&ordinary_riff);
+        assert_eq!(
+            ordinary_expanded
+                .windows(4)
+                .filter(|window| *window == b"outl")
+                .count(),
+            3
+        );
+        let ordinary_meta = metadata(&ordinary_request).unwrap();
+        let ordinary_decoded =
+            serde_json::to_value(crate::reader::decode(&ordinary_riff, &ordinary_meta).unwrap())
+                .unwrap();
+        assert_eq!(
+            ordinary_decoded["objects"][0]["width_mm"],
+            serde_json::json!(0.25)
+        );
+        assert_eq!(
+            ordinary_decoded["objects"][1]["width_mm"],
+            serde_json::json!(0.5)
+        );
+
+        // Large 500-stroke fixture shares the literal RIFF/CDRF envelope with the legacy capture.
+        let mut many_request = test_19_two_stroke_request(false);
+        many_request.strokes = (0..250)
+            .flat_map(|_| test_19_two_stroke_request(false).strokes)
+            .collect();
+        let many_riff = encode(&many_request).unwrap();
+        assert_eq!(&many_riff[..4], b"RIFF");
+        assert_eq!(&many_riff[8..12], b"CDRF");
+        let many_meta = metadata(&many_request).unwrap();
+        let many_decoded =
+            serde_json::to_value(crate::reader::decode(&many_riff, &many_meta).unwrap()).unwrap();
+        assert_eq!(many_decoded["objects"].as_array().unwrap().len(), 500);
+    }
+
+    #[test]
+    fn test_20_reader_abi_sizing_canary_and_null_pointer_guards() {
+        let riff = crate::reader::tests::LEGACY_RIFF_BYTES;
+        let sample_metadata = metadata(&package_request()).unwrap();
+
+        // Sizing query reports a bounded caller-owned output size.
+        let mut required = 999usize;
+        // SAFETY: riff and sample_metadata are live slices; required is a live usize.
+        let code = unsafe {
+            super::narwhal_cdr_v15_read(
+                riff.as_ptr(),
+                riff.len(),
+                sample_metadata.as_ptr(),
+                sample_metadata.len(),
+                std::ptr::null_mut(),
+                0,
+                &mut required,
+            )
+        };
+        assert_eq!(code, 1);
+        assert!((2..=512 * 1024 * 1024).contains(&required));
+
+        // Short output canary buffer remains completely untouched.
+        let mut canary = [0xa5u8; 16];
+        // SAFETY: all pointers address live buffers; required is a live usize.
+        let code = unsafe {
+            super::narwhal_cdr_v15_read(
+                riff.as_ptr(),
+                riff.len(),
+                sample_metadata.as_ptr(),
+                sample_metadata.len(),
+                canary.as_mut_ptr(),
+                canary.len(),
+                &mut required,
+            )
+        };
+        assert_eq!(code, 1);
+        assert_eq!(canary, [0xa5u8; 16]);
+
+        // Null non-empty input rejected with -1 and clears required.
+        required = 999;
+        // SAFETY: testing explicit ABI null-pointer guard.
+        let code = unsafe {
+            super::narwhal_cdr_v15_read(
+                std::ptr::null(),
+                1,
+                sample_metadata.as_ptr(),
+                sample_metadata.len(),
+                std::ptr::null_mut(),
+                0,
+                &mut required,
+            )
+        };
+        assert_eq!((code, required), (-1, 0));
+
+        // Null non-empty metadata rejected with -1 and clears required.
+        required = 999;
+        // SAFETY: testing explicit ABI null-pointer guard.
+        let code = unsafe {
+            super::narwhal_cdr_v15_read(
+                riff.as_ptr(),
+                riff.len(),
+                std::ptr::null(),
+                1,
+                std::ptr::null_mut(),
+                0,
+                &mut required,
+            )
+        };
+        assert_eq!((code, required), (-1, 0));
+
+        // Null output with nonzero capacity rejected with -1.
+        // SAFETY: testing explicit ABI null-pointer guard.
+        let code = unsafe {
+            super::narwhal_cdr_v15_read(
+                riff.as_ptr(),
+                riff.len(),
+                sample_metadata.as_ptr(),
+                sample_metadata.len(),
+                std::ptr::null_mut(),
+                1,
+                &mut required,
+            )
+        };
+        assert_eq!(code, -1);
+
+        // Null required-size pointer rejected with -1.
+        // SAFETY: testing explicit ABI null-pointer guard.
+        let code = unsafe {
+            super::narwhal_cdr_v15_read(
+                riff.as_ptr(),
+                riff.len(),
+                sample_metadata.as_ptr(),
+                sample_metadata.len(),
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+            )
+        };
+        assert_eq!(code, -1);
+    }
+
+    fn read_abi_status_and_reason(data: &[u8], sample_metadata: &[u8]) -> (i32, usize, String) {
+        let mut required = 999usize;
+        // SAFETY: data and sample_metadata are live slices; required is a live usize.
+        let code = unsafe {
+            super::narwhal_cdr_v15_read(
+                data.as_ptr(),
+                data.len(),
+                sample_metadata.as_ptr(),
+                sample_metadata.len(),
+                std::ptr::null_mut(),
+                0,
+                &mut required,
+            )
+        };
+        let mut err_len = 0usize;
+        // SAFETY: as above.
+        let err_code = unsafe {
+            super::narwhal_cdr_v15_read_error(
+                data.as_ptr(),
+                data.len(),
+                sample_metadata.as_ptr(),
+                sample_metadata.len(),
+                std::ptr::null_mut(),
+                0,
+                &mut err_len,
+            )
+        };
+        assert_eq!(err_code, 1);
+        let mut buf = vec![0u8; err_len];
+        // SAFETY: buf addresses err_len writable bytes.
+        let err_code2 = unsafe {
+            super::narwhal_cdr_v15_read_error(
+                data.as_ptr(),
+                data.len(),
+                sample_metadata.as_ptr(),
+                sample_metadata.len(),
+                buf.as_mut_ptr(),
+                buf.len(),
+                &mut err_len,
+            )
+        };
+        assert_eq!(err_code2, 0);
+        (code, required, String::from_utf8(buf).unwrap())
+    }
+
+    #[test]
+    fn test_20_reader_abi_malformed_and_unsupported_status_codes() {
+        let legacy = crate::reader::tests::LEGACY_RIFF_BYTES;
+        let sample_metadata = metadata(&package_request()).unwrap();
+
+        let read_status_and_reason =
+            |data: &[u8]| read_abi_status_and_reason(data, &sample_metadata);
+
+        // Truncated RIFF -> -2, required == 0.
+        let truncated = &legacy[..legacy.len() - 1];
+        let (code, req, reason) = read_status_and_reason(truncated);
+        assert_eq!((code, req), (-2, 0));
+        assert_eq!(reason, "invalid CDR RIFF size");
+
+        // Unsupported CDR version 1600 -> -4, required == 0.
+        let mut unsupported = legacy.to_vec();
+        unsupported[20..22].copy_from_slice(&1600u16.to_le_bytes());
+        let (code, req, reason) = read_status_and_reason(&unsupported);
+        assert_eq!((code, req), (-4, 0));
+        assert_eq!(reason, "native CDR reader supports version 15, not 1600");
+
+        // Invalid loda argument offset -> -2.
+        let invalid_loda = crate::reader::tests::malformed_invalid_loda(legacy);
+        let (code, req, reason) = read_status_and_reason(&invalid_loda);
+        assert_eq!((code, req), (-2, 0));
+        assert_eq!(reason, "invalid CDR loda argument offset");
+
+        // Overlapping loda argument tables -> -2.
+        let overlap_loda = crate::reader::tests::malformed_overlap_loda(legacy);
+        let (code, req, reason) = read_status_and_reason(&overlap_loda);
+        assert_eq!((code, req), (-2, 0));
+        assert_eq!(reason, "invalid CDR loda argument table");
+
+        // Odd final record missing RIFF padding byte -> -2.
+        let missing_padding = crate::reader::tests::malformed_missing_padding();
+        let (code, req, reason) = read_status_and_reason(&missing_padding);
+        assert_eq!((code, req), (-2, 0));
+        assert_eq!(reason, "CDR record is missing its padding byte");
+
+        // RIFF nesting depth limit exceeded -> -2.
+        let nested = crate::reader::tests::malformed_nested_riff();
+        let (code, req, reason) = read_status_and_reason(&nested);
+        assert_eq!((code, req), (-2, 0));
+        assert_eq!(reason, "CDR RIFF nesting is too deep");
+
+        // Mixed supported and unsupported objects -> -2.
+        let mixed = crate::reader::tests::malformed_mixed_object(legacy);
+        let (code, req, reason) = read_status_and_reason(&mixed);
+        assert_eq!((code, req), (-2, 0));
+        assert_eq!(reason, "the CDR contains an unsupported non-curve object");
+    }
+
+    #[test]
+    fn test_20_reader_abi_riff_depth_boundary_and_valid_control() {
+        let sample_metadata = metadata(&package_request()).unwrap();
+        let frozen_limit = crate::reader::tests::FROZEN_RIFF_DEPTH_LIMIT;
+
+        // Valid boundary control: 256 nested LIST levels on a complete drawing succeeds via ABI.
+        let valid_at_limit = crate::reader::tests::legacy_riff_with_nested_list(frozen_limit);
+        let mut required = 0usize;
+        // SAFETY: valid_at_limit and sample_metadata are live slices; required is a live usize.
+        let size_code = unsafe {
+            super::narwhal_cdr_v15_read(
+                valid_at_limit.as_ptr(),
+                valid_at_limit.len(),
+                sample_metadata.as_ptr(),
+                sample_metadata.len(),
+                std::ptr::null_mut(),
+                0,
+                &mut required,
+            )
+        };
+        assert_eq!(size_code, 1);
+        assert!(required >= 2);
+        let mut out = vec![0u8; required];
+        // SAFETY: out addresses `required` writable bytes.
+        let read_code = unsafe {
+            super::narwhal_cdr_v15_read(
+                valid_at_limit.as_ptr(),
+                valid_at_limit.len(),
+                sample_metadata.as_ptr(),
+                sample_metadata.len(),
+                out.as_mut_ptr(),
+                out.len(),
+                &mut required,
+            )
+        };
+        assert_eq!(read_code, 0);
+        let decoded: serde_json::Value = serde_json::from_slice(&out[..required]).unwrap();
+        assert_eq!(decoded["width_mm"], 100.0);
+        assert_eq!(decoded["height_mm"], 80.0);
+        assert_eq!(decoded["objects"].as_array().unwrap().len(), 2);
+
+        let mut err_required = 999usize;
+        // SAFETY: valid_at_limit and sample_metadata are live slices; err_required is live.
+        let no_err_code = unsafe {
+            super::narwhal_cdr_v15_read_error(
+                valid_at_limit.as_ptr(),
+                valid_at_limit.len(),
+                sample_metadata.as_ptr(),
+                sample_metadata.len(),
+                std::ptr::null_mut(),
+                0,
+                &mut err_required,
+            )
+        };
+        assert_eq!((no_err_code, err_required), (-5, 0));
+
+        // Over-limit fixed inputs (257 and 258 levels): ABI must return -2 with exact reason.
+        let over_cases = [
+            crate::reader::tests::legacy_riff_with_nested_list(frozen_limit + 1),
+            crate::reader::tests::nested_riff_with_depth(frozen_limit + 1),
+            crate::reader::tests::malformed_nested_riff(),
+        ];
+        for over in over_cases {
+            let (code, req, reason) = read_abi_status_and_reason(&over, &sample_metadata);
+            assert_eq!((code, req), (-2, 0));
+            assert_eq!(reason, "CDR RIFF nesting is too deep");
+        }
+    }
 }

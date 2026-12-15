@@ -1,8 +1,10 @@
 """ctypes adapter for the Rust surface-construction decisions in ``native/pure_core``.
 
-Each function returns ``None`` when the library or export is unavailable or the call
-fails, so the caller runs its complete Python fallback. Inputs are sampled xyz points
-from exact curves; Rust only decides, it never builds geometry.
+Loft section alignment and corner-surface checks are decided ONLY here: the Python twins
+are retired, and their answers on rhino3dm 8.35.0 Linux x86_64 are frozen as Rust fixtures
+(native/pure_core/tests/loft_alignment_frozen.rs). The library is required: a missing one
+raises NativeSurfaceError. Input Rust cannot decide (a non-finite sample) is refused by name.
+Inputs are sampled xyz points from exact curves; Rust only decides, it never builds geometry.
 """
 from __future__ import annotations
 
@@ -60,52 +62,74 @@ def _lib():
         return lib
 
 
+NOT_FINITE = ("refused: a section or corner evaluates to a point that is not finite, so "
+              "its orientation cannot be decided")
+
+
+class NativeSurfaceError(RuntimeError):
+    """The required pure-core surface decisions are missing or answered out of bounds."""
+
+
+def _required():
+    lib = _lib()
+    if lib is None:
+        raise NativeSurfaceError(
+            "required pure-core surface decisions missing (NARWHAL_PURE_CORE / packaged "
+            "library absent or of another ABI)")
+    return lib
+
+
 def _flat(points):
     data = array.array("d", (float(c) for p in points for c in p[:3]))
     return data, (ctypes.c_double * len(data)).from_buffer(data)
 
 
 def should_reverse(previous, current, closed):
-    """True/False from Rust, or None to fall back."""
+    """Whether `current` must be reversed to run with `previous` (equal-length samples)."""
     global calls
-    lib = _lib()
-    if lib is None or len(previous) != len(current) or len(previous) < 2:
-        return None
+    lib = _required()
+    if len(previous) != len(current) or len(previous) < 2:
+        raise ValueError(f"loft alignment needs two equal sample lists of 2 or more points "
+                         f"(got {len(previous)} and {len(current)})")
     keep_a, a = _flat(previous)
     keep_b, b = _flat(current)
     result = lib.narwhal_pure_core_loft_should_reverse(a, b, len(previous), int(bool(closed)))
+    if result == -2:
+        raise ValueError(NOT_FINITE)
     if result not in (0, 1):
-        return None
+        raise NativeSurfaceError(f"loft alignment export failed with status {result}")
     calls += 1
     return bool(result)
 
 
 def nearest_index(target, candidates):
-    """Index of the candidate nearest `target`, or None to fall back."""
+    """Index of the candidate nearest `target` (the first on a tie)."""
     global calls
-    lib = _lib()
-    if lib is None or not candidates:
-        return None
+    lib = _required()
+    if not candidates:
+        raise ValueError("nearest seam knot: no candidates")
     keep_t, t = _flat([target])
     keep_c, c = _flat(candidates)
     result = lib.narwhal_pure_core_nearest_index(t, c, len(candidates))
+    if result == -2:
+        raise ValueError(NOT_FINITE)
     if not 0 <= result < len(candidates):
-        return None
+        raise NativeSurfaceError(f"nearest seam knot export failed with status {result}")
     calls += 1
     return int(result)
 
 
 def corner_problem(corners, tolerance):
-    """(code, (i, j)) from Rust -- 0 ok, 1 count, 2 coincident pair, 3 collinear -- or
-    None to fall back."""
+    """(code, (i, j)): 0 ok, 1 not 3 or 4 corners, 2 coincident pair (1-based), 3 the first
+    three collinear."""
     global calls
-    lib = _lib()
-    if lib is None or len(corners) > 16:
-        return None
-    keep, data = _flat(corners)
+    lib = _required()
+    keep, data = _flat(corners) if corners else (None, (ctypes.c_double * 3)())
     pair = (ctypes.c_uint64 * 2)()
     code = lib.narwhal_pure_core_corner_problem(data, len(corners), float(tolerance), pair)
+    if code == -2:
+        raise ValueError(NOT_FINITE)
     if code not in (0, 1, 2, 3):
-        return None
+        raise NativeSurfaceError(f"corner check export failed with status {code}")
     calls += 1
     return code, (int(pair[0]), int(pair[1]))

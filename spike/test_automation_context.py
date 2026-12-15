@@ -75,7 +75,8 @@ class Controls(unittest.TestCase):
         self.assertEqual(self.tools.TOOLS, frozenset({
             "narwhal.application_info", "narwhal.document_summary",
             "narwhal.selection_summary", "narwhal.object_summary", "narwhal.objects",
-            "narwhal.layers", "narwhal.groups", "narwhal.workspace", "narwhal.components"}))
+            "narwhal.layers", "narwhal.groups", "narwhal.workspace", "narwhal.components",
+            "narwhal.capabilities"}))
         app = fixture()
         reader = self.reader(app)
         invalid = [None, [], {}, {"offset": 0}, {"limit": 1},

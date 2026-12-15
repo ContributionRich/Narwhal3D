@@ -2,33 +2,44 @@
 //! from the curve's `Encode()` record.
 //!
 //! DXF R12 has no spline entity here, so Export writes a curve that is not a line, a polyline
-//! or a horizontal circle or arc as a POLYLINE whose chords stay within the tolerance.
-//! `_approx_points(curve, tol, t0, t1)` evaluates the curve at both ends of a parameter
-//! interval and at its quarter, half and three-quarter points, measures how far those points
-//! fall from the chord, and halves the interval while the worst exceeds `tol`, to a depth of 18.
-//! Python ran it through rhino3dm: five `PointAt` calls per interval, 12-36 ms for a 20-point
-//! cubic at the usual tolerances.
+//! or a horizontal circle or arc as a POLYLINE whose chords stay within the tolerance. The
+//! export evaluates the curve at both ends of a parameter interval and at its quarter, half
+//! and three-quarter points, measures how far those points fall from the chord, and halves
+//! the interval while the worst exceeds `tol`, to a depth of 18.
 //!
-//! `PointAt` is `nearest::Nurbs::point` (openNURBS `ON_NurbsCurve::Evaluate` at eb92af3, the
-//! commit rhino3dm 8.35.0 pins, in its operation order). The rest is `_approx_points`'
+//! The curves that reach it are an `ON_NurbsCurve`, an `ON_ArcCurve` whose plane is not
+//! horizontal (an imported arc, an arc segment of a polycurve, `ArcCurve.CreateFromArc` /
+//! `CreateFromCircle`) and a zero-length `ON_LineCurve` (not `IsLinear`, no polyline).
+//! `PointAt` is each class's own openNURBS evaluator at eb92af3, the commit rhino3dm 8.35.0
+//! pins, in its operation order: `nearest::Nurbs::point` (`ON_NurbsCurve::Evaluate`),
+//! `nearest_record::Arc::point` (`ON_ArcCurve::Evaluate`: the arc plane plus the cosine and
+//! sine of the domain-mapped angle) and `nearest_record::line_point`
+//! (`ON_LineCurve::Evaluate`). User data chunks in the record (a user string on the curve)
+//! do not change the curve and are skipped. The rest is the retired Python route's
 //! arithmetic with Python float semantics: `x ** 2` is libm `pow`, `sum()` is CPython's
 //! compensated sum, `math.dist` is CPython's `vector_norm`, and `min` / `max` keep the first
-//! argument on a tie. Rust never fuses a multiply and an add, so the points are bit-identical
-//! to the Python route's wherever rhino3dm does not fuse them either. The adapter
-//! (`native_nearest.dxf_approx_points`) admits only a qualified platform whose loaded rhino3dm
-//! reproduces the Python route on its witness curves. Anything else is NOT_RECOGNISED and
-//! Python runs its own route. The output is export coordinates only; no geometry changes.
+//! argument on a tie. Rust never fuses a multiply and an add. The retired Python route's
+//! answers on rhino3dm 8.35.0 Linux x86_64 are frozen in `tests/dxf_approx_frozen.rs`.
+//!
+//! A curve this does not read (a 2-D record, another class, a curve openNURBS cannot
+//! evaluate) is NOT_RECOGNISED, and one whose points or chords are not finite is
+//! NOT_FINITE; the host names both refusals. There is no other route. The output is export
+//! coordinates only; no geometry changes.
 
 use crate::fit::py_sum;
 use crate::nearest::{region, separate, Nurbs};
+use crate::nearest_record::{line_point, read_arc, Arc};
 use crate::nurbs_record;
 use crate::offset::knot_vector_is_valid;
 use crate::python_norm::{dist3, py_square};
 
 const ERR_NULL: i32 = -1;
 const ERR_INPUT: i32 = -2;
-/// Python runs `_approx_points` itself.
+/// Not a 3-D `ON_NurbsCurve`, `ON_ArcCurve` or `ON_LineCurve` record that openNURBS
+/// evaluates.
 const NOT_RECOGNISED: i32 = 1;
+/// A point is not finite, or a chord squares past the largest double.
+const NOT_FINITE: i32 = 2;
 /// More points than `capacity`: only `out_count` is written.
 const ROOM: i32 = 4;
 
@@ -39,9 +50,29 @@ const MAX_KNOTS: usize = 1 << 20;
 
 type P3 = [f64; 3];
 
-/// A refusal that sends the whole call to Python.
+/// A refusal: the record is not read, or an evaluation is not finite.
 #[derive(Debug, PartialEq)]
-struct Declined;
+enum Declined {
+    Unread,
+    NotFinite,
+}
+
+/// A curve read from its record, with `PointAt`.
+enum Curve<'a> {
+    Nurbs(Nurbs<'a>),
+    Arc(Arc),
+    Line([f64; 6], f64, f64),
+}
+
+impl Curve<'_> {
+    fn point(&self, t: f64) -> P3 {
+        match self {
+            Curve::Nurbs(c) => c.point(t),
+            Curve::Arc(a) => a.point(t),
+            Curve::Line(line, t0, t1) => line_point(line, *t0, *t1, t),
+        }
+    }
+}
 
 /// Python `max(a, b)`: `a` unless `b > a`.
 fn py_max(a: f64, b: f64) -> f64 {
@@ -61,21 +92,21 @@ fn py_min(a: f64, b: f64) -> f64 {
     }
 }
 
-fn point(curve: &Nurbs, t: f64) -> Result<P3, Declined> {
+fn point(curve: &Curve, t: f64) -> Result<P3, Declined> {
     let p = curve.point(t);
     if p.iter().all(|x| x.is_finite()) {
         Ok(p)
     } else {
-        Err(Declined)
+        Err(Declined::NotFinite)
     }
 }
 
 /// Python's `x ** 2`, which raises OverflowError where a finite `x` squares past the
-/// largest double; the export declines there so that the Python route raises it.
+/// largest double; the export refuses there.
 fn square(x: f64) -> Result<f64, Declined> {
     let s = py_square(x);
     if x.is_finite() && !s.is_finite() {
-        Err(Declined)
+        Err(Declined::NotFinite)
     } else {
         Ok(s)
     }
@@ -86,7 +117,7 @@ fn square(x: f64) -> Result<f64, Declined> {
 /// list is each leaf's start in order and then the last leaf's end, `PointAt(t1)`. Only the
 /// leaf starts are pushed here.
 fn approx(
-    curve: &Nurbs,
+    curve: &Curve,
     tol: f64,
     t0: f64,
     t1: f64,
@@ -121,32 +152,47 @@ fn approx(
 
 /// The points for the curve in `record` between `t0` and `t1`.
 fn approx_points(record: &[u8], tol: f64, t0: f64, t1: f64) -> Result<Vec<P3>, Declined> {
-    let rec = nurbs_record::read(record).ok_or(Declined)?;
-    if rec.knot_count > MAX_KNOTS {
-        return Err(Declined);
-    }
-    let mut knots = vec![0.0; rec.knot_count];
-    let mut cvs = vec![0.0; rec.cv_doubles()];
-    rec.write(&mut knots, &mut cvs);
-    if !knots.iter().chain(&cvs).all(|v| v.is_finite())
-        || !knot_vector_is_valid(rec.order, rec.cv_count, &knots)
-    {
-        return Err(Declined);
-    }
-    let curve = Nurbs::new(rec.order, &knots, &cvs, rec.rational).ok_or(Declined)?;
+    let record = nurbs_record::without_user_data(record).ok_or(Declined::Unread)?;
+    let record = &record[..];
+    let (mut knots, mut cvs): (Vec<f64>, Vec<f64>);
+    let curve = if let Some(rec) = nurbs_record::read(record) {
+        if rec.knot_count > MAX_KNOTS {
+            return Err(Declined::Unread);
+        }
+        knots = vec![0.0; rec.knot_count];
+        cvs = vec![0.0; rec.cv_doubles()];
+        rec.write(&mut knots, &mut cvs);
+        if !knots.iter().chain(&cvs).all(|v| v.is_finite())
+            || !knot_vector_is_valid(rec.order, rec.cv_count, &knots)
+        {
+            return Err(Declined::Unread);
+        }
+        Curve::Nurbs(Nurbs::new(rec.order, &knots, &cvs, rec.rational).ok_or(Declined::Unread)?)
+    } else if let Some(arc) = read_arc(record) {
+        Curve::Arc(arc)
+    } else if let Some(r) = nurbs_record::read_line(record) {
+        let (a, b) = r.domain;
+        if !(r.line.iter().chain([&a, &b]).all(|v| v.is_finite()) && a < b) {
+            return Err(Declined::Unread);
+        }
+        Curve::Line(r.line, a, b)
+    } else {
+        return Err(Declined::Unread);
+    };
     let mut out = Vec::new();
     approx(&curve, tol, t0, t1, 0, &mut out)?;
     out.push(point(&curve, t1)?);
     Ok(out)
 }
 
-/// `export_commands._approx_points(curve, tol, t0, t1)` for the `NurbsCurve` whose `Encode()`
-/// record is `record`.
+/// `export_commands._approx_points(curve, tol, t0, t1)` for the `NurbsCurve`, `ArcCurve` or
+/// `LineCurve` whose `Encode()` record is `record`.
 ///
 /// Returns 0 with the points (`x, y, z` each) in `out_points` and their number in `out_count`;
 /// ROOM (4) with only `out_count` written when they do not fit `capacity` points;
-/// NOT_RECOGNISED (1) when the record is not a valid 3-D `ON_NurbsCurve` or a point is not
-/// finite, so Python runs; ERR_INPUT (-2) for a non-finite `tol`, `t0` or `t1`; ERR_NULL (-1)
+/// NOT_RECOGNISED (1) when the record is not a 3-D `ON_NurbsCurve`, `ON_ArcCurve` or
+/// `ON_LineCurve` that openNURBS evaluates; NOT_FINITE (2) when a point is not finite or a
+/// chord squares past the largest double; ERR_INPUT (-2) for a non-finite `tol`, `t0` or `t1`; ERR_NULL (-1)
 /// for a null, misaligned or overlapping pointer. Nothing is written on any refusal.
 ///
 /// # Safety
@@ -187,8 +233,10 @@ pub unsafe extern "C" fn narwhal_pure_core_dxf_approx_points(
     let Some(data) = (unsafe { crate::checked_slice(record, record_len) }) else {
         return ERR_NULL;
     };
-    let Ok(points) = approx_points(data, tol, t0, t1) else {
-        return NOT_RECOGNISED;
+    let points = match approx_points(data, tol, t0, t1) {
+        Ok(points) => points,
+        Err(Declined::Unread) => return NOT_RECOGNISED,
+        Err(Declined::NotFinite) => return NOT_FINITE,
     };
     if points.len() > capacity {
         unsafe {
@@ -324,10 +372,10 @@ mod tests {
         let cvs = [[-1e200, 0.0, 0.0], [0.0, 1.0, 0.0], [1e200, 0.0, 0.0]];
         let record = nurbs_record(3, &[0.0, 0.0, 1.0, 1.0], &cvs);
         let (code, out, count) = unsafe { call(&record, 0.01, 0.0, 1.0, 64) };
-        assert_eq!((code, count), (NOT_RECOGNISED, 99));
+        assert_eq!((code, count), (NOT_FINITE, 99));
         assert!(out.iter().all(|&v| v == -7.0));
         assert_eq!(square(1e154), Ok(1e154 * 1e154));
-        assert_eq!(square(1e155), Err(Declined));
+        assert_eq!(square(1e155), Err(Declined::NotFinite));
         assert_eq!(square(f64::INFINITY), Ok(f64::INFINITY));
         assert!(square(f64::NAN).unwrap().is_nan());
     }
@@ -390,7 +438,7 @@ mod tests {
             let at = (seed as usize) % copy.len();
             copy[at] ^= 1 << (seed >> 61);
             let (code, _, _) = unsafe { call(&copy, 0.01, 0.0, 6.0, 4096) };
-            assert!([0, NOT_RECOGNISED].contains(&code), "{code}");
+            assert!([0, NOT_RECOGNISED, NOT_FINITE].contains(&code), "{code}");
         }
     }
 }

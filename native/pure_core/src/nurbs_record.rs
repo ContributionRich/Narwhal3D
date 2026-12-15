@@ -47,6 +47,7 @@ const TCODE_CLASS: u32 = 0x0002_7FFA;
 const TCODE_CLASS_UUID: u32 = 0x0002_FFFB;
 const TCODE_CLASS_DATA: u32 = 0x0002_FFFC;
 const TCODE_CLASS_END: u32 = 0x8002_7FFF;
+const TCODE_CLASS_USERDATA: u32 = 0x0002_7FFD;
 /// 4ED7D4DD-E947-11d3-BFE5-0010830122F0, as the archive stores it.
 const NURBS_CURVE_UUID: [u8; 16] = [
     0xdd, 0xd4, 0xd7, 0x4e, 0x47, 0xe9, 0xd3, 0x11, 0xbf, 0xe5, 0x00, 0x10, 0x83, 0x01, 0x22, 0xf0,
@@ -56,7 +57,7 @@ const POLYLINE_CURVE_UUID: [u8; 16] = [
     0xe6, 0xd4, 0xd7, 0x4e, 0x47, 0xe9, 0xd3, 0x11, 0xbf, 0xe5, 0x00, 0x10, 0x83, 0x01, 0x22, 0xf0,
 ];
 /// 4ED7D4DB-E947-11d3-BFE5-0010830122F0, as the archive stores it.
-const LINE_CURVE_UUID: [u8; 16] = [
+pub(crate) const LINE_CURVE_UUID: [u8; 16] = [
     0xdb, 0xd4, 0xd7, 0x4e, 0x47, 0xe9, 0xd3, 0x11, 0xbf, 0xe5, 0x00, 0x10, 0x83, 0x01, 0x22, 0xf0,
 ];
 /// 4ED7D4E0-E947-11d3-BFE5-0010830122F0, as the archive stores it.
@@ -67,8 +68,10 @@ const POLY_CURVE_UUID: [u8; 16] = [
 const NURBS_SURFACE_UUID: [u8; 16] = [
     0xde, 0xd4, 0xd7, 0x4e, 0x47, 0xe9, 0xd3, 0x11, 0xbf, 0xe5, 0x00, 0x10, 0x83, 0x01, 0x22, 0xf0,
 ];
-/// The largest surface record read: control points in all.
-pub const MAX_SURFACE_CVS: usize = 1 << 20;
+/// The largest surface record read: control points in all. 4M, so a default OffsetSrf that
+/// the retired Python route refined to ~2.7M control points (a 21 x 32 cubic, six rounds)
+/// still offsets to the tolerance.
+pub const MAX_SURFACE_CVS: usize = 1 << 22;
 const HEADER: usize = 12; // uint32 typecode + int64 length
 
 /// A recognised record: the curve's shape and the raw little-endian doubles.
@@ -80,6 +83,8 @@ pub struct Record<'a> {
     pub cv_count: usize,
     knots: &'a [u8],
     cvs: &'a [u8],
+    /// `m_dim`: 3, or 2 for [`read_dim2`].
+    dim: usize,
 }
 
 impl Record<'_> {
@@ -89,19 +94,23 @@ impl Record<'_> {
     }
 
     /// Copy the knots to `knots[..knot_count]` and the homogeneous control points to
-    /// `cvs[..cv_doubles()]`.
+    /// `cvs[..cv_doubles()]`. A 2-D curve's points get z = 0, as `ChangeDimension(3)` gives
+    /// them (the weight moves to the fourth place).
     pub(crate) fn write(&self, knots: &mut [f64], cvs: &mut [f64]) {
         for (k, b) in knots.iter_mut().zip(self.knots.chunks_exact(8)) {
             *k = f64::from_le_bytes(b.try_into().unwrap());
         }
-        let size = if self.rational { 4 } else { 3 };
+        let size = self.dim + usize::from(self.rational);
         for (cv, b) in cvs.chunks_exact_mut(4).zip(self.cvs.chunks_exact(8 * size)) {
-            for (v, d) in cv.iter_mut().zip(b.chunks_exact(8)) {
-                *v = f64::from_le_bytes(d.try_into().unwrap());
+            let mut d = [0.0f64; 4];
+            for (v, c) in d.iter_mut().zip(b.chunks_exact(8)) {
+                *v = f64::from_le_bytes(c.try_into().unwrap());
             }
-            if !self.rational {
-                cv[3] = 1.0;
+            cv[..self.dim].copy_from_slice(&d[..self.dim]);
+            if self.dim == 2 {
+                cv[2] = 0.0;
             }
+            cv[3] = if self.rational { d[self.dim] } else { 1.0 };
         }
     }
 }
@@ -159,6 +168,10 @@ impl<'a> Cursor<'a> {
         Some(i32::from_le_bytes(self.bytes(4)?.try_into().ok()?))
     }
 
+    fn f64(&mut self) -> Option<f64> {
+        Some(f64::from_le_bytes(self.bytes(8)?.try_into().ok()?))
+    }
+
     fn i64(&mut self) -> Option<i64> {
         Some(i64::from_le_bytes(self.bytes(8)?.try_into().ok()?))
     }
@@ -197,7 +210,12 @@ impl<'a> Cursor<'a> {
 
 /// The curve in one encoded record, or None for anything this does not recognise.
 pub fn read(data: &[u8]) -> Option<Record<'_>> {
-    read_payload(class_payload(data, &NURBS_CURVE_UUID)?)
+    read_payload(class_payload(data, &NURBS_CURVE_UUID)?, 3)
+}
+
+/// The 2-D curve (an extrusion profile) in one encoded `ON_NurbsCurve` record, or None.
+pub(crate) fn read_dim2(data: &[u8]) -> Option<Record<'_>> {
+    read_payload(class_payload(data, &NURBS_CURVE_UUID)?, 2)
 }
 
 /// The checked `TCODE_OPENNURBS_CLASS_DATA` payload of a whole record of class `uuid`.
@@ -206,9 +224,51 @@ pub(crate) fn class_payload<'a>(data: &'a [u8], uuid: &[u8; 16]) -> Option<&'a [
     (crc32(payload) == crc).then_some(payload)
 }
 
+/// The record without its `TCODE_OPENNURBS_CLASS_USERDATA` chunks (user data never changes
+/// how the object evaluates), framed as `WriteObject` frames a record without user data; the
+/// record itself when it has none, or None when the framing is not a class record's. The
+/// class readers check the rest.
+pub(crate) fn without_user_data(data: &[u8]) -> Option<std::borrow::Cow<'_, [u8]>> {
+    let header = |at: usize| -> Option<(u32, usize)> {
+        let h = data.get(at..at.checked_add(HEADER)?)?;
+        let tcode = u32::from_le_bytes(h[..4].try_into().ok()?);
+        let len = usize::try_from(i64::from_le_bytes(h[4..].try_into().ok()?)).ok()?;
+        Some((tcode, len))
+    };
+    let (tcode, len) = header(0)?;
+    if tcode != TCODE_CLASS || len != data.len().checked_sub(HEADER)? {
+        return None;
+    }
+    // The class id chunk and the class data chunk.
+    let mut at = HEADER;
+    for _ in 0..2 {
+        at = at.checked_add(HEADER)?.checked_add(header(at)?.1)?;
+    }
+    let kept = at;
+    while let Some((TCODE_CLASS_USERDATA, len)) = header(at) {
+        at = at.checked_add(HEADER)?.checked_add(len)?;
+    }
+    if at == kept {
+        return Some(std::borrow::Cow::Borrowed(data));
+    }
+    let end = data.get(at..)?;
+    if header(at)?.0 != TCODE_CLASS_END {
+        return None;
+    }
+    let mut out = Vec::with_capacity(kept + end.len());
+    out.extend_from_slice(&TCODE_CLASS.to_le_bytes());
+    out.extend_from_slice(&((kept - HEADER + end.len()) as i64).to_le_bytes());
+    out.extend_from_slice(&data[HEADER..kept]);
+    out.extend_from_slice(end);
+    Some(std::borrow::Cow::Owned(out))
+}
+
 /// The `TCODE_OPENNURBS_CLASS_DATA` payload of a whole record of class `uuid` and the CRC-32
 /// stored after it, which the caller checks.
-fn class_payload_and_crc<'a>(data: &'a [u8], uuid: &[u8; 16]) -> Option<(&'a [u8], u32)> {
+pub(crate) fn class_payload_and_crc<'a>(
+    data: &'a [u8],
+    uuid: &[u8; 16],
+) -> Option<(&'a [u8], u32)> {
     let mut r = Cursor { data, at: 0 };
     if r.chunk(TCODE_CLASS)? != data.len().checked_sub(HEADER)? {
         return None;
@@ -250,6 +310,12 @@ impl PolylineRecord<'_> {
 /// The polyline in one encoded `ON_PolylineCurve` record, or None for anything this does
 /// not recognise.
 pub fn read_polyline(data: &[u8]) -> Option<PolylineRecord<'_>> {
+    read_polyline_dim(data, 3)
+}
+
+/// [`read_polyline`] of a curve whose `m_dim` is `dim` (2 for an extrusion profile; its
+/// points are stored with z all the same).
+pub(crate) fn read_polyline_dim(data: &[u8], dim: i32) -> Option<PolylineRecord<'_>> {
     let mut p = Cursor {
         data: class_payload(data, &POLYLINE_CURVE_UUID)?,
         at: 0,
@@ -263,7 +329,7 @@ pub fn read_polyline(data: &[u8]) -> Option<PolylineRecord<'_>> {
         return None;
     }
     let params = p.bytes(point_count.checked_mul(8)?)?;
-    if p.i32()? != 3 || !p.done() {
+    if p.i32()? != dim || !p.done() {
         return None;
     }
     Some(PolylineRecord {
@@ -284,6 +350,11 @@ pub struct LineRecord {
 /// recognise. The payload (opennurbs_linecurve.cpp, `ON_LineCurve::Write`) is chunk
 /// version 1.0, `m_line` (6 doubles), `m_t` (2 doubles) and `m_dim`, which must be 3.
 pub fn read_line(data: &[u8]) -> Option<LineRecord> {
+    read_line_dim(data, 3)
+}
+
+/// [`read_line`] of a curve whose `m_dim` is `dim` (2 for an extrusion profile).
+pub(crate) fn read_line_dim(data: &[u8], dim: i32) -> Option<LineRecord> {
     let mut p = Cursor {
         data: class_payload(data, &LINE_CURVE_UUID)?,
         at: 0,
@@ -295,7 +366,7 @@ pub fn read_line(data: &[u8]) -> Option<LineRecord> {
     for v in &mut values {
         *v = f64::from_le_bytes(p.bytes(8)?.try_into().ok()?);
     }
-    if p.i32()? != 3 || !p.done() {
+    if p.i32()? != dim || !p.done() {
         return None;
     }
     Some(LineRecord {
@@ -367,8 +438,122 @@ pub fn read_polycurve(data: &[u8]) -> Option<PolyCurveRecord<'_>> {
     p.done().then_some(PolyCurveRecord { params, segments })
 }
 
+/// C5DBB560-60E6-11D3-BFE4-0010830122F0 (`ON_Brep`), as the archive stores it.
+const BREP_UUID: [u8; 16] = [
+    0xc5, 0xdb, 0xb5, 0x60, 0x60, 0xe6, 0xd3, 0x11, 0xbf, 0xe4, 0x00, 0x10, 0x83, 0x01, 0x22, 0xf0,
+];
+/// C1DBB560-60E6-11D3-BFE4-0010830122F0 (`ON_BrepEdge`), as the archive stores it.
+const BREP_EDGE_UUID: [u8; 16] = [
+    0xc1, 0xdb, 0xb5, 0x60, 0x60, 0xe6, 0xd3, 0x11, 0xbf, 0xe4, 0x00, 0x10, 0x83, 0x01, 0x22, 0xf0,
+];
+/// `TCODE_ANONYMOUS_CHUNK`: a long chunk whose last 4 bytes are a CRC-32.
+const TCODE_ANONYMOUS: u32 = 0x4000_8000;
+
+/// The proxy of one encoded `ON_BrepEdge` record (`ON_BrepEdge::Write`, opennurbs_brep_io.cpp):
+/// the brep's 3-D curve it evaluates, whether it runs backwards, `ProxyCurveDomain()` (the
+/// part of that curve it uses) and its own `Domain()`.
+#[derive(Debug, PartialEq)]
+pub(crate) struct BrepEdgeRecord {
+    pub(crate) c3i: usize,
+    pub(crate) reversed: bool,
+    pub(crate) real_domain: (f64, f64),
+    pub(crate) domain: (f64, f64),
+}
+
+/// The edge in one encoded `ON_BrepEdge` record, or None. The payload is `m_edge_index`,
+/// `m_c3i`, the reversed flag, `ProxyCurveDomain()`, `m_vi[2]`, `m_ti` (a count and the
+/// ints), `m_tolerance` and `Domain()` (written by every archive version 3 and later).
+pub(crate) fn read_brep_edge(data: &[u8]) -> Option<BrepEdgeRecord> {
+    let data = without_user_data(data)?;
+    let payload = class_payload(&data, &BREP_EDGE_UUID)?;
+    let mut p = Cursor {
+        data: payload,
+        at: 0,
+    };
+    p.i32()?; // m_edge_index
+    let c3i = p.count()?;
+    let reversed = match p.i32()? {
+        0 => false,
+        1 => true,
+        _ => return None,
+    };
+    let real_domain = (p.f64()?, p.f64()?);
+    p.i32()?;
+    p.i32()?; // m_vi
+    let trims = p.count()?;
+    p.bytes(trims.checked_mul(4)?)?; // m_ti
+    p.f64()?; // m_tolerance
+    let domain = (p.f64()?, p.f64()?);
+    let finite = [real_domain.0, real_domain.1, domain.0, domain.1]
+        .iter()
+        .all(|v| v.is_finite());
+    (p.done() && finite && real_domain.0 < real_domain.1 && domain.0 < domain.1).then_some(
+        BrepEdgeRecord {
+            c3i,
+            reversed,
+            real_domain,
+            domain,
+        },
+    )
+}
+
+/// The whole encoded record of `m_C3[index]` in one encoded `ON_Brep` record, or None. The
+/// payload (`ON_Brep::Write`) is chunk version 3.x and then `m_C2` and `m_C3`, each an
+/// `ON_CurveArray::Write` anonymous chunk: version 1.0, the count, and per curve a 1 and its
+/// `WriteObject` record (or a 0 for a null curve), then the chunk's CRC-32 of those direct
+/// bytes. Only the two curve arrays are read; the curve record goes to its own class's
+/// reader, which checks its own CRCs.
+pub(crate) fn brep_curve3(data: &[u8], index: usize) -> Option<Vec<u8>> {
+    // The brep's user data follows its class data; it never changes how an edge evaluates.
+    let data = without_user_data(data)?;
+    let (payload, _) = class_payload_and_crc(&data, &BREP_UUID)?;
+    let mut p = Cursor {
+        data: payload,
+        at: 0,
+    };
+    if p.u8()? >> 4 != 3 {
+        return None;
+    }
+    let skip = p.chunk(TCODE_ANONYMOUS)?; // m_C2
+    p.bytes(skip)?;
+    let length = p.chunk(TCODE_ANONYMOUS)?;
+    let body = p.bytes(length)?;
+    let (body, crc) = body.split_at(body.len().checked_sub(4)?);
+    let mut c = Cursor { data: body, at: 0 };
+    let mut direct = Vec::with_capacity(5);
+    if c.u8()? != 0x10 {
+        return None;
+    }
+    let count = c.count()?;
+    direct.push(0x10);
+    direct.extend_from_slice(&(count as i32).to_le_bytes());
+    // Every entry takes at least its 4-byte flag, so this bounds the work by the chunk.
+    if count > body.len() / 4 {
+        return None;
+    }
+    let mut found = None;
+    for i in 0..count {
+        let flag = c.i32()?;
+        direct.extend_from_slice(&flag.to_le_bytes());
+        match flag {
+            0 => {}
+            1 => {
+                let start = c.at;
+                let length = c.chunk(TCODE_CLASS)?;
+                c.bytes(length)?;
+                if i == index {
+                    found = Some(body[start..c.at].to_vec());
+                }
+            }
+            _ => return None,
+        }
+    }
+    let crc = u32::from_le_bytes(crc.try_into().ok()?);
+    (c.done() && crc32(&direct) == crc).then_some(found?)
+}
+
 /// `ON_NurbsCurve::Write`'s payload, every byte of it.
-fn read_payload(payload: &[u8]) -> Option<Record<'_>> {
+fn read_payload(payload: &[u8], want_dim: i32) -> Option<Record<'_>> {
     let mut p = Cursor {
         data: payload,
         at: 0,
@@ -379,7 +564,7 @@ fn read_payload(payload: &[u8]) -> Option<Record<'_>> {
     }
     let (dim, is_rat) = (p.i32()?, p.i32()?);
     let (order, cv_count) = (p.count()?, p.count()?);
-    if dim != 3 || !(is_rat == 0 || is_rat == 1) || order < 2 || cv_count < order {
+    if dim != want_dim || !(is_rat == 0 || is_rat == 1) || order < 2 || cv_count < order {
         return None;
     }
     if p.i32()? != 0 || p.i32()? != 0 {
@@ -395,7 +580,7 @@ fn read_payload(payload: &[u8]) -> Option<Record<'_>> {
         return None;
     }
     let rational = is_rat == 1;
-    let size = if rational { 4 } else { 3 };
+    let size = dim as usize + usize::from(rational);
     let cvs = p.bytes(cv_count.checked_mul(8 * size)?)?;
     if version == 0x11 && p.u8()? > 1 {
         return None; // the SubD-friendly bool
@@ -407,6 +592,7 @@ fn read_payload(payload: &[u8]) -> Option<Record<'_>> {
         cv_count,
         knots,
         cvs,
+        dim: dim as usize,
     })
 }
 

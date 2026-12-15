@@ -289,17 +289,84 @@ foreach ($OwnedPath in @($NarwhalSource, $BlenderSource, $OcctSource, $BuildDire
 }
 $RuntimeMarker = Join-Path $BuildDirectory "bin\.narwhal3d-native-runtime.json"
 $NativeInputNames = @(
-    "apply_narwhal3d_branding.py", "apply_app_drawn.py", "apply_cad_boundary_wires.py",
-    "apply_deferred_first_present.py", "apply_statusbar_height.py",
-    "narwhal3d_app_icon.svg", "narwhal3d_window_icons.json", "apply_window_overlay.py",
-    "apply_preclose.rs"
+    "apply_narwhal3d_branding.py", "apply_app_drawn.py", "boundary_wire_patcher.rs",
+    "apply_deferred_first_present.py", "apply_statusbar_height.rs",
+    "narwhal3d_app_icon.svg", "narwhal3d_window_icons.json", "apply_window_overlay.rs",
+    "apply_preclose.rs",
+    "apply_host_core.rs", "apply_native_startup.rs"
 )
+$HostCoreInputPaths = @(
+    "native/host_core/.gitignore",
+    "native/host_core/Cargo.toml",
+    "native/host_core/Cargo.lock",
+    "native/host_core/README.md",
+    "native/host_core/src/lib.rs",
+    "native/host_core/src/scheduler.rs",
+    "native/host_core/tests/scheduler.rs",
+    "native/host_core/src/services.rs",
+    "native/host_core/tests/services.rs",
+    "native/host_core/src/input.rs",
+    "native/host_core/tests/input.rs",
+    "native/host_core/src/startup.rs",
+    "native/host_core/tests/startup.rs",
+    "native/host_core/src/scene.rs",
+    "native/host_core/tests/scene.rs",
+    "native/host_core/host/test_support/WM_api.hh",
+    "native/host_core/include/host_core.h",
+    "native/host_core/tests/abi.c",
+    "native/host_core/host/WM_narwhal_host_core.hh",
+    "native/host_core/host/wm_narwhal_host_core.cc",
+    "native/host_core/host/WM_narwhal_startup.hh",
+    "native/host_core/host/wm_narwhal_startup.cc",
+    "native/host_core/host/wm_narwhal_scene.cc",
+    "native/host_core/host/README.md",
+    "native/host_core/host/tests.rs",
+    "native/host_core/host/test_support/BKE_context.hh",
+    "native/host_core/host/test_support/BLI_threads.h",
+    "native/host_core/host/test_support/WM_types.hh",
+    "native/host_core/host/test_support/DNA_windowmanager_types.h",
+    "native/host_core/host/test_support/witness.cc"
+)
+$ProvenanceInputNames = $NativeInputNames + $HostCoreInputPaths
+
+function Normalize-BlenderPatchLineEndings([string[]]$RelativePaths) {
+    foreach ($Relative in $RelativePaths) {
+        $SourceFile = Join-Path (Join-Path $BlenderSource 'source\blender') $Relative
+        $OriginalText = [IO.File]::ReadAllText($SourceFile)
+        $CanonicalText = $OriginalText.Replace("`r`n", "`n")
+        if ($OriginalText -ne $CanonicalText) {
+            [IO.File]::WriteAllText($SourceFile, $CanonicalText, (New-Object Text.UTF8Encoding($false)))
+        }
+    }
+}
+
+function Resolve-PinnedRustup([string]$Purpose) {
+    $RustupCommand = Get-Command rustup.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    $PinnedRustup = if ($RustupCommand) { $RustupCommand.Source } else { Join-Path $env:USERPROFILE '.cargo\bin\rustup.exe' }
+    if (-not (Test-Path -LiteralPath $PinnedRustup -PathType Leaf)) { throw "rustup.exe is required for $Purpose" }
+    return $PinnedRustup
+}
 
 function Invoke-PreclosePatch([switch]$Check) {
     # Git/legacy Python writes CRLF on Windows; the Rust patch matches canonical
     # LF anchors. Normalize only during application, never check-only admission.
     if (-not $Check) {
-        foreach ($Relative in @('windowmanager\intern\wm_window.cc', 'makesrna\intern\rna_wm.cc')) {
+        Normalize-BlenderPatchLineEndings @('windowmanager\intern\wm_window.cc', 'makesrna\intern\rna_wm.cc')
+    }
+    $PinnedRustup = Resolve-PinnedRustup 'the native preclose patch'
+    $PrecloseTool = Join-Path $Workspace 'apply_narwhal_preclose.exe'
+    Run-Native $PinnedRustup @('run', '1.95.0', 'rustc', '--edition', '2024',
+        (Join-Path $PatchDirectory 'apply_preclose.rs'), '-o', $PrecloseTool) 'compile source-bound preclose patch tool'
+    $PrecloseArguments = @((Join-Path $BlenderSource 'source\blender'))
+    if ($Check) { $PrecloseArguments += '--check' }
+    Run-Native $PrecloseTool $PrecloseArguments 'apply or verify current native preclose source'
+}
+function Invoke-BoundaryWirePatch([switch]$Check) {
+    # Same CRLF discipline as the preclose patch: the Rust patcher matches
+    # canonical LF anchors; normalize only during application, never check.
+    if (-not $Check) {
+        foreach ($Relative in @('makesdna\DNA_mesh_types.h', 'makesrna\intern\rna_mesh.cc',
+                                 'draw\intern\mesh_extractors\extract_mesh_vbo_edge_fac.cc')) {
             $SourceFile = Join-Path (Join-Path $BlenderSource 'source\blender') $Relative
             $OriginalText = [IO.File]::ReadAllText($SourceFile)
             $CanonicalText = $OriginalText.Replace("`r`n", "`n")
@@ -310,13 +377,81 @@ function Invoke-PreclosePatch([switch]$Check) {
     }
     $RustupCommand = Get-Command rustup.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
     $PinnedRustup = if ($RustupCommand) { $RustupCommand.Source } else { Join-Path $env:USERPROFILE '.cargo\bin\rustup.exe' }
-    if (-not (Test-Path -LiteralPath $PinnedRustup -PathType Leaf)) { throw 'rustup.exe is required for the native preclose patch' }
-    $PrecloseTool = Join-Path $Workspace 'apply_narwhal_preclose.exe'
+    if (-not (Test-Path -LiteralPath $PinnedRustup -PathType Leaf)) { throw 'rustup.exe is required for the native CAD boundary-wire patch' }
+    $BoundaryTool = Join-Path $Workspace 'apply_narwhal_boundary_wires.exe'
     Run-Native $PinnedRustup @('run', '1.95.0', 'rustc', '--edition', '2024',
-        (Join-Path $PatchDirectory 'apply_preclose.rs'), '-o', $PrecloseTool) 'compile source-bound preclose patch tool'
-    $PrecloseArguments = @((Join-Path $BlenderSource 'source\blender'))
-    if ($Check) { $PrecloseArguments += '--check' }
-    Run-Native $PrecloseTool $PrecloseArguments 'apply or verify current native preclose source'
+        (Join-Path $PatchDirectory 'boundary_wire_patcher.rs'), '-o', $BoundaryTool) 'compile source-bound CAD boundary-wire patch tool'
+    $BoundaryArguments = @((Join-Path $BlenderSource 'source\blender'))
+    if ($Check) { $BoundaryArguments += '--check' }
+    Run-Native $BoundaryTool $BoundaryArguments 'apply or verify current native CAD boundary-wire source'
+}
+function Invoke-StatusbarAndOverlayPatches([switch]$Check) {
+    if (-not $Check) {
+        foreach ($Relative in @(
+            'editors\screen\screen_edit.cc',
+            'windowmanager\intern\wm_draw.cc',
+            'python\intern\bpy_rna_callback.cc',
+            'python\intern\bpy_rna_types_capi.cc'
+        )) {
+            $SourceFile = Join-Path (Join-Path $BlenderSource 'source\blender') $Relative
+            $OriginalText = [IO.File]::ReadAllText($SourceFile)
+            $CanonicalText = $OriginalText.Replace("`r`n", "`n")
+            if ($OriginalText -ne $CanonicalText) {
+                [IO.File]::WriteAllText($SourceFile, $CanonicalText, (New-Object Text.UTF8Encoding($false)))
+            }
+        }
+    }
+    $RustupCommand = Get-Command rustup.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    $PinnedRustup = if ($RustupCommand) { $RustupCommand.Source } else { Join-Path $env:USERPROFILE '.cargo\bin\rustup.exe' }
+    if (-not (Test-Path -LiteralPath $PinnedRustup -PathType Leaf)) { throw 'rustup.exe is required for the native statusbar/overlay patches' }
+    foreach ($Spec in @(
+        @('apply_statusbar_height.rs', 'apply_narwhal_statusbar_height.exe', 'statusbar-height'),
+        @('apply_window_overlay.rs', 'apply_narwhal_window_overlay.exe', 'window-overlay')
+    )) {
+        $Tool = Join-Path $Workspace $Spec[1]
+        Run-Native $PinnedRustup @('run', '1.95.0', 'rustc', '--edition', '2024',
+            (Join-Path $PatchDirectory $Spec[0]), '-o', $Tool) "compile source-bound $($Spec[2]) patch tool"
+        $ToolArgs = @((Join-Path $BlenderSource 'source\blender'))
+        if ($Check) { $ToolArgs += '--check' }
+        Run-Native $Tool $ToolArgs "apply or verify current native $($Spec[2]) source"
+    }
+
+function Invoke-HostCorePatch([switch]$Check) {
+    if (-not $Check) {
+        Normalize-BlenderPatchLineEndings @(
+            'windowmanager\intern\wm_event_system.cc',
+            'windowmanager\intern\wm_files.cc',
+            'windowmanager\intern\wm_window.cc',
+            'windowmanager\intern\wm.cc',
+            'windowmanager\intern\wm_init_exit.cc',
+            'windowmanager\WM_api.hh',
+            'windowmanager\CMakeLists.txt',
+            '..\creator\symbols_unix.map'
+        )
+    }
+    $PinnedRustup = Resolve-PinnedRustup 'the native host_core patch'
+    $HostCoreTool = Join-Path $Workspace 'apply_narwhal_host_core.exe'
+    Run-Native $PinnedRustup @('run', '1.95.0', 'rustc', '--edition', '2024',
+        (Join-Path $PatchDirectory 'apply_host_core.rs'), '-o', $HostCoreTool) 'compile source-bound host_core patch tool'
+    $HostCoreArguments = @((Join-Path $BlenderSource 'source\blender'))
+    if ($Check) { $HostCoreArguments += '--check' }
+    Run-Native $HostCoreTool $HostCoreArguments 'apply or verify current native host_core source'
+}
+
+function Invoke-NativeStartupPatch([switch]$Check) {
+    if (-not $Check) {
+        Normalize-BlenderPatchLineEndings @(
+            'windowmanager\intern\wm_init_exit.cc',
+            'windowmanager\CMakeLists.txt'
+        )
+    }
+    $PinnedRustup = Resolve-PinnedRustup 'the native startup patch'
+    $NativeStartupTool = Join-Path $Workspace 'apply_narwhal_native_startup.exe'
+    Run-Native $PinnedRustup @('run', '1.95.0', 'rustc', '--edition', '2024',
+        (Join-Path $PatchDirectory 'apply_native_startup.rs'), '-o', $NativeStartupTool) 'compile source-bound native startup patch tool'
+    $NativeStartupArguments = @((Join-Path $BlenderSource 'source\blender'))
+    if ($Check) { $NativeStartupArguments += '--check' }
+    Run-Native $NativeStartupTool $NativeStartupArguments 'apply or verify current native startup source'
 }
 if ($RebuildRuntime) {
     # Fail before resetting either clone or touching the retained build tree.
@@ -493,31 +628,28 @@ def load(name, path):
 branding = load("narwhal_branding", patch_dir / "apply_narwhal3d_branding.py")
 changed = branding.apply(str(source), str(patch_dir / "narwhal3d_app_icon.svg"))
 print(f"branding changed {len(changed)} path(s)")
-for name in ("apply_app_drawn.py", "apply_cad_boundary_wires.py", "apply_deferred_first_present.py"):
+for name in ("apply_app_drawn.py", "apply_deferred_first_present.py"):
     module = load("narwhal_" + name.replace(".py", ""), patch_dir / name)
     module.SRC = str(source / "source" / "blender")
     module.main()
-# These newer entry points parse argv; never pass build-driver arguments to main().
-for name in ("apply_statusbar_height.py", "apply_window_overlay.py"):
-    module = load("narwhal_" + name.replace(".py", ""), patch_dir / name)
-    changed = module.apply(source / "source" / "blender")
-    print(f"{name} changed {len(changed)} path(s)")
 '@ | Set-Content -LiteralPath $PatchDriver -Encoding UTF8
 # Invalidate successful-build provenance BEFORE patching, including failed rebuilds.
 Remove-Item -LiteralPath $RuntimeMarker -Force -ErrorAction SilentlyContinue
 Run-Native $Python @('-B', $PatchDriver, $BlenderSource, $PatchDirectory) "apply Narwhal native patches"
+Invoke-StatusbarAndOverlayPatches
 Invoke-PreclosePatch
+Invoke-BoundaryWirePatch
+Invoke-HostCorePatch
+# Requires the host_core ABI header installed just above.
+Invoke-NativeStartupPatch
 
 if (-not $RebuildRuntime -and (Test-Path -LiteralPath $BuildDirectory)) {
     Log "Removing prior build output while retaining downloaded Blender libraries"
     Remove-Item -LiteralPath $BuildDirectory -Recurse -Force
 }
-if (-not $RebuildRuntime) {
-    Run-Native $Cmd @("/d", "/s", "/c", "make.bat 2022 x64 release ninja nobuild builddir $BuildDirectory") "configure Blender 2022 x64 Release Ninja build" $BlenderSource
-}
-# Ninja must execute in the same MSVC Developer environment used by Blender's
-# make.bat configure step. Environment changes inside make.bat cannot propagate
-# back into PowerShell, so launch Ninja through vcvars64.bat explicitly.
+# Ninja and the host_core static archive must execute in the same MSVC Developer
+# environment used by Blender's make.bat configure step. Environment changes inside
+# make.bat cannot propagate back into PowerShell, so launch them through vcvars64.bat.
 $VsWhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
 $VisualStudioRoot = ""
 if (Test-Path -LiteralPath $VsWhere -PathType Leaf) {
@@ -539,9 +671,42 @@ $Vcvars64 = Join-Path $VisualStudioRoot "VC\Auxiliary\Build\vcvars64.bat"
 if (-not (Test-Path -LiteralPath $Vcvars64 -PathType Leaf)) {
     throw "Missing Visual Studio developer environment: $Vcvars64"
 }
+$HostCoreRustup = Resolve-PinnedRustup 'the native host_core archive'
+$HostCoreCargoCommand = Get-Command cargo.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+$HostCoreCargo = if ($HostCoreCargoCommand) { $HostCoreCargoCommand.Source } else { Join-Path $env:USERPROFILE '.cargo\bin\cargo.exe' }
+if (-not (Test-Path -LiteralPath $HostCoreCargo -PathType Leaf)) { throw 'cargo.exe is required for the native host_core archive' }
+Run-Native $HostCoreRustup @('target', 'add', 'x86_64-pc-windows-msvc', '--toolchain', '1.95.0') 'install pinned host_core target'
+$HostCoreCargoWrapper = Join-Path $Workspace 'run_host_core_cargo_with_msvc.cmd'
+@"
+@echo off
+call "$Vcvars64" $WindowsSdkVersion -vcvars_ver=$MsvcToolsetVersion >nul
+if errorlevel 1 exit /b 1
+"$HostCoreCargo" +1.95.0 %*
+exit /b %errorlevel%
+"@ | Set-Content -LiteralPath $HostCoreCargoWrapper -Encoding ASCII
+$HostCoreTarget = Join-Path $BuildDirectory 'narwhal-host-core'
+Run-Native $Cmd @('/d', '/c', $HostCoreCargoWrapper, 'build', '--release', '--locked', '--offline',
+    '--manifest-path', (Join-Path $NarwhalSource 'native\host_core\Cargo.toml'),
+    '--target', 'x86_64-pc-windows-msvc', '--target-dir', $HostCoreTarget) 'build native host_core static archive with pinned Rust MSVC' $NarwhalSource
+$HostCoreArchive = Join-Path $HostCoreTarget 'x86_64-pc-windows-msvc\release\narwhal_host_core.lib'
+if (-not (Test-Path -LiteralPath $HostCoreArchive -PathType Leaf)) {
+    throw "host_core static archive missing: $HostCoreArchive"
+}
+$HostCoreArchiveCmake = $HostCoreArchive.Replace('\', '/')
+if (-not $RebuildRuntime) {
+    $PriorHostCoreArchiveEnv = $env:NARWHAL_HOST_CORE_ARCHIVE
+    try {
+        # Blender's make.bat resets BUILD_CMAKE_ARGS; pass NARWHAL_HOST_CORE_ARCHIVE
+        # via process environment so the patched CMakeLists.txt always receives it.
+        $env:NARWHAL_HOST_CORE_ARCHIVE = $HostCoreArchiveCmake
+        Run-Native $Cmd @("/d", "/s", "/c", "make.bat 2022 x64 release ninja nobuild builddir $BuildDirectory") "configure Blender 2022 x64 Release Ninja build" $BlenderSource
+    } finally {
+        $env:NARWHAL_HOST_CORE_ARCHIVE = $PriorHostCoreArchiveEnv
+    }
+}
 $NinjaWrapper = Join-Path $Workspace "run_ninja_with_msvc.cmd"
 $IncrementalConfigure = if ($RebuildRuntime) {
-    '"' + $CMake + '" -S "' + $BlenderSource + '" -B "' + $BuildDirectory + '" -G Ninja -DCMAKE_BUILD_TYPE=Release'
+    '"' + $CMake + '" -S "' + $BlenderSource + '" -B "' + $BuildDirectory + '" -G Ninja -DCMAKE_BUILD_TYPE=Release "-DNARWHAL_HOST_CORE_ARCHIVE=' + $HostCoreArchiveCmake + '"'
 } else { 'rem Clean build was configured by make.bat' }
 @"
 @echo off
@@ -605,7 +770,14 @@ import sys
 
 NATIVE_MARKERS = (b'NARWHAL3D_DEFER_FIRST_PRESENT', b'NARWHAL3D_STATUSBAR_HEIGHT',
                   b'RNA_WINDOW_DRAW_HANDLE', b'narwhal_app_drawn', b'narwhal_boundary_wires',
-                  b'narwhal_defer_close', b'narwhal_close_requested')
+                  b'narwhal_defer_close', b'narwhal_close_requested',
+                  b'NARWHAL_HOST_CORE_PILOT_V1', b'NARWHAL_NATIVE_STARTUP_V1')
+REQUIRED_PATCH_INPUTS = (
+    'blender_patches/apply_host_core.rs',
+    'blender_patches/apply_native_startup.rs',
+    'native/host_core/Cargo.toml',
+    'native/host_core/include/host_core.h',
+)
 
 def regular(path):
     if not path.is_file() or any(p.is_symlink() or getattr(p, 'is_junction', lambda: False)()
@@ -614,15 +786,24 @@ def regular(path):
     return path
 
 def inspect(source, patch_dir, binary, commit, names):
+    resolved = []
+    for name in names:
+        if '/' in name:
+            resolved.append((name, patch_dir.parent / name, name))
+        else:
+            resolved.append(('blender_patches/' + name, patch_dir / name, name))
+    present = {logical for logical, _, _ in resolved}
+    missing = [req for req in REQUIRED_PATCH_INPUTS if req not in present]
+    if missing:
+        raise SystemExit('missing required native patch inputs: ' + ', '.join(missing))
     records = []
     aggregate = hashlib.sha256()
-    for name in sorted(names):
-        path = regular(patch_dir / name)
+    for logical, candidate, name in sorted(resolved, key=lambda item: item[0]):
+        path = regular(candidate)
         digest = hashlib.sha256(path.read_bytes()).hexdigest()
-        logical = 'blender_patches/' + name
         records.append({'path': logical, 'sha256': digest})
         aggregate.update(logical.encode() + b'\0' + digest.encode('ascii') + b'\n')
-        if name.endswith('.py') and name != 'apply_narwhal3d_branding.py':
+        if logical.startswith('blender_patches/') and name.endswith('.py') and name != 'apply_narwhal3d_branding.py':
             spec = importlib.util.spec_from_file_location('verify_' + path.stem, path)
             module = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(module)
@@ -630,10 +811,6 @@ def inspect(source, patch_dir, binary, commit, names):
                 text = regular(source / 'source/blender' / relative).read_text(encoding='utf-8')
                 if text.count(new) != 1 or text.count(old) != new.count(old):
                     raise SystemExit(f'current native patch missing from source: {name}: {relative}')
-            if name == 'apply_window_overlay.py':
-                header = regular(source / 'source/blender' / module.HEADER)
-                if header.read_text(encoding='utf-8') != module.HEADER_TEXT:
-                    raise SystemExit('current window-overlay header missing from source')
     data = regular(binary).read_bytes()
     for marker in NATIVE_MARKERS:
         if marker not in data:
@@ -670,10 +847,14 @@ $RuntimeApiProbe = Join-Path $Workspace 'verify_native_ui_api.py'
 import bpy
 import json
 import math
+import os
 
 def require(ok, message):
     if not ok:
         raise SystemExit(message)
+
+require(os.environ.get('NARWHAL3D_NATIVE_STARTUP') == f'1:{os.getpid()}',
+        'missing native startup hook marker (NARWHAL_NATIVE_STARTUP_V1)')
 
 require('narwhal_app_drawn' in bpy.types.Collection.bl_rna.properties, 'missing Collection app-drawn API')
 require('narwhal_boundary_wires' in bpy.types.Mesh.bl_rna.properties, 'missing Mesh boundary-wire API')
@@ -707,9 +888,13 @@ print(json.dumps({'native_ui_api': 'ok', 'ui_scale': scale, 'background': bpy.ap
                   'statusbar_logical_pixels': 37}))
 '@ | Set-Content -LiteralPath $RuntimeApiProbe -Encoding UTF8
 $NativeRuntimeDirectory = Join-Path $BuildDirectory 'bin'
+Invoke-BoundaryWirePatch -Check
+Invoke-StatusbarAndOverlayPatches -Check
 Invoke-PreclosePatch -Check
+Invoke-HostCorePatch -Check
+Invoke-NativeStartupPatch -Check
 $ProvenanceArguments = @('-B', $ProvenanceDriver, 'check', $BlenderSource, $PatchDirectory,
-                        $NativeRuntimeDirectory, $BlenderRevision) + $NativeInputNames
+                        $NativeRuntimeDirectory, $BlenderRevision) + $ProvenanceInputNames
 if ($ResumePackaging) {
     Run-Native $Python $ProvenanceArguments 'require current compiled runtime before resuming packaging'
 }
@@ -718,7 +903,7 @@ Run-Native (Join-Path $NativeRuntimeDirectory 'blender.exe') @(
 ) 'verify compiled native UI APIs before packaging'
 if (-not $ResumePackaging) {
     $RecordArguments = @('-B', $ProvenanceDriver, 'record', $BlenderSource, $PatchDirectory,
-                         $NativeRuntimeDirectory, $BlenderRevision) + $NativeInputNames
+                         $NativeRuntimeDirectory, $BlenderRevision) + $ProvenanceInputNames
     Run-Native $Python $RecordArguments 'record successfully built and probed native runtime inputs'
 }
 $RuntimeProvenance = [IO.File]::ReadAllText($RuntimeMarker) | ConvertFrom-Json
@@ -758,7 +943,7 @@ New-Item -ItemType Directory -Path $PackageDirectory | Out-Null
 Log "Copying native runtime into portable package"
 Copy-Item -LiteralPath $BuiltRuntime -Destination $RuntimeDirectory -Recurse
 $PackagedProvenanceArguments = @('-B', $ProvenanceDriver, 'check', $BlenderSource, $PatchDirectory,
-                                $RuntimeDirectory, $BlenderRevision) + $NativeInputNames
+                                $RuntimeDirectory, $BlenderRevision) + $ProvenanceInputNames
 Run-Native $Python $PackagedProvenanceArguments 'verify packaged runtime matches compiled input provenance'
 New-Item -ItemType Directory -Path $ApplicationDirectory | Out-Null
 foreach ($Directory in @("narwhal3d", "launch", "licenses")) {
@@ -1209,6 +1394,16 @@ application.narwhal_runtime_hash_abi.restype = ctypes.c_uint32
 if application.narwhal_runtime_hash_abi() != 1:
     raise SystemExit("application-core runtime hash ABI mismatch")
 getattr(application, "narwhal_runtime_hash_file_v1")
+application.narwhal_clipboard_envelope_abi.argtypes = []
+application.narwhal_clipboard_envelope_abi.restype = ctypes.c_uint32
+if application.narwhal_clipboard_envelope_abi() != 1:
+    raise SystemExit("application-core clipboard envelope ABI mismatch")
+getattr(application, "narwhal_clipboard_envelope_json")
+application.narwhal_recent_files_abi.argtypes = []
+application.narwhal_recent_files_abi.restype = ctypes.c_uint32
+if application.narwhal_recent_files_abi() != 1:
+    raise SystemExit("application-core recent files ABI mismatch")
+getattr(application, "narwhal_recent_files_json")
 application.nc_abi_version.argtypes = []
 application.nc_abi_version.restype = ctypes.c_uint32
 if application.nc_abi_version() != 1:
@@ -1216,6 +1411,8 @@ if application.nc_abi_version() != 1:
 for symbol in ("nc_session_count", "nc_session_create", "nc_session_destroy",
                "nc_session_feed", "nc_session_resolve", "nc_session_claim",
                "nc_session_effect_names", "nc_session_effect_points",
+               "nc_session_polygon_state", "nc_session_set_cylinder_sticky",
+               "nc_session_preview_points",
                "nc_catalog_configure", "nc_catalog_count", "nc_catalog_entry",
                "nc_catalog_resolve", "nc_catalog_alias",
                "nc_controller_begin", "nc_controller_report",
@@ -1340,8 +1537,12 @@ try {
 
 $BinaryHash = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $RuntimeDirectory "blender.exe")).Hash.ToLowerInvariant()
 $PatchInputs = @()
-foreach ($Relative in $NativeInputNames) {
-    $Path = Join-Path $PatchDirectory $Relative
+foreach ($Relative in $ProvenanceInputNames) {
+    $Path = if ($Relative.Contains('/')) {
+        Join-Path $NarwhalSource ($Relative.Replace('/', '\'))
+    } else {
+        Join-Path $PatchDirectory $Relative
+    }
     $PatchInputs += [ordered]@{ name = $Relative; sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $Path).Hash.ToLowerInvariant() }
 }
 $Result = [ordered]@{

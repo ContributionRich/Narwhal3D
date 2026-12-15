@@ -1,18 +1,27 @@
 //! Persistent, process-local document-metadata authority. See README.md for ABI v1.
 /// Native command sessions; linked so their `nc_*` exports ship in this library.
 pub use narwhal_command_core as command_core;
+pub mod clipboard_envelope;
+pub use clipboard_envelope::{narwhal_clipboard_envelope_abi, narwhal_clipboard_envelope_json};
+pub mod binding_restore_delta;
 mod group_restore;
 mod history;
+mod isolate_state;
 mod load_jobs;
 pub mod master_store;
 mod object_registry;
 pub mod observation;
 mod ordinal_map;
+mod recent_files;
+pub use recent_files::{narwhal_recent_files_abi, narwhal_recent_files_json};
 mod runtime_hash;
 pub use runtime_hash::{narwhal_runtime_hash_abi, narwhal_runtime_hash_file_v1};
 mod save_jobs;
+mod selection_state;
 mod session;
 mod table;
+mod user_settings;
+pub use user_settings::{narwhal_user_settings_abi, narwhal_user_settings_json};
 mod wire;
 
 use serde::Serialize;
@@ -228,18 +237,105 @@ pub unsafe extern "C" fn narwhal_history_json(
     required as isize
 }
 
+/// Undo/Redo master restore driven by the history (ABI1 extension, binary lists so a
+/// 100,000-object document never meets the 1 MB JSON cap). `keys` is a `\n`-separated
+/// master-key list (`keys_len` bytes, may be empty); `objects` holds `16 * count` UUID
+/// bytes (may be empty). Both are restored from the exact capture `payload` owns.
+/// Returns 0 or a status: master_store codes 1..9, 10 unknown history, 11 unknown
+/// payload, 12 payload owns no masters.
+///
+/// # Safety
+/// `keys`/`objects` address the stated byte counts; `restored`/`changed` one u64 each.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn narwhal_history_restore_masters_v1(
+    history: u64,
+    payload: u64,
+    keys: *const u8,
+    keys_len: usize,
+    objects: *const u8,
+    count: usize,
+    restored: *mut u64,
+    changed: *mut u64,
+) -> i32 {
+    use master_store::{INVALID, LIMIT, PANIC, POISONED};
+    if restored.is_null() || changed.is_null() || keys_len > isize::MAX as usize {
+        return INVALID;
+    }
+    let Some(len) = count.checked_mul(16) else {
+        return LIMIT;
+    };
+    if len > isize::MAX as usize
+        || (keys.is_null() && keys_len != 0)
+        || (objects.is_null() && len != 0)
+    {
+        return INVALID;
+    }
+    let empty: &[u8] = &[];
+    // SAFETY: caller contract, null/length checked above.
+    let keys = if keys.is_null() {
+        empty
+    } else {
+        unsafe { std::slice::from_raw_parts(keys, keys_len) }
+    };
+    // SAFETY: as above.
+    let objects = if objects.is_null() {
+        empty
+    } else {
+        unsafe { std::slice::from_raw_parts(objects, len) }
+    };
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let registry = HISTORY_REGISTRY.get_or_init(|| Mutex::new(history::Registry::default()));
+        match registry.lock() {
+            Ok(registry) => registry.restore_masters(history, payload, keys, objects),
+            Err(_) => Err(POISONED),
+        }
+    }));
+    match result {
+        Ok(Ok((r, c))) => {
+            // SAFETY: caller provided one exclusive u64 each.
+            unsafe {
+                *restored = r;
+                *changed = c;
+            }
+            0
+        }
+        Ok(Err(status)) => status,
+        Err(_) => PANIC,
+    }
+}
+
 static OBJECT_REGISTRY: OnceLock<Mutex<object_registry::Registry>> = OnceLock::new();
 
-fn dispatch_objects(input: &[u8], registry: &Mutex<object_registry::Registry>) -> Vec<u8> {
+fn dispatch_objects(
+    input: &[u8],
+    capacity: usize,
+    registry: &Mutex<object_registry::Registry>,
+) -> Vec<u8> {
     let request = match serde_json::from_slice::<object_registry::Request>(input) {
         Ok(request) => request,
         Err(e) => return error(wire::error_code(&e)),
     };
     let mut bytes = Vec::with_capacity(MIN_OUTPUT_CAPACITY);
-    let reply = match registry.lock() {
-        Ok(mut registry) => registry.execute(request),
+    let mut guard = match registry.lock() {
+        Ok(registry) => registry,
         Err(_) => return error("registry_poisoned"),
     };
+    // `isolate_pop` returns a variable-length UUID list; serialize first and
+    // commit the destructive pop only when the reply fits in `capacity`, so
+    // caller buffer-size negotiation never drops the remembered set.
+    if let object_registry::Request::IsolatePop { owner } = request {
+        let mut value = match guard.isolate_peek_value(owner) {
+            Ok(value) => value,
+            Err(code) => return error(code),
+        };
+        value["status"] = serde_json::Value::from("ok");
+        serde_json::to_writer(&mut bytes, &value).expect("closed registry reply");
+        if bytes.len() <= capacity {
+            guard.isolate_pop_commit(owner);
+        }
+        return bytes;
+    }
+    let reply = guard.execute(request);
     match reply {
         Ok(mut value) => {
             value["status"] = serde_json::Value::from("ok");
@@ -285,7 +381,8 @@ pub unsafe extern "C" fn narwhal_object_registry_json(
         let input = unsafe { std::slice::from_raw_parts(input, length) };
         dispatch_objects(
             input,
-            OBJECT_REGISTRY.get_or_init(|| Mutex::new(Default::default())),
+            capacity,
+            OBJECT_REGISTRY.get_or_init(|| Mutex::new(object_registry::Registry::process())),
         )
     });
     let required = bytes.len();
@@ -344,7 +441,7 @@ pub unsafe extern "C" fn narwhal_object_registry_observe(
         };
         let mut bytes = Vec::with_capacity(MIN_OUTPUT_CAPACITY);
         let reply = match OBJECT_REGISTRY
-            .get_or_init(|| Mutex::new(Default::default()))
+            .get_or_init(|| Mutex::new(object_registry::Registry::process()))
             .lock()
         {
             Ok(mut registry) => registry.observe(request, observation),
@@ -362,6 +459,85 @@ pub unsafe extern "C" fn narwhal_object_registry_observe(
     let required = bytes.len();
     if required <= capacity {
         // SAFETY: owned reply, input borrows ended, output validated by caller.
+        unsafe {
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), output, required);
+        }
+    }
+    required as isize
+}
+
+static SELECTION_STATE_REGISTRY: OnceLock<Mutex<selection_state::Registry>> = OnceLock::new();
+
+pub(crate) fn dispatch_selection_state(
+    input: &[u8],
+    registry: &Mutex<selection_state::Registry>,
+) -> Vec<u8> {
+    let text = match std::str::from_utf8(input) {
+        Ok(text) => text,
+        Err(_) => return error("invalid_utf8"),
+    };
+    let request: selection_state::Request = match serde_json::from_str(text) {
+        Ok(request) => request,
+        Err(e) => return error(wire::error_code(&e)),
+    };
+    let mut bytes = Vec::with_capacity(MIN_OUTPUT_CAPACITY);
+    let reply = match registry.lock() {
+        Ok(mut registry) => registry.execute(request),
+        Err(_) => return error("registry_poisoned"),
+    };
+    match reply {
+        Ok(mut value) => {
+            value["status"] = serde_json::Value::from("ok");
+            serde_json::to_writer(&mut bytes, &value).expect("closed selection_state reply");
+            bytes
+        }
+        Err(code) => error(code),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn narwhal_selection_state_abi() -> u32 {
+    1
+}
+
+/// Additive per-document `SelLast` / `SelPrev` selection-history ABI1.
+/// Mutations require at least 4096 output bytes; only read operations may
+/// negotiate a larger reply without side effects.
+///
+/// # Safety
+/// Same buffer validity, non-concurrent access, and overlap contract as
+/// `narwhal_session_json`. No caller pointers are retained. Output bytes are
+/// never read before writing.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn narwhal_selection_state_json(
+    input: *const u8,
+    length: usize,
+    output: *mut u8,
+    capacity: usize,
+) -> isize {
+    if output.is_null() || capacity > MAX_OUTPUT_CAPACITY {
+        return -1;
+    }
+    let bytes = contain(|| {
+        if capacity < MIN_OUTPUT_CAPACITY {
+            return error("output_too_small");
+        }
+        if input.is_null() {
+            return error("null_input");
+        }
+        if length > selection_state::MAX_REQUEST {
+            return error("request_too_large");
+        }
+        // SAFETY: checked descriptors plus caller's readable-buffer contract.
+        let input = unsafe { std::slice::from_raw_parts(input, length) };
+        dispatch_selection_state(
+            input,
+            SELECTION_STATE_REGISTRY.get_or_init(|| Mutex::new(Default::default())),
+        )
+    });
+    let required = bytes.len();
+    if required <= capacity {
+        // SAFETY: source is owned and input borrow ended before this copy.
         unsafe {
             std::ptr::copy_nonoverlapping(bytes.as_ptr(), output, required);
         }
@@ -395,6 +571,18 @@ mod tests {
         }));
         assert_eq!(
             dispatch(br#"{"op":"create","rows":[]}"#, &mutex),
+            error("registry_poisoned")
+        );
+    }
+    #[test]
+    fn selection_state_poison_fails_closed() {
+        let mutex = Mutex::new(selection_state::Registry::default());
+        let _ = catch_unwind(AssertUnwindSafe(|| {
+            let _guard = mutex.lock().unwrap();
+            panic!("selection_state test-only poison");
+        }));
+        assert_eq!(
+            dispatch_selection_state(br#"{"op":"create"}"#, &mutex),
             error("registry_poisoned")
         );
     }

@@ -1,38 +1,9 @@
-"""Host-only tests for the unit-format display port (RUST-FORMAT-GOLDEN-18).
+"""Minimal Python host-adapter smoke for narwhal3d/unitformat.py and native_unitformat.py.
 
-The pure computation (mode normalisation, precision validation, rounding,
-fraction reduction, string rendering) is owned by the Rust engine
-(``native/pure_core/src/unitformat.rs``) and is replayed against a frozen
-golden fixture by the Rust integration test
-(``native/pure_core/tests/unitformat_golden.rs``).  No Python engine remains
-at test time.
-
-This host test owns the Python side only:
-
-* **object admission / coercion order** — value → mode → precision, with the
-  reference's exact exception type and message for each failure;
-* **context guards** — non-default rounding, custom Emin/Emax/clamp/traps,
-  precision > 0xffffffff are all refused with ``RuntimeError`` (the Rust
-  engine takes ``context_precision`` as an explicit ABI param and cannot see
-  a custom context);
-* **no-fallback** — missing library, missing exports, invalid native codes,
-  unbounded ``needed``, inconsistent OK size are all ``RuntimeError`` (never
-  a silent Python fallback);
-* **fault injection** — fake native bindings that lie about codes or sizes;
-* **candidate delegation** — the candidate's ``format_length`` IS the
-  qualified adapter's ``format_length`` (one shared instance), both the
-  standalone and package-member routes;
-* **live replay** — a deterministic sample of OK and ERR fixture rows is
-  replayed through the live native host and the result (OK string or ERR
-  exception type+message) is asserted EXACT against the frozen expectation;
-  **all** HOST rows are replayed and their exact exception type, message and
-  original context asserted. This proves the live host still matches the
-  golden; it does NOT re-derive any expectation from the engine.
-* **reference absent** — the retired Python reference is gone from the
-  public tree.
-
-The live exports are mandatory: missing native qualification fails this
-suite, never skips it.
+Pure formatting/rounding/mode-resolution tests live in `native/pure_core/tests/unitformat_golden.rs`.
+This suite retains only Python-owned host checks: module loading without bpy, candidate delegation,
+AST no-computation guards, decimal context guards, missing-library/fault-injection refusals,
+HOST-row exception vocabulary, and value/mode/precision coercion order.
 """
 from __future__ import annotations
 
@@ -48,14 +19,10 @@ import types
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ADAPTER_FILE = os.path.join(ROOT, "narwhal3d", "native_unitformat.py")
-NATIVE_LIB = os.path.join(ROOT, "narwhal3d", "native", "libnarwhal_pure_core.so")
 CANDIDATE = os.path.join(ROOT, "narwhal3d", "unitformat.py")
-FIXTURE = os.path.join(ROOT, "native", "pure_core", "tests", "fixtures",
-                       "unitformat_golden.txt")
+FIXTURE = os.path.join(ROOT, "native", "pure_core", "tests", "fixtures", "unitformat_golden.txt")
 REFERENCE_PATH = os.path.join(ROOT, "spike", "unitformat_reference.py")
-
 MODE_NAMES = {0: "Decimal", 1: "Fractional", 2: "Feet & Inches"}
-
 results = []
 
 
@@ -64,27 +31,15 @@ def check(name):
         try:
             fn()
             results.append((name, "PASS", ""))
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             results.append((name, "FAIL", repr(e)))
     return deco
 
 
-# ---------------------------------------------------------------------------
-# Load the three subjects.  No reference is loaded (it is retired).
-# ---------------------------------------------------------------------------
-def _load_adapter(name):
-    spec = importlib.util.spec_from_file_location(name, os.path.abspath(ADAPTER_FILE))
+def _load(name, path, pkg_name=""):
+    spec = importlib.util.spec_from_file_location(name, os.path.abspath(path))
     mod = importlib.util.module_from_spec(spec)
-    mod.__package__ = ""
-    sys.modules[name] = mod
-    spec.loader.exec_module(mod)
-    return mod
-
-
-def _load_candidate(name):
-    spec = importlib.util.spec_from_file_location(name, os.path.abspath(CANDIDATE))
-    mod = importlib.util.module_from_spec(spec)
-    mod.__package__ = ""
+    mod.__package__ = pkg_name
     sys.modules[name] = mod
     spec.loader.exec_module(mod)
     return mod
@@ -97,387 +52,129 @@ def _load_candidate_as_package():
         pkg.__path__ = [os.path.join(ROOT, "narwhal3d")]
         pkg.__package__ = pkg_name
         sys.modules[pkg_name] = pkg
-    cand_name = f"{pkg_name}.candidate"
-    if cand_name not in sys.modules:
-        spec = importlib.util.spec_from_file_location(cand_name, os.path.abspath(CANDIDATE))
-        mod = importlib.util.module_from_spec(spec)
-        mod.__package__ = pkg_name
-        sys.modules[cand_name] = mod
-        spec.loader.exec_module(mod)
-    return sys.modules[cand_name]
+    return _load(f"{pkg_name}.candidate", CANDIDATE, pkg_name)
 
 
-NAT = _load_adapter("uf_nat")
+NAT = _load("uf_nat", ADAPTER_FILE)
 sys.modules["narwhal3d_native_unitformat"] = NAT
-CAND = _load_candidate("uf_cand")
+CAND = _load("uf_cand", CANDIDATE)
 CAND_PKG = _load_candidate_as_package()
+NAT.format_length(1.0, "mm", "Decimal", 2)
 
 
-def native_ready():
-    try:
-        NAT.format_length(1.0, "mm", "Decimal", 2)
-        return True
-    except RuntimeError:
-        return False
-    except Exception:
-        return True
-
-
-READY = native_ready()
-if not READY:
-    raise RuntimeError("unitformat native exports are required for qualification")
-
-
-# ---------------------------------------------------------------------------
-# Basic exposure and delegation
-# ---------------------------------------------------------------------------
-@check("native host and candidate both expose format_length")
+@check("module loads without bpy and candidate delegates to qualified adapter")
 def _():
-    assert callable(NAT.format_length)
-    assert callable(CAND.format_length)
-    assert callable(CAND_PKG.format_length)
+    assert "bpy" not in sys.modules
+    assert callable(NAT.format_length) and callable(CAND.format_length) and callable(CAND_PKG.format_length)
+    assert CAND.native_unitformat is NAT and CAND.format_length is NAT.format_length
+    assert os.path.abspath(NAT.__file__) == os.path.abspath(ADAPTER_FILE)
+    pkg_adapter = getattr(CAND_PKG, "native_unitformat", None)
+    assert pkg_adapter is not None and CAND_PKG.format_length is pkg_adapter.format_length
+    assert os.path.abspath(pkg_adapter.__file__) == os.path.abspath(ADAPTER_FILE)
+    assert CAND.format_length(1.75, "mm", "Fractional", 16) == CAND.format_length(1.75, "in", "Fractional", 16) == "1-3/4"
 
 
-@check("candidate delegates to the QUALIFIED adapter's format_length (one instance)")
+@check("AST guards: thin candidate and computation-free native adapter")
 def _():
-    assert CAND.native_unitformat is NAT, \
-        "standalone candidate must delegate to the qualified adapter instance"
-    assert CAND.format_length is NAT.format_length, \
-        "candidate must delegate to the adapter's format_length, not reimplement it"
-    assert os.path.abspath(NAT.__file__) == os.path.abspath(ADAPTER_FILE), \
-        "qualified adapter must be narwhal3d/native_unitformat.py"
+    ctree = ast.parse(open(CANDIDATE, encoding="utf-8").read())
+    assert "format_length" not in [n.name for n in ctree.body if isinstance(n, ast.FunctionDef)]
+    asrc = open(ADAPTER_FILE, encoding="utf-8").read()
+    atree = ast.parse(asrc)
+    names = {n.id for n in ast.walk(atree) if isinstance(n, ast.Name)}
+    attrs = {n.attr for n in ast.walk(atree) if isinstance(n, ast.Attribute)}
+    assert "quantize" not in names and "quantize" not in attrs
+    assert "ROUND_HALF_UP" not in names and "gcd" not in names
+    assert "RuntimeError" in asrc and "InvalidOperation" in asrc
 
 
-@check("candidate (package route) delegates to a sibling native_unitformat.py")
-def _():
-    adapter = getattr(CAND_PKG, "native_unitformat", None)
-    assert adapter is not None, "package candidate must import the native host"
-    assert CAND_PKG.format_length is adapter.format_length, \
-        "package candidate must delegate, not reimplement"
-    assert os.path.abspath(adapter.__file__) == os.path.abspath(ADAPTER_FILE), \
-        "package candidate must delegate to narwhal3d/native_unitformat.py"
-
-
-# ---------------------------------------------------------------------------
-# AST guards: no Python-side computation
-# ---------------------------------------------------------------------------
-@check("candidate is a thin alias (AST: no format_length definition of its own)")
-def _():
-    tree = ast.parse(open(CANDIDATE).read())
-    allowed = (ast.ImportFrom, ast.Import, ast.Assign, ast.Expr,
-               ast.FunctionDef, ast.ClassDef, ast.If, ast.With, ast.Try,
-               ast.Return, ast.Raise, ast.AnnAssign)
-    for node in tree.body:
-        if isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant):
-            continue
-        assert isinstance(node, allowed), f"unexpected top-level {type(node).__name__}"
-    defs = [n.name for n in tree.body if isinstance(n, ast.FunctionDef)]
-    assert "format_length" not in defs, "candidate must not define format_length"
-
-
-@check("native host owns no rounding/reduction/computation of its own")
-def _():
-    tree = ast.parse(open(ADAPTER_FILE).read())
-    names = {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)}
-    attrs = {n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute)}
-    assert "quantize" not in names and "quantize" not in attrs, \
-        "native host must not quantize in Python"
-    assert "ROUND_HALF_UP" not in names, "native host must not round in Python"
-    assert "gcd" not in names, "native host must not reduce fractions in Python"
-
-
-@check("native host raises RuntimeError (no fallback) and maps InvalidOperation")
-def _():
-    src = open(ADAPTER_FILE).read()
-    assert "RuntimeError" in src, "missing/failed native must raise RuntimeError"
-    assert "InvalidOperation" in src, \
-        "must raise decimal.InvalidOperation for the native code"
-
-
-# ---------------------------------------------------------------------------
-# Context guards (host-only; the Rust engine takes ctx as an explicit param)
-# ---------------------------------------------------------------------------
-@check("non-default context rounding mode is refused with RuntimeError (guard)")
+@check("decimal context guards refuse non-default rounding, exponents, clamp, traps")
 def _():
     with decimal.localcontext() as c:
         c.prec = 2
         c.rounding = decimal.ROUND_HALF_UP
         try:
             NAT.format_length(0.0936, "mm", "Fractional", 16)
-            raise AssertionError("expected RuntimeError for non-default rounding mode")
+            raise AssertionError("expected RuntimeError for non-default rounding")
         except RuntimeError:
             pass
-        except Exception as e:
-            raise AssertionError(f"expected RuntimeError, got {type(e).__name__}")
-    # HALF_EVEN (the default) must still work.
     with decimal.localcontext() as c:
         c.prec = 2
         c.rounding = decimal.ROUND_HALF_EVEN
-        r = NAT.format_length(0.0936, "mm", "Fractional", 16)
-        assert r is not None, "HALF_EVEN (default) must work"
-
-
-@check("custom exponent/clamp/trap contexts are explicitly refused")
-def _():
+        assert NAT.format_length(0.0936, "mm", "Fractional", 16) is not None
     for field, value in (("Emax", 4), ("Emin", -4), ("clamp", 1)):
-        with decimal.localcontext() as context:
-            setattr(context, field, value)
+        with decimal.localcontext() as c:
+            setattr(c, field, value)
             try:
                 NAT.format_length(1.25, "mm", "Decimal", 2)
-            except RuntimeError as error:
-                assert "custom decimal" in str(error)
-            else:
-                raise AssertionError("unsupported custom context computed silently")
-    with decimal.localcontext() as context:
-        context.traps[decimal.InvalidOperation] = False
+                raise AssertionError(f"expected RuntimeError for {field}")
+            except RuntimeError as e:
+                assert "custom decimal" in str(e)
+    with decimal.localcontext() as c:
+        c.traps[decimal.InvalidOperation] = False
         try:
             NAT.format_length(float("inf"), "mm", "Decimal", 2)
-        except RuntimeError as error:
-            assert "custom decimal" in str(error)
-        else:
-            raise AssertionError("unsupported traps computed silently")
+            raise AssertionError("expected RuntimeError for disabled trap")
+        except RuntimeError as e:
+            assert "custom decimal" in str(e)
 
 
-# ---------------------------------------------------------------------------
-# Whitespace-padded mode names
-# ---------------------------------------------------------------------------
-@check("whitespace-padded mode name within the 1 MiB bound resolves; beyond it is refused")
+@check("whitespace-padded mode within 1 MiB resolves; >1 MiB refused")
 def _():
-    padded = "\u2007" + " " * 1500 + "decimal" + "\u2007"
-    r = NAT.format_length(1.25, "mm", padded, 2)
-    assert r == "1.25", f"padded mode should resolve to '1.25', got {r!r}"
-    too_long = " " * (1024 * 1024 + 1) + "decimal"
+    assert NAT.format_length(1.25, "mm", "\u2007" + " " * 1500 + "decimal\u2007", 2) == "1.25"
     try:
-        NAT.format_length(1.25, "mm", too_long, 2)
-        raise AssertionError("over-bound mode name must be refused")
+        NAT.format_length(1.25, "mm", " " * (1024 * 1024 + 1) + "decimal", 2)
+        raise AssertionError("expected ValueError for over-bound mode")
     except ValueError as e:
-        assert "unsupported display mode" in str(e), \
-            f"over-bound mode must be refused as unsupported, got {e!r}"
+        assert "unsupported display mode" in str(e)
 
 
-# ---------------------------------------------------------------------------
-# No-fallback: missing library / missing exports
-# ---------------------------------------------------------------------------
-@check("no-fallback: missing library raises RuntimeError")
+@check("no-fallback: missing library and fault-injected native replies raise RuntimeError")
 def _():
-    saved = os.environ.get("NARWHAL_PURE_CORE")
+    saved_env = os.environ.get("NARWHAL_PURE_CORE")
     try:
         os.environ["NARWHAL_PURE_CORE"] = "/nonexistent/definitely_missing.so"
         try:
             NAT.format_length(1.0, "mm", "Decimal", 2)
-            raise AssertionError("expected RuntimeError for a missing library")
+            raise AssertionError("expected RuntimeError for missing library")
         except RuntimeError:
             pass
-        except Exception as e:
-            raise AssertionError(f"expected RuntimeError, got {type(e).__name__}")
     finally:
-        if saved is None:
+        if saved_env is None:
             os.environ.pop("NARWHAL_PURE_CORE", None)
         else:
-            os.environ["NARWHAL_PURE_CORE"] = saved
+            os.environ["NARWHAL_PURE_CORE"] = saved_env
 
+    def _fake_fmt(code, needed_val):
+        def fake(value, mode, prec, ctxprec, out, cap, needed_ref):
+            ctypes.cast(needed_ref, ctypes.POINTER(ctypes.c_size_t))[0] = needed_val
+            return code
+        return fake
 
-@check("no-fallback: library lacking the unitformat exports raises RuntimeError")
-def _():
-    if READY:
-        return  # already wired; the missing-export case is covered pre-activation
-    saved = os.environ.get("NARWHAL_PURE_CORE")
+    saved_req = NAT._require_native
     try:
-        os.environ["NARWHAL_PURE_CORE"] = NATIVE_LIB
-        try:
-            NAT.format_length(1.0, "mm", "Decimal", 2)
-            raise AssertionError("expected RuntimeError for missing exports")
-        except RuntimeError:
-            pass
-        except Exception as e:
-            raise AssertionError(f"expected RuntimeError, got {type(e).__name__}")
-    finally:
-        if saved is None:
-            os.environ.pop("NARWHAL_PURE_CORE", None)
-        else:
-            os.environ["NARWHAL_PURE_CORE"] = saved
-
-
-# ---------------------------------------------------------------------------
-# Fault injection: fake native bindings that lie
-# ---------------------------------------------------------------------------
-def _with_fake_native(fake_resolve, fake_fmt, fn, *a):
-    saved = NAT._require_native
-    NAT._require_native = lambda: (fake_resolve, fake_fmt)
-    try:
-        fn(*a)
-    finally:
-        NAT._require_native = saved
-
-
-def _fake_fmt(code, needed_val):
-    def fake(value, mode, prec, ctxprec, out, cap, needed_ref):
-        try:
-            ptr = ctypes.cast(needed_ref, ctypes.POINTER(ctypes.c_size_t))
-            ptr[0] = needed_val
-        except Exception:
-            pass
-        return code
-    return fake
-
-
-@check("fault injection: invalid resolve code raises RuntimeError (no fallback)")
-def _():
-    def fake_resolve(b, n):
-        return 99
-    try:
-        _with_fake_native(fake_resolve, _fake_fmt(0, 0),
-                          NAT.format_length, 1.0, "mm", "Decimal", 2)
-        raise AssertionError("expected RuntimeError for an invalid resolve code")
-    except RuntimeError:
-        pass
-    except Exception as e:
-        raise AssertionError(f"expected RuntimeError, got {type(e).__name__}: {e!r}")
-
-
-@check("fault injection: huge needed (10**9) is refused without a large allocation")
-def _():
-    fake = _fake_fmt(NAT.UF_SHORT_BUFFER, 10 ** 9)
-    try:
-        _with_fake_native(lambda b, n: NAT.UF_DECIMAL, fake,
-                          NAT.format_length, 1.0, "mm", "Decimal", 2)
-        raise AssertionError("expected RuntimeError for an unbounded needed")
-    except RuntimeError:
-        pass
-    except Exception as e:
-        raise AssertionError(f"expected RuntimeError, got {type(e).__name__}: {e!r}")
-
-
-@check("fault injection: UF_OK with a wrong size on the 1-byte probe is refused")
-def _():
-    fake = _fake_fmt(NAT.UF_OK, 500)
-    try:
-        _with_fake_native(lambda b, n: NAT.UF_DECIMAL, fake,
-                          NAT.format_length, 1.0, "mm", "Decimal", 2)
-        raise AssertionError("expected RuntimeError for an inconsistent OK size report")
-    except RuntimeError:
-        pass
-    except Exception as e:
-        raise AssertionError(f"expected RuntimeError, got {type(e).__name__}: {e!r}")
-
-
-@check("fault injection: invalid format code raises RuntimeError (no fallback)")
-def _():
-    fake = _fake_fmt(99, 0)
-    try:
-        _with_fake_native(lambda b, n: NAT.UF_DECIMAL, fake,
-                          NAT.format_length, 1.0, "mm", "Decimal", 2)
-        raise AssertionError("expected RuntimeError for an invalid format code")
-    except RuntimeError:
-        pass
-    except Exception as e:
-        raise AssertionError(f"expected RuntimeError, got {type(e).__name__}: {e!r}")
-
-
-# ---------------------------------------------------------------------------
-# Live sample cross-check against the frozen golden fixture (EXACT)
-# ---------------------------------------------------------------------------
-def _decode_bits(hex_str):
-    return struct.unpack('<d', bytes.fromhex(hex_str))[0]
-
-
-def _decode_value(s):
-    # A value stored as repr() may be nan/inf (not literal_eval-able); float()
-    # handles those and every int/float in the corpus. A non-numeric (a
-    # 'must be a number' host error) falls back to a safe literal eval.
-    try:
-        return float(s)
-    except (ValueError, TypeError):
-        return ast.literal_eval(s)
-
-
-def _decode_literal(s):
-    return ast.literal_eval(s)
-
-
-def _expected_err(code, mode_code, precision):
-    if code == 10:
-        if mode_code == 0:
-            return ValueError, f"Decimal precision out of range (0..12): {precision}"
-        return ValueError, f"Fraction denominator out of range (1..1024): {precision}"
-    if code == 11:
-        return ValueError, "cannot convert NaN to integer"
-    if code == 12:
-        return decimal.InvalidOperation, "[<class 'decimal.InvalidOperation'>]"
-    raise AssertionError(f"unexpected ERR code {code}")
-
-
-def _fixture_data_lines():
-    with open(FIXTURE, encoding="utf-8") as f:
-        lines = f.read().splitlines()
-    return [l for l in lines if l and not l.startswith('#')]
-
-
-@check("live sample cross-check: OK rows match the fixture EXACTLY (≥40 rows)")
-def _():
-    rows = _fixture_data_lines()
-    ok_rows = [l for l in rows if l.split('\t')[0] == 'OK'][:40]
-    assert len(ok_rows) >= 40, f"need ≥40 OK rows in fixture, got {len(ok_rows)}"
-    for line in ok_rows:
-        fields = line.split('\t')
-        cls, bits, mode_code, precision, ctx, payload, group = fields
-        value = _decode_bits(bits)
-        mode_name = MODE_NAMES[int(mode_code)]
-        prec = int(precision)
-        with decimal.localcontext() as c:
-            c.prec = int(ctx)
-            result = NAT.format_length(value, "mm", mode_name, prec)
-        assert result == payload, \
-            f"OK mismatch: value={value!r} mode={mode_name} prec={prec} ctx={ctx}\n" \
-            f"  NAT={result!r} FIXTURE={payload!r}"
-
-
-@check("live sample cross-check: ERR rows raise the EXACT exception (≥20 rows)")
-def _():
-    rows = _fixture_data_lines()
-    err_rows = [l for l in rows if l.split('\t')[0] == 'ERR'][:20]
-    assert len(err_rows) >= 20, f"need ≥20 ERR rows in fixture, got {len(err_rows)}"
-    for line in err_rows:
-        fields = line.split('\t')
-        cls, bits, mode_code, precision, ctx, code_str, group = fields
-        value = _decode_bits(bits)
-        mode_name = MODE_NAMES[int(mode_code)]
-        prec = int(precision)
-        code = int(code_str)
-        exp_type, exp_msg = _expected_err(code, int(mode_code), prec)
-        with decimal.localcontext() as c:
-            c.prec = int(ctx)
+        for fake_resolve, fake_fmt in (
+            (lambda b, n: 99, _fake_fmt(0, 0)),
+            (lambda b, n: NAT.UF_DECIMAL, _fake_fmt(NAT.UF_SHORT_BUFFER, 10**9)),
+            (lambda b, n: NAT.UF_DECIMAL, _fake_fmt(NAT.UF_OK, 500)),
+            (lambda b, n: NAT.UF_DECIMAL, _fake_fmt(99, 0)),
+        ):
+            NAT._require_native = lambda r=fake_resolve, f=fake_fmt: (r, f)
             try:
-                NAT.format_length(value, "mm", mode_name, prec)
-                raise AssertionError(f"expected {exp_type.__name__}, got no exception")
-            except Exception as e:
-                assert type(e) is exp_type, \
-                    f"ERR type mismatch: got {type(e).__name__}, expected {exp_type.__name__}"
-                assert str(e) == exp_msg, \
-                    f"ERR msg mismatch: got {str(e)!r}, expected {exp_msg!r}"
+                NAT.format_length(1.0, "mm", "Decimal", 2)
+                raise AssertionError("expected RuntimeError for injected fault")
+            except RuntimeError:
+                pass
+    finally:
+        NAT._require_native = saved_req
 
 
 def _host_value(s):
-    # Type-preserving decode of the stored repr. inf/-inf/nan are not
-    # literal_eval-able, so they are special-cased; every other token (ints,
-    # floats like -0.0 / 5e-324 / 1e+308) is a valid Python numeric literal,
-    # which keeps the int-vs-float distinction the host's value coercion relies
-    # on. Deliberately NOT float()-first: that is the lossy path the retired
-    # sample test used and it erases that distinction.
     s = s.strip()
-    if s == "inf":
-        return float("inf")
-    if s == "-inf":
-        return float("-inf")
-    if s == "nan":
-        return float("nan")
+    if s in ("inf", "-inf", "nan"):
+        return float(s)
     return ast.literal_eval(s)
 
 
-# The host's full HOST-error vocabulary (5 unsupported-mode + 4 integer-
-# precision classes). All must survive in the fixture; this is the coverage
-# guard that a row-count check alone cannot provide (a fixture could keep its
-# count while silently dropping a whole message class).
 _HOST_MESSAGE_CLASSES = frozenset({
     "unsupported display mode '' -- use 'Decimal', 'Fractional' or 'Feet & Inches'",
     "unsupported display mode 'Imperial' -- use 'Decimal', 'Fractional' or 'Feet & Inches'",
@@ -491,83 +188,89 @@ _HOST_MESSAGE_CLASSES = frozenset({
 })
 
 
-def _fixture_host_count_declared():
-    """Parse the HOST count the fixture header declares (not a hardcoded count),
-    so a fixture that drifts from its own header fails here."""
-    with open(FIXTURE, encoding="utf-8") as f:
-        for line in f:
-            m = re.search(r"HOST:(\d+)", line)
-            if m:
-                return int(m.group(1))
-    raise AssertionError("fixture header declares no HOST count")
-
-
-@check("live replay: ALL HOST rows raise the EXACT exception (type + message + context)")
+@check("live host smoke (1 OK/mode, 1 ERR/code) and all HOST rows match fixture")
 def _():
-    rows = _fixture_data_lines()
-    host_rows = [l for l in rows if l.split('\t')[0] == 'HOST']
-    declared = _fixture_host_count_declared()
-    # Coverage guard 1: the fixture holds every HOST row it declares.
-    assert len(host_rows) == declared, \
-        f"fixture header declares {declared} HOST rows but holds {len(host_rows)}"
-    # Coverage guard 2: every host message class is represented (no silent drop).
-    seen = {l.split('\t')[5] for l in host_rows}
-    assert seen == _HOST_MESSAGE_CLASSES, \
-        f"HOST message classes drift: missing={sorted(_HOST_MESSAGE_CLASSES - seen)}, " \
-        f"extra={sorted(seen - _HOST_MESSAGE_CLASSES)}"
-    for line in host_rows:
-        fields = line.split('\t')
-        cls, value_repr, mode_repr, prec_repr, ctx, message, group = fields
-        value = _host_value(value_repr)
-        mode = _decode_literal(mode_repr)
-        prec = _decode_literal(prec_repr)
+    lines = open(FIXTURE, encoding="utf-8").read().splitlines()
+    declared = next(int(m.group(1)) for l in lines if (m := re.search(r"HOST:(\d+)", l)))
+    rows = [l.split("\t") for l in lines if l and not l.startswith("#")]
+
+    seen_modes = set()
+    for cls, bits, mode_code, prec, ctx, payload, _ in (r for r in rows if r[0] == "OK"):
+        mc = int(mode_code)
+        if mc in seen_modes:
+            continue
+        seen_modes.add(mc)
+        val = struct.unpack("<d", bytes.fromhex(bits))[0]
+        with decimal.localcontext() as c:
+            c.prec = int(ctx)
+            assert NAT.format_length(val, "mm", MODE_NAMES[mc], int(prec)) == payload
+        if len(seen_modes) == 3:
+            break
+    assert seen_modes == {0, 1, 2}
+
+    seen_errs = set()
+    for cls, bits, mode_code, prec, ctx, code_s, _ in (r for r in rows if r[0] == "ERR"):
+        code = int(code_s)
+        if code in seen_errs:
+            continue
+        seen_errs.add(code)
+        mc, p = int(mode_code), int(prec)
+        exp_t, exp_m = (
+            (ValueError, f"Decimal precision out of range (0..12): {p}" if mc == 0
+             else f"Fraction denominator out of range (1..1024): {p}") if code == 10
+            else (ValueError, "cannot convert NaN to integer") if code == 11
+            else (decimal.InvalidOperation, "[<class 'decimal.InvalidOperation'>]")
+        )
+        val = struct.unpack("<d", bytes.fromhex(bits))[0]
         with decimal.localcontext() as c:
             c.prec = int(ctx)
             try:
-                NAT.format_length(value, "mm", mode, prec)
-                raise AssertionError(f"expected exception for HOST row, got none: {line!r}")
-            except Exception as e:
-                assert type(e) is ValueError, \
-                    f"HOST type mismatch: got {type(e).__name__}, expected ValueError ({line!r})"
-                assert str(e) == message, \
-                    f"HOST msg mismatch: got {str(e)!r}, expected {message!r} ({line!r})"
+                NAT.format_length(val, "mm", MODE_NAMES[mc], p)
+                raise AssertionError(f"expected {exp_t.__name__}")
+            except Exception as e:  # noqa: BLE001
+                assert type(e) is exp_t and str(e) == exp_m, (e, exp_t, exp_m)
+        if seen_errs == {10, 11, 12}:
+            break
+    assert seen_errs == {10, 11, 12}
+
+    host_rows = [r for r in rows if r[0] == "HOST"]
+    assert len(host_rows) == declared
+    assert {r[5] for r in host_rows} == _HOST_MESSAGE_CLASSES
+    for _, v_repr, m_repr, p_repr, ctx, msg, _ in host_rows:
+        with decimal.localcontext() as c:
+            c.prec = int(ctx)
+            try:
+                NAT.format_length(_host_value(v_repr), "mm", ast.literal_eval(m_repr), ast.literal_eval(p_repr))
+                raise AssertionError(f"expected ValueError for HOST row {msg!r}")
+            except Exception as e:  # noqa: BLE001
+                assert type(e) is ValueError and str(e) == msg, (e, msg)
 
 
-@check("value admission: string / non-numeric object refused before mode (coercion order)")
+@check("value/mode/precision coercion order and retired reference absent")
 def _():
-    # The reference validates the VALUE first, so a bad value raises the value
-    # error even when the mode is also bad. Messages are the reference's, pinned.
-    try:
-        NAT.format_length("1.25", "mm", "bogus", 5)
-        raise AssertionError("expected ValueError for a string value")
-    except ValueError as e:
-        assert str(e) == "value must be a number, not a string '1.25'", f"got {e!r}"
-    try:
-        NAT.format_length([1, 2], "mm", "Fractional", 16)
-        raise AssertionError("expected ValueError for a non-numeric object")
-    except ValueError as e:
-        assert str(e) == "value must be a number, got [1, 2]", f"got {e!r}"
-    # A bool is coerced to its float value (not refused), per the reference.
+    for bad, want in (
+        ("1.25", "value must be a number, not a string '1.25'"),
+        ([1, 2], "value must be a number, got [1, 2]"),
+        (None, "value must be a number, got None"),
+    ):
+        try:
+            NAT.format_length(bad, "mm", "bogus", 5)
+            raise AssertionError(f"expected ValueError for {bad!r}")
+        except ValueError as e:
+            assert str(e) == want, (e, want)
+    for bad_mode in ("metric", None, 5):
+        try:
+            NAT.format_length(1.0, "mm", bad_mode, 2)
+            raise AssertionError(f"expected ValueError for mode {bad_mode!r}")
+        except ValueError:
+            pass
     assert NAT.format_length(True, "mm", "Decimal", 0) == "1"
     assert NAT.format_length(False, "mm", "Decimal", 0) == "0"
+    assert not os.path.exists(REFERENCE_PATH)
 
 
-# ---------------------------------------------------------------------------
-# The retired reference must be absent from the public tree
-# ---------------------------------------------------------------------------
-@check("retired Python reference is absent from the public tree")
-def _():
-    assert not os.path.exists(REFERENCE_PATH), \
-        f"spike/unitformat_reference.py must be deleted (archived in legacy/retired-rust18/)"
-
-
-# ---------------------------------------------------------------------------
-# Results
-# ---------------------------------------------------------------------------
-failed = 0
+failed = sum(s == "FAIL" for _, s, _ in results)
 for name, status, detail in results:
     print(f"[{status}] {name}" + (f"  -- {detail}" if detail else ""))
-    if status == "FAIL":
-        failed += 1
 print(f"\n{len(results) - failed}/{len(results)} passed")
 sys.exit(1 if failed else 0)

@@ -49,6 +49,11 @@ pub const PANIC: i32 = 7;
 pub const POISONED: i32 = 8;
 /// `drop` refused: a live document object is still bound to this key.
 pub const BOUND: i32 = 9;
+/// A rollback token used through the history/snapshot route, or a history capture
+/// used through the rollback route: each capture has exactly one owner and route.
+pub const ROLLBACK_SCOPE: i32 = 13;
+// OURS: bound on simultaneously open rollback scopes (commands nest a handful).
+const MAX_ROLLBACKS: usize = 4096;
 
 /// A document object's identity: its UUID's 16 bytes (never the nil UUID).
 pub type ObjectId = [u8; 16];
@@ -81,13 +86,59 @@ pub(crate) struct Capture {
     objects: Arc<Objects>,
 }
 
+/// OURS (#631): one captured object binding plus an immutable pin on its exact
+/// entry. Cloned `Arc`s keep the entry bytes, wrapper and recipe alive for as
+/// long as the pin is held, independent of the live table and of the snapshot
+/// that produced it.
+pub(crate) struct PinnedBinding {
+    pub(crate) object: ObjectId,
+    pub(crate) key: Arc<str>,
+    pub(crate) generation: u64,
+    pub(crate) data: Arc<[u8]>,
+    pub(crate) sha256: [u8; 32],
+    pub(crate) wrapper: Arc<str>,
+    pub(crate) recipe: Option<Arc<str>>,
+}
+
+impl Capture {
+    /// Read-only view of every captured binding with its exact entry pinned,
+    /// sorted by object UUID. A binding whose entry is missing or at another
+    /// generation is CORRUPT (the same check `restore_objects` performs).
+    pub(crate) fn binding_restore_delta_view(&self) -> Result<Vec<PinnedBinding>, i32> {
+        let mut pins = Vec::with_capacity(self.objects.len());
+        for (id, binding) in self.objects.iter() {
+            let entry = self.table.get(&binding.key).ok_or(CORRUPT)?;
+            if entry.generation != binding.generation {
+                return Err(CORRUPT);
+            }
+            pins.push(PinnedBinding {
+                object: *id,
+                key: binding.key.clone(),
+                generation: entry.generation,
+                data: entry.data.clone(),
+                sha256: entry.sha256,
+                wrapper: entry.wrapper.clone(),
+                recipe: entry.recipe.clone(),
+            });
+        }
+        pins.sort_by_key(|pin| pin.object);
+        Ok(pins)
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Store {
     table: Arc<Table>,
     objects: Arc<Objects>,
     snapshots: HashMap<u64, Capture>,
+    /// Open command-rollback scopes, oldest first. Each names a capture in
+    /// `snapshots` that only the rollback route may restore or release.
+    rollbacks: Vec<u64>,
     next_generation: u64,
     next_snapshot: u64,
+    /// The object-registry owner whose document edits drive the bindings (0: none).
+    /// Exactly one document writes the bindings: a candidate model shares its UUIDs.
+    binding_holder: u64,
 }
 
 fn valid_object(object: &[u8]) -> Option<ObjectId> {
@@ -265,6 +316,86 @@ impl Store {
         Ok(())
     }
 
+    /// Name the object-registry owner whose document publications drive the bindings
+    /// (0 releases the role). The bindings belong to ONE document: a different owner
+    /// (File > New/Open, or the document released) starts from none, and its next
+    /// `index` publication binds every object it holds. Undo captures keep their own.
+    pub(crate) fn set_binding_owner(&mut self, holder: u64) {
+        if holder != self.binding_holder {
+            self.objects = Arc::default();
+        }
+        self.binding_holder = holder;
+    }
+
+    /// A native publication of registry `owner` witnessed `present` objects (each
+    /// with the master key its geometry names, "" for none) and `absent` objects that
+    /// are no longer in its document (A1 step 4). When `owner` is the binding owner,
+    /// each present object is bound to the LIVE handle its key names (unbound when the
+    /// key is empty or not live) and each absent object is unbound. Another holder's
+    /// publication (a library or import candidate) changes nothing. Returns
+    /// (bindings set, bindings released).
+    pub(crate) fn document_published(
+        &mut self,
+        holder: u64,
+        present: &[(ObjectId, &str)],
+        absent: &[ObjectId],
+    ) -> Result<(u64, u64), i32> {
+        if holder == 0 || holder != self.binding_holder {
+            return Ok((0, 0));
+        }
+        let mut wanted = Vec::with_capacity(present.len());
+        for (id, key) in present {
+            let handle = self.table.get_key_value(*key).map(|(name, entry)| Binding {
+                key: name.clone(),
+                generation: entry.generation,
+            });
+            wanted.push((*id, handle));
+        }
+        let changed = wanted
+            .iter()
+            .any(|(id, want)| self.objects.get(id) != want.as_ref())
+            || absent.iter().any(|id| self.objects.contains_key(id));
+        if !changed {
+            return Ok((0, 0));
+        }
+        let grow = wanted
+            .iter()
+            .filter(|(id, want)| want.is_some() && !self.objects.contains_key(id))
+            .count();
+        if self.objects.len() + grow > MAX_ENTRIES {
+            return Err(LIMIT);
+        }
+        let objects = Arc::make_mut(&mut self.objects);
+        let (mut bound, mut released) = (0, 0);
+        for (id, want) in wanted {
+            match want {
+                Some(binding) => {
+                    if objects.insert(id, binding.clone()).as_ref() != Some(&binding) {
+                        bound += 1;
+                    }
+                }
+                None => released += u64::from(objects.remove(&id).is_some()),
+            }
+        }
+        for id in absent {
+            released += u64::from(objects.remove(id).is_some());
+        }
+        Ok((bound, released))
+    }
+
+    /// The registry owner driving the bindings (0: none).
+    #[cfg(test)]
+    pub(crate) fn binding_owner(&self) -> u64 {
+        self.binding_holder
+    }
+
+    /// A registry owner closed: it no longer drives the bindings.
+    pub(crate) fn registry_owner_closed(&mut self, holder: u64) {
+        if holder != 0 && holder == self.binding_holder {
+            self.set_binding_owner(0);
+        }
+    }
+
     /// A copy (paste, Duplicate) binds `target` to `source`'s exact handle.
     pub(crate) fn copy_object(&mut self, source: &[u8], target: &[u8]) -> Result<(), i32> {
         let from = valid_object(source).ok_or(INVALID)?;
@@ -287,21 +418,123 @@ impl Store {
 
     /// O(1) copy-on-write capture of every live entry and object binding.
     pub(crate) fn snapshot(&mut self) -> Result<u64, i32> {
-        if self.snapshots.len() >= MAX_SNAPSHOTS {
-            return Err(LIMIT);
-        }
-        let handle = self.next_snapshot.checked_add(1).ok_or(LIMIT)?;
         let capture = Capture {
             table: self.table.clone(),
             objects: self.objects.clone(),
         };
+        self.hold(capture)
+    }
+
+    fn hold(&mut self, capture: Capture) -> Result<u64, i32> {
+        if self.snapshots.len() >= MAX_SNAPSHOTS {
+            return Err(LIMIT);
+        }
+        let handle = self.next_snapshot.checked_add(1).ok_or(LIMIT)?;
         self.snapshots.insert(handle, capture);
         self.next_snapshot = handle;
         Ok(handle)
     }
 
+    /// A pre-command baseline becoming a history record's `before`: a NEW capture,
+    /// O(1) and equal to open rollback scope `token`'s (the state when the scope was
+    /// opened, not now), for the history payload to own. The scope stays open and
+    /// owned by its command. A closed scope is ABSENT; a non-scope capture refuses
+    /// with ROLLBACK_SCOPE (each capture has exactly one owner and route).
+    pub(crate) fn adopt_rollback(&mut self, token: u64) -> Result<u64, i32> {
+        if !self.rollbacks.contains(&token) {
+            return Err(if self.snapshots.contains_key(&token) {
+                ROLLBACK_SCOPE
+            } else {
+                ABSENT
+            });
+        }
+        let capture = self.snapshots.get(&token).ok_or(CORRUPT)?.clone();
+        self.hold(capture)
+    }
+
     pub(crate) fn release(&mut self, handle: u64) -> Result<(), i32> {
+        if self.rollbacks.contains(&handle) {
+            return Err(ROLLBACK_SCOPE);
+        }
         self.snapshots.remove(&handle).map(|_| ()).ok_or(ABSENT)
+    }
+
+    /// Whether `handle` is an open command-rollback token.
+    #[cfg(test)]
+    pub(crate) fn is_rollback(&self, handle: u64) -> bool {
+        self.rollbacks.contains(&handle)
+    }
+
+    /// Open a command-rollback scope: an O(1) copy-on-write capture of every live
+    /// entry and object binding, owned by this store (not by any history record).
+    pub(crate) fn rollback_take(&mut self) -> Result<u64, i32> {
+        if self.rollbacks.len() >= MAX_ROLLBACKS {
+            return Err(LIMIT);
+        }
+        let token = self.snapshot()?;
+        self.rollbacks.push(token);
+        Ok(token)
+    }
+
+    /// Close rollback scope `token`. Scopes nest: every scope opened after it and
+    /// still open is closed with it, so a nested capture the host never released
+    /// is freed here, natively. Returns how many captures were freed.
+    pub(crate) fn rollback_release(&mut self, token: u64) -> Result<u64, i32> {
+        let at = self
+            .rollbacks
+            .iter()
+            .position(|t| *t == token)
+            .ok_or(ABSENT)?;
+        let closed: Vec<u64> = self.rollbacks.drain(at..).collect();
+        for handle in &closed {
+            self.snapshots.remove(handle);
+        }
+        Ok(closed.len() as u64)
+    }
+
+    /// Roll back to open scope `token`. `whole`: every captured entry and every
+    /// object binding (`keys`/`objects` must be empty). Otherwise the named keys
+    /// (`\n`-separated) are reinstated, then each named object (16-byte UUIDs)
+    /// returns to its captured binding. Returns (entries reinstated, bindings changed).
+    pub(crate) fn rollback_restore(
+        &mut self,
+        token: u64,
+        whole: bool,
+        keys: &[u8],
+        objects: &[u8],
+    ) -> Result<(u64, u64), i32> {
+        if !self.rollbacks.contains(&token) {
+            return Err(if self.snapshots.contains_key(&token) {
+                ROLLBACK_SCOPE
+            } else {
+                ABSENT
+            });
+        }
+        if whole {
+            if !keys.is_empty() || !objects.is_empty() {
+                return Err(INVALID);
+            }
+            let restored = self.restore(token, None)?;
+            return Ok((restored, 0));
+        }
+        if !objects.len().is_multiple_of(16) {
+            return Err(INVALID);
+        }
+        let restored = if keys.is_empty() {
+            0
+        } else {
+            self.restore(token, Some(keys))?
+        };
+        let changed = if objects.is_empty() {
+            0
+        } else {
+            self.restore_objects(token, objects)?
+        };
+        Ok((restored, changed))
+    }
+
+    pub(crate) fn open_rollbacks(&self) -> u64 {
+        self.rollbacks.len() as u64
     }
 
     /// Reinstate the snapshot's exact entry for each named key (all keys when
@@ -423,6 +656,16 @@ impl Store {
         Ok(count)
     }
 
+    /// The pinned-binding view of capture `handle` (see
+    /// `Capture::binding_restore_delta_view`); ABSENT when no such capture.
+    pub(crate) fn binding_restore_delta_view(
+        &self,
+        handle: u64,
+    ) -> Result<Vec<PinnedBinding>, i32> {
+        let capture = self.snapshots.get(&handle).ok_or(ABSENT)?;
+        capture.binding_restore_delta_view()
+    }
+
     pub(crate) fn stats(&self) -> (u64, u64, u64) {
         let bytes = self.table.values().map(|e| e.data.len() as u64).sum();
         (self.table.len() as u64, self.snapshots.len() as u64, bytes)
@@ -452,7 +695,78 @@ impl Store {
 
 static STORE: OnceLock<Mutex<Store>> = OnceLock::new();
 
-fn with_store<T>(f: impl FnOnce(&mut Store) -> Result<T, i32>) -> Result<T, i32> {
+/// Whether the process store holds capture `handle`.
+#[cfg(test)]
+pub(crate) fn snapshot_exists(handle: u64) -> bool {
+    with_store(|store| Ok(store.snapshots.contains_key(&handle))).unwrap_or(false)
+}
+
+/// A history payload's capture: of the live store now (`None`), or of the state when
+/// open rollback scope `token` was taken (a pre-command baseline).
+pub(crate) fn take_for_history(rollback: Option<u64>) -> Result<u64, i32> {
+    with_store(|store| match rollback {
+        None => store.snapshot(),
+        Some(token) => store.adopt_rollback(token),
+    })
+}
+
+/// A registry id (`xxxxxxxx-xxxx-...`, as the object registry admits) as the 16 UUID
+/// bytes the bindings key on; None for anything else (never guessed).
+pub(crate) fn object_id_of(text: &str) -> Option<ObjectId> {
+    let hex: Vec<u8> = text.bytes().filter(|b| *b != b'-').collect();
+    if hex.len() != 32 || text.len() != 36 {
+        return None;
+    }
+    let mut id = [0u8; 16];
+    for (i, pair) in hex.chunks(2).enumerate() {
+        let pair = std::str::from_utf8(pair).ok()?;
+        id[i] = u8::from_str_radix(pair, 16).ok()?;
+    }
+    valid_object(&id)
+}
+
+/// Process-store hook for the object registry: `owner` published `present`
+/// (registry id, master key) rows and `absent` registry ids.
+pub(crate) fn document_published(
+    holder: u64,
+    present: &[(&str, &str)],
+    absent: &[&str],
+    complete: bool,
+) -> Result<(u64, u64), i32> {
+    let parse = |id: &str| object_id_of(id).ok_or(INVALID);
+    let present: Vec<(ObjectId, &str)> = present
+        .iter()
+        .map(|(id, key)| Ok((parse(id)?, *key)))
+        .collect::<Result<_, i32>>()?;
+    let absent: Vec<ObjectId> = absent
+        .iter()
+        .map(|id| parse(id))
+        .collect::<Result<_, _>>()?;
+    with_store(|store| {
+        let mut absent = absent;
+        if complete && holder != 0 && holder == store.binding_holder {
+            // The witness is the whole document: whatever it does not list is gone.
+            let listed: std::collections::HashSet<_> = present.iter().map(|(id, _)| *id).collect();
+            absent.extend(store.objects.keys().filter(|id| !listed.contains(*id)));
+        }
+        store.document_published(holder, &present, &absent)
+    })
+}
+
+/// Process-store hook for the object registry: `owner` closed.
+pub(crate) fn registry_owner_closed(holder: u64) {
+    let _ = with_store(|store| {
+        store.registry_owner_closed(holder);
+        Ok(())
+    });
+}
+
+/// Release capture `handle` on behalf of the history record payload that owned it.
+pub(crate) fn release_snapshot(handle: u64) -> Result<(), i32> {
+    with_store(|store| store.release(handle))
+}
+
+pub(crate) fn with_store<T>(f: impl FnOnce(&mut Store) -> Result<T, i32>) -> Result<T, i32> {
     catch_unwind(AssertUnwindSafe(|| {
         let mut guard = STORE
             .get_or_init(|| Mutex::new(Store::default()))
@@ -655,67 +969,6 @@ pub extern "C" fn narwhal_master_store_clear_v1() -> i32 {
     }))
 }
 
-/// Capture the whole table copy-on-write. Writes a nonzero handle.
-///
-/// # Safety
-/// `handle` addresses one writable u64.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn narwhal_master_store_snapshot_v1(handle: *mut u64) -> i32 {
-    if handle.is_null() {
-        return INVALID;
-    }
-    match with_store(|s| s.snapshot()) {
-        Ok(value) => {
-            // SAFETY: caller provided one exclusive u64.
-            unsafe { *handle = value };
-            OK
-        }
-        Err(status) => status,
-    }
-}
-
-/// Reinstate entries from a snapshot. `keys` is a `\n`-separated key list, or null
-/// (with `keys_len == 0`) for every captured key. Writes the reinstated count.
-///
-/// # Safety
-/// `keys` addresses `keys_len` bytes; `restored` one writable u64.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn narwhal_master_store_restore_v1(
-    handle: u64,
-    keys: *const u8,
-    keys_len: usize,
-    restored: *mut u64,
-) -> i32 {
-    if restored.is_null() {
-        return INVALID;
-    }
-    let list = if keys.is_null() {
-        if keys_len != 0 {
-            return INVALID;
-        }
-        None
-    } else {
-        // SAFETY: caller contract.
-        match unsafe { bytes(keys, keys_len) } {
-            Some(list) => Some(list),
-            None => return INVALID,
-        }
-    };
-    match with_store(|s| s.restore(handle, list)) {
-        Ok(count) => {
-            // SAFETY: caller provided one exclusive u64.
-            unsafe { *restored = count };
-            OK
-        }
-        Err(status) => status,
-    }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn narwhal_master_store_release_v1(handle: u64) -> i32 {
-    code(with_store(|s| s.release(handle)))
-}
-
 /// Live entry count, retained snapshot count and live exact bytes.
 ///
 /// # Safety
@@ -783,6 +1036,17 @@ pub unsafe extern "C" fn narwhal_master_store_unbind_object_v1(object: *const u8
     code(with_store(|s| s.unbind_object(object)))
 }
 
+/// Name the object-registry owner whose native document edits drive the object
+/// bindings (A1 step 4); 0 releases the role. A removal that owner publishes (the
+/// `index`/`publish` operations) unbinds the removed objects natively.
+#[unsafe(no_mangle)]
+pub extern "C" fn narwhal_master_store_binding_owner_v1(holder: u64) -> i32 {
+    code(with_store(|s| {
+        s.set_binding_owner(holder);
+        Ok(())
+    }))
+}
+
 /// Bind `target` to the exact handle `source` is bound to (copy/paste).
 ///
 /// # Safety
@@ -839,38 +1103,6 @@ pub unsafe extern "C" fn narwhal_master_store_object_v1(
     }
 }
 
-/// Undo/Redo the bindings of `count` objects (`objects` holds `16 * count` bytes)
-/// from a snapshot. Writes how many bindings changed.
-///
-/// # Safety
-/// `objects` addresses `16 * count` bytes; `changed` one writable u64.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn narwhal_master_store_restore_objects_v1(
-    handle: u64,
-    objects: *const u8,
-    count: usize,
-    changed: *mut u64,
-) -> i32 {
-    if changed.is_null() {
-        return INVALID;
-    }
-    let Some(len) = count.checked_mul(16) else {
-        return LIMIT;
-    };
-    // SAFETY: caller contract.
-    let Some(list) = (unsafe { bytes(objects, len) }) else {
-        return INVALID;
-    };
-    match with_store(|s| s.restore_objects(handle, list)) {
-        Ok(value) => {
-            // SAFETY: caller provided one exclusive u64.
-            unsafe { *changed = value };
-            OK
-        }
-        Err(status) => status,
-    }
-}
-
 /// Writes 1 when snapshots `a` and `b` hold the same masters and bindings, else 0.
 ///
 /// # Safety
@@ -907,6 +1139,105 @@ pub unsafe extern "C" fn narwhal_master_store_object_stats_v1(bound: *mut u64) -
         Ok(value) => {
             // SAFETY: caller provided one exclusive u64.
             unsafe { *bound = value };
+            OK
+        }
+        Err(status) => status,
+    }
+}
+
+/// Open a command-rollback scope (see `Store::rollback_take`). Writes the token.
+///
+/// # Safety
+/// `token` addresses one writable u64.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn narwhal_master_rollback_take_v1(token: *mut u64) -> i32 {
+    if token.is_null() {
+        return INVALID;
+    }
+    match with_store(|s| s.rollback_take()) {
+        Ok(value) => {
+            // SAFETY: caller provided one exclusive u64.
+            unsafe { *token = value };
+            OK
+        }
+        Err(status) => status,
+    }
+}
+
+/// Roll back to open scope `token` (see `Store::rollback_restore`). `whole` != 0:
+/// every captured entry and binding (keys/objects empty). Otherwise `keys` is a
+/// `\n`-separated master-key list and `objects` holds `16 * count` UUID bytes.
+///
+/// # Safety
+/// `keys`/`objects` address the stated byte counts; `restored`/`changed` one u64 each.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn narwhal_master_rollback_restore_v1(
+    token: u64,
+    whole: u32,
+    keys: *const u8,
+    keys_len: usize,
+    objects: *const u8,
+    count: usize,
+    restored: *mut u64,
+    changed: *mut u64,
+) -> i32 {
+    if restored.is_null() || changed.is_null() || whole > 1 {
+        return INVALID;
+    }
+    let Some(len) = count.checked_mul(16) else {
+        return LIMIT;
+    };
+    // SAFETY: caller contract; `bytes` checks null/length.
+    let (Some(keys), Some(objects)) = (unsafe { bytes(keys, keys_len) }, unsafe {
+        bytes(objects, len)
+    }) else {
+        return INVALID;
+    };
+    match with_store(|s| s.rollback_restore(token, whole == 1, keys, objects)) {
+        Ok((r, c)) => {
+            // SAFETY: caller provided one exclusive u64 each.
+            unsafe {
+                *restored = r;
+                *changed = c;
+            }
+            OK
+        }
+        Err(status) => status,
+    }
+}
+
+/// Close rollback scope `token` and every scope opened after it; Rust frees each
+/// capture. Writes how many were freed (`freed` may be null).
+///
+/// # Safety
+/// `freed` is null or addresses one writable u64.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn narwhal_master_rollback_release_v1(token: u64, freed: *mut u64) -> i32 {
+    match with_store(|s| s.rollback_release(token)) {
+        Ok(count) => {
+            if !freed.is_null() {
+                // SAFETY: caller provided one exclusive u64.
+                unsafe { *freed = count };
+            }
+            OK
+        }
+        Err(status) => status,
+    }
+}
+
+/// Number of open rollback scopes.
+///
+/// # Safety
+/// `open` addresses one writable u64.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn narwhal_master_rollback_stats_v1(open: *mut u64) -> i32 {
+    if open.is_null() {
+        return INVALID;
+    }
+    match with_store(|s| Ok(s.open_rollbacks())) {
+        Ok(value) => {
+            // SAFETY: caller provided one exclusive u64.
+            unsafe { *open = value };
             OK
         }
         Err(status) => status,

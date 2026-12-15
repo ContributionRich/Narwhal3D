@@ -23,23 +23,30 @@
 //! compensated float sum, `math.dist` is `python_norm::dist3`). Every operation is one
 //! IEEE-754 multiply, add, subtract, divide or square root, apart from one `cos` of a
 //! constant, and Rust never fuses them, so the result is bit-identical to the Python
-//! route's wherever rhino3dm does not fuse them either. The adapter
-//! (`native_nearest.surface_offset_fit`) admits only a qualified platform whose loaded
-//! rhino3dm reproduces the Python route on its witness surfaces. Anything not decided
-//! exactly is NOT_RECOGNISED and Python runs its own route.
+//! route's wherever rhino3dm does not fuse them either. This is the only surface offset
+//! route: the Python twin is retired, and its answers on rhino3dm 8.35.0 Linux x86_64 are
+//! frozen as fixtures (tests/surface_offset_host_cases.rs). Anything not decided exactly
+//! (a record it does not read, a zero weight, a non-finite evaluation) is DECLINED, and a
+//! refinement past `MAX_SURFACE_CVS` control points is TOO_LARGE; the host reports both as
+//! named refusals (`native_nearest.SURFACE_OFFSET_DECLINED` / `SURFACE_OFFSET_TOO_LARGE`).
 
 use crate::curvex::on_length3d;
 use crate::nearest::{basis, basis_derivatives, region, separate};
 use crate::nurbs_record::{read_surface, surface_record, SurfaceRecord, MAX_SURFACE_CVS};
 use crate::nurbs_trim::span_index;
-use crate::offset::{knot_vector_is_valid, knots_are_periodic, on_unitize};
+use crate::offset::{knot_vector_is_valid, knots_are_periodic, on_unitize, points_are_coincident};
 use crate::python_norm::dist3;
 
 const ERR_NULL: i32 = -1;
 const ERR_INPUT: i32 = -2;
 const ERR_SIZE: i32 = -3;
-/// Python runs `surface_offset` itself.
+/// The surface is not decided exactly (a record it does not read, a zero weight, a
+/// non-finite evaluation): refused by name, never offset another way. The grid export's
+/// same code: the host evaluates the grid itself.
 const NOT_RECOGNISED: i32 = 1;
+const DECLINED: i32 = NOT_RECOGNISED;
+/// A refinement round would pass `MAX_SURFACE_CVS` control points: refused by name.
+const TOO_LARGE: i32 = ERR_SIZE;
 /// The offset turns the surface inside out: refused.
 const FOLDED: i32 = 3;
 /// The result needs more room than the capacities: only `out_shape` is written.
@@ -59,7 +66,7 @@ const ON_DEFAULT_ANGLE_TOLERANCE: f64 = std::f64::consts::PI / 180.0;
 
 type P3 = [f64; 3];
 
-/// A refusal that sends the whole offset to Python.
+/// A refusal of the whole offset (DECLINED).
 #[derive(Debug, PartialEq)]
 pub(crate) struct Declined;
 
@@ -319,7 +326,23 @@ pub(crate) fn point_at(srf: &Surface, s: f64, t: f64) -> Result<P3, Declined> {
 /// `surface.NormalAt(s, t)`: `ON_Surface::EvNormal` with side 0; the zero vector where it
 /// fails.
 fn normal_at(srf: &Surface, s: f64, t: f64) -> Result<P3, Declined> {
-    let [_, ds, dt, ..] = evaluate(srf, s, t, 1, 0)?;
+    let domains = (domain(srf, 0), domain(srf, 1));
+    ev_normal_at(s, t, domains, |der, side| evaluate(srf, s, t, der, side))
+}
+
+/// `ON_Surface::EvNormal(s, t, N)` (side 0, no hint) over a surface's `Evaluate`, given as
+/// `evaluate(der_count, side)` returning rows `P, Ds, Dt, Dss, Dst, Dtt`, and its domains:
+/// the unit cross product of the unit partials, or where they are short or parallel, on a
+/// domain edge `ON_EvNormal` from the second partials evaluated from the side that edge
+/// names, inside the domain a retry with a looser tolerance; the zero vector where openNURBS
+/// finds none. A surface that does not evaluate, or a non-finite normal, is declined.
+pub(crate) fn ev_normal_at(
+    s: f64,
+    t: f64,
+    domains: ((f64, f64), (f64, f64)),
+    mut evaluate: impl FnMut(usize, i32) -> Result<[P3; 6], Declined>,
+) -> Result<P3, Declined> {
+    let [_, ds, dt, ..] = evaluate(1, 0)?;
     let len_ds = length(ds);
     let len_dt = length(dt);
     let unit_cross = || on_unitize(cross(over(ds, len_ds), over(dt, len_dt)));
@@ -331,8 +354,7 @@ fn normal_at(srf: &Surface, s: f64, t: f64) -> Result<P3, Declined> {
     } else {
         let mut side = 0;
         let mut on_side = false;
-        let (s0, s1) = domain(srf, 0);
-        let (t0, t1) = domain(srf, 1);
+        let ((s0, s1), (t0, t1)) = domains;
         if s == s0 {
             side = if side >= 3 { 4 } else { 1 };
             on_side = true;
@@ -354,7 +376,7 @@ fn normal_at(srf: &Surface, s: f64, t: f64) -> Result<P3, Declined> {
                 None
             }
         } else {
-            let [_, du, dv, duu, duv, dvv] = evaluate(srf, s, t, 2, side)?;
+            let [_, du, dv, duu, duv, dvv] = evaluate(2, side)?;
             ev_normal(side, du, dv, duu, duv, dvv)
         }
     };
@@ -437,18 +459,98 @@ fn insert_one_knot(
     cvs.splice(si * dim..(si + order) * dim, nc);
 }
 
+/// `ON_NurbsCurve::IsPeriodic` of a curve whose CVs are the `dim`-double rows of `rows`
+/// (homogeneous, the last double the weight, when `rational`): a periodic knot vector
+/// (`ON_IsKnotVectorPeriodic`) whose last `order - 1` CVs repeat the first.
+fn curve_is_periodic(
+    order: usize,
+    dim: usize,
+    rational: bool,
+    knots: &[f64],
+    rows: &[f64],
+) -> bool {
+    let count = rows.len() / dim;
+    if !knots_are_periodic(order, count, knots) {
+        return false;
+    }
+    let point_dim = dim - usize::from(rational);
+    let cv = |i: usize| &rows[i * dim..(i + 1) * dim];
+    (0..order - 1)
+        .all(|j| points_are_coincident(point_dim, rational, cv(order - 2 - j), cv(count - 1 - j)))
+}
+
+/// `ON_NurbsCurve::InsertKnot(value, 1)` for a `value` strictly inside the domain: one
+/// `ON_InsertKnot`, then, for a curve that was periodic (degree >= 2) and no longer is,
+/// its periodic form restored.
+fn curve_insert_knot(
+    order: usize,
+    dim: usize,
+    rational: bool,
+    knots: &mut Vec<f64>,
+    rows: &mut Vec<f64>,
+    value: f64,
+) -> Result<(), Declined> {
+    let count = rows.len() / dim;
+    let periodic = order > 2 && curve_is_periodic(order, dim, rational, knots, rows);
+    let hint = span_index(order, count, knots, value, 0, 0);
+    insert_one_knot(order, dim, knots, rows, value, hint);
+    if periodic && !curve_is_periodic(order, dim, rational, knots, rows) {
+        restore_periodic(order, dim, knots, rows, hint)?;
+    }
+    Ok(())
+}
+
+/// The "restore periodic form" branch of `ON_NurbsCurve::InsertKnot`:
+/// `ON_MakeKnotVectorPeriodic`, then the wrapped CVs copied across `span_index` (the span
+/// found before the insertion). The `ClampEnd(2)` alternative needs a CV count the periodic
+/// input already exceeded, so it is unreachable here and declined rather than guessed.
+fn restore_periodic(
+    order: usize,
+    dim: usize,
+    knots: &mut [f64],
+    rows: &mut [f64],
+    span_index: usize,
+) -> Result<(), Declined> {
+    let count = rows.len() / dim;
+    let degree = order - 1;
+    let too_few = if order == 3 {
+        count < 4
+    } else {
+        count < 2 * order - 2
+    };
+    if too_few {
+        return Err(Declined);
+    }
+    let (mut k0, mut k1) = (order - 2, count - 1);
+    for _ in 0..order - 2 {
+        knots[k1 + 1] = knots[k0 + 1] - knots[k0] + knots[k1];
+        k0 += 1;
+        k1 += 1;
+    }
+    let (mut k0, mut k1) = (order - 2, count - 1);
+    for _ in 0..order - 2 {
+        knots[k0 - 1] = knots[k1 - 1] - knots[k1] + knots[k0];
+        k0 -= 1;
+        k1 -= 1;
+    }
+    for i0 in 0..degree {
+        let i1 = count - degree + i0;
+        let (to, from) = if i0 > span_index { (i1, i0) } else { (i0, i1) };
+        rows.copy_within(from * dim..(from + 1) * dim, to * dim);
+    }
+    Ok(())
+}
+
 /// `surface.Knots{U,V}.InsertKnot(value, 1)`: `ON_NurbsSurface::InsertKnot(dir, value, 1)`.
-fn insert_knot(srf: &mut Surface, dir: usize, value: f64) -> Result<(), Declined> {
+/// False, with `srf` unchanged, when the insertion would pass `MAX_SURFACE_CVS`.
+fn insert_knot(srf: &mut Surface, dir: usize, value: f64) -> Result<bool, Declined> {
     let order = srf.order[dir];
     if !surface_is_valid(srf) {
-        return Ok(());
+        return Ok(true);
     }
     let (t0, t1) = domain(srf, dir);
     if value < t0 || value > t1 || value == t0 || value == t1 {
-        return Ok(());
-    }
-    if order > 2 && knots_are_periodic(order, srf.count[dir], &srf.knots[dir]) {
-        return Err(Declined); // `ON_NurbsCurve::InsertKnot` restores periodic form: not ported
+        return Ok(true);
     }
     // `ON_Internal_ConvertToCurve`: one control point per row (dir 0) or column (dir 1).
     let n = size(srf);
@@ -462,15 +564,15 @@ fn insert_knot(srf: &mut Surface, dir: usize, value: f64) -> Result<(), Declined
             rows.extend_from_slice(&srf.cvs[(i * c1 + j) * n..(i * c1 + j + 1) * n]);
         }
     }
-    let hint = span_index(order, srf.count[dir], &srf.knots[dir], value, 0, 0);
+    // The row curve's CVs are non-rational `dim`-doubles: weights compare as coordinates.
     let mut knots = srf.knots[dir].clone();
-    insert_one_knot(order, dim, &mut knots, &mut rows, value, hint);
+    curve_insert_knot(order, dim, false, &mut knots, &mut rows, value)?;
     let count = rows.len() / dim;
     if count == srf.count[dir] {
-        return Ok(());
+        return Ok(true);
     }
     if count.checked_mul(other).is_none_or(|t| t > MAX_SURFACE_CVS) {
-        return Err(Declined);
+        return Ok(false);
     }
     let mut cvs = vec![0.0; count * other * n];
     let c1 = if dir == 0 { c1 } else { count };
@@ -484,20 +586,23 @@ fn insert_knot(srf: &mut Surface, dir: usize, value: f64) -> Result<(), Declined
     srf.knots[dir] = knots;
     srf.count[dir] = count;
     srf.cvs = cvs;
-    Ok(())
+    Ok(true)
 }
 
-/// One round of `_refine_surface`: a knot at the middle of every span, U then V.
-fn refine(srf: &mut Surface) -> Result<(), Declined> {
+/// One round of `_refine_surface`: a knot at the middle of every span, U then V. False when
+/// the round would pass `MAX_SURFACE_CVS` control points.
+fn refine(srf: &mut Surface) -> Result<bool, Declined> {
     for dir in 0..2 {
         let mut vals = srf.knots[dir].clone();
         vals.sort_by(f64::total_cmp);
         vals.dedup();
         for m in vals.windows(2).map(|w| 0.5 * (w[0] + w[1])) {
-            insert_knot(srf, dir, m)?;
+            if !insert_knot(srf, dir, m)? {
+                return Ok(false);
+            }
         }
     }
-    Ok(())
+    Ok(true)
 }
 
 /// CPython's `sum` of floats (an int 0 start): Neumaier-compensated.
@@ -602,6 +707,8 @@ enum Outcome {
     Fit(Surface, f64, bool),
     /// The offset inverts the surface.
     Folded,
+    /// A refinement round would pass `MAX_SURFACE_CVS` control points.
+    TooLarge,
 }
 
 /// The refinement loop of `surface_offset` on the record's surface.
@@ -624,8 +731,8 @@ fn decide(
     let mut work = ns.clone();
     let mut best = None;
     for level in 0..=max_refine {
-        if level > 0 {
-            refine(&mut work)?;
+        if level > 0 && !refine(&mut work)? {
+            return Ok(Outcome::TooLarge);
         }
         let off = control_net(&work, distance)?;
         let (dev, folded) = quality(ns, &off, distance)?;
@@ -649,7 +756,9 @@ fn decide(
 /// `CommonObject.Decode` reads), its length in `out_len` and the deviation in
 /// `out_deviation`; FOLDED (3) when the offset turns the surface inside out; ROOM (4), with
 /// only `out_len` written (the length needed), when the record does not fit in
-/// `record_capacity`; NOT_RECOGNISED (1) when Python must run it; or a negative error.
+/// `record_capacity`; DECLINED (1) for a surface it does not decide exactly; TOO_LARGE (-3)
+/// when a refinement round would pass `MAX_SURFACE_CVS` control points; or another negative
+/// error.
 /// Nothing is written otherwise.
 ///
 /// # Safety
@@ -697,12 +806,13 @@ pub unsafe extern "C" fn narwhal_pure_core_surface_offset(
         return ERR_NULL;
     };
     let Some(ns) = read_surface(data) else {
-        return NOT_RECOGNISED;
+        return DECLINED;
     };
     let (off, dev, within) = match decide(&ns, distance, tolerance, max_refine) {
         Ok(Outcome::Fit(off, dev, within)) => (off, dev, within),
         Ok(Outcome::Folded) => return FOLDED,
-        Err(Declined) => return NOT_RECOGNISED,
+        Ok(Outcome::TooLarge) => return TOO_LARGE,
+        Err(Declined) => return DECLINED,
     };
     let bytes = surface_record(&off);
     let Some(out) =
@@ -731,10 +841,12 @@ pub unsafe extern "C" fn narwhal_pure_core_surface_offset(
 pub const MAX_GRID_NODES: usize = 1 << 20;
 
 /// `surface.PointAt(u, v)` and `surface.NormalAt(u, v)` at every node of `us` x `vs` for the
-/// `NurbsSurface` encoded in `record`: the display grid of `bridge._build_grid`.
+/// `NurbsSurface`, `PlaneSurface`, `RevSurface` or `Extrusion` encoded in `record` (user
+/// data ignored): the display grid of `bridge._build_grid`, its only route.
 ///
 /// Returns 0 with the points and normals (`x, y, z` each, node `(i, j)` at `i * nv + j`) in
-/// `out_points` / `out_normals`; NOT_RECOGNISED (1) when Python must evaluate it; -2 for a
+/// `out_points` / `out_normals`; NOT_RECOGNISED (1) for a record it does not read or a node
+/// it cannot evaluate exactly (the caller refuses the grid by name); -2 for a
 /// non-finite parameter, -3 for more than `MAX_GRID_NODES` nodes or a short buffer, or -1
 /// for a null, misaligned or overlapping pointer. Nothing is written unless it returns 0.
 ///
@@ -784,29 +896,45 @@ pub unsafe extern "C" fn narwhal_pure_core_surface_grid(
     if !us.iter().chain(vs).all(|x| x.is_finite()) {
         return ERR_INPUT;
     }
-    let Some(srf) = read_surface(data) else {
+    // User data (a user string) never changes how the surface evaluates.
+    let Some(data) = crate::nurbs_record::without_user_data(data) else {
         return NOT_RECOGNISED;
     };
-    if !surface_is_valid(&srf)
-        || !srf
-            .knots
-            .iter()
-            .flatten()
-            .chain(&srf.cvs)
-            .all(|v| v.is_finite())
-    {
-        return NOT_RECOGNISED;
-    }
+    let data = &data[..];
     let mut points = Vec::with_capacity(3 * nodes);
     let mut normals = Vec::with_capacity(3 * nodes);
-    for &u in us {
-        for &v in vs {
-            let (Ok(p), Ok(n)) = (point_at(&srf, u, v), normal_at(&srf, u, v)) else {
-                return NOT_RECOGNISED;
-            };
-            points.extend(p);
-            normals.extend(n);
+    if let Some(srf) = read_surface(data) {
+        if !surface_is_valid(&srf)
+            || !srf
+                .knots
+                .iter()
+                .flatten()
+                .chain(&srf.cvs)
+                .all(|v| v.is_finite())
+        {
+            return NOT_RECOGNISED;
         }
+        for &u in us {
+            for &v in vs {
+                let (Ok(p), Ok(n)) = (point_at(&srf, u, v), normal_at(&srf, u, v)) else {
+                    return NOT_RECOGNISED;
+                };
+                points.extend(p);
+                normals.extend(n);
+            }
+        }
+    } else if let Some(srf) = crate::surface_record::read(data) {
+        for &u in us {
+            for &v in vs {
+                let (Ok(p), Ok(n)) = (srf.point(u, v), srf.normal(u, v)) else {
+                    return NOT_RECOGNISED;
+                };
+                points.extend(p);
+                normals.extend(n);
+            }
+        }
+    } else {
+        return NOT_RECOGNISED;
     }
     let (Some(po), Some(no)) = (
         (unsafe { crate::checked_slice_mut(out_points, 3 * nodes) }),
@@ -816,6 +944,200 @@ pub unsafe extern "C" fn narwhal_pure_core_surface_grid(
     };
     po.copy_from_slice(&points);
     no.copy_from_slice(&normals);
+    0
+}
+
+/// Maximum number of explicit raw `(u, v)` pairs accepted by
+/// `narwhal_pure_core_surface_samples_v1`.
+pub const MAX_SURFACE_SAMPLES: usize = 32;
+
+/// Compute the oriented unit normal strictly from raw first partial derivatives
+/// `ds = dP/du` and `dt = dP/dv`. Refuses zero, parallel, non-finite derivatives
+/// or singular normals; never substitutes a limiting normal or finite difference.
+fn strict_sample_normal(ds: P3, dt: P3) -> Result<P3, Declined> {
+    if !ds.iter().chain(&dt).all(|x| x.is_finite()) {
+        return Err(Declined);
+    }
+    let len_ds = length(ds);
+    let len_dt = length(dt);
+    if !len_ds.is_finite() || !len_dt.is_finite() || len_ds == 0.0 || len_dt == 0.0 {
+        return Err(Declined);
+    }
+    let Some(tu) = on_unitize(ds) else {
+        return Err(Declined);
+    };
+    let Some(tv) = on_unitize(dt) else {
+        return Err(Declined);
+    };
+    if !tu.iter().chain(&tv).all(|x| x.is_finite()) {
+        return Err(Declined);
+    }
+    let raw_normal = cross(tu, tv);
+    let n_len = length(raw_normal);
+    if !n_len.is_finite() || n_len <= ON_SQRT_EPSILON {
+        return Err(Declined);
+    }
+    let Some(normal) = on_unitize(raw_normal) else {
+        return Err(Declined);
+    };
+    if !normal.iter().all(|x| x.is_finite()) {
+        return Err(Declined);
+    }
+    Ok(normal)
+}
+
+/// Evaluate exact point, raw first partial derivatives (`dP/du`, `dP/dv`), and oriented unit
+/// normal at `pair_count` (`1..=32`) explicit raw `(u, v)` pairs on an exact surface record
+/// (`ON_NurbsSurface`, `ON_PlaneSurface`, `ON_RevSurface`, or `ON_Extrusion`, user data ignored).
+///
+/// Output layout: 12 doubles per pair in the declared order
+/// `[P.x, P.y, P.z, dPdu.x, dPdu.y, dPdu.z, dPdv.x, dPdv.y, dPdv.z, N.x, N.y, N.z]`.
+///
+/// Returns `0` on success; `NOT_RECOGNISED` (`1`) for an unrecognised/invalid record or
+/// zero/parallel/non-finite derivatives or singular normal at any pair; `ERR_INPUT` (`-2`) for
+/// non-finite or out-of-domain `(u, v)` pairs; `ERR_SIZE` (`-3`) for `pair_count == 0`,
+/// `pair_count > 32`, or `capacity < 12 * pair_count`; `ERR_NULL` (`-1`) for a null, misaligned,
+/// or overlapping pointer. Nothing is written to `out_samples` unless it returns `0`.
+///
+/// # Safety
+///
+/// `record` must reference `record_len` readable bytes, `uvs` `2 * pair_count` readable doubles,
+/// and `out_samples` `capacity` writable doubles (need not be initialized).
+#[cfg_attr(feature = "c-abi", no_mangle)]
+pub unsafe extern "C" fn narwhal_pure_core_surface_samples_v1(
+    record: *const u8,
+    record_len: usize,
+    uvs: *const f64,
+    pair_count: usize,
+    out_samples: *mut f64,
+    capacity: usize,
+) -> i32 {
+    if pair_count == 0 || pair_count > MAX_SURFACE_SAMPLES {
+        return ERR_SIZE;
+    }
+    let Some(needed) = pair_count.checked_mul(12) else {
+        return ERR_SIZE;
+    };
+    let Some(uv_len) = pair_count.checked_mul(2) else {
+        return ERR_SIZE;
+    };
+    if capacity < needed {
+        return ERR_SIZE;
+    }
+    if record.is_null() || uvs.is_null() || out_samples.is_null() {
+        return ERR_NULL;
+    }
+    if !crate::raw_span_is_valid(out_samples.cast_const(), capacity) {
+        return ERR_NULL;
+    }
+    let ranges = (
+        region(record, record_len),
+        region(uvs, uv_len),
+        region(out_samples.cast_const(), capacity),
+    );
+    let (Some(rr), Some(ur), Some(or)) = ranges else {
+        return ERR_NULL;
+    };
+    if !separate(&[rr, ur], &[or]) {
+        return ERR_NULL;
+    }
+    let (Some(data), Some(uv_slice)) = (
+        (unsafe { crate::checked_slice(record, record_len) }),
+        (unsafe { crate::checked_slice(uvs, uv_len) }),
+    ) else {
+        return ERR_NULL;
+    };
+    if !uv_slice.iter().all(|x| x.is_finite()) {
+        return ERR_INPUT;
+    }
+    let Some(data) = crate::nurbs_record::without_user_data(data) else {
+        return NOT_RECOGNISED;
+    };
+    let data = &data[..];
+    let mut samples = Vec::with_capacity(needed);
+    if let Some(srf) = read_surface(data) {
+        if !surface_is_valid(&srf)
+            || !srf
+                .knots
+                .iter()
+                .flatten()
+                .chain(&srf.cvs)
+                .all(|v| v.is_finite())
+        {
+            return NOT_RECOGNISED;
+        }
+        let (u0, u1) = domain(&srf, 0);
+        let (v0, v1) = domain(&srf, 1);
+        if !u0.is_finite()
+            || !u1.is_finite()
+            || !v0.is_finite()
+            || !v1.is_finite()
+            || u0 >= u1
+            || v0 >= v1
+        {
+            return NOT_RECOGNISED;
+        }
+        for pair in uv_slice.chunks_exact(2) {
+            let (Some(&u), Some(&v)) = (pair.first(), pair.get(1)) else {
+                return ERR_INPUT;
+            };
+            if !(u0..=u1).contains(&u) || !(v0..=v1).contains(&v) {
+                return ERR_INPUT;
+            }
+            let Ok([p, ds, dt, ..]) = evaluate(&srf, u, v, 1, 0) else {
+                return NOT_RECOGNISED;
+            };
+            let Ok(n) = strict_sample_normal(ds, dt) else {
+                return NOT_RECOGNISED;
+            };
+            samples.extend(p);
+            samples.extend(ds);
+            samples.extend(dt);
+            samples.extend(n);
+        }
+    } else if let Some(srf) = crate::surface_record::read(data) {
+        let (Ok((u0, u1)), Ok((v0, v1))) = (srf.domain(0), srf.domain(1)) else {
+            return NOT_RECOGNISED;
+        };
+        if !u0.is_finite()
+            || !u1.is_finite()
+            || !v0.is_finite()
+            || !v1.is_finite()
+            || u0 >= u1
+            || v0 >= v1
+        {
+            return NOT_RECOGNISED;
+        }
+        for pair in uv_slice.chunks_exact(2) {
+            let (Some(&u), Some(&v)) = (pair.first(), pair.get(1)) else {
+                return ERR_INPUT;
+            };
+            if !(u0..=u1).contains(&u) || !(v0..=v1).contains(&v) {
+                return ERR_INPUT;
+            }
+            let Ok([p, ds, dt, ..]) = srf.evaluate(u, v, 1, 0) else {
+                return NOT_RECOGNISED;
+            };
+            let Ok(n) = strict_sample_normal(ds, dt) else {
+                return NOT_RECOGNISED;
+            };
+            samples.extend(p);
+            samples.extend(ds);
+            samples.extend(dt);
+            samples.extend(n);
+        }
+    } else {
+        return NOT_RECOGNISED;
+    }
+    if samples.len() != needed {
+        return NOT_RECOGNISED;
+    }
+    // SAFETY: `out_samples` was validated for alignment, non-null, capacity >= needed,
+    // and non-overlap with all input spans above. `copy_nonoverlapping` writes without
+    // forming `&mut [f64]` over potentially uninitialized caller memory.
+    unsafe {
+        std::ptr::copy_nonoverlapping(samples.as_ptr(), out_samples, samples.len());
+    }
     0
 }
 
@@ -871,6 +1193,137 @@ mod tests {
         surface([4, 4], &rows)
     }
 
+    fn hex_bytes(s: &str) -> Vec<u8> {
+        (0..s.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+            .collect()
+    }
+
+    fn hex_f64s(s: &str) -> Vec<f64> {
+        hex_bytes(s)
+            .chunks_exact(8)
+            .map(|b| f64::from_le_bytes(b.try_into().unwrap()))
+            .collect()
+    }
+
+    /// FNV-1a-64 of the f64 bytes of the CVs, KnotsU, KnotsV and `extra`.
+    fn fnv(s: &Surface, extra: &[f64]) -> String {
+        let mut h: u64 = 0xcbf29ce484222325;
+        let all = s
+            .cvs
+            .iter()
+            .chain(&s.knots[0])
+            .chain(&s.knots[1])
+            .chain(extra);
+        for b in all.flat_map(|x| x.to_le_bytes()) {
+            h = (h ^ u64::from(b)).wrapping_mul(0x100000001b3);
+        }
+        format!("{h:016x}")
+    }
+
+    /// Periodic knot insertion and the offsets built on it, against rhino3dm 8.35.0 and
+    /// the Python route: bit for bit (`tests/fixtures/surface_offset_periodic.txt`).
+    #[test]
+    fn periodic_knot_insertion_matches_rhino3dm_bit_for_bit() {
+        let text = include_str!("../tests/fixtures/surface_offset_periodic.txt");
+        let (mut curves, mut surfaces, mut offsets, mut folded) = (0, 0, 0, 0);
+        for line in text.lines().filter(|l| !l.starts_with('#')) {
+            let f: Vec<&str> = line.split('\t').collect();
+            match f[0] {
+                "C" => {
+                    let order: usize = f[1].parse().unwrap();
+                    let rational = f[2] == "1";
+                    let dim = if rational { 4 } else { 3 };
+                    let mut knots = hex_f64s(f[3]);
+                    let mut rows = hex_f64s(f[4]);
+                    for v in hex_f64s(f[5]) {
+                        curve_insert_knot(order, dim, rational, &mut knots, &mut rows, v).unwrap();
+                    }
+                    let bits = |xs: &[f64]| xs.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+                    assert_eq!(bits(&knots), bits(&hex_f64s(f[6])), "curve {curves} knots");
+                    assert_eq!(bits(&rows), bits(&hex_f64s(f[7])), "curve {curves} cvs");
+                    assert_eq!(
+                        curve_is_periodic(order, dim, rational, &knots, &rows),
+                        f[8] == "1"
+                    );
+                    curves += 1;
+                }
+                "S" => {
+                    let mut srf = read_surface(&hex_bytes(f[1])).unwrap();
+                    for (level, want) in f[2..].iter().enumerate() {
+                        if level > 0 {
+                            refine(&mut srf).unwrap();
+                        }
+                        assert_eq!(fnv(&srf, &[]), *want, "surface {surfaces} level {level}");
+                    }
+                    surfaces += 1;
+                }
+                "O" => {
+                    let srf = read_surface(&hex_bytes(f[1])).unwrap();
+                    let le = |h: &str| f64::from_le_bytes(hex_bytes(h).try_into().unwrap());
+                    let got = decide(&srf, le(f[2]), le(f[3]), f[4].parse().unwrap()).unwrap();
+                    match (got, f[5]) {
+                        (Outcome::Folded, "folded") => folded += 1,
+                        (Outcome::Fit(off, dev, true), "fit")
+                        | (Outcome::Fit(off, dev, false), "approx") => {
+                            assert_eq!(fnv(&off, &[dev]), f[6], "offset {offsets}");
+                        }
+                        (other, want) => panic!("offset {offsets}: {other:?}, want {want}"),
+                    }
+                    offsets += 1;
+                }
+                other => panic!("unknown row {other}"),
+            }
+        }
+        assert_eq!((curves, surfaces, offsets, folded), (10, 8, 16, 3));
+    }
+
+    /// The retired Python surface offset's answers, through the export and back from its
+    /// output record, bit for bit (`tests/fixtures/surface_offset_random_linux.txt`).
+    #[test]
+    fn the_export_reproduces_the_retired_python_route() {
+        let text = include_str!("../tests/fixtures/surface_offset_random_linux.txt");
+        let le = |h: &str| f64::from_le_bytes(hex_bytes(h).try_into().unwrap());
+        let mut counts = std::collections::BTreeMap::new();
+        let mut records = std::collections::HashMap::new();
+        let mut large = 0;
+        for (row, line) in text.lines().filter(|l| !l.starts_with('#')).enumerate() {
+            let f: Vec<&str> = line.split('\t').collect();
+            if f[0] == "R" {
+                assert!(records.insert(f[1], hex_bytes(f[2])).is_none());
+                continue;
+            }
+            assert_eq!((f[0], f.len()), ("O", 7));
+            let args = (&records[f[1]], le(f[2]), le(f[3]), f[4].parse().unwrap());
+            let mut r = call(args.0, args.1, args.2, args.3, 1 << 16);
+            if r.0 == ROOM {
+                // A record past the first buffer, as the host fetches it again.
+                large += 1;
+                r = call(args.0, args.1, args.2, args.3, r.2 as usize);
+            }
+            let (code, out, len, dev) = r;
+            let status = match code {
+                0 => "fit",
+                APPROXIMATE => "approx",
+                FOLDED => "folded",
+                other => panic!("row {row} ({}): code {other}", f[1]),
+            };
+            assert_eq!(status, f[5], "row {row} ({})", f[1]);
+            if code != FOLDED {
+                let off = read_surface(&out[..len as usize]).unwrap();
+                assert_eq!(fnv(&off, &[dev]), f[6], "row {row} ({})", f[1]);
+            }
+            *counts.entry(f[5]).or_insert(0) += 1;
+        }
+        assert_eq!(records.len(), 102);
+        assert!(large > 0);
+        assert_eq!(
+            counts.into_iter().collect::<Vec<_>>(),
+            [("approx", 56), ("fit", 60), ("folded", 71)]
+        );
+    }
+
     #[test]
     fn untrusted_surface_shapes_refuse_without_writing() {
         let rows: Vec<Vec<P3>> = (0..33)
@@ -914,6 +1367,36 @@ mod tests {
     fn overflowed_surface_evaluations_are_declined() {
         let s = plane();
         assert!(point_at(&s, f64::MAX, 0.7).is_err());
+    }
+
+    /// The two refusals the host names (SURFACE_OFFSET_DECLINED / SURFACE_OFFSET_TOO_LARGE):
+    /// a zero weight where the sample grid evaluates, and a refinement past
+    /// `MAX_SURFACE_CVS`. Nothing is written for either.
+    #[test]
+    fn remaining_declines_are_named_refusals() {
+        let mut weightless = plane();
+        weightless.order = [2, 2];
+        weightless.count = [2, 2];
+        weightless.knots = [vec![0.0, 1.0], vec![0.0, 1.0]];
+        weightless.rational = true;
+        weightless.cvs = vec![
+            0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0.0, 1.0,
+        ];
+        let r = call(&surface_record(&weightless), 0.3, 1e-2, 6, 1 << 16);
+        assert_eq!(r.0, DECLINED);
+        assert!(r.1.iter().all(|&b| b == 0xA5) && (r.2, r.3) == (7, -9.0));
+        // 2048 x 2048 reads (at the cap); its first inserted knot passes it.
+        assert_eq!(MAX_SURFACE_CVS, 2048 * 2048);
+        let rows: Vec<Vec<P3>> = (0..2048)
+            .map(|i| (0..2048).map(|j| [i as f64, j as f64, 0.0]).collect())
+            .collect();
+        let big = surface([2, 2], &rows);
+        assert_eq!(decide(&big, 0.3, -1.0, 1), Ok(Outcome::TooLarge));
+        let r = call(&surface_record(&big), 0.3, -1.0, 1, 1 << 16);
+        assert_eq!(r.0, TOO_LARGE);
+        assert!(r.1.iter().all(|&b| b == 0xA5) && (r.2, r.3) == (7, -9.0));
+        // Level 0 alone still offsets it.
+        assert_eq!(call(&surface_record(&big), 0.3, -1.0, 0, 1 << 16).0, ROOM);
     }
 
     #[test]
