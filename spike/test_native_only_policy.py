@@ -228,8 +228,12 @@ class PolicyTests(unittest.TestCase):
         self.native_case('ui_documentation_describes_mandatory_native_policy')
 
     def test_script_helper_import_closure_is_not_a_phantom_spike_file(self):
-        entries = {'spike/test_ui_helper_probe.py': (
-            '100644', b'from test_release_ui_core import add_transcript_fixture\n')}
+        # The closure only scans files reachable from run_tests.sh or REQUIRED, so the
+        # probe is reached through a synthetic run_tests.sh line.
+        entries = {
+            'run_tests.sh': ('100644', b'"$PYTHON" -B spike/test_ui_helper_probe.py\n'),
+            'spike/test_ui_helper_probe.py': (
+                '100644', b'from test_release_ui_core import add_transcript_fixture\n')}
         required = audit.required_public_paths(entries)
         self.assertIn('scripts/test_release_ui_core.py', required)
         self.assertNotIn('spike/test_release_ui_core.py', required)
