@@ -10,7 +10,9 @@ use std::{
 };
 
 const BLOCK_SIZE: usize = 512;
-const MAX_ARCHIVE_BYTES: u64 = 128 * 1024 * 1024;
+// The pinned rhino3dm-8.35.0 sdist unpacks to 134,242,518 bytes (just over 128 MiB), so the
+// cap leaves headroom above it while staying below the 256 MiB bound the unit test rejects.
+const MAX_ARCHIVE_BYTES: u64 = 192 * 1024 * 1024;
 const SDIST_PREFIX: &str = "rhino3dm-8.35.0/";
 const VERIFIED_PREFIXES: &[&str] = &["src/bindings/", "src/lib/opennurbs/", "src/lib/pybind11/"];
 
