@@ -377,7 +377,8 @@ def _loaded_core_sha(library):
     with Path(library._name).open('rb') as stream:
         stat = os.fstat(stream.fileno())
         mappings = Path('/proc/self/maps').read_text().splitlines()
-        for name in ('narwhal_runtime_hash_abi', 'narwhal_runtime_hash_file_v1'):
+        for name in ('narwhal_runtime_hash_abi', 'narwhal_runtime_hash_file_v1',
+                     'narwhal_runtime_hash_bytes_v1'):
             address = ctypes.cast(getattr(library, name), ctypes.c_void_p).value
             admitted = False
             for line in mappings:
@@ -404,12 +405,15 @@ class _CompactProvider:
         abi_type = ctypes.CFUNCTYPE(ctypes.c_uint32)
         hash_type = ctypes.CFUNCTYPE(ctypes.c_int32, ctypes.c_size_t, ctypes.c_uint64,
                                    ctypes.POINTER(ctypes.c_ubyte), ctypes.c_size_t)
+        bytes_type = ctypes.CFUNCTYPE(ctypes.c_int32, ctypes.c_void_p, ctypes.c_uint64,
+                                      ctypes.POINTER(ctypes.c_ubyte), ctypes.c_size_t)
         class Table(ctypes.Structure):
             _fields_ = [('size', ctypes.c_uint32), ('version', ctypes.c_uint32),
-                        ('abi', abi_type), ('file', hash_type)]
-        self.table = Table(ctypes.sizeof(Table), 1,
+                        ('abi', abi_type), ('file', hash_type), ('bytes', bytes_type)]
+        self.table = Table(ctypes.sizeof(Table), 2,
                            abi_type(('narwhal_runtime_hash_abi', library)),
-                           hash_type(('narwhal_runtime_hash_file_v1', library)))
+                           hash_type(('narwhal_runtime_hash_file_v1', library)),
+                           bytes_type(('narwhal_runtime_hash_bytes_v1', library)))
         if self.table.abi() != 1:
             raise ObservationUnavailable('compact runtime hash ABI1 required')
         self.name = b'narwhal.runtime_hash.v1'

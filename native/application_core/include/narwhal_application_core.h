@@ -72,6 +72,10 @@ ptrdiff_t narwhal_save_jobs_json(const uint8_t *input, size_t length,
 uint32_t narwhal_runtime_hash_abi(void);
 int32_t narwhal_runtime_hash_file_v1(uintptr_t descriptor, uint64_t expected_size,
                                     uint8_t *output, size_t capacity);
+/* The same SHA256 over length caller-owned bytes held unchanged for the call (no file).
+ * 0 success; 3 size limit; 5 panic; 6 output or null data with nonzero length. */
+int32_t narwhal_runtime_hash_bytes_v1(const uint8_t *data, uint64_t length,
+                                     uint8_t *output, size_t capacity);
 /* Exact master/recipe store ABI2 (master_store.rs). Per master key: OCCT BinTools
  * bytes (opaque here, SHA256-verified on read), wrapper type, recipe JSON object.
  * Live keys are immutable (put on a live key -> 4); generations are unique, >0.

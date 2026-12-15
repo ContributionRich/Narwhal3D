@@ -29,11 +29,14 @@ core = ctypes.CDLL(str(args.core))
 ABI = ctypes.CFUNCTYPE(ctypes.c_uint32)
 HASH = ctypes.CFUNCTYPE(ctypes.c_int32, ctypes.c_size_t, ctypes.c_uint64,
                         ctypes.POINTER(ctypes.c_ubyte), ctypes.c_size_t)
+BYTES = ctypes.CFUNCTYPE(ctypes.c_int32, ctypes.c_void_p, ctypes.c_uint64,
+                         ctypes.POINTER(ctypes.c_ubyte), ctypes.c_size_t)
 class Provider(ctypes.Structure):
     _fields_ = [('size', ctypes.c_uint32), ('version', ctypes.c_uint32),
-                ('abi', ABI), ('file', HASH)]
-provider = Provider(ctypes.sizeof(Provider), 1, ABI(('narwhal_runtime_hash_abi', core)),
-                    HASH(('narwhal_runtime_hash_file_v1', core)))
+                ('abi', ABI), ('file', HASH), ('bytes', BYTES)]
+provider = Provider(ctypes.sizeof(Provider), 2, ABI(('narwhal_runtime_hash_abi', core)),
+                    HASH(('narwhal_runtime_hash_file_v1', core)),
+                    BYTES(('narwhal_runtime_hash_bytes_v1', core)))
 new_capsule = ctypes.pythonapi.PyCapsule_New
 new_capsule.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_void_p]
 new_capsule.restype = ctypes.py_object
@@ -130,11 +133,11 @@ class CompactHost(unittest.TestCase):
         model = r3.File3dm(); model.Objects.AddPoint(1,2,3)
         with self.assertRaises((ValueError, RuntimeError)):
             observer.observe_compact(model, object())
-        provider.version = 2
+        provider.version = 1      # the file-only table predates the in-memory form
         try:
             with self.assertRaisesRegex(RuntimeError, 'ABI mismatch'):
                 observer.observe_compact(model, capsule)
-        finally: provider.version = 1
+        finally: provider.version = 2
         def cancel(*_): raise KeyboardInterrupt('compact cancellation')
         old = signal.signal(signal.SIGALRM, cancel)
         initial = len(os.listdir('/proc/self/fd'))
@@ -150,13 +153,20 @@ class CompactHost(unittest.TestCase):
             observer.compact_fixture(capsule, 10000, 2, 0, 0, 9)
         self.assertEqual(initial, len(os.listdir('/proc/self/fd')))
         # Fail only on row two: row one's local output must never escape.
+        # Small rows hash in memory (`bytes`), larger ones from the spool (`file`).
         native_hash = HASH(('narwhal_runtime_hash_file_v1', core))
+        native_bytes = BYTES(('narwhal_runtime_hash_bytes_v1', core))
         calls = []
         @HASH
         def fail_second(fd, size, output, capacity):
             calls.append(size)
             return 4 if len(calls) == 2 else native_hash(fd, size, output, capacity)
+        @BYTES
+        def fail_second_bytes(data, size, output, capacity):
+            calls.append(size)
+            return 4 if len(calls) == 2 else native_bytes(data, size, output, capacity)
         provider.file = fail_second
+        provider.bytes = fail_second_bytes
         # libffi may lazily open a closure-backing fd; baseline after callback
         # construction so only producer-owned descriptors are being tested.
         callback_baseline = len(os.listdir('/proc/self/fd'))
@@ -164,7 +174,7 @@ class CompactHost(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, 'runtime hash failed'):
                 observer.compact_fixture(capsule, 1000, 2)
             self.assertEqual(len(calls), 2)
-        finally: provider.file = native_hash
+        finally: provider.file, provider.bytes = native_hash, native_bytes
         self.assertEqual(callback_baseline, len(os.listdir('/proc/self/fd')))
         self.parity(model)
 
