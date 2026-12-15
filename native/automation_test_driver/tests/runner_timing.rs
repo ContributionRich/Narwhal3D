@@ -356,14 +356,17 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and g32-drag2: + drag grip-table cache and drag Undo pre-capture suites.
 // and g32 diag2: the two snapshot-SDK master lifetime suites select NWOBS01 (NARWHAL_COMPACT_OBSERVER=0),
 // the format that snapshot pair is qualified for; no suite added or removed.
+// and the plain-Python copy-set rollback suite (spike/test_copy_set_rollback.py, #493).
 const REVIEWED_DISPATCH_SHA: &str =
-    "368e938fadcf017643d0c4bee060ee75305186c0bc24c7c474f298c0c0d5ff95";
+    "4d2a83c9f279801e3894d9b29621dde243b61077c88b0b8052e9c9b2ade40f31";
 // g32-rect: + Rectangle (#415/#320) Blender host suite with EdgeMidpoint/AroundCurve native.
 // g32-prupd: + native Line UI-state suite (#620/#219).
 // g32-perf: + save-after-open reuse, save preview framing, drag redraw scope suites,
 // and native_master_ref recipes with every older save; g32-perf2: + #160 first-move guard;
 // g32-drag2: + drag grip-table cache and drag Undo pre-capture suites.
-const REVIEWED_ADDITIONS: [&str; 129] = [
+const REVIEWED_ADDITIONS: [&str; 130] = [
+    r#"    spike/test_copy_set_rollback.py
+"#,
     r#"run "Rust CAD boundary-wire patcher compilation" rustc +1.95.0 --edition=2024 --test \
     blender_patches/boundary_wire_patcher.rs -o "$HOST_CORE_TEST_DIR/boundary-patcher"
 "#,

@@ -527,6 +527,7 @@
       "spike/test_rebuild_popup.py",
       "spike/test_group_pick.py",
       "spike/test_group_copy.py",
+      "spike/test_copy_set_rollback.py",
       "spike/test_group_discovery.py",
       "spike/test_rebuild_performance.py",
       "spike/test_native_tessellate.py",
