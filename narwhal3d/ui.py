@@ -1358,6 +1358,90 @@ def _drag_token():
     return _gumball_drag if _gumball_drag is not None else _cp_drag
 
 
+#: The latest pointer position of a Gumball / grip drag not yet applied:
+#: ``{"gesture", "x", "y", "shift", "window"}`` or empty.
+_drag_pending = {}
+_drag_pending_timer = [False]
+#: how many drag positions were applied / folded into a later one (for tests)
+_drag_coalesce_stats = {"applied": 0, "folded": 0}
+
+
+def _drag_move_coalesced(event, context, stages=None):
+    """Fold a Gumball / grip drag MOUSEMOVE into one update per event-loop pass.
+
+    MEASURED (a live grip drag; isolated GUI with 8 moves queued per frame): every
+    queued mouse move edited the curve, rebuilt its display and recorded into Undo,
+    although only the last one is ever seen -- 480 updates for 60 frames. The
+    position is stored here and applied once by a zero-delay timer, which runs at the
+    start of the next event-loop pass, before its redraw. Any other event flushes
+    first, so a release, Shift or Esc acts on the final position; a drag's result
+    depends only on the pointer positions it applies and the last one is always
+    applied, so the final geometry and the one Undo step are as before.
+
+    `stages`: the shell plan of `event` when the caller has it. Without it, the
+    gesture stored with the pending position is reused: it cannot change between two
+    moves (only a press, release or key ends or re-decides a drag), and the chrome,
+    title and panel checks a move would otherwise pass through are skipped."""
+    if event.type not in ("MOUSEMOVE", "INBETWEEN_MOUSEMOVE"):
+        return False
+    if stages is None:
+        gesture = _drag_pending.get("gesture")
+    else:
+        gesture, gstep = shell_input.capture(stages)
+        if gstep != "move":
+            return False
+    if not ((gesture == "gumball" and _gumball_drag is not None)
+            or (gesture == "cp_drag" and _cp_drag is not None)):
+        return False
+    if _drag_pending:
+        _drag_coalesce_stats["folded"] += 1
+    _drag_pending.update(gesture=gesture, x=event.mouse_x, y=event.mouse_y,
+                         shift=bool(event.shift), window=getattr(context, "window", None))
+    if not _drag_pending_timer[0]:
+        _drag_pending_timer[0] = True
+        bpy.app.timers.register(_drag_pending_tick, first_interval=0.0)
+    return True
+
+
+def _drag_pending_tick():
+    """Timer: apply the stored drag position with the window it came from."""
+    _drag_pending_timer[0] = False
+    try:
+        window = _drag_pending.get("window")
+        if window is not None:
+            try:
+                screen = window.screen
+            except ReferenceError:
+                screen = None
+            if screen is not None:
+                with bpy.context.temp_override(window=window, screen=screen):
+                    _drag_flush_pending()
+                return None
+        _drag_flush_pending()
+    except Exception as e:  # noqa: BLE001
+        _drag_pending.clear()
+        print(f"[narwhal3d] drag update failed: {e!r}")
+    return None
+
+
+def _drag_flush_pending():
+    """Apply the stored drag position now (see `_drag_move_coalesced`)."""
+    if not _drag_pending:
+        return False
+    p = dict(_drag_pending)
+    _drag_pending.clear()
+    _drag_coalesce_stats["applied"] += 1
+    if p["gesture"] == "gumball" and _gumball_drag is not None:
+        if _gumball_update(p["x"], p["y"], shift_held=p["shift"]):
+            _tag_redraw_viewports()
+        return True
+    if p["gesture"] == "cp_drag" and _cp_drag is not None:
+        if _cp_drag_update(p["x"], p["y"]):
+            _tag_redraw_viewports()
+        return True
+    return False
+
+
 def _redraw_targets(areas):
     """The areas `_tag_redraw_viewports` repaints: every 3D pane, and the dock bands
     unless a drag is running."""
@@ -9621,12 +9705,18 @@ class NARWHAL_OT_command_input(Operator):
         st = app_state
         # Which owner may claim this event, in what order, is decided in Rust
         # (routing.rs `plan`, #211); the branches below execute the stages.
+        if _drag_pending:
+            if _drag_move_coalesced(event, context):
+                return {"RUNNING_MODAL"}
+            _drag_flush_pending()            # any other event sees the latest position
         stages = shell_input.plan(event, _modal_owner_bits(), _console_bits(st))
         if shell_input.CANCEL_EXIT in stages:
             from . import file_commands
             if file_commands.cancel_exit():
                 self._redraw()
                 return {"RUNNING_MODAL"}
+        if _drag_move_coalesced(event, context, stages):
+            return {"RUNNING_MODAL"}
         import sys
         from . import rebuild_popup
         if rebuild_popup.handle_event(sys.modules[__name__], event, context):

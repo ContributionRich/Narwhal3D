@@ -175,5 +175,68 @@ for plane in (_Plane((1, 0, 0), (0, 1, 0), (0, 0, 1)), _Plane((c, s_, 0), (-s_, 
 check(same and worst < 1e-9, "a cached widget matches a fresh build at every origin",
       (same, worst))
 
+print("-- queued drag moves are applied once, at the latest position --")
+from types import SimpleNamespace  # noqa: E402
+from narwhal3d import shell_input  # noqa: E402
+
+
+def mouse(kind, x, y=0, value="NOTHING"):
+    return SimpleNamespace(type=kind, value=value, mouse_x=x, mouse_y=y, shift=False,
+                           ctrl=False, alt=False, oskey=False, is_repeat=False,
+                           ascii="", unicode="", mouse_prev_x=x, mouse_prev_y=y)
+
+
+def stages_for(ev):
+    return shell_input.plan(ev, ui._modal_owner_bits(), ui._console_bits(app_state))
+
+
+seen = []
+real_update = ui._gumball_update
+ui._gumball_update = lambda x, y, shift_held=None: seen.append((x, y)) or True
+ui._gumball_drag = drag_state(name)
+ui._drag_pending.clear()
+try:
+    first = mouse("MOUSEMOVE", 101)
+    check(ui._drag_move_coalesced(first, None, stages_for(first)),
+          "a drag move is stored, not applied", seen)
+    for x in (102, 103, 104):
+        check(ui._drag_move_coalesced(mouse("MOUSEMOVE", x), None), "later moves fold in")
+    check(seen == [], "nothing applied before the flush", seen)
+    ui._drag_flush_pending()
+    check(seen == [(104, 0)], "the flush applies ONLY the latest position", seen)
+    ui._drag_move_coalesced(mouse("MOUSEMOVE", 110), None, stages_for(mouse("MOUSEMOVE", 110)))
+    release = mouse("LEFTMOUSE", 110, value="RELEASE")
+    check(not ui._drag_move_coalesced(release, None), "a release is never folded")
+    ui._drag_flush_pending()   # what modal does before handling any other event
+    check(seen[-1] == (110, 0) and not ui._drag_pending,
+          "the release sees the final position applied", seen)
+    ui._gumball_drag = None
+    idle = mouse("MOUSEMOVE", 120)
+    check(not ui._drag_move_coalesced(idle, None, stages_for(idle)),
+          "outside a drag moves are not touched")
+finally:
+    ui._gumball_update = real_update
+    ui._gumball_drag = None
+    ui._drag_pending.clear()
+
+print("-- finishing a big draw list copies bytes, not a list of ints --")
+import time  # noqa: E402
+import numpy as np  # noqa: E402
+from narwhal3d import native_painter  # noqa: E402
+
+verts = np.zeros((7200, 6), dtype=np.float32)   # ~ one pane's grip markers (172 KB)
+verts[:, 0] = np.arange(7200)
+best, data = 1e9, None
+for _ in range(5):
+    rec = native_painter.Recorder((800, 600), 0)
+    rec.projected(False, np.eye(4), verts, (1, 0, 0, 1), 0.0, 0.0)
+    t = time.perf_counter()
+    data = rec.finish()
+    best = min(best, time.perf_counter() - t)
+check(data is not None and len(data) > 170000 and bytes(data[-4:]) == verts.tobytes()[-4:],
+      "the encoded list carries the vertices", None if data is None else len(data))
+check(best < 0.0015, "finishing a 172 KB list takes well under the old ~4 ms",
+      f"{best * 1000:.2f} ms")
+
 print("FAILED: " + ", ".join(failures) if failures else "all drag grip cache checks passed")
 sys.exit(1 if failures else 0)

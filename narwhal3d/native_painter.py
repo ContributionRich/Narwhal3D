@@ -380,7 +380,7 @@ class Recorder:
             self._check(status)
         out = (C.c_uint8 * needed.value)()
         self._check(_binding().finish(handle, out, needed.value, C.byref(needed)))
-        return bytes(out[:needed.value])
+        return bytes(memoryview(out)[:needed.value])
 
     def flush(self):
         """Finish the list so far (or None) and keep recording into a new one that
