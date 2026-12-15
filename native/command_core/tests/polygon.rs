@@ -402,6 +402,70 @@ fn polygon_star_mode_automatic_and_typed_inner_radius() {
 }
 
 #[test]
+fn polygon_automatic_toggle_draws_the_regular_star_or_refuses_by_name() {
+    let ctx = ctx_for(CPlane::WORLD_TOP);
+    let expected_r2 = 10.0 * (2.0 * PI / 6.0).cos() / (PI / 6.0).cos();
+
+    // Default centre flow + Automatic=Yes + 6 sides -> the regular star, no extra prompt.
+    for star_mode in [false, true] {
+        let (mut s, _) = Session::new(CommandId::Polygon, 0, &ctx);
+        let mut feeds = vec!["Automatic", "6"];
+        if star_mode {
+            feeds.insert(0, "Star");
+        }
+        feeds.extend(["0,0", "10,0"]);
+        let mut last = None;
+        for (serial, text) in (1..).zip(feeds) {
+            let (next, r) = s.feed(serial, 0, Input::Text(text), &ctx).unwrap();
+            s = next;
+            last = Some(r);
+        }
+        let r = last.unwrap();
+        assert_eq!(r.transition, Transition::Effect, "star_mode={star_mode}");
+        match r.effect.unwrap().payload {
+            Payload::CreatePolygonPolyline {
+                ref points,
+                sides,
+                star,
+            } => {
+                assert!(star);
+                assert_eq!((sides, points.len()), (6, 13));
+                assert!(dist3(points[0], [10.0, 0.0, 0.0]) < 1e-12);
+                let inner = [
+                    expected_r2 * (PI / 6.0).cos(),
+                    expected_r2 * (PI / 6.0).sin(),
+                    0.0,
+                ];
+                assert!(dist3(points[1], inner) < 1e-12);
+            }
+            ref other => panic!("unexpected payload: {other:?}"),
+        }
+    }
+
+    // Below 5 sides the help gives Automatic no effect: the regular polygon.
+    let (s, _) = Session::new(CommandId::Polygon, 0, &ctx);
+    let (s, _) = s.feed(1, 0, Input::Text("Automatic"), &ctx).unwrap();
+    let (s, _) = s.feed(2, 0, Input::Text("4"), &ctx).unwrap();
+    let (s, _) = s.feed(3, 0, Input::Text("0,0"), &ctx).unwrap();
+    let (_, r) = s.feed(4, 0, Input::Text("10,0"), &ctx).unwrap();
+    assert_eq!(r.effect.unwrap().kind(), EffectKind::CreatePolygon);
+
+    // Circumscribed / Edge + Automatic are refused by name, never drawn plain.
+    for (mode, a, b) in [("Circumscribed", "0,0", "10,0"), ("Edge", "0,0", "10,0")] {
+        let (s, _) = Session::new(CommandId::Polygon, 0, &ctx);
+        let (s, _) = s.feed(1, 0, Input::Text(mode), &ctx).unwrap();
+        let (s, _) = s.feed(2, 0, Input::Text("Automatic"), &ctx).unwrap();
+        let (s, _) = s.feed(3, 0, Input::Text(a), &ctx).unwrap();
+        let (_, r) = s.feed(4, 0, Input::Text(b), &ctx).unwrap();
+        assert!(r.effect.is_none());
+        assert_eq!(
+            r.message,
+            format!("Polygon: Automatic is not implemented for {mode} polygons yet; the polygon was not created")
+        );
+    }
+}
+
+#[test]
 fn polygon_enter_escape_cancel_unimplemented_options_and_zero_radius_refusal() {
     let ctx = ctx_for(CPlane::WORLD_TOP);
 
