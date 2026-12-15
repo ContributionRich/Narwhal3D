@@ -21,18 +21,21 @@
 //! openNURBS's guards for exact ends and very short segments), then the segment's own
 //! `Evaluate`: the line and polyline ones above, `ON_NurbsCurve::Evaluate` as `nearest::Nurbs`
 //! ports it, or a nested polycurve's. The curve comes from its `Encode()` record, which
-//! holds every segment's record; a segment of any other class (an `ArcCurve` from a file)
-//! is not recognised and the host calls `PointAt`.
+//! holds every segment's record; an `ArcCurve` segment is `ON_ArcCurve::Evaluate` as
+//! `nearest_record::Arc` ports it, and so is a top-level `ArcCurve` record. A record of any
+//! other class is not recognised and the host refuses the curve by name.
 //!
 //! Every operation is one IEEE-754 multiply, add, subtract or divide; Rust never fuses
 //! them. So the samples are bit-identical to rhino3dm's wherever rhino3dm does not fuse
-//! them either. The Python adapter (`native_nearest.sample`) admits only a qualified
-//! platform; the SDK bits on the witness curves are frozen in tests/sample_witnesses.rs. The
+//! them either. These are display samples (previews, wireframes, snap targets), never
+//! document geometry; the SDK bits on the witness curves are frozen in
+//! tests/sample_witnesses.rs, and the Python adapter has no `PointAt` fallback. The
 //! parameters are `bridge.sample_curve`'s own, computed with Python's float semantics
 //! (`span * i` then `/ n`).
 
 use crate::curvex::{span_index, Polyline, ON_EPSILON, ON_ZERO_TOLERANCE};
 use crate::nearest::Nurbs;
+use crate::nearest_record::{read_arc, Arc};
 use crate::nurbs_record;
 
 const ERR_NULL: i32 = -1;
@@ -187,6 +190,7 @@ enum Segment {
         t0: f64,
         t1: f64,
     },
+    Arc(Arc),
     Polyline(Polyline),
     Nurbs {
         order: usize,
@@ -213,6 +217,7 @@ struct SegmentEval<'a> {
 
 enum Eval<'a> {
     Line(&'a [f64; 6]),
+    Arc(&'a Arc),
     Polyline(&'a Polyline),
     Nurbs(Nurbs<'a>),
     Poly(PolyEval<'a>),
@@ -255,6 +260,9 @@ fn segment_from_record(data: &[u8], depth: usize) -> Option<Segment> {
             t1,
         });
     }
+    if let Some(arc) = read_arc(data) {
+        return Some(Segment::Arc(arc));
+    }
     if let Some(p) = crate::curvex::polyline_from_record(data) {
         return Some(Segment::Polyline(p));
     }
@@ -290,29 +298,64 @@ impl PolyCurve {
         let segments = self
             .segments
             .iter()
-            .map(|segment| {
-                let (eval, (s0, s1)) = match segment {
-                    Segment::Line { line, t0, t1 } => (Eval::Line(line), (*t0, *t1)),
-                    Segment::Polyline(p) => (Eval::Polyline(p), p.ends()),
-                    Segment::Nurbs {
-                        order,
-                        rational,
-                        knots,
-                        cvs,
-                    } => {
-                        let curve = Nurbs::new(*order, knots, cvs, *rational)?;
-                        let domain = curve.domain();
-                        (Eval::Nurbs(curve), domain)
-                    }
-                    Segment::Poly(p) => (Eval::Poly(p.eval()?), p.ends()),
-                };
-                (s0 < s1).then_some(SegmentEval { eval, s0, s1 })
-            })
+            .map(Segment::eval)
             .collect::<Option<Vec<_>>>()?;
         Some(PolyEval {
             t: &self.t,
             segments,
         })
+    }
+}
+
+impl Segment {
+    /// The evaluator with the curve's `Domain()`, or None when the domain is not
+    /// increasing (where openNURBS's `Evaluate` fails) or a NURBS curve is not one `Nurbs`
+    /// evaluates.
+    fn eval(&self) -> Option<SegmentEval<'_>> {
+        let (eval, (s0, s1)) = match self {
+            Segment::Line { line, t0, t1 } => (Eval::Line(line), (*t0, *t1)),
+            Segment::Arc(a) => (Eval::Arc(a), a.t),
+            Segment::Polyline(p) => (Eval::Polyline(p), p.ends()),
+            Segment::Nurbs {
+                order,
+                rational,
+                knots,
+                cvs,
+            } => {
+                let curve = Nurbs::new(*order, knots, cvs, *rational)?;
+                let domain = curve.domain();
+                (Eval::Nurbs(curve), domain)
+            }
+            Segment::Poly(p) => (Eval::Poly(p.eval()?), p.ends()),
+        };
+        (s0 < s1).then_some(SegmentEval { eval, s0, s1 })
+    }
+}
+
+impl SegmentEval<'_> {
+    /// The curve's own `Evaluate(s, 0, ...)` point at its own parameter `s`.
+    fn point(&self, s: f64) -> [f64; 3] {
+        match &self.eval {
+            Eval::Line(line) => line_point(line, self.s0, self.s1, s),
+            Eval::Arc(a) => a.point(s),
+            Eval::Polyline(p) => p.point(s),
+            Eval::Nurbs(c) => c.point(s),
+            Eval::Poly(p) => p.point(s),
+        }
+    }
+
+    /// `Evaluate(s, 0, 3, v, side, nullptr)`'s point. A line's and an arc's `Evaluate`
+    /// ignore `side`; a polyline, NURBS curve or polycurve picks its span with it.
+    fn point_from_side(&self, s: f64, side: i32) -> [f64; 3] {
+        if side == 0 {
+            return self.point(s);
+        }
+        match &self.eval {
+            Eval::Polyline(p) => p.point_from_side(s, side),
+            Eval::Nurbs(c) => c.evaluate_from_side(s, 0, side)[0],
+            Eval::Poly(p) => p.point_from_side(s, side),
+            Eval::Line(_) | Eval::Arc(_) => self.point(s),
+        }
     }
 }
 
@@ -322,9 +365,28 @@ impl PolyEval<'_> {
     /// `[m_t[i], m_t[i+1]]` onto the segment's domain as openNURBS maps it, then the
     /// segment's own `Evaluate`.
     pub(crate) fn point(&self, t: f64) -> [f64; 3] {
-        let i = span_index(2, self.segments.len() + 1, self.t, t, 0, 0);
-        let SegmentEval { eval, s0, s1 } = &self.segments[i];
-        let (s0, s1) = (*s0, *s1);
+        self.point_from_side(t, 0)
+    }
+
+    /// `ON_PolyCurve::Evaluate(t, 0, 3, v, side, nullptr)`: `side` picks the segment at a
+    /// joint; -2 or +2 first tunes `t` up onto the segment's end
+    /// (`ON_TuneupEvaluationParameter`); and a segment whose domain is not its `m_t`
+    /// interval is evaluated with a side of -1 or +1 turned into -2 or +2.
+    fn point_from_side(&self, t: f64, side: i32) -> [f64; 3] {
+        let count = self.segments.len();
+        let mut t = t;
+        let mut side = side;
+        let mut i = span_index(2, count + 1, self.t, t, side, 0);
+        if side == -2 || side == 2 {
+            if let Some(a) =
+                crate::nearest::tuneup_evaluation_parameter(side, self.t[i], self.t[i + 1], t)
+            {
+                t = a;
+                i = span_index(2, count + 1, self.t, t, side, i);
+            }
+        }
+        let segment = &self.segments[i];
+        let (s0, s1) = (segment.s0, segment.s1);
         let (t0, t1) = (self.t[i], self.t[i + 1]);
         let s = if s0 == t0 && s1 == t1 {
             t
@@ -349,21 +411,33 @@ impl PolyEval<'_> {
             }
             b * s0 + a * s1
         };
-        match eval {
-            Eval::Line(line) => line_point(line, s0, s1, s),
-            Eval::Polyline(p) => p.point(s),
-            Eval::Nurbs(c) => c.point(s),
-            Eval::Poly(p) => p.point(s),
+        if !(s0 == t0 && s1 == t1) {
+            side = match side {
+                -1 => -2,
+                1 => 2,
+                other => other,
+            };
         }
+        segment.point_from_side(s, side)
     }
 }
 
-/// Write `curve_snap_target`'s `n + 1` samples of the `PolyCurve` whose encoded record
-/// (`base64.b64decode(curve.Encode()["data"])`) is `record[..record_len]` to
+/// A top-level `PolyCurve` (as [`polycurve_from_record`] accepts it) or `ArcCurve` record.
+fn poly_or_arc_from_record(data: &[u8]) -> Option<Segment> {
+    if let Some(arc) = read_arc(data) {
+        return Some(Segment::Arc(arc));
+    }
+    polycurve_from_record(data).map(Segment::Poly)
+}
+
+/// Write `curve_snap_target`'s `n + 1` samples of the `PolyCurve` or `ArcCurve` whose
+/// encoded record (`base64.b64decode(curve.Encode()["data"])`) is `record[..record_len]` to
 /// `out[..3 * (n + 1)]`. The domain is the record's `m_t` ends, which are the SDK's `Domain`.
+/// An arc is `ON_ArcCurve::Evaluate` (`nearest_record::Arc`), at its own parameter.
 ///
-/// Returns 0; 1, writing nothing, for a record [`polycurve_from_record`] does not accept or
-/// a segment that cannot be evaluated (the host then calls `PointAt`); -2, writing nothing,
+/// Returns 0; 1, writing nothing, for a record that is neither an arc nor a polycurve
+/// [`polycurve_from_record`] accepts, or a segment that cannot be evaluated (the host
+/// refuses the curve by name); -2, writing nothing,
 /// for `n` of 0 or above [`MAX_INTERVALS`], a domain whose parameter construction
 /// overflows, or a non-finite sample; -3, writing nothing, when `capacity < 3 * (n + 1)`;
 /// -1 for an invalid pointer or an `out` that overlaps `record`.
@@ -394,13 +468,149 @@ pub unsafe extern "C" fn narwhal_pure_core_polycurve_samples(
     let Some(data) = (unsafe { crate::checked_slice(record, record_len) }) else {
         return ERR_NULL;
     };
-    let Some(curve) = polycurve_from_record(data) else {
+    let Some(curve) = poly_or_arc_from_record(data) else {
         return NOT_RECOGNISED;
     };
     let Some(eval) = curve.eval() else {
         return NOT_RECOGNISED;
     };
-    let (t0, t1) = curve.ends();
+    let (t0, t1) = (eval.s0, eval.s1);
+    let span = t1 - t0;
+    if !span.is_finite() || !(span * n as f64).is_finite() || !(t0.abs() + span).is_finite() {
+        return ERR_INPUT;
+    }
+    // Stage every sample so a refusal cannot publish a prefix.
+    let mut staged = Vec::with_capacity(len);
+    for i in 0..=n {
+        let p = eval.point(t0 + span * i as f64 / n as f64);
+        if !p.iter().all(|v| v.is_finite()) {
+            return ERR_INPUT;
+        }
+        staged.extend(p);
+    }
+    let Some(out) = (unsafe { crate::checked_slice_mut(out, len) }) else {
+        return ERR_NULL;
+    };
+    out.copy_from_slice(&staged);
+    0
+}
+
+/// `ON_CurveProxy::Evaluate(t, 0, 3, v, 0, nullptr)`'s point, behind a `BrepEdge`'s
+/// `PointAt` (opennurbs_curveproxy.cpp at eb92af3): within `ON_ZERO_TOLERANCE` of either end
+/// of the edge's (normalised) domain the side is set to evaluate from inside, flipped for a
+/// reversed edge and made -2 or +2 when the parameter is mapped; the parameter is mapped
+/// onto `ProxyCurveDomain()` (`RealCurveParameter`); and the brep's 3-D curve evaluates
+/// there.
+struct EdgeEval<'a> {
+    curve: SegmentEval<'a>,
+    reversed: bool,
+    real: (f64, f64),
+    this: (f64, f64),
+}
+
+/// `ON_Interval::NormalizedParameterAt(t)` on an increasing interval and a finite `t`.
+fn normalized(d: (f64, f64), t: f64) -> f64 {
+    if t == d.1 {
+        1.0
+    } else {
+        (t - d.0) / (d.1 - d.0)
+    }
+}
+
+impl EdgeEval<'_> {
+    fn point(&self, t: f64) -> [f64; 3] {
+        let mapped = self.reversed || self.real != self.this;
+        let normt = normalized(self.this, t);
+        let mut side = if normt.abs() < ON_ZERO_TOLERANCE {
+            1
+        } else if (1.0 - normt).abs() < ON_ZERO_TOLERANCE {
+            -1
+        } else {
+            0
+        };
+        if side != 0 {
+            if self.reversed {
+                side = -side;
+            }
+            if mapped {
+                side *= 2;
+            }
+        }
+        let r = if mapped {
+            let s = if self.reversed { 1.0 - normt } else { normt };
+            // ON_Interval::ParameterAt on the increasing `ProxyCurveDomain()`.
+            (1.0 - s) * self.real.0 + s * self.real.1
+        } else {
+            t
+        };
+        self.curve.point_from_side(r, side)
+    }
+}
+
+/// Write `curve_snap_target`'s `n + 1` samples of one `BrepEdge`, whose encoded record
+/// (`base64.b64decode(edge.Encode()["data"])`) is `edge[..edge_len]`, of the `Brep` whose
+/// encoded record is `brep[..brep_len]`, to `out[..3 * (n + 1)]`. The edge record names the
+/// brep's 3-D curve (`m_C3[m_c3i]`), whether the edge runs backwards along it, the part it
+/// uses and the edge's `Domain()`; that curve is evaluated as the polycurve export evaluates
+/// a segment (a line, arc, polyline, NURBS curve or polycurve), behind `ON_CurveProxy`.
+///
+/// Returns 0; 1, writing nothing, for an edge or brep record this does not read, or a curve
+/// that cannot be evaluated (the host refuses the edge by name); -2, writing nothing, for `n`
+/// of 0 or above [`MAX_INTERVALS`], a domain whose parameter construction overflows, or a
+/// non-finite sample; -3, writing nothing, when `capacity < 3 * (n + 1)`; -1 for an invalid
+/// pointer or an `out` that overlaps either record.
+///
+/// # Safety
+///
+/// `brep` must reference `brep_len` readable bytes, `edge` `edge_len` readable bytes and
+/// `out` `capacity` writable doubles.
+#[cfg_attr(feature = "c-abi", no_mangle)]
+pub unsafe extern "C" fn narwhal_pure_core_brep_edge_samples(
+    brep: *const u8,
+    brep_len: usize,
+    edge: *const u8,
+    edge_len: usize,
+    n: usize,
+    out: *mut f64,
+    capacity: usize,
+) -> i32 {
+    if n == 0 || n > MAX_INTERVALS {
+        return ERR_INPUT;
+    }
+    let len = 3 * (n + 1);
+    if capacity < len {
+        return ERR_SIZE;
+    }
+    let (start, end) = (out as usize, (out as usize).wrapping_add(8 * len));
+    for (first, count) in [(brep as usize, brep_len), (edge as usize, edge_len)] {
+        if first < end && start < first.saturating_add(count) {
+            return ERR_NULL;
+        }
+    }
+    let (Some(brep), Some(edge)) = (unsafe { crate::checked_slice(brep, brep_len) }, unsafe {
+        crate::checked_slice(edge, edge_len)
+    }) else {
+        return ERR_NULL;
+    };
+    let Some(proxy) = nurbs_record::read_brep_edge(edge) else {
+        return NOT_RECOGNISED;
+    };
+    // A brep's curves may carry user data, which never changes how they evaluate.
+    let Some(curve) = nurbs_record::brep_curve3(brep, proxy.c3i)
+        .and_then(|r| segment_from_record(&nurbs_record::without_user_data(&r)?, 0))
+    else {
+        return NOT_RECOGNISED;
+    };
+    let Some(curve) = curve.eval() else {
+        return NOT_RECOGNISED;
+    };
+    let eval = EdgeEval {
+        curve,
+        reversed: proxy.reversed,
+        real: proxy.real_domain,
+        this: proxy.domain,
+    };
+    let (t0, t1) = proxy.domain;
     let span = t1 - t0;
     if !span.is_finite() || !(span * n as f64).is_finite() || !(t0.abs() + span).is_finite() {
         return ERR_INPUT;
@@ -1115,6 +1325,7 @@ mod polycurve_tests {
                 let s = b.mul_add(*s0, a * s1);
                 let fused = match seg {
                     Eval::Line(l) => line_point(l, *s0, *s1, s),
+                    Eval::Arc(a) => a.point(s),
                     Eval::Polyline(p) => p.point(s),
                     Eval::Nurbs(c) => c.point(s),
                     Eval::Poly(p) => p.point(s),

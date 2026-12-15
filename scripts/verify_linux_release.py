@@ -16,7 +16,7 @@ import sys
 import tempfile
 from typing import Any
 
-from build_linux_native import UI_CORE_IDENTITY, probe_ui_core, inventory as native_source_inventory, probe_geometry_core_join, probe_command_session, geometry_source_inventory, GEOMETRY_CORE_EXPORTS, GEOMETRY_CORE_REQUIRED_CAPABILITIES
+from build_linux_native import UI_CORE_IDENTITY, probe_ui_core, inventory as native_source_inventory, probe_geometry_core_join, probe_command_session
 from check_pure_core import PURE_CORE_PARSE_IDENTITY, probe_pure_core_parser, probe_pure_core_retirement, probe_pure_core_curve_record_hits, probe_pure_core_polyline_nearest, probe_pure_core_polyline_samples, probe_pure_core_remove_join_cv, probe_pure_core_polycurve_samples, probe_pure_core_offset_fit, probe_pure_core_surface_offset, probe_pure_core_surface_grid, probe_pure_core_surface_display, probe_pure_core_dxf_approx, probe_pure_core_planar_area
 
 from release_policy import (
@@ -69,6 +69,8 @@ APPLICATION_CORE_EXPORTS = (
     "nc_abi_version", "nc_session_count", "nc_session_create",
     "nc_session_destroy", "nc_session_feed", "nc_session_resolve",
     "nc_session_claim", "nc_session_effect_names", "nc_session_effect_points",
+    "nc_session_polygon_state", "nc_session_set_cylinder_sticky",
+    "nc_session_preview_points",
     # Command catalog (#204): exports 10-14.
     "nc_catalog_configure", "nc_catalog_count", "nc_catalog_entry",
     "nc_catalog_resolve", "nc_catalog_alias",
@@ -440,12 +442,12 @@ def verify_lock_and_markers(appdir: Path, identity: JsonObject) -> None:
     patch_inputs = marker.get("patch_inputs")
     expected_names = sorted([
         "blender_patches/apply_app_drawn.py",
-        "blender_patches/apply_cad_boundary_wires.py",
+        "blender_patches/boundary_wire_patcher.rs",
         "blender_patches/apply_deferred_first_present.py",
         "blender_patches/apply_narwhal3d_branding.py",
         "blender_patches/apply_preclose.rs",
-        "blender_patches/apply_statusbar_height.py",
-        "blender_patches/apply_window_overlay.py",
+        "blender_patches/apply_statusbar_height.rs",
+        "blender_patches/apply_window_overlay.rs",
         "blender_patches/narwhal3d_app_icon.svg",
         "blender_patches/narwhal3d_window_icons.json",
         "blender_patches/apply_host_core.rs",
@@ -633,20 +635,11 @@ def verify_ui_core_manifest(native_components: dict) -> None:
 
 def verify_geometry_core_manifest(native_components):
     record = native_components.get("libnarwhal_geometry_core.so", {})
-    probe = record.get("geometry_core", {})
+    from source_tools import _rpc, AuditError
     try:
-        if record.get("source_inputs") != geometry_source_inventory(Path(__file__).resolve().parents[1]):
-            raise ValueError("geometry-core manifest source inputs differ")
-        if (probe.get("abi") != 4
-                or probe.get("capabilities", 0) & GEOMETRY_CORE_REQUIRED_CAPABILITIES != GEOMETRY_CORE_REQUIRED_CAPABILITIES
-                or probe.get("exports") != list(GEOMETRY_CORE_EXPORTS)
-                or probe.get("join_semantics") != {"suite": "exact Join startup", "exact_faces": 3,
-                    "closed": True, "operand_count": 3, "recipe_verified": True}):
-            raise ValueError("geometry-core manifest lacks exact Join evidence")
-        if probe.get("cap_semantics") != {"suite": "exact Cap startup", "exact_faces": 3,
-                "closed": True, "recipe_verified": True, "supervised": True, "shifted_cone": True}:
-            raise ValueError("geometry-core manifest lacks supervised exact Cap evidence")
-    except (OSError, ValueError) as error:
+        _rpc("geometry_artifact_receipt", action="verify_manifest",
+             geometry_root=str(Path(__file__).resolve().parents[1]), record=record)
+    except AuditError as error:
         raise VerificationError(str(error)) from error
 
 

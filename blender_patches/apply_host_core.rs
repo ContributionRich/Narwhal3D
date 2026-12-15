@@ -12,6 +12,31 @@ const SCENE: &str = include_str!("../native/host_core/host/wm_narwhal_scene.cc")
 const SYMBOLS: &str = "../creator/symbols_unix.map";
 const SCENE_SYMBOLS_ANCHOR: &str = "\nlocal:\n  *;\n};";
 const SCENE_SYMBOLS_EXPORT: &str = "\n  /* NARWHAL_SCENE_PUBLICATION_V1: native scene-publication entry points. */\n  nh_scene_*;\nlocal:\n  *;\n};";
+// Windows-only CMake additions (not yet qualified on Windows: no MSVC configure/link of
+// the patched tree has been run by this project's gates). They are emitted only when the
+// patcher itself is built for Windows, so the Linux patched CMakeLists.txt -- and with it
+// the Linux runtime provenance closure -- stays byte-identical.
+const CMAKE_WINDOWS_ARCHIVE_ENV_ANCHOR: &str =
+    "# NARWHAL_HOST_CORE_PILOT_V1: required static Rust archive, never a Python module.\n";
+const CMAKE_WINDOWS_ARCHIVE_ENV: &str = "if(NOT DEFINED NARWHAL_HOST_CORE_ARCHIVE AND DEFINED ENV{NARWHAL_HOST_CORE_ARCHIVE})\n  set(NARWHAL_HOST_CORE_ARCHIVE \"$ENV{NARWHAL_HOST_CORE_ARCHIVE}\")\nendif()\n";
+const CMAKE_WINDOWS_LIBS_ANCHOR: &str =
+    "  target_link_libraries(bf_windowmanager PUBLIC m)\nendif()\n";
+const CMAKE_WINDOWS_LIBS: &str = "  target_link_libraries(bf_windowmanager PUBLIC m)\nelseif(MSVC)\n  target_link_libraries(bf_windowmanager PUBLIC ntdll userenv ws2_32 dbghelp)\nendif()\n";
+/// The CMake block for the host the patcher runs on. Non-Windows output is exactly `CMAKE`.
+fn cmake_block(windows: bool) -> String {
+    if !windows {
+        return CMAKE.to_string();
+    }
+    assert_eq!(CMAKE.matches(CMAKE_WINDOWS_ARCHIVE_ENV_ANCHOR).count(), 1);
+    assert_eq!(CMAKE.matches(CMAKE_WINDOWS_LIBS_ANCHOR).count(), 1);
+    CMAKE
+        .replacen(
+            CMAKE_WINDOWS_ARCHIVE_ENV_ANCHOR,
+            &format!("{CMAKE_WINDOWS_ARCHIVE_ENV_ANCHOR}{CMAKE_WINDOWS_ARCHIVE_ENV}"),
+            1,
+        )
+        .replacen(CMAKE_WINDOWS_LIBS_ANCHOR, CMAKE_WINDOWS_LIBS, 1)
+}
 const CMAKE: &str = r#"
 # NARWHAL_HOST_CORE_PILOT_V1: required static Rust archive, never a Python module.
 if(NOT IS_ABSOLUTE "${NARWHAL_HOST_CORE_ARCHIVE}" OR
@@ -127,7 +152,7 @@ fn edits() -> Vec<(&'static str, &'static str, String)> {
         ("windowmanager/CMakeLists.txt", "  intern/wm_event_system.cc\n",
          "  intern/wm_event_system.cc\n  intern/wm_narwhal_host_core.cc\n  WM_narwhal_host_core.hh\n  narwhal_host_core_abi.h\n".into()),
         ("windowmanager/CMakeLists.txt", "blender_add_lib_nolist(bf_windowmanager \"${SRC}\" \"${INC}\" \"${INC_SYS}\" \"${LIB}\")",
-         format!("blender_add_lib_nolist(bf_windowmanager \"${{SRC}}\" \"${{INC}}\" \"${{INC_SYS}}\" \"${{LIB}}\")\n{CMAKE}")),
+         format!("blender_add_lib_nolist(bf_windowmanager \"${{SRC}}\" \"${{INC}}\" \"${{INC_SYS}}\" \"${{LIB}}\")\n{}", cmake_block(cfg!(windows)))),
     ].into_iter().chain(std::iter::once((
         "windowmanager/intern/wm_init_exit.cc",
         "void WM_exit(bContext *C, const int exit_code)\n{",
@@ -316,6 +341,20 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(self.0.parent().unwrap());
         }
+    }
+    #[test]
+    fn windows_cmake_additions_are_windows_only() {
+        // Linux output must stay byte-identical to the pre-Windows block.
+        assert_eq!(cmake_block(false), CMAKE);
+        assert!(!cmake_block(false).contains("MSVC)\n  target_link_libraries"));
+        assert!(!cmake_block(false).contains("ENV{NARWHAL_HOST_CORE_ARCHIVE}"));
+        let windows = cmake_block(true);
+        assert!(windows.contains(
+            "elseif(MSVC)\n  target_link_libraries(bf_windowmanager PUBLIC ntdll userenv ws2_32 dbghelp)\nendif()"
+        ));
+        let env = windows.find(CMAKE_WINDOWS_ARCHIVE_ENV).expect("env fallback");
+        assert!(env < windows.find("if(NOT IS_ABSOLUTE").unwrap());
+        assert_eq!(windows.len(), CMAKE.len() + CMAKE_WINDOWS_ARCHIVE_ENV.len() + CMAKE_WINDOWS_LIBS.len() - CMAKE_WINDOWS_LIBS_ANCHOR.len());
     }
     #[test]
     fn service_exports_are_exact_and_reach_the_version_script() {

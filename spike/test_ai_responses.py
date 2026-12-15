@@ -447,13 +447,20 @@ class ResponsesTests(unittest.TestCase):
         # stays callable even while unadvertised.
         expected = {"narwhal_application_info", "narwhal_document_summary", "narwhal_selection_summary",
                     "narwhal_object_summary", "narwhal_objects", "narwhal_layers", "narwhal_groups",
-                    "narwhal_workspace", "narwhal_components", "narwhal_operations", "narwhal_model",
+                    "narwhal_workspace", "narwhal_components", "narwhal_model",
                     "narwhal_inspect", "narwhal_measure", "narwhal_capture_view", "narwhal_export",
-                    "narwhal_frame", "narwhal_curve_samples", "narwhal_compare_curves"}
+                    "narwhal_frame", "narwhal_curve_samples", "narwhal_compare_curves",
+                    "narwhal_receipt_timeline", "narwhal_pinned_read",
+                    "narwhal_recipe_lineage", "narwhal_revolved_profile_design",
+                    "narwhal_parameter_template", "narwhal_parameter_answers", "narwhal_negative_space_design"}
+        # Subset-only specialist tools are discoverable/negotiable, never in this default envelope.
         with workflow.workflow(PROVIDER) as (_state, session):
             prepared = session.prepare(DOC, user_text="Discover operations.")
             tools = prepared.data["body"]["tools"]
+            # The bounded envelope omits redundant discovery schemas but stays
+            # within the 24-tool provider ceiling; operations remains callable.
             self.assertEqual({tool["name"] for tool in tools}, expected)
+            self.assertLessEqual(len(tools), 24)
             for tool in tools:
                 self.assertEqual(tool["type"], "function")
                 self.assertIs(tool["strict"], False)

@@ -318,16 +318,17 @@ pub extern "C" fn nh_input_dispatch(h: SessionHandle, event: InputEvent) -> Inpu
         let mut n = 0;
         let mut seen = [CallbackHandle::default(); CAPTURE_DEPTH];
         if let Some(c) = s.captures.iter().find(|c| c.window == event.window) {
-            for (k, &cb) in c.stack.iter().rev().enumerate() {
-                let Some(slot) = cb.slot.checked_sub(1).map(|i| i as usize) else {
-                    continue;
-                };
-                let Some(e) = s.input_callbacks.get(slot).and_then(Option::as_ref) else {
-                    continue;
-                };
-                seen[k] = cb;
-                chain[n] = Some((e.value.0, e.value.1, true));
-                n += 1;
+            for &cb in c.stack.iter().rev() {
+                if let Some(e) = cb
+                    .slot
+                    .checked_sub(1)
+                    .and_then(|idx| s.input_callbacks.get(idx as usize))
+                    .and_then(Option::as_ref)
+                {
+                    seen[n] = cb;
+                    chain[n] = Some((e.value.0, e.value.1, true));
+                    n += 1;
+                }
             }
         }
         for (i, entry) in s.input_callbacks.iter().enumerate() {

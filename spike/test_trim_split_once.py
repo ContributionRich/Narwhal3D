@@ -12,6 +12,7 @@ import math
 from pathlib import Path
 import sys
 import types
+from unittest import mock
 
 import bpy  # noqa: F401 -- narwhal3d imports the UI, which needs bpy
 
@@ -135,7 +136,7 @@ check(refused == "Trim: the cutting objects do not cross Target" and nothing == 
 check(len(calls) == 1, "the refusal path also intersects once", f"{len(calls)} call(s)")
 
 # Report #156: picking the trim target walked the whole object table once per visible
-# name (geom_by_name per name), O(objects^2) per pick -- ~1.2 s on the owner's 245-object
+# name (geom_by_name per name), O(objects^2) per pick -- ~1.2 s on the holder's 245-object
 # document. The pick must cost a bounded number of table walks, whatever the object count.
 class CountingTable(list):
     walks = 0
@@ -305,11 +306,12 @@ overlap_pairs = [("a cubic piece on its cubic", part, long_wave),
                  ("a Rectangle on its edge line", rect, edge),
                  ("an arc on its circle", arc_part, circle),
                  ("a cubic on a circle", long_wave, circle)]
-native_nearest = intersect._native_nearest()
+native_nearest = intersect._nearest()._native_module()
 for label, a, b in overlap_pairs:
-    before = native_nearest._native_many_calls
-    got = intersect._detect_overlap(a, b, 1e-6)
-    batched = native_nearest._native_many_calls - before
+    with mock.patch.object(native_nearest, "search_many",
+                           wraps=native_nearest.search_many) as batch:
+        got = intersect._detect_overlap(a, b, 1e-6)
+    batched = batch.call_count
     want = legacy_detect_overlap(a, b, 1e-6)
     general = b.TryGetCircle() is None and b.TryGetArc() is None and not b.IsLinear()
     check(overlap_fields(got) == overlap_fields(want)

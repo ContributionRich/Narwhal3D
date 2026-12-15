@@ -8,15 +8,25 @@ eval, shell, file access or alternative agent/planner lives in this adapter.
 from . import ai_assistant
 
 
+_CURVE_DETAIL_PAGE_CODES = frozenset((
+    'object_not_found', 'curve_required', 'curve_nurbs_unavailable',
+    'invalid_curve_detail_page_arguments', 'revision_token_required',
+    'stale_revision_token', 'start_out_of_range', 'page_byte_budget_exceeded',
+    'invalid_object_id', 'invalid_curve_degree', 'invalid_control_point_count',
+    'invalid_knot_count', 'invalid_control_point', 'invalid_control_point_weight',
+    'invalid_knot_value', 'non_monotonic_knots', 'invalid_document_fingerprint',
+))
+
+
 class ModelingReader:
     """Opt-in MCP host adapter. Metadata consent alone cannot construct this reader."""
-    modeling_tools = frozenset(('narwhal.model', 'narwhal.model_result', 'narwhal.inspect', 'narwhal.measure', 'narwhal.frame', 'narwhal.curve_samples', 'narwhal.compare_curves', 'narwhal.export', 'narwhal.export_result', 'narwhal.capture_view', 'narwhal.capture_view_result'))
-    def __init__(self, app, version, document_session, scope_check):
+    modeling_tools = frozenset(('narwhal.revolved_profile_design', 'narwhal.model', 'narwhal.negative_space_design', 'narwhal.model_result', 'narwhal.model_cancel', 'narwhal.inspect', 'narwhal.measure', 'narwhal.frame', 'narwhal.curve_samples', 'narwhal.compare_curves', 'narwhal.pinned_read', 'narwhal.export', 'narwhal.export_result', 'narwhal.capture_view', 'narwhal.capture_view_result', 'narwhal.receipt_timeline', 'narwhal.recipe_lineage', 'narwhal.surface_net_variation', 'narwhal.reconcile_resume', 'narwhal.draft', 'narwhal.parameter_template', 'narwhal.parameter_answers', 'narwhal.capabilities', 'narwhal.rail_pipe_design', 'narwhal.compare_candidates', 'narwhal.select', 'narwhal.curve_detail_page', 'narwhal.clearance_report', 'narwhal.surface_samples', 'narwhal.section_curve_family', 'narwhal.loft_input_report', 'narwhal.context_pack'))
+    def __init__(self, app, version, document_session, scope_check, *, library_path=None):
         from .automation_tools import ApplicationReader
         self._reader = ApplicationReader(app, version)
         self._app, self._document_session, self._scope_check = app, document_session, scope_check
         state = ai_assistant.AssistantState(provider=ai_assistant.set_provider('openai_compatible', 'mcp-local-reviewed', 'http://localhost/v1'))
-        self._workflow = ai_assistant.WorkflowSession(state, document_session, allow_reads=True)
+        self._workflow = ai_assistant.WorkflowSession(state, document_session, allow_reads=True, library_path=library_path)
         self._export_timer = None
         self._visual_pending = None
 
@@ -24,10 +34,85 @@ class ModelingReader:
         from .automation_tools import ReadError, validate_arguments
         if tool not in self.modeling_tools:
             return validate_arguments(tool,arguments)
+        if not self._workflow._handle:
+            raise ReadError('read_failed')
         try:
             self._workflow._exchange(dict(op='validate_modeling_mcp', name=tool, arguments=arguments))
-        except ai_assistant.WorkflowUnavailable:
+        except ai_assistant.WorkflowUnavailable as exc:
+            if str(exc) == 'capability_manifest_unsupported_version':
+                raise ReadError('capability_manifest_unsupported_version') from None
             raise ReadError('invalid_arguments') from None
+
+    def _retry_advice(self, *, domain, binding, request_id=None, status=None, code=None, is_error=False):
+        return self._workflow._exchange(dict(
+            op='resolve_retry_guidance',
+            binding=binding,
+            domain=domain,
+            request_id=request_id,
+            status=status,
+            code=code,
+            is_error=is_error,
+        ))['advice']
+
+    @staticmethod
+    def _operator_registered(bpy_mod, rna_idname, category, name):
+        """Probe actual Blender operator registration without invoking it.
+
+        `hasattr(bpy.ops.<category>, <name>)` is not a registration check
+        because Blender's `bpy.ops` dynamically constructs a callable wrapper
+        for any attribute name. Require both the registered `bpy.types` class
+        and a live RNA lookup via `get_rna_type()`, failing closed on absence.
+        """
+        try:
+            types = getattr(bpy_mod, 'types', None)
+            if types is None or getattr(types, rna_idname, None) is None:
+                return False
+            ops = getattr(bpy_mod, 'ops', None)
+            sub = getattr(ops, category, None) if ops is not None else None
+            op = getattr(sub, name, None) if sub is not None else None
+            if op is None:
+                return False
+            get_rna = getattr(op, 'get_rna_type', None)
+            if not callable(get_rna):
+                return False
+            return get_rna() is not None
+        except Exception:
+            return False
+
+    def _host_hooks(self):
+        """Observe actual current-session host hooks; unobserved = unavailable.
+
+        Probes only, never invokes a dialog or operator: the modeling review
+        operator must be registered in a non-background session, a destination
+        file-dialog backend must exist, and capture/frame need this app's
+        active pane (the conditions capture_view/frame_objects enforce).
+        Any probe failure reports the hook unavailable, never present.
+        """
+        hooks = dict(modeling_review=False, export_destination=False,
+                     viewport_capture=False, frame_view=False)
+        try:
+            import bpy
+            background = bool(getattr(bpy.app, 'background', True))
+            from . import filedialog
+            hooks['export_destination'] = (not background
+                                           and filedialog.backend() is not None)
+            hooks['modeling_review'] = (
+                not background
+                and self._operator_registered(
+                    bpy, 'NARWHAL_OT_ai_modeling_approval', 'narwhal', 'ai_modeling_approval'
+                )
+            )
+            if not background:
+                from . import ui
+                area_of = getattr(ui, 'active_pane_area', None)
+                area = area_of() if callable(area_of) else None
+                same_app = getattr(ui, 'app_state', None) is self._app
+                hooks['viewport_capture'] = bool(same_app and area is not None
+                                                 and getattr(area, 'type', None) == 'VIEW_3D')
+                hooks['frame_view'] = bool(same_app and area is not None)
+        except Exception:
+            pass
+        return hooks
 
     def read(self, tool, arguments):
         from .automation_tools import ReadError
@@ -35,6 +120,55 @@ class ModelingReader:
         if tool not in self.modeling_tools:
             return self._reader.read(tool, arguments)
         self.validate(tool, arguments)
+        if tool == 'narwhal.receipt_timeline':
+            return self._workflow._exchange(dict(op='receipt_timeline'))
+        if tool == 'narwhal.surface_net_variation':
+            try:
+                result = self._workflow._exchange(dict(op='surface_net_variation', request=arguments))
+                self._scope_check()
+                return result
+            except ai_assistant.WorkflowUnavailable:
+                raise ReadError('invalid_arguments') from None
+        if tool == 'narwhal.draft':
+            try:
+                return self._workflow._exchange(dict(
+                    op='candidate_draft',
+                    binding=self._workflow._binding(self._document_session),
+                    request_id=arguments['request_id'],
+                    request=arguments['draft'],
+                ))
+            except ai_assistant.WorkflowUnavailable as exc:
+                code = exc.args[0] if exc.args else 'draft_unavailable'
+                return dict(status='refused', applied=False, code=code)
+        if tool in ('narwhal.parameter_template', 'narwhal.parameter_answers'):
+            op = 'external_parameter_template' if tool == 'narwhal.parameter_template' else 'external_parameter_answers'
+            doc_units = context(self._app, self._document_session).get('units')
+            try:
+                return self._workflow._exchange(dict(
+                    op=op,
+                    binding=self._workflow._binding(self._document_session),
+                    document_units=doc_units,
+                    **arguments,
+                ))
+            except ai_assistant.WorkflowUnavailable as exc:
+                code = exc.args[0] if exc.args else 'invalid_arguments'
+                raise ReadError(code) from None
+
+        if tool == 'narwhal.capabilities':
+            try:
+                # This reader exists only under modeling opt-in, so report the
+                # modeling scope with hooks observed from this actual host
+                # (missing hook = named blocker in Rust) and per-batch local
+                # review. Provider arguments cannot inject hooks: only
+                # expected_version is forwarded from them.
+                result = self._workflow._exchange(dict(
+                    op='capability_manifest', scope='modeling',
+                    hooks=self._host_hooks(), local_review_required=True,
+                    **{key: value for key, value in arguments.items()
+                       if key == 'expected_version'}))
+                return result['manifest']
+            except ai_assistant.WorkflowUnavailable:
+                raise ReadError('read_failed') from None
         if tool == 'narwhal.capture_view_result':
             try:
                 return self._workflow._exchange(dict(op='external_visual_result',binding=self._workflow._binding(self._document_session),**arguments))
@@ -49,10 +183,57 @@ class ModelingReader:
                 raise ReadError('object_not_found') from None
         if tool == 'narwhal.export':
             return self._stage_export(arguments)
+        if tool == 'narwhal.compare_candidates':
+            try:
+                result = self._workflow._exchange(dict(op='compare_candidates', **arguments))
+                self._scope_check()
+                return result
+            except ai_assistant.WorkflowUnavailable as exc:
+                code = exc.args[0] if exc.args else 'invalid_arguments'
+                raise ReadError(code) from None
+        if tool == 'narwhal.curve_detail_page':
+            try:
+                result = curve_detail_page(self._app, self._workflow, **arguments)
+            except (ValueError, ai_assistant.WorkflowUnavailable) as exc:
+                code = exc.args[0] if exc.args and type(exc.args[0]) is str else ''
+                if code == 'object_not_found':
+                    raise ReadError('object_not_found') from None
+                if code in _CURVE_DETAIL_PAGE_CODES:
+                    self._scope_check()
+                    return dict(available=False, code=code, geometry_changed=False)
+                raise ReadError('read_failed') from None
+            except Exception:
+                raise ReadError('read_failed') from None
+            self._scope_check()
+            return result
+        if tool == 'narwhal.section_curve_family':
+            try:
+                return self._workflow._exchange(dict(op='compile_section_curve_family', arguments=arguments))
+            except ai_assistant.WorkflowUnavailable:
+                raise ReadError('invalid_arguments') from None
+        if tool == 'narwhal.rail_pipe_design':
+            try:
+                return self._workflow._exchange(dict(op='compile_rail_pipe_design', request=arguments))['packet']
+            except ai_assistant.WorkflowUnavailable:
+                raise ReadError('read_failed') from None
         if tool in ('narwhal.curve_samples','narwhal.compare_curves'):
             try:
                 result = (sample_curve(self._app,**arguments) if tool == 'narwhal.curve_samples' else
                           compare_curves_approx(self._app,self._workflow,**arguments))
+                self._scope_check()
+                return result
+            except Exception:
+                raise ReadError('read_failed') from None
+        if tool == 'narwhal.surface_samples':
+            try:
+                result = sample_surface(self._app, self._workflow, self._document_session, **arguments)
+                self._scope_check()
+                return result
+            except Exception:
+                raise ReadError('read_failed') from None
+        if tool == 'narwhal.loft_input_report':
+            try:
+                result = loft_input_report(self._app, self._workflow, self._document_session, **arguments)
                 self._scope_check()
                 return result
             except Exception:
@@ -64,10 +245,50 @@ class ModelingReader:
                 return result
             except Exception:
                 raise ReadError('read_failed') from None
+        if tool == 'narwhal.select':
+            try:
+                result = select_objects(self._app,self._workflow,**arguments)
+                self._scope_check()
+                return result
+            except ValueError as exc:
+                code = exc.args[0] if exc.args and type(exc.args[0]) is str else 'selection_unavailable'
+                if code in ('object_not_found', 'invalid_arguments', 'selection_unavailable'):
+                    raise ReadError(code) from None
+                raise ReadError('selection_unavailable') from None
+            except Exception:
+                raise ReadError('selection_unavailable') from None
         if tool == 'narwhal.inspect':
             return inspect_object(self._app, arguments['object_id'])
+        if tool == 'narwhal.pinned_read':
+            result = execute_pinned_read(self._app, self._workflow, self._document_session, arguments)
+            self._scope_check()
+            return result
+        if tool == 'narwhal.recipe_lineage':
+            try:
+                result = read_recipe_lineage(self._app, self._workflow, arguments['object_id'])
+                self._scope_check()
+                return result
+            except Exception:
+                raise ReadError('read_failed') from None
+        if tool == 'narwhal.reconcile_resume':
+            try:
+                result = reconcile_resume(
+                    self._app, self._workflow, self._document_session,
+                    arguments['capsule_json'], read_budget=arguments.get('read_budget'))
+                self._scope_check()
+                return result
+            except Exception:
+                raise ReadError('read_failed') from None
         if tool == 'narwhal.measure':
             return measure_objects(self._app, arguments['left'], arguments['right'])
+        if tool == 'narwhal.clearance_report':
+            return clearance_report(
+                self._app, self._workflow, self._document_session,
+                arguments['pairs'], arguments['threshold'],
+                scope_check=self._scope_check,
+            )
+        if tool == 'narwhal.context_pack':
+            return self._read_context_pack(arguments)
         workflow = self._workflow
         doc = self._document_session
         binding = workflow._binding(doc)
@@ -76,15 +297,56 @@ class ModelingReader:
                 return workflow._exchange(dict(op='external_modeling_result', binding=binding, **arguments))
             except ai_assistant.WorkflowUnavailable:
                 raise ReadError('object_not_found') from None
+        if tool == 'narwhal.model_cancel':
+            try:
+                outcome = workflow._exchange(dict(op='cancel_external_modeling', binding=binding, **arguments))
+            except ai_assistant.WorkflowUnavailable:
+                raise ReadError('object_not_found') from None
+            if outcome.get('status') == 'cancelled':
+                from . import ui
+                pending = ui._ai.get('modeling_pending')
+                if (pending is not None and pending.get('external')
+                        and pending.get('workflow') is workflow
+                        and pending.get('descriptor', {}).get('ticket', {}).get('call_id') == arguments['request_id']):
+                    # Rust reports cancelled only before consume (consumed is
+                    # too_late), so an approved-but-unpolled job has not run
+                    # consume yet; closing it cannot interrupt publication,
+                    # and detaching it prevents the poll timer from failing
+                    # consume and invalidating unrelated chat state.
+                    job = pending.get('job')
+                    if job is not None:
+                        try:
+                            job.close()
+                        except Exception:
+                            pass
+                    # Identity-guarded detach (cf. ui._ai_finish_modeling): a
+                    # job.close() side effect must not lose a newer pending
+                    # entry, and only an approved job set state to 'sending'.
+                    if ui._ai.get('modeling_pending') is pending:
+                        ui._ai.pop('modeling_pending', None)
+                        state = ui._ai.get('state')
+                        if job is not None and state is not None and getattr(state, 'status', None) == 'sending':
+                            state.status = 'connected'
+            return outcome
         from . import ui
         if ui._ai.get('external_export_pending') or ui._ai.get('modeling_pending') or ui._ai.get('review_batch') or ui._ai.get('visual_pending') or ui._ai['state'].status == 'sending':
-            return dict(status='busy', applied=False)
+            advice = self._retry_advice(domain='modeling', binding=binding,
+                                        request_id=arguments.get('request_id'), status='busy')
+            return dict(status='busy', applied=False, recovery_advice=advice)
+        stage_op = ('external_revolved_profile_design' if tool == 'narwhal.revolved_profile_design' else
+                    'external_negative_space_design'
+                    if tool == 'narwhal.negative_space_design' else 'external_modeling')
         try:
-            descriptor = workflow._exchange(dict(op='external_modeling', binding=binding,
+            descriptor = workflow._exchange(dict(op=stage_op, binding=binding,
                 context=context(self._app, doc), **arguments))
-        except ai_assistant.WorkflowUnavailable:
+        except ai_assistant.WorkflowUnavailable as exc:
+            native_code = str(exc) or 'modeling_replayed_or_unavailable'
+            advice = self._retry_advice(domain='modeling', binding=binding,
+                                        request_id=arguments.get('request_id'), status='refused',
+                                        code=native_code, is_error=True)
             return dict(status='refused', applied=False, code='modeling_replayed_or_unavailable',
-                        guidance='Poll model_result using the original request_id; do not retry applied mutations.')
+                        guidance='Poll model_result using the original request_id; do not retry applied mutations.',
+                        recovery_advice=advice)
         pending = dict(external=True, descriptor=descriptor, workflow=workflow,
                        document_session=doc, scope_check=self._scope_check)
         ui._ai['modeling_pending'] = pending
@@ -94,16 +356,23 @@ class ModelingReader:
 
     def _stage_export(self,arguments):
         from . import ui
+        binding=self._workflow._binding(self._document_session)
         if self._export_timer is not None or any(ui._ai.get(key) for key in (
                 'modeling_pending','review_batch','visual_pending','external_export_pending')):
-            return dict(status='busy',exported=False)
-        binding=self._workflow._binding(self._document_session)
+            advice = self._retry_advice(domain='export', binding=binding,
+                                        request_id=arguments.get('request_id'), status='busy')
+            return dict(status='busy',exported=False,recovery_advice=advice)
         try:
             descriptor=self._workflow._exchange(dict(op='external_export',binding=binding,
                 request_id=arguments['request_id'],request=arguments['export'],context=context(self._app,self._document_session)))
-        except ai_assistant.WorkflowUnavailable:
+        except ai_assistant.WorkflowUnavailable as exc:
+            native_code = str(exc) or 'export_replayed_or_unavailable'
+            advice = self._retry_advice(domain='export', binding=binding,
+                                        request_id=arguments.get('request_id'), status='refused',
+                                        code=native_code, is_error=True)
             return dict(status='refused',exported=False,code='export_replayed_or_unavailable',
-                        guidance='Poll export_result with the original request_id; never retry an export after timeout.')
+                        guidance='Poll export_result with the original request_id; never retry an export after timeout.',
+                        recovery_advice=advice)
         pending=dict(reader=self,request_id=arguments['request_id'])
         ui._ai['external_export_pending']=pending
         def run_export():
@@ -135,18 +404,25 @@ class ModelingReader:
     def _stage_visual(self,arguments):
         from . import ui
         state=ui._ai.get('state')
+        binding=self._workflow._binding(self._document_session)
         if any(ui._ai.get(key) for key in (
                 'modeling_pending','review_batch','visual_pending','external_export_pending')) or (
                 state is not None and state.status=='sending'):
-            return dict(status='busy',shared=False)
-        binding=self._workflow._binding(self._document_session)
+            advice = self._retry_advice(domain='visual', binding=binding,
+                                        request_id=arguments.get('request_id'), status='busy')
+            return dict(status='busy',shared=False,recovery_advice=advice)
         ctx=context(self._app,self._document_session)
         try:
             descriptor=self._workflow._exchange(dict(op='external_visual',binding=binding,
                 request_id=arguments['request_id'],context=ctx))
-        except ai_assistant.WorkflowUnavailable:
+        except ai_assistant.WorkflowUnavailable as exc:
+            native_code = str(exc) or 'visual_replayed_or_unavailable'
+            advice = self._retry_advice(domain='visual', binding=binding,
+                                        request_id=arguments.get('request_id'), status='refused',
+                                        code=native_code, is_error=True)
             return dict(status='refused',shared=False,code='visual_replayed_or_unavailable',
-                        guidance='Poll capture_view_result with the original request_id; never replay image requests.')
+                        guidance='Poll capture_view_result with the original request_id; never replay image requests.',
+                        recovery_advice=advice)
         pending=dict(external=True,reader=self,workflow=self._workflow,
             document_session=self._document_session,scope_check=self._scope_check,
             request_id=arguments['request_id'],context=ctx)
@@ -187,6 +463,166 @@ class ModelingReader:
                         ui.bpy.app.timers.unregister(finish_cb)
                 self._visual_pending=None
         self._workflow.close()
+
+    def _read_context_pack(self, arguments):
+        """MCP consumer for ``narwhal.context_pack``.
+
+        ``arguments`` is the registered selection schema (object_ids /
+        read_kinds / budget_bytes / opt-ins only). Trusted reads are gathered
+        from the ApplicationReader and assembled by the Rust builder via the
+        host-only ``build_context_pack`` op; the returned value is that exact
+        bounded native pack, never a raw reads request.
+        """
+        try:
+            return build_context_pack_with_workflow(
+                self._workflow, self._reader, self._app, arguments,
+                scope_check=self._scope_check)
+        except ContextPackRefused as exc:
+            return dict(code=exc.code, available=False, applied=False)
+
+
+class ContextPackRefused(Exception):
+    """Native context-pack refusal with its stable Rust code."""
+
+    def __init__(self, code):
+        super().__init__(code)
+        self.code = code
+
+
+def _context_pack_fingerprint(app):
+    """Local encoded-document digest bracketing a read set; never returned.
+
+    Same SDK Encode image ``context()`` hashes locally. Returns None only
+    when no app/Encode is available (offline fixtures); real hosts bracket.
+    """
+    if app is None:
+        return None
+    try:
+        import hashlib
+        image = app.model.file.Encode()
+        if isinstance(image, str):
+            image = image.encode('ascii')
+        if type(image) is not bytes or not image:
+            return None
+        return hashlib.sha256(image).hexdigest()
+    except Exception:
+        return None
+
+
+def validate_context_pack_selection(workflow, arguments):
+    """Validate a selection through the native validator; return its normalized form.
+
+    Selection policy (allowed fields, UUID shape, duplicates, read-kind
+    enum, object/budget limits) lives solely in Rust
+    ``ContextPackSelection`` -- Python mirrors none of it. The native
+    ``validate_context_pack_selection`` op applies strict deserialization
+    plus ``validate()`` and returns the normalized selection with defaults
+    filled. Raises :class:`ContextPackRefused` with the stable native code
+    for invalid/forged selections and under-minimum budgets, and
+    ``ReadError('invalid_arguments')`` for a non-object transport shape.
+    """
+    from .automation_tools import ReadError
+    if type(arguments) is not dict:
+        raise ReadError('invalid_arguments')
+    try:
+        result = workflow._exchange(
+            {'op': 'validate_context_pack_selection', 'arguments': arguments})
+    except ai_assistant.WorkflowUnavailable as exc:
+        code = str(exc)
+        if code in ('invalid_context_pack_arguments', 'context_pack_budget_too_small'):
+            raise ContextPackRefused(code) from None
+        raise
+    selection = result.get('selection') if isinstance(result, dict) else None
+    if not isinstance(selection, dict):
+        raise ContextPackRefused('context_pack_unavailable')
+    return selection
+
+
+def gather_context_pack_reads(reader, app, selection):
+    """Gather trusted SDK observations for exactly the selected IDs.
+
+    Scalar facts come from the existing ``narwhal.object_summary`` reader;
+    curve detail, when requested, from ``inspect_object`` on the same app.
+    Unavailable objects keep their static read code. Selection/layer facts
+    are gathered only when that read kind is requested and opted in.
+    """
+    from .automation_tools import ReadError
+    reads = []
+    want_detail = 'curve_detail' in selection['read_kinds']
+    for oid in selection['object_ids']:
+        try:
+            summary = reader.read('narwhal.object_summary', {'object_id': oid})
+        except ReadError as exc:
+            code = exc.args[0] if exc.args else None
+            reads.append({'object_id': oid, 'scalar_facts': None,
+                          'detail_facts': None, 'revision_tag': None,
+                          'unavailable': code if type(code) is str and code else 'read_failed'})
+            continue
+        detail = None
+        if want_detail and app is not None:
+            try:
+                inspected = inspect_object(app, oid)
+            except Exception:
+                inspected = None
+            if (isinstance(inspected, dict) and inspected.get('available', True) is not False
+                    and inspected.get('code') != 'object_not_found'):
+                detail = inspected
+        reads.append({'object_id': oid, 'scalar_facts': summary,
+                      'detail_facts': detail,
+                      'revision_tag': summary.get('revision_token') if isinstance(summary, dict) else None,
+                      'unavailable': None})
+    selection_facts = layer_facts = None
+    if selection['include_selection'] and 'selection' in selection['read_kinds']:
+        try:
+            selection_facts = reader.read('narwhal.selection_summary', {})
+        except Exception:
+            selection_facts = None
+    if selection['include_layer'] and 'layer' in selection['read_kinds']:
+        try:
+            layer_facts = reader.read('narwhal.layers', {'offset': 0, 'limit': 32})
+        except Exception:
+            layer_facts = None
+    return reads, selection_facts, layer_facts
+
+
+def build_context_pack_with_workflow(workflow, reader, app, arguments, *, scope_check=None):
+    """Shared bounded-pack delivery for the MCP and in-app consumers.
+
+    Validates the selection via the native validator (no Python selection
+    policy), brackets trusted gathering with the local encoded-document
+    fingerprint, then returns the Rust builder's exact pack. Raises
+    ContextPackRefused for native validation/budget/stale codes.
+    """
+    from .automation_tools import ReadError
+    selection = validate_context_pack_selection(workflow, arguments)
+    before = _context_pack_fingerprint(app)
+    reads, selection_facts, layer_facts = gather_context_pack_reads(reader, app, selection)
+    if scope_check is not None:
+        scope_check()
+    after = _context_pack_fingerprint(app)
+    if app is not None and (before is None or after is None):
+        # A real host read set must be bracketed by local document equality;
+        # an unbracketed composite is refused, never built.
+        raise ReadError('read_failed')
+    request = dict(reads=reads, read_kinds=selection['read_kinds'],
+                   budget_bytes=selection['budget_bytes'],
+                   include_selection=selection['include_selection'],
+                   include_layer=selection['include_layer'],
+                   document_fingerprint_before=before,
+                   document_fingerprint_after=after,
+                   selection_facts=selection_facts, layer_facts=layer_facts)
+    try:
+        result = workflow._exchange({'op': 'build_context_pack', 'request': request})
+    except ai_assistant.WorkflowUnavailable as exc:
+        code = str(exc)
+        if code in ('context_pack_budget_too_small', 'context_pack_stale_document',
+                    'invalid_context_pack_arguments', 'context_pack_mixed_revisions'):
+            raise ContextPackRefused(code) from None
+        raise
+    pack = result.get('pack') if isinstance(result, dict) else None
+    if not isinstance(pack, dict) or pack.get('budget_bytes') != selection['budget_bytes']:
+        raise ContextPackRefused('context_pack_unavailable')
+    return pack
 
 
 def context(app, document_session):
@@ -288,6 +724,264 @@ def inspect_object(app, object_id, *, surface_net=True):
                 **inspect_geometry(obj.Geometry, app.model.absolute_tolerance(), probe_profile=True, surface_net=surface_net))
 
 
+def execute_pinned_read(app, workflow, document_session, arguments):
+    """Thin SDK chunk getter around Rust-owned pinned read policy.
+
+    Captures persisted-document equality before and after each bounded SDK chunk.
+    Rust owns pin IDs, cursor progression, coverage, and terminal stale refusal.
+    """
+    from .automation_tools import read_object_summary_row
+    ai_assistant.WorkflowSession._main_thread()
+    binding = workflow._binding(document_session)
+    action = arguments.get('action')
+    try:
+        if action == 'close':
+            return workflow._exchange(dict(op='close_pinned_read', binding=binding, pin_id=arguments['pin_id']))
+        ctx_before = context(app, document_session)
+        if action == 'open':
+            plan = workflow._exchange(dict(
+                op='open_pinned_read', binding=binding, object_ids=arguments['object_ids'],
+                read_kinds=arguments['read_kinds'], page_limit=arguments['page_limit'], context=ctx_before))
+        elif action == 'read':
+            plan = workflow._exchange(dict(
+                op='begin_pinned_read_page', binding=binding, pin_id=arguments['pin_id'],
+                cursor=arguments['cursor'], context=ctx_before))
+        else:
+            return dict(status='refused', code='invalid_pinned_read_arguments',
+                        available=False, geometry_changed=False, undo_performed=False)
+        rows = []
+        read_kinds = plan['read_kinds']
+        for oid in plan['requested_ids']:
+            row = {'object_id': oid, 'available': True}
+            if 'object_summary' in read_kinds:
+                try:
+                    summary = read_object_summary_row(app, oid)
+                except Exception:
+                    summary = None
+                if summary is None:
+                    row['available'] = False
+                else:
+                    row['object_summary'] = summary
+            if 'inspect' in read_kinds and row['available']:
+                try:
+                    inspected = inspect_object(app, oid)
+                except Exception:
+                    inspected = None
+                if not inspected or not inspected.get('valid', inspected.get('available', False)):
+                    row['available'] = False
+                else:
+                    row['inspect'] = inspected
+            rows.append(row)
+        ctx_after = context(app, document_session)
+        return workflow._exchange(dict(
+            op='commit_pinned_read_chunk', binding=binding, pin_id=plan['pin_id'],
+            rows=rows, context=ctx_after))
+    except ai_assistant.WorkflowUnavailable as exc:
+        return dict(status='refused', code=str(exc), available=False,
+                    geometry_changed=False, undo_performed=False)
+def read_recipe_lineage(app, workflow, object_id):
+    """Read SDK object/recipe metadata and delegate bounded redaction to Rust."""
+    from . import kernel
+    ai_assistant.WorkflowSession._main_thread()
+    obj = app.model.file.Objects.FindId(object_id)
+    if obj is None:
+        return workflow._exchange(dict(op='summarize_recipe_lineage', object_id=object_id, object_found=False))
+    geom = obj.Geometry
+    valid = bool(geom is not None and geom.IsValid)
+    recipe = kernel.recipe_of(geom) if valid else None
+    has_master = bool(valid and kernel.master_of(geom) is not None)
+    honesty_issue = bool(valid and kernel.honesty_problem(geom))
+    return workflow._exchange(dict(
+        op='summarize_recipe_lineage', object_id=object_id, object_found=True,
+        geometry_valid=valid, has_exact_master=has_master,
+        honesty_problem_present=honesty_issue, recipe=recipe))
+def reconcile_resume(app, workflow, document_session, capsule_json, *, read_budget=None, object_ids=None):
+    """Host glue composing bounded UUID existence and detail reads for native Rust reconciliation."""
+    import json
+    ai_assistant.WorkflowSession._main_thread()
+    ctx = context(app, document_session)
+    try:
+        parsed = json.loads(capsule_json)
+    except Exception:
+        parsed = {}
+    if not isinstance(parsed, dict):
+        parsed = {}
+    committed = parsed.get('committed_objects') if isinstance(parsed.get('committed_objects'), list) else []
+    if object_ids is None:
+        if isinstance(read_budget, int) and not isinstance(read_budget, bool):
+            cap = max(0, min(read_budget, 64))
+        else:
+            cap = 64
+        object_ids = [item['object_id'] for item in committed[:cap]
+                      if isinstance(item, dict) and isinstance(item.get('object_id'), str)]
+
+    # Bounded requested-ID existence reads via FindId rather than truncating the full object table.
+    requested_ids = []
+    seen_requested = set()
+    requested_truncated = False
+
+    def add_requested(oid):
+        nonlocal requested_truncated
+        if not isinstance(oid, str) or not oid:
+            return
+        lower = oid.lower()
+        if lower in seen_requested:
+            return
+        if len(requested_ids) >= 1024:
+            requested_truncated = True
+            return
+        seen_requested.add(lower)
+        requested_ids.append(oid)
+
+    for oid in object_ids:
+        add_requested(oid)
+    for item in committed:
+        if isinstance(item, dict):
+            add_requested(item.get('object_id'))
+    receipts = parsed.get('receipts') if isinstance(parsed.get('receipts'), list) else []
+    for receipt in receipts:
+        if isinstance(receipt, dict) and isinstance(receipt.get('object_ids'), list):
+            for oid in receipt['object_ids']:
+                add_requested(oid)
+
+    objects_table = getattr(getattr(getattr(app, 'model', None), 'file', None), 'Objects', None)
+    find_id = getattr(objects_table, 'FindId', None)
+    existing_ids = []
+    exists_by_id = {}
+    existence_reads_ok = callable(find_id)
+    if callable(find_id):
+        for oid in requested_ids:
+            try:
+                found = find_id(oid)
+            except Exception:
+                exists_by_id[oid.lower()] = None
+                existence_reads_ok = False
+                continue
+            if found is not None:
+                exists_by_id[oid.lower()] = True
+                attrs = getattr(found, 'Attributes', None)
+                found_id = getattr(attrs, 'Id', None)
+                existing_ids.append(str(found_id) if found_id is not None else oid)
+            else:
+                exists_by_id[oid.lower()] = False
+
+    observations = []
+    seen_obs = set()
+    for oid in object_ids:
+        if not isinstance(oid, str) or oid.lower() in seen_obs:
+            continue
+        seen_obs.add(oid.lower())
+        exists = exists_by_id.get(oid.lower())
+        if callable(find_id) and exists is None:
+            observations.append(dict(
+                object_id=oid,
+                available=False,
+                unavailable_reason='existence_read_failed',
+            ))
+            continue
+        try:
+            info = inspect_object(app, oid, surface_net=False)
+        except Exception:
+            observations.append(dict(
+                object_id=oid,
+                available=False,
+                present_in_document=True if exists is True else None,
+                unavailable_reason='inspection_failed',
+            ))
+            continue
+        if not info.get('available', True) or info.get('code') == 'object_not_found':
+            if info.get('code') == 'object_not_found' and exists is not True:
+                observations.append(dict(
+                    object_id=oid,
+                    available=False,
+                    present_in_document=False if exists is False else None,
+                    unavailable_reason='object_not_found',
+                ))
+            else:
+                code = info.get('code')
+                reason = 'inspection_failed' if code in (None, 'object_not_found') else str(code)[:64]
+                observations.append(dict(
+                    object_id=oid,
+                    available=False,
+                    present_in_document=True if exists is True else None,
+                    unavailable_reason=reason,
+                ))
+            continue
+        attrs = info.get('attributes') or {}
+        obs = dict(object_id=oid, available=True, present_in_document=True,
+                   name=info.get('name') or None,
+                   layer_id=attrs.get('layer_id'), visible=attrs.get('visible'))
+        if info.get('valid'):
+            geom = dict(geometry_type=info.get('type'), bounds=info.get('bounds'),
+                        solid=bool(info.get('solid', False)), airtight=bool(info.get('airtight', False)))
+            if info.get('volume') is not None:
+                geom['volume'] = info['volume']
+            if info.get('face_types') is not None:
+                geom['face_types'] = info['face_types']
+            if info.get('recipe_kind') is not None:
+                geom['recipe_kind'] = info['recipe_kind']
+            obs['geometry'] = geom
+        observations.append(obs)
+
+    scan_complete = bool(callable(find_id) and existence_reads_ok and not requested_truncated)
+    req = dict(op='reconcile_resume_capsule', binding=workflow._binding(document_session),
+               capsule_json=capsule_json,
+               current=dict(document_context=document_session, document_fingerprint=ctx['fingerprint'],
+                            units=ctx['units'], undo_top_serial=ctx['undo_top_serial'],
+                            existing_object_ids=existing_ids,
+                            existing_object_ids_complete=scan_complete,
+                            current_read_verified=callable(find_id)),
+               observations=observations)
+    if read_budget is not None:
+        req['read_budget'] = read_budget
+    return workflow._exchange(req)
+
+
+def inspect_staged_impact(app, workflow, descriptor, document_session, scope_check, *, known_object_ids=None):
+    """Read-only SDK adapter for Rust's pre-approval modeling impact report.
+
+    Python is unavoidable here only for SDK object/layer/geometry getters and
+    local document context encoding. Rust owns target classification, refusal,
+    context binding, and report construction. Grants no approval and never
+    publishes or modifies Undo.
+    """
+    from .ai_workspace import WorkspaceSnapshots
+    ai_assistant.WorkflowSession._main_thread()
+    scope_check()
+    current = context(app, document_session)
+    seen, ordered = set(), []
+    for oid in list(descriptor.get('impact_targets') or ()) + list(known_object_ids or ()):
+        key = str(oid).lower()
+        if key not in seen:
+            seen.add(key)
+            ordered.append(str(oid))
+    inspected = []
+    snapshots = WorkspaceSnapshots(app)
+    for oid in ordered:
+        obj = app.model.file.Objects.FindId(oid)
+        if obj is None:
+            inspected.append(dict(object_id=oid, available=False, code='object_not_found'))
+            continue
+        layer = app.model.file.Layers[obj.Attributes.LayerIndex]
+        layer_id = str(layer.Id)
+        flags = snapshots.layer_flags([layer_id]).get(layer_id, {})
+        attrs = dict(layer_id=layer_id, color=list(obj.Attributes.ObjectColor),
+                     color_source=str(obj.Attributes.ColorSource), visible=bool(obj.Attributes.Visible))
+        try:
+            raw = inspect_geometry(obj.Geometry, app.model.absolute_tolerance(), probe_profile=False, surface_net=False)
+            geom = {k: raw[k] for k in ('valid', 'type', 'bounds', 'solid', 'airtight', 'volume', 'closed', 'planar', 'degree', 'recipe_kind', 'face_types') if k in raw}
+            geom['available'] = True
+        except Exception:
+            geom = dict(available=False, code='exact_measurement_unavailable')
+        inspected.append(dict(object_id=oid, available=True, name=obj.Attributes.Name,
+                              locked=str(obj.Attributes.Mode).endswith('Locked'),
+                              layer_locked=flags.get('locked') is not False,
+                              attributes=attrs, geometry=geom))
+    return workflow.modeling_exchange('modeling_impact_report', document_session,
+                                      ticket=descriptor['ticket'], current=current,
+                                      inspected_objects=inspected)
+
+
 def _inspection_curve(app, object_id):
     import rhino3dm as r3
     ai_assistant.WorkflowSession._main_thread()
@@ -297,6 +991,32 @@ def _inspection_curve(app, object_id):
     if not isinstance(obj.Geometry,r3.Curve) or not obj.Geometry.IsValid:
         raise ValueError('curve_required')
     return obj.Geometry
+
+
+def curve_detail_page(app, workflow, object_id, page_kind, start, limit, revision_token=None):
+    """SDK curve getter glue; Rust owns pagination, byte budget and revision pinning."""
+    import hashlib
+    curve = _inspection_curve(app, object_id)
+    nurbs = curve.ToNurbsCurve()
+    if nurbs is None:
+        raise ValueError('curve_nurbs_unavailable')
+    image = app.model.file.Encode()
+    fingerprint = hashlib.sha256(image.encode('ascii')).hexdigest()
+    payload = dict(
+        op='curve_detail_page',
+        object_id=object_id,
+        degree=int(nurbs.Degree),
+        closed=bool(nurbs.IsClosed),
+        control_points=[[p.X, p.Y, p.Z, p.W] for p in nurbs.Points],
+        knots=list(nurbs.Knots),
+        page_kind=page_kind,
+        start=start,
+        limit=limit,
+        document_fingerprint=fingerprint,
+    )
+    if revision_token is not None:
+        payload['revision_token'] = revision_token
+    return workflow._exchange(payload)
 
 
 def sample_curve(app, object_id, sample_count, from_fraction, to_fraction):
@@ -342,6 +1062,108 @@ def compare_curves_approx(app, workflow, left, right, sample_count):
     summary=workflow._exchange(dict(op='curve_comparison_summary',forward=distances[0],reverse=distances[1]))
     return dict(summary,available=True,left=left,right=right,units=app.model.unit_system(),
         control_point_counts=[len(c.ToNurbsCurve().Points) for c in curves],geometry_changed=False)
+
+
+def _single_untrimmed_surface_snapshot(app, object_id):
+    """SDK-only lookup and single-untrimmed gate; returns (surface, domain_u, domain_v)."""
+    import rhino3dm as r3
+    ai_assistant.WorkflowSession._main_thread()
+    obj = app.model.file.Objects.FindId(object_id)
+    if obj is None:
+        raise ValueError('object_not_found')
+    geom = obj.Geometry
+    if geom is None or not geom.IsValid:
+        raise ValueError('invalid_geometry')
+    if isinstance(geom, r3.Brep):
+        if len(geom.Faces) != 1 or not geom.IsSurface:
+            raise ValueError('requires_single_untrimmed_surface')
+        surface = geom.Faces[0]
+        source = surface.UnderlyingSurface()
+    elif isinstance(geom, (r3.Surface, r3.Extrusion)):
+        surface = geom
+        source = geom
+    else:
+        raise ValueError('requires_single_untrimmed_surface')
+    du, dv = source.Domain(0), source.Domain(1)
+    return surface, [float(du.T0), float(du.T1)], [float(dv.T0), float(dv.T1)]
+
+
+def sample_surface(app, workflow, document_session, object_id, uv_pairs):
+    """Host glue for `narwhal_surface_samples`: SDK lookup + native pure_core evaluation.
+    Rust owns argument validation, domain mapping, unit tangents, and result assembly."""
+    from . import native_nearest
+    ai_assistant.WorkflowSession._main_thread()
+    before_ctx = context(app, document_session) if document_session is not None else None
+    surface, domain_u, domain_v = _single_untrimmed_surface_snapshot(app, object_id)
+    plan = workflow._exchange(dict(
+        op='surface_sample_plan',
+        arguments=dict(object_id=object_id, uv_pairs=uv_pairs),
+        domain_u=domain_u,
+        domain_v=domain_v,
+    ))
+    raw_samples = native_nearest.surface_samples_v1(surface, plan['raw_uvs'])
+    if before_ctx is not None and context(app, document_session) != before_ctx:
+        raise ValueError('surface_sample_context_stale')
+    return workflow._exchange(dict(
+        op='surface_samples_assemble',
+        object_id=object_id,
+        domain_u=domain_u,
+        domain_v=domain_v,
+        normalized_uvs=plan['normalized_uvs'],
+        raw_samples=raw_samples,
+        units=app.model.unit_system(),
+    ))
+
+
+def loft_input_report(app, workflow, document_session, sections, sample_count=16):
+    """Compose existing SDK curve inspection/sample getters; Rust builds the report."""
+    import rhino3dm as r3
+    ai_assistant.WorkflowSession._main_thread()
+    before = context(app, document_session)
+    observations = []
+    for oid in sections:
+        obj = app.model.file.Objects.FindId(oid)
+        if obj is None:
+            observations.append(dict(object_id=oid, found=False))
+            continue
+        geom = obj.Geometry
+        is_mesh = isinstance(geom, r3.Mesh)
+        is_curve = isinstance(geom, r3.Curve) and bool(geom.IsValid)
+        if not is_curve:
+            observations.append(dict(
+                object_id=oid, found=True, proxy_only=is_mesh,
+                geometry_type=type(geom).__name__, is_curve=False,
+                valid=bool(geom is not None and geom.IsValid),
+            ))
+            continue
+        inspected = inspect_object(app, oid, surface_net=False)
+        sampled = sample_curve(app, oid, sample_count, 0.0, 1.0)
+        nurbs_info = inspected.get('nurbs') or {}
+        detail_unavailable = not nurbs_info.get('available', True)
+        observations.append(dict(
+            object_id=oid,
+            found=True,
+            proxy_only=False,
+            geometry_type=inspected.get('type'),
+            is_curve=True,
+            valid=bool(inspected.get('valid', False)),
+            closed=bool(sampled['closed']),
+            planar=bool(sampled['planar']),
+            degree=int(sampled['degree']),
+            control_point_count=int(sampled['control_point_count']),
+            detail_unavailable=detail_unavailable,
+            detail_unavailable_reason=(nurbs_info.get('code') if detail_unavailable else None),
+            samples=[dict(fraction=row[0], point=row[1], tangent=row[2]) for row in sampled['samples']],
+        ))
+    after = context(app, document_session)
+    return workflow._exchange(dict(
+        op='loft_input_report',
+        sections=list(sections),
+        sample_count=sample_count,
+        before=before,
+        after=after,
+        observations=observations,
+    ))
 
 
 def export_with_local_destination(app, workflow, token, call_id, document_session, scope_check, *, external=False):
@@ -462,6 +1284,97 @@ def frame_objects(app, workflow, object_ids, view_direction=None):
                     view_direction=view_direction)
 
 
+def select_objects(app, workflow, mode, object_ids, expected_selection_ids, expected_selection_token=None):
+    """Minimal host selection-only adapter; Rust owns schema, guard and set policy.
+
+    Python is unavoidable here for Blender/rhino3dm selection and display getters.
+    Never expands groups, never moves camera/view framing, never mutates geometry or Undo.
+    """
+    import itertools
+    import bpy
+    from . import bridge, ui
+    from .automation_tools import MAX_SCAN, MAX_SELECTION, NIL_UUID
+    ai_assistant.WorkflowSession._main_thread()
+    model = app.model
+    objects_table = model.file.Objects
+    if len(objects_table) > MAX_SCAN:
+        raise ValueError('scan_limit')
+    selected = list(itertools.islice(app.ctx.selected_objects(), MAX_SELECTION + 1))
+    truncated = len(selected) > MAX_SELECTION
+    sel_names = [ob.name for ob in selected[:MAX_SELECTION]]
+    if any(type(name) is not str for name in sel_names):
+        raise ValueError('selection_unavailable')
+    wanted_names = set(sel_names)
+    found_by_name = {}
+    if wanted_names:
+        for obj in itertools.islice(objects_table, MAX_SCAN):
+            oid = str(obj.Attributes.Id).lower()
+            bname = model.blender_name_for(oid) or obj.Attributes.Name or ''
+            if bname not in wanted_names:
+                continue
+            if bname in found_by_name:
+                raise ValueError('selection_unavailable')
+            found_by_name[bname] = oid
+        if wanted_names != set(found_by_name):
+            raise ValueError('selection_unavailable')
+    current_ids = [found_by_name[n] for n in dict.fromkeys(sel_names)]
+    layers_table = model.file.Layers
+    candidates = []
+    for oid in object_ids:
+        obj = objects_table.FindId(oid)
+        layer_id = None
+        if obj is not None:
+            idx = int(obj.Attributes.LayerIndex)
+            if 0 <= idx < len(layers_table):
+                layer_id = str(layers_table[idx].Id)
+        bname = model.blender_name_for(str(obj.Attributes.Id).lower()) if obj is not None else None
+        display = bpy.data.objects.get(bname) if bname else None
+        mode_text = '' if obj is None else str(obj.Attributes.Mode)
+        candidates.append(dict(
+            requested_id=oid,
+            object_id=None if obj is None else str(obj.Attributes.Id),
+            layer_id=layer_id,
+            hidden=False if obj is None else (not bool(obj.Attributes.Visible) or mode_text.endswith('Hidden')),
+            locked=False if obj is None else mode_text.endswith('Locked'),
+            display_present=display is not None,
+            display_visible=bool(bridge.display_visible(display)) if display is not None else False,
+        ))
+    layers = []
+    for layer in layers_table:
+        parent = str(layer.ParentLayerId)
+        layers.append(dict(
+            id=str(layer.Id),
+            parent_id=None if parent == NIL_UUID else parent,
+            visible=bool(layer.Visible),
+            locked=bool(layer.Locked),
+        ))
+    try:
+        plan = workflow._exchange(dict(
+            op='plan_selection',
+            mode=mode,
+            object_ids=object_ids,
+            expected_selection_ids=expected_selection_ids,
+            expected_selection_token=expected_selection_token,
+            current_selection_ids=current_ids,
+            current_selection_truncated=truncated,
+            current_selection_token=None,
+            candidates=candidates,
+            layers=layers,
+        ))
+    except ai_assistant.WorkflowUnavailable as exc:
+        code = exc.args[0] if exc.args and type(exc.args[0]) is str else 'selection_unavailable'
+        raise ValueError(code) from None
+    target_names = [model.blender_name_for(oid.lower()) for oid in plan['selected_ids']]
+    if any(not name for name in target_names):
+        raise ValueError('display_unavailable')
+    app.ctx.select_by_names(target_names, already_expanded=True)
+    if not bpy.app.background and ui.app_state is app:
+        area = ui.active_pane_area()
+        if area is not None:
+            area.tag_redraw()
+    return plan
+
+
 def capture_view(app):
     """SDK-only cropped active-pane capture. Native consent precedes this call."""
     import bpy
@@ -519,6 +1432,79 @@ def measure_objects(app, left, right):
     return dict(available=True, left=left, right=right, distance=distance,
                 units=app.model.unit_system(), within_tolerance=distance <= app.model.absolute_tolerance(),
                 method='occt_exact_shape_distance', unified_solid_verified=False)
+
+
+def clearance_report(app, workflow, document_session, pairs, threshold, *, scope_check=None):
+    """Narrow host glue composing existing measure_objects; Rust owns all policy."""
+    from . import bridge
+    import rhino3dm as r3
+    ai_assistant.WorkflowSession._main_thread()
+    if scope_check is not None:
+        scope_check()
+    before_ctx = context(app, document_session)
+    seen = set()
+    admissions = []
+    for pair in pairs:
+        for oid in (pair['left'], pair['right']):
+            key = oid.lower()
+            if key in seen:
+                continue
+            seen.add(key)
+            obj = app.model.file.Objects.FindId(oid)
+            is_mesh = bool(obj is not None and isinstance(obj.Geometry, r3.Mesh))
+            has_exact = bool(obj is not None and not is_mesh and bridge._occt_operand(obj.Geometry) is not None)
+            admissions.append(dict(
+                object_id=oid, exists=obj is not None, is_mesh=is_mesh, has_exact_shape=has_exact,
+            ))
+    try:
+        workflow._exchange(dict(
+            op='clearance_report_admit', pairs=pairs, threshold=threshold, admissions=admissions,
+        ))
+    except ai_assistant.WorkflowUnavailable as exc:
+        code = exc.args[0] if exc.args else 'exact_measurement_unavailable'
+        return dict(available=False, complete=False, incomplete=False, code=code, geometry_changed=False)
+    measurements = []
+    for pair in pairs:
+        if scope_check is not None:
+            scope_check()
+        try:
+            row = measure_objects(app, pair['left'], pair['right'])
+        except Exception:
+            row = dict(available=False, code='exact_distance_failed')
+        if row.get('available'):
+            measurements.append(dict(
+                left=pair['left'], right=pair['right'], available=True,
+                distance=row['distance'], within_tolerance=row.get('within_tolerance'), code=None,
+            ))
+        else:
+            measurements.append(dict(
+                left=pair['left'], right=pair['right'], available=False,
+                distance=None, within_tolerance=None, code=row.get('code') or 'exact_distance_failed',
+            ))
+    if scope_check is not None:
+        scope_check()
+    after_ctx = context(app, document_session)
+    try:
+        return workflow._exchange(dict(
+            op='clearance_report',
+            pairs=pairs,
+            threshold=threshold,
+            units=before_ctx['units'],
+            admissions=admissions,
+            measurements=measurements,
+            before_context=dict(
+                document_session=before_ctx['document_session'],
+                fingerprint=before_ctx['fingerprint'],
+            ),
+            after_context=dict(
+                document_session=after_ctx['document_session'],
+                fingerprint=after_ctx['fingerprint'],
+            ),
+            cancelled=False,
+        ))
+    except ai_assistant.WorkflowUnavailable as exc:
+        code = exc.args[0] if exc.args else 'exact_measurement_unavailable'
+        return dict(available=False, complete=False, incomplete=False, code=code, geometry_changed=False)
 
 
 def _construct(action, resolve, tolerance=1e-6):
@@ -924,8 +1910,10 @@ def publish_steps(app, workflow, descriptor, document_session, scope_check):
     ai_assistant.WorkflowSession._main_thread()
     ticket = descriptor['ticket']
     scope_check()
-    consumed = workflow.modeling_exchange('consume_modeling', document_session,
-                                         ticket=ticket, current=context(app, document_session))
+    consume_fields = dict(ticket=ticket, current=context(app, document_session))
+    if 'constraints' in descriptor:
+        consume_fields['constraints'] = descriptor['constraints']
+    consumed = workflow.modeling_exchange('consume_modeling', document_session, **consume_fields)
     if consumed['status'] != 'modeling_consumed':
         raise ai_assistant.WorkflowUnavailable('modeling_approval_required')
     batch = consumed['batch']
@@ -939,7 +1927,8 @@ def publish_steps(app, workflow, descriptor, document_session, scope_check):
             workflow.modeling_exchange('modeling_publication', document_session, ticket=ticket, output=output, is_error=False)
         except Exception:
             workflow.modeling_exchange('modeling_publication', document_session, ticket=ticket,
-                output=dict(code='undo_outcome_unknown', applied=None, retry_safe=False), is_error=True)
+                output=dict(code='undo_outcome_unknown', phase='undo', applied=None,
+                            rollback_confirmed=False, retry_safe=False), is_error=True)
         return workflow.modeling_exchange('modeling_result', document_session, ticket=ticket)['result']
     if batch['steps'][0]['action']['op'] == 'create_layer':
         return (yield from _publish_create_layer(
@@ -1036,6 +2025,12 @@ def publish_steps(app, workflow, descriptor, document_session, scope_check):
                 attribute_changes[step['id']] = changes
             geom = _construct(action, resolve, expected['tolerance'])
             facts[step['id']] = inspect_geometry(geom, expected['tolerance'])
+            if action['op'] == 'boolean' and action['kind'] == 'difference':
+                left_id = action['left']
+                left_fact = facts.get(left_id) or inspect_geometry(resolve(left_id), expected['tolerance'])
+                facts[step['id']]['source_volume'] = left_fact['volume']
+                workflow._exchange(dict(op='check_modeling_step', batch=batch,
+                    step_id=step['id'], fact=facts[step['id']], tolerance=expected['tolerance']))
             if step['action']['op'] in ('circle', 'curve', 'nurbs') and step['action'].get('closed', True):
                 if not facts[step['id']].get('closed'):
                     raise ValueError('closed_curve_required')
@@ -1142,8 +2137,13 @@ def publish_steps(app, workflow, descriptor, document_session, scope_check):
         output = dict(applied=True, label=batch['label'], objects=output_objects,
                       units=expected['units'], undo='AI ' + batch['label'], undo_serial=serial,
                       assembly=len(output_objects) > 1, visual_quality_evaluated=False)
-        workflow._exchange(dict(op='check_modeling_receipt', batch=batch, output=output,
-                                        tolerance=expected['tolerance'], require_planar=consumed['require_planar']))
+        if 'derivation' in consumed:
+            output['derivation'] = consumed['derivation']
+        receipt_check = dict(op='check_modeling_receipt', batch=batch, output=output,
+                             tolerance=expected['tolerance'], require_planar=consumed['require_planar'])
+        if consumed.get('constraints') is not None:
+            receipt_check['constraints'] = consumed['constraints']
+        workflow._exchange(receipt_check)
         try:
             ctx.undo.end()
         except Exception:
@@ -1162,20 +2162,35 @@ def publish_steps(app, workflow, descriptor, document_session, scope_check):
                         'replacement_unavailable', 'replacement_changed', 'target_layer_unavailable', 'object_name_collision',
                         'modeling_context_stale', 'modeling_context_changed', 'modeling_document_changed',
             'solid_validation_failed', 'exact_geometry_required',
-            'join_connected_group_required', 'cap_planar_closure_refused') else 'exact_operation_or_publication_failed'
+            'join_connected_group_required', 'cap_planar_closure_refused',
+            'constraint_solid_unmet', 'constraint_airtight_unmet',
+            'constraint_curve_closure_unmet', 'constraint_curve_degree_unmet',
+            'constraint_dimensions_unmet', 'constraint_receipt_missing_step',
+            'constraint_target_not_published', 'constraint_envelope_changed',
+            'constraint_unavailable_minimum_wall_thickness',
+            'constraint_unavailable_aesthetic', 'constraint_unavailable_global_continuity',
+            'unknown_constraint_check',
+            'absent_subtraction_not_reported_as_hole',
+            'subtraction_evidence_unavailable') else 'exact_operation_or_publication_failed'
         from .display_prepare import DisplayPreparationError
         if isinstance(failure, DisplayPreparationError):
             # Stable refusal codes, not worker stderr/paths, may reach the provider.
-            reason = str(failure).split(':', 1)[0]
+            candidate = str(failure).split(':', 1)[0]
+            reason = (candidate if candidate and len(candidate) <= 96
+                      and all(c.isascii() and (c.isalnum() or c in '_-') for c in candidate)
+                      else 'display_preparation_failed')
         unchanged = False
         if code == 'modeling_display_preparation_failed' and not serial:
             # No publication has begun. In particular, never run tag-based rollback
             # against historical objects whose persisted ticket tags may coincide.
             unchanged = (ctx._same_publication_document(baseline, model.snapshot())
                          if model.file is file else file.Encode() == baseline_encoded)
-            output = dict(code=code, reason=reason, failed_step=active_step,
+            guidance = ('Display preparation stopped before publication; inspect current objects. Never replay this ticket.'
+                        if unchanged else
+                        'Rollback is unconfirmed and document state is unknown; inspect current objects before taking any action. Never replay this ticket.')
+            output = dict(code=code, reason=reason, phase='display_preparing', failed_step=active_step,
                           applied=False if unchanged else None, rollback_confirmed=unchanged,
-                          retry_safe=False, guidance='Display preparation stopped before publication; inspect current objects. Never replay this ticket.')
+                          retry_safe=False, guidance=guidance)
             workflow.modeling_exchange('modeling_publication', document_session, ticket=ticket, output=output, is_error=True)
             return workflow.modeling_exchange('modeling_result', document_session, ticket=ticket)['result']
         try:
@@ -1229,9 +2244,15 @@ def publish_steps(app, workflow, descriptor, document_session, scope_check):
                 ctx.undo.abandon()
             else:
                 ctx.undo.end()
-        output = dict(code=code, reason=reason, failed_step=active_step, applied=False if unchanged else None,
-                      rollback_confirmed=unchanged, retry_safe=False,
-                      guidance='Inspect current objects, then submit a corrected new batch with new call IDs. Never replay this ticket.')
+        phase = ('preparing' if code == 'modeling_preparation_failed'
+                 else 'display_preparing' if code == 'modeling_display_preparation_failed'
+                 else 'publishing')
+        guidance = ('Inspect current objects, then submit a corrected new batch with new call IDs. Never replay this ticket.'
+                    if unchanged else
+                    'Rollback is unconfirmed and document state is unknown; inspect current objects before taking any action. Never replay this ticket.')
+        output = dict(code=code, reason=reason, phase=phase, failed_step=active_step,
+                      applied=False if unchanged else None, rollback_confirmed=unchanged,
+                      retry_safe=False, guidance=guidance)
         workflow.modeling_exchange('modeling_publication', document_session, ticket=ticket, output=output, is_error=True)
     finally:
         if ctx._make_display_object is tracked_display:

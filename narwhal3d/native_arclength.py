@@ -25,7 +25,28 @@ OUTSIDE = 2
 _lock = threading.Lock()
 _signature = None
 _binding = None
+_length_binding = None
 _native_calls = 0
+_LENGTH_REASONS = {
+    -10: "invalid order or control point count",
+    -11: "invalid knot vector length",
+    -12: "non-finite knot",
+    -13: "non-monotone knots",
+    -14: "excessive knot multiplicity",
+    -15: "non-finite control point",
+    -16: "non-positive weight",
+    -17: "degenerate domain",
+    -18: "non-finite derivative",
+    -19: "non-finite arc length",
+}
+
+
+def _nurbs_data():
+    try:
+        from . import nurbs_data
+    except ImportError:          # loaded standalone (tests / probes)
+        import nurbs_data
+    return nurbs_data
 _D = ctypes.POINTER(ctypes.c_double)
 
 
@@ -44,7 +65,7 @@ def _library_name():
 
 
 def _arclength_binding():
-    global _signature, _binding
+    global _signature, _binding, _length_binding
     explicit = os.environ.get(_ENV)
     signature = explicit or "<packaged>"
     if _signature == signature and _binding is not None:
@@ -55,7 +76,9 @@ def _arclength_binding():
         packaged = Path(__file__).resolve().parent / "native" / _library_name()
         path = Path(explicit).expanduser() if explicit else packaged
         try:
-            fn = ctypes.CDLL(str(path)).narwhal_pure_core_parameters_at_lengths_record
+            lib = ctypes.CDLL(str(path))
+            fn = lib.narwhal_pure_core_parameters_at_lengths_record
+            lfn = lib.narwhal_pure_core_nurbs_length_sum
         except (AttributeError, OSError) as exc:
             raise NativeArcLengthError(f"pure-core arc-length export unavailable at {path}: {exc}") from exc
         fn.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_double, ctypes.c_double,
@@ -63,8 +86,45 @@ def _arclength_binding():
                        _D, _D, ctypes.c_size_t, ctypes.c_double,
                        _D, ctypes.c_size_t, _D, ctypes.POINTER(ctypes.c_ubyte)]
         fn.restype = ctypes.c_int32
-        _signature, _binding = signature, fn
+        _Z = ctypes.POINTER(ctypes.c_size_t)
+        lfn.argtypes = [ctypes.c_size_t, _Z, _Z, _D, ctypes.c_size_t,
+                        _Z, _D, ctypes.c_size_t, ctypes.POINTER(ctypes.c_ubyte), _D]
+        lfn.restype = ctypes.c_int32
+        _signature, _binding, _length_binding = signature, fn, lfn
         return fn
+
+
+def nurbs_length(curves):
+    """Exact arc length (or PolyCurve sum) of NURBS curve(s) via required Rust export."""
+    _arclength_binding()
+    items = (curves,) if hasattr(curves, "Knots") else tuple(curves)
+    if not items:
+        raise ArcLengthRefused("empty polycurve")
+    nd = _nurbs_data()
+    n = len(items)
+    orders, k_counts, cv_counts = (ctypes.c_size_t * n)(), (ctypes.c_size_t * n)(), (ctypes.c_size_t * n)()
+    rats = (ctypes.c_ubyte * n)()
+    knots, cvs = array.array("d"), array.array("d")
+    for i, curve in enumerate(items):
+        try:
+            order, rational, k, c = nd.arrays(curve)
+        except Exception as exc:  # noqa: BLE001
+            raise ArcLengthRefused(str(exc) or type(exc).__name__) from exc
+        if len(c) % 4 != 0:
+            raise ArcLengthRefused(_LENGTH_REASONS[-10])
+        orders[i], k_counts[i], cv_counts[i], rats[i] = int(order), len(k), len(c) // 4, int(bool(rational))
+        knots.extend(k)
+        cvs.extend(c)
+    c_knots = (ctypes.c_double * len(knots)).from_buffer(knots) if knots else None
+    c_cvs = (ctypes.c_double * len(cvs)).from_buffer(cvs) if cvs else None
+    out = ctypes.c_double(0.0)
+    code = _length_binding(n, orders, k_counts, c_knots, len(knots),
+                           cv_counts, c_cvs, len(cvs) // 4, rats, ctypes.byref(out))
+    if code == 0:
+        return float(out.value)
+    if code in _LENGTH_REASONS:
+        raise ArcLengthRefused(_LENGTH_REASONS[code])
+    raise NativeArcLengthError(f"pure-core curve length protocol error ({code})")
 
 
 def available():

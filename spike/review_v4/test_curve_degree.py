@@ -16,6 +16,7 @@ sys.modules["narwhal3d"] = pkg
 commands = importlib.import_module("narwhal3d.commands")
 cplane = importlib.import_module("narwhal3d.cplane")
 preview = importlib.import_module("narwhal3d.preview")
+native_preview = importlib.import_module("narwhal3d.native_preview")
 
 class Context:
     def __init__(self, plane): self.plane, self.geometry = plane, []
@@ -81,8 +82,9 @@ class DegreeTests(unittest.TestCase):
             self.assertFalse(ctx.geometry)
 
     def test_preview_and_memory_mutations_fail(self):
-        original = preview.control_point_curve_polyline
-        with patch.object(preview, "control_point_curve_polyline", side_effect=lambda control, **kw: original(control, max_degree=3)):
+        # The Curve preview is the native packet since #733 (ad2e5bdd); force it cubic.
+        original = native_preview.curve_packet
+        with patch.object(native_preview, "curve_packet", side_effect=lambda args, cursor, degree, *rest: original(args, cursor, 3, *rest)):
             result = unittest.TestResult(); DegreeTests("test_both_degrees_and_preview_in_three_planes").run(result)
             self.assertFalse(result.wasSuccessful())
         with patch.object(commands.CurveCmd, "_recorded", commands.Command._recorded):

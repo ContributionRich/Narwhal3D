@@ -1,6 +1,6 @@
 //! Fixed C-ABI witness execution. All control, relocation and validation is Rust.
 //! The catalog contains only finite calls/answers, not Python source, AST or bytecode.
-const CATALOG_SHA: &str = "eca975579daeea21538aefe08afdc06a199ddf79019a004830d1f8e32af4b39c";
+const CATALOG_SHA: &str = "bc3593f4c1749d3a55f46b5e321847f45d2cb8c907ca7869b99ff19c5da1edde";
 use crate::{seq, sha, strings};
 use serde_json::{json, Value};
 use std::{

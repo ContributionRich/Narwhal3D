@@ -17,6 +17,7 @@ pub mod pack;
 pub mod payload;
 #[cfg(test)]
 mod payload_tests;
+pub mod portable_exe_orchestration;
 #[cfg(any(windows, test))]
 mod shortcut;
 pub mod update;
