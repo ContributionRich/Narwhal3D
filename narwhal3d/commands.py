@@ -2348,27 +2348,53 @@ class _StickySizeMixin:
             cls._sticky_values = dict(cls._sticky_defaults)
         return cls._sticky_values
 
-    def _sticky_on(self):
+    def _sticky_key(self):
+        """The `_sticky_defaults` key whose default the CURRENT step shows, or None.
+
+        Normally that is the step's own index, while the step is the command's own. A
+        primitive construction mode (2Point, FitPoints, AroundCurve, Orientation, ...)
+        moves the height / radius DISTANCE step to another index; that step keeps its
+        ROLE, so it keeps the role's default (BH-0011: Enter there cancelled the whole
+        command, MEASURED, while the reference prompt shows and accepts the default)."""
         idx = self.step_index
-        return (self.pending_option is None and idx in self._sticky_defaults
-                and idx < len(self.steps) and idx < len(type(self).steps)
-                and self.steps[idx] == type(self).steps[idx]
-                and not getattr(self, "_points_mode", None)
-                and not getattr(self, "_tangent", False))
+        cls = type(self)
+        if (self.pending_option is not None or getattr(self, "_tangent", False)
+                or idx >= len(self.steps)):
+            return None
+        if not getattr(self, "_points_mode", None):
+            if (idx in self._sticky_defaults and idx < len(cls.steps)
+                    and self.steps[idx] == cls.steps[idx]):
+                return idx
+            return None
+        if self.steps[idx][1] != DISTANCE:
+            return None
+        has_height = getattr(self, "_has_height", lambda: False)()
+        if has_height and idx == getattr(self, "_height_step_index", -1):
+            key = getattr(cls, "_height_step_index", -1)
+        elif idx == getattr(self, "_size_step_index", -1):
+            key = getattr(cls, "_size_step_index", -1)
+        else:
+            return None
+        return key if key in self._sticky_defaults else None
+
+    def _sticky_on(self):
+        return self._sticky_key() is not None
 
     @property
     def prompt(self):
         base = super().prompt
-        if self._sticky_on():
+        key = self._sticky_key()
+        if key is not None:
             label = self.steps[self.step_index][0][:-1]
             if base.startswith(label):
-                value = self._sticky_store()[self.step_index]
+                value = self._sticky_store()[key]
                 return f"{label} <{value:.3f}>" + base[len(label):]
         return base
 
     def _enter_default(self, ctx):
-        if self._sticky_on():
-            return float(self._sticky_store()[self.step_index])
+        key = self._sticky_key()
+        if key is not None:
+            return float(self._sticky_store()[key])
         return super()._enter_default(ctx)
 
     def _feed(self, text, ctx):
