@@ -207,6 +207,13 @@ def run_cases():
     check(centre(ctx, "Circle1") == (7.0, 0.0, 0.0) and centre(ctx, "Circle2") == (10.0, 0.0, 0.0),
           "J: a selected set (no typing) is unchanged behaviour")
 
+    print("K: a typed set is not left selected for the next command")
+    ctx = two_circles()
+    msgs = drive(ctx, "area", ["Circle1", ""])
+    check(msgs[-1][1] and "Area =" in str(msgs[-1][0]), "K: Area measured the typed Circle1",
+          msgs[-1])
+    check(ctx.sel == [], "K: Area Circle1 leaves nothing selected (gate 32 addon_e2e)", ctx.sel)
+
 
 def mutations():
     """Each mutant removes one half of the shared resolution and must go RED."""
@@ -215,6 +222,7 @@ def mutations():
     mutants = {
         "no typed-set selection": ("_hold_typed_set", lambda self, typed, ctx: None),
         "no unknown-name refusal": ("_refuse_unknown_names", lambda self, typed, ctx: None),
+        "no typed-set release": ("_release_typed_set", lambda self, ctx: None),
     }
     ok = True
     for label, (attr, fake) in mutants.items():

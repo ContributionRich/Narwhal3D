@@ -76,10 +76,59 @@ pub fn lookup(db: &Database, family: &str) -> Option<PathBuf> {
             })
         })
         .or_else(|| db.faces().next().map(|face| face.id))?;
+    let id = prefer_static(db, id);
     match &db.face(id)?.source {
         Source::File(path) => Some(path.clone()),
         _ => None,
     }
+}
+
+/// True when the sfnt face at `index` in `data` carries an `fvar` table.
+fn is_variable(data: &[u8], index: u32) -> bool {
+    let be32 = |at: usize| -> Option<u32> {
+        data.get(at..at + 4)
+            .map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]))
+    };
+    let start = if data.get(0..4) == Some(b"ttcf") {
+        match be32(12 + 4 * index as usize) {
+            Some(offset) => offset as usize,
+            None => return false,
+        }
+    } else {
+        0
+    };
+    let Some(count) = data
+        .get(start + 4..start + 6)
+        .map(|b| u16::from_be_bytes([b[0], b[1]]))
+    else {
+        return false;
+    };
+    (0..count as usize).any(|i| data.get(start + 12 + 16 * i..start + 16 + 16 * i) == Some(b"fvar"))
+}
+
+/// Among faces equal to `id` in family, weight, style and stretch, the first static
+/// (non-variable) one, else `id`. fontconfig resolves a plain family request to the
+/// static Regular file when a variable-weight file of the same family is also
+/// installed (MEASURED on Fedora: `fc-match "Noto Sans"` -> NotoSans-Regular.ttf, not
+/// NotoSans[wght].ttf); their outlines differ, so drawn text would change otherwise.
+fn prefer_static(db: &Database, id: fontdb::ID) -> fontdb::ID {
+    let Some(chosen) = db.face(id) else {
+        return id;
+    };
+    let variable = |id| db.with_face_data(id, is_variable).unwrap_or(false);
+    if !variable(id) {
+        return id;
+    }
+    db.faces()
+        .filter(|face| {
+            face.families.first() == chosen.families.first()
+                && face.weight == chosen.weight
+                && face.style == chosen.style
+                && face.stretch == chosen.stretch
+        })
+        .map(|face| face.id)
+        .find(|&candidate| !variable(candidate))
+        .unwrap_or(id)
 }
 
 pub fn system_lookup(family: &str) -> Option<PathBuf> {
@@ -135,6 +184,57 @@ mod tests {
         assert!(lookup(&db, "No Such Family 1234").is_some_and(|p| copies.contains(&p)));
         let empty = db_with(&dir.join("absent"));
         assert_eq!(lookup(&empty, &picked[0].0), None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_static_face_is_preferred_over_a_variable_one() {
+        // Real system files: a variable face and a static face of the same family.
+        let db = system();
+        let pair = db.faces().filter(|f| f.index == 0).find_map(|var| {
+            if !db.with_face_data(var.id, is_variable)? {
+                return None;
+            }
+            let fixed = db.faces().find(|f| {
+                f.index == 0
+                    && f.families.first() == var.families.first()
+                    && f.weight == var.weight
+                    && f.style == var.style
+                    && f.stretch == var.stretch
+                    && !db.with_face_data(f.id, is_variable).unwrap_or(true)
+            })?;
+            Some((
+                var.source.clone(),
+                fixed.source.clone(),
+                var.families[0].0.clone(),
+            ))
+        });
+        let Some((Source::File(var), Source::File(fixed), family)) = pair else {
+            eprintln!("no variable/static pair installed here; check not applicable");
+            return;
+        };
+        let dir = std::env::temp_dir().join(format!("nw-fonts-var-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // The variable face is loaded first, so a plain first-match query picks it.
+        let var_copy = dir.join(format!("0-{}", var.file_name().unwrap().to_string_lossy()));
+        let fixed_copy = dir.join(format!(
+            "1-{}",
+            fixed.file_name().unwrap().to_string_lossy()
+        ));
+        std::fs::copy(&var, &var_copy).unwrap();
+        std::fs::copy(&fixed, &fixed_copy).unwrap();
+        let mut db = Database::new();
+        db.load_font_file(&var_copy).unwrap();
+        db.load_font_file(&fixed_copy).unwrap();
+        assert_eq!(lookup(&db, &family), Some(fixed_copy.clone()), "{family}");
+        std::fs::remove_file(&fixed_copy).unwrap();
+        let db = db_with(&dir);
+        assert_eq!(
+            lookup(&db, &family),
+            Some(var_copy),
+            "variable-only stays found"
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

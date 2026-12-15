@@ -18,6 +18,17 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def compact_closure():
+    """native_document_observer.compact_sources for this source tree."""
+    import sys
+    sys.path.insert(0, str(ROOT))
+    try:
+        from narwhal3d.native_document_observer import compact_sources
+    finally:
+        sys.path.remove(str(ROOT))
+    return compact_sources(ROOT)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--blender", required=True)
@@ -56,6 +67,12 @@ def main():
         # application must NOT need the optional AI workflow library.
         for component in ("application-core", "document-core", "document-observer"):
             shutil.copytree(ROOT / "artifacts" / component, root / "artifacts" / component)
+        # The default Linux compact witness admission hashes this source closure
+        # against the staged proof (b3bd0f34); a source tree carries it, so the
+        # private copy does too (no new allowance).
+        for relative in compact_closure():
+            (root / relative).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(ROOT / relative, root / relative)
         (root / "spike").mkdir()
         shutil.copy2(ROOT / "spike/test_join_surface_command.py", root / "spike")
         target = root / "narwhal3d/commands.py"

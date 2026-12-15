@@ -2176,7 +2176,23 @@ class NarwhalModel:
     def recipes_embedded(self):
         """A .3dm leaves this process, so every `native_master_ref` recipe carries its
         exact bytes for the write (another reader has no master registry), then reverts."""
-        from . import kernel
+        try:
+            from . import kernel
+        except ImportError:  # direct file-path loading, without a package
+            kernel = _loaded_kernel()
+        if kernel is None:
+            # No kernel in this process (direct file-path loading): no ref bytes can be
+            # registered, so a ref recipe here is unresolvable. Refuse it by name; a
+            # document without refs has nothing to embed.
+            for file_object in self.file.Objects:
+                getter = getattr(file_object.Geometry, "GetUserString", None)
+                raw = getter("Narwhal3D:Recipe") if callable(getter) else None
+                if raw and "native_master_ref" in raw:
+                    raise RuntimeError(
+                        "native_master_ref recipe cannot be embedded: the kernel "
+                        "holding its exact bytes is not loaded in this process")
+            yield
+            return
         restore = []
         try:
             for file_object in self.file.Objects:
