@@ -9185,7 +9185,7 @@ class OffsetSrfCmd(Command):
     at the closest point, without changing the sticky Distance. `FlipAll` flips the offset
     direction. `BothSides=Yes` offsets a single surface at both `+d` and `-d` (parameter
     policy in Rust `native_offset_shell.offset_srf_distances`); with `Solid=Yes` the two
-    exact solids are united via `bridge.boolean_occt(..., "union")` into one airtight
+    exact solids are united via `bridge.boolean_occt(..., "UNION")` into one airtight
     slab. BothSides on polysurfaces is refused by name. Declared, not built: Corner=Round,
     Loose, Tolerance."""
     name = "OffsetSrf"
@@ -9351,7 +9351,7 @@ class OffsetSrfCmd(Command):
                 try:
                     solids = [bridge.offset_surface_solid(geom, d) for d in distances]
                     if len(solids) == 2:
-                        out = bridge.boolean_occt(solids[0], solids[1], "union")
+                        out = bridge.boolean_occt(solids[0], solids[1], "UNION")
                         if out is None:
                             reason = (
                                 bridge.last_occt_decline()
