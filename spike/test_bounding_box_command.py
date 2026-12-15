@@ -594,6 +594,35 @@ class BoundingBoxCommandHostTests(unittest.TestCase):
         copy.deepcopy(self.commands.COMMANDS["undo"]).begin(ctx)
         self.assertEqual(len(ctx.model.file.Objects), 2)
 
+    def test_command_output_solids_planar_is_one_rectangle_and_line_refused(self):
+        # A flat object used to crash Output=Solids (CreateFromBox -> None -> .Transform).
+        ctx = self._make_ctx()
+        circle = self.bridge.make_circle((0.0, 0.0, 0.0), 3.0)
+        ctx.model.add_object(circle, "CircleR3", 0)
+        ctx._selected = ["CircleR3"]
+        cmd = copy.deepcopy(self.commands.COMMANDS["boundingbox"])
+        cmd.opt["CoordinateSystem"] = "CPlane"
+        cmd.opt["Output"] = "Solids"
+        msg, done = cmd.begin(ctx)
+        self.assertTrue(done)
+        self.assertIn("6 x 6 x 0", msg)
+        self.assertEqual(len(ctx.model.file.Objects), 2)
+        rect = ctx.model.file.Objects[1].Geometry
+        self.assertTrue(rect.IsClosed and rect.IsPlanar())
+        self._assert_brep_bbox(rect, (-3.0, -3.0, 0.0), (3.0, 3.0, 0.0))
+        copy.deepcopy(self.commands.COMMANDS["undo"]).begin(ctx)
+        self.assertEqual(len(ctx.model.file.Objects), 1)
+
+        line = self.bridge.make_polyline([(0.0, 0.0, 0.0), (5.0, 0.0, 0.0)], degree=1)
+        ctx.model.add_object(line, "LineX", 0)
+        ctx._selected = ["LineX"]
+        cmd = copy.deepcopy(self.commands.COMMANDS["boundingbox"])
+        cmd.opt["Output"] = "Solids"
+        msg, done = cmd.begin(ctx)
+        self.assertTrue(done)
+        self.assertIn("line or a point", msg)
+        self.assertEqual(len(ctx.model.file.Objects), 2)
+
     def test_command_output_curves_degenerate_refuses_cleanly(self):
         ctx = self._make_ctx()
         line = self.bridge.make_polyline([(0.0, 0.0, 0.0), (5.0, 0.0, 0.0)], degree=1)

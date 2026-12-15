@@ -4715,6 +4715,11 @@ def explode_brep(geom):
     k = _kernel()
     occt = _occt()
     master = k.master_of(geom)
+    if master is None and occt is not None and k.recipe_of(geom):
+        # A PRIMITIVE (recipe, no master): explode the shape its recipe rebuilds, exactly
+        # as `_subobject_source` does, so every face keeps a master + `face` recipe.
+        # Duplicating the proxy's faces left them with no provenance at all (BH-0020).
+        master = _occt_operand(geom)
     if master is not None and occt is not None:
         faces = occt.unique_faces(master)
         if len(faces) < 2:
@@ -4741,6 +4746,7 @@ def explode_brep(geom):
     for i in range(count):
         piece = faces[i].DuplicateFace(False)
         if piece is not None:
+            register_exact_output(piece)
             out.append(piece)
     return (out, "brep") if len(out) >= 2 else None
 
@@ -6030,6 +6036,34 @@ def adopt_brep(geom, tolerance=None, prebuilt=None):
     _kernel().register_master(geom, prebuilt[1])
     return True
 
+
+def register_exact_output(geom, recipe=None):
+    """THE last step of every producer of an EXACT surface/polysurface: leave `geom` with a
+    representation the exact-export gate can replay (`_occt_operand`). Returns the
+    representation left on it, or None when nothing exact could be registered (the reason
+    is in `_LAST_ADOPT`, and export refuses the object by name -- never a silent facet).
+
+    BH-0014/0020/0021/0022: Split/Trim pieces, Explode faces, OffsetSrf Solid=No and
+    Rebuild all made exact rhino3dm geometry and left it UNTAGGED, so STEP/STL/OBJ refused
+    it in-session while a save+reopen (which adopts) made it exportable. One rule now:
+
+    * a `recipe` (given here or already recorded) replays exactly -> tagged ANALYTIC;
+    * otherwise the object's OWN exact faces become its master (`adopt_brep`, the reload
+      path), so in-session state matches a reopened file. Its document form is marked
+      ``exact``: the document brep IS the geometry, not a display proxy.
+    """
+    k = _kernel()
+    if recipe is not None:
+        k.record_recipe(geom, recipe)
+    if k.master_of(geom) is not None:
+        return k.representation_of(geom)
+    if k.recipe_of(geom):
+        k.tag(geom, k.ANALYTIC)
+        return k.ANALYTIC
+    if adopt_brep(geom):
+        geom.SetUserString(k.DOCUMENT_FORM_KEY, "exact")
+        return k.ANALYTIC_MASTER
+    return None
 
 def _adoption_candidate(geom):
     """`adopt_brep`'s eligibility checks: the brep form of `geom` when it may be adopted,
@@ -7883,7 +7917,7 @@ def _piece_geometry(face, source, shrink=False):
     if geom is None:
         geom = _proxy_from_occt(face)
         k.register_master(geom, face)
-    k.record_recipe(geom, recipe)
+    register_exact_output(geom, recipe)
     frame = picture_frame(source)
     if frame is not None:
         geom.SetUserString("Narwhal3D:Picture", _picture().frame_to_json(frame))
@@ -9198,7 +9232,10 @@ def boolean_occt(geom_a, geom_b, operation):
     # save and reload. Masters are process-local on purpose; the recipe is what persists.
     ra, rb = k.recipe_of(geom_a), k.recipe_of(geom_b)
     if ra and rb:
-        k.record_recipe(proxy, {"kind": "boolean", "op": operation, "a": ra, "b": rb})
+        # The RECIPE speaks the kernel's name (INTERSECTION); recording the command's
+        # INTERSECT made every intersection unreplayable after a reload (audit gate 7).
+        k.record_recipe(proxy, {"kind": "boolean", "op": _OCCT_OPS.get(operation, operation),
+                                "a": ra, "b": rb})
     return proxy
 
 

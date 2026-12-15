@@ -143,6 +143,14 @@ def classify(geom):
     return (kind, total, planar, solid, "ANALYTIC")
 
 
+BUILT = {}  # label -> (representation, operand refusal) of a brep a row built, for gate 7
+# Outputs that are deliberately NOT exportable model geometry, each with its reason.
+PROVENANCE_EXEMPT = {
+    "make_picture": "a Picture is a reference image; adoption excludes it by design "
+                    "(`bridge._adoption_candidate`)",
+}
+
+
 def row(label, expect, build, closure="solid"):
     """Audit one solid/surface producer.
 
@@ -156,6 +164,17 @@ def row(label, expect, build, closure="solid"):
         return
     kind, total, planar, solid, verdict = classify(geom)
     ROWS.append((label, expect, kind, total, planar, solid, closure, verdict))
+    if isinstance(geom, (r3.Brep, r3.Extrusion)):
+        # Measured NOW: gate 6 later clears the process-local master registry.
+        why = bridge._occt_operand_or_reason(geom)[1]
+        recipe = kernel.recipe_of(geom)
+        if why is None and recipe and kernel.master_of(geom) is not None:
+            # The master hides a recipe that would not replay after save + reopen.
+            try:
+                bridge._occt().from_recipe(recipe)
+            except Exception as e:  # noqa: BLE001
+                why = f"its recipe does not replay ({type(e).__name__}: {str(e)[:60]})"
+        BUILT[label] = (kernel.representation_of(geom), why)
 
 
 CIRCLE = r3.Circle(5.0)
@@ -288,10 +307,23 @@ def _planar_pieces():
     return bridge.split_planar_surface(pic, [bridge.make_circle((5, 5, 0), 3.0)])
 
 
+def _loops(g):
+    # BY LOOPS, not faces: the holed piece's document brep is now a 1-face exact brep, so
+    # a face count could not tell the two pieces apart and the disk went unaudited.
+    return len(g.Faces[0].Loops) if len(g.Faces) == 1 else 1 + len(g.Faces)
+
+
 row("split_planar_surface (holed piece)", "1 planar, master",
-    lambda: max(_planar_pieces(), key=lambda g: len(g.Faces)), closure="open")
+    lambda: max(_planar_pieces(), key=_loops), closure="open")
 row("split_planar_surface (disk)", "1 planar",
-    lambda: min(_planar_pieces(), key=lambda g: len(g.Faces)), closure="open")
+    lambda: min(_planar_pieces(), key=_loops), closure="open")
+# Explode of a PRIMITIVE (recipe, no master) must keep exact provenance (BH-0020).
+row("explode_brep (box face)", "1 planar",
+    lambda: bridge.explode_brep(bridge.make_box((0, 0, 0), (2, 3, 0), 4.0))[0][0],
+    closure="open")
+row("explode_brep (cylinder wall)", "1 curved",
+    lambda: next(p for p in bridge.explode_brep(bridge.make_cylinder((0, 0, 0), 2.0, 5.0))[0]
+                 if kernel.face_summary(p)[1] == 0), closure="open")
 row("make_cylinder", "3 faces, 1 curved",
     lambda: bridge.make_cylinder((0, 0, 0), 2.0, 5.0))
 row("make_sphere", "1 curved", lambda: bridge.make_sphere((0, 0, 0), 3.0))
@@ -606,6 +638,8 @@ EXPECTED_OPEN = {
         "a picture is a planar surface",
     "split_planar_surface (holed piece)": "a trimmed planar SURFACE -- open is correct",
     "split_planar_surface (disk)": "a trimmed planar SURFACE -- open is correct",
+    "explode_brep (box face)": "one exploded face is a SURFACE -- open is correct",
+    "explode_brep (cylinder wall)": "one exploded face is a SURFACE -- open is correct",
     "make_planar_srf (square with a round hole)":
         "a planar surface is intentionally open",
     "make_edge_srf (two arcs + two lines)":
@@ -1265,6 +1299,37 @@ else:
     print("      reload, exactly, and anything unrebuildable is demoted honestly.")
 print("=" * 116)
 
+# ==========================================================================
+# GATE 7 -- PROVENANCE: can every exact producer's output be EXPORTED in-session?
+#
+# BH-0014/0020/0021/0022: Split pieces, Explode faces, OffsetSrf and Rebuild built exact
+# geometry with NO tag and NO master, so STEP/STL/OBJ refused it until a save+reopen
+# adopted it. Gates 1-6 measured the SHAPE and never asked whether export could replay
+# it -- the "split_planar_surface (disk)" row above passed every gate while untagged.
+# Every audited output must declare a representation and have an exact OCCT operand
+# (master, or a recipe that replays). Only the documented mesh-route entries are exempt.
+print()
+print("=" * 116)
+print("GATE 7 -- PROVENANCE: does every exact output carry a tag + replayable operand?")
+print("=" * 116)
+untagged = []
+for _label, (_rep, _why) in BUILT.items():
+    if _label in EXPECTED_MESH_DERIVED or _label in PROVENANCE_EXEMPT:
+        continue
+    if _rep not in (kernel.ANALYTIC, kernel.ANALYTIC_MASTER) or _why is not None:
+        untagged.append(f"{_label}: representation={_rep!r}, operand: {_why or 'ok'}")
+if untagged:
+    print(f"  FAIL: {len(untagged)} exact output(s) cannot be exported in-session:")
+    for u in untagged:
+        print(f"          *** {u}")
+    print("        Finish the producer with bridge.register_exact_output(geom[, recipe]).")
+else:
+    print(f"  ok: all {len(BUILT)} audited breps are tagged and replay to an exact OCCT "
+          f"operand, apart from the documented mesh-route and these exemptions:")
+for name, why in sorted(PROVENANCE_EXEMPT.items()):
+    print(f"  exempt: {name:<26} {why}")
+print("=" * 116)
+
 sys.exit(1 if (unexpected or leaks or raised or uncovered or seg_bad or incoherent
-                or broken_rt)
+                or broken_rt or untagged)
          else 0)
