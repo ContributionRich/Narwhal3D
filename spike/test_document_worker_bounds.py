@@ -395,7 +395,10 @@ class WorkerBoundsTests(unittest.TestCase):
                         lines[index]='NARWHAL-DOCUMENT-WORKER '+json.dumps(report)
                     return SimpleNamespace(returncode=result.returncode,timed_out=result.timed_out,
                         error=result.error,stderr=result.stderr,stdout='\n'.join(lines)+'\n')
+                # A full-admission worker is this test's premise: no receipt may skip it.
                 with self.subTest(mode=mode), patch.object(ob,'document_bounds_context',observed), \
+                        patch.object(doc.document_admission,'_receipts',type(doc.document_admission._receipts)()), \
+                        patch.object(doc.document_admission,'load_persisted',lambda: None), \
                         patch.object(doc.converter_process,'run',side_effect=completed):
                     candidate=doc.load_model(archive)
                     self.assertEqual(candidate.rehydrated,(1,0))

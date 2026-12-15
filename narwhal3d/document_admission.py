@@ -1,14 +1,23 @@
-"""Process-local reuse of exact worker admission for unchanged serialized shape pairs.
+"""Reuse of exact worker admission for unchanged serialized shape pairs.
 
-These are worker-issued receipts, never file-supplied claims or a persistent cache.
-Open always validates fully. Save still parses its staged metadata in the isolated
-worker; only identical master bytes and exact proxy/recipe/summary validation inputs
-can reuse earlier work.
+These are worker-issued receipts, never file-supplied claims. The worker still parses
+the staged metadata, checks master coverage and every payload digest; only identical
+master bytes and exact proxy/recipe/summary validation inputs under the identical
+decoder `contract()` can reuse earlier work.
+
+BH-0017: receipts also persist in the app's data folder so the owner's daily Open of an
+unchanged project does not repeat ~1 minute of proofs in every new process. The store is
+bound to `contract()` (any runtime/source change empties it) and authenticated with a
+per-installation random key that never leaves that folder, so neither a project file nor
+a copied/edited store can add a receipt; a changed master or proxy has a different token
+and is fully validated. Python only because the receipts, contract and worker hand-off
+it extends live here; no geometry is computed.
 Python bridges the openNURBS serializer and supervised worker; geometry stays in OCCT.
 """
 from collections import OrderedDict
 from contextlib import contextmanager
 import hashlib
+import hmac
 import importlib
 import json
 import os
@@ -17,11 +26,45 @@ import tempfile
 import sys
 
 MAX_RECEIPTS = 256
-MAX_HINT_BYTES = 32768
+MAX_HINT_BYTES = 1024 * 1024
+#: Exact bounds measured while issuing a receipt (at most this many rows per token).
+MAX_FACT_ROWS = 8
 ENVIRONMENT = "NARWHAL_DOCUMENT_ADMISSION_HINTS"
 OUTPUT = "admission.json"
 _DIGEST_KEY = "Narwhal3D:NativeMasterSHA256"
 _receipts = OrderedDict()
+STORE = "admission-receipts.json"
+STORE_KEY = "admission-receipts.key"
+_persisted_loaded = False
+
+
+def _fact_rows(value):
+    """Shape-checked `[[wrapper, enum, size, sha256], [[x, y, z], [x, y, z]]], ...]` or ()."""
+    try:
+        if not isinstance(value, list) or len(value) > MAX_FACT_ROWS:
+            return ()
+        rows = []
+        for key, bounds in value:
+            if (not isinstance(key, list) or len(key) != 4 or not isinstance(key[0], str)
+                    or type(key[1]) is not int or type(key[2]) is not int
+                    or not isinstance(key[3], str) or len(key[3]) != 64
+                    or not isinstance(bounds, list) or len(bounds) != 2
+                    or any(not isinstance(point, list) or len(point) != 3
+                           or any(type(v) not in (int, float) for v in point) for point in bounds)):
+                return ()
+            rows.append([list(key), [list(point) for point in bounds]])
+        return tuple(rows)
+    except (TypeError, ValueError):
+        return ()
+
+
+def _parse_receipts(value):
+    """{token: fact rows} from a list of tokens or {"tokens": [...], "facts": {...}}."""
+    facts = {}
+    if isinstance(value, dict):
+        facts = value.get("facts") if isinstance(value.get("facts"), dict) else {}
+        value = value.get("tokens")
+    return {token: _fact_rows(facts.get(token)) for token in _tokens(value)}
 
 
 def _tokens(value):
@@ -302,31 +345,129 @@ def canonical_key(proxy, record, canonical, tolerance, binary_format, decoder):
 def read_hints():
     path = os.environ.get(ENVIRONMENT)
     if not path:
-        return frozenset()
+        return {}
     candidate = Path(path)
     try:
         if candidate.is_symlink() or candidate.stat().st_size > MAX_HINT_BYTES:
-            return frozenset()
-        return frozenset(_tokens(json.loads(candidate.read_text())))
+            return {}
+        return _parse_receipts(json.loads(candidate.read_text()))
     except (OSError, ValueError, TypeError):
-        return frozenset()  # No usable receipt means full validation, never admission.
+        return {}  # No usable receipt means full validation, never admission.
+
+
+def _store_dir():
+    return Path(os.environ.get("NARWHAL3D_DATA_DIR")
+                or Path.home() / ".local" / "share" / "narwhal3d")
+
+
+def _read_private(path, limit):
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    handle = os.open(path, flags)
+    with os.fdopen(handle, "rb") as stream:
+        return stream.read(limit + 1)
+
+
+def _store_key(create):
+    path = _store_dir() / STORE_KEY
+    try:
+        key = _read_private(path, 32)
+        return key if len(key) == 32 else None
+    except FileNotFoundError:
+        if not create:
+            return None
+    except OSError:
+        return None
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+        handle = os.open(path, flags, 0o600)
+        key = os.urandom(32)
+        with os.fdopen(handle, "wb") as stream:
+            stream.write(key)
+        return key
+    except FileExistsError:
+        return _store_key(False)
+    except OSError:
+        return None
+
+
+def _store_mac(key, binding, receipts):
+    body = json.dumps(["narwhal-admission-store-v1", binding, receipts],
+                      sort_keys=True, separators=(",", ":")).encode()
+    return hmac.new(key, body, hashlib.sha256).hexdigest()
+
+
+def load_persisted():
+    """Merge authenticated receipts of THIS contract once per process; else nothing."""
+    global _persisted_loaded
+    if _persisted_loaded:
+        return
+    _persisted_loaded = True
+    key = _store_key(False)
+    if key is None:
+        return
+    try:
+        stored = json.loads(_read_private(_store_dir() / STORE, MAX_HINT_BYTES * 2))
+        binding = contract()
+        if (stored.get("contract") != binding
+                or not hmac.compare_digest(str(stored.get("mac")),
+                                           _store_mac(key, binding, stored.get("receipts")))):
+            return  # Stale runtime, edited or foreign store: full validation.
+        tokens = _parse_receipts(stored.get("receipts"))
+    except (OSError, ValueError, TypeError, AttributeError):
+        return
+    for token in reversed(list(tokens)):
+        if token not in _receipts:
+            _receipts[token] = tokens[token]
+            _receipts.move_to_end(token, last=False)
+    while len(_receipts) > MAX_RECEIPTS:
+        _receipts.popitem(last=False)
+
+
+def _persist():
+    key = _store_key(True)
+    if key is None:
+        return
+    try:
+        binding = contract()
+        receipts = json.loads(json.dumps(_encode(_receipts)))
+        data = json.dumps({"contract": binding, "receipts": receipts,
+                           "mac": _store_mac(key, binding, receipts)}).encode()
+        target = _store_dir() / STORE
+        with tempfile.NamedTemporaryFile(dir=target.parent, prefix=".admission-",
+                                         delete=False) as stream:
+            stream.write(data)
+        os.chmod(stream.name, 0o600)
+        os.replace(stream.name, target)
+    except (OSError, ValueError):
+        pass  # An unwritable data folder only costs speed: full validation next time.
 
 
 @contextmanager
 def hints(reuse):
+    if reuse:
+        load_persisted()
     if not reuse or not _receipts:
         yield {ENVIRONMENT: ""}
         return
     with tempfile.TemporaryDirectory(prefix="narwhal-admission-") as folder:
         path = Path(folder) / "receipts.json"
-        path.write_text(json.dumps(list(_receipts)))
+        path.write_text(json.dumps(_encode(_receipts)))
         path.chmod(0o600)
         yield {ENVIRONMENT: str(path)}
 
 
-def publish(output, receipts):
+def _encode(receipts):
+    tokens = list(receipts)
+    return {"tokens": tokens,
+            "facts": {token: list(receipts[token]) for token in tokens if receipts[token]}}
+
+
+def publish(output, receipts, facts=None):
     tokens = list(dict.fromkeys(token for token in receipts if token))[:MAX_RECEIPTS]
-    (output / OUTPUT).write_text(json.dumps(tokens))
+    facts = facts or {}
+    (output / OUTPUT).write_text(json.dumps(_encode(
+        {token: _fact_rows(facts.get(token)) for token in tokens})))
 
 
 def remember(output):
@@ -335,11 +476,14 @@ def remember(output):
     try:
         if path.is_symlink() or path.stat().st_size > MAX_HINT_BYTES:
             return
-        tokens = _tokens(json.loads(path.read_text()))
+        tokens = _parse_receipts(json.loads(path.read_text()))
     except (OSError, ValueError, TypeError):
         return
-    for token in tokens:
-        _receipts[token] = None
+    load_persisted()
+    for token, rows in tokens.items():
+        _receipts[token] = rows or _receipts.get(token)
         _receipts.move_to_end(token)
         while len(_receipts) > MAX_RECEIPTS:
             _receipts.popitem(last=False)
+    if tokens:
+        _persist()
