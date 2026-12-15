@@ -104,9 +104,11 @@ if [[ -z "${NARWHAL3D_BREP_WRITER:-}" && -x "$dev_brep_writer" ]]; then
 fi
 # MANDATORY in a source checkout (packages ship kernel/bin/brep_writer-*). Without it every
 # exact solid becomes a triangulated proxy (MEASURED ~800x larger). Explicit opt-out:
-# NARWHAL3D_ALLOW_NO_BREP_WRITER=1.
+# NARWHAL3D_ALLOW_NO_BREP_WRITER=1. --install/--uninstall only write desktop integration and
+# never save geometry, so they do not need the helper.
 shipped_brep_writer="$ROOT/narwhal3d/kernel/bin/brep_writer-${runtime_platform}-${runtime_arch}"
-if [[ -z "${NARWHAL3D_ALLOW_NO_BREP_WRITER:-}" && ! -x "${NARWHAL3D_BREP_WRITER:-}" \
+if [[ "${1:-}" != --install && "${1:-}" != --uninstall \
+      && -z "${NARWHAL3D_ALLOW_NO_BREP_WRITER:-}" && ! -x "${NARWHAL3D_BREP_WRITER:-}" \
       && ! -x "$shipped_brep_writer" && ! -x "$shipped_brep_writer.exe" ]]; then
   echo "error: BrepWriterMissing: the exact-save helper (brep_writer ONBREP 1) is not available;" \
        "run scripts/setup_dev_native.sh, or set NARWHAL3D_ALLOW_NO_BREP_WRITER=1 to run degraded on purpose" >&2
