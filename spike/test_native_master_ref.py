@@ -188,6 +188,22 @@ with tempfile.TemporaryDirectory(prefix="narwhal-ref-") as directory:
                    for o in out.Objects if o.Geometry.GetUserString(kernel.RECIPE_KEY))
     check(kinds == ["native_master", "native_master"],
           ".3dm leaves the process with exact bytes embedded", f"{kinds}")
+    # Load moves those embedded bytes back into the verified registry as refs. MEASURED:
+    # rehydration re-records only some masters (an `xform`-bearing one stays embedded), so
+    # 0160.3dm kept 1.1 MB of inline master bytes in the live document before this.
+    bare.SetUserString(kernel.RECIPE_KEY, json.dumps(
+        dict(ob.native_master_recipe(kernel.master_of(other)), xform=[1.0, 0, 0, 5, 0, 1, 0, 0,
+                                                                     0, 0, 1, 0, 0, 0, 0, 1]),
+        sort_keys=True))
+    moved = tmp / "moved.3dm"
+    check(model.save(str(moved)), ".3dm save with an xform-bearing master succeeds")
+    loaded = [o.Geometry for o in NarwhalModel.load(str(moved)).file.Objects
+              if o.Geometry.GetUserString(kernel.RECIPE_KEY)]
+    check(len(loaded) == 2 and all(kernel.recipe_ref_sha(g) is not None
+                                   and len(g.GetUserString(kernel.RECIPE_KEY)) < 4096
+                                   and kernel.recipe_of(g).get("data") for g in loaded),
+          ".3dm load holds every embedded master as a verified ref resolving to exact bytes",
+          f"{[len(g.GetUserString(kernel.RECIPE_KEY)) for g in loaded]}")
     check(kernel.recipe_ref_sha(next(iter(model.file.Objects)).Geometry) is not None,
           "after the .3dm write the live document holds refs again")
 
