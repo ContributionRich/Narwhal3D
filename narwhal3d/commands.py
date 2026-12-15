@@ -9985,6 +9985,16 @@ def _first_document_object(index, name):
     return rows[0] if rows else None
 
 
+def _is_identity_transform(xform) -> bool:
+    """True when every entry of `xform` is EXACTLY the identity's (no tolerance:
+    any real change, however small, is still a change)."""
+    try:
+        return all(float(getattr(xform, f"M{i}{j}")) == (1.0 if i == j else 0.0)
+                   for i in range(4) for j in range(4))
+    except (AttributeError, TypeError, ValueError):
+        return False
+
+
 def _apply_transform_to_selection(ctx: NarwhalContext, xform: r3.Transform,
                                   per_object=None):
     """Apply a rhino3dm Transform to selected objects, in the document and the view.
@@ -10006,6 +10016,12 @@ def _apply_transform_to_selection(ctx: NarwhalContext, xform: r3.Transform,
     suites) the geometry is still transformed and only the display matrix is skipped, so
     the transform commands are testable for real rather than through a patched helper.
     """
+    if per_object is None and _is_identity_transform(xform):
+        # BH-0006: an identity transform (zero move, 0 degree rotate, scale 1, a
+        # gumball release where it was pressed) changes nothing, so it moves no
+        # object and leaves no undo record ("a command that changed nothing
+        # leaves no undo step").
+        return []
     # the document is about to change, so snapshot it first. This is the
     # path the Gumball's drags take, which is exactly what had no undo.
     ctx.note_change("Transform")
@@ -10762,6 +10778,8 @@ class _TransformCmd(Command):
         if copy:
             made = _copy_set(ctx, names, lambda _nm: xform, self.name)
             return f"{self.verb} {len(made)} copy(ies): {', '.join(made)}", True
+        if _is_identity_transform(xform):
+            return f"{self.name}: the transform changes nothing; no object was changed", True
         moved = _apply_transform_to_selection(ctx, xform)
         return f"{self.verb} {len(moved)} object(s)", True
 
@@ -11235,6 +11253,8 @@ class MoveCmd(_NativeEffectCommand, _FromToTransformCmd):
             return "Nothing selected", True
         dx, dy, dz = self._delta()
         xform = r3.Transform.Translation(dx, dy, dz)
+        if _is_identity_transform(xform):
+            return "Move: zero displacement; no object was moved", True
         previous = [o.name for o in ctx.selected_objects()]
         if self._normal_mode and previous != names and hasattr(ctx, "select_by_names"):
             ctx.select_by_names(names)
