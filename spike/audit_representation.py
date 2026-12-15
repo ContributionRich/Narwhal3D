@@ -982,6 +982,38 @@ try:
     COHERENCE.append(("a NON-UNIFORM scale: the exact shape matches the document", ok5,
                       f"exact {_bb5}, document x to {_db5.Max.X:g}"))
 
+    # (g) A flat part scaled along its own NORMAL keeps its exact face and takes the
+    # similarity route (measured: the GTransform rebuild cost ~110 ms per Gumball scale
+    # to put a flat face back where it was). A scale that reshapes the plane still
+    # rebuilds: a circle scaled (2,1,1) inside its plane is an ellipse.
+    def _planar(r_hole):
+        outer = bridge.make_circle((0, 0, 1), 3.0)
+        curves = [outer] + ([bridge.make_circle((0, 0, 1), r_hole)] if r_hole else [])
+        return bridge.make_planar_srf(curves)[0]
+
+    _sq = r3.Transform.Scale(_pl, 1, 1, 0.5)
+    ok6, why6 = True, []
+    for _hole in (0.0, 1.0):
+        _g6 = _planar(_hole)
+        _o6 = bridge.transform_geometry(_g6, _sq)
+        _s6 = bridge._occt_operand(_o6)
+        _bb6 = _ob5.tight_bbox(_s6) if _s6 is not None else None
+        _types6 = Counter(_ob5.face_types(_s6)) if _s6 is not None else None
+        good = (_o6 is _g6 and _bb6 is not None
+                and abs(_bb6[0][2] - 0.5) < 1e-12 and abs(_bb6[1][2] - 0.5) < 1e-12
+                and abs(_bb6[1][0] - 3.0) < 1e-9 and abs(_bb6[0][1] + 3.0) < 1e-9
+                and _types6 == Counter({"PLANE": len(_ob5.unique_faces(_s6))}))
+        ok6 = ok6 and good
+        why6.append(f"hole={_hole}: same={_o6 is _g6} bbox={_bb6} types={_types6}")
+        _g7 = _planar(_hole)
+        _o7 = bridge.transform_geometry(_g7, r3.Transform.Scale(_pl, 2, 1, 1))
+        _bb7 = _ob5.tight_bbox(bridge._occt_operand(_o7))
+        good7 = _o7 is not _g7 and abs(_bb7[1][0] - 6.0) < 1e-6 and abs(_bb7[1][1] - 3.0) < 1e-6
+        ok6 = ok6 and good7
+        why6.append(f"in-plane (2,1,1): rebuilt={_o7 is not _g7} bbox={_bb7}")
+    COHERENCE.append(("a flat part scaled along its normal stays exact on the similarity path",
+                      ok6, "; ".join(why6)))
+
     # (f) Flipping an open master-bearing surface must flip master AND proxy together.
     from OCP.BRepAdaptor import BRepAdaptor_Surface as _SurfAd5
     from OCP.gp import gp_Pnt as _GpPnt5, gp_Vec as _GpVec5

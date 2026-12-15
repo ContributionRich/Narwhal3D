@@ -1040,6 +1040,7 @@
       "native/pure_core/tests/preview_compute_coil.rs",
       "native/pure_core/src/preview_compute_affine_coordination.rs",
       "native/pure_core/tests/preview_compute_affine_coordination.rs",
+      "native/pure_core/tests/preview_compute_affine_planar_similarity.rs",
       "native/pure_core/src/preview_compute_polyhedron_winding.rs",
       "native/pure_core/tests/fixtures/earclip24_original.txt",
       "native/pure_core/tests/fixtures/earclip24_provenance.json",
