@@ -9944,10 +9944,67 @@ def _polycurve_grips(geom):
     return None if got is None else got[:2]
 
 
+#: Grip tables kept for ONE drag: ``{"token": drag, "on": depth, "tables": {id: (geom,
+#: table)}}``. MEASURED (a live drag of a joined curve, py-spy): every mouse event
+#: re-read every leaf of the dragged PolyCurve two or three times (the grip test, the
+#: edit, the grip markers) -- a 108-segment curve parsed 214 leaves per event. A table is
+#: reused only inside `grip_table_scope` with the SAME drag token, for the SAME wrapper
+#: (held, so its id cannot be reused); every grip edit drops every other entry and
+#: re-reads the leaves it wrote, so the cached points are the document's points.
+_GRIP_TABLES = {"token": None, "on": 0, "tables": {}}
+
+
+class grip_table_scope:
+    """``with grip_table_scope(drag):`` -- reuse PolyCurve grip tables for this drag.
+
+    `drag` is the caller's drag-state object, compared by identity: a new drag (or
+    None) starts from an empty cache, so nothing outlives the drag that read it."""
+
+    def __init__(self, token):
+        self.token = token
+
+    def __enter__(self):
+        c = _GRIP_TABLES
+        if self.token is None or c["token"] is not self.token:
+            c["tables"] = {}
+            c["token"] = self.token
+        if self.token is not None:
+            c["on"] += 1
+        return self
+
+    def __exit__(self, *exc):
+        if self.token is not None:
+            _GRIP_TABLES["on"] -= 1
+        return False
+
+
+def _grip_tables_edited(geom, table):
+    """`geom`'s grips were just written: keep only its (refreshed) table."""
+    c = _GRIP_TABLES
+    c["tables"] = {}
+    if c["on"] > 0 and table is not None:
+        c["tables"][id(geom)] = (geom, table)
+
+
 def _polycurve_table(geom):
     """`_polycurve_grips` plus each leaf's points: ``(leaves, grips, leaf_points)``, every
     leaf read exactly ONCE -- `control_points` needs the points the grip table was built
-    from, and re-reading them doubled the cost of selecting a big file's curves."""
+    from, and re-reading them doubled the cost of selecting a big file's curves.
+
+    Inside a `grip_table_scope` the table is reused for the same wrapper (see
+    `_GRIP_TABLES`). Callers must not mutate it."""
+    c = _GRIP_TABLES
+    if c["on"] > 0:
+        hit = c["tables"].get(id(geom))
+        if hit is not None and hit[0] is geom:
+            return hit[1]
+    got = _polycurve_table_read(geom)
+    if c["on"] > 0 and got is not None:
+        c["tables"][id(geom)] = (geom, got)
+    return got
+
+
+def _polycurve_table_read(geom):
     leaves = _polycurve_leaves(geom)
     if not leaves:
         return None
@@ -10136,11 +10193,17 @@ def set_control_point(geom, index, location):
     if isinstance(geom, r3.PolyCurve):
         # EVERY segment end at this grip moves, so a joint stays joined and a
         # closed curve's seam stays closed. Only the segments that own the grip change.
-        leaves, grips = _polycurve_grips(geom)
+        table = _polycurve_table(geom)
+        leaves, grips, leaf_pts = table
         try:
             return all(_set_leaf_point(leaves[k], j, x, y, z) for k, j in grips[index])
         except Exception:  # noqa: BLE001
             return False
+        finally:
+            if _GRIP_TABLES["on"] > 0:
+                for k in {k for k, _j in grips[index]}:
+                    leaf_pts[k] = _leaf_points(leaves[k])
+            _grip_tables_edited(geom, table)
     if isinstance(geom, r3.LineCurve):
         # one end moves, the other stays. Verified by reading back rather
         # than trusting the setter's return value.
@@ -10205,12 +10268,21 @@ def map_control_points(geom, indices, fn):
             if target is not None:
                 plan.append((index, tuple(float(c) for c in target)))
         moved = 0
-        for index, (x, y, z) in plan:
-            try:
-                if all(_set_leaf_point(leaves[k], j, x, y, z) for k, j in grips[index]):
-                    moved += 1
-            except Exception:  # noqa: BLE001
-                pass
+        written = set()
+        try:
+            for index, (x, y, z) in plan:
+                written.update(k for k, _j in grips[index])
+                try:
+                    if all(_set_leaf_point(leaves[k], j, x, y, z) for k, j in grips[index]):
+                        moved += 1
+                except Exception:  # noqa: BLE001
+                    pass
+        finally:
+            # a cached table must hold the document's points: re-read what was written
+            if _GRIP_TABLES["on"] > 0:
+                for k in written:
+                    leaf_pts[k] = _leaf_points(leaves[k])
+            _grip_tables_edited(geom, got)
         return moved
     plan = []
     for index in indices:
