@@ -636,7 +636,7 @@ class TestArrayLinearSpacingNativeAndCmd(unittest.TestCase):
         self.assertEqual(len(stack.undo_names()), 0)
 
         # Missing native library fails closed on the direct wrapper
-        with patch.object(native_preview, "_array_cache", None), \
+        with patch.dict(native_preview._libs, clear=True), \
                 patch.dict(os.environ, {"NARWHAL_PURE_CORE": "/nonexistent/narwhal_pure_core.dll"}):
             with self.assertRaises(native_preview.NativePreviewError):
                 native_preview.array_repeated_wires([[(1.0, 2.0, 3.0)]], [(0.0, 0.0, 0.0)])
@@ -659,7 +659,7 @@ class TestArrayLinearSpacingNativeAndCmd(unittest.TestCase):
                 sys.modules["narwhal3d.bridge"], "extract_wireframe", lambda _g: ([], []), create=True
             ):
                 # 1. Missing/stale native library for array_repeated_wires through preview.segments
-                with patch.object(native_preview, "_array_cache", None), \
+                with patch.dict(native_preview._libs, clear=True), \
                         patch.object(native_preview.C, "CDLL", side_effect=OSError("missing test dll")):
                     out = preview_mod.segments(
                         "array", [["P0"]], (8.0, 9.0, 0.0), self.cplane.WORLD_TOP,
@@ -679,8 +679,7 @@ class TestArrayLinearSpacingNativeAndCmd(unittest.TestCase):
                 def _bad_reply(*_args):
                     return 99
 
-                cur_key = os.environ.get("NARWHAL_PURE_CORE") or "<packaged>"
-                with patch.object(native_preview, "_array_cache", (cur_key, _bad_reply)):
+                with patch.object(native_preview, "_bind", return_value=_bad_reply):
                     out_bad = preview_mod.segments(
                         "array", [["P0"]], (8.0, 9.0, 0.0), self.cplane.WORLD_TOP,
                         resolve=ctx.geom_by_name, cmd=cmd,

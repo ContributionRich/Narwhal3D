@@ -527,7 +527,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--library", required=True, type=Path)
     parser.add_argument("--mutations", action="store_true")
-    parser.add_argument("--compact", action="store_true", help="require a qualified compact observer/core pair; never activates by default")
+    parser.add_argument("--compact", action="store_true", help="require a qualified compact observer/core pair (the Linux default route)")
     parser.add_argument("--large-fixture", type=Path, help="native compact qualification fixture; required with --compact")
     parser.add_argument("--observer-library", type=Path)
     parser.add_argument("--observer-receipt", type=Path)
@@ -540,6 +540,11 @@ if __name__ == "__main__":
             parser.error('--compact requires both qualified observer paths and --large-fixture')
         import os
         os.environ['NARWHAL_COMPACT_OBSERVER'] = '1'
+    else:
+        import os
+        # This lane qualifies the legacy NWOBS01 route (Windows' default and the explicit
+        # override); compact is Linux's default and has its own --compact lane.
+        os.environ['NARWHAL_COMPACT_OBSERVER'] = '0'
     if bool(OBSERVER_LIBRARY) != bool(OBSERVER_RECEIPT):
         parser.error('both qualified observer paths are required')
     result = unittest.TextTestRunner(verbosity=2).run(

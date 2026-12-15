@@ -61,10 +61,6 @@ def _read_data(path):
     return data
 
 
-def _read_ascii(text):
-    return _native_stl().decode_stl(text.encode("latin-1"), mode=2)
-
-
 def _read_binary(data):
     return _native_stl().decode_stl(data, mode=1)
 

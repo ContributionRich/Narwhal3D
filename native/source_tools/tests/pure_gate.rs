@@ -616,12 +616,20 @@ fn main() {
         .filter(|item| !item.is_empty())
         .collect();
     assert!(declared.len() >= 20 && declared.contains(&"windows_check".to_string()));
-    let ran: Vec<String> = report["steps"].as_object().unwrap().keys().cloned().collect();
+    let ran: Vec<String> = report["steps"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .cloned()
+        .collect();
     let mut expected = declared.clone();
     expected.sort();
     let mut actual = ran.clone();
     actual.sort();
-    assert_eq!(actual, expected, "pure gate steps differ from the declared run list");
+    assert_eq!(
+        actual, expected,
+        "pure gate steps differ from the declared run list"
+    );
     assert_eq!(
         report["steps"]["adapter"]["manifest"],
         json!(["spike/test_native_calc.py"])

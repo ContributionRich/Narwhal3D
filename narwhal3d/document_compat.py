@@ -5,7 +5,7 @@ wire-format identifier. Each admitted BinTools format is exercised by the compat
 suite with a real exact solid, and all payloads still pass the isolated kernel validator.
 Unknown schemas/encodings and newer, untested binary formats must fail explicitly.
 """
-SUPPORTED_SCHEMAS = frozenset({1})
+SUPPORTED_SCHEMAS = frozenset({1, 2})  # 2: native_master_ref recipes (narwhal_document.SCHEMA_REF)
 SUPPORTED_BINTOOLS_FORMATS = frozenset({1, 2, 3, 4})
 
 

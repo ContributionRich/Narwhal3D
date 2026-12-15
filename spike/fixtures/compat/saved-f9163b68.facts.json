@@ -1,0 +1,82 @@
+{
+ "IdentitySnapshot": {
+  "faces": [
+   [
+    "CYLINDER",
+    1
+   ],
+   [
+    "PLANE",
+    6
+   ]
+  ],
+  "recipe_kind": "native_master",
+  "sha": "c21d18f9edc8c43cf44368e1ba54481f86ded748b76d36539e7c093bcfa889d4",
+  "volume": 874.3362938564085,
+  "xform": true
+ },
+ "MovedSnapshot": {
+  "faces": [
+   [
+    "CYLINDER",
+    1
+   ],
+   [
+    "PLANE",
+    6
+   ]
+  ],
+  "recipe_kind": "native_master",
+  "sha": "d4ab2ad476b945aeda09593506a0b632076d6ab3f097f8e65bbeb4dbe1bf5725",
+  "volume": 874.3362938564081,
+  "xform": true
+ },
+ "Snapshot": {
+  "faces": [
+   [
+    "CYLINDER",
+    1
+   ],
+   [
+    "PLANE",
+    6
+   ]
+  ],
+  "recipe_kind": "native_master",
+  "sha": "0effbfb842e6228e56a236c3758287a2c665d73e7700fd7705932ce4a4d5b21e",
+  "volume": 874.3362938564081,
+  "xform": false
+ },
+ "Union": {
+  "faces": [
+   [
+    "CYLINDER",
+    1
+   ],
+   [
+    "PLANE",
+    7
+   ]
+  ],
+  "recipe_kind": "boolean",
+  "sha": "c67a5d7e30b117d77935b5cdb3eefe9431fdd4719bd486f2249b2ae83b176b92",
+  "volume": 1141.3716694115406,
+  "xform": false
+ },
+ "XformSnapshot": {
+  "faces": [
+   [
+    "CYLINDER",
+    1
+   ],
+   [
+    "PLANE",
+    6
+   ]
+  ],
+  "recipe_kind": "native_master",
+  "sha": "e4491a495b8fccaef72c6d5a463b71f8885becbb292ef8c8d8a62d53866fdc6d",
+  "volume": 874.3362938564084,
+  "xform": true
+ }
+}

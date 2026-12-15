@@ -5,8 +5,11 @@ Computational, fixture, ABI, and 3000+3000 seeded differential qualification
 live in ``native/pure_core/tests/command_search_host_cases.rs`` and
 ``native/pure_core/src/command_search_tests_02.rs``. This suite keeps only
 Python-host checks: real-library loading, limit mirroring, pre-allocation
-admission, ctypes reply refusal, pack-cache/weakref retention, single-pass
-iterable consumption, and ``narwhal3d/cmdbar.py`` consumer routing smoke.
+admission, ctypes reply refusal by name, UTF-8 packing, pack-cache/weakref
+retention, single-pass iterable consumption, and ``narwhal3d/cmdbar.py``
+consumer routing smoke. The Python matching twin is retired: every table size
+and UTF-8 text runs in Rust, and anything Rust cannot answer raises
+``CommandSearchUnavailable``.
 """
 import argparse
 import gc
@@ -25,7 +28,6 @@ PACKAGE = "narwhal_search02_adapter_app"
 RUST_SOURCE = ROOT / "native" / "pure_core" / "src" / "command_search.rs"
 MIB16 = 16 * 1024 * 1024
 LIB_NAME = ("narwhal_pure_core.dll" if sys.platform == "win32" else
-            "libnarwhal_pure_core.dylib" if sys.platform == "darwin" else
             "libnarwhal_pure_core.so")
 
 
@@ -120,13 +122,8 @@ class RealLibraryAndConsumerSmoke(unittest.TestCase):
             f"Command{i:04d}" for i in range(130)
         ]
 
-    def _pure(self, fn, *args):
-        with patch.object(native, "prefix_matches", return_value=None), \
-                patch.object(native, "fuzzy_matches", return_value=None):
-            return fn(*args)
-
     def test_real_library_loads_and_routes_cmdbar_consumers(self):
-        self.assertEqual(native.prefix_matches("Li", self.table, force=True),
+        self.assertEqual(native.prefix_matches("Li", self.table),
                          ["Limit", "Line", "LinearDimension", "line"])
         self.assertIsNotNone(native._prefix_binding())
         self.assertEqual(native._signature, LIB_PATH)
@@ -134,27 +131,35 @@ class RealLibraryAndConsumerSmoke(unittest.TestCase):
         before_p, before_f = native._native_prefix_calls, native._native_fuzzy_calls
         routed = cmdbar.match_commands("Li", self.table)
         self.assertEqual(native._native_prefix_calls, before_p + 1)
-        self.assertEqual(routed, self._pure(cmdbar.match_commands, "Li", self.table))
+        self.assertEqual(routed, ["Limit", "Line", "LinearDimension", "line"])
 
+        # Hand-derived: prefix "ln" matches nothing; "Line" (usage 3) beats "line"
+        # (first 0, span 3 each); "LinearDimension" spans 3 too but is longer;
+        # "Cylinder" matches l..n from position 2.
         fuzzy_got = cmdbar.fuzzy_matches("Ln", self.table, {"Line": 3})
         self.assertEqual(native._native_fuzzy_calls, before_f + 1)
-        self.assertEqual(fuzzy_got, self._pure(cmdbar.fuzzy_matches, "Ln", self.table, {"Line": 3}))
+        self.assertEqual(fuzzy_got, ([], ["Line", "line", "LinearDimension", "Cylinder"]))
 
         rows = cmdbar.completion_lists("Li", self.table)
         self.assertEqual(rows.count(None), 1)
         self.assertEqual(rows[:4], ["Limit", "Line", "LinearDimension", "line"])
         self.assertEqual(cmdbar.autocomplete("Li", self.table), "Limit")
 
-        # Small tables, empty queries, non-ASCII, and >i64 usage stay on Python.
+        # Small tables and non-ASCII text run natively too; empty queries need no call.
         before = (native._native_prefix_calls, native._native_fuzzy_calls)
-        self.assertEqual(cmdbar.match_commands("Li", ["line", "Line", "Limit"]), ["Limit", "Line", "line"])
         self.assertEqual(cmdbar.match_commands("", self.table), [])
         self.assertEqual(cmdbar.fuzzy_matches("", self.table), ([], []))
-        self.assertEqual(cmdbar.match_commands("\u00e9", self.table + ["\u00e9clair"]), ["\u00e9clair"])
         self.assertEqual((native._native_prefix_calls, native._native_fuzzy_calls), before)
-        self.assertEqual(cmdbar.fuzzy_matches("ab", self.table, {self.table[0]: 2 ** 63}),
-                         self._pure(cmdbar.fuzzy_matches, "ab", self.table, {self.table[0]: 2 ** 63}))
-        self.assertEqual(native._native_fuzzy_calls, before[1])
+        self.assertEqual(cmdbar.match_commands("Li", ["line", "Line", "Limit"]), ["Limit", "Line", "line"])
+        self.assertEqual(cmdbar.match_commands("\u00e9", self.table + ["\u00c9clair", "\u00e9clair"]),
+                         ["\u00e9clair", "\u00c9clair"])
+        self.assertEqual(cmdbar.fuzzy_matches("b", ["aabcd", "\u00e9\u00e9b"]),
+                         ([], ["\u00e9\u00e9b", "aabcd"]))
+        self.assertEqual((native._native_prefix_calls, native._native_fuzzy_calls),
+                         (before[0] + 2, before[1] + 1))
+        # A usage count beyond i64 cannot be ranked natively: refused by name.
+        with self.assertRaises(native.CommandSearchUnavailable):
+            cmdbar.fuzzy_matches("ab", self.table, {self.table[0]: 2 ** 63})
 
         # Divider and autocomplete rules.
         self.assertEqual(cmdbar.completion_lists("ab", ["xab", "abc"]), ["abc", None, "xab"])
@@ -162,13 +167,15 @@ class RealLibraryAndConsumerSmoke(unittest.TestCase):
         self.assertIsNone(cmdbar.autocomplete("pon", ["Point", "xpon"]))
         self.assertEqual(cmdbar.autocomplete("po", ["Point", "xpo"]), "Point")
 
-    def test_missing_or_stale_library_falls_back_cleanly(self):
+    def test_missing_or_stale_library_is_refused_by_name(self):
         with patch.dict(os.environ, {"NARWHAL_PURE_CORE": "/nonexistent/search.so"}):
             native._reset_for_tests()
             self.assertIsNone(native._prefix_binding())
             self.assertIsNone(native._fuzzy_binding_for_library())
-            self.assertIsNone(native.prefix_matches("Li", self.table, force=True))
-            self.assertIsNone(native.fuzzy_matches("Li", self.table, force=True))
+            with self.assertRaises(native.CommandSearchUnavailable):
+                native.prefix_matches("Li", self.table)
+            with self.assertRaises(native.CommandSearchUnavailable):
+                cmdbar.fuzzy_matches("Li", self.table)
         native._reset_for_tests()
 
 
@@ -183,35 +190,48 @@ class AdapterAdmissionAndReplyTests(unittest.TestCase):
 
         fake_p, fake_f = FakeCall(), FakeCall()
         with patch.object(native, "_prefix_binding", return_value=fake_p):
-            self.assertEqual(native.prefix_matches("a" * native._MAX_QUERY_BYTES, ["b"], force=True), [])
-            self.assertIsNone(native.prefix_matches("a" * (native._MAX_QUERY_BYTES + 1), ["b"], force=True))
-            self.assertEqual(native.prefix_matches("a", ["x"] * native._MAX_NAMES, force=True), [])
+            self.assertEqual(native.prefix_matches("a" * native._MAX_QUERY_BYTES, ["b"]), [])
+            with self.assertRaises(native.CommandSearchUnavailable):
+                native.prefix_matches("a" * (native._MAX_QUERY_BYTES + 1), ["b"])
+            with self.assertRaises(native.CommandSearchUnavailable):
+                native.prefix_matches("\u00e9" * (native._MAX_QUERY_BYTES // 2 + 1), ["b"])
+            self.assertEqual(native.prefix_matches("a", ["x"] * native._MAX_NAMES), [])
             with patch.object(native, "_pack", side_effect=AssertionError("packed before admission")):
-                self.assertIsNone(native.prefix_matches("a", ["x"] * (native._MAX_NAMES + 1), force=True))
-            self.assertEqual(native.prefix_matches("b", ["a" * MIB16], force=True), [])
+                with self.assertRaises(native.CommandSearchUnavailable):
+                    native.prefix_matches("a", ["x"] * (native._MAX_NAMES + 1))
+            self.assertEqual(native.prefix_matches("b", ["a" * MIB16]), [])
             with patch.object(native, "bytearray", create=True, side_effect=AssertionError("alloc")):
-                self.assertIsNone(native.prefix_matches("b", ["a" * (MIB16 + 1)], force=True))
-            self.assertIsNone(native.prefix_matches("é", ["éclair"], force=True))
-            self.assertIsNone(native.prefix_matches("a", ["é"], force=True))
-        self.assertEqual(fake_p.calls, 3)
+                with self.assertRaises(native.CommandSearchUnavailable):
+                    native.prefix_matches("b", ["a" * (MIB16 + 1)])
+            # Two-byte characters: under the cap by code points, over it in UTF-8.
+            with patch.object(native, "bytearray", create=True, side_effect=AssertionError("alloc")):
+                with self.assertRaises(native.CommandSearchUnavailable):
+                    native.prefix_matches("b", ["\u00e9" * (MIB16 // 2 + 1)])
+            self.assertEqual(native.prefix_matches("é", ["éclair"]), [])
+            self.assertEqual(native.prefix_matches("a", ["é"]), [])
+        self.assertEqual(fake_p.calls, 5)
 
         with patch.object(native, "_prefix_binding", return_value=None), \
                 patch.object(native, "_pack", side_effect=AssertionError("packed without library")):
-            self.assertIsNone(native.prefix_matches("a", ["a"], force=True))
+            with self.assertRaises(native.CommandSearchUnavailable):
+                native.prefix_matches("a", ["a"])
 
         with patch.object(native, "_fuzzy_binding_for_library", return_value=fake_f):
-            self.assertEqual(native.fuzzy_matches("a" * native._MAX_QUERY_BYTES, ["b"], force=True), ([], []))
+            self.assertEqual(native.fuzzy_matches("a" * native._MAX_QUERY_BYTES, ["b"]), ([], []))
             with patch.object(native, "_pack", side_effect=AssertionError("packed before admission")):
-                self.assertIsNone(native.fuzzy_matches("a" * (native._MAX_QUERY_BYTES + 1), ["b"], force=True))
-                self.assertIsNone(native.fuzzy_matches("a", ["x"] * (native._MAX_NAMES + 1), force=True))
-            self.assertIsNone(native.fuzzy_matches("ab", ["xab"], {"xab": 2 ** 63}, force=True))
+                with self.assertRaises(native.CommandSearchUnavailable):
+                    native.fuzzy_matches("a" * (native._MAX_QUERY_BYTES + 1), ["b"])
+                with self.assertRaises(native.CommandSearchUnavailable):
+                    native.fuzzy_matches("a", ["x"] * (native._MAX_NAMES + 1))
+            with self.assertRaises(native.CommandSearchUnavailable):
+                native.fuzzy_matches("ab", ["xab"], {"xab": 2 ** 63})
         self.assertEqual(fake_f.calls, 1)
 
-    def test_reply_refusals_return_none_without_counting(self):
+    def test_reply_refusals_raise_by_name_without_counting(self):
         names = ["Line", "Line", "Limit"]
         with patch.object(native, "_prefix_binding", return_value=_reply("prefix", indices=(2, 0, 1), used=3)):
             before = native._native_prefix_calls
-            self.assertEqual(native.prefix_matches("Li", names, force=True), ["Limit", "Line", "Line"])
+            self.assertEqual(native.prefix_matches("Li", names), ["Limit", "Line", "Line"])
             self.assertEqual(native._native_prefix_calls, before + 1)
 
         for bad in (
@@ -226,12 +246,13 @@ class AdapterAdmissionAndReplyTests(unittest.TestCase):
         ):
             before = native._native_prefix_calls
             with patch.object(native, "_prefix_binding", return_value=bad):
-                self.assertIsNone(native.prefix_matches("Li", names, force=True))
+                with self.assertRaises(native.CommandSearchUnavailable):
+                    native.prefix_matches("Li", names)
             self.assertEqual(native._native_prefix_calls, before)
 
         with patch.object(native, "_fuzzy_binding_for_library", return_value=_reply("fuzzy", indices=(1, 0), exact=1, used=2)):
             before = native._native_fuzzy_calls
-            self.assertEqual(native.fuzzy_matches("ab", ["xab", "abc"], None, force=True), (["abc"], ["xab"]))
+            self.assertEqual(native.fuzzy_matches("ab", ["xab", "abc"], None), (["abc"], ["xab"]))
             self.assertEqual(native._native_fuzzy_calls, before + 1)
 
         for bad in (
@@ -244,7 +265,8 @@ class AdapterAdmissionAndReplyTests(unittest.TestCase):
         ):
             before = native._native_fuzzy_calls
             with patch.object(native, "_fuzzy_binding_for_library", return_value=bad):
-                self.assertIsNone(native.fuzzy_matches("ab", ["xab", "abc"], None, force=True))
+                with self.assertRaises(native.CommandSearchUnavailable):
+                    native.fuzzy_matches("ab", ["xab", "abc"], None)
             self.assertEqual(native._native_fuzzy_calls, before)
 
 
@@ -257,29 +279,35 @@ class CachePackAndIterableTests(unittest.TestCase):
             packed = native._pack(tuple(names))
             self.assertEqual(bytes(packed[1]), b"".join(n.encode("ascii") for n in names))
             self.assertEqual(list(packed[2]), [len(n) for n in names])
-        for bad in ([b"bytes"], ["ok", 3], ["é"], [None]):
-            self.assertIsNone(native._pack(tuple(bad)))
+        # UTF-8 names pack with BYTE lengths (Rust slices bytes, then counts code points).
+        packed = native._pack(("é", "Lïne", "x"))
+        self.assertEqual(bytes(packed[1]), "éLïnex".encode("utf-8"))
+        self.assertEqual(list(packed[2]), [2, 5, 1])
+        for bad in ([b"bytes"], ["ok", 3], [None], ["\ud800"]):
+            with self.assertRaises(native.CommandSearchUnavailable):
+                native._pack(tuple(bad))
 
         spy = SpyCall()
         with patch.object(native, "_prefix_binding", return_value=spy):
             names = ["Line", "Limit"]
-            native.prefix_matches("L", names, force=True)
+            native.prefix_matches("L", names)
             packed = native._pack_cache["packed"]
-            native.prefix_matches("L", list(names), force=True)
+            native.prefix_matches("L", list(names))
             self.assertIs(native._pack_cache["packed"], packed)
             names[0] = "Zed"
-            native.prefix_matches("L", names, force=True)
-            native.prefix_matches("L", ["Limit", "Zed"], force=True)
-            self.assertIsNone(native.prefix_matches("L", ["Lïne"], force=True))
+            native.prefix_matches("L", names)
+            native.prefix_matches("L", ["Limit", "Zed"])
+            native.prefix_matches("L", ["Lïne"])
             self.assertEqual(spy.seen[0], (b"LineLimit", [4, 5]))
             self.assertEqual(spy.seen[2], (b"ZedLimit", [3, 5]))
             self.assertEqual(spy.seen[3], (b"LimitZed", [5, 3]))
+            self.assertEqual(spy.seen[4], ("Lïne".encode("utf-8"), [5]))
 
             refs = []
             for r in range(20):
                 batch = [Name(f"Cmd{r:03d}x{i:03d}") for i in range(60)]
                 refs.append(weakref.ref(batch[0]))
-                native.prefix_matches("C", batch, force=True)
+                native.prefix_matches("C", batch)
                 del batch
             gc.collect()
             self.assertIsNotNone(refs[-1]())
@@ -288,7 +316,8 @@ class CachePackAndIterableTests(unittest.TestCase):
             kept = native._pack_cache["packed"]
             over = [Name("Lx") for _ in range(native._MAX_NAMES + 1)]
             over_ref = weakref.ref(over[0])
-            self.assertIsNone(native.prefix_matches("L", over, force=True))
+            with self.assertRaises(native.CommandSearchUnavailable):
+                native.prefix_matches("L", over)
             del over
             gc.collect()
             self.assertIsNone(over_ref())
@@ -296,8 +325,8 @@ class CachePackAndIterableTests(unittest.TestCase):
 
         spy_f = SpyCall(with_usage=True)
         with patch.object(native, "_fuzzy_binding_for_library", return_value=spy_f):
-            native.fuzzy_matches("ab", ["xab", "yab"], {"yab": 1}, force=True)
-            native.fuzzy_matches("ab", ["xab", "yab"], {"xab": 7}, force=True)
+            native.fuzzy_matches("ab", ["xab", "yab"], {"yab": 1})
+            native.fuzzy_matches("ab", ["xab", "yab"], {"xab": 7})
         self.assertEqual(spy_f.seen[0][2], [0, 1])
         self.assertEqual(spy_f.seen[1][2], [7, 0])
 

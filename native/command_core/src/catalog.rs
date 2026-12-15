@@ -167,6 +167,8 @@ pub const NATIVE: &[(Provider, &str, CommandId)] = &[
     (Provider::Commands, "cylinder", CommandId::Cylinder),
     (Provider::Commands, "arc", CommandId::Arc),
     (Provider::Commands, "ellipse", CommandId::Ellipse),
+    (Provider::Commands, "rectangle", CommandId::Rectangle),
+    (Provider::Commands, "plane", CommandId::Plane),
 ];
 
 /// `alias_table._MACROS`, verbatim and in source order.

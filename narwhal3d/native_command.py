@@ -18,10 +18,13 @@ COMMAND_POINT, COMMAND_DELETE, COMMAND_HIDE, COMMAND_LOCK, COMMAND_SHOW, COMMAND
 COMMAND_MOVE, COMMAND_LINE, COMMAND_COPY, COMMAND_ROTATE, COMMAND_SCALE, COMMAND_MIRROR = range(7, 13)
 COMMAND_CIRCLE, COMMAND_BOX, COMMAND_CYLINDER, COMMAND_ARC, COMMAND_POLYGON = 13, 14, 15, 16, 19
 COMMAND_ELLIPSE = 17
+COMMAND_RECTANGLE = 26
+COMMAND_PLANE = 27
 COMMAND_BOOLEAN_UNION, COMMAND_BOOLEAN_DIFFERENCE, COMMAND_BOOLEAN_INTERSECTION = 20, 21, 22
 COMMAND_FILLET_EDGE, COMMAND_CHAMFER_EDGE = 24, 25
-# Other numbers up to 25, and effect kinds up to 27, are reserved: native/command_core/README.md.
+# Numbers 18 and 23 and effect kinds 19 and 25 are reserved: native/command_core/README.md.
 INPUT_ENTER, INPUT_CANCEL, INPUT_TEXT, INPUT_POINT, INPUT_TEXT_CURSOR = 1, 2, 3, 4, 6
+INPUT_CURVE_POINT = 7  # Rectangle AroundCurve centre: point on curve + tangent text
 PROMPT, EFFECT, DONE, CANCELLED, FAILED = 1, 2, 3, 4, 5
 EFFECT_CREATE_POINT, EFFECT_DELETE_OBJECTS = 1, 2
 EFFECT_HIDE_OBJECTS, EFFECT_LOCK_OBJECTS, EFFECT_SHOW_HIDDEN, EFFECT_UNLOCK_LOCKED = 3, 4, 5, 6
@@ -34,7 +37,24 @@ EFFECT_CREATE_POLYGON, EFFECT_CREATE_POLYGON_POLYLINE = 20, 21
 EFFECT_BOOLEAN_UNION, EFFECT_BOOLEAN_DIFFERENCE, EFFECT_BOOLEAN_INTERSECTION = 22, 23, 24
 EFFECT_FILLET_EDGES, EFFECT_CHAMFER_EDGES = 26, 27
 POLYGON_FLAG_INSCRIBED, POLYGON_FLAG_EDGE, POLYGON_FLAG_STAR, POLYGON_FLAG_FLIP = 1, 2, 4, 8
+LINE_MODE_PLAIN, LINE_MODE_VERTICAL, LINE_MODE_ANGLED, LINE_MODE_FOUR_POINT, LINE_MODE_BISECTOR = 0, 1, 2, 3, 4
+LINE_FLAG_BOTH_SIDES, LINE_FLAG_HAS_AXIS = 1, 2
+LINE_ARG_NONE, LINE_ARG_POINT, LINE_ARG_NUMBER = 0, 1, 2
 REPLY_CLEAR_SELECTION = 1
+EFFECT_CREATE_RECTANGLE = 28
+EFFECT_CREATE_PLANAR_SURFACE = 29
+RECT_MODE_DEFAULT, RECT_MODE_CENTER, RECT_MODE_3POINT, RECT_MODE_VERTICAL = 0, 1, 2, 3
+RECT_MODE_EDGE_MIDPOINT, RECT_MODE_AROUND_CURVE = 4, 5
+(RECT_STEP_FIRST_CORNER, RECT_STEP_OTHER_OR_LENGTH, RECT_STEP_WIDTH,
+ RECT_STEP_CENTER, RECT_STEP_CENTER_CORNER,
+ RECT_STEP_3POINT_CORNER1, RECT_STEP_3POINT_CORNER2, RECT_STEP_3POINT_OPPOSITE,
+ RECT_STEP_VERT_START, RECT_STEP_VERT_END, RECT_STEP_VERT_HEIGHT, RECT_STEP_VERT_SIDE,
+ RECT_STEP_ROUNDED_RADIUS, RECT_STEP_EDGE_MIDPOINT, RECT_STEP_EDGE_END, RECT_STEP_EDGE_OPPOSITE,
+ RECT_STEP_CURVE_SELECT, RECT_STEP_CURVE_CENTER, RECT_STEP_CURVE_CORNER) = range(19)
+RECT_FLAG_ROUNDED, RECT_FLAG_STEP_DISTANCE, RECT_FLAG_PERMITS_ORTHO = 1, 2, 4
+RECT_FLAG_HAS_TYPED_LENGTH, RECT_FLAG_HAS_VERT_HEIGHT, RECT_FLAG_STEP_OBJECTS = 8, 16, 32
+RectangleState = collections.namedtuple("RectangleState",
+                                        "mode step flags scalar points step_index steps")
 APPLIED, FAILED_OUTCOME, CANCELLED_OUTCOME = 1, 2, 3
 CAPACITY, UNSUPPORTED = 3, 10
 _TEXT = 4096
@@ -73,6 +93,30 @@ class _PolygonState(ctypes.Structure):
 
 PolygonState = collections.namedtuple(
     "PolygonState", "step_index pending_option num_sides inscribed edge star flip points")
+
+
+class _RectangleState(ctypes.Structure):
+    _fields_ = [("version", ctypes.c_uint32), ("size", ctypes.c_uint32),
+                ("mode", ctypes.c_uint32), ("step", ctypes.c_uint32),
+                ("flags", ctypes.c_uint32), ("point_count", ctypes.c_uint32),
+                ("scalar", ctypes.c_double), ("points", (ctypes.c_double * 3) * 4),
+                ("step_index", ctypes.c_uint32), ("step_count", ctypes.c_uint32),
+                ("steps", ctypes.c_uint32 * 8)]
+
+
+class _LineState(ctypes.Structure):
+    _fields_ = [("version", ctypes.c_uint32), ("size", ctypes.c_uint32),
+                ("step_index", ctypes.c_uint32), ("pending_option", ctypes.c_uint32),
+                ("mode", ctypes.c_uint32), ("flags", ctypes.c_uint32),
+                ("arg_count", ctypes.c_uint32), ("reserved", ctypes.c_uint32),
+                ("arg_kinds", ctypes.c_uint32 * 4),
+                ("args", (ctypes.c_double * 3) * 4),
+                ("axis_origin", ctypes.c_double * 3),
+                ("axis_dir", ctypes.c_double * 3)]
+
+
+LineState = collections.namedtuple(
+    "LineState", "step_index pending_option mode both_sides args axis")
 
 
 class _Context(ctypes.Structure):
@@ -150,10 +194,14 @@ def _lib():
             lib.nc_session_effect_points.restype = ctypes.c_int32
             lib.nc_session_polygon_state.argtypes = [_Session, ctypes.POINTER(_PolygonState)]
             lib.nc_session_polygon_state.restype = ctypes.c_int32
+            lib.nc_session_line_state.argtypes = [_Session, ctypes.POINTER(_LineState)]
+            lib.nc_session_line_state.restype = ctypes.c_int32
             lib.nc_session_set_cylinder_sticky.argtypes = [_Session, ctypes.c_double, ctypes.c_double]
             lib.nc_session_set_cylinder_sticky.restype = ctypes.c_int32
             lib.nc_session_preview_points.argtypes = [_Session, ctypes.POINTER(_Points)]
             lib.nc_session_preview_points.restype = ctypes.c_int32
+            lib.nc_session_rectangle_state.argtypes = [_Session, ctypes.POINTER(_RectangleState)]
+            lib.nc_session_rectangle_state.restype = ctypes.c_int32
             lib.nc_session_destroy.argtypes = [_Session]
             lib.nc_session_destroy.restype = ctypes.c_int32
         except AttributeError as exc:
@@ -303,6 +351,26 @@ class Session:
             bool(flags & POLYGON_FLAG_STAR), bool(flags & POLYGON_FLAG_FLIP),
             [tuple(record.points[i]) for i in range(record.point_count)])
 
+    def line_state(self):
+        """Read-only snapshot of live Line session state for host preview/axis glue (#219)."""
+        record = _LineState(version=ABI, size=ctypes.sizeof(_LineState))
+        status = _lib().nc_session_line_state(self._handle, ctypes.byref(record))
+        if status:
+            raise CommandError(f"nc_session_line_state failed ({status})")
+        args = []
+        for i in range(record.arg_count):
+            kind = record.arg_kinds[i]
+            if kind == LINE_ARG_POINT:
+                args.append(tuple(record.args[i]))
+            elif kind == LINE_ARG_NUMBER:
+                args.append(float(record.args[i][0]))
+        flags = record.flags
+        axis = ((tuple(record.axis_origin), tuple(record.axis_dir))
+                if (flags & LINE_FLAG_HAS_AXIS) else None)
+        return LineState(
+            record.step_index, int(record.pending_option), int(record.mode),
+            bool(flags & LINE_FLAG_BOTH_SIDES), args, axis)
+
     def set_cylinder_sticky(self, radius, height):
         """Pass the host's sticky `(radius, height)` defaults into a Cylinder session (#488)."""
         status = _lib().nc_session_set_cylinder_sticky(self._handle, float(radius), float(height))
@@ -313,6 +381,17 @@ class Session:
     def executor_args(self, effect):
         """`(slot, generation, request, effect)` for a native executor's claim (#234)."""
         return (self._handle.slot, self._handle.generation, effect.request, effect.effect)
+
+    def rectangle_state(self):
+        """Read-only active Rectangle session state for host preview and UI (#320)."""
+        record = _RectangleState(version=ABI, size=ctypes.sizeof(_RectangleState))
+        status = _lib().nc_session_rectangle_state(self._handle, ctypes.byref(record))
+        if status:
+            raise CommandError(f"nc_session_rectangle_state failed ({status})")
+        return RectangleState(record.mode, record.step, record.flags, float(record.scalar),
+                              [tuple(record.points[i]) for i in range(record.point_count)],
+                              record.step_index,
+                              tuple(record.steps[i] for i in range(min(record.step_count, 8))))
 
     def close(self):
         self._finalizer()
@@ -490,3 +569,55 @@ def select_objects(command, rows, before, groups=(), args=()):
 def selection_report(command, rows, before, wanted, found):
     """The report line for what the command added, or None when it prints nothing."""
     return _selection(_lib().nc_selection_report, command, rows, before, wanted, found)[2]
+
+
+# Mode families (#729/#730), decided in native/command_core/src/other_commands/mode_plan.rs.
+MODE_HIDE_SWAP, MODE_LOCK_SWAP, MODE_SHOW_SELECTED, MODE_UNLOCK_SELECTED = 1, 2, 3, 4
+MODE_BEGIN, MODE_CONFIRM, MODE_READY, MODE_PROMPT = 0, 1, 0, 2
+_P = ctypes.c_void_p
+
+
+class _ModePlan(ctypes.Structure):
+    _fields_ = [(n, t) for n, t in zip(
+        "version size operation phase modes count targets target_count new_modes outcome changed "
+        "message message_capacity message_len".split(),
+        (_U32, _U32, _U32, _U32, _P, _SIZE, _P, _SIZE, _P, _U32, _U32, _P, _SIZE, _SIZE))]
+
+
+def mode_plan(operation, phase, modes, targets=()):
+    """`(outcome, new modes, message)` over `modes` (one Mode int per object row)."""
+    rows, picks = (ctypes.c_uint8 * len(modes))(*modes), (_U32 * len(targets))(*targets)
+    out, text = (ctypes.c_uint8 * len(modes))(), (ctypes.c_uint8 * 256)()
+    record = _ModePlan(ABI, ctypes.sizeof(_ModePlan), operation, phase, ctypes.addressof(rows), len(modes),
+                       ctypes.addressof(picks), len(targets), ctypes.addressof(out), 0, 0,
+                       ctypes.addressof(text), 256, 0)
+    status = _lib().nc_mode_plan(ctypes.byref(record))
+    if status:
+        raise CommandError(f"native mode plan failed ({status})")
+    return record.outcome, list(out), bytes(text[:record.message_len]).decode("utf-8")
+
+
+# PlanarSrf (#715), decided in native/command_core/src/other_commands/planarsrf_plan.rs.
+PLANARSRF_CURVE, PLANARSRF_CLOSED, PLANARSRF_PLAN, PLANARSRF_RESULT, PLANARSRF_BUILD = 1, 2, 0, 1, 0
+
+
+class _PlanarSrfPlan(ctypes.Structure):
+    _fields_ = [(n, t) for n, t in zip(
+        "version size phase outcome rows count names names_len built build message "
+        "message_capacity message_len".split(),
+        (_U32, _U32, _U32, _U32, _P, _SIZE, _P, _SIZE, _SIZE, _P, _P, _SIZE, _SIZE))]
+
+
+def planarsrf_plan(phase, rows, names=(), built=0):
+    """`(build mask or None, message)` for one PlanarSrf phase over `rows` (one flag byte each)."""
+    flags, joined = (ctypes.c_uint8 * len(rows))(*rows), b"".join(n.encode() + b"\0" for n in names)
+    names_buf, out = ctypes.create_string_buffer(joined, len(joined) or 1), (ctypes.c_uint8 * len(rows))()
+    text = (ctypes.c_uint8 * 4096)()
+    record = _PlanarSrfPlan(ABI, ctypes.sizeof(_PlanarSrfPlan), phase, 0, ctypes.addressof(flags), len(rows),
+                            ctypes.addressof(names_buf), len(joined), built, ctypes.addressof(out),
+                            ctypes.addressof(text), 4096, 0)
+    status = _lib().nc_planarsrf_plan(ctypes.byref(record))
+    if status:
+        raise CommandError(f"native PlanarSrf plan failed ({status})")
+    message = bytes(text[:record.message_len]).decode("utf-8")
+    return (list(out) if record.outcome == PLANARSRF_BUILD else None), message

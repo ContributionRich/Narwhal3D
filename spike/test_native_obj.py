@@ -186,6 +186,22 @@ def _install_decoder_checks():
             raise AssertionError("expected ValueError for bad.obj")
         except ValueError as e:
             assert "line 3" in str(e) and "99" in str(e), str(e)
+        # Every rejection names its line from Rust (the Python parser twin is
+        # retired), including a continuation that began on an earlier line.
+        for text, wanted in (
+            ("v 0 0 0\n\nv 0 0\n", ("line 3", "'v' needs")),
+            ("v 0 0 0\nv 0 x 1\n", ("line 2", "'x'")),
+            ("v 0 0 0\nf 1 1\n", ("line 2", "at least 3 vertices")),
+            ("v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 two 3\n", ("line 4", "'two'")),
+            ("v 0 0 0\r\nv 1 0 0\r\nf 1 2 \\\r\n -9\r\n", ("line 3", "'-9'")),
+        ):
+            with open(bp, "w", encoding="latin-1", newline="") as fh:
+                fh.write(text)
+            try:
+                rdr.read_obj(bp)
+                raise AssertionError(f"expected ValueError for {text!r}")
+            except ValueError as e:
+                assert all(part in str(e) for part in wanted), (text, str(e))
 
 
     @check("native decode rejection does not increment call counter")
@@ -197,7 +213,7 @@ def _install_decoder_checks():
         assert native._native_decode_obj_calls == before
 
 
-    @check("fallback: missing library -> Python reader, counter NOT moved")
+    @check("retired fallback: missing library -> NativePureError by name, counter NOT moved")
     def _():
         _reset()
         text = "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n"
@@ -207,16 +223,21 @@ def _install_decoder_checks():
         os.environ["NARWHAL_PURE_CORE"] = os.path.join(TMP, "no_such_lib.so")
         _reset()
         before = native._native_decode_obj_calls
-        got = rdr.read_obj(p)
-        assert native._native_decode_obj_calls == before, \
-            "counter must not move on a missing-library fallback"
-        assert got == [("fb_missing", [(0.0, 0.0, 0.0), (1.0, 0.0, 0.0),
-                                      (0.0, 1.0, 0.0)], [(0, 1, 2)])], got
-        if _LIB is not None:
-            os.environ["NARWHAL_PURE_CORE"] = _LIB
+        try:
+            try:
+                rdr.read_obj(p)
+                raise AssertionError("a missing library must be refused, not parsed in Python")
+            except native.NativePureError as e:
+                assert "native pure-core decoder" in str(e), str(e)
+            assert native._native_decode_obj_calls == before, \
+                "counter must not move on a missing library"
+        finally:
+            if _LIB is not None:
+                os.environ["NARWHAL_PURE_CORE"] = _LIB
+            _reset()
 
 
-    @check("fallback: a library without the OBJ decode exports -> Python reader")
+    @check("a library without the OBJ decode exports: decode_obj None, read_obj refuses")
     def _():
         _reset()
         assert _LIB is not None
@@ -241,11 +262,19 @@ def _install_decoder_checks():
             assert got is None, got
             assert native._native_decode_obj_calls == before, \
                 "counter must not move when the decode exports are absent"
+            p = os.path.join(TMP, "no_exports.obj")
+            with open(p, "wb") as fh:
+                fh.write(data)
+            try:
+                rdr.read_obj(p)
+                raise AssertionError("absent decode exports must be refused by name")
+            except native.NativePureError as e:
+                assert "declined" in str(e), str(e)
         finally:
             native._binding = real_binding
 
 
-    @check("fallback: a malformed native packed output -> Python reader")
+    @check("a malformed native packed output: decode_obj None, never re-parsed in Python")
     def _():
         _reset()
         assert native.available() is True, native.backend_status()

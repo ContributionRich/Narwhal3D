@@ -79,6 +79,12 @@ class _Binding:
         self.discard.restype = ctypes.c_int32
         self.message.argtypes = [ctypes.POINTER(_MessageRequest), ctypes.POINTER(_MessageResult)]
         self.message.restype = ctypes.c_int32
+        # Font lookup (fc-match replacement); absent from libraries older than it.
+        self.font = getattr(library, "narwhal_platform_font_path_v1", None)
+        if self.font is not None:
+            self.font.argtypes = [_Utf8Slice, _ByteP, ctypes.c_size_t,
+                                  ctypes.POINTER(ctypes.c_size_t)]
+            self.font.restype = ctypes.c_int32
 
 
 _lock = threading.Lock()
@@ -90,16 +96,12 @@ _cdll_factory = ctypes.CDLL
 def _library_name():
     if sys.platform == "win32":
         return "narwhal_platform_core.dll"
-    if sys.platform == "darwin":
-        return "libnarwhal_platform_core.dylib"
     return "libnarwhal_platform_core.so"
 
 
 def _platform_key():
     if sys.platform == "win32":
         return "windows-x86_64"
-    if sys.platform == "darwin":
-        return "macos-arm64" if os.uname().machine.lower() in ("arm64", "aarch64") else "macos-x86_64"
     return "linux-x86_64"
 
 
@@ -242,3 +244,26 @@ def _reset_for_tests(cdll_factory=None):
         _signature = None
         _binding = None
         _cdll_factory = ctypes.CDLL if cdll_factory is None else cdll_factory
+
+
+def font_path(family):
+    """Font file for `family` read natively (no ``fc-match``): ``(OK, path)``,
+    ``(UNAVAILABLE, None)`` when the system has no font or the core lacks the
+    export, or ``(ERROR, None)``."""
+    binding = _load()
+    if binding is None or binding.font is None:
+        return UNAVAILABLE, None
+    keep, name = _utf8(family)
+    capacity = 4096
+    for _attempt in range(2):
+        buffer = (ctypes.c_uint8 * capacity)()
+        required = ctypes.c_size_t(0)
+        status = binding.font(name, buffer, capacity, ctypes.byref(required))
+        if status == _STATUS_OK:
+            return OK, bytes(buffer[:required.value - 1]).decode("utf-8")
+        if status == _STATUS_UNAVAILABLE:
+            return UNAVAILABLE, None
+        if not 0 < required.value <= _MAX_OUTPUT or required.value <= capacity:
+            return ERROR, None
+        capacity = required.value
+    return ERROR, None
