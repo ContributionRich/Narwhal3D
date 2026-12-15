@@ -4608,6 +4608,19 @@ def _extract_fit_points(names, ctx, plane=None):
     return pts
 
 
+def _vertical_axis_frame(center, pick, plane, locked_radius=0.0):
+    """The Cylinder/Cone `Vertical` base frame: the active CPlane's axes at `center`.
+
+    The radius is `locked_radius` when one was typed, else the distance to `pick`.
+    """
+    radius = float(locked_radius) if locked_radius else math.dist(center, pick)
+    if not math.isfinite(radius) or radius <= 1e-12:
+        raise ValueError("pick away from the centre to set the radius")
+    return native_primitive_modes.PrimitiveFrame(
+        tuple(float(c) for c in center), radius,
+        tuple(plane.xaxis), tuple(plane.yaxis), tuple(plane.zaxis))
+
+
 def _resolve_curve_point_and_tangent(curve_name, pick, ctx):
     """Project `pick` onto the named curve and return ``(point, tangent)``."""
     geom = ctx.geom_by_name(curve_name)
@@ -4700,9 +4713,11 @@ class _PrimitiveModesMixin:
             return f"{self.name}: 3Point mode", False
 
         if name == "Vertical":
-            # OURS: Base circle lies perpendicular to the active CPlane
-            # (mirroring `Circle Vertical`), and height runs along that
-            # vertical plane's normal.
+            # MEASURED (reference help, Cylinder/Cone): "Creates a cylinder perpendicular
+            # to the construction plane. The CPlane +Z direction defines the positive
+            # direction when you type a number to set the height." -- the AXIS is the
+            # CPlane normal and the base circle lies in the CPlane (BH-0013; this is
+            # NOT Circle Vertical, which stands the circle itself up).
             self.steps = [
                 (self._base_prompt, POINT),
                 ("Radius:", POINT),
@@ -4869,9 +4884,7 @@ class _PrimitiveModesMixin:
                 else:
                     locked = 0.0
                 try:
-                    frame = native_primitive_modes.solve_vertical(
-                        center, pick, plane.zaxis, locked
-                    )
+                    frame = _vertical_axis_frame(center, pick, plane, locked)
                 except ValueError as exc:
                     return f"{self.name}: {exc}", False
                 except native_primitive_modes.NativePrimitiveModesError as exc:
@@ -4930,9 +4943,7 @@ class _PrimitiveModesMixin:
                     if self._locked_radius is not None
                     else 0.0
                 )
-                frame = native_primitive_modes.solve_vertical(
-                    center, pick, plane.zaxis, locked
-                )
+                frame = _vertical_axis_frame(center, pick, plane, locked)
             height = self.args[2]
             return frame, height
 
