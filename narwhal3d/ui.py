@@ -23814,9 +23814,6 @@ def _gumball_flush(st):
     from mathutils import Matrix
     if d["acc"] == Matrix.Identity(4):
         return False
-    before = _doc_key()
-    listeners = list(bridge.DISPLAY_CHANGE_LISTENERS)
-    bridge.DISPLAY_CHANGE_LISTENERS[:] = []
     commit_xform = _r3_from_mm(d["acc"])
     mode = st.get("mode") or st.get("kind")
     if mode == gumball.ROTATE and st.get("axis_dir") and st.get("origin"):
@@ -23836,6 +23833,13 @@ def _gumball_flush(st):
     elif mode == gumball.SCALE_3D and st.get("origin"):
         commit_xform = bridge.scale_3d_xform(
             st.get("total", 1.0), st["origin"])
+    if bool(getattr(commit_xform, "IsIdentity", False)):
+        # The float32 preview drifted off identity, but the canonical commit (rotate by
+        # 0, scale by 1) changes nothing: no document change, no Undo, no refusal text.
+        return False
+    before = _doc_key()
+    listeners = list(bridge.DISPLAY_CHANGE_LISTENERS)
+    bridge.DISPLAY_CHANGE_LISTENERS[:] = []
     try:
         applied = commands.apply_transform(app_state.ctx, commit_xform)
         if applied == [] and d["selected_names"]:
