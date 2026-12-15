@@ -12,7 +12,10 @@ from __future__ import annotations
 
 try:
     from . import design
+    from . import native_cplane_ops
     from . import native_display_modes
+    from . import native_navigation as _native_nav
+    from . import native_viewport_chrome as _chrome
 except ImportError:  # loaded by file path (pure tests): sibling modules
     import importlib.util as _ilu
     import os as _os
@@ -23,12 +26,30 @@ except ImportError:  # loaded by file path (pure tests): sibling modules
     design = _ilu.module_from_spec(_design_spec)
     _sys.modules.setdefault("narwhal_design", design)
     _design_spec.loader.exec_module(design)
+    _nco_spec = _ilu.spec_from_file_location(
+        "narwhal_native_cplane_ops",
+        _os.path.join(_here, "native_cplane_ops.py"))
+    native_cplane_ops = _ilu.module_from_spec(_nco_spec)
+    _sys.modules.setdefault("narwhal_native_cplane_ops", native_cplane_ops)
+    _nco_spec.loader.exec_module(native_cplane_ops)
     _ndm_spec = _ilu.spec_from_file_location(
         "narwhal_native_display_modes",
         _os.path.join(_here, "native_display_modes.py"))
     native_display_modes = _ilu.module_from_spec(_ndm_spec)
     _sys.modules.setdefault("narwhal_native_display_modes", native_display_modes)
     _ndm_spec.loader.exec_module(native_display_modes)
+    _nav_spec = _ilu.spec_from_file_location(
+        "_narwhal_native_navigation",
+        _os.path.join(_here, "native_navigation.py"))
+    _native_nav = _ilu.module_from_spec(_nav_spec)
+    _sys.modules.setdefault("_narwhal_native_navigation", _native_nav)
+    _nav_spec.loader.exec_module(_native_nav)
+    _nvc_spec = _ilu.spec_from_file_location(
+        "narwhal_native_viewport_chrome",
+        _os.path.join(_here, "native_viewport_chrome.py"))
+    _chrome = _ilu.module_from_spec(_nvc_spec)
+    _sys.modules.setdefault("narwhal_native_viewport_chrome", _chrome)
+    _nvc_spec.loader.exec_module(_chrome)
 
 # View quaternions used for `region_3d.view_rotation`.
 VIEW_TOP = (1.0, 0.0, 0.0, 0.0)
@@ -75,34 +96,22 @@ _ORTHOS = (
 
 
 def _quat_close(a, b, tol=1e-3):
-    """True if quaternions `a` and `b` are the same rotation (either sign).
-
-    A unit quaternion `q` and `-q` describe the identical rotation, so accept
-    both -- otherwise a pane set from a sign-flipped quaternion would be
-    mislabelled.
-    """
-    a = [c for c in a]
-    b = [c for c in b]
-    return (all(abs(x - y) <= tol for x, y in zip(a, b))
-            or all(abs(x + y) <= tol for x, y in zip(a, b)))
+    """True if quaternions `a` and `b` are the same rotation (either sign, Rust)."""
+    return _native_nav.quat_close(a, b, tol)
 
 
 def quat_to_label(view_rotation, view_perspective, tol=1e-3):
-    """Map a viewport's orientation to its the reference CAD application label.
+    """Map a viewport's orientation to its label (Rust)."""
+    return _native_nav.quat_to_label(view_rotation, view_perspective, tol)
 
-    `view_perspective == "PERSP"` wins outright -- the Perspective pane uses an
-    iso quaternion that collides with Right, so the mode is the discriminator
-    (spec: fall back to "Perspective" when the mode is PERSP). Otherwise the
-    rotation quaternion is compared against the documented views. A user-orbited
-    ORTHO view that matches none falls back to "Custom".
+
+def plan_view_quaternion(xaxis, yaxis):
+    """Unit view quaternion ``(w, x, y, z)`` looking down a CPlane's Z axis (Rust pure_core).
+
+    OURS (#359): screen X follows CPlane X, screen Y follows CPlane Y, and the
+    view direction equals ``-(xaxis x yaxis)``.
     """
-    if view_perspective == "PERSP":
-        return "Perspective"
-    quat = [c for c in view_rotation]
-    for name, ref in _ORTHOS:
-        if _quat_close(quat, ref, tol):
-            return name
-    return "Custom"
+    return native_cplane_ops.cplane_plan_quaternion(xaxis, yaxis)
 
 
 # ---------------------------------------------------------------------------
@@ -142,23 +151,8 @@ def gpu_rgba(rgb, alpha=1.0):
 
 
 def clip_range_for(view_distance, view_location, scene_radius, scene_center=(0, 0, 0)):
-    """Return a pane's ``(clip_start, clip_end)`` range.
-
-    The far plane holds the whole scene and grid from the camera; the near plane
-    preserves depth precision for curves drawn on surfaces. The compatibility rule shows no far clip in normal
-    modelling): far enough to hold the whole scene and the grid from the camera -- four
-    times the reach, which also covers an ortho pane's symmetric range. The near plane
-    sits at 1% of the orbit distance (nothing you are looking AT is closer than that),
-    never so near that the far/near ratio passes 1e6, because depth precision is what
-    keeps a curve on a face from flickering through it.
-    """
-    d = max(float(view_distance), 1e-6)
-    off = sum((float(view_location[i]) - float(scene_center[i])) ** 2
-              for i in range(3)) ** 0.5
-    reach = d + off + max(float(scene_radius), 0.0)
-    end = max(1000.0, 4.0 * reach)
-    start = max(1e-5, 0.01 * d, end * 1e-6)
-    return start, end
+    """Return a pane's ``(clip_start, clip_end)`` range (Rust)."""
+    return _native_nav.clip_range_for(view_distance, view_location, scene_radius, scene_center)
 
 
 #: Assumed display pixel density (pixels per inch).
@@ -179,115 +173,27 @@ DEFAULT_VIEWPORT_LENS_MM = 50.0
 def ortho_pixsize(region_w, region_h, view_distance,
                   lens_mm=DEFAULT_VIEWPORT_LENS_MM,
                   sensor_size_mm=DEFAULT_SENSOR_WIDTH_MM):
-    """World-space size of one screen pixel in an orthographic viewport.
-
-    OURS (#64): Derived from Blender's projection kernel
-    (``BKE_camera_params_from_view3d`` and ``BKE_camera_params_compute_viewplane``
-    in ``source/blender/blenkernel/intern/camera.cc``):
-      ortho_scale = view_distance * sensor_size_mm / lens_mm
-      viewfac = max(region_w, region_h)
-      pixsize = (ortho_scale / viewfac) * 2.0
-    """
-    import math
-    try:
-        w, h = float(region_w), float(region_h)
-        dist = float(view_distance)
-        lens = float(lens_mm)
-        sensor = float(sensor_size_mm)
-    except (TypeError, ValueError, OverflowError):
-        return 0.0
-    if not all(math.isfinite(v) and v > 0.0 for v in (w, h, dist, lens, sensor)):
-        return 0.0
-    viewfac = max(w, h)
-    ortho_scale = dist * sensor / lens
-    result = (ortho_scale / viewfac) * 2.0
-    return result if math.isfinite(result) and result > 0.0 else 0.0
+    """World-space size of one screen pixel in an orthographic viewport (OURS #64, Rust)."""
+    return _native_nav.ortho_pixsize(region_w, region_h, view_distance, lens_mm, sensor_size_mm)
 
 
 def project_ortho_point(x, y, z, region_w, region_h, view_distance,
                         lens_mm=DEFAULT_VIEWPORT_LENS_MM,
                         sensor_size_mm=DEFAULT_SENSOR_WIDTH_MM):
-    """Project a point in view coordinates to 2D region window pixel coordinates.
-
-    OURS (#64): Analytical prediction, not a measurement of a live viewport
-    (view coordinates with origin centered, X right, Y up, screen pixels origin bottom-left).
-    The independent GUI regression reads Blender's actual perspective_matrix.
-    """
-    import math
-    try:
-        x, y, z = float(x), float(y), float(z)
-    except (TypeError, ValueError, OverflowError):
-        return 0.0, 0.0
-    if not all(math.isfinite(v) for v in (x, y, z)):
-        return 0.0, 0.0
-    pixsize = ortho_pixsize(region_w, region_h, view_distance, lens_mm, sensor_size_mm)
-    if pixsize <= 0.0:
-        return 0.0, 0.0
-    px = (float(region_w) * 0.5) + (x / pixsize)
-    py = (float(region_h) * 0.5) + (y / pixsize)
-    return (px, py) if math.isfinite(px) and math.isfinite(py) else (0.0, 0.0)
+    """Project a view-space point to 2D region window pixel coordinates (OURS #64, Rust)."""
+    return _native_nav.project_ortho_point(
+        x, y, z, region_w, region_h, view_distance, lens_mm, sensor_size_mm
+    )
 
 
 def zoom_1to1_distance(region_w, region_h, unit_scale_to_mm=1.0,
                        dpi=ASSUMED_SCREEN_DPI,
                        lens_mm=DEFAULT_VIEWPORT_LENS_MM,
                        sensor_size_mm=DEFAULT_SENSOR_WIDTH_MM, *, strict=False):
-    """Return view_distance for an assumed-DPI scale in an orthographic viewport.
-
-    OURS (#64): Targets the requested reference pixel density (default ASSUMED 96 DPI).
-    This does not measure monitor dot pitch or guarantee calibrated physical size.
-
-    Derivation from Blender's projection kernel:
-    In Blender (see ``BKE_camera_params_from_view3d`` and
-    ``BKE_camera_params_compute_viewplane`` in ``source/blender/blenkernel/intern/camera.cc``,
-    as well as ``ED_view3d_radius_to_dist_ortho`` in ``view3d_utils.cc``):
-      1. For orthographic viewports with default auto sensor fit:
-           sensor_size = sensor_size_mm (default DEFAULT_SENSOR_WIDTH = 36.0 mm)
-           ortho_scale = view_distance * sensor_size / lens_mm
-           zoom = 2.0
-      2. In the viewplane calculation with aspect ratio winy / winx:
-           viewfac = max(region_w, region_h)
-           pixsize = (ortho_scale / viewfac) * zoom
-                   = (view_distance * sensor_size / lens_mm) * (2.0 / max(region_w, region_h))
-         where ``pixsize`` is the 3D world span covered by a single screen pixel.
-      3. For 1:1 scale at display pixel density ``dpi`` (dots per inch):
-           pixels_per_mm = dpi / 25.4
-           pixels_per_unit = unit_scale_to_mm * pixels_per_mm
-         Since each pixel covers ``pixsize`` world units, the projected pixel density is:
-           projected_pixels_per_unit = 1.0 / pixsize
-         Equating projected_pixels_per_unit to target pixels_per_unit yields:
-           pixsize = 1.0 / pixels_per_unit
-           (view_distance * sensor_size / lens_mm) * (2.0 / max(region_w, region_h)) = 1.0 / pixels_per_unit
-         Solving for view_distance:
-           view_distance = (max(region_w, region_h) / (2.0 * pixels_per_unit)) * (lens_mm / sensor_size)
-
-    Invalid/unrepresentable values fall back to ORTHO_DISTANCE. With ``strict=True``
-    they raise ValueError so the command can refuse without changing the viewport.
-    """
-    import math
-
-    def invalid():
-        if strict:
-            raise ValueError("Zoom 1to1 needs finite positive dimensions, scale, DPI and lens with a representable distance")
-        return ORTHO_DISTANCE
-
-    try:
-        w, h = float(region_w), float(region_h)
-        scale = float(unit_scale_to_mm)
-        d = float(dpi)
-        lens = float(lens_mm)
-        sensor = float(sensor_size_mm)
-    except (TypeError, ValueError, OverflowError):
-        return invalid()
-    if not all(math.isfinite(v) and v > 0.0 for v in (w, h, scale, d, lens, sensor)):
-        return invalid()
-    pixels_per_mm = d / 25.4
-    pixels_per_unit = scale * pixels_per_mm
-    denominator = 2.0 * pixels_per_unit
-    if not math.isfinite(denominator) or denominator <= 0.0:
-        return invalid()
-    result = (max(w, h) / denominator) * (lens / sensor)
-    return result if math.isfinite(result) and result > 0.0 else invalid()
+    """Return orthographic view_distance for assumed-DPI 1:1 scale (OURS #64, Rust)."""
+    return _native_nav.zoom_1to1_distance(
+        region_w, region_h, unit_scale_to_mm, dpi, lens_mm, sensor_size_mm, strict=strict
+    )
 
 
 #: Padding around title text; the chip follows the measured glyph extent.
@@ -301,50 +207,19 @@ TITLE_LABEL_PAD = design.TITLE_CHIP_INSET + TITLE_CHIP_PAD_X
 
 def title_rect(text_w, text_h, region_h,
                label_pad=None, pad_x=None, pad_y=None):
-    """The viewport title's box, as ``(x0, y0, x1, y1)`` in region pixels.
-
-    ONE function for two jobs, deliberately: it is both the chip that
-    `ui.draw_viewport_label` fills and the rect `ui.pane_title_at` hit-tests. They
-    were separate arithmetic at first, which is a drift waiting to happen -- the
-    visible title and the clickable title have to be the same rectangle or the
-    user is aiming at something that is not there.
-
-    `text_w`/`text_h` come from a real glyph measurement (`blf.dimensions`), which
-    is why they are arguments rather than computed here: this module has no fonts.
-
-    The y arithmetic follows the draw: glyphs grow UP from the baseline, so the
-    baseline sits a full text height below the top of the region.
-    """
-    # uiscale updates these globals; defaults bound at import kept padding at
-    # 1x while the text moved/scaled, producing inconsistent HiDPI title chips.
-    label_pad = TITLE_LABEL_PAD if label_pad is None else label_pad
-    pad_x = TITLE_CHIP_PAD_X if pad_x is None else pad_x
-    pad_y = TITLE_CHIP_PAD_Y if pad_y is None else pad_y
-    baseline_y = region_h - label_pad - text_h
-    return (label_pad - pad_x, baseline_y - pad_y,
-            label_pad + text_w + pad_x, baseline_y + text_h + pad_y)
+    """The viewport title's box ``(x0, y0, x1, y1)`` in region pixels (Rust-backed)."""
+    return _chrome.compute_title_rect(
+        text_w, text_h, region_h,
+        TITLE_LABEL_PAD if label_pad is None else label_pad,
+        TITLE_CHIP_PAD_X if pad_x is None else pad_x,
+        TITLE_CHIP_PAD_Y if pad_y is None else pad_y,
+    )
 
 
 def hit_title(x, y, rect):
-    """True when region pixel ``(x, y)`` is inside a :func:`title_rect` box.
+    """True when region pixel ``(x, y)`` is inside a title box (Rust-backed, inclusive)."""
+    return _chrome.hit_title(x, y, rect)
 
-    Inclusive on both edges: a click exactly on the chip's border is on the chip.
-    the reference CAD application gives no sub-pixel rule here and excluding the edge only ever loses a
-    click the user meant.
-    """
-    if rect is None:
-        return False
-    x0, y0, x1, y1 = rect
-    return x0 <= x <= x1 and y0 <= y <= y1
-
-
-# ---------------------------------------------------------------------------
-# THE TITLE'S DROP-DOWN ARROW
-#
-# The title is a first-class menu host. A small arrow exposes the same menu on a
-# left-click while right-click remains supported. Its box and triangle dimensions
-# are project UI values.
-# ---------------------------------------------------------------------------
 
 #: Arrow box width, and the triangle's half-width and height, in pixels. OURS.
 TITLE_ARROW_W = 20.0
@@ -355,92 +230,58 @@ TITLE_ARROW_BORDER = design.BORDER_STRONG
 
 
 def title_arrow_rect(rect, width=None):
-    """The arrow's own clickable box, just right of the title chip.
-
-    Returned SEPARATELY from :func:`title_rect` rather than by widening it, because
-    the two do different things on a left-click: the chip's own left-click is already
-    taken (a double-click there maximizes the pane), so the arrow needs a rect of its
-    own to be distinguishable. Right-click keeps working on both.
-    """
-    width = TITLE_ARROW_W if width is None else width   # read now: uiscale may have rescaled it
-    if rect is None:
-        return None
-    x0, y0, x1, y1 = rect
-    return (x1, y0, x1 + width, y1)
+    """The arrow's clickable box just right of the title chip (Rust-backed)."""
+    return _chrome.compute_title_arrow_rect(
+        rect, TITLE_ARROW_W if width is None else width
+    )
 
 
 def title_menu_rect(rect):
-    """Visual union of the title chip and its adjacent arrow button."""
-    arrow = title_arrow_rect(rect)
-    if rect is None or arrow is None:
-        return None
-    return (rect[0], rect[1], arrow[2], rect[3])
+    """Visual union of the title chip and its adjacent arrow button (Rust-backed)."""
+    return _chrome.compute_title_menu_rect(rect, TITLE_ARROW_W)
 
 
 def title_arrow_triangle(rect, half=None, height=None):
-    """The down-pointing triangle to draw, as three ``(x, y)`` points, or None.
-
-    Centred in :func:`title_arrow_rect`. Points DOWN, the near-universal convention
-    for "a menu drops from here" -- and the direction the reference CAD application's own draws.
-    """
-    half = TITLE_ARROW_HALF if half is None else half   # read now: uiscale may have rescaled it
-    height = TITLE_ARROW_H if height is None else height   # read now: uiscale may have rescaled it
-    box = title_arrow_rect(rect)
-    if box is None:
-        return None
-    x0, y0, x1, y1 = box
-    cx = (x0 + x1) / 2.0
-    cy = (y0 + y1) / 2.0
-    return ((cx - half, cy + height / 2.0),
-            (cx + half, cy + height / 2.0),
-            (cx, cy - height / 2.0))
+    """Down-pointing triangle centred in the arrow box (Rust-backed)."""
+    return _chrome.compute_title_arrow_triangle(
+        rect,
+        TITLE_ARROW_W,
+        TITLE_ARROW_HALF if half is None else half,
+        TITLE_ARROW_H if height is None else height,
+    )
 
 
 def hit_title_arrow(x, y, rect):
-    """True when region pixel ``(x, y)`` is on the title's drop-down arrow.
-
-    Tested against the arrow's BOX, not the triangle: a triangle is a fiddly target
-    and the reference CAD application's own arrow is clickable across its whole cell. Same inclusive-edge
-    rule as :func:`hit_title`.
-    """
-    return hit_title(x, y, title_arrow_rect(rect))
+    """True when region pixel ``(x, y)`` is on the title's drop-down arrow (Rust-backed)."""
+    return _chrome.hit_title_arrow(x, y, rect, TITLE_ARROW_W)
 
 
-#: The viewport's corner control (UI design): a maximize/restore button at the
-#: top-right, the same size and inset as the title chip so the two read as a pair.
+#: The viewport's corner control (UI design): maximize/restore button at top-right.
 CORNER_BUTTON = 20.0
 CORNER_INSET = 6.0
 
 
 def corner_button_rect(region_w, region_h, size=None, inset=None):
-    """The maximize/restore button's box in region pixels (top-right corner)."""
-    size = CORNER_BUTTON if size is None else size
-    inset = CORNER_INSET if inset is None else inset
-    x1 = float(region_w) - inset
-    y1 = float(region_h) - inset
-    return (x1 - size, y1 - size, x1, y1)
+    """The maximize/restore button's box in region pixels (Rust-backed)."""
+    return _chrome.compute_corner_button_rect(
+        region_w, region_h,
+        CORNER_BUTTON if size is None else size,
+        CORNER_INSET if inset is None else inset,
+    )
 
 
 def hit_corner_button(x, y, region_w, region_h, size=None, inset=None):
-    """True when region pixel ``(x, y)`` is on the corner maximize/restore button."""
-    return hit_title(x, y, corner_button_rect(region_w, region_h, size, inset))
+    """True when region pixel ``(x, y)`` is on the corner button (Rust-backed)."""
+    return _chrome.hit_corner_button(
+        x, y, region_w, region_h,
+        CORNER_BUTTON if size is None else size,
+        CORNER_INSET if inset is None else inset,
+    )
 
 
 def corner_glyph(rect, maximized):
-    """Outline segments ``[(p, q), ...]`` for the button's glyph: one square to
-    maximize, two offset squares to restore."""
-    x0, y0, x1, y1 = rect
-    m = (x1 - x0) * 0.28
-
-    def square(a0, b0, a1, b1):
-        return [((a0, b0), (a1, b0)), ((a1, b0), (a1, b1)),
-                ((a1, b1), (a0, b1)), ((a0, b1), (a0, b0))]
-    if not maximized:
-        return square(x0 + m, y0 + m, x1 - m, y1 - m)
-    d = (x1 - x0) * 0.12
-    return square(x0 + m - d, y0 + m - d, x1 - m - d, y1 - m - d) + [
-        ((x0 + m, y1 - m + d * 0.0 + d), (x1 - m + d, y1 - m + d)),
-        ((x1 - m + d, y1 - m + d), (x1 - m + d, y0 + m))]
+    """Outline segments for the corner maximize/restore glyph (Rust-backed)."""
+    return _chrome.compute_corner_glyph(rect, bool(maximized))
 
 
 def title_style(is_active):
@@ -532,58 +373,23 @@ def tab_labels(present=None, order=TAB_ORDER):
 
 
 def tab_boxes(labels, measure, x0=0, h=None, pad_x=None, gap=None):
-    """Lay the tabs out left to right: ``[(label, x0, x1), ...]``.
-
-    `measure(label) -> text width in pixels` is injected for the same reason
-    `cmdbar`'s option hit-testing injects one: only Blender's `blf` can measure
-    glyphs, and keeping it out of here is what makes the layout unit-testable.
-
-    Widths follow the text, so `Perspective` is wider than `Top`.
-    """
-    h = TAB_H if h is None else h   # read now: uiscale may have rescaled it
-    pad_x = TAB_PAD_X if pad_x is None else pad_x   # read now: uiscale may have rescaled it
-    gap = TAB_GAP if gap is None else gap   # read now: uiscale may have rescaled it
-    out = []
-    x = x0
-    for label in labels or ():
-        w = max(0.0, float(measure(label))) + 2 * pad_x
-        out.append((label, x, x + w))
-        x += w + gap
-    return out
+    """Lay the tabs out left to right: ``[(label, x0, x1), ...]`` (Rust-backed)."""
+    return _chrome.compute_tab_boxes(
+        labels, measure, x0,
+        TAB_H if h is None else h,
+        TAB_PAD_X if pad_x is None else pad_x,
+        TAB_GAP if gap is None else gap,
+    )
 
 
 def hit_tab(x, boxes):
-    """Which tab contains strip-x `x`, or None.
-
-    Half-open on the right so two abutting tabs cannot both claim one pixel --
-    with `gap` 0 that is a real possibility, and a click belonging to two tabs is
-    a bug that only shows up once someone sets the gap to zero.
-    """
-    for label, a, b in boxes or ():
-        if a <= x < b:
-            return label
-    return None
+    """Which tab contains strip-x `x`, or None (Rust-backed, half-open right)."""
+    return _chrome.hit_tab(x, boxes)
 
 
 def cycle_tab(labels, current, delta):
-    """The tab `delta` steps from `current`, wrapping. None when there is none.
-
-    MEASURED (commands/new_viewport_arrangements.htm, ViewportTabs): "Scroll the
-    mouse wheel when it is over the tabs to cycle through the tabs."
-
-    The Add tab is skipped: it is a button, not a viewport, and landing on it while
-    scrolling would switch you to nothing. Wrapping is OURS -- "cycle" implies it
-    and clamping would make the gesture dead at both ends.
-    """
-    real = [l for l in (labels or ()) if l != TAB_ADD]
-    if not real:
-        return None
-    if current in real:
-        i = real.index(current)
-    else:
-        i = 0 if delta > 0 else len(real) - 1
-        return real[i]
-    return real[(i + int(delta)) % len(real)]
+    """The tab `delta` steps from `current`, wrapping and skipping `+` (Rust-backed)."""
+    return _chrome.cycle_tab(labels, current, delta, add_label=TAB_ADD)
 
 
 #: The tab RIGHT-CLICK menu. MEASURED verbatim from
@@ -797,46 +603,31 @@ LAYER_DIM = (0x9A, 0x9A, 0x9A)
 
 def osnap_panel_height(n_rows=len(OSNAP_PANEL_ORDER), row_h=None,
                        title_h=None, pad=None):
-    """Total pixel height of the panel for `n_rows` rows."""
-    row_h = OSNAP_ROW_H if row_h is None else row_h   # read now: uiscale may have rescaled it
-    title_h = OSNAP_TITLE_H if title_h is None else title_h   # read now: uiscale may have rescaled it
-    pad = OSNAP_PAD if pad is None else pad   # read now: uiscale may have rescaled it
-    return title_h + pad + max(0, int(n_rows)) * row_h + pad
+    """Total pixel height of the Osnap panel for `n_rows` rows (Rust-backed)."""
+    return _chrome.compute_osnap_panel_height(
+        n_rows,
+        OSNAP_ROW_H if row_h is None else row_h,
+        OSNAP_TITLE_H if title_h is None else title_h,
+        OSNAP_PAD if pad is None else pad,
+    )
 
 
 def osnap_panel_boxes(labels, x0, y_bottom, width=None,
                       row_h=None, title_h=None, pad=None):
-    """``[(label, x0, y0, x1, y1)]`` for each row, TOP row first.
-
-    `y_bottom` is the bottom edge of the whole panel. Rows are laid out downward from
-    just under the title, so the first label in `labels` is the topmost -- which is
-    what makes the measured order visible rather than reversed.
-
-    Returned in the same order as `labels`, so a caller can zip them together.
-    """
-    width = OSNAP_PANEL_W if width is None else width   # read now: uiscale may have rescaled it
-    row_h = OSNAP_ROW_H if row_h is None else row_h   # read now: uiscale may have rescaled it
-    title_h = OSNAP_TITLE_H if title_h is None else title_h   # read now: uiscale may have rescaled it
-    pad = OSNAP_PAD if pad is None else pad   # read now: uiscale may have rescaled it
-    labels = list(labels or ())
-    total = osnap_panel_height(len(labels), row_h, title_h, pad)
-    y_top = y_bottom + total
-    out = []
-    for i, label in enumerate(labels):
-        top = y_top - title_h - pad - i * row_h
-        out.append((label, x0, top - row_h, x0 + width, top))
-    return out
+    """``[(label, x0, y0, x1, y1)]`` for each row, top row first (Rust-backed)."""
+    return _chrome.compute_osnap_panel_boxes(
+        labels, x0, y_bottom,
+        OSNAP_PANEL_W if width is None else width,
+        OSNAP_ROW_H if row_h is None else row_h,
+        OSNAP_TITLE_H if title_h is None else title_h,
+        OSNAP_PAD if pad is None else pad,
+        box_size=OSNAP_BOX,
+    )
 
 
 def hit_osnap_panel_row(x, y, boxes):
-    """Which panel row contains `(x, y)`, or None.
-
-    Half-open on the top edge so two stacked rows cannot both claim one pixel.
-    """
-    for label, x0, y0, x1, y1 in boxes or ():
-        if x0 <= x < x1 and y0 <= y < y1:
-            return label
-    return None
+    """Which panel row contains `(x, y)`, or None (Rust-backed, half-open right/top)."""
+    return _chrome.hit_osnap_panel_row(x, y, boxes)
 
 
 # ---------------------------------------------------------------------------
@@ -891,4 +682,106 @@ def display_mode_for_shading(shading_type, lit=False, show_xray=False, xray_alph
         lit=bool(lit),
         show_xray=bool(show_xray),
         xray_alpha=float(xray_alpha),
+    )
+
+
+# ---------------------------------------------------------------------------
+# ZOOM DYNAMIC (Rust pure_core FFI, #471)
+# ---------------------------------------------------------------------------
+
+_zoom_dynamic_cache = None
+
+
+def _zoom_dynamic_binding():
+    """Bind `zoom_dynamic` C ABI exports from `narwhal_pure_core` (fail-closed)."""
+    global _zoom_dynamic_cache
+    import ctypes
+    import os
+    from pathlib import Path
+    import sys
+
+    explicit = os.environ.get("NARWHAL_PURE_CORE")
+    if explicit == "":
+        raise RuntimeError(
+            "NARWHAL_PURE_CORE is empty; refusing to fall back for Zoom Dynamic"
+        )
+    sig = ("env", explicit) if explicit is not None else ("packaged", None)
+    if _zoom_dynamic_cache is not None and _zoom_dynamic_cache[0] == sig:
+        return _zoom_dynamic_cache[1]
+
+    lib_name = "narwhal_pure_core.dll" if sys.platform == "win32" else "libnarwhal_pure_core.so"
+    path = (Path(explicit).expanduser() if explicit is not None
+            else Path(__file__).resolve().parent / "native" / lib_name)
+    if not path.is_file():
+        raise RuntimeError(f"Zoom Dynamic native library unavailable: {path}")
+
+    class _CZoomDynamicResult(ctypes.Structure):
+        _fields_ = [
+            ("factor", ctypes.c_double),
+            ("new_distance", ctypes.c_double),
+            ("target", ctypes.c_double * 3),
+        ]
+
+    try:
+        lib = ctypes.CDLL(str(path))
+        abi = lib.narwhal_pure_core_abi_version
+        abi.argtypes, abi.restype = [], ctypes.c_uint32
+        if abi() != 1:
+            raise RuntimeError(f"Zoom Dynamic native ABI mismatch: {path}")
+        fn_factor = lib.narwhal_pure_core_zoom_dynamic_factor_v1
+        fn_factor.argtypes = [ctypes.c_double, ctypes.POINTER(ctypes.c_double)]
+        fn_factor.restype = ctypes.c_int32
+        fn_step = lib.narwhal_pure_core_zoom_dynamic_step_v1
+        fn_step.argtypes = [
+            ctypes.c_double,
+            ctypes.POINTER(ctypes.c_double),
+            ctypes.c_double,
+            ctypes.POINTER(_CZoomDynamicResult),
+        ]
+        fn_step.restype = ctypes.c_int32
+    except (OSError, AttributeError) as exc:
+        raise RuntimeError(
+            f"Zoom Dynamic requires narwhal_pure_core zoom_dynamic exports: {exc}"
+        ) from exc
+
+    bound = (lib, fn_factor, fn_step, _CZoomDynamicResult)
+    _zoom_dynamic_cache = (sig, bound)
+    return bound
+
+
+def zoom_dynamic_factor(delta_y_px: float) -> float:
+    """Return the Rust zoom factor for a vertical pixel drag delta (+ up = zoom in)."""
+    import ctypes
+
+    _, fn_factor, _, _ = _zoom_dynamic_binding()
+    out = ctypes.c_double(0.0)
+    rc = fn_factor(ctypes.c_double(float(delta_y_px)), ctypes.byref(out))
+    if rc != 0:
+        raise ValueError(f"Invalid Zoom Dynamic delta_y_px: {delta_y_px!r}")
+    return float(out.value)
+
+
+def zoom_dynamic_step(
+    start_distance: float,
+    target: tuple[float, float, float],
+    delta_y_px: float,
+) -> tuple[float, float, tuple[float, float, float]]:
+    """Return ``(new_distance, factor, target)`` from Rust `zoom_dynamic`."""
+    import ctypes
+
+    _, _, fn_step, result_cls = _zoom_dynamic_binding()
+    t_arr = (ctypes.c_double * 3)(float(target[0]), float(target[1]), float(target[2]))
+    out = result_cls()
+    rc = fn_step(
+        ctypes.c_double(float(start_distance)),
+        t_arr,
+        ctypes.c_double(float(delta_y_px)),
+        ctypes.byref(out),
+    )
+    if rc != 0:
+        raise ValueError("Invalid Zoom Dynamic camera parameters")
+    return (
+        float(out.new_distance),
+        float(out.factor),
+        (float(out.target[0]), float(out.target[1]), float(out.target[2])),
     )

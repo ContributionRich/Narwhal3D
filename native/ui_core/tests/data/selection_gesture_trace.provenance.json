@@ -1,0 +1,15 @@
+{
+  "description": "Pre-retirement Python selection drag, trim drag, and click-select policy parity trace captured from narwhal3d/select.py and narwhal3d/ui.py before Rust port (#385).",
+  "source_commit": "dd82ccdd5a8a218df8fe0ed691bbb8f0d7853f61",
+  "source_files": [
+    "narwhal3d/select.py",
+    "narwhal3d/ui.py"
+  ],
+  "data_path": "native/ui_core/tests/data/selection_gesture_trace.json",
+  "data_bytes": 6645,
+  "data_sha256": "7084eb56db763caffec4b5fc12df56491f4ebc86a7272616d650b36e3d4be296",
+  "drag_case_count": 8,
+  "trim_case_count": 4,
+  "trim_excluded_case_count": 4,
+  "group_case_count": 2
+}

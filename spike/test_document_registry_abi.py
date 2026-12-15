@@ -201,7 +201,7 @@ def mutations():
          'test_unknown_commit_reply_is_not_retried_and_requires_invalidation'),
         ('false-authority','if self._uncertain:','if False:',
          'test_unknown_commit_reply_is_not_retried_and_requires_invalidation'),
-        ('retry-mutating-call','if op not in _READ:','if False:',
+        ('retry-mutating-call','if op not in _NEGOTIABLE:','if False:',
          'test_oversize_mutation_reply_never_retries'),
         ('wrong-abi-admitted','if abi() != 1:','if False:',
          'test_missing_and_wrong_abi_are_explicit'),

@@ -168,9 +168,14 @@ fn independent_opennurbs_uniform_samples() {
         3048,
         0x5677d24adf9aaee0,
     );
+    let mut sampled_ids = std::collections::BTreeSet::new();
+    let mut total_points = 0usize;
     for (i, r) in rows.iter().enumerate() {
-        let c = &cs[n(r[0])];
+        let id = n(r[0]);
+        sampled_ids.insert(id);
+        let c = &cs[id];
         let segments = n(r[1]);
+        total_points += segments + 1;
         let mut out = vec![0.0; 3 * (segments + 1)];
         assert_eq!(r.len(), 2 + out.len());
         unsafe {
@@ -195,6 +200,27 @@ fn independent_opennurbs_uniform_samples() {
             assert_eq!(x.to_bits(), bits(r[2 + j]), "sample {i} field {j}");
         }
     }
+    // Verify the frozen uniform-sample corpus covers all 762 curves (degrees 1..=5,
+    // rational, shifted domains, and doubled/tripled interior knots).
+    assert_eq!(sampled_ids.len(), cs.len());
+    assert_eq!(total_points, 34_290);
+    let max_interior_mult = |c: &Curve| -> usize {
+        let deg = c.order - 1;
+        let interior = &c.knots[deg..c.knots.len() - deg];
+        let (mut best, mut cur) = (0usize, 0usize);
+        let mut prev: Option<f64> = None;
+        for &k in interior {
+            cur = if prev == Some(k) { cur + 1 } else { 1 };
+            best = best.max(cur);
+            prev = Some(k);
+        }
+        best
+    };
+    assert_eq!(cs.iter().filter(|c| c.lo != 0.0).count(), 282);
+    assert_eq!(cs.iter().filter(|c| c.lo < 0.0).count(), 147);
+    assert_eq!(cs.iter().filter(|c| c.lo > 0.0).count(), 135);
+    assert_eq!(cs.iter().filter(|c| max_interior_mult(c) >= 2).count(), 214);
+    assert_eq!(cs.iter().filter(|c| max_interior_mult(c) >= 3).count(), 101);
 }
 #[test]
 #[cfg(all(target_os = "linux", target_env = "gnu"))]

@@ -53,6 +53,7 @@ MAX_TOOL_SUMMARY_CHARS = 512
 STATUSES = frozenset((
     "disconnected", "configured", "connected", "sending", "error", "awaiting_approval",
 ))
+TURN_INTENTS = frozenset(("normal", "inspect"))
 _FORBIDDEN_COMMANDS = frozenset((
     "python", "exec", "eval", "runscript", "runpythonscript", "shell", "system",
 ))
@@ -114,6 +115,7 @@ class AssistantState:
     input_text: str = ""
     focus: bool = False
     include_selection: bool = True
+    turn_intent: str = "normal"
     status: str = "disconnected"
     error: str = ""
     pending_proposal: ToolProposal | None = None
@@ -122,6 +124,8 @@ class AssistantState:
     def __post_init__(self):
         if self.status not in STATUSES:
             raise ValueError(f"invalid assistant status: {self.status}")
+        if self.turn_intent not in TURN_INTENTS:
+            raise ValueError(f"invalid turn intent: {self.turn_intent}")
         self.input_text = _clean_text(self.input_text, MAX_INPUT_CHARS)
         if len(self.messages) > MAX_MESSAGES:
             self.extra['messages_omitted'] = True
@@ -628,13 +632,13 @@ def _load_workflow_library(library_path=None):
         revision=getattr(lib,'narwhal_workflow_api_revision',None)
         if revision is not None:
             revision.restype=ctypes.c_uint32
-        if revision is None or revision()!=11:
+        if revision is None or revision()!=12:
             lib=_refresh_workflow_library(library_path)
             lib.narwhal_workflow_abi.restype=ctypes.c_uint32
             revision=getattr(lib,'narwhal_workflow_api_revision',None)
             if revision is not None:
                 revision.restype=ctypes.c_uint32
-            if lib.narwhal_workflow_abi()!=1 or revision is None or revision()!=11:
+            if lib.narwhal_workflow_abi()!=1 or revision is None or revision()!=12:
                 raise WorkflowUnavailable('native_modeling_update_required')
         call = lib.narwhal_workflow_json
         call.argtypes = [ctypes.c_uint64, ctypes.c_char_p, ctypes.c_size_t, ctypes.c_void_p, ctypes.c_size_t]
@@ -758,11 +762,24 @@ class WorkflowSession:
         if result.get("status") == "failed" and "token" not in result:
             error = WorkflowUnavailable(result.get("code", "workflow_backend_failed"))
             error.diagnostic = result.get("diagnostic", {"category": "local_rejection", "automatic_retry": False})
+            if result.get("violation") is not None:
+                error.violation = result["violation"]
             raise error
         return result
 
+    def set_turn_intent(self, intent):
+        """Trusted local turn intent choice; policy and invalidation live in Rust."""
+        self._main_thread()
+        result = self._exchange({"op": "turn_intent", "intent": intent})
+        if result.get("invalidated"):
+            self._cancel_event.set()
+            self._state.status = "configured" if self._state.provider.model else "disconnected"
+        self._state.turn_intent = result["intent"]
+        return result
+
     def prepare(self, document_context, *, user_text=None, context=None,
-                timeout_ms=None, max_tokens=8192, continuation=False):
+                timeout_ms=None, max_tokens=8192, continuation=False,
+                tool_subset=None, catalog_digest=None, intent=None):
         from .ai_transport import PreparedTurn
         from dataclasses import replace
         import threading
@@ -784,8 +801,20 @@ class WorkflowSession:
         text = None if continuation else (self._state.input_text if user_text is None else user_text)
         if not self._state.include_selection:
             context = None
-        ready = self._exchange({"op": "begin", "binding": self._binding(), "text": text,
-                                "context": context, "timeout_ms": timeout_ms, "max_tokens": max_tokens})
+        effective_intent = intent if intent is not None else (
+            None if continuation or self._state.turn_intent == "normal" else self._state.turn_intent
+        )
+        payload = {"op": "begin", "binding": self._binding(), "text": text,
+                   "context": context, "timeout_ms": timeout_ms, "max_tokens": max_tokens}
+        if tool_subset is not None:
+            payload["tool_subset"] = list(tool_subset) if isinstance(tool_subset, tuple) else tool_subset
+        if catalog_digest is not None:
+            payload["catalog_digest"] = catalog_digest
+        if effective_intent is not None:
+            payload["intent"] = effective_intent
+        ready = self._exchange(payload)
+        if "turn_intent" in ready:
+            self._state.turn_intent = ready["turn_intent"]
         self._cancel_event = threading.Event()
         self._active_binding = ready["binding"]
         if text is not None:
@@ -864,12 +893,18 @@ class WorkflowSession:
     def modeling_exchange(self, op, document_context, **fields):
         """Trusted main-thread batch authority/receipt adapter, not a model tool."""
         self._main_thread()
+        scope_ops = ('set_modeling_scope', 'revoke_modeling_scope', 'modeling_scope_state')
         if op not in ('modeling_mode', 'stage_modeling', 'decide_modeling',
-                      'consume_modeling', 'modeling_publication', 'modeling_result'):
+                      'consume_modeling', 'modeling_publication', 'modeling_result', 'modeling_impact_report') + scope_ops:
             raise WorkflowUnavailable('unsupported_modeling_exchange')
-        if op not in ('modeling_mode', 'modeling_result'):
+        if op not in ('modeling_mode', 'modeling_result', 'modeling_scope_state'):
             fields['binding'] = self._binding(document_context)
-        return self._exchange(dict(op=op, **fields))
+        try:
+            return self._exchange(dict(op=op, **fields))
+        except WorkflowUnavailable as exc:
+            if op in scope_ops and str(exc) == 'invalid_request':
+                raise WorkflowUnavailable('scoped_authority_unavailable') from exc
+            raise
 
     def stage_primitive_prototype(self, owner, document_context, arguments, context):
         """Development-only gate; not registered in any live tool catalog."""
@@ -957,6 +992,25 @@ class WorkflowSession:
                 'measurement': measurement,
             })
             return {'call_id': call_id, 'output': output, 'is_error': False}
+        if plan['kind'] == 'candidate_diff':
+            try:
+                output = self._exchange({'op': 'compare_candidates', **plan['arguments']})
+                return {'call_id': call_id, 'output': output, 'is_error': False}
+            except WorkflowUnavailable as exc:
+                code = exc.args[0] if exc.args else 'candidate_diff_unavailable'
+                return {'call_id': call_id, 'output': {'code': code, 'applied': False}, 'is_error': True}
+        if plan['kind'] == 'curve_detail_page':
+            from .ai_modeling import _CURVE_DETAIL_PAGE_CODES, curve_detail_page
+            try:
+                return dict(call_id=call_id,output=curve_detail_page(reader._app,self,**plan['arguments']),is_error=False)
+            except (ValueError, WorkflowUnavailable) as exc:
+                raw_code = exc.args[0] if exc.args and type(exc.args[0]) is str else ''
+                code = raw_code if raw_code in _CURVE_DETAIL_PAGE_CODES else 'curve_detail_page_unavailable'
+                return dict(call_id=call_id,output=dict(code=code,available=False,geometry_changed=False),is_error=True)
+            except Exception:
+                return dict(call_id=call_id,output=dict(code='curve_detail_page_unavailable',available=False,geometry_changed=False),is_error=True)
+        if plan['kind'] == 'rail_pipe_design':
+            return {"call_id": call_id, "output": plan["output"], "is_error": False}
         if plan['kind'] in ('curve_samples','curve_comparison'):
             from .ai_modeling import sample_curve, compare_curves_approx
             try:
@@ -965,12 +1019,35 @@ class WorkflowSession:
                 return dict(call_id=call_id,output=output,is_error=False)
             except Exception:
                 return dict(call_id=call_id,output=dict(code='curve_inspection_unavailable',available=False),is_error=True)
+        if plan['kind'] == 'surface_samples':
+            from .ai_modeling import sample_surface
+            try:
+                output = sample_surface(reader._app, self, document_context, **plan['arguments'])
+                return dict(call_id=call_id, output=output, is_error=False)
+            except Exception:
+                return dict(call_id=call_id, output=dict(code='surface_samples_unavailable', available=False), is_error=True)
+        if plan['kind'] == 'loft_input_report':
+            from .ai_modeling import loft_input_report
+            try:
+                output = loft_input_report(reader._app, self, document_context, **plan['arguments'])
+                return dict(call_id=call_id, output=output, is_error=False)
+            except Exception:
+                return dict(call_id=call_id, output=dict(code='loft_input_report_unavailable', available=False), is_error=True)
         if plan['kind'] == 'frame_objects':
             from .ai_modeling import frame_objects
             try:
                 return dict(call_id=call_id,output=frame_objects(reader._app,self,**plan['arguments']),is_error=False)
             except Exception:
                 return dict(call_id=call_id,output=dict(code='view_framing_unavailable',framed=False),is_error=True)
+        if plan['kind'] == 'select_objects':
+            from .ai_modeling import select_objects
+            try:
+                return dict(call_id=call_id,output=select_objects(reader._app,self,**plan['arguments']),is_error=False)
+            except ValueError as exc:
+                code = exc.args[0] if exc.args and type(exc.args[0]) is str else 'selection_unavailable'
+                return dict(call_id=call_id,output=dict(code=code,selected=False,camera_changed=False,document_mutated=False),is_error=True)
+            except Exception:
+                return dict(call_id=call_id,output=dict(code='selection_unavailable',selected=False,camera_changed=False,document_mutated=False),is_error=True)
         if plan['kind'] == 'viewport_capture':
             if not plan['allowed']:
                 raise WorkflowUnavailable('viewport_sharing_requires_review')
@@ -980,6 +1057,45 @@ class WorkflowSession:
                 return dict(call_id=call_id,output=output,is_error=False)
             except Exception:
                 return dict(call_id=call_id,output=dict(code='viewport_capture_unavailable',available=False),is_error=True)
+        if plan['kind'] == 'pinned_read':
+            from .ai_modeling import execute_pinned_read
+            app = getattr(reader, '_app', None)
+            if app is None:
+                return dict(call_id=call_id, output=dict(code='pinned_read_unavailable', available=False), is_error=True)
+            try:
+                output = execute_pinned_read(app, self, document_context, plan['arguments'])
+            except Exception:
+                output = dict(code='pinned_read_unavailable', available=False)
+            return dict(call_id=call_id, output=output, is_error=output.get('status') not in ('ok', 'closed'))
+        if plan['kind'] == 'recipe_lineage':
+            from .ai_modeling import read_recipe_lineage
+            try:
+                output = read_recipe_lineage(reader._app, self, plan['arguments']['object_id'])
+            except Exception:
+                output = {'available': False, 'code': 'recipe_lineage_unavailable'}
+            return {'call_id': call_id, 'output': output, 'is_error': not output.get('available', False)}
+        if plan['kind'] == 'resume_reconciliation':
+            from .ai_modeling import reconcile_resume
+            try:
+                output = reconcile_resume(
+                    reader._app, self, document_context, plan['arguments']['capsule_json'],
+                    read_budget=plan['arguments'].get('read_budget'),
+                    object_ids=plan['arguments'].get('object_ids'))
+                return dict(call_id=call_id, output=output, is_error=False)
+            except Exception:
+                return dict(call_id=call_id, output=dict(code='resume_reconciliation_unavailable', available=False), is_error=True)
+        if plan['kind'] == 'clearance_report':
+            from .ai_modeling import clearance_report
+            try:
+                output = clearance_report(
+                    reader._app, self, document_context,
+                    plan['arguments']['pairs'], plan['arguments']['threshold'],
+                )
+            except Exception:  # SDK boundary; never publish raw/private exception data
+                output = {'available': False, 'complete': False, 'incomplete': False,
+                          'code': 'exact_measurement_unavailable', 'geometry_changed': False}
+            return {'call_id': call_id, 'output': output,
+                    'is_error': not output.get('available', False)}
         if plan['kind'] in ('geometry_inspection', 'geometry_measurement'):
             from .ai_modeling import inspect_object, measure_objects
             try:
@@ -990,7 +1106,55 @@ class WorkflowSession:
                 output = {'available': False, 'code': 'exact_measurement_unavailable'}
             return {'call_id': call_id, 'output': output,
                     'is_error': not output.get('valid', output.get('available', False))}
-        if plan['kind'] == 'modeling_batch':
+        if plan['kind'] in ('clarified_parameter_template', 'clarified_parameter_answers'):
+            doc_units = None
+            if reader is not None:
+                try:
+                    workspace = reader.read("narwhal.workspace", {})
+                    if isinstance(workspace, dict):
+                        unit_val = workspace.get("unit_system") or workspace.get("units")
+                        if isinstance(unit_val, str):
+                            doc_units = unit_val
+                except ReadError:
+                    doc_units = None
+            try:
+                output = self._exchange({
+                    "op": plan["kind"],
+                    "token": token,
+                    "binding": self._binding(document_context),
+                    "call_id": call_id,
+                    "document_units": doc_units,
+                })
+                return {"call_id": call_id, "output": output, "is_error": False}
+            except WorkflowUnavailable as exc:
+                code = exc.args[0] if exc.args else "parameter_resolution_failed"
+                return {"call_id": call_id, "output": {"code": code, "resolved": False, "batch": None, "authority_carried": False}, "is_error": True}
+        if plan['kind'] == 'context_pack_request':
+            # Selection-only provider route: gather trusted SDK reads for the
+            # requested IDs here and deliver the Rust builder's exact bounded
+            # pack. Provider-supplied facts never reach assembly.
+            from .ai_modeling import ContextPackRefused, build_context_pack_with_workflow
+            app = getattr(reader, '_app', None)
+            try:
+                pack = build_context_pack_with_workflow(self, reader, app, plan['arguments'])
+            except ContextPackRefused as exc:
+                return {'call_id': call_id, 'output': {'code': exc.code, 'available': False},
+                        'is_error': True}
+            except ReadError as exc:
+                code = exc.args[0] if exc.args else 'read_failed'
+                return {'call_id': call_id,
+                        'output': {'code': code if code in SAFE_ERRORS else 'read_failed'},
+                        'is_error': True}
+            except Exception:
+                return {'call_id': call_id, 'output': {'code': 'context_pack_unavailable', 'available': False},
+                        'is_error': True}
+            encoded = json.dumps(pack, ensure_ascii=True, allow_nan=False,
+                                 separators=(",", ":")).encode('ascii')
+            if len(encoded) != pack.get('consumed_bytes') or len(encoded) > pack.get('budget_bytes', 0):
+                return {'call_id': call_id, 'output': {'code': 'context_pack_unavailable', 'available': False},
+                        'is_error': True}
+            return {'call_id': call_id, 'output': pack, 'is_error': False}
+        if plan['kind'] in ('modeling_batch', 'negative_space_design'):
             raise WorkflowUnavailable('modeling_requires_review')
         if plan["kind"] == "proposal_only":
             raise WorkflowUnavailable("proposal_requires_review")

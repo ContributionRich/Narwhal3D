@@ -415,7 +415,7 @@ check("malformed Narwhal3D document fragment" in malformed_message
       "malformed fragment is explicitly refused and does not mutate the document")
 check("text and images are not implemented" in foreign_message,
       "refusal does not pretend image/text clipboard paste is implemented")
-cyclic_document = document_clipboard._unpack(clip.text)
+cyclic_document = document_clipboard.decode_envelope(clip.text)
 cyclic_key = next(iter(cyclic_document["layers"]))
 cyclic_document["layers"][cyclic_key]["parent"] = cyclic_key
 cyclic = Context(refusal_target, Clipboard(repack(cyclic_document)))

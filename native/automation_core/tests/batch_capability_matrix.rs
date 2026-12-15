@@ -521,8 +521,9 @@ fn every_current_batch_action_validates_and_stages_through_all_gates() {
 
 #[test]
 fn agent_surface_exposes_current_tools_and_excludes_legacy_and_disabled_routes() {
-    let expected_agent_tools: [&str; 18] = [
+    let expected_agent_tools: [&str; 34] = [
         "narwhal_application_info",
+        "narwhal_context_pack",
         "narwhal_document_summary",
         "narwhal_selection_summary",
         "narwhal_object_summary",
@@ -538,14 +539,32 @@ fn agent_surface_exposes_current_tools_and_excludes_legacy_and_disabled_routes()
         "narwhal_capture_view",
         "narwhal_export",
         "narwhal_frame",
+        "narwhal_select",
         "narwhal_curve_samples",
         "narwhal_compare_curves",
+        "narwhal_revolved_profile_design",
+        "narwhal_receipt_timeline",
+        "narwhal_pinned_read",
+        "narwhal_recipe_lineage",
+        "narwhal_parameter_template",
+        "narwhal_parameter_answers",
+        "narwhal_capabilities",
+        "narwhal_negative_space_design",
+        "narwhal_compare_candidates",
+        "narwhal_curve_detail_page",
+        "narwhal_clearance_report",
+        "narwhal_surface_samples",
+        "narwhal_section_curve_family",
+        "narwhal_loft_input_report",
     ];
-    let legacy_compat_tools: [&str; 4] = [
+    let draft_only_tools: [&str; 2] = ["narwhal_surface_net_variation", "narwhal_rail_pipe_design"];
+    let host_gated_tools: [&str; 1] = ["narwhal_draft"];
+    let legacy_compat_tools: [&str; 5] = [
         "narwhal_propose_circle",
         "narwhal_create_box",
         "narwhal_plan",
         "narwhal_verify",
+        "narwhal_reconcile_resume",
     ];
     let disabled_or_internal_tools: [&str; 6] = [
         "narwhal_create_sphere",
@@ -568,7 +587,9 @@ fn agent_surface_exposes_current_tools_and_excludes_legacy_and_disabled_routes()
     let full_names: Vec<String> = full_defs.iter().map(|t| t.name.clone()).collect();
     let expected_full: Vec<&str> = expected_agent_tools
         .iter()
+        .chain(draft_only_tools.iter())
         .chain(legacy_compat_tools.iter())
+        .chain(host_gated_tools.iter())
         .copied()
         .collect();
     assert_exact_unique_set(&full_names, &expected_full, "catalog::definitions");
@@ -594,7 +615,7 @@ fn agent_surface_exposes_current_tools_and_excludes_legacy_and_disabled_routes()
         );
     }
 
-    // Live Conversation::begin advertises exact agent_definitions, not legacy/disabled tools.
+    // The compatibility provider envelope is bounded; full discovery remains complete.
     let mut conv = Conversation::new(1, binding()).unwrap();
     let ready = conv
         .begin(
@@ -613,8 +634,44 @@ fn agent_surface_exposes_current_tools_and_excludes_legacy_and_disabled_routes()
         .collect();
     assert_exact_unique_set(
         &advertised,
-        &expected_agent_tools,
-        "Conversation::begin advertised tools",
+        &expected_agent_tools
+            .iter()
+            .copied()
+            .filter(|name| !narwhal_automation::catalog::SUBSET_ONLY_TOOLS.contains(name))
+            .collect::<Vec<_>>(),
+        "Conversation::begin bounded advertised tools",
+    );
+    assert!(advertised.len() <= 24, "provider ceiling stays 24");
+
+    // Both redundant discovery schemas omitted from the bounded envelope stay
+    // explicitly negotiable as a subset.
+    let mut negotiated = Conversation::new(2, binding()).unwrap();
+    let explicit = negotiated
+        .begin_with_tool_subset(
+            binding(),
+            Some("Discover".into()),
+            Value::Null,
+            30_000,
+            4096,
+            narwhal_automation::schema_sessions::TurnSchemaRequest {
+                tool_subset: Some(vec![
+                    "narwhal_capabilities".into(),
+                    "narwhal_operations".into(),
+                ]),
+                expected_catalog_digest: None,
+            },
+        )
+        .unwrap();
+    let explicit_names: Vec<String> = explicit["body"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry["function"]["name"].as_str().unwrap().to_string())
+        .collect();
+    assert_exact_unique_set(
+        &explicit_names,
+        &["narwhal_capabilities", "narwhal_operations"],
+        "explicitly negotiated discovery subset",
     );
 
     let token: Token = serde_json::from_value(ready["token"].clone()).unwrap();
@@ -683,7 +740,14 @@ fn agent_operations_and_full_operations_separate_batch_from_legacy_proposals() {
             "narwhal_frame",
             "narwhal_capture_view",
             "narwhal_curve_samples",
-            "narwhal_compare_curves"
+            "narwhal_compare_curves",
+            "narwhal_pinned_read",
+            "narwhal_recipe_lineage",
+            "narwhal_compare_candidates",
+            "narwhal_curve_detail_page",
+            "narwhal_clearance_report",
+            "narwhal_surface_samples",
+            "narwhal_loft_input_report"
         ])
     );
 

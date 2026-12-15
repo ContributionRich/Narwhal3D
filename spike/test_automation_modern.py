@@ -225,7 +225,8 @@ class ModernTests(unittest.TestCase):
                     continue
                 seq += 1
                 arguments = ({"object_id": base.UUID} if tool == "narwhal.object_summary" else
-                             {"offset": 0, "limit": 2} if tool in ("narwhal.objects", "narwhal.layers", "narwhal.groups") else {})
+                             {"offset": 0, "limit": 2} if tool in ("narwhal.objects", "narwhal.layers", "narwhal.groups") else
+                             {"object_ids": [base.UUID], "budget_bytes": 4096} if tool == "narwhal.context_pack" else {})
                 time.sleep(.03)  # The private read channel intentionally rate limits.
                 client.call(f"read-{seq}", tool, arguments)
                 self.complete_read(client, app, f"read-{seq}", seq=seq,

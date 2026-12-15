@@ -204,10 +204,13 @@ The matrix is computed here with Python's exact float evaluation order
 
 | outcome | effect |
 |---|---|
-| Rotate / Scale | `TRANSFORM_OBJECTS` (10), in place; APPLIED(count): "Rotated/Scaled <n> object(s)" |
-| Mirror (Copy=Yes, its default) | `COPY_TRANSFORMED` (11); APPLIED(names): "Mirrored <n> copy(ies): <names>" |
+| Rotate / Scale / Mirror (`Copy=No`, `Rigid=No`) | `TRANSFORM_OBJECTS` (10), in place; APPLIED(count): "Rotated/Scaled <n> object(s)" |
+| Rotate (`Copy=Yes`) / Mirror (`Copy=Yes`, default) / Scale (`Copy=Yes, Rigid=No`) | `COPY_TRANSFORMED` (11); APPLIED(names): "Mirrored/Scaled <n> copy(ies): <names>" |
+| Scale (`Rigid=Yes`, `Copy=No` / `Copy=Yes`) | `RIGID_TRANSFORM_OBJECTS` (13) / `COPY_RIGID_TRANSFORMED` (14); APPLIED: "Moved <n> object(s) rigidly" / "Moved <n> copy(ies) rigidly: <names>" |
+| Scale Enter at the factor prompt | default factor 1 natively (the host substitutes its sticky factor as text) |
 | zero factor, base-point reference, reference on the axis, degenerate plane | finishes with Python's refusal ("Scale: a scale factor of 0 would collapse the objects to a point", ...) |
-| Rotate Copy/UseLastCenter, Scale Copy/Rigid, Enter at the factor, Mirror 3Point/Copy/XAxis/YAxis/ZAxis/Object | `NC_UNSUPPORTED`: the host replays into the Python command |
+| Mirror 3Point / Copy / XAxis / YAxis / ZAxis / Object | Native mirror plane and copy policy; Object consumes a host-resolved exact planar surface frame |
+| Rotate `UseLastCenter` | host supplies its sticky centre as a picked point, or native policy reports the named missing-centre refusal |
 | SubCrv | "<Command>: the SubCrv option is not implemented yet" (as in Python) |
 
 `nc_session_effect_points` returns the matrix as four columns (the bottom row is 0 0 0 1),
@@ -225,48 +228,100 @@ Orientation Circumference Area`.
 | input | result |
 |---|---|
 | centre, then a typed number, a typed (absolute/relative/CPlane) point or a pick | `Effect CREATE_CIRCLE` (12) in the CPlane of the radius input |
+| `Radius/Diameter`, bare `"diameter"`/`"radius"`, `Circumference`, `Area` (inline, sub-prompt, or parked before centre) | native size conversion (`d/2`, `c/(2*pi)`, `sqrt(a/pi)`) into `CREATE_CIRCLE` |
+| `2Point` / `3Point` (before first point) | native diameter circle / 3-point circumcircle into `CREATE_CIRCLE`; coincident/collinear or late choice refused |
+| `Vertical` (before first point) | native vertical plane `[u, n]`, Enter keeps prompt, typed number locks radius, pick sets direction; `APPLIED` reports `"Created <label> (vertical, r=<_num>)"` |
 | "2" at the radius | the radius, never a prefix of 2Point; at the centre it is the distance-constraint refusal |
 | a typo / an out-of-range number | re-prompts with the parser's message |
 | radius <= 0 (typed, or a pick at the centre) | finishes "Radius must be positive", nothing created |
 | Enter at the centre / Esc | `Cancelled`, "Circle cancelled" |
-| Deformable, 2Point, 3Point, Tangent, Vertical, Radius/Diameter, Circumference, Area (any step), and the bare words "diameter"/"radius" | `NC_UNSUPPORTED`, nothing changed: the host replays the lines into the Python `CircleCmd` |
-| AroundCurve, FitPoints, Orientation | "Circle: the <mode> option is not implemented yet" (as in Python) |
-| outcome APPLIED(label) | `Done`, "Created <label> (r=<%g radius>)" (the revision must advance) |
+| Deformable, AroundCurve, FitPoints, Tangent (any step), and Orientation at the plain Radius step | `NC_UNSUPPORTED`, nothing changed: the host replays the lines into the Python `CircleCmd` |
+| Orientation before centre or in 2Point/3Point/Vertical | refused natively with Python's message |
+| outcome APPLIED(label) | `Done`, "Created <label> (r=<%g radius>)" (or `(vertical, r=...)` for Vertical; the revision must advance) |
 
 `nc_session_effect_points` gives `{centre, frame x, frame y, {radius, 0, 0}}`; the reply/claim
 `point` is the centre. The frame is the active CPlane's x and y axes at the input that
-supplied the radius (Python reads `_active_cplane(ctx)` in `execute`). The Enter default
-`Radius <r>` is `_StickySizeMixin` state the Python Sphere/Cylinder/Cone share, so the host
-shows it and feeds it as typed text on Enter (as Scale's factor default); Enter that reaches the
-session cancels. Measured parity of option resolution: `opts.match("o")` branches 3Point and
-`"a"` AroundCurve, and the native resolver agrees. OURS: a non-finite circle (a radius that
-overflows) is refused ("Circle: the circle is not finite"); Python builds a non-finite curve.
+supplied the radius (Python reads `_active_cplane(ctx)` in `execute`), or the 3Point/Vertical
+frame for those modes. The Enter default `Radius <r>` is `_StickySizeMixin` state the Python
+Sphere/Cylinder/Cone share, so the host shows it and feeds it as typed text on Enter (as
+Scale's factor default, except in Vertical mode where Enter keeps the prompt); Enter that
+reaches the session cancels. `_NativeCircleCmd` projects accepted native points and mode flags
+for `preview.segments`, so the rubber-band preview renders in native mode too. OURS: a
+non-finite circle (a radius that overflows) is refused ("Circle: the circle is not finite");
+Python builds a non-finite curve.
 
-## `Cylinder` (#222)
+## Reserved ABI numbers (gate 31)
 
-MEASURED from `commands.py` `CylinderCmd` (`_StickySizeMixin`, `HeightAxisMixin`,
-`SizeStepMixin`): steps "Base of cylinder:" (point), "Radius:" (distance), "End of
-cylinder:" (distance), options `Diameter Circumference Area Vertical AroundCurve
-ProjectOsnap 2Point 3Point Tangent FitPoints`.
+Several command-family PRs (#562/#610 Box, #563/#611 Cylinder, #607 Arc, #608 Ellipse,
+#609 ExtrudeCrv, #612 Polygon, #613 Boolean, #617 Loft, #618 Fillet/Chamfer) each claimed
+`NC_COMMAND` 14 and `NC_EFFECT` 13, and effect kinds 13 and 14 already belong to the
+base's rigid transforms. The numbers below are reserved so they can land in any order. They
+are **not implemented**: `CommandId::from_raw` refuses them, so `nc_session_create` returns
+`NC_UNSUPPORTED`, and no session emits a reserved effect kind. A PR that implements a
+family adds its variant with exactly this value and removes its rows from
+`RESERVED_COMMAND_IDS` / `RESERVED_EFFECT_KINDS` in `src/engine.rs`.
 
-| input | result |
+| Family | `NC_COMMAND_*` | `NC_EFFECT_*` |
+|---|---|---|
+| Box | 14 `BOX` | 15 `CREATE_BOX` |
+| Cylinder | 15 `CYLINDER` | 16 `CREATE_CYLINDER` |
+| Arc | 16 `ARC` | 17 `CREATE_ARC` |
+| Ellipse | 17 `ELLIPSE` | 18 `CREATE_ELLIPSE` |
+| ExtrudeCrv | 18 `EXTRUDE_CRV` | 19 `EXTRUDE_CRV` |
+| Polygon | 19 `POLYGON` | 20 `CREATE_POLYGON`, 21 `CREATE_POLYGON_POLYLINE` |
+| Boolean | 20 `BOOLEAN_UNION`, 21 `BOOLEAN_DIFFERENCE`, 22 `BOOLEAN_INTERSECTION` | 22 `BOOLEAN_UNION`, 23 `BOOLEAN_DIFFERENCE`, 24 `BOOLEAN_INTERSECTION` |
+| Loft | 23 `LOFT` | 25 `CREATE_LOFT` |
+| Fillet/Chamfer | 24 `FILLET_EDGE`, 25 `CHAMFER_EDGE` | 26 `FILLET_EDGES`, 27 `CHAMFER_EDGES` |
+
+The next free values are command 26 and effect kind 28.
+
+## `BooleanUnion`, `BooleanDifference`, `BooleanIntersection` (#228)
+
+MEASURED from `commands.py` (`_BooleanCmd`, `BooleanUnionCmd`, `BooleanDifferenceCmd`,
+`BooleanIntersectionCmd`):
+- `BooleanUnion` (20): one `OBJECTS_MULTI` step "Select objects to union:", `preselect_names = 1`,
+  `cancel_on_empty_set = false`, option `DeleteInput=Yes`.
+- `BooleanDifference` (21): two `OBJECTS_MULTI` steps ("Select surfaces or polysurfaces to
+  subtract from:" / "... to subtract with:"), `preselect_names = 1`, `cancel_on_empty_set = false`,
+  options `DeleteInput=Yes` and `DeleteCutters=No`. Setting `DeleteCutters=Yes` while
+  `DeleteInput=No` is refused without mutating `DeleteCutters`
+  ("BooleanDifference: DeleteCutters requires DeleteInput=Yes").
+- `BooleanIntersection` (22): two `OBJECTS_MULTI` steps ("Select the first set of objects:" /
+  "Select the second set of objects:"), `preselect_names = 1`, `cancel_on_empty_set = false`,
+  option `DeleteInput=Yes`.
+
+| input / outcome | result |
 |---|---|
-| base, radius, height (typed, picked, relative, or CPlane) | `Effect CREATE_CYLINDER` (13) in the CPlane of the height input |
-| `Diameter` / `Radius` / `Circumference` / `Area` | updates size mode, rewrites step-1 label (`Diameter:`/`Circumference:`/`Area:`/`Radius:`), swaps option 0 between `Diameter` and `Radius` |
-| "2" at the radius or height step | the number 2, never a prefix of `2Point`; at the base step it is the distance-constraint refusal |
-| radius <= 0 or height <= 0 | finishes "Radius and height must be positive", nothing created |
-| Enter at base / Esc | `Cancelled`, "Cylinder cancelled" |
-| `Vertical`, `AroundCurve`, `2Point`, `3Point`, `FitPoints` before the base | `NC_UNSUPPORTED`, nothing changed: the host replays into Python `_PrimitiveModesMixin` |
-| the same modes after the base | "Cylinder: <mode> is chosen before the first point" |
-| `ProjectOsnap`, `Tangent` | "Cylinder: the <mode> option is not implemented yet" |
-| outcome APPLIED(label) | `Done`, "Created <label>" (the revision must advance) |
+| empty Enter with nothing selected | stays on prompt, "Nothing selected" |
+| Esc | `Cancelled`, "<Name> cancelled" |
+| Union / Intersection with < 2 deduplicated operands | `Cancelled`, "<Name> needs at least two objects (<n> given)" |
+| Difference with empty targets or cutters (after stripping targets from cutters) | `Cancelled`, "BooleanDifference needs target and cutter sets -- nothing changed" |
+| valid sets | `Effect BOOLEAN_UNION` (22) / `BOOLEAN_DIFFERENCE` (23) / `BOOLEAN_INTERSECTION` (24) |
+| outcome APPLIED(names) | `Done`, "Created <names>" (revision must advance; names `", "`-separated, non-empty) |
+| outcome FAILED(reason) | `Failed`, `<reason>` verbatim (revision must equal base revision: no partial publication) |
 
-`nc_session_effect_points` gives `{center, frame x, frame y, frame z, {radius, height, 0}}`;
-the reply/claim `point` is `center`. The host performs `CREATE_CYLINDER` with
-`bridge.make_cylinder` inside one Undo record (never routed through `document_adapter`,
-so the result remains a recipe-carrying OCCT solid). Sticky `<r>` / `<h>` defaults are
-host state fed on Enter. OURS: a non-finite cylinder is refused ("Cylinder: the cylinder
-is not finite").
+`nc_session_effect_names` returns the ordered, deduplicated operand names (for Difference:
+targets followed by cutters). `reply.point` / `claim.point` (and `nc_session_effect_points`)
+carries `{target_count, delete_input ? 1.0 : 0.0, delete_cutters ? 1.0 : 0.0}`. The host performs
+the exact OCCT boolean through the existing kernel route inside one Undo record and acknowledges
+APPLIED or FAILED.
+
+## `Cylinder` size modes (#222, on the #488 engine)
+
+`NC_COMMAND_CYLINDER` (15) and `NC_EFFECT_CREATE_CYLINDER` (16) are #488's. #222 makes every
+size mode native. MEASURED from `commands.py` `SizeStepMixin` / `_StickySizeMixin`:
+
+| input at any step | result |
+|---|---|
+| `Diameter` | size step reads "Diameter:", option 0 becomes `Radius`; typed value `d` gives `r = d / 2` |
+| `Radius` (offered only in diameter mode) | back to "Radius <r>:" with the sticky default |
+| `Circumference` | size step reads "Circumference:"; `r = C / (2 pi)` |
+| `Area` | size step reads "Area:"; `r = sqrt(A / pi)` (the base circle's area, not the surface area) |
+
+Each answer is "Cylinder: size mode is now <mode> -- type a <mode> value at the next prompt.".
+Only the Radius step shows and accepts the sticky `<r>` default (a replaced label has none).
+The effect always carries the converted radius. `CYLINDER_HOST_OPTIONS` now lists only the
+construction modes (`Vertical`, `AroundCurve`, `2Point`, `3Point`, `FitPoints`).
 
 ## Base protocol (#205)
 
@@ -367,6 +422,23 @@ every copy after the first, hidden objects skipped, as before) and Select's type
 inference): SelLayer no longer selects hidden or locked objects and counts only what
 it selects; SelDup never selects a locked copy (a locked original still makes its
 copies duplicates). The Python host selected them.
+
+## Plane offline V1 foundation (#713)
+
+`src/other_commands/plane.rs` is a family-local Rust V1 session
+(`other_commands::plane::v1`), not a catalog entry, `CommandId`, C ABI
+export or host dispatch route; the Python `PlaneCmd` remains the only
+production route. It covers the `Default` branch (two opposite corners,
+or a typed length then a width or Enter-for-length), `ThreePoint` and
+`Vertical` (Enter at Height uses the edge length), refusing
+`EdgeMidpoint`, `Center` and `AroundCurve` by name. A completed session
+emits an immutable `PlanV1` carrying a `PlaneSurface` with the
+`ExactPlanarFace` producer tag (never `RectangleCurve`), empty
+`consume_ids` and an `ExistingSingleRecordOnApply` history intent; that
+is a planning intent only, not a document effect or Undo record.
+Corner resolution is a typed service request/reply input to the
+session, and `tests/other_commands_plane.rs` pins the literal traces,
+version/correlation controls and bounds.
 
 ## Not implemented yet (refused, never approximated)
 

@@ -121,6 +121,25 @@ struct CircleSdk {
     }
 };
 
+// CREATE_ARC (#322): rhino3dm's ORIGINAL Arc(start, pointOnInterior, end) constructor and
+// NurbsCurve.CreateFromArc -- the exact sequence of bridge.make_arc.
+struct ArcSdk {
+    PyObject* arc_type = nullptr;
+    PyObject* arc_init = nullptr;
+    PyObject* to_nurbs = nullptr;
+    void admit(PyObject* originals);
+    ~ArcSdk() { Py_XDECREF(arc_type); Py_XDECREF(arc_init); Py_XDECREF(to_nurbs); }
+};
+
+// CREATE_ELLIPSE (#323): rhino3dm's ORIGINAL Transform.Identity, whose M fields are set to the
+// affine map of the unit circle (bridge.make_ellipse; rhino3dm has no Ellipse constructor).
+struct EllipseSdk {
+    PyObject* transform_type = nullptr;
+    PyObject* identity = nullptr;
+    void admit(PyObject* originals);
+    ~EllipseSdk() { Py_XDECREF(transform_type); Py_XDECREF(identity); }
+};
+
 struct Adapter {
     void* handle = nullptr;
     decltype(&nc_session_claim) claim = nullptr;
@@ -151,6 +170,8 @@ struct Adapter {
     PyObject* point3d_type = nullptr;
     PyObject* point3d_init = nullptr;
     CircleSdk circle;                   // CREATE_CIRCLE (#220)
+    ArcSdk arc;                         // CREATE_ARC (#322)
+    EllipseSdk ellipse;                 // CREATE_ELLIPSE (#323)
     unsigned long main_thread = 0;
     ~Adapter() {
         Py_XDECREF(objects_get); Py_XDECREF(add_point); Py_XDECREF(remove);
@@ -184,15 +205,37 @@ void u32(Bytes& out, uint32_t value) {
 
 struct Row { std::string id, name; };
 
-// Byte-identical to the observer's NWIDX01 index (observer.cpp observe_impl, full=false):
-// the registry receives exactly the witness format it already admits.
+// A1 step 4: the exact-master key a geometry names, exactly as the observer reads it
+// (observer.cpp master_key): userdata UUID + matched RTTI, case-insensitive key,
+// an inadmissible key refused by name.
+std::string master_key(const ON_Object& geometry) {
+    const auto* list = dynamic_cast<const ON_UserStringList*>(
+        geometry.GetUserData(ON_CLASS_ID(ON_UserStringList)));
+    if (!list) return {};
+    const ON_wString wanted(L"Narwhal3D:KernelShape");
+    for (int i = 0; i < list->m_e.Count(); ++i) {
+        const auto& entry = list->m_e[i];
+        if (!ON_wString::EqualOrdinal(entry.m_key, wanted, true)) continue;
+        const ON_String value(entry.m_string_value);
+        const auto length = static_cast<size_t>(value.Length());
+        if (length > 256) throw Failure(Refused, "document master key not admissible");
+        std::string key(value.Array() ? value.Array() : "", length);
+        for (unsigned char c : key)
+            if (c < 0x21 || c > 0x7e) throw Failure(Refused, "document master key not admissible");
+        return key;
+    }
+    return {};
+}
+
+// Byte-identical to the observer's NWIDX02 index (observer.cpp observe_impl, full=false):
+// the registry receives exactly the witness format it already admits, master keys included.
 Bytes index_bytes(const ONX_Model& model, std::vector<Row>* rows) {
     if (model.ActiveAndDeletedComponentCount(ON_ModelComponent::Type::RenderLight) != 0)
         throw Failure(Refused, "render-light documents are not implemented yet");
     const unsigned count = model.ActiveComponentCount(ON_ModelComponent::Type::ModelGeometry);
     if (count > max_rows) throw Failure(Refused, "document row limit");
     Bytes output;
-    append(output, "NWIDX01\0", 8);
+    append(output, "NWIDX02\0", 8);
     u32(output, count);
     ONX_ModelComponentIterator iterator(model, ON_ModelComponent::Type::ModelGeometry);
     unsigned seen = 0;
@@ -212,6 +255,9 @@ Bytes index_bytes(const ONX_Model& model, std::vector<Row>* rows) {
         if (length > max_name) throw Failure(Refused, "document name limit");
         u32(output, static_cast<uint32_t>(length));
         append(output, name.Array(), length);
+        const auto key = master_key(*component->Geometry(nullptr));
+        u32(output, static_cast<uint32_t>(key.size()));
+        append(output, key.data(), key.size());
         if (rows) rows->push_back({std::string(id, 36), std::string(name.Array() ? name.Array() : "", length)});
     }
     if (seen != count) throw std::runtime_error("document membership changed during indexing");
@@ -237,6 +283,10 @@ std::vector<Row> decode(const Bytes& data) {
         if (data.size() - at < length) throw std::runtime_error("truncated index witness");
         row.name.assign(reinterpret_cast<const char*>(&data[at]), length);
         at += length;
+        const uint32_t key = read_u32(data, at);   // master key: verified by the registry
+        at += 4;
+        if (data.size() - at < key) throw std::runtime_error("truncated index witness");
+        at += key;
         rows.push_back(std::move(row));
     }
     return rows;
@@ -440,6 +490,21 @@ void CircleSdk::admit(PyObject* originals) {
     vector3d_type = exact_type("vector3d_type", "rhino3dm.Vector3d", "rhino3dm._rhino3dm.Vector3d");
 }
 
+void ArcSdk::admit(PyObject* originals) {
+    arc_init = admit_callable(originals, "arc_init");
+    to_nurbs = admit_callable(originals, "arc_to_nurbs");
+    arc_type = admit_type(originals, "arc_type", "rhino3dm.Arc");
+    if (std::strcmp(reinterpret_cast<PyTypeObject*>(arc_type)->tp_name, "rhino3dm._rhino3dm.Arc") != 0)
+        throw Failure(Refused, "original 'arc_type' must be rhino3dm.Arc");
+}
+
+void EllipseSdk::admit(PyObject* originals) {
+    identity = admit_callable(originals, "transform_identity");
+    transform_type = admit_type(originals, "transform_type", "rhino3dm.Transform");
+    if (std::strcmp(reinterpret_cast<PyTypeObject*>(transform_type)->tp_name, "rhino3dm._rhino3dm.Transform") != 0)
+        throw Failure(Refused, "original 'transform_type' must be rhino3dm.Transform");
+}
+
 template <class T> T symbol(void* handle, const char* name) {
     void* address = core_symbol(handle, name);
     if (!address) throw Failure(Refused, std::string("application core lacks ") + name);
@@ -475,7 +540,9 @@ PyObject* open_adapter(PyObject*, PyObject* args) {
                                                    "geometry_transform", "duplicate", "user_string_count",
                                                    "add_line", "point3d_type", "point3d_init",
                                                    "circle_type", "circle_init", "circle_to_nurbs", "plane_type",
-                                                   "plane_init", "vector3d_type", "vector3d_init", "plane_to_plane"};
+                                                   "plane_init", "vector3d_type", "vector3d_init", "plane_to_plane",
+                                                   "arc_type", "arc_init", "arc_to_nurbs",
+                                                   "transform_type", "transform_identity"};
         PyObject *key, *value; Py_ssize_t position = 0;
         while (PyDict_Next(originals, &position, &key, &value)) {
             const char* text = PyUnicode_Check(key) ? PyUnicode_AsUTF8(key) : nullptr;
@@ -515,6 +582,8 @@ PyObject* open_adapter(PyObject*, PyObject* args) {
         if (std::strcmp(reinterpret_cast<PyTypeObject*>(adapter->point3d_type)->tp_name, "rhino3dm._rhino3dm.Point3d") != 0)
             throw Failure(Refused, "original 'point3d_type' must be rhino3dm.Point3d");
         adapter->circle.admit(originals);
+        adapter->arc.admit(originals);
+        adapter->ellipse.admit(originals);
         {
             PyObject* type = PyDict_GetItemString(originals, "mode_type");  // borrowed
             if (!type || !PyType_Check(type)
@@ -592,6 +661,8 @@ struct Apply {
     uint32_t want = NC_EFFECT_CREATE_POINT;   // or NC_EFFECT_CREATE_LINE (#219)
     double ends[2][3] = {};                    // CREATE_LINE: the session's start and end
     double disc[4][3] = {};                    // CREATE_CIRCLE: centre, frame x, frame y, {radius, 0, 0}
+    double arc3[3][3] = {};                    // CREATE_ARC: start, point on arc, end
+    double oval[3][3] = {};                    // CREATE_ELLIPSE: centre, axis-1 end, axis-2 end
     ~Apply() { Py_XDECREF(table); }
 
     bool line() const { return want == NC_EFFECT_CREATE_LINE; }
@@ -599,6 +670,14 @@ struct Apply {
     bool read_circle();                        // CREATE_CIRCLE (#220), defined below
     PyObject* insert_circle(PyObject* attrs);
     void verify_circle(const ON_Geometry* geometry);
+    bool arc() const { return want == NC_EFFECT_CREATE_ARC; }
+    bool read_arc();                           // CREATE_ARC (#322), defined below
+    PyObject* insert_arc(PyObject* attrs);
+    void verify_arc(const ON_Geometry* geometry);
+    bool ellipse() const { return want == NC_EFFECT_CREATE_ELLIPSE; }
+    bool read_ellipse();                       // CREATE_ELLIPSE (#323), defined below
+    PyObject* insert_ellipse(PyObject* attrs);
+    void verify_ellipse(const ON_Geometry* geometry);
 
     // CREATE_LINE: the session's own points (never the caller's). Exactly {start, end},
     // finite, distinct, and the start equal to the claim's point.
@@ -636,6 +715,8 @@ struct Apply {
     // the original AddLine(from, to, attributes), which stores an exact ON_LineCurve.
     PyObject* insert(PyObject* attrs) {
         if (circle()) return insert_circle(attrs);
+        if (arc()) return insert_arc(attrs);
+        if (ellipse()) return insert_ellipse(attrs);
         if (line()) {
             PyObject* from = point3d(ends[0]);
             PyObject* to = nullptr;
@@ -661,6 +742,8 @@ struct Apply {
     // session's start and end (degree 1 is exact for a line: never a tessellation).
     void verify_geometry(const ON_Geometry* geometry) {
         if (circle()) return verify_circle(geometry);
+        if (arc()) return verify_arc(geometry);
+        if (ellipse()) return verify_ellipse(geometry);
         if (line()) {
             const auto* curve = dynamic_cast<const ON_LineCurve*>(geometry);
             if (!curve) throw std::runtime_error("new object is not a native line curve");
@@ -749,7 +832,8 @@ struct Apply {
         // (b) only the requested creation executes natively.
         if (claim.effect_kind != want || claim.effect_revision != info.revision
             || !std::isfinite(claim.point[0]) || !std::isfinite(claim.point[1]) || !std::isfinite(claim.point[2])
-            || (line() && !read_ends()) || (circle() && !read_circle())) {
+            || (line() && !read_ends()) || (circle() && !read_circle()) || (arc() && !read_arc())
+            || (ellipse() && !read_ellipse())) {
             resolve(a, session, claim, NC_OUTCOME_FAILED, claim.effect_revision, "unsupported native effect");
             throw Failure(Refused, "unsupported native effect; session resolved FAILED");
         }
@@ -985,6 +1069,144 @@ void Apply::verify_circle(const ON_Geometry* geometry) {
 }
 
 PyObject* apply_create_circle(PyObject*, PyObject* args) { return apply_create(args, NC_EFFECT_CREATE_CIRCLE); }
+
+// ---------------------------------------------------------------- CREATE_ARC (#322)
+// The CREATE_POINT steps with bridge.make_arc's insertion: rhino3dm's original
+// Arc(start, pointOnInterior, end) (ON_Arc(P, Q, R), plane equation updated) and
+// NurbsCurve.CreateFromArc (ON_Arc::GetNurbForm), then the original Add(curve, attributes).
+// The stored curve is the exact rational quadratic arc -- never a polyline.
+
+// The session's own arc (never the caller's): exactly {start, on_arc, end}, finite, the start
+// equal to the claim's point, and the three points not collinear (no arc otherwise).
+bool Apply::read_arc() {
+    NcEffectPoints query{};
+    query.version = NC_ABI_VERSION; query.size = sizeof(NcEffectPoints);
+    query.request = claim.request; query.effect = claim.effect;
+    query.points = arc3; query.points_capacity = 3;
+    if (a.effect_points(session, &query) != NC_OK || query.count != 3) return false;
+    for (const auto& p : arc3)
+        for (double v : p) if (!std::isfinite(v)) return false;
+    if (std::memcmp(arc3[0], claim.point, sizeof(arc3[0])) != 0) return false;
+    const ON_3dVector e1(ON_3dPoint(arc3[1]) - ON_3dPoint(arc3[0]));
+    const ON_3dVector e2(ON_3dPoint(arc3[2]) - ON_3dPoint(arc3[0]));
+    return ON_CrossProduct(e1, e2).LengthSquared() >= 1e-18;   // bridge.make_arc's collinearity rule
+}
+
+PyObject* Apply::insert_arc(PyObject* attrs) {
+    const ArcSdk& s = a.arc;
+    PyRef start(point3d(arc3[0]));
+    PyRef on_arc(point3d(arc3[1]));
+    PyRef end(point3d(arc3[2]));
+    PyRef shape(circle_construct(s.arc_type, s.arc_init, {start.p, on_arc.p, end.p}, "Arc construction failed"));
+    PyRef curve(circle_call(s.to_nurbs, {shape.p}, "NurbsCurve.CreateFromArc failed"));
+    if (curve.p == Py_None) throw std::runtime_error("NurbsCurve.CreateFromArc returned None");
+    return circle_call(a.add, {objects(), curve.p, attrs}, "File3dmObjectTable.Add failed");
+}
+
+// The stored curve must encode byte-for-byte like bridge.make_arc's, rebuilt here through this
+// module's read-only openNURBS exactly as BND_Arc / BND_NurbsCurve::CreateFromArc do.
+void Apply::verify_arc(const ON_Geometry* geometry) {
+    const auto* curve = dynamic_cast<const ON_NurbsCurve*>(geometry);
+    if (!curve) throw std::runtime_error("new object is not a native NURBS curve");
+    if (curve->Dimension() != 3 || curve->Order() != 3 || !curve->IsRational() || !curve->IsValid()
+        || curve->IsClosed())
+        throw std::runtime_error("new arc is not an exact open rational quadratic arc");
+    ON_Arc shape{ON_3dPoint(arc3[0]), ON_3dPoint(arc3[1]), ON_3dPoint(arc3[2])};
+    shape.plane.UpdateEquation();
+    ON_NurbsCurve reference;
+    if (!shape.IsValid() || 0 == shape.GetNurbForm(reference))
+        throw std::runtime_error("the reference arc could not be built");
+    if (encode(curve) != encode(&reference))
+        throw std::runtime_error("new arc differs from the exact arc through the claimed points");
+}
+
+PyObject* apply_create_arc(PyObject*, PyObject* args) { return apply_create(args, NC_EFFECT_CREATE_ARC); }
+
+// ---------------------------------------------------------------- CREATE_ELLIPSE (#323)
+// The CREATE_POINT steps with bridge.make_ellipse's insertion: rhino3dm's original
+// Circle(origin, 1).ToNurbsCurve() (ON_Circle::GetNurbForm), mapped by the affine Transform
+// whose columns are the two semi-axis vectors and the centre (Transform.Identity, M fields
+// set) through GeometryBase.Transform, then the original Add(curve, attributes). The stored
+// curve is the exact closed rational quadratic ellipse -- never a polyline. MarkFoci's focus
+// points are not inserted here: the host refuses that effect by name.
+
+// The session's own ellipse (never the caller's): exactly {centre, axis-1 end, axis-2 end}
+// (a 5-point MarkFoci effect is refused), finite, the centre equal to the claim's point and
+// two non-degenerate, non-parallel semi-axes.
+bool Apply::read_ellipse() {
+    NcEffectPoints query{};
+    query.version = NC_ABI_VERSION; query.size = sizeof(NcEffectPoints);
+    query.request = claim.request; query.effect = claim.effect;
+    query.points = oval; query.points_capacity = 3;
+    if (a.effect_points(session, &query) != NC_OK || query.count != 3) return false;
+    for (const auto& p : oval)
+        for (double v : p) if (!std::isfinite(v)) return false;
+    if (std::memcmp(oval[0], claim.point, sizeof(oval[0])) != 0) return false;
+    const ON_3dVector u(ON_3dPoint(oval[1]) - ON_3dPoint(oval[0]));
+    const ON_3dVector v(ON_3dPoint(oval[2]) - ON_3dPoint(oval[0]));
+    return u.Length() > 0.0 && v.Length() > 0.0 && ON_CrossProduct(u, v).LengthSquared() >= 1e-18;
+}
+
+// The affine map of bridge.make_ellipse: rows (u, v, 0 | centre), last row (0, 0, 0, 1).
+static void ellipse_matrix(const double (&oval)[3][3], double (&m)[4][4]) {
+    for (int r = 0; r < 3; ++r) {
+        m[r][0] = oval[1][r] - oval[0][r];
+        m[r][1] = oval[2][r] - oval[0][r];
+        m[r][2] = 0.0;
+        m[r][3] = oval[0][r];
+    }
+    m[3][0] = 0.0; m[3][1] = 0.0; m[3][2] = 0.0; m[3][3] = 1.0;
+}
+
+PyObject* Apply::insert_ellipse(PyObject* attrs) {
+    const CircleSdk& c = a.circle;
+    static const double origin[3] = {0.0, 0.0, 0.0};
+    PyRef centre(point3d(origin));
+    PyRef one(PyFloat_FromDouble(1.0));
+    if (!one.p) throw std::runtime_error(take_python_error("radius failed"));
+    PyRef shape(circle_construct(c.circle_type, c.circle_init, {centre.p, one.p}, "Circle construction failed"));
+    PyRef curve(circle_call(c.to_nurbs, {shape.p}, "Circle.ToNurbsCurve failed"));
+    if (curve.p == Py_None) throw std::runtime_error("Circle.ToNurbsCurve returned None");
+    PyRef xform(circle_call(a.ellipse.identity, {}, "Transform.Identity failed"));
+    if (Py_TYPE(xform.p) != reinterpret_cast<PyTypeObject*>(a.ellipse.transform_type))
+        throw std::runtime_error("Transform.Identity did not return a rhino3dm.Transform");
+    double m[4][4];
+    ellipse_matrix(oval, m);
+    for (int r = 0; r < 4; ++r)
+        for (int col = 0; col < 4; ++col) {
+            const char field[4] = {'M', static_cast<char>('0' + r), static_cast<char>('0' + col), 0};
+            PyRef value(PyFloat_FromDouble(m[r][col]));
+            if (!value.p || PyObject_SetAttrString(xform.p, field, value.p) != 0)
+                throw std::runtime_error(take_python_error("Transform field failed"));
+        }
+    PyRef moved(circle_call(a.geometry_transform, {curve.p, xform.p}, "GeometryBase.Transform failed"));
+    if (moved.p != Py_True) throw std::runtime_error("GeometryBase.Transform refused the ellipse");
+    return circle_call(a.add, {objects(), curve.p, attrs}, "File3dmObjectTable.Add failed");
+}
+
+// The stored curve must encode byte-for-byte like bridge.make_ellipse's, rebuilt here through
+// this module's read-only openNURBS: ON_Circle(origin, 1).GetNurbForm, then ON_NurbsCurve::
+// Transform by the same ON_Xform -- order 3, rational, closed, 9 CVs.
+void Apply::verify_ellipse(const ON_Geometry* geometry) {
+    const auto* curve = dynamic_cast<const ON_NurbsCurve*>(geometry);
+    if (!curve) throw std::runtime_error("new object is not a native NURBS curve");
+    if (curve->Dimension() != 3 || curve->Order() != 3 || curve->CVCount() != 9 || !curve->IsRational()
+        || !curve->IsValid() || !curve->IsClosed())
+        throw std::runtime_error("new ellipse is not an exact closed rational quadratic ellipse");
+    ON_Circle shape(ON_3dPoint(0.0, 0.0, 0.0), 1.0);
+    ON_NurbsCurve reference;
+    if (!shape.GetNurbForm(reference)) throw std::runtime_error("the reference ellipse could not be built");
+    double m[4][4];
+    ellipse_matrix(oval, m);
+    ON_Xform xform(1);
+    for (int r = 0; r < 4; ++r)
+        for (int col = 0; col < 4; ++col) xform.m_xform[r][col] = m[r][col];
+    if (!reference.Transform(xform)) throw std::runtime_error("the reference ellipse could not be placed");
+    if (encode(curve) != encode(&reference))
+        throw std::runtime_error("new ellipse differs from the exact ellipse through the claimed axes");
+}
+
+PyObject* apply_create_ellipse(PyObject*, PyObject* args) { return apply_create(args, NC_EFFECT_CREATE_ELLIPSE); }
 
 // DELETE_OBJECTS (#234 slice 2). Names come from the session (never the caller),
 // ids from the registry. Every target is verified present and captured (its live
@@ -2543,6 +2765,10 @@ PyMethodDef methods[] = {
      "apply_create_line(adapter, file3dm, slot, generation, request, effect, owner, label, layer) -> dict"},
     {"apply_create_circle", apply_create_circle, METH_VARARGS,
      "apply_create_circle(adapter, file3dm, slot, generation, request, effect, owner, label, layer) -> dict"},
+    {"apply_create_arc", apply_create_arc, METH_VARARGS,
+     "apply_create_arc(adapter, file3dm, slot, generation, request, effect, owner, label, layer) -> dict"},
+    {"apply_create_ellipse", apply_create_ellipse, METH_VARARGS,
+     "apply_create_ellipse(adapter, file3dm, slot, generation, request, effect, owner, label, layer) -> dict"},
     {"apply_copy_objects", apply_copy_objects, METH_VARARGS,
      "apply_copy_objects(adapter, file3dm, slot, generation, request, effect, owner, base, first, layer[, xform]) -> dict"},
     {"apply_transform_objects", apply_transform_objects, METH_VARARGS,
@@ -2553,7 +2779,7 @@ PyMethodDef methods[] = {
      "apply_set_mode(adapter, file3dm, slot, generation, request, effect, owner) -> dict"},
     {"apply_translate_objects", apply_translate_objects, METH_VARARGS,
      "apply_translate_objects(adapter, file3dm, slot, generation, request, effect, owner) -> dict"},
-    {"index", index, METH_O, "NWIDX01 index witness (byte-identical to the observer's index)."},
+    {"index", index, METH_O, "NWIDX02 index witness (byte-identical to the observer's index)."},
     {"sdk_calls", sdk_calls, METH_NOARGS, "Diagnostic count of rhino3dm SDK boundary calls."},
     {"fault", fault, METH_NOARGS, "Compiled qualification fault (0 in production builds)."},
     {nullptr, nullptr, 0, nullptr}};

@@ -198,9 +198,9 @@ class GumballExtrudeNativeTests(unittest.TestCase):
         self.assertIn("not implemented yet", msg)
         self.assertIn("Rotate", msg)
 
-        # Unimplemented dot modifiers stay refused
+        # Dot modifiers: Ctrl Open Extrude is implemented (#347); Shift Both Sides stays refused
         self.assertEqual(gumball.drag_mode(gumball.EXTRUDE_HANDLE, ctrl=True), gumball.EXTRUDE_OPEN)
-        self.assertFalse(gumball.mode_is_implemented(gumball.EXTRUDE_OPEN))
+        self.assertTrue(gumball.mode_is_implemented(gumball.EXTRUDE_OPEN))
         self.assertEqual(gumball.drag_mode(gumball.EXTRUDE_HANDLE, shift=True), gumball.EXTRUDE_BOTH)
         self.assertFalse(gumball.mode_is_implemented(gumball.EXTRUDE_BOTH))
         self.assertEqual(gumball.drag_mode(gumball.EXTRUDE_HANDLE), gumball.EXTRUDE_AXIS)
@@ -241,6 +241,16 @@ class GumballExtrudeNativeTests(unittest.TestCase):
         self.assertTrue(
             any("not implemented" in line.lower() for line in rotate_lines),
             f"expected unimplemented tooltip for ROTATE: {rotate_lines}",
+        )
+        dot_lines = gumball.tooltip(gumball.EXTRUDE_HANDLE)
+        self.assertTrue(
+            any("Ctrl" in line and "open" in line.lower() and "not implemented" not in line.lower()
+                for line in dot_lines),
+            f"expected implemented Ctrl open extrude tooltip for EXTRUDE_HANDLE: {dot_lines}",
+        )
+        self.assertTrue(
+            any("Shift" in line and "not implemented" in line.lower() for line in dot_lines),
+            f"expected unimplemented Shift Both Sides tooltip for EXTRUDE_HANDLE: {dot_lines}",
         )
 
     def test_no_python_fallback_when_native_library_missing_or_empty(self):
@@ -610,6 +620,84 @@ class GumballExtrudeBridgeAndPreviewTests(unittest.TestCase):
         )
         self.assertLessEqual(_recipe_depth(res_many["recipe"]), 12)
 
+    def test_extrude_open_curve_surface_and_solid_face_refusal(self):
+        fake_r3 = _make_fake_r3()
+        fake_occt = _FakeOcctBackend()
+        curve = _FakeCurve(closed=True)
+        curve_calls = []
+
+        def fake_extrude_curve(c, dist, direction=None, both=False, solid=True):
+            curve_calls.append((c, dist, tuple(direction), both, solid))
+            return {"kind": "extrusion", "solid": solid}
+
+        with patch.object(self.bridge, "r3", fake_r3), \
+             patch.object(self.bridge, "_occt", return_value=fake_occt), \
+             patch.object(self.bridge, "profile_normal", return_value=(0.0, 0.0, 1.0)), \
+             patch.object(self.bridge, "extrude_curve", side_effect=fake_extrude_curve):
+            # Ctrl-drag open extrude passes solid=False for closed planar curve
+            res_open = self.bridge.gumball_extrude(
+                curve, (0.0, 0.0, 1.0), 5.0, part=None, solid=False,
+                mode=gumball.EXTRUDE_AXIS,
+            )
+            self.assertFalse(res_open["solid"])
+            # Direct mode=EXTRUDE_OPEN also forces solid=False
+            res_mode = self.bridge.gumball_extrude(
+                curve, (0.0, 0.0, 1.0), 5.0, part=None,
+                mode=gumball.EXTRUDE_OPEN,
+            )
+            self.assertFalse(res_mode["solid"])
+            # Plain drag passes solid=True for closed planar curve
+            res_solid = self.bridge.gumball_extrude(
+                curve, (0.0, 0.0, 1.0), 5.0, part=None, solid=True,
+                mode=gumball.EXTRUDE_AXIS,
+            )
+            self.assertTrue(res_solid["solid"])
+        self.assertEqual([row[4] for row in curve_calls], [False, False, True])
+
+        # Single planar surface with solid=False delegates to make_extrude_srf(..., solid=False)
+        srf = _FakeBrep(face_count=1, is_solid=False)
+        srf_shape = _FakeOcctShape(
+            faces=[{"normal": (0.0, 0.0, 1.0)}], airtight=False, solid_count=0
+        )
+        srf_calls = []
+
+        def fake_make_extrude_srf(g, dist, direction=None, both=False, solid=True):
+            srf_calls.append((g, dist, tuple(direction), both, solid))
+            return {"kind": "prism", "solid": solid}
+
+        with patch.object(self.bridge, "r3", fake_r3), \
+             patch.object(self.bridge, "_occt", return_value=fake_occt), \
+             patch.object(self.bridge, "_subobject_source", return_value=("master", srf_shape)), \
+             patch.object(self.bridge, "make_extrude_srf", side_effect=fake_make_extrude_srf):
+            res_srf = self.bridge.gumball_extrude(
+                srf, (0.0, 0.0, 1.0), 3.0, part=None, solid=False,
+                mode=gumball.EXTRUDE_AXIS,
+            )
+            self.assertFalse(res_srf["solid"])
+        self.assertEqual(len(srf_calls), 1)
+        self.assertFalse(srf_calls[0][4])
+
+        # Solid face with solid=False or mode=EXTRUDE_OPEN must be refused by name
+        box = _FakeBrep(face_count=6, is_solid=True)
+        box_shape = _FakeOcctShape(
+            faces=[{"normal": (0.0, 0.0, 1.0), "loops": [[{"kind": "line"}]]}],
+            airtight=True,
+            solid_count=1,
+        )
+        base = {"kind": "box", "dx": 4.0, "dy": 4.0, "dz": 4.0}
+        for kwargs in (
+            {"solid": False, "mode": gumball.EXTRUDE_AXIS},
+            {"solid": True, "mode": gumball.EXTRUDE_OPEN},
+        ):
+            occt_spy = _FakeOcctBackend()
+            with self.assertRaisesRegex(ValueError, "Open Extrude.*face"):
+                self._run_bridge_extrude(
+                    box, (0.0, 0.0, 1.0), 5.0, part=("face", 1),
+                    occt_stub=occt_spy, source=("master", box_shape),
+                    base_recipe=base, **kwargs
+                )
+            self.assertEqual(occt_spy.recipes_evaluated, [])
+
     def test_extrude_preview_allows_open_polysurface_and_refuses_closed_solid(self):
         fake_r3 = _make_fake_r3()
         fake_occt = _FakeOcctBackend()
@@ -663,11 +751,11 @@ class GumballExtrudeBridgeAndPreviewTests(unittest.TestCase):
                 sys.modules["rhino3dm"] = saved_r3
 
 
-def _load_real_ui_gumball_drag_fns(env_overrides):
-    """Compile production `_gumball_begin` and `_gumball_update` from narwhal3d/ui.py."""
+def _load_real_ui_gumball_drag_fns(env_overrides, extra_names=()):
+    """Compile production `_gumball_begin`, `_gumball_update`, and optional helpers from ui.py."""
     ui_path = ROOT / "narwhal3d" / "ui.py"
     tree = ast.parse(ui_path.read_text(encoding="utf-8"), filename=str(ui_path))
-    wanted = {"_gumball_begin", "_gumball_update"}
+    wanted = {"_gumball_begin", "_gumball_update"} | set(extra_names)
     selected = [
         node for node in tree.body
         if isinstance(node, ast.FunctionDef) and node.name in wanted
@@ -781,6 +869,116 @@ class GumballExtrudeUiHeadlessTests(unittest.TestCase):
         self.assertEqual(st["total"], 0.0)
         for got, exp in zip(st["extrude_dir"], (0.6, 0.0, 0.8)):
             self.assertAlmostEqual(got, exp, places=12)
+
+    def test_ui_extrude_handle_ctrl_open_extrude_passes_solid_false_and_refuses_face(self):
+        origin = (0.0, 0.0, 0.0)
+        plane = types.SimpleNamespace(
+            origin=origin,
+            xaxis=(1.0, 0.0, 0.0),
+            yaxis=(0.0, 1.0, 0.0),
+            zaxis=(0.0, 0.0, 1.0),
+        )
+        area = types.SimpleNamespace(id="area0")
+        space = types.SimpleNamespace(region_3d=types.SimpleNamespace())
+        region = types.SimpleNamespace(x=0, y=0)
+        hit = types.SimpleNamespace(
+            kind=gumball.EXTRUDE_HANDLE, axis=2, key=(gumball.EXTRUDE_HANDLE, 2), label="Extrude z"
+        )
+        circle_geom = _FakeCurve(closed=True)
+        circle_obj = types.SimpleNamespace(Geometry=circle_geom)
+        extrude_calls = []
+        logs = []
+        undo_begins = []
+
+        def fake_gumball_extrude(geom, drag_dir, d, part=None, solid=True, mode=None):
+            extrude_calls.append((geom, tuple(drag_dir), d, part, solid, mode))
+            return {"geom": geom, "solid": solid, "d": d}
+
+        def make_env(target_fn):
+            return {
+                "_gumball_enabled": True,
+                "_gumball_drag": None,
+                "_gumball_drag_strength": 100.0,
+                "GUMBALL_EXTRUDE_LIVE_INTERVAL": 1.0 / 30.0,
+                "_gumball_handles": lambda _a, _s, _r: ((origin, plane, 10.0), [hit]),
+                "_gumball_projected": lambda handles, _r, _rv3d: handles,
+                "_project_2d": lambda _r, _rv3d, pt: (pt[0] * 10.0, pt[2] * 10.0),
+                "_extrude_targets": target_fn,
+                "_document_object": lambda name: circle_obj if name == "Circle" else None,
+                "_pane_key": lambda _a: "Front",
+                "_area_by_pane_key": lambda key: (area, space, region) if key == "Front" else (None, None, None),
+                "selection_names": lambda: ["Circle"],
+                "_prepare_extrude_preview": lambda st: st.setdefault("preview_prepared", True),
+                "_update_extrude_preview": lambda _st: None,
+                "_tag_redraw_viewports": lambda: None,
+                "note_user_interaction": lambda: None,
+                "redraw_cmdbar": lambda: None,
+                "bridge": types.SimpleNamespace(
+                    gumball_extrude=fake_gumball_extrude,
+                    subobject_parts=lambda _g: {"edges": ()},
+                ),
+                "app_state": types.SimpleNamespace(
+                    log=lambda msg: logs.append(msg),
+                    ctx=types.SimpleNamespace(begin_undo=lambda label: undo_begins.append(label)),
+                ),
+            }
+
+        # 1. Ctrl-drag on Extrude handle with closed circle -> EXTRUDE_OPEN, solid=False
+        ui_ns = _load_real_ui_gumball_drag_fns(
+            make_env(lambda: ("objects", ["Circle"])),
+            extra_names=("_extrude_compute",),
+        )
+        with patch.object(gumball, "pick", return_value=hit):
+            started = ui_ns["_gumball_begin"](
+                area, space, region, 0, 0, shift=False, ctrl=True
+            )
+        self.assertTrue(started)
+        st = ui_ns["_gumball_drag"]
+        self.assertIsNotNone(st)
+        self.assertEqual(st["mode"], gumball.EXTRUDE_OPEN)
+        # Drag +50 px along +Z (axis_len=10 over 100 px -> 5.0 world units)
+        self.assertTrue(ui_ns["_gumball_update"](0, 50))
+        self.assertAlmostEqual(st["total"], 5.0, places=12)
+        ui_ns["_extrude_compute"](st, force=True)
+        self.assertEqual(len(extrude_calls), 1)
+        self.assertFalse(extrude_calls[-1][4], "Ctrl-drag must pass solid=False")
+        self.assertEqual(extrude_calls[-1][5], gumball.EXTRUDE_AXIS)
+
+        # 2. Plain drag on Extrude handle (no Ctrl) -> EXTRUDE_AXIS, solid=True
+        ui_plain = _load_real_ui_gumball_drag_fns(
+            make_env(lambda: ("objects", ["Circle"])),
+            extra_names=("_extrude_compute",),
+        )
+        with patch.object(gumball, "pick", return_value=hit):
+            started_plain = ui_plain["_gumball_begin"](
+                area, space, region, 0, 0, shift=False, ctrl=False
+            )
+        self.assertTrue(started_plain)
+        st_plain = ui_plain["_gumball_drag"]
+        self.assertEqual(st_plain["mode"], gumball.EXTRUDE_AXIS)
+        self.assertTrue(ui_plain["_gumball_update"](0, 50))
+        ui_plain["_extrude_compute"](st_plain, force=True)
+        self.assertEqual(len(extrude_calls), 2)
+        self.assertTrue(extrude_calls[-1][4], "Plain drag must keep solid=True")
+
+        # 3. Ctrl-drag on Extrude handle with selected solid face -> refused by name, no drag
+        logs.clear()
+        undo_begins.clear()
+        ui_face = _load_real_ui_gumball_drag_fns(
+            make_env(lambda: ("part", ("Box", 1))),
+            extra_names=("_extrude_compute",),
+        )
+        with patch.object(gumball, "pick", return_value=hit):
+            handled = ui_face["_gumball_begin"](
+                area, space, region, 0, 0, shift=False, ctrl=True
+            )
+        self.assertTrue(handled)
+        self.assertIsNone(ui_face["_gumball_drag"])
+        self.assertEqual(undo_begins, [])
+        self.assertTrue(
+            any("Open Extrude" in msg and "face" in msg for msg in logs),
+            f"expected face refusal in log, got: {logs}",
+        )
 
 
 def _real_occt_env():
@@ -918,6 +1116,81 @@ class GumballExtrudeRealOcctTests(unittest.TestCase):
             bridge.gumball_extrude(
                 box, (1.0, 1.0, 0.0), 2.0, part=("face", top_idx),
                 mode=gumball.EXTRUDE_PLANE,
+            )
+
+    def test_ctrl_open_extrude_circle_planar_surface_and_face_refusal_with_replay(self):
+        bridge, kernel, occt = _REAL_OCCT_ENV
+
+        # 1. Closed circle r=2 at z=0, open extrude by +5 along Z -> {CYLINDER: 1},
+        #    IsSolid False, area 20*pi, recipe records solid=False and replays identically.
+        circle = bridge.make_circle((0.0, 0.0, 0.0), 2.0)
+        open_cyl = bridge.gumball_extrude(
+            circle, (0.0, 0.0, 1.0), 5.0, part=None, solid=False,
+            mode=gumball.EXTRUDE_AXIS,
+        )
+        m_open = kernel.master_of(open_cyl)
+        self.assertIsNotNone(m_open)
+        self.assertEqual(occt.face_types(m_open), {"CYLINDER": 1})
+        self.assertFalse(getattr(open_cyl, "IsSolid", False))
+        self.assertFalse(occt.is_airtight(m_open))
+        expected_cyl_area = 2.0 * math.pi * 2.0 * 5.0  # 20*pi
+        self.assertAlmostEqual(
+            occt.mass_properties(m_open, False)["area"], expected_cyl_area, places=5
+        )
+        rec_open = kernel.recipe_of(open_cyl)
+        self.assertIsNotNone(rec_open)
+        self.assertIs(rec_open.get("solid"), False)
+        rebuilt_open = occt.from_recipe(rec_open)
+        self.assertEqual(occt.face_types(rebuilt_open), {"CYLINDER": 1})
+        self.assertFalse(occt.is_airtight(rebuilt_open))
+        self.assertAlmostEqual(
+            occt.mass_properties(rebuilt_open, False)["area"], expected_cyl_area, places=5
+        )
+
+        # 2. Same circle without Ctrl (solid=True) -> {CYLINDER: 1, PLANE: 2}, airtight, volume 20*pi
+        capped_cyl = bridge.gumball_extrude(
+            circle, (0.0, 0.0, 1.0), 5.0, part=None, solid=True,
+            mode=gumball.EXTRUDE_AXIS,
+        )
+        m_capped = kernel.master_of(capped_cyl)
+        self.assertEqual(occt.face_types(m_capped), {"CYLINDER": 1, "PLANE": 2})
+        self.assertTrue(occt.is_airtight(m_capped))
+        self.assertAlmostEqual(occt.volume(m_capped), math.pi * 4.0 * 5.0, places=5)
+
+        # 3. Planar 2x2 surface, open extrude by +3 along Z -> 4 open PLANE side faces,
+        #    total area 24, no caps, recipe records solid=False and replays identically.
+        square = _REAL_R3.PolylineCurve([
+            _REAL_R3.Point3d(0.0, 0.0, 0.0),
+            _REAL_R3.Point3d(2.0, 0.0, 0.0),
+            _REAL_R3.Point3d(2.0, 2.0, 0.0),
+            _REAL_R3.Point3d(0.0, 2.0, 0.0),
+            _REAL_R3.Point3d(0.0, 0.0, 0.0),
+        ])
+        srf = bridge.make_planar_srf([square])[0]
+        open_srf = bridge.gumball_extrude(
+            srf, (0.0, 0.0, 1.0), 3.0, part=None, solid=False,
+            mode=gumball.EXTRUDE_AXIS,
+        )
+        m_srf = kernel.master_of(open_srf)
+        self.assertIsNotNone(m_srf)
+        self.assertEqual(occt.face_types(m_srf), {"PLANE": 4})
+        self.assertFalse(getattr(open_srf, "IsSolid", False))
+        self.assertFalse(occt.is_airtight(m_srf))
+        self.assertAlmostEqual(occt.mass_properties(m_srf, False)["area"], 24.0, places=5)
+        rec_srf = kernel.recipe_of(open_srf)
+        self.assertIsNotNone(rec_srf)
+        self.assertIs(rec_srf.get("solid"), False)
+        rebuilt_srf = occt.from_recipe(rec_srf)
+        self.assertEqual(occt.face_types(rebuilt_srf), {"PLANE": 4})
+        self.assertFalse(occt.is_airtight(rebuilt_srf))
+        self.assertAlmostEqual(occt.mass_properties(rebuilt_srf, False)["area"], 24.0, places=5)
+
+        # 4. Solid face with open extrude -> refused by name
+        box = bridge.make_box((0.0, 0.0, 0.0), (2.0, 2.0, 0.0), 2.0)
+        with self.assertRaisesRegex(ValueError, "Open Extrude.*face"):
+            bridge.gumball_extrude(
+                box, (0.0, 0.0, 1.0), 3.0, part=("face", 1), solid=False,
+                mode=gumball.EXTRUDE_AXIS,
             )
 
 

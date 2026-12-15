@@ -12,7 +12,6 @@ import importlib.util
 import io
 import math
 from pathlib import Path
-import random
 import sys
 import types
 import unittest
@@ -41,100 +40,13 @@ cplane = load('cplane')
 render = load('grid_render')
 
 
-def overlap(center, footprint, lo, hi):
-    """Independent interval intersection (not the periodic antiderivative)."""
-    return max(0, min(center + footprint / 2, hi)
-               - max(center - footprint / 2, lo)) / footprint
+class ParameterAndQuadTests(unittest.TestCase):
+    def test_retired_python_reference_functions_absent(self):
+        for name in ('interval_coverage', 'density_fade', 'lattice_coverage',
+                     'reference_coverage', 'reference_ink'):
+            self.assertFalse(hasattr(render, name), f'retired symbol still present: {name}')
 
-
-def enumerated_lattice(x, footprint, half, period, last):
-    count = round(last / period)
-    return sum(overlap(x, footprint, i * period - half, i * period + half)
-               for i in range(-count, count + 1) if i)
-
-
-class CoverageTests(unittest.TestCase):
-    def test_finite_integral_against_independent_stripe_sum(self):
-        rng = random.Random(431)
-        for period in (1, 3, 10):
-            for count in (0, 1, 7, 20):
-                last = count * period
-                for _ in range(80):
-                    x = rng.uniform(-last - period * 2, last + period * 2)
-                    footprint = rng.uniform(.01, period * 7)
-                    half = rng.uniform(.001, period * .25)
-                    with self.subTest(period=period, count=count, x=x):
-                        self.assertAlmostEqual(
-                            render.lattice_coverage(x, footprint, half, period, last),
-                            enumerated_lattice(x, footprint, half, period, last), places=10)
-
-    def test_subpixel_filter_is_continuous_and_conserves_stroke_area(self):
-        values = [render.lattice_coverage(1 + i * .01, .2, .1, 1, 3)
-                  for i in range(-20, 21)]
-        self.assertAlmostEqual(values[20], 1)
-        self.assertAlmostEqual(values[25], .75)
-        self.assertAlmostEqual(values[30], .5)
-        self.assertLessEqual(max(abs(a - b) for a, b in zip(values, values[1:])), .050001)
-        self.assertAlmostEqual(sum(values) * .01, .2)
-
-        for a, b in zip(values, reversed(values)):
-            self.assertAlmostEqual(a, b)
-
-    def test_density_endpoints_monotonic_and_smooth(self):
-        for period in (1, 5, 10):
-            values = [render.density_fade(period * i / 1000, period) for i in range(701)]
-            self.assertEqual(values[0], 1)
-            self.assertEqual(values[250], 1)
-            self.assertAlmostEqual(values[375], .5)
-            self.assertEqual(values[500], 0)
-            self.assertEqual(values[700], 0)
-            self.assertTrue(all(a >= b for a, b in zip(values, values[1:])))
-            self.assertLess(abs(values[251] - values[250]), .00005)
-            self.assertLess(abs(values[500] - values[499]), .00005)
-
-    def test_normal_zoom_keeps_minor_and_major_lines(self):
-        settings = grid.GridSettings(line_count=23, major_every=5)
-        for pixels in (8, 22, 26, 100):
-            derivative = 1 / pixels
-            for coord, kind in ((1, 0), (5, 1), (-2, 0), (-10, 1)):
-                cov = render.reference_coverage((coord, 2.4), (derivative, 0),
-                                                (0, derivative), settings)
-                self.assertAlmostEqual(cov[kind], 1)
-                self.assertAlmostEqual(cov[1 - kind], 0)
-                self.assertEqual(cov[2:], (0, 0))
-
-    def test_major_pixel_width_survives_minor_fade(self):
-        settings = grid.GridSettings(major_every=10)
-        for footprint in (.5, 1, 2, 2.5):
-            cov = render.reference_coverage((10, 14.4), (footprint, 0),
-                                            (0, .05), settings)
-            self.assertEqual(cov[0], 0)
-            self.assertAlmostEqual(cov[1], 1)
-
-    def test_nyquist_phase_stability_and_anisotropic_fade(self):
-        settings = grid.GridSettings(line_count=1000, major_every=10)
-        for footprint in (5, 10, 100, 10000):
-            for phase in (0, .1, .23, .5, .9):
-                cov = render.reference_coverage((30 + phase, 30.4), (footprint, 0),
-                                                (0, footprint), settings)
-                self.assertEqual(cov[0], 0)
-                # Nonperiodic axes intentionally survive, so test far from axes
-                # while periodic coverage is checked directly for huge footprints.
-                if footprint <= 10:
-                    self.assertEqual(cov[1], 0)
-                self.assertEqual(render.density_fade(footprint, 10), 0)
-                self.assertTrue(all(math.isfinite(c) and 0 <= c <= 1 for c in cov))
-        cov = render.reference_coverage((31, 1), (5, 0), (0, .05), settings)
-        self.assertAlmostEqual(cov[0], 1)  # resolved horizontal lines remain
-        cov = render.reference_coverage((31, 1.4), (5, 0), (0, .05), settings)
-        self.assertEqual(cov[0], 0)  # unresolved vertical minors disappear
-
-    def test_l2_width_l1_filter_at_rotated_pixel(self):
-        d = .05 / math.sqrt(2)
-        cov = render.reference_coverage((1, 2.4), (d, d), (-d, d), grid.GridSettings())
-        self.assertAlmostEqual(cov[0], 1 / math.sqrt(2))
-
-    def test_exact_legacy_extent_clamping_and_classification(self):
+    def test_exact_legacy_extent_clamping(self):
         for count in (-3, 0, 1, 7, 23):
             for every in (-2, 0, 1, 5, 50):
                 settings = grid.GridSettings(spacing=2.5, line_count=count, major_every=every)
@@ -144,31 +56,20 @@ class CoverageTests(unittest.TestCase):
                 points = [p for lines in segments.values() for segment in lines for p in segment]
                 self.assertEqual(extent, max(p[0] for p in points))
                 self.assertEqual(-extent, min(p[1] for p in points))
-                n, m = max(1, count), max(1, every)
-                for i in range(-n, n + 1):
-                    if not i:
-                        continue
-                    cov = render.reference_coverage((i * 2.5, .37 * 2.5),
-                                                    (.025, 0), (0, .025), settings)
-                    self.assertAlmostEqual(cov[int(i % m == 0)], 1)
-                    self.assertAlmostEqual(cov[int(i % m != 0)], 0)
-                self.assertEqual(render.reference_coverage((extent + .001, 0),
-                                 (.025, 0), (0, .025), settings), (0,) * 4)
-        self.assertEqual(render.lattice_coverage(25, .1, .05, 5, 20), 0)
+                self.assertEqual(params, (2.5, float(max(1, count)), float(max(1, every)), 1.0))
 
-    def test_axis_switches_and_exact_finite_endpoints(self):
-        for show_grid in (False, True):
-            for show_axes in (False, True):
-                settings = grid.GridSettings(line_count=7, show_grid=show_grid, show_axes=show_axes)
-                for uv, index, positive in (((2.4, 0), 2, True), ((-2.4, 0), 2, False),
-                                            ((0, 2.4), 3, True), ((0, -2.4), 3, False)):
-                    cov = render.reference_coverage(uv, (.05, 0), (0, .05), settings)
-                    self.assertAlmostEqual(cov[index], float(show_axes and positive))
-                    self.assertAlmostEqual(cov[1], float(show_grid and not (show_axes and positive)))
-                end = render.reference_coverage((7, 0), (.05, 0), (0, .05), settings)
-                self.assertAlmostEqual(end[2], .5 if show_axes else 0)
-                beyond = render.reference_coverage((7.001, 0), (.05, 0), (0, .05), settings)
-                self.assertEqual(beyond, (0,) * 4)
+    def test_three_fixtures_uniform_parity(self):
+        # Exact uniform outputs captured before Rust retirement:
+        fixtures = (
+            ('default', grid.GridSettings(), 1.0, (1.0, 200.0, 10.0, 1.0)),
+            ('fine_spacing', grid.GridSettings(spacing=0.1, line_count=100, major_every=10),
+             1.0, (0.1, 100.0, 10.0, 1.0)),
+            ('see_through', grid.GridSettings(spacing=2.5, line_count=23, major_every=5),
+             1.5, (2.5, 23.0, 5.0, 1.5)),
+        )
+        for label, settings, line_width, expected in fixtures:
+            with self.subTest(fixture=label):
+                self.assertEqual(render.grid_parameters(settings, line_width), expected)
 
     def test_arbitrary_plane_quad_preserves_world_frame(self):
         planes = (cplane.WORLD_TOP, cplane.WORLD_FRONT, cplane.WORLD_RIGHT,
@@ -190,24 +91,20 @@ class CoverageTests(unittest.TestCase):
         for width in (0, -1, float('nan'), float('inf')):
             with self.assertRaises(ValueError):
                 render.grid_parameters(grid.GridSettings(), width)
+        with self.assertRaises(ValueError):
+            render.grid_parameters(grid.GridSettings(spacing=1e31))
 
-    def test_blend_neutral_and_reconstructed_target_in_both_color_spaces(self):
-        cases = (((193, 204, 218), (244, 247, 251), 'MULTIPLY'),
-                 ((81, 81, 81), (44, 44, 44), 'ADDITIVE'))
-        def linear(byte):
-            s = byte / 255
-            return s / 12.92 if s <= .04045 else math.pow((s + .055) / 1.055, 2.4)
-        for fg, bg, mode in cases:
-            self.assertEqual(render.reference_ink(fg, bg, 0, mode),
-                             (1, 1, 1) if mode == 'MULTIPLY' else (0, 0, 0))
-            for srgb in (False, True):
-                convert = linear if srgb else lambda byte: byte / 255
-                for coverage in (0, .1, .5, 1):
-                    ink = render.reference_ink(fg, bg, coverage, mode, srgb)
-                    for out, b, f in zip(ink, bg, fg):
-                        reconstructed = convert(b) * out if mode == 'MULTIPLY' else convert(b) + out
-                        self.assertAlmostEqual(reconstructed, convert(b) * (1 - coverage)
-                                               + convert(f) * coverage)
+    def test_missing_native_library_fails_closed(self):
+        saved_lib, saved_fn = render._bound_lib, render._fn_params
+        try:
+            render._bound_lib = None
+            render._fn_params = None
+            with patch.object(render.native_textfield, 'library',
+                              side_effect=RuntimeError('missing ui_core')):
+                with self.assertRaises(render.GridRenderNativeError):
+                    render.grid_parameters(grid.GridSettings())
+        finally:
+            render._bound_lib, render._fn_params = saved_lib, saved_fn
 
 
 class Vector(tuple):
@@ -447,6 +344,22 @@ class DrawTests(unittest.TestCase):
         self.draw()
         self.assertEqual(self.gpu.compiles, 2)
 
+    def test_three_fixtures_draw_uniforms(self):
+        fixtures = (
+            ('default', grid.GridSettings(), 1.0, False, (1.0, 200.0, 10.0, 1.0), 'LESS_EQUAL'),
+            ('fine_spacing', grid.GridSettings(spacing=0.1, line_count=100, major_every=10),
+             1.0, False, (0.1, 100.0, 10.0, 1.0), 'LESS_EQUAL'),
+            ('see_through', grid.GridSettings(spacing=2.5, line_count=23, major_every=5),
+             1.5, True, (2.5, 23.0, 5.0, 1.5), 'ALWAYS'),
+        )
+        for label, settings, line_width, see_through, expected_params, expected_depth in fixtures:
+            with self.subTest(fixture=label):
+                self.settings = settings
+                self.assertTrue(self.draw(see_through=see_through, line_width=line_width))
+                state, uniforms = self.gpu.draws[-1]
+                self.assertEqual(uniforms['gridParams'], expected_params)
+                self.assertEqual(state['depth_test'], expected_depth)
+
     def test_no_gpu_import_or_draw_for_hidden_or_missing_view(self):
         with patch.dict(sys.modules, {'gpu': None}):
             self.settings.show_axes = self.settings.show_grid = False
@@ -465,7 +378,7 @@ class DrawTests(unittest.TestCase):
 
 def suite():
     return unittest.TestSuite(unittest.defaultTestLoader.loadTestsFromTestCase(cls)
-                              for cls in (CoverageTests, DrawTests))
+                              for cls in (ParameterAndQuadTests, DrawTests))
 
 
 def mutation_proofs():
@@ -473,19 +386,9 @@ def mutation_proofs():
     good = render
     source = (ROOT / 'narwhal3d/grid_render.py').read_text()
     mutants = (
-        ('wrong finite extent', 'n = max(1, int(settings.line_count))',
-         'n = max(1, int(settings.line_count)) + 1'),
-        ('unfiltered point samples', 'return max(0.0, min(1.0, covered - zero))',
-         'return float(covered - zero > 0.5)'),
-        ('no density fade', 'return 1.0 - t * t * (3.0 - 2.0 * t)', 'return 1.0'),
-        ('major inherits minor width cap', 'major_half = min(0.5 * width * p, 0.25 * every)',
-         'major_half = min(0.5 * width * p, 0.25)'),
-        ('reversed positive axes', 'interval_coverage(x, f, 0.0, n) for x, f in zip(q, footprint)',
-         'interval_coverage(x, f, -n, 0.0) for x, f in zip(q, footprint)'),
-        ('wrong multiply neutral', 'return tuple(1.0 + coverage *', 'return tuple(0.0 + coverage *'),
-        ('missing linear conversion', 'if not srgb_target:', 'if True:'),
         ('leaked depth mask', 'gpu.state.depth_mask_set(old_mask)', 'gpu.state.depth_mask_set(False)'),
         ('fixed shader footprint', 'fwidth(q)', 'vec2(0.05)'),
+        ('ignored see_through depth test', "depth = 'ALWAYS' if see_through else 'LESS_EQUAL'", "depth = 'LESS_EQUAL'"),
     )
     failures = []
     try:

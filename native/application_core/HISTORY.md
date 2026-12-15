@@ -56,7 +56,7 @@ Generations advance on logical mutations, not refcount-only reads/retains.
 |clear|none|null|
 |garbage|limit:u64 (1..128)|{payloads:[unused retired payload IDs]} (read)|
 |ack_garbage|payloads:[<=128 unique IDs]|null; validate all before removing any|
-|attach_masters|payload:u64,snapshot:u64|null; history adopts that exact master capture (`master_store` snapshot) for the payload; refuses `masters_attached`, `masters_owned`, `masters_unknown`|
+|take_masters|payload:u64,rollback:u64\|null (optional)|null; the history takes the payload's exact master capture in Rust: of the live store now, or (`rollback`) a copy of open command-rollback scope's capture, i.e. the state when a pre-command baseline was taken; refuses `masters_attached`, `masters_rollback_closed`, `masters_not_rollback`, `masters_limit`|
 |payload_masters|payload:u64|{masters:u64|null} (read): the capture this payload owns|
 
 All history/record/payload/ticket/state IDs come from one monotonic non-reused history
@@ -82,8 +82,19 @@ identity index; payload values are never copied/serialized. On failed attach it
 drops the unused registration. Cleanup batches are separate from mutating replies,
 so clearing a large redo branch cannot require replaying the clear operation.
 
-A payload may own one exact master capture (`attach_masters`). It is released in Rust
+A payload may own one exact master capture (`take_masters`); no host ever holds a
+capture handle. A baseline taken before a command and assigned as a record's `before`
+later carries its command's rollback scope, so the capture is the baseline's state,
+not the state at record time. It is released in Rust
 exactly when the payload leaves the history: `drop_payload`, `ack_garbage` or `close`.
+
+Undo/Redo restores masters through the history, never by a host-named capture handle:
+`narwhal_history_restore_masters_v1(history, payload, keys, keys_len, objects, count,
+restored*, changed*)` (C, binary lists, so a 100,000-object document never meets the 1 MB
+JSON cap) reinstates, from the capture `payload` owns, the `\n`-separated master keys
+and then returns each 16-byte object UUID to its captured binding; each list is
+validated whole before it changes anything. Status 0, a `master_store` code 1..9, or
+10 unknown history, 11 unknown payload, 12 payload owns no masters. No fallback.
 
 ## Navigation
 

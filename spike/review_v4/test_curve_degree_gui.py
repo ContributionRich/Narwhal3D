@@ -131,7 +131,7 @@ import bpy
 helper = runpy.run_path(str(HELPER))
 h = helper['run'].__globals__
 ui, commands = h['ui'], h['commands']
-from narwhal3d import preview, ai_evidence
+from narwhal3d import preview, ai_evidence, native_preview
 
 check, tap, type_text = h['check'], h['tap'], h['type_text']
 RESULT = h['RESULT']
@@ -205,13 +205,14 @@ def curve_case(plane, degree):
     # Fault injection is strictly in memory; the real draw handler must expose it.
     broken = None
     if plane == 'Top' and degree == 2:
-        original = preview.control_point_curve_polyline
-        preview.control_point_curve_polyline = lambda controls, **kw: original(controls, max_degree=3)
+        # The Curve preview is the native packet since #733 (ad2e5bdd); force it cubic.
+        original = native_preview.curve_packet
+        native_preview.curve_packet = lambda args, cursor, degree, *rest: original(args, cursor, 3, *rest)
         try:
             yield from redraw_preview()
             broken = dict(PREVIEWS)
         finally:
-            preview.control_point_curve_polyline = original
+            native_preview.curve_packet = original
         yield from redraw_preview()
         baseline = dict(PREVIEWS)
 
