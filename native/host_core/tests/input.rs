@@ -11,6 +11,7 @@ struct Probe {
     text: Mutex<Vec<u8>>,
 }
 static LOG: Mutex<Vec<(u32, u32, u32)>> = Mutex::new(Vec::new());
+static TEST_SERIAL: Mutex<()> = Mutex::new(());
 unsafe extern "C" fn probe(data: usize, e: InputEvent) -> u32 {
     let p = unsafe { &*(data as *const Probe) };
     p.log.lock().unwrap().push((p.id, e.code, e.flags));
@@ -189,6 +190,10 @@ fn validation_refuses_every_malformed_shape() {
 
 #[test]
 fn routing_capture_focus_lifetime_fence_and_close() {
+    let _serial = TEST_SERIAL
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    take();
     let s = session();
     let other = session();
     let doc = nh_document_create(s).handle;
@@ -404,5 +409,165 @@ fn routing_capture_focus_lifetime_fence_and_close() {
     assert_eq!(nh_session_destroy(s), OK);
     assert_eq!(send(s, key(w4, 'X' as u32)).status, STALE);
     assert_eq!(nh_input_unregister(s, b), STALE);
+    assert_eq!(nh_session_destroy(other), OK);
+}
+
+unsafe extern "C" fn scalar_noop(_: usize, _: Event) {}
+
+#[test]
+fn reregistration_invalid_handles_reentrancy_and_zero_leaks() {
+    let _serial = TEST_SERIAL
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    take();
+    let s = session();
+    let other = session();
+    let doc = nh_document_create(s).handle;
+    let w1 = nh_window_create(s, doc).handle;
+
+    // Invalid handles: default/zero, out-of-range slot, wrong generation,
+    // cross-session handle, and a scalar CallbackHandle from nh_callback_register.
+    let zero = CallbackHandle::default();
+    let oob = CallbackHandle {
+        slot: 999,
+        generation: 1,
+    };
+    let scalar_cb = unsafe { nh_callback_register(s, Some(scalar_noop), 0) }.handle;
+    let other_cb = register(other, probe_ctx(901, 0xFFFF));
+    for bad in [zero, oob, scalar_cb, other_cb] {
+        assert_eq!(nh_input_unregister(s, bad), STALE);
+        assert_eq!(nh_input_capture(s, w1, bad), STALE);
+        assert_eq!(nh_input_release(s, w1, bad), STALE);
+    }
+    assert_eq!(nh_callback_unregister(s, scalar_cb), OK);
+    assert_eq!(nh_input_unregister(other, other_cb), OK);
+
+    // Re-registration after unregister reuses slot with strictly advancing generation,
+    // rejects double-unregister and old-generation handles, and leaks no captures.
+    let first = register(s, probe_ctx(301, KEY_ENTER));
+    assert_eq!(nh_input_capture(s, w1, first), OK);
+    assert_eq!(send(s, key(w1, KEY_ENTER)).handled, 1);
+    assert_eq!(take(), vec![(301, KEY_ENTER, FLAG_CAPTURED)]);
+
+    assert_eq!(nh_input_unregister(s, first), OK);
+    assert_eq!(nh_input_unregister(s, first), STALE);
+    assert_eq!(nh_input_capture(s, w1, first), STALE);
+    assert_eq!(nh_input_release(s, w1, first), STALE);
+
+    let reloaded = register(s, probe_ctx(302, KEY_TAB));
+    assert_eq!(reloaded.slot, first.slot);
+    assert!(reloaded.generation > first.generation);
+    // Old handle stays stale even though the slot is now live again.
+    assert_eq!(nh_input_unregister(s, first), STALE);
+    assert_eq!(nh_input_capture(s, w1, first), STALE);
+    // Reloaded callback did NOT inherit the old callback's capture.
+    assert_eq!(send(s, key(w1, KEY_TAB)).handled, 1);
+    assert_eq!(take(), vec![(302, KEY_TAB, 0)]);
+
+    // Reentrancy during dispatch: all same-session mutations (including input_register)
+    // return BUSY; after dispatch completes, the fence clears and mutations succeed.
+    struct ReenterAll {
+        own: SessionHandle,
+        other: SessionHandle,
+        window: WindowHandle,
+        cb: CallbackHandle,
+        results: Mutex<Vec<i32>>,
+    }
+    unsafe extern "C" fn reenter_all(data: usize, e: InputEvent) -> u32 {
+        let ctx = unsafe { &*(data as *const ReenterAll) };
+        let mut clean = e;
+        clean.flags = 0;
+        let other_reg = unsafe { nh_input_register(ctx.other, Some(probe), 0) };
+        let other_unreg = if other_reg.status == OK {
+            nh_input_unregister(ctx.other, other_reg.handle)
+        } else {
+            other_reg.status
+        };
+        *ctx.results.lock().unwrap() = vec![
+            unsafe { nh_input_register(ctx.own, Some(probe), 0) }.status,
+            nh_input_unregister(ctx.own, ctx.cb),
+            nh_input_capture(ctx.own, ctx.window, ctx.cb),
+            nh_input_release(ctx.own, ctx.window, ctx.cb),
+            nh_input_dispatch(ctx.own, clean).status,
+            nh_window_invalidate(ctx.own, ctx.window),
+            nh_document_invalidate(
+                ctx.own,
+                DocumentHandle {
+                    slot: 1,
+                    generation: 1,
+                },
+            ),
+            nh_tasks_close(ctx.own),
+            nh_session_destroy(ctx.own),
+            other_reg.status,
+            other_unreg,
+        ];
+        PASS
+    }
+    let ctx = Box::leak(Box::new(ReenterAll {
+        own: s,
+        other,
+        window: w1,
+        cb: reloaded,
+        results: Mutex::new(Vec::new()),
+    }));
+    let reenter_cb =
+        unsafe { nh_input_register(s, Some(reenter_all), ctx as *const ReenterAll as usize) };
+    assert_eq!(reenter_cb.status, OK);
+    assert_eq!(send(s, key(w1, 'A' as u32)).status, OK);
+    take();
+    assert_eq!(
+        *ctx.results.lock().unwrap(),
+        vec![BUSY, BUSY, BUSY, BUSY, BUSY, BUSY, BUSY, BUSY, BUSY, OK, OK]
+    );
+    assert_eq!(nh_input_unregister(s, reenter_cb.handle), OK);
+    assert_eq!(nh_input_unregister(s, reloaded), OK);
+
+    // Repeated install / capture / window-close / file-load / reload cycles must leak
+    // zero callback slots, capture slots, or focus state.
+    let mut active_doc = doc;
+    let mut active_win = w1;
+    for round in 0..40u32 {
+        let h = register(s, probe_ctx(400 + round, KEY_ESCAPE));
+        assert_eq!(nh_input_capture(s, active_win, h), OK);
+        assert_eq!(
+            send(s, event(active_win, KIND_FOCUS, VALUE_PRESS, 0)).status,
+            OK
+        );
+        take();
+        if round % 2 == 0 {
+            // Window close invalidates window and drops its capture + focus.
+            assert_eq!(nh_window_invalidate(s, active_win), OK);
+            active_win = nh_window_create(s, active_doc).handle;
+        } else {
+            // File load invalidates document and all its windows.
+            assert_eq!(nh_document_invalidate(s, active_doc), OK);
+            active_doc = nh_document_create(s).handle;
+            active_win = nh_window_create(s, active_doc).handle;
+        }
+        assert_eq!(nh_input_release(s, active_win, h), STALE);
+        assert_eq!(nh_input_unregister(s, h), OK);
+    }
+
+    // All 32 input callback slots and all CAPTURE_DEPTH slots must still be free.
+    let mut full = Vec::new();
+    for i in 0..32u32 {
+        let h = register(s, probe_ctx(500 + i, 0xFFFF));
+        if (i as usize) < CAPTURE_DEPTH {
+            assert_eq!(nh_input_capture(s, active_win, h), OK);
+        }
+        full.push(h);
+    }
+    assert_eq!(
+        unsafe { nh_input_register(s, Some(probe), 0) }.status,
+        CAPACITY
+    );
+    for h in full {
+        assert_eq!(nh_input_unregister(s, h), OK);
+    }
+
+    // Shutdown: close + destroy leaves no live handles.
+    assert_eq!(nh_tasks_close(s), OK);
+    assert_eq!(nh_session_destroy(s), OK);
     assert_eq!(nh_session_destroy(other), OK);
 }
