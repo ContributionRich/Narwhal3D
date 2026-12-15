@@ -45,134 +45,70 @@ def _loaded_kernel():
 # ------------------------------------------------- object -> exact master bindings
 #
 # application_core binds each document OBJECT (UUID) to the master handle its geometry
-# names (`kernel.bind_object`). That table is process-wide and keyed by UUID alone, so
-# exactly ONE model writes it: the published document (`state.app_state.model`). Other
-# models share UUIDs with it -- a library candidate is `File3dm.Decode(document.Encode())`
-# whose objects get fresh copies -- and binding from one would point the DOCUMENT's
-# objects at the candidate's masters, then unbind them when the candidate deletes rows.
-# Without an application state (headless tools and suites) the model most recently
-# edited owns the bindings; a change of owner releases the previous owner's.
+# names, and DERIVES those bindings itself (A1 step 4): the observer's NWIDX02 witness
+# carries each object's master key, and the binding holder's registry publications
+# (`index`, and `masters` for named objects) bind or release natively. Python only
+# names WHICH model is the document and WHEN to publish.
 #
-# Hooks: table Add/Delete (immediate), each snapshot (objects re-copied because they
-# changed in place, and bound ids no longer present), native adapter edits, Undo/Redo
-# (`restore`: the record's native capture, exactly), and a whole-document rebind after
-# masters are installed wholesale (`rebind_object_masters`, reload).
+# Exactly ONE model drives the bindings: the published document (`state.app_state.model`).
+# Other models share UUIDs with it -- a library candidate is the document re-decoded --
+# and application_core ignores their publications. Without an application state
+# (headless tools and suites) the model most recently edited owns them. A change of
+# owner starts natively from no bindings.
 #
-# `live` holds every UUID that MAY be bound now (a superset, so a delete skips the native
-# call for objects that never had a master); `ever` every UUID bound in this process,
-# which is the set a restore returns to its recorded bindings.
-_BINDINGS = {"owner": None, "live": set(), "ever": set()}
+# Publication points: table Add/Delete (immediate, so a new master is pinned at once),
+# each snapshot (the whole document, before its record captures the bindings), native
+# adapter edits (their own `index` publication), Undo/Redo (`restore`: the record's
+# native capture, exactly) and a claim. `ever` is every UUID published in this process,
+# the set a restore returns to its recorded bindings.
+_BINDINGS = {"owner": None, "ever": set()}
 
 
-def _binding_store(kernel):
-    """Whether this process's native master store exists (so masters may exist)."""
-    return kernel is not None and getattr(kernel, "_STORE", None) is not None
-
-
-def _binding_kernel(model, claim=False):
+def _binding_kernel(model, claim=False, *, publish=True):
     """The kernel if `model` owns the object bindings (claiming them when it is the
     document and the previous owner is another model), else None."""
     kernel = _loaded_kernel()
-    if not _binding_store(kernel):
+    if kernel is None or getattr(kernel, "_STORE", None) is None:
         return None              # no exact master exists in this process: nothing to bind
     state = sys.modules.get("narwhal3d.state")
     app = getattr(state, "app_state", None)
     if app is not None and getattr(app, "model", None) is not model:
-        return None              # a candidate / helper model never writes the bindings
+        return None              # a candidate / helper model never drives the bindings
     owner = _BINDINGS["owner"]
     if claim or owner is None or owner() is not model:
-        _claim_bindings(kernel, model)
+        _BINDINGS["owner"] = _weakref.ref(model)
+        # When the model is collected its registry owner closes, which drops its
+        # bindings natively (`registry_owner_closed`).
+        kernel.master_store().set_binding_owner(model._object_registry.native.handle)
+        if publish:
+            _publish_masters(model)
     return kernel
 
 
-def _binding_document():
-    """The model that owns (or is entitled to own) the bindings, or None."""
-    app = getattr(sys.modules.get("narwhal3d.state"), "app_state", None)
-    if app is not None:
-        return getattr(app, "model", None)
-    owner = _BINDINGS["owner"]
-    return owner() if owner is not None else None
-
-
-def _claim_bindings(kernel, model):
-    """`model` owns the bindings: release every UUID the previous owner may have bound,
-    then bind each of its objects to the master its geometry names."""
-    live = _BINDINGS["live"]
-    for oid in tuple(live):
-        kernel.unbind_object(oid)
-    live.clear()
-    _BINDINGS["owner"] = _weakref.ref(model, _owner_released)
-    for fobj in model.file.Objects:
-        _bind(kernel, str(fobj.Attributes.Id), fobj.Geometry)
-
-
-def _owner_released(ref):
-    """The owning model is gone (a closed document, a headless helper): its objects no
-    longer pin their masters, which the lifetime collector may then reclaim."""
-    if _BINDINGS["owner"] is not ref:
-        return
-    _BINDINGS["owner"] = None
-    kernel = _loaded_kernel()
-    store = getattr(kernel, "_STORE", None)
-    live = tuple(_BINDINGS["live"])
-    _BINDINGS["live"].clear()
-    if store is not None:
-        for oid in live:
-            try:
-                store.unbind_object(oid)
-            except Exception:  # noqa: BLE001 -- a GC callback must never raise
-                pass
-
-
-def _bind(kernel, oid, geom):
-    """Bind `oid` to the live master `geom` names (unbound when it names none)."""
-    live = _BINDINGS["live"]
-    if kernel.master_key_of(geom) is None and oid not in live:
-        return                   # never bound and has no master: nothing to change
-    if kernel.bind_object(oid, geom) is None:
-        live.discard(oid)
+def _publish_masters(model, ids=None):
+    """Publish `model`'s master keys to application_core: just `ids`, or (None) the
+    whole document, which also releases every bound object it no longer holds."""
+    registry = model._object_registry
+    if registry.suspended:
+        return                   # a restore keeps bindings exact itself
+    if ids is None:
+        data = registry.observer.index(model.file)
+        registry.native.publish_masters((), data, complete=True)
+        _BINDINGS["ever"].update(str(o.Attributes.Id) for o in model.file.Objects)
     else:
-        live.add(oid)
-        _BINDINGS["ever"].add(oid)
+        registry.native.publish_masters(ids, registry.observer.masters(model.file, ids))
+        _BINDINGS["ever"].update(ids)
 
 
-def _unbind(kernel, oid):
-    if oid in _BINDINGS["live"]:
-        _BINDINGS["live"].discard(oid)
-        kernel.unbind_object(oid)
-
-
-def _table_kernel(table):
-    """The kernel if this object table's File3dm belongs to the binding owner."""
+def _table_published(table, oid):
+    """An Add or Delete on a document table: publish that object's master key."""
     file = _TABLE_FILES.get(table)
     if file is None:
-        return None              # a scratch File3dm (export, attribute holder)
+        return                   # a scratch File3dm (export, attribute holder)
     for m in _watching(file):
-        kernel = _binding_kernel(m)
-        if kernel is not None:
-            return kernel
-    return None
-
-
-def _bind_added(table, oid, args, kwargs):
-    kernel = _table_kernel(table)
-    if kernel is None:
-        return
-    geom = args[0] if args else kwargs.get("geometry")
-    if not callable(getattr(geom, "GetUserString", None)):
-        if oid not in _BINDINGS["live"]:
-            return               # AddPoint/AddLine/...: a fresh object without a master
-        fobj = table.FindId(oid)
-        geom = fobj.Geometry if fobj is not None else None
-    _bind(kernel, oid, geom)
-
-
-def _unbind_deleted(table, oid):
-    if oid not in _BINDINGS["live"]:
-        return
-    kernel = _table_kernel(table)
-    if kernel is not None and table.FindId(oid) is None:
-        _unbind(kernel, oid)
+        if _binding_kernel(m) is not None:
+            _publish_masters(m, [oid])
+            return
 
 
 class _Snapshot(list):
@@ -369,17 +305,7 @@ def note_native_edit(ids, *, moved):
     else:
         for oid in ids:
             _journal(str(oid), moved)
-    # The adapter's rhino3dm originals bypass the table hooks. An unknown extent is
-    # reconciled at the next snapshot (`_snapshot_document`).
-    document = _binding_document()
-    kernel = _binding_kernel(document) if ids is not None and document is not None else None
-    if kernel is not None:
-        for oid in map(str, ids):
-            fobj = document.file.Objects.FindId(oid)
-            if fobj is None:
-                _unbind(kernel, oid)
-            else:
-                _bind(kernel, oid, fobj.Geometry)
+    # The adapter's own `index` publication already derived the bindings natively.
     for m in list(_WATCHERS):
         m._mirror_event("native_edit")
 
@@ -662,7 +588,7 @@ def _wrap_table(func, name):
             r = func(self, *a, **k)
             if not _SUSPEND[0] and (a or "id" in k):
                 # restore/normalize_order suspend: they keep bindings exact themselves
-                _unbind_deleted(self, str(a[0] if a else k["id"]))
+                _table_published(self, str(a[0] if a else k["id"]))
             return r
     else:
         def w(self, *a, **k):
@@ -674,7 +600,7 @@ def _wrap_table(func, name):
                 raise
             if r is not None and str(r) != '00000000-0000-0000-0000-000000000000' and not _SUSPEND[0]:
                 _mark(str(r), moved=True, file=_TABLE_FILES.get(self))
-                _bind_added(self, str(r), a, k)
+                _table_published(self, str(r))
             return r
     w.__name__ = name
     w.__doc__ = getattr(func, "__doc__", None)
@@ -731,6 +657,11 @@ def _sdk_original_table():
         "vector3d_type": r3.Vector3d,
         "vector3d_init": vars(r3.Vector3d)["__init__"],
         "plane_to_plane": r3.Transform.PlaneToPlane,
+        "arc_type": r3.Arc,
+        "arc_init": vars(r3.Arc)["__init__"],
+        "arc_to_nurbs": r3.NurbsCurve.CreateFromArc,
+        "transform_type": r3.Transform,
+        "transform_identity": r3.Transform.Identity,
     }
 
 
@@ -889,6 +820,18 @@ class NarwhalModel:
         """Registry publication identity, NOT full-document or external-master authority."""
         return dict(self._object_registry.native.info(), scope='object_registry',
                     owner=self._object_registry.native.handle)
+
+    def remember_isolated(self, object_ids):
+        """Record UUIDs hidden by Isolate in the Rust object-registry session."""
+        return self._object_registry.native.remember_isolated(object_ids)
+
+    def peek_isolated(self):
+        """Return remembered Isolate UUIDs without clearing (empty tuple if none)."""
+        return tuple(self._object_registry.native.peek_isolated()['ids'])
+
+    def pop_isolated(self):
+        """Return and clear remembered Isolate UUIDs, or None if Isolate did not run."""
+        return self._object_registry.native.pop_isolated()
 
     def rebuild_object_registry(self):
         """Explicit recovery from observed current host state; does not create Undo."""
@@ -1595,6 +1538,33 @@ class NarwhalModel:
         references += [int(self.file.Layers[i].LinetypeIndex) for i in range(len(self.file.Layers))]
         return list(_purge_groups_api().unused_linetype_indices(len(self.file.Linetypes), references))
 
+    def linetype_ids(self):
+        """Linetype UUIDs in table order, read by Rust without Python `Linetype` wrappers."""
+        return _purge_groups_api().linetype_table_ids(self.linetype_records())
+
+    def linetype_names(self):
+        """Linetype names in table order, read by Rust without Python `Linetype` wrappers."""
+        return _purge_groups_api().linetype_table_names(self.linetype_records())
+
+    def purge_unused_linetypes(self):
+        """Delete every linetype no object or layer uses; returns how many were deleted.
+
+        Reads linetype UUIDs via Rust from the `.3dm` byte stream (never creating a
+        Python `Linetype` wrapper, whose release crashes rhino3dm 8.35), deletes each
+        unused UUID before round-tripping so openNURBS remaps surviving object and
+        layer `LinetypeIndex` references.
+        """
+        unused = self.unused_linetype_indices()
+        if not unused:
+            return 0
+        all_ids = self.linetype_ids()
+        ids = [all_ids[i] for i in unused]
+        for linetype_id in ids:
+            self.file.Linetypes.Delete(linetype_id)
+        self._round_trip()
+        _mark_all(self.file)          # object linetype indices were renumbered by the rewrite
+        return len(unused)
+
     def purge_unused_groups(self):
         """Delete every group with no members; returns how many were deleted.
 
@@ -1824,12 +1794,6 @@ class NarwhalModel:
         if geom is None:
             raise RuntimeError('exact snapshot geometry duplication failed')
         oid = str(a.Id)
-        # Re-copied because it changed: an in-place edit (`bridge.transform_geometry`
-        # re-registers the master under a fresh key) or a native adapter add rebinds here,
-        # before this record captures the bindings (`_snapshot_document`).
-        kernel = _binding_kernel(self)
-        if kernel is not None:
-            _bind(kernel, oid, g)
         holder = self._object_registry.attribute_holder
         _SUSPEND[0] += 1
         try:
@@ -1876,6 +1840,32 @@ class NarwhalModel:
         """
         return tuple(material.Encode() for material in self.file.Materials)
 
+    def linetype_records(self):
+        """Raw `TCODE_LINETYPE_TABLE` chunk bytes for Undo (wrapper-free via Rust).
+
+        API reason: indexing `File3dm.Linetypes[i]` creates a Python `Linetype`
+        wrapper whose release crashes rhino3dm 8.35; Rust extracts the raw openNURBS
+        table chunk directly from `File3dm.Encode()` bytes, preserving every field
+        openNURBS saves (name, id, pattern, segments, user strings).
+        """
+        api = _purge_groups_api()
+        if len(self.file.Linetypes) == 0:
+            return api.EMPTY_LINETYPE_TABLE_V50
+        import base64
+        return api.linetype_table_extract(base64.b64decode(self.file.Encode()))
+
+    def _replace_linetype_table(self, table_bytes):
+        """Restore the `TCODE_LINETYPE_TABLE` chunk via Rust without Python wrappers."""
+        import base64
+        api = _purge_groups_api()
+        api.linetype_table_validate(table_bytes)
+        raw = base64.b64decode(self.file.Encode())
+        restored = api.linetype_table_splice(raw, table_bytes)
+        fresh = r3.File3dm.FromByteArray(restored)
+        if fresh is None:
+            raise RuntimeError('could not decode document after restoring linetype table')
+        self._replace_backing_file(fresh)
+
     def _replace_material_table(self, records):
         decoded = [r3.CommonObject.Decode(record) for record in records]
         if any(not isinstance(material, r3.Material) for material in decoded):
@@ -1914,16 +1904,46 @@ class NarwhalModel:
         out.materials = self.material_records()
         out.material_layers = tuple((str(layer.Id), layer.RenderMaterialIndex)
                                     for layer in self.file.Layers)
+        out.linetypes = self.linetype_records()
+        out.linetype_layers = tuple((str(layer.Id), int(layer.LinetypeIndex))
+                                    for layer in self.file.Layers)
         out.extend(by_id.values())
         out.by_id = by_id
         out.names = dict(names)
-        binding = _binding_kernel(self)
-        if binding is not None:
-            # A bound object no longer in the document (a native adapter delete, an
-            # unknown-extent edit) releases its master before this record is captured.
-            for oid in [oid for oid in _BINDINGS["live"] if oid not in by_id]:
-                _unbind(binding, oid)
         return out
+
+    def _snapshot_master_index(self, snapshot):
+        """Validate host references without publishing into a pending/invalid registry.
+
+        Host glue only: the SDK supplies NWIDX02 and Rust still parses/adopts it.
+        The independent selected-object scan prevents an empty or mismatched index
+        from granting authority over a different set of exact host references.
+        """
+        registry = self._object_registry
+        ids = [str(obj.Attributes.Id) for obj in self.file.Objects
+               if str(obj.Attributes.Id) in snapshot.by_id]
+        if set(ids) != set(snapshot.by_id):
+            raise _registry_api().native.RegistryError('snapshot_master_membership_mismatch')
+        kernel = _loaded_kernel()
+        for oid in ids:
+            live = self.file.Objects.FindId(oid).Geometry
+            saved = snapshot.by_id[oid]['geometry']
+            # Use the kernel's public key accessor, not a second key convention.
+            if kernel is not None:
+                key = kernel.master_key_of(live)
+                if key != kernel.master_key_of(saved):
+                    raise _registry_api().native.RegistryError('snapshot_master_reference_mismatch')
+                if key and not kernel.master_store().info(key)[0]:
+                    raise _registry_api().native.RegistryError('snapshot_master_missing')
+        data = registry.observer.index(self.file)
+        if data != registry.observer.masters(self.file, ids):
+            raise _registry_api().native.RegistryError('snapshot_master_index_mismatch')
+        return data
+
+    def _publish_snapshot_masters(self, data):
+        if _binding_kernel(self, publish=False) is not None:
+            self._object_registry.native.publish_masters((), data, complete=True)
+            _BINDINGS['ever'].update(str(o.Attributes.Id) for o in self.file.Objects)
 
     def rollback_scope(self):
         """A failed command's native rollback scope over the exact masters
@@ -1961,6 +1981,11 @@ class NarwhalModel:
             for record in materials:
                 if not isinstance(r3.CommonObject.Decode(record), r3.Material):
                     raise ValueError('snapshot contains an invalid material definition')
+        linetypes = getattr(snap, 'linetypes', None)
+        if linetypes is not None:
+            api = _purge_groups_api()
+            if not (type(linetypes) is bytes and linetypes == api.EMPTY_LINETYPE_TABLE_V50):
+                api.linetype_table_validate(linetypes)
 
     def restore(self, snap, rollback=None) -> int:
         """Make the document equal to `snap`. A failed command passes its
@@ -1971,7 +1996,7 @@ class NarwhalModel:
         self.validate_restore(snap)
         masters = rollback if rollback is not None else getattr(snap, 'masters', None)
         kernel = _loaded_kernel()
-        if masters is None and _binding_store(kernel):
+        if masters is None and getattr(kernel, "_STORE", None) is not None:
             # One Undo history: exact masters come back only from a history payload's
             # capture or a command's rollback scope, never from a bare snapshot.
             raise kernel.KernelError('masters_not_history_owned: restore a snapshot '
@@ -2037,6 +2062,20 @@ class NarwhalModel:
             for layer in self.file.Layers:
                 if str(layer.Id) in indices:
                     layer.RenderMaterialIndex = indices[str(layer.Id)]
+        linetypes = getattr(snap, 'linetypes', None)
+        if linetypes is not None and linetypes != self.linetype_records():
+            self._replace_linetype_table(linetypes)
+            whole = True
+        linetype_layers = getattr(snap, 'linetype_layers', None)
+        if linetype_layers is not None:
+            current = tuple((str(layer.Id), int(layer.LinetypeIndex))
+                            for layer in self.file.Layers)
+            if linetype_layers != current:
+                whole = True
+            indices = dict(linetype_layers)
+            for layer in self.file.Layers:
+                if str(layer.Id) in indices:
+                    layer.LinetypeIndex = indices[str(layer.Id)]
         strings = getattr(snap, "strings", None)
         if strings is not None:
             self._document_metadata.restore(strings)
@@ -2085,11 +2124,7 @@ class NarwhalModel:
             # Each object returns natively to the master handle it was bound to in the
             # record, or unbound if it had none. `ever` names every UUID this process
             # bound, so nothing the record or the replaced document bound is missed.
-            ever = _BINDINGS["ever"]
-            binding.master_store_restore(masters, (), objects=ever)
-            live = _BINDINGS["live"]
-            live.clear()
-            live.update(oid for oid in ever if oid in target)
+            binding.master_store_restore(masters, (), objects=_BINDINGS["ever"])
         self._blender_names.clear()
         self._blender_names.update((str(k), v) for k, v in snap_names.items() if v)
         # the document IS `snap` now: the next snapshot shares every entry with it
@@ -2178,7 +2213,7 @@ class NarwhalModel:
                 out.append((obj.Attributes.Name or "(unnamed)", obj.Geometry))
         return out
 
-    def save(self, path: str, version: int = 8) -> bool:
+    def save(self, path: str, version: int = 8, *, shadow: bool = True) -> bool:
         """Write the .3dm. A solid that is analytic in the app but can only be written
         as triangles (no openNURBS brep writer on this machine) is REPORTED on EVERY save --
         in `last_save_warnings` and on the command line -- never silent. MEASURED before:
@@ -2192,7 +2227,8 @@ class NarwhalModel:
             ok = bool(self.file.Write(path, version))
         if ok:
             self._attach_preview(path)     # display-only; never fails the save
-            self._mirror_shadow(path, version)   # S2: a copy of the finished file; never `path`
+            if shadow:
+                self._mirror_shadow(path, version)   # S2: a copy of the finished file; never `path`
         self.last_save_warnings = self._faceted_warnings() if ok else []
         if self.last_save_warnings:
             import sys

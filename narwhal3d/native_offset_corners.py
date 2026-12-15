@@ -119,11 +119,22 @@ def _binding():
                 _F64P, ctypes.c_size_t, _SIZEP,
             ]
             fn_loose.restype = ctypes.c_int32
+
+            fn_polycurve = lib.narwhal_pure_core_offset_polycurve_v1
+            fn_polycurve.argtypes = [
+                _U32P, ctypes.c_size_t,
+                _F64P, ctypes.c_size_t,
+                _F64P, ctypes.c_double,
+                ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32,
+                _U32P, ctypes.c_size_t, _SIZEP,
+                _F64P, ctypes.c_size_t, _SIZEP,
+            ]
+            fn_polycurve.restype = ctypes.c_int32
         except (AttributeError, OSError) as exc:
             raise NativeOffsetCornersError(
                 f"required Offset corners native library missing or stale: {path}: {exc}"
             ) from exc
-        fns = (fn_poly, fn_cap, fn_loose, fn_loose_poly)
+        fns = (fn_poly, fn_cap, fn_loose, fn_loose_poly, fn_polycurve)
         _cache = (signature, fns, lib)
         return fns
 
@@ -233,6 +244,75 @@ def offset_polyline(verts, normal, distance, corner="Sharp", trim=True, closed=F
     )
     if rc != _OK:
         raise NativeOffsetCornersError(f"native polyline offset failed on fill pass ({rc})")
+    result = _unpack_segments(kinds_buf, pts_buf, int(out_segs.value), int(out_doubles.value))
+    _native_calls += 1
+    return result
+
+
+def offset_polycurve(segments, normal, distance, corner="Round", trim=True, closed=False):
+    """Return exact offset segment specs for a planar joined line/arc polycurve from Rust."""
+    global _native_calls
+    style = _CORNER_CODES.get(str(corner).lower())
+    if style is None:
+        raise ValueError(f"unsupported corner style: {corner!r}")
+    dist = float(distance)
+    if not math.isfinite(dist) or abs(dist) <= 1e-15:
+        raise ValueError("offset distance must be finite and non-zero")
+    segs = list(segments)
+    if not 1 <= len(segs) <= _MAX_VERTS:
+        raise ValueError(f"segment count out of bounds: {len(segs)}")
+    in_kinds = []
+    in_flat = []
+    for seg in segs:
+        if not seg:
+            raise ValueError(f"unsupported polycurve segment spec: {seg!r}")
+        kind = seg[0]
+        if kind == "line" and len(seg) == 3:
+            in_kinds.append(_SEG_LINE)
+            pts = (seg[1], seg[2])
+        elif kind == "arc" and len(seg) == 4:
+            in_kinds.append(_SEG_ARC)
+            pts = (seg[1], seg[2], seg[3])
+        else:
+            raise ValueError(f"unsupported polycurve segment spec: {seg!r}")
+        for pt in pts:
+            if len(pt) != 3:
+                raise ValueError("every point must have 3 coordinates")
+            x, y, z = float(pt[0]), float(pt[1]), float(pt[2])
+            if not (math.isfinite(x) and math.isfinite(y) and math.isfinite(z)):
+                raise ValueError("non-finite point coordinate")
+            in_flat.extend((x, y, z))
+    in_kinds_buf = (ctypes.c_uint32 * len(in_kinds))(*in_kinds)
+    in_pts_buf = (ctypes.c_double * len(in_flat))(*in_flat)
+    norm_buf = _pack_vec3(normal, "normal")
+    fn_polycurve = _binding()[4]
+
+    out_segs = ctypes.c_size_t(0)
+    out_doubles = ctypes.c_size_t(0)
+    rc = fn_polycurve(
+        in_kinds_buf, len(in_kinds), in_pts_buf, len(in_flat),
+        norm_buf, dist, style, 1 if trim else 0, 1 if closed else 0,
+        None, 0, ctypes.byref(out_segs),
+        None, 0, ctypes.byref(out_doubles),
+    )
+    if rc != _ERR_SHORT:
+        raise ValueError(f"native polycurve offset rejected input (status {rc})")
+
+    need_segs = int(out_segs.value)
+    need_doubles = int(out_doubles.value)
+    if need_segs == 0 or need_doubles == 0:
+        raise NativeOffsetCornersError("native polycurve offset returned empty sizing")
+
+    kinds_buf = (ctypes.c_uint32 * need_segs)()
+    pts_buf = (ctypes.c_double * need_doubles)()
+    rc = fn_polycurve(
+        in_kinds_buf, len(in_kinds), in_pts_buf, len(in_flat),
+        norm_buf, dist, style, 1 if trim else 0, 1 if closed else 0,
+        kinds_buf, need_segs, ctypes.byref(out_segs),
+        pts_buf, need_doubles, ctypes.byref(out_doubles),
+    )
+    if rc != _OK:
+        raise NativeOffsetCornersError(f"native polycurve offset failed on fill pass ({rc})")
     result = _unpack_segments(kinds_buf, pts_buf, int(out_segs.value), int(out_doubles.value))
     _native_calls += 1
     return result

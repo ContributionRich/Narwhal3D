@@ -82,6 +82,9 @@ check(preview.segments("pyramid", [], (1, 1, 0), TOP, cmd=c) == [],
 c.feed("0,0,0", ctx)
 
 segs = preview.segments("pyramid", c.args, (0, 3, 0), TOP, cmd=c)
+native_preview = sys.modules.get("narwhal3d.native_preview")
+check(native_preview is not None and native_preview._native_calls > 0,
+      "pyramid preview routes through the native ctypes ABI")
 check(len(segs) == 1 and len(corners(segs[0])) == 5
       and any(near(p, (0, 3, 0)) for p in corners(segs[0])),
       f"corner prompt: a pentagon with a corner ON the cursor ({segs and segs[0][:2]})")

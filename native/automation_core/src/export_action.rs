@@ -58,10 +58,12 @@ struct Attempt {
 #[derive(Default)]
 pub struct Gate {
     attempts: BTreeMap<String, Attempt>,
+    timeline_events: Vec<crate::receipt_timeline::ExportTransition>,
 }
 impl Gate {
     pub fn clear(&mut self) {
         self.attempts.clear();
+        self.timeline_events.clear();
     }
     pub fn consume(
         &mut self,
@@ -112,7 +114,17 @@ impl Gate {
                 "file_bytes":file_bytes,"destination_policy":"local_new_file_only","destination_disclosed":false,
                 "document_mutated":false,"geometry_validity_verified":false}),
         };
+        let object_ids = attempt.request.object_ids.clone();
+        let format = attempt.request.format;
         attempt.result = Some(result.clone());
+        self.timeline_events
+            .push(crate::receipt_timeline::ExportTransition {
+                call_id: call_id.to_owned(),
+                outcome,
+                format,
+                object_ids,
+                file_bytes,
+            });
         Ok(result)
     }
     pub fn verify(&self, owner: &Token, result: &ToolResult) -> Result<(), &'static str> {
@@ -133,6 +145,18 @@ impl Gate {
     }
     pub(crate) fn has_in_flight(&self) -> bool {
         self.attempts.values().any(|a| a.result.is_none())
+    }
+    pub(crate) fn in_flight_call_ids(&self) -> Vec<String> {
+        self.attempts
+            .iter()
+            .filter(|(_, a)| a.result.is_none())
+            .map(|(id, _)| id.clone())
+            .collect()
+    }
+    pub(crate) fn drain_timeline_events(
+        &mut self,
+    ) -> Vec<crate::receipt_timeline::ExportTransition> {
+        std::mem::take(&mut self.timeline_events)
     }
     pub(crate) fn capsule_exports(
         &self,
@@ -226,6 +250,14 @@ impl ExternalGate {
     }
     pub(crate) fn has_in_flight(&self) -> bool {
         self.receipts.has_in_flight()
+    }
+    pub(crate) fn in_flight_call_ids(&self) -> Vec<String> {
+        self.receipts.in_flight_call_ids()
+    }
+    pub(crate) fn drain_timeline_events(
+        &mut self,
+    ) -> Vec<crate::receipt_timeline::ExportTransition> {
+        self.receipts.drain_timeline_events()
     }
     pub(crate) fn capsule_exports(
         &self,

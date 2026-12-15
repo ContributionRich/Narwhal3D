@@ -71,11 +71,14 @@ trap 'exit 143' TERM
 mkdir "$RUN_SCRATCH/tmp"
 export TMPDIR="$RUN_SCRATCH/tmp"
 export WINEDLLOVERRIDES="${WINEDLLOVERRIDES:+$WINEDLLOVERRIDES;}winemenubuilder.exe=d"
-# Owner data isolation, as in run_tests.sh: a suite never resolves the owner's real data
+# Owner data isolation, as in run_tests.sh: a suite never resolves the holder's real data
 # directory, session log or save-shadow ledger.
 export NARWHAL3D_DATA_DIR="$RUN_SCRATCH/owner-isolation/data"
 export NARWHAL3D_LOG_DIR="$RUN_SCRATCH/owner-isolation/logs"
 export NARWHAL_RUN_TESTS_ISOLATED=1
+if command -v cargo >/dev/null 2>&1; then
+    export NARWHAL_REQUIRE_MCP_LAUNCH_PLANNER=1
+fi
 mkdir -p "$NARWHAL3D_DATA_DIR" "$NARWHAL3D_LOG_DIR"
 
 cd "$ROOT"

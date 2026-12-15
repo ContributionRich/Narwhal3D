@@ -19,7 +19,8 @@ def check_pure_consumers():
     """
     from narwhal3d import (native_interpolate, native_coil, native_stl, native_obj,
                           native_vector_export, native_dxf, native_tween, native_tessellate,
-                          native_bspline, native_preview, native_dxf_reader, native_nearest, options)
+                          native_bspline, native_preview, native_dxf_reader, native_nearest,
+                          native_conic_modes, options)
 
     def interpolation():
         points = [(0., 0., 0.), (1., 0., 0.)]
@@ -143,15 +144,24 @@ def check_pure_consumers():
         if joint is None or list(joint[0]) != [0.,0.,0.,3.,3.,6.,6.,6.]:
             raise RuntimeError('required joint native deletion policy unavailable or invalid')
 
+    def divide():
+        from narwhal3d import divide as divide_mod
+        pts = divide_mod.by_count([(0., 0., 0.), (10., 0., 0.)], 2)
+        if pts != [(0., 0., 0.), (5., 0., 0.), (10., 0., 0.)]:
+            raise RuntimeError('required divide native placement returned invalid startup result')
+
 
     def nearest():
         import ctypes
         import os
         library = Path(os.environ.get('NARWHAL_PURE_CORE') or
                        ROOT / 'narwhal3d/native' / native_nearest._library_name())
-        # Presence is mandatory on every package; numerical activation still needs SDK parity.
+        # Presence is mandatory on every package: display samples have no PointAt route.
+        getattr(ctypes.CDLL(str(library)), 'narwhal_pure_core_sample_nurbs')
+        getattr(ctypes.CDLL(str(library)), 'narwhal_pure_core_line_samples')
         getattr(ctypes.CDLL(str(library)), 'narwhal_pure_core_polyline_samples')
         getattr(ctypes.CDLL(str(library)), 'narwhal_pure_core_polycurve_samples')
+        getattr(ctypes.CDLL(str(library)), 'narwhal_pure_core_brep_edge_samples')
         getattr(ctypes.CDLL(str(library)), 'narwhal_pure_core_offset_fit')
         getattr(ctypes.CDLL(str(library)), 'narwhal_pure_core_dxf_approx_points')
         getattr(ctypes.CDLL(str(library)), 'narwhal_pure_core_surface_offset')
@@ -195,13 +205,53 @@ def check_pure_consumers():
                 ('Point ( ', None), ('2Point', '2Point'), ('  ', None),
                 ('3Point', '3Point'), (' ):', None)]:
             raise RuntimeError('option prompt lost native text or clickable labels')
+        if options.parse_bool('Yes') is not True:
+            raise RuntimeError('option parse_bool lost native truthiness')
+        if options.format_bool(True) != 'Yes':
+            raise RuntimeError('option format_bool lost native rendering')
+        if options.key_split('3Point', 'o') != ('3P', 'o', 'int'):
+            raise RuntimeError('option key_split lost native split')
+        dist = options.Option('Distance', options.VALUE)
+        if options.coerce(dist, '2.5cm', model_unit='Millimeters') != (25.0, None):
+            raise RuntimeError('option coerce lost native unit coercion')
+        if options.coerce(dist, '2.5cm')[1] is None:
+            raise RuntimeError('option coerce accepted unit suffix without model_unit')
+
+    def sweep_frames():
+        import math
+        from narwhal3d import native_sweep_frames
+        params, up = native_sweep_frames.rail_stations_raw(
+            2, False, [0., 1.], [0., 0., 0., 1., 10., 0., 0., 1.], True, stations=3)
+        if len(params) != 3 or up != (0.0, 0.0, 1.0):
+            raise RuntimeError('sweep_frames rail_stations returned invalid startup result')
+        _p1, f1 = native_sweep_frames.sweep1_frames_raw(
+            2, False, [0., 1.], [0., 0., 0., 1., 10., 0., 0., 1.], True,
+            style='Freeform', stations=2)
+        if len(f1) != 2:
+            raise RuntimeError('sweep_frames sweep1 returned invalid startup frame count')
+        _bf, f2, s2 = native_sweep_frames.sweep2_frames_raw(
+            (2, False, [0., 1.], [0., 0., 0., 1., 10., 0., 0., 1.], True),
+            (2, False, [0., 1.], [0., 2., 0., 1., 10., 4., 0., 1.], True),
+            (0., 0., 0.), (0., 2., 0.), stations=2)
+        if len(f2) != 2 or len(s2) != 2 or not math.isfinite(s2[1]) or abs(s2[1] - 2.0) > 1e-12:
+            raise RuntimeError('sweep_frames sweep2 returned invalid startup scales')
+
+    def conics():
+        # Exercise the required conic control-net export (narwhal_pure_core_conic_net_v1).
+        homog, knots, is_rat, _v, _f, rho, _a, _b = native_conic_modes.conic_net(
+            native_conic_modes.CONIC_KIND_CONIC,
+            (-1.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), scalar=0.5)
+        if not is_rat or knots != (0.0, 0.0, 1.0, 1.0) or homog[7] != 1.0 or rho != 0.5:
+            raise RuntimeError('required conic control-net native support returned invalid startup data')
 
     for owner, probe in (('interpolation', interpolation), ('coil', coil),
                          ('catenary', catenary), ('STL', stl), ('OBJ', obj),
                          ('vector', vector), ('DXF', dxf), ('Tween', tween),
                          ('earclip', earclip), ('control preview', control_preview),
                          ('preview', preview), ('DXF reader', dxf_reader),
-                         ('joint', joint), ('nearest', nearest), ('options', option_framework)):
+                         ('joint', joint), ('divide', divide), ('nearest', nearest), ('options', option_framework),
+                         ('sweep_frames', sweep_frames),
+                         ('conics', conics)):
         try:
             probe()
         except Exception as error:

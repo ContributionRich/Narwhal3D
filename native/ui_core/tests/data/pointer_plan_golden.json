@@ -1,0 +1,265 @@
+{
+  "modal_pointer": {
+    "autocomplete_box_wins_over_tab_strip": {
+      "calls": [
+        "click_command_bar",
+        "ai_click",
+        "bug_click",
+        "activate_pane"
+      ],
+      "result": "RUNNING_MODAL"
+    },
+    "autocomplete_item_wins_over_tab_strip": {
+      "calls": [
+        "click_command_bar",
+        "ai_click",
+        "bug_click",
+        "activate_pane",
+        "feed_line:Line"
+      ],
+      "result": "RUNNING_MODAL"
+    },
+    "gumball_wins_over_selection_when_no_chrome": {
+      "calls": [
+        "click_command_bar",
+        "ai_click",
+        "bug_click",
+        "activate_pane"
+      ],
+      "result": "RUNNING_MODAL"
+    },
+    "idle_selection_when_nothing_else_hits": {
+      "calls": [
+        "click_command_bar",
+        "ai_click",
+        "bug_click",
+        "activate_pane",
+        "gumball_begin",
+        "sel_drag_begin"
+      ],
+      "result": "RUNNING_MODAL"
+    },
+    "layer_search_unfocuses_on_outside_click_and_commits_rename": {
+      "calls": [
+        "layer_search_focus:False",
+        "click_command_bar",
+        "ai_click",
+        "bug_click",
+        "layer_rename_commit",
+        "app_log"
+      ],
+      "result": "PASS_THROUGH"
+    },
+    "left_header_outranks_sidebar_and_right_tab": {
+      "calls": [
+        "click_command_bar",
+        "defer_menu"
+      ],
+      "result": "RUNNING_MODAL"
+    },
+    "osnap_panel_outside_view3d_claims": {
+      "calls": [
+        "click_command_bar",
+        "osnap_click",
+        "app_log"
+      ],
+      "result": "RUNNING_MODAL"
+    },
+    "pane_corner_wins_over_title_arrow_and_gumball": {
+      "calls": [
+        "click_command_bar",
+        "ai_click",
+        "bug_click",
+        "activate_pane",
+        "activate_pane",
+        "toggle_maximize"
+      ],
+      "result": "RUNNING_MODAL"
+    },
+    "pane_title_arrow_defers_menu_before_gumball": {
+      "calls": [
+        "click_command_bar",
+        "ai_click",
+        "bug_click",
+        "activate_pane",
+        "activate_pane",
+        "defer_menu"
+      ],
+      "result": "RUNNING_MODAL"
+    },
+    "pane_title_wins_over_gumball_and_selection": {
+      "calls": [
+        "click_command_bar",
+        "ai_click",
+        "bug_click",
+        "activate_pane",
+        "title_click",
+        "app_log"
+      ],
+      "result": "RUNNING_MODAL"
+    },
+    "pending_menu_release_consumes_without_falling_through": {
+      "calls": [
+        "flush_pending_menu"
+      ],
+      "result": "RUNNING_MODAL"
+    },
+    "status_bar_outside_view3d_passes_through": {
+      "calls": [
+        "click_command_bar",
+        "ai_click",
+        "bug_click"
+      ],
+      "result": "PASS_THROUGH"
+    },
+    "tab_strip_wheel_down": {
+      "calls": [
+        "tab_wheel",
+        "app_log"
+      ],
+      "result": "RUNNING_MODAL"
+    },
+    "tab_strip_wheel_up": {
+      "calls": [
+        "tab_wheel",
+        "app_log"
+      ],
+      "result": "RUNNING_MODAL"
+    },
+    "tab_strip_wins_over_pane_title": {
+      "calls": [
+        "click_command_bar",
+        "ai_click",
+        "bug_click",
+        "activate_pane",
+        "viewport_tab_click",
+        "app_log"
+      ],
+      "result": "RUNNING_MODAL"
+    },
+    "wheel_outside_tab_strip_passes_through": {
+      "calls": [
+        "note_view_wheel"
+      ],
+      "result": "PASS_THROUGH"
+    }
+  },
+  "shell_chrome": {
+    "left_click_cmdbar_body_sets_console_focus": {
+      "calls": [],
+      "category_scroll": 0,
+      "console_focus": true,
+      "handled": false,
+      "layer_scroll": 0,
+      "tool_scroll": {},
+      "tool_scroll_x": {},
+      "tooltip_cleared": true
+    },
+    "left_click_title_arrow_outranks_pane_title": {
+      "calls": [
+        "defer_menu",
+        "set_active_pane"
+      ],
+      "category_scroll": 0,
+      "console_focus": false,
+      "handled": true,
+      "layer_scroll": 0,
+      "tool_scroll": {},
+      "tool_scroll_x": {},
+      "tooltip_cleared": true
+    },
+    "left_click_viewport_tab_outranks_pane_title": {
+      "calls": [
+        "viewport_tab:Top"
+      ],
+      "category_scroll": 0,
+      "console_focus": false,
+      "handled": true,
+      "layer_scroll": 0,
+      "tool_scroll": {},
+      "tool_scroll_x": {},
+      "tooltip_cleared": true
+    },
+    "right_click_flyout_outranks_sidebar": {
+      "calls": [
+        "sidebar_click:fly:r=True"
+      ],
+      "category_scroll": 0,
+      "console_focus": false,
+      "handled": true,
+      "layer_scroll": 0,
+      "tool_scroll": {},
+      "tool_scroll_x": {},
+      "tooltip_cleared": true
+    },
+    "tool_scroll_thumb_press_and_drag_end": {
+      "calls": [],
+      "category_scroll": 0,
+      "console_focus": false,
+      "handled": true,
+      "layer_scroll": 0,
+      "tool_scroll": {},
+      "tool_scroll_x": {},
+      "tooltip_cleared": false
+    },
+    "wheel_category_strip": {
+      "calls": [],
+      "category_scroll": 83,
+      "console_focus": false,
+      "handled": true,
+      "layer_scroll": 0,
+      "tool_scroll": {},
+      "tool_scroll_x": {},
+      "tooltip_cleared": false
+    },
+    "wheel_layer_list": {
+      "calls": [],
+      "category_scroll": 0,
+      "console_focus": false,
+      "handled": true,
+      "layer_scroll": 40,
+      "tool_scroll": {},
+      "tool_scroll_x": {},
+      "tooltip_cleared": false
+    },
+    "wheel_tool_band_horizontal": {
+      "calls": [],
+      "category_scroll": 0,
+      "console_focus": false,
+      "handled": true,
+      "layer_scroll": 0,
+      "tool_scroll": {},
+      "tool_scroll_x": {
+        "Standard": 114
+      },
+      "tooltip_cleared": false
+    }
+  },
+  "title_doubleclick": {
+    "arrow_hit_clears_last_click_and_passes": {
+      "calls": [],
+      "handled": false,
+      "last_click_cleared": true,
+      "pending_cleared": false,
+      "release_guard": false
+    },
+    "release_guard_consumes_release": {
+      "calls": [],
+      "handled": true,
+      "last_click_cleared": true,
+      "pending_cleared": false,
+      "release_guard": false
+    },
+    "second_press_on_same_pane_maximizes": {
+      "calls": [
+        "shell_popup_close",
+        "set_active_pane",
+        "toggle_maximize"
+      ],
+      "handled": true,
+      "last_click_cleared": true,
+      "pending_cleared": true,
+      "release_guard": true
+    }
+  }
+}

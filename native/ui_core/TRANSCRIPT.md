@@ -162,8 +162,8 @@ TMPDIR=/var/tmp/nwp systemd-run --user --scope --quiet -p MemoryMax=1G -p Memory
 ```
 
 Set `NARWHAL_UI_CORE_LIBRARY` to that target's release library for these scripts:
-- `python3 -B spike/test_command_history.py` (unchanged19 controls).
-- `python3 -B spike/test_ui_transcript_model.py` (also run with Blender's python3.13).
+- `python3 -B spike/test_ui_transcript_model.py` (also run with Blender's python3.13;
+  standalone ring/search/clear contracts are also pinned in `native/ui_core/src/transcript_tests.rs`).
 - `spike/test_ui_transcript_consumers.py`, `test_ui_transcript_benchmark.py`:
   Blender python3.13, `PYTHONPATH=vendor/occt`, OMP/OPENBLAS_NUM_THREADS=1.
 - `python3 -B spike/test_ui_transcript_mutations.py`: owns compiler lock, external

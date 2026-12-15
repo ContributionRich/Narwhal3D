@@ -65,7 +65,7 @@ check("builder installs exact CPython geometry versions",
 check("builder applies every native viewport/identity patch",
       all(value in script for value in (
           "apply_narwhal3d_branding.py", "apply_app_drawn.py",
-          "apply_cad_boundary_wires.py", "apply_deferred_first_present.py")))
+          "boundary_wire_patcher.rs", "apply_deferred_first_present.py")))
 check("builder compiles document, display, file and CDR native helpers",
       all(value in script for value in (
           "pure_core selection_core cdr_core document_core",
