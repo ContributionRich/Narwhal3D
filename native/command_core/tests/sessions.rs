@@ -5390,6 +5390,20 @@ fn ellipse_diameter_vertical_and_from_foci_with_mark_foci() {
     assert_eq!(done.message, "Created Ellipse3 (a=2.5, b=2)");
     nc_session_destroy(s);
 
+    // Default centre flow + MarkFoci (BH-0007): centre (0,0,0), first axis (0,3,0)
+    // (major, a=3), second (2,0,0) (b=2) -> c=sqrt(5) along the MAJOR (y) axis.
+    let s = ellipse_session(0);
+    feed(s, &text(1, 0, "MarkFoci")).unwrap();
+    feed(s, &text(2, 0, "0,0,0")).unwrap();
+    feed(s, &text(3, 0, "0,3,0")).unwrap();
+    let e = feed(s, &text(4, 0, "2,0,0")).unwrap();
+    let pts = effect_points(s, 4, e.effect).unwrap();
+    assert_eq!(pts.len(), 5, "MarkFoci places the foci in every flow");
+    let c = 5.0_f64.sqrt();
+    approx3(pts[3], [0.0, -c, 0.0]);
+    approx3(pts[4], [0.0, c, 0.0]);
+    nc_session_destroy(s);
+
     // FromFoci refusal when point lies on focal segment
     let s = ellipse_session(0);
     feed(s, &text(1, 0, "FromFoci")).unwrap();

@@ -272,6 +272,36 @@ pub fn build(
     };
 
     let axis2 = second_axis_end(center, a1, raw_a2);
+    // MarkFoci (reference help: "Places a point object at the focus locations") holds
+    // for every flow, not only FromFoci (BH-0007): the foci lie on the MAJOR axis at
+    // c = sqrt(a^2 - b^2) either side of the centre (a circle's coincide there).
+    let foci = match foci {
+        Some(f) => Some(f),
+        None if mark_foci => {
+            let (la, lb) = (text::dist(center, a1), text::dist(center, axis2));
+            let (major_end, a, b) = if la >= lb {
+                (a1, la, lb)
+            } else {
+                (axis2, lb, la)
+            };
+            let c = (a * a - b * b).max(0.0).sqrt();
+            normalize(sub(major_end, center)).map(|u| {
+                [
+                    [
+                        center[0] - c * u[0],
+                        center[1] - c * u[1],
+                        center[2] - c * u[2],
+                    ],
+                    [
+                        center[0] + c * u[0],
+                        center[1] + c * u[1],
+                        center[2] + c * u[2],
+                    ],
+                ]
+            })
+        }
+        None => None,
+    };
     let all_finite = |p: &[f64; 3]| p.iter().all(|v| v.is_finite());
     if !all_finite(&center)
         || !all_finite(&a1)
