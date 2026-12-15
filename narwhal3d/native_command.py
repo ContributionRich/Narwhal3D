@@ -16,13 +16,23 @@ from . import native_document_session
 ABI = 1
 COMMAND_POINT, COMMAND_DELETE, COMMAND_HIDE, COMMAND_LOCK, COMMAND_SHOW, COMMAND_UNLOCK = 1, 2, 3, 4, 5, 6
 COMMAND_MOVE, COMMAND_LINE, COMMAND_COPY, COMMAND_ROTATE, COMMAND_SCALE, COMMAND_MIRROR = range(7, 13)
-COMMAND_CIRCLE = 13
-INPUT_ENTER, INPUT_CANCEL, INPUT_TEXT, INPUT_POINT = 1, 2, 3, 4
+COMMAND_CIRCLE, COMMAND_BOX, COMMAND_CYLINDER, COMMAND_ARC, COMMAND_POLYGON = 13, 14, 15, 16, 19
+COMMAND_ELLIPSE = 17
+COMMAND_BOOLEAN_UNION, COMMAND_BOOLEAN_DIFFERENCE, COMMAND_BOOLEAN_INTERSECTION = 20, 21, 22
+# Other numbers up to 25, and effect kinds up to 27, are reserved: native/command_core/README.md.
+INPUT_ENTER, INPUT_CANCEL, INPUT_TEXT, INPUT_POINT, INPUT_TEXT_CURSOR = 1, 2, 3, 4, 6
 PROMPT, EFFECT, DONE, CANCELLED, FAILED = 1, 2, 3, 4, 5
 EFFECT_CREATE_POINT, EFFECT_DELETE_OBJECTS = 1, 2
 EFFECT_HIDE_OBJECTS, EFFECT_LOCK_OBJECTS, EFFECT_SHOW_HIDDEN, EFFECT_UNLOCK_LOCKED = 3, 4, 5, 6
 EFFECT_TRANSLATE_OBJECTS, EFFECT_CREATE_LINE, EFFECT_COPY_OBJECTS = 7, 8, 9
 EFFECT_TRANSFORM_OBJECTS, EFFECT_COPY_TRANSFORMED, EFFECT_CREATE_CIRCLE = 10, 11, 12
+EFFECT_RIGID_TRANSFORM_OBJECTS, EFFECT_COPY_RIGID_TRANSFORMED = 13, 14
+EFFECT_CREATE_BOX, EFFECT_CREATE_CYLINDER, EFFECT_CREATE_ARC = 15, 16, 17
+EFFECT_CREATE_ELLIPSE = 18
+EFFECT_CREATE_POLYGON, EFFECT_CREATE_POLYGON_POLYLINE = 20, 21
+EFFECT_BOOLEAN_UNION, EFFECT_BOOLEAN_DIFFERENCE, EFFECT_BOOLEAN_INTERSECTION = 22, 23, 24
+POLYGON_FLAG_INSCRIBED, POLYGON_FLAG_EDGE, POLYGON_FLAG_STAR, POLYGON_FLAG_FLIP = 1, 2, 4, 8
+REPLY_CLEAR_SELECTION = 1
 APPLIED, FAILED_OUTCOME, CANCELLED_OUTCOME = 1, 2, 3
 CAPACITY, UNSUPPORTED = 3, 10
 _TEXT = 4096
@@ -49,6 +59,18 @@ class _Points(ctypes.Structure):
                 ("request", ctypes.c_uint64), ("effect", ctypes.c_uint64),
                 ("count", ctypes.c_uint32), ("reserved", ctypes.c_uint32),
                 ("points", ctypes.POINTER(ctypes.c_double * 3)), ("points_capacity", ctypes.c_size_t)]
+
+
+class _PolygonState(ctypes.Structure):
+    _fields_ = [("version", ctypes.c_uint32), ("size", ctypes.c_uint32),
+                ("step_index", ctypes.c_uint32), ("pending_option", ctypes.c_uint32),
+                ("num_sides", ctypes.c_uint32), ("flags", ctypes.c_uint32),
+                ("point_count", ctypes.c_uint32), ("reserved", ctypes.c_uint32),
+                ("points", (ctypes.c_double * 3) * 2)]
+
+
+PolygonState = collections.namedtuple(
+    "PolygonState", "step_index pending_option num_sides inscribed edge star flip points")
 
 
 class _Context(ctypes.Structure):
@@ -124,6 +146,12 @@ def _lib():
             lib.nc_session_effect_names.restype = ctypes.c_int32
             lib.nc_session_effect_points.argtypes = [_Session, ctypes.POINTER(_Points)]
             lib.nc_session_effect_points.restype = ctypes.c_int32
+            lib.nc_session_polygon_state.argtypes = [_Session, ctypes.POINTER(_PolygonState)]
+            lib.nc_session_polygon_state.restype = ctypes.c_int32
+            lib.nc_session_set_cylinder_sticky.argtypes = [_Session, ctypes.c_double, ctypes.c_double]
+            lib.nc_session_set_cylinder_sticky.restype = ctypes.c_int32
+            lib.nc_session_preview_points.argtypes = [_Session, ctypes.POINTER(_Points)]
+            lib.nc_session_preview_points.restype = ctypes.c_int32
             lib.nc_session_destroy.argtypes = [_Session]
             lib.nc_session_destroy.restype = ctypes.c_int32
         except AttributeError as exc:
@@ -151,7 +179,7 @@ def _context(cplane, unit, selection=()):
 
 class Reply:
     __slots__ = ("request", "revision", "transition", "effect", "effect_kind",
-                 "effect_revision", "point", "prompt", "message")
+                 "effect_revision", "point", "prompt", "message", "clear_selection")
 
 
 def _call(fn, record_type, *args, again=None, **init):
@@ -184,6 +212,7 @@ def _reply(status, out, texts, what):
     reply.transition, reply.effect, reply.effect_kind = out.transition, out.effect, out.effect_kind
     reply.effect_revision, reply.point = out.effect_revision, tuple(out.point)
     reply.prompt, reply.message = texts[0], texts[1] or None
+    reply.clear_selection = bool(out.flags & REPLY_CLEAR_SELECTION)
     return reply
 
 
@@ -236,19 +265,48 @@ class Session:
 
     def effect_points(self, effect):
         """The points an effect carries: COPY_OBJECTS's copy vectors, for instance (#224)."""
+        return self._read_points(_lib().nc_session_effect_points, effect.request, effect.effect,
+                                 "nc_session_effect_points")
+
+    def preview_points(self):
+        """The world points collected so far in this session (read-only, for host preview, #322)."""
+        return self._read_points(_lib().nc_session_preview_points, 0, 0,
+                                 "nc_session_preview_points")
+
+    def _read_points(self, fn, request, effect, label):
         capacity = 16
         for _attempt in range(2):
             buffer = ((ctypes.c_double * 3) * max(capacity, 1))()
-            record = _Points(ABI, ctypes.sizeof(_Points), effect.request, effect.effect, 0, 0,
+            record = _Points(ABI, ctypes.sizeof(_Points), request, effect, 0, 0,
                              ctypes.cast(buffer, ctypes.POINTER(ctypes.c_double * 3)), capacity)
-            status = _lib().nc_session_effect_points(self._handle, ctypes.byref(record))
+            status = fn(self._handle, ctypes.byref(record))
             if status == CAPACITY:
                 capacity = record.count
                 continue
             if status:
-                raise CommandError(f"nc_session_effect_points failed ({status})")
+                raise CommandError(f"{label} failed ({status})")
             return [tuple(buffer[i]) for i in range(record.count)]
-        raise CommandError("effect points exceeded their reported size")
+        raise CommandError(f"{label} exceeded its reported size")
+
+    def polygon_state(self):
+        """Read-only snapshot of live Polygon session state for host preview/UI glue (#321)."""
+        record = _PolygonState(version=ABI, size=ctypes.sizeof(_PolygonState))
+        status = _lib().nc_session_polygon_state(self._handle, ctypes.byref(record))
+        if status:
+            raise CommandError(f"nc_session_polygon_state failed ({status})")
+        flags = record.flags
+        return PolygonState(
+            record.step_index, int(record.pending_option), record.num_sides,
+            bool(flags & POLYGON_FLAG_INSCRIBED), bool(flags & POLYGON_FLAG_EDGE),
+            bool(flags & POLYGON_FLAG_STAR), bool(flags & POLYGON_FLAG_FLIP),
+            [tuple(record.points[i]) for i in range(record.point_count)])
+
+    def set_cylinder_sticky(self, radius, height):
+        """Pass the host's sticky `(radius, height)` defaults into a Cylinder session (#488)."""
+        status = _lib().nc_session_set_cylinder_sticky(self._handle, float(radius), float(height))
+        if status:
+            kind = Unsupported if status == UNSUPPORTED else CommandError
+            raise kind(f"nc_session_set_cylinder_sticky failed ({status})")
 
     def executor_args(self, effect):
         """`(slot, generation, request, effect)` for a native executor's claim (#234)."""

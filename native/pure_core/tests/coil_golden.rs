@@ -1,5 +1,5 @@
 //! Independent frozen CPython 3.13 original answers; exact IEEE754, not geometric tolerance.
-use narwhal_pure_core::coil::narwhal_pure_core_coil_plan;
+use narwhal_pure_core::coil::{narwhal_pure_core_coil_plan, narwhal_pure_core_coil_preview};
 
 // Actual original CPython/MSVC capture; admission runs on every platform.
 fn capture_fingerprint(text: &str) -> u64 {
@@ -140,4 +140,208 @@ fn original_coil_answers_are_bit_exact() {
             f[0]
         );
     }
+}
+
+#[test]
+fn coil_preview_analytic_helix_spiral_reverse_and_abi_refusals() {
+    // 20-turn helix from spike/test_native_coil_preview.py: 481 points along (0,0,0)->(0,0,20),
+    // radial (3,0,0), r0 = r1 = 3.0.
+    let start = [0.0, 0.0, 0.0];
+    let end = [0.0, 0.0, 20.0];
+    let radial = [3.0, 0.0, 0.0];
+    let count = 481usize;
+    let mut out = vec![-9.0; count * 3];
+    let mut written = 0u64;
+    let status = unsafe {
+        narwhal_pure_core_coil_preview(
+            start.as_ptr(),
+            end.as_ptr(),
+            radial.as_ptr(),
+            3.0,
+            3.0,
+            20.0,
+            0,
+            0,
+            count,
+            out.as_mut_ptr(),
+            out.len(),
+            &mut written,
+        )
+    };
+    assert_eq!(status, 0);
+    assert_eq!(written as usize, count * 3);
+    let mut max_err = 0.0f64;
+    for i in 0..count {
+        let u = (i as f64) / ((count - 1) as f64);
+        let theta = std::f64::consts::TAU * 20.0 * u;
+        let want = [3.0 * theta.cos(), 3.0 * theta.sin(), 20.0 * u];
+        for k in 0..3 {
+            max_err = max_err.max((out[3 * i + k] - want[k]).abs());
+        }
+    }
+    assert!(max_err < 1e-12, "helix preview max_err = {max_err}");
+
+    // ReverseTwist winding witness from spike/test_native_coil_preview.py:
+    // reverse=1 moves point 1 to y < 0; reverse=0 moves point 1 to y > 0.
+    let end5 = [0.0, 0.0, 5.0];
+    let rad1 = [1.0, 0.0, 0.0];
+    let mut rev_out = vec![-9.0; 17 * 3];
+    let mut fwd_out = vec![-9.0; 17 * 3];
+    assert_eq!(
+        unsafe {
+            narwhal_pure_core_coil_preview(
+                start.as_ptr(),
+                end5.as_ptr(),
+                rad1.as_ptr(),
+                2.0,
+                2.0,
+                1.0,
+                1,
+                0,
+                17,
+                rev_out.as_mut_ptr(),
+                rev_out.len(),
+                &mut written,
+            )
+        },
+        0
+    );
+    assert_eq!(
+        unsafe {
+            narwhal_pure_core_coil_preview(
+                start.as_ptr(),
+                end5.as_ptr(),
+                rad1.as_ptr(),
+                2.0,
+                2.0,
+                1.0,
+                0,
+                0,
+                17,
+                fwd_out.as_mut_ptr(),
+                fwd_out.len(),
+                &mut written,
+            )
+        },
+        0
+    );
+    assert!(rev_out[4] < 0.0, "reverse twist y1 = {}", rev_out[4]);
+    assert!(fwd_out[4] > 0.0, "forward twist y1 = {}", fwd_out[4]);
+
+    // Flat tapered spiral: z stays constant at start.z while radius grows from 1.0 to 5.0.
+    let mut flat_out = vec![-9.0; 33 * 3];
+    assert_eq!(
+        unsafe {
+            narwhal_pure_core_coil_preview(
+                start.as_ptr(),
+                end5.as_ptr(),
+                rad1.as_ptr(),
+                1.0,
+                5.0,
+                2.0,
+                0,
+                1,
+                33,
+                flat_out.as_mut_ptr(),
+                flat_out.len(),
+                &mut written,
+            )
+        },
+        0
+    );
+    for i in 0..33 {
+        let u = (i as f64) / 32.0;
+        let r = (flat_out[3 * i].hypot(flat_out[3 * i + 1]) - (1.0 + 4.0 * u)).abs();
+        assert!(r < 1e-12, "flat spiral radius err at {i}: {r}");
+        assert_eq!(flat_out[3 * i + 2], 0.0, "flat spiral z at {i}");
+    }
+
+    // ABI refusals: null pointers (-1), invalid inputs (-2), short buffer (-3), sentinel untouched.
+    let mut sentinel = [-9.0; 12];
+    let mut out_n = 99u64;
+    assert_eq!(
+        unsafe {
+            narwhal_pure_core_coil_preview(
+                start.as_ptr(),
+                end5.as_ptr(),
+                rad1.as_ptr(),
+                2.0,
+                2.0,
+                1.0,
+                0,
+                0,
+                4,
+                sentinel.as_mut_ptr(),
+                sentinel.len(),
+                std::ptr::null_mut(),
+            )
+        },
+        -1
+    );
+    assert_eq!(
+        unsafe {
+            narwhal_pure_core_coil_preview(
+                std::ptr::null(),
+                end5.as_ptr(),
+                rad1.as_ptr(),
+                2.0,
+                2.0,
+                1.0,
+                0,
+                0,
+                4,
+                sentinel.as_mut_ptr(),
+                sentinel.len(),
+                &mut out_n,
+            )
+        },
+        -1
+    );
+    for (label, r0, turns, rev, flat, n) in [
+        ("bad reverse", 2.0, 1.0, 2, 0, 4),
+        ("bad flat", 2.0, 1.0, 0, 2, 4),
+        ("count < 2", 2.0, 1.0, 0, 0, 1),
+        ("count > 2049", 2.0, 1.0, 0, 0, 2050),
+        ("zero turns", 2.0, 0.0, 0, 0, 4),
+        ("nan radius", f64::NAN, 1.0, 0, 0, 4),
+    ] {
+        let got = unsafe {
+            narwhal_pure_core_coil_preview(
+                start.as_ptr(),
+                end5.as_ptr(),
+                rad1.as_ptr(),
+                r0,
+                2.0,
+                turns,
+                rev,
+                flat,
+                n,
+                sentinel.as_mut_ptr(),
+                sentinel.len(),
+                &mut out_n,
+            )
+        };
+        assert_eq!(got, -2, "coil preview refusal: {label}");
+        assert_eq!(out_n, 0);
+    }
+    assert_eq!(
+        unsafe {
+            narwhal_pure_core_coil_preview(
+                start.as_ptr(),
+                end5.as_ptr(),
+                rad1.as_ptr(),
+                2.0,
+                2.0,
+                1.0,
+                0,
+                0,
+                5,
+                sentinel.as_mut_ptr(),
+                12, // needs 15
+                &mut out_n,
+            )
+        },
+        -3
+    );
+    assert!(sentinel.iter().all(|&v| v == -9.0));
 }

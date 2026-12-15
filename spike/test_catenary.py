@@ -30,6 +30,7 @@ native_coil = load("native_coil")
 load("catenary")
 model = load("model")
 load("options")
+native_preview = load("native_preview")
 preview = load("preview")
 commands = load("commands")
 checks = []
@@ -163,12 +164,14 @@ ctx, command, message, done = run(
 check(done and not ctx.made and "strictly below both endpoints" in message,
       "unreachable Apex refuses explicitly")
 check("catenary" in commands.COMMANDS, "Catenary is registered")
+before_preview = native_preview._catenary_native_calls
 preview_rows = preview.segments(
     "Catenary", [(-5, 0, 0), (5, 0, 0), (0, -1, 0)], (0, -2, 0),
     commands.cplane.WORLD_TOP, cmd=commands.CatenaryCmd())
 check(len(preview_rows) == 1 and len(preview_rows[0]) == 65
-      and abs(preview_rows[0][32][1] + 2.0) < 1e-9,
-      "live Catenary preview follows the analytic midpoint sag")
+      and abs(preview_rows[0][32][1] + 2.0) < 1e-9
+      and native_preview._catenary_native_calls == before_preview + 1,
+      "live Catenary preview follows the analytic midpoint sag via native Rust")
 
 for passed, label in checks:
     print("[%s] %s" % ("PASS" if passed else "FAIL", label))

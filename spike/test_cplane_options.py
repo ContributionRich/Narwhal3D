@@ -172,139 +172,84 @@ def _run_native_and_history_tests():
     with _isolated_narwhal_modules() as (_pkg, cplane, native_ops):
         native_ops.reload_binding()
 
-        # 1. 3Point parity & degenerate refusal
+        # 1. 3Point & Rotate host-boundary wiring (portable numeric & refusal matrices
+        #    live in native/pure_core/src/cplane_ops.rs::tests::test_10_*).
         p_3pt = native_ops.cplane_from_3point((1, 2, 3), (4, 2, 3), (1, 2, 8))
         check(
-            _is_orthonormal(p_3pt)
-            and _vec_close(p_3pt.origin, (1.0, 2.0, 3.0))
-            and _vec_close(p_3pt.xaxis, (1.0, 0.0, 0.0))
-            and _vec_close(p_3pt.yaxis, (0.0, 0.0, 1.0))
-            and _vec_close(p_3pt.zaxis, (0.0, -1.0, 0.0)),
-            "DLL 3Point builds right-handed frame at p1->p2->p3",
+            isinstance(p_3pt, cplane.CPlane)
+            and _vec_close(p_3pt.zaxis, (0.0, -1.0, 0.0))
+            and abs(p_3pt.from_world((1.0, 2.0, 8.0))[2]) < 1e-9,
+            "DLL 3Point returns CPlane with wired zaxis and from_world",
         )
-        # Non-axis-aligned 3Point: third point lies on the plane with v > 0 and w == 0.
-        tilted = native_ops.cplane_from_3point((2, 1, 0), (5, 5, 0), (3, 1, 4))
-        u3, v3, w3 = tilted.from_world((3, 1, 4))
-        check(
-            _is_orthonormal(tilted) and abs(w3) < 1e-9 and v3 > 0 and u3 > 0,
-            "DLL 3Point places third point on +Y half-plane with local w == 0",
-        )
-        for label, bad_pts in (
-            ("coincident p1==p2", ((0, 0, 0), (0, 0, 0), (0, 1, 0))),
-            ("collinear p1,p2,p3", ((0, 0, 0), (1, 0, 0), (4, 0, 0))),
-            ("non-finite coordinate", ((0, 0, 0), (1, 0, 0), (0, float("nan"), 0))),
-        ):
-            raised = False
-            try:
-                native_ops.cplane_from_3point(*bad_pts)
-            except ValueError:
-                raised = True
-            check(raised, f"DLL 3Point refuses {label}")
-
-        # 2. Rotate parity around two-point axis (typed angle, offset axis, two ref points)
         rz = native_ops.cplane_rotate_axis(cplane.WORLD_TOP, (0, 0, 0), (0, 0, 5), 90.0)
-        check(
-            _is_orthonormal(rz)
-            and _vec_close(rz.origin, (0.0, 0.0, 0.0))
-            and _vec_close(rz.xaxis, (0.0, 1.0, 0.0))
-            and _vec_close(rz.yaxis, (-1.0, 0.0, 0.0)),
-            "DLL Rotate about two-point Z axis +90 turns World Top X->Y, Y->-X",
-        )
-        r_off = native_ops.cplane_rotate_axis(cplane.WORLD_TOP, (10, 0, 0), (10, 0, 1), 90.0)
-        check(
-            _is_orthonormal(r_off)
-            and _vec_close(r_off.origin, (10.0, -10.0, 0.0))
-            and _vec_close(r_off.xaxis, (0.0, 1.0, 0.0)),
-            "DLL Rotate about offset two-point axis rigidly rotates CPlane origin",
-        )
         r_ref = native_ops.cplane_rotate_axis_ref(
             cplane.WORLD_TOP, (0, 0, 0), (2, 0, 0), (0, 1, 0), (0, 0, 1)
         )
         check(
-            _is_orthonormal(r_ref)
-            and _vec_close(r_ref.xaxis, (1.0, 0.0, 0.0))
-            and _vec_close(r_ref.yaxis, (0.0, 0.0, 1.0))
+            isinstance(rz, cplane.CPlane)
+            and isinstance(r_ref, cplane.CPlane)
             and _vec_close(r_ref.zaxis, (0.0, -1.0, 0.0)),
-            "DLL Rotate with two reference points about +X matches World Front",
+            "DLL Rotate axis and ref return CPlane with wired zaxis",
         )
-        bad_axis = False
-        try:
-            native_ops.cplane_rotate_axis(cplane.WORLD_TOP, (1, 2, 3), (1, 2, 3), 45.0)
-        except ValueError:
-            bad_axis = True
-        check(bad_axis, "DLL Rotate refuses coincident axis start/end points")
-        bad_ref = False
-        try:
-            native_ops.cplane_rotate_axis_ref(
-                cplane.WORLD_TOP, (0, 0, 0), (0, 0, 1), (0, 0, 5), (1, 0, 0)
-            )
-        except ValueError:
-            bad_ref = True
-        check(bad_ref, "DLL Rotate refuses reference point lying on the rotation axis")
+        for label, call in (
+            ("3Point", lambda: native_ops.cplane_from_3point((0, 0, 0), (0, 0, 0), (0, 1, 0))),
+            ("Rotate axis", lambda: native_ops.cplane_rotate_axis(cplane.WORLD_TOP, (1, 2, 3), (1, 2, 3), 45.0)),
+            (
+                "Rotate ref",
+                lambda: native_ops.cplane_rotate_axis_ref(
+                    cplane.WORLD_TOP, (0, 0, 0), (0, 0, 1), (0, 0, 5), (1, 0, 0)
+                ),
+            ),
+        ):
+            raised = False
+            try:
+                call()
+            except ValueError:
+                raised = True
+            check(raised, f"DLL {label} maps native degenerate refusal to ValueError")
 
-        # 3. Curve perpendicular frame
-        c_perp = native_ops.cplane_curve_perp((3, 4, 5), (1, 0, 0), hint_x=(1, 0, 0))
+        # 3-5. Host boundary: CPlane object/axis properties, real Through call,
+        # and ValueError presentation (numeric differential-frame/Through fixtures live in Rust).
+        base = cplane.CPlane((1, 2, 0), (1, 0, 0), (0, 1, 0))
+        th = native_ops.cplane_through(base, (9, -5, 6.25))
         check(
-            _is_orthonormal(c_perp)
-            and _vec_close(c_perp.origin, (3.0, 4.0, 5.0))
-            and _vec_close(c_perp.zaxis, (1.0, 0.0, 0.0)),
-            "DLL Curve perp aligns Z to curve tangent even when hint_x is parallel",
-        )
-        zero_tan = False
-        try:
-            native_ops.cplane_curve_perp((0, 0, 0), (0, 0, 0))
-        except ValueError:
-            zero_tan = True
-        check(zero_tan, "DLL Curve perp refuses zero-length tangent")
-
-        # 4. Surface tangent frame (including small regular derivatives & parallel refusal)
-        s_tan = native_ops.cplane_surface_tangent(
-            (1, 2, 3), (0, 1, 0), (0, 0, 1), (1, 0, 0)
-        )
-        check(
-            _is_orthonormal(s_tan)
-            and _vec_close(s_tan.origin, (1.0, 2.0, 3.0))
-            and _vec_close(s_tan.xaxis, (0.0, 1.0, 0.0))
-            and _vec_close(s_tan.yaxis, (0.0, 0.0, 1.0))
-            and _vec_close(s_tan.zaxis, (1.0, 0.0, 0.0)),
-            "DLL Surface tangent aligns X with du and Z with surface normal",
-        )
-        s_small = native_ops.cplane_surface_tangent(
-            (1, 2, 3), (1e-5, 0, 0), (0, 1e-5, 0), (0, 0, -1e-10)
-        )
-        check(
-            _is_orthonormal(s_small)
-            and _vec_close(s_small.xaxis, (1.0, 0.0, 0.0))
-            and _vec_close(s_small.zaxis, (0.0, 0.0, -1.0)),
-            "DLL Surface tangent accepts regular small derivatives and preserves reversed normal",
+            isinstance(th, cplane.CPlane)
+            and _is_orthonormal(th)
+            and _vec_close(th.origin, (1.0, 2.0, 6.25))
+            and _vec_close(th.xaxis, base.xaxis)
+            and _vec_close(th.yaxis, base.yaxis)
+            and _vec_close(th.zaxis, (0.0, 0.0, 1.0))
+            and abs(th.from_world((9, -5, 6.25))[2]) < 1e-9,
+            "DLL Through returns orthonormal CPlane object with expected axes",
         )
         s_par = False
         try:
             native_ops.cplane_surface_tangent((0, 0, 0), (1e-5, 0, 0), (2e-5, 0, 0), (0, 0, 0))
         except ValueError:
             s_par = True
-        check(s_par, "DLL Surface tangent refuses parallel derivatives")
+        check(s_par, "DLL Surface tangent presents degenerate refusal as ValueError")
 
-        # 5. Through frame & overflow refusal
-        base = cplane.CPlane((1, 2, 0), (1, 0, 0), (0, 1, 0))
-        th = native_ops.cplane_through(base, (9, -5, 6.25))
-        check(
-            _is_orthonormal(th)
-            and _vec_close(th.origin, (1.0, 2.0, 6.25))
-            and _vec_close(th.xaxis, base.xaxis)
-            and _vec_close(th.yaxis, base.yaxis)
-            and abs(th.from_world((9, -5, 6.25))[2]) < 1e-9,
-            "DLL Through shifts origin along normal so target lies on plane",
-        )
-        th_ovf = False
-        try:
-            native_ops.cplane_through(
-                cplane.CPlane((0, 0, -1e308), (1, 0, 0), (0, 1, 0)),
-                (0, 0, 1e308),
+        # 5b. Move origin (All=Yes / Origin) preserves orientation to 1e-12 & rejects non-finite
+        for label, base_pl in (
+            ("Top", cplane.WORLD_TOP),
+            ("Front", cplane.WORLD_FRONT),
+            ("Right", cplane.WORLD_RIGHT),
+        ):
+            mv = native_ops.cplane_move_origin(base_pl, (3.0, 4.0, 5.0))
+            check(
+                _is_orthonormal(mv, tol=1e-12)
+                and _vec_close(mv.origin, (3.0, 4.0, 5.0), tol=1e-12)
+                and _vec_close(mv.xaxis, base_pl.xaxis, tol=1e-12)
+                and _vec_close(mv.yaxis, base_pl.yaxis, tol=1e-12)
+                and _vec_close(mv.zaxis, base_pl.zaxis, tol=1e-12),
+                f"DLL move_origin moves {label} origin to (3,4,5) keeping axes to 1e-12",
             )
+        mv_nan = False
+        try:
+            native_ops.cplane_move_origin(cplane.WORLD_TOP, (3.0, float("nan"), 5.0))
         except ValueError:
-            th_ovf = True
-        check(th_ovf, "DLL Through refuses overflowing coordinate offsets cleanly")
+            mv_nan = True
+        check(mv_nan, "DLL move_origin refuses non-finite target origin")
 
         # 6. Missing library refuses explicitly with no Python fallback (frame ops & history)
         saved_env = os.environ.get("NARWHAL_PURE_CORE")
@@ -329,43 +274,93 @@ def _run_native_and_history_tests():
                 missing_hist,
                 "Missing native library refuses CPlaneHistory without Python fallback",
             )
+            cplane.reload_binding()
+            missing_math = False
+            try:
+                cplane.from_camera((0, 0, -1), (0, 1, 0))
+            except cplane.CPlaneCoreUnavailable:
+                missing_math = True
+            check(
+                missing_math,
+                "Missing native library raises CPlaneCoreUnavailable for cplane math",
+            )
         finally:
             if saved_env is None:
                 os.environ.pop("NARWHAL_PURE_CORE", None)
             else:
                 os.environ["NARWHAL_PURE_CORE"] = saved_env
             native_ops.reload_binding()
+            cplane.reload_binding()
 
-        # 7. Rust-owned bounded per-viewport CPlaneHistory
+        # 6b. Direct Rust cplane math via narwhal3d/cplane.py
+        cam_cases = (
+            ("Top", (0, 0, -1), (0, 1, 0), cplane.WORLD_TOP),
+            ("Bottom", (0, 0, 1), (0, 1, 0), cplane.WORLD_BOTTOM),
+            ("Front", (0, 1, 0), (0, 0, 1), cplane.WORLD_FRONT),
+            ("Back", (0, -1, 0), (0, 0, 1), cplane.WORLD_BACK),
+            ("Right", (-1, 0, 0), (0, 0, 1), cplane.WORLD_RIGHT),
+            ("Left", (1, 0, 0), (0, 0, 1), cplane.WORLD_LEFT),
+        )
+        cam_ok = all(
+            (p := cplane.from_camera(d, u)) is not None
+            and p == want
+            and _is_orthonormal(p, 1e-15)
+            and _dot(_cross(p.xaxis, p.yaxis), p.zaxis) > 0.999999999999999
+            for _, d, u, want in cam_cases
+        )
+        skew = cplane.from_camera((-1.2, 2.3, -1.7), (0.35, -0.15, 1.0), (3.5, -2.25, 7.0))
+        d_u = _unit((-1.2, 2.3, -1.7))
+        skew_ok = (
+            skew is not None
+            and _is_orthonormal(skew, 1e-15)
+            and _dot(_cross(skew.xaxis, skew.yaxis), (-d_u[0], -d_u[1], -d_u[2])) > 0.999999999999999
+            and cplane.from_camera((0, 0, 1), (0, 0, 1)) is None
+        )
+        check(cam_ok and skew_ok, "DLL cplane.from_camera matches 6 standard views + skewed perspective")
+
+        rp_hit = cplane.ray_plane_intersect((1, 2, 10), (0.5, -1, -2.5), (0, 0, 5), (0, 0, 1))
+        rp_par = cplane.ray_plane_intersect((0, 0, 5), (1, 0, 0), (0, 0, 0), (0, 0, 1))
+        rp_near_par_toward = cplane.ray_plane_intersect((0, 0, 5), (1, 0, -1e-12), (0, 0, 0), (0, 0, 1))
+        rp_beh = cplane.ray_plane_intersect((0, 0, 10), (0, 0, 1), (0, 0, 0), (0, 0, 1))
+        check(
+            rp_hit is not None
+            and _vec_close(rp_hit, (2, 0, 5), 1e-12)
+            and rp_par is None
+            and rp_near_par_toward is None
+            and rp_beh is None,
+            "DLL cplane.ray_plane_intersect handles hit, parallel/near-parallel miss, and behind-origin miss",
+        )
+
+        ra_pt = cplane.ray_axis_point((0, -20, 7), (0, 1, 0), (0, 0, 0), (0, 0, 1))
+        ra_par = cplane.ray_axis_point((1, 0, 0), (0, 0, 2), (0, 0, 0), (0, 0, 1))
+        check(
+            ra_pt is not None and _vec_close(ra_pt, (0, 0, 7), 1e-12) and ra_par is None,
+            "DLL cplane.ray_axis_point handles skew-line closest approach and parallel miss",
+        )
+
+        wp = (-12.5, 7.25, 3.125)
+        rt_ok = (
+            _vec_close(skew.to_world(*skew.from_world(wp)), wp, 1e-12)
+            and _vec_close(
+                skew.moved_to((0, 0, 0)).from_world(skew.vector_to_world(2.0, -3.0, 4.0)),
+                (2.0, -3.0, 4.0),
+                1e-12,
+            )
+            and _vec_close(cplane.WORLD_TOP.elevated(3.5).origin, (0, 0, 3.5), 1e-12)
+        )
+        check(rt_ok, "DLL cplane to_world/from_world/vector_to_world/elevated round-trip within 1e-12")
+
+        # 7. Host boundary: Python CPlaneHistory native handle lifecycle & CPlane conversion
         hist = cplane.CPlaneHistory(max_entries=3)
-        p0 = cplane.WORLD_TOP
-        p1 = cplane.WORLD_FRONT
-        p2 = cplane.WORLD_RIGHT
-        p3 = cplane.CPlane((1, 2, 3), (1, 0, 0), (0, 1, 0))
-        p4 = cplane.CPlane((4, 5, 6), (1, 0, 0), (0, 1, 0))
-        hist.record("vpA", p0, p0)  # no-op ignored
-        check(not hist.can_undo("vpA"), "Rust CPlaneHistory ignores identical plane transitions")
-        hist.record("vpA", p0, p1)
-        hist.record("vpA", p1, p2)
-        hist.record("vpA", p2, p3)
-        hist.record("vpA", p3, p4)  # bounded to 3: p0 evicted
-        hist.record("vpB", p0, p2)  # independent viewport
-        u1 = hist.undo("vpA", p4)
-        u2 = hist.undo("vpA", u1)
-        u3 = hist.undo("vpA", u2)
-        u4 = hist.undo("vpA", u3)
-        r1 = hist.redo("vpA", u3)
-        check(
-            u1 == p3 and u2 == p2 and u3 == p1 and u4 is None and r1 == p2
-            and hist.can_undo("vpB") and not hist.can_redo("vpB"),
-            "Rust CPlaneHistory enforces bound, undo/redo sequence, and per-viewport isolation",
-        )
-        hist.clear("vpB")
-        check(
-            not hist.can_undo("vpB") and hist.can_undo("vpA"),
-            "Rust CPlaneHistory clear(vp) clears only the targeted viewport",
-        )
-        hist.close()
+        try:
+            hist.record("vpA", cplane.WORLD_TOP, cplane.WORLD_FRONT)
+            undone = hist.undo("vpA", cplane.WORLD_FRONT)
+            check(
+                isinstance(undone, cplane.CPlane) and undone == cplane.WORLD_TOP,
+                "CPlaneHistory host boundary converts Rust undo frame back to CPlane",
+            )
+        finally:
+            hist.close()
 
 
 def _run_located_face_test():
@@ -886,7 +881,7 @@ def _isolated_commands_env():
         sel_stub.previous_selection = lambda _m: []
         sys.modules["narwhal3d.selection_state"] = sel_stub
 
-        for pure_mod in ("gumball", "osnap", "grid_settings", "divide", "isolate_state"):
+        for pure_mod in ("gumball", "osnap", "grid_settings", "divide"):
             _load_direct(f"narwhal3d.{pure_mod}", f"narwhal3d/{pure_mod}.py")
 
         for mod_name in (
@@ -1037,6 +1032,23 @@ def _run_command_tests():
                 self.planes[self.vp] = plane
                 return True
 
+            def all_viewport_cplanes(self):
+                if self.reject_set:
+                    return []
+                return list(self.planes.items())
+
+            def set_all_cplane_origins(self, origin):
+                if self.reject_set or not self.planes:
+                    return []
+                ops = commands.CPlaneCmd._native_cplane_ops()
+                updates = [
+                    (key, prev, ops.cplane_move_origin(prev, origin))
+                    for key, prev in self.planes.items()
+                ]
+                for key, _prev, nxt in updates:
+                    self.planes[key] = nxt
+                return updates
+
             def active_view_frame(self):
                 return self.view_frame
 
@@ -1053,7 +1065,7 @@ def _run_command_tests():
                 msg, done = cmd.feed(line, ctx)
             return cmd, msg, done
 
-        # 1. Exact prompt & World identity & All=Yes refusal preserved
+        # 1. Exact prompt & World identity & All=Yes toggle acceptance
         ctx = _MockCtx(cplane.WORLD_TOP)
         cmd, msg, done = drive([], ctx)
         p0 = cmd.prompt
@@ -1065,10 +1077,11 @@ def _run_command_tests():
                 "Undo  Redo ):"
             )
             and not d_all
-            and "All=Yes" in (m_all or "")
-            and not cmd.opt["All"]
+            and m_all == "All=Yes"
+            and cmd.opt["All"] is True
+            and "All=Yes" in cmd.prompt
             and ctx.active_cplane() == cplane.WORLD_TOP,
-            "CPlane prompt matches measured contract and All=Yes explicitly refuses",
+            "CPlane prompt matches measured contract and All=Yes toggles on without premature change",
         )
 
         # 2. 3Point + Undo + Redo sequence
@@ -1423,6 +1436,342 @@ def _run_command_tests():
             and d_nredo and ctx_ncp.active_cplane() == cplane.WORLD_TOP,
             "NamedCPlane Restore records in shared Rust CPlaneHistory, clears stale Redo, and Undo restores Front",
         )
+
+        # 12. Issue #509: CPlane All=Yes moves origin across all 4 standard viewports
+        std_frames = {
+            "Top": cplane.WORLD_TOP,
+            "Front": cplane.WORLD_FRONT,
+            "Right": cplane.WORLD_RIGHT,
+            "Perspective": cplane.WORLD_TOP,
+        }
+        ctx_all = _MockCtx(cplane.WORLD_TOP, vp="Perspective")
+        ctx_all.planes = dict(std_frames)
+        _, m_all_yes, d_all_yes = drive(["All=Yes", "3,4,5"], ctx_all)
+        all_ok = d_all_yes and m_all_yes is None
+        for vp_name, orig_frame in std_frames.items():
+            got = ctx_all.planes[vp_name]
+            all_ok = (
+                all_ok
+                and _is_orthonormal(got, tol=1e-12)
+                and _vec_close(got.origin, (3.0, 4.0, 5.0), tol=1e-12)
+                and _vec_close(got.xaxis, orig_frame.xaxis, tol=1e-12)
+                and _vec_close(got.yaxis, orig_frame.yaxis, tol=1e-12)
+                and _vec_close(got.zaxis, orig_frame.zaxis, tol=1e-12)
+            )
+        check(
+            all_ok,
+            "CPlane All=Yes moves all 4 standard viewports' origins to (3,4,5) preserving axes to 1e-12",
+        )
+
+        # Per-viewport Undo after All=Yes restores that viewport without altering others
+        ctx_all.vp = "Front"
+        _, m_all_undo, d_all_undo = drive(["Undo"], ctx_all)
+        check(
+            d_all_undo
+            and _vec_close(ctx_all.planes["Front"].origin, (0.0, 0.0, 0.0), tol=1e-12)
+            and _vec_close(ctx_all.planes["Front"].xaxis, cplane.WORLD_FRONT.xaxis, tol=1e-12)
+            and _vec_close(ctx_all.planes["Front"].yaxis, cplane.WORLD_FRONT.yaxis, tol=1e-12)
+            and _vec_close(ctx_all.planes["Top"].origin, (3.0, 4.0, 5.0), tol=1e-12)
+            and _vec_close(ctx_all.planes["Right"].origin, (3.0, 4.0, 5.0), tol=1e-12)
+            and _vec_close(ctx_all.planes["Perspective"].origin, (3.0, 4.0, 5.0), tol=1e-12),
+            "CPlane Undo in Front after All=Yes restores Front only while other viewports keep (3,4,5)",
+        )
+
+        # All=No moves ONLY the active viewport
+        ctx_single = _MockCtx(cplane.WORLD_TOP, vp="Perspective")
+        ctx_single.planes = dict(std_frames)
+        _, m_no, d_no = drive(["All=No", "3,4,5"], ctx_single)
+        check(
+            d_no and m_no is None
+            and _vec_close(ctx_single.planes["Perspective"].origin, (3.0, 4.0, 5.0), tol=1e-12)
+            and _vec_close(ctx_single.planes["Top"].origin, (0.0, 0.0, 0.0), tol=1e-12)
+            and _vec_close(ctx_single.planes["Front"].origin, (0.0, 0.0, 0.0), tol=1e-12)
+            and _vec_close(ctx_single.planes["Right"].origin, (0.0, 0.0, 0.0), tol=1e-12),
+            "CPlane All=No moves only the active viewport origin",
+        )
+
+        # Headless (no viewport) with All=Yes reports no viewport and claims nothing
+        ctx_headless = _MockCtx(cplane.WORLD_TOP, vp="Perspective")
+        ctx_headless.planes = dict(std_frames)
+        ctx_headless.reject_set = True
+        _, m_hl, d_hl = drive(["All=Yes", "3,4,5"], ctx_headless)
+        check(
+            d_hl and "no active viewport" in (m_hl or "")
+            and all(ctx_headless.planes[k] == v for k, v in std_frames.items()),
+            "CPlane All=Yes headless refuses with no active viewport and changes nothing",
+        )
+
+        # All=Yes combined with unimplemented modes (Rotate, Through, Object) refuses by name
+        ctx_modes = _MockCtx(cplane.WORLD_TOP, vp="Perspective")
+        ctx_modes.planes = dict(std_frames)
+        for mode_name in ("Rotate", "Through", "Object"):
+            _, m_mode, d_mode = drive(["All=Yes", mode_name], ctx_modes)
+            check(
+                d_mode
+                and "All=Yes" in (m_mode or "")
+                and mode_name in (m_mode or "")
+                and all(ctx_modes.planes[k] == v for k, v in std_frames.items()),
+                f"CPlane All=Yes combined with {mode_name} refuses by name and changes nothing",
+            )
+
+        # 13. Real NarwhalContext.all_viewport_cplanes / set_all_cplane_origins
+        # with stubbed narwhal3d.ui (2+ panes, live-pane filtering, error propagation, headless)
+        pkg = sys.modules["narwhal3d"]
+        had_ui_mod = "narwhal3d.ui" in sys.modules
+        saved_ui_mod = sys.modules.get("narwhal3d.ui")
+        had_ui_attr = hasattr(pkg, "ui")
+        saved_ui_attr = getattr(pkg, "ui", None)
+        try:
+            panes = {
+                "Top": cplane.WORLD_TOP,
+                "Front": cplane.WORLD_FRONT,
+                "Right": cplane.WORLD_RIGHT,
+            }
+            live_keys = {"Top", "Front", "Right"}
+            ui_stub = types.ModuleType("narwhal3d.ui")
+            ui_stub.active_cplane = lambda: panes["Top"]
+            ui_stub.active_pane_key = lambda: "Top"
+            ui_stub.all_viewport_cplanes = lambda: list(panes.items())
+
+            def _stub_set_all(new_planes):
+                applied = []
+                for k, pl in new_planes.items():
+                    if k in live_keys and pl is not None:
+                        panes[k] = pl
+                        applied.append(k)
+                return applied
+
+            ui_stub.set_all_cplanes = _stub_set_all
+            sys.modules["narwhal3d.ui"] = ui_stub
+            pkg.ui = ui_stub
+
+            class _HeadlessModel:
+                # A plain class (not SimpleNamespace): selection state keys a
+                # WeakKeyDictionary by the model, so it must be weak-referenceable.
+                def _mirror_event(self, *_a, **_k):
+                    return None
+
+            def _new_real_ctx():
+                # The production constructor, with its real UndoStack.
+                return commands.NarwhalContext(_HeadlessModel())
+
+            real_ctx = _new_real_ctx()
+            _, m_real, d_real = drive(["All=Yes", "3,4,5"], real_ctx)
+            hist_real = commands.CPlaneCmd._history(real_ctx)
+            real_ok = d_real and m_real is None
+            for k, orig in (("Top", cplane.WORLD_TOP), ("Front", cplane.WORLD_FRONT), ("Right", cplane.WORLD_RIGHT)):
+                got = panes[k]
+                real_ok = (
+                    real_ok
+                    and _vec_close(got.origin, (3.0, 4.0, 5.0), tol=1e-12)
+                    and _vec_close(got.xaxis, orig.xaxis, tol=1e-12)
+                    and _vec_close(got.yaxis, orig.yaxis, tol=1e-12)
+                    and hist_real.peek_undo(k) is not None
+                )
+            check(
+                real_ok,
+                "Real NarwhalContext.set_all_cplane_origins updates all 3 stubbed ui panes and records history",
+            )
+
+            # Non-live pane skipped by ui.set_all_cplanes is excluded from updates and history
+            panes["Closed"] = cplane.WORLD_TOP
+            real_ctx2 = _new_real_ctx()
+            updates_live = real_ctx2.set_all_cplane_origins((7.0, 8.0, 9.0))
+            updated_keys = [k for k, _p, _n in updates_live]
+            _, m_live, d_live = drive(["All=Yes", "10,11,12"], real_ctx2)
+            hist_live = commands.CPlaneCmd._history(real_ctx2)
+            check(
+                updated_keys == ["Top", "Front", "Right"]
+                and "Closed" not in updated_keys
+                and d_live and m_live is None
+                and _vec_close(panes["Closed"].origin, (0.0, 0.0, 0.0), tol=1e-12)
+                and hist_live.peek_undo("Closed") is None
+                and hist_live.peek_undo("Front") is not None,
+                "Non-live pane skipped by ui.set_all_cplanes is excluded from updates and history",
+            )
+            panes.pop("Closed", None)
+
+            # Real Rust error propagates (never swallowed as [] / 'no active viewport')
+            rust_err_raised = False
+            try:
+                real_ctx.set_all_cplane_origins((float("nan"), 0.0, 0.0))
+            except ValueError:
+                rust_err_raised = True
+            check(
+                rust_err_raised,
+                "Real NarwhalContext.set_all_cplane_origins propagates Rust ValueError instead of returning []",
+            )
+
+            # Real ui errors propagate (never swallowed as [] / 'no active viewport')
+            def _boom_query():
+                raise RuntimeError("ui query boom")
+
+            def _boom_apply(_planes):
+                raise RuntimeError("ui apply boom")
+
+            ui_stub.all_viewport_cplanes = _boom_query
+            query_err_ok = False
+            try:
+                real_ctx.all_viewport_cplanes()
+            except RuntimeError as exc:
+                query_err_ok = "ui query boom" in str(exc)
+            _, m_qerr, d_qerr = drive(["All=Yes", "1,2,3"], real_ctx)
+            check(
+                query_err_ok
+                and d_qerr
+                and "ui query boom" in (m_qerr or "")
+                and "no active viewport" not in (m_qerr or ""),
+                "Real ui.all_viewport_cplanes error propagates and is not reported as no active viewport",
+            )
+
+            ui_stub.all_viewport_cplanes = lambda: list(panes.items())
+            ui_stub.set_all_cplanes = _boom_apply
+            apply_err_ok = False
+            try:
+                real_ctx.set_all_cplane_origins((1.0, 2.0, 3.0))
+            except RuntimeError as exc:
+                apply_err_ok = "ui apply boom" in str(exc)
+            _, m_aerr, d_aerr = drive(["All=Yes", "1,2,3"], real_ctx)
+            check(
+                apply_err_ok
+                and d_aerr
+                and "ui apply boom" in (m_aerr or "")
+                and "no active viewport" not in (m_aerr or ""),
+                "Real ui.set_all_cplanes error propagates and is not reported as no active viewport",
+            )
+
+            # True headless case: ui reports no viewports -> [] and 'no active viewport'
+            ui_stub.all_viewport_cplanes = lambda: []
+            ui_stub.set_all_cplanes = _stub_set_all
+            _, m_empty, d_empty = drive(["All=Yes", "1,2,3"], real_ctx)
+            check(
+                real_ctx.all_viewport_cplanes() == []
+                and real_ctx.set_all_cplane_origins((1.0, 2.0, 3.0)) == []
+                and d_empty
+                and "no active viewport" in (m_empty or ""),
+                "True headless case (no live viewports) returns [] and reports no active viewport",
+            )
+        finally:
+            if had_ui_mod:
+                sys.modules["narwhal3d.ui"] = saved_ui_mod
+            else:
+                sys.modules.pop("narwhal3d.ui", None)
+            if had_ui_attr:
+                pkg.ui = saved_ui_attr
+            elif hasattr(pkg, "ui"):
+                delattr(pkg, "ui")
+
+        # 13. PlanCmd (#359): parallel plan view aligned to active CPlane, view-only
+        class _FakeR3D:
+            def __init__(self, rot, loc, persp, dist):
+                self.view_rotation = rot
+                self.view_location = loc
+                self.view_perspective = persp
+                self.view_distance = dist
+
+        class _FakeArea:
+            type = "VIEW_3D"
+
+            def __init__(self, r3d):
+                self.spaces = types.SimpleNamespace(active=types.SimpleNamespace(region_3d=r3d))
+                self.redraws = 0
+
+            def tag_redraw(self):
+                self.redraws += 1
+
+        def _quat_rot(q, v):
+            w, qx, qy, qz = q
+            vx, vy, vz = v
+            tx = 2.0 * (qy * vz - qz * vy)
+            ty = 2.0 * (qz * vx - qx * vz)
+            tz = 2.0 * (qx * vy - qy * vx)
+            return (
+                vx + w * tx + (qy * tz - qz * ty),
+                vy + w * ty + (qz * tx - qx * tz),
+                vz + w * tz + (qx * ty - qy * tx),
+            )
+
+        VIEW_PERSP = (0.836518, 0.482962, 0.129406, 0.224139)
+        VIEW_RIGHT = (0.5, 0.5, 0.5, 0.5)
+        VIEW_TOP = (1.0, 0.0, 0.0, 0.0)
+        plan_proto = commands.COMMANDS.get("plan")
+        check(
+            plan_proto is not None and plan_proto.records_undo is False,
+            "Plan is registered in COMMANDS with records_undo=False",
+        )
+
+        saved_ui = sys.modules.get("narwhal3d.ui")
+        saved_pkg_ui = getattr(sys.modules["narwhal3d"], "ui", None)
+        try:
+            active_r3d = _FakeR3D(VIEW_PERSP, (12.0, -3.0, 4.0), "PERSP", 88.5)
+            other_r3d = _FakeR3D(VIEW_RIGHT, (1.0, 2.0, 3.0), "ORTHO", 31.494)
+            active_area = _FakeArea(active_r3d)
+            other_area = _FakeArea(other_r3d)
+            fake_ui = types.ModuleType("narwhal3d.ui")
+            fake_ui.active_pane_area = lambda: active_area
+            sys.modules["narwhal3d.ui"] = fake_ui
+            setattr(sys.modules["narwhal3d"], "ui", fake_ui)
+
+            # (a) World CPlane in a PERSP pane -> ORTHO, Top rotation, zoom kept, other pane untouched
+            ctx_plan = _MockCtx(cplane.WORLD_TOP)
+            msg_p1, done_p1 = type(plan_proto)().execute(ctx_plan)
+            check(
+                done_p1
+                and active_r3d.view_perspective == "ORTHO"
+                and all(abs(a - b) < 1e-9 for a, b in zip(active_r3d.view_rotation, VIEW_TOP))
+                and _vec_close(active_r3d.view_location, (0.0, 0.0, 0.0))
+                and abs(active_r3d.view_distance - 88.5) < 1e-12
+                and active_area.redraws == 1
+                and other_r3d.view_rotation == VIEW_RIGHT
+                and other_r3d.view_location == (1.0, 2.0, 3.0)
+                and other_r3d.view_perspective == "ORTHO"
+                and other_area.redraws == 0,
+                f"Plan on World CPlane switches PERSP -> ORTHO Top, preserves zoom & other panes ({msg_p1!r})",
+            )
+
+            # (b) CPlane rotated 90 deg about world X (Front-like): dir == -zaxis, up == yaxis
+            front_plane = cplane.CPlane((0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 0.0, 1.0))
+            ctx_front = _MockCtx(front_plane)
+            active_r3d.view_perspective = "PERSP"
+            active_r3d.view_rotation = VIEW_PERSP
+            _, done_p2 = type(plan_proto)().execute(ctx_front)
+            v_dir = _quat_rot(active_r3d.view_rotation, (0.0, 0.0, -1.0))
+            v_up = _quat_rot(active_r3d.view_rotation, (0.0, 1.0, 0.0))
+            neg_z = tuple(-c for c in front_plane.zaxis)
+            check(
+                done_p2
+                and active_r3d.view_perspective == "ORTHO"
+                and _vec_close(v_dir, neg_z, tol=1e-9)
+                and _vec_close(v_up, front_plane.yaxis, tol=1e-9),
+                f"Plan on Front-like CPlane aligns dir={v_dir} to -z={neg_z} and up={v_up} to y={front_plane.yaxis}",
+            )
+
+            # (c) CPlane origin (5, 5, 0) -> view target is (5, 5, 0)
+            shifted_plane = cplane.CPlane((5.0, 5.0, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0))
+            ctx_shift = _MockCtx(shifted_plane)
+            _, done_p3 = type(plan_proto)().execute(ctx_shift)
+            check(
+                done_p3 and _vec_close(active_r3d.view_location, (5.0, 5.0, 0.0)),
+                f"Plan moves view_location to CPlane origin (5,5,0) (got {active_r3d.view_location})",
+            )
+
+            # (d) No 3D viewport -> explicit refusal
+            fake_ui.active_pane_area = lambda: None
+            msg_none, done_none = type(plan_proto)().execute(ctx_plan)
+            check(
+                done_none and "No 3D viewport" in (msg_none or ""),
+                f"Plan refuses cleanly when no active 3D viewport exists ({msg_none!r})",
+            )
+        finally:
+            if saved_ui is None:
+                sys.modules.pop("narwhal3d.ui", None)
+            else:
+                sys.modules["narwhal3d.ui"] = saved_ui
+            if saved_pkg_ui is None:
+                if hasattr(sys.modules["narwhal3d"], "ui"):
+                    delattr(sys.modules["narwhal3d"], "ui")
+            else:
+                setattr(sys.modules["narwhal3d"], "ui", saved_pkg_ui)
 
 
 def main():

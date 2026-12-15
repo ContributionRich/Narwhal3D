@@ -1,14 +1,15 @@
 //! Contract tests for Rust selection-core artifact build, verification, and source binding.
 //!
 //! Replaces `spike/test_selection_core_packaging.py` and covers the portable verification/build
-//! invariants previously in `scripts/build_selection_core.py`, `scripts/verify_selection_core.py`,
-//! and `native/selection_core/qualify_snap_activation.py`.
+//! invariants previously in `scripts/build_selection_core.py` and
+//! `scripts/verify_selection_core.py`, plus the RPC that the retained
+//! `native/selection_core/qualify_snap_activation.py` uses.
 
 use narwhal_source_tools::selection_core::{
-    build_self_check, cargo_command, cargo_environment, is_valid_sha256, parse_elf_exports,
-    parse_elf_header, parse_elf_max_glibc, parse_elf_needed, parse_pe_objdump, pe_timestamp,
-    replace_output, resolve_cargo_target_dir, resolve_output_dir, sha256_file, source_aggregate,
-    source_inventory, verify_directory_with_inspector, verify_self_check,
+    build_self_check, cargo_command, cargo_environment, dispatch, is_valid_sha256,
+    parse_elf_exports, parse_elf_header, parse_elf_max_glibc, parse_elf_needed, parse_pe_objdump,
+    pe_timestamp, replace_output, resolve_cargo_target_dir, resolve_output_dir, sha256_file,
+    source_aggregate, source_inventory, verify_directory_with_inspector, verify_self_check,
     write_staging_with_inspector, ABI_VERSION, COMPONENT, EXPECTED_EXPORTS, LINUX_NEEDED,
     MANIFEST_NAME, PLATFORMS, RUST_TOOLCHAIN, WINDOWS_IMPORTS,
 };
@@ -539,4 +540,103 @@ fn relative_output_dir_and_cargo_target_dir_resolve_cleanly() {
         resolve_cargo_target_dir(&crate_path, Some(abs_target.as_os_str())),
         abs_target
     );
+}
+
+#[test]
+fn activation_rpc_matches_the_library_and_refuses_bad_requests() {
+    let root = repo_root();
+    let call = |extra: Value| {
+        let mut request = json!({"root": root});
+        for (key, value) in extra.as_object().unwrap() {
+            request[key] = value.clone();
+        }
+        dispatch(&request)
+    };
+    let metadata = call(json!({"action": "metadata"})).unwrap();
+    assert_eq!(metadata["manifest_name"], MANIFEST_NAME);
+    assert_eq!(metadata["expected_exports"], json!(EXPECTED_EXPORTS));
+
+    let expected = source_inventory(&crate_dir()).unwrap();
+    let records = call(json!({"action": "inventory"})).unwrap();
+    assert_eq!(
+        records,
+        Value::Array(expected.iter().map(|r| r.to_json()).collect())
+    );
+    assert_eq!(
+        call(json!({"action": "aggregate", "records": records})).unwrap(),
+        json!(source_aggregate(&expected))
+    );
+
+    // Real inspectors are used: mock binaries must never become a staged artifact.
+    let scratch = Scratch::new("rpc");
+    let linux = scratch.path().join("libnarwhal_selection_core.so");
+    let windows = scratch.path().join("narwhal_selection_core.dll");
+    fs::write(&linux, b"not an ELF file").unwrap();
+    fs::write(&windows, synthetic_pe(0x8664, 0)).unwrap();
+    let staging = scratch.path().join("staging");
+    fs::create_dir(&staging).unwrap();
+    call(json!({
+        "action": "write_staging", "staging": staging, "epoch": 0,
+        "binaries": {"linux-x86_64": linux, "windows-x86_64": windows},
+    }))
+    .unwrap_err();
+    assert!(!staging.join(MANIFEST_NAME).exists());
+
+    for (request, problem) in [
+        (
+            json!({"action": "aggregate", "records": []}),
+            "records missing",
+        ),
+        (
+            json!({"action": "aggregate", "records": [{"path": "a"}]}),
+            "lacks sha256",
+        ),
+        (
+            json!({"action": "verify_directory", "directory": "artifacts"}),
+            "must be absolute",
+        ),
+        (json!({"action": "verify_directory"}), "directory missing"),
+        (
+            json!({"action": "write_staging", "staging": scratch.path(), "binaries": {}, "epoch": -1}),
+            "non-negative",
+        ),
+        (
+            json!({"action": "activate"}),
+            "unknown selection-core action",
+        ),
+    ] {
+        let error = call(request).unwrap_err();
+        assert!(error.contains(problem), "{problem}: {error}");
+    }
+}
+
+#[test]
+fn activation_producer_is_published_and_owns_no_artifact_policy() {
+    let path = "native/selection_core/qualify_snap_activation.py";
+    let source = fs::read_to_string(repo_root().join(path)).unwrap();
+    for retired in ["build_selection_core", "verify_selection_core"] {
+        assert!(!source.contains(retired), "{path} still needs {retired}");
+        assert!(!repo_root().join(format!("scripts/{retired}.py")).exists());
+    }
+    // Every activation contract named in review stays in the producer.
+    for contract in [
+        "def reusable_builds(",
+        "def atomic_copy(",
+        "os.fsync(directory)",
+        "refused: destination changed externally",
+        "snap_clip_abi_witness.c",
+        "ordinary-windows-adapter-wine",
+        "ordinary-gui-zoom-red",
+        "ordinary-gui-restored-green",
+    ] {
+        assert!(source.contains(contract), "{path} lost {contract}");
+    }
+    let publication: Value = serde_json::from_str(
+        &fs::read_to_string(repo_root().join("native/source_tools/src/publication.json")).unwrap(),
+    )
+    .unwrap();
+    assert!(publication["NATIVE_FILES"]["$tuple"]
+        .as_array()
+        .unwrap()
+        .contains(&json!(path)));
 }

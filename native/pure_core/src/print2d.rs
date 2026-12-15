@@ -1770,4 +1770,661 @@ mod tests {
         assert!((unsafe { out_rgb[0].assume_init() } - 1.0).abs() < 1e-12);
         assert!((unsafe { out_rgb[1].assume_init() }).abs() < 1e-12);
     }
+
+    // -----------------------------------------------------------------------
+    // Issue #776 (`test_14_*`): Retired spike/test_native_print2d.py curve
+    // fixtures with independent Bernstein evaluation and fixture calibration.
+    // -----------------------------------------------------------------------
+
+    struct Test14CurveFixture {
+        id: &'static str,
+        degree: usize,
+        raw_xyzw: Vec<f64>,
+        min_cubics: usize,
+        expected_literal: Option<Cubic3>,
+    }
+
+    const TEST_14_PINNED_CASE_COUNT: usize = 3;
+    const TEST_14_PINNED_FIXTURE_HASH: u64 = 0x0542_80b3_dea1_26f4;
+
+    /// Independent cubic Bernstein evaluator in test code (does NOT call `cubic3_at`).
+    fn test_14_bernstein_cubic3(c: &Cubic3, t: f64) -> Vec3 {
+        let s = 1.0 - t;
+        let b0 = s * s * s;
+        let b1 = 3.0 * s * s * t;
+        let b2 = 3.0 * s * t * t;
+        let b3 = t * t * t;
+        [
+            b0 * c[0][0] + b1 * c[1][0] + b2 * c[2][0] + b3 * c[3][0],
+            b0 * c[0][1] + b1 * c[1][1] + b2 * c[2][1] + b3 * c[3][1],
+            b0 * c[0][2] + b1 * c[1][2] + b2 * c[2][2] + b3 * c[3][2],
+        ]
+    }
+
+    fn test_14_pinned_fixtures() -> Vec<Test14CurveFixture> {
+        let w = std::f64::consts::FRAC_1_SQRT_2;
+        let r = 20.0_f64;
+        let rw = r * w;
+        vec![
+            Test14CurveFixture {
+                id: "cubic_unchanged",
+                degree: 3,
+                raw_xyzw: vec![
+                    1.25, -2.5, 0.75, 1.0, //
+                    3.5, 4.0, -1.0, 1.0, //
+                    7.0, -1.5, 2.25, 1.0, //
+                    10.0, 3.0, 0.5, 1.0,
+                ],
+                min_cubics: 1,
+                expected_literal: Some([
+                    [1.25, -2.5, 0.75],
+                    [3.5, 4.0, -1.0],
+                    [7.0, -1.5, 2.25],
+                    [10.0, 3.0, 0.5],
+                ]),
+            },
+            Test14CurveFixture {
+                id: "quadratic_elevated",
+                degree: 2,
+                raw_xyzw: vec![
+                    0.0, 0.0, 0.0, 1.0, //
+                    3.0, 9.0, 6.0, 1.0, //
+                    12.0, 0.0, 3.0, 1.0,
+                ],
+                min_cubics: 1,
+                expected_literal: Some([
+                    [0.0, 0.0, 0.0],
+                    [2.0, 6.0, 4.0],
+                    [6.0, 6.0, 5.0],
+                    [12.0, 0.0, 3.0],
+                ]),
+            },
+            Test14CurveFixture {
+                id: "rational_circle_r20",
+                degree: 2,
+                raw_xyzw: vec![
+                    r, 0.0, 0.0, 1.0, //
+                    rw, rw, 0.0, w, //
+                    0.0, r, 0.0, 1.0, //
+                    -rw, rw, 0.0, w, //
+                    -r, 0.0, 0.0, 1.0, //
+                    -rw, -rw, 0.0, w, //
+                    0.0, -r, 0.0, 1.0, //
+                    rw, -rw, 0.0, w, //
+                    r, 0.0, 0.0, 1.0,
+                ],
+                min_cubics: 8,
+                expected_literal: None,
+            },
+        ]
+    }
+
+    fn test_14_fnv1a_bytes(mut h: u64, bytes: &[u8]) -> u64 {
+        const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
+        for &b in bytes {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(FNV_PRIME);
+        }
+        h
+    }
+
+    fn test_14_hash_fixtures(cases: &[Test14CurveFixture]) -> u64 {
+        const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+        let mut h = FNV_OFFSET;
+        h = test_14_fnv1a_bytes(h, &(cases.len() as u64).to_le_bytes());
+        for case in cases {
+            let id_bytes = case.id.as_bytes();
+            h = test_14_fnv1a_bytes(h, &(id_bytes.len() as u64).to_le_bytes());
+            h = test_14_fnv1a_bytes(h, id_bytes);
+            h = test_14_fnv1a_bytes(h, &(case.degree as u64).to_le_bytes());
+            h = test_14_fnv1a_bytes(h, &(case.raw_xyzw.len() as u64).to_le_bytes());
+            for &x in &case.raw_xyzw {
+                h = test_14_fnv1a_bytes(h, &x.to_bits().to_le_bytes());
+            }
+            h = test_14_fnv1a_bytes(h, &(case.min_cubics as u64).to_le_bytes());
+            match case.expected_literal {
+                None => {
+                    h = test_14_fnv1a_bytes(h, &0_u64.to_le_bytes());
+                }
+                Some(cubic) => {
+                    h = test_14_fnv1a_bytes(h, &1_u64.to_le_bytes());
+                    for pt in &cubic {
+                        for &coord in pt {
+                            h = test_14_fnv1a_bytes(h, &coord.to_bits().to_le_bytes());
+                        }
+                    }
+                }
+            }
+        }
+        h
+    }
+
+    fn test_14_verify_fixture_calibration(cases: &[Test14CurveFixture]) -> Result<(), String> {
+        if cases.len() != TEST_14_PINNED_CASE_COUNT {
+            return Err(format!(
+                "fixture count mismatch: got {}, pinned {}",
+                cases.len(),
+                TEST_14_PINNED_CASE_COUNT
+            ));
+        }
+        for case in cases {
+            if case.id.is_empty() || case.degree == 0 || case.min_cubics == 0 {
+                return Err(format!("invalid schema metadata on case `{}`", case.id));
+            }
+            if !case.raw_xyzw.len().is_multiple_of(4) || case.raw_xyzw.len() < 4 * (case.degree + 1)
+            {
+                return Err(format!(
+                    "invalid raw_xyzw length {} for degree {} on case `{}`",
+                    case.raw_xyzw.len(),
+                    case.degree,
+                    case.id
+                ));
+            }
+            let n_pts = case.raw_xyzw.len() / 4;
+            if !(n_pts - 1).is_multiple_of(case.degree) {
+                return Err(format!(
+                    "point count {n_pts} does not partition into degree-{} spans on case `{}`",
+                    case.degree, case.id
+                ));
+            }
+            if case.raw_xyzw.iter().any(|v| !v.is_finite()) {
+                return Err(format!("non-finite input coordinate on case `{}`", case.id));
+            }
+        }
+        let actual_hash = test_14_hash_fixtures(cases);
+        if actual_hash != TEST_14_PINNED_FIXTURE_HASH {
+            return Err(format!(
+                "fixture hash mismatch: got 0x{actual_hash:016x}, pinned 0x{TEST_14_PINNED_FIXTURE_HASH:016x}"
+            ));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn test_14_fixture_calibration_rejects_truncated_or_edited_copy() {
+        let fixtures = test_14_pinned_fixtures();
+        assert_eq!(test_14_verify_fixture_calibration(&fixtures), Ok(()));
+
+        // Truncated copy (drop last fixture row) must fail calibration.
+        let truncated = &fixtures[..fixtures.len() - 1];
+        let trunc_err = test_14_verify_fixture_calibration(truncated)
+            .expect_err("truncated fixture table must fail calibration");
+        assert!(trunc_err.contains("count mismatch"), "got: {trunc_err}");
+
+        // Edited copy (perturb one input coordinate) must fail calibration.
+        let mut edited_input = test_14_pinned_fixtures();
+        edited_input[1].raw_xyzw[4] += 1e-9;
+        let edit_err = test_14_verify_fixture_calibration(&edited_input)
+            .expect_err("edited input fixture must fail calibration");
+        assert!(edit_err.contains("hash mismatch"), "got: {edit_err}");
+
+        // Edited copy (perturb one pinned literal expected control point) must fail calibration.
+        let mut edited_expected = test_14_pinned_fixtures();
+        if let Some(ref mut cubic) = edited_expected[1].expected_literal {
+            cubic[1][0] += 1e-9;
+        }
+        let exp_err = test_14_verify_fixture_calibration(&edited_expected)
+            .expect_err("edited expected literal must fail calibration");
+        assert!(exp_err.contains("hash mismatch"), "got: {exp_err}");
+    }
+
+    #[test]
+    fn test_14_cubic_unchanged_and_quadratic_elevation_literals() {
+        let fixtures = test_14_pinned_fixtures();
+        test_14_verify_fixture_calibration(&fixtures).expect("pinned fixture calibration");
+
+        // Row 0: non-rational cubic NURBS converts to identical Bezier control points.
+        let cubic_case = &fixtures[0];
+        let expected_cubic = cubic_case
+            .expected_literal
+            .expect("cubic case pins literal controls");
+        let mut cubics = Vec::new();
+        piecewise_bezier_to_cubics(
+            cubic_case.degree,
+            &cubic_case.raw_xyzw,
+            PAGE_TOL_MM,
+            &mut cubics,
+        )
+        .unwrap();
+        assert_eq!(cubics.len(), cubic_case.min_cubics);
+        assert_eq!(cubics[0], expected_cubic);
+
+        // Row 1: non-rational quadratic Bezier is degree-elevated to exact literal controls
+        // [(0,0,0), (2,6,4), (6,6,5), (12,0,3)].
+        let quad_case = &fixtures[1];
+        let expected_quad = quad_case
+            .expected_literal
+            .expect("quadratic case pins literal controls");
+        let mut q_cubics = Vec::new();
+        piecewise_bezier_to_cubics(
+            quad_case.degree,
+            &quad_case.raw_xyzw,
+            PAGE_TOL_MM,
+            &mut q_cubics,
+        )
+        .unwrap();
+        assert_eq!(q_cubics.len(), quad_case.min_cubics);
+        let c = q_cubics[0];
+        let mut max_err = 0.0_f64;
+        for i in 0..4 {
+            for j in 0..3 {
+                let err = (c[i][j] - expected_quad[i][j]).abs();
+                if err > max_err {
+                    max_err = err;
+                }
+            }
+        }
+        assert!(
+            max_err < 1e-14,
+            "quadratic elevation literal mismatch: max_err={max_err:.3e}, got={c:?}, want={expected_quad:?}"
+        );
+
+        // Independent Bernstein evaluation (not `cubic3_at`) matches the exact quadratic curve.
+        for k in 0..=10 {
+            let t = f64::from(k) / 10.0;
+            let s = 1.0 - t;
+            let exact_q = [
+                s * s * 0.0 + 2.0 * s * t * 3.0 + t * t * 12.0,
+                s * s * 0.0 + 2.0 * s * t * 9.0 + t * t * 0.0,
+                s * s * 0.0 + 2.0 * s * t * 6.0 + t * t * 3.0,
+            ];
+            let eval_c = test_14_bernstein_cubic3(&c, t);
+            let d = ((eval_c[0] - exact_q[0]).powi(2)
+                + (eval_c[1] - exact_q[1]).powi(2)
+                + (eval_c[2] - exact_q[2]).powi(2))
+            .sqrt();
+            assert!(
+                d < 1e-13,
+                "independent Bernstein evaluation mismatch at t={t}: d={d:.3e}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_14_rational_circle_radius20_independent_bernstein() {
+        let fixtures = test_14_pinned_fixtures();
+        test_14_verify_fixture_calibration(&fixtures).expect("pinned fixture calibration");
+
+        let circle_case = &fixtures[2];
+        let r = 20.0_f64;
+        let mut cubics = Vec::new();
+        piecewise_bezier_to_cubics(
+            circle_case.degree,
+            &circle_case.raw_xyzw,
+            PAGE_TOL_MM,
+            &mut cubics,
+        )
+        .unwrap();
+
+        assert!(
+            cubics.len() >= circle_case.min_cubics,
+            "expected >= {} cubics for r=20 circle, got {}",
+            circle_case.min_cubics,
+            cubics.len()
+        );
+
+        let mut worst_radial_err = 0.0_f64;
+        for (idx, c) in cubics.iter().enumerate() {
+            // Exact-radius endpoints on z=0 plane.
+            let r0 = c[0][0].hypot(c[0][1]);
+            let r3 = c[3][0].hypot(c[3][1]);
+            assert!(
+                (r0 - r).abs() <= 1e-12 && c[0][2].abs() <= 1e-12,
+                "piece {idx} start endpoint off circle: r0={r0}, z={}",
+                c[0][2]
+            );
+            assert!(
+                (r3 - r).abs() <= 1e-12 && c[3][2].abs() <= 1e-12,
+                "piece {idx} end endpoint off circle: r3={r3}, z={}",
+                c[3][2]
+            );
+
+            // Orthogonal tangent control vectors at both endpoints.
+            let t0 = [c[1][0] - c[0][0], c[1][1] - c[0][1]];
+            let t1 = [c[3][0] - c[2][0], c[3][1] - c[2][1]];
+            let dot0 = (c[0][0] * t0[0] + c[0][1] * t0[1]).abs();
+            let dot1 = (c[3][0] * t1[0] + c[3][1] * t1[1]).abs();
+            assert!(
+                dot0 <= 1e-11,
+                "piece {idx} start tangent not orthogonal: dot={dot0:.3e}"
+            );
+            assert!(
+                dot1 <= 1e-11,
+                "piece {idx} end tangent not orthogonal: dot={dot1:.3e}"
+            );
+
+            // 101 independent Bernstein samples per piece (k = 0..=100), NOT calling `cubic3_at`.
+            for k in 0..=100 {
+                let p = test_14_bernstein_cubic3(c, f64::from(k) / 100.0);
+                let err = (p[0].hypot(p[1]) - r).abs();
+                if err > worst_radial_err {
+                    worst_radial_err = err;
+                }
+            }
+        }
+        assert!(
+            worst_radial_err <= PAGE_TOL_MM,
+            "worst radial error {worst_radial_err:.6e} exceeded PAGE_TOL_MM ({PAGE_TOL_MM})"
+        );
+    }
+
+    const TEST_15_FIXTURE_HEADER: &str = "kind\tname\targs\texpected";
+    const TEST_15_FIXTURE_CASE_COUNT: usize = 7;
+    const TEST_15_FIXTURE_BYTES: usize = 539;
+    const TEST_15_FIXTURE_FNV1A_64: u64 = 0x2d48_878d_13f1_32e5;
+    const TEST_15_LAYOUT_FIXTURE: &str = "\
+kind\tname\targs\texpected
+page_size\tletter_landscape\tLetter,1,210.0,297.0\tok:279.4,215.9
+page_size\ta4_portrait\tA4,0,210.0,297.0\tok:210.0,297.0
+page_size\tcustom_exact\tCustom,1,300.0,123.5\tok:300.0,123.5
+page_size\tunknown_paper\tFoolscap,1,210.0,297.0\terr:3
+layout_page\tinch_letter_1_to_1\tLetter,1,1.0,Inches,0,2.0\tok:279.4,215.9,25.4,2,1,50.8
+layout_page\tperspective_refused\tLetter,1,1.0,Millimeters,1,0.0\terr:2
+resolve_objects\tprint_color_3obj\tPrintColor,0.13,1;1;1;0;1;1,1;1;1;0;0;0;0;2;0,0.50;0.0;0.0;0.0;0.0;-1.0\tok:1;0;0,0.50,1.0;0.0;0.0
+";
+
+    fn test_15_fnv1a_64(bytes: &[u8]) -> u64 {
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        for &b in bytes {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+        h
+    }
+
+    fn test_15_validate_fixture_pin(text: &str) -> Result<Vec<[&str; 4]>, String> {
+        let mut lines = text.lines();
+        let header = lines
+            .next()
+            .ok_or_else(|| "missing fixture schema header".to_string())?;
+        if header != TEST_15_FIXTURE_HEADER {
+            return Err(format!("schema header mismatch: got {header:?}"));
+        }
+        let mut rows = Vec::new();
+        for (idx, line) in lines.enumerate() {
+            let cols: Vec<&str> = line.split('\t').collect();
+            if cols.len() != 4 {
+                return Err(format!("row {idx} expected 4 columns, got {}", cols.len()));
+            }
+            rows.push([cols[0], cols[1], cols[2], cols[3]]);
+        }
+        if rows.len() != TEST_15_FIXTURE_CASE_COUNT {
+            return Err(format!(
+                "case count mismatch: got {}, expected {TEST_15_FIXTURE_CASE_COUNT}",
+                rows.len()
+            ));
+        }
+        if text.len() != TEST_15_FIXTURE_BYTES {
+            return Err(format!(
+                "byte length mismatch: got {}, expected {TEST_15_FIXTURE_BYTES}",
+                text.len()
+            ));
+        }
+        let hash = test_15_fnv1a_64(text.as_bytes());
+        if hash != TEST_15_FIXTURE_FNV1A_64 {
+            return Err(format!(
+                "hash mismatch: got 0x{hash:016x}, expected 0x{TEST_15_FIXTURE_FNV1A_64:016x}"
+            ));
+        }
+        Ok(rows)
+    }
+
+    #[test]
+    fn test_15_fixture_pin_rejects_truncated_and_edited_copies() {
+        let rows = test_15_validate_fixture_pin(TEST_15_LAYOUT_FIXTURE)
+            .expect("canonical pinned fixture must pass calibration");
+        assert_eq!(rows.len(), TEST_15_FIXTURE_CASE_COUNT);
+
+        // Truncated copy (dropping the final row) must fail calibration.
+        let truncated: String = TEST_15_LAYOUT_FIXTURE
+            .lines()
+            .take(TEST_15_FIXTURE_CASE_COUNT)
+            .map(|l| format!("{l}\n"))
+            .collect();
+        assert!(
+            test_15_validate_fixture_pin(&truncated).is_err(),
+            "truncated fixture copy must fail pin validation"
+        );
+
+        // Single-byte edited copy (50.8 -> 50.9) must fail calibration.
+        let edited = TEST_15_LAYOUT_FIXTURE.replacen("50.8", "50.9", 1);
+        assert_ne!(edited, TEST_15_LAYOUT_FIXTURE);
+        assert!(
+            test_15_validate_fixture_pin(&edited).is_err(),
+            "edited fixture copy must fail pin validation"
+        );
+
+        // Corrupted schema header must fail calibration.
+        let bad_schema = TEST_15_LAYOUT_FIXTURE.replacen("kind\tname", "type\tname", 1);
+        assert!(
+            test_15_validate_fixture_pin(&bad_schema).is_err(),
+            "corrupted schema header must fail pin validation"
+        );
+    }
+
+    #[test]
+    fn test_15_page_sizes_and_unknown_paper_refusal() {
+        let rows = test_15_validate_fixture_pin(TEST_15_LAYOUT_FIXTURE).unwrap();
+        let page_rows: Vec<_> = rows.into_iter().filter(|r| r[0] == "page_size").collect();
+        assert_eq!(page_rows.len(), 4);
+
+        for [_, name, args, expected] in page_rows {
+            let parts: Vec<&str> = args.split(',').collect();
+            let size_name = parts[0];
+            let landscape = parts[1] == "1";
+            let custom_w: f64 = parts[2].parse().unwrap();
+            let custom_h: f64 = parts[3].parse().unwrap();
+
+            let rust_res = resolve_page_size(size_name, landscape, custom_w, custom_h);
+            let mut ffi_out = [MaybeUninit::<f64>::uninit(); 2];
+            let ffi_rc = unsafe {
+                narwhal_pure_core_print2d_page_size_v1(
+                    size_name.as_ptr(),
+                    size_name.len(),
+                    u8::from(landscape),
+                    custom_w,
+                    custom_h,
+                    ffi_out.as_mut_ptr().cast::<f64>(),
+                )
+            };
+
+            if let Some(rest) = expected.strip_prefix("ok:") {
+                let dims: Vec<f64> = rest.split(',').map(|s| s.parse().unwrap()).collect();
+                assert_eq!(rust_res, Ok((dims[0], dims[1])), "case {name}");
+                assert_eq!(ffi_rc, OK, "ffi case {name}");
+                assert_eq!(unsafe { ffi_out[0].assume_init() }, dims[0], "ffi w {name}");
+                assert_eq!(unsafe { ffi_out[1].assume_init() }, dims[1], "ffi h {name}");
+            } else if let Some(rest) = expected.strip_prefix("err:") {
+                let want_err: i32 = rest.parse().unwrap();
+                assert_eq!(want_err, ERR_UNKNOWN_PAPER_SIZE, "case {name}");
+                assert_eq!(rust_res, Err(ERR_UNKNOWN_PAPER_SIZE), "case {name}");
+                assert_eq!(ffi_rc, ERR_UNKNOWN_PAPER_SIZE, "ffi case {name}");
+            } else {
+                panic!("unexpected fixture expected value {expected:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn test_15_inch_layout_and_perspective_refusal() {
+        let rows = test_15_validate_fixture_pin(TEST_15_LAYOUT_FIXTURE).unwrap();
+        let layout_rows: Vec<_> = rows.into_iter().filter(|r| r[0] == "layout_page").collect();
+        assert_eq!(layout_rows.len(), 2);
+
+        // Literal independent controls (never derived from unit_mm):
+        // 2-inch source line at scale=1.0 on Letter Landscape -> (279.4, 215.9),
+        // scale=25.4, PAPER_UNIT_IN, seg_counts=[1], delta_x=50.8 mm.
+        let top = ParallelView {
+            xaxis: [1.0, 0.0, 0.0],
+            yaxis: [0.0, 1.0, 0.0],
+            center: [0.0, 0.0, 0.0],
+            width: 200.0,
+            height: 150.0,
+            perspective: false,
+        };
+        let line_pts = pack_4d(&[[0.0, 0.0, 0.0, 1.0], [2.0, 0.0, 0.0, 1.0]]);
+        let out = layout_page(
+            &top,
+            "Letter",
+            true,
+            210.0,
+            297.0,
+            false,
+            false,
+            1.0,
+            0.0,
+            "Inches",
+            &[1],
+            &[2],
+            &line_pts,
+        )
+        .unwrap();
+        assert_eq!((out.width_mm, out.height_mm), (279.4, 215.9));
+        assert_eq!(out.paper_unit, PAPER_UNIT_IN);
+        assert_eq!(out.seg_counts, vec![1]);
+        assert_eq!(out.beziers_2d.len(), 1);
+        let dx = out.beziers_2d[0][3][0] - out.beziers_2d[0][0][0];
+        let scale_ok = (out.scale - 25.4).abs() < 1e-12;
+        let dx_ok = (dx - 50.8).abs() < 1e-12;
+        assert!(
+            scale_ok && dx_ok,
+            "expected literal scale=25.4 and 50.8 mm segment for 2-inch line at scale=1, got scale={} and dx={dx}",
+            out.scale
+        );
+
+        // Perspective view refusal on both layout_page and FFI export.
+        let persp = ParallelView {
+            perspective: true,
+            ..top
+        };
+        assert_eq!(
+            layout_page(
+                &persp,
+                "Letter",
+                true,
+                210.0,
+                297.0,
+                false,
+                true,
+                1.0,
+                0.0,
+                "Millimeters",
+                &[],
+                &[],
+                &[],
+            )
+            .unwrap_err(),
+            ERR_PERSPECTIVE
+        );
+        let size = b"Letter";
+        let unit = b"Millimeters";
+        let mut meta = [MaybeUninit::<f64>::uninit(); 3];
+        let mut punit = MaybeUninit::<u8>::uninit();
+        let mut total_bez = MaybeUninit::<usize>::uninit();
+        let ffi_rc = unsafe {
+            narwhal_pure_core_print2d_layout_v1(
+                persp.xaxis.as_ptr(),
+                persp.yaxis.as_ptr(),
+                persp.center.as_ptr(),
+                persp.width,
+                persp.height,
+                1,
+                size.as_ptr(),
+                size.len(),
+                1,
+                210.0,
+                297.0,
+                0,
+                1,
+                1.0,
+                0.0,
+                unit.as_ptr(),
+                unit.len(),
+                0,
+                ptr::null(),
+                ptr::null(),
+                ptr::null(),
+                0,
+                meta.as_mut_ptr().cast::<f64>(),
+                punit.as_mut_ptr(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+                0,
+                total_bez.as_mut_ptr(),
+            )
+        };
+        assert_eq!(ffi_rc, ERR_PERSPECTIVE);
+    }
+
+    #[test]
+    fn test_15_resolve_objects_visibility_width_and_print_color() {
+        let rows = test_15_validate_fixture_pin(TEST_15_LAYOUT_FIXTURE).unwrap();
+        let style_rows: Vec<_> = rows
+            .into_iter()
+            .filter(|r| r[0] == "resolve_objects")
+            .collect();
+        assert_eq!(style_rows.len(), 1);
+
+        let flags: [u8; 6] = [1, 1, 1, 0, 1, 1];
+        let sources: [i32; 9] = [1, 1, 1, 0, 0, 0, 0, 2, 0];
+        let weights: [f64; 6] = [0.50, 0.0, 0.0, 0.0, 0.0, -1.0];
+        let colors: [u8; 36] = [
+            10, 20, 30, 255, 0, 0, 1, 2, 3, 4, 5, 6, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0, 255, 0, 0, 0, 0,
+        ];
+        let mut out_p = [MaybeUninit::<u8>::uninit(); 3];
+        let mut out_w = [MaybeUninit::<f64>::uninit(); 3];
+        let mut out_rgb = [MaybeUninit::<f64>::uninit(); 9];
+        let rc = unsafe {
+            narwhal_pure_core_print2d_resolve_objects_v1(
+                COLOR_MODE_PRINT,
+                0.13,
+                3,
+                flags.as_ptr(),
+                sources.as_ptr(),
+                weights.as_ptr(),
+                colors.as_ptr(),
+                out_p.as_mut_ptr().cast::<u8>(),
+                out_w.as_mut_ptr().cast::<f64>(),
+                out_rgb.as_mut_ptr().cast::<f64>(),
+            )
+        };
+        assert_eq!(rc, OK);
+
+        let printable = [
+            unsafe { out_p[0].assume_init() } != 0,
+            unsafe { out_p[1].assume_init() } != 0,
+            unsafe { out_p[2].assume_init() } != 0,
+        ];
+        assert_eq!(printable, [true, false, false]);
+
+        let width0 = unsafe { out_w[0].assume_init() };
+        assert!(
+            (width0 - 0.50).abs() < 1e-12,
+            "expected literal width0=0.50, got {width0}"
+        );
+
+        let rgb0 = [
+            unsafe { out_rgb[0].assume_init() },
+            unsafe { out_rgb[1].assume_init() },
+            unsafe { out_rgb[2].assume_init() },
+        ];
+        assert_eq!(rgb0, [1.0, 0.0, 0.0]);
+
+        // Direct Rust helpers agree with the FFI resolution.
+        assert_eq!(resolve_width(1, 0.50, 0.0, 0.13), Some(0.50));
+        assert_eq!(resolve_width(0, 0.0, -1.0, 0.13), None);
+        assert_eq!(
+            resolve_rgb(
+                COLOR_MODE_PRINT,
+                1,
+                1,
+                [10, 20, 30],
+                [255, 0, 0],
+                [1, 2, 3],
+                [4, 5, 6],
+            ),
+            [1.0, 0.0, 0.0]
+        );
+    }
 }

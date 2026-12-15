@@ -98,7 +98,11 @@ pub fn inputs(root: &Path, name: &str) -> Result<Vec<String>, String> {
         ]
         .map(|n| format!("narwhal3d/{n}.py"))
         .to_vec(),
-        "finished_lane_public_dependencies" => vec!["scripts/build_linux_native.py".into()],
+        "finished_lane_public_dependencies" => {
+            let mut p = vec!["scripts/build_linux_native.py".to_string()];
+            p.extend(ui_core_export_sources(root)?);
+            p
+        }
         "ui_documentation_describes_mandatory_native_policy" => {
             vec!["native/ui_core/README.md".into()]
         }
@@ -113,6 +117,41 @@ pub fn inputs(root: &Path, name: &str) -> Result<Vec<String>, String> {
     p.sort();
     p.dedup();
     Ok(p)
+}
+/// Tracked Rust sources of native/ui_core/src, the tree the UI export list is derived from.
+fn ui_core_export_sources(root: &Path) -> Result<Vec<String>, String> {
+    Ok(recursive_files(root, "native/ui_core/src", &config())?
+        .into_iter()
+        .filter(|p| p.ends_with(".rs"))
+        .collect())
+}
+/// Names of `#[no_mangle]` functions: the first `fn name` after each attribute.
+fn no_mangle_functions(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut pending = false;
+    for line in text.lines() {
+        let t = line.trim_start();
+        if t.starts_with("//") {
+            continue;
+        }
+        if t.starts_with("#[no_mangle]") || t.starts_with("#[unsafe(no_mangle)]") {
+            pending = true;
+            continue;
+        }
+        if pending {
+            if let Some(i) = t.find("fn ") {
+                let name: String = t[i + 3..]
+                    .chars()
+                    .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                    .collect();
+                if !name.is_empty() {
+                    out.push(name);
+                    pending = false;
+                }
+            }
+        }
+    }
+    out
 }
 /// Reference decoders retired into Rust tests; none may come back (#413, #417, #428).
 const RETIRED_REFERENCE_DECODERS: [&str; 5] = ["svgpath", "calc", "coords", "macro", "macro_plan"];
@@ -409,13 +448,33 @@ pub fn check(root: &Path, c: &Value, name: &str, files: &Value) -> Result<Value,
             let t = tree(root, files, "scripts/build_linux_native.py")?;
             let exports = assignment(&t, "UI_CORE_EXPORTS")?;
             let sources = assignment(&t, "UI_CORE_REQUIRED_SOURCE")?;
+            // Counts are derived from the tree, never pinned: the export list must be exactly
+            // the set of `#[no_mangle]` functions in native/ui_core/src, without duplicates.
+            let listed = strings(&exports);
+            let listed_set: BTreeSet<_> = listed.iter().cloned().collect();
+            let mut defined = BTreeSet::new();
+            for p in ui_core_export_sources(root)? {
+                defined.extend(no_mangle_functions(&source(root, files, &p)?));
+            }
             check(
-                exports.as_array().is_some_and(|a| a.len() == 73),
-                "73 UI exports",
+                !defined.is_empty() && listed.len() == listed_set.len(),
+                "UI exports listed once each",
             );
+            for name in defined.symmetric_difference(&listed_set) {
+                check(
+                    false,
+                    &format!("UI export list matches #[no_mangle] source: {name}"),
+                );
+            }
             check(
-                sources.as_array().is_some_and(|a| a.len() == 74),
-                "74 required UI sources",
+                listed_set == defined,
+                "UI exports derived from ui_core source",
+            );
+            let required_list = strings(&sources);
+            check(
+                !required_list.is_empty()
+                    && required_list.iter().collect::<BTreeSet<_>>().len() == required_list.len(),
+                "required UI sources listed once each",
             );
             for p in strings(&sources) {
                 let p = format!("native/ui_core/{p}");
@@ -483,7 +542,7 @@ pub fn check(root: &Path, c: &Value, name: &str, files: &Value) -> Result<Value,
             let s = source(root, files, "native/ui_core/README.md")?;
             for p in [
                 "Editor, popup and transcript require native support",
-                "all 56 editor/popup/transcript/content/route/modal/glyph/keymap-policy/cmdbar/text-layout/completion/theme/curve-pass exports",
+                "every export listed in `UI_CORE_EXPORTS`",
                 "invalidates an older source-pinned receipt",
             ] {
                 check(s.contains(p), p)
@@ -506,7 +565,7 @@ pub fn check(root: &Path, c: &Value, name: &str, files: &Value) -> Result<Value,
             let ui = pos("# UI core source qualification")?;
             for marker in [
                 "scripts/source_tools.sh pure-gate",
-                "scripts/check_application_core.py --stage-dev",
+                "scripts/source_tools.sh app-gate --stage-dev",
                 "export NARWHAL_PURE_CORE=",
                 "export NARWHAL_APPLICATION_CORE=",
             ] {
@@ -591,7 +650,7 @@ pub fn check(root: &Path, c: &Value, name: &str, files: &Value) -> Result<Value,
                 check(s.find(m).is_some_and(|i| i < first), m)
             }
             check(
-                s.matches("scripts/check_application_core.py --stage-dev")
+                s.matches("scripts/source_tools.sh app-gate --stage-dev")
                     .count()
                     == 1,
                 "single application core admission",

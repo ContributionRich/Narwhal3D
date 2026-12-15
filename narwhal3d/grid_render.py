@@ -8,9 +8,10 @@ The finite quad clips at the exact legacy bounds (including the outer line
 centers); filtered endpoint coverage is inside those bounds, never an infinite
 screen grid. Hardware clips the quad at the camera near/far planes.
 
-Python is Blender integration and a test-only scalar reference, not a rendering
-fallback. All per-fragment computation lives in GLSL (Rust cannot supply Blender
-GPU derivatives). Importing this module needs no Blender/GPU context.
+Python is thin Blender GPU integration; grid parameter validation, coverage,
+density fade, and ink math live in native/ui_core (Rust). All per-fragment
+computation lives in GLSL (Rust cannot supply Blender GPU derivatives).
+Importing this module needs no Blender/GPU context.
 
 Call draw in POST_VIEW with world-space gpu.matrix state, after scene depth.
 The caller retains the existing rendered-mode / pane visibility policy. Leave
@@ -20,7 +21,10 @@ GPU failures raise to the caller: never silently substitute aliased lines.
 """
 from __future__ import annotations
 
+import ctypes as C
 import math
+
+from . import native_textfield
 
 
 VERTEX_SOURCE = """
@@ -154,26 +158,92 @@ _batches = {}
 CACHE_LIMIT = 16
 
 
-def grid_parameters(settings, line_width=1.0):
-    """Return shader params, or None for hidden/invalid spacing; match grid.py.
+class GridRenderNativeError(RuntimeError):
+    """Raised when narwhal_ui_core grid_render ABI 1 is unavailable or fails."""
 
-    Non-finite / GPU-unrepresentable dimensions are refused rather than sent to
-    the GPU. Callers supply grid.GridSettings (spacing, not minor_spacing).
+
+class _GridRenderInput(C.Structure):
+    _fields_ = [
+        ("spacing", C.c_double),
+        ("line_count", C.c_int64),
+        ("major_every", C.c_int64),
+        ("line_width", C.c_double),
+        ("flags", C.c_uint32),
+        ("reserved", C.c_uint32),
+    ]
+
+
+class _GridRenderParams(C.Structure):
+    _fields_ = [
+        ("spacing", C.c_double),
+        ("line_count", C.c_double),
+        ("major_every", C.c_double),
+        ("line_width", C.c_double),
+    ]
+
+
+_bound_lib = None
+_fn_params = None
+
+
+def _bind_native():
+    global _bound_lib, _fn_params
+    try:
+        lib = native_textfield.library()
+    except RuntimeError as exc:
+        raise GridRenderNativeError("required native UI grid_render ABI 1 is unavailable") from exc
+    if lib is _bound_lib and _fn_params is not None:
+        return _fn_params
+    try:
+        abi = lib.narwhal_ui_grid_render_abi
+        abi.argtypes, abi.restype = [], C.c_uint32
+        if int(abi()) != 1:
+            raise GridRenderNativeError("narwhal_ui_grid_render_abi mismatch")
+        fn = lib.narwhal_ui_grid_render_parameters
+        fn.argtypes = [
+            C.POINTER(_GridRenderInput),
+            C.c_size_t,
+            C.POINTER(_GridRenderParams),
+            C.c_size_t,
+            C.POINTER(C.c_uint32),
+        ]
+        fn.restype = C.c_uint32
+    except GridRenderNativeError:
+        raise
+    except (AttributeError, OSError) as exc:
+        raise GridRenderNativeError("narwhal_ui_core missing grid_render ABI 1 exports") from exc
+    _bound_lib = lib
+    _fn_params = fn
+    return fn
+
+
+def grid_parameters(settings, line_width=1.0):
+    """Return shader params via native/ui_core, or None for hidden/invalid spacing.
+
+    Fail-closed: raises GridRenderNativeError if narwhal_ui_core is missing/stale.
     """
-    if not settings.show_grid and not settings.show_axes:
-        return None
-    step = float(settings.spacing)
-    if not math.isfinite(step) or step <= 0.0:
-        return None
-    n = max(1, int(settings.line_count))
-    every = max(1, int(settings.major_every))
-    width = float(line_width)
-    if not math.isfinite(width) or width <= 0.0:
+    fn = _bind_native()
+    flags = (1 if settings.show_grid else 0) | (2 if settings.show_axes else 0)
+    req = _GridRenderInput(
+        float(settings.spacing),
+        int(settings.line_count),
+        int(settings.major_every),
+        float(line_width),
+        flags,
+        0,
+    )
+    out = _GridRenderParams()
+    visible = C.c_uint32(0)
+    status = int(fn(C.byref(req), C.sizeof(req), C.byref(out), C.sizeof(out), C.byref(visible)))
+    if status == 0:
+        if not visible.value:
+            return None
+        return out.spacing, out.line_count, out.major_every, out.line_width
+    if status == 2:
         raise ValueError('line_width must be finite and positive')
-    extent = step * n
-    if not 1e-30 <= step <= extent <= 1e30 or every > 1e30:
+    if status == 3:
         raise ValueError('grid dimensions exceed the supported GPU float range')
-    return step, float(n), float(every), width
+    raise GridRenderNativeError(f'narwhal_ui_grid_render_parameters failed (status={status})')
 
 
 def quad_data(plane, extent):
@@ -304,86 +374,3 @@ def draw(plane, settings, region, rv3d, see_through=False, *,
         metrics.update(submitted=True, reason='drawn', extent=extent, vertices=4,
                        triangles=2, cache_hit=hit, blend=blend, depth_test=depth)
     return True
-
-
-# Test-only mathematical oracle. draw never calls these per-sample routines.
-def interval_coverage(center, footprint, lo, hi):
-    footprint = max(abs(footprint), 1e-8)
-    a = max(center - 0.5 * footprint, lo)
-    b = min(center + 0.5 * footprint, hi)
-    return max(0.0, min(1.0, (b - a) / footprint))
-
-
-def density_fade(footprint, period):
-    t = max(0.0, min(1.0, (abs(footprint) / period - 0.25) / 0.25))
-    return 1.0 - t * t * (3.0 - 2.0 * t)
-
-
-def lattice_coverage(x, footprint, half_width, period, last_line):
-    """Box-integrated finite periodic strokes, excluding the zero stroke."""
-    footprint = max(abs(footprint), 1e-8)
-    def integral(value):
-        cell = math.floor(value / period + 0.5)
-        return cell * (2.0 * half_width) + max(
-            0.0, min(2.0 * half_width, value - cell * period + half_width))
-    lo = max(x - 0.5 * footprint, -last_line - half_width)
-    hi = min(x + 0.5 * footprint, last_line + half_width)
-    covered = max(0.0, integral(hi) - integral(lo)) / footprint
-    zero = interval_coverage(x, footprint, -half_width, half_width)
-    return max(0.0, min(1.0, covered - zero))
-
-
-def reference_coverage(uv, duv_dx, duv_dy, settings, line_width=1.0):
-    """CPU reference: minor, major, xaxis, yaxis coverage in world plane units.
-
-    Derivatives are analytic screen-space UV derivatives, NOT camera distance.
-    The production shader obtains them with fwidth/dFdx/dFdy.
-    """
-    params = grid_parameters(settings, line_width)
-    if params is None:
-        return (0.0,) * 4
-    step, n, every, width = params
-    if any(abs(c) > step * n for c in uv):
-        return (0.0,) * 4
-    q = tuple(c / step for c in uv)
-    footprint = tuple(max((abs(a) + abs(b)) / step, 1e-8)
-                      for a, b in zip(duv_dx, duv_dy))
-    pixel = tuple(max(math.hypot(a, b) / step, 1e-8)
-                  for a, b in zip(duv_dx, duv_dy))
-    minor, major = [], []
-    for x, f, p in zip(q, footprint, pixel):
-        half = min(0.5 * width * p, 0.25)
-        all_lines = lattice_coverage(x, f, half, 1.0, n)
-        last = math.floor(n / every) * every
-        excluded = lattice_coverage(x, f, half, every, last)
-        major_half = min(0.5 * width * p, 0.25 * every)
-        majors = lattice_coverage(x, f, major_half, every, last)
-        minor.append(max(0.0, all_lines - excluded) * density_fade(f, 1.0))
-        major.append(majors * density_fade(f, every))
-    u_line, v_line = (interval_coverage(x, f, -0.5 * width * p, 0.5 * width * p)
-                      for x, f, p in zip(q, footprint, pixel))
-    pos_u, pos_v = (interval_coverage(x, f, 0.0, n) for x, f in zip(q, footprint))
-    neg_u, neg_v = (interval_coverage(x, f, -n, 0.0) for x, f in zip(q, footprint))
-    origin = 1.0 - (1.0 - v_line * (neg_u + (0.0 if settings.show_axes else pos_u))) * (
-        1.0 - u_line * (neg_v + (0.0 if settings.show_axes else pos_v)))
-    return ((1.0 - (1.0 - minor[0]) * (1.0 - minor[1])) if settings.show_grid else 0.0,
-            (1.0 - (1.0 - major[0]) * (1.0 - major[1]) * (1.0 - origin))
-            if settings.show_grid else 0.0,
-            v_line * pos_u if settings.show_axes else 0.0,
-            u_line * pos_v if settings.show_axes else 0.0)
-
-
-def reference_ink(line, background, coverage, blend, srgb_target=False):
-    """RGB shader output reference; byte inputs, RGB coverage, opaque alpha."""
-    def target(c):
-        if not srgb_target:
-            return c
-        return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
-    fg = tuple(target(c) for c in _rgb01(line))
-    bg = tuple(target(c) for c in _rgb01(background))
-    if blend == 'MULTIPLY':
-        return tuple(1.0 + coverage * (min(1.0, c / max(b, 1e-20)) - 1.0)
-                     for c, b in zip(fg, bg))
-    if blend == 'ADDITIVE':
-        return tuple(coverage * max(0.0, c - b) for c, b in zip(fg, bg))
-    raise ValueError('grid blend must be MULTIPLY or ADDITIVE')

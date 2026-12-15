@@ -6,6 +6,7 @@ uses all remaining live width so resizing the dock expands useful content rather
 scaling icons. Unsupported controls are omitted instead of being drawn as dead chrome.
 """
 
+from . import native_layers_panel as _layers_panel
 from . import toolbars
 from .object_properties import (
     ObjectProperties, aggregate, aggregate_capabilities, MIXED, UNAVAILABLE,
@@ -230,98 +231,47 @@ NARROW_COL_W = 20
 COLUMNS = ("Name", "Current", "Color", "On", "Lock", "Menu")
 
 
-def name_column_width(width=None, count=len(COLUMNS)):
-    """Responsive Name-column width; measured width at the default panel size.
+def _layers_metrics(count=len(COLUMNS), row_h=None, search_h=None, pad=None):
+    return _layers_panel.make_metrics(
+        HEADER_H, ROW_H if row_h is None else row_h, NAME_COL_W, NARROW_COL_W,
+        SEARCH_H if search_h is None else search_h, SEARCH_PAD if pad is None else pad,
+        count,
+    )
 
-    the reference CAD application's compact state columns remain fixed while the descriptive Layer/Name
-    column consumes additional dock width. ``None`` preserves the measured default.
-    """
-    if width is None:
-        return NAME_COL_W
-    fixed = max(0, int(count) - 1) * NARROW_COL_W
-    return max(NAME_COL_W, float(width) - fixed)
+
+def name_column_width(width=None, count=len(COLUMNS)):
+    """Responsive Name-column width via Rust ui_core."""
+    return _layers_panel.name_column_width(width, count, _layers_metrics(count))
 
 
 def column_x(index, width=None, count=len(COLUMNS)):
     """``(x0, x1)`` of column `index` within the list, 0 = Name."""
-    name_w = name_column_width(width, count)
-    if index <= 0:
-        return (0, name_w)
-    x0 = name_w + (index - 1) * NARROW_COL_W
-    return (x0, x0 + NARROW_COL_W)
+    return _layers_panel.column_x(index, width, count, _layers_metrics(count))
 
 
 def column_dividers(count=len(COLUMNS), width=None):
-    """Divider positions; measured at default width and responsive when widened."""
-    return [column_x(i, width, count)[0] for i in range(1, count)]
+    """Divider positions via Rust ui_core."""
+    return _layers_panel.column_dividers(count, width, _layers_metrics(count))
 
 
 def list_layout(body, n_rows):
-    """Lay the Layers list out inside the panel's `body` box.
-
-    `body` is :func:`layout`'s ``body`` entry, in REGION coordinates (y upward).
-    Returns a dict:
-
-    ``header``
-        the column-header row, along the top of the body.
-    ``rows``
-        one ``(x0, y0, x1, y1)`` per layer, TOP-DOWN -- shorter than `n_rows` when
-        the panel is too short, because the band is painted at whatever height
-        Blender gave it.
-    ``dividers``
-        ``[(x, y0, y1)]`` for the vertical column rules, spanning header + rows.
-    ``list``
-        the whole white list area (header + rows), so the draw can paint one
-        background rather than per-row.
-    """
-    bx0, by0, bx1, by1 = body
-    width = max(0, bx1 - bx0)
-    header_h = min(HEADER_H, max(0, by1 - by0))
-    header = (bx0, by1 - header_h, bx1, by1)
-
-    rows = []
-    top = by1 - header_h
-    for i in range(max(0, int(n_rows))):
-        y1 = top - i * ROW_H
-        y0 = y1 - ROW_H
-        if y0 < by0:
-            break
-        rows.append((bx0, y0, bx1, y1))
-
-    bottom = rows[-1][1] if rows else header[1]
-    dividers = [(bx0 + x, bottom, by1) for x in column_dividers(width=width)
-                if x < width]
-    return {"header": header, "rows": rows, "dividers": dividers,
-            "list": (bx0, bottom, bx1, by1)}
+    """Lay the Layers list out inside the panel's `body` box via Rust ui_core."""
+    return _layers_panel.list_layout(body, n_rows, _layers_metrics())
 
 
 def cell(row_box, index):
     """``(x0, y0, x1, y1)`` of one column's cell inside a row box."""
-    rx0, ry0, rx1, ry1 = row_box
-    cx0, cx1 = column_x(index, max(0, rx1 - rx0))
-    return (rx0 + cx0, ry0, min(rx0 + cx1, rx1), ry1)
+    return _layers_panel.cell(row_box, index, len(COLUMNS), _layers_metrics())
 
 
 def hit_row(x, y, rows):
     """Index of the row containing ``(x, y)``, or None."""
-    for i, (x0, y0, x1, y1) in enumerate(rows):
-        if x0 <= x < x1 and y0 <= y < y1:
-            return i
-    return None
+    return _layers_panel.hit_row(x, y, rows, _layers_metrics())
 
 
 def hit_column(x, row_box):
-    """Index into :data:`COLUMNS` for a point's x within a row, or None.
-
-    Returns None past the last column rather than clamping to it, so a click in the
-    clipped remainder of the list does nothing instead of toggling Material.
-    """
-    rx0 = row_box[0]
-    for i in range(len(COLUMNS)):
-        cx0, cx1 = column_x(i, max(0, row_box[2] - rx0))
-        if rx0 + cx0 <= x < rx0 + cx1:
-            return i
-    return None
+    """Index into :data:`COLUMNS` for a point's x within a row, or None."""
+    return _layers_panel.hit_column(x, row_box, _layers_metrics())
 
 
 # The Layers panel's furniture above the list (UI design): "+" and "..." on the title
@@ -343,75 +293,27 @@ def title_buttons(title_box, size=None, pad=None):
 
 
 def layers_layout(body, n_rows, search_h=None, pad=None):
-    """Split the Layers body: a search field along the top, the list below it.
-
-    Returns :func:`list_layout`'s dict plus ``search``. With no room for the field the
-    list keeps the whole body and ``search`` is None.
-    """
-    search_h = SEARCH_H if search_h is None else search_h
-    pad = SEARCH_PAD if pad is None else pad
-    bx0, by0, bx1, by1 = body
-    if by1 - by0 < search_h + 2 * pad + HEADER_H:
-        out = list_layout(body, n_rows)
-        out["search"] = None
-        return out
-    search = (bx0 + pad, by1 - pad - search_h, bx1 - pad, by1 - pad)
-    out = list_layout((bx0, by0, bx1, search[1] - pad), n_rows)
-    out["search"] = search
-    return out
+    """Split the Layers body into search field + list via Rust ui_core."""
+    return _layers_panel.layers_layout(
+        body, n_rows, _layers_metrics(search_h=search_h, pad=pad),
+    )
 
 
 def layers_scroll_layout(body, indices, offset=0.0, *, row_h=None, search_h=None, pad=None):
-    """OURS: opt-in Layers scrolling; ``indices`` are original document indices.
-
-    Pure Python UI glue around the existing search/header furniture. Accepts
-    :func:`filter_layer_indices`' result (or ``range(n_layers)``), in display order.
-    Returns ``search``, ``header``, ``list`` background, ``dividers`` plus the
-    scroll contract: ``viewport``, indexed full-size ``cells``, clipped
-    ``hit_cells``, bounded pixel ``offset``/``max_offset``, ``content_extent`` and
-    ``total``. The row viewport excludes the stationary search and column header.
-    Draw cells under its scissor; use :func:`layers_scroll_hit` for row/column hits.
-    Positive offset reveals later rows. ``row_h`` defaults to the current ROW_H
-    (26 logical pixels); lengths must share the body's coordinate space.
-    Legacy :func:`layers_layout` and its unindexed ``rows`` remain unchanged.
-    """
-    row_h = ROW_H if row_h is None else float(row_h)
-    if row_h <= 0:
-        raise ValueError("layer row height must be positive")
-    indices = tuple(indices)
-    furniture = layers_layout(body, 0, search_h=search_h, pad=pad)
-    header = furniture["header"]
-    viewport = (body[0], body[1], body[2], header[1])
-    extent = len(indices) * row_h
-    offset, maximum = toolbars.bounded_scroll_offset(offset, extent, viewport[3] - viewport[1])
-    cells = ((index, body[0], header[1] - (slot + 1) * row_h + offset,
-              body[2], header[1] - slot * row_h + offset)
-             for slot, index in enumerate(indices))
-    out = toolbars.scroll_cells(viewport, cells)
-    width = max(0, body[2] - body[0])
-    out.update(search=furniture["search"], header=header,
-               list=(body[0], body[1], body[2], header[3]),
-               dividers=[(body[0] + x, body[1], header[3])
-                         for x in column_dividers(width=width) if x < width],
-               offset=offset, max_offset=maximum, content_extent=extent, total=len(indices))
-    return out
+    """Fixed-row Layers scroll layout via Rust ui_core."""
+    return _layers_panel.layers_scroll_layout(
+        body, indices, offset, _layers_metrics(row_h=row_h, search_h=search_h, pad=pad),
+    )
 
 
 def layers_scroll_hit(x, y, layout):
     """Return ``(original_layer_index, column_index)`` from recorded row boxes."""
-    index = toolbars.hit_scroll(x, y, layout)
-    if index is None:
-        return None
-    row = next(entry[1:] for entry in layout["cells"] if entry[0] == index)
-    column = hit_column(x, row)
-    return (index, column) if column is not None else None
+    return _layers_panel.layers_scroll_hit(x, y, layout, _layers_metrics())
 
 
 def filter_layer_indices(names, query):
-    """Indices of `names` containing `query`, case-insensitively; all of them when the
-    query is blank. Order is preserved, so the tree's order survives filtering."""
-    q = (query or "").strip().casefold()
-    return [i for i, n in enumerate(names) if not q or q in (n or "").casefold()]
+    """Indices of `names` containing `query`, case-insensitively via Rust ui_core."""
+    return _layers_panel.filter_layer_indices(names, query)
 
 
 # ---------------------------------------------------------------------------

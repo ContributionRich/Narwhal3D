@@ -131,27 +131,125 @@ wrapper type and the recipe tree. Python holds only handles and a decoded-shape 
 a changed object (Move, Rotate, edit) always gets a NEW key, never a rewritten entry. A
 document object (16-byte UUID) is bound to the handle its geometry names, in the same store.
 
-**Undo/Redo.** Each Undo record payload carries an O(1) copy-on-write capture of the
-entries and bindings. Since this slice the **native history owns that capture**
-(`attach_masters`, see `native/application_core/HISTORY.md`): the payload's registration
-in `native_history.py` transfers ownership and detaches the Python release, and Rust
-releases the capture when the payload retires (drop, garbage, close). A restore takes the
-target payload's capture and reinstates the exact entries and bindings, so Undo/Redo
-never depends on the Python cache or on the live entry still existing. One Undo history.
+**Undo/Redo.** Each Undo record payload owns an O(1) copy-on-write capture of the
+entries and bindings, taken by the native history itself when the payload is registered
+(`take_masters`, see `native/application_core/HISTORY.md`); no host ever holds a capture
+handle. A pre-command baseline that becomes a record's `before` only after the command
+ran (a failed publication keeping an external edit) carries its command's rollback scope
+(`NarwhalModel.baseline`), and the history adopts a copy of that scope's capture: the
+baseline's state, never the state at record time. Rust releases the capture when the
+payload retires (drop, garbage, close). A restore takes the target payload's capture and
+reinstates the exact entries and bindings, so Undo/Redo never depends on the Python cache
+or on the live entry still existing. A snapshot no history registered has no master route
+and its restore is refused by name (`masters_not_history_owned`). One Undo history.
 
 **Save/reload (audit gate 6).** Saving writes each solid's recipe tree; reload rebuilds the
 master in OCCT from it (`narwhal_document.commit_masters`), registers a fresh key and binds
 the object. Nothing process-local is trusted across a reload.
 
-**What Python keeps (glue only).** Taking the capture at a record boundary
-(`_snapshot_document`), naming which keys/objects a restore touches, decoding bytes into a
-shape for OCCT calls, and the rhino3dm proxy. Remaining for the full switch:
-1. restore driven by the history itself (`restore_masters` on prepare/commit nav, binary
-   key/object lists, not JSON) instead of the Python handle call;
-2. captures taken in Rust at `capture`/`prepare_nav`, removing `MasterStoreSnapshot`;
-3. rollback values (registry rollback, not history payloads) owned natively too;
-4. object bindings driven by native document edits (S5), not `model.py` table hooks;
+**What Python keeps (glue only).** Naming which payload or rollback scope a capture
+comes from, naming which keys/objects a restore touches, decoding bytes into a shape for
+OCCT calls, and the rhino3dm proxy. Remaining for the full switch:
+1. DONE: restore driven by the history itself (`narwhal_history_restore_masters_v1`,
+   by payload, binary key/object lists, not JSON); an adopted capture has no other
+   restore route, and a refusal raises by name;
+2. DONE: captures taken in Rust (`take_masters`) when a payload registers;
+   `MasterStoreSnapshot` and the handle restore ABI (`narwhal_master_store_snapshot_v1`,
+   `restore_v1`, `restore_objects_v1`, `release_v1`) are removed. The six publication
+   baselines that may become a record's `before` late (guarded add, Boolean, Join, Cap,
+   Sweep1 alignment and Freeform) carry their rollback scope; a closed scope
+   (`masters_rollback_closed`) or a re-registered retired snapshot
+   (`masters_capture_retired`) is refused by name. Proven byte-identical (SHA256) per
+   state across Boolean, Move, Fillet, Undo x3, Redo x3 and the failing-command chain
+   (`spike/test_native_master_store.py`);
+3. DONE: command rollback owned natively. A failed command (paste/fragment, library
+   insert, Point, native edits, CurveThroughPolyline, Project) and every registry
+   rollback value (`master_registry_snapshot`) take a scoped rollback token
+   (`narwhal_master_rollback_take/restore/release_v1`): application_core owns the
+   capture, `model.restore(snap, rollback)` restores only from it, and Rust frees it
+   when the scope closes; closing a scope also frees every scope opened inside it, so
+   a leaked nested token never waits on Python garbage collection. A history adopts
+   only a COPY of an open scope's capture (step 2), never the token itself, and a
+   history release never frees one (13);
+4. IN PROGRESS (slices 1 and 2 done): object bindings derived natively from document
+   publications, not `model.py` table hooks. Design and slices below (*Step 4: bindings
+   follow native document edits*);
 5. then retire the Python capture/restore glue and its mutants, with Windows qualification.
+
+### Step 4: bindings follow native document edits
+
+**Before step 4.** The object -> master table lived in application_core, but Python
+WROTE it: `model.py` hooked rhino3dm's table `Add`/`Delete`, rebound in-place edits when a
+snapshot re-copied an object, reconciled removals at each snapshot, projected native
+adapter edits, and claimed the whole table on a document switch, with `live`/`ever` sets
+saying which UUIDs it had touched.
+
+**Rule.** A binding is a function of the document: object O is bound to handle `(k, g)`
+exactly when O is in the document and its geometry names live key `k` at generation `g`
+(a key that is not live, or no key, means unbound -- never a guessed handle).
+
+**Witness v2 (`NWIDX02`).** Each index row carries the id, the name and the master key the
+geometry names (the `Narwhal3D:KernelShape` user string, up to 256 ASCII bytes, empty for
+none). The observer (`index`, and `masters(file, ids)` for named objects) and the native
+adapter produce it byte-identically; the key is read through the user-string userdata by
+UUID and matched RTTI, case-insensitively; an inadmissible key refuses the observation by
+name. `NWIDX01` has no producer left and is refused by name
+(`observation_index_v1_retired`).
+
+**Who derives.** application_core, from the binding holder's publications:
+
+| publication | effect | slice |
+|---|---|---|
+| registry `index` (native adapter edits, `sync`) | every row binds from its key; every bound object it does not list unbinds | 1 (removals), 2 (keys) |
+| registry `masters` with `ids` (table Add/Delete: add, replace, paste, insert, delete) | the named rows bind; a named id the witness does not list unbinds; an unnamed row is refused (`unrequested_master_row`) | 2 |
+| registry `masters` with `complete` (each snapshot, a claim) | as `index`, without touching registry rows or revision | 2 |
+| `set_binding_owner` to another owner / owner closed | the bindings start from none | 2 |
+| Undo/Redo | the history restores the payload capture's bindings | 3 |
+
+**Who drives the bindings.** Exactly one registry owner, the published document's
+(`narwhal_master_store_binding_owner_v1`, named when a model claims the bindings). A
+library or import candidate shares the document's UUIDs: its publications never touch the
+bindings. Only the process registry (`Registry::process`) drives the store. When the
+owning model is collected its registry owner closes and its bindings drop natively.
+
+**What Python keeps.** Naming the document model, and WHEN to publish: one call per table
+Add/Delete (so a new master is pinned at once), one per snapshot, one per claim. It reads
+no key and writes no binding: `_bind`, `_unbind`, `_bind_added`, `_unbind_deleted`, the
+`_entry` rebind, the snapshot stale-unbind loop, `live`, `_claim_bindings`, the owner GC
+callback and the kernel's `bind_object`/`unbind_object`/`copy_object_master` are deleted.
+The `ever` set remains for the Undo restore's object list (slice 3).
+
+**Refusals.** A publication whose bindings cannot reach the store invalidates the owner and
+is refused by name (`master_bindings_unavailable`). No fallback writes a binding from
+Python. One Undo history: captures still come from the history (step 2). The slice-1
+check that a native adapter edit names no master (`native_edit_master_not_native`) is
+retired: the adapter's own publication now binds whatever its rows name, which
+`test_native_add_binds_from_the_published_witness` proves (red when the decoder drops
+the key, or when the adapter's index omits it).
+
+**Proof (slices 1-2).** Box, Cylinder, BooleanDifference, Move, FilletEdge, Copy, native
+Delete, Paste, Undo x6 and Redo x6 visit SHA256-identical masters with every object bound
+to exactly its own master (`spike/test_native_master_store.py`); audit gates 5 and 6
+green; Rust, observer, adapter and Python mutants red.
+
+**Staging the v2 observer (gate).** The observer is receipt-pinned, so a gate stages it
+only through qualification, from the same commit as the application core:
+1. build the application core and place it at
+   `artifacts/application-core/linux-x86_64/libnarwhal_application_core.so`;
+2. `scripts/check_document_observer.py --mutations --stage-dev` (PIC openNURBS build,
+   observation checker, `qualify.py` with its mutations, loader and registry checks; it
+   stages `artifacts/document-observer/linux-x86_64/{_narwhal_document_observer.so,
+   build.json}`);
+3. `native/document_observer/qualify_lifetime.py --receipt <staged build.json> --library
+   <staged .so> ... --stage-dev` (as `run_tests.sh` does), which adds the
+   `master_lifetime` proof; without it master lifetime stays unqualified and its suites
+   skip or refuse;
+4. rebuild the native document adapter from the same commit (`build.sh`, the three
+   `--fault` builds) and run `test_adapter.py --observer <staged .so>` and `mutate.sh`.
+The core, observer and adapter must all be v2: a v1 index anywhere is refused.
+
+**Next slice.** (3) the history restores bindings for the objects its registry restore
+touched, retiring `ever` and the restore's Python object list.
 
 ## S5 (later)
 
