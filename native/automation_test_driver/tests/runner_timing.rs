@@ -354,12 +354,12 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and g32-bh: + typed object sets Blender suite.
 // and g32-perf2: + native_master_ref recipes suite.
 const REVIEWED_DISPATCH_SHA: &str =
-    "b8e19ba5ec20120a1d20129acb0ccbb8a0062f634a37df99344c4ab6779c71fa";
+    "84a7fad374088a1b19d4968368f50bb787d21cd15a5cf8335ffcfbee5c83ffc0";
 // g32-rect: + Rectangle (#415/#320) Blender host suite with EdgeMidpoint/AroundCurve native.
 // g32-prupd: + native Line UI-state suite (#620/#219).
 // g32-perf: + save-after-open reuse, save preview framing, drag redraw scope suites,
-// and native_master_ref recipes with every older save.
-const REVIEWED_ADDITIONS: [&str; 126] = [
+// and native_master_ref recipes with every older save; g32-perf2: + #160 first-move guard.
+const REVIEWED_ADDITIONS: [&str; 127] = [
     r#"run "Rust CAD boundary-wire patcher compilation" rustc +1.95.0 --edition=2024 --test \
     blender_patches/boundary_wire_patcher.rs -o "$HOST_CORE_TEST_DIR/boundary-patcher"
 "#,
@@ -512,6 +512,9 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
     spike/test_save_preview_framing.py
 "#,
     r#"    spike/test_drag_redraw_scope.py
+"#,
+    // g32-perf2: #160 first grip-drag move regression guard.
+    r#"    spike/test_grip_drag_first_move.py
 "#,
     // g32-bh: BH-0003 typed object sets Blender suite.
     r#"    spike/test_typed_object_sets.py
