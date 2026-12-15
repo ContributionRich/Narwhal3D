@@ -1037,6 +1037,7 @@ BLENDER_SUITES=(
     spike/test_gumball_alt_copy_perf.py
     spike/test_drag_redraw_scope.py
     spike/test_drag_grip_cache.py
+    spike/test_drag_undo_precapture.py
     spike/test_gumball_align_object_ui.py
     spike/test_extrude_mixed_profiles.py
     spike/test_bug102_live.py
