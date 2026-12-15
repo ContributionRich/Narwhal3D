@@ -47,8 +47,6 @@ def _library_path() -> Path:
     name = (
         "narwhal_pure_core.dll"
         if sys.platform == "win32"
-        else "libnarwhal_pure_core.dylib"
-        if sys.platform == "darwin"
         else "libnarwhal_pure_core.so"
     )
     return Path(__file__).resolve().parent / "native" / name

@@ -133,11 +133,6 @@ def resource_menu_names():
     return tuple(plain_label(label) for label, _rows in resource_data.MENUS)
 
 
-def resource_menu_labels_verbatim():
-    """Return stored top-level labels; retained for shell compatibility."""
-    return tuple(label for label, _rows in resource_data.MENUS)
-
-
 def join_key(label):
     """Return a punctuation-free, case-folded key for a label or option."""
     text = plain_label(label or "").replace("...", "")

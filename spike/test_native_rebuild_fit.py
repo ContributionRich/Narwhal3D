@@ -25,7 +25,7 @@ import rhino3dm as r3
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LIBRARY = os.environ.get("NARWHAL_PURE_CORE", os.path.join(
     ROOT, "narwhal3d", "native", {
-        "win32": "narwhal_pure_core.dll", "darwin": "libnarwhal_pure_core.dylib"
+        "win32": "narwhal_pure_core.dll"
     }.get(sys.platform, "libnarwhal_pure_core.so")))
 FIXTURE = os.path.join(ROOT, "native", "pure_core", "tests", "fixtures", "rebuild_e2e.txt")
 PROVENANCE = "spike/rebuild_reference.py"

@@ -372,15 +372,26 @@ fn arc_options_invalid_retry_enter_escape_and_tangent_handoff() {
     let (s, _) = Session::new(CommandId::Arc, 1, &ctx);
 
     // Toggle options and value option.
+    // BH-0004: Deformable is refused by name and stays No (never confirmed as applied).
     let (s, r) = feed_text(s, 1, 1, "Deformable", &ctx);
-    assert_eq!(r.message, "Deformable=Yes");
-    assert!(r.prompt.contains("Deformable=Yes"));
+    assert_eq!(
+        r.message,
+        "Arc: the Deformable option is not implemented yet"
+    );
+    assert!(r.prompt.contains("Deformable=No"));
+    // The direction toggles are mutually exclusive.
     let (s, r) = feed_text(s, 2, 1, "Counterclockwise", &ctx);
     assert_eq!(r.message, "Counterclockwise=Yes");
     let (s, r) = feed_text(s, 3, 1, "Clockwise", &ctx);
     assert_eq!(r.message, "Clockwise=Yes");
+    assert!(r.prompt.contains("Counterclockwise=No"), "{:?}", r.prompt);
+    assert!(r.prompt.contains("Clockwise=Yes"), "{:?}", r.prompt);
+    // Radius belongs to Tangent: stored for the hand-off, and the reply says so.
     let (s, r) = feed_text(s, 4, 1, "Radius=5", &ctx);
-    assert_eq!(r.message, "Radius=5");
+    assert_eq!(
+        r.message,
+        "Radius=5 (used by Tangent; choose Tangent to draw a tangent arc)"
+    );
     assert!(r.prompt.contains("Radius=5"));
     let (s, r) = feed_text(s, 5, 1, "Radius", &ctx);
     assert_eq!(r.prompt, "Radius:");
@@ -575,4 +586,64 @@ fn arc_c_abi_preview_points_and_effect_points() {
 
     assert_eq!(nc_session_destroy(handle), OK);
     assert_eq!(nc_session_destroy(c2.session), OK);
+}
+
+/// BH-0004: `Clockwise` reverses the Center flow's sweep, for a typed angle and for a
+/// picked end point. Expected points are closed-form, centre (1,1,0), radius 3.
+#[test]
+fn arc_center_clockwise_reverses_the_sweep() {
+    let ctx = Context::default();
+    let h = 3.0 * FRAC_1_SQRT_2;
+
+    // Typed 90 with Clockwise: (4,1) -> (1,-2) through the lower-right quadrant.
+    let (s, _) = Session::new(CommandId::Arc, 1, &ctx);
+    let (s, r) = feed_text(s, 1, 1, "Clockwise", &ctx);
+    assert_eq!(r.message, "Clockwise=Yes");
+    let (s, _) = feed_text(s, 2, 1, "1,1,0", &ctx);
+    let (s, _) = feed_text(s, 3, 1, "4,1,0", &ctx);
+    let (_, r) = feed_text(s, 4, 1, "90", &ctx);
+    let Payload::CreateArc(start, mid, end) = r.effect.unwrap().payload else {
+        panic!("expected CreateArc");
+    };
+    approx_pt(start, [4.0, 1.0, 0.0], 1e-12, "cw typed start");
+    approx_pt(mid, [1.0 + h, 1.0 - h, 0.0], 1e-12, "cw typed mid");
+    approx_pt(end, [1.0, -2.0, 0.0], 1e-12, "cw typed end");
+
+    // Picked end at 90 deg CCW with Clockwise: the 270 deg clockwise way round,
+    // whose midpoint (at -135 deg) is (1-h, 1-h).
+    let (s, _) = Session::new(CommandId::Arc, 1, &ctx);
+    let (s, _) = feed_text(s, 1, 1, "Clockwise", &ctx);
+    let (s, _) = s.feed(2, 1, Input::Point([1.0, 1.0, 0.0]), &ctx).unwrap();
+    let (s, _) = s.feed(3, 1, Input::Point([4.0, 1.0, 0.0]), &ctx).unwrap();
+    let (_, r) = s.feed(4, 1, Input::Point([1.0, 5.0, 0.0]), &ctx).unwrap();
+    let Payload::CreateArc(start, mid, end) = r.effect.unwrap().payload else {
+        panic!("expected CreateArc");
+    };
+    approx_pt(start, [4.0, 1.0, 0.0], 1e-12, "cw picked start");
+    approx_pt(mid, [1.0 - h, 1.0 - h, 0.0], 1e-12, "cw picked mid");
+    approx_pt(end, [1.0, 4.0, 0.0], 1e-12, "cw picked end");
+
+    // Counterclockwise after Clockwise restores the default CCW quarter.
+    let (s, _) = Session::new(CommandId::Arc, 1, &ctx);
+    let (s, _) = feed_text(s, 1, 1, "Clockwise", &ctx);
+    let (s, r) = feed_text(s, 2, 1, "Counterclockwise", &ctx);
+    assert!(r.prompt.contains("Clockwise=No"), "{:?}", r.prompt);
+    let (s, _) = feed_text(s, 3, 1, "1,1,0", &ctx);
+    let (s, _) = feed_text(s, 4, 1, "4,1,0", &ctx);
+    let (_, r) = feed_text(s, 5, 1, "90", &ctx);
+    let Payload::CreateArc(_, mid, end) = r.effect.unwrap().payload else {
+        panic!("expected CreateArc");
+    };
+    approx_pt(mid, [1.0 + h, 1.0 + h, 0.0], 1e-12, "ccw mid");
+    approx_pt(end, [1.0, 4.0, 0.0], 1e-12, "ccw end");
+
+    // In a point-defined flow the toggle is refused by name and stays No.
+    let (s, _) = Session::new(CommandId::Arc, 1, &ctx);
+    let (s, _) = feed_text(s, 1, 1, "StartPoint", &ctx);
+    let (_, r) = feed_text(s, 2, 1, "Clockwise", &ctx);
+    assert_eq!(
+        r.message,
+        "Arc: Clockwise applies to the Center flow; this flow's direction is set by its points"
+    );
+    assert!(r.prompt.contains("Clockwise=No"), "{:?}", r.prompt);
 }

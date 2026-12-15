@@ -202,22 +202,32 @@ name. `NWIDX01` has no producer left and is refused by name
 |---|---|---|
 | registry `index` (native adapter edits, `sync`) | every row binds from its key; every bound object it does not list unbinds | 1 (removals), 2 (keys) |
 | registry `masters` with `ids` (table Add/Delete: add, replace, paste, insert, delete) | the named rows bind; a named id the witness does not list unbinds; an unnamed row is refused (`unrequested_master_row`) | 2 |
-| registry `masters` with `complete` (each snapshot, a claim) | as `index`, without touching registry rows or revision | 2 |
-| `set_binding_owner` to another owner / owner closed | the bindings start from none | 2 |
+| registry `masters` with `complete` (each snapshot) / `claim_masters` | as `index`, without touching registry rows or revision | 2, step 5 |
+| a claim by another owner / owner closed | the bindings start from none | 2, step 5 |
 | Undo/Redo | the history restores the payload capture's bindings | 3 |
 
-**Who drives the bindings.** Exactly one registry owner, the published document's
-(`narwhal_master_store_binding_owner_v1`, named when a model claims the bindings). A
-library or import candidate shares the document's UUIDs: its publications never touch the
-bindings. Only the process registry (`Registry::process`) drives the store. When the
-owning model is collected its registry owner closes and its bindings drop natively.
+**Who drives the bindings.** Exactly one registry owner, and application_core decides
+which (step 5). The host names the published document with the registry op
+`designate_document` whenever the application state's model is set (owner 0: a published
+document without a registry). Then only that owner may claim. With no application state
+(headless tools and suites), the most recently edited document claims; the test
+`claim_masters_enforces_the_published_document_and_headless_rules` pins that rule.
+`binding_role` answers `owner`, `claim` or `other`, and `claim_masters` is the claim plus
+the document's complete NWIDX02 witness in one request (an empty witness claims without
+publishing). A library or import candidate shares the document's UUIDs and is `other`, so
+its claims change nothing. Only the process registry (`Registry::process`) drives the
+store. When the owning model is collected its registry owner closes and its bindings drop
+natively; a closed published document leaves no document that may claim.
 
-**What Python keeps.** Naming the document model, and WHEN to publish: one call per table
-Add/Delete (so a new master is pinned at once), one per snapshot, one per claim. It reads
+**What Python keeps.** Naming the published model (`designate_document`), and WHEN to
+publish: one call per table Add/Delete (so a new master is pinned at once), one claim per
+snapshot, File > Open/New and committed reload. It reads
 no key and writes no binding: `_bind`, `_unbind`, `_bind_added`, `_unbind_deleted`, the
 `_entry` rebind, the snapshot stale-unbind loop, `live`, `_claim_bindings`, the owner GC
 callback and the kernel's `bind_object`/`unbind_object`/`copy_object_master` are deleted.
-The `ever` set remains for the Undo restore's object list (slice 3).
+The `ever` set that fed the Undo restore's object list is deleted too (slice 3), and so
+are the owner weakref `_BINDINGS`, `NarwhalModel.rebind_object_masters` and the kernel's
+`set_binding_owner` (step 5).
 
 **Refusals.** A publication whose bindings cannot reach the store invalidates the owner and
 is refused by name (`master_bindings_unavailable`). No fallback writes a binding from
@@ -248,8 +258,42 @@ only through qualification, from the same commit as the application core:
    `--fault` builds) and run `test_adapter.py --observer <staged .so>` and `mutate.sh`.
 The core, observer and adapter must all be v2: a v1 index anywhere is refused.
 
-**Next slice.** (3) the history restores bindings for the objects its registry restore
-touched, retiring `ever` and the restore's Python object list.
+**Slice 3 (done).** 3a (#848) added the capture-owned binding-restore delta
+(`binding_restore_delta.rs`). 3b makes it the live Undo/Redo route: `NarwhalModel` restore
+calls `kernel.restore_bindings(masters)`. For a history payload,
+`narwhal_binding_restore_delta_prepare_live_v1` freezes the active domain natively from the
+live bindings, and Python reads the delta and checks its header (token, history, payload).
+`apply_v1` then unbinds every removal and binds each captured object to its pinned, exact
+entry. It refuses `STALE` (14) if the live bindings changed since prepare, if it is given an
+offline delta, or if it is applied a second time. `release_v1` always runs.
+
+A failed command's rollback scope uses `narwhal_master_rollback_restore_v1` with
+`whole == 2`, which restores every live binding with no host list. The `ever` set,
+`_HistoryMasters.restore_objects` and `MasterRollback.restore_objects` are deleted; the
+ledger records the two routes as retired. A route without the native delta refuses by
+name (`binding_restore_delta_route_unavailable`). There is no fallback.
+
+Proof: the edit chain stays SHA256-identical across Undo x6 and Redo x6. Rust tests cover
+live apply, stale, double apply, offline and released tokens, and `rollback_bindings`.
+Mutants go red when the delta is never applied, is applied after release, has its header
+unchecked, has a refusal swallowed, has its removals skipped or its stale check disabled,
+or when `ever` is reintroduced.
+
+**Step 5.**
+1. (done) The document switch is native. `AppState` names its model through the
+   registry op `designate_document`, and application_core's `binding_role` /
+   `claim_masters` decide whether a model may take the bindings. Python keeps no owner, and
+   File > Open/New and a committed reload call `model.claim_bindings`, which is one
+   native `claim_masters` with the complete witness. The current behavior is preserved
+   exactly, including the headless rule that the most recently edited model owns.
+2. (done) `_BINDINGS`, `NarwhalModel.rebind_object_masters` and the kernel's
+   `set_binding_owner` are deleted (ledger `binding-owner-host-claim`,
+   `binding-owner-kernel-call`). `_binding_kernel` is now a role read plus a native
+   claim; `_publish_snapshot_masters` is one `claim_masters` call, kept as the
+   snapshot's patch point for the cancellation test.
+3. (next) Shadow-evaluate S4's flip criteria, then make the native writer the default, with
+   `document_writer = rhino3dm` kept as the revert.
+4. S5 waits for Windows VM qualification of the same path.
 
 ## S5 (later)
 

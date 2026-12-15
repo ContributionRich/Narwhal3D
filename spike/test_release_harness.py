@@ -222,6 +222,12 @@ class HarnessTests(unittest.TestCase):
         self.staged.parent.mkdir(parents=True)
         self.staged.write_text('preserve the staged product server')
         self.staged.chmod(0o755)  # a staged product server is executable
+        # Since b9d9caaf run_tests.sh and scripts/run_suite.sh refuse with BrepWriterMissing
+        # unless the exact-save helper is present; stage the dev artifact path they look up.
+        writer = self.root / 'artifacts/brep-writer/linux-x86_64/brep_writer-linux-x86_64'
+        writer.parent.mkdir(parents=True)
+        writer.write_text('#!/bin/sh\nexit 0\n')
+        writer.chmod(0o755)
         # The runner's own Cargo job default (2) is under test, so the caller's
         # CARGO_BUILD_JOBS must not leak into the fixture environment.
         self.env = {k: v for k, v in os.environ.items()

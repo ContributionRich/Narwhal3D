@@ -9,11 +9,16 @@ import argparse
 import ctypes
 import importlib.util
 import io
+import os
 import types
 from pathlib import Path
 import sys
 import unittest
 from unittest.mock import patch
+
+# Qualifies the legacy NWOBS01 registry contract (Windows' default and the explicit
+# override); the compact NWWIT01 registry route is qualified by test_document_registry_compact.
+os.environ['NARWHAL_COMPACT_OBSERVER'] = '0'
 
 import rhino3dm as r3
 

@@ -357,7 +357,19 @@ fn every_mutation_anchor_is_unique_in_shared_observer_cpp() {
             "missing master-binding mutation: {label}"
         );
     }
-    assert_eq!(MUTATIONS.len(), 16);
+    // Each compact-witness mutant is required by name as well.
+    for label in [
+        "compact-omit-attributes",
+        "compact-spool-not-reset",
+        "compact-memory-hash-short",
+    ] {
+        assert!(
+            MUTATIONS.iter().any(|m| m.label == label
+                && m.case == "test_compact_witness_matches_legacy_and_detects_each_change"),
+            "missing compact-witness mutation: {label}"
+        );
+    }
+    assert_eq!(MUTATIONS.len(), 19);
     let host_suite =
         fs::read_to_string(repo_root.join("spike/test_document_registry_observer.py")).unwrap();
     for m in MUTATIONS {
@@ -421,4 +433,27 @@ fn lifetime_sdk_mutation_anchors_are_unique_in_lifetime_rs() {
             "lifetime anchor not unique: {anchor}"
         );
     }
+}
+
+#[test]
+fn lifetime_children_prove_on_the_legacy_row_route() {
+    let env = compact_observer_check::lifetime::lifetime_child_env("/opt/core.so");
+    assert_eq!(
+        env.iter()
+            .map(|(k, v)| (*k, v.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            ("NARWHAL_APPLICATION_CORE", "/opt/core.so"),
+            ("NARWHAL_HISTORY_CORE", "/opt/core.so"),
+            ("NARWHAL_COMPACT_OBSERVER", "0"),
+        ]
+    );
+    let lifetime_src =
+        fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/lifetime.rs")).unwrap();
+    assert_eq!(
+        lifetime_src
+            .matches("cmd.envs(lifetime_child_env(&core_env));")
+            .count(),
+        1
+    );
 }

@@ -36,7 +36,7 @@ class TraceError(ValueError):
 
 
 def _platform_tag():
-    system = {"Linux": "linux", "Windows": "windows", "Darwin": "macos"}.get(
+    system = {"Linux": "linux", "Windows": "windows"}.get(
         platform.system(), platform.system().lower())
     machine = platform.machine().lower()
     arch = {"amd64": "x86_64", "x64": "x86_64", "arm64": "arm64", "aarch64": "arm64"}.get(

@@ -81,11 +81,6 @@ def _default_pure_core_path() -> Path | None:
             ROOT / "native/pure_core/target/release/narwhal_pure_core.dll",
             ROOT / "narwhal3d/native/narwhal_pure_core.dll",
         ]
-    elif sys.platform == "darwin":
-        candidates = [
-            ROOT / "native/pure_core/target/release/libnarwhal_pure_core.dylib",
-            ROOT / "narwhal3d/native/libnarwhal_pure_core.dylib",
-        ]
     else:
         candidates = [
             ROOT / "native/pure_core/target/x86_64-unknown-linux-gnu/release/libnarwhal_pure_core.so",

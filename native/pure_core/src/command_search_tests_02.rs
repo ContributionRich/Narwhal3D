@@ -13,7 +13,7 @@ fn prefix_names(query: &str, names: &[&str]) -> Vec<String> {
     let (concat, lens) = packed(names);
     let prepared = unsafe { prepare(concat.as_ptr(), concat.len(), lens.as_ptr(), lens.len()) }
         .expect("fixture");
-    prefix_indices(query.as_bytes(), &prepared)
+    prefix_indices(query, &prepared)
         .into_iter()
         .map(|index| names[index].to_string())
         .collect()
@@ -23,7 +23,7 @@ fn prefix_index_order(query: &str, names: &[&str]) -> Vec<usize> {
     let (concat, lens) = packed(names);
     let prepared = unsafe { prepare(concat.as_ptr(), concat.len(), lens.as_ptr(), lens.len()) }
         .expect("fixture");
-    prefix_indices(query.as_bytes(), &prepared)
+    prefix_indices(query, &prepared)
 }
 
 #[test]
@@ -89,7 +89,7 @@ fn fuzzy_names(query: &str, names: &[&str], usage: &[i64]) -> (Vec<String>, Vec<
     let (concat, lens) = packed(names);
     let prepared = unsafe { prepare(concat.as_ptr(), concat.len(), lens.as_ptr(), lens.len()) }
         .expect("fixture");
-    let (exact, inexact) = fuzzy_indices(query.as_bytes(), &prepared, usage);
+    let (exact, inexact) = fuzzy_indices(query, &prepared, usage);
     let to_names = |indices: Vec<usize>| -> Vec<String> {
         indices
             .into_iter()
@@ -169,7 +169,7 @@ fn fuzzy_index_order(query: &str, names: &[&str], usage: &[i64]) -> Vec<usize> {
     let (concat, lens) = packed(names);
     let prepared = unsafe { prepare(concat.as_ptr(), concat.len(), lens.as_ptr(), lens.len()) }
         .expect("fixture");
-    fuzzy_indices(query.as_bytes(), &prepared, usage).1
+    fuzzy_indices(query, &prepared, usage).1
 }
 
 #[test]
@@ -388,9 +388,10 @@ fn malformed_spans_are_refused_by_both_exports_without_output() {
 }
 
 #[test]
-fn non_ascii_name_bytes_are_refused_by_both_exports() {
-    let concat = [b'L', 0xC3, 0xAF];
-    let lens = [3_i64];
+fn invalid_utf8_name_bytes_are_refused_by_both_exports() {
+    // A truncated two-byte sequence: not UTF-8, so neither export may guess.
+    let concat = [b'L', 0xC3];
+    let lens = [2_i64];
     let usage = [0_i64];
     let mut out = [u64::MAX; 1];
     let mut count = 99_u64;
@@ -406,6 +407,71 @@ fn non_ascii_name_bytes_are_refused_by_both_exports() {
     );
     assert_eq!((exact, total), (0, 0));
     assert_eq!(out, [u64::MAX]);
+    // An invalid query is refused the same way.
+    assert_eq!(
+        call_prefix(&[0xFF], b"Line", &[4], &mut out, &mut count),
+        ERR_INPUT
+    );
+    assert_eq!(count, 0);
+}
+
+#[test]
+fn utf8_names_fold_case_like_python_str_lower() {
+    // Python: sorted(n for n in names if n.lower().startswith("\u00e9")) by
+    // (exact, case-sensitive prefix, rest) then n.lower().
+    let names = ["\u{c9}clair", "\u{e9}clair", "\u{e9}", "Line"];
+    let concat: Vec<u8> = names.iter().flat_map(|name| name.bytes()).collect();
+    let lens: Vec<i64> = names.iter().map(|name| name.len() as i64).collect();
+    let mut out = [u64::MAX; 4];
+    let mut count = 99_u64;
+    assert_eq!(
+        call_prefix("\u{e9}".as_bytes(), &concat, &lens, &mut out, &mut count),
+        0
+    );
+    assert_eq!(&out[..count as usize], &[2, 1, 0]);
+    // Greek final sigma lower-cases to the final form, as Python does.
+    let names = ["\u{39f}\u{3a3}", "x"];
+    let concat: Vec<u8> = names.iter().flat_map(|name| name.bytes()).collect();
+    let lens: Vec<i64> = names.iter().map(|name| name.len() as i64).collect();
+    assert_eq!(
+        call_prefix(
+            "\u{3bf}\u{3c2}".as_bytes(),
+            &concat,
+            &lens,
+            &mut out,
+            &mut count
+        ),
+        0
+    );
+    assert_eq!(&out[..count as usize], &[0]);
+}
+
+#[test]
+fn utf8_fuzzy_positions_and_lengths_count_code_points() {
+    // "\u{e9}\u{e9}b" (3 code points, 5 bytes) and "aabcd" (5 and 5) both match "b"
+    // at code point 2 with span 1. Counting code points, the shorter name wins;
+    // counting bytes they tie and "aabcd" < "\u{e9}\u{e9}b" would win instead.
+    let names = ["aabcd", "\u{e9}\u{e9}b"];
+    let concat: Vec<u8> = names.iter().flat_map(|name| name.bytes()).collect();
+    let lens: Vec<i64> = names.iter().map(|name| name.len() as i64).collect();
+    let usage = [0_i64, 0];
+    let mut out = [u64::MAX; 2];
+    let (mut exact, mut total) = (99_u64, 99_u64);
+    assert_eq!(
+        call_fuzzy(b"b", &concat, &lens, &usage, &mut out, &mut exact, &mut total),
+        0
+    );
+    assert_eq!((exact, total), (0, 2));
+    assert_eq!(out, [1, 0]);
+    // A first match position counted in code points: "\u{e9}b" (1) beats "aab" (2).
+    let names = ["aab", "\u{e9}b"];
+    let concat: Vec<u8> = names.iter().flat_map(|name| name.bytes()).collect();
+    let lens: Vec<i64> = names.iter().map(|name| name.len() as i64).collect();
+    assert_eq!(
+        call_fuzzy(b"b", &concat, &lens, &usage, &mut out, &mut exact, &mut total),
+        0
+    );
+    assert_eq!(out, [1, 0]);
 }
 
 #[test]

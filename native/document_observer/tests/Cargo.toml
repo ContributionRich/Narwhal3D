@@ -6,12 +6,9 @@ publish = false
 [dependencies]
 flate2 = "1"
 narwhal-application-core = { path = "../../application_core" }
+narwhal-source-tools = { path = "../../source_tools" }
 serde_json = "=1.0.154"
 sha2 = "=0.10.9"
-
-[[bin]]
-name = "observer-stage"
-path = "src/bin/observer_stage.rs"
 
 [[bin]]
 name = "observer-qualify"

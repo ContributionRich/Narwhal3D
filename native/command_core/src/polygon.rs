@@ -295,6 +295,8 @@ impl PolygonState {
         // 1. Pending option sub-prompt (e.g. `NumSides:` or `Mode:`).
         if let Some(pending) = protocol.pending_option() {
             let text = match input {
+                // Refused before dispatch: only Rectangle accepts a curve point (#564).
+                Input::CurvePoint(..) => return Err(Error::Malformed),
                 Input::Enter => "",
                 Input::Text(t) | Input::TextWithCursor(t, _) => strip(t),
                 Input::Point(_) => return Err(Error::Unsupported),
@@ -378,6 +380,8 @@ impl PolygonState {
 
         // 5. Point / Enter input on step 0 or step 1.
         let step = match input {
+            // Refused before dispatch: only Rectangle accepts a curve point (#564).
+            Input::CurvePoint(..) => return Err(Error::Malformed),
             Input::Enter => protocol.feed_text("", ctx),
             Input::Text(t) | Input::TextWithCursor(t, _) => protocol.feed_text(t, ctx),
             Input::Point(p) => protocol.feed_point(p).ok_or(Error::Unsupported)?,
@@ -398,6 +402,8 @@ impl PolygonState {
             _ => return Step::finish(Some("Polygon cancelled".into())),
         };
         match input {
+            // Refused before dispatch: only Rectangle accepts a curve point (#564).
+            Input::CurvePoint(..) => unreachable!("refused before dispatch"),
             Input::Point(p) => {
                 self.star_inner = Some(text::dist(center, p));
                 self.awaiting_star_inner = false;

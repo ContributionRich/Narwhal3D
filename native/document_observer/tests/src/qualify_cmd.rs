@@ -126,6 +126,24 @@ pub const MUTATIONS: &[ObserverMutation] = &[
         case: "test_compact_route_observes_a_render_light_document",
     },
     ObserverMutation {
+        label: "compact-omit-attributes",
+        old: "const uint64_t attributes_length = compact_archive(spool, 8 + geometry_length, *attributes);",
+        new: "const uint64_t attributes_length = attributes ? 1 : 0;",
+        case: "test_compact_witness_matches_legacy_and_detects_each_change",
+    },
+    ObserverMutation {
+        label: "compact-spool-not-reset",
+        old: "else spool_owner->reset();",
+        new: "else {}",
+        case: "test_compact_witness_matches_legacy_and_detects_each_change",
+    },
+    ObserverMutation {
+        label: "compact-memory-hash-short",
+        old: "provider.bytes(window.data(), size, result.data()",
+        new: "provider.bytes(window.data(), size ? size - 1 : 0, result.data()",
+        case: "test_compact_witness_matches_legacy_and_detects_each_change",
+    },
+    ObserverMutation {
         label: "object-count-lights",
         old: "return PyLong_FromUnsignedLong(bound->m_model->ActiveComponentCount(ON_ModelComponent::Type::ModelGeometry));",
         new: "return PyLong_FromUnsignedLong(bound->m_model->ActiveComponentCount(ON_ModelComponent::Type::ModelGeometry) + bound->m_model->ActiveComponentCount(ON_ModelComponent::Type::RenderLight));",
@@ -161,7 +179,8 @@ Options:
   --stage-dev                       Install the qualified pair into artifacts/document-observer/<platform>
   --compact-bounds-checker <PATH>   Rust model_bounds actual size assertions
   --compact-checker <PATH>          Rust compact-observer-check final-byte oracle
-  --compact-fixture <PATH>          Linux opt-in: native model_fixture.cpp real >128MiB document
+  --compact-fixture <PATH>          Linux compact proof: native model_fixture.cpp real >128MiB
+                                    document (observer-gate builds it)
   -h, --help                        Show this help message
 ";
 

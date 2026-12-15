@@ -103,7 +103,7 @@ requires the three Windows options and refuses `--pic-build`. `--stage-dev` inst
 into `artifacts/document-observer/windows-x86_64/`.
 
 `windows-x86_64` is a qualified platform once a receipt exists for the pinned host and a
-matching library. macOS remains refused until its own pair is qualified.
+matching library.
 
 Development staging keeps prior directories. Normal discovery uses
 `artifacts/document-observer/<platform>/` (`linux-x86_64` with `_narwhal_document_observer.so`,
@@ -113,9 +113,10 @@ registry operations before any graphical runtime is launched.
 
 Release assembly requires a separately supplied, source-bound observer/core pair
 and retains existing portability checks. Host development qualification is NOT a
-portable release claim. `observer-stage` (in `native/document_observer/tests`) admits `linux-x86_64` and
+portable release claim. `narwhal-source-tools observer-stage` (the same validate/stage
+code as the release assemblers, `native/source_tools/src/windows_assemble.rs`) admits `linux-x86_64` and
 `windows-x86_64` pairs (library `.so` / `.pyd`, core `libnarwhal_application_core.so` /
-`narwhal_application_core.dll`); macOS is still refused. Existing released packages/assets
+`narwhal_application_core.dll`). Existing released packages/assets
 are unchanged.
 
 ## Evidence and limits

@@ -265,3 +265,89 @@ fn default_python_include_prefers_setup_headers_and_env_override() {
         explicit
     );
 }
+
+#[test]
+fn gate_builds_the_compact_proof_inputs_before_qualifying() {
+    let root = Path::new("/src");
+    let steps = gate::compact_proof_steps(
+        root,
+        Path::new("/w/rhino3dm-8.35.0"),
+        Path::new("/w/on-observe-pic"),
+        Path::new("/w/target"),
+        Path::new("/w"),
+    );
+    let argv: Vec<Vec<&str>> = steps
+        .steps
+        .iter()
+        .map(|step| step.argv.iter().map(String::as_str).collect())
+        .collect();
+    assert_eq!(
+        argv[0],
+        [
+            "cargo",
+            "+1.95.0",
+            "build",
+            "--manifest-path",
+            "/src/native/document_observer/tests/Cargo.toml",
+            "--locked",
+            "--offline",
+            "--target-dir",
+            "/w/target",
+            "--bin",
+            "compact-observer-check",
+            "--bin",
+            "model_bounds",
+        ]
+    );
+    assert_eq!(
+        argv[1],
+        [
+            "g++",
+            "-std=c++17",
+            "-O2",
+            "-I/w/rhino3dm-8.35.0/src/lib/opennurbs",
+            "/src/native/document_observer/tests/model_fixture.cpp",
+            "-Wl,--start-group",
+            "/w/on-observe-pic/libopennurbsStatic.a",
+            "/w/on-observe-pic/android_uuid/libandroid_uuid.a",
+            "/w/on-observe-pic/freetype263/libopennurbs_public_freetype.a",
+            "/w/on-observe-pic/zlib/libzlib.a",
+            "-Wl,--end-group",
+            "-lpthread",
+            "-o",
+            "/w/compact-model-fixture",
+        ]
+    );
+    // The fixture document is always written fresh, outside the heavy-build lock.
+    assert_eq!(
+        argv[2],
+        ["/w/compact-model-fixture", "/w/compact-model-fixture.3dm"]
+    );
+    assert_eq!(
+        steps
+            .steps
+            .iter()
+            .map(|s| (s.seconds, s.heavy))
+            .collect::<Vec<_>>(),
+        [(600, true), (180, true), (180, false)]
+    );
+    assert_eq!(steps.fixture, Path::new("/w/compact-model-fixture.3dm"));
+    assert_eq!(
+        steps.checker,
+        Path::new("/w/target/debug/compact-observer-check")
+    );
+    assert_eq!(
+        steps.bounds_checker,
+        Path::new("/w/target/debug/model_bounds")
+    );
+    // run_gate hands all three to qualification.
+    let gate_src =
+        fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/gate.rs")).unwrap();
+    for wired in [
+        "compact_bounds_checker: Some(compact.bounds_checker),",
+        "compact_checker: Some(compact.checker),",
+        "compact_fixture: Some(compact.fixture),",
+    ] {
+        assert_eq!(gate_src.matches(wired).count(), 1, "{wired}");
+    }
+}

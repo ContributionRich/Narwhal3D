@@ -5,6 +5,18 @@
 //! Only observed GREEN/RED results issue a lifetime receipt. The unmodified public suites
 //! then must pass production admission against that receipt before it can be staged.
 
+/// Environment of every lifetime child. The scratch adapter builds its Observer
+/// WITHOUT the receipt's compact proof, so the compact Linux default would refuse it
+/// by name: lifetime is proven on the legacy row route here, and the product lifetime
+/// suites then run the staged pair under compact.
+pub fn lifetime_child_env(core: &str) -> [(&'static str, String); 3] {
+    [
+        ("NARWHAL_APPLICATION_CORE", core.to_string()),
+        ("NARWHAL_HISTORY_CORE", core.to_string()),
+        ("NARWHAL_COMPACT_OBSERVER", "0".to_string()),
+    ]
+}
+
 use crate::{
     qualify_cmd::{LinuxCompileInputs, ParseOutcome, default_lock_dir, linux_compile_command},
     staging::{self, lifetime_checks_json, sha256_file},
@@ -312,8 +324,7 @@ pub fn run_lifetime(args: &LifetimeArgs) -> Result<(), String> {
                 .arg(cur_receipt)
                 .args(flags);
         }
-        cmd.env("NARWHAL_APPLICATION_CORE", &core_env)
-            .env("NARWHAL_HISTORY_CORE", &core_env);
+        cmd.envs(lifetime_child_env(&core_env));
         let output = cmd
             .output()
             .map_err(|err| format!("failed to run {label}: {err}"))?;

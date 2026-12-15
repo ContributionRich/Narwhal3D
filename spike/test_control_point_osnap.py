@@ -3,11 +3,12 @@ import os
 import sys
 
 import bpy
+import numpy as np
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
-from narwhal3d import bridge, commands, cplane, osnap, ui  # noqa: E402
+from narwhal3d import bridge, commands, cplane, native_selection, osnap, ui  # noqa: E402
 from narwhal3d.model import NarwhalModel  # noqa: E402
 from narwhal3d.state import app_state  # noqa: E402
 
@@ -48,12 +49,24 @@ check(len(point_targets) == len(control_points),
       "every visible control point is a Point-Osnap target")
 
 wanted = control_points[2]
-candidate = osnap.best(
+# A Top view: world XY -> pixels (10x + 100, 10y + 100) in a 200 px region, so the
+# 1 px radius is the 0.1 world radius the Point snap had to find the control point in.
+top = np.diag((0.1, 0.1, 0.0, 1.0))
+
+
+def discrete_batch(snap_targets, modes, plane, mouse, radius):
+    return native_selection.discrete_snap_survivors(
+        snap_targets, modes, plane, top, 200, 200, mouse, radius)
+
+
+candidate = osnap.best_on_screen(
     targets,
     (wanted[0] + 0.02, wanted[1] - 0.01, wanted[2]),
     (osnap.POINT,),
+    lambda p: (10.0 * p[0] + 100.0, 10.0 * p[1] + 100.0),
+    1.0,
     cplane.WORLD_TOP,
-    radius=0.1,
+    discrete_batch=discrete_batch,
 )
 check(candidate is not None and candidate.mode == osnap.POINT
       and candidate.target.name == name

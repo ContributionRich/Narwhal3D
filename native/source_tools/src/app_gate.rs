@@ -274,7 +274,7 @@ pub fn build_with_ops(
     ops: &mut dyn GateOps,
 ) -> Result<(PathBuf, AppGateReceipt), String> {
     if !ops.is_linux() {
-        return Err("use the platform native builder on Windows/macOS".to_string());
+        return Err("use the platform native builder on Windows".to_string());
     }
     let resolved_target = validate_target_dir(root, target)?;
     let before = source_inventory(root)?;
@@ -729,7 +729,7 @@ impl GateOps for RealGateOps {
         #[cfg(not(target_os = "linux"))]
         {
             let _ = lock_path;
-            Err("use the platform native builder on Windows/macOS".to_string())
+            Err("use the platform native builder on Windows".to_string())
         }
     }
 

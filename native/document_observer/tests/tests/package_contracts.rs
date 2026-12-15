@@ -10,7 +10,6 @@ use std::{
     collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
-    process::Command,
     sync::atomic::{AtomicU64, Ordering},
 };
 
@@ -617,35 +616,44 @@ fn windows_core_override_must_match_the_qualified_core() {
 
 #[test]
 fn observer_stage_cli_validates_and_stages_end_to_end() {
+    // The CLI is `narwhal-source-tools observer-stage`; its entry point is called
+    // directly so the test needs no second binary.
     let fx = TempFixture::new();
     let (directory, core) = fx.windows_pair();
-    let bin = Path::new(env!("CARGO_BIN_EXE_observer-stage"));
-    let out = Command::new(bin)
-        .args([
-            "stage",
-            "--source-root",
-            &fx.source.to_string_lossy(),
-            "--native-dir",
-            &fx.native.to_string_lossy(),
-            "--app-root",
-            &fx.app.to_string_lossy(),
-            "--platform",
-            "windows-x86_64",
-            "--observer-dir",
-            &directory.to_string_lossy(),
-            "--core-path",
-            &core.to_string_lossy(),
+    let arg = |p: &Path| p.to_string_lossy().into_owned();
+    let run = |args: &[String]| narwhal_source_tools::windows_assemble::observer_stage_main(args);
+    let stage = |app: &Path, sdk: &str| {
+        run(&[
+            "stage".into(),
+            "--source-root".into(),
+            arg(&fx.source),
+            "--native-dir".into(),
+            arg(&fx.native),
+            "--app-root".into(),
+            arg(app),
+            "--platform".into(),
+            "windows-x86_64".into(),
+            "--observer-dir".into(),
+            arg(&directory),
+            "--core-path".into(),
+            arg(&core),
+            "--sdk-source".into(),
+            sdk.into(),
         ])
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let parsed: Value = serde_json::from_slice(&out.stdout).unwrap();
+    };
+    let refused = fx.root.join("refused-app");
     assert_eq!(
-        parsed["sha256"],
-        json!(staging::sha256_file(&directory.join("_narwhal_document_observer.pyd")).unwrap())
+        stage(&refused, "snapshot"),
+        2,
+        "Windows has no snapshot host"
     );
+    assert!(!refused.join("narwhal3d/native/document-observer").exists());
+    assert_eq!(stage(&fx.app, "stock"), 0);
+    let staged = fx.app.join("narwhal3d/native/document-observer");
+    assert_eq!(
+        staging::sha256_file(&staged.join("_narwhal_document_observer.pyd")).unwrap(),
+        staging::sha256_file(&directory.join("_narwhal_document_observer.pyd")).unwrap()
+    );
+    assert!(staged.join("build.json").is_file());
+    assert_eq!(run(&["selected-host".into()]), 2, "--platform is required");
 }

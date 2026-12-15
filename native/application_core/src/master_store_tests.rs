@@ -446,3 +446,55 @@ fn only_the_binding_owner_derives_bindings_and_ids_parse_exactly() {
         assert_eq!(object_id_of(bad), None, "{bad}");
     }
 }
+
+#[test]
+fn rollback_bindings_returns_every_live_binding_natively() {
+    // A1 slice 3b: no host object list -- the live table is the active domain.
+    let (mut store, g) = store_with("m-a", b"exact-a");
+    store.bind_object(&A, b"m-a", g).unwrap();
+    let token = store.rollback_take().unwrap();
+    // The command rebinds A to a new master, binds B, and m-a is collected.
+    let (g2, _) = store.put(b"m-b", b"b", b"T").unwrap();
+    store.bind_object(&A, b"m-b", g2).unwrap();
+    store.bind_object(&B, b"m-b", g2).unwrap();
+    store.drop_key(b"m-a", g).unwrap();
+    assert_eq!(store.rollback_bindings(token).unwrap(), 2);
+    assert_eq!(store.object_master(&A).unwrap().1, g);
+    assert_eq!(store.read(b"m-a", 0, g).unwrap(), b"exact-a");
+    assert_eq!(store.object_master(&B), Err(ABSENT));
+    assert_eq!(store.rollback_bindings(token).unwrap(), 0, "idempotent");
+    // A history capture is not a rollback scope; an unknown token is absent.
+    let snap = store.snapshot().unwrap();
+    assert_eq!(store.rollback_bindings(snap), Err(ROLLBACK_SCOPE));
+    assert_eq!(store.rollback_bindings(snap + 999), Err(ABSENT));
+}
+
+/// A1 step 5: a closed published document leaves none, so a later owner that reuses
+/// its handle (a test registry numbers from 1 again) never inherits the claim.
+#[test]
+fn a_closed_published_document_leaves_no_document_that_may_claim() {
+    let mut store = Store::default();
+    assert_eq!(store.binding_role(7), BindingRole::Claim, "headless claims");
+    assert_eq!(
+        (store.binding_role(0), store.claim_bindings(0)),
+        (BindingRole::Other, false),
+        "no registry owner ever holds the bindings"
+    );
+    store.designate_document(7);
+    assert_eq!(store.binding_role(8), BindingRole::Other);
+    assert!(store.claim_bindings(7));
+    assert_eq!(store.binding_role(7), BindingRole::Owner);
+    store.registry_owner_closed(8);
+    assert_eq!(
+        store.binding_role(7),
+        BindingRole::Owner,
+        "only its own close"
+    );
+    store.registry_owner_closed(7);
+    assert_eq!(
+        (store.binding_role(7), store.claim_bindings(7)),
+        (BindingRole::Other, false),
+        "a reused handle inherited the closed document's claim"
+    );
+    assert_eq!(store.binding_owner(), 0);
+}

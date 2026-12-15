@@ -138,6 +138,100 @@ pub struct GateRunSpec {
     pub timeout_seconds: u32,
 }
 
+/// One bounded gate command: argv, timeout seconds, and whether it takes the
+/// heavy-build lock.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GateStep {
+    pub argv: Vec<String>,
+    pub seconds: u32,
+    pub heavy: bool,
+}
+
+/// The compact-proof inputs the gate builds fresh before qualification.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompactProofSteps {
+    pub steps: Vec<GateStep>,
+    pub fixture: PathBuf,
+    pub checker: PathBuf,
+    pub bounds_checker: PathBuf,
+}
+
+/// Build the Rust final-byte oracle (`compact-observer-check`) and size checker
+/// (`model_bounds`), compile `tests/model_fixture.cpp` against the PIC openNURBS
+/// build, and write the >128 MiB fixture document from the pinned source.
+pub fn compact_proof_steps(
+    root: &Path,
+    tree: &Path,
+    build: &Path,
+    target: &Path,
+    work: &Path,
+) -> CompactProofSteps {
+    let s = |p: &Path| p.to_string_lossy().into_owned();
+    let fixture_tool = work.join("compact-model-fixture");
+    let fixture = work.join("compact-model-fixture.3dm");
+    let mut compile: Vec<String> = vec![
+        "g++".into(),
+        "-std=c++17".into(),
+        "-O2".into(),
+        format!("-I{}", s(&tree.join("src/lib/opennurbs"))),
+        s(&root.join("native/document_observer/tests/model_fixture.cpp")),
+        "-Wl,--start-group".into(),
+    ];
+    compile.extend(
+        [
+            "libopennurbsStatic.a",
+            "android_uuid/libandroid_uuid.a",
+            "freetype263/libopennurbs_public_freetype.a",
+            "zlib/libzlib.a",
+        ]
+        .iter()
+        .map(|item| s(&build.join(item))),
+    );
+    compile.extend([
+        "-Wl,--end-group".into(),
+        "-lpthread".into(),
+        "-o".into(),
+        s(&fixture_tool),
+    ]);
+    CompactProofSteps {
+        steps: vec![
+            GateStep {
+                argv: vec![
+                    "cargo".into(),
+                    "+1.95.0".into(),
+                    "build".into(),
+                    "--manifest-path".into(),
+                    s(&root.join("native/document_observer/tests/Cargo.toml")),
+                    "--locked".into(),
+                    "--offline".into(),
+                    "--target-dir".into(),
+                    s(target),
+                    "--bin".into(),
+                    "compact-observer-check".into(),
+                    "--bin".into(),
+                    "model_bounds".into(),
+                ],
+                seconds: 600,
+                heavy: true,
+            },
+            GateStep {
+                argv: compile,
+                seconds: 180,
+                heavy: true,
+            },
+            // Always fresh from the pinned source.
+            GateStep {
+                argv: vec![s(&fixture_tool), s(&fixture)],
+                seconds: 180,
+                heavy: false,
+            },
+        ],
+        fixture,
+        checker: target.join("debug/compact-observer-check"),
+        bounds_checker: target.join("debug/model_bounds"),
+    }
+}
+
 pub fn gate_run_spec(
     root: &Path,
     command: &[String],
@@ -388,6 +482,15 @@ pub fn run_gate(args: &GateArgs) -> Result<(), String> {
     let cargo_spec = gate_run_spec(&root, &cargo_cmd, 180, true, &lock_dir, None);
     run_spec(&root, &cargo_spec, &cargo_cmd)?;
 
+    // Compact NWWIT01 is the Linux default witness transport, so every staging run
+    // regenerates its proof: the Rust final-byte oracle and size checker, and the
+    // native >128 MiB SDK fixture document (test-only point clouds).
+    let compact = compact_proof_steps(&root, &tree, &build, &target, &work);
+    for step in &compact.steps {
+        let spec = gate_run_spec(&root, &step.argv, step.seconds, step.heavy, &lock_dir, None);
+        run_spec(&root, &spec, &step.argv)?;
+    }
+
     let python_resolved = fs::canonicalize(&args.python).unwrap_or_else(|_| args.python.clone());
     let include_resolved =
         fs::canonicalize(&args.python_include).unwrap_or_else(|_| args.python_include.clone());
@@ -407,9 +510,9 @@ pub fn run_gate(args: &GateArgs) -> Result<(), String> {
         core: root.join("artifacts/application-core/linux-x86_64/libnarwhal_application_core.so"),
         mutations: args.mutations,
         stage_dev: args.stage_dev,
-        compact_bounds_checker: None,
-        compact_checker: None,
-        compact_fixture: None,
+        compact_bounds_checker: Some(compact.bounds_checker),
+        compact_checker: Some(compact.checker),
+        compact_fixture: Some(compact.fixture),
     };
     run_qualify(&qualify_args)?;
     println!("DOCUMENT_OBSERVER_GATE_PASSED");
