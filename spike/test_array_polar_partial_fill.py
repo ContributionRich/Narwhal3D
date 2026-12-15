@@ -179,11 +179,13 @@ def _load_isolated_commands_inner():
     bridge_stub.object_by_name = lambda _n: None
     _set_mod("narwhal3d.bridge", bridge_stub)
 
-    native_cmd_stub = types.ModuleType("narwhal3d.native_command")
-    native_cmd_stub.Unsupported = type("Unsupported", (RuntimeError,), {})
-    native_cmd_stub.configured = lambda: False
-    native_cmd_stub.__getattr__ = lambda _name: 0
-    _set_mod("narwhal3d.native_command", native_cmd_stub)
+    for module_name in ("native_document_session", "native_command"):
+        spec = importlib.util.spec_from_file_location(
+            f"narwhal3d.{module_name}", ROOT / "narwhal3d" / f"{module_name}.py"
+        )
+        module = importlib.util.module_from_spec(spec)
+        _set_mod(f"narwhal3d.{module_name}", module)
+        spec.loader.exec_module(module)
 
     nda_stub = types.ModuleType("narwhal3d.native_document_adapter")
     nda_stub.configured = lambda: False
@@ -442,6 +444,11 @@ class TestArrayPolarCmdPartialFill(unittest.TestCase):
     def setUp(self):
         native_array_polar._reset_for_tests()
 
+    def test_native_protocol_is_source_bound(self):
+        self.assertEqual(Path(self.commands.native_command.__file__).resolve(),
+                         (ROOT / "narwhal3d/native_command.py").resolve())
+        self.assertEqual(self.commands.ScaleCmd._native_effects, (10, 11, 13, 14))
+
     def _assert_pts_close(self, actual, expected, tol=1e-12):
         self.assertEqual(len(actual), len(expected))
         for a, e in zip(actual, expected):
@@ -548,6 +555,65 @@ class TestArrayPolarCmdPartialFill(unittest.TestCase):
         self.assertEqual(len(ctx.model.file.Objects), 1)
         self.assertEqual(ctx.model.file.Objects[0].Attributes.Name, "L")
         self._assert_pts_close(ctx.model.file.Objects[0].Geometry.coords(), list(ASYMMETRIC_L))
+
+    def test_native_preview_ctypes_route_and_zero_document_mutation(self):
+        native_preview = _load_real("native_preview", "narwhal3d/native_preview.py")
+        preview = _load_real("preview", "narwhal3d/preview.py")
+        ctx = _FakeCtx(self.cplane.WORLD_TOP)
+        ctx.add("L", _StubPolylineCurve(ASYMMETRIC_L), select=True)
+        before_calls = native_preview._native_calls
+        rows = preview.segments("ArrayPolar", [["L"], (1, 2, 3), 6], (1, 5, 7), self.cplane.WORLD_TOP)
+        self.assertEqual(native_preview._native_calls, before_calls + 1)
+        self.assertEqual([len(r) for r in rows], [65, 2])
+        self.assertEqual(rows[0][0], (6.0, 2.0, 3.0))
+        self.assertEqual(rows[1], [(1.0, 2.0, 3.0), (1.0, 5.0, 7.0)])
+        self.assertIsNone(preview.last_preview_refusal())
+
+        # Ordinary empty stage returns [] with no refusal diagnostic.
+        self.assertEqual(preview.segments("ArrayPolar", [["L"], (1, 2, 3)], (1, 5, 7), self.cplane.WORLD_TOP), [])
+        self.assertIsNone(preview.last_preview_refusal())
+        self.assertEqual(len(ctx.model.file.Objects), 1)
+        self.assertEqual(len(ctx.undo_stack.records), 0)
+
+        # Direct wrapper raises NativePreviewError on missing library and malformed reply.
+        with patch.dict(os.environ, NARWHAL_PURE_CORE=str(ROOT / "missing-arraypolar-preview-lib")):
+            with self.assertRaises(native_preview.NativePreviewError):
+                native_preview.arraypolar([["L"], (1, 2, 3), 6], (1, 5, 7), self.cplane.WORLD_TOP, 64)
+            # Production dispatcher segments() preserves command safety (returns [])
+            # while surfacing a named refusal/warning distinguishable from an empty stage.
+            with self.assertLogs("narwhal3d.preview", level="WARNING") as logs:
+                out = preview.segments("ArrayPolar", [["L"], (1, 2, 3), 6], (1, 5, 7), self.cplane.WORLD_TOP)
+            self.assertEqual(out, [])
+            refusal = preview.last_preview_refusal()
+            self.assertIsNotNone(refusal)
+            self.assertIn("NativePreviewError", refusal)
+            self.assertIn("missing or stale", refusal)
+            self.assertTrue(any("NativePreviewError" in msg for msg in logs.output))
+
+        # Subsequent ordinary empty stage clears the previous refusal.
+        self.assertEqual(preview.segments("ArrayPolar", [["L"], (1, 2, 3)], (1, 5, 7), self.cplane.WORLD_TOP), [])
+        self.assertIsNone(preview.last_preview_refusal())
+
+        def _fake_excess_rows(*cb_args):
+            meta = cb_args[-1]._obj
+            meta.values, meta.rows = 6, 64
+            return -3
+        with patch.object(native_preview, "_arraypolar_binding", return_value=_fake_excess_rows):
+            with self.assertRaises(native_preview.NativePreviewError):
+                native_preview.arraypolar([["L"], (1, 2, 3), 6], (1, 5, 7), self.cplane.WORLD_TOP, 64)
+            with self.assertLogs("narwhal3d.preview", level="WARNING") as logs:
+                out = preview.segments("ArrayPolar", [["L"], (1, 2, 3), 6], (1, 5, 7), self.cplane.WORLD_TOP)
+            self.assertEqual(out, [])
+            refusal = preview.last_preview_refusal()
+            self.assertIsNotNone(refusal)
+            self.assertIn("NativePreviewError", refusal)
+            self.assertIn("invalid size metadata", refusal)
+            self.assertTrue(any("NativePreviewError" in msg for msg in logs.output))
+
+        # Subsequent successful call clears the previous refusal.
+        ok_rows = preview.segments("ArrayPolar", [["L"], (1, 2, 3), 6], (1, 5, 7), self.cplane.WORLD_TOP)
+        self.assertEqual([len(r) for r in ok_rows], [65, 2])
+        self.assertIsNone(preview.last_preview_refusal())
 
 
 if __name__ == "__main__":

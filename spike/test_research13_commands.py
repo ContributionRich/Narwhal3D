@@ -136,7 +136,8 @@ lo, hi = ob.tight_bbox(m) if m is not None else ((0, 0, 0), (0, 0, 0))
 check(done and m is not None and lo[0] < -1.999 and hi[0] < 1e-6 and lo[1] > -1e-6,
       f"start 90 + revolution 90: the quarter from 90 to 180 degrees ({lo}, {hi})")
 # OURS (#52): DeleteInput=Yes deletes the profile; FullCircle skips revolution-angle prompt;
-# Output=SubD, SplitAtTangents=Yes, and Deformable=Yes refuse explicitly by name.
+# Output=SubD and Deformable=Yes refuse explicitly by name; SplitAtTangents=Yes is
+# implemented for Surface output (#344, 27fe58db) and is accepted.
 ctx = Ctx()
 ctx.add(bridge.make_line((1, 0, 0), (2, 0, 0)), "ProfDel")
 c, msg, done = drive("revolve", ["DeleteInput=Yes", "0,0,0", "0,0,1", "0", "FullCircle"], ctx, select=["ProfDel"])
@@ -148,7 +149,6 @@ ctx.add(bridge.make_line((1, 0, 0), (2, 0, 0)), "ProfKeep")
 c, msg, done = drive("revolve", [], ctx, select=["ProfKeep"])
 for opt_input, expected_key in (
     ("Output=SubD", "Output=SubD"),
-    ("SplitAtTangents=Yes", "SplitAtTangents"),
     ("Deformable=Yes", "Deformable"),
 ):
     omsg, odone = c.feed(opt_input, ctx)
@@ -156,6 +156,9 @@ for opt_input, expected_key in (
           f"Revolve {opt_input} refused by name ({omsg!r})")
 check(c.opt["Output"] == "Surface" and c.opt["SplitAtTangents"] is False and c.opt["Deformable"] is False,
       "Revolve refused options do not stick")
+omsg, odone = c.feed("SplitAtTangents=Yes", ctx)
+check((not odone) and "not implemented" not in (omsg or "") and c.opt["SplitAtTangents"] is True,
+      f"Revolve SplitAtTangents=Yes is accepted and sticks (#344) ({omsg!r})")
 
 # --- 092 Offset ----------------------------------------------------------------------
 print("-- 092 Offset --")
@@ -1266,13 +1269,18 @@ check(done and rec is not None and rec.get("remove") == [top_id] and top_id != b
 # EditThickness (#54): replay the durable shell recipe with a new wall thickness; refuse
 # non-shelled solids by name with no document change.
 shell_name = f"Shell{len(ctx.added)}"
+shell_id = ctx.model.object_id_by_name(shell_name)
+n_created = len(ctx.added)
 c_ed, msg_ed, done_ed = drive("shell", ["EditThickness", "0.5"], ctx, select=[shell_name])
-ed_out = ctx.added[-1] if ctx.added else None
+ed_out = ctx.geom_by_name(shell_name)  # EditThickness replaces, rather than creates.
 ed_rec = kernel.recipe_of(ed_out) if ed_out is not None else None
 ed_m = kernel.master_of(ed_out) if ed_out is not None else None
-check(done_ed and ed_rec is not None and ed_rec.get("kind") == "shell"
+check(done_ed and len(ctx.added) == n_created
+      and ctx.model.object_id_by_name(shell_name) == shell_id
+      and ed_rec is not None and ed_rec.get("kind") == "shell"
       and ed_rec.get("remove") == [top_id] and abs(ed_rec.get("thickness", 0.0) - 0.5) < 1e-9
-      and ed_m is not None and abs(ob.volume(ed_m) - (48.0 - 3.0 * 3.0 * 2.5)) < 1e-6,
+      and ed_m is not None and ob.is_airtight(ed_m)
+      and abs(ob.volume(ed_m) - (48.0 - 3.0 * 3.0 * 2.5)) < 1e-6,
       f"Shell EditThickness: replays durable shell recipe to t=0.5 ({msg_ed!r}, "
       f"vol={ed_m and ob.volume(ed_m)})")
 n_before_refuse = len(ctx.added)

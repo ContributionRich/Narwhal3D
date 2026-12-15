@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""PolyCurve samples without `PointAt`: the same bits, on the platforms measured.
+"""PolyCurve and ArcCurve samples without `PointAt`: the same bits, the only route.
 
 Run with the bundled runtime (it carries rhino3dm):
   scripts/run_suite.sh spike/test_polycurve_samples.py
@@ -8,11 +8,12 @@ Run with the bundled runtime (it carries rhino3dm):
 own record, to Rust (native/pure_core/src/line_samples.rs). Rust evaluates it with
 openNURBS's `ON_PolyCurve::Evaluate` (eb92af3): the segment from `ON_NurbsSpanIndex` over
 `m_t`, the parameter mapped onto the segment's domain as `b * s0 + a * s1`, then the
-segment's own `Evaluate` (LineCurve, PolylineCurve, NurbsCurve or a nested PolyCurve), at the
-parameters `curve_snap_target` and `bridge.sample_curve` use, `T0 + span * i / n`. Parity is
-checked on the packed bytes of every coordinate, so a -0.0 counts. The route needs a platform
-in `native_nearest.POLYCURVE_SAMPLES_QUALIFIED_PLATFORMS` (Linux x86-64, where this suite
-measures it); otherwise polycurves keep `PointAt`. The witness polycurves' SDK bits are
+segment's own `Evaluate` (LineCurve, ArcCurve, PolylineCurve, NurbsCurve or a nested
+PolyCurve), at the parameters `curve_snap_target` and `bridge.sample_curve_xyz` use,
+`T0 + span * i / n`. A top-level ArcCurve's record takes the same export
+(`ON_ArcCurve::Evaluate`, at the arc's own parameter). Parity is checked on the packed bytes of
+every coordinate, so a -0.0 counts. There is no platform gate, no span budget and no `PointAt`
+route; a curve Rust refuses is refused by name. The witness polycurves' and arcs' SDK bits are
 frozen in native/pure_core/tests/sample_witnesses.rs. Malformed calls go to the export in a child process,
 so an abort fails a check.
 """
@@ -21,7 +22,6 @@ import importlib.util
 import json
 import math
 import os
-import platform
 import random
 import struct
 import subprocess
@@ -90,15 +90,19 @@ def joined_sample():
 
 
 joined = joined_sample()
-here = (sys.platform, platform.machine())
-qualified = (here in native_nearest.POLYCURVE_SAMPLES_QUALIFIED_PLATFORMS
-             and native_nearest.polycurve_sample_capability() == "qualified")
-print(f"platform {here}: {'qualified' if qualified else 'NOT qualified (parity skipped)'}")
+
+def random_arc(rng, start, scale):
+    """An ArcCurve from `start` through two random points, or None when they are collinear."""
+    arc = r3.Arc(start, rand_point(rng, scale), rand_point(rng, scale))
+    curve = r3.ArcCurve.CreateFromArc(arc) if arc.IsValid else None
+    return curve if curve is not None and curve.IsValid else None
 
 
 def random_segment(rng, start, scale):
-    kind = rng.randrange(5)
-    if kind == 0:
+    kind = rng.randrange(6)
+    if kind == 5:
+        curve = random_arc(rng, start, scale) or r3.LineCurve(start, rand_point(rng, scale))
+    elif kind == 0:
         curve = r3.LineCurve(start, rand_point(rng, scale))
     elif kind == 1:
         curve = r3.PolylineCurve([start] + [rand_point(rng, scale)
@@ -151,62 +155,91 @@ def random_polycurve(rng, kinds, depth=0):
     return pc
 
 
-if qualified:
-    print("\n-- the Rust evaluation gives PointAt's bits --")
-    rng = random.Random(20261123)
-    curves = total = differ = refused = refused_valid = 0
-    kinds = set()
-    while total < 400_000:
-        curve = random_polycurve(rng, kinds)
-        if curve.SegmentCount == 0:
-            continue
-        if rng.random() < 0.15:                   # uneven parameters, as Split leaves them
-            d = curve.Domain
-            try:
-                pieces = curve.Split(d.T0 + (d.T1 - d.T0) * rng.uniform(0.2, 0.8))
-            except TypeError:                     # rhino3dm's Split when it refuses
-                pieces = None
-            if pieces and type(pieces[0]) is r3.PolyCurve:
-                curve = pieces[rng.randrange(len(pieces))]
-                kinds.add("split")
-        if type(curve) is not r3.PolyCurve:
-            continue
-        spans = curve.SpanCount
-        n = rng.choice([m for m in (1, 3, 7, 64, 128, 255)
-                        if native_nearest.POLYCURVE_SAMPLES_PER_SPAN * spans <= m + 1] or [1023])
-        got, want = native_nearest.sample(curve, n), point_at_samples(curve, n)
-        curves += 1
-        total += len(want)
-        if got is None:
-            # A SetDomain far from the segments' lengths can round m_t intervals to zero;
-            # IsValid rejects that, Rust refuses it and sample_curve calls PointAt.
-            refused += 1
-            refused_valid += curve.IsValid
-            differ += packed(bridge.sample_curve_xyz(curve, n)) != packed(want)
-        else:
-            differ += packed(got) != packed(want)
-    check(differ == 0 and refused_valid == 0 and refused < curves // 50,
-          f"{total} points on {curves} polycurves of lines, polylines, NURBS and rational "
-          f"conics (scales 1e-9..1e15, -0.0, {', '.join(sorted(kinds))}): "
-          f"{differ} polycurves differ; the {refused} refused are all invalid and keep PointAt")
-    keys = ["a", "b", "c"]
-    pieces = [r3.LineCurve(P(0, 0, 0), P(10, 0.3, 0)),
-              r3.NurbsCurve.CreateControlPointCurve([P(10, 0.3, 0), P(13, 6, 1), P(17, -2, 0),
-                                                     P(21, 1.7, 0)], 3),
-              r3.LineCurve(P(21, 1.7, 0), P(0, 0, 0))]
-    made = bridge.join_curves(list(zip(keys, pieces)), 1e-3)
-    real_join = made[0][1] if made else None
-    check(type(real_join) is r3.PolyCurve
-          and packed(native_nearest.sample(real_join, 128))
-          == packed(point_at_samples(real_join, 128)),
-          f"a closed curve made by bridge.join_curves ({type(real_join).__name__}): PointAt's bits")
-    trace = load("trace_picture")
-    loop = trace.bezier_loop(r3, [(math.cos(k * 0.4) * 3.7, math.sin(k * 0.4) * 2.1, 0.0)
-                                  for k in range(13)])
-    check(packed(native_nearest.sample(loop, 128)) == packed(point_at_samples(loop, 128)),
-          f"a Trace Picture loop of {loop.SegmentCount} cubic Beziers: PointAt's bits")
+print("\n-- the Rust evaluation gives PointAt's bits --")
+rng = random.Random(20261123)
+curves = total = differ = refused = refused_valid = arcs = 0
+kinds = set()
+while total < 400_000:
+    curve = random_polycurve(rng, kinds)
+    if curve.SegmentCount == 0:
+        continue
+    if rng.random() < 0.15:                   # uneven parameters, as Split leaves them
+        d = curve.Domain
+        try:
+            pieces = curve.Split(d.T0 + (d.T1 - d.T0) * rng.uniform(0.2, 0.8))
+        except TypeError:                     # rhino3dm's Split when it refuses
+            pieces = None
+        if pieces and type(pieces[0]) is r3.PolyCurve:
+            curve = pieces[rng.randrange(len(pieces))]
+            kinds.add("split")
+    if type(curve) is not r3.PolyCurve:
+        continue
+    n = rng.choice((1, 3, 7, 64, 128, 255, 1023))
+    want = point_at_samples(curve, n)
+    curves += 1
+    total += len(want)
+    arcs += any(type(curve.SegmentCurve(i)) is r3.ArcCurve for i in range(curve.SegmentCount))
+    try:
+        got = native_nearest.sample(curve, n)
+    except native_nearest.NativeNearestError as exc:
+        # A SetDomain far from the segments' lengths can round m_t intervals to zero;
+        # IsValid rejects that, and Rust refuses it by name.
+        refused += 1
+        refused_valid += curve.IsValid or not str(exc).startswith("display sampling refused")
+    else:
+        differ += packed(got) != packed(want)
+check(differ == 0 and refused_valid == 0 and refused < curves // 50 and arcs > curves // 3,
+      f"{total} points on {curves} polycurves of lines, arcs ({arcs} polycurves hold one), "
+      f"polylines, NURBS and rational conics (scales 1e-9..1e15, -0.0, "
+      f"{', '.join(sorted(kinds))}): {differ} polycurves differ; the {refused} refused are "
+      f"all invalid and refused by name")
+keys = ["a", "b", "c"]
+pieces = [r3.LineCurve(P(0, 0, 0), P(10, 0.3, 0)),
+          r3.NurbsCurve.CreateControlPointCurve([P(10, 0.3, 0), P(13, 6, 1), P(17, -2, 0),
+                                                 P(21, 1.7, 0)], 3),
+          r3.LineCurve(P(21, 1.7, 0), P(0, 0, 0))]
+made = bridge.join_curves(list(zip(keys, pieces)), 1e-3)
+real_join = made[0][1] if made else None
+check(type(real_join) is r3.PolyCurve
+      and packed(native_nearest.sample(real_join, 128))
+      == packed(point_at_samples(real_join, 128)),
+      f"a closed curve made by bridge.join_curves ({type(real_join).__name__}): PointAt's bits")
+trace = load("trace_picture")
+loop = trace.bezier_loop(r3, [(math.cos(k * 0.4) * 3.7, math.sin(k * 0.4) * 2.1, 0.0)
+                              for k in range(13)])
+check(packed(native_nearest.sample(loop, 128)) == packed(point_at_samples(loop, 128)),
+      f"a Trace Picture loop of {loop.SegmentCount} cubic Beziers: PointAt's bits")
 
-print("\n-- only PolyCurve takes the route, within its span bound --")
+print("\n-- an ArcCurve takes the record route: PointAt's bits --")
+rng = random.Random(20261211)
+arc_curves = arc_total = arc_differ = 0
+before = native_nearest._native_arc_sample_calls
+while arc_curves < 2000:
+    scale = rng.choice((1.0, 1e-9, 1e-3, 1e3, 1e9, 1e15))
+    arc = random_arc(rng, rand_point(rng, scale), scale)
+    if arc is None:
+        continue
+    if rng.random() < 0.2:
+        circle = r3.Circle(arc.Radius)
+        circle.Plane = arc.Arc.Plane
+        arc = r3.ArcCurve.CreateFromCircle(circle)
+        kinds.add("circle")
+    if rng.random() < 0.3:
+        arc.Reverse()
+    if rng.random() < 0.5:
+        t0 = rng.choice((0.0, -0.0, rng.uniform(-1e4, 1e4)))
+        arc.Domain = r3.Interval(t0, t0 + rng.choice((1.0, rng.uniform(1e-3, 1e4))))
+    n = rng.choice((1, 2, 7, 64, 128, 255))
+    want = point_at_samples(arc, n)
+    arc_curves += 1
+    arc_total += len(want)
+    arc_differ += packed(native_nearest.sample(arc, n)) != packed(want)
+check(type(arc) is r3.ArcCurve and arc_differ == 0
+      and native_nearest._native_arc_sample_calls == before + arc_curves,
+      f"{arc_total} points on {arc_curves} ArcCurves (arcs and circles, reversed, shifted "
+      f"domains, scales 1e-9..1e15): {arc_differ} differ")
+
+print("\n-- only PolyCurve takes the route, at any span count --")
 others = {
     "LineCurve": r3.LineCurve(P(0, 0, 0), P(1, 1, 0)),
     "PolylineCurve": r3.PolylineCurve([P(0, 0, 0), P(1, 1, 0), P(2, 0, 0)]),
@@ -217,8 +250,20 @@ for c in others.values():
     native_nearest.sample(c, 16)
 check(native_nearest._native_polycurve_sample_calls == before,
       f"{', '.join(others)}: never the polycurve route (their own evaluation)")
-check(native_nearest.sample(joined, 0) is None and native_nearest.sample(joined, -3) is None,
-      "a sample count below 1: None")
+
+
+def refused(fn):
+    try:
+        fn()
+    except (native_nearest.NativeNearestError, native_nearest.NearestInputError) as exc:
+        return str(exc).startswith("display sampling refused")
+    return False
+
+
+check(refused(lambda: native_nearest.sample(joined, 0))
+      and refused(lambda: native_nearest.sample(joined, -3))
+      and refused(lambda: native_nearest.sample(joined, native_nearest.SAMPLE_MAX_INTERVALS + 1)),
+      "a sample count outside 1..SAMPLE_MAX_INTERVALS is refused by name")
 
 
 def chain(spans):
@@ -230,14 +275,21 @@ def chain(spans):
     return pc
 
 
-bound = 9 // native_nearest.POLYCURVE_SAMPLES_PER_SPAN
-at_bound, over = chain(bound), chain(bound + 1)
+long = chain(300)
 before = native_nearest._native_polycurve_sample_calls
-routed = native_nearest.sample(at_bound, 8)
-check(at_bound.SpanCount == bound and (routed is not None) == qualified
-      and native_nearest.sample(over, 8) is None
-      and native_nearest._native_polycurve_sample_calls - before == int(qualified),
-      f"{bound} spans for 9 samples routes; {bound + 1} keeps PointAt (its record costs more)")
+check(long.SpanCount == 300
+      and packed(native_nearest.sample(long, 8)) == packed(point_at_samples(long, 8))
+      and native_nearest._native_polycurve_sample_calls == before + 1,
+      "300 spans for 9 samples: Rust, PointAt's bits (the retired span budget sent it to "
+      "PointAt)")
+
+
+class Unknown:
+    """No curve class Rust samples."""
+
+
+check(refused(lambda: native_nearest.sample(Unknown(), 4)),
+      "an object of a class Rust does not sample is refused by name")
 
 print("\n-- curve_snap_target samples a polycurve with it, the same target --")
 
@@ -247,78 +299,68 @@ def fields(target):
             target.closed, target.name)
 
 
-real = native_nearest._polycurve_samples
-calls = {"n": 0}
-
-
-def counting(curve, n):
-    calls["n"] += 1
-    got = real(curve, n)
-    calls["routed"] = got is not None
-    return got
-
-
 def point_at_target(curve):
-    native_nearest._polycurve_samples = lambda curve, n: None
+    """`curve_snap_target` on the SDK's own PointAt samples (this test's reference)."""
+    real = native_nearest.sample
+    native_nearest.sample = lambda curve, n, brep=None: point_at_samples(curve, n)
     try:
         return bridge.curve_snap_target(curve, name="p")
     finally:
-        native_nearest._polycurve_samples = counting
+        native_nearest.sample = real
 
 
-native_nearest._polycurve_samples = counting
-try:
-    target = bridge.curve_snap_target(joined, name="p")
-    check(calls["n"] == 1 and calls.get("routed") == qualified
-          and fields(target) == fields(point_at_target(joined)),
-          f"a joined curve's target equals the PointAt target "
-          f"({'routed' if qualified else 'not routed'})")
-    split = joined.Split(13.7)[1]
-    calls["n"] = 0
-    check(type(split) is r3.PolyCurve
-          and fields(bridge.curve_snap_target(split, name="p")) == fields(point_at_target(split))
-          and calls["n"] == 1 and calls.get("routed") == qualified,
-          "a split joined curve (trimmed first segment): the same target")
-finally:
-    native_nearest._polycurve_samples = real
+before = native_nearest._native_polycurve_sample_calls
+check(fields(bridge.curve_snap_target(joined, name="p")) == fields(point_at_target(joined))
+      and native_nearest._native_polycurve_sample_calls == before + 1,
+      "a joined curve's target, sampled in Rust, equals the PointAt target")
+split = joined.Split(13.7)[1]
+check(type(split) is r3.PolyCurve
+      and fields(bridge.curve_snap_target(split, name="p")) == fields(point_at_target(split)),
+      "a split joined curve (trimmed first segment): the same target")
+arc = r3.ArcCurve.CreateFromArc(r3.Arc(P(0, 0, 0), P(3, 4, 2), P(7, 1, -1)))
+before = native_nearest._native_arc_sample_calls
+check(fields(bridge.curve_snap_target(arc, name="p")) == fields(point_at_target(arc))
+      and native_nearest._native_arc_sample_calls == before + 1,
+      "an ArcCurve's target, sampled in Rust, equals the PointAt target")
 
-print("\n-- unqualified platforms keep PointAt --")
-real_platform, real_machine = sys.platform, platform.machine
-off = False
-try:
-    verdicts = {}
-    for plat, machine in (("linux", "x86_64"), ("linux", "aarch64"), ("darwin", "arm64"),
-                          ("darwin", "x86_64"), ("win32", "AMD64")):
-        sys.platform, platform.machine = plat, (lambda m=machine: m)
-        native_nearest._polycurve_sample_state = None
-        verdicts[(plat, machine)] = native_nearest.polycurve_sample_capability() == "qualified"
-        if plat == "linux" and machine == "aarch64":
-            off = (native_nearest.sample(joined, 128) is None
-                   and fields(bridge.curve_snap_target(joined, name="p"))
-                   == fields(point_at_target(joined)))
-finally:
-    sys.platform, platform.machine = real_platform, real_machine
-    native_nearest._polycurve_sample_state = None
-check(off, "on Linux aarch64 samples answers None, even with the export present, and the "
-      "target is unchanged")
-check(verdicts == {("linux", "x86_64"): True, ("linux", "aarch64"): False,
-                   ("darwin", "arm64"): False, ("darwin", "x86_64"): False,
-                   ("win32", "AMD64"): False},
-      f"the gate qualifies only Linux x86-64: {verdicts}")
+print("\n-- BrepEdge: sampled from its Brep's record, PointAt's bits --")
+cylinder = r3.Cylinder(r3.Circle(2.5), 4.0).ToBrep(True, True)
+box = r3.Brep.CreateFromBoundingBox(r3.BoundingBox(P(-1, -2, -3), P(4, 5, 6)))
+sphere = r3.Sphere(P(1, 2, 3), 1.75).ToBrep()
+edges = differ = 0
+before = native_nearest._native_edge_sample_calls
+for brep in (cylinder, box, sphere):
+    owner = native_nearest.BrepRecord(brep)
+    for edge in brep.Edges:
+        for n in (1, 7, 64):
+            edges += 1
+            differ += native_nearest.sample(edge, n, owner) != point_at_samples(edge, n)
+check(edges and not differ and native_nearest._native_edge_sample_calls == before + edges,
+      f"{edges} edge samples of a cylinder, a box and a sphere: {differ} differ from PointAt")
+check(refused(lambda: native_nearest.sample(cylinder.Edges[0], 8)),
+      "a BrepEdge without its Brep's record is refused by name")
+
+print("\n-- no platform gate: the Rust route is the only one --")
+check(not any(hasattr(native_nearest, name) for name in ("POLYCURVE_SAMPLES_QUALIFIED_PLATFORMS", "POLYCURVE_SAMPLES_PER_SPAN",
+                  "polycurve_sample_capability", "_polycurve_sample_state",
+                  "_polycurve_samples")),
+      "no qualified-platform set, capability probe or budget remains: every platform samples "
+      "in Rust, and the SDK's PointAt bits are frozen in sample_witnesses.rs")
 
 print("\n-- the runtime SDK witness parity is retired --")
 check(not any(hasattr(native_nearest, name) for name in
               ("_point_at_samples", "_polycurve_sample_witnesses", "_polycurve_sample_parity")),
       "witness polycurves and their SDK PointAt bits are frozen in sample_witnesses.rs")
 
-print("\n-- finite overflow keeps the actual SDK compatibility route --")
+print("\n-- a finite domain whose parameters overflow is refused by name --")
 for t0, t1 in ((-1e308, 1e308), (0.0, 1e308)):
     wide = joined_sample()
     wide.Domain = r3.Interval(t0, t1)
     check(wide.Domain.T0 == t0 and wide.Domain.T1 == t1
-          and native_nearest.sample(wide, 4) is None
-          and packed(bridge.sample_curve_xyz(wide, 4)) == packed(point_at_samples(wide, 4)),
-          f"finite domain {t0}, {t1} refuses native arithmetic and preserves SDK bits")
+          and refused(lambda: native_nearest.sample(wide, 4))
+          and refused(lambda: bridge.sample_curve_xyz(wide, 4))
+          and bridge.curve_snap_target(wide, name="p") is None,
+          f"finite domain {t0}, {t1}: refused by name, no PointAt route, no snap target")
 
 print("\n-- malformed calls to the export are refused, writing nothing (child process) --")
 PROBE = r"""
@@ -356,35 +398,27 @@ check(child.returncode == 0 and result.get("statuses") == want and result.get("u
       f"{len(want)} malformed calls refused with their statuses, nothing written "
       f"(exit {child.returncode}: {result.get('statuses')})")
 
-if qualified:
-    print("\n-- cost of 129 samples and of a snap target (best of 5) --")
+print("\n-- cost of 129 samples (best of 5) --")
 
-    def best(fn, reps):
-        out = math.inf
-        for _ in range(5):
-            start = time.perf_counter()
-            for _ in range(reps):
-                fn()
-            out = min(out, (time.perf_counter() - start) / reps)
-        return out
 
-    slow = best(lambda: point_at_samples(joined, 128), 50)
-    fast = best(lambda: native_nearest.sample(joined, 128), 200)
-    print(f"  samples: PointAt {slow * 1e6:7.1f} us, Rust {fast * 1e6:6.1f} us ({slow / fast:.1f}x)")
-    fast = best(lambda: bridge.curve_snap_target(joined, name="p"), 200)
-    native_nearest._polycurve_samples = lambda curve, n: None
-    try:
-        slow = best(lambda: bridge.curve_snap_target(joined, name="p"), 50)
-    finally:
-        native_nearest._polycurve_samples = real
-    print(f"  joined curve snap target: PointAt {slow * 1e6:7.1f} us, Rust {fast * 1e6:6.1f} us "
-          f"({slow / fast:.1f}x)")
-    for spans in (16, 64):
-        pc = chain(spans)
-        slow = best(lambda: point_at_samples(pc, 128), 20)
-        fast = best(lambda: native_nearest.sample(pc, 128), 50)
-        print(f"  {spans} cubic segments, 129 samples: PointAt {slow * 1e6:7.1f} us, "
-              f"Rust {fast * 1e6:6.1f} us ({slow / fast:.1f}x)")
+def best(fn, reps):
+    out = math.inf
+    for _ in range(5):
+        start = time.perf_counter()
+        for _ in range(reps):
+            fn()
+        out = min(out, (time.perf_counter() - start) / reps)
+    return out
+
+slow = best(lambda: point_at_samples(joined, 128), 50)
+fast = best(lambda: native_nearest.sample(joined, 128), 200)
+print(f"  samples: PointAt {slow * 1e6:7.1f} us, Rust {fast * 1e6:6.1f} us ({slow / fast:.1f}x)")
+for spans in (16, 64, 300):
+    pc = chain(spans)
+    slow = best(lambda: point_at_samples(pc, 128), 20)
+    fast = best(lambda: native_nearest.sample(pc, 128), 50)
+    print(f"  {spans} cubic segments, 129 samples: PointAt {slow * 1e6:7.1f} us, "
+          f"Rust {fast * 1e6:6.1f} us ({slow / fast:.1f}x)")
 
 passed = sum(ok for ok, _ in checks)
 print(f"\n{passed}/{len(checks)} passed")

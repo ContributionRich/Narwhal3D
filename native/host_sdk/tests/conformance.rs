@@ -33,14 +33,14 @@ impl EventHandler for DropTracker {
 fn conformance_suite_passes_against_fake_host() {
     let host = FakeHost::default();
     let report = run_conformance_suite(&host).expect("fake host conformance should pass");
-    assert_eq!(report.checks_passed, 7);
+    assert_eq!(report.checks_passed, 10);
 }
 
 #[test]
 fn conformance_suite_passes_against_real_host_core() {
     let backend = HostCoreBackend;
     let report = run_conformance_suite(&backend).expect("real host_core conformance should pass");
-    assert_eq!(report.checks_passed, 7);
+    assert_eq!(report.checks_passed, 10);
 }
 
 #[test]

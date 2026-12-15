@@ -254,7 +254,45 @@ fn valid_group_name(name: &str) -> bool {
         && name.len() <= 96
         && !name.chars().any(char::is_control)
 }
+impl Step {
+    pub fn is_published_geometry_output(&self) -> bool {
+        self.publish
+            && !matches!(
+                self.action,
+                Action::Undo { .. } | Action::CreateLayer { .. } | Action::CreateGroup { .. }
+            )
+    }
+}
 impl Action {
+    pub fn op_name(&self) -> &'static str {
+        match self {
+            Self::Undo { .. } => "undo",
+            Self::Point { .. } => "point",
+            Self::Circle { .. } => "circle",
+            Self::Curve { .. } => "curve",
+            Self::Nurbs { .. } => "nurbs",
+            Self::NurbsSurface { .. } => "nurbs_surface",
+            Self::Box { .. } => "box",
+            Self::Sphere { .. } => "sphere",
+            Self::Cylinder { .. } => "cylinder",
+            Self::Cone { .. } => "cone",
+            Self::Transform { .. } => "transform",
+            Self::Revolve { .. } => "revolve",
+            Self::Pipe { .. } => "pipe",
+            Self::Extrude { .. } => "extrude",
+            Self::Boolean { .. } => "boolean",
+            Self::Loft { .. } => "loft",
+            Self::Join { .. } => "join",
+            Self::Cap { .. } => "cap",
+            Self::Bevel { .. } => "bevel",
+            Self::Thickness { .. } => "thickness",
+            Self::Outline { .. } => "outline",
+            Self::Attributes { .. } => "attributes",
+            Self::CreateLayer { .. } => "create_layer",
+            Self::CreateGroup { .. } => "create_group",
+        }
+    }
+
     fn attributes_verified(&self, fact: &Value) -> bool {
         let Self::Attributes {
             name,
@@ -507,11 +545,12 @@ impl Batch {
             {
                 return Err("invalid_modeling_step");
             }
-            if let Action::Attributes { source, .. } = &step.action {
-                if !step.publish || !catalog::uuid(source) || step.replace.as_ref() != Some(source)
-                {
-                    return Err("attributes_require_existing_replacement");
-                }
+            if let Action::Attributes { source, .. } = &step.action
+                && (!step.publish
+                    || !catalog::uuid(source)
+                    || step.replace.as_ref() != Some(source))
+            {
+                return Err("attributes_require_existing_replacement");
             }
             if let Action::CreateGroup { object_ids, .. } = &step.action {
                 let mut seen = HashSet::with_capacity(object_ids.len());
@@ -526,10 +565,10 @@ impl Batch {
                     return Err("unresolved_modeling_reference");
                 }
             }
-            if let Some(target) = &step.replace {
-                if !step.publish || !catalog::uuid(target) || !replaced.insert(target) {
-                    return Err("invalid_replacement");
-                }
+            if let Some(target) = &step.replace
+                && (!step.publish || !catalog::uuid(target) || !replaced.insert(target))
+            {
+                return Err("invalid_replacement");
             }
             if !ids.insert(step.id.as_str()) {
                 return Err("duplicate_modeling_step");
@@ -541,6 +580,14 @@ impl Batch {
         Ok(())
     }
     pub fn check_output(&self, output: &Value, tolerance: f64) -> Result<(), &'static str> {
+        self.check_output_with_source_volume(output, tolerance, None)
+    }
+    pub(crate) fn check_output_with_source_volume(
+        &self,
+        output: &Value,
+        tolerance: f64,
+        fallback_source_volume: Option<f64>,
+    ) -> Result<(), &'static str> {
         if self.steps.len() == 1 && matches!(self.steps[0].action, Action::Undo { .. }) {
             return if output["applied"] == true
                 && output["undo_performed"] == true
@@ -593,44 +640,44 @@ impl Batch {
                 Err("modeling_layer_unverified")
             };
         }
-        if self.steps.len() == 1 {
-            if let Action::CreateGroup { object_ids, name } = &self.steps[0].action {
-                if output["applied"] != true || output["objects"] != json!([]) {
-                    return Err("modeling_receipt_invalid");
-                }
-                let group = &output["group"];
-                let gid = group["group_id"]
-                    .as_str()
-                    .ok_or("modeling_group_unverified")?;
-                let actual_name = group["name"].as_str().ok_or("modeling_group_unverified")?;
-                let members = group["member_ids"]
-                    .as_array()
-                    .ok_or("modeling_group_unverified")?;
-                let expected_members: Vec<String> =
-                    object_ids.iter().map(|s| s.to_ascii_lowercase()).collect();
-                let mut actual_members = Vec::with_capacity(members.len());
-                let mut seen = HashSet::with_capacity(members.len());
-                for m in members {
-                    let id = m.as_str().ok_or("modeling_group_unverified")?;
-                    if !canonical_non_nil_uuid(id) || !seen.insert(id) {
-                        return Err("modeling_group_unverified");
-                    }
-                    actual_members.push(id.to_string());
-                }
-                if group["step"] != self.steps[0].id
-                    || group["identity_scope"] != GROUP_IDENTITY_SCOPE
-                    || !canonical_non_nil_uuid(gid)
-                    || !valid_group_name(actual_name)
-                    || name
-                        .as_ref()
-                        .is_some_and(|expected| actual_name != expected)
-                    || group["member_count"].as_u64() != Some(expected_members.len() as u64)
-                    || actual_members != expected_members
-                {
+        if self.steps.len() == 1
+            && let Action::CreateGroup { object_ids, name } = &self.steps[0].action
+        {
+            if output["applied"] != true || output["objects"] != json!([]) {
+                return Err("modeling_receipt_invalid");
+            }
+            let group = &output["group"];
+            let gid = group["group_id"]
+                .as_str()
+                .ok_or("modeling_group_unverified")?;
+            let actual_name = group["name"].as_str().ok_or("modeling_group_unverified")?;
+            let members = group["member_ids"]
+                .as_array()
+                .ok_or("modeling_group_unverified")?;
+            let expected_members: Vec<String> =
+                object_ids.iter().map(|s| s.to_ascii_lowercase()).collect();
+            let mut actual_members = Vec::with_capacity(members.len());
+            let mut seen = HashSet::with_capacity(members.len());
+            for m in members {
+                let id = m.as_str().ok_or("modeling_group_unverified")?;
+                if !canonical_non_nil_uuid(id) || !seen.insert(id) {
                     return Err("modeling_group_unverified");
                 }
-                return Ok(());
+                actual_members.push(id.to_string());
             }
+            if group["step"] != self.steps[0].id
+                || group["identity_scope"] != GROUP_IDENTITY_SCOPE
+                || !canonical_non_nil_uuid(gid)
+                || !valid_group_name(actual_name)
+                || name
+                    .as_ref()
+                    .is_some_and(|expected| actual_name != expected)
+                || group["member_count"].as_u64() != Some(expected_members.len() as u64)
+                || actual_members != expected_members
+            {
+                return Err("modeling_group_unverified");
+            }
+            return Ok(());
         }
         let objects = output["objects"]
             .as_array()
@@ -699,12 +746,11 @@ impl Batch {
                 )),
                 _ => None,
             };
-            if let Some((min, max, volume)) = expected {
-                if (0..3).any(|i| !near(bounds[0][i], min[i]) || !near(bounds[1][i], max[i]))
-                    || volume.is_some_and(|v| fact["volume"].as_f64().is_none_or(|n| !near(n, v)))
-                {
-                    return Err("modeling_dimensions_unverified");
-                }
+            if let Some((min, max, volume)) = expected
+                && ((0..3).any(|i| !near(bounds[0][i], min[i]) || !near(bounds[1][i], max[i]))
+                    || volume.is_some_and(|v| fact["volume"].as_f64().is_none_or(|n| !near(n, v))))
+            {
+                return Err("modeling_dimensions_unverified");
             }
             if let Action::NurbsSurface {
                 degree_u,
@@ -724,10 +770,10 @@ impl Batch {
                     return Err("modeling_surface_unverified");
                 }
             }
-            if let Action::Nurbs { degree, closed, .. } = &step.action {
-                if fact["degree"] != *degree || fact["closed"] != *closed {
-                    return Err("modeling_curve_unverified");
-                }
+            if let Action::Nurbs { degree, closed, .. } = &step.action
+                && (fact["degree"] != *degree || fact["closed"] != *closed)
+            {
+                return Err("modeling_curve_unverified");
             }
             if matches!(step.action, Action::Curve { .. })
                 && (fact["degree"].as_u64().is_none_or(|d| d < 3))
@@ -740,8 +786,60 @@ impl Batch {
             if matches!(step.action, Action::Cap { .. }) && fact["airtight"] != true {
                 return Err("modeling_cap_solid_unverified");
             }
+            self.check_cylinder_subtraction(step, output, fact, tolerance, fallback_source_volume)?;
         }
         Ok(())
+    }
+    pub(crate) fn check_cylinder_subtraction(
+        &self,
+        step: &Step,
+        output: &Value,
+        fact: &Value,
+        tolerance: f64,
+        fallback_source_volume: Option<f64>,
+    ) -> Result<(), &'static str> {
+        if !self.step_subtracts_cylinder(step) {
+            return Ok(());
+        }
+        let source_vol = match fact.get("source_volume").filter(|v| !v.is_null()) {
+            Some(v) => v.as_f64().ok_or("subtraction_evidence_unavailable")?,
+            None => match output.get("source_volume").filter(|v| !v.is_null()) {
+                Some(v) => v.as_f64().ok_or("subtraction_evidence_unavailable")?,
+                None => fallback_source_volume.ok_or("subtraction_evidence_unavailable")?,
+            },
+        };
+        let result_vol = fact["volume"].as_f64().ok_or("modeling_receipt_invalid")?;
+        let min_removal = tolerance.max(1e-7).max(source_vol * 1e-7);
+        if !source_vol.is_finite()
+            || source_vol <= 0.0
+            || !result_vol.is_finite()
+            || source_vol - result_vol <= min_removal
+        {
+            return Err("absent_subtraction_not_reported_as_hole");
+        }
+        Ok(())
+    }
+    pub(crate) fn step_subtracts_cylinder(&self, step: &Step) -> bool {
+        let Action::Boolean {
+            right,
+            kind: BooleanKind::Difference,
+            ..
+        } = &step.action
+        else {
+            return false;
+        };
+        let Some(right_step) = self.steps.iter().find(|s| s.id == *right) else {
+            return false;
+        };
+        match &right_step.action {
+            Action::Cylinder { .. } => true,
+            Action::Transform { source, .. } => self
+                .steps
+                .iter()
+                .find(|s| s.id == *source)
+                .is_some_and(|s| matches!(s.action, Action::Cylinder { .. })),
+            _ => false,
+        }
     }
     pub fn targets(&self) -> Vec<String> {
         let mut targets = std::collections::BTreeSet::new();
@@ -796,8 +894,8 @@ pub struct Ticket {
     pub call_id: String,
     pub serial: u64,
 }
-#[derive(Clone, Copy, PartialEq)]
-enum State {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum State {
     Awaiting,
     Approved,
     Consumed,
@@ -806,11 +904,14 @@ enum State {
 struct Record {
     ticket: Ticket,
     batch: Batch,
+    constraints: Option<crate::modeling_constraints::ConstraintEnvelope>,
     context: Context,
     deadline: Instant,
     state: State,
     result: Option<ToolResult>,
     require_planar: bool,
+    local_error_fingerprints: Option<(Option<String>, Option<String>)>,
+    scope_revision: Option<u64>,
 }
 #[derive(Default)]
 pub struct Gate {
@@ -820,6 +921,9 @@ pub struct Gate {
     last_undo_serial: Option<u64>,
     serial: u64,
     records: BTreeMap<String, Record>,
+    timeline_events: Vec<crate::receipt_timeline::ModelingTransition>,
+    scope: crate::scoped_authority::ScopeState,
+    last_scope_violation: Option<crate::scoped_authority::ScopeViolation>,
 }
 impl Gate {
     pub fn request_intent(&mut self, text: &str) {
@@ -870,32 +974,102 @@ impl Gate {
             "last_objects":last.and_then(|r|r.result.as_ref().unwrap().output["objects"].as_array()).map_or(0,Vec::len),
             "current_geometry_verified":false,"visual_quality_evaluated":false})
     }
-    pub fn lookup(&mut self, call_id: &str) -> Result<Value, &'static str> {
-        let r = self
-            .records
-            .get_mut(call_id)
-            .ok_or("unknown_modeling_ticket")?;
-        if r.state != State::Finished && Instant::now() > r.deadline {
-            let consumed = r.state == State::Consumed;
-            r.state = State::Finished;
-            r.result = Some(ToolResult {
-                call_id: call_id.into(),
-                is_error: true,
-                output: json!({"code":"modeling_expired","applied":if consumed {Value::Null}else{json!(false)},"retry_safe":false}),
-            });
+    fn expired_result(call_id: &str, consumed: bool) -> ToolResult {
+        ToolResult {
+            call_id: call_id.into(),
+            is_error: true,
+            output: json!({"code":"modeling_expired","applied":if consumed {Value::Null}else{json!(false)},"retry_safe":false}),
         }
-        Ok(if let Some(result) = &r.result {
+    }
+    fn lookup_value(r: &Record, call_id: &str, expired: bool, distinguish_consumed: bool) -> Value {
+        if let Some(result) = &r.result {
             json!({"status":"finished","result":result})
+        } else if expired {
+            json!({"status":"finished","result":Self::expired_result(call_id, r.state == State::Consumed)})
+        } else if distinguish_consumed && r.state == State::Consumed {
+            json!({"status":"consumed","ticket":r.ticket,"expires_in_seconds":r.deadline.saturating_duration_since(Instant::now()).as_secs()})
         } else {
             json!({"status":"pending","ticket":r.ticket,"expires_in_seconds":r.deadline.saturating_duration_since(Instant::now()).as_secs()})
-        })
+        }
+    }
+    pub(crate) fn peek_lookup(&self, call_id: &str) -> Option<Value> {
+        let r = self.records.get(call_id)?;
+        let expired = r.state != State::Finished && Instant::now() > r.deadline;
+        Some(Self::lookup_value(r, call_id, expired, true))
+    }
+    pub fn lookup(&mut self, call_id: &str) -> Result<Value, &'static str> {
+        let mut expired_event = None;
+        let reply = {
+            let r = self
+                .records
+                .get_mut(call_id)
+                .ok_or("unknown_modeling_ticket")?;
+            if r.state != State::Finished && Instant::now() > r.deadline {
+                let consumed = r.state == State::Consumed;
+                r.state = State::Finished;
+                r.result = Some(ToolResult {
+                    call_id: call_id.into(),
+                    is_error: true,
+                    output: json!({"code":"modeling_expired","applied":if consumed {Value::Null}else{json!(false)},"retry_safe":false}),
+                });
+                expired_event = Some(crate::receipt_timeline::ModelingTransition {
+                    call_id: call_id.to_owned(),
+                    state: if consumed {
+                        State::Consumed
+                    } else {
+                        State::Finished
+                    },
+                    confirmed: false,
+                    transition: "expired",
+                    code: Some("modeling_expired"),
+                    object_ids: Vec::new(),
+                    undo_performed: false,
+                    undo_serial: None,
+                });
+            }
+            if let Some(result) = &r.result {
+                json!({"status":"finished","result":result})
+            } else {
+                json!({"status":"pending","ticket":r.ticket,"expires_in_seconds":r.deadline.saturating_duration_since(Instant::now()).as_secs()})
+            }
+        };
+        if let Some(event) = expired_event {
+            self.timeline_events.push(event);
+        }
+        Ok(reply)
     }
     pub fn clear(&mut self) {
         self.records.clear();
+        self.timeline_events.clear();
         self.require_planar = false;
         self.undo_requested = false;
         self.last_undo_serial = None;
         self.mode = Mode::Review;
+        self.scope.clear();
+        self.last_scope_violation = None;
+    }
+    pub fn set_scope(
+        &mut self,
+        spec: crate::scoped_authority::ScopeGrantSpec,
+    ) -> Result<Value, &'static str> {
+        self.last_scope_violation = None;
+        self.scope.set(spec)
+    }
+    pub fn revoke_scope(&mut self) -> Value {
+        self.last_scope_violation = None;
+        self.scope.revoke()
+    }
+    pub fn scope_state(&self) -> Value {
+        self.scope.state_json()
+    }
+    pub fn last_scope_violation(&self) -> Option<&crate::scoped_authority::ScopeViolation> {
+        self.last_scope_violation.as_ref()
+    }
+    pub fn take_scope_violation(&mut self) -> Option<crate::scoped_authority::ScopeViolation> {
+        self.last_scope_violation.take()
+    }
+    pub fn clear_scope_violation(&mut self) {
+        self.last_scope_violation = None;
     }
     pub fn set_mode(&mut self, mode: Mode) -> Result<Value, &'static str> {
         if self.records.values().any(|r| r.state != State::Finished) {
@@ -911,8 +1085,30 @@ impl Gate {
         batch: Batch,
         context: Context,
     ) -> Result<Value, &'static str> {
+        self.stage_with_constraints(owner, call_id, batch, context, None)
+    }
+    pub fn stage_with_constraints(
+        &mut self,
+        owner: Token,
+        call_id: String,
+        batch: Batch,
+        context: Context,
+        constraints: Option<crate::modeling_constraints::ConstraintEnvelope>,
+    ) -> Result<Value, &'static str> {
+        self.last_scope_violation = None;
         context.validate()?;
         batch.validate(context.tolerance)?;
+        if let Some(ref envelope) = constraints {
+            envelope.validate(&batch, context.tolerance)?;
+        }
+        let scope_revision = match self.scope.check_stage(&batch, &context, self.mode) {
+            Ok(rev) => rev,
+            Err(violation) => {
+                let code = violation.code;
+                self.last_scope_violation = Some(*violation);
+                return Err(code);
+            }
+        };
         if matches!(batch.steps[0].action, Action::Undo { .. })
             && (!self.undo_requested
                 || self.last_undo_serial != Some(context.undo_top_serial)
@@ -938,45 +1134,141 @@ impl Gate {
             State::Awaiting
         };
         let result = json!({"status":if state==State::Approved {"modeling_approved"}else{"modeling_review_required"},
-            "ticket":ticket,"batch":batch,"context":context,"mode":self.mode,"require_planar":self.require_planar});
+            "ticket":ticket,"batch":batch,"constraints":constraints,"context":context,"mode":self.mode,"require_planar":self.require_planar,"scope_revision":scope_revision,
+            "impact_targets":batch.targets()});
         self.records.insert(
-            call_id,
+            call_id.clone(),
             Record {
                 ticket,
                 batch,
+                constraints,
                 context,
                 deadline: Instant::now() + Duration::from_secs(300),
                 state,
                 result: None,
                 require_planar: self.require_planar,
+                local_error_fingerprints: None,
+                scope_revision,
             },
         );
+        self.timeline_events
+            .push(crate::receipt_timeline::ModelingTransition {
+                call_id,
+                state,
+                confirmed: false,
+                transition: if state == State::Approved {
+                    "approved_build_mode"
+                } else {
+                    "staged"
+                },
+                code: None,
+                object_ids: Vec::new(),
+                undo_performed: false,
+                undo_serial: None,
+            });
         Ok(result)
     }
     fn checked(&mut self, ticket: &Ticket, current: &Context) -> Result<&mut Record, &'static str> {
+        self.last_scope_violation = None;
+        let stale = {
+            let record = self
+                .records
+                .get_mut(&ticket.call_id)
+                .ok_or("unknown_modeling_ticket")?;
+            if &record.ticket != ticket {
+                return Err("stale_modeling_ticket");
+            }
+            if record.state == State::Finished {
+                if crate::modeling_cancel::is_cancelled_result(record.result.as_ref()) {
+                    return Err("modeling_ticket_cancelled");
+                }
+                return Err("modeling_ticket_spent");
+            }
+            if Instant::now() > record.deadline
+                || &record.context != current
+                || current.validate().is_err()
+            {
+                record.state = State::Finished;
+                record.result = Some(ToolResult {
+                    call_id: ticket.call_id.clone(),
+                    is_error: true,
+                    output: json!({"code":"modeling_context_stale","applied":false}),
+                });
+                true
+            } else {
+                false
+            }
+        };
+        if stale {
+            self.timeline_events
+                .push(crate::receipt_timeline::ModelingTransition {
+                    call_id: ticket.call_id.clone(),
+                    state: State::Finished,
+                    confirmed: false,
+                    transition: "stale_context",
+                    code: Some("modeling_context_stale"),
+                    object_ids: Vec::new(),
+                    undo_performed: false,
+                    undo_serial: None,
+                });
+            return Err("modeling_context_stale");
+        }
         let record = self
             .records
             .get_mut(&ticket.call_id)
             .ok_or("unknown_modeling_ticket")?;
-        if &record.ticket != ticket {
-            return Err("stale_modeling_ticket");
-        }
-        if record.state == State::Finished {
-            return Err("modeling_ticket_spent");
-        }
-        if Instant::now() > record.deadline
-            || &record.context != current
-            || current.validate().is_err()
+        if matches!(record.state, State::Awaiting | State::Approved)
+            && let Err(violation) =
+                self.scope
+                    .check_bound(record.scope_revision, &record.batch, current, self.mode)
         {
+            let code = violation.code;
             record.state = State::Finished;
             record.result = Some(ToolResult {
                 call_id: ticket.call_id.clone(),
                 is_error: true,
-                output: json!({"code":"modeling_context_stale","applied":false}),
+                output: violation.to_tool_output(),
             });
-            return Err("modeling_context_stale");
+            self.timeline_events
+                .push(crate::receipt_timeline::ModelingTransition {
+                    call_id: ticket.call_id.clone(),
+                    state: State::Finished,
+                    confirmed: false,
+                    transition: "scope_refused",
+                    code: Some(code),
+                    object_ids: Vec::new(),
+                    undo_performed: false,
+                    undo_serial: None,
+                });
+            self.last_scope_violation = Some(*violation);
+            return Err(code);
         }
         Ok(record)
+    }
+    pub fn impact_report(
+        &mut self,
+        ticket: &Ticket,
+        current: &Context,
+        inspected_objects: Vec<crate::impact_report::InspectedObject>,
+    ) -> Result<Value, &'static str> {
+        let mode = self.mode;
+        let record = self.checked(ticket, current)?;
+        if record.state == State::Consumed {
+            return Err("modeling_ticket_spent");
+        }
+        let requires_owner_decision = record.state == State::Awaiting;
+        let report = crate::impact_report::build_report(
+            &record.ticket,
+            &record.batch,
+            &record.context,
+            mode,
+            requires_owner_decision,
+            inspected_objects,
+        )?;
+        Ok(json!({
+            "status": "modeling_impact_report",
+            "report": report,
+        }))
     }
     pub fn decide(
         &mut self,
@@ -984,7 +1276,21 @@ impl Gate {
         current: &Context,
         allow: bool,
     ) -> Result<Value, &'static str> {
+        self.decide_with_constraints(ticket, current, allow, None)
+    }
+    pub fn decide_with_constraints(
+        &mut self,
+        ticket: &Ticket,
+        current: &Context,
+        allow: bool,
+        expected_constraints: Option<&Option<crate::modeling_constraints::ConstraintEnvelope>>,
+    ) -> Result<Value, &'static str> {
         let record = self.checked(ticket, current)?;
+        if let Some(expected) = expected_constraints
+            && expected != &record.constraints
+        {
+            return Err("constraint_envelope_changed");
+        }
         if record.state != State::Awaiting {
             return Err("modeling_decision_spent");
         }
@@ -998,17 +1304,142 @@ impl Gate {
                 output: json!({"code":"modeling_rejected","applied":false}),
             });
         }
+        self.timeline_events
+            .push(crate::receipt_timeline::ModelingTransition {
+                call_id: ticket.call_id.clone(),
+                state: if allow {
+                    State::Approved
+                } else {
+                    State::Finished
+                },
+                confirmed: false,
+                transition: if allow { "approved" } else { "rejected" },
+                code: if allow {
+                    None
+                } else {
+                    Some("modeling_rejected")
+                },
+                object_ids: Vec::new(),
+                undo_performed: false,
+                undo_serial: None,
+            });
         Ok(json!({"status":if allow{"modeling_approved"}else{"modeling_rejected"}}))
     }
     pub fn consume(&mut self, ticket: &Ticket, current: &Context) -> Result<Value, &'static str> {
-        let record = self.checked(ticket, current)?;
-        if record.state != State::Approved {
-            return Err("modeling_approval_required");
+        self.consume_with_constraints(ticket, current, None)
+    }
+    pub fn consume_with_constraints(
+        &mut self,
+        ticket: &Ticket,
+        current: &Context,
+        expected_constraints: Option<&Option<crate::modeling_constraints::ConstraintEnvelope>>,
+    ) -> Result<Value, &'static str> {
+        let reply = {
+            let record = self.checked(ticket, current)?;
+            if let Some(expected) = expected_constraints
+                && expected != &record.constraints
+            {
+                return Err("constraint_envelope_changed");
+            }
+            if record.state != State::Approved {
+                return Err("modeling_approval_required");
+            }
+            record.state = State::Consumed;
+            json!({"status":"modeling_consumed","batch":record.batch,"constraints":record.constraints,"context":record.context,"ticket":record.ticket,"require_planar":record.require_planar})
+        };
+        self.timeline_events
+            .push(crate::receipt_timeline::ModelingTransition {
+                call_id: ticket.call_id.clone(),
+                state: State::Consumed,
+                confirmed: false,
+                transition: "consumed",
+                code: None,
+                object_ids: Vec::new(),
+                undo_performed: false,
+                undo_serial: None,
+            });
+        Ok(reply)
+    }
+    pub fn cancel_pending(
+        &mut self,
+        conversation: u64,
+        generation: u64,
+        call_id: &str,
+    ) -> Result<crate::modeling_cancel::CancelOutcome, &'static str> {
+        let record = self
+            .records
+            .get_mut(call_id)
+            .ok_or("unknown_modeling_ticket")?;
+        if record.ticket.owner.conversation != conversation
+            || record.ticket.owner.generation != generation
+        {
+            return Err("stale_modeling_ticket");
         }
-        record.state = State::Consumed;
-        Ok(
-            json!({"status":"modeling_consumed","batch":record.batch,"context":record.context,"ticket":record.ticket,"require_planar":record.require_planar}),
-        )
+        if record.state != State::Finished && Instant::now() > record.deadline {
+            if record.state == State::Consumed {
+                return Ok(crate::modeling_cancel::CancelOutcome::TooLateConsumed {
+                    request_id: call_id.to_owned(),
+                });
+            }
+            record.state = State::Finished;
+            record.result = Some(ToolResult {
+                call_id: call_id.into(),
+                is_error: true,
+                output: json!({"code":"modeling_expired","applied":false,"retry_safe":false}),
+            });
+            return Ok(crate::modeling_cancel::CancelOutcome::TooLateFinished {
+                request_id: call_id.to_owned(),
+                applied: Some(false),
+                result_code: Some("modeling_expired".into()),
+            });
+        }
+        match record.state {
+            State::Awaiting | State::Approved => {
+                record.state = State::Finished;
+                record.result = Some(crate::modeling_cancel::cancelled_tool_result(call_id));
+                self.timeline_events
+                    .push(crate::receipt_timeline::ModelingTransition {
+                        call_id: call_id.to_owned(),
+                        state: State::Finished,
+                        confirmed: false,
+                        transition: "cancelled",
+                        code: Some("modeling_cancelled"),
+                        object_ids: Vec::new(),
+                        undo_performed: false,
+                        undo_serial: None,
+                    });
+                Ok(crate::modeling_cancel::CancelOutcome::Cancelled {
+                    request_id: call_id.to_owned(),
+                    already_cancelled: false,
+                })
+            }
+            State::Consumed => Ok(crate::modeling_cancel::CancelOutcome::TooLateConsumed {
+                request_id: call_id.to_owned(),
+            }),
+            State::Finished => {
+                if crate::modeling_cancel::is_cancelled_result(record.result.as_ref()) {
+                    Ok(crate::modeling_cancel::CancelOutcome::Cancelled {
+                        request_id: call_id.to_owned(),
+                        already_cancelled: true,
+                    })
+                } else {
+                    let applied = record
+                        .result
+                        .as_ref()
+                        .and_then(|r| r.output.get("applied").and_then(Value::as_bool));
+                    let result_code = record
+                        .result
+                        .as_ref()
+                        .and_then(|r| r.output["code"].as_str())
+                        .map(str::to_owned);
+                    Ok(crate::modeling_cancel::CancelOutcome::TooLateFinished {
+                        request_id: call_id.to_owned(),
+                        applied,
+                        result_code,
+                    })
+                }
+            }
+        }
     }
     pub fn publication(
         &mut self,
@@ -1030,6 +1461,7 @@ impl Gate {
         {
             return Err("modeling_receipt_budget");
         }
+        let mut constraint_report = None;
         if !is_error {
             r.batch.check_output(&output, r.context.tolerance)?;
             if r.require_planar {
@@ -1042,20 +1474,12 @@ impl Gate {
                 .batch
                 .steps
                 .iter()
-                .filter(|s| {
-                    s.publish
-                        && !matches!(
-                            s.action,
-                            Action::Undo { .. }
-                                | Action::CreateLayer { .. }
-                                | Action::CreateGroup { .. }
-                        )
-                })
+                .filter(|s| s.is_published_geometry_output())
                 .collect();
             if objects.len() != published.len() || output["applied"] != true {
                 return Err("modeling_receipt_invalid");
             }
-            for (fact, step) in objects.iter().zip(published) {
+            for (fact, step) in objects.iter().zip(&published) {
                 if fact["step"] != step.id
                     || !fact["object_id"].as_str().is_some_and(catalog::uuid)
                     || fact["valid"] != true
@@ -1066,11 +1490,17 @@ impl Gate {
                 if !step.action.attributes_verified(fact) {
                     return Err("modeling_attributes_unverified");
                 }
-                if let Some(target) = &step.replace {
-                    if fact["object_id"] != *target {
-                        return Err("modeling_receipt_invalid");
-                    }
+                if let Some(target) = &step.replace
+                    && fact["object_id"] != *target
+                {
+                    return Err("modeling_receipt_invalid");
                 }
+            }
+            if let Some(ref envelope) = r.constraints {
+                constraint_report =
+                    Some(envelope.evaluate(&r.batch, &output, r.context.tolerance)?);
+            }
+            for (fact, step) in objects.iter().zip(published) {
                 if matches!(
                     step.action,
                     Action::Box { .. }
@@ -1100,6 +1530,60 @@ impl Gate {
                 {
                     return Err("modeling_curve_unverified");
                 }
+                r.batch.check_cylinder_subtraction(
+                    step,
+                    &output,
+                    fact,
+                    r.context.tolerance,
+                    None,
+                )?;
+            }
+        } else {
+            let validated = crate::step_feedback::validate_error_receipt(&r.batch, output)?;
+            r.state = State::Finished;
+            r.local_error_fingerprints = Some((
+                validated.local_before_fingerprint,
+                validated.local_after_fingerprint,
+            ));
+            r.result = Some(ToolResult {
+                call_id: ticket.call_id.clone(),
+                output: validated.output,
+                is_error: true,
+            });
+            self.timeline_events
+                .push(crate::receipt_timeline::ModelingTransition {
+                    call_id: ticket.call_id.clone(),
+                    state: State::Finished,
+                    confirmed: false,
+                    transition: "publication_failed",
+                    code: Some("modeling_publication_failed"),
+                    object_ids: Vec::new(),
+                    undo_performed: false,
+                    undo_serial: None,
+                });
+            return Ok(json!({
+                "status": "modeling_recorded",
+                "phase": validated.phase,
+                "rollback_state": validated.rollback_state,
+                "step_report": validated.step_report,
+            }));
+        }
+        let confirmed = !is_error && output["applied"] == true;
+        let undo_performed = confirmed && output["undo_performed"] == true;
+        let undo_serial = if confirmed {
+            output["undo_serial"].as_u64()
+        } else {
+            None
+        };
+        let mut object_ids = Vec::new();
+        if confirmed
+            && !undo_performed
+            && let Some(objects) = output["objects"].as_array()
+        {
+            for fact in objects {
+                if let Some(id) = fact["object_id"].as_str().filter(|id| catalog::uuid(id)) {
+                    object_ids.push(id.to_ascii_lowercase());
+                }
             }
         }
         if !is_error {
@@ -1115,7 +1599,30 @@ impl Gate {
             output,
             is_error,
         });
-        Ok(json!({"status":"modeling_recorded"}))
+        self.timeline_events
+            .push(crate::receipt_timeline::ModelingTransition {
+                call_id: ticket.call_id.clone(),
+                state: State::Finished,
+                confirmed,
+                transition: if confirmed {
+                    "publisher_confirmed"
+                } else {
+                    "publication_failed"
+                },
+                code: if confirmed {
+                    None
+                } else {
+                    Some("modeling_publication_failed")
+                },
+                object_ids,
+                undo_performed,
+                undo_serial,
+            });
+        if let Some(report) = constraint_report {
+            Ok(json!({"status":"modeling_recorded","constraints":report}))
+        } else {
+            Ok(json!({"status":"modeling_recorded"}))
+        }
     }
     pub fn result(&self, ticket: &Ticket) -> Result<ToolResult, &'static str> {
         let r = self
@@ -1141,8 +1648,43 @@ impl Gate {
         }
         Ok(())
     }
+    pub fn local_error_fingerprints(
+        &self,
+        ticket: &Ticket,
+    ) -> Option<(Option<&str>, Option<&str>)> {
+        let r = self.records.get(&ticket.call_id)?;
+        if &r.ticket != ticket {
+            return None;
+        }
+        r.local_error_fingerprints
+            .as_ref()
+            .map(|(before, after)| (before.as_deref(), after.as_deref()))
+    }
     pub(crate) fn has_in_flight(&self) -> bool {
         self.records.values().any(|r| r.state != State::Finished)
+    }
+    pub(crate) fn consumed_count(&self) -> usize {
+        self.records
+            .values()
+            .filter(|r| r.state == State::Consumed)
+            .count()
+    }
+    pub(crate) fn in_flight_call_ids(&self) -> Vec<String> {
+        let mut active: Vec<_> = self
+            .records
+            .values()
+            .filter(|r| r.state != State::Finished)
+            .collect();
+        active.sort_by_key(|r| r.ticket.serial);
+        active
+            .into_iter()
+            .map(|r| r.ticket.call_id.clone())
+            .collect()
+    }
+    pub(crate) fn drain_timeline_events(
+        &mut self,
+    ) -> Vec<crate::receipt_timeline::ModelingTransition> {
+        std::mem::take(&mut self.timeline_events)
     }
     pub(crate) fn capsule_snapshot(&self) -> ModelingCapsuleSnapshot {
         let mut records: Vec<_> = self.records.values().collect();
@@ -1256,27 +1798,63 @@ pub fn check_planar_output(output: &Value) -> Result<(), &'static str> {
     Ok(())
 }
 pub fn mcp_schema(name: &str) -> Value {
+    if name == "narwhal.revolved_profile_design" {
+        return crate::revolved_profile_design::mcp_schema();
+    }
     match name {
+        "narwhal.capabilities" => crate::capability_manifest::schema(),
         "narwhal.capture_view" => crate::visual::mcp_schema(false),
         "narwhal.capture_view_result" => crate::visual::mcp_schema(true),
         "narwhal.export" => crate::export_action::mcp_schema(false),
         "narwhal.export_result" => crate::export_action::mcp_schema(true),
         "narwhal.curve_samples" => crate::curve_inspection::samples_schema(),
         "narwhal.compare_curves" => crate::curve_inspection::compare_schema(),
+        "narwhal.pinned_read" => crate::pinned_reads::schema(),
+        "narwhal.recipe_lineage" => crate::recipe_lineage::schema(),
+        "narwhal.surface_net_variation" => crate::surface_net_variation::schema(),
+        "narwhal.reconcile_resume" => crate::resume_reconciliation::tool_schema(),
+        "narwhal.draft" => crate::candidate_workspace::mcp_schema(),
+        "narwhal.parameter_template" => crate::clarified_parameters::mcp_template_schema(),
+        "narwhal.parameter_answers" => crate::clarified_parameters::mcp_answers_schema(),
+        "narwhal.compare_candidates" => crate::candidate_diff::schema(),
+        "narwhal.curve_detail_page" => crate::curve_inspection::detail_page_schema(),
+        "narwhal.surface_samples" => crate::surface_inspection::samples_schema(),
+        "narwhal.section_curve_family" => crate::section_curve_family::schema(),
+        "narwhal.loft_input_report" => crate::loft_input_report::schema(),
+        "narwhal.rail_pipe_design" => crate::rail_pipe_design::schema(),
         "narwhal.frame" => crate::catalog::frame_schema(),
+        "narwhal.select" => crate::ai_selection::schema(),
         "narwhal.measure" => crate::catalog::measurement_schema(),
+        "narwhal.clearance_report" => crate::clearance_report::schema(),
         "narwhal.model" => obj(
-            json!({"request_id":{"type":"string","maxLength":96},"batch":schema()}),
+            json!({
+                "request_id":{"type":"string","maxLength":96},
+                "batch":schema(),
+                "constraints":{"anyOf":[crate::modeling_constraints::schema(),{"type":"null"}]}
+            }),
             vec!["request_id", "batch"],
         ),
         "narwhal.model_result" => obj(
             json!({"request_id":{"type":"string","maxLength":96}}),
             vec!["request_id"],
         ),
+        "narwhal.receipt_timeline" => crate::receipt_timeline::schema(),
+        "narwhal.model_cancel" => crate::catalog::modeling_cancel_schema(),
+        "narwhal.negative_space_design" => crate::negative_space_design::mcp_schema(),
+        "narwhal.context_pack" => crate::catalog::schema("narwhal.context_pack"),
         _ => crate::catalog::schema("narwhal.object_summary"),
     }
 }
 pub fn validate_mcp(name: &str, args: &serde_json::Map<String, Value>) -> Result<(), &'static str> {
+    if name == "narwhal.revolved_profile_design" {
+        return crate::revolved_profile_design::validate_mcp(args);
+    }
+    if name == "narwhal.receipt_timeline" {
+        return crate::receipt_timeline::validate_arguments(args);
+    }
+    if name == "narwhal.capabilities" {
+        return crate::capability_manifest::validate_args(args);
+    }
     if matches!(name, "narwhal.capture_view" | "narwhal.capture_view_result") {
         return crate::visual::validate_mcp(args);
     }
@@ -1289,14 +1867,68 @@ pub fn validate_mcp(name: &str, args: &serde_json::Map<String, Value>) -> Result
     if name == "narwhal.compare_curves" {
         return crate::curve_inspection::validate_compare(args);
     }
+    if name == "narwhal.pinned_read" {
+        return crate::pinned_reads::validate_tool_args(args);
+    }
+    if name == "narwhal.recipe_lineage" {
+        return crate::recipe_lineage::validate_arguments(args);
+    }
+    if name == "narwhal.surface_net_variation" {
+        return crate::surface_net_variation::validate(args);
+    }
+    if name == "narwhal.reconcile_resume" {
+        return crate::resume_reconciliation::validate_tool_arguments(args);
+    }
+    if name == "narwhal.draft" {
+        return crate::candidate_workspace::validate_mcp(args);
+    }
+    if matches!(
+        name,
+        "narwhal.parameter_template" | "narwhal.parameter_answers"
+    ) {
+        return crate::clarified_parameters::validate_mcp(name, args);
+    }
+    if name == "narwhal.compare_candidates" {
+        return crate::candidate_diff::validate_args(args);
+    }
+    if name == "narwhal.curve_detail_page" {
+        return crate::curve_inspection::validate_detail_page(args);
+    }
+    if name == "narwhal.surface_samples" {
+        return crate::surface_inspection::validate_samples(args);
+    }
+    if name == "narwhal.section_curve_family" {
+        return crate::section_curve_family::validate_args(args);
+    }
+    if name == "narwhal.loft_input_report" {
+        return crate::loft_input_report::validate_args(args);
+    }
+    if name == "narwhal.rail_pipe_design" {
+        return crate::rail_pipe_design::validate(args);
+    }
     if name == "narwhal.frame" {
         return crate::catalog::validate_frame(args);
+    }
+    if name == "narwhal.select" {
+        return crate::ai_selection::validate_args(args);
     }
     if name == "narwhal.measure" {
         return crate::catalog::validate_measurement(args);
     }
+    if name == "narwhal.clearance_report" {
+        return crate::clearance_report::validate(args).map(|_| ());
+    }
     if name == "narwhal.inspect" {
         return crate::catalog::validate_read("narwhal.object_summary", args);
+    }
+    if name == "narwhal.model_cancel" {
+        return crate::modeling_cancel::validate_mcp(args);
+    }
+    if name == crate::negative_space_design::MCP_TOOL_NAME {
+        return crate::negative_space_design::validate_mcp(args);
+    }
+    if name == "narwhal.context_pack" {
+        return crate::catalog::validate_read("narwhal.context_pack", args);
     }
     if !matches!(name, "narwhal.model" | "narwhal.model_result") {
         return Err("tool_not_allowed");
@@ -1320,12 +1952,26 @@ pub fn validate_mcp(name: &str, args: &serde_json::Map<String, Value>) -> Result
             Err("invalid_arguments")
         };
     }
-    if args.len() != 2 {
+    let allowed_len = if args.contains_key("constraints") {
+        3
+    } else {
+        2
+    };
+    if args.len() != allowed_len || !args.contains_key("batch") {
         return Err("invalid_arguments");
     }
     let batch: Batch =
         serde_json::from_value(args["batch"].clone()).map_err(|_| "invalid_modeling_batch")?;
-    batch.validate(0.)
+    batch.validate(0.)?;
+    if let Some(raw_constraints) = args.get("constraints")
+        && !raw_constraints.is_null()
+    {
+        let envelope: crate::modeling_constraints::ConstraintEnvelope =
+            serde_json::from_value(raw_constraints.clone())
+                .map_err(|_| "invalid_constraint_spec")?;
+        envelope.validate(&batch, 1e-6)?;
+    }
+    Ok(())
 }
 fn obj(properties: Value, required: Vec<&str>) -> Value {
     json!({"type":"object","properties":properties,"required":required,"additionalProperties":false})
@@ -1845,5 +2491,80 @@ mod tests {
         let mut forged = gate.result(&t).unwrap();
         forged.is_error = false;
         assert!(gate.check_result(&owner(), &forged).is_err());
+    }
+    #[test]
+    fn cylinder_subtraction_fails_closed_when_source_volume_is_missing() {
+        let cyl_stock_uuid = "11111111-1111-4111-8111-111111111111";
+        let out_uuid = "22222222-2222-4222-8222-222222222222";
+        let cyl_sub_batch: Batch = serde_json::from_value(json!({
+            "label": "cyl-sub",
+            "steps": [
+                {
+                    "id": "cutter",
+                    "name": "Cutter",
+                    "publish": false,
+                    "replace": null,
+                    "action": {"op": "cylinder", "center": [50, 50, 0], "radius": 1, "height": 4}
+                },
+                {
+                    "id": "diff",
+                    "name": "Cut",
+                    "publish": true,
+                    "replace": null,
+                    "action": {"op": "boolean", "left": cyl_stock_uuid, "right": "cutter", "kind": "difference"}
+                }
+            ]
+        }))
+        .unwrap();
+        let cyl_stock_missing_source_vol = json!({
+            "applied": true,
+            "objects": [{
+                "step": "diff",
+                "object_id": out_uuid,
+                "valid": true,
+                "solid": true,
+                "airtight": true,
+                "bounds": [[-5, -5, 0], [5, 5, 4]],
+                "volume": 100.0 * std::f64::consts::PI,
+                "face_types": {"PLANE": 2, "CYLINDER": 1}
+            }]
+        });
+        assert_eq!(
+            cyl_sub_batch.check_output(&cyl_stock_missing_source_vol, 0.001),
+            Err("subtraction_evidence_unavailable")
+        );
+
+        let missing_both = json!({
+            "applied": true,
+            "objects": [{
+                "step": "diff",
+                "object_id": out_uuid,
+                "valid": true,
+                "solid": true,
+                "airtight": true,
+                "bounds": [[-5, -5, 0], [5, 5, 4]],
+                "volume": 100.0 * std::f64::consts::PI
+            }]
+        });
+        assert_eq!(
+            cyl_sub_batch.check_output(&missing_both, 0.001),
+            Err("subtraction_evidence_unavailable")
+        );
+
+        let genuine_removal = json!({
+            "applied": true,
+            "objects": [{
+                "step": "diff",
+                "object_id": out_uuid,
+                "valid": true,
+                "solid": true,
+                "airtight": true,
+                "bounds": [[-5, -5, 0], [5, 5, 4]],
+                "source_volume": 100.0 * std::f64::consts::PI,
+                "volume": 90.0 * std::f64::consts::PI,
+                "face_types": {"PLANE": 2, "CYLINDER": 2}
+            }]
+        });
+        assert_eq!(cyl_sub_batch.check_output(&genuine_removal, 0.001), Ok(()));
     }
 }
