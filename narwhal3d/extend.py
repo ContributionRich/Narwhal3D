@@ -61,13 +61,13 @@ def plan_extend_output(end, join="Merge"):
 
 def project_dynamic_length(curve, end, picked_point, style="Natural"):
     """Project `picked_point` onto the curve's extension line or arc via Rust."""
-    which = _normalise_end(end)
+    _, which = native_extend.parse_end(end)
     if _is_closed(curve):
         raise ValueError(
             "a closed curve has no end to extend. the reference CAD application's Extend asks you to "
             "\"Select a curve ... near the end\"; a closed curve has none. Split "
             "it first if you meant to open it -- this will not open it for you")
-    resolved = _normalise_style(style)
+    _, resolved = native_extend.parse_style(style)
     if resolved == "Natural":
         resolved = natural_style_for(curve, which)
     if resolved == "Smooth":
@@ -77,7 +77,7 @@ def project_dynamic_length(curve, end, picked_point, style="Natural"):
     if resolved == "Line":
         return native_extend.project_line_length(end_pt, outward_tan, pick)
     if resolved == "Arc":
-        seg = _end_segment(curve, which)
+        seg = _read_end_segment(curve, which)
         arc = _try(seg, "TryGetArc")
         if arc is None:
             raise ValueError(
@@ -314,3 +314,42 @@ def _pt(p):
     if hasattr(p, "X"):
         return (float(p.X), float(p.Y), float(p.Z))
     return (float(p[0]), float(p[1]), float(p[2]))
+
+
+_SMOOTH_MESSAGE = (
+    "Extend Type=Smooth is not implemented yet. It is curvature-continuous "
+    "(commands/extend.htm: \"Makes a smooth curve extension curvature continuous "
+    "with the original curve\"), which needs an extension whose first AND second "
+    "derivatives match the curve's at the join -- a fit, not a formula. Use "
+    "Type=Line or Type=Arc, or extend a line/polyline/arc where Natural resolves "
+    "to one of those")
+
+
+def _unit(v):
+    n = math.sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2])
+    if n < 1e-300:
+        return None
+    return (v[0] / n, v[1] / n, v[2] / n)
+
+
+def _end_point_and_outward_tangent(curve, which):
+    """The end point, and the unit tangent pointing AWAY from the curve there."""
+    if which == "End":
+        p = _pt(curve.PointAtEnd)
+        d = _unit(_pt(curve.TangentAtEnd))
+    else:
+        p = _pt(curve.PointAtStart)
+        t = _unit(_pt(curve.TangentAtStart))
+        d = None if t is None else (-t[0], -t[1], -t[2])
+    if d is None:
+        raise ValueError(f"the curve has no tangent at its {which.lower()}")
+    return p, d
+
+
+def _arc_geometry(arc):
+    """``(radius, angle_t0, angle_t1)`` with the span checked for sanity."""
+    r = float(arc.Radius)
+    if not r > 0.0:
+        raise ValueError(f"the arc has a non-positive radius ({r!r})")
+    dom = arc.AngleDomain
+    return r, float(dom.T0), float(dom.T1)
