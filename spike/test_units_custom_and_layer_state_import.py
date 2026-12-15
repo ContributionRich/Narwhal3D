@@ -686,7 +686,10 @@ class CustomUnitsAndLayerStateHostTests(unittest.TestCase):
         self.assertEqual(ctx.undo.undo_names(), ["Units"])
 
         # Unit formatting honours custom unit name ("furlongs")
-        fmt_len = self.commands.LengthCmd._format(ctx, [("L1", line.GetLength(), False)])
+        # rhino3dm curves have no GetLength(); L1 is a straight line, so its length is exact.
+        a, b = line.PointAtStart, line.PointAtEnd
+        l1_len = math.dist((a.X, a.Y, a.Z), (b.X, b.Y, b.Z))
+        fmt_len = self.commands.LengthCmd._format(ctx, [("L1", l1_len, False)])
         self.assertIn("furlongs", fmt_len)
         self.assertIn("Length = 1 ", fmt_len)
         factor_model, label_model = self.commands._report_unit(ctx, "ModelUnits")
