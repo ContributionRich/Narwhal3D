@@ -290,21 +290,6 @@ def context_menu_items(kind, last_command=None):
     return collapse_separators(items)
 
 
-def context_menu_commands(kind):
-    """Every the reference CAD application command name menu `kind` can run, deduplicated, in order.
-
-    For the audit that checks each row either runs or reports -- it must never be
-    possible to add a row whose command nobody has checked for.
-    """
-    seen = []
-    for item in context_menu_items(kind, last_command="X"):
-        if item is SEPARATOR or not item.command:
-            continue
-        if item.command not in seen:
-            seen.append(item.command)
-    return tuple(seen)
-
-
 def context_menu_for(has_selection=False, has_control_points=False):
     """Which of the three context menus a right-click should raise.
 

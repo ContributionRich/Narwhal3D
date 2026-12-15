@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import io
+import os
 import sys
 import types
 import importlib.util
@@ -13,6 +14,9 @@ from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
+# These cases qualify the legacy NWOBS01 loader contract (Windows' default, and the
+# explicit override): select it explicitly. Compact routing is qualified separately.
+os.environ['NARWHAL_COMPACT_OBSERVER'] = '0'
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRATCH = '/var/tmp' if Path('/var/tmp').is_dir() else None
@@ -204,13 +208,33 @@ class PlatformAdmissionTests(unittest.TestCase):
                          [(directory / '_narwhal_document_observer.so', directory / 'build.json')])
 
 
+class CompactSelectionTests(unittest.TestCase):
+    def test_linux_default_is_compact_windows_and_mirror_are_legacy(self):
+        """No override: Linux selects compact NWWIT01 (and an unadmitted core then refuses
+        loudly in observe/bind_core); Windows and the opt-in mirror select NWOBS01."""
+        env = {k: v for k, v in os.environ.items()
+               if k not in ('NARWHAL_COMPACT_OBSERVER', 'NARWHAL_DOCUMENT_MIRROR')}
+        with patch.dict(os.environ, env, clear=True):
+            with patch.object(loader, '_platform_tag', return_value='linux-x86_64'):
+                self.assertTrue(loader.compact_requested())
+                with patch.dict(os.environ, {'NARWHAL_DOCUMENT_MIRROR': '/x.so'}):
+                    self.assertFalse(loader.compact_requested())
+                with patch.dict(os.environ, {'NARWHAL_COMPACT_OBSERVER': '0'}):
+                    self.assertFalse(loader.compact_requested())
+            with patch.object(loader, '_platform_tag', return_value='windows-x86_64'):
+                self.assertFalse(loader.compact_requested())
+                with patch.dict(os.environ, {'NARWHAL_COMPACT_OBSERVER': '1'}):
+                    self.assertTrue(loader.compact_requested())
+
+
 def all_tests():
     return unittest.TestSuite(unittest.defaultTestLoader.loadTestsFromTestCase(case)
-                              for case in (LoaderTests, PlatformAdmissionTests))
+                              for case in (LoaderTests, PlatformAdmissionTests, CompactSelectionTests))
 
 
 def case_instance(name):
-    owner = PlatformAdmissionTests if hasattr(PlatformAdmissionTests, name) else LoaderTests
+    owner = next((case for case in (PlatformAdmissionTests, CompactSelectionTests)
+                  if hasattr(case, name)), LoaderTests)
     return owner(name)
 
 
@@ -232,6 +256,8 @@ def run_mutations():
         ('control-label', "entry['label'] in ('control', 'restored')", 'True', 'test_mutant_cannot_be_admitted_as_a_control'),
         ('proxy-type', 'if type(file) is not r3.File3dm:', 'if False:', 'test_proxy_and_malformed_output_refuse'),
         ('duplicate-field', 'if key in value:', 'if False:', 'test_duplicate_receipt_field_refuses'),
+        ('compact-not-default', "return _platform_tag() == 'linux-x86_64' and not", 'return False and not',
+         'test_linux_default_is_compact_windows_and_mirror_are_legacy'),
     )
     for label, old, new, case in mutants:
         expected = 2 if label == 'proxy-type' else 1

@@ -17,7 +17,11 @@ pub const FLAG_DIR_PICK_ONLY: u32 = 1 << 1;
 /// and cursor in `params[6..9]`: emit original profiles plus `[dir_base, cursor]`.
 pub const FLAG_DIR_PICK_BAND: u32 = 1 << 2;
 
-const KNOWN_FLAGS: u32 = FLAG_BOTH_SIDES | FLAG_DIR_PICK_ONLY | FLAG_DIR_PICK_BAND;
+/// `ExtrudeCrvTapered` FlipAngle: with a tenth `params` value (draft degrees) the top
+/// profile moves away from, instead of toward, the profile centroid.
+pub const FLAG_FLIP_ANGLE: u32 = 1 << 3;
+const KNOWN_FLAGS: u32 =
+    FLAG_BOTH_SIDES | FLAG_DIR_PICK_ONLY | FLAG_DIR_PICK_BAND | FLAG_FLIP_ANGLE;
 
 /// Hard resource upper bounds to prevent unbounded allocations or integer overflow.
 pub const MAX_PROFILES: usize = 4_096;
@@ -41,6 +45,48 @@ pub struct ExtrudeCrvMetadata {
 }
 
 type Point = [f64; 3];
+
+fn py_length(v: Point) -> f64 {
+    // CPython `(...) ** 0.5` is libm pow; an opaque exponent stops LLVM lowering it to sqrt.
+    (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).powf(std::hint::black_box(0.5))
+}
+
+/// APPROXIMATE (display only): the top profile of a tapered extrusion. Each sample
+/// moves toward (positive draft) or away from (`flip`) the profile centroid by
+/// |height| * tan(draft). Exact for a circle (the committed shape is a cone frustum),
+/// close for other profiles, whose committed top is OCCT MakeDraft's true offset.
+/// Arithmetic order is the retired Python `preview._taper_profile`.
+pub fn taper_profile_approx(
+    profile: &[Point],
+    height: f64,
+    draft_deg: f64,
+    flip: bool,
+) -> Vec<Point> {
+    let mut inset = height.abs() * (draft_deg * (std::f64::consts::PI / 180.0)).tan();
+    if flip {
+        inset = -inset;
+    }
+    let n = profile.len();
+    let closed = n > 2 && {
+        let (a, b) = (profile[0], profile[n - 1]);
+        py_length([a[0] - b[0], a[1] - b[1], a[2] - b[2]]) < 1e-9
+    };
+    let pts = if closed { &profile[..n - 1] } else { profile };
+    let c: Point =
+        std::array::from_fn(|i| crate::fit::py_sum(pts.iter().map(|p| p[i])) / pts.len() as f64);
+    profile
+        .iter()
+        .map(|p| {
+            let v = [c[0] - p[0], c[1] - p[1], c[2] - p[2]];
+            let d = py_length(v);
+            if d < 1e-12 {
+                *p
+            } else {
+                std::array::from_fn(|k| p[k] + v[k] / d * inset)
+            }
+        })
+        .collect()
+}
 
 fn shift_profile(profile: &[Point], direction: Point, height: f64) -> Result<Vec<Point>, i32> {
     let mut shifted = Vec::with_capacity(profile.len());
@@ -94,6 +140,14 @@ pub fn compute_extrudecrv_packet(
         return Err(-2);
     }
 
+    let (params, draft) = match params.len() {
+        9 => (params, 0.0),
+        10 => (&params[..9], params[9]),
+        _ => return Err(-2),
+    };
+    if !draft.is_finite() || (draft == 0.0 && (flags & FLAG_FLIP_ANGLE) != 0) {
+        return Err(-2);
+    }
     let [ox, oy, oz, dx, dy, dz, cx, cy, cz]: [f64; 9] = params.try_into().map_err(|_| -2)?;
     if !params.iter().all(|v| v.is_finite()) {
         return Err(-2);
@@ -182,7 +236,16 @@ pub fn compute_extrudecrv_packet(
     let both_sides = (flags & FLAG_BOTH_SIDES) != 0;
     let mut out: Vec<Vec<Point>> = Vec::new();
     for profile in profiles {
-        let top = shift_profile(&profile, direction, height)?;
+        let top = if draft == 0.0 {
+            shift_profile(&profile, direction, height)?
+        } else {
+            let flip = (flags & FLAG_FLIP_ANGLE) != 0;
+            shift_profile(
+                &taper_profile_approx(&profile, height, draft, flip),
+                direction,
+                height,
+            )?
+        };
         let bottom = if both_sides {
             Some(shift_profile(&profile, direction, -height)?)
         } else {
@@ -295,7 +358,7 @@ pub unsafe extern "C" fn narwhal_pure_core_preview_extrudecrv_v1(
         || out_row_offsets_cap > MAX_OUTPUT_ROWS + 1
         || profile_coord_len > MAX_INPUT_POINTS * 3
         || profile_offsets_len > MAX_PROFILES + 1
-        || params_len != 9
+        || !(9..=10).contains(&params_len)
     {
         return -2;
     }

@@ -11,6 +11,7 @@ import sys
 import rhino3dm as r3  # noqa: F401  (re-exported for convenience)
 
 from .commands import COMMANDS, NarwhalContext
+from . import model as _model_module
 from .model import NarwhalModel
 from .command_transcript import Transcript
 # The document's live layer tree. `layers` is pure (no bpy, no rhino3dm),
@@ -25,6 +26,12 @@ from . import native_document_adapter
 
 
 class AppState:
+    def __setattr__(self, name, value):
+        super().__setattr__(name, value)
+        if name == "model":
+            # Only the published document may claim the master bindings (native).
+            _model_module.designate_document(value)
+
     def __init__(self):
         self.model = NarwhalModel()
         self.ctx = NarwhalContext(self.model)
@@ -66,7 +73,7 @@ class AppState:
             # File > Open / New: the published document claims the exact-master object
             # bindings now, not at its first edit, so `kernel.object_master(oid)` answers
             # for an untouched reopened/imported document.
-            model.rebind_object_masters()
+            _model_module.claim_bindings(model)
             grip_vis = sys.modules.get(__package__ + ".native_grip_visibility")
             if grip_vis is not None:
                 grip_vis.reset_default_model()
@@ -74,7 +81,7 @@ class AppState:
             for name, value in previous.items():
                 setattr(self, name, value)
             # The bindings return to the restored document (a no-op if never claimed).
-            previous['model'].rebind_object_masters()
+            _model_module.claim_bindings(previous['model'])
             raise
 
     # ------------------------------------------------------------- file

@@ -11,6 +11,7 @@ import ctypes
 import importlib.util
 import json
 import os
+import struct
 import sys
 import threading
 import weakref
@@ -313,10 +314,9 @@ class _HistoryMasters:
         data = "\n".join(keys).encode("ascii")
         return self._stack.restore_masters(self._payload, data, b"")[0] if data else 0
 
-    def restore_objects(self, object_ids):
-        import uuid
-        data = b"".join(uuid.UUID(str(o)).bytes for o in object_ids)
-        return self._stack.restore_masters(self._payload, b"", data)[1]
+    def restore_bindings(self):
+        """Return every live binding to this payload's capture (native delta)."""
+        return self._stack.restore_bindings(self._payload)
 
 
 class NativeRecord:
@@ -601,6 +601,49 @@ class NativeUndoStack:
                     self._broken = True
                 raise HistoryError(code)
             return restored.value, changed.value
+
+    _DELTA_STATUS = {**_RESTORE_STATUS, 14: "binding_delta_stale"}
+
+    def restore_bindings(self, payload):
+        """Undo/Redo bindings via Rust's capture-owned delta (A1 3b): prepare_live (live
+        bindings frozen natively), read and check the header, apply once, release.
+        Returns how many bindings changed. Raises by name; never falls back."""
+        with self._lock:
+            if self._closed or self._broken:
+                raise HistoryError("history_closed" if self._closed else "history_protocol_failed")
+            fns = [getattr(self._library, "narwhal_binding_restore_delta_" + n, None)
+                   for n in ("prepare_live_v1", "read_v1", "apply_v1", "release_v1")]
+            if None in fns:
+                raise _unavailable("binding_restore_delta_unavailable")
+            prepare, read, apply, release = fns
+            u64, ptr = ctypes.c_uint64, ctypes.POINTER(ctypes.c_uint64)
+            prepare.argtypes, prepare.restype = [u64, u64, ptr], ctypes.c_int32
+            read.argtypes, read.restype = [u64, ctypes.c_char_p, ctypes.c_size_t], ctypes.c_int64
+            apply.argtypes, apply.restype = [u64, ptr], ctypes.c_int32
+            release.argtypes, release.restype = [u64], ctypes.c_int32
+            token, changed = u64(), u64()
+
+            def refuse(status):
+                code = self._DELTA_STATUS.get(status, f"binding_delta_{status}")
+                self._broken = self._broken or code in _FATAL_CODES
+                return HistoryError(code)
+            status = prepare(self._handle, payload, ctypes.byref(token))
+            if status:
+                raise refuse(status)
+            try:
+                size = read(token.value, None, 0)
+                buf = ctypes.create_string_buffer(max(size, 48))
+                if size < 48 or read(token.value, buf, size) != size or struct.unpack_from(
+                        "<IIQQQ", buf.raw) != (1, 48, token.value, self._handle, payload):
+                    raise HistoryError("binding_delta_header_mismatch")
+                status = apply(token.value, ctypes.byref(changed))
+                if status:
+                    raise refuse(status)
+            finally:
+                done = release(token.value)
+            if done:
+                raise refuse(done)
+            return changed.value
 
     def payload_masters(self, value):
         """The native master capture the history owns for `value`'s payload, or None."""

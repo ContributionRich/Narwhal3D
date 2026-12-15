@@ -189,7 +189,7 @@ framebuffer contained196 glyph pixels for `SelAll: 0 objects selected`. An appen
 suppression mutant was observed RED and real restored events GREEN. This is actual
 Blender event/render acceptance, not physical keyboard/monitor presentation.
 
-Windows GNU DLL links; macOS x86_64/aarch64 compile checks pass. No cross-platform
+Windows GNU DLL links. No cross-platform
 runtime claim. Small operations are slower: roughly11us AppState.log and51–59us
 combined mutation/read/prune/context cycle; hot repeated visible tails need zero FFI.
 These are ownership/safety results, not an advertised speedup. Main must review the

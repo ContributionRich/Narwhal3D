@@ -89,7 +89,6 @@ class _PictureInfo(ctypes.Structure):
 
 
 _LIBRARY_NAME = ("narwhal_pure_core.dll" if sys.platform == "win32" else
-                 "libnarwhal_pure_core.dylib" if sys.platform == "darwin" else
                  "libnarwhal_pure_core.so")
 _PACKAGED_LIBRARY = str(Path(__file__).resolve().parent / "native" / _LIBRARY_NAME)
 _BIND_LOCK = threading.Lock()
@@ -436,6 +435,3 @@ def print_size(info, model_unit, convert):
     return convert(wi, "Inches", model_unit), convert(hi, "Inches", model_unit)
 
 
-def material_name(image_path):
-    """MEASURED: "The image file name becomes the material name."."""
-    return os.path.basename(str(image_path))

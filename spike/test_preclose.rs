@@ -137,14 +137,11 @@ fn packaged_patch_and_build_provenance_are_wired() {
     assert!(build.contains("PRECLOSE_PATCH=\"$PATCH_DIR/apply_preclose.rs\""));
     assert!(build.contains("\"$PRECLOSE_TOOL_DIR/apply_preclose\" \"$SOURCE_DIR/source/blender\""));
     assert!(build.contains("(\"blender_patches/apply_preclose.rs\", Path(sys.argv[13]))"));
-    for file in [
-        "scripts/assemble_linux_release.py",
-        "scripts/verify_linux_release.py",
-    ] {
-        assert!(
-            fs::read_to_string(root.join(file))
-                .unwrap()
-                .contains("\"blender_patches/apply_preclose.rs\"")
-        );
-    }
+    // The verifier owns the one patch-input list; the assembler hashes that same list.
+    assert!(fs::read_to_string(root.join("native/source_tools/src/linux_release.rs"))
+        .unwrap()
+        .contains("\"blender_patches/apply_preclose.rs\""));
+    assert!(fs::read_to_string(root.join("native/source_tools/src/linux_assemble.rs"))
+        .unwrap()
+        .contains("sorted_patch_inputs()"));
 }

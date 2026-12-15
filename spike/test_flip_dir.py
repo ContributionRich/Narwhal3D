@@ -384,7 +384,10 @@ try:
 
     # Master-bearing curve: Dir reverses master, proxy, and recipe; Undo restores all three.
     mcurve = make_open_arc()
-    c_recipe = {"kind": "native_master", "data": "AAAA"}
+    # Real producers (occt_backend native_master recipe) always name the encoding; since
+    # 9661341f the document compacts it to a native_master_ref and recipe_of() expands it
+    # back with the encoding explicit, so the fixture carries it like production does.
+    c_recipe = {"kind": "native_master", "encoding": "OCCT BinTools", "data": "AAAA"}
     kernel.record_recipe(mcurve, c_recipe)
     _fake_register(mcurve, _FakeMaster("TopAbs_EDGE", 1, False))
     ctx2.model.add_object(mcurve, "MasterCrv")

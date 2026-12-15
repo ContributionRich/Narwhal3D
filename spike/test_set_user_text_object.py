@@ -47,8 +47,6 @@ def _ensure_native_library():
     suffix = (
         "narwhal_pure_core.dll"
         if sys.platform == "win32"
-        else "libnarwhal_pure_core.dylib"
-        if sys.platform == "darwin"
         else "libnarwhal_pure_core.so"
     )
     candidates = [

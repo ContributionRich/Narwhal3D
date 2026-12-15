@@ -409,3 +409,171 @@ fn pixel_square_is_independent_of_world_taper_weights() {
         ]
     );
 }
+
+// ---------------------------------------------------------------------------
+// C ABI 1 against the retired Python `_brep_preview_wireframe`'s frozen output.
+// ---------------------------------------------------------------------------
+
+use narwhal_ui_core::ui_subobject_preview_snapshot::{
+    narwhal_ui_brep_preview_abi, narwhal_ui_brep_preview_wireframe, PREVIEW_ERR_ARG,
+    PREVIEW_ERR_MISSING, PREVIEW_ERR_SHORT, PREVIEW_OK,
+};
+
+const GOLDEN: &str = include_str!("data/brep_preview_wireframe_golden.json");
+
+/// Big-endian IEEE-754 bit patterns, 16 hex digits per f64.
+fn bits(hex: &str) -> Vec<f64> {
+    assert_eq!(hex.len() % 16, 0, "golden coordinate run");
+    hex.as_bytes()
+        .chunks(16)
+        .map(|chunk| {
+            let text = std::str::from_utf8(chunk).expect("ascii");
+            f64::from_bits(u64::from_str_radix(text, 16).expect("hex bits"))
+        })
+        .collect()
+}
+
+struct Flat {
+    vertex_ids: Vec<u64>,
+    vertex_xyz: Vec<f64>,
+    edge_ids: Vec<u64>,
+    edge_offsets: Vec<u64>,
+    edge_xyz: Vec<f64>,
+    face_ids: Vec<u64>,
+    face_offsets: Vec<u64>,
+    face_xyz: Vec<f64>,
+}
+
+fn flat(case: &serde_json::Value) -> Flat {
+    let mut out = Flat {
+        vertex_ids: Vec::new(),
+        vertex_xyz: Vec::new(),
+        edge_ids: Vec::new(),
+        edge_offsets: vec![0],
+        edge_xyz: Vec::new(),
+        face_ids: Vec::new(),
+        face_offsets: vec![0],
+        face_xyz: Vec::new(),
+    };
+    for row in case["vertices"].as_array().expect("vertices") {
+        out.vertex_ids.push(row[0].as_u64().expect("id"));
+        out.vertex_xyz.extend(bits(row[1].as_str().expect("xyz")));
+    }
+    for row in case["edges"].as_array().expect("edges") {
+        out.edge_ids.push(row[0].as_u64().expect("id"));
+        out.edge_xyz.extend(bits(row[1].as_str().expect("xyz")));
+        out.edge_offsets.push((out.edge_xyz.len() / 3) as u64);
+    }
+    for row in case["faces"].as_array().expect("faces") {
+        out.face_ids.push(row[0].as_u64().expect("id"));
+        out.face_xyz.extend(bits(row[1].as_str().expect("xyz")));
+        out.face_offsets.push((out.face_xyz.len() / 9) as u64);
+    }
+    out
+}
+
+fn call(f: &Flat, kind: u32, index: u64, delta: [f64; 3], capacity: usize) -> (u32, Vec<Vec<f64>>) {
+    let mut xyz = vec![f64::NAN; capacity * 3];
+    let mut offsets = vec![u64::MAX; f.edge_ids.len() + 1];
+    let mut lines = usize::MAX;
+    let status = unsafe {
+        narwhal_ui_brep_preview_wireframe(
+            f.vertex_ids.as_ptr(),
+            f.vertex_xyz.as_ptr(),
+            f.vertex_ids.len(),
+            f.edge_ids.as_ptr(),
+            f.edge_offsets.as_ptr(),
+            f.edge_ids.len(),
+            f.edge_xyz.as_ptr(),
+            f.edge_xyz.len() / 3,
+            f.face_ids.as_ptr(),
+            f.face_offsets.as_ptr(),
+            f.face_ids.len(),
+            f.face_xyz.as_ptr(),
+            f.face_xyz.len() / 9,
+            kind,
+            index,
+            delta.as_ptr(),
+            xyz.as_mut_ptr(),
+            capacity,
+            offsets.as_mut_ptr(),
+            offsets.len(),
+            &mut lines,
+        )
+    };
+    if status != PREVIEW_OK {
+        return (status, Vec::new());
+    }
+    let out = (0..lines)
+        .map(|i| xyz[3 * offsets[i] as usize..3 * offsets[i + 1] as usize].to_vec())
+        .collect();
+    (status, out)
+}
+
+#[test]
+fn preview_abi_equals_the_retired_python_wireframe_bit_for_bit() {
+    assert_eq!(narwhal_ui_brep_preview_abi(), 1);
+    let golden: serde_json::Value = serde_json::from_str(GOLDEN).expect("golden json");
+    let cases = golden["cases"].as_array().expect("cases");
+    assert!(
+        cases.len() >= 30,
+        "golden covers vertex, edge and face drags"
+    );
+    let mut kinds = std::collections::BTreeSet::new();
+    for (number, case) in cases.iter().enumerate() {
+        let f = flat(case);
+        let kind = match case["kind"].as_str().expect("kind") {
+            "Vertex" => 0,
+            "Edge" => 1,
+            "Face" => 2,
+            other => panic!("kind {other}"),
+        };
+        kinds.insert(kind);
+        let delta = bits(case["delta"].as_str().expect("delta"));
+        let (status, got) = call(
+            &f,
+            kind,
+            case["index"].as_u64().expect("index"),
+            [delta[0], delta[1], delta[2]],
+            f.edge_xyz.len() / 3,
+        );
+        assert_eq!(status, PREVIEW_OK, "case {number}");
+        let expected: Vec<Vec<f64>> = case["expected"]
+            .as_array()
+            .expect("expected")
+            .iter()
+            .map(|line| bits(line.as_str().expect("line")))
+            .collect();
+        let got_bits: Vec<Vec<u64>> = got
+            .iter()
+            .map(|line| line.iter().map(|v| v.to_bits()).collect())
+            .collect();
+        let want_bits: Vec<Vec<u64>> = expected
+            .iter()
+            .map(|line| line.iter().map(|v| v.to_bits()).collect())
+            .collect();
+        assert_eq!(got_bits, want_bits, "case {number}");
+    }
+    assert_eq!(kinds.len(), 3);
+}
+
+#[test]
+fn preview_abi_refuses_by_status_and_reports_short_buffers() {
+    let golden: serde_json::Value = serde_json::from_str(GOLDEN).expect("golden json");
+    let f = flat(&golden["cases"][0]);
+    let points = f.edge_xyz.len() / 3;
+    // A missing vertex, an unknown kind and a short output buffer.
+    assert_eq!(
+        call(&f, 0, 999, [1.0, 0.0, 0.0], points).0,
+        PREVIEW_ERR_MISSING
+    );
+    assert_eq!(call(&f, 7, 1, [1.0, 0.0, 0.0], points).0, PREVIEW_ERR_ARG);
+    assert_eq!(
+        call(&f, 0, 1, [1.0, 0.0, 0.0], points - 1).0,
+        PREVIEW_ERR_SHORT
+    );
+    // Inconsistent offsets are an argument error.
+    let mut bad = flat(&golden["cases"][0]);
+    *bad.edge_offsets.last_mut().expect("offset") += 1;
+    assert_eq!(call(&bad, 0, 1, [1.0, 0.0, 0.0], points).0, PREVIEW_ERR_ARG);
+}

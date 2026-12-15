@@ -22,7 +22,6 @@ _KIND_IDS = {'mode': 0, 'toggle': 1, 'enum': 2, 'value': 3}
 def _resolver(path):
     """Bind only the explicit or adjacent packaged core; no Python replay."""
     suffix = ('narwhal_pure_core.dll' if sys.platform == 'win32' else
-              'libnarwhal_pure_core.dylib' if sys.platform == 'darwin' else
               'libnarwhal_pure_core.so')
     library_path = Path(path).expanduser() if path else Path(__file__).parent / 'native' / suffix
     try:

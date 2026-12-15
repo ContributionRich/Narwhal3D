@@ -73,7 +73,7 @@ const MATH_ERRORS: &[(u32, &str)] = &[
     (21, "complex exponentiation"),
     (22, "0.0 cannot be raised to a negative power"),
 ];
-/// `errno.ERANGE` on Linux, macOS and Windows CRTs alike.
+/// `errno.ERANGE` on Linux and Windows CRTs alike.
 const ERANGE: i32 = 34;
 const FIXED_COORDS: &[(u32, &str)] = &[
     (1, "no coordinate given"),
