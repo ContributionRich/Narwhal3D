@@ -34,7 +34,7 @@ def _ensure_pure_core_env():
     lib_name = (
         "narwhal_pure_core.dll"
         if sys.platform == "win32"
-        else ("libnarwhal_pure_core.dylib" if sys.platform == "darwin" else "libnarwhal_pure_core.so")
+        else ("libnarwhal_pure_core.so")
     )
     candidate = os.path.join(ROOT, "native", "pure_core", "target", "release", lib_name)
     if os.path.isfile(candidate):
@@ -375,6 +375,10 @@ class _FakeRegistry:
     def object_registry_revision(self):
         return {"revision": len(self._ctx.added), "owner": 1}
 
+    def rollback_scope(self):
+        # Native Rectangle (#415) holds a rollback scope across its publication.
+        return types.SimpleNamespace(release=lambda: None)
+
 
 class _FakeCtx:
     """Minimal command context tracking added geometries and single-step Undo."""
@@ -394,7 +398,16 @@ class _FakeCtx:
             def abandon(self):
                 self._owner._undo_depth = max(0, self._owner._undo_depth - 1)
 
+            # The native Rectangle (#415) publication boundary reads the open record.
+            _open = None
+            captured = False
+
+            @property
+            def recording(self):
+                return self._owner._undo_depth > 0
+
         self.undo = _Undo(self)
+        self.counters = {}
         self.model = _FakeRegistry(self)
 
     def begin_undo(self, label):

@@ -361,8 +361,11 @@ fn compiled_abi_contract_limits_refusals_and_direct_ordering() {
         .collect();
     assert_eq!(got, vec!["Limit", "Line", "LinearDimension", "line"]);
 
-    // Non-ASCII query is refused with ERR_INPUT.
+    // A non-ASCII UTF-8 query is matched natively (no Python twin); an
+    // invalid UTF-8 query is refused with ERR_INPUT.
     let (code, used, _) = call_prefix_abi("é".as_bytes(), &names, None);
+    assert_eq!((code, used), (0, 0));
+    let (code, used, _) = call_prefix_abi(&[0xC3], &names, None);
     assert_eq!((code, used), (ERR_INPUT, 0));
 
     let mut fuzzy_names: Vec<String> = ["abacus", "zAB", "zABCDE", "cab", "zaebcd", "zaxxe"]

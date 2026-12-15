@@ -63,15 +63,6 @@ def _native_widths(text):
     return result
 
 
-def _widths_from_text(text):
-    """Compatibility symbol: the parse is now the native export only.
-
-    Kept so existing callers (and the pre-Rust test suite) keep loading; it
-    delegates entirely to ``_native_widths`` and performs no Python parsing.
-    """
-    return _native_widths(text)
-
-
 def read_widths(path):
     """Read a ``printwidths.txt`` file.
 

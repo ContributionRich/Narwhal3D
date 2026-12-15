@@ -26,11 +26,12 @@ if native is None:
 _MIN_OUTPUT = 4096
 _MAX_OUTPUT = 512 * 1024 * 1024
 _MAX_REQUEST = 32 * 1024 * 1024
-_READ = frozenset(('info', 'rows', 'get', 'find_name', 'dirty', 'ticket_rows', 'ticket_diff', 'order_pending', 'normalize_plan', 'isolate_peek'))
+_READ = frozenset(('info', 'rows', 'get', 'find_name', 'dirty', 'ticket_rows', 'ticket_diff', 'order_pending', 'normalize_plan', 'isolate_peek', 'binding_role'))
 _NEGOTIABLE = _READ | frozenset(('isolate_pop',))
 _OPS = _NEGOTIABLE | frozenset(('create', 'close', 'snapshot', 'release_snapshot', 'prepare',
                                 'prepare_restore', 'prepare_edits', 'reserve_payloads', 'begin_apply', 'commit', 'abort', 'invalidate',
-                                'track', 'mark', 'mark_all', 'bind_display', 'isolate_remember'))
+                                'track', 'mark', 'mark_all', 'bind_display', 'isolate_remember',
+                                'designate_document'))
 
 
 class RegistryError(RuntimeError):
@@ -84,7 +85,8 @@ def _validate(op, reply):
                  and type(reply.get('pending')) is bool)
         if op == 'create':
             valid = valid and _handle(reply['owner']) and reply['revision'] == 0
-    elif op in ('close', 'release_snapshot', 'begin_apply', 'abort', 'track', 'mark', 'mark_all'):
+    elif op in ('close', 'release_snapshot', 'begin_apply', 'abort', 'track', 'mark', 'mark_all',
+                'designate_document'):
         valid = not reply
     elif op in ('prepare', 'prepare_restore', 'prepare_edits'):
         valid = keys == {'ticket'} and _handle(reply['ticket'])
@@ -122,6 +124,11 @@ def _validate(op, reply):
                  and token.startswith('docobs:') and len(token) <= 256)
     elif op == 'masters':
         valid = keys == {'bound', 'released'} and _uint(reply['bound']) and _uint(reply['released'])
+    elif op == 'claim_masters':
+        valid = (keys == {'claimed', 'bound', 'released'} and type(reply['claimed']) is bool
+                 and _uint(reply['bound']) and _uint(reply['released']))
+    elif op == 'binding_role':
+        valid = keys == {'role'} and reply['role'] in ('owner', 'claim', 'other')
     elif op == 'find_name':
         valid = (keys == {'revision', 'id'} and _uint(reply['revision'])
                  and (reply['id'] is None or _uuid(reply['id'])))
@@ -189,6 +196,11 @@ def _close(function, owner):
         _call(function, {'op': 'close', 'owner': owner})
     except Exception:
         pass  # finalizers cannot establish successful cleanup after native failure
+
+
+def designate_no_document(library=None):
+    """The published document has no registry: no document may claim the bindings."""
+    _call(_binding(library)[1], {'op': 'designate_document', 'owner': 0})
 
 
 class Registry:
@@ -376,6 +388,19 @@ class Registry:
         """A1 step 4: application_core binds exactly `ids` from the observer's NWIDX02
         witness of them; `complete` (no ids): the witness is the whole document."""
         return self._observed('masters', data, ids=list(ids), complete=complete)
+
+    def designate_document(self):
+        """This document is the published one: only it may claim the bindings."""
+        return self.request('designate_document')
+
+    def binding_role(self):
+        """``owner``, ``claim`` or ``other``: this document's part in the bindings."""
+        return self.request('binding_role')['role']
+
+    def claim_masters(self, data):
+        """Claim the bindings with complete NWIDX02 witness `data` (``b''``: claim
+        only); False when application_core refuses."""
+        return self._observed('claim_masters', data)['claimed']
 
     def capture(self, observation, *, rebuild=False):
         reply = self._observed('capture', observation, revision=self.info()['revision'], rebuild=rebuild)

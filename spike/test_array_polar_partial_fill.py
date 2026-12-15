@@ -598,7 +598,7 @@ class TestArrayPolarCmdPartialFill(unittest.TestCase):
             meta = cb_args[-1]._obj
             meta.values, meta.rows = 6, 64
             return -3
-        with patch.object(native_preview, "_arraypolar_binding", return_value=_fake_excess_rows):
+        with patch.object(native_preview, "_bind", return_value=_fake_excess_rows):
             with self.assertRaises(native_preview.NativePreviewError):
                 native_preview.arraypolar([["L"], (1, 2, 3), 6], (1, 5, 7), self.cplane.WORLD_TOP, 64)
             with self.assertLogs("narwhal3d.preview", level="WARNING") as logs:

@@ -6,11 +6,12 @@
 //! delta: removals are the caller-frozen active domain minus the captured
 //! domain, binds are every captured binding. `read` returns those bytes under
 //! caller-capacity semantics (insufficient capacity writes nothing); `release`
-//! drains the pins exactly once. Nothing here mutates a live binding: applying
-//! a delta is the caller's act, tested only against a private fixture map.
-//! `active_domain` is caller-supplied frozen input, never a native live
-//! enumeration claim. Live restore activation remains blocked on the Main
-//! gate30 S3 slice2 witness/restore contract; this is the offline producer.
+//! drains the pins exactly once. `prepare_v1` is the offline producer: its
+//! `active_domain` is caller-supplied frozen input and it never mutates a live
+//! binding. Slice 3b (A1) adds the LIVE route Undo/Redo uses: `prepare_live_v1`
+//! freezes the active domain natively from the live bindings, and `apply_v1`
+//! applies that delta to them -- refusing STALE if they changed in between --
+//! so no host-side object list exists.
 
 use crate::master_store::{self, PinnedBinding};
 use crate::{HISTORY_REGISTRY, history};
@@ -30,6 +31,9 @@ pub const BIND_PREFIX_SIZE: usize = 104;
 pub const KIND_REMOVE: u32 = 1;
 pub const KIND_BIND: u32 = 2;
 pub const FLAG_HAS_RECIPE: u32 = 1;
+/// `apply_v1`: the live bindings changed since `prepare_live_v1` froze them, or
+/// the delta was prepared offline (no live basis), or it was already applied.
+pub const STALE: i32 = 14;
 
 // OURS: admission bounds for this delta API only.
 const MAX_ACTIVE: u64 = 1_000_000;
@@ -64,8 +68,10 @@ const PREPARE_SIZE: u32 = std::mem::size_of::<BindingRestoreDeltaPrepareV1>() as
 struct Delta {
     // Ownership pin only: reads serve `bytes`; dropping the Delta at release
     // drains these entry pins exactly once.
-    #[allow(dead_code)]
     pins: Vec<PinnedBinding>,
+    removals: Vec<master_store::ObjectId>,
+    /// The live bindings `prepare_live_v1` froze (None: offline, or already applied).
+    basis: Option<master_store::BindingBasis>,
     bytes: Vec<u8>,
 }
 
@@ -228,13 +234,32 @@ fn prepare(request: &BindingRestoreDeltaPrepareV1) -> Result<u64, i32> {
         }
         active.push(id);
     }
+    store_delta(request.history, request.payload, Some(active))
+}
+
+/// Pin `payload`'s capture and store one delta. `active` None freezes the live
+/// bound objects natively (the live route) and records them as the apply basis.
+fn store_delta(
+    history: u64,
+    payload: u64,
+    active: Option<Vec<master_store::ObjectId>>,
+) -> Result<u64, i32> {
     // Hold the history lock across the store pin, exactly as
     // `narwhal_history_restore_masters_v1` does, so the owned capture cannot
     // retire between validation and pinning.
     let registry = HISTORY_REGISTRY.get_or_init(|| Mutex::new(history::Registry::default()));
     let guard = registry.lock().map_err(|_| master_store::POISONED)?;
-    let capture = guard.prepare_binding_restore_delta(request.history, request.payload)?;
-    let pins = master_store::with_store(|s| s.binding_restore_delta_view(capture))?;
+    let capture = guard.prepare_binding_restore_delta(history, payload)?;
+    let (pins, active, basis) = master_store::with_store(|s| {
+        let pins = s.binding_restore_delta_view(capture)?;
+        Ok(match active {
+            Some(active) => (pins, active, None),
+            None => {
+                let (live, basis) = s.live_binding_domain();
+                (pins, live, Some(basis))
+            }
+        })
+    })?;
     drop(guard);
     let captured: HashSet<master_store::ObjectId> = pins.iter().map(|p| p.object).collect();
     let removals: Vec<master_store::ObjectId> = active
@@ -250,10 +275,31 @@ fn prepare(request: &BindingRestoreDeltaPrepareV1) -> Result<u64, i32> {
     while token == 0 || store.deltas.contains_key(&token) {
         token = token.checked_add(1).ok_or(master_store::LIMIT)?;
     }
-    let bytes = serialize(token, request.history, request.payload, &removals, &pins)?;
+    let bytes = serialize(token, history, payload, &removals, &pins)?;
     store.next_token = token.checked_add(1).ok_or(master_store::LIMIT)?;
-    store.deltas.insert(token, Delta { pins, bytes });
+    store.deltas.insert(
+        token,
+        Delta {
+            pins,
+            removals,
+            basis,
+            bytes,
+        },
+    );
     Ok(token)
+}
+
+/// Apply the live delta `token` (see `Store::apply_binding_delta`). An offline
+/// delta (no live basis) or a second apply refuses STALE.
+fn apply(token: u64) -> Result<u64, i32> {
+    let mut store = deltas()?;
+    let delta = store.deltas.get_mut(&token).ok_or(master_store::ABSENT)?;
+    let basis = delta.basis.as_ref().ok_or(STALE)?;
+    let changed =
+        master_store::with_store(|s| s.apply_binding_delta(basis, &delta.removals, &delta.pins))?;
+    // Exactly once: the basis has served its apply (and stops forcing live copies).
+    delta.basis = None;
+    Ok(changed)
 }
 
 #[unsafe(no_mangle)]
@@ -330,6 +376,60 @@ pub unsafe extern "C" fn narwhal_binding_restore_delta_prepare_v1(
             // SAFETY: caller provided one aligned, exclusive u64 outside every
             // input span.
             unsafe { *token = value };
+            master_store::OK
+        }
+        Ok(Err(status)) => status,
+        Err(_) => master_store::PANIC,
+    }
+}
+
+/// LIVE route (A1 slice 3b): prepare the delta for `history`'s `payload`
+/// with the active domain frozen natively from the live bound objects (sorted),
+/// never from a host list. Same statuses as `prepare_v1`.
+///
+/// # Safety
+/// `token` addresses one aligned, writable u64.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn narwhal_binding_restore_delta_prepare_live_v1(
+    history: u64,
+    payload: u64,
+    token: *mut u64,
+) -> i32 {
+    if token.is_null() || !(token as usize).is_multiple_of(std::mem::align_of::<u64>()) {
+        return master_store::INVALID;
+    }
+    match catch_unwind(AssertUnwindSafe(|| store_delta(history, payload, None))) {
+        Ok(Ok(value)) => {
+            // SAFETY: caller provided one aligned, exclusive u64.
+            unsafe { *token = value };
+            master_store::OK
+        }
+        Ok(Err(status)) => status,
+        Err(_) => master_store::PANIC,
+    }
+}
+
+/// Apply live delta `token` to the live bindings exactly once: every removal is
+/// unbound and every captured binding is bound to its pinned exact entry
+/// (reinstated if collected since). Writes how many bindings changed.
+/// Statuses: 0 ok, 1 absent (unknown/released token), 2 generation mismatch,
+/// 3 invalid, 5 limit, 7 panic, 8 poisoned, 14 STALE (live bindings changed
+/// since prepare, an offline delta, or a second apply). A refusal changes nothing.
+///
+/// # Safety
+/// `changed` addresses one aligned, writable u64.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn narwhal_binding_restore_delta_apply_v1(
+    token: u64,
+    changed: *mut u64,
+) -> i32 {
+    if changed.is_null() || !(changed as usize).is_multiple_of(std::mem::align_of::<u64>()) {
+        return master_store::INVALID;
+    }
+    match catch_unwind(AssertUnwindSafe(|| apply(token))) {
+        Ok(Ok(value)) => {
+            // SAFETY: caller provided one aligned, exclusive u64.
+            unsafe { *changed = value };
             master_store::OK
         }
         Ok(Err(status)) => status,

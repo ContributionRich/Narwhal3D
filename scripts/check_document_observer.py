@@ -147,12 +147,29 @@ def main():
     target = Path(os.environ.get('NARWHAL_OBSERVER_PROBE_TARGET', str(work / 'target'))).resolve()
     run(['cargo', '+1.95.0', 'build', '--manifest-path', ROOT / 'native/application_core/Cargo.toml',
          '--locked', '--offline', '--target-dir', target, '--example', 'observation_check'])
+    # Compact NWWIT01 is the Linux default witness transport, so every staging run
+    # regenerates its proof: the Rust final-byte oracle and size checker, and the
+    # native >128 MiB SDK fixture document (test-only point clouds).
+    run(['cargo', '+1.95.0', 'build', '--manifest-path',
+         ROOT / 'native/document_observer/tests/Cargo.toml', '--locked', '--offline',
+         '--target-dir', target, '--bin', 'compact-observer-check', '--bin', 'model_bounds'], seconds=600)
+    fixture_tool = work / 'compact-model-fixture'
+    run(['g++', '-std=c++17', '-O2', '-I' + str(tree / 'src/lib/opennurbs'),
+         ROOT / 'native/document_observer/tests/model_fixture.cpp', '-Wl,--start-group',
+         *(build / item for item in ('libopennurbsStatic.a', 'android_uuid/libandroid_uuid.a',
+                                     'freetype263/libopennurbs_public_freetype.a', 'zlib/libzlib.a')),
+         '-Wl,--end-group', '-lpthread', '-o', fixture_tool])
+    fixture = work / 'compact-model-fixture.3dm'
+    run([fixture_tool, fixture], heavy=False)        # always fresh from the pinned source
     command = [sys.executable, '-B', ROOT / 'native/document_observer/qualify.py',
                '--sdist', archive, '--source-tree', tree, '--pic-build', build,
                '--python', args.python.resolve(), '--python-include', args.python_include.resolve(),
                '--rust-check', target / 'debug/examples/observation_check',
                '--core', ROOT / 'artifacts/application-core/linux-x86_64/libnarwhal_application_core.so',
-               '--output-root', work / 'observer-qualification']
+               '--output-root', work / 'observer-qualification',
+               '--compact-fixture', fixture,
+               '--compact-checker', target / 'debug/compact-observer-check',
+               '--compact-bounds-checker', target / 'debug/model_bounds']
     if args.stage_dev:
         command.append('--stage-dev')
     if args.mutations:
