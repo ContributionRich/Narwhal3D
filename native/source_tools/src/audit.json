@@ -849,6 +849,7 @@
       "spike/fixtures/numparse_golden.json",
       "spike/preclose_gui_probe.py",
       "spike/snap_clip_abi_witness.c",
+      "spike/test_adopt_degenerate_edges.py",
       "spike/test_ai_accepted_review_native.py",
       "spike/test_ai_assistant.py",
       "spike/test_ai_box.py",

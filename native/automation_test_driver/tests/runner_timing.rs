@@ -360,7 +360,7 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and g33-export: + four exact-producer in-session export suites.
 // and g33-cmds: + nine bug-hunt command repro suites in PURE_SUITES.
 const REVIEWED_DISPATCH_SHA: &str =
-    "5d8ee4aab06071b61844adc750e47e9cfcc610ba4ee1a67f6c3449598037add3";
+    "79da0f711811ea5b651582717e766cb629d912da6b5eb3a3ddaaedbebb46b1c1";
 // g32-rect: + Rectangle (#415/#320) Blender host suite with EdgeMidpoint/AroundCurve native.
 // g32-prupd: + native Line UI-state suite (#620/#219).
 // g32-perf: + save-after-open reuse, save preview framing, drag redraw scope suites,
@@ -369,7 +369,8 @@ const REVIEWED_DISPATCH_SHA: &str =
 // g33-compactpkg: + compact observer packaged admission suite;
 // g33-export: + four exact-producer in-session export suites.
 // g33-cmds: + nine bug-hunt command repro suites (BH-0006..0013, BH-0019).
-const REVIEWED_ADDITIONS: [&str; 143] = [
+// g33-adopt: + sub-tolerance edge adoption suite.
+const REVIEWED_ADDITIONS: [&str; 144] = [
     r#"run "Rust CAD boundary-wire patcher compilation" rustc +1.95.0 --edition=2024 --test \
     blender_patches/boundary_wire_patcher.rs -o "$HOST_CORE_TEST_DIR/boundary-patcher"
 "#,
@@ -517,6 +518,8 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
     r#"    spike/test_gumball_extrude_face.py
 "#,
     r#"    spike/test_gumball_alt_copy_perf.py
+"#,
+    r#"    spike/test_adopt_degenerate_edges.py
 "#,
     r#"    spike/test_save_after_open_summary_reuse.py
     spike/test_save_preview_framing.py
