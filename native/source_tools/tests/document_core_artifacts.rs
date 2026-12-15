@@ -689,3 +689,31 @@ fn rpc_source_aggregate_and_self_check_work() {
     assert_eq!(check_reply["ok"], json!(true));
     assert_eq!(check_reply["source_aggregate_sha256"], json!(agg));
 }
+
+#[test]
+fn document_core_sources_avoid_randomly_seeded_std_collections() {
+    // std's HashMap/HashSet seed RandomState through ProcessPrng, which makes the
+    // x86_64-pc-windows-gnu build import bcryptprimitives.dll; WINDOWS_IMPORTS does not
+    // admit it, so the real Windows build would be refused. Use BTreeMap/BTreeSet.
+    let root = repo_root();
+    let crate_dir = doc::crate_dir(&root);
+    let mut offenders = Vec::new();
+    let mut stack = vec![crate_dir.join("src")];
+    while let Some(dir) = stack.pop() {
+        for entry in fs::read_dir(&dir).expect("read src dir") {
+            let path = entry.expect("dir entry").path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                let text = fs::read_to_string(&path).expect("read source");
+                for word in ["HashMap", "HashSet", "RandomState"] {
+                    if text.contains(word) {
+                        offenders.push(format!("{}: {word}", path.display()));
+                    }
+                }
+            }
+        }
+    }
+    assert!(offenders.is_empty(), "{offenders:?}");
+    assert!(!doc::WINDOWS_IMPORTS.contains(&"bcryptprimitives.dll"));
+}
