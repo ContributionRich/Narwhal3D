@@ -13738,34 +13738,40 @@ class CloseCrvCmd(Command):
             if tol == 0 or gap <= tol:
                 # Close by moving the last endpoint to coincide with the first.
                 n = bridge.control_point_count(geom)
-                if n >= 2:
-                    ctx.note_change(self.name)
-                    bridge.set_control_point(geom, n - 1, start)
+                if n < 2:
+                    left_open += 1
+                    continue
+                ctx.note_change(self.name)
+                bridge.set_control_point(geom, n - 1, start)
+                if geom.IsClosed:
                     moved += 1
-                else:
-                    left_open += 1
-            else:
-                if close_wide:
-                    # Close by adding a line segment from end to start.
-                    line = bridge.make_line(end, start)
-                    joined = bridge.join_curves(
-                        [(0, geom), (1, line)], tol)
-                    if joined:
-                        _keys, new_geom, _closed = joined[0]
-                        ctx.note_change(self.name)
-                        layer_index = _layer_index_of(ctx, name)
-                        oid = ctx.model.object_id_by_name(name)
-                        if oid is not None:
-                            ctx.model.remove_object(oid)
-                        ob = ctx.object_by_name(name)
-                        if ob is not None:
-                            _remove_object_from_scene(ob)
-                        ctx.add_geometry(new_geom, "Curve", layer_index)
-                        added += 1
-                    else:
-                        left_open += 1
-                else:
-                    left_open += 1
+                    continue
+                # BH-0019 (OURS): the move left the curve OPEN -- MEASURED for a
+                # 3-vertex polyline, which collapses to a back-and-forth line
+                # that is not a closed curve. Undo the move and close it with a
+                # segment instead, reported as such, never as "moved".
+                bridge.set_control_point(geom, n - 1, end)
+            if not close_wide and (tol > 0 and gap > tol):
+                left_open += 1
+                continue
+            # Close by adding a line segment from end to start. The segment
+            # shares both endpoints exactly, so a zero tolerance still joins.
+            line = bridge.make_line(end, start)
+            joined = bridge.join_curves([(0, geom), (1, line)], max(tol, 1e-9))
+            if not joined or not joined[0][2]:
+                left_open += 1
+                continue
+            _keys, new_geom, _closed = joined[0]
+            ctx.note_change(self.name)
+            layer_index = _layer_index_of(ctx, name)
+            oid = ctx.model.object_id_by_name(name)
+            if oid is not None:
+                ctx.model.remove_object(oid)
+            ob = ctx.object_by_name(name)
+            if ob is not None:
+                _remove_object_from_scene(ob)
+            ctx.add_geometry(new_geom, "Curve", layer_index)
+            added += 1
 
         # Build the report in the order: "adding segments" first,
         # then "moving endpoints".
