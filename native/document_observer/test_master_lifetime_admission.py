@@ -67,7 +67,7 @@ class LifetimeAdmissionTests(unittest.TestCase):
             self.assertFalse(self.allowed())
 
     def module(self):
-        names = ('observe', 'index', 'copy_attributes', 'object_count', 'lease_bind', 'lease_key',
+        names = ('observe', 'index', 'masters', 'copy_attributes', 'object_count', 'lease_bind', 'lease_key',
                  'lease_unbind', 'lease_hold', 'lease_hold_key', 'lease_drain', 'file_owner', 'lease_stats')
         module = types.SimpleNamespace(**{name: lambda *args: None for name in names})
         module.master_lifetime_abi = lambda: 1

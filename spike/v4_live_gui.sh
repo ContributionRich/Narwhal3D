@@ -100,6 +100,8 @@ run_gui spike/test_face_pick_gui.py FACE_PICK_RESULT before-bootstrap
 rm -f "$NARWHAL3D_SETTINGS_FILE"
 run_gui spike/test_edge_pick_gui.py EDGE_PICK_RESULT before-bootstrap
 rm -f "$NARWHAL3D_SETTINGS_FILE"
+run_gui spike/test_split_isocurve_pick_gui.py SPLIT_PICK_RESULT before-bootstrap
+rm -f "$NARWHAL3D_SETTINGS_FILE"
 run_gui spike/test_workspace_dialogs_gui.py WORKSPACE_DIALOGS_RESULT before-bootstrap
 rm -f "$NARWHAL3D_SETTINGS_FILE"
 # Each independent bug regression gets fresh preferences and a separate result directory.

@@ -436,6 +436,141 @@ mod tests {
             .expect("Direction=V");
         assert_eq!(plan_v.u_params, vec![3.0]);
         assert!(plan_v.v_params.is_empty());
+
+        // Same asymmetric pick with default tolerance (param_tol = 0.0).
+        let plan_u_default =
+            plan_isocurve_splits([0.0, 10.0], [0.0, 6.0], 0.0, 0.0, "U", &pick, 0.0)
+                .expect("Direction=U default tol");
+        assert_eq!(plan_u_default.direction, DIR_U);
+        assert!(plan_u_default.u_params.is_empty());
+        assert_eq!(plan_u_default.v_params, vec![1.0]);
+
+        let plan_v_default =
+            plan_isocurve_splits([0.0, 10.0], [0.0, 6.0], 0.0, 0.0, "V", &pick, 0.0)
+                .expect("Direction=V default tol");
+        assert_eq!(plan_v_default.direction, DIR_V);
+        assert_eq!(plan_v_default.u_params, vec![3.0]);
+        assert!(plan_v_default.v_params.is_empty());
+    }
+
+    #[test]
+    fn plans_u_v_both_and_periodic_with_literal_expectations() {
+        // Direction=U (constant v): u=0/u=10 on U-boundary allowed; near-duplicate v deduped.
+        let plan_u = plan_isocurve_splits(
+            [0.0, 10.0],
+            [0.0, 10.0],
+            0.0,
+            0.0,
+            "U",
+            &[[0.0, 7.0], [10.0, 3.0], [8.0, 3.0 + 5e-10]],
+            1e-9,
+        )
+        .expect("Direction=U literal case");
+        assert_eq!(plan_u.direction, DIR_U);
+        assert!(plan_u.u_params.is_empty());
+        assert_eq!(plan_u.v_params, vec![3.0, 7.0]);
+
+        // Direction="v" (lowercase, constant u): v=-4/v=6 on V-boundary allowed; duplicate u deduped.
+        let plan_v = plan_isocurve_splits(
+            [0.0, 10.0],
+            [-4.0, 6.0],
+            0.0,
+            0.0,
+            "v",
+            &[[3.0, -4.0], [7.5, 6.0], [3.0, 1.0]],
+            1e-9,
+        )
+        .expect("Direction=v literal case");
+        assert_eq!(plan_v.direction, DIR_V);
+        assert_eq!(plan_v.u_params, vec![3.0, 7.5]);
+        assert!(plan_v.v_params.is_empty());
+
+        // Direction="Both" on signed U-domain with duplicate pick and default param_tol = 0.0.
+        let plan_both = plan_isocurve_splits(
+            [-2.0, 8.0],
+            [1.0, 5.0],
+            0.0,
+            0.0,
+            "Both",
+            &[[3.0, 2.5], [0.5, 4.0], [3.0, 2.5]],
+            0.0,
+        )
+        .expect("Direction=Both literal case");
+        assert_eq!(plan_both.direction, DIR_BOTH);
+        assert_eq!(plan_both.u_params, vec![0.5, 3.0]);
+        assert_eq!(plan_both.v_params, vec![2.5, 4.0]);
+
+        // Periodic U domain [0, TAU] with Direction=V wraps -0.75 -> TAU - 0.75 and
+        // TAU + 1.25 -> 1.25, sorted ascending.
+        let plan_periodic = plan_isocurve_splits(
+            [0.0, TAU],
+            [0.0, 12.0],
+            TAU,
+            0.0,
+            "V",
+            &[[-0.75, 6.0], [TAU + 1.25, 4.0]],
+            0.0,
+        )
+        .expect("Periodic U Direction=V literal case");
+        assert_eq!(plan_periodic.direction, DIR_V);
+        assert_eq!(plan_periodic.u_params.len(), 2);
+        assert!((plan_periodic.u_params[0] - 1.25).abs() < 1e-12);
+        assert!((plan_periodic.u_params[1] - (TAU - 0.75)).abs() < 1e-12);
+        assert!(plan_periodic.v_params.is_empty());
+    }
+
+    #[test]
+    fn refuses_invalid_direction_domain_boundary_and_out_of_domain_cases() {
+        assert_eq!(
+            plan_isocurve_splits(
+                [0.0, 10.0],
+                [0.0, 10.0],
+                0.0,
+                0.0,
+                "Diag",
+                &[[5.0, 5.0]],
+                0.0
+            ),
+            Err(SplitPlanError::InvalidDirection)
+        );
+        assert_eq!(
+            plan_isocurve_splits([10.0, 0.0], [0.0, 10.0], 0.0, 0.0, "U", &[[5.0, 5.0]], 0.0),
+            Err(SplitPlanError::InvalidDomain)
+        );
+        assert_eq!(
+            plan_isocurve_splits([0.0, 10.0], [0.0, 10.0], 0.0, 0.0, "U", &[], 0.0),
+            Err(SplitPlanError::NonInterior)
+        );
+        // Direction=U requires v strictly interior -> v=0.0 is refused.
+        assert_eq!(
+            plan_isocurve_splits([0.0, 10.0], [0.0, 10.0], 0.0, 0.0, "U", &[[5.0, 0.0]], 0.0),
+            Err(SplitPlanError::NonInterior)
+        );
+        // Direction=V requires u strictly interior -> u=10.0 is refused.
+        assert_eq!(
+            plan_isocurve_splits([0.0, 10.0], [0.0, 10.0], 0.0, 0.0, "V", &[[10.0, 5.0]], 0.0),
+            Err(SplitPlanError::NonInterior)
+        );
+        assert_eq!(
+            plan_isocurve_splits(
+                [0.0, 10.0],
+                [0.0, 10.0],
+                0.0,
+                0.0,
+                "Both",
+                &[[5.0, 0.0]],
+                0.0
+            ),
+            Err(SplitPlanError::NonInterior)
+        );
+        assert_eq!(
+            plan_isocurve_splits([0.0, 10.0], [0.0, 10.0], 0.0, 0.0, "U", &[[-1.0, 5.0]], 0.0),
+            Err(SplitPlanError::OutOfDomain)
+        );
+        assert_eq!(
+            plan_isocurve_splits([0.0, TAU], [0.0, 10.0], TAU, 0.0, "V", &[[TAU, 5.0]], 0.0),
+            Err(SplitPlanError::NonInterior)
+        );
     }
 
     #[test]

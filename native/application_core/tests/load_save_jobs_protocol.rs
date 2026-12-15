@@ -7,6 +7,12 @@
 extern crate narwhal_application_core;
 
 use serde_json::{Value, json};
+use std::sync::Mutex;
+
+// Queue IDs belong to process-global ABI registries. Keep each protocol transaction
+// isolated so another test cannot allocate between the two sizing-purity controls.
+static LOAD_PROTOCOL: Mutex<()> = Mutex::new(());
+static SAVE_PROTOCOL: Mutex<()> = Mutex::new(());
 
 unsafe extern "C" {
     fn narwhal_load_jobs_abi() -> u32;
@@ -126,6 +132,7 @@ impl Drop for SaveQueue {
 
 #[test]
 fn load_jobs_abi_guard_refuses_commit_on_changed_state() {
+    let _protocol = LOAD_PROTOCOL.lock().unwrap();
     assert_eq!(unsafe { narwhal_load_jobs_abi() }, 1);
     let q = LoadQueue::new();
     let job = q.ok(json!({"op": "request", "guard": guard(), "strict": true}))["job"].clone();
@@ -144,6 +151,7 @@ fn load_jobs_abi_guard_refuses_commit_on_changed_state() {
 
 #[test]
 fn load_jobs_abi_hydration_and_final_guard_check() {
+    let _protocol = LOAD_PROTOCOL.lock().unwrap();
     let q = LoadQueue::new();
     let job = q.ok(json!({"op": "request", "guard": guard(), "strict": true}))["job"].clone();
     q.ok(json!({"op": "tick", "guard": guard(), "paused": false}));
@@ -162,6 +170,7 @@ fn load_jobs_abi_hydration_and_final_guard_check() {
 
 #[test]
 fn load_jobs_abi_undersized_output_never_executes_create() {
+    let _protocol = LOAD_PROTOCOL.lock().unwrap();
     let first = LoadQueue::new();
     let payload = br#"{"op":"create"}"#;
     let (required, out) = load_raw(payload, 1);
@@ -173,6 +182,7 @@ fn load_jobs_abi_undersized_output_never_executes_create() {
 
 #[test]
 fn load_jobs_abi_invalid_requests_preserve_pending_job() {
+    let _protocol = LOAD_PROTOCOL.lock().unwrap();
     let q = LoadQueue::new();
     let job = q.ok(json!({"op": "request", "guard": guard(), "strict": true}))["job"].clone();
     let mut bad_guard = guard();
@@ -192,6 +202,7 @@ fn load_jobs_abi_invalid_requests_preserve_pending_job() {
 
 #[test]
 fn save_jobs_abi_running_retained_and_pending_replaced() {
+    let _protocol = SAVE_PROTOCOL.lock().unwrap();
     assert_eq!(unsafe { narwhal_save_jobs_abi() }, 1);
     let q = SaveQueue::new();
     let first = q.ok(json!({"op": "enqueue", "autosave": false}));
@@ -209,6 +220,7 @@ fn save_jobs_abi_running_retained_and_pending_replaced() {
 
 #[test]
 fn save_jobs_abi_busy_autosave_cannot_replace_user_save() {
+    let _protocol = SAVE_PROTOCOL.lock().unwrap();
     let q = SaveQueue::new();
     let first = q.ok(json!({"op": "enqueue", "autosave": false}));
     assert_eq!(
@@ -222,6 +234,7 @@ fn save_jobs_abi_busy_autosave_cannot_replace_user_save() {
 
 #[test]
 fn save_jobs_abi_undersized_output_never_executes_create() {
+    let _protocol = SAVE_PROTOCOL.lock().unwrap();
     let first = SaveQueue::new();
     let payload = br#"{"op":"create"}"#;
     let (required, out) = save_raw(payload, 1);

@@ -50,6 +50,8 @@ JOB_EXPORTS = ("narwhal_load_jobs_abi", "narwhal_load_jobs_json",
 COMMAND_EXPORTS = ("nc_abi_version", "nc_session_count", "nc_session_create",
                    "nc_session_destroy", "nc_session_feed", "nc_session_resolve",
                    "nc_session_claim", "nc_session_effect_names", "nc_session_effect_points",
+                   "nc_session_polygon_state", "nc_session_set_cylinder_sticky",
+                   "nc_session_preview_points",
                    # Command catalog (#204): exports 10-14.
                    "nc_catalog_configure", "nc_catalog_count", "nc_catalog_entry",
                    "nc_catalog_resolve", "nc_catalog_alias",
@@ -411,7 +413,7 @@ class ApplicationPackaging(unittest.TestCase):
 
     def test_command_session_probe_rejects_an_incompatible_library(self):
         # The positive probe runs against the real staged artifact in
-        # check_application_core.py; here: a library without nc_* must fail packaging.
+        # `source_tools.sh app-gate`; here: a library without nc_* must fail packaging.
         with tempfile.TemporaryDirectory() as directory:
             fake = Path(directory) / SO
             fake.write_bytes(b"not a shared library")

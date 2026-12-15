@@ -1,4 +1,8 @@
 //! Persistent code-point editor. See ../README.md for the ABI and ownership contract.
+pub mod ai_panel;
+mod ai_panel_ffi;
+#[cfg(test)]
+mod ai_panel_tests;
 #[cfg(test)]
 mod allocation_tests;
 mod cmdbar;
@@ -23,32 +27,93 @@ pub mod grid_render;
 mod grid_render_ffi;
 #[cfg(test)]
 mod grid_render_tests;
+pub mod grid_settings;
+mod grid_settings_ffi;
+#[cfg(test)]
+mod grid_settings_tests;
 pub mod keymap_policy;
 mod keymap_policy_ffi;
 #[cfg(test)]
 mod keymap_policy_tests;
+pub mod layers_panel;
+mod layers_panel_ffi;
+#[cfg(test)]
+mod layers_panel_tests;
 mod layout_algorithm;
 #[cfg(test)]
 mod layout_contract;
+pub mod library_panel;
+mod library_panel_ffi;
+#[cfg(test)]
+mod library_panel_tests;
 mod modal_ffi;
+mod navigation;
+mod navigation_ffi;
+#[cfg(test)]
+mod navigation_tests;
+pub mod object_properties;
+mod object_properties_ffi;
+#[cfg(test)]
+mod object_properties_tests;
+pub mod orbit_pivot;
+mod orbit_pivot_ffi;
+#[cfg(test)]
+mod orbit_pivot_tests;
 mod popup;
 mod popup_ffi;
 #[cfg(test)]
 mod popup_tests;
+pub mod rebuild_popup;
+mod rebuild_popup_ffi;
+#[cfg(test)]
+mod rebuild_popup_tests;
 pub mod registration;
+mod report_panel;
+mod report_panel_ffi;
+#[cfg(test)]
+mod report_panel_tests;
 pub mod routing;
 mod routing_ffi;
 #[cfg(test)]
 mod routing_tests;
+pub mod selection_gesture;
+mod selection_gesture_ffi;
+#[cfg(test)]
+mod selection_gesture_tests;
+pub mod sidebar_layout;
+mod sidebar_layout_ffi;
+#[cfg(test)]
+mod sidebar_layout_tests;
+mod statusbar;
+mod statusbar_ffi;
+#[cfg(test)]
+mod statusbar_tests;
 mod text_metrics;
 mod text_metrics_ffi;
 mod theme;
 mod theme_ffi;
+mod toolbar;
+mod toolbar_ffi;
+#[cfg(test)]
+mod toolbar_tests;
 mod transcript;
 mod transcript_ffi;
 #[cfg(test)]
 mod transcript_tests;
+pub mod ui_grip_visibility_model;
+pub mod ui_hover_highlight_snapshot;
+pub mod ui_picture_ghost;
+pub mod ui_popup_paint_workspace_snapshot;
+pub mod ui_preview_pass_consumer;
+pub mod ui_snap_marker;
+pub mod ui_subobject_preview_snapshot;
+pub mod ui_sweep_marker_draw_hit;
 mod unicode16;
+mod view_math;
+mod viewport_chrome;
+mod viewport_chrome_ffi;
+#[cfg(test)]
+mod viewport_chrome_tests;
 use editor::TextField;
 use std::collections::BTreeMap;
 use std::sync::{Mutex, OnceLock};

@@ -48,10 +48,10 @@ const MAX_RECORD: usize = 1 << 28;
 /// `bridge.REFINE_ROUNDS`.
 const REFINE_ROUNDS: usize = 4;
 /// `tessellate.CURVE_MAX_ANGLE_DEG` and `tessellate.CURVE_ANGLE_MIN_CHORD`.
-const CURVE_MAX_ANGLE_DEG: f64 = 5.0;
+pub(crate) const CURVE_MAX_ANGLE_DEG: f64 = 5.0;
 pub(crate) const CURVE_ANGLE_MIN_CHORD: f64 = 4.0;
 /// `piece_segments_for`'s and `need_positions`' default `maximum`.
-const PIECE_MAXIMUM: f64 = 1024.0;
+pub(crate) const PIECE_MAXIMUM: f64 = 1024.0;
 const NEED_MAXIMUM: f64 = 4096.0;
 
 type P3 = [f64; 3];
@@ -161,21 +161,25 @@ fn turn(a: P3, b: P3) -> f64 {
     py_atan2(cr, dot)
 }
 
-/// `tessellate.piece_needs` with the default `max_angle_deg`.
-pub(crate) fn piece_needs(
+/// `tessellate.piece_needs` with caller-configured `max_angle_deg` and `min_chord_factor`.
+pub(crate) fn piece_needs_configured(
     points: &[P3],
     tangents: &[P3],
     tolerance: f64,
+    max_angle_deg: f64,
     min_chord_factor: f64,
 ) -> Vec<f64> {
     // `math.radians`: x * (pi / 180)
-    let max_angle = CURVE_MAX_ANGLE_DEG * (std::f64::consts::PI / 180.0);
-    let k = points.len() - 1;
+    let max_angle = max_angle_deg * (std::f64::consts::PI / 180.0);
+    let k = points.len().saturating_sub(1);
+    if k == 0 || tangents.len() != points.len() {
+        return Vec::new();
+    }
     let mut needs = Vec::with_capacity(k);
-    for i in 0..k {
-        let (p, q) = (points[i], points[i + 1]);
+    for (pts, tans) in points.windows(2).zip(tangents.windows(2)) {
+        let (p, q) = (pts[0], pts[1]);
         let seg = (py_square(q[0] - p[0]) + py_square(q[1] - p[1]) + py_square(q[2] - p[2])).sqrt();
-        let turn = turn(tangents[i], tangents[i + 1]);
+        let turn = turn(tans[0], tans[1]);
         if turn <= 0.0 {
             needs.push(0.0);
             continue;
@@ -199,14 +203,53 @@ pub(crate) fn piece_needs(
     needs
 }
 
-/// `tessellate.piece_segments_for`.
-fn piece_segments_for(points: &[P3], tangents: &[P3], tolerance: f64) -> Option<usize> {
-    let needs = piece_needs(points, tangents, tolerance, CURVE_ANGLE_MIN_CHORD);
+/// `tessellate.piece_needs` with the default `max_angle_deg`.
+pub(crate) fn piece_needs(
+    points: &[P3],
+    tangents: &[P3],
+    tolerance: f64,
+    min_chord_factor: f64,
+) -> Vec<f64> {
+    piece_needs_configured(
+        points,
+        tangents,
+        tolerance,
+        CURVE_MAX_ANGLE_DEG,
+        min_chord_factor,
+    )
+}
+
+/// `tessellate.piece_segments_for` with caller-configured criteria and clamp.
+pub(crate) fn piece_segments_for_configured(
+    points: &[P3],
+    tangents: &[P3],
+    tolerance: f64,
+    max_angle_deg: f64,
+    min_chord_factor: f64,
+    maximum: usize,
+) -> Option<usize> {
+    if maximum < 1 {
+        return None;
+    }
+    let needs =
+        piece_needs_configured(points, tangents, tolerance, max_angle_deg, min_chord_factor);
     let Some((&first, rest)) = needs.split_first() else {
         return Some(1);
     };
     let worst = rest.iter().fold(first, |m, &v| py_max(m, v));
-    clamped_ceil(needs.len() as f64 * worst - 1e-9, PIECE_MAXIMUM)
+    clamped_ceil(needs.len() as f64 * worst - 1e-9, maximum as f64)
+}
+
+/// `tessellate.piece_segments_for`.
+fn piece_segments_for(points: &[P3], tangents: &[P3], tolerance: f64) -> Option<usize> {
+    piece_segments_for_configured(
+        points,
+        tangents,
+        tolerance,
+        CURVE_MAX_ANGLE_DEG,
+        CURVE_ANGLE_MIN_CHORD,
+        PIECE_MAXIMUM as usize,
+    )
 }
 
 /// `tessellate.need_positions(needs, maximum)`.

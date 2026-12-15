@@ -399,10 +399,7 @@ fn cancellation_and_stale_cannot_retry_parser_limits() {
     assert_eq!(o.get("automatic_retry"), None);
     // After the failed transport the request is abandoned; cancel stays clean.
     c.cancel();
-    assert_eq!(
-        c.public_state()["request_pending"].as_bool().unwrap(),
-        false
-    );
+    assert!(!c.public_state()["request_pending"].as_bool().unwrap());
 
     // A stale token with an oversized reply is refused before any recovery.
     let (mut c, b) = conversation();

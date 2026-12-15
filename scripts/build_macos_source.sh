@@ -47,7 +47,7 @@ done
 PATCH_INPUTS=(
   "$ROOT/blender_patches/apply_narwhal3d_branding.py"
   "$ROOT/blender_patches/apply_app_drawn.py"
-  "$ROOT/blender_patches/apply_cad_boundary_wires.py"
+  "$ROOT/blender_patches/boundary_wire_patcher.rs"
   "$ROOT/blender_patches/apply_deferred_first_present.py"
   "$ROOT/blender_patches/narwhal3d_app_icon.svg"
 )
@@ -69,7 +69,8 @@ if commit != "d13f752e3b9c4f8c261cda552b1021f8bcc0382c" or not re.fullmatch(r"[0
     raise SystemExit("invalid pinned Blender commit")
 for raw in sys.argv[2:-1]:
     path = Path(raw)
-    ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    if path.suffix == ".py":
+        ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
 if Path(sys.argv[-1]).suffix != ".svg":
     raise SystemExit("missing SVG icon input")
 PY
@@ -91,7 +92,7 @@ MAJOR="$(sw_vers -productVersion | cut -d. -f1)"
   echo "macOS 14 or newer is required by the exact CPython 3.13 wheels" >&2
   exit 2
 }
-for command_name in git git-lfs cmake make python3 cargo ditto; do
+for command_name in git git-lfs cmake make python3 cargo rustc ditto; do
   command -v "$command_name" >/dev/null || {
     echo "required command is missing: $command_name" >&2
     exit 2
@@ -141,12 +142,17 @@ def load(name, raw):
 
 branding = load("narwhal_branding", sys.argv[2])
 branding.apply(str(source), sys.argv[6])
-for name, raw in (("app_drawn", sys.argv[3]), ("boundary", sys.argv[4]),
-                  ("deferred", sys.argv[5])):
+for name, raw in (("app_drawn", sys.argv[3]), ("deferred", sys.argv[5])):
     module = load(name, raw)
     module.SRC = str(source / "source" / "blender")
     module.main()
 PY
+
+BOUNDARY_TOOL_DIR="$(mktemp -d)"
+trap 'rm -rf -- "$BOUNDARY_TOOL_DIR"' EXIT
+rustc --edition 2024 "$ROOT/blender_patches/boundary_wire_patcher.rs" \
+  -o "$BOUNDARY_TOOL_DIR/boundary_wire_patcher"
+"$BOUNDARY_TOOL_DIR/boundary_wire_patcher" "$SOURCE_DIR/source/blender"
 
 make -C "$SOURCE_DIR" -j"$JOBS"
 BUILT_APP="$(cd "$SOURCE_DIR/.." && pwd)/build_darwin/bin/Blender.app"

@@ -11,12 +11,14 @@ use std::{
     },
 };
 
-type Result<T> = std::result::Result<T, &'static str>;
+use crate::isolate_state::IsolateState;
+
+pub(crate) type Result<T> = std::result::Result<T, &'static str>;
 #[path = "object_witness.rs"]
 mod object_witness;
 use object_witness::Witness;
 pub(crate) const MAX_REQUEST: usize = 32 * 1024 * 1024;
-const MAX_ROWS: usize = 100_000;
+pub(crate) const MAX_ROWS: usize = 100_000;
 const MAX_PAGE: usize = 1024;
 const MAX_TEXT: usize = 4096;
 const MAX_STATE: usize = 64 * 1024 * 1024;
@@ -172,6 +174,17 @@ pub(crate) enum Request {
     Invalidate {
         owner: u64,
     },
+    IsolateRemember {
+        owner: u64,
+        #[serde(deserialize_with = "bounded_items")]
+        ids: Vec<String>,
+    },
+    IsolatePeek {
+        owner: u64,
+    },
+    IsolatePop {
+        owner: u64,
+    },
 }
 
 fn text(s: &str) -> Result<()> {
@@ -241,6 +254,19 @@ pub(crate) enum ObservationRequest {
         owner: u64,
         revision: u64,
         rebuild: bool,
+    },
+    /// A1 step 4: an NWIDX02 witness of exactly the named objects (an add, replace,
+    /// paste, insert, delete or in-place edit). Present rows bind to the master key
+    /// their geometry names, named ids missing from the witness unbind. Changes no
+    /// registry row or revision.
+    /// With `complete` (and no `ids`) the witness is the whole document (`index`):
+    /// every row binds and any bound object it does not list unbinds.
+    Masters {
+        owner: u64,
+        #[serde(deserialize_with = "bounded_items")]
+        ids: Vec<String>,
+        #[serde(default)]
+        complete: bool,
     },
     Check {
         owner: u64,
@@ -364,9 +390,15 @@ fn observation_matches(before: &Witness, after: &[u8]) -> Result<bool> {
     before.matches(after)
 }
 
+#[derive(Clone)]
+struct SnapshotEntry {
+    state: Arc<State>,
+    isolate: IsolateState,
+}
 struct Ticket {
     id: u64,
     state: Arc<State>,
+    restore_isolate: Option<IsolateState>,
     needs_confirmation: bool,
     applying: bool,
     rebuild: bool,
@@ -382,8 +414,9 @@ struct Owner {
     revision: u64,
     valid: bool,
     state: Arc<State>,
+    isolate: IsolateState,
     ticket: Option<Ticket>,
-    snapshots: HashMap<u64, Arc<State>>,
+    snapshots: HashMap<u64, SnapshotEntry>,
 }
 impl Owner {
     fn info(&self) -> Value {
@@ -425,8 +458,19 @@ pub(crate) struct Registry {
     owners: HashMap<u64, Owner>,
     next: u64,
     retained: Arc<AtomicUsize>,
+    /// The process registry: its owners' document edits drive the exact-master object
+    /// bindings (A1 step 4, `master_store::document_objects_removed`). A registry a
+    /// test builds on its own never touches the process store.
+    pub(crate) drives_bindings: bool,
 }
 impl Registry {
+    /// The process-wide registry, whose publications drive the master bindings.
+    pub(crate) fn process() -> Self {
+        Self {
+            drives_bindings: true,
+            ..Self::default()
+        }
+    }
     fn allocate(&mut self) -> Result<u64> {
         self.next = self.next.checked_add(1).ok_or("handle_exhausted")?;
         Ok(self.next)
@@ -438,11 +482,21 @@ impl Registry {
         self.owners.get_mut(&id).ok_or("invalid_owner")
     }
     fn prepare(&mut self, owner: u64, state: Arc<State>, rebuild: bool) -> Result<Value> {
+        self.prepare_with_isolate(owner, state, rebuild, None)
+    }
+    fn prepare_with_isolate(
+        &mut self,
+        owner: u64,
+        state: Arc<State>,
+        rebuild: bool,
+        restore_isolate: Option<IsolateState>,
+    ) -> Result<Value> {
         let ticket = self.allocate()?;
         self.owner_mut(owner)?.ticket = Some(Ticket {
             id: ticket,
             needs_confirmation: state.observation.is_some(),
             state,
+            restore_isolate,
             applying: false,
             rebuild,
         });
@@ -513,6 +567,11 @@ impl Registry {
                 Ok(json!({"revision_token":format!("docobs:{owner}:{revision}:{hex}")}))
             }
             ObservationRequest::Index { owner, revision } => self.live_index(owner, revision, data),
+            ObservationRequest::Masters {
+                owner,
+                ids,
+                complete,
+            } => self.live_masters(owner, ids, complete, data),
             ObservationRequest::Publish {
                 owner,
                 revision,
@@ -668,6 +727,7 @@ impl Registry {
                         revision: 0,
                         valid: true,
                         state,
+                        isolate: IsolateState::default(),
                         ticket: None,
                         snapshots: HashMap::new(),
                     },
@@ -678,6 +738,9 @@ impl Registry {
             }
             Request::Close { owner } => {
                 self.owners.remove(&owner).ok_or("invalid_owner")?;
+                if self.drives_bindings {
+                    crate::master_store::registry_owner_closed(owner);
+                }
                 Ok(json!({}))
             }
             Request::Info { owner } => Ok(self.owner(owner)?.info()),
@@ -778,7 +841,13 @@ impl Registry {
                 }
                 let snapshot = self.allocate()?;
                 let o = self.owner_mut(owner)?;
-                o.snapshots.insert(snapshot, o.state.clone());
+                o.snapshots.insert(
+                    snapshot,
+                    SnapshotEntry {
+                        state: o.state.clone(),
+                        isolate: o.isolate.clone(),
+                    },
+                );
                 Ok(json!({"snapshot":snapshot,"revision":o.revision}))
             }
             Request::ReleaseSnapshot { owner, snapshot } => {
@@ -822,15 +891,15 @@ impl Registry {
             } => {
                 let o = self.owner(owner)?;
                 o.admit(revision, false)?;
-                let state = o
+                let entry = o
                     .snapshots
                     .get(&snapshot)
                     .ok_or("invalid_snapshot")?
                     .clone();
-                if o.state.observation.is_some() && state.observation.is_none() {
+                if o.state.observation.is_some() && entry.state.observation.is_none() {
                     return Err("observation_required");
                 }
-                self.prepare(owner, state, false)
+                self.prepare_with_isolate(owner, entry.state, false, Some(entry.isolate))
             }
             Request::BeginApply { owner, ticket } => {
                 let o = self.owner_mut(owner)?;
@@ -870,6 +939,9 @@ impl Registry {
                 if changed || o.state.observation != t.state.observation {
                     o.state = t.state;
                 }
+                if let Some(isolate) = t.restore_isolate {
+                    o.isolate = isolate;
+                }
                 if o.state.observation.is_some() {
                     o.baseline = Some(o.state.clone());
                     o.dirty.clear();
@@ -904,6 +976,32 @@ impl Registry {
                 o.ticket = None;
                 Ok(o.info())
             }
+            Request::IsolateRemember { owner, ids } => {
+                let count = self.owner_mut(owner)?.isolate.remember(ids)?;
+                Ok(json!({"count": count}))
+            }
+            Request::IsolatePeek { owner } => self.isolate_peek_value(owner),
+            Request::IsolatePop { owner } => {
+                let popped = self.owner_mut(owner)?.isolate.pop();
+                Ok(json!({
+                    "has_record": popped.is_some(),
+                    "ids": popped.unwrap_or_default(),
+                }))
+            }
+        }
+    }
+
+    pub(crate) fn isolate_peek_value(&self, owner: u64) -> Result<Value> {
+        let o = self.owner(owner)?;
+        Ok(json!({
+            "has_record": o.isolate.has_record(),
+            "ids": o.isolate.peek(),
+        }))
+    }
+
+    pub(crate) fn isolate_pop_commit(&mut self, owner: u64) {
+        if let Ok(o) = self.owner_mut(owner) {
+            let _ = o.isolate.pop();
         }
     }
 }

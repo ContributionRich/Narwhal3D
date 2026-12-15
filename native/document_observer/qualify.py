@@ -28,6 +28,13 @@ WINDOWS = sys.platform == 'win32'
 LINUX_LIBRARY = '_narwhal_document_observer.so'
 WINDOWS_LIBRARY = '_narwhal_document_observer.pyd'
 MUTATIONS = (
+    ('omit-master-key', 'const auto key = master_key(*geometry);\n                blob(output, key.data(), key.size());',
+     'u32(output, 0);', 'test_index_and_masters_carry_the_master_key_the_geometry_names'),
+    ('master-key-case-sensitive', 'ON_wString::EqualOrdinal(entry.m_key, wanted, true)',
+     'ON_wString::EqualOrdinal(entry.m_key, wanted, false)',
+     'test_index_and_masters_carry_the_master_key_the_geometry_names'),
+    ('masters-lists-everything', 'if (!seen.insert(id).second) continue;',
+     'if (!seen.insert(id).second) {}', 'test_index_and_masters_carry_the_master_key_the_geometry_names'),
     ('omit-geometry', 'archive(output, *geometry, raw, fast_crc);', 'u32(output, 0);',
      'test_same_uuid_same_count_raw_replacement_detected'),
     ('omit-attributes', 'archive(output, *attributes, raw, fast_crc);', 'u32(output, 0);',

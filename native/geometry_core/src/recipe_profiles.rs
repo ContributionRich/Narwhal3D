@@ -62,6 +62,7 @@ extern "C" {
         both: u32,
         solid: u32,
         split_at_tangents: u32,
+        reason: *mut u32,
     ) -> i32;
     fn narwhal_occt_adapter_replay_extrude_to_boundary(
         context: *mut c_void,
@@ -71,9 +72,49 @@ extern "C" {
         split_at_tangents: u32,
         reason: *mut u32,
     ) -> i32;
+    fn narwhal_occt_adapter_replay_extrude_to_point(
+        context: *mut c_void,
+        apex: *const f64,
+        solid: u32,
+        reason: *mut u32,
+    ) -> i32;
     fn narwhal_occt_adapter_replay_revolve(context: *mut c_void, v: *const f64) -> i32;
-    fn narwhal_occt_adapter_replay_planar_face(context: *mut c_void, count: usize) -> i32;
+    fn narwhal_occt_adapter_replay_planar_face(
+        context: *mut c_void,
+        count: usize,
+        reason: *mut u32,
+    ) -> i32;
     fn narwhal_occt_adapter_replay_infinite_plane(context: *mut c_void) -> i32;
+}
+
+const PLANAR_LOOP_VALID: u32 = 0;
+const PLANAR_LOOP_HOLE_CROSSES_OUTER: u32 = 1;
+const PLANAR_LOOP_HOLE_TOUCHES_OUTER: u32 = 2;
+const PLANAR_LOOP_HOLE_OUTSIDE_OUTER: u32 = 3;
+const PLANAR_LOOP_HOLES_INTERSECT: u32 = 4;
+const PLANAR_LOOP_HOLE_INSIDE_HOLE: u32 = 5;
+const PLANAR_LOOP_HOLE_NOT_COPLANAR: u32 = 6;
+const PLANAR_LOOP_INVALID: u32 = 7;
+
+pub(crate) fn planar_loop_refusal(kind: &str, reason: u32) -> Option<Refusal> {
+    let detail = match reason {
+        PLANAR_LOOP_HOLE_CROSSES_OUTER => "the hole boundary crosses the outer boundary",
+        PLANAR_LOOP_HOLE_TOUCHES_OUTER => "the hole boundary touches the outer boundary",
+        PLANAR_LOOP_HOLE_OUTSIDE_OUTER => "the hole boundary is outside the outer boundary",
+        PLANAR_LOOP_HOLES_INTERSECT => "two hole boundaries intersect or touch",
+        PLANAR_LOOP_HOLE_INSIDE_HOLE => "a hole boundary is inside another hole",
+        PLANAR_LOOP_HOLE_NOT_COPLANAR => {
+            "the hole boundary is not coplanar with the outer boundary"
+        }
+        PLANAR_LOOP_INVALID => {
+            "the hole boundary could not be validated against the outer boundary"
+        }
+        _ => return None,
+    };
+    Some(Refusal {
+        code: crate::ERROR_POLICY_REFUSED,
+        detail: format!("the {kind:?} recipe: {detail}"),
+    })
 }
 
 fn finite(value: &Value, what: &str) -> Result<f64, Refusal> {
@@ -401,6 +442,7 @@ pub(crate) fn eval_profile_kind(
             let both = u32::from(truthy(recipe.get("both"), false));
             let solid = u32::from(truthy(recipe.get("solid"), true));
             let split_at_tangents = u32::from(truthy(recipe.get("split_at_tangents"), false));
+            let mut reason: u32 = PLANAR_LOOP_VALID;
             let status = unsafe {
                 narwhal_occt_adapter_replay_prism(
                     replay.context(),
@@ -408,23 +450,31 @@ pub(crate) fn eval_profile_kind(
                     both,
                     solid,
                     split_at_tangents,
+                    &mut reason,
                 )
             };
-            // Name the two refusals as the retired Python make_prism did; codes unchanged.
-            match crate::adapter_error(status) {
-                code @ crate::ERROR_POLICY_REFUSED => return Err(Refusal {
-                    code,
-                    detail:
-                        "the \"prism\" recipe: the solid extrusion is invalid or self-intersecting"
-                            .into(),
-                }),
-                code @ crate::ERROR_KERNEL_FAILURE if status != 0 => {
-                    return Err(Refusal {
-                        code,
-                        detail: "the \"prism\" recipe: the extrusion did not complete".into(),
-                    })
+            if status != 0 {
+                if let Some(refusal) = planar_loop_refusal(kind, reason) {
+                    return Err(refusal);
                 }
-                _ => replay.check(status, kind)?,
+                // Name the two refusals as the retired Python make_prism did; codes unchanged.
+                match crate::adapter_error(status) {
+                    code @ crate::ERROR_POLICY_REFUSED => {
+                        return Err(Refusal {
+                            code,
+                            detail:
+                                "the \"prism\" recipe: the solid extrusion is invalid or self-intersecting"
+                                    .into(),
+                        })
+                    }
+                    code @ crate::ERROR_KERNEL_FAILURE => {
+                        return Err(Refusal {
+                            code,
+                            detail: "the \"prism\" recipe: the extrusion did not complete".into(),
+                        })
+                    }
+                    _ => replay.check(status, kind)?,
+                }
             }
         }
         "extrude_to_boundary" => {
@@ -494,6 +544,32 @@ pub(crate) fn eval_profile_kind(
                 replay.check(status, kind)?;
             }
         }
+        "extrude_to_point" => {
+            let profile = need("profile")?;
+            let apex = vec3(Some(need("apex")?), "apex")?;
+            let solid = u32::from(truthy(recipe.get("solid"), true));
+            push_curve(replay, profile)?;
+            let mut reason = 0u32;
+            let status = unsafe {
+                narwhal_occt_adapter_replay_extrude_to_point(
+                    replay.context(),
+                    apex.as_ptr(),
+                    solid,
+                    &mut reason,
+                )
+            };
+            if status != 0 {
+                if let Some(msg) = match reason {
+                    1 => Some("extrude_to_point: apex lies in the profile curve's plane"),
+                    2 => Some("extrude_to_point: resulting shape is invalid or self-intersecting"),
+                    3 => Some("extrude_to_point: resulting solid is not airtight"),
+                    _ => None,
+                } {
+                    return Err(refuse(msg));
+                }
+                replay.check(status, kind)?;
+            }
+        }
         "revolve" => {
             let profile = need("profile")?;
             let origin = vec3(Some(need("origin")?), "origin")?;
@@ -524,9 +600,16 @@ pub(crate) fn eval_profile_kind(
                     .ok_or_else(|| refuse("a planar-face loop must be a list of curves"))?;
                 push_joined(replay, curves)?;
             }
-            let status =
-                unsafe { narwhal_occt_adapter_replay_planar_face(replay.context(), loops.len()) };
-            replay.check(status, kind)?;
+            let mut reason: u32 = PLANAR_LOOP_VALID;
+            let status = unsafe {
+                narwhal_occt_adapter_replay_planar_face(replay.context(), loops.len(), &mut reason)
+            };
+            if status != 0 {
+                if let Some(refusal) = planar_loop_refusal(kind, reason) {
+                    return Err(refusal);
+                }
+                replay.check(status, kind)?;
+            }
             if shrink {
                 crate::recipe_surfaces::shrink_top(replay, kind)?;
             }
@@ -851,5 +934,253 @@ mod tests {
         assert_eq!(call(&junk, &[]), crate::ERROR_MALFORMED_BREP);
         assert_eq!(call(&junk, &[&[]]), crate::ERROR_LIMIT_EXCEEDED);
         assert_eq!(call(&[], &[]), crate::ERROR_LIMIT_EXCEEDED);
+    }
+
+    fn rect_loop(x0: f64, y0: f64, x1: f64, y1: f64, z: f64) -> String {
+        format!(
+            r#"[{{"ctype":"polyline","points":[[{x0},{y0},{z}],[{x1},{y0},{z}],[{x1},{y1},{z}],[{x0},{y1},{z}],[{x0},{y0},{z}]]}}]"#
+        )
+    }
+
+    fn inspect(bytes: &[u8]) -> crate::NarwhalBrepInspectionV1 {
+        let mut out = crate::NarwhalBrepInspectionV1::default();
+        let status = unsafe {
+            crate::narwhal_geometry_core_inspect_brep(bytes.as_ptr(), bytes.len(), &mut out)
+        };
+        assert_eq!(status, 0, "inspect_brep failed with {status}");
+        out
+    }
+
+    #[test]
+    fn planar_loop_refusal_maps_every_reason_code() {
+        assert!(planar_loop_refusal("planar_face", PLANAR_LOOP_VALID).is_none());
+        for (code, needle) in [
+            (PLANAR_LOOP_HOLE_CROSSES_OUTER, "crosses the outer boundary"),
+            (PLANAR_LOOP_HOLE_TOUCHES_OUTER, "touches the outer boundary"),
+            (PLANAR_LOOP_HOLE_OUTSIDE_OUTER, "outside the outer boundary"),
+            (PLANAR_LOOP_HOLES_INTERSECT, "two hole boundaries intersect"),
+            (PLANAR_LOOP_HOLE_INSIDE_HOLE, "inside another hole"),
+            (PLANAR_LOOP_HOLE_NOT_COPLANAR, "not coplanar"),
+            (PLANAR_LOOP_INVALID, "could not be validated"),
+        ] {
+            let r = planar_loop_refusal("planar_face", code).expect("must refuse");
+            assert_eq!(r.code, crate::ERROR_POLICY_REFUSED);
+            assert!(r.detail.contains(needle), "{code}: {}", r.detail);
+        }
+    }
+
+    #[test]
+    fn planar_face_and_prism_refuse_invalid_hole_loops() {
+        use crate::recipe::replay_recipe;
+        let outer = rect_loop(0.0, 0.0, 10.0, 10.0, 0.0);
+        let crossing = rect_loop(8.0, 8.0, 12.0, 12.0, 0.0);
+        let outside = rect_loop(20.0, 20.0, 22.0, 22.0, 0.0);
+        let touching_vertex =
+            r#"[{"ctype":"polyline","points":[[5,0,0],[7,2,0],[5,4,0],[3,2,0],[5,0,0]]}]"#;
+        let touching_corner = rect_loop(0.0, 0.0, 4.0, 4.0, 0.0);
+        let overlap_a = rect_loop(1.0, 1.0, 5.0, 5.0, 0.0);
+        let overlap_b = rect_loop(4.0, 4.0, 8.0, 8.0, 0.0);
+        let nested_outer_hole = rect_loop(1.0, 1.0, 9.0, 9.0, 0.0);
+        let nested_inner_hole = rect_loop(3.0, 3.0, 7.0, 7.0, 0.0);
+        let off_plane = rect_loop(2.0, 2.0, 4.0, 4.0, 3.0);
+
+        for (label, loops_json, needle) in [
+            (
+                "crossing",
+                format!("[{outer},{crossing}]"),
+                "crosses the outer boundary",
+            ),
+            (
+                "outside",
+                format!("[{outer},{outside}]"),
+                "outside the outer boundary",
+            ),
+            (
+                "touching_vertex",
+                format!("[{outer},{touching_vertex}]"),
+                "touches the outer boundary",
+            ),
+            (
+                "touching_corner",
+                format!("[{outer},{touching_corner}]"),
+                "touches the outer boundary",
+            ),
+            (
+                "overlapping_holes",
+                format!("[{outer},{overlap_a},{overlap_b}]"),
+                "two hole boundaries intersect",
+            ),
+            (
+                "nested_holes",
+                format!("[{outer},{nested_outer_hole},{nested_inner_hole}]"),
+                "inside another hole",
+            ),
+            (
+                "off_plane_hole",
+                format!("[{outer},{off_plane}]"),
+                "not coplanar",
+            ),
+        ] {
+            let face_json = format!(r#"{{"kind":"planar_face","loops":{loops_json}}}"#);
+            let r = replay_recipe(face_json.as_bytes(), 0)
+                .expect_err("planar_face with invalid hole loop must refuse");
+            assert_eq!(r.code, crate::ERROR_POLICY_REFUSED, "{label}: {}", r.detail);
+            assert!(r.detail.contains(needle), "{label}: {}", r.detail);
+
+            let prism_json =
+                format!(r#"{{"kind":"prism","a":{face_json},"dir":[0,0,5],"solid":true}}"#);
+            let pr = replay_recipe(prism_json.as_bytes(), 0)
+                .expect_err("prism with invalid hole loop must refuse");
+            assert_eq!(
+                pr.code,
+                crate::ERROR_POLICY_REFUSED,
+                "{label}: {}",
+                pr.detail
+            );
+            assert!(pr.detail.contains(needle), "{label}: {}", pr.detail);
+        }
+    }
+
+    #[test]
+    fn planar_face_and_prism_control_cases_preserve_exact_geometry() {
+        use crate::recipe::replay_recipe;
+        let outer = rect_loop(0.0, 0.0, 10.0, 10.0, 0.0);
+        let hole = rect_loop(2.0, 2.0, 4.0, 4.0, 0.0);
+        let h = 5.0;
+        let square_prism = format!(
+            r#"{{"kind":"prism","a":{{"kind":"planar_face","loops":[{outer},{hole}]}},"dir":[0,0,{h}],"solid":true}}"#
+        );
+        let square_bytes =
+            replay_recipe(square_prism.as_bytes(), 0).expect("valid square hole prism replays");
+        let sq = inspect(&square_bytes);
+        assert_eq!(
+            (sq.valid, sq.airtight, sq.plane_faces, sq.face_count),
+            (1, 1, 10, 10)
+        );
+        let expected_sq_vol = (100.0 - 4.0) * h;
+        assert!(
+            (sq.volume - expected_sq_vol).abs() <= 1e-9 * expected_sq_vol,
+            "volume {} vs {expected_sq_vol}",
+            sq.volume
+        );
+
+        let r = 2.0_f64;
+        let circle_hole =
+            format!(r#"[{{"ctype":"circle","center":[5,5,0],"normal":[0,0,1],"radius":{r}}}]"#);
+        let circle_prism = format!(
+            r#"{{"kind":"prism","a":{{"kind":"planar_face","loops":[{outer},{circle_hole}]}},"dir":[0,0,{h}],"solid":true}}"#
+        );
+        let circle_bytes =
+            replay_recipe(circle_prism.as_bytes(), 0).expect("valid circle hole prism replays");
+        let circ = inspect(&circle_bytes);
+        assert_eq!(
+            (
+                circ.valid,
+                circ.airtight,
+                circ.plane_faces,
+                circ.cylinder_faces
+            ),
+            (1, 1, 6, 1)
+        );
+        let expected_circ_vol = (100.0 - std::f64::consts::PI * r * r) * h;
+        assert!(
+            (circ.volume - expected_circ_vol).abs() <= 1e-9 * expected_circ_vol,
+            "volume {} vs {expected_circ_vol}",
+            circ.volume
+        );
+
+        let hole_a = rect_loop(1.0, 1.0, 3.0, 3.0, 0.0);
+        let hole_b = rect_loop(6.0, 6.0, 8.0, 8.0, 0.0);
+        let two_hole_prism = format!(
+            r#"{{"kind":"prism","a":{{"kind":"planar_face","loops":[{outer},{hole_a},{hole_b}]}},"dir":[0,0,{h}],"solid":true}}"#
+        );
+        let two_bytes =
+            replay_recipe(two_hole_prism.as_bytes(), 0).expect("two disjoint holes replay");
+        let two = inspect(&two_bytes);
+        assert_eq!((two.valid, two.airtight, two.plane_faces), (1, 1, 14));
+        let expected_two_vol = (100.0 - 4.0 - 4.0) * h;
+        assert!(
+            (two.volume - expected_two_vol).abs() <= 1e-9 * expected_two_vol,
+            "volume {} vs {expected_two_vol}",
+            two.volume
+        );
+    }
+
+    #[test]
+    fn extrude_to_point_replays_cone_pyramid_cut_and_coplanar_refusal() {
+        use crate::recipe::{replay_recipe, ERROR_RECIPE_REFUSED};
+
+        let inspect = |bytes: &[u8]| {
+            let mut report = crate::NarwhalBrepInspectionV1::default();
+            assert_eq!(
+                unsafe {
+                    crate::narwhal_geometry_core_inspect_brep(
+                        bytes.as_ptr(),
+                        bytes.len(),
+                        &mut report,
+                    )
+                },
+                0
+            );
+            report
+        };
+
+        let cone_json = r#"{"kind":"extrude_to_point","profile":{"ctype":"circle","center":[0,0,0],"normal":[0,0,1],"radius":1},"apex":[0,0,2],"solid":true}"#;
+        let cone_bytes =
+            replay_recipe(cone_json.as_bytes(), 0).expect("right circular cone replays");
+        let cone = inspect(&cone_bytes);
+        assert_eq!((cone.valid, cone.airtight), (1, 1), "{cone:?}");
+        assert_eq!(
+            (cone.face_count, cone.cone_faces, cone.plane_faces),
+            (2, 1, 1),
+            "{cone:?}"
+        );
+        let cone_expected = 2.0 * std::f64::consts::PI / 3.0;
+        assert!(
+            (cone.volume - cone_expected).abs() / cone_expected < 1e-9,
+            "cone volume {} != {cone_expected}",
+            cone.volume
+        );
+
+        let cut_box =
+            r#"{"kind":"box","dx":4,"dy":4,"dz":2,"xform":[1,0,0,-2, 0,1,0,-2, 0,0,1,1, 0,0,0,1]}"#;
+        let frustum_json =
+            format!(r#"{{"kind":"boolean","op":"DIFFERENCE","a":{cone_json},"b":{cut_box}}}"#);
+        let frustum_bytes = replay_recipe(frustum_json.as_bytes(), 0)
+            .expect("cone minus apex-enclosing box replays");
+        let frustum = inspect(&frustum_bytes);
+        assert_eq!((frustum.valid, frustum.airtight), (1, 1), "{frustum:?}");
+        assert_eq!(
+            (frustum.face_count, frustum.cone_faces, frustum.plane_faces),
+            (3, 1, 2),
+            "{frustum:?}"
+        );
+        let frustum_expected = 7.0 * std::f64::consts::PI / 12.0;
+        assert!(
+            (frustum.volume - frustum_expected).abs() / frustum_expected < 1e-9,
+            "frustum volume {} != {frustum_expected}",
+            frustum.volume
+        );
+
+        let pyramid_json = r#"{"kind":"extrude_to_point","profile":{"ctype":"polyline","points":[[0,0,0],[2,0,0],[2,2,0],[0,2,0],[0,0,0]]},"apex":[1,1,3],"solid":true}"#;
+        let pyramid_bytes =
+            replay_recipe(pyramid_json.as_bytes(), 0).expect("square pyramid replays");
+        let pyramid = inspect(&pyramid_bytes);
+        assert_eq!((pyramid.valid, pyramid.airtight), (1, 1), "{pyramid:?}");
+        assert_eq!(
+            (pyramid.face_count, pyramid.plane_faces),
+            (5, 5),
+            "{pyramid:?}"
+        );
+        assert!(
+            (pyramid.volume - 4.0).abs() / 4.0 < 1e-9,
+            "pyramid volume {} != 4.0",
+            pyramid.volume
+        );
+
+        let coplanar_json = r#"{"kind":"extrude_to_point","profile":{"ctype":"polyline","points":[[0,0,0],[2,0,0],[2,2,0],[0,2,0],[0,0,0]]},"apex":[1,1,0],"solid":true}"#;
+        let err = replay_recipe(coplanar_json.as_bytes(), 0).expect_err("coplanar apex refuses");
+        assert_eq!(err.code, ERROR_RECIPE_REFUSED, "{}", err.detail);
+        assert!(err.detail.contains("plane"), "{}", err.detail);
     }
 }

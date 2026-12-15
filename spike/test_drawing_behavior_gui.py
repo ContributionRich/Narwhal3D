@@ -29,7 +29,8 @@ SOURCES = ('launch/bootstrap.py', 'narwhal3d.sh', 'narwhal3d/ui.py',
 EXPECTED_RED = {
     'no-constrained-click': 'Top submitted: document line length is 4',
     'no-pending-constraint': 'Top pending: document line length is 4',
-    'linear-curve': 'Top Curve3: degree is 2',
+    # The exact publication guard now refuses the wrong-degree constructor before insertion.
+    'linear-curve': 'Top Curve3: exactly one document object published',
     'early-curve-finish': 'Top Curve2: point 2 waits for explicit Enter',
 }
 
@@ -241,8 +242,10 @@ def type_text(text, submit=True):
 def observe_text(x, y, text, *args, **kwargs):
     result = ORIGINAL_DRAW(x, y, text, *args, **kwargs)
     frame = sys._getframe(1)
-    if frame.f_code is ui.draw_command_bar.__code__ and y == frame.f_locals.get('prompt_y'):
-        if x == frame.f_locals.get('pad_x'):
+    item = frame.f_locals.get('it', {})
+    if (frame.f_code is ui.draw_command_bar.__code__
+            and item.get('kind') == ui.native_cmdbar.ITEM_TEXT_SEGMENT):
+        if item['index'] == 0:
             PAINT.append([])
         if PAINT:
             PAINT[-1].append(str(text))

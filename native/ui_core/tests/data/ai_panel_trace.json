@@ -1,0 +1,955 @@
+{
+  "anchored_cases": [
+    {
+      "anchored_out": 0.0,
+      "new_height": 3005.799999999998,
+      "offset_in": 0.0,
+      "old_height": 3005.799999999998
+    },
+    {
+      "anchored_out": 474.7199999999998,
+      "new_height": 3005.799999999998,
+      "offset_in": 400.0,
+      "old_height": 3005.799999999998
+    },
+    {
+      "anchored_out": 2805.799999999998,
+      "new_height": 3005.799999999998,
+      "offset_in": 3005.799999999998,
+      "old_height": 3005.799999999998
+    }
+  ],
+  "palettes": {
+    "dark": {
+      "assistant": [
+        57,
+        57,
+        57
+      ],
+      "assistant_border": [
+        80,
+        80,
+        80
+      ],
+      "canvas": [
+        41,
+        41,
+        41
+      ],
+      "meta": [
+        186,
+        197,
+        211
+      ],
+      "meta_bg": [
+        41,
+        67,
+        95
+      ],
+      "notice": [
+        53,
+        53,
+        53
+      ],
+      "notice_border": [
+        83,
+        83,
+        83
+      ],
+      "user": [
+        38,
+        63,
+        91
+      ],
+      "user_border": [
+        67,
+        101,
+        139
+      ]
+    },
+    "light": {
+      "assistant": [
+        255,
+        255,
+        255
+      ],
+      "assistant_border": [
+        214,
+        225,
+        239
+      ],
+      "canvas": [
+        238,
+        243,
+        249
+      ],
+      "meta": [
+        82,
+        103,
+        126
+      ],
+      "meta_bg": [
+        229,
+        238,
+        250
+      ],
+      "notice": [
+        244,
+        247,
+        250
+      ],
+      "notice_border": [
+        220,
+        228,
+        238
+      ],
+      "user": [
+        226,
+        237,
+        255
+      ],
+      "user_border": [
+        187,
+        210,
+        242
+      ]
+    }
+  },
+  "review_events": [],
+  "scroll_keys": [
+    {
+      "content_h": 0.0,
+      "key": "HOME",
+      "offset": 100.0,
+      "result": 0.0,
+      "scale": 1.0,
+      "vp_h": 180.0
+    },
+    {
+      "content_h": 0.0,
+      "key": "END",
+      "offset": 100.0,
+      "result": 0.0,
+      "scale": 1.0,
+      "vp_h": 180.0
+    },
+    {
+      "content_h": 0.0,
+      "key": "PAGE_UP",
+      "offset": 100.0,
+      "result": 0.0,
+      "scale": 1.0,
+      "vp_h": 180.0
+    },
+    {
+      "content_h": 0.0,
+      "key": "UP_ARROW",
+      "offset": 100.0,
+      "result": 0.0,
+      "scale": 1.0,
+      "vp_h": 180.0
+    },
+    {
+      "content_h": 0.0,
+      "key": "PAGE_DOWN",
+      "offset": 100.0,
+      "result": 0.0,
+      "scale": 1.0,
+      "vp_h": 180.0
+    },
+    {
+      "content_h": 0.0,
+      "key": "DOWN_ARROW",
+      "offset": 100.0,
+      "result": 0.0,
+      "scale": 1.0,
+      "vp_h": 180.0
+    },
+    {
+      "content_h": 0.0,
+      "key": "A",
+      "offset": 100.0,
+      "result": null,
+      "scale": 1.0,
+      "vp_h": 180.0
+    },
+    {
+      "content_h": 100.0,
+      "key": "HOME",
+      "offset": 100.0,
+      "result": 0.0,
+      "scale": 1.0,
+      "vp_h": 180.0
+    },
+    {
+      "content_h": 100.0,
+      "key": "END",
+      "offset": 100.0,
+      "result": 0.0,
+      "scale": 1.0,
+      "vp_h": 180.0
+    },
+    {
+      "content_h": 100.0,
+      "key": "PAGE_UP",
+      "offset": 100.0,
+      "result": 0.0,
+      "scale": 1.0,
+      "vp_h": 180.0
+    },
+    {
+      "content_h": 100.0,
+      "key": "UP_ARROW",
+      "offset": 100.0,
+      "result": 0.0,
+      "scale": 1.0,
+      "vp_h": 180.0
+    },
+    {
+      "content_h": 100.0,
+      "key": "PAGE_DOWN",
+      "offset": 100.0,
+      "result": 0.0,
+      "scale": 1.0,
+      "vp_h": 180.0
+    },
+    {
+      "content_h": 100.0,
+      "key": "DOWN_ARROW",
+      "offset": 100.0,
+      "result": 0.0,
+      "scale": 1.0,
+      "vp_h": 180.0
+    },
+    {
+      "content_h": 100.0,
+      "key": "A",
+      "offset": 100.0,
+      "result": null,
+      "scale": 1.0,
+      "vp_h": 180.0
+    },
+    {
+      "content_h": 2000.0,
+      "key": "HOME",
+      "offset": 100.0,
+      "result": 1820.0,
+      "scale": 1.0,
+      "vp_h": 180.0
+    },
+    {
+      "content_h": 2000.0,
+      "key": "END",
+      "offset": 100.0,
+      "result": 0.0,
+      "scale": 1.0,
+      "vp_h": 180.0
+    },
+    {
+      "content_h": 2000.0,
+      "key": "PAGE_UP",
+      "offset": 100.0,
+      "result": 262.0,
+      "scale": 1.0,
+      "vp_h": 180.0
+    },
+    {
+      "content_h": 2000.0,
+      "key": "UP_ARROW",
+      "offset": 100.0,
+      "result": 148.0,
+      "scale": 1.0,
+      "vp_h": 180.0
+    },
+    {
+      "content_h": 2000.0,
+      "key": "PAGE_DOWN",
+      "offset": 100.0,
+      "result": 0.0,
+      "scale": 1.0,
+      "vp_h": 180.0
+    },
+    {
+      "content_h": 2000.0,
+      "key": "DOWN_ARROW",
+      "offset": 100.0,
+      "result": 52.0,
+      "scale": 1.0,
+      "vp_h": 180.0
+    },
+    {
+      "content_h": 2000.0,
+      "key": "A",
+      "offset": 100.0,
+      "result": null,
+      "scale": 1.0,
+      "vp_h": 180.0
+    },
+    {
+      "content_h": 0.0,
+      "key": "HOME",
+      "offset": 200.0,
+      "result": 0.0,
+      "scale": 2.0,
+      "vp_h": 360.0
+    },
+    {
+      "content_h": 0.0,
+      "key": "END",
+      "offset": 200.0,
+      "result": 0.0,
+      "scale": 2.0,
+      "vp_h": 360.0
+    },
+    {
+      "content_h": 0.0,
+      "key": "PAGE_UP",
+      "offset": 200.0,
+      "result": 0.0,
+      "scale": 2.0,
+      "vp_h": 360.0
+    },
+    {
+      "content_h": 0.0,
+      "key": "UP_ARROW",
+      "offset": 200.0,
+      "result": 0.0,
+      "scale": 2.0,
+      "vp_h": 360.0
+    },
+    {
+      "content_h": 0.0,
+      "key": "PAGE_DOWN",
+      "offset": 200.0,
+      "result": 0.0,
+      "scale": 2.0,
+      "vp_h": 360.0
+    },
+    {
+      "content_h": 0.0,
+      "key": "DOWN_ARROW",
+      "offset": 200.0,
+      "result": 0.0,
+      "scale": 2.0,
+      "vp_h": 360.0
+    },
+    {
+      "content_h": 0.0,
+      "key": "A",
+      "offset": 200.0,
+      "result": null,
+      "scale": 2.0,
+      "vp_h": 360.0
+    },
+    {
+      "content_h": 200.0,
+      "key": "HOME",
+      "offset": 200.0,
+      "result": 0.0,
+      "scale": 2.0,
+      "vp_h": 360.0
+    },
+    {
+      "content_h": 200.0,
+      "key": "END",
+      "offset": 200.0,
+      "result": 0.0,
+      "scale": 2.0,
+      "vp_h": 360.0
+    },
+    {
+      "content_h": 200.0,
+      "key": "PAGE_UP",
+      "offset": 200.0,
+      "result": 0.0,
+      "scale": 2.0,
+      "vp_h": 360.0
+    },
+    {
+      "content_h": 200.0,
+      "key": "UP_ARROW",
+      "offset": 200.0,
+      "result": 0.0,
+      "scale": 2.0,
+      "vp_h": 360.0
+    },
+    {
+      "content_h": 200.0,
+      "key": "PAGE_DOWN",
+      "offset": 200.0,
+      "result": 0.0,
+      "scale": 2.0,
+      "vp_h": 360.0
+    },
+    {
+      "content_h": 200.0,
+      "key": "DOWN_ARROW",
+      "offset": 200.0,
+      "result": 0.0,
+      "scale": 2.0,
+      "vp_h": 360.0
+    },
+    {
+      "content_h": 200.0,
+      "key": "A",
+      "offset": 200.0,
+      "result": null,
+      "scale": 2.0,
+      "vp_h": 360.0
+    },
+    {
+      "content_h": 4000.0,
+      "key": "HOME",
+      "offset": 200.0,
+      "result": 3640.0,
+      "scale": 2.0,
+      "vp_h": 360.0
+    },
+    {
+      "content_h": 4000.0,
+      "key": "END",
+      "offset": 200.0,
+      "result": 0.0,
+      "scale": 2.0,
+      "vp_h": 360.0
+    },
+    {
+      "content_h": 4000.0,
+      "key": "PAGE_UP",
+      "offset": 200.0,
+      "result": 524.0,
+      "scale": 2.0,
+      "vp_h": 360.0
+    },
+    {
+      "content_h": 4000.0,
+      "key": "UP_ARROW",
+      "offset": 200.0,
+      "result": 296.0,
+      "scale": 2.0,
+      "vp_h": 360.0
+    },
+    {
+      "content_h": 4000.0,
+      "key": "PAGE_DOWN",
+      "offset": 200.0,
+      "result": 0.0,
+      "scale": 2.0,
+      "vp_h": 360.0
+    },
+    {
+      "content_h": 4000.0,
+      "key": "DOWN_ARROW",
+      "offset": 200.0,
+      "result": 104.0,
+      "scale": 2.0,
+      "vp_h": 360.0
+    },
+    {
+      "content_h": 4000.0,
+      "key": "A",
+      "offset": 200.0,
+      "result": null,
+      "scale": 2.0,
+      "vp_h": 360.0
+    }
+  ],
+  "transcript_events": [],
+  "transcript_layouts": [
+    {
+      "height": 228.88,
+      "items_in": [
+        {
+          "line_count": 2,
+          "max_line_w": 108.0,
+          "role": "assistant"
+        },
+        {
+          "line_count": 1,
+          "max_line_w": 126.0,
+          "role": "user"
+        },
+        {
+          "line_count": 1,
+          "max_line_w": 108.0,
+          "role": "status"
+        }
+      ],
+      "items_out": [
+        {
+          "bubble": [
+            10.0,
+            38.0,
+            138.0,
+            91.44
+          ],
+          "label": "AI \u00b7 unverified",
+          "left": 10.0,
+          "line_h": 16.72,
+          "padding": 10.0,
+          "role": "assistant",
+          "top": 13.0,
+          "width": 128.0
+        },
+        {
+          "bubble": [
+            52.0,
+            129.44,
+            198.0,
+            166.16
+          ],
+          "label": "You",
+          "left": 52.0,
+          "line_h": 16.72,
+          "padding": 10.0,
+          "role": "user",
+          "top": 104.44,
+          "width": 146.0
+        },
+        {
+          "bubble": [
+            10.0,
+            179.16,
+            134.0,
+            211.88
+          ],
+          "label": "",
+          "left": 10.0,
+          "line_h": 16.72,
+          "padding": 8.0,
+          "role": "status",
+          "top": 179.16,
+          "width": 124.0
+        }
+      ],
+      "scale": 1.0,
+      "width": 208.0
+    },
+    {
+      "height": 329.2,
+      "items_in": [
+        {
+          "line_count": 5,
+          "max_line_w": 48.0,
+          "role": "assistant"
+        },
+        {
+          "line_count": 3,
+          "max_line_w": 54.0,
+          "role": "user"
+        },
+        {
+          "line_count": 2,
+          "max_line_w": 60.0,
+          "role": "status"
+        }
+      ],
+      "items_out": [
+        {
+          "bubble": [
+            10.0,
+            38.0,
+            78.0,
+            141.6
+          ],
+          "label": "AI \u00b7 unverified",
+          "left": 10.0,
+          "line_h": 16.72,
+          "padding": 10.0,
+          "role": "assistant",
+          "top": 13.0,
+          "width": 76.0
+        },
+        {
+          "bubble": [
+            16.0,
+            179.6,
+            90.0,
+            249.76
+          ],
+          "label": "You",
+          "left": 14.0,
+          "line_h": 16.72,
+          "padding": 10.0,
+          "role": "user",
+          "top": 154.6,
+          "width": 76.0
+        },
+        {
+          "bubble": [
+            10.0,
+            262.76,
+            86.0,
+            312.2
+          ],
+          "label": "",
+          "left": 10.0,
+          "line_h": 16.72,
+          "padding": 8.0,
+          "role": "status",
+          "top": 262.76,
+          "width": 76.0
+        }
+      ],
+      "scale": 1.0,
+      "width": 100.0
+    },
+    {
+      "height": 228.88,
+      "items_in": [
+        {
+          "line_count": 2,
+          "max_line_w": 108.0,
+          "role": "assistant"
+        },
+        {
+          "line_count": 1,
+          "max_line_w": 126.0,
+          "role": "user"
+        },
+        {
+          "line_count": 1,
+          "max_line_w": 108.0,
+          "role": "status"
+        }
+      ],
+      "items_out": [
+        {
+          "bubble": [
+            10.0,
+            38.0,
+            138.0,
+            91.44
+          ],
+          "label": "AI \u00b7 unverified",
+          "left": 10.0,
+          "line_h": 16.72,
+          "padding": 10.0,
+          "role": "assistant",
+          "top": 13.0,
+          "width": 128.0
+        },
+        {
+          "bubble": [
+            23.0,
+            129.44,
+            169.0,
+            166.16
+          ],
+          "label": "You",
+          "left": 23.0,
+          "line_h": 16.72,
+          "padding": 10.0,
+          "role": "user",
+          "top": 104.44,
+          "width": 146.0
+        },
+        {
+          "bubble": [
+            10.0,
+            179.16,
+            134.0,
+            211.88
+          ],
+          "label": "",
+          "left": 10.0,
+          "line_h": 16.72,
+          "padding": 8.0,
+          "role": "status",
+          "top": 179.16,
+          "width": 124.0
+        }
+      ],
+      "scale": 1.0,
+      "width": 179.0
+    },
+    {
+      "height": 457.76,
+      "items_in": [
+        {
+          "line_count": 2,
+          "max_line_w": 108.0,
+          "role": "assistant"
+        },
+        {
+          "line_count": 1,
+          "max_line_w": 126.0,
+          "role": "user"
+        },
+        {
+          "line_count": 1,
+          "max_line_w": 108.0,
+          "role": "status"
+        }
+      ],
+      "items_out": [
+        {
+          "bubble": [
+            20.0,
+            76.0,
+            168.0,
+            182.88
+          ],
+          "label": "AI \u00b7 unverified",
+          "left": 20.0,
+          "line_h": 33.44,
+          "padding": 20.0,
+          "role": "assistant",
+          "top": 26.0,
+          "width": 192.0
+        },
+        {
+          "bubble": [
+            172.0,
+            258.88,
+            338.0,
+            332.32
+          ],
+          "label": "You",
+          "left": 146.0,
+          "line_h": 33.44,
+          "padding": 20.0,
+          "role": "user",
+          "top": 208.88,
+          "width": 192.0
+        },
+        {
+          "bubble": [
+            20.0,
+            358.32,
+            160.0,
+            423.76
+          ],
+          "label": "",
+          "left": 20.0,
+          "line_h": 33.44,
+          "padding": 16.0,
+          "role": "status",
+          "top": 358.32,
+          "width": 140.0
+        }
+      ],
+      "scale": 2.0,
+      "width": 358.0
+    },
+    {
+      "height": 0.0,
+      "items_in": [],
+      "items_out": [],
+      "scale": 1.0,
+      "width": 208.0
+    },
+    {
+      "height": 91.72,
+      "items_in": [
+        {
+          "line_count": 1,
+          "max_line_w": 12.0,
+          "role": "user"
+        }
+      ],
+      "items_out": [
+        {
+          "bubble": [
+            166.0,
+            38.0,
+            198.0,
+            74.72
+          ],
+          "label": "You",
+          "left": 102.0,
+          "line_h": 16.72,
+          "padding": 10.0,
+          "role": "user",
+          "top": 13.0,
+          "width": 96.0
+        }
+      ],
+      "scale": 1.0,
+      "width": 208.0
+    }
+  ],
+  "visible_cases": [
+    {
+      "box": [
+        0.0,
+        0.0,
+        179.0,
+        180.0
+      ],
+      "clamped_offset": 0.0,
+      "content_height": 5228.999999999997,
+      "first_bubble": [
+        10.0,
+        17.0,
+        156.0,
+        187.47999999999956
+      ],
+      "first_top": 212.47999999999956,
+      "offset_in": 0.0,
+      "scale": 1.0,
+      "visible_indices": [
+        24
+      ]
+    },
+    {
+      "box": [
+        0.0,
+        0.0,
+        179.0,
+        180.0
+      ],
+      "clamped_offset": 48.0,
+      "content_height": 5228.999999999997,
+      "first_bubble": [
+        10.0,
+        177.47999999999956,
+        156.0,
+        347.9599999999991
+      ],
+      "first_top": 372.9599999999991,
+      "offset_in": 48.0,
+      "scale": 1.0,
+      "visible_indices": [
+        23,
+        24
+      ]
+    },
+    {
+      "box": [
+        0.0,
+        0.0,
+        179.0,
+        180.0
+      ],
+      "clamped_offset": 5048.999999999997,
+      "content_height": 5228.999999999997,
+      "first_bubble": [
+        10.0,
+        -28.47999999999999,
+        156.0,
+        142.0
+      ],
+      "first_top": 167.0,
+      "offset_in": 5228.999999999997,
+      "scale": 1.0,
+      "visible_indices": [
+        0
+      ]
+    },
+    {
+      "box": [
+        0.0,
+        0.0,
+        179.0,
+        180.0
+      ],
+      "clamped_offset": 0.0,
+      "content_height": 5228.999999999997,
+      "first_bubble": [
+        10.0,
+        17.0,
+        156.0,
+        187.47999999999956
+      ],
+      "first_top": 212.47999999999956,
+      "offset_in": -50.0,
+      "scale": 1.0,
+      "visible_indices": [
+        24
+      ]
+    },
+    {
+      "box": [
+        0.0,
+        0.0,
+        358.0,
+        360.0
+      ],
+      "clamped_offset": 0.0,
+      "content_height": 7113.999999999997,
+      "first_bubble": [
+        20.0,
+        317.1999999999998,
+        318.0,
+        524.3999999999996
+      ],
+      "first_top": 574.3999999999996,
+      "offset_in": 0.0,
+      "scale": 2.0,
+      "visible_indices": [
+        23,
+        24
+      ]
+    },
+    {
+      "box": [
+        0.0,
+        0.0,
+        358.0,
+        360.0
+      ],
+      "clamped_offset": 96.0,
+      "content_height": 7113.999999999997,
+      "first_bubble": [
+        20.0,
+        221.19999999999982,
+        318.0,
+        428.39999999999964
+      ],
+      "first_top": 478.39999999999964,
+      "offset_in": 96.0,
+      "scale": 2.0,
+      "visible_indices": [
+        23,
+        24
+      ]
+    },
+    {
+      "box": [
+        0.0,
+        0.0,
+        358.0,
+        360.0
+      ],
+      "clamped_offset": 6753.999999999997,
+      "content_height": 7113.999999999997,
+      "first_bubble": [
+        20.0,
+        76.80000000000001,
+        318.0,
+        284.0
+      ],
+      "first_top": 334.0,
+      "offset_in": 7113.999999999997,
+      "scale": 2.0,
+      "visible_indices": [
+        0,
+        1
+      ]
+    },
+    {
+      "box": [
+        0.0,
+        0.0,
+        358.0,
+        360.0
+      ],
+      "clamped_offset": 0.0,
+      "content_height": 7113.999999999997,
+      "first_bubble": [
+        20.0,
+        317.1999999999998,
+        318.0,
+        524.3999999999996
+      ],
+      "first_top": 574.3999999999996,
+      "offset_in": -50.0,
+      "scale": 2.0,
+      "visible_indices": [
+        23,
+        24
+      ]
+    }
+  ]
+}

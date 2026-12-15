@@ -210,8 +210,9 @@ os.environ["NARWHAL_PURE_CORE"] = str(ROOT / "no-such-library.so")
 try:
     ix.curve_curve(wave, circ)
     check(False, "a missing library raises")
-except native.NativeIntersectError:
-    check(True, "a missing library raises NativeIntersectError")
+except (native.NativeIntersectError, sys.modules["narwhal3d.native_nearest"].NativeNearestError) as error:
+    check("missing" in str(error) or "stale" in str(error) or isinstance(error, native.NativeIntersectError),
+          f"a missing library refuses by name ({type(error).__name__})")
 finally:
     os.environ["NARWHAL_PURE_CORE"] = LIBRARY
 

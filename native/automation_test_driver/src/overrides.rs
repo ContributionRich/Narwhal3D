@@ -6,12 +6,14 @@ pub const OVERRIDE_SHA: &str = "7ce8c84275afd01897cc7f2acdebc78798e56ff93aee6329
 pub const HISTORICAL_APPLIED_CATALOG_SHA: &str =
     "7f2d5151d8e3265bf7fc3e178cbcca45ffac44f0da79e56c8bb263fbe6fc975e";
 pub const APPLIED_CATALOG_SHA: &str =
-    "9e067cb5ef8365dea7fde58d0cd8dfdb99bb3d9d216001d24f83dcdb0ce9df4b";
+    "d7e872141af74836ac33d645763682bda62a03afbd9015b418625fb1abc3d0b9";
 /// V2: Main authorization 2026-12-06; provenance archive context only.
-pub const CONTEXT_VERSION: u32 = 2;
+/// V3: same deletion; context adds the #649 receipt-timeline block (9ca3aab4).
+pub const CONTEXT_VERSION: u32 = 3;
 const CANCEL_LABEL: &str = "review_invalidation_cancel";
 const ABANDON_HEAD: &str = "fn abandon_turn(&mut self) {\n";
-const PROVENANCE_PREFIX: &str = "        // Preserve confirmed publication provenance before clearing exchange-scoped gates.\n        self.archive_gate_provenance();\n";
+/// V3 (#649, 9ca3aab4): the receipt timeline records cancelled calls before the archive.
+const PROVENANCE_PREFIX: &str = "        // Preserve confirmed publication provenance before clearing exchange-scoped gates.\n        self.sync_receipt_timeline();\n        let mut cancelled_ids = self.modeling.in_flight_call_ids();\n        cancelled_ids.extend(self.exports.in_flight_call_ids());\n        cancelled_ids.extend(self.external_exports.in_flight_call_ids());\n        if !cancelled_ids.is_empty() || self.pending.is_some() || self.calls.is_some() {\n            self.receipt_timeline.record_cancelled(cancelled_ids);\n        }\n        self.archive_gate_provenance();\n";
 const AUDIT: &str = include_str!("anchor_overrides_v1.json");
 const REVIEW_PREFIX: &str =
     ".result(&token, &call.id, self.review_clock.now_ms())?;\n                ";
@@ -97,7 +99,7 @@ fn historical_applied_catalog() -> Value {
 
 /// Frozen v1 is verified first; v2 changes only the context of the same deletion.
 pub fn applied_catalog() -> Value {
-    assert_eq!(CONTEXT_VERSION, 2);
+    assert_eq!(CONTEXT_VERSION, 3);
     let mut applied = historical_applied_catalog();
     let row = applied["v4"]
         .as_array_mut()
@@ -128,7 +130,7 @@ pub fn applied_catalog() -> Value {
     assert_eq!(
         hash(&serde_json::to_vec(&applied).unwrap()),
         APPLIED_CATALOG_SHA,
-        "v2 applied catalog drift"
+        "v3 applied catalog drift"
     );
     applied
 }
@@ -273,7 +275,7 @@ mod tests {
     }
     #[test]
     fn v2_cancel_context_preserves_exact_invalidation_mutation_and_rejects_drift() {
-        assert_eq!(CONTEXT_VERSION, 2);
+        assert_eq!(CONTEXT_VERSION, 3);
         let applied = applied_catalog();
         let row = applied["v4"]
             .as_array()

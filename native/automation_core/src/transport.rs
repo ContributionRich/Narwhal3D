@@ -19,11 +19,11 @@ use std::time::Duration;
 pub const AUTH_PREFIX: &str = "narwhal-automation-auth-v1 ";
 #[cfg(any(windows, test))]
 pub const AUTH_OK_PREFIX: &str = "narwhal-automation-auth-ok-v1 ";
-#[cfg(any(windows, test))]
+#[cfg(windows)]
 pub const LISTEN_PREFIX: &str = "narwhal-automation-listen-v1 ";
 #[cfg(any(windows, test))]
 pub const TOKEN_HEX_LEN: usize = 64;
-#[cfg(any(windows, test))]
+#[cfg(windows)]
 pub const MAX_AUTH_LINE: usize = 128;
 
 #[cfg(unix)]
@@ -85,7 +85,7 @@ pub fn parse_loopback_addr(raw: &str) -> Result<SocketAddrV4, &'static str> {
 }
 
 /// Format a bearer auth line (`prefix` + `token` + `\n`).
-#[cfg(any(windows, test))]
+#[cfg(windows)]
 pub fn format_auth_line(prefix: &str, token: &str) -> Vec<u8> {
     let mut out = Vec::with_capacity(prefix.len() + token.len() + 1);
     out.extend_from_slice(prefix.as_bytes());
