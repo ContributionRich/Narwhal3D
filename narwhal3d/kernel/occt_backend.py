@@ -3636,6 +3636,47 @@ def face_uv_info(face):
     return float(u0), float(u1), float(v0), float(v1), u_period, v_period
 
 
+def face_normal_samples(shape, u_fractions, v_fractions):
+    """Exact ``(point, outward unit normal)`` samples on every face of `shape` (for `Dir`).
+
+    Each face is evaluated on its exact surface (``BRepAdaptor_Surface.D1``) at the grid of
+    `u_fractions` x `v_fractions` of its UV bounds; samples outside the face's trims are
+    dropped (``IntTools_FClass2d``) and a REVERSED face's normal is reversed, so the
+    normal is the face's own. Display data only: nothing here becomes geometry. Returns a
+    list (one per face, in `unique_faces` order) of ``[(xyz, normal_xyz), ...]``.
+    """
+    _need()
+    from OCP.BRepAdaptor import BRepAdaptor_Surface
+    from OCP.BRepTools import BRepTools
+    from OCP.IntTools import IntTools_FClass2d
+    from OCP.TopAbs import TopAbs_IN, TopAbs_ON, TopAbs_REVERSED
+    from OCP.gp import gp_Pnt, gp_Pnt2d, gp_Vec
+
+    out = []
+    for face in unique_faces(shape):
+        u0, u1, v0, v1 = BRepTools.UVBounds_s(face)
+        surf = BRepAdaptor_Surface(face)
+        classifier = IntTools_FClass2d(face, 1e-9)
+        reversed_ = face.Orientation() == TopAbs_REVERSED
+        rows = []
+        for fu in u_fractions:
+            for fv in v_fractions:
+                u, v = u0 + (u1 - u0) * fu, v0 + (v1 - v0) * fv
+                if classifier.Perform(gp_Pnt2d(u, v)) not in (TopAbs_IN, TopAbs_ON):
+                    continue
+                p, du, dv = gp_Pnt(), gp_Vec(), gp_Vec()
+                surf.D1(u, v, p, du, dv)
+                n = du.Crossed(dv)
+                if n.Magnitude() <= 1e-12:
+                    continue
+                n.Normalize()
+                if reversed_:
+                    n.Reverse()
+                rows.append(((p.X(), p.Y(), p.Z()), (n.X(), n.Y(), n.Z())))
+        out.append(rows)
+    return out
+
+
 def point_uv_on_face(face, point, tol=1e-7):
     """Project a 3-D `point` onto `face`'s exact underlying surface, returning ``(u, v)``."""
     _need()

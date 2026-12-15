@@ -769,6 +769,7 @@ PURE_SUITES=(
     spike/test_purge_groups.py
     spike/test_matchcrvdir.py
     spike/test_flip_dir.py
+    spike/test_dir_display.py
     spike/test_gumball_align_object.py
     spike/test_gumball_rotate_view.py
     spike/test_loft_closed_point.py
@@ -1333,6 +1334,7 @@ if [[ -n "${DISPLAY:-}" || -n "${WAYLAND_DISPLAY:-}" ]]; then
     run "drawing constraints live" "$PYTHON" spike/test_drawing_behavior_gui.py --launch
     run "Zoom reference-scale actual projection live" "$PYTHON" spike/test_zoom_projection_gui.py --launch
     run "Plan parallel CPlane view live" "$PYTHON" spike/test_plan_gui.py --launch
+    run "Dir arrows, click flip and hover live" "$PYTHON" -B spike/test_dir_gui.py --launch
     run "Curve degree and AI evidence live" "$PYTHON" spike/review_v4/test_curve_degree_gui.py --launch
     run "Polygon direction and constraints live" "$PYTHON" spike/test_polygon_behavior_gui.py --launch
     gate_group gui-display --after gui-heavy --uses gui
