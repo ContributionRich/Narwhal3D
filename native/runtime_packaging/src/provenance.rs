@@ -99,15 +99,15 @@ pub const REQUIRED_HOST_CORE_SYMBOLS: [&str; 51] = [
 /// `scripts/assemble_linux_release.py`, and `scripts/verify_linux_release.py`.
 pub const REQUIRED_PATCH_INPUTS: [&str; 46] = [
     "blender_patches/apply_app_drawn.py",
-    "blender_patches/apply_cad_boundary_wires.py",
     "blender_patches/apply_deferred_first_present.py",
     "blender_patches/apply_host_core.rs",
     "blender_patches/apply_narwhal3d_branding.py",
     "blender_patches/apply_native_painter.rs",
     "blender_patches/apply_native_startup.rs",
     "blender_patches/apply_preclose.rs",
-    "blender_patches/apply_statusbar_height.py",
-    "blender_patches/apply_window_overlay.py",
+    "blender_patches/apply_statusbar_height.rs",
+    "blender_patches/apply_window_overlay.rs",
+    "blender_patches/boundary_wire_patcher.rs",
     "blender_patches/narwhal3d_app_icon.svg",
     "blender_patches/narwhal3d_window_icons.json",
     "blender_patches/native_painter/WM_narwhal_painter.hh",
