@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import base64
 import ctypes
+import hashlib
 import importlib.util
 import json
 import subprocess
@@ -350,6 +351,65 @@ class ObserverTests(unittest.TestCase):
         self.assertEqual(data[:8], b'NWWIT01\0')
         self.assertEqual(struct.unpack_from('<I', data, 16)[0], 1)
         self.assertEqual(data[20:56].decode('ascii'), oid)
+
+    def test_compact_witness_matches_legacy_and_detects_each_change(self):
+        """NWWIT01 is the Linux default witness: per row it must equal SHA256(LE64(geometry
+        length) || canonical geometry || canonical attributes) of the legacy NWOBS01 fields,
+        and a proxy-only Transform, a user-string-only edit and an attribute-flag-only edit
+        must each change exactly that row's digest."""
+        if core is None:
+            self.skipTest('explicit application core (--core) required for the compact route')
+        brep = r3.Sphere(r3.Point3d(0, 0, 0), 2).ToBrep()
+        brep.SetUserString('Narwhal3D:Recipe', '{"kind": "sphere"}')
+        target = self.add(brep, name='proxy')
+        other = self.add(r3.LineCurve(r3.Point3d(0, 0, 0), r3.Point3d(1, 2, 3)), name='line')
+        loader_path = Path(__file__).resolve().parents[1] / 'narwhal3d/native_document_observer.py'
+        spec = importlib.util.spec_from_file_location('nw_observer_compact_parity', loader_path)
+        loader = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(loader)
+        provider = loader._CompactProvider(ctypes.CDLL(str(core)))
+
+        def compact_rows():
+            data = observer.observe_compact(self.file, provider.capsule)
+            self.assertEqual(data[:8], b'NWWIT01\0')
+            count, = struct.unpack_from('<I', data, 16)
+            offset, rows = 20, {}
+            for _ in range(count):
+                oid = data[offset:offset + 36].decode('ascii')
+                offset += 36
+                length, = struct.unpack_from('<I', data, offset)
+                offset += 4 + length
+                geometry_length, attributes_length = struct.unpack_from('<QQ', data, offset)
+                offset += 16
+                rows[oid] = (geometry_length, attributes_length, data[offset:offset + 32])
+                offset += 32
+            self.assertEqual(offset, len(data))
+            return rows
+
+        def legacy_rows():
+            rows = {}
+            for oid, _name, geometry, attributes in decode(observer.observe(self.file)):
+                digest = hashlib.sha256(struct.pack('<Q', len(geometry)) + geometry + attributes)
+                rows[oid] = (len(geometry), len(attributes), digest.digest())
+            return rows
+
+        before = compact_rows()
+        self.assertEqual(before, legacy_rows(), 'compact and legacy witnesses differ')
+        edits = (
+            ('bare proxy-only Transform', lambda: self.file.Objects.FindId(target).Geometry.Transform(
+                r3.Transform.Translation(3, 0, 0))),
+            ('user-string-only edit', lambda: self.file.Objects.FindId(target).Geometry.SetUserString(
+                'Narwhal3D:Recipe', '{"kind": "sphere", "r": 2}')),
+            ('attribute-flag-only edit', lambda: setattr(
+                self.file.Objects.FindId(target).Attributes, 'Visible', False)),
+        )
+        for label, edit in edits:
+            edit()
+            after = compact_rows()
+            self.assertNotEqual(after[target], before[target], f'compact missed a {label}')
+            self.assertEqual(after[other], before[other], f'{label} changed another row')
+            self.assertEqual(after, legacy_rows(), f'compact and legacy differ after a {label}')
+            before = after
 
     def test_wrong_type_refuses(self):
         for obj in (None, 7, r3.Point(r3.Point3d(0, 0, 0)), self.file.Objects):

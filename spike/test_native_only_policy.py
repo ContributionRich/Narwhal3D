@@ -321,7 +321,7 @@ class MutationTests(unittest.TestCase):
              'test_numeric_json_data_has_reviewed_provenance'),
             ('transcript source omitted', patch.object(public, 'NATIVE_FILES', tuple(p for p in public.NATIVE_FILES if p != 'native/ui_core/src/transcript.rs')),
              'test_finished_lane_public_dependencies'),
-            ('UI export dropped from the derived list', patch.dict(globals(), source=lambda p: original(p).replace("'narwhal_ui_scale_compute',", '', 1) if p == 'scripts/build_linux_native.py' else original(p)),
+            ('UI export dropped from the derived list', patch.dict(globals(), source=lambda p: original(p).replace('"narwhal_ui_scale_compute",', '', 1) if p == 'native/source_tools/src/release_ui_core.json' else original(p)),
              'test_finished_lane_public_dependencies'),
             ('transcript fallback restored', patch.dict(globals(), source=lambda p: original(p) + '\n_legacy = []\n' if p == 'narwhal3d/command_transcript.py' else original(p)),
              'test_product_has_no_retired_engine_or_archive_resolver'),

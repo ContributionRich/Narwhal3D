@@ -179,7 +179,7 @@ the BMesh as before.
   `REQUIRE_VERTICES` `NH_SCENE_EMPTY`; off the main thread `NH_BUSY`.
 * **Export**: the patch adds `nh_scene_*` to the executable's symbol map and links
   `nh_scene_publish_mesh` with `--undefined` + `--export-dynamic-symbol` (Linux; nothing
-  inside the executable calls it). Windows and macOS exports are not done yet.
+  inside the executable calls it). Windows exports are not done yet.
 * **Opt-in**: `NARWHAL3D_NATIVE_SCENE_PUBLISH=1` routes every display mesh through the
   runtime: `_make_display_object` (all geometry, including worker-prepared displays and
   texture frames), `_definition_bmesh`/`_make_instance_display` (block definitions),
@@ -384,7 +384,7 @@ What had to be true first (kept for the record):
    `spike/test_native_scene_publish.py`). NOT yet built or qualified: the Windows build
    (`scripts/build_windows_preview.ps1`) does not apply `apply_host_core.rs` at all, so a
    Windows release has no host_core and no scene service until it does; the qualified
-   Linux release must be rebuilt with this patch and pass `verify_linux_release.py`.
+   Linux release must be rebuilt with this patch and pass `scripts/source_tools.sh linux-release verify`.
 2. **The full gate is green with the flag on** (`./run_tests.sh`, `./uishot.sh` and the
    owned-GUI host suites), not only the suites listed in the receipt.
 3. **Done** (section 5c): an absent service is refused once, at startup, by name.

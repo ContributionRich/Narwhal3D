@@ -135,7 +135,7 @@ def escape():
     lib.XCloseDisplay(display)
 
 
-def ask(*_args):
+def ask(*_args, **_kwargs):
     if state['cancel_dialog']:
         state['cancel_dialog'] = False
         state['dialog_canceled'] = True

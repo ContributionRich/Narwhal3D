@@ -24,7 +24,7 @@ pub struct Core {
     pub component: &'static str,
     /// Explicit library override, as read by the Python loader.
     pub env: &'static str,
-    /// Library stem: `lib{stem}.so`, `lib{stem}.dylib` or `{stem}.dll`.
+    /// Library stem: `lib{stem}.so` or `{stem}.dll`.
     pub stem: &'static str,
     /// `extern "C" fn() -> u32` returning the ABI version.
     pub abi_symbol: &'static str,
@@ -187,8 +187,6 @@ pub const REQUIRED: [Core; 3] = [PURE, SELECTION, CDR];
 pub fn library_file(stem: &str) -> String {
     if cfg!(windows) {
         format!("{stem}.dll")
-    } else if cfg!(target_os = "macos") {
-        format!("lib{stem}.dylib")
     } else {
         format!("lib{stem}.so")
     }
@@ -320,9 +318,6 @@ mod platform {
         fn dlerror() -> *mut c_char;
     }
     pub const RTLD_NOW: c_int = 2;
-    #[cfg(target_os = "macos")]
-    pub const RTLD_LOCAL: c_int = 4;
-    #[cfg(not(target_os = "macos"))]
     pub const RTLD_LOCAL: c_int = 0;
 
     pub fn last_error() -> String {

@@ -36,7 +36,7 @@ def _resolve_pure_core_dll() -> Path | None:
     name = (
         "narwhal_pure_core.dll"
         if sys.platform == "win32"
-        else ("libnarwhal_pure_core.dylib" if sys.platform == "darwin" else "libnarwhal_pure_core.so")
+        else ("libnarwhal_pure_core.so")
     )
     candidates = [
         ROOT / "native" / "pure_core" / "target" / "release" / name,

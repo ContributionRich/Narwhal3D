@@ -6,8 +6,8 @@
 //! SHA-256 test vectors, so the receipt for the fixture crate is fully written out.
 
 use narwhal_source_tools::ui_gate::{
-    expected_identity, file_digest, source_inventory, verify_receipt, UI_CORE_EXPORTS,
-    UI_CORE_LIBRARY_LINUX, UI_CORE_REQUIRED_SOURCE, UI_CORE_SOURCE_RECEIPT,
+    expected_identity, file_digest, source_inventory, ui_core_exports, ui_core_required_source,
+    verify_receipt, UI_CORE_LIBRARY_LINUX, UI_CORE_SOURCE_RECEIPT,
 };
 use serde_json::{json, Map, Value};
 use std::{
@@ -81,26 +81,39 @@ fn identity_scalars_are_written_out() {
     assert_eq!(obj["transcript_capabilities"], json!(7));
     assert_eq!(obj["transcript_reply_bytes"], json!(56));
     assert_eq!(obj["transcript_request_bytes"], json!(40));
-    assert_eq!(obj["exports"], json!(UI_CORE_EXPORTS));
+    assert_eq!(obj["exports"], json!(ui_core_exports()));
 }
 
+/// The gate's export set and the C header's function declarations must be the SAME
+/// set: an export missing from the header, or a header function the gate does not
+/// require, both fail (174 since main's brep_preview / right_dock / gumball_widget /
+/// display_panel_layout additions).
 #[test]
-fn every_export_is_declared_in_the_shipped_header() {
+fn export_set_equals_the_shipped_header() {
     let header = Path::new(env!("CARGO_MANIFEST_DIR")).join("../ui_core/narwhal_ui_core.h");
     let text = fs::read_to_string(&header).unwrap();
-    let declared: BTreeSet<&str> = text
-        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-        .filter(|w| w.starts_with("narwhal_"))
+    let code = regex::Regex::new(r"(?s)/\*.*?\*/|//[^\n]*")
+        .unwrap()
+        .replace_all(&text, "");
+    let declared: BTreeSet<String> = regex::Regex::new(r"\b(narwhal_\w+)\s*\(")
+        .unwrap()
+        .captures_iter(&code)
+        .map(|c| c[1].to_string())
         .collect();
-    assert_eq!(UI_CORE_EXPORTS.len(), 164);
-    let unique: BTreeSet<&str> = UI_CORE_EXPORTS.iter().copied().collect();
-    assert_eq!(unique.len(), UI_CORE_EXPORTS.len(), "duplicate export");
-    for name in UI_CORE_EXPORTS {
-        assert!(
-            declared.contains(name),
-            "{name} is not declared in narwhal_ui_core.h"
-        );
-    }
+    let exports = ui_core_exports();
+    assert_eq!(exports.len(), 174);
+    let unique: BTreeSet<String> = exports.iter().cloned().collect();
+    assert_eq!(unique.len(), exports.len(), "duplicate export");
+    let missing: Vec<_> = unique.difference(&declared).collect();
+    let unrequired: Vec<_> = declared.difference(&unique).collect();
+    assert!(
+        missing.is_empty(),
+        "exports not declared in narwhal_ui_core.h: {missing:?}"
+    );
+    assert!(
+        unrequired.is_empty(),
+        "header functions the gate does not require: {unrequired:?}"
+    );
 }
 
 /// Fixture crate: every required input holds "abc", plus one extra empty file and build
@@ -108,8 +121,8 @@ fn every_export_is_declared_in_the_shipped_header() {
 fn fixture(s: &Scratch) -> (PathBuf, PathBuf) {
     let root = s.0.join("source");
     let crate_dir = root.join("native/ui_core");
-    for name in UI_CORE_REQUIRED_SOURCE {
-        write(&crate_dir.join(name), b"abc");
+    for name in ui_core_required_source() {
+        write(&crate_dir.join(&name), b"abc");
     }
     write(&crate_dir.join("extra/notes.txt"), b"");
     write(&crate_dir.join("target/release/ignored.rlib"), b"ignored");
@@ -121,7 +134,7 @@ fn fixture(s: &Scratch) -> (PathBuf, PathBuf) {
 
 fn written_out_inputs() -> Map<String, Value> {
     let mut inputs = Map::new();
-    for name in UI_CORE_REQUIRED_SOURCE {
+    for name in ui_core_required_source() {
         inputs.insert(format!("native/ui_core/{name}"), json!(SHA256_ABC));
     }
     inputs.insert("native/ui_core/extra/notes.txt".into(), json!(SHA256_EMPTY));
@@ -132,9 +145,9 @@ fn written_out_inputs() -> Map<String, Value> {
 fn fixture_inventory_matches_written_out_hashes() {
     let s = Scratch::new("inventory");
     let (root, _) = fixture(&s);
-    assert_eq!(UI_CORE_REQUIRED_SOURCE.len(), 148);
+    assert_eq!(ui_core_required_source().len(), 155);
     let actual = source_inventory(&root).unwrap();
-    assert_eq!(actual.len(), 149);
+    assert_eq!(actual.len(), 156);
     assert_eq!(json!(actual), Value::Object(written_out_inputs()));
 }
 

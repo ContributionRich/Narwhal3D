@@ -117,7 +117,8 @@ std::unique_ptr<ON_Object> witness_copy(const ON_Object& object) {
 // loader must first source-qualify/pin both binaries, own this exact-layout struct
 // and keep it, its name and function-code owners alive for the entire GIL-held call.
 // No provider pointer, descriptor, archive or document pointer is retained.
-// Capsule name: narwhal.runtime_hash.v1; size=sizeof(RuntimeHashV1), version=1.
+// Capsule name: narwhal.runtime_hash.v1; size=sizeof(RuntimeHashV1), version=2.
+// Version 2 adds `bytes` (narwhal_runtime_hash_bytes_v1): the same SHA256 in memory.
 // File signature is the existing narwhal_runtime_hash_file_v1 ABI (POSIX fd here).
 // Deadline/signal checks are cooperative at native callback/operation boundaries;
 // no unsafe interruption inside SDK Duplicate/WriteObject or the Rust hash call.
@@ -126,6 +127,7 @@ struct RuntimeHashV1 {
     uint32_t version;
     uint32_t (*abi)();
     int32_t (*file)(uintptr_t, uint64_t, unsigned char*, size_t);
+    int32_t (*bytes)(const unsigned char*, uint64_t, unsigned char*, size_t);
 };
 constexpr uint64_t compact_disk = 1024ull * 1024 * 1024;
 constexpr uint64_t compact_total = 4ull * 1024 * 1024 * 1024;
@@ -153,7 +155,9 @@ struct CompactBudget {
 #ifdef NARWHAL_COMPACT_TEST
         if (interrupt_at && operations == interrupt_at) PyErr_SetInterrupt();
 #endif
-        check();
+        // Deadline/signal polling is cooperative: every 256 SDK operations is
+        // well under a millisecond apart, without a clock read and signal poll per byte run.
+        if ((operations & 255) == 0) check();
         if (++operations > compact_operations)
             throw std::runtime_error("compact observation operation limit");
     }
@@ -173,6 +177,14 @@ public:
     CompactBudget& budget;
     uint64_t size = 0;
     explicit CompactSpool(CompactBudget& b) : budget(b) {
+#ifdef _WIN32
+        throw std::runtime_error("compact spool not qualified on Windows yet");
+#endif
+    }
+    // The private file is created only when a row outgrows the in-memory window: most rows
+    // never touch it (per-row file syscalls made compact slower than legacy on small parts).
+    void open_file() {
+        if (fd_ >= 0) return;
 #ifndef _WIN32
         // Linux O_TMPFILE creates an unnamed inode atomically: no unlink race or
         // named residue, even if creation/admission fails. Unsupported FS refuses.
@@ -200,8 +212,55 @@ public:
         budget.charge_write(count);
         if (offset > budget.disk_limit || count > budget.disk_limit - offset)
             throw std::runtime_error("compact observation disk limit");
+        // Write-behind window: the SDK writes a few bytes at a time, and one pwrite per
+        // field cost ~2 s for a 17 MB archive. Writes inside or appending to the window
+        // are copied in memory; any other offset (a backpatch into flushed bytes) flushes
+        // and goes straight to the file. The final file bytes are unchanged.
+        const auto* bytes = static_cast<const unsigned char*>(data);
+        const uint64_t end = window_base + window.size();
+        if (offset >= window_base && offset <= end && offset + count <= window_base + window_limit) {
+            if (window.capacity() < window_limit) window.reserve(window_limit);  // once per spool
+            const size_t inside = static_cast<size_t>(std::min<uint64_t>(count, end - offset));
+            std::memcpy(window.data() + (offset - window_base), bytes, inside);
+            window.insert(window.end(), bytes + inside, bytes + count);   // append, no zero-fill
+            size = std::max(size, offset + count);
+            return;
+        }
+        flush();
+        if (offset == window_base && count <= window_limit) {
+            window.insert(window.end(), bytes, bytes + count);   // empty after flush
+            size = std::max(size, offset + count);
+            return;
+        }
+        raw_write(offset, bytes, count);
+        window_base = size;
+    }
+    // One spool serves a whole observation: reopening an O_TMPFILE per row dominated
+    // small-object models. Truncation discards the previous row's bytes entirely.
+    void reset() {
 #ifndef _WIN32
-        const auto* p = static_cast<const unsigned char*>(data);
+        if (fd_ >= 0 && ftruncate(fd_, 0) != 0) throw std::runtime_error("compact spool reset failed");
+#endif
+        spilled = false;
+        size = 0;
+        window.clear();
+        window_base = 0;
+    }
+    void flush() {
+        if (window.empty()) return;
+        raw_write(window_base, window.data(), window.size());
+        window_base += window.size();
+        window.clear();
+    }
+private:
+    static constexpr size_t window_limit = 8 * 1024 * 1024;
+    std::vector<unsigned char> window;
+    uint64_t window_base = 0;
+    bool spilled = false;          // this row's bytes reached the file
+    void raw_write(uint64_t offset, const unsigned char* p, size_t count) {
+        open_file();
+        spilled = true;
+#ifndef _WIN32
         size_t done = 0;
         while (done < count) {
             budget.operation();
@@ -213,11 +272,22 @@ public:
         }
         size = std::max(size, offset + count);
 #else
+        (void)offset; (void)p; (void)count;
         throw std::runtime_error("compact spool unavailable");
 #endif
     }
+public:
     std::array<unsigned char, 32> hash(const RuntimeHashV1& provider) {
         budget.check();
+        if (!spilled && window_base == 0 && window.size() == size) {
+            // Whole row still in memory: the same SHA256 over the same final bytes.
+            std::array<unsigned char, 32> result{};
+            if (provider.bytes(window.data(), size, result.data(), result.size()) != 0)
+                throw std::runtime_error("compact runtime hash failed");
+            budget.check();
+            return result;
+        }
+        flush();
 #ifndef _WIN32
         struct stat before{}, after{};
         if (fstat(fd_, &before) || before.st_nlink || !S_ISREG(before.st_mode)
@@ -334,6 +404,7 @@ Bytes compact_model(const ONX_Model& model, const RuntimeHashV1& provider, Compa
     const unsigned count = model.ActiveComponentCount(ON_ModelComponent::Type::ModelGeometry);
     if (count > max_rows) throw std::runtime_error("observation row limit");
     Bytes output;
+    std::unique_ptr<CompactSpool> spool_owner;   // one private spool per observation
     append(output, "NWWIT01\0", 8);
     u32(output, 1); u32(output, 0); u32(output, count);
     ONX_ModelComponentIterator iterator(model, ON_ModelComponent::Type::ModelGeometry);
@@ -358,7 +429,11 @@ Bytes compact_model(const ONX_Model& model, const RuntimeHashV1& provider, Compa
         const uint64_t row_size = 36 + 4 + name_length + 16 + 32;
         if (output.size() > budget.output_limit || row_size > budget.output_limit - output.size())
             throw std::runtime_error("compact observation output limit");
-        CompactSpool spool(budget);
+        // One private spool per observation, emptied per row: a fresh O_TMPFILE (open,
+        // admission fstat, close) per row cost more than small rows' serialization.
+        if (!spool_owner) spool_owner = std::make_unique<CompactSpool>(budget);
+        else spool_owner->reset();
+        CompactSpool& spool = *spool_owner;
         const unsigned char zero[8] = {};
         spool.write(0, zero, 8);
         const uint64_t geometry_length = compact_archive(spool, 8, *geometry);
@@ -382,8 +457,8 @@ const RuntimeHashV1& compact_provider(PyObject* capsule) {
     const auto* provider = static_cast<const RuntimeHashV1*>(
         PyCapsule_GetPointer(capsule, "narwhal.runtime_hash.v1"));
     if (!provider) throw std::runtime_error("native runtime hash capsule required");
-    if (provider->size != sizeof(RuntimeHashV1) || provider->version != 1
-        || !provider->abi || !provider->file || provider->abi() != 1)
+    if (provider->size != sizeof(RuntimeHashV1) || provider->version != 2
+        || !provider->abi || !provider->file || !provider->bytes || provider->abi() != 1)
         throw std::runtime_error("native runtime hash ABI mismatch");
     return *provider;
 }
@@ -488,6 +563,11 @@ PyObject* observe_impl(PyObject* obj, bool full, bool raw = false, bool fast_crc
         const unsigned count = model->ActiveComponentCount(ON_ModelComponent::Type::ModelGeometry);
         if (count > max_rows) throw std::runtime_error("observation row limit");
         Bytes output;
+        // Pre-size from the previous observation of the same kind (only a capacity
+        // hint, never content): regrowing a ~20 MB vector cost ~14% of observe().
+        static size_t last_size[3] = {0, 0, 0};
+        const int kind = raw ? 0 : full ? 1 : 2;
+        output.reserve(std::min(max_batch, last_size[kind] + last_size[kind] / 8 + 4096));
         const char* magic = raw ? "NWRAW01\0" : full ? "NWOBS01\0" : "NWIDX02\0";
         append(output, magic, 8);
         u32(output, count);
@@ -518,6 +598,7 @@ PyObject* observe_impl(PyObject* obj, bool full, bool raw = false, bool fast_crc
             }
         }
         if (seen != count) throw std::runtime_error("observation membership changed");
+        last_size[kind] = output.size();
         return PyBytes_FromStringAndSize(reinterpret_cast<const char*>(output.data()),
                                         static_cast<Py_ssize_t>(output.size()));
     } catch (const std::bad_alloc&) {

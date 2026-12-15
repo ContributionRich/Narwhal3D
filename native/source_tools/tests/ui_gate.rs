@@ -1,7 +1,7 @@
 use narwhal_source_tools::ui_gate::{
     abi_only, build_gate, check_memavailable_kb, expected_identity, heavy_build_lock_path,
-    parse_args, run_cli_with_host, source_inventory, verify_library, GateHost, UI_CORE_EXPORTS,
-    UI_CORE_FEATURE_ABIS, UI_CORE_LIBRARY_LINUX, UI_CORE_REQUIRED_SOURCE, UI_CORE_SOURCE_RECEIPT,
+    parse_args, run_cli_with_host, source_inventory, ui_core_exports, ui_core_required_source,
+    verify_library, GateHost, UI_CORE_LIBRARY_LINUX, UI_CORE_SOURCE_RECEIPT,
 };
 use serde_json::{json, Value};
 use std::{
@@ -153,8 +153,8 @@ impl Fixture {
         let root = scratch.0.join("source");
         let target = scratch.0.join("target");
         let crate_dir = root.join("native/ui_core");
-        for name in UI_CORE_REQUIRED_SOURCE {
-            let p = crate_dir.join(name);
+        for name in ui_core_required_source() {
+            let p = crate_dir.join(&name);
             if let Some(parent) = p.parent() {
                 fs::create_dir_all(parent).unwrap();
             }
@@ -249,8 +249,9 @@ fn all_failed_steps_invalidate_receipt() {
 
 #[test]
 fn every_missing_export_and_wrong_abi_state_rejected() {
-    let unique: BTreeSet<&str> = UI_CORE_EXPORTS.iter().copied().collect();
-    assert_eq!(unique.len(), UI_CORE_EXPORTS.len());
+    let exports = ui_core_exports();
+    let unique: BTreeSet<&str> = exports.iter().map(String::as_str).collect();
+    assert_eq!(unique.len(), exports.len());
 
     let mut bad_identities: Vec<Value> = vec![
         {
@@ -294,11 +295,11 @@ fn every_missing_export_and_wrong_abi_state_rejected() {
             v
         },
     ];
-    for missing in UI_CORE_EXPORTS {
+    for missing in &exports {
         let mut v = expected_identity();
-        let reduced: Vec<&str> = UI_CORE_EXPORTS
+        let reduced: Vec<&str> = exports
             .iter()
-            .copied()
+            .map(String::as_str)
             .filter(|e| e != missing)
             .collect();
         v["exports"] = json!(reduced);
@@ -322,31 +323,39 @@ fn every_missing_export_and_wrong_abi_state_rejected() {
     }
 }
 
-/// The release builder still owns a Python copy of this contract. Both lists grow with
-/// every ui_core feature, so a stale Rust copy must fail here rather than pass quietly.
+/// Reconciled with main's 7693ca1c: the gate, the Linux release builder and the
+/// executed probe all read ONE contract (`release_ui_core.json`). A second copy of the
+/// export or source lists anywhere must fail here rather than drift quietly.
 #[test]
-fn gate_contract_matches_release_builder() {
+fn gate_contract_is_the_release_contract() {
     let root = narwhal_source_tools::pure_gate::project_root();
-    let text = fs::read_to_string(root.join("scripts/build_linux_native.py")).unwrap();
-    let quoted = regex::Regex::new(r#"['"]([^'"\n]+)['"]"#).unwrap();
-    let tuple = |name: &str| -> Vec<String> {
-        let body = text
-            .split(&format!("\n{name} = ("))
-            .nth(1)
+    let contract: Value = serde_json::from_str(
+        &fs::read_to_string(root.join("native/source_tools/src/release_ui_core.json")).unwrap(),
+    )
+    .unwrap();
+    let strings = |key: &str| -> Vec<String> {
+        contract[key]
+            .as_array()
             .unwrap()
-            .split(')')
-            .next()
-            .unwrap();
-        quoted
-            .captures_iter(body)
-            .map(|c| c[1].to_string())
+            .iter()
+            .map(|v| v.as_str().unwrap().to_owned())
             .collect()
     };
-    assert_eq!(tuple("UI_CORE_EXPORTS"), UI_CORE_EXPORTS);
-    assert_eq!(tuple("UI_CORE_REQUIRED_SOURCE"), UI_CORE_REQUIRED_SOURCE);
-    let abi = regex::Regex::new(r"if lib\.(narwhal_ui_\w+_abi)\(\) != 1").unwrap();
-    let probed: Vec<String> = abi.captures_iter(&text).map(|c| c[1].to_string()).collect();
-    assert_eq!(probed, UI_CORE_FEATURE_ABIS);
+    assert_eq!(ui_core_exports(), strings("exports"));
+    assert_eq!(ui_core_required_source(), strings("required_source"));
+    let mut identity = contract["identity"].clone();
+    identity["exports"] = json!(strings("exports"));
+    assert_eq!(expected_identity(), identity);
+    let builder = fs::read_to_string(root.join("scripts/build_linux_native.py")).unwrap();
+    assert!(builder.contains("native/source_tools/src/release_ui_core.json"));
+    assert!(builder.contains(r#"UI_CORE_EXPORTS = tuple(_UI_CORE_CONTRACT["exports"])"#));
+    assert!(builder
+        .contains(r#"UI_CORE_REQUIRED_SOURCE = tuple(_UI_CORE_CONTRACT["required_source"])"#));
+    // Every panel ABI the executed probe checks is a required export.
+    let exports: BTreeSet<String> = ui_core_exports().into_iter().collect();
+    for (symbol, _) in narwhal_source_tools::ui_core_probe::PANEL_ABIS {
+        assert!(exports.contains(symbol), "{symbol} probed but not exported");
+    }
 }
 
 #[test]
@@ -376,7 +385,7 @@ fn source_and_binary_drift_during_build() {
 fn inventory_complete_and_ignores_only_build_caches() {
     let f = Fixture::new("inv");
     let before = source_inventory(&f.root).unwrap();
-    assert_eq!(before.len(), UI_CORE_REQUIRED_SOURCE.len());
+    assert_eq!(before.len(), ui_core_required_source().len());
     for name in [
         "EXTRA.md",
         "EXTRA2.md",
@@ -408,12 +417,14 @@ fn every_required_source_is_mandatory_even_with_rehashed_receipt() {
         "src/transcript_ffi.rs",
         "src/transcript_tests.rs",
     ] {
-        assert!(UI_CORE_REQUIRED_SOURCE.contains(&required_transcript));
+        assert!(ui_core_required_source()
+            .iter()
+            .any(|n| n == required_transcript));
     }
     let f = Fixture::new("req-all");
     let base_receipt = f.write_valid_receipt();
-    for name in UI_CORE_REQUIRED_SOURCE {
-        let target_file = f.crate_dir.join(name);
+    for name in ui_core_required_source() {
+        let target_file = f.crate_dir.join(&name);
         let saved = fs::read(&target_file).unwrap();
         let mut receipt = base_receipt.clone();
         fs::remove_file(&target_file).unwrap();

@@ -1189,3 +1189,93 @@ fn framed_console_publishes_the_qualified_native_field_measurements() {
     assert!(!draw.contains("field.text[:field.caret]"));
     assert!(!draw.contains("field.text[:selected["));
 }
+
+// Transferred from scripts/test_release_ui_core.py (gate 32, B8): the UI host
+// loader and the three native host_ui31 files are required public sources, and
+// the retired 75 KB Python DATA fixture stays out of the public test set.
+const UI31_NATIVE: [&str; 3] = [
+    "native/ui_core/tests/host_ui31_integrity.rs",
+    "native/ui_core/tests/data/host_ui31.json",
+    "native/ui_core/tests/data/host_ui31.provenance.json",
+];
+fn ui_core_host_sources(c: &Value) -> Result<(), String> {
+    let tests = strings(&c["TEST_FILES"]);
+    let native = strings(&c["NATIVE_FILES"]);
+    if !tests.iter().any(|p| p == "spike/ui_golden_data.py")
+        || !root().join("spike/ui_golden_data.py").is_file()
+    {
+        return Err("UI host loader not public".into());
+    }
+    for name in UI31_NATIVE {
+        if !native.iter().any(|p| p == name) || !root().join(name).is_file() {
+            return Err(format!("{name} not public"));
+        }
+    }
+    if tests.iter().any(|p| p == "spike/test_ui_core_golden.py") {
+        return Err("retired Python DATA fixture is public".into());
+    }
+    Ok(())
+}
+#[test]
+fn ui_core_host_sources_public_and_retired_data_fixture_absent() {
+    let c = config();
+    ui_core_host_sources(&c).unwrap();
+    let drop = |key: &str, name: &str| {
+        let mut m = c.clone();
+        m[key] = Value::Array(
+            strings(&c[key])
+                .into_iter()
+                .filter(|p| p != name)
+                .map(Value::from)
+                .collect(),
+        );
+        m
+    };
+    let mut mutants = vec![drop("TEST_FILES", "spike/ui_golden_data.py")];
+    mutants.extend(UI31_NATIVE.iter().map(|n| drop("NATIVE_FILES", n)));
+    let mut readmitted = c.clone();
+    readmitted["TEST_FILES"] = Value::Array(
+        strings(&c["TEST_FILES"])
+            .into_iter()
+            .chain(["spike/test_ui_core_golden.py".to_string()])
+            .map(Value::from)
+            .collect(),
+    );
+    mutants.push(readmitted);
+    for (i, m) in mutants.iter().enumerate() {
+        assert!(ui_core_host_sources(m).is_err(), "mutant {i} survived");
+    }
+}
+
+// Transferred from scripts/test_release_application_core.py (gate 32, B8): the
+// Windows packaged probe drives a real Point command session, not a symbol check.
+fn windows_command_session(text: &str) -> Result<(), String> {
+    let start = text
+        .find("# Point runs through these exports: drive a real session")
+        .ok_or("command-session block missing")?;
+    let end = start
+        + text[start..]
+            .find(r#"raise SystemExit("application-core command-session admission differs")"#)
+            .ok_or("command-session refusal missing")?;
+    let block = &text[start..end];
+    for needle in [
+        "native_command.Session(native_command.COMMAND_POINT",
+        r#"feed(native_command.INPUT_TEXT, "1,2,3""#,
+        r#"("Location of point object:", 2, 1, (1.0, 2.0, 3.0))"#,
+    ] {
+        if !block.contains(needle) {
+            return Err(format!("missing {needle}"));
+        }
+    }
+    Ok(())
+}
+#[test]
+fn windows_build_probe_drives_a_command_session() {
+    let text = fs::read_to_string(root().join("scripts/build_windows_preview.ps1")).unwrap();
+    windows_command_session(&text).unwrap();
+    let mutant = text.replace(
+        "native_command.Session(native_command.COMMAND_POINT",
+        "None(native_command.COMMAND_POINT",
+    );
+    assert!(windows_command_session(&mutant).is_err());
+}

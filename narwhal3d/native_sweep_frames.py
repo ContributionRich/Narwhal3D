@@ -10,10 +10,8 @@ from __future__ import annotations
 import array
 import ctypes as C
 import math
-import os
-from pathlib import Path
-import sys
-import threading
+
+from . import native_abi as A
 
 _ABI_VERSION = 1
 _ENV_PATH = "NARWHAL_PURE_CORE"
@@ -23,10 +21,6 @@ _STATUS_OK = 0
 _STATUS_SHORT = 1
 _STYLE_CODES = {"freeform": 0, "roadlike": 1}
 _DP = C.POINTER(C.c_double)
-_SIZEP = C.POINTER(C.c_size_t)
-
-_lock = threading.Lock()
-_cache = None
 _native_calls = 0
 
 
@@ -35,76 +29,30 @@ class NativeSweepFramesUnavailable(RuntimeError):
 
 
 def _library_name() -> str:
-    if sys.platform == "win32":
-        return "narwhal_pure_core.dll"
-    return "libnarwhal_pure_core.so"
+    return A.library_file("narwhal_pure_core")
 
 
-def _signature_from_env():
-    explicit = os.environ.get(_ENV_PATH)
-    if explicit is None:
-        return ("packaged", None)
-    if explicit == "":
-        raise NativeSweepFramesUnavailable(
-            "NARWHAL_PURE_CORE is empty; refusing to fall back to packaged library"
-        )
-    return ("env", explicit)
+_NURBS = "usize *f64 usize *f64 usize u8 u8"
+_binding = A.Binding(
+    NativeSweepFramesUnavailable, A.pure_core(NativeSweepFramesUnavailable, _ENV_PATH),
+    {
+        "narwhal_pure_core_sweep_rail_stations_v1":
+            f"i32: {_NURBS} usize f64 *f64 usize *f64 usize *usize",
+        "narwhal_pure_core_sweep1_frames_v1":
+            f"i32: {_NURBS} u32 u8 *f64 usize f64 *f64 usize *f64 usize *usize",
+        "narwhal_pure_core_sweep2_frames_v1":
+            f"i32: {_NURBS} {_NURBS} *f64 *f64 usize f64 *f64 usize *f64 usize *f64 usize *usize",
+    },
+    abi=(("narwhal_pure_core_abi_version", _ABI_VERSION),),
+    unavailable="required sweep_frames native library missing or stale: {exc}",
+    missing="required sweep_frames native library missing or stale: {exc}",
+    mismatch="sweep_frames native ABI mismatch: {symbol}",
+)
 
 
 def _bindings():
-    global _cache
-    sig = _signature_from_env()
-    if _cache is not None and _cache[0] == sig:
-        return _cache[1]
-    path = (
-        Path(sig[1]).expanduser()
-        if sig[0] == "env"
-        else Path(__file__).resolve().parent / "native" / _library_name()
-    )
-    with _lock:
-        if _cache is not None and _cache[0] == sig:
-            return _cache[1]
-        try:
-            if not path.is_file():
-                raise OSError(f"library not found: {path}")
-            lib = C.CDLL(str(path))
-            ver = lib.narwhal_pure_core_abi_version
-            ver.argtypes, ver.restype = [], C.c_uint32
-            if ver() != _ABI_VERSION:
-                raise NativeSweepFramesUnavailable(f"sweep_frames native ABI mismatch: {path}")
-
-            st_fn = lib.narwhal_pure_core_sweep_rail_stations_v1
-            st_fn.argtypes = [
-                C.c_size_t, _DP, C.c_size_t, _DP, C.c_size_t, C.c_ubyte, C.c_ubyte,
-                C.c_size_t, C.c_double, _DP, C.c_size_t, _DP, C.c_size_t, _SIZEP,
-            ]
-            st_fn.restype = C.c_int32
-
-            s1_fn = lib.narwhal_pure_core_sweep1_frames_v1
-            s1_fn.argtypes = [
-                C.c_size_t, _DP, C.c_size_t, _DP, C.c_size_t, C.c_ubyte, C.c_ubyte,
-                C.c_uint32, C.c_ubyte, _DP, C.c_size_t, C.c_double,
-                _DP, C.c_size_t, _DP, C.c_size_t, _SIZEP,
-            ]
-            s1_fn.restype = C.c_int32
-
-            s2_fn = lib.narwhal_pure_core_sweep2_frames_v1
-            s2_fn.argtypes = [
-                C.c_size_t, _DP, C.c_size_t, _DP, C.c_size_t, C.c_ubyte, C.c_ubyte,
-                C.c_size_t, _DP, C.c_size_t, _DP, C.c_size_t, C.c_ubyte, C.c_ubyte,
-                _DP, _DP, C.c_size_t, C.c_double,
-                _DP, C.c_size_t, _DP, C.c_size_t, _DP, C.c_size_t, _SIZEP,
-            ]
-            s2_fn.restype = C.c_int32
-        except NativeSweepFramesUnavailable:
-            raise
-        except (AttributeError, OSError) as exc:
-            raise NativeSweepFramesUnavailable(
-                f"required sweep_frames native library missing or stale: {path}: {exc}"
-            ) from exc
-        fns = (st_fn, s1_fn, s2_fn, lib)
-        _cache = (sig, fns)
-        return fns
+    lib = _binding()
+    return (*_binding.fns, lib)
 
 
 def _doubles(values):
@@ -180,35 +128,45 @@ def _validated_cvs(cvs):
     return arr, ptr
 
 
+def _nan(n):
+    return array.array("d", [math.nan]) * n
+
+
+def _buf(arr):
+    return (C.c_double * len(arr)).from_buffer(arr)
+
+
+def _sized(call, per_station, req, fixed=()):
+    """Run ``call`` with NaN-filled station buffers, re-sizing once on STATUS_SHORT."""
+    n_out = C.c_size_t(0)
+    cap = req if req else 96
+    for _ in range(2):
+        outs = [_nan(cap * k) for k in per_station]
+        rc = call(*(x for o in (*fixed, *outs) for x in (_buf(o), len(o))), C.byref(n_out))
+        if rc != _STATUS_SHORT:
+            break
+        cap = n_out.value
+    return rc, n_out.value, outs
+
+
+def _rail(spec):
+    order, rational, knots, cvs, is_linear = spec
+    k_arr, k_ptr = _doubles(knots)
+    c_arr, c_ptr = _validated_cvs(cvs)
+    return (order, k_ptr, len(k_arr), c_ptr, len(c_arr) // 4, int(bool(rational)), int(bool(is_linear))), (k_arr, c_arr)
+
+
 def rail_stations_raw(order, rational, knots, cvs, is_linear=False, stations=None, tolerance=1e-9):
     """Return ``(params, rail_up)`` from raw NURBS arrays via Rust."""
     global _native_calls
     req = _validated_req(stations)
-    st_fn, _, _, _ = _bindings()
-    k_arr, k_ptr = _doubles(knots)
-    c_arr, c_ptr = _validated_cvs(cvs)
-    n_out = C.c_size_t(0)
-    cap = req if req else 96
-    p_arr = array.array("d", [math.nan]) * cap
-    up_arr = array.array("d", [math.nan]) * 3
-    rc = st_fn(
-        order, k_ptr, len(k_arr), c_ptr, len(c_arr) // 4, int(bool(rational)),
-        int(bool(is_linear)), req, float(tolerance),
-        (C.c_double * cap).from_buffer(p_arr), cap,
-        (C.c_double * 3).from_buffer(up_arr), 3, C.byref(n_out),
-    )
-    if rc == _STATUS_SHORT:
-        cap = n_out.value
-        p_arr = array.array("d", [math.nan]) * cap
-        rc = st_fn(
-            order, k_ptr, len(k_arr), c_ptr, len(c_arr) // 4, int(bool(rational)),
-            int(bool(is_linear)), req, float(tolerance),
-            (C.c_double * cap).from_buffer(p_arr), cap,
-            (C.c_double * 3).from_buffer(up_arr), 3, C.byref(n_out),
-        )
+    st_fn = _bindings()[0]
+    rail, _keep = _rail((order, rational, knots, cvs, is_linear))
+    up_arr = _nan(3)
+    rc, n, (p_arr,) = _sized(
+        lambda *out: st_fn(*rail, req, float(tolerance), *out[:2], _buf(up_arr), 3, out[2]), (1,), req)
     if rc != _STATUS_OK:
         _raise_error(rc)
-    n = n_out.value
     _native_calls += 1
     return list(p_arr[:n]), (up_arr[0], up_arr[1], up_arr[2])
 
@@ -228,41 +186,21 @@ def sweep1_frames_raw(order, rational, knots, cvs, is_linear=False, style="Freef
     if st_key not in _STYLE_CODES:
         _raise_error(-4, style=style)
     req = _validated_req(stations)
-    _, s1_fn, _, _ = _bindings()
-    k_arr, k_ptr = _doubles(knots)
-    c_arr, c_ptr = _validated_cvs(cvs)
+    s1_fn = _bindings()[1]
+    rail, _keep = _rail((order, rational, knots, cvs, is_linear))
     if st_key == "roadlike" and up is not None:
         u_arr, u_ptr = _doubles((float(up[0]), float(up[1]), float(up[2])))
         has_up = 1
     else:
         u_arr, u_ptr, has_up = None, _DP(), 0
-    n_out = C.c_size_t(0)
-    cap = req if req else 96
-    f_arr = array.array("d", [math.nan]) * (cap * _FRAME_STRIDE)
-    p_arr = array.array("d", [math.nan]) * cap
-    rc = s1_fn(
-        order, k_ptr, len(k_arr), c_ptr, len(c_arr) // 4, int(bool(rational)),
-        int(bool(is_linear)), _STYLE_CODES[st_key], has_up, u_ptr, req, float(tolerance),
-        (C.c_double * (cap * _FRAME_STRIDE)).from_buffer(f_arr), cap * _FRAME_STRIDE,
-        (C.c_double * cap).from_buffer(p_arr), cap, C.byref(n_out),
-    )
-    if rc == _STATUS_SHORT:
-        cap = n_out.value
-        f_arr = array.array("d", [math.nan]) * (cap * _FRAME_STRIDE)
-        p_arr = array.array("d", [math.nan]) * cap
-        rc = s1_fn(
-            order, k_ptr, len(k_arr), c_ptr, len(c_arr) // 4, int(bool(rational)),
-            int(bool(is_linear)), _STYLE_CODES[st_key], has_up, u_ptr, req, float(tolerance),
-            (C.c_double * (cap * _FRAME_STRIDE)).from_buffer(f_arr), cap * _FRAME_STRIDE,
-            (C.c_double * cap).from_buffer(p_arr), cap, C.byref(n_out),
-        )
+    rc, n, (f_arr, p_arr) = _sized(
+        lambda *out: s1_fn(*rail, _STYLE_CODES[st_key], has_up, u_ptr, req, float(tolerance), *out),
+        (_FRAME_STRIDE, 1), req)
     del u_arr
     if rc != _STATUS_OK:
         _raise_error(rc, style=style)
-    n = n_out.value
-    frames = [_unpack_frame(f_arr, i * _FRAME_STRIDE) for i in range(n)]
     _native_calls += 1
-    return list(p_arr[:n]), frames
+    return list(p_arr[:n]), [_unpack_frame(f_arr, i * _FRAME_STRIDE) for i in range(n)]
 
 
 def sweep1_frames(rail, style="Freeform", up=None, stations=None, tolerance=None):
@@ -279,60 +217,31 @@ def sweep2_frames_raw(spec_a, spec_b, section_start, section_end, stations=None,
     """Return ``(base_frame, frames, scales)`` from raw NURBS specs via Rust."""
     global _native_calls
     req = _validated_req(stations)
-    _, _, s2_fn, _ = _bindings()
-    oa, ra, ka, ca, la = spec_a
-    ob, rb, kb, cb, lb = spec_b
-    ka_arr, ka_ptr = _doubles(ka)
-    ca_arr, ca_ptr = _validated_cvs(ca)
-    kb_arr, kb_ptr = _doubles(kb)
-    cb_arr, cb_ptr = _validated_cvs(cb)
-    s0_arr, s0_ptr = _doubles((float(section_start[0]), float(section_start[1]), float(section_start[2])))
-    s1_arr, s1_ptr = _doubles((float(section_end[0]), float(section_end[1]), float(section_end[2])))
-    n_out = C.c_size_t(0)
-    cap = req if req else 96
-    bf_arr = array.array("d", [math.nan]) * _FRAME_STRIDE
-    f_arr = array.array("d", [math.nan]) * (cap * _FRAME_STRIDE)
-    sc_arr = array.array("d", [math.nan]) * cap
-    rc = s2_fn(
-        oa, ka_ptr, len(ka_arr), ca_ptr, len(ca_arr) // 4, int(bool(ra)), int(bool(la)),
-        ob, kb_ptr, len(kb_arr), cb_ptr, len(cb_arr) // 4, int(bool(rb)), int(bool(lb)),
-        s0_ptr, s1_ptr, req, float(tolerance),
-        (C.c_double * _FRAME_STRIDE).from_buffer(bf_arr), _FRAME_STRIDE,
-        (C.c_double * (cap * _FRAME_STRIDE)).from_buffer(f_arr), cap * _FRAME_STRIDE,
-        (C.c_double * cap).from_buffer(sc_arr), cap, C.byref(n_out),
-    )
-    if rc == _STATUS_SHORT:
-        cap = n_out.value
-        f_arr = array.array("d", [math.nan]) * (cap * _FRAME_STRIDE)
-        sc_arr = array.array("d", [math.nan]) * cap
-        rc = s2_fn(
-            oa, ka_ptr, len(ka_arr), ca_ptr, len(ca_arr) // 4, int(bool(ra)), int(bool(la)),
-            ob, kb_ptr, len(kb_arr), cb_ptr, len(cb_arr) // 4, int(bool(rb)), int(bool(lb)),
-            s0_ptr, s1_ptr, req, float(tolerance),
-            (C.c_double * _FRAME_STRIDE).from_buffer(bf_arr), _FRAME_STRIDE,
-            (C.c_double * (cap * _FRAME_STRIDE)).from_buffer(f_arr), cap * _FRAME_STRIDE,
-            (C.c_double * cap).from_buffer(sc_arr), cap, C.byref(n_out),
-        )
+    s2_fn = _bindings()[2]
+    rail_a, _keep_a = _rail(spec_a)
+    rail_b, _keep_b = _rail(spec_b)
+    s0_arr, s0_ptr = _doubles(tuple(float(section_start[i]) for i in range(3)))
+    s1_arr, s1_ptr = _doubles(tuple(float(section_end[i]) for i in range(3)))
+    bf_arr = _nan(_FRAME_STRIDE)
+    rc, n, (f_arr, sc_arr) = _sized(
+        lambda *out: s2_fn(*rail_a, *rail_b, s0_ptr, s1_ptr, req, float(tolerance), *out),
+        (_FRAME_STRIDE, 1), req, fixed=(bf_arr,))
     del s0_arr, s1_arr
     if rc != _STATUS_OK:
         _raise_error(rc)
-    n = n_out.value
-    base_frame = _unpack_frame(bf_arr, 0)
-    frames = [_unpack_frame(f_arr, i * _FRAME_STRIDE) for i in range(n)]
     _native_calls += 1
-    return base_frame, frames, list(sc_arr[:n])
+    frames = [_unpack_frame(f_arr, i * _FRAME_STRIDE) for i in range(n)]
+    return _unpack_frame(bf_arr, 0), frames, list(sc_arr[:n])
 
 
 def sweep2_frames(rail_a, rail_b, section_start, section_end, stations=None, tolerance=None):
     """Return ``(base_frame, frames, scales)`` for two host rail curves via Rust."""
-    spec_a = _curve_spec(rail_a)
-    spec_b = _curve_spec(rail_b)
     tol = _default_tol() if tolerance is None else float(tolerance)
-    return sweep2_frames_raw(spec_a, spec_b, section_start, section_end, stations, tol)
+    return sweep2_frames_raw(_curve_spec(rail_a), _curve_spec(rail_b),
+                             section_start, section_end, stations, tol)
 
 
 def _reset_for_tests():
-    global _cache, _native_calls
-    with _lock:
-        _cache = None
-        _native_calls = 0
+    global _native_calls
+    _binding.reset()
+    _native_calls = 0

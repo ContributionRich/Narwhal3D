@@ -1,9 +1,12 @@
 pub mod app_gate;
 mod audit_cases;
+pub mod bundle_deps;
 pub mod checks;
 pub mod fetch_locked;
 pub mod gate_runner;
 pub mod geometry_artifact_receipt;
+pub mod linux_assemble;
+pub mod linux_release;
 pub mod pdf_bundle;
 pub mod pe_appicon;
 pub mod policy;
@@ -12,11 +15,15 @@ pub mod pure_gate;
 pub mod python_retirement;
 pub mod python_sdk;
 pub mod registry_mutations;
+pub mod runtime_libs;
 mod strict_json;
 pub mod ui_asset_admission;
+pub mod ui_core_probe;
 pub mod ui_export_orchestrator;
 pub mod ui_gate;
 pub mod ui_offline_package;
+pub mod windows_assemble;
+pub mod windows_release;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use regex::{bytes::Regex as BytesRegex, Regex};
 use serde_json::{json, Value};
@@ -1495,6 +1502,9 @@ pub fn dispatch(request: &Value) -> Result<Value, String> {
             request["name"].as_str().ok_or("probe name missing")?
         )?),
         "pdf_bundle" => pdf_bundle::dispatch(request)?,
+        "linux_abi_probe" => linux_release::abi_probe_child(request)?,
+        "ui_core_probe" => ui_core_probe::probe(request)?,
+        "ui_core_probe_child" => ui_core_probe::probe_child(request)?,
         "ui_offline_package" => ui_offline_package::dispatch(request)?,
         "geometry_artifact_receipt" => geometry_artifact_receipt::dispatch(request)?,
         "ui_export_prepare" => ui_export_orchestrator::dispatch(request)?,
@@ -1594,12 +1604,6 @@ pub fn dispatch(request: &Value) -> Result<Value, String> {
             &c
         )?),
         "parse_python" => python_sdk::parse(&root, &blob, path)?,
-        "ui_abi_probe" => {
-            let lib = request["library"]
-                .as_str()
-                .ok_or_else(|| "library missing".to_string())?;
-            ui_gate::probe_ui_library(Path::new(lib))?
-        }
         _ => return Err(format!("unknown source-tools operation: {op}")),
     })
 }

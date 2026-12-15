@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import struct
 import sys
 import tempfile
 from pathlib import Path
@@ -98,7 +99,21 @@ class ModelRegistryTests(unittest.TestCase):
             points = [r3.Point3d(float(i), float(n), float((i * 7 + n) % 13)) for i in range(32768)]
             curve = r3.NurbsCurve.Create(False, 3, points)
             ids.append(self.m.add_object(curve, f'big{n}')[0])
-        observed = len(self.m._object_registry.observer.observe(self.m.file))
+        data = self.m._object_registry.observer.observe(self.m.file)
+        if data[:8] == b'NWWIT01\0':
+            # Compact (Linux default) carries each row's serialized lengths and digest, not
+            # the bytes: measure the same serialized document size from those lengths.
+            count, = struct.unpack_from('<I', data, 16)
+            offset, observed = 20, 0
+            for _ in range(count):
+                offset += 36
+                length, = struct.unpack_from('<I', data, offset)
+                offset += 4 + length
+                geometry, attributes = struct.unpack_from('<QQ', data, offset)
+                observed += geometry + attributes
+                offset += 48
+        else:
+            observed = len(data)
         self.assertGreater(observed, 64 * 1024 * 1024, 'the fixture must exceed the state bound')
         before = self.m.snapshot()
         target = self.m.file.Objects.FindId(ids[40])

@@ -25,34 +25,6 @@ fn named<'a>(tree: &'a Value, kind: &str, name: &str) -> Result<&'a Value, Strin
         .find(|n| n["_type"] == kind && n["name"] == name)
         .ok_or_else(|| format!("missing {kind} {name}"))
 }
-fn lit(v: &Value) -> Result<Value, String> {
-    Ok(match v["_type"].as_str().unwrap_or("") {
-        "Constant" => v["value"].clone(),
-        "Tuple" | "List" | "Set" => Value::Array(
-            v["elts"]
-                .as_array()
-                .ok_or("literal items missing")?
-                .iter()
-                .map(lit)
-                .collect::<Result<_, _>>()?,
-        ),
-        _ => return Err("not a reviewed literal".into()),
-    })
-}
-fn assignment(tree: &Value, name: &str) -> Result<Value, String> {
-    let v = tree["body"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .find(|n| {
-            n["_type"] == "Assign"
-                && n["targets"]
-                    .as_array()
-                    .is_some_and(|a| a.iter().any(|t| t["_type"] == "Name" && t["id"] == name))
-        })
-        .ok_or_else(|| format!("assignment {name} missing"))?;
-    lit(&v["value"])
-}
 pub fn inputs(root: &Path, name: &str) -> Result<Vec<String>, String> {
     let mut p = match name {
         "product_has_no_retired_engine_or_archive_resolver" => {
@@ -99,7 +71,10 @@ pub fn inputs(root: &Path, name: &str) -> Result<Vec<String>, String> {
         .map(|n| format!("narwhal3d/{n}.py"))
         .to_vec(),
         "finished_lane_public_dependencies" => {
-            let mut p = vec!["scripts/build_linux_native.py".to_string()];
+            let mut p = vec![
+                "scripts/build_linux_native.py".to_string(),
+                UI_CORE_CONTRACT.to_string(),
+            ];
             p.extend(ui_core_export_sources(root)?);
             p
         }
@@ -118,6 +93,8 @@ pub fn inputs(root: &Path, name: &str) -> Result<Vec<String>, String> {
     p.dedup();
     Ok(p)
 }
+/// The UI-core release contract: export list and required crate sources.
+const UI_CORE_CONTRACT: &str = "native/source_tools/src/release_ui_core.json";
 /// Tracked Rust sources of native/ui_core/src, the tree the UI export list is derived from.
 fn ui_core_export_sources(root: &Path) -> Result<Vec<String>, String> {
     Ok(recursive_files(root, "native/ui_core/src", &config())?
@@ -445,9 +422,17 @@ pub fn check(root: &Path, c: &Value, name: &str, files: &Value) -> Result<Value,
             );
         }
         "finished_lane_public_dependencies" => {
-            let t = tree(root, files, "scripts/build_linux_native.py")?;
-            let exports = assignment(&t, "UI_CORE_EXPORTS")?;
-            let sources = assignment(&t, "UI_CORE_REQUIRED_SOURCE")?;
+            // The export and required-source lists live in the release contract shared by the
+            // Python builder and the Rust release verifiers; the builder must load it.
+            let builder = source(root, files, "scripts/build_linux_native.py")?;
+            check(
+                builder.contains(UI_CORE_CONTRACT),
+                "build_linux_native.py loads the shared UI-core release contract",
+            );
+            let contract: Value = serde_json::from_str(&source(root, files, UI_CORE_CONTRACT)?)
+                .map_err(|e| format!("{UI_CORE_CONTRACT}: {e}"))?;
+            let exports = contract["exports"].clone();
+            let sources = contract["required_source"].clone();
             // Counts are derived from the tree, never pinned: the export list must be exactly
             // the set of `#[no_mangle]` functions in native/ui_core/src, without duplicates.
             let listed = strings(&exports);

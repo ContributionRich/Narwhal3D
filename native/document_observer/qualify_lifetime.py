@@ -59,8 +59,11 @@ def main():
     watched += [ROOT / 'narwhal3d' / name for name in
                 ('native_document_observer.py', 'kernel/__init__.py', 'model.py')]
     frozen = {str(path): sha(path) for path in watched}
+    # The scratch adapter below builds its Observer WITHOUT the receipt's compact proof, so
+    # the compact Linux default would refuse it by name. Lifetime is proven on the legacy
+    # row route here; the product lifetime suites then run the staged pair under compact.
     env = dict(os.environ, NARWHAL_APPLICATION_CORE=str(a.core.resolve()),
-               NARWHAL_HISTORY_CORE=str(a.core.resolve()))
+               NARWHAL_HISTORY_CORE=str(a.core.resolve()), NARWHAL_COMPACT_OBSERVER='0')
     logs = {}
 
     def run(label, script, flags=(), *, red=None, crash=False):

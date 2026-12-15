@@ -135,7 +135,12 @@ table; its legacy `_dirty` property materializes diagnostic data only.
 
 The observed `index` operation consumes NWIDX02 membership/name/master-key rows (A1
 step 4: the binding holder's publication also derives the exact-master bindings; the
-observed `masters` operation does so for just the named objects). Actual metadata
+observed `masters` operation does so for just the named objects). A1 step 5: the host
+names the published document with `designate_document` (owner 0: one without a
+registry); `binding_role` answers `owner`, `claim` or `other`; the observed
+`claim_masters` claims the bindings when the role allows and publishes its complete
+witness in the same request (with no published document, the most recently edited
+one claims). Actual metadata
 and physical-order changes must match known notifications, initial adoption, or the
 native logical order being normalized after Undo; otherwise the owner invalidates.
 The last confirmed physical order is distinct from immutable logical snapshot order.
@@ -242,7 +247,22 @@ Still outstanding at this checkpoint: remaining integrated command/GUI/package g
 frozen final product validation and audited publication. The previous published
 integration gate must not be repeated merely to establish this baseline.
 
-## Compact witness transport v1 (decoder foundation, not host production)
+## Compact witness transport v1 (Linux default)
+
+Linux x86_64 observes with `NWWIT01` by default (`native_document_observer.compact_requested`);
+Windows keeps `NWOBS01` and its 16 MiB per-archive / 128 MiB batch caps until its spool is
+qualified, and the opt-in document mirror selects `NWOBS01` because it consumes those
+witnesses. `NARWHAL_COMPACT_OBSERVER=0/1` is an explicit override. Without a source-qualified
+compact proof the Linux default refuses loudly; it never falls back to `NWOBS01`.
+`scripts/check_document_observer.py --stage-dev` regenerates that proof on every run (Rust
+final-byte oracle, size checker and the native >128 MiB SDK fixture). Equivalence was
+measured before the switch: both transports gave identical normalised witnesses on every
+row of the repository fixtures and hashed copies of real models, and a proxy-only
+Transform, a user-string-only edit and an attribute-flag-only edit each changed exactly
+the edited row (`spike/test_document_registry_observer.py`
+`test_compact_witness_matches_legacy_and_detects_each_change`, mutation
+`compact-omit-attributes`). The C++ spool buffers SDK writes in an 8 MiB window, so the
+final bytes are unchanged but there is no syscall per field.
 
 `NWWIT01\0` is an explicitly versioned alternative to `NWOBS01\0` for
 prepare/check/commit/capture. All integers are unsigned little-endian. Header:
@@ -260,9 +280,9 @@ overflow and trailing data refuse before publication. Index transport is unchang
 Both transports normalize to the same immutable name/lengths/digest witness;
 there is no geometry reconstruction, independent geometry store or Undo history.
 Digest correctness is a trusted producer obligation, not something the compact
-decoder can verify. C++ production is NOT implemented here: a future producer
-must hash final canonical bytes from a seekable/backpatch-safe spool, not naive
-SHA updates during writes. This decoder alone does not fix end-to-end >16 MiB.
+decoder can verify. The C++ producer (native/document_observer/observer.cpp) hashes
+final canonical bytes from a private O_TMPFILE spool after SDK backpatches complete,
+never with naive SHA updates during writes.
 
 ## Read-only verification witness
 

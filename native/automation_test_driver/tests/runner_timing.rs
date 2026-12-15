@@ -233,7 +233,7 @@ fn actual_producer_append_and_exit_mutants_are_red_then_restored_green() {
     assert_eq!(runner(), source, "shared producer bytes changed");
 }
 
-const PREFLIGHTS: [(&str, &str); 4] = [
+const PREFLIGHTS: [(&str, &str); 3] = [
     (
         "preflight: exact native provenance",
         "spike/test_native_runtime_provenance.py",
@@ -246,10 +246,6 @@ const PREFLIGHTS: [(&str, &str); 4] = [
         "preflight: Windows build contracts",
         "spike/test_windows_build.py",
     ),
-    (
-        "preflight: Linux release contracts",
-        "spike/test_linux_release.py",
-    ),
 ];
 // Reviewed full dispatch and suite-array identity, including Windows dialog contracts
 // and the command-core block plus the native Point host pilot (#203/#205/#207),
@@ -261,8 +257,10 @@ const PREFLIGHTS: [(&str, &str); 4] = [
 // Independently inverted against reviewed integration HEAD9853d5b1: removing
 // only these exact backend registrations/options preserves every existing command,
 // argument and suite-array entry in order, including reviewed PRs256-269/271.
+// B8b: base re-pinned after the unsupported platform native build contracts suite was removed.
+// B8c: base re-pinned after the unsupported platform source-build suite was removed.
 const REVIEWED_BASE_DISPATCH_SHA: &str =
-    "1f383cb0626927e4b958900bb8ca99eca9c0ef7bd47e498887ae21557db6ac4a";
+    "2ebc929d15aed1ad10e611d10e9d8d300ae7e757a1b561309f4c551d63f3eb7d";
 // The mirror host suites run under the installed snapshot SDK (the only host the mirror
 // admits): its install, the disposable app copy with its SDK-qualified observer, the adapter
 // qualification under that SDK and the hook-mutation SDK options are additions; the four
@@ -347,9 +345,26 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // natq: union of #421/#446/#558/#573 suite registrations on base 808fb2de.
 // Gate31 prep: blender-N groups wait for automation-core (their AI host suites load its
 // debug library) and the AI review cache moves to disk-backed /var/tmp; no suite added.
+// gate32: Windows release self-check now runs the Rust source_tools port.
+// and B8b: unsupported platform scripts retired (their native build contracts suite removed).
+// and B8c: unsupported platform source-build suite removed.
+// and g32-prupd: + native Line UI-state suite.
+// and g32-int: release-package contracts run label renamed (reviewed replacement).
+// and g32-pkg: + in-app layer colour popup Blender suite.
+// and g32-bh: + typed object sets Blender suite.
+// and g32-perf2: + native_master_ref recipes suite, #160 first-move guard.
+// and g32-drag2: + drag grip-table cache and drag Undo pre-capture suites.
+// and g32 diag2: the two snapshot-SDK master lifetime suites select NWOBS01 (NARWHAL_COMPACT_OBSERVER=0),
+// the format that snapshot pair is qualified for; no suite added or removed.
+// and issue #335: UI-core gate in source_tools ui-gate (on main's ui_core_probe); no suite added.
 const REVIEWED_DISPATCH_SHA: &str =
-    "bebecb825333c0be7a1d62c8ca7833bb019ed7fce5ba5889cfc5f8bb46f6c92b";
-const REVIEWED_ADDITIONS: [&str; 119] = [
+    "818332d486dd92db6bffda9d71d47e698e64233692f3c79e3b382bc781bf84e4";
+// g32-rect: + Rectangle (#415/#320) Blender host suite with EdgeMidpoint/AroundCurve native.
+// g32-prupd: + native Line UI-state suite (#620/#219).
+// g32-perf: + save-after-open reuse, save preview framing, drag redraw scope suites,
+// and native_master_ref recipes with every older save; g32-perf2: + #160 first-move guard;
+// g32-drag2: + drag grip-table cache and drag Undo pre-capture suites.
+const REVIEWED_ADDITIONS: [&str; 129] = [
     r#"run "Rust CAD boundary-wire patcher compilation" rustc +1.95.0 --edition=2024 --test \
     blender_patches/boundary_wire_patcher.rs -o "$HOST_CORE_TEST_DIR/boundary-patcher"
 "#,
@@ -477,9 +492,9 @@ const REVIEWED_ADDITIONS: [&str; 119] = [
     --python-include "$OBSERVER_INCLUDE" --core "$NARWHAL_APPLICATION_CORE" \
     --rust-check "$OBSERVER_TARGET/debug/examples/observation_check" \
     --output "$MIRROR_WORK/lifetime-qualification" --stage-dev
-run "document observer native master lifetime against the snapshot SDK" env PYTHONPATH="$SNAPSHOT_SDK:$PYTHONPATH" \
+run "document observer native master lifetime against the snapshot SDK" env PYTHONPATH="$SNAPSHOT_SDK:$PYTHONPATH" NARWHAL_COMPACT_OBSERVER=0 \
     "$PYTHON" "$MIRROR_APP/native/document_observer/test_master_lifetime.py"
-run "document observer product master lifetime against the snapshot SDK" env PYTHONPATH="$SNAPSHOT_SDK:$PYTHONPATH" \
+run "document observer product master lifetime against the snapshot SDK" env PYTHONPATH="$SNAPSHOT_SDK:$PYTHONPATH" NARWHAL_COMPACT_OBSERVER=0 \
     "$PYTHON" "$MIRROR_APP/native/document_observer/test_master_lifetime_product.py"
 "#,
     r#"    spike/test_native_scene_publish.py
@@ -497,6 +512,27 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
     r#"    spike/test_gumball_extrude_face.py
 "#,
     r#"    spike/test_gumball_alt_copy_perf.py
+"#,
+    r#"    spike/test_save_after_open_summary_reuse.py
+    spike/test_save_preview_framing.py
+"#,
+    r#"    spike/test_drag_redraw_scope.py
+"#,
+    // g32-drag2: per-drag layer check and grip-table cache Blender suite.
+    r#"    spike/test_drag_grip_cache.py
+"#,
+    // g32-perf2: #160 first grip-drag move regression guard.
+    r#"    spike/test_grip_drag_first_move.py
+"#,
+    // g32-drag2 (aef128c6): idle Undo pre-capture of a drag's first move.
+    r#"    spike/test_drag_undo_precapture.py
+"#,
+    // g32-bh: BH-0003 typed object sets Blender suite.
+    r#"    spike/test_typed_object_sets.py
+"#,
+    r#"run "native_master_ref recipes and every older save" env PYTHONPATH="$ROOT/vendor/occt" \
+    NARWHAL_DOCUMENT_CORE="$DOCUMENT_CORE" "$BLENDER" -b --factory-startup --python-exit-code 1 \
+    --python spike/test_native_master_ref.py
 "#,
     r#"    spike/test_picture_around_curve.py
 "#,
@@ -691,16 +727,25 @@ fi
 "#,
     r#"    spike/test_flip_dir.py
 "#,
+    r#"run "native Rectangle command (Blender host, exact curve, one Undo record, published revision)" \
+    "$BLENDER" -b --factory-startup --python-exit-code 1 --python spike/test_rectangle_command_core.py
+"#,
+    // g32-pkg: in-app layer colour popup replaces the kdialog/zenity colour picker.
+    r#"run "Layer colour popup (in-app Blender colour picker, no host program)" \
+    "$BLENDER" -b --factory-startup --python-exit-code 1 --python spike/test_layer_color_popup.py
+"#,
+    r#"    spike/test_line_native.py
+"#,
 ];
 // (current, HEAD9853d5b1) text: each current text must occur exactly once and is restored
 // to its reviewed base before the base identity is checked.
-const REVIEWED_REPLACEMENTS: [(&str, &str); 36] = [
+const REVIEWED_REPLACEMENTS: [(&str, &str); 41] = [
     // Issue #335: the UI-core gate moved into source_tools ui-gate + tests/ui_gate.rs, and the
     // transcript ABI/stress suites into ui_core Rust tests. These come first: they restore text
     // that later entries match.
     (
-        "    \"$PYTHON\" scripts/test_release_ui_core.py\nrun \"packaging: verify release\" \"$PYTHON\" scripts/verify_linux_release.py --self-check\n",
-        "    \"$PYTHON\" scripts/test_release_ui_core.py\nrun \"UI-core source gate contracts + mutations\" env TMPDIR=\"${TMPDIR:-/var/tmp}\" \\\n    \"$PYTHON\" spike/test_ui_core_gate.py\nrun \"packaging: verify release\" \"$PYTHON\" scripts/verify_linux_release.py --self-check\n",
+        "    \"$PYTHON\" scripts/test_release_ui_core.py\nrun \"packaging: public-tree audit\"",
+        "    \"$PYTHON\" scripts/test_release_ui_core.py\nrun \"UI-core source gate contracts + mutations\" env TMPDIR=\"${TMPDIR:-/var/tmp}\" \\\n    \"$PYTHON\" spike/test_ui_core_gate.py\nrun \"packaging: public-tree audit\"",
     ),
     (
         "run \"Rust UI-core source gate\" scripts/source_tools.sh ui-gate --target-dir \"$UI_CORE_TARGET\"",
@@ -731,6 +776,36 @@ const REVIEWED_REPLACEMENTS: [(&str, &str); 36] = [
     (
         "AI_REVIEW_TARGET=\"/var/tmp/narwhal3d-ai-sustained-v4\"",
         "AI_REVIEW_TARGET=\"/tmp/narwhal3d-ai-sustained-v4\"",
+    ),
+    // gate32: Linux release assembler/verifier ported to Rust (source_tools linux-release);
+    // its self-check covers both, and the completeness/preflight suites are Rust tests.
+    (
+        r#"run "packaging: assemble release" scripts/source_tools.sh linux-release self-check
+"#,
+        r#"run "packaging: assemble release" "$PYTHON" scripts/assemble_linux_release.py --self-check
+"#,
+    ),
+    (
+        r#"    "$PYTHON" spike/test_ui_core_gate.py
+run "packaging: public-tree audit""#,
+        r#"    "$PYTHON" spike/test_ui_core_gate.py
+run "packaging: verify release" "$PYTHON" scripts/verify_linux_release.py --self-check
+run "packaging: cross-platform completeness" "$PYTHON" spike/test_package_completeness.py
+run "packaging: public-tree audit""#,
+    ),
+    (
+        r#"-B spike/test_windows_build.py
+gate_group source-tools"#,
+        r#"-B spike/test_windows_build.py
+run "preflight: Linux release contracts" "$PYTHON" -B spike/test_linux_release.py
+gate_group source-tools"#,
+    ),
+    // gate32: Windows release assembler/verifier ported to Rust (source_tools windows-release).
+    (
+        r#"run "packaging: assemble Windows release" scripts/source_tools.sh windows-release self-check
+"#,
+        r#"run "packaging: assemble Windows release" "$PYTHON" scripts/assemble_windows_release.py --self-check
+"#,
     ),
     (
         r#"    spike/test_preferences.py
@@ -1047,6 +1122,11 @@ run "Rust shared-witness mutations" "$PYTHON" -B spike/test_document_registry_mu
     (
         "        gate_group \"pure-$((gate_index / 40 + 1))\" --after native-products,ui-core,observer,automation-core $gate_uses\n",
         "        gate_group \"pure-$((gate_index / 40 + 1))\" --after native-products,ui-core,observer $gate_uses\n",
+    ),
+    // g32-int: the release-package contracts label names only the supported platforms.
+    (
+        "run \"packaging: release package contracts\" \"$PYTHON\" scripts/test_release_packages.py",
+        "run \"packaging: EXE and DMG contracts\" \"$PYTHON\" scripts/test_release_packages.py",
     ),
 ];
 fn actual_dispatch(source: &str) -> String {

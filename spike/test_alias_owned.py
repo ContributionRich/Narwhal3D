@@ -36,7 +36,6 @@ def _default_library():
     if explicit:
         return Path(explicit).expanduser()
     suffix = ('narwhal_pure_core.dll' if sys.platform == 'win32' else
-              'libnarwhal_pure_core.dylib' if sys.platform == 'darwin' else
               'libnarwhal_pure_core.so')
     for candidate in (
         ROOT / 'narwhal3d' / 'native' / suffix,
