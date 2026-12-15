@@ -184,12 +184,140 @@ def _compatible_recipe_types(shape, recipe_shape, recipe, proxy, document_form):
 
 
 _runtime_images = []
+_images_witness = None
+#: Set only by THIS worker on the shard processes it launches (never by its parent):
+#: "<index>/<count>". Shards claim pending records (largest master first) and report
+#: per-record outcomes to the worker; only the worker ever publishes output.
+SHARD_ENV = "NARWHAL_DOCUMENT_SHARD"
+MAX_SHARDS = 4
+
+
+def _claim(root, index, shard):
+    """Exactly one shard wins each record (exclusive create; no lock-free races)."""
+    try:
+        handle = os.open(root / f"claim-{index}", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        return False
+    with os.fdopen(handle, "w") as out:
+        out.write(str(shard))
+    return True
+
+
+def progress_path(root):
+    """This process's progress file: the worker's, or its shard's own."""
+    shard = _shard()
+    return Path(root) / (PROGRESS_FILE if shard is None else f"{PROGRESS_FILE}-{shard[0]}")
+
+
+def _shard():
+    value = os.environ.get(SHARD_ENV)
+    if value is None:
+        return None
+    index, count = (int(part) for part in value.split("/"))
+    if not 0 <= index < count <= MAX_SHARDS:
+        fail("invalid validation shard")
+    return index, count
+
+
+class _Shards:
+    """BH-0017: the identical per-record validation, `count` records at a time.
+
+    Shards are fresh processes of this worker, inside its process group/job and with
+    its address-space limit; each re-reads and re-checks the whole candidate. The
+    worker still digests, accounts, canonicalizes and publishes every record itself.
+    """
+    def __init__(self, root, count):
+        import subprocess
+        self.root, self.count, self.outcomes, self.processes = root, count, {}, []
+        env = dict(os.environ)
+        if _images_witness is not None:
+            env[document_admission.WORKER_IMAGES_ENV] = _images_witness
+        for index in range(count):
+            env[SHARD_ENV] = f"{index}/{count}"
+            with open(root / f"shard-{index}.out", "wb") as out:
+                self.processes.append(subprocess.Popen(
+                    [sys.executable, "-P", self._entry(), "--", str(root)],
+                    env=env, stdin=subprocess.DEVNULL, stdout=out))
+        import atexit
+        atexit.register(self.close)
+
+    @staticmethod
+    def _entry():
+        # The very entry this worker was started with (the trusted parent chose it).
+        entry = Path(sys.argv[0])
+        return str((entry if entry.suffix == ".py" and entry.is_file() else Path(__file__)).resolve())
+
+    def outcome(self, index, object_id):
+        if not self.outcomes:
+            for shard in range(self.count):
+                self._collect(shard)
+        try:
+            shard = int((self.root / f"claim-{index}").read_text())
+            report = self.outcomes[shard]
+        except (OSError, ValueError, KeyError):
+            report = next((item for item in self.outcomes.values() if item.get("error")), {})
+            fail(report.get("error") or f"no validation shard checked master {object_id}")
+        result = report.get("records", {}).get(object_id)
+        if result is None:
+            fail(report.get("error") or f"validation shard did not check master {object_id}")
+        return result, self.root / f"validated-shard-{shard}" / f"{object_id}.brep"
+
+    def _collect(self, shard):
+        if shard not in self.outcomes:
+            code = self.processes[shard].wait()
+            try:
+                report = json.loads((self.root / f"shard-{shard}.json").read_text())
+            except (OSError, ValueError):
+                report = None
+            if code != 0 or not isinstance(report, dict):
+                marker = next((line for line in reversed(
+                    (self.root / f"shard-{shard}.out").read_text(errors="replace").splitlines())
+                    if line.startswith("NARWHAL-DOCUMENT-WORKER ")), None)
+                try:
+                    error = json.loads(marker.split(" ", 1)[1])["error"]
+                except (AttributeError, ValueError, KeyError, TypeError):
+                    # A shard that died without a report is a validator crash, never a
+                    # geometry refusal: hand its object to the parent's crash diagnosis.
+                    try:
+                        current = (self.root / f"{PROGRESS_FILE}-{shard}").read_text(encoding="ascii")
+                        (self.root / PROGRESS_FILE).write_text(current, encoding="ascii")
+                    except OSError:
+                        pass
+                    print(f"validation shard exited with status {code} without a report",
+                          file=sys.stderr, flush=True)
+                    for process in self.processes:
+                        if process.poll() is None:
+                            process.kill()
+                    if code < 0:
+                        # Die the way the shard died, so the parent sees the same
+                        # signal (e.g. a SIGSEGV/SIGKILL resource failure) and retries.
+                        import signal
+                        signal.signal(-code, signal.SIG_DFL)
+                        os.kill(os.getpid(), -code)
+                    os._exit(70)
+                report = {"error": str(error)}
+            self.outcomes[shard] = report
+
+    def close(self):
+        """Stop every shard and remove its scratch: Save packs this root afterwards."""
+        import shutil
+        for process in self.processes:
+            if process.poll() is None:
+                process.kill()
+            process.wait()
+        for index in range(self.count):
+            shutil.rmtree(self.root / f"validated-shard-{index}", ignore_errors=True)
+            for name in (f"shard-{index}.json", f"shard-{index}.out", f"{PROGRESS_FILE}-{index}"):
+                (self.root / name).unlink(missing_ok=True)
+        for claim in self.root.glob("claim-*"):
+            claim.unlink(missing_ok=True)
 
 
 def _match_parent_runtime_images():
     """Load witnessed host runtime images before the unchanged identity check."""
     import ctypes
-    encoded = os.environ.pop(document_admission.WORKER_IMAGES_ENV, None)
+    global _images_witness
+    encoded = _images_witness = os.environ.pop(document_admission.WORKER_IMAGES_ENV, None)
     if encoded is None:
         return
     try:
@@ -238,7 +366,8 @@ def main():
     if (not supported_manifest(manifest, current_format)
             or len(manifest["masters"]) > MAX_MASTERS):
         fail("unsupported manifest schema or binary encoding")
-    output = root / "validated"
+    shard = _shard()
+    output = root / ("validated" if shard is None else f"validated-shard-{shard[0]}")
     if output.exists():
         fail("validated output already exists")
     output.mkdir()
@@ -289,9 +418,33 @@ def main():
     identity_ids = []
     global _collecting
     _collecting = os.environ.get(COLLECT_ERRORS_ENV) == "1"
-    progress = root / PROGRESS_FILE
-    for record in manifest["masters"]:
+    progress = progress_path(root)
+    shards = None
+    outcomes = {}
+    token_facts = {}
+
+    def adopt_facts(rows):
+        for key, value in rows or ():
+            if len(bounds_facts.rows) >= occt_backend.MAX_DOCUMENT_BOUNDS_FACTS:
+                break
+            try:
+                bounds_facts.rows[tuple(key)] = occt_backend._document_bounds_value(value)
+            except (TypeError, ValueError):
+                pass  # optional accounting, exactly as in document_measure_bounds
+    order = list(enumerate(manifest["masters"]))
+    if shard is not None:
+        # Largest masters first, so the slowest proofs start before the cheap ones.
+        def size(item):
+            try:
+                return -(root / str(item[1]["member"])).stat().st_size
+            except (OSError, KeyError, TypeError):
+                return 0
+        order.sort(key=size)
+    for index, record in order:
         proxy_failure = None
+        shape = None
+        owned = False
+        facts_before = set(bounds_facts.rows)
         try:
             try:
                 object_id = str(uuid.UUID(str(record["object_id"])))
@@ -333,11 +486,59 @@ def main():
                         fail("canonical master payloads exceed 2 GiB")
                     (output / f"{object_id}.brep").write_bytes(data)
                     receipts.append(receipt)
+                    # The issuing admission proved a marker-less (legacy) proxy exact and
+                    # canonicalized it; this token covers that same missing marker.
+                    getter = getattr(proxy, "GetUserString", None)
+                    if (callable(getter) and getter(kernel.DOCUMENT_FORM_KEY) in (None, "")
+                            and proxy.SetUserString(kernel.DOCUMENT_FORM_KEY, "exact") is False):
+                        fail(f"master {object_id} proxy form cannot be canonicalized")
+                    # Bounds the issuing admission measured for exactly these bytes.
+                    rows, identity = hints[receipt]
+                    adopt_facts(rows)
+                    if identity:
+                        identity_ids.append(object_id)
+                    token_facts[receipt] = (rows, identity)
                     reused += 1
                     continue
-                shape = occt_backend.shape_from_bytes(data, record.get("wrapper_type"))
+                if shard is not None and not _claim(root, index, shard[0]):
+                    continue  # a sibling shard validates this record
+                owned = shard is not None
+                if shard is None and shards is None:
+                    count = min(MAX_SHARDS, (os.cpu_count() or 1) // 4,
+                                len(manifest["masters"]) - index)
+                    if count >= 2 and sys.platform != "win32" and Path(sys.executable).name.startswith("python"):
+                        shards = _Shards(root, count)
+                if shards is None:
+                    shape = occt_backend.shape_from_bytes(data, record.get("wrapper_type"))
             except Exception as exc:  # noqa: BLE001
                 fail(f"master {object_id} cannot be decoded: {exc}")
+            if shape is None:
+                result, path = shards.outcome(index, object_id)
+                if result.get("errors"):
+                    record_errors.extend(result["errors"][:-1])
+                    fail(result["errors"][-1])
+                try:
+                    canonical = path.read_bytes()
+                except OSError as exc:
+                    fail(f"canonical master {object_id} is missing from its shard: {exc}")
+                if not canonical or len(canonical) > MAX_MASTER:
+                    fail(f"canonical master {object_id} has unsupported size")
+                canonical_total += len(canonical)
+                if canonical_total > MAX_TOTAL:
+                    fail("canonical master payloads exceed 2 GiB")
+                (output / f"{object_id}.brep").write_bytes(canonical)
+                if result.get("identity"):
+                    identity_ids.append(object_id)
+                if result.get("legacy"):
+                    if proxy.SetUserString(kernel.DOCUMENT_FORM_KEY, "exact") is False:
+                        fail(f"master {object_id} proxy form cannot be canonicalized")
+                adopt_facts(result.get("facts"))
+                receipts.append(receipt)
+                receipts.append(document_admission.canonical_key(
+                    proxy, record, canonical, tolerance, current_format, decoder))
+                token_facts[receipts[-2]] = token_facts[receipts[-1]] = (
+                    result.get("facts"), bool(result.get("identity")))
+                continue
             if not occt_backend.is_valid(shape):
                 fail(f"master {object_id} is invalid")
             shape_enum = int(shape.ShapeType().value)
@@ -529,14 +730,30 @@ def main():
             receipts.append(receipt)
             receipts.append(document_admission.canonical_key(
                 proxy, record, canonical, tolerance, current_format, decoder))
+            record_facts = [[list(key), [list(point) for point in value]]
+                            for key, value in bounds_facts.rows.items() if key not in facts_before]
+            token_facts[receipts[-2]] = token_facts[receipts[-1]] = (
+                record_facts, bool(recipe_identity and not snapshot_identity))
+            if shard is not None:
+                outcomes[object_id] = {"identity": bool(recipe_identity and not snapshot_identity),
+                                       "legacy": legacy_missing_form, "facts": record_facts}
         except _RecordFailure as exc:
             # Save-time collection only: keep checking the remaining objects so the
             # parent can repair every refused object before ONE re-validation.
             # Nothing is published for a run with any failure.
+            errors = [str(exc)]
             if proxy_failure is not None and proxy_failure is not exc:
-                record_errors.append(str(proxy_failure))
-            record_errors.append(str(exc))
+                errors.insert(0, str(proxy_failure))
+            record_errors.extend(errors)
+            if owned:
+                outcomes[object_id] = {"errors": errors}
     progress.unlink(missing_ok=True)
+    if shard is not None:
+        # Outcomes only: the worker that launched this shard publishes everything.
+        (root / f"shard-{shard[0]}.json").write_text(json.dumps({"records": outcomes}))
+        raise SystemExit(0)
+    if shards is not None:
+        shards.close()
     _collecting = False
     if record_errors:
         print("NARWHAL-DOCUMENT-WORKER " + json.dumps(
@@ -544,7 +761,7 @@ def main():
         raise SystemExit(1)
     if not document.Write(str(output / "document.3dm"), 8):
         fail("metadata document cannot be canonicalized")
-    document_admission.publish(output, receipts)
+    document_admission.publish(output, receipts, token_facts)
     # Which canonical masters ARE their recipe's own encoding. The parent replays only
     # these to keep the constructor shape (MEASURED: replaying the others cost 13.7 s of
     # a 48 s Open, and every result was discarded). Absent file: the parent replays all.
@@ -554,7 +771,8 @@ def main():
     bounds_completion = occt_backend.document_publish_bounds(
         output, bounds_facts, ["document.3dm"] + [f"{key}.brep" for key in sorted(seen)])
     print("NARWHAL-DOCUMENT-WORKER " + json.dumps(
-        {"count": len(seen), "reused": reused, "bounds_facts": bounds_completion}, sort_keys=True))
+        {"count": len(seen), "reused": reused, "bounds_facts": bounds_completion,
+         "shards": shards.count if shards is not None else 0}, sort_keys=True))
 
 
 if __name__ == "__main__":

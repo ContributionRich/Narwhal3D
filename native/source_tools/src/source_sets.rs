@@ -772,6 +772,8 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
             "native/cdr_multiversion/src/main.rs",
             "native/converter_supervisor/Cargo.toml",
             "native/converter_supervisor/src/main.rs",
+            "native/converter_supervisor/src/serve.rs",
+            "native/converter_supervisor/tests/serve.rs",
             "native/vendor/tracedraw/LICENSE-APACHE",
             "native/vendor/tracedraw/LICENSE-MIT",
             "native/vendor/tracedraw/SOURCE_MANIFEST.json",

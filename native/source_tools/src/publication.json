@@ -1552,6 +1552,8 @@
       "native/converter_supervisor/Cargo.lock",
       "native/converter_supervisor/Cargo.toml",
       "native/converter_supervisor/src/main.rs",
+      "native/converter_supervisor/src/serve.rs",
+      "native/converter_supervisor/tests/serve.rs",
       "native/picture_pdf/Cargo.toml",
       "native/picture_pdf/Cargo.lock",
       "native/picture_pdf/src/main.rs",
