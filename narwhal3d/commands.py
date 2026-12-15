@@ -267,6 +267,7 @@ class Command:
         self._pending_multi = []
         # BH-0003: a confirmed typed object set, held as the selection to execute.
         self._typed_set = None
+        self._typed_set_prior = None
         self._subcrv_state = None
         self._subcrv_result = None
 
@@ -1162,7 +1163,39 @@ class Command:
         """
         self._typed_set = list(typed) if typed else None
         if typed:
+            getter = getattr(ctx, "selected_objects", None)
+            try:
+                self._typed_set_prior = ([o.name for o in getter()]
+                                         if callable(getter) else None)
+            except Exception:  # noqa: BLE001
+                self._typed_set_prior = None
             self._select_typed_set(ctx)
+
+    def _release_typed_set(self, ctx):
+        """When the command ends, a typed set stops being the selection.
+
+        The typed set was selected only so execute acts on it (BH-0003). Left
+        selected, it silently became the next command's preselection: `Area Circle1`
+        then `Volume` measured Circle1 (gate 32, spike/addon_e2e.py). OURS: the
+        selection from before the set was typed is restored, but only while the
+        selection is still exactly the typed set -- a command that replaced it (Copy
+        selecting its copies, Delete) keeps its own result.
+        """
+        typed, self._typed_set = getattr(self, "_typed_set", None), None
+        prior = getattr(self, "_typed_set_prior", None)
+        self._typed_set_prior = None
+        getter = getattr(ctx, "selected_objects", None)
+        selector = getattr(ctx, "select_by_names", None)
+        if not typed or prior is None or not callable(getter) or not callable(selector):
+            return
+        expand = getattr(ctx, "expand_group_names", None)
+        wanted = {n.lower() for n in (expand(typed) if callable(expand) else typed)}
+        try:
+            current = {o.name.lower() for o in getter()}
+        except Exception:  # noqa: BLE001
+            return
+        if current == wanted:
+            selector(prior)
 
     def _select_typed_set(self, ctx):
         typed = getattr(self, "_typed_set", None)
@@ -1209,7 +1242,10 @@ class Command:
         typo -- capture no snapshot and so leave no record behind.
         """
         self._select_typed_set(ctx)
-        return self._recorded(ctx, lambda: self._feed(text, ctx))
+        result = self._recorded(ctx, lambda: self._feed(text, ctx))
+        if isinstance(result, tuple) and len(result) == 2 and result[1]:
+            self._release_typed_set(ctx)
+        return result
 
     def _feed(self, text: str, ctx):
         text = text.strip()
