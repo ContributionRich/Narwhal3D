@@ -88,6 +88,10 @@ class Ctx:
     def names(self):
         return [o.Attributes.Name for o in self.model.file.Objects]
 
+    def _restore_document(self, snap, rollback=None):
+        self.model.restore(snap, rollback)
+        return True
+
     def add_geometry(self, geom, base_name, layer_index=None):
         name = f"{base_name}_{len(self.added) + 1}"
         self.model.add_object(geom, name, int(layer_index or 0))
@@ -219,6 +223,69 @@ _, ctx, result = run(commands.BooleanDifferenceCmd,
                      recorded=True)
 check(set(ctx.names()) == {"Boolean_1", "Boolean_2"},
       "DeleteCutters=Yes deletes both targets and the cutter")
+
+print("\n-- BOOLEAN-EMPTY-PUBLICATION-AND-ACK-ROLLBACK --")
+from unittest import mock  # noqa: E402
+native_command = sys.modules["narwhal3d.native_command"]
+# A kernel answer with no component (the reviewer's _compute_boolean path) is a named
+# refusal decided before any input is consumed or any Undo is opened.
+for cls, args in ((commands.BooleanUnionCmd, [["a", "b"]]),
+                  (commands.BooleanDifferenceCmd, [["a"], ["b"]]),
+                  (commands.BooleanIntersectionCmd, [["a"], ["b"]])):
+    with mock.patch.object(bridge, "boolean_breps", return_value=[]):
+        _, ctx, result = run(cls, [("a", box(0, 2)), ("b", box(1, 3))], args,
+                             {"DeleteInput": True, "DeleteCutters": True})
+    check(result[1] and "the result is empty" in (result[0] or "")
+          and not (result[0] or "").startswith("Created"),
+          f"{cls.name}: an empty result is a named refusal ({result[0]!r})")
+    check(set(ctx.names()) == {"a", "b"} and not ctx.added,
+          f"{cls.name}: empty result keeps every input ({ctx.names()})")
+    check(not ctx.undo.recording and ctx.undo.undo_names() == [],
+          f"{cls.name}: empty result leaves no Undo record open or kept")
+ok, payload = commands.BooleanUnionCmd()._publish_results(Ctx([]), [], ["a"], ["a"])
+check(not ok and "the result is empty" in payload,
+      "publication itself refuses an empty result list")
+
+# The APPLIED acknowledgement failing after publication restores the inputs, removes the
+# result and closes the Undo record.
+real_resolve = native_command.Session.resolve
+
+
+def exact_identity(geom):
+    """Recipe, representation tag, face count and extent: what an exact rebuild depends on."""
+    if geom is None:
+        return None
+    box_ = geom.GetBoundingBox()
+    return (geom.GetUserStrings(), kernel.representation_of(geom), len(geom.Faces),
+            (box_.Min.X, box_.Min.Y, box_.Min.Z), (box_.Max.X, box_.Max.Y, box_.Max.Z))
+
+
+def failing_ack(self, effect, outcome, revision, text=""):
+    if outcome == native_command.APPLIED:
+        raise native_command.CommandError("injected acknowledgement failure")
+    return real_resolve(self, effect, outcome, revision, text)
+
+
+for cls, args in ((commands.BooleanUnionCmd, [["a", "b"]]),
+                  (commands.BooleanDifferenceCmd, [["a"], ["b"]])):
+    ctx = Ctx([("a", box(0, 2)), ("b", box(1, 3))])
+    original = {n: exact_identity(ctx.geom_by_name(n)) for n in ("a", "b")}
+    cmd = cls()
+    cmd.args = [list(group) for group in args]
+    cmd.opt.update({"DeleteInput": True, "DeleteCutters": True})
+    raised = None
+    with mock.patch.object(native_command.Session, "resolve", failing_ack):
+        try:
+            cmd.execute(ctx)
+        except native_command.CommandError as exc:
+            raised = exc
+    check(raised is not None, f"{cls.name}: the acknowledgement failure is not swallowed")
+    check(set(ctx.names()) == {"a", "b"},
+          f"{cls.name}: inputs restored after a failed acknowledgement ({ctx.names()})")
+    check(not ctx.undo.recording and ctx.undo.undo_names() == [],
+          f"{cls.name}: a failed acknowledgement leaves no Undo record open or kept")
+    check(all(exact_identity(ctx.geom_by_name(n)) == original[n] for n in ("a", "b")),
+          f"{cls.name}: restored inputs carry their original exact recipe, faces and extent")
 
 print()
 if failures:

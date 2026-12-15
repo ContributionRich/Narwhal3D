@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import copy
 import importlib.util
+import logging
 import os
 from pathlib import Path
 import sys
@@ -150,21 +151,13 @@ def _load_commands_module(test_case):
     bridge_stub.note_display_changed = lambda name: None
     _set_mod("narwhal3d.bridge", bridge_stub)
 
-    native_cmd_stub = types.ModuleType("narwhal3d.native_command")
-    native_cmd_stub.Unsupported = type("Unsupported", (RuntimeError,), {})
-    for attr in (
-        "COMMAND_MOVE", "COMMAND_ROTATE", "COMMAND_SCALE", "COMMAND_MIRROR",
-        "COMMAND_LINE", "COMMAND_CIRCLE", "COMMAND_COPY", "COMMAND_POINT",
-        "COMMAND_DELETE", "COMMAND_HIDE", "COMMAND_LOCK", "COMMAND_SHOW",
-        "COMMAND_UNLOCK", "EFFECT_TRANSLATE_OBJECTS", "EFFECT_TRANSFORM_OBJECTS",
-        "EFFECT_COPY_TRANSFORMED", "EFFECT_CREATE_LINE", "EFFECT_CREATE_CIRCLE",
-        "EFFECT_COPY_OBJECTS", "EFFECT_CREATE_POINT", "EFFECT_DELETE_OBJECTS",
-        "EFFECT_HIDE_OBJECTS", "EFFECT_LOCK_OBJECTS", "EFFECT_SHOW_HIDDEN",
-        "EFFECT_UNLOCK_LOCKED", "INPUT_TEXT", "INPUT_POINT", "APPLIED",
-        "PROMPT", "EFFECT", "DONE",
-    ):
-        setattr(native_cmd_stub, attr, 1)
-    _set_mod("narwhal3d.native_command", native_cmd_stub)
+    for module_name in ("native_document_session", "native_command"):
+        spec = importlib.util.spec_from_file_location(
+            f"narwhal3d.{module_name}", ROOT / "narwhal3d" / f"{module_name}.py"
+        )
+        module = importlib.util.module_from_spec(spec)
+        _set_mod(f"narwhal3d.{module_name}", module)
+        spec.loader.exec_module(module)
 
     nda_stub = types.ModuleType("narwhal3d.native_document_adapter")
     nda_stub.configured = lambda: False
@@ -348,6 +341,11 @@ class TestArrayLinearSpacingNativeAndCmd(unittest.TestCase):
     def tearDown(self):
         self.commands.ArrayLinearCmd._last_counts[:] = [2, 1, 1]
         native_array_linear._reset_for_tests()
+
+    def test_native_protocol_is_source_bound(self):
+        self.assertEqual(Path(self.commands.native_command.__file__).resolve(),
+                         (ROOT / "narwhal3d/native_command.py").resolve())
+        self.assertEqual(self.commands.ScaleCmd._native_effects, (10, 11, 13, 14))
 
     def test_01_native_offsets_3x2x1_x5_y7_exact(self):
         before = native_array_linear._native_calls
@@ -582,6 +580,140 @@ class TestArrayLinearSpacingNativeAndCmd(unittest.TestCase):
         self.assertFalse(done_tiny)
         self.assertIn("width and a depth", msg_tiny)
         self.assertEqual(cmd4.step_index, idx)
+
+    def test_08_array_preview_native_ctypes_route_and_no_doc_mutation(self):
+        native_preview = _load_real("native_preview", "narwhal3d/native_preview.py")
+        preview_mod = _load_real("preview", "narwhal3d/preview.py")
+
+        # Direct literal control through the real ctypes route
+        before_calls = native_preview._native_calls
+        literal = native_preview.array_repeated_wires(
+            [[(1.0, 2.0, 3.0), (4.0, 5.0, 6.0)]],
+            [(0.0, 0.0, 0.0), (10.0, -2.0, 1.0)],
+        )
+        self.assertGreater(native_preview._native_calls, before_calls)
+        self.assertEqual(
+            literal,
+            [
+                [(1.0, 2.0, 3.0), (4.0, 5.0, 6.0)],
+                [(11.0, 0.0, 4.0), (14.0, 3.0, 7.0)],
+            ],
+        )
+
+        # Production preview.segments("array", ...) integration:
+        # unchanged model count, exact master token, and Undo depth during motion/cancel
+        stack = self.undo.UndoStack()
+        ctx = _FakeCtx(self.cplane.WORLD_TOP, stack)
+        pt = self.r3.Point(self.r3.Point3d(1.0, 2.0, 3.0))
+        pt._representation = "exact-master-token"
+        ctx.add(pt, "P0", select=True)
+
+        cmd = self.commands.ArrayLinearCmd()
+        cmd.begin(ctx)
+        # Non-accept / no-cell stage gives no rows
+        self.assertEqual(
+            preview_mod.segments("array", [["P0"]], (5.0, 5.0, 0.0), self.cplane.WORLD_TOP, resolve=ctx.geom_by_name, cmd=cmd),
+            [],
+        )
+        for line in ("3", "2", "1", "5", "7"):
+            msg, done = cmd.feed(line, ctx)
+            self.assertFalse(done, msg)
+        calls_before_motion = native_preview._native_calls
+        with patch.object(
+            sys.modules["narwhal3d.bridge"], "extract_wireframe", lambda _g: ([], []), create=True
+        ):
+            rows = preview_mod.segments(
+                "array", [["P0"]], (8.0, 9.0, 0.0), self.cplane.WORLD_TOP,
+                resolve=ctx.geom_by_name, cmd=cmd,
+            )
+        self.assertGreater(native_preview._native_calls, calls_before_motion)
+        self.assertEqual(len(rows), 5)
+        self.assertEqual(rows[0], [(6.0, 2.0, 3.0), (6.0, 2.0, 3.0)])
+        self.assertEqual(rows[4], [(11.0, 9.0, 3.0), (11.0, 9.0, 3.0)])
+        # Motion and cancel must cause zero document/Undo/master changes
+        self.assertEqual(len(ctx._geoms), 1)
+        self.assertEqual(ctx._geoms["P0"]._representation, "exact-master-token")
+        self.assertEqual(len(stack.undo_names()), 0)
+
+        # Missing native library fails closed on the direct wrapper
+        with patch.object(native_preview, "_array_cache", None), \
+                patch.dict(os.environ, {"NARWHAL_PURE_CORE": "/nonexistent/narwhal_pure_core.dll"}):
+            with self.assertRaises(native_preview.NativePreviewError):
+                native_preview.array_repeated_wires([[(1.0, 2.0, 3.0)]], [(0.0, 0.0, 0.0)])
+
+        # Production preview.segments dispatcher: preserves command safety (returns [])
+        # while surfacing a named diagnostic/refusal and logging a warning on
+        # NativePreviewError (missing library or malformed native reply), and resets on
+        # ordinary empty stages.
+        seen_warnings = []
+
+        class _SeenHandler(logging.Handler):
+            def emit(self, record):
+                seen_warnings.append(record.getMessage())
+
+        logger = logging.getLogger("narwhal3d.preview")
+        handler = _SeenHandler()
+        logger.addHandler(handler)
+        try:
+            with patch.object(
+                sys.modules["narwhal3d.bridge"], "extract_wireframe", lambda _g: ([], []), create=True
+            ):
+                # 1. Missing/stale native library for array_repeated_wires through preview.segments
+                with patch.object(native_preview, "_array_cache", None), \
+                        patch.object(native_preview.C, "CDLL", side_effect=OSError("missing test dll")):
+                    out = preview_mod.segments(
+                        "array", [["P0"]], (8.0, 9.0, 0.0), self.cplane.WORLD_TOP,
+                        resolve=ctx.geom_by_name, cmd=cmd,
+                    )
+                self.assertEqual(out, [])
+                refusal = preview_mod.last_preview_refusal()
+                self.assertIsNotNone(refusal)
+                self.assertIn("array", refusal)
+                self.assertIn("NativePreviewError", refusal)
+                self.assertIn("missing or stale", refusal)
+                self.assertTrue(any("NativePreviewError" in m for m in seen_warnings))
+
+                # 2. Malformed native reply through preview.segments
+                seen_warnings.clear()
+
+                def _bad_reply(*_args):
+                    return 99
+
+                cur_key = os.environ.get("NARWHAL_PURE_CORE") or "<packaged>"
+                with patch.object(native_preview, "_array_cache", (cur_key, _bad_reply)):
+                    out_bad = preview_mod.segments(
+                        "array", [["P0"]], (8.0, 9.0, 0.0), self.cplane.WORLD_TOP,
+                        resolve=ctx.geom_by_name, cmd=cmd,
+                    )
+                self.assertEqual(out_bad, [])
+                refusal_bad = preview_mod.last_preview_refusal()
+                self.assertIsNotNone(refusal_bad)
+                self.assertIn("array", refusal_bad)
+                self.assertIn("NativePreviewError", refusal_bad)
+                self.assertIn("protocol status 99", refusal_bad)
+                self.assertTrue(any("protocol status 99" in m for m in seen_warnings))
+
+                # 3. Ordinary empty stage resets last_preview_refusal() to None
+                cmd_none = self.commands.ArrayLinearCmd()
+                cmd_none.begin(ctx)
+                self.assertEqual(
+                    preview_mod.segments(
+                        "array", [["P0"]], (5.0, 5.0, 0.0), self.cplane.WORLD_TOP,
+                        resolve=ctx.geom_by_name, cmd=cmd_none,
+                    ),
+                    [],
+                )
+                self.assertIsNone(preview_mod.last_preview_refusal())
+
+                # 4. Subsequent valid accept stage succeeds with no refusal
+                rows_after = preview_mod.segments(
+                    "array", [["P0"]], (8.0, 9.0, 0.0), self.cplane.WORLD_TOP,
+                    resolve=ctx.geom_by_name, cmd=cmd,
+                )
+                self.assertEqual(len(rows_after), 5)
+                self.assertIsNone(preview_mod.last_preview_refusal())
+        finally:
+            logger.removeHandler(handler)
 
 
 if __name__ == "__main__":

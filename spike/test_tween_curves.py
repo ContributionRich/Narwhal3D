@@ -64,5 +64,82 @@ fctx=FlowCtx(); cmd=commands.TweenCurvesCmd(); cmd.begin(fctx); cmd.feed("MatchM
 check("SampleNumber" in cmd.prompt,f"SampleNumber appears with SamplePoints ({cmd.prompt!r})")
 msg,done=cmd.feed("bogus",fctx)
 check(not done and not fctx.made,f"other text at the accept prompt re-prompts ({msg!r})")
+# MatchMethod=Refit acceptance (#454): degree-3 6-CV curve vs degree-3 9-CV curve with non-uniform knots.
+refit_a=r3.NurbsCurve.CreateControlPointCurve([
+    r3.Point3d(0,0,0),r3.Point3d(2,1.5,0.2),r3.Point3d(4,-1.0,0.5),
+    r3.Point3d(6,2.0,-0.3),r3.Point3d(8,0.5,0.4),r3.Point3d(10,0,0)],3)
+refit_b=r3.NurbsCurve.CreateControlPointCurve([
+    r3.Point3d(0,10,0),r3.Point3d(1,12,1.0),r3.Point3d(2.5,8.5,-0.5),
+    r3.Point3d(4,11.5,0.8),r3.Point3d(5.5,9.0,0),r3.Point3d(6.5,13.0,-0.6),
+    r3.Point3d(7.5,9.5,0.7),r3.Point3d(9,11.0,0.2),r3.Point3d(10,10,0)],3)
+for idx,val in enumerate((0.0,0.0,0.0,0.1,0.25,0.42,0.65,0.85,1.0,1.0,1.0)): refit_b.Knots[idx]=val
+class RefitCtx(Ctx):
+    def __init__(self):
+        self.model=model.NarwhalModel(); self.made=[]
+        self.model.add_object(refit_a,"A",0); self.model.add_object(refit_b,"B",0)
+def run_refit(number=1,method="Refit"):
+    rctx=RefitCtx(); c=commands.TweenCurvesCmd(); c.args=["A","B"]
+    c.opt["Number"]=number; c.opt["MatchMethod"]=method; c.opt["SampleNumber"]=100
+    msg,done=c.execute(rctx); return rctx,msg,done
+def is_uniform_knots(crv):
+    k=crv.Knots.ToList(); p=crv.Degree; inner=len(crv.Points)-p-1
+    if len(k)!=len(crv.Points)+p-1: return False
+    lo,hi=k[0],k[-1]; span=hi-lo
+    if span<=0: return False
+    return (all(abs(x-lo)<1e-10 for x in k[:p])
+            and all(abs(x-hi)<1e-10 for x in k[p+inner:])
+            and all(abs((k[p+i]-lo)/span-(i+1)/(inner+1))<1e-10 for i in range(inner)))
+rctx,rmsg,rdone=run_refit(1,"Refit")
+sctx,smsg,sdone=run_refit(1,"SamplePoints")
+refitted=rctx.made[0][0] if rctx.made else None
+sampled_ref=sctx.made[0][0] if sctx.made else None
+tol=rctx.model.absolute_tolerance()
+check(rdone and refitted is not None and refitted.IsValid and refitted.Degree==3 and is_uniform_knots(refitted),
+      "Refit produces valid degree-3 NURBS with clamped uniform knot vector")
+nearest=load("nearest"); arclength=load("arclength")
+prep_s=nearest.PreparedCurve(sampled_ref); ref_len=arclength.length_of(refitted)
+max_dev=max(prep_s.closest(refitted.PointAt(arclength.parameter_at_length(refitted,ref_len*i/199))).distance for i in range(200))
+check(max_dev<=tol,f"Refit deviates from SamplePoints at 200 samples by <= document tolerance ({max_dev:.6g} <= {tol})")
+rctx3,_,rdone3=run_refit(3,"Refit")
+prep_a=nearest.PreparedCurve(refit_a)
+mono=rdone3 and len(rctx3.made)==3 and all(c.Degree==3 and is_uniform_knots(c) for c,_ in rctx3.made)
+if mono:
+    c0,c1,c2=(x[0] for x in rctx3.made)
+    for i in range(50):
+        u=i/49.0
+        d0,d1,d2=(prep_a.closest(c.PointAt(c.Domain.T0+u*(c.Domain.T1-c.Domain.T0))).distance for c in (c0,c1,c2))
+        if not (d0<d1<d2): mono=False; break
+check(mono,"Refit Number=3 tweens are strictly monotone in distance to curve A")
+def make_lobe_curve(lobes,y_base,amp):
+    crv=r3.NurbsCurve(3,False,4,lobes*6+1); crv.Points[0]=r3.Point4d(0.0,y_base,0.0,1.0)
+    idx=1
+    for k in range(lobes):
+        x0=float(k)
+        for x,y in ((x0+0.15,y_base),(x0+0.35,y_base+amp),(x0+0.5,y_base+amp),
+                    (x0+0.65,y_base+amp),(x0+0.85,y_base),(x0+1.0,y_base)):
+            crv.Points[idx]=r3.Point4d(x,y,0.0,1.0); idx+=1
+    knots=[0.0,0.0,0.0]
+    for k in range(lobes):
+        if k>0: knots.extend([float(k)]*3)
+        knots.extend([k+0.5]*3)
+    knots.extend([float(lobes)]*3)
+    for i,kv in enumerate(knots): crv.Knots[i]=kv
+    return crv
+lobe_a199,lobe_b199=make_lobe_curve(199,0.0,1.5),make_lobe_curve(199,10.0,1.5)
+lctx=Ctx(); lctx.model=model.NarwhalModel(); lctx.made=[]
+lctx.model.add_object(lobe_a199,"LA",0); lctx.model.add_object(lobe_b199,"LB",0)
+lcmd=commands.TweenCurvesCmd(); lcmd.args=["LA","LB"]; lcmd.opt["Number"]=1; lcmd.opt["MatchMethod"]="Refit"
+lmsg,ldone=lcmd.execute(lctx)
+check(ldone and not lctx.made and "could not converge" in lmsg,
+      f"Refit refuses 199-lobe between-samples excursion instead of accepting straight line ({lmsg!r})")
+lobe_a19,lobe_b19=make_lobe_curve(19,0.0,0.8),make_lobe_curve(19,10.0,0.8)
+ref_lobe=tween.refit_tweens(lobe_a19,lobe_b19,1,tolerance=tol,sample_number=20)[0]
+prep_rl=nearest.PreparedCurve(ref_lobe)
+peak_err=max(prep_rl.closest(r3.Point3d(0.5*(lobe_a19.PointAt(k+0.5).X+lobe_b19.PointAt(k+0.5).X),
+                                        0.5*(lobe_a19.PointAt(k+0.5).Y+lobe_b19.PointAt(k+0.5).Y),
+                                        0.5*(lobe_a19.PointAt(k+0.5).Z+lobe_b19.PointAt(k+0.5).Z))).distance
+             for k in range(19))
+check(len(ref_lobe.Points)>4 and peak_err<=tol,
+      f"Refit adaptively captures missed 19-lobe excursions within tolerance ({peak_err:.6g} <= {tol})")
 for ok,label in checks: print(f"[{'PASS' if ok else 'FAIL'}] {label}")
 failed=sum(not x for x,_ in checks); print(f"\n{len(checks)-failed}/{len(checks)} passed"); raise SystemExit(1 if failed else 0)

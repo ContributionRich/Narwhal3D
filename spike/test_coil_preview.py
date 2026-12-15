@@ -2,21 +2,33 @@
 import importlib.util
 import os
 import sys
+import types
 from types import SimpleNamespace
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
-# Preview imports no package modules; load the real CPlane module under a neutral name.
-spec = importlib.util.spec_from_file_location("coil_cplane", os.path.join(ROOT, "narwhal3d", "cplane.py"))
-cplane = importlib.util.module_from_spec(spec)
-sys.modules["coil_cplane"] = cplane
-spec.loader.exec_module(cplane)
-spec = importlib.util.spec_from_file_location("coil_preview", os.path.join(ROOT, "narwhal3d", "preview.py"))
-preview = importlib.util.module_from_spec(spec)
-sys.modules["coil_preview"] = preview
-spec.loader.exec_module(preview)
+# Load real package modules under a lightweight narwhal3d package shim for native_preview.
+pkg = types.ModuleType("narwhal3d")
+pkg.__path__ = [os.path.join(ROOT, "narwhal3d")]
+sys.modules["narwhal3d"] = pkg
+
+
+def _load(name):
+    spec = importlib.util.spec_from_file_location(
+        "narwhal3d." + name, os.path.join(ROOT, "narwhal3d", name + ".py"))
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["narwhal3d." + name] = mod
+    setattr(pkg, name, mod)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+cplane = _load("cplane")
+native_preview = _load("native_preview")
+preview = _load("preview")
 checks = []
+native_before = native_preview._native_coil_calls
 
 
 def check(condition, label):
@@ -73,6 +85,8 @@ check(vertical and abs(vertical[0][-1][0] - 5.0) < 1e-12,
 check(preview.segments("Helix", [(0, 0, 0), (0, 0, 5)], (2, 0, 0),
                        cplane.WORLD_TOP, cmd=None) == [],
       "missing command state draws nothing instead of guessing options")
+check(native_preview._native_coil_calls >= native_before + 7,
+      "small-coil previews execute through the required native route")
 
 for passed, label in checks:
     print("[%s] %s" % ("PASS" if passed else "FAIL", label))

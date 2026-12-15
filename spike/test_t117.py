@@ -366,8 +366,56 @@ check(done and len(lens) == 4 and all(abs(x - math.pi) < 1e-6 for x in lens),
       f"Divide Split, count 4 on a closed circle: four equal arcs ({lens})")
 
 ctx, msg, done = divide_run(["Split=Yes", "EqualChordLength", "3"])
-check(done and "not implemented yet" in msg and ctx.geom_by_name("L1") is not None,
-      f"Divide Split with EqualChordLength is refused by name ({msg!r})")
+lens = curve_lengths(ctx)
+check(done and sorted(round(x, 9) for x in lens) == [1.0, 3.0, 3.0, 3.0]
+      and ctx.geom_by_name("L1") is None,
+      f"Divide Split with EqualChordLength 3 on 10-unit line keeps 1-unit remainder ({lens}, {msg!r})")
+
+ctx, msg, done = divide_run(["Split=Yes", "DeleteRemainder=Yes", "EqualChordLength", "3"])
+lens = curve_lengths(ctx)
+check(done and len(lens) == 3 and all(abs(x - 3.0) < 1e-9 for x in lens)
+      and "deleted the shorter remainder" in msg,
+      f"Divide Split EqualChordLength 3 + DeleteRemainder drops remainder ({lens}, {msg!r})")
+
+semi = r3.Arc(r3.Point3d(0, 0, 0), 10.0, math.pi).ToNurbsCurve()
+ctx, msg, done = divide_run(["Split=Yes", "EqualChordLength", "5"], semi)
+semi_pieces = [g for g, base, _l, _d in ctx.added if base == "Curve"]
+semi_chords = [math.dist(
+    (p.PointAtStart.X, p.PointAtStart.Y, p.PointAtStart.Z),
+    (p.PointAtEnd.X, p.PointAtEnd.Y, p.PointAtEnd.Z),
+) for p in semi_pieces]
+semi_arc_total = sum(curve_lengths(ctx))
+check(done and len(semi_pieces) == 7
+      and all(abs(c - 5.0) < 1e-9 for c in semi_chords[:-1])
+      and semi_chords[-1] < 5.0 - 1e-3
+      and abs(semi_arc_total - 10.0 * math.pi) < 1e-9
+      and all(p.ToNurbsCurve().IsRational and p.ToNurbsCurve().Degree == 2 for p in semi_pieces),
+      f"Divide Split EqualChordLength 5 on r=10 semicircle preserves exact arcs & chords "
+      f"({semi_chords}, total={semi_arc_total})")
+
+ctx, msg, done = divide_run(["Split=Yes", "DeleteRemainder=Yes", "EqualChordLength", "5"], semi)
+semi_del_pieces = [g for g, base, _l, _d in ctx.added if base == "Curve"]
+semi_del_chords = [math.dist(
+    (p.PointAtStart.X, p.PointAtStart.Y, p.PointAtStart.Z),
+    (p.PointAtEnd.X, p.PointAtEnd.Y, p.PointAtEnd.Z),
+) for p in semi_del_pieces]
+check(done and len(semi_del_pieces) == 6
+      and all(abs(c - 5.0) < 1e-9 for c in semi_del_chords)
+      and "deleted the shorter remainder" in msg,
+      f"Divide Split EqualChordLength 5 + DeleteRemainder on r=10 semicircle drops remainder "
+      f"({semi_del_chords}, {msg!r})")
+
+circle10 = bridge.make_circle((0, 0, 0), 10.0)
+ctx, msg, done = divide_run(["Split=Yes", "EqualChordLength", "10"], circle10)
+c10_pieces = [g for g, base, _l, _d in ctx.added if base == "Curve"]
+c10_chords = [math.dist(
+    (p.PointAtStart.X, p.PointAtStart.Y, p.PointAtStart.Z),
+    (p.PointAtEnd.X, p.PointAtEnd.Y, p.PointAtEnd.Z),
+) for p in c10_pieces]
+check(done and len(c10_pieces) == 6
+      and all(abs(c - 10.0) < 1e-9 for c in c10_chords),
+      f"Divide Split EqualChordLength 10 on closed r=10 circle produces 6 exact pieces of chord 10 "
+      f"({c10_chords}, {msg!r})")
 
 ctx, msg, done = divide_run(["MarkEnds=Yes", "Split=Yes", "2"])
 ends = sorted((g.Location.X, g.Location.Y, g.Location.Z)

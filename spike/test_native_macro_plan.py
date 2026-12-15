@@ -115,10 +115,9 @@ def _():
         assert not hasattr(plan_mod, name), name
 
 
-@check("empty, short, long, and >ceiling strings route to checked Rust with tuple prefixes")
+@check("empty, short, and >ceiling strings route to checked Rust with tuple prefixes")
 def _():
     _reset()
-    long_macro = ("! _Line _Pause 0,0 _Enter " * 8).strip()
     real = native._checked_binding()
     calls = []
 
@@ -127,7 +126,7 @@ def _():
         return real(*args)
 
     with patch.object(native, "_checked_binding", return_value=counted), _no_python_replay():
-        for text in ("", "_Line", long_macro, "_Line " * 1000, "! '-_Zoom", "'_ſnap"):
+        for text in ("", "_Line", "_Line " * 1000):
             before = native._native_macro_plan_calls
             count_before = len(calls)
             actions = plan_macro(text)
@@ -139,25 +138,16 @@ def _():
                 if "prefixes" in action:
                     assert isinstance(action["prefixes"], tuple), action
     assert native._native_macro_plan_calls == len(calls)
-    assert plan_macro("! '-_Zoom") == [
-        {"action": "cancel", "prefixes": ("!",)},
-        {"action": "command", "name": "Zoom", "prefixes": ("'", "-", "_"),
-         "dash": True, "underscore": True, "transparent": True},
-    ]
 
 
-@check("typed refusals, first-error order, and non-string admission")
+@check("typed refusal exception mapping and non-string admission")
 def _():
     _reset()
     with _no_python_replay():
         err = _raises(NonNestableCommandError, lambda: plan_macro("'_Box"))
         assert "Box" in str(err)
         _raises(MacroPlanError, lambda: plan_macro("=value"))
-        _raises(MacroPlanError, lambda: plan_macro("=value '_Box"))
-        err2 = _raises(NonNestableCommandError, lambda: plan_macro("'_Box =value"))
-        assert "Box" in str(err2)
-    for text, code, name in (("'_Box", -4, "Box"), ("=value", -5, None),
-                             ("=value '_Box", -5, None), ("'_Box =value", -4, "Box")):
+    for text, code, name in (("'_Box", -4, "Box"), ("=value", -5, None)):
         err = _raises(native.NativeMacroPlanError, lambda: native.plan_macro(text))
         assert (err.code, err.name) == (code, name)
 

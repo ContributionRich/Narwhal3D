@@ -31,8 +31,8 @@ def main():
     mutations = [
         ("M1 lose surface 2x", "return 2 * self._tolerance(ctx)",
          "return self._tolerance(ctx)", "gap 0.00015 < 2x"),
-        ("M2 delete JoinCopy originals", "for keys, _, _ in ([] if self._keep_inputs else curve_chains + surface_groups):\n            for name in keys:",
-         "for keys, _, _ in (curve_chains + surface_groups):\n            for name in keys:", "every input keeps its id"),
+        ("M2 delete JoinCopy originals", "for keys, _, _ in ([] if self._keep_inputs else curve_chains + surface_groups):\n                for name in keys:",
+         "for keys, _, _ in (curve_chains + surface_groups):\n                for name in keys:", "every input keeps its id"),
         ("M3 omit staged rollback", "for oid, display, ob, mesh in reversed(staged):",
          "for oid, display, ob, mesh in []:", "all original sources retained and staged output removed"),
         ("M4 bypass guarded source publication", "if current != sources:",

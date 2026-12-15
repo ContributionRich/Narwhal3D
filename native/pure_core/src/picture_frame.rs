@@ -1238,4 +1238,470 @@ mod tests {
             assert_eq!(init, [5.0, -2.0, 0.5, 0.0, 6.0, 0.0, 0.0, 0.0, 3.0]);
         }
     }
+
+    const TEST_13_SCHEMA: &str = "picture_frame_retired_numeric_v1";
+    const TEST_13_EXPECTED_CORNER_CASES: usize = 2;
+    const TEST_13_EXPECTED_UV_CASES: usize = 6;
+    const TEST_13_EXPECTED_TRANSFORM_CASES: usize = 1;
+    const TEST_13_EXPECTED_FIT_CASES: usize = 3;
+    const TEST_13_EXPECTED_NONFINITE_CASES: usize = 3;
+    const TEST_13_EXPECTED_BAD_ASPECT_CASES: usize = 3;
+    const TEST_13_EXPECTED_DIGEST: u64 = 0x7f0f_99cc_9d07_fcfe;
+
+    #[derive(Clone, Copy)]
+    struct Test13CornerCase {
+        origin: Vec3,
+        u: Vec3,
+        v: Vec3,
+        expected: [Vec3; 4],
+    }
+
+    #[derive(Clone, Copy)]
+    struct Test13UvCase {
+        origin: Vec3,
+        u: Vec3,
+        v: Vec3,
+        point: Vec3,
+        expected: [f64; 2],
+        tol: f64,
+    }
+
+    #[derive(Clone, Copy)]
+    struct Test13TransformCase {
+        origin: Vec3,
+        u: Vec3,
+        v: Vec3,
+        rows: [f64; 16],
+        expected: [Vec3; 3],
+    }
+
+    #[derive(Clone, Copy)]
+    struct Test13FitCase {
+        aspect: f64,
+        du: f64,
+        dv: f64,
+        expected: [f64; 4],
+    }
+
+    const TEST_13_CORNER_FIXTURES: [Test13CornerCase; TEST_13_EXPECTED_CORNER_CASES] = [
+        Test13CornerCase {
+            origin: [1.0, 2.0, 3.0],
+            u: [10.0, 0.0, 0.0],
+            v: [4.0, 5.0, 0.0],
+            expected: [
+                [1.0, 2.0, 3.0],
+                [11.0, 2.0, 3.0],
+                [15.0, 7.0, 3.0],
+                [5.0, 7.0, 3.0],
+            ],
+        },
+        Test13CornerCase {
+            origin: [8.0, 4.0, 0.0],
+            u: [-8.0, 0.0, 0.0],
+            v: [0.0, -4.0, 0.0],
+            expected: [
+                [8.0, 4.0, 0.0],
+                [0.0, 4.0, 0.0],
+                [0.0, 0.0, 0.0],
+                [8.0, 0.0, 0.0],
+            ],
+        },
+    ];
+
+    const TEST_13_UV_FIXTURES: [Test13UvCase; TEST_13_EXPECTED_UV_CASES] = [
+        Test13UvCase {
+            origin: [1.0, 2.0, 3.0],
+            u: [10.0, 0.0, 0.0],
+            v: [4.0, 5.0, 0.0],
+            point: [6.5, 5.75, 3.0],
+            expected: [0.25, 0.75],
+            tol: 1e-14,
+        },
+        Test13UvCase {
+            origin: [8.0, 4.0, 0.0],
+            u: [-8.0, 0.0, 0.0],
+            v: [0.0, -4.0, 0.0],
+            point: [6.0, 3.0, 0.0],
+            expected: [0.25, 0.25],
+            tol: 0.0,
+        },
+        Test13UvCase {
+            origin: [8.0, 4.0, 0.0],
+            u: [-8.0, 0.0, 0.0],
+            v: [0.0, -4.0, 0.0],
+            point: [10.0, 5.0, 0.0],
+            expected: [-0.25, -0.25],
+            tol: 0.0,
+        },
+        Test13UvCase {
+            origin: [1.0, 2.0, 3.0],
+            u: [0.0, 0.0, 0.0],
+            v: [0.0, 5.0, 0.0],
+            point: [4.0, 5.0, 6.0],
+            expected: [0.0, 0.0],
+            tol: 0.0,
+        },
+        Test13UvCase {
+            origin: [1.0, 2.0, 3.0],
+            u: [2.0, 4.0, -2.0],
+            v: [6.0, 12.0, -6.0],
+            point: [4.0, 5.0, 6.0],
+            expected: [0.0, 0.0],
+            tol: 0.0,
+        },
+        Test13UvCase {
+            origin: [1.0, 2.0, 3.0],
+            u: [3.0, -1.0, 2.0],
+            v: [-6.0, 2.0, -4.0],
+            point: [4.0, 5.0, 6.0],
+            expected: [0.0, 0.0],
+            tol: 0.0,
+        },
+    ];
+
+    const TEST_13_TRANSFORM_FIXTURES: [Test13TransformCase; TEST_13_EXPECTED_TRANSFORM_CASES] =
+        [Test13TransformCase {
+            origin: [1.0, 2.0, 3.0],
+            u: [10.0, 0.0, 0.0],
+            v: [0.0, 5.0, 0.0],
+            rows: [
+                0.0, -1.0, 0.0, 5.0, 1.0, 0.0, 0.0, -2.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 1.0,
+            ],
+            expected: [[3.0, -1.0, 4.0], [0.0, 10.0, 0.0], [-5.0, 0.0, 0.0]],
+        }];
+
+    const TEST_13_FIT_FIXTURES: [Test13FitCase; TEST_13_EXPECTED_FIT_CASES] = [
+        Test13FitCase {
+            aspect: 2.0,
+            du: 4.0,
+            dv: 7.0,
+            expected: [14.0, 7.0, 1.0, 1.0],
+        },
+        Test13FitCase {
+            aspect: 2.0,
+            du: -6.0,
+            dv: -2.0,
+            expected: [6.0, 3.0, -1.0, -1.0],
+        },
+        Test13FitCase {
+            aspect: 2.0,
+            du: -0.0,
+            dv: 0.0,
+            expected: [0.0, 0.0, 1.0, 1.0],
+        },
+    ];
+
+    const TEST_13_NONFINITE_FIXTURES: [f64; TEST_13_EXPECTED_NONFINITE_CASES] =
+        [f64::NAN, f64::INFINITY, f64::NEG_INFINITY];
+
+    const TEST_13_BAD_ASPECT_FIXTURES: [f64; TEST_13_EXPECTED_BAD_ASPECT_CASES] = [0.0, -0.0, -2.0];
+
+    fn test_13_fnv_bytes(mut h: u64, bytes: &[u8]) -> u64 {
+        const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
+        for &b in bytes {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(FNV_PRIME);
+        }
+        h
+    }
+
+    fn test_13_fnv_f64(h: u64, x: f64) -> u64 {
+        let bits = if x.is_nan() {
+            0x7ff8_0000_0000_0000_u64
+        } else {
+            x.to_bits()
+        };
+        test_13_fnv_bytes(h, &bits.to_le_bytes())
+    }
+
+    fn test_13_fnv_vec3(mut h: u64, v: Vec3) -> u64 {
+        for c in v {
+            h = test_13_fnv_f64(h, c);
+        }
+        h
+    }
+
+    fn test_13_fixture_digest(
+        schema: &str,
+        corner_cases: &[Test13CornerCase],
+        uv_cases: &[Test13UvCase],
+        transform_cases: &[Test13TransformCase],
+        fit_cases: &[Test13FitCase],
+        nonfinite_cases: &[f64],
+        bad_aspect_cases: &[f64],
+    ) -> u64 {
+        let mut h = 0xcbf2_9ce4_8422_2325_u64;
+        h = test_13_fnv_bytes(h, schema.as_bytes());
+        h = test_13_fnv_bytes(h, &(corner_cases.len() as u64).to_le_bytes());
+        for c in corner_cases {
+            h = test_13_fnv_vec3(h, c.origin);
+            h = test_13_fnv_vec3(h, c.u);
+            h = test_13_fnv_vec3(h, c.v);
+            for pt in c.expected {
+                h = test_13_fnv_vec3(h, pt);
+            }
+        }
+        h = test_13_fnv_bytes(h, &(uv_cases.len() as u64).to_le_bytes());
+        for c in uv_cases {
+            h = test_13_fnv_vec3(h, c.origin);
+            h = test_13_fnv_vec3(h, c.u);
+            h = test_13_fnv_vec3(h, c.v);
+            h = test_13_fnv_vec3(h, c.point);
+            for x in c.expected {
+                h = test_13_fnv_f64(h, x);
+            }
+            h = test_13_fnv_f64(h, c.tol);
+        }
+        h = test_13_fnv_bytes(h, &(transform_cases.len() as u64).to_le_bytes());
+        for c in transform_cases {
+            h = test_13_fnv_vec3(h, c.origin);
+            h = test_13_fnv_vec3(h, c.u);
+            h = test_13_fnv_vec3(h, c.v);
+            for pt in c.expected {
+                h = test_13_fnv_vec3(h, pt);
+            }
+            for m in c.rows {
+                h = test_13_fnv_f64(h, m);
+            }
+        }
+        h = test_13_fnv_bytes(h, &(fit_cases.len() as u64).to_le_bytes());
+        for c in fit_cases {
+            h = test_13_fnv_f64(h, c.aspect);
+            h = test_13_fnv_f64(h, c.du);
+            h = test_13_fnv_f64(h, c.dv);
+            for x in c.expected {
+                h = test_13_fnv_f64(h, x);
+            }
+        }
+        h = test_13_fnv_bytes(h, &(nonfinite_cases.len() as u64).to_le_bytes());
+        for &x in nonfinite_cases {
+            h = test_13_fnv_f64(h, x);
+        }
+        h = test_13_fnv_bytes(h, &(bad_aspect_cases.len() as u64).to_le_bytes());
+        for &x in bad_aspect_cases {
+            h = test_13_fnv_f64(h, x);
+        }
+        h
+    }
+
+    fn test_13_validate_calibration(
+        schema: &str,
+        corner_cases: &[Test13CornerCase],
+        uv_cases: &[Test13UvCase],
+        transform_cases: &[Test13TransformCase],
+        fit_cases: &[Test13FitCase],
+        nonfinite_cases: &[f64],
+        bad_aspect_cases: &[f64],
+    ) -> Result<(), String> {
+        if schema != TEST_13_SCHEMA {
+            return Err(format!("schema mismatch: {schema}"));
+        }
+        if corner_cases.len() != TEST_13_EXPECTED_CORNER_CASES
+            || uv_cases.len() != TEST_13_EXPECTED_UV_CASES
+            || transform_cases.len() != TEST_13_EXPECTED_TRANSFORM_CASES
+            || fit_cases.len() != TEST_13_EXPECTED_FIT_CASES
+            || nonfinite_cases.len() != TEST_13_EXPECTED_NONFINITE_CASES
+            || bad_aspect_cases.len() != TEST_13_EXPECTED_BAD_ASPECT_CASES
+        {
+            return Err("fixture case count mismatch".to_string());
+        }
+        let digest = test_13_fixture_digest(
+            schema,
+            corner_cases,
+            uv_cases,
+            transform_cases,
+            fit_cases,
+            nonfinite_cases,
+            bad_aspect_cases,
+        );
+        if digest != TEST_13_EXPECTED_DIGEST {
+            return Err(format!(
+                "fixture digest mismatch: expected {TEST_13_EXPECTED_DIGEST:#018x}, got {digest:#018x}"
+            ));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn test_13_fixture_calibration_rejects_truncated_and_edited_copies() {
+        test_13_validate_calibration(
+            TEST_13_SCHEMA,
+            &TEST_13_CORNER_FIXTURES,
+            &TEST_13_UV_FIXTURES,
+            &TEST_13_TRANSFORM_FIXTURES,
+            &TEST_13_FIT_FIXTURES,
+            &TEST_13_NONFINITE_FIXTURES,
+            &TEST_13_BAD_ASPECT_FIXTURES,
+        )
+        .expect("pinned fixture table must pass calibration");
+
+        // Truncated copy (missing last UV row) must fail calibration.
+        assert!(test_13_validate_calibration(
+            TEST_13_SCHEMA,
+            &TEST_13_CORNER_FIXTURES,
+            &TEST_13_UV_FIXTURES[..TEST_13_EXPECTED_UV_CASES - 1],
+            &TEST_13_TRANSFORM_FIXTURES,
+            &TEST_13_FIT_FIXTURES,
+            &TEST_13_NONFINITE_FIXTURES,
+            &TEST_13_BAD_ASPECT_FIXTURES,
+        )
+        .is_err());
+
+        // Edited copy (perturbed sheared UV literal) must fail calibration.
+        let mut edited_uvs = TEST_13_UV_FIXTURES;
+        edited_uvs[0].expected[0] = 0.26;
+        assert!(test_13_validate_calibration(
+            TEST_13_SCHEMA,
+            &TEST_13_CORNER_FIXTURES,
+            &edited_uvs,
+            &TEST_13_TRANSFORM_FIXTURES,
+            &TEST_13_FIT_FIXTURES,
+            &TEST_13_NONFINITE_FIXTURES,
+            &TEST_13_BAD_ASPECT_FIXTURES,
+        )
+        .is_err());
+
+        // Edited copy (sign-bit change -0.0 -> +0.0) must fail calibration.
+        let mut edited_fits = TEST_13_FIT_FIXTURES;
+        edited_fits[2].du = 0.0;
+        assert!(test_13_validate_calibration(
+            TEST_13_SCHEMA,
+            &TEST_13_CORNER_FIXTURES,
+            &TEST_13_UV_FIXTURES,
+            &TEST_13_TRANSFORM_FIXTURES,
+            &edited_fits,
+            &TEST_13_NONFINITE_FIXTURES,
+            &TEST_13_BAD_ASPECT_FIXTURES,
+        )
+        .is_err());
+
+        // Schema mismatch must fail calibration.
+        assert!(test_13_validate_calibration(
+            "picture_frame_retired_numeric_v0",
+            &TEST_13_CORNER_FIXTURES,
+            &TEST_13_UV_FIXTURES,
+            &TEST_13_TRANSFORM_FIXTURES,
+            &TEST_13_FIT_FIXTURES,
+            &TEST_13_NONFINITE_FIXTURES,
+            &TEST_13_BAD_ASPECT_FIXTURES,
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn test_13_retired_corners_and_uv_literals() {
+        test_13_validate_calibration(
+            TEST_13_SCHEMA,
+            &TEST_13_CORNER_FIXTURES,
+            &TEST_13_UV_FIXTURES,
+            &TEST_13_TRANSFORM_FIXTURES,
+            &TEST_13_FIT_FIXTURES,
+            &TEST_13_NONFINITE_FIXTURES,
+            &TEST_13_BAD_ASPECT_FIXTURES,
+        )
+        .unwrap();
+
+        for case in TEST_13_CORNER_FIXTURES {
+            assert_eq!(corners(case.origin, case.u, case.v), Some(case.expected));
+        }
+
+        for case in TEST_13_UV_FIXTURES {
+            let got = uv_of(case.origin, case.u, case.v, case.point).unwrap();
+            if case.tol == 0.0 {
+                assert_eq!(got, case.expected);
+            } else {
+                approx(got[0], case.expected[0], case.tol);
+                approx(got[1], case.expected[1], case.tol);
+            }
+        }
+    }
+
+    #[test]
+    fn test_13_retired_transform_fit_size_and_refusals() {
+        test_13_validate_calibration(
+            TEST_13_SCHEMA,
+            &TEST_13_CORNER_FIXTURES,
+            &TEST_13_UV_FIXTURES,
+            &TEST_13_TRANSFORM_FIXTURES,
+            &TEST_13_FIT_FIXTURES,
+            &TEST_13_NONFINITE_FIXTURES,
+            &TEST_13_BAD_ASPECT_FIXTURES,
+        )
+        .unwrap();
+
+        for case in TEST_13_TRANSFORM_FIXTURES {
+            assert_eq!(
+                transform_frame(case.origin, case.u, case.v, &case.rows),
+                Some(case.expected)
+            );
+        }
+
+        for case in TEST_13_FIT_FIXTURES {
+            assert_eq!(fit_size(case.aspect, case.du, case.dv), Some(case.expected));
+        }
+
+        let base_o = [0.0, 0.0, 0.0];
+        let base_u = [1.0, 0.0, 0.0];
+        let base_v = [0.0, 1.0, 0.0];
+        for bad in TEST_13_NONFINITE_FIXTURES {
+            assert!(corners([bad, 0.0, 0.0], base_u, base_v).is_none());
+            assert!(uv_of(base_o, base_u, base_v, [bad, 0.0, 0.0]).is_none());
+            assert!(transform_frame(
+                base_o,
+                base_u,
+                base_v,
+                &[1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, bad,]
+            )
+            .is_none());
+            assert!(fit_size(bad, 1.0, 1.0).is_none());
+            assert!(fit_size(2.0, bad, 1.0).is_none());
+        }
+        for bad_aspect in TEST_13_BAD_ASPECT_FIXTURES {
+            assert!(fit_size(bad_aspect, 1.0, 1.0).is_none());
+        }
+    }
+
+    #[test]
+    fn around_curve_unit_basis_for_rectangle_and_plane() {
+        // Vertical line (0,0,0)->(0,0,10) at z=4 with CPlane normal +Z:
+        // unit basis (aspect=1, width=1) yields exact XY plane with normal +Z.
+        let [origin, u, v] = around_curve_frame(
+            [0.0, 0.0, 4.0],
+            [0.0, 0.0, 1.0],
+            [0.0, 0.0, 1.0],
+            1.0,
+            [1.0, 0.0, 0.0],
+            false,
+        )
+        .unwrap();
+        assert_eq!(u, [1.0, 0.0, 0.0]);
+        assert_eq!(v, [0.0, 1.0, 0.0]);
+        assert_eq!(cross3(u, v), [0.0, 0.0, 1.0]);
+        for c in corners(origin, u, v).unwrap() {
+            approx(c[2], 4.0, 1e-14);
+        }
+
+        // Arc tangent at 45 degrees in XY plane and oblique 3D NURBS tangent:
+        // unit basis u, v are orthonormal and u x v equals unit(tangent).
+        let inv_s2 = std::f64::consts::FRAC_1_SQRT_2;
+        for (pt, tan, up) in [
+            (
+                [10.0 * inv_s2, 10.0 * inv_s2, 0.0],
+                [-inv_s2, inv_s2, 0.0],
+                [0.0, 0.0, 1.0],
+            ),
+            ([2.0, -1.0, 3.0], [3.0, -4.0, 12.0], [0.0, 0.0, 1.0]),
+        ] {
+            let [_o, xu, yv] =
+                around_curve_frame(pt, tan, up, 1.0, [1.0, 0.0, 0.0], false).unwrap();
+            let t_unit = normalize3(tan).unwrap();
+            let n = cross3(xu, yv);
+            approx(norm3(xu), 1.0, 1e-13);
+            approx(norm3(yv), 1.0, 1e-13);
+            approx(dot3(xu, yv), 0.0, 1e-13);
+            approx(dot3(xu, t_unit), 0.0, 1e-13);
+            approx(dot3(yv, t_unit), 0.0, 1e-13);
+            approx(dot3(n, t_unit), 1.0, 1e-13);
+        }
+    }
 }

@@ -95,8 +95,8 @@ exactly the stock export set plus `narwhal_rhino3dm_document_snapshot_v1`.
 Examples, from the source checkout (commands do not select an installed runtime):
 
 ```sh
-python3 scripts/fetch_locked.py --offline --sdk-source stock rhino3dm
-python3 scripts/fetch_locked.py --offline --sdk-source snapshot \
+scripts/source_tools.sh fetch-locked --offline --sdk-source stock rhino3dm
+scripts/source_tools.sh fetch-locked --offline --sdk-source snapshot \
   --sdk-build /absolute/build/directory rhino3dm
 cargo run --offline --manifest-path native/source_tools/Cargo.toml \
   --bin snapshot-package -- check /absolute/build/directory
@@ -156,7 +156,7 @@ file-hash pin of the host must move together, with fresh qualification:
 | `narwhal3d/native_document_mirror.py` `_HOSTS` | done here (patched build only) |
 | `spike/test_document_registry_observer_loader.py`, `spike/test_document_observer_package.py` | literal host pins in tests |
 | `native/document_observer/README.md`, `native/document_adapter/README.md` | documented pins |
-| `packaging/linux-x86_64-snapshot-sdk.json`, `scripts/fetch_locked.py`, `scripts/bootstrap_dev_linux.sh` | separate explicit built SDK source; stock baseline lock stays stock |
+| `packaging/linux-x86_64-snapshot-sdk.json`, `native/source_tools/src/fetch_locked.rs`, `scripts/bootstrap_dev_linux.sh` | separate explicit built SDK source; stock baseline lock stays stock |
 
 `model.SDK_ORIGINALS` (the adapter's captured rhino3dm callables) is a Python-level table and
 does not change. The adapter and observer compile against the sdist headers, not the host
