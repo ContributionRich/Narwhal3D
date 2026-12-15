@@ -1,5 +1,7 @@
 //! Real descriptor ABI tests: independent published vectors, bounds and ownership.
-use narwhal_application_core::{narwhal_runtime_hash_abi, narwhal_runtime_hash_file_v1};
+use narwhal_application_core::{
+    narwhal_runtime_hash_abi, narwhal_runtime_hash_bytes_v1, narwhal_runtime_hash_file_v1,
+};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::PathBuf;
@@ -64,6 +66,13 @@ fn check(bytes: &[u8], expected: &str) {
             .collect::<String>(),
         expected
     );
+    // The in-memory form is the same digest over the same bytes.
+    let mut memory = [0x5a; 32];
+    // SAFETY: `bytes` and the exclusive output outlive the call.
+    let status = unsafe {
+        narwhal_runtime_hash_bytes_v1(bytes.as_ptr(), bytes.len() as u64, memory.as_mut_ptr(), 32)
+    };
+    assert_eq!((status, memory), (0, output));
     // Native duplication must never close the caller's original file.
     file.seek(SeekFrom::Start(0)).unwrap();
     let mut actual = Vec::new();
@@ -149,4 +158,33 @@ fn directories_and_devices_are_not_runtime_binaries() {
         assert_eq!(call(&file, 0, &mut output), 2);
         assert_eq!(output, [0xa5; 32]);
     }
+}
+#[test]
+fn bytes_form_refuses_bad_output_and_null_data_untouched() {
+    let mut output = [0xa5; 32];
+    // SAFETY: null/short pointers are refused before any access.
+    unsafe {
+        assert_eq!(
+            narwhal_runtime_hash_bytes_v1(b"x".as_ptr(), 1, output.as_mut_ptr(), 31),
+            6
+        );
+        assert_eq!(
+            narwhal_runtime_hash_bytes_v1(std::ptr::null(), 1, output.as_mut_ptr(), 32),
+            6
+        );
+        assert_eq!(
+            narwhal_runtime_hash_bytes_v1(b"x".as_ptr(), 1, std::ptr::null_mut(), 32),
+            6
+        );
+        assert_eq!(
+            narwhal_runtime_hash_bytes_v1(
+                b"x".as_ptr(),
+                16 * 1024 * 1024 * 1024 + 1,
+                output.as_mut_ptr(),
+                32
+            ),
+            3
+        );
+    }
+    assert_eq!(output, [0xa5; 32]);
 }

@@ -22,7 +22,7 @@ body:
     id: version
     attributes:
       label: Narwhal version and package
-      placeholder: 0.4.2 AppImage, 0.4.2 Windows portable ZIP, macOS source build, or source revision
+      placeholder: 0.4.2 AppImage, 0.4.2 Windows portable ZIP, or source revision
     validations:
       required: true
   - type: input

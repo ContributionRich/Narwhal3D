@@ -1140,7 +1140,11 @@ def launch(args):
     if not os.environ.get('NARWHAL_APPLICATION_CORE'):
         raise RuntimeError('set NARWHAL_APPLICATION_CORE to the existing native library; never build here')
     out = Path(tempfile.mkdtemp(prefix='narwhal-session-integration-'))
-    watched = list((ROOT / 'narwhal3d').rglob('*.py')) + list((ROOT / 'native/application_core').rglob('*.rs'))
+    # Sources only: build outputs under target/ are not sources, and a concurrent
+    # application_core mutation campaign writes mutant copies there (gate lanes).
+    watched = list((ROOT / 'narwhal3d').rglob('*.py')) + [
+        p for p in (ROOT / 'native/application_core').rglob('*.rs')
+        if 'target' not in p.relative_to(ROOT / 'native/application_core').parts]
     watched += [SELF, Path(os.environ['NARWHAL_APPLICATION_CORE']).resolve()]
     before = {str(p): digest(p) for p in watched}
     env = dict(os.environ)

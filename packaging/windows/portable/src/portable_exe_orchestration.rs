@@ -11,13 +11,13 @@
 //! <exe> release-orchestrate assemble <package> <stub> <packer> <output> <version> <source-revision> <icon>
 //! ```
 //!
-//! The Windows package verifier is retained behind a thin host CLI
-//! boundary: this module runs `scripts/verify_windows_release.py` as a
-//! subprocess (located through the `NARWHAL3D_VERIFY_WINDOWS_RELEASE`
-//! environment variable, or by searching ancestors of the executable
-//! and the working directory for `scripts/verify_windows_release.py`).
-//! No Python policy loop is retained here, and a missing verifier
-//! fails closed by name.
+//! The Windows package verifier is the Rust `narwhal-source-tools
+//! windows-release verify` subcommand (native/source_tools), run as a
+//! subprocess. It is located through the `NARWHAL3D_VERIFY_WINDOWS_RELEASE`
+//! environment variable (an executable), or by searching ancestors of the
+//! executable and the working directory for the source-tools transport build
+//! (Windows) or `scripts/source_tools.sh` (POSIX). A missing verifier fails
+//! closed by name.
 
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -205,11 +205,11 @@ impl Drop for TemporaryDirectory {
     }
 }
 
-/// Locate the retained package verifier script. An explicit
-/// `NARWHAL3D_VERIFY_WINDOWS_RELEASE` path wins; otherwise ancestors
-/// of the executable and of the working directory are searched for
-/// `scripts/verify_windows_release.py`. Missing means fail closed.
-fn package_verifier_script() -> Result<PathBuf, String> {
+/// Locate the Rust package verifier. An explicit
+/// `NARWHAL3D_VERIFY_WINDOWS_RELEASE` executable wins; otherwise ancestors
+/// of the executable and of the working directory are searched for the
+/// source-tools transport build or launcher. Missing means fail closed.
+fn package_verifier() -> Result<PathBuf, String> {
     if let Ok(selected) = std::env::var(PACKAGE_VERIFIER_ENV) {
         if !selected.trim().is_empty() {
             let path = PathBuf::from(selected);
@@ -231,26 +231,32 @@ fn package_verifier_script() -> Result<PathBuf, String> {
     if let Ok(cwd) = std::env::current_dir() {
         starts.push(cwd);
     }
+    let relative = if cfg!(windows) {
+        "native/source_tools/target/transport-host/x86_64-pc-windows-msvc/release/narwhal-source-tools.exe"
+    } else {
+        "scripts/source_tools.sh"
+    };
     let mut seen = std::collections::BTreeSet::new();
     for start in &starts {
         for ancestor in start.ancestors() {
-            let candidate = ancestor.join("scripts/verify_windows_release.py");
+            let candidate = ancestor.join(relative);
             if seen.insert(candidate.clone()) && candidate.is_file() {
                 return Ok(candidate);
             }
         }
     }
     Err(format!(
-        "package verifier not found: set {PACKAGE_VERIFIER_ENV} to scripts/verify_windows_release.py"
+        "package verifier not found: set {PACKAGE_VERIFIER_ENV} to the narwhal-source-tools executable"
     ))
 }
 
-/// Thin host-CLI boundary to the retained Windows package verifier.
+/// Host-CLI boundary to the Rust Windows package verifier.
 fn verify_package_directory(package: &Path, version: &str, source: &str) -> Result<(), String> {
-    let script = package_verifier_script()?;
-    let mut command = Command::new("python3");
+    let verifier = package_verifier()?;
+    let mut command = Command::new(&verifier);
     command
-        .arg(&script)
+        .arg("windows-release")
+        .arg("verify")
         .arg(package)
         .arg("--expected-version")
         .arg(version)

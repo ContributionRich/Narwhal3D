@@ -502,8 +502,6 @@ def _field_specs(st):
 def _check_specs(st):
     return SURFACE_CHECKS if st.surface else CHECKS
 
-def _focus_order(st):
-    return SURFACE_FOCUS_ORDER if st.surface else FOCUS_ORDER
 
 def _dispatch_actions(st, ui, context, actions):
     for act in actions:

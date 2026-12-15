@@ -361,11 +361,20 @@ class CurveConsumerTests(unittest.TestCase):
                 self.assertEqual(self.ctx.added, [])
 
     def test_whole_names_and_legacy_diagnostics(self):
-        for cls, expected in ((commands.LoftCmd, "Loft: only curves can be lofted (Missing)"),
-                              (commands.EdgeSrfCmd, "EdgeSrf: only curves can be edges (Missing)"),
+        # Since BH-0003 (88437422) an unknown typed name is refused by name at the
+        # prompt, which stays open; the command's own non-curve diagnostic is reached
+        # with a name that exists but is not a curve.
+        for cls, expected in ((commands.LoftCmd, "Loft: only curves can be lofted (Proxy)"),
+                              (commands.EdgeSrfCmd, "EdgeSrf: only curves can be edges (Proxy)"),
                               (commands.PlanarSrfCmd, "PlanarSrf: select planar curves")):
             cmd = cls()
             cmd.feed("Missing", self.ctx)
+            msg, done = cmd.feed("", self.ctx)
+            self.assertFalse(done)
+            self.assertIn("'Missing'", msg)
+            self.assertEqual(cmd.args, [])
+            cmd = cls()
+            cmd.feed("Proxy", self.ctx)        # "Point" is a Loft option name
             self.assertEqual(cmd.feed("", self.ctx), (expected, True))
         cmd = commands.PlanarSrfCmd()
         cmd.feed("Circle", self.ctx)

@@ -881,8 +881,7 @@ try:
     def capture_best(targets, cursor, modes, project, radius, plane, **kwargs):
         routed_snap_batches.append((targets, cursor, modes, radius, plane,
                                     project(cursor),
-                                    kwargs["project_batch"](((0.0, 0.0, 0.0),
-                                                             (1.0, 0.0, 0.0))),
+                                    "project_batch" in kwargs,
                                     kwargs["project_near_batch"](
                                         (((0.0, 0.0, 0.0),
                                           (1.0, 0.0, 0.0)),), (400.0, 300.0)),
@@ -902,35 +901,33 @@ try:
     check(routed_snap == "native-snap" and len(routed_snap_batches) == 1
           and routed_snap_batches[0][0] == ("target", "native-snap-reach")
           and routed_snap_batches[0][5] == (400.0, 300.0)
-          and len(native_snap_calls) == 1 and len(native_near_calls) == 1
+          and routed_snap_batches[0][6] is False
+          and not native_snap_calls and len(native_near_calls) == 1
           and native_near_calls[0][1] == {"clipped": True}
           and len(native_distance_calls) == 1
           and routed_snap_batches[0][7] == ((0.5, 0.0, 0.0),)
           and tuple(routed_snap_batches[0][8][0]) == (0,)
           and routed_snap_batches[0][9][0][2] == "End"
           and len(native_discrete_calls) == 1
-          and native_snap_calls[0][1].shape == (4, 4)
-          and native_snap_calls[0][2:] == (800, 600),
-          "snap_at supplies one viewport-shaped native candidate projection batch")
-
-    captured_batch = {}
+          and native_discrete_calls[0][3].shape == (4, 4)
+          and native_discrete_calls[0][4:6] == (800, 600),
+          "snap_at supplies viewport-shaped native snap batches and no projection fallback")
 
     def capture_decline(_targets, _cursor, _modes, _project, _radius, _plane, **kwargs):
-        captured_batch["result"] = kwargs["project_batch"](((0.0, 0.0, 0.0),))
-        return None
+        return kwargs["discrete_batch"](("target",), ("End",), _plane, (400.0, 300.0), 10.0)
 
     ui.osnap.best_on_screen = capture_decline
-    ui.native_selection.project_display_points = lambda *_args: (_ for _ in ()).throw(
-        RuntimeError("native projector unavailable"))
-    ui.native_selection.nearest_projected_polylines = lambda *_args, **_kwargs: (
-        _ for _ in ()).throw(RuntimeError("native Near unavailable"))
-    ui.native_selection.projected_snap_distances = lambda *_args: (_ for _ in ()).throw(
-        RuntimeError("native snap distance unavailable"))
-    declined_snap = ui.snap_at(
-        None, types.SimpleNamespace(region_3d=snap_rv3d), snap_region,
-        (0.0, 0.0, 0.0))
-    check(declined_snap is None and captured_batch.get("result") is None,
-          "snap_at turns native batch exceptions into the scalar-fallback sentinel")
+    ui.native_selection.discrete_snap_survivors = lambda *_args: (_ for _ in ()).throw(
+        RuntimeError("native discrete Osnap unavailable"))
+    try:
+        ui.snap_at(None, types.SimpleNamespace(region_3d=snap_rv3d), snap_region,
+                   (0.0, 0.0, 0.0))
+    except RuntimeError as exc:
+        declined_snap = str(exc)
+    else:
+        declined_snap = None
+    check(declined_snap == "native discrete Osnap unavailable",
+          "snap_at lets a failing native snap batch surface; no scalar-fallback sentinel")
 finally:
     ui._snap_settings = real_snap_settings
     ui.get_cplane = real_get_cplane

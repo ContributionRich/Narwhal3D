@@ -125,10 +125,31 @@ fn dropping_any_adapter_entry_is_red() {
     // Each retirement removes an adapter's fallback; pin the exact count so the loop is
     // never vacuous and a new fallback adapter is noticed (6 -> 5 -> 4 -> 3: native_display, native_arclength, native_intersect retired;
     // 3 -> 4: native_nearest's curve-sampling fallback recorded as a twin at gate29;
-    // 4 -> 3: that fallback retired, Rust samples ArcCurve, PolyCurve and BrepEdge).
+    // 4 -> 3: that fallback retired, Rust samples ArcCurve, PolyCurve and BrepEdge;
+    // 3 -> 1: command-search, OBJ-reader diagnostics and osnap Near twins retired, leaving
+    // native_selection's screen static-scoring fallback as its only live entry;
+    // 1 -> 0: gate 32 osa retired that screen static-scoring fallback).
     assert_eq!(
-        adapters_seen, 3,
+        adapters_seen, 0,
         "fallback adapters exercised: {adapters_seen}"
+    );
+    // With no live fallback left, keep the rule exercised: a fallback marker added to a
+    // real adapter that no ledger entry covers must be RED.
+    let adapter = adapters()
+        .into_iter()
+        .next()
+        .expect("at least one native adapter");
+    let original = tree(BTreeMap::new())(&adapter).unwrap();
+    let revived = format!(
+        "{original}\n\ndef _revived():\n    \"\"\"Return a validated native drawing dictionary, or None for Python fallback.\"\"\"\n"
+    );
+    let read = tree(BTreeMap::from([(adapter.clone(), Some(revived))]));
+    let problems = evaluate(&base, &read, &adapters());
+    assert!(
+        problems
+            .iter()
+            .any(|p| p.starts_with(&adapter) && p.contains("Python fallback")),
+        "an uncovered fallback in {adapter} must be RED: {problems:#?}"
     );
 }
 
@@ -165,7 +186,10 @@ fn stale_twin_missing_issue_missing_evidence_are_red() {
         "is not defined",
     );
     red(
-        &|e| e["status"] = json!("retire-ready"),
+        &|e| {
+            e["status"] = json!("retire-ready");
+            e["evidence"]["mutants"] = json!([]);
+        },
         "requires evidence.mutants",
     );
     red(&|e| e["status"] = json!("done"), "is not one of");

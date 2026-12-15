@@ -28,9 +28,6 @@ def library_path() -> Path:
     if sys.platform == "win32":
         platform_name, target, name = (
             "windows-x86_64", "x86_64-pc-windows-gnu", "narwhal_selection_core.dll")
-    elif sys.platform == "darwin":
-        platform_name, target, name = (
-            "macos-unknown", "", "libnarwhal_selection_core.dylib")
     else:
         platform_name, target, name = (
             "linux-x86_64", "x86_64-unknown-linux-gnu", "libnarwhal_selection_core.so")

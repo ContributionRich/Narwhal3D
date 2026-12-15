@@ -225,11 +225,16 @@ def _embed_picture(item, model):
     return path
 
 
-def _bounds(items):
+def _bounds(items, *, framing=False):
+    """Union bounds of `items`. ``framing=True`` is for a thumbnail CAMERA only: it reads
+    each object's display box instead of the exact OCCT extrema. MEASURED: the exact
+    `tight_bbox` of the 33 solids in a 113-object file cost 6.6 s of every Save's preview,
+    on the main thread, to place a picture's camera (which is refitted to the displayed
+    vertices afterwards anyway). Geometry-facing callers keep the exact default."""
     box = None
     for item in items:
         # OCCT tight bounds, never display triangles, for analytic masters.
-        master = kernel.master_of(item.Geometry)
+        master = None if framing else kernel.master_of(item.Geometry)
         if master is not None:
             from .kernel import occt_backend
             low, high = occt_backend.tight_bbox(master)
@@ -259,7 +264,7 @@ def _thumbnail(model, path, items=None, size=(256, 256)):
     wires_only = all(isinstance(item.Geometry, r3.Curve) for item in items)
     display_points = []
     try:
-        box = _bounds(items)
+        box = _bounds(items, framing=True)
         low = Vector((box.Min.X, box.Min.Y, box.Min.Z))
         high = Vector((box.Max.X, box.Max.Y, box.Max.Z))
         centre = (low + high) * 0.5

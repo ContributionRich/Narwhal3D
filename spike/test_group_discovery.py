@@ -36,7 +36,6 @@ def _default_library() -> Path | None:
     names = {
         "win32": "narwhal_automation.dll",
         "linux": "libnarwhal_automation.so",
-        "darwin": "libnarwhal_automation.dylib",
     }
     name = names.get(sys.platform)
     if not name:

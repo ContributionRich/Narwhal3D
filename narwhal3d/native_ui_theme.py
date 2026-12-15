@@ -22,8 +22,6 @@ def _library_path() -> Path:
     name = (
         "narwhal_ui_core.dll"
         if sys.platform == "win32"
-        else "libnarwhal_ui_core.dylib"
-        if sys.platform == "darwin"
         else "libnarwhal_ui_core.so"
     )
     configured = os.environ.get("NARWHAL_UI_CORE_LIBRARY")
@@ -33,7 +31,7 @@ def _library_path() -> Path:
         raise RuntimeError("empty NARWHAL_UI_CORE_LIBRARY path")
     path = Path(configured) if configured else Path(__file__).with_name("native") / name
     if configured is None and not path.is_file():
-        system = {"win32": "windows", "darwin": "macos"}.get(sys.platform, sys.platform)
+        system = {"win32": "windows"}.get(sys.platform, sys.platform)
         raw_machine = platform.machine().lower() or _IMPORT_MACHINE
         machine = {"amd64": "x86_64", "aarch64": "arm64"}.get(raw_machine, raw_machine)
         path = (

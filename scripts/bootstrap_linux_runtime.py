@@ -20,8 +20,8 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-TOOLS = ("inkscape", "pdfinfo", "gs", "soffice", "tracedraw-cli")
-ALIASES = {"soffice": "soffice", "libreoffice": "soffice", "ghostscript": "gs"}
+TOOLS = ("tracedraw-cli",)
+ALIASES: dict[str, str] = {}
 
 
 def _root() -> Path:
@@ -88,22 +88,10 @@ def _install_payload(source: Path, executable: Path, details: dict) -> str:
     member = details.get("archive_member")
     if member:
         _extract_archive_member(source, member, executable)
-    elif details["executable"] == "inkscape" and source.suffix.lower() == ".appimage":
-        _appimage_wrapper(executable, source)
     elif source.name != executable.name:
         shutil.copy2(source, executable)
     executable.chmod(executable.stat().st_mode | stat.S_IXUSR)
     return _sha256(executable)
-
-
-def _appimage_wrapper(target: Path, payload: Path) -> None:
-    target.write_text(
-        "#!/bin/sh\nset -eu\n"
-        'BASE="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"\n'
-        f'exec "$BASE/{payload.name}" --appimage-extract-and-run "$@"\n',
-        encoding="utf-8",
-    )
-    target.chmod(target.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -180,16 +168,13 @@ def main(argv: list[str] | None = None) -> int:
             if len(expected) != 64 or any(c not in "0123456789abcdef" for c in expected):
                 raise SystemExit(f"--download for {tool} needs a 64-character SHA256")
             details = manifest["tools"][tool]
-            payload_name = details.get("archive_name") or (
-                f"{tool}.AppImage" if tool == "inkscape" else f"{tool}.artifact")
+            payload_name = details.get("archive_name") or f"{tool}.artifact"
             target = runtime / payload_name
             _download(url, target)
             if _sha256(target) != expected:
                 target.unlink()
                 raise SystemExit(f"SHA256 mismatch for downloaded {tool}; refusing to stage it")
             executable = runtime / details["executable"]
-            if tool == "inkscape":
-                target.chmod(target.stat().st_mode | stat.S_IXUSR)
             executable_digest = _install_payload(target, executable, details)
             expected_executable = details.get("executable_sha256")
             if expected_executable and executable_digest != expected_executable:

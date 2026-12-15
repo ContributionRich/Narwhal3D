@@ -160,12 +160,6 @@ def closed_parameters(points, style=DEFAULT_KNOT_STYLE):
                    style=style, closed=True, **{"style_code": st})
 
 
-def periodic_knots(params, degree=3):
-    """Full unclamped vector, including both period extensions (OURS #43)."""
-    n, p = len(params), int(degree)
-    return _helper(9, params, rows=n, degree=p, capacity=n + 2 * p)
-
-
 def cyclic_tridiagonal_solve(sub, diag, sup, rhs):
     """O(n) cyclic solve for arbitrary-width RHS, returned as tuples per row."""
     n = len(diag)
