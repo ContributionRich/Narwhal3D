@@ -153,7 +153,9 @@ struct CompactBudget {
 #ifdef NARWHAL_COMPACT_TEST
         if (interrupt_at && operations == interrupt_at) PyErr_SetInterrupt();
 #endif
-        check();
+        // Deadline/signal polling is cooperative: every 256 SDK operations is
+        // well under a millisecond apart, without a clock read and signal poll per byte run.
+        if ((operations & 255) == 0) check();
         if (++operations > compact_operations)
             throw std::runtime_error("compact observation operation limit");
     }
@@ -200,8 +202,41 @@ public:
         budget.charge_write(count);
         if (offset > budget.disk_limit || count > budget.disk_limit - offset)
             throw std::runtime_error("compact observation disk limit");
+        // Write-behind window: the SDK writes a few bytes at a time, and one pwrite per
+        // field cost ~2 s for a 17 MB archive. Writes inside or appending to the window
+        // are copied in memory; any other offset (a backpatch into flushed bytes) flushes
+        // and goes straight to the file. The final file bytes are unchanged.
+        const auto* bytes = static_cast<const unsigned char*>(data);
+        const uint64_t end = window_base + window.size();
+        if (offset >= window_base && offset <= end && offset + count <= window_base + window_limit) {
+            if (window.capacity() < window_limit) window.reserve(window_limit);  // once per spool
+            const size_t inside = static_cast<size_t>(std::min<uint64_t>(count, end - offset));
+            std::memcpy(window.data() + (offset - window_base), bytes, inside);
+            window.insert(window.end(), bytes + inside, bytes + count);   // append, no zero-fill
+            size = std::max(size, offset + count);
+            return;
+        }
+        flush();
+        if (offset == window_base && count <= window_limit) {
+            window.insert(window.end(), bytes, bytes + count);   // empty after flush
+            size = std::max(size, offset + count);
+            return;
+        }
+        raw_write(offset, bytes, count);
+        window_base = size;
+    }
+    void flush() {
+        if (window.empty()) return;
+        raw_write(window_base, window.data(), window.size());
+        window_base += window.size();
+        window.clear();
+    }
+private:
+    static constexpr size_t window_limit = 8 * 1024 * 1024;
+    std::vector<unsigned char> window;
+    uint64_t window_base = 0;
+    void raw_write(uint64_t offset, const unsigned char* p, size_t count) {
 #ifndef _WIN32
-        const auto* p = static_cast<const unsigned char*>(data);
         size_t done = 0;
         while (done < count) {
             budget.operation();
@@ -213,10 +248,13 @@ public:
         }
         size = std::max(size, offset + count);
 #else
+        (void)offset; (void)p; (void)count;
         throw std::runtime_error("compact spool unavailable");
 #endif
     }
+public:
     std::array<unsigned char, 32> hash(const RuntimeHashV1& provider) {
+        flush();
         budget.check();
 #ifndef _WIN32
         struct stat before{}, after{};

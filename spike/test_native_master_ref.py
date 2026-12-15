@@ -191,6 +191,27 @@ with tempfile.TemporaryDirectory(prefix="narwhal-ref-") as directory:
     check(kernel.recipe_ref_sha(next(iter(model.file.Objects)).Geometry) is not None,
           "after the .3dm write the live document holds refs again")
 
+    # ---- 4. a complex exact part (wavy 300-point profile, 40 waves) can be added ---
+    # MEASURED: its triangulated display proxy serializes to ~17.5 MB, past the 16 MiB
+    # NWOBS01 per-archive cap, so adding it refused. Compact NWWIT01 (the Linux default)
+    # hashes the same bytes without that cap.
+    import math
+    n, waves = 300, 40
+    pts = [((10 + 1.5 * math.sin(waves * 2 * math.pi * i / n)) * math.cos(2 * math.pi * i / n),
+            (10 + 1.5 * math.sin(waves * 2 * math.pi * i / n)) * math.sin(2 * math.pi * i / n), 0)
+           for i in range(n)]
+    wavy = bridge.extrude_curve(bridge.make_interpolated_curve(pts, closed=True), 5.0,
+                                direction=(0, 0, 1))
+    part_model = NarwhalModel()
+    try:
+        wavy_id, _ = part_model.add_object(wavy, "Wavy", 0)
+        part_model.snapshot()
+        added = part_model.file.Objects.FindId(str(wavy_id)) is not None
+        problem = None
+    except Exception as exc:  # noqa: BLE001
+        added, problem = False, f"{type(exc).__name__}: {exc}"
+    check(added, "a 40-wave extruded 300-point profile adds and snapshots", problem)
+
 print(f"{checks - len(failures)}/{checks} native_master_ref checks passed")
 if failures:
     sys.exit(1)

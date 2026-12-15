@@ -1,7 +1,8 @@
 """Qualified read-only document observation and synchronous native ownership glue.
 
 Legacy NWOBS01 limits remain the default/platform-unqualified compact contract.
-NARWHAL_COMPACT_OBSERVER=1 additionally requires a source-qualified Linux core pair;
+Compact NWWIT01 is the Linux default (see compact_requested) and requires a
+source-qualified Linux core pair;
 NWWIT01 failures never retry legacy serialization. SDK budgets are cooperative, not
 hard allocation/latency isolation. Python only admits/loads host binaries and pins
 PyCapsule/ctypes owners; Rust owns validation, witnesses, registry and Undo state.
@@ -240,12 +241,12 @@ class Observer:
             self._bind_core(library)
 
     def _bind_core(self, library):
-        """Opt-in only: pin the registry's already-loaded, source-qualified CDLL.
+        """When compact is selected (compact_requested): pin the registry's already-loaded, source-qualified CDLL.
 
         The capsule is host glue, not provenance. Admission precedes pointer access.
         SDK duplication/deadlines remain cooperative, not allocator/latency quotas.
         """
-        if os.environ.get('NARWHAL_COMPACT_OBSERVER') != '1':
+        if not compact_requested():
             return
         if self._compact_provider is not None:
             if self._compact_provider.library is not library:
@@ -322,7 +323,7 @@ class Observer:
         # The local owner pins CDLL, native pointers, table and capsule name even
         # if a host callback retires the observer during this synchronous call.
         provider = self._compact_provider
-        if provider is None and os.environ.get('NARWHAL_COMPACT_OBSERVER') == '1':
+        if provider is None and compact_requested():
             raise ObservationUnavailable('compact requested but core not admitted')
         if provider is not None:
             data = self._module.observe_compact(file, provider.capsule)
@@ -336,6 +337,20 @@ class Observer:
             raise ObservationUnavailable('malformed native observation reply')
         # Structural/UUID/archive-field validation belongs to the Rust decoder.
         return data
+
+
+def compact_requested() -> bool:
+    """Compact NWWIT01 is the DEFAULT witness transport on Linux x86_64: SHA256 over the
+    same canonical bytes as NWOBS01 (identical normalised witness), no 16 MiB per-object
+    archive cap and O(rows) output. Windows keeps NWOBS01 and its caps (its spool is not
+    qualified). The opt-in document mirror consumes NWOBS01 witnesses, so selecting it
+    selects legacy explicitly. NARWHAL_COMPACT_OBSERVER=0/1 is an explicit override.
+    A Linux default without a source-qualified proof refuses loudly (bind_core/observe);
+    it never falls back to legacy."""
+    explicit = os.environ.get('NARWHAL_COMPACT_OBSERVER')
+    if explicit is not None:
+        return explicit == '1'
+    return _platform_tag() == 'linux-x86_64' and not os.environ.get('NARWHAL_DOCUMENT_MIRROR')
 
 
 def compact_sources(root):
