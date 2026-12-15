@@ -633,7 +633,7 @@ class CustomUnitsAndLayerStateHostTests(unittest.TestCase):
         # Start in Meters with a 201.168 m line (1 furlong) and a 10 x 20 x 30 m box.
         ctx.model.set_unit_system("Meters", scale=False)
         ctx.model.add_object(self.bridge.make_line((0, 0, 0), (201.168, 0, 0)), "L1")
-        ctx.model.add_object(self.bridge.make_box((0, 0, 0), (10, 20, 30)), "B1")
+        ctx.model.add_object(self.bridge.make_box((0, 0, 0), (10, 20, 0), 30), "B1")
         ctx.undo.clear()
 
         # Invalid custom scales and names refuse explicitly without mutating the document or undo
