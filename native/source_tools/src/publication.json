@@ -1778,6 +1778,7 @@
       "native/source_tools/src/python_sdk.rs",
       "native/source_tools/src/selection_core.rs",
       "native/source_tools/tests/selection_core.rs",
+      "native/source_tools/tests/selection_core_literals.rs",
       "native/source_tools/src/source_sets.rs",
       "native/source_tools/src/strict_json.rs",
       "native/source_tools/tests/contracts.rs",
