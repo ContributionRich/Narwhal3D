@@ -185,6 +185,24 @@ fn validate_payload_before_staging(
     Ok(())
 }
 
+/// The staged runtime must be launchable: `fs::write` creates files 0644 under the usual
+/// umask, so the runtime binary is explicitly made executable (owner/group/other x).
+#[cfg(unix)]
+fn set_executable(path: &Path) -> Result<(), PackagingError> {
+    use std::os::unix::fs::PermissionsExt;
+    let mut perms = fs::metadata(path)
+        .map_err(|e| PackagingError::Io(format!("cannot stat staged runtime binary: {e}")))?
+        .permissions();
+    perms.set_mode(perms.mode() | 0o755);
+    fs::set_permissions(path, perms)
+        .map_err(|e| PackagingError::Io(format!("cannot mark runtime binary executable: {e}")))
+}
+
+#[cfg(not(unix))]
+fn set_executable(_path: &Path) -> Result<(), PackagingError> {
+    Ok(())
+}
+
 fn stage_payload(
     staging_dir: &Path,
     payload: &CandidatePayload<'_>,
@@ -200,8 +218,10 @@ fn stage_payload(
     fs::create_dir_all(&bin_dir)
         .map_err(|e| PackagingError::Io(format!("cannot create staging bin dir: {e}")))?;
 
-    fs::write(bin_dir.join("blender"), payload.runtime_binary)
+    let bin_path = bin_dir.join("blender");
+    fs::write(&bin_path, payload.runtime_binary)
         .map_err(|e| PackagingError::Io(format!("cannot stage runtime binary: {e}")))?;
+    set_executable(&bin_path)?;
     fs::write(
         staging_dir.join(RUNTIME_PROVENANCE_FILE),
         payload.record.to_canonical_json().as_bytes(),
@@ -305,7 +325,18 @@ pub fn qualify_installed_candidate(
             "installed current/ directory is absent".into(),
         ));
     }
-    verify_tree_no_symlinks(&current)?;
+    qualify_tree(&current, &state_version, expected)
+}
+
+/// Smoke-qualify one installed tree against the expected identity and the version the
+/// install state records for it. Used for committed installs and, before the backup is
+/// discarded, for a freshly promoted upgrade.
+fn qualify_tree(
+    current: &Path,
+    state_version: &str,
+    expected: &ExpectedIdentity,
+) -> Result<SmokeReport, PackagingError> {
+    verify_tree_no_symlinks(current)?;
 
     for &dev_marker in &FORBIDDEN_DEV_MARKERS {
         if current.join(dev_marker).exists() {
@@ -409,6 +440,19 @@ pub fn upgrade_candidate(
     payload: &CandidatePayload<'_>,
     expected: &ExpectedIdentity,
 ) -> Result<UpgradeReceipt, PackagingError> {
+    upgrade_candidate_with_hook(root, payload, expected, |_| {})
+}
+
+/// `upgrade_candidate` with a hook that runs on the promoted tree before qualification.
+/// Production passes a no-op; tests use it to make post-promotion qualification fail and
+/// prove the previous install is restored from `.backup`.
+#[doc(hidden)]
+pub fn upgrade_candidate_with_hook(
+    root: &Path,
+    payload: &CandidatePayload<'_>,
+    expected: &ExpectedIdentity,
+    after_promote: impl FnOnce(&Path),
+) -> Result<UpgradeReceipt, PackagingError> {
     ensure_not_symlink(root, "install root")?;
     let current = root.join(CURRENT_DIR);
     let staging = root.join(STAGING_DIR);
@@ -458,17 +502,29 @@ pub fn upgrade_candidate(
             "cannot promote staged upgrade: {e}"
         )));
     }
+    after_promote(&current);
 
-    // Remove backup and commit state only after promotion succeeded.
+    // Qualify the promoted tree while `.backup` still holds the previous install. On
+    // failure the previous install is restored and stays committed.
+    if let Err(err) = qualify_tree(&current, &payload.record.candidate_version, expected) {
+        let _ = fs::rename(&current, &staging);
+        if let Err(e) = fs::rename(&backup, &current) {
+            return Err(PackagingError::Io(format!(
+                "upgrade failed qualification ({err}) and the previous install could not be restored: {e}"
+            )));
+        }
+        let _ = fs::remove_dir_all(&staging);
+        write_install_state(root, "committed", &previous_version)?;
+        return Err(err);
+    }
+
+    // Discard the backup and commit state only after the new tree qualified.
+    write_install_state(root, "committed", &payload.record.candidate_version)?;
     if let Err(e) = fs::remove_dir_all(&backup) {
         return Err(PackagingError::Io(format!(
-            "upgrade promoted but failed to remove backup directory: {e}"
+            "upgrade qualified but failed to remove backup directory: {e}"
         )));
     }
-    write_install_state(root, "committed", &payload.record.candidate_version)?;
-
-    // Post-upgrade self-qualification.
-    qualify_installed_candidate(root, expected)?;
 
     Ok(UpgradeReceipt {
         previous_version,

@@ -11,7 +11,8 @@ use narwhal_runtime_packaging::canonical::parse_json_object;
 use narwhal_runtime_packaging::host_core_abi_handshake;
 use narwhal_runtime_packaging::install::{
     install_candidate, qualify_installed_candidate, uninstall_candidate, upgrade_candidate,
-    CandidatePayload, INSTALL_STATE_FILE, RUNTIME_PROVENANCE_FILE, SDK_MARKER_FILE,
+    upgrade_candidate_with_hook, CandidatePayload, INSTALL_STATE_FILE, RUNTIME_PROVENANCE_FILE,
+    SDK_MARKER_FILE,
 };
 use narwhal_runtime_packaging::provenance::{
     compute_patch_provenance, load_snapshot_sdk_pins, verify_header_symbol_manifest, BuildRecord,
@@ -591,4 +592,128 @@ fn cli_verify_source_succeeds_against_live_repo() {
     assert!(stdout.contains("patch_inputs=46"));
     assert!(stdout.contains("symbols=51"));
     assert!(stdout.contains("abi=1"));
+}
+
+#[cfg(unix)]
+#[test]
+fn staged_runtime_binary_is_executable_after_install_and_upgrade() {
+    use std::os::unix::fs::PermissionsExt;
+    let repo = repo_root();
+    let prov = compute_patch_provenance(&repo).expect("patch provenance");
+    let scratch = TempDir::new("exec-bits");
+    let root = scratch.path().join("candidate");
+    let mode = |root: &Path| {
+        fs::metadata(root.join("current/bin/blender"))
+            .expect("installed binary")
+            .permissions()
+            .mode()
+    };
+
+    let (bin1, sdk1, expected1, record1) = make_fixture(
+        "0.4.16-pilot.1",
+        &"6".repeat(40),
+        1_760_000_030,
+        &prov.aggregate_sha256,
+    );
+    install_candidate(
+        &root,
+        &CandidatePayload {
+            record: record1,
+            runtime_binary: &bin1,
+            snapshot_sdk_module: &sdk1,
+        },
+        &expected1,
+    )
+    .expect("install v1");
+    assert_eq!(
+        mode(&root) & 0o111,
+        0o111,
+        "installed runtime must be executable"
+    );
+
+    let (bin2, sdk2, expected2, record2) = make_fixture(
+        "0.4.16-pilot.2",
+        &"7".repeat(40),
+        1_760_000_031,
+        &prov.aggregate_sha256,
+    );
+    upgrade_candidate(
+        &root,
+        &CandidatePayload {
+            record: record2,
+            runtime_binary: &bin2,
+            snapshot_sdk_module: &sdk2,
+        },
+        &expected2,
+    )
+    .expect("upgrade to v2");
+    assert_eq!(
+        mode(&root) & 0o111,
+        0o111,
+        "upgraded runtime must be executable"
+    );
+}
+
+#[test]
+fn upgrade_that_fails_qualification_restores_previous_install_from_backup() {
+    let repo = repo_root();
+    let prov = compute_patch_provenance(&repo).expect("patch provenance");
+    let scratch = TempDir::new("upgrade-rollback");
+    let root = scratch.path().join("candidate");
+
+    let (bin1, sdk1, expected1, record1) = make_fixture(
+        "0.4.16-pilot.1",
+        &"8".repeat(40),
+        1_760_000_040,
+        &prov.aggregate_sha256,
+    );
+    install_candidate(
+        &root,
+        &CandidatePayload {
+            record: record1,
+            runtime_binary: &bin1,
+            snapshot_sdk_module: &sdk1,
+        },
+        &expected1,
+    )
+    .expect("install v1");
+    let v1_binary = fs::read(root.join("current/bin/blender")).expect("v1 binary");
+
+    // A valid v2 payload whose promoted tree then fails qualification (a forbidden
+    // development marker appears in it), which payload validation cannot see.
+    let (bin2, sdk2, expected2, record2) = make_fixture(
+        "0.4.16-pilot.2",
+        &"9".repeat(40),
+        1_760_000_041,
+        &prov.aggregate_sha256,
+    );
+    let result = upgrade_candidate_with_hook(
+        &root,
+        &CandidatePayload {
+            record: record2,
+            runtime_binary: &bin2,
+            snapshot_sdk_module: &sdk2,
+        },
+        &expected2,
+        |current| fs::write(current.join(FORBIDDEN_DEV_MARKERS[0]), b"{}").expect("marker"),
+    );
+    assert!(
+        matches!(result, Err(PackagingError::IncompatibleArtifact(_))),
+        "{result:?}"
+    );
+
+    assert!(
+        !root.join(".backup").exists(),
+        "backup must be restored, not left behind"
+    );
+    assert!(
+        !root.join(".staging").exists(),
+        "failed tree must be cleaned up"
+    );
+    assert_eq!(
+        fs::read(root.join("current/bin/blender")).expect("restored binary"),
+        v1_binary
+    );
+    let report = qualify_installed_candidate(&root, &expected1).expect("v1 must be restored");
+    assert_eq!(report.candidate_version, "0.4.16-pilot.1");
 }
