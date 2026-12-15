@@ -18,10 +18,10 @@ production path (`ui.move_control_points` inside the drag's Undo record, as
 `_cp_drag_begin` opens it). MEASURED: a 12000-pole profile took ~4 min per solid, which
 is why an earlier version of this fixture ran past a 900 s harness timeout.
 
-Budgets are OURS. GOAL: first move <= 150 ms (one frame-scale hitch, not a freeze). The
-guard is 250 ms: MEASURED 190-212 ms with native_master_ref + compact NWWIT01, all of it three
-observe passes serializing triangulated display proxies (the compact proxy form is the planned
-route to the goal). Later moves <= 40 ms. MEASURED before any of this: ~575 ms headless.
+Budgets are OURS: first move <= 150 ms (one frame-scale hitch, not a freeze); later moves
+<= 40 ms. MEASURED: ~575 ms before native_master_ref; 62 ms with it, compact NWWIT01 and EXACT
+document proxies (the openNURBS brep_writer helper, mandatory in gate runs). Without the helper
+every solid is a triangulated proxy (190-212 ms), so the fixture asserts its proxies are exact.
 
 Python is required: it drives Blender, rhino3dm and the qualified observer the way the app
 does. No geometry is computed here beyond building the exact OCCT fixture.
@@ -43,7 +43,7 @@ from narwhal3d.kernel import occt_backend as occt  # noqa: E402
 from narwhal3d.model import NarwhalModel  # noqa: E402
 from narwhal3d.state import app_state  # noqa: E402
 
-FIRST_MOVE_BUDGET_MS = 250.0     # OURS: regression guard; the goal is 150 ms (see docstring)
+FIRST_MOVE_BUDGET_MS = 150.0     # OURS (MEASURED 62 ms with exact proxies)
 LATER_MOVE_BUDGET_MS = 40.0      # OURS
 OWNER_WITNESS_BYTES = 8_026_889       # MEASURED: 0160.3dm serialized, with native_master_ref
 failures = []
@@ -104,6 +104,9 @@ while witness_bytes(model) < OWNER_WITNESS_BYTES:
     count += 1
 total = witness_bytes(model)
 check(total >= OWNER_WITNESS_BYTES, "the document serializes at least the reported file's bytes", total)
+forms = {o.Geometry.GetUserString(kernel.DOCUMENT_FORM_KEY) for o in model.file.Objects}
+check(forms == {"exact"}, "every fixture solid's document proxy is the exact polysurface, not triangles",
+      sorted(map(str, forms)))
 recipe_chars = sum(len(o.Geometry.GetUserString(kernel.RECIPE_KEY) or "")
                    for o in model.file.Objects)
 check(recipe_chars < 4096 * count,
