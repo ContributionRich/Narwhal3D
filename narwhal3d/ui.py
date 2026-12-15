@@ -9585,6 +9585,22 @@ def _command_hover(cmd, mouse_x, mouse_y, alt=False, shift=False):
 _last_hover = [None]
 
 
+def _inspect_hover(cmd, mouse_x, mouse_y):
+    """`Dir`'s single-object inspection: the cursor's point ON the inspected object
+    (`object_pick_location`, a location only) becomes the preview cursor, and the command
+    draws the direction there. True while such a command is hovering."""
+    getter = getattr(cmd, "inspect_target", None)
+    name = getter() if callable(getter) else None
+    if not name:
+        return False
+    area, sp, region = _view3d_under_mouse(mouse_x, mouse_y)
+    pt = (object_pick_location(area, sp, region, mouse_x - region.x, mouse_y - region.y, name)
+          if region is not None else None)
+    if set_preview_cursor(pt, _pane_key(area) if (area and pt is not None) else None):
+        _tag_redraw_viewports()
+    return True
+
+
 def _wants_point(cmd) -> bool:
     """True if a viewport CLICK can answer the command's current prompt.
 
@@ -10537,6 +10553,8 @@ class NARWHAL_OT_command_input(Operator):
             if cmd is not None and _wants_point(cmd):
                 _command_hover(cmd, event.mouse_x, event.mouse_y, alt=event.alt,
                                shift=event.shift)
+            elif _inspect_hover(cmd, event.mouse_x, event.mouse_y):
+                pass
             else:
                 if clear_active_snap():
                     _tag_redraw_viewports()

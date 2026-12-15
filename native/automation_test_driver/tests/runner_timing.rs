@@ -359,8 +359,10 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and g33-compactpkg: + compact observer packaged admission / stray-source closure suite.
 // and g33-export: + four exact-producer in-session export suites.
 // and g33-cmds: + nine bug-hunt command repro suites in PURE_SUITES.
+// and g33-adopt: + sub-tolerance edge adoption suite.
+// and g33-dir: + Dir display suite (PURE_SUITES) and Dir live GUI suite (BH-0024).
 const REVIEWED_DISPATCH_SHA: &str =
-    "79da0f711811ea5b651582717e766cb629d912da6b5eb3a3ddaaedbebb46b1c1";
+    "24af49d19db5f7b87d1258290dbeed155a1975a1727850fcc94d3f20ed9d8bff";
 // g32-rect: + Rectangle (#415/#320) Blender host suite with EdgeMidpoint/AroundCurve native.
 // g32-prupd: + native Line UI-state suite (#620/#219).
 // g32-perf: + save-after-open reuse, save preview framing, drag redraw scope suites,
@@ -370,7 +372,12 @@ const REVIEWED_DISPATCH_SHA: &str =
 // g33-export: + four exact-producer in-session export suites.
 // g33-cmds: + nine bug-hunt command repro suites (BH-0006..0013, BH-0019).
 // g33-adopt: + sub-tolerance edge adoption suite.
-const REVIEWED_ADDITIONS: [&str; 144] = [
+// g33-dir: + Dir display and Dir live GUI suites (BH-0024).
+const REVIEWED_ADDITIONS: [&str; 146] = [
+    r#"    spike/test_dir_display.py
+"#,
+    r#"    run "Dir arrows, click flip and hover live" "$PYTHON" -B spike/test_dir_gui.py --launch
+"#,
     r#"run "Rust CAD boundary-wire patcher compilation" rustc +1.95.0 --edition=2024 --test \
     blender_patches/boundary_wire_patcher.rs -o "$HOST_CORE_TEST_DIR/boundary-patcher"
 "#,
