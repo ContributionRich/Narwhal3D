@@ -529,7 +529,7 @@ def main():
                 (output / f"{object_id}.brep").write_bytes(canonical)
                 if result.get("identity"):
                     identity_ids.append(object_id)
-                if result.get("legacy"):
+                if result.get("missing_form"):
                     if proxy.SetUserString(kernel.DOCUMENT_FORM_KEY, "exact") is False:
                         fail(f"master {object_id} proxy form cannot be canonicalized")
                 adopt_facts(result.get("facts"))
@@ -736,7 +736,7 @@ def main():
                 record_facts, bool(recipe_identity and not snapshot_identity))
             if shard is not None:
                 outcomes[object_id] = {"identity": bool(recipe_identity and not snapshot_identity),
-                                       "legacy": legacy_missing_form, "facts": record_facts}
+                                       "missing_form": legacy_missing_form, "facts": record_facts}
         except _RecordFailure as exc:
             # Save-time collection only: keep checking the remaining objects so the
             # parent can repair every refused object before ONE re-validation.
