@@ -289,13 +289,40 @@ fn catenary_unit(v: V3) -> Result<V3, CatenaryReason> {
     Ok(v.scale(1.0 / length))
 }
 
-fn catenary_value(a: f64, half: f64) -> f64 {
+pub(crate) fn catenary_value(a: f64, half: f64) -> f64 {
     let z = half / a;
     if z > 700.0 {
         f64::INFINITY
     } else {
         a * (z.cosh() - 1.0)
     }
+}
+
+pub(crate) fn solve_symmetric_catenary_parameter(half: f64, sag: f64) -> Option<f64> {
+    if !half.is_finite() || !sag.is_finite() || half <= 0.0 || sag <= 0.0 {
+        return None;
+    }
+    let mut low = half / 700.0;
+    let mut high = half.max(sag);
+    while catenary_value(high, half) > sag {
+        high *= 2.0;
+        if !high.is_finite() {
+            return None;
+        }
+    }
+    for _ in 0..100 {
+        let mid = (low + high) * 0.5;
+        if catenary_value(mid, half) > sag {
+            low = mid;
+        } else {
+            high = mid;
+        }
+    }
+    let a = (low + high) * 0.5;
+    if !a.is_finite() || a <= 0.0 {
+        return None;
+    }
+    Some(a)
 }
 
 fn catenary_plan(
@@ -346,26 +373,7 @@ fn catenary_plan(
         return Err(CatenaryReason::Through);
     }
     let half = length * 0.5;
-    let mut low = half / 700.0;
-    let mut high = half.max(sag);
-    while catenary_value(high, half) > sag {
-        high *= 2.0;
-        if !high.is_finite() {
-            return Err(CatenaryReason::Arithmetic);
-        }
-    }
-    for _ in 0..100 {
-        let mid = (low + high) * 0.5;
-        if catenary_value(mid, half) > sag {
-            low = mid;
-        } else {
-            high = mid;
-        }
-    }
-    let a = (low + high) * 0.5;
-    if !a.is_finite() || a <= 0.0 {
-        return Err(CatenaryReason::Arithmetic);
-    }
+    let a = solve_symmetric_catenary_parameter(half, sag).ok_or(CatenaryReason::Arithmetic)?;
     let resolved_sag = catenary_value(a, half);
     // A fixed bisection budget must not report success after huge finite inputs
     // lose the requested sag to cancellation or an unresolved bracket.

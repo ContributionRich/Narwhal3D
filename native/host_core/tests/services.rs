@@ -1,5 +1,9 @@
 use narwhal_host_core::{scheduler::*, services::*, *};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{
+    atomic::{AtomicUsize, Ordering},
+    Mutex,
+};
+static SERIAL: Mutex<()> = Mutex::new(());
 static CALLS: AtomicUsize = AtomicUsize::new(0);
 struct Context {
     session: SessionHandle,
@@ -49,6 +53,7 @@ fn session() -> SessionHandle {
 }
 #[test]
 fn typed_scopes_coalescing_failure_reentry_and_close() {
+    let _serial = SERIAL.lock().unwrap_or_else(|p| p.into_inner());
     let h = session();
     let other = session();
     let generic = nh_object_create(h).handle;
@@ -172,5 +177,46 @@ fn typed_scopes_coalescing_failure_reentry_and_close() {
         assert_eq!(nh_document_create(h).status, OK);
     }
     assert_eq!(nh_document_create(h).status, CAPACITY);
+    assert_eq!(nh_session_destroy(h), OK);
+}
+
+#[test]
+fn multi_window_document_cascade_and_closed_session_refusals() {
+    let _serial = SERIAL.lock().unwrap_or_else(|p| p.into_inner());
+    static SIBLING_CALLS: AtomicUsize = AtomicUsize::new(0);
+    unsafe extern "C" fn count_redraw(_: usize, _: WindowHandle) -> i32 {
+        SIBLING_CALLS.fetch_add(1, Ordering::SeqCst);
+        OK
+    }
+
+    let h = session();
+    let doc = nh_document_create(h);
+    assert_eq!(doc.status, OK);
+    let w1 = nh_window_create(h, doc.handle);
+    let w2 = nh_window_create(h, doc.handle);
+    assert_eq!((w1.status, w2.status), (OK, OK));
+    assert_eq!(nh_redraw_request(h, w1.handle), OK);
+    assert_eq!(nh_redraw_request(h, w2.handle), OK);
+
+    // Invalidating one window leaves sibling window and its pending redraw intact.
+    assert_eq!(nh_window_invalidate(h, w1.handle), OK);
+    assert_eq!(nh_redraw_request(h, w1.handle), STALE);
+    let r2 = unsafe { nh_redraw_dispatch(h, w2.handle, Some(count_redraw), 0) };
+    assert_eq!((r2.status, r2.delivered), (OK, 1));
+    assert_eq!(SIBLING_CALLS.load(Ordering::SeqCst), 1);
+
+    // Closing the session clears pending redraws and refuses new window creation on live doc.
+    assert_eq!(nh_redraw_request(h, w2.handle), OK);
+    assert_eq!(nh_tasks_close(h), OK);
+    assert_eq!(nh_window_create(h, doc.handle).status, CLOSED);
+    assert_eq!(
+        unsafe { nh_redraw_dispatch(h, w2.handle, Some(count_redraw), 0) }.status,
+        CLOSED
+    );
+    // Document invalidation still succeeds on a closed session and cascades to w2.
+    assert_eq!(nh_document_invalidate(h, doc.handle), OK);
+    assert_eq!(nh_window_create(h, doc.handle).status, STALE);
+    assert_eq!(nh_window_invalidate(h, w2.handle), STALE);
+    assert_eq!(SIBLING_CALLS.load(Ordering::SeqCst), 1);
     assert_eq!(nh_session_destroy(h), OK);
 }

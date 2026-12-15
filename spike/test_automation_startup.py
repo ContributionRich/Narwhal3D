@@ -36,7 +36,7 @@ BOOT = ROOT / "launch/bootstrap.py"
 TOOLS = {"narwhal.application_info", "narwhal.document_summary",
          "narwhal.selection_summary", "narwhal.object_summary", "narwhal.objects",
          "narwhal.layers", "narwhal.groups", "narwhal.workspace",
-         "narwhal.components", "narwhal.operations"}
+         "narwhal.components", "narwhal.operations", "narwhal.capabilities"}
 LEGACY = "2025-11-25"
 MODERN = "2026-07-28"
 VERSION_KEY = "io.modelcontextprotocol/protocolVersion"

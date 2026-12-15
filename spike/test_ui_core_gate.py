@@ -25,37 +25,170 @@ SOURCE = SCRIPT.read_text()
 sys.path.insert(0, str(ROOT / 'scripts'))
 from test_release_ui_core import add_transcript_fixture, add_content_fixture
 
-EXPORTS = ('narwhal_editor_abi', 'narwhal_editor_close', 'narwhal_editor_edit', 'narwhal_editor_read',
-           'narwhal_popup_abi', 'narwhal_popup_apply', 'narwhal_popup_destroy', 'narwhal_popup_guards',
-           'narwhal_popup_hit', 'narwhal_popup_panel', 'narwhal_popup_rows',
-           'narwhal_transcript_abi', 'narwhal_transcript_apply', 'narwhal_transcript_capabilities',
-           'narwhal_transcript_close', 'narwhal_transcript_read', 'narwhal_transcript_release',
-           'narwhal_transcript_stats',
-           'narwhal_ui_cmdbar_abi', 'narwhal_ui_cmdbar_apply',
-           'narwhal_ui_cmdbar_hit', 'narwhal_ui_cmdbar_read',
-           'narwhal_ui_color_convert',
-           'narwhal_ui_completion_abi', 'narwhal_ui_completion_apply',
-           'narwhal_ui_completion_hit', 'narwhal_ui_completion_read',
-           'narwhal_ui_content_abi', 'narwhal_ui_content_read',
-           'narwhal_ui_curve_pass_abi', 'narwhal_ui_curve_pass_call',
-           'narwhal_ui_curve_pass_create', 'narwhal_ui_curve_pass_destroy',
-           'narwhal_ui_draw_list_abi', 'narwhal_ui_draw_list_begin', 'narwhal_ui_draw_list_blend', 'narwhal_ui_draw_list_clip_pop',
-           'narwhal_ui_draw_list_clip_push', 'narwhal_ui_draw_list_discard', 'narwhal_ui_draw_list_finish', 'narwhal_ui_draw_list_image',
-           'narwhal_ui_draw_list_line_width', 'narwhal_ui_draw_list_lines', 'narwhal_ui_draw_list_projected', 'narwhal_ui_draw_list_rect', 'narwhal_ui_draw_list_text', 'narwhal_ui_draw_list_text_clip', 'narwhal_ui_draw_list_text_raw',
-           'narwhal_ui_draw_list_tris', 'narwhal_ui_draw_list_validate',
-           'narwhal_ui_glyph_abi', 'narwhal_ui_glyph_batch', 'narwhal_ui_glyph_bounds',
-           'narwhal_ui_grid_render_abi', 'narwhal_ui_grid_render_parameters',
-           'narwhal_ui_keymap_policy_abi', 'narwhal_ui_keymap_policy_eval_v1',
-           'narwhal_ui_keymap_policy_tables_v1',
-           'narwhal_ui_modal_abi', 'narwhal_ui_modal_guard', 'narwhal_ui_modal_plan',
-           'narwhal_ui_route_abi', 'narwhal_ui_route_console',
-           'narwhal_ui_scale_compute',
-           'narwhal_ui_text_caret_xy', 'narwhal_ui_text_index_at', 'narwhal_ui_text_layout_abi',
-           'narwhal_ui_text_metrics_create', 'narwhal_ui_text_metrics_destroy',
-           'narwhal_ui_text_metrics_set_epoch', 'narwhal_ui_text_metrics_stats',
-           'narwhal_ui_text_selection_rects', 'narwhal_ui_text_wrap_spans',
-           'narwhal_ui_theme_abi', 'narwhal_ui_theme_query')
-
+EXPORTS = ('narwhal_editor_abi',
+ 'narwhal_editor_close',
+ 'narwhal_editor_edit',
+ 'narwhal_editor_read',
+ 'narwhal_popup_abi',
+ 'narwhal_popup_apply',
+ 'narwhal_popup_destroy',
+ 'narwhal_popup_guards',
+ 'narwhal_popup_hit',
+ 'narwhal_popup_panel',
+ 'narwhal_popup_rows',
+ 'narwhal_transcript_abi',
+ 'narwhal_transcript_apply',
+ 'narwhal_transcript_capabilities',
+ 'narwhal_transcript_close',
+ 'narwhal_transcript_read',
+ 'narwhal_transcript_release',
+ 'narwhal_transcript_stats',
+ 'narwhal_ui_ai_panel_abi',
+ 'narwhal_ui_ai_panel_anchored_offset_v1',
+ 'narwhal_ui_ai_panel_chrome_v1',
+ 'narwhal_ui_ai_panel_click_v1',
+ 'narwhal_ui_ai_panel_review_event_v1',
+ 'narwhal_ui_ai_panel_tables_v1',
+ 'narwhal_ui_ai_panel_transcript_event_v1',
+ 'narwhal_ui_ai_panel_transcript_layout_v1',
+ 'narwhal_ui_ai_panel_transcript_view_v1',
+ 'narwhal_ui_click_policy_v1',
+ 'narwhal_ui_cmdbar_abi',
+ 'narwhal_ui_cmdbar_apply',
+ 'narwhal_ui_cmdbar_hit',
+ 'narwhal_ui_cmdbar_read',
+ 'narwhal_ui_color_convert',
+ 'narwhal_ui_completion_abi',
+ 'narwhal_ui_completion_apply',
+ 'narwhal_ui_completion_hit',
+ 'narwhal_ui_completion_read',
+ 'narwhal_ui_content_abi',
+ 'narwhal_ui_content_read',
+ 'narwhal_ui_curve_pass_abi',
+ 'narwhal_ui_curve_pass_call',
+ 'narwhal_ui_curve_pass_create',
+ 'narwhal_ui_curve_pass_destroy',
+ 'narwhal_ui_draw_list_abi',
+ 'narwhal_ui_draw_list_begin',
+ 'narwhal_ui_draw_list_blend',
+ 'narwhal_ui_draw_list_clip_pop',
+ 'narwhal_ui_draw_list_clip_push',
+ 'narwhal_ui_draw_list_discard',
+ 'narwhal_ui_draw_list_finish',
+ 'narwhal_ui_draw_list_image',
+ 'narwhal_ui_draw_list_line_width',
+ 'narwhal_ui_draw_list_lines',
+ 'narwhal_ui_draw_list_projected',
+ 'narwhal_ui_draw_list_rect',
+ 'narwhal_ui_draw_list_text',
+ 'narwhal_ui_draw_list_text_clip',
+ 'narwhal_ui_draw_list_text_raw',
+ 'narwhal_ui_draw_list_tris',
+ 'narwhal_ui_draw_list_validate',
+ 'narwhal_ui_glyph_abi',
+ 'narwhal_ui_glyph_batch',
+ 'narwhal_ui_glyph_bounds',
+ 'narwhal_ui_grid_render_abi',
+ 'narwhal_ui_grid_render_parameters',
+ 'narwhal_ui_grid_settings_abi',
+ 'narwhal_ui_grid_settings_call',
+ 'narwhal_ui_grid_settings_create',
+ 'narwhal_ui_grid_settings_destroy',
+ 'narwhal_ui_grip_visibility_abi',
+ 'narwhal_ui_grip_visibility_create',
+ 'narwhal_ui_grip_visibility_destroy',
+ 'narwhal_ui_grip_visibility_update',
+ 'narwhal_ui_group_candidates_v1',
+ 'narwhal_ui_hover_highlight_abi',
+ 'narwhal_ui_hover_highlight_snapshot',
+ 'narwhal_ui_keymap_policy_abi',
+ 'narwhal_ui_keymap_policy_eval_v1',
+ 'narwhal_ui_keymap_policy_tables_v1',
+ 'narwhal_ui_layers_panel_abi',
+ 'narwhal_ui_layers_panel_filter',
+ 'narwhal_ui_layers_panel_hit',
+ 'narwhal_ui_layers_panel_interact',
+ 'narwhal_ui_layers_panel_layout',
+ 'narwhal_ui_library_panel_abi',
+ 'narwhal_ui_library_panel_call',
+ 'narwhal_ui_library_panel_create',
+ 'narwhal_ui_library_panel_destroy',
+ 'narwhal_ui_modal_abi',
+ 'narwhal_ui_modal_guard',
+ 'narwhal_ui_modal_plan',
+ 'narwhal_ui_nav_abi',
+ 'narwhal_ui_nav_is_competitor',
+ 'narwhal_ui_nav_map',
+ 'narwhal_ui_nav_mmb_message',
+ 'narwhal_ui_nav_rmb_step',
+ 'narwhal_ui_nav_tables',
+ 'narwhal_ui_object_properties_abi',
+ 'narwhal_ui_object_properties_call',
+ 'narwhal_ui_orbit_pivot_abi',
+ 'narwhal_ui_orbit_pivot_resolve',
+ 'narwhal_ui_orbit_pivot_step',
+ 'narwhal_ui_picture_ghost_abi',
+ 'narwhal_ui_picture_ghost_layout',
+ 'narwhal_ui_pointer_abi',
+ 'narwhal_ui_pointer_plan',
+ 'narwhal_ui_popup_paint_abi',
+ 'narwhal_ui_popup_paint_snapshot',
+ 'narwhal_ui_popup_rect_intersect',
+ 'narwhal_ui_popup_region_rect',
+ 'narwhal_ui_preview_pass_abi',
+ 'narwhal_ui_preview_pass_build',
+ 'narwhal_ui_preview_pass_color',
+ 'narwhal_ui_rebuild_popup_abi',
+ 'narwhal_ui_rebuild_popup_call',
+ 'narwhal_ui_rebuild_popup_create',
+ 'narwhal_ui_rebuild_popup_destroy',
+ 'narwhal_ui_report_panel_abi',
+ 'narwhal_ui_report_panel_chip_rows_v1',
+ 'narwhal_ui_report_panel_interact_v1',
+ 'narwhal_ui_report_panel_layout_v1',
+ 'narwhal_ui_report_panel_text_op_v1',
+ 'narwhal_ui_route_abi',
+ 'narwhal_ui_route_console',
+ 'narwhal_ui_scale_compute',
+ 'narwhal_ui_selection_drag_eval_v1',
+ 'narwhal_ui_selection_gesture_abi',
+ 'narwhal_ui_sidebar_layout_abi',
+ 'narwhal_ui_sidebar_layout_query',
+ 'narwhal_ui_snap_marker_abi',
+ 'narwhal_ui_snap_marker_build',
+ 'narwhal_ui_statusbar_abi',
+ 'narwhal_ui_statusbar_eval',
+ 'narwhal_ui_sweep_marker_abi',
+ 'narwhal_ui_sweep_marker_create',
+ 'narwhal_ui_sweep_marker_destroy',
+ 'narwhal_ui_sweep_marker_hit',
+ 'narwhal_ui_sweep_marker_snapshot',
+ 'narwhal_ui_text_caret_xy',
+ 'narwhal_ui_text_index_at',
+ 'narwhal_ui_text_layout_abi',
+ 'narwhal_ui_text_metrics_create',
+ 'narwhal_ui_text_metrics_destroy',
+ 'narwhal_ui_text_metrics_set_epoch',
+ 'narwhal_ui_text_metrics_stats',
+ 'narwhal_ui_text_selection_rects',
+ 'narwhal_ui_text_wrap_spans',
+ 'narwhal_ui_theme_abi',
+ 'narwhal_ui_theme_query',
+ 'narwhal_ui_toolbar_abi',
+ 'narwhal_ui_toolbar_apply',
+ 'narwhal_ui_toolbar_hit',
+ 'narwhal_ui_toolbar_query',
+ 'narwhal_ui_toolbar_read',
+ 'narwhal_ui_trim_drag_plan_v1',
+ 'narwhal_ui_trim_excluded_v1',
+ 'narwhal_ui_view_math',
+ 'narwhal_ui_view_scene_extent',
+ 'narwhal_ui_viewport_chrome_abi',
+ 'narwhal_ui_viewport_chrome_apply',
+ 'narwhal_ui_viewport_chrome_cycle_tab',
+ 'narwhal_ui_viewport_chrome_hit',
+ 'narwhal_ui_viewport_chrome_read',
+ 'narwhal_ui_workspace_bounds')
 
 def load(source=SOURCE):
     spec = importlib.util.spec_from_file_location('ui_core_gate_under_test', SCRIPT)
@@ -85,12 +218,34 @@ def fake_library(editor=1, popup=1, size=88, missing=(), read_status=0, close_st
     add_content_fixture(lib)
     lib.narwhal_ui_glyph_abi = lambda: 1
     lib.narwhal_ui_grid_render_abi = lambda: 1
+    lib.narwhal_ui_sidebar_layout_abi = lambda: 1
+    lib.narwhal_ui_snap_marker_abi = lambda: 1
+    lib.narwhal_ui_picture_ghost_abi = lambda: 1
+    lib.narwhal_ui_preview_pass_abi = lambda: 1
+    lib.narwhal_ui_grip_visibility_abi = lambda: 1
+    lib.narwhal_ui_hover_highlight_abi = lambda: 1
+    lib.narwhal_ui_popup_paint_abi = lambda: 1
     lib.narwhal_ui_keymap_policy_abi = lambda: 1
     lib.narwhal_ui_cmdbar_abi = lambda: 1
     lib.narwhal_ui_completion_abi = lambda: 1
     lib.narwhal_ui_curve_pass_abi = lambda: 1
+    lib.narwhal_ui_library_panel_abi = lambda: 1
+    lib.narwhal_ui_statusbar_abi = lambda: 1
+    lib.narwhal_ui_object_properties_abi = lambda: 1
+    lib.narwhal_ui_grid_settings_abi = lambda: 1
+    lib.narwhal_ui_orbit_pivot_abi = lambda: 1
+    lib.narwhal_ui_rebuild_popup_abi = lambda: 1
+    lib.narwhal_ui_report_panel_abi = lambda: 1
+    lib.narwhal_ui_sweep_marker_abi = lambda: 1
+    lib.narwhal_ui_layers_panel_abi = lambda: 1
+    lib.narwhal_ui_pointer_abi = lambda: 1
     lib.narwhal_ui_text_layout_abi = lambda: 1
     lib.narwhal_ui_theme_abi = lambda: 1
+    lib.narwhal_ui_ai_panel_abi = lambda: 1
+    lib.narwhal_ui_nav_abi = lambda: 1
+    lib.narwhal_ui_toolbar_abi = lambda: 1
+    lib.narwhal_ui_viewport_chrome_abi = lambda: 1
+    lib.narwhal_ui_selection_gesture_abi = lambda: 1
     for name in missing:
         delattr(lib, name)
     return lib
@@ -241,7 +396,7 @@ class GateTests(unittest.TestCase):
     def test_inventory_complete_and_ignores_only_build_caches(self):
         with self.fixture() as f:
             before = f.gate.source_inventory(f.root)
-            self.assertEqual(len(before), 77)
+            self.assertEqual(len(before), len(set(f.gate.REQUIRED)))
             for name in ('EXTRA.md', 'EXTRA2.md', 'extra_generator.py', 'src/extra_tests.rs'):
                 (f.crate / name).write_text('input')
             after = f.gate.source_inventory(f.root)
@@ -429,11 +584,11 @@ class RegistrationTests(unittest.TestCase):
                     self.assertEqual(result.returncode, 0, output)
                     self.assertIn('SOURCE_QUALIFIED', output)
                     self.assertIn('CORE=/var/tmp/nwug/target/release/libnarwhal_ui_core.so', output)
-                    for name in ('editor', 'popup', 'popup_failure', 'callers', 'layout'):
+                    for name in ('editor', 'popup_failure'):
                         self.assertIn('spike/test_ui_core_' + name + '.py', output)
                     self.assertIn('scripts/check_ui_core.py --target-dir', output)
                     self.assertIn('scripts/check_ui_core.py --library', output)
-                    self.assertEqual(output.count('--launch'), 4)
+                    self.assertEqual(output.count('--launch'), 5)
                     self.assertIn('spike/test_right_dock_rmb_gui.py --launch', output)
                     self.assertIn('spike/test_ui_core_popup_failure_gui.py --launch', output)
                     self.assertNotIn('--legacy', output)
@@ -449,7 +604,7 @@ class MutationTests(unittest.TestCase):
         text = harness.read_text()
         read = Path.read_text
         for old, new in (
-            ('editor popup popup_failure callers layout', 'editor popup callers layout'),
+            ('editor popup_failure', 'editor'),
             ('spike/test_ui_core_popup_failure_gui.py --launch', 'spike/test_ui_core_popup_gui.py --launch'),
             ('spike/test_ui_core_popup_gui.py --launch', 'spike/test_ui_core_popup_gui.py --launch --legacy'),
             ('export NARWHAL_UI_CORE_LIBRARY="$UI_CORE_LIBRARY"', ':'),

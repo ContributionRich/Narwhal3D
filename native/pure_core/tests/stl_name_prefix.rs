@@ -158,3 +158,62 @@ fn lowercase_tab_solid_header_cannot_silently_lose_a_facet() {
         );
     }
 }
+
+#[test]
+fn test_21_empty_name_tab_mixed_case_solid_and_latin1_truncation() {
+    let mut default_header = [b' '; 80];
+    default_header[..10].copy_from_slice(b"Narwhal 3D");
+    let long_latin1 = [0xe9u8; 81];
+
+    for (size, encode) in CODECS {
+        // Binary empty name stays 80 ASCII spaces; tab+mixed-case `SoLiD` falls back to Narwhal 3D;
+        // 81-byte Latin-1 name truncates to 80 bytes.
+        let cases: &[(&[u8], [u8; 80])] = &[
+            (b"", [b' '; 80]),
+            (b"\tSoLiD unsafe", default_header),
+            (&long_latin1, [0xe9u8; 80]),
+        ];
+        for (name, expected_header) in cases {
+            let needed = unsafe { size(std::ptr::null(), 0, name.as_ptr(), name.len(), 1) };
+            assert_eq!(needed, 84);
+            let mut data = [0u8; 84];
+            assert_eq!(
+                unsafe {
+                    encode(
+                        std::ptr::null(),
+                        0,
+                        name.as_ptr(),
+                        name.len(),
+                        1,
+                        data.as_mut_ptr(),
+                        data.len(),
+                    )
+                },
+                0
+            );
+            assert_eq!(&data[..80], expected_header.as_slice());
+            assert_eq!(&data[80..84], &0u32.to_le_bytes());
+        }
+
+        // ASCII empty name falls back to `Narwhal 3D`.
+        let expected_ascii = b"solid Narwhal 3D\nendsolid Narwhal 3D\n";
+        let needed = unsafe { size(std::ptr::null(), 0, b"".as_ptr(), 0, 0) };
+        assert_eq!(needed, expected_ascii.len() as i64);
+        let mut out = vec![0u8; needed as usize];
+        assert_eq!(
+            unsafe {
+                encode(
+                    std::ptr::null(),
+                    0,
+                    b"".as_ptr(),
+                    0,
+                    0,
+                    out.as_mut_ptr(),
+                    out.len(),
+                )
+            },
+            0
+        );
+        assert_eq!(out.as_slice(), expected_ascii);
+    }
+}

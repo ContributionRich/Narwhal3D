@@ -515,3 +515,89 @@ fn stl_owned_ascii_capacity_is_exact_and_never_partial() {
         assert!(out.iter().all(|b| *b == 0xa5));
     }
 }
+
+#[test]
+fn test_21_finite_f32_overflow_and_import_mesh_nonfinite_refusal() {
+    // Binary encoder refuses any finite f64 that overflows f32 while accepting f32::MAX.
+    for overflow_value in [1e100, 3.5e38] {
+        let coords = [overflow_value, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0];
+        assert_eq!(
+            unsafe { narwhal_pure_core_stl_size_owned(coords.as_ptr(), 1, b"x".as_ptr(), 1, 1) },
+            -2
+        );
+        let mut out = [0x5au8; 134];
+        assert_eq!(
+            unsafe {
+                narwhal_pure_core_stl_encode_owned(
+                    coords.as_ptr(),
+                    1,
+                    b"x".as_ptr(),
+                    1,
+                    1,
+                    out.as_mut_ptr(),
+                    out.len(),
+                )
+            },
+            -2
+        );
+        assert_eq!(out, [0x5au8; 134]);
+    }
+    let max_ok = [f32::MAX as f64, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0];
+    assert_eq!(
+        unsafe { narwhal_pure_core_stl_size_owned(max_ok.as_ptr(), 1, b"x".as_ptr(), 1, 1) },
+        134
+    );
+
+    // Validated import boundary rejects nonfinite (reason=1) and f32-overflow (reason=2)
+    // with exact -30 diagnostics and publishes no vertices or faces.
+    let cases: &[(Vec<u8>, i64)] = &[
+        (
+            encode(
+                &[f64::NAN, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+                true,
+                b"nan",
+            ),
+            1,
+        ),
+        (
+            encode(
+                &[f64::INFINITY, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+                true,
+                b"inf",
+            ),
+            1,
+        ),
+        (
+            encode(
+                &[1e100, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0],
+                false,
+                b"overflow",
+            ),
+            2,
+        ),
+    ];
+    for (data, expected_reason) in cases {
+        let mut vertices = [77.0f64; 9];
+        let mut indices = [99u32; 3];
+        let (mut nv, mut nf) = (-1i64, -1i64);
+        let mut diag = [0i64; 3];
+        let rc = unsafe {
+            narwhal_pure_core_stl_import_mesh_decode(
+                data.as_ptr(),
+                data.len(),
+                vertices.as_mut_ptr(),
+                3,
+                indices.as_mut_ptr(),
+                3,
+                &mut nv,
+                &mut nf,
+                diag.as_mut_ptr(),
+            )
+        };
+        assert_eq!(rc, -30);
+        assert_eq!(diag, [-30, 0, *expected_reason]);
+        assert_eq!((nv, nf), (-1, -1));
+        assert_eq!(vertices, [77.0; 9]);
+        assert_eq!(indices, [99; 3]);
+    }
+}
