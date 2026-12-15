@@ -289,7 +289,7 @@ mod tests {
         base256[11] = 1;
         assert!(parse_tar_size(&base256).is_err());
 
-        // 256 MiB in octal exceeds MAX_ARCHIVE_BYTES (128 MiB).
+        // 256 MiB in octal exceeds MAX_ARCHIVE_BYTES (192 MiB).
         let huge = b"2000000000\0 ";
         let parsed = parse_tar_size(huge).unwrap();
         assert!(parsed > MAX_ARCHIVE_BYTES);
