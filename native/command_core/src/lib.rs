@@ -14,6 +14,7 @@ pub mod engine;
 pub mod other_commands;
 pub mod polygon;
 pub mod protocol;
+pub mod rectangle;
 pub mod selection;
 pub mod text;
 
@@ -43,6 +44,9 @@ pub const INPUT_CANCEL: u32 = 2;
 pub const INPUT_TEXT: u32 = 3;
 pub const INPUT_POINT: u32 = 4;
 pub const INPUT_TEXT_CURSOR: u32 = 6;
+/// Rectangle AroundCurve centre (#564): `point` is the host-snapped WORLD point on the
+/// selected curve and `text` the curve tangent there as `"x,y,z"` (exact decimal floats).
+pub const INPUT_CURVE_POINT: u32 = 7;
 
 pub const OUTCOME_APPLIED: u32 = 1;
 pub const OUTCOME_FAILED: u32 = 2;
@@ -188,6 +192,42 @@ pub struct PolygonStateRecord {
     pub point_count: u32,
     pub reserved: u32,
     pub points: [[f64; 3]; 2],
+}
+
+/// Out: active Rectangle session state for host preview, command-bar step kind,
+/// ortho permission and axis constraint (#320).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RectangleStateRecord {
+    pub version: u32,
+    pub size: u32,
+    pub mode: u32,
+    pub step: u32,
+    pub flags: u32,
+    pub point_count: u32,
+    pub scalar: f64,
+    pub points: [[f64; 3]; 4],
+    pub step_index: u32,
+    pub step_count: u32,
+    pub steps: [u32; rectangle::RECT_MAX_STEPS],
+}
+
+/// Read-only snapshot of live `Line` session state for host preview/axis-constraint glue (#219).
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct LineStateRecord {
+    pub version: u32,
+    pub size: u32,
+    pub step_index: u32,
+    pub pending_option: u32,
+    pub mode: u32,
+    pub flags: u32,
+    pub arg_count: u32,
+    pub reserved: u32,
+    pub arg_kinds: [u32; 4],
+    pub args: [[f64; 3]; 4],
+    pub axis_origin: [f64; 3],
+    pub axis_dir: [f64; 3],
 }
 
 #[repr(C)]
@@ -428,6 +468,8 @@ fn deliver(out: &mut ReplyRecord, reply: &Reply) -> Result<(), i32> {
                     f64::from(u8::from(*delete_cutters)),
                 ],
                 engine::Payload::CreateEllipse(geom) => geom.center,
+                engine::Payload::CreateRectangle(corners, _) => corners[0],
+                engine::Payload::CreatePlanarSurface(corners) => corners[0],
                 _ => [0.0; 3],
             };
         }
@@ -578,10 +620,12 @@ pub unsafe extern "C" fn nc_session_feed(
         return MALFORMED;
     }
     let text = match input.kind {
-        INPUT_TEXT | INPUT_TEXT_CURSOR => match borrowed_text(input.text, input.text_len) {
-            Ok(text) => Some(text),
-            Err(status) => return status,
-        },
+        INPUT_TEXT | INPUT_TEXT_CURSOR | INPUT_CURVE_POINT => {
+            match borrowed_text(input.text, input.text_len) {
+                Ok(text) => Some(text),
+                Err(status) => return status,
+            }
+        }
         _ if !input.text.is_null() || input.text_len != 0 => return MALFORMED,
         _ => None,
     };
@@ -591,9 +635,17 @@ pub unsafe extern "C" fn nc_session_feed(
         (INPUT_TEXT, Some(text)) => Input::Text(text),
         (INPUT_POINT, _) => Input::Point(input.point),
         (INPUT_TEXT_CURSOR, Some(text)) => Input::TextWithCursor(text, input.point),
+        (INPUT_CURVE_POINT, Some(text)) => match parse_vector(text) {
+            Some(tangent) => Input::CurvePoint(input.point, tangent),
+            None => return MALFORMED,
+        },
         _ => return MALFORMED,
     };
-    if !matches!(input.kind, INPUT_POINT | INPUT_TEXT_CURSOR) && input.point != [0.0; 3] {
+    if !matches!(
+        input.kind,
+        INPUT_POINT | INPUT_TEXT_CURSOR | INPUT_CURVE_POINT
+    ) && input.point != [0.0; 3]
+    {
         return MALFORMED;
     }
     let ctx = match context(input.context) {
@@ -728,6 +780,8 @@ pub unsafe extern "C" fn nc_session_claim(session: SessionHandle, claim: *mut Cl
                 f64::from(u8::from(*delete_cutters)),
             ],
             engine::Payload::CreateEllipse(geom) => geom.center,
+            engine::Payload::CreateRectangle(corners, _) => corners[0],
+            engine::Payload::CreatePlanarSurface(corners) => corners[0],
             engine::Payload::DeleteObjects(_)
             | engine::Payload::HideObjects(_)
             | engine::Payload::LockObjects(_)
@@ -879,6 +933,50 @@ pub unsafe extern "C" fn nc_session_polygon_state(
     })
 }
 
+/// Read-only snapshot of live `Line` session state for host preview/axis-constraint glue (#219).
+///
+/// # Safety
+/// See `include/command_core.h`.
+#[no_mangle]
+pub unsafe extern "C" fn nc_session_line_state(
+    session: SessionHandle,
+    out: *mut LineStateRecord,
+) -> i32 {
+    let Some(record) = out.as_mut() else {
+        return MALFORMED;
+    };
+    if let Err(status) = header_ok(
+        record.version,
+        record.size,
+        std::mem::size_of::<LineStateRecord>(),
+    ) {
+        return status;
+    }
+    if record.reserved != 0 {
+        return MALFORMED;
+    }
+    guarded(FAILED, |registry| {
+        let Some(entry) = registry.get(session) else {
+            return STALE;
+        };
+        let snap = match entry.session.line_state() {
+            Ok(snap) => snap,
+            Err(error) => return code(error),
+        };
+        record.step_index = snap.step_index;
+        record.pending_option = snap.pending_option;
+        record.mode = snap.mode;
+        record.flags = snap.flags;
+        record.arg_count = snap.arg_count;
+        record.reserved = 0;
+        record.arg_kinds = snap.arg_kinds;
+        record.args = snap.args;
+        record.axis_origin = snap.axis_origin;
+        record.axis_dir = snap.axis_dir;
+        OK
+    })
+}
+
 /// Set per-session Cylinder sticky `(radius, height)` defaults supplied by the host (#488).
 #[no_mangle]
 pub extern "C" fn nc_session_set_cylinder_sticky(
@@ -942,6 +1040,59 @@ pub unsafe extern "C" fn nc_session_preview_points(
             // SAFETY: capacity checked above; the caller guarantees the buffer.
             unsafe { std::ptr::copy_nonoverlapping(pts.as_ptr(), record.points, pts.len()) };
         }
+        OK
+    })
+}
+
+/// `"x,y,z"` -> three finite floats (the INPUT_CURVE_POINT tangent).
+fn parse_vector(text: &str) -> Option<[f64; 3]> {
+    let mut out = [0.0; 3];
+    let mut parts = text.split(',');
+    for slot in &mut out {
+        *slot = parts.next()?.trim().parse::<f64>().ok()?;
+        if !slot.is_finite() {
+            return None;
+        }
+    }
+    parts.next().is_none().then_some(out)
+}
+
+/// Read-only snapshot of an active/awaiting Rectangle session (#320).
+///
+/// # Safety
+/// See `include/command_core.h`.
+#[no_mangle]
+pub unsafe extern "C" fn nc_session_rectangle_state(
+    session: SessionHandle,
+    out: *mut RectangleStateRecord,
+) -> i32 {
+    let Some(record) = out.as_mut() else {
+        return MALFORMED;
+    };
+    if let Err(status) = header_ok(
+        record.version,
+        record.size,
+        std::mem::size_of::<RectangleStateRecord>(),
+    ) {
+        return status;
+    }
+    guarded(FAILED, |registry| {
+        let Some(entry) = registry.get(session) else {
+            return STALE;
+        };
+        let snap = match entry.session.rectangle_state() {
+            Ok(snap) => snap,
+            Err(error) => return code(error),
+        };
+        record.mode = snap.mode;
+        record.step = snap.step;
+        record.flags = snap.flags;
+        record.point_count = snap.point_count;
+        record.scalar = snap.scalar;
+        record.points = snap.points;
+        record.step_index = snap.step_index;
+        record.step_count = snap.step_count;
+        record.steps = snap.steps;
         OK
     })
 }

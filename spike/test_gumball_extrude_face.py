@@ -808,7 +808,7 @@ class GumballExtrudeUiHeadlessTests(unittest.TestCase):
             "_gumball_drag": None,
             "_gumball_drag_strength": 100.0,
             "_gumball_handles": lambda _a, _s, _r: ((origin, plane, 10.0), [hit]),
-            "_gumball_projected": lambda handles, _r, _rv3d: handles,
+            "_gumball_pick": lambda handles, _r, _rv3d, _mouse: hit,
             "_extrude_targets": lambda: ("part", ("Box", 1)),
             "_pane_key": lambda _a: "Perspective",
             "_area_by_pane_key": lambda key: (area, space, region) if key == "Perspective" else (None, None, None),
@@ -828,7 +828,7 @@ class GumballExtrudeUiHeadlessTests(unittest.TestCase):
         }
         ui_ns = _load_real_ui_gumball_drag_fns(env)
 
-        with patch.object(gumball, "pick", return_value=hit):
+        with patch.object(gumball, "pick_scored", return_value=hit):
             started = ui_ns["_gumball_begin"](
                 area, space, region, 110, 220, shift=False, ctrl=True
             )
@@ -901,7 +901,7 @@ class GumballExtrudeUiHeadlessTests(unittest.TestCase):
                 "_gumball_drag_strength": 100.0,
                 "GUMBALL_EXTRUDE_LIVE_INTERVAL": 1.0 / 30.0,
                 "_gumball_handles": lambda _a, _s, _r: ((origin, plane, 10.0), [hit]),
-                "_gumball_projected": lambda handles, _r, _rv3d: handles,
+                "_gumball_pick": lambda handles, _r, _rv3d, _mouse: hit,
                 "_project_2d": lambda _r, _rv3d, pt: (pt[0] * 10.0, pt[2] * 10.0),
                 "_extrude_targets": target_fn,
                 "_document_object": lambda name: circle_obj if name == "Circle" else None,
@@ -928,7 +928,7 @@ class GumballExtrudeUiHeadlessTests(unittest.TestCase):
             make_env(lambda: ("objects", ["Circle"])),
             extra_names=("_extrude_compute",),
         )
-        with patch.object(gumball, "pick", return_value=hit):
+        with patch.object(gumball, "pick_scored", return_value=hit):
             started = ui_ns["_gumball_begin"](
                 area, space, region, 0, 0, shift=False, ctrl=True
             )
@@ -949,7 +949,7 @@ class GumballExtrudeUiHeadlessTests(unittest.TestCase):
             make_env(lambda: ("objects", ["Circle"])),
             extra_names=("_extrude_compute",),
         )
-        with patch.object(gumball, "pick", return_value=hit):
+        with patch.object(gumball, "pick_scored", return_value=hit):
             started_plain = ui_plain["_gumball_begin"](
                 area, space, region, 0, 0, shift=False, ctrl=False
             )
@@ -968,7 +968,7 @@ class GumballExtrudeUiHeadlessTests(unittest.TestCase):
             make_env(lambda: ("part", ("Box", 1))),
             extra_names=("_extrude_compute",),
         )
-        with patch.object(gumball, "pick", return_value=hit):
+        with patch.object(gumball, "pick_scored", return_value=hit):
             handled = ui_face["_gumball_begin"](
                 area, space, region, 0, 0, shift=False, ctrl=True
             )

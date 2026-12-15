@@ -104,9 +104,31 @@ def project(space, p):
 def reference(space, cursor, exclude=()):
     """The from-scratch answer: every document object freshly sampled."""
     targets = [t for t in bridge.snap_targets(app_state.model) if t.name not in set(exclude)]
+    import numpy as np
+
+    from narwhal3d import native_selection
+
+    matrix = np.asarray(space.region_3d.perspective_matrix, dtype=np.float64)
+
+    def project_near_batch(polylines, mouse):
+        # Near is native-only (the scalar Near twin is retired).
+        return native_selection.nearest_projected_polylines(
+            polylines, matrix, REGION.width, REGION.height, mouse, clipped=True)
+
+    def project_distance_batch(points, mouse, radius):
+        return native_selection.projected_snap_distances(
+            points, matrix, REGION.width, REGION.height, mouse, radius)
+
+    def discrete_batch(snap_targets, modes, plane, mouse, radius):
+        # Every snap is native-only (the Python candidate pipeline is retired).
+        return native_selection.discrete_snap_survivors(
+            snap_targets, modes, plane, matrix, REGION.width, REGION.height, mouse, radius)
+
     s = osnap.best_on_screen(targets, cursor, ui._snap_settings.active(),
                              lambda p: project(space, p), ui._snap_settings.radius_px,
-                             cplane.WORLD_TOP)
+                             cplane.WORLD_TOP, project_near_batch=project_near_batch,
+                             project_distance_batch=project_distance_batch,
+                             discrete_batch=discrete_batch)
     return osnap.apply_projection(s, cplane.WORLD_TOP, ui._snap_settings.project)
 
 

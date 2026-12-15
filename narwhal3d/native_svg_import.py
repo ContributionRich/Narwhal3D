@@ -1,4 +1,8 @@
-"""Required native SVG import document-walk C ABI adapter (`#319`).
+"""Required native SVG and PDF/AI vector import C ABI adapter (`#319`).
+
+PDF and PDF-compatible Illustrator files are parsed by
+`native/pure_core/src/pdf_import.rs` (no external converter programs); its
+plan reuses the SVG plan wire format below.
 
 Rust (`native/pure_core/src/svg_import.rs`) owns XML parsing, viewBox/unit
 scaling, transforms, styles/colours, `<use>` cycle protection, and shape
@@ -34,6 +38,10 @@ class SvgImportFormatError(ValueError):
     """Malformed XML, invalid SVG geometry/attribute, or resource limit error."""
 
 
+class PdfImportError(ValueError):
+    """A PDF/AI file the native importer refuses, named (encrypted, legacy PostScript...)."""
+
+
 class SvgImportPlan(NamedTuple):
     has_explicit_unit_scale: bool
     user_unit_mm: float
@@ -66,7 +74,6 @@ def _binding():
         return _cache[1]
     lib_name = (
         "narwhal_pure_core.dll" if sys.platform == "win32" else
-        "libnarwhal_pure_core.dylib" if sys.platform == "darwin" else
         "libnarwhal_pure_core.so"
     )
     path = (Path(explicit).expanduser() if explicit is not None
@@ -76,7 +83,8 @@ def _binding():
             return _cache[1]
         try:
             lib = C.CDLL(str(path))
-            for sym in ("narwhal_pure_core_abi_version", "narwhal_pure_core_svg_import_abi_version"):
+            for sym in ("narwhal_pure_core_abi_version", "narwhal_pure_core_svg_import_abi_version",
+                        "narwhal_pure_core_pdf_import_abi_version"):
                 fn_v = getattr(lib, sym)
                 fn_v.argtypes, fn_v.restype = [], C.c_uint32
                 if fn_v() != 1:
@@ -85,18 +93,20 @@ def _binding():
             fn.argtypes = [C.c_void_p, C.c_size_t, C.c_double, C.c_double, C.c_double,
                            C.c_void_p, C.c_size_t, C.POINTER(C.c_size_t)]
             fn.restype = C.c_int32
+            pdf = lib.narwhal_pure_core_pdf_import_plan_v1
+            pdf.argtypes, pdf.restype = fn.argtypes, C.c_int32
         except (OSError, AttributeError, C.ArgumentError) as exc:
             raise NativeSvgImportError(f"SVG import native library unavailable ({path}): {exc}") from exc
-        _cache = (key, (lib, fn))
+        _cache = (key, (lib, fn, pdf))
         return _cache[1]
 
 
-def _unpack_plan(payload: bytes) -> SvgImportPlan:
+def _unpack_plan(payload: bytes, start: int = 0) -> SvgImportPlan:
     view = memoryview(payload)
     n = len(view)
-    if n < 8 or view[:8] != _MAGIC:
+    if n < start + 8 or view[start:start + 8] != _MAGIC:
         raise NativeSvgImportError("SVG import plan invalid magic/version")
-    off = 8
+    off = start + 8
 
     def take(codec):
         nonlocal off
@@ -200,25 +210,61 @@ def plan_svg_bytes(
     if not (math.isfinite(model_unit_mm) and model_unit_mm > 0.0
             and math.isfinite(offset[0]) and math.isfinite(offset[1])):
         raise SvgImportFormatError("SVG model unit scale and offset must be finite")
-    _lib, fn = _binding()
-    owned = bytearray(xml_bytes)
+    return _unpack_plan(_call(_binding()[1], xml_bytes, model_unit_mm, offset, _raise_status))
+
+
+def _call(fn, raw, model_unit_mm, offset, raise_status) -> bytes:
+    """Two-pass size query, then the plan bytes."""
+    owned = bytearray(raw)
     in_len = len(owned)
     in_buf = (C.c_ubyte * in_len).from_buffer(owned) if in_len else None
     in_ptr = C.cast(in_buf, C.c_void_p) if in_buf is not None else None
+    args = (in_ptr, in_len, float(model_unit_mm), float(offset[0]), float(offset[1]))
     req = C.c_size_t(0)
-    rc = fn(in_ptr, in_len, float(model_unit_mm), float(offset[0]), float(offset[1]),
-            None, 0, C.byref(req))
+    rc = fn(*args, None, 0, C.byref(req))
     if rc not in (0, 1):
-        _raise_status(rc)
+        raise_status(rc)
     out_len = int(req.value)
     if out_len <= 0 or out_len > _MAX_OUT:
-        raise NativeSvgImportError(f"SVG import output size out of bounds ({out_len})")
+        raise NativeSvgImportError(f"import output size out of bounds ({out_len})")
     out_buf = (C.c_ubyte * out_len)()
     written = C.c_size_t(0)
-    rc2 = fn(in_ptr, in_len, float(model_unit_mm), float(offset[0]), float(offset[1]),
-             C.cast(out_buf, C.c_void_p), out_len, C.byref(written))
+    rc2 = fn(*args, C.cast(out_buf, C.c_void_p), out_len, C.byref(written))
     if rc2 != 0:
-        _raise_status(rc2)
+        raise_status(rc2)
     if int(written.value) != out_len:
-        raise NativeSvgImportError("SVG import output length mismatch")
-    return _unpack_plan(bytes(out_buf))
+        raise NativeSvgImportError("import output length mismatch")
+    return bytes(out_buf)
+
+
+_PDF_MAGIC = b"PDFI\x00\x00\x00\x01"
+_PDF_REFUSALS = {
+    -2: "invalid model unit scale or offset",
+    -3: "the file does not contain a PDF document",
+    -4: "encrypted PDF files are not supported",
+    -5: "the PDF file structure is damaged and could not be read",
+    -6: "the PDF exceeds the import resource limits",
+    -7: "the PDF has no readable pages",
+    -8: "the PDF uses a stream encoding that is not supported yet",
+    -9: "legacy PostScript Illustrator files are not supported yet",
+}
+
+
+def _raise_pdf(rc: int) -> None:
+    if rc in _PDF_REFUSALS:
+        raise PdfImportError(_PDF_REFUSALS[rc])
+    raise NativeSvgImportError(f"PDF import native call failed ({rc})")
+
+
+def plan_pdf_bytes(raw: bytes, model_unit_mm: float,
+                   offset: tuple[float, float] = (0.0, 0.0)):
+    """Return ``(page_count, text_objects, images, plan)`` for PDF / PDF-compatible AI bytes.
+
+    Every page is planned, placed bottom-to-top; ``plan.page_size`` is page 1's.
+    """
+    payload = _call(_binding()[2], raw, model_unit_mm, offset, _raise_pdf)
+    if len(payload) < 36 or payload[:8] != _PDF_MAGIC:
+        raise NativeSvgImportError("PDF import plan invalid magic/version")
+    (pages,) = _U32.unpack_from(payload, 8)
+    text, images, _shadings = (_U64.unpack_from(payload, 12 + 8 * i)[0] for i in range(3))
+    return pages, text, images, _unpack_plan(payload, 36)

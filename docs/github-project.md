@@ -47,7 +47,6 @@ Use namespaced labels so issues remain searchable:
 - `platform: wayland`
 - `platform: x11`
 - `platform: windows`
-- `platform: macos`
 
 ### Contributor and AI-agent labels
 
@@ -89,7 +88,6 @@ See [the AI contributor guide](contributing-with-ai.md) and the pinned "Start he
 9. Linux Stable Candidate
 10. Cross-platform Services
 11. Windows Preview
-12. macOS Preview
 13. Native Application Layer
 14. Stable Major Release
 

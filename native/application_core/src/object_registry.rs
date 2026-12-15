@@ -78,6 +78,15 @@ pub(crate) enum Request {
     Close {
         owner: u64,
     },
+    /// A1 step 5: the host published `owner`'s document (0: a document without a
+    /// registry). Only that owner may claim the master bindings from now on.
+    DesignateDocument {
+        owner: u64,
+    },
+    /// A1 step 5: `owner`'s part in the master bindings: `owner`, `claim` or `other`.
+    BindingRole {
+        owner: u64,
+    },
     Info {
         owner: u64,
     },
@@ -267,6 +276,13 @@ pub(crate) enum ObservationRequest {
         ids: Vec<String>,
         #[serde(default)]
         complete: bool,
+    },
+    /// A1 step 5: `owner` claims the master bindings from an NWIDX02 witness of its
+    /// whole document, when its role allows (the published document, or the most
+    /// recently edited one while none is published). The claim and the complete
+    /// publication are one request; another published document claims nothing.
+    ClaimMasters {
+        owner: u64,
     },
     Check {
         owner: u64,
@@ -572,6 +588,7 @@ impl Registry {
                 ids,
                 complete,
             } => self.live_masters(owner, ids, complete, data),
+            ObservationRequest::ClaimMasters { owner } => self.live_claim(owner, data),
             ObservationRequest::Publish {
                 owner,
                 revision,
@@ -742,6 +759,31 @@ impl Registry {
                     crate::master_store::registry_owner_closed(owner);
                 }
                 Ok(json!({}))
+            }
+            Request::DesignateDocument { owner } => {
+                if owner != 0 {
+                    self.owner(owner)?;
+                }
+                if self.drives_bindings {
+                    crate::master_store::designate_document(owner)
+                        .map_err(|_| "master_bindings_unavailable")?;
+                }
+                Ok(json!({}))
+            }
+            Request::BindingRole { owner } => {
+                self.owner(owner)?;
+                let role = if !self.drives_bindings {
+                    "other"
+                } else {
+                    match crate::master_store::binding_role(owner)
+                        .map_err(|_| "master_bindings_unavailable")?
+                    {
+                        crate::master_store::BindingRole::Owner => "owner",
+                        crate::master_store::BindingRole::Claim => "claim",
+                        crate::master_store::BindingRole::Other => "other",
+                    }
+                };
+                Ok(json!({"role": role}))
             }
             Request::Info { owner } => Ok(self.owner(owner)?.info()),
             Request::Track { owner } => self.live_track(owner),

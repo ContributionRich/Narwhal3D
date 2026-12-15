@@ -345,16 +345,6 @@ MENU_ROUNDNESS = 0.2
 TOOL_PRESSED = design.ACCENT
 
 
-def ui_rgba(rgb, alpha=1.0):
-    """An sRGB byte triple -> a Blender UI WIDGET theme colour (plain sRGB fractions)."""
-    return design.rgb01(rgb, alpha)
-
-
-def menu_theme():
-    """The Blender widget theme of the modern design (see `design.blender_theme`)."""
-    return design.blender_theme()
-
-
 def tab_labels(present=None, order=TAB_ORDER):
     """The tab labels, in the reference CAD application's tab order, plus the Add tab last.
 

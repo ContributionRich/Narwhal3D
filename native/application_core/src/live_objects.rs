@@ -367,6 +367,31 @@ impl Registry {
                 .map_err(|_| "master_bindings_unavailable")?;
         Ok(json!({"bound":bound,"released":released}))
     }
+    /// A1 step 5: claim the bindings for `owner` from a complete NWIDX02 witness of
+    /// its document, then bind exactly that witness. An empty witness claims without
+    /// publishing (a restore in progress keeps the bindings exact itself). `claimed`
+    /// is false, and nothing changes, when another document is published.
+    pub(super) fn live_claim(&mut self, owner: u64, data: &[u8]) -> Result<Value> {
+        self.owner(owner)?.readable()?;
+        if !data.is_empty() {
+            observation::decode_index(data)?;
+        }
+        if !self.drives_bindings {
+            return Ok(json!({"claimed":false,"bound":0,"released":0}));
+        }
+        let claimed = crate::master_store::claim_bindings(owner)
+            .map_err(|_| "master_bindings_unavailable")?;
+        if !claimed {
+            return Ok(json!({"claimed":false,"bound":0,"released":0}));
+        }
+        let mut reply = if data.is_empty() {
+            json!({"bound":0,"released":0})
+        } else {
+            self.live_masters(owner, Vec::new(), true, data)?
+        };
+        reply["claimed"] = json!(true);
+        Ok(reply)
+    }
     pub(super) fn live_capture(
         &mut self,
         owner: u64,

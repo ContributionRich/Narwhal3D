@@ -56,8 +56,7 @@ export NARWHAL_PURE_CORE="$ROOT/native/pure_core/target/x86_64-unknown-linux-gnu
 
 step "bootstrap self-check" scripts/bootstrap_dev_linux.sh --self-check
 step "public-tree audit self-check" scripts/source_tools.sh audit --self-check
-step "verify release self-check" "$PYTHON" scripts/verify_linux_release.py --self-check
-step "assemble release self-check" "$PYTHON" scripts/assemble_linux_release.py --self-check
+step "Linux release self-check" scripts/source_tools.sh linux-release self-check
 step "Rust pure-core source gate" scripts/source_tools.sh pure-gate
 
 step "public project organization" scripts/source_tools.sh project

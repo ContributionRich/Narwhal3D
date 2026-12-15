@@ -32,8 +32,6 @@ def submit(mode, *, recipe=None, tolerance=1e-6, source=None, snapshot=None, tar
     """Transport exact inputs into a mandatory Rust-supervised private process."""
     from . import converter_process
     from .kernel import occt_backend as ob
-    if sys.platform == 'darwin':
-        raise ob.KernelError('cap_worker_macos_containment_not_qualified')
     supervisor = converter_process._supervisor()
     if supervisor is None:
         raise ob.KernelError('cap_supervisor_unavailable')

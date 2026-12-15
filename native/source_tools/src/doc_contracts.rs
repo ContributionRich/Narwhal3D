@@ -7,13 +7,13 @@ out.check(rx("View\\W+Theme\\b",&readme),"README explains the View → Theme swi
 for asset in [format!("Narwhal_3D-{}-x86_64.AppImage",landing_version),format!("Narwhal_3D-{}-Windows-x86_64.exe",landing_version)] {
 out.check(has(&readme_links,format!("https://github.com/ContributionRich/Narwhal3D/releases/download/v{}/{}",landing_version,asset)),format!("README offers a direct Markdown download for {}",asset));
 }
-out.check(!((readme.lines().collect::<Vec<_>>()).iter().any(|line| has(&line,"macOS Apple Silicon:") || has(&line,"Download the **Apple Silicon"))),"README does not promote the unmaintained macOS package");
-out.check(!has(&readme,"Windows and macOS builds: 0.4.8 release") && !has(&readme,"Windows and Mac packages for this line are not published yet") && !has(&readme,"A Windows build for this line is not published yet"),"README drops the stale Windows not-published statements and 0.4.8 Windows link");
+out.check(!((readme_links).iter().any(|link| link.to_ascii_lowercase().ends_with(".dmg"))),"README offers no unsupported-platform package");
+out.check(!has(&readme,"A Windows build for this line is not published yet"),"README drops the stale Windows not-published statements and 0.4.8 Windows link");
 out.check(!((readme_links).iter().any(|link| has(&link,"/releases/download/") && !has(&link,format!("/v{}/",landing_version)))),"README has no stale release download targets");
 out.check(!has(&readme_images,"docs/readme-command-loft.gif"),"README uses the workspace screenshots rather than the old command GIF");
 out.check(((image_data).len() == 2) && (image_data[0].0 == image_data[1].0),"light/dark screenshots have the same frame dimensions");
 out.check(((image_data).len() == 2) && (image_data[0].1 != image_data[1].1),"light/dark screenshots have different image data, not just metadata");
-for link in ["../STATUS.md","../COMPATIBILITY.md","../ROADMAP.md","gaps.md","../CONTRIBUTING.md","../SUPPORT.md","../SECURITY.md","images/bugreport.png","windows-build.md","macos-build.md"] {
+for link in ["../STATUS.md","../COMPATIBILITY.md","../ROADMAP.md","gaps.md","../CONTRIBUTING.md","../SUPPORT.md","../SECURITY.md","images/bugreport.png","windows-build.md"] {
 out.check(has(&union(&reference_links,&reference_images),link),format!("technical reference links {}",link));
 }
 out.check(has(&technical_reference,"**Release: 0.4.7.**") && has(&technical_reference,format!("chmod +x Narwhal_3D-{}-x86_64.AppImage",landing_version)) && has(&technical_reference,format!("./Narwhal_3D-{}-x86_64.AppImage",landing_version)) && has(&technical_reference,"Narwhal_3D-0.4.7-Windows-x86_64.zip") && has(&technical_reference,"native startup welcome window"),"technical reference preserves the historical baseline and gives current Linux launch commands");
@@ -36,7 +36,7 @@ out.check(has(&roadmap,"Stable-release gates") && has(&roadmap,"Exact manufactur
 out.check((["Complete","Partial","Missing","Deferred"]).iter().all(|term| has(&gaps,term)),"the gaps inventory defines honest status categories");
 out.check((["Curve creation","Surface creation and editing","Solids and B-rep topology","Mesh domain","SubD domain","Drafting and layouts","UI and accessibility","Performance and reliability","Import, export, and print","Platform and packaging"]).iter().all(|section| has(&gaps,section)),"the gaps inventory spans the full product scope");
 out.check((["bug.yml","command.yml","ui.yml","performance.yml","import-export.yml","feature.yml","config.yml"]).iter().all(|p|form_names.contains(*p)),"focused GitHub issue forms and template configuration are present");
-out.check((cross_platform_forms).iter().all(|name| has(&form_text[*name],"AppImage") && has(&form_text[*name],"Windows portable ZIP") && has(&form_text[*name],"macOS source build")) && !has(&form_text["bug.yml"],"0.2.0 AppImage"),"runtime issue forms accept Linux, Windows, macOS-source, and source reports");
+out.check((cross_platform_forms).iter().all(|name| has(&form_text[*name],"AppImage") && has(&form_text[*name],"Windows portable ZIP")) && !has(&form_text["bug.yml"],"0.2.0 AppImage"),"runtime issue forms accept Linux, Windows, and source reports");
 out.check(has(&windows_guide,"0.4.7 Windows x86_64 portable ZIP") && has(&windows_guide,"Narwhal_3D-0.4.7-Windows-x86_64.zip") && has(&windows_guide,"native startup welcome window") && has(&windows_guide,"-NarwhalRevision $Revision") && has(&windows_guide,"-Version 0.4.7") && !has(&windows_guide,"-Version 0.4.6") && has(&windows_guide,"## Platform limitations") && has(&windows_guide,"shipping 0.4.7 ZIP passed those gates") && has(&windows_guide,"not a claim of a fresh full runtime compile") && has(&windows_guide,"7,705-file package inventory restored") && has(&windows_guide,"Neither driver DLL is in the shipping ZIP") && has(&windows_guide,"that result does not certify a newly assembled candidate"),"Windows guide records verified runtime reuse, acceptance and exact inventory restoration");
 for (name,text) in [("technical reference",technical_reference.as_str()),("STATUS",status.as_str()),("Windows guide",windows_guide.as_str()),("changelog",release_notes)] {
 let lower=text.to_lowercase();

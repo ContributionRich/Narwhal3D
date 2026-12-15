@@ -1,0 +1,119 @@
+{
+  "schema": 1,
+  "product": "Narwhal 3D",
+  "platform": "linux-x86_64",
+  "notice": "licenses/Runtime-Libraries-NOTICE.txt",
+  "max_glibc": "2.17",
+  "packages": [
+    {
+      "id": "libstdcxx",
+      "version": "16.2.0",
+      "filename": "libstdcxx-16.2.0-h934c35e_8.conda",
+      "url": "https://conda.anaconda.org/conda-forge/linux-64/libstdcxx-16.2.0-h934c35e_8.conda",
+      "sha256": "c5b1574a8f1a09ef5bd949726861969e096cd6196e28bb423776156c4dc2a399",
+      "license": "GPL-3.0-only WITH GCC-exception-3.1",
+      "files": [
+        {
+          "member": "lib/libstdc++.so.6.0.36",
+          "stage": "cxx/libstdc++.so.6",
+          "sha256": "603fd2c1cd75b36c958ac2dc595bb19bda65889c4094345a5cb474a0261ced86"
+        }
+      ]
+    },
+    {
+      "id": "libgcc",
+      "version": "16.2.0",
+      "filename": "libgcc-16.2.0-ha9f2e26_8.conda",
+      "url": "https://conda.anaconda.org/conda-forge/linux-64/libgcc-16.2.0-ha9f2e26_8.conda",
+      "sha256": "95d27d2942f5fc6e381bfd5e3113476aa67e92a79f74c482685fb423cc114618",
+      "license": "GPL-3.0-only WITH GCC-exception-3.1",
+      "files": [
+        {
+          "member": "lib/libgcc_s.so.1",
+          "stage": "cxx/libgcc_s.so.1",
+          "sha256": "8610215fcc767b42d5b031d1980ca290cbcd1f2884853dcde23e3ac338c07955"
+        },
+        {
+          "member": "lib/libatomic.so.1.2.0",
+          "stage": "libatomic.so.1",
+          "sha256": "9f6ca1dc396ca7e4a417cf64261bf39a3ba5fafcbbddee4816920db52169d3a3"
+        }
+      ]
+    },
+    {
+      "id": "libzlib",
+      "version": "1.3.2",
+      "filename": "libzlib-1.3.2-hc0fcb76_4.conda",
+      "url": "https://conda.anaconda.org/conda-forge/linux-64/libzlib-1.3.2-hc0fcb76_4.conda",
+      "sha256": "0b0ff174da9faea7d76cbb844cc6bc566a1bb2ab7a03d1d4d2959ea984d247c3",
+      "license": "Zlib",
+      "files": [
+        {
+          "member": "lib/libz.so.1.3.2",
+          "stage": "libz.so.1",
+          "sha256": "46f68fad1dce0f9b962acab3c40124d3d5c70693b2b0a520efe2bbad97d30f2e"
+        }
+      ]
+    },
+    {
+      "id": "libexpat",
+      "version": "2.11.0",
+      "filename": "libexpat-2.11.0-hd2095e1_0.conda",
+      "url": "https://conda.anaconda.org/conda-forge/linux-64/libexpat-2.11.0-hd2095e1_0.conda",
+      "sha256": "f81a13d80aa62aa6cba1ab54cce5262eea4f2a05979a0c35d0fe979f0ea94600",
+      "license": "MIT",
+      "files": [
+        {
+          "member": "lib/libexpat.so.1.14.0",
+          "stage": "libexpat.so.1",
+          "sha256": "438a67ea786bd00d7fbf69e6a9cc53a5e4b64670bbfc8e63d8a8a115171e0433"
+        }
+      ]
+    },
+    {
+      "id": "libuuid",
+      "version": "2.42.4",
+      "filename": "libuuid-2.42.4-hcfc3c73_1.conda",
+      "url": "https://conda.anaconda.org/conda-forge/linux-64/libuuid-2.42.4-hcfc3c73_1.conda",
+      "sha256": "0e2e8f2daa9306e67f046e31092d637431d8cf0a26c407ab22401d108c2d4631",
+      "license": "BSD-3-Clause",
+      "files": [
+        {
+          "member": "lib/libuuid.so.1.3.0",
+          "stage": "libuuid.so.1",
+          "sha256": "750e88f751d08fef76df3cabb920bcc3b320171aaf6b037cd27ee0f35fdb43e8"
+        }
+      ]
+    },
+    {
+      "id": "ncurses",
+      "version": "6.6",
+      "filename": "ncurses-6.6-hdb14827_1.conda",
+      "url": "https://conda.anaconda.org/conda-forge/linux-64/ncurses-6.6-hdb14827_1.conda",
+      "sha256": "5d46557214ed184381dafe835b7c94a474a1c3b307a08a250b1ea4779b44ffb3",
+      "license": "X11 AND BSD-3-Clause",
+      "files": [
+        {
+          "member": "lib/libncursesw.so.6.6",
+          "stage": "libncursesw.so.6",
+          "sha256": "1fb30312af01922a3dc48b7fffef601990d6b7634fd595db99c95e859603f19c"
+        },
+        {
+          "member": "lib/libtinfow.so.6.6",
+          "stage": "libtinfow.so.6",
+          "sha256": "8cbd091f7d208d4dfc1a21215a681f6475e4f4ed184a4ace731cd9b4d2fab8bb"
+        },
+        {
+          "member": "lib/libtinfo.so.6.6",
+          "stage": "libtinfo.so.6",
+          "sha256": "29e592796eb4e5cd54a9e5775ea453b8b6abf8c097065883d300b1a41690719f"
+        },
+        {
+          "member": "lib/libpanelw.so.6.6",
+          "stage": "libpanelw.so.6",
+          "sha256": "73505159f9843b39d68c3aa602280e381091bd3b67d588133c963b9b411ada53"
+        }
+      ]
+    }
+  ]
+}

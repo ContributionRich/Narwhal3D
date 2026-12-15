@@ -5,8 +5,8 @@
 use std::collections::BTreeMap;
 
 use narwhal_pure_core::obj::{
-    narwhal_pure_core_obj_decode, narwhal_pure_core_obj_decode_size,
-    narwhal_pure_core_obj_encode_into,
+    narwhal_pure_core_obj_decode, narwhal_pure_core_obj_decode_error,
+    narwhal_pure_core_obj_decode_size, narwhal_pure_core_obj_encode_into,
 };
 
 #[derive(Debug, PartialEq)]
@@ -288,6 +288,78 @@ fn reader_rejects_missing_positive_negative_indices_and_short_vertex() {
     assert!(decode_obj(b"v 0 0 0\nv 1 0 0\nf 1 2 99\n").is_err());
     assert!(decode_obj(b"v 0 0 0\nv 1 0 0\nf -3 -2 -1\n").is_err());
     assert!(decode_obj(b"v 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n").is_err());
+}
+
+/// `(code, line, token)` from the located-error export, with a 4-byte token cap.
+fn decode_error(data: &[u8]) -> (i32, i64, Vec<u8>, i64) {
+    let mut line = -7_i64;
+    let mut token = [0xAA_u8; 4];
+    let mut token_len = -7_i64;
+    let code = unsafe {
+        narwhal_pure_core_obj_decode_error(
+            data.as_ptr(),
+            data.len(),
+            &mut line,
+            token.as_mut_ptr(),
+            token.len(),
+            &mut token_len,
+        )
+    };
+    let copied = usize::try_from(token_len).unwrap_or(0).min(token.len());
+    (code, line, token[..copied].to_vec(), token_len)
+}
+
+#[test]
+fn reader_errors_name_the_physical_line_and_token() {
+    // Hand-derived: the bad index 99 is on line 3.
+    assert_eq!(
+        decode_error(b"v 0 0 0\nv 1 0 0\nf 1 2 99\n"),
+        (-10, 3, b"99".to_vec(), 2)
+    );
+    // A continuation: the logical face line starts on physical line 4 (CRLF and a
+    // comment before it), and its bad token sits on physical line 5.
+    assert_eq!(
+        decode_error(b"v 0 0 0\r\n# c\r\nv 1 0 0\r\nf 1 2 \\\r\n -9/1/1\r\n"),
+        (-10, 4, b"-9/1".to_vec(), 6)
+    );
+    // A short `v` and a non-numeric coordinate both name their line.
+    assert_eq!(
+        decode_error(b"v 0 0 0\n\nv 0 0\n"),
+        (-11, 3, b"v".to_vec(), 1)
+    );
+    assert_eq!(
+        decode_error(b"v 0 0 0\nv 0 x 1\n"),
+        (-11, 2, b"x".to_vec(), 1)
+    );
+    // A short face and a non-integer face token.
+    assert_eq!(
+        decode_error(b"v 0 0 0\nf 1 1\n"),
+        (-12, 2, b"f".to_vec(), 1)
+    );
+    assert_eq!(
+        decode_error(b"v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 two 3\n"),
+        (-12, 4, b"two".to_vec(), 3)
+    );
+    // A file that decodes reports 0 and zeroed outputs; the size query agrees.
+    assert_eq!(
+        decode_error(b"v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n"),
+        (0, 0, Vec::new(), 0)
+    );
+    let bad = b"v 0 0 0\nv 1 0 0\nf 1 2 99\n";
+    let size = unsafe { narwhal_pure_core_obj_decode_size(bad.as_ptr(), bad.len()) };
+    assert_eq!(size, -10);
+    // Null outputs are refused.
+    let code = unsafe {
+        narwhal_pure_core_obj_decode_error(
+            bad.as_ptr(),
+            bad.len(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null_mut(),
+        )
+    };
+    assert_eq!(code, -1);
 }
 
 #[test]

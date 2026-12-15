@@ -370,7 +370,6 @@ class _NativeMasterStore:
             'drop_v1': ([c.c_char_p, c.c_size_t, c.c_uint64], c.c_int32),
             'clear_v1': ([], c.c_int32),
             'stats_v1': ([u64p, u64p, u64p], c.c_int32),
-            'binding_owner_v1': ([c.c_uint64], c.c_int32),
             'object_v1': ([c.c_char_p, u64p, c.c_void_p, c.c_size_t], c.c_int64),
             'object_stats_v1': ([u64p], c.c_int32),
             'snapshot_equal_v1': ([c.c_uint64, c.c_uint64, u8p], c.c_int32),
@@ -458,11 +457,13 @@ class _NativeMasterStore:
         self._check(self._rollback_take_v1(self._c.byref(token)), 'rollback take')
         return token.value
 
-    def rollback_restore(self, token, keys=b'', objects=b'', whole=False):
+    def rollback_restore(self, token, keys=b'', whole=False):
+        """`whole`: False (named keys), True (every entry and binding) or 2 (every
+        live object binding only, natively -- no host object list)."""
         c = self._c
         restored, changed = c.c_uint64(), c.c_uint64()
         self._check(self._rollback_restore_v1(token, int(whole), keys or None, len(keys),
-                                              objects or None, len(objects) // 16,
+                                              None, 0,
                                               c.byref(restored), c.byref(changed)),
                     'rollback restore')
         return restored.value, changed.value
@@ -476,11 +477,6 @@ class _NativeMasterStore:
         n = self._c.c_uint64()
         self._check(self._rollback_stats_v1(self._c.byref(n)), 'rollback stats')
         return n.value
-
-    def set_binding_owner(self, owner):
-        """Name the object-registry owner whose publications derive the bindings
-        (0: none); another owner starts from none (A1 step 4)."""
-        self._check(self._binding_owner_v1(int(owner)), 'refused the binding owner')
 
     def object(self, object_id):
         """The live handle ``(key, generation)`` bound to `object_id`, or None."""
@@ -650,7 +646,7 @@ def master_store_entry(geom):
     recipe = None
     if has_recipe:
         import json
-        recipe = json.loads(store.read(key, 2, generation))
+        recipe = expand_recipe(json.loads(store.read(key, 2, generation)))
     exact = store.read(key, 1, generation).decode('ascii') != OPAQUE_WRAPPER
     return {'key': key, 'generation': generation, 'bytes': size,
             'sha256': digest.hex(), 'recipe': recipe, 'exact': exact}
@@ -682,10 +678,9 @@ class MasterRollback:
         data = '\n'.join(keys).encode('ascii')
         return master_store().rollback_restore(self.token, keys=data)[0] if data else 0
 
-    def restore_objects(self, object_ids):
-        """Return each object to its captured binding (or unbound if it had none)."""
-        data = b''.join(_object_bytes(o) for o in object_ids)
-        return master_store().rollback_restore(self.token, objects=data)[1]
+    def restore_bindings(self):
+        """Return every live object binding to this scope's capture natively."""
+        return master_store().rollback_restore(self.token, whole=2)[1]
 
     def release(self):
         """Close this scope (idempotent once closed by an enclosing scope)."""
@@ -703,24 +698,29 @@ def master_rollback():
     return MasterRollback()
 
 
-def master_store_restore(snapshot, geometries, objects=None):
+def master_store_restore(snapshot, geometries):
     """Before a document restore: reinstate the exact masters its proxies name.
 
     `snapshot` is the master route of a history record's payload (Undo/Redo), or a
-    command's :class:`MasterRollback` for a failed-command rollback. `objects`, when given, names every document object
-    the restore may touch (the record's and the live document's): each returns natively
-    to the master handle it was bound to in the record, or is unbound if it was absent.
-    Returns how many entries were reinstated.
+    command's :class:`MasterRollback` for a failed-command rollback. Returns how many
+    entries were reinstated.
     """
     keys = []
     for geom in geometries:
         key = master_key_of(geom)
         if key:
             keys.append(key)
-    restored = snapshot.restore(keys)
-    if objects is not None:
-        snapshot.restore_objects(objects)
-    return restored
+    return snapshot.restore(keys)
+
+
+def restore_bindings(snapshot):
+    """Undo/Redo: return every live object binding to the record's capture natively
+    (application_core's capture-owned delta; the active domain is the live bindings,
+    never a host list). Refuses by name when `snapshot` has no native delta route."""
+    route = getattr(snapshot, 'restore_bindings', None)
+    if route is None:
+        raise KernelError('binding_restore_delta_route_unavailable')
+    return route()
 
 
 # ------------------------------------------------------------- object identity (ABI2)
@@ -868,6 +868,9 @@ def record_recipe(geom, recipe):
     The recipe is recorded at the point of creation, where the answer is actually known --
     a cylinder's radius cannot be
     recovered from a trimmed brep afterwards, which is the whole problem.
+
+    A top-level `native_master` is stored as a `native_master_ref` (see `compact_recipe`):
+    the exact bytes stay in this process's verified registry, not in the user string.
     """
     import json
 
@@ -875,12 +878,175 @@ def record_recipe(geom, recipe):
     if not callable(setter):
         return False
     try:
-        stored = bool(setter(RECIPE_KEY, json.dumps(recipe, sort_keys=True)))
+        stored = bool(setter(RECIPE_KEY, json.dumps(compact_recipe(recipe), sort_keys=True)))
+    except KernelError:
+        raise
     except Exception:  # noqa: BLE001
         return False
     if stored:
         _mirror_recipe(master_key_of(geom), geom)
     return stored
+
+
+#: A top-level `native_master` recipe whose exact bytes live outside the recipe JSON:
+#: in this process's sha256-verified registry, or a `.narwhal` file's own master member.
+REF_KIND = "native_master_ref"
+#: sha256 hex -> exact BinTools bytes. Entries are only added after hashing the bytes, so
+#: a lookup that succeeds is a verified one. Never pruned: Undo/clipboard copies of a
+#: recipe may resolve its bytes at any later point in this process.
+_REF_BYTES = {}
+_REF_LOCK = __import__("threading").Lock()
+
+
+class MasterRefUnresolved(KernelError):
+    """A `native_master_ref` whose exact bytes are not available: refused, never approximated."""
+
+
+def register_ref_bytes(data, sha256=None):
+    """Make exact BinTools `data` resolvable by its sha256; returns the hex digest.
+
+    With `sha256` given, the bytes must hash to it or MasterRefUnresolved is raised.
+    """
+    import hashlib
+
+    data = bytes(data)
+    digest = hashlib.sha256(data).hexdigest()
+    if sha256 is not None and digest != sha256:
+        raise MasterRefUnresolved(
+            f"native_master_ref {str(sha256)[:16]}: bytes hash to {digest[:16]} (mismatch)")
+    if not data:
+        raise MasterRefUnresolved("native_master_ref: empty master bytes")
+    with _REF_LOCK:
+        _REF_BYTES.setdefault(digest, data)
+    return digest
+
+
+def ref_bytes(sha256):
+    """The verified exact bytes of `sha256`; MasterRefUnresolved when unavailable."""
+    with _REF_LOCK:
+        data = _REF_BYTES.get(sha256)
+    if data is None:
+        raise MasterRefUnresolved(
+            f"native_master_ref {str(sha256)[:16]} cannot be resolved: its exact master "
+            "bytes are not in this document or process")
+    return data
+
+
+def compact_recipe(recipe):
+    """`recipe` with a top-level embedded `native_master` replaced by its verified ref."""
+    import base64
+    import binascii
+
+    if not isinstance(recipe, dict) or recipe.get("kind") != "native_master" or "data" not in recipe:
+        return recipe
+    if recipe.get("encoding", "OCCT BinTools") != "OCCT BinTools":
+        return recipe
+    try:
+        data = base64.b64decode(str(recipe["data"]).encode("ascii"), validate=True)
+    except (ValueError, binascii.Error):
+        return recipe                       # malformed: keep it; replay refuses it by name
+    if not data:
+        return recipe
+    ref = {key: value for key, value in recipe.items() if key != "data"}
+    ref["kind"] = REF_KIND
+    ref["encoding"] = "OCCT BinTools"
+    ref["sha256"] = register_ref_bytes(data)
+    return ref
+
+
+def expand_recipe(recipe):
+    """`recipe` with a top-level `native_master_ref` replaced by its embedded exact bytes.
+
+    Raises MasterRefUnresolved (by name) when the bytes are not available.
+    """
+    import base64
+
+    if not isinstance(recipe, dict) or recipe.get("kind") != REF_KIND:
+        return recipe
+    if recipe.get("encoding", "OCCT BinTools") != "OCCT BinTools":
+        raise MasterRefUnresolved(
+            f"native_master_ref has unsupported encoding {recipe.get('encoding')!r}")
+    data = ref_bytes(recipe.get("sha256"))
+    full = {key: value for key, value in recipe.items() if key != "sha256"}
+    full["kind"] = "native_master"
+    full["data"] = base64.b64encode(data).decode("ascii")
+    return full
+
+
+def recipe_ref_sha(geom):
+    """The sha256 of `geom`'s top-level `native_master_ref` recipe, or None. No expansion."""
+    import json
+
+    raw = _raw_recipe(geom)
+    if not raw or REF_KIND not in raw:
+        return None
+    try:
+        value = json.loads(raw)
+    except Exception:  # noqa: BLE001
+        return None
+    if isinstance(value, dict) and value.get("kind") == REF_KIND:
+        return value.get("sha256")
+    return None
+
+
+def embed_recipe(geom):
+    """Rewrite `geom`'s recipe user string with its exact bytes embedded, for a copy that
+    leaves this process (.3dm export, OS clipboard). Returns the previous raw string."""
+    import json
+
+    raw = _raw_recipe(geom)
+    if raw and REF_KIND in raw:
+        value = json.loads(raw)
+        if isinstance(value, dict) and value.get("kind") == REF_KIND:
+            if not geom.SetUserString(RECIPE_KEY, json.dumps(expand_recipe(value), sort_keys=True)):
+                raise KernelError("the embedded recipe could not be recorded")
+    return raw
+
+
+def compact_loaded_recipe(geom):
+    """Store a just-read embedded top-level `native_master` recipe as its verified ref.
+
+    A .3dm carries exact bytes inline (see `embed_recipe`); kept inline, every snapshot,
+    observation and copy of the object re-reads them. Returns True when compacted. The
+    bytes move into the verified registry unchanged, so `recipe_of` returns the same
+    recipe."""
+    import json
+
+    raw = _raw_recipe(geom)
+    if not raw or '"native_master"' not in raw:
+        return False
+    try:
+        value = json.loads(raw)
+    except Exception:  # noqa: BLE001
+        return False
+    if not isinstance(value, dict) or value.get("kind") != "native_master":
+        return False
+    compact = compact_recipe(value)
+    if compact is value:
+        return False                        # malformed or foreign encoding: left as read
+    if not geom.SetUserString(RECIPE_KEY, json.dumps(compact, sort_keys=True)):
+        return False
+    _mirror_recipe(master_key_of(geom), geom)
+    return True
+
+
+def expanded_recipe_json(raw):
+    """Raw recipe JSON with a top-level ref expanded (for native replay payloads)."""
+    import json
+
+    if not raw or REF_KIND not in raw:
+        return raw
+    return json.dumps(expand_recipe(json.loads(raw)), sort_keys=True)
+
+
+def _raw_recipe(geom):
+    getter = getattr(geom, "GetUserString", None)
+    if not callable(getter):
+        return None
+    try:
+        return getter(RECIPE_KEY) or None
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def recipe_of(geom):
@@ -900,7 +1066,11 @@ def recipe_of(geom):
         value = json.loads(raw)
     except Exception:  # noqa: BLE001
         return None
-    return value if isinstance(value, dict) else None
+    if not isinstance(value, dict):
+        return None
+    # A ref resolves to its verified exact bytes or is refused BY NAME (never None,
+    # which would read as "no recipe" and let a caller fall back to facets).
+    return expand_recipe(value)
 
 
 def register_master(proxy, shape):

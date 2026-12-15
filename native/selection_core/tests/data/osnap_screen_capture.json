@@ -1,0 +1,43 @@
+{
+ "about": "best_on_screen answers of the retired Python screen-snap pipeline (candidates() + scalar projection), captured 2026-12-14 before deletion for spike/test_osnap_native_parity.py. Each digest is SHA-256 over newline-joined `mode|x,y,z|target|distance` float.hex rows.",
+ "matrix": {
+  "exact": {
+   "rows": 13320,
+   "sha256": "004ec0ef8574a5e2b9f442a33a420e05eb1882606e85a845f8024ae8e1cc2efe"
+  },
+  "top": {
+   "rows": 7920,
+   "sha256": "6e5aad1ef22d044d2a2550e53dab0626a8d68f27f34f9c697888af7727849a85"
+  },
+  "persp": {
+   "rows": 7920,
+   "sha256": "d8a4c84efb153a561037afeb4559c042713dc8845b81c4329667518451bb7ae8"
+  },
+  "low": {
+   "rows": 7920,
+   "sha256": "5980e5c437925d8b83c2a5f556b8d7d61b4de40a7606d8bdfab120ae8f595cd9"
+  }
+ },
+ "near": {
+  "exact": {
+   "rows": 608,
+   "sha256": "aa9f6f06b6125a31a3bf1b088164c3f29dc186192e4f054d52d781e25543881c"
+  },
+  "top": {
+   "rows": 608,
+   "sha256": "79a68da315306ecffe7bce64bd1bee2f2fa405f9cd6d06af9ab1cf22ae6cb924"
+  },
+  "persp": {
+   "rows": 608,
+   "sha256": "26f2a79b0072c681ca698660050ebf4510849e0c689c42b16fd9eccdae0de434"
+  },
+  "low": {
+   "rows": 608,
+   "sha256": "5130ef8b53781bddc34823a602f6558e02ecf64c0e328dda884e414f2bbef6f7"
+  }
+ },
+ "mid": {
+  "rows": 400,
+  "sha256": "5f17196f11580c4fbe857ef5c66604df36360806e7662a5385374cd2c3a4c6f1"
+ }
+}

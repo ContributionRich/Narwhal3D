@@ -34,8 +34,6 @@ def _default_native_lib():
         return Path(os.environ["NARWHAL_PURE_CORE"])
     if sys.platform == "win32":
         name = "narwhal_pure_core.dll"
-    elif sys.platform == "darwin":
-        name = "libnarwhal_pure_core.dylib"
     else:
         name = "libnarwhal_pure_core.so"
     for candidate in (
