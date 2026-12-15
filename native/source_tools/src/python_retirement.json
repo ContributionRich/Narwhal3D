@@ -6246,16 +6246,14 @@
       "python_file": "narwhal3d/printdialog.py",
       "symbols": [
         "text_width",
-        "_column_needs",
         "layout",
         "dropdown_items",
         "notes_rect",
         "hit",
         "page_rect",
-        "_cubic",
         "preview_lines"
       ],
-      "bytes": 8841,
+      "bytes": 7847,
       "native_adapter": null,
       "native_replacement": "native/ui_core/src/ui_print_dialog.rs narwhal_ui_print_dialog_call ops 0-6",
       "status": "retired",
@@ -6279,7 +6277,39 @@
         ]
       },
       "issue": 0,
-      "note": "Gate 33 A4 #3. Inline retirement: the dialog STATE model (settings, labels, choices, fields, key/click transitions) stays in printdialog.py; its geometry is Rust. bytes MEASURED as the nine deleted definitions plus the blf advance table at fca292da. Parity: a golden of 108 layouts, 972 hits, notes, text widths, page sheets and preview polylines captured from the retired Python matches bit for bit (a 540-layout / 22,140-hit local capture also matched). text_width reproduces CPython 3.12+ compensated float sum()."
+      "note": "Gate 33 A4 #3. Inline retirement: the dialog STATE model (settings, labels, choices, fields, key/click transitions) stays in printdialog.py; its geometry is Rust. bytes MEASURED as those seven definitions plus the blf advance table at fca292da; the wholly deleted helpers are print-dialog-layout-helpers. Parity: a golden of 108 layouts, 972 hits, notes, text widths, page sheets and preview polylines captured from the retired Python matches bit for bit (a 540-layout / 22,140-hit local capture also matched). text_width reproduces CPython 3.12+ compensated float sum()."
+    },
+    {
+      "id": "print-dialog-layout-helpers",
+      "python_file": "narwhal3d/printdialog.py",
+      "symbols": [
+        "_column_needs",
+        "_cubic"
+      ],
+      "bytes": 994,
+      "native_adapter": null,
+      "native_replacement": "native/ui_core/src/ui_print_dialog.rs narwhal_ui_print_dialog_call ops 0-6",
+      "status": "retired",
+      "reachable": "none: both helpers are deleted; column sizing and Bezier sampling run inside narwhal_ui_print_dialog_call (layout and preview-lines ops)",
+      "evidence": {
+        "tests": [
+          "native/ui_core/tests/ui_print_dialog.rs",
+          "native/ui_core/tests/data/print_dialog_golden.json",
+          "spike/test_printdialog.py",
+          "spike/test_printdialog_layout.py",
+          "spike/test_print_export_units.py"
+        ],
+        "mutants": [
+          "native/ui_core/src/ui_print_dialog.rs half-open hit px < x+w -> px <= x+w: hit_boxes_are_half_open RED",
+          "native/ui_core/src/ui_print_dialog.rs ROW_MIN_H 24 -> 22: layout_matches_retired_python RED",
+          "native/ui_core/src/ui_print_dialog.rs Neumaier compensation dropped from text_width: text_page_and_preview_match_retired_python RED",
+          "native/ui_core/src/ui_print_dialog.rs list fit n*item_h <= below -> < below - 1: list_opens_downward_when_it_fits_exactly RED",
+          "native/ui_core/src/ui_print_dialog.rs preview minimum width 1.0 -> 0.5: text_page_and_preview_match_retired_python RED",
+          "native/ui_core/src/ui_print_dialog.rs TEXT_MARGIN 1.10 -> 1.0 (through the Python adapter): spike/test_printdialog_layout.py never-under-estimates check RED"
+        ]
+      },
+      "issue": 0,
+      "note": "Gate 33 A4 #3, split from print-dialog-layout-hit (whose host names stay as adapters). bytes MEASURED as the two deleted definitions at fca292da."
     }
   ]
 }
