@@ -1613,7 +1613,7 @@ fn packaged_compact(root: &Path) -> (PathBuf, PathBuf, Value) {
 }
 
 #[test]
-fn compact_closure_is_the_declared_module_tree_of_this_checkout() {
+fn repo_compact_closure_is_the_declared_module_tree_of_this_checkout() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let root = root.canonicalize().unwrap();
     let closure = crate::windows_assemble::compact_closure(&root).unwrap();
