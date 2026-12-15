@@ -1191,6 +1191,9 @@ run "document observer lifetime qualifier snapshot-SDK mutations (disposable cop
     --rust-check "$OBSERVER_TARGET/debug/examples/observation_check"
 # The snapshot-SDK pair gets its own native master lifetime proof (observed GREEN/RED runs
 # bound to the snapshot host hash), then the unmodified lifetime suites under that SDK.
+# The snapshot pair is qualified as the ordinary NWOBS01 observer only (qualify_lifetime.py
+# runs it with NARWHAL_COMPACT_OBSERVER=0); the compact Linux default is proven on the stock
+# pair by the observer gate, so these two suites select the format this pair is qualified for.
 run "document observer lifetime qualification against the snapshot SDK (disposable copy)" \
     env PYTHONPATH="$SNAPSHOT_SDK:$PYTHONPATH" "$PYTHON" -B "$MIRROR_APP/native/document_observer/qualify_lifetime.py" \
     --sdk-source snapshot --receipt "$SNAPSHOT_OBSERVER/build.json" \
@@ -1198,9 +1201,9 @@ run "document observer lifetime qualification against the snapshot SDK (disposab
     --python-include "$OBSERVER_INCLUDE" --core "$NARWHAL_APPLICATION_CORE" \
     --rust-check "$OBSERVER_TARGET/debug/examples/observation_check" \
     --output "$MIRROR_WORK/lifetime-qualification" --stage-dev
-run "document observer native master lifetime against the snapshot SDK" env PYTHONPATH="$SNAPSHOT_SDK:$PYTHONPATH" \
+run "document observer native master lifetime against the snapshot SDK" env PYTHONPATH="$SNAPSHOT_SDK:$PYTHONPATH" NARWHAL_COMPACT_OBSERVER=0 \
     "$PYTHON" "$MIRROR_APP/native/document_observer/test_master_lifetime.py"
-run "document observer product master lifetime against the snapshot SDK" env PYTHONPATH="$SNAPSHOT_SDK:$PYTHONPATH" \
+run "document observer product master lifetime against the snapshot SDK" env PYTHONPATH="$SNAPSHOT_SDK:$PYTHONPATH" NARWHAL_COMPACT_OBSERVER=0 \
     "$PYTHON" "$MIRROR_APP/native/document_observer/test_master_lifetime_product.py"
 run "document adapter contracts and SDK selection against the snapshot SDK" env PYTHONPATH="$SNAPSHOT_SDK:$PYTHONPATH" \
     "$PYTHON" -B native/document_adapter/test_adapter.py --library "$ADAPTER_BUILD/build/_narwhal_document_adapter.so" \

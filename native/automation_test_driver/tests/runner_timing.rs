@@ -354,8 +354,10 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and g32-bh: + typed object sets Blender suite.
 // and g32-perf2: + native_master_ref recipes suite, #160 first-move guard.
 // and g32-drag2: + drag grip-table cache and drag Undo pre-capture suites.
+// and g32 diag2: the two snapshot-SDK master lifetime suites select NWOBS01 (NARWHAL_COMPACT_OBSERVER=0),
+// the format that snapshot pair is qualified for; no suite added or removed.
 const REVIEWED_DISPATCH_SHA: &str =
-    "98d12bb7eace1461059c37393028ec22361b08d66016434aec0710fc9992be63";
+    "368e938fadcf017643d0c4bee060ee75305186c0bc24c7c474f298c0c0d5ff95";
 // g32-rect: + Rectangle (#415/#320) Blender host suite with EdgeMidpoint/AroundCurve native.
 // g32-prupd: + native Line UI-state suite (#620/#219).
 // g32-perf: + save-after-open reuse, save preview framing, drag redraw scope suites,
@@ -489,9 +491,9 @@ const REVIEWED_ADDITIONS: [&str; 129] = [
     --python-include "$OBSERVER_INCLUDE" --core "$NARWHAL_APPLICATION_CORE" \
     --rust-check "$OBSERVER_TARGET/debug/examples/observation_check" \
     --output "$MIRROR_WORK/lifetime-qualification" --stage-dev
-run "document observer native master lifetime against the snapshot SDK" env PYTHONPATH="$SNAPSHOT_SDK:$PYTHONPATH" \
+run "document observer native master lifetime against the snapshot SDK" env PYTHONPATH="$SNAPSHOT_SDK:$PYTHONPATH" NARWHAL_COMPACT_OBSERVER=0 \
     "$PYTHON" "$MIRROR_APP/native/document_observer/test_master_lifetime.py"
-run "document observer product master lifetime against the snapshot SDK" env PYTHONPATH="$SNAPSHOT_SDK:$PYTHONPATH" \
+run "document observer product master lifetime against the snapshot SDK" env PYTHONPATH="$SNAPSHOT_SDK:$PYTHONPATH" NARWHAL_COMPACT_OBSERVER=0 \
     "$PYTHON" "$MIRROR_APP/native/document_observer/test_master_lifetime_product.py"
 "#,
     r#"    spike/test_native_scene_publish.py
