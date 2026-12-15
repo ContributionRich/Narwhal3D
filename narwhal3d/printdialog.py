@@ -67,33 +67,6 @@ ROW_LABELS = {rid: label for rid, label, _k in ROWS}
 ROW_KINDS = {rid: kind for rid, _l, kind in ROWS}
 BUTTONS = (("print", "Print"), ("close", "Close"))
 
-# Advance widths in em of Blender's bundled UI font (blf font 0), MEASURED on Blender
-# 5.2.2 as blf.dimensions at size 1000 / 1000 for U+0020..U+007E, then U+2713 (the
-# check mark) and U+25BE (the dropdown arrow). The pure layout cannot call blf.
-_EM_ASCII = (
-    0.269, 0.220, 0.403, 0.600, 0.614, 0.844, 0.609, 0.254, 0.391, 0.391,
-    0.645, 0.645, 0.269, 0.645, 0.269, 0.325, 0.645, 0.645, 0.645, 0.645,
-    0.645, 0.645, 0.645, 0.645, 0.645, 0.645, 0.269, 0.269, 0.645, 0.645,
-    0.645, 0.524, 0.974, 0.653, 0.638, 0.722, 0.689, 0.580, 0.554, 0.730,
-    0.708, 0.339, 0.535, 0.634, 0.535, 0.857, 0.710, 0.749, 0.612, 0.749,
-    0.632, 0.614, 0.610, 0.703, 0.653, 0.949, 0.646, 0.643, 0.613, 0.391,
-    0.325, 0.391, 0.438, 0.455, 0.241, 0.518, 0.565, 0.523, 0.565, 0.536,
-    0.306, 0.565, 0.547, 0.206, 0.234, 0.510, 0.230, 0.839, 0.547, 0.549,
-    0.565, 0.565, 0.322, 0.475, 0.311, 0.547, 0.512, 0.752, 0.507, 0.512,
-    0.479, 0.391, 0.296, 0.391, 0.645,
-)
-_ADVANCE_EM = {chr(32 + i): w for i, w in enumerate(_EM_ASCII)}
-_ADVANCE_EM.update({"\u2713": 0.850, "\u25be": 0.370})
-#: Summed advances run up to 7 % UNDER the drawn width (kerning), and blf rounds each
-#: glyph's advance to whole pixels at small sizes. The margin and the half pixel per glyph
-#: keep every estimate on the wide side: MEASURED to bound blf for every string the dialog
-#: draws, at scales 0.6 to 2.5.
-_TEXT_MARGIN = 1.10
-_GLYPH_PX = 0.5
-#: Glyphs the dialog never draws are costed as wide.
-_DEFAULT_EM = 0.70
-
-
 def restore_settings(state, saved):
     """Apply remembered dialog settings (`preferences` 'print_settings') to `state`.
 
@@ -113,10 +86,9 @@ def restore_settings(state, saved):
 
 
 def text_width(text, size=13.0):
-    """Estimated drawn width in px of `text` at font `size` px (a conservative upper bound)."""
-    text = text or ""
-    return (sum(_ADVANCE_EM.get(c, _DEFAULT_EM) for c in text) * float(size) * _TEXT_MARGIN
-            + _GLYPH_PX * len(text))
+    """Estimated drawn width in px of `text` at font `size` px (a conservative upper
+    bound, from Blender 5.2.2's MEASURED UI font advances). Rust: `ui_print_dialog`."""
+    return _call(0, {"size": float(size), "texts": [text or ""]})[0]
 
 
 @dataclass
@@ -297,137 +269,115 @@ class Layout:
     scale: float = 1.0
 
 
-#: Layout figures at scale 1 (each is multiplied by the interface scale).
-LABEL_GAP = 12
-#: Right edge of a value box kept clear for its dropdown arrow (16 px glyph + gap).
-ARROW_ZONE = 20
-ROW_H, ROW_MIN_H = 30, 24
-ITEM_H, LIST_MIN_W = 24, 300
-#: Height kept free under the rows for the status text (two lines).
+#: Height kept free under the rows for the status text (two lines), at scale 1.
 NOTES_RESERVE = 62
 #: The smallest region (at scale 1) the dialog is laid out for without clipping. It
 #: scales with the interface, as every figure here does.
 MIN_REGION = (680.0, 480.0)
 
 
-def _column_needs(state, s):
-    """``(label, value)`` widths in px: the longest label, and the widest value box any
-    row needs for its options or current text. Taken over EVERY row, so the columns do
-    not move when a setting changes."""
-    fs = 13.0 * s
-    label = max(text_width(state.row_label(rid), fs) for rid, _text, _kind in ROWS)
-    value = 16.0 * s                                  # a check box
-    for rid, _text, kind in ROWS:
-        if kind == "check":
-            continue
-        if kind == "field":
-            texts = ["0" * FIELD_MAX_CHARS]
-        else:
-            texts = [state.label_of(rid, o) for o in state.choices(rid)] + [state.shown(rid)]
-        widest = max(text_width(t, fs) for t in texts)
-        value = max(value, widest + (FIELD_TEXT_PAD + ARROW_ZONE) * s)
-    return label, value
+# The geometry below is Rust (`native/ui_core/src/ui_print_dialog.rs`, Print Dialog
+# ABI 1): Python sends the texts the columns must fit and rebuilds `Rect`s. A missing
+# or mismatched library raises `PrintDialogNativeError` by name. No Python twin.
+import ctypes as _C  # noqa: E402
+import json as _json  # noqa: E402
+
+
+class PrintDialogNativeError(RuntimeError):
+    """Native print-dialog layout support is missing, incompatible or refused input."""
+
+
+_bound = None
+
+
+def _call(op, request):
+    global _bound
+    try:
+        from . import native_textfield
+        lib = native_textfield.library()
+        if _bound is not lib:
+            lib.narwhal_ui_print_dialog_abi.restype = _C.c_uint32
+            if lib.narwhal_ui_print_dialog_abi() != 1:
+                raise PrintDialogNativeError("narwhal_ui_print_dialog_abi mismatch")
+            fn = lib.narwhal_ui_print_dialog_call
+            fn.argtypes = [_C.c_uint32, _C.c_char_p, _C.c_size_t, _C.c_void_p, _C.c_size_t,
+                           _C.POINTER(_C.c_size_t)]
+            fn.restype = _C.c_uint32
+            _bound = lib
+    except PrintDialogNativeError:
+        raise
+    except Exception as exc:  # noqa: BLE001 -- refused by name
+        raise PrintDialogNativeError(f"native print-dialog layout unavailable: {exc}") from exc
+    data = _json.dumps(request).encode()
+    need, cap = _C.c_size_t(0), 4096
+    buf = _C.create_string_buffer(cap)
+    status = _bound.narwhal_ui_print_dialog_call(op, data, len(data), buf, cap, _C.byref(need))
+    if status == 3:
+        cap = need.value
+        buf = _C.create_string_buffer(cap)
+        status = _bound.narwhal_ui_print_dialog_call(op, data, len(data), buf, cap,
+                                                     _C.byref(need))
+    if status != 0:
+        raise PrintDialogNativeError(f"narwhal_ui_print_dialog_call op {op} refused "
+                                     f"(status={status})")
+    return _json.loads(buf.raw[:need.value])
+
+
+def _r(r):
+    return [r.x, r.y, r.w, r.h]
+
+
+def _lay(lay):
+    return {"panel": _r(lay.panel), "title": _r(lay.title),
+            "rows": [[_r(lr), _r(vr)] for _rid, lr, vr in lay.rows],
+            "preview": _r(lay.preview), "buttons": [_r(b) for _bid, b in lay.buttons],
+            "dropdown": [_r(d) for _i, d in lay.dropdown], "scale": lay.scale}
 
 
 def layout(region_w, region_h, ui_scale=1.0, state=None):
-    """Where everything goes in a region of this size. Pure arithmetic.
-
-    The panel takes most of the region, centred. The controls form a left column whose
-    label and value columns are as wide as their measured text (`text_width`), so no
-    label runs under its value box; the preview takes the rest of the right; buttons run
-    along the bottom. Rows shrink (to `ROW_MIN_H`) before they reach the status text.
-    With a `state`, only its visible rows are laid out and its open dropdown's list is
-    placed by `dropdown_items`.
-    """
-    s = max(0.5, float(ui_scale))
-    pw = min(region_w - 40 * s, 1100 * s)
-    ph = min(region_h - 40 * s, 720 * s)
-    px = (region_w - pw) / 2.0
-    py = (region_h - ph) / 2.0
-    panel = Rect(px, py, pw, ph)
-    title_h = 30 * s
-    title = Rect(px, py + ph - title_h, pw, title_h)
-    pad = 14 * s
-    btn_h = 30 * s
-    label_need, value_need = _column_needs(state if state is not None else DialogState(), s)
-    label_col = pad + label_need + LABEL_GAP * s
-    left_w = max(pw * 0.44, label_col + value_need + pad)
-    top = py + ph - title_h - pad
-    vis = state.visible_rows() if state is not None else list(ROWS)
-    row_h = min(ROW_H * s, max(ROW_MIN_H * s, (top - py - NOTES_RESERVE * s) / len(vis)))
-    rows = []
-    for i, (rid, _label, _kind) in enumerate(vis):
-        y = top - (i + 1) * row_h
-        rows.append((rid, Rect(px + pad, y, label_col - pad, row_h - 4 * s),
-                     Rect(px + label_col, y, left_w - label_col - pad, row_h - 4 * s)))
-    buttons = []
-    bw = 110 * s
-    for j, (bid, _label) in enumerate(reversed(BUTTONS)):
-        bx = px + pw - pad - (j + 1) * bw - j * 10 * s
-        buttons.append((bid, Rect(bx, py + pad, bw, btn_h)))
-    buttons.reverse()
-    prev_x = px + left_w + pad
-    preview = Rect(prev_x, py + pad + btn_h + pad, max(0.0, px + pw - pad - prev_x),
-                   ph - title_h - 3 * pad - btn_h)
-    lay = Layout(panel, title, rows, preview, buttons, [], s)
+    """Where everything goes in a region of this size (centred panel; a left column
+    whose label and value columns fit the measured text of EVERY row, so columns do
+    not move when a setting changes; preview on the right; buttons along the bottom).
+    With a `state`, only its visible rows are laid out and its open list is placed."""
+    st = state if state is not None else DialogState()
+    vis = st.visible_rows() if state is not None else list(ROWS)
+    values = [None if kind == "check" else ["0" * FIELD_MAX_CHARS] if kind == "field"
+              else [st.label_of(rid, o) for o in st.choices(rid)] + [st.shown(rid)]
+              for rid, _text, kind in ROWS]
+    dropdown = None
     if state is not None and state.open_dropdown:
         rid = state.open_dropdown
-        opts = state.choices(rid)
-        lay.dropdown = dropdown_items(lay, rid, len(opts), region_h,
-                                      [state.label_of(rid, o) for o in opts])
-    return lay
+        labels = [state.label_of(rid, o) for o in state.choices(rid)]
+        rids = [r for r, _l, _k in vis]
+        if rid in rids:
+            dropdown = {"row": rids.index(rid), "labels": labels}
+    out = _call(1, {"region_w": float(region_w), "region_h": float(region_h),
+                    "scale": float(ui_scale), "visible": len(vis), "dropdown": dropdown,
+                    "labels": [st.row_label(rid) for rid, _t, _k in ROWS], "values": values})
+    return Layout(Rect(*out["panel"]), Rect(*out["title"]),
+                  [(rid, Rect(*lr), Rect(*vr))
+                   for (rid, _l, _k), (lr, vr) in zip(vis, out["rows"])],
+                  Rect(*out["preview"]),
+                  [(bid, Rect(*b)) for (bid, _l), b in zip(BUTTONS, out["buttons"])],
+                  list(enumerate(Rect(*d) for d in out["dropdown"])), out["scale"])
 
 
 def dropdown_items(lay, rid, n, region_h, labels=None):
-    """``[(index, rect)]`` for an open list of `n` items under (or over) row `rid`.
-
-    The list opens on the side with room for every item at full height; if neither side
-    has it, the list takes the larger side and its items shrink to fit. It never leaves
-    the panel's content area. `labels` (the items' text) widen the list to fit them.
-    """
+    """``[(index, rect)]`` for an open list of `n` items under (or over) row `rid`:
+    on the side with room for every item, else the larger side with items shrunk;
+    inside the panel's content area; widened to fit `labels`."""
     box = next((vr for r, _l, vr in lay.rows if r == rid), None)
     if box is None:
         return []
-    s = lay.scale
-    pad = 14 * s
-    lo = lay.panel.y + pad
-    hi = min(lay.title.y, region_h)
-    below = box.y - lo
-    above = hi - (box.y + box.h)
-    item_h = ITEM_H * s
-    if n * item_h <= below:
-        downward = True
-    elif n * item_h <= above:
-        downward = False
-    else:
-        downward = below >= above
-        item_h = max(0.0, max(below, above)) / max(1, n)
-    width = max(box.w, LIST_MIN_W * s)
-    if labels:
-        # the item text is drawn 6 px in from the left and must end 6 px short of the right
-        width = max(width, max(text_width("    " + t, 13.0 * s) for t in labels) + 12 * s)
-    x = box.x
-    right = lay.panel.x + lay.panel.w - pad
-    if x + width > right:
-        x = max(lay.panel.x + pad, right - width)
-    out = []
-    for i in range(n):
-        if downward:
-            y = box.y - (i + 1) * item_h
-        else:
-            y = box.y + box.h + (n - 1 - i) * item_h
-        out.append((i, Rect(x, y, width, item_h)))
-    return out
+    out = _call(2, {"layout": _lay(lay), "box": _r(box), "n": int(n),
+                    "region_h": float(region_h), "labels": list(labels) if labels else None})
+    return [(i, Rect(*r)) for i, r in enumerate(out)]
 
 
 def notes_rect(lay):
-    """The free space under the controls, where the status / NOTE text goes. It stops
-    short of the preview AND of the buttons on the bottom row."""
-    last = min((vr.y for _r, _l, vr in lay.rows), default=lay.panel.y + lay.panel.h)
-    left = lay.panel.x + 14 * lay.scale
-    right = min([lay.preview.x] + [b.x for _bid, b in lay.buttons])
-    return Rect(left, lay.panel.y + 14 * lay.scale, right - 14 * lay.scale - left,
-                last - lay.panel.y - 28 * lay.scale)
+    """The free space under the controls for the status / NOTE text, short of the
+    preview and of the buttons."""
+    return Rect(*_call(4, {"layout": _lay(lay)}))
 
 
 def wrap(text, width, measure):
@@ -448,18 +398,17 @@ def wrap(text, width, measure):
 def hit(lay, x, y):
     """What is under (x, y): ``("item", i)`` in an open list, ``("row", rid)``,
     ``("button", bid)``, ``("panel", None)``, or None (outside the dialog)."""
-    for i, r in lay.dropdown:
-        if r.contains(x, y):
-            return ("item", i)
-    for rid, label_r, value_r in lay.rows:
-        if value_r.contains(x, y) or label_r.contains(x, y):
-            return ("row", rid)
-    for bid, r in lay.buttons:
-        if r.contains(x, y):
-            return ("button", bid)
-    if lay.panel.contains(x, y):
-        return ("panel", None)
-    return None
+    got = _call(3, {"layout": _lay(lay), "x": float(x), "y": float(y)})
+    if got is None:
+        return None
+    kind, i = got
+    if kind == "item":
+        return ("item", lay.dropdown[i][0])
+    if kind == "row":
+        return ("row", lay.rows[i][0])
+    if kind == "button":
+        return ("button", lay.buttons[i][0])
+    return ("panel", None)
 
 
 # ---------------------------------------------------------------------------
@@ -683,18 +632,8 @@ def key(state, kind, char="", shift=False):
 
 def page_rect(preview, page_w_mm, page_h_mm, margin_px=16.0):
     """The sheet inside the preview pane: largest rectangle of the PAGE's aspect."""
-    aw = max(1.0, preview.w - 2 * margin_px)
-    ah = max(1.0, preview.h - 2 * margin_px)
-    k = min(aw / page_w_mm, ah / page_h_mm)
-    w, h = page_w_mm * k, page_h_mm * k
-    return Rect(preview.x + (preview.w - w) / 2.0, preview.y + (preview.h - h) / 2.0,
-                w, h)
-
-
-def _cubic(c, t):
-    s = 1.0 - t
-    return tuple(s * s * s * a + 3 * s * s * t * b + 3 * s * t * t * cc + t * t * t * d
-                 for a, b, cc, d in zip(*c))
+    return Rect(*_call(5, {"preview": _r(preview), "page_w": float(page_w_mm),
+                           "page_h": float(page_h_mm), "margin": float(margin_px)}))
 
 
 def preview_lines(page, sheet, samples=16):
@@ -703,15 +642,9 @@ def preview_lines(page, sheet, samples=16):
     Built from the very `print2d.Page` the PDF writer receives, so the preview cannot
     show something other than the file. Returns ``[(points, rgb, width_px)]``.
     """
-    k = sheet.w / page.width_mm if page.width_mm else 1.0
-    out = []
-    for st in page.strokes:
-        pts = []
-        for c in st.beziers:
-            for i in range(samples + 1):
-                if pts and i == 0:
-                    continue
-                x, y = _cubic(c, i / samples)
-                pts.append((sheet.x + x * k, sheet.y + y * k))
-        out.append((pts, st.rgb, max(1.0, st.width_mm * k)))
-    return out
+    strokes = list(page.strokes)
+    got = _call(6, {"sheet": _r(sheet), "page_width": float(page.width_mm or 0.0),
+                    "samples": int(samples),
+                    "strokes": [[[[list(map(float, p)) for p in c] for c in st.beziers],
+                                 float(st.width_mm)] for st in strokes]})
+    return [([tuple(p) for p in pts], st.rgb, w) for (pts, w), st in zip(got, strokes)]
