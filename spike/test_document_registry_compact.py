@@ -85,7 +85,7 @@ class CompactIntegration(unittest.TestCase):
         provider = self.observer._compact_provider
         self.assertIs(provider.library, core)
         self.assertEqual(provider.table.size, ctypes.sizeof(provider.table))
-        self.assertEqual(provider.table.version, 1)
+        self.assertEqual(provider.table.version, 2)
         self.assertEqual(provider.table.abi(), 1)
         self.assertFalse(self.observer.compact_status()['hard_resource_isolation'])
         m.add_object(r3.Circle(3).ToNurbsCurve(), 'exact')
@@ -186,13 +186,14 @@ class CompactIntegration(unittest.TestCase):
         m.add_object(r3.Point(r3.Point3d(2,0,0)), 'second')
         before = m.snapshot()
         provider = self.observer._compact_provider
-        function = type(provider.table.file)(('narwhal_runtime_hash_file_v1', provider.library))
+        # Small rows hash in memory, so the failure is injected on the `bytes` entry.
+        function = type(provider.table.bytes)(('narwhal_runtime_hash_bytes_v1', provider.library))
         calls = [0]
         @type(function)
         def fail_second(*fields):
             calls[0] += 1
             return -1 if calls[0] % 2 == 0 else function(*fields)
-        provider.table.file = fail_second
+        provider.table.bytes = fail_second
         # libffi can lazily allocate its own backing fd; warm before baseline.
         with self.assertRaisesRegex(RuntimeError, 'hash failed'):
             m.snapshot()
@@ -203,12 +204,12 @@ class CompactIntegration(unittest.TestCase):
                     m.snapshot()
                 self.assertFalse(m._object_registry.native.info()['pending'])
                 self.assertEqual(len(list(Path('/proc/self/fd').iterdir())), count)
-            provider.table.version = 2
+            provider.table.version = 1
             with self.assertRaisesRegex(RuntimeError, 'ABI mismatch'):
                 m.snapshot()
         finally:
-            provider.table.version = 1
-            provider.table.file = function
+            provider.table.version = 2
+            provider.table.bytes = function
         self.assertEqual(len(m.snapshot()), len(before))
 
     def test_capsule_table_survives_observer_retirement_during_hash(self):
@@ -216,7 +217,7 @@ class CompactIntegration(unittest.TestCase):
         m.add_object(r3.Point(r3.Point3d(1,0,0)), 'lifetime')
         provider = self.observer._compact_provider
         reference = weakref.ref(provider)
-        function = type(provider.table.file)(('narwhal_runtime_hash_file_v1', provider.library))
+        function = type(provider.table.bytes)(('narwhal_runtime_hash_bytes_v1', provider.library))
         observed = []
         @type(function)
         def retire(*fields):
@@ -224,7 +225,7 @@ class CompactIntegration(unittest.TestCase):
             gc.collect()
             observed.append(reference() is not None)
             return function(*fields)
-        provider.table.file = retire
+        provider.table.bytes = retire
         del provider
         data = self.observer.observe(m.file)
         self.assertEqual(data[:8], b'NWWIT01\0')

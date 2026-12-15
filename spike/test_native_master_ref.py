@@ -188,8 +188,45 @@ with tempfile.TemporaryDirectory(prefix="narwhal-ref-") as directory:
                    for o in out.Objects if o.Geometry.GetUserString(kernel.RECIPE_KEY))
     check(kinds == ["native_master", "native_master"],
           ".3dm leaves the process with exact bytes embedded", f"{kinds}")
+    # Load moves those embedded bytes back into the verified registry as refs. MEASURED:
+    # rehydration re-records only some masters (an `xform`-bearing one stays embedded), so
+    # 0160.3dm kept 1.1 MB of inline master bytes in the live document before this.
+    bare.SetUserString(kernel.RECIPE_KEY, json.dumps(
+        dict(ob.native_master_recipe(kernel.master_of(other)), xform=[1.0, 0, 0, 5, 0, 1, 0, 0,
+                                                                     0, 0, 1, 0, 0, 0, 0, 1]),
+        sort_keys=True))
+    moved = tmp / "moved.3dm"
+    check(model.save(str(moved)), ".3dm save with an xform-bearing master succeeds")
+    loaded = [o.Geometry for o in NarwhalModel.load(str(moved)).file.Objects
+              if o.Geometry.GetUserString(kernel.RECIPE_KEY)]
+    check(len(loaded) == 2 and all(kernel.recipe_ref_sha(g) is not None
+                                   and len(g.GetUserString(kernel.RECIPE_KEY)) < 4096
+                                   and kernel.recipe_of(g).get("data") for g in loaded),
+          ".3dm load holds every embedded master as a verified ref resolving to exact bytes",
+          f"{[len(g.GetUserString(kernel.RECIPE_KEY)) for g in loaded]}")
     check(kernel.recipe_ref_sha(next(iter(model.file.Objects)).Geometry) is not None,
           "after the .3dm write the live document holds refs again")
+
+    # ---- 4. a complex exact part (wavy 300-point profile, 40 waves) can be added ---
+    # MEASURED: its triangulated display proxy serializes to ~17.5 MB, past the 16 MiB
+    # NWOBS01 per-archive cap, so adding it refused. Compact NWWIT01 (the Linux default)
+    # hashes the same bytes without that cap.
+    import math
+    n, waves = 300, 40
+    pts = [((10 + 1.5 * math.sin(waves * 2 * math.pi * i / n)) * math.cos(2 * math.pi * i / n),
+            (10 + 1.5 * math.sin(waves * 2 * math.pi * i / n)) * math.sin(2 * math.pi * i / n), 0)
+           for i in range(n)]
+    wavy = bridge.extrude_curve(bridge.make_interpolated_curve(pts, closed=True), 5.0,
+                                direction=(0, 0, 1))
+    part_model = NarwhalModel()
+    try:
+        wavy_id, _ = part_model.add_object(wavy, "Wavy", 0)
+        part_model.snapshot()
+        added = part_model.file.Objects.FindId(str(wavy_id)) is not None
+        problem = None
+    except Exception as exc:  # noqa: BLE001
+        added, problem = False, f"{type(exc).__name__}: {exc}"
+    check(added, "a 40-wave extruded 300-point profile adds and snapshots", problem)
 
 print(f"{checks - len(failures)}/{checks} native_master_ref checks passed")
 if failures:

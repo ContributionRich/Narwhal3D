@@ -8,16 +8,20 @@ whole document natively three times (capture, apply witness, post-publish check)
 observation is a 19.96 MB serialization, ~74 % of it the `Narwhal3D:Recipe` strings of
 `native_master` solids (OCCT BinTools as base64, written as UTF-16).
 
-All three witnesses stay (owner rule). The fix belongs in the native observer. This suite
-fails until a first move fits the budget on a document of the same size: real exact
-`native_master` solids until one observation is at least the reported file's 19.96 MB, plus one NURBS
-curve whose grip is dragged through the production path (`ui.move_control_points` inside the drag's Undo
-record, as `_cp_drag_begin` opens it). DERIVED: the fixture's bytes are ~1 MB display proxy +
-~0.58 MB recipe per solid (about a third recipe, the reported file's is three quarters). A proxy
-does not shrink with the profile's pole count, so the reported ratio is not reachable this way.
+All three witnesses stay (owner rule). native_master_ref took the masters' bytes out of the
+recipes (that file now serializes 8,026,889 witness bytes, MEASURED), and compact NWWIT01
+observation hashes them natively instead of handing them to Rust. This suite fixes the
+budget on a document of that size: exact solids (a 3000-pole extruded profile, ~16 s to
+build, re-recorded as `native_master` like the reported file's solids) until the document
+serializes at least those bytes, plus one NURBS curve whose grip is dragged through the
+production path (`ui.move_control_points` inside the drag's Undo record, as
+`_cp_drag_begin` opens it). MEASURED: a 12000-pole profile took ~4 min per solid, which
+is why an earlier version of this fixture ran past a 900 s harness timeout.
 
 Budgets are OURS: first move <= 150 ms (one frame-scale hitch, not a freeze); later moves
-<= 40 ms. MEASURED on the reported file before any observer speedup: first move ~575 ms headless.
+<= 40 ms. MEASURED: ~575 ms before native_master_ref; 62 ms with it, compact NWWIT01 and EXACT
+document proxies (the openNURBS brep_writer helper, mandatory in gate runs). Without the helper
+every solid is a triangulated proxy (190-212 ms), so the fixture asserts its proxies are exact.
 
 Python is required: it drives Blender, rhino3dm and the qualified observer the way the app
 does. No geometry is computed here beyond building the exact OCCT fixture.
@@ -39,10 +43,9 @@ from narwhal3d.kernel import occt_backend as occt  # noqa: E402
 from narwhal3d.model import NarwhalModel  # noqa: E402
 from narwhal3d.state import app_state  # noqa: E402
 
-FIRST_MOVE_BUDGET_MS = 150.0     # OURS
+FIRST_MOVE_BUDGET_MS = 150.0     # OURS (MEASURED 62 ms with exact proxies)
 LATER_MOVE_BUDGET_MS = 40.0      # OURS
-OWNER_OBSERVATION_BYTES = 19_964_242   # MEASURED: 0160.3dm, one native observation (before)
-OWNER_EXACT_PAYLOAD_CHARS = 7_379_519  # MEASURED: 0160.3dm, embedded native_master base64
+OWNER_WITNESS_BYTES = 8_026_889       # MEASURED: 0160.3dm serialized, with native_master_ref
 failures = []
 
 
@@ -52,7 +55,7 @@ def check(ok, label, detail=""):
         failures.append(label)
 
 
-def dense_solid(n=12000):
+def dense_solid(n=3000):
     """An exact capped solid: a closed cubic profile with `n` control points, extruded
     in OCCT (`bridge.extrude_curve`), re-recorded as a `native_master` recipe like the
     reported file's imported/edited solids. Real OCCT BinTools data, sized by the pole count."""
@@ -65,10 +68,27 @@ def dense_solid(n=12000):
     return bridge.occt_backed(shape, occt.native_master_recipe(shape))
 
 
-def observation_bytes(model):
-    return len(model._object_registry.observer.observe(model.file))
+def witness_bytes(model):
+    """Serialized document bytes one observation covers: NWOBS01 carries them, NWWIT01
+    carries their lengths (u64 geometry + attributes per row) and their SHA256."""
+    import struct
+
+    data = model._object_registry.observer.observe(model.file)
+    if data[:8] != b"NWWIT01\0":
+        return len(data)
+    count, = struct.unpack_from("<I", data, 16)
+    offset, total = 20, 0
+    for _ in range(count):
+        offset += 36
+        length, = struct.unpack_from("<I", data, offset)
+        offset += 4 + length
+        geometry, attributes = struct.unpack_from("<QQ", data, offset)
+        total += geometry + attributes
+        offset += 16 + 32
+    return total
 
 
+sys.stdout.reconfigure(line_buffering=True)   # progress is visible under a harness
 print("-- fixture: exact native_master solids sized like the reported document --")
 app_state.set_model(NarwhalModel())
 ctx = app_state.ctx
@@ -77,18 +97,16 @@ check(kernel.master_of(solid) is not None and kernel.recipe_of(solid) is not Non
       "the fixture solid is exact: a registered master and a recipe")
 model = app_state.model
 count = 0
-# Sized by EXACT PAYLOAD, not by observation bytes: the reported file holds 7,379,519
-# chars of embedded native_master base64 (MEASURED), and how many bytes one observation
-# spends on it is exactly what the native_master_ref fix changes.
-per_solid = len(occt.native_master_recipe(kernel.master_of(solid))["data"])
-while count * per_solid < OWNER_EXACT_PAYLOAD_CHARS:
+while witness_bytes(model) < OWNER_WITNESS_BYTES:
     # exact rigid copies (OCCT transform; the display mesh is carried, not re-meshed)
     model.add_object(bridge.transform_geometry(
         solid.Duplicate(), bridge.translation_xform((25.0 * count, 0.0, 0.0))), "Solid")
     count += 1
-total = observation_bytes(model)
-check(count * per_solid >= OWNER_EXACT_PAYLOAD_CHARS,
-      "the exact masters hold at least the reported file's payload", count * per_solid)
+total = witness_bytes(model)
+check(total >= OWNER_WITNESS_BYTES, "the document serializes at least the reported file's bytes", total)
+forms = {o.Geometry.GetUserString(kernel.DOCUMENT_FORM_KEY) for o in model.file.Objects}
+check(forms == {"exact"}, "every fixture solid's document proxy is the exact polysurface, not triangles",
+      sorted(map(str, forms)))
 recipe_chars = sum(len(o.Geometry.GetUserString(kernel.RECIPE_KEY) or "")
                    for o in model.file.Objects)
 check(recipe_chars < 4096 * count,

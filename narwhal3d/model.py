@@ -2233,6 +2233,11 @@ class NarwhalModel:
                             "meanwhile": [functools.partial(_decode_image, p)
                                           for p in images]})
                 model.rehydrated = (restored, lost)
+                # Embedded exact master bytes move to the verified registry as refs, so
+                # snapshots and observations do not re-read them (kernel.compact_loaded_recipe).
+                from . import kernel as _kernel
+                for o in file.Objects:
+                    _kernel.compact_loaded_recipe(o.Geometry)
                 # Polysurfaces from real the reference CAD application (no recipe, no master) are adopted from
                 # their own faces -- ``(count, [why any were declined])``
                 model.adopted = bridge.last_adoption()

@@ -1003,6 +1003,33 @@ def embed_recipe(geom):
     return raw
 
 
+def compact_loaded_recipe(geom):
+    """Store a just-read embedded top-level `native_master` recipe as its verified ref.
+
+    A .3dm carries exact bytes inline (see `embed_recipe`); kept inline, every snapshot,
+    observation and copy of the object re-reads them. Returns True when compacted. The
+    bytes move into the verified registry unchanged, so `recipe_of` returns the same
+    recipe."""
+    import json
+
+    raw = _raw_recipe(geom)
+    if not raw or '"native_master"' not in raw:
+        return False
+    try:
+        value = json.loads(raw)
+    except Exception:  # noqa: BLE001
+        return False
+    if not isinstance(value, dict) or value.get("kind") != "native_master":
+        return False
+    compact = compact_recipe(value)
+    if compact is value:
+        return False                        # malformed or foreign encoding: left as read
+    if not geom.SetUserString(RECIPE_KEY, json.dumps(compact, sort_keys=True)):
+        return False
+    _mirror_recipe(master_key_of(geom), geom)
+    return True
+
+
 def expanded_recipe_json(raw):
     """Raw recipe JSON with a top-level ref expanded (for native replay payloads)."""
     import json

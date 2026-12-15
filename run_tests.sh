@@ -39,6 +39,14 @@ DEV_BREP_WRITER="$ROOT/artifacts/brep-writer/linux-x86_64/brep_writer-linux-x86_
 if [[ -z "${NARWHAL3D_BREP_WRITER:-}" && -x "$DEV_BREP_WRITER" ]]; then
     export NARWHAL3D_BREP_WRITER="$DEV_BREP_WRITER"
 fi
+# MANDATORY (measured: without it every exact solid is a triangulated proxy, ~800x larger to
+# save, observe and keep in memory). NARWHAL3D_ALLOW_NO_BREP_WRITER=1 is the explicit opt-out.
+if [[ -z "${NARWHAL3D_ALLOW_NO_BREP_WRITER:-}" && ! -x "${NARWHAL3D_BREP_WRITER:-}" ]]; then
+    echo "error: BrepWriterMissing: the exact-save helper (brep_writer ONBREP 1) is not available" \
+         "(NARWHAL3D_BREP_WRITER=${NARWHAL3D_BREP_WRITER:-unset}); run scripts/setup_dev_native.sh," \
+         "or set NARWHAL3D_ALLOW_NO_BREP_WRITER=1 to run degraded on purpose" >&2
+    exit 2
+fi
 # Icon fixtures need an isolated Pillow interpreter; scripts/setup_dev_native.sh creates one.
 ICON_TEST_PYTHON="${XDG_CACHE_HOME:-$HOME/.cache}/narwhal3d/icon-test-venv/bin/python"
 if [[ -z "${NARWHAL3D_TEST_PYTHON:-}" && -x "$ICON_TEST_PYTHON" ]]; then
@@ -1037,6 +1045,7 @@ BLENDER_SUITES=(
     spike/test_gumball_alt_copy_perf.py
     spike/test_drag_redraw_scope.py
     spike/test_drag_grip_cache.py
+    spike/test_grip_drag_first_move.py
     spike/test_gumball_align_object_ui.py
     spike/test_extrude_mixed_profiles.py
     spike/test_bug102_live.py
