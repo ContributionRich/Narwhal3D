@@ -155,6 +155,17 @@ def elf_export_entries(data):
     return exports
 
 
+def compact_closure():
+    """The source files the default Linux compact witness admission hashes
+    (native_document_observer.compact_sources): a source launch carries them."""
+    sys.path.insert(0, str(ROOT))
+    try:
+        from narwhal3d.native_document_observer import compact_sources
+    finally:
+        sys.path.remove(str(ROOT))
+    return compact_sources(ROOT)
+
+
 class DesktopNativeStartup(unittest.TestCase):
     def setUp(self):
         self.temp=tempfile.TemporaryDirectory(prefix='desktop-native-')
@@ -166,6 +177,9 @@ class DesktopNativeStartup(unittest.TestCase):
         shutil.copy2(ROOT/'launch/check_native.py',self.root/'launch/check_native.py')
         shutil.copytree(ROOT / "narwhal3d", self.root / "narwhal3d", dirs_exist_ok=True,
                         ignore=shutil.ignore_patterns("__pycache__", "native", "bin"))
+        for relative in compact_closure():
+            (self.root / relative).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(ROOT / relative, self.root / relative)
         supervisor = self.root / "artifacts/converter-supervisor/linux-x86_64/narwhal-converter-supervisor"
         supervisor.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(ROOT / "native/converter_supervisor/target/release/narwhal-converter-supervisor", supervisor)
