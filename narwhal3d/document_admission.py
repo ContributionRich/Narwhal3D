@@ -58,13 +58,22 @@ def _fact_rows(value):
         return ()
 
 
+def _proof(value):
+    """(bounds fact rows, recipe-identity flag) a receipt carries; empty for bare tokens."""
+    return value if isinstance(value, tuple) and len(value) == 2 else ((), False)
+
+
 def _parse_receipts(value):
-    """{token: fact rows} from a list of tokens or {"tokens": [...], "facts": {...}}."""
-    facts = {}
+    """{token: (fact rows, identity)} from a token list or {"tokens", "facts", "identity"}.
+
+    The identity flag only lets Open TRY the recipe replay, which it still compares
+    byte for byte; it never admits geometry."""
+    facts, identity = {}, ()
     if isinstance(value, dict):
         facts = value.get("facts") if isinstance(value.get("facts"), dict) else {}
+        identity = value.get("identity") if isinstance(value.get("identity"), list) else ()
         value = value.get("tokens")
-    return {token: _fact_rows(facts.get(token)) for token in _tokens(value)}
+    return {token: (_fact_rows(facts.get(token)), token in identity) for token in _tokens(value)}
 
 
 def _tokens(value):
@@ -459,15 +468,18 @@ def hints(reuse):
 
 def _encode(receipts):
     tokens = list(receipts)
+    proofs = {token: _proof(receipts[token]) for token in tokens}
     return {"tokens": tokens,
-            "facts": {token: list(receipts[token]) for token in tokens if receipts[token]}}
+            "facts": {token: list(proofs[token][0]) for token in tokens if proofs[token][0]},
+            "identity": [token for token in tokens if proofs[token][1]]}
 
 
-def publish(output, receipts, facts=None):
+def publish(output, receipts, proofs=None):
     tokens = list(dict.fromkeys(token for token in receipts if token))[:MAX_RECEIPTS]
-    facts = facts or {}
+    proofs = proofs or {}
     (output / OUTPUT).write_text(json.dumps(_encode(
-        {token: _fact_rows(facts.get(token)) for token in tokens})))
+        {token: (_fact_rows(_proof(proofs.get(token))[0]), bool(_proof(proofs.get(token))[1]))
+         for token in tokens})))
 
 
 def remember(output):
@@ -481,7 +493,8 @@ def remember(output):
         return
     load_persisted()
     for token, rows in tokens.items():
-        _receipts[token] = rows or _receipts.get(token)
+        old = _proof(_receipts.get(token))
+        _receipts[token] = (rows[0] or old[0], rows[1] or old[1])
         _receipts.move_to_end(token)
         while len(_receipts) > MAX_RECEIPTS:
             _receipts.popitem(last=False)

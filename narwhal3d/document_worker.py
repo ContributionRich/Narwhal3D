@@ -203,6 +203,12 @@ def _claim(root, index, shard):
     return True
 
 
+def progress_path(root):
+    """This process's progress file: the worker's, or its shard's own."""
+    shard = _shard()
+    return Path(root) / (PROGRESS_FILE if shard is None else f"{PROGRESS_FILE}-{shard[0]}")
+
+
 def _shard():
     value = os.environ.get(SHARD_ENV)
     if value is None:
@@ -282,6 +288,12 @@ class _Shards:
                     for process in self.processes:
                         if process.poll() is None:
                             process.kill()
+                    if code < 0:
+                        # Die the way the shard died, so the parent sees the same
+                        # signal (e.g. a SIGSEGV/SIGKILL resource failure) and retries.
+                        import signal
+                        signal.signal(-code, signal.SIG_DFL)
+                        os.kill(os.getpid(), -code)
                     os._exit(70)
                 report = {"error": str(error)}
             self.outcomes[shard] = report
@@ -406,7 +418,7 @@ def main():
     identity_ids = []
     global _collecting
     _collecting = os.environ.get(COLLECT_ERRORS_ENV) == "1"
-    progress = root / (PROGRESS_FILE if shard is None else f"{PROGRESS_FILE}-{shard[0]}")
+    progress = progress_path(root)
     shards = None
     outcomes = {}
     token_facts = {}
@@ -481,8 +493,11 @@ def main():
                             and proxy.SetUserString(kernel.DOCUMENT_FORM_KEY, "exact") is False):
                         fail(f"master {object_id} proxy form cannot be canonicalized")
                     # Bounds the issuing admission measured for exactly these bytes.
-                    adopt_facts(hints[receipt])
-                    token_facts[receipt] = hints[receipt]
+                    rows, identity = hints[receipt]
+                    adopt_facts(rows)
+                    if identity:
+                        identity_ids.append(object_id)
+                    token_facts[receipt] = (rows, identity)
                     reused += 1
                     continue
                 if shard is not None and not _claim(root, index, shard[0]):
@@ -521,7 +536,8 @@ def main():
                 receipts.append(receipt)
                 receipts.append(document_admission.canonical_key(
                     proxy, record, canonical, tolerance, current_format, decoder))
-                token_facts[receipts[-2]] = token_facts[receipts[-1]] = result.get("facts")
+                token_facts[receipts[-2]] = token_facts[receipts[-1]] = (
+                    result.get("facts"), bool(result.get("identity")))
                 continue
             if not occt_backend.is_valid(shape):
                 fail(f"master {object_id} is invalid")
@@ -716,7 +732,8 @@ def main():
                 proxy, record, canonical, tolerance, current_format, decoder))
             record_facts = [[list(key), [list(point) for point in value]]
                             for key, value in bounds_facts.rows.items() if key not in facts_before]
-            token_facts[receipts[-2]] = token_facts[receipts[-1]] = record_facts
+            token_facts[receipts[-2]] = token_facts[receipts[-1]] = (
+                record_facts, bool(recipe_identity and not snapshot_identity))
             if shard is not None:
                 outcomes[object_id] = {"identity": bool(recipe_identity and not snapshot_identity),
                                        "legacy": legacy_missing_form, "facts": record_facts}

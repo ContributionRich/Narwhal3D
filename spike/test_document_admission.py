@@ -2,6 +2,7 @@
 
 Blender suite, real isolated worker. All geometry is synthetic and all targets temporary.
 """
+import contextlib
 import json
 import os
 from pathlib import Path
@@ -124,9 +125,20 @@ with tempfile.TemporaryDirectory(prefix="narwhal-admission-test-") as folder, \
           and (key_file.stat().st_mode & 0o077) == 0 and (store.stat().st_mode & 0o077) == 0,
           "completed admission persists a private, keyed receipt store")
     new_process()
-    candidate = document.load_model(target)
+    scopes = []
+    real_context = occt.document_bounds_context
+
+    @contextlib.contextmanager
+    def observed_context():
+        with real_context() as state:
+            scopes.append(state)
+            yield state
+    with patch.object(occt, "document_bounds_context", observed_context):
+        candidate = document.load_model(target)
     check(candidate.object_count() == 2 and reports[-1].get("reused") == 1,
           "a fresh process reuses this installation's persisted receipt for an unchanged master")
+    check(scopes and scopes[-1]["hits"] > 0,
+          "the reused receipt carries its exact bounds, so hydration does not re-measure")
     pristine = store.read_bytes()
 
     # Any edit to the store, a store under another installation's key, or a changed
