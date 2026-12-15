@@ -3636,7 +3636,8 @@ def _polycurve_segment_recipes(crv):
     return out
 
 
-def _revolve_profile_recipe(curve, *, split_at_tangents=False, angle_tolerance_rad=None):
+def _revolve_profile_recipe(curve, *, split_at_tangents=False, angle_tolerance_rad=None,
+                            axis=None):
     """Serialize a Revolve profile according to ``SplitAtTangents``.
 
     Tangent-join classification and merge-run decisions run in Rust
@@ -3645,7 +3646,9 @@ def _revolve_profile_recipe(curve, *, split_at_tangents=False, angle_tolerance_r
     revolving produces one face across the tangent join; for
     ``SplitAtTangents=Yes``, every segment keeps its analytic type so tangent
     joins become joined edges between analytic surfaces. Non-tangent (kinked)
-    joins always remain separate edges in both modes.
+    joins always remain separate edges in both modes, and so does a join on the
+    revolve ``axis`` (``(p1, p2)``): it is a pole, and OCCT refuses a face with
+    a pole inside it (BH-0010).
     """
     import math
     try:
@@ -3671,6 +3674,10 @@ def _revolve_profile_recipe(curve, *, split_at_tangents=False, angle_tolerance_r
             angle_tolerance_rad=tol,
             split_at_tangents=bool(split_at_tangents),
         )
+        if axis is not None and any(merge_flags):
+            joins = [leaves[idx].PointAtEnd for idx in range(len(leaves) - 1)]
+            merge_flags = native_revolve.clear_pole_merges(
+                merge_flags, [(p.X, p.Y, p.Z) for p in joins], axis[0], axis[1])
         runs = [[leaves[0]]]
         for idx, merge in enumerate(merge_flags):
             if merge:
@@ -3917,6 +3924,7 @@ def make_revolve(profile_curve, axis_p1, axis_p2, start_deg=0.0, end_deg=360.0, 
         curve,
         split_at_tangents=bool(split_at_tangents),
         angle_tolerance_rad=angle_tolerance_rad,
+        axis=(tuple(axis_from), tuple(axis_to)),
     )
     if profile is None:
         raise ValueError("Revolve: the curve could not be carried to the kernel")
