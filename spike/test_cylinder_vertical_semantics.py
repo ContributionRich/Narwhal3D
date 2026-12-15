@@ -8,7 +8,7 @@ the Top cplane, base (2,0), radius pick (3,0), height 3, produces a cylinder
 whose base circle stands in the XZ plane with its axis along -Y:
 bbox (1, -3, -1) .. (3, 0, 1). The documented semantics say otherwise:
 
-  Reference help (commands/cylinder, MEASURED via spike/rhino_help.py):
+  Reference help (commands/cylinder, MEASURED from the reference help corpus):
     "Vertical -- Creates a cylinder perpendicular to the construction plane.
      The CPlane +Z direction defines the positive direction when you type a
      number to set the height."
