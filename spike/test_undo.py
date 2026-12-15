@@ -513,6 +513,10 @@ def fobj_of(m, oid):
 
 
 cw = model.NarwhalModel()
+# Bare restores outside the Undo history are refused once the native master store is
+# open (one Undo history; any native command opens it, e.g. Rectangle above, #415), so
+# these model-level restores go through a rollback scope exactly as a command does.
+CW_ROLLBACK = cw.rollback_scope()
 cw.add_layer("Second")
 # a REAL material: MEASURED, File3dmObjectTable.Add resets a MaterialIndex that names no
 # material to -1, so an index into an empty table cannot round-trip (old restore alike)
@@ -622,7 +626,7 @@ for label, key, change in change_cases():
     unchanged = [k for k in state_pre if k in state_post and k not in changed]
     check(all(post.by_id[k] is pre.by_id[k] for k in unchanged),
           f"{label}: every unchanged object's entry is SHARED with the previous record")
-    cw.restore(pre)
+    cw.restore(pre, rollback=CW_ROLLBACK)
     check(doc_state(cw) == state_pre and cw.object_count() == n_pre,
           f"{label}: UNDO restores the document exactly")
     # RE-EXPRESSED: the restore no longer re-adds every object AFTER a restored one to
@@ -643,9 +647,9 @@ for label, key, change in change_cases():
     check(cw.last_restore is not None and gone == want_gone and made_ == want_made,
           f"{label}: the restore reports exactly the changed object -- display to remove "
           f"{gone} (want {want_gone}), to make {made_} (want {want_made})")
-    cw.restore(post)
+    cw.restore(post, rollback=CW_ROLLBACK)
     check(doc_state(cw) == state_post, f"{label}: REDO restores the changed document exactly")
-    cw.restore(pre)
+    cw.restore(pre, rollback=CW_ROLLBACK)
     HELD = held_geometry()
 
 # geometry that is NOT in the document: changing it must not copy anything
@@ -666,7 +670,7 @@ pre = cw.snapshot()
 cw.remove_object(c_ids["Line"])
 gone.Translate(r3.Vector3d(0, 0, 1))
 mid = cw.snapshot()
-cw.restore(pre)
+cw.restore(pre, rollback=CW_ROLLBACK)
 check(c_ids["Line"] in doc_state(cw) and cw.object_count() == len(c_ids),
       "changing a wrapper of a deleted object neither crashes nor leaks into the undo")
 
@@ -860,7 +864,7 @@ def counting_add_curve(self, *a, **k):
 r3.File3dmObjectTable.Add = counting_add
 r3.File3dmObjectTable.AddCurve = counting_add_curve
 try:
-    big.restore(before_del)
+    big.restore(before_del, rollback=CW_ROLLBACK)
 finally:
     r3.File3dmObjectTable.Add = real_add
     r3.File3dmObjectTable.AddCurve = real_add_curve

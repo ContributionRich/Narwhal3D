@@ -74,7 +74,7 @@ def unix_only():
 
 def runtime_key():
     supported_platform()
-    system = {"linux": "linux", "darwin": "macos", "win32": "windows"}.get(sys.platform)
+    system = {"linux": "linux", "win32": "windows"}.get(sys.platform)
     machine = platform.machine().lower()
     arch = {"amd64": "x86_64", "aarch64": "arm64"}.get(machine, machine)
     if system is None or arch not in {"x86_64", "arm64"}:
@@ -221,10 +221,7 @@ def resolve_runtime(root: Path = ROOT, env: Mapping[str, str] | None = None) -> 
     server_name = "narwhal-automation.exe" if key.startswith("windows-") else "narwhal-automation"
     server_candidates = (expected_root / "runtime" / key / "bin" / server_name,
                          expected_root / "artifacts/automation" / key / server_name)
-    if key.startswith("macos-"):
-        app_candidates = (expected_root / "tools/blender-patched/Blender.app/Contents/MacOS/Blender",
-                          expected_root / "tools/Blender.app/Contents/MacOS/Blender")
-    elif key.startswith("windows-"):
+    if key.startswith("windows-"):
         app_candidates = (expected_root / "tools/blender-patched/blender.exe",
                           expected_root / "tools/blender-5.2.2-windows-x64/blender.exe")
     else:

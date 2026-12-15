@@ -312,6 +312,54 @@ try:
         check((both.PointAtStart.X, both.PointAtEnd.X) == (0.0, 2.0),
               "BothSides mirrors the start and a zero-length end re-prompts")
 
+        # Native Line modes (#219): Vertical, Angled, FourPoint, Bisector execute in
+        # command_core + document_adapter and project steps, args, axis_constraint, and preview.
+        from narwhal3d import cplane, preview
+        edit("BothSides Vertical Line (native)", "Line", ["b", "Vertical", "w0,0,0", "2"],
+             "Created Line3", undo="Line", inserts=1)
+        vertical = obj("Line3").Geometry
+        check(type(vertical).__name__ == "LineCurve"
+              and (vertical.PointAtStart.Z, vertical.PointAtEnd.Z) == (-2.0, 2.0),
+              "native BothSides Vertical creates exact (-2..2) LineCurve", type(vertical).__name__)
+        edit("Angled Line (native)", "Line", ["Angled", "w0,0,0", "w4,0,0", "90", "3"],
+             "Created Line4", undo="Line", inserts=1)
+        angled = obj("Line4").Geometry
+        check(math.dist((angled.PointAtStart.X, angled.PointAtStart.Y, angled.PointAtStart.Z), (0.0, 0.0, 0.0)) < 1e-12
+              and math.dist((angled.PointAtEnd.X, angled.PointAtEnd.Y, angled.PointAtEnd.Z), (0.0, 3.0, 0.0)) < 1e-12,
+              "native Angled creates exact (0,0,0)-(0,3,0) LineCurve")
+        edit("FourPoint Line (native)", "Line", ["FourPoint", "w0,0,0", "w4,0,0", "w1,2,0", "w7,5,0"],
+             "Created Line5", undo="Line", inserts=1)
+        four_pt = obj("Line5").Geometry
+        check(math.dist((four_pt.PointAtStart.X, four_pt.PointAtStart.Y, four_pt.PointAtStart.Z), (1.0, 2.0, 0.0)) < 1e-12
+              and math.dist((four_pt.PointAtEnd.X, four_pt.PointAtEnd.Y, four_pt.PointAtEnd.Z), (7.0, 2.0, 0.0)) < 1e-12,
+              "native FourPoint creates exact (1,2,0)-(7,2,0) LineCurve")
+        edit("Bisector Line (native)", "Line", ["Bisector", "w0,0,0", "w2,0,0", "w0,2,0", "w3,3,0"],
+             "Created Line6", undo="Line", inserts=1)
+        bisector = obj("Line6").Geometry
+        check(math.dist((bisector.PointAtStart.X, bisector.PointAtStart.Y, bisector.PointAtStart.Z), (0.0, 0.0, 0.0)) < 1e-12
+              and math.dist((bisector.PointAtEnd.X, bisector.PointAtEnd.Y, bisector.PointAtEnd.Z), (3.0, 3.0, 0.0)) < 1e-12,
+              "native Bisector creates exact (0,0,0)-(3,3,0) LineCurve")
+        for label, feed_lines, cursor, exp_axis, exp_seg in (
+            ("Vertical preview", ["Vertical", "w1,2,0"], (7.0, 9.0, -3.0),
+             ((1.0, 2.0, 0.0), (0.0, 0.0, 1.0)), ((1.0, 2.0, 0.0), (1.0, 2.0, -3.0))),
+            ("Angled preview", ["Angled", "w0,0,0", "w4,0,0", "90"], (5.0, 3.0, 0.0),
+             ((0.0, 0.0, 0.0), (0.0, 1.0, 0.0)), ((0.0, 0.0, 0.0), (0.0, 3.0, 0.0))),
+            ("FourPoint preview", ["FourPoint", "w0,0,0", "w4,0,0", "w1,2,0"], (7.0, 5.0, 0.0),
+             ((1.0, 2.0, 0.0), (1.0, 0.0, 0.0)), ((1.0, 2.0, 0.0), (7.0, 2.0, 0.0))),
+            ("Bisector preview", ["Bisector", "w0,0,0", "w2,0,0", "w0,2,0"], (3.0, 3.0, 0.0),
+             ((0.0, 0.0, 0.0), (math.sqrt(0.5), math.sqrt(0.5), 0.0)), ((0.0, 0.0, 0.0), (3.0, 3.0, 0.0))),
+        ):
+            st.start_command("Line")
+            for text in feed_lines:
+                st.feed_line(text)
+            ax = st.active_command.axis_constraint(cplane.WORLD_TOP)
+            segs = preview.segments("Line", st.active_command.args, cursor, cplane.WORLD_TOP, cmd=st.active_command)
+            check(st.active_command._native is not None
+                  and ax is not None and math.dist(ax[0], exp_axis[0]) < 1e-12 and math.dist(ax[1], exp_axis[1]) < 1e-12
+                  and len(segs) == 1 and math.dist(segs[0][0], exp_seg[0]) < 1e-12 and math.dist(segs[0][1], exp_seg[1]) < 1e-12,
+                  f"native Line {label} and axis_constraint match", (ax, segs))
+            st.cancel()
+
         # Displayed and recorded, then Undo finalization raises: everything is put back,
         # including the display-name counter and SelLast's "last created" record.
         def finalize_fails():
@@ -472,16 +520,23 @@ try:
     # ------------------------------------------------------------ hand-overs to Python
     applied = monitored.applied
     st.start_command("Line")
-    for text in ("b", "Vertical"):
+    for text in ("b", "Normal"):
         st.feed_line(text)
-    check(st.history[-1] == "Line: Vertical mode -- pick the start, then the end or a length."
-          and st.active_command._native is None, "Vertical handed to the Python Line", st.history[-1])
-    for text in ("w0,0,0", "2"):
+    check(st.active_command._native is None and st.active_command._compat_mode,
+          "Normal handed to the Python Line compatibility path", st.history[-1])
+    # Normal resolves the nearest visible curve within pick tolerance: here Line5, the
+    # straight FourPoint fixture (1,2,0)-(7,2,0), so the normal is the in-CPlane
+    # perpendicular (+Y) at (4,2,0); BothSides mirrors it. A pick with nothing in
+    # tolerance is refused by name, never given a CPlane-Z fallback. MEASURED.
+    for text in ("w4,2,0", "2"):
         st.feed_line(text)
-    vertical = obj("Line3")
-    check(vertical is not None and type(vertical.Geometry).__name__ == "NurbsCurve"
-          and (vertical.Geometry.PointAtStart.Z, vertical.Geometry.PointAtEnd.Z) == (-2.0, 2.0)
-          and monitored.applied == applied, "the Python Line finished with BothSides replayed", st.history[-1])
+    normal_line = obj("Line7")
+    check(normal_line is not None and type(normal_line.Geometry).__name__ == "NurbsCurve"
+          and math.dist((normal_line.Geometry.PointAtStart.X, normal_line.Geometry.PointAtStart.Y,
+                         normal_line.Geometry.PointAtStart.Z), (4.0, 0.0, 0.0)) < 1e-9
+          and math.dist((normal_line.Geometry.PointAtEnd.X, normal_line.Geometry.PointAtEnd.Y,
+                         normal_line.Geometry.PointAtEnd.Z), (4.0, 4.0, 0.0)) < 1e-9
+          and monitored.applied == applied, "the Python Line Normal finished with BothSides replayed", st.history[-1])
 
     # ------------------------------------------------------------ Copy (#224)
     def translated(name, vector):

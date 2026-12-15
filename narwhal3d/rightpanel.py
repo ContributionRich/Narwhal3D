@@ -124,70 +124,121 @@ def tab_names():
     return tuple(t.name for t in TABS)
 
 
+# ---------------------------------------------------------------------------
+# Band, tab and Display panel boxes: Rust (`native/ui_core/src/ui_right_dock.rs`).
+# Python passes the (uiscale-scaled) metrics and rebuilds tuples; a missing or
+# mismatched library raises `RightDockNativeError` by name. No Python twin.
+# ---------------------------------------------------------------------------
+import ctypes as _C
+
+_Box = _C.c_double * 4
+
+
+class RightDockNativeError(RuntimeError):
+    """Native right-dock layout support is missing, incompatible or refused input."""
+
+
+class _DockIn(_C.Structure):
+    _fields_ = [("width", _C.c_double), ("height", _C.c_double), ("title_h", _C.c_double),
+                ("strip_w", _C.c_double), ("pitch", _C.c_double),
+                ("tab_count", _C.c_uint32), ("reserved", _C.c_uint32)]
+
+
+class _DockOut(_C.Structure):
+    _fields_ = [("title", _Box), ("strip", _Box), ("body", _Box), ("tab_count", _C.c_uint32),
+                ("reserved", _C.c_uint32), ("tabs", _Box * 16)]
+
+
+class _DisplayIn(_C.Structure):
+    _fields_ = [("body", _Box), ("pad", _C.c_double), ("label_h", _C.c_double),
+                ("row_h", _C.c_double), ("gap", _C.c_double),
+                ("viewport_count", _C.c_uint32), ("mode_count", _C.c_uint32)]
+
+
+class _DisplayOut(_C.Structure):
+    _fields_ = [("labels", _Box * 3), ("scope", _Box * 2), ("scope_count", _C.c_uint32),
+                ("mode_count", _C.c_uint32), ("viewport_count", _C.c_uint32),
+                ("reserved", _C.c_uint32)]
+
+
+_bound = None
+
+
+def _library():
+    global _bound
+    try:
+        from . import native_textfield
+        lib = native_textfield.library()
+        if _bound is lib:
+            return lib
+        lib.narwhal_ui_right_dock_abi.restype = _C.c_uint32
+        if lib.narwhal_ui_right_dock_abi() != 1:
+            raise RightDockNativeError("narwhal_ui_right_dock_abi mismatch")
+        lib.narwhal_ui_right_dock_layout.argtypes = [_C.POINTER(_DockIn), _C.POINTER(_DockOut)]
+        lib.narwhal_ui_right_dock_layout.restype = _C.c_uint32
+        lib.narwhal_ui_right_dock_hit.argtypes = [
+            _C.c_double, _C.c_double, _C.POINTER(_C.c_double), _C.c_uint64, _C.c_uint32,
+            _C.POINTER(_C.c_int64)]
+        lib.narwhal_ui_right_dock_hit.restype = _C.c_uint32
+        lib.narwhal_ui_display_panel_layout.argtypes = [
+            _C.POINTER(_DisplayIn), _C.POINTER(_DisplayOut), _C.POINTER(_C.c_double),
+            _C.POINTER(_C.c_double)]
+        lib.narwhal_ui_display_panel_layout.restype = _C.c_uint32
+    except RightDockNativeError:
+        raise
+    except Exception as exc:  # noqa: BLE001 -- refused by name
+        raise RightDockNativeError(f"native right-dock layout unavailable: {exc}") from exc
+    _bound = lib
+    return lib
+
+
+def _num(v):
+    """Whole numbers come back as ints, as the retired Python produced them."""
+    return int(v) if float(v).is_integer() else float(v)
+
+
+def _tup(box):
+    return tuple(_num(v) for v in box)
+
+
+def box_hit(x, y, boxes, closed=False):
+    """Index of the first ``(x0, y0, x1, y1)`` box containing the point, or None.
+
+    Half-open (``x0 <= x < x1``) unless `closed`, which includes the far edges.
+    """
+    boxes = list(boxes)
+    flat = (_C.c_double * (4 * len(boxes)))(*(float(v) for b in boxes for v in b))
+    index = _C.c_int64(-1)
+    status = _library().narwhal_ui_right_dock_hit(float(x), float(y), flat, len(boxes),
+                                                   1 if closed else 0, _C.byref(index))
+    if status != 0 or not -1 <= index.value < len(boxes):
+        raise RightDockNativeError(f"narwhal_ui_right_dock_hit refused (status={status})")
+    return None if index.value < 0 else index.value
+
+
 def layout(width, height, title_h=None):
-    """Lay the band out in REGION coordinates (origin bottom-left, y upward).
+    """The band's boxes in REGION coordinates (origin bottom-left, y up).
 
-    Returns a dict of boxes, each ``(x0, y0, x1, y1)``:
-
-    ``title``
-        the caption row, full width, along the top. ZERO-HEIGHT when the host
-        already provides one -- see `title_h` below.
-    ``strip``
-        the vertical tab rail, down the LEFT edge, below the title (UI design).
-    ``tabs``
-        one box per :data:`TABS` entry, TOP-DOWN inside ``strip``. Shorter than
-        ``TABS`` if the band is too short to hold them all -- the band is painted
-        at whatever height Blender gave it, so this cannot assume there is room.
-    ``body``
-        everything left for the active panel's content.
-
-    `title_h` defaults to the Verified the reference CAD application caption height, but the drawing site
-    passes **0**: our band is hosted in a Blender ``INFO`` area, whose own header
-    region already sits above the WINDOW region we paint and already carries the
-    caption (the left dock band does the same). Drawing a second one inside the
-    window would stack two caption rows. The measured number is kept because it is
-    the fact, and because a future host without a header would need it.
-
-    Blender's region coordinates put y=0 at the BOTTOM, while every number this
-    module measured is a distance DOWN from the top, so the conversion happens
-    here, once, instead of at each drawing site.
+    ``title`` (zero-height when the host header carries the caption: the drawing
+    site passes ``title_h=0``), ``strip`` (the tab rail down the left edge), ``tabs``
+    (one box per :data:`TABS` entry that fits, top-down) and ``body``. Each box is
+    ``(x0, y0, x1, y1)``.
     """
     title_h = TITLE_H if title_h is None else title_h   # read now: uiscale may have rescaled it
-    width = max(0, int(width))
-    height = max(0, int(height))
-    title_h = max(0, min(int(title_h), height))
-    top = height
-    title = (0, top - title_h, width, top)
-
-    strip_x1 = min(width, TAB_STRIP_W)
-    strip_top = top - title_h
-    strip = (0, 0, strip_x1, strip_top)
-
-    tabs = []
-    for i in range(len(TABS)):
-        y1 = strip_top - i * TAB_PITCH
-        y0 = y1 - TAB_PITCH
-        if y0 < 0:
-            break
-        tabs.append((0, y0, strip_x1, y1))
-
-    body = (strip_x1, 0, width, strip_top)
-    return {"title": title, "strip": strip, "tabs": tabs, "body": body}
+    data = _DockIn(width=float(width), height=float(height), title_h=float(title_h),
+                   strip_w=float(TAB_STRIP_W), pitch=float(TAB_PITCH), tab_count=len(TABS))
+    out = _DockOut()
+    status = _library().narwhal_ui_right_dock_layout(data, out)
+    if status != 0 or out.tab_count > len(TABS):
+        raise RightDockNativeError(f"narwhal_ui_right_dock_layout refused (status={status})")
+    return {"title": _tup(out.title), "strip": _tup(out.strip),
+            "tabs": [_tup(out.tabs[i]) for i in range(out.tab_count)], "body": _tup(out.body)}
 
 
 def hit_tab(x, y, tabs):
-    """Index of the tab box containing ``(x, y)``, or None.
-
-    ``tabs`` is :func:`layout`'s ``tabs`` list in the SAME coordinate space as
-    ``x``/``y``. Kept separate from `layout` so the click path tests against the
-    boxes the draw recorded, which is the rule the command bar's option boxes and
-    the sidebar's cells both follow -- hit-testing recomputed geometry has twice
-    let dead chrome stay green in this project.
-    """
-    for i, (x0, y0, x1, y1) in enumerate(tabs):
-        if x0 <= x < x1 and y0 <= y < y1:
-            return i
-    return None
+    """Index of the tab box containing ``(x, y)``, or None, against the boxes the
+    draw recorded (never recomputed geometry)."""
+    return box_hit(x, y, tabs)
 
 
 def icon_box(tab_box, size=None):
@@ -329,66 +380,35 @@ DISPLAY_GAP = 6
 
 
 def display_panel_layout(body, viewport_names=(), mode_names=()):
-    """Responsive boxes for Display scope, mode, and viewport rows."""
-    bx0, by0, bx1, by1 = body
-    x0, x1 = bx0 + DISPLAY_PAD, max(bx0 + DISPLAY_PAD, bx1 - DISPLAY_PAD)
-    width = max(0, x1 - x0)
-    y = by1 - DISPLAY_PAD
-    labels = []
-
-    def label(name):
-        nonlocal y
-        y0 = max(by0, y - DISPLAY_LABEL_H)
-        labels.append((name, x0, y0, x1, y))
-        y = y0
-
-    def row(kind, value):
-        nonlocal y
-        y1_ = y
-        y0_ = y1_ - DISPLAY_ROW_H
-        if width <= 0 or y0_ < by0:
-            return None
-        y = y0_ - DISPLAY_GAP
-        return (kind, value, x0, y0_, x1, y1_)
-
-    label("Apply to")
-    scope = []
-    scope_y1 = y
-    scope_y0 = scope_y1 - DISPLAY_ROW_H
-    if width > DISPLAY_GAP and scope_y0 >= by0:
-        mid = x0 + (width - DISPLAY_GAP) * 0.5
-        scope = [("scope", "Active", x0, scope_y0, mid, scope_y1),
-                 ("scope", "All", mid + DISPLAY_GAP, scope_y0, x1, scope_y1)]
-        y = scope_y0 - DISPLAY_GAP
-
-    label("Display mode")
-    modes = []
-    # Host UI layout: the approved mode buttons wrap rather than clip narrow labels.
-    minimum = DISPLAY_ROW_H * (76 / 30)
-    columns = max(1, int((width + DISPLAY_GAP) // (minimum + DISPLAY_GAP)))
-    columns = min(columns, max(1, len(mode_names)))
-    cell_w = max(0, (width - DISPLAY_GAP * (columns - 1)) / columns)
-    for start in range(0, len(mode_names), columns):
-        row_box = row("mode", "")
-        if row_box is None:
-            break
-        for index, name in enumerate(mode_names[start:start + columns]):
-            left = x0 + index * (cell_w + DISPLAY_GAP)
-            modes.append(("mode", name, left, row_box[3], left + cell_w, row_box[5]))
-    label("Viewports")
-    viewports = [box for name in viewport_names
-                 if (box := row("viewport", name)) is not None]
-    return {"labels": labels, "scope": scope, "modes": modes,
-            "viewports": viewports}
+    """Responsive boxes for the Display scope, mode and viewport rows."""
+    viewport_names, mode_names = tuple(viewport_names), tuple(mode_names)
+    data = _DisplayIn(body=_Box(*(float(v) for v in body)), pad=float(DISPLAY_PAD),
+                      label_h=float(DISPLAY_LABEL_H), row_h=float(DISPLAY_ROW_H),
+                      gap=float(DISPLAY_GAP), viewport_count=len(viewport_names),
+                      mode_count=len(mode_names))
+    out = _DisplayOut()
+    modes = (_C.c_double * max(1, 4 * len(mode_names)))()
+    views = (_C.c_double * max(1, 4 * len(viewport_names)))()
+    status = _library().narwhal_ui_display_panel_layout(data, out, modes, views)
+    if (status != 0 or out.scope_count > 2 or out.mode_count > len(mode_names)
+            or out.viewport_count > len(viewport_names)):
+        raise RightDockNativeError(f"narwhal_ui_display_panel_layout refused (status={status})")
+    labels = [(name, *_tup(out.labels[i]))
+              for i, name in enumerate(("Apply to", "Display mode", "Viewports"))]
+    scope = [("scope", name, *_tup(out.scope[i]))
+             for i, name in enumerate(("Active", "All")[:out.scope_count])]
+    return {"labels": labels, "scope": scope,
+            "modes": [("mode", mode_names[i], *_tup(modes[4 * i:4 * i + 4]))
+                      for i in range(out.mode_count)],
+            "viewports": [("viewport", viewport_names[i], *_tup(views[4 * i:4 * i + 4]))
+                          for i in range(out.viewport_count)]}
 
 
 def display_panel_hit(x, y, layout):
     """``(kind, value)`` under a point, against the boxes actually drawn."""
-    for key in ("scope", "modes", "viewports"):
-        for kind, value, x0, y0, x1, y1 in (layout or {}).get(key, ()):
-            if x0 <= x < x1 and y0 <= y < y1:
-                return kind, value
-    return None
+    rows = [r for key in ("scope", "modes", "viewports") for r in (layout or {}).get(key, ())]
+    index = box_hit(x, y, [r[2:6] for r in rows])
+    return None if index is None else rows[index][:2]
 
 
 def rules():

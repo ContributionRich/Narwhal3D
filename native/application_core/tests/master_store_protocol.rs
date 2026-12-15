@@ -344,8 +344,26 @@ fn rollback_token_abi_take_restore_release() {
         b"\x01rollback\x00exact"
     );
     let null = std::ptr::null();
-    let refused = unsafe {
+    // whole == 2 (A1 slice 3b): every live binding back to the scope, natively.
+    let live = unsafe {
         narwhal_master_rollback_restore_v1(token, 2, null, 0, null, 0, &mut restored, &mut changed)
+    };
+    assert_eq!((live, restored), (OK, 0));
+    let listed = unsafe {
+        narwhal_master_rollback_restore_v1(
+            token,
+            2,
+            null,
+            0,
+            object.as_ptr(),
+            1,
+            &mut restored,
+            &mut changed,
+        )
+    };
+    assert_eq!(listed, INVALID, "whole == 2 takes no host object list");
+    let refused = unsafe {
+        narwhal_master_rollback_restore_v1(token, 3, null, 0, null, 0, &mut restored, &mut changed)
     };
     assert_eq!(refused, INVALID);
     let mut freed = 0u64;
