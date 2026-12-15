@@ -833,6 +833,9 @@ class CommandWiringTests(unittest.TestCase):
 
         def _boolean(geom_a, geom_b, operation):
             self.boolean_calls.append((operation, geom_a, geom_b))
+            # the real boolean_occt accepts only these names (bridge.boolean_occt)
+            if operation not in ("UNION", "DIFFERENCE", "INTERSECT"):
+                raise ValueError(f"unknown boolean operation {operation!r}")
             if boolean_decline:
                 return None
             return _make_recipe_brep({"kind": "boolean", "op": operation})
@@ -875,7 +878,7 @@ class CommandWiringTests(unittest.TestCase):
         self.assertEqual(
             [(kind, dist) for kind, _, dist in self.offset_calls], [("solid", 2.0), ("solid", -2.0)]
         )
-        self.assertEqual([call[0] for call in self.boolean_calls], ["union"])
+        self.assertEqual([call[0] for call in self.boolean_calls], ["UNION"])
         self.assertEqual(len(ctx2.added), 1)
         self.assertEqual(ctx2.undo.undo_names(), ["OffsetSrf"])
         self.assertIsNone(ctx2.geom_by_name("P2"))
