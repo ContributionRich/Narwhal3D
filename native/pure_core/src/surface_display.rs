@@ -102,7 +102,9 @@ fn sorted_set(values: impl IntoIterator<Item = f64>) -> Vec<f64> {
 }
 
 /// A surface whose display grid lines are placed here: an `ON_NurbsSurface`, or an
-/// `ON_PlaneSurface`, `ON_RevSurface` or `ON_Extrusion` (`surface_record`).
+/// `ON_PlaneSurface`, `ON_RevSurface` or `ON_Extrusion` (`surface_record`). One is built per
+/// call, so the analytic variant's size (an arc profile carries its plane) costs nothing.
+#[allow(clippy::large_enum_variant)]
 enum Shape {
     Nurbs(Surface),
     Analytic(Analytic),

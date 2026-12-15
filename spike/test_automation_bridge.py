@@ -389,7 +389,11 @@ class Controls(unittest.TestCase):
 
 MUTATIONS = (
     ("main-thread guard", "automation_tools", "threading.current_thread() is not threading.main_thread()", "False"),
-    ("scan limit", "automation_tools", "if len(objects) > MAX_SCAN:", "if False:"),
+    # #654 (f1c4c2ca) added a second scan-limit check in read_object_summary_row; the
+    # reader's own check is anchored by its preceding line.
+    ("scan limit", "automation_tools",
+     "objects = model.file.Objects\n            if len(objects) > MAX_SCAN:",
+     "objects = model.file.Objects\n            if False:"),
     ("selection cap", "automation_tools", "MAX_SELECTION = 64", "MAX_SELECTION = 128"),
     ("combined selection byte budget", "automation_tools", "if encoded_size + entry_size > MAX_SELECTION_BYTES:", "if False:"),
     ("argument allowlist", "automation_tools", "elif arguments:", "elif False:"),

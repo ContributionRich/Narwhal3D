@@ -15,6 +15,7 @@ import subprocess
 import sys
 
 from check_pure_core import probe_pure_core_curve_hits, probe_pure_core_curve_record_hits, probe_pure_core_line_samples, probe_pure_core_nearest_batch, probe_pure_core_nurbs_record, probe_pure_core_offset_fit, probe_pure_core_surface_offset, probe_pure_core_surface_grid, probe_pure_core_surface_display, probe_pure_core_parser, probe_pure_core_polycurve_samples, probe_pure_core_polyline_nearest, probe_pure_core_polyline_samples, probe_pure_core_retirement, probe_pure_core_remove_join_cv, probe_pure_core_dxf_approx, probe_pure_core_planar_area
+import source_tools as _native
 
 IMAGE = "quay.io/pypa/manylinux_2_28_x86_64@sha256:1e7b8460ad8fb3fb0fbe1cd818845159ac896b4fd17452d56e892c291f3b97a8"
 COMPONENTS = {
@@ -36,110 +37,181 @@ COMPONENTS = {
 }
 
 
-GEOMETRY_CORE_EXPORTS = (
-    "narwhal_geometry_core_abi_version",
-    "narwhal_geometry_core_capabilities",
-    "narwhal_geometry_core_cap_exact_v1",
-    "narwhal_geometry_core_verify_cap_v1",
-    "narwhal_geometry_core_nurbs_convert_seam_safe_v1",
-    "narwhal_geometry_core_edit_session_import",
-    "narwhal_geometry_core_edit_session_move",
-    "narwhal_geometry_core_edit_session_move_mode",
-    "narwhal_geometry_core_edit_session_release",
-    "narwhal_geometry_core_inspect_brep",
-    "narwhal_geometry_core_join_exact_v1",
-    "narwhal_geometry_core_join_mapped_v1",
-    "narwhal_geometry_core_make_box_brep",
-    "narwhal_geometry_core_move_component_brep",
-    "narwhal_geometry_core_prepare_freeform_v1",
-    "narwhal_geometry_core_recipe_replay_v1",
-    "narwhal_geometry_core_resolve_edge_targets_v1",
-    "narwhal_geometry_core_step_export_v1",
-    "narwhal_geometry_core_sweep1_freeform_approx_v1",
-    "narwhal_geometry_core_sweep1_parallel_v1",
-    "narwhal_geometry_core_surface_properties_v1",
-    "narwhal_geometry_core_verify_join_v1",
-    "narwhal_geometry_core_volume_properties_v1",
-    "narwhal_geometry_core_document_differences_v1",
-    "narwhal_geometry_core_face_covers_translated_v1",
-    "narwhal_geometry_core_curve_section_v1",
-    "narwhal_geometry_core_split_face_v1",
-    "narwhal_geometry_core_bevel_affected_edges_v1",
-    "narwhal_geometry_core_bevel_sections_v1",
-)
-GEOMETRY_CORE_REQUIRED_CAPABILITIES = (1 << 13) - 1
-GEOMETRY_CORE_SOURCE = "geometry-core-source.json"
-GEOMETRY_CORE_REQUIRED_SOURCE = (
-    '.gitignore',
-    'Cargo.lock',
-    'Cargo.toml',
-    'README.md',
-    'build.rs',
-    'cpp/cap_adapter.inc',
-    'cpp/exact_budget.inc',
-    'cpp/exact_conversion.inc',
-    'cpp/freeform_adapter.inc',
-    'cpp/join_adapter.inc',
-    'cpp/occt_adapter.cpp',
-    'cpp/preparation_adapter.inc',
-    'cpp/recipe_adapter.inc',
-    'cpp/recipe_composite.inc',
-    'cpp/recipe_bevels.inc',
-    'cpp/recipe_profiles.inc',
-    'cpp/step_adapter.inc',
-    'cpp/recipe_surfaces.inc',
-    'cpp/sweep_adapter.inc',
-    'include/narwhal_geometry_core.h',
-    'src/cap.rs',
-    'src/exact_conversion.rs',
-    'src/freeform.rs',
-    'src/freeform_math.rs',
-    'src/height_field.rs',
-    'src/join.rs',
-    'src/lib.rs',
-    'src/preparation.rs',
-    'src/recipe.rs',
-    'src/recipe_composite.rs',
-    'src/recipe_bevels.rs',
-    'src/recipe_profiles.rs',
-    'src/step.rs',
-    'src/recipe_surfaces.rs',
-    'src/surfacing.rs',
-)
+# Geometry-core receipt policy lives in Rust (geometry_artifact_receipt);
+# these names remain only as caller-compatible views of its metadata.
+_GEOMETRY_CORE_METADATA = _native._rpc(
+    "geometry_artifact_receipt", action="metadata")
+GEOMETRY_CORE_EXPORTS = tuple(_GEOMETRY_CORE_METADATA["exports"])
+GEOMETRY_CORE_REQUIRED_CAPABILITIES = _GEOMETRY_CORE_METADATA["required_capabilities"]
+GEOMETRY_CORE_SOURCE = _GEOMETRY_CORE_METADATA["source_receipt"]
+GEOMETRY_CORE_REQUIRED_SOURCE = tuple(_GEOMETRY_CORE_METADATA["required_source"])
 
 # Packaging contract from native/ui_core/narwhal_ui_core.h. Python only loads the
 # C ABI and checks receipts; all editor and popup behavior remains in Rust.
-UI_CORE_EXPORTS = (
-    "narwhal_editor_abi", "narwhal_editor_close", "narwhal_editor_edit", "narwhal_editor_read",
-    "narwhal_popup_abi", "narwhal_popup_apply", "narwhal_popup_destroy",
-    "narwhal_popup_guards", "narwhal_popup_hit", "narwhal_popup_panel", "narwhal_popup_rows",
-    "narwhal_transcript_abi", "narwhal_transcript_apply", "narwhal_transcript_capabilities",
-    "narwhal_transcript_close", "narwhal_transcript_read", "narwhal_transcript_release",
-    "narwhal_transcript_stats",
-    "narwhal_ui_cmdbar_abi", "narwhal_ui_cmdbar_apply",
-    "narwhal_ui_cmdbar_hit", "narwhal_ui_cmdbar_read",
-    "narwhal_ui_color_convert",
-    "narwhal_ui_completion_abi", "narwhal_ui_completion_apply",
-    "narwhal_ui_completion_hit", "narwhal_ui_completion_read",
-    "narwhal_ui_content_abi", "narwhal_ui_content_read",
-    "narwhal_ui_curve_pass_abi", "narwhal_ui_curve_pass_call",
-    "narwhal_ui_curve_pass_create", "narwhal_ui_curve_pass_destroy",
-    "narwhal_ui_draw_list_abi", "narwhal_ui_draw_list_begin", "narwhal_ui_draw_list_blend", "narwhal_ui_draw_list_clip_pop",
-    "narwhal_ui_draw_list_clip_push", "narwhal_ui_draw_list_discard", "narwhal_ui_draw_list_finish", "narwhal_ui_draw_list_image",
-    "narwhal_ui_draw_list_line_width", "narwhal_ui_draw_list_lines", "narwhal_ui_draw_list_projected", "narwhal_ui_draw_list_rect", "narwhal_ui_draw_list_text", "narwhal_ui_draw_list_text_clip", "narwhal_ui_draw_list_text_raw",
-    "narwhal_ui_draw_list_tris", "narwhal_ui_draw_list_validate",
-    "narwhal_ui_glyph_abi", "narwhal_ui_glyph_batch", "narwhal_ui_glyph_bounds",
-    "narwhal_ui_keymap_policy_abi", "narwhal_ui_keymap_policy_eval_v1",
-    "narwhal_ui_keymap_policy_tables_v1",
-    "narwhal_ui_modal_abi", "narwhal_ui_modal_guard", "narwhal_ui_modal_plan",
-    "narwhal_ui_route_abi", "narwhal_ui_route_console",
-    "narwhal_ui_scale_compute",
-    "narwhal_ui_text_caret_xy", "narwhal_ui_text_index_at", "narwhal_ui_text_layout_abi",
-    "narwhal_ui_text_metrics_create", "narwhal_ui_text_metrics_destroy",
-    "narwhal_ui_text_metrics_set_epoch", "narwhal_ui_text_metrics_stats",
-    "narwhal_ui_text_selection_rects", "narwhal_ui_text_wrap_spans",
-    "narwhal_ui_theme_abi", "narwhal_ui_theme_query",
-)
+UI_CORE_EXPORTS = ('narwhal_editor_abi',
+ 'narwhal_editor_close',
+ 'narwhal_editor_edit',
+ 'narwhal_editor_read',
+ 'narwhal_popup_abi',
+ 'narwhal_popup_apply',
+ 'narwhal_popup_destroy',
+ 'narwhal_popup_guards',
+ 'narwhal_popup_hit',
+ 'narwhal_popup_panel',
+ 'narwhal_popup_rows',
+ 'narwhal_transcript_abi',
+ 'narwhal_transcript_apply',
+ 'narwhal_transcript_capabilities',
+ 'narwhal_transcript_close',
+ 'narwhal_transcript_read',
+ 'narwhal_transcript_release',
+ 'narwhal_transcript_stats',
+ 'narwhal_ui_ai_panel_abi',
+ 'narwhal_ui_ai_panel_anchored_offset_v1',
+ 'narwhal_ui_ai_panel_chrome_v1',
+ 'narwhal_ui_ai_panel_click_v1',
+ 'narwhal_ui_ai_panel_review_event_v1',
+ 'narwhal_ui_ai_panel_tables_v1',
+ 'narwhal_ui_ai_panel_transcript_event_v1',
+ 'narwhal_ui_ai_panel_transcript_layout_v1',
+ 'narwhal_ui_ai_panel_transcript_view_v1',
+ 'narwhal_ui_click_policy_v1',
+ 'narwhal_ui_cmdbar_abi',
+ 'narwhal_ui_cmdbar_apply',
+ 'narwhal_ui_cmdbar_hit',
+ 'narwhal_ui_cmdbar_read',
+ 'narwhal_ui_color_convert',
+ 'narwhal_ui_completion_abi',
+ 'narwhal_ui_completion_apply',
+ 'narwhal_ui_completion_hit',
+ 'narwhal_ui_completion_read',
+ 'narwhal_ui_content_abi',
+ 'narwhal_ui_content_read',
+ 'narwhal_ui_curve_pass_abi',
+ 'narwhal_ui_curve_pass_call',
+ 'narwhal_ui_curve_pass_create',
+ 'narwhal_ui_curve_pass_destroy',
+ 'narwhal_ui_draw_list_abi',
+ 'narwhal_ui_draw_list_begin',
+ 'narwhal_ui_draw_list_blend',
+ 'narwhal_ui_draw_list_clip_pop',
+ 'narwhal_ui_draw_list_clip_push',
+ 'narwhal_ui_draw_list_discard',
+ 'narwhal_ui_draw_list_finish',
+ 'narwhal_ui_draw_list_image',
+ 'narwhal_ui_draw_list_line_width',
+ 'narwhal_ui_draw_list_lines',
+ 'narwhal_ui_draw_list_projected',
+ 'narwhal_ui_draw_list_rect',
+ 'narwhal_ui_draw_list_text',
+ 'narwhal_ui_draw_list_text_clip',
+ 'narwhal_ui_draw_list_text_raw',
+ 'narwhal_ui_draw_list_tris',
+ 'narwhal_ui_draw_list_validate',
+ 'narwhal_ui_glyph_abi',
+ 'narwhal_ui_glyph_batch',
+ 'narwhal_ui_glyph_bounds',
+ 'narwhal_ui_grid_render_abi',
+ 'narwhal_ui_grid_render_parameters',
+ 'narwhal_ui_grid_settings_abi',
+ 'narwhal_ui_grid_settings_call',
+ 'narwhal_ui_grid_settings_create',
+ 'narwhal_ui_grid_settings_destroy',
+ 'narwhal_ui_grip_visibility_abi',
+ 'narwhal_ui_grip_visibility_create',
+ 'narwhal_ui_grip_visibility_destroy',
+ 'narwhal_ui_grip_visibility_update',
+ 'narwhal_ui_group_candidates_v1',
+ 'narwhal_ui_hover_highlight_abi',
+ 'narwhal_ui_hover_highlight_snapshot',
+ 'narwhal_ui_keymap_policy_abi',
+ 'narwhal_ui_keymap_policy_eval_v1',
+ 'narwhal_ui_keymap_policy_tables_v1',
+ 'narwhal_ui_layers_panel_abi',
+ 'narwhal_ui_layers_panel_filter',
+ 'narwhal_ui_layers_panel_hit',
+ 'narwhal_ui_layers_panel_interact',
+ 'narwhal_ui_layers_panel_layout',
+ 'narwhal_ui_library_panel_abi',
+ 'narwhal_ui_library_panel_call',
+ 'narwhal_ui_library_panel_create',
+ 'narwhal_ui_library_panel_destroy',
+ 'narwhal_ui_modal_abi',
+ 'narwhal_ui_modal_guard',
+ 'narwhal_ui_modal_plan',
+ 'narwhal_ui_nav_abi',
+ 'narwhal_ui_nav_is_competitor',
+ 'narwhal_ui_nav_map',
+ 'narwhal_ui_nav_mmb_message',
+ 'narwhal_ui_nav_rmb_step',
+ 'narwhal_ui_nav_tables',
+ 'narwhal_ui_object_properties_abi',
+ 'narwhal_ui_object_properties_call',
+ 'narwhal_ui_orbit_pivot_abi',
+ 'narwhal_ui_orbit_pivot_resolve',
+ 'narwhal_ui_orbit_pivot_step',
+ 'narwhal_ui_picture_ghost_abi',
+ 'narwhal_ui_picture_ghost_layout',
+ 'narwhal_ui_pointer_abi',
+ 'narwhal_ui_pointer_plan',
+ 'narwhal_ui_popup_paint_abi',
+ 'narwhal_ui_popup_paint_snapshot',
+ 'narwhal_ui_popup_rect_intersect',
+ 'narwhal_ui_popup_region_rect',
+ 'narwhal_ui_preview_pass_abi',
+ 'narwhal_ui_preview_pass_build',
+ 'narwhal_ui_preview_pass_color',
+ 'narwhal_ui_rebuild_popup_abi',
+ 'narwhal_ui_rebuild_popup_call',
+ 'narwhal_ui_rebuild_popup_create',
+ 'narwhal_ui_rebuild_popup_destroy',
+ 'narwhal_ui_report_panel_abi',
+ 'narwhal_ui_report_panel_chip_rows_v1',
+ 'narwhal_ui_report_panel_interact_v1',
+ 'narwhal_ui_report_panel_layout_v1',
+ 'narwhal_ui_report_panel_text_op_v1',
+ 'narwhal_ui_route_abi',
+ 'narwhal_ui_route_console',
+ 'narwhal_ui_scale_compute',
+ 'narwhal_ui_selection_drag_eval_v1',
+ 'narwhal_ui_selection_gesture_abi',
+ 'narwhal_ui_sidebar_layout_abi',
+ 'narwhal_ui_sidebar_layout_query',
+ 'narwhal_ui_snap_marker_abi',
+ 'narwhal_ui_snap_marker_build',
+ 'narwhal_ui_statusbar_abi',
+ 'narwhal_ui_statusbar_eval',
+ 'narwhal_ui_sweep_marker_abi',
+ 'narwhal_ui_sweep_marker_create',
+ 'narwhal_ui_sweep_marker_destroy',
+ 'narwhal_ui_sweep_marker_hit',
+ 'narwhal_ui_sweep_marker_snapshot',
+ 'narwhal_ui_text_caret_xy',
+ 'narwhal_ui_text_index_at',
+ 'narwhal_ui_text_layout_abi',
+ 'narwhal_ui_text_metrics_create',
+ 'narwhal_ui_text_metrics_destroy',
+ 'narwhal_ui_text_metrics_set_epoch',
+ 'narwhal_ui_text_metrics_stats',
+ 'narwhal_ui_text_selection_rects',
+ 'narwhal_ui_text_wrap_spans',
+ 'narwhal_ui_theme_abi',
+ 'narwhal_ui_theme_query',
+ 'narwhal_ui_toolbar_abi',
+ 'narwhal_ui_toolbar_apply',
+ 'narwhal_ui_toolbar_hit',
+ 'narwhal_ui_toolbar_query',
+ 'narwhal_ui_toolbar_read',
+ 'narwhal_ui_trim_drag_plan_v1',
+ 'narwhal_ui_trim_excluded_v1',
+ 'narwhal_ui_view_math',
+ 'narwhal_ui_view_scene_extent',
+ 'narwhal_ui_viewport_chrome_abi',
+ 'narwhal_ui_viewport_chrome_apply',
+ 'narwhal_ui_viewport_chrome_cycle_tab',
+ 'narwhal_ui_viewport_chrome_hit',
+ 'narwhal_ui_viewport_chrome_read',
+ 'narwhal_ui_workspace_bounds')
 UI_CORE_IDENTITY = {"content_abi": 1, "editor_abi": 1, "popup_abi": 1, "state_bytes": 88,
                     "transcript_abi": 1, "transcript_capabilities": 7,
                     "transcript_request_bytes": 40, "transcript_reply_bytes": 56,
@@ -153,14 +225,39 @@ UI_CORE_REQUIRED_SOURCE = (
     "src/popup_tests.rs", "src/transcript.rs", "src/transcript_ffi.rs", "src/transcript_tests.rs",
     'src/content.rs',
     'src/routing.rs', 'src/routing_ffi.rs', 'src/routing_tests.rs', 'src/modal_ffi.rs',
+    'src/selection_gesture.rs', 'src/selection_gesture_ffi.rs', 'src/selection_gesture_tests.rs',
     'src/glyphs.rs', 'src/glyphs_ffi.rs',
+    'src/grid_render.rs', 'src/grid_render_ffi.rs', 'src/grid_render_tests.rs',
+    'src/sidebar_layout.rs', 'src/sidebar_layout_ffi.rs', 'src/sidebar_layout_tests.rs',
+    'src/grid_settings.rs', 'src/grid_settings_ffi.rs', 'src/grid_settings_tests.rs',
+    'src/ui_snap_marker.rs', 'tests/ui_snap_marker.rs',
+    'src/ui_picture_ghost.rs',
+    'src/ui_grip_visibility_model.rs', 'tests/ui_grip_visibility_model.rs',
+    'src/ui_hover_highlight_snapshot.rs', 'tests/ui_hover_highlight_snapshot.rs',
+    'src/ui_sweep_marker_draw_hit.rs',
+    'tests/ui_sweep_marker_draw_hit.rs',
     'src/keymap_policy.rs', 'src/keymap_policy_ffi.rs', 'src/keymap_policy_tests.rs',
+    'src/ai_panel.rs', 'src/ai_panel_ffi.rs', 'src/ai_panel_tests.rs',
+    'tests/data/ai_panel_trace.json', 'tests/data/ai_panel_trace.provenance.json',
     'src/cmdbar.rs', 'src/cmdbar_ffi.rs', 'src/cmdbar_tests.rs',
     'src/completion.rs', 'src/completion_ffi.rs', 'src/completion_tests.rs',
     'src/curve_pass.rs', 'src/curve_pass_ffi.rs', 'src/curve_pass_tests.rs',
+    'src/library_panel.rs', 'src/library_panel_ffi.rs', 'src/library_panel_tests.rs',
+    'src/statusbar.rs', 'src/statusbar_ffi.rs', 'src/statusbar_tests.rs',
+    'src/object_properties.rs', 'src/object_properties_ffi.rs', 'src/object_properties_tests.rs',
+    'src/orbit_pivot.rs', 'src/orbit_pivot_ffi.rs', 'src/orbit_pivot_tests.rs',
+    'src/rebuild_popup.rs', 'src/rebuild_popup_ffi.rs', 'src/rebuild_popup_tests.rs',
+    'src/report_panel.rs', 'src/report_panel_ffi.rs', 'src/report_panel_tests.rs',
+    'src/ui_preview_pass_consumer.rs',
+    'src/layers_panel.rs', 'src/layers_panel_ffi.rs', 'src/layers_panel_tests.rs',
     'src/text_metrics.rs', 'src/text_metrics_ffi.rs',
     'src/draw_list.rs',
     'src/theme.rs', 'src/theme_ffi.rs',
+    'src/navigation.rs', 'src/navigation_ffi.rs', 'src/navigation_tests.rs',
+    'src/view_math.rs',
+    'src/toolbar.rs', 'src/toolbar_ffi.rs', 'src/toolbar_tests.rs',
+    'src/viewport_chrome.rs', 'src/viewport_chrome_ffi.rs', 'src/viewport_chrome_tests.rs',
+    'src/ui_popup_paint_workspace_snapshot.rs',
     'src/content_data/content.json',
     'tests/content13.rs',
     'tests/content13_host.rs',
@@ -168,6 +265,8 @@ UI_CORE_REQUIRED_SOURCE = (
     'tests/data/content13_golden.json',
     'tests/data/content13_provenance.json',
     'tests/theme_parity.rs',
+    'tests/ui_picture_ghost.rs',
+    'tests/ui_preview_pass_consumer.rs',
     'tests/data/theme_parity_golden.json',
     'tests/data/theme_parity_provenance.json',
     "tests/host_ui31_integrity.rs",
@@ -176,6 +275,7 @@ UI_CORE_REQUIRED_SOURCE = (
     "tests/editor27_golden.rs",
     "tests/unicode28_golden.rs",
     "tests/popup28_native.rs",
+    "tests/ui_popup_paint_workspace_snapshot.rs",
     "tests/support/popup28_fixture.rs",
     "tests/data/popup28_golden.bin",
     "tests/data/popup28_golden.provenance.json",
@@ -191,6 +291,18 @@ UI_CORE_REQUIRED_SOURCE = (
     "tests/data/keymap_policy_trace.provenance.json",
     "tests/data/curve_pass_golden.json",
     "tests/data/curve_pass_golden.provenance.json",
+    "tests/data/statusbar370_golden.json",
+    "tests/data/statusbar370_provenance.json",
+    "tests/data/rebuild_popup_golden.json",
+    "tests/data/rebuild_popup_golden.provenance.json",
+    "tests/data/report_panel_golden.json",
+    "tests/data/report_panel_golden.provenance.json",
+    "tests/data/selection_gesture_trace.json",
+    "tests/data/selection_gesture_trace.provenance.json",
+    "tests/data/layers_panel_golden.json",
+    "tests/data/layers_panel_golden.provenance.json",
+    "tests/data/pointer_plan_golden.json",
+    "tests/data/pointer_plan_golden.provenance.json",
 )
 UI_CORE_PROBE = r'''
 import ctypes as c, json, struct, sys
@@ -334,6 +446,38 @@ lib.narwhal_ui_glyph_abi.argtypes = []
 lib.narwhal_ui_glyph_abi.restype = c.c_uint32
 if lib.narwhal_ui_glyph_abi() != 1:
     raise RuntimeError("ui-core glyph ABI mismatch")
+lib.narwhal_ui_grid_render_abi.argtypes = []
+lib.narwhal_ui_grid_render_abi.restype = c.c_uint32
+if lib.narwhal_ui_grid_render_abi() != 1:
+    raise RuntimeError("ui-core grid_render ABI mismatch")
+lib.narwhal_ui_sidebar_layout_abi.argtypes = []
+lib.narwhal_ui_sidebar_layout_abi.restype = c.c_uint32
+if lib.narwhal_ui_sidebar_layout_abi() != 1:
+    raise RuntimeError("ui-core sidebar_layout ABI mismatch")
+lib.narwhal_ui_snap_marker_abi.argtypes = []
+lib.narwhal_ui_snap_marker_abi.restype = c.c_uint32
+if lib.narwhal_ui_snap_marker_abi() != 1:
+    raise RuntimeError("ui-core snap_marker ABI mismatch")
+lib.narwhal_ui_picture_ghost_abi.argtypes = []
+lib.narwhal_ui_picture_ghost_abi.restype = c.c_uint32
+if lib.narwhal_ui_picture_ghost_abi() != 1:
+    raise RuntimeError("ui-core picture_ghost ABI mismatch")
+lib.narwhal_ui_preview_pass_abi.argtypes = []
+lib.narwhal_ui_preview_pass_abi.restype = c.c_uint32
+if lib.narwhal_ui_preview_pass_abi() != 1:
+    raise RuntimeError("ui-core preview_pass ABI mismatch")
+lib.narwhal_ui_grip_visibility_abi.argtypes = []
+lib.narwhal_ui_grip_visibility_abi.restype = c.c_uint32
+if lib.narwhal_ui_grip_visibility_abi() != 1:
+    raise RuntimeError("ui-core grip_visibility ABI mismatch")
+lib.narwhal_ui_hover_highlight_abi.argtypes = []
+lib.narwhal_ui_hover_highlight_abi.restype = c.c_uint32
+if lib.narwhal_ui_hover_highlight_abi() != 1:
+    raise RuntimeError("ui-core hover_highlight ABI mismatch")
+lib.narwhal_ui_popup_paint_abi.argtypes = []
+lib.narwhal_ui_popup_paint_abi.restype = c.c_uint32
+if lib.narwhal_ui_popup_paint_abi() != 1:
+    raise RuntimeError("ui-core popup_paint ABI mismatch")
 lib.narwhal_ui_keymap_policy_abi.argtypes = []
 lib.narwhal_ui_keymap_policy_abi.restype = c.c_uint32
 if lib.narwhal_ui_keymap_policy_abi() != 1:
@@ -350,6 +494,42 @@ lib.narwhal_ui_curve_pass_abi.argtypes = []
 lib.narwhal_ui_curve_pass_abi.restype = c.c_uint32
 if lib.narwhal_ui_curve_pass_abi() != 1:
     raise RuntimeError("ui-core curve_pass ABI mismatch")
+lib.narwhal_ui_library_panel_abi.argtypes = []
+lib.narwhal_ui_library_panel_abi.restype = c.c_uint32
+if lib.narwhal_ui_library_panel_abi() != 1:
+    raise RuntimeError("ui-core library_panel ABI mismatch")
+lib.narwhal_ui_object_properties_abi.argtypes = []
+lib.narwhal_ui_object_properties_abi.restype = c.c_uint32
+if lib.narwhal_ui_object_properties_abi() != 1:
+    raise RuntimeError("ui-core object_properties ABI mismatch")
+lib.narwhal_ui_grid_settings_abi.argtypes = []
+lib.narwhal_ui_grid_settings_abi.restype = c.c_uint32
+if lib.narwhal_ui_grid_settings_abi() != 1:
+    raise RuntimeError("ui-core grid_settings ABI mismatch")
+lib.narwhal_ui_orbit_pivot_abi.argtypes = []
+lib.narwhal_ui_orbit_pivot_abi.restype = c.c_uint32
+if lib.narwhal_ui_orbit_pivot_abi() != 1:
+    raise RuntimeError("ui-core orbit_pivot ABI mismatch")
+lib.narwhal_ui_rebuild_popup_abi.argtypes = []
+lib.narwhal_ui_rebuild_popup_abi.restype = c.c_uint32
+if lib.narwhal_ui_rebuild_popup_abi() != 1:
+    raise RuntimeError("ui-core rebuild_popup ABI mismatch")
+lib.narwhal_ui_report_panel_abi.argtypes = []
+lib.narwhal_ui_report_panel_abi.restype = c.c_uint32
+if lib.narwhal_ui_report_panel_abi() != 1:
+    raise RuntimeError("ui-core report_panel ABI mismatch")
+lib.narwhal_ui_sweep_marker_abi.argtypes = []
+lib.narwhal_ui_sweep_marker_abi.restype = c.c_uint32
+if lib.narwhal_ui_sweep_marker_abi() != 1:
+    raise RuntimeError("ui-core sweep_marker ABI mismatch")
+lib.narwhal_ui_layers_panel_abi.argtypes = []
+lib.narwhal_ui_layers_panel_abi.restype = c.c_uint32
+if lib.narwhal_ui_layers_panel_abi() != 1:
+    raise RuntimeError("ui-core layers_panel ABI mismatch")
+lib.narwhal_ui_pointer_abi.argtypes = []
+lib.narwhal_ui_pointer_abi.restype = c.c_uint32
+if lib.narwhal_ui_pointer_abi() != 1:
+    raise RuntimeError("ui-core pointer ABI mismatch")
 lib.narwhal_ui_text_layout_abi.argtypes = []
 lib.narwhal_ui_text_layout_abi.restype = c.c_uint32
 if lib.narwhal_ui_text_layout_abi() != 1:
@@ -358,6 +538,30 @@ lib.narwhal_ui_theme_abi.argtypes = []
 lib.narwhal_ui_theme_abi.restype = c.c_uint32
 if lib.narwhal_ui_theme_abi() != 1:
     raise RuntimeError("ui-core theme ABI mismatch")
+lib.narwhal_ui_ai_panel_abi.argtypes = []
+lib.narwhal_ui_ai_panel_abi.restype = c.c_uint32
+if lib.narwhal_ui_ai_panel_abi() != 1:
+    raise RuntimeError("ui-core ai_panel ABI mismatch")
+lib.narwhal_ui_statusbar_abi.argtypes = []
+lib.narwhal_ui_statusbar_abi.restype = c.c_uint32
+if lib.narwhal_ui_statusbar_abi() != 1:
+    raise RuntimeError("ui-core statusbar ABI mismatch")
+lib.narwhal_ui_nav_abi.argtypes = []
+lib.narwhal_ui_nav_abi.restype = c.c_uint32
+if lib.narwhal_ui_nav_abi() != 1:
+    raise RuntimeError("ui-core navigation ABI mismatch")
+lib.narwhal_ui_toolbar_abi.argtypes = []
+lib.narwhal_ui_toolbar_abi.restype = c.c_uint32
+if lib.narwhal_ui_toolbar_abi() != 1:
+    raise RuntimeError("ui-core toolbar ABI mismatch")
+lib.narwhal_ui_viewport_chrome_abi.argtypes = []
+lib.narwhal_ui_viewport_chrome_abi.restype = c.c_uint32
+if lib.narwhal_ui_viewport_chrome_abi() != 1:
+    raise RuntimeError("ui-core viewport chrome ABI mismatch")
+lib.narwhal_ui_selection_gesture_abi.argtypes = []
+lib.narwhal_ui_selection_gesture_abi.restype = c.c_uint32
+if lib.narwhal_ui_selection_gesture_abi() != 1:
+    raise RuntimeError("ui-core selection gesture ABI mismatch")
 print(json.dumps(result, sort_keys=True))
 '''
 
@@ -407,33 +611,22 @@ def digest(path: Path) -> str:
         return hashlib.file_digest(f, "sha256").hexdigest()
 
 
+def _geometry_rpc(action, **arguments):
+    # Transport only: inventory, receipt parsing and Join/Cap admission
+    # policy all live in native/source_tools geometry_artifact_receipt.
+    try:
+        return _native._rpc("geometry_artifact_receipt", action=action, **arguments)
+    except _native.AuditError as error:
+        raise ValueError(str(error)) from error
+
+
 def geometry_source_inventory(root):
-    root = Path(root)
-    for name in GEOMETRY_CORE_REQUIRED_SOURCE:
-        path = root / "native/geometry_core" / name
-        if not path.is_file() or path.is_symlink():
-            raise ValueError("missing geometry-core source: " + name)
-    return inventory(root, "geometry_core")
+    return _geometry_rpc("inventory", geometry_root=str(root))
 
 
 def verify_geometry_core_source(directory, root, library_name="libnarwhal_geometry_core.so"):
-    receipt, binary = Path(directory) / GEOMETRY_CORE_SOURCE, Path(directory) / library_name
-    if any(not path.is_file() or path.is_symlink() for path in (receipt, binary)):
-        raise ValueError("missing regular geometry-core source receipt/library")
-    record = json.loads(receipt.read_text())
-    if record.get("inputs") != geometry_source_inventory(root) or record.get("sha256") != digest(binary):
-        raise ValueError("geometry-core source/binary receipt differs")
-    probe = record.get("geometry_core", {})
-    if (probe.get("abi") != 4
-            or probe.get("capabilities", 0) & GEOMETRY_CORE_REQUIRED_CAPABILITIES != GEOMETRY_CORE_REQUIRED_CAPABILITIES
-            or probe.get("exports") != list(GEOMETRY_CORE_EXPORTS)
-            or probe.get("join_semantics") != {"suite": "exact Join startup", "exact_faces": 3,
-                "closed": True, "operand_count": 3, "recipe_verified": True}):
-        raise ValueError("geometry-core source receipt lacks exact Join qualification")
-    if probe.get("cap_semantics") != {"suite": "exact Cap startup", "exact_faces": 3,
-            "closed": True, "recipe_verified": True, "supervised": True, "shifted_cone": True}:
-        raise ValueError("geometry-core source receipt lacks supervised exact Cap qualification")
-    return record
+    return _geometry_rpc("verify_source", directory=str(directory),
+                         geometry_root=str(root), library_name=library_name)
 
 
 COMMAND_SESSION_PROBE = (
@@ -472,30 +665,18 @@ def probe_command_session(library, root, python=None, *, env=None):
 
 
 def probe_geometry_core_join(library, root=None, python=None, *, env=None):
-    """Check all existing exports/capabilities and, with a root, actual SDK semantics."""
-    code = 'import ctypes,json,os,sys,types,runpy\nfrom pathlib import Path\npath,root,exports,required=sys.argv[1:]\nlib=ctypes.CDLL(path)\nfor name in json.loads(exports): getattr(lib,name)\nlib.narwhal_geometry_core_abi_version.restype=ctypes.c_uint32\nlib.narwhal_geometry_core_capabilities.restype=ctypes.c_uint64\nabi=int(lib.narwhal_geometry_core_abi_version()); caps=int(lib.narwhal_geometry_core_capabilities())\nassert abi==4 and caps & int(required)==int(required),(abi,caps)\nresult=dict(abi=abi,capabilities=caps,exports=json.loads(exports))\nif root:\n    os.environ["NARWHAL_GEOMETRY_CORE"]=path\n    package=types.ModuleType("narwhal3d"); package.__path__=[str(Path(root)/"narwhal3d")]\n    sys.modules["narwhal3d"]=package\n    namespace=runpy.run_path(str(Path(root)/"launch/check_native.py"),run_name="geometry_join_admission")\n    result["join_semantics"]=namespace["check_geometry_consumers"]()\n    result["cap_semantics"]=namespace["check_cap_consumers"]()\nprint(json.dumps(result,sort_keys=True))\n'
-    try:
-        completed = subprocess.run(
-            [str(python or sys.executable), "-I", "-c", code, str(Path(library).resolve()),
-             str(Path(root).resolve()) if root else "", json.dumps(GEOMETRY_CORE_EXPORTS),
-             str(GEOMETRY_CORE_REQUIRED_CAPABILITIES)],
-            env=env, text=True, capture_output=True, timeout=60, check=True)
-        result = json.loads(completed.stdout.strip())
-        if (result.get("abi") != 4 or result.get("capabilities", 0) & GEOMETRY_CORE_REQUIRED_CAPABILITIES
-                != GEOMETRY_CORE_REQUIRED_CAPABILITIES
-                or result.get("exports") != list(GEOMETRY_CORE_EXPORTS)):
-            raise ValueError("geometry ABI/export/capability admission differs")
-        if root and result.get("join_semantics") != {
-                "suite": "exact Join startup", "exact_faces": 3, "closed": True,
-                "operand_count": 3, "recipe_verified": True}:
-            raise ValueError("exact Join SDK admission differs")
-        if root and result.get("cap_semantics") != {"suite": "exact Cap startup",
-                "exact_faces": 3, "closed": True, "recipe_verified": True, "supervised": True, "shifted_cone": True}:
-            raise ValueError("exact Cap SDK admission differs")
-        return result
-    except (OSError, subprocess.SubprocessError, ValueError) as error:
-        raise ValueError("exact Join/Cap geometry admission failed: " + str(error)) from error
+    """Check all existing exports/capabilities and, with a root, actual SDK semantics.
 
+    Rust orchestrates the host child (which only loads the candidate library
+    and calls launch/check_native.py's exact Join/Cap producers, whose
+    OCCT/openNURBS APIs live in that Python host) and owns admission.
+    """
+    arguments = dict(library=str(library), python=str(python or sys.executable))
+    if root:
+        arguments["probe_root"] = str(root)
+    if env is not None:
+        arguments["environment"] = env
+    return _geometry_rpc("probe", **arguments)
 
 def inventory(root: Path, crate: str) -> dict[str, str]:
     roots = [root / "native" / crate]
@@ -506,7 +687,7 @@ def inventory(root: Path, crate: str) -> dict[str, str]:
         roots.append(root / "native/vendor/tracedraw")
     if crate == "application_core":
         # Path crates compiled into the library (Cargo.toml); their bytes are inputs too.
-        roots += [root / "native/command_core", root / "native/pure_core"]
+        roots += [root / "native/command_core", root / "native/pure_core", root / "native/startup"]
     result = {}
     for base in roots:
         if base.is_file():

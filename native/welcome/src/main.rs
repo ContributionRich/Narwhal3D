@@ -12,7 +12,6 @@ use eframe::egui::{self, Color32, RichText, Stroke, Vec2};
 use reqwest::blocking::{Client, Response};
 use reqwest::redirect::Policy;
 use serde::Deserialize;
-use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::fs::{self, OpenOptions};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -301,24 +300,7 @@ fn parse_args() -> Result<LaunchConfig, String> {
 }
 
 fn recent_files_from(path: &Path) -> Vec<PathBuf> {
-    let Ok(text) = fs::read_to_string(path) else {
-        return Vec::new();
-    };
-    let Ok(value) = serde_json::from_str::<Value>(&text) else {
-        return Vec::new();
-    };
-    let items = value
-        .get("items")
-        .and_then(Value::as_array)
-        .or_else(|| value.as_array());
-    items
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .map(PathBuf::from)
-        .filter(|path| path.is_file())
-        .take(8)
-        .collect()
+    narwhal_startup::recent_files::read_welcome_recent(path)
 }
 
 fn recent_files() -> Vec<PathBuf> {
@@ -3271,6 +3253,15 @@ mod tests {
         )
         .unwrap();
         assert_eq!(recent_files_from(&recent), [root.join("kept.3dm")]);
+        // Welcome view cap (8) applied over the shared narwhal-startup reader.
+        let mut many = Vec::new();
+        for index in 0..10 {
+            let entry = root.join(format!("m{index}.3dm"));
+            fs::write(&entry, b"model").unwrap();
+            many.push(entry);
+        }
+        fs::write(&recent, serde_json::json!({"items": many}).to_string()).unwrap();
+        assert_eq!(recent_files_from(&recent), many[..8]);
         fs::remove_dir_all(root).unwrap();
     }
 }

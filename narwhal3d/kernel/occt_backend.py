@@ -131,10 +131,14 @@ RECIPE_KINDS = {
     # A shape extruded straight (ExtrudeSrf): `a` is the operand's recipe, `dir` the
     # full extrusion vector; `both` = BothSides, `solid` = Solid (a face -> a closed solid).
     "prism": ("a", "dir"),
+    # Flip / Dir: reverse an open surface/polysurface or curve natively, refusing closed solids.
+    "reverse": ("a",),
     # Intersect InfinitePlane: the unbounded face on the plane of `a`'s ONE planar face.
     "infinite_plane": ("a",),
     # ExtrudeCrv / ExtrudeSrf ToBoundary: exact OCCT boolean split against `boundary`.
     "extrude_to_boundary": ("source", "boundary", "dir"),
+    # ExtrudeCrvToPoint: exact OCCT ruled extrusion of a curve to an apex point.
+    "extrude_to_point": ("profile", "apex"),
     # EdgeSrf -- the Coons surface of 2, 3 or 4 boundary curves (in loop order).
     "edge_surface": ("curves",),
     # Revolve: `profile` (a serialized curve) about the axis through `origin` along
@@ -145,9 +149,11 @@ RECIPE_KINDS = {
     "split_piece": ("a", "curves", "signature"),
     # One piece of a single-face surface split by exact UV isocurves (`u_params`, `v_params`).
     "split_isocurve_piece": ("a", "u_params", "v_params", "signature"),
-    # Shell (`remove` = 1-based face indices of `a`) and OffsetSrf Solid=Yes.
+    # Shell (`remove` = 1-based face indices of `a`), OffsetSrf Solid=Yes (single surface),
+    # and OffsetSrf on joined polysurfaces/closed solids (`offset`).
     "shell": ("a", "remove", "thickness"),
     "thick_surface": ("a", "distance"),
+    "offset": ("a", "distance"),
     # A closed solid of planar polygon faces -- `vertices` [[x, y, z], ...] and `faces`
     # [[loop, hole, ...], ...], each loop a list of 1-based vertex indices, the outer one
     # wound OUTWARD. What moving a face, edge
@@ -838,6 +844,19 @@ def transform(shape, matrix, *, recognise=True):
         raise
     except Exception as e:  # noqa: BLE001
         raise KernelError(f"could not transform the solid: {e}") from e
+
+
+def reverse(shape):
+    """Reverse an open OCCT surface/polysurface or curve natively, refusing closed solids.
+
+    NATIVE: the operand travels as an exact `native_master` snapshot inside a transient
+    `reverse` recipe, so live reversal, save/reload replay, and topology refusal run the
+    exact same C++ code.
+    """
+    _need()
+    if shape is None:
+        raise KernelError("has no exact shape to reverse")
+    return from_recipe({"kind": "reverse", "a": native_master_recipe(shape)})
 
 
 def is_similarity(m, tol=1e-12):
@@ -3468,24 +3487,33 @@ def edge_adjacent_face_indices(shape, edge_index):
     which face is "first" and "second" in its prompt and status line.
     """
     _need()
-    from OCP.TopAbs import TopAbs_EDGE
-    from OCP.TopExp import TopExp_Explorer
+    from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE
+    from OCP.TopExp import TopExp
     from OCP.TopoDS import TopoDS
+    from OCP.collections import (
+        IndexedDataMap_TopoDS_Shape_List_TopoDS_Shape_TopTools_ShapeMapHasher as _Ancestors,
+        IndexedMap_TopoDS_Shape_TopTools_ShapeMapHasher as _Map,
+    )
 
     edges = _unique_edges(shape)
     i = int(edge_index)
     if i < 1 or i > len(edges):
         raise KernelError(f"edge {i} is out of range; this shape has {len(edges)} edges")
     target = edges[i - 1]
-    out = []
-    for idx, face in enumerate(unique_faces(shape), 1):
-        explorer = TopExp_Explorer(face, TopAbs_EDGE)
-        while explorer.More():
-            if TopoDS.Edge(explorer.Current()).IsSame(target):
-                out.append(idx)
-                break
-            explorer.Next()
-    return out
+
+    edge_faces_map = _Ancestors()
+    TopExp.MapShapesAndAncestors_s(shape, TopAbs_EDGE, TopAbs_FACE, edge_faces_map)
+    if not edge_faces_map.Contains(target):
+        return []
+
+    face_map = _Map()
+    TopExp.MapShapes_s(shape, TopAbs_FACE, face_map)
+    indices = set()
+    for ancestor in edge_faces_map.FindFromKey(target):
+        idx = face_map.FindIndex(TopoDS.Face(ancestor))
+        if idx > 0:
+            indices.add(int(idx))
+    return sorted(indices)
 
 
 def edge_adjacent_face_planes(shape, edge_index):

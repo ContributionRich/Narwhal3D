@@ -5,8 +5,9 @@
 //! variable-length stage list and the guard is a stateful owner with a handle
 //! lifetime, so each ABI can version independently without breaking the other.
 use crate::routing::{
-    plan, Capture, CaptureStep, Field, FieldKey, FlyoutStep, Guarded, ReleaseGuard, Stage,
-    TextSource, Value, CONSOLE_SNAPSHOT_MASK, GUARD_CAPACITY, GUARD_NAME_LIMIT, PLAN_CAPACITY,
+    plan, pointer_plan, Capture, CaptureStep, Field, FieldKey, FlyoutStep, Guarded, PointerPhase,
+    PointerStage, ReleaseGuard, Stage, TextSource, Value, CONSOLE_SNAPSHOT_MASK, GUARD_CAPACITY,
+    GUARD_NAME_LIMIT, PLAN_CAPACITY, POINTER_HIT_MASK, POINTER_PLAN_CAPACITY,
 };
 use crate::routing_ffi::{event_from, slice, NAME_LIMIT};
 use std::collections::BTreeMap;
@@ -260,5 +261,220 @@ pub unsafe extern "C" fn narwhal_ui_modal_guard(
         }
         _ => *out = guard.len() as u64,
     }
+    0
+}
+
+// --------------------------------------------------------------------------------
+// Pointer plan ABI 1 (#365): left-press claim order, shell-chrome & pending menu
+// --------------------------------------------------------------------------------
+
+#[no_mangle]
+pub extern "C" fn narwhal_ui_pointer_abi() -> u32 {
+    1
+}
+
+/// Encode a [`PointerStage`] into a [`ModalStage`] (`{kind, detail}`).
+///
+/// Kinds:
+///   0 PassThrough, 1 TitleReleaseGuard, 2 ClearLastTitleClick, 3 TitleDoubleClick,
+///   4 ToolScrollDragMove, 5 ToolScrollDragEnd, 6 ToolScrollThumbPress, 7 ToolScrollTrackPage,
+///   8 ScrollCategoryStrip (detail: bit0=down, bit1=horizontal),
+///   9 ScrollToolBand (detail: bit0=down, bit1=horizontal),
+///   10 ScrollLayerList (detail: bit0=down, bit1=horizontal),
+///   11 ClearSidebarTooltip, 12 ChromeRightFlyout, 13 ChromeRightSidebar,
+///   14 UpdateConsoleFocus (detail: bit0=focused),
+///   15 ChromeViewportTab, 16 ChromePaneCorner, 17 ChromePaneTitleArrow, 18 ChromePaneTitle,
+///   19 OpenPendingMenu, 20 TabStripWheel (detail: bit0=down), 21 ViewWheelPassThrough,
+///   22 UnfocusLayerSearch, 23 OfferCommandBar, 24 OsnapPanel, 25 LeftHeader,
+///   26 SidebarAction, 27 RightTab, 28 OfferAiPanel, 29 OfferBugPanel,
+///   30 DisplayPanel, 31 PropertiesDetails, 32 LayerSearch, 33 LayerMenuButton,
+///   34 LayerNewButton, 35 CommitLayerRename, 36 LayerRow, 37 ActivatePane,
+///   38 OfferPointPick, 39 CompletionItem, 40 CompletionBox, 41 ViewportTab,
+///   42 PaneTitle, 43 PaneCornerButton, 44 PaneTitleArrow, 45 OfferGumballRelocate,
+///   46 OfferGumballBegin, 47 SelectionIdle, 48 SelectionCommand.
+pub fn pointer_stage_code(stage: PointerStage) -> ModalStage {
+    let scroll_detail =
+        |down: bool, horizontal: bool| u32::from(down) | (u32::from(horizontal) << 1);
+    let (kind, detail) = match stage {
+        PointerStage::PassThrough => (0, 0),
+        PointerStage::TitleReleaseGuard => (1, 0),
+        PointerStage::ClearLastTitleClick => (2, 0),
+        PointerStage::TitleDoubleClick => (3, 0),
+        PointerStage::ToolScrollDragMove => (4, 0),
+        PointerStage::ToolScrollDragEnd => (5, 0),
+        PointerStage::ToolScrollThumbPress => (6, 0),
+        PointerStage::ToolScrollTrackPage => (7, 0),
+        PointerStage::ScrollCategoryStrip { down, horizontal } => {
+            (8, scroll_detail(down, horizontal))
+        }
+        PointerStage::ScrollToolBand { down, horizontal } => (9, scroll_detail(down, horizontal)),
+        PointerStage::ScrollLayerList { down, horizontal } => (10, scroll_detail(down, horizontal)),
+        PointerStage::ClearSidebarTooltip => (11, 0),
+        PointerStage::ChromeRightFlyout => (12, 0),
+        PointerStage::ChromeRightSidebar => (13, 0),
+        PointerStage::UpdateConsoleFocus { focused } => (14, u32::from(focused)),
+        PointerStage::ChromeViewportTab => (15, 0),
+        PointerStage::ChromePaneCorner => (16, 0),
+        PointerStage::ChromePaneTitleArrow => (17, 0),
+        PointerStage::ChromePaneTitle => (18, 0),
+        PointerStage::OpenPendingMenu => (19, 0),
+        PointerStage::TabStripWheel { down } => (20, u32::from(down)),
+        PointerStage::ViewWheelPassThrough => (21, 0),
+        PointerStage::UnfocusLayerSearch => (22, 0),
+        PointerStage::OfferCommandBar => (23, 0),
+        PointerStage::OsnapPanel => (24, 0),
+        PointerStage::LeftHeader => (25, 0),
+        PointerStage::SidebarAction => (26, 0),
+        PointerStage::RightTab => (27, 0),
+        PointerStage::OfferAiPanel => (28, 0),
+        PointerStage::OfferBugPanel => (29, 0),
+        PointerStage::DisplayPanel => (30, 0),
+        PointerStage::PropertiesDetails => (31, 0),
+        PointerStage::LayerSearch => (32, 0),
+        PointerStage::LayerMenuButton => (33, 0),
+        PointerStage::LayerNewButton => (34, 0),
+        PointerStage::CommitLayerRename => (35, 0),
+        PointerStage::LayerRow => (36, 0),
+        PointerStage::ActivatePane => (37, 0),
+        PointerStage::OfferPointPick => (38, 0),
+        PointerStage::CompletionItem => (39, 0),
+        PointerStage::CompletionBox => (40, 0),
+        PointerStage::ViewportTab => (41, 0),
+        PointerStage::PaneTitle => (42, 0),
+        PointerStage::PaneCornerButton => (43, 0),
+        PointerStage::PaneTitleArrow => (44, 0),
+        PointerStage::OfferGumballRelocate => (45, 0),
+        PointerStage::OfferGumballBegin => (46, 0),
+        PointerStage::SelectionIdle => (47, 0),
+        PointerStage::SelectionCommand => (48, 0),
+    };
+    ModalStage { kind, detail }
+}
+
+fn raw_span_is_valid<T>(ptr: *const T, len: usize, limit: usize) -> bool {
+    if len > limit {
+        return false;
+    }
+    if len == 0 {
+        return true;
+    }
+    if ptr.is_null() || !(ptr as usize).is_multiple_of(std::mem::align_of::<T>()) {
+        return false;
+    }
+    let Some(bytes) = len.checked_mul(std::mem::size_of::<T>()) else {
+        return false;
+    };
+    bytes <= isize::MAX as usize && (ptr as usize).checked_add(bytes).is_some()
+}
+
+fn byte_range<T>(ptr: *const T, len: usize) -> Option<Option<(usize, usize)>> {
+    if len == 0 {
+        return Some(None);
+    }
+    let bytes = len.checked_mul(std::mem::size_of::<T>())?;
+    if bytes > isize::MAX as usize {
+        return None;
+    }
+    let start = ptr as usize;
+    let end = start.checked_add(bytes)?;
+    Some(Some((start, end)))
+}
+
+fn ranges_overlap(a: Option<(usize, usize)>, b: Option<(usize, usize)>) -> bool {
+    match (a, b) {
+        (Some((a0, a1)), Some((b0, b1))) => a0 < b1 && b0 < a1,
+        _ => false,
+    }
+}
+
+/// Plan one pointer event for `phase` (0=TitleDoubleClick, 1=ShellChrome, 2=ModalPointer,
+/// 3=ToolScroll). Writes `count` stages (1..=POINTER_PLAN_CAPACITY) in priority order,
+/// ending in a terminal stage.
+///
+/// Status: 0 OK, 1 bad argument / alignment / aliasing / unknown bit / phase,
+/// 3 capacity < POINTER_PLAN_CAPACITY (nothing written).
+///
+/// # Safety
+/// Event buffers must be aligned and readable for their stated element counts;
+/// `output` aligned and writable for `capacity` `ModalStage`s; `count` aligned and
+/// writable for one `usize`; output buffers must not overlap each other or any input.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn narwhal_ui_pointer_plan(
+    phase: u32,
+    key: *const u8,
+    key_len: usize,
+    value: *const u8,
+    value_len: usize,
+    unicode: *const u32,
+    unicode_len: usize,
+    ascii: *const u32,
+    ascii_len: usize,
+    flags: u32,
+    hits: u64,
+    output: *mut ModalStage,
+    capacity: usize,
+    count: *mut usize,
+) -> u32 {
+    let Some(phase) = PointerPhase::from_u32(phase) else {
+        return 1;
+    };
+    if hits & !POINTER_HIT_MASK != 0 {
+        return 1;
+    }
+    if output.is_null()
+        || count.is_null()
+        || !(output as usize).is_multiple_of(std::mem::align_of::<ModalStage>())
+        || !(count as usize).is_multiple_of(std::mem::align_of::<usize>())
+    {
+        return 1;
+    }
+    if capacity < POINTER_PLAN_CAPACITY {
+        return 3;
+    }
+    if !raw_span_is_valid(output as *const ModalStage, capacity, usize::MAX)
+        || !raw_span_is_valid(count as *const usize, 1, 1)
+        || !raw_span_is_valid(key, key_len, NAME_LIMIT)
+        || !raw_span_is_valid(value, value_len, NAME_LIMIT)
+        || !raw_span_is_valid(unicode, unicode_len, 64)
+        || !raw_span_is_valid(ascii, ascii_len, 64)
+    {
+        return 1;
+    }
+    let (Some(out_r), Some(cnt_r), Some(key_r), Some(val_r), Some(uni_r), Some(asc_r)) = (
+        byte_range(output as *const ModalStage, capacity),
+        byte_range(count as *const usize, 1),
+        byte_range(key, key_len),
+        byte_range(value, value_len),
+        byte_range(unicode, unicode_len),
+        byte_range(ascii, ascii_len),
+    ) else {
+        return 1;
+    };
+    if ranges_overlap(out_r, cnt_r)
+        || [key_r, val_r, uni_r, asc_r]
+            .into_iter()
+            .any(|r| ranges_overlap(out_r, r) || ranges_overlap(cnt_r, r))
+    {
+        return 1;
+    }
+    let Some(event) = event_from(
+        key,
+        key_len,
+        value,
+        value_len,
+        unicode,
+        unicode_len,
+        ascii,
+        ascii_len,
+        flags,
+    ) else {
+        return 1;
+    };
+    let plan = pointer_plan(phase, &event, hits);
+    for (i, stage) in plan.stages().iter().enumerate() {
+        std::ptr::write(output.add(i), pointer_stage_code(*stage));
+    }
+    std::ptr::write(count, plan.stages().len());
     0
 }
