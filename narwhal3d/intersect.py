@@ -138,35 +138,15 @@ def _beyond_box(p, box, tol):
             or p[1] > hi[1] + tol or p[2] < lo[2] - tol or p[2] > hi[2] + tol)
 
 
-def _native_nearest():
-    """`native_nearest` (Rust sampling), or None if it cannot be loaded."""
+def _samples(curve, n):
+    """``curve.PointAt(T0 + (T1 - T0) * i / n)`` for i = 0..n, as ``(x, y, z)``, from Rust
+    (`native_nearest.sample`), bit-identical; a curve Rust does not sample is refused by
+    name there."""
     try:
         from . import native_nearest
-    except ImportError:
-        try:
-            import native_nearest
-        except ImportError:
-            return None
-    return native_nearest
-
-
-def _samples(curve, n):
-    """``curve.PointAt(T0 + (T1 - T0) * i / n)`` for i = 0..n, as ``(x, y, z)``.
-
-    Rust answers where `native_nearest.sample` does (a NurbsCurve, a qualified LineCurve,
-    PolylineCurve or PolyCurve),
-    with the same bits; any other curve calls PointAt.
-    """
-    native = _native_nearest()
-    if native is not None:
-        try:
-            got = native.sample(curve, n)
-        except Exception:  # noqa: BLE001 -- PointAt remains the route
-            got = None
-        if got is not None:
-            return got
-    d = curve.Domain
-    return [_pt(curve.PointAt(d.T0 + (d.T1 - d.T0) * i / n)) for i in range(n + 1)]
+    except ImportError:          # loaded standalone (tests / probes)
+        import native_nearest
+    return native_nearest.sample(curve, n)
 
 
 def _distances(curve, points, prepared):

@@ -68,6 +68,8 @@ fn root() -> PathBuf {
         .unwrap()
 }
 
+// Actual-host tests use the pinned toolchain; production keeps the crate MSRV.
+#[clippy::msrv = "1.89.0"]
 fn gui_lock() -> Result<fs::File, String> {
     // `$NARWHAL_LOCK_DIR` (unset or empty: the temp dir) holds the shared GUI lock.
     let path = env::var_os("NARWHAL_LOCK_DIR")

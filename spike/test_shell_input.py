@@ -285,7 +285,8 @@ def modal_namespace(shell, st, focused=False, pkg_attrs=None, **live):
                   _bug={"state": NS(focus=False, extra={})}, _last_hover=[None],
                   COMMANDS={"Line": NS(name="Line")})
     for name in ("_sidebar_flyout_state", "_print_dialog", "_gumball_drag", "_gumball_relocate",
-                 "_cp_drag", "_trim_drag", "_sel_drag", "_pending_menu", "_preview_cursor"):
+                 "_cp_drag", "_trim_drag", "_sel_drag", "_pending_menu", "_preview_cursor",
+                 "_completion_overlay_strip"):
         ns[name] = None
     ns.update(live)
     sys.modules[pkg.__name__] = pkg
@@ -523,6 +524,73 @@ class ModalTrace(unittest.TestCase):
             self.assertIs(ns["_repeat_last_from_space"](st, "SPACE", "PRESS"), want)
             self.assertIs(ns["_repeat_last_from_space"](st, "SPACE", "RELEASE"), False)
 
+    def test_pointer_plan_overlaps_through_real_modal(self):
+        log, rec = self.calls()
+        area, sp, region = NS(x=0, y=0, width=500, height=500), NS(), NS(x=0, y=0, width=500, height=500)
+        base = dict(_view3d_under_mouse=lambda x, y: (area, sp, region),
+                    set_active_pane=rec("activate_pane", False))
+        # Autocomplete item wins over tab strip.
+        st = _State()
+        out, _ = self.run_modal(
+            st, event("LEFTMOUSE"),
+            _point_in_view3d=lambda x, y: True,
+            completion_overlay_at=lambda x, y: "Line",
+            viewport_tab_at=lambda x, y: "Top",
+            viewport_tab_click=rec("tab_click", "tab"),
+            **base,
+        )
+        self.assertEqual(out, ["RUNNING_MODAL"])
+        self.assertEqual(st.calls, [("feed_line", "Line")])
+        self.assertNotIn("tab_click", [c[0] for c in log])
+
+        # Pane title wins over Gumball handle and selection.
+        log.clear()
+        out, _ = self.run_modal(
+            _State(), event("LEFTMOUSE"),
+            _point_in_view3d=lambda x, y: True,
+            pane_title_at=lambda x, y: (area, sp, region),
+            title_click=rec("title_click", "activate"),
+            pane_label=lambda a: "Top",
+            _gumball_begin=rec("gumball_begin", True),
+            _sel_drag_begin=rec("sel_drag"),
+            **base,
+        )
+        self.assertEqual(out, ["RUNNING_MODAL"])
+        self.assertIn("title_click", [c[0] for c in log])
+        self.assertNotIn("gumball_begin", [c[0] for c in log])
+        self.assertNotIn("sel_drag", [c[0] for c in log])
+
+        # Osnap panel click outside any viewport is claimed.
+        log.clear()
+        out, _ = self.run_modal(
+            _State(), event("LEFTMOUSE"),
+            _point_in_view3d=lambda x, y: False,
+            osnap_panel_at=lambda x, y: 0,
+            osnap_panel_click=rec("osnap", "osnap"),
+        )
+        self.assertEqual((out, [c[0] for c in log]), (["RUNNING_MODAL"], ["osnap"]))
+
+        # Status-bar click outside any viewport passes through.
+        log.clear()
+        out, _ = self.run_modal(_State(), event("LEFTMOUSE"), _point_in_view3d=lambda x, y: False)
+        self.assertEqual(out, ["PASS_THROUGH"])
+
+        # Tab-strip wheel cycles tabs; wheel outside passes through.
+        log.clear()
+        out, _ = self.run_modal(
+            _State(), event("WHEELDOWNMOUSE"),
+            viewport_tab_at=lambda x, y: "Top",
+            viewport_tab_wheel=rec("tab_wheel", "switched"),
+        )
+        self.assertEqual((out, log), (["RUNNING_MODAL"], [("tab_wheel", 1)]))
+        log.clear()
+        out, _ = self.run_modal(
+            _State(), event("WHEELUPMOUSE"),
+            viewport_tab_at=lambda x, y: None,
+            _note_view_wheel=rec("note_wheel"),
+        )
+        self.assertEqual((out, log), (["PASS_THROUGH"], [("note_wheel", False)]))
+
     def test_route_overhead(self):
         bits, ev = self.shell.FOCUSED | self.shell.TAIL, event("A", unicode="a")
         import time
@@ -532,6 +600,14 @@ class ModalTrace(unittest.TestCase):
         per = (time.perf_counter() - start) / 20000 * 1e6
         print(f"ROUTE_HOST_OVERHEAD python+ctypes_us={per:.2f}", file=sys.stderr)
         self.assertLess(per, 200.0)
+        phits = self.shell.pointer_bits(in_view3d=True, has_region=True, has_space=True, pane_title=True)
+        pev = event("LEFTMOUSE")
+        start = time.perf_counter()
+        for _ in range(20000):
+            self.shell.pointer_plan(self.shell.PHASE_MODAL_POINTER, pev, phits)
+        pper = (time.perf_counter() - start) / 20000 * 1e6
+        print(f"POINTER_HOST_OVERHEAD python+ctypes_us={pper:.2f}", file=sys.stderr)
+        self.assertLess(pper, 200.0)
 
 
 def mutations():
@@ -559,6 +635,7 @@ def mutations():
          '""'),
         ("owner bits shifted", "sum(1 << i for i, name", "sum(2 << i for i, name"),
         ("capture step misdecoded", "STEPS[detail & 255]", "STEPS[(detail & 255) ^ 1]"),
+        ("pointer bits shifted", "_POINTER_HIT_INDEX = {name: 1 << i", "_POINTER_HIT_INDEX = {name: 2 << i"),
     ]
     for label, old, new in cases:
         assert SOURCE_TEXT.count(old) == 1, (label, "mutation target changed")

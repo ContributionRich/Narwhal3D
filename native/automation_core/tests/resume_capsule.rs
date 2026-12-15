@@ -181,6 +181,7 @@ fn doc_state(doc: &str, fp: &str, serial: Option<u64>, uuids: Vec<&str>) -> Resu
         undo_top_serial: serial,
         existing_object_ids: uuids.into_iter().map(str::to_owned).collect(),
         current_read_verified: true,
+        existing_object_ids_complete: None,
     }
 }
 

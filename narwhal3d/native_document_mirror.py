@@ -254,7 +254,7 @@ def _preference(key, default):
 
 
 def _application_process() -> bool:
-    """True only in the owner's interactive application process.
+    """True only in the holder's interactive application process.
 
     Tests, probes, headless runs and every subprocess default the shadow OFF, so their
     saves never reach the local evidence ledger. All three must hold:
