@@ -22,32 +22,15 @@ import rhino3dm as r3
 # Pure rhino3dm sampling (no bpy needed)
 # ---------------------------------------------------------------------------
 
-def sample_curve(curve, n: int = 64):
-    """Sample a curve to a list of Point3d along its domain."""
-    d = curve.Domain
-    return [curve.PointAt(d.T0 + (d.T1 - d.T0) * i / n) for i in range(n + 1)]
-
-
 def sample_curve_xyz(curve, n: int = 64):
-    """`sample_curve` as ``(x, y, z)`` tuples, the form previews and wireframes draw.
-
-    With the pure-core library loaded a `NurbsCurve` is sampled in Rust
-    (`native_nearest.sample`), bit-identical to `PointAt`. MEASURED (i7-9700K): one
-    `PointAt` costs about 9 us, so a 10-point InterpCrv preview's 217 samples took
-    1.9 ms per redraw, 0.17 ms through Rust. So is a `LineCurve` where the loaded
-    rhino3dm passes the line parity check (`native_nearest.line_capability`), a
-    `PolylineCurve` where it passes the polyline one (`polyline_sample_capability`), and a
-    `PolyCurve` where it passes the polycurve one (`polycurve_sample_capability`). Other
-    curves keep `sample_curve`.
+    """``(x, y, z)`` display samples at ``T0 + (T1 - T0) * i / n``, the form previews and
+    wireframes draw: Rust (`native_nearest.sample`), bit-identical to ``PointAt`` for a
+    NurbsCurve, LineCurve, PolylineCurve, PolyCurve or ArcCurve. Any other curve is
+    refused by name (NativeNearestError); there is no PointAt route. MEASURED (i7-9700K):
+    one ``PointAt`` cost about 9 us, so a 10-point InterpCrv preview's 217 samples took
+    1.9 ms per redraw, 0.17 ms through Rust.
     """
-    try:
-        from . import native_nearest
-    except ImportError:          # loaded standalone (tests / probes)
-        import native_nearest
-    native = native_nearest.sample(curve, n)
-    if native is not None:
-        return native
-    return [(p.X, p.Y, p.Z) for p in sample_curve(curve, n)]
+    return _native_nearest().sample(curve, n)
 
 
 def distance_to_curve(curve, point, n: int = 256):
@@ -294,20 +277,11 @@ class DisplayMeshSpec:
 
     def polygons(self):
         """``(offsets, indices)`` of the recorded polygons."""
-        import numpy as np
-
-        if self._arrays is not None:
-            tri = self._arrays[1]
-            return (np.arange(0, 3 * len(tri) + 1, 3, dtype=np.uint32),
-                    np.ascontiguousarray(tri.reshape(-1)))
-        sizes = np.fromiter((len(f) for f in self._faces), dtype=np.uint64,
-                            count=len(self._faces))
-        offsets = np.zeros(len(self._faces) + 1, dtype=np.uint64)
-        np.cumsum(sizes, out=offsets[1:])
-        from itertools import chain
-        indices = np.fromiter(chain.from_iterable(self._faces), dtype=np.uint32,
-                              count=int(offsets[-1]))
-        return offsets.astype(np.uint32), indices
+        return _native_preview().mesh_record_polygons(
+            self.vertex_count(),
+            None if self._arrays is not None else self._faces,
+            bulk_triangles=None if self._arrays is None else self._arrays[1],
+        )
 
     def vertex_count(self):
         return len(self._arrays[0]) if self._arrays is not None else len(self._points)
@@ -317,13 +291,11 @@ class DisplayMeshSpec:
 
     def face_count(self):
         """How many faces the recorded polygons make (`faces.new` refusals excluded)."""
-        faces = self._faces if self._arrays is None else map(tuple, self._arrays[1].tolist())
-        seen = set()
-        for face in faces:
-            key = frozenset(face)
-            if len(face) >= 3 and len(key) == len(face) and key not in seen:
-                seen.add(key)
-        return len(seen)
+        return _native_preview().mesh_record_face_count(
+            self.vertex_count(),
+            None if self._arrays is not None else self._faces,
+            bulk_triangles=None if self._arrays is None else self._arrays[1],
+        )
 
 
 class DisplayMeshGroup:
@@ -376,8 +348,7 @@ def curve_to_bmesh(curve, n: int = 64):
      and draws polylines through their exact corners.
     """
     bm = _new_bmesh()
-    pts = sample_curve(curve, n)
-    verts = [bm.verts.new((p.X, p.Y, p.Z)) for p in pts]
+    verts = [bm.verts.new(p) for p in sample_curve_xyz(curve, n)]
     for a, b in zip(verts[:-1], verts[1:]):
         bm.edges.new((a, b))
     return bm
@@ -419,11 +390,8 @@ def _curve_length_estimate(curve, samples: int = 64) -> float:
     try:
         return arclength.length_of(curve)
     except Exception:  # noqa: BLE001
-        pts = sample_curve(curve, samples)
-        total = 0.0
-        for a, b in zip(pts[:-1], pts[1:]):
-            total += _dist3((a.X, a.Y, a.Z), (b.X, b.Y, b.Z))
-        return total
+        pts = sample_curve_xyz(curve, samples)
+        return sum(_dist3(a, b) for a, b in zip(pts[:-1], pts[1:]))
 
 
 def curve_display_segments(curve, tolerance: float = CURVE_CHORD_TOL) -> int:
@@ -440,178 +408,53 @@ def _tess():
     return tessellate
 
 
-def _knot_groups(curve, lo, hi):
-    """[value, multiplicity] of every DISTINCT interior knot of a NurbsCurve, plus its
-    degree; ([], 0) for a curve with no knot list (an ArcCurve, a brep edge). One read
-    of the knot vector serves both the corner list and the probe sizing."""
-    knots = getattr(curve, "Knots", None)
-    if knots is None:
-        return [], 0
-    try:
-        vals = knots.ToList()
-        degree = int(curve.Degree)
-    except Exception:  # noqa: BLE001
-        return [], 0
-    eps = (hi - lo) * 1e-9
-    groups = []
-    for v in sorted(vals):
-        if lo + eps < v < hi - eps:
-            if groups and abs(v - groups[-1][0]) <= eps:
-                groups[-1][1] += 1
-            else:
-                groups.append([v, 1])
-    return groups, degree
-
-
-#: - probe samples per knot span when sizing a display span (a span is one
-#: polynomial piece, so 4 intervals see its bends), the probe for an ArcCurve (uniform
-#: in angle, so 8 x 45 degrees covers a full circle), and for any other curve with no
-#: knot list (a brep edge's proxy), which may hide many spans. Derivative evaluation
-#: dominates this path on large files, so probe counts stay deliberately bounded.
-PROBE_PER_SPAN = 4
-PROBE_ARC = 8
+#: - the probe for any curve with no knot list (a brep edge's proxy), which may hide
+#: many spans; `_edge_display_segments` sizes an edge with it. Derivative evaluation
+#: dominates this path on large files, so the probe stays deliberately bounded.
 PROBE_NO_KNOTS = 24
-PROBE_MAX = 512
 
 
 def _display_params(curve, tolerance: float):
     """Display sample parameters for ONE smooth (non-polyline, non-PolyCurve) curve.
 
-    The curve is cut into PIECES at its genuine C0 corners (`_interior_knot_params`,
-    the full-multiplicity knots -- ), so every corner is a sample exactly and is
-    never chorded away. Each piece is probed uniformly in parameter (`PROBE_PER_SPAN`
-    per knot span) and the probe's real turn and curvature size it
-    (`tessellate.piece_needs`):
-
-    * a one-span piece (almost every piece of a real file) is walked uniformly with
-      `piece_segments_for`'s count, aligned to the probe so its samples are reused;
-    * a many-span (or degree > 3) piece places its vertices evenly in NEED
-      (`need_positions`), so a gentle stretch is not drawn at the density of the
-      piece's tightest bend, then bisects any segment whose midpoint is off by more
-      than the tolerance (`_need_spaced`).
-
-    Simple knots are not forced.
+    Placed in Rust (`native_display`, `display.rs`): the curve is cut into PIECES at its
+    genuine C0 corners (full-multiplicity interior knots), so every corner is a sample
+    exactly and is never chorded away; each piece is probed uniformly in parameter (4 a
+    knot span; 8 for an arc and 24 for another curve with no knot list) and the probe's
+    real turn and curvature size it. A one-span piece is walked uniformly; a many-span (or
+    degree > 3) piece places its vertices evenly in NEED and bisects any segment whose
+    midpoint is off by more than the tolerance. Simple knots are not forced.
     """
     return _display_samples(curve, tolerance)[0]
 
 
-def _display_samples(curve, tolerance: float):
-    """(params, points) of `_display_params`.
+_curve_display_refusal = None
 
-    With the pure-core library loaded a `NurbsCurve` is tessellated in Rust
-    (`native_display`), which repeats `_python_display_samples` bit for bit on
-    Linux/glibc, the only runtime where that is measured (other runtimes keep Python).
-    MEASURED (i7-9700K, 301 open cubics of 4-20 points): 3.0 ms per curve in Python,
-    most of it rhino3dm evaluations. Other curves keep the Python route."""
+
+def last_curve_display_refusal():
+    """Why the last curve drew no display vertices, or None."""
+    return _curve_display_refusal
+
+
+def _display_samples(curve, tolerance: float):
+    """(params, points) of `_display_params`, from Rust (`native_display`) for every curve
+    class: NurbsCurve, ArcCurve, LineCurve, PolylineCurve and PolyCurve.
+
+    A curve Rust cannot read (another class, a 2-D record, a curve openNURBS cannot
+    evaluate) draws NOTHING: ``([], [])``, its reason logged (logger narwhal3d.display)
+    and kept in `last_curve_display_refusal()`. Display only: the vertices are never the
+    geometry, and no other route guesses at them."""
+    global _curve_display_refusal
     try:
         from . import native_display
     except ImportError:          # loaded standalone (tests / probes)
         import native_display
-    native = native_display.display_samples(curve, tolerance)
-    if native is not None:
-        return native
-    return _python_display_samples(curve, tolerance)
-
-
-def _python_display_samples(curve, tolerance: float):
-    """The Python `_display_samples`. The probe samples are REUSED as display
-    vertices wherever the count lines up (n divides the probe count), so a piece that
-    needs 1, 2, 4 or 8 segments costs no evaluation beyond its probe -- rhino3dm
-    evaluations dominate the cost on large files."""
-    tess = _tess()
-    d = curve.Domain
-    lo, hi = d.T0, d.T1
-    if not hi > lo:
-        p = curve.PointAt(lo)
-        return [lo], [(p.X, p.Y, p.Z)]
-    groups, degree = _knot_groups(curve, lo, hi)
-    corners = [v for v, m in groups if degree >= 1 and m >= degree]
-    breaks = [lo] + corners + [hi]
-    params, points = [], []
-    for a, b in zip(breaks[:-1], breaks[1:]):
-        spans = 1 + sum(1 for v, _m in groups if a < v < b) if degree else 1
-        if degree:
-            k = min(PROBE_MAX, PROBE_PER_SPAN * spans)
-        elif isinstance(curve, r3.ArcCurve):
-            k = PROBE_ARC
-        else:
-            k = PROBE_NO_KNOTS
-        pts, tans = [], []
-        for j in range(k + 1):
-            t = b if j == k else a + (b - a) * j / k   # the ends EXACTLY (corners)
-            p, v = curve.DerivativeAt(t, 1)            # point, 1st derivative
-            pts.append((p.X, p.Y, p.Z))
-            tans.append((v.X, v.Y, v.Z))
-        start = 0 if not params else 1          # a shared corner is one vertex
-        if spans > 1 or degree > 3:
-            # space by NEED, so a gentle stretch is not drawn at the density of the
-            # piece's tightest bend ('s concern), then verify
-            sub_t, sub_p = _need_spaced(curve, a, b, k, pts, tans, tolerance, tess)
-            params.extend(sub_t[start:])
-            points.extend(sub_p[start:])
-            continue
-        n = tess.align_count(tess.piece_segments_for(pts, tans, tolerance), k)
-        if k % n == 0:                          # every vertex is a probe sample
-            step = k // n
-            for i in range(start, n + 1):
-                params.append(a + (b - a) * i / n)
-                points.append(pts[i * step])
-        else:                                   # n = m*k: every m-th vertex is one
-            m = n // k
-            for i in range(start, n + 1):
-                params.append(a + (b - a) * i / n)
-                if i % m == 0:
-                    points.append(pts[i // m])
-                else:
-                    p = curve.PointAt(a + (b - a) * i / n)
-                    points.append((p.X, p.Y, p.Z))
-        params[-1] = b                          # the corner itself, to machine precision
-    return params, points
-
-
-#: - bisection rounds for `_need_spaced`'s verify pass; each round can halve a
-#: segment's error by ~4x, so 4 rounds absorb a 256x under-estimate.
-REFINE_ROUNDS = 4
-
-
-def _need_spaced(curve, a, b, k, pts, tans, tolerance, tess):
-    """(params, points) over [a, b] for a MANY-SPAN or HIGH-DEGREE piece: vertices
-    spaced evenly in need (`tess.need_positions`), then VERIFIED -- every segment whose
-    true midpoint is farther than `tolerance` from its chord is bisected, up to
-    `REFINE_ROUNDS` times. Its angle criterion is uncapped: unlike an ordinary one-span
-    fillet, a small many-span curve can hide a tight turn whose short chords satisfy a
-    coarse world tolerance but still meet at a visibly sharp angle. The probe estimates
-    need from a few samples per span; that is
-    reliable for one-span degree <= 3 pieces (worst 1.08x tol over 150 random
-    curves) but not here (worst observed 2.1x tolerance over random multi-span and
-    degree-5 curves), so these pieces pay one evaluation per segment."""
-    needs = tess.piece_needs(
-        pts, tans, tolerance, angle_min_chord_factor=0.0)
-    us = tess.need_positions(needs)
-    ts = [a] + [a + (b - a) * u / k for u in us] + [b]
-    xs = [pts[0]]
-    for t in ts[1:-1]:
-        p = curve.PointAt(t)
-        xs.append((p.X, p.Y, p.Z))
-    xs.append(pts[k])
-    if tolerance <= 0.0:
-        return ts, xs
-    for _round in range(REFINE_ROUNDS):
-        nt, nx, split = [ts[0]], [xs[0]], False
-        for i in range(len(ts) - 1):
-            tm = 0.5 * (ts[i] + ts[i + 1])
-            p = curve.PointAt(tm)
-            m = (p.X, p.Y, p.Z)
-            if tess.point_segment_distance(m, xs[i], xs[i + 1]) > tolerance:
-                nt.append(tm)
-                nx.append(m)
-                split = True
-            nt.append(ts[i + 1])
-            nx.append(xs[i + 1])
-        ts, xs = nt, nx
-        if not split:
-            break
-    return ts, xs
+    try:
+        return native_display.display_samples(curve, tolerance)
+    except native_display.DisplaySamplesRefused as exc:
+        _curve_display_refusal = str(exc)
+        logging.getLogger("narwhal3d.display").warning("%s", exc)
+        return [], []
 
 
 def display_tolerance(curve, tolerance: float = CURVE_CHORD_TOL) -> float:
@@ -677,7 +520,7 @@ def _curve_display_points(curve, tolerance: float, seg_cache=None):
         return verts3d
     segments = _explode_to_segments(curve)
     if segments is not None and len(segments) > 1:
-        pts = []
+        seg_rows = []
         fresh = {} if seg_cache is not None else None
         for seg in segments:
             seg_pts = fp = None
@@ -695,12 +538,15 @@ def _curve_display_points(curve, tolerance: float, seg_cache=None):
                 seg_pts = _curve_display_points(seg, tolerance)
                 if fresh is not None and fp is not None:
                     fresh[fp] = (tolerance, seg_pts)
-            if pts and seg_pts and _dist3(pts[-1], seg_pts[0]) < 1e-9:
-                seg_pts = seg_pts[1:]        # the shared joint is one vertex
-            pts.extend(seg_pts)
+            seg_rows.append(seg_pts)
         if seg_cache is not None:
             seg_cache.clear()                # only the segments the curve has NOW
             seg_cache.update(fresh)
+        try:
+            from . import native_display
+        except ImportError:          # loaded standalone (tests / probes)
+            import native_display
+        pts = native_display.stitch_polycurve_display_points(seg_rows)
         if len(pts) >= 2:
             return pts
     return _display_samples(curve, tolerance)[1]
@@ -1006,6 +852,14 @@ def _native_nearest():
     return native_nearest
 
 
+def _native_preview():
+    try:
+        from . import native_preview
+    except ImportError:  # support direct-file loading outside the package
+        import native_preview
+    return native_preview
+
+
 def _intersect():
     try:
         from . import intersect
@@ -1051,23 +905,28 @@ def trim_result_to_bmesh(result):
     return bm
 
 
-def fillet_curves(curve_a, curve_b, radius, trim: bool = True):
+def fillet_curves(curve_a, curve_b, radius, trim: bool = True, extend_other: str = "Line",
+                  extend_arcs_by: str = "Arc"):
     """Thin wrapper over `fillet.fillet_curves` (the reference CAD application's Fillet).
 
     Builds the arc of `radius` tangent to both curves in their corner: closed-form for
-    lines and arcs, Newton on the exact distance for free-form curves. Raises ValueError
-    for parallel lines, concentric circles, or a radius that does not fit. Returns a
-    `fillet.CornerResult` (arc + the inputs trimmed to the tangent points when `trim`).
+    lines and arcs, Newton on the exact distance for free-form curves (with optional G2
+    smooth extension when `extend_other="Smooth"`). Raises ValueError for parallel lines,
+    concentric circles, or a radius that does not fit. Returns a `fillet.CornerResult`
+    (arc + the inputs trimmed to the tangent points when `trim`).
 
     this used to call the LINE-only `fillet_lines`, so the general kernel built was unreachable from here -- a line + circle fillet was refused.
     """
-    return _fillet().fillet_curves(curve_a, curve_b, radius, trim)
+    return _fillet().fillet_curves(curve_a, curve_b, radius, trim, extend_other=extend_other,
+                                   extend_arcs_by=extend_arcs_by)
 
 
-def chamfer_curves(curve_a, curve_b, dist_a, dist_b, trim: bool = True):
+def chamfer_curves(curve_a, curve_b, dist_a, dist_b, trim: bool = True, extend_other: str = "Line",
+                   extend_arcs_by: str = "Arc"):
     """Thin wrapper over `fillet.chamfer_curves` (the reference CAD application's Chamfer): exact for
-    two lines, an arc-length walk-back for any other curve. (was `chamfer_lines`.)"""
-    return _fillet().chamfer_curves(curve_a, curve_b, dist_a, dist_b, trim)
+    two lines, an arc-length walk-back for any other curve (with optional G2 smooth extension)."""
+    return _fillet().chamfer_curves(curve_a, curve_b, dist_a, dist_b, trim, extend_other=extend_other,
+                                    extend_arcs_by=extend_arcs_by)
 
 
 def _fillet():
@@ -1156,16 +1015,24 @@ def _build_grid(bm, surface, us, vs):
     normals do not average across the seam, producing a visible shading line. Reusing
     the first column or row in a closed direction removes that seam.
     Positions are unchanged, so nothing that reads the mesh geometry is affected.
+
+    PointAt / NormalAt come from Rust (`native_nearest.surface_grid`), the only route. A
+    surface it refuses gets NO grid; the reason is logged and kept in
+    `last_surface_display_refusal()`.
     """
     if isinstance(us, int):
         us = _uniform_params(surface.Domain(0), us)
     if isinstance(vs, int):
         vs = _uniform_params(surface.Domain(1), vs)
-    grid = _native_nearest().surface_grid(surface, us, vs)
-    if grid is None:
-        grid = ([[(p.X, p.Y, p.Z) for p in row] for row in _grid_points(surface, us, vs)],
-                [[(n.X, n.Y, n.Z) for n in row] for row in _grid_normals(surface, us, vs)])
-    grid_pts, grid_nrm = grid
+    global _surface_display_refusal
+    native = _native_nearest()
+    try:
+        grid_pts, grid_nrm = native.surface_grid(surface, us, vs)
+    except native.SurfaceGridRefused as exc:
+        # Refused by name: NO grid for this surface (display only; nothing approximates it).
+        _surface_display_refusal = str(exc)
+        logging.getLogger("narwhal3d.display").warning("%s", exc)
+        return
     nu, nv = len(us) - 1, len(vs) - 1
     closed_u = _surface_closed(surface, 0)
     closed_v = _surface_closed(surface, 1)
@@ -1295,15 +1162,16 @@ def _weld_shading(bm, sharp_deg: float = 40.0):
 def _loop_points_3d(brep, loop, tolerance: float = CURVE_CHORD_TOL, tol: float = 1e-7):
     """Ordered 3-D boundary points of a brep face loop, from its edge curves.
 
-    There is no parameter-space trim curve in rhino3dm, but each trim's
-    `EdgeIndex` points at a real 3-D edge. We walk the loop's trims in order,
-    sample each edge (respecting
-    `IsReversed`), and concatenate, dropping duplicate join points and the
-    closing duplicate. A linear edge needs one segment; a curved edge is sampled
-    ADAPTIVELY from its length and `tolerance`, so a cap's circular boundary is
-    as smooth as the circle curve that made it.
+    Samples each non-singular 3-D edge at the host boundary, then delegates
+    oriented concatenation, strict-tolerance join deduplication, and closure
+    stripping to `native_preview.stitch_trim_loop_3d`.
     """
-    pts = []
+    try:
+        from . import native_preview
+    except ImportError:  # support direct-file loading outside the package
+        import native_preview
+
+    edges = []
     for ti in range(len(loop.Trims)):
         trim = loop.Trims[ti]
         ei = trim.EdgeIndex
@@ -1316,18 +1184,13 @@ def _loop_points_3d(brep, loop, tolerance: float = CURVE_CHORD_TOL, tol: float =
             linear = False
         steps = 1 if linear else _edge_display_segments(edge, tolerance)
         d = edge.Domain
-        samples = [edge.PointAt(d.T0 + (d.T1 - d.T0) * k / steps)
-                   for k in range(steps + 1)]
-        if getattr(trim, "IsReversed", False):
-            samples.reverse()
-        for p in samples:
-            xyz = (p.X, p.Y, p.Z)
-            if pts and _dist3(pts[-1], xyz) < tol:
-                continue
-            pts.append(xyz)
-    while len(pts) > 1 and _dist3(pts[0], pts[-1]) < tol:
-        pts.pop()
-    return pts
+        samples = [
+            (p.X, p.Y, p.Z)
+            for k in range(steps + 1)
+            for p in (edge.PointAt(d.T0 + (d.T1 - d.T0) * k / steps),)
+        ]
+        edges.append((samples, bool(getattr(trim, "IsReversed", False))))
+    return native_preview.stitch_trim_loop_3d(edges, tol=tol)
 
 
 def _add_trimmed_planar_face(bm, brep, face) -> bool:
@@ -1395,111 +1258,52 @@ def extrusion_display_cache_stats():
             "misses": _EXTRUSION_DISPLAY_CACHE_MISSES}
 
 
-def _unit3(v):
-    length = math.sqrt(sum(float(x) * float(x) for x in v))
-    if length <= 1e-15:
-        return None
-    return tuple(float(x) / length for x in v)
-
-
-def _dot3(a, b):
-    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-
-
-def _sub3(a, b):
-    return (a[0] - b[0], a[1] - b[1], a[2] - b[2])
-
-
-def _extrusion_display_frame(extrusion):
-    """Canonical profile-plane frame for a proper rigid display transform.
-
-    The profile plane supplies the stable in-plane axes; the path supplies the third
-    axis and scale. Reflections and non-uniform scales never enter this cache because
-    the target is represented only by this orthonormal frame plus path length.
-    """
+def _native_preview():
     try:
-        # GetProfilePlane is not reliable as a transform frame for every native
-        # extrusion (transformed profile controls can leave that metadata
-        # behind). Derive the frame from the actual first profile controls instead.
-        profile = extrusion.Profile3d(0, 0).ToNurbsCurve()
-        if len(profile.Points) < 2:
-            return None
-        origin = (profile.Points[0].X, profile.Points[0].Y, profile.Points[0].Z)
-        z = _unit3((extrusion.PathTangent.X, extrusion.PathTangent.Y,
-                    extrusion.PathTangent.Z))
-        if z is None:
-            return None
-        x = None
-        for point_index in range(1, len(profile.Points)):
-            point = profile.Points[point_index]
-            candidate = _sub3((point.X, point.Y, point.Z), origin)
-            normal_part = _dot3(candidate, z)
-            candidate = (candidate[0] - normal_part * z[0],
-                         candidate[1] - normal_part * z[1],
-                         candidate[2] - normal_part * z[2])
-            x = _unit3(candidate)
-            if x is not None:
-                break
-        if x is None:
-            return None
-        # A proper right-handed frame; mirrors/non-uniform scales cannot match this
-        # orthonormal construction and therefore miss conservatively.
-        y = (z[1] * x[2] - z[2] * x[1],
-             z[2] * x[0] - z[0] * x[2],
-             z[0] * x[1] - z[1] * x[0])
-        height = math.dist((extrusion.PathStart.X, extrusion.PathStart.Y,
-                            extrusion.PathStart.Z),
-                           (extrusion.PathEnd.X, extrusion.PathEnd.Y,
-                            extrusion.PathEnd.Z))
-        if height <= 1e-15:
-            return None
-        return origin, x, y, z, height
-    except Exception:  # noqa: BLE001
-        return None
-
-
-def _canonical_profile(extrusion, frame):
-    """Value-only profile signature in the canonical profile-plane coordinates."""
-    origin, x, y, z, _height = frame
-    profiles = []
-    for index in range(int(extrusion.ProfileCount)):
-        curve = extrusion.Profile3d(index, 0).ToNurbsCurve()
-        controls = []
-        for point in curve.Points:
-            d = _sub3((point.X, point.Y, point.Z), origin)
-            controls.append((round(_dot3(d, x), 12), round(_dot3(d, y), 12),
-                             round(_dot3(d, z), 12), round(float(point.W), 12)))
-        profiles.append((int(curve.Degree), bool(curve.IsRational),
-                         tuple(round(float(k), 12) for k in curve.Knots.ToList()),
-                         tuple(controls), bool(curve.IsClosed)))
-    return tuple(profiles)
+        from . import native_preview
+    except ImportError:  # loaded standalone by actual-host probes
+        import native_preview
+    return native_preview
 
 
 def _extrusion_display_descriptor(extrusion):
     """Return ``(key, frame)`` or ``None`` when rigid reuse is not provable."""
-    frame = _extrusion_display_frame(extrusion)
-    if frame is None:
+    try:
+        profile_count = int(extrusion.ProfileCount)
+        if profile_count <= 0:
+            return None
+        path_start = (float(extrusion.PathStart.X), float(extrusion.PathStart.Y),
+                      float(extrusion.PathStart.Z))
+        path_end = (float(extrusion.PathEnd.X), float(extrusion.PathEnd.Y),
+                    float(extrusion.PathEnd.Z))
+        path_tangent = (float(extrusion.PathTangent.X), float(extrusion.PathTangent.Y),
+                        float(extrusion.PathTangent.Z))
+        cap_count = int(extrusion.CapCount)
+        ext_flags = (
+            (1 if extrusion.IsCappedAtBottom else 0)
+            | (2 if extrusion.IsCappedAtTop else 0)
+            | (4 if extrusion.IsSolid else 0)
+            | (8 if extrusion.IsMiteredAtStart else 0)
+            | (16 if extrusion.IsMiteredAtEnd else 0)
+        )
+        headers, knots, controls = [], [], []
+        for index in range(profile_count):
+            curve = extrusion.Profile3d(index, 0).ToNurbsCurve()
+            if curve is None:
+                return None
+            k_list = curve.Knots.ToList()
+            pts = curve.Points
+            p_flags = (1 if curve.IsRational else 0) | (2 if curve.IsClosed else 0)
+            headers.extend((int(curve.Degree), p_flags, len(k_list), len(pts)))
+            knots.extend(float(k) for k in k_list)
+            for point in pts:
+                controls.extend((float(point.X), float(point.Y),
+                                 float(point.Z), float(point.W)))
+    except Exception:  # noqa: BLE001
         return None
-    _origin, _x, _y, _z, height = frame
-    key = (_canonical_profile(extrusion, frame), round(height, 12),
-           int(extrusion.ProfileCount), int(extrusion.CapCount),
-           bool(extrusion.IsCappedAtBottom), bool(extrusion.IsCappedAtTop),
-           bool(extrusion.IsSolid), bool(extrusion.IsMiteredAtStart),
-           bool(extrusion.IsMiteredAtEnd))
-    return key, frame
-
-
-def _canonical_point(point, frame):
-    origin, x, y, z, _height = frame
-    d = _sub3(point, origin)
-    return (_dot3(d, x), _dot3(d, y), _dot3(d, z))
-
-
-def _world_point(point, frame):
-    origin, x, y, z, _height = frame
-    return (origin[0] + point[0] * x[0] + point[1] * y[0] + point[2] * z[0],
-            origin[1] + point[0] * x[1] + point[1] * y[1] + point[2] * z[1],
-            origin[2] + point[0] * x[2] + point[1] * y[2] + point[2] * z[2])
+    return _native_preview().extrusion_display_descriptor(
+        path_start, path_end, path_tangent, cap_count, ext_flags,
+        headers, knots, controls)
 
 
 def _cache_mesh_arrays(bm, frame):
@@ -1507,7 +1311,8 @@ def _cache_mesh_arrays(bm, frame):
 
     Vertex normals are not kept: the published mesh stores none (`bm.to_mesh` and the
     runtime both derive them from the faces), so a hit is rebuilt and re-derived."""
-    vertices = tuple(_canonical_point(tuple(p), frame) for p in bm.positions().tolist())
+    vertices = _native_preview().extrusion_relocate_points(
+        frame, bm.positions().tolist(), to_world=False)
     return vertices, tuple(bm._faces)
 
 
@@ -1519,7 +1324,9 @@ def _mesh_array_bytes(arrays):
 def _cached_extrusion_bmesh(arrays, frame):
     vertices, faces = arrays
     bm = _new_bmesh()
-    verts = [bm.verts.new(_world_point(point, frame)) for point in vertices]
+    world_vertices = _native_preview().extrusion_relocate_points(
+        frame, vertices, to_world=True)
+    verts = [bm.verts.new(point) for point in world_vertices]
     for indices in faces:
         try:
             bm.faces.new(tuple(verts[i] for i in indices))
@@ -1665,32 +1472,17 @@ def _store_display_tessellation(master, entry):
         _DISPLAY_TESS.popitem(last=False)
 
 
-def _rigid_matrix(matrix):
-    """A 4x4 numpy matrix if row-major ``matrix`` is a proper rigid motion, else None.
-
-    Rotation + translation only: a scale changes BRepMesh's deflection and a mirror flips
-    triangle winding, so those re-mesh rather than reuse."""
-    import numpy as np
-
-    m = np.asarray(matrix, dtype=np.float64).reshape(4, 4)
-    r = m[:3, :3]
-    if (np.abs(m[3] - (0.0, 0.0, 0.0, 1.0)).max() > 1e-12
-            or np.abs(r @ r.T - np.eye(3)).max() > 1e-9 or np.linalg.det(r) <= 0.0):
-        return None
-    return m
-
-
 def _carry_display_tessellation(old_master, new_master, matrix):
     """`transform_geometry` moved ``old_master`` rigidly: its display mesh, moved, is
     ``new_master``'s. O(1) -- the composed matrix is applied when the mesh is used."""
     hit = _DISPLAY_TESS.get(id(old_master))
     if hit is None or hit[0] is not old_master:
         return
-    m = _rigid_matrix(matrix)
-    if m is None:
+    from . import native_preview
+    composed = native_preview.admit_rigid_display_transform(matrix, hit[4])
+    if composed is None:
         return
-    _store_display_tessellation(
-        new_master, (new_master, hit[1], hit[2], hit[3], m if hit[4] is None else m @ hit[4]))
+    _store_display_tessellation(new_master, (new_master, hit[1], hit[2], hit[3], composed))
 
 
 def _master_tessellation(master):
@@ -1708,7 +1500,10 @@ def _master_tessellation(master):
         DISPLAY_TESS_STATS["reused"] += 1
         verts = hit[1]
         if hit[4] is not None:
-            verts = verts @ hit[4][:3, :3].T + hit[4][:3, 3]
+            import numpy as np
+            from . import native_preview
+            flat = native_preview.apply_rigid_display_vertices(verts, hit[4])
+            verts = np.frombuffer(flat, dtype=np.float64).reshape(-1, 3)
         return verts, hit[2], hit[3]
     DISPLAY_TESS_STATS["meshed"] += 1
     verts, tris, edges = display_tessellation(master)
@@ -2201,56 +1996,11 @@ def curve_display_spec(curve, tolerance=None, seg_cache=None):
 
 def _spec_parts(spec, Part):
     """The preorder part array of `spec` and the buffers it points into."""
-    import ctypes as c
-
-    import numpy as np
-
-    keep, parts = [], []
-
-    def ptr(array):
-        if array is None or len(array) == 0:
-            return None
-        array = np.ascontiguousarray(array)
-        keep.append(array)
-        return array.ctypes.data
-
-    def visit(node, matrix):
-        index = len(parts)
-        parts.append(None)
-        part = Part()
-        part.version, part.size = 1, c.sizeof(Part)
-        part.matrix = ptr(matrix)
-        if isinstance(node, DisplayMeshGroup):
-            for child, child_matrix in node.children:
-                visit(child, child_matrix)
-            part.flags = 1                                   # NH_SCENE_PART_GROUP
-            part.descendants = len(parts) - index - 1
-        else:
-            pos = np.ascontiguousarray(node.positions(), dtype=np.float64).reshape(-1)
-            offsets, indices = node.polygons()
-            loose = np.asarray(node._loose, dtype=np.uint32).reshape(-1)
-            split = (np.zeros(0, np.uint32) if node.split_edges is None else
-                     np.asarray(node.split_edges, dtype=np.uint32).reshape(-1))
-            program = np.asarray(node.program, dtype=np.uint8)
-            part.positions = ptr(pos)
-            part.face_count = len(offsets) - 1
-            part.face_offsets = ptr(offsets) if part.face_count else None
-            part.face_indices = ptr(indices)
-            part.loose_edges, part.loose_edge_count = ptr(loose), len(loose) // 2
-            part.split_edges, part.split_edge_count = ptr(split), len(split) // 2
-            part.program, part.program_length = ptr(program), len(program)
-            if node.uv_frame is not None:
-                part.uv_frame = ptr(np.asarray(node.uv_frame, dtype=np.float64))
-            part.vertex_count = len(pos) // 3
-            part.weld_distance = node.params.get("weld_distance", 0.0)
-            part.sharp_angle = node.params.get("sharp_angle", 0.0)
-            part.dissolve_angle = node.params.get("dissolve_angle", 0.0)
-        parts[index] = part
-
-    visit(spec, None)
-    array = (Part * len(parts))(*parts)
-    keep.append(array)
-    return array, keep
+    if __package__:
+        from . import native_preview
+    else:
+        import native_preview
+    return native_preview.build_mesh_part_tree(spec, Part, DisplayMeshGroup)
 
 
 def _publish(spec, *, name, scene=None, faceless=None, replace=False, transform=None,
@@ -2261,7 +2011,10 @@ def _publish(spec, *, name, scene=None, faceless=None, replace=False, transform=
     import numpy as np
 
     function, Part, Request, Result = _native_scene()
-    parts, keep = _spec_parts(spec, Part)
+    try:
+        parts, keep = _spec_parts(spec, Part)
+    except _native_preview().PreviewInputError:
+        return 1, Result()
     request = Request()
     request.version, request.size = 1, c.sizeof(Request)
     request.scene = scene.encode() if scene is not None else None
@@ -3417,6 +3170,71 @@ def make_pyramid(center, radius, side_count, height, inscribed=True, plane=None,
     return _occt_primitive("Pyramid", {"kind": "polyhedron", "vertices": pts, "faces": faces})
 
 
+def make_truncated_pyramid(center, base_radius, top_radius, side_count, height,
+                           inscribed=True, plane=None, solid=True):
+    """a TRUNCATED PYRAMID (exact planar-faced frustum): base polygon in `plane` at
+    `center` (Inscribed or Circumscribed), top polygon `height` along the plane normal.
+    OURS: the top polygon has the same side count, the same rotation, and the same
+    Inscribed/Circumscribed rule as the base, centred on the axis at `height`.
+
+    `solid=True`: `{PLANE: n + 2}`, airtight, volume h / 3 * (A_1 + A_2 + sqrt(A_1 A_2)).
+    `solid=False`: `{PLANE: n}`, open side band (no base or top face), recipe `polyhedron`
+    with `open: True`. Top radius 0 is refused with a pointer to `Pyramid`; equal radii
+    produce an exact prism (`{PLANE: n + 2}`)."""
+    n = int(side_count)
+    r1, r2, h = float(base_radius), float(top_radius), float(height)
+    if n < 3:
+        raise ValueError(f"TruncatedPyramid needs at least 3 sides (got {n})")
+    if not (math.isfinite(r1) and math.isfinite(r2) and math.isfinite(h)):
+        raise ValueError(
+            f"TruncatedPyramid needs finite radii and height (got {r1}, {r2}, {h})")
+    if r1 <= 0.0:
+        raise ValueError(f"TruncatedPyramid: base radius must be positive (got {r1})")
+    if r2 == 0.0:
+        raise ValueError(
+            "TruncatedPyramid: top radius must be positive; use Pyramid for a pointed apex")
+    if r2 < 0.0:
+        raise ValueError(f"TruncatedPyramid: top radius must be positive (got {r2})")
+    if h == 0.0:
+        raise ValueError("TruncatedPyramid: height must be non-zero")
+    c_base = r3.Circle(r3.Point3d(0.0, 0.0, 0.0), r1)
+    pl_base = (r3.Polyline.CreateInscribedPolygon(c_base, n) if inscribed
+               else r3.Polyline.CreateCircumscribedPolygon(c_base, n))
+    c_top = r3.Circle(r3.Point3d(0.0, 0.0, 0.0), r2)
+    pl_top = (r3.Polyline.CreateInscribedPolygon(c_top, n) if inscribed
+              else r3.Polyline.CreateCircumscribedPolygon(c_top, n))
+    xf = _plane_xform(center, plane)
+    pts = []
+    for i in range(n):                       # the polyline repeats its first point
+        p = r3.Point3d(pl_base[i].X, pl_base[i].Y, 0.0)
+        p.Transform(xf)
+        pts.append([p.X, p.Y, p.Z])
+    for i in range(n):
+        p = r3.Point3d(pl_top[i].X, pl_top[i].Y, h)
+        p.Transform(xf)
+        pts.append([p.X, p.Y, p.Z])
+    up = h > 0.0
+    base = list(range(n, 0, -1)) if up else list(range(1, n + 1))
+    top = list(range(n + 1, 2 * n + 1)) if up else list(range(2 * n, n, -1))
+    sides = ([[i + 1, (i + 1) % n + 1, n + (i + 1) % n + 1, n + i + 1]
+              if up else [(i + 1) % n + 1, i + 1, n + i + 1, n + (i + 1) % n + 1]
+              for i in range(n)])
+    if not solid:
+        occt = _occt()
+        if occt is None:
+            raise ValueError("TruncatedPyramid needs the OCCT kernel, which is not installed")
+        recipe = {"kind": "polyhedron", "vertices": pts, "faces": [[s] for s in sides],
+                  "open": True}
+        try:
+            shape = occt.from_recipe(recipe)
+        except Exception as e:  # noqa: BLE001
+            raise ValueError(f"TruncatedPyramid: {e}") from e
+        return occt_backed(shape, recipe)
+    faces = [[base], [top]] + [[s] for s in sides]
+    return _occt_primitive("TruncatedPyramid",
+                           {"kind": "polyhedron", "vertices": pts, "faces": faces})
+
+
 def make_rectangle(corner1, corner2, plane=None):
     """A closed rectangle from two OPPOSITE corners, lying in `plane`.
 
@@ -3534,6 +3352,24 @@ def make_rectangle_3point(corner_a, corner_b, side_point, plane=None):
                (ax, ay)]                          # closed: first corner repeated
     pts = [plane.to_world(u, v) if plane else (u, v, 0.0) for u, v in corners]
     return make_polyline(pts, degree=1)
+
+
+def make_rectangle_edge_midpoint(midpoint, edge_end, side_point, plane=None):
+    """A closed rectangle from first-edge midpoint, edge end, and opposite-side pick.
+
+    Delegates exact CPlane corner math to Rust `native_primitive_modes.solve_rect_edge_midpoint`
+    (no Python fallback) and builds a closed degree-1 polyline `[P0, P1, P2, P3, P0]`.
+    """
+    try:
+        from . import native_primitive_modes
+    except ImportError:
+        import native_primitive_modes
+    px = tuple(float(c) for c in plane.xaxis) if plane is not None else (1.0, 0.0, 0.0)
+    py = tuple(float(c) for c in plane.yaxis) if plane is not None else (0.0, 1.0, 0.0)
+    p0, p1, p2, p3 = native_primitive_modes.solve_rect_edge_midpoint(
+        midpoint, edge_end, side_point, px, py
+    )
+    return make_polyline([p0, p1, p2, p3, p0], degree=1)
 
 
 def make_rounded_rectangle(corners, radius):
@@ -3776,8 +3612,15 @@ def curve_recipe(crv):
         segs = _polycurve_segment_recipes(crv)
         if segs is not None:
             return segs[0] if len(segs) == 1 else {"ctype": "polycurve", "segments": segs}
+    return _nurbs_curve_recipe(crv)
+
+
+def _nurbs_curve_recipe(crv):
+    """Serialize any curve as an exact rational NURBS recipe dict, or None."""
     try:
         nc = crv if isinstance(crv, r3.NurbsCurve) else crv.ToNurbsCurve()
+        if nc is None:
+            return None
         poles, weights = [], []
         for i in range(len(nc.Points)):
             cp = nc.Points[i]
@@ -3794,15 +3637,8 @@ def curve_recipe(crv):
         return None
 
 
-def _polycurve_segment_recipes(crv):
-    """Serialize a joined curve one segment at a time in head-to-tail order.
-
-    Nested polycurves are flattened. Converting the whole curve to one NURBS can create
-    internal C0 joints that OCCT handles poorly during extrusion, producing incorrect
-    volume and folded display faces. Preserving one edge per segment retains the polycurve
-    structure and produces an airtight result without folds. Returns ``None`` if any
-    segment cannot be represented.
-    """
+def _ordered_polycurve_leaves(crv):
+    """Flatten nested PolyCurves and orient leaf segments head-to-tail."""
     leaves = []
 
     def walk(pc):
@@ -3825,12 +3661,95 @@ def _polycurve_segment_recipes(crv):
             seg = seg.Duplicate()
             seg.Reverse()
             a, b = b, a
+        out.append(seg)
+        prev_end = b
+    return out
+
+
+def _polycurve_segment_recipes(crv):
+    """Serialize a joined curve one segment at a time in head-to-tail order.
+
+    Nested polycurves are flattened. Converting the whole curve to one NURBS can create
+    internal C0 joints that OCCT handles poorly during extrusion, producing incorrect
+    volume and folded display faces. Preserving one edge per segment retains the polycurve
+    structure and produces an airtight result without folds. Returns ``None`` if any
+    segment cannot be represented.
+    """
+    leaves = _ordered_polycurve_leaves(crv)
+    if leaves is None:
+        return None
+    out = []
+    for seg in leaves:
         d = curve_recipe(seg)
         if d is None:
             return None
         out.append(d)
-        prev_end = b
     return out
+
+
+def _revolve_profile_recipe(curve, *, split_at_tangents=False, angle_tolerance_rad=None):
+    """Serialize a Revolve profile according to ``SplitAtTangents``.
+
+    Tangent-join classification and merge-run decisions run in Rust
+    (``native_revolve.plan_tangent_merges``). For ``SplitAtTangents=No``,
+    tangent-joined runs are merged into a single exact rational NURBS curve so
+    revolving produces one face across the tangent join; for
+    ``SplitAtTangents=Yes``, every segment keeps its analytic type so tangent
+    joins become joined edges between analytic surfaces. Non-tangent (kinked)
+    joins always remain separate edges in both modes.
+    """
+    import math
+    try:
+        from . import native_revolve
+    except ImportError:  # loaded by file path (spike suites)
+        import native_revolve
+
+    tol = math.pi / 180.0 if angle_tolerance_rad is None else float(angle_tolerance_rad)
+    if isinstance(curve, r3.PolyCurve):
+        leaves = _ordered_polycurve_leaves(curve)
+        if leaves is None:
+            return None
+        if len(leaves) == 1:
+            d = curve_recipe(leaves[0])
+            return _version_extrusion_profiles(d, version=2) if (split_at_tangents and d) else d
+        join_tangents = []
+        for idx in range(len(leaves) - 1):
+            t0 = leaves[idx].TangentAtEnd
+            t1 = leaves[idx + 1].TangentAtStart
+            join_tangents.append(((t0.X, t0.Y, t0.Z), (t1.X, t1.Y, t1.Z)))
+        merge_flags = native_revolve.plan_tangent_merges(
+            join_tangents,
+            angle_tolerance_rad=tol,
+            split_at_tangents=bool(split_at_tangents),
+        )
+        runs = [[leaves[0]]]
+        for idx, merge in enumerate(merge_flags):
+            if merge:
+                runs[-1].append(leaves[idx + 1])
+            else:
+                runs.append([leaves[idx + 1]])
+        out = []
+        for run in runs:
+            if len(run) == 1:
+                d = curve_recipe(run[0])
+                if d is None:
+                    return None
+                if split_at_tangents:
+                    d = _version_extrusion_profiles(d, version=2)
+                out.append(d)
+            else:
+                sub = r3.PolyCurve()
+                for seg in run:
+                    sub.Append(seg)
+                d = _nurbs_curve_recipe(sub)
+                if d is None:
+                    return None
+                out.append(d)
+        return out[0] if len(out) == 1 else {"ctype": "polycurve", "segments": out}
+    d = curve_recipe(curve)
+    if split_at_tangents and d is not None:
+        return _version_extrusion_profiles(d, version=2)
+    return d
 
 
 def _version_extrusion_profiles(record, version=1):
@@ -3905,6 +3824,52 @@ def extrude_curve(curve, distance, direction=None, both=False, solid=True, draft
     return occt_backed(shape, recipe)
 
 
+def extrude_curve_to_point(curve, apex, solid=True):
+    """ExtrudeCrvToPoint -- exact OCCT ruled extrusion of a curve to an apex point.
+
+    Records a durable `extrude_to_point` recipe so the result booleans and reloads.
+    An open curve, non-planar closed curve, or Solid=No produces an open surface;
+    a closed planar curve with Solid=Yes caps only the profile (OURS: the apex is a
+    vertex) into a closed solid. Raises ValueError by name when the apex lies in a
+    planar profile's plane or OCCT is unavailable.
+    """
+    occt = _occt()
+    if occt is None:
+        raise ValueError("extruding to a point needs the OCCT kernel, which is not "
+                         "installed")
+    profile = curve_recipe(curve)
+    if profile is None:
+        raise ValueError("the curve could not be carried to the kernel")
+    try:
+        pt = [float(apex[0]), float(apex[1]), float(apex[2])]
+    except (TypeError, ValueError, IndexError) as exc:
+        raise ValueError("apex must be a 3D point") from exc
+    if not all(math.isfinite(c) for c in pt):
+        raise ValueError("apex coordinates must be finite")
+    if curve.IsPlanar():
+        normal = profile_normal(curve)
+        if normal is not None:
+            start = curve.PointAtStart
+            dist = abs(
+                (pt[0] - start.X) * normal[0]
+                + (pt[1] - start.Y) * normal[1]
+                + (pt[2] - start.Z) * normal[2]
+            )
+            if dist <= 1e-6:
+                raise ValueError("apex lies in the profile curve's plane")
+    recipe = {
+        "kind": "extrude_to_point",
+        "profile": profile,
+        "apex": pt,
+        "solid": bool(solid),
+    }
+    try:
+        shape = occt.from_recipe(recipe)
+    except Exception as e:  # noqa: BLE001
+        raise ValueError(str(e)) from e
+    return occt_backed(shape, recipe)
+
+
 def _exact_surface_operand(geom, occt):
     """Resolve an exact OCCT shape and durable recipe for a surface/solid operand."""
     k = _kernel()
@@ -3969,13 +3934,17 @@ def extrude_curve_to_boundary(curve, boundary_geom, direction=None, both=False, 
     return occt_backed(shape, recipe)
 
 
-def make_revolve(profile_curve, axis_p1, axis_p2, start_deg=0.0, end_deg=360.0):
+def make_revolve(profile_curve, axis_p1, axis_p2, start_deg=0.0, end_deg=360.0, *,
+                 split_at_tangents=False, angle_tolerance_rad=None):
     """Revolve a curve about the axis through two points -- EXACT via OCCT, with a
     `revolve` recipe so it can be booleaned, edited part-by-part and reloaded.
 
     MEASURED (movability matrix): the old rhino3dm-only route produced a brep with no
     kernel shape at all, so a revolved object could not be moved, booleaned or exported
     exactly. `start_deg` rotates the profile first, so the sweep covers start..end.
+    `split_at_tangents` controls whether tangent-continuous polycurve joins become
+    joined edges (`True`, preserving analytic segment types) or merge into one exact
+    rational NURBS surface (`False`, default).
     Falls back to the rhino3dm surface only when OCCT is not installed."""
     import math
 
@@ -3995,7 +3964,11 @@ def make_revolve(profile_curve, axis_p1, axis_p2, start_deg=0.0, end_deg=360.0):
         curve = profile_curve.Duplicate()
         curve.Transform(r3.Transform.Rotation(
             math.radians(start_deg), r3.Vector3d(*direction), r3.Point3d(*axis_from)))
-    profile = curve_recipe(curve)
+    profile = _revolve_profile_recipe(
+        curve,
+        split_at_tangents=bool(split_at_tangents),
+        angle_tolerance_rad=angle_tolerance_rad,
+    )
     if profile is None:
         raise ValueError("Revolve: the curve could not be carried to the kernel")
     recipe = {"kind": "revolve", "profile": profile, "origin": axis_from,
@@ -4153,13 +4126,55 @@ def _refuse_invalid_loft_master(brep):
     k = _kernel()
     master = k.master_of(brep)
     occt = _occt()
-    if master is None or occt is None or occt.is_valid(master):
+    if master is None or occt is None:
+        return
+    if occt.is_valid(master) and not _planar_face_encloses_nothing(brep):
         return
     k.discard_master_binding(k.master_key_of(brep), master)
     _decline("loft: the lofted surface is not a valid face (BRepCheck)")
     raise ValueError("loft refused: the lofted surface is not a valid face -- its sections "
                      "make it overlap or fold through itself; nothing was built")
 
+
+def _planar_face_encloses_nothing(brep, samples=48, ratio=1e-3):
+    """True when a single PLANAR face has (almost) zero NET area: it covers its region once
+    in each orientation, so it bounds nothing that could be made.
+
+    MEASURED: BRepCheck's verdict on the double-covered annulus of a Roadlike sweep with the
+    section in the rail's plane flips with ~1e-6 changes in the sampled skin (the native
+    station frames, #558), so it cannot be the only guard. That skin's signed/unsigned area
+    ratio is 0.0, while an honest planar loft is 1.0 and a Uniform loft through unequally
+    spaced sections -- which overshoots and folds back by design -- is 0.64; only the
+    face that encloses nothing is refused. OURS: the 1e-3 ratio threshold and the cell-centre
+    finite-difference grid. Curved faces are left to BRepCheck."""
+    if len(brep.Faces) != 1:
+        return False
+    face = brep.Faces[0]
+    if not face.IsPlanar(1e-9):
+        return False
+    du, dv = face.Domain(0), face.Domain(1)
+    hu, hv = (du.T1 - du.T0) / samples, (dv.T1 - dv.T0) / samples
+
+    def at(u, v):
+        p = face.PointAt(u, v)
+        return p.X, p.Y, p.Z
+
+    ref, signed, gross = None, 0.0, 0.0
+    for i in range(samples):
+        for j in range(samples):
+            u, v = du.T0 + hu * (i + 0.5), dv.T0 + hv * (j + 0.5)
+            a0, a1, b0, b1 = at(u + hu / 2, v), at(u - hu / 2, v), at(u, v + hv / 2), at(u, v - hv / 2)
+            a = (a0[0] - a1[0], a0[1] - a1[1], a0[2] - a1[2])
+            b = (b0[0] - b1[0], b0[1] - b1[1], b0[2] - b1[2])
+            c = (a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0])
+            m = math.sqrt(c[0] * c[0] + c[1] * c[1] + c[2] * c[2])
+            if m == 0.0:
+                continue
+            if ref is None:
+                ref = (c[0] / m, c[1] / m, c[2] / m)
+            signed += c[0] * ref[0] + c[1] * ref[1] + c[2] * ref[2]
+            gross += m
+    return gross > 0.0 and abs(signed) < ratio * gross
 
 def make_srf_pt(points):
     """SrfPt -- a surface from three or four corner points (the command behavior:
@@ -4943,23 +4958,17 @@ def _remember_subobject_replay(raw, shape):
         _SUBOBJECT_REPLAYS.pop(next(iter(_SUBOBJECT_REPLAYS)))
 
 
+def _native_preview():
+    try:
+        from . import native_preview
+    except ImportError:
+        import native_preview
+    return native_preview
+
+
 def _invert_affine16(m):
     """Inverse of a row-major affine 4x4 (16 floats), or None when singular."""
-    a = [[float(m[r * 4 + c]) for c in range(3)] for r in range(3)]
-    t = [float(m[3]), float(m[7]), float(m[11])]
-    det = (a[0][0] * (a[1][1] * a[2][2] - a[1][2] * a[2][1])
-           - a[0][1] * (a[1][0] * a[2][2] - a[1][2] * a[2][0])
-           + a[0][2] * (a[1][0] * a[2][1] - a[1][1] * a[2][0]))
-    if abs(det) < 1e-300:
-        return None
-    inv = [[(a[(c + 1) % 3][(r + 1) % 3] * a[(c + 2) % 3][(r + 2) % 3]
-             - a[(c + 1) % 3][(r + 2) % 3] * a[(c + 2) % 3][(r + 1) % 3]) / det
-            for c in range(3)] for r in range(3)]
-    it = [-sum(inv[r][c] * t[c] for c in range(3)) for r in range(3)]
-    return [inv[0][0], inv[0][1], inv[0][2], it[0],
-            inv[1][0], inv[1][1], inv[1][2], it[1],
-            inv[2][0], inv[2][1], inv[2][2], it[2],
-            0.0, 0.0, 0.0, 1.0]
+    return _native_preview().invert_affine16(m)
 
 
 def subobject_parts_moved(geom, old_raw):
@@ -5197,14 +5206,12 @@ SUBOBJECT_PLANAR_TOL = 1e-9
 
 def _polyhedron_signed_volume(occt, verts, faces):
     """Signed volume of `faces` (planar_polyhedron loops, outer wound outward, holes
-    opposite) over `verts`: sum of Newell(loop). p0 / 6. Positive for an outward solid."""
-    total = 0.0
-    for loops in faces:
-        for loop in loops:
-            pts = [verts[j - 1] for j in loop]
-            n = occt._newell(pts)
-            total += n[0] * pts[0][0] + n[1] * pts[0][1] + n[2] * pts[0][2]
-    return total / 6.0
+    opposite) over `verts`, computed by `narwhal_pure_core`. Positive for an outward solid."""
+    try:
+        from . import native_preview
+    except ImportError:  # support direct-file loading outside the package
+        import native_preview
+    return native_preview.polyhedron_signed_volume(verts, faces)
 
 
 def _matrix_vector(matrix, vector):
@@ -5677,7 +5684,10 @@ def _curve_details(geom, measure=True):
     if not measure:
         return rows
     an = _analysis()
-    rows.append(("Length", _num(an.curve_length(geom))))
+    try:
+        rows.append(("Length", _num(an.curve_length(geom))))
+    except an.CurveLengthError as err:
+        rows.append(("Length", f"cannot be measured exactly ({err.reason})"))
     if closed:
         got = an.planar_curve_area_centroid(geom)
         if got is not None:
@@ -5820,13 +5830,14 @@ def object_details(geom, measure=True):
     else:
         lo, hi = an.bounding_box(topo)
         rows += _bbox_rows(lo, hi)
-        # No exact shape: the sampled grid is exact only for faces of degree <= 1 (facets,
-        # flat quads). Anything else is SAID to be approximate.
-        n = an.analysis_density(topo)
-        note = "" if n == 1 else " (approximate: sampled, no exact shape)"
-        rows.append(("Area", _num(an.surface_area(topo, n, n)) + note))
-        if closed:
-            rows.append(("Volume", _num(an.solid_volume(topo, n, n)) + note))
+        try:
+            rows.append(("Area", _num(an.surface_area(topo))))
+            if closed:
+                rows.append(("Volume", _num(an.solid_volume(topo))))
+        except an.TrimmedFaceError:
+            rows.append(("Area", "unavailable (trimmed face without exact shape)"))
+            if closed:
+                rows.append(("Volume", "unavailable (trimmed face without exact shape)"))
     return rows
 
 
@@ -5991,58 +6002,62 @@ def _nurbs_curve_dict(nc):
     """A rhino3dm NurbsCurve as the kernel's nurbs dict (EUCLIDEAN poles: rhino3dm stores
     them premultiplied by W).
 
-    Each rhino3dm property read builds a new wrapper, so the point list, rational flag,
-    and knots are read only once."""
-    poles, weights = [], []
+    SDK property reads stay in Python; dehomogenization and knot validation run in
+    native pure_core via `native_preview.exact_admission_curve`."""
+    from . import native_preview
+
     points = nc.Points
-    rational = nc.IsRational
+    rational = bool(nc.IsRational)
+    controls = []
     for i in range(len(points)):
         cp = points[i]
-        w = cp.W if rational else 1.0
-        poles.append([cp.X / w, cp.Y / w, cp.Z / w])
-        weights.append(w)
-    return {"ctype": "nurbs", "degree": int(nc.Degree), "poles": poles,
-            "weights": weights, "knots": list(nc.Knots.ToList()),
-            "periodic": bool(nc.IsPeriodic)}
+        controls.extend((cp.X, cp.Y, cp.Z, cp.W if rational else 1.0))
+    return native_preview.exact_admission_curve(
+        int(nc.Degree), rational, bool(nc.IsPeriodic),
+        controls, list(nc.Knots.ToList()),
+    )
 
 
 def brep_data(brep):
     """An `r3.Brep`'s own faces, edges and loops as plain data for
     `occt_backend.shape_from_brep_data`. Nothing is resampled: every surface and
     edge travels as its exact NURBS form."""
+    from . import native_preview
+
     bedges = brep.Edges
-    edges = [_nurbs_curve_dict(bedges[i].ToNurbsCurve()) for i in range(len(bedges))]
+    edge_count = len(bedges)
+    edges = [_nurbs_curve_dict(bedges[i].ToNurbsCurve()) for i in range(edge_count)]
     faces = []
     bfaces = brep.Faces
     for fi in range(len(bfaces)):
         face = bfaces[fi]
         s = face.ToNurbsSurface()
         spts = s.Points
-        rational = s.IsRational
-        cu, cv = spts.CountU, spts.CountV
-        poles, weights = [], []
+        rational = bool(s.IsRational)
+        cu, cv = int(spts.CountU), int(spts.CountV)
+        controls = []
         for i in range(cu):
-            prow, wrow = [], []
             for j in range(cv):
                 p = spts[i, j]
-                w = p.W if rational else 1.0
-                prow.append([p.X / w, p.Y / w, p.Z / w])
-                wrow.append(w)
-            poles.append(prow)
-            weights.append(wrow)
-        loops = []
+                controls.extend((p.X, p.Y, p.Z, p.W if rational else 1.0))
+        loop_outer, loop_trim_counts, trim_edge_indices, trim_reversed = [], [], [], []
         floops = face.Loops
         for li in range(len(floops)):
             loop = floops[li]
             trims = loop.Trims
-            loops.append({"outer": loop.LoopType == r3.BrepLoopType.Outer,
-                          "trims": [[tr.EdgeIndex, bool(tr.IsReversed)]
-                                    for tr in (trims[t] for t in range(len(trims)))]})
-        faces.append({"surface": {"degree_u": s.Degree(0), "degree_v": s.Degree(1),
-                                  "poles": poles, "weights": weights,
-                                  "knots_u": list(s.KnotsU.ToList()),
-                                  "knots_v": list(s.KnotsV.ToList())},
-                      "reversed": bool(face.OrientationIsReversed), "loops": loops})
+            tcount = len(trims)
+            loop_outer.append(loop.LoopType == r3.BrepLoopType.Outer)
+            loop_trim_counts.append(tcount)
+            for t in range(tcount):
+                tr = trims[t]
+                trim_edge_indices.append(int(tr.EdgeIndex))
+                trim_reversed.append(bool(tr.IsReversed))
+        faces.append(native_preview.exact_admission_face(
+            int(s.Degree(0)), int(s.Degree(1)), cu, cv, rational,
+            bool(face.OrientationIsReversed), edge_count, controls,
+            list(s.KnotsU.ToList()), list(s.KnotsV.ToList()),
+            loop_outer, loop_trim_counts, trim_edge_indices, trim_reversed,
+        ))
     return {"edges": edges, "faces": faces}
 
 
@@ -7355,11 +7370,7 @@ _IDENTITY16 = [1.0, 0.0, 0.0, 0.0,
 
 def _mat_mul(a, b):
     """Row-major 4x4 ``a @ b`` as a flat 16-list."""
-    out = [0.0] * 16
-    for i in range(4):
-        for j in range(4):
-            out[i * 4 + j] = sum(a[i * 4 + k] * b[k * 4 + j] for k in range(4))
-    return out
+    return _native_preview().compose_affine16(a, b)
 
 
 class NonUniformTransformError(ValueError):
@@ -7371,12 +7382,7 @@ def _occt_is_similarity(matrix):
     occt = _occt()
     if occt is not None:
         return occt.is_similarity(matrix)
-    m = matrix
-    cols = [(m[0], m[4], m[8]), (m[1], m[5], m[9]), (m[2], m[6], m[10])]
-    g = [[sum(a * b for a, b in zip(cols[i], cols[j])) for j in range(3)] for i in range(3)]
-    s2 = (g[0][0] + g[1][1] + g[2][2]) / 3.0
-    return s2 > 0 and all(abs(g[i][j] - (s2 if i == j else 0.0)) <= 1e-12 * s2
-                          for i in range(3) for j in range(3))
+    return _native_preview().is_similarity_affine16(matrix)
 
 
 #: user strings that describe the OLD representation and must not ride onto the new one
@@ -7584,6 +7590,84 @@ def transform_geometry(geom, xform):
     return geom
 
 
+class ReverseGeometryError(ValueError):
+    """Geometry that cannot be reversed/flipped honestly (closed solid, missing kernel, etc.)."""
+
+
+def reverse_geometry(geom):
+    """Reverse/flip `geom` AND its OCCT master and recipe together. Use this, never bare
+    `Brep.Flip` / `Curve.Reverse` on master-bearing geometry.
+
+    * Closed solids are refused by name (an inward-normal solid is not manufacturable).
+    * Plain open surfaces and curves (no OCCT master) reverse in place and return `geom`
+      (wrapping any recorded recipe in a `reverse` node).
+    * Master-bearing open surfaces/polysurfaces reverse the exact OCCT master natively
+      (`occt_backend.reverse`), rebuild the proxy from the reversed master, wrap the recipe
+      in `{"kind": "reverse", "a": recipe}`, and register the reversed master under a FRESH
+      key (so a copy never aliases the original's master). Returns a NEW `r3.Brep`.
+    * Master-bearing curves reverse the exact OCCT master natively (`Geom_Curve::Reversed`),
+      duplicate and reverse the proxy curve, wrap the recipe in `reverse`, and register the
+      reversed master under a fresh key. Returns a NEW `r3.Curve`.
+    """
+    k = _kernel()
+    master = k.master_of(geom)
+    recipe = k.recipe_of(geom)
+
+    if isinstance(geom, r3.Brep) and geom.IsSolid:
+        raise ReverseGeometryError(
+            "is a closed solid -- closed solids cannot be flipped inward")
+
+    if master is None:
+        if isinstance(geom, r3.Curve):
+            geom.Reverse()
+            return geom
+        if isinstance(geom, r3.Brep):
+            geom.Flip()
+            if recipe:
+                k.record_recipe(geom, {"kind": "reverse", "a": recipe})
+            return geom
+        raise ReverseGeometryError(
+            "is neither a curve nor a polysurface/solid -- Flip/Reverse does not apply")
+
+    if not isinstance(geom, (r3.Curve, r3.Brep)):
+        raise ReverseGeometryError(
+            "is neither a curve nor a polysurface/solid -- Flip/Reverse does not apply")
+
+    occt = _occt()
+    if occt is None or not k._is_occt_shape(master):
+        raise ReverseGeometryError(
+            "has an analytic master; Flip/Reverse of it is not implemented yet -- "
+            "flipping the display proxy alone would leave the master unflipped")
+
+    try:
+        reversed_master = occt.reverse(master)
+    except k.KernelError as exc:
+        raise ReverseGeometryError(str(exc)) from exc
+
+    updated_recipe = {"kind": "reverse", "a": recipe} if recipe else None
+
+    if isinstance(geom, r3.Brep):
+        new_geom = _proxy_from_occt(reversed_master)
+        if updated_recipe is not None and not k.record_recipe(new_geom, updated_recipe):
+            raise ReverseGeometryError("could not persist the exact reverse recipe")
+        k.register_master(new_geom, reversed_master)
+        getter = getattr(geom, "GetUserStrings", None)
+        if callable(getter):
+            for key, value in getter() or ():
+                if key not in _REPRESENTATION_KEYS:
+                    new_geom.SetUserString(key, value)
+        return new_geom
+
+    # Master-bearing curve: duplicate proxy so the original is never partially mutated,
+    # reverse the proxy curve, record the reverse recipe, and bind a fresh master key.
+    new_curve = geom.Duplicate()
+    new_curve.Reverse()
+    if updated_recipe is not None and not k.record_recipe(new_curve, updated_recipe):
+        raise ReverseGeometryError("could not persist the exact reverse recipe")
+    k.register_master(new_curve, reversed_master)
+    return new_curve
+
+
 # ---------------------------------------------------------------------------
 # ProjectToCPlane -- exact affine document geometry
 # ---------------------------------------------------------------------------
@@ -7641,14 +7725,18 @@ def project_to_cplane_geometry(geom, plane):
             return out, "Projected curve to the construction plane."
         if isinstance(geom, r3.NurbsSurface):
             out = geom.Duplicate()
-            if out is None or not out.Transform(project.projection_transform(plane)) \
-                    or not out.IsValid:
+            if out is None:
+                return None, f"{label}: projection did not produce a valid surface"
+            out = transform_geometry(out, project.projection_transform(plane))
+            if not out.IsValid:
                 return None, f"{label}: projection did not produce a valid surface"
             return out, "Projected NURBS surface to the construction plane."
         if isinstance(geom, r3.Mesh):
             out = geom.Duplicate()
-            if out is None or not out.Transform(project.projection_transform(plane)) \
-                    or not out.IsValid:
+            if out is None:
+                return None, f"{label}: projection did not produce a valid mesh"
+            out = transform_geometry(out, project.projection_transform(plane))
+            if not out.IsValid:
                 return None, f"{label}: projection did not produce a valid mesh"
             return out, "Projected mesh to the construction plane."
     except ValueError as exc:
@@ -8201,7 +8289,8 @@ def edge_curve_data(geom):
 
 
 def pipe_occt(rail, radius, cap=False, end_radius=None, blend="Global", *,
-              cap_mode=None, inner_radius=None, inner_end_radius=None):
+              cap_mode=None, inner_radius=None, inner_end_radius=None,
+              stations=None):
     """An ANALYTIC pipe along `rail`, or None if OCCT cannot carry the rail.
 
     Returns the display proxy with its master registered, like the booleans. a
@@ -8210,7 +8299,9 @@ def pipe_occt(rail, radius, cap=False, end_radius=None, blend="Global", *,
     the ideal by 3.8e-05 and could never be exact, because its stations are samples.
 
     `end_radius` (different from `radius`) is the linear taper, ShapeBlending=Global: an
-    exact CONE face on a line rail, a smooth B-spline law sweep otherwise. `cap_mode="Round"`
+    exact CONE face on a line rail, a smooth B-spline law sweep otherwise. `stations` is an
+    optional sequence of ``(normalized_arc_length, radius)`` interior stations along the rail,
+    blended per span via OCCT ``Law_Composite`` (`OURS`). `cap_mode="Round"`
     closes open ends with exact OCCT hemispherical ``SPHERE`` faces, and `inner_radius` builds
     a two-wall hollow solid — all built and replayed natively via ``geometry_core``. All
     variants record durable recipes.
@@ -8223,9 +8314,26 @@ def pipe_occt(rail, radius, cap=False, end_radius=None, blend="Global", *,
         _decline("the rail could not be serialized for the kernel")
         return None
     effective_cap = str(cap_mode) if cap_mode is not None else ("Flat" if cap else "None")
+    station_list = list(stations) if stations else []
+    if station_list:
+        if inner_radius is not None:
+            _decline("Thick=Yes with intermediate radius stations is not implemented yet")
+            return None
+        from . import native_pipe
+        try:
+            station_list = native_pipe.normalize_stations(
+                station_list, is_diameter=False, thick=False
+            )
+        except (ValueError, native_pipe.NativePipeError) as exc:
+            _decline(str(exc))
+            return None
     recipe = {"kind": "pipe", "rail": profile, "radius": float(radius)}
     if end_radius is not None and abs(float(end_radius) - float(radius)) > 1e-12:
         recipe["end_radius"] = float(end_radius)
+        if blend != "Global":
+            recipe["blend"] = str(blend)
+    if station_list:
+        recipe["stations"] = [[float(p), float(r)] for p, r in station_list]
         if blend != "Global":
             recipe["blend"] = str(blend)
     if inner_radius is not None:
@@ -8332,9 +8440,12 @@ def make_planar_srf(curves):
             raise ValueError("a curve could not be carried to the kernel")
         loops.append([d])
     pieces = []
-    for face_loops in occt.planar_regions(loops):
-        face = occt.face_from_curve_loops(face_loops)
-        pieces.append(_piece_geometry(face, None))
+    try:
+        for face_loops in occt.planar_regions(loops):
+            face = occt.face_from_curve_loops(face_loops)
+            pieces.append(_piece_geometry(face, None))
+    except occt.KernelError as e:
+        raise ValueError(str(e)) from e
     return pieces
 
 
@@ -8447,8 +8558,8 @@ def gumball_extrude(geom, axis_dir, distance, part=None, both=False, solid=True,
 
     * `axis_dir` is the Gumball axis (or in-plane Move-2D drag direction for
       `"extrude_plane"`) that was dragged, `distance` the signed drag along it, and
-      `mode` one of `"extrude_axis"`, `"extrude_plane"`, or `"extrude_scale"` (default
-      `"extrude_axis"`).
+      `mode` one of `"extrude_axis"`, `"extrude_plane"`, `"extrude_scale"`, or
+      `"extrude_open"` (default `"extrude_axis"`).
     * a CURVE: a closed planar curve with `solid` gives a capped solid, anything else a
       surface (`extrude_curve`, recipe `extrusion`);
     * a SURFACE (one face, no `part`): `make_extrude_srf` gives a solid, or the open sides
@@ -8474,8 +8585,10 @@ def gumball_extrude(geom, axis_dir, distance, part=None, both=False, solid=True,
     if extend:
         raise ValueError("Gumball Extend Face is not implemented yet")
     effective_mode = "extrude_axis" if mode is None else mode
-    if effective_mode not in ("extrude_axis", "extrude_plane", "extrude_scale"):
+    if effective_mode not in ("extrude_axis", "extrude_plane", "extrude_scale", "extrude_open"):
         raise ValueError(f"unsupported Gumball extrude mode: {effective_mode}")
+    if effective_mode == "extrude_open":
+        solid = False
     ax = [float(c) for c in axis_dir]
     n = math.sqrt(sum(c * c for c in ax))
     if n <= 0.0:
@@ -8617,6 +8730,11 @@ def gumball_extrude(geom, axis_dir, distance, part=None, both=False, solid=True,
     if both:
         raise ValueError("extruding a solid's face to both sides is not implemented "
                          "(the help allows Shift only for a curve or a surface)")
+    if not solid:
+        raise ValueError(
+            "Gumball: Ctrl-drag Open Extrude on a solid's face is not implemented yet "
+            "(open push/pull is not defined by the help)"
+        )
     source, shape = _subobject_source(geom)
     base = _kernel().recipe_of(geom) if source in ("master", "recipe") else None
     if source not in ("master", "recipe") or not base:
@@ -8825,6 +8943,43 @@ def offset_surface_solid(geom, distance):
     if not occt.is_airtight(out):
         raise ValueError("the offset solid is not closed")
     return occt_backed(out, rec)
+
+
+def offset_polysurface_occt(geom, distance, *, solid=False, corner="Sharp", tolerance=0.0):
+    """OffsetSrf on a joined polysurface or closed solid (exact OCCT offset, sharp corners).
+
+    Records a durable ``offset`` recipe node so the result rebuilds exactly after save/reload.
+    Refuses proxy-only breps (no exact master/recipe), unsupported corner modes, and invalid or
+    self-intersecting offsets by name with ``ValueError``.
+    """
+    from . import native_offset_shell
+
+    occt = _occt()
+    if occt is None:
+        raise ValueError("OffsetSrf on polysurfaces needs the OCCT kernel, which is not installed")
+    k = _kernel()
+    shape = _occt_operand(geom)
+    base = k.recipe_of(geom)
+    if (shape is None or not base) and isinstance(geom, r3.Brep) and record_exact_recipe(geom):
+        shape, base = k.master_of(geom), k.recipe_of(geom)
+    if shape is None or not base:
+        raise ValueError("that polysurface is a proxy-only brep with no exact master or recipe")
+    is_closed = bool(occt.is_airtight(shape))
+    dist, _thickening, expect_closed = native_offset_shell.plan_offset_polysurface(
+        distance,
+        solid=bool(solid),
+        corner=corner,
+        is_closed_input=is_closed,
+        tolerance=tolerance,
+    )
+    recipe = {"kind": "offset", "a": base, "distance": float(dist), "solid": bool(solid)}
+    try:
+        out = occt.from_recipe(recipe)
+    except Exception as e:  # noqa: BLE001
+        raise ValueError(str(e)) from e
+    if expect_closed and not occt.is_airtight(out):
+        raise ValueError("the offset solid is not airtight")
+    return occt_backed(out, recipe)
 
 
 def cap_planar_holes_occt(geom, tolerance=1e-6):
@@ -9488,8 +9643,10 @@ def _curve_center(curve, corners, closed):
     return None
 
 
-def curve_snap_target(curve, name="", samples=SNAP_SAMPLES):
+def curve_snap_target(curve, name="", samples=SNAP_SAMPLES, brep=None):
     """One curve -> an `osnap.SnapTarget`, or None if it cannot be read.
+
+    A Brep's edge needs its `brep` (a `native_nearest.BrepRecord`) for its samples.
 
     `vertices` is what the `End` snap uses, and the help is specific about what
     that includes: "the end of a curve,... interior vertices of polylines and
@@ -9498,23 +9655,14 @@ def curve_snap_target(curve, name="", samples=SNAP_SAMPLES):
     """
     from . import native_nearest, osnap
 
-    # A NurbsCurve is sampled in Rust, bit-identical to the `PointAt` loop below at
-    # the same parameters. MEASURED (i7-9700K, spike/test_native_curve_samples.py): a
-    # circle's target took 0.85 ms through PointAt, 0.19 ms through Rust. A LineCurve
-    # takes Rust too where it is qualified (0.82 ms -> 0.05 ms), equally bit-identical,
-    # and so does a PolylineCurve (a Rectangle's whole target 0.89 ms -> 0.11 ms) and a
-    # PolyCurve (a joined line, polyline and cubic 0.86 ms -> 0.09 ms).
-    pts = native_nearest.sample(curve, samples)
-    if pts is None:
-        try:
-            # Inline `_xyz` to avoid one Python call per sample during interactive moves.
-            d = curve.Domain
-            t0, span = d.T0, d.T1 - d.T0
-            at = curve.PointAt
-            pts = [(p.X, p.Y, p.Z) for p in (at(t0 + span * i / samples)
-                                             for i in range(samples + 1))]
-        except Exception:  # noqa: BLE001
-            return None
+    # Sampled in Rust only, bit-identical to `PointAt` at the same parameters (NurbsCurve,
+    # LineCurve, PolylineCurve, PolyCurve, ArcCurve, BrepEdge). MEASURED (i7-9700K): a circle's
+    # target took 0.85 ms through PointAt, 0.19 ms through Rust; a line 0.82 -> 0.05 ms; a
+    # Rectangle 0.89 -> 0.11 ms; a joined line, polyline and cubic 0.86 -> 0.09 ms.
+    try:
+        pts = native_nearest.sample(curve, samples, brep=brep)
+    except (native_nearest.SampleRefused, native_nearest.NearestInputError):
+        return None     # refused by name: this curve offers no target (never PointAt)
     if not pts:
         return None
 
@@ -9631,9 +9779,10 @@ def geometry_snap_targets(geom, name="", samples=SNAP_SAMPLES):
             count = len(edges)
         except Exception:  # noqa: BLE001
             count = 0
+        record = _native_nearest().BrepRecord(geom)
         for i in range(count):
             try:
-                target = curve_snap_target(edges[i], name=name, samples=samples)
+                target = curve_snap_target(edges[i], name=name, samples=samples, brep=record)
             except Exception:  # noqa: BLE001
                 target = None
             if target is not None:
@@ -11012,7 +11161,7 @@ def curve_segments(geom, samples=16):
                 seg = geom.SegmentCurve(i)
             except Exception:  # noqa: BLE001
                 continue
-            out.append((i, sample_curve(seg, samples), ()))
+            out.append((i, sample_curve_xyz(seg, samples), ()))
         return out
     return []
 
@@ -11119,24 +11268,36 @@ def object_snap_sources(geom):
         except Exception:  # noqa: BLE001
             count = 0
         out = []
+        record = _native_nearest().BrepRecord(geom)
         for i in range(count):
             try:
                 edge = edges[i]
             except Exception:  # noqa: BLE001
                 continue       # `geometry_snap_targets` skips it too
-            out.append((edge, True, _safe_extent(_curve_extent, edge)))
+            out.append((_EdgeSource(edge, record), True, _safe_extent(_curve_extent, edge)))
         return out
     if hasattr(geom, "Domain") and hasattr(geom, "PointAt"):
         return [(geom, False, _safe_extent(_curve_extent, geom))]
     return []
 
 
+class _EdgeSource:
+    """One Brep edge as an `object_snap_sources` source: the edge and its Brep's shared
+    `native_nearest.BrepRecord`, which its samples read."""
+    __slots__ = ("edge", "brep")
+
+    def __init__(self, edge, brep):
+        self.edge, self.brep = edge, brep
+
+
 def snap_source_targets(source, is_edge, name="", samples=SNAP_SAMPLES):
     """The `osnap.SnapTarget`s of one `object_snap_sources` entry."""
     if not is_edge:
         return geometry_snap_targets(source, name=name, samples=samples)
+    curve, brep = ((source.edge, source.brep) if isinstance(source, _EdgeSource)
+                   else (source, None))
     try:
-        target = curve_snap_target(source, name=name, samples=samples)
+        target = curve_snap_target(curve, name=name, samples=samples, brep=brep)
     except Exception:  # noqa: BLE001
         target = None
     return [target] if target is not None else []

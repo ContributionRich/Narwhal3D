@@ -256,3 +256,36 @@ fn command_walker_preserves_nested_order_duplicates_and_empty_exclusion() {
         json!({"t":"tuple","v":["new","line","new","circle"]})
     );
 }
+
+fn file_menu_label(registered: &[&str], command: &str) -> Option<String> {
+    let menus = invoke(2, json!({ "registered": registered }));
+    let file = menus["v"]
+        .as_array()?
+        .iter()
+        .find(|m| m["v"][0] == "File")?
+        .clone();
+    file["v"][1]["v"].as_array()?.iter().find_map(|row| {
+        let items = row["v"].as_array()?;
+        (items.len() == 4 && items[0] == "item" && items[3] == command)
+            .then(|| items[1].as_str().unwrap().to_owned())
+    })
+}
+
+#[test]
+fn registered_incremental_save_drops_the_unavailable_suffix_only_when_registered() {
+    // #535: IncrementalSave is a real command; its frozen File row must not keep saying
+    // "(Not implemented)" once registered, and must keep saying so when it is not.
+    assert_eq!(
+        file_menu_label(&["save", "incrementalsave"], "incrementalsave").as_deref(),
+        Some("Incremental Save")
+    );
+    assert_eq!(
+        file_menu_label(&["save"], "incrementalsave").as_deref(),
+        Some("Incremental Save (Not implemented)")
+    );
+    // Other unbuilt File rows are untouched.
+    assert_eq!(
+        file_menu_label(&["save", "incrementalsave"], "savesmall").as_deref(),
+        Some("Save Small (Not implemented)")
+    );
+}

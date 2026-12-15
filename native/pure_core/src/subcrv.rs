@@ -1,23 +1,31 @@
 //! SPDX-License-Identifier: GPL-3.0-or-later
 //!
-//! Pure `SubCrv` (part of a curve) domain/interval normalization and closed-curve
-//! seam/wrap planning C ABI exports.
+//! Pure `SubCrv` (part of a curve) domain/interval normalization, closed-curve
+//! exact arc-length measurement, point-to-curve projection, seam/wrap planning,
+//! and preview sampling C ABI exports.
 //!
-//! Python owns SDK object picking/trimming (`WholeCurvePick`, `r3.Curve.Trim`,
-//! `r3.PolyCurve` seam joining), exact arc-length integration (`arclength.length_of`),
-//! and command prompts; Rust owns all interval normalization, coincidence/out-of-domain
-//! validation, and closed-curve shortest-arc / seam-wrap planning.
+//! Python owns only SDK object picking/trimming (`WholeCurvePick`, `r3.Curve.Trim`,
+//! `r3.PolyCurve` seam joining) and command prompts; Rust owns interval
+//! normalization, coincidence/out-of-domain validation, exact curve-record
+//! closest-point projection (reusing `nearest_record`), exact closed-curve
+//! arc-length integration (reusing `arclength` + `planar_area::gauss_legendre`),
+//! closed-curve shortest-arc / seam-wrap planning, and preview point sampling.
 //!
 //! `OURS:` On closed curves without an explicit side hint (`MODE_SHORTEST`),
 //! `SubCrv` selects the geometrically shorter arc between `t0` and `t1` using
-//! caller-supplied exact arc lengths (preferring the direct `[lo, hi]` interval
-//! on an exact or relative-epsilon half-length tie, and wrapping across the seam
-//! `[hi, t_max] + [t_min, lo]` when shorter). When arc lengths are omitted
-//! (`has_arc_lengths == 0`), it falls back to parameter-span comparison.
+//! exact arc lengths (preferring the direct `[lo, hi]` interval on an exact or
+//! relative-epsilon half-length tie, and wrapping across the seam
+//! `[hi, t_max] + [t_min, lo]` when shorter). When arc lengths are omitted in
+//! the raw parameter-only export (`has_arc_lengths == 0`), it falls back to
+//! parameter-span comparison.
 
+use crate::arclength::{integrate_speed_spans, GL_ORDER};
+use crate::nearest_record::{search_shape_targets, shape_from_record, Eval, Shape};
+use crate::planar_area::gauss_legendre;
 use crate::raw_span_is_valid;
 use std::mem::size_of;
 use std::ptr;
+use std::sync::OnceLock;
 
 pub const SUBCRV_ABI_VERSION: u32 = 1;
 
@@ -28,6 +36,7 @@ pub const SUBCRV_MODE_SIDE_PARAM: u32 = 3;
 
 pub const OK: i32 = 0;
 pub const ERR_SHORT: i32 = 1;
+pub const ERR_NOT_RECOGNISED: i32 = 2;
 pub const ERR_ABI: i32 = -1;
 pub const ERR_DOMAIN: i32 = -2;
 pub const ERR_OUT_OF_DOMAIN: i32 = -3;
@@ -35,6 +44,12 @@ pub const ERR_COINCIDENT: i32 = -4;
 pub const ERR_MODE: i32 = -5;
 
 const REL_PARAM_EPS: f64 = 1e-12;
+const MAX_PREVIEW_SAMPLES: usize = 4096;
+
+fn gl_rule() -> &'static (Vec<f64>, Vec<f64>) {
+    static RULE: OnceLock<(Vec<f64>, Vec<f64>)> = OnceLock::new();
+    RULE.get_or_init(|| gauss_legendre(GL_ORDER))
+}
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SubCrvPlan {
@@ -327,6 +342,390 @@ pub unsafe extern "C" fn narwhal_pure_core_subcrv_plan(
     unsafe {
         ptr::copy_nonoverlapping(flat.as_ptr(), out_intervals, needed);
         out_wrapped.write(u8::from(plan.wrapped));
+    }
+    OK
+}
+
+/// Exact arc length of an evaluated openNURBS curve shape on `[a, b]`, reusing
+/// `arclength::integrate_speed_spans` and `planar_area::gauss_legendre`.
+pub(crate) fn shape_arc_length(
+    eval: &Eval<'_>,
+    interior_knots: &[f64],
+    a: f64,
+    b: f64,
+) -> Option<f64> {
+    let (nodes, weights) = gl_rule();
+    integrate_speed_spans(a, b, interior_knots, nodes, weights, |t| {
+        let v = eval.derivatives(t)[1];
+        let s = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+        s.is_finite().then_some(s)
+    })
+}
+
+/// Direct and seam-wrapped exact arc lengths `(direct_len, wrap_len)` on a closed
+/// curve shape between `t0` and `t1`, or `None` when out of domain or degenerate.
+pub(crate) fn closed_shape_arc_lengths(
+    eval: &Eval<'_>,
+    interior_knots: &[f64],
+    t_min: f64,
+    t_max: f64,
+    t0: f64,
+    t1: f64,
+) -> Option<(f64, f64)> {
+    if !t0.is_finite() || !t1.is_finite() || t0 < t_min || t0 > t_max || t1 < t_min || t1 > t_max {
+        return None;
+    }
+    let (lo, hi) = if t0 <= t1 { (t0, t1) } else { (t1, t0) };
+    let direct_len = shape_arc_length(eval, interior_knots, lo, hi)?;
+    let wrap_len = shape_arc_length(eval, interior_knots, hi, t_max)?
+        + shape_arc_length(eval, interior_knots, t_min, lo)?;
+    if !direct_len.is_finite() || !wrap_len.is_finite() || (direct_len == 0.0 && wrap_len == 0.0) {
+        return None;
+    }
+    Some((direct_len, wrap_len))
+}
+
+/// Plan `SubCrv` trim intervals directly on a decoded curve shape, computing exact
+/// closed-curve arc lengths in Rust when `closed && mode == SUBCRV_MODE_SHORTEST`.
+pub(crate) fn plan_subcrv_on_shape(
+    shape: &Shape,
+    t0: f64,
+    t1: f64,
+    eps: f64,
+    closed: bool,
+    mode: u32,
+    side_t: f64,
+) -> Result<SubCrvPlan, SubCrvError> {
+    let (eval, t_min, t_max) = shape.eval().ok_or(SubCrvError::Domain)?;
+    let arc_lengths = if closed && mode == SUBCRV_MODE_SHORTEST {
+        let knots = shape.interior_knots(t_min, t_max);
+        closed_shape_arc_lengths(&eval, &knots, t_min, t_max, t0, t1)
+    } else {
+        None
+    };
+    plan_subcrv(t_min, t_max, t0, t1, eps, closed, mode, side_t, arc_lengths)
+}
+
+/// Project `start_point` and `end_point` onto a decoded curve shape (reusing
+/// `nearest_record::search_shape_targets`) and plan the `SubCrv` trim intervals.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn plan_subcrv_from_points_on_shape(
+    shape: &Shape,
+    span_count: usize,
+    start_point: [f64; 3],
+    end_point: [f64; 3],
+    eps: f64,
+    closed: bool,
+    mode: u32,
+    side_t: f64,
+) -> Result<SubCrvPlan, SubCrvError> {
+    let sc = if span_count == 0 {
+        shape.span_count().max(1)
+    } else {
+        span_count
+    };
+    let hits = search_shape_targets(shape, sc, closed, &[start_point, end_point])
+        .map_err(|_| SubCrvError::Domain)?;
+    plan_subcrv_on_shape(shape, hits[0].t, hits[1].t, eps, closed, mode, side_t)
+}
+
+/// Plan `SubCrv` intervals on a decoded curve shape and evaluate display-only
+/// preview polyline points along the selected span(s).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn sample_subcrv_preview_on_shape(
+    shape: &Shape,
+    t0: f64,
+    t1: f64,
+    samples: usize,
+    eps: f64,
+    closed: bool,
+    mode: u32,
+    side_t: f64,
+) -> Result<Vec<[f64; 3]>, SubCrvError> {
+    if samples == 0 || samples > MAX_PREVIEW_SAMPLES {
+        return Err(SubCrvError::Domain);
+    }
+    let plan = plan_subcrv_on_shape(shape, t0, t1, eps, closed, mode, side_t)?;
+    let (eval, _, _) = shape.eval().ok_or(SubCrvError::Domain)?;
+    let total_span: f64 = plan.intervals[..plan.count]
+        .iter()
+        .map(|&(a, b)| b - a)
+        .sum();
+    if !total_span.is_finite() || total_span <= 0.0 {
+        return Ok(Vec::new());
+    }
+    let mut points = Vec::new();
+    for (idx, &(a, b)) in plan.intervals[..plan.count].iter().enumerate() {
+        let n = ((samples as f64) * (b - a) / total_span).round().max(4.0) as usize;
+        let start_i = usize::from(idx != 0);
+        for i in start_i..=n {
+            let t = a + (b - a) * (i as f64 / n as f64);
+            let p = eval.derivatives(t)[0];
+            if !p.iter().all(|c| c.is_finite()) {
+                return Err(SubCrvError::Domain);
+            }
+            points.push(p);
+        }
+    }
+    Ok(points)
+}
+
+unsafe fn write_plan_outputs(
+    plan: SubCrvPlan,
+    out_intervals: *mut f64,
+    out_cap: usize,
+    out_needed: *mut usize,
+    out_wrapped: *mut u8,
+) -> i32 {
+    let needed = plan.count * 2;
+    unsafe { out_needed.write(needed) };
+    if out_cap < needed {
+        return ERR_SHORT;
+    }
+    let mut flat = [0.0_f64; 4];
+    for (idx, &(a, b)) in plan.intervals[..plan.count].iter().enumerate() {
+        flat[2 * idx] = a;
+        flat[2 * idx + 1] = b;
+    }
+    unsafe {
+        ptr::copy_nonoverlapping(flat.as_ptr(), out_intervals, needed);
+        out_wrapped.write(u8::from(plan.wrapped));
+    }
+    OK
+}
+
+/// Plan normalized `SubCrv` trim intervals from an encoded openNURBS curve record,
+/// computing exact closed-curve arc lengths in Rust when `closed == 1` and
+/// `mode == SUBCRV_MODE_SHORTEST`.
+///
+/// Returns `0` (OK), `1` (ERR_SHORT), `2` (ERR_NOT_RECOGNISED), `-1` (ERR_ABI),
+/// or `-2..-5` (domain/out-of-domain/coincident/mode refusal).
+///
+/// # Safety
+/// `record` must be readable for `record_len` bytes; `out_needed` and `out_wrapped`
+/// must each point to one writable aligned slot; when `out_cap > 0`, `out_intervals`
+/// must point to `out_cap` writable `f64` slots. All buffers must be disjoint.
+#[allow(clippy::too_many_arguments)]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+pub unsafe extern "C" fn narwhal_pure_core_subcrv_plan_record_v1(
+    record: *const u8,
+    record_len: usize,
+    t0: f64,
+    t1: f64,
+    eps: f64,
+    closed: u8,
+    mode: u32,
+    side_t: f64,
+    out_intervals: *mut f64,
+    out_cap: usize,
+    out_needed: *mut usize,
+    out_wrapped: *mut u8,
+) -> i32 {
+    if closed > 1 || out_needed.is_null() || out_wrapped.is_null() {
+        return ERR_ABI;
+    }
+    if !raw_span_is_valid(record, record_len)
+        || !raw_span_is_valid(out_needed.cast_const(), 1)
+        || !raw_span_is_valid(out_wrapped.cast_const(), 1)
+        || !raw_span_is_valid(out_intervals.cast_const(), out_cap)
+    {
+        return ERR_ABI;
+    }
+    if ranges_overlap(out_needed.cast_const(), 1, out_wrapped.cast_const(), 1)
+        || ranges_overlap(
+            out_needed.cast_const(),
+            1,
+            out_intervals.cast_const(),
+            out_cap,
+        )
+        || ranges_overlap(
+            out_wrapped.cast_const(),
+            1,
+            out_intervals.cast_const(),
+            out_cap,
+        )
+        || ranges_overlap(record, record_len, out_intervals.cast_const(), out_cap)
+        || ranges_overlap(record, record_len, out_needed.cast_const(), 1)
+        || ranges_overlap(record, record_len, out_wrapped.cast_const(), 1)
+    {
+        return ERR_ABI;
+    }
+    let Some(data) = crate::checked_slice(record, record_len) else {
+        return ERR_ABI;
+    };
+    let Some(shape) = shape_from_record(data, 0) else {
+        return ERR_NOT_RECOGNISED;
+    };
+    let plan = match plan_subcrv_on_shape(&shape, t0, t1, eps, closed == 1, mode, side_t) {
+        Ok(p) => p,
+        Err(err) => return err.code(),
+    };
+    unsafe { write_plan_outputs(plan, out_intervals, out_cap, out_needed, out_wrapped) }
+}
+
+/// Project `start_xyz[..3]` and `end_xyz[..3]` onto an encoded openNURBS curve
+/// record and plan the normalized `SubCrv` trim intervals in Rust.
+///
+/// # Safety
+/// `record` must be readable for `record_len` bytes; `start_xyz` and `end_xyz` must
+/// each be readable for 3 `f64` values; `out_needed` and `out_wrapped` must each
+/// point to one writable aligned slot; when `out_cap > 0`, `out_intervals` must
+/// point to `out_cap` writable `f64` slots. Output buffers must be disjoint from
+/// inputs and from each other.
+#[allow(clippy::too_many_arguments)]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+pub unsafe extern "C" fn narwhal_pure_core_subcrv_plan_record_points_v1(
+    record: *const u8,
+    record_len: usize,
+    span_count: usize,
+    start_xyz: *const f64,
+    end_xyz: *const f64,
+    eps: f64,
+    closed: u8,
+    mode: u32,
+    side_t: f64,
+    out_intervals: *mut f64,
+    out_cap: usize,
+    out_needed: *mut usize,
+    out_wrapped: *mut u8,
+) -> i32 {
+    if closed > 1
+        || start_xyz.is_null()
+        || end_xyz.is_null()
+        || out_needed.is_null()
+        || out_wrapped.is_null()
+    {
+        return ERR_ABI;
+    }
+    if !raw_span_is_valid(record, record_len)
+        || !raw_span_is_valid(start_xyz, 3)
+        || !raw_span_is_valid(end_xyz, 3)
+        || !raw_span_is_valid(out_needed.cast_const(), 1)
+        || !raw_span_is_valid(out_wrapped.cast_const(), 1)
+        || !raw_span_is_valid(out_intervals.cast_const(), out_cap)
+    {
+        return ERR_ABI;
+    }
+    if ranges_overlap(out_needed.cast_const(), 1, out_wrapped.cast_const(), 1)
+        || ranges_overlap(
+            out_needed.cast_const(),
+            1,
+            out_intervals.cast_const(),
+            out_cap,
+        )
+        || ranges_overlap(
+            out_wrapped.cast_const(),
+            1,
+            out_intervals.cast_const(),
+            out_cap,
+        )
+        || ranges_overlap(record, record_len, out_intervals.cast_const(), out_cap)
+        || ranges_overlap(record, record_len, out_needed.cast_const(), 1)
+        || ranges_overlap(record, record_len, out_wrapped.cast_const(), 1)
+        || ranges_overlap(start_xyz, 3, out_intervals.cast_const(), out_cap)
+        || ranges_overlap(start_xyz, 3, out_needed.cast_const(), 1)
+        || ranges_overlap(start_xyz, 3, out_wrapped.cast_const(), 1)
+        || ranges_overlap(end_xyz, 3, out_intervals.cast_const(), out_cap)
+        || ranges_overlap(end_xyz, 3, out_needed.cast_const(), 1)
+        || ranges_overlap(end_xyz, 3, out_wrapped.cast_const(), 1)
+    {
+        return ERR_ABI;
+    }
+    let (Some(data), Some(s_pt), Some(e_pt)) = (
+        crate::checked_slice(record, record_len),
+        crate::checked_slice(start_xyz, 3),
+        crate::checked_slice(end_xyz, 3),
+    ) else {
+        return ERR_ABI;
+    };
+    let Some(shape) = shape_from_record(data, 0) else {
+        return ERR_NOT_RECOGNISED;
+    };
+    let plan = match plan_subcrv_from_points_on_shape(
+        &shape,
+        span_count,
+        [s_pt[0], s_pt[1], s_pt[2]],
+        [e_pt[0], e_pt[1], e_pt[2]],
+        eps,
+        closed == 1,
+        mode,
+        side_t,
+    ) {
+        Ok(p) => p,
+        Err(err) => return err.code(),
+    };
+    unsafe { write_plan_outputs(plan, out_intervals, out_cap, out_needed, out_wrapped) }
+}
+
+/// Plan `SubCrv` intervals on an encoded openNURBS curve record and write flat
+/// `[x0, y0, z0, ...]` display-preview points into `out_points[..out_cap]`.
+///
+/// Writes required `f64` count (`3 * point_count`) to `*out_needed`.
+/// Returns `0` (OK), `1` (ERR_SHORT), `2` (ERR_NOT_RECOGNISED), `-1` (ERR_ABI),
+/// or `-2..-5` (domain/out-of-domain/coincident/mode refusal).
+///
+/// # Safety
+/// `record` must be readable for `record_len` bytes; `out_needed` must point to
+/// one writable aligned `usize`; when `out_cap > 0`, `out_points` must point to
+/// `out_cap` writable `f64` slots. All buffers must be disjoint.
+#[allow(clippy::too_many_arguments)]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+pub unsafe extern "C" fn narwhal_pure_core_subcrv_sample_record_v1(
+    record: *const u8,
+    record_len: usize,
+    t0: f64,
+    t1: f64,
+    samples: usize,
+    eps: f64,
+    closed: u8,
+    mode: u32,
+    side_t: f64,
+    out_points: *mut f64,
+    out_cap: usize,
+    out_needed: *mut usize,
+) -> i32 {
+    if closed > 1 || out_needed.is_null() {
+        return ERR_ABI;
+    }
+    if !raw_span_is_valid(record, record_len)
+        || !raw_span_is_valid(out_needed.cast_const(), 1)
+        || !raw_span_is_valid(out_points.cast_const(), out_cap)
+    {
+        return ERR_ABI;
+    }
+    if ranges_overlap(out_needed.cast_const(), 1, out_points.cast_const(), out_cap)
+        || ranges_overlap(record, record_len, out_points.cast_const(), out_cap)
+        || ranges_overlap(record, record_len, out_needed.cast_const(), 1)
+    {
+        return ERR_ABI;
+    }
+    let Some(data) = crate::checked_slice(record, record_len) else {
+        return ERR_ABI;
+    };
+    let Some(shape) = shape_from_record(data, 0) else {
+        return ERR_NOT_RECOGNISED;
+    };
+    let points = match sample_subcrv_preview_on_shape(
+        &shape,
+        t0,
+        t1,
+        samples,
+        eps,
+        closed == 1,
+        mode,
+        side_t,
+    ) {
+        Ok(pts) => pts,
+        Err(err) => return err.code(),
+    };
+    let needed = points.len() * 3;
+    unsafe { out_needed.write(needed) };
+    if out_cap < needed {
+        return ERR_SHORT;
+    }
+    let flat: Vec<f64> = points.iter().flat_map(|p| p.iter().copied()).collect();
+    if needed > 0 {
+        unsafe { ptr::copy_nonoverlapping(flat.as_ptr(), out_points, needed) };
     }
     OK
 }
@@ -1206,6 +1605,336 @@ mod tests {
             assert_eq!(out, [99.0; 4]);
             assert_eq!(needed, 77);
             assert_eq!(wrapped, 55);
+        }
+    }
+
+    /// Standard exact rational degree-2 9-CV openNURBS full circle of radius `r`
+    /// in the XY plane, domain `[0, 2π]`, seam at `(r, 0, 0)` (`t = 0` and `t = 2π`).
+    fn rational_circle_shape(r: f64) -> Shape {
+        let half_pi = std::f64::consts::FRAC_PI_2;
+        let pi = std::f64::consts::PI;
+        let w = std::f64::consts::FRAC_1_SQRT_2;
+        // openNURBS stores homogeneous weighted CVs `[w*x, w*y, w*z, w]` for rational NURBS.
+        let pts = [
+            (r, 0.0, 1.0),
+            (r, r, w),
+            (0.0, r, 1.0),
+            (-r, r, w),
+            (-r, 0.0, 1.0),
+            (-r, -r, w),
+            (0.0, -r, 1.0),
+            (r, -r, w),
+            (r, 0.0, 1.0),
+        ];
+        let mut cvs = Vec::with_capacity(pts.len() * 4);
+        for (x, y, wt) in pts {
+            cvs.extend_from_slice(&[x * wt, y * wt, 0.0, wt]);
+        }
+        Shape::Nurbs {
+            order: 3,
+            rational: true,
+            knots: vec![
+                0.0,
+                0.0,
+                half_pi,
+                half_pi,
+                pi,
+                pi,
+                3.0 * half_pi,
+                3.0 * half_pi,
+                2.0 * pi,
+                2.0 * pi,
+            ],
+            cvs,
+        }
+    }
+
+    #[test]
+    fn closed_circle_r10_350_to_20_picks_short_30_deg_and_reverse_picks_330_deg() {
+        let r = 10.0;
+        let pi = std::f64::consts::PI;
+        let circle = rational_circle_shape(r);
+        let (eval, t_min, t_max) = circle.eval().unwrap();
+        let knots = circle.interior_knots(t_min, t_max);
+
+        let a350 = 350.0_f64.to_radians();
+        let a20 = 20.0_f64.to_radians();
+        let p350 = [r * a350.cos(), r * a350.sin(), 0.0];
+        let p20 = [r * a20.cos(), r * a20.sin(), 0.0];
+
+        // 350° -> 20° under MODE_SHORTEST picks the short 30° piece across the seam.
+        let short_plan = plan_subcrv_from_points_on_shape(
+            &circle,
+            0,
+            p350,
+            p20,
+            0.0,
+            true,
+            SUBCRV_MODE_SHORTEST,
+            0.0,
+        )
+        .unwrap();
+        assert!(short_plan.wrapped, "350°->20° must wrap across the seam");
+        assert_eq!(short_plan.count, 2);
+        let short_len: f64 = short_plan.intervals[..short_plan.count]
+            .iter()
+            .map(|&(a, b)| shape_arc_length(&eval, &knots, a, b).unwrap())
+            .sum();
+        let expected_30 = r * pi / 6.0;
+        assert!(
+            (short_len - expected_30).abs() < 1e-12,
+            "short 30° arc length {short_len} vs expected {expected_30}"
+        );
+
+        // Complementary / reverse side (MODE_DIRECT and MODE_SIDE_PARAM at 180°) gives the 330° piece.
+        let expected_330 = r * 11.0 * pi / 6.0;
+        for (mode, side_t) in [(SUBCRV_MODE_DIRECT, 0.0), (SUBCRV_MODE_SIDE_PARAM, pi)] {
+            let long_plan =
+                plan_subcrv_from_points_on_shape(&circle, 0, p20, p350, 0.0, true, mode, side_t)
+                    .unwrap();
+            assert!(!long_plan.wrapped);
+            assert_eq!(long_plan.count, 1);
+            let long_len = shape_arc_length(
+                &eval,
+                &knots,
+                long_plan.intervals[0].0,
+                long_plan.intervals[0].1,
+            )
+            .unwrap();
+            assert!(
+                (long_len - expected_330).abs() < 1e-12,
+                "reverse 330° arc length {long_len} vs expected {expected_330}"
+            );
+        }
+
+        // Preview samples for 350°->20° stay on the r=10 circle and cross the seam at (10, 0, 0).
+        let preview = sample_subcrv_preview_on_shape(
+            &circle,
+            short_plan.intervals[0].0,
+            short_plan.intervals[1].1,
+            24,
+            0.0,
+            true,
+            SUBCRV_MODE_SHORTEST,
+            0.0,
+        )
+        .unwrap();
+        assert!(preview.len() >= 8);
+        for p in &preview {
+            let rad = (p[0] * p[0] + p[1] * p[1]).sqrt();
+            assert!((rad - r).abs() < 1e-12, "preview point off circle: {p:?}");
+            assert!(p[0] > 0.0, "350°->20° preview must stay in x > 0: {p:?}");
+        }
+    }
+
+    #[test]
+    fn open_nurbs_subcurve_order_independent_of_pick_order() {
+        // Open non-uniform cubic 3D NURBS curve with 6 CVs, domain [0, 4].
+        let curve = Shape::Nurbs {
+            order: 4,
+            rational: false,
+            knots: vec![0.0, 0.0, 0.0, 1.0, 2.5, 4.0, 4.0, 4.0],
+            cvs: vec![
+                0.0, 0.0, 0.0, 1.0, //
+                2.0, 3.0, 0.5, 1.0, //
+                5.0, -1.0, 1.0, 1.0, //
+                8.0, 4.0, -0.5, 1.0, //
+                11.0, 1.0, 2.0, 1.0, //
+                14.0, 0.0, 0.0, 1.0,
+            ],
+        };
+        let (eval, _, _) = curve.eval().unwrap();
+        let p_a = eval.derivatives(0.8)[0];
+        let p_b = eval.derivatives(3.1)[0];
+
+        let plan_ab = plan_subcrv_from_points_on_shape(
+            &curve,
+            0,
+            p_a,
+            p_b,
+            0.0,
+            false,
+            SUBCRV_MODE_SHORTEST,
+            0.0,
+        )
+        .unwrap();
+        let plan_ba = plan_subcrv_from_points_on_shape(
+            &curve,
+            0,
+            p_b,
+            p_a,
+            0.0,
+            false,
+            SUBCRV_MODE_SHORTEST,
+            0.0,
+        )
+        .unwrap();
+
+        assert!(!plan_ab.wrapped);
+        assert_eq!(plan_ab.count, 1);
+        assert_eq!(plan_ab, plan_ba);
+        let (lo, hi) = plan_ab.intervals[0];
+        assert!(lo < hi);
+        assert!((lo - 0.8).abs() < 1e-9, "lo={lo}");
+        assert!((hi - 3.1).abs() < 1e-9, "hi={hi}");
+    }
+
+    #[test]
+    fn closed_polycurve_non_uniform_param_selects_geometrically_shorter_arc() {
+        // Semicircle of radius 5 (arc length 5*pi ~= 15.708) mapped to [0, 1]
+        // joined with straight line of length 10.0 mapped to [1, 10].
+        let w = std::f64::consts::FRAC_1_SQRT_2;
+        let semi_pts = [
+            (0.0, 0.0, 1.0),
+            (0.0, 5.0, w),
+            (5.0, 5.0, 1.0),
+            (10.0, 5.0, w),
+            (10.0, 0.0, 1.0),
+        ];
+        let mut semi_cvs = Vec::with_capacity(semi_pts.len() * 4);
+        for (x, y, wt) in semi_pts {
+            semi_cvs.extend_from_slice(&[x * wt, y * wt, 0.0, wt]);
+        }
+        let poly = Shape::Poly {
+            t: vec![0.0, 1.0, 10.0],
+            segments: vec![
+                Shape::Nurbs {
+                    order: 3,
+                    rational: true,
+                    knots: vec![0.0, 0.0, 0.5, 0.5, 1.0, 1.0],
+                    cvs: semi_cvs,
+                },
+                Shape::Line {
+                    line: [10.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                    t0: 1.0,
+                    t1: 10.0,
+                },
+            ],
+        };
+        let plan =
+            plan_subcrv_on_shape(&poly, 0.0, 1.0, 0.0, true, SUBCRV_MODE_SHORTEST, 0.0).unwrap();
+        assert!(plan.wrapped);
+        assert_eq!(plan.count, 1);
+        assert_eq!(plan.intervals[0], (1.0, 10.0));
+    }
+
+    #[test]
+    fn ffi_record_exports_handle_short_ok_not_recognised_and_abi_errors() {
+        let hex = crate::nearest_record::TEST_ARC_RECORD_HEX;
+        let record: Vec<u8> = (0..hex.len() / 2)
+            .map(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap())
+            .collect();
+        let pi = std::f64::consts::PI;
+
+        unsafe {
+            let mut out = [MaybeUninit::<f64>::uninit(); 4];
+            let mut needed = MaybeUninit::<usize>::uninit();
+            let mut wrapped = MaybeUninit::<u8>::uninit();
+
+            // plan_record_v1 OK
+            let rc = narwhal_pure_core_subcrv_plan_record_v1(
+                record.as_ptr(),
+                record.len(),
+                2.0,
+                0.5,
+                0.0,
+                0,
+                SUBCRV_MODE_SHORTEST,
+                0.0,
+                out.as_mut_ptr().cast::<f64>(),
+                4,
+                needed.as_mut_ptr(),
+                wrapped.as_mut_ptr(),
+            );
+            assert_eq!(rc, OK);
+            assert_eq!(needed.assume_init(), 2);
+            assert_eq!(wrapped.assume_init(), 0);
+            assert_eq!([out[0].assume_init(), out[1].assume_init()], [0.5, 2.0]);
+
+            // plan_record_points_v1 OK (order-independent)
+            let p0 = [0.0_f64, 0.0, 0.0];
+            let p1 = [1.0_f64, 1.0, 0.0];
+            let rc = narwhal_pure_core_subcrv_plan_record_points_v1(
+                record.as_ptr(),
+                record.len(),
+                1,
+                p1.as_ptr(),
+                p0.as_ptr(),
+                0.0,
+                0,
+                SUBCRV_MODE_SHORTEST,
+                0.0,
+                out.as_mut_ptr().cast::<f64>(),
+                4,
+                needed.as_mut_ptr(),
+                wrapped.as_mut_ptr(),
+            );
+            assert_eq!(rc, OK);
+            assert_eq!(needed.assume_init(), 2);
+            assert!((out[0].assume_init() - 0.0).abs() < 1e-9);
+            assert!((out[1].assume_init() - 0.5 * pi).abs() < 1e-9);
+
+            // sample_record_v1 ERR_SHORT then OK
+            let mut pts = [0.0_f64; 3 * 16];
+            let mut p_needed = 0usize;
+            let rc = narwhal_pure_core_subcrv_sample_record_v1(
+                record.as_ptr(),
+                record.len(),
+                0.0,
+                pi,
+                8,
+                0.0,
+                0,
+                SUBCRV_MODE_SHORTEST,
+                0.0,
+                pts.as_mut_ptr(),
+                3,
+                &mut p_needed,
+            );
+            assert_eq!(rc, ERR_SHORT);
+            assert_eq!(p_needed, 9 * 3);
+            let rc = narwhal_pure_core_subcrv_sample_record_v1(
+                record.as_ptr(),
+                record.len(),
+                0.0,
+                pi,
+                8,
+                0.0,
+                0,
+                SUBCRV_MODE_SHORTEST,
+                0.0,
+                pts.as_mut_ptr(),
+                pts.len(),
+                &mut p_needed,
+            );
+            assert_eq!(rc, OK);
+            assert_eq!(p_needed, 27);
+
+            // Garbage record -> ERR_NOT_RECOGNISED without writing outputs
+            let bad = [1u8, 2, 3, 4];
+            let mut sentinel_needed = 77usize;
+            let mut sentinel_wrapped = 55u8;
+            let mut sentinel_out = [99.0_f64; 4];
+            assert_eq!(
+                narwhal_pure_core_subcrv_plan_record_v1(
+                    bad.as_ptr(),
+                    bad.len(),
+                    0.0,
+                    1.0,
+                    0.0,
+                    0,
+                    SUBCRV_MODE_SHORTEST,
+                    0.0,
+                    sentinel_out.as_mut_ptr(),
+                    4,
+                    &mut sentinel_needed,
+                    &mut sentinel_wrapped,
+                ),
+                ERR_NOT_RECOGNISED
+            );
+            assert_eq!(sentinel_needed, 77);
+            assert_eq!(sentinel_wrapped, 55);
+            assert_eq!(sentinel_out, [99.0; 4]);
         }
     }
 }

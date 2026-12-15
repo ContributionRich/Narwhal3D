@@ -1,4 +1,4 @@
-//! Frozen witness curves for the line, polyline and polycurve sample exports.
+//! Frozen witness curves for the line, polyline and polycurve (and arc) sample exports.
 //!
 //! These are the curves `native_nearest` used to generate at runtime (`_line_witness_curves`,
 //! `_polyline_sample_witnesses`, `_polycurve_sample_witnesses`) to check the loaded rhino3dm's
@@ -7,15 +7,28 @@
 //! multiply-add rounds differently, nested and reversed PolyCurves and a Bezier loop. Each row
 //! holds the input and the SDK's `PointAt(T0 + (T1 - T0) * i / n)` bits (rhino3dm 8.35.0,
 //! Linux x86_64). The runtime check is retired: the exports must keep giving these bits.
+//!
+//! The `arc` rows (10 ArcCurves: full circles, tilted planes, 1e-9 and 1e15 radii, shifted
+//! domains, quarter and reversed half turns), the last 5 `polycurve` rows (arc segments, a
+//! nested reversed one, and 40 arcs and 40 lines: 80 spans at 128 intervals, which the
+//! retired Python span budget sent to PointAt) and the `edge` rows (BrepEdges of a cylinder,
+//! trimmed planes and an extrusion: plain, reversed, on a proper sub-domain of their curve,
+//! with ends 1e-12 inside interior knots, on reassigned domains, on one whose last sample
+//! rounds below `T1`, so the proxy side and its tune-up
+//! decides it; each after a `brep` row holding its Brep's record) were captured
+//! the same way when the PointAt sampling twin was retired (rhino3dm 8.35.0 Linux x86_64,
+//! captured twice, byte-identical).
 use narwhal_pure_core::line_samples::{
-    narwhal_pure_core_line_samples, narwhal_pure_core_polycurve_samples,
-    narwhal_pure_core_polyline_samples,
+    narwhal_pure_core_brep_edge_samples, narwhal_pure_core_line_samples,
+    narwhal_pure_core_polycurve_samples, narwhal_pure_core_polyline_samples,
 };
 
 struct Witness {
     kind: String,
     input: Vec<u8>,
     domain: Vec<f64>,
+    /// For an `edge` row, the record of the Brep (the last `brep` row before it).
+    brep: Vec<u8>,
     n: usize,
     points: Vec<f64>,
 }
@@ -39,19 +52,29 @@ fn doubles(bytes: &[u8]) -> Vec<f64> {
 }
 
 fn witnesses() -> Vec<Witness> {
+    let mut brep = Vec::new();
     include_str!("fixtures/sample_witnesses_linux.tsv")
         .lines()
         .filter(|line| !line.starts_with('#') && !line.is_empty())
-        .map(|line| {
+        .filter_map(|line| {
             let f: Vec<&str> = line.split('\t').collect();
             assert_eq!(f.len(), 5, "{line}");
-            Witness {
+            if f[0] == "brep" {
+                brep = decode_hex(f[1]);
+                return None;
+            }
+            Some(Witness {
                 kind: f[0].to_string(),
                 input: decode_hex(f[1]),
                 domain: doubles(&decode_hex(f[2])),
+                brep: if f[0] == "edge" {
+                    brep.clone()
+                } else {
+                    Vec::new()
+                },
                 n: f[3].parse().unwrap(),
                 points: doubles(&decode_hex(f[4])),
-            }
+            })
         })
         .collect()
 }
@@ -75,7 +98,17 @@ fn samples(w: &Witness) -> Vec<f64> {
                 out.as_mut_ptr(),
                 out.len(),
             ),
-            "polycurve" => narwhal_pure_core_polycurve_samples(
+            // An ArcCurve record goes through the polycurve export, which reads both.
+            "polycurve" | "arc" => narwhal_pure_core_polycurve_samples(
+                w.input.as_ptr(),
+                w.input.len(),
+                w.n,
+                out.as_mut_ptr(),
+                out.len(),
+            ),
+            "edge" => narwhal_pure_core_brep_edge_samples(
+                w.brep.as_ptr(),
+                w.brep.len(),
                 w.input.as_ptr(),
                 w.input.len(),
                 w.n,
@@ -98,9 +131,19 @@ fn every_witness_curve_is_frozen() {
     let all = witnesses();
     let count = |kind: &str| all.iter().filter(|w| w.kind == kind).count();
     assert_eq!(
-        (count("line"), count("polyline"), count("polycurve")),
-        (8, 8, 6)
+        (
+            count("line"),
+            count("polyline"),
+            count("polycurve"),
+            count("arc"),
+            count("edge")
+        ),
+        (8, 8, 11, 20, 46)
     );
+    assert!(all
+        .iter()
+        .filter(|w| w.kind == "edge")
+        .all(|w| !w.brep.is_empty()));
     for w in &all {
         assert_eq!(w.points.len(), 3 * (w.n + 1), "{} sample count", w.kind);
         assert_eq!(w.domain.len(), if w.kind == "line" { 2 } else { 0 });

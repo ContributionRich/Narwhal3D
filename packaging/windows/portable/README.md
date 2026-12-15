@@ -49,7 +49,8 @@ It exposed and corrected an elevated-token default-owner issue; Wine behavior wa
 not treated as Windows certification. These tests do not certify a packaged Blender
 runtime, executable updates, signing or distribution.
 
-`mutation_check.py` orchestrates isolated copies and must not modify live source.
+The Rust unit test suite (`cargo +1.95.0 test --manifest-path packaging/windows/portable/Cargo.toml --locked --offline`)
+runs in `run_tests.sh` without modifying live source.
 Dependencies are pinned in Cargo.toml/Cargo.lock; this is no longer a dependency-free
 manifest-only prototype.
 

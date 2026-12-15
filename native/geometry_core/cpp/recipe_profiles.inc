@@ -6,14 +6,17 @@
 #include <BRepAlgoAPI_Check.hxx>
 #include <BRepAlgoAPI_Splitter.hxx>
 #include <BRepBndLib.hxx>
+#include <BRepBuilderAPI_FindPlane.hxx>
 #include <BRepBuilderAPI_MakePolygon.hxx>
 #include <BRepBuilderAPI_Sewing.hxx>
 #include <BRepCheck_Shell.hxx>
 #include <BRepExtrema_DistShapeShape.hxx>
+#include <BRepOffsetAPI_ThruSections.hxx>
 #include <BRepPrimAPI_MakePrism.hxx>
 #include <BRepPrimAPI_MakeRevol.hxx>
 #include <BRepAdaptor_Surface.hxx>
 #include <Bnd_Box.hxx>
+#include <Geom_Plane.hxx>
 #include <GeomAbs_SurfaceType.hxx>
 #include <GeomAbs_Shape.hxx>
 #include <ShapeFix_Face.hxx>
@@ -270,6 +273,181 @@ extern "C" std::int32_t narwhal_occt_adapter_replay_extrusion(
 
 namespace {
 
+constexpr std::uint32_t kPlanarLoopValid = 0;
+constexpr std::uint32_t kPlanarLoopHoleCrossesOuter = 1;
+constexpr std::uint32_t kPlanarLoopHoleTouchesOuter = 2;
+constexpr std::uint32_t kPlanarLoopHoleOutsideOuter = 3;
+constexpr std::uint32_t kPlanarLoopHolesIntersect = 4;
+constexpr std::uint32_t kPlanarLoopHoleInsideHole = 5;
+constexpr std::uint32_t kPlanarLoopHoleNotCoplanar = 6;
+constexpr std::uint32_t kPlanarLoopInvalid = 7;
+
+double replay_plane_distance(const gp_Pln& plane, const gp_Pnt& p) {
+  const gp_Pnt o = plane.Location();
+  const gp_Dir n = plane.Axis().Direction();
+  return std::abs((p.X() - o.X()) * n.X() + (p.Y() - o.Y()) * n.Y() + (p.Z() - o.Z()) * n.Z());
+}
+
+std::vector<gp_Pnt> replay_wire_sample_points(const TopoDS_Wire& wire) {
+  std::vector<gp_Pnt> pts;
+  for (TopExp_Explorer v(wire, TopAbs_VERTEX); v.More(); v.Next()) {
+    pts.push_back(BRep_Tool::Pnt(TopoDS::Vertex(v.Current())));
+  }
+  for (TopExp_Explorer e(wire, TopAbs_EDGE); e.More(); e.Next()) {
+    const BRepAdaptor_Curve curve(TopoDS::Edge(e.Current()));
+    const double t0 = curve.FirstParameter();
+    const double t1 = curve.LastParameter();
+    if (std::isfinite(t0) && std::isfinite(t1) && t1 > t0) {
+      pts.push_back(curve.Value(t0 + 0.25 * (t1 - t0)));
+      pts.push_back(curve.Value(t0 + 0.50 * (t1 - t0)));
+      pts.push_back(curve.Value(t0 + 0.75 * (t1 - t0)));
+    }
+  }
+  return pts;
+}
+
+bool replay_wire_representative_point(const TopoDS_Wire& wire, gp_Pnt& out) {
+  for (TopExp_Explorer v(wire, TopAbs_VERTEX); v.More(); v.Next()) {
+    out = BRep_Tool::Pnt(TopoDS::Vertex(v.Current()));
+    return true;
+  }
+  for (TopExp_Explorer e(wire, TopAbs_EDGE); e.More(); e.Next()) {
+    const BRepAdaptor_Curve curve(TopoDS::Edge(e.Current()));
+    const double t0 = curve.FirstParameter();
+    const double t1 = curve.LastParameter();
+    if (std::isfinite(t0) && std::isfinite(t1) && t1 > t0) {
+      out = curve.Value(0.5 * (t0 + t1));
+      return true;
+    }
+  }
+  return false;
+}
+
+// Validate planar-face outer/hole wire relations (#495).
+// Refuses holes that cross, touch, or lie outside the outer boundary, holes that
+// intersect or touch each other, holes nested inside another hole, or off-plane holes.
+// Returns kOk immediately when there are no holes (zero overhead on single-loop faces).
+std::int32_t validate_planar_face_loops(const TopoDS_Wire& outer,
+                                        const std::vector<TopoDS_Wire>& holes,
+                                        std::uint32_t* const reason) {
+  if (reason != nullptr) *reason = kPlanarLoopValid;
+  if (holes.empty()) return kOk;
+
+  auto refuse_loop = [&](const std::uint32_t code) -> std::int32_t {
+    if (reason != nullptr) *reason = code;
+    return kPolicyRefused;
+  };
+
+  BRepBuilderAPI_MakeFace outer_make(outer, true);
+  if (!outer_make.IsDone()) return kKernelFailure;
+  ShapeFix_Face outer_fix(outer_make.Face());
+  outer_fix.FixOrientation();
+  outer_fix.Perform();
+  const TopoDS_Face outer_face = outer_fix.Face();
+  const BRepAdaptor_Surface outer_surf(outer_face, false);
+  if (outer_surf.GetType() != GeomAbs_Plane) {
+    return refuse_loop(kPlanarLoopInvalid);
+  }
+  const gp_Pln plane = outer_surf.Plane();
+  const double outer_tol = std::max(
+      Precision::Confusion(),
+      std::max(BRep_Tool::MaxTolerance(outer, TopAbs_VERTEX),
+               BRep_Tool::MaxTolerance(outer, TopAbs_EDGE)));
+
+  std::vector<gp_Pnt> hole_reps;
+  hole_reps.reserve(holes.size());
+  std::vector<double> hole_tols;
+  hole_tols.reserve(holes.size());
+
+  for (const TopoDS_Wire& hole : holes) {
+    const double hole_tol = std::max(
+        Precision::Confusion(),
+        std::max(BRep_Tool::MaxTolerance(hole, TopAbs_VERTEX),
+                 BRep_Tool::MaxTolerance(hole, TopAbs_EDGE)));
+    const double tol = std::max(outer_tol, hole_tol);
+    hole_tols.push_back(hole_tol);
+
+    gp_Pnt rep;
+    if (!replay_wire_representative_point(hole, rep)) {
+      return refuse_loop(kPlanarLoopInvalid);
+    }
+    hole_reps.push_back(rep);
+
+    const std::vector<gp_Pnt> samples = replay_wire_sample_points(hole);
+    if (samples.empty()) {
+      return refuse_loop(kPlanarLoopInvalid);
+    }
+    for (const gp_Pnt& pt : samples) {
+      if (replay_plane_distance(plane, pt) > tol) {
+        return refuse_loop(kPlanarLoopHoleNotCoplanar);
+      }
+    }
+
+    BRepExtrema_DistShapeShape dist_outer(outer, hole);
+    dist_outer.Perform();
+    if (!dist_outer.IsDone() || dist_outer.NbSolution() <= 0 ||
+        !std::isfinite(dist_outer.Value())) {
+      return refuse_loop(kPlanarLoopInvalid);
+    }
+    if (dist_outer.Value() <= tol) {
+      bool has_outside = false;
+      for (const gp_Pnt& pt : samples) {
+        BRepClass_FaceClassifier cls(outer_face, pt, tol);
+        if (cls.State() == TopAbs_OUT) {
+          has_outside = true;
+          break;
+        }
+      }
+      return refuse_loop(has_outside ? kPlanarLoopHoleCrossesOuter : kPlanarLoopHoleTouchesOuter);
+    }
+
+    BRepClass_FaceClassifier cls(outer_face, rep, tol);
+    if (cls.State() != TopAbs_IN) {
+      return refuse_loop(kPlanarLoopHoleOutsideOuter);
+    }
+  }
+
+  if (holes.size() < 2) return kOk;
+
+  std::vector<TopoDS_Face> hole_disks;
+  hole_disks.reserve(holes.size());
+  for (const TopoDS_Wire& hole : holes) {
+    BRepBuilderAPI_MakeFace hole_make(plane, hole, true);
+    if (!hole_make.IsDone()) {
+      return refuse_loop(kPlanarLoopInvalid);
+    }
+    ShapeFix_Face hole_fix(hole_make.Face());
+    hole_fix.FixOrientation();
+    hole_fix.Perform();
+    hole_disks.push_back(hole_fix.Face());
+  }
+
+  for (std::size_t i = 0; i < holes.size(); ++i) {
+    for (std::size_t j = i + 1; j < holes.size(); ++j) {
+      const double pair_tol = std::max(hole_tols[i], hole_tols[j]);
+      BRepExtrema_DistShapeShape dist_holes(holes[i], holes[j]);
+      dist_holes.Perform();
+      if (!dist_holes.IsDone() || dist_holes.NbSolution() <= 0 ||
+          !std::isfinite(dist_holes.Value())) {
+        return refuse_loop(kPlanarLoopInvalid);
+      }
+      if (dist_holes.Value() <= pair_tol) {
+        return refuse_loop(kPlanarLoopHolesIntersect);
+      }
+      BRepClass_FaceClassifier cls_ij(hole_disks[j], hole_reps[i], pair_tol);
+      BRepClass_FaceClassifier cls_ji(hole_disks[i], hole_reps[j], pair_tol);
+      if (cls_ij.State() == TopAbs_IN || cls_ji.State() == TopAbs_IN) {
+        return refuse_loop(kPlanarLoopHoleInsideHole);
+      }
+      if (cls_ij.State() != TopAbs_OUT || cls_ji.State() != TopAbs_OUT) {
+        return refuse_loop(kPlanarLoopHolesIntersect);
+      }
+    }
+  }
+
+  return kOk;
+}
+
 // True when `base` is exactly one planar face and `v` leaves its plane by far more than
 // the shape's tolerance (OURS: 1e-6 absolute and 1e3 x the largest sub-shape tolerance).
 bool replay_planar_prism_base(const TopoDS_Shape& base, const double* const v) {
@@ -287,7 +465,9 @@ bool replay_planar_prism_base(const TopoDS_Shape& base, const double* const v) {
 std::int32_t replay_make_prism_shape(TopoDS_Shape base, const double* const d,
                                      const std::uint32_t both, const std::uint32_t solid,
                                      const std::uint32_t split_at_tangents,
-                                     TopoDS_Shape& out) {
+                                     TopoDS_Shape& out,
+                                     std::uint32_t* const loop_reason) {
+  if (loop_reason != nullptr) *loop_reason = kPlanarLoopValid;
   if (split_at_tangents == 1) {
     // OURS: split only C1/G1 boundary edges and pcurves while keeping each face's
     // underlying surface intact (avoiding interior walls on C1 NURBS surfaces).
@@ -327,13 +507,28 @@ std::int32_t replay_make_prism_shape(TopoDS_Shape base, const double* const d,
   if (solid == 1 && solids > 0) {
     // A single valid PLANAR face swept along a vector that leaves its plane is an
     // injective affine image of face x [0, 1], so the solid self-intersects exactly when
-    // the face does. Checking the face (one plane, its edges) replaces the pairwise
-    // side-face interference test, which costs ~1 s for a 193-edge profile. Anything
-    // else -- several or curved faces, a near-in-plane vector -- keeps the full check.
-    const bool valid = replay_planar_prism_base(base, v)
-                           ? BRepAlgoAPI_Check(base, true, true).IsValid() &&
-                                 BRepCheck_Analyzer(out, true).IsValid()
-                           : BRepAlgoAPI_Check(out, true, true).IsValid();
+    // the face does. Checking the face (one plane, its edges, and any hole-loop relations)
+    // replaces the pairwise side-face interference test, which costs ~1 s for a 193-edge
+    // profile. Anything else -- several or curved faces, a near-in-plane vector -- keeps
+    // the full check.
+    bool valid = false;
+    if (replay_planar_prism_base(base, v)) {
+      TopExp_Explorer faces(base, TopAbs_FACE);
+      const TopoDS_Face face = TopoDS::Face(faces.Current());
+      const TopoDS_Wire outer = BRepTools::OuterWire(face);
+      std::vector<TopoDS_Wire> holes;
+      for (TopExp_Explorer wires(face, TopAbs_WIRE); wires.More(); wires.Next()) {
+        const TopoDS_Wire wire = TopoDS::Wire(wires.Current());
+        if (!wire.IsSame(outer)) holes.push_back(wire);
+      }
+      const std::int32_t loop_status =
+          validate_planar_face_loops(outer, holes, loop_reason);
+      if (loop_status != kOk) return loop_status;
+      valid = BRepAlgoAPI_Check(base, true, true).IsValid() &&
+              BRepCheck_Analyzer(out, true).IsValid();
+    } else {
+      valid = BRepAlgoAPI_Check(out, true, true).IsValid();
+    }
     if (!valid) return kPolicyRefused;  // invalid or self-intersecting solid extrusion
   }
   if (solid == 1 && solids == 1 && replay_volume(out) < 0.0) {
@@ -391,13 +586,15 @@ double replay_box_diag(const std::array<double, 3>& lo, const std::array<double,
 // occt_backend.make_prism (ExtrudeSrf) of the top operand shape.
 extern "C" std::int32_t narwhal_occt_adapter_replay_prism(
     void* const context, const double* const d, const std::uint32_t both,
-    const std::uint32_t solid, const std::uint32_t split_at_tangents) noexcept {
+    const std::uint32_t solid, const std::uint32_t split_at_tangents,
+    std::uint32_t* const reason) noexcept {
+  if (reason != nullptr) *reason = kPlanarLoopValid;
   if (d == nullptr || both > 1 || solid > 1 || split_at_tangents > 1) return kInvalidArgument;
   return replay_guard(context, [&](RecipeReplay& replay) {
     TopoDS_Shape base = pop_shape(replay);
     TopoDS_Shape out;
     const std::int32_t status =
-        replay_make_prism_shape(base, d, both, solid, split_at_tangents, out);
+        replay_make_prism_shape(base, d, both, solid, split_at_tangents, out, reason);
     if (status != kOk) return status;
     replay.stack.push_back(out);
     return kOk;
@@ -490,7 +687,8 @@ extern "C" std::int32_t narwhal_occt_adapter_replay_extrude_to_boundary(
       raw = maker.Shape();
     } else {
       const std::int32_t status =
-          replay_make_prism_shape(source_shape, over_arr, 0, solid, split_at_tangents, raw);
+          replay_make_prism_shape(source_shape, over_arr, 0, solid, split_at_tangents, raw,
+                                  nullptr);
       if (status != kOk) return status;
     }
 
@@ -611,16 +809,25 @@ extern "C" std::int32_t narwhal_occt_adapter_replay_revolve(void* const context,
 }
 
 // occt_backend.face_from_curve_loops: the last `count` wires, outer first.
-extern "C" std::int32_t narwhal_occt_adapter_replay_planar_face(void* const context,
-                                                                const std::size_t count) noexcept {
+extern "C" std::int32_t narwhal_occt_adapter_replay_planar_face(
+    void* const context, const std::size_t count, std::uint32_t* const reason) noexcept {
+  if (reason != nullptr) *reason = kPlanarLoopValid;
   if (count == 0) return kInvalidArgument;
   return replay_guard(context, [&](RecipeReplay& replay) {
     if (replay.wires.size() < count) return kInvalidArgument;
     const std::size_t first = replay.wires.size() - count;
-    BRepBuilderAPI_MakeFace make(replay.wires[first], true);
-    if (!make.IsDone()) return kKernelFailure;
+    const TopoDS_Wire& outer = replay.wires[first];
+    std::vector<TopoDS_Wire> holes;
+    holes.reserve(count - 1);
     for (std::size_t i = first + 1; i < replay.wires.size(); ++i) {
-      make.Add(replay.wires[i]);
+      holes.push_back(replay.wires[i]);
+    }
+    const std::int32_t loop_status = validate_planar_face_loops(outer, holes, reason);
+    if (loop_status != kOk) return loop_status;
+    BRepBuilderAPI_MakeFace make(outer, true);
+    if (!make.IsDone()) return kKernelFailure;
+    for (const TopoDS_Wire& hole : holes) {
+      make.Add(hole);
     }
     ShapeFix_Face fix(make.Face());
     fix.FixOrientation();
@@ -743,4 +950,128 @@ extern "C" std::int32_t narwhal_occt_adapter_split_face(
   } catch (...) {
     return kUnexpectedFailure;
   }
+}
+
+namespace {
+
+// Exact right circular cone when `wire` is a single full closed circle edge and `apex_pt`
+// lies on the circle's axis (perpendicular distance <= 1e-7, height > 1e-6).
+// Uses OCCT's native BRepPrimAPI_MakeCone so the lateral face is an exact Geom_ConicalSurface
+// with canonical apex topology that survives booleans when a tool strictly contains the apex.
+bool replay_try_right_circular_cone(const TopoDS_Wire& wire, const gp_Pnt& apex_pt,
+                                    const bool make_solid, TopoDS_Shape& out) {
+  if (!wire.Closed()) return false;
+  TopoDS_Edge only_edge;
+  std::size_t edge_count = 0;
+  for (TopExp_Explorer e(wire, TopAbs_EDGE); e.More(); e.Next()) {
+    const TopoDS_Edge edge = TopoDS::Edge(e.Current());
+    if (BRep_Tool::Degenerated(edge)) continue;
+    if (edge_count == 0) {
+      only_edge = edge;
+    } else if (!edge.IsSame(only_edge)) {
+      return false;
+    }
+    ++edge_count;
+  }
+  if (edge_count != 1) return false;
+  const BRepAdaptor_Curve curve(only_edge);
+  if (curve.GetType() != GeomAbs_Circle) return false;
+  const double span = std::abs(curve.LastParameter() - curve.FirstParameter());
+  if (std::abs(span - 2.0 * M_PI) > 1e-7) return false;
+  const gp_Circ circ = curve.Circle();
+  const double radius = circ.Radius();
+  if (!std::isfinite(radius) || radius <= 1e-9) return false;
+  const gp_Pnt center = circ.Location();
+  const gp_Vec to_apex(center, apex_pt);
+  const double dist = to_apex.Magnitude();
+  if (!std::isfinite(dist) || dist <= 1e-6) return false;
+  const gp_Dir axis_dir = circ.Axis().Direction();
+  const double axial = to_apex.Dot(gp_Vec(axis_dir));
+  const double height = std::abs(axial);
+  if (!std::isfinite(height) || height <= 1e-6) return false;
+  const gp_Vec perp = to_apex - gp_Vec(axis_dir) * axial;
+  if (perp.Magnitude() > 1e-7) return false;
+  const gp_Dir cone_dir = (axial >= 0.0) ? axis_dir : axis_dir.Reversed();
+  const gp_Ax2 ax(center, cone_dir);
+  BRepPrimAPI_MakeCone cone(ax, radius, 0.0, height);
+  cone.Build();
+  if (!cone.IsDone()) return false;
+  out = make_solid ? TopoDS_Shape(cone.Shape()) : TopoDS_Shape(cone.Cone().LateralFace());
+  return true;
+}
+
+}  // namespace
+
+// ExtrudeCrvToPoint: exact ruled extrusion of a profile wire to an apex vertex.
+// Uses BRepPrimAPI_MakeCone for right circular cones (exact analytic CONE with canonical
+// apex topology for booleans) and BRepOffsetAPI_ThruSections(isSolid, ruled=true) +
+// ShapeFix_Shape/ShapeFix_Solid for general profiles. Caps only the profile when closed,
+// planar, and solid == 1 (OURS: the apex is a vertex). Refuses when the apex lies in
+// a planar profile's plane (reason = 1).
+extern "C" std::int32_t narwhal_occt_adapter_replay_extrude_to_point(
+    void* const context, const double* const apex, const std::uint32_t solid,
+    std::uint32_t* const reason) noexcept {
+  if (apex == nullptr || reason == nullptr || solid > 1) return kInvalidArgument;
+  *reason = 0;
+  return replay_guard(context, [&](RecipeReplay& replay) {
+    const TopoDS_Wire wire = pop_wire(replay);
+    const gp_Pnt apex_pt(apex[0], apex[1], apex[2]);
+    {
+      BRepBuilderAPI_FindPlane finder(wire);
+      if (finder.Found()) {
+        const Handle(Geom_Plane) plane = finder.Plane();
+        if (!plane.IsNull() && plane->Pln().Distance(apex_pt) <= 1e-6) {
+          *reason = 1;
+          return kPolicyRefused;
+        }
+      }
+    }
+    bool make_solid = false;
+    if (wire.Closed() && solid == 1) {
+      try {
+        BRepBuilderAPI_MakeFace make(wire, true);
+        if (make.IsDone()) make_solid = true;
+      } catch (...) {
+        make_solid = false;
+      }
+    }
+    TopoDS_Shape out;
+    if (!replay_try_right_circular_cone(wire, apex_pt, make_solid, out)) {
+      BRepOffsetAPI_ThruSections maker(make_solid, /*ruled=*/true);
+      maker.AddWire(wire);
+      maker.AddVertex(BRepBuilderAPI_MakeVertex(apex_pt).Vertex());
+      maker.Build();
+      if (!maker.IsDone()) return kKernelFailure;
+      out = maker.Shape();
+      ShapeFix_Shape fixer(out);
+      fixer.Perform();
+      const TopoDS_Shape fixed = fixer.Shape();
+      if (!fixed.IsNull()) {
+        out = fixed;
+      }
+      if (make_solid && replay_count(out, TopAbs_SOLID) == 1) {
+        if (out.ShapeType() == TopAbs_SOLID) {
+          ShapeFix_Solid solid_fix(TopoDS::Solid(out));
+          solid_fix.Perform();
+          const TopoDS_Shape fixed_solid = solid_fix.Solid();
+          if (!fixed_solid.IsNull()) {
+            out = fixed_solid;
+          }
+        }
+        if (replay_volume(out) < 0.0) {
+          out = out.Reversed();
+        }
+      }
+    }
+    if (!replay_valid(out)) {
+      *reason = 2;
+      return kPolicyRefused;
+    }
+    if (make_solid && !replay_airtight(out)) {
+      *reason = 3;
+      return kPolicyRefused;
+    }
+    replay.stack.push_back(out);
+    return kOk;
+  });
 }

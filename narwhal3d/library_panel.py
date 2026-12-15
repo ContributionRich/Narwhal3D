@@ -1,15 +1,22 @@
-"""Library dock host UI: native layout/catalogue, Blender drawing and exact placement.
+"""Library dock host UI: native ui_core state/routing + library_core catalogue.
 
-No demo data. Store operations never enter document history; insertion uses the
-existing single history. Python only routes events, native fields, file dialogs
-and GPU calls which the Rust helper cannot call directly.
+No demo data, no Python fallback. Interaction state, event routing, hover
+animation, drag ghost geometry, menus, form flow, and draw layout live in
+`native/ui_core` (Library Panel ABI 1, #388). Python keeps only ctypes FFI,
+file dialogs, Blender image/GPU/BLF painting, and exact-placement insertion.
 """
 from __future__ import annotations
-import sys
-import time
+import ctypes as C, json, sys, time
 from pathlib import Path
-from . import design, filedialog, native_library, shell_popup, textfield
+from . import design, filedialog, native_library, native_textfield, shell_popup, textfield
 
+_OP_RESET, _OP_SET_HOVER, _OP_HOVER_TICK, _OP_OPEN_FORM = 0, 1, 2, 3
+_OP_CLOSE_FORM, _OP_FORM_SUBMIT_PLAN, _OP_BUILD_MENU, _OP_SET_CATEGORY = 4, 5, 6, 7
+_OP_STOP_DRAG, _OP_GHOST_RECT, _OP_HANDLE_EVENT, _OP_PLAN_DRAW = 8, 9, 10, 11
+_OP_SET_TOOLTIP_BOX, _OP_REGISTER_HITS = 12, 14
+
+_lib_bound = None
+_panel_handle = 0
 _store = None
 _catalog = {'categories': [], 'assets': []}
 _query = None
@@ -31,14 +38,51 @@ _busy = False
 _hover = None
 _hover_control = None
 _hover_states = {}
-_hover_frames = []
-_hover_mouse = (0, 0)
-_hover_since = 0.0
 _tooltip_ready = False
 _tooltip_box = None
 _load_error = None
 _native_job = None
 _asset_loading = False
+
+
+def _native():
+    global _lib_bound, _panel_handle
+    lib = native_textfield.library()
+    if lib is not _lib_bound:
+        try:
+            lib.narwhal_ui_library_panel_abi.argtypes, lib.narwhal_ui_library_panel_abi.restype = [], C.c_uint32
+            if lib.narwhal_ui_library_panel_abi() != 1:
+                raise RuntimeError('library panel ABI mismatch')
+            lib.narwhal_ui_library_panel_create.argtypes, lib.narwhal_ui_library_panel_create.restype = [C.POINTER(C.c_uint64)], C.c_uint32
+            lib.narwhal_ui_library_panel_destroy.argtypes, lib.narwhal_ui_library_panel_destroy.restype = [C.c_uint64], C.c_uint32
+            lib.narwhal_ui_library_panel_call.argtypes = [C.c_uint64, C.c_uint32, C.c_void_p, C.c_size_t, C.c_void_p, C.c_size_t, C.POINTER(C.c_size_t)]
+            lib.narwhal_ui_library_panel_call.restype = C.c_uint32
+        except (AttributeError, OSError, RuntimeError) as exc:
+            raise RuntimeError(f'native library panel ABI 1 unavailable: {exc}') from exc
+        _lib_bound, _panel_handle = lib, 0
+    if not _panel_handle:
+        h = C.c_uint64(0)
+        st = int(lib.narwhal_ui_library_panel_create(C.byref(h)))
+        if st != 0 or not h.value:
+            raise RuntimeError(f'narwhal_ui_library_panel_create failed (status={st})')
+        _panel_handle = int(h.value)
+    return lib, _panel_handle
+
+
+def _call(op: int, payload: dict | None = None) -> dict:
+    lib, handle = _native()
+    raw = json.dumps(payload or {}, allow_nan=False).encode('utf-8')
+    src, cap = C.create_string_buffer(raw, len(raw)), 1024
+    for _ in range(4):
+        out, needed = C.create_string_buffer(cap), C.c_size_t(0)
+        st = int(lib.narwhal_ui_library_panel_call(handle, op, src, len(raw), out, cap, C.byref(needed)))
+        if st == 0:
+            return json.loads(out.raw[:needed.value].decode('utf-8'))
+        if st == 3 and needed.value > cap:
+            cap = int(needed.value)
+            continue
+        raise RuntimeError(f'narwhal_ui_library_panel_call(op={op}) failed (status={st})')
+    raise RuntimeError(f'narwhal_ui_library_panel_call(op={op}) exceeded sizing retries')
 
 
 def store():
@@ -60,59 +104,62 @@ def _ui():
     return ui
 
 
+def _asset_by_id(asset_id):
+    return next((a for a in _catalog['assets'] if a['id'] == asset_id), None) if asset_id else None
+
+
+def _ensure_hover_timer():
+    import bpy
+    if not bpy.app.timers.is_registered(_hover_tick):
+        bpy.app.timers.register(_hover_tick, first_interval=1 / 60)
+
+
+def _sync_hover(res):
+    global _hover, _hover_states, _tooltip_ready, _tooltip_box
+    if 'hover_states' in res:
+        _hover_states = {k: int(v) for k, v in res['hover_states'].items()}
+    if 'tooltip_ready' in res:
+        _tooltip_ready = bool(res['tooltip_ready'])
+    if 'tooltip_box' in res:
+        _tooltip_box = tuple(res['tooltip_box']) if res['tooltip_box'] is not None else None
+    if 'hover_asset_id' in res:
+        asset = _asset_by_id(res['hover_asset_id'])
+        bounds = res.get('hover_bounds')
+        _hover = (asset, tuple(bounds)) if asset is not None and bounds is not None else None
+
+
 def _hover_tick():
-    global _tooltip_ready
     ui = _ui()
     active = ui.rightpanel.TABS[ui.right_tab_index()].name == 'Library'
-    target = _hover[0]['id'] if active and _hover and not _form and not _drag and not shell_popup.is_open() else None
-    changed = False
-    for ident, frame in list(_hover_states.items()):
-        next_frame = min(9, frame+1) if ident == target else max(0, frame-1)
-        changed |= next_frame != frame
-        if next_frame == 0 and ident != target:
-            del _hover_states[ident]
-        else:
-            _hover_states[ident] = next_frame
-    if target and not _tooltip_ready and time.monotonic()-_hover_since >= .55:
-        _tooltip_ready = True
-        changed = True
-    if changed:
+    res = _call(_OP_HOVER_TICK, {'active': active, 'popup_open': bool(shell_popup.is_open()), 'now': time.monotonic()})
+    _sync_hover(res)
+    if res['changed']:
         ui._tag_redraw_bands()
-    if any(frame != (9 if ident == target else 0) for ident, frame in _hover_states.items()):
-        return 1/60
-    if target and not _tooltip_ready:
-        return min(1/60, max(.01, .55-(time.monotonic()-_hover_since)))
-    return None
+    return res['next_interval']
 
 
-def _set_hover(hovered, point=None):
-    global _hover, _hover_mouse, _hover_since, _tooltip_ready, _tooltip_box
-    import bpy
-    previous = _hover[0]['id'] if _hover else None
-    current = hovered[0]['id'] if hovered else None
-    moved = point is not None and point != _hover_mouse
-    _hover = hovered
-    if point is not None:
-        _hover_mouse = point
-    if previous != current or (current is not None and moved):
-        _hover_since = time.monotonic()
-        _tooltip_ready = False
-        _tooltip_box = None
-        if current is not None:
-            _hover_states.setdefault(current, 0)
+def _set_hover(hovered, point=None, *, clear_states=False):
+    res = _call(_OP_SET_HOVER, {
+        'asset_id': hovered[0]['id'] if hovered else None,
+        'bounds': list(hovered[1]) if hovered else None,
+        'point': list(point) if point is not None else None,
+        'now': time.monotonic(), 'clear_states': clear_states,
+    })
+    _sync_hover(res)
+    if res['redraw']:
         _ui()._tag_redraw_bands()
-        if not bpy.app.timers.is_registered(_hover_tick):
-            bpy.app.timers.register(_hover_tick, first_interval=1/60)
+    if res['start_timer']:
+        _ensure_hover_timer()
 
 
 def refresh():
-    global _catalog, _loaded, _category, _hover
+    global _catalog, _loaded, _category
     _catalog = store().catalog(field().text, _category)
     if _category is not None and not any(c['id'] == _category for c in _catalog['categories']):
         _category = None
+        _call(_OP_SET_CATEGORY, {'category': None, 'for_form': False, 'reset_scroll': False})
         _catalog = store().catalog(field().text)
-    _set_hover(None)
-    _hover_states.clear()
+    _set_hover(None, clear_states=True)
     _loaded = True
 
 
@@ -153,20 +200,16 @@ def _schedule(fn):
 
 def _background(fn, message, on_success=None):
     # File-only validation and package I/O run without Blender APIs; completion is main-thread.
-    import bpy
-    import threading
+    import bpy, threading
     global _native_job, _busy
     if _native_job is not None:
         raise native_library.LibraryError("Another Library transfer is still running")
     job = dict(done=False, error=None, result=None)
     _native_job, _busy = job, True
     def work():
-        try:
-            job['result'] = fn()
-        except Exception as exc:
-            job['error'] = str(exc)
-        finally:
-            job['done'] = True
+        try: job['result'] = fn()
+        except Exception as exc: job['error'] = str(exc)
+        finally: job['done'] = True
     def poll():
         global _native_job, _busy
         if not job['done']:
@@ -189,113 +232,135 @@ def _background(fn, message, on_success=None):
 
 
 def open_form(mode, asset=None, source=None):
-    global _form, _focus
-    _set_hover(None)
-    cats = _catalog['categories']
-    category_name = next((c['name'] for c in cats if c['id'] == _category), '')
-    name = asset['name'] if asset else category_name if mode == 'rename_category' else ''
-    if source:
-        name = Path(source).stem
-    previous = _form if mode == 'create_category' else None
-    _form = dict(mode=mode, asset=asset, source=source, return_to=previous,
-                 field=textfield.TextField(name, max_chars=256),
-                 category=(asset or {}).get('category_id', _category or 'uncategorized'))
-    _focus = mode in ('capture', 'import', 'rename_asset', 'create_category', 'rename_category')
+    global _form, _focus, _hover, _tooltip_ready, _tooltip_box
+    res = _call(_OP_OPEN_FORM, {
+        'mode': mode, 'asset_id': asset['id'] if asset else None,
+        'asset_name': asset['name'] if asset else None,
+        'asset_category_id': asset.get('category_id') if asset else None,
+        'source': str(source) if source else None,
+        'categories': _catalog['categories'], 'now': time.monotonic(),
+    })
+    _hover, _tooltip_ready, _tooltip_box = None, False, None
+    _form = dict(mode=res['mode'], asset=asset, source=source,
+                 return_to=_form if res['has_return_to'] else None,
+                 field=textfield.TextField(res['initial_name'], max_chars=256), category=res['category'])
+    _focus = bool(res['focus'])
+    if res['start_timer']:
+        _ensure_hover_timer()
     _ui()._tag_redraw_bands()
 
 
 def _close_form():
     global _form, _focus
-    _form = (_form or {}).get('return_to')
-    _focus = _form is not None
+    res = _call(_OP_CLOSE_FORM)
+    _form = (_form or {}).get('return_to') if res['open'] else None
+    if _form is not None and res.get('category'):
+        _form['category'] = res['category']
+    _focus = bool(res['focus'])
     _ui()._tag_redraw_bands()
 
 
 def submit_form():
-    global _category
     if not _form:
         return
-    draft = _form.copy()
-    name = draft['field'].text
+    draft, name = _form.copy(), _form['field'].text
     def commit():
         global _category
         ui = _ui()
-        mode, asset = draft['mode'], draft['asset']
-        if mode in ('capture', 'import'):
+        plan = _call(_OP_FORM_SUBMIT_PLAN, {'name': name, 'has_active_command': ui.app_state.active_command is not None})
+        action = plan['action']
+        if action == 'none':
+            return
+        if action == 'error':
+            raise native_library.LibraryError(plan['message'])
+        if action in ('capture', 'import'):
             from . import library_geometry
-            if ui.app_state.active_command is not None:
-                raise native_library.LibraryError('Finish the current command before adding assets')
-            if mode == 'capture':
+            if action == 'capture':
                 form = _form
-                pending = library_geometry.prepare_capture(ui.app_state.ctx, store(), name, draft['category'])
+                pending = library_geometry.prepare_capture(ui.app_state.ctx, store(), name, plan['category'])
                 def complete(result):
                     pending.admit(result)
                     if _form is form:
                         _close_form()
                 try:
-                    _background(pending.finish, 'Saved to your library', on_success=complete)
+                    _background(pending.finish, plan['success_message'], on_success=complete)
                 except BaseException:
                     pending.cleanup()
                     raise
-                _message('Validating and saving asset…')
+                _message(plan['pending_message'])
                 return
-            else:
-                library_geometry.import_asset(ui.app_state.ctx, store(), draft['source'], name, draft['category'])
-        elif mode == 'create_category':
+            library_geometry.import_asset(ui.app_state.ctx, store(), draft['source'], name, plan['category'])
+        elif action == 'create_category':
             _category = store().create_category(name)['id']
+            _call(_OP_SET_CATEGORY, {'category': _category, 'for_form': False, 'reset_scroll': False, 'update_return_to': True})
             if draft.get('return_to'):
                 draft['return_to']['category'] = _category
-        elif mode == 'rename_category':
-            store().rename_category(draft['category'], name)
-        elif mode == 'delete_category':
-            store().delete_category(draft['category'])
+        elif action == 'rename_category': store().rename_category(plan['category'], name)
+        elif action == 'delete_category':
+            store().delete_category(plan['category'])
             _category = None
-        elif mode == 'rename_asset':
-            store().rename_asset(asset['id'], name)
-        elif mode == 'move_asset':
-            store().move_asset(asset['id'], draft['category'])
-        elif mode == 'remove_asset':
-            store().remove_asset(asset['id'])
+            _call(_OP_SET_CATEGORY, {'category': None, 'for_form': False, 'reset_scroll': False})
+        elif action == 'rename_asset': store().rename_asset(plan['asset_id'], name)
+        elif action == 'move_asset': store().move_asset(plan['asset_id'], plan['category'])
+        elif action == 'remove_asset': store().remove_asset(plan['asset_id'])
         _close_form()
-        _message('Saved to your library' if mode in ('capture', 'import') else 'Library updated')
+        _message(plan['success_message'])
     _schedule(commit)
 
 
-def _menu(entries, anchor, title):
-    _set_hover(None)
-    callbacks = {str(i): fn for i, (_label, fn) in enumerate(entries)}
-    rows = [{'label': label, 'action': str(i), 'available': True,
-             'danger': label.startswith(('Remove ', 'Delete '))} for i, (label, _fn) in enumerate(entries)]
-    def choose(action, explanation):
+def _open_native_menu(kind, anchor, asset=None):
+    global _hover, _tooltip_ready, _tooltip_box
+    res = _call(_OP_BUILD_MENU, {
+        'kind': kind, 'anchor': list(anchor), 'categories': _catalog['categories'],
+        'asset_id': asset['id'] if asset else None, 'asset_name': asset['name'] if asset else None,
+        'now': time.monotonic(),
+    })
+    _hover, _tooltip_ready, _tooltip_box = None, False, None
+    if res['start_timer']:
+        _ensure_hover_timer()
+    actions = {r['action']: (r['op'], r['arg']) for r in res['rows']}
+    rows = [{'label': r['label'], 'action': r['action'], 'available': r['available'], 'danger': r['danger']} for r in res['rows']]
+    def choose(action_id, explanation):
+        global _category, _scroll
         if explanation:
             _message(explanation)
-        elif action in callbacks:
-            try:
-                callbacks[action]()
-            except Exception as exc:
-                _message(exc)
-    shell_popup.open(rows, anchor, title, choose)
+            return
+        if action_id not in actions:
+            return
+        op, arg = actions[action_id]
+        try:
+            if op == 'select_category':
+                if _form:
+                    _form['category'] = arg
+                    _call(_OP_SET_CATEGORY, {'category': arg, 'for_form': True})
+                else:
+                    _category, _scroll = arg, 0.0
+                    _call(_OP_SET_CATEGORY, {'category': arg, 'for_form': False, 'reset_scroll': True})
+                    refresh()
+                _ui()._tag_redraw_bands()
+            elif op == 'open_form': open_form(arg)
+            elif op == 'open_form_asset': open_form(arg, asset)
+            elif op == 'choose_asset_file': _choose_asset_file()
+            elif op == 'package_import_merge': _package()
+            elif op == 'package_import_replace': _package(replace=True)
+            elif op == 'package_export_all': _package(export=True)
+            elif op == 'package_export_current': _package(export=True, current=True)
+            elif op == 'insert_asset': insert(asset)
+            elif op == 'refresh_preview': refresh_preview(asset)
+        except Exception as exc:
+            _message(exc)
+    shell_popup.open(rows, tuple(res['anchor']), res['title'], choose)
 
 
-def category_menu(anchor):
-    def choose(ident):
-        global _category, _scroll
-        if _form:
-            _form['category'] = ident
-        else:
-            _category, _scroll = ident, 0.0
-            refresh()
-        _ui()._tag_redraw_bands()
-    entries = [] if _form else [('All assets', lambda: choose(None))]
-    entries += [(c['name'], lambda ident=c['id']: choose(ident)) for c in _catalog['categories']]
-    _menu(entries, anchor, 'Category')
+def category_menu(anchor): _open_native_menu('category', anchor)
+def header_menu(which, anchor): _open_native_menu('header_add' if which == 'add' else 'header_manage', anchor)
+def asset_menu(asset, anchor): _open_native_menu('asset', anchor, asset)
 
 
 def _choose_asset_file():
     from . import library_geometry
     def choose():
-        status, path = filedialog.ask_open_path('Import Library Asset', filedialog.start_dir(),
-                                               library_geometry.SUPPORTED_FILTERS)
+        status, path = filedialog.ask_open_path('Import Library Asset', filedialog.start_dir(), library_geometry.SUPPORTED_FILTERS)
         if status == filedialog.OK and path:
             open_form('import', source=path)
         elif status == filedialog.UNAVAILABLE:
@@ -306,8 +371,7 @@ def _choose_asset_file():
 def _package(export=False, replace=False, current=False):
     def transfer():
         picker = filedialog.ask_save_path if export else filedialog.ask_open_path
-        status, path = picker('Export Library' if export else 'Import Library',
-                              filedialog.start_dir(), (('Narwhal library', '*.narwhallib'),))
+        status, path = picker('Export Library' if export else 'Import Library', filedialog.start_dir(), (('Narwhal library', '*.narwhallib'),))
         if status == filedialog.UNAVAILABLE:
             raise native_library.LibraryError(filedialog.unavailable_hint())
         if status != filedialog.OK or not path:
@@ -315,32 +379,15 @@ def _package(export=False, replace=False, current=False):
         if export:
             if not path.lower().endswith('.narwhallib'):
                 path += '.narwhallib'
-            selected_category = _category if current else None
-            _background(lambda: store().export_library(path, selected_category), 'Library exported')
+            _background(lambda: store().export_library(path, _category if current else None), 'Library exported')
         else:
             if replace:
-                answer, yes = filedialog.ask_yes_no_cancel('Replace Library?',
-                    'Replace your Library catalogue? Existing model copies are unaffected. Export a backup first.')
+                answer, yes = filedialog.ask_yes_no_cancel(
+                    'Replace Library?', 'Replace your Library catalogue? Existing model copies are unaffected. Export a backup first.')
                 if answer != filedialog.OK or yes is not True:
                     return
             _background(lambda: store().import_library(path, 'replace' if replace else 'merge'), 'Library imported')
     _schedule(transfer)
-
-
-def header_menu(which, anchor):
-    if which == 'add':
-        entries = [('Add selected object…', lambda: open_form('capture')),
-                   ('Import asset file…', _choose_asset_file)]
-    else:
-        entries = [('Import library — merge…', lambda: _package()),
-                   ('Import library — replace…', lambda: _package(replace=True)),
-                   ('Export all categories…', lambda: _package(export=True)),
-                   ('Export current category…', lambda: _package(export=True, current=True)),
-                   ('New category…', lambda: open_form('create_category'))]
-        if _category and _category != 'uncategorized':
-            entries += [('Rename category…', lambda: open_form('rename_category')),
-                        ('Delete category…', lambda: open_form('delete_category'))]
-    _menu(entries, anchor, 'Add to Library' if which == 'add' else 'Library')
 
 
 def insert(asset, point=None, plane=None):
@@ -351,20 +398,18 @@ def insert(asset, point=None, plane=None):
         if ui.app_state.active_command is not None:
             raise native_library.LibraryError('Finish the current command before inserting an asset')
         target_plane = ui.active_cplane() if plane is None else plane
-        if (Path(asset['source_file']).suffix.lower()=='.narwhal'
-                and not library_geometry.asset_is_cached(asset)
-                and file_commands.background_loading_enabled()):
+        if (Path(asset['source_file']).suffix.lower() == '.narwhal'
+                and not library_geometry.asset_is_cached(asset) and file_commands.background_loading_enabled()):
             def apply(candidate, source):
-                names = library_geometry.insert_loaded_asset(ui.app_state.ctx,asset,candidate,point,target_plane)
+                names = library_geometry.insert_loaded_asset(ui.app_state.ctx, asset, candidate, point, target_plane)
                 _message(f'Inserted {asset["name"]} ({len(names)} objects)')
             def done():
                 global _asset_loading, _busy
-                _asset_loading = False
-                _busy = _native_job is not None
+                _asset_loading, _busy = False, _native_job is not None
                 ui._tag_redraw_bands()
             _asset_loading, _busy = True, True
             try:
-                _ok, message = file_commands.background_load(asset['source_file'],apply,strict=False,done=done)
+                _ok, _msg = file_commands.background_load(asset['source_file'], apply, strict=False, done=done)
                 _message(f'Loading {asset["name"]}…')
             except BaseException:
                 done()
@@ -381,14 +426,6 @@ def refresh_preview(asset):
         library_geometry.refresh_preview(_ui().app_state.ctx, store(), asset)
         _message('Preview refreshed')
     _schedule(render)
-
-
-def asset_menu(asset, anchor):
-    _menu([('Insert into model', lambda: insert(asset)),
-           ('Rename asset…', lambda: open_form('rename_asset', asset)),
-           ('Move to category…', lambda: open_form('move_asset', asset)),
-           ('Refresh preview', lambda: refresh_preview(asset)),
-           ('Remove from Library…', lambda: open_form('remove_asset', asset))], anchor, asset['name'])
 
 
 def _release_images():
@@ -411,37 +448,31 @@ def _retire_image(image):
 
 
 def _image(path, rect):
-    import bpy
-    import gpu
+    import bpy, gpu
     from gpu_extras.batch import batch_for_shader
     if path not in _textures:
         if len(_textures) >= 64:
-            # Only our thumbnails are held here, never document pictures.
-            old_image, _old_texture = _textures.pop(next(iter(_textures)))
+            old_image, _ = _textures.pop(next(iter(_textures)))
             _retire_image(old_image)
         image = bpy.data.images.load(path, check_existing=False)
         _textures[path] = (image, gpu.texture.from_image(image))
-    texture = _textures[path][1]
     from . import ui
-    if ui._RECORDER is not None:   # A4: the native painter draws the same quad
+    if ui._RECORDER is not None:
         from .native_painter import IMAGE_SCENE_LINEAR
-        recorder = ui._RECORDER
-        blend = recorder.gpu.state.blend_get()
-        recorder.blend_set('ALPHA')
-        recorder.image(_textures[path][0], *rect, flags=IMAGE_SCENE_LINEAR)
-        recorder.blend_set(blend)
+        rec = ui._RECORDER
+        blend = rec.gpu.state.blend_get()
+        rec.blend_set('ALPHA')
+        rec.image(_textures[path][0], *rect, flags=IMAGE_SCENE_LINEAR)
+        rec.blend_set(blend)
         return
-    # Blender image textures are scene-linear, while the dock's UI target
-    # expects display colour. Use Blender's colour-managed image variant.
     shader = gpu.shader.from_builtin('IMAGE_SCENE_LINEAR_TO_REC709_SRGB')
     shader.bind()
-    shader.uniform_sampler('image', texture)
+    shader.uniform_sampler('image', _textures[path][1])
     x0, y0, x1, y1 = rect
     blend = gpu.state.blend_get()
     gpu.state.blend_set('ALPHA')
     try:
-        batch_for_shader(shader, 'TRI_FAN', {'pos': ((x0,y0),(x1,y0),(x1,y1),(x0,y1)),
-            'texCoord': ((0,0),(1,0),(1,1),(0,1))}).draw(shader)
+        batch_for_shader(shader, 'TRI_FAN', {'pos': ((x0, y0), (x1, y0), (x1, y1), (x0, y1)), 'texCoord': ((0, 0), (1, 0), (1, 1), (0, 1))}).draw(shader)
     finally:
         gpu.state.blend_set(blend)
 
@@ -450,237 +481,194 @@ def draw(ui, shader, region, box):
     gpu = ui._paint_gpu()
     previous = gpu.state.blend_get()
     gpu.state.blend_set('ALPHA')
-    try:
-        _draw_panel(ui, shader, region, box)
-    finally:
-        gpu.state.blend_set(previous)
+    try: _draw_panel(ui, shader, region, box)
+    finally: gpu.state.blend_set(previous)
 
 
 def _draw_panel(ui, shader, region, box):
-    global _hits, _tiles, _region, _scroll, _panel_box, _load_error, _hover_frames, _tooltip_box
-    blf = ui._paint_blf()
-    gpu = ui._paint_gpu()
-    _region = region
-    _hits, _tiles = {}, []
+    global _hits, _tiles, _region, _scroll, _panel_box, _load_error, _tooltip_box
+    blf, gpu, _region, _hits, _tiles = ui._paint_blf(), ui._paint_gpu(), region, {}, []
     bx0, by0, bx1, by1 = box['body']
-    _panel_box = (region.x+bx0, region.y+by0, region.x+bx1, region.y+box['panel_title'][3])
     s = ui._ui_scale()
-    ink, muted = design.rgb01(design.TEXT_STRONG), design.rgb01(design.TEXT_MUTED)
-    fill, border = design.rgb01(design.PANEL_BG), design.rgb01(design.BORDER)
-    accent = design.rgb01(design.ACCENT)
+    ink, muted, border, accent = design.rgb01(design.TEXT_STRONG), design.rgb01(design.TEXT_MUTED), design.rgb01(design.BORDER), design.rgb01(design.ACCENT)
+
     def text(rect, value, color=ink, size=11, center=False):
-        blend = gpu.state.blend_get()
-        font = ui._DEFAULT_FONT_ID
+        blend, font = gpu.state.blend_get(), ui._DEFAULT_FONT_ID
         blf.enable(font, blf.CLIPPING)
         blf.clipping(font, *rect)
         if center:
-            ui._draw_centered_panel_text(rect, str(value), size*s, color)
+            ui._draw_centered_panel_text(rect, str(value), size * s, color)
         else:
-            blf.size(font, size*s)
-            height = blf.dimensions(font, 'Hg')[1]
-            ui._draw_text(rect[0]+7*s, (rect[1]+rect[3]-height)/2,
-                          str(value), size*s, color)
+            blf.size(font, size * s)
+            ui._draw_text(rect[0] + 7 * s, (rect[1] + rect[3] - blf.dimensions(font, 'Hg')[1]) / 2, str(value), size * s, color)
         blf.disable(font, blf.CLIPPING)
         gpu.state.blend_set(blend)
+
     def button(key, rect, value, active=False, danger=False, primary=False):
         shader.bind()
         hovered = _hover_control == key
-        background = design.rgb01(design.ACCENT_SOFT) if active else design.rgb01(design.TOOL_HOVER) if hovered else design.rgb01(design.FIELD_BG if key in ('search', 'category') else design.CHIP_BG)
-        if danger:
-            background = (0.75, 0.29, 0.35, 1) if hovered else (174/255, 63/255, 77/255, 1)
-        elif primary:
-            background = accent
-        ui._draw_round_rect(shader, *rect, 5*s, background, background if danger or primary else accent if active or hovered else border)
-        symbolic = value in ('+', '⋯', '‹')
-        text(rect, value, (1, 1, 1, 1) if danger else design.rgb01(design.BAR_TEXT_STRONG) if primary else accent if symbolic and key != 'manage' else ink,
-             18 if symbolic else 11, center=symbolic or key in ('submit', 'cancel', 'category_add'))
-        _hits[key] = tuple(v + (region.x if i%2==0 else region.y) for i,v in enumerate(rect))
-    title = box['panel_title']
-    button('add', (bx1-62*s,title[1]+4*s,bx1-35*s,title[3]-4*s), '+', True)
-    button('manage', (bx1-32*s,title[1]+4*s,bx1-5*s,title[3]-4*s), '⋯')
-    if not _loaded:
-        if _load_error is None:
-            try:
-                refresh()
-            except Exception as exc:
-                _load_error = str(exc)
-        if not _loaded:
-            lines = textfield.wrap_spans(_load_error or "Library unavailable", max(10,bx1-bx0-20*s), lambda t: ui._text_width(t,10*s))
-            for index,(start,end) in enumerate(lines):
-                y = by1-32*s-index*15*s
-                text((bx0+8*s,y-12*s,bx1-8*s,y+4*s), (_load_error or "Library unavailable")[start:end], muted, 10)
-            y = by1-45*s-len(lines)*15*s
-            button("retry", (bx0+9*s,y-30*s,bx1-9*s,y), "Retry Library")
-            return
-    plan = store().layout(bx1-bx0, by1-by0, s, _scroll, len(_catalog['assets']))
-    _scroll = plan['scroll']
-    _hover_frames = plan['hover_frames']
-    _tooltip_box = None
-    rect = lambda key: tuple(v + (bx0 if i%2==0 else by0) for i,v in enumerate(plan[key]))
-    if _form:
-        mode, asset = _form['mode'], _form['asset']
-        titles = {'capture':'Add selected object', 'import':'Import asset file',
-                  'create_category':'New category', 'rename_category':'Rename category',
-                  'delete_category':'Delete category', 'rename_asset':'Rename asset',
-                  'move_asset':'Move asset', 'remove_asset':'Remove asset'}
-        editor = plan['editor']
-        er = lambda key: tuple(v + (bx0 if i%2==0 else by0) for i,v in enumerate(editor[key]))
-        button('back', er('back'), '‹')
-        text(er('title'), titles[mode], size=12)
-        shader.bind()
-        ui._draw_rect(shader, bx0, er('head')[1], bx1, er('head')[1]+s, border)
-        y = er('head')[1]-15*s
-        def paragraph(value, color=muted, size=11):
-            nonlocal y
-            spans = textfield.wrap_spans(value, max(10,bx1-bx0-24*s), lambda t: ui._text_width(t,size*s))
-            for begin, end in spans:
-                text((bx0+5*s,y-18*s,bx1-5*s,y),value[begin:end],color,size)
-                y -= 17*s
-            y -= 10*s
-        def input_field(label, key, value, active=False):
-            nonlocal y
-            text((bx0+5*s,y-16*s,bx1-5*s,y),label,muted,10)
-            y -= 21*s
-            bounds = (bx0+11*s,y-33*s,bx1-11*s,y)
-            button(key,bounds,value,active)
-            if key=='search' and _focus:
-                caret = min(bounds[2]-5*s,bounds[0]+7*s+ui._text_width(_form['field'].text[:_form['field'].caret],11*s))
-                shader.bind()
-                ui._draw_rect(shader,caret,bounds[1]+7*s,caret+s,bounds[3]-7*s,accent)
-            y -= 47*s
-        if mode in ('remove_asset','delete_category'):
-            target = asset['name'] if asset else next((c['name'] for c in _catalog['categories'] if c['id']==_form['category']), '')
-            paragraph(('Remove “'+target+'” from your library?') if asset else ('Delete “'+target+'”?'),ink)
-            paragraph('Existing model copies stay unchanged. This removes the library entry, not its stored geometry files.' if asset else 'Its assets will be kept and moved to Uncategorized.',size=10)
-        elif mode=='move_asset':
-            paragraph('Move “'+asset['name']+'” to another category.',ink)
-        if mode in ('capture','import','rename_asset','create_category','rename_category'):
-            input_field('Category name' if 'category' in mode else 'Asset name','search',_form['field'].text or 'Enter a name…',_focus)
-        if mode in ('capture','import','move_asset'):
-            category_label = next((c['name'] for c in _catalog['categories'] if c['id']==_form['category']), 'Uncategorized')
-            input_field('Destination category' if mode=='move_asset' else 'Save in category','category',category_label+' ▾')
-            if mode in ('capture','import'):
-                button('category_add',(bx0+11*s,y-28*s,bx1-11*s,y),'New category…')
-                y -= 42*s
-                paragraph('Save independent, reusable CAD geometry without changing your current model.',size=10)
-        actions = {'capture':'Save to library','import':'Add from file','create_category':'Create category',
-                   'rename_category':'Save name','rename_asset':'Save','move_asset':'Move asset',
-                   'remove_asset':'Remove asset','delete_category':'Delete category'}
-        shader.bind()
-        ui._draw_rect(shader,bx0,er('submit')[3]+10*s,bx1,er('submit')[3]+11*s,border)
-        button('cancel',er('cancel'),'Cancel')
-        button('submit',er('submit'),actions[mode],danger=mode in ('remove_asset','delete_category'),primary=mode not in ('remove_asset','delete_category'))
+        bg = design.rgb01(design.ACCENT_SOFT) if active else design.rgb01(design.TOOL_HOVER) if hovered else design.rgb01(design.FIELD_BG if key in ('search', 'category') else design.CHIP_BG)
+        if danger: bg = (0.75, 0.29, 0.35, 1) if hovered else (174 / 255, 63 / 255, 77 / 255, 1)
+        elif primary: bg = accent
+        ui._draw_round_rect(shader, *rect, 5 * s, bg, bg if danger or primary else accent if active or hovered else border)
+        sym = value in ('+', '⋯', '‹')
+        text(rect, value, (1, 1, 1, 1) if danger else design.rgb01(design.BAR_TEXT_STRONG) if primary else accent if sym and key != 'manage' else ink,
+             18 if sym else 11, center=sym or key in ('submit', 'cancel', 'category_add'))
+        _hits[key] = (rect[0] + region.x, rect[1] + region.y, rect[2] + region.x, rect[3] + region.y)
+
+    if not _loaded and _load_error is None:
+        try: refresh()
+        except Exception as exc: _load_error = str(exc)
+
+    store_layout = store().layout(bx1 - bx0, by1 - by0, s, _scroll, len(_catalog['assets'])) if _loaded else None
+    plan = _call(_OP_PLAN_DRAW, {
+        'body': [bx0, by0, bx1, by1], 'panel_title': list(box['panel_title']), 'region_xy': [region.x, region.y],
+        'scale': s, 'loaded': _loaded, 'busy': _busy, 'notice': _notice,
+        'query_text': field().text if _loaded else '', 'form_text': _form['field'].text if _form else '',
+        'popup_open': bool(shell_popup.is_open()), 'categories': _catalog['categories'],
+        'assets': _catalog['assets'], 'store_layout': store_layout,
+    })
+    _panel_box = tuple(plan['panel_box'])
+    button('add', tuple(plan['add_rect']), '+', True)
+    button('manage', tuple(plan['manage_rect']), '⋯')
+
+    if plan['mode'] == 'error':
+        err = _load_error or 'Library unavailable'
+        lines = textfield.wrap_spans(err, max(10, bx1 - bx0 - 20 * s), lambda t: ui._text_width(t, 10 * s))
+        for i, (a, b) in enumerate(lines):
+            y = by1 - 32 * s - i * 15 * s
+            text((bx0 + 8 * s, y - 12 * s, bx1 - 8 * s, y + 4 * s), err[a:b], muted, 10)
+        y = by1 - 45 * s - len(lines) * 15 * s
+        button('retry', (bx0 + 9 * s, y - 30 * s, bx1 - 9 * s, y), 'Retry Library')
+        _call(_OP_REGISTER_HITS, {'hits': [['retry', list(_hits['retry'])]]})
         return
-    edit = field()
-    search = rect('search')
-    button('search', search, edit.text or 'Search your library…', _focus)
-    if _focus:
-        visible = edit.text[:edit.caret]
-        caret = search[0]+7*s+ui._text_width(visible,11*s)
+
+    _scroll, _tooltip_box = float(plan['scroll']), None
+    if plan['mode'] == 'form':
+        button('back', tuple(plan['back_rect']), '‹')
+        text(tuple(plan['title_rect']), plan['form_title'], size=12)
         shader.bind()
-        ui._draw_rect(shader, caret, search[1]+6*s, caret+s, search[3]-6*s, accent)
-    label = next((c['name'] for c in _catalog['categories'] if c['id']==_category), 'All assets')
-    button('category', rect('category'), label+' ▾')
-    button('category_add', rect('category_add'), '+')
-    text(rect('overview'), f'Your assets · {len(_catalog["assets"])}')
-    if not _catalog['assets']:
-        text((bx0+9*s,by1-175*s,bx1-9*s,by1-125*s), 'No assets found', muted)
-    clip = rect('grid')
-    previous_scissor = gpu.state.scissor_get()
+        ui._draw_rect(shader, *plan['head_divider'], border)
+        y, dyn = float(plan['body_start_y']), []
+        def paragraph(val, color=muted, size=11):
+            nonlocal y
+            for a, b in textfield.wrap_spans(val, max(10, bx1 - bx0 - 24 * s), lambda t: ui._text_width(t, size * s)):
+                text((bx0 + 5 * s, y - 18 * s, bx1 - 5 * s, y), val[a:b], color, size)
+                y -= 17 * s
+            y -= 10 * s
+        def input_field(label, key, val, active=False):
+            nonlocal y
+            text((bx0 + 5 * s, y - 16 * s, bx1 - 5 * s, y), label, muted, 10)
+            y -= 21 * s
+            bounds = (bx0 + 11 * s, y - 33 * s, bx1 - 11 * s, y)
+            button(key, bounds, val, active)
+            dyn.append([key, list(_hits[key])])
+            if key == 'search' and _focus:
+                caret = min(bounds[2] - 5 * s, bounds[0] + 7 * s + ui._text_width(_form['field'].text[:_form['field'].caret], 11 * s))
+                shader.bind()
+                ui._draw_rect(shader, caret, bounds[1] + 7 * s, caret + s, bounds[3] - 7 * s, accent)
+            y -= 47 * s
+        for p in plan['paragraphs_top']:
+            paragraph(p['text'], ink if p['ink'] else muted, p['size'])
+        if plan['show_name_field']:
+            input_field(plan['name_label'], 'search', plan['name_display'], _focus)
+        if plan['show_category_field']:
+            input_field(plan['category_label'], 'category', plan['category_display'])
+            if plan['show_category_add']:
+                button('category_add', (bx0 + 11 * s, y - 28 * s, bx1 - 11 * s, y), 'New category…')
+                dyn.append(['category_add', list(_hits['category_add'])])
+                y -= 42 * s
+                if plan['footer_note']:
+                    paragraph(plan['footer_note'], size=10)
+        if dyn:
+            _call(_OP_REGISTER_HITS, {'hits': dyn})
+        shader.bind()
+        ui._draw_rect(shader, *plan['footer_divider'], border)
+        button('cancel', tuple(plan['cancel_rect']), 'Cancel')
+        button('submit', tuple(plan['submit_rect']), plan['submit_label'], danger=plan['submit_danger'], primary=plan['submit_primary'])
+        return
+
+    search = tuple(plan['search_rect'])
+    button('search', search, plan['search_text'], _focus)
+    if _focus:
+        edit = field()
+        caret = search[0] + 7 * s + ui._text_width(edit.text[:edit.caret], 11 * s)
+        shader.bind()
+        ui._draw_rect(shader, caret, search[1] + 6 * s, caret + s, search[3] - 6 * s, accent)
+    button('category', tuple(plan['category_rect']), plan['category_text'])
+    button('category_add', tuple(plan['category_add_rect']), '+')
+    text(tuple(plan['overview_rect']), plan['overview_text'])
+    if plan['empty_rect'] is not None:
+        text(tuple(plan['empty_rect']), 'No assets found', muted)
+
+    clip, dark = tuple(plan['clip_rect']), design.THEME == 'dark'
+    card_fill = design.rgb01((55, 55, 55) if dark else (251, 253, 255))
+    card_border = design.rgb01((81, 81, 81) if dark else (213, 222, 234))
+    art_fill = design.rgb01((66, 66, 66) if dark else (237, 242, 248))
+    grid_color = (220 / 255, 230 / 255, 240 / 255, .04) if dark else (90 / 255, 116 / 255, 151 / 255, .055)
+    hover_rgb = design.rgb01(design.TOOL_HOVER)[:3]
+    prev_scissor = gpu.state.scissor_get()
     gpu.state.scissor_test_set(True)
-    gpu.state.scissor_set(int(clip[0]), int(clip[1]), max(0,int(clip[2]-clip[0])), max(0,int(clip[3]-clip[1])))
+    gpu.state.scissor_set(int(clip[0]), int(clip[1]), max(0, int(clip[2] - clip[0])), max(0, int(clip[3] - clip[1])))
     try:
         for tile in plan['tiles']:
-            a = _catalog['assets'][tile['index']]
-            frame = _hover_frames[_hover_states.get(a['id'], 0)]
-            weight, lift = frame['weight'], frame['lift']
-            local = lambda key: tuple(v+(bx0 if i%2==0 else by0+lift) for i,v in enumerate(tile[key]))
+            a, weight = _catalog['assets'][tile['index']], float(tile['weight'])
+            card, art, name_rect, more_rect = tuple(tile['card']), tuple(tile['art']), tuple(tile['name_rect']), tuple(tile['more_rect'])
             gpu.state.blend_set('ALPHA')
-            card = local('box')
-            raw_art = local('art')
-            art = (raw_art[0]+s, raw_art[1], raw_art[2]-s, raw_art[3]-s)
-            dark = design.THEME == 'dark'
-            card_fill = design.rgb01((55,55,55) if dark else (251,253,255))
-            card_border = design.rgb01((81,81,81) if dark else (213,222,234))
-            art_fill = design.rgb01((66,66,66) if dark else (237,242,248))
+            shader.bind()
+            for sh in tile['shadow_rects']:
+                ui._draw_round_rect(shader, *sh['rect'], sh['radius'], (*accent[:3], sh['alpha']))
+            ui._draw_round_rect(shader, *card, 7 * s, card_fill, tuple(card_border[i] * (1 - weight) + accent[i] * weight for i in range(4)))
+            ui._draw_round_rect(shader, *art, 6 * s, art_fill)
+            ui._draw_rect(shader, art[0], art[1], art[2], art[1] + 6 * s, art_fill)
+            for gx in tile['grid_v']: ui._draw_rect(shader, gx, art[1], gx + s, art[3] - s, grid_color)
+            for gy, corner in tile['grid_h']: ui._draw_rect(shader, art[0] + corner, gy, art[2] - corner, gy + s, grid_color)
+            try: _image(a['thumbnail'], tuple(tile['thumb_rect']))
+            except Exception: text(art, 'Preview unavailable', muted)
             shader.bind()
             if weight:
-                for spread, alpha in ((6,.018),(4,.028),(2,.045)):
-                    ui._draw_round_rect(shader,card[0]-spread*s,card[1]-(spread+2)*s,
-                                        card[2]+spread*s,card[3]+(spread-2)*s,
-                                        (7+spread)*s,(*accent[:3],alpha*weight))
-            stroke = tuple(card_border[i]*(1-weight)+accent[i]*weight for i in range(4))
-            ui._draw_round_rect(shader, *card, 7*s, card_fill, stroke)
-            ui._draw_round_rect(shader, *art, 6*s, art_fill)
-            ui._draw_rect(shader,art[0],art[1],art[2],art[1]+6*s,art_fill)
-            step = 18*s
-            x, y = art[0]+step, art[1]+step
-            grid_color = (220/255,230/255,240/255,.04) if dark else (90/255,116/255,151/255,.055)
-            while x < art[2]-6*s:
-                ui._draw_rect(shader, x, art[1], x+s, art[3]-s, grid_color)
-                x += step
-            while y < art[3]-s:
-                corner = 6*s if y>art[3]-6*s else 0
-                ui._draw_rect(shader, art[0]+corner, y, art[2]-corner, y+s, grid_color)
-                y += step
-            try:
-                inset = 4*s
-                _image(a['thumbnail'], (raw_art[0]+inset, raw_art[1]+inset, raw_art[2]-inset, raw_art[3]-inset))
-            except Exception:
-                text(art, 'Preview unavailable', muted)
-            shader.bind()
-            if weight:
-                ui._draw_round_rect(shader,*local('more'),4*s,(*design.rgb01(design.TOOL_HOVER)[:3],weight))
-                overlay = (art[0],art[1]-frame['slide'],art[2],art[1]+24*s-frame['slide'])
-                gpu.state.scissor_set(int(art[0]),int(max(art[1],clip[1])),max(0,int(art[2]-art[0])),max(0,int(min(art[3],clip[3])-max(art[1],clip[1]))))
-                for strip in range(12):
-                    y0 = overlay[1]+strip*2*s
-                    ui._draw_rect(shader,overlay[0],y0,overlay[2],y0+2*s,
-                                  (22/255,38/255,58/255,.82*weight*(1-strip/12)))
+                ui._draw_round_rect(shader, *more_rect, 4 * s, (*hover_rgb, weight))
+                ov = tuple(tile['overlay_rect'])
+                gpu.state.scissor_set(int(art[0]), int(max(art[1], clip[1])), max(0, int(art[2] - art[0])), max(0, int(min(art[3], clip[3]) - max(art[1], clip[1]))))
+                for y0, y1, alpha in tile['overlay_strips']:
+                    ui._draw_rect(shader, ov[0], y0, ov[2], y1, (22 / 255, 38 / 255, 58 / 255, alpha))
                 hint = 'Click or drag to insert'
-                hint_lines = textfield.wrap_spans(hint,max(10,art[2]-art[0]-8*s),lambda t:ui._text_width(t,9*s))
-                for index,(begin,end) in enumerate(hint_lines[:2]):
-                    y0 = overlay[1]+(len(hint_lines[:2])-index-1)*10*s+2*s
-                    text((overlay[0],y0,overlay[2],y0+11*s),hint[begin:end],(1,1,1,weight),9,center=True)
-                gpu.state.scissor_set(int(clip[0]),int(clip[1]),max(0,int(clip[2]-clip[0])),max(0,int(clip[3]-clip[1])))
-            caption = ui._fit_panel_text(a['name'], max(0, local('name')[2]-local('name')[0]-14*s), 11*s)
-            text(local('name'), caption)
-            text(local('more'), '⋯', accent if weight else muted, 17, center=True)
-            window = lambda r: tuple(v+(region.x if i%2==0 else region.y) for i,v in enumerate(r))
-            hit = tuple(v+(bx0 if i%2==0 else by0) for i,v in enumerate(tile['box']))
-            hit = (hit[0], max(hit[1],clip[1]), hit[2], min(hit[3],clip[3]))
-            _tiles.append((a, window(hit), window(local('more'))))
+                hl = textfield.wrap_spans(hint, max(10, art[2] - art[0] - 8 * s), lambda t: ui._text_width(t, 9 * s))[:2]
+                for idx, (bg, en) in enumerate(hl):
+                    y0 = ov[1] + (len(hl) - idx - 1) * 10 * s + 2 * s
+                    text((ov[0], y0, ov[2], y0 + 11 * s), hint[bg:en], (1, 1, 1, weight), 9, center=True)
+                gpu.state.scissor_set(int(clip[0]), int(clip[1]), max(0, int(clip[2] - clip[0])), max(0, int(clip[3] - clip[1])))
+            text(name_rect, ui._fit_panel_text(a['name'], max(0, name_rect[2] - name_rect[0] - 14 * s), 11 * s))
+            text(more_rect, '⋯', accent if weight else muted, 17, center=True)
+            _tiles.append((a, tuple(tile['window_hit']), tuple(tile['window_more'])))
     finally:
-        gpu.state.scissor_set(*previous_scissor)
-    if _hover and _tooltip_ready and not _drag and not _form and not shell_popup.is_open():
-        asset, bounds = _hover
-        category = next((c['name'] for c in _catalog['categories'] if c['id']==asset['category_id']), 'Uncategorized')
-        lines = []
-        for value in (asset['name'],category,'Click or drag to insert'):
-            spans = textfield.wrap_spans(value,max(10,bx1-bx0-26*s),lambda t:ui._text_width(t,10*s))
-            lines.extend(value[begin:end] for begin,end in spans)
-        measured = max((ui._text_width(line,10*s) for line in lines),default=0)
-        tip = store().tooltip_layout(bx1-bx0,by1-by0,_hover_mouse[0]-region.x-bx0,
-                                     _hover_mouse[1]-region.y-by0,measured,len(lines),s)
-        tooltip = tuple(v+(bx0 if i%2==0 else by0) for i,v in enumerate(tip['box']))
-        _tooltip_box = tuple(v+(region.x if i%2==0 else region.y) for i,v in enumerate(tooltip))
+        gpu.state.scissor_set(*prev_scissor)
+
+    if plan['show_tooltip'] and _hover:
+        asset, _ = _hover
+        cat = next((c['name'] for c in _catalog['categories'] if c['id'] == asset['category_id']), 'Uncategorized')
+        lines = [v[a:b] for v in (asset['name'], cat, 'Click or drag to insert')
+                 for a, b in textfield.wrap_spans(v, max(10, bx1 - bx0 - 26 * s), lambda t: ui._text_width(t, 10 * s))]
+        hm = plan['hover_mouse']
+        tip = store().tooltip_layout(bx1 - bx0, by1 - by0, hm[0] - region.x - bx0, hm[1] - region.y - by0,
+                                     max((ui._text_width(l, 10 * s) for l in lines), default=0), len(lines), s)
+        tt = tuple(v + (bx0 if i % 2 == 0 else by0) for i, v in enumerate(tip['box']))
+        _tooltip_box = tuple(v + (region.x if i % 2 == 0 else region.y) for i, v in enumerate(tt))
+        _call(_OP_SET_TOOLTIP_BOX, {'box': list(_tooltip_box)})
         gpu.state.blend_set('ALPHA')
         shader.bind()
-        ui._draw_round_rect(shader,tooltip[0]+2*s,tooltip[1]-3*s,tooltip[2]+2*s,tooltip[3]-3*s,6*s,(0,0,0,.12))
-        ui._draw_round_rect(shader,*tooltip,5*s,design.rgb01(design.MENU_BG),design.rgb01(design.BORDER_STRONG))
-        for index,line in enumerate(lines):
-            baseline = tooltip[3]-(index+1)*15*s-4*s
-            text((tooltip[0]+2*s,baseline-2*s,tooltip[2]-2*s,baseline+13*s),line,ink if index==0 else muted,10)
-    text(rect('footer'), 'Working…' if _busy else _notice, muted, 9)
-
-
-def _inside(event, rect):
-    return rect and rect[0] <= event.mouse_x < rect[2] and rect[1] <= event.mouse_y < rect[3]
+        ui._draw_round_rect(shader, tt[0] + 2 * s, tt[1] - 3 * s, tt[2] + 2 * s, tt[3] - 3 * s, 6 * s, (0, 0, 0, .12))
+        ui._draw_round_rect(shader, *tt, 5 * s, design.rgb01(design.MENU_BG), design.rgb01(design.BORDER_STRONG))
+        for i, line in enumerate(lines):
+            y = tt[3] - (i + 1) * 15 * s - 4 * s
+            text((tt[0] + 2 * s, y - 2 * s, tt[2] - 2 * s, y + 13 * s), line, ink if i == 0 else muted, 10)
+    text(tuple(plan['footer_rect']), plan['footer_text'], muted, 9)
 
 
 def _stop_drag():
     global _drag
     import bpy
+    _call(_OP_STOP_DRAG)
     for owner, handle in _ghost_handles:
         owner.draw_handler_remove(handle, 'WINDOW')
     _ghost_handles.clear()
@@ -690,169 +678,117 @@ def _stop_drag():
 
 
 def _ghost():
-    if not _drag or not _drag['moved']:
+    if not _drag:
         return
     import bpy
-    context = bpy.context
-    r = context.region
+    r = bpy.context.region
     if not r:
         return
-    x, y = _drag['xy']
-    x, y = x-r.x+12, y-r.y+12
-    try:
-        _image(_drag['asset']['thumbnail'], (x,y,x+76,y+76))
-    except Exception:
-        pass
+    res = _call(_OP_GHOST_RECT, {'region_x': r.x, 'region_y': r.y})
+    if res['visible']:
+        try: _image(_drag['asset']['thumbnail'], tuple(res['rect']))
+        except Exception: pass
 
 
 def handle_event(event):
-    global _focus, _scroll, _drag, _hover, _load_error, _hover_control
+    global _focus, _scroll, _drag, _load_error, _hover_control, _form
     import bpy
     ui = _ui()
-    if _drag:
-        if event.type == 'ESC' and event.value == 'PRESS':
-            _stop_drag()
-            ui._tag_redraw_viewports()
-            return True
-        if event.type == 'MOUSEMOVE':
-            _drag['xy'] = (event.mouse_x,event.mouse_y)
-            if abs(event.mouse_x-_drag['start'][0])+abs(event.mouse_y-_drag['start'][1]) > 6:
-                _drag['moved'] = True
-            ui._tag_redraw_viewports()
-            return True
-        if event.type == 'LEFTMOUSE' and event.value == 'RELEASE':
-            pending = _drag.copy()
-            _stop_drag()
-            if pending['model'] is not ui.app_state.model:
-                _message('Document changed; asset placement cancelled')
-                return True
-            if not pending['moved']:
-                insert(pending['asset'])
-            else:
-                for area in ui._view3d_areas():
-                    for region in area.regions:
-                        if region.type=='WINDOW' and region.x<=event.mouse_x<region.x+region.width and region.y<=event.mouse_y<region.y+region.height:
-                            point = ui.pick_point(area,area.spaces.active,region,event.mouse_x-region.x,event.mouse_y-region.y)
-                            if point is not None:
-                                snap = ui.snap_at(area, area.spaces.active, region, point,
-                                                  mouse_region=(event.mouse_x-region.x,event.mouse_y-region.y))
-                                if snap is not None:
-                                    point = snap.point
-                                insert(pending['asset'],point,ui.get_cplane(area))
-                            else:
-                                _message('Cannot place on this construction plane')
-                            return True
-                _message('Drop onto a modeling viewport to insert')
-            return True
-        return True
     active = ui.rightpanel.TABS[ui.right_tab_index()].name == 'Library'
-    if not active:
-        _focus = False
-        _set_hover(None)
-        if _hover_control is not None and bpy.context.window:
-            bpy.context.window.cursor_set('DEFAULT')
-        _hover_control = None
-        return False
-    if event.type == 'MOUSEMOVE':
-        control = next((key for key, bounds in _hits.items() if _inside(event, bounds)), None)
-        previous_control = _hover_control
-        if control != _hover_control:
-            _hover_control = control
-            ui._tag_redraw_bands()
-        if (_inside(event, _panel_box) or previous_control is not None) and bpy.context.window:
-            bpy.context.window.cursor_set('TEXT' if control == 'search' else 'DEFAULT')
-        hovered = next(((a,box) for a,box,_more in _tiles if _inside(event,box)),None)
-        _set_hover(hovered,(event.mouse_x,event.mouse_y))
-    if _form and event.type == 'ESC' and event.value == 'PRESS':
-        _close_form()
-        return True
-    if _focus and event.value in ('PRESS','REPEAT'):
-        f = _form['field'] if _form else field()
-        if event.type=='ESC':
-            _close_form() if _form else None
-            _focus = False
-        elif event.type in ('RET','NUMPAD_ENTER'):
-            submit_form() if _form else None
-            _focus = bool(_form)
-        elif event.ctrl and event.type=='A': f.select_all()
-        elif event.ctrl and event.type=='C': bpy.context.window_manager.clipboard=f.selected_text()
-        elif event.ctrl and event.type=='X': bpy.context.window_manager.clipboard=f.cut()
-        elif event.ctrl and event.type=='V': f.insert(bpy.context.window_manager.clipboard.replace('\n',' '))
-        elif event.type=='BACK_SPACE': f.backspace()
-        elif event.type=='DEL': f.delete()
-        elif event.type in ('LEFT_ARROW','RIGHT_ARROW'): f.move(-1 if event.type=='LEFT_ARROW' else 1,select=event.shift)
-        elif event.type=='HOME': f.home(select=event.shift)
-        elif event.type=='END': f.end(select=event.shift)
-        elif event.type not in ('LEFTMOUSE','RIGHTMOUSE','MIDDLEMOUSE','MOUSEMOVE','WHEELUPMOUSE','WHEELDOWNMOUSE'):
-            char=getattr(event,'unicode','') or getattr(event,'ascii','')
-            if char and char.isprintable() and not event.ctrl and not event.alt: f.insert(char)
-            else: return True
+    vps, vp_refs = [], []
+    if _drag and event.type == 'LEFTMOUSE' and event.value == 'RELEASE':
+        for area in ui._view3d_areas():
+            for region in area.regions:
+                if region.type == 'WINDOW':
+                    vps.append([region.x, region.y, region.x + region.width, region.y + region.height])
+                    vp_refs.append((area, region))
+
+    ch = getattr(event, 'unicode', '') or getattr(event, 'ascii', '')
+    res = _call(_OP_HANDLE_EVENT, {
+        'type': event.type, 'value': event.value, 'mouse_x': event.mouse_x, 'mouse_y': event.mouse_y,
+        'ctrl': bool(getattr(event, 'ctrl', False)), 'shift': bool(getattr(event, 'shift', False)),
+        'alt': bool(getattr(event, 'alt', False)), 'char': ch if isinstance(ch, str) else '',
+        'active': active, 'busy': _busy, 'has_active_command': ui.app_state.active_command is not None,
+        'model_matches': (_drag['model'] is ui.app_state.model) if _drag else True,
+        'ui_scale': ui._ui_scale(), 'now': time.monotonic(), 'viewports': vps,
+    })
+    if 'focus' in res: _focus = bool(res['focus'])
+    if 'scroll' in res: _scroll = float(res['scroll'])
+    if 'hover_control' in res: _hover_control = res['hover_control']
+    _sync_hover(res)
+
+    cursor = res.get('cursor')
+    if cursor in ('DEFAULT', 'TEXT') and bpy.context.window: bpy.context.window.cursor_set(cursor)
+    elif cursor == 'MODAL_DEFAULT' and bpy.context.window: bpy.context.window.cursor_modal_set('DEFAULT')
+    if res.get('start_hover_timer'): _ensure_hover_timer()
+    if res.get('stop_drag_ghost'): _stop_drag()
+
+    act = res.get('action', 'none')
+    if act == 'drag_move' and _drag is not None:
+        _drag['xy'], _drag['moved'] = tuple(res['drag_xy']), bool(res['drag_moved'])
+    elif act == 'start_drag':
+        asset = _asset_by_id(res['asset_id'])
+        if asset is not None:
+            sx, sy = res['start']
+            _drag = dict(asset=asset, model=ui.app_state.model, start=(sx, sy), xy=(sx, sy), moved=False)
+            for owner in (bpy.types.SpaceView3D, bpy.types.SpaceInfo):
+                _ghost_handles.append((owner, owner.draw_handler_add(_ghost, (), 'WINDOW', 'POST_PIXEL')))
+    elif act == 'insert_click':
+        if (asset := _asset_by_id(res['asset_id'])) is not None: insert(asset)
+    elif act == 'insert_drop':
+        asset, (area, region), (lx, ly) = _asset_by_id(res['asset_id']), vp_refs[res['viewport_index']], res['local_xy']
+        pt = ui.pick_point(area, area.spaces.active, region, lx, ly)
+        if pt is not None and asset is not None:
+            snap = ui.snap_at(area, area.spaces.active, region, pt, mouse_region=(lx, ly))
+            insert(asset, snap.point if snap is not None else pt, ui.get_cplane(area))
         else:
-            f = None
-        if f is not None:
-            if not _form:
-                _scroll=0.
-                try: refresh()
-                except Exception as exc: _message(exc)
-            ui._tag_redraw_bands()
-            return True
-    panel = _inside(event, _panel_box)
-    if not panel:
-        if event.type=='LEFTMOUSE' and event.value=='PRESS': _focus=False
-        return False
-    if event.type in ('WHEELUPMOUSE','WHEELDOWNMOUSE'):
-        _scroll=max(0.,_scroll+(65 if event.type=='WHEELDOWNMOUSE' else -65)*ui._ui_scale())
-        ui._tag_redraw_bands()
-        return True
-    if event.value != 'PRESS' or event.type not in ('LEFTMOUSE','RIGHTMOUSE'):
-        return event.type in ('LEFTMOUSE','RIGHTMOUSE')
-    for key, rect in _hits.items():
-        if not _inside(event,rect): continue
-        anchor=(rect[0],rect[1])
-        if key=='search': _focus=True
-        elif key=='category': category_menu(anchor)
-        elif key=='category_add': open_form('create_category')
-        elif key in ('add','manage'): header_menu(key,anchor)
-        elif key=='submit': submit_form()
-        elif key in ('cancel','back'): _close_form()
-        elif key=='retry':
-            _load_error = None
+            _message('Cannot place on this construction plane')
+    elif act == 'message': _message(res['message'])
+    elif act == 'form_closed': _form = (_form or {}).get('return_to')
+    elif act == 'submit_form': submit_form()
+    elif act == 'edit_field':
+        f, op = (_form['field'] if _form else field()), res.get('edit_op')
+        if res.get('form_closed'): _form = (_form or {}).get('return_to')
+        elif op in ('select_all', 'backspace', 'delete'): getattr(f, op)()
+        elif op == 'copy': bpy.context.window_manager.clipboard = f.selected_text()
+        elif op == 'cut': bpy.context.window_manager.clipboard = f.cut()
+        elif op == 'paste': f.insert(bpy.context.window_manager.clipboard.replace('\n', ' '))
+        elif op == 'move': f.move(int(res['edit_delta']), select=bool(res['edit_select']))
+        elif op in ('home', 'end'): getattr(f, op)(select=bool(res['edit_select']))
+        elif op == 'insert': f.insert(res['edit_text'])
+        if res.get('refresh_catalog'):
             try: refresh()
             except Exception as exc: _message(exc)
-        ui._tag_redraw_bands()
-        return True
-    _focus=False
-    for a, box, more in _tiles:
-        if not _inside(event,box): continue
-        if event.type=='RIGHTMOUSE' or _inside(event,more):
-            asset_menu(a,(box[0],box[1]))
-        elif not _busy:
-            if ui.app_state.active_command is not None:
-                _message('Finish the current command before inserting an asset')
-                return True
-            _set_hover(None)
-            _drag=dict(asset=a,model=ui.app_state.model,start=(event.mouse_x,event.mouse_y),xy=(event.mouse_x,event.mouse_y),moved=False)
-            for owner in (bpy.types.SpaceView3D,bpy.types.SpaceInfo):
-                _ghost_handles.append((owner,owner.draw_handler_add(_ghost,(),'WINDOW','POST_PIXEL')))
-            bpy.context.window.cursor_modal_set('DEFAULT')
-        return True
-    return True
+    elif act == 'category_menu': category_menu(tuple(res['anchor']))
+    elif act == 'open_form': open_form(res['arg'])
+    elif act == 'header_menu': header_menu(res['arg'], tuple(res['anchor']))
+    elif act == 'retry_refresh':
+        _load_error = None
+        try: refresh()
+        except Exception as exc: _message(exc)
+    elif act == 'asset_menu':
+        if (asset := _asset_by_id(res['asset_id'])) is not None: asset_menu(asset, tuple(res['anchor']))
+
+    if res.get('redraw_bands'): ui._tag_redraw_bands()
+    if res.get('redraw_viewports'): ui._tag_redraw_viewports()
+    return bool(res['consumed'])
 
 
 def close():
-    """Release only this panels drag and preview references on host shutdown."""
-    global _focus, _form, _tooltip_ready, _tooltip_box, _hover
+    """Release only this panel's drag and preview references on host shutdown."""
+    global _focus, _form, _tooltip_ready, _tooltip_box, _hover, _hover_control
     import bpy
     if bpy.app.timers.is_registered(_hover_tick):
         bpy.app.timers.unregister(_hover_tick)
-    _hover_states.clear()
-    _hover, _tooltip_ready, _tooltip_box = None, False, None
     if _drag is not None:
         _stop_drag()
-    _focus, _form = False, None
+    if _panel_handle:
+        _call(_OP_RESET)
+    _hover_states.clear()
+    _hover, _hover_control, _tooltip_ready, _tooltip_box, _focus, _form = None, None, False, None, False, None
     geometry = sys.modules.get(__package__ + '.library_geometry')
     if geometry is not None:
         geometry.clear_asset_cache()
-    for image, _texture in _textures.values():
+    for image, _ in _textures.values():
         _retire_image(image)
     _textures.clear()

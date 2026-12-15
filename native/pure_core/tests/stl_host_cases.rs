@@ -180,3 +180,183 @@ fn incomplete_ascii_facets_are_rejected_and_complete_facet_reads_back() {
     let got = decode_stl_file(good, 2).expect("complete ASCII facet");
     assert_eq!(got, TRIANGLE);
 }
+
+// Independent single-triangle fixtures retired from `spike/test_native_stl.py`.
+const INDEPENDENT_ASCII: &[u8] = b"solid Narwhal 3D\n  facet normal 0 0 1\n  outer loop\n    vertex 0 0 0\n    vertex 1 0 0\n    vertex 0 1 0\n  endloop\n  endfacet\nendsolid Narwhal 3D\n";
+const INDEPENDENT_ASCII_LEN: usize = 143;
+const INDEPENDENT_ASCII_LINES: usize = 9;
+const INDEPENDENT_ASCII_FNV1A: u64 = 0xa7e9_c81f_2f6b_8dcd;
+const INDEPENDENT_BINARY_LEN: usize = 134;
+const INDEPENDENT_BINARY_FNV1A: u64 = 0xa2ce_cd54_483d_21f3;
+
+fn fnv1a_64(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
+        (h ^ u64::from(*b)).wrapping_mul(0x0000_0100_0000_01b3)
+    })
+}
+
+fn normalize_crlf(bytes: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'\r' && i + 1 < bytes.len() && bytes[i + 1] == b'\n' {
+            out.push(b'\n');
+            i += 2;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    out
+}
+
+fn independent_binary_fixture() -> Vec<u8> {
+    let mut data = Vec::with_capacity(INDEPENDENT_BINARY_LEN);
+    data.extend_from_slice(b"Narwhal 3D");
+    data.resize(80, b' ');
+    data.extend_from_slice(&1u32.to_le_bytes());
+    for value in [
+        0.0f32, 0.0, 1.0, // outward normal
+        0.0, 0.0, 0.0, // v0
+        1.0, 0.0, 0.0, // v1
+        0.0, 1.0, 0.0, // v2
+    ] {
+        data.extend_from_slice(&value.to_le_bytes());
+    }
+    data.extend_from_slice(&0u16.to_le_bytes());
+    data
+}
+
+fn verify_fixture_calibration(ascii: &[u8], binary: &[u8]) -> Result<(), &'static str> {
+    let normalized_ascii = normalize_crlf(ascii);
+    if normalized_ascii.len() != INDEPENDENT_ASCII_LEN {
+        return Err("ascii byte length mismatch");
+    }
+    let text = std::str::from_utf8(&normalized_ascii).map_err(|_| "ascii not utf-8")?;
+    if text.lines().count() != INDEPENDENT_ASCII_LINES {
+        return Err("ascii line count mismatch");
+    }
+    if !text.starts_with("solid Narwhal 3D\n") || !text.ends_with("endsolid Narwhal 3D\n") {
+        return Err("ascii solid delimiter schema mismatch");
+    }
+    if fnv1a_64(&normalized_ascii) != INDEPENDENT_ASCII_FNV1A {
+        return Err("ascii FNV-1a hash mismatch");
+    }
+    if binary.len() != INDEPENDENT_BINARY_LEN {
+        return Err("binary byte length mismatch");
+    }
+    if !binary[..80].starts_with(b"Narwhal 3D") || !binary[10..80].iter().all(|b| *b == b' ') {
+        return Err("binary header schema mismatch");
+    }
+    let count = u32::from_le_bytes(binary[80..84].try_into().map_err(|_| "count slice")?);
+    if count != 1 {
+        return Err("binary facet count mismatch");
+    }
+    let attr = u16::from_le_bytes(binary[132..134].try_into().map_err(|_| "attr slice")?);
+    if attr != 0 {
+        return Err("binary attribute count mismatch");
+    }
+    if fnv1a_64(binary) != INDEPENDENT_BINARY_FNV1A {
+        return Err("binary FNV-1a hash mismatch");
+    }
+    Ok(())
+}
+
+#[test]
+fn test_21_independent_ascii_and_binary_literal_decode_and_encode() {
+    let binary = independent_binary_fixture();
+    verify_fixture_calibration(INDEPENDENT_ASCII, &binary).expect("independent fixtures calibrate");
+
+    // Prove calibration catches both truncation and single-byte edits.
+    assert!(
+        verify_fixture_calibration(&INDEPENDENT_ASCII[..INDEPENDENT_ASCII.len() - 1], &binary)
+            .is_err()
+    );
+    let mut edited_ascii = INDEPENDENT_ASCII.to_vec();
+    edited_ascii[33] = b'2';
+    assert!(verify_fixture_calibration(&edited_ascii, &binary).is_err());
+    assert!(verify_fixture_calibration(INDEPENDENT_ASCII, &binary[..binary.len() - 1]).is_err());
+    let mut edited_binary = binary.clone();
+    edited_binary[95] ^= 0x80;
+    assert!(verify_fixture_calibration(INDEPENDENT_ASCII, &edited_binary).is_err());
+
+    // Decode independent literal bytes directly (never encode-then-decode).
+    assert_eq!(decode_stl_file(&binary, 0).expect("auto binary"), TRIANGLE);
+    assert_eq!(
+        decode_stl_file(&binary, 1).expect("explicit binary"),
+        TRIANGLE
+    );
+    assert_eq!(
+        decode_stl_file(INDEPENDENT_ASCII, 0).expect("auto ascii"),
+        TRIANGLE
+    );
+    assert_eq!(
+        decode_stl_file(INDEPENDENT_ASCII, 2).expect("explicit ascii"),
+        TRIANGLE
+    );
+
+    // Encode known CCW triangle and assert literal outward normals before full byte equality.
+    let encoded_binary = encode_stl(&TRIANGLE, true, b"Narwhal 3D");
+    assert_eq!(encoded_binary.len(), INDEPENDENT_BINARY_LEN);
+    let nx = f32::from_le_bytes(encoded_binary[84..88].try_into().unwrap());
+    let ny = f32::from_le_bytes(encoded_binary[88..92].try_into().unwrap());
+    let nz = f32::from_le_bytes(encoded_binary[92..96].try_into().unwrap());
+    assert_eq!(
+        (nx, ny, nz),
+        (0.0, 0.0, 1.0),
+        "binary outward normal must be +Z"
+    );
+    assert_eq!(encoded_binary, binary);
+
+    let encoded_ascii = encode_stl(&TRIANGLE, false, b"Narwhal 3D");
+    let encoded_text = std::str::from_utf8(&encoded_ascii).expect("encoded ASCII is UTF-8");
+    assert!(
+        encoded_text.contains("  facet normal 0 0 1\n"),
+        "ASCII outward normal must be literal `0 0 1`, got:\n{encoded_text}"
+    );
+    assert_eq!(encoded_ascii, INDEPENDENT_ASCII);
+}
+
+#[test]
+fn test_21_facet_normal_outward_and_zero_area_literal_contract() {
+    let mut n = [f64::NAN; 3];
+    assert_eq!(
+        unsafe { narwhal_pure_core_stl_normal(TRIANGLE.as_ptr(), n.as_mut_ptr()) },
+        0
+    );
+    assert_eq!(
+        n,
+        [0.0, 0.0, 1.0],
+        "CCW XY triangle must have literal +Z normal"
+    );
+
+    let reversed = [0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0];
+    assert_eq!(
+        unsafe { narwhal_pure_core_stl_normal(reversed.as_ptr(), n.as_mut_ptr()) },
+        0
+    );
+    assert_eq!(
+        n,
+        [0.0, 0.0, -1.0],
+        "CW XY triangle must have literal -Z normal"
+    );
+
+    let deg = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+    assert_eq!(
+        unsafe { narwhal_pure_core_stl_normal(deg.as_ptr(), n.as_mut_ptr()) },
+        0
+    );
+    assert_eq!(
+        n,
+        [0.0, 0.0, 0.0],
+        "zero-area triangle must produce zero normal"
+    );
+
+    let ascii_deg = encode_stl(&deg, false, b"Narwhal 3D");
+    let text = std::str::from_utf8(&ascii_deg).expect("ASCII degenerate is UTF-8");
+    assert!(text.contains("  facet normal 0 0 0\n"));
+    assert_eq!(
+        decode_stl_file(&ascii_deg, 2).expect("degenerate ASCII decode"),
+        deg
+    );
+}

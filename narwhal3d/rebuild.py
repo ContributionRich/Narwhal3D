@@ -148,3 +148,49 @@ def max_deviation(a, b, samples=200):
         for hit in target.closest_many(q for _t, q in _samples(src, samples, bool(src.IsClosed))):
             worst = max(worst, hit.distance)
     return worst
+
+
+def rebuild_surface(surface, point_count_u, degree_u, point_count_v, degree_v):
+    """Rebuild an untrimmed NURBS surface to separate U/V point counts and degrees.
+
+    All surface evaluation, tensor-product least-squares fitting, and bidirectional 50x50
+    deviation measurement run in Rust (`narwhal_pure_core_rebuild_surface_v1`). Python
+    handles only the `rhino3dm` surface conversion and normalization boundary.
+    """
+    srf = surface if isinstance(surface, r3.NurbsSurface) else surface.ToNurbsSurface()
+    if srf is None:
+        raise ValueError("this surface has no NURBS form to rebuild")
+    closed_u = bool(srf.IsClosed(0))
+    closed_v = bool(srf.IsClosed(1))
+    nu, pu = normalize_counts(point_count_u, degree_u)
+    nv, pv = normalize_counts(point_count_v, degree_v)
+    if closed_u and nu < 3:
+        raise ValueError("a closed U surface direction needs at least 3 points")
+    if closed_v and nv < 3:
+        raise ValueError("a closed V surface direction needs at least 3 points")
+    try:
+        from . import native_rebuild
+    except ImportError:
+        import native_rebuild
+    native = native_rebuild.fit_surface(srf, nu, pu, nv, pv, closed_u, closed_v)
+    if native == "singular":
+        raise ValueError(_SINGULAR)
+    if native == "too large":
+        raise ValueError(
+            f"a surface rebuild to {nu}x{nv} points is too large to solve -- use fewer points"
+        )
+    if native == "unrecognised":
+        raise ValueError("this surface NURBS record is not supported for rebuild")
+    out, deviation = native
+    if not out.IsValid:
+        raise ValueError("the rebuilt surface is not valid")
+    return out, {
+        "point_count_u": nu,
+        "degree_u": pu,
+        "point_count_v": nv,
+        "degree_v": pv,
+        "closed_u": closed_u,
+        "closed_v": closed_v,
+        "deviation": deviation,
+        "notes": [],
+    }

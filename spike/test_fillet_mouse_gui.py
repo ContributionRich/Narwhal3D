@@ -146,8 +146,10 @@ def cache(cmd):
 def observe_text(x, y, text, *args, **kwargs):
     result = ORIGINAL_DRAW(x, y, text, *args, **kwargs)
     frame = sys._getframe(1)
-    if frame.f_code is ui.draw_command_bar.__code__ and y == frame.f_locals.get('prompt_y'):
-        if x == frame.f_locals.get('pad_x'):
+    item = frame.f_locals.get('it', {})
+    if (frame.f_code is ui.draw_command_bar.__code__
+            and item.get('kind') == ui.native_cmdbar.ITEM_TEXT_SEGMENT):
+        if item['index'] == 0:
             PAINT.append([])
         if PAINT:
             size = args[0] if args else kwargs.get('size', 13.0)

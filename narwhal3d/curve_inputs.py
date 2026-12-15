@@ -12,7 +12,6 @@ Bridge imports are late so command registration can import this module safely.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-import math
 
 import rhino3dm as r3
 
@@ -276,13 +275,8 @@ class SubCurveSelection:
     end_point: tuple[float, float, float]
 
 
-def _curve_point_xyz(curve, t):
-    pt = curve.PointAt(float(t))
-    return (float(pt.X), float(pt.Y), float(pt.Z))
-
-
 def project_point_to_curve(curve, point, tolerance=None):
-    """Return ``(t, point_on_curve, distance)`` using exact curve closest-point search."""
+    """Return ``(t, point_on_curve, distance)`` via the native-backed closest-point search."""
     if not isinstance(curve, r3.Curve):
         raise CurveInputError("SubCrv: selected object is not a curve")
     from . import nearest
@@ -294,98 +288,23 @@ def project_point_to_curve(curve, point, tolerance=None):
     return float(cp.t), tuple(float(c) for c in cp.point), float(cp.distance)
 
 
-def _closed_arc_lengths(curve, t_min, t_max, t0, t1):
-    """Return ``(direct_len, wrap_len)`` via exact arc length, or ``None`` if out of domain."""
-    if isinstance(t0, bool) or isinstance(t1, bool):
-        return None
-    try:
-        f0, f1 = float(t0), float(t1)
-    except (TypeError, ValueError):
-        return None
-    if not (math.isfinite(f0) and math.isfinite(f1)):
-        return None
-    if f0 < t_min or f0 > t_max or f1 < t_min or f1 > t_max:
-        return None
-    lo, hi = (f0, f1) if f0 <= f1 else (f1, f0)
-    from . import arclength
-
-    direct_len = float(arclength.length_of(curve, lo, hi))
-    wrap_len = (
-        float(arclength.length_of(curve, hi, t_max))
-        + float(arclength.length_of(curve, t_min, lo))
-    )
-    if not (math.isfinite(direct_len) and math.isfinite(wrap_len)):
-        return None
-    if direct_len == 0.0 and wrap_len == 0.0:
-        return None
-    return (direct_len, wrap_len)
-
-
-def trim_subcurve(
-    curve,
-    t0,
-    t1,
-    *,
-    closed=None,
-    mode=0,
-    side_t=0.0,
-    source_id=None,
-    source_name="",
-):
-    """Return a detached exact ``SubCurveSelection`` without mutating ``curve``.
-
-    # OURS: On closed curves without an explicit side hint (``mode == 0``),
-    # ``SubCrv`` selects the geometrically shorter arc between ``t0`` and ``t1``
-    # using exact arc length (``arclength.length_of``), preferring the direct
-    # interval on an exact half-length tie, and wrapping across the seam via two
-    # exact ``Curve.Trim`` segments joined in a ``PolyCurve`` when shorter.
-    """
-    if not isinstance(curve, r3.Curve):
-        raise CurveInputError("SubCrv: selected object is not a curve")
-    from . import native_subcrv
-
-    dom = curve.Domain
-    t_min, t_max = float(dom.T0), float(dom.T1)
-    is_closed = bool(curve.IsClosed) if closed is None else bool(closed)
-    arc_lengths = (
-        _closed_arc_lengths(curve, t_min, t_max, t0, t1)
-        if is_closed and mode == native_subcrv.MODE_SHORTEST
-        else None
-    )
-    try:
-        wrapped, intervals = native_subcrv.plan_interval(
-            t_min,
-            t_max,
-            t0,
-            t1,
-            closed=is_closed,
-            mode=mode,
-            side_t=side_t,
-            arc_lengths=arc_lengths,
-        )
-    except native_subcrv.SubCrvInputError as exc:
-        raise CurveInputError(str(exc)) from exc
-
+def _trim_intervals(curve, wrapped, intervals, source_id, source_name):
     pieces = []
     for a, b in intervals:
         piece = curve.Trim(float(a), float(b))
         if not isinstance(piece, r3.Curve) or not piece.IsValid:
             raise CurveInputError(f"SubCrv: could not extract exact sub-curve on [{a:g}, {b:g}]")
         pieces.append(_detached(piece))
-
     if len(pieces) == 1:
         trimmed = pieces[0]
     else:
-        joined = r3.PolyCurve()
+        trimmed = r3.PolyCurve()
         for piece in pieces:
-            if not joined.Append(piece):
+            if not trimmed.Append(piece):
                 raise CurveInputError("SubCrv: could not join wrapped sub-curve segments")
-        if not joined.IsValid:
+        if not trimmed.IsValid:
             raise CurveInputError("SubCrv: wrapped sub-curve is invalid")
-        trimmed = joined
-
-    start_pt = trimmed.PointAtStart
-    end_pt = trimmed.PointAtEnd
+    sp, ep = trimmed.PointAtStart, trimmed.PointAtEnd
     return SubCurveSelection(
         source_id=source_id,
         source_name=str(source_name or ""),
@@ -394,83 +313,53 @@ def trim_subcurve(
         intervals=tuple((float(a), float(b)) for a, b in intervals),
         wrapped=bool(wrapped),
         curve=trimmed,
-        start_point=(float(start_pt.X), float(start_pt.Y), float(start_pt.Z)),
-        end_point=(float(end_pt.X), float(end_pt.Y), float(end_pt.Z)),
+        start_point=(float(sp.X), float(sp.Y), float(sp.Z)),
+        end_point=(float(ep.X), float(ep.Y), float(ep.Z)),
     )
+
+
+def trim_subcurve(curve, t0, t1, *, closed=None, mode=0, side_t=0.0, source_id=None, source_name=""):
+    """Return a detached exact ``SubCurveSelection`` planned in Rust and trimmed via ``rhino3dm``."""
+    if not isinstance(curve, r3.Curve):
+        raise CurveInputError("SubCrv: selected object is not a curve")
+    from . import native_subcrv
+
+    try:
+        wrapped, intervals = native_subcrv.plan_curve_record(
+            curve, t0, t1, closed=closed, mode=mode, side_t=side_t,
+        )
+    except native_subcrv.SubCrvInputError as exc:
+        raise CurveInputError(str(exc)) from exc
+    return _trim_intervals(curve, wrapped, intervals, source_id, source_name)
 
 
 def extract_subcurve_from_points(
-    curve,
-    start_point,
-    end_point,
-    *,
-    tolerance=None,
-    closed=None,
-    mode=0,
-    side_t=0.0,
-    source_id=None,
-    source_name="",
+    curve, start_point, end_point, *, tolerance=None, closed=None, mode=0, side_t=0.0,
+    source_id=None, source_name="",
 ):
-    """Project ``start_point`` and ``end_point`` onto ``curve`` and extract an exact sub-curve."""
-    t0, _, _ = project_point_to_curve(curve, start_point, tolerance=tolerance)
-    t1, _, _ = project_point_to_curve(curve, end_point, tolerance=tolerance)
-    return trim_subcurve(
-        curve,
-        t0,
-        t1,
-        closed=closed,
-        mode=mode,
-        side_t=side_t,
-        source_id=source_id,
-        source_name=source_name,
-    )
+    """Project ``start_point`` and ``end_point`` and plan intervals in Rust; trim via ``rhino3dm``."""
+    if not isinstance(curve, r3.Curve):
+        raise CurveInputError("SubCrv: selected object is not a curve")
+    from . import native_subcrv
+
+    try:
+        wrapped, intervals = native_subcrv.plan_curve_record_points(
+            curve, start_point, end_point, closed=closed, mode=mode, side_t=side_t,
+        )
+    except native_subcrv.SubCrvInputError as exc:
+        raise CurveInputError(str(exc)) from exc
+    return _trim_intervals(curve, wrapped, intervals, source_id, source_name)
 
 
-def sample_subcurve_preview(
-    curve,
-    t0,
-    t1,
-    *,
-    samples=48,
-    closed=None,
-    mode=0,
-    side_t=0.0,
-):
-    """Display-only polyline samples for a live ``SubCrv`` span between ``t0`` and ``t1``."""
+def sample_subcurve_preview(curve, t0, t1, *, samples=48, closed=None, mode=0, side_t=0.0):
+    """Display-only polyline samples for a live ``SubCrv`` span, planned and evaluated in Rust."""
     if not isinstance(curve, r3.Curve):
         return []
     from . import native_subcrv
 
-    dom = curve.Domain
-    t_min, t_max = float(dom.T0), float(dom.T1)
-    is_closed = bool(curve.IsClosed) if closed is None else bool(closed)
-    arc_lengths = (
-        _closed_arc_lengths(curve, t_min, t_max, t0, t1)
-        if is_closed and mode == native_subcrv.MODE_SHORTEST
-        else None
-    )
     try:
-        _, intervals = native_subcrv.plan_interval(
-            t_min,
-            t_max,
-            t0,
-            t1,
-            closed=is_closed,
-            mode=mode,
-            side_t=side_t,
-            arc_lengths=arc_lengths,
+        return native_subcrv.sample_curve_preview(
+            curve, t0, t1, samples=samples, closed=closed, mode=mode, side_t=side_t,
         )
     except (native_subcrv.SubCrvInputError, native_subcrv.NativeSubCrvError):
         return []
-
-    total_span = sum(b - a for a, b in intervals)
-    if total_span <= 0.0:
-        return []
-    points = []
-    for idx, (a, b) in enumerate(intervals):
-        n = max(4, int(round(samples * (b - a) / total_span)))
-        start_i = 0 if idx == 0 else 1
-        for i in range(start_i, n + 1):
-            t = a + (b - a) * (i / n)
-            points.append(_curve_point_xyz(curve, t))
-    return points

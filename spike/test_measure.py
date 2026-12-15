@@ -168,10 +168,15 @@ if have_occt:
     bu = bridge.boolean_brep(bridge.make_box((0, 0, 0), (10, 10, 0), 10),
                              bridge.make_cylinder((10, 5, 0), 3, 10), "UNION")
     check(kernel.master_of(bu) is not None, "premise: the union has an analytic master")
-    proxy_v = analysis.solid_volume(bu, 1, 1)
-    check(abs(proxy_v - V_BU) / V_BU > 1e-5,
-          f"premise: the PROXY really is wrong ({proxy_v!r} vs {V_BU!r}) -- otherwise "
-          f"this test could not tell master from proxy")
+    # #567: quadrature now REFUSES the proxy's trimmed faces by name -- stronger than a
+    # wrong number; either way the proxy cannot pass for the master.
+    try:
+        proxy_v = analysis.solid_volume(bu, 1, 1)
+    except analysis.TrimmedFaceError:
+        proxy_v = None
+    check(proxy_v is None or abs(proxy_v - V_BU) / V_BU > 1e-5,
+          f"premise: the PROXY really is wrong or refused ({proxy_v!r} vs {V_BU!r}) -- "
+          f"otherwise this test could not tell master from proxy")
     mp = exact_mass(bu, solid=True)
     check(mp is not None and abs(mp["volume"] - V_BU) / V_BU < 1e-9,
           f"exact volume == 1000+45pi to 1e-9 relative "
