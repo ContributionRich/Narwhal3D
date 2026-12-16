@@ -162,6 +162,50 @@ pub fn plan_revolve_tangent_merges(
         .collect())
 }
 
+/// Keep an edge at every merge-planned join that lies ON the revolve axis.
+///
+/// A profile joint on the axis becomes a pole of the revolved surface. Merging the
+/// two segments there puts that singularity INSIDE one face, which OCCT refuses
+/// ("the OCCT operation failed", BH-0010, MEASURED); revolved per segment, each
+/// face ends at the pole as a degenerate edge, which it accepts. Returns `None`
+/// for a degenerate axis or non-finite input.
+pub fn clear_revolve_pole_merges(
+    merge: &mut [bool],
+    join_points: &[[f64; 3]],
+    axis_p1: [f64; 3],
+    axis_p2: [f64; 3],
+    tolerance: f64,
+) -> Option<()> {
+    if merge.len() != join_points.len() || !tolerance.is_finite() || tolerance < 0.0 {
+        return None;
+    }
+    let d = [
+        axis_p2[0] - axis_p1[0],
+        axis_p2[1] - axis_p1[1],
+        axis_p2[2] - axis_p1[2],
+    ];
+    let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+    if !len.is_finite() || len <= MIN_TANGENT_NORM || !axis_p1.iter().all(|v| v.is_finite()) {
+        return None;
+    }
+    let u = [d[0] / len, d[1] / len, d[2] / len];
+    for (flag, p) in merge.iter_mut().zip(join_points) {
+        if !p.iter().all(|v| v.is_finite()) {
+            return None;
+        }
+        let w = [p[0] - axis_p1[0], p[1] - axis_p1[1], p[2] - axis_p1[2]];
+        let c = [
+            w[1] * u[2] - w[2] * u[1],
+            w[2] * u[0] - w[0] * u[2],
+            w[0] * u[1] - w[1] * u[0],
+        ];
+        if (c[0] * c[0] + c[1] * c[1] + c[2] * c[2]).sqrt() <= tolerance {
+            *flag = false;
+        }
+    }
+    Some(())
+}
+
 /// Normalize and validate `Revolve` start, end, and revolution sweep angles.
 pub fn resolve_revolve_angles(
     full_circle: bool,
@@ -401,6 +445,72 @@ pub unsafe extern "C" fn narwhal_pure_core_revolve_plan_tangent_merges(
     OK
 }
 
+/// C ABI wrapper for [`clear_revolve_pole_merges`].
+///
+/// `join_points` holds `join_count * 3` doubles, `axis` holds 6 (p1 then p2) and
+/// `merge_inout` holds `join_count` flags (0/1) that are cleared in place at
+/// joins on the axis. Returns `0` on success, `2` for a degenerate axis,
+/// non-finite input or a negative tolerance (nothing written), `-1` for
+/// malformed buffers or flags (nothing written).
+///
+/// # Safety
+/// The three buffers must be readable for the stated lengths, `merge_inout`
+/// writable, and `merge_inout` must not overlap the others.
+#[cfg_attr(feature = "c-abi", no_mangle)]
+pub unsafe extern "C" fn narwhal_pure_core_revolve_clear_pole_merges(
+    join_points: *const f64,
+    join_count: usize,
+    axis: *const f64,
+    tolerance: f64,
+    merge_inout: *mut u8,
+) -> i32 {
+    if join_count > MAX_REVOLVE_JOINS {
+        return ERR_INVALID;
+    }
+    let Some(point_floats) = join_count.checked_mul(3) else {
+        return ERR_INVALID;
+    };
+    let Some(raw_points) = (unsafe { checked_slice(join_points, point_floats) }) else {
+        return ERR_INVALID;
+    };
+    let Some(raw_axis) = (unsafe { checked_slice(axis, 6) }) else {
+        return ERR_INVALID;
+    };
+    if !raw_span_is_valid(merge_inout.cast_const(), join_count)
+        || ranges_overlap(
+            join_points,
+            point_floats,
+            merge_inout.cast_const(),
+            join_count,
+        )
+        || ranges_overlap(axis, 6, merge_inout.cast_const(), join_count)
+    {
+        return ERR_INVALID;
+    }
+    let Some(raw_flags) = (unsafe { checked_slice(merge_inout.cast_const(), join_count) }) else {
+        return ERR_INVALID;
+    };
+    if raw_flags.iter().any(|&f| f > 1) {
+        return ERR_INVALID;
+    }
+    let mut flags: Vec<bool> = raw_flags.iter().map(|&f| f == 1).collect();
+    let points: Vec<[f64; 3]> = raw_points
+        .chunks_exact(3)
+        .map(|c| [c[0], c[1], c[2]])
+        .collect();
+    let p1 = [raw_axis[0], raw_axis[1], raw_axis[2]];
+    let p2 = [raw_axis[3], raw_axis[4], raw_axis[5]];
+    if clear_revolve_pole_merges(&mut flags, &points, p1, p2, tolerance).is_none() {
+        return ERR_BAD_ANGLE;
+    }
+    for (idx, flag) in flags.iter().enumerate() {
+        unsafe {
+            merge_inout.add(idx).write(u8::from(*flag));
+        }
+    }
+    OK
+}
+
 // Allow direct uninitialized-buffer verification via `MaybeUninit`.
 #[allow(dead_code)]
 fn _maybe_uninit_marker(_: MaybeUninit<f64>) {}
@@ -462,6 +572,47 @@ mod tests {
         assert!(!is_tangent_join([0.0, 0.0, 0.0], [0.0, 0.0, 1.0], tol));
         assert!(!is_tangent_join([f64::NAN, 0.0, 1.0], [0.0, 0.0, 1.0], tol));
         assert!(!is_tangent_join([0.0, 0.0, 1.0], [0.0, 0.0, 1.0], -0.1));
+    }
+
+    #[test]
+    fn clear_pole_merges_keeps_an_edge_only_at_joins_on_the_axis() {
+        // Axis = world Y through the origin; join 0 on it, join 1 off it.
+        let mut merge = vec![true, true];
+        let pts = [[0.0, 1.0, 0.0], [-2.0, 1.0, 0.0]];
+        clear_revolve_pole_merges(&mut merge, &pts, [0.0; 3], [0.0, 1.0, 0.0], 1e-7).unwrap();
+        assert_eq!(merge, vec![false, true]);
+        let mut kept = vec![false, true];
+        clear_revolve_pole_merges(&mut kept, &pts, [5.0, 0.0, 0.0], [5.0, 1.0, 0.0], 1e-7).unwrap();
+        assert_eq!(kept, vec![false, true]);
+        assert!(clear_revolve_pole_merges(&mut merge, &pts, [0.0; 3], [0.0; 3], 1e-7).is_none());
+        assert!(
+            clear_revolve_pole_merges(&mut merge, &pts[..1], [0.0; 3], [0.0, 1.0, 0.0], 1e-7)
+                .is_none()
+        );
+        let mut flags = [1u8, 1u8];
+        let flat = [0.0, 1.0, 0.0, -2.0, 1.0, 0.0];
+        let axis = [0.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+        let rc = unsafe {
+            narwhal_pure_core_revolve_clear_pole_merges(
+                flat.as_ptr(),
+                2,
+                axis.as_ptr(),
+                1e-7,
+                flags.as_mut_ptr(),
+            )
+        };
+        assert_eq!((rc, flags), (OK, [0, 1]));
+        let mut bad = [2u8, 1u8];
+        let rc = unsafe {
+            narwhal_pure_core_revolve_clear_pole_merges(
+                flat.as_ptr(),
+                2,
+                axis.as_ptr(),
+                1e-7,
+                bad.as_mut_ptr(),
+            )
+        };
+        assert_eq!((rc, bad), (ERR_INVALID, [2, 1]));
     }
 
     #[test]
