@@ -471,7 +471,9 @@ fn native_fixture(root: &Path) -> Value {
     let package = crate::windows_assemble::compact_package_record(&compact).unwrap();
     put(
         &observer.with_file_name("build.json"),
-        json!({"compact": compact, "compact_package": package}).to_string().as_bytes(),
+        json!({"compact": compact, "compact_package": package})
+            .to_string()
+            .as_bytes(),
     );
     records["document-observer"] =
         json!({"sha256": sha256_file(&observer).unwrap(), "qualification": "fixture"});
@@ -1446,10 +1448,19 @@ fn observer_fixture(root: &Path) -> (PathBuf, PathBuf, Value) {
         put(&source.join(path), path.as_bytes());
     }
     put(&source.join("native/application_core/src/lib.rs"), b"core");
-    put(&source.join("native/command_core/src/lib.rs"), b"mod engine; // was: mod gone;\n");
+    put(
+        &source.join("native/command_core/src/lib.rs"),
+        b"mod engine; // was: mod gone;\n",
+    );
     put(&source.join("native/command_core/src/engine.rs"), b"engine");
-    put(&source.join("native/pure_core/src/lib.rs"), b"pub(crate) mod nested;\n");
-    put(&source.join("native/pure_core/src/nested/mod.rs"), b"#[cfg(test)]\n#[path = \"deep.rs\"]\nmod deep;\n");
+    put(
+        &source.join("native/pure_core/src/lib.rs"),
+        b"pub(crate) mod nested;\n",
+    );
+    put(
+        &source.join("native/pure_core/src/nested/mod.rs"),
+        b"#[cfg(test)]\n#[path = \"deep.rs\"]\nmod deep;\n",
+    );
     put(&source.join("native/pure_core/src/nested/deep.rs"), b"deep");
     // An untracked stray file that no module declares is not compiled.
     put(&source.join("native/pure_core/src/stray.rs"), b"stray");
@@ -1542,13 +1553,25 @@ fn linux_observer_admits_only_exact_lifetime_and_compact_proofs() {
     assert!(err(validate_observer(&source, &native, PLATFORM, None, None)).contains("compact"));
     put(&source.join("native/pure_core/src/nested/deep.rs"), b"deep");
     // A stray file never changes the closure; editing it is still admitted.
-    put(&source.join("native/pure_core/src/stray.rs"), b"edited stray");
-    put(&source.join("native/command_core/src/other.rs"), b"another stray");
+    put(
+        &source.join("native/pure_core/src/stray.rs"),
+        b"edited stray",
+    );
+    put(
+        &source.join("native/command_core/src/other.rs"),
+        b"another stray",
+    );
     validate_observer(&source, &native, PLATFORM, None, None).unwrap();
     // Declaring it edits a compiled (hashed) file and is refused.
-    put(&source.join("native/command_core/src/lib.rs"), b"mod engine;\nmod other;\n");
+    put(
+        &source.join("native/command_core/src/lib.rs"),
+        b"mod engine;\nmod other;\n",
+    );
     assert!(err(validate_observer(&source, &native, PLATFORM, None, None)).contains("compact"));
-    put(&source.join("native/command_core/src/lib.rs"), b"mod engine; // was: mod gone;\n");
+    put(
+        &source.join("native/command_core/src/lib.rs"),
+        b"mod engine; // was: mod gone;\n",
+    );
     validate_observer(&source, &native, PLATFORM, None, None).unwrap();
     let mut extra = record.clone();
     extra["compact"]["sources"]["unreviewed.rs"] = json!("0");
@@ -1591,11 +1614,17 @@ fn packaged_compact(root: &Path) -> (PathBuf, PathBuf, Value) {
         .map(String::from),
     );
     for path in paths {
-        sources.insert(path.clone(), json!(sha256_file(&source.join(&path)).unwrap()));
+        sources.insert(
+            path.clone(),
+            json!(sha256_file(&source.join(&path)).unwrap()),
+        );
     }
     record["compact"] = json!({"version": 1, "resource_contract": "explicit-opt-in-cooperative-sdk-v1",
         "observer_sha256": sha(b"observer"), "core_sha256": sha(b"core library"), "sources": sources});
-    put(&native.join("document-observer/build.json"), record.to_string().as_bytes());
+    put(
+        &native.join("document-observer/build.json"),
+        record.to_string().as_bytes(),
+    );
     let app = root.join("app");
     // The package carries the Python glue and the core, never native/ sources.
     for path in crate::windows_assemble::OBSERVER_COMPACT_SOURCES {
@@ -1619,21 +1648,35 @@ fn repo_compact_closure_is_the_declared_module_tree_of_this_checkout() {
     let root = root.canonicalize().unwrap();
     let closure = crate::windows_assemble::compact_closure(&root).unwrap();
     let tracked = std::process::Command::new("git")
-        .args(["-C", &root.to_string_lossy(), "ls-files", "--",
-               "native/application_core/src/*.rs", "native/command_core/src/*.rs",
-               "native/pure_core/src/*.rs"])
+        .args([
+            "-C",
+            &root.to_string_lossy(),
+            "ls-files",
+            "--",
+            "native/application_core/src/*.rs",
+            "native/command_core/src/*.rs",
+            "native/pure_core/src/*.rs",
+        ])
         .output()
         .unwrap();
     let mut expected: Vec<String> = crate::windows_assemble::OBSERVER_COMPACT_SOURCES
         .iter()
         .map(|s| s.to_string())
-        .chain(String::from_utf8(tracked.stdout).unwrap().lines().map(String::from))
+        .chain(
+            String::from_utf8(tracked.stdout)
+                .unwrap()
+                .lines()
+                .map(String::from),
+        )
         .collect();
     let mut got = closure.clone();
     expected.sort();
     got.sort();
     assert!(got.len() > 150, "{}", got.len());
-    assert_eq!(got, expected, "every tracked core source is a declared module");
+    assert_eq!(
+        got, expected,
+        "every tracked core source is a declared module"
+    );
 }
 
 #[test]
@@ -1646,7 +1689,10 @@ fn packaged_compact_proof_binds_shipped_binaries_without_sources() {
     let shipped = app.join("narwhal3d/native/document-observer/build.json");
     let refused = |what: &str| {
         let message = err(verify_compact_package(&app, &core));
-        assert!(message.contains("package-qualified compact"), "{what}: {message}");
+        assert!(
+            message.contains("package-qualified compact"),
+            "{what}: {message}"
+        );
     };
     // One changed byte in either shipped binary.
     for binary in [&observer, &core] {
@@ -1688,7 +1734,8 @@ fn packaged_compact_proof_binds_shipped_binaries_without_sources() {
         .as_object_mut()
         .unwrap()
         .remove("native/application_core/Cargo.lock");
-    other["compact_package"] = crate::windows_assemble::compact_package_record(&other["compact"]).unwrap();
+    other["compact_package"] =
+        crate::windows_assemble::compact_package_record(&other["compact"]).unwrap();
     put(&shipped, other.to_string().as_bytes());
     refused("incomplete source map");
     let mut other = receipt.clone();
