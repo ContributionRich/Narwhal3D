@@ -95,14 +95,6 @@ def _exact_or_none(out, require_airtight=True):
 # FilletEdge / ChamferEdge
 # ---------------------------------------------------------------------------
 
-def _bevel_revision(ctx):
-    model = getattr(ctx, "model", None)
-    fn = getattr(model, "object_registry_revision", None)
-    if callable(fn):
-        return int(fn()["revision"])
-    return int(getattr(model, "_next_id", 1))
-
-
 def _bevel_cplane(cmd, ctx):
     fn = getattr(cmd, "_active_cplane", None)
     if callable(fn):
@@ -193,7 +185,7 @@ class _EdgeBevelCmd(Command):
     def _session(self, ctx):
         if self._native is None:
             self._native = native_command.Session(
-                self._native_command_id, _bevel_revision(ctx),
+                self._native_command_id, commands._registry_revision(ctx),
                 _bevel_cplane(self, ctx), _bevel_unit(),
             )
             self._sync()
@@ -216,7 +208,7 @@ class _EdgeBevelCmd(Command):
                 del known[edge]
 
     def _feed_native(self, ctx, kind, text="", selection=(), point=(0.0, 0.0, 0.0)):
-        reply = self._session(ctx).feed(kind, text, _bevel_revision(ctx), _bevel_cplane(self, ctx),
+        reply = self._session(ctx).feed(kind, text, commands._registry_revision(ctx), _bevel_cplane(self, ctx),
                                         _bevel_unit(), selection, point)
         self._sync()
         return reply
@@ -874,13 +866,13 @@ class _EdgeBevelCmd(Command):
         session = self._native
 
         def fail(reason):
-            return session.resolve(reply, native_command.FAILED_OUTCOME, _bevel_revision(ctx),
-                                   reason).message, True
+            return session.resolve(reply, native_command.FAILED_OUTCOME,
+                                   reply.effect_revision, reason).message, True
 
         try:
             if reply.effect_kind != self._native_effect:
                 raise native_command.CommandError(f"unexpected effect {reply.effect_kind}")
-            session.claim(reply, _bevel_revision(ctx))
+            session.claim(reply, commands._registry_revision(ctx))
             (owner,), (head, *rows) = session.effect_names(reply), session.effect_points(reply)
             flags, edges = int(head[1]), tuple((int(e), r0, r1) for e, r0, r1 in rows)
             if owner != self._owner_name or not self._owner_is_current(ctx):
@@ -911,7 +903,7 @@ class _EdgeBevelCmd(Command):
                     layer = commands._layer_index_of(ctx, owner)
                     _, display = ctx.add_geometry(out, self.past, layer)
                 done = session.resolve(
-                    reply, native_command.APPLIED, _bevel_revision(ctx), display,
+                    reply, native_command.APPLIED, commands._published_revision(ctx), display,
                 )
                 if has_undo:
                     ctx.end_undo()

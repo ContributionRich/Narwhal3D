@@ -10,6 +10,7 @@ Covers:
 """
 from __future__ import annotations
 
+import ast
 import ctypes
 import importlib.util
 import math
@@ -297,6 +298,12 @@ def _load_isolated_solid_commands():
     commands_stub._remove_object_from_scene = lambda ob: None
     commands_stub._document_tolerance = lambda ctx: 0.001
     commands_stub.parse_number = lambda raw: float(raw)
+    # The real revision helpers: APPLIED must report a revision the registry observed.
+    commands_stub.native_document_adapter = types.SimpleNamespace(configured=lambda: False)
+    source = ast.parse((ROOT / "narwhal3d" / "commands.py").read_text(encoding="utf-8"))
+    source.body = [node for node in source.body if isinstance(node, ast.FunctionDef)
+                   and node.name in ("_registry_revision", "_published_revision")]
+    exec(compile(source, "commands.py", "exec"), commands_stub.__dict__)
 
     kernel_stub = types.ModuleType("narwhal3d.kernel")
     kernel_stub.KernelError = ValueError
@@ -422,6 +429,15 @@ class _FakeModel:
         )
         self._objects = {}
         self._next_id = 1
+        self._observed, self._revision = {}, 1
+
+    def snapshot(self):
+        """Like the real registry, the revision advances only when a change is observed."""
+        if self._observed != self._objects:
+            self._observed, self._revision = dict(self._objects), self._revision + 1
+
+    def object_registry_revision(self):
+        return {"revision": self._revision}
 
     def add(self, name, geom, oid=None):
         if oid is None:
@@ -825,8 +841,6 @@ def _load_isolated_curve_fillet_commands():
     from ``narwhal3d/commands.py`` backed by the real ``narwhal_pure_core`` DLL and a lightweight
     in-memory ``rhino3dm`` geometry stub (runs identically with or without ``rhino3dm``).
     """
-    import ast
-
     pkg = sys.modules["narwhal3d"]
     mod_names = ["rhino3dm", "narwhal3d.options", "narwhal3d.fillet", "narwhal3d.intersect"]
     saved_modules = {name: sys.modules.get(name) for name in mod_names}

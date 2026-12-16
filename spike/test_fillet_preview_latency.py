@@ -115,12 +115,14 @@ class DragTests(unittest.TestCase):
         self.unchanged()
 
     def test_motion_is_kernel_free_timer_builds_sections_only_for_both_preview_modes(self):
-        self.start()
-        with patch.object(self.cmd, '_refresh_candidate', wraps=self.cmd._refresh_candidate) as full, \
-             patch.object(self.cmd, '_refresh_sections', wraps=self.cmd._refresh_sections) as sections, \
-             patch.object(bridge, '_proxy_from_occt', wraps=bridge._proxy_from_occt) as proxy:
-            for preview, x in ((False, 120), (True, 130)):
-                self.cmd.opt['Preview'] = preview
+        # The native session owns Preview, so the option is typed, never poked into the mirror.
+        for preview, x in (('No', 120), ('Yes', 130)):
+            self.cmd.feed(f'Preview={preview}', self.ctx)
+            self.assertEqual(self.cmd.opt['Preview'], preview == 'Yes')
+            self.start()
+            with patch.object(self.cmd, '_refresh_candidate', wraps=self.cmd._refresh_candidate) as full, \
+                 patch.object(self.cmd, '_refresh_sections', wraps=self.cmd._refresh_sections) as sections, \
+                 patch.object(bridge, '_proxy_from_occt', wraps=bridge._proxy_from_occt) as proxy:
                 previous = sections.call_count
                 self.move(x)
                 self.assertEqual(sections.call_count, previous, 'kernel on mouse motion')
@@ -131,6 +133,7 @@ class DragTests(unittest.TestCase):
                 self.assert_live(.5 + (x - 100) / 100)
                 self.assertEqual(full.call_count, 0, 'full candidate built during motion')
                 self.assertEqual(proxy.call_count, 0, 'proxy built during motion')
+            self.event('ESC')
         self.assertTrue(self.redraws)
 
     def test_burst_coalesces_and_trailing_value_runs_without_more_mouse_events(self):
@@ -335,7 +338,7 @@ class DragTests(unittest.TestCase):
         self.cmd, self.ctx, self.handle = fixture(chamfer=True)
         self.state.active_command, self.state.ctx = self.cmd, self.ctx
         self.original = self.ctx.model.file.Encode()
-        self.cmd.opt['Preview'] = True
+        self.cmd.feed('Preview=Yes', self.ctx)
         self.start()
         self.move(120)
         self.timers.tick()
