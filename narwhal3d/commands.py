@@ -9200,15 +9200,9 @@ class OffsetSrfCmd(Command):
                     if len(solids) == 2:
                         out = bridge.boolean_occt(solids[0], solids[1], "UNION")
                         if out is None:
-                            reason = (
-                                bridge.last_occt_decline()
-                                if hasattr(bridge, "last_occt_decline")
-                                else None
-                            )
                             raise ValueError(
-                                f"could not unite both offset sides into one solid: "
-                                f"{reason or 'exact boolean union failed'}"
-                            )
+                                "could not unite both offset sides into one solid: "
+                                f"{bridge.last_occt_decline() or 'exact boolean union failed'}")
                     else:
                         out = solids[0]
                 except ValueError as e:
