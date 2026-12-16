@@ -9585,6 +9585,22 @@ def _command_hover(cmd, mouse_x, mouse_y, alt=False, shift=False):
 _last_hover = [None]
 
 
+def _inspect_hover(cmd, mouse_x, mouse_y):
+    """`Dir`'s single-object inspection: the cursor's point ON the inspected object
+    (`object_pick_location`, a location only) becomes the preview cursor, and the command
+    draws the direction there. True while such a command is hovering."""
+    getter = getattr(cmd, "inspect_target", None)
+    name = getter() if callable(getter) else None
+    if not name:
+        return False
+    area, sp, region = _view3d_under_mouse(mouse_x, mouse_y)
+    pt = (object_pick_location(area, sp, region, mouse_x - region.x, mouse_y - region.y, name)
+          if region is not None else None)
+    if set_preview_cursor(pt, _pane_key(area) if (area and pt is not None) else None):
+        _tag_redraw_viewports()
+    return True
+
+
 def _wants_point(cmd) -> bool:
     """True if a viewport CLICK can answer the command's current prompt.
 
@@ -10537,6 +10553,8 @@ class NARWHAL_OT_command_input(Operator):
             if cmd is not None and _wants_point(cmd):
                 _command_hover(cmd, event.mouse_x, event.mouse_y, alt=event.alt,
                                shift=event.shift)
+            elif _inspect_hover(cmd, event.mouse_x, event.mouse_y):
+                pass
             else:
                 if clear_active_snap():
                     _tag_redraw_viewports()
@@ -23814,9 +23832,6 @@ def _gumball_flush(st):
     from mathutils import Matrix
     if d["acc"] == Matrix.Identity(4):
         return False
-    before = _doc_key()
-    listeners = list(bridge.DISPLAY_CHANGE_LISTENERS)
-    bridge.DISPLAY_CHANGE_LISTENERS[:] = []
     commit_xform = _r3_from_mm(d["acc"])
     mode = st.get("mode") or st.get("kind")
     if mode == gumball.ROTATE and st.get("axis_dir") and st.get("origin"):
@@ -23836,6 +23851,13 @@ def _gumball_flush(st):
     elif mode == gumball.SCALE_3D and st.get("origin"):
         commit_xform = bridge.scale_3d_xform(
             st.get("total", 1.0), st["origin"])
+    if bool(getattr(commit_xform, "IsIdentity", False)):
+        # The float32 preview drifted off identity, but the canonical commit (rotate by
+        # 0, scale by 1) changes nothing: no document change, no Undo, no refusal text.
+        return False
+    before = _doc_key()
+    listeners = list(bridge.DISPLAY_CHANGE_LISTENERS)
+    bridge.DISPLAY_CHANGE_LISTENERS[:] = []
     try:
         applied = commands.apply_transform(app_state.ctx, commit_xform)
         if applied == [] and d["selected_names"]:

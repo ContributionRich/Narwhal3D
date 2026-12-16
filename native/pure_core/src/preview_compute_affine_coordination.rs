@@ -204,6 +204,157 @@ pub fn is_similarity_affine16(m: &[f64; 16]) -> Result<bool, i32> {
     Ok(true)
 }
 
+/// Status of [`narwhal_pure_core_affine_planar_similarity_v1`] when the map is not
+/// a non-degenerate similarity on the plane. Output buffer is left untouched.
+pub const STATUS_NOT_PLANAR_SIMILARITY: i32 = 2;
+
+fn dot3(a: &[f64; 3], b: &[f64; 3]) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn cross3(a: &[f64; 3], b: &[f64; 3]) -> [f64; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+fn linear_apply(m: &[f64; 16], v: &[f64; 3]) -> [f64; 3] {
+    [
+        m[0] * v[0] + m[1] * v[1] + m[2] * v[2],
+        m[4] * v[0] + m[5] * v[1] + m[6] * v[2],
+        m[8] * v[0] + m[9] * v[1] + m[10] * v[2],
+    ]
+}
+
+/// The similarity that equals the affine map `m` on every point of the plane through
+/// `origin` with normal `normal`, or `Ok(None)` when `m` restricted to that plane is not a
+/// non-degenerate similarity (or `m` itself is singular).
+///
+/// Geometry lying wholly in that plane is moved by the returned matrix to EXACTLY the
+/// points `m` would give it, so a planar object scaled along its own normal (or scaled
+/// uniformly within its plane) follows the rigid/similarity transform path instead of a
+/// general `gp_GTrsf` rebuild. The out-of-plane direction maps to
+/// `sign(det m) * (m u x m v) / s`, so the oriented surface normal also matches `m`'s.
+///
+/// `Err(STATUS_INVALID_INPUT)` for a non-finite or non-affine matrix, a non-finite plane,
+/// or a zero normal.
+pub fn planar_similarity_affine16(
+    m: &[f64; 16],
+    origin: &[f64; 3],
+    normal: &[f64; 3],
+) -> Result<Option<[f64; 16]>, i32> {
+    validate_affine16(m)?;
+    if !origin.iter().chain(normal.iter()).all(|v| v.is_finite()) {
+        return Err(STATUS_INVALID_INPUT);
+    }
+    let len = dot3(normal, normal).sqrt();
+    if !(len.is_finite() && len > 0.0) {
+        return Err(STATUS_INVALID_INPUT);
+    }
+    let n = [normal[0] / len, normal[1] / len, normal[2] / len];
+    // any unit vector perpendicular to n, then v = n x u completes a right-handed frame
+    let seed = if n[0].abs() <= n[1].abs() && n[0].abs() <= n[2].abs() {
+        [1.0, 0.0, 0.0]
+    } else if n[1].abs() <= n[2].abs() {
+        [0.0, 1.0, 0.0]
+    } else {
+        [0.0, 0.0, 1.0]
+    };
+    let u0 = cross3(&n, &seed);
+    let ul = dot3(&u0, &u0).sqrt();
+    let u = [u0[0] / ul, u0[1] / ul, u0[2] / ul];
+    let v = cross3(&n, &u);
+
+    let a = linear_apply(m, &u);
+    let b = linear_apply(m, &v);
+    let aa = dot3(&a, &a);
+    let bb = dot3(&b, &b);
+    let s2 = 0.5 * (aa + bb);
+    if !(s2.is_finite() && s2 > 0.0) {
+        return Ok(None);
+    }
+    let tol = SIMILARITY_REL_TOL * s2;
+    if (aa - s2).abs() > tol || (bb - s2).abs() > tol || dot3(&a, &b).abs() > tol {
+        return Ok(None);
+    }
+    let det = m[0] * (m[5] * m[10] - m[6] * m[9]) - m[1] * (m[4] * m[10] - m[6] * m[8])
+        + m[2] * (m[4] * m[9] - m[5] * m[8]);
+    // a map that collapses the normal direction has no defined face orientation
+    if !det.is_finite() || det.abs() <= SIMILARITY_REL_TOL * s2 * s2.sqrt() {
+        return Ok(None);
+    }
+    let s = s2.sqrt();
+    let ab = cross3(&a, &b);
+    let sign = if det < 0.0 { -1.0 } else { 1.0 };
+    let w = [sign * ab[0] / s, sign * ab[1] / s, sign * ab[2] / s];
+
+    // linear part L = [a b w] [u v n]^T  (L u = a, L v = b, L n = w)
+    let mut out = [0.0_f64; 16];
+    for r in 0..3 {
+        for c in 0..3 {
+            out[r * 4 + c] = a[r] * u[c] + b[r] * v[c] + w[r] * n[c];
+        }
+    }
+    // translation so that out(origin) == m(origin)
+    let mo = linear_apply(m, origin);
+    let lo = linear_apply(&out, origin);
+    for r in 0..3 {
+        out[r * 4 + 3] = mo[r] + m[r * 4 + 3] - lo[r];
+    }
+    out[15] = 1.0;
+    if !all_finite_16(&out) {
+        return Err(STATUS_INVALID_INPUT);
+    }
+    Ok(Some(out))
+}
+
+/// The similarity equal to `mat16` on the plane `plane6 = [origin xyz, normal xyz]`,
+/// across the C ABI (see [`planar_similarity_affine16`]).
+///
+/// Status: `0` wrote `out16`; `2` (`STATUS_NOT_PLANAR_SIMILARITY`) not a similarity on
+/// the plane; `-1` bad pointer; `-2` invalid input. `out16` is untouched unless `0`.
+///
+/// # Safety
+/// `mat16` must reference 16 and `plane6` 6 initialized `f64` values; `out16` must
+/// reference 16 writable `f64` slots disjoint from both inputs.
+#[cfg_attr(feature = "c-abi", no_mangle)]
+pub unsafe extern "C" fn narwhal_pure_core_affine_planar_similarity_v1(
+    mat16: *const f64,
+    plane6: *const f64,
+    out16: *mut f64,
+) -> i32 {
+    if mat16.is_null() || plane6.is_null() || out16.is_null() {
+        return STATUS_INVALID_POINTER;
+    }
+    let Some(mat_slice) = (unsafe { checked_slice(mat16, 16) }) else {
+        return STATUS_INVALID_POINTER;
+    };
+    let Some(plane_slice) = (unsafe { checked_slice(plane6, 6) }) else {
+        return STATUS_INVALID_POINTER;
+    };
+    if !raw_span_is_valid(out16.cast_const(), 16)
+        || ranges_overlap(mat16, 16, out16.cast_const(), 16)
+        || ranges_overlap(plane6, 6, out16.cast_const(), 16)
+    {
+        return STATUS_INVALID_POINTER;
+    }
+    let Ok(mat) = <[f64; 16]>::try_from(mat_slice) else {
+        return STATUS_INVALID_POINTER;
+    };
+    let origin = [plane_slice[0], plane_slice[1], plane_slice[2]];
+    let normal = [plane_slice[3], plane_slice[4], plane_slice[5]];
+    match planar_similarity_affine16(&mat, &origin, &normal) {
+        Ok(Some(out)) => {
+            unsafe { ptr::copy_nonoverlapping(out.as_ptr(), out16, 16) };
+            STATUS_OK
+        }
+        Ok(None) => STATUS_NOT_PLANAR_SIMILARITY,
+        Err(code) => code,
+    }
+}
+
 /// Invert a row-major affine 4x4 matrix across the C ABI.
 ///
 /// Status codes:

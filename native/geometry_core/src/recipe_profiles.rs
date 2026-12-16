@@ -28,6 +28,13 @@ extern "C" {
         count: *mut usize,
         edges: *mut u64,
     ) -> i32;
+    fn narwhal_occt_adapter_replay_shape_section(
+        context: *mut c_void,
+        values: *mut f64,
+        capacity: usize,
+        count: *mut usize,
+        curves: *mut u64,
+    ) -> i32;
     fn narwhal_occt_adapter_replay_wire_circle(context: *mut c_void, v: *const f64) -> i32;
     fn narwhal_occt_adapter_replay_wire_arc(context: *mut c_void, v: *const f64) -> i32;
     fn narwhal_occt_adapter_replay_wire_polygon(
@@ -717,6 +724,153 @@ pub unsafe extern "C" fn narwhal_geometry_core_curve_section_v1(
     .unwrap_or(crate::ERROR_UNEXPECTED_FAILURE)
 }
 
+/// The adapter's flat section record, back to `occt_backend._edge_recipe`'s exact dicts.
+fn section_curves(values: &[f64], expected: u64) -> Result<Vec<Value>, Refusal> {
+    let broken = || Refusal {
+        code: crate::ERROR_UNEXPECTED_FAILURE,
+        detail: "the native surface section returned a malformed curve record".into(),
+    };
+    let xyz = |v: &[f64]| Value::from(vec![v[0], v[1], v[2]]);
+    let mut curves = Vec::new();
+    let mut at = 0usize;
+    while at < values.len() {
+        let rest = &values[at..];
+        let curve = match rest[0] as i64 {
+            1 if rest.len() >= 7 => {
+                at += 7;
+                serde_json::json!({"ctype": "line", "a": xyz(&rest[1..4]), "b": xyz(&rest[4..7])})
+            }
+            2 if rest.len() >= 13 => {
+                at += 13;
+                serde_json::json!({"ctype": "arc", "center": xyz(&rest[1..4]),
+                    "normal": xyz(&rest[4..7]), "xaxis": xyz(&rest[7..10]),
+                    "radius": rest[10], "start": rest[11], "end": rest[12]})
+            }
+            3 if rest.len() >= 4 => {
+                let (degree, poles, knots) = (rest[1] as usize, rest[2] as usize, rest[3] as usize);
+                let size = 4 + 4 * poles + knots;
+                if rest.len() < size {
+                    return Err(broken());
+                }
+                let body = &rest[4..size];
+                at += size;
+                serde_json::json!({"ctype": "nurbs", "degree": degree,
+                    "poles": body[..3 * poles].chunks(3).map(xyz).collect::<Vec<_>>(),
+                    "weights": body[3 * poles..4 * poles].to_vec(),
+                    "knots": body[4 * poles..].to_vec(), "periodic": false})
+            }
+            _ => return Err(broken()),
+        };
+        curves.push(curve);
+    }
+    if curves.len() as u64 != expected {
+        return Err(broken());
+    }
+    Ok(curves)
+}
+
+/// `occt_backend.shape_section`: the exact curves where two shapes meet.
+/// Input JSON `{"a": <recipe>, "b": <recipe>}`; output a JSON list of curve recipes.
+fn shape_section(json: &[u8]) -> Result<Vec<u8>, Refusal> {
+    let value: Value = serde_json::from_slice(json)
+        .map_err(|e| refuse(format!("the surface section input is not JSON: {e}")))?;
+    let Some(input) = value.as_object() else {
+        return Err(refuse("the surface section input must be a dict"));
+    };
+    let a = input
+        .get("a")
+        .ok_or_else(|| refuse("the surface section input is missing 'a'"))?;
+    let b = input
+        .get("b")
+        .ok_or_else(|| refuse("the surface section input is missing 'b'"))?;
+    let replay = Replay::new(false)?;
+    crate::recipe::eval(&replay, a, 0)?;
+    crate::recipe::eval(&replay, b, 0)?;
+    let mut values = vec![0.0f64; 4096];
+    loop {
+        let (mut count, mut curves) = (0usize, 0u64);
+        let status = unsafe {
+            narwhal_occt_adapter_replay_shape_section(
+                replay.context(),
+                values.as_mut_ptr(),
+                values.len(),
+                &mut count,
+                &mut curves,
+            )
+        };
+        if status == 1 {
+            if count > crate::MAX_BUFFER_BYTES / 8 {
+                return Err(Refusal {
+                    code: crate::ERROR_LIMIT_EXCEEDED,
+                    detail: "the surface section result is too large".into(),
+                });
+            }
+            values.resize(count, 0.0);
+            continue;
+        }
+        if crate::adapter_error(status) == crate::ERROR_KERNEL_FAILURE && status != 0 {
+            return Err(Refusal {
+                code: crate::ERROR_KERNEL_FAILURE,
+                detail: "the surface/surface section did not converge".into(),
+            });
+        }
+        replay.check(status, "section")?;
+        let curves = section_curves(&values[..count], curves)?;
+        return serde_json::to_vec(&curves).map_err(|e| Refusal {
+            code: crate::ERROR_UNEXPECTED_FAILURE,
+            detail: format!("the surface section result could not be encoded: {e}"),
+        });
+    }
+}
+
+/// Exact surface/surface intersection curves (BRepAlgoAPI_Section with Approximation).
+///
+/// Writes the UTF-8 JSON list of curve recipes (`line`, `arc`, `nurbs`, as
+/// `occt_backend._edge_recipe`) to `output` and returns its byte length; a return larger
+/// than `capacity` means nothing was written and the caller retries with that capacity.
+/// A refusal returns a negative code and a NUL-terminated message in `detail`.
+///
+/// # Safety
+///
+/// `input` readable for `input_length` bytes; `output` writable for `capacity` bytes when
+/// `capacity > 0`; `detail` writable for `detail_capacity` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_shape_section_v1(
+    input: *const u8,
+    input_length: usize,
+    output: *mut u8,
+    capacity: usize,
+    detail: *mut u8,
+    detail_capacity: usize,
+) -> i64 {
+    crate::recipe::write_detail(detail, detail_capacity, "");
+    if input_length == 0
+        || !crate::span_metadata_is_valid(input, input_length)
+        || !crate::output_metadata_is_valid(output, capacity)
+    {
+        return crate::ERROR_INVALID_ARGUMENT;
+    }
+    if input_length > crate::MAX_BUFFER_BYTES || capacity > crate::MAX_BUFFER_BYTES {
+        return crate::ERROR_LIMIT_EXCEEDED;
+    }
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let json = unsafe { std::slice::from_raw_parts(input, input_length) };
+        match shape_section(json) {
+            Ok(bytes) => {
+                if bytes.len() <= capacity && !bytes.is_empty() {
+                    unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), output, bytes.len()) };
+                }
+                bytes.len() as i64
+            }
+            Err(refusal) => {
+                crate::recipe::write_detail(detail, detail_capacity, &refusal.detail);
+                refusal.code
+            }
+        }
+    }))
+    .unwrap_or(crate::ERROR_UNEXPECTED_FAILURE)
+}
+
 /// `occt_backend.split_face`: the pieces of a face (BinTools) cut by `tool_count` tool
 /// wires (BinTools spans) lying in it, via OCCT's exact splitter. Returns the byte length
 /// of a BinTools compound of the pieces; a return larger than `capacity` means nothing was
@@ -1182,5 +1336,265 @@ mod tests {
         let err = replay_recipe(coplanar_json.as_bytes(), 0).expect_err("coplanar apex refuses");
         assert_eq!(err.code, ERROR_RECIPE_REFUSED, "{}", err.detail);
         assert!(err.detail.contains("plane"), "{}", err.detail);
+    }
+}
+
+#[cfg(test)]
+mod shape_section_tests {
+    use serde_json::Value;
+
+    /// Both passes of the export: a size probe with no buffer, then the exact buffer.
+    fn run(json: &str) -> Result<Vec<Value>, (i64, String)> {
+        let mut detail = vec![0u8; 512];
+        let probe = unsafe {
+            super::narwhal_geometry_core_shape_section_v1(
+                json.as_ptr(),
+                json.len(),
+                std::ptr::null_mut(),
+                0,
+                detail.as_mut_ptr(),
+                detail.len(),
+            )
+        };
+        if probe < 0 {
+            let end = detail.iter().position(|&b| b == 0).unwrap_or(detail.len());
+            return Err((probe, String::from_utf8_lossy(&detail[..end]).into()));
+        }
+        let mut out = vec![0u8; probe as usize];
+        let size = unsafe {
+            super::narwhal_geometry_core_shape_section_v1(
+                json.as_ptr(),
+                json.len(),
+                out.as_mut_ptr(),
+                out.len(),
+                detail.as_mut_ptr(),
+                detail.len(),
+            )
+        };
+        assert_eq!(
+            size, probe,
+            "the second pass must need exactly the probed size"
+        );
+        Ok(serde_json::from_slice::<Vec<Value>>(&out).expect("a JSON list of curves"))
+    }
+
+    fn square(corners: [[f64; 3]; 4]) -> String {
+        let p: Vec<String> = corners
+            .iter()
+            .chain(std::iter::once(&corners[0]))
+            .map(|c| format!("[{},{},{}]", c[0], c[1], c[2]))
+            .collect();
+        format!(
+            r#"{{"kind":"planar_face","loops":[[{{"ctype":"polyline","points":[{}]}}]]}}"#,
+            p.join(",")
+        )
+    }
+
+    fn tube(center: [f64; 3], axis: [f64; 3], radius: f64, length: f64) -> String {
+        format!(
+            r#"{{"kind":"extrusion","profile":{{"ctype":"circle","center":[{},{},{}],"normal":[{},{},{}],"radius":{radius}}},"dir":[{},{},{}],"solid":false}}"#,
+            center[0],
+            center[1],
+            center[2],
+            axis[0],
+            axis[1],
+            axis[2],
+            axis[0] * length,
+            axis[1] * length,
+            axis[2] * length
+        )
+    }
+
+    fn v3(v: &Value) -> [f64; 3] {
+        let a = v.as_array().unwrap();
+        [
+            a[0].as_f64().unwrap(),
+            a[1].as_f64().unwrap(),
+            a[2].as_f64().unwrap(),
+        ]
+    }
+
+    fn close(a: [f64; 3], b: [f64; 3], tol: f64) -> bool {
+        (0..3).all(|k| (a[k] - b[k]).abs() <= tol)
+    }
+
+    /// Rational de Boor on `occt_backend._edge_dict`'s NURBS (end knots dropped).
+    fn eval_nurbs(c: &Value, t: f64) -> [f64; 3] {
+        let p = c["degree"].as_u64().unwrap() as usize;
+        let poles: Vec<[f64; 3]> = c["poles"].as_array().unwrap().iter().map(v3).collect();
+        let w: Vec<f64> = c["weights"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|x| x.as_f64().unwrap())
+            .collect();
+        let inner: Vec<f64> = c["knots"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|x| x.as_f64().unwrap())
+            .collect();
+        let mut u = vec![inner[0]];
+        u.extend(&inner);
+        u.push(*inner.last().unwrap());
+        assert_eq!(u.len(), poles.len() + p + 1, "clamped knot vector");
+        let n = poles.len();
+        let k = (p..n).rev().find(|&i| u[i] <= t).unwrap_or(p).min(n - 1);
+        let mut d: Vec<[f64; 4]> = (0..=p)
+            .map(|j| {
+                let q = poles[j + k - p];
+                let wj = w[j + k - p];
+                [q[0] * wj, q[1] * wj, q[2] * wj, wj]
+            })
+            .collect();
+        for r in 1..=p {
+            for j in (r..=p).rev() {
+                let i = j + k - p;
+                let den = u[i + p - r + 1] - u[i];
+                let a = if den == 0.0 { 0.0 } else { (t - u[i]) / den };
+                let prev = d[j - 1];
+                for (m, v) in d[j].iter_mut().enumerate() {
+                    *v = (1.0 - a) * prev[m] + a * *v;
+                }
+            }
+        }
+        [d[p][0] / d[p][3], d[p][1] / d[p][3], d[p][2] / d[p][3]]
+    }
+
+    #[test]
+    fn plane_by_plane_is_one_exact_line() {
+        let floor = square([
+            [-5.0, -5.0, 0.0],
+            [5.0, -5.0, 0.0],
+            [5.0, 5.0, 0.0],
+            [-5.0, 5.0, 0.0],
+        ]);
+        let wall = square([
+            [0.0, -5.0, -5.0],
+            [0.0, 5.0, -5.0],
+            [0.0, 5.0, 5.0],
+            [0.0, -5.0, 5.0],
+        ]);
+        let curves = run(&format!(r#"{{"a":{floor},"b":{wall}}}"#)).unwrap();
+        assert_eq!(curves.len(), 1, "{curves:?}");
+        assert_eq!(curves[0]["ctype"], "line");
+        let (a, b) = (v3(&curves[0]["a"]), v3(&curves[0]["b"]));
+        let (lo, hi) = ([0.0, -5.0, 0.0], [0.0, 5.0, 0.0]);
+        assert!(
+            (close(a, lo, 1e-9) && close(b, hi, 1e-9))
+                || (close(a, hi, 1e-9) && close(b, lo, 1e-9)),
+            "{a:?} {b:?}"
+        );
+    }
+
+    #[test]
+    fn cylinder_by_plane_is_an_exact_circle() {
+        let wall = tube([0.0, 0.0, 0.0], [0.0, 0.0, 1.0], 3.0, 10.0);
+        let cut = square([
+            [-10.0, -10.0, 5.0],
+            [10.0, -10.0, 5.0],
+            [10.0, 10.0, 5.0],
+            [-10.0, 10.0, 5.0],
+        ]);
+        let curves = run(&format!(r#"{{"a":{wall},"b":{cut}}}"#)).unwrap();
+        assert!(!curves.is_empty());
+        let mut span = 0.0;
+        for c in &curves {
+            assert_eq!(c["ctype"], "arc", "a circle stays a circle: {c}");
+            assert!((c["radius"].as_f64().unwrap() - 3.0).abs() <= 1e-9, "{c}");
+            assert!(close(v3(&c["center"]), [0.0, 0.0, 5.0], 1e-9), "{c}");
+            let n = v3(&c["normal"]);
+            assert!(
+                close([n[0].abs(), n[1].abs(), n[2].abs()], [0.0, 0.0, 1.0], 1e-12),
+                "{c}"
+            );
+            span += (c["end"].as_f64().unwrap() - c["start"].as_f64().unwrap()).abs();
+        }
+        assert!(
+            (span - 2.0 * std::f64::consts::PI).abs() <= 1e-9,
+            "full turn, got {span}"
+        );
+    }
+
+    #[test]
+    fn perpendicular_cylinders_are_exact_high_order_splines_on_both_walls() {
+        // r=3 along z and r=2 along x: two closed loops, x = +-sqrt(9 - y^2), y^2 + z^2 = 4.
+        let big = tube([0.0, 0.0, -10.0], [0.0, 0.0, 1.0], 3.0, 20.0);
+        let small = tube([-10.0, 0.0, 0.0], [1.0, 0.0, 0.0], 2.0, 20.0);
+        let curves = run(&format!(r#"{{"a":{big},"b":{small}}}"#)).unwrap();
+        assert!(!curves.is_empty());
+        let (mut plus, mut minus) = (false, false);
+        for c in &curves {
+            assert_eq!(c["ctype"], "nurbs", "{c}");
+            assert!(c["degree"].as_u64().unwrap() >= 2, "not a polyline: {c}");
+            let knots = c["knots"].as_array().unwrap();
+            let (t0, t1) = (
+                knots[0].as_f64().unwrap(),
+                knots.last().unwrap().as_f64().unwrap(),
+            );
+            for s in 0..=16 {
+                let p = eval_nurbs(c, t0 + (t1 - t0) * f64::from(s) / 16.0);
+                let on_big = (p[0] * p[0] + p[1] * p[1]).sqrt() - 3.0;
+                let on_small = (p[1] * p[1] + p[2] * p[2]).sqrt() - 2.0;
+                assert!(
+                    on_big.abs() <= 1e-7 && on_small.abs() <= 1e-7,
+                    "{p:?} off a wall: {on_big} {on_small}"
+                );
+                plus |= p[0] > 2.0;
+                minus |= p[0] < -2.0;
+            }
+        }
+        assert!(plus && minus, "both loops are returned");
+    }
+
+    #[test]
+    fn disjoint_shapes_have_no_section_and_bad_input_is_refused_by_name() {
+        let far = square([
+            [-1.0, -1.0, 100.0],
+            [1.0, -1.0, 100.0],
+            [1.0, 1.0, 100.0],
+            [-1.0, 1.0, 100.0],
+        ]);
+        let none = run(&format!(
+            r#"{{"a":{{"kind":"box","dx":2,"dy":2,"dz":2}},"b":{far}}}"#
+        ))
+        .unwrap();
+        assert!(none.is_empty(), "{none:?}");
+        let (code, detail) = run(r#"{"a":{"kind":"box","dx":2,"dy":2,"dz":2}}"#).unwrap_err();
+        assert_eq!(code, crate::recipe::ERROR_RECIPE_REFUSED);
+        assert!(detail.contains("missing 'b'"), "{detail}");
+        let (code, _) = run("[1]").unwrap_err();
+        assert_eq!(code, crate::recipe::ERROR_RECIPE_REFUSED);
+    }
+
+    #[test]
+    fn a_short_buffer_writes_nothing_and_reports_the_size() {
+        let floor = square([
+            [-5.0, -5.0, 0.0],
+            [5.0, -5.0, 0.0],
+            [5.0, 5.0, 0.0],
+            [-5.0, 5.0, 0.0],
+        ]);
+        let wall = square([
+            [0.0, -5.0, -5.0],
+            [0.0, 5.0, -5.0],
+            [0.0, 5.0, 5.0],
+            [0.0, -5.0, 5.0],
+        ]);
+        let json = format!(r#"{{"a":{floor},"b":{wall}}}"#);
+        let mut out = vec![0xAAu8; 8];
+        let mut detail = vec![0u8; 64];
+        let need = unsafe {
+            super::narwhal_geometry_core_shape_section_v1(
+                json.as_ptr(),
+                json.len(),
+                out.as_mut_ptr(),
+                out.len(),
+                detail.as_mut_ptr(),
+                detail.len(),
+            )
+        };
+        assert!(need > 8);
+        assert!(out.iter().all(|&b| b == 0xAA));
     }
 }

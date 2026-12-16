@@ -535,6 +535,9 @@ class CommandWiringTests(unittest.TestCase):
             patch.object(_bridge, "shell_occt", side_effect=_fake_shell_occt),
             patch.object(_bridge, "offset_surface_solid", side_effect=_fake_offset_surface_solid),
             patch.object(_offset, "surface_offset", side_effect=_fake_surface_offset),
+            # The fake kernel has no registry; exact registration of the Solid=No output
+            # is proven against the real kernel by spike/test_offsetsrf_solidno_step.py.
+            patch.object(_bridge, "register_exact_output", return_value=None),
         ]
         for p in patchers:
             p.start()
