@@ -233,7 +233,7 @@ def run():
     # -- 8b. in-app question (Linux): New waits, then runs again with the answer --
     shown = []
     filedialog.set_backend(type("InApp", (), {"in_app": True})())
-    filedialog.set_prompter(lambda title, text: shown.append(text) or True)
+    filedialog.set_prompter(lambda title, text, buttons, detail: shown.append(text) or True)
     try:
         app_state.feed_line("New")
         waited = len(app_state.model.file.Objects) == 2 and "answer" in last()
