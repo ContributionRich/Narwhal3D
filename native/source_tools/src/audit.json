@@ -475,6 +475,7 @@
       "native/geometry_core/src/step.rs",
       "native/geometry_core/src/recipe_composite.rs",
       "native/geometry_core/src/recipe_surfaces.rs",
+      "native/geometry_core/src/recipe_batch.rs",
       "native/geometry_core/src/recipe_bevels.rs",
       "native/geometry_core/src/lib.rs",
       "native/geometry_core/src/preparation.rs",

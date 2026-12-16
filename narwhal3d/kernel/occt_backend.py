@@ -984,6 +984,22 @@ def _recognise_faces(shape, tol=None):
     return shape
 
 
+def replay_payload(recipe):
+    """The exact JSON text native replay reads for `recipe`."""
+    import json
+
+    if not isinstance(recipe, dict):
+        raise KernelError(f"a recipe must be a dict (got {type(recipe).__name__})")
+    if recipe.get("kind") == "native_master_ref":
+        # Resolve the verified exact bytes, or refuse by name (MasterRefUnresolved).
+        from . import expand_recipe
+        recipe = expand_recipe(recipe)
+    try:
+        return json.dumps(recipe, allow_nan=False)
+    except (TypeError, ValueError) as exc:
+        raise KernelError(f"the recipe is not exact JSON data: {exc}") from exc
+
+
 def from_recipe(recipe, _depth=0):
     """Rebuild an OCCT solid from a `recipe` dict or TREE, exactly where the original sits.
 
@@ -996,21 +1012,10 @@ def from_recipe(recipe, _depth=0):
     result back as an OCP handle for its callers. Trees that need exact Cap closure decode
     untrusted data, so they replay inside the supervised Cap worker.
     """
-    import json
-
     native_geometry = _sibling("native_geometry")
     cap_worker = _sibling("cap_worker")
     _need()
-    if not isinstance(recipe, dict):
-        raise KernelError(f"a recipe must be a dict (got {type(recipe).__name__})")
-    if recipe.get("kind") == "native_master_ref":
-        # Resolve the verified exact bytes, or refuse by name (MasterRefUnresolved).
-        from . import expand_recipe
-        recipe = expand_recipe(recipe)
-    try:
-        payload = json.dumps(recipe, allow_nan=False)
-    except (TypeError, ValueError) as exc:
-        raise KernelError(f"the recipe is not exact JSON data: {exc}") from exc
+    payload = replay_payload(recipe)
     if native_geometry is None:
         raise KernelError("native recipe replay is unavailable: geometry-core loader missing")
     if cap_worker is not None and cap_worker._ACTIVE:
