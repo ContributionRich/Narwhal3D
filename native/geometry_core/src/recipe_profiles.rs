@@ -1452,8 +1452,9 @@ mod shape_section_tests {
                 let i = j + k - p;
                 let den = u[i + p - r + 1] - u[i];
                 let a = if den == 0.0 { 0.0 } else { (t - u[i]) / den };
-                for m in 0..4 {
-                    d[j][m] = (1.0 - a) * d[j - 1][m] + a * d[j][m];
+                let prev = d[j - 1];
+                for (m, v) in d[j].iter_mut().enumerate() {
+                    *v = (1.0 - a) * prev[m] + a * *v;
                 }
             }
         }

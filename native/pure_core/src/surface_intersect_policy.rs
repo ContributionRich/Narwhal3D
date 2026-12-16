@@ -380,6 +380,7 @@ pub unsafe extern "C" fn narwhal_pure_core_order_section_edges_v1(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::f64::consts::FRAC_1_SQRT_2;
 
     fn desc(
         kind: u32,
@@ -503,7 +504,7 @@ mod tests {
                 false,
                 [1.0, 0.0, 0.0],
                 [0.0, 1.0, 0.0],
-                [0.707106, 0.707106, 0.0],
+                [FRAC_1_SQRT_2, FRAC_1_SQRT_2, 0.0],
             ),
         ];
         let order = order_section_edges(&edges).unwrap();
