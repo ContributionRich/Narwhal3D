@@ -53,7 +53,7 @@ esac
 if ((SELF_CHECK)); then
   [[ -f "$DEV_LOCK" && -x "$FETCHER" ]] || { echo "development lock or fetcher is missing" >&2; exit 2; }
   "$FETCHER" fetch-locked --self-check >/dev/null
-  for script in source_tools.sh check_ui_core.py check_document_observer.py; do
+  for script in source_tools.sh check_document_observer.py; do
     [[ -f "$ROOT/scripts/$script" ]] || { echo "missing scripts/$script" >&2; exit 2; }
   done
   echo "setup_dev_native.sh self-check: OK"
@@ -176,7 +176,7 @@ step "Application core (qualified and staged in artifacts/application-core)"
 "$ROOT/scripts/source_tools.sh" app-gate --stage-dev --target-dir "$CACHE/application-core-target"
 
 step "UI core (qualified and staged in artifacts/ui-core)"
-"$PYTHON" "$ROOT/scripts/check_ui_core.py" --target-dir "$CACHE/ui-core-target"
+"$ROOT/scripts/source_tools.sh" ui-gate --target-dir "$CACHE/ui-core-target"
 mkdir -p "$ROOT/artifacts/ui-core/linux-x86_64"
 cp "$CACHE/ui-core-target/release/libnarwhal_ui_core.so" "$ROOT/artifacts/ui-core/linux-x86_64/"
 cp "$CACHE/ui-core-target/release/ui-core-source.json" "$ROOT/artifacts/ui-core/linux-x86_64/" 2>/dev/null || true

@@ -465,16 +465,7 @@ pub fn check(root: &Path, c: &Value, name: &str, files: &Value) -> Result<Value,
                 let p = format!("native/ui_core/{p}");
                 check(selected.contains(&p) && required.contains(&p), &p)
             }
-            for stem in [
-                "abi",
-                "model",
-                "consumers",
-                "stress",
-                "gui",
-                "unicode",
-                "mutations",
-                "benchmark",
-            ] {
+            for stem in ["model", "consumers", "gui", "mutations"] {
                 let p = format!("spike/test_ui_transcript_{stem}.py");
                 check(selected.contains(&p) && required.contains(&p), &p)
             }
@@ -579,7 +570,7 @@ pub fn check(root: &Path, c: &Value, name: &str, files: &Value) -> Result<Value,
             }
             for marker in [
                 "for suite in box plan v4 v6 v7 v8; do",
-                "for suite in abi model consumers stress;",
+                "for suite in model consumers;",
                 "spike/test_desktop_native_startup.py",
                 "spike/test_ai_v8_exit.py",
                 "spike/test_ai_v9_eviction.py",
@@ -595,7 +586,7 @@ pub fn check(root: &Path, c: &Value, name: &str, files: &Value) -> Result<Value,
             );
             check(
                 s[end..]
-                    .find("scripts/check_ui_core.py --library")
+                    .find("scripts/source_tools.sh ui-gate --library")
                     .is_some_and(|i| end + i < pos("for close_case").unwrap_or(0)),
                 "UI admission precedes close cases",
             );

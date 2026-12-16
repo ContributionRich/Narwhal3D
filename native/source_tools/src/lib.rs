@@ -20,6 +20,7 @@ mod strict_json;
 pub mod ui_asset_admission;
 pub mod ui_core_probe;
 pub mod ui_export_orchestrator;
+pub mod ui_gate;
 pub mod ui_offline_package;
 pub mod windows_assemble;
 pub mod windows_release;

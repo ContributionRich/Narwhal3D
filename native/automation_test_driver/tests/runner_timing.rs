@@ -364,8 +364,9 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and g33-prs2: + #578 surface x surface Intersect suite (PURE_SUITES).
 // and g34-io: + after-save preview suite (BH-0027).
 // and g34-pytest: - six AI policy suites, now automation_core contracts.
+// and issue #335: UI-core gate in source_tools ui-gate (on main's ui_core_probe); no suite added.
 const REVIEWED_DISPATCH_SHA: &str =
-    "ade186be906bf1a163ff79f1f03f6ef2aeefa1fc600e82b9e4028cbd0d5151c9";
+    "7aa307cce49b2705d46334e055758a78c255d0bc7c4978c4e97bcc8d27133397";
 // g32-rect: + Rectangle (#415/#320) Blender host suite with EdgeMidpoint/AroundCurve native.
 // g32-prupd: + native Line UI-state suite (#620/#219).
 // g32-perf: + save-after-open reuse, save preview framing, drag redraw scope suites,
@@ -804,7 +805,34 @@ fi
 ];
 // (current, HEAD9853d5b1) text: each current text must occur exactly once and is restored
 // to its reviewed base before the base identity is checked.
-const REVIEWED_REPLACEMENTS: [(&str, &str); 38] = [
+const REVIEWED_REPLACEMENTS: [(&str, &str); 44] = [
+    // Issue #335: the UI-core gate moved into source_tools ui-gate + tests/ui_gate.rs, and the
+    // transcript ABI/stress suites into ui_core Rust tests. These come first: they restore text
+    // that later entries match.
+    (
+        "    \"$PYTHON\" scripts/test_release_ui_core.py\nrun \"packaging: public-tree audit\"",
+        "    \"$PYTHON\" scripts/test_release_ui_core.py\nrun \"UI-core source gate contracts + mutations\" env TMPDIR=\"${TMPDIR:-/var/tmp}\" \\\n    \"$PYTHON\" spike/test_ui_core_gate.py\nrun \"packaging: public-tree audit\"",
+    ),
+    (
+        "run \"Rust UI-core source gate\" scripts/source_tools.sh ui-gate --target-dir \"$UI_CORE_TARGET\"",
+        "run \"Rust UI-core source gate\" \"$PYTHON\" scripts/check_ui_core.py --target-dir \"$UI_CORE_TARGET\"",
+    ),
+    (
+        "run \"Rust UI-core post-test source binding\" scripts/source_tools.sh ui-gate --library \"$UI_CORE_LIBRARY\"",
+        "run \"Rust UI-core post-test source binding\" \"$PYTHON\" scripts/check_ui_core.py --library \"$UI_CORE_LIBRARY\"",
+    ),
+    (
+        "for suite in model consumers; do\n",
+        "for suite in abi model consumers stress; do\n",
+    ),
+    (
+        "run \"Rust UI-core pre-GUI source binding\" scripts/source_tools.sh ui-gate --library \"$UI_CORE_LIBRARY\"",
+        "run \"Rust UI-core pre-GUI source binding\" \"$PYTHON\" scripts/check_ui_core.py --library \"$UI_CORE_LIBRARY\"",
+    ),
+    (
+        "run \"AI close-test UI source binding\" scripts/source_tools.sh ui-gate --library \"$UI_CORE_LIBRARY\"",
+        "run \"AI close-test UI source binding\" \"$PYTHON\" scripts/check_ui_core.py --library \"$UI_CORE_LIBRARY\"",
+    ),
     // g34-pytest: AI policy suites converted to automation_core contracts (docs/RUST_TEST_RETIREMENT_34.md).
     (
         r#"    run "AI disabled primitive prototype policy""#,
