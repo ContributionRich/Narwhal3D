@@ -1097,6 +1097,31 @@ def is_similarity_affine16(matrix):
     return bool(flag.value)
 
 
+def planar_similarity_affine16(matrix, origin, normal):
+    """The similarity equal to `matrix` on the plane (`origin`, `normal`), or None when
+    `matrix` is not a non-degenerate similarity there (Rust `planar_similarity_affine16`)."""
+    global _native_calls, _affine_native_calls
+    fn = _native("narwhal_pure_core_affine_planar_similarity_v1", [_F64P, _F64P, _F64P],
+                 "affine coordination")
+    buf = _mat16(matrix)
+    try:
+        plane = (C.c_double * 6)(*(float(v) for v in (*origin, *normal)))
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise PreviewInputError("plane must be 6 real numbers") from exc
+    out = (C.c_double * 16)()
+    code = fn(buf, plane, out)
+    if code == 2:
+        return None
+    if code == -2:
+        raise PreviewInputError("native planar similarity refused nonfinite input")
+    if code != 0:
+        raise NativePreviewError(f"native planar similarity protocol status {code}")
+    result = _unpack_mat16(out, "planar similarity")
+    _native_calls += 1
+    _affine_native_calls += 1
+    return result
+
+
 class ExtrusionDescriptorMeta(C.Structure):
     _fields_ = [("key_bytes", C.c_size_t), ("total_controls", C.c_size_t),
                 ("total_knots", C.c_size_t), ("rounded_height", C.c_double)]

@@ -1,8 +1,8 @@
-"""Required Rust-backed direction decision for ``MatchCrvDir``.
+"""Required Rust-backed direction logic for ``MatchCrvDir`` and ``Dir``.
 
-Python only marshals sampled curve points through ctypes to ``narwhal_pure_core`` and
-validates the reply; the comparison (chord, mid tangent, closed-loop orientation) is Rust's.
-There is no Python fallback.
+Python only marshals sampled points through ctypes to ``narwhal_pure_core`` and validates
+the reply; the comparison (chord, mid tangent, closed-loop orientation), ``Dir``'s sample
+parameters, arrow glyphs and hover pick are Rust's. There is no Python fallback.
 """
 from __future__ import annotations
 
@@ -65,10 +65,20 @@ def _binding():
             fn.argtypes = [ctypes.c_uint8, _DP, ctypes.c_size_t,
                            ctypes.c_uint8, _DP, ctypes.c_size_t, _U8P]
             fn.restype = ctypes.c_int32
+            fractions = lib.narwhal_pure_core_direction_fractions_v1
+            fractions.argtypes, fractions.restype = [ctypes.c_size_t, _DP], ctypes.c_int32
+            arrows = lib.narwhal_pure_core_direction_arrows_v1
+            arrows.argtypes = [_DP, _DP, ctypes.c_size_t, _DP, ctypes.c_size_t,
+                               ctypes.c_double, _DP, _U8P]
+            arrows.restype = ctypes.c_int32
+            hover = lib.narwhal_pure_core_direction_hover_v1
+            hover.argtypes = [_DP, ctypes.c_size_t, _DP, ctypes.c_double,
+                              ctypes.POINTER(ctypes.c_uint64)]
+            hover.restype = ctypes.c_int32
         except (AttributeError, OSError) as exc:
             raise NativeCurveDirectionUnavailable(
                 f"required MatchCrvDir native library missing or stale: {path}: {exc}") from exc
-        _cache = (signature, fn)
+        _cache = (signature, fn, {"fractions": fractions, "arrows": arrows, "hover": hover})
         return fn
 
 
@@ -99,3 +109,83 @@ def must_reverse(reference_closed, reference_points, target_closed, target_point
     if code in _REFUSALS:
         raise CurveDirectionRefused(code)
     raise NativeCurveDirectionUnavailable(f"MatchCrvDir native protocol failure ({code})")
+
+
+# ---------------------------------------------------------------------------------------
+# `Dir` display (direction_arrows.rs). Display wires only -- never document geometry.
+
+#: Points in one arrow polyline (base, tip, four barbs returning to the tip).
+ARROW_POINTS = 10
+_NO_SAMPLE = 2 ** 64 - 1
+
+
+def _dir_fn(name):
+    _binding()
+    return _cache[2][name]
+
+
+def sample_fractions(count):
+    """``count`` cell-centre fractions of a unit domain (where Dir evaluates arrows)."""
+    out = (ctypes.c_double * int(count))()
+    try:
+        code = _dir_fn("fractions")(int(count), out)
+    except (ctypes.ArgumentError, OSError, TypeError, ValueError) as exc:
+        raise NativeCurveDirectionUnavailable(f"Dir native ABI call failed: {exc}") from exc
+    if code != 0:
+        raise NativeCurveDirectionUnavailable(f"Dir native fractions refused ({code})")
+    return list(out)
+
+
+def arrow_polylines(points, directions, extent_points, length_fraction):
+    """One arrow polyline (or None where the direction vanished) per ``(point, direction)``,
+    sized as ``length_fraction`` of the extent of ``extent_points``. Raises ``ValueError``
+    when the object has no extent."""
+    if not points:
+        return []
+    pv, pk = _pack(points)
+    dv, dk = _pack(directions)
+    ev, ek = _pack(extent_points)
+    out = (ctypes.c_double * (len(points) * 3 * ARROW_POINTS))()
+    valid = (ctypes.c_uint8 * len(points))()
+    try:
+        code = _dir_fn("arrows")(pv, dv, len(points), ev, len(extent_points),
+                                 float(length_fraction), out, valid)
+    except (ctypes.ArgumentError, OSError, TypeError, ValueError) as exc:
+        raise NativeCurveDirectionUnavailable(f"Dir native ABI call failed: {exc}") from exc
+    del pk, dk, ek
+    if code == -2:
+        raise ValueError("has no extent to show a direction on")
+    if code != 0:
+        raise NativeCurveDirectionUnavailable(f"Dir native arrows refused ({code})")
+    lines = []
+    for i in range(len(points)):
+        if valid[i] not in (0, 1):
+            raise NativeCurveDirectionUnavailable("Dir native returned an invalid arrow flag")
+        if not valid[i]:
+            lines.append(None)
+            continue
+        base = i * 3 * ARROW_POINTS
+        lines.append([(out[base + 3 * j], out[base + 3 * j + 1], out[base + 3 * j + 2])
+                      for j in range(ARROW_POINTS)])
+    return lines
+
+
+def hover_sample(points, cursor, reach_fraction):
+    """Index of the sample nearest ``cursor`` within reach, else None."""
+    if not points:
+        return None
+    pv, pk = _pack(points)
+    cv, ck = _pack([cursor])
+    idx = ctypes.c_uint64(0)
+    try:
+        code = _dir_fn("hover")(pv, len(points), cv, float(reach_fraction), ctypes.byref(idx))
+    except (ctypes.ArgumentError, OSError, TypeError, ValueError) as exc:
+        raise NativeCurveDirectionUnavailable(f"Dir native ABI call failed: {exc}") from exc
+    del pk, ck
+    if code != 0:
+        raise NativeCurveDirectionUnavailable(f"Dir native hover refused ({code})")
+    if idx.value == _NO_SAMPLE:
+        return None
+    if idx.value >= len(points):
+        raise NativeCurveDirectionUnavailable("Dir native returned an invalid sample index")
+    return int(idx.value)
