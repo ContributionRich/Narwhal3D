@@ -473,15 +473,17 @@ pub fn check(root: &Path, c: &Value, name: &str, files: &Value) -> Result<Value,
                 "exit",
                 "reachability",
                 "presentation",
-                "long_session",
-                "plans",
-                "lifetime",
                 "lifetime_gui",
                 "settings",
                 "visible",
                 "x11",
             ] {
                 let p = format!("spike/test_ai_v8_{stem}.py");
+                check(selected.contains(&p) && required.contains(&p), &p)
+            }
+            // Plans, lifetime and long-session policy run as automation_core contracts.
+            for stem in ["plan", "review", "session"] {
+                let p = format!("native/automation_core/src/workflow_{stem}_tests.rs");
                 check(selected.contains(&p) && required.contains(&p), &p)
             }
             for file in [
