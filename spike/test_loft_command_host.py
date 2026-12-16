@@ -32,7 +32,18 @@ class LoftCommandHost(unittest.TestCase):
         for name, z, radius in (("A", 0, 5), ("B", 10, 8), ("C", 20, 4)):
             ctx.model.add_object(bridge.make_circle((0, 0, z), radius), name, 0)
         ctx.rebuild_display()
+        # As in the app: any table change captures the open record first.
+        ctx.model.before_change = lambda: ctx.undo.recording and ctx.note_change()
         return ctx
+
+    def sources(self, ctx):
+        """Exact control nets. Encoded bytes also archive how often a curve was copied."""
+        nets = []
+        for name in "ABC":
+            curve = ctx.geom_by_name(name).ToNurbsCurve()
+            points = [curve.Points[i] for i in range(len(curve.Points))]
+            nets.append(([(p.X, p.Y, p.Z, p.W) for p in points], list(curve.Knots)))
+        return nets
 
     def loft(self, ctx, *lines):
         command = commands.LoftCmd()
@@ -75,7 +86,7 @@ class LoftCommandHost(unittest.TestCase):
                 (("A", "B", "Point", "0,0,30"), "AB", {"style": "Normal", "end_point": point})):
             with self.subTest(lines=lines):
                 ctx = self.context()
-                sources = [ctx.geom_by_name(n).Encode() for n in "ABC"]
+                sources = self.sources(ctx)
                 expected = kernel.master_of(bridge.loft_brep(
                     [ctx.geom_by_name(n) for n in names], **options))
                 self.loft(ctx, *lines)
@@ -85,7 +96,7 @@ class LoftCommandHost(unittest.TestCase):
                 self.assertIsNotNone(recipe)
                 self.assertEqual(backend.face_types(backend.from_recipe(recipe)),
                                  backend.face_types(expected))
-                self.assertEqual([ctx.geom_by_name(n).Encode() for n in "ABC"], sources)
+                self.assertEqual(self.sources(ctx), sources)
                 with tempfile.TemporaryDirectory() as folder:
                     path = str(Path(folder) / "loft.3dm")
                     self.assertTrue(ctx.model.save(path))
@@ -110,7 +121,7 @@ class LoftCommandHost(unittest.TestCase):
 
     def test_failed_publication_is_rolled_back(self):
         ctx = self.context()
-        sources = [ctx.geom_by_name(n).Encode() for n in "ABC"]
+        sources = self.sources(ctx)
         add = ctx.add_geometry
 
         def add_then_fail(*args, **kwargs):
@@ -121,7 +132,7 @@ class LoftCommandHost(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "owned publication fault"):
                 self.loft(ctx, "A", "B", "")
         self.assertEqual(ctx.model.object_count(), 3)
-        self.assertEqual([ctx.geom_by_name(n).Encode() for n in "ABC"], sources)
+        self.assertEqual(self.sources(ctx), sources)
         self.assertEqual(ctx.undo.undo_names(), [])
         self.assertFalse(ctx.undo.recording)
         # The same document still lofts, as one record.
