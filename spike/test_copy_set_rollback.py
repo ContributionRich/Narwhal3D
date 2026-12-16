@@ -8,6 +8,7 @@ so the rollback in `commands._all_or_nothing_copies` and the owned Undo step in
   and the Undo stack exactly as they were, and the refusal is re-raised by name;
 - inside a caller's open record the set rolls the document back but leaves the
   record open for its owner (a command or a Gumball drag);
+- with the Undo stack disabled, or no stack at all, a refused set still rolls back;
 - a set that succeeds outside a record is ONE Undo step that removes every copy;
 - a refused clone-sourced copy outside a record leaves no Undo step, while a copy
   that succeeds leaves exactly one;
@@ -120,6 +121,37 @@ check(ctx.names() == names0, "the document is rolled back", ctx.names())
 check(ctx.undo.recording, "the caller's record is still open for its owner")
 ctx.undo.abandon()
 
+print("\n-- a disabled or missing Undo stack: the document still rolls back --")
+
+
+class BareCtx:
+    """A context with a document and nothing else: no Undo stack, name counters or display."""
+
+    def __init__(self):
+        self.model = fixture().model
+
+    def add_copy(self, _base, x, refuse=False):
+        return Ctx.add_copy(self, "Copy", x, refuse)
+
+    def note_change(self, _name=None):
+        pass
+
+    def next_name(self, base):
+        return f"{base} {len(self.model.file.Objects)}"
+
+
+disabled = fixture()
+disabled.undo.enabled = False
+for label, ctx in (("disabled", disabled), ("missing", BareCtx())):
+    names0 = Ctx.names(ctx)
+    refusal = refused_set(ctx)
+    check(refusal is not None and Ctx.names(ctx) == names0,
+          f"{label} stack: a refused set is rolled back and re-raised", (refusal, Ctx.names(ctx)))
+    made = commands._all_or_nothing_copies(ctx, lambda c=ctx: [c.add_copy("Copy", 10.0)], "Copy")
+    check(len(made) == 1 and len(Ctx.names(ctx)) == len(names0) + 1,
+          f"{label} stack: a set that succeeds is kept", Ctx.names(ctx))
+check(disabled.undo.undo_names() == [], "a disabled stack records nothing")
+
 print("\n-- a set that succeeds is ONE Undo step that removes every copy --")
 ctx = fixture()
 names0 = ctx.names()
@@ -170,7 +202,7 @@ def transform(rows):
 def clone_source_for(xf, available=True):
     ctx, seen = fixture(), []
     ctx.geom_by_name = lambda name: r3.Point(r3.Point3d(0.0, 0.0, 0.0))
-    ctx.add_geometry = lambda geom, base, layer, *, attributes, clone_source: (
+    ctx.add_geometry = lambda geom, base, layer, *, attributes, clone_source=None: (
         seen.append(clone_source) or (None, "Copy 1"))
     with patch.object(bridge, "can_clone_display_object", lambda: available), \
             patch.object(bridge, "transform_geometry", lambda geom, _xf: geom), \

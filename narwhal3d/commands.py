@@ -11903,13 +11903,13 @@ def _duplicate_with_transform(ctx: NarwhalContext, name: str, xform: r3.Transfor
     # groups (`_group_copies` maps them to NEW groups) are not copied.
     attrs, _holder = _source_attributes(ctx, name)      # the holder owns attrs: keep it
     layer = int(attrs.LayerIndex) if attrs is not None else None
-    clone_source = None
+    clone = {}
     if bridge.can_clone_display_object():
         from . import native_preview
         rigid = native_preview.admit_rigid_display_transform(bridge._xform_matrix(xform))
-        clone_source = (name, rigid) if rigid is not None else None
-    _, display_name = ctx.add_geometry(dup, base_name, layer, attributes=attrs,
-                                       clone_source=clone_source)
+        if rigid is not None:
+            clone["clone_source"] = (name, rigid)
+    _, display_name = ctx.add_geometry(dup, base_name, layer, attributes=attrs, **clone)
     return display_name
 
 
@@ -11995,12 +11995,14 @@ def _all_or_nothing_copies(ctx: NarwhalContext, make, base_name="Copy"):
     the document, the copy names are released and SelLast's created batch is restored,
     then the error is re-raised. Outside an open record the set is ONE Undo step that a
     refusal abandons, so a refused set leaves no Undo step at all. Inside a caller's
-    record (a command, a Gumball drag) the record stays the caller's.
+    record (a command, a Gumball drag) the record stays the caller's. A context with no
+    Undo stack, or a disabled one, owns no step; the document still rolls back.
     """
-    stack = ctx.undo
-    owns = stack.enabled and not stack.recording
+    stack = getattr(ctx, "undo", None)
+    owns = stack is not None and stack.enabled and not stack.recording
     baseline = ctx.model.snapshot()
-    counters = dict(ctx.counters)
+    names = getattr(ctx, "counters", {})
+    counters = dict(names)
     created = selection_state.snapshot_created(ctx.model)
     if owns:
         stack.begin(base_name)
@@ -12010,9 +12012,9 @@ def _all_or_nothing_copies(ctx: NarwhalContext, make, base_name="Copy"):
         try:
             if not NarwhalContext._same_publication_document(baseline, ctx.model.snapshot()):
                 ctx.model.validate_restore(baseline)
-                ctx._restore_document(baseline)
-            ctx.counters.clear()
-            ctx.counters.update(counters)
+                getattr(ctx, "_restore_document", ctx.model.restore)(baseline)
+            names.clear()
+            names.update(counters)
             selection_state.restore_created(ctx.model, created)
         finally:
             if owns and stack.recording:
