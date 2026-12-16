@@ -55,6 +55,17 @@ pub mod verification;
 pub mod visual;
 pub mod workspace;
 
+#[cfg(test)]
+mod workflow_harness;
+#[cfg(test)]
+mod workflow_plan_tests;
+#[cfg(test)]
+mod workflow_responses_tests;
+#[cfg(test)]
+mod workflow_review_tests;
+#[cfg(test)]
+mod workflow_session_tests;
+
 use conversation::{Conversation, Input};
 use serde_json::{Value, json};
 use std::{

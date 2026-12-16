@@ -363,8 +363,9 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and g33-dir: + Dir display suite (PURE_SUITES) and Dir live GUI suite (BH-0024).
 // and g33-prs2: + #578 surface x surface Intersect suite (PURE_SUITES).
 // and g34-io: + after-save preview suite (BH-0027).
+// and g34-pytest: - six AI policy suites, now automation_core contracts.
 const REVIEWED_DISPATCH_SHA: &str =
-    "59704af61859e344eae60fd22606a23913aca6c0d60054dff9987501861026c7";
+    "bf72f58990013e77a56ac46ab0b6deb08db1217db0287064f2c9119dd58cac64";
 // g32-rect: + Rectangle (#415/#320) Blender host suite with EdgeMidpoint/AroundCurve native.
 // g32-prupd: + native Line UI-state suite (#620/#219).
 // g32-perf: + save-after-open reuse, save preview framing, drag redraw scope suites,
@@ -794,7 +795,26 @@ fi
 ];
 // (current, HEAD9853d5b1) text: each current text must occur exactly once and is restored
 // to its reviewed base before the base identity is checked.
-const REVIEWED_REPLACEMENTS: [(&str, &str); 35] = [
+const REVIEWED_REPLACEMENTS: [(&str, &str); 38] = [
+    // g34-pytest: AI policy suites converted to automation_core contracts (docs/RUST_TEST_RETIREMENT_34.md).
+    (
+        r#"    run "AI disabled primitive prototype policy""#,
+        r#"    run "AI approved additive box policy" "$PYTHON" spike/test_ai_box.py --library "$AUTOMATION_LIBRARY"
+    run "AI plans and truthful verification" "$PYTHON" spike/test_ai_plan.py --library "$AUTOMATION_LIBRARY"
+    run "AI disabled primitive prototype policy""#,
+    ),
+    (
+        r#"    run "AI display eviction and mutations""#,
+        r#"    run "AI canonical replay and bounded display (fixture + normal native)" "$PYTHON" -B spike/test_ai_v8_long_session.py
+    run "AI review plan revisions" "$PYTHON" -B spike/test_ai_v8_plans.py
+    run "AI native lifecycle" "$PYTHON" -B spike/test_ai_v8_lifetime.py
+    run "AI display eviction and mutations""#,
+    ),
+    (
+        r#"    run "automation source live bridge (background Blender)""#,
+        r#"    run "AI canonical publisher races and mutations" "$PYTHON" -B spike/test_ai_v9_races.py --mutations
+    run "automation source live bridge (background Blender)""#,
+    ),
     // Gate31 prep: blender-N groups also wait for automation-core (debug library race).
     (
         "gate_group \"blender-$((gate_index / 32 + 1))\" --after native-products,ui-core,observer,automation-core $gate_uses",
