@@ -55,7 +55,7 @@ class ModelRegistryTests(unittest.TestCase):
         self.m.snapshot()
         self.m.replace_geometry(self.add('second'), r3.Point(r3.Point3d(3, 0, 0)))
         observer = self.m._object_registry.observer
-        with patch.object(observer, '_observe', wraps=observer._observe) as scans:
+        with patch.object(observer, 'observe', wraps=observer.observe) as scans:
             self.m.snapshot()
         self.assertEqual(scans.call_count, 2, 'one capture plus one late-write check')
 
