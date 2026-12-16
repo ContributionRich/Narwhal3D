@@ -47,6 +47,11 @@ pub const INPUT_TEXT_CURSOR: u32 = 6;
 /// Rectangle AroundCurve centre (#564): `point` is the host-snapped WORLD point on the
 /// selected curve and `text` the curve tangent there as `"x,y,z"` (exact decimal floats).
 pub const INPUT_CURVE_POINT: u32 = 7;
+/// Typed operand names the host did not find: the context's selection (#230).
+pub const INPUT_UNKNOWN_NAMES: u32 = 8;
+pub const LOFT_CLOSED: u32 = 1;
+pub const LOFT_POINT: u32 = 2;
+pub const LOFT_START: u32 = 4;
 
 pub const OUTCOME_APPLIED: u32 = 1;
 pub const OUTCOME_FAILED: u32 = 2;
@@ -192,6 +197,27 @@ pub struct PolygonStateRecord {
     pub point_count: u32,
     pub reserved: u32,
     pub points: [[f64; 3]; 2],
+}
+
+/// `NcLoftState` in include/command_core.h.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct LoftStateRecord {
+    pub version: u32,
+    pub size: u32,
+    /// 0 the curves, 1 the start point, 2 the end point.
+    pub step: u32,
+    /// 1-based option index whose value is being asked, 0 for none.
+    pub pending_option: u32,
+    pub flags: u32,
+    pub style: u32,
+    pub name_count: u32,
+    pub reserved: u32,
+    /// Zero unless `LOFT_START` is set.
+    pub start: [f64; 3],
+    pub names: *mut u8,
+    pub names_capacity: usize,
+    pub names_len: usize,
 }
 
 /// Out: active Rectangle session state for host preview, command-bar step kind,
@@ -630,15 +656,16 @@ pub unsafe extern "C" fn nc_session_feed(
         _ => None,
     };
     let parsed = match (input.kind, text) {
-        (INPUT_ENTER, _) => Input::Enter,
-        (INPUT_CANCEL, _) => Input::Cancel,
-        (INPUT_TEXT, Some(text)) => Input::Text(text),
-        (INPUT_POINT, _) => Input::Point(input.point),
-        (INPUT_TEXT_CURSOR, Some(text)) => Input::TextWithCursor(text, input.point),
+        (INPUT_ENTER, _) => Some(Input::Enter),
+        (INPUT_CANCEL, _) => Some(Input::Cancel),
+        (INPUT_TEXT, Some(text)) => Some(Input::Text(text)),
+        (INPUT_POINT, _) => Some(Input::Point(input.point)),
+        (INPUT_TEXT_CURSOR, Some(text)) => Some(Input::TextWithCursor(text, input.point)),
         (INPUT_CURVE_POINT, Some(text)) => match parse_vector(text) {
-            Some(tangent) => Input::CurvePoint(input.point, tangent),
+            Some(tangent) => Some(Input::CurvePoint(input.point, tangent)),
             None => return MALFORMED,
         },
+        (INPUT_UNKNOWN_NAMES, _) => None,
         _ => return MALFORMED,
     };
     if !matches!(
@@ -658,7 +685,11 @@ pub unsafe extern "C" fn nc_session_feed(
     };
     guarded(FAILED, |registry| {
         registry.transition(session, out, |s| {
-            s.feed(input.request, input.document_revision, parsed, &ctx.view())
+            let (request, revision) = (input.request, input.document_revision);
+            match parsed {
+                Some(parsed) => s.feed(request, revision, parsed, &ctx.view()),
+                None => s.refuse_names(request, revision, ctx.view().selection),
+            }
         })
     })
 }
@@ -1055,6 +1086,55 @@ fn parse_vector(text: &str) -> Option<[f64; 3]> {
         }
     }
     parts.next().is_none().then_some(out)
+}
+
+/// # Safety
+/// See `include/command_core.h`.
+#[no_mangle]
+pub unsafe extern "C" fn nc_session_loft_state(
+    session: SessionHandle,
+    out: *mut LoftStateRecord,
+) -> i32 {
+    let Some(record) = out.as_mut() else {
+        return MALFORMED;
+    };
+    if let Err(status) = header_ok(
+        record.version,
+        record.size,
+        std::mem::size_of::<LoftStateRecord>(),
+    ) {
+        return status;
+    }
+    if record.reserved != 0 || (record.names.is_null() && record.names_capacity != 0) {
+        return MALFORMED;
+    }
+    guarded(FAILED, |registry| {
+        let Some(entry) = registry.get(session) else {
+            return STALE;
+        };
+        let snap = match entry.session.loft_state() {
+            Ok(snap) => snap,
+            Err(error) => return code(error),
+        };
+        let bytes = snap.names.join("\0").into_bytes();
+        record.step = snap.step;
+        record.pending_option = snap.pending_option.map_or(0, |i| i as u32 + 1);
+        record.flags = (u32::from(snap.closed) * LOFT_CLOSED)
+            | (u32::from(snap.point) * LOFT_POINT)
+            | (u32::from(snap.start.is_some()) * LOFT_START);
+        record.style = snap.style as u32;
+        record.name_count = snap.names.len() as u32;
+        record.start = snap.start.unwrap_or_default();
+        record.names_len = bytes.len();
+        if bytes.len() > record.names_capacity {
+            return CAPACITY;
+        }
+        if !bytes.is_empty() {
+            // SAFETY: the capacity is checked above; the caller guarantees the buffer.
+            unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), record.names, bytes.len()) };
+        }
+        OK
+    })
 }
 
 /// Read-only snapshot of an active/awaiting Rectangle session (#320).

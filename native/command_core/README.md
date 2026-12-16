@@ -376,9 +376,15 @@ taper points).
 | `Closed=Yes` + `Point` (either order) | refuses "Loft: Closed and Point cannot be used together", leaves `Closed=No` |
 | `Point` before curves -> point | sets start taper point, returns to "Select curves to loft:" |
 | `Point` after curves -> point | sets end taper point and emits `CREATE_LOFT` |
+| `NC_INPUT_UNKNOWN_NAMES`, the context's selection listing typed names the document lacks | "Loft: no object(s) named 'a', 'b'", the typed set is dropped, still prompting (BH-0003); malformed outside the curve step or for a name never typed |
 | start point + Enter with no curves | `Cancelled`, "Loft: select at least one curve (all-point loft is invalid)" |
 | outcome APPLIED(label) | `Done`, "Created <label> (<Style>[, Closed], <n> curve(s)[, Point])" (revision must advance) |
 | outcome FAILED(reason) | `Failed`, "Error: <reason>" (revision must stay at base; no partial publication) |
+
+The host reads the step, pending option, Style, Closed, Point, start point and typed names from
+`nc_session_loft_state` (`NcLoftState`) and never parses a prompt or message. It claims the
+effect (`nc_session_claim`) before building anything; a publication that fails afterwards is
+rolled back.
 
 `nc_session_effect_names` gives the curve names in pick order; `nc_session_effect_points` gives
 `{{style_code, closed, point_flags}, [start_point], [end_point]}` where `style_code` is

@@ -6337,6 +6337,42 @@
       "issue": 461,
       "note": "Inline retirement: deleted the OCP section body of shape_section (835 bytes) and its OCP imports (357 bytes): BRepAlgoAPI_Section (from OCP.BRepAlgoAPI import line, 52 bytes), BRep_Tool (35), BRepLib (36), TopAbs_ShapeEnum (44), TopExp (34), TopoDS (34), IndexedMap_TopoDS_Shape_TopTools_ShapeMapHasher as TopTools_IndexedMapOfShape (34 + 87, two lines). The function stays as a thin ctypes caller (net +633 bytes in occt_backend.py). Expected values in the Rust tests are closed forms (the plane x plane line, the r=3 circle at z=5, both cylinder equations sampled 17 times per curve), not native-versus-Python comparisons. Two mutants survive and are not claimed: keeping degenerated edges (no test input produces one; cone apex, sphere pole and sphere-through-poles sections were probed) and not reversing a REVERSED edge's spline (the closed loops tested look the same either way).",
       "inline": true
+    },
+    {
+      "id": "loft-command-policy",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "LoftCmd.on_option_set",
+        "LoftCmd._capture_selected_curves_for_point",
+        "LoftCmd.on_mode",
+        "LoftCmd.execute"
+      ],
+      "bytes": 3766,
+      "native_adapter": "narwhal3d/native_command.py",
+      "native_replacement": "native/command_core/src/engine.rs Session loft_feed / loft_state / refuse_names (CommandId::Loft, nc_session_loft_state)",
+      "status": "retired",
+      "reachable": "none: every Loft input runs in the native session; Python resolves the named curves, builds the claimed effect with bridge.loft_brep and publishes it",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/sessions.rs",
+          "spike/test_loft_closed_point.py",
+          "spike/test_curve_consumer_inputs.py"
+        ],
+        "mutants": [
+          "native/command_core/src/engine.rs typed set kept after a refusal: native/command_core/tests/sessions.rs RED, restored GREEN",
+          "native/command_core/src/engine.rs a name never typed is accepted as missing: native/command_core/tests/sessions.rs RED, restored GREEN",
+          "native/command_core/src/engine.rs the end-point step reported as the start: native/command_core/tests/sessions.rs RED, restored GREEN",
+          "native/command_core/src/lib.rs Closed missing from the state record: native/command_core/tests/sessions.rs RED, restored GREEN",
+          "narwhal3d/commands.py Loft effect not claimed: test_loft_closed_point.py RED, restored GREEN",
+          "narwhal3d/commands.py Closed not passed to the kernel: test_loft_closed_point.py RED, restored GREEN",
+          "narwhal3d/commands.py taper points swapped: test_loft_closed_point.py RED, restored GREEN",
+          "narwhal3d/commands.py unknown typed names not refused at the prompt: test_loft_closed_point.py RED, restored GREEN",
+          "narwhal3d/commands.py selected component dropped beside a typed name: test_loft_closed_point.py RED, restored GREEN",
+          "narwhal3d/commands.py preselected Loft outside the Undo record: test_loft_closed_point.py RED, restored GREEN"
+        ]
+      },
+      "issue": 230,
+      "note": "The bytes are the source of the deleted LoftCmd methods at a5e7e112. The exact surface construction and its recipe stay in bridge.loft_brep, as issue #230 asks."
     }
   ]
 }

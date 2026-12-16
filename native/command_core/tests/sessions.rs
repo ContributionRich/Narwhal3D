@@ -3748,6 +3748,143 @@ fn loft_refusals_cancellations_and_failed_kernel_atomicity() {
     assert_eq!(nc_session_destroy(s), STALE);
 }
 
+type LoftRow = (u32, u32, u32, u32, [f64; 3], String);
+
+/// `(step, pending option, flags, style, start, names)`, or the refusal status.
+fn loft_state(s: SessionHandle, capacity: usize) -> Result<LoftRow, i32> {
+    let mut names = vec![0xAAu8; capacity];
+    let mut rec = LoftStateRecord {
+        version: ABI_VERSION,
+        size: size_of::<LoftStateRecord>() as u32,
+        step: u32::MAX,
+        pending_option: u32::MAX,
+        flags: u32::MAX,
+        style: u32::MAX,
+        name_count: u32::MAX,
+        reserved: 0,
+        start: [f64::NAN; 3],
+        names: names.as_mut_ptr(),
+        names_capacity: capacity,
+        names_len: usize::MAX,
+    };
+    match unsafe { nc_session_loft_state(s, &mut rec) } {
+        OK => {
+            names.truncate(rec.names_len);
+            Ok((
+                rec.step,
+                rec.pending_option,
+                rec.flags,
+                rec.style,
+                rec.start,
+                String::from_utf8(names).unwrap(),
+            ))
+        }
+        status => {
+            assert!(names.iter().all(|b| *b == 0xAA), "a refusal writes no name");
+            Err(status)
+        }
+    }
+}
+
+#[test]
+fn loft_state_reports_the_step_options_points_and_names() {
+    let none = || [0.0; 3];
+    let s = loft(0);
+    assert_eq!(loft_state(s, 0), Ok((0, 0, 0, 0, none(), String::new())));
+    feed(s, &text(1, 0, "Style")).unwrap();
+    assert_eq!(loft_state(s, 0), Ok((0, 1, 0, 0, none(), String::new())));
+    feed(s, &text(2, 0, "Uniform")).unwrap();
+    feed(s, &text(3, 0, "Closed=Yes")).unwrap();
+    let state = loft_state(s, 0);
+    assert_eq!(state, Ok((0, 0, LOFT_CLOSED, 4, none(), String::new())));
+    feed(s, &text(4, 0, "Closed=No")).unwrap();
+    feed(s, &text(5, 0, "Point")).unwrap();
+    let state = loft_state(s, 0);
+    assert_eq!(state, Ok((1, 0, LOFT_POINT, 4, none(), String::new())));
+    feed(s, &text(6, 0, "1,2,-5")).unwrap();
+    feed(s, &text(7, 0, "a")).unwrap();
+    feed(s, &text(8, 0, "bc")).unwrap();
+    let flags = LOFT_POINT | LOFT_START;
+    let held = (0, 0, flags, 4, [1.0, 2.0, -5.0], "a\0bc".to_owned());
+    assert_eq!(loft_state(s, 4), Ok(held.clone()));
+    assert_eq!(loft_state(s, 3), Err(CAPACITY));
+    feed(s, &text(9, 0, "Point")).unwrap();
+    assert_eq!(
+        loft_state(s, 4),
+        Ok((2, held.1, held.2, held.3, held.4, held.5))
+    );
+    feed(s, &input(10, 0, INPUT_CANCEL)).unwrap();
+    assert_eq!(loft_state(s, 4), Err(CLOSED));
+    nc_session_destroy(s);
+    assert_eq!(loft_state(s, 4), Err(STALE));
+    let (point, _) = create_command(1, 0, ptr::null());
+    assert_eq!(loft_state(point, 4), Err(UNSUPPORTED));
+    nc_session_destroy(point);
+    let null = unsafe { nc_session_loft_state(SessionHandle::default(), ptr::null_mut()) };
+    assert_eq!(null, MALFORMED);
+}
+
+#[test]
+fn loft_refuses_unknown_typed_names_and_keeps_prompting() {
+    let unknown = |s, request, names: &[&str]| {
+        let held = refs(names);
+        feed(
+            s,
+            &with_context(input(request, 0, INPUT_UNKNOWN_NAMES), &top(&held)),
+        )
+    };
+    let s = loft(0);
+    feed(s, &text(1, 0, "Style=Loose")).unwrap();
+    assert_eq!(
+        unknown(s, 2, &["a"]).err(),
+        Some(MALFORMED),
+        "nothing typed"
+    );
+    for (i, name) in ["a", "it's", "b"].iter().enumerate() {
+        feed(s, &text(2 + i as u64, 0, name)).unwrap();
+    }
+    assert_eq!(unknown(s, 5, &["c"]).err(), Some(MALFORMED), "never typed");
+    assert_eq!(unknown(s, 5, &[]).err(), Some(MALFORMED));
+    let r = unknown(s, 5, &["a", "it's"]).unwrap();
+    assert_eq!(
+        (r.transition, r.message.as_str(), r.prompt.as_str()),
+        (
+            1,
+            "Loft: no objects named 'a', \"it's\"",
+            "Select curves to loft ( Style=Loose  Closed=No  Point ):"
+        )
+    );
+    // The whole typed set is dropped: the next one starts empty.
+    assert_eq!(loft_state(s, 8), Ok((0, 0, 0, 1, [0.0; 3], String::new())));
+    assert_eq!(
+        feed(s, &text(6, 0, "x")).unwrap().message,
+        "x added (1 so far) -- press Enter when done"
+    );
+    assert_eq!(
+        unknown(s, 7, &["x"]).unwrap().message,
+        "Loft: no object named 'x'"
+    );
+    feed(s, &text(8, 0, "x")).unwrap();
+    feed(s, &text(9, 0, "Style")).unwrap();
+    assert_eq!(
+        unknown(s, 10, &["x"]).err(),
+        Some(MALFORMED),
+        "asking Style"
+    );
+    feed(s, &text(10, 0, "Tight")).unwrap();
+    feed(s, &text(11, 0, "Point")).unwrap();
+    assert_eq!(
+        unknown(s, 12, &["x"]).err(),
+        Some(MALFORMED),
+        "asking a point"
+    );
+    nc_session_destroy(s);
+    let (copy, _) = create_command(4, 0, ptr::null());
+    feed(copy, &text(1, 0, "x")).unwrap();
+    assert_eq!(unknown(copy, 2, &["x"]).err(), Some(MALFORMED), "only Loft");
+    nc_session_destroy(copy);
+}
+
 #[test]
 fn rotate_copy_toggles_across_all_steps_and_emits_copy_transformed() {
     let selected = ["P"];

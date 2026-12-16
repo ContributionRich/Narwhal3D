@@ -788,6 +788,21 @@ pub enum EffectKind {
     Execute = 1000,
 }
 
+/// What a Loft host reads instead of the prompt or message text (#230).
+#[derive(Clone, Debug, PartialEq)]
+pub struct LoftSnapshot {
+    /// 0 the curves, 1 the start point, 2 the end point.
+    pub step: u32,
+    pub pending_option: Option<usize>,
+    pub style: LoftStyle,
+    pub closed: bool,
+    /// A taper point is set or being asked.
+    pub point: bool,
+    pub start: Option<[f64; 3]>,
+    /// The names typed so far for the curve set.
+    pub names: Vec<String>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LoftStyle {
     Normal = 0,
@@ -1305,6 +1320,70 @@ impl Session {
             return Err(Error::Unsupported);
         };
         Ok(rect.snapshot())
+    }
+
+    /// Read-only Loft session state for the host's prompt, options and picks (#230).
+    pub fn loft_state(&self) -> Result<LoftSnapshot, Error> {
+        if self.state == State::Finished {
+            return Err(Error::Closed);
+        }
+        if self.command != Some(CommandId::Loft) {
+            return Err(Error::Unsupported);
+        }
+        let Payload::CreateLoft { style, closed, .. } = self.loft_options(Vec::new()) else {
+            unreachable!("loft_options builds CreateLoft")
+        };
+        Ok(LoftSnapshot {
+            step: match self.loft_picking {
+                None => 0,
+                Some(LoftPointRole::Start) => 1,
+                Some(LoftPointRole::End) => 2,
+            },
+            pending_option: self.protocol.pending_option(),
+            style,
+            closed,
+            point: self.loft_point_active(),
+            start: self.loft_start,
+            names: self.protocol.pending_multi().to_vec(),
+        })
+    }
+
+    /// The host's answer that typed operand names are not in the document (BH-0003): they are
+    /// refused by name, the typed set is dropped and the prompt stays open. Only Loft's curve
+    /// step asks for it; every name must be one the session holds.
+    pub fn refuse_names(
+        &self,
+        request: u64,
+        revision: u64,
+        missing: &[String],
+    ) -> Result<(Self, Reply), Error> {
+        self.admit(request, revision)?;
+        let held = self.protocol.pending_multi();
+        if self.command != Some(CommandId::Loft)
+            || self.loft_picking.is_some()
+            || self.protocol.has_pending_option()
+            || missing.is_empty()
+            || !missing.iter().all(|name| held.contains(name))
+        {
+            return Err(Error::Malformed);
+        }
+        let mut next = Self {
+            last_request: request,
+            revision,
+            ..self.clone()
+        };
+        next.protocol.clear_pending_multi();
+        let listed: Vec<_> = missing.iter().map(|name| text::repr(name)).collect();
+        let step = Step {
+            message: Some(format!(
+                "Loft: no object{} named {}",
+                if missing.len() == 1 { "" } else { "s" },
+                listed.join(", ")
+            )),
+            next: Next::Continue,
+            clear_selection: false,
+        };
+        Ok(next.after(request, step))
     }
 
     /// Snapshot of live `Line` session state for host preview/axis-constraint glue (#219).
@@ -2608,18 +2687,18 @@ impl Session {
     /// MEASURED `LoftCmd`: builds the typed `CreateLoft` effect carrying the collected
     /// curve names in pick order and the validated Style, Closed, and Point options.
     fn loft(&self) -> Payload {
+        self.loft_options(self.object_set())
+    }
+
+    fn loft_options(&self, names: Vec<String>) -> Payload {
         let style = match self.protocol.option_value("Style") {
             Some(Value::Text(name)) => LoftStyle::from_name(name),
             _ => LoftStyle::Normal,
         };
-        let closed = matches!(
-            self.protocol.option_value("Closed"),
-            Some(Value::Bool(true))
-        );
         Payload::CreateLoft {
-            names: self.object_set(),
+            names,
             style,
-            closed,
+            closed: self.loft_closed(),
             start_point: self.loft_start,
             end_point: self.loft_end,
         }

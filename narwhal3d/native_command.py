@@ -25,6 +25,7 @@ COMMAND_LOFT = 23
 # Numbers 18, 24 and 25 and effect kinds 19, 26 and 27 are reserved: native/command_core/README.md.
 INPUT_ENTER, INPUT_CANCEL, INPUT_TEXT, INPUT_POINT, INPUT_TEXT_CURSOR = 1, 2, 3, 4, 6
 INPUT_CURVE_POINT = 7  # Rectangle AroundCurve centre: point on curve + tangent text
+INPUT_UNKNOWN_NAMES = 8  # Loft: the context's selection lists typed names not in the document
 PROMPT, EFFECT, DONE, CANCELLED, FAILED = 1, 2, 3, 4, 5
 EFFECT_CREATE_POINT, EFFECT_DELETE_OBJECTS = 1, 2
 EFFECT_HIDE_OBJECTS, EFFECT_LOCK_OBJECTS, EFFECT_SHOW_HIDDEN, EFFECT_UNLOCK_LOCKED = 3, 4, 5, 6
@@ -120,6 +121,26 @@ LineState = collections.namedtuple(
     "LineState", "step_index pending_option mode both_sides args axis")
 
 
+class _LoftState(ctypes.Structure):
+    _fields_ = [("version", ctypes.c_uint32), ("size", ctypes.c_uint32),
+                ("step", ctypes.c_uint32), ("pending_option", ctypes.c_uint32),
+                ("flags", ctypes.c_uint32), ("style", ctypes.c_uint32),
+                ("name_count", ctypes.c_uint32), ("reserved", ctypes.c_uint32),
+                ("start", ctypes.c_double * 3),
+                ("names", _Bytes), ("names_capacity", ctypes.c_size_t), ("names_len", ctypes.c_size_t)]
+
+
+LoftState = collections.namedtuple("LoftState", "step pending_option style closed point start names")
+
+
+class _Claim(ctypes.Structure):
+    _fields_ = [("version", ctypes.c_uint32), ("size", ctypes.c_uint32),
+                ("request", ctypes.c_uint64), ("effect", ctypes.c_uint64),
+                ("document_revision", ctypes.c_uint64), ("effect_kind", ctypes.c_uint32),
+                ("reserved", ctypes.c_uint32), ("effect_revision", ctypes.c_uint64),
+                ("point", ctypes.c_double * 3)]
+
+
 class _Context(ctypes.Structure):
     _fields_ = [("version", ctypes.c_uint32), ("size", ctypes.c_uint32),
                 ("origin", ctypes.c_double * 3), ("xaxis", ctypes.c_double * 3),
@@ -203,6 +224,9 @@ def _lib():
             lib.nc_session_preview_points.restype = ctypes.c_int32
             lib.nc_session_rectangle_state.argtypes = [_Session, ctypes.POINTER(_RectangleState)]
             lib.nc_session_rectangle_state.restype = ctypes.c_int32
+            for name, record in (("nc_session_loft_state", _LoftState), ("nc_session_claim", _Claim)):
+                fn = getattr(lib, name)
+                fn.argtypes, fn.restype = [_Session, ctypes.POINTER(record)], ctypes.c_int32
             lib.nc_session_destroy.argtypes = [_Session]
             lib.nc_session_destroy.restype = ctypes.c_int32
         except AttributeError as exc:
@@ -393,6 +417,32 @@ class Session:
                               [tuple(record.points[i]) for i in range(record.point_count)],
                               record.step_index,
                               tuple(record.steps[i] for i in range(min(record.step_count, 8))))
+
+    def claim(self, effect, revision):
+        """Claim a pending effect before touching the document; a repeat or stale claim raises."""
+        record = _Claim(ABI, ctypes.sizeof(_Claim), effect.request, effect.effect, revision)
+        status = _lib().nc_session_claim(self._handle, ctypes.byref(record))
+        if status:
+            raise CommandError(f"nc_session_claim failed ({status})")
+
+    def loft_state(self):
+        """Read-only Loft session state for the host's prompt, options and picks (#230)."""
+        size = 256
+        for _attempt in range(2):
+            names = (ctypes.c_uint8 * size)()
+            record = _LoftState(version=ABI, size=ctypes.sizeof(_LoftState),
+                                names=ctypes.cast(names, _Bytes), names_capacity=size)
+            status = _lib().nc_session_loft_state(self._handle, ctypes.byref(record))
+            if status != CAPACITY:
+                break
+            size = record.names_len
+        if status:
+            raise CommandError(f"nc_session_loft_state failed ({status})")
+        text = bytes(names[:record.names_len]).decode("utf-8")
+        return LoftState(record.step, record.pending_option, LOFT_STYLES[record.style],
+                         bool(record.flags & 1), bool(record.flags & 2),
+                         tuple(record.start) if record.flags & 4 else None,
+                         tuple(text.split("\0")) if record.name_count else ())
 
     def close(self):
         self._finalizer()

@@ -99,9 +99,17 @@ def run(key, named, lines, select=(), opts_=()):
     ctx = Ctx(named)
     ctx.selection = list(select)
     c = type(commands.COMMANDS[key])()
-    for k, v in opts_:
-        c.opt[k] = v
-    msg, done = c.begin(ctx)
+    if key == "loft" and opts_:        # the native session owns Loft's options: type them
+        ctx.selection = []
+        c.begin(ctx)
+        for k, v in opts_:
+            c.feed(f"{k}={'Yes' if v is True else v}", ctx)
+        ctx.selection, opts_ = list(select), ()
+        msg, done = None, False
+    else:
+        for k, v in opts_:
+            c.opt[k] = v
+        msg, done = c.begin(ctx)
     for line in lines:
         if done:
             break

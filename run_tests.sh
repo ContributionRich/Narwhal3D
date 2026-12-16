@@ -1028,6 +1028,7 @@ PURE_SUITES=(
 
 BLENDER_SUITES=(
     spike/test_cap_command.py
+    spike/test_loft_command_host.py
     spike/test_ai_join_cap_host.py
     spike/test_join_surface_command.py
     spike/test_ai_modeling_host.py

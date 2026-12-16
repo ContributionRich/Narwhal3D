@@ -344,31 +344,63 @@ class MockLoftCmdTests(unittest.TestCase):
         class FakeUndo:
             def __init__(self):
                 self.records = []
-                self._active = None
+                self._open = None
+
+            recording = property(lambda self: self._open is not None)
+            captured = property(lambda self: self.recording and self._open.count > 0)
 
             def begin(self, name):
-                if self._active is None:
-                    self._active = [name, 0]
+                if self._open is None:
+                    self._open = types.SimpleNamespace(name=name, count=0, before=None)
 
-            def capture(self):
-                if self._active is not None:
-                    self._active[1] += 1
+            def capture(self, before):
+                if self._open is not None:
+                    self._open.count += 1
+                    self._open.before = before
 
             def end(self):
-                if self._active is not None:
-                    if self._active[1] > 0:
-                        self.records.append(tuple(self._active))
-                    self._active = None
+                if self._open is not None:
+                    if self._open.before is not None:
+                        self.records.append((self._open.name, self._open.count))
+                    self._open = None
 
             def abandon(self):
-                self._active = None
+                self._open = None
+
+        class FakeModel:
+            def __init__(self):
+                self.added = []
+                self.revision = 1
+                self.released = 0
+
+            def object_registry_revision(self):
+                return {"revision": self.revision}
+
+            def snapshot(self):
+                return tuple(self.added)
+
+            def rollback_scope(self):
+                def release():
+                    self.released += 1
+                return types.SimpleNamespace(release=release)
+
+            def validate_restore(self, baseline):
+                assert isinstance(baseline, tuple)
 
         class FakeCtx:
             def __init__(self, geoms):
                 self.geoms = geoms
-                self.added = []
+                self.model = FakeModel()
+                self.counters = {}
                 self.selection = []
                 self.undo = FakeUndo()
+                self.fail_after_add = False
+
+            added = property(lambda self: self.model.added)
+
+            def _restore_document(self, baseline, rollback):
+                assert rollback is not None
+                self.model.added[:] = baseline
 
             def begin_undo(self, name):
                 self.undo.begin(name)
@@ -377,9 +409,13 @@ class MockLoftCmdTests(unittest.TestCase):
                 self.undo.end()
 
             def add_geometry(self, geom, base_name):
-                self.undo.capture()
+                self.undo.capture(self.model.snapshot())
                 name = f"{base_name}_{len(self.added) + 1}"
                 self.added.append((name, geom))
+                self.model.revision += 1
+                self.counters[base_name] = len(self.added)
+                if self.fail_after_add:
+                    raise OSError("publication failed")
                 return name, name
 
             def geom_by_name(self, name):
@@ -401,7 +437,9 @@ class MockLoftCmdTests(unittest.TestCase):
             calls.append((len(secs), style, closed, start_point, end_point, plan))
             return object()
 
-        with patch.object(bridge, "loft_brep", side_effect=fake_loft):
+        with patch.object(bridge, "loft_brep", side_effect=fake_loft), patch.object(
+                commands.NarwhalContext, "_same_publication_document",
+                staticmethod(lambda a, b: a == b)):
             # 1. Start point -> curve -> end point in ONE undo step.
             ctx = FakeCtx(curves)
             cmd = commands.LoftCmd()
@@ -430,9 +468,11 @@ class MockLoftCmdTests(unittest.TestCase):
             # 2. Closed=Yes with 3 curves -> succeeds in ONE undo step.
             ctx2 = FakeCtx(curves)
             cmd2 = commands.LoftCmd()
-            cmd2.opt["Closed"] = True
+            cmd2.begin(ctx2)
+            self.assertEqual(cmd2.feed("Closed=Yes", ctx2)[1], False)
+            self.assertTrue(cmd2.opt["Closed"])
             ctx2.selection = ["c1", "c2", "c3"]
-            msg, done = cmd2.begin(ctx2)
+            msg, done = cmd2.feed("", ctx2)
             self.assertTrue(done)
             self.assertIn("Closed", msg)
             self.assertEqual(len(ctx2.added), 1)
@@ -442,7 +482,7 @@ class MockLoftCmdTests(unittest.TestCase):
             # 3. Closed=Yes + Point refused with zero undo records, nothing created, and Point NOT active.
             ctx3 = FakeCtx(curves)
             cmd3 = commands.LoftCmd()
-            cmd3.opt["Closed"] = True
+            cmd3.feed("Closed=Yes", ctx3)
             msg, done = cmd3.feed("Point", ctx3)
             self.assertFalse(done)
             self.assertIn("cannot be used together", msg)
@@ -465,9 +505,10 @@ class MockLoftCmdTests(unittest.TestCase):
             # 5. Closed=Yes with < 3 curves refused.
             ctx5 = FakeCtx(curves)
             cmd5 = commands.LoftCmd()
-            cmd5.opt["Closed"] = True
+            cmd5.begin(ctx5)
+            cmd5.feed("Closed=Yes", ctx5)
             ctx5.selection = ["c1", "c2"]
-            msg, done = cmd5.begin(ctx5)
+            msg, done = cmd5.feed("", ctx5)
             self.assertTrue(done)
             self.assertIn("at least 3", msg.lower())
             self.assertEqual(ctx5.added, [])
@@ -518,6 +559,71 @@ class MockLoftCmdTests(unittest.TestCase):
                 msg, done = cmd8.feed("0,0,10", ctx8)
             self.assertTrue(done, msg)
             self.assertEqual(len(ctx8.added), 1, msg)
+            self.assertEqual(calls[-1][0], 2)
+
+            # 8. Preselected curves run from begin() as one Undo record.
+            ctx9 = FakeCtx(curves)
+            ctx9.selection = ["c1", "c2"]
+            msg, done = commands.LoftCmd().begin(ctx9)
+            self.assertEqual((msg, done), ("Created Loft_1 (Normal, 2 curves)", True))
+            self.assertEqual(ctx9.undo.records, [("Loft", 1)])
+            self.assertEqual(ctx9.model.released, 1)
+
+            # 9. Unknown typed names are refused by name and the prompt stays open (BH-0003).
+            ctx10 = FakeCtx(curves)
+            cmd10 = commands.LoftCmd()
+            cmd10.begin(ctx10)
+            for name in ("c1", "Missing"):
+                cmd10.feed(name, ctx10)
+            before = len(calls)
+            self.assertEqual(cmd10.feed("", ctx10), ("Loft: no object named 'Missing'", False))
+            for name in ("c2", "c3"):
+                cmd10.feed(name, ctx10)
+            msg, done = cmd10.feed("", ctx10)
+            self.assertTrue(done, msg)
+            self.assertEqual(cmd10.args, [["c2", "c3"]])
+            self.assertEqual(len(calls), before + 1)
+
+            # 10. A kernel refusal changes nothing and records no Undo step.
+            ctx11 = FakeCtx(curves)
+            cmd11 = commands.LoftCmd()
+            cmd11.begin(ctx11)
+            for name in ("c1", "open1"):
+                cmd11.feed(name, ctx11)
+            msg, done = cmd11.feed("", ctx11)
+            self.assertTrue(done)
+            self.assertIn("Loft failed: ", msg)
+            self.assertEqual((ctx11.added, ctx11.undo.records), ([], []))
+
+            # 11. A publication that dies after adding is rolled back with its counter.
+            ctx12 = FakeCtx(curves)
+            ctx12.fail_after_add = True
+            ctx12.selection = ["c1", "c2"]
+            with self.assertRaisesRegex(OSError, "publication failed"):
+                commands.LoftCmd().begin(ctx12)
+            self.assertEqual((ctx12.added, ctx12.undo.records), ([], []))
+            self.assertEqual(ctx12.counters, {})
+            self.assertFalse(ctx12.undo.recording)
+            self.assertEqual(ctx12.model.released, 1)
+
+            # 12. The effect is claimed, at the current revision, before any geometry is built.
+            ctx13 = FakeCtx(curves)
+            order = []
+            real_claim = commands.native_command.Session.claim
+
+            def claim(session, effect, revision):
+                order.append(("claim", revision, len(calls)))
+                real_claim(session, effect, revision)
+                with self.assertRaises(commands.native_command.CommandError):
+                    real_claim(session, effect, revision)     # exactly once
+
+            ctx13.selection = ["c1", "c2"]
+            before = len(calls)
+            with patch.object(commands.native_command.Session, "claim", claim):
+                msg, done = commands.LoftCmd().begin(ctx13)
+            self.assertTrue(done, msg)
+            self.assertEqual(order, [("claim", 1, before)])
+            self.assertEqual(len(ctx13.added), 1)
             self.assertEqual(calls[-1][0], 2)
 
 

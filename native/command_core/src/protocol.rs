@@ -450,6 +450,10 @@ impl Protocol {
         self.pending_multi.extend(names.iter().cloned());
     }
 
+    pub(crate) fn clear_pending_multi(&mut self) {
+        self.pending_multi.clear();
+    }
+
     pub fn finish_pending_multi(&mut self) {
         let names = std::mem::take(&mut self.pending_multi);
         self.args = vec![Arg::Names(names)];

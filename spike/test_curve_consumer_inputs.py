@@ -39,6 +39,16 @@ def arc(z):
     return curve
 
 
+class RegistryModel:
+    """The registry revision a native command effect is bound to: one per publication."""
+
+    def __init__(self, ctx):
+        self.ctx = ctx
+
+    def object_registry_revision(self):
+        return {"revision": 1 + len(self.ctx.added)}
+
+
 class Context:
     def __init__(self, **geometries):
         self.geometries = geometries
@@ -46,6 +56,7 @@ class Context:
         self.parts = []
         self.added = []
         self.cleared = 0
+        self.model = RegistryModel(self)
 
     def geom_by_name(self, name):
         # The real context is string-only; reference handling must not leak here.
@@ -351,7 +362,19 @@ class CurveConsumerTests(unittest.TestCase):
         self.assertEqual(self.ctx.added, [])
 
     def test_stale_references_revalidated_at_execution(self):
-        for cls in self.consumers():
+        # Loft executes through its native session: the component goes stale between the
+        # pick and the taper point that runs the command.
+        self.ctx.parts = [("Joined", "Segment", 0)]
+        cmd = commands.LoftCmd()
+        cmd.feed("Circle", self.ctx)
+        self.assertFalse(cmd.feed("Point", self.ctx)[1])
+        joined = self.ctx.geometries.pop("Joined")
+        msg, done = cmd.feed("0,0,9", self.ctx)
+        self.ctx.geometries["Joined"] = joined
+        self.assertTrue(done)
+        self.assertIn("segment 0 of Joined", msg)
+        self.assertEqual(self.ctx.added, [])
+        for cls in (commands.EdgeSrfCmd, commands.PlanarSrfCmd):
             with self.subTest(command=cls.name):
                 cmd = cls()
                 cmd.args = [["Circle", ("segment", "Gone", 0)]]

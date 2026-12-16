@@ -363,7 +363,7 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and g33-dir: + Dir display suite (PURE_SUITES) and Dir live GUI suite (BH-0024).
 // and g33-prs2: + #578 surface x surface Intersect suite (PURE_SUITES).
 const REVIEWED_DISPATCH_SHA: &str =
-    "7fe9951c32d09cad0e97def55ecc021a77988a267f09a004436bb7331b157376";
+    "3081136e9b1cb5ec83cf948d749c2165a5fa772d4f8c88cccf0859b576480bf9";
 // g32-rect: + Rectangle (#415/#320) Blender host suite with EdgeMidpoint/AroundCurve native.
 // g32-prupd: + native Line UI-state suite (#620/#219).
 // g32-perf: + save-after-open reuse, save preview framing, drag redraw scope suites,
@@ -375,7 +375,10 @@ const REVIEWED_DISPATCH_SHA: &str =
 // g33-adopt: + sub-tolerance edge adoption suite.
 // g33-dir: + Dir display and Dir live GUI suites (BH-0024).
 // g33-prs2: + #578 surface x surface Intersect suite (PURE_SUITES).
-const REVIEWED_ADDITIONS: [&str; 147] = [
+// #617: + native Loft command host suite (BLENDER_SUITES).
+const REVIEWED_ADDITIONS: [&str; 148] = [
+    r#"    spike/test_loft_command_host.py
+"#,
     r#"    spike/test_surface_intersect.py
 "#,
     r#"    spike/test_dir_display.py

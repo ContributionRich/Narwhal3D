@@ -68,6 +68,9 @@ extern "C" {
 /* 5 is reserved/unused. */
 #define NC_INPUT_TEXT_CURSOR 6u /* typed line (empty: Enter) with live WORLD cursor in point[]; finite */
 #define NC_INPUT_CURVE_POINT 7u /* Rectangle AroundCurve centre: snapped WORLD curve point in point[], tangent "x,y,z" in text */
+#define NC_INPUT_UNKNOWN_NAMES 8u /* the context's selection lists typed operand names that are not in the
+                                  * document: refused by name, the typed set dropped, still prompting.
+                                  * Only at Loft's curve step and only names nc_session_loft_state gave. */
 
 #define NC_TRANSITION_PROMPT 1u
 #define NC_TRANSITION_EFFECT 2u
@@ -211,6 +214,22 @@ typedef struct {
     uint32_t step_index, step_count; /* current step and the number of valid steps[] */
     uint32_t steps[8];   /* the whole NC_RECT_STEP_* list, so the host shows every prompt */
 } NcRectangleState;
+
+#define NC_LOFT_CLOSED 1u
+#define NC_LOFT_POINT 2u /* a taper point is set or being asked */
+#define NC_LOFT_START 4u /* start[] is the accepted start point */
+
+typedef struct {
+    uint32_t version, size;
+    uint32_t step;           /* 0 the curves, 1 the start point, 2 the end point */
+    uint32_t pending_option; /* 1-based option whose value is being asked, 0: none */
+    uint32_t flags;          /* NC_LOFT_* */
+    uint32_t style;          /* 0=Normal 1=Loose 2=Tight 3=Straight 4=Uniform */
+    uint32_t name_count;
+    uint32_t reserved;       /* zero */
+    double start[3];
+    uint8_t *names; size_t names_capacity, names_len; /* curve names typed so far, NUL-separated UTF-8 */
+} NcLoftState;
 
 /* APPLIED: CREATE_POINT/CREATE_LINE/CREATE_CIRCLE/CREATE_BOX/CREATE_CYLINDER/CREATE_ELLIPSE/CREATE_RECTANGLE/CREATE_PLANAR_SURFACE revision > effect_revision, text = display name.
  * HIDE/LOCK/SHOW/UNLOCK/TRANSLATE text = changed count in canonical decimal
@@ -383,6 +402,9 @@ int32_t nc_session_set_cylinder_sticky(NcSession session, double radius, double 
 int32_t nc_session_preview_points(NcSession session, NcEffectPoints *points);
 /* Read-only snapshot of an active/awaiting Rectangle or Plane session (#320, #713). */
 int32_t nc_session_rectangle_state(NcSession session, NcRectangleState *out);
+/* Read-only snapshot of an active/awaiting Loft session (#230). NC_CAPACITY reports
+ * name_count/names_len and leaves the buffer untouched. */
+int32_t nc_session_loft_state(NcSession session, NcLoftState *out);
 /* Valid in every state; the handle is stale afterwards and is never reissued.
  * Handles are lifetime checks, not capabilities: in-process callers can guess them. */
 int32_t nc_session_destroy(NcSession session);
