@@ -118,7 +118,7 @@ fn text(request: u64, revision: u64, t: &str) -> InputRecord {
 }
 
 fn feed(s: SessionHandle, i: &InputRecord) -> Result<Seen, i32> {
-    let mut b = Buffers::new(256);
+    let mut b = Buffers::new(512);
     let mut r = b.record();
     match unsafe { nc_session_feed(s, i, &mut r) } {
         OK => Ok(seen(&r, &b)),
@@ -6428,46 +6428,53 @@ fn fillet_edge_lifecycle_emits_typed_effect_and_acknowledges_applied() {
     let ok_h = feed(s, &with_context(point(15, 10, [1.0, 4.0, 1.25]), &box_ctx)).unwrap();
     assert_eq!(ok_h.message, "FilletEdge: radius 1.25");
 
+    // Re-picking a selected edge never resets its edited law.
+    let edited = [[1.0, 0.5, 1.25], [3.0, 0.5, 0.5]];
+    assert_eq!(bevel_state(s).unwrap().edges, edited);
     // SelectEdges returns to SELECT_EDGES; scalar edit + pair restore (ops 5/6) keeps (0.5, 1.25).
     let back = feed(s, &text(16, 10, "SelectEdges")).unwrap();
     assert_eq!(back.message, "Select more edges. Press Enter when done.");
     assert!(back.prompt.starts_with("Select edges to fillet."));
-    feed(s, &with_context(point(17, 10, [1.0, 2.0, 0.9]), &box_ctx)).unwrap();
-    feed(s, &with_context(point(18, 10, [1.0, 5.0, 0.5]), &box_ctx)).unwrap();
-    feed(s, &with_context(point(19, 10, [1.0, 6.0, 1.25]), &box_ctx)).unwrap();
-    feed(s, &input(20, 10, INPUT_ENTER)).unwrap();
+    feed(s, &text(17, 10, "NextRadius=2")).unwrap();
+    feed(s, &with_context(point(18, 10, [1.0, 1.0, 0.0]), &box_ctx)).unwrap();
+    assert_eq!(bevel_state(s).unwrap().edges, edited);
+    feed(s, &text(19, 10, "NextRadius=0.5")).unwrap();
+    feed(s, &with_context(point(20, 10, [1.0, 2.0, 0.9]), &box_ctx)).unwrap();
+    feed(s, &with_context(point(21, 10, [1.0, 5.0, 0.5]), &box_ctx)).unwrap();
+    feed(s, &with_context(point(22, 10, [1.0, 6.0, 1.25]), &box_ctx)).unwrap();
+    feed(s, &input(23, 10, INPUT_ENTER)).unwrap();
 
     // Second Enter emits NC_EFFECT_FILLET_EDGES (26).
-    let eff = feed(s, &input(21, 10, INPUT_ENTER)).unwrap();
+    let eff = feed(s, &input(24, 10, INPUT_ENTER)).unwrap();
     assert_eq!((eff.transition, eff.effect_kind), (2, 26));
     assert_eq!(eff.effect_revision, 10);
-    assert_eq!(eff.point, [0.5, 1.0, 2.0]);
-    assert_eq!(effect_names(s, 21, eff.effect).unwrap(), ["Box"]);
+    assert_eq!(eff.point, [0.5, 7.0, 2.0]);
+    assert_eq!(effect_names(s, 24, eff.effect).unwrap(), ["Box"]);
     assert_eq!(
-        effect_points(s, 21, eff.effect).unwrap(),
-        [[0.5, 1.0, 2.0], [1.0, 0.5, 1.25], [3.0, 0.5, 0.5]]
+        effect_points(s, 24, eff.effect).unwrap(),
+        [[0.5, 7.0, 2.0], [1.0, 0.5, 1.25], [3.0, 0.5, 0.5]]
     );
 
-    let claimed = claim(s, 21, eff.effect, 10).unwrap();
-    assert_eq!((claimed.effect_kind, claimed.point), (26, [0.5, 1.0, 2.0]));
-    assert_eq!(claim(s, 21, eff.effect, 10).err(), Some(DUPLICATE));
+    let claimed = claim(s, 24, eff.effect, 10).unwrap();
+    assert_eq!((claimed.effect_kind, claimed.point), (26, [0.5, 7.0, 2.0]));
+    assert_eq!(claim(s, 24, eff.effect, 10).err(), Some(DUPLICATE));
 
     // APPLIED must advance revision and provide a non-empty display name.
     assert_eq!(
         resolve(
             s,
-            &outcome(21, eff.effect, 10, OUTCOME_APPLIED, "Filleted_1")
+            &outcome(24, eff.effect, 10, OUTCOME_APPLIED, "Filleted_1")
         )
         .unwrap_err(),
         MALFORMED
     );
     assert_eq!(
-        resolve(s, &outcome(21, eff.effect, 11, OUTCOME_APPLIED, "")).unwrap_err(),
+        resolve(s, &outcome(24, eff.effect, 11, OUTCOME_APPLIED, "")).unwrap_err(),
         MALFORMED
     );
     let done = resolve(
         s,
-        &outcome(21, eff.effect, 11, OUTCOME_APPLIED, "Filleted_1"),
+        &outcome(24, eff.effect, 11, OUTCOME_APPLIED, "Filleted_1"),
     )
     .unwrap();
     assert_eq!(
@@ -6512,11 +6519,11 @@ fn chamfer_edge_trim_and_join_no_and_endpoint_phase_refusal() {
 
     let eff = feed(s, &input(7, 3, INPUT_ENTER)).unwrap();
     assert_eq!((eff.transition, eff.effect_kind), (2, 27));
-    assert_eq!(eff.point, [0.75, 0.0, 1.0]);
+    assert_eq!(eff.point, [0.75, 4.0, 1.0]);
     assert_eq!(effect_names(s, 7, eff.effect).unwrap(), ["Cube"]);
     assert_eq!(
         effect_points(s, 7, eff.effect).unwrap(),
-        [[0.75, 0.0, 1.0], [2.0, 0.4, 0.4]]
+        [[0.75, 4.0, 1.0], [2.0, 0.4, 0.4]]
     );
     let done = resolve(
         s,
@@ -6587,52 +6594,265 @@ fn fillet_and_chamfer_kernel_refusal_surfaces_as_failed_at_base_revision() {
     nc_session_destroy(s);
 }
 
-#[test]
-fn fillet_and_chamfer_unported_options_return_unsupported_and_history_refuses() {
-    for (cmd_id, cmd_name) in [(24, "FilletEdge"), (25, "ChamferEdge")] {
-        let (s, _) = create_command(cmd_id, 0, ptr::null());
-        for opt in [
-            "ChainEdges",
-            "FaceEdges",
-            "PreviousEdgeSelection",
-            "Edit",
-            "AutoChain=No",
-            "ChainContinuity=Position",
-            "Direction=Forward",
-            "AngleTolerance=5",
-            "GapTolerance=0.01",
-        ] {
-            assert_eq!(
-                feed(s, &text(1, 0, opt)).unwrap_err(),
-                UNSUPPORTED,
-                "{cmd_name} {opt} must return NC_UNSUPPORTED without mutating state"
-            );
+struct Bevel {
+    rec: BevelStateRecord,
+    edges: Vec<[f64; 3]>,
+}
+
+fn bevel_state(s: SessionHandle) -> Result<Bevel, i32> {
+    let mut edges = vec![[f64::NAN; 3]; 8];
+    let mut rec = BevelStateRecord {
+        version: ABI_VERSION,
+        size: size_of::<BevelStateRecord>() as u32,
+        phase: u32::MAX,
+        pick: u32::MAX,
+        pending_option: u32::MAX,
+        flags: u32::MAX,
+        continuity: u32::MAX,
+        direction: u32::MAX,
+        edge_count: u32::MAX,
+        reserved: 0,
+        next_size: f64::NAN,
+        angle_tolerance: f64::NAN,
+        gap_tolerance: f64::NAN,
+        edges: edges.as_mut_ptr(),
+        edges_capacity: edges.len(),
+    };
+    match unsafe { nc_session_bevel_state(s, &mut rec) } {
+        OK => {
+            edges.truncate(rec.edge_count as usize);
+            Ok(Bevel { rec, edges })
         }
-        // State is unchanged: request 1 still succeeds natively.
-        let hist = feed(s, &text(1, 0, "History")).unwrap();
+        status => Err(status),
+    }
+}
+
+/// `(phase, pick, flags)`.
+fn bevel_mode(s: SessionHandle) -> (u32, u32, u32) {
+    let b = bevel_state(s).unwrap().rec;
+    (b.phase, b.pick, b.flags)
+}
+
+const SHOW_TRIM_AUTO: u32 = 1 | 4 | 8;
+
+#[test]
+fn bevel_chain_options_live_in_the_session_and_fall_back_to_the_document() {
+    for (cmd_id, name) in [(24, "FilletEdge"), (25, "ChamferEdge")] {
+        let (s, _) = create_command(cmd_id, 0, ptr::null());
+        assert_eq!(bevel_mode(s), (0, 0, SHOW_TRIM_AUTO));
+        let opened = feed(s, &text(1, 0, "ChainEdges")).unwrap();
         assert_eq!(
-            (hist.transition, hist.message.as_str()),
-            (
-                1,
-                format!("{cmd_name}: History is not implemented yet").as_str()
-            )
+            opened.message,
+            format!("{name}: AutoChain=Yes, ChainContinuity=Tangency, Direction=Both -- pick an edge to add its chain")
         );
-        let free = feed(s, &text(2, 0, "0,0,0")).unwrap();
-        assert_eq!(
-            (free.transition, free.message.as_str()),
-            (
-                1,
-                format!(
-                    "{cmd_name}: select an edge in the viewport; whole-object and point input are not accepted"
-                )
-                .as_str()
-            )
-        );
-        let esc = feed(s, &input(3, 0, INPUT_CANCEL)).unwrap();
-        assert_eq!(
-            (esc.transition, esc.message.as_str()),
-            (4, format!("{cmd_name} cancelled").as_str())
-        );
+        assert!(opened.prompt.contains("AutoChain=Yes") && opened.prompt.contains("GapTolerance"));
+        // The document's tolerances fill only what the user has not set.
+        feed(s, &text(2, 0, "AngleTolerance=5")).unwrap();
+        feed(s, &point(3, 0, [0.0, 10.0, 1.0])).unwrap();
+        feed(s, &point(4, 0, [0.0, 11.0, 0.001])).unwrap();
+        let st = bevel_state(s).unwrap().rec;
+        assert_eq!(st.flags, SHOW_TRIM_AUTO | 32 | 64 | 128);
+        assert_eq!((st.angle_tolerance, st.gap_tolerance), (5.0, 0.001));
+        for (request, line, message) in [
+            (5, "AngleTolerance=200", "AngleTolerance must be between 0 and 180 degrees (got 200); the document value is used"),
+            (6, "GapTolerance=-1", "GapTolerance must be zero or positive (got -1); the document value is used"),
+            (7, "ChainContinuity=Position", "ChainContinuity=Position"),
+            (8, "ChainContinuity=Curvature", "ChainContinuity=Curvature is not implemented yet -- kept Position"),
+            (9, "Direction=Forward", "Direction=Forward"),
+            (10, "AutoChain=No", "AutoChain=No"),
+        ] {
+            let seen = feed(s, &text(request, 0, line)).unwrap();
+            assert_eq!(seen.message, format!("{name}: {message}"));
+        }
+        let st = bevel_state(s).unwrap().rec;
+        assert_eq!((st.flags, st.continuity, st.direction), (1 | 4 | 32, 0, 0));
+        // Entering another pick mode closes the chain options.
+        feed(s, &text(11, 0, "FaceEdges")).unwrap();
+        assert_eq!(bevel_mode(s), (0, 1, 1 | 4));
         nc_session_destroy(s);
     }
+}
+
+#[test]
+fn bevel_face_and_previous_queries_take_the_hosts_edges_back() {
+    let sel = ["Box"];
+    let refs_ = refs(&sel);
+    let ctx = top(&refs_);
+    let (s, _) = create_command(24, 0, ptr::null());
+    let refused = feed(s, &point(1, 0, [0.0, 7.0, 0.0])).unwrap();
+    assert_eq!(refused.message, "FilletEdge: no edge query is open");
+    let face = feed(s, &text(2, 0, "FaceEdges")).unwrap();
+    assert_eq!(face.message, "FilletEdge: pick a face to select its edges");
+    assert_eq!(
+        face.prompt,
+        "Select face whose edges to fillet. Press Enter when done ( ShowRadius=Yes  NextRadius=1  Preview=No ):"
+    );
+    feed(s, &with_context(point(3, 0, [5.0, 1.0, 0.0]), &ctx)).unwrap();
+    feed(s, &with_context(point(4, 0, [7.0, 1.0, 0.0]), &ctx)).unwrap();
+    feed(s, &point(5, 0, [0.0, 7.0, 0.0])).unwrap();
+    assert_eq!(bevel_mode(s), (0, 0, SHOW_TRIM_AUTO));
+    assert_eq!(
+        bevel_state(s).unwrap().edges,
+        [[5.0, 1.0, 1.0], [7.0, 1.0, 1.0]]
+    );
+
+    let previous = feed(s, &text(6, 0, "PreviousEdgeSelection")).unwrap();
+    assert_eq!((previous.transition, previous.message.as_str()), (1, ""));
+    assert_eq!(bevel_mode(s).1, 3);
+    feed(s, &point(7, 0, [0.0, 7.0, 0.0])).unwrap();
+    // Enter leaves an open face query instead of closing the selection.
+    feed(s, &text(8, 0, "FaceEdges")).unwrap();
+    let back = feed(s, &input(9, 0, INPUT_ENTER)).unwrap();
+    assert_eq!(back.message, "FilletEdge: returned to edge selection");
+    assert_eq!(bevel_mode(s), (0, 0, SHOW_TRIM_AUTO));
+    // None of the modes opens from EDIT_HANDLES.
+    feed(s, &input(10, 0, INPUT_ENTER)).unwrap();
+    for (request, mode) in [
+        (11, "ChainEdges"),
+        (12, "FaceEdges"),
+        (13, "PreviousEdgeSelection"),
+        (14, "Edit"),
+    ] {
+        let seen = feed(s, &text(request, 0, mode)).unwrap();
+        assert_eq!(seen.message, "FilletEdge: choose SelectEdges first");
+        assert_eq!(bevel_mode(s), (1, 0, SHOW_TRIM_AUTO));
+    }
+    nc_session_destroy(s);
+}
+
+#[test]
+fn bevel_edit_rebuilds_the_recipes_laws_and_publishes_in_place() {
+    let sel = ["Filleted_1"];
+    let refs_ = refs(&sel);
+    let ctx = top(&refs_);
+    let (s, _) = create_command(24, 4, ptr::null());
+    let early = feed(s, &with_context(point(1, 4, [0.0, 8.0, 0.5]), &ctx)).unwrap();
+    assert_eq!(early.message, "FilletEdge: choose Edit first");
+    let ask = feed(s, &text(2, 4, "Edit")).unwrap();
+    assert_eq!(ask.message, "FilletEdge: select a filleted solid to edit");
+    assert_eq!(ask.prompt, "Select filleted object to edit:");
+    let edge_first = feed(s, &with_context(point(3, 4, [1.0, 1.0, 0.0]), &ctx)).unwrap();
+    assert_eq!(
+        edge_first.message,
+        "FilletEdge: choose the solid to edit first"
+    );
+    let cancelled = feed(s, &input(4, 4, INPUT_ENTER)).unwrap();
+    assert_eq!(
+        cancelled.message,
+        "FilletEdge: edit cancelled; select edges to fillet"
+    );
+    feed(s, &text(5, 4, "Edit")).unwrap();
+    feed(s, &with_context(point(6, 4, [0.0, 8.0, 0.5]), &ctx)).unwrap();
+    feed(s, &with_context(point(7, 4, [1.0, 1.0, 0.0]), &ctx)).unwrap();
+    feed(s, &with_context(point(8, 4, [2.0, 1.0, 0.0]), &ctx)).unwrap();
+    feed(s, &with_context(point(9, 4, [2.0, 6.0, 0.75]), &ctx)).unwrap();
+    // The edge count must be the one the host fed.
+    assert_eq!(
+        feed(s, &with_context(point(10, 4, [0.0, 9.0, 3.0]), &ctx)).unwrap_err(),
+        MALFORMED
+    );
+    let editing = feed(s, &with_context(point(10, 4, [0.0, 9.0, 2.0]), &ctx)).unwrap();
+    assert_eq!(
+        editing.message,
+        "Editing Filleted_1 (2 edge(s)); edit radius handles or press Enter to accept"
+    );
+    assert_eq!(bevel_mode(s), (1, 0, SHOW_TRIM_AUTO | 16));
+    let trim = feed(s, &text(11, 4, "TrimAndJoin=No")).unwrap();
+    assert_eq!(
+        trim.message,
+        "FilletEdge: TrimAndJoin=No is not supported while editing an existing solid bevel in place"
+    );
+    let eff = feed(s, &input(12, 4, INPUT_ENTER)).unwrap();
+    assert_eq!((eff.transition, eff.effect_kind), (2, 26));
+    assert_eq!(effect_names(s, 12, eff.effect).unwrap(), ["Filleted_1"]);
+    assert_eq!(
+        effect_points(s, 12, eff.effect).unwrap(),
+        [[0.5, 7.0, 2.0], [1.0, 0.5, 0.5], [2.0, 0.5, 0.75]]
+    );
+    nc_session_destroy(s);
+}
+
+#[test]
+fn bevel_state_and_operations_refuse_what_no_host_sends() {
+    let sel = ["Box"];
+    let refs_ = refs(&sel);
+    let ctx = top(&refs_);
+    assert_eq!(
+        unsafe { nc_session_bevel_state(SessionHandle::default(), ptr::null_mut()) },
+        MALFORMED
+    );
+    let (pt, _) = create_command(1, 0, ptr::null());
+    assert_eq!(bevel_state(pt).err(), Some(UNSUPPORTED));
+    nc_session_destroy(pt);
+    assert_eq!(bevel_state(pt).err(), Some(STALE));
+
+    let (s, _) = create_command(25, 0, ptr::null());
+    for bad in [
+        [0.0, 1.0, 0.0],  // an edge operation without an edge
+        [1.5, 1.0, 0.0],  // not an edge id
+        [1.0, 0.0, 0.0],  // no operation
+        [1.0, 2.5, 1.0],  // not an operation
+        [1.0, 12.0, 0.0], // unknown operation
+        [1.0, 7.0, 0.0],  // a whole-session operation naming an edge
+        [0.0, 10.0, 181.0],
+    ] {
+        assert_eq!(
+            feed(s, &with_context(point(1, 0, bad), &ctx)).unwrap_err(),
+            MALFORMED,
+            "{bad:?}"
+        );
+    }
+    assert_eq!(
+        feed(s, &point(1, 0, [1.0, 1.0, 0.0])).unwrap_err(),
+        MALFORMED,
+        "no owner"
+    );
+    feed(s, &with_context(point(1, 0, [1.0, 1.0, 0.0]), &ctx)).unwrap();
+    feed(s, &with_context(point(2, 0, [2.0, 1.0, 0.0]), &ctx)).unwrap();
+    // A chamfer has one distance per edge: a half-pair cannot enter its law.
+    for (request, op) in [(3, 3.0), (4, 4.0), (5, 5.0), (6, 6.0)] {
+        let seen = feed(s, &with_context(point(request, 0, [1.0, op, 0.4]), &ctx)).unwrap();
+        assert_eq!(
+            seen.message,
+            "ChamferEdge: handle does not belong to the current phase"
+        );
+    }
+    assert_eq!(
+        bevel_state(s).unwrap().edges,
+        [[1.0, 1.0, 1.0], [2.0, 1.0, 1.0]]
+    );
+    // CAPACITY reports the count and writes no row.
+    let mut one = [[f64::NAN; 3]; 1];
+    let mut rec = bevel_state(s).unwrap().rec;
+    rec.edges = one.as_mut_ptr();
+    rec.edges_capacity = 1;
+    assert_eq!(unsafe { nc_session_bevel_state(s, &mut rec) }, CAPACITY);
+    assert_eq!(rec.edge_count, 2);
+    assert!(one[0][0].is_nan());
+    rec.reserved = 1;
+    assert_eq!(unsafe { nc_session_bevel_state(s, &mut rec) }, MALFORMED);
+
+    let hist = feed(s, &text(7, 0, "History")).unwrap();
+    assert_eq!(hist.message, "ChamferEdge: History is not implemented yet");
+    let free = feed(s, &text(8, 0, "0,0,0")).unwrap();
+    assert_eq!(
+        free.message,
+        "ChamferEdge: select an edge in the viewport; whole-object and point input are not accepted"
+    );
+    // A pick while a size is being typed is taken; the sub-prompt stays.
+    feed(s, &text(9, 0, "NextChamferDistance")).unwrap();
+    feed(s, &with_context(point(10, 0, [3.0, 1.0, 0.0]), &ctx)).unwrap();
+    assert_eq!(bevel_state(s).unwrap().rec.pending_option, 2);
+    feed(s, &text(11, 0, "0.25")).unwrap();
+    let st = bevel_state(s).unwrap();
+    assert_eq!(
+        (st.rec.pending_option, st.rec.next_size, st.edges.len()),
+        (0, 0.25, 3)
+    );
+    let esc = feed(s, &input(12, 0, INPUT_CANCEL)).unwrap();
+    assert_eq!(
+        (esc.transition, esc.message.as_str()),
+        (4, "ChamferEdge cancelled")
+    );
+    nc_session_destroy(s);
 }

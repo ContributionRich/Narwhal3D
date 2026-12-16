@@ -64,6 +64,7 @@ pub const APPLICATION_CORE_EXPORTS: [&str; 39] = [
     "nc_session_effect_points",
     "nc_session_polygon_state",
     "nc_session_line_state",
+    "nc_session_bevel_state",
     "nc_session_set_cylinder_sticky",
     "nc_session_preview_points",
     "nc_session_rectangle_state",

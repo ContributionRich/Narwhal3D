@@ -18,6 +18,7 @@ from pathlib import Path
 import sys
 import types
 import unittest
+import unittest.mock
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -706,6 +707,107 @@ class BevelOptionsCommandWiringTests(unittest.TestCase):
         # Cancelling Edit must not record base-solid edge IDs under Filleted_1's owner_id.
         cmd.on_cancel()
         self.assertEqual(self.solid._EdgeBevelCmd._previous_selection, prior)
+
+    def _ready(self, cls="FilletEdgeCmd", trim="Yes"):
+        """One edge picked at 0.5, in EDIT_HANDLES, with its candidate already built."""
+        ctx = _FakeCtx([("Box", self._box())])
+        cmd = getattr(self.solid, cls)()
+        cmd.begin(ctx)
+        cmd.feed(f"{cmd.size_option}=0.5", ctx)
+        cmd.pick_edge("Box", 1, (1, 5, 0), "plain", ctx)
+        cmd.feed("", ctx)
+        cmd.feed(f"TrimAndJoin={trim}", ctx)
+        return cmd, ctx
+
+    def test_published_geometry_is_built_from_the_native_effect_payload(self):
+        session = self.solid.native_command.Session
+        real = session.effect_points
+        for cls, law, expected in (
+                ("FilletEdgeCmd", (0.75, 0.25), [[0.75, 0.25]]),
+                ("ChamferEdgeCmd", (0.75, 0.75), None)):
+            with self.subTest(command=cls):
+                cmd, ctx = self._ready(cls)
+                with unittest.mock.patch.object(
+                        session, "effect_points",
+                        lambda s, reply, law=law: [real(s, reply)[0], (1.0, *law)]):
+                    msg, done = cmd.feed("", ctx)
+                self.assertTrue(done, msg)
+                recipe = ctx.added[0][1].recipe
+                self.assertEqual(recipe["edges"], [1])
+                self.assertEqual(recipe["size"], 0.75)
+                self.assertEqual(recipe.get("edge_radii"), expected)
+
+    def test_native_effect_flags_decide_publication(self):
+        session = self.solid.native_command.Session
+        real = session.effect_points
+        cmd, ctx = self._ready()
+        # TRIM_AND_JOIN alone: the owner stays and nothing is remembered.
+        with unittest.mock.patch.object(
+                session, "effect_points",
+                lambda s, reply: [(0.5, 1.0, 1.0)] + real(s, reply)[1:]):
+            self.assertTrue(cmd.feed("", ctx)[1])
+        self.assertEqual(ctx.model.names(), ["Box", "Filleted_1"])
+        self.assertIsNone(self.solid._EdgeBevelCmd._previous_selection)
+        cmd, ctx = self._ready()
+        self.assertTrue(cmd.feed("", ctx)[1])
+        self.assertEqual(ctx.model.names(), ["Filleted_1"])
+        self.assertEqual(self.solid._EdgeBevelCmd._previous_selection["edges"], (1,))
+
+    def test_effect_is_claimed_once_before_the_document_changes(self):
+        native = self.solid.native_command
+        real = native.Session.effect_points
+        seen = {}
+        cmd, ctx = self._ready()
+        publish = ctx.add_geometry
+
+        def points(session, reply):
+            seen.update(session=session, reply=reply)
+            return real(session, reply)
+
+        def add_geometry(*args, **kwargs):
+            with self.assertRaises(native.CommandError):
+                seen["session"].claim(seen["reply"], seen["reply"].effect_revision)
+            seen["refused"] = True
+            return publish(*args, **kwargs)
+
+        ctx.add_geometry = add_geometry
+        with unittest.mock.patch.object(native.Session, "effect_points", points):
+            self.assertTrue(cmd.feed("", ctx)[1])
+        self.assertTrue(seen["refused"])
+
+    def test_native_refusals_leave_the_mirrored_state_alone(self):
+        cmd, ctx = self._ready()
+        ctx.model.add("Other", self._box("Other"))
+        before = cmd._state
+        msg, done = cmd.pick_edge("Box", 2, (2, 5, 0), "plain", ctx)
+        self.assertEqual((msg, done), (
+            "FilletEdge: choose SelectEdges before changing edge selection", False))
+        cmd.feed("SelectEdges", ctx)
+        msg, done = cmd.pick_edge("Other", 2, (2, 5, 0), "plain", ctx)
+        self.assertIn("belongs to Other, but the first edge belongs to Box", msg)
+        self.assertEqual((cmd._owner_name, cmd._state.edges), ("Box", before.edges))
+        self.assertEqual(cmd._edge_radii, {1: (0.5, 0.5)})
+        self.assertEqual(list(cmd._edge_points), [1])
+
+    def test_every_option_runs_without_a_python_fallback(self):
+        native = self.solid.native_command
+        for name in ("execute", "on_mode", "on_option_set"):
+            self.assertNotIn(name, vars(self.solid._EdgeBevelCmd))
+        for cls in (self.solid.FilletEdgeCmd, self.solid.ChamferEdgeCmd):
+            ctx = _FakeCtx([("Box", self._box())])
+            cmd = cls()
+            cmd.begin(ctx)
+            session = cmd._native
+            for line in ("ChainEdges", "AutoChain=No", "ChainContinuity=Position",
+                         "Direction=Forward", "AngleTolerance=5", "GapTolerance=0.5",
+                         "PreviousEdgeSelection", "FaceEdges", "", "Edit", "", "SelectEdges"):
+                _msg, done = cmd.feed(line, ctx)
+                self.assertFalse(done, line)
+                self.assertIs(cmd._native, session, line)
+            self.assertEqual(cmd._state.pick, native.BEVEL_PICK_EDGES)
+            self.assertEqual((cmd.opt["AutoChain"], cmd.opt["ChainContinuity"], cmd.opt["Direction"],
+                              cmd.opt["AngleTolerance"], cmd.opt["GapTolerance"]),
+                             (False, "Position", "Forward", 5.0, 0.5))
 
     def test_history_option_remains_explicitly_refused(self):
         ctx = _FakeCtx([("Box", self._box())])

@@ -230,6 +230,27 @@ pub struct LineStateRecord {
     pub axis_dir: [f64; 3],
 }
 
+/// Read-only snapshot of a live `FilletEdge`/`ChamferEdge` session (#232). In: `edges`,
+/// `edges_capacity`. `edge_count` is always written, also on CAPACITY.
+#[repr(C)]
+pub struct BevelStateRecord {
+    pub version: u32,
+    pub size: u32,
+    pub phase: u32,
+    pub pick: u32,
+    pub pending_option: u32,
+    pub flags: u32,
+    pub continuity: u32,
+    pub direction: u32,
+    pub edge_count: u32,
+    pub reserved: u32,
+    pub next_size: f64,
+    pub angle_tolerance: f64,
+    pub gap_tolerance: f64,
+    pub edges: *mut [f64; 3],
+    pub edges_capacity: usize,
+}
+
 #[repr(C)]
 pub struct ReplyRecord {
     pub version: u32,
@@ -963,6 +984,59 @@ pub unsafe extern "C" fn nc_session_line_state(
         record.args = snap.args;
         record.axis_origin = snap.axis_origin;
         record.axis_dir = snap.axis_dir;
+        OK
+    })
+}
+
+/// Read-only snapshot of live `FilletEdge`/`ChamferEdge` session state (#232).
+///
+/// # Safety
+/// See `include/command_core.h`.
+#[no_mangle]
+pub unsafe extern "C" fn nc_session_bevel_state(
+    session: SessionHandle,
+    out: *mut BevelStateRecord,
+) -> i32 {
+    let Some(record) = out.as_mut() else {
+        return MALFORMED;
+    };
+    if let Err(status) = header_ok(
+        record.version,
+        record.size,
+        std::mem::size_of::<BevelStateRecord>(),
+    ) {
+        return status;
+    }
+    if record.reserved != 0 || (record.edges.is_null() && record.edges_capacity != 0) {
+        return MALFORMED;
+    }
+    guarded(FAILED, |registry| {
+        let Some(entry) = registry.get(session) else {
+            return STALE;
+        };
+        let snap = match entry.session.bevel_state() {
+            Ok(snap) => snap,
+            Err(error) => return code(error),
+        };
+        record.edge_count = snap.edges.len() as u32;
+        if snap.edges.len() > record.edges_capacity {
+            return CAPACITY;
+        }
+        record.phase = snap.phase;
+        record.pick = snap.pick;
+        record.pending_option = snap.pending_option;
+        record.flags = snap.flags;
+        record.continuity = snap.continuity;
+        record.direction = snap.direction;
+        record.next_size = snap.next_size;
+        record.angle_tolerance = snap.angle_tolerance;
+        record.gap_tolerance = snap.gap_tolerance;
+        if !snap.edges.is_empty() {
+            // SAFETY: the caller gave `edges_capacity` writable rows, checked above.
+            unsafe {
+                std::ptr::copy_nonoverlapping(snap.edges.as_ptr(), record.edges, snap.edges.len());
+            }
+        }
         OK
     })
 }

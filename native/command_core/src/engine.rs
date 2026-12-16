@@ -25,6 +25,7 @@ use crate::protocol::{
 };
 use crate::rectangle::{self, RectangleState};
 use crate::text;
+use narwhal_pure_core::bevel_options;
 use std::sync::{Arc, OnceLock};
 
 /// Typed, stable command identifiers. Values are part of the C ABI.
@@ -111,6 +112,7 @@ impl CommandId {
         // MEASURED: solid_commands.py _EdgeBevelCmd / FilletEdgeCmd / ChamferEdgeCmd.
         let bevel = |name: &str,
                      verb: &str,
+                     past: &str,
                      noun: &str,
                      show_name: &str,
                      size_name: &str|
@@ -132,6 +134,16 @@ impl CommandId {
                         format!("Select {noun} handle to edit. Press Enter when done:"),
                         StepKind::Point,
                     ),
+                    // The ChainEdges, FaceEdges and Edit variants of step 0.
+                    (
+                        format!("Select edges to {verb}. Press Enter when done:"),
+                        StepKind::Point,
+                    ),
+                    (
+                        format!("Select face whose edges to {verb}. Press Enter when done:"),
+                        StepKind::Point,
+                    ),
+                    (format!("Select {past} object to edit:"), StepKind::Name),
                 ],
                 variable_points: false,
                 options: vec![
@@ -170,7 +182,15 @@ impl CommandId {
                 // Step 0 (SELECT_EDGES): Show*, Next*, ChainEdges, FaceEdges,
                 // PreviousEdgeSelection, Preview, Edit.
                 // Step 1 (EDIT_HANDLES): Show*, Preview, TrimAndJoin, SelectEdges.
-                step_options: vec![vec![0, 1, 2, 8, 9, 10, 11], vec![0, 10, 12, 14]],
+                // Steps 2-4: ChainEdges adds its options; FaceEdges keeps the sizes and Preview;
+                // Edit takes only an object.
+                step_options: vec![
+                    vec![0, 1, 2, 8, 9, 10, 11],
+                    vec![0, 10, 12, 14],
+                    (0..=11).collect(),
+                    vec![0, 1, 10],
+                    Vec::new(),
+                ],
             })
         };
         static BOOLEAN_UNION: OnceLock<Arc<Descriptor>> = OnceLock::new();
@@ -416,13 +436,23 @@ impl CommandId {
             // and FitPoints) are handed off at either step, while Orientation hands off at
             // the Radius step (`Unsupported`) and refuses before the centre natively.
             Self::FilletEdge => FILLET_EDGE
-                .get_or_init(|| bevel("FilletEdge", "fillet", "fillet", "ShowRadius", "NextRadius"))
+                .get_or_init(|| {
+                    bevel(
+                        "FilletEdge",
+                        "fillet",
+                        "filleted",
+                        "fillet",
+                        "ShowRadius",
+                        "NextRadius",
+                    )
+                })
                 .clone(),
             Self::ChamferEdge => CHAMFER_EDGE
                 .get_or_init(|| {
                     bevel(
                         "ChamferEdge",
                         "chamfer",
+                        "chamfered",
                         "chamfer distance",
                         "ShowChamferDistance",
                         "NextChamferDistance",
@@ -775,7 +805,7 @@ pub enum EffectKind {
     /// frame's x and y axes and `[radius, 0, 0]`; the reply/claim `point` is the centre.
     CreateCircle = 12,
     /// Exact edge fillet (#232): `effect_names` gives `[owner]`, `effect_points` gives
-    /// `[[default_size, trim_and_join, edge_count], [edge_id, r0, r1], ...]`.
+    /// `[[default_size, flags, edge_count], [edge_id, r0, r1], ...]` (`BEVEL_EFFECT_*`).
     FilletEdges = 26,
     /// Exact edge chamfer (#232): same payload layout as `FilletEdges`.
     ChamferEdges = 27,
@@ -833,16 +863,20 @@ pub struct BevelEffect {
     pub owner: String,
     pub default_size: f64,
     pub trim_and_join: bool,
+    /// Publication policy, decided here: the result replaces `owner`, or is added beside it.
+    pub replace_input: bool,
+    /// The host remembers these edges for PreviousEdgeSelection.
+    pub remember_selection: bool,
     pub edges: Vec<(u64, f64, f64)>,
 }
 
 impl BevelEffect {
+    /// `[default_size, NC_BEVEL_EFFECT_* flags, edge_count]`.
     pub fn summary_point(&self) -> [f64; 3] {
-        [
-            self.default_size,
-            if self.trim_and_join { 1.0 } else { 0.0 },
-            self.edges.len() as f64,
-        ]
+        let flags = u32::from(self.trim_and_join) * BEVEL_EFFECT_TRIM_AND_JOIN
+            + u32::from(self.replace_input) * BEVEL_EFFECT_REPLACE_INPUT
+            + u32::from(self.remember_selection) * BEVEL_EFFECT_REMEMBER_SELECTION;
+        [self.default_size, f64::from(flags), self.edges.len() as f64]
     }
 }
 
@@ -1088,13 +1122,31 @@ enum MirrorMode {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum BevelPhase {
-    SelectEdges,
-    EditHandles,
+    SelectEdges = 0,
+    EditHandles = 1,
+}
+
+/// What the next viewport pick answers while edges are being selected.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BevelPick {
+    /// One edge, or its chain while ChainEdges is open.
+    Edges = 0,
+    /// FaceEdges: a face whose edges the host feeds back.
+    Face = 1,
+    /// Edit: an existing bevel whose recipe the host feeds back.
+    Edit = 2,
+    /// PreviousEdgeSelection: the host feeds the remembered edges back at once.
+    Previous = 3,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 struct BevelState {
     phase: BevelPhase,
+    pick: BevelPick,
+    /// ChainEdges was entered; its options are shown and picks follow chains.
+    chain_open: bool,
+    /// The owner is an existing bevel being edited in place.
+    editing: bool,
     owner: Option<String>,
     edges: Vec<(u64, f64, f64)>,
 }
@@ -1231,6 +1283,9 @@ impl Session {
         )
         .then(|| BevelState {
             phase: BevelPhase::SelectEdges,
+            pick: BevelPick::Edges,
+            chain_open: false,
+            editing: false,
             owner: None,
             edges: Vec::new(),
         });
@@ -2744,19 +2799,36 @@ impl Session {
     }
 
     fn bevel_size(&self) -> f64 {
-        match self.protocol.option_value_at(1) {
+        match self.protocol.option_value_at(BEVEL_OPT_SIZE) {
             Some(Value::Number(v)) if v.is_finite() && *v > 0.0 => *v,
             _ => 1.0,
         }
     }
 
-    fn bevel_trim_and_join(&self) -> bool {
-        matches!(self.protocol.option_value_at(12), Some(Value::Bool(true)))
+    fn bevel_toggle(&self, index: usize) -> bool {
+        matches!(
+            self.protocol.option_value_at(index),
+            Some(Value::Bool(true))
+        )
+    }
+
+    fn bevel_choice(&self, index: usize, choices: &[&str]) -> u32 {
+        match self.protocol.option_value_at(index) {
+            Some(Value::Text(t)) => choices.iter().position(|c| c == t).unwrap_or(0) as u32,
+            _ => 0,
+        }
+    }
+
+    fn bevel_number(&self, index: usize) -> Option<f64> {
+        match self.protocol.option_value_at(index) {
+            Some(Value::Number(v)) => Some(*v),
+            _ => None,
+        }
     }
 
     fn bevel_pending_prompt(&self) -> Option<String> {
         self.bevel.as_ref()?;
-        if self.protocol.pending_option_index() == Some(1) {
+        if self.protocol.pending_option_index() == Some(BEVEL_OPT_SIZE) {
             let size_prompt = if self.is_chamfer() {
                 "Chamfer distance"
             } else {
@@ -2770,379 +2842,437 @@ impl Session {
         None
     }
 
+    /// Typed snapshot of a live FilletEdge / ChamferEdge session (#232): the host's only
+    /// source of phase, option and edge-law state.
+    pub fn bevel_state(&self) -> Result<BevelStateSnapshot, Error> {
+        let bevel = self.bevel.as_ref().ok_or(Error::Unsupported)?;
+        let angle = self.bevel_number(BEVEL_OPT_ANGLE);
+        let gap = self.bevel_number(BEVEL_OPT_GAP);
+        let mut flags = 0;
+        for (on, flag) in [
+            (self.bevel_toggle(BEVEL_OPT_SHOW), BEVEL_STATE_SHOW),
+            (self.bevel_toggle(BEVEL_OPT_PREVIEW), BEVEL_STATE_PREVIEW),
+            (self.bevel_toggle(BEVEL_OPT_TRIM), BEVEL_STATE_TRIM_AND_JOIN),
+            (
+                self.bevel_toggle(BEVEL_OPT_AUTO_CHAIN),
+                BEVEL_STATE_AUTO_CHAIN,
+            ),
+            (bevel.editing, BEVEL_STATE_EDITING),
+            (bevel.chain_open, BEVEL_STATE_CHAIN_OPEN),
+            (angle.is_some(), BEVEL_STATE_HAS_ANGLE),
+            (gap.is_some(), BEVEL_STATE_HAS_GAP),
+        ] {
+            if on {
+                flags |= flag;
+            }
+        }
+        Ok(BevelStateSnapshot {
+            phase: bevel.phase as u32,
+            pick: bevel.pick as u32,
+            pending_option: self
+                .protocol
+                .pending_option_index()
+                .map_or(0, |i| i as u32 + 1),
+            flags,
+            continuity: self.bevel_choice(BEVEL_OPT_CONTINUITY, &BEVEL_CONTINUITIES),
+            direction: self.bevel_choice(BEVEL_OPT_DIRECTION, &BEVEL_DIRECTIONS),
+            next_size: self.bevel_size(),
+            angle_tolerance: angle.unwrap_or(0.0),
+            gap_tolerance: gap.unwrap_or(0.0),
+            edges: bevel
+                .edges
+                .iter()
+                .map(|&(id, a, b)| [id as f64, a, b])
+                .collect(),
+        })
+    }
+
     fn bevel_effect(&self) -> Option<BevelEffect> {
         let bevel = self.bevel.as_ref()?;
         let owner = bevel.owner.clone()?;
-        if bevel.edges.is_empty() {
-            return None;
-        }
+        let trim_and_join = self.bevel_toggle(BEVEL_OPT_TRIM);
+        // No edges, or TrimAndJoin=No while editing in place: there is no policy to publish.
+        let plan = bevel_options::plan_trim_and_join(
+            u32::from(trim_and_join),
+            u32::from(bevel.editing),
+            u32::from(self.is_chamfer()),
+            bevel.edges.len(),
+        )
+        .ok()?;
         Some(BevelEffect {
             owner,
             default_size: self.bevel_size(),
-            trim_and_join: self.bevel_trim_and_join(),
+            trim_and_join,
+            replace_input: plan.action == bevel_options::TRIM_ACTION_REPLACE_SOLID,
+            remember_selection: plan.keep_previous_selection == 1,
             edges: bevel.edges.clone(),
         })
     }
 
-    /// Operand, option, phase and handle-radius policy for FilletEdge / ChamferEdge (#232).
+    /// The descriptor step (prompt and visible options) the bevel state shows.
+    fn sync_bevel_step(&mut self) {
+        let Some(bevel) = self.bevel.as_ref() else {
+            return;
+        };
+        self.protocol.step_index = match (bevel.phase, bevel.pick) {
+            (BevelPhase::EditHandles, _) => 1,
+            (_, BevelPick::Face) => 3,
+            (_, BevelPick::Edit) => 4,
+            _ if bevel.chain_open => 2,
+            _ => 0,
+        };
+    }
+
+    /// Operand, option, phase and edge-law policy for FilletEdge / ChamferEdge (#232).
+    /// Every input is decided here; the host only answers geometry queries (which edges a
+    /// face, chain, earlier selection or recipe has) and feeds the answers back.
     fn feed_bevel(&mut self, input: Input, ctx: &Context) -> Result<Step, Error> {
+        let step = self.bevel_step(input, ctx)?;
+        self.sync_bevel_step();
+        Ok(step)
+    }
+
+    fn bevel_step(&mut self, input: Input, ctx: &Context) -> Result<Step, Error> {
         let cmd_name = self.name().to_owned();
+        let raw = match input {
+            Input::Cancel => {
+                return Ok(Step {
+                    message: Some(format!("{cmd_name} cancelled")),
+                    next: Next::Finish,
+                    clear_selection: false,
+                })
+            }
+            Input::CurvePoint(..) => return Err(Error::Malformed),
+            Input::Point(p) => return self.bevel_point(p, ctx, &cmd_name).map(stay),
+            Input::Enter => "",
+            Input::Text(t) | Input::TextWithCursor(t, _) => crate::protocol::strip(t),
+        };
+        if let Some(pending) = self.protocol.pending_option_index() {
+            if raw.is_empty() {
+                self.protocol.set_pending_option(None);
+                return Ok(Step::stay(None));
+            }
+            return Ok(match self.protocol.coerce(pending, raw) {
+                Err(message) => stay(message),
+                Ok(value) => {
+                    self.protocol.set_pending_option(None);
+                    stay(self.set_bevel_option(pending, value, &cmd_name))
+                }
+            });
+        }
+        if raw.is_empty() {
+            return self.bevel_enter(&cmd_name);
+        }
+        if self
+            .bevel
+            .as_ref()
+            .is_some_and(|b| b.pick == BevelPick::Edit)
+        {
+            // The host resolves a typed object name and answers with the edit operations.
+            let past = if self.is_chamfer() {
+                "chamfered"
+            } else {
+                "filleted"
+            };
+            return Ok(stay(format!("{cmd_name}: select a {past} solid to edit")));
+        }
+        Ok(match self.protocol.match_option(raw) {
+            OptionHit::None => stay(format!(
+                "{cmd_name}: select an edge in the viewport; whole-object and point input are not accepted"
+            )),
+            OptionHit::Message(message) => stay(message),
+            OptionHit::Branch(i) => stay(self.bevel_mode(i, &cmd_name)?),
+            OptionHit::NeedsValue(i) => {
+                self.protocol.set_pending_option(Some(i));
+                Step::stay(None)
+            }
+            OptionHit::Set(i, value) => stay(self.set_bevel_option(i, value, &cmd_name)),
+        })
+    }
+
+    /// One typed host operation, `[edge_id, op, value]` (`NC_BEVEL_OP_*`). A refusal is a
+    /// message that changes nothing; a shape no host sends is `Malformed`.
+    fn bevel_point(
+        &mut self,
+        [edge_f, op_f, value]: [f64; 3],
+        ctx: &Context,
+        cmd_name: &str,
+    ) -> Result<String, Error> {
         let chamfer = self.is_chamfer();
         let size_word = if chamfer { "distance" } else { "radius" };
-        if input == Input::Cancel {
+        let default_size = self.bevel_size();
+        let bevel = self.bevel.as_mut().ok_or(Error::Unsupported)?;
+        if op_f.fract() != 0.0 || !(-1.0..=11.0).contains(&op_f) || op_f == 0.0 {
+            return Err(Error::Malformed);
+        }
+        let op = op_f as i32;
+        if op >= BEVEL_OP_END_QUERY {
+            if edge_f != 0.0 {
+                return Err(Error::Malformed);
+            }
+            return match op {
+                BEVEL_OP_END_QUERY => {
+                    if !matches!(bevel.pick, BevelPick::Face | BevelPick::Previous) {
+                        return Ok(format!("{cmd_name}: no edge query is open"));
+                    }
+                    bevel.pick = BevelPick::Edges;
+                    Ok(edge_count_text(bevel.edges.len()))
+                }
+                BEVEL_OP_BEGIN_EDIT => {
+                    let owner = ctx.selection.first().ok_or(Error::Malformed)?;
+                    if bevel.pick != BevelPick::Edit {
+                        return Ok(format!("{cmd_name}: choose Edit first"));
+                    }
+                    if value <= 0.0 {
+                        return Ok(format!(
+                            "{cmd_name}: the {size_word} must be finite and positive"
+                        ));
+                    }
+                    bevel.owner = Some(owner.clone());
+                    bevel.edges.clear();
+                    bevel.editing = true;
+                    self.protocol
+                        .set_option_slot(BEVEL_OPT_SIZE, Some(Value::Number(value)));
+                    self.protocol
+                        .set_option_slot(BEVEL_OPT_TRIM, Some(Value::Bool(true)));
+                    Ok(format!("{cmd_name}: editing {owner}"))
+                }
+                BEVEL_OP_COMMIT_EDIT => {
+                    if bevel.pick != BevelPick::Edit || !bevel.editing {
+                        return Ok(format!("{cmd_name}: choose Edit first"));
+                    }
+                    if bevel.edges.is_empty() || value != bevel.edges.len() as f64 {
+                        return Err(Error::Malformed);
+                    }
+                    bevel.pick = BevelPick::Edges;
+                    bevel.phase = BevelPhase::EditHandles;
+                    Ok(format!(
+                        "Editing {} ({} edge(s)); edit {size_word} handles or press Enter to accept",
+                        bevel.owner.as_deref().unwrap_or_default(),
+                        bevel.edges.len()
+                    ))
+                }
+                // The document's tolerance, taken only while the user has not set one.
+                _ => {
+                    let (index, limit) = if op == BEVEL_OP_DOCUMENT_ANGLE {
+                        (BEVEL_OPT_ANGLE, 180.0)
+                    } else {
+                        (BEVEL_OPT_GAP, f64::INFINITY)
+                    };
+                    if !(0.0..=limit).contains(&value) {
+                        return Err(Error::Malformed);
+                    }
+                    if self.bevel_number(index).is_none() {
+                        self.protocol
+                            .set_option_slot(index, Some(Value::Number(value)));
+                    }
+                    Ok(String::new())
+                }
+            };
+        }
+        if edge_f < 1.0 || edge_f.fract() != 0.0 || edge_f > 9_007_199_254_740_992.0 {
+            return Err(Error::Malformed);
+        }
+        let edge_id = edge_f as u64;
+        let owner = ctx.selection.first().ok_or(Error::Malformed)?;
+        if op == BEVEL_OP_ADD || op == BEVEL_OP_REMOVE {
+            if bevel.phase != BevelPhase::SelectEdges {
+                return Ok(format!(
+                    "{cmd_name}: choose SelectEdges before changing edge selection"
+                ));
+            }
+            if bevel.pick == BevelPick::Edit && !bevel.editing {
+                return Ok(format!("{cmd_name}: choose the solid to edit first"));
+            }
+            if let Some(existing) = bevel.owner.as_ref().filter(|o| *o != owner) {
+                return Ok(format!(
+                    "{cmd_name}: edge {edge_id} belongs to {owner}, but the first edge belongs to {existing}"
+                ));
+            }
+            let at = bevel.edges.iter().position(|(id, _, _)| *id == edge_id);
+            match (op, at) {
+                (BEVEL_OP_ADD, None) => {
+                    bevel.owner = Some(owner.clone());
+                    bevel.edges.push((edge_id, default_size, default_size));
+                }
+                // A re-pick never resets an edited law.
+                (BEVEL_OP_ADD, Some(_)) => {}
+                (_, Some(at)) => {
+                    bevel.edges.remove(at);
+                }
+                (_, None) => return Ok("that edge is not selected".into()),
+            }
+            return Ok(edge_count_text(bevel.edges.len()));
+        }
+        let owned = bevel.owner.as_ref() == Some(owner);
+        let Some(entry) = bevel
+            .edges
+            .iter_mut()
+            .find(|(id, _, _)| owned && *id == edge_id)
+        else {
+            return Ok(format!("{cmd_name}: handle is not on a selected edge"));
+        };
+        // A chamfer has one distance per edge; a fillet's grips are endpoints only in
+        // EDIT_HANDLES. 5/6 restore a whole fillet pair in either phase.
+        if op != BEVEL_OP_SET_BOTH
+            && (chamfer
+                || (matches!(op, BEVEL_OP_SET_START | BEVEL_OP_SET_END)
+                    && bevel.phase != BevelPhase::EditHandles))
+        {
+            return Ok(format!(
+                "{cmd_name}: handle does not belong to the current phase"
+            ));
+        }
+        if value <= 0.0 {
+            return Ok(format!(
+                "{cmd_name}: the {size_word} must be finite and positive"
+            ));
+        }
+        if op != BEVEL_OP_SET_END && op != BEVEL_OP_RESTORE_END {
+            entry.1 = value;
+        }
+        if op != BEVEL_OP_SET_START && op != BEVEL_OP_RESTORE_START {
+            entry.2 = value;
+        }
+        Ok(format!("{cmd_name}: {size_word} {}", text::format_g(value)))
+    }
+
+    fn bevel_mode(&mut self, option: usize, cmd_name: &str) -> Result<String, Error> {
+        let past = if self.is_chamfer() {
+            "chamfered"
+        } else {
+            "filleted"
+        };
+        let opened = format!(
+            "{cmd_name}: {}, {}, {} -- pick an edge to add its chain",
+            self.protocol.format_option_at(BEVEL_OPT_AUTO_CHAIN),
+            self.protocol.format_option_at(BEVEL_OPT_CONTINUITY),
+            self.protocol.format_option_at(BEVEL_OPT_DIRECTION),
+        );
+        let bevel = self.bevel.as_mut().ok_or(Error::Unsupported)?;
+        if option == BEVEL_OPT_SELECT_EDGES {
+            bevel.phase = BevelPhase::SelectEdges;
+            bevel.pick = BevelPick::Edges;
+            return Ok("Select more edges. Press Enter when done.".into());
+        }
+        if option == BEVEL_OPT_HISTORY {
+            return Ok(format!("{cmd_name}: History is not implemented yet"));
+        }
+        if bevel.phase != BevelPhase::SelectEdges {
+            return Ok(format!("{cmd_name}: choose SelectEdges first"));
+        }
+        Ok(match option {
+            BEVEL_OPT_CHAIN => {
+                bevel.pick = BevelPick::Edges;
+                bevel.chain_open = true;
+                opened
+            }
+            BEVEL_OPT_FACE => {
+                bevel.pick = BevelPick::Face;
+                bevel.chain_open = false;
+                format!("{cmd_name}: pick a face to select its edges")
+            }
+            BEVEL_OPT_PREVIOUS => {
+                bevel.pick = BevelPick::Previous;
+                String::new()
+            }
+            BEVEL_OPT_EDIT => {
+                bevel.pick = BevelPick::Edit;
+                bevel.chain_open = false;
+                format!("{cmd_name}: select a {past} solid to edit")
+            }
+            _ => return Err(Error::Malformed),
+        })
+    }
+
+    fn set_bevel_option(&mut self, index: usize, value: Value, cmd_name: &str) -> String {
+        let size_word = if self.is_chamfer() {
+            "distance"
+        } else {
+            "radius"
+        };
+        match (index, &value) {
+            (BEVEL_OPT_SIZE, Value::Number(v)) => {
+                if !v.is_finite() || *v <= 0.0 {
+                    let default = self
+                        .protocol
+                        .option_spec(index)
+                        .and_then(|o| o.default.clone());
+                    self.protocol.set_option_slot(index, default);
+                    return format!(
+                        "{cmd_name}: the {size_word} must be positive and finite (got {})",
+                        text::format_g(*v)
+                    );
+                }
+                let message = format!("{cmd_name}: next edge {size_word} {}", text::format_g(*v));
+                self.protocol.set_option_slot(index, Some(value));
+                return message;
+            }
+            (BEVEL_OPT_CONTINUITY, Value::Text(t)) if t == "Curvature" => {
+                let kept = match self.protocol.option_value_at(index) {
+                    Some(Value::Text(kept)) => kept.clone(),
+                    _ => "Tangency".into(),
+                };
+                return format!(
+                    "{cmd_name}: ChainContinuity=Curvature is not implemented yet -- kept {kept}"
+                );
+            }
+            (BEVEL_OPT_ANGLE | BEVEL_OPT_GAP, Value::Number(v)) => {
+                let (name, limit, need) = if index == BEVEL_OPT_ANGLE {
+                    ("AngleTolerance", 180.0, "between 0 and 180 degrees")
+                } else {
+                    ("GapTolerance", f64::MAX, "zero or positive")
+                };
+                if !(0.0..=limit).contains(v) {
+                    self.protocol.set_option_slot(index, None);
+                    return format!(
+                        "{cmd_name}: {name} must be {need} (got {}); the document value is used",
+                        text::format_g(*v)
+                    );
+                }
+            }
+            (BEVEL_OPT_TRIM, Value::Bool(false))
+                if self.bevel.as_ref().is_some_and(|b| b.editing) =>
+            {
+                return format!(
+                    "{cmd_name}: TrimAndJoin=No is not supported while editing an existing solid bevel in place"
+                );
+            }
+            _ => {}
+        }
+        self.protocol.set_option_slot(index, Some(value));
+        format!("{cmd_name}: {}", self.protocol.format_option_at(index))
+    }
+
+    fn bevel_enter(&mut self, cmd_name: &str) -> Result<Step, Error> {
+        let chamfer = self.is_chamfer();
+        let (verb, size_word) = if chamfer {
+            ("chamfer", "distance")
+        } else {
+            ("fillet", "radius")
+        };
+        let bevel = self.bevel.as_mut().ok_or(Error::Unsupported)?;
+        if bevel.phase == BevelPhase::EditHandles {
             return Ok(Step {
-                message: Some(format!("{cmd_name} cancelled")),
-                next: Next::Finish,
+                message: None,
+                next: Next::Execute,
                 clear_selection: false,
             });
         }
-        if let Some(pending_idx) = self.protocol.pending_option_index() {
-            return match input {
-                Input::Point(_) => Err(Error::Unsupported),
-                Input::Enter => {
-                    self.protocol.set_pending_option(None);
-                    Ok(Step {
-                        message: None,
-                        next: Next::Continue,
-                        clear_selection: false,
-                    })
-                }
-                Input::Text(t) | Input::TextWithCursor(t, _) => {
-                    let raw = crate::protocol::strip(t);
-                    if raw.is_empty() {
-                        self.protocol.set_pending_option(None);
-                        return Ok(Step {
-                            message: None,
-                            next: Next::Continue,
-                            clear_selection: false,
-                        });
-                    }
-                    match text::parse_number(raw, ctx.model_unit) {
-                        Err(msg) => Ok(Step {
-                            message: Some(msg),
-                            next: Next::Continue,
-                            clear_selection: false,
-                        }),
-                        Ok(val) => {
-                            self.protocol.set_pending_option(None);
-                            Ok(self.apply_bevel_size(pending_idx, val, &cmd_name, size_word))
-                        }
-                    }
-                }
-                Input::CurvePoint(..) => Err(Error::Malformed),
-                Input::Cancel => unreachable!("handled above"),
-            };
-        }
-        match input {
-            Input::Point([edge_id_f, op_f, val]) => {
-                if !edge_id_f.is_finite()
-                    || edge_id_f < 1.0
-                    || edge_id_f.fract() != 0.0
-                    || edge_id_f > 9_007_199_254_740_992.0
-                {
-                    return Err(Error::Malformed);
-                }
-                let edge_id = edge_id_f as u64;
-                let incoming_owner = ctx.selection.first().ok_or(Error::Malformed)?;
-                let default_size = self.bevel_size();
-                let Some(bevel) = self.bevel.as_mut() else {
-                    return Err(Error::Malformed);
-                };
-                if op_f == 1.0 {
-                    if bevel.phase != BevelPhase::SelectEdges {
-                        return Ok(Step {
-                            message: Some(format!(
-                                "{cmd_name}: choose SelectEdges before changing edge selection"
-                            )),
-                            next: Next::Continue,
-                            clear_selection: false,
-                        });
-                    }
-                    if let Some(ref existing) = bevel.owner {
-                        if existing != incoming_owner {
-                            return Ok(Step {
-                                message: Some(format!(
-                                    "{cmd_name}: edge {edge_id} belongs to {incoming_owner}, but the first edge belongs to {existing}"
-                                )),
-                                next: Next::Continue,
-                                clear_selection: false,
-                            });
-                        }
-                    } else {
-                        bevel.owner = Some(incoming_owner.clone());
-                    }
-                    if !bevel.edges.iter().any(|(id, _, _)| *id == edge_id) {
-                        bevel.edges.push((edge_id, default_size, default_size));
-                    }
-                    return Ok(Step {
-                        message: Some(format!(
-                            "{} edge(s) selected -- press Enter when done",
-                            bevel.edges.len()
-                        )),
-                        next: Next::Continue,
-                        clear_selection: false,
-                    });
-                }
-                if op_f == -1.0 {
-                    if bevel.phase != BevelPhase::SelectEdges {
-                        return Ok(Step {
-                            message: Some(format!(
-                                "{cmd_name}: choose SelectEdges before changing edge selection"
-                            )),
-                            next: Next::Continue,
-                            clear_selection: false,
-                        });
-                    }
-                    if let Some(ref existing) = bevel.owner {
-                        if existing != incoming_owner {
-                            return Ok(Step {
-                                message: Some(format!(
-                                    "{cmd_name}: edge {edge_id} belongs to {incoming_owner}, but the first edge belongs to {existing}"
-                                )),
-                                next: Next::Continue,
-                                clear_selection: false,
-                            });
-                        }
-                    }
-                    let Some(pos) = bevel.edges.iter().position(|(id, _, _)| *id == edge_id) else {
-                        return Ok(Step {
-                            message: Some("that edge is not selected".into()),
-                            next: Next::Continue,
-                            clear_selection: false,
-                        });
-                    };
-                    bevel.edges.remove(pos);
-                    return Ok(Step {
-                        message: Some(format!(
-                            "{} edge(s) selected -- press Enter when done",
-                            bevel.edges.len()
-                        )),
-                        next: Next::Continue,
-                        clear_selection: false,
-                    });
-                }
-                if op_f == 2.0 || op_f == 3.0 || op_f == 4.0 || op_f == 5.0 || op_f == 6.0 {
-                    let owner_matches = bevel.owner.as_deref() == Some(incoming_owner.as_str());
-                    let Some(entry) = bevel.edges.iter_mut().find(|(id, _, _)| *id == edge_id)
-                    else {
-                        return Ok(Step {
-                            message: Some(format!("{cmd_name}: handle is not on a selected edge")),
-                            next: Next::Continue,
-                            clear_selection: false,
-                        });
-                    };
-                    if !owner_matches {
-                        return Ok(Step {
-                            message: Some(format!("{cmd_name}: handle is not on a selected edge")),
-                            next: Next::Continue,
-                            clear_selection: false,
-                        });
-                    }
-                    if (op_f == 3.0 || op_f == 4.0)
-                        && (bevel.phase != BevelPhase::EditHandles || chamfer)
-                    {
-                        return Ok(Step {
-                            message: Some(format!(
-                                "{cmd_name}: handle does not belong to the current phase"
-                            )),
-                            next: Next::Continue,
-                            clear_selection: false,
-                        });
-                    }
-                    if !val.is_finite() || val <= 0.0 {
-                        return Ok(Step {
-                            message: Some(format!(
-                                "{cmd_name}: the {size_word} must be finite and positive"
-                            )),
-                            next: Next::Continue,
-                            clear_selection: false,
-                        });
-                    }
-                    if op_f == 2.0 {
-                        entry.1 = val;
-                        entry.2 = val;
-                    } else if op_f == 3.0 || op_f == 5.0 {
-                        entry.1 = val;
-                    } else {
-                        entry.2 = val;
-                    }
-                    return Ok(Step {
-                        message: Some(format!("{cmd_name}: {size_word} {}", text::format_g(val))),
-                        next: Next::Continue,
-                        clear_selection: false,
-                    });
-                }
-                Err(Error::Unsupported)
+        let left = std::mem::replace(&mut bevel.pick, BevelPick::Edges);
+        Ok(stay(match left {
+            BevelPick::Face | BevelPick::Previous => {
+                format!("{cmd_name}: returned to edge selection")
             }
-            Input::Enter => Ok(self.bevel_enter(&cmd_name, size_word)),
-            Input::Text(t) | Input::TextWithCursor(t, _) => {
-                let raw = crate::protocol::strip(t);
-                if raw.is_empty() {
-                    return Ok(self.bevel_enter(&cmd_name, size_word));
-                }
-                match self.protocol.match_option(raw) {
-                    OptionHit::None => Ok(Step {
-                        message: Some(format!(
-                            "{cmd_name}: select an edge in the viewport; whole-object and point input are not accepted"
-                        )),
-                        next: Next::Continue,
-                        clear_selection: false,
-                    }),
-                    OptionHit::Message(msg) => Ok(Step {
-                        message: Some(msg),
-                        next: Next::Continue,
-                        clear_selection: false,
-                    }),
-                    OptionHit::Branch(i) => {
-                        let opt_name = self
-                            .protocol
-                            .option_spec(i)
-                            .map(|o| o.name.as_str())
-                            .unwrap_or("");
-                        if BEVEL_HOST_OPTIONS.contains(&opt_name) {
-                            return Err(Error::Unsupported);
-                        }
-                        if opt_name == "SelectEdges" {
-                            if let Some(bevel) = self.bevel.as_mut() {
-                                bevel.phase = BevelPhase::SelectEdges;
-                            }
-                            self.protocol.step_index = 0;
-                            return Ok(Step {
-                                message: Some("Select more edges. Press Enter when done.".into()),
-                                next: Next::Continue,
-                                clear_selection: false,
-                            });
-                        }
-                        Ok(Step {
-                            message: Some(format!("{cmd_name}: {opt_name} is not implemented yet")),
-                            next: Next::Continue,
-                            clear_selection: false,
-                        })
-                    }
-                    OptionHit::NeedsValue(i) => {
-                        let opt_name = self
-                            .protocol
-                            .option_spec(i)
-                            .map(|o| o.name.as_str())
-                            .unwrap_or("");
-                        if BEVEL_HOST_OPTIONS.contains(&opt_name) {
-                            return Err(Error::Unsupported);
-                        }
-                        self.protocol.set_pending_option(Some(i));
-                        Ok(Step {
-                            message: None,
-                            next: Next::Continue,
-                            clear_selection: false,
-                        })
-                    }
-                    OptionHit::Set(i, val) => {
-                        let opt_name = self
-                            .protocol
-                            .option_spec(i)
-                            .map(|o| o.name.as_str())
-                            .unwrap_or("");
-                        if BEVEL_HOST_OPTIONS.contains(&opt_name) {
-                            return Err(Error::Unsupported);
-                        }
-                        if i == 1 {
-                            if let Value::Number(v) = val {
-                                return Ok(self.apply_bevel_size(i, v, &cmd_name, size_word));
-                            }
-                        }
-                        self.protocol.set_option_slot(i, Some(val));
-                        Ok(Step {
-                            message: Some(format!(
-                                "{cmd_name}: {}",
-                                self.protocol.format_option_at(i)
-                            )),
-                            next: Next::Continue,
-                            clear_selection: false,
-                        })
-                    }
-                }
+            BevelPick::Edit => format!("{cmd_name}: edit cancelled; select edges to {verb}"),
+            BevelPick::Edges if bevel.edges.is_empty() => {
+                format!("{cmd_name}: no edges selected")
             }
-            // Refused before dispatch: only Rectangle AroundCurve takes a curve point.
-            Input::CurvePoint(..) => Err(Error::Malformed),
-            Input::Cancel => unreachable!("handled above"),
-        }
-    }
-
-    fn apply_bevel_size(
-        &mut self,
-        option_index: usize,
-        val: f64,
-        cmd_name: &str,
-        size_word: &str,
-    ) -> Step {
-        if !val.is_finite() || val <= 0.0 {
-            let default = self
-                .protocol
-                .option_spec(option_index)
-                .and_then(|o| o.default.clone());
-            self.protocol.set_option_slot(option_index, default);
-            return Step {
-                message: Some(format!(
-                    "{cmd_name}: the {size_word} must be positive and finite (got {})",
-                    text::format_g(val)
-                )),
-                next: Next::Continue,
-                clear_selection: false,
-            };
-        }
-        self.protocol
-            .set_option_slot(option_index, Some(Value::Number(val)));
-        Step {
-            message: Some(format!(
-                "{cmd_name}: next edge {size_word} {}",
-                text::format_g(val)
-            )),
-            next: Next::Continue,
-            clear_selection: false,
-        }
-    }
-
-    fn bevel_enter(&mut self, cmd_name: &str, size_word: &str) -> Step {
-        let Some(bevel) = self.bevel.as_mut() else {
-            return Step {
-                message: None,
-                next: Next::Finish,
-                clear_selection: false,
-            };
-        };
-        match bevel.phase {
-            BevelPhase::SelectEdges => {
-                if bevel.edges.is_empty() {
-                    return Step {
-                        message: Some(format!("{cmd_name}: no edges selected")),
-                        next: Next::Continue,
-                        clear_selection: false,
-                    };
-                }
+            BevelPick::Edges => {
                 bevel.phase = BevelPhase::EditHandles;
-                self.protocol.step_index = 1;
-                Step {
-                    message: Some(format!(
-                        "Edit {size_word} handles, then press Enter to accept"
-                    )),
-                    next: Next::Continue,
-                    clear_selection: false,
-                }
+                format!("Edit {size_word} handles, then press Enter to accept")
             }
-            BevelPhase::EditHandles => {
-                if bevel.edges.is_empty() || bevel.owner.is_none() {
-                    return Step {
-                        message: Some(format!("{cmd_name}: no edges selected -- nothing changed")),
-                        next: Next::Finish,
-                        clear_selection: false,
-                    };
-                }
-                Step {
-                    message: None,
-                    next: Next::Execute,
-                    clear_selection: false,
-                }
-            }
-        }
+        }))
     }
 
     fn admit(&self, request: u64, revision: u64) -> Result<(), Error> {
@@ -4495,20 +4625,76 @@ pub const CYLINDER_HOST_OPTIONS: [&str; 7] = [
     "FitPoints",
 ];
 
-/// MEASURED `_EdgeBevelCmd`: options the host compatibility path performs (`Unsupported`,
-/// nothing changed) because they require interactive host sub-modes or OCCT face/chain/recipe
-/// queries.
-pub const BEVEL_HOST_OPTIONS: [&str; 9] = [
-    "ChainEdges",
-    "AutoChain",
-    "ChainContinuity",
-    "Direction",
-    "AngleTolerance",
-    "GapTolerance",
-    "FaceEdges",
-    "PreviousEdgeSelection",
-    "Edit",
-];
+// FilletEdge / ChamferEdge option positions in their shared descriptor (#232).
+const BEVEL_OPT_SHOW: usize = 0;
+const BEVEL_OPT_SIZE: usize = 1;
+const BEVEL_OPT_CHAIN: usize = 2;
+const BEVEL_OPT_AUTO_CHAIN: usize = 3;
+const BEVEL_OPT_CONTINUITY: usize = 4;
+const BEVEL_OPT_DIRECTION: usize = 5;
+const BEVEL_OPT_ANGLE: usize = 6;
+const BEVEL_OPT_GAP: usize = 7;
+const BEVEL_OPT_FACE: usize = 8;
+const BEVEL_OPT_PREVIOUS: usize = 9;
+const BEVEL_OPT_PREVIEW: usize = 10;
+const BEVEL_OPT_EDIT: usize = 11;
+const BEVEL_OPT_TRIM: usize = 12;
+const BEVEL_OPT_HISTORY: usize = 13;
+const BEVEL_OPT_SELECT_EDGES: usize = 14;
+const BEVEL_CONTINUITIES: [&str; 3] = ["Position", "Tangency", "Curvature"];
+const BEVEL_DIRECTIONS: [&str; 3] = ["Forward", "Backward", "Both"];
+
+/// `NC_BEVEL_OP_*`: the typed host operations a bevel session takes as `INPUT_POINT`
+/// `[edge_id, op, value]`; operations from `END_QUERY` on name no edge (`edge_id` 0).
+pub const BEVEL_OP_REMOVE: i32 = -1;
+pub const BEVEL_OP_ADD: i32 = 1;
+pub const BEVEL_OP_SET_BOTH: i32 = 2;
+pub const BEVEL_OP_SET_START: i32 = 3;
+pub const BEVEL_OP_SET_END: i32 = 4;
+pub const BEVEL_OP_RESTORE_START: i32 = 5;
+pub const BEVEL_OP_RESTORE_END: i32 = 6;
+pub const BEVEL_OP_END_QUERY: i32 = 7;
+pub const BEVEL_OP_BEGIN_EDIT: i32 = 8;
+pub const BEVEL_OP_COMMIT_EDIT: i32 = 9;
+pub const BEVEL_OP_DOCUMENT_ANGLE: i32 = 10;
+pub const BEVEL_OP_DOCUMENT_GAP: i32 = 11;
+
+pub const BEVEL_EFFECT_TRIM_AND_JOIN: u32 = 1;
+pub const BEVEL_EFFECT_REPLACE_INPUT: u32 = 2;
+pub const BEVEL_EFFECT_REMEMBER_SELECTION: u32 = 4;
+
+pub const BEVEL_STATE_SHOW: u32 = 1;
+pub const BEVEL_STATE_PREVIEW: u32 = 2;
+pub const BEVEL_STATE_TRIM_AND_JOIN: u32 = 4;
+pub const BEVEL_STATE_AUTO_CHAIN: u32 = 8;
+pub const BEVEL_STATE_EDITING: u32 = 16;
+pub const BEVEL_STATE_CHAIN_OPEN: u32 = 32;
+pub const BEVEL_STATE_HAS_ANGLE: u32 = 64;
+pub const BEVEL_STATE_HAS_GAP: u32 = 128;
+
+/// Snapshot of a live FilletEdge / ChamferEdge session (#232).
+#[derive(Clone, Debug, PartialEq)]
+pub struct BevelStateSnapshot {
+    pub phase: u32,
+    pub pick: u32,
+    pub pending_option: u32,
+    pub flags: u32,
+    pub continuity: u32,
+    pub direction: u32,
+    pub next_size: f64,
+    pub angle_tolerance: f64,
+    pub gap_tolerance: f64,
+    /// `[edge_id, r0, r1]` in pick order, as the effect carries them.
+    pub edges: Vec<[f64; 3]>,
+}
+
+fn stay(message: String) -> Step {
+    Step::stay((!message.is_empty()).then_some(message))
+}
+
+fn edge_count_text(count: usize) -> String {
+    format!("{count} edge(s) selected -- press Enter when done")
+}
 
 fn bevel_size_text(edges: &[(u64, f64, f64)], default_size: f64) -> String {
     let mut min_r = f64::INFINITY;
