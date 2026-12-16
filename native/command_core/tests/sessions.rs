@@ -4756,7 +4756,7 @@ fn box_escape_and_enter_cancel_midway_with_no_effect_and_cplane_read_at_height()
 // base -> radius/Diameter -> end height, first-use sticky defaults <1.000>/<5.000>
 // accepted by Enter (and host-supplied per-session sticky defaults via
 // nc_session_set_cylinder_sticky), Diameter toggle (halving typed value), positive check,
-// Esc cancel, and host hand-off for construction modes and Circumference/Area.
+// Esc cancel, native Circumference/Area (#222), and host hand-off for construction modes.
 
 fn cylinder(revision: u64) -> SessionHandle {
     let (s, first) = create_command(15, revision, ptr::null());
@@ -4861,6 +4861,82 @@ fn cylinder_radius_and_diameter_produce_the_same_effect() {
         (3, "Created Cylinder2")
     );
     nc_session_destroy(s);
+}
+
+#[test]
+fn cylinder_circumference_and_area_size_modes_compute_exact_radius() {
+    // #222 (ported onto #488's engine): Circumference and Area are native size modes.
+    // MEASURED `SizeStepMixin`: the size step reads "Circumference:" / "Area:", the typed
+    // value converts with r = C / 2pi and r = sqrt(A / pi) (base-circle area), and the option
+    // list keeps offering `Diameter` (only diameter mode swaps it to `Radius`).
+    // Typing 10 separates the two formulas: 10 / 2pi and sqrt(10 / pi), worked out by hand to
+    // 16 digits. (4pi gives r = 2 under both, so it cannot tell them apart.)
+    for (mode, label, typed, expected_r) in [
+        (
+            "Circumference",
+            "circumference",
+            "10",
+            1.591_549_430_918_953_3,
+        ),
+        ("Area", "area", "10", 1.784_124_116_152_771_2),
+    ] {
+        let s = cylinder(0);
+        feed(s, &text(1, 0, "0,0,0")).unwrap();
+        let r = feed(s, &text(2, 0, mode)).unwrap();
+        assert_eq!(r.transition, 1, "{mode}");
+        assert_eq!(
+            r.message,
+            format!(
+                "Cylinder: size mode is now {label} -- type a {label} value at the next prompt."
+            )
+        );
+        assert!(
+            r.prompt.starts_with(&format!("{mode} ( Diameter ")),
+            "{mode} label, no sticky default, Diameter still offered: {}",
+            r.prompt
+        );
+        feed(s, &text(3, 0, typed)).unwrap();
+        let eff = feed(s, &text(4, 0, "5")).unwrap();
+        assert_eq!((eff.transition, eff.effect_kind), (2, 16), "{mode}");
+        let dims = effect_points(s, 4, eff.effect).unwrap()[3];
+        assert!(
+            (dims[0] - expected_r).abs() < 1e-12,
+            "{mode}: got {}",
+            dims[0]
+        );
+        assert_eq!(dims[1], 5.0);
+        nc_session_destroy(s);
+    }
+
+    // MEASURED `_StickySizeMixin._sticky_on`: a replaced size label shows no sticky default,
+    // so Enter at a Circumference/Area step behaves exactly as Enter at the Diameter step.
+    let enter_at = |mode: &str| {
+        let s = cylinder(0);
+        feed(s, &text(1, 0, "0,0,0")).unwrap();
+        feed(s, &text(2, 0, mode)).unwrap();
+        let r = feed(s, &text(3, 0, "")).unwrap();
+        nc_session_destroy(s);
+        (r.transition, r.effect_kind, r.message)
+    };
+    let diameter = enter_at("Diameter");
+    assert_eq!(enter_at("Circumference"), diameter);
+    assert_eq!(enter_at("Area"), diameter);
+
+    // Diameter -> Area: leaving diameter restores the Diameter option; a zero area is
+    // refused like any non-positive size.
+    let s2 = cylinder(0);
+    feed(s2, &text(1, 0, "0,0,0")).unwrap();
+    let d = feed(s2, &text(2, 0, "Diameter")).unwrap();
+    assert!(d.prompt.starts_with("Diameter ( Radius "), "{}", d.prompt);
+    let a = feed(s2, &text(3, 0, "Area")).unwrap();
+    assert!(a.prompt.starts_with("Area ( Diameter "), "{}", a.prompt);
+    feed(s2, &text(4, 0, "0")).unwrap();
+    let zero = feed(s2, &text(5, 0, "5")).unwrap();
+    assert_eq!(
+        (zero.transition, zero.message.as_str()),
+        (4, "Radius and height must be positive")
+    );
+    nc_session_destroy(s2);
 }
 
 #[test]
@@ -5015,16 +5091,9 @@ fn cylinder_picked_end_point_cplane_frame_and_host_mode_handoff() {
     );
     nc_session_destroy(s);
 
-    // Construction modes and Circumference/Area hand off via UNSUPPORTED without mutating state.
-    for opt in [
-        "Circumference",
-        "Area",
-        "Vertical",
-        "AroundCurve",
-        "2Point",
-        "3Point",
-        "FitPoints",
-    ] {
+    // Construction modes hand off via UNSUPPORTED without mutating state (every size mode,
+    // Circumference/Area included, is native since #222).
+    for opt in ["Vertical", "AroundCurve", "2Point", "3Point", "FitPoints"] {
         let s = cylinder(0);
         assert_eq!(
             feed(s, &text(1, 0, opt)).err(),

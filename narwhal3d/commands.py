@@ -5163,8 +5163,8 @@ class CylinderCmd(_PrimitiveModesMixin, _StickySizeMixin, HeightAxisMixin, SizeS
         owns every step transition and value check; nothing here decides one."""
         if prev.startswith("Base of cylinder") and not nxt.startswith("Base of cylinder"):
             self.args = [self._native_base]
-        elif prev.startswith(("Radius", "Diameter")) and nxt.startswith("End of cylinder") \
-                and self.args:
+        elif prev.startswith(("Radius", "Diameter", "Circumference", "Area")) \
+                and nxt.startswith("End of cylinder") and self.args:
             raw = (text or "").strip()
             if not raw:
                 value = float(self._sticky_store()[1])
@@ -5174,7 +5174,8 @@ class CylinderCmd(_PrimitiveModesMixin, _StickySizeMixin, HeightAxisMixin, SizeS
                 except ValueError:
                     value = math.dist(parse_point(raw, self._active_cplane(ctx), self.args[0]),
                                       self.args[0])
-            self.args.append(value / 2.0 if prev.startswith("Diameter") else value)
+            mode = prev.split(None, 1)[0].rstrip(":<").lower()
+            self.args.append(self.radius_from(value, mode))
         self.step_index = len(self.args)
 
     def _feed(self, text: str, ctx):
@@ -5187,7 +5188,8 @@ class CylinderCmd(_PrimitiveModesMixin, _StickySizeMixin, HeightAxisMixin, SizeS
             reply = session.feed(native_command.INPUT_TEXT, text, rev,
                                  self._active_cplane(ctx), coords.MODEL_UNIT)
         except native_command.Unsupported:
-            # Construction modes and Circumference/Area stay on the compatibility path (#488).
+            # Construction modes stay on the compatibility path (#488); every size mode,
+            # Circumference/Area included, is native (#222).
             self.on_cancel()
             self._compat_mode = True
             self.args, self.step_index = [], 0   # the preview projection below is not state
