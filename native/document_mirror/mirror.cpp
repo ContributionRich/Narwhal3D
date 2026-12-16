@@ -408,7 +408,7 @@ std::pair<Bytes, std::vector<std::pair<size_t, size_t>>> canonical_write(const O
 // two reads of one file in one process recorded different SubD bytes, and every owner
 // document holding a SubD reported a native mismatch in that one field. The comparison zeroes
 // exactly those 8 bytes, located by writing our runtime's copy with two known serial numbers;
-// if anything else moves, nothing is zeroed and the record stays as written.
+// unless our copy reproduces every other byte of the record, nothing is zeroed.
 void canonicalize_subd_serial(Bytes& out, const Bytes& raw) {
     ON_Read3dmBufferArchive in(raw.size(), raw.data(), false, archive_3dm_version, ON::Version());
     in.SetReferencedComponentIndexMapping(false);
@@ -438,7 +438,9 @@ void canonicalize_subd_serial(Bytes& out, const Bytes& raw) {
     if (at == SIZE_MAX) return;
     for (size_t p = 0; p < out.size(); ++p) {
         const bool serial = p >= at && p < at + 8;
-        if (!serial && (a.first[p] != b.first[p] || a.first[p] != out[p])) return;
+        // The second write locates the field only: what the new serial changes beyond it
+        // (MEASURED: the face-packing sync flag) is a consequence of that write, not of `out`.
+        if (!serial && a.first[p] != out[p]) return;
     }
     std::fill(out.begin() + at, out.begin() + at + 8, 0);
 }
