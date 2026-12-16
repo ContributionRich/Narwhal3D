@@ -1738,6 +1738,7 @@
       "spike/test_cap_surfaces.py",
       "spike/test_ai_join_cap_host.py",
       "spike/test_cap_command.py",
+      "spike/test_changedegree_host.py",
       "native/geometry_core/src/join.rs",
       "native/geometry_core/src/recipe.rs",
       "native/geometry_core/src/recipe_profiles.rs",

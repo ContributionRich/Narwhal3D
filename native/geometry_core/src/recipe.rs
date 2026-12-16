@@ -1730,6 +1730,156 @@ mod tests {
         );
     }
 
+    const SAMPLES: usize = 1000;
+
+    struct Edge {
+        range: [f64; 2],
+        points: Vec<[f64; 3]>,
+        degree: i32,
+        /// Distinct knots strictly inside `range`, with their multiplicities.
+        interior: Vec<(f64, i32)>,
+    }
+
+    fn inspect_edge(replay: &Replay) -> Edge {
+        extern "C" {
+            fn narwhal_occt_adapter_replay_inspect_edge_fixture(
+                context: *mut c_void,
+                range: *mut f64,
+                points: *mut f64,
+                count: usize,
+                degree: *mut i32,
+                knots: *mut f64,
+                mults: *mut i32,
+                capacity: usize,
+                knot_count: *mut usize,
+            ) -> i32;
+        }
+        let mut range = [0.0f64; 2];
+        let mut points = vec![[0.0f64; 3]; SAMPLES];
+        let (mut degree, mut count) = (0i32, 0usize);
+        let (mut knots, mut mults) = ([0.0f64; 32], [0i32; 32]);
+        let status = unsafe {
+            narwhal_occt_adapter_replay_inspect_edge_fixture(
+                replay.0,
+                range.as_mut_ptr(),
+                points.as_mut_ptr().cast::<f64>(),
+                SAMPLES,
+                &mut degree,
+                knots.as_mut_ptr(),
+                mults.as_mut_ptr(),
+                knots.len(),
+                &mut count,
+            )
+        };
+        assert_eq!(status, ADAPTER_OK, "inspect_edge");
+        let interior = (0..count)
+            .filter(|&i| knots[i] > range[0] + 1e-9 && knots[i] < range[1] - 1e-9)
+            .map(|i| (knots[i], mults[i]))
+            .collect();
+        Edge {
+            range,
+            points,
+            degree,
+            interior,
+        }
+    }
+
+    fn worst_distance(a: &Edge, b: &Edge) -> f64 {
+        let gap = |(p, q): (&[f64; 3], &[f64; 3])| {
+            ((p[0] - q[0]).powi(2) + (p[1] - q[1]).powi(2) + (p[2] - q[2]).powi(2)).sqrt()
+        };
+        a.points.iter().zip(&b.points).map(gap).fold(0.0, f64::max)
+    }
+
+    /// A real-kernel raise keeps the point at EVERY parameter, the range and the knots, for a
+    /// plain, a rational and a trimmed rational B-spline (#507).
+    #[test]
+    fn degree_raise_keeps_every_parameter_range_and_knot() {
+        extern "C" {
+            fn narwhal_occt_adapter_replay_trim_edge_fixture(
+                context: *mut c_void,
+                first: f64,
+                last: f64,
+            ) -> i32;
+        }
+        let plain = r#"{"ctype":"nurbs","degree":3,"poles":[[0,0,0],[1,2,0.25],[2,-1,0.5],[3,1.5,-0.5],[4,0.5,1],[5,0,0]],"knots":[0,0,0,1,2,3,3,3]}"#;
+        let rational = r#"{"ctype":"nurbs","degree":2,"poles":[[2,0,0],[2,2,1],[0,2,0],[-2,2,-1],[-2,0,0.5]],"weights":[1,0.7,1.3,0.6,1],"knots":[7,7,11,14,19,19]}"#;
+        for (name, profile, trim, degree) in [
+            ("plain", plain, None, 3),
+            ("rational", rational, None, 2),
+            ("trimmed rational", rational, Some((8.5, 16.25)), 2),
+        ] {
+            let profile: Value = serde_json::from_str(profile).unwrap();
+            let replay = Replay::new(false).unwrap();
+            crate::recipe_profiles::push_curve(&replay, &profile).expect(name);
+            if let Some((first, last)) = trim {
+                let status =
+                    unsafe { narwhal_occt_adapter_replay_trim_edge_fixture(replay.0, first, last) };
+                assert_eq!(status, ADAPTER_OK, "{name}: trim");
+            }
+            let before = inspect_edge(&replay);
+            assert_eq!(before.degree, degree, "{name}");
+            assert_eq!(before.interior.len(), 2, "{name}: {:?}", before.interior);
+            if let Some((first, last)) = trim {
+                assert_eq!(before.range, [first, last], "{name}");
+            }
+
+            let status = unsafe { narwhal_occt_adapter_replay_increase_degree(replay.0, 5) };
+            assert_eq!(status, ADAPTER_OK, "{name}: raise");
+            let after = inspect_edge(&replay);
+            assert_eq!(after.degree, 5, "{name}");
+            for (a, b) in after.range.iter().zip(&before.range) {
+                assert!((a - b).abs() <= 1e-12, "{name}: {:?}", after.range);
+            }
+            assert_eq!(after.interior.len(), before.interior.len(), "{name}");
+            for ((k, m), (k0, m0)) in after.interior.iter().zip(&before.interior) {
+                assert!((k - k0).abs() <= 1e-12, "{name}: knot {k} was {k0}");
+                assert_eq!(*m, m0 + 5 - degree, "{name}: multiplicity at {k}");
+            }
+            let worst = worst_distance(&before, &after);
+            assert!(worst <= 1e-12, "{name}: moved by {worst:e}");
+
+            let status = unsafe { narwhal_occt_adapter_replay_increase_degree(replay.0, 4) };
+            assert_eq!(
+                adapter_error(status),
+                crate::ERROR_POLICY_REFUSED,
+                "{name}: lowering is refused"
+            );
+            assert_eq!(
+                inspect_edge(&replay).degree,
+                5,
+                "{name}: and changes nothing"
+            );
+        }
+    }
+
+    /// An analytic arc has no degree of its own: the raise makes a B-spline of the same exact
+    /// circle between the same end points.
+    #[test]
+    fn degree_raise_keeps_an_analytic_arc_on_its_circle() {
+        let arc = r#"{"ctype":"arc","center":[1,2,3],"normal":[0,0,1],"xaxis":[1,0,0],"radius":4.0,"start":0.25,"end":2.5}"#;
+        let replay = Replay::new(false).unwrap();
+        let profile: Value = serde_json::from_str(arc).unwrap();
+        crate::recipe_profiles::push_curve(&replay, &profile).expect("arc");
+        let before = inspect_edge(&replay);
+        let status = unsafe { narwhal_occt_adapter_replay_increase_degree(replay.0, 5) };
+        assert_eq!(status, ADAPTER_OK);
+        let after = inspect_edge(&replay);
+        assert_eq!(after.degree, 5);
+        for p in &after.points {
+            let radius = ((p[0] - 1.0).powi(2) + (p[1] - 2.0).powi(2)).sqrt();
+            assert!(
+                (radius - 4.0).abs() <= 1e-12 && (p[2] - 3.0).abs() <= 1e-12,
+                "{p:?}"
+            );
+        }
+        for i in [0, SAMPLES - 1] {
+            for (a, b) in after.points[i].iter().zip(&before.points[i]) {
+                assert!((a - b).abs() <= 1e-12, "end point {i}");
+            }
+        }
+    }
+
     #[test]
     fn degree_recipe_validates_schema_and_refuses_invalid_or_non_curve_operands() {
         let valid_shape: Value =

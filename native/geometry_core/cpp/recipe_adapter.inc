@@ -685,6 +685,82 @@ extern "C" std::int32_t narwhal_occt_adapter_replay_increase_degree(
   });
 }
 
+// Test fixture: replace the top shape by its first edge trimmed to [first, last].
+extern "C" std::int32_t narwhal_occt_adapter_replay_trim_edge_fixture(
+    void* const context, const double first, const double last) noexcept {
+  return replay_guard(context, [&](RecipeReplay& replay) {
+    if (replay.stack.empty()) {
+      return kInvalidArgument;
+    }
+    TopExp_Explorer exp(replay.stack.back(), TopAbs_EDGE);
+    if (!exp.More()) {
+      return kInvalidArgument;
+    }
+    double low = 0.0;
+    double high = 0.0;
+    const Handle(Geom_Curve) curve = BRep_Tool::Curve(TopoDS::Edge(exp.Current()), low, high);
+    if (curve.IsNull() || first < low || last > high) {
+      return kInvalidArgument;
+    }
+    BRepBuilderAPI_MakeEdge make(curve, first, last);
+    if (!make.IsDone()) {
+      return kKernelFailure;
+    }
+    replay.stack.back() = make.Edge();
+    return kOk;
+  });
+}
+
+// Test inspection of the top shape's only edge: its range, `count` points evenly spaced over
+// it and, for a B-spline, the degree, knots and multiplicities (0 and none otherwise).
+extern "C" std::int32_t narwhal_occt_adapter_replay_inspect_edge_fixture(
+    void* const context, double* const range, double* const points, const std::size_t count,
+    std::int32_t* const degree, double* const knots, std::int32_t* const mults,
+    const std::size_t capacity, std::size_t* const knot_count) noexcept {
+  if (range == nullptr || points == nullptr || count < 2 || degree == nullptr ||
+      knots == nullptr || mults == nullptr || knot_count == nullptr) {
+    return kInvalidArgument;
+  }
+  return replay_guard(context, [&](RecipeReplay& replay) {
+    if (replay.stack.empty()) {
+      return kInvalidArgument;
+    }
+    TopExp_Explorer exp(replay.stack.back(), TopAbs_EDGE);
+    if (!exp.More()) {
+      return kInvalidArgument;
+    }
+    const Handle(Geom_Curve) curve =
+        BRep_Tool::Curve(TopoDS::Edge(exp.Current()), range[0], range[1]);
+    exp.Next();
+    if (curve.IsNull() || exp.More()) {
+      return kInvalidArgument;
+    }
+    for (std::size_t i = 0; i < count; ++i) {
+      const double f = static_cast<double>(i) / static_cast<double>(count - 1);
+      const gp_Pnt p = curve->Value(range[0] + (range[1] - range[0]) * f);
+      points[3 * i] = p.X();
+      points[3 * i + 1] = p.Y();
+      points[3 * i + 2] = p.Z();
+    }
+    *degree = 0;
+    *knot_count = 0;
+    const Handle(Geom_BSplineCurve) spline = Handle(Geom_BSplineCurve)::DownCast(curve);
+    if (!spline.IsNull()) {
+      const int total = spline->NbKnots();
+      if (static_cast<std::size_t>(total) > capacity) {
+        return kInvalidArgument;
+      }
+      *degree = spline->Degree();
+      *knot_count = static_cast<std::size_t>(total);
+      for (int i = 1; i <= total; ++i) {
+        knots[i - 1] = spline->Knot(i);
+        mults[i - 1] = spline->Multiplicity(i);
+      }
+    }
+    return kOk;
+  });
+}
+
 // Serialize the single remaining shape (cached, so a second call only copies).
 extern "C" std::int32_t narwhal_occt_adapter_replay_finish(
     void* const context, std::uint8_t* const output, const std::size_t capacity,

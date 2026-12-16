@@ -911,6 +911,7 @@
       "spike/test_cage_boundary.py",
       "spike/test_cage_controllers.py",
       "spike/test_cap_command.py",
+      "spike/test_changedegree_host.py",
       "spike/test_cap_surfaces.py",
       "spike/test_catenary.py",
       "spike/test_catenary_modes.py",

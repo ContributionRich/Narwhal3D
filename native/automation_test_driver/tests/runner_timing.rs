@@ -364,7 +364,7 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and g33-prs2: + #578 surface x surface Intersect suite (PURE_SUITES).
 // and the ChangeDegree master-raise suite (spike/test_changedegree.py, #507).
 const REVIEWED_DISPATCH_SHA: &str =
-    "2137c98304fd44db955b33db8d8799fb5d35fccb8582a207125e654d988b2135";
+    "22ecf805fa5ccb092511928b693057b696a50c6b331f4e93cbccec244648ec46";
 // g32-rect: + Rectangle (#415/#320) Blender host suite with EdgeMidpoint/AroundCurve native.
 // g32-prupd: + native Line UI-state suite (#620/#219).
 // g32-perf: + save-after-open reuse, save preview framing, drag redraw scope suites,
@@ -376,7 +376,10 @@ const REVIEWED_DISPATCH_SHA: &str =
 // g33-adopt: + sub-tolerance edge adoption suite.
 // g33-dir: + Dir display and Dir live GUI suites (BH-0024).
 // g33-prs2: + #578 surface x surface Intersect suite (PURE_SUITES).
-const REVIEWED_ADDITIONS: [&str; 148] = [
+// #566: + ChangeDegree host suite (BLENDER_SUITES).
+const REVIEWED_ADDITIONS: [&str; 149] = [
+    r#"    spike/test_changedegree_host.py
+"#,
     r#"    spike/test_changedegree.py
 "#,
     r#"    spike/test_surface_intersect.py
