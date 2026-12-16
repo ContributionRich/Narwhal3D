@@ -236,7 +236,9 @@ class BridgeContractTests(RegistryTestCase):
                             patch.object(document_admission, 'worker_runtime_images', return_value='[]'), \
                             patch.object(cp.subprocess, 'run', return_value=result) as spawn:
                         self.assertEqual(nd._validate_in_worker(root, 0), root/'validated')
-                        command, = spawn.call_args.args
+                        # document_admission may also probe a worker; only the supervised spawn matters.
+                        (command,), = [call.args for call in spawn.call_args_list
+                                       if call.args[0][0] == 'supervisor']
                         split = command.index('--')
                         options, argv = command[:split], command[split + 1:]
                         self.assertEqual(argv, list(nd._worker_command(root)))
