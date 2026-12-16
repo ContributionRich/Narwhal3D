@@ -407,6 +407,12 @@ class HarnessTests(unittest.TestCase):
             '--python-include', str(include), '--rust-check', str(work / 'target/debug/examples/observation_check'),
             '--core', str(self.root / 'artifacts/application-core/linux-x86_64/libnarwhal_application_core.so'),
             '--output-root', str(scratch / 'document-mirror/observer-qualification'), '--mutations', '--stage-dev'))
+        # Compact packaged admission mutates only its own /var/tmp copy of an app root.
+        isolated_mutations.add((
+            '-B', 'spike/test_compact_package_admission.py',
+            '--library', str(observer / '_narwhal_document_observer.so'),
+            '--core', str(self.root / 'artifacts/application-core/linux-x86_64/libnarwhal_application_core.so'),
+            '--mutations'))
         for args in commands:
             if '--mutations' in args:
                 self.assertIn(tuple(args), isolated_mutations | driver_commands)

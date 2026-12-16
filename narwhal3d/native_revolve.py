@@ -110,11 +110,15 @@ def _bindings():
                 _SIZEP,
             ]
             plan_merges_fn.restype = ctypes.c_int32
+
+            pole_fn = lib.narwhal_pure_core_revolve_clear_pole_merges
+            pole_fn.argtypes = [_F64P, ctypes.c_size_t, _F64P, ctypes.c_double, _U8P]
+            pole_fn.restype = ctypes.c_int32
         except (AttributeError, OSError) as exc:
             raise NativeRevolveError(
                 f"required Revolve native library missing or stale: {path}: {exc}"
             ) from exc
-        _cache = (signature, validate_fn, angles_fn, lib, plan_merges_fn)
+        _cache = (signature, validate_fn, angles_fn, lib, plan_merges_fn, pole_fn)
         return validate_fn, angles_fn
 
 
@@ -296,3 +300,40 @@ def plan_tangent_merges(
             raise NativeRevolveError(f"Revolve native tangent-merge returned invalid flag {v}")
         result.append(v == 1)
     return result
+
+
+def clear_pole_merges(merge_flags, join_points, axis_p1, axis_p2, *, tolerance=1e-7):
+    """Clear the merge flag at every join ON the revolve axis, via Rust (BH-0010).
+
+    A joint on the axis is a pole of the revolved surface; merged across it, the
+    pole lands inside one face and OCCT refuses the revolve.
+    """
+    global _native_calls
+    flags = [bool(f) for f in merge_flags]
+    points = list(join_points)
+    n = len(flags)
+    if len(points) != n:
+        raise ValueError("Revolve: one join point is required per merge flag")
+    if n > _MAX_REVOLVE_JOINS:
+        raise ValueError(f"Revolve: too many profile joins ({n} > {_MAX_REVOLVE_JOINS})")
+    if n == 0:
+        return flags
+    _bindings()
+    pole_fn = _cache[5]
+    flat = [float(v) for p in points for v in p]
+    if len(flat) != 3 * n:
+        raise ValueError("Revolve: each join point must be a 3D point")
+    axis = [float(v) for v in (*axis_p1, *axis_p2)]
+    in_buf = (ctypes.c_double * len(flat))(*flat)
+    axis_buf = (ctypes.c_double * 6)(*axis)
+    inout = (ctypes.c_uint8 * n)(*(1 if f else 0 for f in flags))
+    try:
+        code = int(pole_fn(in_buf, n, axis_buf, float(tolerance), inout))
+    except (ctypes.ArgumentError, OSError, TypeError, ValueError) as exc:
+        raise NativeRevolveError(f"Revolve native pole-merge ABI call failed: {exc}") from exc
+    _native_calls += 1
+    if code == 2:
+        raise ValueError("Revolve: the axis is degenerate or a join point is not finite")
+    if code != 0:
+        raise NativeRevolveError(f"Revolve native pole-merge planning failed ({code})")
+    return [int(inout[i]) == 1 for i in range(n)]

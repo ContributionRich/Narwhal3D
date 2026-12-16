@@ -323,6 +323,7 @@ class WorkerBoundsTests(unittest.TestCase):
                     patch.object(resource,'setrlimit'), \
                     patch.object(worker.document_admission,'read_hints',return_value=()), \
                     patch.object(worker,'_corresponds',side_effect=fail_last), \
+                    patch.object(worker.os,'cpu_count',return_value=1), \
                     patch.object(ob,'document_publish_bounds',wraps=ob.document_publish_bounds) as publish, \
                     redirect_stdout(io.StringIO()):
                 with self.assertRaises(SystemExit) as caught:
@@ -395,7 +396,10 @@ class WorkerBoundsTests(unittest.TestCase):
                         lines[index]='NARWHAL-DOCUMENT-WORKER '+json.dumps(report)
                     return SimpleNamespace(returncode=result.returncode,timed_out=result.timed_out,
                         error=result.error,stderr=result.stderr,stdout='\n'.join(lines)+'\n')
+                # A full-admission worker is this test's premise: no receipt may skip it.
                 with self.subTest(mode=mode), patch.object(ob,'document_bounds_context',observed), \
+                        patch.object(worker.document_admission,'_receipts',type(worker.document_admission._receipts)()), \
+                        patch.object(worker.document_admission,'load_persisted',lambda: None), \
                         patch.object(doc.converter_process,'run',side_effect=completed):
                     candidate=doc.load_model(archive)
                     self.assertEqual(candidate.rehydrated,(1,0))

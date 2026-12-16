@@ -800,6 +800,9 @@ pub(crate) fn eval(replay: &Replay, value: &Value, depth: usize) -> Result<(), R
                 Value::String(op) if op == "UNION" => 1,
                 Value::String(op) if op == "DIFFERENCE" => 2,
                 Value::String(op) if op == "INTERSECTION" => 3,
+                // Legacy alias: files saved before the record-time fix stored the
+                // modifier enum "INTERSECT"; read it so historical saves rebuild exactly.
+                Value::String(op) if op == "INTERSECT" => 3,
                 other => {
                     return Err(refuse(format!(
                         "unknown boolean {other}; expected one of ('UNION', 'DIFFERENCE', 'INTERSECTION')"
@@ -1240,6 +1243,18 @@ mod tests {
         let json = format!(r#"{{"kind":"prism","a":{face},"dir":[3,0,0],"solid":true}}"#);
         let r = replay_recipe(json.as_bytes(), 0).expect_err("a folding curved prism");
         assert_eq!(r.code, crate::ERROR_POLICY_REFUSED, "{}", r.detail);
+    }
+
+    #[test]
+    fn legacy_intersect_op_replays_as_intersection() {
+        // Historical saves recorded "INTERSECT"; they must rebuild the same solid as
+        // "INTERSECTION", not be refused.
+        let ball = r#"{"kind":"sphere","radius":1}"#;
+        let legacy = format!(r#"{{"kind":"boolean","op":"INTERSECT","a":{BOX},"b":{ball}}}"#);
+        let modern = format!(r#"{{"kind":"boolean","op":"INTERSECTION","a":{BOX},"b":{ball}}}"#);
+        let old = replay_recipe(legacy.as_bytes(), 0).expect("legacy INTERSECT replays");
+        let new = replay_recipe(modern.as_bytes(), 0).expect("INTERSECTION replays");
+        assert_eq!(old, new, "legacy alias must give the identical exact solid");
     }
 
     #[test]
