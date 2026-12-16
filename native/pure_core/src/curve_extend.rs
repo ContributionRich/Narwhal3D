@@ -16,6 +16,7 @@ pub const ERR_OK: i32 = 0;
 pub const ERR_INVALID: i32 = -1;
 pub const ERR_DEGENERATE: i32 = -4;
 pub const ERR_FULL_TURN: i32 = -5;
+pub const ERR_BEHIND_END: i32 = -6;
 
 pub const END_START: u8 = 0;
 pub const END_END: u8 = 1;
@@ -42,6 +43,22 @@ fn vec3_finite(v: [f64; 3]) -> bool {
 
 fn dot3(a: [f64; 3], b: [f64; 3]) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn sub3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+fn scale3(v: [f64; 3], s: f64) -> [f64; 3] {
+    [v[0] * s, v[1] * s, v[2] * s]
+}
+
+fn cross3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
 }
 
 fn normalize3(v: [f64; 3]) -> Result<[f64; 3], i32> {
@@ -176,7 +193,113 @@ pub fn arc_extension_angles(
     Ok((lo, hi))
 }
 
-fn spans_overlap<A, B>(a: *const A, a_len: usize, b: *const B, b_len: usize) -> bool {
+/// Project a picked 3D point onto a curve end's outward tangent direction to get
+/// the dynamic line extension length.
+///
+/// Refuses picks behind or at the curve end (`dot <= DIR_EPS`) with [`ERR_BEHIND_END`]
+/// so dynamic extend never silently shortens the curve (OURS).
+pub fn project_line_extension_length(
+    end_point: [f64; 3],
+    outward_tangent: [f64; 3],
+    picked_point: [f64; 3],
+) -> Result<f64, i32> {
+    if !vec3_finite(end_point) || !vec3_finite(picked_point) {
+        return Err(ERR_INVALID);
+    }
+    let unit = normalize3(outward_tangent)?;
+    let delta = sub3(picked_point, end_point);
+    if !vec3_finite(delta) {
+        return Err(ERR_INVALID);
+    }
+    let length = dot3(delta, unit);
+    if !length.is_finite() {
+        return Err(ERR_INVALID);
+    }
+    if length <= DIR_EPS {
+        return Err(ERR_BEHIND_END);
+    }
+    Ok(length)
+}
+
+/// Project a picked 3D point onto an arc's continuation circle to get the
+/// dynamic arc extension length (`radius * sweep_angle`).
+///
+/// Refuses picks on the arc center axis with [`ERR_DEGENERATE`], and picks
+/// at or behind the curve end (overlapping the existing arc or reaching a
+/// full turn) with [`ERR_BEHIND_END`] (OURS).
+pub fn project_arc_extension_length(
+    center: [f64; 3],
+    normal: [f64; 3],
+    end_point: [f64; 3],
+    outward_tangent: [f64; 3],
+    radius: f64,
+    existing_span: f64,
+    picked_point: [f64; 3],
+) -> Result<f64, i32> {
+    if !vec3_finite(center)
+        || !vec3_finite(end_point)
+        || !vec3_finite(picked_point)
+        || !radius.is_finite()
+        || !existing_span.is_finite()
+        || existing_span <= 0.0
+        || existing_span >= MAX_ARC_SPAN
+    {
+        return Err(ERR_INVALID);
+    }
+    if radius <= DIR_EPS {
+        return Err(ERR_DEGENERATE);
+    }
+    let n = normalize3(normal)?;
+    let t = normalize3(outward_tangent)?;
+    let r_vec = sub3(end_point, center);
+    if !vec3_finite(r_vec) {
+        return Err(ERR_INVALID);
+    }
+    let r_plane = sub3(r_vec, scale3(n, dot3(r_vec, n)));
+    let u = normalize3(r_plane)?;
+    let v_ccw = cross3(n, u);
+    let sense_dot = dot3(v_ccw, t);
+    if !sense_dot.is_finite() || sense_dot.abs() <= DIR_EPS {
+        return Err(ERR_DEGENERATE);
+    }
+    let v = if sense_dot > 0.0 {
+        v_ccw
+    } else {
+        scale3(v_ccw, -1.0)
+    };
+    let p_vec = sub3(picked_point, center);
+    if !vec3_finite(p_vec) {
+        return Err(ERR_INVALID);
+    }
+    let px = dot3(p_vec, u);
+    let py = dot3(p_vec, v);
+    let pr = px.hypot(py);
+    if !pr.is_finite() || pr <= DIR_EPS {
+        return Err(ERR_DEGENERATE);
+    }
+    let raw_angle = py.atan2(px);
+    if !raw_angle.is_finite() {
+        return Err(ERR_INVALID);
+    }
+    if raw_angle.abs() <= DIR_EPS {
+        return Err(ERR_BEHIND_END);
+    }
+    let fwd = if raw_angle < 0.0 {
+        raw_angle + MAX_ARC_SPAN
+    } else {
+        raw_angle
+    };
+    if !fwd.is_finite() || existing_span + fwd >= MAX_ARC_SPAN {
+        return Err(ERR_BEHIND_END);
+    }
+    let length = radius * fwd;
+    if !length.is_finite() || length <= DIR_EPS {
+        return Err(ERR_INVALID);
+    }
+    Ok(length)
+}
+
+pub(crate) fn spans_overlap<A, B>(a: *const A, a_len: usize, b: *const B, b_len: usize) -> bool {
     if a_len == 0 || b_len == 0 {
         return false;
     }
@@ -631,5 +754,157 @@ mod tests {
             ERR_INVALID
         );
         assert_eq!(same, 42.0);
+    }
+
+    #[test]
+    fn project_line_extension_projects_onto_tangent_and_refuses_behind() {
+        // Issue #457 AC: line (0,0,0)->(10,0,0), pick (14,3,0) -> projection length = 4.0 (not raw dist 5.0)
+        let len =
+            project_line_extension_length([10.0, 0.0, 0.0], [1.0, 0.0, 0.0], [14.0, 3.0, 0.0])
+                .expect("forward projection");
+        assert!((len - 4.0).abs() < 1e-12);
+
+        // Non-unit oblique 3D tangent
+        let len_3d =
+            project_line_extension_length([1.0, 2.0, 3.0], [0.0, 3.0, 4.0], [10.0, 8.0, 11.0])
+                .expect("oblique 3d projection");
+        // delta = (9, 6, 8), unit = (0, 0.6, 0.8), dot = 3.6 + 6.4 = 10.0
+        assert!((len_3d - 10.0).abs() < 1e-12);
+
+        // Start-end outward tangent (-1, 0, 0)
+        let len_start =
+            project_line_extension_length([0.0, 0.0, 0.0], [-1.0, 0.0, 0.0], [-3.5, 4.0, 0.0])
+                .expect("start projection");
+        assert!((len_start - 3.5).abs() < 1e-12);
+
+        // Pick behind the end or perpendicular (zero projection) refused with ERR_BEHIND_END
+        assert_eq!(
+            project_line_extension_length([10.0, 0.0, 0.0], [1.0, 0.0, 0.0], [8.0, 3.0, 0.0]),
+            Err(ERR_BEHIND_END)
+        );
+        assert_eq!(
+            project_line_extension_length([10.0, 0.0, 0.0], [1.0, 0.0, 0.0], [10.0, 5.0, 0.0]),
+            Err(ERR_BEHIND_END)
+        );
+        // Degenerate tangent & non-finite inputs
+        assert_eq!(
+            project_line_extension_length([10.0, 0.0, 0.0], [0.0, 0.0, 0.0], [14.0, 0.0, 0.0]),
+            Err(ERR_DEGENERATE)
+        );
+        assert_eq!(
+            project_line_extension_length([10.0, 0.0, 0.0], [1.0, 0.0, 0.0], [f64::NAN, 0.0, 0.0]),
+            Err(ERR_INVALID)
+        );
+    }
+
+    #[test]
+    fn project_arc_extension_projects_onto_continuation_and_refuses_behind() {
+        let half_pi = std::f64::consts::FRAC_PI_2;
+        let r = 5.0;
+        // Quarter arc [0, pi/2] in XY plane, extending End at (0, 5, 0) with tangent (-1, 0, 0).
+        // Pick (-10, 0, 0) (at angle pi, off-radius and off-plane z=3) -> sweep = pi/2, length = r * pi/2.
+        let len_90 = project_arc_extension_length(
+            [0.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [0.0, r, 0.0],
+            [-1.0, 0.0, 0.0],
+            r,
+            half_pi,
+            [-10.0, 0.0, 3.0],
+        )
+        .expect("90-deg arc projection");
+        assert!((len_90 - r * half_pi).abs() < 1e-12);
+
+        // Pick at 270 deg (0, -8, 0) -> sweep = pi, length = r * pi.
+        let len_180 = project_arc_extension_length(
+            [0.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [0.0, r, 0.0],
+            [-1.0, 0.0, 0.0],
+            r,
+            half_pi,
+            [0.0, -8.0, 0.0],
+        )
+        .expect("180-deg arc projection");
+        assert!((len_180 - r * std::f64::consts::PI).abs() < 1e-12);
+
+        // Extending Start at (5, 0, 0) with outward tangent (0, -1, 0):
+        // Pick (0, -5, 0) -> sweep = pi/2, length = r * pi/2.
+        let len_start = project_arc_extension_length(
+            [0.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [r, 0.0, 0.0],
+            [0.0, -1.0, 0.0],
+            r,
+            half_pi,
+            [0.0, -5.0, 0.0],
+        )
+        .expect("start-end arc projection");
+        assert!((len_start - r * half_pi).abs() < 1e-12);
+
+        // Pick behind the end (on existing arc at 45 deg) -> ERR_BEHIND_END
+        assert_eq!(
+            project_arc_extension_length(
+                [0.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0],
+                [0.0, r, 0.0],
+                [-1.0, 0.0, 0.0],
+                r,
+                half_pi,
+                [4.0, 4.0, 0.0],
+            ),
+            Err(ERR_BEHIND_END)
+        );
+        // Pick right at the end ray (0, 8, 0) -> ERR_BEHIND_END
+        assert_eq!(
+            project_arc_extension_length(
+                [0.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0],
+                [0.0, r, 0.0],
+                [-1.0, 0.0, 0.0],
+                r,
+                half_pi,
+                [0.0, 8.0, 0.0],
+            ),
+            Err(ERR_BEHIND_END)
+        );
+        // Pick on center axis (0, 0, 5) -> ERR_DEGENERATE
+        assert_eq!(
+            project_arc_extension_length(
+                [0.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0],
+                [0.0, r, 0.0],
+                [-1.0, 0.0, 0.0],
+                r,
+                half_pi,
+                [0.0, 0.0, 5.0],
+            ),
+            Err(ERR_DEGENERATE)
+        );
+        // Invalid radius / span / non-finite
+        assert_eq!(
+            project_arc_extension_length(
+                [0.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0],
+                [0.0, r, 0.0],
+                [-1.0, 0.0, 0.0],
+                0.0,
+                half_pi,
+                [-5.0, 0.0, 0.0],
+            ),
+            Err(ERR_DEGENERATE)
+        );
+        assert_eq!(
+            project_arc_extension_length(
+                [0.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0],
+                [0.0, r, 0.0],
+                [-1.0, 0.0, 0.0],
+                r,
+                MAX_ARC_SPAN,
+                [-5.0, 0.0, 0.0],
+            ),
+            Err(ERR_INVALID)
+        );
     }
 }

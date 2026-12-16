@@ -491,6 +491,19 @@ other kind is refused by name with `-10`; it is never approximated.
 `spike/test_native_recipe_replay.py` requires byte-identical BinTools output against the
 Python kernel for every native case.
 
+### Several recipes at once
+
+`narwhal_geometry_core_recipe_replay_batch_v1` (`src/recipe_batch.rs`) replays the independent
+recipes of a document on scoped threads. The OCCT libraries are shared with the host's own
+bindings, so their process-wide state is shared too. Only trees made entirely of operations that
+write none are run beside each other: primitives, `native_master`, `planar_face`, `prism` and
+`extrusion` without a tangent split or draft, `boolean`, and similarity transforms. A boolean
+whose face merge could approximate a closed surface stops before the merge. Everything else is
+returned as deferred (`-11`) for the caller to replay alone. Each result is the single replay's
+bytes under its own index, at any thread count; threads, recipe size and held bytes are bounded.
+A test makes every writable page of the OCCT libraries above the base library read-only and
+replays each of these operations, so one that starts writing shared state fails the suite.
+
 ## Native STEP export (capability bit 12)
 
 `narwhal_geometry_core_step_export_v1` writes exact BinTools input as a STEP file with

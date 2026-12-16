@@ -6358,6 +6358,442 @@
       "issue": 461,
       "note": "Inline retirement: deleted the OCP section body of shape_section (835 bytes) and its OCP imports (357 bytes): BRepAlgoAPI_Section (from OCP.BRepAlgoAPI import line, 52 bytes), BRep_Tool (35), BRepLib (36), TopAbs_ShapeEnum (44), TopExp (34), TopoDS (34), IndexedMap_TopoDS_Shape_TopTools_ShapeMapHasher as TopTools_IndexedMapOfShape (34 + 87, two lines). The function stays as a thin ctypes caller (net +633 bytes in occt_backend.py). Expected values in the Rust tests are closed forms (the plane x plane line, the r=3 circle at z=5, both cylinder equations sampled 17 times per curve), not native-versus-Python comparisons. Two mutants survive and are not claimed: keeping degenerated edges (no test input produces one; cone apex, sphere pole and sphere-through-poles sections were probed) and not reversing a REVERSED edge's spline (the closed loops tested look the same either way).",
       "inline": true
+    },
+    {
+      "id": "document-admission-receipts",
+      "python_file": "narwhal3d/document_admission.py",
+      "symbols": [
+        "_fact_rows",
+        "_proof",
+        "_parse_receipts",
+        "_tokens",
+        "_stamp",
+        "_change_time",
+        "_binary_identity",
+        "_loaded_identity",
+        "_loaded_library_paths",
+        "_kernel_library",
+        "_runtime_image",
+        "_read_private",
+        "_store_key",
+        "_store_mac",
+        "load_persisted",
+        "_persist",
+        "_encode",
+        "_receipts",
+        "_persisted_loaded",
+        "_binary_hashes",
+        "_loaded_hashes"
+      ],
+      "bytes": 12189,
+      "native_adapter": null,
+      "native_replacement": "native/application_core/src/admission.rs (receipts, keyed store, runtime identity, contract) and native/application_core/src/runtime_images.rs (hash cache, loader inventory) via narwhal_admission_json",
+      "status": "retired",
+      "reachable": "none: document_admission.call runs only narwhal_admission_json of the required application core; a library without it raises SessionUnavailable (rebuild application-core) and Save/Open refuse by name",
+      "evidence": {
+        "tests": [
+          "native/application_core/src/admission.rs::tests",
+          "native/application_core/src/runtime_images.rs::tests",
+          "spike/test_document_admission.py",
+          "spike/test_document_runtime_identity.py",
+          "spike/test_document_worker_bounds.py"
+        ],
+        "mutants": [
+          "admission.rs store MAC not checked / contract not checked / MAC omits the contract / HMAC key ignored / constant key: a_new_process_reuses_only_an_authentic_store_of_this_contract RED",
+          "admission.rs key or store written 0644, or the key read through a symlink: same test RED",
+          "admission.rs zero-length key accepted: an_empty_key_never_authenticates RED",
+          "admission.rs retention bound raised; stored receipts or the identity flag lost on merge: retention/merge tests RED",
+          "admission.rs decoder, core, linked libraries, sources or candidates left out of the identity: every_runtime_binary_changes_the_identity RED",
+          "admission.rs worker image digest, name or changed-on-disk check removed: a_worker_loads_only_the_witnessed_threading_images RED",
+          "runtime_images.rs ctime or inode not a cache guard; stale image relabelled; change before/while hashing ignored; removed or replaced mapped images trusted; cache unbounded; every call rereads: RED"
+        ]
+      },
+      "issue": 0,
+      "note": "BH-0017. The on-disk names, 0600 modes, JSON members and atomic replacement are unchanged; the signed body is Rust's serialization, and every store is bound to the runtime contract, so an older build's store is simply re-validated. The identity now also binds the loaded application core. Windows and Linux loader rules are unchanged."
+    },
+    {
+      "id": "document-validation-shards",
+      "python_file": "narwhal3d/document_worker.py",
+      "symbols": [
+        "_claim",
+        "_Shards"
+      ],
+      "bytes": 5052,
+      "native_adapter": null,
+      "native_replacement": "native/application_core/src/validation_shards.rs via narwhal_admission_json (claim, start_shards, shard_outcome, close_shards)",
+      "status": "retired",
+      "reachable": "none: document_admission.call runs only narwhal_admission_json of the required application core; a library without it raises SessionUnavailable (rebuild application-core) and Save/Open refuse by name",
+      "evidence": {
+        "tests": [
+          "native/application_core/src/validation_shards.rs::tests",
+          "spike/test_document_admission.py",
+          "spike/test_document_save_never_blocked.py"
+        ],
+        "mutants": [
+          "validation_shards.rs two shards claim one record: outcomes_follow_the_claim_and_scratch_is_removed RED",
+          "validation_shards.rs a shard crash reported as a refusal, or a failed shard's report trusted: RED",
+          "validation_shards.rs scratch or shard processes left behind: RED",
+          "validation_shards.rs one shard per core: the_plan_is_one_shard_per_four_cores_up_to_four RED"
+        ]
+      },
+      "issue": 0,
+      "note": "BH-0017 parallel validation. Planning, exclusive claims, launch, outcome collection, crash propagation (same signal) and scratch removal; the per-record proofs stay with the exact kernel."
+    },
+    {
+      "id": "cap-worker-pool",
+      "python_file": "narwhal3d/cap_worker.py",
+      "symbols": [
+        "_Pool",
+        "_ServeUnsupported",
+        "ob_error",
+        "_contained",
+        "shutdown",
+        "_LOCK",
+        "_POOL",
+        "POOL_DECLINE",
+        "MAX_REQUESTS"
+      ],
+      "bytes": 5224,
+      "native_adapter": null,
+      "native_replacement": "native/application_core/src/worker_lease.rs via narwhal_admission_json (run_leased, lease_process)",
+      "status": "retired",
+      "reachable": "none: cap_worker.submit runs only the leased supervisor; a supervisor without --serve, or an application core without narwhal_admission_json, is a named KernelError/SessionUnavailable, and the one-process-per-Cap substitute is deleted",
+      "evidence": {
+        "tests": [
+          "native/application_core/src/worker_lease.rs::tests",
+          "spike/test_cap_surfaces.py",
+          "spike/test_native_recipe_replay.py"
+        ],
+        "mutants": [
+          "worker_lease.rs a refused or recycled worker is kept; another containment reuses the lease: RED",
+          "worker_lease.rs deadline, memory limit or environment not passed: the_containment_is_passed_exactly RED",
+          "worker_lease.rs timeout unnamed, refusal or missing verdict accepted, supervisor stderr lost: RED",
+          "worker_lease.rs lease not revoked when dropped, or a request line that could smuggle a second request: RED"
+        ]
+      },
+      "issue": 0,
+      "note": "BH-0016. Containment itself stays in native/converter_supervisor. Python keeps writing the request files and decoding the freshly emitted result through OCP."
+    },
+    {
+      "id": "document-bounds-facts",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "_document_bounds_digest",
+        "MAX_DOCUMENT_BOUNDS_JSON",
+        "MAX_DOCUMENT_BOUNDS_OUTPUTS",
+        "_DOCUMENT_BOUNDS_ALGORITHM"
+      ],
+      "bytes": 897,
+      "native_adapter": null,
+      "native_replacement": "native/application_core/src/bounds_facts.rs via narwhal_admission_json (publish_bounds, accept_bounds)",
+      "status": "retired",
+      "reachable": "none: document_publish_bounds and document_accept_bounds keep only the Open-scope state and one native call; any refusal is a miss and the bounds are measured again in OCCT",
+      "evidence": {
+        "tests": [
+          "native/application_core/src/bounds_facts.rs::tests",
+          "spike/test_document_worker_bounds.py",
+          "spike/test_document_admission.py"
+        ],
+        "mutants": [
+          "bounds_facts.rs completion digest, completion identity, runtime identity or encoding ignored: only_the_reported_completion_of_this_runtime_is_admitted RED",
+          "bounds_facts.rs output bytes, output names or document.3dm unchecked: RED",
+          "bounds_facts.rs fact values, reversed bounds, duplicate facts/outputs or fact count unchecked: every_malformed_body_is_a_miss RED",
+          "bounds_facts.rs published without facts or with an empty output: nothing_is_published_without_facts_or_every_output RED"
+        ]
+      },
+      "issue": 0,
+      "note": "The bodies of document_publish_bounds and document_accept_bounds moved too; both names remain as thin callers, so their bytes are not counted here. The shape witness and tight bounds stay measurements through OCP. The fact file is scratch inside one validation and never part of a saved document."
+    },
+    {
+      "id": "dir-command-decisions",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "DirCmd._finish"
+      ],
+      "bytes": 150,
+      "native_adapter": "narwhal3d/native_command.py dir_plan",
+      "native_replacement": "native/command_core/src/other_commands/dir_plan.rs nc_dir_plan",
+      "status": "retired",
+      "reachable": "none: DirCmd takes its offered options, every option/typed-text meaning and every message from native_command.dir_plan; a missing export is an error, never a Python decision",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/other_commands_dir_plan.rs",
+          "native/command_core/tests/abi.c",
+          "spike/test_dir_display.py",
+          "spike/test_dir_gui.py"
+        ],
+        "mutants": [
+          "dir_plan.rs Flip on several objects, FlipNormal on curves, or an unfinished option acting: options_flip_their_rows_or_refuse_by_name RED",
+          "dir_plan.rs an object name shadows an option, or object names are case sensitive: typed_text_is_enter_an_option_or_a_shown_object RED",
+          "dir_plan.rs surface options offered for curves: offered_options_follow_the_selection RED",
+          "dir_plan.rs unknown option or a row/name mismatch accepted: malformed_and_short_requests_write_nothing RED"
+        ]
+      },
+      "issue": 0,
+      "note": "BH-0024. The decision bodies of _visible_options, _enter, on_mode and _feed moved too; those names remain as host glue, so their bytes are not counted here. Sampling, drawing and flipping the exact geometry stay host work."
+    },
+    {
+      "id": "converter-process-fallback",
+      "python_file": "narwhal3d/converter_process.py",
+      "symbols": [
+        "_python_run",
+        "_terminate_tree",
+        "_read_tail",
+        "_decode_tail",
+        "_is_windows",
+        "_MEMORY_WRAPPER",
+        "_MAX_MEMORY_MIB"
+      ],
+      "bytes": 4240,
+      "native_adapter": null,
+      "native_replacement": "native/converter_supervisor (process group or job, memory ceiling, deadline, bounded output tails, limits)",
+      "status": "retired",
+      "reachable": "none: converter_process.run starts the supervisor or returns a refusal naming it; nothing is ever started without containment",
+      "evidence": {
+        "tests": [
+          "spike/test_converter_supervisor.py",
+          "spike/test_document_save_never_blocked.py",
+          "spike/test_narwhal_document.py",
+          "spike/test_picture_pdf.py"
+        ],
+        "mutants": [
+          "converter_process.py runs the converter itself when the supervisor is missing: RED",
+          "converter_process.py memory or output limit not forwarded, or unrelated secrets forwarded: RED",
+          "converter_process.py malformed reply or supervisor refusal taken as success: RED"
+        ]
+      },
+      "issue": 0,
+      "note": "The supervisor ships in both packages and was already mandatory for the Cap worker, display preparation and PDF pictures. Result.native is gone because every run is native."
+    },
+    {
+      "id": "unused-adapters-selection",
+      "python_file": "narwhal3d/native_selection.py",
+      "symbols": [
+        "screen_boxes_from_clip",
+        "project_segments"
+      ],
+      "bytes": 6738,
+      "native_adapter": null,
+      "native_replacement": "native/selection_core/src/lib.rs",
+      "status": "retired",
+      "reachable": "none: no production caller existed; only tests (or nothing) called the adapter",
+      "evidence": {
+        "tests": [
+          "native/selection_core/src/lib.rs",
+          "native/selection_core/tests/selection26_static.rs"
+        ],
+        "mutants": [
+          "deletion of an uncalled adapter: nothing in production can observe it; the same cases run in the Rust unit tests"
+        ]
+      },
+      "issue": 0,
+      "note": "Unused adapter removed; the native export stays."
+    },
+    {
+      "id": "unused-adapters-units-layer-states",
+      "python_file": "narwhal3d/native_units_layer_states.py",
+      "symbols": [
+        "remap_layer_state_targets"
+      ],
+      "bytes": 3936,
+      "native_adapter": null,
+      "native_replacement": "native/pure_core/src/units_layer_states.rs",
+      "status": "retired",
+      "reachable": "none: no production caller existed; only tests (or nothing) called the adapter",
+      "evidence": {
+        "tests": [
+          "native/pure_core/src/units_layer_states.rs"
+        ],
+        "mutants": [
+          "deletion of an uncalled adapter: nothing in production can observe it; the same cases run in the Rust unit tests"
+        ]
+      },
+      "issue": 0,
+      "note": "Unused adapter removed; the native export stays."
+    },
+    {
+      "id": "unused-adapters-project",
+      "python_file": "narwhal3d/native_project.py",
+      "symbols": [
+        "project_points_onto_nurbs_surface",
+        "_ERR_MISS"
+      ],
+      "bytes": 2319,
+      "native_adapter": null,
+      "native_replacement": "native/pure_core/src/project_ops.rs",
+      "status": "retired",
+      "reachable": "none: no production caller existed; only tests (or nothing) called the adapter",
+      "evidence": {
+        "tests": [
+          "native/pure_core/src/project_ops.rs",
+          "spike/test_project_cmd.py"
+        ],
+        "mutants": [
+          "deletion of an uncalled adapter: nothing in production can observe it; the same cases run in the Rust unit tests"
+        ]
+      },
+      "issue": 0,
+      "note": "Unused adapter removed; the native export stays."
+    },
+    {
+      "id": "unused-adapters-sweep-options",
+      "python_file": "narwhal3d/native_sweep_options.py",
+      "symbols": [
+        "compute_station_scales",
+        "_SENTINEL_LEN"
+      ],
+      "bytes": 1846,
+      "native_adapter": null,
+      "native_replacement": "native/pure_core/src/sweep_options.rs",
+      "status": "retired",
+      "reachable": "none: no production caller existed; only tests (or nothing) called the adapter",
+      "evidence": {
+        "tests": [
+          "native/pure_core/src/sweep_options.rs",
+          "spike/test_sweep_options.py"
+        ],
+        "mutants": [
+          "deletion of an uncalled adapter: nothing in production can observe it; the same cases run in the Rust unit tests (zero base or station span accepted: station_scales_sweep2_uniform_vs_maintain_height RED)"
+        ]
+      },
+      "issue": 0,
+      "note": "Unused adapter removed; the native export stays."
+    },
+    {
+      "id": "unused-adapters-ellipse-around-curve",
+      "python_file": "narwhal3d/native_ellipse_around_curve.py",
+      "symbols": [
+        "curve_perp_frame",
+        "_FRAME_OUT_LEN"
+      ],
+      "bytes": 1208,
+      "native_adapter": null,
+      "native_replacement": "native/pure_core/src/ellipse_around_curve.rs",
+      "status": "retired",
+      "reachable": "none: no production caller existed; only tests (or nothing) called the adapter",
+      "evidence": {
+        "tests": [
+          "native/pure_core/src/ellipse_around_curve.rs",
+          "spike/test_ellipse_around_curve.py"
+        ],
+        "mutants": [
+          "deletion of an uncalled adapter: nothing in production can observe it; the same cases run in the Rust unit tests"
+        ]
+      },
+      "issue": 0,
+      "note": "Unused adapter removed; the native export stays."
+    },
+    {
+      "id": "unused-adapters-extend",
+      "python_file": "narwhal3d/native_extend.py",
+      "symbols": [
+        "line_extension_segment",
+        "arc_extension_angles"
+      ],
+      "bytes": 1782,
+      "native_adapter": null,
+      "native_replacement": "native/pure_core/src/curve_extend.rs",
+      "status": "retired",
+      "reachable": "none: no production caller existed; only tests (or nothing) called the adapter",
+      "evidence": {
+        "tests": [
+          "native/pure_core/src/curve_extend.rs",
+          "spike/test_extend_join_modes.py"
+        ],
+        "mutants": [
+          "deletion of an uncalled adapter: nothing in production can observe it; the same cases run in the Rust unit tests"
+        ]
+      },
+      "issue": 0,
+      "note": "Unused adapter removed; the native export stays."
+    },
+    {
+      "id": "unused-adapters-tessellate",
+      "python_file": "narwhal3d/tessellate.py",
+      "symbols": [
+        "distribute_params"
+      ],
+      "bytes": 1253,
+      "native_adapter": null,
+      "native_replacement": "native/pure_core/src/surface_display.rs",
+      "status": "retired",
+      "reachable": "none: no production caller existed; only tests (or nothing) called the adapter",
+      "evidence": {
+        "tests": [
+          "native/pure_core/src/surface_display.rs"
+        ],
+        "mutants": [
+          "deletion of an uncalled adapter: nothing in production can observe it; the same cases run in the Rust unit tests"
+        ]
+      },
+      "issue": 0,
+      "note": "Unused adapter removed; the native export stays."
+    },
+    {
+      "id": "unused-adapters-display-modes",
+      "python_file": "narwhal3d/native_display_modes.py",
+      "symbols": [
+        "policy_by_id"
+      ],
+      "bytes": 632,
+      "native_adapter": null,
+      "native_replacement": "native/pure_core/src/display_modes.rs",
+      "status": "retired",
+      "reachable": "none: no production caller existed; only tests (or nothing) called the adapter",
+      "evidence": {
+        "tests": [
+          "native/pure_core/src/display_modes.rs"
+        ],
+        "mutants": [
+          "deletion of an uncalled adapter: nothing in production can observe it; the same cases run in the Rust unit tests"
+        ]
+      },
+      "issue": 0,
+      "note": "Unused adapter removed; the native export stays."
+    },
+    {
+      "id": "unused-adapters-bugreport",
+      "python_file": "narwhal3d/bugreport.py",
+      "symbols": [
+        "github_title"
+      ],
+      "bytes": 120,
+      "native_adapter": null,
+      "native_replacement": "native/ui_core/src/report_panel.rs",
+      "status": "retired",
+      "reachable": "none: no production caller existed; only tests (or nothing) called the adapter",
+      "evidence": {
+        "tests": [
+          "native/ui_core/src/report_panel.rs"
+        ],
+        "mutants": [
+          "deletion of an uncalled adapter: nothing in production can observe it; the same cases run in the Rust unit tests"
+        ]
+      },
+      "issue": 0,
+      "note": "Unused adapter removed; the native export stays."
+    },
+    {
+      "id": "unused-adapters-statusbar",
+      "python_file": "narwhal3d/statusbar.py",
+      "symbols": [
+        "pane_width_chars"
+      ],
+      "bytes": 79,
+      "native_adapter": null,
+      "native_replacement": "native/ui_core/src/statusbar.rs",
+      "status": "retired",
+      "reachable": "none: no production caller existed; only tests (or nothing) called the adapter",
+      "evidence": {
+        "tests": [
+          "native/ui_core/src/statusbar.rs"
+        ],
+        "mutants": [
+          "deletion of an uncalled adapter: nothing in production can observe it; the same cases run in the Rust unit tests"
+        ]
+      },
+      "issue": 0,
+      "note": "Unused adapter removed; the native export stays."
     }
   ]
 }

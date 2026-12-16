@@ -35,7 +35,10 @@ a label substring. V4 --offset/--limit apply after filtering; empty selections
 fail. --test is available for versioned Rust suites. V6/V7/V8 force 1024 MiB and
 retain their historical external default target; prefer an explicit owned target.
 
-The actual SDK clients test_ai_box.py, test_ai_plan.py, test_ai_primitives.py,
+The box and plan policies have no Python client any more: their baselines are the
+`workflow_review_tests` and `workflow_plan_tests` modules of automation_core, and
+each plan mutant runs the Rust test of the catalogued name through the same
+`narwhal_workflow_json` C ABI. The actual SDK clients test_ai_primitives.py,
 test_ai_accepted_review.py and test_ai_accepted_review_native.py remain public
 and unchanged. Python remains necessary for these actual SDK/host ABI checks;
 mutation planning and policy are not duplicated in Python.

@@ -6,13 +6,23 @@
 // binaries), so a replayed solid is the same exact geometry the Python kernel builds.
 // No tessellation, no approximation, no silent fallback: any failure is reported.
 
+#include <BOPAlgo_Options.hxx>
 #include <BRepAlgoAPI_Common.hxx>
 #include <BRepAlgoAPI_Cut.hxx>
 #include <BRepBuilderAPI_GTransform.hxx>
+#include <BRepLib.hxx>
 #include <BRepPrimAPI_MakeSphere.hxx>
 #include <BRepTools_ReShape.hxx>
 #include <GeomConvert_SurfToAnaSurf.hxx>
+#include <GeomLib_IsPlanarSurface.hxx>
+#include <Geom_BSplineCurve.hxx>
 #include <Geom_Plane.hxx>
+#include <Geom_SurfaceOfLinearExtrusion.hxx>
+#include <Geom_TrimmedCurve.hxx>
+#include <OSD_Parallel.hxx>
+#include <Precision.hxx>
+#include <ShapeAlgo.hxx>
+#include <ShapeBuild.hxx>
 #include <ShapeFix_Shape.hxx>
 #include <ShapeUpgrade_UnifySameDomain.hxx>
 #include <TopoDS_Compound.hxx>
@@ -30,6 +40,8 @@ struct RecipeReplay {
   std::vector<TopoDS_Shape> stack;
   std::vector<TopoDS_Wire> wires;  // serialized profile curves, built before their consumer
   std::string serialized;
+  bool beside_others = false;  // other replays run on other threads at the same time
+  bool deferred = false;       // stopped at a step that may only run alone
 };
 
 std::size_t replay_count(const TopoDS_Shape& shape, const TopAbs_ShapeEnum kind) {
@@ -51,6 +63,48 @@ TopoDS_Shape replay_unify(const TopoDS_Shape& shape) {
   ShapeUpgrade_UnifySameDomain tool(shape, true, true, true);
   tool.Build();
   return tool.Shape();
+}
+
+// Whether replay_unify can reach GeomConvert_ApproxSurface, whose solver keeps its tables in
+// process-wide storage. ShapeUpgrade_UnifySameDomain approximates only a surface that closes on
+// itself without being periodic, is not already a B-spline, and carries at least two faces it
+// merges. An extruded spline curve is never recognised as a cylinder there, so unless it is flat
+// its faces merge only when they share one surface, as the pieces of a cut wall do. Any other
+// such surface is assumed to qualify.
+bool replay_unify_may_approximate(const TopoDS_Shape& shape) {
+  NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> faces;
+  TopExp::MapShapes(shape, TopAbs_FACE, faces);
+  std::vector<const Geom_Surface*> walls;
+  for (int index = 1; index <= faces.Extent(); ++index) {
+    TopLoc_Location location;
+    const Handle(Geom_Surface) stored =
+        BRep_Tool::Surface(TopoDS::Face(faces.FindKey(index)), location);
+    Handle(Geom_Surface) surface = stored;
+    while (!surface.IsNull() && surface->IsKind(STANDARD_TYPE(Geom_RectangularTrimmedSurface))) {
+      surface = Handle(Geom_RectangularTrimmedSurface)::DownCast(surface)->BasisSurface();
+    }
+    if (surface.IsNull()) {
+      return true;
+    }
+    if (surface->IsKind(STANDARD_TYPE(Geom_BSplineSurface)) ||
+        ((!surface->IsUClosed() || surface->IsUPeriodic()) &&
+         (!surface->IsVClosed() || surface->IsVPeriodic()))) {
+      continue;
+    }
+    const Handle(Geom_SurfaceOfLinearExtrusion) wall =
+        Handle(Geom_SurfaceOfLinearExtrusion)::DownCast(surface);
+    Handle(Geom_Curve) curve = wall.IsNull() ? Handle(Geom_Curve)() : wall->BasisCurve();
+    while (!curve.IsNull() && curve->IsKind(STANDARD_TYPE(Geom_TrimmedCurve))) {
+      curve = Handle(Geom_TrimmedCurve)::DownCast(curve)->BasisCurve();
+    }
+    if (curve.IsNull() || !curve->IsKind(STANDARD_TYPE(Geom_BSplineCurve)) ||
+        GeomLib_IsPlanarSurface(surface, Precision::Confusion()).IsPlanar() ||
+        std::find(walls.begin(), walls.end(), stored.get()) != walls.end()) {
+      return true;
+    }
+    walls.push_back(stored.get());
+  }
+  return false;
 }
 
 // occt_backend._aligned_plane: re-axe a recognised plane along the B-spline's u direction.
@@ -172,6 +226,28 @@ extern "C" void narwhal_occt_adapter_replay_free(void* const context) noexcept {
   delete static_cast<RecipeReplay*>(context);
 }
 
+extern "C" void narwhal_occt_adapter_replay_set_beside_others(void* const context) noexcept {
+  static_cast<RecipeReplay*>(context)->beside_others = true;
+}
+
+extern "C" std::int32_t narwhal_occt_adapter_replay_deferred(const void* const context) noexcept {
+  return static_cast<const RecipeReplay*>(context)->deferred ? 1 : 0;
+}
+
+// Run the OCCT initialisers that set process-wide data on first use without a guard, so that
+// replays on several threads only ever read it. (TRACED: every other first-use write during
+// the audited operations is a guarded C++ static or happens under OCCT's own lock.)
+extern "C" std::int32_t narwhal_occt_adapter_replay_warm() noexcept {
+  try {
+    ShapeAlgo::Init();
+    const BOPAlgo_Options loads_the_boolean_messages;
+    OSD_Parallel::NbLogicalProcessors();
+    return ShapeBuild::PlaneXOY().IsNull() || BRepLib::Plane().IsNull() ? kKernelFailure : kOk;
+  } catch (...) {
+    return kKernelFailure;
+  }
+}
+
 // kind: 1 box(dx,dy,dz) 2 cylinder(r,h) 3 sphere(r) 4 cone(r1,r2,h) 5 torus(R,r)
 //       6 axis cylinder(ox,oy,oz, dx,dy,dz, r,h)
 extern "C" std::int32_t narwhal_occt_adapter_replay_primitive(
@@ -247,6 +323,10 @@ extern "C" std::int32_t narwhal_occt_adapter_replay_boolean(
     }
     if (!done || result.IsNull() || replay_count(result, TopAbs_SOLID) < 1) {
       return kKernelFailure;
+    }
+    if (merge_coplanar == 1 && replay.beside_others && replay_unify_may_approximate(result)) {
+      replay.deferred = true;
+      return kPolicyRefused;
     }
     if (merge_coplanar == 1) {
       // A unification failure must not lose the boolean: keep the exact raw result.

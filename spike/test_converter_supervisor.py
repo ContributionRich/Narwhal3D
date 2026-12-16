@@ -54,7 +54,7 @@ try:
         work = Path(temporary)
         success = script(work / "success.sh", "printf 'hello'; printf 'warning: note\\n' >&2\n")
         result = converter_process.run([str(success)], timeout=2)
-        check(result.native and result.returncode == 0 and result.stdout == "hello"
+        check(result.returncode == 0 and result.stdout == "hello"
               and "warning: note" in result.stderr,
               "native supervisor returns converter status and both streams")
 
@@ -81,7 +81,7 @@ try:
             [sys.executable, str(memory_probe), str(memory_bytes)],
             timeout=2, memory_mib=128,
         )
-        check(result.native and result.returncode == 0
+        check(result.returncode == 0
               and result.stdout.splitlines() == [str(memory_bytes), "limited"],
               "native forwarding applies RLIMIT_AS before converter execution")
 
@@ -106,7 +106,7 @@ try:
                 0, -1, 1024 * 1024 + 1, True, cast(int, cast(object, "128")),
             )
         ]
-        check(all(result.returncode == -1 and result.error and not result.native
+        check(all(result.returncode == -1 and result.error
                   for result in invalid_results)
               and not invalid_memory_effect.exists(),
               "Python API rejects non-positive, oversized, and non-integer limits before launch")
@@ -116,7 +116,7 @@ try:
             "i=0; while [ $i -lt 300 ]; do printf x; i=$((i + 1)); done; printf 'THE-END'\n",
         )
         result = converter_process.run([str(noisy)], timeout=2, max_output=32)
-        check(result.native and len(result.stdout.encode()) <= 32
+        check(len(result.stdout.encode()) <= 32
               and result.stdout.endswith("THE-END"),
               "native capture keeps only the bounded output tail")
 
@@ -151,19 +151,19 @@ try:
 
         failure = script(work / "failure.sh", "printf 'specific failure' >&2; exit 7\n")
         result = converter_process.run([str(failure)], timeout=2)
-        check(result.native and result.returncode == 7 and result.stderr == "specific failure",
+        check(result.returncode == 7 and result.stderr == "specific failure",
               "nonzero converter exits retain actionable diagnostics")
         # MEASURED: a validator killed by SIGSEGV came back as status 1 with no reason at
         # all, so Save said only "exact-master validation worker failed: ".
         crashing = script(work / "crash.sh", "kill -SEGV $$\n")
         result = converter_process.run([str(crashing)], timeout=2)
-        check(result.native and result.returncode == -11
+        check(result.returncode == -11
               and "signal 11 (SIGSEGV)" in (result.error or ""),
               "a converter killed by a signal is reported with that signal, never silently")
 
         invalid = script(work / "invalid.sh", "printf '\\377ok'\n")
         result = converter_process.run([str(invalid)], timeout=2)
-        check(result.native and result.returncode == 0 and result.stdout.endswith("ok")
+        check(result.returncode == 0 and result.stdout.endswith("ok")
               and "\ufffd" in result.stdout and len(result.stdout.encode()) <= 8192,
               "invalid converter bytes are decoded with replacement inside the byte limit")
 
@@ -173,7 +173,7 @@ try:
             f"sleep 30 &\nprintf '%s %s' $$ $! > '{pidfile}'\nwait\n",
         )
         result = converter_process.run([str(hanging)], timeout=0.2)
-        check(result.native and result.timed_out,
+        check(result.timed_out,
               "native supervisor reports its own timeout")
         check("timed out" in (result.error or ""),
               "a native timeout carries a reason, not an empty error")
@@ -191,73 +191,30 @@ try:
         check(len(gone) == len(process_ids),
               "timeout reaps both converter and spawned grandchild")
 
+        missing_effect = work / "ran-unsupervised"
+        unsupervised = script(work / "unsupervised.sh", f"touch '{missing_effect}'\n")
         os.environ["NARWHAL_CONVERTER_SUPERVISOR"] = str(work / "missing")
-        result = converter_process.run([str(success)], timeout=2)
-        check(not result.native and result.returncode == 0 and result.stdout == "hello",
-              "missing native supervisor uses the behavior-compatible Python fallback")
-        result = converter_process.run([str(crashing)], timeout=2)
-        check(not result.native and result.returncode == -11
-              and "signal 11" in (result.error or ""),
-              "Python fallback names the signal that killed a converter, like the supervisor")
-        result = converter_process.run([str(invalid)], timeout=2, max_output=4)
-        check(not result.native and result.stdout.endswith("ok")
-              and len(result.stdout.encode()) <= 4,
-              "Python fallback bounds invalid UTF-8 output in linear space")
-        result = converter_process.run(
-            [sys.executable, str(memory_probe), str(memory_bytes)],
-            timeout=2, memory_mib=128,
-        )
-        check(not result.native and result.returncode == 0
-              and result.stdout.splitlines() == [str(memory_bytes), "limited"],
-              "Unix Python fallback applies RLIMIT_AS before converter execution")
-        fallback_pidfile = work / "fallback.pid"
-        fallback_hanging = script(
-            work / "fallback-hanging.sh",
-            f"sleep 30 &\nprintf '%s %s' $$ $! > '{fallback_pidfile}'\nwait\n",
-        )
-        result = converter_process.run([str(fallback_hanging)], timeout=0.2)
-        fallback_ids = [int(value) for value in fallback_pidfile.read_text().split()]
-        fallback_gone = set()
-        for _ in range(40):
-            for process_id in fallback_ids:
-                try:
-                    os.kill(process_id, 0)
-                except ProcessLookupError:
-                    fallback_gone.add(process_id)
-            if len(fallback_gone) == len(fallback_ids):
-                break
-            time.sleep(0.05)
-        check(result.timed_out and len(fallback_gone) == len(fallback_ids),
-              "Python fallback bounds timeout and reaps the complete process tree")
+        for memory_mib in (None, 128):
+            result = converter_process.run([str(unsupervised)], timeout=2, memory_mib=memory_mib)
+            check(result.returncode == -1 and "supervisor is not installed" in (result.error or "")
+                  and not missing_effect.exists(),
+                  f"without the supervisor nothing runs and the refusal names it ({memory_mib})")
 
-        windows_effect = work / "windows-fallback-ran"
-        windows_converter = script(
-            work / "windows-fallback.sh", f"touch '{windows_effect}'\n",
-        )
-        actual_is_windows = converter_process._is_windows
-        actual_python_run = converter_process._python_run
-        fallback_calls = []
-        try:
-            converter_process._is_windows = lambda: True
-            converter_process._python_run = lambda *args, **kwargs: fallback_calls.append(args)
-            result = converter_process.run(
-                [str(windows_converter)], timeout=2, memory_mib=128,
-            )
-        finally:
-            converter_process._python_run = actual_python_run
-            converter_process._is_windows = actual_is_windows
-        check(result.returncode == -1 and result.error
-              and "native converter supervisor" in result.error
-              and not fallback_calls and not windows_effect.exists(),
-              "Windows memory request fails closed when the native supervisor is unavailable")
-
-        malformed = script(work / "malformed-supervisor.sh", "printf 'not json'\n")
         side_effect = work / "runs"
         converter = script(work / "side-effect.sh", f"printf x >> '{side_effect}'\n")
-        os.environ["NARWHAL_CONVERTER_SUPERVISOR"] = str(malformed)
-        result = converter_process.run([str(converter)], timeout=2)
-        check(result.native and result.error and not side_effect.exists(),
-              "malformed native protocol never reruns a side-effecting converter")
+        for reply in ("not json", "[]", '{"returncode": 0}', '{"returncode": 0, "stdout": "", "stderr": "", "extra": 1}'):
+            malformed = script(work / "malformed-supervisor.sh", f"printf '%s' '{reply}'\n")
+            os.environ["NARWHAL_CONVERTER_SUPERVISOR"] = str(malformed)
+            result = converter_process.run([str(converter)], timeout=2)
+            check(result.returncode == -1 and ("invalid JSON" if reply == "not json" else "malformed report")
+                  in (result.error or "")
+                  and not side_effect.exists(),
+                  f"a malformed native reply never runs the converter itself ({reply})")
+        os.environ["NARWHAL_CONVERTER_SUPERVISOR"] = str(supervisor)
+        for limit in (0, 1024 * 1024 + 1):
+            result = converter_process.run([str(converter)], timeout=2, max_output=limit)
+            check("--max-output must be from 1" in (result.error or "") and not side_effect.exists(),
+                  f"an out-of-range output limit is refused before launch ({limit})")
 
         empty = converter_process.run([], timeout=2)
         check(empty.error == "converter command is empty" and empty.returncode == -1,

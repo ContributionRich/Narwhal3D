@@ -183,6 +183,14 @@ ptrdiff_t narwhal_clipboard_envelope_json(const uint8_t *input, size_t length,
 uint32_t narwhal_recent_files_abi(void); /* 1 */
 ptrdiff_t narwhal_recent_files_json(const uint8_t *input, size_t length,
                                     uint8_t *output, size_t capacity);
+/* Exact-document admission receipts, runtime-binary identity, validation shards, exact
+ * bounds facts and the leased exact-Cap worker ABI1 (admission.rs). One UTF-8 JSON request (<=16 MiB) executes exactly once; reply
+ * {"status":"ok","value"} or {"status":"error","code","detail"}. A result larger than
+ * capacity (4096..512 MiB) is kept for this thread: call again with length 0 to copy it.
+ * -1: null output or unsupported capacity. */
+uint32_t narwhal_admission_abi(void); /* 1 */
+ptrdiff_t narwhal_admission_json(const uint8_t *input, size_t length,
+                                 uint8_t *output, size_t capacity);
 #ifdef __cplusplus
 }
 #endif

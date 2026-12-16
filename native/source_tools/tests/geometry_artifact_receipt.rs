@@ -22,7 +22,7 @@ fn good_packet() -> Value {
     json!({
         "abi": 4,
         "capabilities": 8191,
-        "exports": EXPORTS,
+        "exports": &EXPORTS[..],
         "join_semantics": {"suite": "exact Join startup", "exact_faces": 3, "closed": true, "operand_count": 3, "recipe_verified": true},
         "cap_semantics": {"suite": "exact Cap startup", "exact_faces": 3, "closed": true, "recipe_verified": true, "supervised": true, "shifted_cone": true},
     })
