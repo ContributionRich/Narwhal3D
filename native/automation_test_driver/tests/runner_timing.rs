@@ -362,8 +362,11 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and g33-adopt: + sub-tolerance edge adoption suite.
 // and g33-dir: + Dir display suite (PURE_SUITES) and Dir live GUI suite (BH-0024).
 // and g33-prs2: + #578 surface x surface Intersect suite (PURE_SUITES).
+// and g34-io: + after-save preview suite (BH-0027).
+// and g34-pytest: - six AI policy suites, now automation_core contracts.
+// and issue #335: UI-core gate in source_tools ui-gate (on main's ui_core_probe); no suite added.
 const REVIEWED_DISPATCH_SHA: &str =
-    "3081136e9b1cb5ec83cf948d749c2165a5fa772d4f8c88cccf0859b576480bf9";
+    "7bfb3ec3ebb89eed4e41a5e8f08ce9cd91083d0fdd072ef709432a5f30c09d0d";
 // g32-rect: + Rectangle (#415/#320) Blender host suite with EdgeMidpoint/AroundCurve native.
 // g32-prupd: + native Line UI-state suite (#620/#219).
 // g32-perf: + save-after-open reuse, save preview framing, drag redraw scope suites,
@@ -375,8 +378,16 @@ const REVIEWED_DISPATCH_SHA: &str =
 // g33-adopt: + sub-tolerance edge adoption suite.
 // g33-dir: + Dir display and Dir live GUI suites (BH-0024).
 // g33-prs2: + #578 surface x surface Intersect suite (PURE_SUITES).
+// g34-io: + after-save preview suite (BH-0027).
+// #457: + dynamic Extend in the real app.
+// #484: the custom-unit suite runs after the document core it needs is built.
+// #565: + OffsetSrf BothSides host suite (BLENDER_SUITES).
 // #617: + native Loft command host suite (BLENDER_SUITES).
-const REVIEWED_ADDITIONS: [&str; 148] = [
+const REVIEWED_ADDITIONS: [&str; 150] = [
+    r#"    spike/test_extend_dynamic_host.py
+"#,
+    r#"    spike/test_offsetsrf_both_sides_host.py
+"#,
     r#"    spike/test_loft_command_host.py
 "#,
     r#"    spike/test_surface_intersect.py
@@ -537,6 +548,7 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
 "#,
     r#"    spike/test_save_after_open_summary_reuse.py
     spike/test_save_preview_framing.py
+    spike/test_save_preview_deferred.py
 "#,
     r#"    spike/test_drag_redraw_scope.py
 "#,
@@ -637,7 +649,9 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
 "#,
     r#"    spike/test_split_isocurve_shrink.py
 "#,
-    r#"    spike/test_units_custom_and_layer_state_import.py
+    r#"run "custom unit fields in saved files, and layer-state import" env \
+    NARWHAL_DOCUMENT_CORE="$DOCUMENT_CORE" "$PYTHON" \
+    spike/test_units_custom_and_layer_state_import.py
 "#,
     r#"    spike/test_cplane_options.py
 "#,
@@ -794,7 +808,53 @@ fi
 ];
 // (current, HEAD9853d5b1) text: each current text must occur exactly once and is restored
 // to its reviewed base before the base identity is checked.
-const REVIEWED_REPLACEMENTS: [(&str, &str); 35] = [
+const REVIEWED_REPLACEMENTS: [(&str, &str); 44] = [
+    // Issue #335: the UI-core gate moved into source_tools ui-gate + tests/ui_gate.rs, and the
+    // transcript ABI/stress suites into ui_core Rust tests. These come first: they restore text
+    // that later entries match.
+    (
+        "    \"$PYTHON\" scripts/test_release_ui_core.py\nrun \"packaging: public-tree audit\"",
+        "    \"$PYTHON\" scripts/test_release_ui_core.py\nrun \"UI-core source gate contracts + mutations\" env TMPDIR=\"${TMPDIR:-/var/tmp}\" \\\n    \"$PYTHON\" spike/test_ui_core_gate.py\nrun \"packaging: public-tree audit\"",
+    ),
+    (
+        "run \"Rust UI-core source gate\" scripts/source_tools.sh ui-gate --target-dir \"$UI_CORE_TARGET\"",
+        "run \"Rust UI-core source gate\" \"$PYTHON\" scripts/check_ui_core.py --target-dir \"$UI_CORE_TARGET\"",
+    ),
+    (
+        "run \"Rust UI-core post-test source binding\" scripts/source_tools.sh ui-gate --library \"$UI_CORE_LIBRARY\"",
+        "run \"Rust UI-core post-test source binding\" \"$PYTHON\" scripts/check_ui_core.py --library \"$UI_CORE_LIBRARY\"",
+    ),
+    (
+        "for suite in model consumers; do\n",
+        "for suite in abi model consumers stress; do\n",
+    ),
+    (
+        "run \"Rust UI-core pre-GUI source binding\" scripts/source_tools.sh ui-gate --library \"$UI_CORE_LIBRARY\"",
+        "run \"Rust UI-core pre-GUI source binding\" \"$PYTHON\" scripts/check_ui_core.py --library \"$UI_CORE_LIBRARY\"",
+    ),
+    (
+        "run \"AI close-test UI source binding\" scripts/source_tools.sh ui-gate --library \"$UI_CORE_LIBRARY\"",
+        "run \"AI close-test UI source binding\" \"$PYTHON\" scripts/check_ui_core.py --library \"$UI_CORE_LIBRARY\"",
+    ),
+    // g34-pytest: AI policy suites converted to automation_core contracts (docs/RUST_TEST_RETIREMENT_34.md).
+    (
+        r#"    run "AI disabled primitive prototype policy""#,
+        r#"    run "AI approved additive box policy" "$PYTHON" spike/test_ai_box.py --library "$AUTOMATION_LIBRARY"
+    run "AI plans and truthful verification" "$PYTHON" spike/test_ai_plan.py --library "$AUTOMATION_LIBRARY"
+    run "AI disabled primitive prototype policy""#,
+    ),
+    (
+        r#"    run "AI display eviction and mutations""#,
+        r#"    run "AI canonical replay and bounded display (fixture + normal native)" "$PYTHON" -B spike/test_ai_v8_long_session.py
+    run "AI review plan revisions" "$PYTHON" -B spike/test_ai_v8_plans.py
+    run "AI native lifecycle" "$PYTHON" -B spike/test_ai_v8_lifetime.py
+    run "AI display eviction and mutations""#,
+    ),
+    (
+        r#"    run "automation source live bridge (background Blender)""#,
+        r#"    run "AI canonical publisher races and mutations" "$PYTHON" -B spike/test_ai_v9_races.py --mutations
+    run "automation source live bridge (background Blender)""#,
+    ),
     // Gate31 prep: blender-N groups also wait for automation-core (debug library race).
     (
         "gate_group \"blender-$((gate_index / 32 + 1))\" --after native-products,ui-core,observer,automation-core $gate_uses",

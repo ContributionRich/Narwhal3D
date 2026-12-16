@@ -141,8 +141,8 @@ fn app_pe(overrides: &[(&str, u32)], missing: &[&str]) -> Vec<u8> {
 fn application_core_pe_wrong_abi_and_missing_export() {
     let dir = scratch();
     let dll = dir.0.join("narwhal_application_core.dll");
-    assert_eq!(application_core_expected_exports().len(), 44);
-    assert_eq!(APPLICATION_CORE_EXPORTS.len(), 40);
+    assert_eq!(application_core_expected_exports().len(), 47);
+    assert_eq!(APPLICATION_CORE_EXPORTS.len(), 43);
     put(&dll, &app_pe(&[], &[]));
     assert_eq!(
         verify_application_core_identity(&dll).unwrap().exports,
@@ -722,7 +722,7 @@ fn geometry_core_exact_abi_bounded_msvc_thunks_and_hashed_occt_imports() {
         .map(|s| s.to_string())
         .collect();
     required.sort();
-    assert_eq!(required.len(), 30);
+    assert_eq!(required.len(), 33);
     for name in [
         "narwhal_geometry_core_prepare_freeform_v1",
         "narwhal_geometry_core_recipe_replay_v1",

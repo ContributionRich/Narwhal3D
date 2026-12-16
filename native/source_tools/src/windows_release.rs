@@ -37,7 +37,7 @@ pub const FORBIDDEN_SUFFIXES: [&str; 5] = [".pyc", ".pyo", ".pdb", ".lib", ".exp
 pub const FORBIDDEN_RUNTIME_TOOLS: [&str; 3] = ["datatoc.exe", "makesdna.exe", "makesrna.exe"];
 pub const APPLICATION_CORE_ABI: u64 = 1;
 pub const APPLICATION_CORE_HISTORY_ABI: u64 = 1;
-pub const APPLICATION_CORE_EXPORTS: [&str; 40] = [
+pub const APPLICATION_CORE_EXPORTS: [&str; 43] = [
     "narwhal_history_abi",
     "narwhal_history_json",
     "narwhal_session_abi",
@@ -52,6 +52,8 @@ pub const APPLICATION_CORE_EXPORTS: [&str; 40] = [
     "narwhal_clipboard_envelope_json",
     "narwhal_recent_files_abi",
     "narwhal_recent_files_json",
+    "narwhal_admission_abi",
+    "narwhal_admission_json",
     // Native command sessions (native/command_core), linked into this library.
     "nc_abi_version",
     "nc_session_count",
@@ -82,6 +84,7 @@ pub const APPLICATION_CORE_EXPORTS: [&str; 40] = [
     "nc_mode_plan",
     // PlanarSrf (#715).
     "nc_planarsrf_plan",
+    "nc_dir_plan",
 ];
 pub const APPLICATION_CORE_REGISTRY_ABI: u64 = 1;
 pub const APPLICATION_CORE_OBSERVATION_ABI: u64 = 1;
@@ -1002,7 +1005,7 @@ pub fn application_core_expected_exports() -> Vec<String> {
     expected.sort();
     expected
 }
-pub const APPLICATION_CORE_CONSTANT_EXPORTS: [(&str, u32); 9] = [
+pub const APPLICATION_CORE_CONSTANT_EXPORTS: [(&str, u32); 10] = [
     ("narwhal_session_abi", APPLICATION_CORE_ABI as u32),
     ("narwhal_history_abi", APPLICATION_CORE_HISTORY_ABI as u32),
     ("narwhal_load_jobs_abi", 1),
@@ -1010,6 +1013,7 @@ pub const APPLICATION_CORE_CONSTANT_EXPORTS: [(&str, u32); 9] = [
     ("narwhal_runtime_hash_abi", 1),
     ("narwhal_clipboard_envelope_abi", 1),
     ("narwhal_recent_files_abi", 1),
+    ("narwhal_admission_abi", 1),
     (
         "narwhal_object_registry_abi",
         APPLICATION_CORE_REGISTRY_ABI as u32,

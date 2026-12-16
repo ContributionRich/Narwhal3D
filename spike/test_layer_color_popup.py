@@ -6,8 +6,7 @@ layer receives exactly that 0..255 colour through ``set_layer_color``; an unknow
 is cancelled and changes nothing.
 
 Then the Save-changes question ``NARWHAL_OT_ask_yes_no_cancel``: a command waiting in
-``filedialog`` is replayed with exactly the popup's answer -- Yes by default, No when
-picked, Cancel from Esc -- and each answer is delivered once.
+``filedialog`` is replayed with exactly the answer given by mouse or key, once each.
 Run: blender -b --factory-startup --python <this>.
 """
 import ast
@@ -26,8 +25,8 @@ tree = ast.parse(source).body
 node = next(n for n in tree if isinstance(n, ast.ClassDef) and n.name == "NARWHAL_OT_layer_color")
 assert "subprocess" not in ast.unparse(node), "the popup must not run a host program"
 question = [n for n in tree if getattr(n, "name", None) in (
-    "NARWHAL_OT_ask_yes_no_cancel", "_answer_question")]
-assert len(question) == 2 and "subprocess" not in "".join(map(ast.unparse, question))
+    "NARWHAL_OT_ask_yes_no_cancel", "_answer_question", "_redraw_window")]
+assert len(question) == 3 and "subprocess" not in "".join(map(ast.unparse, question))
 
 
 class Layer:
@@ -72,41 +71,100 @@ try:
 finally:
     bpy.utils.unregister_class(cls)
 # -- the Save-changes question ----------------------------------------------
+# The real operator and the real Rust dialog, fed the events Blender would deliver.
+sys.path.insert(0, ROOT)
+pkg.__path__ = [os.path.join(ROOT, "narwhal3d")]
 now = types.SimpleNamespace(register=lambda fn, first_interval=0.0: fn())
-ui.bpy = types.SimpleNamespace(types=bpy.types, props=bpy.props,
-                               app=types.SimpleNamespace(timers=now))
+hooks = []
+
+
+class Window:
+    draw_handler_add = staticmethod(lambda fn, args, stage: hooks.append(fn) or fn)
+    draw_handler_remove = staticmethod(lambda fn: hooks.remove(fn))
+
+
+ui.bpy = types.SimpleNamespace(
+    types=types.SimpleNamespace(Operator=bpy.types.Operator, Window=Window), props=bpy.props,
+    app=types.SimpleNamespace(timers=now))
+ui.sys, ui._ui_scale = sys, lambda: 2.0
+ui._text_width = lambda text, size: len(text) * size * 0.5
 exec(compile("from __future__ import annotations\n" + "\n".join(map(ast.unparse, question)),
              "ui.py", "exec"), ui.__dict__)
 ask = ui.NARWHAL_OT_ask_yes_no_cancel
 assert ask.bl_idname == "narwhal.ask_yes_no_cancel"
 filedialog.set_backend(types.SimpleNamespace(in_app=True))
-opened, got = [], []
-filedialog.set_prompter(lambda title, text: opened.append(text) or True)
+got, up, modal = [], [], []
+QUESTION = "Save changes to A?"
+
+
+def prompt(title, text, buttons, detail):
+    up.append(types.SimpleNamespace(title=title, text=text, yes=buttons[0], no=buttons[1],
+                                    detail=detail))
+    return True
+
+
+filedialog.set_prompter(prompt)
+window = types.SimpleNamespace(
+    width=1600, height=900, screen=types.SimpleNamespace(areas=[]))
+context = types.SimpleNamespace(
+    window=window, window_manager=types.SimpleNamespace(modal_handler_add=modal.append))
+
+
+def event(kind, value="PRESS", at=(0, 0), **kwargs):
+    base = dict(type=kind, value=value, mouse_x=at[0], mouse_y=at[1], unicode="", shift=False,
+                ctrl=False, alt=False, oskey=False, is_repeat=False)
+    return types.SimpleNamespace(**{**base, **kwargs})
 
 
 def command():
-    got.append(filedialog.ask_yes_no_cancel("Narwhal 3D", "Save changes to A?", replay=command))
+    got.append(filedialog.ask_yes_no_cancel("Narwhal 3D", QUESTION, replay=command,
+                                            buttons=("Save", "Don't Save"), detail="Lost."))
 
 
-bpy.utils.register_class(ask)
-try:
-    for kwargs, want in (({}, (filedialog.OK, "yes")), ({"answer": "no"}, (filedialog.OK, "no"))):
-        got.clear()
-        command()
-        assert got == [(filedialog.PENDING, None)], got
-        result = bpy.ops.narwhal.ask_yes_no_cancel(
-            "EXEC_DEFAULT", title="Narwhal 3D", text="Save changes to A?", **kwargs)
-        assert result == {"FINISHED"} and got[1:] == [want], (result, got)
+def answer(*events):
+    """Ask, deliver `events` one by one, and return what the waiting command received."""
     got.clear()
     command()
-    ask.cancel(types.SimpleNamespace(title="Narwhal 3D", text="Save changes to A?"), None)
-    assert got[1:] == [(filedialog.CANCEL, None)], got
-    # answered once: a second delivery (e.g. Esc after OK) reaches nobody
-    bpy.ops.narwhal.ask_yes_no_cancel("EXEC_DEFAULT", title="Narwhal 3D", text="Save changes to A?")
-    assert len(got) == 2 and len(opened) == 3, (got, opened)
+    assert got == [(filedialog.PENDING, None)], got
+    op = up[-1]
+    op._end = lambda *args: ask._end(op, *args)
+    assert ask.invoke(op, context, None) == {"RUNNING_MODAL"} and hooks and modal[-1] is op
+    for n, item in enumerate(events, 1):
+        item = item(op._question._call()["buttons"]) if callable(item) else item
+        result = ask.modal(op, context, item)
+        assert result == ({"FINISHED"} if n == len(events) else {"RUNNING_MODAL"}), (n, result)
+    assert not hooks, "the dialog is gone once it is answered"
+    return got[1:]
+
+
+def click(name, value):
+    return lambda boxes: event("LEFTMOUSE", value, (
+        (boxes[name][0] + boxes[name][2]) / 2, (boxes[name][1] + boxes[name][3]) / 2))
+
+
+try:
+    OK, CANCEL = filedialog.OK, filedialog.CANCEL
+    for name, want in (("yes", (OK, "yes")), ("no", (OK, "no")), ("cancel", (CANCEL, None))):
+        assert answer(click(name, "PRESS"), click(name, "RELEASE")) == [want], (name, got)
+    # the Enter that typed the command is still held: it never saves by itself
+    assert answer(event("RET", is_repeat=True), event("RET", "RELEASE"),
+                  event("RET")) == [(OK, "yes")], got
+    assert answer(event("LEFT_ARROW"), event("RET")) == [(OK, "no")], got
+    assert answer(event("ESC")) == [(CANCEL, None)], got
+    op = up[-1]
+    assert (op.yes, op.no, op.detail) == ("Save", "Don't Save", "Lost.")
+    # Blender ending the modal itself (e.g. a file load) counts as Cancel, once
+    got.clear()
+    command()
+    op = up[-1]
+    op._end = lambda *args: ask._end(op, *args)
+    ask.invoke(op, context, None)
+    assert ask.modal(op, context, event("TIMER", "NOTHING")) == {"PASS_THROUGH"}
+    ask.cancel(op, context)
+    assert got[1:] == [(CANCEL, None)] and not hooks, got
+    assert filedialog.answer("Narwhal 3D", QUESTION, OK, "yes") is False
 finally:
-    bpy.utils.unregister_class(ask)
     filedialog.set_prompter(None)
     filedialog.set_backend(None)
-print("in-app question popup: OK (Yes default, No, Cancel each replayed once)")
+print("in-app question popup: OK (Save, Don't Save, Cancel by mouse and key, each replayed once)")
 print("layer colour popup: OK (in-app picker, exact 0..255 colour, unknown layer refused)")

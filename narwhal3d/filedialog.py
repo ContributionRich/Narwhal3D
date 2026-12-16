@@ -3,8 +3,8 @@
 the reference CAD application's Save / Save As / Open / New use the operating system's own dialogs. On
 Windows uses the Rust ``platform_core`` ABI for Explorer-style native dialogs. On
 Linux the same ABI asks the XDG desktop portal over D-Bus, so the desktop shows its own
-chooser without running any host program; the portal has no yes/no/cancel question,
-so on Linux that is an in-app Blender popup (``PENDING`` until answered). If nothing
+chooser without running any host program. The yes/no/cancel question is Narwhal's own
+in-app dialog on every platform (``PENDING`` until answered). If nothing
 answers, every function
 answers ``UNAVAILABLE`` and the commands fall back to a command-line prompt for the
 file name -- never to a silent default path.
@@ -40,29 +40,9 @@ PENDING = "pending"
 NARWHAL_3DM = (("the reference CAD application 3D Models", "*.3dm"),)
 
 
-class _WindowsNative:
-    """Delegation-only boundary; Win32 dialog behavior stays in Rust."""
-
-    @staticmethod
-    def _safe(result):
-        from . import native_platform
-        return (UNAVAILABLE, None) if result[0] == native_platform.ERROR else result
-
-    def save(self, title, start, filters):
-        from . import native_platform
-        return self._safe(native_platform.save_file(title, start, filters))
-
-    def open(self, title, start, filters):
-        from . import native_platform
-        return self._safe(native_platform.open_file(title, start, filters))
-
-    def ask(self, title, text):
-        from . import native_platform
-        return self._safe(native_platform.ask_yes_no_cancel(title, text))
-
-
-class _LinuxPortal:
-    """Portal file choosers through ``platform_core``; the question is an in-app popup."""
+class _Native:
+    """The system's own file choosers through Rust ``platform_core`` (Explorer dialogs on
+    Windows, the desktop portal on Linux)."""
 
     def _chooser(self, method, title, start, filters):
         from . import native_platform
@@ -77,30 +57,30 @@ class _LinuxPortal:
     def open(self, title, start, filters):
         return self._chooser("open_file", title, start, filters)
 
-    in_app = True        # the question is asked by `_in_app_ask`, never by a program
+    in_app = True        # the question is Narwhal's own dialog on every platform
 
 
-# The in-app question (Linux): a Blender popup cannot block, so asking returns
+# The in-app question: a popup cannot block, so asking returns
 # ``PENDING`` and the caller's `replay` runs again once the user answers; that second
-# call consumes the answer. `_prompter(title, text)` opens the popup (set by ``ui``).
+# call consumes the answer. `_prompter(title, text, buttons, detail)` opens the popup (set by ``ui``).
 _prompter = None
 _waiting = {}      # (title, text) -> [replay, ...] while the popup is up
 _answers = {}      # (title, text) -> (status, value) during the replays only
 
 
 def set_prompter(prompter):
-    """``prompter(title, text) -> bool`` opens the in-app popup; ``None`` removes it."""
+    """``prompter(title, text, buttons, detail) -> bool`` opens the in-app popup; ``None`` removes it."""
     global _prompter
     _prompter = prompter
     if prompter is None:
         _waiting.clear()
 
 
-def _in_app_ask(title, text):
+def _in_app_ask(title, text, buttons, detail):
     key = (title, text)
     if key in _waiting:
         return PENDING, None
-    if _prompter is None or not _prompter(title, text):
+    if _prompter is None or not _prompter(title, text, buttons, detail):
         return UNAVAILABLE, None
     _waiting[key] = []
     return PENDING, None
@@ -160,10 +140,7 @@ def backend():
         # not cached: the same process may later have a window
         return None
     _backend_chosen = True
-    if sys.platform == "win32":
-        _backend = _WindowsNative()
-        return _backend
-    _backend = _LinuxPortal()
+    _backend = _Native()
     return _backend
 
 
@@ -177,9 +154,10 @@ def ask_open_path(title, start, filters=NARWHAL_3DM):
     return b.open(title, start, filters) if b is not None else (UNAVAILABLE, None)
 
 
-def ask_yes_no_cancel(title, text, replay=None):
+def ask_yes_no_cancel(title, text, replay=None, buttons=("Yes", "No"), detail=""):
     """Yes/No/Cancel. ``PENDING`` means an in-app popup is up: `replay` (required to
-    get the answer) is called once it is answered, and asks again to receive it."""
+    get the answer) is called once it is answered, and asks again to receive it.
+    `buttons` label the in-app popup's Yes and No; `detail` is its smaller second line."""
     key = (title, text)
     if key in _answers:
         return _answers[key]
@@ -190,7 +168,7 @@ def ask_yes_no_cancel(title, text, replay=None):
         return b.ask(title, text)
     if replay is None:               # nobody could receive the answer
         return UNAVAILABLE, None
-    status, value = _in_app_ask(title, text)
+    status, value = _in_app_ask(title, text, buttons, detail)
     if status == PENDING:
         _waiting[(title, text)].append(replay)
     return status, value

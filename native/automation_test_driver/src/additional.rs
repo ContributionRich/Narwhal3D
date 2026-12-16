@@ -19,6 +19,15 @@ pub fn default_filter(suite: &str) -> &str {
         _ => "v4_",
     }
 }
+/// The public-ABI contracts of the box/plan policies, inside the mutated crate.
+/// The versioned suites keep one retained SDK client instead.
+pub fn contract_module(suite: &str) -> Option<&'static str> {
+    match suite {
+        "box" => Some("workflow_review_tests"),
+        "plan" => Some("workflow_plan_tests"),
+        _ => None,
+    }
+}
 pub fn always_mutates(suite: &str) -> bool {
     matches!(suite, "box" | "v7" | "v8")
 }

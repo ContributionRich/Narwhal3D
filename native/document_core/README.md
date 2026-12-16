@@ -171,11 +171,41 @@ atomically with that preview record, replacing any earlier one; it refuses archi
 structure or end mark it does not fully recognise and leaves them untouched. Previews are
 display-only: they never contribute to geometry, recipes or exactness checks.
 
+`file-preview-prepare-v1` adds the form the running app uses after a Save has finished:
+
+```text
+narwhal-document-core prepare-preview <file.3dm|file.narwhal> <image.png> tile|capture <output>
+```
+
+It only reads the document and writes a complete, synchronized copy with that preview to the
+new file `output`; a project's members are verified against their checksums and everything but
+`document.3dm` is carried over unchanged. The app swaps it in with one rename, and only if the
+saved file is still exactly the one it saved. Prepared files over an hour old that a crashed
+process left beside the same document are removed.
+
 The compression helpers (`zlib.rs`, `png.rs`) are bounded and local to keep the crate
 dependency-free. The reference preview records in `tests/support/mod.rs` were cut from
 archives the openNURBS writer itself produced (`tests/support/opennurbs_preview_probe.cpp`),
 and that probe's reader accepts this crate's rewritten archives with no CRC or critical
 errors.
+
+## Custom-unit capability
+
+`--capabilities` also advertises `custom-units-v1`:
+
+```text
+narwhal-document-core read-units <document.3dm> [metadata]
+narwhal-document-core write-units <document.3dm> <meters-per-unit> <name>
+```
+
+rhino3dm can put a document in custom units but has no setter or getter for the unit's scale
+and name. `write-units` completes the archive's units record
+(`TCODE_SETTINGS_UNITSANDTOLS`: meters per unit, then the UTF-16 name) in a file that is
+already in custom units, rewriting it atomically like `embed-preview`; every other byte is kept
+apart from the end mark. `read-units` prints that unit as one ASCII line of JSON, or `null` when
+the caller should keep the unit it has stored in document metadata. `metadata` says there is
+one: then the writer's defaults (its `custom units` stand-in name, one meter) count as unset, which is how files saved
+before these fields were written keep their scale.
 
 ### Windows (design, not implemented)
 

@@ -17,7 +17,6 @@ import threading
 
 _ABI_VERSION = 1
 _ENV_PATH = "NARWHAL_PURE_CORE"
-_FRAME_OUT_LEN = 9
 _SOLVE_IN_LEN = 16
 _SOLVE_OUT_LEN = 20
 _SENTINEL_F64 = 1.2345678901234567e300
@@ -154,40 +153,6 @@ def _raise_for_code(code, out_buf):
     raise NativeEllipseAroundCurveError(
         f"Ellipse AroundCurve native protocol failure ({code})"
     )
-
-
-def curve_perp_frame(tangent, up_hint=(0.0, 0.0, 1.0)):
-    """Compute right-handed orthonormal `(e1, e2, normal)` perpendicular to `tangent`."""
-    global _native_calls
-    t_vec = _vec3(tangent, "tangent")
-    has_hint = up_hint is not None
-    h_vec = _vec3(up_hint, "up_hint") if has_hint else ()
-
-    frame_fn, _ = _bindings()
-    _t_owner, t_ptr = _pack_f64(t_vec)
-    if has_hint:
-        _h_owner, h_ptr = _pack_f64(h_vec)
-        h_len = 3
-    else:
-        _h_owner, h_ptr = None, None
-        h_len = 0
-    out_buf, out_ptr = _alloc_f64(_FRAME_OUT_LEN)
-
-    try:
-        code = frame_fn(t_ptr, 3, h_ptr, h_len, out_ptr, _FRAME_OUT_LEN)
-    except (ctypes.ArgumentError, OSError, TypeError, ValueError) as exc:
-        raise NativeEllipseAroundCurveError(
-            f"Ellipse AroundCurve native ABI call failed: {exc}"
-        ) from exc
-
-    if code != 0:
-        _raise_for_code(code, out_buf)
-
-    vals = tuple(float(out_buf[i]) for i in range(_FRAME_OUT_LEN))
-    if not all(math.isfinite(v) for v in vals):
-        raise NativeEllipseAroundCurveError("Ellipse AroundCurve native returned non-finite frame")
-    _native_calls += 1
-    return vals[0:3], vals[3:6], vals[6:9]
 
 
 def solve_ellipse_around_curve(center, tangent, axis1_pick, axis2_pick_or_dist,

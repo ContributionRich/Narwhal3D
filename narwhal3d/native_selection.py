@@ -324,15 +324,6 @@ def _binding():
                 except AttributeError:
                     pass
                 try:
-                    clip_boxes = library.narwhal_screen_boxes_from_clip_f64
-                    clip_boxes.argtypes = [
-                        _DoubleP, ctypes.c_size_t, _UInt64P, ctypes.c_size_t,
-                        _ByteP, ctypes.c_double, ctypes.c_double, _DoubleP, _ByteP,
-                    ]
-                    clip_boxes.restype = ctypes.c_int
-                except AttributeError:
-                    pass
-                try:
                     nearest_point = library.narwhal_nearest_projected_point_f64
                     nearest_point.argtypes = [
                         _DoubleP, _DoubleP, ctypes.c_size_t,
@@ -803,65 +794,6 @@ def ordered_selection_apply(current, hits, action):
         return tuple(values[value] for value in result_ids)
     except Exception as exc:  # noqa: BLE001 -- optimization failure preserves selection
         _status = f"native ordered selection algebra raised: {exc}"
-        return None
-
-
-def project_segments(lines, matrix, width, height):
-    """Project ``(segment, endpoint, xyz)`` display data, or return ``None``.
-
-    A tuple (possibly empty) means the native call succeeded. ``None`` means the
-    caller must use its unchanged Python projection route. Segments with either
-    endpoint behind the eye plane are omitted, matching the current UI behavior.
-    """
-    global _status
-    binding = _require()
-    try:
-        import numpy as np
-
-        segments = _segment_array(np, lines)
-        view = np.ascontiguousarray(matrix, dtype=np.float64)
-        width = float(width)
-        height = float(height)
-        if segments is None:
-            _status = "native selection input rejected: segments must contain XYZ endpoint pairs"
-            return None
-        if view.shape != (4, 4) or not np.isfinite(view).all():
-            _status = "native selection input rejected: matrix must be finite 4x4"
-            return None
-        if not np.isfinite((width, height)).all() or width < 0.0 or height < 0.0:
-            _status = "native selection input rejected: invalid region dimensions"
-            return None
-        count = int(segments.shape[0])
-        if count == 0:
-            return ()
-        points = segments.reshape(count * 2, 3)
-        pixels = np.empty((count * 2, 2), dtype=np.float64)
-        visible = np.empty(count * 2, dtype=np.uint8)
-        _library, project, _rect_query, _batch_query, _nearest_curve, path = binding
-        code = project(
-            view.ctypes.data_as(_DoubleP),
-            points.ctypes.data_as(_FloatP),
-            count * 2,
-            width,
-            height,
-            pixels.ctypes.data_as(_DoubleP),
-            visible.ctypes.data_as(_ByteP),
-        )
-        if code != 0:
-            _status = f"native selection call failed with code {code}: {path}"
-            return None
-        pixels = pixels.reshape(count, 2, 2)
-        visible = visible.reshape(count, 2)
-        result = tuple(
-            ((float(pixel[0, 0]), float(pixel[0, 1])),
-             (float(pixel[1, 0]), float(pixel[1, 1])))
-            for pixel, flags in zip(pixels, visible)
-            if bool(flags[0]) and bool(flags[1])
-        )
-        _status = f"ready: {path}"
-        return result
-    except Exception as exc:  # noqa: BLE001 -- optimization failure must preserve selection
-        _status = f"native selection call raised: {exc}"
         return None
 
 
@@ -1660,93 +1592,6 @@ def intersection_points(polylines, tol=1.0e-6):
                      for index in range(count))
     except Exception as exc:  # noqa: BLE001 -- optimization failure preserves Osnap
         _status = f"native selection intersection query raised: {exc}"
-        return None
-
-
-def screen_boxes_from_clip(clip, offsets, point_flags, width, height):
-    """Reduce grouped homogeneous clip rows to screen rectangles.
-
-    Returns ``(boxes, valid)`` NumPy arrays or ``None`` for the established
-    NumPy/pixel-tuple fallback. Inputs are display-only clip copies and grouping
-    metadata; object names and world/document geometry remain outside Rust.
-    """
-    global _status
-    binding = _require()
-    library, _project, _rect_query, _batch_query, _nearest_curve, path = binding
-    clip_boxes = getattr(library, "narwhal_screen_boxes_from_clip_f64", None)
-    if clip_boxes is None:
-        _status = f"native selection clip-box reduction unavailable: {path}"
-        return None
-    try:
-        import numpy as np
-
-        values = np.ascontiguousarray(clip, dtype=np.float64)
-        raw_offsets = np.asarray(offsets)
-        raw_flags = np.asarray(point_flags)
-        width = float(width)
-        height = float(height)
-        if values.ndim != 2 or values.shape[1:] != (4,):
-            _status = "native selection input rejected: clip coordinates must be Nx4"
-            return None
-        if (raw_offsets.ndim != 1 or len(raw_offsets) < 1
-                or not np.issubdtype(raw_offsets.dtype, np.integer)
-                or bool((raw_offsets < 0).any())):
-            _status = "native selection input rejected: box offsets must be unsigned integers"
-            return None
-        packed_offsets = np.ascontiguousarray(raw_offsets, dtype=np.uint64)
-        object_count = len(packed_offsets) - 1
-        if (int(packed_offsets[0]) != 0 or int(packed_offsets[-1]) != len(values)
-                or bool((packed_offsets[1:] < packed_offsets[:-1]).any())):
-            _status = "native selection input rejected: box offsets must span monotonic points"
-            return None
-        if (raw_flags.ndim != 1 or len(raw_flags) != object_count
-                or not np.issubdtype(raw_flags.dtype, np.integer)
-                or bool((raw_flags < 0).any()) or bool((raw_flags > 1).any())):
-            _status = "native selection input rejected: point flags must be zero/one integers"
-            return None
-        if not np.isfinite((width, height)).all() or width < 0.0 or height < 0.0:
-            _status = "native selection input rejected: invalid box dimensions"
-            return None
-        packed_flags = np.ascontiguousarray(raw_flags, dtype=np.uint8)
-        boxes = np.empty((object_count, 4), dtype=np.float64)
-        valid = np.empty(object_count, dtype=np.uint8)
-        if object_count == 0:
-            return boxes, valid
-        code = clip_boxes(
-            values.ctypes.data_as(_DoubleP),
-            len(values),
-            packed_offsets.ctypes.data_as(_UInt64P),
-            object_count,
-            packed_flags.ctypes.data_as(_ByteP),
-            width,
-            height,
-            boxes.ctypes.data_as(_DoubleP),
-            valid.ctypes.data_as(_ByteP),
-        )
-        if code != 0 or not bool((valid <= 1).all()):
-            _status = f"native selection clip-box reduction failed with code {code}: {path}"
-            return None
-        shown = valid == 1
-        if ((shown.any() and not bool(np.isfinite(boxes[shown]).all()))
-                or ((~shown).any() and not bool(np.isnan(boxes[~shown]).all()))):
-            _status = f"native selection clip-box output invalid: {path}"
-            return None
-        if shown.any():
-            shown_boxes = boxes[shown]
-            if (bool((shown_boxes[:, 0] > shown_boxes[:, 2]).any())
-                    or bool((shown_boxes[:, 1] > shown_boxes[:, 3]).any())):
-                _status = f"native selection clip-box bounds inverted: {path}"
-                return None
-            point_boxes = shown_boxes[packed_flags[shown] == 1]
-            if (len(point_boxes)
-                    and (bool((point_boxes[:, 0] != point_boxes[:, 2]).any())
-                         or bool((point_boxes[:, 1] != point_boxes[:, 3]).any()))):
-                _status = f"native selection point box has area: {path}"
-                return None
-        _status = f"ready: {path}"
-        return boxes, valid
-    except Exception as exc:  # noqa: BLE001 -- optimization failure preserves selection
-        _status = f"native selection clip-box reduction raised: {exc}"
         return None
 
 

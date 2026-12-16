@@ -133,30 +133,23 @@ impl Runner {
         }
         self.run(a, true)
     }
-    fn host(
-        &mut self,
-        suite: &str,
-        target: &Path,
-        test: Option<&str>,
-    ) -> Result<(i32, String), String> {
-        let script = match suite {
-            "box" => "test_ai_box.py",
-            "plan" => "test_ai_plan.py",
-            _ => "test_ai_primitives.py",
-        };
-        let mut a = vec![
+    /// The retained SDK client for the versioned suites: one real `ctypes` case.
+    fn host(&mut self, target: &Path) -> Result<(i32, String), String> {
+        let a = vec![
             self.python.display().to_string(),
             "-B".into(),
-            self.root.join("spike").join(script).display().to_string(),
+            self.root
+                .join("spike/test_ai_primitives.py")
+                .display()
+                .to_string(),
             "--library".into(),
             target
                 .join("debug/libnarwhal_automation.so")
                 .display()
                 .to_string(),
+            "--test".into(),
+            "test_live_catalog_unchanged_and_one_use_approval".into(),
         ];
-        if let Some(t) = test {
-            a.extend(["--test".into(), t.into()]);
-        }
         self.run(a, false)
     }
     fn fixture_controls(&mut self, target: &Path, legacy: Option<&Path>) -> Result<(), String> {
@@ -264,19 +257,18 @@ impl Runner {
                 return Err(format!("plan full Rust baseline failed: {o}"));
             }
         }
+        if let Some(module) = contract_module(suite) {
+            let (c, o) = self.cargo(crate_, target, "test", Some(module))?;
+            if c != 0 || !positive(&o, true) {
+                return Err(format!("baseline {module} failed: {o}"));
+            }
+            return Ok(());
+        }
         let (c, o) = self.cargo(crate_, target, "build", None)?;
         if c != 0 {
             return Err(format!("baseline build failed: {o}"));
         }
-        let (c, o) = self.host(
-            suite,
-            target,
-            if suite != "box" && suite != "plan" {
-                Some("test_live_catalog_unchanged_and_one_use_approval")
-            } else {
-                None
-            },
-        )?;
+        let (c, o) = self.host(target)?;
         if c != 0 || !positive(&o, false) {
             return Err(format!("baseline SDK failed: {o}"));
         }
@@ -489,21 +481,13 @@ fn go() -> Result<(), String> {
                     return Err("mutant input mismatch".into());
                 }
                 invalidate_producer(&mutant, &mt, "narwhal-automation", |args| r.run(args, true))?;
-                let (c, o) = if suite == "plan" {
-                    let (c, o) = r.cargo(&mutant, &mt, "build", None)?;
-                    if c != 0 {
-                        return Err(format!("mutant compile failed: {o}"));
-                    }
-                    r.host("plan", &mt, Some(test))?
-                } else {
-                    r.cargo(&mutant, &mt, "test", Some(test))?
-                };
+                let (c, o) = r.cargo(&mutant, &mt, "test", Some(test))?;
                 if snapshot_inventory(&mutant)? != expected
                     || snapshot_inventory(&base)? != captured
                 {
                     return Err("source changed during mutant execution".into());
                 }
-                Ok(classify(c, &o, suite != "plan"))
+                Ok(classify(c, &o, true))
             })();
             let status = match attempt_status(&attempt) {
                 Status::Killed => {
