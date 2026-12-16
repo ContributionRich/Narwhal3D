@@ -46,8 +46,6 @@ def default_root():
         return Path(explicit).expanduser().absolute()
     if sys.platform == 'win32':
         base = Path(os.environ.get('LOCALAPPDATA', str(Path.home() / 'AppData/Local')))
-    elif sys.platform == 'darwin':
-        base = Path.home() / 'Library/Application Support'
     else:
         base = Path(os.environ.get('XDG_DATA_HOME', str(Path.home() / '.local/share')))
     return base / 'Narwhal3D/library'

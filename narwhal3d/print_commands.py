@@ -131,7 +131,7 @@ class PrintCmd(commands.Command):
             if status == filedialog.UNAVAILABLE:
                 self.args.clear()
                 self.step_index = 0
-                return ("No file dialog is available (kdialog / zenity) -- type the "
+                return ("No file dialog is available (desktop portal) -- type the "
                         "file name (.pdf, .ai, .svg, .dxf or .cdr)."), False
         path = os.path.abspath(os.path.expanduser(target.strip().strip('"')))
         ext = os.path.splitext(path)[1].lower()

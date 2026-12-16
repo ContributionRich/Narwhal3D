@@ -94,9 +94,14 @@ try:
         # A1 step 4: application_core owns the bindings and has no per-object Python
         # unbind. The defect is modelled by handing the binding role away and back,
         # which natively drops every binding (the shared master's too).
-        store, owner = kernel.master_store(), document._object_registry.native.handle
-        store.set_binding_owner(0)
-        store.set_binding_owner(owner)
+        # The host has no binding-owner call any more (A1 step 5); the qualification
+        # reaches the core's export directly.
+        import ctypes
+        hand = kernel._load_application_core().narwhal_master_store_binding_owner_v1
+        hand.argtypes, hand.restype = [ctypes.c_uint64], ctypes.c_int32
+        owner = document._object_registry.native.handle
+        if hand(0) or hand(owner):
+            raise RuntimeError('the binding owner could not be handed away and back')
 
     if args.mutation == 'retain':
         kernel.collect_masters = lambda: 0

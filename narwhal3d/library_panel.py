@@ -381,13 +381,20 @@ def _package(export=False, replace=False, current=False):
                 path += '.narwhallib'
             _background(lambda: store().export_library(path, _category if current else None), 'Library exported')
         else:
-            if replace:
-                answer, yes = filedialog.ask_yes_no_cancel(
-                    'Replace Library?', 'Replace your Library catalogue? Existing model copies are unaffected. Export a backup first.')
-                if answer != filedialog.OK or yes is not True:
-                    return
-            _background(lambda: store().import_library(path, 'replace' if replace else 'merge'), 'Library imported')
+            import_package(path, replace)
     _schedule(transfer)
+
+
+def import_package(path, replace):
+    """Merge `path` into the Library, or replace it once the user says Yes (the
+    question may be an in-app popup: answering it runs this again)."""
+    if replace:
+        status, answer = filedialog.ask_yes_no_cancel(
+            'Replace Library?', 'Replace your Library catalogue? Existing model copies are unaffected. Export a backup first.',
+            replay=lambda: _schedule(lambda: import_package(path, replace)))
+        if status != filedialog.OK or answer != 'yes':
+            return
+    _background(lambda: store().import_library(path, 'replace' if replace else 'merge'), 'Library imported')
 
 
 def insert(asset, point=None, plane=None):

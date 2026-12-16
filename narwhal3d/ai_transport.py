@@ -468,16 +468,6 @@ def send_turn_native(prepared: PreparedTurn, environ, library=None, *,
         return TurnTransportResult(token, failure="transport_failed")  # static failure only
 
 
-def cancel_native_http(library, handle: int = 0, token: dict | None = None) -> dict:
-    """Physically abort any in-flight native HTTP socket for the given conversation/token."""
-    payload: dict[str, object] = {"op": "http_cancel"}
-    if handle:
-        payload["conversation"] = int(handle)
-    if token is not None:
-        payload["token"] = token
-    return _native_workflow_rpc(library, handle, payload)
-
-
 def native_http_state(library) -> dict:
     """Return bounded native transport slot occupancy and stage state."""
     return _native_workflow_rpc(library, 0, {"op": "http_state"})

@@ -13,12 +13,12 @@ what must land first for the rest.
 ```
 narwhal3d.sh ── (Linux source) python3 -I -B launch/check_native.py   preflight
    │            (AppImage)    NARWHAL3D_WELCOME_PREFLIGHT=<python> → welcome runs it
-   ├─ narwhal-welcome --runtime R --bootstrap B -- "$@"   (all packages: Linux, Windows, macOS)
+   ├─ narwhal-welcome --runtime R --bootstrap B -- "$@"   (all packages: Linux, Windows)
    │     └─ R --factory-startup --python B -- "$@"
    └─ (no welcome binary) R --factory-startup --python-exit-code 1 --python B -- "$@"
 ```
 
-The Windows portable launcher, the Windows C launcher and the macOS launcher all start
+The Windows portable launcher, and the Windows C launcher both start
 `narwhal-welcome` with the same `--runtime/--bootstrap/--` contract. Their `headless`
 test modes start the runtime directly with `-b`.
 
@@ -116,7 +116,7 @@ The runtime-hook rows moved in a second slice (section 6).
 Measured end to end on Linux with the real welcome and the patched runtime: a relative
 argument `"startup sample.3dm"` started from its directory reached the runtime as
 `NARWHAL3D_STARTUP_OPEN=<absolute path>`, `NARWHAL3D_STARTUP_PROTOCOL=1`, and the
-bootstrap opened it after layout. Windows and macOS were not run. Admission there uses
+bootstrap opened it after layout. Windows were not run. Admission there uses
 `LoadLibraryExW` and `dlopen` with the loaders' own lookup slots.
 
 ## 6. Second slice: the runtime startup hook
@@ -144,7 +144,7 @@ Rows 6–9 are applied natively inside the patched runtime, before Python starts
 
 Consequence: only a runtime built by `scripts/build_blender_linux.sh` from this tree can
 start the application. The stock runtime and older patched runtimes are refused. The
-Windows and macOS runtime builders do not link host_core yet, so their runtimes are
+Windows runtime builders do not link host_core yet, so their runtimes are
 refused too until they do.
 
 Tests: Rust profile/admission tests (`native/host_core/tests/startup.rs`), the C ABI

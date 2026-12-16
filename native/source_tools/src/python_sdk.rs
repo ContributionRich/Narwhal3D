@@ -42,11 +42,7 @@ fn library_paths(root: &Path) -> Vec<(PathBuf, Option<PathBuf>)> {
         "tools/blender-5.2.2-linux-x64/5.2/python",
     ] {
         let p = root.join(runtime);
-        for name in [
-            "lib/libpython3.13.so.1.0",
-            "lib/libpython3.13.dylib",
-            "python313.dll",
-        ] {
+        for name in ["lib/libpython3.13.so.1.0", "python313.dll"] {
             result.push((p.join(name), Some(p.clone())));
         }
     }

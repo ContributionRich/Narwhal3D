@@ -153,18 +153,24 @@ the modes `Normal Angled Vertical FourPoint Bisector Perpendicular Tangent Exten
 | input | result |
 |---|---|
 | two points (typed, relative, CPlane, or picks) | `Effect CREATE_LINE` start -> end |
-| `BothSides` on | first prompt "Middle of line:"; the start is mirrored, `2 * p1 - p2` |
-| end equal to start | re-prompts "End of line" with no message |
+| `BothSides` on (plain line) | first prompt "Middle of line:"; the start is mirrored, `2 * p1 - p2` |
+| `Vertical` before the start | "Line: Vertical mode -- pick the start, then the end or a length."; start point, then typed length or point projected onto the active CPlane normal (`BothSides` mirrors across start) |
+| `Angled` before the start | base start, base end, `Pivot angle:` (degrees about the CPlane normal), then typed length or point projected onto the rotated direction |
+| `FourPoint` before the start | base start, base end, `Start of line:`, then typed length or point projected onto the base direction |
+| `Bisector` before the start | `Start of bisector line:`, `Start of angle to bisect:`, `End of angle to bisect:`, then typed length or point projected onto the angle bisector |
+| zero-length end (plain or any native mode) | re-prompts "End of line" with no message |
+| degenerate base / zero arm / 180-degree bisector | `Cancelled`, Python's exact refusal ("Line: the base line has no length", "Line: an arm of the angle has no length", "Line: a straight (180 degree) angle has no single bisector") |
 | Enter / Esc | `Cancelled`, "Line cancelled" |
-| Vertical/Angled/FourPoint/Bisector/Perpendicular/Tangent before the start | `NC_UNSUPPORTED`, nothing changed: the host runs the Python compatibility path |
-| the same modes after the start | "Line: <mode> is chosen before the start point" |
-| Normal / Extension | "Line: the <mode> option is not implemented yet" (as in Python) |
+| Normal/Perpendicular/Tangent/Extension before the start | `NC_UNSUPPORTED`, nothing changed: the host runs the Python compatibility path (curve/surface queries) |
+| any mode after the start | "Line: <mode> is chosen before the start point" |
 | outcome APPLIED(label) | `Done`, "Created <label>" (the revision must advance) |
 
 The two ends are read with `nc_session_effect_points` (read-only, CAPACITY retry, refused
-like `nc_session_effect_names`); the reply/claim `point` is the start. OURS: a line whose
-ends or length are not finite is refused ("Line: the line is not finite"); Python builds a
-NaN curve there.
+like `nc_session_effect_names`); the reply/claim `point` is the start. Live step index,
+active mode, `BothSides` toggle, collected args, and resolved `(axis_origin, axis_dir)` at
+the `End of line:` step are read with `nc_session_line_state` (`NcLineState`) for host
+preview, `axis_constraint`, and pick-constraint consumers. OURS: a line whose ends or length
+are not finite is refused ("Line: the line is not finite"); Python builds a NaN curve there.
 
 ## `Copy` (#224)
 
@@ -253,7 +259,7 @@ Python builds a non-finite curve.
 ## Reserved ABI numbers (gate 31)
 
 Several command-family PRs (#562/#610 Box, #563/#611 Cylinder, #607 Arc, #608 Ellipse,
-#609 ExtrudeCrv, #612 Polygon, #613 Boolean, #617 Loft, #618 Fillet/Chamfer) each claimed
+#609 ExtrudeCrv, #612 Polygon, #613 Boolean, #617 Loft, #618 Fillet/Chamfer, #415 Rectangle) each claimed
 `NC_COMMAND` 14 and `NC_EFFECT` 13, and effect kinds 13 and 14 already belong to the
 base's rigid transforms. The numbers below are reserved so they can land in any order. They
 are **not implemented**: `CommandId::from_raw` refuses them, so `nc_session_create` returns
@@ -272,8 +278,59 @@ family adds its variant with exactly this value and removes its rows from
 | Boolean | 20 `BOOLEAN_UNION`, 21 `BOOLEAN_DIFFERENCE`, 22 `BOOLEAN_INTERSECTION` | 22 `BOOLEAN_UNION`, 23 `BOOLEAN_DIFFERENCE`, 24 `BOOLEAN_INTERSECTION` |
 | Loft | 23 `LOFT` | 25 `CREATE_LOFT` |
 | Fillet/Chamfer | 24 `FILLET_EDGE`, 25 `CHAMFER_EDGE` | 26 `FILLET_EDGES`, 27 `CHAMFER_EDGES` |
+| Rectangle (#320, implemented) | 26 `RECTANGLE` | 28 `CREATE_RECTANGLE` |
+| Plane (#713, implemented) | 27 `PLANE` | 29 `CREATE_PLANAR_SURFACE` |
 
-The next free values are command 26 and effect kind 28.
+The next free values are command 28 and effect kind 30.
+
+## Mode families: `nc_mode_plan` (#729, #730)
+
+`HideSwap`, `LockSwap`, `ShowSelected` and `UnlockSelected` are decided natively by one
+stateless export over a snapshot of object modes (`src/other_commands/mode_plan.rs`). It
+drives the V1 sessions in `other_commands/mode_swaps.rs` and `other_commands/selected_modes.rs`
+and answers the selected forms' resolution service from the same snapshot. The host reads
+each object's Mode, maps names to rows, writes the planned modes after `note_change` (one
+Undo record) and prints the returned message. These commands take no `NC_COMMAND` ID.
+
+| call | result |
+|---|---|
+| swap, BEGIN | READY (both directions at once; the third state and other modes untouched), or NO_CHANGE "No visible or hidden objects to swap." / "No unlocked or locked objects to swap." |
+| ShowSelected BEGIN, nothing hidden | NO_CHANGE "No objects are hidden." (no prompt) |
+| selected BEGIN, a preselected row in the state | READY on those rows only, "Showed n object(s)" / "Unlocked n object(s)" |
+| selected BEGIN, otherwise | PROMPT |
+| selected CONFIRM | READY on the chosen rows in the state, or silent NO_CHANGE |
+
+Rows sharing a display name are each decided from their own Mode (OURS).
+
+## `PlanarSrf`: `nc_planarsrf_plan` (#715)
+
+`PlanarSrf` is decided natively by one stateless export over the resolved selection
+(`src/other_commands/planarsrf_plan.rs`), which drives the V1 session in
+`other_commands/planarsrf.rs`. The host resolves each selected name to a curve (a document
+query) and passes one row per item (`NC_PLANARSRF_CURVE`, `NC_PLANARSRF_CLOSED`); it builds
+the exact planar surfaces (`bridge.make_planar_srf`) only from the rows the plan sends, adds
+them in its one Undo record, and prints the returned message. It takes no `NC_COMMAND` ID.
+
+| call | result |
+|---|---|
+| PLAN, no curve | DONE "PlanarSrf: select planar curves" |
+| PLAN, no closed curve | DONE "No faces were made. Curve must be closed and planar." (MEASURED) |
+| PLAN, otherwise | BUILD: every curve row (open ones too: the builder refuses the batch by name) |
+| RESULT, `built` > 0 | DONE, silent, or "Not curves, ignored: <names>" |
+| RESULT, `built` = 0 | DONE "PlanarSrf: exact service built no surfaces" (OURS) |
+
+## `Rectangle` modes (#320, #556, #564)
+
+All six Rectangle options run natively (`src/rectangle.rs`): the default corners,
+`3Point`, `EdgeMidpoint`, `Vertical`, `Center`, `AroundCurve` and `Rounded`. EdgeMidpoint
+solves its corners with `narwhal_pure_core::primitive_modes::solve_rect_edge_midpoint`.
+AroundCurve takes the frame perpendicular to the curve tangent from
+`narwhal_pure_core::picture_frame::perpendicular_curve_basis`, with the CPlane normal as
+the up hint. The host only resolves the selected curve, snaps the centre pick onto it,
+and feeds `NC_INPUT_CURVE_POINT` (7): `point` is the curve point and `text` is the tangent
+as `"x,y,z"`. Every other session refuses that input kind as MALFORMED.
+`nc_session_rectangle_state` reports the whole step list (`steps`, `step_count`,
+`step_index`), so the host can show every prompt and each step's kind.
 
 ## `BooleanUnion`, `BooleanDifference`, `BooleanIntersection` (#228)
 
@@ -423,22 +480,29 @@ inference): SelLayer no longer selects hidden or locked objects and counts only 
 it selects; SelDup never selects a locked copy (a locked original still makes its
 copies duplicates). The Python host selected them.
 
-## Plane offline V1 foundation (#713)
+## `Plane` (#713)
 
-`src/other_commands/plane.rs` is a family-local Rust V1 session
-(`other_commands::plane::v1`), not a catalog entry, `CommandId`, C ABI
-export or host dispatch route; the Python `PlaneCmd` remains the only
-production route. It covers the `Default` branch (two opposite corners,
-or a typed length then a width or Enter-for-length), `ThreePoint` and
-`Vertical` (Enter at Height uses the edge length), refusing
-`EdgeMidpoint`, `Center` and `AroundCurve` by name. A completed session
-emits an immutable `PlanV1` carrying a `PlaneSurface` with the
-`ExactPlanarFace` producer tag (never `RectangleCurve`), empty
-`consume_ids` and an `ExistingSingleRecordOnApply` history intent; that
-is a planning intent only, not a document effect or Undo record.
-Corner resolution is a typed service request/reply input to the
-session, and `tests/other_commands_plane.rs` pins the literal traces,
-version/correlation controls and bounds.
+`Plane` (`NC_COMMAND_PLANE` 27) runs the Rectangle corner machine
+(`src/rectangle.rs`, `Family::Plane`): the default corners, typed length and width,
+`3Point`, `EdgeMidpoint`, `Vertical` and `AroundCurve`, with Plane's prompts ("First
+corner of plane:", "Center of plane:") and its name in every message. MEASURED from the
+retired Python `PlaneCmd`: there is no `Rounded` option, `Center` is refused by name
+("Plane: the Center option is not implemented yet"), `3Point` is chosen before the first
+point, `3Point` and `EdgeMidpoint` switch without a message, the 3Point builder's refusal
+is prefixed "Plane: ", and only "Other corner or length" refuses Ortho.
+
+A completed session emits `NC_EFFECT_CREATE_PLANAR_SURFACE` (29) with the four ordered
+world corners. The host closes them into a degree-1 boundary and caps it with
+`bridge.make_planar_srf` into ONE exact `PLANE` face carrying its `planar_face` recipe,
+inside the same one-record Undo publication and rollback as Rectangle. `APPLIED` reports
+"Created <name> (planar surface, area <%g>)", the product of the rectangle's sides.
+
+Deliberate corrections inherited from Rectangle (the Python twin differed): an AroundCurve
+curve name that does not resolve is refused when it is selected, not at commit; a Vertical
+edge end at another elevation is projected into the CPlane instead of tilting the edge.
+
+`src/other_commands/plane.rs` remains an offline V1 design session (no `CommandId` or
+host route); the production route is the one above.
 
 ## Not implemented yet (refused, never approximated)
 
@@ -489,9 +553,9 @@ fails against the earlier abandon-only implementation.
 
 - **Linux:** the actual host is qualified. The full gate and the Blender pilot run
   against the gate-built application-core artifact.
-- **Windows and macOS:** the export lists and build-stage probes are updated, and the
-  synthetic PE/manifest tests pass. That is NOT platform qualification: no Windows or
-  macOS build has run with this change. Releasing for those platforms needs a native
+- **Windows:** the export lists and build-stage probes are updated, and the
+  synthetic PE/manifest tests pass. That is NOT platform qualification: no Windows
+  build has run with this change. Releasing for those platforms needs a native
   build plus a run of the pilot there.
 - **Fail-closed startup:** `native_command` refuses a library without `nc_abi_version() ==
   1` and all `nc_*` exports. `Point` then raises a `CommandError` naming the missing

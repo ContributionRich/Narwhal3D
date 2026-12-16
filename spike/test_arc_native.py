@@ -466,6 +466,39 @@ check(
 )
 
 
+# BH-0004: Clockwise is consumed, not just confirmed. Centre (0,0), start (1,0),
+# picked end (0,1): the clockwise way round is the 270-degree arc through (0,-1),
+# whose angular midpoint is at -135 degrees. A typed 90 sweeps a clockwise quarter.
+ctx_cw = HostCtx(TOP)
+h = math.sqrt(0.5)
+c = new_arc_cmd()
+c.begin(ctx_cw)
+m_cw, _ = c.feed("Clockwise", ctx_cw)
+check(m_cw == "Clockwise=Yes", f"Clockwise confirmed ({m_cw!r})")
+c.feed("0,0,0", ctx_cw)
+c.feed("1,0,0", ctx_cw)
+msg, done = c.feed("0,1,0", ctx_cw)
+check(done and (msg or "").startswith("Created"), f"Clockwise arc created ({msg!r})")
+check_exact_arc(ctx_cw.last_curve(), (0.0, 0.0, 0.0), 1.0, (1.0, 0.0, 0.0),
+                (-h, -h, 0.0), (0.0, 1.0, 0.0),
+                "Clockwise + picked end draws the 270-degree clockwise arc")
+c = new_arc_cmd()
+c.begin(ctx_cw)
+c.feed("0,0,0", ctx_cw)
+c.feed("1,0,0", ctx_cw)
+c.feed("Clockwise", ctx_cw)
+msg, done = c.feed("90", ctx_cw)
+check_exact_arc(ctx_cw.last_curve(), (0.0, 0.0, 0.0), 1.0, (1.0, 0.0, 0.0),
+                (h, -h, 0.0), (0.0, -1.0, 0.0),
+                "Clockwise + typed 90 draws the clockwise quarter")
+c = new_arc_cmd()
+c.begin(ctx_cw)
+m_def, d_def = c.feed("Deformable", ctx_cw)
+check(not d_def and m_def == "Arc: the Deformable option is not implemented yet",
+      f"Deformable refused by name ({m_def!r})")
+c.on_cancel()
+
+
 # ---------------------------------------------------------------- 4. Tangent compatibility transfer
 print("-- 4. Tangent compatibility transfer (Radius set beforehand) --")
 ctx_tan = HostCtx(TOP)

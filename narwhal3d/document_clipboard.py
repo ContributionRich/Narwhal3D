@@ -313,11 +313,17 @@ def encode_fragment(file, objects) -> str:
         return key
 
     rows = []
+    from . import kernel
+
     seen_ids = set()
     for number, fobj in enumerate(selected):
         try:
             attributes = fobj.Attributes
             geometry = fobj.Geometry
+            if kernel.recipe_ref_sha(geometry) is not None:
+                # The clipboard may be read by another process: carry exact bytes.
+                geometry = geometry.Duplicate()
+                kernel.embed_recipe(geometry)
             source_id = str(attributes.Id)
         except Exception as exc:  # noqa: BLE001
             raise ClipboardFormatError(f"selected object {number + 1} is unreadable: {exc}") from exc

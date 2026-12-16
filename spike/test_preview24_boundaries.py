@@ -103,13 +103,13 @@ class PreviewBoundaries(unittest.TestCase):
     def test_missing_and_stale_library_explicit(self):
         with patch.dict(os.environ, NARWHAL_PURE_CORE=str(ROOT / "no-preview24-library")):
             with self.assertRaises(native.NativePreviewError):
-                native._binding()
+                native._sample(1, (0.0,) * 10, 4)
         for number in (1, 999):
             version = lambda: number
             fake = types.SimpleNamespace(narwhal_pure_core_abi_version=version)
-            with patch.object(native, "_cache", None), patch.object(native.C, "CDLL", return_value=fake):
+            with patch.dict(native._libs, clear=True), patch.object(native.C, "CDLL", return_value=fake):
                 with self.assertRaises(native.NativePreviewError):
-                    native._binding()
+                    native._sample(1, (0.0,) * 10, 4)
 
     def test_invalid_shape_nonfinite_and_overflow(self):
         for center, radius in [((0, 0), 2), ((float("nan"), 0, 0), 2), ((0, 0, 0), float("inf"))]:
@@ -129,7 +129,7 @@ class PreviewBoundaries(unittest.TestCase):
         self.assertEqual(preview.preview_ellipsoid([], (0, 0, 0), cplane.WORLD_TOP), [])
 
     def test_bad_status_is_protocol_failure(self):
-        with patch.object(native, "_binding", return_value=lambda *a: -1):
+        with patch.object(native, "_native", return_value=lambda *a: -1):
             with self.assertRaises(native.NativePreviewError):
                 preview.circle_polyline(cplane.WORLD_TOP, (0, 0, 0), 2)
 
@@ -138,7 +138,7 @@ class PreviewBoundaries(unittest.TestCase):
             meta = C.cast(args[-1], C.POINTER(native.Metadata)).contents
             meta.rows = 4
             return 0
-        with patch.object(native, "_binding", return_value=bad):
+        with patch.object(native, "_native", return_value=bad):
             with self.assertRaises(native.NativePreviewError):
                 preview.circle_polyline(cplane.WORLD_TOP, (0, 0, 0), 2)
 
@@ -161,308 +161,119 @@ class PreviewBoundaries(unittest.TestCase):
         self.assertEqual(rows[8], [(0.0, 0.0, 3.0), (0.0, 0.0, -3.0)])
         for bad_rows, bad_values in ((native._EXTRUDESRF_MAX_ROWS + 1, 6), (1, native._EXTRUDESRF_MAX_VALUES + 3)):
             def oversize(*args, _r=bad_rows, _v=bad_values):
-                m = C.cast(args[-1], C.POINTER(native.ExtrudeSrfMetadata)).contents
+                m = C.cast(args[-1], C.POINTER(native._M2)).contents
                 m.rows, m.values = _r, _v
                 return -3
-            with patch.object(native, "_extrudesrf_binding", return_value=oversize):
+            with patch.object(native, "_bind", return_value=oversize):
                 with self.assertRaises(native.NativePreviewError):
                     native.extrudesrf([[(0, 0, 0), (1, 0, 0)]], [(0, 0, 0)], (0, 0, 1), (0, 0, 0), (0, 0, 2))
 
-    def test_segments_surfaces_native_preview_error_without_crashing(self):
+    # One table drives the required-native refusal contract through the production
+    # ``preview.segments`` route for every row-packet family: a healthy stage draws
+    # with one native call, ordinary empty stages stay silent, and a missing library,
+    # stale ABI, bad status, bad size/output metadata or native input refusal each
+    # returns [] while recording and logging a named diagnostic, then recovers.
+    NAN = float("nan")
+    FAMILIES = (
+        # name, family, healthy (args, cursor), rows, empty stages, nan (args, cursor), direct
+        ("extrudesrf", "extrudesrf", (["srf"], (9, 8, -3)), 12, [(["missing"], (9, 8, -3))], None, None),
+        ("truncatedcone", "truncatedcone", ([(0, 0, 0), 3.0], (0, 0, 4)), 5,
+         [([], (1, 0, 0)), ([(0, 0, 0)], (0, 0, 0))], ([(0, 0, 0), NAN], (0, 0, 4)), "preview_truncatedcone"),
+        ("Rotate3D", "rotate3d", ([(0, 0, 0), (1, 0, 0)], (0, 1, 0)), None, [([], (0, 1, 0))],
+         ([(0, 0, 0), (1, 0, 0)], (0, NAN, 0)), "preview_rotate3d"),
+        ("Catenary", "catenary", ([(-5, 0, 0), (5, 0, 0), (0, -1, 0)], (0, -2, 0)), None, [([], (0, -2, 0))],
+         ([(-5, 0, 0), (5, 0, 0), (0, -1, 0)], (0, NAN, 0)), "preview_catenary"),
+        ("curve", "curve", ([(0, 0, 0), (1, 0, 0)], (0, 0, 4)), None, [([], (0, 0, 4))],
+         ([(NAN, 0, 0), (1, 0, 0)], (0, 0, 4)), "preview_curve"),
+        ("pyramid", "pyramid", ([(0, 0, 0), 2.0], (0, 0, 4)), None, [([], (0, 0, 4))],
+         ([(NAN, 0, 0)], (0, 0, 4)), "preview_pyramid"),
+        ("tube", "tube", ([(0, 0, 0)], (0, 0, 4)), None, [([], (0, 0, 4))],
+         ([(NAN, 0, 0)], (0, 0, 4)), "preview_tube"),
+        ("srfpt", "srfpt", ([(1, 2, 3)], (1, 7, 4)), 1, [([], (1, 7, 4))],
+         ([(1, 2, 3), (5, 2, 3), (5, 7, 3)], (1, NAN, 4)), "preview_srfpt"),
+        ("torus", "torus", ([(0, 0, 0), 3.0], (4, 0, 0)), 9,
+         [([], (4, 0, 0)), ([(0, 0, 0)], (0, 0, 0))], ([(0, 0, 0), NAN], (4, 0, 0)), "preview_torus"),
+        ("cone", "cone", ([(0, 0, 0), 2.0], (3, 0, 4)), 5,
+         [([], (3, 0, 4)), ([(0, 0, 0)], (0, 0, 0))], ([(0, 0, 0)], (NAN, 0, 0)), "preview_cone"),
+        ("sphere", "sphere", ([(1, 2, 3), 2.0], (0, 0, 0)), 7,
+         [([], (1, 2, 5)), ([(1, 2, 3)], (1, 2, 3))], ([(1, 2, 3), NAN], (0, 0, 0)), "preview_sphere"),
+    )
+
+    def _extrudesrf_world(self):
         corners = [(0, 0, 0), (2, 0, 0), (2, 1, 0), (0, 1, 0)]
-        edges = [(0, [corners[0], corners[1]]), (1, [corners[1], corners[2]]),
-                 (2, [corners[2], corners[3]]), (3, [corners[3], corners[0]])]
-        fake_geom = types.SimpleNamespace(
+        edges = [(i, [corners[i], corners[(i + 1) % 4]]) for i in range(4)]
+        geom = types.SimpleNamespace(
             Vertices=[types.SimpleNamespace(Location=types.SimpleNamespace(X=0.0, Y=0.0, Z=0.0))])
-        fake_bridge = types.SimpleNamespace(
+        bridge = types.SimpleNamespace(
             subobject_parts=lambda _g: {"edges": edges, "vertices": list(enumerate(corners))})
-        cmd = types.SimpleNamespace(opt={"BothSides": True})
+        resolve = lambda n: geom if n == "srf" else None
+        return patch.dict(sys.modules, {"narwhal3d.bridge": bridge}), resolve, types.SimpleNamespace(opt={"BothSides": True})
 
-        with patch.dict(sys.modules, {"narwhal3d.bridge": fake_bridge}):
-            # Healthy call establishes baseline and clears any prior refusal.
-            healthy = preview.segments(
-                "extrudesrf", ["srf"], (9, 8, -3), cplane.WORLD_TOP,
-                resolve=lambda _n: fake_geom, cmd=cmd)
-            self.assertEqual(len(healthy), 12)
-            self.assertIsNone(preview.last_preview_refusal())
+    def _refused(self, name, label, args, cursor, needles, kind="NativePreviewError", **kw):
+        with self.assertLogs("narwhal3d.preview", level=logging.WARNING) as cm:
+            self.assertEqual(preview.segments(name, args, cursor, cplane.WORLD_TOP, **kw), [])
+        refusal = preview.last_preview_refusal()
+        self.assertIsNotNone(refusal, label)
+        for needle in (label, kind) + tuple(needles):
+            self.assertIn(needle, refusal)
+        self.assertTrue(any(label in m and kind in m for m in cm.output), cm.output)
 
-            # 1. Missing library surfaces named refusal via segments + warning log.
-            with patch.dict(os.environ, NARWHAL_PURE_CORE=str(ROOT / "no-preview24-library")), \
-                 patch.object(native, "_extrudesrf_cache", None):
-                with self.assertLogs("narwhal3d.preview", level="WARNING") as cm:
-                    out = preview.segments(
-                        "extrudesrf", ["srf"], (9, 8, -3), cplane.WORLD_TOP,
-                        resolve=lambda _n: fake_geom, cmd=cmd)
-                self.assertEqual(out, [])
-                refusal = preview.last_preview_refusal()
-                self.assertIsNotNone(refusal)
-                self.assertIn("extrudesrf", refusal)
-                self.assertIn("missing or stale", refusal)
-                self.assertTrue(any("extrudesrf" in msg for msg in cm.output))
+    def test_segments_named_refusal_contract_every_family(self):
+        for name, family, (args, cursor), rows, empties, nan, direct in self.FAMILIES:
+            with self.subTest(family=family):
+                ctx, resolve, cmd = (self._extrudesrf_world() if family == "extrudesrf" else
+                                     (patch.dict({}), None, None))
+                kw = {"resolve": resolve, "cmd": cmd} if family == "extrudesrf" else {}
+                label = name.lower()
+                with ctx:
+                    before = native._native_calls
+                    healthy = preview.segments(name, args, cursor, cplane.WORLD_TOP, **kw)
+                    self.assertEqual(native._native_calls, before + 1)
+                    self.assertTrue(healthy)
+                    if rows is not None:
+                        self.assertEqual(len(healthy), rows)
+                    self.assertIsNone(preview.last_preview_refusal())
+                    with patch.dict(os.environ, NARWHAL_PURE_CORE=str(ROOT / f"no-{family}-library")), \
+                            patch.dict(native._libs, clear=True):
+                        if direct:
+                            with self.assertRaises(native.NativePreviewError):
+                                getattr(preview, direct)(args, cursor, cplane.WORLD_TOP)
+                        self._refused(name, label, args, cursor, ("missing or stale",), **kw)
+                        self.assertEqual(preview.segments("definitely-no-such-preview", args, cursor,
+                                                          cplane.WORLD_TOP), [])
+                        self.assertIsNone(preview.last_preview_refusal())
+                    for e_args, e_cursor in empties:
+                        self.assertEqual(preview.segments(name, e_args, e_cursor, cplane.WORLD_TOP, **kw), [])
+                        self.assertIsNone(preview.last_preview_refusal())
+                    stale = types.SimpleNamespace(narwhal_pure_core_abi_version=lambda: 999)
+                    with patch.dict(native._libs, clear=True), patch.object(native.C, "CDLL", return_value=stale):
+                        self._refused(name, label, args, cursor, ("ABI version mismatch",), **kw)
+                    meta_cls = native._SIGS[family][2]
 
-            # 2. Ordinary empty stage clears prior refusal and stays distinguishable (None).
-            empty = preview.segments(
-                "extrudesrf", ["missing"], (9, 8, -3), cplane.WORLD_TOP,
-                resolve=lambda _n: None, cmd=cmd)
-            self.assertEqual(empty, [])
-            self.assertIsNone(preview.last_preview_refusal())
+                    def bad(status):
+                        def fn(*a):
+                            meta = C.cast(a[-1], C.POINTER(meta_cls)).contents
+                            meta.rows, meta.values = 99, 0
+                            return status
+                        return fn
+                    for fake, needle in ((lambda *a: -1, "protocol status -1"),
+                                         (bad(0), f"native {family} preview returned invalid output metadata"),
+                                         (bad(-3), f"native {family} preview returned invalid size metadata")):
+                        with patch.object(native, "_bind", return_value=fake):
+                            self._refused(name, label, args, cursor, (needle,), **kw)
+                    if nan is not None:
+                        with self.assertRaises(native.PreviewInputError):
+                            getattr(preview, direct)(nan[0], nan[1], cplane.WORLD_TOP)
+                        self._refused(name, label, nan[0], nan[1], ("refused",), kind="PreviewInputError")
+                    self.assertEqual(preview.segments(name, args, cursor, cplane.WORLD_TOP, **kw), healthy)
+                    self.assertIsNone(preview.last_preview_refusal())
 
-            # 3. Stale library (ABI mismatch) surfaces named refusal through segments.
-            stale = types.SimpleNamespace(narwhal_pure_core_abi_version=lambda: 999)
-            with patch.object(native, "_extrudesrf_cache", None), \
-                 patch.object(native.C, "CDLL", return_value=stale):
-                with self.assertLogs("narwhal3d.preview", level="WARNING") as cm:
-                    out = preview.segments(
-                        "extrudesrf", ["srf"], (9, 8, -3), cplane.WORLD_TOP,
-                        resolve=lambda _n: fake_geom, cmd=cmd)
-                self.assertEqual(out, [])
-                refusal = preview.last_preview_refusal()
-                self.assertIsNotNone(refusal)
-                self.assertIn("extrudesrf", refusal)
-                self.assertIn("ABI version mismatch", refusal)
-                self.assertTrue(any("extrudesrf" in msg for msg in cm.output))
-
-            # 4. Malformed native reply (bad protocol status) surfaces named refusal through segments.
-            with patch.object(native, "_extrudesrf_binding", return_value=lambda *a: -1):
-                with self.assertLogs("narwhal3d.preview", level="WARNING") as cm:
-                    out = preview.segments(
-                        "extrudesrf", ["srf"], (9, 8, -3), cplane.WORLD_TOP,
-                        resolve=lambda _n: fake_geom, cmd=cmd)
-                self.assertEqual(out, [])
-                refusal = preview.last_preview_refusal()
-                self.assertIsNotNone(refusal)
-                self.assertIn("extrudesrf", refusal)
-                self.assertIn("protocol status -1", refusal)
-                self.assertTrue(any("extrudesrf" in msg for msg in cm.output))
-
-            # 5. Subsequent healthy call succeeds and clears refusal.
-            recovered = preview.segments(
-                "extrudesrf", ["srf"], (9, 8, -3), cplane.WORLD_TOP,
-                resolve=lambda _n: fake_geom, cmd=cmd)
-            self.assertEqual(len(recovered), 12)
-            self.assertIsNone(preview.last_preview_refusal())
-    def test_truncatedcone_native_input_refusal_remains_visible(self):
-        args = [(0., 0., 0.), float("nan")]
-        cursor = (0., 0., 4.)
-        with self.assertRaises(native.PreviewInputError):
-            preview.preview_truncatedcone(args, cursor, cplane.WORLD_TOP)
-        with self.assertLogs("narwhal3d.preview", level="WARNING"):
-            self.assertEqual(preview.segments("truncatedcone", args, cursor, cplane.WORLD_TOP), [])
-        self.assertIn("truncatedcone", preview.last_preview_refusal() or "")
-        self.assertIn("refused", preview.last_preview_refusal() or "")
-        self.assertEqual(preview.segments("truncatedcone", [], cursor, cplane.WORLD_TOP), [])
-        self.assertIsNone(preview.last_preview_refusal())
-        self.assertTrue(preview.segments("truncatedcone", [(0., 0., 0.), 3.], cursor, cplane.WORLD_TOP))
-        self.assertIsNone(preview.last_preview_refusal())
-
-    def test_truncatedcone_through_segments_and_refusal_boundary(self):
-        # 1. Valid stage 2 and stage 3 calls through preview.segments leave refusal None.
-        calls_before = native._native_calls
-        rows2 = preview.segments("truncatedcone", [(0, 0, 0), 3.0], (0, 0, 4), cplane.WORLD_TOP)
-        self.assertEqual(native._native_calls, calls_before + 1)
-        self.assertEqual(len(rows2), 5)
-        self.assertIsNone(preview.last_preview_refusal())
-
+    def test_truncatedcone_stage3_reaches_rust(self):
         rows3 = preview.segments("truncatedcone", [(0, 0, 0), 3.0, -4.0], (1, 0, -4), cplane.WORLD_TOP)
         self.assertEqual(len(rows3), 6)
         self.assertEqual(rows3[2], [(3.0, 0.0, 0.0), (1.0, 0.0, -4.0)])
         self.assertIsNone(preview.last_preview_refusal())
 
-        # 2. Ordinary empty stages return [] with last_preview_refusal() == None.
-        self.assertEqual(preview.segments("truncatedcone", [], (1, 0, 0), cplane.WORLD_TOP), [])
-        self.assertIsNone(preview.last_preview_refusal())
-        self.assertEqual(
-            preview.segments("truncatedcone", [(0, 0, 0)], (0, 0, 0), cplane.WORLD_TOP),
-            [],
-        )
-        self.assertIsNone(preview.last_preview_refusal())
-
-        # 3. Missing required library through preview.segments returns [] (command-safe)
-        #    and surfaces a named refusal + warning log instead of masquerading as empty.
-        with patch.dict(os.environ, NARWHAL_PURE_CORE=str(ROOT / "no-preview24-library")):
-            with self.assertLogs("narwhal3d.preview", level="WARNING") as cm:
-                got = preview.segments("truncatedcone", [(0, 0, 0), 3.0], (0, 0, 4), cplane.WORLD_TOP)
-        self.assertEqual(got, [])
-        refusal = preview.last_preview_refusal()
-        self.assertIsNotNone(refusal)
-        self.assertIn("truncatedcone", refusal)
-        self.assertIn("missing or stale", refusal)
-        self.assertTrue(any("truncatedcone" in line for line in cm.output))
-
-        # 4. Stale ABI version through preview.segments surfaces a named refusal.
-        fake = types.SimpleNamespace(narwhal_pure_core_abi_version=lambda: 999)
-        with patch.object(native, "_tcone_cache", None), patch.object(native.C, "CDLL", return_value=fake):
-            with self.assertLogs("narwhal3d.preview", level="WARNING"):
-                got = preview.segments("truncatedcone", [(0, 0, 0), 3.0], (0, 0, 4), cplane.WORLD_TOP)
-        self.assertEqual(got, [])
-        self.assertIn("ABI version mismatch", preview.last_preview_refusal() or "")
-
-        # 5. Malformed native reply (bad status / invalid metadata) through preview.segments.
-        with patch.object(native, "_tcone_binding", return_value=lambda *a: -1):
-            with self.assertLogs("narwhal3d.preview", level="WARNING"):
-                got = preview.segments("truncatedcone", [(0, 0, 0), 3.0], (0, 0, 4), cplane.WORLD_TOP)
-        self.assertEqual(got, [])
-        self.assertIn("protocol status -1", preview.last_preview_refusal() or "")
-
-        def bad_meta(*args):
-            meta = C.cast(args[-1], C.POINTER(native.TruncatedConeMetadata)).contents
-            meta.rows = 99
-            return 0
-
-        with patch.object(native, "_tcone_binding", return_value=bad_meta):
-            with self.assertLogs("narwhal3d.preview", level="WARNING"):
-                got = preview.segments("truncatedcone", [(0, 0, 0), 3.0], (0, 0, 4), cplane.WORLD_TOP)
-        self.assertEqual(got, [])
-        self.assertIn("invalid output metadata", preview.last_preview_refusal() or "")
-
-        # 6. Subsequent ordinary empty or valid call resets last_preview_refusal() to None.
-        self.assertEqual(preview.segments("truncatedcone", [], (1, 0, 0), cplane.WORLD_TOP), [])
-        self.assertIsNone(preview.last_preview_refusal())
-
-    def test_rotate3d_through_segments_refusal_boundary(self):
-        # PR 895 regression: the required-native
-        # Rotate3D route must never be indistinguishable from an ordinary empty
-        # stage. With the library unavailable, segments() stays command-safe
-        # ([]), records the named refusal and logs a WARNING; a healthy call
-        # through the real library then clears the refusal again.
-        with patch.dict(os.environ, NARWHAL_PURE_CORE=str(ROOT / "no-rotate3d-library")), \
-             patch.object(native, "_rotate3d_cache", None):
-            with self.assertLogs("narwhal3d.preview", level="WARNING") as cm:
-                got = preview.segments("Rotate3D", [(0, 0, 0)], (0, 1, 0), cplane.WORLD_TOP)
-        self.assertEqual(got, [])
-        refusal = preview.last_preview_refusal()
-        self.assertIsNotNone(refusal)
-        self.assertIn("rotate3d", refusal)
-        self.assertIn("missing or stale", refusal)
-        self.assertTrue(any("rotate3d" in line for line in cm.output))
-        self.assertTrue(preview.segments("Rotate3D", [(0, 0, 0), (1, 0, 0)], (0, 1, 0), cplane.WORLD_TOP))
-        self.assertIsNone(preview.last_preview_refusal())
-
-    def test_catenary_through_segments_refusal_boundary(self):
-        # PR 897 regression: the required-native
-        # Catenary sag route keeps the same named-refusal + WARNING contract;
-        # the retired Python sag solver may never return as a silent empty stage.
-        pts = [(-5, 0, 0), (5, 0, 0), (0, -1, 0)]
-        cursor = (0, -2, 0)
-        with patch.dict(os.environ, NARWHAL_PURE_CORE=str(ROOT / "no-catenary-library")), \
-             patch.object(native, "_catenary_cache", None):
-            with self.assertLogs("narwhal3d.preview", level="WARNING") as cm:
-                got = preview.segments("Catenary", pts, cursor, cplane.WORLD_TOP)
-        self.assertEqual(got, [])
-        refusal = preview.last_preview_refusal()
-        self.assertIsNotNone(refusal)
-        self.assertIn("catenary", refusal)
-        self.assertIn("missing or stale", refusal)
-        self.assertTrue(any("catenary" in line for line in cm.output))
-        self.assertTrue(preview.segments("Catenary", pts, cursor, cplane.WORLD_TOP))
-        self.assertIsNone(preview.last_preview_refusal())
-
-    def test_segments_surfaces_curve_native_refusals_without_breaking_command(self):
-        plane = cplane.WORLD_TOP
-        cursor = (0., 0., 4.)
-        args = [(0., 0., 0.), (1., 0., 0.)]
-        # Missing required native library on the actual segments route: the refusal
-        # must stay visible and must never masquerade as an ordinary empty stage.
-        with patch.dict(os.environ, NARWHAL_PURE_CORE=str(ROOT / "no-preview24-library")):
-            with self.assertRaises(native.NativePreviewError):
-                preview.preview_curve(args, cursor, plane)
-            with self.assertLogs("narwhal3d.preview", level="WARNING"):
-                self.assertEqual(preview.segments("curve", args, cursor, plane), [])
-            refusal = preview.last_preview_refusal() or ""
-            self.assertIn("curve", refusal)
-            self.assertIn("missing or stale", refusal)
-            # A cosmetic unknown command still draws nothing and clears the state.
-            self.assertEqual(preview.segments("definitely-no-such-preview", args, cursor, plane), [])
-            self.assertIsNone(preview.last_preview_refusal())
-        # Real library: a native input refusal stays visible; a legitimate empty
-        # stage stays silent; a valid stage recovers and clears the state.
-        nan_args = [(float("nan"), 0., 0.), (1., 0., 0.)]
-        with self.assertRaises(native.PreviewInputError):
-            preview.preview_curve(nan_args, cursor, plane)
-        with self.assertLogs("narwhal3d.preview", level="WARNING"):
-            self.assertEqual(preview.segments("curve", nan_args, cursor, plane), [])
-        refusal = preview.last_preview_refusal() or ""
-        self.assertIn("curve", refusal)
-        self.assertIn("refused", refusal)
-        self.assertEqual(preview.segments("curve", [], cursor, plane), [])
-        self.assertIsNone(preview.last_preview_refusal())
-        before = native._native_calls
-        rows = preview.segments("curve", args, cursor, plane)
-        self.assertEqual(native._native_calls, before + 1)
-        self.assertTrue(rows)
-        self.assertIsNone(preview.last_preview_refusal())
-
-
-    def test_segments_surfaces_pyramid_native_refusals_without_breaking_command(self):
-        plane = cplane.WORLD_TOP
-        cursor = (0., 0., 4.)
-        args = [(0., 0., 0.), (1., 0., 0.)]
-        nan_args = [(float("nan"), 0., 0.), (1., 0., 0.)]
-        # Missing required native library on the actual segments route: the refusal
-        # must stay visible and must never masquerade as an ordinary empty stage.
-        with patch.dict(os.environ, NARWHAL_PURE_CORE=str(ROOT / "no-preview24-library")):
-            with self.assertRaises(native.NativePreviewError):
-                preview.preview_pyramid([(0., 0., 0.)], cursor, plane)
-            with self.assertLogs("narwhal3d.preview", level="WARNING"):
-                self.assertEqual(preview.segments("pyramid", [(0., 0., 0.)], cursor, plane), [])
-            refusal = preview.last_preview_refusal() or ""
-            self.assertIn("pyramid", refusal)
-            self.assertIn("missing or stale", refusal)
-            # A cosmetic unknown command still draws nothing and clears the state.
-            self.assertEqual(preview.segments("definitely-no-such-preview", args, cursor, plane), [])
-            self.assertIsNone(preview.last_preview_refusal())
-        # Real library: a native input refusal stays visible; a legitimate empty
-        # stage stays silent; a valid stage recovers and clears the state.
-        with self.assertRaises(native.PreviewInputError):
-            preview.preview_pyramid([(float("nan"), 0., 0.)], cursor, plane)
-        with self.assertLogs("narwhal3d.preview", level="WARNING"):
-            self.assertEqual(preview.segments("pyramid", [(float("nan"), 0., 0.)], cursor, plane), [])
-        refusal = preview.last_preview_refusal() or ""
-        self.assertIn("pyramid", refusal)
-        self.assertIn("refused", refusal)
-        self.assertEqual(preview.segments("pyramid", [], cursor, plane), [])
-        self.assertIsNone(preview.last_preview_refusal())
-        before = native._native_calls
-        rows = preview.segments("pyramid", [(0., 0., 0.), 2.0], cursor, plane)
-        self.assertEqual(native._native_calls, before + 1)
-        self.assertTrue(rows)
-        self.assertIsNone(preview.last_preview_refusal())
-
-
-    def test_segments_surfaces_tube_native_refusals_without_breaking_command(self):
-        plane = cplane.WORLD_TOP
-        cursor = (0., 0., 4.)
-        args = [(0., 0., 0.), (1., 0., 0.)]
-        nan_args = [(float("nan"), 0., 0.), (1., 0., 0.)]
-        # Missing required native library on the actual segments route: the refusal
-        # must stay visible and must never masquerade as an ordinary empty stage.
-        with patch.dict(os.environ, NARWHAL_PURE_CORE=str(ROOT / "no-preview24-library")):
-            with self.assertRaises(native.NativePreviewError):
-                preview.preview_tube([(0., 0., 0.)], cursor, plane)
-            with self.assertLogs("narwhal3d.preview", level="WARNING"):
-                self.assertEqual(preview.segments("tube", [(0., 0., 0.)], cursor, plane), [])
-            refusal = preview.last_preview_refusal() or ""
-            self.assertIn("tube", refusal)
-            self.assertIn("missing or stale", refusal)
-            # A cosmetic unknown command still draws nothing and clears the state.
-            self.assertEqual(preview.segments("definitely-no-such-preview", args, cursor, plane), [])
-            self.assertIsNone(preview.last_preview_refusal())
-        # Real library: a native input refusal stays visible; a legitimate empty
-        # stage stays silent; a valid stage recovers and clears the state.
-        with self.assertRaises(native.PreviewInputError):
-            preview.preview_tube([(float("nan"), 0., 0.)], cursor, plane)
-        with self.assertLogs("narwhal3d.preview", level="WARNING"):
-            self.assertEqual(preview.segments("tube", [(float("nan"), 0., 0.)], cursor, plane), [])
-        refusal = preview.last_preview_refusal() or ""
-        self.assertIn("tube", refusal)
-        self.assertIn("refused", refusal)
-        self.assertEqual(preview.segments("tube", [], cursor, plane), [])
-        self.assertIsNone(preview.last_preview_refusal())
-        before = native._native_calls
-        rows = preview.segments("tube", [(0., 0., 0.)], cursor, plane)
-        self.assertEqual(native._native_calls, before + 1)
-        self.assertTrue(rows)
-        self.assertIsNone(preview.last_preview_refusal())
     def test_srfpt_ctypes_route_and_fail_closed(self):
         a, b, c, d, e = (1.0, 2.0, 3.0), (5.0, 2.0, 3.0), (5.0, 7.0, 3.0), (1.0, 7.0, 4.0), (9.0, -4.0, 11.0)
         before = native._native_calls
@@ -478,131 +289,8 @@ class PreviewBoundaries(unittest.TestCase):
             preview.preview_srfpt([a, b, c], (1.0, float("nan"), 4.0), cplane.WORLD_TOP)
         with patch.dict(os.environ, NARWHAL_PURE_CORE=str(ROOT / "no-srfpt-library")):
             with self.assertRaises(native.NativePreviewError):
-                native._srfpt_binding()
+                native._bind("srfpt")
 
-    def test_segments_surfaces_native_preview_refusal_without_breaking_command(self):
-        a, d = (1.0, 2.0, 3.0), (1.0, 7.0, 4.0)
-
-        # Ordinary empty stage produces [] with no refusal.
-        self.assertEqual(preview.segments("srfpt", [], d, cplane.WORLD_TOP), [])
-        self.assertIsNone(preview.last_preview_refusal())
-
-        # Missing native library through segments(): returns [] safely, logs warning, records refusal.
-        with patch.dict(os.environ, NARWHAL_PURE_CORE=str(ROOT / "no-srfpt-library")):
-            with self.assertLogs("narwhal3d.preview", level="WARNING") as logs:
-                self.assertEqual(preview.segments("srfpt", [a], d, cplane.WORLD_TOP), [])
-        refusal = preview.last_preview_refusal()
-        self.assertIsNotNone(refusal)
-        self.assertIn("srfpt", refusal)
-        self.assertIn("NativePreviewError", refusal)
-        self.assertIn("missing or stale", refusal)
-        self.assertTrue(any("srfpt" in msg and "NativePreviewError" in msg for msg in logs.output))
-
-        # Stale native library (ABI mismatch or missing srfpt export) through segments().
-        fake_stale = types.SimpleNamespace(narwhal_pure_core_abi_version=lambda: 999)
-        with patch.object(native, "_srfpt_cache", None), patch.object(native.C, "CDLL", return_value=fake_stale):
-            with self.assertLogs("narwhal3d.preview", level="WARNING"):
-                self.assertEqual(preview.segments("srfpt", [a], d, cplane.WORLD_TOP), [])
-        refusal = preview.last_preview_refusal()
-        self.assertIsNotNone(refusal)
-        self.assertIn("srfpt", refusal)
-        self.assertIn("NativePreviewError", refusal)
-
-        # Malformed protocol status (-1) through segments().
-        with patch.object(native, "_srfpt_binding", return_value=lambda *args: -1):
-            with self.assertLogs("narwhal3d.preview", level="WARNING"):
-                self.assertEqual(preview.segments("srfpt", [a], d, cplane.WORLD_TOP), [])
-        refusal = preview.last_preview_refusal()
-        self.assertIsNotNone(refusal)
-        self.assertIn("srfpt", refusal)
-        self.assertIn("status -1", refusal)
-
-        # Malformed output metadata through segments().
-        def bad_meta(*args):
-            meta = C.cast(args[-1], C.POINTER(native.SrfPtMetadata)).contents
-            meta.rows = 2
-            meta.values = 6
-            meta.offsets_len = 2
-            return 0
-
-        with patch.object(native, "_srfpt_binding", return_value=bad_meta):
-            with self.assertLogs("narwhal3d.preview", level="WARNING"):
-                self.assertEqual(preview.segments("srfpt", [a], d, cplane.WORLD_TOP), [])
-        refusal = preview.last_preview_refusal()
-        self.assertIsNotNone(refusal)
-        self.assertIn("srfpt", refusal)
-        self.assertIn("invalid output metadata", refusal)
-
-        # Subsequent healthy stage clears last_preview_refusal() back to None.
-        self.assertEqual(preview.segments("srfpt", [], d, cplane.WORLD_TOP), [])
-        self.assertIsNone(preview.last_preview_refusal())
-
-    def test_torus_segments_empty_vs_native_failure_diagnostic(self):
-        # Ordinary empty stages return [] with no refusal recorded.
-        self.assertEqual(preview.segments("torus", [], (4, 0, 0), cplane.WORLD_TOP), [])
-        self.assertIsNone(preview.last_preview_refusal())
-        self.assertEqual(preview.segments("torus", [(0, 0, 0)], (0, 0, 0), cplane.WORLD_TOP), [])
-        self.assertIsNone(preview.last_preview_refusal())
-
-        # Active stage succeeds through segments and leaves refusal cleared.
-        rows = preview.segments("torus", [(0, 0, 0), 3.0], (4, 0, 0), cplane.WORLD_TOP)
-        self.assertEqual(len(rows), 9)
-        self.assertIsNone(preview.last_preview_refusal())
-
-        # Missing library: direct wrapper raises NativePreviewError; production dispatcher
-        # preserves command safety by returning [] while surfacing a named refusal & warning.
-        with patch.object(native, "_torus_cache", None), \
-                patch.dict(os.environ, NARWHAL_PURE_CORE=str(ROOT / "no-torus-library")):
-            with self.assertRaises(native.NativePreviewError):
-                preview.preview_torus([(0, 0, 0), 3.0], (4, 0, 0), cplane.WORLD_TOP)
-            with self.assertLogs("narwhal3d.preview", level=logging.WARNING) as cm:
-                self.assertEqual(
-                    preview.segments("torus", [(0, 0, 0), 3.0], (4, 0, 0), cplane.WORLD_TOP),
-                    [],
-                )
-            refusal = preview.last_preview_refusal()
-            self.assertIsNotNone(refusal)
-            self.assertIn("torus", refusal)
-            self.assertIn("NativePreviewError", refusal)
-            self.assertTrue(any("NativePreviewError" in msg for msg in cm.output))
-
-        # Stale library / ABI mismatch through segments.
-        stale = types.SimpleNamespace(narwhal_pure_core_abi_version=lambda: 999)
-        with patch.object(native, "_torus_cache", None), \
-                patch.object(native.C, "CDLL", return_value=stale):
-            with self.assertLogs("narwhal3d.preview", level=logging.WARNING) as cm:
-                self.assertEqual(
-                    preview.segments("torus", [(0, 0, 0), 3.0], (4, 0, 0), cplane.WORLD_TOP),
-                    [],
-                )
-            self.assertIn("NativePreviewError", preview.last_preview_refusal() or "")
-            self.assertTrue(any("NativePreviewError" in msg for msg in cm.output))
-
-        # Malformed native reply (bad status / invalid metadata) through segments.
-        with patch.object(native, "_torus_binding", return_value=lambda *a: -1):
-            with self.assertLogs("narwhal3d.preview", level=logging.WARNING):
-                self.assertEqual(
-                    preview.segments("torus", [(0, 0, 0), 3.0], (4, 0, 0), cplane.WORLD_TOP),
-                    [],
-                )
-            self.assertIn("NativePreviewError", preview.last_preview_refusal() or "")
-
-        def bad_torus_meta(*args):
-            meta = C.cast(args[-1], C.POINTER(native.TorusPacketMeta)).contents
-            meta.rows = 10
-            return 0
-
-        with patch.object(native, "_torus_binding", return_value=bad_torus_meta):
-            with self.assertLogs("narwhal3d.preview", level=logging.WARNING):
-                self.assertEqual(
-                    preview.segments("torus", [(0, 0, 0), 3.0], (4, 0, 0), cplane.WORLD_TOP),
-                    [],
-                )
-            self.assertIn("NativePreviewError", preview.last_preview_refusal() or "")
-
-        # Subsequent ordinary empty stage clears the earlier refusal.
-        self.assertEqual(preview.segments("torus", [], (4, 0, 0), cplane.WORLD_TOP), [])
-        self.assertIsNone(preview.last_preview_refusal())
 
     def test_cone_segments_happy_path_and_empty_stage_clear_refusal(self):
         # Stage 1: base circle (65 pts) + radius guide.
@@ -623,79 +311,6 @@ class PreviewBoundaries(unittest.TestCase):
         self.assertEqual(empty, [])
         self.assertIsNone(preview.last_preview_refusal())
 
-    def test_cone_segments_surfaces_native_failure_without_crashing(self):
-        records = []
-
-        class Grab(logging.Handler):
-            def emit(self, record):
-                records.append(record.getMessage())
-
-        logger = logging.getLogger("narwhal3d.preview")
-        handler = Grab()
-        logger.addHandler(handler)
-        try:
-            # Missing library through production segments() dispatcher.
-            with patch.dict(os.environ, NARWHAL_PURE_CORE=str(ROOT / "no-preview24-library")):
-                self.assertEqual(
-                    preview.segments("cone", [(0.0, 0.0, 0.0)], (0.0, 2.0, 0.0), cplane.WORLD_TOP),
-                    [],
-                )
-            refusal = preview.last_preview_refusal()
-            self.assertIsNotNone(refusal)
-            self.assertIn("NativePreviewError", refusal)
-            self.assertIn("missing or stale", refusal)
-            self.assertTrue(any("NativePreviewError" in m for m in records))
-
-            # Ordinary empty stage clears the previous refusal.
-            self.assertEqual(
-                preview.segments("cone", [], (0.0, 2.0, 0.0), cplane.WORLD_TOP),
-                [],
-            )
-            self.assertIsNone(preview.last_preview_refusal())
-
-            # Protocol error status from native cone binding through segments().
-            with patch.object(native, "_cone_binding", return_value=lambda *a: -1):
-                self.assertEqual(
-                    preview.segments("cone", [(0.0, 0.0, 0.0), 2.0], (3.0, 0.0, 4.0), cplane.WORLD_TOP),
-                    [],
-                )
-            refusal = preview.last_preview_refusal()
-            self.assertIsNotNone(refusal)
-            self.assertIn("NativePreviewError", refusal)
-            self.assertIn("status -1", refusal)
-
-            # Malformed metadata reply through segments().
-            def bad_meta(*args):
-                meta = C.cast(args[-1], C.POINTER(native.ConePacketMeta)).contents
-                meta.rows = 99
-                return -3
-
-            with patch.object(native, "_cone_binding", return_value=bad_meta):
-                self.assertEqual(
-                    preview.segments("cone", [(0.0, 0.0, 0.0)], (0.0, 2.0, 0.0), cplane.WORLD_TOP),
-                    [],
-                )
-            refusal = preview.last_preview_refusal()
-            self.assertIsNotNone(refusal)
-            self.assertIn("NativePreviewError", refusal)
-            self.assertIn("invalid cone packet metadata", refusal)
-
-            # Input error through segments() also records a named diagnostic and clears on next empty call.
-            self.assertEqual(
-                preview.segments("cone", [(0.0, 0.0, 0.0)], (float("nan"), 0.0, 0.0), cplane.WORLD_TOP),
-                [],
-            )
-            refusal = preview.last_preview_refusal()
-            self.assertIsNotNone(refusal)
-            self.assertIn("PreviewInputError", refusal)
-
-            self.assertEqual(
-                preview.segments("cone", [(0.0, 0.0, 0.0)], (0.0, 0.0, 0.0), cplane.WORLD_TOP),
-                [],
-            )
-            self.assertIsNone(preview.last_preview_refusal())
-        finally:
-            logger.removeHandler(handler)
     def test_extrudecrv_native_route_and_protocol_guards(self):
         rect = [(0.0, 0.0, 0.0), (2.0, 0.0, 0.0), (2.0, 1.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 0.0)]
         before = native._extrudecrv_calls
@@ -721,21 +336,21 @@ class PreviewBoundaries(unittest.TestCase):
         # Protocol guards: excessive meta.rows / meta.values, pass-2 mismatch, non-monotonic offsets.
         def bad_meta(rows_val, values_val, status=-3):
             def _fn(*args):
-                m = C.cast(args[-1], C.POINTER(native.ExtrudeCrvMetadata)).contents
+                m = C.cast(args[-1], C.POINTER(native._M2)).contents
                 m.rows, m.values = rows_val, values_val
                 return status
             return _fn
         for bad in (bad_meta(native.MAX_EXTRUDECRV_ROWS + 1, 6),
                     bad_meta(1, native.MAX_EXTRUDECRV_VALUES + 3),
                     bad_meta(0, 3, status=0)):
-            with patch.object(native, "_extrudecrv_binding", return_value=bad):
+            with patch.object(native, "_bind", return_value=bad):
                 with self.assertRaises(native.NativePreviewError):
                     native.extrudecrv([rect], (0, 0, 0), (0, 0, 1), (0, 0, 2))
 
         calls = [0]
         def bad_pass2(*args):
             calls[0] += 1
-            m = C.cast(args[-1], C.POINTER(native.ExtrudeCrvMetadata)).contents
+            m = C.cast(args[-1], C.POINTER(native._M2)).contents
             if calls[0] == 1:
                 m.rows, m.values = 2, 12
                 return -3
@@ -743,7 +358,7 @@ class PreviewBoundaries(unittest.TestCase):
             offs = C.cast(args[-3], C.POINTER(C.c_size_t))
             offs[0], offs[1], offs[2] = 0, 3, 2  # non-monotonic
             return 0
-        with patch.object(native, "_extrudecrv_binding", return_value=bad_pass2):
+        with patch.object(native, "_bind", return_value=bad_pass2):
             with self.assertRaises(native.NativePreviewError):
                 native.extrudecrv([rect], (0, 0, 0), (0, 0, 1), (0, 0, 2))
 
@@ -762,7 +377,7 @@ class PreviewBoundaries(unittest.TestCase):
             preview.preview_sphere([(1, 2, 3), float("nan")], (0, 0, 0), cplane.WORLD_TOP)
         with patch.dict(os.environ, NARWHAL_PURE_CORE=str(ROOT / "no-preview24-library")):
             with self.assertRaises(native.NativePreviewError):
-                native._sphere_binding()
+                native._bind("sphere")
 
     def test_picture_defining_corners_ctypes_route(self):
         frame = cplane.CPlane((10, 20, 30), (0, 1, 0), (0, 0, 1))
@@ -773,6 +388,26 @@ class PreviewBoundaries(unittest.TestCase):
         self.assertEqual(preview.segments("picture", ["photo.png", (12, 21, 31)], (99, 24, 35), frame), expected)
         self.assertEqual(preview.segments("picture", ["photo.png", (12, 21, 31), (99, 24, 35)], (500, -400, 900), frame), expected)
         self.assertEqual(native._native_calls, before + 3)
+
+
+    def test_generic_packet_dispatch_guards(self):
+        # One shared row-packet protocol: an interior non-monotonic offset with a valid
+        # end offset is refused by name, and the torus stage reaches Rust unchanged.
+        def non_monotonic(*args):
+            meta = C.cast(args[-1], C.POINTER(native._M2)).contents
+            meta.rows, meta.values = 2, 6
+            if not args[-3]:
+                return -3
+            offs = C.cast(args[-3], C.POINTER(C.c_size_t))
+            offs[0], offs[1], offs[2] = 0, 3, 2
+            return 0
+        with patch.object(native, "_bind", return_value=non_monotonic):
+            with self.assertRaisesRegex(native.NativePreviewError, "invalid row offsets"):
+                native.revolve([(0, 0, 0)], (1, 0, 0))
+        staged = native.torus([(0, 0, 0), 3.0, 0.5], (4, 0, 0), cplane.WORLD_TOP, 8)
+        ring = native.torus([(0, 0, 0), 3.0], (4, 0, 0), cplane.WORLD_TOP, 8)
+        self.assertEqual(len(staged), 9)
+        self.assertTrue(staged != ring, "stage-3 minor radius must reach Rust")
 
 
 if __name__ == "__main__":

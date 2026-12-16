@@ -22,7 +22,7 @@ body:
     id: environment
     attributes:
       label: Version, package, operating system, graphics/display backend, scale, and resolution
-      placeholder: 0.4.2 AppImage with Wayland/X11, Windows portable ZIP, or macOS source build; display scale
+      placeholder: 0.4.2 AppImage with Wayland/X11, Windows portable ZIP; display scale
     validations:
       required: true
   - type: dropdown

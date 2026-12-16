@@ -92,8 +92,6 @@ class LoftPlan:
 def _library_name():
     if sys.platform == "win32":
         return "narwhal_pure_core.dll"
-    if sys.platform == "darwin":
-        return "libnarwhal_pure_core.dylib"
     return "libnarwhal_pure_core.so"
 
 

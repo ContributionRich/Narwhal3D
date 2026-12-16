@@ -13,13 +13,10 @@ from __future__ import annotations
 
 import array
 import ctypes
-from functools import lru_cache
 import math
-import os
-from pathlib import Path
-import sys
-import threading
 from typing import NamedTuple
+
+from . import native_abi as A
 
 _ABI_VERSION = 1
 _EXTEND_ABI_VERSION = 1
@@ -124,11 +121,6 @@ _ARC_NON_ARC_MESSAGE = (
 
 _DP = ctypes.POINTER(ctypes.c_double)
 _U8P = ctypes.POINTER(ctypes.c_ubyte)
-_U32P = ctypes.POINTER(ctypes.c_uint32)
-_SIZEP = ctypes.POINTER(ctypes.c_size_t)
-
-_lock = threading.Lock()
-_cache = None
 _native_calls = 0
 
 
@@ -136,67 +128,25 @@ class NativeExtendError(RuntimeError):
     """Required native Extend library is missing, stale, or failed ABI checks."""
 
 
-def _library_name():
-    if sys.platform == "win32":
-        return "narwhal_pure_core.dll"
-    if sys.platform == "darwin":
-        return "libnarwhal_pure_core.dylib"
-    return "libnarwhal_pure_core.so"
-
-
-@lru_cache(maxsize=4)
-def _binding(path):
-    if path == "":
-        raise NativeExtendError(
-            "NARWHAL_PURE_CORE is set to an empty string; refusing to fall back"
-        )
-    library_path = (
-        Path(path).expanduser()
-        if path
-        else Path(__file__).resolve().parent / "native" / _library_name()
-    )
-    try:
-        lib = ctypes.CDLL(str(library_path))
-        core_abi = lib.narwhal_pure_core_abi_version
-        core_abi.argtypes, core_abi.restype = [], ctypes.c_uint32
-        ext_abi = lib.narwhal_pure_core_curve_extend_abi
-        ext_abi.argtypes, ext_abi.restype = [], ctypes.c_uint32
-        if core_abi() != 1 or ext_abi() != 1:
-            raise NativeExtendError("Required Rust curve-extend ABI is stale; not replayed")
-
-        u8_p = ctypes.POINTER(ctypes.c_uint8)
-        f64_p = ctypes.POINTER(ctypes.c_double)
-
-        fn_plan = lib.narwhal_pure_core_extend_plan_v1
-        fn_plan.argtypes = [ctypes.c_uint8, ctypes.c_uint8, u8_p, u8_p, u8_p]
-        fn_plan.restype = ctypes.c_int32
-
-        fn_line = lib.narwhal_pure_core_extend_line_segment_v1
-        fn_line.argtypes = [f64_p, f64_p, ctypes.c_double, ctypes.c_uint8, f64_p, f64_p]
-        fn_line.restype = ctypes.c_int32
-
-        fn_arc = lib.narwhal_pure_core_extend_arc_angles_v1
-        fn_arc.argtypes = [
-            ctypes.c_double,
-            ctypes.c_double,
-            ctypes.c_double,
-            ctypes.c_double,
-            ctypes.c_uint8,
-            ctypes.c_uint8,
-            f64_p,
-            f64_p,
-        ]
-        fn_arc.restype = ctypes.c_int32
-
-        return fn_plan, fn_line, fn_arc
-    except (OSError, AttributeError) as error:
-        raise NativeExtendError(
-            "Required Rust curve-extend library unavailable; not replayed"
-        ) from error
+_load = A.pure_core(NativeExtendError, _ENV_PATH)
+_CURVE_REFUSAL = "Required Rust curve-extend library unavailable; not replayed: {exc}"
+_curve = A.Binding(
+    NativeExtendError, _load,
+    {
+        "narwhal_pure_core_extend_plan_v1": "i32: u8 u8 *u8 *u8 *u8",
+        "narwhal_pure_core_extend_line_segment_v1": "i32: *f64 *f64 f64 u8 *f64 *f64",
+        "narwhal_pure_core_extend_arc_angles_v1": "i32: f64 f64 f64 f64 u8 u8 *f64 *f64",
+    },
+    abi=(("narwhal_pure_core_abi_version", 1), ("narwhal_pure_core_curve_extend_abi", 1)),
+    unavailable=_CURVE_REFUSAL, missing=_CURVE_REFUSAL,
+    mismatch="Required Rust curve-extend ABI is stale; not replayed",
+)
+_binding = _curve  # `_binding.cache_clear()` forgets the bound handle (tests)
 
 
 def _fns():
-    return _binding(os.environ.get(_ENV_PATH))
+    _curve()
+    return _curve.fns
 
 
 def _vec3(values):
@@ -212,24 +162,15 @@ def plan_output(end: str, join: str) -> ExtendOutputPlan:
     out_build = ctypes.c_uint8(0xFF)
     out_replace = ctypes.c_uint8(0xFF)
     out_prepend = ctypes.c_uint8(0xFF)
-    rc = _fns()[0](
-        END_CODES[end],
-        JOIN_CODES[join],
-        ctypes.byref(out_build),
-        ctypes.byref(out_replace),
-        ctypes.byref(out_prepend),
-    )
+    rc = _fns()[0](END_CODES[end], JOIN_CODES[join], ctypes.byref(out_build),
+                   ctypes.byref(out_replace), ctypes.byref(out_prepend))
     if rc != ERR_OK:
         raise ValueError(f"invalid Extend output plan input ({rc})")
     if out_build.value not in (BUILD_MERGED, BUILD_POLYCURVE, BUILD_EXTENSION_ONLY):
         raise RuntimeError(f"Rust curve-extend returned invalid build_mode {out_build.value}")
     if out_replace.value not in (0, 1) or out_prepend.value not in (0, 1):
         raise RuntimeError("Rust curve-extend returned invalid boolean flag")
-    return ExtendOutputPlan(
-        build_mode=int(out_build.value),
-        replace_original=bool(out_replace.value),
-        prepend_extension=bool(out_prepend.value),
-    )
+    return ExtendOutputPlan(int(out_build.value), bool(out_replace.value), bool(out_prepend.value))
 
 
 def line_extension_segment(end_point, outward_tangent, length: float, end: str):
@@ -261,16 +202,8 @@ def arc_extension_angles(
         raise ValueError(f"unknown Extend Join {join!r}; valid: Merge, Yes, No")
     out_lo = ctypes.c_double(0.0)
     out_hi = ctypes.c_double(0.0)
-    rc = _fns()[2](
-        float(radius),
-        float(a0),
-        float(a1),
-        float(length),
-        END_CODES[end],
-        JOIN_CODES[join],
-        ctypes.byref(out_lo),
-        ctypes.byref(out_hi),
-    )
+    rc = _fns()[2](float(radius), float(a0), float(a1), float(length), END_CODES[end],
+                   JOIN_CODES[join], ctypes.byref(out_lo), ctypes.byref(out_hi))
     if rc == ERR_FULL_TURN:
         raise ValueError("arc extension reaches or exceeds a full turn (360 degrees)")
     if rc == ERR_DEGENERATE:
@@ -280,97 +213,31 @@ def arc_extension_angles(
     return (float(out_lo.value), float(out_hi.value))
 
 
-def _signature_from_env():
-    explicit = os.environ.get(_ENV_PATH)
-    if explicit is None:
-        return ("packaged", None)
-    if explicit == "":
-        raise NativeExtendError(
-            "NARWHAL_PURE_CORE is set to an empty string; "
-            "refusing to fall back to the packaged library"
-        )
-    return ("env", explicit)
+_extend = A.Binding(
+    NativeExtendError, _load,
+    {
+        "narwhal_pure_core_extend_parse_end_v1": "i32: *u8 usize *u32",
+        "narwhal_pure_core_extend_parse_style_v1": "i32: *u8 usize *u32",
+        "narwhal_pure_core_extend_parse_join_v1": "i32: *u8 usize *u32",
+        "narwhal_pure_core_extend_natural_style_v1": "i32: u32 *u32",
+        # end style join length is_closed end_seg_kind | has_whole_polyline verts count |
+        # has_end_tangent point tangent | has_whole_arc has_end_arc radius a0 a1 |
+        # out_action out_join_order out_points cap needed out_arc_domain out_keep_end
+        "narwhal_pure_core_extend_curve_plan_v1": "i32: u32 u32 u32 f64 u8 u32 u8 *f64 usize "
+        "u8 *f64 *f64 u8 u8 f64 f64 f64 *u32 *u32 *f64 usize *usize *f64 *u32",
+        "narwhal_pure_core_extend_check_orient_v1": "i32: *f64 *f64 *f64 f64 *u8",
+    },
+    abi=(("narwhal_pure_core_abi_version", _ABI_VERSION),
+         ("narwhal_pure_core_extend_abi_version", _EXTEND_ABI_VERSION)),
+    unavailable="required Extend native library missing or stale: {exc}",
+    missing="required Extend native library missing or stale: {exc}",
+    mismatch="Extend native ABI version mismatch: {symbol}",
+)
 
 
 def _bindings():
-    global _cache
-    signature = _signature_from_env()
-    if _cache is not None and _cache[0] == signature:
-        return _cache[1]
-    path = (
-        Path(signature[1]).expanduser()
-        if signature[0] == "env"
-        else Path(__file__).resolve().parent / "native" / _library_name()
-    )
-    with _lock:
-        if _cache is not None and _cache[0] == signature:
-            return _cache[1]
-        try:
-            lib = ctypes.CDLL(str(path))
-            core_ver = lib.narwhal_pure_core_abi_version
-            core_ver.argtypes, core_ver.restype = [], ctypes.c_uint32
-            if core_ver() != _ABI_VERSION:
-                raise NativeExtendError(f"Extend native core ABI mismatch: {path}")
-            ext_ver = lib.narwhal_pure_core_extend_abi_version
-            ext_ver.argtypes, ext_ver.restype = [], ctypes.c_uint32
-            if ext_ver() != _EXTEND_ABI_VERSION:
-                raise NativeExtendError(f"Extend native ABI version mismatch: {path}")
-
-            parse_end_fn = lib.narwhal_pure_core_extend_parse_end_v1
-            parse_end_fn.argtypes = [_U8P, ctypes.c_size_t, _U32P]
-            parse_end_fn.restype = ctypes.c_int32
-
-            parse_style_fn = lib.narwhal_pure_core_extend_parse_style_v1
-            parse_style_fn.argtypes = [_U8P, ctypes.c_size_t, _U32P]
-            parse_style_fn.restype = ctypes.c_int32
-
-            parse_join_fn = lib.narwhal_pure_core_extend_parse_join_v1
-            parse_join_fn.argtypes = [_U8P, ctypes.c_size_t, _U32P]
-            parse_join_fn.restype = ctypes.c_int32
-
-            natural_fn = lib.narwhal_pure_core_extend_natural_style_v1
-            natural_fn.argtypes = [ctypes.c_uint32, _U32P]
-            natural_fn.restype = ctypes.c_int32
-
-            plan_fn = lib.narwhal_pure_core_extend_curve_plan_v1
-            plan_fn.argtypes = [
-                ctypes.c_uint32,   # end_code
-                ctypes.c_uint32,   # style_code
-                ctypes.c_uint32,   # join_mode_code
-                ctypes.c_double,   # length
-                ctypes.c_ubyte,    # is_closed
-                ctypes.c_uint32,   # end_seg_kind
-                ctypes.c_ubyte,    # has_whole_polyline
-                _DP,               # poly_verts_ptr
-                ctypes.c_size_t,   # poly_vert_count
-                ctypes.c_ubyte,    # has_end_tangent
-                _DP,               # end_point_ptr
-                _DP,               # end_tangent_ptr
-                ctypes.c_ubyte,    # has_whole_arc
-                ctypes.c_ubyte,    # has_end_arc
-                ctypes.c_double,   # arc_radius
-                ctypes.c_double,   # arc_a0
-                ctypes.c_double,   # arc_a1
-                _U32P,             # out_action
-                _U32P,             # out_join_order
-                _DP,               # out_points
-                ctypes.c_size_t,   # out_points_cap
-                _SIZEP,            # out_points_needed
-                _DP,               # out_arc_domain
-                _U32P,             # out_keep_end
-            ]
-            plan_fn.restype = ctypes.c_int32
-
-            orient_fn = lib.narwhal_pure_core_extend_check_orient_v1
-            orient_fn.argtypes = [_DP, _DP, _DP, ctypes.c_double, _U8P]
-            orient_fn.restype = ctypes.c_int32
-        except (AttributeError, OSError) as exc:
-            raise NativeExtendError(
-                f"required Extend native library missing or stale: {path}: {exc}"
-            ) from exc
-        fns = (parse_end_fn, parse_style_fn, parse_join_fn, natural_fn, plan_fn, orient_fn)
-        _cache = (signature, fns, lib)
-        return fns
+    _extend()
+    return _extend.fns
 
 
 def available():
@@ -389,52 +256,36 @@ def _bytes_ptr(raw):
     return buf, buf
 
 
-def parse_end(end):
-    """Normalize `end` via Rust and return `(end_code, canonical_name)`."""
+def _parse(slot, what, value, refusal_code, refusal, names):
     global _native_calls
-    parse_end_fn = _bindings()[0]
-    raw = str(end).encode("utf-8")
+    raw = str(value).encode("utf-8")
     _keep, ptr = _bytes_ptr(raw)
     out = ctypes.c_uint32(0)
-    code = parse_end_fn(ptr, len(raw), ctypes.byref(out))
-    if code == _ERR_UNKNOWN_END:
-        raise ValueError(f"unknown end {end!r}; valid: Start, End")
+    code = _bindings()[slot](ptr, len(raw), ctypes.byref(out))
+    if code == refusal_code:
+        raise ValueError(refusal.format(value))
     if code != _OK:
-        raise NativeExtendError(f"Extend parse_end native protocol failure ({code})")
+        raise NativeExtendError(f"Extend {what} native protocol failure ({code})")
     _native_calls += 1
-    return int(out.value), _END_NAMES[int(out.value)]
+    return int(out.value), names[int(out.value)]
+
+
+def parse_end(end):
+    """Normalize `end` via Rust and return `(end_code, canonical_name)`."""
+    return _parse(0, "parse_end", end, _ERR_UNKNOWN_END,
+                  "unknown end {!r}; valid: Start, End", _END_NAMES)
 
 
 def parse_style(style):
     """Normalize `style` via Rust and return `(style_code, canonical_name)`."""
-    global _native_calls
-    parse_style_fn = _bindings()[1]
-    raw = str(style).encode("utf-8")
-    _keep, ptr = _bytes_ptr(raw)
-    out = ctypes.c_uint32(0)
-    code = parse_style_fn(ptr, len(raw), ctypes.byref(out))
-    if code == _ERR_UNKNOWN_STYLE:
-        raise ValueError(f"unknown Extend type {style!r}; valid: Natural, Line, Arc, Smooth")
-    if code != _OK:
-        raise NativeExtendError(f"Extend parse_style native protocol failure ({code})")
-    _native_calls += 1
-    return int(out.value), _STYLE_NAMES[int(out.value)]
+    return _parse(1, "parse_style", style, _ERR_UNKNOWN_STYLE,
+                  "unknown Extend type {!r}; valid: Natural, Line, Arc, Smooth", _STYLE_NAMES)
 
 
 def parse_join(join):
     """Normalize `join` via Rust and return `(join_code, canonical_name)`."""
-    global _native_calls
-    parse_join_fn = _bindings()[2]
-    raw = str(join).encode("utf-8")
-    _keep, ptr = _bytes_ptr(raw)
-    out = ctypes.c_uint32(0)
-    code = parse_join_fn(ptr, len(raw), ctypes.byref(out))
-    if code == _ERR_UNKNOWN_JOIN:
-        raise ValueError(f"unknown Extend Join {join!r}; valid: Merge, Yes, No")
-    if code != _OK:
-        raise NativeExtendError(f"Extend parse_join native protocol failure ({code})")
-    _native_calls += 1
-    return int(out.value), _JOIN_NAMES[int(out.value)]
+    return _parse(2, "parse_join", join, _ERR_UNKNOWN_JOIN,
+                  "unknown Extend Join {!r}; valid: Merge, Yes, No", _JOIN_NAMES)
 
 
 def natural_style(end_seg_kind):
@@ -538,8 +389,7 @@ def plan(
 
     if end_point is not None and end_tangent is not None:
         has_tan = 1
-        pt_arr = (ctypes.c_double * 3)(float(end_point[0]), float(end_point[1]), float(end_point[2]))
-        tan_arr = (ctypes.c_double * 3)(float(end_tangent[0]), float(end_tangent[1]), float(end_tangent[2]))
+        pt_arr, tan_arr = _vec3(end_point), _vec3(end_tangent)
     else:
         has_tan = 0
         pt_arr = ctypes.cast(0, _DP)
@@ -564,29 +414,10 @@ def plan(
 
     def _call(buf_ptr, buf_cap):
         return plan_fn(
-            int(end_code),
-            int(style_code),
-            int(join_code),
-            float(length),
-            1 if is_closed else 0,
-            int(end_seg_kind),
-            has_poly,
-            poly_ptr,
-            poly_count,
-            has_tan,
-            pt_arr,
-            tan_arr,
-            has_whole_arc,
-            has_end_arc,
-            arc_r,
-            arc_a0,
-            arc_a1,
-            ctypes.byref(out_action),
-            ctypes.byref(out_join),
-            buf_ptr,
-            buf_cap,
-            ctypes.byref(out_needed),
-            out_arc_dom,
+            int(end_code), int(style_code), int(join_code), float(length), 1 if is_closed else 0,
+            int(end_seg_kind), has_poly, poly_ptr, poly_count, has_tan, pt_arr, tan_arr,
+            has_whole_arc, has_end_arc, arc_r, arc_a0, arc_a1, ctypes.byref(out_action),
+            ctypes.byref(out_join), buf_ptr, buf_cap, ctypes.byref(out_needed), out_arc_dom,
             ctypes.byref(out_keep_end),
         )
 
@@ -598,14 +429,8 @@ def plan(
         code = _call(out_ptr, cap)
 
     if code != _OK:
-        _raise_plan_error(
-            code,
-            end_name=end_name,
-            style_raw=style_raw,
-            join_raw=join_raw,
-            length=length,
-            arc_info=arc_info,
-        )
+        _raise_plan_error(code, end_name=end_name, style_raw=style_raw, join_raw=join_raw,
+                          length=length, arc_info=arc_info)
 
     needed = int(out_needed.value)
     points = [
@@ -626,11 +451,8 @@ def check_orient(keep_pt, orig_pt, rev_pt, tol, what, keep_label):
     """Verify arc orientation via Rust; returns True if curve must be reversed."""
     global _native_calls
     orient_fn = _bindings()[5]
-    k_arr = (ctypes.c_double * 3)(float(keep_pt[0]), float(keep_pt[1]), float(keep_pt[2]))
-    o_arr = (ctypes.c_double * 3)(float(orig_pt[0]), float(orig_pt[1]), float(orig_pt[2]))
-    r_arr = (ctypes.c_double * 3)(float(rev_pt[0]), float(rev_pt[1]), float(rev_pt[2]))
     out_rev = ctypes.c_ubyte(0)
-    code = orient_fn(k_arr, o_arr, r_arr, float(tol), ctypes.byref(out_rev))
+    code = orient_fn(_vec3(keep_pt), _vec3(orig_pt), _vec3(rev_pt), float(tol), ctypes.byref(out_rev))
     if code == _ERR_ORIENT_MISMATCH:
         d = math.dist(rev_pt, keep_pt)
         raise ValueError(
@@ -647,8 +469,7 @@ def check_orient(keep_pt, orig_pt, rev_pt, tol, what, keep_label):
 
 
 def _reset_for_tests():
-    global _cache, _native_calls
-    with _lock:
-        _cache = None
-        _native_calls = 0
-    _binding.cache_clear()
+    global _native_calls
+    _curve.reset()
+    _extend.reset()
+    _native_calls = 0

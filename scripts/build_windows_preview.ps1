@@ -1001,33 +1001,12 @@ $SourceToolsTarget = Join-Path $NarwhalSource "native\source_tools\target\transp
 Run-Native $Cmd @("/d", "/c", $CargoWrapper, "build", "--release", "--locked", "--jobs", "$Jobs",
     "--manifest-path", $SourceToolsManifest, "--target", "x86_64-pc-windows-msvc",
     "--target-dir", $SourceToolsTarget) "build source-bound Rust packaging driver" $NarwhalSource
+# Windows release identity, source receipts and observer staging run in this Rust driver.
+$SourceToolsExe = Join-Path $SourceToolsTarget "x86_64-pc-windows-msvc\release\narwhal-source-tools.exe"
 $AutomationManifest = Join-Path $NarwhalSource "native\automation_core\Cargo.toml"
 Run-Native $Cmd @("/d", "/c", $CargoWrapper, "build", "--release", "--locked", "--lib", "--manifest-path", $AutomationManifest, "--target", "x86_64-pc-windows-msvc") "build in-app automation ABI with pinned Rust MSVC" $NarwhalSource
 $ApplicationInputsPath = Join-Path $Workspace "application-core-inputs.json"
-$ApplicationInputsDriver = Join-Path $Workspace "application_core_inputs.py"
-@'
-# Build/source inventory orchestration only, not application logic.
-import json
-from pathlib import Path
-import sys
-source, mode, snapshot = Path(sys.argv[1]), sys.argv[2], Path(sys.argv[3])
-sys.path.insert(0, str(source / "scripts"))
-from build_linux_native import inventory, digest
-inputs = inventory(source, "application_core")
-if mode == "before":
-    snapshot.write_text(json.dumps(inputs, sort_keys=True))
-elif mode == "after":
-    if json.loads(snapshot.read_text()) != inputs:
-        raise SystemExit("application-core source changed during build")
-    from verify_windows_release import verify_application_core_identity
-    library = Path(sys.argv[4])
-    verify_application_core_identity(library)
-    library.with_name("application-core-source.json").write_text(json.dumps(
-        {"inputs": inputs, "sha256": digest(library), "abi": 1, "history_abi": 1}, sort_keys=True))
-else:
-    raise SystemExit("unknown application-core inventory mode")
-'@ | Set-Content -LiteralPath $ApplicationInputsDriver -Encoding UTF8
-Run-Native $Python @('-B', $ApplicationInputsDriver, $NarwhalSource, 'before', $ApplicationInputsPath) 'record application-core source inventory'
+Run-Native $SourceToolsExe @('windows-release', 'app-core-inputs', $NarwhalSource, 'before', $ApplicationInputsPath) 'record application-core source inventory'
 $UiInputsPath = Join-Path $Workspace "ui-core-inputs.json"
 $UiInputsDriver = Join-Path $Workspace "ui_core_inputs.py"
 @'
@@ -1038,7 +1017,6 @@ import sys
 source, mode, snapshot = Path(sys.argv[1]), sys.argv[2], Path(sys.argv[3])
 sys.path.insert(0, str(source / "scripts"))
 from build_linux_native import inventory, digest, UI_CORE_SOURCE, probe_ui_core, verify_ui_core_source
-from verify_windows_release import verify_ui_core_identity
 inputs = inventory(source, "ui_core")
 if mode == "before":
     snapshot.write_text(json.dumps(inputs, sort_keys=True))
@@ -1046,7 +1024,6 @@ elif mode == "after":
     if json.loads(snapshot.read_text()) != inputs:
         raise SystemExit("ui-core source changed during build")
     library = Path(sys.argv[4])
-    verify_ui_core_identity(library)
     probe_ui_core(library)
     library.with_name(UI_CORE_SOURCE).write_text(json.dumps(
         {"inputs": inputs, "sha256": digest(library)}, sort_keys=True))
@@ -1101,10 +1078,11 @@ foreach ($Component in @(
     Copy-Item -LiteralPath $Built -Destination (Join-Path $NativeComponentDirectory $Component[1])
 }
 $UiCoreTarget = Join-Path $NativeComponentDirectory "narwhal_ui_core.dll"
+Run-Native $SourceToolsExe @('windows-release', 'identity', 'ui-core', $UiCoreTarget) 'verify ui-core static editor/popup ABI exports'
 Run-Native $Python @('-B', $UiInputsDriver, $NarwhalSource, 'after', $UiInputsPath, $UiCoreTarget) 'verify ui-core source and editor/popup ABI inventory'
 Copy-Item -LiteralPath $UiCoreTarget -Destination (Join-Path $AdjacentNativeDirectory "narwhal_ui_core.dll")
 $ApplicationCoreTarget = Join-Path $NativeComponentDirectory "narwhal_application_core.dll"
-Run-Native $Python @('-B', $ApplicationInputsDriver, $NarwhalSource, 'after', $ApplicationInputsPath, $ApplicationCoreTarget) 'verify application-core source and ABI inventory'
+Run-Native $SourceToolsExe @('windows-release', 'app-core-inputs', $NarwhalSource, 'after', $ApplicationInputsPath, $ApplicationCoreTarget) 'verify application-core source and ABI inventory'
 Copy-Item -LiteralPath $ApplicationCoreTarget -Destination (Join-Path $AdjacentNativeDirectory "narwhal_application_core.dll")
 Copy-Item -LiteralPath (Join-Path $NarwhalSource "native\application_core\OPENNURBS_LICENSE") -Destination (Join-Path $ApplicationDirectory "licenses\application_core-OPENNURBS.txt")
 $AutomationSource = Join-Path $NarwhalSource "native\automation_core\target\x86_64-pc-windows-msvc\release\narwhal_automation.dll"
@@ -1118,16 +1096,7 @@ $PlatformCoreTarget = Join-Path $AdjacentNativeDirectory "narwhal_platform_core.
 Copy-Item -LiteralPath $DocumentCoreSource -Destination $DocumentCoreTarget
 Copy-Item -LiteralPath $SupervisorSource -Destination $SupervisorTarget
 Copy-Item -LiteralPath $PureCoreSource -Destination $PureCoreTarget
-$PureParserProbe = Join-Path $Workspace "verify_pure_core_parser.py"
-@'
-# Packaging C ABI verification only; parsing remains native-owned.
-from pathlib import Path
-import sys
-sys.path.insert(0, str(Path(sys.argv[1]) / "scripts"))
-from verify_windows_release import pure_core_record
-print(pure_core_record(Path(sys.argv[2])))
-'@ | Set-Content -LiteralPath $PureParserProbe -Encoding UTF8
-Run-Native $Python @('-I', '-B', $PureParserProbe, $NarwhalSource, $PureCoreTarget) 'verify built pure-core parser ABI2 and semantics'
+Run-Native $SourceToolsExe @('windows-release', 'identity', 'pure-core', $PureCoreTarget) 'verify built pure-core parser ABI2 and semantics'
 Copy-Item -LiteralPath $SelectionCoreSource -Destination $SelectionCoreTarget
 Copy-Item -LiteralPath $PlatformCoreSource -Destination $PlatformCoreTarget
 $DocumentVersion = @(Capture-Native $DocumentCoreTarget @("--version") "verify native document-core protocol")
@@ -1177,7 +1146,7 @@ Copy-Item -LiteralPath $GeometryCoreSource -Destination $GeometryCoreTarget
 
 # Document observer: qualified here against the exact application core built above, because
 # Windows cargo output is not byte-reproducible. The package copy exists only for the packaged
-# Save/Open round trip and is removed afterwards so assemble_windows_release.py can stage the
+# Save/Open round trip and is removed afterwards so the Rust windows-release assembler can stage the
 # returned pair itself (stage() refuses an existing destination).
 if (-not $ObserverSdist) { $ObserverSdist = Join-Path $Workspace "inputs\rhino3dm-8.35.0.tar.gz" }
 $ObserverSdist = [IO.Path]::GetFullPath($ObserverSdist)
@@ -1286,17 +1255,8 @@ if (Test-Path -LiteralPath $PackagedObserverDirectory) {
     Log "Removing document observer package folder left by an earlier attempt in this run"
     Remove-Item -LiteralPath $PackagedObserverDirectory -Recurse -Force
 }
-$ObserverStageDriver = Join-Path $Workspace "stage_document_observer_package.py"
-@'
-# Packaging orchestration only; the observer pair was qualified by native/document_observer/qualify.py.
-from pathlib import Path
-import sys
-sys.path.insert(0, str(Path(sys.argv[1]) / "scripts"))
-from stage_document_observer import stage
-source, native, app, observer, core = (Path(item) for item in sys.argv[1:6])
-print(stage(source, native, app, "windows-x86_64", observer_directory=observer, core_path=core))
-'@ | Set-Content -LiteralPath $ObserverStageDriver -Encoding UTF8
-Run-Native $Python @('-B', $ObserverStageDriver, $NarwhalSource, $NativeComponentDirectory, $ApplicationDirectory,
+# The observer pair was qualified by native/document_observer/qualify.py; Rust stages it.
+Run-Native $SourceToolsExe @('windows-release', 'stage-observer', $NarwhalSource, $NativeComponentDirectory, $ApplicationDirectory,
     $ObserverStageInput, $ApplicationCoreTarget) "stage qualified document observer into the packaged application"
 
 $ObserverReturnDirectory = Join-Path $ReturnDirectory "Narwhal_3D-$Version-Windows-x86_64-document-observer"
@@ -1353,7 +1313,7 @@ Run-Native (Join-Path $RuntimeDirectory 'blender.exe') @(
     '-b', '--factory-startup', '--python-exit-code', '1', '--python', $RuntimeApiProbe
 ) 'verify packaged native UI APIs'
 Run-Native $RuntimePythonPath @('-I', '-B', $UiInputsDriver, $NarwhalSource, 'verify', $UiInputsPath, $UiCoreTarget) 'verify packaged ui-core editor State88 and popup ABI'
-Run-Native $RuntimePythonPath @('-I', '-B', $PureParserProbe, $NarwhalSource, $PureCoreTarget) 'verify packaged pure-core parser ABI2 and semantics'
+Run-Native $SourceToolsExe @('windows-release', 'identity', 'pure-core', $PureCoreTarget) 'verify packaged pure-core parser ABI2 and semantics'
 $NativeProbePath = Join-Path $Workspace "verify_packaged_native_cores.py"
 @'
 from __future__ import annotations
@@ -1411,12 +1371,12 @@ if application.nc_abi_version() != 1:
 for symbol in ("nc_session_count", "nc_session_create", "nc_session_destroy",
                "nc_session_feed", "nc_session_resolve", "nc_session_claim",
                "nc_session_effect_names", "nc_session_effect_points",
-               "nc_session_polygon_state", "nc_session_set_cylinder_sticky",
-               "nc_session_preview_points",
+               "nc_session_polygon_state", "nc_session_line_state", "nc_session_set_cylinder_sticky",
+               "nc_session_preview_points", "nc_session_rectangle_state",
                "nc_catalog_configure", "nc_catalog_count", "nc_catalog_entry",
                "nc_catalog_resolve", "nc_catalog_alias",
                "nc_controller_begin", "nc_controller_report",
-               "nc_selection_compute", "nc_selection_report"):
+               "nc_selection_compute", "nc_selection_report", "nc_mode_plan", "nc_planarsrf_plan"):
     getattr(application, symbol)
 if (native / "narwhal_application_core.dll").read_bytes() != (app / "runtime/windows-x86_64/bin/narwhal_application_core.dll").read_bytes():
     raise SystemExit("application-core runtime/adjacent copies differ")
@@ -1474,24 +1434,7 @@ Run-Native (Join-Path $RuntimeDirectory "blender.exe") @(
     "-b", "--factory-startup", "--python-exit-code", "1", "--python",
     $NativeProbePath, "--", $ApplicationDirectory) "verify adjacent native DLL discovery and Grid Snap ABI without shell hacks"
 
-$PlatformPeProbePath = Join-Path $Workspace "verify_packaged_platform_pe.py"
-@'
-from __future__ import annotations
-import json
-from pathlib import Path
-import sys
-
-source = Path(sys.argv[1]).resolve()
-sys.path.insert(0, str(source / "scripts"))
-import verify_windows_release
-identity = verify_windows_release.verify_platform_core_identity(Path(sys.argv[2]))
-print(json.dumps({
-    "machine": identity["machine"],
-    "exports": list(identity["exports"]),
-    "dependencies": list(identity["dependencies"]),
-}, sort_keys=True))
-'@ | Set-Content -LiteralPath $PlatformPeProbePath -Encoding UTF8
-Run-Native $RuntimePythonPath @("-I", $PlatformPeProbePath, $NarwhalSource, $PlatformCoreTarget) "verify platform-core PE ABI and native dialog imports"
+Run-Native $SourceToolsExe @("windows-release", "identity", "platform-core", $PlatformCoreTarget) "verify platform-core PE ABI and native dialog imports"
 
 Run-Native (Join-Path $RuntimeDirectory "blender.exe") @(
     "-b", "--factory-startup", "--python-exit-code", "1", "--python",

@@ -99,27 +99,9 @@ def match_commands(prefix: str, names):
     purpose -- fuzzy_matches() builds the fuzzy-ON behaviour on top of it, using
     this as its first (exact-prefix) list.
     """
-    if not prefix:
-        return []
-    names = tuple(names)
-    try:
-        from . import native_command_search
-        native = native_command_search.prefix_matches(prefix, names)
-        if native is not None:
-            return native
-    except Exception:  # noqa: BLE001 -- typing must retain the pure path
-        pass
-    low = prefix.lower()
-    hits = [n for n in names if n.lower().startswith(low)]
+    from . import native_command_search
 
-    def rank(name: str):
-        if name.lower() == low:
-            return (0, name.lower())
-        if name.startswith(prefix):
-            return (1, name.lower())
-        return (2, name.lower())
-
-    return sorted(hits, key=rank)
+    return native_command_search.prefix_matches(prefix, names)
 
 
 # ---------------------------------------------------------------------------
@@ -143,59 +125,12 @@ def match_commands(prefix: str, names):
 # The help does NOT define "how closely they match", nor "most used" without
 # usage data. Both are therefore OURS, each kept in one place so it can be
 # swapped out when real usage data exists:
-#   * _fuzzy_score    -- the closeness metric (OURS).
-#   * _fuzzy_tiebreak -- the tie-break: most-used first when usage is given,
-#                        else shorter name then alphabetical (OURS).
+#   * the closeness metric: earliest first match, then shortest span (OURS).
+#   * the tie-break: most-used first when usage is given, else shorter name
+#     (code points) then alphabetical (OURS).
+# Both live only in native/pure_core/src/command_search.rs; the Python twin is
+# retired (ledger: command-search-matching).
 # ---------------------------------------------------------------------------
-
-def _fuzzy_positions(typed_low, name_low):
-    """Greedy left-to-right subsequence match positions, or ``None``.
-
-    Returns the index in ``name_low`` of each character of ``typed_low`` matched
-    in order, or ``None`` if ``typed_low`` is not a subsequence of ``name_low``.
-    'crv' in 'curve' -> [0, 2, 3]; 'xyz' in 'curve' -> None.
-    """
-    positions = []
-    start = 0
-    for c in typed_low:
-        idx = name_low.find(c, start)
-        if idx < 0:
-            return None
-        positions.append(idx)
-        start = idx + 1
-    return positions
-
-
-def _fuzzy_score(typed_low, name_low):
-    """Closeness of a fuzzy (subsequence) match; **OURS**, smaller is closer.
-
-    Not defined by the reference CAD application ("sorted by how closely they match" -- no algorithm
-    given), so this is our metric, deliberately isolated in one function. A match
-    is "closer" when it starts nearer the front of the name and spans fewer
-    characters (fewer gaps between the typed letters). Returns ``None`` when
-    ``typed_low`` is not a subsequence of ``name_low``.
-    """
-    positions = _fuzzy_positions(typed_low, name_low)
-    if positions is None:
-        return None
-    first = positions[0]
-    span = positions[-1] - positions[0] + 1
-    return (first, span)
-
-
-def _fuzzy_tiebreak(name, usage):
-    """Tie-break key for equally-close matches; **OURS**.
-
-    When ``usage`` (a name -> count mapping) is given, the most-used command
-    wins -- the reference CAD application's "suggests the most used candidate", the only part of it we
-    can honour, and only when the caller has usage data. When ``usage`` is
-    ``None`` we have no usage data, so we fall back to **shorter name, then
-    alphabetical** -- which is why 'LI' prefers 'Line' over 'LimitReferenceModel'
-    among fuzzy matches. Both halves are OURS; neither is claimed as the reference CAD application's.
-    """
-    used = usage.get(name, 0) if usage else 0
-    return (-used, len(name), name.lower())
-
 
 def fuzzy_matches(typed: str, names, usage=None):
     """the reference CAD application's two fuzzy lists as a pair ``(exact_prefix, inexact)``.
@@ -203,32 +138,12 @@ def fuzzy_matches(typed: str, names, usage=None):
     ``exact_prefix`` is exactly what match_commands returns -- the names that
     start with ``typed`` (case-insensitive). ``inexact`` is every OTHER name that
     fuzzy-matches (``typed``'s letters appear in order in the name), sorted by
-    closeness (_fuzzy_score) then _fuzzy_tiebreak. A name in the first list never
+    closeness then the usage/length/alphabetical tie-break (both OURS, in Rust). A name in the first list never
     appears in the second. Empty ``typed`` -> ``([], [])``.
     """
-    if not typed:
-        return ([], [])
-    names = tuple(names)
-    try:
-        from . import native_command_search
-        native = native_command_search.fuzzy_matches(typed, names, usage)
-        if native is not None:
-            return native
-    except Exception:  # noqa: BLE001 -- completion retains the pure path
-        pass
-    exact_prefix = match_commands(typed, names)
-    already = set(exact_prefix)
-    low = typed.lower()
-    scored = []
-    for n in names:
-        if n in already:
-            continue
-        score = _fuzzy_score(low, n.lower())
-        if score is not None:
-            scored.append((score, _fuzzy_tiebreak(n, usage), n))
-    scored.sort(key=lambda t: (t[0], t[1]))
-    inexact = [n for _score, _tie, n in scored]
-    return (exact_prefix, inexact)
+    from . import native_command_search
+
+    return native_command_search.fuzzy_matches(typed, names, usage)
 
 
 def completion_lists(typed: str, names, usage=None):
