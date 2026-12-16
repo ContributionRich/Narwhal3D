@@ -14418,8 +14418,7 @@ class ExtendCmd(Command):
              original curve." Smooth: "Makes a smooth curve extension curvature
              continuous with the original curve.")
 
-    **Scope this implementation: the typed-LENGTH form, Type = Natural | Line |
-    Arc.** The kernel half is exact (`narwhal3d/extend.py`): a line
+    **Scope: Type = Natural | Line | Arc.** The kernel half is exact (`narwhal3d/extend.py`): a line
     extending a line MERGES to one longer line, and a same-radius arc extending
     an arc MERGES to one wider arc on the same circle -- exactly as Where the extension is a different kind of geometry (a tangent line off a
     free-form curve) it is JOINED as a PolyCurve segment, which is the
@@ -14435,12 +14434,8 @@ class ExtendCmd(Command):
     the kernel's other refusals: `Arc` on a non-arc end, a closed curve, and a
     non-positive length.
 
-    **The `end` is fixed at the curve's End.** the reference CAD application picks the end you clicked
-    NEAREST ("Select a curve... near the end"); with a typed length and no
-    click there is no click to resolve, so this defaults to the End. The
-    near-end (Start) selection and the boundary-object form ("Select a boundary
-    object") are OUTSTANDING -- the latter needs curve/curve intersection
-    against the boundary and is a separate task. `Type=Arc`'s `Center` / `ToPoint`
+    **The end nearest the pick is extended**, to a boundary object, by a typed length, or
+    to a picked end (dynamic, #457). `Type=Arc`'s `Center` / `ToPoint`
     sub-options are outstanding. `Join` supports ``Merge`` (default), ``Yes``
     (PolyCurve of untouched original plus extension), and ``No`` (original kept
     untouched, extension added as a new curve).

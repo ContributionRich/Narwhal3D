@@ -99,6 +99,19 @@ def picked_end_and_one_undo():
     print("PASS: a picked point projects onto the line; one Undo, one Redo")
 
 
+def picked_start_projects_backwards():
+    """The host's tangent at the start points into the curve; Rust must turn it around."""
+    begin(line(), (0.5, 0.0, 0.0))
+    ui._feed_constrained_point(app, (-4.0, 3.0, 0.0))
+    start, end = finished("picked start")
+    assert near(start, (-4, 0, 0)) and near(end, (10, 0, 0)), (start, end)
+    begin(arc(), XZ_ARC[0])
+    ui._feed_constrained_point(app, (1.0, 9.0, -20.0))
+    start, end = finished("picked arc start")
+    assert near(start, (1.0, 2.0, -2.0)) and near(end, XZ_ARC[2]), (start, end)
+    print("PASS: a pick past the start extends the start, on a line and on an arc")
+
+
 def typed_length_at_the_picked_start():
     begin(line(), (0.5, 0.0, 0.0))
     app.feed_line("2.5")
@@ -157,6 +170,7 @@ def live_preview_matches_the_result():
 
 
 picked_end_and_one_undo()
+picked_start_projects_backwards()
 typed_length_at_the_picked_start()
 arc_keeps_its_circle_and_saves()
 refusals_and_cancel_change_nothing()
