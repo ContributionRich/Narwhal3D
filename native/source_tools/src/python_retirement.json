@@ -6417,6 +6417,41 @@
       },
       "issue": 0,
       "note": "BH-0017 parallel validation. Planning, exclusive claims, launch, outcome collection, crash propagation (same signal) and scratch removal; the per-record proofs stay with the exact kernel."
+    },
+    {
+      "id": "cap-worker-pool",
+      "python_file": "narwhal3d/cap_worker.py",
+      "symbols": [
+        "_Pool",
+        "_ServeUnsupported",
+        "ob_error",
+        "_contained",
+        "shutdown",
+        "_LOCK",
+        "_POOL",
+        "POOL_DECLINE",
+        "MAX_REQUESTS"
+      ],
+      "bytes": 5224,
+      "native_adapter": null,
+      "native_replacement": "native/application_core/src/worker_lease.rs via narwhal_admission_json (run_leased, lease_process)",
+      "status": "retired",
+      "reachable": "none: cap_worker.submit runs only the leased supervisor; a supervisor without --serve, or an application core without narwhal_admission_json, is a named KernelError/SessionUnavailable, and the one-process-per-Cap substitute is deleted",
+      "evidence": {
+        "tests": [
+          "native/application_core/src/worker_lease.rs::tests",
+          "spike/test_cap_surfaces.py",
+          "spike/test_native_recipe_replay.py"
+        ],
+        "mutants": [
+          "worker_lease.rs a refused or recycled worker is kept; another containment reuses the lease: RED",
+          "worker_lease.rs deadline, memory limit or environment not passed: the_containment_is_passed_exactly RED",
+          "worker_lease.rs timeout unnamed, refusal or missing verdict accepted, supervisor stderr lost: RED",
+          "worker_lease.rs lease not revoked when dropped, or a request line that could smuggle a second request: RED"
+        ]
+      },
+      "issue": 0,
+      "note": "BH-0016. Containment itself stays in native/converter_supervisor. Python keeps writing the request files and decoding the freshly emitted result through OCP."
     }
   ]
 }

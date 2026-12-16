@@ -10,6 +10,7 @@ use crate::{
     MAX_OUTPUT_CAPACITY, MIN_OUTPUT_CAPACITY, contain, error,
     runtime_images::{self, Failure, Images},
     validation_shards::{self, Shards},
+    worker_lease::{self, Contained},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -444,6 +445,12 @@ enum Request {
         object_id: String,
     },
     CloseShards {},
+    /// Run one request directory in the leased exact-Cap worker: null, or the refusal.
+    RunLeased {
+        contained: Contained,
+        request: String,
+    },
+    LeaseProcess {},
 }
 
 fn run(state: &mut State, request: Request) -> Result<Value, Failure> {
@@ -561,6 +568,9 @@ fn run(state: &mut State, request: Request) -> Result<Value, Failure> {
             state.shards = None;
             Value::Null
         }
+        Request::RunLeased { .. } | Request::LeaseProcess {} => {
+            unreachable!("leases are dispatched without the receipts lock")
+        }
     })
 }
 
@@ -573,10 +583,18 @@ fn dispatch(input: &[u8], state: &Mutex<State>) -> Vec<u8> {
     let Ok(request) = serde_json::from_slice::<Request>(input) else {
         return error("invalid_request");
     };
-    let Ok(mut state) = state.lock() else {
-        return error("poisoned");
+    let outcome = match request {
+        // Never under the receipts lock: a contained request may take its whole deadline.
+        Request::RunLeased { contained, request } => {
+            Ok(json!(worker_lease::request(&contained, &request).err()))
+        }
+        Request::LeaseProcess {} => Ok(json!(worker_lease::process())),
+        request => match state.lock() {
+            Ok(mut state) => run(&mut state, request),
+            Err(_) => return error("poisoned"),
+        },
     };
-    let (code, detail) = match run(&mut state, request) {
+    let (code, detail) = match outcome {
         Ok(value) => {
             return serde_json::to_vec(&Success {
                 status: "ok",
