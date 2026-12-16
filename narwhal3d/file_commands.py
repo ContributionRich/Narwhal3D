@@ -16,6 +16,9 @@ import os
 from . import commands
 from . import filedialog
 
+_SAVE_QUESTION = {"buttons": ("Save", "Don't Save"),
+                  "detail": "Your changes will be lost if you don't save them."}
+
 TEXT = commands.TEXT
 EXT = ".narwhal"
 INTERCHANGE_EXT = ".3dm"
@@ -180,6 +183,11 @@ def background_load(path, apply, *, strict=True, done=None):
     return _load_host.request(path,apply,strict,done)
 
 
+def loading():
+    """True while a background Open may be reading its source file."""
+    return _load_host is not None and _load_host.polling
+
+
 def stop_background_loads():
     if _load_host is not None:
         _load_host.close()
@@ -217,7 +225,7 @@ def write_document(path, background=False):
     when the save finishes. Otherwise -- and always for New/Open/Exit's "Save changes?"
     -- the save completes before this returns, after any background save has finished.
     """
-    from . import save_queue
+    from . import file_preview, save_queue
     app = _app()
     if _export_route(path):
         import tempfile
@@ -227,9 +235,10 @@ def write_document(path, background=False):
             fd, temporary = tempfile.mkstemp(prefix='.narwhal-interchange-', suffix='.3dm',
                                              dir=os.path.dirname(target))
             os.close(fd)
-            if not app.model.save(temporary) or os.path.getsize(temporary) == 0:
+            if not app.model.save(temporary, preview=False) or os.path.getsize(temporary) == 0:
                 raise OSError('the document writer reported failure')
             os.replace(temporary, target)
+            file_preview.after_save(target, app.model)
         except Exception as exc:  # File/adapter boundary; the previous destination remains intact.
             return False, f"could not save {target}: {exc}"
         finally:
@@ -333,7 +342,7 @@ class _FileCommand(commands.Command):
             return None
         status, answer = filedialog.ask_yes_no_cancel(
             "Narwhal 3D", f"Save changes to {app.doc_title()}?",
-            replay=lambda: app.start_command(self.name, rest))
+            replay=lambda: app.start_command(self.name, rest), **_SAVE_QUESTION)
         if status == filedialog.PENDING:
             return f"{verb}: answer the Save changes question", True
         if status == filedialog.UNAVAILABLE:
@@ -472,8 +481,8 @@ class IncrementalSaveCmd(_FileCommand):
             )
             os.close(fd)
             if is_3dm:
-                # Preview embeds inside the .3dm bytes; defer shadow capture until `published` exists.
-                ok = app.model.save(temporary, shadow=False)
+                # Preview and shadow capture both wait until `published` exists.
+                ok = app.model.save(temporary, shadow=False, preview=False)
             else:
                 ok = narwhal_document.save_model(app.model, temporary)
             if not ok or not os.path.exists(temporary) or os.path.getsize(temporary) == 0:
@@ -485,6 +494,7 @@ class IncrementalSaveCmd(_FileCommand):
             if temporary and os.path.exists(temporary):
                 os.unlink(temporary)
         if is_3dm:
+            app.model._attach_preview(published)
             app.model._mirror_shadow(published, 8)
         return f"IncrementalSave: saved copy {published} -- the current model is unchanged", True
 
@@ -712,7 +722,8 @@ def _exit_tick():
             _exit_phase = action
         if action == 'declined':
             status, answer = filedialog.ask_yes_no_cancel(
-                "Narwhal 3D", f"Save changes to {app.doc_title()}?", replay=_exit_tick)
+                "Narwhal 3D", f"Save changes to {app.doc_title()}?", replay=_exit_tick,
+                **_SAVE_QUESTION)
             if status == filedialog.PENDING:     # the popup is up; Exit keeps polling
                 return save_queue.POLL_INTERVAL
             if status != filedialog.OK or answer not in ('yes', 'no'):

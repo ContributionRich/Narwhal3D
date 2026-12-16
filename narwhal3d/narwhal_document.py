@@ -382,10 +382,11 @@ class StagedSave:
             pass
 
 
-def _stage(model, target: str | os.PathLike) -> StagedSave:
+def _stage(model, target: str | os.PathLike, *, preview=True) -> StagedSave:
     """The main-thread half of a save: serialize every master, document.3dm and the
     manifest into a private directory. May rebase a recipe-less master's recipe (as
-    Save always has); never validates (the slow part)."""
+    Save always has); never validates (the slow part). ``preview=False``: the caller
+    previews the finished file (`file_preview.schedule`)."""
     target = os.path.abspath(os.fspath(target))
     folder = os.path.dirname(target)
     if not os.path.isdir(folder):
@@ -492,7 +493,8 @@ def _stage(model, target: str | os.PathLike) -> StagedSave:
                 if not model.file.Write(str(document_path), 8):
                     raise NarwhalDocumentError("the metadata document writer failed")
             # Display-only preview for file managers and Recent; never fails the save.
-            file_preview.attach(document_path, model)
+            if preview:
+                file_preview.attach(document_path, model)
         finally:
             for geometry, old in recipe_restore:
                 try:
@@ -624,7 +626,7 @@ def _validate_in_worker(root: Path, count: int, *, reuse_proofs=False, bounds_sc
     # default binary, so its admission identity never matched the parent's and every
     # worker-measured bounds fact was discarded.
     extra_env = {name: os.environ[name]
-                 for name in ("NARWHAL_GEOMETRY_CORE", "NARWHAL_DOCUMENT_CORE")
+                 for name in ("NARWHAL_GEOMETRY_CORE", "NARWHAL_DOCUMENT_CORE", "NARWHAL_APPLICATION_CORE")
                  if os.environ.get(name)}
     if collect_errors:
         extra_env["NARWHAL_DOCUMENT_COLLECT_ERRORS"] = "1"

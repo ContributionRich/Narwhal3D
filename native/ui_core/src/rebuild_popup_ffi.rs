@@ -45,6 +45,9 @@ pub const OP_SCROLL_FOR: u32 = 4;
 pub const OP_FIT: u32 = 5;
 pub const OP_CLASSIFY_EVENT: u32 = 6;
 pub const OP_NORMALIZE_COUNTS: u32 = 7;
+/// The in-app question dialog (`question_dialog.rs`); stateless, shares this ABI's
+/// measurement callback and JSON transport.
+pub const OP_QUESTION: u32 = 8;
 
 // Stateful handle ops (handle != 0).
 pub const OP_GET_STATE: u32 = 10;
@@ -788,6 +791,10 @@ pub unsafe extern "C" fn narwhal_ui_rebuild_popup_call(
                 let (out_n, out_p) = normalize_counts(n, p, last_set);
                 json!({"point_count": out_n, "degree": out_p})
             }
+            OP_QUESTION => match crate::question_dialog::call(obj, &mut measure) {
+                Ok(reply) => reply,
+                Err(()) => return STATUS_ERR_ARG,
+            },
             _ => return STATUS_ERR_ARG,
         };
         return write_json_output(&response, output_ptr, output_cap, required_out);

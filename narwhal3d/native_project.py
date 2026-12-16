@@ -29,7 +29,6 @@ _ERR_UNKNOWN_LAYER = 2
 _ERR_INVALID = -1
 _ERR_NO_VIEW_CAMERA = -2
 _ERR_PARALLEL_TO_PLANE = -3
-_ERR_MISS = -4
 _ERR_ZERO_NORMAL = -6
 _ERR_ZERO_DIRECTION = -7
 _ERR_PERSPECTIVE_VIEW = -8
@@ -397,78 +396,6 @@ def resolve_output_layer(mode, input_layer=None, target_layer=None, layer_names=
         )
     if code == _ERR_INVALID:
         raise ValueError(f"Project: invalid OutputLayer arguments for {mode!r}")
-    raise RuntimeError(f"{_REQUIRED_MSG}: unexpected status {code}")
-
-
-def project_points_onto_nurbs_surface(
-    degree_u,
-    degree_v,
-    cv_u,
-    cv_v,
-    knots_u,
-    knots_v,
-    srf_cvs,
-    points,
-    direction,
-    tolerance,
-):
-    """Project 3D points along `direction` onto an exact rational NURBS surface.
-
-    `srf_cvs` is a flat sequence of `cv_u * cv_v * 4` unweighted `(x, y, z, w)`
-    floats in row-major `(i * cv_v + j)` order. `points` is a sequence of
-    `(x, y, z)` triples.
-
-    Returns a list of projected `(x, y, z)` tuples. Raises ``ValueError`` if
-    any point misses the target surface or inputs are invalid.
-    """
-    global _native_calls
-    pts_list = list(points)
-    if not pts_list:
-        raise ValueError("Project: no points to project onto surface")
-    ku_arr = (ctypes.c_double * len(knots_u))(*[float(k) for k in knots_u])
-    kv_arr = (ctypes.c_double * len(knots_v))(*[float(k) for k in knots_v])
-    scvs_arr = (ctypes.c_double * len(srf_cvs))(*[float(c) for c in srf_cvs])
-    pts_flat = []
-    for p in pts_list:
-        pts_flat.extend((float(p[0]), float(p[1]), float(p[2])))
-    pts_arr = (ctypes.c_double * len(pts_flat))(*pts_flat)
-    dir_arr = (ctypes.c_double * 3)(float(direction[0]), float(direction[1]), float(direction[2]))
-    out_arr = (ctypes.c_double * len(pts_flat))()
-    miss_idx = ctypes.c_size_t(0)
-
-    fn_srf = _bindings()[3]
-    code = fn_srf(
-        int(degree_u),
-        int(degree_v),
-        int(cv_u),
-        int(cv_v),
-        ku_arr,
-        len(ku_arr),
-        kv_arr,
-        len(kv_arr),
-        scvs_arr,
-        len(scvs_arr),
-        pts_arr,
-        len(pts_list),
-        dir_arr,
-        float(tolerance),
-        out_arr,
-        len(out_arr),
-        ctypes.byref(miss_idx),
-    )
-    _native_calls += 1
-    if code == _OK:
-        return [
-            (float(out_arr[3 * i]), float(out_arr[3 * i + 1]), float(out_arr[3 * i + 2]))
-            for i in range(len(pts_list))
-        ]
-    if code == _ERR_MISS:
-        raise ValueError(
-            f"Project: Loose projection missed the target surface at control point "
-            f"{int(miss_idx.value)} along the projection direction"
-        )
-    if code == _ERR_INVALID:
-        raise ValueError("Project: invalid NURBS surface or projection inputs")
     raise RuntimeError(f"{_REQUIRED_MSG}: unexpected status {code}")
 
 

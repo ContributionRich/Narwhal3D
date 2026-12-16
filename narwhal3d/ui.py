@@ -3933,39 +3933,62 @@ class NARWHAL_OT_layer_color(bpy.types.Operator):
 
 
 class NARWHAL_OT_ask_yes_no_cancel(bpy.types.Operator):
-    """Save-changes question inside the app: Yes / No / Cancel, never a host program.
-
-    MEASURED (Blender 5.2, event simulation): an operator button drawn inside a
-    props dialog runs but leaves the dialog open, so the dialog's own buttons carry
-    the answer -- Enter / OK confirms the choice (Yes unless No is picked), Esc /
-    Cancel cancels, as the desktop question did. The answer reaches the waiting
-    command through ``filedialog.answer`` on the next timer tick."""
+    """Yes / No / Cancel question inside the app (``question_popup``), never a host
+    program. Modal, so it receives every event before the panes and the command line.
+    The answer reaches the waiting command through ``filedialog.answer`` on the next
+    timer tick."""
     bl_idname = "narwhal.ask_yes_no_cancel"
     bl_label = "Narwhal 3D"
     bl_options = {'INTERNAL'}
 
     title: bpy.props.StringProperty(options={'HIDDEN'})
     text: bpy.props.StringProperty(options={'HIDDEN'})
-    answer: bpy.props.EnumProperty(
-        items=(('yes', "Yes", "Save the changes first"),
-               ('no', "No", "Continue without saving")), default='yes')
+    yes: bpy.props.StringProperty(default="Yes", options={'HIDDEN'})
+    no: bpy.props.StringProperty(default="No", options={'HIDDEN'})
+    detail: bpy.props.StringProperty(options={'HIDDEN'})
 
     def invoke(self, context, event):
-        self.answer = 'yes'
-        return context.window_manager.invoke_props_dialog(
-            self, width=360, title=self.text, confirm_text="OK")
+        from . import question_popup
+        own = self.title != "Narwhal 3D"     # a question with its own heading
+        self._question = question_popup.Question(
+            sys.modules[__name__], (context.window.width, context.window.height),
+            self.title if own else self.text, self.text if own else self.detail,
+            (self.yes, self.no))
+        self._question.show(bpy.types.Window)
+        context.window_manager.modal_handler_add(self)
+        _redraw_window(context.window)
+        return {'RUNNING_MODAL'}
 
-    def draw(self, context):
-        self.layout.row().prop(self, "answer", expand=True)
-
-    def execute(self, context):
+    def modal(self, context, event):
         from . import filedialog
-        _answer_question(self.title, self.text, filedialog.OK, self.answer)
-        return {'FINISHED'}
+        question = self._question
+        try:
+            consumed, changed = question.feed(event)
+        except Exception as e:  # noqa: BLE001
+            print(f"[narwhal3d] question popup failed: {e!r}")
+            return self._end(context, filedialog.UNAVAILABLE, None)
+        if question.answer == 'cancel':
+            return self._end(context, filedialog.CANCEL, None)
+        if question.answer is not None:
+            return self._end(context, filedialog.OK, question.answer)
+        if changed:
+            _redraw_window(context.window)
+        return {'RUNNING_MODAL'} if consumed else {'PASS_THROUGH'}
 
     def cancel(self, context):
         from . import filedialog
-        _answer_question(self.title, self.text, filedialog.CANCEL, None)
+        self._end(context, filedialog.CANCEL, None)
+
+    def _end(self, context, status, value):
+        self._question.hide(bpy.types.Window)
+        _redraw_window(getattr(context, "window", None))
+        _answer_question(self.title, self.text, status, value)
+        return {'FINISHED'}
+
+
+def _redraw_window(window):
+    for area in (window.screen.areas if window is not None else ()):
+        area.tag_redraw()
 
 
 def _answer_question(title, text, status, value):
@@ -3979,7 +4002,7 @@ def _answer_question(title, text, status, value):
     bpy.app.timers.register(deliver, first_interval=0.0)
 
 
-def _open_question(title, text):
+def _open_question(title, text, buttons, detail):
     """``filedialog``'s in-app prompter: open the question in the main window."""
     from . import filedialog
 
@@ -3991,7 +4014,9 @@ def _open_question(title, text):
             area = next((a for a in window.screen.areas if a.type == 'VIEW_3D'),
                         window.screen.areas[0])
             with bpy.context.temp_override(window=window, area=area):
-                bpy.ops.narwhal.ask_yes_no_cancel('INVOKE_DEFAULT', title=title, text=text)
+                bpy.ops.narwhal.ask_yes_no_cancel(
+                    'INVOKE_DEFAULT', title=title, text=text, yes=buttons[0],
+                    no=buttons[1], detail=detail)
         except Exception as e:  # noqa: BLE001
             print(f"[narwhal3d] question popup failed: {e!r}")
             filedialog.answer(title, text, filedialog.UNAVAILABLE)
@@ -7539,9 +7564,10 @@ def _bug_save_document(folder, num):
     tmp = f"{target}.saving-{os.getpid()}.tmp"
     try:
         os.makedirs(os.path.dirname(target), exist_ok=True)
-        if not app_state.model.save(tmp) or not os.path.exists(tmp):
+        if not app_state.model.save(tmp, preview=False) or not os.path.exists(tmp):
             raise OSError("the 3dm writer reported failure")
         os.replace(tmp, target)
+        app_state.model._attach_preview(target)
     except Exception as e:  # noqa: BLE001
         try:
             if os.path.exists(tmp):
@@ -12698,7 +12724,8 @@ def statusbar_state():
     try:
         from . import units
         model = getattr(app_state, "model", None)
-        doc_unit = model.unit_system() if model is not None else None
+        doc_unit = (model.custom_unit_name() or model.unit_system()
+                    if model is not None else None)
         state["units"] = doc_unit or units.default_tolerances()["unit"]
     except Exception:  # noqa: BLE001
         pass
@@ -19927,6 +19954,11 @@ def _exit_handler(*_args):
     if path:
         print(f"[narwhal3d] unsaved changes kept in {path}")
     try:
+        from . import file_preview
+        file_preview.finish()          # Save then Exit still leaves the file its picture
+    except Exception as failure:  # noqa: BLE001
+        print("[narwhal3d] preview skipped at exit (" + type(failure).__name__ + ")")
+    try:
         if saves_finished:
             file_commands.end_session_if_protected(path)
     except Exception:  # noqa: BLE001
@@ -19998,6 +20030,15 @@ def _install_exit_handling():
     save_queue.install(lambda poll: bpy.app.timers.register(
         poll, first_interval=save_queue.POLL_INTERVAL, persistent=True))
     save_queue.on_change = redraw_cmdbar
+    from . import file_preview
+
+    # Their pictures are rendered afterwards, while nobody interacts.
+    file_preview.install(
+        lambda poll: bpy.app.timers.register(
+            poll, first_interval=file_preview.WAIT_S, persistent=True),
+        lambda: not (navigating() or _gumball_drag is not None
+                     or app_state.active_command is not None
+                     or bpy.app.is_job_running('RENDER')))
     wm = bpy.context.window_manager
     if hasattr(wm, "narwhal_defer_close"):
         # Opt in only after the scheduler and save coordinator are installed.

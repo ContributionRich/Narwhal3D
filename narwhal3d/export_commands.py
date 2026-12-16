@@ -83,6 +83,11 @@ def _export_3dm(model, objs, path):
     tmp = f"{path}.saving-{os.getpid()}.tmp"
     if not out.Write(tmp, 8):
         raise OSError("the 3dm writer reported failure")
+    try:
+        model.write_unit_fields(tmp)
+    except (ValueError, RuntimeError) as exc:
+        os.remove(tmp)
+        raise OSError(f"the custom unit could not be written ({exc})") from exc
     os.replace(tmp, path)
     return f"Exported {len(objs)} object(s) to {path}"
 
