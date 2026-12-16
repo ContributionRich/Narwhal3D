@@ -1,240 +1,50 @@
-"""Reuse of exact worker admission for unchanged serialized shape pairs.
+"""SDK extraction and calls for exact-admission receipts; Rust owns the receipts.
 
-These are worker-issued receipts, never file-supplied claims. The worker still parses
-the staged metadata, checks master coverage and every payload digest; only identical
-master bytes and exact proxy/recipe/summary validation inputs under the identical
-decoder `contract()` can reuse earlier work.
-
-BH-0017: receipts also persist in the app's data folder so a user's repeat Open of an
-unchanged project does not repeat ~1 minute of proofs in every new process. The store is
-bound to `contract()` (any runtime/source change empties it) and authenticated with a
-per-installation random key that never leaves that folder, so neither a project file nor
-a copied/edited store can add a receipt; a changed master or proxy has a different token
-and is fully validated. Python only because the receipts, contract and worker hand-off
-it extends live here; no geometry is computed.
-Python bridges the openNURBS serializer and supervised worker; geometry stays in OCCT.
+`native/application_core/src/admission.rs` hashes the loaded runtime, issues, stores,
+authenticates and merges receipts (BH-0017). A receipt only ever spares a repeat of proofs
+for identical master bytes and identical proxy/recipe/summary inputs under the identical
+`contract()`; every problem means full validation. Python only reads values out of
+rhino3dm/OCP objects and marshals the calls; there is no Python fallback.
 """
-from collections import OrderedDict
 from contextlib import contextmanager
+import ctypes
 import hashlib
-import hmac
 import importlib
 import json
 import os
 from pathlib import Path
 import tempfile
-import sys
 
-MAX_RECEIPTS = 256
-MAX_HINT_BYTES = 1024 * 1024
-#: Exact bounds measured while issuing a receipt (at most this many rows per token).
-MAX_FACT_ROWS = 8
 ENVIRONMENT = "NARWHAL_DOCUMENT_ADMISSION_HINTS"
+WORKER_IMAGES_ENV = "NARWHAL_DOCUMENT_RUNTIME_IMAGES"
 OUTPUT = "admission.json"
 _DIGEST_KEY = "Narwhal3D:NativeMasterSHA256"
-_receipts = OrderedDict()
-STORE = "admission-receipts.json"
-STORE_KEY = "admission-receipts.key"
-_persisted_loaded = False
 
 
-def _fact_rows(value):
-    """Shape-checked `[[wrapper, enum, size, sha256], [[x, y, z], [x, y, z]]], ...]` or ()."""
+def call(op, **fields):
+    """One native request. A missing or changed runtime file raises OSError/RuntimeError."""
+    from . import native_document_session as session
+    library = session.load_library()
     try:
-        if not isinstance(value, list) or len(value) > MAX_FACT_ROWS:
-            return ()
-        rows = []
-        for key, bounds in value:
-            if (not isinstance(key, list) or len(key) != 4 or not isinstance(key[0], str)
-                    or type(key[1]) is not int or type(key[2]) is not int
-                    or not isinstance(key[3], str) or len(key[3]) != 64
-                    or not isinstance(bounds, list) or len(bounds) != 2
-                    or any(not isinstance(point, list) or len(point) != 3
-                           or any(type(v) not in (int, float) for v in point) for point in bounds)):
-                return ()
-            rows.append([list(key), [list(point) for point in bounds]])
-        return tuple(rows)
-    except (TypeError, ValueError):
-        return ()
-
-
-def _proof(value):
-    """(bounds fact rows, recipe-identity flag) a receipt carries; empty for bare tokens."""
-    return value if isinstance(value, tuple) and len(value) == 2 else ((), False)
-
-
-def _parse_receipts(value):
-    """{token: (fact rows, identity)} from a token list or {"tokens", "facts", "identity"}.
-
-    The identity flag only lets Open TRY the recipe replay, which it still compares
-    byte for byte; it never admits geometry."""
-    facts, identity = {}, ()
-    if isinstance(value, dict):
-        facts = value.get("facts") if isinstance(value.get("facts"), dict) else {}
-        identity = value.get("identity") if isinstance(value.get("identity"), list) else ()
-        value = value.get("tokens")
-    return {token: (_fact_rows(facts.get(token)), token in identity) for token in _tokens(value)}
-
-
-def _tokens(value):
-    if not isinstance(value, list) or len(value) > MAX_RECEIPTS:
-        return ()
-    return tuple(token for token in value if isinstance(token, str) and len(token) == 64
-                 and all(c in "0123456789abcdef" for c in token))
-
-
-# Stat fields are cache guards, not part of the cross-process identity. In particular,
-# ctime and inode catch normal replacement even when size and mtime are preserved.
-_binary_hashes = OrderedDict()
-_loaded_hashes = {}
-MAX_BINARY_HASHES = 512
-
-
-def _stamp(value):
-    # Windows st_ctime is not a change time, and MEASURED (CPython 3.13, Windows 11)
-    # os.stat() and os.fstat() of the same unchanged DLL disagree on it by ~67 ms, so
-    # every packaged Save refused with "runtime binary changed". The real ChangeTime is
-    # compared separately there (`_change_time`), so Windows leaves st_ctime out.
-    ctime = None if sys.platform == "win32" else value.st_ctime_ns
-    return (value.st_dev, value.st_ino, value.st_size, value.st_mtime_ns, ctime)
-
-
-def _change_time(path):
-    # Windows st_ctime is creation time, not POSIX metadata-change time. Query the
-    # actual ChangeTime so an in-place same-size/mtime rewrite cannot hit the cache.
-    if sys.platform != "win32":
-        return None
-    import ctypes
-    from ctypes import wintypes
-    class BasicInfo(ctypes.Structure):
-        _fields_ = [(name, ctypes.c_int64) for name in
-                    ("creation", "access", "write", "change")] + [("attributes", wintypes.DWORD)]
-    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
-    create = kernel.CreateFileW
-    create.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
-                       ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
-    create.restype = wintypes.HANDLE
-    info = kernel.GetFileInformationByHandleEx
-    info.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
-    info.restype = wintypes.BOOL
-    close = kernel.CloseHandle
-    close.argtypes = [wintypes.HANDLE]
-    close.restype = wintypes.BOOL
-    handle = create(str(path), 0x80, 7, None, 3, 0, None)
-    if handle == ctypes.c_void_p(-1).value:
-        raise OSError(ctypes.get_last_error(), "cannot inspect runtime binary " + str(path))
-    try:
-        value = BasicInfo()
-        if not info(handle, 0, ctypes.byref(value), ctypes.sizeof(value)):
-            raise OSError(ctypes.get_last_error(), "cannot inspect runtime change time")
-        return value.change
-    finally:
-        close(handle)
-
-
-def _binary_identity(path):
-    path = Path(path).resolve(strict=True)
-    before = path.stat()
-    change_time = _change_time(path)
-    cache_key = (str(path), _stamp(before), change_time)
-    cached = _binary_hashes.get(cache_key)
-    if cached is not None:
-        _binary_hashes.move_to_end(cache_key)
-        return (str(path), cached)
-    from .native_document_session import runtime_file_sha256
-    with path.open("rb") as stream:
-        if _stamp(os.fstat(stream.fileno())) != _stamp(before):
-            raise RuntimeError("runtime binary changed before hashing: " + str(path))
-        result = runtime_file_sha256(stream, before.st_size)
-        if (_stamp(os.fstat(stream.fileno())) != _stamp(before)
-                or _stamp(path.stat()) != _stamp(before)
-                or _change_time(path) != change_time):
-            raise RuntimeError("runtime binary changed while hashing: " + str(path))
-    _binary_hashes[cache_key] = result
-    while len(_binary_hashes) > MAX_BINARY_HASHES:
-        _binary_hashes.popitem(last=False)
-    return (str(path), result)
-
-
-def _loaded_identity(path):
-    # Retain the first observed loaded image as well as current disk bytes. A parent
-    # retaining an old mapping must not impersonate a fresh worker after replacement.
-    current = _binary_identity(path)
-    original = _loaded_hashes.setdefault(current[0], current[1])
-    return (current[0], original, current[1])
-
-
-def _loaded_library_paths():
-    """OS loader inventory, not a search through PATH/PYTHONPATH or vendor folders."""
-    import ctypes
-    if sys.platform.startswith("linux"):
-        paths = set()
-        with open("/proc/self/maps", encoding="utf-8") as stream:
-            for line in stream:
-                fields = line.rstrip("\n").split(None, 5)
-                if len(fields) == 6 and fields[5].startswith("/"):
-                    path = fields[5]
-                    if path.endswith(" (deleted)"):
-                        # Only runtime images below are refused; unrelated deleted
-                        # mappings (e.g. Blender scratch files) do not affect identity.
-                        path = path[:-10]
-                        if _runtime_image(path):
-                            raise RuntimeError("loaded runtime library was removed: " + path)
-                    if _runtime_image(path):
-                        current = os.stat(path)
-                        # MEASURED: maps and stat device numbers differ on this
-                        # mounted filesystem for the same unchanged image. Compare
-                        # inode here; the hash cache still guards stat device too.
-                        if current.st_ino != int(fields[4]):
-                            raise RuntimeError("loaded runtime library was replaced: " + path)
-                    paths.add(path)
-        return paths
-    if sys.platform == "win32":
-        from ctypes import wintypes
-        process = ctypes.WinDLL("kernel32", use_last_error=True)
-        process.GetCurrentProcess.restype = wintypes.HANDLE
-        psapi = ctypes.WinDLL("psapi", use_last_error=True)
-        enum = psapi.EnumProcessModules
-        enum.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.HMODULE),
-                         wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)]
-        enum.restype = wintypes.BOOL
-        filename = psapi.GetModuleFileNameExW
-        filename.argtypes = [wintypes.HANDLE, wintypes.HMODULE,
-                             wintypes.LPWSTR, wintypes.DWORD]
-        filename.restype = wintypes.DWORD
-        handle = process.GetCurrentProcess()
-        capacity = 256
-        while True:
-            modules = (wintypes.HMODULE * capacity)()
-            needed = wintypes.DWORD()
-            if not enum(handle, modules, ctypes.sizeof(modules), ctypes.byref(needed)):
-                raise OSError(ctypes.get_last_error(), "cannot enumerate runtime libraries")
-            if needed.value <= ctypes.sizeof(modules):
-                break
-            capacity = needed.value // ctypes.sizeof(wintypes.HMODULE) + 1
-        paths = set()
-        for module in modules[:needed.value // ctypes.sizeof(wintypes.HMODULE)]:
-            buffer = ctypes.create_unicode_buffer(32768)
-            size = filename(handle, module, buffer, len(buffer))
-            if not size or size >= len(buffer):
-                raise OSError(ctypes.get_last_error(), "cannot identify runtime library")
-            paths.add(buffer.value)
-        return paths
-    raise RuntimeError("runtime library identity unsupported on " + sys.platform)
-
-
-def _kernel_library(path):
-    name = Path(path).name.lower()
-    return name.startswith(("libtk", "tk", "libtbb", "tbb"))
-
-
-def _runtime_image(path):
-    name = Path(path).name.lower()
-    return (_kernel_library(path) or name.startswith(
-        ("_rhino3dm.", "ocp.", "libnarwhal_geometry_core.", "narwhal_geometry_core.")))
-
-
-WORKER_IMAGES_ENV = "NARWHAL_DOCUMENT_RUNTIME_IMAGES"
+        function = library.narwhal_admission_json
+        if library.narwhal_admission_abi() != 1:
+            raise session.SessionUnavailable("native admission ABI must be 1")
+    except AttributeError as exc:
+        raise session.SessionUnavailable(
+            "native admission exports unavailable; rebuild application-core") from exc
+    function.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_char_p, ctypes.c_size_t]
+    function.restype = ctypes.c_ssize_t
+    request = json.dumps({"op": op, **fields}, allow_nan=False, default=str).encode()
+    output = ctypes.create_string_buffer(65536)
+    size = function(request, len(request), output, len(output))
+    if size > len(output):  # the finished reply is kept; an empty request only copies it
+        output = ctypes.create_string_buffer(size)
+        size = function(None, 0, output, size)
+    reply = json.loads(output.raw[:size])
+    if reply["status"] != "ok":
+        raise (OSError if reply["code"] == "io" else RuntimeError)(
+            reply.get("detail", "native admission: " + reply["code"]))
+    return reply["value"]
 
 
 def worker_runtime_images():
@@ -244,70 +54,41 @@ def worker_runtime_images():
     images. Loading the same images preserves the full existing runtime identity;
     removing them from the identity would silently weaken admission.
     """
-    images = []
-    seen = set()
-    for path in sorted(_loaded_library_paths()):
-        if Path(path).name.lower().startswith(('libtbb', 'tbb')):
-            absolute = str(Path(path).resolve(strict=True))
-            if absolute in seen:
-                continue
-            seen.add(absolute)
-            _path, loaded, current = _loaded_identity(absolute)
-            if loaded != current:
-                raise RuntimeError('loaded threading runtime changed on disk')
-            images.append([absolute,current])
-    if len(images)>16:
-        raise RuntimeError('threading runtime image inventory exceeds limit')
-    return json.dumps(images,separators=(',',':'))
+    return call("worker_images")
+
+
+def _runtime():
+    import rhino3dm
+    from . import native_document_session, native_geometry
+    from .kernel import occt_backend
+    kernel_version, binding = occt_backend.document_kernel_binding()
+    # Precisely the ABI/capability-aware resolver recipe replay uses, including its cached
+    # binding. Candidates also cover a default installed after the parent cached its absence.
+    with native_geometry._lock:
+        selected = native_geometry._load_locked()
+        candidates = native_geometry._candidates()
+    return {"sdk_version": str(rhino3dm.__version__), "kernel_version": kernel_version,
+            "decoder": importlib.import_module("rhino3dm._rhino3dm").__file__,
+            "kernel_binding": binding, "core": native_document_session.load_library()._name,
+            "sources": [__file__, native_geometry.__file__],
+            "geometry": selected and selected.path, "candidates": candidates}
 
 
 def runtime_identity():
-    """Hash actual decoder/kernel/replay binaries for admission and Save summaries.
-
-    The result is a deterministic, hashable tuple for equivalent parent/worker runtimes.
-    Python is only OS-loader/serializer orchestration here; no geometry computation.
-    Missing required binaries or an unreadable loader inventory fail closed. This is
-    replacement detection, not attestation against a malicious host or memory patching.
-    """
-    import rhino3dm
-    from . import native_geometry
-    from .kernel import occt_backend
-    decoder = importlib.import_module("rhino3dm._rhino3dm")
-    kernel_version, binding_path = occt_backend.document_kernel_binding()
-    # Use precisely the ABI/capability-aware resolver used by recipe replay, including
-    # its cached loaded binding. Candidate witnesses also cover newly installed defaults
-    # when the parent has cached unavailability and a new worker can now load them.
-    with native_geometry._lock:
-        selected = native_geometry._load_locked()
-        geometry = _loaded_identity(selected.path) if selected is not None else None
-        candidates = []
-        for path in native_geometry._candidates():
-            if path.is_file():
-                candidates.append(_binary_identity(path))
-            else:
-                candidates.append((str(path.resolve()), None))
-    libraries = tuple(sorted({_loaded_identity(path) for path in _loaded_library_paths()
-                              if _kernel_library(path)}))
-    return ("document-runtime-v2", str(rhino3dm.__version__),
-            _loaded_identity(decoder.__file__), kernel_version,
-            _loaded_identity(binding_path), libraries,
-            _binary_identity(__file__), _binary_identity(native_geometry.__file__),
-            geometry, tuple(candidates))
+    """Digest list of the actual decoder/kernel/replay binaries, as comparable JSON text."""
+    return call("runtime_identity", runtime=_runtime())
 
 
 def contract():
     """Invalidate receipts on decoder, serializer, kernel or native-helper changes."""
     from . import native_document
     root = Path(__file__).resolve().parent
-    digest = hashlib.sha256(b"narwhal-exact-admission-v2\0")
-    for name in ("document_admission.py", "document_worker.py", "document_compat.py",
-                 "document_proxy.py", "narwhal_document.py", "bridge.py",
-                 "kernel/__init__.py", "kernel/occt_backend.py", "native_document.py"):
-        digest.update((root / name).read_bytes())
-    digest.update(repr(runtime_identity()).encode())
-    executable = native_document.executable("display-proxy-equivalence-v1")
-    digest.update(repr(_binary_identity(executable) if executable is not None else None).encode())
-    return digest.hexdigest()
+    return call("contract", runtime=_runtime(),
+                executable=native_document.executable("display-proxy-equivalence-v1"),
+                sources=[root / name for name in (
+                    "document_admission.py", "document_worker.py", "document_compat.py",
+                    "document_proxy.py", "narwhal_document.py", "bridge.py", "kernel/__init__.py",
+                    "kernel/occt_backend.py", "native_document.py")])
 
 
 def key(proxy, record, tolerance, binary_format, decoder, *, native_digest=None):
@@ -352,151 +133,32 @@ def canonical_key(proxy, record, canonical, tolerance, binary_format, decoder):
 
 
 def read_hints():
+    """{token: [bounds fact rows, recipe-identity flag]} the trusted parent handed over."""
     path = os.environ.get(ENVIRONMENT)
-    if not path:
-        return {}
-    candidate = Path(path)
-    try:
-        if candidate.is_symlink() or candidate.stat().st_size > MAX_HINT_BYTES:
-            return {}
-        return _parse_receipts(json.loads(candidate.read_text()))
-    except (OSError, ValueError, TypeError):
-        return {}  # No usable receipt means full validation, never admission.
+    return call("read_hints", path=path) if path else {}
 
 
 def _store_dir():
-    return Path(os.environ.get("NARWHAL3D_DATA_DIR")
-                or Path.home() / ".local" / "share" / "narwhal3d")
-
-
-def _read_private(path, limit):
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
-    handle = os.open(path, flags)
-    with os.fdopen(handle, "rb") as stream:
-        return stream.read(limit + 1)
-
-
-def _store_key(create):
-    path = _store_dir() / STORE_KEY
-    try:
-        key = _read_private(path, 32)
-        return key if len(key) == 32 else None
-    except FileNotFoundError:
-        if not create:
-            return None
-    except OSError:
-        return None
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
-        handle = os.open(path, flags, 0o600)
-        key = os.urandom(32)
-        with os.fdopen(handle, "wb") as stream:
-            stream.write(key)
-        return key
-    except FileExistsError:
-        return _store_key(False)
-    except OSError:
-        return None
-
-
-def _store_mac(key, binding, receipts):
-    body = json.dumps(["narwhal-admission-store-v1", binding, receipts],
-                      sort_keys=True, separators=(",", ":")).encode()
-    return hmac.new(key, body, hashlib.sha256).hexdigest()
-
-
-def load_persisted():
-    """Merge authenticated receipts of THIS contract once per process; else nothing."""
-    global _persisted_loaded
-    if _persisted_loaded:
-        return
-    _persisted_loaded = True
-    key = _store_key(False)
-    if key is None:
-        return
-    try:
-        stored = json.loads(_read_private(_store_dir() / STORE, MAX_HINT_BYTES * 2))
-        binding = contract()
-        if (stored.get("contract") != binding
-                or not hmac.compare_digest(str(stored.get("mac")),
-                                           _store_mac(key, binding, stored.get("receipts")))):
-            return  # Stale runtime, edited or foreign store: full validation.
-        tokens = _parse_receipts(stored.get("receipts"))
-    except (OSError, ValueError, TypeError, AttributeError):
-        return
-    for token in reversed(list(tokens)):
-        if token not in _receipts:
-            _receipts[token] = tokens[token]
-            _receipts.move_to_end(token, last=False)
-    while len(_receipts) > MAX_RECEIPTS:
-        _receipts.popitem(last=False)
-
-
-def _persist():
-    key = _store_key(True)
-    if key is None:
-        return
-    try:
-        binding = contract()
-        receipts = json.loads(json.dumps(_encode(_receipts)))
-        data = json.dumps({"contract": binding, "receipts": receipts,
-                           "mac": _store_mac(key, binding, receipts)}).encode()
-        target = _store_dir() / STORE
-        with tempfile.NamedTemporaryFile(dir=target.parent, prefix=".admission-",
-                                         delete=False) as stream:
-            stream.write(data)
-        os.chmod(stream.name, 0o600)
-        os.replace(stream.name, target)
-    except (OSError, ValueError):
-        pass  # An unwritable data folder only costs speed: full validation next time.
+    return (os.environ.get("NARWHAL3D_DATA_DIR")
+            or Path.home() / ".local" / "share" / "narwhal3d")
 
 
 @contextmanager
 def hints(reuse):
-    if reuse:
-        load_persisted()
-    if not reuse or not _receipts:
-        yield {ENVIRONMENT: ""}
-        return
+    if reuse and call("load", folder=_store_dir(), contract=None):
+        call("load", folder=_store_dir(), contract=contract())
     with tempfile.TemporaryDirectory(prefix="narwhal-admission-") as folder:
-        path = Path(folder) / "receipts.json"
-        path.write_text(json.dumps(_encode(_receipts)))
-        path.chmod(0o600)
-        yield {ENVIRONMENT: str(path)}
-
-
-def _encode(receipts):
-    tokens = list(receipts)
-    proofs = {token: _proof(receipts[token]) for token in tokens}
-    return {"tokens": tokens,
-            "facts": {token: list(proofs[token][0]) for token in tokens if proofs[token][0]},
-            "identity": [token for token in tokens if proofs[token][1]]}
+        path = os.path.join(folder, "receipts.json")
+        yield {ENVIRONMENT: path if reuse and call("write_hints", path=path) else ""}
 
 
 def publish(output, receipts, proofs=None):
-    tokens = list(dict.fromkeys(token for token in receipts if token))[:MAX_RECEIPTS]
-    proofs = proofs or {}
-    (output / OUTPUT).write_text(json.dumps(_encode(
-        {token: (_fact_rows(_proof(proofs.get(token))[0]), bool(_proof(proofs.get(token))[1]))
-         for token in tokens})))
+    proofs = {token: proof for token, proof in (proofs or {}).items() if token}
+    call("publish", path=output / OUTPUT, tokens=receipts,
+         facts={token: rows for token, (rows, _identity) in proofs.items()},
+         identity=[token for token, (_rows, identity) in proofs.items() if identity])
 
 
 def remember(output):
     """Called only after the supervised worker has accepted the COMPLETE candidate."""
-    path = output / OUTPUT
-    try:
-        if path.is_symlink() or path.stat().st_size > MAX_HINT_BYTES:
-            return
-        tokens = _parse_receipts(json.loads(path.read_text()))
-    except (OSError, ValueError, TypeError):
-        return
-    load_persisted()
-    for token, rows in tokens.items():
-        old = _proof(_receipts.get(token))
-        _receipts[token] = (rows[0] or old[0], rows[1] or old[1])
-        _receipts.move_to_end(token)
-        while len(_receipts) > MAX_RECEIPTS:
-            _receipts.popitem(last=False)
-    if tokens:
-        _persist()
+    call("remember", path=output / OUTPUT, folder=_store_dir(), contract=contract())

@@ -10,6 +10,7 @@ import hashlib
 import inspect
 import io
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -397,9 +398,9 @@ class WorkerBoundsTests(unittest.TestCase):
                     return SimpleNamespace(returncode=result.returncode,timed_out=result.timed_out,
                         error=result.error,stderr=result.stderr,stdout='\n'.join(lines)+'\n')
                 # A full-admission worker is this test's premise: no receipt may skip it.
+                worker.document_admission.call('forget')
                 with self.subTest(mode=mode), patch.object(ob,'document_bounds_context',observed), \
-                        patch.object(worker.document_admission,'_receipts',type(worker.document_admission._receipts)()), \
-                        patch.object(worker.document_admission,'load_persisted',lambda: None), \
+                        patch.dict(os.environ,{'NARWHAL3D_DATA_DIR':str(Path(directory)/mode)}), \
                         patch.object(doc.converter_process,'run',side_effect=completed):
                     candidate=doc.load_model(archive)
                     self.assertEqual(candidate.rehydrated,(1,0))

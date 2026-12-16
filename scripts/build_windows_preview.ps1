@@ -1364,6 +1364,9 @@ application.narwhal_recent_files_abi.restype = ctypes.c_uint32
 if application.narwhal_recent_files_abi() != 1:
     raise SystemExit("application-core recent files ABI mismatch")
 getattr(application, "narwhal_recent_files_json")
+if application.narwhal_admission_abi() != 1:
+    raise SystemExit("application-core admission ABI mismatch")
+getattr(application, "narwhal_admission_json")
 application.nc_abi_version.argtypes = []
 application.nc_abi_version.restype = ctypes.c_uint32
 if application.nc_abi_version() != 1:
