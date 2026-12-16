@@ -6452,6 +6452,36 @@
       },
       "issue": 0,
       "note": "BH-0016. Containment itself stays in native/converter_supervisor. Python keeps writing the request files and decoding the freshly emitted result through OCP."
+    },
+    {
+      "id": "document-bounds-facts",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "_document_bounds_digest",
+        "MAX_DOCUMENT_BOUNDS_JSON",
+        "MAX_DOCUMENT_BOUNDS_OUTPUTS",
+        "_DOCUMENT_BOUNDS_ALGORITHM"
+      ],
+      "bytes": 897,
+      "native_adapter": null,
+      "native_replacement": "native/application_core/src/bounds_facts.rs via narwhal_admission_json (publish_bounds, accept_bounds)",
+      "status": "retired",
+      "reachable": "none: document_publish_bounds and document_accept_bounds keep only the Open-scope state and one native call; any refusal is a miss and the bounds are measured again in OCCT",
+      "evidence": {
+        "tests": [
+          "native/application_core/src/bounds_facts.rs::tests",
+          "spike/test_document_worker_bounds.py",
+          "spike/test_document_admission.py"
+        ],
+        "mutants": [
+          "bounds_facts.rs completion digest, completion identity, runtime identity or encoding ignored: only_the_reported_completion_of_this_runtime_is_admitted RED",
+          "bounds_facts.rs output bytes, output names or document.3dm unchecked: RED",
+          "bounds_facts.rs fact values, reversed bounds, duplicate facts/outputs or fact count unchecked: every_malformed_body_is_a_miss RED",
+          "bounds_facts.rs published without facts or with an empty output: nothing_is_published_without_facts_or_every_output RED"
+        ]
+      },
+      "issue": 0,
+      "note": "The bodies of document_publish_bounds and document_accept_bounds moved too; both names remain as thin callers, so their bytes are not counted here. The shape witness and tight bounds stay measurements through OCP. The fact file is scratch inside one validation and never part of a saved document."
     }
   ]
 }

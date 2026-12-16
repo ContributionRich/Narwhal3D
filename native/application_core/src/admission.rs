@@ -7,7 +7,9 @@
 //! project file, or a copied or edited store, can never add one. Every problem here means
 //! "no receipt", and so full validation; nothing in this module admits geometry.
 use crate::{
-    MAX_OUTPUT_CAPACITY, MIN_OUTPUT_CAPACITY, contain, error,
+    MAX_OUTPUT_CAPACITY, MIN_OUTPUT_CAPACITY,
+    bounds_facts::{self, Completion},
+    contain, error,
     runtime_images::{self, Failure, Images},
     validation_shards::{self, Shards},
     worker_lease::{self, Contained},
@@ -33,10 +35,10 @@ const STORE: &str = "admission-receipts.json";
 const STORE_KEY: &str = "admission-receipts.key";
 const STORE_VERSION: &str = "narwhal-admission-store-v1";
 
-fn hex(bytes: &[u8]) -> String {
+pub(crate) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
-fn is_digest(text: &str) -> bool {
+pub(crate) fn is_digest(text: &str) -> bool {
     text.len() == 64
         && text
             .bytes()
@@ -44,7 +46,7 @@ fn is_digest(text: &str) -> bool {
 }
 
 /// `[[wrapper, shape enum, byte length, sha256], [[x, y, z], [x, y, z]]]`
-type Fact = ((String, i64, i64, String), [[f64; 3]; 2]);
+pub(crate) type Fact = ((String, i64, i64, String), [[f64; 3]; 2]);
 
 /// The identity flag only lets Open TRY the recipe replay, which it still compares byte
 /// for byte.
@@ -96,8 +98,8 @@ fn encode(receipts: &[(String, Proof)]) -> Value {
     })
 }
 
-/// A whole regular file of at most `limit` bytes, never through a symlink.
-fn read_private(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
+/// A regular file opened without following a symlink or waiting on a pipe.
+pub(crate) fn open_private(path: &Path) -> io::Result<File> {
     let mut options = File::options();
     options.read(true);
     #[cfg(target_os = "linux")]
@@ -108,15 +110,23 @@ fn read_private(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
         } else {
             0o400_000
         };
-        options.custom_flags(no_follow);
+        options.custom_flags(no_follow | 0o4_000);
     }
     #[cfg(not(target_os = "linux"))]
     if path.symlink_metadata()?.is_symlink() {
         return Err(io::Error::other("symlink"));
     }
     let file = options.open(path)?;
+    if file.metadata()?.is_file() {
+        Ok(file)
+    } else {
+        Err(io::Error::other("unsupported file"))
+    }
+}
+/// The whole of such a file, of at most `limit` bytes.
+pub(crate) fn read_private(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
     let mut data = Vec::new();
-    if !file.metadata()?.is_file() || file.take(limit + 1).read_to_end(&mut data)? as u64 > limit {
+    if open_private(path)?.take(limit + 1).read_to_end(&mut data)? as u64 > limit {
         return Err(io::Error::other("unsupported file"));
     }
     Ok(data)
@@ -428,6 +438,19 @@ enum Request {
     /// Drop this process's receipts, as a new process would start. Never admits anything.
     Forget {},
     Tokens {},
+    PublishBounds {
+        output: PathBuf,
+        identity: String,
+        encoding: i64,
+        members: Vec<String>,
+        facts: Vec<Fact>,
+    },
+    AcceptBounds {
+        output: PathBuf,
+        identity: String,
+        encoding: i64,
+        completion: Completion,
+    },
     Claim {
         root: PathBuf,
         record: usize,
@@ -537,6 +560,26 @@ fn run(state: &mut State, request: Request) -> Result<Value, Failure> {
                     .collect::<Vec<_>>()
             )
         }
+        Request::PublishBounds {
+            output,
+            identity,
+            encoding,
+            members,
+            facts,
+        } => json!(bounds_facts::publish(
+            &output, identity, encoding, &members, facts
+        )),
+        Request::AcceptBounds {
+            output,
+            identity,
+            encoding,
+            completion,
+        } => json!(bounds_facts::accept(
+            &output,
+            &identity,
+            encoding,
+            &completion
+        )),
         Request::Claim {
             root,
             record,

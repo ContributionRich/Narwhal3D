@@ -281,6 +281,7 @@
       "native/application_core/src/recent_files.rs",
       "native/application_core/tests/recent_files_protocol.rs",
       "native/application_core/src/admission.rs",
+      "native/application_core/src/bounds_facts.rs",
       "native/application_core/src/runtime_hash.rs",
       "native/application_core/src/runtime_images.rs",
       "native/application_core/src/validation_shards.rs",

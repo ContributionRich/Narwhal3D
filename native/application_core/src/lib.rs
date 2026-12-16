@@ -6,6 +6,7 @@ pub use admission::{narwhal_admission_abi, narwhal_admission_json};
 pub mod clipboard_envelope;
 pub use clipboard_envelope::{narwhal_clipboard_envelope_abi, narwhal_clipboard_envelope_json};
 pub mod binding_restore_delta;
+mod bounds_facts;
 mod group_restore;
 mod history;
 mod isolate_state;

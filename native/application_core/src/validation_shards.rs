@@ -269,7 +269,7 @@ mod tests {
     #[test]
     fn closing_stops_running_shards() {
         let root = folder("close");
-        let shards = Shards::start(root, 2, &shell("exec sleep 600"), &[]).unwrap();
+        let shards = Shards::start(root, 2, &shell("exec sleep 30"), &[]).unwrap();
         let ids: Vec<_> = shards.processes.iter().map(Child::id).collect();
         drop(shards);
         for id in ids {
