@@ -4869,20 +4869,16 @@ fn cylinder_circumference_and_area_size_modes_compute_exact_radius() {
     // MEASURED `SizeStepMixin`: the size step reads "Circumference:" / "Area:", the typed
     // value converts with r = C / 2pi and r = sqrt(A / pi) (base-circle area), and the option
     // list keeps offering `Diameter` (only diameter mode swaps it to `Radius`).
-    let pi = std::f64::consts::PI;
+    // Typing 10 separates the two formulas: 10 / 2pi and sqrt(10 / pi), worked out by hand to
+    // 16 digits. (4pi gives r = 2 under both, so it cannot tell them apart.)
     for (mode, label, typed, expected_r) in [
         (
             "Circumference",
             "circumference",
-            "12.566370614359172",
-            12.566370614359172 / (2.0 * pi),
+            "10",
+            1.591_549_430_918_953_3,
         ),
-        (
-            "Area",
-            "area",
-            "12.566370614359172",
-            (12.566370614359172 / pi).sqrt(),
-        ),
+        ("Area", "area", "10", 1.784_124_116_152_771_2),
     ] {
         let s = cylinder(0);
         feed(s, &text(1, 0, "0,0,0")).unwrap();
@@ -4925,7 +4921,6 @@ fn cylinder_circumference_and_area_size_modes_compute_exact_radius() {
     let diameter = enter_at("Diameter");
     assert_eq!(enter_at("Circumference"), diameter);
     assert_eq!(enter_at("Area"), diameter);
-    let s = cylinder(0);
 
     // Diameter -> Area: leaving diameter restores the Diameter option; a zero area is
     // refused like any non-positive size.
@@ -4942,7 +4937,6 @@ fn cylinder_circumference_and_area_size_modes_compute_exact_radius() {
         (4, "Radius and height must be positive")
     );
     nc_session_destroy(s2);
-    nc_session_destroy(s);
 }
 
 #[test]

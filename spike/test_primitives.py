@@ -341,7 +341,9 @@ cyl = ((cyl_bb.Min.X, cyl_bb.Min.Y, cyl_bb.Min.Z, cyl_bb.Max.X, cyl_bb.Max.Y, cy
        if cyl_bb is not None else None)
 check(cyl is not None and max(abs(a - b) for a, b in zip(cyl, (-1, 0, 0, 3, 4, 5))) < 1e-9,
       f"native Cylinder publishes r=2 h=5 at (1,2,0) ({msg}; {cyl})")
-for size_mode, typed, radius in (("Circumference", 4 * math.pi, 2.0), ("Area", 4 * math.pi, 2.0)):
+# 10 tells the two formulas apart (10 / 2pi and sqrt(10 / pi)); 4pi gives r = 2 under both.
+for size_mode, typed, radius in (("Circumference", 10.0, 1.5915494309189533),
+                                 ("Area", 10.0, 1.7841241161527712)):
     # #222: Circumference/Area are native size modes (r = C / 2pi, r = sqrt(A / pi)); the
     # command never falls back to the Python compatibility path for them.
     g, m, msg, c = run("cylinder", ["1,2,0", size_mode, repr(typed), "5"])
@@ -350,7 +352,7 @@ for size_mode, typed, radius in (("Circumference", 4 * math.pi, 2.0), ("Area", 4
            if cyl_bb is not None else None)
     check(cyl is not None and not c._compat_mode
           and max(abs(a - b) for a, b in zip(cyl, (1 - radius, 2 - radius, 0, 1 + radius, 2 + radius, 5))) < 1e-9,
-          f"native Cylinder {size_mode}={typed:g} publishes r={radius:g} h=5 ({msg}; {cyl})")
+          f"native Cylinder {size_mode}={typed:g} publishes r={radius:.6f} h=5 ({msg}; {cyl})")
 
 print("\n-- Pyramid's typed-radius lock (MEASURED research_preview_14 P02) --")
 ctx = Ctx()
