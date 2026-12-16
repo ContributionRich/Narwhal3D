@@ -101,27 +101,20 @@ _JOIN_NAMES = {
     JOIN_MODE_NO: "No",
 }
 
-_SMOOTH_MESSAGE = (
-    "Extend Type=Smooth is not implemented yet. It is curvature-continuous "
-    "(commands/extend.htm: \"Makes a smooth curve extension curvature continuous "
-    "with the original curve\"), which needs an extension whose first AND second "
-    "derivatives match the curve's at the join -- a fit, not a formula. Use "
-    "Type=Line or Type=Arc, or extend a line/polyline/arc where Natural resolves "
-    "to one of those"
-)
-
-_ARC_NON_ARC_MESSAGE = (
-    "Extend Type=Arc needs the end being extended to BE an arc. "
-    "commands/extend.htm says an arc extension is \"tangent to the original "
-    "curve\", which fixes its direction but not its radius; the reference CAD application resolves "
-    "that with the Center and ToPoint sub-options, neither of which is a "
-    "length. Choosing a radius here (from the end curvature, say) would be "
-    "Type=Smooth wearing Type=Arc's name, so it is refused instead"
-)
-
 _DP = ctypes.POINTER(ctypes.c_double)
 _U8P = ctypes.POINTER(ctypes.c_ubyte)
 _native_calls = 0
+
+
+# extend_command.rs: the `Extend` command's phases, facts, actions and shared messages
+BOUNDARIES, CURVES, DYNAMIC_CURVE, DYNAMIC_END = range(4)
+IS_EMPTY, IS_NUMBER, IS_POINT, HAS_OBJECT, IS_CURVE, IS_CLOSED, HAS_TANGENT, HAS_ARC = (
+    1 << bit for bit in range(8))
+WAIT, FINISH, ADD_BOUNDARY, SET_LENGTH, ADD_CURVE, RUN, SET_TARGET, EXTEND = range(8)
+MSG_SMOOTH, MSG_ARC_NEEDS_ARC = 8, 9
+Step = A.struct("Step", "phase facts boundaries curves style end_kind end reserved:u32 number:f64 "
+                "point end_point tangent arc_center:f64[3] arc_radius:f64 arc_angles:f64[2]")
+Reply = A.struct("Reply", "action phase message reserved:u32 length:f64")
 
 
 class NativeExtendError(RuntimeError):
@@ -136,10 +129,13 @@ _curve = A.Binding(
         "narwhal_pure_core_extend_plan_v1": "i32: u8 u8 *u8 *u8 *u8",
         "narwhal_pure_core_extend_line_segment_v1": "i32: *f64 *f64 f64 u8 *f64 *f64",
         "narwhal_pure_core_extend_arc_angles_v1": "i32: f64 f64 f64 f64 u8 u8 *f64 *f64",
+        "narwhal_pure_core_extend_command_step_v1": "i32: *Step *Reply",
+        "narwhal_pure_core_extend_nearest_end_v1": "i32: *f64",
+        "narwhal_pure_core_extend_message_v1": "ptr: u32 *usize",
     },
     abi=(("narwhal_pure_core_abi_version", 1), ("narwhal_pure_core_curve_extend_abi", 1)),
     unavailable=_CURVE_REFUSAL, missing=_CURVE_REFUSAL,
-    mismatch="Required Rust curve-extend ABI is stale; not replayed",
+    mismatch="Required Rust curve-extend ABI is stale; not replayed", ns=globals(),
 )
 _binding = _curve  # `_binding.cache_clear()` forgets the bound handle (tests)
 
@@ -211,6 +207,25 @@ def arc_extension_angles(
     if rc != ERR_OK:
         raise ValueError(f"invalid arc extension input ({rc})")
     return (float(out_lo.value), float(out_hi.value))
+
+
+def command_step(query):
+    """Rust's decision on one `Extend` answer: the `Reply` and its message or None."""
+    reply = Reply()
+    if _fns()[3](ctypes.byref(query), ctypes.byref(reply)) != ERR_OK:
+        raise NativeExtendError("Extend command step native protocol failure")
+    return reply, message(reply.message) or None
+
+
+def message(code) -> str:
+    """Rust's wording for a `MSG_*` code."""
+    size = ctypes.c_size_t(0)
+    text = _fns()[5](code, ctypes.byref(size))
+    return ctypes.string_at(text, size.value).decode("utf-8")
+
+
+def nearest_end(start, end, pick) -> str:
+    return _END_NAMES[_fns()[4]((ctypes.c_double * 9)(*start, *end, *pick))]
 
 
 _extend = A.Binding(
@@ -320,9 +335,9 @@ def _raise_plan_error(code, *, end_name, style_raw, join_raw, length, arc_info):
             "it first if you meant to open it -- this will not open it for you"
         )
     if code == _ERR_SMOOTH_UNIMPLEMENTED:
-        raise ValueError(_SMOOTH_MESSAGE)
+        raise ValueError(message(MSG_SMOOTH))
     if code == _ERR_ARC_NON_ARC_END:
-        raise ValueError(_ARC_NON_ARC_MESSAGE)
+        raise ValueError(message(MSG_ARC_NEEDS_ARC))
     if code == _ERR_ZERO_LENGTH_END_SEG:
         raise ValueError(
             "the polyline's end segment has zero length, so it has no direction "

@@ -28,6 +28,7 @@ _RC_INVALID_INCOMING = 3
 _RC_INVALID_EXISTING = 4
 _RC_OUT_OF_RANGE = 5
 _RC_AMBIGUOUS_TARGET = 6
+_RC_FIXED_UNIT_NAME = 6
 _RC_AMBIGUOUS_SOURCE = 7
 
 DECISION_ADD = 0
@@ -36,6 +37,7 @@ LAYER_UNMAPPED = 0xFFFF_FFFF
 
 MIN_CUSTOM_UNIT_SCALE_M = 1e-9
 MAX_CUSTOM_UNIT_SCALE_M = 1e9
+MAX_CUSTOM_UNIT_NAME_BYTES = 256
 
 _SENTINEL_U8 = 0xA5
 _SENTINEL_U32 = 0xCAFE_BABE
@@ -96,6 +98,12 @@ def _binding():
             validate_scale.argtypes = [ctypes.c_double, _F64P]
             validate_scale.restype = ctypes.c_int32
 
+            plan_name = lib.narwhal_pure_core_plan_custom_unit_name_v1
+            plan_name.argtypes = [ctypes.c_uint32, ctypes.c_char_p, ctypes.c_size_t,
+                                  ctypes.c_char_p, ctypes.c_size_t,
+                                  ctypes.c_char_p, ctypes.c_size_t, _SIZEP]
+            plan_name.restype = ctypes.c_int32
+
             conversion_factor = lib.narwhal_pure_core_custom_unit_conversion_factor_v1
             conversion_factor.argtypes = [ctypes.c_double, ctypes.c_double, _F64P]
             conversion_factor.restype = ctypes.c_int32
@@ -147,7 +155,8 @@ def _binding():
             raise NativeUnitsLayerStatesError(
                 f"required pure_core units/layer-states native library missing or stale: {path}: {exc}"
             ) from exc
-        exports = (validate_scale, conversion_factor, plan_import, remap_targets, remap_hierarchy)
+        exports = (validate_scale, conversion_factor, plan_import, remap_targets,
+                   remap_hierarchy, plan_name)
         _cache = (signature, exports, lib)
         return exports
 
@@ -210,6 +219,29 @@ def validate_custom_unit_scale(meters_per_custom):
     """Validate `meters_per_custom` via Rust and return `(float_scale, scale_mm)`."""
     scale_mm = custom_unit_scale_mm(meters_per_custom)
     return float(meters_per_custom), scale_mm
+
+
+def plan_custom_unit_name(requested, stored, new_is_custom, old_is_custom):
+    """The custom unit name after a unit change, or None. Rust owns every rule."""
+    global _native_calls
+    texts = [b"" if text is None else str(text).encode("utf-8", "surrogatepass")
+             for text in (requested, stored)]
+    flags = (bool(new_is_custom) | bool(old_is_custom) << 1
+             | (requested is not None) << 2 | (stored is not None) << 3)
+    out = ctypes.create_string_buffer(MAX_CUSTOM_UNIT_NAME_BYTES)
+    size = ctypes.c_size_t()
+    _native_calls += 1
+    rc = _binding()[5](flags, texts[0], len(texts[0]), texts[1], len(texts[1]),
+                       out, len(out), ctypes.byref(size))
+    if rc != _RC_OK:
+        raise ValueError({
+            _RC_REJECTED: "custom unit name must not be empty",
+            _RC_INVALID_INCOMING: "custom unit name must not contain control characters",
+            _RC_OUT_OF_RANGE: "custom unit name is longer than "
+                              f"{MAX_CUSTOM_UNIT_NAME_BYTES} bytes",
+            _RC_FIXED_UNIT_NAME: "custom unit Name is only valid with CustomUnits",
+        }.get(rc, f"custom unit name is not valid text (status {rc})"))
+    return out.raw[:size.value].decode("utf-8") or None
 
 
 def custom_unit_conversion_factor(from_mm, to_mm):

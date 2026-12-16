@@ -43,6 +43,7 @@ from . import native_array_linear
 from . import native_array_polar
 from . import native_command
 from . import native_document_adapter
+from . import native_extend
 from . import native_extrude_plan
 from . import native_metadata
 from . import native_primitive_modes
@@ -14419,8 +14420,7 @@ class ExtendCmd(Command):
              original curve." Smooth: "Makes a smooth curve extension curvature
              continuous with the original curve.")
 
-    **Scope this implementation: the typed-LENGTH form, Type = Natural | Line |
-    Arc.** The kernel half is exact (`narwhal3d/extend.py`): a line
+    **Scope: Type = Natural | Line | Arc.** The kernel half is exact (`narwhal3d/extend.py`): a line
     extending a line MERGES to one longer line, and a same-radius arc extending
     an arc MERGES to one wider arc on the same circle -- exactly as Where the extension is a different kind of geometry (a tangent line off a
     free-form curve) it is JOINED as a PolyCurve segment, which is the
@@ -14436,12 +14436,8 @@ class ExtendCmd(Command):
     the kernel's other refusals: `Arc` on a non-arc end, a closed curve, and a
     non-positive length.
 
-    **The `end` is fixed at the curve's End.** the reference CAD application picks the end you clicked
-    NEAREST ("Select a curve... near the end"); with a typed length and no
-    click there is no click to resolve, so this defaults to the End. The
-    near-end (Start) selection and the boundary-object form ("Select a boundary
-    object") are OUTSTANDING -- the latter needs curve/curve intersection
-    against the boundary and is a separate task. `Type=Arc`'s `Center` / `ToPoint`
+    **The end nearest the pick is extended**, to a boundary object, by a typed length, or
+    to a picked end (dynamic, #457). `Type=Arc`'s `Center` / `ToPoint`
     sub-options are outstanding. `Join` supports ``Merge`` (default), ``Yes``
     (PolyCurve of untouched original plus extension), and ``No`` (original kept
     untouched, extension added as a new curve).
@@ -14465,16 +14461,20 @@ class ExtendCmd(Command):
     # extend ( Type=Natural  Join=Merge )"; picks accumulate, Enter ends the set; a typed 2
     # sets ExtensionLength=2 and advances. Then "Select curve to extend", which repeats with
     # ". Press Enter when done" (each picked curve is extended at the end NEAREST the pick)
-    # until Enter. Dynamic extend (Enter with no boundary) is refused by name.
+    # until Enter. Enter with no boundary enters dynamic extend: select a curve near an end,
+    # then pick the end of the extension or type a length (Issue #457).
     BOUNDARY_PROMPT = ("Select boundary objects or enter extension length. "
                        "Press Enter for dynamic extend:")
     CURVE_PROMPT = "Select curve to extend:"
+    DYNAMIC_END_PROMPT = "Pick the end of the extension or type a length:"
     steps = [(BOUNDARY_PROMPT, OBJECTS), (CURVE_PROMPT, OBJECTS)]
 
     def __init__(self):
         super().__init__()
         self._boundaries = []
         self._length = None
+        self._phase = native_extend.BOUNDARIES
+        self._dynamic_target = None  # (name, end) during dynamic end/length pick
         self._targets = []          # [(name, pick point or None)]
 
     @property
@@ -14508,49 +14508,76 @@ class ExtendCmd(Command):
             return super()._feed(text, ctx)
         if raw.lower() == "undo" and self.step_index == 1:
             return self.on_mode("Undo", ctx)
-        if self.step_index == 0:
-            if not raw:
-                if not self._boundaries:
-                    return ("Extend: dynamic extend is not implemented yet -- pick boundary "
-                            "objects or type an extension length"), False
-                self.step_index = 1
-                return None, False
+        # Rust decides what the answer means and refuses it; this only reads facts and applies.
+        n = native_extend
+        name, end = self._dynamic_target or (raw, "End")
+        geom = ctx.geom_by_name(name) if name else None
+        number = point = None
+        detail = ""
+        if raw:
             try:
-                length = parse_number(raw)
+                number = parse_number(raw)
             except ValueError:
-                length = None
-            if length is not None:
-                if not length > 0:
-                    return "Extend: the extension length must be positive", False
-                self._length = float(length)
-                self.step_index = 1
-                return None, False
-            if ctx.geom_by_name(raw) is None:
-                return f"No object named {raw!r}", False
+                if self._phase == n.DYNAMIC_END and isinstance(geom, r3.Curve):
+                    p = geom.PointAtEnd if end == "End" else geom.PointAtStart
+                    try:
+                        point = parse_point(raw, self._active_cplane(ctx), (p.X, p.Y, p.Z))
+                    except ValueError as e:
+                        detail = str(e)
+        reply, message = extend.command_step(
+            self._phase, self.opt.get("Type", "Natural"), empty=not raw, number=number,
+            point=point, geom=geom, end=end, boundaries=len(self._boundaries),
+            curves=len(self._targets))
+        if message:
+            message = message.format(name=repr(name), answer=repr(raw), detail=detail)
+        picks = getattr(self, "pick_points", None) or {}
+        if reply.action == n.ADD_BOUNDARY:
             self._boundaries.append(raw)
-            return None, False
-        if not raw:
-            if not self._targets:
-                return "Extend cancelled", True
+        elif reply.action == n.SET_LENGTH:
+            self._length = reply.length
+        elif reply.action == n.ADD_CURVE:
+            self._targets.append((raw, picks.pop(1, None)))
+        elif reply.action == n.SET_TARGET:
+            self._dynamic_target = (raw, self._nearest_end(geom, picks.pop(1, None)))
+            self.steps = [*self.steps, (self.DYNAMIC_END_PROMPT, DISTANCE)]
+        elif reply.action == n.RUN:
             self.args = [list(self._boundaries), list(self._targets)]
             self.step_index = len(self.steps)
             return self.execute(ctx)
-        if ctx.geom_by_name(raw) is None:
-            return f"No object named {raw!r}", False
-        pick = (getattr(self, "pick_points", None) or {}).get(1)
-        self._targets.append((raw, tuple(pick) if pick is not None else None))
-        if getattr(self, "pick_points", None):
-            self.pick_points.pop(1, None)
-        return None, False
+        elif reply.action == n.EXTEND:
+            self.args = [name, end, reply.length]
+            self.step_index = len(self.steps)
+            return self._extend_one(ctx, name, geom, end, reply.length), True
+        self._phase = reply.phase
+        self.step_index = (0, 1, 1, 2)[reply.phase]
+        return message, reply.action == n.FINISH
+
+    def preview_curves(self, resolve, cursor):
+        """Display-only live dynamic extension while picking the end point."""
+        if self._dynamic_target is None or cursor is None or not callable(resolve):
+            return []
+        name, end = self._dynamic_target
+        geom, style = resolve(name), self.opt.get("Type", "Natural")
+        reply, _ = extend.command_step(self._phase, style, point=cursor, geom=geom, end=end)
+        if reply.action != native_extend.EXTEND:
+            return []
+        try:
+            ext = extend.extend_curve(geom, end, reply.length, style=style, join="No")
+        except ValueError:
+            return []
+        if isinstance(ext, r3.LineCurve):
+            a, b = ext.PointAtStart, ext.PointAtEnd
+            return [[(float(a.X), float(a.Y), float(a.Z)),
+                     (float(b.X), float(b.Y), float(b.Z))]]
+        pts = bridge.sample_curve_xyz(ext, 48) if bridge is not None else None
+        return [pts] if pts and len(pts) >= 2 else []
 
     @staticmethod
     def _nearest_end(geom, pick):
         if pick is None:
             return "End"
         a, b = geom.PointAtStart, geom.PointAtEnd
-        da = math.dist((a.X, a.Y, a.Z), pick)
-        db = math.dist((b.X, b.Y, b.Z), pick)
-        return "Start" if da < db else "End"
+        return native_extend.nearest_end((a.X, a.Y, a.Z), (b.X, b.Y, b.Z), pick)
 
     def _length_to_boundary(self, ctx, geom, end, style, tol):
         """The extension length that ends `geom` exactly on the nearest boundary crossing.
@@ -16567,7 +16594,7 @@ class LengthCmd(Command):
     def _format(ctx, items):
         unit = ""
         try:
-            unit = " " + ctx.model.unit_system().lower()
+            unit = " " + _unit_label(ctx.model)
         except Exception:  # noqa: BLE001
             unit = ""
         if len(items) == 1:
@@ -16580,6 +16607,12 @@ class LengthCmd(Command):
         return f"Cumulative length = {total:.10g}{unit} for {len(items)} curves"
 
 
+def _unit_label(model):
+    """The model's unit as measurements print it; a custom unit prints its name."""
+    label = getattr(model, "unit_display_name", None)
+    return label() if callable(label) else model.unit_system().lower()
+
+
 def _report_unit(ctx, choice):
     """``(factor, plural unit name)`` from model length to the `Units` choice (Area's names)."""
     from . import units as _units
@@ -16589,7 +16622,7 @@ def _report_unit(ctx, choice):
         model_unit = None
     chosen = AreaCmd._UNIT_KEYS.get(choice)
     if chosen is None or model_unit is None:
-        return 1.0, (model_unit or "").lower()
+        return 1.0, _unit_label(ctx.model) if model_unit else ""
     custom_getter = getattr(ctx.model, "custom_unit_scale", None)
     custom_scale = custom_getter() if callable(custom_getter) else None
     return _units.scale_factor(model_unit, chosen, meters_per_custom=custom_scale), chosen.lower()
@@ -16779,7 +16812,7 @@ class DistanceCmd(Command):
         xy = _math.degrees(_math.atan2(dy, dx)) if (dx or dy) else 0.0
         elevation = _math.degrees(_math.atan2(dz, _math.hypot(dx, dy))) if d else 0.0
         try:
-            unit = " " + ctx.model.unit_system().lower()
+            unit = " " + _unit_label(ctx.model)
         except Exception:  # noqa: BLE001
             unit = ""
 
@@ -18859,7 +18892,7 @@ class RadiusCmd(_CurvatureRadiusCmd):
                     circle = None
             if circle is not None:
                 try:
-                    unit = " " + ctx.model.unit_system().lower()
+                    unit = " " + _unit_label(ctx.model)
                 except Exception:  # noqa: BLE001
                     unit = ""
                 r = float(circle.Radius)
@@ -21470,13 +21503,9 @@ class UnitsCmd(Command):
 
     Enter at the unit prompt keeps the current unit, allowing an
     ``AbsoluteTolerance``-only change. Enter at the scaling question accepts scaling.
-    Both settings are stored in the .3dm document and undo as one operation.
-
-    Note (#68): ``rhino3dm`` cannot write a custom unit's meters-per-unit directly
-    into the `.3dm` unit system header, so Narwhal 3D persists the scale in
-    ``Narwhal3D:CustomUnitScale`` document metadata; other applications reopening the
-    file will see ``CustomUnits`` with their own default scale. The custom unit
-    ``Name`` option is refused explicitly as not implemented yet.
+    ``Name`` names a custom unit. Every setting is stored in the .3dm document (a custom
+    unit in its own unit fields, see ``NarwhalModel.write_unit_fields``) and undoes as
+    one operation.
     """
 
     name = "Units"
@@ -21487,7 +21516,7 @@ class UnitsCmd(Command):
                     help="Tolerance in model units used when creating new geometry "
                          "that cannot be absolutely accurate."),
         opts.Option("Name", opts.VALUE, value_kind="text",
-                    help="Custom unit display name (not implemented yet; tracked in #68)."),
+                    help="Custom unit display name (with CustomUnits)."),
     )
 
     def __init__(self):
@@ -21497,6 +21526,7 @@ class UnitsCmd(Command):
         self._corrupt_custom_error = None
         self._new = None
         self._custom_scale = None
+        self._custom_name = None
         self._tolerance = None
 
     def begin(self, ctx):
@@ -21512,6 +21542,7 @@ class UnitsCmd(Command):
                     self._corrupt_custom_error = str(exc)
             self.steps[0] = (f"Model units <{self._current}>:", TEXT)
             self.opt["AbsoluteTolerance"] = model.absolute_tolerance()
+            self.opt["Name"] = model.custom_unit_name() or ""
         return super().begin(ctx)
 
     def on_option_set(self, option, value, ctx):
@@ -21521,8 +21552,14 @@ class UnitsCmd(Command):
                 return "Units: the absolute tolerance must be greater than zero", False
             self._tolerance = float(value)
         elif option.name == "Name":
-            self.opt["Name"] = ""
-            return "Units: custom unit Name is not implemented yet (tracked in #68)", False
+            from . import native_units_layer_states as native
+            kept, self.opt["Name"] = self._custom_name, self._custom_name or ""
+            try:
+                self._custom_name = native.plan_custom_unit_name(
+                    value, None, self._new in (None, "CustomUnits"), False) or kept
+            except ValueError as exc:
+                return f"Units: {exc}", False
+            self.opt["Name"] = self._custom_name
         return None
 
     def _enter_default(self, ctx):
@@ -21554,6 +21591,8 @@ class UnitsCmd(Command):
         if self._new is None:
             try:
                 new = units.parse_unit(self.args[0])
+                if self._custom_name is not None and new != "CustomUnits":
+                    raise ValueError("custom unit Name is only valid with CustomUnits")
             except ValueError as e:
                 self.args.pop()
                 self.step_index = 0
@@ -21629,7 +21668,8 @@ class UnitsCmd(Command):
             self._new == "CustomUnits"
             and (corrupt_err is not None or self._custom_scale != old_custom)
         )
-        if not unit_changed and self._tolerance is None:
+        renamed = self._custom_name not in (None, model.custom_unit_name())
+        if not unit_changed and not renamed and self._tolerance is None:
             if self._new == "CustomUnits":
                 return (
                     f"Model Units = {self._new} ({_num(self._custom_scale)} m/unit) "
@@ -21641,7 +21681,8 @@ class UnitsCmd(Command):
         try:
             if self._new == "CustomUnits":
                 factor = model.set_unit_system(
-                    self._new, scale=scale, meters_per_custom=self._custom_scale
+                    self._new, scale=scale, meters_per_custom=self._custom_scale,
+                    custom_name=self._custom_name,
                 )
             else:
                 factor = model.set_unit_system(self._new, scale=scale)
@@ -21654,7 +21695,7 @@ class UnitsCmd(Command):
             if callable(rebuild):
                 rebuild()
         unit_label = (
-            f"{self._new} ({_num(self._custom_scale)} m/unit)"
+            f"{model.custom_unit_name() or self._new} ({_num(self._custom_scale)} m/unit)"
             if self._new == "CustomUnits"
             else self._new
         )
@@ -21667,13 +21708,6 @@ class UnitsCmd(Command):
                 msg += f" (model NOT scaled -- {corrupt_err})"
             else:
                 msg += " (model NOT scaled -- the numbers are unchanged)"
-        if self._new == "CustomUnits":
-            msg += (
-                " [custom scale stored in Narwhal3D:CustomUnitScale metadata; "
-                "rhino3dm cannot write custom meters-per-unit to the .3dm unit "
-                "header, so other applications will see CustomUnits with their "
-                "own default scale; tracked in #68]"
-            )
         return msg, True
 
 
