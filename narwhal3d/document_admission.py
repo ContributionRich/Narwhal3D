@@ -5,7 +5,7 @@ the staged metadata, checks master coverage and every payload digest; only ident
 master bytes and exact proxy/recipe/summary validation inputs under the identical
 decoder `contract()` can reuse earlier work.
 
-BH-0017: receipts also persist in the app's data folder so the owner's daily Open of an
+BH-0017: receipts also persist in the app's data folder so a user's repeat Open of an
 unchanged project does not repeat ~1 minute of proofs in every new process. The store is
 bound to `contract()` (any runtime/source change empties it) and authenticated with a
 per-installation random key that never leaves that folder, so neither a project file nor

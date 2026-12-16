@@ -1,6 +1,6 @@
 """Adoption of foreign breps that carry SUB-TOLERANCE edges.
 
-MEASURED in the owner's files: closed solids were declined because an edge whose whole
+MEASURED on real imported files: closed solids were declined because an edge whose whole
 curve fits in a box smaller than the file tolerance either could not be built at all (a
 degree-1 edge with coincident poles and a 2e-15 knot span: "Poles and degree mismatch")
 or was sewn apart from its twin, leaving the solid open. `shape_from_brep_data` now
