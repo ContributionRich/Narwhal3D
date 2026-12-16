@@ -400,16 +400,19 @@ if _HAVE_R3:
     check(msg_arc is not None and "ExtendOtherCurvesBy" in msg_arc,
           f"fillet_curves refuses ExtendOtherCurvesBy='Arc' ({msg_arc!r})")
 
-    # BH-0018: the DEFAULT modes extend. Z1-Z6: the tangent point falls past the arc, so
+    # BH-0018: the DEFAULT modes extend. W1-W6: the tangent point falls past the arc, so
     # ExtendArcsBy=Arc runs the arc on along its own circle -- one exact arc, radius kept.
     def _p(t):
         return r3.Point3d(*t)
     arc_main = ((4, 0, 0), (4.2, 1.5, 0), (6, 2, 0))
     arc_short = ((4, 0, 0), (4.15, 0.5, 0), (4.5, 0.8, 0))
     for tag, l0, l1, ap in (
-        ("Z1", (4, -2, 0), (7, -1.5, 0), arc_main), ("Z2", (3, -2.5, 0), (8, -1.0, 0), arc_main),
-        ("Z3", (5, -3, 0), (9, -2, 0), arc_main), ("Z4", (6, -1, 0), (8.5, 0.5, 0), arc_main),
-        ("Z5", (5, -1.5, 0), (8, -0.5, 0), arc_short), ("Z6", (2, -2, 0), (6, -2.5, 0), arc_short),
+        ("W1", (3.82, -0.94, 0), (6.82, -0.44, 0), arc_main),
+        ("W2", (2.75, -1.67, 0), (7.75, -0.17, 0), arc_main),
+        ("W3", (4.52, -1.08, 0), (8.52, -0.08, 0), arc_main),
+        ("W4", (5.91, -0.84, 0), (8.41, 0.66, 0), arc_main),
+        ("W5", (4.8, -0.89, 0), (7.8, 0.11, 0), arc_short),
+        ("W6", (4.67, -0.52, 0), (7.67, 0.48, 0), arc_short),
     ):
         src = r3.Arc(_p(ap[0]), _p(ap[1]), _p(ap[2]))
         res = _fillet_mod.fillet_curves(r3.LineCurve(_p(l0), _p(l1)), r3.NurbsCurve.CreateFromArc(src), 1.0)
@@ -428,6 +431,15 @@ if _HAVE_R3:
                   math.dist(tb, _xyz3(o)) for o in (src.StartPoint, src.EndPoint)) / (2 * src.Radius)))) < 1e-9,
               f"{tag}: default Fillet extends the arc along its circle (one exact arc, "
               f"r={src.Radius:.4f}, {src.AngleDegrees:.2f} -> {got.AngleDegrees if got else None})")
+    # BH-09 (Z1 MEASURED): the arc's circle misses the line, so the default refuses.
+    for tag, l0, l1, ap in (
+        ("Z1", (4, -2, 0), (7, -1.5, 0), arc_main), ("Z2", (3, -2.5, 0), (8, -1.0, 0), arc_main),
+        ("Z3", (5, -3, 0), (9, -2, 0), arc_main), ("Z4", (6, -1, 0), (8.5, 0.5, 0), arc_main),
+        ("Z5", (5, -1.5, 0), (8, -0.5, 0), arc_short), ("Z6", (2, -2, 0), (6, -2.5, 0), arc_short),
+    ):
+        line, arc = r3.LineCurve(_p(l0), _p(l1)), r3.NurbsCurve.CreateFromArc(r3.Arc(*map(_p, ap)))
+        msg = raises(ValueError, _fillet_mod.fillet_curves, line, arc, 1.0)
+        check(msg is not None, f"{tag}: default Fillet refuses when the extended curves never meet ({msg!r})")
     # Y3: two non-meeting freeform cubics; default ExtendOtherCurvesBy=Line.
     ya = _fillet_mod._cubic_bezier_nurbs([(0, 0, 0), (1, 0.6, 0), (2, 0.4, 0), (3, 1.0, 0)])
     yb = _fillet_mod._cubic_bezier_nurbs([(5, 2.2, 0), (6, 1.6, 0), (7, 1.9, 0), (8, 1.2, 0)])
