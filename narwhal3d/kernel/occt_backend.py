@@ -2222,6 +2222,58 @@ def curve_shape_intersection(profile, shape, tol=1e-7):
     return [tuple(points[3 * k:3 * k + 3]) for k in range(count)], int(edges.value)
 
 
+def shape_section(shape_a, shape_b):
+    """Exact intersection edge curves between two OCCT shapes.
+
+    NATIVE (`narwhal_geometry_core_shape_section_v1`): BRepAlgoAPI_Section with PCurveOn1
+    and Approximation, so analytic intersections keep their exact type (plane x plane ->
+    ``line``, cylinder x plane -> ``arc``) and non-analytic ones come back as exact
+    B-splines of degree >= 2 (``nurbs``). Returns the curve recipe dicts in the section's
+    edge order, degenerated edges skipped; ``[]`` when the shapes do not meet. A missing
+    or stale library is refused by name; there is no Python section.
+    """
+    _need()
+    import ctypes
+    import json
+    from .. import native_geometry
+
+    if shape_a is None or shape_b is None:
+        raise KernelError("shape_section requires two exact OCCT shapes")
+    try:
+        payload = json.dumps({"a": native_master_recipe(shape_a),
+                              "b": native_master_recipe(shape_b)}, allow_nan=False).encode()
+    except (TypeError, ValueError) as exc:
+        raise KernelError(f"the surface section input is not exact JSON data: {exc}") from exc
+    detail = ctypes.create_string_buffer(1024)
+    with native_geometry._lock:
+        binding = native_geometry._load_locked()
+        if binding is None or not hasattr(binding.library,
+                                          "narwhal_geometry_core_shape_section_v1"):
+            raise KernelError("native surface section unavailable: the geometry-core library "
+                              "has no narwhal_geometry_core_shape_section_v1; rebuild or "
+                              "reinstall matching native components")
+        fn = binding.library.narwhal_geometry_core_shape_section_v1
+        fn.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_char_p, ctypes.c_size_t,
+                       ctypes.c_char_p, ctypes.c_size_t]
+        fn.restype = ctypes.c_int64
+        capacity = 1 << 16
+        while True:
+            out = ctypes.create_string_buffer(capacity)
+            size = fn(payload, len(payload), out, capacity, detail, len(detail))
+            if size < 0:
+                raise KernelError(detail.value.decode(errors="replace")
+                                  or f"the surface/surface section failed ({size})")
+            if size <= capacity:
+                break
+            capacity = size
+    try:
+        curves = json.loads(out.raw[:size])
+    except ValueError as exc:
+        raise KernelError(f"the native surface section returned invalid JSON: {exc}") from exc
+    if not isinstance(curves, list):
+        raise KernelError("the native surface section did not return a list")
+    return curves
+
 def planar_polyhedron(shape):
     """Return `shape` as ``(vertices, faces, edges)``, or raise KernelError.
 
