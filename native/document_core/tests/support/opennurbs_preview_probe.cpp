@@ -8,6 +8,7 @@
 //     libopennurbs_public_freetype.a libzlib.a -Wl,--end-group -lpthread
 //   probe write <out.3dm> 12 8 24        # then cut its preview record (see support)
 //   probe read <file.3dm> [pixels.ppm]   # CRC/critical errors, objects and preview
+//   probe units <file.3dm>               # CRC/critical errors and the model unit (#484)
 #include "opennurbs.h"
 #include <cstdio>
 #include <cstdlib>
@@ -62,12 +63,30 @@ static int read_model(const char* path, const char* ppm) {
   return ok ? 0 : 1;
 }
 
+static int read_units(const char* path) {
+  FILE* fp = ON::OpenFile(path, "rb");
+  if (!fp) return 2;
+  ON_BinaryFile archive(ON::archive_mode::read3dm, fp);
+  ONX_Model model;
+  ON_TextLog log;
+  bool ok = model.Read(archive, &log);
+  const ON_UnitSystem& unit = model.m_settings.m_ModelUnitsAndTolerances.m_unit_system;
+  const ON_String name(unit.UnitSystemName());
+  std::printf("read=%d bad_crc=%u critical=%u unit=%u meters_per_unit=%.17g name=%s\n", ok ? 1 : 0,
+              archive.BadCRCCount(), archive.CriticalErrorCount(),
+              static_cast<unsigned int>(unit.UnitSystem()), unit.MetersPerUnit(ON_DBL_QNAN),
+              static_cast<const char*>(name));
+  ON::CloseFile(fp);
+  return ok ? 0 : 1;
+}
+
 int main(int argc, char** argv) {
   ON::Begin();
   std::string mode = argc > 1 ? argv[1] : "";
   int rc = 2;
   if (mode == "write" && argc == 6) rc = write_model(argv[2], std::atoi(argv[3]), std::atoi(argv[4]), std::atoi(argv[5]));
   else if (mode == "read" && argc >= 3) rc = read_model(argv[2], argc > 3 ? argv[3] : nullptr);
+  else if (mode == "units" && argc == 3) rc = read_units(argv[2]);
   ON::End();
   return rc;
 }

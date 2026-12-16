@@ -773,7 +773,6 @@ PURE_SUITES=(
     spike/test_gumball_align_object.py
     spike/test_gumball_rotate_view.py
     spike/test_loft_closed_point.py
-    spike/test_units_custom_and_layer_state_import.py
     spike/test_sweep_options.py
     spike/test_sweep_frames_native.py
     spike/test_gumball_extrude_face.py
@@ -1161,6 +1160,9 @@ run "native document historical compatibility" env PYTHONPATH="$ROOT/vendor/occt
 run "native_master_ref recipes and every older save" env PYTHONPATH="$ROOT/vendor/occt" \
     NARWHAL_DOCUMENT_CORE="$DOCUMENT_CORE" "$BLENDER" -b --factory-startup --python-exit-code 1 \
     --python spike/test_native_master_ref.py
+run "custom unit fields in saved files, and layer-state import" env \
+    NARWHAL_DOCUMENT_CORE="$DOCUMENT_CORE" "$PYTHON" \
+    spike/test_units_custom_and_layer_state_import.py
 # Stage-1/3 native document mirror (#234 plan): Linux development only, OFF by default,
 # never staged into releases. rhino3dm stays the document authority.
 MIRROR_WORK="$RUN_SCRATCH/document-mirror"

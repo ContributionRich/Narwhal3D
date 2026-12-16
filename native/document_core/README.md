@@ -189,6 +189,24 @@ archives the openNURBS writer itself produced (`tests/support/opennurbs_preview_
 and that probe's reader accepts this crate's rewritten archives with no CRC or critical
 errors.
 
+## Custom-unit capability
+
+`--capabilities` also advertises `custom-units-v1`:
+
+```text
+narwhal-document-core read-units <document.3dm> [metadata]
+narwhal-document-core write-units <document.3dm> <meters-per-unit> <name>
+```
+
+rhino3dm can put a document in custom units but has no setter or getter for the unit's scale
+and name. `write-units` completes the archive's units record
+(`TCODE_SETTINGS_UNITSANDTOLS`: meters per unit, then the UTF-16 name) in a file that is
+already in custom units, rewriting it atomically like `embed-preview`; every other byte is kept
+apart from the end mark. `read-units` prints that unit as one ASCII line of JSON, or `null` when
+the caller should keep the unit it has stored in document metadata. `metadata` says there is
+one: then the writer's defaults (no name, one meter) count as unset, which is how files saved
+before these fields were written keep their scale.
+
 ### Windows (design, not implemented)
 
 Explorer thumbnails will come from an in-process `IThumbnailProvider` COM server (a small

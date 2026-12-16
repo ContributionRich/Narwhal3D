@@ -12699,7 +12699,8 @@ def statusbar_state():
     try:
         from . import units
         model = getattr(app_state, "model", None)
-        doc_unit = model.unit_system() if model is not None else None
+        doc_unit = (model.custom_unit_name() or model.unit_system()
+                    if model is not None else None)
         state["units"] = doc_unit or units.default_tolerances()["unit"]
     except Exception:  # noqa: BLE001
         pass
