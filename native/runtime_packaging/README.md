@@ -11,9 +11,15 @@ pin enforcement, and isolated installed-candidate lifecycle qualification.
   the same `path\0sha256\n` aggregate digest as `scripts/build_blender_linux.sh`,
   `scripts/assemble_linux_release.py`, and `scripts/verify_linux_release.py`.
 - **Host-core ABI & symbol manifest**: verifies every C ABI symbol declared in
-  `native/host_core/include/host_core.h` and executes a live statically linked
-  `narwhal_host_core` C ABI handshake (`nh_session_create` → `nh_dispatch` →
-  `nh_session_destroy`).
+  `native/host_core/include/host_core.h`, and `verify-source` runs a handshake with
+  the `narwhal_host_core` this tool links. That checks the source, not a runtime.
+- **Installed runtime exports**: install, upgrade and `qualify` read the runtime
+  file's own ELF dynamic symbol table and refuse it unless it defines and exports
+  the 14 entry points in `REQUIRED_RUNTIME_EXPORTS`.
+- **Installed runtime launch**: `launch` qualifies the install, then starts the
+  installed executable and calls `nh_scene_publish_mesh` in that process to confirm
+  its ABI version. A candidate holds the executable only, so its libraries, Python
+  and scripts come from the build's runtime tree (`--runtime-tree`).
 - **Snapshot SDK pin enforcement**: validates `packaging/linux-x86_64-snapshot-sdk.json`
   and `.narwhal-sdk-source.json` and refuses forged `runtime_qualified=true`
   claims until Linux runtime smoke qualifies the snapshot SDK.
@@ -29,5 +35,6 @@ pin enforcement, and isolated installed-candidate lifecycle qualification.
   canonical serialization, symbol-manifest, ABI handshake, and isolated
   install/upgrade/uninstall/interruption contract tests
   (`windows-offline-contract-only`).
-- Full Linux ELF dynamic-section inspection, patched Blender runtime launch,
-  and live Linux GUI smoke remain Linux-host qualification steps.
+- The launch needs Linux and a runtime built from these sources:
+  `NARWHAL_RUNTIME_TREE=<tree> cargo test -- --ignored` installs `<tree>/blender`
+  in a temporary prefix and launches it. A live GUI check is a separate step.

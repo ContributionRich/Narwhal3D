@@ -95,6 +95,26 @@ pub const REQUIRED_HOST_CORE_SYMBOLS: [&str; 51] = [
     "nh_window_invalidate",
 ];
 
+/// Functions the patched Linux executable exports by name, sorted: the scene-publication entry
+/// points and the two service registrations in `blender_patches/apply_host_core.rs`. The other
+/// `REQUIRED_HOST_CORE_SYMBOLS` are linked into the executable but are not exported.
+pub const REQUIRED_RUNTIME_EXPORTS: [&str; 14] = [
+    "narwhal_host_core_service_register",
+    "narwhal_host_core_service_unregister",
+    "nh_scene_app_collection",
+    "nh_scene_append_material",
+    "nh_scene_data_new",
+    "nh_scene_data_remove",
+    "nh_scene_object_new",
+    "nh_scene_polylines",
+    "nh_scene_publish_mesh",
+    "nh_scene_remove",
+    "nh_scene_render",
+    "nh_scene_rna_set",
+    "nh_scene_select",
+    "nh_scene_set_properties",
+];
+
 /// Authoritative sorted patch/host-core inputs hashed by `scripts/build_blender_linux.sh`,
 /// `scripts/assemble_linux_release.py`, and `scripts/verify_linux_release.py`.
 pub const REQUIRED_PATCH_INPUTS: [&str; 46] = [
@@ -417,6 +437,19 @@ pub fn verify_binary_markers(binary_bytes: &[u8]) -> Result<Vec<String>, Packagi
         verified.push(marker.to_owned());
     }
     Ok(verified)
+}
+
+/// Every required entry point is defined and exported by the runtime file itself.
+pub fn verify_runtime_exports(binary_bytes: &[u8]) -> Result<usize, PackagingError> {
+    let exported = crate::elf::exported_functions(binary_bytes)?;
+    for &symbol in &REQUIRED_RUNTIME_EXPORTS {
+        if !exported.contains(symbol) {
+            return Err(PackagingError::IncompatibleArtifact(format!(
+                "runtime binary does not export {symbol}"
+            )));
+        }
+    }
+    Ok(REQUIRED_RUNTIME_EXPORTS.len())
 }
 
 impl BuildRecord {

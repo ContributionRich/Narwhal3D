@@ -8,18 +8,20 @@ use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use narwhal_runtime_packaging::canonical::parse_json_object;
+use narwhal_runtime_packaging::elf::exported_functions;
 use narwhal_runtime_packaging::host_core_abi_handshake;
 use narwhal_runtime_packaging::install::{
     install_candidate, qualify_installed_candidate, uninstall_candidate, upgrade_candidate,
     upgrade_candidate_with_hook, CandidatePayload, INSTALL_STATE_FILE, RUNTIME_PROVENANCE_FILE,
     SDK_MARKER_FILE,
 };
+use narwhal_runtime_packaging::launch::check_probe_output;
 use narwhal_runtime_packaging::provenance::{
     compute_patch_provenance, load_snapshot_sdk_pins, verify_header_symbol_manifest, BuildRecord,
     ExpectedIdentity, PackagingError, SnapshotSdkPins, BLENDER_SOURCE_COMMIT, BLENDER_VERSION,
     BUILD_RECORD_SCHEMA, FORBIDDEN_DEV_MARKERS, HOST_CORE_ABI_VERSION, PLATFORM, PRODUCT,
-    REQUIRED_HOST_CORE_SYMBOLS, REQUIRED_PATCH_INPUTS, REQUIRED_RUNTIME_MARKERS, RUNTIME_FLAVOR,
-    SNAPSHOT_SDK_MODULE_RELPATH,
+    REQUIRED_HOST_CORE_SYMBOLS, REQUIRED_PATCH_INPUTS, REQUIRED_RUNTIME_EXPORTS,
+    REQUIRED_RUNTIME_MARKERS, RUNTIME_FLAVOR, SNAPSHOT_SDK_MODULE_RELPATH,
 };
 use narwhal_runtime_packaging::sha256::{sha256_hex, Sha256};
 
@@ -58,9 +60,66 @@ impl Drop for TempDir {
     }
 }
 
+/// One dynamic symbol: name, info (binding << 4 | type), visibility, section index.
+type Symbol<'a> = (&'a str, u8, u8, u16);
+const GLOBAL_FUNCTION: u8 = 0x12;
+
+/// A minimal x86-64 ELF file: header, names, symbols, then the section table, written from the
+/// ELF-64 layout without the reader under test.
+fn synthetic_elf(symbols: &[Symbol<'_>]) -> Vec<u8> {
+    let mut names = vec![0_u8];
+    let mut table = vec![0_u8; 24];
+    for (name, info, visibility, section) in symbols {
+        table.extend_from_slice(&(names.len() as u32).to_le_bytes());
+        table.extend_from_slice(&[*info, *visibility]);
+        table.extend_from_slice(&section.to_le_bytes());
+        table.extend_from_slice(&[0; 16]);
+        names.extend_from_slice(name.as_bytes());
+        names.push(0);
+    }
+    let names_at = 64_u64;
+    let table_at = names_at + names.len() as u64;
+    let sections_at = table_at + table.len() as u64;
+    let mut file = b"\x7fELF\x02\x01\x01".to_vec();
+    file.resize(16, 0);
+    file.extend_from_slice(&3_u16.to_le_bytes()); // position-independent executable
+    file.extend_from_slice(&62_u16.to_le_bytes()); // x86-64
+    file.resize(40, 0);
+    file.extend_from_slice(&sections_at.to_le_bytes());
+    file.resize(58, 0);
+    file.extend_from_slice(&64_u16.to_le_bytes());
+    file.extend_from_slice(&3_u16.to_le_bytes());
+    file.resize(64, 0);
+    file.extend_from_slice(&names);
+    file.extend_from_slice(&table);
+    file.resize(file.len() + 64, 0); // the null section
+    for (kind, at, len, link) in [
+        (11_u32, table_at, table.len() as u64, 2_u32),
+        (3, names_at, names.len() as u64, 0),
+    ] {
+        let mut section = vec![0_u8; 64];
+        section[4..8].copy_from_slice(&kind.to_le_bytes());
+        section[24..32].copy_from_slice(&at.to_le_bytes());
+        section[32..40].copy_from_slice(&len.to_le_bytes());
+        section[40..44].copy_from_slice(&link.to_le_bytes());
+        file.extend_from_slice(&section);
+    }
+    file
+}
+
+fn runtime_exports() -> Vec<Symbol<'static>> {
+    REQUIRED_RUNTIME_EXPORTS
+        .iter()
+        .map(|name| (*name, GLOBAL_FUNCTION, 0, 1))
+        .collect()
+}
+
 fn synthetic_runtime_binary(version_tag: &str) -> Vec<u8> {
-    let mut bytes = Vec::new();
-    bytes.extend_from_slice(b"\x7fELF-synthetic-offline-fixture\n");
+    runtime_binary_with(&runtime_exports(), version_tag)
+}
+
+fn runtime_binary_with(symbols: &[Symbol<'_>], version_tag: &str) -> Vec<u8> {
+    let mut bytes = synthetic_elf(symbols);
     bytes.extend_from_slice(format!("Narwhal 3D 5.2.2 candidate {version_tag}\n").as_bytes());
     for &marker in &REQUIRED_RUNTIME_MARKERS {
         bytes.extend_from_slice(marker.as_bytes());
@@ -718,4 +777,178 @@ fn upgrade_that_fails_qualification_restores_previous_install_from_backup() {
     );
     let report = qualify_installed_candidate(&root, &expected1).expect("v1 must be restored");
     assert_eq!(report.candidate_version, "0.4.16-pilot.1");
+}
+
+#[test]
+fn required_exports_are_exactly_what_the_runtime_patch_exports() {
+    let patch = fs::read_to_string(repo_root().join("blender_patches/apply_host_core.rs"))
+        .expect("read apply_host_core.rs");
+    let cmake = patch.split("\"#;").next().expect("CMake text");
+    let mut exports: Vec<&str> = cmake
+        .split("LINKER:--export-dynamic-symbol=")
+        .skip(1)
+        .filter_map(|rest| rest.split('"').next())
+        .collect();
+    let service = patch
+        .split_once("const SERVICE_EXPORTS: [&str; 2] = [")
+        .and_then(|(_, rest)| rest.split_once("];"))
+        .expect("SERVICE_EXPORTS")
+        .0;
+    exports.extend(service.split('"').skip(1).step_by(2));
+    exports.sort_unstable();
+    assert_eq!(exports, REQUIRED_RUNTIME_EXPORTS.to_vec());
+}
+
+#[test]
+fn only_defined_visible_functions_count_as_exports() {
+    let file = synthetic_elf(&[
+        ("global", GLOBAL_FUNCTION, 0, 1),
+        ("weak", 0x22, 0, 1),
+        ("protected", GLOBAL_FUNCTION, 3, 1),
+        ("imported", GLOBAL_FUNCTION, 0, 0),
+        ("local", 0x02, 0, 1),
+        ("data", 0x11, 0, 1),
+        ("hidden", GLOBAL_FUNCTION, 2, 1),
+    ]);
+    let found: Vec<String> = exported_functions(&file)
+        .expect("exports")
+        .into_iter()
+        .collect();
+    assert_eq!(found, ["global", "protected", "weak"]);
+
+    for (what, offset, value) in [
+        ("magic", 0, 0_u8),
+        ("32-bit", 4, 1),
+        ("big-endian", 5, 2),
+        ("object file", 16, 1),
+        ("other machine", 18, 183),
+        ("no sections", 60, 0),
+    ] {
+        let mut bad = file.clone();
+        bad[offset] = value;
+        assert!(exported_functions(&bad).is_err(), "{what}");
+    }
+    for len in 0..file.len() {
+        assert!(exported_functions(&file[..len]).is_err(), "cut at {len}");
+    }
+}
+
+/// Files this crate did not write: the C library exports `getpid`; this test imports it at most.
+#[cfg(target_os = "linux")]
+#[test]
+fn reads_a_real_shared_library() {
+    let maps = fs::read_to_string("/proc/self/maps").expect("maps");
+    let libc = maps
+        .lines()
+        .filter_map(|line| line.split_whitespace().nth(5))
+        .find(|path| path.contains("/libc.so") || path.contains("/libc-"))
+        .expect("libc is mapped");
+    let exports = exported_functions(&fs::read(libc).expect("read libc")).expect("libc exports");
+    assert!(exports.contains("getpid") && exports.contains("malloc"));
+    let own = fs::read("/proc/self/exe").expect("read this test");
+    assert!(!exported_functions(&own)
+        .expect("own exports")
+        .contains("malloc"));
+}
+
+#[test]
+fn a_runtime_without_a_required_export_is_refused_before_anything_is_installed() {
+    let prov = compute_patch_provenance(&repo_root()).expect("patch provenance");
+    for missing in REQUIRED_RUNTIME_EXPORTS {
+        let scratch = TempDir::new("missing-export");
+        let root = scratch.path().join("candidate");
+        let (_, sdk, expected, mut record) = make_fixture(
+            "0.4.16-pilot.1",
+            &"a".repeat(40),
+            1_760_000_050,
+            &prov.aggregate_sha256,
+        );
+        // The name is still in the file, as an import: a text search would accept it.
+        let symbols: Vec<Symbol<'_>> = runtime_exports()
+            .into_iter()
+            .map(|(name, info, visibility, section)| {
+                (
+                    name,
+                    info,
+                    visibility,
+                    if name == missing { 0 } else { section },
+                )
+            })
+            .collect();
+        let binary = runtime_binary_with(&symbols, "0.4.16-pilot.1");
+        record.runtime_binary_sha256 = sha256_hex(&binary);
+        record.runtime_binary_size = binary.len() as u64;
+        let error = install_candidate(
+            &root,
+            &CandidatePayload {
+                record,
+                runtime_binary: &binary,
+                snapshot_sdk_module: &sdk,
+            },
+            &expected,
+        )
+        .expect_err("a missing export must be refused");
+        assert!(
+            error
+                .to_string()
+                .contains(&format!("does not export {missing}")),
+            "{error}"
+        );
+        assert!(!root.exists(), "nothing may be installed");
+    }
+}
+
+#[test]
+fn the_launch_probe_accepts_only_this_abi_version() {
+    let ok = "Blender 5.2.2\n\nNARWHAL_RUNTIME_PROBE 1 2\nBlender quit\n";
+    assert_eq!(
+        check_probe_output(ok).expect("probe"),
+        HOST_CORE_ABI_VERSION
+    );
+    for bad in [
+        "Blender quit\n",
+        "NARWHAL_RUNTIME_PROBE 2 1\n", // the runtime has the next ABI version
+        "NARWHAL_RUNTIME_PROBE 2 2\n",
+        "NARWHAL_RUNTIME_PROBE 1\n",
+        "NARWHAL_RUNTIME_PROBE 1 2\nNARWHAL_RUNTIME_PROBE 1 2\n",
+    ] {
+        assert!(check_probe_output(bad).is_err(), "{bad:?}");
+    }
+}
+
+/// Installs a real build's executable and launches the installed copy. Needs the runtime tree
+/// of `scripts/build_blender_linux.sh`: `NARWHAL_RUNTIME_TREE=<tree> cargo test -- --ignored`.
+/// The snapshot SDK module is still a fixture; nothing here imports it.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "needs NARWHAL_RUNTIME_TREE, a built Linux runtime"]
+fn an_installed_real_runtime_launches_and_reports_this_abi() {
+    use narwhal_runtime_packaging::launch::launch_installed_candidate;
+
+    let tree =
+        PathBuf::from(std::env::var_os("NARWHAL_RUNTIME_TREE").expect("NARWHAL_RUNTIME_TREE"));
+    let prov = compute_patch_provenance(&repo_root()).expect("patch provenance");
+    let scratch = TempDir::new("real-launch");
+    let root = scratch.path().join("candidate");
+    let (_, sdk, expected, mut record) = make_fixture(
+        "0.4.16-pilot.1",
+        &"b".repeat(40),
+        1_760_000_060,
+        &prov.aggregate_sha256,
+    );
+    let binary = fs::read(tree.join("blender")).expect("built runtime executable");
+    record.runtime_binary_sha256 = sha256_hex(&binary);
+    record.runtime_binary_size = binary.len() as u64;
+    install_candidate(
+        &root,
+        &CandidatePayload {
+            record,
+            runtime_binary: &binary,
+            snapshot_sdk_module: &sdk,
+        },
+        &expected,
+    )
+    .expect("install the real runtime");
+    let abi = launch_installed_candidate(&root, &tree, &expected).expect("launch");
+    assert_eq!(abi, HOST_CORE_ABI_VERSION);
 }

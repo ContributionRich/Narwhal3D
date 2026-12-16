@@ -10,9 +10,8 @@ use std::fs;
 use std::path::Path;
 
 use crate::canonical::{parse_json_object, to_canonical_json, JsonValue};
-use crate::host_core_abi_handshake;
 use crate::provenance::{
-    render_snapshot_sdk_marker, verify_binary_markers, verify_build_record,
+    render_snapshot_sdk_marker, verify_binary_markers, verify_build_record, verify_runtime_exports,
     verify_snapshot_sdk_marker, BuildRecord, ExpectedIdentity, PackagingError,
     FORBIDDEN_DEV_MARKERS, SNAPSHOT_SDK_MODULE_RELPATH,
 };
@@ -62,6 +61,8 @@ pub struct SmokeReport {
     pub host_core_abi_version: u32,
     pub verified_marker_count: usize,
     pub verified_symbol_count: usize,
+    /// Entry points found in the installed executable's dynamic symbol table.
+    pub verified_export_count: usize,
     pub snapshot_sdk_runtime_qualified: bool,
     pub qualification_scope: &'static str,
 }
@@ -168,6 +169,7 @@ fn validate_payload_before_staging(
             "runtime_binary_size does not match payload bytes".into(),
         ));
     }
+    verify_runtime_exports(payload.runtime_binary)?;
     if payload.snapshot_sdk_module.is_empty() {
         return Err(PackagingError::MissingArtifact(
             "snapshot SDK module payload is empty".into(),
@@ -181,7 +183,6 @@ fn validate_payload_before_staging(
             actual: actual_sdk_sha,
         });
     }
-    host_core_abi_handshake()?;
     Ok(())
 }
 
@@ -385,6 +386,7 @@ fn qualify_tree(
             actual: bin_bytes.len().to_string(),
         });
     }
+    let verified_export_count = verify_runtime_exports(&bin_bytes)?;
 
     let sdk_dir = current.join("sdk");
     let sdk_marker_path = sdk_dir.join(SDK_MARKER_FILE);
@@ -413,8 +415,6 @@ fn qualify_tree(
         });
     }
 
-    host_core_abi_handshake()?;
-
     let qualification_scope = if cfg!(target_os = "linux") {
         "linux-offline-contract"
     } else {
@@ -430,6 +430,7 @@ fn qualify_tree(
         host_core_abi_version: record.host_core_abi_version,
         verified_marker_count: verified_markers.len(),
         verified_symbol_count: record.symbol_manifest.len(),
+        verified_export_count,
         snapshot_sdk_runtime_qualified: record.snapshot_sdk_runtime_qualified,
         qualification_scope,
     })

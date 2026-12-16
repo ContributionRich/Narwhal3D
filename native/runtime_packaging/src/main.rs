@@ -8,13 +8,14 @@ use std::process;
 
 use narwhal_runtime_packaging::host_core_abi_handshake;
 use narwhal_runtime_packaging::install::qualify_installed_candidate;
+use narwhal_runtime_packaging::launch::launch_installed_candidate;
 use narwhal_runtime_packaging::provenance::{
     compute_patch_provenance, load_snapshot_sdk_pins, verify_header_symbol_manifest,
     ExpectedIdentity, PackagingError,
 };
 
 fn usage() -> &'static str {
-    "Usage:\n  narwhal-runtime-packaging verify-source --repo-root PATH\n  narwhal-runtime-packaging qualify --install-root PATH --repo-root PATH --version VER --source-revision SHA40 --epoch N"
+    "Usage:\n  narwhal-runtime-packaging verify-source --repo-root PATH\n  narwhal-runtime-packaging qualify --install-root PATH --repo-root PATH --version VER --source-revision SHA40 --epoch N\n  narwhal-runtime-packaging launch (the qualify arguments) --runtime-tree PATH"
 }
 
 fn arg_value(args: &[String], flag: &str) -> Result<String, PackagingError> {
@@ -59,7 +60,7 @@ fn run() -> Result<(), PackagingError> {
             );
             Ok(())
         }
-        "qualify" => {
+        "qualify" | "launch" => {
             let install_root = PathBuf::from(arg_value(&args[1..], "--install-root")?);
             let repo_root = PathBuf::from(arg_value(&args[1..], "--repo-root")?);
             let version = arg_value(&args[1..], "--version")?;
@@ -80,13 +81,23 @@ fn run() -> Result<(), PackagingError> {
                 patch_aggregate_sha256: prov.aggregate_sha256,
                 snapshot_pins: pins,
             };
+            if cmd == "launch" {
+                let tree = PathBuf::from(arg_value(&args[1..], "--runtime-tree")?);
+                let abi = launch_installed_candidate(&install_root, &tree, &expected)?;
+                println!(
+                    "launch OK: version={} abi={abi}",
+                    expected.candidate_version
+                );
+                return Ok(());
+            }
             let report = qualify_installed_candidate(&install_root, &expected)?;
             println!(
-                "qualify OK: version={} abi={} markers={} symbols={} scope={}",
+                "qualify OK: version={} abi={} markers={} symbols={} exports={} scope={}",
                 report.candidate_version,
                 report.host_core_abi_version,
                 report.verified_marker_count,
                 report.verified_symbol_count,
+                report.verified_export_count,
                 report.qualification_scope
             );
             Ok(())

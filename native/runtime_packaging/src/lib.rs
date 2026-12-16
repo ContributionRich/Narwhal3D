@@ -3,7 +3,9 @@
 //! verification, and isolated installed-candidate smoke qualification (#236).
 
 pub mod canonical;
+pub mod elf;
 pub mod install;
+pub mod launch;
 pub mod provenance;
 pub mod sha256;
 
@@ -26,7 +28,9 @@ unsafe extern "C" fn handshake_callback(userdata: usize, event: Event) {
     }
 }
 
-/// Exercises the live statically linked `narwhal_host_core` C ABI handshake:
+/// Exercises the `narwhal_host_core` this tool itself links, as a check of the source tree.
+/// It says nothing about an installed runtime: see `provenance::verify_runtime_exports` and
+/// `launch::launch_installed_candidate` for that. Covers
 /// session creation, object registration, callback registration, synchronous dispatch,
 /// callback unregistration, object invalidation, and session destruction.
 pub fn host_core_abi_handshake() -> Result<u32, PackagingError> {

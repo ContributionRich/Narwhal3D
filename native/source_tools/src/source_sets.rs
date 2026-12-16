@@ -62,7 +62,9 @@ const RUNTIME_PACKAGING_SOURCES: &[&str] = &[
     "native/runtime_packaging/src/sha256.rs",
     "native/runtime_packaging/src/canonical.rs",
     "native/runtime_packaging/src/provenance.rs",
+    "native/runtime_packaging/src/elf.rs",
     "native/runtime_packaging/src/install.rs",
+    "native/runtime_packaging/src/launch.rs",
     "native/runtime_packaging/tests/packaging_contract.rs",
 ];
 
