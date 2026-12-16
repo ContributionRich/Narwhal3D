@@ -16,6 +16,7 @@ import importlib.util
 import json
 import os
 import platform
+import re
 import sys
 import sysconfig
 import threading
@@ -258,19 +259,27 @@ class Observer:
             raise ObservationUnavailable('compact observation/document mirror pair NOT_QUALIFIED')
         proof = (self._evidence or {}).get('compact')
         root = Path(__file__).resolve().parents[1]
+        # A checkout carries native/ sources and must prove them; a release package
+        # ships none and must carry the staging-time binary proof. Never optional.
+        packaged = not (root / 'native').exists()
+        refusal = ('package-qualified compact observer/core pair required' if packaged
+                   else 'source-qualified compact observer/core pair required')
         try:
-            paths = compact_sources(root)
             if (type(library) is not ctypes.CDLL or not isinstance(proof, dict)
                     or proof.get('version') != 1
                     or proof.get('resource_contract') != 'explicit-opt-in-cooperative-sdk-v1'
                     or proof.get('observer_sha256') != self._digest
-                    or proof.get('core_sha256') != _loaded_core_sha(library)
-                    or proof.get('sources') != {path: _sha(root / path) for path in paths}
                     or not callable(getattr(self._module, 'observe_compact', None))):
-                raise ObservationUnavailable('source-qualified compact observer/core pair required')
+                raise ObservationUnavailable(refusal)
+            core = _loaded_core_sha(library)
+            if proof.get('core_sha256') != core or not (
+                    _packaged_proof(root, proof, self._evidence.get('compact_package'), self._digest, core)
+                    if packaged else
+                    proof.get('sources') == {path: _sha(root / path) for path in compact_sources(root)}):
+                raise ObservationUnavailable(refusal)
             provider = _CompactProvider(library)
         except (OSError, AttributeError, TypeError, ValueError) as error:
-            raise ObservationUnavailable('source-qualified compact observer/core pair required') from error
+            raise ObservationUnavailable(refusal) from error
         self._compact_provider = provider
 
     def compact_status(self):
@@ -353,19 +362,67 @@ def compact_requested() -> bool:
     return _platform_tag() == 'linux-x86_64' and not os.environ.get('NARWHAL_DOCUMENT_MIRROR')
 
 
+_COMPACT_FIXED = ('native/document_observer/observer.cpp',
+                  'native/application_core/Cargo.toml', 'native/application_core/Cargo.lock',
+                  'native/command_core/Cargo.toml', 'native/pure_core/Cargo.toml',
+                  'native/application_core/include/narwhal_application_core.h',
+                  'narwhal3d/native_document_observer.py', 'narwhal3d/native_object_registry.py',
+                  'narwhal3d/document_object_registry.py', 'narwhal3d/model.py',
+                  'narwhal3d/native_document_session.py')
+_MOD = re.compile(r'^[ \t]*((?:#\[[^\]]*\]\s*)*)(?:pub(?:\([^)]*\))?\s+)?mod\s+(\w+)\s*;', re.M)
+_PATH = re.compile(r'#\[path\s*=\s*"([^"]+)"\]')
+
+
 def compact_sources(root):
-    """Exact source closure for the admitted native pair and its host routing."""
-    paths = ['native/document_observer/observer.cpp',
-             'native/application_core/Cargo.toml', 'native/application_core/Cargo.lock',
-             'native/command_core/Cargo.toml', 'native/pure_core/Cargo.toml',
-             'native/application_core/include/narwhal_application_core.h',
-             'narwhal3d/native_document_observer.py', 'narwhal3d/native_object_registry.py',
-             'narwhal3d/document_object_registry.py', 'narwhal3d/model.py',
-             'narwhal3d/native_document_session.py']
+    """Exact source closure for the admitted native pair and its host routing.
+
+    Rust files are the crates' declared module trees from src/lib.rs (``mod x;`` and
+    ``#[path]``), i.e. what rustc compiles. An undeclared stray .rs never changes it;
+    any change to the tree is an edit of a hashed file. Mirrored by source_tools
+    (windows_assemble::compact_closure). Unresolvable modules raise OSError.
+    """
+    root = Path(root)
+    paths = list(_COMPACT_FIXED)
     for crate in ('application_core', 'command_core', 'pure_core'):
-        paths.extend(str(path.relative_to(root)) for path in
-                     sorted((root / 'native' / crate / 'src').rglob('*.rs')))
+        seen, pending = set(), [root / 'native' / crate / 'src/lib.rs']
+        while pending:
+            path = pending.pop()
+            if path in seen:
+                continue
+            seen.add(path)
+            text = re.sub(r'//[^\n]*', '', path.read_text())
+            base = path.parent if path.name in ('lib.rs', 'mod.rs') else path.parent / path.stem
+            for attributes, name in _MOD.findall(text):
+                explicit = _PATH.search(attributes)
+                child = (path.parent / explicit.group(1) if explicit else
+                         next((c for c in (base / f'{name}.rs', base / name / 'mod.rs') if c.is_file()),
+                              base / f'{name}.rs'))
+                if not child.is_file():
+                    raise FileNotFoundError(f'undeclared compact module file: {child}')
+                pending.append(child)
+        paths.extend(sorted(str(path.relative_to(root)) for path in seen))
     return paths
+
+
+def _sources_digest(sources):
+    """Mirror of source_tools compact_sources_digest: SHA256(path NUL sha LF, sorted)."""
+    return hashlib.sha256(b''.join(f'{path}\0{sources[path]}\n'.encode()
+                                   for path in sorted(sources))).hexdigest()
+
+
+def _packaged_proof(root, proof, package, digest, core):
+    """Source-free package: the stager bound these binaries to the proven source digest;
+    shipped glue inputs are re-hashed. Missing/foreign/other-build proofs refuse."""
+    sources = proof.get('sources')
+    return (isinstance(package, dict) and isinstance(sources, dict)
+            and set(package) == {'version', 'observer_sha256', 'core_sha256', 'sources_sha256'}
+            and package['version'] == 1 and package['observer_sha256'] == digest
+            and package['core_sha256'] == core
+            and all(type(value) is str for value in sources.values())
+            and package['sources_sha256'] == _sources_digest(sources)
+            and set(_COMPACT_FIXED) <= set(sources)
+            and all(_sha(root / path) == value for path, value in sources.items()
+                    if path.startswith('narwhal3d/')))
 
 
 def _loaded_core_sha(library):

@@ -169,6 +169,21 @@ check(model.precapture_snapshot(ui._doc_key), "pre-capture taken")
 ctx.add_geometry(curve(r=2.0, z=5.0), "Curve")      # a recorded change consumes it
 check(model.precaptured_key() is None, "a recorded change consumed the pre-capture")
 
+print("-- a rotate drag that ends at exactly 0 degrees changes nothing (no Undo, no refusal) --")
+from mathutils import Matrix  # noqa: E402
+ctx.undo.clear()
+ctx.select_by_names([other])
+drift = Matrix.Identity(4)
+drift[0][1] = 1e-7                                 # float32 preview drift off identity
+st = {"kind": gumball.ROTATE, "mode": gumball.ROTATE, "axis_dir": (0.0, 0.0, 1.0),
+      "origin": (0.0, 0.0, 0.0), "total": 0.0,
+      "defer": {"start": {}, "acc": drift, "selected_names": (other,)}}
+before3 = bridge.control_points(ctx.geom_by_name(other))
+check(ui._gumball_flush(st) is False, "the identity commit reports no change")
+check("transform_error" not in st, "no 'no objects transformed' message", st.get("transform_error"))
+check(ctx.undo.undo_names() == [], "no Undo record", ctx.undo.undo_names())
+check(bridge.control_points(ctx.geom_by_name(other)) == before3, "the object did not move")
+
 if failures:
     print(f"FAILED: {len(failures)}")
     sys.exit(1)

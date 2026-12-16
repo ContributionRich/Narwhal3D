@@ -2008,15 +2008,24 @@ class NarwhalModel:
             # each entry's recorded memberships are replayed against that exact table.
             whole = True
         materials = getattr(snap, 'materials', None)
-        if materials is not None and materials != self.material_records():
-            self._replace_material_table(materials)
-            whole = True
+        # A material table that only grew or shrank at its END (a copied Picture adds its
+        # own material) leaves every surviving index naming the identical record, so only
+        # the objects that differ need new display. The document is still re-added whole.
+        display_whole = whole
+        if materials is not None:
+            current_materials = self.material_records()
+            if materials != current_materials:
+                common = min(len(materials), len(current_materials))
+                if materials[:common] != current_materials[:common]:
+                    display_whole = True
+                self._replace_material_table(materials)
+                whole = True
         material_layers = getattr(snap, 'material_layers', None)
         if material_layers is not None:
             current = tuple((str(layer.Id), layer.RenderMaterialIndex)
                             for layer in self.file.Layers)
             if material_layers != current:
-                whole = True  # layer-sourced materials affect unchanged objects too
+                whole = display_whole = True  # layer-sourced materials affect unchanged objects too
             indices = dict(material_layers)
             for layer in self.file.Layers:
                 if str(layer.Id) in indices:
@@ -2024,13 +2033,13 @@ class NarwhalModel:
         linetypes = getattr(snap, 'linetypes', None)
         if linetypes is not None and linetypes != self.linetype_records():
             self._replace_linetype_table(linetypes)
-            whole = True
+            whole = display_whole = True
         linetype_layers = getattr(snap, 'linetype_layers', None)
         if linetype_layers is not None:
             current = tuple((str(layer.Id), int(layer.LinetypeIndex))
                             for layer in self.file.Layers)
             if linetype_layers != current:
-                whole = True
+                whole = display_whole = True
             indices = dict(linetype_layers)
             for layer in self.file.Layers:
                 if str(layer.Id) in indices:
@@ -2047,17 +2056,21 @@ class NarwhalModel:
         target = getattr(snap, "by_id", None)
         if target is None:
             target = {str(e["id"]): e for e in snap}
-            whole = True
+            whole = display_whole = True
         snap_names = getattr(snap, "names", None)
         if snap_names is None:
             snap_names = {str(e["id"]): e["blender_name"] for e in snap
                           if e.get("blender_name")}
         if whole:
+            tail_changes = self._object_registry.restore_changes
             # collect first: deleting while iterating the table is not safe
             for obj_id in [str(f.Attributes.Id) for f in self.file.Objects]:
                 self.file.Objects.Delete(obj_id)
             for entry in target.values():
                 self._add_entry(entry)
+            if not display_whole and tail_changes is not None:
+                self.last_restore = {"removed": dict(tail_changes['removed']),
+                                     "added": list(tail_changes['added'])}
         else:
             changes = self._object_registry.restore_changes
             removed, added = changes['removed'], changes['added']

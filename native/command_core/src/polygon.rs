@@ -388,12 +388,48 @@ impl PolygonState {
             Input::Cancel => Step::finish(Some("Polygon cancelled".into())),
         };
 
-        // In Star mode, collecting the second point transitions to the inner-radius step.
-        if step.next == Next::Execute && self.variant == Variant::Star {
-            self.awaiting_star_inner = true;
-            return Ok(Step::stay(None));
+        if step.next == Next::Execute {
+            // MEASURED (reference help, Polygon): "If the polygon has 5 or more sides, the
+            // Automatic option creates a star where the size of the outer and inner points
+            // are equal ... Distances 1 and 2 are equal." Below 5 sides it has no effect.
+            let automatic = matches!(protocol.option_value("Automatic"), Some(Value::Bool(true)))
+                && self.num_sides >= 5;
+            if automatic {
+                return Ok(self.automatic_star(protocol));
+            }
+            // In Star mode, collecting the second point transitions to the inner-radius step.
+            if self.variant == Variant::Star {
+                self.awaiting_star_inner = true;
+                return Ok(Step::stay(None));
+            }
         }
         Ok(step)
+    }
+
+    /// `Automatic=Yes` with 5+ sides: the regular star from the centre and corner
+    /// (Star mode or the default inscribed centre flow). Any other construction is
+    /// refused by name rather than silently drawn as a plain polygon (BH-0009).
+    fn automatic_star(&mut self, protocol: &Protocol) -> Step {
+        let refused = match self.variant {
+            Variant::Star => None,
+            Variant::Center if self.inscribed => None,
+            Variant::Center => Some("Circumscribed"),
+            Variant::Edge => Some("Edge"),
+        };
+        if let Some(mode) = refused {
+            return Step::finish(Some(format!(
+                "Polygon: Automatic is not implemented for {mode} polygons yet; \
+                 the polygon was not created"
+            )));
+        }
+        let (Some(Arg::Point(center)), Some(Arg::Point(corner))) =
+            (protocol.args.first(), protocol.args.get(1))
+        else {
+            return Step::finish(Some("Polygon cancelled".into()));
+        };
+        let (center, corner) = (*center, *corner);
+        self.variant = Variant::Star;
+        self.star_enter_default(center, corner)
     }
 
     fn feed_star_inner(&mut self, protocol: &mut Protocol, input: Input, ctx: &Context) -> Step {

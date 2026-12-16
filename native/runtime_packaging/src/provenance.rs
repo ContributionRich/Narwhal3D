@@ -98,7 +98,11 @@ pub const REQUIRED_HOST_CORE_SYMBOLS: [&str; 51] = [
 /// Functions the patched Linux executable exports by name, sorted: the scene-publication entry
 /// points and the two service registrations in `blender_patches/apply_host_core.rs`. The other
 /// `REQUIRED_HOST_CORE_SYMBOLS` are linked into the executable but are not exported.
-pub const REQUIRED_RUNTIME_EXPORTS: [&str; 14] = [
+pub const REQUIRED_RUNTIME_EXPORTS: [&str; 18] = [
+    "narwhal_host_core_input_capture",
+    "narwhal_host_core_input_register",
+    "narwhal_host_core_input_release",
+    "narwhal_host_core_input_unregister",
     "narwhal_host_core_service_register",
     "narwhal_host_core_service_unregister",
     "nh_scene_app_collection",

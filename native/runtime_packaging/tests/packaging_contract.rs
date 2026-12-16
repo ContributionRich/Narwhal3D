@@ -790,7 +790,8 @@ fn required_exports_are_exactly_what_the_runtime_patch_exports() {
         .filter_map(|rest| rest.split('"').next())
         .collect();
     let service = patch
-        .split_once("const SERVICE_EXPORTS: [&str; 2] = [")
+        .split_once("const SERVICE_EXPORTS: [&str; ")
+        .and_then(|(_, rest)| rest.split_once("] = ["))
         .and_then(|(_, rest)| rest.split_once("];"))
         .expect("SERVICE_EXPORTS")
         .0;

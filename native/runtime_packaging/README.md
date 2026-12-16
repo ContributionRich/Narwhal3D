@@ -15,7 +15,7 @@ pin enforcement, and isolated installed-candidate lifecycle qualification.
   the `narwhal_host_core` this tool links. That checks the source, not a runtime.
 - **Installed runtime exports**: install, upgrade and `qualify` read the runtime
   file's own ELF dynamic symbol table and refuse it unless it defines and exports
-  the 14 entry points in `REQUIRED_RUNTIME_EXPORTS`.
+  the 18 entry points in `REQUIRED_RUNTIME_EXPORTS`.
 - **Installed runtime launch**: `launch` qualifies the install, then starts the
   installed executable and calls `nh_scene_publish_mesh` in that process to confirm
   its ABI version. A candidate holds the executable only, so its libraries, Python

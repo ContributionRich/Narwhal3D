@@ -226,7 +226,9 @@ def run():
     while panel._hover_states.get(asset['id'])==9 and time.monotonic()<deadline: yield .02
     check(panel._tooltip_box is None and not panel._tooltip_ready,'name tooltip disappears on leaving the tile')
     check(0<panel._hover_states.get(asset['id'],0)<9,'hover fades out smoothly on pointer leave')
-    yield .25
+    # Nine 1/60 s fade steps; a loaded machine stretches them past any fixed sleep.
+    deadline = time.monotonic()+2
+    while (panel._hover_states or bpy.app.timers.is_registered(panel._hover_tick)) and time.monotonic()<deadline: yield .02
     check(not panel._hover_states and not bpy.app.timers.is_registered(panel._hover_tick),'hover timer stops when idle')
 
     package=OUT/'captured.narwhallib'
