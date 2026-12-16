@@ -365,7 +365,7 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and g34-io: + after-save preview suite (BH-0027).
 // and g34-pytest: - six AI policy suites, now automation_core contracts.
 const REVIEWED_DISPATCH_SHA: &str =
-    "259c6df8b4afc4aba1fc4d064bd8e6edd3be09003c806c8850daf04dc61ea3df";
+    "ade186be906bf1a163ff79f1f03f6ef2aeefa1fc600e82b9e4028cbd0d5151c9";
 // g32-rect: + Rectangle (#415/#320) Blender host suite with EdgeMidpoint/AroundCurve native.
 // g32-prupd: + native Line UI-state suite (#620/#219).
 // g32-perf: + save-after-open reuse, save preview framing, drag redraw scope suites,
@@ -380,8 +380,11 @@ const REVIEWED_DISPATCH_SHA: &str =
 // g34-io: + after-save preview suite (BH-0027).
 // #457: + dynamic Extend in the real app.
 // #484: the custom-unit suite runs after the document core it needs is built.
-const REVIEWED_ADDITIONS: [&str; 148] = [
+// #565: + OffsetSrf BothSides host suite (BLENDER_SUITES).
+const REVIEWED_ADDITIONS: [&str; 149] = [
     r#"    spike/test_extend_dynamic_host.py
+"#,
+    r#"    spike/test_offsetsrf_both_sides_host.py
 "#,
     r#"    spike/test_surface_intersect.py
 "#,
