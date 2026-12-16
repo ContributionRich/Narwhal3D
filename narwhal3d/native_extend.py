@@ -25,8 +25,6 @@ _ENV_PATH = "NARWHAL_PURE_CORE"
 # curve_extend.rs output-planner exports (Join=Merge/Yes/No)
 ERR_OK = 0
 ERR_INVALID = -1
-ERR_DEGENERATE = -4
-ERR_FULL_TURN = -5
 
 END_CODES = {"Start": 0, "End": 1}
 JOIN_CODES = {"Merge": 0, "Yes": 1, "No": 2}
@@ -171,46 +169,6 @@ def plan_output(end: str, join: str) -> ExtendOutputPlan:
     if out_replace.value not in (0, 1) or out_prepend.value not in (0, 1):
         raise RuntimeError("Rust curve-extend returned invalid boolean flag")
     return ExtendOutputPlan(int(out_build.value), bool(out_replace.value), bool(out_prepend.value))
-
-
-def line_extension_segment(end_point, outward_tangent, length: float, end: str):
-    """Return oriented `(start, end)` 3D endpoints for a tangent line extension."""
-    if end not in END_CODES:
-        raise ValueError(f"unknown end {end!r}; valid: Start, End")
-    p = _vec3(end_point)
-    t = _vec3(outward_tangent)
-    out_s = (ctypes.c_double * 3)()
-    out_e = (ctypes.c_double * 3)()
-    rc = _fns()[1](p, t, float(length), END_CODES[end], out_s, out_e)
-    if rc == ERR_DEGENERATE:
-        raise ValueError(f"the curve has no tangent at its {end.lower()}")
-    if rc != ERR_OK:
-        raise ValueError(f"invalid line extension input ({rc})")
-    return (
-        (float(out_s[0]), float(out_s[1]), float(out_s[2])),
-        (float(out_e[0]), float(out_e[1]), float(out_e[2])),
-    )
-
-
-def arc_extension_angles(
-    radius: float, a0: float, a1: float, length: float, end: str, join: str
-):
-    """Return `(lo, hi)` angle domain for an arc extension, or raise ValueError."""
-    if end not in END_CODES:
-        raise ValueError(f"unknown end {end!r}; valid: Start, End")
-    if join not in JOIN_CODES:
-        raise ValueError(f"unknown Extend Join {join!r}; valid: Merge, Yes, No")
-    out_lo = ctypes.c_double(0.0)
-    out_hi = ctypes.c_double(0.0)
-    rc = _fns()[2](float(radius), float(a0), float(a1), float(length), END_CODES[end],
-                   JOIN_CODES[join], ctypes.byref(out_lo), ctypes.byref(out_hi))
-    if rc == ERR_FULL_TURN:
-        raise ValueError("arc extension reaches or exceeds a full turn (360 degrees)")
-    if rc == ERR_DEGENERATE:
-        raise ValueError(f"the arc has a non-positive radius ({radius!r})")
-    if rc != ERR_OK:
-        raise ValueError(f"invalid arc extension input ({rc})")
-    return (float(out_lo.value), float(out_hi.value))
 
 
 _extend = A.Binding(

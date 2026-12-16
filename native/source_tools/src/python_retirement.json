@@ -6543,6 +6543,236 @@
       },
       "issue": 0,
       "note": "The supervisor ships in both packages and was already mandatory for the Cap worker, display preparation and PDF pictures. Result.native is gone because every run is native."
+    },
+    {
+      "id": "unused-adapters-selection",
+      "python_file": "narwhal3d/native_selection.py",
+      "symbols": [
+        "screen_boxes_from_clip",
+        "project_segments"
+      ],
+      "bytes": 6738,
+      "native_adapter": null,
+      "native_replacement": "native/selection_core/src/lib.rs",
+      "status": "retired",
+      "reachable": "none: no production caller existed; only tests (or nothing) called the adapter",
+      "evidence": {
+        "tests": [
+          "native/selection_core/src/lib.rs",
+          "native/selection_core/tests/selection26_static.rs"
+        ],
+        "mutants": [
+          "deletion of an uncalled adapter: nothing in production can observe it; the same cases run in the Rust unit tests"
+        ]
+      },
+      "issue": 0,
+      "note": "Unused adapter removed; the native export stays."
+    },
+    {
+      "id": "unused-adapters-units-layer-states",
+      "python_file": "narwhal3d/native_units_layer_states.py",
+      "symbols": [
+        "remap_layer_state_targets"
+      ],
+      "bytes": 3936,
+      "native_adapter": null,
+      "native_replacement": "native/pure_core/src/units_layer_states.rs",
+      "status": "retired",
+      "reachable": "none: no production caller existed; only tests (or nothing) called the adapter",
+      "evidence": {
+        "tests": [
+          "native/pure_core/src/units_layer_states.rs"
+        ],
+        "mutants": [
+          "deletion of an uncalled adapter: nothing in production can observe it; the same cases run in the Rust unit tests"
+        ]
+      },
+      "issue": 0,
+      "note": "Unused adapter removed; the native export stays."
+    },
+    {
+      "id": "unused-adapters-project",
+      "python_file": "narwhal3d/native_project.py",
+      "symbols": [
+        "project_points_onto_nurbs_surface",
+        "_ERR_MISS"
+      ],
+      "bytes": 2319,
+      "native_adapter": null,
+      "native_replacement": "native/pure_core/src/project_ops.rs",
+      "status": "retired",
+      "reachable": "none: no production caller existed; only tests (or nothing) called the adapter",
+      "evidence": {
+        "tests": [
+          "native/pure_core/src/project_ops.rs",
+          "spike/test_project_cmd.py"
+        ],
+        "mutants": [
+          "deletion of an uncalled adapter: nothing in production can observe it; the same cases run in the Rust unit tests"
+        ]
+      },
+      "issue": 0,
+      "note": "Unused adapter removed; the native export stays."
+    },
+    {
+      "id": "unused-adapters-sweep-options",
+      "python_file": "narwhal3d/native_sweep_options.py",
+      "symbols": [
+        "compute_station_scales",
+        "_SENTINEL_LEN"
+      ],
+      "bytes": 1846,
+      "native_adapter": null,
+      "native_replacement": "native/pure_core/src/sweep_options.rs",
+      "status": "retired",
+      "reachable": "none: no production caller existed; only tests (or nothing) called the adapter",
+      "evidence": {
+        "tests": [
+          "native/pure_core/src/sweep_options.rs",
+          "spike/test_sweep_options.py"
+        ],
+        "mutants": [
+          "deletion of an uncalled adapter: nothing in production can observe it; the same cases run in the Rust unit tests (zero base or station span accepted: station_scales_sweep2_uniform_vs_maintain_height RED)"
+        ]
+      },
+      "issue": 0,
+      "note": "Unused adapter removed; the native export stays."
+    },
+    {
+      "id": "unused-adapters-ellipse-around-curve",
+      "python_file": "narwhal3d/native_ellipse_around_curve.py",
+      "symbols": [
+        "curve_perp_frame",
+        "_FRAME_OUT_LEN"
+      ],
+      "bytes": 1208,
+      "native_adapter": null,
+      "native_replacement": "native/pure_core/src/ellipse_around_curve.rs",
+      "status": "retired",
+      "reachable": "none: no production caller existed; only tests (or nothing) called the adapter",
+      "evidence": {
+        "tests": [
+          "native/pure_core/src/ellipse_around_curve.rs",
+          "spike/test_ellipse_around_curve.py"
+        ],
+        "mutants": [
+          "deletion of an uncalled adapter: nothing in production can observe it; the same cases run in the Rust unit tests"
+        ]
+      },
+      "issue": 0,
+      "note": "Unused adapter removed; the native export stays."
+    },
+    {
+      "id": "unused-adapters-extend",
+      "python_file": "narwhal3d/native_extend.py",
+      "symbols": [
+        "line_extension_segment",
+        "arc_extension_angles"
+      ],
+      "bytes": 1782,
+      "native_adapter": null,
+      "native_replacement": "native/pure_core/src/curve_extend.rs",
+      "status": "retired",
+      "reachable": "none: no production caller existed; only tests (or nothing) called the adapter",
+      "evidence": {
+        "tests": [
+          "native/pure_core/src/curve_extend.rs",
+          "spike/test_extend_join_modes.py"
+        ],
+        "mutants": [
+          "deletion of an uncalled adapter: nothing in production can observe it; the same cases run in the Rust unit tests"
+        ]
+      },
+      "issue": 0,
+      "note": "Unused adapter removed; the native export stays."
+    },
+    {
+      "id": "unused-adapters-tessellate",
+      "python_file": "narwhal3d/tessellate.py",
+      "symbols": [
+        "distribute_params"
+      ],
+      "bytes": 1253,
+      "native_adapter": null,
+      "native_replacement": "native/pure_core/src/surface_display.rs",
+      "status": "retired",
+      "reachable": "none: no production caller existed; only tests (or nothing) called the adapter",
+      "evidence": {
+        "tests": [
+          "native/pure_core/src/surface_display.rs"
+        ],
+        "mutants": [
+          "deletion of an uncalled adapter: nothing in production can observe it; the same cases run in the Rust unit tests"
+        ]
+      },
+      "issue": 0,
+      "note": "Unused adapter removed; the native export stays."
+    },
+    {
+      "id": "unused-adapters-display-modes",
+      "python_file": "narwhal3d/native_display_modes.py",
+      "symbols": [
+        "policy_by_id"
+      ],
+      "bytes": 632,
+      "native_adapter": null,
+      "native_replacement": "native/pure_core/src/display_modes.rs",
+      "status": "retired",
+      "reachable": "none: no production caller existed; only tests (or nothing) called the adapter",
+      "evidence": {
+        "tests": [
+          "native/pure_core/src/display_modes.rs"
+        ],
+        "mutants": [
+          "deletion of an uncalled adapter: nothing in production can observe it; the same cases run in the Rust unit tests"
+        ]
+      },
+      "issue": 0,
+      "note": "Unused adapter removed; the native export stays."
+    },
+    {
+      "id": "unused-adapters-bugreport",
+      "python_file": "narwhal3d/bugreport.py",
+      "symbols": [
+        "github_title"
+      ],
+      "bytes": 120,
+      "native_adapter": null,
+      "native_replacement": "native/ui_core/src/report_panel.rs",
+      "status": "retired",
+      "reachable": "none: no production caller existed; only tests (or nothing) called the adapter",
+      "evidence": {
+        "tests": [
+          "native/ui_core/src/report_panel.rs"
+        ],
+        "mutants": [
+          "deletion of an uncalled adapter: nothing in production can observe it; the same cases run in the Rust unit tests"
+        ]
+      },
+      "issue": 0,
+      "note": "Unused adapter removed; the native export stays."
+    },
+    {
+      "id": "unused-adapters-statusbar",
+      "python_file": "narwhal3d/statusbar.py",
+      "symbols": [
+        "pane_width_chars"
+      ],
+      "bytes": 79,
+      "native_adapter": null,
+      "native_replacement": "native/ui_core/src/statusbar.rs",
+      "status": "retired",
+      "reachable": "none: no production caller existed; only tests (or nothing) called the adapter",
+      "evidence": {
+        "tests": [
+          "native/ui_core/src/statusbar.rs"
+        ],
+        "mutants": [
+          "deletion of an uncalled adapter: nothing in production can observe it; the same cases run in the Rust unit tests"
+        ]
+      },
+      "issue": 0,
+      "note": "Unused adapter removed; the native export stays."
     }
   ]
 }
