@@ -258,23 +258,6 @@ def solve_3point(p1, p2, p3) -> PrimitiveFrame:
     )
 
 
-def solve_vertical(center, pick, plane_zaxis, locked_radius: float = 0.0) -> PrimitiveFrame:
-    fns = _binding()
-    ac = _pack_vec3(center, "center")
-    ap = _pack_vec3(pick, "pick")
-    az = _pack_vec3(plane_zaxis, "plane zaxis")
-    if isinstance(locked_radius, bool):
-        raise ValueError("locked_radius must be a finite non-negative number")
-    lr = float(locked_radius)
-    if not math.isfinite(lr) or lr < 0.0:
-        raise ValueError("locked_radius must be a finite non-negative number")
-    out = _alloc_out()
-    rc = fns["vertical"](ac, ap, az, lr, out, _FRAME_LEN)
-    return _decode_frame(
-        rc, out, "pick away from the centre to set the vertical base direction"
-    )
-
-
 def solve_orientation(center, axis_point, radius: float, fallback_x, fallback_y) -> PrimitiveFrame:
     fns = _binding()
     ac = _pack_vec3(center, "center")

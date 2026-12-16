@@ -889,16 +889,15 @@ class TestPrimitiveModeCommands(unittest.TestCase):
                 self.assertEqual(center, (0.0, 0.0, 0.0))
                 self.assertAlmostEqual(radius, 3.0, places=12)
                 self.assertAlmostEqual(height, 8.0, places=12)
-                # Base circle stands vertically (yaxis == world +Z, zaxis horizontal).
-                self.assertAlmostEqual(pl.yaxis[2], 1.0, places=12)
-                self.assertAlmostEqual(pl.zaxis[2], 0.0, places=12)
+                # Reference help: the AXIS is the CPlane normal (BH-0013).
+                self.assertAlmostEqual(pl.zaxis[2], 1.0, places=12)
             else:
                 self._assert_exact_solid(
                     env,
                     ctx.added[-1][1],
                     {"CYLINDER": 1, "PLANE": 2},
                     math.pi * 3.0 ** 2 * 8.0,
-                    expected_bbox=(-3.0, -8.0, -3.0, 3.0, 0.0, 3.0),
+                    expected_bbox=(-3.0, -3.0, 0.0, 3.0, 3.0, 8.0),
                 )
 
             # Locked radius typed before direction pick on Cone
@@ -917,7 +916,7 @@ class TestPrimitiveModeCommands(unittest.TestCase):
                     ctx.added[-1][1],
                     {"CONE": 1, "PLANE": 1},
                     math.pi * 4.5 ** 2 * 7.0 / 3.0,
-                    expected_bbox=(-4.5, -7.0, -4.5, 4.5, 0.0, 4.5),
+                    expected_bbox=(-4.5, -4.5, 0.0, 4.5, 4.5, 7.0),
                 )
 
     def test_orientation_sphere(self):

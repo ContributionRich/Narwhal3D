@@ -148,6 +148,10 @@ int64_t narwhal_geometry_core_step_export_v1(const uint8_t *brep, size_t length,
 /* flags: SUPERVISED when the caller runs under a memory/time supervisor; exact Cap
  * closure (cap trees, tapered extrusions) is refused without it. */
 int64_t narwhal_geometry_core_curve_section_v1(const uint8_t*, size_t, double*, size_t, uint64_t*, uint8_t*, size_t);
+/* Exact surface/surface section: input JSON {"a": recipe, "b": recipe}; writes the UTF-8
+ * JSON list of curve recipes (line/arc/nurbs) and returns its length, or a negative code
+ * with a message in detail. A return above capacity wrote nothing: retry with it. */
+int64_t narwhal_geometry_core_shape_section_v1(const uint8_t*, size_t, uint8_t*, size_t, uint8_t*, size_t);
 int64_t narwhal_geometry_core_split_face_v1(const uint8_t*, size_t, const uint8_t* const*, const size_t*, size_t, uint8_t*, size_t);
 int64_t narwhal_geometry_core_bevel_affected_edges_v1(const uint8_t*, size_t, uint32_t, double, const uint64_t*, size_t, uint64_t*, size_t);
 int64_t narwhal_geometry_core_bevel_sections_v1(const uint8_t*, size_t, uint8_t*, size_t, uint8_t*, size_t);

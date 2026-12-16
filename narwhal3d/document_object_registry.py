@@ -225,7 +225,10 @@ class Binding:
             observed = self.observer.observe(self.file)
             ticket.commit_observed(observed)
             model._publish_snapshot_masters(master_index)
-            self.native.check_observation(self.observer.observe(self.file))
+            # The master claim is a native call that receives witness bytes and holds no
+            # handle to the File3dm, so the document is still exactly `observed`. A third
+            # full serialization here measured ~1/3 of every Undo snapshot (BH-0023).
+            self.native.check_observation(observed)
             self.last_witness = observed if _MIRROR_WITNESS() else None   # opt-in mirror only
             out.registry = self.native.snapshot()
             self.payloads = {entry['_registry_payload']: entry for entry in entries.values()}
