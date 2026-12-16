@@ -626,7 +626,7 @@ def _validate_in_worker(root: Path, count: int, *, reuse_proofs=False, bounds_sc
     # default binary, so its admission identity never matched the parent's and every
     # worker-measured bounds fact was discarded.
     extra_env = {name: os.environ[name]
-                 for name in ("NARWHAL_GEOMETRY_CORE", "NARWHAL_DOCUMENT_CORE")
+                 for name in ("NARWHAL_GEOMETRY_CORE", "NARWHAL_DOCUMENT_CORE", "NARWHAL_APPLICATION_CORE")
                  if os.environ.get(name)}
     if collect_errors:
         extra_env["NARWHAL_DOCUMENT_COLLECT_ERRORS"] = "1"

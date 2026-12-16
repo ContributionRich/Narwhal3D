@@ -1729,11 +1729,8 @@ from contextlib import contextmanager as _bounds_contextmanager
 from contextvars import ContextVar as _BoundsContextVar
 
 MAX_DOCUMENT_BOUNDS_FACTS = 256
-MAX_DOCUMENT_BOUNDS_JSON = 256 * 1024
-MAX_DOCUMENT_BOUNDS_OUTPUTS = 257
 MAX_DOCUMENT_BOUNDS_SHAPE = 256 * 1024 * 1024
 _DOCUMENT_BOUNDS_FILE = "bounds-facts.json"
-_DOCUMENT_BOUNDS_ALGORITHM = "occt-tight-bounds-v1"
 _DOCUMENT_BOUNDS_WRAPPERS = frozenset((
     "TopoDS_Shape", "TopoDS_Compound", "TopoDS_CompSolid", "TopoDS_Solid",
     "TopoDS_Shell", "TopoDS_Face", "TopoDS_Wire", "TopoDS_Edge", "TopoDS_Vertex"))
@@ -1770,26 +1767,6 @@ def _document_bounds_value(value):
     return result
 
 
-def _document_bounds_digest(path, limit):
-    import hashlib
-    import os
-    import stat
-    if path.is_symlink():
-        raise ValueError("bounds output is a symlink")
-    digest = hashlib.sha256()
-    with os.fdopen(os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)), "rb") as stream:
-        info = os.fstat(stream.fileno())
-        if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= limit:
-            raise ValueError("bounds output has unsupported size/type")
-        total = 0
-        while chunk := stream.read(128 * 1024):
-            total += len(chunk)
-            if total > limit:
-                raise ValueError("bounds output exceeded its limit")
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
 class DocumentBoundsFacts:
     """One worker invocation's fresh native measurements; no lookup/reuse here."""
     def __init__(self, identity):
@@ -1821,23 +1798,11 @@ def document_measure_bounds(shape, facts, *, parallel=True):
 
 def document_publish_bounds(output, facts, members):
     """Called ONLY after every worker proof and canonical output has succeeded."""
-    import hashlib
-    import json
+    from .. import document_admission
     try:
-        if not facts.rows or not 0 < len(members) <= MAX_DOCUMENT_BOUNDS_OUTPUTS:
-            return None
-        outputs = {name: _document_bounds_digest(output / name, 512 * 1024 * 1024)
-                   for name in members}
-        data = json.dumps({"algorithm": _DOCUMENT_BOUNDS_ALGORITHM,
-                           "identity": facts.identity, "encoding": facts.encoding,
-                           "outputs": outputs,
-                           "facts": [{"key": key, "bounds": value} for key, value in facts.rows.items()]},
-                          allow_nan=False, sort_keys=True, separators=(",", ":")).encode()
-        if len(data) > MAX_DOCUMENT_BOUNDS_JSON:
-            return None
-        (output / _DOCUMENT_BOUNDS_FILE).write_bytes(data)
-        return {"sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data),
-                "identity": facts.identity}
+        return document_admission.call(
+            "publish_bounds", output=output, identity=facts.identity, encoding=facts.encoding,
+            members=members, facts=list(facts.rows.items()))
     except Exception:
         return None  # Valid projects remain readable without this optimization.
 
@@ -1860,76 +1825,18 @@ def document_accept_bounds(state, output, completion):
     Completion comes from that process's report, NOT a manifest, environment hint,
     saved receipt, or a file discovered outside its private validated output.
     """
-    import hashlib
-    import json
-    import os
-    import stat
-    import uuid
+    from .. import document_admission
     try:
         if state is not _document_bounds_active.get():
             return False
         state["entries"].clear()
-        if (not isinstance(completion, dict) or set(completion) != {"sha256", "bytes", "identity"}
-                or type(completion["bytes"]) is not int
-                or not 0 < completion["bytes"] <= MAX_DOCUMENT_BOUNDS_JSON):
+        identity, encoding = _document_bounds_identity(), document_current_binary_format()
+        rows = document_admission.call("accept_bounds", output=output, identity=identity,
+                                       encoding=encoding, completion=completion)
+        if rows is None:
             return False
-        path = output / _DOCUMENT_BOUNDS_FILE
-        if path.is_symlink():
-            return False
-        info = path.stat()
-        if not stat.S_ISREG(info.st_mode) or info.st_size != completion["bytes"]:
-            return False
-        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
-        with os.fdopen(os.open(path, flags), "rb") as stream:
-            info = os.fstat(stream.fileno())
-            if not stat.S_ISREG(info.st_mode) or info.st_size != completion["bytes"]:
-                return False
-            data = stream.read(MAX_DOCUMENT_BOUNDS_JSON + 1)
-        if (len(data) != completion["bytes"]
-                or hashlib.sha256(data).hexdigest() != completion["sha256"]):
-            return False
-        def unique(pairs):
-            result = {}
-            for key, value in pairs:
-                if key in result:
-                    raise ValueError("duplicate bounds JSON field")
-                result[key] = value
-            return result
-        body = json.loads(data, object_pairs_hook=unique)
-        identity = _document_bounds_identity()
-        if (set(body) != {"algorithm", "identity", "encoding", "outputs", "facts"}
-                or body["algorithm"] != _DOCUMENT_BOUNDS_ALGORITHM
-                or body["identity"] != identity or completion["identity"] != identity
-                or type(body["encoding"]) is not int
-                or body["encoding"] != document_current_binary_format()):
-            return False
-        outputs, rows = body["outputs"], body["facts"]
-        if (not isinstance(outputs, dict) or "document.3dm" not in outputs
-                or not 0 < len(outputs) <= MAX_DOCUMENT_BOUNDS_OUTPUTS
-                or not isinstance(rows, list) or not 0 < len(rows) <= MAX_DOCUMENT_BOUNDS_FACTS):
-            return False
-        for name, digest in outputs.items():
-            if name != "document.3dm" and name != str(uuid.UUID(name[:-5])) + ".brep":
-                return False
-            if _document_bounds_digest(output / name, 512 * 1024 * 1024) != digest:
-                return False
-        entries = {}
-        for row in rows:
-            if not isinstance(row, dict) or set(row) != {"key", "bounds"}:
-                return False
-            key = row["key"]
-            if (not isinstance(key, list) or len(key) != 4
-                    or key[0] not in _DOCUMENT_BOUNDS_WRAPPERS
-                    or type(key[1]) is not int or not 0 <= key[1] <= 7
-                    or type(key[2]) is not int or not 0 < key[2] <= MAX_DOCUMENT_BOUNDS_SHAPE
-                    or not isinstance(key[3], str) or len(key[3]) != 64
-                    or any(c not in "0123456789abcdef" for c in key[3])):
-                return False
-            key = tuple(key)
-            if key in entries:
-                return False
-            entries[key] = _document_bounds_value(row["bounds"])
-        state.update(entries=entries, identity=identity, encoding=body["encoding"])
+        state.update(entries={tuple(key): _document_bounds_value(value) for key, value in rows},
+                     identity=identity, encoding=encoding)
         return True
     except Exception:
         return False  # Bad/old/missing facts are misses, never a new file-format refusal.

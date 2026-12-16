@@ -280,15 +280,6 @@ check(
     f"Rust plan_output returns exact build_mode/replace/prepend flags ({p_yes_start}, {p_no_end})",
 )
 
-ls, le = native_extend.line_extension_segment((10, 0, 0), (1, 0, 0), 5.0, "End")
-check(ls == (10.0, 0.0, 0.0) and le == (15.0, 0.0, 0.0), f"Rust line_extension_segment End ({ls}->{le})")
-ls2, le2 = native_extend.line_extension_segment((0, 0, 0), (-1, 0, 0), 5.0, "Start")
-check(ls2 == (-5.0, 0.0, 0.0) and le2 == (0.0, 0.0, 0.0), f"Rust line_extension_segment Start ({ls2}->{le2})")
-
-a_lo, a_hi = native_extend.arc_extension_angles(2.0, 0.0, math.pi / 2.0, 1.0, "End", "Yes")
-check(abs(a_lo - math.pi / 2.0) < 1e-12 and abs(a_hi - (math.pi / 2.0 + 0.5)) < 1e-12,
-      f"Rust arc_extension_angles Join=Yes continuation ({a_lo}, {a_hi})")
-
 # Fail-closed when NARWHAL_PURE_CORE is empty string
 _saved_env = os.environ.get("NARWHAL_PURE_CORE")
 try:

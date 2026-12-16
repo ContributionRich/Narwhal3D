@@ -6,9 +6,7 @@ No Python fallback implementation exists.
 """
 from __future__ import annotations
 
-import array
 import ctypes
-import math
 import os
 from pathlib import Path
 import sys
@@ -19,7 +17,6 @@ _ABI_VERSION = 1
 _SWEEP_OPTIONS_ABI_VERSION = 1
 _ENV_PATH = "NARWHAL_PURE_CORE"
 _SENTINEL_U32 = 0xA5A5_5A5A
-_SENTINEL_LEN = 0xDEAD_BEEF
 
 _U32P = ctypes.POINTER(ctypes.c_uint32)
 _F64P = ctypes.POINTER(ctypes.c_double)
@@ -216,55 +213,6 @@ def validate_sweep_options(
         refit_enabled=bool(out_plan.refit_enabled),
         refit_tolerance=float(out_plan.refit_tolerance),
     )
-
-
-def compute_station_scales(
-    station_count,
-    *,
-    base_span,
-    station_spans,
-    maintain_height=False,
-):
-    """Compute per-station ``(sx, sy, sz)`` scale triples for ``Sweep2`` in Rust."""
-    global _native_calls
-    if type(station_count) is bool or not isinstance(station_count, int) or station_count < 0:
-        raise ValueError(_DOMAIN_MESSAGES[8])
-    spans_list = list(station_spans)
-    if spans_list:
-        in_buf = array.array("d", (float(s) for s in spans_list))
-        in_ptr = (ctypes.c_double * len(in_buf)).from_buffer(in_buf)
-    else:
-        in_buf, in_ptr = None, None
-
-    needed = station_count * 3
-    out_buf = array.array("d", [math.nan]) * needed if needed else None
-    out_ptr = (ctypes.c_double * needed).from_buffer(out_buf) if needed else None
-    out_len = ctypes.c_size_t(_SENTINEL_LEN)
-
-    bundle = _binding()
-    try:
-        rc = bundle["scales"](
-            station_count,
-            float(base_span),
-            in_ptr,
-            len(spans_list),
-            int(bool(maintain_height)),
-            out_ptr,
-            needed,
-            ctypes.byref(out_len),
-        )
-    except (ctypes.ArgumentError, OSError, TypeError, ValueError) as exc:
-        raise NativeSweepOptionsError(f"Sweep options station_scales call failed: {exc}") from exc
-
-    if rc != 0:
-        if rc != 1 and out_len.value != _SENTINEL_LEN:
-            raise NativeSweepOptionsError("Sweep options native error wrote out_len")
-        _raise_for_rc(rc, "station_scales")
-
-    if out_len.value != needed or (out_buf is not None and any(not math.isfinite(v) for v in out_buf)):
-        raise NativeSweepOptionsError("Sweep options native returned malformed station scales")
-    _native_calls += 1
-    return [(out_buf[i], out_buf[i + 1], out_buf[i + 2]) for i in range(0, needed, 3)]
 
 
 def refit_initial_point_count(rail_length, tolerance):

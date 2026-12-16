@@ -1808,9 +1808,6 @@ class NarwhalModel:
         self._precaptured = (snap, proof, key_fn, key)
         return True
 
-    def discard_precaptured(self):
-        self._precaptured = None
-
     def take_precaptured(self):
         """The held pre-capture if it provably still describes the document, else None.
 
