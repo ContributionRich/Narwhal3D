@@ -214,6 +214,24 @@ check(cmd.args == [], "the curve step was not filled")
 
 # ===========================================================================
 print()
+print("first use: Enter on ExtrudeCrv's Distance step cancels")
+# ===========================================================================
+# MEASURED (research_preview_14 P36): Enter takes the sticky "Extrusion distance <d>"; with the
+# first-use <0> there is nothing to extrude, so it cancels. The native default is shared by the
+# whole process, so this must run before any case below completes an extrusion.
+ctx = FakeCtx()
+ctx.add_input(bridge.make_circle((0, 0, 0), 5), "Circle01")
+ctx.select("Circle01")
+cmd = fresh("extrudecrv")
+cmd.begin(ctx)                       # pre-selects the curve, now on Distance:
+check(cmd.step_index == 1, "premise: ExtrudeCrv is on its Distance (number) step")
+msg, done = cmd.feed("", ctx)        # empty Enter on the number step
+check(done is True and "cancelled" in msg.lower(),
+      f"an empty Enter on the Distance (number) step CANCELS  ({msg!r})")
+check(ctx.added == [], "and it creates nothing")
+
+# ===========================================================================
+print()
 print("nothing selected, then select + Enter proceeds (the reported flow)")
 # ===========================================================================
 ctx = FakeCtx()
@@ -275,18 +293,6 @@ msg, done = cmd.feed("", ctx)
 check(done is True,
       f"an empty Enter on a point step still CANCELS the command  (done={done})")
 check("cancelled" in msg.lower(), f"and it says so  (got {msg!r})")
-# a second, more concrete check on a number step
-ctx = FakeCtx()
-ctx.add_input(bridge.make_circle((0, 0, 0), 5), "Circle01")
-ctx.select("Circle01")
-cmd = fresh("extrudecrv")
-# MEASURED (research_preview_14 P36): Enter takes the sticky "Extrusion distance <d>"; with the
-# first-use <0> there is nothing to extrude, so the empty Enter still cancels.
-cmd.begin(ctx)                       # pre-selects the curve, now on Distance:
-check(cmd.step_index == 1, "premise: ExtrudeCrv is on its Distance (number) step")
-msg, done = cmd.feed("", ctx)        # empty Enter on the number step
-check(done is True and "cancelled" in msg.lower(),
-      f"an empty Enter on the Distance (number) step still CANCELS  ({msg!r})")
 
 # ===========================================================================
 print()
