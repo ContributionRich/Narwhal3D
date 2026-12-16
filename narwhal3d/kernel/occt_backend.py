@@ -2239,6 +2239,58 @@ def curve_shape_intersection(profile, shape, tol=1e-7):
     return [tuple(points[3 * k:3 * k + 3]) for k in range(count)], int(edges.value)
 
 
+def shape_section(shape_a, shape_b):
+    """Exact intersection edge curves between two OCCT shapes.
+
+    NATIVE (`narwhal_geometry_core_shape_section_v1`): BRepAlgoAPI_Section with PCurveOn1
+    and Approximation, so analytic intersections keep their exact type (plane x plane ->
+    ``line``, cylinder x plane -> ``arc``) and non-analytic ones come back as exact
+    B-splines of degree >= 2 (``nurbs``). Returns the curve recipe dicts in the section's
+    edge order, degenerated edges skipped; ``[]`` when the shapes do not meet. A missing
+    or stale library is refused by name; there is no Python section.
+    """
+    _need()
+    import ctypes
+    import json
+    from .. import native_geometry
+
+    if shape_a is None or shape_b is None:
+        raise KernelError("shape_section requires two exact OCCT shapes")
+    try:
+        payload = json.dumps({"a": native_master_recipe(shape_a),
+                              "b": native_master_recipe(shape_b)}, allow_nan=False).encode()
+    except (TypeError, ValueError) as exc:
+        raise KernelError(f"the surface section input is not exact JSON data: {exc}") from exc
+    detail = ctypes.create_string_buffer(1024)
+    with native_geometry._lock:
+        binding = native_geometry._load_locked()
+        if binding is None or not hasattr(binding.library,
+                                          "narwhal_geometry_core_shape_section_v1"):
+            raise KernelError("native surface section unavailable: the geometry-core library "
+                              "has no narwhal_geometry_core_shape_section_v1; rebuild or "
+                              "reinstall matching native components")
+        fn = binding.library.narwhal_geometry_core_shape_section_v1
+        fn.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_char_p, ctypes.c_size_t,
+                       ctypes.c_char_p, ctypes.c_size_t]
+        fn.restype = ctypes.c_int64
+        capacity = 1 << 16
+        while True:
+            out = ctypes.create_string_buffer(capacity)
+            size = fn(payload, len(payload), out, capacity, detail, len(detail))
+            if size < 0:
+                raise KernelError(detail.value.decode(errors="replace")
+                                  or f"the surface/surface section failed ({size})")
+            if size <= capacity:
+                break
+            capacity = size
+    try:
+        curves = json.loads(out.raw[:size])
+    except ValueError as exc:
+        raise KernelError(f"the native surface section returned invalid JSON: {exc}") from exc
+    if not isinstance(curves, list):
+        raise KernelError("the native surface section did not return a list")
+    return curves
+
 def planar_polyhedron(shape):
     """Return `shape` as ``(vertices, faces, edges)``, or raise KernelError.
 
@@ -3653,6 +3705,47 @@ def face_uv_info(face):
     return float(u0), float(u1), float(v0), float(v1), u_period, v_period
 
 
+def face_normal_samples(shape, u_fractions, v_fractions):
+    """Exact ``(point, outward unit normal)`` samples on every face of `shape` (for `Dir`).
+
+    Each face is evaluated on its exact surface (``BRepAdaptor_Surface.D1``) at the grid of
+    `u_fractions` x `v_fractions` of its UV bounds; samples outside the face's trims are
+    dropped (``IntTools_FClass2d``) and a REVERSED face's normal is reversed, so the
+    normal is the face's own. Display data only: nothing here becomes geometry. Returns a
+    list (one per face, in `unique_faces` order) of ``[(xyz, normal_xyz), ...]``.
+    """
+    _need()
+    from OCP.BRepAdaptor import BRepAdaptor_Surface
+    from OCP.BRepTools import BRepTools
+    from OCP.IntTools import IntTools_FClass2d
+    from OCP.TopAbs import TopAbs_IN, TopAbs_ON, TopAbs_REVERSED
+    from OCP.gp import gp_Pnt, gp_Pnt2d, gp_Vec
+
+    out = []
+    for face in unique_faces(shape):
+        u0, u1, v0, v1 = BRepTools.UVBounds_s(face)
+        surf = BRepAdaptor_Surface(face)
+        classifier = IntTools_FClass2d(face, 1e-9)
+        reversed_ = face.Orientation() == TopAbs_REVERSED
+        rows = []
+        for fu in u_fractions:
+            for fv in v_fractions:
+                u, v = u0 + (u1 - u0) * fu, v0 + (v1 - v0) * fv
+                if classifier.Perform(gp_Pnt2d(u, v)) not in (TopAbs_IN, TopAbs_ON):
+                    continue
+                p, du, dv = gp_Pnt(), gp_Vec(), gp_Vec()
+                surf.D1(u, v, p, du, dv)
+                n = du.Crossed(dv)
+                if n.Magnitude() <= 1e-12:
+                    continue
+                n.Normalize()
+                if reversed_:
+                    n.Reverse()
+                rows.append(((p.X(), p.Y(), p.Z()), (n.X(), n.Y(), n.Z())))
+        out.append(rows)
+    return out
+
+
 def point_uv_on_face(face, point, tol=1e-7):
     """Project a 3-D `point` onto `face`'s exact underlying surface, returning ``(u, v)``."""
     _need()
@@ -3926,6 +4019,49 @@ def _bspline_curve(d):
     return Geom_BSplineCurve(pa, wa, ka, ma, int(d["degree"]), False)
 
 
+def _curve_within(d, tol):
+    """True when the whole curve of serialized NURBS `d` lies in an axis box whose diagonal
+    is below `tol`. Weights are positive, so a NURBS curve stays inside the convex hull of
+    its poles: a pole box that small is a curve no longer than a point at `tol`."""
+    poles = d["poles"]
+    lo = [min(float(q[k]) for q in poles) for k in range(3)]
+    hi = [max(float(q[k]) for q in poles) for k in range(3)]
+    return sum((h - l) ** 2 for l, h in zip(lo, hi)) < float(tol) ** 2
+
+
+def _collapsible(d, tol):
+    """True when the collapse pass would change edge `d` (`_shape_from_brep_data`)."""
+    return _curve_within(d, tol) or _without_degenerate_ends(d, tol) is not d
+
+
+def _without_degenerate_ends(d, tol):
+    """`d` with an end piece that is a point (its poles inside a box below `tol`) cut off
+    at the full-multiplicity knot where it meets the rest: the curve over the remaining
+    span is unchanged, pole for pole."""
+    if d.get("periodic"):
+        return d
+    deg, poles, knots = int(d["degree"]), list(d["poles"]), list(d["knots"])
+    weights = list(d.get("weights") or [1.0] * len(poles))
+    cut = True
+    while cut:
+        cut = False
+        # a break of multiplicity `deg` at knots[m : m + deg] passes through poles[m]
+        for m in range(1, len(poles) - 1):
+            if m + deg > len(knots) or len(set(knots[m:m + deg])) != 1:
+                continue
+            if _curve_within({"poles": poles[m:]}, tol):
+                poles, weights, knots = poles[:m + 1], weights[:m + 1], knots[:m + deg]
+            elif _curve_within({"poles": poles[:m + 1]}, tol):
+                poles, weights, knots = poles[m:], weights[m:], knots[m:]
+            else:
+                continue
+            cut = True
+            break
+    if len(poles) == len(d["poles"]):
+        return d
+    return dict(d, poles=poles, weights=weights, knots=knots)
+
+
 def _bspline_surface(d):
     """A `Geom_BSplineSurface` from ``{degree_u, degree_v, poles[u][v], weights[u][v],
     knots_u, knots_v}`` (rhino3dm's flat knots; EUCLIDEAN poles)."""
@@ -3993,6 +4129,41 @@ def shape_from_brep_data(data, sew_tolerance=1e-6,
     that verdict reads it here instead of paying for the check twice.
     """
     _need()
+    # Sub-tolerance edges are collapsed only when the brep cannot be built airtight with
+    # them: a real file also holds whole faces smaller than its tolerance (MEASURED: eight
+    # 1-face surfaces at 0.01 that convert as they are and would lose their loop).
+    first = {}
+    try:
+        shape = _shape_from_brep_data(data, sew_tolerance, analytic_tolerance, first, False)
+    except KernelError as e:
+        if not any(_collapsible(c, sew_tolerance) for c in data["edges"]):
+            raise
+        failed = e
+    else:
+        if first["airtight"] or not any(_collapsible(c, sew_tolerance)
+                                        for c in data["edges"]):
+            if report is not None:
+                report.update(first)
+            return shape
+        failed = None
+    second = {}
+    try:
+        collapsed = _shape_from_brep_data(data, sew_tolerance, analytic_tolerance, second,
+                                          True)
+    except KernelError:
+        if failed is not None:
+            raise failed from None
+        collapsed, second = shape, first
+    if failed is None and not second["airtight"]:
+        collapsed, second = shape, first
+    if report is not None:
+        report.update(second)
+    return collapsed
+
+
+def _shape_from_brep_data(data, sew_tolerance, analytic_tolerance, report, collapse):
+    """`shape_from_brep_data`'s single build; `collapse` treats every edge inside a box
+    below `sew_tolerance` as the point it is (`_curve_within`)."""
     from OCP.BRep import BRep_Builder
     from OCP.BRepBuilderAPI import (BRepBuilderAPI_MakeEdge, BRepBuilderAPI_MakeFace,
                                     BRepBuilderAPI_MakeSolid, BRepBuilderAPI_Sewing)
@@ -4002,7 +4173,23 @@ def shape_from_brep_data(data, sew_tolerance=1e-6,
     from OCP.TopoDS import TopoDS, TopoDS_Wire
 
     edges = []
+    collapsed = 0
     for i, c in enumerate(data["edges"]):
+        if collapse:
+            # MEASURED: an arc edge followed by a point-sized tail of knots 1e-16 apart --
+            # OCCT merges those knots and refuses the curve. The tail is cut at its
+            # full-multiplicity knot; the arc itself is kept pole for pole.
+            c = _without_degenerate_ends(c, sew_tolerance)
+        if collapse and _curve_within(c, sew_tolerance):
+            # A sub-tolerance edge (MEASURED in owner files: a zero-span degree-1 edge
+            # whose two poles coincide, and 63..63-domain arcs) bounds nothing: its whole
+            # curve lies inside a box smaller than the tolerance the author joined at. OCCT
+            # cannot build it ("Poles and degree mismatch") or sews its copies apart, which
+            # declined 52 breps in real files. It is treated as the point it is -- exactly like a
+            # singular trim -- and the face fixer closes the sub-tolerance gap.
+            edges.append(None)
+            collapsed += 1
+            continue
         try:
             edges.append(BRepBuilderAPI_MakeEdge(_bspline_curve(c)).Edge())
         except KernelError:
@@ -4019,10 +4206,16 @@ def shape_from_brep_data(data, sew_tolerance=1e-6,
         for loop in fd["loops"]:
             w = TopoDS_Wire()
             builder.MakeWire(w)
+            used = 0
             for ei, rev in loop["trims"]:
-                if ei >= 0:                     # -1 = a singular trim (a pole)
+                # -1 = a singular trim (a pole); None = a collapsed sub-tolerance edge
+                if ei >= 0 and edges[ei] is not None:
                     builder.Add(w, edges[ei].Reversed() if rev else edges[ei])
-            wires.append((bool(loop["outer"]), w))
+                    used += 1
+            if used:
+                wires.append((bool(loop["outer"]), w))
+            elif loop["outer"]:
+                raise KernelError(f"face {fi}'s outer loop is smaller than the tolerance")
         wires.sort(key=lambda w: not w[0])
         if not wires:
             raise KernelError(f"face {fi} has no loop")
@@ -4075,6 +4268,7 @@ def shape_from_brep_data(data, sew_tolerance=1e-6,
             raise KernelError(f"face {fi} could not be built: {e}") from e
     if nfaces == 0:
         raise KernelError("the brep has no faces")
+    report["collapsed_edges"] = collapsed
     sew.Perform()
     sewn = sew.SewedShape()
     shells = []

@@ -652,6 +652,40 @@ for label, key, change in change_cases():
     cw.restore(pre, rollback=CW_ROLLBACK)
     HELD = held_geometry()
 
+# BH-0023: an Alt-copy of a Picture adds an object AND appends its own material. The
+# surviving material indices still name identical records, so Undo/Redo must report only
+# that object (display refresh), not None (rebuild all) -- while any other material
+# change still reports None.
+pre = cw.snapshot()
+tail_mat = r3.Material()
+tail_mat.Name = "tail-picture"
+tail_index = cw.file.Materials.Add(tail_mat)
+tail_id, _a = cw.add_object(r3.Point(r3.Point3d(7, 7, 7)), "TailPic")
+cw.set_object_material(tail_id, tail_index)
+cw.register_blender_object(tail_id, "display-tail")
+post = cw.snapshot()
+check(len(post.materials) == len(pre.materials) + 1, "the copy appended one material")
+cw.restore(pre, rollback=CW_ROLLBACK)
+lr = cw.last_restore
+check(lr is not None and sorted(lr["removed"]) == [tail_id] and lr["added"] == [],
+      f"undo of an add + appended material reports only that object ({lr})")
+check(cw.material_records() == pre.materials and tail_id not in doc_state(cw),
+      "...and restores the document exactly")
+cw.restore(post, rollback=CW_ROLLBACK)
+lr = cw.last_restore
+check(lr is not None and lr["added"] == [tail_id] and not lr["removed"],
+      f"redo reports only that object ({lr})")
+check(cw.material_records() == post.materials and tail_id in doc_state(cw),
+      "...and restores the document exactly")
+renamed = cw.file.Materials[0]
+renamed.Name = "renamed-in-place"
+edited = cw.snapshot()
+check(edited.materials[0] != post.materials[0], "the in-place material edit is visible to the snapshot")
+cw.restore(post, rollback=CW_ROLLBACK)
+check(cw.last_restore is None and cw.material_records() == post.materials,
+      f"a non-tail material change still rebuilds all display ({cw.last_restore})")
+cw.restore(pre, rollback=CW_ROLLBACK)
+
 # geometry that is NOT in the document: changing it must not copy anything
 cw.snapshot()
 free = r3.LineCurve(r3.Point3d(0, 0, 0), r3.Point3d(1, 1, 1))

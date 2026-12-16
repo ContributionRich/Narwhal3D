@@ -352,6 +352,29 @@ class CapAdmission(unittest.TestCase):
                 self.o.cap_planar_holes(source,.01)
         self.assertEqual(before,self.o.shape_to_bytes(source,triangles=False))
 
+    def test_pooled_worker_is_reused_and_replaced_after_any_refusal(self):
+        # BH-0016: one contained worker serves consecutive Caps; a refused (tampered)
+        # input ends it, so no later request ever runs in a worker that saw hostile bytes.
+        worker = importlib.import_module(self.h.name+'.cap_worker')
+        source = self.k.master_of(self.h.faces(CYLINDER)[0][1])
+        data = self.o.shape_to_bytes(source,triangles=False)
+        worker.submit('cap',source=data,tolerance=.01)
+        if worker.POOL_DECLINE is not None:
+            self.fail('supervisor lacks --serve: '+worker.POOL_DECLINE)
+        first = worker._POOL.process.pid
+        started = time.monotonic()
+        shape = worker.submit('cap',source=data,tolerance=.01)[0]
+        self.assertLess(time.monotonic()-started, .15)
+        self.assertEqual(worker._POOL.process.pid, first)
+        self.assertEqual(self.o.face_types(shape), {'CYLINDER':1,'PLANE':2})
+        with self.assertRaisesRegex(self.k.KernelError, r'cap_worker_refused:'):
+            worker.submit('cap',source=data[:len(data)//2],tolerance=.01)
+        self.assertIsNone(worker._POOL)
+        shape = worker.submit('cap',source=data,tolerance=.01)[0]
+        self.assertNotEqual(worker._POOL.process.pid, first)
+        self.assertTrue(self.o.is_airtight(shape))
+        self.assertAlmostEqual(self.o.volume(shape), self.o.volume(self.o.cap_planar_holes(source,.01)), places=9)
+
     def test_aggregate_input_budget_precedes_process_launch(self):
         worker = importlib.import_module(self.h.name+'.cap_worker')
         with patch.object(worker,'MAX_INPUT',64), patch.object(worker.subprocess,'run',

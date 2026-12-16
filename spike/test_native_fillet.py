@@ -14,6 +14,10 @@ import os
 import sys
 import types
 
+def _xyz3(p):
+    return (p.X, p.Y, p.Z)
+
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 pkg = types.ModuleType("narwhal3d")
 pkg.__path__ = [os.path.join(ROOT, "narwhal3d")]
@@ -114,8 +118,13 @@ check(msg is not None and "concentric" in msg, f"concentric circles refused ({ms
 print("\n-- ExtendArcsBy=Line primitive fillet & chamfer (#503) --")
 short_arc = ("arc", (0.0, 0.0, 0.0), 10.0, XY_PLANE, 0.0, math.pi / 2.0)
 far_line = ("line", (-5.0, 20.0, 0.0), (-5.0, 30.0, 0.0))
-msg = raises(ValueError, nf.fillet_primitives_ext, short_arc, far_line, 1.0, 1e-7, "Arc")
-check(msg is not None and "does not fit" in msg, f"ExtendArcsBy=Arc unchanged refusal ({msg!r})")
+# BH-0018: ExtendArcsBy=Arc (the default) runs the arc on along its circle (r kept).
+farc = nf.fillet_primitives_ext(short_arc, far_line, 1.0, 1e-7, "Arc")
+check(pt_close(farc.centre, (-4.0, math.sqrt(105.0), 0.0), 1e-9)
+      and abs(math.dist(farc.ta3, (0.0, 0.0, 0.0)) - 10.0) < 1e-9
+      and farc.ext_mode_a == nf.EXT_MODE_ARC_END_ARC
+      and abs(math.dist(farc.ext_anchor_a, (0.0, 0.0, 0.0)) - 10.0) < 1e-9,
+      f"ExtendArcsBy=Arc extends along the circle: {farc}")
 
 fext = nf.fillet_primitives_ext(short_arc, far_line, 1.0, 1e-7, "Line")
 check(pt_close(fext.centre, (-4.0, 11.0, 0.0), 1e-9), f"ExtendArcsBy=Line fillet centre (-4, 11): {fext.centre}")
@@ -267,6 +276,19 @@ msg = raises(
     1.0,
 )
 check(msg is not None and "Newton" in msg, f"Line behaviour unchanged (short curve refused: {msg!r})")
+# BH-0018: ExtendOtherCurvesBy=Line (default) extends curve A by an exact tangent LINE.
+lf = nf.fillet_general_nurbs_smooth(
+    4, cubic_knots, cubic_a, False, False,
+    2, vline_knots, vline_b, False, False,
+    True, False, 1.0, line=True,
+)
+lc = lf.ext_a.cvs if lf.ext_a is not None else None
+check(lc is not None and not lf.ext_a.at_start and lf.ext_b is None
+      and math.dist(lc[0], (4.0, 1.5, 0.0)) < 1e-12
+      and all(math.dist(lc[i], tuple(lc[0][k] + (lc[3][k] - lc[0][k]) * i / 3 for k in range(3))) < 1e-12
+              for i in range(4))
+      and abs(math.dist(lf.centre, lf.fa3) - 1.0) < 1e-6 and abs(lf.fb3[0] - 7.0) < 1e-9,
+      f"line-extension fillet: collinear exact tangent line, R1 tangent to x=7 ({lf})")
 
 # Smooth fillet extends curve A with exact G2 continuity at joint and tangent fillet arc
 sf = nf.fillet_general_nurbs_smooth(
@@ -377,6 +399,47 @@ if _HAVE_R3:
     msg_arc = raises(ValueError, _fillet_mod.fillet_curves, crv_a, crv_b, 1.0, True, 1e-7, "Arc")
     check(msg_arc is not None and "ExtendOtherCurvesBy" in msg_arc,
           f"fillet_curves refuses ExtendOtherCurvesBy='Arc' ({msg_arc!r})")
+
+    # BH-0018: the DEFAULT modes extend. Z1-Z6: the tangent point falls past the arc, so
+    # ExtendArcsBy=Arc runs the arc on along its own circle -- one exact arc, radius kept.
+    def _p(t):
+        return r3.Point3d(*t)
+    arc_main = ((4, 0, 0), (4.2, 1.5, 0), (6, 2, 0))
+    arc_short = ((4, 0, 0), (4.15, 0.5, 0), (4.5, 0.8, 0))
+    for tag, l0, l1, ap in (
+        ("Z1", (4, -2, 0), (7, -1.5, 0), arc_main), ("Z2", (3, -2.5, 0), (8, -1.0, 0), arc_main),
+        ("Z3", (5, -3, 0), (9, -2, 0), arc_main), ("Z4", (6, -1, 0), (8.5, 0.5, 0), arc_main),
+        ("Z5", (5, -1.5, 0), (8, -0.5, 0), arc_short), ("Z6", (2, -2, 0), (6, -2.5, 0), arc_short),
+    ):
+        src = r3.Arc(_p(ap[0]), _p(ap[1]), _p(ap[2]))
+        res = _fillet_mod.fillet_curves(r3.LineCurve(_p(l0), _p(l1)), r3.NurbsCurve.CreateFromArc(src), 1.0)
+        got = res.trimmed_b.TryGetArc() if hasattr(res.trimmed_b, "TryGetArc") else None
+        ends = [_xyz3(res.trimmed_b.PointAtStart), _xyz3(res.trimmed_b.PointAtEnd)]
+        fil = [_xyz3(res.curve.PointAtStart), _xyz3(res.curve.PointAtEnd)]
+        tb = min(fil, key=lambda q: min(math.dist(q, e) for e in ends))
+        kept = min(math.dist(_xyz3(o), e) for o in (src.StartPoint, src.EndPoint) for e in ends)
+        check(got is not None and not got.IsCircle
+              and math.dist(_xyz3(got.Center), _xyz3(src.Center)) < 1e-9
+              and abs(got.Radius - src.Radius) < 1e-9
+              and got.AngleDegrees > src.AngleDegrees + 1e-6
+              and min(math.dist(tb, e) for e in ends) < 1e-9 and kept < 1e-9
+              # the original arc plus the short run on to the tangent point, nothing else
+              and abs(got.Length - src.Length - src.Radius * 2 * math.asin(min(1.0, min(
+                  math.dist(tb, _xyz3(o)) for o in (src.StartPoint, src.EndPoint)) / (2 * src.Radius)))) < 1e-9,
+              f"{tag}: default Fillet extends the arc along its circle (one exact arc, "
+              f"r={src.Radius:.4f}, {src.AngleDegrees:.2f} -> {got.AngleDegrees if got else None})")
+    # Y3: two non-meeting freeform cubics; default ExtendOtherCurvesBy=Line.
+    ya = _fillet_mod._cubic_bezier_nurbs([(0, 0, 0), (1, 0.6, 0), (2, 0.4, 0), (3, 1.0, 0)])
+    yb = _fillet_mod._cubic_bezier_nurbs([(5, 2.2, 0), (6, 1.6, 0), (7, 1.9, 0), (8, 1.2, 0)])
+    yr = _fillet_mod.fillet_curves(ya, yb, 1.0)
+    seg = yr.trimmed_a.SegmentCurve(yr.trimmed_a.SegmentCount - 1) if isinstance(yr.trimmed_a, r3.PolyCurve) else None
+    check(isinstance(seg, r3.LineCurve)
+          and math.dist(_xyz3(seg.PointAtStart), (3.0, 1.0, 0.0)) < 1e-12
+          and abs(abs((seg.PointAtEnd.Y - 1.0) / (seg.PointAtEnd.X - 3.0)) - 0.6) < 1e-9
+          and math.dist(_xyz3(seg.PointAtEnd), _xyz3(yr.curve.PointAtStart)) < 1e-6,
+          f"Y3: default Fillet extends A with an exact tangent LineCurve ({yr.trimmed_a!r})")
+    yc = _fillet_mod.chamfer_curves(ya, yb, 1.0, 1.0)
+    check(isinstance(yc.trimmed_a, r3.PolyCurve), "Y1: default Chamfer extends with a tangent line")
 
     # Verify FilletCmd and ChamferCmd forward ExtendOtherCurvesBy=Smooth through execute()
     class _MiniUndo:

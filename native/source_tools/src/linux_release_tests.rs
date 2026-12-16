@@ -453,7 +453,25 @@ fn native_fixture(root: &Path) -> Value {
         &app.join("narwhal3d/native/document-observer/_narwhal_document_observer.so"),
         b"observer",
     );
-    put(&observer.with_file_name("build.json"), b"{}\n");
+    // A source-free package carries the Python glue and a binary-bound compact proof.
+    let mut sources = Map::new();
+    for path in crate::windows_assemble::OBSERVER_COMPACT_SOURCES {
+        let digest = if path.starts_with("narwhal3d/") {
+            sha256_file(&put(&app.join(path), path.as_bytes())).unwrap()
+        } else {
+            sha(path.as_bytes())
+        };
+        sources.insert(path.to_string(), json!(digest));
+    }
+    let compact = json!({"version": 1, "resource_contract": "explicit-opt-in-cooperative-sdk-v1",
+        "observer_sha256": sha256_file(&observer).unwrap(),
+        "core_sha256": sha256_file(&app.join("narwhal3d/native").join(SO)).unwrap(),
+        "sources": sources});
+    let package = crate::windows_assemble::compact_package_record(&compact).unwrap();
+    put(
+        &observer.with_file_name("build.json"),
+        json!({"compact": compact, "compact_package": package}).to_string().as_bytes(),
+    );
     records["document-observer"] =
         json!({"sha256": sha256_file(&observer).unwrap(), "qualification": "fixture"});
     records
@@ -475,6 +493,13 @@ fn native_manifest_binds_both_slots_abis_parser_history_and_observer() {
     let mut damaged = records.clone();
     damaged["document-observer"]["sha256"] = json!("0".repeat(64));
     rejects(&damaged);
+    // A Linux package without a binary-bound compact proof would refuse to start.
+    let receipt = app.join("narwhal3d/native/document-observer/build.json");
+    let shipped = fs::read(&receipt).unwrap();
+    put(&receipt, b"{}\n");
+    assert!(rejects(&records).contains("package-qualified compact"));
+    put(&receipt, &shipped);
+    verify_native_manifest(root, &records).unwrap();
     for (key, value) in [
         ("abi", json!(2)),
         ("history_abi", json!(2)),
@@ -1420,8 +1445,13 @@ fn observer_fixture(root: &Path) -> (PathBuf, PathBuf, Value) {
         put(&source.join(path), path.as_bytes());
     }
     put(&source.join("native/application_core/src/lib.rs"), b"core");
+    put(&source.join("native/command_core/src/lib.rs"), b"mod engine; // was: mod gone;\n");
     put(&source.join("native/command_core/src/engine.rs"), b"engine");
+    put(&source.join("native/pure_core/src/lib.rs"), b"pub(crate) mod nested;\n");
+    put(&source.join("native/pure_core/src/nested/mod.rs"), b"#[cfg(test)]\n#[path = \"deep.rs\"]\nmod deep;\n");
     put(&source.join("native/pure_core/src/nested/deep.rs"), b"deep");
+    // An untracked stray file that no module declares is not compiled.
+    put(&source.join("native/pure_core/src/stray.rs"), b"stray");
     let native = root.join("native");
     let library = put(
         &native.join("document-observer/_narwhal_document_observer.so"),
@@ -1486,7 +1516,10 @@ fn linux_observer_admits_only_exact_lifetime_and_compact_proofs() {
     paths.extend(
         [
             "native/application_core/src/lib.rs",
+            "native/command_core/src/lib.rs",
             "native/command_core/src/engine.rs",
+            "native/pure_core/src/lib.rs",
+            "native/pure_core/src/nested/mod.rs",
             "native/pure_core/src/nested/deep.rs",
         ]
         .map(String::from),
@@ -1507,6 +1540,15 @@ fn linux_observer_admits_only_exact_lifetime_and_compact_proofs() {
     );
     assert!(err(validate_observer(&source, &native, PLATFORM, None, None)).contains("compact"));
     put(&source.join("native/pure_core/src/nested/deep.rs"), b"deep");
+    // A stray file never changes the closure; editing it is still admitted.
+    put(&source.join("native/pure_core/src/stray.rs"), b"edited stray");
+    put(&source.join("native/command_core/src/other.rs"), b"another stray");
+    validate_observer(&source, &native, PLATFORM, None, None).unwrap();
+    // Declaring it edits a compiled (hashed) file and is refused.
+    put(&source.join("native/command_core/src/lib.rs"), b"mod engine;\nmod other;\n");
+    assert!(err(validate_observer(&source, &native, PLATFORM, None, None)).contains("compact"));
+    put(&source.join("native/command_core/src/lib.rs"), b"mod engine; // was: mod gone;\n");
+    validate_observer(&source, &native, PLATFORM, None, None).unwrap();
     let mut extra = record.clone();
     extra["compact"]["sources"]["unreviewed.rs"] = json!("0");
     write(&extra);
@@ -1526,6 +1568,134 @@ fn linux_observer_admits_only_exact_lifetime_and_compact_proofs() {
     assert!(
         packaged["host"].get("extension").is_none() && packaged["entries"][0].get("log").is_none()
     );
+}
+
+/// Stage a compact-qualified pair into a source-free application root.
+fn packaged_compact(root: &Path) -> (PathBuf, PathBuf, Value) {
+    let (source, native, mut record) = observer_fixture(root);
+    let mut sources = Map::new();
+    let mut paths: Vec<String> = crate::windows_assemble::OBSERVER_COMPACT_SOURCES
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    paths.extend(
+        [
+            "native/application_core/src/lib.rs",
+            "native/command_core/src/lib.rs",
+            "native/command_core/src/engine.rs",
+            "native/pure_core/src/lib.rs",
+            "native/pure_core/src/nested/mod.rs",
+            "native/pure_core/src/nested/deep.rs",
+        ]
+        .map(String::from),
+    );
+    for path in paths {
+        sources.insert(path.clone(), json!(sha256_file(&source.join(&path)).unwrap()));
+    }
+    record["compact"] = json!({"version": 1, "resource_contract": "explicit-opt-in-cooperative-sdk-v1",
+        "observer_sha256": sha(b"observer"), "core_sha256": sha(b"core library"), "sources": sources});
+    put(&native.join("document-observer/build.json"), record.to_string().as_bytes());
+    let app = root.join("app");
+    // The package carries the Python glue and the core, never native/ sources.
+    for path in crate::windows_assemble::OBSERVER_COMPACT_SOURCES {
+        if path.starts_with("narwhal3d/") {
+            put(&app.join(path), path.as_bytes());
+        }
+    }
+    let core = put(&app.join("narwhal3d/native").join(SO), b"core library");
+    stage_observer(&source, &native, &app, PLATFORM, None, None).unwrap();
+    assert!(!app.join("native").exists());
+    let receipt: Value = serde_json::from_slice(
+        &fs::read(app.join("narwhal3d/native/document-observer/build.json")).unwrap(),
+    )
+    .unwrap();
+    (app, core, receipt)
+}
+
+#[test]
+fn repo_compact_closure_is_the_declared_module_tree_of_this_checkout() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let root = root.canonicalize().unwrap();
+    let closure = crate::windows_assemble::compact_closure(&root).unwrap();
+    let tracked = std::process::Command::new("git")
+        .args(["-C", &root.to_string_lossy(), "ls-files", "--",
+               "native/application_core/src/*.rs", "native/command_core/src/*.rs",
+               "native/pure_core/src/*.rs"])
+        .output()
+        .unwrap();
+    let mut expected: Vec<String> = crate::windows_assemble::OBSERVER_COMPACT_SOURCES
+        .iter()
+        .map(|s| s.to_string())
+        .chain(String::from_utf8(tracked.stdout).unwrap().lines().map(String::from))
+        .collect();
+    let mut got = closure.clone();
+    expected.sort();
+    got.sort();
+    assert!(got.len() > 150, "{}", got.len());
+    assert_eq!(got, expected, "every tracked core source is a declared module");
+}
+
+#[test]
+fn packaged_compact_proof_binds_shipped_binaries_without_sources() {
+    use crate::windows_assemble::verify_compact_package;
+    let dir = scratch();
+    let (app, core, receipt) = packaged_compact(&dir.0);
+    verify_compact_package(&app, &core).unwrap();
+    let observer = app.join("narwhal3d/native/document-observer/_narwhal_document_observer.so");
+    let shipped = app.join("narwhal3d/native/document-observer/build.json");
+    let refused = |what: &str| {
+        let message = err(verify_compact_package(&app, &core));
+        assert!(message.contains("package-qualified compact"), "{what}: {message}");
+    };
+    // One changed byte in either shipped binary.
+    for binary in [&observer, &core] {
+        let original = fs::read(binary).unwrap();
+        let mut changed = original.clone();
+        changed[0] ^= 1;
+        fs::write(binary, &changed).unwrap();
+        refused("binary byte");
+        fs::write(binary, &original).unwrap();
+    }
+    // A shipped glue input differs from the qualified source.
+    let glue = app.join("narwhal3d/model.py");
+    fs::write(&glue, b"edited").unwrap();
+    refused("shipped glue");
+    fs::write(&glue, b"narwhal3d/model.py").unwrap();
+    verify_compact_package(&app, &core).unwrap();
+    // Missing package proof (a source-only receipt) and missing compact proof.
+    for key in ["compact_package", "compact"] {
+        let mut stripped = receipt.clone();
+        stripped.as_object_mut().unwrap().remove(key);
+        put(&shipped, stripped.to_string().as_bytes());
+        refused(key);
+    }
+    // A proof from another build: other binaries, or other sources.
+    let mut other = receipt.clone();
+    other["compact_package"]["core_sha256"] = json!(sha(b"another build core"));
+    put(&shipped, other.to_string().as_bytes());
+    refused("other build binaries");
+    let mut other = receipt.clone();
+    other["compact"]["observer_sha256"] = json!(sha(b"another build observer"));
+    put(&shipped, other.to_string().as_bytes());
+    refused("other build source proof");
+    let mut other = receipt.clone();
+    other["compact"]["sources"]["native/pure_core/src/nested/deep.rs"] = json!(sha(b"other"));
+    put(&shipped, other.to_string().as_bytes());
+    refused("other build sources");
+    let mut other = receipt.clone();
+    other["compact"]["sources"]
+        .as_object_mut()
+        .unwrap()
+        .remove("native/application_core/Cargo.lock");
+    other["compact_package"] = crate::windows_assemble::compact_package_record(&other["compact"]).unwrap();
+    put(&shipped, other.to_string().as_bytes());
+    refused("incomplete source map");
+    let mut other = receipt.clone();
+    other["compact_package"]["note"] = json!("extra");
+    put(&shipped, other.to_string().as_bytes());
+    refused("extra package field");
+    put(&shipped, receipt.to_string().as_bytes());
+    verify_compact_package(&app, &core).unwrap();
 }
 
 // ------------------------------------------------------------ ui-core probe
