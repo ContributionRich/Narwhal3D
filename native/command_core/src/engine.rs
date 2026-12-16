@@ -3008,6 +3008,9 @@ impl Session {
             step =
                 crate::arc::guard_options(next.arc_flow, &self.protocol, &mut next.protocol, step);
         }
+        if self.command == Some(CommandId::Ellipse) {
+            step = crate::ellipse::guard_options(&self.protocol, &mut next.protocol, step);
+        }
         if self.command == Some(CommandId::Arc) && step.next == Next::Execute {
             if let Some(reprompt) =
                 crate::arc::validate_angle_step(next.arc_flow, &mut next.protocol)

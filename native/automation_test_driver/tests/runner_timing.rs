@@ -356,16 +356,34 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and g32-drag2: + drag grip-table cache and drag Undo pre-capture suites.
 // and g32 diag2: the two snapshot-SDK master lifetime suites select NWOBS01 (NARWHAL_COMPACT_OBSERVER=0),
 // the format that snapshot pair is qualified for; no suite added or removed.
+// and g33-compactpkg: + compact observer packaged admission / stray-source closure suite.
+// and g33-export: + four exact-producer in-session export suites.
+// and g33-cmds: + nine bug-hunt command repro suites in PURE_SUITES.
+// and g33-adopt: + sub-tolerance edge adoption suite.
+// and g33-dir: + Dir display suite (PURE_SUITES) and Dir live GUI suite (BH-0024).
+// and g33-prs2: + #578 surface x surface Intersect suite (PURE_SUITES).
 // and the plain-Python copy-set rollback suite (spike/test_copy_set_rollback.py, #493).
 const REVIEWED_DISPATCH_SHA: &str =
-    "4d2a83c9f279801e3894d9b29621dde243b61077c88b0b8052e9c9b2ade40f31";
+    "bc6be5063166b6e735c10b9cb1cc6d55c40a7485e4c586a9831d6fe5e5fb6c56";
 // g32-rect: + Rectangle (#415/#320) Blender host suite with EdgeMidpoint/AroundCurve native.
 // g32-prupd: + native Line UI-state suite (#620/#219).
 // g32-perf: + save-after-open reuse, save preview framing, drag redraw scope suites,
 // and native_master_ref recipes with every older save; g32-perf2: + #160 first-move guard;
-// g32-drag2: + drag grip-table cache and drag Undo pre-capture suites.
-const REVIEWED_ADDITIONS: [&str; 130] = [
+// g32-drag2: + drag grip-table cache and drag Undo pre-capture suites;
+// g33-compactpkg: + compact observer packaged admission suite;
+// g33-export: + four exact-producer in-session export suites.
+// g33-cmds: + nine bug-hunt command repro suites (BH-0006..0013, BH-0019).
+// g33-adopt: + sub-tolerance edge adoption suite.
+// g33-dir: + Dir display and Dir live GUI suites (BH-0024).
+// g33-prs2: + #578 surface x surface Intersect suite (PURE_SUITES).
+const REVIEWED_ADDITIONS: [&str; 148] = [
     r#"    spike/test_copy_set_rollback.py
+"#,
+    r#"    spike/test_surface_intersect.py
+"#,
+    r#"    spike/test_dir_display.py
+"#,
+    r#"    run "Dir arrows, click flip and hover live" "$PYTHON" -B spike/test_dir_gui.py --launch
 "#,
     r#"run "Rust CAD boundary-wire patcher compilation" rustc +1.95.0 --edition=2024 --test \
     blender_patches/boundary_wire_patcher.rs -o "$HOST_CORE_TEST_DIR/boundary-patcher"
@@ -515,6 +533,8 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
 "#,
     r#"    spike/test_gumball_alt_copy_perf.py
 "#,
+    r#"    spike/test_adopt_degenerate_edges.py
+"#,
     r#"    spike/test_save_after_open_summary_reuse.py
     spike/test_save_preview_framing.py
 "#,
@@ -531,6 +551,20 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
 "#,
     // g32-bh: BH-0003 typed object sets Blender suite.
     r#"    spike/test_typed_object_sets.py
+"#,
+    // g33-export: BH-0014/0020/0021/0022 in-session export of exact producer output.
+    r#"    spike/test_planar_face_step_export.py
+"#,
+    r#"    spike/test_explode_primitive_step_export.py
+"#,
+    r#"    spike/test_offsetsrf_solidno_step.py
+"#,
+    r#"    spike/test_rebuild_surface_step_export.py
+"#,
+    // g33-compactpkg: source-free package compact admission and declared-closure suite.
+    r#"run "compact observer packaged (source-free) admission and stray-source closure" "$PYTHON" -B \
+    spike/test_compact_package_admission.py --library "$OBSERVER_DIR/_narwhal_document_observer.so" \
+    --core "$NARWHAL_APPLICATION_CORE" --mutations
 "#,
     r#"run "native_master_ref recipes and every older save" env PYTHONPATH="$ROOT/vendor/occt" \
     NARWHAL_DOCUMENT_CORE="$DOCUMENT_CORE" "$BLENDER" -b --factory-startup --python-exit-code 1 \
@@ -549,6 +583,25 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
     r#"    spike/test_native_master_store.py
 "#,
     r#"    spike/test_primitive_modes.py
+"#,
+    // g33-cmds: bug-hunt command repro suites (pure, after the primitive-modes suite).
+    r#"    spike/test_closec_endpoints_not_closed.py
+"#,
+    r#"    spike/test_primitive_mode_enter_cancels.py
+"#,
+    r#"    spike/test_fitpoints_typed_dropped.py
+"#,
+    r#"    spike/test_cylinder_vertical_semantics.py
+"#,
+    r#"    spike/test_revolve_tangent_default_fails.py
+"#,
+    r#"    spike/test_undo_identity_phantoms.py
+"#,
+    r#"    spike/test_polygon_automatic_ignored.py
+"#,
+    r#"    spike/test_deformable_silent_noop.py
+"#,
+    r#"    spike/test_ellipse_markfoci_ignored.py
 "#,
     r#"    spike/test_offset_shell.py
 "#,

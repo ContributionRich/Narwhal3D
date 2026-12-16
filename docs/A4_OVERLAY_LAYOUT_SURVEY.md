@@ -87,5 +87,8 @@ for porting and not touched.
 5. **POST_VIEW world passes**: command preview batching, pictures and picture
    ghost placement, ground-shadow visibility.
 6. **Print dialog layout** (`_print_dialog_layout`) and the AI settings popup
-   layout (`ai_settings_popup.py`), `shell_popup.py`.
+   layout (`ai_settings_popup.py`), `shell_popup.py`. **Print dialog geometry
+   (layout, open list, hit test, notes box, page sheet, preview polylines, text
+   width) ported in gate 33 (`ui_print_dialog.rs`, print-dialog ABI 1); the AI
+   settings popup and `shell_popup.py` remain.**
 7. **Left band / command bar drawing residue** after #571 lands.
