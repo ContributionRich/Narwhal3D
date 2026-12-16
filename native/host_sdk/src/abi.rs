@@ -7,6 +7,8 @@
 use std::fmt;
 use std::mem::size_of;
 
+pub use narwhal_host_core::input as input_abi;
+pub use narwhal_host_core::input::{InputCallback, InputEvent, InputResult};
 pub use narwhal_host_core::scheduler::{
     PumpResult, TaskHandle, TaskReceipt, TaskResult, CANCELLED, CLOSED, COMPLETED, QUEUED, RUNNING,
     TASK_LIMIT,
@@ -130,6 +132,41 @@ pub fn abi_event(object: ObjectHandle, kind: u32, payload: u64) -> Result<Event,
     })
 }
 
+/// Build a canonical version-1 `InputEvent` for a key press/release/repeat with
+/// optional single-scalar UTF-8 text. Validates against `host_core::input::validate`.
+pub fn abi_input_key(
+    window: WindowHandle,
+    value: u32,
+    code: u32,
+    modifiers: u32,
+    text: &str,
+) -> Result<InputEvent, SdkError> {
+    let bytes = text.as_bytes();
+    if bytes.len() > input_abi::TEXT_BYTES {
+        return Err(SdkError::Malformed);
+    }
+    let mut buf = [0u8; input_abi::TEXT_BYTES];
+    buf[..bytes.len()].copy_from_slice(bytes);
+    let event = InputEvent {
+        version: VERSION,
+        size: size_of::<InputEvent>() as u32,
+        window,
+        kind: input_abi::KIND_KEY,
+        value,
+        code,
+        host_code: 0,
+        modifiers,
+        flags: 0,
+        x: 0,
+        y: 0,
+        text_len: bytes.len() as u32,
+        text: buf,
+        reserved: 0,
+    };
+    SdkError::from_status(input_abi::validate(&event))?;
+    Ok(event)
+}
+
 /// Raw C-ABI-shaped host backend contract.
 ///
 /// Implemented by `HostCoreBackend` (delegating to `narwhal_host_core::nh_*`),
@@ -193,6 +230,31 @@ pub unsafe trait HostBackend {
         callback: Option<RedrawCallback>,
         userdata: usize,
     ) -> RedrawResult;
+
+    /// # Safety
+    /// Same contract as `nh_input_register`: callback code and userdata must
+    /// remain valid until `input_unregister` or `session_destroy` returns `OK`.
+    /// The callback must never unwind across the C ABI.
+    unsafe fn input_register(
+        &self,
+        session: SessionHandle,
+        callback: Option<InputCallback>,
+        userdata: usize,
+    ) -> CallbackResult;
+    fn input_unregister(&self, session: SessionHandle, callback: CallbackHandle) -> i32;
+    fn input_capture(
+        &self,
+        session: SessionHandle,
+        window: WindowHandle,
+        callback: CallbackHandle,
+    ) -> i32;
+    fn input_release(
+        &self,
+        session: SessionHandle,
+        window: WindowHandle,
+        callback: CallbackHandle,
+    ) -> i32;
+    fn input_dispatch(&self, session: SessionHandle, event: InputEvent) -> InputResult;
 }
 
 /// Real backend delegating directly to the published `narwhal_host_core` C ABI.
@@ -291,6 +353,42 @@ unsafe impl HostBackend for HostCoreBackend {
         unsafe {
             narwhal_host_core::services::nh_redraw_dispatch(session, window, callback, userdata)
         }
+    }
+
+    unsafe fn input_register(
+        &self,
+        session: SessionHandle,
+        callback: Option<InputCallback>,
+        userdata: usize,
+    ) -> CallbackResult {
+        // SAFETY: Caller upholds the `nh_input_register` lifetime and no-unwind contract.
+        unsafe { narwhal_host_core::input::nh_input_register(session, callback, userdata) }
+    }
+
+    fn input_unregister(&self, session: SessionHandle, callback: CallbackHandle) -> i32 {
+        narwhal_host_core::input::nh_input_unregister(session, callback)
+    }
+
+    fn input_capture(
+        &self,
+        session: SessionHandle,
+        window: WindowHandle,
+        callback: CallbackHandle,
+    ) -> i32 {
+        narwhal_host_core::input::nh_input_capture(session, window, callback)
+    }
+
+    fn input_release(
+        &self,
+        session: SessionHandle,
+        window: WindowHandle,
+        callback: CallbackHandle,
+    ) -> i32 {
+        narwhal_host_core::input::nh_input_release(session, window, callback)
+    }
+
+    fn input_dispatch(&self, session: SessionHandle, event: InputEvent) -> InputResult {
+        narwhal_host_core::input::nh_input_dispatch(session, event)
     }
 }
 
@@ -417,6 +515,48 @@ unsafe impl HostBackend for AbsentRuntimeBackend {
     ) -> RedrawResult {
         RedrawResult {
             status: FAILED,
+            delivered: 0,
+        }
+    }
+
+    unsafe fn input_register(
+        &self,
+        _session: SessionHandle,
+        _callback: Option<InputCallback>,
+        _userdata: usize,
+    ) -> CallbackResult {
+        CallbackResult {
+            status: FAILED,
+            handle: CallbackHandle::default(),
+        }
+    }
+
+    fn input_unregister(&self, _session: SessionHandle, _callback: CallbackHandle) -> i32 {
+        FAILED
+    }
+
+    fn input_capture(
+        &self,
+        _session: SessionHandle,
+        _window: WindowHandle,
+        _callback: CallbackHandle,
+    ) -> i32 {
+        FAILED
+    }
+
+    fn input_release(
+        &self,
+        _session: SessionHandle,
+        _window: WindowHandle,
+        _callback: CallbackHandle,
+    ) -> i32 {
+        FAILED
+    }
+
+    fn input_dispatch(&self, _session: SessionHandle, _event: InputEvent) -> InputResult {
+        InputResult {
+            status: FAILED,
+            handled: 0,
             delivered: 0,
         }
     }

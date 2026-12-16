@@ -1264,7 +1264,16 @@ PREVIEWS = {
 #: Previews that need DOCUMENT geometry, not just the picked args. Kept as a separate table
 #: so the twenty existing `(args, cursor, plane)` functions keep their signature -- adding a
 #: fourth parameter to all of them to serve one command would be the wrong trade.
+def preview_dir(args, cursor, plane, cmd=None):
+    """`Dir` -- MEASURED (help commands/dir.htm): with a single object selected, "move the
+    cursor on the object to inspect the direction at the cursor location". The running
+    command answers with one arrow at the exact sample under the cursor (Rust-picked)."""
+    fn = getattr(cmd, "hover_arrow", None)
+    return fn(cursor) if callable(fn) else []
+
+
 PREVIEWS_WITH_CMD = {
+    "dir": preview_dir,
     "arc": preview_arc,
     "curve": preview_curve,
     "polyline": preview_polyline,

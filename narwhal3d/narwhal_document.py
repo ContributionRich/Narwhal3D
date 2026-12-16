@@ -725,7 +725,10 @@ class PreparedLoad:
                               for path in self.payload.rglob("*") if path.is_file()}
             if actual_members != expected_members:
                 raise NarwhalDocumentError("native container members do not match its manifest")
-            self.validated = _validate_in_worker(self.payload, len(self.records), report_out=self.report)
+            # BH-0017: unchanged master/proxy pairs reuse authenticated receipts of
+            # this exact contract; every other record gets the full proofs.
+            self.validated = _validate_in_worker(self.payload, len(self.records), reuse_proofs=True,
+                                                 report_out=self.report)
             # Hash/qualify the parent's loaded runtime while file work is already
             # off-thread. Main still rechecks identities before accepting facts.
             from . import document_admission

@@ -48,6 +48,17 @@ class ModelRegistryTests(unittest.TestCase):
                     self.assertEqual(self.m.blender_name_for(oid), 'Display')
         self.assertIsNone(self.m.blender_name_for('not a UUID'))
 
+    def test_snapshot_serializes_the_document_exactly_twice(self):
+        """BH-0023: an Undo snapshot is the initial observation plus the late-write
+        check; the registry check after the master claim reuses the latter."""
+        self.add()
+        self.m.snapshot()
+        self.m.replace_geometry(self.add('second'), r3.Point(r3.Point3d(3, 0, 0)))
+        observer = self.m._object_registry.observer
+        with patch.object(observer, 'observe', wraps=observer.observe) as scans:
+            self.m.snapshot()
+        self.assertEqual(scans.call_count, 2, 'one capture plus one late-write check')
+
     def test_unicode_lookup_keeps_host_lowercase_semantics(self):
         names = ['ΟΣ', 'Straße', 'İ', '海🐋', 'Ångström']
         ids = [self.add(name) for name in names]
@@ -349,6 +360,13 @@ def mutations():
     exec(compile(source.replace(anchor,'observed = data'),'<snapshot-second-scan-mutant>','exec'),
          binding.snapshot.__globals__,namespace)
     stale_snapshot = namespace['snapshot']
+    check_anchor = 'self.native.check_observation(observed)'
+    assert source.count(check_anchor) == 1
+    namespace = {}
+    exec(compile(source.replace(check_anchor,
+                                'self.native.check_observation(self.observer.observe(self.file))'),
+                 '<snapshot-third-scan-mutant>', 'exec'), binding.snapshot.__globals__, namespace)
+    third_scan = namespace['snapshot']
 
     count_source = textwrap.dedent(inspect.getsource(binding.count))
     count_anchor = 'host_count = self.observer.object_count(self.file)'
@@ -361,6 +379,8 @@ def mutations():
     variants = (
         ('reuse-initial-observation', binding, 'snapshot', stale_snapshot,
          'test_snapshot_second_observation_rejects_late_callback_write'),
+        ('third-document-serialization', binding, 'snapshot', third_scan,
+         'test_snapshot_serializes_the_document_exactly_twice'),
         ('hot-full-scan', binding, 'count', lambda self: self.sync()['count'],
          'test_count_and_display_hot_reads_do_not_scan_or_serialize_document'),
         ('count-includes-lights', binding, 'count', light_count,

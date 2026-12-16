@@ -106,9 +106,15 @@ def validate(source_root, native_directory, platform, *, observer_directory=None
                  'narwhal3d/native_document_observer.py', 'narwhal3d/native_object_registry.py',
                  'narwhal3d/document_object_registry.py', 'narwhal3d/model.py',
                  'narwhal3d/native_document_session.py']
-        for crate in ('application_core', 'command_core', 'pure_core'):
-            paths.extend(str(path.relative_to(source_root)) for path in
-                         sorted((Path(source_root) / 'native' / crate / 'src').rglob('*.rs')))
+        # The proof's map is the qualified declared closure (stray files are not in it);
+        # the Rust stager recomputes it exactly. Here: fixed inputs plus core sources only.
+        listed = proof.get('sources') if isinstance(proof, dict) else None
+        if not isinstance(listed, dict) or not set(paths) <= set(listed) or any(
+                path not in paths and not (path.endswith('.rs') and any(
+                    path.startswith(f'native/{crate}/src/') for crate in ('application_core', 'command_core', 'pure_core')))
+                for path in listed):
+            raise ValueError('invalid compact proof source closure')
+        paths = list(listed)
         expected = dict(version=1, resource_contract='explicit-opt-in-cooperative-sdk-v1',
                         observer_sha256=actual, core_sha256=digest(core),
                         sources={path: digest(Path(source_root) / path) for path in paths})

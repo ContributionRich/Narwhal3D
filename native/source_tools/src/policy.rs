@@ -568,6 +568,9 @@ pub fn check(root: &Path, c: &Value, name: &str, files: &Value) -> Result<Value,
                 // root; stages only into the mirror block's disposable application copy.
                 r#"--core "$NARWHAL_APPLICATION_CORE" --output-root "$MIRROR_WORK/observer-qualification" --mutations --stage-dev"#,
                 r#""$AUTOMATION_DRIVER_TARGET/debug/automation-test-driver" --suite "$suite" --mutations \"#,
+                // Compact packaged admission: copies a fake app root into its own /var/tmp
+                // TemporaryDirectory and mutates only that copy.
+                r#"--core "$NARWHAL_APPLICATION_CORE" --mutations"#,
             ];
             for line in s.lines().filter(|l| l.contains("--mutations")) {
                 check(
