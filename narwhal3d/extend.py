@@ -59,44 +59,31 @@ def plan_extend_output(end, join="Merge"):
     return native_extend.plan_output(which, join_mode)
 
 
-def project_dynamic_length(curve, end, picked_point, style="Natural"):
-    """Project `picked_point` onto the curve's extension line or arc via Rust."""
-    _, which = native_extend.parse_end(end)
-    if _is_closed(curve):
-        raise ValueError(
-            "a closed curve has no end to extend. the reference CAD application's Extend asks you to "
-            "\"Select a curve ... near the end\"; a closed curve has none. Split "
-            "it first if you meant to open it -- this will not open it for you")
-    _, resolved = native_extend.parse_style(style)
-    if resolved == "Natural":
-        resolved = natural_style_for(curve, which)
-    if resolved == "Smooth":
-        raise ValueError(native_extend._SMOOTH_MESSAGE)
-    end_pt, tan = _read_end_point_and_tangent(curve, which)
-    if end_pt is None:
-        raise ValueError(f"the curve has no tangent at its {which.lower()}")
-    # Rust normalises the direction and refuses a zero one; only the sign is set here.
-    outward_tan = tan if which == "End" else (-tan[0], -tan[1], -tan[2])
-    pick = _pt(picked_point)
-    if resolved == "Line":
-        return native_extend.project_line_length(end_pt, outward_tan, pick)
-    if resolved == "Arc":
-        seg = _read_end_segment(curve, which)
-        arc = _try(seg, "TryGetArc")
-        if arc is None:
-            raise ValueError(
-                "Extend Type=Arc needs the end being extended to BE an arc. "
-                "commands/extend.htm says an arc extension is \"tangent to the original "
-                "curve\", which fixes its direction but not its radius; the reference CAD application resolves "
-                "that with the Center and ToPoint sub-options, neither of which is a "
-                "length. Choosing a radius here (from the end curvature, say) would be "
-                "Type=Smooth wearing Type=Arc's name, so it is refused instead")
-        radius, a0, a1 = _read_arc_params(arc)
-        plane = getattr(arc, "Plane", None)
-        normal = _pt(plane.ZAxis) if plane is not None and hasattr(plane, "ZAxis") else (0.0, 0.0, 1.0)
-        return native_extend.project_arc_length(
-            _pt(arc.Center), normal, end_pt, outward_tan, radius, abs(a1 - a0), pick)
-    raise ValueError(f"unknown Extend type {style!r}; valid: {', '.join(STYLES)}")
+def command_step(phase, style, *, empty=False, number=None, point=None, geom=None, end="End",
+                 boundaries=0, curves=0):
+    """Give Rust the facts about one `Extend` answer; returns its reply and message."""
+    n = native_extend
+    query = n.Step(phase=phase, style=n.parse_style(style)[0], end=n.END_CODES[end],
+                   boundaries=boundaries, curves=curves)
+    facts = empty * n.IS_EMPTY | (geom is not None) * n.HAS_OBJECT
+    if number is not None:
+        facts, query.number = facts | n.IS_NUMBER, number
+    if isinstance(geom, r3.Curve):
+        facts |= n.IS_CURVE | _is_closed(geom) * n.IS_CLOSED
+        if point is not None:
+            facts, query.point = facts | n.IS_POINT, tuple(point)
+            segment = _read_end_segment(geom, end)
+            query.end_kind = _segment_kind(segment)
+            at, tangent = _read_end_point_and_tangent(geom, end)
+            if at is not None:
+                facts, query.end_point, query.tangent = facts | n.HAS_TANGENT, at, tangent
+            arc = _try(segment, "TryGetArc")
+            if arc is not None:
+                facts, query.arc_center = facts | n.HAS_ARC, _pt(arc.Center)
+                query.arc_radius, *angles = _read_arc_params(arc)
+                query.arc_angles = tuple(angles)
+    query.facts = facts
+    return n.command_step(query)
 
 
 def extend_curve(curve, end, length, style="Natural", tolerance=None, join="Merge"):
