@@ -14452,7 +14452,7 @@ class ExtendCmd(Command):
             point=point, geom=geom, end=end, boundaries=len(self._boundaries),
             curves=len(self._targets))
         if message:
-            message = message.format(name=repr(name), detail=detail)
+            message = message.format(name=repr(name), answer=repr(raw), detail=detail)
         picks = getattr(self, "pick_points", None) or {}
         if reply.action == n.ADD_BOUNDARY:
             self._boundaries.append(raw)

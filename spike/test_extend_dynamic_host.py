@@ -124,7 +124,7 @@ def arc_keeps_its_circle_and_saves():
 
 def refusals_and_cancel_change_nothing():
     for options, answer, words in (((), "w8,3,0", "OURS"), ((), "-1", "must be positive"),
-                                   ((), "nonsense", "invalid point or length"),
+                                   ((), "nonsense", "invalid point or length 'nonsense'"),
                                    (("Type=Arc",), "w14,3,0", "BE an arc"),
                                    (("Type=Smooth",), "w14,3,0", "Smooth is not implemented")):
         before = begin(line(), (9.5, 0.0, 0.0), options)

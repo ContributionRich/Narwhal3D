@@ -64,7 +64,8 @@ pub const MSG_BEHIND_END: u32 = 11;
 pub const MSG_NO_DIRECTION: u32 = 12;
 pub const MSG_INVALID_GEOMETRY: u32 = 13;
 
-/// `{name}` is the quoted answer (or the chosen curve), `{detail}` why it is not a point.
+/// `{name}` is the quoted object name, `{answer}` the quoted answer and `{detail}` why it is
+/// not a point.
 pub fn message(code: u32) -> &'static str {
     match code {
         MSG_CANCELLED => "Extend cancelled",
@@ -76,7 +77,7 @@ pub fn message(code: u32) -> &'static str {
         }
         MSG_CLOSED => "Extend: a closed curve has no end to extend",
         MSG_CURVE_GONE => "Extend: {name} is no longer a curve",
-        MSG_NOT_A_POINT => "Extend: invalid point or length {name}: {detail}",
+        MSG_NOT_A_POINT => "Extend: invalid point or length {answer}: {detail}",
         MSG_SMOOTH => {
             "Extend Type=Smooth is not implemented yet. It is curvature-continuous \
              (commands/extend.htm: \"Makes a smooth curve extension curvature continuous with \
