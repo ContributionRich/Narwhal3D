@@ -6,6 +6,7 @@ Blender integration. Required native components fail explicitly when unavailable
 """
 from __future__ import annotations
 
+import contextlib
 import sys
 
 import rhino3dm as r3
@@ -50,54 +51,65 @@ def _loaded_kernel():
 # (`index`, and `masters` for named objects) bind or release natively. Python only
 # names WHICH model is the document and WHEN to publish.
 #
-# Exactly ONE model drives the bindings: the published document (`state.app_state.model`).
-# Other models share UUIDs with it -- a library candidate is the document re-decoded --
-# and application_core ignores their publications. Without an application state
-# (headless tools and suites) the model most recently edited owns them. A change of
-# owner starts natively from no bindings.
+# Exactly ONE model drives the bindings, and application_core decides which (A1 step
+# 5): the published document (`state.app_state.model`, named natively through
+# `designate_document` whenever the application state's model is set) or, with no
+# application state (headless tools and suites), the model most recently edited.
+# Every other model is `other` and never publishes. A change of owner starts natively
+# from no bindings, and the claim carries the document's complete witness.
 #
 # Publication points: table Add/Delete (immediate, so a new master is pinned at once),
 # each snapshot (the whole document, before its record captures the bindings), native
 # adapter edits (their own `index` publication), Undo/Redo (`restore`: the record's
-# native capture, exactly) and a claim. `ever` is every UUID published in this process,
-# the set a restore returns to its recorded bindings.
-_BINDINGS = {"owner": None, "ever": set()}
+# native capture, exactly, through application_core's capture-owned delta) and a claim.
 
 
 def _binding_kernel(model, claim=False, *, publish=True):
-    """The kernel if `model` owns the object bindings (claiming them when it is the
-    document and the previous owner is another model), else None."""
+    """The kernel if `model` drives the object bindings (claiming them natively when
+    application_core allows it a claim, or `claim` asks to republish), else None.
+    `publish=False` claims without the complete witness: the caller publishes."""
     kernel = _loaded_kernel()
     if kernel is None or getattr(kernel, "_STORE", None) is None:
         return None              # no exact master exists in this process: nothing to bind
-    state = sys.modules.get("narwhal3d.state")
-    app = getattr(state, "app_state", None)
-    if app is not None and getattr(app, "model", None) is not model:
+    registry = model._object_registry
+    role = registry.native.binding_role()
+    if role == "other":
         return None              # a candidate / helper model never drives the bindings
-    owner = _BINDINGS["owner"]
-    if claim or owner is None or owner() is not model:
-        _BINDINGS["owner"] = _weakref.ref(model)
-        # When the model is collected its registry owner closes, which drops its
-        # bindings natively (`registry_owner_closed`).
-        kernel.master_store().set_binding_owner(model._object_registry.native.handle)
-        if publish:
-            _publish_masters(model)
+    if claim or role == "claim":
+        data = (registry.observer.index(model.file)
+                if publish and not registry.suspended else b"")
+        if not registry.native.claim_masters(data):
+            return None
     return kernel
 
 
-def _publish_masters(model, ids=None):
-    """Publish `model`'s master keys to application_core: just `ids`, or (None) the
-    whole document, which also releases every bound object it no longer holds."""
+def claim_bindings(model) -> bool:
+    """Bind every object of `model` to the master its geometry names, now (File >
+    Open/New, a committed reload). Object UUIDs are stable across a save, so a reopened
+    document binds the same identities. False (nothing done) when application_core
+    refuses the claim -- a library or import candidate."""
+    return _binding_kernel(model, claim=True) is not None
+
+
+def designate_document(model):
+    """The application state publishes `model` (one without a registry: no document);
+    application_core lets only it claim."""
+    native = getattr(getattr(model, "_object_registry", None), "native", None)
+    if hasattr(native, "designate_document"):
+        return native.designate_document()
+    api = _registry_api().native
+    try:
+        api.designate_no_document()
+    except api.RegistryUnavailable:
+        pass                     # no application core: no model can hold a binding
+
+
+def _publish_masters(model, ids):
+    """Publish the master keys of `model`'s objects `ids` to application_core."""
     registry = model._object_registry
     if registry.suspended:
         return                   # a restore keeps bindings exact itself
-    if ids is None:
-        data = registry.observer.index(model.file)
-        registry.native.publish_masters((), data, complete=True)
-        _BINDINGS["ever"].update(str(o.Attributes.Id) for o in model.file.Objects)
-    else:
-        registry.native.publish_masters(ids, registry.observer.masters(model.file, ids))
-        _BINDINGS["ever"].update(ids)
+    registry.native.publish_masters(ids, registry.observer.masters(model.file, ids))
 
 
 def _table_published(table, oid):
@@ -1669,13 +1681,6 @@ class NarwhalModel:
             raise RuntimeError('geometry replacement changed the requested UUID')
         return True
 
-    def rebind_object_masters(self) -> bool:
-        """Bind every object to the master its geometry names, after masters were
-        installed wholesale (a committed reload). Object UUIDs are stable across a save,
-        so the reopened document binds the same identities. False (nothing done) when
-        this model does not own the bindings -- a library or import candidate."""
-        return _binding_kernel(self, claim=True) is not None
-
     def object_count(self) -> int:
         return self._object_registry.count()
 
@@ -1833,6 +1838,88 @@ class NarwhalModel:
         self._mirror_event("snapshot")
         return out
 
+    # -- idle pre-captured Undo "before" snapshot -------------------------------
+    #
+    # MEASURED (0160.3dm, Curve740 grip 5): a drag's first move paid ~470 ms for its
+    # Undo "before" snapshot -- three verified native observations plus the registry
+    # capture. The same full, verified `snapshot()` is taken at idle instead, and the
+    # drag's `note_change` REUSES it only when it provably still describes the
+    # document; otherwise it takes a fresh one exactly as before. The verification
+    # observations are not skipped, only moved to idle time. Host glue: it holds
+    # opaque Undo/rhino3dm handles; the proof is a tuple compare with no computation.
+
+    #: ``(snapshot, proof, key_fn, key)`` or None -- see `precapture_snapshot`
+    _precaptured = None
+
+    def _precapture_proof(self, snap):
+        """What must be unchanged for `snap` to describe the document, or None.
+
+        The model's base is still `snap` (any later snapshot or an unattributed
+        change replaces / clears it), the File3dm is the same object, the change
+        journal has not moved (every object write through the watched wrappers),
+        the native registry revision/count are unchanged and nothing is marked dirty.
+        """
+        reg = self._object_registry
+        if reg.suspended or self._base is not snap or self._base_file is not self.file:
+            return None
+        serial, every, active = journal_state()
+        if not active:
+            return None
+        if reg.dirty():
+            return None
+        info = reg.native.info()
+        return (id(self.file), serial, every, info.get('revision'), info.get('count'))
+
+    def _precapture_holds(self, held):
+        snap, proof, key_fn, key = held
+        try:
+            return key_fn() == key and self._precapture_proof(snap) == proof
+        except Exception:  # noqa: BLE001 -- unprovable is stale
+            return False
+
+    def precaptured_key(self):
+        """The `key_fn()` value the held pre-capture was taken at (cheap; no proof)."""
+        held = self._precaptured
+        return None if held is None else held[3]
+
+    def precapture_snapshot(self, key_fn):
+        """Take the Undo "before" snapshot NOW (idle) for a later `take_precaptured`.
+
+        `key_fn` is the caller's document-state stamp (`ui._doc_key`); it must be
+        equal again at reuse. Returns True when a pre-capture is held afterwards.
+        """
+        held = self._precaptured
+        if held is not None and self._precapture_holds(held):
+            return True
+        self._precaptured = None
+        key = key_fn()
+        snap = self.snapshot()
+        proof = self._precapture_proof(snap)
+        if proof is None or key_fn() != key:
+            return False
+        self._precaptured = (snap, proof, key_fn, key)
+        return True
+
+    def discard_precaptured(self):
+        self._precaptured = None
+
+    def take_precaptured(self):
+        """The held pre-capture if it provably still describes the document, else None.
+
+        Consumed either way (one record, one snapshot). Non-object tables (settings,
+        metadata, layers, groups, materials, linetypes) are re-read now, exactly as a
+        fresh snapshot reads them, so only the verified object rows are reused.
+        """
+        held, self._precaptured = self._precaptured, None
+        if held is None or not self._precapture_holds(held):
+            return None
+        snap = held[0]
+        fresh = self._snapshot_document({}, {})
+        for field in ('settings', 'strings', 'layers', 'groups', 'materials',
+                      'material_layers', 'linetypes', 'linetype_layers'):
+            setattr(snap, field, getattr(fresh, field))
+        return snap
+
     def material_records(self):
         """Detached openNURBS definitions in index order, including material IDs.
 
@@ -1941,9 +2028,11 @@ class NarwhalModel:
         return data
 
     def _publish_snapshot_masters(self, data):
-        if _binding_kernel(self, publish=False) is not None:
-            self._object_registry.native.publish_masters((), data, complete=True)
-            _BINDINGS['ever'].update(str(o.Attributes.Id) for o in self.file.Objects)
+        """Bind the whole document from the snapshot's witness `data`: one native claim
+        and complete publication, refused natively for a model that is not the document."""
+        kernel = _loaded_kernel()
+        if kernel is not None and getattr(kernel, "_STORE", None) is not None:
+            self._object_registry.native.claim_masters(data)
 
     def rollback_scope(self):
         """A failed command's native rollback scope over the exact masters
@@ -2121,10 +2210,10 @@ class NarwhalModel:
             self.last_restore = {"removed": removed, "added": added}
         binding = _binding_kernel(self) if masters is not None else None
         if binding is not None:
-            # Each object returns natively to the master handle it was bound to in the
-            # record, or unbound if it had none. `ever` names every UUID this process
-            # bound, so nothing the record or the replaced document bound is missed.
-            binding.master_store_restore(masters, (), objects=_BINDINGS["ever"])
+            # Every live binding returns natively to the record's capture: application_core
+            # prepares the capture-owned delta against the live bindings (no host object
+            # list), applies it once and releases it. Refused by name, never approximated.
+            binding.restore_bindings(masters)
         self._blender_names.clear()
         self._blender_names.update((str(k), v) for k, v in snap_names.items() if v)
         # the document IS `snap` now: the next snapshot shares every entry with it
@@ -2213,6 +2302,38 @@ class NarwhalModel:
                 out.append((obj.Attributes.Name or "(unnamed)", obj.Geometry))
         return out
 
+    @contextlib.contextmanager
+    def recipes_embedded(self):
+        """A .3dm leaves this process, so every `native_master_ref` recipe carries its
+        exact bytes for the write (another reader has no master registry), then reverts."""
+        try:
+            from . import kernel
+        except ImportError:  # direct file-path loading, without a package
+            kernel = _loaded_kernel()
+        if kernel is None:
+            # No kernel in this process (direct file-path loading): no ref bytes can be
+            # registered, so a ref recipe here is unresolvable. Refuse it by name; a
+            # document without refs has nothing to embed.
+            for file_object in self.file.Objects:
+                getter = getattr(file_object.Geometry, "GetUserString", None)
+                raw = getter("Narwhal3D:Recipe") if callable(getter) else None
+                if raw and "native_master_ref" in raw:
+                    raise RuntimeError(
+                        "native_master_ref recipe cannot be embedded: the kernel "
+                        "holding its exact bytes is not loaded in this process")
+            yield
+            return
+        restore = []
+        try:
+            for file_object in self.file.Objects:
+                geometry = file_object.Geometry
+                if kernel.recipe_ref_sha(geometry) is not None:
+                    restore.append((geometry, kernel.embed_recipe(geometry)))
+            yield
+        finally:
+            for geometry, old in restore:
+                geometry.SetUserString(kernel.RECIPE_KEY, old)
+
     def save(self, path: str, version: int = 8, *, shadow: bool = True) -> bool:
         """Write the .3dm. A solid that is analytic in the app but can only be written
         as triangles (no openNURBS brep writer on this machine) is REPORTED on EVERY save --
@@ -2223,7 +2344,7 @@ class NarwhalModel:
         they were in the file (blank, or the shared name), unless the user renamed them."""
         self.snapshot()                    # refuse unmediated writes before persistence
         self.normalize_order()             # the FILE keeps the document's order
-        with self.file_names_written():
+        with self.file_names_written(), self.recipes_embedded():
             ok = bool(self.file.Write(path, version))
         if ok:
             self._attach_preview(path)     # display-only; never fails the save
@@ -2340,6 +2461,11 @@ class NarwhalModel:
                             "meanwhile": [functools.partial(_decode_image, p)
                                           for p in images]})
                 model.rehydrated = (restored, lost)
+                # Embedded exact master bytes move to the verified registry as refs, so
+                # snapshots and observations do not re-read them (kernel.compact_loaded_recipe).
+                from . import kernel as _kernel
+                for o in file.Objects:
+                    _kernel.compact_loaded_recipe(o.Geometry)
                 # Polysurfaces from real the reference CAD application (no recipe, no master) are adopted from
                 # their own faces -- ``(count, [why any were declined])``
                 model.adopted = bridge.last_adoption()

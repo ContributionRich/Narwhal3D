@@ -5,6 +5,6 @@
 /narwhal3d/kernel/ @ContributionRich
 /narwhal3d/bridge.py @ContributionRich
 /packaging/ @ContributionRich
-/scripts/assemble_linux_release.py @ContributionRich
-/scripts/verify_linux_release.py @ContributionRich
+/native/source_tools/src/linux_release.rs @ContributionRich
+/native/source_tools/src/linux_assemble.rs @ContributionRich
 /.github/workflows/ @ContributionRich

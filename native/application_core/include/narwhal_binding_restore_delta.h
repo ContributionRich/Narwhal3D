@@ -4,12 +4,16 @@
 #include <stdint.h>
 /* Capture-owned binding restore delta ABI v1 (#631, OURS policy).
  *
- * This is an OFFLINE producer: it pins the bindings of a history-owned master
- * capture and returns immutable records. It never mutates a live binding, and
- * applying the records is the caller's act. Live restore activation is blocked
- * on the Main gate30 S3 slice2 witness/restore contract; nothing here claims
- * it. The active domain is caller-supplied frozen input, not a native live
- * enumeration.
+ * prepare_v1 is the OFFLINE producer: it pins the bindings of a history-owned
+ * master capture and returns immutable records for a caller-supplied frozen
+ * active domain; it never mutates a live binding.
+ *
+ * LIVE route (A1 slice 3b, Undo/Redo): prepare_live_v1 freezes the active
+ * domain natively from the live bound objects (sorted UUIDs) and remembers
+ * them as the apply basis; apply_v1 applies the delta to the live bindings
+ * exactly once (removals unbound, captured bindings bound to their pinned exact
+ * entries). Status 14 STALE: the live bindings changed since prepare, the
+ * delta is offline, or it was already applied; a refusal changes nothing.
  *
  * Ownership and lifetime:
  *  - prepare_v1 succeeds with a nonzero token. The delta's pinned entries stay
@@ -59,6 +63,11 @@ typedef struct narwhal_binding_restore_delta_prepare_v1 {
 uint32_t narwhal_binding_restore_delta_abi(void); /* 1 */
 int32_t narwhal_binding_restore_delta_prepare_v1(
     const narwhal_binding_restore_delta_prepare_v1_t *request, uint64_t *token);
+int32_t narwhal_binding_restore_delta_prepare_live_v1(uint64_t history,
+                                                     uint64_t payload,
+                                                     uint64_t *token);
+int32_t narwhal_binding_restore_delta_apply_v1(uint64_t token,
+                                               uint64_t *changed);
 int64_t narwhal_binding_restore_delta_read_v1(uint64_t token, uint8_t *output,
                                               size_t capacity);
 int32_t narwhal_binding_restore_delta_release_v1(uint64_t token);

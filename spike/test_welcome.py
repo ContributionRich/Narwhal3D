@@ -262,8 +262,11 @@ check('exec "$WELCOME" --runtime "$BLENDER" --bootstrap "$BOOTSTRAP" -- "$@"' in
 check('runtime/${runtime_platform}-${runtime_arch}/bin/narwhal-welcome' in launcher,
       "launcher supports a packaged platform-specific welcome binary")
 check('--python "$BOOTSTRAP"' not in launcher
-      and launcher.rstrip().endswith("No modeling window was opened.\" >&2\nexit 2"),
+      and launcher.rstrip().endswith("exit 2"),
       "launcher never starts the runtime around the native startup entry")
+check(all(tool not in launcher for tool in ("kdialog", "zenity", "notify-send", "xmessage"))
+      and 'startup-error.log' in launcher and 'echo "[narwhal3d] $startup_error" >&2' in launcher,
+      "a failed native check reports on stderr and a log file, never via a host dialog program")
 
 rust = (ROOT / "native" / "welcome" / "src" / "main.rs").read_text(encoding="utf-8")
 production_rust = rust[:rust.index("#[cfg(test)]")]

@@ -162,7 +162,7 @@ The engineering build uses the dedicated no-space path `C:\Narwhal3D-build`, res
 9. creates, inventories, and hashes an atomic engineering ZIP on the Desktop;
 10. always creates a small reviewable Desktop result ZIP when a phase fails.
 
-Return both ZIP files named by the script. Its large ZIP is an engineering candidate until `scripts/verify_windows_release.py` and the release acceptance checks pass. The shipping 0.4.7 ZIP passed those gates as recorded above; that result does not certify a newly assembled candidate. Installer/file associations, complete internal PE identity replacement, physical-GPU gates, and optional signing remain open.
+Return both ZIP files named by the script. Its large ZIP is an engineering candidate until `scripts/source_tools.sh windows-release verify` (Rust: `native/source_tools/src/windows_release.rs`) and the release acceptance checks pass. The shipping 0.4.7 ZIP passed those gates as recorded above; that result does not certify a newly assembled candidate. Installer/file associations, complete internal PE identity replacement, physical-GPU gates, and optional signing remain open.
 
 Code signing is a separate release credential. An unsigned preview can be tested, but Windows SmartScreen may warn when it is launched.
 

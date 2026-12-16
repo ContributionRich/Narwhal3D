@@ -66,7 +66,7 @@ class OBJRetirement(unittest.TestCase):
             self.assertNotIn(symbol, source)
         packer = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name=='_pack_obj_unchecked')
         self.assertEqual(hashlib.sha256(ast.get_source_segment(source, packer).encode()).hexdigest(),
-                         'f7f1796f50ff62be3ae00a154503e73b3c9bbc476f00b44e737212e2042993f5')
+                         '943f0ea1b6193997ba0d13677bf468761200bc73530061b4186d58f1a5a89cb4')
 
     def test_required_obj_still_uses_stable_host_packer(self):
         self.assertIn('_pack_obj_unchecked', inspect.getsource(self.native.encode_obj))

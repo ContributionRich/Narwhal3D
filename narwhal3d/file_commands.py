@@ -317,9 +317,11 @@ class _FileCommand(commands.Command):
         filters = (NATIVE_PROJECT_FILTER, *interchange)
         return filedialog.ask_save_path(title, start, filters)
 
-    def _settle_unsaved(self, verb):
+    def _settle_unsaved(self, verb, rest=None):
         """Before New/Open: ask about unsaved changes. Returns None to go on, or the
-        ``(message, done)`` that ends the command."""
+        ``(message, done)`` that ends the command. When the question is an in-app
+        popup, the command ends now and runs again (`rest` = its typed argument)
+        once it is answered; that second run receives the answer."""
         app = _app()
         from . import save_queue
 
@@ -330,7 +332,10 @@ class _FileCommand(commands.Command):
         if not app.doc_modified():
             return None
         status, answer = filedialog.ask_yes_no_cancel(
-            "Narwhal 3D", f"Save changes to {app.doc_title()}?")
+            "Narwhal 3D", f"Save changes to {app.doc_title()}?",
+            replay=lambda: app.start_command(self.name, rest))
+        if status == filedialog.PENDING:
+            return f"{verb}: answer the Save changes question", True
         if status == filedialog.UNAVAILABLE:
             # no way to ask -> never discard work silently
             return (f"{verb} cancelled: the model has unsaved changes and no dialog "
@@ -535,7 +540,7 @@ class OpenCmd(_FileCommand):
         return filedialog.unavailable_hint(), False
 
     def execute(self, ctx):
-        stop = self._settle_unsaved("Open")
+        stop = self._settle_unsaved("Open", self.args[0])
         if stop is not None:
             return stop
         return self._open(self.args[0])
@@ -707,7 +712,9 @@ def _exit_tick():
             _exit_phase = action
         if action == 'declined':
             status, answer = filedialog.ask_yes_no_cancel(
-                "Narwhal 3D", f"Save changes to {app.doc_title()}?")
+                "Narwhal 3D", f"Save changes to {app.doc_title()}?", replay=_exit_tick)
+            if status == filedialog.PENDING:     # the popup is up; Exit keeps polling
+                return save_queue.POLL_INTERVAL
             if status != filedialog.OK or answer not in ('yes', 'no'):
                 cancel_exit()
                 return None
@@ -1098,8 +1105,8 @@ def crash_recovery_candidate(crashed):
 def offer_crash_recovery(crashed):
     """After an unclean exit: ask to open the newest recovery copy of that session.
 
-    Returns "opened", "declined", "logged" (no dialog possible) or None (nothing to
-    offer). Opening goes through the Open command, like File > Open."""
+    Returns "opened", "declined", "logged" (no dialog possible), "pending" (the
+    in-app question is up; answering it runs this again) or None (nothing to offer). Opening goes through the Open command, like File > Open."""
     import datetime
 
     found = crash_recovery_candidate(crashed)
@@ -1114,7 +1121,10 @@ def offer_crash_recovery(crashed):
     if os.environ.get("NARWHAL3D_NO_DIALOGS"):
         app.log(f"{question} -- it is {path}; Open it to continue")
         return "logged"
-    status, answer = filedialog.ask_yes_no_cancel("Narwhal 3D", question)
+    status, answer = filedialog.ask_yes_no_cancel(
+        "Narwhal 3D", question, replay=lambda: offer_crash_recovery(crashed))
+    if status == filedialog.PENDING:         # in-app popup: the replay opens it
+        return "pending"
     if status == filedialog.UNAVAILABLE:     # headless: nobody to ask
         app.log(f"{question} -- it is {path}; Open it to continue")
         return "logged"

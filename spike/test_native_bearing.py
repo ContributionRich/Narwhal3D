@@ -22,7 +22,6 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 MODULE = ROOT / "narwhal3d/bearing.py"
 _SUFFIX = ("narwhal_pure_core.dll" if sys.platform == "win32" else
-           "libnarwhal_pure_core.dylib" if sys.platform == "darwin" else
            "libnarwhal_pure_core.so")
 
 

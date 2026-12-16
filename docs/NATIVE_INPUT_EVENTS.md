@@ -155,7 +155,7 @@ Still not done:
 * IME composition (`WM_IME_COMPOSITE_*`), tablet pressure, NDOF and trackpad gestures
   are not normalized; they are not published (they are not part of section 1's needs).
 * Multi-window: the pilot scopes one tracked window; other windows are not published.
-* Windows/macOS: not built or run.
+* Windows: not built or run.
 
 ### A3 flip (default-on)
 

@@ -100,7 +100,7 @@ try:
     by_id = dict(cube_vertices)
     cube_edges = [(index, [by_id[a], by_id[b]])
                   for index, (a, b) in enumerate(cube_edge_ids, 1)]
-    preview = ui._brep_preview_wireframe(
+    preview = ui.native_subobject_snapshot.preview_wireframe(
         {"vertices": cube_vertices, "edges": cube_edges},
         ("Box1", "Vertex", 1), (2.0, 3.0, 4.0))
     changed = [line for line, (_edge_id, source) in zip(preview, cube_edges)
@@ -108,7 +108,7 @@ try:
     check(len(preview) == 12 and len(changed) == 3
           and all((2.0, 3.0, 4.0) in line for line in changed),
           "vertex preview draws all 12 prospective edges and stretches its 3 incident edges")
-    edge_preview = ui._brep_preview_wireframe(
+    edge_preview = ui.native_subobject_snapshot.preview_wireframe(
         {"vertices": cube_vertices, "edges": cube_edges},
         ("Box1", "Edge", 1), (2.0, 3.0, 4.0))
     edge_changed = [line for line, (_edge_id, source) in zip(edge_preview, cube_edges)
@@ -116,6 +116,38 @@ try:
     check(len(edge_preview) == 12 and len(edge_changed) == 5
           and edge_preview[0] == [(2.0, 3.0, 4.0), (3.0, 3.0, 4.0)],
           "edge preview moves the curve and stretches all four incident edges")
+
+    # The draw handler paints ui_core's prospective wireframe for the frozen drag part.
+    drawn = []
+
+    class Shader:
+        def uniform_float(self, _name, _value):
+            pass
+
+    class Batch:
+        def __init__(self, _shader, kind, data):
+            self.kind, self.data = kind, data
+
+        def draw(self, _shader):
+            drawn.append((self.kind, list(self.data["pos"])))
+
+    saved = (ui._brep_parts_all, ui._project_2d, ui._selected_object_names_of_subobjects)
+    ui._brep_parts_all = lambda _names: {"Box1": {"vertices": cube_vertices,
+                                                  "edges": cube_edges}}
+    ui._project_2d = lambda _region, _rv3d, point: (point[0], point[1])
+    ui._selected_object_names_of_subobjects = lambda: ()
+    saved_part = state["brep_part"]
+    state["brep_part"] = ("Box1", "Vertex", 1)
+    state["brep_vec"] = (2.0, 3.0, 4.0)
+    try:
+        ui.draw_subobject_highlight(None, None, Shader(), Batch)
+    finally:
+        ui._brep_parts_all, ui._project_2d, ui._selected_object_names_of_subobjects = saved
+        state["brep_part"], state["brep_vec"] = saved_part, (0.0, 0.0, 0.0)
+    expected_segs = [(p[0], p[1]) for line in preview
+                     for a, b in zip(line, line[1:]) for p in (a, b)]
+    check(drawn and drawn[0][0] == "LINES" and drawn[0][1] == expected_segs,
+          "draw_subobject_highlight paints the native prospective wireframe")
 
     class Region3D:
         is_perspective = True

@@ -704,3 +704,103 @@ fn empty_active_domain_yields_binds_only() {
     history_ok(json!({"op":"close","history":history}));
     assert_eq!(narwhal_master_store_clear_v1(), OK);
 }
+
+// ---- A1 slice 3b: the LIVE route Undo/Redo uses (prepare_live, apply) ----
+
+fn prepare_live(history: u64, payload: u64) -> u64 {
+    let mut token = SENTINEL;
+    // SAFETY: one live local u64.
+    let status =
+        unsafe { narwhal_binding_restore_delta_prepare_live_v1(history, payload, &mut token) };
+    assert_eq!(status, OK);
+    assert!(token != SENTINEL && token != 0);
+    token
+}
+
+fn apply_live(token: u64) -> (i32, u64) {
+    let mut changed = SENTINEL;
+    // SAFETY: one live local u64.
+    let status = unsafe { narwhal_binding_restore_delta_apply_v1(token, &mut changed) };
+    (status, changed)
+}
+
+#[test]
+fn live_delta_restores_the_capture_exactly_and_once() {
+    let _guard = serial();
+    let (history, payload, g0, g1, _g2) = setup_captured_a();
+    // The captured entry is collected from the live table before the restore.
+    // SAFETY: literal key.
+    assert_eq!(
+        unsafe { narwhal_master_store_drop_v1(b"m0".as_ptr(), 2, g0) },
+        OK
+    );
+    assert_eq!(object_of(&A), (2, g1, b"m1".to_vec()));
+    let token = prepare_live(history, payload);
+    // The active domain is the live bindings {A, B}, frozen natively and sorted.
+    let (removals, binds, tok, h, p) = decode(&read_all(token));
+    assert_eq!((tok, h, p), (token, history, payload));
+    assert_eq!(removals, vec![B]);
+    assert_eq!(binds.len(), 1);
+    assert_eq!((binds[0].uuid, binds[0].generation), (A, g0));
+    assert_eq!(binds[0].data, M0_DATA);
+    assert_eq!(apply_live(token), (OK, 2));
+    // A is bound to the reinstated exact m0, B is unbound.
+    assert_eq!(object_of(&A), (2, g0, b"m0".to_vec()));
+    assert_eq!(object_of(&B).0, -(ABSENT as i64));
+    let mut info = [0u8; 32];
+    let (mut generation, mut size, mut recipe) = (0u64, 0u64, 0u8);
+    // SAFETY: live locals of the stated sizes.
+    let status = unsafe {
+        narwhal_master_store_info_v1(
+            b"m0".as_ptr(),
+            2,
+            &mut generation,
+            &mut size,
+            info.as_mut_ptr(),
+            &mut recipe,
+        )
+    };
+    assert_eq!((status, generation, size), (OK, g0, M0_DATA.len() as u64));
+    assert_eq!(info, binds[0].sha256);
+    // Exactly once: a second apply refuses STALE and changes nothing.
+    assert_eq!(apply_live(token), (STALE, SENTINEL));
+    release(token);
+    // A released token is absent.
+    assert_eq!(apply_live(token), (ABSENT, SENTINEL));
+}
+
+#[test]
+fn live_delta_refuses_stale_bindings_and_offline_deltas() {
+    let _guard = serial();
+    let (history, payload, _g0, g1, g2) = setup_captured_a();
+    let token = prepare_live(history, payload);
+    // The live bindings change after the domain was frozen: the removal set is stale.
+    let c = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3];
+    bind(&c, "m2", g2);
+    assert_eq!(apply_live(token), (STALE, SENTINEL));
+    assert_eq!(object_of(&A), (2, g1, b"m1".to_vec()));
+    assert_eq!(object_of(&c), (2, g2, b"m2".to_vec()));
+    release(token);
+    // An offline delta (caller-supplied domain) has no live basis: never applied.
+    let offline = prepare_ok(history, payload, &[A, B]);
+    assert_eq!(apply_live(offline), (STALE, SENTINEL));
+    assert_eq!(object_of(&A), (2, g1, b"m1".to_vec()));
+    release(offline);
+    // Unknown history refuses with no token written.
+    let mut token = SENTINEL;
+    // SAFETY: one live local u64.
+    let status = unsafe {
+        narwhal_binding_restore_delta_prepare_live_v1(history + 999, payload, &mut token)
+    };
+    assert_eq!((status, token), (10, SENTINEL));
+    // SAFETY: a null token output is refused before any state access.
+    let status = unsafe {
+        narwhal_binding_restore_delta_prepare_live_v1(history, payload, std::ptr::null_mut())
+    };
+    assert_eq!(status, INVALID);
+    // SAFETY: a null changed output is refused.
+    assert_eq!(
+        unsafe { narwhal_binding_restore_delta_apply_v1(1, std::ptr::null_mut()) },
+        INVALID
+    );
+}
