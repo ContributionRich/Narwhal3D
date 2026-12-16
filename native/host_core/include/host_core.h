@@ -308,12 +308,12 @@ int32_t nh_scene_object_new_check(const NhSceneObjectNew *request);
 int32_t nh_scene_object_new(const NhSceneObjectNew *request, NhScenePublishResult *result);
 /* S2b: rigid display-mesh clone (#493). Duplicates an existing OB_MESH object's Mesh
  * datablock directly (BKE_id_copy) without rebuilding through BMesh, transforms its
- * vertex positions in-place by `transform` (optional 16 floats, column-major proper
- * rigid motion; NULL for identity), preserves cached normals via uniform position tag
- * when the 3x3 linear part is identity, and links a new Object into `scene`'s master
+ * vertex positions in-place by `transform` (optional 16 floats, column-major; NULL for
+ * identity), preserves cached normals via uniform position tag when the 3x3 linear part
+ * is exactly the identity, and links a new Object into `scene`'s master
  * collection (or `faceless_collection` when the mesh has no faces). All or nothing;
- * main thread only (NH_BUSY); unknown scene/source is NH_STALE; non-rigid/reflecting
- * transform is NH_MALFORMED; non-mesh, linked, or edit-mode source is NH_FAILED. */
+ * main thread only (NH_BUSY); unknown scene/source is NH_STALE; a non-finite
+ * transform is NH_MALFORMED; the caller admits only proper rigid motions (#757); non-mesh, linked, or edit-mode source is NH_FAILED. */
 typedef struct {
     uint32_t version, size;
     const char *scene;               /* scene whose master collection gets the object */
@@ -324,7 +324,6 @@ typedef struct {
     uint32_t flags, reserved;
 } NhSceneMeshClone;
 int32_t nh_scene_mesh_clone_check(const NhSceneMeshClone *request);
-int32_t nh_scene_mesh_clone_is_pure_translation(const float *transform);
 int32_t nh_scene_mesh_clone(const NhSceneMeshClone *request, NhScenePublishResult *result);
 int32_t nh_scene_remove_check(const NhSceneRemove *request);
 int32_t nh_scene_remove(const NhSceneRemove *request, uint64_t *removed);

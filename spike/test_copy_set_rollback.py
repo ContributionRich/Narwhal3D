@@ -10,7 +10,9 @@ so the rollback in `commands._all_or_nothing_copies` and the owned Undo step in
   record open for its owner (a command or a Gumball drag);
 - a set that succeeds outside a record is ONE Undo step that removes every copy;
 - a refused clone-sourced copy outside a record leaves no Undo step, while a copy
-  that succeeds leaves exactly one.
+  that succeeds leaves exactly one;
+- only a proper rigid motion takes the native display clone (`_duplicate_with_transform`
+  asks the same native admission as the display-mesh reuse, #757).
 
 The suite then re-runs each refusal with the rollback (or the owned step) disabled
 and requires RED, so a check that cannot fail is caught.
@@ -153,6 +155,44 @@ ctx = fixture()
 got = owned_add(ctx, refuse=False)
 check(not isinstance(got, Exception) and ctx.undo.undo_names() == ["Copy"],
       "a copy that succeeds is exactly one Undo step", (got, ctx.undo.undo_names()))
+
+print("\n-- only a proper rigid motion is copied by the native display clone --")
+
+
+def transform(rows):
+    xf = r3.Transform(1.0)
+    for r, row in enumerate(rows):
+        for c, value in enumerate(row):
+            setattr(xf, f"M{r}{c}", float(value))
+    return xf
+
+
+def clone_source_for(xf, available=True):
+    ctx, seen = fixture(), []
+    ctx.geom_by_name = lambda name: r3.Point(r3.Point3d(0.0, 0.0, 0.0))
+    ctx.add_geometry = lambda geom, base, layer, *, attributes, clone_source: (
+        seen.append(clone_source) or (None, "Copy 1"))
+    with patch.object(bridge, "can_clone_display_object", lambda: available), \
+            patch.object(bridge, "transform_geometry", lambda geom, _xf: geom), \
+            patch.object(commands, "_source_attributes", lambda _ctx, _name: (None, None)):
+        assert commands._duplicate_with_transform(ctx, "Src A", xf, "Copy") == "Copy 1"
+    return seen[0]
+
+
+QUARTER = ((0, -1, 0, 5), (1, 0, 0, -7), (0, 0, 1, 2), (0, 0, 0, 1))
+for label, rows in (("translation", ((1, 0, 0, 5), (0, 1, 0, -7), (0, 0, 1, 2), (0, 0, 0, 1))),
+                    ("quarter turn", QUARTER)):
+    got = clone_source_for(transform(rows))
+    check(got is not None and got[0] == "Src A"
+          and list(got[1]) == [float(v) for row in rows for v in row],
+          f"a {label} clones the source's display mesh by that exact matrix", got)
+for label, rows in (("scaled", ((2, 0, 0, 0), (0, 2, 0, 0), (0, 0, 2, 0), (0, 0, 0, 1))),
+                    ("mirrored", ((-1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1))),
+                    ("sheared", ((1, 0.25, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1)))):
+    got = clone_source_for(transform(rows))
+    check(got is None, f"a {label} copy is meshed normally, never cloned", got)
+check(clone_source_for(transform(QUARTER), available=False) is None,
+      "a runtime without nh_scene_mesh_clone meshes the copy normally")
 
 print("\n-- mutants: each refusal check must go RED --")
 before = len(failures)

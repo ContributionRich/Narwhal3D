@@ -931,8 +931,12 @@ extern "C" int32_t nh_scene_mesh_clone(const NhSceneMeshClone *request,
 
     if (request->transform != nullptr) {
       MutableSpan<float3> positions = mesh->vert_positions_for_write();
-      if (nh_scene_mesh_clone_is_pure_translation(request->transform) == 1) {
-        const float3 delta(request->transform[12], request->transform[13], request->transform[14]);
+      const float *m = request->transform;
+      /* A pure translation leaves the cached normals valid. */
+      if (m[0] == 1.0f && m[1] == 0.0f && m[2] == 0.0f && m[4] == 0.0f && m[5] == 1.0f &&
+          m[6] == 0.0f && m[8] == 0.0f && m[9] == 0.0f && m[10] == 1.0f)
+      {
+        const float3 delta(m[12], m[13], m[14]);
         if (delta.x != 0.0f || delta.y != 0.0f || delta.z != 0.0f) {
           for (float3 &co : positions) {
             co += delta;
@@ -941,7 +945,7 @@ extern "C" int32_t nh_scene_mesh_clone(const NhSceneMeshClone *request,
         }
       }
       else {
-        const float (*mat)[4] = reinterpret_cast<const float (*)[4]>(request->transform);
+        const float (*mat)[4] = reinterpret_cast<const float (*)[4]>(m);
         for (float3 &co : positions) {
           mul_m4_v3(mat, co);
         }

@@ -2163,8 +2163,7 @@ class NarwhalContext:
         """
         if (clone_source is not None and prepared_display is None
                 and isinstance(geom, (r3.Brep, r3.Extrusion, r3.Surface))
-                and bridge.picture_frame(geom) is None
-                and bridge.can_clone_display_object()):
+                and bridge.picture_frame(geom) is None):
             import bpy
             import numpy as np
 
@@ -11904,8 +11903,11 @@ def _duplicate_with_transform(ctx: NarwhalContext, name: str, xform: r3.Transfor
     # groups (`_group_copies` maps them to NEW groups) are not copied.
     attrs, _holder = _source_attributes(ctx, name)      # the holder owns attrs: keep it
     layer = int(attrs.LayerIndex) if attrs is not None else None
-    rigid_m = bridge._rigid_matrix(bridge._xform_matrix(xform))
-    clone_source = (name, rigid_m) if rigid_m is not None else None
+    clone_source = None
+    if bridge.can_clone_display_object():
+        from . import native_preview
+        rigid = native_preview.admit_rigid_display_transform(bridge._xform_matrix(xform))
+        clone_source = (name, rigid) if rigid is not None else None
     _, display_name = ctx.add_geometry(dup, base_name, layer, attributes=attrs,
                                        clone_source=clone_source)
     return display_name

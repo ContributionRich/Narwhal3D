@@ -635,65 +635,10 @@ pub unsafe extern "C" fn nh_scene_object_new_check(request: *const ObjectNew) ->
     OK
 }
 
-/// True when a column-major 4x4 matrix is a proper rigid motion (affine bottom row
-/// `[0, 0, 0, 1]`, orthonormal 3x3 linear part with `det > 0`). Scaled or mirrored
-/// transforms are refused because scaled copies must re-mesh for chordal deflection and
-/// mirrored copies invert triangle winding.
-pub fn is_proper_rigid_matrix(m: &[f32; 16]) -> bool {
-    if !m.iter().all(|v| v.is_finite()) {
-        return false;
-    }
-    let bottom_err = f64::from(m[3])
-        .abs()
-        .max(f64::from(m[7]).abs())
-        .max(f64::from(m[11]).abs())
-        .max((f64::from(m[15]) - 1.0).abs());
-    if bottom_err > 1e-5 {
-        return false;
-    }
-    let c0 = [f64::from(m[0]), f64::from(m[1]), f64::from(m[2])];
-    let c1 = [f64::from(m[4]), f64::from(m[5]), f64::from(m[6])];
-    let c2 = [f64::from(m[8]), f64::from(m[9]), f64::from(m[10])];
-    let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-    let cols = [c0, c1, c2];
-    for (i, a) in cols.iter().enumerate() {
-        for (j, b) in cols.iter().enumerate() {
-            let want = if i == j { 1.0 } else { 0.0 };
-            if (dot(*a, *b) - want).abs() > 1e-4 {
-                return false;
-            }
-        }
-    }
-    let cross = [
-        c1[1] * c2[2] - c1[2] * c2[1],
-        c1[2] * c2[0] - c1[0] * c2[2],
-        c1[0] * c2[1] - c1[1] * c2[0],
-    ];
-    dot(c0, cross) > 0.5
-}
-
-/// True when a column-major 4x4 matrix has an identity 3x3 linear part (a pure
-/// translation). In that case, vertex and face normals are invariant and the runtime may
-/// tag positions changed uniformly without recomputing normals.
-pub fn is_pure_translation_matrix(m: &[f32; 16]) -> bool {
-    if !is_proper_rigid_matrix(m) {
-        return false;
-    }
-    let diag_err = (f64::from(m[0]) - 1.0)
-        .abs()
-        .max((f64::from(m[5]) - 1.0).abs())
-        .max((f64::from(m[10]) - 1.0).abs());
-    let off_err = f64::from(m[1])
-        .abs()
-        .max(f64::from(m[2]).abs())
-        .max(f64::from(m[4]).abs())
-        .max(f64::from(m[6]).abs())
-        .max(f64::from(m[8]).abs())
-        .max(f64::from(m[9]).abs());
-    diag_err <= 1e-6 && off_err <= 1e-6
-}
-
 /// Check a rigid display-mesh clone request (#493).
+///
+/// Whether `transform` is a proper rigid motion is the caller's admission
+/// (`narwhal_pure_core`, #757); this refuses only values that are not finite.
 ///
 /// # Safety
 /// `request` is null or readable; its names are terminated or readable to their bound;
@@ -720,25 +665,11 @@ pub unsafe extern "C" fn nh_scene_mesh_clone_check(request: *const MeshClone) ->
     }
     if !r.transform.is_null() {
         let m = unsafe { &*(r.transform as *const [f32; 16]) };
-        if !is_proper_rigid_matrix(m) {
+        if !m.iter().all(|value| value.is_finite()) {
             return MALFORMED;
         }
     }
     OK
-}
-
-/// Returns 1 when `transform` is NULL or a pure translation (3x3 linear part is
-/// identity), 0 otherwise.
-///
-/// # Safety
-/// `transform` is null or readable for 16 floats.
-#[no_mangle]
-pub unsafe extern "C" fn nh_scene_mesh_clone_is_pure_translation(transform: *const f32) -> i32 {
-    if transform.is_null() {
-        return 1;
-    }
-    let m = unsafe { &*(transform as *const [f32; 16]) };
-    i32::from(is_pure_translation_matrix(m))
 }
 
 /// Check a batch removal of display objects.

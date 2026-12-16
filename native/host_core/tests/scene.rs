@@ -720,8 +720,8 @@ fn object_removal_and_collection_requests_are_checked() {
     new.mesh = std::ptr::null();
     assert_eq!(unsafe { nh_scene_object_new_check(&new) }, MALFORMED);
 
-    // Rigid display-mesh clone (#493): layout, names, rigid-motion acceptance,
-    // pure-translation detection, and refusal of scaled/mirrored/sheared matrices.
+    // Rigid display-mesh clone (#493): layout, names and finite transforms. Rigid admission
+    // is narwhal_pure_core's (#757) and is tested there.
     assert_eq!(std::mem::size_of::<MeshClone>(), 56);
     assert_eq!(std::mem::offset_of!(MeshClone, source_object), 16);
     assert_eq!(std::mem::offset_of!(MeshClone, transform), 40);
@@ -733,36 +733,8 @@ fn object_removal_and_collection_requests_are_checked() {
     let rot90_z: [f32; 16] = [
         0., 1., 0., 0., -1., 0., 0., 0., 0., 0., 1., 0., 5., 0., 0., 1.,
     ];
-    let scaled: [f32; 16] = [
-        2., 0., 0., 0., 0., 2., 0., 0., 0., 0., 2., 0., 0., 0., 0., 1.,
-    ];
-    let mirrored: [f32; 16] = [
-        -1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.,
-    ];
-    let sheared: [f32; 16] = [
-        1., 0., 0., 0., 0.25, 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.,
-    ];
-    let projective: [f32; 16] = [
-        1., 0., 0., 0.1, 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.,
-    ];
-    let nonfinite: [f32; 16] = [
-        1.,
-        0.,
-        0.,
-        0.,
-        0.,
-        1.,
-        0.,
-        0.,
-        0.,
-        0.,
-        1.,
-        0.,
-        f32::NAN,
-        0.,
-        0.,
-        1.,
-    ];
+    let mut nonfinite = translate;
+    nonfinite[12] = f32::NAN;
     let mut clone = MeshClone {
         version: VERSION,
         size: std::mem::size_of::<MeshClone>() as u32,
@@ -779,31 +751,13 @@ fn object_removal_and_collection_requests_are_checked() {
         MALFORMED
     );
     assert_eq!(unsafe { nh_scene_mesh_clone_check(&clone) }, OK);
-    assert_eq!(
-        unsafe { nh_scene_mesh_clone_is_pure_translation(std::ptr::null()) },
-        1
-    );
     clone.faceless_collection = std::ptr::null();
     clone.transform = translate.as_ptr();
     assert_eq!(unsafe { nh_scene_mesh_clone_check(&clone) }, OK);
-    assert_eq!(
-        unsafe { nh_scene_mesh_clone_is_pure_translation(translate.as_ptr()) },
-        1
-    );
     clone.transform = rot90_z.as_ptr();
     assert_eq!(unsafe { nh_scene_mesh_clone_check(&clone) }, OK);
-    assert_eq!(
-        unsafe { nh_scene_mesh_clone_is_pure_translation(rot90_z.as_ptr()) },
-        0
-    );
-    for bad in [&scaled, &mirrored, &sheared, &projective, &nonfinite] {
-        clone.transform = bad.as_ptr();
-        assert_eq!(unsafe { nh_scene_mesh_clone_check(&clone) }, MALFORMED);
-        assert_eq!(
-            unsafe { nh_scene_mesh_clone_is_pure_translation(bad.as_ptr()) },
-            0
-        );
-    }
+    clone.transform = nonfinite.as_ptr();
+    assert_eq!(unsafe { nh_scene_mesh_clone_check(&clone) }, MALFORMED);
     clone.transform = translate.as_ptr();
     clone.version = 2;
     assert_eq!(
