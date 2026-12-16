@@ -142,9 +142,11 @@ def _join_extension(curve, ext_curve, prepend):
     return pc
 
 
-def _apply_smooth_trim(curve, ext, foot3, other_foot3, near):
+def _apply_smooth_trim(curve, ext, foot3, other_foot3, near, line=False):
     if ext is not None and ext.cvs is not None:
-        return _join_extension(curve, _cubic_bezier_nurbs(ext.cvs), ext.at_start)
+        seg = (r3.LineCurve(r3.Point3d(*ext.cvs[0]), r3.Point3d(*ext.cvs[3])) if line
+               else _cubic_bezier_nurbs(ext.cvs))
+        return _join_extension(curve, seg, ext.at_start)
     if ext is not None and ext.cvs is None:
         # Chamfer walked past the extension onto the original curve: keep the end
         # opposite the extended end (`at_start` extended Start -> keep End side).
@@ -178,7 +180,7 @@ def chamfer_curves(curve_a, curve_b, dist_a, dist_b, trim=True, extend_other="Li
     pb = _primitive(curve_b)
     if pa is not None and pb is not None and pa[0] == "line" and pb[0] == "line":
         return chamfer_lines(curve_a, curve_b, dist_a, dist_b, trim)
-    if (extend_arcs_by == "Line" and pa is not None and pb is not None
+    if (pa is not None and pb is not None
             and (pa[0] == "arc" or pb[0] == "arc")):
         hits = [h for h in _intersect().curve_curve(curve_a, curve_b, 1e-6) if not h.overlap]
         if not hits:
@@ -200,17 +202,18 @@ def _chamfer_general(
     hits = [h for h in isc.curve_curve(curve_a, curve_b, tol) if not h.overlap]
     na = _nurbs_pack(curve_a)
     nb = _nurbs_pack(curve_b)
-    if extend_other == "Smooth":
+    if extend_other == "Smooth" or not hits:
+        line = extend_other != "Smooth"
         allow_a = (pa is None) and not bool(curve_a.IsClosed)
         allow_b = (pb is None) and not bool(curve_b.IsClosed)
         sol = _native().chamfer_general_nurbs_smooth(
             *na, *nb, [(h.point, h.t_a, h.t_b) for h in hits],
-            allow_a, allow_b, dist_a, dist_b,
+            allow_a, allow_b, dist_a, dist_b, line=line,
         )
         seg = r3.LineCurve(r3.Point3d(*sol.pa3), r3.Point3d(*sol.pb3))
         if trim:
-            ca = _apply_smooth_trim(curve_a, sol.ext_a, sol.pa3, sol.pb3, near)
-            cb = _apply_smooth_trim(curve_b, sol.ext_b, sol.pb3, sol.pa3, near)
+            ca = _apply_smooth_trim(curve_a, sol.ext_a, sol.pa3, sol.pb3, near, line)
+            cb = _apply_smooth_trim(curve_b, sol.ext_b, sol.pb3, sol.pa3, near, line)
         else:
             ca, cb = curve_a, curve_b
         return CornerResult(seg, ca, cb)
@@ -237,7 +240,7 @@ def fillet_curves(curve_a, curve_b, radius, trim=True, tol=1e-7, extend_other="L
         )
     if pa[0] == "line" and pb[0] == "line":
         return fillet_lines(curve_a, curve_b, radius, trim)
-    if extend_arcs_by == "Line" and (pa[0] == "arc" or pb[0] == "arc"):
+    if pa[0] == "arc" or pb[0] == "arc":
         sol = _native().fillet_primitives_ext(pa, pb, radius, tol, extend_arcs_by)
         arc = r3.NurbsCurve.CreateFromArc(
             r3.Arc(r3.Point3d(*sol.ta3), r3.Point3d(*sol.mid), r3.Point3d(*sol.tb3)))
@@ -266,29 +269,22 @@ def _fillet_general(
     near = _nearest()
     na = _nurbs_pack(curve_a)
     nb = _nurbs_pack(curve_b)
-    if extend_other == "Smooth":
-        allow_a = (pa is None) and not bool(curve_a.IsClosed)
-        allow_b = (pb is None) and not bool(curve_b.IsClosed)
-        sol = _native().fillet_general_nurbs_smooth(
-            *na, *nb, allow_a, allow_b, radius, tol
-        )
-        arc = r3.NurbsCurve.CreateFromArc(
-            r3.Arc(r3.Point3d(*sol.fa3), r3.Point3d(*sol.mid), r3.Point3d(*sol.fb3)))
-        if arc is None:
-            raise ValueError("fillet: the tangent points coincide; no corner at this radius")
-        if trim:
-            ta = _apply_smooth_trim(curve_a, sol.ext_a, sol.fa3, sol.fb3, near)
-            tb = _apply_smooth_trim(curve_b, sol.ext_b, sol.fb3, sol.fa3, near)
-        else:
-            ta, tb = curve_a, curve_b
-        return CornerResult(arc, ta, tb)
-    sol = _native().fillet_general_nurbs(*na, *nb, radius, tol)
+    # ExtendOtherCurvesBy: Line (default, exact tangent line) or Smooth (G2).
+    line = extend_other != "Smooth"
+    allow_a = (pa is None) and not bool(curve_a.IsClosed)
+    allow_b = (pb is None) and not bool(curve_b.IsClosed)
+    sol = _native().fillet_general_nurbs_smooth(
+        *na, *nb, allow_a, allow_b, radius, tol, line=line
+    )
     arc = r3.NurbsCurve.CreateFromArc(
         r3.Arc(r3.Point3d(*sol.fa3), r3.Point3d(*sol.mid), r3.Point3d(*sol.fb3)))
     if arc is None:
         raise ValueError("fillet: the tangent points coincide; no corner at this radius")
-    ta = _trim_at_point(curve_a, sol.fa3, sol.fb3, near) if trim else curve_a
-    tb = _trim_at_point(curve_b, sol.fb3, sol.fa3, near) if trim else curve_b
+    if trim:
+        ta = _apply_smooth_trim(curve_a, sol.ext_a, sol.fa3, sol.fb3, near, line)
+        tb = _apply_smooth_trim(curve_b, sol.ext_b, sol.fb3, sol.fa3, near, line)
+    else:
+        ta, tb = curve_a, curve_b
     return CornerResult(arc, ta, tb)
 
 
@@ -320,6 +316,15 @@ def _trim_or_extend_input(curve, prim, pt3, ext_mode, ext_anchor):
     nf = _native()
     if ext_mode == nf.EXT_MODE_NONE:
         return _trim_input(curve, prim, pt3)
+    if ext_mode in (nf.EXT_MODE_ARC_START_ARC, nf.EXT_MODE_ARC_END_ARC):
+        # ExtendArcsBy=Arc: the whole arc run on along its circle; `ext_anchor` is the
+        # exact midpoint of the extended arc (Rust), so it rebuilds as one exact arc.
+        center, R, plane, sa, ea = prim[1], prim[2], prim[3], prim[4], prim[5]
+        X, Y = _pt(plane.XAxis), _pt(plane.YAxis)
+        kept = _arc_point(center, R, X, Y, sa if ext_mode == nf.EXT_MODE_ARC_END_ARC else ea)
+        ends = (kept, pt3) if ext_mode == nf.EXT_MODE_ARC_END_ARC else (pt3, kept)
+        return r3.NurbsCurve.CreateFromArc(
+            r3.Arc(r3.Point3d(*ends[0]), r3.Point3d(*ext_anchor), r3.Point3d(*ends[1])))
     if ext_mode not in (nf.EXT_MODE_ARC_START_LINE, nf.EXT_MODE_ARC_END_LINE):
         raise ValueError(f"unsupported arc extension mode: {ext_mode!r}")
     if math.dist(ext_anchor, pt3) <= 1e-9:

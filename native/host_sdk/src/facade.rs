@@ -16,8 +16,9 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 use crate::abi::{
-    abi_config, abi_event, CallbackHandle, Config, DocumentHandle, Event, HostBackend,
-    ObjectHandle, SdkError, SessionHandle, TaskHandle, TaskState, WindowHandle, FAILED, OK,
+    abi_config, abi_event, input_abi, CallbackHandle, Config, DocumentHandle, Event, HostBackend,
+    InputEvent, InputResult, ObjectHandle, SdkError, SessionHandle, TaskHandle, TaskState,
+    WindowHandle, FAILED, OK,
 };
 use crate::input::NormalizedInput;
 
@@ -202,6 +203,167 @@ impl<B: HostBackend, H: EventHandler> Drop for CallbackRegistration<'_, B, H> {
     }
 }
 
+/// Disposition returned by a safe Rust [`InputHandler`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InputDisposition {
+    Pass,
+    Handled,
+}
+
+/// Native normalized input-event handler invoked from `nh_input_dispatch`.
+///
+/// Implementations must return promptly and never spin awaiting same-session
+/// teardown inside `on_input`. Panics are intercepted at the FFI boundary and
+/// mapped to `PASS` so they never unwind across `extern "C"` or falsely consume
+/// host events.
+pub trait InputHandler: Send + 'static {
+    fn on_input(&mut self, event: InputEvent) -> InputDisposition;
+}
+
+struct InputCallbackBox<H: InputHandler> {
+    handler: Mutex<H>,
+    caught_panics: AtomicUsize,
+    disabled: AtomicBool,
+}
+
+unsafe extern "C" fn input_trampoline<H: InputHandler>(userdata: usize, event: InputEvent) -> u32 {
+    if userdata == 0 {
+        return input_abi::PASS;
+    }
+    // SAFETY: `userdata` is a valid pointer to `InputCallbackBox<H>` kept alive
+    // until `input_unregister` or `session_destroy` returns `OK`.
+    let state = unsafe { &*(userdata as *const InputCallbackBox<H>) };
+    if state.disabled.load(Ordering::SeqCst) {
+        return input_abi::PASS;
+    }
+    let outcome = catch_unwind(AssertUnwindSafe(|| {
+        let mut guard = state
+            .handler
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.on_input(event)
+    }));
+    match outcome {
+        Ok(InputDisposition::Handled) => input_abi::HANDLED,
+        Ok(InputDisposition::Pass) => input_abi::PASS,
+        Err(payload) => {
+            state.caught_panics.fetch_add(1, Ordering::SeqCst);
+            dispose_panic_payload(payload);
+            input_abi::PASS
+        }
+    }
+}
+
+/// Owned registration guard for a native input callback, tied to the parent
+/// `HostSession` lifetime.
+pub struct InputRegistration<'s, B: HostBackend, H: InputHandler> {
+    backend: &'s B,
+    session: SessionHandle,
+    handle: CallbackHandle,
+    box_ptr: *mut InputCallbackBox<H>,
+    active: bool,
+}
+
+impl<'s, B: HostBackend, H: InputHandler> InputRegistration<'s, B, H> {
+    /// Raw callback handle assigned by the host registry.
+    pub fn handle(&self) -> CallbackHandle {
+        self.handle
+    }
+
+    /// Number of Rust panics intercepted at the FFI boundary for this handler.
+    pub fn caught_panics(&self) -> usize {
+        if !self.active || self.box_ptr.is_null() {
+            return 0;
+        }
+        // SAFETY: `box_ptr` remains valid while `self.active` is true.
+        unsafe { (*self.box_ptr).caught_panics.load(Ordering::SeqCst) }
+    }
+
+    /// Clone a snapshot of the handler state and release the mutex before returning.
+    pub fn snapshot_handler(&self) -> H
+    where
+        H: Clone,
+    {
+        // SAFETY: `box_ptr` remains valid while `self` is alive and `active`.
+        let state = unsafe { &*self.box_ptr };
+        let guard = state
+            .handler
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.clone()
+    }
+
+    /// Push this input handler onto `window`'s capture stack.
+    pub fn capture(&self, window: WindowHandle) -> Result<(), SdkError> {
+        if !self.backend.is_available() {
+            return Err(SdkError::AbsentRuntime);
+        }
+        SdkError::from_status(
+            self.backend
+                .input_capture(self.session, window, self.handle),
+        )
+    }
+
+    /// Remove this input handler from `window`'s capture stack.
+    pub fn release(&self, window: WindowHandle) -> Result<(), SdkError> {
+        if !self.backend.is_available() {
+            return Err(SdkError::AbsentRuntime);
+        }
+        SdkError::from_status(
+            self.backend
+                .input_release(self.session, window, self.handle),
+        )
+    }
+
+    /// Unregister the input callback (ending all its captures) and recover `H`.
+    ///
+    /// On `SdkError::Busy`, nothing was torn down: the guard and userdata stay
+    /// alive and are returned in `Err((self, err))` for clean retry.
+    pub fn unregister(mut self) -> Result<H, (Self, SdkError)> {
+        if !self.backend.is_available() {
+            return Err((self, SdkError::AbsentRuntime));
+        }
+        let status = self.backend.input_unregister(self.session, self.handle);
+        match SdkError::from_status(status) {
+            Ok(()) => {
+                self.active = false;
+                // SAFETY: `input_unregister` returned `OK`, establishing the
+                // drain fence: no in-flight or future callback can access `box_ptr`.
+                let boxed = unsafe { Box::from_raw(self.box_ptr) };
+                self.box_ptr = std::ptr::null_mut();
+                Ok(boxed
+                    .handler
+                    .into_inner()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()))
+            }
+            Err(err) => Err((self, err)),
+        }
+    }
+}
+
+impl<B: HostBackend, H: InputHandler> Drop for InputRegistration<'_, B, H> {
+    fn drop(&mut self) {
+        if !self.active || self.box_ptr.is_null() {
+            return;
+        }
+        // SAFETY: `box_ptr` is valid while `self.active` is true.
+        unsafe {
+            (*self.box_ptr).disabled.store(true, Ordering::SeqCst);
+        }
+        if self.backend.is_available() {
+            let status = self.backend.input_unregister(self.session, self.handle);
+            if status == OK {
+                self.active = false;
+                // SAFETY: `OK` establishes the drain fence; safe to reclaim.
+                unsafe {
+                    drop(Box::from_raw(self.box_ptr));
+                }
+                self.box_ptr = std::ptr::null_mut();
+            }
+        }
+    }
+}
+
 /// Safe Rust handle to a version-1 host session.
 pub struct HostSession<'a, B: HostBackend> {
     backend: &'a B,
@@ -297,6 +459,48 @@ impl<'a, B: HostBackend> HostSession<'a, B> {
             box_ptr,
             active: true,
         })
+    }
+
+    /// Register a safe Rust native input handler behind a panic-catching FFI trampoline.
+    pub fn register_input_handler<'s, H: InputHandler>(
+        &'s self,
+        handler: H,
+    ) -> Result<InputRegistration<'s, B, H>, SdkError> {
+        self.check_available()?;
+        let boxed = Box::new(InputCallbackBox {
+            handler: Mutex::new(handler),
+            caught_panics: AtomicUsize::new(0),
+            disabled: AtomicBool::new(false),
+        });
+        let box_ptr = Box::into_raw(boxed);
+        // SAFETY: `input_trampoline<H>` never unwinds, and `box_ptr` stays valid
+        // until `InputRegistration::unregister` or `Drop` sees `OK`.
+        let res = unsafe {
+            self.backend
+                .input_register(self.handle, Some(input_trampoline::<H>), box_ptr as usize)
+        };
+        if let Err(err) = SdkError::from_status(res.status) {
+            // SAFETY: `box_ptr` was just allocated by `Box::into_raw` and rejected.
+            unsafe {
+                drop(Box::from_raw(box_ptr));
+            }
+            return Err(err);
+        }
+        Ok(InputRegistration {
+            backend: self.backend,
+            session: self.handle,
+            handle: res.handle,
+            box_ptr,
+            active: true,
+        })
+    }
+
+    /// Synchronously dispatch a normalized `InputEvent` to registered input handlers.
+    pub fn dispatch_native_input(&self, event: InputEvent) -> Result<InputResult, SdkError> {
+        self.check_available()?;
+        let res = self.backend.input_dispatch(self.handle, event);
+        SdkError::from_status(res.status)?;
+        Ok(res)
     }
 
     /// Synchronously dispatch a normalized input event to registered callbacks.

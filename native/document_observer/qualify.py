@@ -348,17 +348,14 @@ def main():
             raise RuntimeError(f'compact producer parity qualification failed: {work}')
         receipt['integration']['compact'] = dict(status='GREEN', test_sha256=digest(test),
                                                 resource_contract='explicit-opt-in-cooperative-sdk-v1')
-        sources = [str(p.relative_to(ROOT)) for p in frozen_paths
-                   if p.is_relative_to(ROOT) and (any(p.is_relative_to(ROOT / 'native' / crate / 'src')
-                       for crate in ('application_core', 'command_core', 'pure_core')) or p in (
-                       SOURCE, ROOT / 'narwhal3d/document_object_registry.py',
-                       ROOT / 'narwhal3d/model.py', ROOT / 'narwhal3d/native_document_session.py',
-                       ROOT / 'narwhal3d/native_object_registry.py',
-                       ROOT / 'narwhal3d/native_document_observer.py',
-                       ROOT / 'native/application_core/Cargo.toml',
-                       ROOT / 'native/command_core/Cargo.toml', ROOT / 'native/pure_core/Cargo.toml',
-                       ROOT / 'native/application_core/Cargo.lock',
-                       ROOT / 'native/application_core/include/narwhal_application_core.h'))]
+        # The declared module closure the runtime admission hashes (stray files excluded).
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('_compact_closure', ROOT / 'narwhal3d/native_document_observer.py')
+        loader = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(loader)
+        sources = loader.compact_sources(ROOT)
+        if not {ROOT / name for name in sources} <= set(frozen_paths):
+            raise RuntimeError('compact source closure is not frozen for qualification')
         receipt['compact'] = dict(version=1, resource_contract='explicit-opt-in-cooperative-sdk-v1',
                                   observer_sha256=digest(library), core_sha256=digest(args.core),
                                   sources={name: digest(ROOT / name) for name in sources})
