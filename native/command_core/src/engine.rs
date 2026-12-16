@@ -18,6 +18,7 @@
 //! forms), MEASURED Research13 #160/#161/#181. OURS: typed effect/acknowledgement records,
 //! request ordering, revision binding and the explicit `Unsupported` refusals.
 use crate::ellipse;
+use crate::extrude;
 use crate::polygon::{self, PolygonState};
 use crate::protocol::{
     Arg, CPlane, Context, Descriptor, ModeSwitch, Next, OptionEvent, OptionKind, OptionSpec,
@@ -348,10 +349,8 @@ impl CommandId {
             // and FitPoints) are handed off at either step, while Orientation hands off at
             // the Radius step (`Unsupported`) and refuses before the centre natively.
             // MEASURED: commands.py ExtrudeCmd (steps, preselect_names = 1, options and
-            // their order; Solid defaults Yes per owner report 121). BothSides, Solid,
-            // DeleteInput, SplitAtTangents, and Output=Surface/SubD run natively; Direction,
-            // ToBoundary (including toolbar assignment `_ToBoundary=_Yes`) and SetBasePoint
-            // return `Unsupported` so the host replays into Python.
+            // their order; Solid defaults Yes per owner report 121). `extrude.rs` owns the
+            // steps Direction, SetBasePoint and ToBoundary add or replace.
             Self::ExtrudeCrv => EXTRUDE_CRV
                 .get_or_init(|| {
                     let option =
@@ -795,49 +794,6 @@ pub enum EffectKind {
     Execute = 1000,
 }
 
-/// Bitmask flags carried in `points[0][1]` of `EffectKind::ExtrudeCrv`.
-pub const EXTRUDE_BOTH_SIDES: u32 = 1;
-pub const EXTRUDE_SOLID: u32 = 2;
-pub const EXTRUDE_DELETE_INPUT: u32 = 4;
-pub const EXTRUDE_SPLIT_AT_TANGENTS: u32 = 8;
-pub const EXTRUDE_DISTANCE_POINT: u32 = 16;
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum ExtrudeDistance {
-    Scalar(f64),
-    Point([f64; 3]),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ExtrudeOptions {
-    pub both_sides: bool,
-    pub solid: bool,
-    pub delete_input: bool,
-    pub split_at_tangents: bool,
-}
-
-impl ExtrudeOptions {
-    pub fn flags(self, distance_is_point: bool) -> u32 {
-        let mut bits = 0u32;
-        if self.both_sides {
-            bits |= EXTRUDE_BOTH_SIDES;
-        }
-        if self.solid {
-            bits |= EXTRUDE_SOLID;
-        }
-        if self.delete_input {
-            bits |= EXTRUDE_DELETE_INPUT;
-        }
-        if self.split_at_tangents {
-            bits |= EXTRUDE_SPLIT_AT_TANGENTS;
-        }
-        if distance_is_point {
-            bits |= EXTRUDE_DISTANCE_POINT;
-        }
-        bits
-    }
-}
-
 #[derive(Clone, Debug, PartialEq)]
 pub enum Payload {
     CreatePoint([f64; 3]),
@@ -898,14 +854,8 @@ pub enum Payload {
     },
     /// Exact world-space ellipse (center, axis1, axis2) and optional focus markers.
     CreateEllipse(ellipse::EllipseGeometry),
-    /// Operand curve names, distance (scalar or picked/typed world point), validated options,
-    /// and the active CPlane's normal at the distance input.
-    ExtrudeCrv {
-        names: Vec<String>,
-        distance: ExtrudeDistance,
-        options: ExtrudeOptions,
-        cplane_z: [f64; 3],
-    },
+    /// One exact extrusion: names, distance, flags and direction (#229).
+    ExtrudeCrv(extrude::ExtrudeRequest),
     /// Four ordered world corners and optional Rounded corner radius.
     CreateRectangle([[f64; 3]; 4], Option<f64>),
     /// Four ordered world corners of a planar surface's rectangular boundary (#713).
@@ -939,7 +889,7 @@ impl Effect {
             Payload::TransformObjects(..) => EffectKind::TransformObjects,
             Payload::CopyTransformed(..) => EffectKind::CopyTransformed,
             Payload::CreateCircle(..) => EffectKind::CreateCircle,
-            Payload::ExtrudeCrv { .. } => EffectKind::ExtrudeCrv,
+            Payload::ExtrudeCrv(_) => EffectKind::ExtrudeCrv,
             Payload::RigidTransformObjects(..) => EffectKind::RigidTransformObjects,
             Payload::CopyRigidTransformed(..) => EffectKind::CopyRigidTransformed,
             Payload::CreatePolygon { .. } => EffectKind::CreatePolygon,
@@ -1129,6 +1079,8 @@ pub struct Session {
     rectangle: Option<RectangleState>,
     /// Line: active native mode (`Vertical`, `Angled`, `FourPoint`, `Bisector`), if any.
     line_mode: Option<LineMode>,
+    /// `ExtrudeCrv` steps, axis and remembered distance (#229).
+    extrude: extrude::ExtrudeState,
 }
 
 fn cylinder_descriptor(diameter: bool) -> Arc<Descriptor> {
@@ -1185,17 +1137,23 @@ pub const MAX_TEXT: usize = 4096;
 impl Session {
     /// A catalog session, `begin` already run (reply request 0).
     pub fn new(command: CommandId, revision: u64, ctx: &Context) -> (Self, Reply) {
-        Self::start(
-            Some(command),
-            Protocol::new(command.descriptor()),
-            revision,
-            ctx,
-        )
+        Self::new_with_extrude_distance(command, revision, ctx, 0.0)
+    }
+
+    /// `new`, with the distance the last acknowledged `ExtrudeCrv` used (its Enter default).
+    pub fn new_with_extrude_distance(
+        command: CommandId,
+        revision: u64,
+        ctx: &Context,
+        extrude_distance: f64,
+    ) -> (Self, Reply) {
+        let protocol = Protocol::new(command.descriptor());
+        Self::start(Some(command), protocol, revision, ctx, extrude_distance)
     }
 
     /// A session for a validated non-catalog descriptor (Rust callers only).
     pub fn with_descriptor(desc: Arc<Descriptor>, revision: u64, ctx: &Context) -> (Self, Reply) {
-        Self::start(None, Protocol::new(desc), revision, ctx)
+        Self::start(None, Protocol::new(desc), revision, ctx, 0.0)
     }
 
     fn start(
@@ -1203,6 +1161,7 @@ impl Session {
         mut protocol: Protocol,
         revision: u64,
         ctx: &Context,
+        extrude_distance: f64,
     ) -> (Self, Reply) {
         let step = protocol.begin(ctx);
         let session = Self {
@@ -1238,6 +1197,7 @@ impl Session {
                 _ => None,
             },
             line_mode: None,
+            extrude: extrude::ExtrudeState::new(extrude_distance),
         };
         session.after(0, step)
     }
@@ -1388,7 +1348,11 @@ impl Session {
                     Some(&polygon::SHOWN_OPTIONS),
                 )
             } else {
-                let dynamic = self.cylinder_prompt();
+                let dynamic = if self.command == Some(CommandId::ExtrudeCrv) {
+                    self.extrude.prompt(&self.protocol)
+                } else {
+                    self.cylinder_prompt()
+                };
                 self.protocol
                     .prompt_with_base(dynamic.as_deref().or_else(|| self.first_prompt()))
             }
@@ -1589,19 +1553,21 @@ impl Session {
                             return (self, reply);
                         }
                     },
-                    Some(CommandId::ExtrudeCrv) => match self.extrude_crv() {
-                        Ok(payload) => payload,
-                        Err(reason) => {
-                            self.state = State::Finished;
-                            let reply = self.reply(
-                                request,
-                                Transition::Cancelled,
-                                Some(reason),
-                                clear_selection,
-                            );
-                            return (self, reply);
+                    Some(CommandId::ExtrudeCrv) => {
+                        match self.extrude.payload(&self.protocol, self.normal) {
+                            Ok(payload) => payload,
+                            Err(reason) => {
+                                self.state = State::Finished;
+                                let reply = self.reply(
+                                    request,
+                                    Transition::Cancelled,
+                                    Some(reason),
+                                    clear_selection,
+                                );
+                                return (self, reply);
+                            }
                         }
-                    },
+                    }
                     Some(c @ (CommandId::Rotate | CommandId::Scale | CommandId::Mirror)) => {
                         match self.transform(c) {
                             Ok(Some((m, defining))) => {
@@ -2602,38 +2568,20 @@ impl Session {
         Ok(Payload::CreateCylinder(*center, radius, height, self.frame))
     }
 
-    /// MEASURED `ExtrudeCmd`: collects operand curve names, a signed scalar distance or
-    /// world point, validated boolean options (`BothSides`, `Solid`, `DeleteInput`,
-    /// `SplitAtTangents`) and the active CPlane normal. Non-finite inputs are refused.
-    fn extrude_crv(&self) -> Result<Payload, String> {
-        let names = match self.protocol.args.first() {
-            Some(Arg::Names(names)) if !names.is_empty() => names.clone(),
-            _ => return Err("ExtrudeCrv: select curves to extrude".into()),
-        };
-        let distance = match self.protocol.args.get(1) {
-            Some(Arg::Number(d)) if d.is_finite() => ExtrudeDistance::Scalar(*d),
-            Some(Arg::Point(p)) if p.iter().all(|v| v.is_finite()) => ExtrudeDistance::Point(*p),
-            _ => return Err("ExtrudeCrv: the extrusion distance is not finite".into()),
-        };
-        if !self.normal.iter().all(|v| v.is_finite()) {
-            return Err("ExtrudeCrv: the extrusion direction is not finite".into());
+    /// The distance to remember once an `ExtrudeCrv` effect was acknowledged (#229).
+    pub fn remembered_extrude_distance(&self) -> Option<f64> {
+        self.extrude.remembered()
+    }
+
+    /// Live `ExtrudeCrv` state for the host's preview and pick constraint (#229).
+    pub fn extrude_state(&self) -> Result<extrude::ExtrudeSnapshot, Error> {
+        if self.command != Some(CommandId::ExtrudeCrv) {
+            return Err(Error::Unsupported);
         }
-        let flag = |name: &str, default: bool| match self.protocol.option_value(name) {
-            Some(Value::Bool(v)) => *v,
-            _ => default,
-        };
-        let options = ExtrudeOptions {
-            both_sides: flag("BothSides", false),
-            solid: flag("Solid", true),
-            delete_input: flag("DeleteInput", false),
-            split_at_tangents: flag("SplitAtTangents", false),
-        };
-        Ok(Payload::ExtrudeCrv {
-            names,
-            distance,
-            options,
-            cplane_z: self.normal,
-        })
+        if self.state == State::Finished {
+            return Err(Error::Closed);
+        }
+        Ok(self.extrude.snapshot(&self.protocol))
     }
 
     /// The single OBJECTS_MULTI set a selection command collected.
@@ -2774,15 +2722,21 @@ impl Session {
                 return Err(Error::Malformed)
             }
             Input::CurvePoint(p, t)
-                if self.rectangle.is_none() || !p.iter().chain(t.iter()).all(|v| v.is_finite()) =>
+                if (self.rectangle.is_none() && self.command != Some(CommandId::ExtrudeCrv))
+                    || !p.iter().chain(t.iter()).all(|v| v.is_finite()) =>
             {
                 return Err(Error::Malformed)
             }
             _ => {}
         }
-        // OURS: only Box reads the live cursor; every other family sees the typed line.
+        // OURS: only Box and ExtrudeCrv read the live cursor; every other family sees the
+        // typed line.
         let input = match input {
-            Input::TextWithCursor(t, _) if self.command != Some(CommandId::Box) => Input::Text(t),
+            Input::TextWithCursor(t, _)
+                if !matches!(self.command, Some(CommandId::Box | CommandId::ExtrudeCrv)) =>
+            {
+                Input::Text(t)
+            }
             other => other,
         };
         let mut next = Self {
@@ -2793,6 +2747,10 @@ impl Session {
             cplane: ctx.cplane,
             ..self.clone()
         };
+        if self.command == Some(CommandId::ExtrudeCrv) {
+            let step = next.extrude.feed(&mut next.protocol, input, ctx)?;
+            return Ok(next.after(request, step));
+        }
         if self.command == Some(CommandId::Polygon) {
             let step = next.polygon.feed(&mut next.protocol, input, ctx)?;
             return Ok(next.after(request, step));
@@ -2820,11 +2778,6 @@ impl Session {
         }
         if let Some(hosted) = self.host_options() {
             if let Input::Text(t) = input {
-                // MEASURED `ExtrudeCmd._feed`: toolbar macro `_ToBoundary=_Yes` /
-                // `ToBoundary=No` is handled by the host's ToBoundary compatibility path.
-                if self.command == Some(CommandId::ExtrudeCrv) && is_to_boundary_assignment(t) {
-                    return Err(Error::Unsupported);
-                }
                 if let Some(option) = self.protocol.peek_option(t, ctx) {
                     if hosted.contains(&option) {
                         return Err(Error::Unsupported); // the host's compatibility path
@@ -3127,18 +3080,7 @@ impl Session {
                 },
                 None => {
                     let peeked = self.protocol.peek_option(t, ctx);
-                    let single_typed_multi = self.command == Some(CommandId::ExtrudeCrv);
-                    let mut step = next.protocol.feed_text_with(t, ctx, single_typed_multi);
-                    // MEASURED `ExtrudeCmd.on_option_set`: Output=SubD resets to Surface
-                    // and reports "ExtrudeCrv: Output=SubD is not implemented yet".
-                    if self.command == Some(CommandId::ExtrudeCrv)
-                        && next.protocol.option_value("Output") == Some(&Value::Text("SubD".into()))
-                    {
-                        next.protocol
-                            .set_option_value("Output", Value::Text("Surface".into()));
-                        step.message =
-                            Some("ExtrudeCrv: Output=SubD is not implemented yet".into());
-                    }
+                    let step = next.protocol.feed_text(t, ctx);
                     // MEASURED `BooleanDifferenceCmd.on_option_set`: DeleteCutters=Yes
                     // requires DeleteInput=Yes; refuse without changing DeleteCutters.
                     if self.command == Some(CommandId::BooleanDifference)
@@ -3203,7 +3145,6 @@ impl Session {
             ],
             CommandId::Circle => &CIRCLE_HOST_OPTIONS,
             CommandId::Cylinder => &CYLINDER_HOST_OPTIONS,
-            CommandId::ExtrudeCrv => &EXTRUDE_CRV_HOST_OPTIONS,
             _ => return None,
         })
     }
@@ -3416,7 +3357,7 @@ impl Session {
             | Payload::BooleanIntersection {
                 operands: names, ..
             }
-            | Payload::ExtrudeCrv { names, .. } => names,
+            | Payload::ExtrudeCrv(extrude::ExtrudeRequest { names, .. }) => names,
             _ => &[],
         })
     }
@@ -3500,22 +3441,10 @@ impl Session {
                 Some([f1, f2]) => vec![geom.center, geom.axis1, geom.axis2, f1, f2],
                 None => vec![geom.center, geom.axis1, geom.axis2],
             },
-            Payload::ExtrudeCrv {
-                distance,
-                options,
-                cplane_z,
-                ..
-            } => {
-                let (dist, is_point, picked) = match distance {
-                    ExtrudeDistance::Scalar(d) => (d, false, [0.0; 3]),
-                    ExtrudeDistance::Point(p) => (0.0, true, p),
-                };
-                vec![
-                    [dist, f64::from(options.flags(is_point)), 0.0],
-                    cplane_z,
-                    picked,
-                ]
-            }
+            Payload::ExtrudeCrv(ref request) => vec![
+                [request.distance, f64::from(request.flags), 0.0],
+                request.direction,
+            ],
             Payload::CreatePlanarSurface(corners) => corners.to_vec(),
             Payload::CreateRectangle(corners, radius) => {
                 let mut pts = corners.to_vec();
@@ -3646,37 +3575,15 @@ impl Session {
                 (Transition::Done, message)
             }
             Outcome::Applied { revision, text } if pending.kind() == EffectKind::ExtrudeCrv => {
-                let Payload::ExtrudeCrv { distance, .. } = &pending.payload else {
+                let Payload::ExtrudeCrv(request) = &pending.payload else {
                     return Err(Error::Malformed);
                 };
                 if revision <= pending.base_revision || !valid_text(text) {
                     return Err(Error::Malformed);
                 }
-                let (names_part, height) = match text.split_once('\t') {
-                    Some((names, h_str)) => {
-                        let h = h_str
-                            .parse::<f64>()
-                            .ok()
-                            .filter(|v| v.is_finite())
-                            .ok_or(Error::Malformed)?;
-                        (names, h)
-                    }
-                    None => match distance {
-                        ExtrudeDistance::Scalar(h) => (text, *h),
-                        ExtrudeDistance::Point(_) => return Err(Error::Malformed),
-                    },
-                };
-                if names_part.is_empty() || names_part.split(", ").any(str::is_empty) {
-                    return Err(Error::Malformed);
-                }
-                let made = names_part.split(", ").count();
+                let message = extrude::applied_message(request, text).ok_or(Error::Malformed)?;
                 next.revision = revision;
-                let h = text::format_g(height);
-                let message = if made == 1 {
-                    format!("Created {names_part} (h={h})")
-                } else {
-                    format!("Created {made} extrusions: {names_part} (h={h})")
-                };
+                next.extrude.acknowledge(request);
                 (Transition::Done, message)
             }
             Outcome::Applied { revision, text } if pending.kind() == EffectKind::DeleteObjects => {
@@ -4088,30 +3995,6 @@ pub const CYLINDER_HOST_OPTIONS: [&str; 7] = [
     "3Point",
     "FitPoints",
 ];
-
-/// MEASURED `ExtrudeCmd`: the multi-step mode options the host's compatibility path
-/// performs (`Unsupported`, nothing changed): Direction, ToBoundary and SetBasePoint.
-pub const EXTRUDE_CRV_HOST_OPTIONS: [&str; 3] = ["Direction", "ToBoundary", "SetBasePoint"];
-
-/// MEASURED `commands._parse_to_boundary_assignment`: matches toolbar macro assignments
-/// such as `_ToBoundary=_Yes`, `ToBoundary=Yes`, `ToBoundary=No`, `_ToBoundary=_No`.
-fn is_to_boundary_assignment(text: &str) -> bool {
-    let raw = crate::protocol::strip(text);
-    let Some((key, val)) = raw.split_once('=') else {
-        return false;
-    };
-    let key = crate::protocol::strip(key).trim_start_matches('_');
-    if !key.eq_ignore_ascii_case("toboundary") {
-        return false;
-    }
-    let val = crate::protocol::strip(val)
-        .trim_start_matches('_')
-        .to_ascii_lowercase();
-    matches!(
-        val.as_str(),
-        "yes" | "y" | "on" | "true" | "1" | "no" | "n" | "off" | "false" | "0"
-    )
-}
 
 enum LineEnd {
     Line([f64; 3], [f64; 3]),

@@ -365,26 +365,41 @@ APPLIED or FAILED.
 
 ## `ExtrudeCrv` (#229)
 
-MEASURED from `commands.py` `ExtrudeCmd`: steps "Select curves to Extrude:" (`OBJECTS_MULTI`,
-`preselect_names = 1`, single typed name advances immediately to Distance) and "Extrusion
-distance:" (`DistanceOrPoint`, accepting a signed number, a typed CPlane coordinate or a picked
-world point). Options in order: `Output=Surface (Surface/SubD)`, `Direction`, `BothSides=No`,
-`Solid=Yes`, `DeleteInput=No`, `ToBoundary`, `SplitAtTangents=No`, `SetBasePoint`.
+MEASURED from `commands.py` `ExtrudeCmd`: steps "Select curves to Extrude" (`OBJECTS_MULTI`,
+`preselect_names = 1`; a single typed name advances at once) and "Extrusion distance `<d>`"
+(a signed number, a typed coordinate or a picked world point). Options in order:
+`Output=Surface (Surface/SubD)`, `Direction`, `BothSides=No`, `Solid=Yes`, `DeleteInput=No`,
+`ToBoundary`, `SplitAtTangents=No`, `SetBasePoint`. The session owns all of it (`src/extrude.rs`);
+no input returns `NC_UNSUPPORTED` and the host has no second path.
 
 | input | result |
 |---|---|
-| preselection or typed curve name, optional toggles, then distance/point | `Effect EXTRUDE_CRV` (19) with operand names (`nc_session_effect_names`) and `{{dist_or_0, flags, 0}, cplane_z, picked_pt}` (`nc_session_effect_points`) |
-| `BothSides`, `Solid`, `DeleteInput`, `SplitAtTangents` (bare or `Name=Value`) | toggled/set natively at either step |
-| `Output=SubD` (inline or via `Output` sub-prompt) | resets `Output=Surface`, stays prompting with "ExtrudeCrv: Output=SubD is not implemented yet" |
-| `Direction`, `ToBoundary`, `SetBasePoint`, or `_ToBoundary=_Yes`/`ToBoundary=No` | `NC_UNSUPPORTED`, nothing changed: the host replays into Python `ExtrudeCmd` |
-| Enter at curve step with empty selection | stays prompting with "Nothing selected" |
-| Enter at distance step (when host sticky default is 0) / Esc | `Cancelled`, "ExtrudeCrv cancelled" |
-| outcome APPLIED(`<names>` or `<names>\t<height>`) | `Done`, "Created `<name>` (h=`<%g>`)" or "Created `<n>` extrusions: `<names>` (h=`<%g>`)" (revision must advance) |
-| outcome FAILED(reason) | `Failed`, "Error: `<reason>`" at base revision (atomic, no document mutation) |
+| curves, then a distance or point | `Effect EXTRUDE_CRV` (19): names = the curves; points = `{{signed distance, flags, 0}, unit direction}` |
+| `Direction` | two point steps; the axis is their direction. Coinciding points end the command by name |
+| `SetBasePoint` | one point step; a picked distance is measured from it, not from the curve's start |
+| `ToBoundary`, `_ToBoundary=_Yes` / `=No` | the last step selects the boundary object: the last effect name, with `NC_EXTRUDE_TO_BOUNDARY` and distance 0. `No` returns to the distance |
+| a mode before the curves, or while another mode's point is asked | refused by name, still prompting |
+| `ToBoundary` with `BothSides`, or a zero distance | `Cancelled` with the reason; no effect |
+| `Output=SubD` (inline or through `Output`) | back to `Surface`, "ExtrudeCrv: Output=SubD is not implemented yet" |
+| Enter at the curve step, nothing selected | "Nothing selected", still prompting |
+| Enter at the distance step | takes the default shown; `<0>` cancels |
+| outcome APPLIED(`<names>`) | `Done`, "Created `<name>` (h=`<%g>`)", "Created `<n>` extrusions: `<names>` (h=`<%g>`)", or "(ToBoundary)" for the height |
+| outcome FAILED(reason) | `Failed`, "Error: `<reason>`" at the base revision |
 
-The host performs the effect using the existing exact kernel route inside one Undo record (no
-kernel, recipe, or `bridge` changes: native exact publication is #234). OURS: non-finite
-distances or directions are refused ("ExtrudeCrv: the extrusion distance is not finite").
+**Axis.** Without `Direction` it is the reference curve's plane normal, turned to the active
+CPlane's positive side (a clockwise curve still extrudes up), or the CPlane's z for an open or
+non-planar curve. The host answers where that curve lies once, with `NC_INPUT_CURVE_POINT`: its start
+and its plane normal. Every host feed may carry the last previewed cursor
+(`NC_INPUT_TEXT_CURSOR`): a positive typed distance goes to that side, a negative one keeps its sign.
+
+**Default distance.** Process-wide; only an APPLIED distance changes it. A refused, cancelled,
+failed or boundary extrusion does not.
+
+`nc_session_extrude_state` is the host's read-only view (step, pending option, flags, the
+Direction and SetBasePoint step indices, curve names, accepted points) for the prompt, preview
+and pick axis. The host claims the effect, builds exactly its rows with the existing exact kernel
+route, and publishes in one Undo record (no kernel, recipe or `bridge` changes: native exact
+publication is #234).
 
 ## Base protocol (#205)
 

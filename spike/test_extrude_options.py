@@ -290,7 +290,7 @@ check("at least two profile curves" in helper_refusal,
 selection_ctx = Ctx(profiles, selected=("Outer", "Hole"))
 selection_cmd = commands.ExtrudeCmd()
 selection_msg, selection_done = selection_cmd.begin(selection_ctx)
-# MEASURED (research_preview_14 P36): the prompt is "Extrusion distance", see ExtrudeCmd.steps
+# MEASURED (research_preview_14 P36): the prompt is "Extrusion distance"
 check(selection_cmd.steps[0][1] == commands.OBJECTS_MULTI
       and selection_cmd.args == [["Outer", "Hole"]]
       and selection_cmd.prompt.startswith("Extrusion distance") and not selection_done,

@@ -11,6 +11,7 @@ pub mod controller;
 pub mod controller_abi;
 pub mod ellipse;
 pub mod engine;
+pub mod extrude;
 pub mod other_commands;
 pub mod polygon;
 pub mod protocol;
@@ -194,6 +195,31 @@ pub struct PolygonStateRecord {
     pub points: [[f64; 3]; 2],
 }
 
+/// `NcExtrudeState`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct ExtrudeStateRecord {
+    pub version: u32,
+    pub size: u32,
+    pub step_index: u32,
+    pub step_count: u32,
+    /// 1-based option index whose value is being asked, 0 for none.
+    pub pending_option: u32,
+    pub flags: u32,
+    /// The step index of the first Direction point / of the last SetBasePoint, 0 for none.
+    pub direction_index: u32,
+    pub base_index: u32,
+    pub name_count: u32,
+    pub point_count: u32,
+    pub reserved: [u32; 2],
+    pub default_distance: f64,
+    pub names: *mut u8,
+    pub names_capacity: usize,
+    pub names_len: usize,
+    pub points: *mut [f64; 3],
+    pub points_capacity: usize,
+}
+
 /// Out: active Rectangle session state for host preview, command-bar step kind,
 /// ortho permission and axis constraint (#320).
 #[repr(C)]
@@ -259,11 +285,14 @@ struct Entry {
 struct Registry {
     next: u32,
     slots: Vec<Option<Entry>>,
+    /// The last acknowledged `ExtrudeCrv` distance, the next session's Enter default (#229).
+    extrude_distance: f64,
 }
 
 static REGISTRY: Mutex<Registry> = Mutex::new(Registry {
     next: 1,
     slots: Vec::new(),
+    extrude_distance: 0.0,
 });
 
 fn code(error: Error) -> i32 {
@@ -461,14 +490,8 @@ fn deliver(out: &mut ReplyRecord, reply: &Reply) -> Result<(), i32> {
                     f64::from(u8::from(*delete_cutters)),
                 ],
                 engine::Payload::CreateEllipse(geom) => geom.center,
-                engine::Payload::ExtrudeCrv {
-                    distance, options, ..
-                } => {
-                    let (dist, is_point) = match distance {
-                        engine::ExtrudeDistance::Scalar(d) => (*d, false),
-                        engine::ExtrudeDistance::Point(_) => (0.0, true),
-                    };
-                    [dist, f64::from(options.flags(is_point)), 0.0]
+                engine::Payload::ExtrudeCrv(request) => {
+                    [request.distance, f64::from(request.flags), 0.0]
                 }
                 engine::Payload::CreateRectangle(corners, _) => corners[0],
                 engine::Payload::CreatePlanarSurface(corners) => corners[0],
@@ -518,7 +541,11 @@ impl Registry {
         if let Err(status) = deliver(out, &reply) {
             return status;
         }
+        let distance = next.remembered_extrude_distance();
         entry.session = next;
+        if let Some(distance) = distance {
+            self.extrude_distance = distance;
+        }
         OK
     }
 }
@@ -575,7 +602,12 @@ pub unsafe extern "C" fn nc_session_create(
         let Some(after) = registry.next.checked_add(1) else {
             return fail(LIMIT); // never wrap: old handles must never revive
         };
-        let (session, reply) = Session::new(command, config.document_revision, &ctx.view());
+        let (session, reply) = Session::new_with_extrude_distance(
+            command,
+            config.document_revision,
+            &ctx.view(),
+            registry.extrude_distance,
+        );
         if let Err(status) = deliver(out, &reply) {
             return fail(status);
         }
@@ -775,14 +807,8 @@ pub unsafe extern "C" fn nc_session_claim(session: SessionHandle, claim: *mut Cl
                 f64::from(u8::from(*delete_cutters)),
             ],
             engine::Payload::CreateEllipse(geom) => geom.center,
-            engine::Payload::ExtrudeCrv {
-                distance, options, ..
-            } => {
-                let (dist, is_point) = match distance {
-                    engine::ExtrudeDistance::Scalar(d) => (*d, false),
-                    engine::ExtrudeDistance::Point(_) => (0.0, true),
-                };
-                [dist, f64::from(options.flags(is_point)), 0.0]
+            engine::Payload::ExtrudeCrv(request) => {
+                [request.distance, f64::from(request.flags), 0.0]
             }
             engine::Payload::CreateRectangle(corners, _) => corners[0],
             engine::Payload::CreatePlanarSurface(corners) => corners[0],
@@ -977,6 +1003,70 @@ pub unsafe extern "C" fn nc_session_line_state(
         record.args = snap.args;
         record.axis_origin = snap.axis_origin;
         record.axis_dir = snap.axis_dir;
+        OK
+    })
+}
+
+/// Read-only `ExtrudeCrv` state (#229).
+///
+/// # Safety
+/// See `include/command_core.h`.
+#[no_mangle]
+pub unsafe extern "C" fn nc_session_extrude_state(
+    session: SessionHandle,
+    out: *mut ExtrudeStateRecord,
+) -> i32 {
+    let Some(record) = out.as_mut() else {
+        return MALFORMED;
+    };
+    if let Err(status) = header_ok(
+        record.version,
+        record.size,
+        std::mem::size_of::<ExtrudeStateRecord>(),
+    ) {
+        return status;
+    }
+    if record.reserved != [0; 2]
+        || (record.names.is_null() && record.names_capacity != 0)
+        || (record.points.is_null() && record.points_capacity != 0)
+    {
+        return MALFORMED;
+    }
+    guarded(FAILED, |registry| {
+        let Some(entry) = registry.get(session) else {
+            return STALE;
+        };
+        let snap = match entry.session.extrude_state() {
+            Ok(snap) => snap,
+            Err(error) => return code(error),
+        };
+        let bytes = snap.names.join("\0").into_bytes();
+        record.step_index = snap.step_index as u32;
+        record.step_count = snap.step_count as u32;
+        record.pending_option = snap.pending_option.map_or(0, |i| i as u32 + 1);
+        record.flags = snap.flags;
+        record.direction_index = snap.direction_index.unwrap_or(0) as u32;
+        record.base_index = snap.base_index.unwrap_or(0) as u32;
+        record.name_count = snap.names.len() as u32;
+        record.point_count = snap.points.len() as u32;
+        record.default_distance = snap.default_distance;
+        record.names_len = bytes.len();
+        if bytes.len() > record.names_capacity || snap.points.len() > record.points_capacity {
+            return CAPACITY;
+        }
+        // SAFETY: capacities checked above; the caller guarantees both buffers.
+        unsafe {
+            if !bytes.is_empty() {
+                std::ptr::copy_nonoverlapping(bytes.as_ptr(), record.names, bytes.len());
+            }
+            if !snap.points.is_empty() {
+                std::ptr::copy_nonoverlapping(
+                    snap.points.as_ptr(),
+                    record.points,
+                    snap.points.len(),
+                );
+            }
+        }
         OK
     })
 }

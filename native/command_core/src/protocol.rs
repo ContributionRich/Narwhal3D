@@ -363,7 +363,7 @@ impl Protocol {
         &self.desc
     }
 
-    fn active_steps(&self) -> &[(String, StepKind)] {
+    pub(crate) fn active_steps(&self) -> &[(String, StepKind)] {
         self.steps.as_deref().unwrap_or(&self.desc.steps)
     }
 

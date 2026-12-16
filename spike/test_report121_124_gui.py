@@ -258,7 +258,7 @@ try:
     check(not bpy.app.background, 'real GUI required')
     if os.environ.get('WORKSPACE_DIALOGS_MUTATION') == 'sign':
         from narwhal3d import commands
-        commands.ExtrudeCmd.extrusion_typed_distance = lambda self, value: value
+        commands.ExtrudeCmd.update_extrusion_hover = lambda self, point, axis: None
     if os.environ.get('WORKSPACE_DIALOGS_MUTATION') == 'plane':
         real_snap_at = ui.snap_at
         ui.snap_at = lambda a, s, r, p, **kw: (None if p is None else real_snap_at(a, s, r, p, **kw))

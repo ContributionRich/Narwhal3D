@@ -47,6 +47,19 @@ pub fn direction_from_points(base: [f64; 3], second: [f64; 3]) -> Result<[f64; 3
     ])
 }
 
+/// The direction a curve extrudes along when none was picked: its plane normal turned to the
+/// positive `cplane_z` side (a perpendicular one keeps its sign), else `cplane_z`.
+pub fn default_direction(normal: Option<[f64; 3]>, cplane_z: [f64; 3]) -> Result<[f64; 3], i32> {
+    if !vec3_finite(cplane_z) || normal.is_some_and(|n| !vec3_finite(n)) {
+        return Err(ERR_INVALID);
+    }
+    Ok(match normal {
+        None => cplane_z,
+        Some(n) if dot3(n, cplane_z) < -1e-9 => [-n[0], -n[1], -n[2]],
+        Some(n) => n,
+    })
+}
+
 /// Compute the signed projection of `point - base` along unit `direction`.
 pub fn signed_distance_from_base(
     base: [f64; 3],
@@ -138,6 +151,47 @@ pub unsafe extern "C" fn narwhal_pure_core_extrude_direction_v1(
     }
 }
 
+/// `default_direction`; a null `normal` is a curve without a plane.
+///
+/// # Safety
+/// `normal` is null or points to 3 initialized `f64` values, `cplane_z` points to 3, and
+/// `out_dir` points to 3 writable `f64` values not overlapping inputs.
+#[cfg_attr(feature = "c-abi", no_mangle)]
+pub unsafe extern "C" fn narwhal_pure_core_extrude_default_direction_v1(
+    normal: *const f64,
+    cplane_z: *const f64,
+    out_dir: *mut f64,
+) -> i32 {
+    if spans_overlap(cplane_z, 3, out_dir, 3)
+        || (!normal.is_null() && spans_overlap(normal, 3, out_dir, 3))
+    {
+        return ERR_INVALID;
+    }
+    let n = if normal.is_null() {
+        None
+    } else {
+        match unsafe { crate::checked_slice(normal, 3) } {
+            Some(n) => Some([n[0], n[1], n[2]]),
+            None => return ERR_INVALID,
+        }
+    };
+    let Some(z) = (unsafe { crate::checked_slice(cplane_z, 3) }) else {
+        return ERR_INVALID;
+    };
+    let Some(out) = (unsafe { checked_uninit_slice_mut(out_dir, 3) }) else {
+        return ERR_INVALID;
+    };
+    match default_direction(n, [z[0], z[1], z[2]]) {
+        Ok(dir) => {
+            for i in 0..3 {
+                out[i].write(dir[i]);
+            }
+            ERR_OK
+        }
+        Err(code) => code,
+    }
+}
+
 /// Compute signed projection of `point - base` along `direction`.
 ///
 /// # Safety
@@ -180,6 +234,35 @@ pub unsafe extern "C" fn narwhal_pure_core_extrude_signed_distance_v1(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn default_direction_faces_the_cplane_and_keeps_a_perpendicular_normal() {
+        let z = [0.0, 0.0, 1.0];
+        assert_eq!(
+            default_direction(None, [0.0, -1.0, 0.0]),
+            Ok([0.0, -1.0, 0.0])
+        );
+        assert_eq!(
+            default_direction(Some([0.0, 0.6, -0.8]), z),
+            Ok([0.0, -0.6, 0.8])
+        );
+        assert_eq!(
+            default_direction(Some([0.0, 0.6, 0.8]), z),
+            Ok([0.0, 0.6, 0.8])
+        );
+        assert_eq!(
+            default_direction(Some([-1.0, 0.0, 0.0]), z),
+            Ok([-1.0, 0.0, 0.0])
+        );
+        assert_eq!(
+            default_direction(Some([f64::NAN, 0.0, 0.0]), z),
+            Err(ERR_INVALID)
+        );
+        assert_eq!(
+            default_direction(None, [f64::INFINITY, 0.0, 0.0]),
+            Err(ERR_INVALID)
+        );
+    }
 
     #[test]
     fn direction_from_two_points_normalizes_and_rejects_degenerate() {

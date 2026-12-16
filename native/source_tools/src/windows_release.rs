@@ -66,6 +66,7 @@ pub const APPLICATION_CORE_EXPORTS: [&str; 39] = [
     "nc_session_line_state",
     "nc_session_set_cylinder_sticky",
     "nc_session_preview_points",
+    "nc_session_extrude_state",
     "nc_session_rectangle_state",
     // Command catalog (#204), controller (#206), selection family (#223).
     "nc_catalog_configure",

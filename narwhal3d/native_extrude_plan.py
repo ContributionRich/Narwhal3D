@@ -2,6 +2,7 @@
 
 Rust (`native/pure_core/src/extrude_plan.rs`) owns:
 - two-point Direction normalization;
+- the default direction (plane normal facing the CPlane, else the CPlane's z);
 - SetBasePoint signed projection distance.
 
 Python here is strictly ctypes FFI marshalling; there is no Python fallback.
@@ -46,7 +47,11 @@ def _binding(path):
         fn_dist.argtypes = [f64_p, f64_p, f64_p, f64_p]
         fn_dist.restype = ctypes.c_int32
 
-        return fn_dir, fn_dist
+        fn_default = lib.narwhal_pure_core_extrude_default_direction_v1
+        fn_default.argtypes = [f64_p, f64_p, f64_p]
+        fn_default.restype = ctypes.c_int32
+
+        return fn_dir, fn_dist, fn_default
     except (OSError, AttributeError) as error:
         raise RuntimeError(
             "Required Rust extrude planner unavailable; not replayed"
@@ -69,6 +74,15 @@ def direction_from_points(base, second):
     rc = _fns()[0](a, b, out)
     if rc == ERR_DEGENERATE:
         raise ValueError("the two direction points coincide")
+    if rc != ERR_OK:
+        raise ValueError(f"invalid extrusion direction input ({rc})")
+    return (float(out[0]), float(out[1]), float(out[2]))
+
+
+def default_direction(normal, cplane_z):
+    """`normal` turned to the positive `cplane_z` side, or `cplane_z` when it is None."""
+    out = (ctypes.c_double * 3)()
+    rc = _fns()[2](None if normal is None else _vec3(normal), _vec3(cplane_z), out)
     if rc != ERR_OK:
         raise ValueError(f"invalid extrusion direction input ({rc})")
     return (float(out[0]), float(out[1]), float(out[2]))

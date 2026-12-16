@@ -282,7 +282,6 @@ ctx.select("Circle01")
 cmd = fresh("extrudecrv")
 # MEASURED (research_preview_14 P36): Enter takes the sticky "Extrusion distance <d>"; with the
 # first-use <0> there is nothing to extrude, so the empty Enter still cancels.
-type(cmd)._sticky_values.pop("ExtrudeCrv", None)
 cmd.begin(ctx)                       # pre-selects the curve, now on Distance:
 check(cmd.step_index == 1, "premise: ExtrudeCrv is on its Distance (number) step")
 msg, done = cmd.feed("", ctx)        # empty Enter on the number step

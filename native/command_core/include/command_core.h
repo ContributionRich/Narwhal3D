@@ -57,7 +57,7 @@ extern "C" {
 /* RESERVED, not implemented (NC_UNSUPPORTED until the family lands; table in README.md):
  * 23 Loft, 24 FilletEdge, 25 ChamferEdge. */
 #define NC_COMMAND_ELLIPSE 17u /* #323: Default/Corner/Diameter/Vertical/FromFoci+MarkFoci native; AroundCurve: host compatibility path */
-#define NC_COMMAND_EXTRUDE_CRV 18u /* #229: curve set, distance/point, BothSides/Solid/DeleteInput/SplitAtTangents/Output; Direction/SetBasePoint/ToBoundary: host */
+#define NC_COMMAND_EXTRUDE_CRV 18u /* #229: curve set, every option and step, the axis, the signed distance and its default */
 #define NC_COMMAND_RECTANGLE 26u /* #320: corners, length/width, Center, 3Point, Vertical, EdgeMidpoint, AroundCurve, Rounded in active CPlane */
 #define NC_COMMAND_PLANE 27u /* #713: Rectangle's corner machine (no Center/Rounded) -> one exact planar surface */
 
@@ -93,16 +93,21 @@ extern "C" {
  * {radius, 0, 0}}; point[] = centre. APPLIED as CREATE_POINT; the message adds " (r=<%g>)". */
 #define NC_EFFECT_CREATE_CIRCLE 12u
 /* Exact curve extrusion (#229): operand curve names via nc_session_effect_names;
- * nc_session_effect_points gives {{distance_or_0, flags, 0}, cplane_z, picked_point};
- * point[] = points[0]. APPLIED revision > effect_revision, text = created display names
- * joined by ", " with optional "\t<height>" (required when NC_EXTRUDE_DISTANCE_POINT is set). */
+ * nc_session_effect_points gives {{signed distance, flags, 0}, unit direction}, the whole
+ * build; point[] = points[0]. With NC_EXTRUDE_TO_BOUNDARY the last name is the boundary object
+ * and the distance is 0. APPLIED revision > effect_revision, text = created display names
+ * joined by ", ".
+ * The host answers one query, with NC_INPUT_CURVE_POINT once a curve is chosen: point = the
+ * reference curve's start, text = its plane normal "x,y,z" ("0,0,0": no plane, the CPlane's z
+ * is used). NC_INPUT_TEXT_CURSOR's point is the cursor the preview last showed: a positive
+ * typed distance goes to that side. */
 #define NC_EFFECT_EXTRUDE_CRV 19u
 
 #define NC_EXTRUDE_BOTH_SIDES 1u
 #define NC_EXTRUDE_SOLID 2u
 #define NC_EXTRUDE_DELETE_INPUT 4u
 #define NC_EXTRUDE_SPLIT_AT_TANGENTS 8u
-#define NC_EXTRUDE_DISTANCE_POINT 16u
+#define NC_EXTRUDE_TO_BOUNDARY 16u
 /* Rigid scaling (#226): nc_session_effect_points gives the 3x4 scale matrix's four COLUMNS,
  * like TRANSFORM_OBJECTS/COPY_TRANSFORMED, but each object translates by the image of its
  * bounding-box centre rather than scaling its geometry. */
@@ -216,6 +221,21 @@ typedef struct {
     uint32_t step_index, step_count; /* current step and the number of valid steps[] */
     uint32_t steps[8];   /* the whole NC_RECT_STEP_* list, so the host shows every prompt */
 } NcRectangleState;
+
+/* ExtrudeCrv (#229). Step 0 selects the curves, the last step is the distance (the boundary
+ * object under NC_EXTRUDE_TO_BOUNDARY), every step between them is a point. */
+typedef struct {
+    uint32_t version, size;
+    uint32_t step_index, step_count;
+    uint32_t pending_option; /* 1-based option whose value is being asked, 0: none */
+    uint32_t flags;          /* NC_EXTRUDE_* */
+    uint32_t direction_index, base_index; /* step of the first Direction point / of the last SetBasePoint, 0: none */
+    uint32_t name_count, point_count;
+    uint32_t reserved[2];    /* zero */
+    double default_distance; /* what Enter takes at the distance step; 0: Enter cancels */
+    uint8_t *names; size_t names_capacity, names_len; /* chosen curves, NUL-separated UTF-8 */
+    double (*points)[3]; size_t points_capacity;      /* accepted points in step order */
+} NcExtrudeState;
 
 /* APPLIED: CREATE_POINT/CREATE_LINE/CREATE_CIRCLE/CREATE_BOX/CREATE_CYLINDER/CREATE_ELLIPSE/CREATE_RECTANGLE/CREATE_PLANAR_SURFACE revision > effect_revision, text = display name.
  * HIDE/LOCK/SHOW/UNLOCK/TRANSLATE text = changed count in canonical decimal
@@ -388,6 +408,9 @@ int32_t nc_session_set_cylinder_sticky(NcSession session, double radius, double 
 int32_t nc_session_preview_points(NcSession session, NcEffectPoints *points);
 /* Read-only snapshot of an active/awaiting Rectangle or Plane session (#320, #713). */
 int32_t nc_session_rectangle_state(NcSession session, NcRectangleState *out);
+/* Read-only snapshot of an active/awaiting ExtrudeCrv session (#229). NC_CAPACITY reports
+ * name_count/names_len/point_count and writes neither buffer. */
+int32_t nc_session_extrude_state(NcSession session, NcExtrudeState *out);
 /* Valid in every state; the handle is stale afterwards and is never reissued.
  * Handles are lifetime checks, not capabilities: in-process callers can guess them. */
 int32_t nc_session_destroy(NcSession session);

@@ -25,6 +25,7 @@ _Static_assert(sizeof(NcEffectPoints) == 48, "effect points");
 _Static_assert(sizeof(NcSelectionObject) == 80, "selection object");
 _Static_assert(sizeof(NcSelectionRequest) == 168, "selection request");
 _Static_assert(sizeof(NcPolygonState) == 80, "polygon state");
+_Static_assert(sizeof(NcExtrudeState) == 96, "extrude state");
 _Static_assert(sizeof(NcModePlanRequest) == 88, "mode plan request");
 
 static char prompt[256], message[128]; /* Circle's prompt is 167 bytes */
@@ -563,7 +564,7 @@ int main(void) {
     CHECK(nc_session_count() == 0);
 
     /* ExtrudeCrv (#229): curve name + scalar distance become one EXTRUDE_CRV effect
-     * carrying operand names and {{distance, flags, 0}, cplane_z, picked_pt}. */
+     * carrying operand names and {{distance, flags, 0}, direction}. */
     NcSessionConfig extruding = {NC_ABI_VERSION, sizeof extruding, NC_COMMAND_EXTRUDE_CRV, 0, 9, NULL};
     r = reply();
     created = nc_session_create(&extruding, &r);
@@ -592,17 +593,26 @@ int main(void) {
     query.names_capacity = sizeof names;
     CHECK(nc_session_effect_names(created.session, &query) == NC_OK);
     CHECK(query.count == 1 && query.names_len == 4 && memcmp(names, "Prof", 4) == 0);
-    double ext_out[3][3];
+    double ext_out[2][3];
     memset(&points, 0, sizeof points);
     points.version = NC_ABI_VERSION;
     points.size = sizeof points;
     points.request = 2;
     points.effect = r.effect;
     points.points = ext_out;
-    points.points_capacity = 3;
-    CHECK(nc_session_effect_points(created.session, &points) == NC_OK && points.count == 3);
+    points.points_capacity = 2;
+    CHECK(nc_session_effect_points(created.session, &points) == NC_OK && points.count == 2);
     CHECK(ext_out[0][0] == 5.0 && ext_out[0][1] == (double)NC_EXTRUDE_SOLID);
     CHECK(ext_out[1][0] == 0.0 && ext_out[1][1] == 0.0 && ext_out[1][2] == 1.0);
+    NcExtrudeState estate;
+    memset(&estate, 0, sizeof estate);
+    estate.version = NC_ABI_VERSION;
+    estate.size = sizeof estate;
+    estate.names = (uint8_t *)names;
+    estate.names_capacity = sizeof names;
+    CHECK(nc_session_extrude_state(created.session, &estate) == NC_OK);
+    CHECK(estate.flags == NC_EXTRUDE_SOLID && estate.step_count == 2 && estate.direction_index == 0);
+    CHECK(estate.name_count == 1 && estate.names_len == 4 && estate.point_count == 0);
     CHECK(nc_session_destroy(created.session) == NC_OK);
     CHECK(nc_session_count() == 0);
 
