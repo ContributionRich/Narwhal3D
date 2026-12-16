@@ -99,25 +99,6 @@ class EllipseAroundCurveNativeTests(unittest.TestCase):
     def setUp(self):
         native_ac._reset_for_tests()
 
-    def test_perp_frame_orthonormal_right_handed_and_deterministic(self):
-        cases = [
-            ((1.0, 0.0, 0.0), (0.0, 0.0, 1.0)),
-            ((0.0, 0.0, 3.0), (0.0, 0.0, 1.0)),   # parallel to up_hint -> fallback
-            ((0.0, -5.0, 0.0), (0.0, 1.0, 0.0)),  # anti-parallel to up_hint -> fallback
-            ((2.0, -3.0, 6.0), (0.0, 0.0, 0.0)),  # zero hint -> fallback
-            ((1.0, 2.0, 3.0), None),
-        ]
-        for tangent, hint in cases:
-            with self.subTest(tangent=tangent, hint=hint):
-                e1, e2, n = native_ac.curve_perp_frame(tangent, up_hint=hint)
-                self.assertAlmostEqual(_norm(e1), 1.0, places=12)
-                self.assertAlmostEqual(_norm(e2), 1.0, places=12)
-                self.assertAlmostEqual(_norm(n), 1.0, places=12)
-                self.assertAlmostEqual(_dot(e1, e2), 0.0, places=12)
-                self.assertAlmostEqual(_dot(e1, n), 0.0, places=12)
-                self.assertAlmostEqual(_dot(e2, n), 0.0, places=12)
-                self.assertAlmostEqual(_dot(_cross(e1, e2), n), 1.0, places=12)
-
     def test_solve_matches_oracle_for_off_plane_picks_and_scalar_distance(self):
         cases = [
             ((0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 4.0, 0.0), (0.0, 0.0, 2.0)),
@@ -144,8 +125,6 @@ class EllipseAroundCurveNativeTests(unittest.TestCase):
 
     def test_refuses_degenerate_inputs_and_missing_library(self):
         with self.assertRaises(ValueError):
-            native_ac.curve_perp_frame((0.0, 0.0, 0.0))
-        with self.assertRaises(ValueError):
             native_ac.solve_ellipse_around_curve((0.0, 0.0, 0.0), (0.0, 0.0, 1.0), (0.0, 0.0, 5.0), (0.0, 2.0, 0.0))
         with self.assertRaises(ValueError):
             native_ac.solve_ellipse_around_curve((0.0, 0.0, 0.0), (0.0, 0.0, 1.0), (3.0, 0.0, 0.0), (6.0, 0.0, 4.0))
@@ -161,7 +140,7 @@ class EllipseAroundCurveNativeTests(unittest.TestCase):
         with patch.dict(os.environ, {"NARWHAL_PURE_CORE": ""}):
             native_ac._reset_for_tests()
             with self.assertRaises(native_ac.NativeEllipseAroundCurveError):
-                native_ac.curve_perp_frame((1.0, 0.0, 0.0))
+                native_ac.solve_ellipse_around_curve((0.0, 0.0, 0.0), (0.0, 0.0, 1.0), (3.0, 0.0, 0.0), 1.0)
 
         with tempfile.TemporaryDirectory() as tmp:
             missing = Path(tmp) / "missing_pure_core.dll"

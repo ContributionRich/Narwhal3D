@@ -39,15 +39,11 @@ class FakeCDLL:
         self.dialog_status = native._STATUS_OK
         self.dialog_path = "C:\\模型 files\\part one.narwhal"
         self.dialog_token = 0
-        self.message_status = native._STATUS_OK
-        self.message_choice = native._CHOICE_YES
         self.dialogs = []
-        self.messages = []
         self.discarded = []
         self.narwhal_platform_core_abi_version = _Function(lambda: self.abi)
         self.narwhal_platform_file_dialog_v1 = _Function(self._dialog)
         self.narwhal_platform_dialog_result_discard_v1 = _Function(self._discard)
-        self.narwhal_platform_message_box_v1 = _Function(self._message)
 
     def _dialog(self, request_pointer, result_pointer):
         request = ctypes.cast(request_pointer, ctypes.POINTER(native._FileRequest)).contents
@@ -83,19 +79,6 @@ class FakeCDLL:
         self.discarded.append(int(token))
         return native._STATUS_OK
 
-    def _message(self, request_pointer, result_pointer):
-        request = ctypes.cast(request_pointer, ctypes.POINTER(native._MessageRequest)).contents
-        self.messages.append((request.struct_size, request.abi_version,
-                              request.reserved0, request.reserved1,
-                              request.owner_window, _text(request.title),
-                              _text(request.message)))
-        result = ctypes.cast(result_pointer, ctypes.POINTER(native._MessageResult)).contents
-        result.struct_size = ctypes.sizeof(native._MessageResult)
-        result.abi_version = native.ABI_VERSION
-        result.status = self.message_status
-        result.choice = self.message_choice
-        return self.message_status
-
 
 def _install(fake):
     os.environ[native._ENV] = native.__file__
@@ -118,10 +101,6 @@ class NativePlatformTests(unittest.TestCase):
             native._DialogResult: ("struct_size", "abi_version", "status", "error_code",
                                    "system_error", "selected_filter_index",
                                    "required_capacity", "written_length", "retry_token"),
-            native._MessageRequest: ("struct_size", "abi_version", "reserved0", "reserved1",
-                                     "owner_window", "title", "message"),
-            native._MessageResult: ("struct_size", "abi_version", "status", "choice",
-                                    "error_code", "system_error"),
         }
         for record, names in expected.items():
             self.assertEqual(tuple(field[0] for field in record._fields_), names)
@@ -164,24 +143,6 @@ class NativePlatformTests(unittest.TestCase):
             self.assertEqual(value, fake.dialog_path if expected == native.OK else None)
             self.assertEqual(fake.discarded, [token])
 
-    def test_message_yes_no_cancel_and_unavailable_error(self):
-        cases = (
-            (native._STATUS_OK, native._CHOICE_YES, (native.OK, "yes")),
-            (native._STATUS_OK, native._CHOICE_NO, (native.OK, "no")),
-            (native._STATUS_CANCEL, native._CHOICE_CANCEL, (native.CANCEL, None)),
-            (native._STATUS_UNAVAILABLE, 0, (native.UNAVAILABLE, None)),
-            (native._STATUS_ERROR, 0, (native.ERROR, None)),
-        )
-        fake = FakeCDLL()
-        _install(fake)
-        for status, choice, expected in cases:
-            fake.message_status, fake.message_choice = status, choice
-            self.assertEqual(native.ask_yes_no_cancel("Narwhal 3D", "Save café 模型?"),
-                             expected)
-        self.assertTrue(all(row[:5] == (ctypes.sizeof(native._MessageRequest), 1, 0, 0, 0)
-                            for row in fake.messages))
-        self.assertEqual(fake.messages[0][5:], ("Narwhal 3D", "Save café 模型?"))
-
     def test_wrong_abi_is_unavailable(self):
         _install(FakeCDLL(abi=99))
         self.assertEqual(native.save_file("Save", "C:\\", ()),
@@ -193,32 +154,35 @@ class NativePlatformTests(unittest.TestCase):
         calls = []
         old_save = native.save_file
         old_open = native.open_file
-        old_ask = native.ask_yes_no_cancel
         try:
             native.save_file = lambda *args: calls.append(("save", args)) or (native.OK, "s")
             native.open_file = lambda *args: calls.append(("open", args)) or (native.OK, "o")
-            native.ask_yes_no_cancel = lambda *args: calls.append(("ask", args)) or (native.OK, "yes")
             filedialog.sys.platform = "win32"
             filedialog.headless = lambda: False
             filedialog.set_backend(None)
             backend = filedialog.backend()
-            if not isinstance(backend, filedialog._WindowsNative):
-                self.fail(f"Windows chose {backend!r} instead of _WindowsNative")
+            if not isinstance(backend, filedialog._Native):
+                self.fail(f"Windows chose {backend!r} instead of _Native")
             self.assertEqual(backend.save("T", "S", (("D", "G"),)), (native.OK, "s"))
             self.assertEqual(backend.open("T", "S", ()), (native.OK, "o"))
-            self.assertEqual(backend.ask("T", "M"), (native.OK, "yes"))
-            self.assertEqual([item[0] for item in calls], ["save", "open", "ask"])
+            self.assertEqual([item[0] for item in calls], ["save", "open"])
+            # the question is the same in-app dialog as on Linux, never a system box
+            asked = []
+            filedialog.set_prompter(lambda title, text, buttons, detail:
+                                    asked.append((title, text, buttons, detail)) or True)
+            self.assertEqual(filedialog.ask_yes_no_cancel(
+                "T", "M", replay=lambda: None, buttons=("Save", "Don't Save"), detail="D"),
+                (filedialog.PENDING, None))
+            self.assertEqual(asked, [("T", "M", ("Save", "Don't Save"), "D")])
+            filedialog.set_prompter(None)
             native.open_file = lambda *_args: (native.ERROR, None)
-            native.ask_yes_no_cancel = lambda *_args: (native.ERROR, None)
             self.assertEqual(backend.open("T", "S", ()), (filedialog.UNAVAILABLE, None))
-            self.assertEqual(backend.ask("T", "M"), (filedialog.UNAVAILABLE, None))
             self.assertIn("native Windows", filedialog.unavailable_hint())
         finally:
             filedialog.sys.platform = old_platform
             filedialog.headless = old_headless
             native.save_file = old_save
             native.open_file = old_open
-            native.ask_yes_no_cancel = old_ask
 
     def test_linux_backend_uses_the_portal_first(self):
         old = (filedialog.sys.platform, filedialog.headless, native.save_file, native.open_file)
@@ -231,7 +195,7 @@ class NativePlatformTests(unittest.TestCase):
             filedialog.set_backend(None)
             filedialog.set_prompter(None)
             backend = filedialog.backend()
-            self.assertIsInstance(backend, filedialog._LinuxPortal)
+            self.assertIsInstance(backend, filedialog._Native)
             self.assertEqual(backend.save("T", "/s", ()), (native.OK, "/p.3dm"))
             self.assertEqual(backend.open("T", "/s", ()), (native.CANCEL, None))
             # no in-app popup registered (no window): nobody to ask
@@ -256,7 +220,7 @@ class NativePlatformTests(unittest.TestCase):
             filedialog.sys.platform = "linux"
             filedialog.headless = lambda: False
             filedialog.set_backend(None)
-            filedialog.set_prompter(lambda title, text: opened.append((title, text)) or True)
+            filedialog.set_prompter(lambda title, text, buttons, detail: opened.append((title, text)) or True)
 
             def caller():
                 got.append(filedialog.ask_yes_no_cancel("T", "Save?", replay=caller))
@@ -279,7 +243,7 @@ class NativePlatformTests(unittest.TestCase):
                              (filedialog.UNAVAILABLE, None))
             self.assertEqual(len(opened), 2)
             # a popup that could not open answers UNAVAILABLE
-            filedialog.set_prompter(lambda title, text: False)
+            filedialog.set_prompter(lambda title, text, buttons, detail: False)
             self.assertEqual(filedialog.ask_yes_no_cancel("T", "Save?", replay=caller),
                              (filedialog.UNAVAILABLE, None))
         finally:
@@ -353,14 +317,12 @@ class NativePlatformTests(unittest.TestCase):
         for forbidden in ("subprocess", "WinDLL", "windll", "GetOpenFileName",
                           "GetSaveFileName", "MessageBoxW", "tkinter"):
             self.assertNotIn(forbidden, native_source)
-        windows_source = inspect.getsource(filedialog._WindowsNative)
+        windows_source = inspect.getsource(filedialog._Native)
         self.assertNotIn("ctypes", windows_source)
         self.assertNotIn("shutil", windows_source)
         self.assertNotIn("subprocess", windows_source)
         self.assertNotIn("os.path", windows_source)
-        self.assertIn("native_platform.save_file", windows_source)
-        self.assertIn("native_platform.open_file", windows_source)
-        self.assertIn("native_platform.ask_yes_no_cancel", windows_source)
+        self.assertIn("getattr(native_platform, method)", windows_source)
 
 
 if __name__ == "__main__":

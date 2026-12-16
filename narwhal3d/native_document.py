@@ -1,10 +1,12 @@
 """Resolver and supervised process adapter for the built-in Narwhal document core."""
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 import subprocess
 import sys
+import uuid
 
 from . import converter_process
 
@@ -136,6 +138,30 @@ def embed_tile_preview(document: str | os.PathLike, render: str | os.PathLike) -
     """Store a transparent render over the Library tile grid as the preview (Rust)."""
     _run(("embed-tile-preview", os.fspath(document), os.fspath(render)),
          timeout=60, feature="file-preview-tile-v1")
+
+
+def prepare_preview(document: str | os.PathLike, image: str | os.PathLike, *, tile: bool) -> str:
+    """Write ``document`` (.3dm or .narwhal) with ``image`` as its preview to a NEW file
+    beside it and return that path; ``document`` itself is only read (Rust)."""
+    document = os.fspath(document)
+    output = os.path.join(os.path.dirname(document),
+                          f".{os.path.basename(document)}.preview-{uuid.uuid4().hex}.tmp")
+    _run(("prepare-preview", document, os.fspath(image), "tile" if tile else "capture", output),
+         timeout=300, feature="file-preview-prepare-v1")
+    return output
+
+
+def read_custom_units(document: str | os.PathLike, has_metadata: bool) -> dict | None:
+    """The unit in the 3dm's own unit fields, or None to keep the document metadata (Rust)."""
+    return json.loads(_run(
+        ("read-units", os.fspath(document), *(("metadata",) if has_metadata else ())),
+        timeout=60, feature="custom-units-v1"))
+
+
+def write_custom_units(document: str | os.PathLike, meters_per_unit: float, name: str) -> None:
+    """Store a custom unit in the 3dm's own unit fields (Rust; rhino3dm has no setter)."""
+    _run(("write-units", os.fspath(document), repr(meters_per_unit), name),
+         timeout=60, feature="custom-units-v1")
 
 
 def compare_display_proxies(left: Path, right: Path) -> bool:

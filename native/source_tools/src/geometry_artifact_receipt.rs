@@ -36,7 +36,7 @@ pub const REQUIRED_CAPABILITIES: u64 = (1 << 13) - 1;
 pub const SOURCE_RECEIPT: &str = "geometry-core-source.json";
 pub const DEFAULT_LIBRARY: &str = "libnarwhal_geometry_core.so";
 
-pub const EXPORTS: [&str; 30] = [
+pub const EXPORTS: [&str; 33] = [
     "narwhal_geometry_core_abi_version",
     "narwhal_geometry_core_capabilities",
     "narwhal_geometry_core_cap_exact_v1",
@@ -53,6 +53,9 @@ pub const EXPORTS: [&str; 30] = [
     "narwhal_geometry_core_move_component_brep",
     "narwhal_geometry_core_prepare_freeform_v1",
     "narwhal_geometry_core_recipe_replay_v1",
+    "narwhal_geometry_core_recipe_replay_batch_v1",
+    "narwhal_geometry_core_recipe_replay_batch_item_v1",
+    "narwhal_geometry_core_recipe_replay_batch_free_v1",
     "narwhal_geometry_core_resolve_edge_targets_v1",
     "narwhal_geometry_core_step_export_v1",
     "narwhal_geometry_core_sweep1_freeform_approx_v1",
@@ -69,7 +72,7 @@ pub const EXPORTS: [&str; 30] = [
     "narwhal_geometry_core_bevel_sections_v1",
 ];
 
-pub const REQUIRED_SOURCE: [&str; 35] = [
+pub const REQUIRED_SOURCE: [&str; 36] = [
     ".gitignore",
     "Cargo.lock",
     "Cargo.toml",
@@ -99,6 +102,7 @@ pub const REQUIRED_SOURCE: [&str; 35] = [
     "src/lib.rs",
     "src/preparation.rs",
     "src/recipe.rs",
+    "src/recipe_batch.rs",
     "src/recipe_composite.rs",
     "src/recipe_bevels.rs",
     "src/recipe_profiles.rs",
@@ -492,7 +496,7 @@ mod tests {
         assert_eq!(m["abi"], 4);
         assert_eq!(m["required_capabilities"], 8191);
         assert_eq!(m["exports"], exports_value());
-        assert_eq!(EXPORTS.len(), 30);
+        assert_eq!(EXPORTS.len(), 33);
         assert_eq!(
             m["join_semantics"],
             json!({"suite": "exact Join startup", "exact_faces": 3, "closed": true, "operand_count": 3, "recipe_verified": true})

@@ -256,23 +256,6 @@ def catalog() -> tuple[DisplayModePolicy, ...]:
     return policies
 
 
-def policy_by_id(mode_id: int) -> DisplayModePolicy | None:
-    """Return the Rust policy for canonical ``mode_id``, or ``None`` if unknown."""
-    global _native_calls
-    if not isinstance(mode_id, int) or isinstance(mode_id, bool) or mode_id < 0:
-        return None
-    _, _, policy_fn, _, _, _, _ = _binding()
-    out = _sentinel_policy()
-    rc = policy_fn(ctypes.c_uint32(mode_id), ctypes.byref(out))
-    if rc == _ERR_UNKNOWN:
-        _native_calls += 1
-        return None
-    if rc != _OK:
-        raise NativeDisplayModesError(f"native policy lookup failed: rc={rc}")
-    _native_calls += 1
-    return _decode_policy(out)
-
-
 def lookup(text) -> tuple[DisplayModePolicy | None, str | None]:
     """Resolve user-typed display-mode text via Rust pure_core."""
     global _native_calls

@@ -43,6 +43,7 @@ from . import native_array_linear
 from . import native_array_polar
 from . import native_command
 from . import native_document_adapter
+from . import native_extend
 from . import native_extrude_plan
 from . import native_metadata
 from . import native_primitive_modes
@@ -5163,8 +5164,8 @@ class CylinderCmd(_PrimitiveModesMixin, _StickySizeMixin, HeightAxisMixin, SizeS
         owns every step transition and value check; nothing here decides one."""
         if prev.startswith("Base of cylinder") and not nxt.startswith("Base of cylinder"):
             self.args = [self._native_base]
-        elif prev.startswith(("Radius", "Diameter")) and nxt.startswith("End of cylinder") \
-                and self.args:
+        elif prev.startswith(("Radius", "Diameter", "Circumference", "Area")) \
+                and nxt.startswith("End of cylinder") and self.args:
             raw = (text or "").strip()
             if not raw:
                 value = float(self._sticky_store()[1])
@@ -5174,7 +5175,8 @@ class CylinderCmd(_PrimitiveModesMixin, _StickySizeMixin, HeightAxisMixin, SizeS
                 except ValueError:
                     value = math.dist(parse_point(raw, self._active_cplane(ctx), self.args[0]),
                                       self.args[0])
-            self.args.append(value / 2.0 if prev.startswith("Diameter") else value)
+            mode = prev.split(None, 1)[0].rstrip(":<").lower()
+            self.args.append(self.radius_from(value, mode))
         self.step_index = len(self.args)
 
     def _feed(self, text: str, ctx):
@@ -5187,7 +5189,8 @@ class CylinderCmd(_PrimitiveModesMixin, _StickySizeMixin, HeightAxisMixin, SizeS
             reply = session.feed(native_command.INPUT_TEXT, text, rev,
                                  self._active_cplane(ctx), coords.MODEL_UNIT)
         except native_command.Unsupported:
-            # Construction modes and Circumference/Area stay on the compatibility path (#488).
+            # Construction modes stay on the compatibility path (#488); every size mode,
+            # Circumference/Area included, is native (#222).
             self.on_cancel()
             self._compat_mode = True
             self.args, self.step_index = [], 0   # the preview projection below is not state
@@ -9030,7 +9033,11 @@ class OffsetSrfCmd(Command):
     save/reload; proxy-only breps are refused by name. `ThroughPoint` (at the flip prompt)
     asks for a point and offsets a single surface by its signed distance along the normal
     at the closest point, without changing the sticky Distance. `FlipAll` flips the offset
-    direction. Declared, not built: Corner=Round, Loose, Tolerance, BothSides."""
+    direction. `BothSides=Yes` offsets a single surface at both `+d` and `-d` (parameter
+    policy in Rust `native_offset_shell.offset_srf_distances`); with `Solid=Yes` the two
+    exact solids are united via `bridge.boolean_occt(..., "UNION")` into one airtight
+    slab. BothSides on polysurfaces is refused by name. Declared, not built: Corner=Round,
+    Loose, Tolerance."""
     name = "OffsetSrf"
     description = "Offset a surface along its normal; Solid=Yes makes the solid between them."
     # MEASURED (research_all_13 #093): with the surface preselected the prompt is "Select
@@ -9114,7 +9121,7 @@ class OffsetSrfCmd(Command):
                 return "OffsetSrf: the distance must be positive", False
             OffsetSrfCmd._sticky_distance[0] = d
             return None
-        if option.name in ("Corner", "Loose", "Tolerance", "BothSides") and value:
+        if option.name in ("Corner", "Loose", "Tolerance") and value:
             if option.name == "Corner" and value == "Sharp":
                 return super().on_option_set(option, value, ctx)
             self.opt[option.name] = option.default
@@ -9157,7 +9164,11 @@ class OffsetSrfCmd(Command):
         geom = ctx.geom_by_name(name) if name else None
         if not isinstance(geom, r3.Brep):
             return f"OffsetSrf: {name!r} is not a surface", True
+        both_sides = bool(self.opt.get("BothSides"))
         if not bridge.is_single_surface(geom):
+            if both_sides:
+                return ("OffsetSrf: BothSides on POLYSURFACES is not implemented yet -- a "
+                        "single surface is"), True
             try:
                 out = bridge.offset_polysurface_occt(
                     geom,
@@ -9168,26 +9179,52 @@ class OffsetSrfCmd(Command):
                 )
             except ValueError as e:
                 return f"OffsetSrf: {e}", True
+            outputs = [out]
             base = (
                 "Solid"
                 if (self.opt.get("Solid") or getattr(out, "IsSolid", False))
                 else "Polysurface"
             )
-        elif self.opt.get("Solid"):
-            try:
-                out = bridge.offset_surface_solid(geom, distance)
-            except ValueError as e:
-                return f"OffsetSrf: {e}", True
-            base = "Solid"
         else:
-            from . import offset as _offset
+            if both_sides:
+                from . import native_offset_shell
 
-            res = _offset.surface_offset(geom.Faces[0].ToNurbsSurface(), distance)
-            if res.curve is None:
-                return f"OffsetSrf: {res.warning or 'the offset failed'}", True
-            out = r3.Brep.CreateFromSurface(res.curve)
-            bridge.register_exact_output(out)
-            base = "Surface"
+                try:
+                    distances = native_offset_shell.offset_srf_distances(
+                        distance, both_sides=True, tolerance=_document_tolerance(ctx)
+                    )
+                except ValueError as e:
+                    return f"OffsetSrf: {e}", True
+            else:
+                distances = (distance,)
+            if self.opt.get("Solid"):
+                try:
+                    solids = [bridge.offset_surface_solid(geom, d) for d in distances]
+                    if len(solids) == 2:
+                        out = bridge.boolean_occt(solids[0], solids[1], "UNION")
+                        if out is None:
+                            raise ValueError(
+                                "could not unite both offset sides into one solid: "
+                                f"{bridge.last_occt_decline() or 'exact boolean union failed'}")
+                    else:
+                        out = solids[0]
+                except ValueError as e:
+                    return f"OffsetSrf: {e}", True
+                outputs = [out]
+                base = "Solid"
+            else:
+                from . import offset as _offset
+
+                ns = geom.Faces[0].ToNurbsSurface()
+                outputs = []
+                for d in distances:
+                    res = _offset.surface_offset(ns, d)
+                    if res.curve is None:
+                        return f"OffsetSrf: {res.warning or 'the offset failed'}", True
+                    piece = r3.Brep.CreateFromSurface(res.curve)
+                    bridge.register_exact_output(piece)
+                    outputs.append(piece)
+                base = "Surface"
         if self.opt.get("DeleteInput"):
             ob = ctx.object_by_name(name) if hasattr(ctx, "object_by_name") else None
             if ob is not None:
@@ -9195,8 +9232,11 @@ class OffsetSrfCmd(Command):
             oid = ctx.model.object_id_by_name(name)
             if oid is not None:
                 ctx.model.remove_object(oid)
-        _, display = ctx.add_geometry(out, base)
-        return f"Created {display} (offset {_num(distance)})", True
+        displays = [ctx.add_geometry(out, base)[1] for out in outputs]
+        if both_sides:
+            span = _num(abs(distance))
+            return f"Created {', '.join(displays)} (offset +/-{span})", True
+        return f"Created {displays[0]} (offset {_num(distance)})", True
 
 
 class RevolveCmd(Command):
@@ -14417,8 +14457,7 @@ class ExtendCmd(Command):
              original curve." Smooth: "Makes a smooth curve extension curvature
              continuous with the original curve.")
 
-    **Scope this implementation: the typed-LENGTH form, Type = Natural | Line |
-    Arc.** The kernel half is exact (`narwhal3d/extend.py`): a line
+    **Scope: Type = Natural | Line | Arc.** The kernel half is exact (`narwhal3d/extend.py`): a line
     extending a line MERGES to one longer line, and a same-radius arc extending
     an arc MERGES to one wider arc on the same circle -- exactly as Where the extension is a different kind of geometry (a tangent line off a
     free-form curve) it is JOINED as a PolyCurve segment, which is the
@@ -14434,12 +14473,8 @@ class ExtendCmd(Command):
     the kernel's other refusals: `Arc` on a non-arc end, a closed curve, and a
     non-positive length.
 
-    **The `end` is fixed at the curve's End.** the reference CAD application picks the end you clicked
-    NEAREST ("Select a curve... near the end"); with a typed length and no
-    click there is no click to resolve, so this defaults to the End. The
-    near-end (Start) selection and the boundary-object form ("Select a boundary
-    object") are OUTSTANDING -- the latter needs curve/curve intersection
-    against the boundary and is a separate task. `Type=Arc`'s `Center` / `ToPoint`
+    **The end nearest the pick is extended**, to a boundary object, by a typed length, or
+    to a picked end (dynamic, #457). `Type=Arc`'s `Center` / `ToPoint`
     sub-options are outstanding. `Join` supports ``Merge`` (default), ``Yes``
     (PolyCurve of untouched original plus extension), and ``No`` (original kept
     untouched, extension added as a new curve).
@@ -14463,16 +14498,20 @@ class ExtendCmd(Command):
     # extend ( Type=Natural  Join=Merge )"; picks accumulate, Enter ends the set; a typed 2
     # sets ExtensionLength=2 and advances. Then "Select curve to extend", which repeats with
     # ". Press Enter when done" (each picked curve is extended at the end NEAREST the pick)
-    # until Enter. Dynamic extend (Enter with no boundary) is refused by name.
+    # until Enter. Enter with no boundary enters dynamic extend: select a curve near an end,
+    # then pick the end of the extension or type a length (Issue #457).
     BOUNDARY_PROMPT = ("Select boundary objects or enter extension length. "
                        "Press Enter for dynamic extend:")
     CURVE_PROMPT = "Select curve to extend:"
+    DYNAMIC_END_PROMPT = "Pick the end of the extension or type a length:"
     steps = [(BOUNDARY_PROMPT, OBJECTS), (CURVE_PROMPT, OBJECTS)]
 
     def __init__(self):
         super().__init__()
         self._boundaries = []
         self._length = None
+        self._phase = native_extend.BOUNDARIES
+        self._dynamic_target = None  # (name, end) during dynamic end/length pick
         self._targets = []          # [(name, pick point or None)]
 
     @property
@@ -14506,49 +14545,76 @@ class ExtendCmd(Command):
             return super()._feed(text, ctx)
         if raw.lower() == "undo" and self.step_index == 1:
             return self.on_mode("Undo", ctx)
-        if self.step_index == 0:
-            if not raw:
-                if not self._boundaries:
-                    return ("Extend: dynamic extend is not implemented yet -- pick boundary "
-                            "objects or type an extension length"), False
-                self.step_index = 1
-                return None, False
+        # Rust decides what the answer means and refuses it; this only reads facts and applies.
+        n = native_extend
+        name, end = self._dynamic_target or (raw, "End")
+        geom = ctx.geom_by_name(name) if name else None
+        number = point = None
+        detail = ""
+        if raw:
             try:
-                length = parse_number(raw)
+                number = parse_number(raw)
             except ValueError:
-                length = None
-            if length is not None:
-                if not length > 0:
-                    return "Extend: the extension length must be positive", False
-                self._length = float(length)
-                self.step_index = 1
-                return None, False
-            if ctx.geom_by_name(raw) is None:
-                return f"No object named {raw!r}", False
+                if self._phase == n.DYNAMIC_END and isinstance(geom, r3.Curve):
+                    p = geom.PointAtEnd if end == "End" else geom.PointAtStart
+                    try:
+                        point = parse_point(raw, self._active_cplane(ctx), (p.X, p.Y, p.Z))
+                    except ValueError as e:
+                        detail = str(e)
+        reply, message = extend.command_step(
+            self._phase, self.opt.get("Type", "Natural"), empty=not raw, number=number,
+            point=point, geom=geom, end=end, boundaries=len(self._boundaries),
+            curves=len(self._targets))
+        if message:
+            message = message.format(name=repr(name), answer=repr(raw), detail=detail)
+        picks = getattr(self, "pick_points", None) or {}
+        if reply.action == n.ADD_BOUNDARY:
             self._boundaries.append(raw)
-            return None, False
-        if not raw:
-            if not self._targets:
-                return "Extend cancelled", True
+        elif reply.action == n.SET_LENGTH:
+            self._length = reply.length
+        elif reply.action == n.ADD_CURVE:
+            self._targets.append((raw, picks.pop(1, None)))
+        elif reply.action == n.SET_TARGET:
+            self._dynamic_target = (raw, self._nearest_end(geom, picks.pop(1, None)))
+            self.steps = [*self.steps, (self.DYNAMIC_END_PROMPT, DISTANCE)]
+        elif reply.action == n.RUN:
             self.args = [list(self._boundaries), list(self._targets)]
             self.step_index = len(self.steps)
             return self.execute(ctx)
-        if ctx.geom_by_name(raw) is None:
-            return f"No object named {raw!r}", False
-        pick = (getattr(self, "pick_points", None) or {}).get(1)
-        self._targets.append((raw, tuple(pick) if pick is not None else None))
-        if getattr(self, "pick_points", None):
-            self.pick_points.pop(1, None)
-        return None, False
+        elif reply.action == n.EXTEND:
+            self.args = [name, end, reply.length]
+            self.step_index = len(self.steps)
+            return self._extend_one(ctx, name, geom, end, reply.length), True
+        self._phase = reply.phase
+        self.step_index = (0, 1, 1, 2)[reply.phase]
+        return message, reply.action == n.FINISH
+
+    def preview_curves(self, resolve, cursor):
+        """Display-only live dynamic extension while picking the end point."""
+        if self._dynamic_target is None or cursor is None or not callable(resolve):
+            return []
+        name, end = self._dynamic_target
+        geom, style = resolve(name), self.opt.get("Type", "Natural")
+        reply, _ = extend.command_step(self._phase, style, point=cursor, geom=geom, end=end)
+        if reply.action != native_extend.EXTEND:
+            return []
+        try:
+            ext = extend.extend_curve(geom, end, reply.length, style=style, join="No")
+        except ValueError:
+            return []
+        if isinstance(ext, r3.LineCurve):
+            a, b = ext.PointAtStart, ext.PointAtEnd
+            return [[(float(a.X), float(a.Y), float(a.Z)),
+                     (float(b.X), float(b.Y), float(b.Z))]]
+        pts = bridge.sample_curve_xyz(ext, 48) if bridge is not None else None
+        return [pts] if pts and len(pts) >= 2 else []
 
     @staticmethod
     def _nearest_end(geom, pick):
         if pick is None:
             return "End"
         a, b = geom.PointAtStart, geom.PointAtEnd
-        da = math.dist((a.X, a.Y, a.Z), pick)
-        db = math.dist((b.X, b.Y, b.Z), pick)
-        return "Start" if da < db else "End"
+        return native_extend.nearest_end((a.X, a.Y, a.Z), (b.X, b.Y, b.Z), pick)
 
     def _length_to_boundary(self, ctx, geom, end, style, tol):
         """The extension length that ends `geom` exactly on the nearest boundary crossing.
@@ -16565,7 +16631,7 @@ class LengthCmd(Command):
     def _format(ctx, items):
         unit = ""
         try:
-            unit = " " + ctx.model.unit_system().lower()
+            unit = " " + _unit_label(ctx.model)
         except Exception:  # noqa: BLE001
             unit = ""
         if len(items) == 1:
@@ -16578,6 +16644,12 @@ class LengthCmd(Command):
         return f"Cumulative length = {total:.10g}{unit} for {len(items)} curves"
 
 
+def _unit_label(model):
+    """The model's unit as measurements print it; a custom unit prints its name."""
+    label = getattr(model, "unit_display_name", None)
+    return label() if callable(label) else model.unit_system().lower()
+
+
 def _report_unit(ctx, choice):
     """``(factor, plural unit name)`` from model length to the `Units` choice (Area's names)."""
     from . import units as _units
@@ -16587,7 +16659,7 @@ def _report_unit(ctx, choice):
         model_unit = None
     chosen = AreaCmd._UNIT_KEYS.get(choice)
     if chosen is None or model_unit is None:
-        return 1.0, (model_unit or "").lower()
+        return 1.0, _unit_label(ctx.model) if model_unit else ""
     custom_getter = getattr(ctx.model, "custom_unit_scale", None)
     custom_scale = custom_getter() if callable(custom_getter) else None
     return _units.scale_factor(model_unit, chosen, meters_per_custom=custom_scale), chosen.lower()
@@ -16777,7 +16849,7 @@ class DistanceCmd(Command):
         xy = _math.degrees(_math.atan2(dy, dx)) if (dx or dy) else 0.0
         elevation = _math.degrees(_math.atan2(dz, _math.hypot(dx, dy))) if d else 0.0
         try:
-            unit = " " + ctx.model.unit_system().lower()
+            unit = " " + _unit_label(ctx.model)
         except Exception:  # noqa: BLE001
             unit = ""
 
@@ -17275,7 +17347,6 @@ class DirCmd(Command):
     preselect_names = 1
     cancel_on_empty_set = True
     records_undo = True
-    _NOT_YET = ("UReverse", "VReverse", "SwapUV", "FlipU", "FlipV", "Mode", "NextMode")
     options = tuple(opts.Option(n, opts.MODE, help=h) for n, h in (
         ("Flip", "Reverses the direction (single object)."),
         ("FlipAll", "Reverses the directions on all selected objects."),
@@ -17309,18 +17380,19 @@ class DirCmd(Command):
         self._session_undo = False
         self._flipped = 0
 
-    # ---- options shown at each prompt (the help lists them per single/multi, curve/surface)
+    # ---- every decision and message is Rust's (command_core dir_plan)
+    def _plan(self, phase, text=""):
+        return native_command.dir_plan(phase, {n: self._kinds[n] for n in self._names}, text, self._flipped)
+
+    def _act(self, ctx, plan):
+        action, names, message = plan
+        if action == native_command.DIR_FLIP:
+            return self._flip(ctx, names), False
+        return message, action == native_command.DIR_DONE
+
     def _visible_options(self):
-        if self.step_index != 1 or not self._names:
-            return ()
-        surfaces = any(k == "surface" for k in self._kinds.values())
-        if len(self._names) == 1:
-            names = ("UReverse", "VReverse", "SwapUV", "Flip") if surfaces else ("Flip",)
-        else:
-            names = (("FlipAll", "NextMode", "Mode", "FlipU", "FlipV", "FlipNormal", "SwapUV")
-                     if surfaces else ("FlipAll",))
-        by_name = {o.name: o for o in self.options}
-        return tuple(by_name[n] for n in names)
+        shown = self._plan(native_command.DIR_OPTIONS)[2].split("\n") if self.step_index == 1 else ()
+        return tuple(o for n in shown for o in self.options if o.name == n)
 
     # ---- exact samples -> Rust arrows
     def _object_samples(self, ctx, name):
@@ -17408,11 +17480,8 @@ class DirCmd(Command):
         names = list(self.args[0]) if self.args else []
         lines = self._refresh(ctx, names)
         self._names = [n for n in names if n in self._samples]
-        if not self._names:
-            return "\n".join(["Dir: nothing to show a direction on"] + lines), True
-        head = (f"Dir: showing the direction of {len(self._names)} object"
-                f"{'s' if len(self._names) != 1 else ''} -- click an object to flip it")
-        return "\n".join([head] + lines), False
+        head, done = self._act(ctx, self._plan(native_command.DIR_SHOWN))
+        return "\n".join([head] + lines), done
 
     def preview_lines(self):
         """The direction arrows (display wires; read by `ui.draw_command_preview`)."""
@@ -17480,25 +17549,7 @@ class DirCmd(Command):
         return "\n".join(lines) if lines else None
 
     def on_mode(self, name, ctx):
-        if self.step_index != 1:
-            return f"Dir: select the objects first, then choose {name}", False
-        if name in self._NOT_YET:
-            return f"Dir: {name} is not implemented yet", False
-        if name == "Flip":
-            if len(self._names) != 1:
-                return "Dir: Flip applies to a single object -- use FlipAll", False
-            return self._flip(ctx, self._names), False
-        if name == "FlipNormal":
-            targets = [n for n in self._names if self._kinds.get(n) == "surface"]
-            if not targets:
-                return "Dir: FlipNormal applies to surfaces -- none are selected", False
-            return self._flip(ctx, targets), False
-        return self._flip(ctx, list(self._names)), False      # FlipAll
-
-    def _finish(self):
-        self._close_session_undo()
-        n = self._flipped
-        return f"Dir: {n} object{'s' if n != 1 else ''} flipped", True
+        return self._act(ctx, self._plan(native_command.DIR_OPTION, name))
 
     def on_cancel(self):
         self._close_session_undo()
@@ -17513,18 +17564,15 @@ class DirCmd(Command):
     def _feed(self, text, ctx):
         text = text.strip()
         if self.step_index == 1 and self.pending_option is None:
-            if not text:
-                return self._finish()
-            exact = next((o.name for o in self.options if o.name.lower() == text.lower()), None)
-            if exact is not None:      # a full option name wins over its longer siblings
-                self.mode = exact
-                return self.on_mode(exact, ctx)
-            m = self._match_visible(text) if self.options else None
-            if m is None or m.status == opts.NONE:
-                if not any(n.lower() == text.lower() for n in self._names):
-                    return f"Dir: {text} is not one of the objects showing a direction", False
-                name = next(n for n in self._names if n.lower() == text.lower())
-                return self._flip(ctx, [name]), False
+            plan = self._plan(native_command.DIR_INPUT, text)
+            if plan[0] == native_command.DIR_CHOOSE:
+                self.mode = plan[2]
+                return self.on_mode(plan[2], ctx)
+            if plan[0] == native_command.DIR_DONE:
+                self._close_session_undo()
+                return self._act(ctx, plan)
+            if self._match_visible(text).status == opts.NONE:
+                return self._act(ctx, plan)
         before = self.step_index
         out = super()._feed(text, ctx)
         if before == 0 and self.step_index == 1 and not self._names:
@@ -17532,7 +17580,7 @@ class DirCmd(Command):
         return out
 
     def execute(self, ctx):          # every step is answered in `_feed`; never reached
-        return self._finish()
+        return self._feed("", ctx)
 
 
 def _direction_samples(curve):
@@ -18885,7 +18933,7 @@ class RadiusCmd(_CurvatureRadiusCmd):
                     circle = None
             if circle is not None:
                 try:
-                    unit = " " + ctx.model.unit_system().lower()
+                    unit = " " + _unit_label(ctx.model)
                 except Exception:  # noqa: BLE001
                     unit = ""
                 r = float(circle.Radius)
@@ -21496,13 +21544,9 @@ class UnitsCmd(Command):
 
     Enter at the unit prompt keeps the current unit, allowing an
     ``AbsoluteTolerance``-only change. Enter at the scaling question accepts scaling.
-    Both settings are stored in the .3dm document and undo as one operation.
-
-    Note (#68): ``rhino3dm`` cannot write a custom unit's meters-per-unit directly
-    into the `.3dm` unit system header, so Narwhal 3D persists the scale in
-    ``Narwhal3D:CustomUnitScale`` document metadata; other applications reopening the
-    file will see ``CustomUnits`` with their own default scale. The custom unit
-    ``Name`` option is refused explicitly as not implemented yet.
+    ``Name`` names a custom unit. Every setting is stored in the .3dm document (a custom
+    unit in its own unit fields, see ``NarwhalModel.write_unit_fields``) and undoes as
+    one operation.
     """
 
     name = "Units"
@@ -21513,7 +21557,7 @@ class UnitsCmd(Command):
                     help="Tolerance in model units used when creating new geometry "
                          "that cannot be absolutely accurate."),
         opts.Option("Name", opts.VALUE, value_kind="text",
-                    help="Custom unit display name (not implemented yet; tracked in #68)."),
+                    help="Custom unit display name (with CustomUnits)."),
     )
 
     def __init__(self):
@@ -21523,6 +21567,7 @@ class UnitsCmd(Command):
         self._corrupt_custom_error = None
         self._new = None
         self._custom_scale = None
+        self._custom_name = None
         self._tolerance = None
 
     def begin(self, ctx):
@@ -21538,6 +21583,7 @@ class UnitsCmd(Command):
                     self._corrupt_custom_error = str(exc)
             self.steps[0] = (f"Model units <{self._current}>:", TEXT)
             self.opt["AbsoluteTolerance"] = model.absolute_tolerance()
+            self.opt["Name"] = model.custom_unit_name() or ""
         return super().begin(ctx)
 
     def on_option_set(self, option, value, ctx):
@@ -21547,8 +21593,14 @@ class UnitsCmd(Command):
                 return "Units: the absolute tolerance must be greater than zero", False
             self._tolerance = float(value)
         elif option.name == "Name":
-            self.opt["Name"] = ""
-            return "Units: custom unit Name is not implemented yet (tracked in #68)", False
+            from . import native_units_layer_states as native
+            kept, self.opt["Name"] = self._custom_name, self._custom_name or ""
+            try:
+                self._custom_name = native.plan_custom_unit_name(
+                    value, None, self._new in (None, "CustomUnits"), False) or kept
+            except ValueError as exc:
+                return f"Units: {exc}", False
+            self.opt["Name"] = self._custom_name
         return None
 
     def _enter_default(self, ctx):
@@ -21580,6 +21632,8 @@ class UnitsCmd(Command):
         if self._new is None:
             try:
                 new = units.parse_unit(self.args[0])
+                if self._custom_name is not None and new != "CustomUnits":
+                    raise ValueError("custom unit Name is only valid with CustomUnits")
             except ValueError as e:
                 self.args.pop()
                 self.step_index = 0
@@ -21655,7 +21709,8 @@ class UnitsCmd(Command):
             self._new == "CustomUnits"
             and (corrupt_err is not None or self._custom_scale != old_custom)
         )
-        if not unit_changed and self._tolerance is None:
+        renamed = self._custom_name not in (None, model.custom_unit_name())
+        if not unit_changed and not renamed and self._tolerance is None:
             if self._new == "CustomUnits":
                 return (
                     f"Model Units = {self._new} ({_num(self._custom_scale)} m/unit) "
@@ -21667,7 +21722,8 @@ class UnitsCmd(Command):
         try:
             if self._new == "CustomUnits":
                 factor = model.set_unit_system(
-                    self._new, scale=scale, meters_per_custom=self._custom_scale
+                    self._new, scale=scale, meters_per_custom=self._custom_scale,
+                    custom_name=self._custom_name,
                 )
             else:
                 factor = model.set_unit_system(self._new, scale=scale)
@@ -21680,7 +21736,7 @@ class UnitsCmd(Command):
             if callable(rebuild):
                 rebuild()
         unit_label = (
-            f"{self._new} ({_num(self._custom_scale)} m/unit)"
+            f"{model.custom_unit_name() or self._new} ({_num(self._custom_scale)} m/unit)"
             if self._new == "CustomUnits"
             else self._new
         )
@@ -21693,13 +21749,6 @@ class UnitsCmd(Command):
                 msg += f" (model NOT scaled -- {corrupt_err})"
             else:
                 msg += " (model NOT scaled -- the numbers are unchanged)"
-        if self._new == "CustomUnits":
-            msg += (
-                " [custom scale stored in Narwhal3D:CustomUnitScale metadata; "
-                "rhino3dm cannot write custom meters-per-unit to the .3dm unit "
-                "header, so other applications will see CustomUnits with their "
-                "own default scale; tracked in #68]"
-            )
         return msg, True
 
 

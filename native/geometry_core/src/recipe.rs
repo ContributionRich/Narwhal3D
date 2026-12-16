@@ -75,6 +75,8 @@ const REVERSE_REFUSAL_UNSUPPORTED_TOPOLOGY: u32 = 5;
 extern "C" {
     fn narwhal_occt_adapter_replay_new() -> *mut c_void;
     fn narwhal_occt_adapter_replay_free(context: *mut c_void);
+    fn narwhal_occt_adapter_replay_set_beside_others(context: *mut c_void);
+    fn narwhal_occt_adapter_replay_deferred(context: *const c_void) -> i32;
     fn narwhal_occt_adapter_replay_primitive(
         context: *mut c_void,
         kind: u32,
@@ -941,6 +943,16 @@ pub(crate) fn eval(replay: &Replay, value: &Value, depth: usize) -> Result<(), R
 
 /// Replay one recipe tree to exact BinTools bytes (no triangulation).
 pub fn replay_recipe(json: &[u8], flags: u32) -> Result<Vec<u8>, Refusal> {
+    replay(json, flags, false)
+}
+
+/// The same replay for one thread of a batch. A step that would reach an OCCT operation
+/// with process-wide state stops with `recipe_batch::ERROR_DEFERRED` instead of running it.
+pub(crate) fn replay_recipe_beside_others(json: &[u8]) -> Result<Vec<u8>, Refusal> {
+    replay(json, 0, true)
+}
+
+fn replay(json: &[u8], flags: u32, beside_others: bool) -> Result<Vec<u8>, Refusal> {
     if flags & !(REPLAY_FLAG_SUPERVISED | REPLAY_FLAG_IN_WORKER) != 0 {
         return Err(refuse(format!("unknown native replay flags {flags:#x}")));
     }
@@ -956,7 +968,19 @@ pub fn replay_recipe(json: &[u8], flags: u32) -> Result<Vec<u8>, Refusal> {
         // Already inside the worker: no cap crosses a transport boundary.
         replay.2.set(1);
     }
-    eval(&replay, &value, 0)?;
+    if beside_others {
+        unsafe { narwhal_occt_adapter_replay_set_beside_others(replay.0) };
+    }
+    let built = eval(&replay, &value, 0);
+    if unsafe { narwhal_occt_adapter_replay_deferred(replay.0) } != 0 {
+        return Err(Refusal {
+            code: crate::recipe_batch::ERROR_DEFERRED,
+            detail:
+                "merging these faces may approximate a closed surface, which must run on its own"
+                    .into(),
+        });
+    }
+    built?;
     let mut required = 0usize;
     let status =
         unsafe { narwhal_occt_adapter_replay_finish(replay.0, ptr::null_mut(), 0, &mut required) };
@@ -989,6 +1013,12 @@ pub fn replay_recipe(json: &[u8], flags: u32) -> Result<Vec<u8>, Refusal> {
 /// (exact input JSON, its replay outcome)
 type CachedReplay = (Vec<u8>, Result<Vec<u8>, Refusal>);
 static LAST: Mutex<Option<CachedReplay>> = Mutex::new(None);
+
+/// Hold off every single replay while a batch runs.
+pub(crate) fn exclusive() -> impl Drop {
+    LAST.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
 
 /// The caller is a memory/time-supervised worker (Cap closure may run).
 pub const REPLAY_FLAG_SUPERVISED: u32 = 1;
