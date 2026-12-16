@@ -69,6 +69,8 @@ class ChangeDegreeHost(unittest.TestCase):
         ctx = commands.NarwhalContext(model.NarwhalModel())
         ctx.model.add_object(proxy, "Curve", 0)
         ctx.rebuild_display()
+        # As in the app: any table change captures the open record first.
+        ctx.model.before_change = lambda: ctx.undo.recording and ctx.note_change()
         return ctx
 
     def change(self, ctx, degree):
