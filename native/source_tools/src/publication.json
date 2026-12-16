@@ -900,6 +900,7 @@
       "native/ui_core/tests/ui_popup_paint_workspace_snapshot.rs",
       "native/ui_core/tests/data/curve_pass_golden.json",
       "native/ui_core/tests/data/curve_pass_golden.provenance.json",
+      "native/ui_core/src/question_dialog.rs",
       "native/ui_core/src/rebuild_popup.rs",
       "native/ui_core/src/rebuild_popup_ffi.rs",
       "native/ui_core/src/rebuild_popup_tests.rs",

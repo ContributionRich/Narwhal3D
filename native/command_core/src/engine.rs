@@ -392,8 +392,8 @@ impl CommandId {
             // "Radius <r>", "End of cylinder <5.000>"; radius and height each take a picked
             // location or typed number; Diameter/Circumference/Area link to the circle-size
             // spec where Area is the base circle's area (r = sqrt(A/pi)), not total surface
-            // area. Construction modes and Circumference/Area stay on the host compatibility
-            // path (`Unsupported`).
+            // area. Every size mode is native (#222); construction modes stay on the host
+            // compatibility path (`Unsupported`).
             Self::Cylinder => cylinder_descriptor(false),
             Self::Ellipse => ellipse::descriptor(),
             // MEASURED: commands.py RectangleCmd (#320). Dynamic steps/modes are owned by
@@ -1019,8 +1019,9 @@ pub struct Session {
     /// Cylinder (#488): per-session sticky `(radius, height)` defaults supplied by the host
     /// (first-use defaults `(1.0, 5.0)`, MEASURED research_all_13 #035 / research_preview_14 P03).
     cylinder_sticky: (f64, f64),
-    /// Cylinder (#488): true while `Diameter` size mode is active at the size step.
-    cylinder_diameter: bool,
+    /// Cylinder (#488, #222): the size step's mode (Radius, Diameter, Circumference or Area);
+    /// MEASURED `SizeStepMixin`: the typed value converts with `radius_from`.
+    cylinder_size: CircleSizeMode,
     /// Active `Arc` native construction flow (#322).
     arc_flow: crate::arc::ArcFlow,
     /// Active construction mode for `Ellipse` (#323).
@@ -1127,7 +1128,7 @@ impl Session {
             box_length: None,
             box_width: None,
             cylinder_sticky: (1.0, 5.0),
-            cylinder_diameter: false,
+            cylinder_size: CircleSizeMode::Radius,
             arc_flow: crate::arc::ArcFlow::Center,
             ellipse_mode: ellipse::Mode::Default,
             rectangle: match command {
@@ -1645,9 +1646,15 @@ impl Session {
             return None;
         }
         match self.protocol.step_index {
-            1 if !self.cylinder_diameter => {
-                Some(format!("Radius <{:.3}>:", self.cylinder_sticky.0))
-            }
+            1 => match self.cylinder_size {
+                CircleSizeMode::Radius => Some(format!("Radius <{:.3}>:", self.cylinder_sticky.0)),
+                // MEASURED `SizeStepMixin._apply_size_mode`: the size step reads
+                // "Circumference:" / "Area:" (no sticky radius default in those modes).
+                CircleSizeMode::Circumference | CircleSizeMode::Area => {
+                    Some(self.cylinder_size.step_label().to_owned())
+                }
+                CircleSizeMode::Diameter => None,
+            },
             2 => Some(format!("End of cylinder <{:.3}>:", self.cylinder_sticky.1)),
             _ => None,
         }
@@ -2473,11 +2480,7 @@ impl Session {
         if typed <= 0.0 || height <= 0.0 {
             return Err("Radius and height must be positive".into());
         }
-        let radius = if self.cylinder_diameter {
-            typed / 2.0
-        } else {
-            typed
-        };
+        let radius = self.cylinder_size.radius_from(typed);
         let finite = |v: &[f64; 3]| v.iter().all(|c| c.is_finite());
         if !radius.is_finite()
             || !height.is_finite()
@@ -2699,39 +2702,36 @@ impl Session {
                         };
                         return Ok(next.after(request, step));
                     }
-                    // MEASURED `SizeStepMixin.on_mode` for Cylinder: `Diameter` toggles the
-                    // size step to diameter (swapping the option to `Radius` so it toggles back).
-                    if self.command == Some(CommandId::Cylinder)
-                        && !self.cylinder_diameter
-                        && option == "Diameter"
-                    {
-                        next.cylinder_diameter = true;
-                        next.protocol.set_descriptor(cylinder_descriptor(true));
-                        let step = Step {
-                            message: Some(
-                                "Cylinder: size mode is now diameter -- type a diameter value at the next prompt."
-                                    .into(),
-                            ),
-                            next: Next::Continue,
-                            clear_selection: false,
+                    // MEASURED `SizeStepMixin.on_mode` for Cylinder: `Diameter`, `Radius`,
+                    // `Circumference` and `Area` set the size mode; the option list offers
+                    // `Radius` in place of `Diameter` only while the mode is diameter.
+                    if self.command == Some(CommandId::Cylinder) {
+                        let size = match option {
+                            "Radius" if self.cylinder_size == CircleSizeMode::Diameter => {
+                                Some(CircleSizeMode::Radius)
+                            }
+                            "Diameter" if self.cylinder_size != CircleSizeMode::Diameter => {
+                                Some(CircleSizeMode::Diameter)
+                            }
+                            "Circumference" => Some(CircleSizeMode::Circumference),
+                            "Area" => Some(CircleSizeMode::Area),
+                            _ => None,
                         };
-                        return Ok(next.after(request, step));
-                    }
-                    if self.command == Some(CommandId::Cylinder)
-                        && self.cylinder_diameter
-                        && option == "Radius"
-                    {
-                        next.cylinder_diameter = false;
-                        next.protocol.set_descriptor(cylinder_descriptor(false));
-                        let step = Step {
-                            message: Some(
-                                "Cylinder: size mode is now radius -- type a radius value at the next prompt."
-                                    .into(),
-                            ),
-                            next: Next::Continue,
-                            clear_selection: false,
-                        };
-                        return Ok(next.after(request, step));
+                        if let Some(size) = size {
+                            next.cylinder_size = size;
+                            next.protocol.set_descriptor(cylinder_descriptor(
+                                size == CircleSizeMode::Diameter,
+                            ));
+                            let m = size.as_str();
+                            let step = Step {
+                                message: Some(format!(
+                                    "Cylinder: size mode is now {m} -- type a {m} value at the next prompt."
+                                )),
+                                next: Next::Continue,
+                                clear_selection: false,
+                            };
+                            return Ok(next.after(request, step));
+                        }
                     }
                 }
             }
@@ -2770,7 +2770,7 @@ impl Session {
         // MEASURED (research_all_13 #035, research_preview_14 P03): Enter at the
         // default Radius step (not Diameter) or the End step accepts the sticky value.
         if self.command == Some(CommandId::Cylinder) && blank {
-            if self.protocol.step_index == 1 && !self.cylinder_diameter {
+            if self.protocol.step_index == 1 && self.cylinder_size == CircleSizeMode::Radius {
                 let step = next
                     .protocol
                     .advance_arg(Arg::Number(next.cylinder_sticky.0));
@@ -3861,18 +3861,11 @@ impl LineMode {
 /// and Vertical run natively (#220).
 pub const CIRCLE_HOST_OPTIONS: [&str; 4] = ["Deformable", "AroundCurve", "FitPoints", "Tangent"];
 
-/// MEASURED `CylinderCmd`: the construction modes and non-diameter size modes that stay
-/// on the host compatibility path (`Unsupported`, nothing changed). `Diameter`/`Radius`
-/// are native; `Tangent` and `ProjectOsnap` keep refusing by name natively.
-pub const CYLINDER_HOST_OPTIONS: [&str; 7] = [
-    "Circumference",
-    "Area",
-    "Vertical",
-    "AroundCurve",
-    "2Point",
-    "3Point",
-    "FitPoints",
-];
+/// MEASURED `CylinderCmd`: the construction modes that stay on the host compatibility path
+/// (`Unsupported`, nothing changed). The size modes (`Diameter`/`Radius`/`Circumference`/
+/// `Area`) are native; `Tangent` and `ProjectOsnap` keep refusing by name natively.
+pub const CYLINDER_HOST_OPTIONS: [&str; 5] =
+    ["Vertical", "AroundCurve", "2Point", "3Point", "FitPoints"];
 
 enum LineEnd {
     Line([f64; 3], [f64; 3]),
