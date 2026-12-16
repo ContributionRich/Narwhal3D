@@ -22,6 +22,9 @@ fn run() -> Result<(), String> {
     if args.first().map(String::as_str) == Some("gate-run") {
         std::process::exit(gate_runner::main(&args[1..]));
     }
+    if args.first().map(String::as_str) == Some("ui-gate") {
+        std::process::exit(ui_gate::main(&args[1..]));
+    }
     if args.first().map(String::as_str) == Some("app-gate") {
         if let Err(e) = app_gate::run_cli(&args[1..]) {
             eprintln!("APPLICATION CORE GATE FAILED: {e}");

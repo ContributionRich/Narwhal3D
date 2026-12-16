@@ -1370,6 +1370,9 @@ application.narwhal_recent_files_abi.restype = ctypes.c_uint32
 if application.narwhal_recent_files_abi() != 1:
     raise SystemExit("application-core recent files ABI mismatch")
 getattr(application, "narwhal_recent_files_json")
+if application.narwhal_admission_abi() != 1:
+    raise SystemExit("application-core admission ABI mismatch")
+getattr(application, "narwhal_admission_json")
 application.nc_abi_version.argtypes = []
 application.nc_abi_version.restype = ctypes.c_uint32
 if application.nc_abi_version() != 1:
@@ -1382,7 +1385,8 @@ for symbol in ("nc_session_count", "nc_session_create", "nc_session_destroy",
                "nc_catalog_configure", "nc_catalog_count", "nc_catalog_entry",
                "nc_catalog_resolve", "nc_catalog_alias",
                "nc_controller_begin", "nc_controller_report",
-               "nc_selection_compute", "nc_selection_report", "nc_mode_plan", "nc_planarsrf_plan"):
+               "nc_selection_compute", "nc_selection_report", "nc_mode_plan", "nc_planarsrf_plan",
+               "nc_dir_plan"):
     getattr(application, symbol)
 if (native / "narwhal_application_core.dll").read_bytes() != (app / "runtime/windows-x86_64/bin/narwhal_application_core.dll").read_bytes():
     raise SystemExit("application-core runtime/adjacent copies differ")

@@ -19,9 +19,6 @@ _STATUS_UNAVAILABLE = 2
 _STATUS_ERROR = 3
 _DIALOG_OPEN = 1
 _DIALOG_SAVE = 2
-_CHOICE_YES = 1
-_CHOICE_NO = 2
-_CHOICE_CANCEL = 3
 _MAX_OUTPUT = 512 * 1024
 _ENV = "NARWHAL_PLATFORM_CORE"
 _ByteP = ctypes.POINTER(ctypes.c_uint8)
@@ -54,31 +51,15 @@ class _DialogResult(ctypes.Structure):
                 ("written_length", ctypes.c_size_t), ("retry_token", ctypes.c_uint64)]
 
 
-class _MessageRequest(ctypes.Structure):
-    _fields_ = [("struct_size", ctypes.c_uint32), ("abi_version", ctypes.c_uint32),
-                ("reserved0", ctypes.c_uint32), ("reserved1", ctypes.c_uint32),
-                ("owner_window", ctypes.c_size_t), ("title", _Utf8Slice),
-                ("message", _Utf8Slice)]
-
-
-class _MessageResult(ctypes.Structure):
-    _fields_ = [("struct_size", ctypes.c_uint32), ("abi_version", ctypes.c_uint32),
-                ("status", ctypes.c_int32), ("choice", ctypes.c_uint32),
-                ("error_code", ctypes.c_uint32), ("system_error", ctypes.c_uint32)]
-
-
 class _Binding:
     def __init__(self, library):
         self.library = library
         self.file = library.narwhal_platform_file_dialog_v1
         self.discard = library.narwhal_platform_dialog_result_discard_v1
-        self.message = library.narwhal_platform_message_box_v1
         self.file.argtypes = [ctypes.POINTER(_FileRequest), ctypes.POINTER(_DialogResult)]
         self.file.restype = ctypes.c_int32
         self.discard.argtypes = [ctypes.c_uint64]
         self.discard.restype = ctypes.c_int32
-        self.message.argtypes = [ctypes.POINTER(_MessageRequest), ctypes.POINTER(_MessageResult)]
-        self.message.restype = ctypes.c_int32
         # Font lookup (fc-match replacement); absent from libraries older than it.
         self.font = getattr(library, "narwhal_platform_font_path_v1", None)
         if self.font is not None:
@@ -208,34 +189,6 @@ def open_file(title, start, filters):
 
 def save_file(title, start, filters):
     return _file_dialog(_DIALOG_SAVE, title, start, filters)
-
-
-def ask_yes_no_cancel(title, message):
-    binding = _load()
-    if binding is None:
-        return UNAVAILABLE, None
-    try:
-        title_buf, title_slice = _utf8(title)
-        message_buf, message_slice = _utf8(message)
-        request = _MessageRequest(ctypes.sizeof(_MessageRequest), ABI_VERSION, 0, 0, 0,
-                                  title_slice, message_slice)
-        result = _MessageResult(ctypes.sizeof(_MessageResult), ABI_VERSION,
-                                _STATUS_ERROR, 0, 0, 0)
-        returned = int(binding.message(ctypes.byref(request), ctypes.byref(result)))
-        if (returned != result.status or result.struct_size != ctypes.sizeof(_MessageResult)
-                or result.abi_version != ABI_VERSION):
-            return ERROR, None
-        if result.status == _STATUS_CANCEL and result.choice == _CHOICE_CANCEL:
-            return CANCEL, None
-        if result.status == _STATUS_UNAVAILABLE:
-            return UNAVAILABLE, None
-        if result.status == _STATUS_OK and result.choice in (_CHOICE_YES, _CHOICE_NO):
-            return OK, "yes" if result.choice == _CHOICE_YES else "no"
-        return ERROR, None
-    except (TypeError, ValueError, OverflowError, UnicodeError, ctypes.ArgumentError):
-        return ERROR, None
-    except Exception:
-        return ERROR, None
 
 
 def _reset_for_tests(cdll_factory=None):

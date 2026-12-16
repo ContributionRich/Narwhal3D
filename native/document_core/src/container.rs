@@ -183,16 +183,7 @@ where
 
     write_header(&mut temporary, entry_count, table_size, payload_size)?;
     for item in &entries {
-        let path_length = u32::try_from(item.entry.path.len())
-            .map_err(|_| CoreError::new("path length cannot be represented by the format"))?;
-        temporary
-            .write_all(&path_length.to_le_bytes())
-            .map_err(|error| CoreError::io("write temporary container", &temporary_path, error))?;
-        temporary
-            .write_all(item.entry.path.as_bytes())
-            .and_then(|()| temporary.write_all(&item.entry.offset.to_le_bytes()))
-            .and_then(|()| temporary.write_all(&item.entry.size.to_le_bytes()))
-            .and_then(|()| temporary.write_all(&item.entry.digest))
+        write_entry(&mut temporary, &item.entry)
             .map_err(|error| CoreError::io("write temporary container", &temporary_path, error))?;
     }
 
@@ -352,6 +343,79 @@ pub fn locate_member(file: &mut File, name: &str) -> Result<Option<(u64, u64)>> 
         }
     }
     Ok(None)
+}
+
+/// Copy a container to the empty file `output` with the member `name` replaced by what
+/// `rewrite(source, offset, size, output)` writes; returns the new container's length.
+/// The source is fully validated first and every copied member is checked again against
+/// its checksum, so the result is as trustworthy as `pack`'s.
+pub(crate) fn copy_with_member<F>(
+    source_file: &Path,
+    output: &mut File,
+    name: &str,
+    rewrite: F,
+) -> Result<u64>
+where
+    F: FnOnce(&mut File, u64, u64, &mut File) -> std::result::Result<u64, String>,
+{
+    let ValidatedContainer {
+        file: mut source,
+        mut entries,
+    } = validate_container(source_file)?;
+    let failed = |error| CoreError::io("write container copy", source_file, error);
+    let index = entries
+        .iter()
+        .position(|entry| entry.path == name)
+        .ok_or_else(|| CoreError::new(format!("project has no {name} member")))?;
+    // Validated containers are contiguous: the payload starts at the first member.
+    let payload_start = entries[0].offset;
+    let table_size = payload_start - HEADER_SIZE;
+    let replaced_at = entries[index].offset;
+    output.seek(SeekFrom::Start(replaced_at)).map_err(failed)?;
+    let size =
+        rewrite(&mut source, replaced_at, entries[index].size, output).map_err(CoreError::new)?;
+    if size > MAX_MEMBER_SIZE {
+        return Err(CoreError::new(format!("member '{name}' exceeds 512 MiB")));
+    }
+    output.seek(SeekFrom::Start(replaced_at)).map_err(failed)?;
+    let digest = digest_reader(output, size).map_err(failed)?;
+
+    let mut next_offset = payload_start;
+    for (position, entry) in entries.iter_mut().enumerate() {
+        let original = entry.offset;
+        entry.offset = next_offset;
+        if position == index {
+            (entry.size, entry.digest) = (size, digest);
+        } else {
+            source.seek(SeekFrom::Start(original)).map_err(failed)?;
+            output.seek(SeekFrom::Start(next_offset)).map_err(failed)?;
+            if copy_exact_and_hash(&mut source, output, entry.size).map_err(failed)? != entry.digest
+            {
+                return Err(source_changed(source_file));
+            }
+        }
+        next_offset = checked_add(next_offset, entry.size, "container size")?;
+    }
+    if next_offset > MAX_CONTAINER_SIZE {
+        return Err(CoreError::new("container exceeds 4 GiB"));
+    }
+    output.seek(SeekFrom::Start(0)).map_err(failed)?;
+    let entry_count = u32::try_from(entries.len())
+        .map_err(|_| CoreError::new("entry count cannot be represented by the format"))?;
+    write_header(output, entry_count, table_size, next_offset - payload_start)?;
+    for entry in &entries {
+        write_entry(output, entry).map_err(failed)?;
+    }
+    Ok(next_offset)
+}
+
+fn write_entry(output: &mut File, entry: &Entry) -> io::Result<()> {
+    // Paths are at most MAX_PATH_FIELD_SIZE bytes: validated on every way in.
+    output.write_all(&(entry.path.len() as u32).to_le_bytes())?;
+    output.write_all(entry.path.as_bytes())?;
+    output.write_all(&entry.offset.to_le_bytes())?;
+    output.write_all(&entry.size.to_le_bytes())?;
+    output.write_all(&entry.digest)
 }
 
 pub fn inspect(source_file: &Path, output: &mut dyn Write) -> Result<()> {

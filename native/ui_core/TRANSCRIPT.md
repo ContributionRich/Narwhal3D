@@ -162,24 +162,24 @@ TMPDIR=/var/tmp/nwp systemd-run --user --scope --quiet -p MemoryMax=1G -p Memory
 ```
 
 Set `NARWHAL_UI_CORE_LIBRARY` to that target's release library for these scripts:
-- `python3 -B spike/test_ui_transcript_model.py` (also run with Blender's python3.13;
-  standalone ring/search/clear contracts are also pinned in `native/ui_core/src/transcript_tests.rs`).
-- `spike/test_ui_transcript_consumers.py`, `test_ui_transcript_benchmark.py`:
-  Blender python3.13, `PYTHONPATH=vendor/occt`, OMP/OPENBLAS_NUM_THREADS=1.
+- `python3 -B spike/test_ui_transcript_model.py` (also run with Blender's python3.13): the
+  `native_transcript.py` / `command_transcript.py` adapters over the real library.
 - `python3 -B spike/test_ui_transcript_mutations.py`: owns compiler lock, external
   copied sources, assertion-only kills and restored controls. Never nest an outer lock.
-- `spike/test_ui_transcript_stress.py`: seed70717,200 owners/6,000 mixed steps.
+  `--python-only` runs the 15 adapter mutations without a compiler.
+- `cargo test --manifest-path native/ui_core/Cargo.toml --lib transcript_`: Rust ABI, model,
+  ring/search/clear contracts, Unicode 15.1/16 full-domain and seeded stress suites.
+- `spike/test_ui_transcript_consumers.py`: Blender python3.13, `PYTHONPATH=vendor/occt`,
+  OMP/OPENBLAS_NUM_THREADS=1.
+- `scripts/source_tools.sh ui-gate`: Rust UI-core source gate and receipt/ABI verifier.
 - `python3 -B spike/test_ui_transcript_gui.py --launch`: unchanged safe launcher,
   private profile/document, bwrap, no network, own app window, actual event_simulate,
   both GUI/build locks and2GiB/no-swap cap with4GiB desktop reserve. No VM interaction.
 - Existing editor/popup/caller controls remain unmodified and run on this artifact.
 
-`test_ui_transcript_unicode.py --generate` regenerates both tables using the existing
-`native/ui_core/transcript_unicode.py` and actual15.1/16 interpreters;
-`--check` compares regenerated data without writing. Format only transcript.rs after
-generation. No Cargo dependency/lockfile change. Standalone native allocation probe
-compiles the same transcript sources with an instrumented allocator; it is not an
-installed feature or a claim that Python and native heap metrics are interchangeable.
+`native/ui_core/transcript_unicode.py` provides the Unicode 15.1/16 table generator for
+`transcript.rs`; format only `transcript.rs` after regeneration. No Cargo dependency or
+lockfile change is required.
 
 ## Measured status and limitations
 

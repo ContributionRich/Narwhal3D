@@ -708,6 +708,55 @@ def replay_recipe(recipe_json, *, supervised=False, in_worker=False):
             return MoveResult("error", detail=f"native recipe replay transport failed: {exc}")
 
 
+#: The batch did not run this recipe; replay it on its own.
+STATUS_REPLAY_DEFERRED = -11
+
+
+def replay_recipes(recipes, threads, keep_bytes):
+    """Replay independent recipes (JSON text) on up to `threads` native threads.
+
+    One MoveResult per recipe, in order: the bytes `replay_recipe` returns for it, or why it
+    has none (`STATUS_REPLAY_DEFERRED`: not run here, for the whole list when the library has
+    no batch). Which recipes may run beside each other is decided natively. Transport only.
+    """
+    recipes = [recipe.encode("utf-8") for recipe in recipes]
+    deferred = MoveResult("refused", status=STATUS_REPLAY_DEFERRED, detail="not replayed in a batch")
+    with _lock:
+        library = _load_locked().library if recipe_replay_available() else None
+        start = getattr(library, "narwhal_geometry_core_recipe_replay_batch_v1", None)
+        if start is None or not recipes:
+            return [deferred] * len(recipes)
+        item = library.narwhal_geometry_core_recipe_replay_batch_item_v1
+        free = library.narwhal_geometry_core_recipe_replay_batch_free_v1
+        start.argtypes = [ctypes.POINTER(ctypes.c_char_p), ctypes.POINTER(ctypes.c_size_t),
+                          ctypes.c_size_t, ctypes.c_uint32, ctypes.c_size_t]
+        start.restype = ctypes.c_void_p
+        item.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p, ctypes.c_size_t,
+                         ctypes.c_char_p, ctypes.c_size_t]
+        item.restype = ctypes.c_int64
+        free.argtypes, free.restype = [ctypes.c_void_p], None
+        count = len(recipes)
+        batch = start((ctypes.c_char_p * count)(*recipes),
+                      (ctypes.c_size_t * count)(*map(len, recipes)), count, threads, keep_bytes)
+        if not batch:
+            return [deferred] * count
+        try:
+            results, detail = [], ctypes.create_string_buffer(1024)
+            for index in range(count):
+                size = int(item(batch, index, None, 0, detail, len(detail)))
+                if size > 0:
+                    output = (ctypes.c_ubyte * size)()
+                    size = int(item(batch, index, output, size, detail, len(detail)))
+                results.append(
+                    MoveResult("ok", data=bytes(output), status=0) if size > 0 else
+                    MoveResult("refused" if size in (STATUS_RECIPE_REFUSED, STATUS_REPLAY_DEFERRED)
+                               else "error", status=size,
+                               detail=detail.value.decode("utf-8", "replace")))
+            return results
+        finally:
+            free(batch)
+
+
 def resolve_edge_targets_available():
     with _lock:
         binding = _load_locked()

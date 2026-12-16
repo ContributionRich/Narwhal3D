@@ -18,6 +18,7 @@ pub mod height_field;
 pub mod join;
 pub mod preparation;
 pub mod recipe;
+pub mod recipe_batch;
 pub mod recipe_bevels;
 pub mod recipe_composite;
 pub mod recipe_profiles;

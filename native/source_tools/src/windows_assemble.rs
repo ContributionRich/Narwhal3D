@@ -457,7 +457,10 @@ fn mod_declaration(line: &str) -> Option<&str> {
 /// (`mod x;`, `#[path]`). An undeclared stray `.rs` never changes it; an unresolvable
 /// declared module is an error.
 pub fn compact_closure(source_root: &Path) -> R<Vec<String>> {
-    let mut paths: Vec<String> = OBSERVER_COMPACT_SOURCES.iter().map(|s| s.to_string()).collect();
+    let mut paths: Vec<String> = OBSERVER_COMPACT_SOURCES
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
     for crate_ in ["application_core", "command_core", "pure_core"] {
         let mut seen = std::collections::BTreeSet::new();
         let mut pending = vec![source_root.join("native").join(crate_).join("src/lib.rs")];
@@ -494,11 +497,18 @@ pub fn compact_closure(source_root: &Path) -> R<Vec<String>> {
                         None => {
                             let flat = base.join(format!("{module}.rs"));
                             let nested = base.join(module).join("mod.rs");
-                            if !flat.is_file() && nested.is_file() { nested } else { flat }
+                            if !flat.is_file() && nested.is_file() {
+                                nested
+                            } else {
+                                flat
+                            }
                         }
                     };
                     if !child.is_file() {
-                        return Err(format!("undeclared compact module file: {}", child.display()));
+                        return Err(format!(
+                            "undeclared compact module file: {}",
+                            child.display()
+                        ));
                     }
                     pending.push(child);
                 }
@@ -506,7 +516,10 @@ pub fn compact_closure(source_root: &Path) -> R<Vec<String>> {
             }
         }
         paths.extend(seen.into_iter().map(|p| {
-            p.strip_prefix(source_root).unwrap_or(&p).to_string_lossy().into_owned()
+            p.strip_prefix(source_root)
+                .unwrap_or(&p)
+                .to_string_lossy()
+                .into_owned()
         }));
     }
     Ok(paths)
@@ -697,8 +710,8 @@ pub fn verify_compact_package(app_root: &Path, core: &Path) -> R<()> {
     let receipt = directory.join("build.json");
     let library = directory.join(observer_library("linux-x86_64"));
     let refuse = || "package-qualified compact observer/core pair required".to_string();
-    let record: Value = serde_json::from_slice(&fs::read(&receipt).map_err(|_| refuse())?)
-        .map_err(|_| refuse())?;
+    let record: Value =
+        serde_json::from_slice(&fs::read(&receipt).map_err(|_| refuse())?).map_err(|_| refuse())?;
     let (proof, package) = (&record["compact"], &record["compact_package"]);
     let Some(sources) = proof["sources"].as_object() else {
         return Err(refuse());
@@ -712,19 +725,25 @@ pub fn verify_compact_package(app_root: &Path, core: &Path) -> R<()> {
     let shipped = sources
         .iter()
         .filter(|(path, _)| path.starts_with("narwhal3d/"))
-        .all(|(path, digest)| {
-            sha256_file(&app_root.join(path)).ok().as_deref() == digest.as_str()
-        });
+        .all(|(path, digest)| sha256_file(&app_root.join(path)).ok().as_deref() == digest.as_str());
     if proof["version"] != json!(1)
         || proof["resource_contract"] != json!("explicit-opt-in-cooperative-sdk-v1")
         || proof["observer_sha256"] != observer
         || proof["core_sha256"] != core_sha
-        || keys != ["core_sha256", "observer_sha256", "sources_sha256", "version"]
+        || keys
+            != [
+                "core_sha256",
+                "observer_sha256",
+                "sources_sha256",
+                "version",
+            ]
         || package["version"] != json!(1)
         || package["observer_sha256"] != observer
         || package["core_sha256"] != core_sha
         || package["sources_sha256"] != json!(compact_sources_digest(sources)?)
-        || !OBSERVER_COMPACT_SOURCES.iter().all(|p| sources.contains_key(*p))
+        || !OBSERVER_COMPACT_SOURCES
+            .iter()
+            .all(|p| sources.contains_key(*p))
         || !shipped
     {
         return Err(refuse());

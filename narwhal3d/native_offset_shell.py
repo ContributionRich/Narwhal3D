@@ -102,6 +102,17 @@ def _binding():
             ]
             fn_se.restype = ctypes.c_int32
 
+            fn_od = lib.narwhal_pure_core_offset_srf_distances_v1
+            fn_od.argtypes = [
+                ctypes.c_double,
+                ctypes.c_uint8,
+                ctypes.c_double,
+                _F64P,
+                ctypes.c_size_t,
+                _SIZEP,
+            ]
+            fn_od.restype = ctypes.c_int32
+
             fn_op = lib.narwhal_pure_core_plan_offset_polysurface_v1
             fn_op.argtypes = [
                 ctypes.c_double,
@@ -118,7 +129,7 @@ def _binding():
             raise NativeOffsetShellError(
                 f"required OffsetSrf/Shell native library missing or stale: {path}: {exc}"
             ) from exc
-        fns = (fn_tp, fn_th, fn_se, fn_op)
+        fns = (fn_tp, fn_th, fn_se, fn_od, fn_op)
         _cache = (signature, fns, lib)
         return fns
 
@@ -168,7 +179,7 @@ def through_point_distance(point, foot, normal, tolerance=0.0):
     except (TypeError, ValueError) as exc:
         raise ValueError("tolerance must be a finite non-negative number") from exc
 
-    fn_tp, _, _, _ = _binding()
+    fn_tp, _, _, _, _ = _binding()
     out_dist = ctypes.c_double(_SENTINEL_F64)
     try:
         code = fn_tp(pt_arr, ft_arr, nm_arr, tol, ctypes.byref(out_dist))
@@ -209,7 +220,7 @@ def validate_shell_thickness(thickness, tolerance=0.0):
     except (TypeError, ValueError) as exc:
         raise ValueError("tolerance must be a finite non-negative number") from exc
 
-    _, fn_th, _, _ = _binding()
+    _, fn_th, _, _, _ = _binding()
     out_t = ctypes.c_double(_SENTINEL_F64)
     try:
         code = fn_th(t, tol, ctypes.byref(out_t))
@@ -277,7 +288,7 @@ def validate_shell_edit(recipe, new_thickness):
         except (TypeError, ValueError):
             new_t = float("nan")
 
-    _, _, fn_se, _ = _binding()
+    _, _, fn_se, _, _ = _binding()
     _in_owner, in_ptr = _pack_i64(raw_remove)
     capacity = len(raw_remove)
     out_buf, out_ptr = _alloc_u32(capacity)
@@ -336,6 +347,50 @@ def validate_shell_edit(recipe, new_thickness):
     _native_calls += 1
     return faces, val
 
+def offset_srf_distances(distance, both_sides=False, tolerance=0.0):
+    """Plan ordered signed offset distances for ``OffsetSrf`` in Rust pure_core."""
+    global _native_calls
+    if type(distance) is bool:
+        raise ValueError("invalid offset distance")
+    try:
+        d = float(distance)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("invalid offset distance") from exc
+    try:
+        tol = float(tolerance)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("tolerance must be a finite non-negative number") from exc
+
+    _, _, _, fn_od, _ = _binding()
+    out_buf = (ctypes.c_double * 2)(_SENTINEL_F64, _SENTINEL_F64)
+    out_len = ctypes.c_size_t(_SENTINEL_LEN)
+    try:
+        code = fn_od(d, 1 if both_sides else 0, tol, out_buf, 2, ctypes.byref(out_len))
+    except (ctypes.ArgumentError, OSError, TypeError, ValueError) as exc:
+        raise NativeOffsetShellError(
+            f"offset_srf_distances native ABI call failed: {exc}"
+        ) from exc
+
+    if code != 0:
+        if any(out_buf[i] != _SENTINEL_F64 for i in range(2)):
+            raise NativeOffsetShellError("offset_srf_distances native error wrote output")
+        if code != 1 and out_len.value != _SENTINEL_LEN:
+            raise NativeOffsetShellError("offset_srf_distances native error wrote output length")
+        if code == 2:
+            raise ValueError("the offset distance must not be zero")
+        if code == -1:
+            raise ValueError("invalid offset distance or tolerance")
+        raise NativeOffsetShellError(f"offset_srf_distances native protocol failure ({code})")
+
+    count = out_len.value
+    if count not in (1, 2):
+        raise NativeOffsetShellError(f"offset_srf_distances native returned invalid count: {count}")
+    vals = tuple(float(out_buf[i]) for i in range(count))
+    if not all(math.isfinite(v) for v in vals):
+        raise NativeOffsetShellError("offset_srf_distances native returned non-finite distance")
+    _native_calls += 1
+    return vals
+
 
 def plan_offset_polysurface(
     distance,
@@ -364,7 +419,7 @@ def plan_offset_polysurface(
     corner_name = str(corner)
     corner_sharp = 1 if corner_name == "Sharp" else 0
 
-    _, _, _, fn_op = _binding()
+    _, _, _, _, fn_op = _binding()
     out_d = ctypes.c_double(_SENTINEL_F64)
     out_th = ctypes.c_uint8(_SENTINEL_U8)
     out_cl = ctypes.c_uint8(_SENTINEL_U8)
