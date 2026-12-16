@@ -7,8 +7,8 @@
 //! `i32 version (102), u32 unit system, f64 absolute/angle/relative tolerance, u32 display
 //! mode, u32 display precision`, then (version 102) `f64 meters per unit` and the custom unit
 //! name as a counted UTF-16 string. These are the fields `ON_UnitSystem` reads, so any
-//! openNURBS application sees the same unit. rhino3dm can set only the unit system number,
-//! and leaves the name empty and the scale 1.0 (the `ON_UnitSystem` constructor's defaults).
+//! openNURBS application sees the same unit. rhino3dm can set only the unit system number.
+//! MEASURED (rhino3dm, Linux): it then writes the scale 1.0 and the name "custom units".
 
 use crate::preview::{
     chunk_header, end_mark_start, find_table, read_archive, replace_table, table_records, Archive,
@@ -26,6 +26,8 @@ const CUSTOM_UNITS: u32 = 11;
 /// Bytes before `meters per unit`: version, unit system, three tolerances, two display fields.
 const SCALE_AT: usize = 4 + 4 + 3 * 8 + 4 + 4;
 const NAME_AT: usize = SCALE_AT + 8;
+/// The name openNURBS gives a custom unit nobody named. Read as no name.
+const PLACEHOLDER_NAME: &str = "custom units";
 /// OURS: the longest custom unit name accepted, in UTF-16 units (pure_core caps it lower).
 const MAX_NAME_UNITS: usize = 4096;
 
@@ -143,9 +145,13 @@ fn declared(data: &[u8]) -> Result<Option<CustomUnits>> {
         .get(SCALE_AT..NAME_AT)
         .and_then(|bytes| bytes.try_into().ok())
         .ok_or("3dm units record is truncated")?;
+    let mut name = name_in(data)?.1;
+    if name == PLACEHOLDER_NAME {
+        name.clear();
+    }
     Ok(Some(CustomUnits {
         meters_per_unit: f64::from_le_bytes(scale),
-        name: name_in(data)?.1,
+        name,
     }))
 }
 

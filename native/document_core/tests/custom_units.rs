@@ -122,9 +122,9 @@ fn read(path: &Path, metadata: bool) -> String {
     out
 }
 
-/// What rhino3dm saves: custom units with no name and the default scale.
+/// What rhino3dm saves (MEASURED): custom units with a placeholder name and the default scale.
 fn rhino3dm_custom(wide: bool) -> Vec<u8> {
-    archive(wide, &units_content(102, 11, 1.0, &[]))
+    archive(wide, &units_content(102, 11, 1.0, &utf16z("custom units")))
 }
 
 #[test]
@@ -212,6 +212,18 @@ fn default_fields_never_replace_stored_metadata() {
     assert_eq!(
         read(&path, false),
         r#"{"meters_per_unit": 1e0, "name": ""}"#
+    );
+    // An empty name says the same.
+    let path = scratch.file(&archive(true, &units_content(102, 11, 1.0, &[])));
+    assert_eq!(read(&path, true), "null");
+    // A scale somebody set counts, but the placeholder is still not a name.
+    let path = scratch.file(&archive(
+        true,
+        &units_content(102, 11, 0.5, &utf16z("custom units")),
+    ));
+    assert_eq!(
+        read(&path, true),
+        r#"{"meters_per_unit": 5e-1, "name": ""}"#
     );
     // A name makes one metre per unit a deliberate choice.
     let path = scratch.file(&archive(

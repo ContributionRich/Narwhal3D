@@ -691,7 +691,7 @@ class CustomUnitsAndLayerStateHostTests(unittest.TestCase):
             self.assertAlmostEqual(side * self.FURLONG_M, meters, places=9)
         self.assertEqual(
             self.commands.LengthCmd._format(ctx, [("L1", self._line_end(model), False)]),
-            "Length = 1 furlongs")
+            "Length = 1 furlongs  (L1)")
         self.assertEqual(self.commands._report_unit(ctx, "ModelUnits"), (1.0, "furlongs"))
         factor, label = self.commands._report_unit(ctx, "Meter")
         self.assertEqual(label, "meters")
@@ -768,7 +768,7 @@ class CustomUnitsAndLayerStateHostTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = str(Path(tmp) / "legacy.3dm")
             self.assertTrue(ctx.model.file.Write(path, 8))       # rhino3dm alone, as before #484
-            self.assertEqual(self._fields(path), (11, 1.0, ""))
+            self.assertEqual(self._fields(path), (11, 1.0, "custom units"))  # its placeholder
             legacy = self.model.NarwhalModel.load(path)
             self.assertEqual((legacy.custom_unit_scale(), legacy.custom_unit_name()), (0.5, None))
             self.assertTrue(legacy.save(path))
