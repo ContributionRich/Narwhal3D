@@ -3,8 +3,9 @@
 Pure ABI semantics, negative controls and driver lifecycle tests live in
 native/source_tools/tests/pure_gate.rs and pure_mutations.rs; the public-closure,
 frozen-capture and copied-library admission cases live in
-native/source_tools/tests/pure_packaging_closure.rs. These tests retain only what
-drives the Python release scripts (build/assemble/verify) and the Python AST.
+native/source_tools/tests/pure_packaging_closure.rs, and the joint-removal source
+and real-library cases in native/source_tools/tests/pure_admission.rs. These tests
+retain only what drives the Python release scripts (build) and the Python AST.
 """
 from __future__ import annotations
 
@@ -368,12 +369,7 @@ class GuardMutationTests(unittest.TestCase):
 
 
 class JointAdmissionTests(unittest.TestCase):
-    def test_source_closure_and_all_package_entrypoints_require_joint(self):
-        name = "native/pure_core/src/remove_join_cv.rs"
-        self.assertIn(name, gate.RUST_REQUIRED_MODULE_FILES)
-        import source_tools
-        self.assertIn(name, source_tools.NATIVE_FILES)
-        self.assertIn(name, source_tools.REQUIRED)
+    def test_all_package_entrypoints_require_joint(self):
         for module, function in ((linux_build, "main"),):
             tree = ast.parse(inspect.getsource(getattr(module, function)))
             calls = [node.func.id for node in ast.walk(tree)
@@ -382,12 +378,6 @@ class JointAdmissionTests(unittest.TestCase):
             self.assertIn("probe_pure_core_polycurve_samples", calls)
             for probe in ("probe_pure_core_offset_fit", "probe_pure_core_surface_offset", "probe_pure_core_surface_grid", "probe_pure_core_surface_display", "probe_pure_core_dxf_approx", "probe_pure_core_planar_area"):
                 self.assertIn(probe, calls)
-
-    def test_actual_joint_probe_retains_data_and_refusals(self):
-        library = Path(os.environ.get("NARWHAL_PURE_CORE") or
-                       ROOT / "narwhal3d/native/libnarwhal_pure_core.so")
-        self.assertTrue(gate.probe_pure_core_remove_join_cv(library)["retained_data"])
-        self.assertTrue(gate.probe_pure_core_remove_join_cv(library)["refusals_no_write"])
 
 
 if __name__ == "__main__":

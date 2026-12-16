@@ -411,19 +411,81 @@ pub const OBSERVER_COMPACT_SOURCES: [&str; 11] = [
     "narwhal3d/model.py",
     "narwhal3d/native_document_session.py",
 ];
-fn rust_sources(dir: &Path, out: &mut Vec<PathBuf>) -> R<()> {
-    if !dir.is_dir() {
-        return Ok(());
-    }
-    for entry in fs::read_dir(dir).map_err(|e| e.to_string())? {
-        let path = entry.map_err(|e| e.to_string())?.path();
-        if path.is_dir() && !path.is_symlink() {
-            rust_sources(&path, out)?;
-        } else if path.extension().is_some_and(|e| e == "rs") {
-            out.push(path);
+/// One `[pub[(..)]] mod name;` declaration, or None.
+fn mod_declaration(line: &str) -> Option<&str> {
+    let mut rest = line.trim();
+    if let Some(after) = rest.strip_prefix("pub") {
+        rest = after.trim_start();
+        if rest.starts_with('(') {
+            rest = rest[rest.find(')')? + 1..].trim_start();
+        } else if after.len() == rest.len() {
+            return None; // "pubmod"
         }
     }
-    Ok(())
+    let name = rest.strip_prefix("mod")?;
+    let name = name.strip_prefix(char::is_whitespace)?.trim_start();
+    let name = name.strip_suffix(';')?.trim_end();
+    (!name.is_empty() && name.chars().all(|c| c.is_alphanumeric() || c == '_')).then_some(name)
+}
+
+/// Exact compact source closure (mirror of `native_document_observer.compact_sources`):
+/// the fixed inputs plus each core crate's declared module tree from `src/lib.rs`
+/// (`mod x;`, `#[path]`). An undeclared stray `.rs` never changes it; an unresolvable
+/// declared module is an error.
+pub fn compact_closure(source_root: &Path) -> R<Vec<String>> {
+    let mut paths: Vec<String> = OBSERVER_COMPACT_SOURCES.iter().map(|s| s.to_string()).collect();
+    for crate_ in ["application_core", "command_core", "pure_core"] {
+        let mut seen = std::collections::BTreeSet::new();
+        let mut pending = vec![source_root.join("native").join(crate_).join("src/lib.rs")];
+        while let Some(path) = pending.pop() {
+            if !seen.insert(path.clone()) {
+                continue;
+            }
+            let text = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            let parent = path.parent().unwrap().to_path_buf();
+            let name = path.file_name().unwrap().to_string_lossy();
+            let base = if name == "lib.rs" || name == "mod.rs" {
+                parent.clone()
+            } else {
+                parent.join(path.file_stem().unwrap())
+            };
+            let mut explicit: Option<String> = None;
+            for raw in text.lines() {
+                let line = raw.split("//").next().unwrap().trim();
+                if line.is_empty() {
+                    continue;
+                }
+                if line.starts_with("#[") {
+                    if let Some(rest) = line.strip_prefix("#[path") {
+                        let quoted: Vec<&str> = rest.split('"').collect();
+                        if quoted.len() >= 3 {
+                            explicit = Some(quoted[1].to_string());
+                        }
+                    }
+                    continue;
+                }
+                if let Some(module) = mod_declaration(line) {
+                    let child = match explicit.take() {
+                        Some(relative) => parent.join(relative),
+                        None => {
+                            let flat = base.join(format!("{module}.rs"));
+                            let nested = base.join(module).join("mod.rs");
+                            if !flat.is_file() && nested.is_file() { nested } else { flat }
+                        }
+                    };
+                    if !child.is_file() {
+                        return Err(format!("undeclared compact module file: {}", child.display()));
+                    }
+                    pending.push(child);
+                }
+                explicit = None;
+            }
+        }
+        paths.extend(seen.into_iter().map(|p| {
+            p.strip_prefix(source_root).unwrap_or(&p).to_string_lossy().into_owned()
+        }));
+    }
+    Ok(paths)
 }
 
 /// Validate a source-bound, runtime-qualified observer pair (formerly
@@ -537,22 +599,7 @@ pub fn validate_observer(
         }
     }
     if let Some(proof) = record.get("compact") {
-        let mut paths: Vec<String> = OBSERVER_COMPACT_SOURCES
-            .iter()
-            .map(|s| s.to_string())
-            .collect();
-        for crate_ in ["application_core", "command_core", "pure_core"] {
-            let base = source_root.join("native").join(crate_).join("src");
-            let mut found = Vec::new();
-            rust_sources(&base, &mut found)?;
-            found.sort();
-            paths.extend(found.into_iter().map(|p| {
-                p.strip_prefix(source_root)
-                    .unwrap_or(&p)
-                    .to_string_lossy()
-                    .into_owned()
-            }));
-        }
+        let paths = compact_closure(source_root)?;
         let mut sources = Map::new();
         for path in paths {
             let digest = sha256_file(&source_root.join(&path))?;
@@ -566,6 +613,79 @@ pub fn validate_observer(
         }
     }
     Ok((library, record))
+}
+
+/// Language-neutral digest of a compact proof's source map: SHA256 over
+/// `path NUL sha256 LF` in sorted path order. Mirrored by the runtime loader
+/// (`narwhal3d/native_document_observer.py::_sources_digest`).
+pub fn compact_sources_digest(sources: &Map<String, Value>) -> R<String> {
+    let mut hasher = Sha256::new();
+    for (path, digest) in sources {
+        let digest = digest
+            .as_str()
+            .ok_or("compact proof source digest must be a string")?;
+        hasher.update(path.as_bytes());
+        hasher.update(b"\0");
+        hasher.update(digest.as_bytes());
+        hasher.update(b"\n");
+    }
+    Ok(format!("{:x}", hasher.finalize()))
+}
+
+/// Packaged compact admission record (OURS): binds the shipped observer and
+/// application-core binaries to the source digest proven at staging time.
+pub fn compact_package_record(proof: &Value) -> R<Value> {
+    let sources = proof["sources"]
+        .as_object()
+        .ok_or("compact proof lacks its source map")?;
+    Ok(json!({"version": 1,
+        "observer_sha256": proof["observer_sha256"], "core_sha256": proof["core_sha256"],
+        "sources_sha256": compact_sources_digest(sources)?}))
+}
+
+/// Verify a packaged (source-free) compact observer/core pair exactly as the
+/// runtime loader does: the shipped binaries match both the compact proof and
+/// its package record, the record matches the proof's source digest, every
+/// fixed source input is listed, and every shipped `narwhal3d/` input matches.
+/// Missing or foreign proofs are refused by name; there is no legacy fallback.
+pub fn verify_compact_package(app_root: &Path, core: &Path) -> R<()> {
+    let directory = app_root.join("narwhal3d/native/document-observer");
+    let receipt = directory.join("build.json");
+    let library = directory.join(observer_library("linux-x86_64"));
+    let refuse = || "package-qualified compact observer/core pair required".to_string();
+    let record: Value = serde_json::from_slice(&fs::read(&receipt).map_err(|_| refuse())?)
+        .map_err(|_| refuse())?;
+    let (proof, package) = (&record["compact"], &record["compact_package"]);
+    let Some(sources) = proof["sources"].as_object() else {
+        return Err(refuse());
+    };
+    let keys: Vec<&str> = package
+        .as_object()
+        .map(|o| o.keys().map(String::as_str).collect())
+        .unwrap_or_default();
+    let observer = json!(sha256_file(&library).map_err(|_| refuse())?);
+    let core_sha = json!(sha256_file(core).map_err(|_| refuse())?);
+    let shipped = sources
+        .iter()
+        .filter(|(path, _)| path.starts_with("narwhal3d/"))
+        .all(|(path, digest)| {
+            sha256_file(&app_root.join(path)).ok().as_deref() == digest.as_str()
+        });
+    if proof["version"] != json!(1)
+        || proof["resource_contract"] != json!("explicit-opt-in-cooperative-sdk-v1")
+        || proof["observer_sha256"] != observer
+        || proof["core_sha256"] != core_sha
+        || keys != ["core_sha256", "observer_sha256", "sources_sha256", "version"]
+        || package["version"] != json!(1)
+        || package["observer_sha256"] != observer
+        || package["core_sha256"] != core_sha
+        || package["sources_sha256"] != json!(compact_sources_digest(sources)?)
+        || !OBSERVER_COMPACT_SOURCES.iter().all(|p| sources.contains_key(*p))
+        || !shipped
+    {
+        return Err(refuse());
+    }
+    Ok(())
 }
 
 pub fn stage_observer(
@@ -609,6 +729,9 @@ pub fn stage_observer(
     )?;
     if let Some(proof) = record.get("compact") {
         compact["compact"] = proof.clone();
+        // validate_observer just checked this proof against the source tree; a
+        // package ships no sources, so bind the shipped binaries to that digest.
+        compact["compact_package"] = compact_package_record(proof)?;
     }
     if let Some(proof) = record.get("master_lifetime") {
         compact["master_lifetime"] = pick(
