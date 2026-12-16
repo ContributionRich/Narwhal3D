@@ -16,6 +16,9 @@ import os
 from . import commands
 from . import filedialog
 
+_SAVE_QUESTION = {"buttons": ("Save", "Don't Save"),
+                  "detail": "Your changes will be lost if you don't save them."}
+
 TEXT = commands.TEXT
 EXT = ".narwhal"
 INTERCHANGE_EXT = ".3dm"
@@ -339,7 +342,7 @@ class _FileCommand(commands.Command):
             return None
         status, answer = filedialog.ask_yes_no_cancel(
             "Narwhal 3D", f"Save changes to {app.doc_title()}?",
-            replay=lambda: app.start_command(self.name, rest))
+            replay=lambda: app.start_command(self.name, rest), **_SAVE_QUESTION)
         if status == filedialog.PENDING:
             return f"{verb}: answer the Save changes question", True
         if status == filedialog.UNAVAILABLE:
@@ -719,7 +722,8 @@ def _exit_tick():
             _exit_phase = action
         if action == 'declined':
             status, answer = filedialog.ask_yes_no_cancel(
-                "Narwhal 3D", f"Save changes to {app.doc_title()}?", replay=_exit_tick)
+                "Narwhal 3D", f"Save changes to {app.doc_title()}?", replay=_exit_tick,
+                **_SAVE_QUESTION)
             if status == filedialog.PENDING:     # the popup is up; Exit keeps polling
                 return save_queue.POLL_INTERVAL
             if status != filedialog.OK or answer not in ('yes', 'no'):

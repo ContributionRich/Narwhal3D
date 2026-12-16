@@ -82,25 +82,25 @@ class _LinuxPortal:
 
 # The in-app question (Linux): a Blender popup cannot block, so asking returns
 # ``PENDING`` and the caller's `replay` runs again once the user answers; that second
-# call consumes the answer. `_prompter(title, text)` opens the popup (set by ``ui``).
+# call consumes the answer. `_prompter(title, text, buttons, detail)` opens the popup (set by ``ui``).
 _prompter = None
 _waiting = {}      # (title, text) -> [replay, ...] while the popup is up
 _answers = {}      # (title, text) -> (status, value) during the replays only
 
 
 def set_prompter(prompter):
-    """``prompter(title, text) -> bool`` opens the in-app popup; ``None`` removes it."""
+    """``prompter(title, text, buttons, detail) -> bool`` opens the in-app popup; ``None`` removes it."""
     global _prompter
     _prompter = prompter
     if prompter is None:
         _waiting.clear()
 
 
-def _in_app_ask(title, text):
+def _in_app_ask(title, text, buttons, detail):
     key = (title, text)
     if key in _waiting:
         return PENDING, None
-    if _prompter is None or not _prompter(title, text):
+    if _prompter is None or not _prompter(title, text, buttons, detail):
         return UNAVAILABLE, None
     _waiting[key] = []
     return PENDING, None
@@ -177,9 +177,10 @@ def ask_open_path(title, start, filters=NARWHAL_3DM):
     return b.open(title, start, filters) if b is not None else (UNAVAILABLE, None)
 
 
-def ask_yes_no_cancel(title, text, replay=None):
+def ask_yes_no_cancel(title, text, replay=None, buttons=("Yes", "No"), detail=""):
     """Yes/No/Cancel. ``PENDING`` means an in-app popup is up: `replay` (required to
-    get the answer) is called once it is answered, and asks again to receive it."""
+    get the answer) is called once it is answered, and asks again to receive it.
+    `buttons` label the in-app popup's Yes and No; `detail` is its smaller second line."""
     key = (title, text)
     if key in _answers:
         return _answers[key]
@@ -190,7 +191,7 @@ def ask_yes_no_cancel(title, text, replay=None):
         return b.ask(title, text)
     if replay is None:               # nobody could receive the answer
         return UNAVAILABLE, None
-    status, value = _in_app_ask(title, text)
+    status, value = _in_app_ask(title, text, buttons, detail)
     if status == PENDING:
         _waiting[(title, text)].append(replay)
     return status, value

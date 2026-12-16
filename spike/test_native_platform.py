@@ -256,7 +256,7 @@ class NativePlatformTests(unittest.TestCase):
             filedialog.sys.platform = "linux"
             filedialog.headless = lambda: False
             filedialog.set_backend(None)
-            filedialog.set_prompter(lambda title, text: opened.append((title, text)) or True)
+            filedialog.set_prompter(lambda title, text, buttons, detail: opened.append((title, text)) or True)
 
             def caller():
                 got.append(filedialog.ask_yes_no_cancel("T", "Save?", replay=caller))
@@ -279,7 +279,7 @@ class NativePlatformTests(unittest.TestCase):
                              (filedialog.UNAVAILABLE, None))
             self.assertEqual(len(opened), 2)
             # a popup that could not open answers UNAVAILABLE
-            filedialog.set_prompter(lambda title, text: False)
+            filedialog.set_prompter(lambda title, text, buttons, detail: False)
             self.assertEqual(filedialog.ask_yes_no_cancel("T", "Save?", replay=caller),
                              (filedialog.UNAVAILABLE, None))
         finally:
