@@ -149,6 +149,7 @@ def _load_commands_module(test_case):
     bridge_stub.NonUniformTransformError = type("NonUniformTransformError", (RuntimeError,), {})
     bridge_stub.transform_geometry = lambda geom, xform: (geom.Transform(xform), geom)[1]
     bridge_stub.note_display_changed = lambda name: None
+    bridge_stub.can_clone_display_object = lambda: False
     _set_mod("narwhal3d.bridge", bridge_stub)
 
     for module_name in ("native_document_session", "native_command"):

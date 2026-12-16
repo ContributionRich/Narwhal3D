@@ -174,6 +174,7 @@ def _load_isolated_commands_inner():
     bridge_stub = types.ModuleType("narwhal3d.bridge")
     bridge_stub.LOFT_STYLES = ("Normal", "Loose", "Tight", "Straight", "Uniform")
     bridge_stub.NonUniformTransformError = type("NonUniformTransformError", (RuntimeError,), {})
+    bridge_stub.can_clone_display_object = lambda: False
     bridge_stub.transform_geometry = lambda geom, xform: (geom.Transform(xform), geom)[1]
     bridge_stub.note_display_changed = lambda _name: None
     bridge_stub.object_by_name = lambda _n: None
