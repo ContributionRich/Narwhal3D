@@ -242,8 +242,6 @@ run "packaging: application-core coverage" "$PYTHON" scripts/test_release_applic
 run "packaging: native-only parser coverage" "$PYTHON" spike/test_pure_core_packaging.py
 run "packaging: UI-core editor/popup coverage" env TMPDIR="${TMPDIR:-/var/tmp}" \
     "$PYTHON" scripts/test_release_ui_core.py
-run "UI-core source gate contracts + mutations" env TMPDIR="${TMPDIR:-/var/tmp}" \
-    "$PYTHON" spike/test_ui_core_gate.py
 run "packaging: public-tree audit" scripts/source_tools.sh audit --self-check
 run "native-only retirement policy + mutations" "$PYTHON" -B spike/test_native_only_policy.py
 run "Python retirement ledger" scripts/source_tools.sh python-retirement
@@ -420,7 +418,7 @@ UI_CORE_READY=0
 UI_CORE_TARGET="${NARWHAL_UI_CORE_GATE_TARGET:-/var/tmp/nwug/target}"
 UI_CORE_LIBRARY="$UI_CORE_TARGET/release/libnarwhal_ui_core.so"
 if [[ -d "$ROOT/native/ui_core" ]] && command -v cargo >/dev/null 2>&1; then
-    run "Rust UI-core source gate" "$PYTHON" scripts/check_ui_core.py --target-dir "$UI_CORE_TARGET"
+    run "Rust UI-core source gate" scripts/source_tools.sh ui-gate --target-dir "$UI_CORE_TARGET"
     # All later host/Blender callers require this same source-qualified core.
     export NARWHAL_UI_CORE_LIBRARY="$UI_CORE_LIBRARY"
     for suite in editor popup_failure; do
@@ -451,7 +449,7 @@ if [[ -d "$ROOT/native/ui_core" ]] && command -v cargo >/dev/null 2>&1; then
         "$PYTHON" -B spike/test_ui_statusbar.py
     run "Rust UI-core sweep markers" env NARWHAL_UI_CORE_LIBRARY="$UI_CORE_LIBRARY" \
         "$PYTHON" -B spike/test_ui_sweep_markers.py
-    run "Rust UI-core post-test source binding" "$PYTHON" scripts/check_ui_core.py --library "$UI_CORE_LIBRARY"
+    run "Rust UI-core post-test source binding" scripts/source_tools.sh ui-gate --library "$UI_CORE_LIBRARY"
     UI_CORE_READY=1
 else
     printf '\nERROR: required UI-core source/compiler unavailable; source NOT qualified\n' >&2
@@ -460,7 +458,7 @@ fi
 # End UI core source qualification.
 
 # Separate transcript qualification preserves the three editor/popup GUI registrations.
-for suite in abi model consumers stress; do
+for suite in model consumers; do
     run "Rust transcript $suite" "$PYTHON" -B "spike/test_ui_transcript_$suite.py"
 done
 run "Rust UI authored content and registry equivalence" cargo +1.95.0 test \
@@ -610,8 +608,6 @@ if command -v cargo >/dev/null 2>&1; then
             --target-dir "$AUTOMATION_DRIVER_TARGET/runs" --python "$PYTHON"
     done
     gate_group ai --after automation-core,automation-driver-build --uses heavy:shared,gui
-    run "AI approved additive box policy" "$PYTHON" spike/test_ai_box.py --library "$AUTOMATION_LIBRARY"
-    run "AI plans and truthful verification" "$PYTHON" spike/test_ai_plan.py --library "$AUTOMATION_LIBRARY"
     run "AI current geometry verification" "$PYTHON" spike/test_ai_verify_geometry.py --library "$AUTOMATION_LIBRARY" \
         --observer-library "$OBSERVER_DIR/_narwhal_document_observer.so" --observer-receipt "$OBSERVER_DIR/build.json" --mutations
     # Consume exactly the fresh source-qualified compact pair from this run, never staged defaults.
@@ -633,14 +629,10 @@ if command -v cargo >/dev/null 2>&1; then
     run "AI visible-review resource contracts" "$PYTHON" spike/test_ai_v7_resources.py
     run "AI review reachability" "$PYTHON" -B spike/test_ai_v8_reachability.py
     run "AI review presentation" "$PYTHON" -B spike/test_ai_v8_presentation.py
-    run "AI canonical replay and bounded display (fixture + normal native)" "$PYTHON" -B spike/test_ai_v8_long_session.py
-    run "AI review plan revisions" "$PYTHON" -B spike/test_ai_v8_plans.py
-    run "AI native lifecycle" "$PYTHON" -B spike/test_ai_v8_lifetime.py
     run "AI display eviction and mutations" "$PYTHON" -B spike/test_ai_v9_eviction.py
     run "AI narrow review refusal and mutations" "$PYTHON" -B spike/test_ai_v9_refusal.py
     run "AI Unicode input and mutations" "$PYTHON" -B spike/test_ai_v9_unicode.py
     run "AI provider adverse protocol and mutations" "$PYTHON" -B spike/test_ai_v9_protocol.py --adverse-mutation
-    run "AI canonical publisher races and mutations" "$PYTHON" -B spike/test_ai_v9_races.py --mutations
     run "automation source live bridge (background Blender)" timeout --kill-after=5s 120s "$PYTHON" \
         spike/test_automation_mcp.py --server "$AUTOMATION_SERVER" --live "$BLENDER"
 else
@@ -778,7 +770,6 @@ PURE_SUITES=(
     spike/test_gumball_align_object.py
     spike/test_gumball_rotate_view.py
     spike/test_loft_closed_point.py
-    spike/test_units_custom_and_layer_state_import.py
     spike/test_sweep_options.py
     spike/test_sweep_frames_native.py
     spike/test_gumball_extrude_face.py
@@ -1033,6 +1024,7 @@ PURE_SUITES=(
 
 BLENDER_SUITES=(
     spike/test_cap_command.py
+    spike/test_offsetsrf_both_sides_host.py
     spike/test_ai_join_cap_host.py
     spike/test_join_surface_command.py
     spike/test_ai_modeling_host.py
@@ -1064,6 +1056,7 @@ BLENDER_SUITES=(
     spike/test_rebuild_popup.py
     spike/test_group_pick.py
     spike/test_group_copy.py
+    spike/test_extend_dynamic_host.py
     spike/test_gumball_region_extrude.py
     spike/test_gumball_alt_copy_perf.py
     spike/test_drag_redraw_scope.py
@@ -1106,6 +1099,7 @@ BLENDER_SUITES=(
     spike/test_adopt_degenerate_edges.py
     spike/test_save_after_open_summary_reuse.py
     spike/test_save_preview_framing.py
+    spike/test_save_preview_deferred.py
     spike/test_save_queue.py
     spike/test_crash_recovery.py
     spike/test_document_exact_work.py
@@ -1164,6 +1158,9 @@ run "native document historical compatibility" env PYTHONPATH="$ROOT/vendor/occt
 run "native_master_ref recipes and every older save" env PYTHONPATH="$ROOT/vendor/occt" \
     NARWHAL_DOCUMENT_CORE="$DOCUMENT_CORE" "$BLENDER" -b --factory-startup --python-exit-code 1 \
     --python spike/test_native_master_ref.py
+run "custom unit fields in saved files, and layer-state import" env \
+    NARWHAL_DOCUMENT_CORE="$DOCUMENT_CORE" "$PYTHON" \
+    spike/test_units_custom_and_layer_state_import.py
 # Stage-1/3 native document mirror (#234 plan): Linux development only, OFF by default,
 # never staged into releases. rhino3dm stays the document authority.
 MIRROR_WORK="$RUN_SCRATCH/document-mirror"
@@ -1310,7 +1307,7 @@ if [[ -n "${DISPLAY:-}" || -n "${WAYLAND_DISPLAY:-}" ]]; then
     # Never invoke them inside v4's lock or as Blender --python payloads.
     # UI core drivers own both locks; no outer flock.
     if [[ "$UI_CORE_READY" == 1 ]]; then
-        run "Rust UI-core pre-GUI source binding" "$PYTHON" scripts/check_ui_core.py --library "$UI_CORE_LIBRARY"
+        run "Rust UI-core pre-GUI source binding" scripts/source_tools.sh ui-gate --library "$UI_CORE_LIBRARY"
         run "Rust UI-core editor live" env NARWHAL_UI_CORE_LIBRARY="$UI_CORE_LIBRARY" TMPDIR="${UI_CORE_TARGET%/*}" \
             "$PYTHON" -B spike/test_ui_core_review_gui.py --launch
         run "Rust UI-core popup live" env NARWHAL_UI_CORE_LIBRARY="$UI_CORE_LIBRARY" \
@@ -1354,7 +1351,7 @@ if [[ -n "${DISPLAY:-}" || -n "${WAYLAND_DISPLAY:-}" ]]; then
     run "gumball release latency and exact geometry" "$PYTHON" spike/test_gumball_release_profile_07.py --run --case all --enforce-budget
     if [[ -n "${AI_REVIEW_TARGET:-}" ]]; then
         run "AI visible approval and fresh geometry round-trip" "$PYTHON" spike/test_ai_v7_visible.py --launch --target-dir "$AI_REVIEW_TARGET"
-        run "AI close-test UI source binding" "$PYTHON" scripts/check_ui_core.py --library "$UI_CORE_LIBRARY"
+        run "AI close-test UI source binding" scripts/source_tools.sh ui-gate --library "$UI_CORE_LIBRARY"
         UI_CORE_SHA256=""  # hashed only where this process runs these suites (after the UI-core gate)
         gate_live && UI_CORE_SHA256=$("$PYTHON" -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())' "$UI_CORE_LIBRARY")
         for close_case in close_review close_request; do

@@ -191,10 +191,6 @@ def is_clickable(pane_id: str) -> bool:
     return pane(pane_id).clickable
 
 
-def pane_width_chars(pane_id: str) -> int:
-    return pane(pane_id).width_chars
-
-
 def coordinate_placeholder() -> str:
     return str(_model()["coordinate_placeholder"])
 

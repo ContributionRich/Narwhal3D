@@ -61,6 +61,9 @@ fn retirement_preserves_actual_sdk_clients() {
         "test_ai_v6_review.py",
         "test_ai_v7_native.py",
         "test_ai_v8_native.py",
+        // Converted to automation_core contracts, which the driver runs instead.
+        "test_ai_box.py",
+        "test_ai_plan.py",
     ] {
         assert!(
             !root.join("spike").join(name).exists(),
@@ -68,14 +71,6 @@ fn retirement_preserves_actual_sdk_clients() {
         );
     }
     for (name, expected) in [
-        (
-            "spike/test_ai_box.py",
-            "530e521a26b32aa1f588ed7b3f3f3ff39db5bbbc7f8d0a655a8c4bafbb800992",
-        ),
-        (
-            "spike/test_ai_plan.py",
-            "22118faf226f82505304125327a8c4552bed9e9d9b2f11eecf073c2ccc41b0a3",
-        ),
         (
             "spike/test_ai_primitives.py",
             "0a3f355f794f9aa71be94296fec9c5035812e70393843be6efa45b68d52d5b30",

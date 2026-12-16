@@ -1,9 +1,12 @@
 //! Persistent, process-local document-metadata authority. See README.md for ABI v1.
 /// Native command sessions; linked so their `nc_*` exports ship in this library.
 pub use narwhal_command_core as command_core;
+mod admission;
+pub use admission::{narwhal_admission_abi, narwhal_admission_json};
 pub mod clipboard_envelope;
 pub use clipboard_envelope::{narwhal_clipboard_envelope_abi, narwhal_clipboard_envelope_json};
 pub mod binding_restore_delta;
+mod bounds_facts;
 mod group_restore;
 mod history;
 mod isolate_state;
@@ -18,13 +21,16 @@ mod runtime_hash;
 pub use runtime_hash::{
     narwhal_runtime_hash_abi, narwhal_runtime_hash_bytes_v1, narwhal_runtime_hash_file_v1,
 };
+mod runtime_images;
 mod save_jobs;
 mod selection_state;
 mod session;
 mod table;
 mod user_settings;
-pub use user_settings::{narwhal_user_settings_abi, narwhal_user_settings_json};
+mod validation_shards;
 mod wire;
+mod worker_lease;
+pub use user_settings::{narwhal_user_settings_abi, narwhal_user_settings_json};
 
 use serde::Serialize;
 use session::{Registry, Reply, Request};

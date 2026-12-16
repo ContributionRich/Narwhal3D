@@ -619,3 +619,22 @@ def planarsrf_plan(phase, rows, names=(), built=0):
         raise CommandError(f"native PlanarSrf plan failed ({status})")
     message = bytes(text[:record.message_len]).decode("utf-8")
     return (list(out) if record.outcome == PLANARSRF_BUILD else None), message
+
+
+# Dir, decided in native/command_core/src/other_commands/dir_plan.rs.
+DIR_OPTIONS, DIR_SHOWN, DIR_OPTION, DIR_INPUT = 0, 1, 2, 3
+DIR_DONE, DIR_FLIP, DIR_CHOOSE = 1, 2, 3
+
+
+def dir_plan(phase, kinds, text="", flipped=0):
+    """`(action, names to flip, message)`; `kinds` maps each shown object's name to curve/surface."""
+    names, fn = list(kinds), _lib().nc_dir_plan
+    flags, data = bytes(k == "surface" for k in kinds.values()), "\0".join((*names, text)).encode()
+    out = ctypes.create_string_buffer(len(data) + 8 * len(names) + 256)
+    fn.argtypes = _U32, _SIZE, ctypes.c_char_p, _SIZE, ctypes.c_char_p, _SIZE, _P, _SIZE
+    fn.restype = ctypes.c_ssize_t
+    size = fn(phase, flipped, flags, len(flags), data, len(data), out, len(out))
+    if size < 0:
+        raise CommandError(f"native Dir plan failed ({-size})")
+    head, message = out.raw[:size].decode().split("\0", 1)
+    return int(head[0]), [names[int(row)] for row in head[1:].split(",") if row], message

@@ -226,17 +226,25 @@ class BridgeContractTests(RegistryTestCase):
                         environment['NARWHAL_DOCUMENT_ADMISSION_HINTS'] = ambient_hints
                     if selected is not None:
                         environment['NARWHAL_GEOMETRY_CORE'] = selected
-                    result = cp.Result(0, 'NARWHAL-DOCUMENT-WORKER {"count": 0}\n', '')
+                    result = subprocess.CompletedProcess([], 0, json.dumps({
+                        'returncode': 0, 'stdout': 'NARWHAL-DOCUMENT-WORKER {"count": 0}\n',
+                        'stderr': '', 'timed_out': False, 'error': None}), '')
                     # Exercise real run/_environment filtering. Only the final spawn
                     # is stubbed; the full round-trip below uses the actual worker.
                     with patch.dict(os.environ, environment, clear=True), \
-                            patch.object(cp, '_supervisor', return_value=None), \
+                            patch.object(cp, '_supervisor', return_value='supervisor'), \
                             patch.object(document_admission, 'worker_runtime_images', return_value='[]'), \
-                            patch.object(cp, '_python_run', return_value=result) as spawn:
+                            patch.object(cp.subprocess, 'run', return_value=result) as spawn:
                         self.assertEqual(nd._validate_in_worker(root, 0), root/'validated')
-                        argv, timeout, forwarded, limit, memory = spawn.call_args.args
-                        self.assertEqual(argv, nd._worker_command(root))
-                        self.assertEqual((timeout, limit, memory), (600, 65536, 4096))
+                        # Runtime probes may be supervised too; pick the one document worker.
+                        split_calls = [(c[:c.index('--')], c[c.index('--') + 1:]) for c in
+                                       (call.args[0] for call in spawn.call_args_list) if '--' in c]
+                        (options, _), = [pair for pair in split_calls
+                                         if pair[1] == list(nd._worker_command(root))]
+                        self.assertEqual(options[:7], ['supervisor', '--timeout-ms', '600000',
+                                                       '--max-output', '65536', '--memory-mib', '4096'])
+                        self.assertEqual(set(options[7::2]), {'--env'})
+                        forwarded = dict(item.split('=', 1) for item in options[8::2])
                         expected = {'PATH': os.defpath, 'NARWHAL_DOCUMENT_ADMISSION_HINTS': '',
                                     'NARWHAL_DOCUMENT_RUNTIME_IMAGES': '[]'}
                         if selected:

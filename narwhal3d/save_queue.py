@@ -124,6 +124,8 @@ class _Job:
         self.limits = {}
         self.restages = 0
         self.snapshot = None
+        self.preview = None          # file_preview.Content of the staged state
+        self.saved = None            # file_preview.stamp of the packed file
         self.staged = None
         self.thread = None
         self.error = None
@@ -243,11 +245,13 @@ def _start(job):
 
 
 def _stage_and_launch(job):
-    from . import narwhal_document
+    from . import file_preview, narwhal_document
 
     while True:
         try:
-            job.staged = narwhal_document._stage(job.model, job.target)
+            job.staged = narwhal_document._stage(job.model, job.target,
+                                                 preview=not file_preview.defers(job.model))
+            job.preview = file_preview.content(job.model)
             break
         except narwhal_document.NarwhalDocumentError as exc:
             try:
@@ -268,10 +272,12 @@ def _stage_and_launch(job):
 
 def _run(job):
     """Background thread: touches only the staged directory."""
-    from . import narwhal_document
+    from . import file_preview, narwhal_document
 
     try:
         narwhal_document._validate_and_pack(job.staged, **job.limits)
+        if job.preview is not None:
+            job.saved = file_preview.stamp(job.target)
     except BaseException as exc:  # noqa: BLE001 -- reported on the main thread
         job.error = exc
 
@@ -359,6 +365,9 @@ def _succeed(job):
         for note in getattr(job, "native_notes", ()):
             _log(job, f"Autosave note: {note}")
         _log(job, f"Autosaved to {job.target}")
+    if job.preview is not None:
+        from . import file_preview
+        file_preview.schedule(job.target, job.preview, job.saved)
     _end(job)
 
 

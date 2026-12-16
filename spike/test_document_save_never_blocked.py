@@ -365,7 +365,7 @@ class SaveNeverBlockedTests(unittest.TestCase):
                         doc.save_model(model, target)
             self.assertEqual(target.read_bytes(), b'existing exact destination')
             self.assertTrue(results)
-            self.assertTrue(all(result.native for result in results), 'exercise staged supervisor')
+            self.assertIsNotNone(converter_process._supervisor(), 'exercise staged supervisor')
             if mode != 'transport':
                 self.assertTrue(all('NARWHAL-DOCUMENT-WORKER ' in result.stdout
                                     for result in results), 'producer flushed its report')
@@ -432,9 +432,9 @@ class SaveNeverBlockedTests(unittest.TestCase):
         self.assertEqual(doc.WORKER_PROGRESS_FILE, document_worker.PROGRESS_FILE)
         with tempfile.TemporaryDirectory() as folder:
             for result, expected in (
-                    (converter_process.Result(1, '', '', False, None, True),
+                    (converter_process.Result(1, '', '', False),
                      'exited with status 1 without a report'),
-                    (converter_process.Result(1, '', '', True, None, True),
+                    (converter_process.Result(1, '', '', True),
                      'timed out after 600 seconds')):
                 with patch.object(doc.converter_process, 'run', return_value=result):
                     with self.assertRaises(doc.NarwhalDocumentError) as caught:

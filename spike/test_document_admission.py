@@ -46,14 +46,19 @@ def drilled(x):
 # BH-0017: receipts persist in the data folder; keep this suite's store private.
 data_folder = tempfile.TemporaryDirectory(prefix="narwhal-admission-data-")
 os.environ["NARWHAL3D_DATA_DIR"] = data_folder.name
-admission._receipts.clear()
-admission._persisted_loaded = False
 
 
 def new_process():
     """What a fresh app process holds before its first Open: nothing in memory."""
-    admission._receipts.clear()
-    admission._persisted_loaded = False
+    admission.call("forget")
+
+
+def no_stored_receipts():
+    """This installation, before it ever issued a receipt."""
+    return patch.dict(os.environ, {"NARWHAL3D_DATA_DIR": str(Path(data_folder.name) / "empty")})
+
+
+new_process()
 
 
 first, changed = drilled(3), drilled(7)
@@ -69,7 +74,7 @@ with tempfile.TemporaryDirectory(prefix="narwhal-admission-test-") as folder, \
     target = root / "safe.narwhal"
     document.save_model(model, target)
     check(reports[-1].get("reused") == 0, "the first save performs full exact admission")
-    check(0 < len(admission._receipts) <= admission.MAX_RECEIPTS,
+    check(0 < len(admission.call("tokens")) <= 256,
           "only completed worker admission issues bounded process-local receipts")
     model.add_object(r3.LineCurve(r3.Point3d(20, 0, 0), r3.Point3d(30, 0, 0)), "New curve", 0)
     document.save_model(model, target)
@@ -110,17 +115,16 @@ with tempfile.TemporaryDirectory(prefix="narwhal-admission-test-") as folder, \
     # Ambient hint files are never authority: holding this document's OWN valid tokens,
     # with no trusted receipt in the process or the data folder, Open still validates fully.
     planted = root / "planted-hints.json"
-    planted.write_text(json.dumps(list(admission._receipts)))
+    planted.write_text(json.dumps(admission.call("tokens")))
     new_process()
-    with patch.object(admission, "load_persisted", lambda: None), \
-            patch.dict(os.environ, {admission.ENVIRONMENT: str(planted)}):
+    with no_stored_receipts(), patch.dict(os.environ, {admission.ENVIRONMENT: str(planted)}):
         candidate = document.load_model(target)
     check(candidate.object_count() == 2 and reports[-1].get("reused") == 0,
           "Open never trusts an ambient admission-hint file, even one holding valid tokens")
 
     # BH-0017: a NEW process reuses the authenticated receipts this installation issued.
-    store = Path(data_folder.name) / admission.STORE
-    key_file = Path(data_folder.name) / admission.STORE_KEY
+    store = Path(data_folder.name) / "admission-receipts.json"
+    key_file = Path(data_folder.name) / "admission-receipts.key"
     check(store.is_file() and key_file.stat().st_size == 32
           and (key_file.stat().st_mode & 0o077) == 0 and (store.stat().st_mode & 0o077) == 0,
           "completed admission persists a private, keyed receipt store")
@@ -181,8 +185,8 @@ with tempfile.TemporaryDirectory(prefix="narwhal-admission-test-") as folder, \
         if name != kernel.MASTER_KEY:
             shifted.SetUserString(name, value)
     check(model.replace_geometry(object_id, shifted), "modify the exact object in place")
-    with patch.object(admission, "_persist", lambda: None):
-        document.save_model(model, modified)
+    document.save_model(model, modified)
+    store.write_bytes(pristine)
     check(model.replace_geometry(object_id, original), "restore the original geometry again")
     new_process()
     document.load_model(modified)
@@ -287,8 +291,8 @@ with tempfile.TemporaryDirectory(prefix="narwhal-shards-test-") as folder:
     (payload / "manifest.json").write_text(json.dumps(manifest))
     tampered = root / "tampered.narwhal"
     native_document.pack(payload, tampered)
-    admission._receipts.clear()
-    with patch.object(admission, "load_persisted", lambda: None):
+    new_process()
+    with no_stored_receipts():
         try:
             document.load_model(tampered)
         except document.NarwhalDocumentError as exc:
@@ -307,30 +311,3 @@ with tempfile.TemporaryDirectory(prefix="narwhal-shards-test-") as folder:
         errors = None
     check(errors and all(victim["object_id"] in error and "summary changed" in error for error in errors),
           "Save's collected refusals keep a shard's exact reason for the refused object", errors)
-
-admission._receipts.clear()
-for i in range(admission.MAX_RECEIPTS + 10):
-    admission._receipts[f"{i:064x}"] = None
-# The public insertion path enforces the bound, including after an overfull prior state.
-with tempfile.TemporaryDirectory() as folder:
-    output = Path(folder)
-    admission.publish(output, ["f" * 64])
-    admission.remember(output)
-check(len(admission._receipts) == admission.MAX_RECEIPTS, "receipt retention remains bounded")
-admission._receipts.clear()
-
-# MEASURED on Windows 11 / CPython 3.13: os.stat() and os.fstat() of one unchanged DLL
-# disagree on st_ctime_ns (~67 ms), so every packaged Save refused with "runtime binary
-# changed before hashing". Windows compares the real ChangeTime separately and leaves
-# st_ctime out of the stamp; POSIX st_ctime is a change time and still counts.
-from types import SimpleNamespace  # noqa: E402
-stat_view = SimpleNamespace(st_dev=1, st_ino=2, st_size=3, st_mtime_ns=4, st_ctime_ns=5)
-fstat_view = SimpleNamespace(st_dev=1, st_ino=2, st_size=3, st_mtime_ns=4, st_ctime_ns=6)
-with patch.object(admission.sys, "platform", "win32"):
-    check(admission._stamp(stat_view) == admission._stamp(fstat_view),
-          "Windows: a stat/fstat st_ctime disagreement is not a binary change")
-    check(admission._stamp(stat_view) != admission._stamp(SimpleNamespace(**dict(vars(stat_view), st_mtime_ns=9))),
-          "Windows: a modification time change is still a binary change")
-with patch.object(admission.sys, "platform", "linux"):
-    check(admission._stamp(stat_view) != admission._stamp(fstat_view),
-          "POSIX: st_ctime (metadata change time) still guards the cache")

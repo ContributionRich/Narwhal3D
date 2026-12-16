@@ -63,6 +63,7 @@ mod popup;
 mod popup_ffi;
 #[cfg(test)]
 mod popup_tests;
+pub mod question_dialog;
 pub mod rebuild_popup;
 mod rebuild_popup_ffi;
 #[cfg(test)]
