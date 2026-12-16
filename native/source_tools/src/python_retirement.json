@@ -6510,6 +6510,39 @@
       },
       "issue": 0,
       "note": "BH-0024. The decision bodies of _visible_options, _enter, on_mode and _feed moved too; those names remain as host glue, so their bytes are not counted here. Sampling, drawing and flipping the exact geometry stay host work."
+    },
+    {
+      "id": "converter-process-fallback",
+      "python_file": "narwhal3d/converter_process.py",
+      "symbols": [
+        "_python_run",
+        "_terminate_tree",
+        "_read_tail",
+        "_decode_tail",
+        "_is_windows",
+        "_MEMORY_WRAPPER",
+        "_MAX_MEMORY_MIB"
+      ],
+      "bytes": 4240,
+      "native_adapter": null,
+      "native_replacement": "native/converter_supervisor (process group or job, memory ceiling, deadline, bounded output tails, limits)",
+      "status": "retired",
+      "reachable": "none: converter_process.run starts the supervisor or returns a refusal naming it; nothing is ever started without containment",
+      "evidence": {
+        "tests": [
+          "spike/test_converter_supervisor.py",
+          "spike/test_document_save_never_blocked.py",
+          "spike/test_narwhal_document.py",
+          "spike/test_picture_pdf.py"
+        ],
+        "mutants": [
+          "converter_process.py runs the converter itself when the supervisor is missing: RED",
+          "converter_process.py memory or output limit not forwarded, or unrelated secrets forwarded: RED",
+          "converter_process.py malformed reply or supervisor refusal taken as success: RED"
+        ]
+      },
+      "issue": 0,
+      "note": "The supervisor ships in both packages and was already mandatory for the Cap worker, display preparation and PDF pictures. Result.native is gone because every run is native."
     }
   ]
 }
