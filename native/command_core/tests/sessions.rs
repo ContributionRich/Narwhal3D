@@ -5191,10 +5191,13 @@ fn ellipse_default_trace_perpendicular_axis_and_acknowledged_effect() {
 #[test]
 fn ellipse_options_toggles_invalid_retry_and_enter_escape_cancel() {
     let s = ellipse_session(0);
-    // Toggle Deformable and MarkFoci
+    // Deformable is refused by name and stays No (BH-0008); MarkFoci toggles.
     let r = feed(s, &text(1, 0, "Deformable")).unwrap();
-    assert_eq!((r.transition, r.message.as_str()), (1, "Deformable=Yes"));
-    assert!(r.prompt.contains("Deformable=Yes"));
+    assert_eq!(
+        (r.transition, r.message.as_str()),
+        (1, "Ellipse: the Deformable option is not implemented yet")
+    );
+    assert!(!r.prompt.contains("Deformable=Yes"));
     let r = feed(s, &text(2, 0, "MarkFoci")).unwrap();
     assert_eq!((r.transition, r.message.as_str()), (1, "MarkFoci=Yes"));
     assert!(r.prompt.contains("MarkFoci=Yes"));
@@ -5388,6 +5391,20 @@ fn ellipse_diameter_vertical_and_from_foci_with_mark_foci() {
     approx3(pts[4], [1.5, 0.0, 0.0]);
     let done = resolve(s, &outcome(5, e.effect, 1, OUTCOME_APPLIED, "Ellipse3")).unwrap();
     assert_eq!(done.message, "Created Ellipse3 (a=2.5, b=2)");
+    nc_session_destroy(s);
+
+    // Default centre flow + MarkFoci (BH-0007): centre (0,0,0), first axis (0,3,0)
+    // (major, a=3), second (2,0,0) (b=2) -> c=sqrt(5) along the MAJOR (y) axis.
+    let s = ellipse_session(0);
+    feed(s, &text(1, 0, "MarkFoci")).unwrap();
+    feed(s, &text(2, 0, "0,0,0")).unwrap();
+    feed(s, &text(3, 0, "0,3,0")).unwrap();
+    let e = feed(s, &text(4, 0, "2,0,0")).unwrap();
+    let pts = effect_points(s, 4, e.effect).unwrap();
+    assert_eq!(pts.len(), 5, "MarkFoci places the foci in every flow");
+    let c = 5.0_f64.sqrt();
+    approx3(pts[3], [0.0, -c, 0.0]);
+    approx3(pts[4], [0.0, c, 0.0]);
     nc_session_destroy(s);
 
     // FromFoci refusal when point lies on focal segment

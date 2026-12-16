@@ -356,15 +356,51 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and g32-drag2: + drag grip-table cache and drag Undo pre-capture suites.
 // and g32 diag2: the two snapshot-SDK master lifetime suites select NWOBS01 (NARWHAL_COMPACT_OBSERVER=0),
 // the format that snapshot pair is qualified for; no suite added or removed.
+// and g33-compactpkg: + compact observer packaged admission / stray-source closure suite.
+// and g33-export: + four exact-producer in-session export suites.
+// and g33-cmds: + nine bug-hunt command repro suites in PURE_SUITES.
+// and g33-adopt: + sub-tolerance edge adoption suite.
+// and g33-dir: + Dir display suite (PURE_SUITES) and Dir live GUI suite (BH-0024).
+// and g33-prs2: + #578 surface x surface Intersect suite (PURE_SUITES).
 // and issue #338 (document-observer build, qualification, staging, and contract tests to Rust).
 const REVIEWED_DISPATCH_SHA: &str =
-    "1c0e1bd22c1c29b9e7e163087e6e381504a14de56734caaf0b9fa1e6cacef943";
+    "ba600b50cb4053269858acc5a713adf3d93895d16bf2b2d9ed2c15788a0bf569";
 // g32-rect: + Rectangle (#415/#320) Blender host suite with EdgeMidpoint/AroundCurve native.
 // g32-prupd: + native Line UI-state suite (#620/#219).
 // g32-perf: + save-after-open reuse, save preview framing, drag redraw scope suites,
 // and native_master_ref recipes with every older save; g32-perf2: + #160 first-move guard;
-// g32-drag2: + drag grip-table cache and drag Undo pre-capture suites.
-const REVIEWED_ADDITIONS: [&str; 129] = [
+// g32-drag2: + drag grip-table cache and drag Undo pre-capture suites;
+// g33-compactpkg: + compact observer packaged admission suite;
+// g33-export: + four exact-producer in-session export suites.
+// g33-cmds: + nine bug-hunt command repro suites (BH-0006..0013, BH-0019).
+// g33-adopt: + sub-tolerance edge adoption suite.
+// g33-dir: + Dir display and Dir live GUI suites (BH-0024).
+// g33-prs2: + #578 surface x surface Intersect suite (PURE_SUITES).
+const REVIEWED_ADDITIONS: [&str; 147] = [
+    r#"run "document observer qualification against the snapshot SDK (disposable copy)" env PYTHONPATH="$SNAPSHOT_SDK:$PYTHONPATH" \
+    "$RUN_SCRATCH/compact-tools/debug/observer-qualify" --root "$MIRROR_APP" --sdist "$OBSERVER_WORK/rhino3dm-8.35.0.tar.gz" \
+    --source-tree "$OBSERVER_WORK/rhino3dm-8.35.0" --pic-build "$OBSERVER_WORK/on-observe-pic" --python "$PYTHON" \
+    --python-include "$OBSERVER_INCLUDE" --rust-check "$OBSERVER_TARGET/debug/examples/observation_check" \
+    --core "$NARWHAL_APPLICATION_CORE" --output-root "$MIRROR_WORK/observer-qualification" --mutations --stage-dev
+"#,
+    r#"run "document observer lifetime qualification against the snapshot SDK (disposable copy)" \
+    env PYTHONPATH="$SNAPSHOT_SDK:$PYTHONPATH" "$RUN_SCRATCH/compact-tools/debug/observer-qualify-lifetime" \
+    --root "$MIRROR_APP" --sdk-source snapshot --receipt "$SNAPSHOT_OBSERVER/build.json" \
+    --library "$SNAPSHOT_OBSERVER/_narwhal_document_observer.so" --python "$PYTHON" \
+    --python-include "$OBSERVER_INCLUDE" --core "$NARWHAL_APPLICATION_CORE" \
+    --rust-check "$OBSERVER_TARGET/debug/examples/observation_check" \
+    --output "$MIRROR_WORK/lifetime-qualification" --stage-dev
+run "document observer native master lifetime against the snapshot SDK" env PYTHONPATH="$SNAPSHOT_SDK:$PYTHONPATH" NARWHAL_COMPACT_OBSERVER=0 \
+    "$PYTHON" "$MIRROR_APP/native/document_observer/test_master_lifetime.py"
+run "document observer product master lifetime against the snapshot SDK" env PYTHONPATH="$SNAPSHOT_SDK:$PYTHONPATH" NARWHAL_COMPACT_OBSERVER=0 \
+    "$PYTHON" "$MIRROR_APP/native/document_observer/test_master_lifetime_product.py"
+"#,
+    r#"    spike/test_surface_intersect.py
+"#,
+    r#"    spike/test_dir_display.py
+"#,
+    r#"    run "Dir arrows, click flip and hover live" "$PYTHON" -B spike/test_dir_gui.py --launch
+"#,
     r#"run "Rust CAD boundary-wire patcher compilation" rustc +1.95.0 --edition=2024 --test \
     blender_patches/boundary_wire_patcher.rs -o "$HOST_CORE_TEST_DIR/boundary-patcher"
 "#,
@@ -453,12 +489,6 @@ const REVIEWED_ADDITIONS: [&str; 129] = [
     --exclude /vendor --exclude /More_Data --include /artifacts/ --include '/artifacts/automation/***' \
     --exclude '/artifacts/*' --exclude __pycache__ "$ROOT/" "$MIRROR_APP/"
 "#,
-    r#"run "document observer qualification against the snapshot SDK (disposable copy)" env PYTHONPATH="$SNAPSHOT_SDK:$PYTHONPATH" \
-    "$RUN_SCRATCH/compact-tools/debug/observer-qualify" --root "$MIRROR_APP" --sdist "$OBSERVER_WORK/rhino3dm-8.35.0.tar.gz" \
-    --source-tree "$OBSERVER_WORK/rhino3dm-8.35.0" --pic-build "$OBSERVER_WORK/on-observe-pic" --python "$PYTHON" \
-    --python-include "$OBSERVER_INCLUDE" --rust-check "$OBSERVER_TARGET/debug/examples/observation_check" \
-    --core "$NARWHAL_APPLICATION_CORE" --output-root "$MIRROR_WORK/observer-qualification" --mutations --stage-dev
-"#,
     r#"run "document adapter contracts and SDK selection against the snapshot SDK" env PYTHONPATH="$SNAPSHOT_SDK:$PYTHONPATH" \
     "$PYTHON" -B native/document_adapter/test_adapter.py --library "$ADAPTER_BUILD/build/_narwhal_document_adapter.so" \
     --core "$NARWHAL_APPLICATION_CORE" --observer "$SNAPSHOT_OBSERVER/_narwhal_document_observer.so" \
@@ -485,18 +515,6 @@ const REVIEWED_ADDITIONS: [&str; 129] = [
     --python-include "$OBSERVER_INCLUDE" --core "$NARWHAL_APPLICATION_CORE" \
     --rust-check "$OBSERVER_TARGET/debug/examples/observation_check"
 "#,
-    r#"run "document observer lifetime qualification against the snapshot SDK (disposable copy)" \
-    env PYTHONPATH="$SNAPSHOT_SDK:$PYTHONPATH" "$RUN_SCRATCH/compact-tools/debug/observer-qualify-lifetime" \
-    --root "$MIRROR_APP" --sdk-source snapshot --receipt "$SNAPSHOT_OBSERVER/build.json" \
-    --library "$SNAPSHOT_OBSERVER/_narwhal_document_observer.so" --python "$PYTHON" \
-    --python-include "$OBSERVER_INCLUDE" --core "$NARWHAL_APPLICATION_CORE" \
-    --rust-check "$OBSERVER_TARGET/debug/examples/observation_check" \
-    --output "$MIRROR_WORK/lifetime-qualification" --stage-dev
-run "document observer native master lifetime against the snapshot SDK" env PYTHONPATH="$SNAPSHOT_SDK:$PYTHONPATH" NARWHAL_COMPACT_OBSERVER=0 \
-    "$PYTHON" "$MIRROR_APP/native/document_observer/test_master_lifetime.py"
-run "document observer product master lifetime against the snapshot SDK" env PYTHONPATH="$SNAPSHOT_SDK:$PYTHONPATH" NARWHAL_COMPACT_OBSERVER=0 \
-    "$PYTHON" "$MIRROR_APP/native/document_observer/test_master_lifetime_product.py"
-"#,
     r#"    spike/test_native_scene_publish.py
 "#,
     r#"    run "Rust UI-core theme ABI" env NARWHAL_UI_CORE_LIBRARY="$UI_CORE_LIBRARY" \
@@ -512,6 +530,8 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
     r#"    spike/test_gumball_extrude_face.py
 "#,
     r#"    spike/test_gumball_alt_copy_perf.py
+"#,
+    r#"    spike/test_adopt_degenerate_edges.py
 "#,
     r#"    spike/test_save_after_open_summary_reuse.py
     spike/test_save_preview_framing.py
@@ -530,6 +550,20 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
     // g32-bh: BH-0003 typed object sets Blender suite.
     r#"    spike/test_typed_object_sets.py
 "#,
+    // g33-export: BH-0014/0020/0021/0022 in-session export of exact producer output.
+    r#"    spike/test_planar_face_step_export.py
+"#,
+    r#"    spike/test_explode_primitive_step_export.py
+"#,
+    r#"    spike/test_offsetsrf_solidno_step.py
+"#,
+    r#"    spike/test_rebuild_surface_step_export.py
+"#,
+    // g33-compactpkg: source-free package compact admission and declared-closure suite.
+    r#"run "compact observer packaged (source-free) admission and stray-source closure" "$PYTHON" -B \
+    spike/test_compact_package_admission.py --library "$OBSERVER_DIR/_narwhal_document_observer.so" \
+    --core "$NARWHAL_APPLICATION_CORE" --mutations
+"#,
     r#"run "native_master_ref recipes and every older save" env PYTHONPATH="$ROOT/vendor/occt" \
     NARWHAL_DOCUMENT_CORE="$DOCUMENT_CORE" "$BLENDER" -b --factory-startup --python-exit-code 1 \
     --python spike/test_native_master_ref.py
@@ -547,6 +581,25 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
     r#"    spike/test_native_master_store.py
 "#,
     r#"    spike/test_primitive_modes.py
+"#,
+    // g33-cmds: bug-hunt command repro suites (pure, after the primitive-modes suite).
+    r#"    spike/test_closec_endpoints_not_closed.py
+"#,
+    r#"    spike/test_primitive_mode_enter_cancels.py
+"#,
+    r#"    spike/test_fitpoints_typed_dropped.py
+"#,
+    r#"    spike/test_cylinder_vertical_semantics.py
+"#,
+    r#"    spike/test_revolve_tangent_default_fails.py
+"#,
+    r#"    spike/test_undo_identity_phantoms.py
+"#,
+    r#"    spike/test_polygon_automatic_ignored.py
+"#,
+    r#"    spike/test_deformable_silent_noop.py
+"#,
+    r#"    spike/test_ellipse_markfoci_ignored.py
 "#,
     r#"    spike/test_offset_shell.py
 "#,

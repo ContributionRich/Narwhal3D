@@ -158,6 +158,20 @@ def run_cmd(ctx, cmd_name, names):
     return cmd.feed("", ctx)
 
 
+def run_dir(ctx, names):
+    """`Dir` as the reference program runs it (BH-0024): select, Enter shows the arrows and
+    flips NOTHING, a click on each object flips it, Enter ends. Returns every message."""
+    cmd = type(commands.COMMANDS["dir"])()
+    cmd.begin(ctx)
+    for name in names:
+        cmd.feed(name, ctx)
+    out = [cmd.feed("", ctx)[0] or ""]
+    for name in names:              # the click on an object feeds its name (ui)
+        out.append(cmd.feed(name, ctx)[0] or "")
+    msg, done = cmd.feed("", ctx)
+    return "\n".join(out + [msg or ""]), done
+
+
 def proxy_face_normal(brep, face_index=0):
     face = brep.Faces[face_index]
     u = 0.5 * (face.Domain(0).T0 + face.Domain(0).T1)
@@ -199,7 +213,7 @@ check(done and "1 object flipped" in msg and dot3(n0, n1) < -0.999999,
       f"Flip reverses plain open surface normal ({msg!r}, dot={dot3(n0, n1):.6f})")
 check(len(ctx.undo._undo) == depth + 1, "one Undo step recorded for Flip")
 
-msg2, done2 = run_cmd(ctx, "dir", ["OpenPlane"])
+msg2, done2 = run_dir(ctx, ["OpenPlane"])
 n2 = proxy_face_normal(ctx.geom_by_name("OpenPlane"))
 check(done2 and "1 object flipped" in msg2 and dot3(n0, n2) > 0.999999,
       f"Dir flips open surface back to original normal (dot={dot3(n0, n2):.6f})")
@@ -213,7 +227,7 @@ check(dot3(n0, proxy_face_normal(ctx.geom_by_name("OpenPlane"))) > 0.999999,
 
 s0 = pt3(ctx.geom_by_name("OpenArc").PointAtStart)
 e0 = pt3(ctx.geom_by_name("OpenArc").PointAtEnd)
-msg, done = run_cmd(ctx, "dir", ["OpenArc"])
+msg, done = run_dir(ctx, ["OpenArc"])
 s1 = pt3(ctx.geom_by_name("OpenArc").PointAtStart)
 e1 = pt3(ctx.geom_by_name("OpenArc").PointAtEnd)
 check(done and "reversed" in msg and s1 == e0 and e1 == s0,
@@ -392,7 +406,7 @@ try:
     _fake_register(mcurve, _FakeMaster("TopAbs_EDGE", 1, False))
     ctx2.model.add_object(mcurve, "MasterCrv")
     cs0, ce0 = pt3(mcurve.PointAtStart), pt3(mcurve.PointAtEnd)
-    msg, done = run_cmd(ctx2, "dir", ["MasterCrv"])
+    msg, done = run_dir(ctx2, ["MasterCrv"])
     mc1 = ctx2.geom_by_name("MasterCrv")
     check(done and "reversed" in msg
           and kernel.master_of(mc1).sign == -1
@@ -547,7 +561,7 @@ else:
     kernel.register_master(line_proxy, edge_master)
     ctx3_3.model.add_object(line_proxy, "MasterLine")
     ms0, me0 = master_edge_endpoints(kernel.master_of(ctx3_3.geom_by_name("MasterLine")))
-    msg, done = run_cmd(ctx3_3, "dir", ["MasterLine"])
+    msg, done = run_dir(ctx3_3, ["MasterLine"])
     gl1 = ctx3_3.geom_by_name("MasterLine")
     ms1, me1 = master_edge_endpoints(kernel.master_of(gl1))
     check(done and "reversed" in msg

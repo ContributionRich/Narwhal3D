@@ -114,6 +114,8 @@ impl TempFixture {
             "narwhal3d/model.py",
             "narwhal3d/native_document_session.py",
             "native/application_core/src/lib.rs",
+            "native/command_core/src/lib.rs",
+            "native/pure_core/src/lib.rs",
         ];
         let mut sources = Map::new();
         for name in paths {
@@ -266,6 +268,17 @@ fn compact_stale_source_or_hard_isolation_claim_is_refused() {
             .unwrap_err();
         assert!(err.contains("compact"), "{key}: {err}");
     }
+    // A listed input outside the fixed inputs and the declared core closure is refused
+    // (main 46f45822's "compact proof source closure" rule, carried into the Rust stager).
+    let mut proof = base_proof.clone();
+    fs::write(fx.source.join("unreviewed.txt"), "unreviewed input").unwrap();
+    proof["sources"]["unreviewed.txt"] =
+        json!(staging::sha256_file(&fx.source.join("unreviewed.txt")).unwrap());
+    fx.record["compact"] = proof;
+    fx.save();
+    let err =
+        staging::validate(&fx.source, &fx.native, "linux-x86_64", None, None, "stock").unwrap_err();
+    assert!(err.contains("compact"), "unreviewed input: {err}");
     fx.record["compact"] = base_proof;
     fx.save();
     fs::write(
@@ -273,6 +286,28 @@ fn compact_stale_source_or_hard_isolation_claim_is_refused() {
         "changed",
     )
     .unwrap();
+    let err =
+        staging::validate(&fx.source, &fx.native, "linux-x86_64", None, None, "stock").unwrap_err();
+    assert!(err.contains("compact"), "{err}");
+}
+
+#[test]
+fn undeclared_stray_core_source_is_outside_the_compact_closure() {
+    // The closure is each core crate's declared module tree; an untracked stray `.rs`
+    // must not refuse a valid proof, while declaring it (editing lib.rs) must.
+    let mut fx = TempFixture::new();
+    let proof = fx.compact_proof();
+    fx.record["compact"] = proof;
+    fx.save();
+    fs::write(fx.source.join("native/pure_core/src/stray.rs"), "pub fn stray() {}").unwrap();
+    staging::validate(&fx.source, &fx.native, "linux-x86_64", None, None, "stock").unwrap();
+    assert!(
+        !staging::compact_source_paths(&fx.source)
+            .unwrap()
+            .iter()
+            .any(|p| p.ends_with("stray.rs"))
+    );
+    fs::write(fx.source.join("native/pure_core/src/lib.rs"), "mod stray;\n").unwrap();
     let err =
         staging::validate(&fx.source, &fx.native, "linux-x86_64", None, None, "stock").unwrap_err();
     assert!(err.contains("compact"), "{err}");

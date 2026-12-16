@@ -7,7 +7,8 @@
 //! - `Diameter` (start/end of first axis, end of second axis)
 //! - `Vertical` (vertical plane containing the active CPlane normal)
 //! - `FromFoci` (first focus, second focus, point on ellipse) + `MarkFoci` toggle
-//! - `Deformable` toggle (declared parity)
+//! - `Deformable` toggle: declared (MEASURED option list) but refused by name -- the
+//!   NURBS approximation it asks for is not implemented, and never confirmed (BH-0008)
 //!
 //! `AroundCurve` is handed off (`Error::Unsupported` before the first point) to
 //! the host compatibility path, which resolves the target curve and reuses
@@ -18,7 +19,9 @@
 //! Zero panics in production paths. Geometry creation stays in the host's exact
 //! producer (`bridge.make_ellipse` / `bridge.make_point` for `MarkFoci`).
 use crate::engine::Error;
-use crate::protocol::{Arg, CPlane, Descriptor, OptionKind, OptionSpec, StepKind, Value};
+use crate::protocol::{
+    Arg, CPlane, Descriptor, Next, OptionKind, OptionSpec, Protocol, Step, StepKind, Value,
+};
 use crate::text;
 use std::sync::{Arc, OnceLock};
 
@@ -157,6 +160,24 @@ pub fn second_axis_end(center: [f64; 3], a1: [f64; 3], a2: [f64; 3]) -> [f64; 3]
     ]
 }
 
+/// Keep Ellipse's option replies truthful after one line was fed: `Deformable` is
+/// refused by name and left unchanged, exactly as Arc refuses it (BH-0008).
+pub fn guard_options(before: &Protocol, after: &mut Protocol, step: Step) -> Step {
+    if before.option_value("Deformable") != after.option_value("Deformable") {
+        let previous = before
+            .option_value("Deformable")
+            .cloned()
+            .unwrap_or(Value::Bool(false));
+        after.set_option_value("Deformable", previous);
+        return Step {
+            message: Some("Ellipse: the Deformable option is not implemented yet".into()),
+            next: Next::Continue,
+            clear_selection: false,
+        };
+    }
+    step
+}
+
 /// Computes the exact world-space ellipse axes (and optional focus points) from
 /// the collected points and active CPlane.
 pub fn build(
@@ -272,6 +293,36 @@ pub fn build(
     };
 
     let axis2 = second_axis_end(center, a1, raw_a2);
+    // MarkFoci (reference help: "Places a point object at the focus locations") holds
+    // for every flow, not only FromFoci (BH-0007): the foci lie on the MAJOR axis at
+    // c = sqrt(a^2 - b^2) either side of the centre (a circle's coincide there).
+    let foci = match foci {
+        Some(f) => Some(f),
+        None if mark_foci => {
+            let (la, lb) = (text::dist(center, a1), text::dist(center, axis2));
+            let (major_end, a, b) = if la >= lb {
+                (a1, la, lb)
+            } else {
+                (axis2, lb, la)
+            };
+            let c = (a * a - b * b).max(0.0).sqrt();
+            normalize(sub(major_end, center)).map(|u| {
+                [
+                    [
+                        center[0] - c * u[0],
+                        center[1] - c * u[1],
+                        center[2] - c * u[2],
+                    ],
+                    [
+                        center[0] + c * u[0],
+                        center[1] + c * u[1],
+                        center[2] + c * u[2],
+                    ],
+                ]
+            })
+        }
+        None => None,
+    };
     let all_finite = |p: &[f64; 3]| p.iter().all(|v| v.is_finite());
     if !all_finite(&center)
         || !all_finite(&a1)
