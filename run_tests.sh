@@ -1059,6 +1059,7 @@ BLENDER_SUITES=(
     spike/test_rebuild_popup.py
     spike/test_group_pick.py
     spike/test_group_copy.py
+    spike/test_extend_dynamic_host.py
     spike/test_gumball_region_extrude.py
     spike/test_gumball_alt_copy_perf.py
     spike/test_drag_redraw_scope.py

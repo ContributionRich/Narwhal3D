@@ -364,7 +364,7 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and g33-prs2: + #578 surface x surface Intersect suite (PURE_SUITES).
 // and g34-io: + after-save preview suite (BH-0027).
 const REVIEWED_DISPATCH_SHA: &str =
-    "59704af61859e344eae60fd22606a23913aca6c0d60054dff9987501861026c7";
+    "a5a3cede52bafe2e615e8477717cb541e495391785f4f3f1cc9f29471017131f";
 // g32-rect: + Rectangle (#415/#320) Blender host suite with EdgeMidpoint/AroundCurve native.
 // g32-prupd: + native Line UI-state suite (#620/#219).
 // g32-perf: + save-after-open reuse, save preview framing, drag redraw scope suites,
@@ -377,7 +377,10 @@ const REVIEWED_DISPATCH_SHA: &str =
 // g33-dir: + Dir display and Dir live GUI suites (BH-0024).
 // g33-prs2: + #578 surface x surface Intersect suite (PURE_SUITES).
 // g34-io: + after-save preview suite (BH-0027).
-const REVIEWED_ADDITIONS: [&str; 147] = [
+// #457: + dynamic Extend in the real app.
+const REVIEWED_ADDITIONS: [&str; 148] = [
+    r#"    spike/test_extend_dynamic_host.py
+"#,
     r#"    spike/test_surface_intersect.py
 "#,
     r#"    spike/test_dir_display.py
