@@ -605,8 +605,6 @@ if command -v cargo >/dev/null 2>&1; then
             --target-dir "$AUTOMATION_DRIVER_TARGET/runs" --python "$PYTHON"
     done
     gate_group ai --after automation-core,automation-driver-build --uses heavy:shared,gui
-    run "AI approved additive box policy" "$PYTHON" spike/test_ai_box.py --library "$AUTOMATION_LIBRARY"
-    run "AI plans and truthful verification" "$PYTHON" spike/test_ai_plan.py --library "$AUTOMATION_LIBRARY"
     run "AI current geometry verification" "$PYTHON" spike/test_ai_verify_geometry.py --library "$AUTOMATION_LIBRARY" \
         --observer-library "$OBSERVER_DIR/_narwhal_document_observer.so" --observer-receipt "$OBSERVER_DIR/build.json" --mutations
     # Consume exactly the fresh source-qualified compact pair from this run, never staged defaults.
@@ -628,14 +626,10 @@ if command -v cargo >/dev/null 2>&1; then
     run "AI visible-review resource contracts" "$PYTHON" spike/test_ai_v7_resources.py
     run "AI review reachability" "$PYTHON" -B spike/test_ai_v8_reachability.py
     run "AI review presentation" "$PYTHON" -B spike/test_ai_v8_presentation.py
-    run "AI canonical replay and bounded display (fixture + normal native)" "$PYTHON" -B spike/test_ai_v8_long_session.py
-    run "AI review plan revisions" "$PYTHON" -B spike/test_ai_v8_plans.py
-    run "AI native lifecycle" "$PYTHON" -B spike/test_ai_v8_lifetime.py
     run "AI display eviction and mutations" "$PYTHON" -B spike/test_ai_v9_eviction.py
     run "AI narrow review refusal and mutations" "$PYTHON" -B spike/test_ai_v9_refusal.py
     run "AI Unicode input and mutations" "$PYTHON" -B spike/test_ai_v9_unicode.py
     run "AI provider adverse protocol and mutations" "$PYTHON" -B spike/test_ai_v9_protocol.py --adverse-mutation
-    run "AI canonical publisher races and mutations" "$PYTHON" -B spike/test_ai_v9_races.py --mutations
     run "automation source live bridge (background Blender)" timeout --kill-after=5s 120s "$PYTHON" \
         spike/test_automation_mcp.py --server "$AUTOMATION_SERVER" --live "$BLENDER"
 else

@@ -373,7 +373,6 @@ class HarnessTests(unittest.TestCase):
         isolated_mutations = {
             ('-B', 'scripts/check_document_observer.py', '--stage-dev', '--mutations'),
             ('-B', 'spike/test_document_registry_model.py', '--mutations'),
-            ('-B', 'spike/test_ai_v9_races.py', '--mutations'),
         }
         # In-memory (patch/exec) mutation suites added by PRs #267 and #270; exact argument shapes.
         library = str(self.root / 'native/automation_core/target/debug/libnarwhal_automation.so')

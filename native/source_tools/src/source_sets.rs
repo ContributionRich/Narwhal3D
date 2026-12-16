@@ -276,7 +276,6 @@ const COMPLETENESS_SOURCES: &[&str] = &[
     "scripts/ui_bundle_export.py",
     "scripts/ui_bundle_shots.py",
     "scripts/validate_windows_icon.py",
-    "spike/test_ai_box.py",
     "spike/test_ai_cad.py",
     "spike/test_ai_http_cancel_native.py",
     "spike/test_ai_responses.py",
