@@ -391,7 +391,8 @@ def import_package(path, replace):
     if replace:
         status, answer = filedialog.ask_yes_no_cancel(
             'Replace Library?', 'Replace your Library catalogue? Existing model copies are unaffected. Export a backup first.',
-            replay=lambda: _schedule(lambda: import_package(path, replace)))
+            replay=lambda: _schedule(lambda: import_package(path, replace)),
+            buttons=('Replace', "Don't Replace"))
         if status != filedialog.OK or answer != 'yes':
             return
     _background(lambda: store().import_library(path, 'replace' if replace else 'merge'), 'Library imported')

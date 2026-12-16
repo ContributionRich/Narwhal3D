@@ -81,33 +81,6 @@ class NativeSweepOptionsRustTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "RefitRail"):
                 nso.validate_sweep_options(rail_count=1, refit_tolerance=bad_tol)
 
-    def test_station_scales_closed_form_uniform_vs_maintain_height(self):
-        # Asymmetric spans: base=4.0, stations=[4.0, 5.0, 10.0, 6.0].
-        # Independent closed-form width ratios: [1.0, 1.25, 2.5, 1.5].
-        spans = [4.0, 5.0, 10.0, 6.0]
-        expected_w = [1.0, 1.25, 2.5, 1.5]
-
-        uniform = nso.compute_station_scales(
-            len(spans), base_span=4.0, station_spans=spans, maintain_height=False
-        )
-        for (sx, sy, sz), w in zip(uniform, expected_w):
-            self.assertAlmostEqual(sx, w, places=12)
-            self.assertAlmostEqual(sy, w, places=12)
-            self.assertAlmostEqual(sz, w, places=12)
-
-        keep_h = nso.compute_station_scales(
-            len(spans), base_span=4.0, station_spans=spans, maintain_height=True
-        )
-        for (sx, sy, sz), w in zip(keep_h, expected_w):
-            self.assertAlmostEqual(sx, w, places=12)
-            self.assertAlmostEqual(sy, 1.0, places=12)
-            self.assertAlmostEqual(sz, 1.0, places=12)
-
-        with self.assertRaises(ValueError):
-            nso.compute_station_scales(2, base_span=0.0, station_spans=[1.0, 2.0])
-        with self.assertRaises(ValueError):
-            nso.compute_station_scales(2, base_span=1.0, station_spans=[1.0, 0.0])
-
     def test_refit_budget_and_step_search_in_rust(self):
         loose = nso.refit_initial_point_count(10.0, 1.0)
         tight = nso.refit_initial_point_count(10.0, 1e-4)

@@ -4918,9 +4918,8 @@ def prepare_subobject_replays(objects):
 
     The thread only moves bytes: it calls the native replay (a ctypes call that releases
     the GIL and builds its own independent OCCT shapes) and stores the exact BinTools
-    result. The native library links its OWN OCCT copy, separate from OCP's, so the
-    thread never shares OCCT data with the main thread; overlap is limited to
-    independent data in two kernel copies. Nothing is registered, decoded or attached to the document here; a later pick
+    result. It shares no shape with the main thread, but the native library links the SAME
+    OCCT libraries as OCP, so OCCT's process-wide state is shared with it. Nothing is registered, decoded or attached to the document here; a later pick
     decodes the bytes on the main thread exactly as `from_recipe` would. A replay the
     native side refuses in-process (supervised Cap trees) is skipped and still replays on
     demand. Returns the number of recipes queued. Orchestration only (Python owns threads).
@@ -5915,7 +5914,7 @@ def _bbox_rows(lo, hi):
             ("Size", " x ".join(_num(s if s > floor else 0.0) for s in spans))]
 
 
-def rehydrate_master(geom):
+def rehydrate_master(geom, replayed=None):
     """Rebuild and re-register `geom`'s analytic master from its recipe. True if restored.
 
     THE SAVE/RELOAD STORY. Masters live in a process-local registry, deliberately:
@@ -5934,6 +5933,8 @@ def rehydrate_master(geom):
     Returns False when there is no recipe to rebuild from, and DEMOTES the proxy to
     MESH_DERIVED in that case -- a solid must not keep claiming an analytic master it cannot
     produce.
+
+    `replayed`: the exact bytes `from_recipe` would read back, when already built.
     """
     k = _kernel()
     if k.master_of(geom) is not None:
@@ -5952,7 +5953,8 @@ def rehydrate_master(geom):
             k.drop_master(geom)
         return False
     try:
-        shape = occt.from_recipe(recipe)
+        shape = (occt.from_recipe(recipe) if replayed is None
+                 else occt._downcast(occt.shape_from_bytes(replayed)))
     except Exception:  # noqa: BLE001
         if k.master_key_of(geom):
             k.drop_master(geom)
@@ -5960,6 +5962,63 @@ def rehydrate_master(geom):
     k.register_master(geom, shape)
     k.record_recipe(geom, recipe)
     return True
+
+
+#: Solids whose recipes are replayed at once when a document opens.
+REPLAY_THREADS = 4
+#: Memory that must be free for each of them, beyond what is reserved for the app.
+REPLAY_THREAD_BYTES = 512 * 1024 * 1024
+#: Recipe text gathered, and exact results held, before solids are registered.
+REPLAY_WINDOW_BYTES = 64 * 1024 * 1024
+REPLAY_KEEP_BYTES = 256 * 1024 * 1024
+
+
+def _replay_threads():
+    """How many recipes may be replayed at once now; under 2 means one at a time."""
+    import os
+
+    room = _memory_available()
+    free = REPLAY_THREADS if room is None else max(
+        0, room - PREFETCH_MEMORY_RESERVE) // REPLAY_THREAD_BYTES
+    return min(REPLAY_THREADS, os.cpu_count() or 1, free)
+
+
+def _with_replays(objects):
+    """``(geom, exact bytes or None)`` for each of `objects`, in order.
+
+    Independent recipes are replayed side by side in the geometry core, a bounded window at
+    a time. None means `rehydrate_master` replays that object itself: it has no master to
+    restore, an operation in its recipe has to run alone, or its replay failed -- so an
+    error is always raised by, and charged to, its own object.
+    """
+    ready = _occt() is not None and _native_geometry() is not None
+    threads = _replay_threads() if ready else 0
+    window, size = [], 0
+    for geom in objects:
+        recipe = None
+        if threads > 1:
+            try:
+                k = _kernel()
+                if k.master_key_of(geom) and k.master_of(geom) is None:
+                    recipe = k.recipe_of(geom)
+                    recipe = recipe and _occt().replay_payload(recipe)
+            except Exception:  # noqa: BLE001 -- replaying it alone reports this
+                recipe = None
+        window.append((geom, recipe))
+        size += len(recipe or "")
+        if size >= REPLAY_WINDOW_BYTES:
+            yield from _replay_window(window, threads)
+            window, size = [], 0
+    yield from _replay_window(window, threads)
+
+
+def _replay_window(window, threads):
+    recipes = [recipe for _geom, recipe in window if recipe]
+    results = iter(_native_geometry().replay_recipes(recipes, threads, REPLAY_KEEP_BYTES)
+                   if len(recipes) > 1 else [None] * len(recipes))
+    for geom, recipe in window:
+        result = next(results) if recipe else None
+        yield geom, result.data if result is not None and result.ok else None
 
 
 def rehydrate_document(objects, tolerance=None, source=None):
@@ -5988,9 +6047,9 @@ def rehydrate_document(objects, tolerance=None, source=None):
                                      source.get("workers"), source.get("meanwhile"))
     else:
         clear_prefetch()
-    for i, geom in enumerate(objects):
+    for i, (geom, replayed) in enumerate(_with_replays(objects)):
         if _kernel().master_key_of(geom):
-            if rehydrate_master(geom):
+            if rehydrate_master(geom, replayed):
                 restored += 1
             elif adopt_brep(geom, tolerance):
                 restored += 1            # its recipe was gone, but its faces were exact

@@ -59,6 +59,33 @@ def plan_extend_output(end, join="Merge"):
     return native_extend.plan_output(which, join_mode)
 
 
+def command_step(phase, style, *, empty=False, number=None, point=None, geom=None, end="End",
+                 boundaries=0, curves=0):
+    """Give Rust the facts about one `Extend` answer; returns its reply and message."""
+    n = native_extend
+    query = n.Step(phase=phase, style=n.parse_style(style)[0], end=n.END_CODES[end],
+                   boundaries=boundaries, curves=curves)
+    facts = empty * n.IS_EMPTY | (geom is not None) * n.HAS_OBJECT
+    if number is not None:
+        facts, query.number = facts | n.IS_NUMBER, number
+    if isinstance(geom, r3.Curve):
+        facts |= n.IS_CURVE | _is_closed(geom) * n.IS_CLOSED
+        if point is not None:
+            facts, query.point = facts | n.IS_POINT, tuple(point)
+            segment = _read_end_segment(geom, end)
+            query.end_kind = _segment_kind(segment)
+            at, tangent = _read_end_point_and_tangent(geom, end)
+            if at is not None:
+                facts, query.end_point, query.tangent = facts | n.HAS_TANGENT, at, tangent
+            arc = _try(segment, "TryGetArc")
+            if arc is not None:
+                facts, query.arc_center = facts | n.HAS_ARC, _pt(arc.Center)
+                query.arc_radius, *angles = _read_arc_params(arc)
+                query.arc_angles = tuple(angles)
+    query.facts = facts
+    return n.command_step(query)
+
+
 def extend_curve(curve, end, length, style="Natural", tolerance=None, join="Merge"):
     """Extend `curve` at `end` ("Start" or "End") by `length`, using `style` and `join`.
 

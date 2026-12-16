@@ -159,6 +159,22 @@ int64_t narwhal_geometry_core_recipe_replay_v1(const uint8_t *recipe_json, size_
                                                uint32_t flags, uint8_t *output, size_t capacity,
                                                uint8_t *detail, size_t detail_capacity);
 
+/* Capability bit 11 and these symbols. Replay `count` independent recipes at once on up to
+ * `threads` threads (at most 8), holding at most `keep_bytes` of results. Each item is the
+ * bytes the single replay returns, under its own index. An item with an operation that keeps
+ * process-wide OCCT state, or over a limit, is not run: its code is DEFERRED and the caller
+ * replays it alone. NULL for unusable arguments. `_item_v1` reports the byte count, or copies
+ * and releases the bytes once `capacity` holds them. `_free_v1` releases the batch. */
+#define NARWHAL_GEOMETRY_ERROR_REPLAY_DEFERRED INT64_C(-11)
+typedef struct NarwhalRecipeReplayBatch NarwhalRecipeReplayBatch;
+NarwhalRecipeReplayBatch *narwhal_geometry_core_recipe_replay_batch_v1(
+    const uint8_t *const *recipes, const size_t *lengths, size_t count, uint32_t threads,
+    size_t keep_bytes);
+int64_t narwhal_geometry_core_recipe_replay_batch_item_v1(
+    NarwhalRecipeReplayBatch *batch, size_t index, uint8_t *output, size_t capacity,
+    uint8_t *detail, size_t detail_capacity);
+void narwhal_geometry_core_recipe_replay_batch_free_v1(NarwhalRecipeReplayBatch *batch);
+
 /* Resolve persisted `edge_targets` signatures on exact BinTools BRep bytes into unique
  * 1-based edge indices via `recipe_bevels::resolve_in`. `targets_json` is UTF-8 JSON
  * `{"hints": [...], "targets": [...]}`. Writes 1-based edge indices into `output`

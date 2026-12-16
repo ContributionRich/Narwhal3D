@@ -1073,6 +1073,11 @@ fn line_extension(prim: Primitive3, pt3: P3) -> Option<f64> {
 /// `ExtendArcsBy=Arc` primitive fillet: arcs act as their full circles, and an arc whose
 /// tangent point falls outside its span is extended along that circle (radius kept).
 /// Picks the candidate with the least total extension, then the smallest sweep.
+///
+/// The extended curves must meet. MEASURED (BH-09): a line and an arc whose full circle
+/// misses that line are refused by the reference application's default Fillet, while
+/// `ExtendArcsBy=Line` succeeds on the same pair. DERIVED: the test is "do the extended
+/// curves meet", the same corner the chamfer needs.
 fn fillet_primitives_arc_ext(
     pa: Primitive3,
     pb: Primitive3,
@@ -1080,6 +1085,9 @@ fn fillet_primitives_arc_ext(
     tol: f64,
 ) -> Result<PrimitiveFilletExtSolution, i32> {
     if !matches!(pa, Primitive3::Arc { .. }) && !matches!(pb, Primitive3::Arc { .. }) {
+        return Err(ERR_NO_FIT);
+    }
+    if extended_meeting_points(pa, pb).is_empty() {
         return Err(ERR_NO_FIT);
     }
     let cands =
@@ -1155,9 +1163,9 @@ fn walk_back_arc_circle_ext(
     }
 }
 
-/// Points where the two primitives meet once every arc is taken as its full circle
-/// (lines stay bounded segments).
-fn relaxed_meeting_points(pa: Primitive3, pb: Primitive3) -> Vec<P3> {
+/// Points where the two primitives meet once every arc is taken as its full circle and
+/// every line runs on past its ends.
+fn extended_meeting_points(pa: Primitive3, pb: Primitive3) -> Vec<P3> {
     let pl = common_plane(pa, pb);
     let la = to_plane(arc_as_circle(pa), pl);
     let lb = to_plane(arc_as_circle(pb), pl);
@@ -1182,10 +1190,15 @@ fn relaxed_meeting_points(pa: Primitive3, pb: Primitive3) -> Vec<P3> {
         .take(n)
         .flatten()
         .map(|p| from_plane(p, pl.origin, pl.x_axis, pl.y_axis))
-        .filter(|&q| {
-            let in_line = |p: Primitive3| !matches!(p, Primitive3::Line { .. }) || on_input(p, q);
-            in_line(pa) && in_line(pb)
-        })
+        .collect()
+}
+
+/// [`extended_meeting_points`] with lines kept as bounded segments.
+fn relaxed_meeting_points(pa: Primitive3, pb: Primitive3) -> Vec<P3> {
+    let in_line = |p: Primitive3, q: P3| !matches!(p, Primitive3::Line { .. }) || on_input(p, q);
+    extended_meeting_points(pa, pb)
+        .into_iter()
+        .filter(|&q| in_line(pa, q) && in_line(pb, q))
         .collect()
 }
 
@@ -4645,18 +4658,54 @@ mod tests {
     const ARC_MAIN: [P3; 3] = [[4.0, 0.0, 0.0], [4.2, 1.5, 0.0], [6.0, 2.0, 0.0]];
     const ARC_SHORT: [P3; 3] = [[4.0, 0.0, 0.0], [4.15, 0.5, 0.0], [4.5, 0.8, 0.0]];
 
+    const Z_PAIRS: [(&str, P3, P3, [P3; 3]); 6] = [
+        ("Z1", [4.0, -2.0, 0.0], [7.0, -1.5, 0.0], ARC_MAIN),
+        ("Z2", [3.0, -2.5, 0.0], [8.0, -1.0, 0.0], ARC_MAIN),
+        ("Z3", [5.0, -3.0, 0.0], [9.0, -2.0, 0.0], ARC_MAIN),
+        ("Z4", [6.0, -1.0, 0.0], [8.5, 0.5, 0.0], ARC_MAIN),
+        ("Z5", [5.0, -1.5, 0.0], [8.0, -0.5, 0.0], ARC_SHORT),
+        ("Z6", [2.0, -2.0, 0.0], [6.0, -2.5, 0.0], ARC_SHORT),
+    ];
+
+    /// BH-09: the circle misses the line in every Z pair, so the default refuses. Z1 is
+    /// MEASURED in the reference application, with `ExtendArcsBy=Line` succeeding on it.
+    #[test]
+    fn bh09_arc_extension_needs_the_extended_curves_to_meet() {
+        for (tag, l0, l1, ap) in Z_PAIRS {
+            let line = Primitive3::Line { p0: l0, p1: l1 };
+            let arc = arc_through(ap[0], ap[1], ap[2]);
+            for (pa, pb) in [(line, arc), (arc, line)] {
+                assert_eq!(
+                    fillet_primitives_ext(pa, pb, 1.0, 1e-7, EXTEND_ARCS_ARC).unwrap_err(),
+                    ERR_NO_FIT,
+                    "{tag}"
+                );
+            }
+        }
+        let (_, l0, l1, ap) = Z_PAIRS[0];
+        let line = Primitive3::Line { p0: l0, p1: l1 };
+        let arc = arc_through(ap[0], ap[1], ap[2]);
+        let sol = fillet_primitives_ext(line, arc, 1.0, 1e-7, EXTEND_ARCS_LINE).unwrap();
+        // Readback of the reference result, rounded there to three decimals.
+        assert_close(dist3(sol.centre, [5.381, -0.756, 0.0]), 0.0, 1e-3, "centre");
+        assert_close(dist3(sol.ta3, [5.546, -1.742, 0.0]), 0.0, 1e-3, "line end");
+        assert_close(dist3(sol.tb3, [4.453, -1.129, 0.0]), 0.0, 1e-3, "arc end");
+        assert_close(sol.sweep.to_degrees(), 77.5811, 1e-2, "sweep");
+    }
+
     /// BH-0018: the documented DEFAULT `ExtendArcsBy=Arc` extends an arc along its own
     /// circle ("maintaining its radius"). Each config forces the tangent point outside the
     /// arc's span, so the no-extension solver refuses and the extension is required.
     #[test]
     fn bh0018_extend_arcs_by_arc_extends_along_the_circle() {
+        // Each line crosses the arc's circle outside the arc.
         let configs: [(&str, P3, P3, [P3; 3]); 6] = [
-            ("Z1", [4.0, -2.0, 0.0], [7.0, -1.5, 0.0], ARC_MAIN),
-            ("Z2", [3.0, -2.5, 0.0], [8.0, -1.0, 0.0], ARC_MAIN),
-            ("Z3", [5.0, -3.0, 0.0], [9.0, -2.0, 0.0], ARC_MAIN),
-            ("Z4", [6.0, -1.0, 0.0], [8.5, 0.5, 0.0], ARC_MAIN),
-            ("Z5", [5.0, -1.5, 0.0], [8.0, -0.5, 0.0], ARC_SHORT),
-            ("Z6", [2.0, -2.0, 0.0], [6.0, -2.5, 0.0], ARC_SHORT),
+            ("W1", [3.82, -0.94, 0.0], [6.82, -0.44, 0.0], ARC_MAIN),
+            ("W2", [2.75, -1.67, 0.0], [7.75, -0.17, 0.0], ARC_MAIN),
+            ("W3", [4.52, -1.08, 0.0], [8.52, -0.08, 0.0], ARC_MAIN),
+            ("W4", [5.91, -0.84, 0.0], [8.41, 0.66, 0.0], ARC_MAIN),
+            ("W5", [4.8, -0.89, 0.0], [7.8, 0.11, 0.0], ARC_SHORT),
+            ("W6", [4.67, -0.52, 0.0], [7.67, 0.48, 0.0], ARC_SHORT),
         ];
         for (tag, l0, l1, ap) in configs {
             let line = Primitive3::Line { p0: l0, p1: l1 };

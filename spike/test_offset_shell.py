@@ -246,7 +246,7 @@ class OffsetShellNativeTests(unittest.TestCase):
                 native_offset_shell.validate_shell_edit(good_recipe, bad_t)
 
     def test_direct_c_abi_short_buffer_overlap_and_sentinels(self):
-        fn_tp, fn_th, fn_se, _fn_op = native_offset_shell._binding()
+        fn_tp, fn_th, fn_se, fn_od, _fn_op = native_offset_shell._binding()
 
         # ThroughPoint: null output / overlap / zero distance preserve sentinel
         pt = (ctypes.c_double * 3)(1.0, 2.0, 4.0)
@@ -299,6 +299,30 @@ class OffsetShellNativeTests(unittest.TestCase):
         self.assertEqual(list(out_buf), [1, 2, 5, sentinel])
         self.assertEqual(out_t2.value, 2.25)
 
+    def test_offset_srf_distances_direct_c_abi_sentinels(self):
+        _, _, _, fn_od, _ = native_offset_shell._binding()
+        # OffsetSrf distances: short buffer, null out_len, zero distance, and BothSides=+d/-d
+        od_buf = (ctypes.c_double * 2)(-666.0, -666.0)
+        od_len = ctypes.c_size_t(0xBEEF)
+        self.assertEqual(fn_od(2.0, 1, 1e-6, od_buf, 1, ctypes.byref(od_len)), 1)
+        self.assertEqual(od_len.value, 2)
+        self.assertEqual(list(od_buf), [-666.0, -666.0])
+        self.assertEqual(fn_od(2.0, 1, 1e-6, od_buf, 2, None), -1)
+        self.assertEqual(fn_od(0.0, 1, 1e-6, od_buf, 2, ctypes.byref(od_len)), 2)
+        self.assertEqual(list(od_buf), [-666.0, -666.0])
+        self.assertEqual(fn_od(-2.0, 1, 1e-6, od_buf, 2, ctypes.byref(od_len)), 0)
+        self.assertEqual(od_len.value, 2)
+        self.assertEqual(list(od_buf), [2.0, -2.0])
+
+    def test_offset_srf_distances_policy_and_refusals(self):
+        self.assertEqual(native_offset_shell.offset_srf_distances(2.0, both_sides=False), (2.0,))
+        self.assertEqual(native_offset_shell.offset_srf_distances(-2.0, both_sides=False), (-2.0,))
+        self.assertEqual(native_offset_shell.offset_srf_distances(2.0, both_sides=True), (2.0, -2.0))
+        self.assertEqual(native_offset_shell.offset_srf_distances(-2.0, both_sides=True), (2.0, -2.0))
+        for bad in (0.0, 1e-9, float("nan"), float("inf"), True):
+            with self.assertRaises(ValueError):
+                native_offset_shell.offset_srf_distances(bad, both_sides=True, tolerance=1e-6)
+
     def test_missing_or_empty_native_library_fails_closed(self):
         with patch.dict(os.environ, {"NARWHAL_PURE_CORE": ""}):
             native_offset_shell._reset_for_tests()
@@ -312,6 +336,8 @@ class OffsetShellNativeTests(unittest.TestCase):
                 native_offset_shell.validate_shell_edit(
                     {"kind": "shell", "a": {"kind": "box"}, "remove": [1], "thickness": 1.0}, 2.0
                 )
+            with self.assertRaises(native_offset_shell.NativeOffsetShellError):
+                native_offset_shell.offset_srf_distances(2.0, both_sides=True)
         native_offset_shell._reset_for_tests()
 
 
@@ -786,6 +812,155 @@ class CommandWiringTests(unittest.TestCase):
         self.assertIn("first", msg0)
         self.assertEqual(cmd0.active_modes(), set())
 
+    def _patch_both_sides(self, solid_neg_fail=None, surface_neg_fail=None, boolean_decline=None):
+        """BothSides fakes on top of setUp's: a failing inside (negative) offset and an
+        exact-union decline, recorded like the other bridge calls."""
+        self.boolean_calls = []
+
+        def _solid(geom, distance):
+            self.offset_calls.append(("solid", geom, float(distance)))
+            if float(distance) < 0.0 and solid_neg_fail:
+                raise ValueError(solid_neg_fail)
+            return _make_recipe_brep({"kind": "thick_surface", "distance": float(distance)})
+
+        def _surface(ns, distance):
+            self.offset_calls.append(("surface", ns, float(distance)))
+            if float(distance) < 0.0 and surface_neg_fail:
+                return types.SimpleNamespace(curve=None, warning=surface_neg_fail)
+            plane = r3.Plane(
+                r3.Point3d(0, 0, float(distance)), r3.Vector3d(1, 0, 0), r3.Vector3d(0, 1, 0)
+            )
+            return types.SimpleNamespace(
+                curve=r3.PlaneSurface(plane, r3.Interval(0, 4), r3.Interval(0, 4)), warning=""
+            )
+
+        def _boolean(geom_a, geom_b, operation):
+            self.boolean_calls.append((operation, geom_a, geom_b))
+            # the real boolean_occt accepts only these names (bridge.boolean_occt)
+            if operation not in ("UNION", "DIFFERENCE", "INTERSECT"):
+                raise ValueError(f"unknown boolean operation {operation!r}")
+            if boolean_decline:
+                return None
+            return _make_recipe_brep({"kind": "boolean", "op": operation})
+
+        for p in (
+            patch.object(_bridge, "offset_surface_solid", side_effect=_solid),
+            patch.object(_offset, "surface_offset", side_effect=_surface),
+            patch.object(_bridge, "boolean_occt", side_effect=_boolean),
+            patch.object(_bridge, "last_occt_decline", return_value=boolean_decline, create=True),
+        ):
+            p.start()
+            self.addCleanup(p.stop)
+
+    @staticmethod
+    def _z(geom):
+        return geom.GetBoundingBox().Min.Z
+
+    def test_offsetsrf_both_sides_surface_and_solid_slab_single_undo(self):
+        self._patch_both_sides()
+        # Solid=No, BothSides=Yes, Distance=2 on plane at z=0 -> two planes at z=+2 and z=-2
+        ctx = _DocCtx()
+        ctx.model.add_object(_make_planar_surface_brep(z=0.0), name="P")
+        _, msg, done = _drive_cmd(
+            _commands.OffsetSrfCmd, ["Solid=No", "BothSides=Yes", "Distance=2", ""], ctx, select=["P"]
+        )
+        self.assertTrue(done, msg)
+        self.assertEqual([round(self._z(g), 9) for _, g in ctx.added], [2.0, -2.0])
+        self.assertEqual(ctx.undo.undo_names(), ["OffsetSrf"])
+        self.assertIsNone(ctx.geom_by_name("P"))
+
+        # Solid=Yes, BothSides=Yes, Distance=2 -> +2 and -2 solids united into one solid
+        ctx2 = _DocCtx()
+        ctx2.model.add_object(_make_planar_surface_brep(z=0.0), name="P2")
+        self.offset_calls.clear()
+        self.boolean_calls.clear()
+        _, msg2, done2 = _drive_cmd(
+            _commands.OffsetSrfCmd, ["Solid=Yes", "BothSides=Yes", "Distance=2", ""], ctx2, select=["P2"]
+        )
+        self.assertTrue(done2, msg2)
+        self.assertEqual(
+            [(kind, dist) for kind, _, dist in self.offset_calls], [("solid", 2.0), ("solid", -2.0)]
+        )
+        self.assertEqual([call[0] for call in self.boolean_calls], ["UNION"])
+        self.assertEqual(len(ctx2.added), 1)
+        self.assertEqual(ctx2.undo.undo_names(), ["OffsetSrf"])
+        self.assertIsNone(ctx2.geom_by_name("P2"))
+
+        # DeleteInput=No preserves input; FlipAll with BothSides still offsets +d and -d
+        ctx3 = _DocCtx()
+        ctx3.model.add_object(_make_planar_surface_brep(z=0.0), name="P3")
+        _, msg3, done3 = _drive_cmd(
+            _commands.OffsetSrfCmd,
+            ["Solid=No", "DeleteInput=No", "BothSides=Yes", "FlipAll", "Distance=3", ""],
+            ctx3,
+            select=["P3"],
+        )
+        self.assertTrue(done3, msg3)
+        self.assertIsNotNone(ctx3.geom_by_name("P3"))
+        self.assertEqual([round(self._z(g), 9) for _, g in ctx3.added], [3.0, -3.0])
+        self.assertEqual(ctx3.undo.undo_names(), ["OffsetSrf"])
+
+        # Unimplemented options keep refusing by name
+        for bad_opt in ("Corner=Round", "Loose=Yes", "Tolerance=0.01"):
+            ctx4 = _DocCtx()
+            ctx4.model.add_object(_make_planar_surface_brep(z=0.0), name="P4")
+            _, bad_msg, bad_done = _drive_cmd(_commands.OffsetSrfCmd, [bad_opt], ctx4, select=["P4"])
+            self.assertFalse(bad_done)
+            self.assertIn("not implemented yet", bad_msg)
+
+        # BothSides on a polysurface is refused by name with no document change
+        ctx5 = _DocCtx()
+        ctx5.model.add_object(_make_recipe_brep({"kind": "box", "dx": 10.0, "dy": 10.0, "dz": 10.0}), name="B5")
+        _, msg5, done5 = _drive_cmd(
+            _commands.OffsetSrfCmd, ["BothSides=Yes", "Distance=1", ""], ctx5, select=["B5"]
+        )
+        self.assertTrue(done5)
+        self.assertIn("BothSides on POLYSURFACES is not implemented yet", msg5)
+        self.assertEqual(ctx5.added, [])
+        self.assertIsNotNone(ctx5.geom_by_name("B5"))
+
+    def test_offsetsrf_both_sides_inside_refusal_and_boolean_decline_leave_doc_unchanged(self):
+        # Solid=No: inside offset fails (d > curvature radius) -> refused by name, nothing added
+        self._patch_both_sides(
+            surface_neg_fail="offset inverts the surface (|distance| exceeds the radius of curvature); refused"
+        )
+        ctx = _DocCtx()
+        ctx.model.add_object(_make_planar_surface_brep(z=0.0), name="C")
+        _, msg, done = _drive_cmd(
+            _commands.OffsetSrfCmd, ["Solid=No", "BothSides=Yes", "Distance=6", ""], ctx, select=["C"]
+        )
+        self.assertTrue(done)
+        self.assertIn("radius of curvature", msg)
+        self.assertEqual(ctx.added, [])
+        self.assertIsNotNone(ctx.geom_by_name("C"))
+
+    def test_offsetsrf_both_sides_solid_inside_refusal_leaves_doc_unchanged(self):
+        # Solid=Yes: inside offset fails -> refused by name, boolean_occt not called, doc unchanged
+        self._patch_both_sides(solid_neg_fail="inside offset exceeds curvature radius")
+        ctx2 = _DocCtx()
+        ctx2.model.add_object(_make_planar_surface_brep(z=0.0), name="C2")
+        _, msg2, done2 = _drive_cmd(
+            _commands.OffsetSrfCmd, ["Solid=Yes", "BothSides=Yes", "Distance=6", ""], ctx2, select=["C2"]
+        )
+        self.assertTrue(done2)
+        self.assertIn("curvature radius", msg2)
+        self.assertEqual(self.boolean_calls, [])
+        self.assertEqual(ctx2.added, [])
+        self.assertIsNotNone(ctx2.geom_by_name("C2"))
+
+    def test_offsetsrf_both_sides_boolean_decline_leaves_doc_unchanged(self):
+        # Solid=Yes: boolean_occt declines -> refused by name, nothing added, input preserved
+        self._patch_both_sides(boolean_decline="the OCCT result was not airtight")
+        ctx3 = _DocCtx()
+        ctx3.model.add_object(_make_planar_surface_brep(z=0.0), name="C3")
+        _, msg3, done3 = _drive_cmd(
+            _commands.OffsetSrfCmd, ["Solid=Yes", "BothSides=Yes", "Distance=2", ""], ctx3, select=["C3"]
+        )
+        self.assertTrue(done3)
+        self.assertIn("not airtight", msg3)
+        self.assertEqual(ctx3.added, [])
+        self.assertIsNotNone(ctx3.geom_by_name("C3"))
+
     def test_offsetsrf_polysurface_command_wiring_options_refusal_and_undo(self):
         # 1. Exact polysurface/solid offset records durable "offset" recipe and single Undo
         ctx = _DocCtx()
@@ -1075,6 +1250,56 @@ class RealOcctShellEditThicknessTests(unittest.TestCase):
         )
         self.assertTrue(done, msg)
         self._assert_bracket(m, orig_id, layer_idx, color, 712.0, 2.0)
+
+
+class RealRhino3dmOffsetBothSidesTests(unittest.TestCase):
+    def setUp(self):
+        if not _HAVE_RHINO3DM:
+            self.skipTest("rhino3dm not installed")
+        native_offset_shell._reset_for_tests()
+
+    def test_plane_and_cylinder_real_rhino3dm_both_sides_and_curvature_refusal(self):
+        from narwhal3d import offset as _offset
+
+        # 10x10 plane at z=0 with d=2 -> two planes at z=+2 and z=-2
+        plane_srf = r3.PlaneSurface(
+            r3.Plane.WorldXY(), r3.Interval(0.0, 10.0), r3.Interval(0.0, 10.0)
+        ).ToNurbsSurface()
+        dists = native_offset_shell.offset_srf_distances(2.0, both_sides=True, tolerance=1e-6)
+        self.assertEqual(dists, (2.0, -2.0))
+        plane_outs = [_offset.surface_offset(plane_srf, d) for d in dists]
+        self.assertTrue(all(res.curve is not None for res in plane_outs))
+        bbs = [res.curve.GetBoundingBox() for res in plane_outs]
+        self.assertAlmostEqual(bbs[0].Min.Z, 2.0, places=9)
+        self.assertAlmostEqual(bbs[0].Max.Z, 2.0, places=9)
+        self.assertAlmostEqual(bbs[1].Min.Z, -2.0, places=9)
+        self.assertAlmostEqual(bbs[1].Max.Z, -2.0, places=9)
+
+        # Cylinder side face r=5, h=10 with d=2 -> two analytic cylindrical faces r=7 and r=3
+        line = r3.LineCurve(r3.Point3d(5.0, 0.0, 0.0), r3.Point3d(5.0, 0.0, 10.0))
+        rev = r3.RevSurface.Create(
+            line, r3.Line(r3.Point3d(0.0, 0.0, 0.0), r3.Point3d(0.0, 0.0, 10.0)), 0.0, 2.0 * math.pi
+        )
+        cyl_ns = r3.Brep.CreateFromSurface(rev).Faces[0].ToNurbsSurface()
+        cyl_outs = [_offset.surface_offset(cyl_ns, d) for d in dists]
+        self.assertTrue(all(res.curve is not None for res in cyl_outs))
+        for res, want_r in zip(cyl_outs, (7.0, 3.0)):
+            brep = r3.Brep.CreateFromSurface(res.curve)
+            self.assertEqual(len(brep.Faces), 1)
+            self.assertFalse(brep.Faces[0].IsPlanar())
+            du, dv = res.curve.Domain(0), res.curve.Domain(1)
+            for k in range(8):
+                u = du.T0 + (du.T1 - du.T0) * (k / 8.0)
+                pt = res.curve.PointAt(u, 0.5 * (dv.T0 + dv.T1))
+                self.assertAlmostEqual(math.hypot(pt.X, pt.Y), want_r, delta=1e-2)
+
+        # d=6 > curvature radius (5) on the inside offset is refused by name
+        dists_big = native_offset_shell.offset_srf_distances(6.0, both_sides=True, tolerance=1e-6)
+        res_pos = _offset.surface_offset(cyl_ns, dists_big[0])
+        res_neg = _offset.surface_offset(cyl_ns, dists_big[1])
+        self.assertIsNotNone(res_pos.curve)
+        self.assertIsNone(res_neg.curve)
+        self.assertIn("radius of curvature", res_neg.warning)
 
 
 if __name__ == "__main__":
