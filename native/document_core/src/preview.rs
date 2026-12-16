@@ -39,8 +39,8 @@ const MAX_PROPERTY_RECORDS: usize = 256;
 
 const SIGNATURE: &[u8; 24] = b"3D Geometry File Format ";
 const TCODE_SHORT: u32 = 0x8000_0000;
-const TCODE_ENDOFFILE: u32 = 0x0000_7FFF;
-const TCODE_ENDOFTABLE: u32 = 0xFFFF_FFFF;
+pub(crate) const TCODE_ENDOFFILE: u32 = 0x0000_7FFF;
+pub(crate) const TCODE_ENDOFTABLE: u32 = 0xFFFF_FFFF;
 const TCODE_PROPERTIES_TABLE: u32 = 0x1000_0014;
 const TCODE_PROPERTIES_PREVIEWIMAGE: u32 = 0x2000_8023;
 const TCODE_PROPERTIES_APPLICATION: u32 = 0x2000_8024;
@@ -51,10 +51,10 @@ const BITMAPINFOHEADER_SIZE: usize = 40;
 type Result<T> = std::result::Result<T, String>;
 
 /// A byte range of an open file: the whole `.3dm`, or a `.narwhal` member.
-struct Window<'a> {
-    file: &'a mut File,
-    base: u64,
-    length: u64,
+pub(crate) struct Window<'a> {
+    pub(crate) file: &'a mut File,
+    pub(crate) base: u64,
+    pub(crate) length: u64,
 }
 
 impl Window<'_> {
@@ -69,7 +69,7 @@ impl Window<'_> {
             .map_err(|error| format!("read 3dm archive: {error}"))
     }
 
-    fn bytes(&mut self, position: u64, count: u64) -> Result<Vec<u8>> {
+    pub(crate) fn bytes(&mut self, position: u64, count: u64) -> Result<Vec<u8>> {
         if count > MAX_COMPRESSED_BYTES.max(MAX_DIB_BYTES as u64) {
             return Err("3dm record exceeds the preview size limit".into());
         }
@@ -86,23 +86,23 @@ impl Window<'_> {
 }
 
 #[derive(Clone, Copy)]
-struct Archive {
+pub(crate) struct Archive {
     /// 4 for archive versions below 50, else 8 (openNURBS `SizeofChunkLength`).
-    length_size: u64,
+    pub(crate) length_size: u64,
 }
 
 #[derive(Clone, Copy, Debug)]
-struct Chunk {
-    tcode: u32,
+pub(crate) struct Chunk {
+    pub(crate) tcode: u32,
     /// Offset of the typecode.
-    start: u64,
+    pub(crate) start: u64,
     /// Offset of the first data byte.
-    data: u64,
+    pub(crate) data: u64,
     /// One past the last byte (data end for long chunks, header end for short ones).
-    end: u64,
+    pub(crate) end: u64,
 }
 
-fn read_archive(window: &mut Window<'_>) -> Result<Option<Archive>> {
+pub(crate) fn read_archive(window: &mut Window<'_>) -> Result<Option<Archive>> {
     let mut header = [0u8; 32];
     if window.length < 32 {
         return Ok(None);
@@ -162,6 +162,15 @@ fn read_chunk(window: &mut Window<'_>, archive: Archive, start: u64, limit: u64)
 }
 
 fn find_properties(window: &mut Window<'_>, archive: Archive) -> Result<Option<Chunk>> {
+    find_table(window, archive, TCODE_PROPERTIES_TABLE)
+}
+
+/// The first top-level chunk with typecode `wanted`.
+pub(crate) fn find_table(
+    window: &mut Window<'_>,
+    archive: Archive,
+    wanted: u32,
+) -> Result<Option<Chunk>> {
     let mut position = 32;
     for _ in 0..MAX_TOP_LEVEL_CHUNKS {
         if position >= window.length {
@@ -169,7 +178,7 @@ fn find_properties(window: &mut Window<'_>, archive: Archive) -> Result<Option<C
         }
         let chunk = read_chunk(window, archive, position, window.length)?;
         match chunk.tcode {
-            TCODE_PROPERTIES_TABLE => return Ok(Some(chunk)),
+            tcode if tcode == wanted => return Ok(Some(chunk)),
             TCODE_ENDOFFILE => break,
             _ => position = chunk.end,
         }
@@ -177,7 +186,8 @@ fn find_properties(window: &mut Window<'_>, archive: Archive) -> Result<Option<C
     Ok(None)
 }
 
-fn property_records(
+/// A table's records, and whether it ends with its end-of-table record.
+pub(crate) fn table_records(
     window: &mut Window<'_>,
     archive: Archive,
     table: Chunk,
@@ -186,7 +196,7 @@ fn property_records(
     let mut position = table.data;
     while position < table.end {
         if records.len() >= MAX_PROPERTY_RECORDS {
-            return Err("3dm properties table has too many records".into());
+            return Err("3dm table has too many records".into());
         }
         let record = read_chunk(window, archive, position, table.end)?;
         records.push(record);
@@ -416,7 +426,7 @@ fn read_from_window(window: &mut Window<'_>) -> Result<Option<Rgba>> {
     let Some(table) = find_properties(window, archive)? else {
         return Ok(None);
     };
-    let (records, _) = property_records(window, archive, table)?;
+    let (records, _) = table_records(window, archive, table)?;
     // A current compressed preview wins over an obsolete uncompressed one.
     for tcode in [
         TCODE_PROPERTIES_COMPRESSED_PREVIEWIMAGE,
@@ -543,7 +553,7 @@ fn encode_dib(image: &Rgba) -> (Vec<u8>, Vec<u8>) {
     (header, bits)
 }
 
-fn chunk_header(tcode: u32, length: u64, archive: Archive) -> Vec<u8> {
+pub(crate) fn chunk_header(tcode: u32, length: u64, archive: Archive) -> Vec<u8> {
     let mut bytes = tcode.to_le_bytes().to_vec();
     if archive.length_size == 8 {
         bytes.extend_from_slice(&length.to_le_bytes());
@@ -626,25 +636,11 @@ pub fn embed_preview(path: &Path, image: &Rgba) -> Result<()> {
     let archive = read_archive(&mut window)?.ok_or("not a version 2+ 3dm archive")?;
     let table =
         find_properties(&mut window, archive)?.ok_or("3dm archive has no properties table")?;
-    let (records, terminated) = property_records(&mut window, archive, table)?;
+    let (records, terminated) = table_records(&mut window, archive, table)?;
     if !terminated || records.last().map(|record| record.end) != Some(table.end) {
         return Err("3dm properties table does not end with its end-of-table record".into());
     }
-    // The end mark is the archive's last chunk and records the file length.
-    let eof_size = 4 + 2 * archive.length_size;
-    let eof_start = length
-        .checked_sub(eof_size)
-        .ok_or("3dm archive has no end mark")?;
-    let eof = read_chunk(&mut window, archive, eof_start, length)?;
-    let mut recorded = [0u8; 8];
-    window.read(eof.data, &mut recorded[..archive.length_size as usize])?;
-    if eof.tcode != TCODE_ENDOFFILE
-        || eof.end != length
-        || u64::from_le_bytes(recorded) != length
-        || eof_start < table.end
-    {
-        return Err("3dm archive end mark does not match its length".into());
-    }
+    let eof_start = end_mark_start(&mut window, archive, table)?;
 
     let new_record = preview_record(&image, archive)?;
     let mut content = Vec::new();
@@ -667,11 +663,50 @@ pub fn embed_preview(path: &Path, image: &Rgba) -> Result<()> {
         }
         content.extend_from_slice(&window.bytes(record.start, record.end - record.start)?);
     }
+    replace_table(path, file, &metadata, archive, table, eof_start, &content)
+}
+
+/// Offset of the end mark: the archive's last chunk, after `table`, recording the length.
+pub(crate) fn end_mark_start(
+    window: &mut Window<'_>,
+    archive: Archive,
+    table: Chunk,
+) -> Result<u64> {
+    let length = window.length;
+    let eof_size = 4 + 2 * archive.length_size;
+    let eof_start = length
+        .checked_sub(eof_size)
+        .ok_or("3dm archive has no end mark")?;
+    let eof = read_chunk(window, archive, eof_start, length)?;
+    let mut recorded = [0u8; 8];
+    window.read(eof.data, &mut recorded[..archive.length_size as usize])?;
+    if eof.tcode != TCODE_ENDOFFILE
+        || eof.end != length
+        || u64::from_le_bytes(recorded) != length
+        || eof_start < table.end
+    {
+        return Err("3dm archive end mark does not match its length".into());
+    }
+    Ok(eof_start)
+}
+
+/// Atomically rewrite the archive at `path` (open as `file`) with `table`'s bytes replaced by
+/// `content`, updating the end mark. Every byte outside the table and the end mark is kept.
+pub(crate) fn replace_table(
+    path: &Path,
+    mut file: File,
+    metadata: &fs::Metadata,
+    archive: Archive,
+    table: Chunk,
+    eof_start: u64,
+    content: &[u8],
+) -> Result<()> {
+    let length = metadata.len();
     if archive.length_size == 4 && content.len() > i32::MAX as usize {
-        return Err("properties table is too large for this archive version".into());
+        return Err("3dm table is too large for this archive version".into());
     }
     let new_length = length - (table.end - table.start)
-        + chunk_header(TCODE_PROPERTIES_TABLE, 0, archive).len() as u64
+        + chunk_header(table.tcode, 0, archive).len() as u64
         + content.len() as u64;
 
     let temporary = temporary_sibling(path);
@@ -683,16 +718,12 @@ pub fn embed_preview(path: &Path, image: &Rgba) -> Result<()> {
             .map_err(|error| format!("create {}: {error}", temporary.display()))?;
         let _ = output.set_permissions(metadata.permissions());
         let mut writer = io::BufWriter::new(&mut output);
-        copy_range(window.file, 0, table.start, &mut writer)?;
+        copy_range(&mut file, 0, table.start, &mut writer)?;
         writer
-            .write_all(&chunk_header(
-                TCODE_PROPERTIES_TABLE,
-                content.len() as u64,
-                archive,
-            ))
-            .and_then(|_| writer.write_all(&content))
+            .write_all(&chunk_header(table.tcode, content.len() as u64, archive))
+            .and_then(|_| writer.write_all(content))
             .map_err(|error| format!("write 3dm archive: {error}"))?;
-        copy_range(window.file, table.end, eof_start, &mut writer)?;
+        copy_range(&mut file, table.end, eof_start, &mut writer)?;
         let mut end_mark = chunk_header(TCODE_ENDOFFILE, archive.length_size, archive);
         end_mark.extend_from_slice(&new_length.to_le_bytes()[..archive.length_size as usize]);
         writer
@@ -713,7 +744,7 @@ pub fn embed_preview(path: &Path, image: &Rgba) -> Result<()> {
         let current =
             fs::metadata(path).map_err(|error| format!("inspect {}: {error}", path.display()))?;
         if current.len() != length || current.modified().ok() != metadata.modified().ok() {
-            return Err("3dm archive changed while its preview was being written".into());
+            return Err("3dm archive changed while it was being rewritten".into());
         }
         Ok(())
     })();

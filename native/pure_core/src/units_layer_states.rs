@@ -32,6 +32,7 @@ pub const ERR_INVALID_INCOMING: i32 = 3;
 pub const ERR_INVALID_EXISTING: i32 = 4;
 pub const ERR_OUT_OF_RANGE: i32 = 5;
 pub const ERR_AMBIGUOUS_TARGET: i32 = 6;
+pub const ERR_FIXED_UNIT_NAME: i32 = 6;
 pub const ERR_AMBIGUOUS_SOURCE: i32 = 7;
 pub const ERR_INVALID: i32 = -1;
 
@@ -47,15 +48,14 @@ const ZERO_UUID: &str = "00000000-0000-0000-0000-000000000000";
 pub const MIN_CUSTOM_UNIT_SCALE_M: f64 = 1e-9;
 pub const MAX_CUSTOM_UNIT_SCALE_M: f64 = 1e9;
 
-/// OURS: Explicit finite physical scale bounds for custom units expressed as
-/// `units_per_meter` (how many custom units equal one metre, matching
-/// `documentproperties/units.htm`). Covers `[1e-9, 1e9]` units/m (1 Gm to 1 nm
-/// per custom unit) so `1000.0 / units_per_meter` stays finite and well-scaled.
-pub const MIN_CUSTOM_UNITS_PER_METER: f64 = 1e-9;
-pub const MAX_CUSTOM_UNITS_PER_METER: f64 = 1e9;
-
-/// OURS: Conservative upper bound on UTF-8 byte length of a custom unit display name.
+/// OURS: longest custom unit name, in UTF-8 bytes.
 pub const MAX_CUSTOM_UNIT_NAME_BYTES: usize = 256;
+
+/// `narwhal_pure_core_plan_custom_unit_name_v1` flags.
+pub const NAME_NEW_IS_CUSTOM: u32 = 1;
+pub const NAME_OLD_IS_CUSTOM: u32 = 2;
+pub const NAME_REQUESTED: u32 = 4;
+pub const NAME_STORED: u32 = 8;
 
 /// OURS: Conservative admission caps to bound pure-core allocations against
 /// malformed or hostile inputs.
@@ -74,6 +74,7 @@ pub enum CustomUnitNameError {
     Empty,
     ControlChar,
     TooLong,
+    FixedUnit,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -137,51 +138,38 @@ pub fn validate_custom_unit_scale(meters_per_custom: f64) -> Option<f64> {
     validate_custom_unit_scale_checked(meters_per_custom).ok()
 }
 
-/// Validate a custom unit scale in units per metre (matching
-/// `documentproperties/units.htm`) and return its millimetre scale
-/// (`1000.0 / units_per_meter`), distinguishing non-finite/non-positive inputs
-/// from out-of-range finite inputs.
-///
-/// Rejects `<= 0`, `NaN`, `Inf`, and finite values outside
-/// `[MIN_CUSTOM_UNITS_PER_METER, MAX_CUSTOM_UNITS_PER_METER]` (`[1e-9, 1e9]`).
-pub fn validate_custom_units_per_meter_checked(
-    units_per_meter: f64,
-) -> Result<f64, CustomUnitScaleError> {
-    if !units_per_meter.is_finite() || units_per_meter <= 0.0 {
-        return Err(CustomUnitScaleError::NonFiniteOrNonPositive);
+fn normalized_unit_name(raw: &str) -> Result<&str, CustomUnitNameError> {
+    let name = raw.trim_matches(is_space);
+    if name.is_empty() {
+        Err(CustomUnitNameError::Empty)
+    } else if name.len() > MAX_CUSTOM_UNIT_NAME_BYTES {
+        Err(CustomUnitNameError::TooLong)
+    } else if name.chars().any(char::is_control) {
+        Err(CustomUnitNameError::ControlChar)
+    } else {
+        Ok(name)
     }
-    if !(MIN_CUSTOM_UNITS_PER_METER..=MAX_CUSTOM_UNITS_PER_METER).contains(&units_per_meter) {
-        return Err(CustomUnitScaleError::OutOfRange);
-    }
-    let scale_mm = 1000.0 / units_per_meter;
-    if !scale_mm.is_finite() || scale_mm <= 0.0 {
-        return Err(CustomUnitScaleError::OutOfRange);
-    }
-    Ok(scale_mm)
 }
 
-/// Validate a custom unit scale in units per metre and return its millimetre
-/// scale (`1000.0 / units_per_meter`).
-pub fn validate_custom_units_per_meter(units_per_meter: f64) -> Option<f64> {
-    validate_custom_units_per_meter_checked(units_per_meter).ok()
-}
-
-/// Validate and normalize a custom unit display name.
+/// The custom unit name a document holds after a unit change, or `None` for no name.
 ///
-/// Trims leading/trailing Unicode whitespace, rejects empty names, control
-/// characters, and UTF-8 lengths exceeding `MAX_CUSTOM_UNIT_NAME_BYTES`.
-pub fn validate_custom_unit_name(raw: &str) -> Result<String, CustomUnitNameError> {
-    let trimmed = raw.trim_matches(is_space);
-    if trimmed.is_empty() {
-        return Err(CustomUnitNameError::Empty);
+/// A requested name is validated and belongs only to a custom unit. Without one, a document
+/// that stays in custom units keeps its stored name; every other change clears it. A stored
+/// name that is not valid (edited metadata) counts as no name.
+pub fn plan_custom_unit_name<'a>(
+    new_is_custom: bool,
+    old_is_custom: bool,
+    requested: Option<&'a str>,
+    stored: Option<&'a str>,
+) -> Result<Option<&'a str>, CustomUnitNameError> {
+    match requested {
+        Some(_) if !new_is_custom => Err(CustomUnitNameError::FixedUnit),
+        Some(raw) => normalized_unit_name(raw).map(Some),
+        None if new_is_custom && old_is_custom => {
+            Ok(stored.and_then(|raw| normalized_unit_name(raw).ok()))
+        }
+        None => Ok(None),
     }
-    if trimmed.len() > MAX_CUSTOM_UNIT_NAME_BYTES {
-        return Err(CustomUnitNameError::TooLong);
-    }
-    if trimmed.chars().any(char::is_control) {
-        return Err(CustomUnitNameError::ControlChar);
-    }
-    Ok(trimmed.to_string())
 }
 
 /// Compute a validated physical unit conversion factor `from_mm / to_mm`.
@@ -556,108 +544,80 @@ pub unsafe extern "C" fn narwhal_pure_core_validate_custom_unit_scale_v1(
     OK
 }
 
-/// Validate a custom unit scale (units per metre) and write its millimetre
-/// factor (`1000.0 / units_per_meter`) to `out_mm`.
+/// `plan_custom_unit_name` across the C ABI. `flags` combines the `NAME_*` bits.
 ///
-/// Returns `0` on success, `2` if `units_per_meter` is non-positive or
-/// non-finite, `5` (`ERR_OUT_OF_RANGE`) if finite and positive but outside
-/// `[MIN_CUSTOM_UNITS_PER_METER, MAX_CUSTOM_UNITS_PER_METER]` (`[1e-9, 1e9]`),
-/// and `-1` on invalid/null/misaligned output pointer. On non-zero return codes
-/// `out_mm` is never written.
+/// Returns `0` with the name in `out_ptr[..*out_len]` (`*out_len == 0` for no name), `2` empty,
+/// `3` control character, `5` too long, `6` the new unit is a fixed unit, or `-1` for invalid
+/// spans, flags or UTF-8. Outputs are written only on `0`.
 ///
 /// # Safety
-/// `out_mm` must point to one writable, properly aligned `f64` slot (may be
-/// uninitialized).
+/// Inputs must span their readable lengths; `out_ptr` must span `out_cap` writable bytes, at
+/// least `MAX_CUSTOM_UNIT_NAME_BYTES`; `out_len` must be one writable `usize`. Outputs must
+/// not overlap the inputs or each other.
 #[cfg_attr(feature = "c-abi", no_mangle)]
-pub unsafe extern "C" fn narwhal_pure_core_validate_custom_units_per_meter_v1(
-    units_per_meter: f64,
-    out_mm: *mut f64,
-) -> i32 {
-    if out_mm.is_null() || !raw_span_is_valid(out_mm.cast_const(), 1) {
-        return ERR_INVALID;
-    }
-    let scale_mm = match validate_custom_units_per_meter_checked(units_per_meter) {
-        Ok(mm) => mm,
-        Err(CustomUnitScaleError::NonFiniteOrNonPositive) => return ERR_REJECTED,
-        Err(CustomUnitScaleError::OutOfRange) => return ERR_OUT_OF_RANGE,
-    };
-    unsafe {
-        ptr::write(out_mm, scale_mm);
-    }
-    OK
-}
-
-/// Validate and normalize a custom unit display name across a C ABI boundary.
-///
-/// Returns:
-/// - `0` (`OK`): normalized UTF-8 name written to `out_ptr[..*out_len]`.
-/// - `1` (`ERR_SHORT`): `out_cap < required`; `*out_len` receives `required` and
-///   `out_ptr` is untouched.
-/// - `2` (`ERR_REJECTED`): trimmed name is empty; outputs untouched.
-/// - `3` (`ERR_INVALID_INCOMING`): name contains a control character; outputs untouched.
-/// - `5` (`ERR_OUT_OF_RANGE`): trimmed name exceeds `MAX_CUSTOM_UNIT_NAME_BYTES`; outputs untouched.
-/// - `-1` (`ERR_INVALID`): null/misaligned span, overlapping buffers, oversized input, or invalid UTF-8.
-///
-/// # Safety
-/// Input must span `raw_len` readable bytes; `out_ptr` must span `out_cap` writable bytes
-/// (may be uninitialized) when `out_cap > 0`; `out_len` must point to one writable `usize`
-/// (may be uninitialized). Output buffers must not overlap inputs or each other.
-#[cfg_attr(feature = "c-abi", no_mangle)]
-pub unsafe extern "C" fn narwhal_pure_core_validate_custom_unit_name_v1(
-    raw_ptr: *const u8,
-    raw_len: usize,
+pub unsafe extern "C" fn narwhal_pure_core_plan_custom_unit_name_v1(
+    flags: u32,
+    requested_ptr: *const u8,
+    requested_len: usize,
+    stored_ptr: *const u8,
+    stored_len: usize,
     out_ptr: *mut u8,
     out_cap: usize,
     out_len: *mut usize,
 ) -> i32 {
-    if out_len.is_null() || !raw_span_is_valid(out_len.cast_const(), 1) {
-        return ERR_INVALID;
-    }
-    if raw_len > MAX_STATE_NAME_BYTES {
-        return ERR_INVALID;
-    }
-    if raw_len > 0 && (raw_ptr.is_null() || !raw_span_is_valid(raw_ptr, raw_len)) {
-        return ERR_INVALID;
-    }
-    if out_cap > 0 && (out_ptr.is_null() || !raw_span_is_valid(out_ptr.cast_const(), out_cap)) {
-        return ERR_INVALID;
-    }
-    if ranges_overlap(raw_ptr, raw_len, out_ptr.cast_const(), out_cap)
-        || ranges_overlap(raw_ptr, raw_len, out_len.cast_const(), 1)
+    if flags > 15
+        || out_len.is_null()
+        || !raw_span_is_valid(out_len.cast_const(), 1)
+        || out_cap < MAX_CUSTOM_UNIT_NAME_BYTES
+        || out_ptr.is_null()
+        || !raw_span_is_valid(out_ptr.cast_const(), out_cap)
         || ranges_overlap(out_ptr.cast_const(), out_cap, out_len.cast_const(), 1)
     {
         return ERR_INVALID;
     }
-    let bytes = if raw_len == 0 {
-        &[][..]
-    } else {
-        let Some(slice) = (unsafe { checked_slice(raw_ptr, raw_len) }) else {
+    let mut texts = [None, None];
+    for (text, bit, start, len) in [
+        (0, NAME_REQUESTED, requested_ptr, requested_len),
+        (1, NAME_STORED, stored_ptr, stored_len),
+    ] {
+        if flags & bit == 0 {
+            continue;
+        }
+        if len > MAX_STATE_BLOB_BYTES
+            || ranges_overlap(start, len, out_ptr.cast_const(), out_cap)
+            || ranges_overlap(start, len, out_len.cast_const(), 1)
+        {
             return ERR_INVALID;
+        }
+        let bytes = if len == 0 {
+            &[][..]
+        } else {
+            match unsafe { checked_slice(start, len) } {
+                Some(bytes) => bytes,
+                None => return ERR_INVALID,
+            }
         };
-        slice
-    };
-    let Ok(name_text) = std::str::from_utf8(bytes) else {
-        return ERR_INVALID;
-    };
-    let normalized = match validate_custom_unit_name(name_text) {
-        Ok(val) => val,
+        match std::str::from_utf8(bytes) {
+            Ok(value) => texts[text] = Some(value),
+            Err(_) => return ERR_INVALID,
+        }
+    }
+    let plan = plan_custom_unit_name(
+        flags & NAME_NEW_IS_CUSTOM != 0,
+        flags & NAME_OLD_IS_CUSTOM != 0,
+        texts[0],
+        texts[1],
+    );
+    let name = match plan {
+        Ok(name) => name.unwrap_or("").as_bytes(),
         Err(CustomUnitNameError::Empty) => return ERR_REJECTED,
         Err(CustomUnitNameError::ControlChar) => return ERR_INVALID_INCOMING,
         Err(CustomUnitNameError::TooLong) => return ERR_OUT_OF_RANGE,
+        Err(CustomUnitNameError::FixedUnit) => return ERR_FIXED_UNIT_NAME,
     };
-    let out_bytes = normalized.as_bytes();
-    let required = out_bytes.len();
-    if out_cap < required {
-        unsafe {
-            ptr::write(out_len, required);
-        }
-        return ERR_SHORT;
-    }
     unsafe {
-        if required > 0 {
-            ptr::copy_nonoverlapping(out_bytes.as_ptr(), out_ptr, required);
-        }
-        ptr::write(out_len, required);
+        ptr::copy_nonoverlapping(name.as_ptr(), out_ptr, name.len());
+        ptr::write(out_len, name.len());
     }
     OK
 }
@@ -1143,214 +1103,91 @@ mod tests {
     }
 
     #[test]
-    fn custom_units_per_meter_furlongs_and_refusals() {
-        // Issue #484 acceptance: furlongs at 0.004970969538 units per meter.
-        // 1 furlong = 201.168 m exactly (201168 mm), so 201.168 m must convert
-        // to 1.0 furlong within 1e-9, and scaling a box keeps its physical size.
-        let furlongs_per_meter = 0.004970969538_f64;
-        let furlong_mm = validate_custom_units_per_meter_checked(furlongs_per_meter).unwrap();
-        let m_to_furlong = custom_unit_conversion_factor(1000.0, furlong_mm).unwrap();
-        let line_len_furlongs = 201.168 * m_to_furlong;
-        assert!(
-            (line_len_furlongs - 1.0).abs() < 1e-9,
-            "201.168 m line expected 1.0 furlong within 1e-9, got {line_len_furlongs}"
-        );
-        let mm_to_furlong = custom_unit_conversion_factor(1.0, furlong_mm).unwrap();
-        let line_from_mm = 201_168.0 * mm_to_furlong;
-        assert!(
-            (line_from_mm - 1.0).abs() < 1e-9,
-            "201168 mm line expected 1.0 furlong within 1e-9, got {line_from_mm}"
-        );
-        // Box 10 m x 20 m x 30 m scaled to furlongs and back to meters keeps world size.
-        let furlong_to_m = custom_unit_conversion_factor(furlong_mm, 1000.0).unwrap();
-        for dim_m in [10.0_f64, 20.0, 30.0] {
-            let scaled = dim_m * m_to_furlong;
-            let world_m = scaled * furlong_to_m;
-            assert!((world_m - dim_m).abs() < 1e-12);
-        }
-
-        // Exact boundary values within [1e-9, 1e9] units/m are accepted.
-        let min_mm = validate_custom_units_per_meter_checked(MIN_CUSTOM_UNITS_PER_METER).unwrap();
-        assert!((min_mm - 1e12).abs() < 1e-3);
-        let max_mm = validate_custom_units_per_meter_checked(MAX_CUSTOM_UNITS_PER_METER).unwrap();
-        assert!((max_mm - 1e-6).abs() < 1e-18);
-
-        // Non-finite and non-positive values are refused.
-        for bad in [0.0, -0.0, -2.5, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
-            assert_eq!(
-                validate_custom_units_per_meter_checked(bad),
-                Err(CustomUnitScaleError::NonFiniteOrNonPositive)
-            );
-            assert_eq!(validate_custom_units_per_meter(bad), None);
-        }
-        // Out-of-range positive finite values are refused.
-        for out_of_range in [
-            MIN_CUSTOM_UNITS_PER_METER * 0.5,
-            1e-10,
-            1e-300,
-            MAX_CUSTOM_UNITS_PER_METER * 1.0001,
-            1e10,
-            1e300,
-            1e308,
-        ] {
-            assert_eq!(
-                validate_custom_units_per_meter_checked(out_of_range),
-                Err(CustomUnitScaleError::OutOfRange)
-            );
-            assert_eq!(validate_custom_units_per_meter(out_of_range), None);
-        }
+    fn custom_furlong_keeps_physical_size() {
+        // Issue #484: 0.004970969538 furlongs per metre, i.e. 201.168 m per furlong.
+        let furlong_mm = validate_custom_unit_scale(201.168).unwrap();
+        assert!((1.0 / 201.168_f64 - 0.004_970_969_538).abs() < 1e-12);
+        let from_metres = custom_unit_conversion_factor(1000.0, furlong_mm).unwrap();
+        assert!((201.168 * from_metres - 1.0).abs() < 1e-12);
+        // A 10 m box side is 10 / 201.168 = 0.0497096953789867... furlongs.
+        assert!((10.0 * from_metres - 0.049_709_695_378_986_7).abs() < 1e-15);
     }
 
     #[test]
-    fn custom_unit_name_validation_and_ffi_maybe_uninit() {
-        assert_eq!(validate_custom_unit_name("furlongs"), Ok("furlongs".into()));
+    fn custom_unit_name_plan() {
+        use CustomUnitNameError::*;
+        let plan = plan_custom_unit_name;
+        // A requested name is trimmed and validated.
         assert_eq!(
-            validate_custom_unit_name("  furlongs \u{00a0}"),
-            Ok("furlongs".into())
+            plan(true, false, Some("  furlongs \u{a0}"), None),
+            Ok(Some("furlongs"))
         );
         assert_eq!(
-            validate_custom_unit_name("ångströms"),
-            Ok("ångströms".into())
+            plan(true, true, Some("ångström"), Some("old")),
+            Ok(Some("ångström"))
         );
+        assert_eq!(plan(true, true, Some(" \t "), Some("old")), Err(Empty));
+        assert_eq!(plan(true, true, Some("fur\nlongs"), None), Err(ControlChar));
+        assert_eq!(plan(true, true, Some("fur\0longs"), None), Err(ControlChar));
+        let longest = "a".repeat(256);
         assert_eq!(
-            validate_custom_unit_name(""),
-            Err(CustomUnitNameError::Empty)
+            plan(true, true, Some(&longest), None),
+            Ok(Some(longest.as_str()))
         );
+        let too_long = "a".repeat(257);
+        assert_eq!(plan(true, true, Some(&too_long), None), Err(TooLong));
+        // Only a custom unit has a name.
+        assert_eq!(plan(false, true, Some("furlongs"), None), Err(FixedUnit));
+        // Without a request the name survives only custom -> custom.
         assert_eq!(
-            validate_custom_unit_name("   \t "),
-            Err(CustomUnitNameError::Empty)
+            plan(true, true, None, Some("furlongs")),
+            Ok(Some("furlongs"))
         );
-        assert_eq!(
-            validate_custom_unit_name("fur\nlongs"),
-            Err(CustomUnitNameError::ControlChar)
-        );
-        assert_eq!(
-            validate_custom_unit_name("fur\0longs"),
-            Err(CustomUnitNameError::ControlChar)
-        );
-        let exact_max = "a".repeat(MAX_CUSTOM_UNIT_NAME_BYTES);
-        assert_eq!(validate_custom_unit_name(&exact_max), Ok(exact_max));
-        let too_long = "a".repeat(MAX_CUSTOM_UNIT_NAME_BYTES + 1);
-        assert_eq!(
-            validate_custom_unit_name(&too_long),
-            Err(CustomUnitNameError::TooLong)
-        );
+        assert_eq!(plan(true, false, None, Some("furlongs")), Ok(None));
+        assert_eq!(plan(false, true, None, Some("furlongs")), Ok(None));
+        assert_eq!(plan(true, true, None, None), Ok(None));
+        assert_eq!(plan(true, true, None, Some("bad\nname")), Ok(None));
+    }
 
-        // FFI: validate_custom_units_per_meter_v1 with MaybeUninit & refusals
-        let mut out_mm = MaybeUninit::<f64>::uninit();
-        let rc = unsafe {
-            narwhal_pure_core_validate_custom_units_per_meter_v1(
-                0.004970969538,
-                out_mm.as_mut_ptr(),
-            )
+    #[test]
+    fn custom_unit_name_abi_writes_only_on_success() {
+        let call = |flags: u32, requested: &[u8], stored: &[u8], cap: usize| {
+            let mut out = [0xA5_u8; 300];
+            let mut len = 999_usize;
+            let code = unsafe {
+                narwhal_pure_core_plan_custom_unit_name_v1(
+                    flags,
+                    requested.as_ptr(),
+                    requested.len(),
+                    stored.as_ptr(),
+                    stored.len(),
+                    out.as_mut_ptr(),
+                    cap,
+                    &mut len,
+                )
+            };
+            (code, out, len)
         };
-        assert_eq!(rc, OK);
-        let mm = unsafe { out_mm.assume_init() };
-        assert!((mm - (1000.0 / 0.004970969538)).abs() < 1e-9);
-
-        let mut sentinel: f64 = -42.25;
-        for bad in [0.0, -0.0, -1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
-            let rc_bad =
-                unsafe { narwhal_pure_core_validate_custom_units_per_meter_v1(bad, &mut sentinel) };
-            assert_eq!(rc_bad, ERR_REJECTED);
-            assert_eq!(sentinel, -42.25);
+        let (code, out, len) = call(7, b" furlongs ", b"", 256);
+        assert_eq!((code, &out[..len]), (OK, &b"furlongs"[..]));
+        assert!(out[len..].iter().all(|byte| *byte == 0xA5));
+        let (code, out, len) = call(11, b"", b"rods", 256);
+        assert_eq!((code, &out[..len]), (OK, &b"rods"[..]));
+        assert_eq!(call(3, b"", b"", 256).2, 0);
+        let long = [b'a'; 257];
+        for (flags, requested, cap, expected) in [
+            (5, &b" "[..], 256, ERR_REJECTED),
+            (5, &b"a\x07"[..], 256, ERR_INVALID_INCOMING),
+            (5, &long[..], 256, ERR_OUT_OF_RANGE),
+            (4, &b"furlongs"[..], 256, ERR_FIXED_UNIT_NAME),
+            (5, &b"\xFF"[..], 256, ERR_INVALID),
+            (5, &b"furlongs"[..], 255, ERR_INVALID),
+            (16, &b"furlongs"[..], 256, ERR_INVALID),
+        ] {
+            let (code, out, len) = call(flags, requested, b"", cap);
+            assert_eq!(code, expected, "flags {flags}");
+            assert_eq!((out, len), ([0xA5; 300], 999), "flags {flags}");
         }
-        assert_eq!(
-            unsafe { narwhal_pure_core_validate_custom_units_per_meter_v1(1e10, &mut sentinel) },
-            ERR_OUT_OF_RANGE
-        );
-        assert_eq!(sentinel, -42.25);
-        assert_eq!(
-            unsafe { narwhal_pure_core_validate_custom_units_per_meter_v1(1.0, ptr::null_mut()) },
-            ERR_INVALID
-        );
-
-        // FFI: validate_custom_unit_name_v1 two-pass MaybeUninit (ERR_SHORT -> OK)
-        let raw = b"  furlongs  ";
-        let mut out_len = MaybeUninit::<usize>::uninit();
-        let rc_short = unsafe {
-            narwhal_pure_core_validate_custom_unit_name_v1(
-                raw.as_ptr(),
-                raw.len(),
-                ptr::null_mut(),
-                0,
-                out_len.as_mut_ptr(),
-            )
-        };
-        assert_eq!(rc_short, ERR_SHORT);
-        let needed = unsafe { out_len.assume_init() };
-        assert_eq!(needed, b"furlongs".len());
-
-        let mut out_buf = [MaybeUninit::<u8>::uninit(); 16];
-        let mut out_len2 = MaybeUninit::<usize>::uninit();
-        let rc_ok = unsafe {
-            narwhal_pure_core_validate_custom_unit_name_v1(
-                raw.as_ptr(),
-                raw.len(),
-                out_buf.as_mut_ptr().cast::<u8>(),
-                out_buf.len(),
-                out_len2.as_mut_ptr(),
-            )
-        };
-        assert_eq!(rc_ok, OK);
-        let written = unsafe { out_len2.assume_init() };
-        assert_eq!(written, b"furlongs".len());
-        let got: Vec<u8> = out_buf[..written]
-            .iter()
-            .map(|b| unsafe { b.assume_init() })
-            .collect();
-        assert_eq!(got, b"furlongs");
-
-        // Error paths leave outputs untouched
-        let mut guard_buf = [0xA5u8; 8];
-        let mut guard_len: usize = 999;
-        assert_eq!(
-            unsafe {
-                narwhal_pure_core_validate_custom_unit_name_v1(
-                    b"   ".as_ptr(),
-                    3,
-                    guard_buf.as_mut_ptr(),
-                    guard_buf.len(),
-                    &mut guard_len,
-                )
-            },
-            ERR_REJECTED
-        );
-        assert_eq!(guard_buf, [0xA5u8; 8]);
-        assert_eq!(guard_len, 999);
-
-        // Overlapping input and output buffers are refused with ERR_INVALID
-        let mut overlap = *b"furlongs";
-        assert_eq!(
-            unsafe {
-                narwhal_pure_core_validate_custom_unit_name_v1(
-                    overlap.as_ptr(),
-                    overlap.len(),
-                    overlap.as_mut_ptr(),
-                    overlap.len(),
-                    &mut guard_len,
-                )
-            },
-            ERR_INVALID
-        );
-        assert_eq!(guard_len, 999);
-
-        // Invalid UTF-8 is refused with ERR_INVALID
-        let bad_utf8 = [0xFFu8, 0xFE];
-        assert_eq!(
-            unsafe {
-                narwhal_pure_core_validate_custom_unit_name_v1(
-                    bad_utf8.as_ptr(),
-                    bad_utf8.len(),
-                    guard_buf.as_mut_ptr(),
-                    guard_buf.len(),
-                    &mut guard_len,
-                )
-            },
-            ERR_INVALID
-        );
-        assert_eq!(guard_buf, [0xA5u8; 8]);
-        assert_eq!(guard_len, 999);
     }
 
     #[test]

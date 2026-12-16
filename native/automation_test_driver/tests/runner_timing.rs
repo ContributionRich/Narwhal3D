@@ -356,8 +356,9 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and g32-drag2: + drag grip-table cache and drag Undo pre-capture suites.
 // and g32 diag2: the two snapshot-SDK master lifetime suites select NWOBS01 (NARWHAL_COMPACT_OBSERVER=0),
 // the format that snapshot pair is qualified for; no suite added or removed.
+// and #846: the custom-unit suite runs after the document core it needs is built (#484).
 const REVIEWED_DISPATCH_SHA: &str =
-    "368e938fadcf017643d0c4bee060ee75305186c0bc24c7c474f298c0c0d5ff95";
+    "0a362304f16cf1fbd211dcf5dbde42f8b19d1d52d40f8b665ca7aa0eab9a3e88";
 // g32-rect: + Rectangle (#415/#320) Blender host suite with EdgeMidpoint/AroundCurve native.
 // g32-prupd: + native Line UI-state suite (#620/#219).
 // g32-perf: + save-after-open reuse, save preview framing, drag redraw scope suites,
@@ -581,7 +582,9 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
 "#,
     r#"    spike/test_split_isocurve_shrink.py
 "#,
-    r#"    spike/test_units_custom_and_layer_state_import.py
+    r#"run "custom unit fields in saved files, and layer-state import" env \
+    NARWHAL_DOCUMENT_CORE="$DOCUMENT_CORE" "$PYTHON" \
+    spike/test_units_custom_and_layer_state_import.py
 "#,
     r#"    spike/test_cplane_options.py
 "#,

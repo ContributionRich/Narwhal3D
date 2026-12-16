@@ -6,6 +6,7 @@ pub mod preview;
 pub mod proxy;
 pub mod sha256;
 pub mod shadow;
+pub mod units;
 pub mod zlib;
 
 use std::ffi::OsString;
@@ -30,7 +31,7 @@ where
     if args.len() == 1 && args[0] == "--capabilities" {
         return if writeln!(
             stdout,
-            "display-proxy-equivalence-v1\nfile-preview-v1\nfile-preview-tile-v1\nmirror-shadow-v1"
+            "display-proxy-equivalence-v1\nfile-preview-v1\nfile-preview-tile-v1\nmirror-shadow-v1\ncustom-units-v1"
         )
         .is_ok()
         {
@@ -55,6 +56,9 @@ where
                 }
             };
         }
+    }
+    if let Some(code) = units_command(&args, stdout, stderr) {
+        return code;
     }
     if let Some(code) = shadow_command(&args, stdout, stderr) {
         return code;
@@ -98,7 +102,7 @@ where
         _ => {
             let _ = writeln!(
                 stderr,
-                "usage: {PROGRAM_NAME} --version | pack <staging-dir> <target-file> | unpack <source-file> <output-dir> | inspect <source-file> | --capabilities | compare-display-proxies <saved.bin> <canonical.bin> | thumbnail <file> <output.png> <size> | embed-preview <document.3dm> <capture.png> | embed-tile-preview <document.3dm> <render.png> | shadow-diff <native.nwmrc> <rhino3dm.nwmrc> | shadow-record <dir> key=value... | shadow-summary <dir> | shadow-evaluate <dir>"
+                "usage: {PROGRAM_NAME} --version | pack <staging-dir> <target-file> | unpack <source-file> <output-dir> | inspect <source-file> | --capabilities | compare-display-proxies <saved.bin> <canonical.bin> | thumbnail <file> <output.png> <size> | embed-preview <document.3dm> <capture.png> | embed-tile-preview <document.3dm> <render.png> | read-units <document.3dm> [metadata] | write-units <document.3dm> <meters-per-unit> <name> | shadow-diff <native.nwmrc> <rhino3dm.nwmrc> | shadow-record <dir> key=value... | shadow-summary <dir> | shadow-evaluate <dir>"
             );
             return 2;
         }
@@ -121,6 +125,36 @@ fn report_preview(result: Result<(), String>, stderr: &mut dyn Write) -> i32 {
             1
         }
     }
+}
+
+/// `read-units <document> [metadata]`: the custom unit to adopt on open as one JSON line, or
+/// `null` to keep the document's metadata. `write-units <document> <meters> <name>` stores it.
+fn units_command(args: &[OsString], stdout: &mut dyn Write, stderr: &mut dyn Write) -> Option<i32> {
+    let result = match args {
+        [command, document, rest @ ..]
+            if command == "read-units"
+                && (rest.is_empty() || (rest.len() == 1 && rest[0] == "metadata")) =>
+        {
+            units::read_custom_units(&PathBuf::from(document), !rest.is_empty()).and_then(|units| {
+                let line = units.map_or_else(|| "null".into(), |units| units.to_json());
+                writeln!(stdout, "{line}").map_err(|error| error.to_string())
+            })
+        }
+        [command, document, meters, name] if command == "write-units" => {
+            match (meters.to_str().map(str::parse::<f64>), name.to_str()) {
+                (Some(Ok(meters_per_unit)), Some(name)) => units::write_custom_units(
+                    &PathBuf::from(document),
+                    &units::CustomUnits {
+                        meters_per_unit,
+                        name: name.into(),
+                    },
+                ),
+                _ => Err("write-units needs a numeric scale and a Unicode name".into()),
+            }
+        }
+        _ => return None,
+    };
+    Some(report_preview(result, stderr))
 }
 
 /// Native save shadow evidence (`shadow`): record diff, ledger summary, S4 flip criteria.
