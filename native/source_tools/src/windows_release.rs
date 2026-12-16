@@ -37,7 +37,7 @@ pub const FORBIDDEN_SUFFIXES: [&str; 5] = [".pyc", ".pyo", ".pdb", ".lib", ".exp
 pub const FORBIDDEN_RUNTIME_TOOLS: [&str; 3] = ["datatoc.exe", "makesdna.exe", "makesrna.exe"];
 pub const APPLICATION_CORE_ABI: u64 = 1;
 pub const APPLICATION_CORE_HISTORY_ABI: u64 = 1;
-pub const APPLICATION_CORE_EXPORTS: [&str; 39] = [
+pub const APPLICATION_CORE_EXPORTS: [&str; 40] = [
     "narwhal_history_abi",
     "narwhal_history_json",
     "narwhal_session_abi",
