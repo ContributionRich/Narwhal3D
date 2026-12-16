@@ -126,24 +126,24 @@ fn box_catalog_bounds_and_append_scope() {
 /// The accepted-review operations a trusted host sends for one call.
 struct Review<'a> {
     s: &'a Session,
-    owner: Value,
+    holder: Value,
     call: &'a str,
     token: Value,
     action: Value,
     enabled: Value,
 }
 impl<'a> Review<'a> {
-    fn stage(s: &'a Session, owner: &Value, call: &'a str) -> Self {
+    fn stage(s: &'a Session, holder: &Value, call: &'a str) -> Self {
         let review = s
             .exchange(
-                json!({"op":"stage_accepted_review","owner":owner,"call_id":call,
+                json!({"op":"stage_accepted_review","owner":holder,"call_id":call,
                 "binding":s.binding(),"context":review_context()}),
             )
             .unwrap()["review"]
             .clone();
         Self {
             s,
-            owner: owner.clone(),
+            holder: holder.clone(),
             call,
             token: review["token"].clone(),
             action: review["action"].clone(),
@@ -169,7 +169,7 @@ impl<'a> Review<'a> {
     fn state(&self) -> Value {
         self.s
             .exchange(
-                json!({"op":"accepted_review_state","owner":self.owner,"call_id":self.call,
+                json!({"op":"accepted_review_state","owner":self.holder,"call_id":self.call,
                 "binding":self.s.binding()}),
             )
             .unwrap()
@@ -177,7 +177,7 @@ impl<'a> Review<'a> {
     fn result(&self) -> Value {
         self.s
             .exchange(
-                json!({"op":"accepted_review_result","owner":self.owner,"call_id":self.call,
+                json!({"op":"accepted_review_result","owner":self.holder,"call_id":self.call,
                 "binding":self.s.binding()}),
             )
             .unwrap()["result"]
