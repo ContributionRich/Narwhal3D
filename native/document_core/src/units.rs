@@ -7,8 +7,9 @@
 //! `i32 version (102), u32 unit system, f64 absolute/angle/relative tolerance, u32 display
 //! mode, u32 display precision`, then (version 102) `f64 meters per unit` and the custom unit
 //! name as a counted UTF-16 string. These are the fields `ON_UnitSystem` reads, so any
-//! openNURBS application sees the same unit. rhino3dm can set only the unit system number,
-//! and leaves the name empty and the scale 1.0 (the `ON_UnitSystem` constructor's defaults).
+//! openNURBS application sees the same unit. rhino3dm can set only the unit system number, and
+//! saves scale 1.0 with the name [`UNNAMED`]: `ON_UnitSystem::UnitSystemName` stands in for an
+//! empty name.
 
 use crate::preview::{
     chunk_header, end_mark_start, find_table, read_archive, replace_table, rewrite_atomically,
@@ -26,6 +27,8 @@ const CUSTOM_UNITS: u32 = 11;
 /// Bytes before `meters per unit`: version, unit system, three tolerances, two display fields.
 const SCALE_AT: usize = 4 + 4 + 3 * 8 + 4 + 4;
 const NAME_AT: usize = SCALE_AT + 8;
+/// What openNURBS saves as the name of a custom unit that has none.
+const UNNAMED: &str = "custom units";
 /// OURS: the longest custom unit name accepted, in UTF-16 units (pure_core caps it lower).
 const MAX_NAME_UNITS: usize = 4096;
 
@@ -143,9 +146,10 @@ fn declared(data: &[u8]) -> Result<Option<CustomUnits>> {
         .get(SCALE_AT..NAME_AT)
         .and_then(|bytes| bytes.try_into().ok())
         .ok_or("3dm units record is truncated")?;
+    let name = name_in(data)?.1;
     Ok(Some(CustomUnits {
         meters_per_unit: f64::from_le_bytes(scale),
-        name: name_in(data)?.1,
+        name: if name == UNNAMED { String::new() } else { name },
     }))
 }
 
@@ -179,13 +183,12 @@ pub fn write_custom_units(path: &Path, units: &CustomUnits) -> Result<()> {
     if !units.meters_per_unit.is_finite() || units.meters_per_unit <= 0.0 {
         return Err("custom unit scale must be positive and finite".into());
     }
-    let mut name: Vec<u16> = units.name.trim().encode_utf16().collect();
+    let name = Some(units.name.trim()).filter(|name| !name.is_empty());
+    let mut name: Vec<u16> = name.unwrap_or(UNNAMED).encode_utf16().collect();
     if name.contains(&0) || name.len() >= MAX_NAME_UNITS {
         return Err("custom unit name is not storable".into());
     }
-    if !name.is_empty() {
-        name.push(0);
-    }
+    name.push(0);
     rewrite_atomically(path, |file, length, output| {
         rewrite_units(file, length, units.meters_per_unit, &name, output)
     })

@@ -204,7 +204,7 @@ and name. `write-units` completes the archive's units record
 already in custom units, rewriting it atomically like `embed-preview`; every other byte is kept
 apart from the end mark. `read-units` prints that unit as one ASCII line of JSON, or `null` when
 the caller should keep the unit it has stored in document metadata. `metadata` says there is
-one: then the writer's defaults (no name, one meter) count as unset, which is how files saved
+one: then the writer's defaults (its `custom units` stand-in name, one meter) count as unset, which is how files saved
 before these fields were written keep their scale.
 
 ### Windows (design, not implemented)

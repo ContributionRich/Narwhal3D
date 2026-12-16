@@ -122,9 +122,9 @@ fn read(path: &Path, metadata: bool) -> String {
     out
 }
 
-/// What rhino3dm saves: custom units with no name and the default scale.
+/// What rhino3dm 8.35 saves: the default scale and openNURBS's stand-in for an empty name.
 fn rhino3dm_custom(wide: bool) -> Vec<u8> {
-    archive(wide, &units_content(102, 11, 1.0, &[]))
+    archive(wide, &units_content(102, 11, 1.0, &utf16z("custom units")))
 }
 
 #[test]
@@ -141,7 +141,7 @@ fn writes_exactly_the_fields_opennurbs_writes() {
             let expected = archive(wide, &units_content(102, 11, meters, &utf16z(name)));
             assert_eq!(fs::read(&path).unwrap(), expected, "{name}, wide {wide}");
         }
-        // No name: openNURBS stores a zero count and no terminator.
+        // No name: openNURBS stores its stand-in.
         let path = scratch.file(&archive(
             wide,
             &units_content(102, 11, 2.0, &utf16z("rods")),
@@ -152,7 +152,7 @@ fn writes_exactly_the_fields_opennurbs_writes() {
         );
         assert_eq!(
             fs::read(&path).unwrap(),
-            archive(wide, &units_content(102, 11, 0.5, &[]))
+            archive(wide, &units_content(102, 11, 0.5, &utf16z("custom units")))
         );
     }
     let left: Vec<_> = fs::read_dir(&scratch.0).unwrap().collect();
@@ -213,6 +213,9 @@ fn default_fields_never_replace_stored_metadata() {
         read(&path, false),
         r#"{"meters_per_unit": 1e0, "name": ""}"#
     );
+    // An empty name with the default scale says as little.
+    let path = scratch.file(&archive(true, &units_content(102, 11, 1.0, &[])));
+    assert_eq!(read(&path, true), "null");
     // A name makes one metre per unit a deliberate choice.
     let path = scratch.file(&archive(
         true,
