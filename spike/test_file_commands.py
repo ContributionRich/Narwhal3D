@@ -89,6 +89,9 @@ def objects_in(path):
 
 
 TMP = tempfile.mkdtemp(prefix="narwhal3d_f_d_")
+# Sections that switch the data folder put this one back; removing the variable instead would
+# send later saves to the recent-files list and receipts of the person running the suite.
+SUITE_DATA = os.environ.setdefault("NARWHAL3D_DATA_DIR", os.path.join(TMP, "suite-data"))
 OK, CANCEL, UNAV = filedialog.OK, filedialog.CANCEL, filedialog.UNAVAILABLE
 
 
@@ -397,7 +400,7 @@ def run():
               repr(empty_recovery))
     finally:
         file_commands.quitter = None
-        os.environ.pop("NARWHAL3D_DATA_DIR", None)
+        os.environ["NARWHAL3D_DATA_DIR"] = SUITE_DATA
 
     # Exercise the real Blender timer callback and Exit/Save commands without
     # quitting the test host. Only the final host quit and dialogs are scripted.
@@ -455,6 +458,9 @@ def run():
         declined.unlink(missing_ok=True)
         app_state.cancel()
         path = str(Path(TMP) / "restart-saved.narwhal")
+        check(file_commands._data_dir() == SUITE_DATA,
+              "Update restart: this save records into the suite's own data folder",
+              file_commands._data_dir())
         filedialog.set_backend(Fake(ask=[(OK, "yes")], save=[(OK, path)]))
         signal.touch()
         restart()
@@ -510,7 +516,7 @@ def run():
         check("not implemented" in last(), "an unread format is refused by name",
               f"{last()!r}")
     finally:
-        os.environ.pop("NARWHAL3D_DATA_DIR", None)
+        os.environ["NARWHAL3D_DATA_DIR"] = SUITE_DATA
 
     # -- 16. the native container's exact-master suite is part of this registered gate
     native_suite_error = None
@@ -695,7 +701,11 @@ def run():
                 os.environ["NARWHAL_PURE_CORE"] = prev_env
             _np._reset_for_tests()
     finally:
-        os.environ.pop("NARWHAL3D_DATA_DIR", None)
+        os.environ["NARWHAL3D_DATA_DIR"] = SUITE_DATA
+
+    check(os.environ.get("NARWHAL3D_DATA_DIR") == SUITE_DATA,
+          "every section hands the suite's own data folder back",
+          repr(os.environ.get("NARWHAL3D_DATA_DIR")))
 
     # -- 17. the menus see the commands ----------------------------------------
     from narwhal3d import commands
