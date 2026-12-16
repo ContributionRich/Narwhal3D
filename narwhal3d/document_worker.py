@@ -189,128 +189,32 @@ _images_witness = None
 #: "<index>/<count>". Shards claim pending records (largest master first) and report
 #: per-record outcomes to the worker; only the worker ever publishes output.
 SHARD_ENV = "NARWHAL_DOCUMENT_SHARD"
-MAX_SHARDS = 4
-
-
-def _claim(root, index, shard):
-    """Exactly one shard wins each record (exclusive create; no lock-free races)."""
-    try:
-        handle = os.open(root / f"claim-{index}", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    except FileExistsError:
-        return False
-    with os.fdopen(handle, "w") as out:
-        out.write(str(shard))
-    return True
 
 
 def progress_path(root):
     """This process's progress file: the worker's, or its shard's own."""
     shard = _shard()
-    return Path(root) / (PROGRESS_FILE if shard is None else f"{PROGRESS_FILE}-{shard[0]}")
+    return Path(root) / (PROGRESS_FILE if shard is None else f"{PROGRESS_FILE}-{shard}")
 
 
 def _shard():
     value = os.environ.get(SHARD_ENV)
-    if value is None:
-        return None
-    index, count = (int(part) for part in value.split("/"))
-    if not 0 <= index < count <= MAX_SHARDS:
-        fail("invalid validation shard")
-    return index, count
+    return None if value is None else int(value.split("/")[0])
 
 
-class _Shards:
-    """BH-0017: the identical per-record validation, `count` records at a time.
-
-    Shards are fresh processes of this worker, inside its process group/job and with
-    its address-space limit; each re-reads and re-checks the whole candidate. The
-    worker still digests, accounts, canonicalizes and publishes every record itself.
-    """
-    def __init__(self, root, count):
-        import subprocess
-        self.root, self.count, self.outcomes, self.processes = root, count, {}, []
-        env = dict(os.environ)
-        if _images_witness is not None:
-            env[document_admission.WORKER_IMAGES_ENV] = _images_witness
-        for index in range(count):
-            env[SHARD_ENV] = f"{index}/{count}"
-            with open(root / f"shard-{index}.out", "wb") as out:
-                self.processes.append(subprocess.Popen(
-                    [sys.executable, "-P", self._entry(), "--", str(root)],
-                    env=env, stdin=subprocess.DEVNULL, stdout=out))
-        import atexit
-        atexit.register(self.close)
-
-    @staticmethod
-    def _entry():
-        # The very entry this worker was started with (the trusted parent chose it).
-        entry = Path(sys.argv[0])
-        return str((entry if entry.suffix == ".py" and entry.is_file() else Path(__file__)).resolve())
-
-    def outcome(self, index, object_id):
-        if not self.outcomes:
-            for shard in range(self.count):
-                self._collect(shard)
-        try:
-            shard = int((self.root / f"claim-{index}").read_text())
-            report = self.outcomes[shard]
-        except (OSError, ValueError, KeyError):
-            report = next((item for item in self.outcomes.values() if item.get("error")), {})
-            fail(report.get("error") or f"no validation shard checked master {object_id}")
-        result = report.get("records", {}).get(object_id)
-        if result is None:
-            fail(report.get("error") or f"validation shard did not check master {object_id}")
-        return result, self.root / f"validated-shard-{shard}" / f"{object_id}.brep"
-
-    def _collect(self, shard):
-        if shard not in self.outcomes:
-            code = self.processes[shard].wait()
-            try:
-                report = json.loads((self.root / f"shard-{shard}.json").read_text())
-            except (OSError, ValueError):
-                report = None
-            if code != 0 or not isinstance(report, dict):
-                marker = next((line for line in reversed(
-                    (self.root / f"shard-{shard}.out").read_text(errors="replace").splitlines())
-                    if line.startswith("NARWHAL-DOCUMENT-WORKER ")), None)
-                try:
-                    error = json.loads(marker.split(" ", 1)[1])["error"]
-                except (AttributeError, ValueError, KeyError, TypeError):
-                    # A shard that died without a report is a validator crash, never a
-                    # geometry refusal: hand its object to the parent's crash diagnosis.
-                    try:
-                        current = (self.root / f"{PROGRESS_FILE}-{shard}").read_text(encoding="ascii")
-                        (self.root / PROGRESS_FILE).write_text(current, encoding="ascii")
-                    except OSError:
-                        pass
-                    print(f"validation shard exited with status {code} without a report",
-                          file=sys.stderr, flush=True)
-                    for process in self.processes:
-                        if process.poll() is None:
-                            process.kill()
-                    if code < 0:
-                        # Die the way the shard died, so the parent sees the same
-                        # signal (e.g. a SIGSEGV/SIGKILL resource failure) and retries.
-                        import signal
-                        signal.signal(-code, signal.SIG_DFL)
-                        os.kill(os.getpid(), -code)
-                    os._exit(70)
-                report = {"error": str(error)}
-            self.outcomes[shard] = report
-
-    def close(self):
-        """Stop every shard and remove its scratch: Save packs this root afterwards."""
-        import shutil
-        for process in self.processes:
-            if process.poll() is None:
-                process.kill()
-            process.wait()
-        for index in range(self.count):
-            shutil.rmtree(self.root / f"validated-shard-{index}", ignore_errors=True)
-            for name in (f"shard-{index}.json", f"shard-{index}.out", f"{PROGRESS_FILE}-{index}"):
-                (self.root / name).unlink(missing_ok=True)
-        for claim in self.root.glob("claim-*"):
-            claim.unlink(missing_ok=True)
+def _start_shards(root, records):
+    """Validate the remaining records in parallel processes of the very entry this worker
+    was started with (the trusted parent chose it); returns how many (0: serially here)."""
+    import atexit
+    entry = Path(sys.argv[0])
+    entry = (entry if entry.suffix == ".py" and entry.is_file() else Path(__file__)).resolve()
+    witness = [] if _images_witness is None else [(document_admission.WORKER_IMAGES_ENV, _images_witness)]
+    count = document_admission.call(
+        "start_shards", root=root, command=[sys.executable, "-P", entry, "--", root],
+        environment=witness, cores=os.cpu_count() or 1, records=records)
+    if count:
+        atexit.register(document_admission.call, "close_shards")
+    return count
 
 
 def _match_parent_runtime_images():
@@ -321,25 +225,9 @@ def _match_parent_runtime_images():
     if encoded is None:
         return
     try:
-        if len(encoded.encode('utf-8'))>65536:
-            raise ValueError('runtime image inventory exceeds limit')
-        images = json.loads(encoded)
-        if not isinstance(images,list) or len(images)>16:
-            raise ValueError('invalid runtime image inventory')
-        seen = set()
-        for item in images:
-            if not isinstance(item,list) or len(item)!=2 or not all(isinstance(value,str) for value in item):
-                raise ValueError('invalid runtime image witness')
-            path, expected = item
-            if (not Path(path).is_absolute() or path in seen
-                    or not Path(path).name.lower().startswith(('libtbb','tbb'))
-                    or len(expected)!=64):
-                raise ValueError('invalid runtime image path/digest')
-            if document_admission._binary_identity(path)[1]!=expected:
-                raise ValueError('runtime image changed before worker launch')
-            seen.add(path)
+        for path in document_admission.call("qualify_images", encoded=encoded):
             _runtime_images.append(ctypes.CDLL(path))
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         fail(f'worker threading-runtime qualification failed: {exc}')
 
 
@@ -367,7 +255,7 @@ def main():
             or len(manifest["masters"]) > MAX_MASTERS):
         fail("unsupported manifest schema or binary encoding")
     shard = _shard()
-    output = root / ("validated" if shard is None else f"validated-shard-{shard[0]}")
+    output = root / ("validated" if shard is None else f"validated-shard-{shard}")
     if output.exists():
         fail("validated output already exists")
     output.mkdir()
@@ -500,20 +388,21 @@ def main():
                     token_facts[receipt] = (rows, identity)
                     reused += 1
                     continue
-                if shard is not None and not _claim(root, index, shard[0]):
+                if shard is not None and not document_admission.call(
+                        "claim", root=root, record=index, shard=shard):
                     continue  # a sibling shard validates this record
                 owned = shard is not None
                 if shard is None and shards is None:
-                    count = min(MAX_SHARDS, (os.cpu_count() or 1) // 4,
-                                len(manifest["masters"]) - index)
-                    if count >= 2 and sys.platform != "win32" and Path(sys.executable).name.startswith("python"):
-                        shards = _Shards(root, count)
-                if shards is None:
+                    shards = _start_shards(root, len(manifest["masters"]) - index)
+                if not shards:
                     shape = occt_backend.shape_from_bytes(data, record.get("wrapper_type"))
             except Exception as exc:  # noqa: BLE001
                 fail(f"master {object_id} cannot be decoded: {exc}")
             if shape is None:
-                result, path = shards.outcome(index, object_id)
+                outcome = document_admission.call("shard_outcome", record=index, object_id=object_id)
+                if outcome.get("error"):
+                    fail(outcome["error"])
+                result, path = outcome["result"], Path(outcome["path"])
                 if result.get("errors"):
                     record_errors.extend(result["errors"][:-1])
                     fail(result["errors"][-1])
@@ -750,10 +639,10 @@ def main():
     progress.unlink(missing_ok=True)
     if shard is not None:
         # Outcomes only: the worker that launched this shard publishes everything.
-        (root / f"shard-{shard[0]}.json").write_text(json.dumps({"records": outcomes}))
+        (root / f"shard-{shard}.json").write_text(json.dumps({"records": outcomes}))
         raise SystemExit(0)
-    if shards is not None:
-        shards.close()
+    if shards:
+        document_admission.call("close_shards")
     _collecting = False
     if record_errors:
         print("NARWHAL-DOCUMENT-WORKER " + json.dumps(
@@ -772,7 +661,7 @@ def main():
         output, bounds_facts, ["document.3dm"] + [f"{key}.brep" for key in sorted(seen)])
     print("NARWHAL-DOCUMENT-WORKER " + json.dumps(
         {"count": len(seen), "reused": reused, "bounds_facts": bounds_completion,
-         "shards": shards.count if shards is not None else 0}, sort_keys=True))
+         "shards": shards or 0}, sort_keys=True))
 
 
 if __name__ == "__main__":

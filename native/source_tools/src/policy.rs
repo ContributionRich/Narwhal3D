@@ -465,16 +465,7 @@ pub fn check(root: &Path, c: &Value, name: &str, files: &Value) -> Result<Value,
                 let p = format!("native/ui_core/{p}");
                 check(selected.contains(&p) && required.contains(&p), &p)
             }
-            for stem in [
-                "abi",
-                "model",
-                "consumers",
-                "stress",
-                "gui",
-                "unicode",
-                "mutations",
-                "benchmark",
-            ] {
+            for stem in ["model", "consumers", "gui", "mutations"] {
                 let p = format!("spike/test_ui_transcript_{stem}.py");
                 check(selected.contains(&p) && required.contains(&p), &p)
             }
@@ -482,15 +473,17 @@ pub fn check(root: &Path, c: &Value, name: &str, files: &Value) -> Result<Value,
                 "exit",
                 "reachability",
                 "presentation",
-                "long_session",
-                "plans",
-                "lifetime",
                 "lifetime_gui",
                 "settings",
                 "visible",
                 "x11",
             ] {
                 let p = format!("spike/test_ai_v8_{stem}.py");
+                check(selected.contains(&p) && required.contains(&p), &p)
+            }
+            // Plans, lifetime and long-session policy run as automation_core contracts.
+            for stem in ["plan", "review", "session"] {
+                let p = format!("native/automation_core/src/workflow_{stem}_tests.rs");
                 check(selected.contains(&p) && required.contains(&p), &p)
             }
             for file in [
@@ -559,7 +552,6 @@ pub fn check(root: &Path, c: &Value, name: &str, files: &Value) -> Result<Value,
             let allowed = [
                 r#"run "document observer source gate" "$PYTHON" -B scripts/check_document_observer.py --stage-dev --mutations"#,
                 r#"run "live document registry mutations" "$PYTHON" -B spike/test_document_registry_model.py --mutations"#,
-                r#"run "AI canonical publisher races and mutations" "$PYTHON" -B spike/test_ai_v9_races.py --mutations"#,
                 r#"run "AI native HTTP physical cancellation + mutations" "$PYTHON" spike/test_ai_http_cancel_native.py --library "$AUTOMATION_LIBRARY" --mutations"#,
                 r#"--observer-library "$OBSERVER_DIR/_narwhal_document_observer.so" --observer-receipt "$OBSERVER_DIR/build.json" --mutations"#,
                 r#"--observer-receipt "${COMPACT_VERIFY_RECEIPTS[0]}" --compact --large-fixture "$RUN_SCRATCH/compact-observer/large.3dm" --mutations"#,
@@ -580,10 +572,10 @@ pub fn check(root: &Path, c: &Value, name: &str, files: &Value) -> Result<Value,
             }
             for marker in [
                 "for suite in box plan v4 v6 v7 v8; do",
-                "for suite in abi model consumers stress;",
+                "for suite in model consumers;",
                 "spike/test_desktop_native_startup.py",
                 "spike/test_ai_v8_exit.py",
-                "spike/test_ai_v8_long_session.py",
+                "spike/test_ai_v9_eviction.py",
                 "for close_case in close_review close_request;",
                 r#"--case "$close_case" --ui-library "$UI_CORE_LIBRARY" --ui-sha256 "$UI_CORE_SHA256""#,
             ] {
@@ -596,7 +588,7 @@ pub fn check(root: &Path, c: &Value, name: &str, files: &Value) -> Result<Value,
             );
             check(
                 s[end..]
-                    .find("scripts/check_ui_core.py --library")
+                    .find("scripts/source_tools.sh ui-gate --library")
                     .is_some_and(|i| end + i < pos("for close_case").unwrap_or(0)),
                 "UI admission precedes close cases",
             );

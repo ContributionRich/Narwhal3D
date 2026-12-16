@@ -319,6 +319,12 @@ them in its one Undo record, and prints the returned message. It takes no `NC_CO
 | RESULT, `built` > 0 | DONE, silent, or "Not curves, ignored: <names>" |
 | RESULT, `built` = 0 | DONE "PlanarSrf: exact service built no surfaces" (OURS) |
 
+## `Dir`: `nc_dir_plan`
+
+`Dir` is decided natively by one stateless export (`src/other_commands/dir_plan.rs`): which
+options are offered, what an option or typed text means, and every message. The host samples
+the exact geometry, draws the arrows and flips inside its one Undo record.
+
 ## `Rectangle` modes (#320, #556, #564)
 
 All six Rectangle options run natively (`src/rectangle.rs`): the default corners,
@@ -398,6 +404,23 @@ or message text. `NC_INPUT_POINT` is `{edge_id, NC_BEVEL_OP_*, value}`:
 The host claims the effect (`nc_session_claim`), builds the exact bevel from those rows alone
 (a cached preview is reused only if it was built from the same rows) and publishes as the flags
 say, in one Undo record.
+
+## `Cylinder` size modes (#222, on the #488 engine)
+
+`NC_COMMAND_CYLINDER` (15) and `NC_EFFECT_CREATE_CYLINDER` (16) are #488's. #222 makes every
+size mode native. MEASURED from `commands.py` `SizeStepMixin` / `_StickySizeMixin`:
+
+| input at any step | result |
+|---|---|
+| `Diameter` | size step reads "Diameter:", option 0 becomes `Radius`; typed value `d` gives `r = d / 2` |
+| `Radius` (offered only in diameter mode) | back to "Radius <r>:" with the sticky default |
+| `Circumference` | size step reads "Circumference:"; `r = C / (2 pi)` |
+| `Area` | size step reads "Area:"; `r = sqrt(A / pi)` (the base circle's area, not the surface area) |
+
+Each answer is "Cylinder: size mode is now <mode> -- type a <mode> value at the next prompt.".
+Only the Radius step shows and accepts the sticky `<r>` default (a replaced label has none).
+The effect always carries the converted radius. `CYLINDER_HOST_OPTIONS` now lists only the
+construction modes (`Vertical`, `AroundCurve`, `2Point`, `3Point`, `FitPoints`).
 
 ## Base protocol (#205)
 

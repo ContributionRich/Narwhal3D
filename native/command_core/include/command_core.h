@@ -729,6 +729,20 @@ typedef struct NcPlanarSrfPlan {
 
 int32_t nc_planarsrf_plan(NcPlanarSrfPlan *request);
 
+/* Dir: native/command_core/src/other_commands/dir_plan.rs decides the offered options, what
+ * an option or typed text means, and every message. `kinds` has one byte per object showing
+ * a direction; `text` is those objects' names, then the typed text, joined by NUL. Writes
+ * the action digit, comma-separated rows, one NUL and the message; returns the length, or a
+ * negated NC_MALFORMED / NC_CAPACITY with nothing written. */
+#define NC_DIR_CURVE 0u
+#define NC_DIR_SURFACE 1u
+#define NC_DIR_OPTIONS 0u
+#define NC_DIR_SHOWN 1u
+#define NC_DIR_OPTION 2u
+#define NC_DIR_INPUT 3u
+ptrdiff_t nc_dir_plan(uint32_t phase, size_t flipped, const uint8_t *kinds, size_t count,
+                      const uint8_t *text, size_t text_len, uint8_t *out, size_t capacity);
+
 #ifdef __cplusplus
 }
 #endif

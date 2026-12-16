@@ -358,26 +358,27 @@ class CapAdmission(unittest.TestCase):
         worker = importlib.import_module(self.h.name+'.cap_worker')
         source = self.k.master_of(self.h.faces(CYLINDER)[0][1])
         data = self.o.shape_to_bytes(source,triangles=False)
+        leased = lambda: importlib.import_module(self.h.name+'.document_admission').call('lease_process')
         worker.submit('cap',source=data,tolerance=.01)
-        if worker.POOL_DECLINE is not None:
-            self.fail('supervisor lacks --serve: '+worker.POOL_DECLINE)
-        first = worker._POOL.process.pid
+        first = leased()
+        self.assertIsNotNone(first)
         started = time.monotonic()
         shape = worker.submit('cap',source=data,tolerance=.01)[0]
         self.assertLess(time.monotonic()-started, .15)
-        self.assertEqual(worker._POOL.process.pid, first)
+        self.assertEqual(leased(), first)
         self.assertEqual(self.o.face_types(shape), {'CYLINDER':1,'PLANE':2})
         with self.assertRaisesRegex(self.k.KernelError, r'cap_worker_refused:'):
             worker.submit('cap',source=data[:len(data)//2],tolerance=.01)
-        self.assertIsNone(worker._POOL)
+        self.assertIsNone(leased())
         shape = worker.submit('cap',source=data,tolerance=.01)[0]
-        self.assertNotEqual(worker._POOL.process.pid, first)
+        self.assertNotIn(leased(), (None, first))
         self.assertTrue(self.o.is_airtight(shape))
         self.assertAlmostEqual(self.o.volume(shape), self.o.volume(self.o.cap_planar_holes(source,.01)), places=9)
 
     def test_aggregate_input_budget_precedes_process_launch(self):
         worker = importlib.import_module(self.h.name+'.cap_worker')
-        with patch.object(worker,'MAX_INPUT',64), patch.object(worker.subprocess,'run',
+        admission = importlib.import_module(self.h.name+'.document_admission')
+        with patch.object(worker,'MAX_INPUT',64), patch.object(admission,'call',
                 side_effect=AssertionError('over-budget input reached supervisor')) as launch:
             with self.assertRaisesRegex(self.k.KernelError,'cap_input_size'):
                 worker.submit('cap',source=b'x'*65,tolerance=.01)
@@ -394,9 +395,9 @@ class CapAdmission(unittest.TestCase):
         import inspect
         worker=importlib.import_module(self.h.name+'.cap_worker')
         submit=inspect.getsource(worker.submit)
-        variants=[('deadline','str(round(TIMEOUT*1000))','str(30000)',
+        variants=[('deadline','round(TIMEOUT*1000)','30000',
                    self.test_rust_worker_timeout_memory_and_missing_supervisor_fail_closed),
-                  ('memory','str(MEMORY_MIB)','str(4096)',
+                  ('memory','MEMORY_MIB,','4096,',
                    self.test_rust_worker_timeout_memory_and_missing_supervisor_fail_closed)]
         for name,old,new,probe in variants:
             self.assertEqual(submit.count(old),1)

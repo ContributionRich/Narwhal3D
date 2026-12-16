@@ -34,7 +34,8 @@ JOB_EXPORTS = ("narwhal_load_jobs_abi", "narwhal_load_jobs_json",
                "narwhal_save_jobs_abi", "narwhal_save_jobs_json",
                "narwhal_runtime_hash_abi", "narwhal_runtime_hash_file_v1",
                "narwhal_clipboard_envelope_abi", "narwhal_clipboard_envelope_json",
-               "narwhal_recent_files_abi", "narwhal_recent_files_json")
+               "narwhal_recent_files_abi", "narwhal_recent_files_json",
+               "narwhal_admission_abi", "narwhal_admission_json")
 COMMAND_EXPORTS = ("nc_abi_version", "nc_session_count", "nc_session_create",
                    "nc_session_destroy", "nc_session_feed", "nc_session_resolve",
                    "nc_session_claim", "nc_session_effect_names", "nc_session_effect_points",
@@ -48,7 +49,7 @@ COMMAND_EXPORTS = ("nc_abi_version", "nc_session_count", "nc_session_create",
                    "nc_controller_begin", "nc_controller_report",
                    # Selection family (#223): exports 17-18.
                    "nc_selection_compute", "nc_selection_report",
-                   "nc_mode_plan", "nc_planarsrf_plan")
+                   "nc_mode_plan", "nc_planarsrf_plan", "nc_dir_plan")
 REGISTRY_EXPORTS = ("narwhal_object_observation_abi", "narwhal_object_registry_abi",
                     "narwhal_object_registry_json", "narwhal_object_registry_observe")
 # Historical Windows exports plus required additive load/save job exports; synthetic PE qualification only.
@@ -68,6 +69,8 @@ def fake_library(abi=1, history_abi=1, missing=(), runtime_hash_abi=1, clipboard
     library.narwhal_clipboard_envelope_json = lambda: None
     library.narwhal_recent_files_abi = lambda: 1
     library.narwhal_recent_files_json = lambda: None
+    library.narwhal_admission_abi = lambda: 1
+    library.narwhal_admission_json = lambda: None
     for symbol in COMMAND_EXPORTS:
         setattr(library, symbol, lambda: 1)
     for symbol in missing:

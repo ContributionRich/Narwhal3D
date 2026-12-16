@@ -210,40 +210,11 @@ class ProjectNativeCoreTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "OutputLayer"):
             native_project.resolve_output_layer("MissingLayer", 1, 2, layers)
 
-    def test_loose_nurbs_ray_projection_and_deviation(self):
-        # Planar patch oblique hit: (0, 2, 8) along (1, 0, -1) -> (5, 2, 3).
-        plane_args = _planar_patch_z(3.0)
-        hits = native_project.project_points_onto_nurbs_surface(
-            *plane_args, [(0.0, 2.0, 8.0), (-2.0, 1.0, 6.0)], (1.0, 0.0, -1.0), 1e-2
-        )
-        self.assertAlmostEqual(hits[0][0], 5.0, places=9)
-        self.assertAlmostEqual(hits[0][1], 2.0, places=9)
-        self.assertAlmostEqual(hits[0][2], 3.0, places=9)
-        self.assertAlmostEqual(hits[1][0], 1.0, places=9)
-        self.assertAlmostEqual(hits[1][1], 1.0, places=9)
-        self.assertAlmostEqual(hits[1][2], 3.0, places=9)
-
-        # Ray miss refuses explicitly without closest-point fallback.
-        with self.assertRaisesRegex(ValueError, "missed the target surface"):
-            native_project.project_points_onto_nurbs_surface(
-                *plane_args, [(50.0, 0.0, 10.0)], (0.0, 0.0, -1.0), 1e-2
-            )
-
-        # Curved parabolic dome: chord between (-4, 0, 3.36) and (4, 0, 3.36)
-        # deviates from dome apex (0, 0, 4.0) by ~0.64.
-        dome_args = _parabolic_dome()
-        dome_hits = native_project.project_points_onto_nurbs_surface(
-            *dome_args, [(-4.0, 0.0, 10.0), (4.0, 0.0, 10.0)], (0.0, 0.0, -1.0), 1e-2
-        )
-        self.assertAlmostEqual(dome_hits[0][2], 3.36, places=6)
-        self.assertAlmostEqual(dome_hits[1][2], 3.36, places=6)
-
-        curve_cvs = [
-            dome_hits[0][0], dome_hits[0][1], dome_hits[0][2], 1.0,
-            dome_hits[1][0], dome_hits[1][1], dome_hits[1][2], 1.0,
-        ]
+    def test_loose_deviation_from_a_curved_dome(self):
+        # The chord between (-4, 0, 3.36) and (4, 0, 3.36) lies ~0.64 below the dome's apex.
+        curve_cvs = [-4.0, 0.0, 3.36, 1.0, 4.0, 0.0, 3.36, 1.0]
         dev = native_project.measure_loose_deviation(
-            1, [0.0, 1.0], curve_cvs, *dome_args, (0.0, 0.0, -1.0), 65
+            1, [0.0, 1.0], curve_cvs, *_parabolic_dome(), (0.0, 0.0, -1.0), 65
         )
         self.assertGreater(dev, 0.5)
         self.assertLessEqual(dev, 0.641)

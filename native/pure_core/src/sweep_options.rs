@@ -553,6 +553,9 @@ mod tests {
             keep_h,
             vec![[1.0, 1.0, 1.0], [2.0, 1.0, 1.0], [3.0, 1.0, 1.0]]
         );
+        for (base, spans) in [(0.0, [1.0, 2.0]), (1.0, [1.0, 0.0]), (f64::NAN, [1.0, 2.0])] {
+            assert!(compute_station_scales(2, base, &spans, false).is_err());
+        }
     }
 
     #[test]
