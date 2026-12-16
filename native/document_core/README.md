@@ -171,6 +171,18 @@ atomically with that preview record, replacing any earlier one; it refuses archi
 structure or end mark it does not fully recognise and leaves them untouched. Previews are
 display-only: they never contribute to geometry, recipes or exactness checks.
 
+`file-preview-prepare-v1` adds the form the running app uses after a Save has finished:
+
+```text
+narwhal-document-core prepare-preview <file.3dm|file.narwhal> <image.png> tile|capture <output>
+```
+
+It only reads the document and writes a complete, synchronized copy with that preview to the
+new file `output`; a project's members are verified against their checksums and everything but
+`document.3dm` is carried over unchanged. The app swaps it in with one rename, and only if the
+saved file is still exactly the one it saved. Prepared files over an hour old that a crashed
+process left beside the same document are removed.
+
 The compression helpers (`zlib.rs`, `png.rs`) are bounded and local to keep the crate
 dependency-free. The reference preview records in `tests/support/mod.rs` were cut from
 archives the openNURBS writer itself produced (`tests/support/opennurbs_preview_probe.cpp`),

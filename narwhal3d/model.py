@@ -2217,20 +2217,25 @@ class NarwhalModel:
             for geometry, old in restore:
                 geometry.SetUserString(kernel.RECIPE_KEY, old)
 
-    def save(self, path: str, version: int = 8, *, shadow: bool = True) -> bool:
+    def save(self, path: str, version: int = 8, *, shadow: bool = True,
+             preview: bool = True) -> bool:
         """Write the .3dm. A solid that is analytic in the app but can only be written
         as triangles (no openNURBS brep writer on this machine) is REPORTED on EVERY save --
         in `last_save_warnings` and on the command line -- never silent. MEASURED before:
         such a save returned True and said nothing; real the reference CAD application then opened facets.
 
         Real-file import: the names `assign_app_names` gave objects are written back as
-        they were in the file (blank, or the shared name), unless the user renamed them."""
+        they were in the file (blank, or the shared name), unless the user renamed them.
+
+        ``preview=False``: the caller moves the file first, then calls
+        `file_preview.after_save` on its final path."""
         self.snapshot()                    # refuse unmediated writes before persistence
         self.normalize_order()             # the FILE keeps the document's order
         with self.file_names_written(), self.recipes_embedded():
             ok = bool(self.file.Write(path, version))
         if ok:
-            self._attach_preview(path)     # display-only; never fails the save
+            if preview:
+                self._attach_preview(path) # display-only; never delays or fails the save
             if shadow:
                 self._mirror_shadow(path, version)   # S2: a copy of the finished file; never `path`
         self.last_save_warnings = self._faceted_warnings() if ok else []
@@ -2252,7 +2257,7 @@ class NarwhalModel:
             file_preview = sys.modules.get("narwhal3d.file_preview")
             if file_preview is None:         # no app, so no viewport to capture
                 return
-        file_preview.attach(path, self)
+        file_preview.after_save(path, self)
 
     def file_names_written(self):
         """Context for writing ``self.file``: names `assign_app_names` generated are the

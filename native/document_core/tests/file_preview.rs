@@ -223,6 +223,109 @@ fn reads_the_preview_of_a_narwhal_project_document() {
     assert_eq!(image.pixels[4 * 13..4 * 14], reference_pixel(1, 1));
 }
 
+fn project(scratch: &Scratch, document: &[u8]) -> PathBuf {
+    let staging = scratch.0.join("staging");
+    fs::create_dir_all(staging.join("masters")).unwrap();
+    fs::write(staging.join("manifest.json"), b"{\"kept\": true}").unwrap();
+    fs::write(staging.join("document.3dm"), document).unwrap();
+    for n in 1..4 {
+        let name = format!("masters/00000000-0000-0000-0000-00000000000{n}.brep");
+        fs::write(staging.join(name), vec![n as u8; 70_000 * n]).unwrap();
+    }
+    let path = scratch.0.join("model.narwhal");
+    pack(&staging, &path).unwrap();
+    path
+}
+
+fn prepare(document: &Path, image: &Path, output: &Path) -> (i32, String) {
+    cli(&[
+        "prepare-preview",
+        document.to_str().unwrap(),
+        image.to_str().unwrap(),
+        "capture",
+        output.to_str().unwrap(),
+    ])
+}
+
+#[test]
+fn prepare_writes_a_complete_sibling_and_never_touches_the_saved_file() {
+    let scratch = Scratch::new("prepare");
+    let picture = scratch.file("picture.png", &png::encode(&gradient(64, 48)));
+    let bare = archive_without_preview(80);
+    let archive = scratch.file("saved.3dm", &bare);
+    for (index, document) in [archive, project(&scratch, &bare)].iter().enumerate() {
+        let saved = fs::read(document).unwrap();
+        let output = scratch.0.join(format!("prepared-{index}"));
+        let (code, text) = prepare(document, &picture, &output);
+        assert_eq!(code, 0, "{text}");
+        assert_eq!(fs::read(document).unwrap(), saved, "the saved file changed");
+        assert_eq!(read_preview(document).unwrap(), None);
+        assert_eq!(read_preview(&output).unwrap().unwrap(), gradient(64, 48));
+        // A prepared file is never written over: not by us, not by a second writer.
+        let prepared = fs::read(&output).unwrap();
+        assert_ne!(prepare(document, &picture, &output).0, 0);
+        assert_eq!(fs::read(&output).unwrap(), prepared);
+    }
+    // The same archive bytes `embed-preview` would have written.
+    let embedded = scratch.file("embedded.3dm", &bare);
+    embed_preview(&embedded, &gradient(64, 48)).unwrap();
+    assert_eq!(
+        fs::read(scratch.0.join("prepared-0")).unwrap(),
+        fs::read(&embedded).unwrap()
+    );
+    // The project: what `pack` writes for the same members (and so what `unpack` admits).
+    let staging = scratch.0.join("staging");
+    fs::copy(&embedded, staging.join("document.3dm")).unwrap();
+    let packed = scratch.0.join("packed.narwhal");
+    pack(&staging, &packed).unwrap();
+    assert_eq!(
+        fs::read(scratch.0.join("prepared-1")).unwrap(),
+        fs::read(&packed).unwrap()
+    );
+}
+
+#[test]
+fn prepare_refuses_a_damaged_document_and_leaves_nothing_behind() {
+    let scratch = Scratch::new("prepare-damaged");
+    let picture = scratch.file("picture.png", &png::encode(&gradient(64, 48)));
+    let path = project(&scratch, &archive_without_preview(80));
+    let mut damaged = fs::read(&path).unwrap();
+    *damaged.last_mut().unwrap() ^= 1; // a solid's bytes, not the document's
+    fs::write(&path, &damaged).unwrap();
+    let output = scratch.0.join("prepared");
+    let (code, text) = prepare(&path, &picture, &output);
+    assert_eq!(code, 1);
+    assert!(text.contains("checksum"), "{text}");
+    assert!(!output.exists());
+    assert_eq!(fs::read(&path).unwrap(), damaged);
+}
+
+#[test]
+fn prepare_sweeps_only_what_a_crashed_process_left_for_this_document() {
+    let scratch = Scratch::new("prepare-sweep");
+    let picture = scratch.file("picture.png", &png::encode(&gradient(64, 48)));
+    let document = scratch.file("saved.3dm", &archive_without_preview(80));
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(7200);
+    let aged = |name: &str| {
+        let path = scratch.file(name, b"left");
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        path
+    };
+    let abandoned = aged(".saved.3dm.preview-1.tmp");
+    let other = aged(".other.3dm.preview-1.tmp");
+    let users = aged("saved.3dm.preview-1.tmp");
+    let live = scratch.file(".saved.3dm.preview-2.tmp", b"in use");
+    let output = scratch.0.join("prepared");
+    assert_eq!(prepare(&document, &picture, &output).0, 0);
+    assert!(!abandoned.exists());
+    assert!(other.exists() && users.exists() && live.exists());
+}
+
 #[test]
 fn thumbnail_command_writes_a_bounded_png_and_fails_without_a_preview() {
     let scratch = Scratch::new("cli");

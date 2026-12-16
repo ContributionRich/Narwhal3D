@@ -608,21 +608,18 @@ fn temporary_sibling(path: &Path) -> PathBuf {
     ))
 }
 
-/// Store `image` (scaled to `PREVIEW_SIDE`) as the preview of the 3dm archive at `path`,
-/// replacing any existing preview. The file is rewritten atomically; it is left
-/// untouched if its structure is not exactly the one openNURBS writes.
-pub fn embed_preview(path: &Path, image: &Rgba) -> Result<()> {
+/// Copy the 3dm archive occupying `length` bytes at `base` of `file` to `output` with
+/// `image` (scaled to `PREVIEW_SIDE`) as its only preview; returns the new length.
+/// Refused if the archive's structure is not exactly the one openNURBS writes.
+fn rewrite_with_preview(
+    file: &mut File,
+    base: u64,
+    length: u64,
+    image: &Rgba,
+    output: &mut impl Write,
+) -> Result<u64> {
     let image = fit(image, PREVIEW_SIDE);
-    let mut file = File::open(path).map_err(|error| format!("open {}: {error}", path.display()))?;
-    let metadata = file
-        .metadata()
-        .map_err(|error| format!("inspect {}: {error}", path.display()))?;
-    let length = metadata.len();
-    let mut window = Window {
-        file: &mut file,
-        base: 0,
-        length,
-    };
+    let mut window = Window { file, base, length };
     let archive = read_archive(&mut window)?.ok_or("not a version 2+ 3dm archive")?;
     let table =
         find_properties(&mut window, archive)?.ok_or("3dm archive has no properties table")?;
@@ -674,56 +671,135 @@ pub fn embed_preview(path: &Path, image: &Rgba) -> Result<()> {
         + chunk_header(TCODE_PROPERTIES_TABLE, 0, archive).len() as u64
         + content.len() as u64;
 
+    let mut writer = io::BufWriter::new(output);
+    copy_range(window.file, base, base + table.start, &mut writer)?;
+    writer
+        .write_all(&chunk_header(
+            TCODE_PROPERTIES_TABLE,
+            content.len() as u64,
+            archive,
+        ))
+        .and_then(|_| writer.write_all(&content))
+        .map_err(|error| format!("write 3dm archive: {error}"))?;
+    copy_range(window.file, base + table.end, base + eof_start, &mut writer)?;
+    let mut end_mark = chunk_header(TCODE_ENDOFFILE, archive.length_size, archive);
+    end_mark.extend_from_slice(&new_length.to_le_bytes()[..archive.length_size as usize]);
+    writer
+        .write_all(&end_mark)
+        .and_then(|_| writer.flush())
+        .map_err(|error| format!("write 3dm archive: {error}"))?;
+    Ok(new_length)
+}
+
+fn create_output(path: &Path, permissions: fs::Permissions) -> Result<File> {
+    let output = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map_err(|error| format!("create {}: {error}", path.display()))?;
+    let _ = output.set_permissions(permissions);
+    Ok(output)
+}
+
+fn finish_output(output: &File, path: &Path, expected: u64) -> Result<()> {
+    let written = output
+        .metadata()
+        .map_err(|error| format!("inspect {}: {error}", path.display()))?
+        .len();
+    if written != expected {
+        return Err("rewritten document has an unexpected length".into());
+    }
+    output
+        .sync_all()
+        .map_err(|error| format!("sync {}: {error}", path.display()))
+}
+
+/// Refuse when the file at `path` is no longer the one `opened` described.
+fn unchanged(path: &Path, opened: &fs::Metadata) -> Result<()> {
+    let current =
+        fs::metadata(path).map_err(|error| format!("inspect {}: {error}", path.display()))?;
+    if current.len() != opened.len() || current.modified().ok() != opened.modified().ok() {
+        return Err("3dm archive changed while its preview was being written".into());
+    }
+    Ok(())
+}
+
+/// Store `image` (scaled to `PREVIEW_SIDE`) as the preview of the 3dm archive at `path`,
+/// replacing any existing preview. The file is rewritten atomically; it is left
+/// untouched if its structure is not exactly the one openNURBS writes.
+pub fn embed_preview(path: &Path, image: &Rgba) -> Result<()> {
+    let mut file = File::open(path).map_err(|error| format!("open {}: {error}", path.display()))?;
+    let metadata = file
+        .metadata()
+        .map_err(|error| format!("inspect {}: {error}", path.display()))?;
     let temporary = temporary_sibling(path);
-    let result = (|| -> Result<()> {
-        let mut output = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temporary)
-            .map_err(|error| format!("create {}: {error}", temporary.display()))?;
-        let _ = output.set_permissions(metadata.permissions());
-        let mut writer = io::BufWriter::new(&mut output);
-        copy_range(window.file, 0, table.start, &mut writer)?;
-        writer
-            .write_all(&chunk_header(
-                TCODE_PROPERTIES_TABLE,
-                content.len() as u64,
-                archive,
-            ))
-            .and_then(|_| writer.write_all(&content))
-            .map_err(|error| format!("write 3dm archive: {error}"))?;
-        copy_range(window.file, table.end, eof_start, &mut writer)?;
-        let mut end_mark = chunk_header(TCODE_ENDOFFILE, archive.length_size, archive);
-        end_mark.extend_from_slice(&new_length.to_le_bytes()[..archive.length_size as usize]);
-        writer
-            .write_all(&end_mark)
-            .and_then(|_| writer.flush())
-            .map_err(|error| format!("write 3dm archive: {error}"))?;
-        drop(writer);
-        let written = output
-            .metadata()
-            .map_err(|error| format!("inspect {}: {error}", temporary.display()))?
-            .len();
-        if written != new_length {
-            return Err("rewritten 3dm archive has an unexpected length".into());
-        }
-        output
-            .sync_all()
-            .map_err(|error| format!("sync {}: {error}", temporary.display()))?;
-        let current =
-            fs::metadata(path).map_err(|error| format!("inspect {}: {error}", path.display()))?;
-        if current.len() != length || current.modified().ok() != metadata.modified().ok() {
-            return Err("3dm archive changed while its preview was being written".into());
-        }
-        Ok(())
-    })();
+    let mut output = create_output(&temporary, metadata.permissions())?;
+    let result = rewrite_with_preview(&mut file, 0, metadata.len(), image, &mut output)
+        .and_then(|length| finish_output(&output, &temporary, length))
+        .and_then(|()| unchanged(path, &metadata));
     // Windows cannot replace a file this process still holds open.
-    drop(file);
+    drop((file, output));
     let result = result.and_then(|()| {
         fs::rename(&temporary, path).map_err(|error| format!("replace {}: {error}", path.display()))
     });
     if result.is_err() {
         let _ = fs::remove_file(&temporary);
+    }
+    result
+}
+
+/// OURS: a prepared file this old belongs to a process that died before using it.
+const ABANDONED: std::time::Duration = std::time::Duration::from_secs(3600);
+
+/// Remove prepared files of `document` that a crashed process left beside it.
+fn sweep_abandoned(document: &Path) {
+    let (Some(parent), Some(name)) = (document.parent(), document.file_name()) else {
+        return;
+    };
+    let prefix = format!(".{}.preview-", name.to_string_lossy());
+    for entry in fs::read_dir(parent).into_iter().flatten().flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let old = entry
+            .metadata()
+            .and_then(|metadata| metadata.modified())
+            .is_ok_and(|time| time.elapsed().is_ok_and(|age| age > ABANDONED));
+        if old && name.starts_with(&prefix) && name.ends_with(".tmp") {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// Write the document (`.3dm` archive or `.narwhal` project) with `image` as its preview
+/// to the new file `output`, complete and synchronized, for the caller to swap in.
+/// `document` is only read; every other byte of it is carried over, and a project's
+/// members are verified against their checksums.
+pub fn prepare_preview(document: &Path, image: &Rgba, output: &Path) -> Result<()> {
+    sweep_abandoned(document);
+    let mut file =
+        File::open(document).map_err(|error| format!("open {}: {error}", document.display()))?;
+    let metadata = file
+        .metadata()
+        .map_err(|error| format!("inspect {}: {error}", document.display()))?;
+    let mut magic = [0u8; 8];
+    let project = file.read_exact(&mut magic).is_ok() && magic == container::MAGIC;
+    let mut written = create_output(output, metadata.permissions())?;
+    let result = if project {
+        container::copy_with_member(
+            document,
+            &mut written,
+            "document.3dm",
+            |file, base, size, out| rewrite_with_preview(file, base, size, image, out),
+        )
+        .map_err(|error| error.to_string())
+    } else {
+        rewrite_with_preview(&mut file, 0, metadata.len(), image, &mut written)
+    }
+    .and_then(|length| finish_output(&written, output, length))
+    .and_then(|()| unchanged(document, &metadata));
+    drop(written);
+    if result.is_err() {
+        let _ = fs::remove_file(output);
     }
     result
 }
@@ -776,27 +852,39 @@ pub fn over_tile_background(image: &Rgba) -> Rgba {
     }
 }
 
+fn read_png(path: &Path) -> Result<Rgba> {
+    let metadata =
+        fs::metadata(path).map_err(|error| format!("inspect {}: {error}", path.display()))?;
+    if metadata.len() > MAX_COMPRESSED_BYTES {
+        return Err("preview image is too large".into());
+    }
+    let bytes = fs::read(path).map_err(|error| format!("read {}: {error}", path.display()))?;
+    png::decode(&bytes)
+}
+
 /// Store a transparent render over the Library tile background (`embed-tile-preview`).
 pub fn embed_tile_preview_from_png(document: &Path, render: &Path) -> Result<()> {
-    let metadata =
-        fs::metadata(render).map_err(|error| format!("inspect {}: {error}", render.display()))?;
-    if metadata.len() > MAX_COMPRESSED_BYTES {
-        return Err("preview render is too large".into());
-    }
-    let bytes = fs::read(render).map_err(|error| format!("read {}: {error}", render.display()))?;
-    embed_preview(document, &over_tile_background(&png::decode(&bytes)?))
+    embed_preview(document, &over_tile_background(&read_png(render)?))
 }
 
 /// Read a PNG capture and store it as the archive's preview (`embed-preview`).
 pub fn embed_preview_from_png(document: &Path, capture: &Path) -> Result<()> {
-    let metadata =
-        fs::metadata(capture).map_err(|error| format!("inspect {}: {error}", capture.display()))?;
-    if metadata.len() > MAX_COMPRESSED_BYTES {
-        return Err("preview capture is too large".into());
+    embed_preview(document, &read_png(capture)?)
+}
+
+/// `prepare-preview <document> <image.png> tile|capture <output>`.
+pub fn prepare_preview_from_png(
+    document: &Path,
+    image: &Path,
+    kind: &str,
+    output: &Path,
+) -> Result<()> {
+    let image = read_png(image)?;
+    match kind {
+        "tile" => prepare_preview(document, &over_tile_background(&image), output),
+        "capture" => prepare_preview(document, &image, output),
+        _ => Err("the preview kind is not tile or capture".into()),
     }
-    let bytes =
-        fs::read(capture).map_err(|error| format!("read {}: {error}", capture.display()))?;
-    embed_preview(document, &png::decode(&bytes)?)
 }
 
 /// Write a PNG thumbnail no larger than `side` (freedesktop thumbnailer `%i %o %s`).

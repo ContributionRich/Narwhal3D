@@ -1101,6 +1101,7 @@ BLENDER_SUITES=(
     spike/test_adopt_degenerate_edges.py
     spike/test_save_after_open_summary_reuse.py
     spike/test_save_preview_framing.py
+    spike/test_save_preview_deferred.py
     spike/test_save_queue.py
     spike/test_crash_recovery.py
     spike/test_document_exact_work.py

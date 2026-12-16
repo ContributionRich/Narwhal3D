@@ -180,6 +180,11 @@ def background_load(path, apply, *, strict=True, done=None):
     return _load_host.request(path,apply,strict,done)
 
 
+def loading():
+    """True while a background Open may be reading its source file."""
+    return _load_host is not None and _load_host.polling
+
+
 def stop_background_loads():
     if _load_host is not None:
         _load_host.close()
@@ -217,7 +222,7 @@ def write_document(path, background=False):
     when the save finishes. Otherwise -- and always for New/Open/Exit's "Save changes?"
     -- the save completes before this returns, after any background save has finished.
     """
-    from . import save_queue
+    from . import file_preview, save_queue
     app = _app()
     if _export_route(path):
         import tempfile
@@ -227,9 +232,10 @@ def write_document(path, background=False):
             fd, temporary = tempfile.mkstemp(prefix='.narwhal-interchange-', suffix='.3dm',
                                              dir=os.path.dirname(target))
             os.close(fd)
-            if not app.model.save(temporary) or os.path.getsize(temporary) == 0:
+            if not app.model.save(temporary, preview=False) or os.path.getsize(temporary) == 0:
                 raise OSError('the document writer reported failure')
             os.replace(temporary, target)
+            file_preview.after_save(target, app.model)
         except Exception as exc:  # File/adapter boundary; the previous destination remains intact.
             return False, f"could not save {target}: {exc}"
         finally:
@@ -472,8 +478,8 @@ class IncrementalSaveCmd(_FileCommand):
             )
             os.close(fd)
             if is_3dm:
-                # Preview embeds inside the .3dm bytes; defer shadow capture until `published` exists.
-                ok = app.model.save(temporary, shadow=False)
+                # Preview and shadow capture both wait until `published` exists.
+                ok = app.model.save(temporary, shadow=False, preview=False)
             else:
                 ok = narwhal_document.save_model(app.model, temporary)
             if not ok or not os.path.exists(temporary) or os.path.getsize(temporary) == 0:
@@ -485,6 +491,7 @@ class IncrementalSaveCmd(_FileCommand):
             if temporary and os.path.exists(temporary):
                 os.unlink(temporary)
         if is_3dm:
+            app.model._attach_preview(published)
             app.model._mirror_shadow(published, 8)
         return f"IncrementalSave: saved copy {published} -- the current model is unchanged", True
 

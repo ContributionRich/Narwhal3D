@@ -253,16 +253,29 @@ def _thumbnail(model, path, items=None, size=(256, 256)):
     `items` (default: every object of `model`) are the file objects to frame; save-time
     document previews pass the visible ones so Recent tiles share this framing. `size` is
     (width, height) in pixels; the camera fits the objects on both axes."""
+    for _step in thumbnail_steps(list(model.file.Objects if items is None else items),
+                                 path, size):
+        pass
+
+
+def thumbnail_steps(items, path, size=(256, 256), display=bridge.geometry_display_spec):
+    """`_thumbnail` in short main-thread steps: a generator whose caller decides when the
+    next one runs (an after-save preview takes them while nobody is interacting).
+
+    MEASURED (133 / 238 objects): 70 % of a thumbnail is building each object's display
+    mesh. Between steps only unlinked mesh, curve and material datablocks exist: the app
+    enumerates every Blender OBJECT (picking, caches, display rebuild), so the scene and
+    its objects are made, rendered and removed inside ONE step. Closing the generator
+    removes whatever it made. `display` supplies one geometry's display mesh."""
     from mathutils import Vector
     from .commands import _picture_display_material
-    objects, meshes, curves, cameras, materials = [], [], [], [], []
+    import numpy as np
+    objects, scenes, meshes, curves, cameras, materials = [], [], [], [], [], []
     # every write below goes through a bridge helper: the runtime's own data, property,
     # spline and render layers
-    scene = bridge.new_data('scenes', 'Library thumbnail')
     has_pictures = False
-    items = list(model.file.Objects if items is None else items)
     wires_only = all(isinstance(item.Geometry, r3.Curve) for item in items)
-    display_points = []
+    display_points, drawn = [], []
     try:
         box = _bounds(items, framing=True)
         low = Vector((box.Min.X, box.Min.Y, box.Min.Z))
@@ -270,11 +283,14 @@ def _thumbnail(model, path, items=None, size=(256, 256)):
         centre = (low + high) * 0.5
         extent = max((high - low).length, 1e-6)
         for item in items:
+            spec = display(item.Geometry)
+            yield
             # the runtime builds the display mesh datablock (no object)
-            mesh = bridge.publish_display_mesh(
-                'Library thumbnail display', bridge.geometry_display_spec(item.Geometry))
+            mesh = bridge.publish_display_mesh('Library thumbnail display', spec)
             meshes.append(mesh)
-            display_points.extend(vertex.co.copy() for vertex in mesh.vertices)
+            points = np.empty(len(mesh.vertices) * 3, dtype=np.float32)
+            mesh.vertices.foreach_get('co', points)
+            display_points.append(points.reshape(-1, 3))
             if not len(mesh.polygons) and not len(mesh.edges):
                 raise LibraryGeometryError(
                     f'{item.Attributes.Name}: isolated point display thumbnails are not supported yet')
@@ -289,10 +305,7 @@ def _thumbnail(model, path, items=None, size=(256, 256)):
                 data = curve
             else:
                 data = mesh
-            ob = bridge.new_object(scene, 'Library thumbnail object', data)
-            objects.append(ob)
-            bridge.set_rna(ob, [('color', (0.035, 0.16, 0.38, 1) if not mesh.polygons
-                                 else (0.65, 0.65, 0.65, 1))])
+            color = (0.035, 0.16, 0.38, 1) if not mesh.polygons else (0.65, 0.65, 0.65, 1)
             frame = bridge.picture_frame(item.Geometry)
             if frame:
                 has_pictures = True
@@ -302,9 +315,18 @@ def _thumbnail(model, path, items=None, size=(256, 256)):
                 _picture_display_material(frame['image'], mesh)
             else:
                 material = bridge.new_data('materials', 'Library thumbnail surface')
-                bridge.set_rna(material, [('diffuse_color', tuple(ob.color))])
+                bridge.set_rna(material, [('diffuse_color', color)])
                 materials.append(material)
                 bridge.append_material(data, material)
+            drawn.append((data, color))
+            yield
+        # ONE step from here until the objects and scene are gone again.
+        scene = bridge.new_data('scenes', 'Library thumbnail')
+        scenes.append(scene)
+        for data, color in drawn:
+            ob = bridge.new_object(scene, 'Library thumbnail object', data)
+            objects.append(ob)
+            bridge.set_rna(ob, [('color', color)])
         camera = bridge.new_data('cameras', 'Library thumbnail camera')
         cameras.append(camera)
         ob = bridge.new_object(scene, 'Library thumbnail camera', camera)
@@ -324,12 +346,13 @@ def _thumbnail(model, path, items=None, size=(256, 256)):
         orientation = (centre - ob.location).to_track_quat('-Z', 'Y')
         bridge.set_rna(ob, [('rotation_euler', tuple(orientation.to_euler()))])
         # Fit camera-space display bounds, not the world bounding-box diagonal.
-        projected = [orientation.inverted() @ (point-centre) for point in display_points]
+        projected = np.abs((np.concatenate(display_points) - np.array(centre))
+                           @ np.array(orientation.to_matrix())).max(axis=0)
         aspect = size[0] / size[1]
         bridge.set_rna(camera, [
             ('type', 'ORTHO'),
             # Blender's ortho_scale spans the wider image side: fit both half-extents.
-            ('ortho_scale', max(max(abs(point.x), abs(point.y)*aspect) for point in projected)
+            ('ortho_scale', float(max(projected[0], projected[1] * aspect))
              * 2.35 / min(aspect, 1.0)),
             ('clip_start', extent / 1000), ('clip_end', extent * 10)])
         bridge.set_rna(scene, [
@@ -341,6 +364,7 @@ def _thumbnail(model, path, items=None, size=(256, 256)):
             ('display.shading.background_type', 'VIEWPORT'),
             ('display.shading.background_color', (0.72, 0.79, 0.88))])
         world = bridge.new_data('worlds', 'Library thumbnail world')
+        scenes.append(world)
         bridge.set_rna(scene, [('world', world)])
         bridge.set_rna(world, [('color', (0.055, 0.055, 0.055))])
         bridge.set_rna(scene, [
@@ -352,9 +376,25 @@ def _thumbnail(model, path, items=None, size=(256, 256)):
         bridge.render_still(scene)
         if not Path(path).is_file():
             raise LibraryGeometryError('Blender did not write the asset thumbnail')
+        _remove(objects, scenes, cameras)
+        for unused in (meshes, curves, materials):
+            while unused:
+                yield
+                _remove(unused, limit=24)
     finally:
-        bridge.remove_data([*objects, scene, *meshes, *curves, *cameras, *materials,
-                            scene.world])
+        _remove(objects, scenes, meshes, curves, cameras, materials)
+
+
+def _remove(*groups, limit=None):
+    """Remove (up to `limit` of) each list's datablocks in one runtime call; they leave
+    the lists first, so a refused removal is never repeated."""
+    taken = []
+    for group in groups:
+        count = len(group) if limit is None else min(limit, len(group))
+        taken += group[:count]
+        del group[:count]
+    if taken:
+        bridge.remove_data(taken)
 
 
 def _store(candidate, store, name, category_id):

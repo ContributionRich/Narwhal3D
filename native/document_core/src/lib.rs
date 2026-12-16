@@ -30,7 +30,7 @@ where
     if args.len() == 1 && args[0] == "--capabilities" {
         return if writeln!(
             stdout,
-            "display-proxy-equivalence-v1\nfile-preview-v1\nfile-preview-tile-v1\nmirror-shadow-v1"
+            "display-proxy-equivalence-v1\nfile-preview-v1\nfile-preview-tile-v1\nfile-preview-prepare-v1\nmirror-shadow-v1"
         )
         .is_ok()
         {
@@ -71,6 +71,17 @@ where
             return report_preview(result, stderr);
         }
     }
+    if let [command, document, image, kind, output] = args.as_slice() {
+        if command == "prepare-preview" {
+            let result = preview::prepare_preview_from_png(
+                &PathBuf::from(document),
+                &PathBuf::from(image),
+                &kind.to_string_lossy(),
+                &PathBuf::from(output),
+            );
+            return report_preview(result, stderr);
+        }
+    }
     if let [command, document, capture] = args.as_slice() {
         if command == "embed-preview" {
             let result =
@@ -98,7 +109,7 @@ where
         _ => {
             let _ = writeln!(
                 stderr,
-                "usage: {PROGRAM_NAME} --version | pack <staging-dir> <target-file> | unpack <source-file> <output-dir> | inspect <source-file> | --capabilities | compare-display-proxies <saved.bin> <canonical.bin> | thumbnail <file> <output.png> <size> | embed-preview <document.3dm> <capture.png> | embed-tile-preview <document.3dm> <render.png> | shadow-diff <native.nwmrc> <rhino3dm.nwmrc> | shadow-record <dir> key=value... | shadow-summary <dir> | shadow-evaluate <dir>"
+                "usage: {PROGRAM_NAME} --version | pack <staging-dir> <target-file> | unpack <source-file> <output-dir> | inspect <source-file> | --capabilities | compare-display-proxies <saved.bin> <canonical.bin> | thumbnail <file> <output.png> <size> | embed-preview <document.3dm> <capture.png> | embed-tile-preview <document.3dm> <render.png> | prepare-preview <document> <image.png> tile|capture <output> | shadow-diff <native.nwmrc> <rhino3dm.nwmrc> | shadow-record <dir> key=value... | shadow-summary <dir> | shadow-evaluate <dir>"
             );
             return 2;
         }

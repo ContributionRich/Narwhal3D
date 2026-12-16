@@ -7539,9 +7539,10 @@ def _bug_save_document(folder, num):
     tmp = f"{target}.saving-{os.getpid()}.tmp"
     try:
         os.makedirs(os.path.dirname(target), exist_ok=True)
-        if not app_state.model.save(tmp) or not os.path.exists(tmp):
+        if not app_state.model.save(tmp, preview=False) or not os.path.exists(tmp):
             raise OSError("the 3dm writer reported failure")
         os.replace(tmp, target)
+        app_state.model._attach_preview(target)
     except Exception as e:  # noqa: BLE001
         try:
             if os.path.exists(tmp):
@@ -19927,6 +19928,11 @@ def _exit_handler(*_args):
     if path:
         print(f"[narwhal3d] unsaved changes kept in {path}")
     try:
+        from . import file_preview
+        file_preview.finish()          # Save then Exit still leaves the file its picture
+    except Exception as failure:  # noqa: BLE001
+        print("[narwhal3d] preview skipped at exit (" + type(failure).__name__ + ")")
+    try:
         if saves_finished:
             file_commands.end_session_if_protected(path)
     except Exception:  # noqa: BLE001
@@ -19998,6 +20004,15 @@ def _install_exit_handling():
     save_queue.install(lambda poll: bpy.app.timers.register(
         poll, first_interval=save_queue.POLL_INTERVAL, persistent=True))
     save_queue.on_change = redraw_cmdbar
+    from . import file_preview
+
+    # Their pictures are rendered afterwards, while nobody interacts.
+    file_preview.install(
+        lambda poll: bpy.app.timers.register(
+            poll, first_interval=file_preview.WAIT_S, persistent=True),
+        lambda: not (navigating() or _gumball_drag is not None
+                     or app_state.active_command is not None
+                     or bpy.app.is_job_running('RENDER')))
     wm = bpy.context.window_manager
     if hasattr(wm, "narwhal_defer_close"):
         # Opt in only after the scheduler and save coordinator are installed.
