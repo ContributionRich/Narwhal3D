@@ -385,5 +385,103 @@ class NativeStepExport(unittest.TestCase):
             self.assertFalse(native_geometry.export_step(bad[1], bad[0]).ok, bad[0])
 
 
+class DocumentReplays(unittest.TestCase):
+    """Opening a document replays its independent recipes side by side, with no visible trace."""
+
+    @classmethod
+    def setUpClass(cls):
+        import rhino3dm as r3
+        from narwhal3d import bridge, kernel
+        cls.bridge, cls.kernel = bridge, kernel
+        recipes = [CASES[name] for name in (
+            "difference", "torus", "union_two_extruded_circles", "planar_face_with_hole")]
+        # A recipe that fails, then one with an operation that must run alone.
+        recipes.insert(1, {"kind": "boolean", "op": "INTERSECTION", "a": BOX,
+                           "b": {**CYL, "xform": rot_z(0, (500.0, 0.0, 0.0))}})
+        recipes.insert(3, {"kind": "fillet", "a": BOX, "edges": [1], "size": 1.0})
+        recipes.append(CASES["difference"])
+        cls.recipes = recipes
+        cls.saved = []
+        for recipe in recipes:
+            geom = r3.Brep.CreateFromBox(r3.Box(r3.BoundingBox(0, 0, 0, 1, 2, 3)))
+            kernel.register_master(geom, K.from_recipe(BOX))
+            kernel.record_recipe(geom, recipe)
+            cls.saved.append(geom.Encode())
+        cls.decode = staticmethod(lambda data: r3.CommonObject.Decode(data))
+
+    def open(self, threads, **settings):
+        """Open the document; its masters' exact bytes, the recipes replayed alone, the batches."""
+        from unittest import mock
+        self.kernel.forget_masters()
+        geoms = [self.decode(data) for data in self.saved]
+        alone, batches = [], []
+        single, several = K.from_recipe, native_geometry.replay_recipes
+
+        def one(recipe):
+            alone.append(recipe)
+            return single(recipe)
+
+        def batch(recipes, *limits):
+            batches.append(list(recipes))
+            return several(recipes, *limits)
+
+        with mock.patch.object(K, "from_recipe", one), \
+                mock.patch.object(native_geometry, "replay_recipes", batch), \
+                mock.patch.multiple(self.bridge, _replay_threads=lambda: threads,
+                                    adopt_brep=lambda *_a, **_k: False, **settings):
+            counts = self.bridge.rehydrate_document(geoms)
+        masters = [self.kernel.master_of(geom) for geom in geoms]
+        return (counts, [shape and K.shape_to_bytes(shape, triangles=False) for shape in masters],
+                alone, batches)
+
+    def test_the_document_is_the_same_as_one_at_a_time(self):
+        counts, masters, alone, batches = self.open(0)
+        self.assertEqual(counts, (6, 1))
+        self.assertEqual([m is None for m in masters], [i == 1 for i in range(7)])
+        self.assertEqual((alone, batches), (self.recipes, []))
+        for threads in (2, 4):
+            parallel = self.open(threads)
+            self.assertEqual(parallel[:2], (counts, masters))
+            # Only the failure, so that it is its own object's, and the fillet ran alone.
+            self.assertEqual(parallel[2], [self.recipes[1], self.recipes[3]])
+            self.assertEqual([list(map(json.loads, b)) for b in parallel[3]], [self.recipes])
+
+    def test_a_window_bounds_what_is_gathered(self):
+        size = max(len(json.dumps(recipe)) for recipe in self.recipes)
+        counts, masters, _alone, batches = self.open(4, REPLAY_WINDOW_BYTES=size)
+        self.assertEqual((counts, masters), self.open(0)[:2])
+        self.assertGreater(len(batches), 1)
+        for batch in batches:
+            self.assertLess(sum(map(len, batch[:-1])), size)
+        counts, masters, alone, _batches = self.open(4, REPLAY_KEEP_BYTES=1)
+        self.assertEqual((counts, masters), self.open(0)[:2])
+        self.assertEqual(alone, self.recipes)
+
+    def test_little_free_memory_means_one_at_a_time(self):
+        from unittest import mock
+        b = self.bridge
+        for spare, expected in ((0, 0), (1, 1), (2, 2), (99, b.REPLAY_THREADS)):
+            room = b.PREFETCH_MEMORY_RESERVE + spare * b.REPLAY_THREAD_BYTES
+            with mock.patch.object(b, "_memory_available", lambda room=room: room), \
+                    mock.patch("os.cpu_count", lambda: 64):
+                self.assertEqual(b._replay_threads(), expected)
+
+    def test_every_case_matches_its_single_replay_or_is_left_alone(self):
+        cases = [*CASES.values(), *({**c, "xform": rot_z(31, (1, 2, 3))} for c in CASES.values()
+                                    if "xform" not in c),
+                 self.recipes[1], {"kind": "cone", "radius": 2.0}]
+        single = [native(case) for case in cases]
+        ran = 0
+        for result, one, case in zip(native_geometry.replay_recipes(
+                [json.dumps(case) for case in cases], 4, 1 << 28), single, cases, strict=True):
+            if result.status == native_geometry.STATUS_REPLAY_DEFERRED:
+                self.assertIsNone(result.data)
+                continue
+            ran += 1
+            self.assertEqual((result.kind, result.data, result.detail),
+                             (one.kind, one.data, one.detail), case)
+        self.assertGreater(ran, len(cases) // 3)
+
+
 if __name__ == "__main__":
     unittest.main()

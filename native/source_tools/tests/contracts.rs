@@ -198,7 +198,7 @@ fn recursive_import_closure() {
         )
     }
     let e = one(
-        "spike/test_ui_core_gate.py",
+        "spike/test_ui_helper_probe.py",
         b"from test_release_ui_core import add_transcript_fixture\n",
     );
     let found = required_public_paths(&r, &e, &c);

@@ -419,10 +419,6 @@ def write_report(folder, entry):
     return path
 
 
-def github_title(category, text):
-    return _json_op(4, category=str(category), text="" if text is None else str(text))
-
-
 def github_body(entry, home=None):
     raw_home = home or "~"
     resolved = raw_home if (home is not None and raw_home.startswith("/")) else os.path.abspath(os.path.expanduser(raw_home))

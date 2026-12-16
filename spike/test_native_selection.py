@@ -53,10 +53,6 @@ def check(condition, label, detail=""):
         failures.append(label)
 
 
-def close_point(actual, expected, tolerance=2e-5):
-    return max(abs(actual[index] - expected[index]) for index in (0, 1)) < tolerance
-
-
 old_path = os.environ.get("NARWHAL_SELECTION_CORE")
 try:
     os.environ["NARWHAL_SELECTION_CORE"] = str(LIBRARY)
@@ -254,21 +250,9 @@ try:
         ((0.0, 0.0, 0.0), (1.0, 1.0, 0.0)),
         ((0.0, 0.0, -10.0), (0.5, 0.5, -10.0)),
     ), dtype=np.float32)
-    projected = native_selection.project_segments(lines, matrix, 800, 600)
-    check(projected is not None and len(projected) == 2,
-          "native adapter drops only segments with an unprojectable endpoint", repr(projected))
-    expected_start = ((-1.1 / 0.9 + 1.0) * 400.0,
-                      (-1.2 / 0.9 + 1.0) * 300.0)
-    check(projected is not None and close_point(projected[0][0], expected_start),
-          "adapter returns the production screen-coordinate mapping", repr(projected))
+    native_selection.project_display_points(lines[:, 0].astype(np.float64), matrix, 800, 600)
     check(native_selection.backend_status().startswith("ready:"),
           "successful call retains a diagnostic ready status", native_selection.backend_status())
-    check(native_selection.project_segments(np.empty((0, 2, 3), dtype=np.float32),
-                                            matrix, 800, 600) == (),
-          "empty native input succeeds as an empty projected tuple")
-    check(native_selection.project_segments(np.empty((3, 3), dtype=np.float32),
-                                            matrix, 800, 600) is None,
-          "invalid segment shape is declined (None)")
 
     # Dynamic intersection and Perp/Tan numeric twins moved to Rust
     # (native/selection_core/tests/selection26_static.rs::test_03_*).
@@ -319,10 +303,6 @@ try:
                               (0.0, 0.0), (10.0, 0.0)), dtype=np.float64)
     screen_visible = np.ones(4, dtype=np.uint8)
     screen_offsets = np.array((0, 2, 4), dtype=np.uint64)
-    clip_values = np.array(((-1.0, -1.0, 0.0, 1.0),
-                            (1.0, 1.0, 0.0, 1.0),
-                            (0.0, 0.0, 0.0, -1.0),
-                            (0.0, 0.0, 0.0, 1.0)), dtype=np.float64)
     clip_offsets = np.array((0, 3, 4), dtype=np.uint64)
     clip_flags = np.array((0, 1), dtype=np.uint8)
     world_values = np.array(((-1.0, -1.0, 0.0),
@@ -378,11 +358,6 @@ try:
           repr(None if empty_snap_distances is None else (
               empty_snap_distances[0].shape, empty_snap_distances[0].dtype,
               empty_snap_distances[1].shape, empty_snap_distances[1].dtype)))
-    check(native_selection.screen_boxes_from_clip(
-        clip_values, np.array((0, 4, 3), dtype=np.uint64), clip_flags,
-        800, 600) is None,
-          "malformed clip-box offsets are declined (None)")
-
     check(native_selection.nearest_screen_polyline(
         screen_pixels, screen_visible, np.array((0, 4, 2), dtype=np.uint64),
         (5.0, 1.0), 9.0) is None,
@@ -547,18 +522,6 @@ try:
         (malformed_clip_boxes(1, (10.0, 10.0, 0.0, 0.0)), 0),
         (malformed_clip_boxes(1, (0.0, 0.0, 1.0, 1.0)), 1),
     )
-    malformed_clip_fallback = True
-    for clip_call, point_flag in malformed_clip_cases:
-        fake_clip_library = types.SimpleNamespace(
-            narwhal_screen_boxes_from_clip_f64=clip_call)
-        native_selection._native_binding = (
-            fake_clip_library, None, None, None, None, Path("bad-clip-native"))
-        malformed_clip_fallback &= native_selection.screen_boxes_from_clip(
-            clip_values[:3], np.array((0, 3), dtype=np.uint64),
-            np.array((point_flag,), dtype=np.uint8), 800, 600) is None
-    check(malformed_clip_fallback,
-          "malformed native clip-box masks and rectangles are declined (None)")
-
     malformed_world_fallback = True
     for world_call, point_flag in malformed_clip_cases:
         fake_world_library = types.SimpleNamespace(
@@ -747,8 +710,6 @@ try:
               point_values, identity, 800, 600) is None
           and native_selection.nearest_screen_polyline(
               screen_pixels, screen_visible, screen_offsets, (5.0, 1.0), 9.0) is None
-          and native_selection.screen_boxes_from_clip(
-              clip_values, clip_offsets, clip_flags, 800, 600) is None
           and native_selection.screen_boxes_from_world(
               world_values, identity, clip_offsets, clip_flags, 800, 600) is None
           and native_selection.nearest_projected_polylines(
@@ -772,7 +733,7 @@ try:
     native_selection._reset_for_tests()
     refusals = []
     for query in (
-            lambda: native_selection.project_segments(lines, matrix, 800, 600),
+            lambda: native_selection.project_display_points(point_values, matrix, 800, 600),
             lambda: native_selection.nearest_projected_point(
                 point_values, identity, 800, 600, (400.0, 300.0), 10.0),
             lambda: native_selection.perpendicular_tangent_points(
@@ -979,7 +940,6 @@ name = "RustSelectionAcceptance"
 ob = bpy.data.objects.get(name) or bpy.data.objects.new(name, None)
 real_app_drawn = ui.bridge.is_app_drawn
 real_record = ui._curve_record
-real_native = ui.native_selection.project_segments
 real_native_query = ui.native_selection.projected_segments_rect_query
 real_native_batch = ui.native_selection.projected_curves_rect_query
 real_native_nearest = ui.native_selection.nearest_projected_curve
@@ -1011,7 +971,6 @@ real_selection_world_points = ui._selection_world_points
 real_gumball_pts_cache = dict(ui._gumball_pts_cache)
 real_bulk_selection_min = ui.NATIVE_BULK_SELECTION_MIN
 real_world_boxes = ui.native_selection.screen_boxes_from_world
-real_clip_boxes = ui.native_selection.screen_boxes_from_clip
 real_curve_candidates = ui._curve_selection_candidates
 real_unpickable_for_boxes = ui._unpickable_names_cached
 real_doc_rows = ui._doc_rows
@@ -1569,7 +1528,6 @@ try:
 finally:
     ui.bridge.is_app_drawn = real_app_drawn
     ui._curve_record = real_record
-    ui.native_selection.project_segments = real_native
     ui.native_selection.projected_segments_rect_query = real_native_query
     ui.native_selection.projected_curves_rect_query = real_native_batch
     ui.native_selection.nearest_projected_curve = real_native_nearest
@@ -1599,7 +1557,6 @@ finally:
     ui._gumball_pts_cache.update(real_gumball_pts_cache)
     ui.NATIVE_BULK_SELECTION_MIN = real_bulk_selection_min
     ui.native_selection.screen_boxes_from_world = real_world_boxes
-    ui.native_selection.screen_boxes_from_clip = real_clip_boxes
     ui._curve_selection_candidates = real_curve_candidates
     ui._document_point_locations = real_document_points
     ui._unpickable_names_cached = real_unpickable_for_boxes

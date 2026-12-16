@@ -280,6 +280,7 @@
     "src/orbit_pivot.rs",
     "src/orbit_pivot_ffi.rs",
     "src/orbit_pivot_tests.rs",
+    "src/question_dialog.rs",
     "src/rebuild_popup.rs",
     "src/rebuild_popup_ffi.rs",
     "src/rebuild_popup_tests.rs",
