@@ -278,6 +278,9 @@ Gumball widget handle geometry, solid shading and picking add `narwhal_ui_gumbal
 Right-dock band/tab boxes, Display panel boxes and their hit tests add `narwhal_ui_right_dock_abi`,
 `narwhal_ui_right_dock_layout`, `narwhal_ui_right_dock_hit`, `narwhal_ui_display_panel_layout`
 (right-dock ABI1, A4 #2; the Python twin in `rightpanel.py` is retired).
+Print dialog layout, open-list placement, hit test, notes box, page sheet and preview
+polylines add `narwhal_ui_print_dialog_abi`, `narwhal_ui_print_dialog_call` (print-dialog
+ABI1, A4 #3; the Python twin in `printdialog.py` is retired).
 The Gumball subobject drag's prospective BRep wireframe adds `narwhal_ui_brep_preview_abi`,
 `narwhal_ui_brep_preview_wireframe` (BRep preview ABI1, `#827`; the Python twin
 `ui._brep_preview_wireframe` is retired).

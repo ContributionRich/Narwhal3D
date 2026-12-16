@@ -272,6 +272,16 @@ def screenshot_edges(label, a, b, color):
         bpy.data.images.remove(image)
 
 
+def await_paint(b):
+    """After the fixed settle, allow a loaded machine up to 2 s more to draw the box
+    whose moving corner is b. Requests nothing: a missing redraw still fails visual()."""
+    corner = (b[0] - REGION.x, b[1] - REGION.y)
+    deadline = time.monotonic() + 2
+    while time.monotonic() < deadline and not any(
+            r['kind'] == 'TRIS' and corner in [tuple(v) for v in r['vertices']] for r in PAINT):
+        yield .02
+
+
 def visual(label, a, b, direction, visible):
     # Observe natural event redraws first, then request a fresh frame for cleanup.
     if not visible:
@@ -352,6 +362,7 @@ def case(stage, direction, ending):
     PAINT.clear()
     event('MOUSEMOVE', 'NOTHING', b)
     yield .45
+    yield from await_paint(b)
     held = snapshot(label + '_held')
     if stage == 'remove':
         check(middle['trimmed'] == 1 and held['trimmed'] == 2,
@@ -369,6 +380,7 @@ def case(stage, direction, ending):
         REDRAWS.clear()
         event('MOUSEMOVE', 'NOTHING', b)
         yield .45
+        yield from await_paint(b)
         empty = snapshot(label + '_empty_motion')
         check(empty['document'] == held['document'] and empty['trimmed'] == 2,
               label + ': further empty-space motion leaves geometry unchanged')

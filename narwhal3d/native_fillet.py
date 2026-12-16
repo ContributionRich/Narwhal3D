@@ -28,6 +28,7 @@ PRIM_LINE, PRIM_CIRCLE, PRIM_ARC = 0, 1, 2
 EXT_NONE, EXT_START, EXT_END, EXT_TRIM_FROM_START, EXT_TRIM_FROM_END = 0, 1, 2, 3, 4
 EXTEND_ARCS_ARC, EXTEND_ARCS_LINE = 0, 1
 EXT_MODE_NONE, EXT_MODE_ARC_START_LINE, EXT_MODE_ARC_END_LINE = 0, 1, 2
+EXT_MODE_ARC_START_ARC, EXT_MODE_ARC_END_ARC = 3, 4
 
 
 class NativeFilletError(RuntimeError):
@@ -106,6 +107,7 @@ _Bindings = NamedTuple("_Bindings", [
     ("fillet_general_nurbs", object), ("fillet_newton_nurbs", object),
     ("chamfer_general_nurbs", object),
     ("fillet_general_nurbs_smooth", object), ("chamfer_general_nurbs_smooth", object),
+    ("fillet_general_nurbs_line_ext", object), ("chamfer_general_nurbs_line_ext", object),
     ("pick_corner", object), ("adjacent_pair", object),
 ])
 
@@ -180,6 +182,8 @@ def _bindings() -> _Bindings:
                 _bind_fn(lib, "narwhal_pure_core_curve_chamfer_general_nurbs_v1", na + na + [_D, _D, _D, C.c_size_t, C.c_double, C.c_double, _D]),
                 _bind_optional_fn(lib, "narwhal_pure_core_curve_fillet_general_nurbs_smooth_v1", na + na + [C.c_ubyte, C.c_ubyte, C.c_double, C.c_double, _D]),
                 _bind_optional_fn(lib, "narwhal_pure_core_curve_chamfer_general_nurbs_smooth_v1", na + na + [_D, _D, _D, C.c_size_t, C.c_ubyte, C.c_ubyte, C.c_double, C.c_double, _D]),
+                _bind_fn(lib, "narwhal_pure_core_curve_fillet_general_nurbs_line_ext_v1", na + na + [C.c_ubyte, C.c_ubyte, C.c_double, C.c_double, _D]),
+                _bind_fn(lib, "narwhal_pure_core_curve_chamfer_general_nurbs_line_ext_v1", na + na + [_D, _D, _D, C.c_size_t, C.c_ubyte, C.c_ubyte, C.c_double, C.c_double, _D]),
                 _bind_fn(lib, "narwhal_pure_core_curve_fillet_pick_corner_v1", [_D, _D, C.c_size_t, C.c_ubyte, _D, _D, _D, _D, _SZ]),
                 _bind_fn(lib, "narwhal_pure_core_curve_fillet_adjacent_pair_v1", [C.c_size_t, C.c_ubyte, C.c_size_t, C.c_size_t, C.c_ubyte, _D, _D, _D, _D, _SZ]),
             )
@@ -444,10 +448,12 @@ def fillet_general_nurbs_smooth(
     order_a: int, knots_a, cvs_a, rational_a: bool, closed_a: bool,
     order_b: int, knots_b, cvs_b, rational_b: bool, closed_b: bool,
     allow_extend_a: bool, allow_extend_b: bool,
-    radius: float, tol: float = 1e-7,
+    radius: float, tol: float = 1e-7, line: bool = False,
 ) -> SmoothGeneralFilletResult:
+    """`line=True`: extend by an exact tangent line (ExtendOtherCurvesBy=Line)."""
     global _native_calls
-    fn = _bindings().fillet_general_nurbs_smooth
+    b = _bindings()
+    fn = b.fillet_general_nurbs_line_ext if line else b.fillet_general_nurbs_smooth
     if fn is None:
         raise NativeFilletError("required pure_core smooth fillet export missing (stale library)")
     aa, _ka = _pack_nurbs(order_a, knots_a, cvs_a, rational_a, closed_a)
@@ -475,10 +481,12 @@ def chamfer_general_nurbs_smooth(
     order_a: int, knots_a, cvs_a, rational_a: bool, closed_a: bool,
     order_b: int, knots_b, cvs_b, rational_b: bool, closed_b: bool,
     hits, allow_extend_a: bool, allow_extend_b: bool,
-    dist_a: float, dist_b: float,
+    dist_a: float, dist_b: float, line: bool = False,
 ) -> SmoothGeneralChamferResult:
+    """`line=True`: extend by an exact tangent line (ExtendOtherCurvesBy=Line)."""
     global _native_calls
-    fn = _bindings().chamfer_general_nurbs_smooth
+    b = _bindings()
+    fn = b.chamfer_general_nurbs_line_ext if line else b.chamfer_general_nurbs_smooth
     if fn is None:
         raise NativeFilletError("required pure_core smooth chamfer export missing (stale library)")
     aa, _ka = _pack_nurbs(order_a, knots_a, cvs_a, rational_a, closed_a)

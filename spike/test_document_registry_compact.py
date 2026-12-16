@@ -42,7 +42,7 @@ if args.mutation:
     old, new = {
         'omit-restore-recovery': ('                if compact:\n', '                if False:\n'),
         'legacy-route': ('        if provider is not None:\n', '        if False:\n'),
-        'omit-core-admission': ("or proof.get('core_sha256') != _loaded_core_sha(library)", 'or False'),
+        'omit-core-admission': ("if proof.get('core_sha256') != core or not (", 'if not ('),
     }[args.mutation]
     assert source.count(old) == 1
     # Isolated process/module only: never replace source, installed binary or owner state.

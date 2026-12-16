@@ -97,6 +97,13 @@ class PackageTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'compact'):
                 stage.validate(self.source, self.native, 'linux-x86_64')
             proof[key] = original
+        # A listed input outside the fixed inputs and core sources is refused.
+        (self.source / 'unreviewed.txt').write_text('unreviewed input')
+        proof['sources']['unreviewed.txt'] = stage.digest(self.source / 'unreviewed.txt')
+        self.save()
+        with self.assertRaisesRegex(ValueError, 'compact proof source closure'):
+            stage.validate(self.source, self.native, 'linux-x86_64')
+        del proof['sources']['unreviewed.txt']
         (self.source / 'native/application_core/src/lib.rs').write_text('changed')
         self.save()
         with self.assertRaisesRegex(ValueError, 'compact'):
@@ -226,6 +233,7 @@ class PackageTests(unittest.TestCase):
             ('observer binary does not match a qualified control', 'test_changed_binary_refuses'),
             ('observer integration qualification missing', 'test_missing_integration_or_changed_source_refuses'),
             ('invalid compact source-qualified observer/core pair', 'test_compact_stale_source_or_hard_isolation_claim_is_refused'),
+            ('invalid compact proof source closure', 'test_compact_stale_source_or_hard_isolation_claim_is_refused'),
         ):
             tree = ast.parse(source)
             replaced = 0

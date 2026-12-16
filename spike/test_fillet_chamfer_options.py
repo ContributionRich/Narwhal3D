@@ -992,14 +992,23 @@ class CurveFilletChamferExtendArcsByTests(unittest.TestCase):
         ctx = _UndoableCurveCtx([("ArcA", arc_crv), ("LineB", line_crv)])
         initial_names = list(ctx.model.names())
 
-        # ExtendArcsBy=Arc (default) remains unchanged and refuses the short arc.
+        # ExtendArcsBy=Arc (the documented default, BH-0018) runs the short arc on along
+        # its own circle -- one exact arc, radius 10 kept -- and extends the line straight.
         cmd_arc = self.ns["FilletCmd"]()
         cmd_arc.opt["Radius"] = 1.0
         cmd_arc.args = ["ArcA", "LineB"]
+        ctx.begin_command()
         msg_arc, done_arc = cmd_arc.execute(ctx)
         self.assertTrue(done_arc)
-        self.assertIn("Unable to fillet", msg_arc)
+        self.assertIn("fillet R1", msg_arc)
+        arcs = [g.TryGetArc() for _, g in ctx.added if hasattr(g, "TryGetArc") and g.TryGetArc()]
+        radii = sorted(round(a.Radius, 9) for a in arcs)
+        self.assertEqual(radii, [1.0, 10.0])
+        self.assertAlmostEqual(ctx.added[-1][1].TryGetArc().Center.Y, 105 ** 0.5, delta=1e-9)
+        ctx.undo()
         self.assertEqual(ctx.model.names(), initial_names)
+        ctx.added.clear()
+        ctx._undo_stack.clear()
 
         # Invalid and out-of-scope options stay explicitly refused by name.
         cmd = self.ns["FilletCmd"]()

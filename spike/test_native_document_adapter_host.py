@@ -451,12 +451,14 @@ try:
             segs = preview.segments("Circle", st.active_command.args, cursor, cplane.WORLD_TOP, cmd=st.active_command)
             check(st.active_command._native is not None and bool(segs), f"native Circle {label} renders", len(segs))
             st.cancel()
-    # Hand-over: an option the host performs (Deformable) replays typed lines into Python Circle.
+    # Hand-over: a host-owned option (Deformable) replays typed lines into Python Circle,
+    # which refuses Deformable by name (BH-0008) and keeps the replayed centre.
     applied = monitored.applied
     st.start_command("Circle")
     st.feed_line("w1,1,1")
     st.feed_line("Deformable=Yes")
-    check(st.active_command._native is None and st.history[-1] == "Deformable=Yes",
+    check(st.active_command._native is None
+          and st.history[-1] == "Circle: the Deformable option is not implemented yet",
           "Deformable handed to the Python Circle with centre replayed", st.history[-1])
     st.feed_line("2")
     check(st.history[-1] == "Created Circle11 (r=2)" and monitored.applied == applied
