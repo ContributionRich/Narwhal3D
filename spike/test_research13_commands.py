@@ -1016,6 +1016,23 @@ check("ExtensionLength=2" in p1 and done and g is not None
 c, msg, done = drive("extend", [""], Ctx(TOP))
 check(not done and msg is None and c.step_index == 1 and "Select curve to extend" in c.prompt,
       f"dynamic extend advances to curve pick ({c.prompt!r}, {msg!r})")
+for pick, point, want in (((9.5, 0.0, 0.0), "14,3,0", ((0, 0), (14, 0))),
+                          ((0.5, 0.0, 0.0), "-4,3,0", ((-4, 0), (10, 0))),
+                          ((9.5, 0.0, 0.0), "8,3,0", None), ((9.5, 0.0, 0.0), "10,3,0", None)):
+    ctx = Ctx(TOP)
+    ctx.add(bridge.make_line((0, 0, 0), (10, 0, 0)), "A")
+    c, msg, done = drive("extend", [""], ctx)
+    c.pick_points = {1: pick}
+    c.feed("A", ctx)
+    msg, done = c.feed(point, ctx)
+    if want is None:                # at or behind the end: refused, and the prompt stays
+        ok = not done and "never shortens" in (msg or "") and not ctx.added
+    else:
+        g = ctx.added[0] if ctx.added else None
+        ok = done and g is not None and all(
+            math.dist((p.X, p.Y, p.Z), (*w, 0)) < 1e-9
+            for p, w in zip((g.PointAtStart, g.PointAtEnd), want))
+    check(ok, f"#457: dynamic extend picked at {point} -> {want or 'refused'} ({msg!r})")
 
 # --- R5 Lines / Trim prompts -------------------------------------------------------------
 print("-- R5 Lines, Trim --")
