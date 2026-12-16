@@ -43,19 +43,36 @@ class OffsetSrfBothSidesHost(unittest.TestCase):
         ctx = commands.NarwhalContext(model.NarwhalModel())
         ctx.model.add_object(geometry, "Source", 0)
         ctx.rebuild_display()
+        # As in the app: any table change captures the open record first.
+        ctx.model.before_change = lambda: ctx.undo.recording and ctx.note_change()
+        # openNURBS caches a brep's solid flag on first query and archives it; settle it
+        # so that encodings compare geometry only.
+        self.assertFalse(ctx.geom_by_name("Source").IsSolid)
         return ctx
 
     def offset(self, ctx, distance, *options):
         command = commands.OffsetSrfCmd()
+        ctx.begin_undo(command.name)
+        self.addCleanup(ctx.undo.abandon)
         message, done = command.begin(ctx)
         for line in ("Source", "BothSides=Yes", *options, f"Distance={distance}", ""):
             self.assertFalse(done, message)
             message, done = command.feed(line, ctx)
         self.assertTrue(done, message)
+        ctx.end_undo()
         return message
 
     def names(self, ctx):
         return sorted(o.Attributes.Name for o in ctx.model.file.Objects)
+
+    def shape(self, ctx):
+        """Recipe and exact control net. Bytes differ after Undo: openNURBS archives how
+        often an object's user data was copied."""
+        geometry = ctx.geom_by_name("Source")
+        surface = geometry.Faces[0].ToNurbsSurface()
+        net = [(p.X, p.Y, p.Z, p.W) for p in (surface.Points.GetControlPoint(i, j) for i in
+               range(surface.Points.CountU) for j in range(surface.Points.CountV))]
+        return kernel.recipe_of(geometry), net, list(surface.KnotsU), list(surface.KnotsV)
 
     def results(self, document):
         return [o.Geometry for o in document.file.Objects if o.Attributes.Name != "Source"]
@@ -96,7 +113,7 @@ class OffsetSrfBothSidesHost(unittest.TestCase):
                 (cylinder, CYLINDER_FACES, math.pi * (49 - 9) * 10)):
             with self.subTest(source=source.__name__):
                 ctx = self.context(source())
-                before = ctx.geom_by_name("Source").Encode()
+                before = self.shape(ctx)
                 self.offset(ctx, 2, "Solid=Yes", "DeleteInput=Yes")
                 after = self.names(ctx)
                 self.assertEqual(len(after), 1)
@@ -119,7 +136,7 @@ class OffsetSrfBothSidesHost(unittest.TestCase):
                 self.assertEqual(ctx.undo.undo_names(), ["OffsetSrf"])
                 ctx.undo_last()
                 self.assertEqual(self.names(ctx), ["Source"])
-                self.assertEqual(ctx.geom_by_name("Source").Encode(), before)
+                self.assertEqual(self.shape(ctx), before)
                 ctx.redo_last()
                 self.assertEqual(self.names(ctx), after)
                 self.assert_solid(self.results(ctx.model)[0], faces, volume)
