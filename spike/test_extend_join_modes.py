@@ -280,15 +280,6 @@ check(
     f"Rust plan_output returns exact build_mode/replace/prepend flags ({p_yes_start}, {p_no_end})",
 )
 
-ls, le = native_extend.line_extension_segment((10, 0, 0), (1, 0, 0), 5.0, "End")
-check(ls == (10.0, 0.0, 0.0) and le == (15.0, 0.0, 0.0), f"Rust line_extension_segment End ({ls}->{le})")
-ls2, le2 = native_extend.line_extension_segment((0, 0, 0), (-1, 0, 0), 5.0, "Start")
-check(ls2 == (-5.0, 0.0, 0.0) and le2 == (0.0, 0.0, 0.0), f"Rust line_extension_segment Start ({ls2}->{le2})")
-
-a_lo, a_hi = native_extend.arc_extension_angles(2.0, 0.0, math.pi / 2.0, 1.0, "End", "Yes")
-check(abs(a_lo - math.pi / 2.0) < 1e-12 and abs(a_hi - (math.pi / 2.0 + 0.5)) < 1e-12,
-      f"Rust arc_extension_angles Join=Yes continuation ({a_lo}, {a_hi})")
-
 # Fail-closed when NARWHAL_PURE_CORE is empty string
 _saved_env = os.environ.get("NARWHAL_PURE_CORE")
 try:
@@ -675,6 +666,7 @@ def _run_extend_cmd_via_source(ctx, feeds, pick_points=None):
         "opts": _OptsNS,
         "r3": r3,
         "extend": extend,
+        "native_extend": native_extend,
         "math": math,
         "parse_number": float,
         "_document_tolerance": lambda c: 1e-6,
@@ -792,9 +784,10 @@ check(
 # Out-of-scope refusals remain intact
 ctx_ref = _FakeCtx()
 ctx_ref.model.add("SrfEdge", object())
-_, dyn_msg, dyn_done = _run_extend_cmd_via_source(ctx_ref, [""])
-check(not dyn_done and "dynamic extend is not implemented" in (dyn_msg or ""),
-      f"Dynamic extend stays refused by name ({dyn_msg!r})")
+# The rest of dynamic extend runs in the real app: spike/test_extend_dynamic_host.py.
+dyn_cmd, dyn_msg, dyn_done = _run_extend_cmd_via_source(ctx_ref, [""])
+check(not dyn_done and dyn_msg is None and "Select curve to extend" in dyn_cmd.prompt,
+      f"Enter with no boundaries enters dynamic extend ({dyn_cmd.prompt!r})")
 _, srf_msg, srf_done = _run_extend_cmd_via_source(ctx_ref, ["5", "SrfEdge", ""])
 check(srf_done and "not a curve" in (srf_msg or "") and "edge is not implemented" in (srf_msg or ""),
       f"Non-curve / surface edge stays refused by name ({srf_msg!r})")

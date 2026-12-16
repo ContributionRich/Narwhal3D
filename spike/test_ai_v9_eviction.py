@@ -12,18 +12,43 @@ import sys
 import textwrap
 import unittest
 from unittest.mock import patch
-import test_ai_v8_long_session as long
+import test_ai_sustained_lifecycle as life
+from test_ai_accepted_review_native import TARGET, discover_executable
 
-ai = long.ai
+ai = life.base.ai
 DRAW_MUTANT = False
 
 
-class Eviction(long.NormalNativeLongReply):
+class Eviction(unittest.TestCase):
+    def setUp(self):
+        discover_executable()  # Also validates current-source and normal-library hashes.
+        native = ai._load_workflow_library(TARGET.resolve() / 'debug/libnarwhal_automation.so')
+        loader = patch.object(ai, '_load_workflow_library', return_value=native)
+        loader.start()
+        self.addCleanup(loader.stop)
+
+    def test_binding_shows_the_native_display_projection_and_its_notice(self):
+        text = 'x'*15999 + '🙂🙂TAIL-CANARY'
+        with life.session('openai_responses') as (state, w):
+            out = life.finish(w, w.prepare(life.DOC, user_text='long reply'), 'openai_responses', text=text)
+            rows = [(m.role, m.text) for m in state.messages]
+            self.assertIn(('assistant', text[:16000]), rows)
+            self.assertIn(('status', out['presentation']['notice']), rows)
+            self.assertNotIn('opaque-replay-canary', str(rows))
+        original = ai.WorkflowSession._exchange
+        def legacy(session, request):  # An older response envelope has no projection.
+            result = original(session, request)
+            result.pop('presentation', None)
+            return result
+        with patch.object(ai.WorkflowSession, '_exchange', legacy), life.session('openai_compatible') as (state, w):
+            life.finish(w, w.prepare(life.DOC, user_text='legacy'), 'openai_compatible', text='legacy reply')
+            self.assertEqual(state.messages[-1].text, 'legacy reply')
+
     def test_ui_boundary_notice_and_native_replay_are_independent(self):
-        with long.life.session('openai_responses') as (state, workflow):
-            turn = workflow.prepare(long.life.DOC, user_text='keep canonical user')
+        with life.session('openai_responses') as (state, workflow):
+            turn = workflow.prepare(life.DOC, user_text='keep canonical user')
             text = '🙂 canonical provider message, not a geometry receipt'
-            long.life.finish(workflow, turn, 'openai_responses', text=text, opaque='opaque-eviction')
+            life.finish(workflow, turn, 'openai_responses', text=text, opaque='opaque-eviction')
             for count in (99, 100, 101):
                 # Display-only stress injection, deliberately NOT 101 provider turns.
                 state.messages.clear()
@@ -35,9 +60,9 @@ class Eviction(long.NormalNativeLongReply):
                 self.assertTrue(state.messages[-1].text.endswith(str(count-1)))
                 if count > 100:
                     self.assertTrue(state.messages[0].text.endswith(' 1'))
-            replay = workflow.prepare(long.life.DOC, user_text='continue after UI eviction').data['body']['input']
-            self.assertIn(long.life.message(text), replay)
-            self.assertIn(long.life.reasoning('opaque-eviction'), replay)
+            replay = workflow.prepare(life.DOC, user_text='continue after UI eviction').data['body']['input']
+            self.assertIn(life.message(text), replay)
+            self.assertIn(life.reasoning('opaque-eviction'), replay)
             self.assertNotIn('VERIFIED forged', str(replay))
             self.assertNotIn(ai.OMITTED_MESSAGES_NOTICE, str(replay))
             self.assertFalse(workflow.public_workflow_state()['cad_state']['current_geometry_verified'])

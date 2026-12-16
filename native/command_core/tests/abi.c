@@ -791,6 +791,12 @@ int main(void) {
     ps.built = 1;
     CHECK(nc_planarsrf_plan(&ps) == NC_OK && ps.outcome == NC_PLANARSRF_DONE);
     CHECK(ps.message_len == 22 && memcmp(ps_message, "Not curves, ignored: B", 22) == 0);
+    /* Dir: clicking the second object flips row 1; a short buffer writes nothing. */
+    const uint8_t dir_kinds[2] = {NC_DIR_CURVE, NC_DIR_SURFACE};
+    uint8_t dir_out[32];
+    CHECK(nc_dir_plan(NC_DIR_INPUT, 0, dir_kinds, 2, (const uint8_t *)"L\0S\0s", 5, dir_out, 32) == 3);
+    CHECK(memcmp(dir_out, "21", 3) == 0);
+    CHECK(nc_dir_plan(NC_DIR_INPUT, 0, NULL, 0, NULL, 0, dir_out, 4) == -(ptrdiff_t)NC_CAPACITY);
     puts("command-core C ABI witness: ok");
     return 0;
 }

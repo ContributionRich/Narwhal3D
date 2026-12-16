@@ -44,7 +44,12 @@ fn digest(descriptor: usize, expected_size: u64) -> Result<[u8; 32], i32> {
     if expected_size > MAX_BYTES {
         return Err(3);
     }
-    let file = duplicate(descriptor).map_err(|_| 1)?;
+    digest_open(&duplicate(descriptor).map_err(|_| 1)?, expected_size)
+}
+pub(crate) fn digest_open(file: &File, expected_size: u64) -> Result<[u8; 32], i32> {
+    if expected_size > MAX_BYTES {
+        return Err(3);
+    }
     let before = file.metadata().map_err(|_| 4)?;
     if !before.is_file() {
         return Err(2);
@@ -57,7 +62,7 @@ fn digest(descriptor: usize, expected_size: u64) -> Result<[u8; 32], i32> {
     let mut offset = 0u64;
     while offset < expected_size {
         let count = (expected_size - offset).min(BLOCK_BYTES as u64) as usize;
-        let read = match read_at(&file, &mut block[..count], offset) {
+        let read = match read_at(file, &mut block[..count], offset) {
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
             value => value.map_err(|_| 4)?,
         };

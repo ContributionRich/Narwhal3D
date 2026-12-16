@@ -298,6 +298,40 @@ check(done and not ctx.added and "lies on the surface" in msg and ctx.geom_by_na
       f"ThroughPoint on the surface is refused, nothing changes ({msg!r})")
 c, msg, done = drive("offsetsrf", ["-1"], ctx, select=["S"])
 check(not done and c.opt["Distance"] == 2.0, f"a non-positive typed distance is refused ({msg!r})")
+# BothSides (#463): 10x10 plane at z=0 with d=2 -> two planes at z=+2,-2 (Solid=No) and 10x10x4 box vol 400 (Solid=Yes)
+plane10 = bridge.make_planar_srf([bridge.make_rectangle((0, 0, 0), (10, 10, 0))])
+plane10 = plane10[0] if isinstance(plane10, (list, tuple)) else plane10
+ctx = Ctx()
+ctx.add(plane10, "P10")
+c, msg, done = drive("offsetsrf", ["Solid=No", "BothSides=Yes", "Distance=2", ""], ctx, select=["P10"])
+zs = [(round(g.GetBoundingBox().Min.Z, 9), round(g.GetBoundingBox().Max.Z, 9)) for g in ctx.added]
+check(done and len(ctx.added) == 2 and zs == [(2.0, 2.0), (-2.0, -2.0)] and ctx.geom_by_name("P10") is None,
+      f"BothSides Solid=No: two planes at z=+2 and z=-2 ({zs}, {msg!r})")
+ctx = Ctx()
+ctx.add(plane10, "P10")
+c, msg, done = drive("offsetsrf", ["Solid=Yes", "BothSides=Yes", "Distance=2", ""], ctx, select=["P10"])
+m = kernel.master_of(ctx.added[0]) if ctx.added else None
+lo, hi = ob.tight_bbox(m) if m is not None else ((0,) * 3, (0,) * 3)
+check(done and len(ctx.added) == 1 and m is not None and ob.is_airtight(m)
+      and ob.face_types(m) == {"PLANE": 6} and abs(ob.volume(m) - 400.0) < 1e-9
+      and (round(lo[2], 9), round(hi[2], 9)) == (-2.0, 2.0) and ctx.geom_by_name("P10") is None,
+      f"BothSides Solid=Yes: closed airtight 10x10x4 slab vol=400 ({lo[2]}..{hi[2]}, {msg!r})")
+# BothSides (#463) on cylinder side face r=5: exact CYLINDER faces r=7 and r=3; d=6 refused
+cyl5 = bridge.make_revolve(bridge.make_line((5, 0, 0), (5, 0, 10)), (0, 0, 0), (0, 0, 1))
+ctx = Ctx()
+ctx.add(cyl5, "C5")
+c, msg, done = drive("offsetsrf", ["Solid=Yes", "BothSides=Yes", "Distance=2", ""], ctx, select=["C5"])
+m = kernel.master_of(ctx.added[0]) if ctx.added else None
+want_cyl_vol = math.pi * (7.0 ** 2 - 3.0 ** 2) * 10.0
+check(done and len(ctx.added) == 1 and m is not None and ob.is_airtight(m)
+      and ob.face_types(m) == {"CYLINDER": 2, "PLANE": 2}
+      and abs(ob.volume(m) - want_cyl_vol) < 1e-6,
+      f"BothSides Solid=Yes on r=5 cylinder: airtight CYLINDER r=7 & r=3 ({msg!r})")
+ctx = Ctx()
+ctx.add(cyl5, "C5")
+c, msg, done = drive("offsetsrf", ["Solid=No", "BothSides=Yes", "Distance=6", ""], ctx, select=["C5"])
+check(done and not ctx.added and "radius of curvature" in msg and ctx.geom_by_name("C5") is not None,
+      f"BothSides d=6 > r=5 refused by name, nothing added ({msg!r})")
 type(commands.COMMANDS["offsetsrf"])().feed("Distance=1", ctx)
 
 # --- 007 ArrayPolar: the axis is the CPlane normal -------------------------------------
@@ -1014,7 +1048,25 @@ check("ExtensionLength=2" in p1 and done and g is not None
       and abs(g.PointAtStart.X + 2) < 1e-9 and abs(g.PointAtEnd.X - 4) < 1e-9,
       f"R5: typed 2 sets ExtensionLength=2; the end nearest the pick (start) grows by 2 ({p1!r}, {msg!r})")
 c, msg, done = drive("extend", [""], Ctx(TOP))
-check(not done and "dynamic extend is not implemented" in (msg or ""), f"dynamic extend says so ({msg!r})")
+check(not done and msg is None and c.step_index == 1 and "Select curve to extend" in c.prompt,
+      f"dynamic extend advances to curve pick ({c.prompt!r}, {msg!r})")
+for pick, point, want in (((9.5, 0.0, 0.0), "14,3,0", ((0, 0), (14, 0))),
+                          ((0.5, 0.0, 0.0), "-4,3,0", ((-4, 0), (10, 0))),
+                          ((9.5, 0.0, 0.0), "8,3,0", None), ((9.5, 0.0, 0.0), "10,3,0", None)):
+    ctx = Ctx(TOP)
+    ctx.add(bridge.make_line((0, 0, 0), (10, 0, 0)), "A")
+    c, msg, done = drive("extend", [""], ctx)
+    c.pick_points = {1: pick}
+    c.feed("A", ctx)
+    msg, done = c.feed(point, ctx)
+    if want is None:                # at or behind the end: refused, and the prompt stays
+        ok = not done and "never shortens" in (msg or "") and not ctx.added
+    else:
+        g = ctx.added[0] if ctx.added else None
+        ok = done and g is not None and all(
+            math.dist((p.X, p.Y, p.Z), (*w, 0)) < 1e-9
+            for p, w in zip((g.PointAtStart, g.PointAtEnd), want))
+    check(ok, f"#457: dynamic extend picked at {point} -> {want or 'refused'} ({msg!r})")
 
 # --- R5 Lines / Trim prompts -------------------------------------------------------------
 print("-- R5 Lines, Trim --")

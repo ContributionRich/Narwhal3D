@@ -203,29 +203,3 @@ def should_retessellate(current_count, new_count, factor=None):
         return True
     ratio = new_count / float(current_count)
     return ratio >= f or ratio <= 1.0 / f
-
-
-def distribute_params(breakpoints, total, t0, t1):
-    """Sorted sample parameters over ``[t0, t1]`` for an adaptive, KNOT-AWARE grid
-    line set (the surface analogue of a curve's knot sampling).
-
-    Every interior `breakpoint` (a KNOT value) becomes a sample parameter, so a
-    knot is always a grid line and a region of DENSELY packed knots gets densely
-    packed samples -- the surface version of the fix, where a plain
-    uniform-in-parameter division samples a non-uniform surface wrongly. The spans
-    BETWEEN consecutive breakpoints are then subdivided to reach about `total`
-    segments overall, each span taking a share proportional to its width and at
-    least one segment. The mandatory breakpoints may push the final count a little
-    above `total`; that only ever adds detail, never removes it.
-    """
-    span = t1 - t0
-    if span <= 0.0:
-        return [t0]
-    bps = sorted({t0, t1} | {b for b in breakpoints if t0 < b < t1})
-    total = max(int(total), len(bps) - 1)      # >= one segment per mandatory span
-    params = set(bps)
-    for a, b in zip(bps[:-1], bps[1:]):
-        k = max(1, int(round(total * (b - a) / span)))
-        for i in range(1, k):
-            params.add(a + (b - a) * i / k)
-    return sorted(params)
