@@ -1,5 +1,6 @@
 // Native recipe replay: serialized profile curves and the solids built from them.
 #include <BRepAlgoAPI_Section.hxx>
+#include <BRepLib.hxx>
 // Native ports of occt_backend.wire_from_curve / wire_from_curves / make_extrusion(_ex) /
 // make_prism / make_revolve / face_from_curve_loops (make_extrusion(_ex) and make_revolve are retired in Python). Included after recipe_adapter.inc.
 
@@ -905,6 +906,114 @@ extern "C" std::int32_t narwhal_occt_adapter_replay_section(
       points[3 * k + 2] = found[k].Z();
     }
     replay.wires.pop_back();
+    replay.stack.pop_back();
+    return kOk;
+  });
+}
+
+// occt_backend.shape_section: the exact intersection curves of the top two stack shapes
+// (a = second from top, b = top), via BRepAlgoAPI_Section(a, b) with PCurveOn1 and
+// Approximation, then BRepLib::BuildCurves3d. Degenerated edges are skipped. Each other
+// edge, in TopExp::MapShapes(EDGE) order, is written KEEPING ITS TYPE in walking direction:
+//   line:  1, a xyz, b xyz                                                    (7 doubles)
+//   arc:   2, centre xyz, normal xyz, x axis xyz, radius, start, end          (13 doubles)
+//   nurbs: 3, degree, n poles, n knots, poles xyz..., weights..., knots...
+// A circle's reversed edge flips the normal and negates the angle range; any other curve is
+// converted to a B-spline (GeomConvert) and reversed with the edge. The flat knot vector
+// drops its two end knots when it has n + degree + 1 entries. Two-pass: with `capacity` too
+// small, writes *count and returns kBufferTooSmall, stack untouched.
+extern "C" std::int32_t narwhal_occt_adapter_replay_shape_section(
+    void* const context, double* const values, const std::size_t capacity,
+    std::size_t* const count, std::uint64_t* const curves) noexcept {
+  if (count == nullptr || curves == nullptr || (capacity != 0 && values == nullptr)) {
+    return kInvalidArgument;
+  }
+  return replay_guard(context, [&](RecipeReplay& replay) {
+    if (replay.stack.size() < 2) return kInvalidArgument;
+    const TopoDS_Shape b = replay.stack.back();
+    const TopoDS_Shape a = replay.stack[replay.stack.size() - 2];
+    BRepAlgoAPI_Section section(a, b, Standard_False);
+    section.ComputePCurveOn1(Standard_True);
+    section.Approximation(Standard_True);
+    section.Build();
+    if (!section.IsDone()) return kKernelFailure;
+    std::vector<double> out;
+    std::uint64_t n_curves = 0;
+    const TopoDS_Shape result = section.Shape();
+    if (!result.IsNull()) {
+      BRepLib::BuildCurves3d(result);
+      NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> edges;
+      TopExp::MapShapes(result, TopAbs_EDGE, edges);
+      for (Standard_Integer i = 1; i <= edges.Extent(); ++i) {
+        const TopoDS_Edge edge = TopoDS::Edge(edges.FindKey(i));
+        if (BRep_Tool::Degenerated(edge)) continue;
+        const BRepAdaptor_Curve curve(edge);
+        double t0 = curve.FirstParameter();
+        double t1 = curve.LastParameter();
+        const bool rev = edge.Orientation() == TopAbs_REVERSED;
+        const auto put = [&out](const gp_XYZ& v) {
+          out.push_back(v.X());
+          out.push_back(v.Y());
+          out.push_back(v.Z());
+        };
+        const GeomAbs_CurveType kind = curve.GetType();
+        if (kind == GeomAbs_Line) {
+          const gp_Pnt p = curve.Value(t0);
+          const gp_Pnt q = curve.Value(t1);
+          out.push_back(1.0);
+          put((rev ? q : p).XYZ());
+          put((rev ? p : q).XYZ());
+        } else if (kind == GeomAbs_Circle) {
+          const gp_Circ c = curve.Circle();
+          const gp_Ax2& ax = c.Position();
+          gp_XYZ n = ax.Direction().XYZ();
+          if (rev) {
+            n.Reverse();
+            const double s = t0;
+            t0 = -t1;
+            t1 = -s;
+          }
+          out.push_back(2.0);
+          put(ax.Location().XYZ());
+          put(n);
+          put(ax.XDirection().XYZ());
+          out.push_back(c.Radius());
+          out.push_back(t0);
+          out.push_back(t1);
+        } else {
+          Standard_Real first = 0.0;
+          Standard_Real last = 0.0;
+          const Handle(Geom_Curve) base = BRep_Tool::Curve(edge, first, last);
+          if (base.IsNull()) return kKernelFailure;
+          const Handle(Geom_BSplineCurve) bs = GeomConvert::CurveToBSplineCurve(
+              new Geom_TrimmedCurve(base, t0, t1));
+          if (bs.IsNull()) return kKernelFailure;
+          if (rev) bs->Reverse();
+          const Standard_Integer n = bs->NbPoles();
+          std::vector<double> flat;
+          for (Standard_Integer k = 1; k <= bs->NbKnots(); ++k) {
+            for (Standard_Integer m = 0; m < bs->Multiplicity(k); ++m) flat.push_back(bs->Knot(k));
+          }
+          if (flat.size() == static_cast<std::size_t>(n + bs->Degree() + 1)) {
+            flat.erase(flat.begin());
+            flat.pop_back();
+          }
+          out.push_back(3.0);
+          out.push_back(static_cast<double>(bs->Degree()));
+          out.push_back(static_cast<double>(n));
+          out.push_back(static_cast<double>(flat.size()));
+          for (Standard_Integer k = 1; k <= n; ++k) put(bs->Pole(k).XYZ());
+          for (Standard_Integer k = 1; k <= n; ++k) out.push_back(bs->Weight(k));
+          out.insert(out.end(), flat.begin(), flat.end());
+        }
+        ++n_curves;
+      }
+    }
+    *count = out.size();
+    *curves = n_curves;
+    if (capacity < out.size()) return kBufferTooSmall;
+    std::copy(out.begin(), out.end(), values);
+    replay.stack.pop_back();
     replay.stack.pop_back();
     return kOk;
   });

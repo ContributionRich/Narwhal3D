@@ -8,6 +8,8 @@ use std::time::{Duration, Instant};
 const MAX_CAPTURE_LIMIT: usize = 1024 * 1024;
 const MIB: u64 = 1024 * 1024;
 const MAX_MEMORY_MIB: u64 = 1024 * 1024;
+/// A persistent (`--serve`) worker is recycled after this many requests by default.
+const DEFAULT_MAX_REQUESTS: u64 = 64;
 
 #[derive(Debug)]
 struct Config {
@@ -15,6 +17,8 @@ struct Config {
     max_output: usize,
     memory_mib: Option<u64>,
     cancel_on_stdin_close: bool,
+    serve: bool,
+    max_requests: u64,
     environment: Vec<(String, String)>,
     program: String,
     arguments: Vec<String>,
@@ -47,6 +51,8 @@ fn parse_args_from(arguments: impl IntoIterator<Item = String>) -> Result<Config
     let mut max_output = 8192usize;
     let mut memory_mib = None;
     let mut cancel_on_stdin_close = false;
+    let mut serve = false;
+    let mut max_requests = DEFAULT_MAX_REQUESTS;
     let mut environment = Vec::new();
     let mut command = Vec::new();
     while let Some(arg) = args.next() {
@@ -72,6 +78,17 @@ fn parse_args_from(arguments: impl IntoIterator<Item = String>) -> Result<Config
                 )?);
             }
             "--cancel-on-stdin-close" => cancel_on_stdin_close = true,
+            "--serve" => serve = true,
+            "--max-requests" => {
+                max_requests = args
+                    .next()
+                    .ok_or("--max-requests needs a value")?
+                    .parse::<u64>()
+                    .map_err(|_| "--max-requests must be an integer")?;
+                if max_requests == 0 {
+                    return Err("--max-requests must be positive".to_owned());
+                }
+            }
             "--env" => {
                 let item = args.next().ok_or("--env needs KEY=VALUE")?;
                 let (key, value) = item.split_once('=').ok_or("--env needs KEY=VALUE")?;
@@ -105,6 +122,8 @@ fn parse_args_from(arguments: impl IntoIterator<Item = String>) -> Result<Config
         max_output,
         memory_mib,
         cancel_on_stdin_close,
+        serve,
+        max_requests,
         environment,
         program,
         arguments: command.into_iter().skip(1).collect(),
@@ -494,6 +513,10 @@ fn main() {
             std::process::exit(2);
         }
     };
+    if config.serve {
+        serve::run(config);
+        return;
+    }
     let report = supervise(config);
     match serde_json::to_string(&report) {
         Ok(json) => println!("{json}"),
@@ -503,6 +526,8 @@ fn main() {
         }
     }
 }
+
+mod serve;
 
 #[cfg(test)]
 mod tests {

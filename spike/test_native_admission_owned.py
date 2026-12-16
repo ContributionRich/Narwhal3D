@@ -1,7 +1,8 @@
-"""Narrow runtime admission / encoder-adapter-retirement source and host contracts.
+"""Narrow runtime admission / encoder-adapter-retirement ctypes host contracts.
 
-Python only checks ctypes/host boundaries. No numerical oracle, native build,
-GUI launch, private archive, or developer-script runtime dependency.
+Python only checks ctypes/host loader boundaries of `narwhal3d/native_pure.py`
+and `narwhal3d/native_obj.py`. Static `launch/check_native.py` startup-admission
+source guards live in `native/source_tools/tests/pure_admission.rs`.
 """
 import ast
 import hashlib
@@ -116,124 +117,7 @@ class OBJRetirement(unittest.TestCase):
 
 
 
-class AdmissionSource(unittest.TestCase):
-    def test_exact_join_is_required_before_startup_success(self):
-        text = (ROOT / "launch/check_native.py").read_text()
-        tree = ast.parse(text)
-        check = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "check")
-        calls = [n.value.func.id for n in check.body if isinstance(n, ast.Expr)
-                 and isinstance(n.value, ast.Call) and isinstance(n.value.func, ast.Name)]
-        self.assertIn("check_geometry_consumers", calls)
-        self.assertLess(calls.index("check_geometry_consumers"), calls.index("print"))
-        consumer = next(n for n in tree.body if isinstance(n, ast.FunctionDef)
-                        and n.name == "check_geometry_consumers")
-        source = ast.unparse(consumer)
-        for call in ("join_exact_available", "join_breps", "from_recipe", "is_airtight", "face_types", "volume"):
-            self.assertIn(call, source)
-        self.assertNotIn("test_join", source)
-
-    def test_runtime_consumers_are_called_before_success_without_developer_scripts(self):
-        text = (ROOT/'launch/check_native.py').read_text()
-        tree = ast.parse(text)
-        check = next(n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name=='check')
-        admission = next(i for i,n in enumerate(check.body) if isinstance(n,ast.Expr)
-                         and isinstance(n.value,ast.Call) and isinstance(n.value.func,ast.Name)
-                         and n.value.func.id=='check_pure_consumers')
-        success = next(i for i,n in enumerate(check.body) if isinstance(n,ast.Expr)
-                       and isinstance(n.value,ast.Call) and isinstance(n.value.func,ast.Name)
-                       and n.value.func.id=='print')
-        self.assertLess(admission,success)
-        self.assertNotIn('check_pure_core',text)
-        for n in ast.walk(tree):
-            if isinstance(n,ast.ImportFrom):
-                self.assertFalse((n.module or '').startswith('scripts'))
-
-
-    def test_new_admission_uses_real_direct_consumers_without_developer_scripts(self):
-        source = (ROOT/'launch/check_native.py').read_text()
-        tree = ast.parse(source)
-        required = {
-            'native_tessellate': {'ear_clip', 'signed_area'},
-            'native_bspline': {'control_point_curve_polyline'},
-            'native_preview': {'rectangle', 'ring'},
-            'native_dxf_reader': {'decode_dxf'},
-            'native_nearest': {'PackedCurve', 'search', 'pack'},
-        }
-        calls = {(n.func.value.id, n.func.attr) for n in ast.walk(tree)
-                 if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
-                 and isinstance(n.func.value, ast.Name)}
-        for module, methods in required.items():
-            for method in methods:
-                self.assertIn((module, method), calls)
-        self.assertNotIn(('dxf_reader', 'read_dxf'), calls)
-        for node in ast.walk(tree):
-            if isinstance(node, ast.ImportFrom):
-                self.assertFalse((node.module or '').startswith(('scripts', 'spike')))
-
 class GuardMutations(unittest.TestCase):
-    def test_exact_join_startup_omission_is_red_and_restored(self):
-        path = ROOT / "launch/check_native.py"
-        original = path.read_text()
-        read = Path.read_text
-        anchor = "    check_geometry_consumers()\n"
-        self.assertEqual(original.count(anchor), 1)
-        def omitted(item, *args, **kwargs):
-            return original.replace(anchor, "    pass\n", 1) if item == path else read(item, *args, **kwargs)
-        with patch.object(Path, "read_text", omitted):
-            result = unittest.TestResult()
-            AdmissionSource("test_exact_join_is_required_before_startup_success").run(result)
-            self.assertTrue(result.failures)
-            self.assertFalse(result.errors)
-        restored = unittest.TestResult()
-        AdmissionSource("test_exact_join_is_required_before_startup_success").run(restored)
-        self.assertTrue(restored.wasSuccessful(), restored.errors or restored.failures)
-
-    def test_round24_consumer_call_guards_go_red_and_restore(self):
-        path = ROOT/'launch/check_native.py'
-        read = Path.read_text
-        source = read(path)
-        method = 'test_new_admission_uses_real_direct_consumers_without_developer_scripts'
-        calls = ('native_tessellate.ear_clip', 'native_tessellate.signed_area',
-                 'native_bspline.control_point_curve_polyline',
-                 'native_preview.rectangle', 'native_preview.ring',
-                 'native_dxf_reader.decode_dxf')
-        for call in calls:
-            self.assertIn(call, source)
-            def changed(item, *args, **kwargs):
-                return source.replace(call, call.replace('.', '.unused_', 1)) if item == path else read(item, *args, **kwargs)
-            with self.subTest(call=call), patch.object(Path, 'read_text', changed):
-                result = unittest.TestResult()
-                AdmissionSource(method).run(result)
-                self.assertFalse(result.wasSuccessful(), 'removed runtime consumer survived')
-            restored = unittest.TestResult()
-            AdmissionSource(method).run(restored)
-            self.assertTrue(restored.wasSuccessful(), restored.errors or restored.failures)
-
-    def test_nearest_consumer_call_guards_go_red_and_restore(self):
-        # The required nearest consumers are real runtime bindings, not optional.
-        # Removing any of them from the startup probe must turn the admission check
-        # red, then restore green. (CallbackCurve is a type guard, not a called
-        # binding.)
-        path = ROOT/'launch/check_native.py'
-        read = Path.read_text
-        source = read(path)
-        method = 'test_new_admission_uses_real_direct_consumers_without_developer_scripts'
-        calls = ('native_nearest.PackedCurve', 'native_nearest.search',
-                 'native_nearest.pack')
-        for call in calls:
-            self.assertIn(call, source)
-            def changed(item, *args, **kwargs):
-                # Remove every occurrence so the admission test genuinely goes red,
-                # even when the consumer appears more than once (e.g. nearest.search).
-                return source.replace(call, call.replace('.', '.unused_', 1)) if item == path else read(item, *args, **kwargs)
-            with self.subTest(call=call), patch.object(Path, 'read_text', changed):
-                result = unittest.TestResult()
-                AdmissionSource(method).run(result)
-                self.assertFalse(result.wasSuccessful(), 'removed nearest consumer survived')
-            restored = unittest.TestResult()
-            AdmissionSource(method).run(restored)
-            self.assertTrue(restored.wasSuccessful(), restored.errors or restored.failures)
-
     def test_source_and_shared_binding_guards_are_load_bearing(self):
         read = Path.read_text
         source_path = ROOT/'narwhal3d/native_pure.py'

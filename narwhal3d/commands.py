@@ -2349,27 +2349,53 @@ class _StickySizeMixin:
             cls._sticky_values = dict(cls._sticky_defaults)
         return cls._sticky_values
 
-    def _sticky_on(self):
+    def _sticky_key(self):
+        """The `_sticky_defaults` key whose default the CURRENT step shows, or None.
+
+        Normally that is the step's own index, while the step is the command's own. A
+        primitive construction mode (2Point, FitPoints, AroundCurve, Orientation, ...)
+        moves the height / radius DISTANCE step to another index; that step keeps its
+        ROLE, so it keeps the role's default (BH-0011: Enter there cancelled the whole
+        command, MEASURED, while the reference prompt shows and accepts the default)."""
         idx = self.step_index
-        return (self.pending_option is None and idx in self._sticky_defaults
-                and idx < len(self.steps) and idx < len(type(self).steps)
-                and self.steps[idx] == type(self).steps[idx]
-                and not getattr(self, "_points_mode", None)
-                and not getattr(self, "_tangent", False))
+        cls = type(self)
+        if (self.pending_option is not None or getattr(self, "_tangent", False)
+                or idx >= len(self.steps)):
+            return None
+        if not getattr(self, "_points_mode", None):
+            if (idx in self._sticky_defaults and idx < len(cls.steps)
+                    and self.steps[idx] == cls.steps[idx]):
+                return idx
+            return None
+        if self.steps[idx][1] != DISTANCE:
+            return None
+        has_height = getattr(self, "_has_height", lambda: False)()
+        if has_height and idx == getattr(self, "_height_step_index", -1):
+            key = getattr(cls, "_height_step_index", -1)
+        elif idx == getattr(self, "_size_step_index", -1):
+            key = getattr(cls, "_size_step_index", -1)
+        else:
+            return None
+        return key if key in self._sticky_defaults else None
+
+    def _sticky_on(self):
+        return self._sticky_key() is not None
 
     @property
     def prompt(self):
         base = super().prompt
-        if self._sticky_on():
+        key = self._sticky_key()
+        if key is not None:
             label = self.steps[self.step_index][0][:-1]
             if base.startswith(label):
-                value = self._sticky_store()[self.step_index]
+                value = self._sticky_store()[key]
                 return f"{label} <{value:.3f}>" + base[len(label):]
         return base
 
     def _enter_default(self, ctx):
-        if self._sticky_on():
-            return float(self._sticky_store()[self.step_index])
+        key = self._sticky_key()
+        if key is not None:
+            return float(self._sticky_store()[key])
         return super()._enter_default(ctx)
 
     def _feed(self, text, ctx):
@@ -3607,6 +3633,12 @@ class CircleCmd(_StickySizeMixin, SizeStepMixin, Command):
         return super()._enter_default(ctx)
 
     def on_option_set(self, option, value, ctx):
+        if option.name == "Deformable" and value:
+            # BH-0008: the NURBS approximation (with its Degree/PointCount prompts) is
+            # not built, so Deformable is refused by name -- exactly as Arc and Ellipse
+            # refuse it -- rather than confirmed and then ignored.
+            self.opt["Deformable"] = False
+            return "Circle: the Deformable option is not implemented yet", False
         pm = getattr(self, "_points_mode", None)
         if pm and option.kind == opts.VALUE:
             return (f"Circle: {option.name} sets the size of a centre-and-radius circle; "
@@ -4519,7 +4551,7 @@ def _append_nurbs_surface_points(pts, ns):
             _append_point4d(pts, grid.GetPoint(u, v))
 
 
-def _extract_fit_points(names, ctx):
+def _extract_fit_points(names, ctx, plane=None):
     """Collect 3D world points from selected document objects for `FitPoints`.
 
     OURS: Extracts locations from `r3.Point`, `r3.PointCloud`, `r3.Mesh`
@@ -4527,11 +4559,21 @@ def _extract_fit_points(names, ctx):
     `r3.NurbsSurface` `(u, v)` control grids, single-face `r3.Brep` surface
     control grids, and multi-face `r3.Brep` vertices (plus duck-typed test
     doubles).
+
+    An item that names no object is a TYPED coordinate (the FitPoints step sets
+    `typed_set_is_names = False`), parsed on `plane` exactly as Circle FitPoints
+    does (BH-0012: they were dropped silently); one that parses as neither is
+    refused by name with ValueError.
     """
     pts = []
     for name in names:
         geom = ctx.geom_by_name(name)
         if geom is None:
+            try:
+                pts.append(tuple(float(c) for c in
+                                 parse_point(name, plane, pts[-1] if pts else None)))
+            except ValueError:
+                raise ValueError(f"FitPoints: object {name!r} not found") from None
             continue
         if isinstance(geom, r3.Point):
             loc = geom.Location
@@ -4571,6 +4613,19 @@ def _extract_fit_points(names, ctx):
             loc = geom.Location
             pts.append((float(loc.X), float(loc.Y), float(loc.Z)))
     return pts
+
+
+def _vertical_axis_frame(center, pick, plane, locked_radius=0.0):
+    """The Cylinder/Cone `Vertical` base frame: the active CPlane's axes at `center`.
+
+    The radius is `locked_radius` when one was typed, else the distance to `pick`.
+    """
+    radius = float(locked_radius) if locked_radius else math.dist(center, pick)
+    if not math.isfinite(radius) or radius <= 1e-12:
+        raise ValueError("pick away from the centre to set the radius")
+    return native_primitive_modes.PrimitiveFrame(
+        tuple(float(c) for c in center), radius,
+        tuple(plane.xaxis), tuple(plane.yaxis), tuple(plane.zaxis))
 
 
 def _resolve_curve_point_and_tangent(curve_name, pick, ctx):
@@ -4665,9 +4720,11 @@ class _PrimitiveModesMixin:
             return f"{self.name}: 3Point mode", False
 
         if name == "Vertical":
-            # OURS: Base circle lies perpendicular to the active CPlane
-            # (mirroring `Circle Vertical`), and height runs along that
-            # vertical plane's normal.
+            # MEASURED (reference help, Cylinder/Cone): "Creates a cylinder perpendicular
+            # to the construction plane. The CPlane +Z direction defines the positive
+            # direction when you type a number to set the height." -- the AXIS is the
+            # CPlane normal and the base circle lies in the CPlane (BH-0013; this is
+            # NOT Circle Vertical, which stands the circle itself up).
             self.steps = [
                 (self._base_prompt, POINT),
                 ("Radius:", POINT),
@@ -4753,7 +4810,7 @@ class _PrimitiveModesMixin:
                     self.args[0], self.args[1], self.args[2]
                 )
             elif mode == "FitPoints" and self._has_height() and len(self.args) == 1:
-                pts = _extract_fit_points(self.args[0], ctx)
+                pts = _extract_fit_points(self.args[0], ctx, plane)
                 self._cached_base_frame = native_primitive_modes.solve_fit_circle(pts)
         except (ValueError, native_primitive_modes.NativePrimitiveModesError) as exc:
             return f"{self.name}: {exc}"
@@ -4834,9 +4891,7 @@ class _PrimitiveModesMixin:
                 else:
                     locked = 0.0
                 try:
-                    frame = native_primitive_modes.solve_vertical(
-                        center, pick, plane.zaxis, locked
-                    )
+                    frame = _vertical_axis_frame(center, pick, plane, locked)
                 except ValueError as exc:
                     return f"{self.name}: {exc}", False
                 except native_primitive_modes.NativePrimitiveModesError as exc:
@@ -4895,9 +4950,7 @@ class _PrimitiveModesMixin:
                     if self._locked_radius is not None
                     else 0.0
                 )
-                frame = native_primitive_modes.solve_vertical(
-                    center, pick, plane.zaxis, locked
-                )
+                frame = _vertical_axis_frame(center, pick, plane, locked)
             height = self.args[2]
             return frame, height
 
@@ -4928,12 +4981,12 @@ class _PrimitiveModesMixin:
 
         if mode == "FitPoints":
             if self._primitive_kind == "sphere":
-                pts = _extract_fit_points(self.args[0], ctx)
+                pts = _extract_fit_points(self.args[0], ctx, plane)
                 frame = native_primitive_modes.solve_fit_sphere(pts)
                 return frame, None
             frame = getattr(self, "_cached_base_frame", None)
             if frame is None:
-                pts = _extract_fit_points(self.args[0], ctx)
+                pts = _extract_fit_points(self.args[0], ctx, plane)
                 frame = native_primitive_modes.solve_fit_circle(pts)
             height = self.args[1]
             return frame, height
@@ -9134,6 +9187,7 @@ class OffsetSrfCmd(Command):
             if res.curve is None:
                 return f"OffsetSrf: {res.warning or 'the offset failed'}", True
             out = r3.Brep.CreateFromSurface(res.curve)
+            bridge.register_exact_output(out)
             base = "Surface"
         if self.opt.get("DeleteInput"):
             ob = ctx.object_by_name(name) if hasattr(ctx, "object_by_name") else None
@@ -9939,6 +9993,16 @@ def _first_document_object(index, name):
     return rows[0] if rows else None
 
 
+def _is_identity_transform(xform) -> bool:
+    """True when every entry of `xform` is EXACTLY the identity's (no tolerance:
+    any real change, however small, is still a change)."""
+    try:
+        return all(float(getattr(xform, f"M{i}{j}")) == (1.0 if i == j else 0.0)
+                   for i in range(4) for j in range(4))
+    except (AttributeError, TypeError, ValueError):
+        return False
+
+
 def _apply_transform_to_selection(ctx: NarwhalContext, xform: r3.Transform,
                                   per_object=None):
     """Apply a rhino3dm Transform to selected objects, in the document and the view.
@@ -9960,6 +10024,12 @@ def _apply_transform_to_selection(ctx: NarwhalContext, xform: r3.Transform,
     suites) the geometry is still transformed and only the display matrix is skipped, so
     the transform commands are testable for real rather than through a patched helper.
     """
+    if per_object is None and _is_identity_transform(xform):
+        # BH-0006: an identity transform (zero move, 0 degree rotate, scale 1, a
+        # gumball release where it was pressed) changes nothing, so it moves no
+        # object and leaves no undo record ("a command that changed nothing
+        # leaves no undo step").
+        return []
     # the document is about to change, so snapshot it first. This is the
     # path the Gumball's drags take, which is exactly what had no undo.
     ctx.note_change("Transform")
@@ -10716,6 +10786,8 @@ class _TransformCmd(Command):
         if copy:
             made = _copy_set(ctx, names, lambda _nm: xform, self.name)
             return f"{self.verb} {len(made)} copy(ies): {', '.join(made)}", True
+        if _is_identity_transform(xform):
+            return f"{self.name}: the transform changes nothing; no object was changed", True
         moved = _apply_transform_to_selection(ctx, xform)
         return f"{self.verb} {len(moved)} object(s)", True
 
@@ -11189,6 +11261,8 @@ class MoveCmd(_NativeEffectCommand, _FromToTransformCmd):
             return "Nothing selected", True
         dx, dy, dz = self._delta()
         xform = r3.Transform.Translation(dx, dy, dz)
+        if _is_identity_transform(xform):
+            return "Move: zero displacement; no object was moved", True
         previous = [o.name for o in ctx.selected_objects()]
         if self._normal_mode and previous != names and hasattr(ctx, "select_by_names"):
             ctx.select_by_names(names)
@@ -13739,34 +13813,40 @@ class CloseCrvCmd(Command):
             if tol == 0 or gap <= tol:
                 # Close by moving the last endpoint to coincide with the first.
                 n = bridge.control_point_count(geom)
-                if n >= 2:
-                    ctx.note_change(self.name)
-                    bridge.set_control_point(geom, n - 1, start)
+                if n < 2:
+                    left_open += 1
+                    continue
+                ctx.note_change(self.name)
+                bridge.set_control_point(geom, n - 1, start)
+                if geom.IsClosed:
                     moved += 1
-                else:
-                    left_open += 1
-            else:
-                if close_wide:
-                    # Close by adding a line segment from end to start.
-                    line = bridge.make_line(end, start)
-                    joined = bridge.join_curves(
-                        [(0, geom), (1, line)], tol)
-                    if joined:
-                        _keys, new_geom, _closed = joined[0]
-                        ctx.note_change(self.name)
-                        layer_index = _layer_index_of(ctx, name)
-                        oid = ctx.model.object_id_by_name(name)
-                        if oid is not None:
-                            ctx.model.remove_object(oid)
-                        ob = ctx.object_by_name(name)
-                        if ob is not None:
-                            _remove_object_from_scene(ob)
-                        ctx.add_geometry(new_geom, "Curve", layer_index)
-                        added += 1
-                    else:
-                        left_open += 1
-                else:
-                    left_open += 1
+                    continue
+                # BH-0019 (OURS): the move left the curve OPEN -- MEASURED for a
+                # 3-vertex polyline, which collapses to a back-and-forth line
+                # that is not a closed curve. Undo the move and close it with a
+                # segment instead, reported as such, never as "moved".
+                bridge.set_control_point(geom, n - 1, end)
+            if not close_wide and (tol > 0 and gap > tol):
+                left_open += 1
+                continue
+            # Close by adding a line segment from end to start. The segment
+            # shares both endpoints exactly, so a zero tolerance still joins.
+            line = bridge.make_line(end, start)
+            joined = bridge.join_curves([(0, geom), (1, line)], max(tol, 1e-9))
+            if not joined or not joined[0][2]:
+                left_open += 1
+                continue
+            _keys, new_geom, _closed = joined[0]
+            ctx.note_change(self.name)
+            layer_index = _layer_index_of(ctx, name)
+            oid = ctx.model.object_id_by_name(name)
+            if oid is not None:
+                ctx.model.remove_object(oid)
+            ob = ctx.object_by_name(name)
+            if ob is not None:
+                _remove_object_from_scene(ob)
+            ctx.add_geometry(new_geom, "Curve", layer_index)
+            added += 1
 
         # Build the report in the order: "adding segments" first,
         # then "moving endpoints".
@@ -16869,9 +16949,27 @@ class BoundingBoxCmd(Command):
 
             return self._recorded(ctx, add_curves), True
 
+        # A zero-thickness box has no solid (`make_box` crashed on CreateFromBox -> None).
+        # MEASURED (BoundingBox help): "If the objects are coplanar and parallel to a world
+        # plane or a CPlane, the bounding box may be a rectangle." So flat bounds give ONE
+        # rectangle; a line or point has neither and is refused by name.
+        flat = {}
+        for label, bounds in groups:
+            rects = bounding_boxes.face_rectangles(bounds, frame)
+            if len(rects) == 1:
+                flat[label] = rects[0]
+            elif len(rects) != 6:
+                return ("BoundingBox: Output=Solids needs a planar or 3D bounding box; "
+                        f"{label} is a line or a point"), True
+
         def add_boxes():
             reports = []
             for label, bounds in groups:
+                if label in flat:
+                    _obj_id, display_name = ctx.add_geometry(
+                        bridge.make_polyline(flat[label], degree=1), "BoundingBox")
+                    reports.append(bounding_boxes.report(display_name, bounds))
+                    continue
                 minimum, maximum = bounds
                 # make_box builds in the frame's local XY plane. Shift its origin
                 # to the lower normal extreme so the exact producer preserves W.
@@ -17176,17 +17274,297 @@ class FlipCmd(Command):
         return "\n".join([head] + lines), True
 
 
-class DirCmd(FlipCmd):
-    """`Dir` -- the command behavior. the click-to-flip action of `Flip`.
+class DirCmd(Command):
+    """`Dir` -- show directions, click an object to flip it, Enter ends (BH-0024).
 
-    `Dir`'s interactive part (arrows showing direction, cursor to inspect) is a
-    display concern the UI owns; the command-line action -- clicking an object to
-    flip/reverse it -- is exactly `Flip`. `Dir` is therefore `Flip` under a second
-    registered name, keeping both commands thin as the implementation asks.
+    MEASURED (reference help, commands/dir.htm): "Select objects. Arrows show the directions
+    on curves or normal directions on surfaces. If a single object is selected, move the
+    cursor on the object to inspect the direction at the cursor location. Click the mouse
+    button on an object to flip (reverse) the direction for that object. The command-line
+    provides more flipping options." Selecting therefore only INSPECTS; nothing is flipped
+    until an object is clicked (or `Flip` / `FlipAll` / `FlipNormal` is chosen).
+
+    Arrow placement, arrow glyphs and the hover sample are Rust's
+    (`native_curve_direction` -> pure_core `direction_arrows`); the directions are
+    evaluated on the EXACT document geometry (curve tangents, exact OCCT face normals of
+    the master) and the arrows are display wires only. A flip goes through
+    `bridge.reverse_geometry` (master, proxy and recipe together), exactly as `Flip`.
+
+    Undo: the whole Dir session is ONE record, opened at the first flip and closed when
+    the command ends (Enter or Esc). DERIVED from the reference help's Undo ("reverses
+    the last command"): a command is the undo unit, so clicking three objects and pressing
+    Enter is undone by one Undo.
+
+    Not implemented yet, refused by name: `UReverse`, `VReverse`, `SwapUV`, `FlipU`,
+    `FlipV`, `Mode`, `NextMode` (surface parameter-direction edits), and meshes / points.
     """
 
     name = "Dir"
     description = "Show the direction of curves / normal of surfaces, and click to flip it."
+    PICK_PROMPT = "Select object to flip direction. Press Enter when done:"
+    steps = [("Select objects for direction display:", OBJECTS_MULTI),
+             (PICK_PROMPT, OBJECTS)]
+    preselect_names = 1
+    cancel_on_empty_set = True
+    records_undo = True
+    _NOT_YET = ("UReverse", "VReverse", "SwapUV", "FlipU", "FlipV", "Mode", "NextMode")
+    options = tuple(opts.Option(n, opts.MODE, help=h) for n, h in (
+        ("Flip", "Reverses the direction (single object)."),
+        ("FlipAll", "Reverses the directions on all selected objects."),
+        ("FlipNormal", "Reverses the normal direction for all selected surfaces."),
+        ("UReverse", "Reverses the U direction (not implemented yet)."),
+        ("VReverse", "Reverses the V direction (not implemented yet)."),
+        ("SwapUV", "Exchanges the U and V directions (not implemented yet)."),
+        ("FlipU", "Reverses the U direction for all selected surfaces (not implemented yet)."),
+        ("FlipV", "Reverses the V direction for all selected surfaces (not implemented yet)."),
+        ("Mode", "Display mode (not implemented yet)."),
+        ("NextMode", "Cycles through the Mode options (not implemented yet)."),
+    ))
+    ACTION_MODES = Command.ACTION_MODES | {o.name for o in options}
+
+    # OURS (display sizing): arrows per curve, a face's sample grid, the dense hover
+    # sampling, arrow length as a fraction of the object's extent, hover reach.
+    CURVE_ARROWS = 8
+    FACE_GRID = 3
+    CURVE_DENSE = 128
+    FACE_DENSE = 12
+    ARROW_FRACTION = 0.08
+    HOVER_FRACTION = 0.15
+    HOVER_REACH = 0.05
+
+    def __init__(self):
+        super().__init__()
+        self._names = []
+        self._kinds = {}
+        self._samples = {}
+        self._ctx = None
+        self._session_undo = False
+        self._flipped = 0
+
+    # ---- options shown at each prompt (the help lists them per single/multi, curve/surface)
+    def _visible_options(self):
+        if self.step_index != 1 or not self._names:
+            return ()
+        surfaces = any(k == "surface" for k in self._kinds.values())
+        if len(self._names) == 1:
+            names = ("UReverse", "VReverse", "SwapUV", "Flip") if surfaces else ("Flip",)
+        else:
+            names = (("FlipAll", "NextMode", "Mode", "FlipU", "FlipV", "FlipNormal", "SwapUV")
+                     if surfaces else ("FlipAll",))
+        by_name = {o.name: o for o in self.options}
+        return tuple(by_name[n] for n in names)
+
+    # ---- exact samples -> Rust arrows
+    def _object_samples(self, ctx, name):
+        """``{"kind", "arrows", "dense", "dirs"}`` for `name`, or a refusal string."""
+        from . import native_curve_direction as ncd
+
+        geom = ctx.geom_by_name(name)
+        if geom is None:
+            return "no object by that name"
+        if isinstance(geom, r3.Curve):
+            t0, t1 = geom.Domain.T0, geom.Domain.T1
+
+            def at(fs):
+                pts, dirs = [], []
+                for f in fs:
+                    t = t0 + (t1 - t0) * f
+                    p, d = geom.PointAt(t), geom.TangentAt(t)
+                    pts.append((p.X, p.Y, p.Z))
+                    dirs.append((d.X, d.Y, d.Z))
+                return pts, dirs
+            show = at(ncd.sample_fractions(self.CURVE_ARROWS))
+            dense = at(ncd.sample_fractions(self.CURVE_DENSE))
+            kind = "curve"
+        elif isinstance(geom, r3.Brep):
+            show = self._face_samples(geom, ncd.sample_fractions(self.FACE_GRID))
+            dense = self._face_samples(geom, ncd.sample_fractions(self.FACE_DENSE))
+            if isinstance(show, str):
+                return show
+            kind = "surface"
+        else:
+            return f"is a {type(geom).__name__} -- Dir does not show its direction yet"
+        if not dense[0]:
+            return "has no point to show a direction at"
+        try:
+            arrows = ncd.arrow_polylines(show[0], show[1], dense[0], self.ARROW_FRACTION)
+        except ValueError as exc:
+            return str(exc)
+        return {"kind": kind, "arrows": [a for a in arrows if a is not None],
+                "dense": dense[0], "dirs": dense[1]}
+
+    @staticmethod
+    def _face_samples(geom, fractions):
+        """Exact face points + outward normals: the OCCT master's faces when it has one
+        (its trims honoured), else the document brep's own NURBS faces."""
+        from . import kernel
+
+        master = kernel.master_of(geom)
+        if master is not None:
+            occt = bridge._occt()
+            if occt is None or not kernel._is_occt_shape(master):
+                return "has an analytic master Dir cannot evaluate"
+            pts, dirs = [], []
+            for rows in occt.face_normal_samples(master, fractions, fractions):
+                for p, n in rows:
+                    pts.append(p)
+                    dirs.append(n)
+            return pts, dirs
+        pts, dirs = [], []
+        for face in geom.Faces:
+            du, dv = face.Domain(0), face.Domain(1)
+            sign = -1.0 if face.OrientationIsReversed else 1.0
+            for fu in fractions:
+                for fv in fractions:
+                    u, v = du.T0 + (du.T1 - du.T0) * fu, dv.T0 + (dv.T1 - dv.T0) * fv
+                    p, n = face.PointAt(u, v), face.NormalAt(u, v)
+                    pts.append((p.X, p.Y, p.Z))
+                    dirs.append((sign * n.X, sign * n.Y, sign * n.Z))
+        return pts, dirs
+
+    def _refresh(self, ctx, names):
+        lines = []
+        for nm in names:
+            got = self._object_samples(ctx, nm)
+            if isinstance(got, str):
+                self._samples.pop(nm, None)
+                lines.append(f"{nm}: {got}")
+            else:
+                self._samples[nm] = got
+                self._kinds[nm] = got["kind"]
+        return lines
+
+    def _enter(self, ctx):
+        """Step 0 answered: show the arrows. Objects Dir cannot show are dropped by name."""
+        self._ctx = ctx
+        names = list(self.args[0]) if self.args else []
+        lines = self._refresh(ctx, names)
+        self._names = [n for n in names if n in self._samples]
+        if not self._names:
+            return "\n".join(["Dir: nothing to show a direction on"] + lines), True
+        head = (f"Dir: showing the direction of {len(self._names)} object"
+                f"{'s' if len(self._names) != 1 else ''} -- click an object to flip it")
+        return "\n".join([head] + lines), False
+
+    def preview_lines(self):
+        """The direction arrows (display wires; read by `ui.draw_command_preview`)."""
+        if self.step_index != 1:
+            return ()
+        return tuple(a for nm in self._names for a in self._samples.get(nm, {}).get("arrows", ()))
+
+    def inspect_target(self):
+        """The one object hover inspects (help: "If a single object is selected"), else None."""
+        if self.step_index == 1 and len(self._names) == 1 and self.pending_option is None:
+            return self._names[0]
+        return None
+
+    def hover_arrow(self, cursor):
+        """A longer arrow at the exact sample nearest `cursor` on the inspected object."""
+        from . import native_curve_direction as ncd
+
+        name = self.inspect_target()
+        data = self._samples.get(name) if name else None
+        if data is None or cursor is None:
+            return []
+        i = ncd.hover_sample(data["dense"], tuple(cursor), self.HOVER_REACH)
+        if i is None:
+            return []
+        arrow = ncd.arrow_polylines([data["dense"][i]], [data["dirs"][i]], data["dense"],
+                                    self.HOVER_FRACTION)[0]
+        return [arrow] if arrow is not None else []
+
+    # ---- flipping
+    def _open_session_undo(self, ctx):
+        if not self._session_undo and getattr(ctx, "begin_undo", None) is not None:
+            ctx.begin_undo(self.name)
+            self._session_undo = True
+
+    def _close_session_undo(self):
+        if self._session_undo and self._ctx is not None:
+            self._session_undo = False
+            self._ctx.end_undo()
+
+    def _flip(self, ctx, names):
+        lines = []
+        for nm in names:
+            fobj = _file_object_by_name(ctx, nm)
+            geom = fobj.Geometry if fobj is not None else ctx.geom_by_name(nm)
+            if geom is None:
+                lines.append(f"{nm}: no object by that name")
+                continue
+            refusal = _flip_refusal(geom)
+            if refusal is not None:
+                lines.append(f"{nm}: {refusal}")
+                continue
+            self._open_session_undo(ctx)
+            ctx.note_change(self.name)
+            try:
+                new_geom, word = _perform_flip(geom)
+            except bridge.ReverseGeometryError as exc:
+                lines.append(f"{nm}: {exc}")
+                continue
+            if new_geom is not None and new_geom is not geom and fobj is not None:
+                ctx.model.replace_geometry(fobj.Attributes.Id, new_geom)
+            bridge.note_display_changed(nm)
+            self._flipped += 1
+            lines.append(f"{nm}: {word}")
+            lines.extend(self._refresh(ctx, [nm]))
+        return "\n".join(lines) if lines else None
+
+    def on_mode(self, name, ctx):
+        if self.step_index != 1:
+            return f"Dir: select the objects first, then choose {name}", False
+        if name in self._NOT_YET:
+            return f"Dir: {name} is not implemented yet", False
+        if name == "Flip":
+            if len(self._names) != 1:
+                return "Dir: Flip applies to a single object -- use FlipAll", False
+            return self._flip(ctx, self._names), False
+        if name == "FlipNormal":
+            targets = [n for n in self._names if self._kinds.get(n) == "surface"]
+            if not targets:
+                return "Dir: FlipNormal applies to surfaces -- none are selected", False
+            return self._flip(ctx, targets), False
+        return self._flip(ctx, list(self._names)), False      # FlipAll
+
+    def _finish(self):
+        self._close_session_undo()
+        n = self._flipped
+        return f"Dir: {n} object{'s' if n != 1 else ''} flipped", True
+
+    def on_cancel(self):
+        self._close_session_undo()
+
+    def begin(self, ctx):
+        self._ctx = ctx
+        out = super().begin(ctx)
+        if self.step_index == 1 and not self._names:
+            return self._enter(ctx)
+        return out
+
+    def _feed(self, text, ctx):
+        text = text.strip()
+        if self.step_index == 1 and self.pending_option is None:
+            if not text:
+                return self._finish()
+            exact = next((o.name for o in self.options if o.name.lower() == text.lower()), None)
+            if exact is not None:      # a full option name wins over its longer siblings
+                self.mode = exact
+                return self.on_mode(exact, ctx)
+            m = self._match_visible(text) if self.options else None
+            if m is None or m.status == opts.NONE:
+                if not any(n.lower() == text.lower() for n in self._names):
+                    return f"Dir: {text} is not one of the objects showing a direction", False
+                name = next(n for n in self._names if n.lower() == text.lower())
+                return self._flip(ctx, [name]), False
+        before = self.step_index
+        out = super()._feed(text, ctx)
+        if before == 0 and self.step_index == 1 and not self._names:
+            return self._enter(ctx)
+        return out
+
+    def execute(self, ctx):          # every step is answered in `_feed`; never reached
+        return self._finish()
 
 
 def _direction_samples(curve):
@@ -19625,10 +20003,15 @@ class IntersectCmd(Command):
     Curve x curve uses `intersect.curve_curve` (Newton-refined to ~1e-12); an overlap is
     the exact sub-curve of the first curve (`Trim`). Curve x surface is EXACT in OCCT on
     the surface's own shape (`occt_backend.curve_shape_intersection`, trims honoured).
+    Surface x surface and solid x solid use OCCT `BRepAlgoAPI_Section` on exact analytic
+    masters (or single planar faces converted via `bridge.planar_face_shape`), with pair
+    scheduling, anti-polyline admission, and canonical edge ordering in Rust
+    (`native_intersect.plan_surface_pairs` / `order_section_edges`); display proxies
+    without an exact master are refused by name and never sectioned.
     `InfinitePlane=Yes` intersects curves with the UNBOUNDED plane of each selected
     planar surface instead, so hits beyond the surface's boundary count; any other
-    object is then refused by name. Not implemented, and said so: surface x surface, a
-    curve lying IN a face, surfaces with no exact shape, `SubCrv`.
+    object is then refused by name. Not implemented, and said so: a curve lying IN a
+    face, surfaces with no exact shape, `SubCrv`.
     """
 
     name = "Intersect"
@@ -19657,8 +20040,54 @@ class IntersectCmd(Command):
                           "implemented yet")
         return points, None
 
+    @staticmethod
+    def _surface_surface_curves(shape_a, shape_b):
+        from . import native_intersect
+        from .kernel import occt_backend as ob
+        try:
+            recipes = ob.shape_section(shape_a, shape_b)
+        except Exception as exc:  # noqa: BLE001
+            return None, str(exc)
+        if not recipes:
+            return [], None
+        try:
+            ordered = native_intersect.order_section_edges(recipes)
+        except Exception as exc:  # noqa: BLE001
+            return None, str(exc)
+        out = []
+        for rec in ordered:
+            try:
+                crv = bridge.curve_from_recipe(rec)
+            except Exception as exc:  # noqa: BLE001
+                return None, f"could not build exact intersection curve ({exc})"
+            if crv is None:
+                return None, "could not build exact intersection curve"
+            out.append(crv)
+        return out, None
+
+    @staticmethod
+    def _resolve_exact_surface(nm, g):
+        """Return ``(shape, None)`` for an exact surface/solid, or ``(None, reason)``.
+
+        Never sections a display proxy or mesh-derived brep: a proxy-only brep with no
+        registered master is refused by name.
+        """
+        from . import analysis, kernel
+        shape = analysis.occt_shape_of(g)
+        if shape is not None:
+            return shape, None
+        if (analysis.is_proxy(g)
+                or kernel.representation_of(g) == kernel.MESH_DERIVED
+                or kernel.looks_tessellated(g)):
+            return None, f"{nm} (proxy-only brep has no exact master)"
+        if bridge.is_planar_surface(g):
+            face = bridge.planar_face_shape(g)
+            if face is not None:
+                return face, None
+        return None, f"{nm} (no exact surface)"
+
     def execute(self, ctx: NarwhalContext):
-        from . import analysis, intersect
+        from . import intersect, native_intersect
 
         names = self.args[0]
         infinite = bool(self.opt.get("InfinitePlane"))
@@ -19679,9 +20108,9 @@ class IntersectCmd(Command):
                 surfaces.append((nm, ob._downcast(ob.from_recipe(
                     {"kind": "infinite_plane", "a": ob.native_master_recipe(face)}))))
             elif g is not None:
-                shape = analysis.occt_shape_of(g)
+                shape, why = self._resolve_exact_surface(nm, g)
                 if shape is None:
-                    skipped.append(f"{nm} (no exact surface)")
+                    skipped.append(why)
                 else:
                     surfaces.append((nm, shape))
         if len(curves) + len(surfaces) < 2:
@@ -19717,7 +20146,17 @@ class IntersectCmd(Command):
                 else:
                     points.extend(hits)
         if len(surfaces) > 1:
-            notes.append("surface x surface intersection is not implemented yet")
+            if infinite:
+                notes.append("InfinitePlane with multiple surfaces is not implemented yet")
+            else:
+                for i, j in native_intersect.plan_surface_pairs(len(surfaces)):
+                    sname_a, shape_a = surfaces[i]
+                    sname_b, shape_b = surfaces[j]
+                    sec_curves, why = self._surface_surface_curves(shape_a, shape_b)
+                    if sec_curves is None:
+                        notes.append(f"{sname_a} x {sname_b}: {why}")
+                    else:
+                        overlaps.extend(sec_curves)
         first = (curves or surfaces)[0][0]
         layer = _layer_index_of(ctx, first)
         for p in points:
@@ -19725,7 +20164,10 @@ class IntersectCmd(Command):
         for piece in overlaps:
             ctx.add_geometry(piece, "Intersect", layer)
         n = len(points) + len(overlaps)
-        msg = f"Found {n} intersection{'' if n == 1 else 's'}."
+        if n == 0 and len(surfaces) > 1 and not curves and not notes:
+            msg = "Found 0 intersections (no intersection)."
+        else:
+            msg = f"Found {n} intersection{'' if n == 1 else 's'}."
         if skipped:
             notes.append(f"skipped {', '.join(skipped)}")
         if notes:
@@ -20042,6 +20484,17 @@ class BlendCrvCmd(Command):
 # Rebuild (curves and single untrimmed NURBS surfaces)
 # ---------------------------------------------------------------------------
 
+
+def _own_exact_surface(kernel, geom):
+    """True when `geom`'s master was built from its OWN exact faces
+    (`bridge.register_exact_output`): no recipe, document form ``exact``, one face. The
+    document NURBS is then the geometry itself, so rebuilding it is rebuilding the shape."""
+    try:
+        return (kernel.recipe_of(geom) is None and len(geom.Faces) == 1
+                and geom.GetUserString(kernel.DOCUMENT_FORM_KEY) == "exact")
+    except Exception:  # noqa: BLE001
+        return False
+
 class RebuildCmd(Command):
     """`Rebuild` (curves and single untrimmed NURBS surfaces) -- the command behavior
     (`rebuild.py` + `native/pure_core/src/fit.rs` hold the fit).
@@ -20144,6 +20597,8 @@ class RebuildCmd(Command):
             kernel = bridge._kernel()
             has_master = (kernel.master_of(geom) is not None
                           or kernel.recipe_of(geom) is not None)
+            if has_master and _own_exact_surface(kernel, geom):
+                has_master = False
             if has_master:
                 kind = "solids" if geom.IsSolid else "surfaces"
                 return None, f"rebuilding {kind} with an analytic master is not implemented yet"
@@ -20224,6 +20679,8 @@ class RebuildCmd(Command):
             if out_geom is None or not out_geom.IsValid:
                 skipped.append(f"{nm} (the rebuilt surface is not valid)")
                 continue
+            if isinstance(out_geom, r3.Brep):
+                bridge.register_exact_output(out_geom)
             notes += info["notes"]
             worst = max(worst, info["deviation"])
             if delete_input and not current:
