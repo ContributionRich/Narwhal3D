@@ -319,6 +319,12 @@ them in its one Undo record, and prints the returned message. It takes no `NC_CO
 | RESULT, `built` > 0 | DONE, silent, or "Not curves, ignored: <names>" |
 | RESULT, `built` = 0 | DONE "PlanarSrf: exact service built no surfaces" (OURS) |
 
+## `Dir`: `nc_dir_plan`
+
+`Dir` is decided natively by one stateless export (`src/other_commands/dir_plan.rs`): which
+options are offered, what an option or typed text means, and every message. The host samples
+the exact geometry, draws the arrows and flips inside its one Undo record.
+
 ## `Rectangle` modes (#320, #556, #564)
 
 All six Rectangle options run natively (`src/rectangle.rs`): the default corners,

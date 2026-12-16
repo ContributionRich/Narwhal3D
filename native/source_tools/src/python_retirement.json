@@ -6482,6 +6482,34 @@
       },
       "issue": 0,
       "note": "The bodies of document_publish_bounds and document_accept_bounds moved too; both names remain as thin callers, so their bytes are not counted here. The shape witness and tight bounds stay measurements through OCP. The fact file is scratch inside one validation and never part of a saved document."
+    },
+    {
+      "id": "dir-command-decisions",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "DirCmd._finish"
+      ],
+      "bytes": 150,
+      "native_adapter": "narwhal3d/native_command.py dir_plan",
+      "native_replacement": "native/command_core/src/other_commands/dir_plan.rs nc_dir_plan",
+      "status": "retired",
+      "reachable": "none: DirCmd takes its offered options, every option/typed-text meaning and every message from native_command.dir_plan; a missing export is an error, never a Python decision",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/other_commands_dir_plan.rs",
+          "native/command_core/tests/abi.c",
+          "spike/test_dir_display.py",
+          "spike/test_dir_gui.py"
+        ],
+        "mutants": [
+          "dir_plan.rs Flip on several objects, FlipNormal on curves, or an unfinished option acting: options_flip_their_rows_or_refuse_by_name RED",
+          "dir_plan.rs an object name shadows an option, or object names are case sensitive: typed_text_is_enter_an_option_or_a_shown_object RED",
+          "dir_plan.rs surface options offered for curves: offered_options_follow_the_selection RED",
+          "dir_plan.rs unknown option or a row/name mismatch accepted: malformed_and_short_requests_write_nothing RED"
+        ]
+      },
+      "issue": 0,
+      "note": "BH-0024. The decision bodies of _visible_options, _enter, on_mode and _feed moved too; those names remain as host glue, so their bytes are not counted here. Sampling, drawing and flipping the exact geometry stay host work."
     }
   ]
 }

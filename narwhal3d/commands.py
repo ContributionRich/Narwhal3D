@@ -17275,7 +17275,6 @@ class DirCmd(Command):
     preselect_names = 1
     cancel_on_empty_set = True
     records_undo = True
-    _NOT_YET = ("UReverse", "VReverse", "SwapUV", "FlipU", "FlipV", "Mode", "NextMode")
     options = tuple(opts.Option(n, opts.MODE, help=h) for n, h in (
         ("Flip", "Reverses the direction (single object)."),
         ("FlipAll", "Reverses the directions on all selected objects."),
@@ -17309,18 +17308,19 @@ class DirCmd(Command):
         self._session_undo = False
         self._flipped = 0
 
-    # ---- options shown at each prompt (the help lists them per single/multi, curve/surface)
+    # ---- every decision and message is Rust's (command_core dir_plan)
+    def _plan(self, phase, text=""):
+        return native_command.dir_plan(phase, {n: self._kinds[n] for n in self._names}, text, self._flipped)
+
+    def _act(self, ctx, plan):
+        action, names, message = plan
+        if action == native_command.DIR_FLIP:
+            return self._flip(ctx, names), False
+        return message, action == native_command.DIR_DONE
+
     def _visible_options(self):
-        if self.step_index != 1 or not self._names:
-            return ()
-        surfaces = any(k == "surface" for k in self._kinds.values())
-        if len(self._names) == 1:
-            names = ("UReverse", "VReverse", "SwapUV", "Flip") if surfaces else ("Flip",)
-        else:
-            names = (("FlipAll", "NextMode", "Mode", "FlipU", "FlipV", "FlipNormal", "SwapUV")
-                     if surfaces else ("FlipAll",))
-        by_name = {o.name: o for o in self.options}
-        return tuple(by_name[n] for n in names)
+        shown = self._plan(native_command.DIR_OPTIONS)[2].split("\n") if self.step_index == 1 else ()
+        return tuple(o for n in shown for o in self.options if o.name == n)
 
     # ---- exact samples -> Rust arrows
     def _object_samples(self, ctx, name):
@@ -17408,11 +17408,8 @@ class DirCmd(Command):
         names = list(self.args[0]) if self.args else []
         lines = self._refresh(ctx, names)
         self._names = [n for n in names if n in self._samples]
-        if not self._names:
-            return "\n".join(["Dir: nothing to show a direction on"] + lines), True
-        head = (f"Dir: showing the direction of {len(self._names)} object"
-                f"{'s' if len(self._names) != 1 else ''} -- click an object to flip it")
-        return "\n".join([head] + lines), False
+        head, done = self._act(ctx, self._plan(native_command.DIR_SHOWN))
+        return "\n".join([head] + lines), done
 
     def preview_lines(self):
         """The direction arrows (display wires; read by `ui.draw_command_preview`)."""
@@ -17480,25 +17477,7 @@ class DirCmd(Command):
         return "\n".join(lines) if lines else None
 
     def on_mode(self, name, ctx):
-        if self.step_index != 1:
-            return f"Dir: select the objects first, then choose {name}", False
-        if name in self._NOT_YET:
-            return f"Dir: {name} is not implemented yet", False
-        if name == "Flip":
-            if len(self._names) != 1:
-                return "Dir: Flip applies to a single object -- use FlipAll", False
-            return self._flip(ctx, self._names), False
-        if name == "FlipNormal":
-            targets = [n for n in self._names if self._kinds.get(n) == "surface"]
-            if not targets:
-                return "Dir: FlipNormal applies to surfaces -- none are selected", False
-            return self._flip(ctx, targets), False
-        return self._flip(ctx, list(self._names)), False      # FlipAll
-
-    def _finish(self):
-        self._close_session_undo()
-        n = self._flipped
-        return f"Dir: {n} object{'s' if n != 1 else ''} flipped", True
+        return self._act(ctx, self._plan(native_command.DIR_OPTION, name))
 
     def on_cancel(self):
         self._close_session_undo()
@@ -17513,18 +17492,15 @@ class DirCmd(Command):
     def _feed(self, text, ctx):
         text = text.strip()
         if self.step_index == 1 and self.pending_option is None:
-            if not text:
-                return self._finish()
-            exact = next((o.name for o in self.options if o.name.lower() == text.lower()), None)
-            if exact is not None:      # a full option name wins over its longer siblings
-                self.mode = exact
-                return self.on_mode(exact, ctx)
-            m = self._match_visible(text) if self.options else None
-            if m is None or m.status == opts.NONE:
-                if not any(n.lower() == text.lower() for n in self._names):
-                    return f"Dir: {text} is not one of the objects showing a direction", False
-                name = next(n for n in self._names if n.lower() == text.lower())
-                return self._flip(ctx, [name]), False
+            plan = self._plan(native_command.DIR_INPUT, text)
+            if plan[0] == native_command.DIR_CHOOSE:
+                self.mode = plan[2]
+                return self.on_mode(plan[2], ctx)
+            if plan[0] == native_command.DIR_DONE:
+                self._close_session_undo()
+                return self._act(ctx, plan)
+            if self._match_visible(text).status == opts.NONE:
+                return self._act(ctx, plan)
         before = self.step_index
         out = super()._feed(text, ctx)
         if before == 0 and self.step_index == 1 and not self._names:
@@ -17532,7 +17508,7 @@ class DirCmd(Command):
         return out
 
     def execute(self, ctx):          # every step is answered in `_feed`; never reached
-        return self._finish()
+        return self._feed("", ctx)
 
 
 def _direction_samples(curve):
