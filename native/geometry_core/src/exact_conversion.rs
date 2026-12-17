@@ -31,7 +31,11 @@ extern "C" {
         vec: *const f64,
         covers: *mut i32,
     ) -> i32;
+    fn narwhal_occt_adapter_shape_facts(data: *const u8, length: usize, out: *mut u64) -> i32;
 }
+
+/// Number of `u64` values `narwhal_geometry_core_shape_facts_v1` writes.
+pub const SHAPE_FACTS_LEN: usize = 15;
 
 /// NURBS conversion without OCCT's periodic/angular seam segmentation defect.
 /// # Safety
@@ -204,6 +208,41 @@ pub unsafe extern "C" fn narwhal_geometry_core_face_covers_translated_v1(
         } else {
             adapter_error(status)
         }
+    }))
+    .unwrap_or(ERROR_UNEXPECTED_FAILURE)
+}
+
+/// Kernel facts for caller-owned BinTools bytes, as `occt_backend.is_valid`, `solid_count`,
+/// `face_count`, `is_airtight` and `face_types` computed them in Python: `out` receives
+/// `SHAPE_FACTS_LEN` values -- valid, solid occurrences, airtight, face occurrences, then
+/// face occurrences per surface type (plane, cylinder, cone, sphere, torus, bezier, bspline,
+/// revolution, extrusion, offset, other). Returns 0 or a negative error; `out` is written
+/// only on success.
+/// # Safety
+/// `data` must be readable for `length` bytes and `out` writable for `SHAPE_FACTS_LEN` u64s.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_shape_facts_v1(
+    data: *const u8,
+    length: usize,
+    out: *mut u64,
+) -> i64 {
+    if length == 0 || length > MAX_BUFFER_BYTES {
+        return ERROR_LIMIT_EXCEEDED;
+    }
+    if !span_metadata_is_valid(data, length)
+        || !span_metadata_is_valid(out.cast_const(), SHAPE_FACTS_LEN)
+        || spans_overlap(data, length, out.cast::<u8>(), SHAPE_FACTS_LEN * 8)
+    {
+        return ERROR_INVALID_ARGUMENT;
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        let mut facts = [0u64; SHAPE_FACTS_LEN];
+        let status = unsafe { narwhal_occt_adapter_shape_facts(data, length, facts.as_mut_ptr()) };
+        if status != ADAPTER_OK {
+            return adapter_error(status);
+        }
+        unsafe { ptr::copy_nonoverlapping(facts.as_ptr(), out, SHAPE_FACTS_LEN) };
+        0
     }))
     .unwrap_or(ERROR_UNEXPECTED_FAILURE)
 }
@@ -439,6 +478,70 @@ mod tests {
                     &mut covers,
                 )
             },
+            ERROR_INVALID_ARGUMENT
+        );
+    }
+
+    fn facts(bytes: &[u8]) -> (i64, [u64; SHAPE_FACTS_LEN]) {
+        let mut out = [0u64; SHAPE_FACTS_LEN];
+        let status = unsafe {
+            narwhal_geometry_core_shape_facts_v1(bytes.as_ptr(), bytes.len(), out.as_mut_ptr())
+        };
+        (status, out)
+    }
+
+    fn replayed(json: &str) -> Vec<u8> {
+        crate::recipe::replay_recipe(json.as_bytes(), 0).expect("the recipe replays")
+    }
+
+    #[test]
+    fn shape_facts_name_exact_faces_and_airtightness() {
+        // [valid, solids, airtight, faces, plane, cylinder, cone, sphere, torus, bezier,
+        //  bspline, revolution, extrusion, offset, other]
+        let cylinder = replayed(r#"{"kind":"cylinder","radius":3,"height":5}"#);
+        assert_eq!(
+            facts(&cylinder),
+            (0, [1, 1, 1, 3, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+        );
+        assert_eq!(
+            facts(&box_bytes(1., 2., 3.)),
+            (0, [1, 1, 1, 6, 6, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+        );
+        let drilled = replayed(
+            r#"{"kind":"boolean","op":"DIFFERENCE","a":{"kind":"box","dx":10,"dy":10,"dz":4},"b":{"kind":"cylinder","radius":2,"height":10,"xform":[1,0,0,5, 0,1,0,5, 0,0,1,-3, 0,0,0,1]}}"#,
+        );
+        assert_eq!(
+            facts(&drilled),
+            (0, [1, 1, 1, 7, 6, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+        );
+        let sphere = replayed(r#"{"kind":"sphere","radius":2}"#);
+        let (status, out) = facts(&sphere);
+        assert_eq!((status, out[2], out[7]), (0, 1, 1));
+    }
+
+    #[test]
+    fn shape_facts_open_face_is_not_airtight_and_refuses_bad_transport() {
+        // The cylinder's side wall alone: valid, curved, but no solid and no closed shell.
+        let walls: Vec<_> = (1..=3)
+            .map(|index| {
+                facts(&replayed(&format!(
+                    r#"{{"kind":"face","a":{{"kind":"cylinder","radius":3,"height":5}},"index":{index}}}"#
+                )))
+            })
+            .filter(|(_, out)| out[5] == 1)
+            .collect();
+        assert_eq!(walls.len(), 1);
+        let (status, out) = walls[0];
+        assert_eq!((status, out[0], out[1], out[2], out[3]), (0, 1, 0, 0, 1));
+        let a = box_bytes(1., 1., 1.);
+        assert_eq!(facts(&a[..8]).0, ERROR_MALFORMED_BREP);
+        let mut out = [0u64; SHAPE_FACTS_LEN];
+        assert_eq!(
+            unsafe { narwhal_geometry_core_shape_facts_v1(a.as_ptr(), 0, out.as_mut_ptr()) },
+            ERROR_LIMIT_EXCEEDED
+        );
+        assert_eq!(
+            unsafe { narwhal_geometry_core_shape_facts_v1(a.as_ptr(), a.len(), ptr::null_mut()) },
             ERROR_INVALID_ARGUMENT
         );
     }

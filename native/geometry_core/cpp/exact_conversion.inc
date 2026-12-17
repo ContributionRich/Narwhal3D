@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include <BRepAlgoAPI_Common.hxx>
+#include <BRepCheck_Shell.hxx>
 #include <BRepBuilderAPI_Transform.hxx>
 #include <BOPAlgo_PaveFiller.hxx>
 #include <TopoDS_Iterator.hxx>
@@ -312,6 +313,72 @@ extern "C" std::int32_t narwhal_occt_adapter_face_covers_translated(
     const double common_area = common_props.Mass();
     const double tol = std::max(1e-6 * face_area, 1e-9);
     *covers = (std::isfinite(common_area) && common_area >= face_area - tol) ? 1 : 0;
+    return kOk;
+  } catch (const Standard_Failure&) {
+    return kKernelFailure;
+  } catch (...) {
+    return kUnexpectedFailure;
+  }
+}
+
+// occt_backend.is_valid / solid_count / face_count / is_airtight / face_types in one pass.
+// out[0] valid (BRepCheck_Analyzer with geometry controls), out[1] solid occurrences
+// (TopExp_Explorer, so a compound repeating a solid counts it twice), out[2] airtight
+// (valid, exactly one solid, every shell closed by its flag or BRepCheck_Shell), out[3] face
+// occurrences, out[4..15) face occurrences per GeomAbs surface type in the order plane,
+// cylinder, cone, sphere, torus, bezier, bspline, revolution, extrusion, offset, other.
+// Face types are counted whether or not the shape is valid: the audit must name a facet.
+extern "C" std::int32_t narwhal_occt_adapter_shape_facts(const std::uint8_t* data,
+                                                         std::size_t length,
+                                                         std::uint64_t* out) noexcept {
+  if (data == nullptr || length == 0 || out == nullptr) return kInvalidArgument;
+  TopoDS_Shape shape;
+  try {
+    shape = deserialize_shape(data, length);
+  } catch (...) {
+    return kMalformedBrep;
+  }
+  try {
+    std::uint64_t facts[15] = {};
+    bool valid = false;
+    try {
+      valid = BRepCheck_Analyzer(shape, true).IsValid();
+    } catch (const Standard_Failure&) {
+      valid = false;
+    }
+    facts[0] = valid ? 1U : 0U;
+    for (TopExp_Explorer it(shape, TopAbs_SOLID); it.More(); it.Next()) ++facts[1];
+    bool airtight = valid && facts[1] == 1U;
+    for (TopExp_Explorer it(shape, TopAbs_SHELL); airtight && it.More(); it.Next()) {
+      try {
+        const TopoDS_Shell shell = TopoDS::Shell(it.Current());
+        if (!shell.Closed() && BRepCheck_Shell(shell).Closed() != BRepCheck_NoError) {
+          airtight = false;
+        }
+      } catch (const Standard_Failure&) {
+        airtight = false;
+      }
+    }
+    facts[2] = airtight ? 1U : 0U;
+    for (TopExp_Explorer it(shape, TopAbs_FACE); it.More(); it.Next()) {
+      ++facts[3];
+      std::size_t slot = 14;
+      switch (BRepAdaptor_Surface(TopoDS::Face(it.Current())).GetType()) {
+        case GeomAbs_Plane: slot = 4; break;
+        case GeomAbs_Cylinder: slot = 5; break;
+        case GeomAbs_Cone: slot = 6; break;
+        case GeomAbs_Sphere: slot = 7; break;
+        case GeomAbs_Torus: slot = 8; break;
+        case GeomAbs_BezierSurface: slot = 9; break;
+        case GeomAbs_BSplineSurface: slot = 10; break;
+        case GeomAbs_SurfaceOfRevolution: slot = 11; break;
+        case GeomAbs_SurfaceOfExtrusion: slot = 12; break;
+        case GeomAbs_OffsetSurface: slot = 13; break;
+        default: break;
+      }
+      ++facts[slot];
+    }
+    std::memcpy(out, facts, sizeof facts);
     return kOk;
   } catch (const Standard_Failure&) {
     return kKernelFailure;

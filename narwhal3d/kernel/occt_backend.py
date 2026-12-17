@@ -1487,27 +1487,13 @@ def boolean(shape_a, shape_b, operation, *, merge_coplanar=True):
 def is_valid(shape):
     """The kernel's own verdict on the shape's topology/geometry.
 
-    This is what replaces hoping. `BRepCheck_Analyzer` is OCCT's full checker; a solid
-    that fails it is not manufacturable and must not be exported.
+    This is what replaces hoping. `BRepCheck_Analyzer` (run natively, see `_shape_facts`) is
+    OCCT's full checker; a solid that fails it is not manufacturable and must not be exported.
     """
-    _need()
-    from OCP.BRepCheck import BRepCheck_Analyzer
-
     try:
-        return bool(BRepCheck_Analyzer(shape).IsValid())
-    except Exception:  # noqa: BLE001
+        return bool(_shape_facts(shape)[0])
+    except KernelError:
         return False
-
-
-def _count(shape, kind):
-    from OCP.TopExp import TopExp_Explorer
-
-    exp = TopExp_Explorer(shape, kind)
-    n = 0
-    while exp.More():
-        n += 1
-        exp.Next()
-    return n
 
 
 def solid_components(shape):
@@ -1536,50 +1522,27 @@ def solid_components(shape):
 
 
 def solid_count(shape):
-    """How many solids `shape` contains."""
-    _need()
-    from OCP.TopAbs import TopAbs_SOLID
-
-    return _count(shape, TopAbs_SOLID)
+    """How many solids `shape` contains (occurrences, as TopExp_Explorer visits them)."""
+    return int(_shape_facts(shape)[1])
 
 
 def face_count(shape):
-    _need()
-    from OCP.TopAbs import TopAbs_FACE
-
-    return _count(shape, TopAbs_FACE)
+    """How many faces `shape` contains (occurrences, as TopExp_Explorer visits them)."""
+    return int(_shape_facts(shape)[3])
 
 
 def is_airtight(shape):
     """True when `shape` is a single valid, closed solid.
 
-    \"Airtight\" means three separate things and all three are checked: the topology is
-    VALID, there is exactly one SOLID, and its shell is CLOSED. A shape can pass one and
+    \"Airtight\" means three separate things and all three are checked natively: the
+    topology is VALID, there is exactly one SOLID, and its shell is CLOSED (by its flag, or
+    by `BRepCheck_Shell` when an operation left the flag unset). A shape can pass one and
     fail another -- a shell with a missing face is valid geometry and not a solid.
     """
-    _need()
-    from OCP.BRepClass3d import BRepClass3d_SolidClassifier  # noqa: F401
-    from OCP.TopAbs import TopAbs_SHELL
-    from OCP.TopExp import TopExp_Explorer
-    from OCP.TopoDS import TopoDS
-    from OCP.BRep import BRep_Tool  # noqa: F401
-
-    if not is_valid(shape) or solid_count(shape) != 1:
+    try:
+        return bool(_shape_facts(shape)[2])
+    except KernelError:
         return False
-    exp = TopExp_Explorer(shape, TopAbs_SHELL)
-    while exp.More():
-        try:
-            if not TopoDS.Shell(exp.Current()).Closed():
-                # Closed() can be unset on a shape built by some operations; fall back
-                # to the solid classifier rather than reporting a false negative.
-                from OCP.BRepCheck import BRepCheck_Shell
-
-                if BRepCheck_Shell(TopoDS.Shell(exp.Current())).Closed() != 0:
-                    return False
-        except Exception:  # noqa: BLE001
-            return False
-        exp.Next()
-    return True
 
 
 def volume(shape):
@@ -1967,37 +1930,47 @@ def document_planar_normalized_types(shape, tolerance):
     return counts
 
 
+#: Surface-type names in the order `narwhal_geometry_core_shape_facts_v1` counts them.
+_FACT_FACE_TYPES = ("PLANE", "CYLINDER", "CONE", "SPHERE", "TORUS", "BEZIER", "BSPLINE",
+                    "REVOLUTION", "EXTRUSION", "OFFSET", "OTHER")
+
+
 def face_types(shape):
     """``{surface type name: count}`` -- the proof that faces stayed analytic.
 
     This is what a gate asserts instead of trusting a tag: a drilled box must report a
-    CYLINDER, not 400 planes.
+    CYLINDER, not 400 planes. Counted natively whether or not the shape is valid.
     """
-    _need()
-    from OCP.BRepAdaptor import BRepAdaptor_Surface
-    from OCP.GeomAbs import (GeomAbs_Plane, GeomAbs_Cylinder, GeomAbs_Sphere,
-                             GeomAbs_Cone, GeomAbs_Torus,
-                             GeomAbs_BSplineSurface, GeomAbs_BezierSurface,
-                             GeomAbs_SurfaceOfRevolution,
-                             GeomAbs_SurfaceOfExtrusion)
-    from OCP.TopAbs import TopAbs_FACE
-    from OCP.TopExp import TopExp_Explorer
-    from OCP.TopoDS import TopoDS
+    counts = _shape_facts(shape)[4:]
+    return {name: int(n) for name, n in zip(_FACT_FACE_TYPES, counts) if n}
 
-    names = {GeomAbs_Plane: "PLANE", GeomAbs_Cylinder: "CYLINDER",
-             GeomAbs_Sphere: "SPHERE", GeomAbs_Cone: "CONE",
-             GeomAbs_Torus: "TORUS", GeomAbs_BSplineSurface: "BSPLINE",
-             GeomAbs_BezierSurface: "BEZIER",
-             GeomAbs_SurfaceOfRevolution: "REVOLUTION",
-             GeomAbs_SurfaceOfExtrusion: "EXTRUSION"}
-    out = {}
-    exp = TopExp_Explorer(shape, TopAbs_FACE)
-    while exp.More():
-        t = BRepAdaptor_Surface(TopoDS.Face(exp.Current())).GetType()
-        key = names.get(t, f"other({t})")
-        out[key] = out.get(key, 0) + 1
-        exp.Next()
-    return out
+
+def _shape_facts(shape):
+    """NATIVE (`narwhal_geometry_core_shape_facts_v1`): ``[valid, solids, airtight, faces,
+    *per-type face counts]`` of `shape`. Host glue only: callers still hold OCP shapes, so
+    Python serializes the shape and reads the counts back."""
+    import ctypes
+    from .. import native_geometry
+
+    _need()
+    try:
+        data = bytes(shape_to_bytes(shape, triangles=False))
+    except Exception as exc:  # noqa: BLE001
+        raise KernelError(f"shape facts: the shape could not be serialized: {exc}") from exc
+    if not 0 < len(data) <= native_geometry.MAX_BUFFER_BYTES:
+        raise KernelError("shape facts input exceeds transport budget")
+    out = (ctypes.c_uint64 * 15)()
+    with native_geometry._lock:
+        binding = native_geometry._load_locked()
+        if binding is None or not hasattr(binding.library, "narwhal_geometry_core_shape_facts_v1"):
+            raise KernelError("native shape facts unavailable")
+        fn = binding.library.narwhal_geometry_core_shape_facts_v1
+        fn.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.POINTER(ctypes.c_uint64)]
+        fn.restype = ctypes.c_int64
+        status = int(fn(data, len(data), out))
+    if status:
+        raise KernelError(f"native shape facts refused ({status})")
+    return tuple(out)
 
 
 ANALYTIC_FACE_TYPES = ("PLANE", "CYLINDER", "SPHERE", "CONE", "TORUS",

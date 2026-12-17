@@ -2251,6 +2251,36 @@
       "note": "Face coverage parity on 7 real cases (square/disk under big, 1x1, holed and missed plates) matched the retired Python exactly. Native areas use span_safe_surface (#404), so a knotted extrusion face is now measured correctly where the Python raw BRepGProp call was not."
     },
     {
+      "id": "occt-python-shape-facts",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "is_valid",
+        "solid_count",
+        "face_count",
+        "is_airtight",
+        "face_types"
+      ],
+      "inline": true,
+      "bytes": 2950,
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/exact_conversion.rs narwhal_geometry_core_shape_facts_v1 (BRepCheck validity, explorer solid/face occurrences, closed-shell airtightness, per-GeomAbs face types in one pass); the five hosts now only serialize the shape through _shape_facts",
+      "status": "retired",
+      "reachable": "every caller of the five hosts now runs native; _count had no other caller and was deleted",
+      "evidence": {
+        "tests": [
+          "native/geometry_core/src/exact_conversion.rs",
+          "spike/test_kernel.py",
+          "spike/audit_representation.py"
+        ],
+        "mutants": [
+          "exact_conversion.inc cylinder counted as plane: both Rust shape_facts tests RED",
+          "exact_conversion.inc solid count ignored by airtightness: open-wall Rust test RED"
+        ]
+      },
+      "issue": null,
+      "note": "Deleted the OCP TopExp/BRepAdaptor/BRepCheck_Shell bodies of is_valid, solid_count, face_count, is_airtight and face_types, and _count. Parity with the retired Python on 16 real shapes (box, cylinder {PLANE:2, CYLINDER:1}, sphere, cone, torus, drilled box {PLANE:6, CYLINDER:1}, union, NURBS-converted cylinder, B-spline prism and revolution faces, edge, open shells, two-solid and repeated-solid compounds): identical. Unknown surface types are now named OFFSET/OTHER instead of the enum repr."
+    },
+    {
       "id": "document-worker-dead-exclusive-volume",
       "python_file": "narwhal3d/document_worker.py",
       "symbols": [
