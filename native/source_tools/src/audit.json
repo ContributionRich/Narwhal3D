@@ -519,6 +519,8 @@
       "native/platform_core/src/default_extension.rs",
       "native/platform_core/src/dialog_regressions.rs",
       "native/platform_core/examples/qualify_windows_dialogs.rs",
+      "native/platform_host/Cargo.toml",
+      "native/platform_host/src/lib.rs",
       "native/pure_core/Cargo.toml",
       "native/pure_core/README.md",
       "native/pure_core/src/arclength.rs",

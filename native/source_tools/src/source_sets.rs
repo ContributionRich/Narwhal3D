@@ -719,6 +719,8 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
             "native/platform_core/src/default_extension.rs",
             "native/platform_core/src/dialog_regressions.rs",
             "native/platform_core/examples/qualify_windows_dialogs.rs",
+            "native/platform_host/Cargo.toml",
+            "native/platform_host/src/lib.rs",
             "spike/test_local_brep_move_oracle.py",
             "spike/test_native_geometry.py",
             "spike/test_native_recipe_replay.py",
