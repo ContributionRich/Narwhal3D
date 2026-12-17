@@ -371,12 +371,17 @@ class MockLoftCmdTests(unittest.TestCase):
             def __init__(self):
                 self.added = []
                 self.revision = 1
+                self.observed = True
                 self.released = 0
 
             def object_registry_revision(self):
                 return {"revision": self.revision}
 
             def snapshot(self):
+                # As the real registry: a snapshot observes earlier edits and advances.
+                if not self.observed:
+                    self.observed = True
+                    self.revision += 1
                 return tuple(self.added)
 
             def rollback_scope(self):
@@ -464,6 +469,24 @@ class MockLoftCmdTests(unittest.TestCase):
             self.assertEqual(calls[-1][0], 1)
             self.assertEqual(calls[-1][3], (0.0, 0.0, -5.0))
             self.assertEqual(calls[-1][4], (0.0, 0.0, 5.0))
+
+            # Curves no snapshot has observed yet still loft, or refuse, in one step.
+            for fault in (None, RuntimeError("owned kernel fault")):
+                for selected in ((), ("c1", "c2")):
+                    pending = FakeCtx(curves)
+                    pending.model.observed = False
+                    pending.selection = list(selected)
+                    command = commands.LoftCmd()
+                    with patch.object(bridge, "loft_brep", side_effect=fault or fake_loft):
+                        message, done = command.begin(pending)
+                        for line in ("",) if selected else ("c1", "c2", ""):
+                            if not done:
+                                message, done = command.feed(line, pending)
+                    self.assertTrue(done, message)
+                    self.assertEqual(message.startswith("Loft failed: owned kernel fault"),
+                                     fault is not None, message)
+                    self.assertEqual(pending.undo.records, [] if fault else [("Loft", 1)])
+                    self.assertEqual(len(pending.added), 0 if fault else 1)
 
             # 2. Closed=Yes with 3 curves -> succeeds in ONE undo step.
             ctx2 = FakeCtx(curves)

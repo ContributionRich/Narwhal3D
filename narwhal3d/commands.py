@@ -9600,8 +9600,14 @@ class LoftCmd(_NativeCreationCommand):
             return reply.message, False
         return self._complete(ctx, session, reply)
 
+    def _complete(self, ctx, session, reply):
+        # Claim first: the Undo snapshot observes earlier edits and may advance the registry
+        # past the revision this effect is bound to.
+        if reply.transition == native_command.EFFECT:
+            session.claim(reply, _registry_revision(ctx))
+        return super()._complete(ctx, session, reply)
+
     def _publish(self, ctx, session, reply):
-        session.claim(reply, _registry_revision(ctx))
         self.args = [[self._components.get(n, n) for n in session.effect_names(reply)]]
         (style, closed, points), *taper = session.effect_points(reply)
         start = taper.pop(0) if int(points) & 1 else None
