@@ -1217,16 +1217,22 @@ if (-not (Test-Path -LiteralPath $ObserverDecoder -PathType Leaf)) {
     throw "observation decoder build produced no executable: $ObserverDecoder"
 }
 
+$ObserverToolsTarget = Join-Path $ObserverWork "observer-tools-target"
+Run-Native $Cargo @("+1.95.0", "build", "--locked", "--offline",
+    "--manifest-path", (Join-Path $NarwhalSource "native\document_observer\tests\Cargo.toml"),
+    "--target-dir", $ObserverToolsTarget, "--bin", "observer-qualify") "build Rust document observer tooling" $NarwhalSource
+$ObserverQualify = Join-Path $ObserverToolsTarget "debug\observer-qualify.exe"
+
 $ObserverQualification = Join-Path $ObserverWork "qualification"
 New-Item -ItemType Directory -Path $ObserverQualification -Force | Out-Null
 $QualificationLog = Join-Path $ReturnDirectory "document-observer-qualification.log"
 $QualifyArguments = @(
-    "-B", (Join-Path $NarwhalSource "native\document_observer\qualify.py"),
+    "--root", $NarwhalSource,
     "--source-tree", $ObserverSource, "--sdist", $ObserverSdist,
     "--python", $RuntimePythonPath, "--python-include", $ObserverPythonInclude, "--python-lib", $ObserverPythonLib,
     "--opennurbs-lib-dir", $ObserverLibraries, "--vcvars", $Vcvars64, "--rust-check", $ObserverDecoder,
     "--core", $ApplicationCoreTarget, "--output-root", $ObserverQualification, "--mutations")
-$QualifyLines = @(Capture-Native $Python $QualifyArguments "qualify document observer against the exact packaged application core" $NarwhalSource)
+$QualifyLines = @(Capture-Native $ObserverQualify $QualifyArguments "qualify document observer against the exact packaged application core" $NarwhalSource)
 Set-Content -LiteralPath $QualificationLog -Value $QualifyLines -Encoding UTF8
 $ReceiptLines = @($QualifyLines | Where-Object { $_ -match '^OBSERVER_RECEIPT (.+)$' })
 if ($ReceiptLines.Count -ne 1) { throw "observer qualification must print exactly one OBSERVER_RECEIPT line" }
@@ -1255,7 +1261,7 @@ if (Test-Path -LiteralPath $PackagedObserverDirectory) {
     Log "Removing document observer package folder left by an earlier attempt in this run"
     Remove-Item -LiteralPath $PackagedObserverDirectory -Recurse -Force
 }
-# The observer pair was qualified by native/document_observer/qualify.py; Rust stages it.
+# The observer pair was qualified by observer-qualify above; Rust source tools stage it.
 Run-Native $SourceToolsExe @('windows-release', 'stage-observer', $NarwhalSource, $NativeComponentDirectory, $ApplicationDirectory,
     $ObserverStageInput, $ApplicationCoreTarget) "stage qualified document observer into the packaged application"
 

@@ -59,10 +59,9 @@ fn main() {
     );
     let (root, py, work, include, core, out) =
         (&args[0], &args[1], &args[2], &args[3], &args[4], &args[5]);
-    assert!(
-        cfg!(target_os = "linux"),
-        "compact Linux qualification only"
-    );
+    if !cfg!(target_os = "linux") {
+        panic!("compact Linux qualification only");
+    }
     fs::create_dir_all(out).unwrap();
     let tree = work.join("rhino3dm-8.35.0");
     let pic = work.join("on-observe-pic");
@@ -176,9 +175,9 @@ fn main() {
         &out.join("qualification.log"),
         300,
         &[
-            s(py),
-            "-B".into(),
-            s(&native.join("qualify.py")),
+            s(&bins.join("observer-qualify")),
+            "--root".into(),
+            s(root),
             "--source-tree".into(),
             s(&tree),
             "--sdist".into(),
@@ -192,7 +191,7 @@ fn main() {
             "--core".into(),
             s(core),
             "--rust-check".into(),
-            s(&checker),
+            s(checker),
             "--output-root".into(),
             s(&qualified),
             "--compact-fixture".into(),

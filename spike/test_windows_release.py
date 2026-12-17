@@ -245,7 +245,7 @@ def observer_phase_ok(script: str) -> bool:
         'Join-Path $BlenderSource "lib\\windows_x64\\python\\313\\libs\\python313.lib"',
         '"--example", "observation_check"',
         '$ObserverDecoder = Join-Path $ObserverDecoderTarget "debug\\examples\\observation_check.exe"',
-        'Join-Path $NarwhalSource "native\\document_observer\\qualify.py"',
+        'Join-Path $NarwhalSource "native\\document_observer\\tests\\Cargo.toml"',
         '"--mutations"',
         '"--core", $ApplicationCoreTarget',
         '"--vcvars", $Vcvars64',
@@ -319,13 +319,12 @@ check(observer_phase_ok(build_script),
 for label, mutant in observer_mutants(build_script):
     check(not observer_phase_ok(mutant), f"MUTATION RED: {label}")
 
-qualify_help = subprocess.run([sys.executable, "-B", str(ROOT / "native/document_observer/qualify.py"), "--help"],
-                              capture_output=True, text=True, timeout=60, check=True).stdout
-qualify_flags = set(re.findall(r"--[a-z][a-z-]*", qualify_help))
+qualify_src = (ROOT / "native/document_observer/tests/src/qualify_cmd.rs").read_text(encoding="utf-8")
+qualify_flags = set(re.findall(r"--[a-z][a-z-]*", qualify_src))
 qualify_call = build_script[build_script.index("$QualifyArguments = @("):build_script.index("$QualifyLines = ")]
 used_flags = set(re.findall(r'"(--[a-z][a-z-]*)"', qualify_call))
 check(used_flags and used_flags <= qualify_flags,
-      "Windows qualification passes only flags that native/document_observer/qualify.py accepts")
+      "Windows qualification passes only flags that Rust observer-qualify accepts")
 check((ROOT / "native/application_core/examples/observation_check.rs").is_file()
       and "observation_check.exe" in build_script,
       "Windows observer decoder is built from the real application-core example")

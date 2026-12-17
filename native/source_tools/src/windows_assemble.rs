@@ -369,14 +369,36 @@ pub const OBSERVER_HOSTS: [(&str, &str); 2] = [
         "1b59225812361ffd89e48eb1caf64a9f505aa1613da2058479b0b766fa976ce7",
     ),
 ];
-fn observer_library(platform: &str) -> &'static str {
+/// Snapshot-SDK observer host (Linux only), admitted only when the caller names
+/// `sdk_source = "snapshot"`; there is no automatic fallback between hosts.
+pub const OBSERVER_SNAPSHOT_HOST: (&str, &str) = (
+    "linux-x86_64",
+    "6a6f8e6df1e62a1ff77275ba74b53a4113a55ed23e697404b8e1f29dbb1df98f",
+);
+
+/// Host hash admitted for `platform` under an explicit SDK source.
+pub fn observer_selected_host(platform: &str, sdk_source: &str) -> R<&'static str> {
+    match sdk_source {
+        "stock" => OBSERVER_HOSTS
+            .iter()
+            .find(|(p, _)| *p == platform)
+            .map(|(_, h)| *h)
+            .ok_or_else(|| {
+                format!("document observer pair is not runtime-qualified for {platform}; no incomplete package may be assembled")
+            }),
+        "snapshot" if platform == OBSERVER_SNAPSHOT_HOST.0 => Ok(OBSERVER_SNAPSHOT_HOST.1),
+        _ => Err("unsupported explicit SDK source/platform; no fallback".into()),
+    }
+}
+
+pub fn observer_library(platform: &str) -> &'static str {
     if platform == "windows-x86_64" {
         "_narwhal_document_observer.pyd"
     } else {
         "_narwhal_document_observer.so"
     }
 }
-fn observer_core(platform: &str) -> &'static str {
+pub fn observer_core(platform: &str) -> &'static str {
     if platform == "windows-x86_64" {
         "narwhal_application_core.dll"
     } else {
@@ -397,6 +419,8 @@ pub const OBSERVER_LIFETIME_CHECKS: [(&str, &str); 11] = [
     ("mutation-copy", "RED"),
     ("mutation-unload", "RED"),
 ];
+/// Resource contract named by every compact observer/core proof.
+pub const OBSERVER_COMPACT_RESOURCE_CONTRACT: &str = "explicit-opt-in-cooperative-sdk-v1";
 /// Fixed inputs of a compact observer/core proof (plus every core `src/**/*.rs`).
 pub const OBSERVER_COMPACT_SOURCES: [&str; 11] = [
     "native/document_observer/observer.cpp",
@@ -501,6 +525,12 @@ pub fn compact_closure(source_root: &Path) -> R<Vec<String>> {
     Ok(paths)
 }
 
+/// Relative paths bound by a compact proof: the declared source closure
+/// (`compact_closure`), shared by the producer (`qualify`) and the stager.
+pub fn observer_compact_source_paths(source_root: &Path) -> R<Vec<String>> {
+    compact_closure(source_root)
+}
+
 /// Validate a source-bound, runtime-qualified observer pair (formerly
 /// `scripts/stage_document_observer.py`). Only the stock SDK host is admitted;
 /// master-lifetime and compact proofs are Linux-only and are refused for every
@@ -512,13 +542,27 @@ pub fn validate_observer(
     observer_directory: Option<&Path>,
     core_path: Option<&Path>,
 ) -> R<(PathBuf, Value)> {
-    let host_hash = OBSERVER_HOSTS
-        .iter()
-        .find(|(p, _)| *p == platform)
-        .map(|(_, h)| *h)
-        .ok_or_else(|| {
-            format!("document observer pair is not runtime-qualified for {platform}; no incomplete package may be assembled")
-        })?;
+    validate_observer_for_sdk(
+        source_root,
+        native_directory,
+        platform,
+        observer_directory,
+        core_path,
+        "stock",
+    )
+}
+
+/// [`validate_observer`] for an explicitly named SDK source (`stock` or, on
+/// Linux only, `snapshot`).
+pub fn validate_observer_for_sdk(
+    source_root: &Path,
+    native_directory: &Path,
+    platform: &str,
+    observer_directory: Option<&Path>,
+    core_path: Option<&Path>,
+    sdk_source: &str,
+) -> R<(PathBuf, Value)> {
+    let host_hash = observer_selected_host(platform, sdk_source)?;
     let directory = observer_directory
         .map(Path::to_path_buf)
         .unwrap_or_else(|| native_directory.join("document-observer"));
@@ -619,7 +663,7 @@ pub fn validate_observer(
             sources.insert(path, json!(digest));
         }
         let expected = json!({"version": 1,
-            "resource_contract": "explicit-opt-in-cooperative-sdk-v1",
+            "resource_contract": OBSERVER_COMPACT_RESOURCE_CONTRACT,
             "observer_sha256": actual, "core_sha256": core_sha, "sources": sources});
         if platform != "linux-x86_64" || proof != &expected {
             return Err("invalid compact source-qualified observer/core pair".into());
@@ -715,12 +759,34 @@ pub fn stage_observer(
     observer_directory: Option<&Path>,
     core_path: Option<&Path>,
 ) -> R<Value> {
-    let (library, record) = validate_observer(
+    stage_observer_for_sdk(
+        source_root,
+        native_directory,
+        app_root,
+        platform,
+        observer_directory,
+        core_path,
+        "stock",
+    )
+}
+
+/// [`stage_observer`] for an explicitly named SDK source.
+pub fn stage_observer_for_sdk(
+    source_root: &Path,
+    native_directory: &Path,
+    app_root: &Path,
+    platform: &str,
+    observer_directory: Option<&Path>,
+    core_path: Option<&Path>,
+    sdk_source: &str,
+) -> R<Value> {
+    let (library, record) = validate_observer_for_sdk(
         source_root,
         native_directory,
         platform,
         observer_directory,
         core_path,
+        sdk_source,
     )?;
     let destination = app_root.join("narwhal3d/native/document-observer");
     if fs::symlink_metadata(&destination).is_ok() {
@@ -1379,6 +1445,93 @@ pub fn main(args: &[String]) -> i32 {
         Ok(()) => 0,
         Err(e) => {
             eprintln!("windows-release: error: {e}");
+            2
+        }
+    }
+}
+
+const OBSERVER_STAGE_USAGE: &str = "\
+Usage:
+  narwhal-source-tools observer-stage selected-host --platform <PLATFORM> [--sdk-source <stock|snapshot>]
+  narwhal-source-tools observer-stage validate --source-root <PATH> --native-dir <PATH> --platform <PLATFORM>
+      [--observer-dir <PATH>] [--core-path <PATH>] [--sdk-source <stock|snapshot>]
+  narwhal-source-tools observer-stage stage --source-root <PATH> --native-dir <PATH> --app-root <PATH>
+      --platform <PLATFORM> [--observer-dir <PATH>] [--core-path <PATH>] [--sdk-source <stock|snapshot>]
+";
+
+fn observer_stage_cli(args: &[String]) -> R<()> {
+    let Some(subcommand) = args.first().map(String::as_str) else {
+        return Err(OBSERVER_STAGE_USAGE.into());
+    };
+    let mut flags: std::collections::BTreeMap<&str, &str> = std::collections::BTreeMap::new();
+    let mut rest = args[1..].iter();
+    while let Some(flag) = rest.next() {
+        let name = match flag.as_str() {
+            name @ ("--source-root" | "--native-dir" | "--app-root" | "--platform"
+            | "--observer-dir" | "--core-path" | "--sdk-source") => name,
+            other => return Err(format!("unrecognized argument: {other}")),
+        };
+        let value = rest
+            .next()
+            .ok_or_else(|| format!("missing value for {name}"))?;
+        if flags.insert(name, value).is_some() {
+            return Err(format!("duplicate argument: {name}"));
+        }
+    }
+    let required = |name: &str| -> R<&str> {
+        flags
+            .get(name)
+            .copied()
+            .ok_or_else(|| format!("{name} is required"))
+    };
+    let path = |name: &str| flags.get(name).map(Path::new);
+    let sdk_source = flags.get("--sdk-source").copied().unwrap_or("stock");
+    match subcommand {
+        "selected-host" => {
+            println!(
+                "{}",
+                observer_selected_host(required("--platform")?, sdk_source)?
+            );
+        }
+        "validate" => {
+            let (library, _) = validate_observer_for_sdk(
+                Path::new(required("--source-root")?),
+                Path::new(required("--native-dir")?),
+                required("--platform")?,
+                path("--observer-dir"),
+                path("--core-path"),
+                sdk_source,
+            )?;
+            println!("{}", library.display());
+        }
+        "stage" => {
+            let record = stage_observer_for_sdk(
+                Path::new(required("--source-root")?),
+                Path::new(required("--native-dir")?),
+                Path::new(required("--app-root")?),
+                required("--platform")?,
+                path("--observer-dir"),
+                path("--core-path"),
+                sdk_source,
+            )?;
+            println!("{record}");
+        }
+        other => {
+            return Err(format!(
+                "unknown subcommand: {other}\n{OBSERVER_STAGE_USAGE}"
+            ))
+        }
+    }
+    Ok(())
+}
+
+/// Entry point for `narwhal-source-tools observer-stage ...` (validate or stage a
+/// qualified observer pair for an explicit SDK source); returns the exit code.
+pub fn observer_stage_main(args: &[String]) -> i32 {
+    match observer_stage_cli(args) {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("observer-stage: error: {e}");
             2
         }
     }

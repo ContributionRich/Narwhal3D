@@ -12,7 +12,7 @@
 # file is never edited).
 #
 # Environment: NARWHAL_OBSERVER_WORK (default /var/tmp/nw-document-observer) holds the
-# sdist and on-observe-pic build made by scripts/check_document_observer.py;
+# sdist and on-observe-pic build made by the Rust observer-gate binary;
 # NARWHAL_PYTHON_INCLUDE overrides the CPython 3.13 header directory.
 set -euo pipefail
 
@@ -53,7 +53,7 @@ ARCHIVE="$WORK/rhino3dm-8.35.0.tar.gz"
 TREE="$WORK/rhino3dm-8.35.0"
 PIC="$WORK/on-observe-pic"
 [[ -f "$ARCHIVE" && -d "$TREE" && -f "$PIC/libopennurbsStatic.a" ]] || {
-    echo "pinned rhino3dm sdist/PIC openNURBS missing under $WORK; run scripts/check_document_observer.py first" >&2; exit 1; }
+    echo "pinned rhino3dm sdist/PIC openNURBS missing under $WORK; run observer-gate first" >&2; exit 1; }
 [[ "$(sha256sum "$ARCHIVE" | cut -d' ' -f1)" == "$SDIST_SHA256" ]] || { echo "rhino3dm sdist hash mismatch" >&2; exit 1; }
 # Every upstream header we include must match the pinned sdist byte-for-byte.
 mismatch="$(tar -xzf "$ARCHIVE" --to-command='

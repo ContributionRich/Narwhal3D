@@ -254,7 +254,7 @@ Windows keeps `NWOBS01` and its 16 MiB per-archive / 128 MiB batch caps until it
 qualified, and the opt-in document mirror selects `NWOBS01` because it consumes those
 witnesses. `NARWHAL_COMPACT_OBSERVER=0/1` is an explicit override. Without a source-qualified
 compact proof the Linux default refuses loudly; it never falls back to `NWOBS01`.
-`scripts/check_document_observer.py --stage-dev` regenerates that proof on every run (Rust
+`observer-gate --stage-dev` (`native/document_observer/tests`) regenerates that proof on every run (Rust
 final-byte oracle, size checker and the native >128 MiB SDK fixture). Equivalence was
 measured before the switch: both transports gave identical normalised witnesses on every
 row of the repository fixtures and hashed copies of real models, and a proxy-only

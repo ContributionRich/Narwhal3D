@@ -231,7 +231,13 @@ fn run() -> Result<i32> {
             .any(|s| s == "native/document_observer/tests/Cargo.toml")
     {
         let target = Path::new(following(&args, "--target-dir")?);
-        for binary in ["debug/qualify", "debug/lifetime_sdk_mutations"] {
+        for binary in [
+            "debug/qualify",
+            "debug/lifetime_sdk_mutations",
+            "debug/observer-gate",
+            "debug/observer-qualify",
+            "debug/observer-qualify-lifetime",
+        ] {
             let output = target.join(binary);
             fs::create_dir_all(output.parent().unwrap())?;
             copy_executable(&output)?;
