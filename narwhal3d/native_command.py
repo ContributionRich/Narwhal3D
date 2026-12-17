@@ -23,9 +23,10 @@ COMMAND_PLANE = 27
 COMMAND_BOOLEAN_UNION, COMMAND_BOOLEAN_DIFFERENCE, COMMAND_BOOLEAN_INTERSECTION = 20, 21, 22
 COMMAND_FILLET_EDGE, COMMAND_CHAMFER_EDGE = 24, 25
 COMMAND_EXTRUDE_CRV = 18
-# Command 23 and effect 25 are reserved for Loft: native/command_core/README.md.
+COMMAND_LOFT = 23
 INPUT_ENTER, INPUT_CANCEL, INPUT_TEXT, INPUT_POINT, INPUT_TEXT_CURSOR = 1, 2, 3, 4, 6
 INPUT_CURVE_POINT = 7  # point on a curve + a vector: Rectangle's tangent, ExtrudeCrv's plane normal
+INPUT_UNKNOWN_NAMES = 8  # Loft: unknown typed document names
 PROMPT, EFFECT, DONE, CANCELLED, FAILED = 1, 2, 3, 4, 5
 EFFECT_CREATE_POINT, EFFECT_DELETE_OBJECTS = 1, 2
 EFFECT_HIDE_OBJECTS, EFFECT_LOCK_OBJECTS, EFFECT_SHOW_HIDDEN, EFFECT_UNLOCK_LOCKED = 3, 4, 5, 6
@@ -47,6 +48,8 @@ BevelState = collections.namedtuple(
     "chain_open continuity direction next_size angle_tolerance gap_tolerance edges")
 EFFECT_EXTRUDE_CRV = 19
 EXTRUDE_BOTH_SIDES, EXTRUDE_SOLID, EXTRUDE_DELETE_INPUT, EXTRUDE_SPLIT_AT_TANGENTS, EXTRUDE_TO_BOUNDARY = 1, 2, 4, 8, 16
+EFFECT_CREATE_LOFT = 25
+LOFT_STYLES = ("Normal", "Loose", "Tight", "Straight", "Uniform")
 POLYGON_FLAG_INSCRIBED, POLYGON_FLAG_EDGE, POLYGON_FLAG_STAR, POLYGON_FLAG_FLIP = 1, 2, 4, 8
 LINE_MODE_PLAIN, LINE_MODE_VERTICAL, LINE_MODE_ANGLED, LINE_MODE_FOUR_POINT, LINE_MODE_BISECTOR = 0, 1, 2, 3, 4
 LINE_FLAG_BOTH_SIDES, LINE_FLAG_HAS_AXIS = 1, 2
@@ -153,6 +156,17 @@ class _BevelState(ctypes.Structure):
         (n, ctypes.c_double) for n in ("next_size", "angle_tolerance", "gap_tolerance")] + [
         ("edges", ctypes.POINTER(ctypes.c_double * 3)), ("edges_capacity", ctypes.c_size_t)]
 
+class _LoftState(ctypes.Structure):
+    _fields_ = [("version", ctypes.c_uint32), ("size", ctypes.c_uint32),
+                ("step", ctypes.c_uint32), ("pending_option", ctypes.c_uint32),
+                ("flags", ctypes.c_uint32), ("style", ctypes.c_uint32),
+                ("name_count", ctypes.c_uint32), ("reserved", ctypes.c_uint32),
+                ("start", ctypes.c_double * 3),
+                ("names", _Bytes), ("names_capacity", ctypes.c_size_t), ("names_len", ctypes.c_size_t)]
+
+
+LoftState = collections.namedtuple("LoftState", "step pending_option style closed point start names")
+
 
 class _Claim(ctypes.Structure):
     _fields_ = [("version", ctypes.c_uint32), ("size", ctypes.c_uint32),
@@ -248,7 +262,8 @@ def _lib():
             lib.nc_session_preview_points.restype = ctypes.c_int32
             lib.nc_session_rectangle_state.argtypes = [_Session, ctypes.POINTER(_RectangleState)]
             lib.nc_session_rectangle_state.restype = ctypes.c_int32
-            for name, record in (("nc_session_extrude_state", _ExtrudeState), ("nc_session_claim", _Claim)):
+            for name, record in (("nc_session_extrude_state", _ExtrudeState),
+                                 ("nc_session_loft_state", _LoftState), ("nc_session_claim", _Claim)):
                 fn = getattr(lib, name)
                 fn.argtypes, fn.restype = [_Session, ctypes.POINTER(record)], ctypes.c_int32
             lib.nc_session_destroy.argtypes = [_Session]
@@ -502,6 +517,25 @@ class Session:
             record.direction_index, record.base_index, record.default_distance,
             tuple(text.split("\0")) if record.name_count else (),
             tuple(tuple(points[i]) for i in range(record.point_count)))
+
+    def loft_state(self):
+        """Read-only Loft session state for the host's prompt, options and picks (#230)."""
+        size = 256
+        for _attempt in range(2):
+            names = (ctypes.c_uint8 * size)()
+            record = _LoftState(version=ABI, size=ctypes.sizeof(_LoftState),
+                                names=ctypes.cast(names, _Bytes), names_capacity=size)
+            status = _lib().nc_session_loft_state(self._handle, ctypes.byref(record))
+            if status != CAPACITY:
+                break
+            size = record.names_len
+        if status:
+            raise CommandError(f"nc_session_loft_state failed ({status})")
+        text = bytes(names[:record.names_len]).decode("utf-8")
+        return LoftState(record.step, record.pending_option, LOFT_STYLES[record.style],
+                         bool(record.flags & 1), bool(record.flags & 2),
+                         tuple(record.start) if record.flags & 4 else None,
+                         tuple(text.split("\0")) if record.name_count else ())
 
     def close(self):
         self._finalizer()

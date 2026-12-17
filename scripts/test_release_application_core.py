@@ -42,6 +42,7 @@ COMMAND_EXPORTS = ("nc_abi_version", "nc_session_count", "nc_session_create",
                    "nc_session_polygon_state", "nc_session_line_state", "nc_session_bevel_state", "nc_session_set_cylinder_sticky",
                    "nc_session_preview_points",
                    "nc_session_rectangle_state", "nc_session_extrude_state",
+                   "nc_session_loft_state",
                    # Command catalog (#204): exports 10-14.
                    "nc_catalog_configure", "nc_catalog_count", "nc_catalog_entry",
                    "nc_catalog_resolve", "nc_catalog_alias",

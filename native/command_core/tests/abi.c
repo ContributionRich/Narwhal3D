@@ -27,6 +27,7 @@ _Static_assert(sizeof(NcSelectionRequest) == 168, "selection request");
 _Static_assert(sizeof(NcPolygonState) == 80, "polygon state");
 _Static_assert(sizeof(NcBevelState) == 80, "bevel state");
 _Static_assert(sizeof(NcExtrudeState) == 96, "extrude state");
+_Static_assert(sizeof(NcLoftState) == 80, "loft state");
 _Static_assert(sizeof(NcModePlanRequest) == 88, "mode plan request");
 
 static char prompt[256], message[128]; /* Circle's prompt is 167 bytes */
@@ -614,6 +615,33 @@ int main(void) {
     CHECK(nc_session_extrude_state(created.session, &estate) == NC_OK);
     CHECK(estate.flags == NC_EXTRUDE_SOLID && estate.step_count == 2 && estate.direction_index == 0);
     CHECK(estate.name_count == 1 && estate.names_len == 4 && estate.point_count == 0);
+    CHECK(nc_session_destroy(created.session) == NC_OK);
+    CHECK(nc_session_count() == 0);
+
+    /* Loft (#230): a typed name the host does not find is refused and the prompt stays open. */
+    NcSessionConfig lofting = {NC_ABI_VERSION, sizeof lofting, NC_COMMAND_LOFT, 0, 9, NULL};
+    r = reply();
+    created = nc_session_create(&lofting, &r);
+    CHECK(created.status == NC_OK && r.transition == NC_TRANSITION_PROMPT);
+    memset(&input, 0, sizeof input);
+    input.version = NC_ABI_VERSION;
+    input.size = sizeof input;
+    input.request = 1;
+    input.document_revision = 9;
+    input.kind = NC_INPUT_TEXT;
+    input.text = (const uint8_t *)"Gone";
+    input.text_len = 4;
+    r = reply();
+    CHECK(nc_session_feed(created.session, &input, &r) == NC_OK);
+    NcLoftState lstate;
+    memset(&lstate, 0, sizeof lstate);
+    lstate.version = NC_ABI_VERSION;
+    lstate.size = sizeof lstate;
+    lstate.names = (uint8_t *)names;
+    lstate.names_capacity = sizeof names;
+    CHECK(nc_session_loft_state(created.session, &lstate) == NC_OK);
+    CHECK(lstate.step == 0 && lstate.flags == 0 && lstate.style == 0);
+    CHECK(lstate.name_count == 1 && lstate.names_len == 4 && memcmp(names, "Gone", 4) == 0);
     CHECK(nc_session_destroy(created.session) == NC_OK);
     CHECK(nc_session_count() == 0);
 

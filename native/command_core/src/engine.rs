@@ -49,6 +49,7 @@ pub enum CommandId {
     FilletEdge = 24,
     ChamferEdge = 25,
     ExtrudeCrv = 18,
+    Loft = 23,
     Polygon = 19,
     BooleanUnion = 20,
     BooleanDifference = 21,
@@ -81,6 +82,7 @@ impl CommandId {
             24 => Some(Self::FilletEdge),
             25 => Some(Self::ChamferEdge),
             18 => Some(Self::ExtrudeCrv),
+            23 => Some(Self::Loft),
             19 => Some(Self::Polygon),
             20 => Some(Self::BooleanUnion),
             21 => Some(Self::BooleanDifference),
@@ -197,6 +199,7 @@ impl CommandId {
             })
         };
         static EXTRUDE_CRV: OnceLock<Arc<Descriptor>> = OnceLock::new();
+        static LOFT: OnceLock<Arc<Descriptor>> = OnceLock::new();
         static BOOLEAN_UNION: OnceLock<Arc<Descriptor>> = OnceLock::new();
         static BOOLEAN_DIFFERENCE: OnceLock<Arc<Descriptor>> = OnceLock::new();
         static BOOLEAN_INTERSECTION: OnceLock<Arc<Descriptor>> = OnceLock::new();
@@ -502,6 +505,45 @@ impl CommandId {
                         ],
                         preselect_names: 1,
                         cancel_on_empty_set: false,
+                        silent_empty_cancel: false,
+                        mode_switches: Vec::new(),
+                        step_options: Vec::new(),
+                    })
+                })
+                .clone(),
+            // MEASURED: commands.py LoftCmd (one OBJECTS_MULTI step, preselect 1,
+            // cancel_on_empty_set; Style ENUM, Closed TOGGLE, Point MODE).
+            Self::Loft => LOFT
+                .get_or_init(|| {
+                    Arc::new(Descriptor {
+                        name: "Loft".into(),
+                        steps: vec![("Select curves to loft:".into(), StepKind::ObjectsMulti)],
+                        variable_points: false,
+                        options: vec![
+                            OptionSpec {
+                                name: "Style".into(),
+                                kind: OptionKind::Enum(vec![
+                                    "Normal".into(),
+                                    "Loose".into(),
+                                    "Tight".into(),
+                                    "Straight".into(),
+                                    "Uniform".into(),
+                                ]),
+                                default: Some(Value::Text("Normal".into())),
+                            },
+                            OptionSpec {
+                                name: "Closed".into(),
+                                kind: OptionKind::Toggle,
+                                default: Some(Value::Bool(false)),
+                            },
+                            OptionSpec {
+                                name: "Point".into(),
+                                kind: OptionKind::Mode,
+                                default: None,
+                            },
+                        ],
+                        preselect_names: 1,
+                        cancel_on_empty_set: true,
                         silent_empty_cancel: false,
                         mode_switches: Vec::new(),
                         step_options: Vec::new(),
@@ -815,10 +857,10 @@ pub enum Transition {
 /// NOT implemented: `CommandId::from_raw` refuses each one, so `nc_session_create` answers
 /// `NC_UNSUPPORTED`. A PR that implements a family adds the variant with exactly this value and
 /// moves its row out of these tables; the numbering is written down in the crate README.
-pub const RESERVED_COMMAND_IDS: &[(u32, &str)] = &[(23, "Loft")];
+pub const RESERVED_COMMAND_IDS: &[(u32, &str)] = &[];
 
 /// Effect kinds reserved alongside [`RESERVED_COMMAND_IDS`]; no session emits one yet.
-pub const RESERVED_EFFECT_KINDS: &[(u32, &str)] = &[(25, "CreateLoft")];
+pub const RESERVED_EFFECT_KINDS: &[(u32, &str)] = &[];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u32)]
@@ -861,6 +903,10 @@ pub enum EffectKind {
     /// Exact curve extrusion (#229): operand curve names via `nc_session_effect_names`;
     /// `nc_session_effect_points` gives `[[distance_or_0, flags, 0], cplane_z, picked_pt]`.
     ExtrudeCrv = 19,
+    /// One exact lofted NURBS surface (#230): `nc_session_effect_names` gives the curve
+    /// names in pick order; `nc_session_effect_points` gives `[style, closed, point_flags]`
+    /// followed by the optional start and end taper points.
+    CreateLoft = 25,
     /// Rigid scaling in place (#226): `nc_session_effect_points` gives the scale matrix's four
     /// columns; each object translates by the image of its bounding-box centre. APPLIED(count).
     RigidTransformObjects = 13,
@@ -932,6 +978,66 @@ impl BevelEffect {
     }
 }
 
+/// What a Loft host reads instead of the prompt or message text (#230).
+#[derive(Clone, Debug, PartialEq)]
+pub struct LoftSnapshot {
+    /// 0 the curves, 1 the start point, 2 the end point.
+    pub step: u32,
+    pub pending_option: Option<usize>,
+    pub style: LoftStyle,
+    pub closed: bool,
+    /// A taper point is set or being asked.
+    pub point: bool,
+    pub start: Option<[f64; 3]>,
+    /// The names typed so far for the curve set.
+    pub names: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LoftStyle {
+    Normal = 0,
+    Loose = 1,
+    Tight = 2,
+    Straight = 3,
+    Uniform = 4,
+}
+
+impl LoftStyle {
+    pub fn from_name(name: &str) -> Self {
+        match name {
+            "Loose" => Self::Loose,
+            "Tight" => Self::Tight,
+            "Straight" => Self::Straight,
+            "Uniform" => Self::Uniform,
+            _ => Self::Normal,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Normal => "Normal",
+            Self::Loose => "Loose",
+            Self::Tight => "Tight",
+            Self::Straight => "Straight",
+            Self::Uniform => "Uniform",
+        }
+    }
+
+    pub fn code(self) -> f64 {
+        (self as u32) as f64
+    }
+}
+
+pub fn loft_meta(
+    style: LoftStyle,
+    closed: bool,
+    start_point: Option<[f64; 3]>,
+    end_point: Option<[f64; 3]>,
+) -> [f64; 3] {
+    let flags = u32::from(start_point.is_some()) | (u32::from(end_point.is_some()) << 1);
+    [style.code(), if closed { 1.0 } else { 0.0 }, flags as f64]
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Payload {
     CreatePoint([f64; 3]),
@@ -998,6 +1104,14 @@ pub enum Payload {
     ChamferEdges(BevelEffect),
     /// One exact extrusion: names, distance, flags and direction (#229).
     ExtrudeCrv(extrude::ExtrudeRequest),
+    /// Curve names in pick order, validated style, closed flag, and optional taper points.
+    CreateLoft {
+        names: Vec<String>,
+        style: LoftStyle,
+        closed: bool,
+        start_point: Option<[f64; 3]>,
+        end_point: Option<[f64; 3]>,
+    },
     /// Four ordered world corners and optional Rounded corner radius.
     CreateRectangle([[f64; 3]; 4], Option<f64>),
     /// Four ordered world corners of a planar surface's rectangular boundary (#713).
@@ -1034,6 +1148,7 @@ impl Effect {
             Payload::FilletEdges(_) => EffectKind::FilletEdges,
             Payload::ChamferEdges(_) => EffectKind::ChamferEdges,
             Payload::ExtrudeCrv(_) => EffectKind::ExtrudeCrv,
+            Payload::CreateLoft { .. } => EffectKind::CreateLoft,
             Payload::RigidTransformObjects(..) => EffectKind::RigidTransformObjects,
             Payload::CopyRigidTransformed(..) => EffectKind::CopyRigidTransformed,
             Payload::CreatePolygon { .. } => EffectKind::CreatePolygon,
@@ -1206,6 +1321,12 @@ struct BevelState {
     edges: Vec<(u64, f64, f64)>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LoftPointRole {
+    Start,
+    End,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Session {
     command: Option<CommandId>,
@@ -1234,6 +1355,10 @@ pub struct Session {
     frame: [[f64; 3]; 2],
     /// FilletEdge/ChamferEdge two-phase edge selection & handle radius state (#232).
     bevel: Option<BevelState>,
+    /// Loft: optional start/end taper points and which point prompt is active (#230).
+    loft_start: Option<[f64; 3]>,
+    loft_end: Option<[f64; 3]>,
+    loft_picking: Option<LoftPointRole>,
     /// Circle (#220): mode, size-mode and Vertical state.
     circle: CircleState,
     /// The active CPlane at the latest input (used by `Polygon` for planar projection).
@@ -1380,6 +1505,9 @@ impl Session {
             arc_flow: crate::arc::ArcFlow::Center,
             ellipse_mode: ellipse::Mode::Default,
             bevel,
+            loft_start: None,
+            loft_end: None,
+            loft_picking: None,
             rectangle: match command {
                 Some(CommandId::Rectangle) => Some(RectangleState::new()),
                 Some(CommandId::Plane) => {
@@ -1448,6 +1576,70 @@ impl Session {
             return Err(Error::Unsupported);
         };
         Ok(rect.snapshot())
+    }
+
+    /// Read-only Loft session state for the host's prompt, options and picks (#230).
+    pub fn loft_state(&self) -> Result<LoftSnapshot, Error> {
+        if self.state == State::Finished {
+            return Err(Error::Closed);
+        }
+        if self.command != Some(CommandId::Loft) {
+            return Err(Error::Unsupported);
+        }
+        let Payload::CreateLoft { style, closed, .. } = self.loft_options(Vec::new()) else {
+            unreachable!("loft_options builds CreateLoft")
+        };
+        Ok(LoftSnapshot {
+            step: match self.loft_picking {
+                None => 0,
+                Some(LoftPointRole::Start) => 1,
+                Some(LoftPointRole::End) => 2,
+            },
+            pending_option: self.protocol.pending_option(),
+            style,
+            closed,
+            point: self.loft_point_active(),
+            start: self.loft_start,
+            names: self.protocol.pending_multi().to_vec(),
+        })
+    }
+
+    /// The host's answer that typed operand names are not in the document (BH-0003): they are
+    /// refused by name, the typed set is dropped and the prompt stays open. Only Loft's curve
+    /// step asks for it; every name must be one the session holds.
+    pub fn refuse_names(
+        &self,
+        request: u64,
+        revision: u64,
+        missing: &[String],
+    ) -> Result<(Self, Reply), Error> {
+        self.admit(request, revision)?;
+        let held = self.protocol.pending_multi();
+        if self.command != Some(CommandId::Loft)
+            || self.loft_picking.is_some()
+            || self.protocol.has_pending_option()
+            || missing.is_empty()
+            || !missing.iter().all(|name| held.contains(name))
+        {
+            return Err(Error::Malformed);
+        }
+        let mut next = Self {
+            last_request: request,
+            revision,
+            ..self.clone()
+        };
+        next.protocol.clear_pending_multi();
+        let listed: Vec<_> = missing.iter().map(|name| text::repr(name)).collect();
+        let step = Step {
+            message: Some(format!(
+                "Loft: no object{} named {}",
+                if missing.len() == 1 { "" } else { "s" },
+                listed.join(", ")
+            )),
+            next: Next::Continue,
+            clear_selection: false,
+        };
+        Ok(next.after(request, step))
     }
 
     /// Snapshot of live `Line` session state for host preview/axis-constraint glue (#219).
@@ -1844,6 +2036,7 @@ impl Session {
                             }
                         }
                     }
+                    Some(CommandId::Loft) => self.loft(),
                     None => Payload::Execute(self.protocol.args.clone()),
                 };
                 let effect = Effect {
@@ -1924,6 +2117,13 @@ impl Session {
         }
         if self.command == Some(CommandId::Ellipse) {
             return ellipse::step_prompt(self.ellipse_mode, self.protocol.step_index);
+        }
+        if self.command == Some(CommandId::Loft) {
+            return match self.loft_picking {
+                Some(LoftPointRole::Start) => Some("Start point for loft:"),
+                Some(LoftPointRole::End) => Some("End point for loft:"),
+                None => None,
+            };
         }
         (self.command == Some(CommandId::Line)
             && self.line_mode.is_none()
@@ -2799,6 +2999,217 @@ impl Session {
             return Err(Error::Closed);
         }
         Ok(self.extrude.snapshot(&self.protocol))
+    }
+
+    /// MEASURED `LoftCmd`: builds the typed `CreateLoft` effect carrying the collected
+    /// curve names in pick order and the validated Style, Closed, and Point options.
+    fn loft(&self) -> Payload {
+        self.loft_options(self.object_set())
+    }
+
+    fn loft_options(&self, names: Vec<String>) -> Payload {
+        let style = match self.protocol.option_value("Style") {
+            Some(Value::Text(name)) => LoftStyle::from_name(name),
+            _ => LoftStyle::Normal,
+        };
+        Payload::CreateLoft {
+            names,
+            style,
+            closed: self.loft_closed(),
+            start_point: self.loft_start,
+            end_point: self.loft_end,
+        }
+    }
+
+    fn loft_point_active(&self) -> bool {
+        self.loft_start.is_some() || self.loft_end.is_some() || self.loft_picking.is_some()
+    }
+
+    fn loft_closed(&self) -> bool {
+        matches!(
+            self.protocol.option_value("Closed"),
+            Some(Value::Bool(true))
+        )
+    }
+
+    /// MEASURED `LoftCmd` (`on_option_set`, `on_mode`, `_feed`): enforces Closed/Point
+    /// mutual exclusion, start/end taper point prompts, and all-point refusal.
+    fn loft_feed(&mut self, input: Input, ctx: &Context) -> Result<Step, Error> {
+        if input == Input::Cancel {
+            return Ok(Step {
+                message: Some("Loft cancelled".into()),
+                next: Next::Finish,
+                clear_selection: false,
+            });
+        }
+        if let Some(role) = self.loft_picking {
+            if !self.protocol.has_pending_option() {
+                return match input {
+                    Input::Text(t) | Input::TextWithCursor(t, _) => {
+                        let raw = crate::protocol::strip(t);
+                        if !raw.is_empty() && self.protocol.matches_option(t, ctx) {
+                            if self.protocol.peek_mode(t, ctx) == Some("Point") {
+                                return Ok(Step {
+                                    message: Some(
+                                        "Loft: pick the taper point or press Enter to cancel"
+                                            .into(),
+                                    ),
+                                    next: Next::Continue,
+                                    clear_selection: false,
+                                });
+                            }
+                            let step = self.protocol.feed_text(t, ctx);
+                            if self.loft_closed() {
+                                self.protocol.set_option_value("Closed", Value::Bool(false));
+                                return Ok(Step {
+                                    message: Some(
+                                        "Loft: Closed and Point cannot be used together".into(),
+                                    ),
+                                    next: Next::Continue,
+                                    clear_selection: false,
+                                });
+                            }
+                            return Ok(step);
+                        }
+                        if raw.is_empty() {
+                            return Ok(Step {
+                                message: Some("Loft cancelled".into()),
+                                next: Next::Finish,
+                                clear_selection: false,
+                            });
+                        }
+                        match text::parse_point(raw, &ctx.cplane, self.loft_start, ctx.model_unit) {
+                            Ok(pt) => Ok(self.loft_apply_point(role, pt)),
+                            Err(e) => Ok(Step {
+                                message: Some(e),
+                                next: Next::Continue,
+                                clear_selection: false,
+                            }),
+                        }
+                    }
+                    Input::Enter | Input::Cancel => Ok(Step {
+                        message: Some("Loft cancelled".into()),
+                        next: Next::Finish,
+                        clear_selection: false,
+                    }),
+                    Input::Point(pt) => Ok(self.loft_apply_point(role, pt)),
+                    // Refused before dispatch: only Rectangle AroundCurve takes a curve point.
+                    Input::CurvePoint(..) => Err(Error::Malformed),
+                };
+            }
+        }
+        if !self.protocol.has_pending_option() {
+            if let Input::Text(t) = input {
+                if self.protocol.peek_mode(t, ctx) == Some("Point") {
+                    if self.loft_closed() {
+                        return Ok(Step {
+                            message: Some("Loft: Closed and Point cannot be used together".into()),
+                            next: Next::Continue,
+                            clear_selection: false,
+                        });
+                    }
+                    let mut clear = false;
+                    if self.protocol.pending_multi().is_empty() && !ctx.selection.is_empty() {
+                        self.protocol.extend_pending_multi(ctx.selection);
+                        clear = true;
+                    }
+                    if self.protocol.pending_multi().is_empty() {
+                        if self.loft_start.is_some() {
+                            return Ok(Step {
+                                message: Some(
+                                    "Loft: select at least one curve before picking the end point"
+                                        .into(),
+                                ),
+                                next: Next::Continue,
+                                clear_selection: false,
+                            });
+                        }
+                        self.loft_picking = Some(LoftPointRole::Start);
+                        return Ok(Step {
+                            message: None,
+                            next: Next::Continue,
+                            clear_selection: false,
+                        });
+                    }
+                    if self.loft_end.is_some() {
+                        return Ok(Step {
+                            message: Some("Loft: an end point has already been picked".into()),
+                            next: Next::Continue,
+                            clear_selection: false,
+                        });
+                    }
+                    self.loft_picking = Some(LoftPointRole::End);
+                    return Ok(Step {
+                        message: None,
+                        next: Next::Continue,
+                        clear_selection: clear,
+                    });
+                }
+            }
+            let blank = matches!(input, Input::Enter)
+                || matches!(input, Input::Text(t) if crate::protocol::strip(t).is_empty());
+            if self.loft_start.is_some()
+                && blank
+                && self.protocol.pending_multi().is_empty()
+                && ctx.selection.is_empty()
+            {
+                return Ok(Step {
+                    message: Some(
+                        "Loft: select at least one curve (all-point loft is invalid)".into(),
+                    ),
+                    next: Next::Finish,
+                    clear_selection: false,
+                });
+            }
+        }
+        let step = match input {
+            Input::Enter => self.protocol.feed_text("", ctx),
+            Input::Text(t) | Input::TextWithCursor(t, _) => self.protocol.feed_text(t, ctx),
+            Input::Point(p) => self.protocol.feed_point(p).ok_or(Error::Unsupported)?,
+            Input::CurvePoint(..) => return Err(Error::Malformed),
+            Input::Cancel => Step {
+                message: Some("Loft cancelled".into()),
+                next: Next::Finish,
+                clear_selection: false,
+            },
+        };
+        if self.loft_point_active() && self.loft_closed() {
+            self.protocol.set_option_value("Closed", Value::Bool(false));
+            return Ok(Step {
+                message: Some("Loft: Closed and Point cannot be used together".into()),
+                next: Next::Continue,
+                clear_selection: false,
+            });
+        }
+        Ok(step)
+    }
+
+    fn loft_apply_point(&mut self, role: LoftPointRole, pt: [f64; 3]) -> Step {
+        self.loft_picking = None;
+        match role {
+            LoftPointRole::Start => {
+                self.loft_start = Some(pt);
+                Step {
+                    message: Some(format!(
+                        "Loft start point set ({}, {}, {}) -- select curves to loft",
+                        text::format_g(pt[0]),
+                        text::format_g(pt[1]),
+                        text::format_g(pt[2]),
+                    )),
+                    next: Next::Continue,
+                    clear_selection: false,
+                }
+            }
+            LoftPointRole::End => {
+                self.loft_end = Some(pt);
+                self.protocol.finish_pending_multi();
+                Step {
+                    message: None,
+                    next: Next::Execute,
+                    clear_selection: false,
+                }
+            }
+        }
     }
 
     /// The single OBJECTS_MULTI set a selection command collected.
@@ -3730,6 +4141,10 @@ impl Session {
             let step = next.copy_to(input, ctx);
             return Ok(next.after(request, step));
         }
+        if self.command == Some(CommandId::Loft) {
+            let step = next.loft_feed(input, ctx)?;
+            return Ok(next.after(request, step));
+        }
         if self.command == Some(CommandId::Arc) {
             if let Input::Text(t) = input {
                 if let Some(mode) = self.protocol.peek_mode(t, ctx) {
@@ -4058,6 +4473,7 @@ impl Session {
             } => names,
             Payload::FilletEdges(b) | Payload::ChamferEdges(b) => std::slice::from_ref(&b.owner_name),
             Payload::ExtrudeCrv(extrude::ExtrudeRequest { names, .. }) => names,
+            Payload::CreateLoft { names, .. } => names,
             _ => &[],
         })
     }
@@ -4153,6 +4569,22 @@ impl Session {
                 [request.distance, f64::from(request.flags), 0.0],
                 request.direction,
             ],
+            Payload::CreateLoft {
+                style,
+                closed,
+                start_point,
+                end_point,
+                ..
+            } => {
+                let mut out = vec![loft_meta(style, closed, start_point, end_point)];
+                if let Some(p) = start_point {
+                    out.push(p);
+                }
+                if let Some(p) = end_point {
+                    out.push(p);
+                }
+                out
+            }
             Payload::CreatePlanarSurface(corners) => corners.to_vec(),
             Payload::CreateRectangle(corners, radius) => {
                 let mut pts = corners.to_vec();
@@ -4215,6 +4647,7 @@ impl Session {
                 | EffectKind::CreateCylinder
                 | EffectKind::CreateArc
                 | EffectKind::CreateEllipse
+                | EffectKind::CreateLoft
                 | EffectKind::CreateRectangle
                 | EffectKind::CreatePlanarSurface
         );
@@ -4434,6 +4867,28 @@ impl Session {
                             text::format_g(la),
                             text::format_g(lb)
                         )
+                    }
+                    Payload::CreateLoft {
+                        names,
+                        style,
+                        closed,
+                        start_point,
+                        end_point,
+                    } => {
+                        // MEASURED `LoftCmd.execute`: f"Created {display_name} ({', '.join(tags)})".
+                        let mut tags = vec![style.as_str().to_owned()];
+                        if *closed {
+                            tags.push("Closed".into());
+                        }
+                        let count = names.len();
+                        tags.push(format!(
+                            "{count} curve{}",
+                            if count == 1 { "" } else { "s" }
+                        ));
+                        if start_point.is_some() || end_point.is_some() {
+                            tags.push("Point".into());
+                        }
+                        format!("Created {text} ({})", tags.join(", "))
                     }
                     Payload::CreatePlanarSurface(c) => {
                         // MEASURED `PlaneCmd.execute`: f"Created {name} (planar surface,

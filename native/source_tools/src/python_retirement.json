@@ -6410,6 +6410,42 @@
       "note": "ExtrudeCrvTapered and ExtrudeSrf have no native command yet. They keep the Python Direction/SetBasePoint/ToBoundary steps, now one copy (_ExtrudeStepsMixin) instead of two, and ExtrudeCrvTapered has its own 2053-byte execute. The bytes are the source of the eight deleted ExtrudeCmd methods, measured before deletion."
     },
     {
+      "id": "loft-command-policy",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "LoftCmd.on_option_set",
+        "LoftCmd._capture_selected_curves_for_point",
+        "LoftCmd.on_mode",
+        "LoftCmd.execute"
+      ],
+      "bytes": 3766,
+      "native_adapter": "narwhal3d/native_command.py",
+      "native_replacement": "native/command_core/src/engine.rs Session loft_feed / loft_state / refuse_names (CommandId::Loft, nc_session_loft_state)",
+      "status": "retired",
+      "reachable": "none: every Loft input runs in the native session; Python resolves the named curves, builds the claimed effect with bridge.loft_brep and publishes it",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/sessions.rs",
+          "spike/test_loft_closed_point.py",
+          "spike/test_curve_consumer_inputs.py"
+        ],
+        "mutants": [
+          "native/command_core/src/engine.rs typed set kept after a refusal: native/command_core/tests/sessions.rs RED, restored GREEN",
+          "native/command_core/src/engine.rs a name never typed is accepted as missing: native/command_core/tests/sessions.rs RED, restored GREEN",
+          "native/command_core/src/engine.rs the end-point step reported as the start: native/command_core/tests/sessions.rs RED, restored GREEN",
+          "native/command_core/src/lib.rs Closed missing from the state record: native/command_core/tests/sessions.rs RED, restored GREEN",
+          "narwhal3d/commands.py Loft effect not claimed: test_loft_closed_point.py RED, restored GREEN",
+          "narwhal3d/commands.py Closed not passed to the kernel: test_loft_closed_point.py RED, restored GREEN",
+          "narwhal3d/commands.py taper points swapped: test_loft_closed_point.py RED, restored GREEN",
+          "narwhal3d/commands.py unknown typed names not refused at the prompt: test_loft_closed_point.py RED, restored GREEN",
+          "narwhal3d/commands.py selected component dropped beside a typed name: test_loft_closed_point.py RED, restored GREEN",
+          "narwhal3d/commands.py preselected Loft outside the Undo record: test_loft_closed_point.py RED, restored GREEN"
+        ]
+      },
+      "issue": 230,
+      "note": "The bytes are the source of the deleted LoftCmd methods at a5e7e112. The exact surface construction and its recipe stay in bridge.loft_brep, as issue #230 asks."
+    },
+    {
       "id": "document-admission-receipts",
       "python_file": "narwhal3d/document_admission.py",
       "symbols": [

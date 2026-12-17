@@ -3994,6 +3994,446 @@ fn extrude_crv_refusals_stay_at_the_base_revision_and_state_is_validated() {
     nc_session_destroy(s);
 }
 
+fn loft(revision: u64) -> SessionHandle {
+    let (s, first) = create_command(23, revision, ptr::null());
+    assert_eq!(first.transition, 1);
+    assert_eq!(
+        first.prompt,
+        "Select curves to loft ( Style=Normal  Closed=No  Point ):"
+    );
+    s
+}
+
+#[test]
+fn loft_preselection_emits_create_loft_and_formats_applied_message() {
+    let names = refs(&["r1", "r2", "r3"]);
+    let ctx = top(&names);
+    let (s, first) = create_command(23, 10, &ctx);
+    assert_eq!(first.transition, 2);
+    assert_eq!(first.effect_kind, 25);
+    assert_eq!(first.effect_revision, 10);
+    assert_eq!(first.point, [0.0, 0.0, 0.0]);
+    assert_eq!(
+        effect_names(s, first.request, first.effect).unwrap(),
+        vec!["r1", "r2", "r3"]
+    );
+    assert_eq!(
+        effect_points(s, first.request, first.effect).unwrap(),
+        vec![[0.0, 0.0, 0.0]]
+    );
+
+    let claimed = claim(s, first.request, first.effect, 10).unwrap();
+    assert_eq!(claimed.effect_kind, 25);
+    assert_eq!(claimed.effect_revision, 10);
+    assert_eq!(claimed.point, [0.0, 0.0, 0.0]);
+    assert_eq!(
+        claim(s, first.request, first.effect, 10).err(),
+        Some(DUPLICATE)
+    );
+
+    // APPLIED must advance revision and carry a non-empty display name.
+    assert_eq!(
+        resolve(
+            s,
+            &outcome(first.request, first.effect, 10, OUTCOME_APPLIED, "Loft 1")
+        )
+        .err(),
+        Some(MALFORMED)
+    );
+    assert_eq!(
+        resolve(
+            s,
+            &outcome(first.request, first.effect, 11, OUTCOME_APPLIED, "")
+        )
+        .err(),
+        Some(MALFORMED)
+    );
+    let done = resolve(
+        s,
+        &outcome(first.request, first.effect, 11, OUTCOME_APPLIED, "Loft 1"),
+    )
+    .unwrap();
+    assert_eq!(done.transition, 3);
+    assert_eq!(done.revision, 11);
+    assert_eq!(done.message, "Created Loft 1 (Normal, 3 curves)");
+    nc_session_destroy(s);
+}
+
+#[test]
+fn loft_typed_curves_style_and_closed_options() {
+    let s = loft(5);
+    let r = feed(s, &text(1, 5, "Style")).unwrap();
+    assert_eq!(r.transition, 1);
+    assert_eq!(
+        r.prompt,
+        "Style ( Normal  Loose  Tight  Straight  Uniform ):"
+    );
+    let r = feed(s, &text(2, 5, "Loose")).unwrap();
+    assert_eq!(r.message, "Style=Loose");
+    let r = feed(s, &text(3, 5, "Style=Bogus")).unwrap();
+    assert!(r.message.contains("Style must be one of"), "{}", r.message);
+    let r = feed(s, &text(4, 5, "s=u")).unwrap();
+    assert_eq!(r.message, "Style=Uniform");
+    let r = feed(s, &text(5, 5, "Style=Tight")).unwrap();
+    assert_eq!(r.message, "Style=Tight");
+    let r = feed(s, &text(6, 5, "Style=Straight")).unwrap();
+    assert_eq!(r.message, "Style=Straight");
+    let r = feed(s, &text(7, 5, "Closed")).unwrap();
+    assert_eq!(r.message, "Closed=Yes");
+    let r = feed(s, &text(8, 5, "Closed=No")).unwrap();
+    assert_eq!(r.message, "Closed=No");
+    let r = feed(s, &text(9, 5, "Closed=Yes")).unwrap();
+    assert_eq!(r.message, "Closed=Yes");
+
+    let r = feed(s, &text(10, 5, "c1")).unwrap();
+    assert_eq!(r.message, "c1 added (1 so far) -- press Enter when done");
+    let r = feed(s, &text(11, 5, "c2")).unwrap();
+    assert_eq!(r.message, "c2 added (2 so far) -- press Enter when done");
+    let r = feed(s, &text(12, 5, "c3")).unwrap();
+    assert_eq!(r.message, "c3 added (3 so far) -- press Enter when done");
+    let eff = feed(s, &input(13, 5, INPUT_ENTER)).unwrap();
+    assert_eq!(eff.transition, 2);
+    assert_eq!(eff.effect_kind, 25);
+    assert_eq!(eff.point, [3.0, 1.0, 0.0]);
+    assert_eq!(
+        effect_names(s, eff.request, eff.effect).unwrap(),
+        vec!["c1", "c2", "c3"]
+    );
+    assert_eq!(
+        effect_points(s, eff.request, eff.effect).unwrap(),
+        vec![[3.0, 1.0, 0.0]]
+    );
+    let done = resolve(
+        s,
+        &outcome(eff.request, eff.effect, 6, OUTCOME_APPLIED, "Loft 2"),
+    )
+    .unwrap();
+    assert_eq!(done.transition, 3);
+    assert_eq!(done.message, "Created Loft 2 (Straight, Closed, 3 curves)");
+    nc_session_destroy(s);
+}
+
+#[test]
+fn loft_point_taper_start_end_and_both_flows() {
+    // 1. Start point -> curve -> end point.
+    let s = loft(0);
+    let r = feed(s, &text(1, 0, "Point")).unwrap();
+    assert_eq!(r.transition, 1);
+    assert_eq!(
+        r.prompt,
+        "Start point for loft ( Style=Normal  Closed=No  Point ):"
+    );
+    let r = feed(s, &text(2, 0, "Point")).unwrap();
+    assert_eq!(
+        r.message,
+        "Loft: pick the taper point or press Enter to cancel"
+    );
+    let r = feed(s, &text(3, 0, "Closed=Yes")).unwrap();
+    assert_eq!(r.message, "Loft: Closed and Point cannot be used together");
+    assert!(r.prompt.contains("Closed=No"), "{}", r.prompt);
+    let r = feed(s, &text(4, 0, "0,0,-5")).unwrap();
+    assert_eq!(
+        r.message,
+        "Loft start point set (0, 0, -5) -- select curves to loft"
+    );
+    assert_eq!(
+        r.prompt,
+        "Select curves to loft ( Style=Normal  Closed=No  Point ):"
+    );
+    let r = feed(s, &text(5, 0, "Point")).unwrap();
+    assert_eq!(
+        r.message,
+        "Loft: select at least one curve before picking the end point"
+    );
+    let r = feed(s, &text(6, 0, "Closed=Yes")).unwrap();
+    assert_eq!(r.message, "Loft: Closed and Point cannot be used together");
+    assert!(r.prompt.contains("Closed=No"), "{}", r.prompt);
+    feed(s, &text(7, 0, "c1")).unwrap();
+    let r = feed(s, &text(8, 0, "Point")).unwrap();
+    assert_eq!(
+        r.prompt,
+        "End point for loft ( Style=Normal  Closed=No  Point ):"
+    );
+    let eff = feed(s, &text(9, 0, "0,0,5")).unwrap();
+    assert_eq!(eff.transition, 2);
+    assert_eq!(eff.effect_kind, 25);
+    assert_eq!(eff.point, [0.0, 0.0, 3.0]);
+    assert_eq!(
+        effect_names(s, eff.request, eff.effect).unwrap(),
+        vec!["c1"]
+    );
+    assert_eq!(
+        effect_points(s, eff.request, eff.effect).unwrap(),
+        vec![[0.0, 0.0, 3.0], [0.0, 0.0, -5.0], [0.0, 0.0, 5.0]]
+    );
+    let done = resolve(
+        s,
+        &outcome(eff.request, eff.effect, 1, OUTCOME_APPLIED, "Loft 3"),
+    )
+    .unwrap();
+    assert_eq!(done.message, "Created Loft 3 (Normal, 1 curve, Point)");
+    nc_session_destroy(s);
+
+    // 2. Start point -> curve -> Enter (start-point only).
+    let s = loft(0);
+    feed(s, &text(1, 0, "Point")).unwrap();
+    feed(s, &text(2, 0, "1,2,-3")).unwrap();
+    feed(s, &text(3, 0, "c1")).unwrap();
+    let eff = feed(s, &input(4, 0, INPUT_ENTER)).unwrap();
+    assert_eq!(eff.transition, 2);
+    assert_eq!(
+        effect_points(s, eff.request, eff.effect).unwrap(),
+        vec![[0.0, 0.0, 1.0], [1.0, 2.0, -3.0]]
+    );
+    nc_session_destroy(s);
+
+    // 3. Selection + Point -> viewport pick (end-point only).
+    let s = loft(0);
+    let sel = refs(&["c1", "c2"]);
+    let ctx = top(&sel);
+    let r = feed(s, &with_context(text(1, 0, "Point"), &ctx)).unwrap();
+    assert_eq!(
+        r.prompt,
+        "End point for loft ( Style=Normal  Closed=No  Point ):"
+    );
+    let eff = feed(s, &point(2, 0, [0.0, 0.0, 10.0])).unwrap();
+    assert_eq!(eff.transition, 2);
+    assert_eq!(
+        effect_names(s, eff.request, eff.effect).unwrap(),
+        vec!["c1", "c2"]
+    );
+    assert_eq!(
+        effect_points(s, eff.request, eff.effect).unwrap(),
+        vec![[0.0, 0.0, 2.0], [0.0, 0.0, 10.0]]
+    );
+    nc_session_destroy(s);
+}
+
+#[test]
+fn loft_refusals_cancellations_and_failed_kernel_atomicity() {
+    // Closed=Yes + Point refused.
+    let s = loft(0);
+    feed(s, &text(1, 0, "Closed=Yes")).unwrap();
+    let r = feed(s, &text(2, 0, "Point")).unwrap();
+    assert_eq!(r.transition, 1);
+    assert_eq!(r.message, "Loft: Closed and Point cannot be used together");
+    let cancel = feed(s, &input(3, 0, INPUT_CANCEL)).unwrap();
+    assert_eq!(cancel.transition, 4);
+    assert_eq!(cancel.message, "Loft cancelled");
+    nc_session_destroy(s);
+
+    // All-point loft with no curves refused.
+    let s = loft(0);
+    feed(s, &text(1, 0, "Point")).unwrap();
+    feed(s, &text(2, 0, "0,0,0")).unwrap();
+    let end = feed(s, &input(3, 0, INPUT_ENTER)).unwrap();
+    assert_eq!(end.transition, 4);
+    assert_eq!(
+        end.message,
+        "Loft: select at least one curve (all-point loft is invalid)"
+    );
+    nc_session_destroy(s);
+
+    // Empty Enter at curve prompt or while picking point cancels cleanly.
+    let s = loft(0);
+    let end = feed(s, &input(1, 0, INPUT_ENTER)).unwrap();
+    assert_eq!(
+        (end.transition, end.message.as_str()),
+        (4, "Loft cancelled")
+    );
+    nc_session_destroy(s);
+
+    let s = loft(0);
+    feed(s, &text(1, 0, "Point")).unwrap();
+    let end = feed(s, &input(2, 0, INPUT_ENTER)).unwrap();
+    assert_eq!(
+        (end.transition, end.message.as_str()),
+        (4, "Loft cancelled")
+    );
+    nc_session_destroy(s);
+
+    // FAILED kernel outcome must keep base revision; advancing revision on FAILED is MALFORMED.
+    let names = refs(&["c1", "c2"]);
+    let ctx = top(&names);
+    let (s, eff) = create_command(23, 7, &ctx);
+    assert_eq!(eff.transition, 2);
+    assert_eq!(
+        resolve(
+            s,
+            &outcome(
+                eff.request,
+                eff.effect,
+                8,
+                OUTCOME_FAILED,
+                "closed loft requires at least 3 curves"
+            )
+        )
+        .err(),
+        Some(MALFORMED)
+    );
+    let failed = resolve(
+        s,
+        &outcome(
+            eff.request,
+            eff.effect,
+            7,
+            OUTCOME_FAILED,
+            "closed loft requires at least 3 curves",
+        ),
+    )
+    .unwrap();
+    assert_eq!(failed.transition, 5);
+    assert_eq!(failed.revision, 7);
+    assert_eq!(
+        failed.message,
+        "Error: closed loft requires at least 3 curves"
+    );
+    nc_session_destroy(s);
+
+    // Destroying a session with a pending CREATE_LOFT abandons it cleanly.
+    let (s, eff) = create_command(23, 3, &ctx);
+    assert_eq!(eff.transition, 2);
+    assert_eq!(nc_session_destroy(s), OK);
+    assert_eq!(nc_session_destroy(s), STALE);
+}
+
+type LoftRow = (u32, u32, u32, u32, [f64; 3], String);
+
+/// `(step, pending option, flags, style, start, names)`, or the refusal status.
+fn loft_state(s: SessionHandle, capacity: usize) -> Result<LoftRow, i32> {
+    let mut names = vec![0xAAu8; capacity];
+    let mut rec = LoftStateRecord {
+        version: ABI_VERSION,
+        size: size_of::<LoftStateRecord>() as u32,
+        step: u32::MAX,
+        pending_option: u32::MAX,
+        flags: u32::MAX,
+        style: u32::MAX,
+        name_count: u32::MAX,
+        reserved: 0,
+        start: [f64::NAN; 3],
+        names: names.as_mut_ptr(),
+        names_capacity: capacity,
+        names_len: usize::MAX,
+    };
+    match unsafe { nc_session_loft_state(s, &mut rec) } {
+        OK => {
+            names.truncate(rec.names_len);
+            Ok((
+                rec.step,
+                rec.pending_option,
+                rec.flags,
+                rec.style,
+                rec.start,
+                String::from_utf8(names).unwrap(),
+            ))
+        }
+        status => {
+            assert!(names.iter().all(|b| *b == 0xAA), "a refusal writes no name");
+            Err(status)
+        }
+    }
+}
+
+#[test]
+fn loft_state_reports_the_step_options_points_and_names() {
+    let none = || [0.0; 3];
+    let s = loft(0);
+    assert_eq!(loft_state(s, 0), Ok((0, 0, 0, 0, none(), String::new())));
+    feed(s, &text(1, 0, "Style")).unwrap();
+    assert_eq!(loft_state(s, 0), Ok((0, 1, 0, 0, none(), String::new())));
+    feed(s, &text(2, 0, "Uniform")).unwrap();
+    feed(s, &text(3, 0, "Closed=Yes")).unwrap();
+    let state = loft_state(s, 0);
+    assert_eq!(state, Ok((0, 0, LOFT_CLOSED, 4, none(), String::new())));
+    feed(s, &text(4, 0, "Closed=No")).unwrap();
+    feed(s, &text(5, 0, "Point")).unwrap();
+    let state = loft_state(s, 0);
+    assert_eq!(state, Ok((1, 0, LOFT_POINT, 4, none(), String::new())));
+    feed(s, &text(6, 0, "1,2,-5")).unwrap();
+    feed(s, &text(7, 0, "a")).unwrap();
+    feed(s, &text(8, 0, "bc")).unwrap();
+    let flags = LOFT_POINT | LOFT_START;
+    let held = (0, 0, flags, 4, [1.0, 2.0, -5.0], "a\0bc".to_owned());
+    assert_eq!(loft_state(s, 4), Ok(held.clone()));
+    assert_eq!(loft_state(s, 3), Err(CAPACITY));
+    feed(s, &text(9, 0, "Point")).unwrap();
+    assert_eq!(
+        loft_state(s, 4),
+        Ok((2, held.1, held.2, held.3, held.4, held.5))
+    );
+    feed(s, &input(10, 0, INPUT_CANCEL)).unwrap();
+    assert_eq!(loft_state(s, 4), Err(CLOSED));
+    nc_session_destroy(s);
+    assert_eq!(loft_state(s, 4), Err(STALE));
+    let (point, _) = create_command(1, 0, ptr::null());
+    assert_eq!(loft_state(point, 4), Err(UNSUPPORTED));
+    nc_session_destroy(point);
+    let null = unsafe { nc_session_loft_state(SessionHandle::default(), ptr::null_mut()) };
+    assert_eq!(null, MALFORMED);
+}
+
+#[test]
+fn loft_refuses_unknown_typed_names_and_keeps_prompting() {
+    let unknown = |s, request, names: &[&str]| {
+        let held = refs(names);
+        feed(
+            s,
+            &with_context(input(request, 0, INPUT_UNKNOWN_NAMES), &top(&held)),
+        )
+    };
+    let s = loft(0);
+    feed(s, &text(1, 0, "Style=Loose")).unwrap();
+    assert_eq!(
+        unknown(s, 2, &["a"]).err(),
+        Some(MALFORMED),
+        "nothing typed"
+    );
+    for (i, name) in ["a", "it's", "b"].iter().enumerate() {
+        feed(s, &text(2 + i as u64, 0, name)).unwrap();
+    }
+    assert_eq!(unknown(s, 5, &["c"]).err(), Some(MALFORMED), "never typed");
+    assert_eq!(unknown(s, 5, &[]).err(), Some(MALFORMED));
+    let r = unknown(s, 5, &["a", "it's"]).unwrap();
+    assert_eq!(
+        (r.transition, r.message.as_str(), r.prompt.as_str()),
+        (
+            1,
+            "Loft: no objects named 'a', \"it's\"",
+            "Select curves to loft ( Style=Loose  Closed=No  Point ):"
+        )
+    );
+    // The whole typed set is dropped: the next one starts empty.
+    assert_eq!(loft_state(s, 8), Ok((0, 0, 0, 1, [0.0; 3], String::new())));
+    assert_eq!(
+        feed(s, &text(6, 0, "x")).unwrap().message,
+        "x added (1 so far) -- press Enter when done"
+    );
+    assert_eq!(
+        unknown(s, 7, &["x"]).unwrap().message,
+        "Loft: no object named 'x'"
+    );
+    feed(s, &text(8, 0, "x")).unwrap();
+    feed(s, &text(9, 0, "Style")).unwrap();
+    assert_eq!(
+        unknown(s, 10, &["x"]).err(),
+        Some(MALFORMED),
+        "asking Style"
+    );
+    feed(s, &text(10, 0, "Tight")).unwrap();
+    feed(s, &text(11, 0, "Point")).unwrap();
+    assert_eq!(
+        unknown(s, 12, &["x"]).err(),
+        Some(MALFORMED),
+        "asking a point"
+    );
+    nc_session_destroy(s);
+    let (copy, _) = create_command(4, 0, ptr::null());
+    feed(copy, &text(1, 0, "x")).unwrap();
+    assert_eq!(unknown(copy, 2, &["x"]).err(), Some(MALFORMED), "only Loft");
+    nc_session_destroy(copy);
+}
+
 #[test]
 fn rotate_copy_toggles_across_all_steps_and_emits_copy_transformed() {
     let selected = ["P"];

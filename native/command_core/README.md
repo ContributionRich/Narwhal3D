@@ -441,6 +441,34 @@ Direction and SetBasePoint step indices, curve names, accepted points) for the p
 and pick axis. The host claims the effect, builds exactly its rows with the existing exact kernel
 route, and publishes in one Undo record (no kernel, recipe or `bridge` changes: native exact
 publication is #234).
+## `Loft` (#230)
+
+MEASURED from `commands.py` `LoftCmd`: one OBJECTS_MULTI step "Select curves to loft:"
+(`preselect_names = 1`, `cancel_on_empty_set`), options `Style=Normal` (`Normal Loose Tight
+Straight Uniform`), `Closed=No` (toggle), and `Point` (mode for optional start and/or end
+taper points).
+
+| input | result |
+|---|---|
+| preselected or typed curves + Enter | `Effect CREATE_LOFT` (25) carrying curve names in pick order and validated options |
+| `Closed=Yes` + `Point` (either order) | refuses "Loft: Closed and Point cannot be used together", leaves `Closed=No` |
+| `Point` before curves -> point | sets start taper point, returns to "Select curves to loft:" |
+| `Point` after curves -> point | sets end taper point and emits `CREATE_LOFT` |
+| `NC_INPUT_UNKNOWN_NAMES`, the context's selection listing typed names the document lacks | "Loft: no object(s) named 'a', 'b'", the typed set is dropped, still prompting (BH-0003); malformed outside the curve step or for a name never typed |
+| start point + Enter with no curves | `Cancelled`, "Loft: select at least one curve (all-point loft is invalid)" |
+| outcome APPLIED(label) | `Done`, "Created <label> (<Style>[, Closed], <n> curve(s)[, Point])" (revision must advance) |
+| outcome FAILED(reason) | `Failed`, "Error: <reason>" (revision must stay at base; no partial publication) |
+
+The host reads the step, pending option, Style, Closed, Point, start point and typed names from
+`nc_session_loft_state` (`NcLoftState`) and never parses a prompt or message. It claims the
+effect (`nc_session_claim`) before building anything; a publication that fails afterwards is
+rolled back.
+
+`nc_session_effect_names` gives the curve names in pick order; `nc_session_effect_points` gives
+`{{style_code, closed, point_flags}, [start_point], [end_point]}` where `style_code` is
+`0=Normal 1=Loose 2=Tight 3=Straight 4=Uniform`, `closed` is `0|1`, and `point_flags` has bit 0
+for start point and bit 1 for end point. The host builds the exact NURBS surface through
+`bridge.loft_brep` inside one Undo record and resolves APPLIED or FAILED.
 
 ## `Cylinder` size modes (#222, on the #488 engine)
 

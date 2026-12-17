@@ -57,9 +57,10 @@ extern "C" {
 #define NC_COMMAND_BOOLEAN_DIFFERENCE 21u   /* #228: targets + cutters, DeleteInput=Yes, DeleteCutters=No */
 #define NC_COMMAND_BOOLEAN_INTERSECTION 22u /* #228: two sets, DeleteInput=Yes */
 /* RESERVED, not implemented (NC_UNSUPPORTED until the family lands; table in README.md):
- * 23 Loft. */
+ * none. */
 #define NC_COMMAND_ELLIPSE 17u /* #323: Default/Corner/Diameter/Vertical/FromFoci+MarkFoci native; AroundCurve: host compatibility path */
 #define NC_COMMAND_EXTRUDE_CRV 18u /* #229: curve set, every option and step, the axis, the signed distance and its default */
+#define NC_COMMAND_LOFT 23u /* #230: curves, Style/Closed/Point options -> CREATE_LOFT */
 #define NC_COMMAND_RECTANGLE 26u /* #320: corners, length/width, Center, 3Point, Vertical, EdgeMidpoint, AroundCurve, Rounded in active CPlane */
 #define NC_COMMAND_PLANE 27u /* #713: Rectangle's corner machine (no Center/Rounded) -> one exact planar surface */
 
@@ -70,6 +71,9 @@ extern "C" {
 /* 5 is reserved/unused. */
 #define NC_INPUT_TEXT_CURSOR 6u /* typed line (empty: Enter) with live WORLD cursor in point[]; finite */
 #define NC_INPUT_CURVE_POINT 7u /* Rectangle AroundCurve centre: snapped WORLD curve point in point[], tangent "x,y,z" in text */
+#define NC_INPUT_UNKNOWN_NAMES 8u /* the context's selection lists typed operand names that are not in the
+                                  * document: refused by name, the typed set dropped, still prompting.
+                                  * Only at Loft's curve step and only names nc_session_loft_state gave. */
 
 #define NC_TRANSITION_PROMPT 1u
 #define NC_TRANSITION_EFFECT 2u
@@ -135,6 +139,12 @@ extern "C" {
 #define NC_EXTRUDE_DELETE_INPUT 4u
 #define NC_EXTRUDE_SPLIT_AT_TANGENTS 8u
 #define NC_EXTRUDE_TO_BOUNDARY 16u
+/* One exact lofted NURBS surface (#230): nc_session_effect_names gives the curve names in pick
+ * order; nc_session_effect_points gives {{style, closed, point_flags}, [start_point], [end_point]}
+ * where style is 0=Normal 1=Loose 2=Tight 3=Straight 4=Uniform, closed is 0|1, and point_flags
+ * is bit 0 = has_start_point, bit 1 = has_end_point; point[] = {style, closed, point_flags}.
+ * APPLIED requires revision > effect_revision and display name; formats "Created <name> (<tags>)". */
+#define NC_EFFECT_CREATE_LOFT 25u
 /* Rigid scaling (#226): nc_session_effect_points gives the 3x4 scale matrix's four COLUMNS,
  * like TRANSFORM_OBJECTS/COPY_TRANSFORMED, but each object translates by the image of its
  * bounding-box centre rather than scaling its geometry. */
@@ -170,7 +180,7 @@ extern "C" {
  * APPLIED as CREATE_POINT; the message adds " (a=<%g>, b=<%g>)". */
 #define NC_EFFECT_CREATE_ELLIPSE 18u
 /* RESERVED effect kinds, never emitted yet:
- * 25 CREATE_LOFT. */
+ * none. */
 
 /* One exact rectangle (#320): nc_session_effect_points gives the four ordered world corners
  * {c0, c1, c2, c3} and, when Rounded is active, a fifth entry {radius, 0, 0}; point[] = c0.
@@ -263,6 +273,21 @@ typedef struct {
     uint8_t *names; size_t names_capacity, names_len; /* chosen curves, NUL-separated UTF-8 */
     double (*points)[3]; size_t points_capacity;      /* accepted points in step order */
 } NcExtrudeState;
+#define NC_LOFT_CLOSED 1u
+#define NC_LOFT_POINT 2u /* a taper point is set or being asked */
+#define NC_LOFT_START 4u /* start[] is the accepted start point */
+
+typedef struct {
+    uint32_t version, size;
+    uint32_t step;           /* 0 the curves, 1 the start point, 2 the end point */
+    uint32_t pending_option; /* 1-based option whose value is being asked, 0: none */
+    uint32_t flags;          /* NC_LOFT_* */
+    uint32_t style;          /* 0=Normal 1=Loose 2=Tight 3=Straight 4=Uniform */
+    uint32_t name_count;
+    uint32_t reserved;       /* zero */
+    double start[3];
+    uint8_t *names; size_t names_capacity, names_len; /* curve names typed so far, NUL-separated UTF-8 */
+} NcLoftState;
 
 /* APPLIED: CREATE_POINT/CREATE_LINE/CREATE_CIRCLE/CREATE_BOX/CREATE_CYLINDER/CREATE_ELLIPSE/CREATE_RECTANGLE/CREATE_PLANAR_SURFACE revision > effect_revision, text = display name.
  * HIDE/LOCK/SHOW/UNLOCK/TRANSLATE text = changed count in canonical decimal
@@ -471,6 +496,9 @@ int32_t nc_session_rectangle_state(NcSession session, NcRectangleState *out);
 /* Read-only snapshot of an active/awaiting ExtrudeCrv session (#229). NC_CAPACITY reports
  * name_count/names_len/point_count and writes neither buffer. */
 int32_t nc_session_extrude_state(NcSession session, NcExtrudeState *out);
+/* Read-only snapshot of an active/awaiting Loft session (#230). NC_CAPACITY reports
+ * name_count/names_len and leaves the buffer untouched. */
+int32_t nc_session_loft_state(NcSession session, NcLoftState *out);
 /* Valid in every state; the handle is stale afterwards and is never reissued.
  * Handles are lifetime checks, not capabilities: in-process callers can guess them. */
 int32_t nc_session_destroy(NcSession session);
