@@ -115,6 +115,28 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Rewrites each `path = "../../<crate>"` to `<native>/<crate>` (canonical when it exists).
+fn absolute_path_dependencies(cargo_toml: &str, native: &Path) -> String {
+    let mut out = String::with_capacity(cargo_toml.len());
+    let mut rest = cargo_toml;
+    while let Some(at) = rest.find("path = \"../../") {
+        let start = at + "path = \"../../".len();
+        let Some(end) = rest[start..].find('"') else {
+            break;
+        };
+        let target = native.join(&rest[start..start + end]);
+        let target = fs::canonicalize(&target).unwrap_or(target);
+        out.push_str(&rest[..at]);
+        out.push_str(&format!(
+            "path = \"{}\"",
+            target.to_string_lossy().replace('\\', "/")
+        ));
+        rest = &rest[start + end + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
 fn run() -> Result<(), String> {
     let args: Vec<String> = env::args().skip(1).collect();
     let split = args.iter().position(|a| a == "--").ok_or_else(|| {
@@ -163,20 +185,11 @@ fn run() -> Result<(), String> {
 
     let mutant_workspace = output.join("mutant-crate");
     copy_dir_recursive(&crate_dir, &mutant_workspace)?;
-    // Rewrite relative path to application_core in mutant Cargo.toml so it resolves cleanly.
-    let app_core_abs = fs::canonicalize(app.join("native/application_core"))
-        .unwrap_or_else(|_| app.join("native/application_core"));
+    // The copy lives outside native/: every `../../<crate>` path dependency must become absolute.
     let cargo_toml_path = mutant_workspace.join("Cargo.toml");
     let cargo_toml = fs::read_to_string(&cargo_toml_path)
         .map_err(|err| format!("failed to read mutant Cargo.toml: {err}"))?;
-    let patched_toml = cargo_toml.replacen(
-        "path = \"../../application_core\"",
-        &format!(
-            "path = \"{}\"",
-            app_core_abs.to_string_lossy().replace('\\', "/")
-        ),
-        1,
-    );
+    let patched_toml = absolute_path_dependencies(&cargo_toml, &app.join("native"));
     fs::write(&cargo_toml_path, patched_toml)
         .map_err(|err| format!("failed to write mutant Cargo.toml: {err}"))?;
     let mutant_target = output.join("cargo-target");
@@ -273,5 +286,31 @@ fn main() -> ExitCode {
             eprintln!("{err}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::absolute_path_dependencies;
+    use std::path::Path;
+
+    #[test]
+    fn every_relative_path_dependency_becomes_absolute() {
+        let toml = "[dependencies]\na = { path = \"../../application_core\" }\n\
+                    b = { path = \"../../source_tools\" }\nc = \"1\"\n[[bin]]\npath = \"src/x.rs\"\n";
+        let out = absolute_path_dependencies(toml, Path::new("/nonexistent/native"));
+        assert!(
+            out.contains("path = \"/nonexistent/native/application_core\""),
+            "{out}"
+        );
+        assert!(
+            out.contains("path = \"/nonexistent/native/source_tools\""),
+            "{out}"
+        );
+        assert!(!out.contains("../../"), "{out}");
+        assert!(
+            out.contains("path = \"src/x.rs\"") && out.contains("c = \"1\""),
+            "{out}"
+        );
     }
 }
