@@ -29,7 +29,8 @@ class LoftCommandHost(unittest.TestCase):
     def context(self):
         bpy.data.batch_remove(list(bpy.data.objects))
         ctx = commands.NarwhalContext(model.NarwhalModel())
-        for name, z, radius in (("A", 0, 5), ("B", 10, 8), ("C", 20, 4)):
+        # Not "C": that answers the prompt as Closed.
+        for name, z, radius in (("A", 0, 5), ("B", 10, 8), ("D", 20, 4)):
             ctx.model.add_object(bridge.make_circle((0, 0, z), radius), name, 0)
         ctx.rebuild_display()
         # As in the app: any table change captures the open record first.
@@ -39,7 +40,7 @@ class LoftCommandHost(unittest.TestCase):
     def sources(self, ctx):
         """Exact control nets. Encoded bytes also archive how often a curve was copied."""
         nets = []
-        for name in "ABC":
+        for name in "ABD":
             curve = ctx.geom_by_name(name).ToNurbsCurve()
             points = [curve.Points[i] for i in range(len(curve.Points))]
             nets.append(([(p.X, p.Y, p.Z, p.W) for p in points], list(curve.Knots)))
@@ -54,9 +55,9 @@ class LoftCommandHost(unittest.TestCase):
         self.assertTrue(done, message)
         return message
 
-    def result(self, ctx):
+    def result(self, ctx, message=None):
         made = [o for o in ctx.model.file.Objects if o.Attributes.Name.startswith("Loft")]
-        self.assertEqual(len(made), 1)
+        self.assertEqual(len(made), 1, message)
         return made[0].Geometry
 
     def assert_master(self, geometry, expected):
@@ -73,7 +74,7 @@ class LoftCommandHost(unittest.TestCase):
         ctx = self.context()
         message = self.loft(ctx, "Style=Straight", "A", "B", "")
         self.assertIn("(Straight, 2 curves)", message)
-        master = kernel.master_of(self.result(ctx))
+        master = kernel.master_of(self.result(ctx, message))
         self.assertFalse(backend.is_airtight(master), "a loft has no end caps")
         self.assertEqual(len(backend.unique_faces(master)), 1)
         self.assertAlmostEqual(area(master), math.pi * 13 * math.sqrt(109), places=6)
@@ -81,16 +82,16 @@ class LoftCommandHost(unittest.TestCase):
     def test_every_route_keeps_the_kernel_topology_recipe_reload_and_one_undo(self):
         point = (0.0, 0.0, 30.0)
         for lines, names, options in (
-                (("A", "B", "C", ""), "ABC", {"style": "Normal"}),
-                (("Style=Loose", "A", "B", "C", ""), "ABC", {"style": "Loose"}),
+                (("A", "B", "D", ""), "ABD", {"style": "Normal"}),
+                (("Style=Loose", "A", "B", "D", ""), "ABD", {"style": "Loose"}),
                 (("A", "B", "Point", "0,0,30"), "AB", {"style": "Normal", "end_point": point})):
             with self.subTest(lines=lines):
                 ctx = self.context()
                 sources = self.sources(ctx)
                 expected = kernel.master_of(bridge.loft_brep(
                     [ctx.geom_by_name(n) for n in names], **options))
-                self.loft(ctx, *lines)
-                geometry = self.result(ctx)
+                message = self.loft(ctx, *lines)
+                geometry = self.result(ctx, message)
                 self.assert_master(geometry, expected)
                 recipe = kernel.recipe_of(geometry)
                 self.assertIsNotNone(recipe)
