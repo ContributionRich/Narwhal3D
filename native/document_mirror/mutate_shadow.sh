@@ -95,13 +95,13 @@ mutant streams-not-recorded $M test_mismatch_names \
     '            args += [f"native={streams[0]}", f"rhino3dm={streams[1]}"]' '            pass'
 # Evidence (S2): a difference must be found and named.
 mutant job-skips-compare $J test_mismatch_names \
-    '        if native_records != saved_records:' '        if False:'
+    '        if native_records != saved_records and not' '        if False and not'
 # File references: the native copy is written FOR the save's path, not the scratch folder.
 mutant job-writes-for-scratch $J test_textured_material_save \
     '        module.write(mirror, str(native), archive_path)' '        module.write(mirror, str(native))'
 # Native writer (S4): only a verified file replaces the save; a refusal is never silent.
 mutant writer-skips-readback $J test_the_rhino3dm_read_back \
-    '        if module.digests(back) != module.digests(source):' '        if False:'
+    '        if module.digests(back) != module.digests(source) and not' '        if False and not'
 mutant writer-skips-handover-hash $M test_a_file_changed_after_verification \
     '            if digest != report.get("sha256"):' '            if False:'
 mutant writer-keeps-rhino3dm-file $M test_native_writer_writes_the_saved \
