@@ -30,6 +30,7 @@ class LoftCommandHost(unittest.TestCase):
     def context(self):
         bpy.data.batch_remove(list(bpy.data.objects))
         ctx = commands.NarwhalContext(model.NarwhalModel())
+        # Not C: that abbreviates the Closed option.
         for name, z, radius in (("A", 0, 5), ("B", 10, 8), ("SectionTop", 20, 4)):
             ctx.model.add_object(bridge.make_circle((0, 0, z), radius), name, 0)
         ctx.rebuild_display()
@@ -58,9 +59,9 @@ class LoftCommandHost(unittest.TestCase):
         self.assertTrue(done, message)
         return message
 
-    def result(self, ctx):
+    def result(self, ctx, message=None):
         made = [o for o in ctx.model.file.Objects if o.Attributes.Name.startswith("Loft")]
-        self.assertEqual(len(made), 1)
+        self.assertEqual(len(made), 1, message)
         return made[0].Geometry
 
     def assert_master(self, geometry, expected):
@@ -77,7 +78,7 @@ class LoftCommandHost(unittest.TestCase):
         ctx = self.context()
         message = self.loft(ctx, "Style=Straight", "A", "B", "")
         self.assertIn("(Straight, 2 curves)", message)
-        master = kernel.master_of(self.result(ctx))
+        master = kernel.master_of(self.result(ctx, message))
         self.assertFalse(backend.is_airtight(master), "a loft has no end caps")
         self.assertEqual(len(backend.unique_faces(master)), 1)
         self.assertAlmostEqual(area(master), math.pi * 13 * math.sqrt(109), places=6)
@@ -93,8 +94,8 @@ class LoftCommandHost(unittest.TestCase):
                 sources = self.sources(ctx)
                 expected = kernel.master_of(bridge.loft_brep(
                     [ctx.geom_by_name(n) for n in names], **options))
-                self.loft(ctx, *lines)
-                geometry = self.result(ctx)
+                message = self.loft(ctx, *lines)
+                geometry = self.result(ctx, message)
                 self.assert_master(geometry, expected)
                 recipe = kernel.recipe_of(geometry)
                 self.assertIsNotNone(recipe)
