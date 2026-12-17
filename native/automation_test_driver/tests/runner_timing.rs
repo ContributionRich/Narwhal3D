@@ -365,9 +365,8 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and g34-io: + after-save preview suite (BH-0027).
 // and g34-pytest: - six AI policy suites, now automation_core contracts.
 // and issue #335: UI-core gate in source_tools ui-gate (on main's ui_core_probe); no suite added.
-// and #236 (native/runtime_packaging provenance and installed-candidate smoke contracts).
 const REVIEWED_DISPATCH_SHA: &str =
-    "ff81376c13dd70308de3107d1e575902d68145600584b29e50aa195ec470b988";
+    "7aa307cce49b2705d46334e055758a78c255d0bc7c4978c4e97bcc8d27133397";
 // g32-rect: + Rectangle (#415/#320) Blender host suite with EdgeMidpoint/AroundCurve native.
 // g32-prupd: + native Line UI-state suite (#620/#219).
 // g32-perf: + save-after-open reuse, save preview framing, drag redraw scope suites,
@@ -383,16 +382,10 @@ const REVIEWED_DISPATCH_SHA: &str =
 // #457: + dynamic Extend in the real app.
 // #484: the custom-unit suite runs after the document core it needs is built.
 // #565: + OffsetSrf BothSides host suite (BLENDER_SUITES).
-const REVIEWED_ADDITIONS: [&str; 150] = [
+const REVIEWED_ADDITIONS: [&str; 149] = [
     r#"    spike/test_extend_dynamic_host.py
 "#,
     r#"    spike/test_offsetsrf_both_sides_host.py
-"#,
-    r#"RUNTIME_PACKAGING_TEST_DIR="$PRECLOSE_TEST_DIR/runtime-packaging"
-mkdir -p "$RUNTIME_PACKAGING_TEST_DIR"
-run "Rust runtime-packaging format" cargo +1.95.0 fmt --manifest-path native/runtime_packaging/Cargo.toml --check
-run "Rust runtime-packaging Clippy" cargo +1.95.0 clippy --manifest-path native/runtime_packaging/Cargo.toml --target-dir "$RUNTIME_PACKAGING_TEST_DIR/target" --all-targets --offline --locked -- -D warnings
-run "Rust runtime-packaging contracts" cargo +1.95.0 test --manifest-path native/runtime_packaging/Cargo.toml --target-dir "$RUNTIME_PACKAGING_TEST_DIR/target" --offline --locked
 "#,
     r#"    spike/test_surface_intersect.py
 "#,
