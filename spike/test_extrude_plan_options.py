@@ -598,11 +598,16 @@ def _run_native_extrude_session_tests():
             def __init__(self, objs):
                 self.objs = dict(objs)
                 self.rev = 1
+                self.observed = True
 
             def object_registry_revision(self):
                 return {"revision": self.rev, "owner": 1}
 
             def snapshot(self):
+                # As the real registry: a snapshot observes earlier edits and advances.
+                if not self.observed:
+                    self.observed = True
+                    self.rev += 1
                 return (dict(self.objs), self.rev)
 
             def validate_restore(self, snap):
@@ -832,6 +837,18 @@ def _run_native_extrude_session_tests():
             session_type.claim = real_claim
         check(done and claims == [(19, 1, 0, 0)] and len(ctx.added) == 1,
               f"the effect is claimed once, before anything is built or published ({claims})")
+
+        # Objects no snapshot has observed yet still extrude, or refuse, in one step
+        for name, want in (("Prof", "Extrusion_1"), ("Nope", "Error: No curve named 'Nope'")):
+            ctx = _NativeCtx({"Prof": crv})
+            ctx.model.observed = False
+            cmd = commands.ExtrudeCmd()
+            msg, done = cmd.begin(ctx)
+            for line in (name, "-4"):
+                msg, done = cmd.feed(line, ctx)
+            made = name == "Prof"
+            check(done and want in msg and len(ctx.added) == made and len(ctx.undo.stack) == made
+                  and cmd._native is None, f"unobserved earlier edits: {msg!r}")
 
         # 7. A failure while publishing restores the document and leaves no Undo record
         ctx = _NativeCtx({"A": crv, "B": _StubCurve(closed=False), "C": _StubCurve(closed=False)},

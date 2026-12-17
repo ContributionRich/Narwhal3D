@@ -7997,6 +7997,13 @@ class ExtrudeCmd(_ExtrudeCurveCmd):
 
     def _apply_native_extrude(self, ctx, reply):
         session = self._native
+        # Claim first: the Undo snapshot below observes earlier edits and may advance the
+        # registry past the revision this effect is bound to.
+        try:
+            session.claim(reply, _registry_revision(ctx))
+        except BaseException:
+            self.on_cancel()
+            raise
         undo = getattr(ctx, "undo", None)
         owns = undo is not None and not undo.recording
         if undo is not None:
@@ -8011,14 +8018,13 @@ class ExtrudeCmd(_ExtrudeCurveCmd):
                 "created": selection_state.snapshot_created(ctx.model),
             }
         try:
-            session.claim(reply, _registry_revision(ctx))
             names = session.effect_names(reply)
             (distance, flags, _), direction = session.effect_points(reply)
             flags = int(flags)
             results, reason = self._exact_results(ctx, names, distance, direction, flags)
             if reason is not None:
                 done = session.resolve(
-                    reply, native_command.FAILED_OUTCOME, _registry_revision(ctx), reason)
+                    reply, native_command.FAILED_OUTCOME, reply.effect_revision, reason)
                 if undo is not None and undo.recording:
                     undo.abandon() if owns else ctx.end_undo()
                 self.on_cancel()
