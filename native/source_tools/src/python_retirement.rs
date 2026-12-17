@@ -121,9 +121,16 @@ pub fn evaluate(
             continue;
         }
         let file = entry["python_file"].as_str().unwrap_or("");
-        if !file.starts_with("narwhal3d/") || !file.ends_with(".py") {
+        let supported_root = ["narwhal3d/", "scripts/", "spike/"]
+            .iter()
+            .any(|prefix| file.starts_with(prefix));
+        if !supported_root
+            || !file.ends_with(".py")
+            || file.split('/').any(|part| matches!(part, "" | "." | ".."))
+            || file.contains('\\')
+        {
             out.push(format!(
-                "{tag}: `python_file` must be a narwhal3d/*.py path"
+                "{tag}: `python_file` must be a repository-relative Python path under narwhal3d/, scripts/ or spike/"
             ));
         }
         let symbols = strings(entry, "symbols");
