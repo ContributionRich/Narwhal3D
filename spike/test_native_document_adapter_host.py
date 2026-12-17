@@ -874,6 +874,11 @@ try:
                 shape = bridge._occt_operand(geom)
                 check(shape is not None and near(occt_backend.tight_bbox(shape), exact, vector),
                       f"{label}: the reloaded kernel shape moved too")
+                # This process still holds the master, so the check above never reads the recipe.
+                rebuilt = occt_backend.from_recipe(kernel.recipe_of(geom))
+                check(near(occt_backend.tight_bbox(rebuilt), exact, vector),
+                      f"{label}: the saved recipe alone rebuilds the moved shape",
+                      (exact, occt_backend.tight_bbox(rebuilt), vector))
         run("Undo")
 
     def drilled(x, y):
