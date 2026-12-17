@@ -192,9 +192,14 @@ fn real_build_outputs_match_written_out_identity() {
 #[ignore = "requires explicitly staged Linux and Windows artifacts"]
 fn required_staged_artifacts_fail_closed_on_missing_or_corrupt_binary() {
     use narwhal_source_tools::selection_core::verify_directory;
-    let stage = PathBuf::from(std::env::var("NARWHAL_SELECTION_CORE_ARTIFACTS")
-        .expect("set NARWHAL_SELECTION_CORE_ARTIFACTS; availability skip is forbidden"));
-    let crate_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).parent().unwrap().join("selection_core");
+    let stage = PathBuf::from(
+        std::env::var("NARWHAL_SELECTION_CORE_ARTIFACTS")
+            .expect("set NARWHAL_SELECTION_CORE_ARTIFACTS; availability skip is forbidden"),
+    );
+    let crate_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .join("selection_core");
     verify_directory(&stage, &crate_dir).expect("real stage must verify first");
     let tmp = Scratch::new("required-real-stage");
     let copy = tmp.0.join("stage");
@@ -208,18 +213,29 @@ fn required_staged_artifacts_fail_closed_on_missing_or_corrupt_binary() {
                 let file = file.unwrap();
                 fs::copy(file.path(), dst.join(file.file_name())).unwrap();
             }
-        } else { fs::copy(entry.path(), dst).unwrap(); }
+        } else {
+            fs::copy(entry.path(), dst).unwrap();
+        }
     }
-    for relative in ["linux-x86_64/libnarwhal_selection_core.so", "windows-x86_64/narwhal_selection_core.dll"] {
+    for relative in [
+        "linux-x86_64/libnarwhal_selection_core.so",
+        "windows-x86_64/narwhal_selection_core.dll",
+    ] {
         let path = copy.join(relative);
         let bytes = fs::read(&path).unwrap();
         fs::remove_file(&path).unwrap();
-        assert!(verify_directory(&copy, &crate_dir).is_err(), "missing {relative}");
+        assert!(
+            verify_directory(&copy, &crate_dir).is_err(),
+            "missing {relative}"
+        );
         let mut corrupt = bytes.clone();
         let last = corrupt.len() - 1;
         corrupt[last] ^= 1;
         fs::write(&path, &corrupt).unwrap();
-        assert!(verify_directory(&copy, &crate_dir).is_err(), "corrupt {relative}");
+        assert!(
+            verify_directory(&copy, &crate_dir).is_err(),
+            "corrupt {relative}"
+        );
         fs::write(&path, &bytes).unwrap();
         verify_directory(&copy, &crate_dir).expect("restored stage");
     }
