@@ -1,20 +1,24 @@
 """Side-anchored AI settings, with no trigger, shell edits, or network activity.
 
-OURS: Python is only Blender UI/layout/input orchestration. Text editing, glyphs
-and provider validation reuse existing modules; transport stays in Main's workers.
+OURS: Python keeps the draft, event routing, text measurement and painting. Layout,
+list, hit-test, Tab-order and scroll policy is Rust: `native/ui_core/src/
+ui_ai_settings_popup.rs`, AI Settings Popup ABI 1, with no Python twin. Text editing,
+glyphs and provider validation reuse existing modules; transport stays in the workers.
 MEASURED styling: Narwhal_AI_Settings_Handoff.zip's small source/ai_settings.css.
 The compact side-popup design replaces that prototype's modal backdrop.
 See docs/automation/AI_SETTINGS_UI.md for the public wiring contract.
 """
 from __future__ import annotations
 
+import ctypes as _C
+import json as _json
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from itertools import islice
 from math import isfinite
 
 from . import ai_assistant as ai
-from . import textfield
+from . import native_text_layout, native_textfield, textfield
 
 Point = tuple[float, float]
 Rect = tuple[float, float, float, float]
@@ -41,8 +45,44 @@ def connection_key(config: ai.ProviderConfig):
             config.allow_insecure_remote)
 
 
-def _inside(rect: Rect, x: float, y: float) -> bool:
-    return rect[0] <= x < rect[2] and rect[1] <= y < rect[3]
+class AISettingsPopupNativeError(RuntimeError):
+    """Native popup layout support is missing, incompatible or refused its input."""
+
+
+_bound = None
+
+
+def _call(op, request, measure=None):
+    global _bound
+    try:
+        lib = native_textfield.library()
+        if _bound is not lib:
+            lib.narwhal_ui_ai_settings_popup_abi.restype = _C.c_uint32
+            if lib.narwhal_ui_ai_settings_popup_abi() != 1:
+                raise RuntimeError("narwhal_ui_ai_settings_popup_abi mismatch")
+            fn = lib.narwhal_ui_ai_settings_popup_call
+            fn.argtypes = [_C.c_uint32, _C.c_char_p, _C.c_size_t, native_text_layout._MEASURE_CB,
+                           _C.c_void_p, _C.c_void_p, _C.c_size_t, _C.POINTER(_C.c_size_t)]
+            fn.restype = _C.c_uint32
+            _bound = lib
+    except Exception as exc:  # noqa: BLE001 -- refused by name
+        raise AISettingsPopupNativeError(f"native AI settings layout unavailable: {exc}") from exc
+    # A lone surrogate (possible in provider status text) becomes one "?".
+    data = _json.dumps(request, ensure_ascii=False).encode("utf-8", "replace")
+    callback, caught = native_text_layout._make_callback(measure)
+    need, cap = _C.c_size_t(0), 16384
+    while True:
+        buf = _C.create_string_buffer(cap)
+        status = _bound.narwhal_ui_ai_settings_popup_call(
+            op, data, len(data), callback, None, buf, cap, _C.byref(need))
+        if status != 3 or need.value <= cap:
+            break
+        cap = need.value
+    if caught:
+        raise caught[0]
+    if status:
+        raise AISettingsPopupNativeError(f"AI settings popup op {op} refused (status={status})")
+    return _json.loads(buf.raw[:need.value])
 
 
 def _intersect(a: Rect, b: Rect) -> Rect:
@@ -224,153 +264,24 @@ class PopupModel:
         self.ensure_visible(self.focus)
 
     def layout(self):
-        s = self.scale
-        ww, wh = self.window_size
-        margin = min(round(8 * s), int(min(ww, wh) / 4))
-        width = min(round(520 * s), int(ww) - 2 * margin)
-        height = min(round(720 * s), int(wh) - 2 * margin)
-        # Prefer LEFT of the right-dock button, never centred over the document.
-        x = self.anchor[0] - width - round(8 * s)
-        if x < margin and self.anchor[0] + round(8 * s) + width <= ww - margin:
-            x = self.anchor[0] + round(8 * s)
-        x = round(max(margin, min(x, ww - margin - width)))
-        top = round(max(margin + height, min(self.anchor[1], wh - margin)))
-        self.rect = (x, top - height, x + width, top)
-        head = min(round(66 * s), height // 4)
-        foot = min(round(64 * s), height // 4)
-        self.body = (x, top - height + foot, x + width, top - head)
-        self.header = (x, self.body[3], x + width, top)
-        self.footer = (x, top - height, x + width, self.body[1])
-        self.fixed = []
-        self.controls = {}
-        w = width / s
-        pad = min(18, w / 12)
-
-        def fixed(key, kind, rect: Rect, text="", size=12, tone="text"):
-            r = (round(rect[0]), round(rect[1]), round(rect[2]), round(rect[3]))
-            self.fixed.append(Item(key, kind, r, text, size, tone))
-            if kind == "button":
-                self.controls[key] = r
-
-        fixed("title", "text", (x + pad*s, top - 32*s, x + width - 50*s, top - 8*s),
-              "AI Assistant Settings", 18)
-        fixed("subtitle", "text", (x + pad*s, top - head + 8*s, x + width - 45*s, top - 35*s),
-              "Connect Narwhal to your language model.", 11, "muted")
-        fixed("close", "button", (x + width - 42*s, top - 42*s, x + width - 12*s, top - 12*s))
-        y = self.rect[1] + min(14*s, foot/5)
-        bw = min(120*s, max(1, (width - 3*pad*s)/2))
-        fixed("cancel", "button", (x + width - pad*s - 2*bw - 8*s, y,
-                                    x + width - pad*s - bw - 8*s, y + min(35*s, foot-2*(y-self.rect[1]))), "Cancel")
-        fixed("save", "button", (x + width - pad*s - bw, y, x + width - pad*s,
-                                  y + min(35*s, foot-2*(y-self.rect[1]))), "Save settings")
-        fixed("save_hint", "text", (x + pad*s, y, self.controls["cancel"][0] - 8*s, y + 35*s),
-              "Saved only on Save", 11, "muted")
-        nodes = []
-        cursor = 12.0
-        left, right = pad + 14, w - pad - 14
-        inner = max(1, right - left)
-
-        def add(key, kind, t, h, text="", size=12, tone="text", l=None, r=None):
-            nodes.append(Item(key, kind, (left if l is None else l, t,
-                                          right if r is None else r, t+h), text, size, tone))
-
-        def lines(key, text, tone="muted", l=None, r=None, limit=None):
-            nonlocal cursor
-            a, b = left if l is None else l, right if r is None else r
-            available = max(1, (b-a)*s)
-            spans = textfield.wrap_spans(text, available,
-                                         lambda t: self.measure(t, 11*s))
-            for index, (lo, hi) in enumerate(spans[:limit]):
-                value = text[lo:hi]
-                if limit is not None and index == limit - 1 and len(spans) > limit:
-                    while value and self.measure(value + "…", 11*s) > available:
-                        value = value[:-1]
-                    value += "…"
-                add(key, "text", cursor, 16, value, 11, tone, a, b)
-                cursor += 16
-
-        def field(key, label, kind="field", text="", help_text=""):
-            nonlocal cursor
-            add(key+"_label", "text", cursor, 17, label)
-            cursor += 21
-            add(key, kind, cursor, 35, text)
-            cursor += 41
-            if self.error_field == key:
-                lines(key+"_error", self.error, "error")
-            elif help_text:
-                lines(key+"_help", help_text)
-            cursor += 8
-
-        def start_card(key, title, subtitle):
-            nonlocal cursor
-            node = Item(key, "card", (pad, cursor, w-pad, cursor))
-            nodes.append(node)
-            add(key+"_badge", "badge", cursor+12, 28, key, l=left, r=left+28)
-            add(key+"_title", "text", cursor+10, 20, title, 14, l=left+38)
-            add(key+"_subtitle", "text", cursor+30, 16, subtitle, 11, "muted", l=left+38)
-            cursor += 58
-            return node
-
-        def end_card(node):
-            nonlocal cursor
-            cursor += 5
-            node.rect = (*node.rect[:3], cursor)
-            cursor += 12
-
-        if self.error_field == "save":
-            lines("save_error", self.error, "error")
-            cursor += 8
-        card = start_card("connection", "Connection", "Provider and API endpoint")
-        field("provider", "Provider", "button", dict(ai.PROVIDERS)[self.provider_id])
-        field("endpoint", LABELS["endpoint"], help_text="Local HTTP is supported. Use HTTPS for remote servers.")
-        end_card(card)
-        card = start_card("models", "Model", "Discover models or enter an ID manually")
-        add("refresh", "button", cursor, 35, "Refreshing…" if self.busy else "Refresh models",
-            r=left+min(138, inner))
-        toolbar_top = cursor
-        if inner >= 300:
-            lines("status", self.status, "error" if self.status_error else "muted", l=left+150, limit=3)
-            cursor = max(cursor, toolbar_top+35)
-        else:
-            cursor += 41
-            lines("status", self.status, "error" if self.status_error else "muted", limit=3)
-        cursor += 12
-        field("available", "Available models", "button",
-              "Choose a discovered model" if self.models else "No models discovered — enter an ID below")
-        field("model", LABELS["model"], help_text="Manual entry is always available, even if discovery fails.")
-        if self.provider_id == 'openai_compatible':
-            add('short_reasoning','button',cursor,35,'Prefer shorter reasoning')
-            cursor += 43
-            lines('reasoning_help','Optional reasoning_effort=low; enable only if your compatible backend supports it. Geometry checks stay unchanged.','muted')
-        end_card(card)
-        card = start_card("security", "Credentials & security", "Authentication and connection security")
-        field("credential_env", LABELS["credential_env"],
-              help_text="Only the variable name is saved, never the secret key.")
-        add("insecure", "button", cursor, 35, "Allow unencrypted remote HTTP")
-        cursor += 43
-        if self.allow_insecure_remote:
-            warning_start = cursor
-            index = len(nodes)
-            cursor += 8
-            lines("warning_text", "Security warning: remote HTTP can expose prompts and credentials. Use HTTPS whenever possible.", "error", left+10, right-10)
-            cursor += 8
-            nodes.insert(index, Item("warning", "warning", (left, warning_start, right, cursor)))
-        if self.on_revoke is not None:
-            add('revoke', 'button', cursor, 35, 'Forget workspace-sharing permission')
-            cursor += 43
-        end_card(card)
-        lines("note", "Set the named environment variable before launching Narwhal 3D.")
-        self.content_height = round((cursor+12)*s)
-        self.max_scroll = max(0, self.content_height - (self.body[3]-self.body[1]))
-        self.scroll = round(max(0, min(self.scroll, self.max_scroll)))
-        self.items = []
-        for node in nodes:
-            a, t, b, bottom = node.rect
-            node.rect = (round(x+a*s), round(self.body[3]-bottom*s+self.scroll),
-                         round(x+b*s), round(self.body[3]-t*s+self.scroll))
-            self.items.append(node)
-            if node.kind in ("field", "button"):
-                self.controls[node.key] = node.rect
+        out = _call(0, {
+            "scale": self.scale, "window": self.window_size, "anchor": self.anchor,
+            "scroll": self.scroll, "labels": LABELS,
+            "provider": dict(ai.PROVIDERS)[self.provider_id],
+            "compatible": self.provider_id == "openai_compatible",
+            "error_field": self.error_field or "", "error": self.error,
+            "busy": self.busy, "status": self.status, "status_error": self.status_error,
+            "has_models": bool(self.models), "allow_insecure": bool(self.allow_insecure_remote),
+            "revoke": self.on_revoke is not None,
+        }, lambda text: self.measure(text, 11*self.scale))
+        self.rect, self.body, self.header, self.footer = (
+            tuple(out[key]) for key in ("rect", "body", "header", "footer"))
+        self.fixed, self.items = (
+            [Item(key, kind, tuple(rect), *rest) for key, kind, rect, *rest in out[name]]
+            for name in ("fixed", "items"))
+        self.controls = {key: tuple(rect) for key, rect in out["controls"]}
+        self.content_height, self.max_scroll = out["content_height"], out["max_scroll"]
+        self.scroll = out["scroll"]
         self._layout_dropdown()
 
     def control_clip(self, key):
@@ -383,11 +294,8 @@ class PopupModel:
     def ensure_visible(self, key):
         if key not in self.controls or key in ("cancel", "save", "close"):
             return
-        r = self.controls[key]
-        if r[1] < self.body[1]:
-            self.scroll += self.body[1] - r[1] + round(6*self.scale)
-        elif r[3] > self.body[3]:
-            self.scroll -= r[3] - self.body[3] + round(6*self.scale)
+        self.scroll = _call(6, {"scale": self.scale, "control": self.controls[key],
+                                "body": self.body, "scroll": self.scroll})
         self.layout()
 
     def choices(self):
@@ -401,24 +309,17 @@ class PopupModel:
         if not choices:
             self.dropdown = None
             return
-        self.choice_index = max(0, min(self.choice_index, len(choices)-1))
-        row = max(1, round(30*self.scale))
-        count = max(1, min(7, len(choices), (self.body[3]-self.body[1])//row))
-        self.choice_offset = max(0, min(self.choice_offset, len(choices)-count))
-        r = self.controls[self.dropdown]
-        height = min(count*row, self.body[3]-self.body[1])
-        top = r[1] if r[1]-height >= self.body[1] else min(self.body[3], r[3]+height)
-        top = max(self.body[1]+height, top)
-        self.menu_rect = (r[0], top-height, r[2], top)
-        for index in range(self.choice_offset, self.choice_offset+count):
-            y = top-(index-self.choice_offset)*row
-            self.menu_rows.append((index, (r[0], max(top-height, y-row), r[2], y)))
+        out = _call(1, {"scale": self.scale, "body": self.body, "count": len(choices),
+                        "control": self.controls[self.dropdown],
+                        "index": self.choice_index, "offset": self.choice_offset})
+        self.choice_index, self.choice_offset = out["index"], out["offset"]
+        self.menu_rect = tuple(out["rect"])
+        self.menu_rows = [(index, tuple(rect)) for index, rect in out["rows"]]
 
     def _menu_move(self, delta):
-        choices = self.choices()
-        self.choice_index = max(0, min(self.choice_index+delta, len(choices)-1))
-        count = max(1, len(self.menu_rows))
-        self.choice_offset = max(min(self.choice_offset, self.choice_index), self.choice_index-count+1)
+        self.choice_index, self.choice_offset = _call(3, {
+            "index": self.choice_index, "offset": self.choice_offset, "delta": delta,
+            "count": len(self.choices()), "shown": len(self.menu_rows)})
         self._layout_dropdown()
 
     def activate(self, key):
@@ -459,16 +360,18 @@ class PopupModel:
 
     def field_offset(self, key):
         f = self.fields[key]
-        r = self.controls[key]
-        # Reserve the caret's physical pixel inside the text scissor, even at End.
-        width = max(1, round(r[2]-11*self.scale)-round(r[0]+11*self.scale)-1)
-        caret = self.measure(f.text[:f.caret], 13*self.scale)
-        # Replacing long text (or widening the window) must not leave a short
-        # value scrolled entirely behind the left clip edge.
-        maximum = max(0, self.measure(f.text, 13*self.scale)-width)
-        offset = max(0, min(self._offsets[key], caret, maximum))
-        self._offsets[key] = max(offset, caret-width)
+        self._offsets[key] = _call(5, {
+            "scale": self.scale, "control": self.controls[key], "offset": self._offsets[key],
+            "caret": self.measure(f.text[:f.caret], 13*self.scale),
+            "text": self.measure(f.text, 13*self.scale)})
         return self._offsets[key]
+
+    def _hit(self, x, y, controls=True):
+        """["outside"], ["row", index], ["dismiss"], ["control", key], ["body"] or ["none"]."""
+        return _call(2, {"x": x, "y": y, "rect": self.rect, "body": self.body,
+                         "header": self.header, "footer": self.footer,
+                         "rows": self.menu_rows if self.dropdown else None,
+                         "controls": list(self.controls.items()) if controls else []})
 
     def _click_field(self, key, x, select=False):
         f = self.fields[key]
@@ -499,7 +402,7 @@ class PopupModel:
             delta = -1 if kind == "WHEELUPMOUSE" else 1
             if self.dropdown:
                 self._menu_move(delta)
-            elif _inside(self.body, x, y):
+            elif self._hit(x, y, controls=False) == ["body"]:
                 self.scroll += delta*48*self.scale
                 self.layout()
             return True
@@ -512,35 +415,27 @@ class PopupModel:
                 self.close()
             return True
         if kind == "LEFTMOUSE":
-            if not _inside(self.rect, x, y):
+            what, *target = self._hit(x, y)
+            if what == "outside":
                 self.close()
-                return True
-            if self.dropdown:
-                for index, rect in self.menu_rows:
-                    if _inside(rect, x, y):
-                        self._choose(index)
-                        return True
+            elif what == "row":
+                self._choose(target[0])
+            elif what == "dismiss":
                 self.dropdown = None
-                return True
-            for key, rect in self.controls.items():
-                clip = self.control_clip(key)
-                if _inside(_intersect(rect, clip), x, y):
-                    self.focus = key
-                    if key in self.fields:
-                        self._click_field(key, x, shift)
-                        self._drag = key
-                    else:
-                        self.activate(key)
-                    break
+            elif what == "control":
+                self.focus = key = target[0]
+                if key in self.fields:
+                    self._click_field(key, x, shift)
+                    self._drag = key
+                else:
+                    self.activate(key)
             return True
         if kind == "TAB":
             self.dropdown = None
-            order = tuple(key for key in ORDER
-                          if key != 'short_reasoning' or self.provider_id == 'openai_compatible')
-            if self.on_revoke is not None:
-                index = order.index('insecure') + 1
-                order = order[:index] + ('revoke',) + order[index:]
-            self.focus = order[(order.index(self.focus) + (-1 if shift else 1)) % len(order)]
+            self.focus = _call(4, {
+                "order": ORDER, "focus": self.focus, "back": bool(shift),
+                "compatible": self.provider_id == "openai_compatible",
+                "revoke": self.on_revoke is not None})
             self.ensure_visible(self.focus)
             return True
         if self.dropdown:
