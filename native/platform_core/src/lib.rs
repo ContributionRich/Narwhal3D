@@ -9,7 +9,7 @@ mod dialog_regressions;
 mod dialog_start;
 #[cfg(target_os = "linux")]
 mod fonts;
-pub mod host;
+pub use narwhal_platform_host as host;
 #[cfg(target_os = "linux")]
 mod portal;
 
