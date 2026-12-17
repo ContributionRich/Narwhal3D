@@ -477,8 +477,16 @@ def main():
                         # Expand only the validation view, exactly, without replacing
                         # the stored proxy or its master/recipe binding.
                         proxy_brep = proxy.ToBrep(False) if isinstance(proxy, r3.Extrusion) else proxy
-                        proxy_shape = occt_backend.shape_from_brep_data(
-                            bridge.brep_data(proxy_brep), sew_tolerance=tolerance)
+                        if isinstance(proxy, r3.Curve):
+                            # SDK extraction only: native exact differences below prove the
+                            # entire curve support, never its control hull or a sampled fit.
+                            data = bridge.curve_recipe(proxy)
+                            if data is None:
+                                fail(f"master {object_id} exact curve cannot be serialized")
+                            proxy_shape = occt_backend.wire_from_curve(data)
+                        else:
+                            proxy_shape = occt_backend.shape_from_brep_data(
+                                bridge.brep_data(proxy_brep), sew_tolerance=tolerance)
                         if (not occt_backend.is_valid(proxy_shape)
                                 or bool(occt_backend.is_airtight(proxy_shape)) != airtight):
                             fail(f"master {object_id} does not match its exact proxy")

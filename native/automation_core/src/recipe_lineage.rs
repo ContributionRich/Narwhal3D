@@ -26,6 +26,7 @@ pub const KNOWN_KINDS: &[&str] = &[
     "chamfer",
     "cone",
     "cylinder",
+    "degree",
     "edge_surface",
     "extrude_to_boundary",
     "extrusion",
@@ -39,6 +40,7 @@ pub const KNOWN_KINDS: &[&str] = &[
     "planar_face",
     "polyhedron",
     "prism",
+    "reverse",
     "revolve",
     "shell",
     "sphere",
@@ -317,6 +319,8 @@ impl Walker {
                 }
             }
             "cap"
+            | "degree"
+            | "reverse"
             | "chamfer"
             | "face"
             | "fillet"
@@ -542,6 +546,13 @@ fn extract_safe_parameters(
         }
         let handled = match (kind, key_str) {
             ("boolean", "op" | "a" | "b") => true,
+            ("degree" | "reverse", "a") => true,
+            ("degree", "degree") => {
+                if let Some(degree) = value.as_u64().filter(|d| (1..=25).contains(d)) {
+                    params.insert("degree".into(), json!(degree));
+                }
+                true
+            }
             ("boolean", "merge_coplanar") => {
                 if let Some(b) = value.as_bool() {
                     params.insert("merge_coplanar".into(), json!(b));

@@ -803,6 +803,7 @@ PURE_SUITES=(
     spike/test_split_isocurve_shrink.py
     spike/test_planar_face_step_export.py
     spike/test_cut_policy.py
+    spike/test_changedegree.py
     spike/test_insertknot.py
     spike/test_join.py
     spike/test_explode.py
@@ -1020,6 +1021,7 @@ PURE_SUITES=(
 BLENDER_SUITES=(
     spike/test_cap_command.py
     spike/test_loft_command_host.py
+    spike/test_changedegree_host.py
     spike/test_offsetsrf_both_sides_host.py
     spike/test_ai_join_cap_host.py
     spike/test_join_surface_command.py

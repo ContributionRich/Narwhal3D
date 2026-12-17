@@ -188,7 +188,24 @@ def _rebuild_proxy(model, file_object, master):
     every user string. The proxy only draws; the master stays the geometry."""
     from . import bridge
     old = file_object.Geometry
-    proxy = bridge._proxy_from_occt(master)
+    if isinstance(old, r3.Curve):
+        curves = [bridge.curve_from_recipe(data) for data in occt_backend.edge_curves(master)]
+        if not curves:
+            raise NarwhalDocumentError("exact curve master has no edges")
+        if len(curves) == 1:
+            proxy = curves[0]
+        else:
+            proxy = r3.PolyCurve()
+            for curve in curves:
+                if not proxy.Append(curve):
+                    raise NarwhalDocumentError("exact curve edges cannot be joined without loss")
+            if proxy.SegmentCount != len(curves):
+                raise NarwhalDocumentError("exact curve repair lost an edge")
+        if not proxy.IsValid:
+            raise NarwhalDocumentError("exact curve repair produced an invalid curve")
+        proxy.SetUserString(kernel.DOCUMENT_FORM_KEY, "exact")
+    else:
+        proxy = bridge._proxy_from_occt(master)
     form = proxy.GetUserString(kernel.DOCUMENT_FORM_KEY)
     for key, value in old.GetUserStrings():
         if key not in (kernel.DOCUMENT_FORM_KEY, kernel.MASTER_KEY):
@@ -216,6 +233,10 @@ def _demote(model, file_object, why):
     exact (`kernel.drop_master` tags it mesh-derived), so the rest of the document still
     saves. Never claims exactness it no longer has."""
     geometry = file_object.Geometry.Duplicate()
+    if isinstance(geometry, r3.Curve):
+        raise NarwhalDocumentError(
+            f"exact curve {file_object.Attributes.Id} could not be validated: {why}; "
+            "the curve and its exact master were kept unchanged")
     kernel.drop_master(geometry)
     _replace_with(model, file_object, geometry)
     name = file_object.Attributes.Name or file_object.Attributes.Id
@@ -904,8 +925,14 @@ def _hydrate_load(prepared):
             # (which resolves back to the master/recipe being checked).
             try:
                 proxy_brep = proxy.ToBrep(False) if isinstance(proxy, r3.Extrusion) else proxy
-                proxy_shape = occt_backend.shape_from_brep_data(
-                    bridge.brep_data(proxy_brep), sew_tolerance=document_tolerance)
+                if isinstance(proxy, r3.Curve):
+                    data = bridge.curve_recipe(proxy)
+                    if data is None:
+                        raise ValueError("exact curve cannot be serialized")
+                    proxy_shape = occt_backend.wire_from_curve(data)
+                else:
+                    proxy_shape = occt_backend.shape_from_brep_data(
+                        bridge.brep_data(proxy_brep), sew_tolerance=document_tolerance)
                 if (not occt_backend.is_valid(proxy_shape)
                         or bool(occt_backend.is_airtight(proxy_shape)) != airtight):
                     raise ValueError("proxy validity/closure differs")

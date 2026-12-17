@@ -521,3 +521,27 @@ fn catalog_mcp_and_conversation_accepted_call_route_with_lifecycle_controls() {
     assert_eq!(replayed["status"], json!("failed"));
     assert!(conv.resolve_call(&tok_r4, b_r2, "dup_lin_1").is_err());
 }
+
+#[test]
+fn degree_and_reverse_retain_redacted_unary_lineage() {
+    let out = recipe_lineage::summarize(&LineageInput {
+        object_id: OBJ_ID.into(),
+        object_found: true,
+        geometry_valid: true,
+        has_exact_master: true,
+        honesty_problem_present: false,
+        recipe: Some(json!({"kind":"degree", "degree":5, "secret":"never-emit",
+            "a":{"kind":"reverse","a":{"kind":"native_master","data":"opaque-secret"}}})),
+    })
+    .unwrap();
+    assert_eq!(out["status"], "complete");
+    assert_eq!(out["node_count"], 3);
+    assert_eq!(out["lineage"]["parameters"]["degree"], 5);
+    assert_eq!(out["lineage"]["children"][0]["node"]["kind"], "reverse");
+    assert_eq!(
+        out["lineage"]["children"][0]["node"]["children"][0]["node"]["kind"],
+        "native_master"
+    );
+    assert!(!out.to_string().contains("never-emit"));
+    assert!(!out.to_string().contains("opaque-secret"));
+}
