@@ -66,7 +66,7 @@ J=narwhal3d/mirror_job.py
 D=narwhal3d/narwhal_document.py
 # A record that differs from the save is excused only when rhino3dm's own re-save changes it too.
 mutant resave-excuses-everything $J test_a_corrupted_record_is_refused_at_the_compare \
-    '    return _changed(native_digests, saved_digests) <= _changed(own_digests, saved_digests)' '    return True'
+    '    reference, compare = scratch / "reference.3dm", scratch / "native-compare.3dm"' '    return True'
 # Safety (S2): the app never waits for, nor trusts, the job process.
 mutant shadow-runs-inline $M test_native_hang_is_bounded \
     '            _shadow_queue[:] = [(scratch, _job_env(library, sdk))]' \

@@ -67,15 +67,14 @@ def _changed(a, b) -> set:
 
 
 def _resave_explains(module, source, mirror, saved_digests, native_digests, scratch):
-    """True when every record in which the native file differs from the save is one that
-    rhino3dm's OWN read+save of the same document also changes, and the native writer
-    reproduces rhino3dm's own save of what it read exactly. MEASURED (owner corpus,
-    2026-12-15): a rhino3dm read+save is not a fixed point -- reopening a save and saving it
-    again, in the app's own runtime too, reverses the attribute order of the RDK document and
-    render content XML (a read prepends each attribute) and rewrites cached mesh bytes of
-    geometry authored elsewhere -- so a native write of the re-read document cannot equal the
-    save before it in those records. Both comparison files are written in the scratch folder,
-    so file references (relative to the archive's folder) are compared like for like."""
+    """Excuse re-save noise only after exact native comparisons in BOTH archive contexts.
+    MEASURED (corpus, 2026-12-15): rhino3dm's own read+save reverses RDK XML
+    attribute order and rewrites cached mesh bytes. The scratch re-save must match
+    its native counterpart exactly, and every changed record must be explained.
+    Independently require the actual native file to equal a write for the intended
+    save path: scratch-relative file references are NOT re-save noise. Python only
+    sequences SDK archive calls; native extraction/Rust records keep every field.
+    """
     reference, compare = scratch / "reference.3dm", scratch / "native-compare.3dm"
     if not reference.exists():
         if not source.Write(str(reference), 8):
@@ -84,6 +83,13 @@ def _resave_explains(module, source, mirror, saved_digests, native_digests, scra
         own = module.records(module.read(str(reference)))
         if module.records(module.read(str(compare))) != own:
             return False
+    # The scratch re-save proves record preservation, not the actual archive context.
+    # Compare every record against an independent write FOR the intended save path;
+    # otherwise scratch-relative references can hide inside the same changed records.
+    expected = scratch / "native-for-save.3dm"
+    module.write(mirror, str(expected), (scratch / "archive-path").read_text(encoding="utf-8"))
+    if module.records(module.read(str(scratch / "native.3dm"))) != module.records(module.read(str(expected))):
+        return False
     own_digests = module.digests(module.read(str(reference)))
     return _changed(native_digests, saved_digests) <= _changed(own_digests, saved_digests)
 

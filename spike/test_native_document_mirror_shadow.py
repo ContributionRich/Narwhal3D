@@ -232,6 +232,10 @@ class Shadow(Base):
         model.file.Materials.Add(material)
         os.makedirs(self.path("a/b"))
         self.assertTrue(model.save(self.path("a/b/textured.3dm")))
+        saved = r3.File3dm.Read(self.path("a/b/textured.3dm"))
+        reference = saved.Materials[0].GetBitmapTexture().FileReference()
+        self.assertEqual(reference.FullPath, texture.FileName)
+        self.assertEqual(reference.RelativePath, "../../textures/tex.png")
         self.assertTrue(ndm.shadow_wait(120))
         self.assertEqual(self.outcomes(), [("shadow", "matched")])
 
