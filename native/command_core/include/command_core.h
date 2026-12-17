@@ -47,6 +47,8 @@ extern "C" {
 #define NC_COMMAND_SCALE 11u  /* #226: set, base, factor or two reference points; Copy, Rigid, Enter factor native */
 #define NC_COMMAND_MIRROR 12u /* #227: set, plane start/end, 3Point, Copy, XAxis/YAxis/ZAxis, Object */
 #define NC_COMMAND_CIRCLE 13u /* #220: exact circles, size/2Point/3Point/Vertical modes; Deformable/Tangent: host */
+#define NC_COMMAND_FILLET_EDGE 24u  /* #232: every option native; the host answers geometry queries with NC_BEVEL_OP_* */
+#define NC_COMMAND_CHAMFER_EDGE 25u /* #232: as FILLET_EDGE, one distance per edge */
 #define NC_COMMAND_BOX 14u    /* #487: corner, other corner or length/width, height; Diagonal/3Point/Vertical/Center: host */
 #define NC_COMMAND_CYLINDER 15u /* #488: base, radius/diameter, end and sticky defaults in the active CPlane; construction modes: host */
 #define NC_COMMAND_ARC 16u /* #322: Center, StartPoint, ThroughPoint, Direction, Midpoint; Tangent: host */
@@ -55,7 +57,7 @@ extern "C" {
 #define NC_COMMAND_BOOLEAN_DIFFERENCE 21u   /* #228: targets + cutters, DeleteInput=Yes, DeleteCutters=No */
 #define NC_COMMAND_BOOLEAN_INTERSECTION 22u /* #228: two sets, DeleteInput=Yes */
 /* RESERVED, not implemented (NC_UNSUPPORTED until the family lands; table in README.md):
- * 18 ExtrudeCrv, 23 Loft, 24 FilletEdge, 25 ChamferEdge. */
+ * 18 ExtrudeCrv, 23 Loft. */
 #define NC_COMMAND_ELLIPSE 17u /* #323: Default/Corner/Diameter/Vertical/FromFoci+MarkFoci native; AroundCurve: host compatibility path */
 #define NC_COMMAND_RECTANGLE 26u /* #320: corners, length/width, Center, 3Point, Vertical, EdgeMidpoint, AroundCurve, Rounded in active CPlane */
 #define NC_COMMAND_PLANE 27u /* #713: Rectangle's corner machine (no Center/Rounded) -> one exact planar surface */
@@ -79,6 +81,31 @@ extern "C" {
 #define NC_EFFECT_HIDE_OBJECTS 3u   /* Mode Hidden on every object with each name */
 #define NC_EFFECT_LOCK_OBJECTS 4u   /* Mode Locked on every object with each name */
 #define NC_EFFECT_SHOW_HIDDEN 5u    /* Mode Normal on every Hidden object; no names */
+/* Edge bevel effects (#232): nc_session_effect_names gives {owner_name}; nc_session_effect_points
+ * gives {[default_size, NC_BEVEL_EFFECT_* flags, edge_count], [edge_id, r0, r1], ...}, the
+ * complete build and publication input; point[] = the first row. APPLIED: revision > base, text = display
+ * name. FAILED: revision == base, text = kernel reason. */
+#define NC_EFFECT_FILLET_EDGES 26u
+#define NC_EFFECT_CHAMFER_EDGES 27u
+#define NC_BEVEL_EFFECT_TRIM_AND_JOIN 1u
+#define NC_BEVEL_EFFECT_REPLACE_INPUT 2u      /* else add the result beside the owner */
+#define NC_BEVEL_EFFECT_REMEMBER_SELECTION 4u /* for PreviousEdgeSelection */
+
+/* NC_INPUT_POINT of a bevel session is {edge_id, NC_BEVEL_OP_*, value}. Ops -1..6 need the
+ * owner as selection[0]; BEGIN_EDIT needs the edited solid there. Ops 7..11 take edge_id 0.
+ * A refused operation replies with a message and changes nothing. */
+#define NC_BEVEL_OP_REMOVE (-1)
+#define NC_BEVEL_OP_ADD 1            /* at the next size; a re-add keeps the edge's law */
+#define NC_BEVEL_OP_SET_BOTH 2
+#define NC_BEVEL_OP_SET_START 3      /* fillet, EDIT_HANDLES */
+#define NC_BEVEL_OP_SET_END 4        /* fillet, EDIT_HANDLES */
+#define NC_BEVEL_OP_RESTORE_START 5  /* fillet, any phase */
+#define NC_BEVEL_OP_RESTORE_END 6    /* fillet, any phase */
+#define NC_BEVEL_OP_END_QUERY 7      /* the face's or previous edges were fed */
+#define NC_BEVEL_OP_BEGIN_EDIT 8     /* value = the recipe's size */
+#define NC_BEVEL_OP_COMMIT_EDIT 9    /* value = the number of edges fed */
+#define NC_BEVEL_OP_DOCUMENT_ANGLE 10 /* degrees; kept only while the option is unset */
+#define NC_BEVEL_OP_DOCUMENT_GAP 11
 #define NC_EFFECT_UNLOCK_LOCKED 6u  /* Mode Normal on every Locked object; no names */
 #define NC_EFFECT_TRANSLATE_OBJECTS 7u /* first object per name, by the vector in point[] */
 #define NC_EFFECT_CREATE_LINE 8u    /* exact line start->end via nc_session_effect_points; point[] = start */
@@ -126,7 +153,7 @@ extern "C" {
  * APPLIED as CREATE_POINT; the message adds " (a=<%g>, b=<%g>)". */
 #define NC_EFFECT_CREATE_ELLIPSE 18u
 /* RESERVED effect kinds, never emitted yet:
- * 19 EXTRUDE_CRV, 25 CREATE_LOFT, 26 FILLET_EDGES, 27 CHAMFER_EDGES. */
+ * 19 EXTRUDE_CRV, 25 CREATE_LOFT. */
 
 /* One exact rectangle (#320): nc_session_effect_points gives the four ordered world corners
  * {c0, c1, c2, c3} and, when Rounded is active, a fifth entry {radius, 0, 0}; point[] = c0.
@@ -325,6 +352,36 @@ typedef struct {
     double axis_dir[3];       /* valid when NC_LINE_FLAG_HAS_AXIS is set */
 } NcLineState;
 
+#define NC_BEVEL_PHASE_SELECT_EDGES 0u
+#define NC_BEVEL_PHASE_EDIT_HANDLES 1u
+#define NC_BEVEL_PICK_EDGES 0u    /* with CHAIN_OPEN and AUTO_CHAIN: the edge's chain */
+#define NC_BEVEL_PICK_FACE 1u
+#define NC_BEVEL_PICK_EDIT 2u
+#define NC_BEVEL_PICK_PREVIOUS 3u /* feed the remembered edges, then END_QUERY */
+#define NC_BEVEL_STATE_SHOW 1u
+#define NC_BEVEL_STATE_PREVIEW 2u
+#define NC_BEVEL_STATE_TRIM_AND_JOIN 4u
+#define NC_BEVEL_STATE_AUTO_CHAIN 8u
+#define NC_BEVEL_STATE_EDITING 16u
+#define NC_BEVEL_STATE_CHAIN_OPEN 32u
+#define NC_BEVEL_STATE_HAS_ANGLE 64u
+#define NC_BEVEL_STATE_HAS_GAP 128u
+
+/* Read-only snapshot of a live FilletEdge/ChamferEdge session (#232). */
+typedef struct {
+    uint32_t version, size;
+    uint32_t phase, pick;         /* NC_BEVEL_PHASE_*, NC_BEVEL_PICK_* */
+    uint32_t pending_option;      /* 0 = none; otherwise 1 + option index */
+    uint32_t flags;               /* NC_BEVEL_STATE_* */
+    uint32_t continuity;          /* 0 Position, 1 Tangency, 2 Curvature */
+    uint32_t direction;           /* 0 Forward, 1 Backward, 2 Both */
+    uint32_t edge_count;          /* always written, also on NC_CAPACITY */
+    uint32_t reserved;
+    double next_size, angle_tolerance, gap_tolerance; /* tolerances valid with HAS_* */
+    double (*edges)[3];           /* caller-owned rows {edge_id, r0, r1}, in pick order */
+    size_t edges_capacity;
+} NcBevelState;
+
 /* Caller-owned. Buffers may be NULL only with zero capacity. On NC_OK all output
  * fields are written: effect/effect_kind/effect_revision/point are zero unless
  * transition is NC_TRANSITION_EFFECT. */
@@ -365,6 +422,9 @@ int32_t nc_session_effect_points(NcSession session, NcEffectPoints *points);
 int32_t nc_session_polygon_state(NcSession session, NcPolygonState *out);
 /* Read-only snapshot of live Line session state (#219). NC_UNSUPPORTED for other commands. */
 int32_t nc_session_line_state(NcSession session, NcLineState *out);
+/* Read-only snapshot of live bevel session state (#232). NC_UNSUPPORTED for other commands;
+ * NC_CAPACITY writes only edge_count. */
+int32_t nc_session_bevel_state(NcSession session, NcBevelState *out);
 /* Set per-session Cylinder sticky (radius, height) defaults supplied by the host
  * (single source of truth while the host compatibility path exists, #488).
  * Values must be finite and positive (else NC_MALFORMED). Returns NC_STALE for

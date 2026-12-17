@@ -6,6 +6,7 @@ Python tests command/UI orchestration; no new geometry algorithms are introduced
 """
 import inspect
 import io
+import math
 from pathlib import Path
 import sys
 import textwrap
@@ -18,7 +19,7 @@ pkg = types.ModuleType("narwhal3d")
 pkg.__path__ = [str(ROOT / "narwhal3d")]
 sys.modules["narwhal3d"] = pkg
 
-from narwhal3d import bridge, commands, kernel, model, solid_commands as solid
+from narwhal3d import bridge, commands, kernel, model, native_command, solid_commands as solid
 from narwhal3d.kernel import occt_backend as occt
 from narwhal3d.undo import UndoStack
 
@@ -182,7 +183,6 @@ class HandleInputTests(unittest.TestCase):
                 self.assertIsNone(cmd.preview_geometry())
                 self.assertEqual(cmd._edge_radii[1], (0.5, 0.5))
                 self.assertEqual(cmd.phase, cmd.EDIT_HANDLES)
-                self.assertFalse(cmd.execute(ctx)[1])
                 self.unchanged(ctx)
                 # Empty input accepts the displayed default, never commits the solid.
                 self.assertFalse(cmd.feed("", ctx)[1])
@@ -350,32 +350,94 @@ class HandleInputTests(unittest.TestCase):
         self.unchanged(ctx)
 
 
+    def test_published_solid_is_the_native_effect(self):
+        """The commit builds the claimed payload, not the cached 0.5 candidate."""
+        real = native_command.Session.effect_points
+        for chamfer, law, removed in (
+                (False, (1.0, 1.0), (1 - math.pi / 4) * 10), (False, (2.0, 2.0), (4 - math.pi) * 10),
+                (True, (1.0, 1.0), 5.0), (False, (1.0, 2.0), None)):
+            with self.subTest(chamfer=chamfer, law=law):
+                cmd, ctx, _handle = fixture(chamfer=chamfer)
+                cached = cmd._candidate
+                with patch.object(native_command.Session, "effect_points",
+                                  lambda s, reply: [real(s, reply)[0], (1.0, *law)]):
+                    msg, done = cmd.feed("", ctx)
+                self.assertTrue(done, msg)
+                self.assertEqual(len(ctx.added), 1, msg)
+                self.assertIsNot(ctx.added[0], cached)
+                master = kernel.master_of(ctx.added[0])
+                self.assertTrue(occt.is_airtight(master))
+                self.assertIsNone(kernel.honesty_problem(ctx.added[0]))
+                self.assertEqual(occt.face_count(master), 7)
+                volume = occt.volume(master)
+                if removed is None:
+                    # Between the two scalar fillets of its end radii.
+                    self.assertTrue(1000 - (4 - math.pi) * 10 < volume < 1000 - (1 - math.pi / 4) * 10)
+                else:
+                    self.assertAlmostEqual(volume, 1000 - removed, delta=1e-7)
+                replayed = occt.from_recipe(kernel.recipe_of(ctx.added[0]))
+                self.assertAlmostEqual(occt.volume(replayed), volume, delta=1e-7)
+                self.assertEqual(ctx.undo.undo_names(), [cmd.name])
+                ctx.model.restore(ctx.undo.undo(ctx.model.snapshot()).before)
+                self.assertEqual(ctx.names(), ["Box"])
+                self.assertFalse(ctx.undo.can_undo)
+
+    def test_failed_publication_restores_the_document(self):
+        real = native_command.Session.resolve
+
+        def refuse_applied(session, reply, outcome, *rest):
+            if outcome == native_command.APPLIED:
+                raise native_command.CommandError("injected after the solid was added")
+            return real(session, reply, outcome, *rest)
+
+        for chamfer in (False, True):
+            with self.subTest(chamfer=chamfer):
+                cmd, ctx, _handle = fixture(chamfer=chamfer)
+                ctx._restore_document = lambda snap, rollback=None: ctx.model.restore(snap, rollback)
+                original_id = ctx.model.object_id_by_name("Box")
+                recipe = kernel.recipe_of(ctx.geom_by_name("Box"))
+                with patch.object(native_command.Session, "resolve", refuse_applied), \
+                        self.assertRaises(native_command.CommandError):
+                    cmd.feed("", ctx)
+                self.assertEqual(len(ctx.added), 1, "the solid had been added")
+                self.assertEqual(ctx.names(), ["Box"])
+                self.assertEqual(ctx.model.object_id_by_name("Box"), original_id)
+                self.assertEqual(kernel.recipe_of(ctx.geom_by_name("Box")), recipe)
+                self.assertFalse(ctx.undo.can_undo)
+                self.assertIsNone(cmd._native)
+
+
 def mutations():
     """Run the same assertions against intentionally broken, process-local methods."""
     cls = solid._EdgeBevelCmd
     cases = [
-        ("numeric commits early", "_feed", "return result\n", "return self.execute(ctx)\n",
+        ("numeric commits early", "_feed", "return result\n", "return self._feed('', ctx)\n",
          "test_numeric_endpoint_then_later_enter_commits_once_and_undoes"),
         ("default commits early", "_feed", 'raw = (text or "").strip()',
          'raw = (text or "").strip()\n    if not raw and self.handle_input_active():\n'
-         '        self.finish_handle_input()\n        return self.execute(ctx)',
+         '        self.finish_handle_input()\n        return self._feed("", ctx)',
          "test_default_and_scalar_selection_do_not_advance_phase"),
         ("stale preview on typo", "_feed", 'return self.set_handle_radius(session["id"], float("nan"), ctx)',
          'return "invalid", False', "test_invalid_input_stays_local_and_clears_candidate"),
         ("decline closes subprompt", "_feed", 'if self._candidate is not None:', 'if True:',
          "test_kernel_decline_can_be_corrected_or_cancelled"),
         ("cancel loses pair", "cancel_handle_input",
-         'self._edge_radii[session["id"][1]] = session["pair"]', 'pass',
+         'self._restore_pair(ctx, session["id"][1], session["pair"])', 'pass',
          "test_drag_finish_and_escape_restore_cache_identity"),
         ("cancel loses cache identity", "cancel_handle_input", 'setattr(self, name, value)',
          'pass', "test_drag_finish_and_escape_restore_cache_identity"),
-        ("both endpoints change", "set_handle_radius", 'pair[endpoint] = radius',
-         'pair = [radius, radius]', "test_numeric_endpoint_then_later_enter_commits_once_and_undoes"),
+        ("both endpoints change", "set_handle_radius", 'native_command.BEVEL_SET_END if endpoint else native_command.BEVEL_SET_START',
+         'native_command.BEVEL_SET_BOTH', "test_numeric_endpoint_then_later_enter_commits_once_and_undoes"),
         ("document guard bypassed", "_owner_is_current", 'return (self._owner_name',
          'return True or (self._owner_name', "test_ids_phase_selection_and_document_cannot_go_stale"),
         ("prompt loses clickable labels", "prompt_segments",
          'opts.prompt_segments(base, self._handle_input_options, self.opt)',
          'opts.prompt_segments(base, ())', "test_prompts_share_segments_and_suboptions_are_honest"),
+        ("effect payload ignored", "_apply_native_effect", 'law = self._law(edges,',
+         'law = self._law(self._state.edges,', "test_published_solid_is_the_native_effect"),
+        ("failed publication kept", "_apply_native_effect",
+         'ctx._restore_document(baseline, rollback)', 'pass',
+         "test_failed_publication_restores_the_document"),
     ]
     for label, method, before, after, test in cases:
         code = textwrap.dedent(inspect.getsource(getattr(cls, method)))

@@ -21,7 +21,8 @@ COMMAND_ELLIPSE = 17
 COMMAND_RECTANGLE = 26
 COMMAND_PLANE = 27
 COMMAND_BOOLEAN_UNION, COMMAND_BOOLEAN_DIFFERENCE, COMMAND_BOOLEAN_INTERSECTION = 20, 21, 22
-# Numbers 18 and 23-25 and effect kinds 19 and 25-27 are reserved: native/command_core/README.md.
+COMMAND_FILLET_EDGE, COMMAND_CHAMFER_EDGE = 24, 25
+# Numbers 18 and 23 and effect kinds 19 and 25 are reserved: native/command_core/README.md.
 INPUT_ENTER, INPUT_CANCEL, INPUT_TEXT, INPUT_POINT, INPUT_TEXT_CURSOR = 1, 2, 3, 4, 6
 INPUT_CURVE_POINT = 7  # Rectangle AroundCurve centre: point on curve + tangent text
 PROMPT, EFFECT, DONE, CANCELLED, FAILED = 1, 2, 3, 4, 5
@@ -34,6 +35,15 @@ EFFECT_CREATE_BOX, EFFECT_CREATE_CYLINDER, EFFECT_CREATE_ARC = 15, 16, 17
 EFFECT_CREATE_ELLIPSE = 18
 EFFECT_CREATE_POLYGON, EFFECT_CREATE_POLYGON_POLYLINE = 20, 21
 EFFECT_BOOLEAN_UNION, EFFECT_BOOLEAN_DIFFERENCE, EFFECT_BOOLEAN_INTERSECTION = 22, 23, 24
+EFFECT_FILLET_EDGES, EFFECT_CHAMFER_EDGES = 26, 27
+BEVEL_TRIM_AND_JOIN, BEVEL_REPLACE_INPUT, BEVEL_REMEMBER_SELECTION = 1, 2, 4  # effect flags
+(BEVEL_REMOVE, BEVEL_ADD, BEVEL_SET_BOTH, BEVEL_SET_START, BEVEL_SET_END, BEVEL_RESTORE_START,
+ BEVEL_RESTORE_END, BEVEL_END_QUERY, BEVEL_BEGIN_EDIT, BEVEL_COMMIT_EDIT, BEVEL_DOCUMENT_ANGLE,
+ BEVEL_DOCUMENT_GAP) = (-1, *range(1, 12))
+BEVEL_PICK_EDGES, BEVEL_PICK_FACE, BEVEL_PICK_EDIT, BEVEL_PICK_PREVIOUS = range(4)
+BevelState = collections.namedtuple(
+    "BevelState", "edit_handles pick pending_option show preview trim_and_join auto_chain editing "
+    "chain_open continuity direction next_size angle_tolerance gap_tolerance edges")
 POLYGON_FLAG_INSCRIBED, POLYGON_FLAG_EDGE, POLYGON_FLAG_STAR, POLYGON_FLAG_FLIP = 1, 2, 4, 8
 LINE_MODE_PLAIN, LINE_MODE_VERTICAL, LINE_MODE_ANGLED, LINE_MODE_FOUR_POINT, LINE_MODE_BISECTOR = 0, 1, 2, 3, 4
 LINE_FLAG_BOTH_SIDES, LINE_FLAG_HAS_AXIS = 1, 2
@@ -117,6 +127,22 @@ LineState = collections.namedtuple(
     "LineState", "step_index pending_option mode both_sides args axis")
 
 
+class _BevelState(ctypes.Structure):
+    _fields_ = [(n, ctypes.c_uint32) for n in (
+        "version", "size", "phase", "pick", "pending_option", "flags", "continuity",
+        "direction", "edge_count", "reserved")] + [
+        (n, ctypes.c_double) for n in ("next_size", "angle_tolerance", "gap_tolerance")] + [
+        ("edges", ctypes.POINTER(ctypes.c_double * 3)), ("edges_capacity", ctypes.c_size_t)]
+
+
+class _Claim(ctypes.Structure):
+    _fields_ = [("version", ctypes.c_uint32), ("size", ctypes.c_uint32),
+                ("request", ctypes.c_uint64), ("effect", ctypes.c_uint64),
+                ("document_revision", ctypes.c_uint64), ("effect_kind", ctypes.c_uint32),
+                ("reserved", ctypes.c_uint32), ("effect_revision", ctypes.c_uint64),
+                ("point", ctypes.c_double * 3)]
+
+
 class _Context(ctypes.Structure):
     _fields_ = [("version", ctypes.c_uint32), ("size", ctypes.c_uint32),
                 ("origin", ctypes.c_double * 3), ("xaxis", ctypes.c_double * 3),
@@ -194,6 +220,9 @@ def _lib():
             lib.nc_session_polygon_state.restype = ctypes.c_int32
             lib.nc_session_line_state.argtypes = [_Session, ctypes.POINTER(_LineState)]
             lib.nc_session_line_state.restype = ctypes.c_int32
+            for name, record in (("nc_session_bevel_state", _BevelState), ("nc_session_claim", _Claim)):
+                getattr(lib, name).argtypes = [_Session, ctypes.POINTER(record)]
+                getattr(lib, name).restype = ctypes.c_int32
             lib.nc_session_set_cylinder_sticky.argtypes = [_Session, ctypes.c_double, ctypes.c_double]
             lib.nc_session_set_cylinder_sticky.restype = ctypes.c_int32
             lib.nc_session_preview_points.argtypes = [_Session, ctypes.POINTER(_Points)]
@@ -368,6 +397,36 @@ class Session:
         return LineState(
             record.step_index, int(record.pending_option), int(record.mode),
             bool(flags & LINE_FLAG_BOTH_SIDES), args, axis)
+
+    def bevel_state(self):
+        """Read-only FilletEdge/ChamferEdge state (#232); `edges` are `(id, r0, r1)` in pick order."""
+        capacity = 16
+        for _attempt in range(2):
+            rows = ((ctypes.c_double * 3) * capacity)()
+            record = _BevelState(version=ABI, size=ctypes.sizeof(_BevelState),
+                                 edges=ctypes.cast(rows, ctypes.POINTER(ctypes.c_double * 3)),
+                                 edges_capacity=capacity)
+            status = _lib().nc_session_bevel_state(self._handle, ctypes.byref(record))
+            if status != CAPACITY:
+                break
+            capacity = record.edge_count
+        if status:
+            raise CommandError(f"nc_session_bevel_state failed ({status})")
+        show, preview, trim, auto, editing, chain, angle, gap = (
+            bool(record.flags >> bit & 1) for bit in range(8))
+        return BevelState(
+            bool(record.phase), record.pick, int(record.pending_option), show, preview, trim, auto,
+            editing, chain, ("Position", "Tangency", "Curvature")[record.continuity],
+            ("Forward", "Backward", "Both")[record.direction], record.next_size,
+            record.angle_tolerance if angle else None, record.gap_tolerance if gap else None,
+            tuple((int(row[0]), row[1], row[2]) for row in rows[:record.edge_count]))
+
+    def claim(self, effect, revision):
+        """Claim a pending effect before touching the document; a repeat or stale claim raises."""
+        record = _Claim(ABI, ctypes.sizeof(_Claim), effect.request, effect.effect, revision)
+        status = _lib().nc_session_claim(self._handle, ctypes.byref(record))
+        if status:
+            raise CommandError(f"nc_session_claim failed ({status})")
 
     def set_cylinder_sticky(self, radius, height):
         """Pass the host's sticky `(radius, height)` defaults into a Cylinder session (#488)."""

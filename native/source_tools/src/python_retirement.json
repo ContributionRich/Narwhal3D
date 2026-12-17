@@ -6339,6 +6339,39 @@
       "inline": true
     },
     {
+      "id": "edge-bevel-command-policy",
+      "python_file": "narwhal3d/solid_commands.py",
+      "symbols": [
+        "_EdgeBevelCmd.on_mode",
+        "_EdgeBevelCmd.on_option_set",
+        "_EdgeBevelCmd.execute"
+      ],
+      "bytes": 6832,
+      "native_adapter": "narwhal3d/native_command.py",
+      "native_replacement": "native/command_core/src/engine.rs Session::bevel_step / Session::bevel_effect / nc_session_bevel_state (CommandId::FilletEdge, CommandId::ChamferEdge)",
+      "status": "retired",
+      "reachable": "none: every FilletEdge/ChamferEdge input runs in the native session, which never returns NC_UNSUPPORTED for them; Python answers exact-geometry queries, builds the claimed effect's rows and publishes them",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/sessions.rs",
+          "spike/test_fillet_chamfer_options.py",
+          "spike/test_fillet_handle_input.py",
+          "spike/test_fillet_chain_edges.py",
+          "spike/test_solid_commands.py"
+        ],
+        "mutants": [
+          "native/command_core/src/engine.rs end radius written to the start (entry.2 = value -> entry.1 = value): three sessions.rs bevel tests RED, restored GREEN",
+          "native/command_core/src/engine.rs replace_input forced true: chamfer_edge_trim_and_join_no_and_endpoint_phase_refusal RED, restored GREEN",
+          "native/command_core/src/engine.rs document tolerance overwrites the user's: bevel_chain_options_live_in_the_session_and_fall_back_to_the_document RED, restored GREEN",
+          "native/command_core/src/engine.rs re-pick resets the edge's law: fillet_edge_lifecycle_emits_typed_effect_and_acknowledges_applied RED, restored GREEN",
+          "narwhal3d/solid_commands.py effect rows ignored for the mirrored state: test_published_geometry_is_built_from_the_native_effect_payload RED, restored GREEN",
+          "narwhal3d/solid_commands.py effect not claimed: test_effect_is_claimed_once_before_the_document_changes RED, restored GREEN"
+        ]
+      },
+      "issue": 232,
+      "note": "bytes MEASURED as the three deleted methods at a5e7e112. The option, mode and Enter branches of _EdgeBevelCmd._feed went with them; the method stays to route the radius sub-prompt and native replies."
+    },
+    {
       "id": "document-admission-receipts",
       "python_file": "narwhal3d/document_admission.py",
       "symbols": [

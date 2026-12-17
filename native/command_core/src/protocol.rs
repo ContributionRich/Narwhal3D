@@ -755,6 +755,28 @@ impl Protocol {
         self.last_step_kind = kind;
     }
 
+    pub(crate) fn pending_option_index(&self) -> Option<usize> {
+        self.pending_option
+    }
+
+    pub(crate) fn set_option_slot(&mut self, index: usize, value: Option<Value>) {
+        if let Some(slot) = self.values.get_mut(index) {
+            *slot = value;
+        }
+    }
+
+    pub(crate) fn option_spec(&self, index: usize) -> Option<&OptionSpec> {
+        self.desc.options.get(index)
+    }
+
+    pub(crate) fn option_value_at(&self, index: usize) -> Option<&Value> {
+        self.values.get(index).and_then(|v| v.as_ref())
+    }
+
+    pub(crate) fn format_option_at(&self, index: usize) -> String {
+        self.format_option(index)
+    }
+
     /// Match a MODE option (or return an ambiguity/value error message) without
     /// mutating protocol state, for command families with dynamic step lists.
     pub fn match_mode_option(&self, line: &str) -> Option<Result<&str, String>> {

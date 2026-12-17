@@ -369,6 +369,42 @@ carries `{target_count, delete_input ? 1.0 : 0.0, delete_cutters ? 1.0 : 0.0}`. 
 the exact OCCT boolean through the existing kernel route inside one Undo record and acknowledges
 APPLIED or FAILED.
 
+## `FilletEdge` and `ChamferEdge` (#232)
+
+MEASURED from `narwhal3d/solid_commands.py` (`_EdgeBevelCmd`). The session owns the whole
+command: the phase, every option, the selected edges and their `(r0, r1)` size laws, and the
+publication policy (`narwhal_pure_core::bevel_options::plan_trim_and_join`). Nothing is handed
+back to Python (`NC_UNSUPPORTED` is never returned). The host answers geometry queries that need
+the exact solid (is this an edge, what is its chain, which edges has this face, what does this
+recipe hold) and feeds the edges back as typed operations.
+
+`nc_session_bevel_state` (`NcBevelState`) reports the state; a host never reads it from prompt
+or message text. `NC_INPUT_POINT` is `{edge_id, NC_BEVEL_OP_*, value}`:
+
+| operation | effect |
+|---|---|
+| `ADD`, `REMOVE` | one edge of `selection[0]` in `SELECT_EDGES`; another solid's edge is refused, a re-add keeps the edge's law |
+| `SET_BOTH` | one size for the whole edge |
+| `SET_START`, `SET_END` | one end of a fillet edge, in `EDIT_HANDLES` |
+| `RESTORE_START`, `RESTORE_END` | puts back a fillet pair (Escape, or a recipe's law) in any phase |
+| `END_QUERY` | the edges of the picked face, or the remembered ones, were fed |
+| `BEGIN_EDIT` size, `ADD`..., `COMMIT_EDIT` count | an existing bevel's recipe; goes to `EDIT_HANDLES` |
+| `DOCUMENT_ANGLE`, `DOCUMENT_GAP` | the document's tolerance, kept only while the option is unset |
+
+| input | result |
+|---|---|
+| `ChainEdges` | shows its five options; `ChainContinuity=Curvature` is refused by name and the old value kept |
+| `FaceEdges`, `Edit`, `PreviousEdgeSelection` | `pick` in the state names the query to answer; Enter leaves it |
+| Enter in `SELECT_EDGES` with edges | `EDIT_HANDLES` |
+| Enter in `EDIT_HANDLES` | `Effect FILLET_EDGES` (26) / `CHAMFER_EDGES` (27): `effect_names=[owner]`, `effect_points=[[default_size, flags, count], [edge_id, r0, r1], ...]`, flags `NC_BEVEL_EFFECT_*` |
+| `TrimAndJoin=No` while editing in place, `History` | refused by name |
+| `APPLIED(display)` (revision > base) | `Done`, `"Filleted/Chamfered <n> edge(s) of <owner> at radius/distance <r>: <display>"` |
+| `FAILED(reason)` (revision == base) | `Failed`, `"<Command>: unable to fillet/chamfer <owner> at radius/distance <r> -- <reason>. Nothing was changed."` |
+
+The host claims the effect (`nc_session_claim`), builds the exact bevel from those rows alone
+(a cached preview is reused only if it was built from the same rows) and publishes as the flags
+say, in one Undo record.
+
 ## `Cylinder` size modes (#222, on the #488 engine)
 
 `NC_COMMAND_CYLINDER` (15) and `NC_EFFECT_CREATE_CYLINDER` (16) are #488's. #222 makes every
