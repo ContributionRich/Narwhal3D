@@ -6443,7 +6443,7 @@
         ]
       },
       "issue": 230,
-      "note": "The bytes are the source of the deleted LoftCmd methods at a5e7e112. The exact surface construction and its recipe stay in bridge.loft_brep, as issue #230 asks."
+      "note": "The bytes are the source of the deleted LoftCmd methods at a5e7e112. The exact surface construction and its recipe stay in bridge.loft_brep, as issue #230 asks. Partial command-policy retirement only: Python still resolves SDK curves, constructs exact NURBS through bridge.loft_brep, marshals native plans/replay, and integrates publication/rollback with the existing document and one Undo history. This is not a fully native Loft geometry/publication route. Actual-host coverage requires Blender APIs and remains in spike/test_loft_command_host.py; Gate35 adds closed/Point/transformed/historical recipe, rollback and both-format fresh-process tests."
     },
     {
       "id": "document-admission-receipts",
