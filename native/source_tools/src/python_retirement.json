@@ -7004,6 +7004,133 @@
       },
       "issue": 342,
       "note": "G35 targeted qualification completed for the three owned entries and 49 retired symbols, including actual reintroduction of each original deleted file, ledger-ID omission controls, tooling-path refusal and retired-symbol guard removal (assertion RED/restored GREEN). Historical author reports remain separately attributed. Full 883-case generic retirement campaign, complete source-tools run and full application gate remain deferred, not passing. Windows release PE inspection is not a real-Windows execution claim. Bytes are full deleted-file sizes at 49d7f710, including comments and imports."
+    },
+    {
+      "id": "selection-core-artifact-builder",
+      "python_file": "scripts/build_selection_core.py",
+      "symbols": [
+        "ROOT",
+        "CRATE",
+        "BuildError",
+        "run",
+        "cargo_environment",
+        "cargo_command",
+        "compile_artifacts",
+        "write_staging",
+        "replace_output",
+        "one_build",
+        "build",
+        "self_check",
+        "main"
+      ],
+      "bytes": 7660,
+      "native_adapter": null,
+      "native_replacement": "native/source_tools/src/selection_core.rs",
+      "status": "retired",
+      "reachable": "none: deleted; public build and verify use scripts/source_tools.sh selection-core",
+      "evidence": {
+        "tests": [
+          "native/source_tools/tests/selection_core.rs",
+          "native/source_tools/tests/selection_core_literals.rs",
+          "native/source_tools/tests/python_retirement.rs"
+        ],
+        "mutants": [
+          "owned retired symbols reintroduced: selection_core_owned_retired_symbols_are_rejected RED condition",
+          "staged missing/corrupt binary rejected by real verifier"
+        ]
+      },
+      "issue": 339,
+      "note": "Full deleted-file bytes including imports/comments. Targeted qualification only; not Main integration or full campaign approval."
+    },
+    {
+      "id": "selection-core-artifact-verifier",
+      "python_file": "scripts/verify_selection_core.py",
+      "symbols": [
+        "ROOT",
+        "CRATE",
+        "MANIFEST_NAME",
+        "COMPONENT",
+        "COMPONENT_VERSION",
+        "RUST_TOOLCHAIN",
+        "ABI_VERSION",
+        "MAX_GLIBC",
+        "EXPECTED_EXPORTS",
+        "PLATFORMS",
+        "LINUX_NEEDED",
+        "WINDOWS_IMPORTS",
+        "GLIBC_RE",
+        "SHA_RE",
+        "VerificationError",
+        "sha256",
+        "require_file",
+        "source_inventory",
+        "source_aggregate",
+        "run_tool",
+        "elf_exports",
+        "elf_needed",
+        "elf_max_glibc",
+        "verify_linux_abi",
+        "inspect_linux",
+        "pe_timestamp",
+        "inspect_windows",
+        "inspect_artifact",
+        "verify_directory",
+        "self_check",
+        "main"
+      ],
+      "bytes": 15641,
+      "native_adapter": null,
+      "native_replacement": "native/source_tools/src/selection_core.rs",
+      "status": "retired",
+      "reachable": "none: deleted; public build and verify use scripts/source_tools.sh selection-core",
+      "evidence": {
+        "tests": [
+          "native/source_tools/tests/selection_core.rs",
+          "native/source_tools/tests/selection_core_literals.rs",
+          "native/source_tools/tests/python_retirement.rs"
+        ],
+        "mutants": [
+          "owned retired symbols reintroduced: selection_core_owned_retired_symbols_are_rejected RED condition",
+          "staged missing/corrupt binary rejected by real verifier"
+        ]
+      },
+      "issue": 339,
+      "note": "Full deleted-file bytes including imports/comments. Targeted qualification only; not Main integration or full campaign approval."
+    },
+    {
+      "id": "selection-core-artifact-python-tests",
+      "python_file": "spike/test_selection_core_packaging.py",
+      "symbols": [
+        "ROOT",
+        "PYTHON",
+        "BUILD",
+        "VERIFY",
+        "spec",
+        "verifier",
+        "checks",
+        "check",
+        "command",
+        "self_build",
+        "self_verify"
+      ],
+      "bytes": 4614,
+      "native_adapter": null,
+      "native_replacement": "native/source_tools/tests/selection_core.rs and native/source_tools/tests/selection_core_literals.rs",
+      "status": "retired",
+      "reachable": "none: deleted; public build and verify use scripts/source_tools.sh selection-core",
+      "evidence": {
+        "tests": [
+          "native/source_tools/tests/selection_core.rs",
+          "native/source_tools/tests/selection_core_literals.rs",
+          "native/source_tools/tests/python_retirement.rs"
+        ],
+        "mutants": [
+          "owned retired symbols reintroduced: selection_core_owned_retired_symbols_are_rejected RED condition",
+          "staged missing/corrupt binary rejected by real verifier"
+        ]
+      },
+      "issue": 339,
+      "note": "Full deleted-file bytes including imports/comments. Targeted qualification only; not Main integration or full campaign approval."
     }
   ]
 }

@@ -487,3 +487,88 @@ fn document_core_owned_retired_symbols_are_rejected() {
     }
     assert_eq!(cases, 49);
 }
+
+#[test]
+fn selection_core_deleted_python_files_remain_ledgered() {
+    let value = ledger();
+    let entries = value["entries"].as_array().unwrap();
+    for (id, file, bytes) in [
+        (
+            "selection-core-artifact-builder",
+            "scripts/build_selection_core.py",
+            7_660,
+        ),
+        (
+            "selection-core-artifact-verifier",
+            "scripts/verify_selection_core.py",
+            15_641,
+        ),
+        (
+            "selection-core-artifact-python-tests",
+            "spike/test_selection_core_packaging.py",
+            4_614,
+        ),
+    ] {
+        let matching: Vec<_> = entries.iter().filter(|e| e["id"] == id).collect();
+        assert_eq!(
+            matching.len(),
+            1,
+            "retirement slice {id} must remain unique"
+        );
+        let entry = matching[0];
+        assert_eq!(entry["python_file"], file);
+        assert_eq!(entry["status"], "retired");
+        assert_eq!(entry["issue"], 339);
+        assert_eq!(entry["bytes"], bytes);
+        assert!(
+            !root().join(file).exists(),
+            "deleted tooling must not return: {file}"
+        );
+    }
+}
+
+/// Qualify the three newly owned slices independently of the much larger generic
+/// campaign; use the real ledger entries and real evidence/source reads.
+#[test]
+fn selection_core_owned_retired_symbols_are_rejected() {
+    let full = ledger();
+    let owned: Vec<_> = full["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| {
+            e["id"]
+                .as_str()
+                .unwrap()
+                .starts_with("selection-core-artifact")
+        })
+        .cloned()
+        .collect();
+    assert_eq!(owned.len(), 3);
+    let mut cases = 0;
+    for entry in owned {
+        let scoped = json!({"schema": 1, "entries": [entry.clone()]});
+        assert!(evaluate(&scoped, &tree(BTreeMap::new()), &[]).is_empty());
+        let file = entry["python_file"].as_str().unwrap();
+        let start = std::time::Instant::now();
+        for symbol in entry["symbols"].as_array().unwrap() {
+            let symbol = symbol.as_str().unwrap();
+            let revived = format!("def {symbol}():\n    pass\n");
+            let read = tree(BTreeMap::from([(file.to_owned(), Some(revived))]));
+            let problems = evaluate(&scoped, &read, &[]);
+            assert!(
+                problems
+                    .iter()
+                    .any(|p| p.contains(&format!("retired symbol `{symbol}`"))),
+                "{file}:{symbol}: {problems:#?}"
+            );
+            cases += 1;
+        }
+        eprintln!(
+            "owned retirement {file}: {} symbols, {:?}",
+            entry["symbols"].as_array().unwrap().len(),
+            start.elapsed()
+        );
+    }
+    assert_eq!(cases, 55);
+}

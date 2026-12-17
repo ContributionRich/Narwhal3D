@@ -365,8 +365,9 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and g34-io: + after-save preview suite (BH-0027).
 // and g34-pytest: - six AI policy suites, now automation_core contracts.
 // and issue #335: UI-core gate in source_tools ui-gate (on main's ui_core_probe); no suite added.
+// and issue #339 (Rust selection-core artifact verification via source_tools).
 const REVIEWED_DISPATCH_SHA: &str =
-    "57febffa28c5cfa220adc4c3041c8d98a79a524c2d06645dd0ca7bda383c97cb";
+    "682a1d09aa1a1178b2c4cef3b7ddbf57dba04b526371352894d393fb2d6d0149";
 // g32-rect: + Rectangle (#415/#320) Blender host suite with EdgeMidpoint/AroundCurve native.
 // g32-prupd: + native Line UI-state suite (#620/#219).
 // g32-perf: + save-after-open reuse, save preview framing, drag redraw scope suites,
@@ -809,7 +810,7 @@ fi
 ];
 // (current, HEAD9853d5b1) text: each current text must occur exactly once and is restored
 // to its reviewed base before the base identity is checked.
-const REVIEWED_REPLACEMENTS: [(&str, &str); 44] = [
+const REVIEWED_REPLACEMENTS: [(&str, &str); 45] = [
     // Issue #335: the UI-core gate moved into source_tools ui-gate + tests/ui_gate.rs, and the
     // transcript ABI/stress suites into ui_core Rust tests. These come first: they restore text
     // that later entries match.
@@ -1216,6 +1217,15 @@ run "Rust shared-witness mutations" "$PYTHON" -B spike/test_document_registry_mu
     (
         "run \"packaging: release package contracts\" \"$PYTHON\" scripts/test_release_packages.py",
         "run \"packaging: EXE and DMG contracts\" \"$PYTHON\" scripts/test_release_packages.py",
+    ),
+    // Issue #339: selection-core artifact build/verify moved into native/source_tools.
+    (
+        r#"    run "Rust selection-core artifact verification" scripts/source_tools.sh \
+        selection-core verify artifacts/selection-core
+"#,
+        r#"    run "Rust selection-core artifact verification" "$PYTHON" \
+        scripts/verify_selection_core.py artifacts/selection-core
+"#,
     ),
 ];
 fn actual_dispatch(source: &str) -> String {

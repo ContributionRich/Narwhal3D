@@ -34,6 +34,9 @@ fn run() -> Result<(), String> {
         }
         return Ok(());
     }
+    if args.first().map(String::as_str) == Some("selection-core") {
+        std::process::exit(selection_core::cli_main(&args[1..]));
+    }
     if args.first().map(String::as_str) == Some("ui-gate") {
         std::process::exit(ui_gate::main(&args[1..]));
     }

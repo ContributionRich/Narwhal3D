@@ -761,11 +761,11 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
             "native/selection_core/src/lib.rs",
             "native/selection_core/tests/osnap_retirement.rs",
             "native/selection_core/src/subobject.rs",
-            "scripts/build_selection_core.py",
-            "scripts/verify_selection_core.py",
+            "native/source_tools/src/selection_core.rs",
+            "native/source_tools/tests/selection_core.rs",
+            "native/source_tools/tests/selection_core_literals.rs",
             "spike/test_native_selection.py",
             "spike/test_rust_selection_core.py",
-            "spike/test_selection_core_packaging.py",
             "spike/test_selection_core_retirement.py",
         ],
     ),
@@ -814,6 +814,15 @@ mod host_core_registration_tests {
                     .unwrap()
                     .to_path_buf()
             })
+    }
+
+    #[test]
+    fn selection_literals_registration_is_required() {
+        let path = "native/source_tools/tests/selection_core_literals.rs";
+        let c = config();
+        assert!(strings(&c["NATIVE_FILES"]).iter().any(|p| p == path));
+        assert!(strings(&c["REQUIRED"]).iter().any(|p| p == path));
+        assert!(PROJECT_SOURCE_GROUPS.iter().any(|(_, paths)| paths.contains(&path)));
     }
 
     fn wiring_problems(build: &str, gate: &str) -> Vec<&'static str> {
