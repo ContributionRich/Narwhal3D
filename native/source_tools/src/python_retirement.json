@@ -6880,6 +6880,257 @@
       },
       "issue": 0,
       "note": "Unused adapter removed; the native export stays."
+    },
+    {
+      "id": "document-core-artifact-builder",
+      "python_file": "scripts/build_document_core.py",
+      "symbols": [
+        "BuildError",
+        "run",
+        "_safe_mount_path",
+        "linux_container_command",
+        "windows_cargo_command",
+        "_toolchain_root",
+        "_check_local_tools",
+        "_empty_workspace",
+        "build_linux",
+        "_windows_environment",
+        "build_windows",
+        "_reproducible_hashes",
+        "_sha256",
+        "write_staging",
+        "_owned_output",
+        "_rename_exchange",
+        "publish_atomically",
+        "build",
+        "self_check",
+        "main"
+      ],
+      "bytes": 18187,
+      "native_adapter": null,
+      "native_replacement": "native/source_tools/src/document_core_artifacts.rs build / verify_directory / self-check",
+      "status": "retired",
+      "reachable": "none: file deleted by PR #597; CLI/RPC and Linux/Windows release consumers call the Rust implementation",
+      "evidence": {
+        "tests": [
+          "native/source_tools/tests/document_core_artifacts.rs::reproducible_mode_runs_two_isolated_builds_per_platform",
+          "native/source_tools/tests/document_core_artifacts.rs::two_clean_build_hash_comparison_covers_both_platforms",
+          "native/source_tools/tests/document_core_artifacts.rs::real_rust_binary_protocol_and_pack_inspect_unpack_round_trip"
+        ],
+        "mutants": [
+          "G35 qualified-source integration: disable reproducible_hashes equality -> two_clean_build_hash_comparison_covers_both_platforms assertion RED; restore GREEN. Actual pinned Linux/MinGW reproducible production builds and stage admission completed twice per platform.",
+          "PR #597 author-reported at 6ac45662bee1109b311c2e359885587de5e1fbff: restore shadow.rs keyed() HashMap -> document_core_sources_avoid_randomly_seeded_std_collections RED; restore -> GREEN",
+          "PR #597 author-reported at 2b40f7fba519ede8f1bf221d8f35fed0c4719ef7: corrupt staged Linux artifact byte -> current_artifact_directory_is_fully_verified_when_present RED (16 passed, 1 failed); restore -> 17 GREEN"
+        ]
+      },
+      "issue": 342,
+      "note": "G35 targeted qualification completed for the three owned entries and 49 retired symbols, including actual reintroduction of each original deleted file, ledger-ID omission controls, tooling-path refusal and retired-symbol guard removal (assertion RED/restored GREEN). Historical author reports remain separately attributed. Full 883-case generic retirement campaign, complete source-tools run and full application gate remain deferred, not passing. Windows release PE inspection is not a real-Windows execution claim. Bytes are full deleted-file sizes at 49d7f710, including comments and imports."
+    },
+    {
+      "id": "document-core-artifact-verifier",
+      "python_file": "scripts/verify_document_core.py",
+      "symbols": [
+        "VerificationError",
+        "sha256",
+        "require_regular_file",
+        "_source_paths",
+        "source_inventory",
+        "source_aggregate",
+        "_read_source",
+        "verify_crate_contract",
+        "run_tool",
+        "_decoded_output",
+        "elf_dependencies",
+        "elf_max_glibc",
+        "verify_no_elf_build_id",
+        "execute_protocol",
+        "_fixture_files",
+        "execute_container_smoke",
+        "inspect_linux",
+        "pe_timestamp",
+        "inspect_windows_protocol_bytes",
+        "inspect_windows",
+        "inspect_artifact",
+        "_load_manifest",
+        "_verify_tree",
+        "verify_directory",
+        "write_synthetic_pe",
+        "self_check",
+        "main"
+      ],
+      "bytes": 24459,
+      "native_adapter": null,
+      "native_replacement": "native/source_tools/src/document_core_artifacts.rs build / verify_directory / self-check",
+      "status": "retired",
+      "reachable": "none: file deleted by PR #597; CLI/RPC and Linux/Windows release consumers call the Rust implementation",
+      "evidence": {
+        "tests": [
+          "native/source_tools/tests/document_core_artifacts.rs::manifest_identity_and_hash_mutations_are_rejected",
+          "native/source_tools/tests/document_core_artifacts.rs::artifact_corruption_is_rejected_before_binary_inspection",
+          "native/source_tools/tests/document_core_artifacts.rs::forbidden_and_unexpected_dynamic_dependencies_are_rejected"
+        ],
+        "mutants": [
+          "G35 qualified-source integration: remove Linux executable/Windows PE protocol admission, and separately remove Windows protocol admission -> required_staged_artifacts_reject_format_and_protocol_with_updated_hashes assertion RED; byte-restore GREEN. Disable checksum comparison -> required_staged_artifacts_fail_closed_on_missing_or_corrupt_binary assertion RED; restore GREEN. Missing/corrupt actual staged Linux and Windows binaries each cause initial admission assertion RED, restore GREEN.",
+          "PR #597 author-reported at 6ac45662bee1109b311c2e359885587de5e1fbff: restore shadow.rs keyed() HashMap -> document_core_sources_avoid_randomly_seeded_std_collections RED; restore -> GREEN",
+          "PR #597 author-reported at 2b40f7fba519ede8f1bf221d8f35fed0c4719ef7: corrupt staged Linux artifact byte -> current_artifact_directory_is_fully_verified_when_present RED (16 passed, 1 failed); restore -> 17 GREEN"
+        ]
+      },
+      "issue": 342,
+      "note": "G35 targeted qualification completed for the three owned entries and 49 retired symbols, including actual reintroduction of each original deleted file, ledger-ID omission controls, tooling-path refusal and retired-symbol guard removal (assertion RED/restored GREEN). Historical author reports remain separately attributed. Full 883-case generic retirement campaign, complete source-tools run and full application gate remain deferred, not passing. Windows release PE inspection is not a real-Windows execution claim. Bytes are full deleted-file sizes at 49d7f710, including comments and imports."
+    },
+    {
+      "id": "document-core-artifact-python-tests",
+      "python_file": "spike/test_document_core_artifacts.py",
+      "symbols": [
+        "ArtifactFixture",
+        "DocumentCoreArtifactTests"
+      ],
+      "bytes": 21519,
+      "native_adapter": null,
+      "native_replacement": "native/source_tools/tests/document_core_artifacts.rs",
+      "status": "retired",
+      "reachable": "none: file deleted by PR #597; CLI/RPC and Linux/Windows release consumers call the Rust implementation",
+      "evidence": {
+        "tests": [
+          "native/source_tools/tests/document_core_artifacts.rs::builder_and_verifier_self_checks_are_offline",
+          "native/source_tools/tests/document_core_artifacts.rs::real_rust_binary_protocol_and_pack_inspect_unpack_round_trip",
+          "native/source_tools/tests/document_core_artifacts.rs::document_core_sources_avoid_randomly_seeded_std_collections"
+        ],
+        "mutants": [
+          "G35 qualified-source integration: restore randomized keyed() HashMap -> document_core_sources_avoid_randomly_seeded_std_collections assertion RED; byte-restore GREEN. Rust equivalents and both explicit real-staging tests executed; this is targeted qualification, not a full-gate result.",
+          "PR #597 author-reported at 6ac45662bee1109b311c2e359885587de5e1fbff: restore shadow.rs keyed() HashMap -> document_core_sources_avoid_randomly_seeded_std_collections RED; restore -> GREEN",
+          "PR #597 author-reported at 2b40f7fba519ede8f1bf221d8f35fed0c4719ef7: corrupt staged Linux artifact byte -> current_artifact_directory_is_fully_verified_when_present RED (16 passed, 1 failed); restore -> 17 GREEN"
+        ]
+      },
+      "issue": 342,
+      "note": "G35 targeted qualification completed for the three owned entries and 49 retired symbols, including actual reintroduction of each original deleted file, ledger-ID omission controls, tooling-path refusal and retired-symbol guard removal (assertion RED/restored GREEN). Historical author reports remain separately attributed. Full 883-case generic retirement campaign, complete source-tools run and full application gate remain deferred, not passing. Windows release PE inspection is not a real-Windows execution claim. Bytes are full deleted-file sizes at 49d7f710, including comments and imports."
+    },
+    {
+      "id": "selection-core-artifact-builder",
+      "python_file": "scripts/build_selection_core.py",
+      "symbols": [
+        "ROOT",
+        "CRATE",
+        "BuildError",
+        "run",
+        "cargo_environment",
+        "cargo_command",
+        "compile_artifacts",
+        "write_staging",
+        "replace_output",
+        "one_build",
+        "build",
+        "self_check",
+        "main"
+      ],
+      "bytes": 7660,
+      "native_adapter": null,
+      "native_replacement": "native/source_tools/src/selection_core.rs",
+      "status": "retired",
+      "reachable": "none: deleted; public build and verify use scripts/source_tools.sh selection-core",
+      "evidence": {
+        "tests": [
+          "native/source_tools/tests/selection_core.rs",
+          "native/source_tools/tests/selection_core_literals.rs",
+          "native/source_tools/tests/python_retirement.rs"
+        ],
+        "mutants": [
+          "owned retired symbols reintroduced: selection_core_owned_retired_symbols_are_rejected RED condition",
+          "staged missing/corrupt binary rejected by real verifier"
+        ]
+      },
+      "issue": 339,
+      "note": "Full deleted-file bytes including imports/comments. Targeted qualification only; not Main integration or full campaign approval."
+    },
+    {
+      "id": "selection-core-artifact-verifier",
+      "python_file": "scripts/verify_selection_core.py",
+      "symbols": [
+        "ROOT",
+        "CRATE",
+        "MANIFEST_NAME",
+        "COMPONENT",
+        "COMPONENT_VERSION",
+        "RUST_TOOLCHAIN",
+        "ABI_VERSION",
+        "MAX_GLIBC",
+        "EXPECTED_EXPORTS",
+        "PLATFORMS",
+        "LINUX_NEEDED",
+        "WINDOWS_IMPORTS",
+        "GLIBC_RE",
+        "SHA_RE",
+        "VerificationError",
+        "sha256",
+        "require_file",
+        "source_inventory",
+        "source_aggregate",
+        "run_tool",
+        "elf_exports",
+        "elf_needed",
+        "elf_max_glibc",
+        "verify_linux_abi",
+        "inspect_linux",
+        "pe_timestamp",
+        "inspect_windows",
+        "inspect_artifact",
+        "verify_directory",
+        "self_check",
+        "main"
+      ],
+      "bytes": 15641,
+      "native_adapter": null,
+      "native_replacement": "native/source_tools/src/selection_core.rs",
+      "status": "retired",
+      "reachable": "none: deleted; public build and verify use scripts/source_tools.sh selection-core",
+      "evidence": {
+        "tests": [
+          "native/source_tools/tests/selection_core.rs",
+          "native/source_tools/tests/selection_core_literals.rs",
+          "native/source_tools/tests/python_retirement.rs"
+        ],
+        "mutants": [
+          "owned retired symbols reintroduced: selection_core_owned_retired_symbols_are_rejected RED condition",
+          "staged missing/corrupt binary rejected by real verifier"
+        ]
+      },
+      "issue": 339,
+      "note": "Full deleted-file bytes including imports/comments. Targeted qualification only; not Main integration or full campaign approval."
+    },
+    {
+      "id": "selection-core-artifact-python-tests",
+      "python_file": "spike/test_selection_core_packaging.py",
+      "symbols": [
+        "ROOT",
+        "PYTHON",
+        "BUILD",
+        "VERIFY",
+        "spec",
+        "verifier",
+        "checks",
+        "check",
+        "command",
+        "self_build",
+        "self_verify"
+      ],
+      "bytes": 4614,
+      "native_adapter": null,
+      "native_replacement": "native/source_tools/tests/selection_core.rs and native/source_tools/tests/selection_core_literals.rs",
+      "status": "retired",
+      "reachable": "none: deleted; public build and verify use scripts/source_tools.sh selection-core",
+      "evidence": {
+        "tests": [
+          "native/source_tools/tests/selection_core.rs",
+          "native/source_tools/tests/selection_core_literals.rs",
+          "native/source_tools/tests/python_retirement.rs"
+        ],
+        "mutants": [
+          "owned retired symbols reintroduced: selection_core_owned_retired_symbols_are_rejected RED condition",
+          "staged missing/corrupt binary rejected by real verifier"
+        ]
+      },
+      "issue": 339,
+      "note": "Full deleted-file bytes including imports/comments. Targeted qualification only; not Main integration or full campaign approval."
     }
   ]
 }

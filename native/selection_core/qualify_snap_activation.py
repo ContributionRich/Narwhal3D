@@ -23,14 +23,42 @@ CRATE = Path(__file__).resolve().parent
 ROOT = CRATE.parents[1]
 SYMBOL = 'narwhal_nearest_projected_polylines_clipped_f64'
 sys.path.insert(0, str(ROOT))
-from scripts import verify_selection_core as verify
-from scripts.build_selection_core import write_staging
+from scripts import source_tools
+
+
+class verify:
+    """Transport only: artifact policy lives in source_tools selection_core.rs."""
+    _rpc = staticmethod(lambda action, **arguments: source_tools.rpc(
+        'selection_core', action=action, **arguments))
+    _metadata = _rpc('metadata')
+    MANIFEST_NAME = _metadata['manifest_name']
+    EXPECTED_EXPORTS = tuple(_metadata['expected_exports'])
+
+    @classmethod
+    def source_inventory(cls):
+        return cls._rpc('inventory')
+
+    @classmethod
+    def source_aggregate(cls, records):
+        return cls._rpc('aggregate', records=records)
+
+    @classmethod
+    def verify_directory(cls, directory):
+        return cls._rpc('verify_directory', directory=str(Path(directory).resolve()))
+
+
+def write_staging(staging, binaries, epoch):
+    return verify._rpc('write_staging', staging=str(Path(staging).resolve()), epoch=epoch,
+                       binaries={name: str(Path(path).resolve()) for name, path in binaries.items()})
+
 
 # The normal verifier must recognize this ABI; do not silently patch its
 # export contract in memory. Public manifests must pass the standalone verifier.
 assert SYMBOL in verify.EXPECTED_EXPORTS, "selection verifier lacks the clipping ABI"
 PUBLIC_SOURCE_PATHS = ("native/selection_core/qualify_snap_activation.py",
                        "native/selection_core/src/snap_clip.rs")
+# Build/verify implementation that a reused receipt must have been produced by.
+PRODUCER_PATHS = ('native/source_tools/src/selection_core.rs', 'scripts/source_tools.py')
 TARGETS = {
     'linux-x86_64': ('x86_64-unknown-linux-gnu', 'libnarwhal_selection_core.so'),
     'windows-x86_64': ('x86_64-pc-windows-gnu', 'narwhal_selection_core.dll'),
@@ -139,7 +167,8 @@ def reusable_builds(receipt_path, inputs):
     for entry in original['commands']:
         assert entry['returncode'] == 0
         assert sha(origin / entry['log']) == entry['log_sha256'], 'reuse qualification log changed'
-    assert sha(ROOT / 'scripts/build_selection_core.py') == original['additional_inputs']['scripts/build_selection_core.py']
+    for producer in PRODUCER_PATHS:
+        assert sha(ROOT / producer) == original['additional_inputs'].get(producer), f'reuse rejected: {producer} differs'
     assert sha(ROOT / 'narwhal3d/native_selection.py') == original['additional_inputs']['narwhal3d/native_selection.py']
     binaries = []
     for number in (1, 2):
@@ -204,7 +233,7 @@ def main():
     inputs = verify.source_inventory()
     assert {'src/lib.rs', 'src/snap_clip.rs'} <= {r['path'] for r in inputs}, 'clipping Rust module missing from source manifest'
     extra_paths = [Path(__file__), ROOT / 'narwhal3d/native_selection.py',
-                   ROOT / 'scripts/verify_selection_core.py', ROOT / 'scripts/build_selection_core.py',
+                   *(ROOT / producer for producer in PRODUCER_PATHS),
                    ROOT / 'spike/snap_clip_abi_witness.c', ROOT / 'spike/test_report121_124_gui.py',
                    ROOT / 'spike/test_report121_124.py', ROOT / 'spike/test_extrusion_creases.py',
                    ROOT / 'spike/runtime_paths.py', ROOT / 'narwhal3d.sh']
