@@ -578,12 +578,55 @@ def mutations():
     print(f"{len(cases)} process-local mutations RED, restored tests GREEN")
 
 
-if __name__ == "__main__":
-    if "--" in sys.argv:
-        sys.argv = [__file__, *sys.argv[sys.argv.index("--") + 1:]]
-    if "--host-guard-mutations" in sys.argv:
+def _test_argv(argv):
+    # Blender retains its own flags in sys.argv, even without a script separator.
+    if "--" in argv:
+        return [__file__, *argv[argv.index("--") + 1:]]
+    if "--python" in argv:
+        return [__file__]
+    return list(argv)
+
+
+def _main(argv):
+    argv = _test_argv(argv)
+    if "--host-guard-mutations" in argv:
         host_guard_mutations()
-    elif "--mutations" in sys.argv:
+    elif "--mutations" in argv:
         mutations()
     else:
-        unittest.main(verbosity=2)
+        unittest.main(argv=argv, verbosity=2)
+
+
+class EntrypointTests(unittest.TestCase):
+    def test_standalone_blender_and_separator_arguments(self):
+        blender = ["blender", "-b", "--factory-startup", "--python-exit-code", "1",
+                   "--python", __file__]
+        for argv, expected in (
+                ([__file__, "-k", "numeric"], [__file__, "-k", "numeric"]),
+                (blender, [__file__]),
+                (blender + ["--", "-k", "numeric"], [__file__, "-k", "numeric"]),
+                ([__file__, "--", "-q"], [__file__, "-q"])):
+            with self.subTest(argv=argv):
+                original = list(argv)
+                with patch.object(unittest, "main") as run:
+                    _main(argv)
+                run.assert_called_once_with(argv=expected, verbosity=2)
+                self.assertEqual(argv, original)
+
+    def test_mutation_switches_reach_only_the_selected_runner(self):
+        for switch, selected in (("--mutations", "mutations"),
+                                 ("--host-guard-mutations", "host_guard_mutations")):
+            for prefix in ([__file__], ["blender", "--python", __file__, "--"]):
+                with self.subTest(switch=switch, prefix=prefix):
+                    calls = []
+                    with patch.dict(globals(), {
+                            "mutations": lambda: calls.append("mutations"),
+                            "host_guard_mutations": lambda: calls.append("host_guard_mutations")}), \
+                            patch.object(unittest, "main") as run:
+                        _main([*prefix, switch])
+                    self.assertEqual(calls, [selected])
+                    run.assert_not_called()
+
+
+if __name__ == "__main__":
+    _main(sys.argv)

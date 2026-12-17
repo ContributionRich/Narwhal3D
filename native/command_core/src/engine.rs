@@ -4471,7 +4471,9 @@ impl Session {
             | Payload::BooleanIntersection {
                 operands: names, ..
             } => names,
-            Payload::FilletEdges(b) | Payload::ChamferEdges(b) => std::slice::from_ref(&b.owner_name),
+            Payload::FilletEdges(b) | Payload::ChamferEdges(b) => {
+                std::slice::from_ref(&b.owner_name)
+            }
             Payload::ExtrudeCrv(extrude::ExtrudeRequest { names, .. }) => names,
             Payload::CreateLoft { names, .. } => names,
             _ => &[],
@@ -4761,7 +4763,9 @@ impl Session {
                 };
                 (Transition::Done, message)
             }
-            (_, Outcome::Applied { revision, text }) if pending.kind() == EffectKind::ExtrudeCrv => {
+            (_, Outcome::Applied { revision, text })
+                if pending.kind() == EffectKind::ExtrudeCrv =>
+            {
                 let Payload::ExtrudeCrv(request) = &pending.payload else {
                     return Err(Error::Malformed);
                 };
