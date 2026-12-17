@@ -141,8 +141,11 @@ fn app_pe(overrides: &[(&str, u32)], missing: &[&str]) -> Vec<u8> {
 fn application_core_pe_wrong_abi_and_missing_export() {
     let dir = scratch();
     let dll = dir.0.join("narwhal_application_core.dll");
-    assert_eq!(application_core_expected_exports().len(), 47);
-    assert_eq!(APPLICATION_CORE_EXPORTS.len(), 43);
+    assert_eq!(application_core_expected_exports().len(), 49);
+    assert_eq!(APPLICATION_CORE_EXPORTS.len(), 45);
+    for symbol in ["nc_session_extrude_state", "nc_session_loft_state"] {
+        assert!(application_core_expected_exports().contains(&symbol.to_string()));
+    }
     put(&dll, &app_pe(&[], &[]));
     assert_eq!(
         verify_application_core_identity(&dll).unwrap().exports,
