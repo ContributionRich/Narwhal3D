@@ -299,7 +299,11 @@ fn undeclared_stray_core_source_is_outside_the_compact_closure() {
     let proof = fx.compact_proof();
     fx.record["compact"] = proof;
     fx.save();
-    fs::write(fx.source.join("native/pure_core/src/stray.rs"), "pub fn stray() {}").unwrap();
+    fs::write(
+        fx.source.join("native/pure_core/src/stray.rs"),
+        "pub fn stray() {}",
+    )
+    .unwrap();
     staging::validate(&fx.source, &fx.native, "linux-x86_64", None, None, "stock").unwrap();
     assert!(
         !staging::compact_source_paths(&fx.source)
@@ -307,7 +311,11 @@ fn undeclared_stray_core_source_is_outside_the_compact_closure() {
             .iter()
             .any(|p| p.ends_with("stray.rs"))
     );
-    fs::write(fx.source.join("native/pure_core/src/lib.rs"), "mod stray;\n").unwrap();
+    fs::write(
+        fx.source.join("native/pure_core/src/lib.rs"),
+        "mod stray;\n",
+    )
+    .unwrap();
     let err =
         staging::validate(&fx.source, &fx.native, "linux-x86_64", None, None, "stock").unwrap_err();
     assert!(err.contains("compact"), "{err}");
