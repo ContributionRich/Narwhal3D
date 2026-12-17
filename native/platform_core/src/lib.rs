@@ -9,6 +9,7 @@ mod dialog_regressions;
 mod dialog_start;
 #[cfg(target_os = "linux")]
 mod fonts;
+pub mod host;
 #[cfg(target_os = "linux")]
 mod portal;
 
