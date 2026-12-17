@@ -241,10 +241,11 @@ class SweepTests(unittest.TestCase):
         verify(ob.from_recipe(recipe))
         # The old Z extrusion folds this curved face despite positive signed
         # volume and closure. Keep it as a refusal, not a manufacturing fixture.
-        with self.assertRaisesRegex(kernel.KernelError,'self-intersecting'):
-            ob.make_prism(result.shape,[0.,0.,.2])
+        with self.assertRaisesRegex(ValueError,'self-intersecting'):
+            bridge.make_extrude_srf(bridge.occt_backed(result.shape,result.recipe),1,direction=[0.,0.,.2])
         direction=[-.13,.27,.09]
-        prism=ob.make_prism(result.shape,direction)
+        geom=bridge.make_extrude_srf(bridge.occt_backed(result.shape,result.recipe),1,direction=direction)
+        prism=kernel.master_of(geom)
         self.assertTrue(ob.is_valid(prism)); self.assertTrue(ob.is_airtight(prism))
         self.assertGreater(ob.volume(prism),0.)
         rebuilt=ob.from_recipe(dict(kind='prism',a=recipe,dir=direction,solid=True))

@@ -213,7 +213,8 @@ def roundtrip(shape, unit='MM'):
 
 
 def derived_prism(open_face):
-    return ob.transform(ob.make_prism(open_face, DIRECTION), MATRIX)
+    recipe = dict(kind='prism', a=ob.native_master_recipe(open_face), dir=DIRECTION)
+    return ob.transform(ob.from_recipe(recipe), MATRIX)
 
 
 def interior_mutant(open_face):
