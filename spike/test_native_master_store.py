@@ -286,6 +286,102 @@ def run_command(ctx, key, lines=()):
     return reply
 
 
+class NativeExtrudePublicationTests(unittest.TestCase):
+    """Actual document/history/kernel APIs; only display and deliberate faults are replaced.
+
+    Python is required here to exercise the Blender-facing command/context integration.
+    The session, registry, exact-master bindings and Undo history are the real native ones.
+    """
+
+    def test_first_effect_after_edits_and_every_publication_exit(self):
+        for fault in (None, "kernel", "snapshot", "rows", "add", "resolve"):
+            for nested in (False, True):
+                with self.subTest(fault=fault, nested=nested):
+                    model = published()
+                    ctx = HeadlessContext(model)
+                    model.before_change = lambda: ctx.undo.recording and ctx.note_change()
+                    ctx.begin_undo("Earlier")
+                    oid, _ = model.add_object(drilled_box(), "Part", 0)
+                    ctx.end_undo()
+                    # Change the current exact binding beyond the earlier record's capture.
+                    model.replace_geometry(oid, bridge.make_box((20, 0, 0), (23, 4, 0), 5))
+                    model.add_object(bridge.make_circle((0, 0, 0), 3), "Prof", 0)
+                    expected = kernel.object_master_handle(oid)
+                    entry = kernel.master_store_entry(model.file.Objects.FindId(oid).Geometry)
+                    before_ids = {str(o.Attributes.Id) for o in model.file.Objects}
+                    before_undo = ctx.undo.undo_names()
+                    store = kernel.master_store()
+                    open_before = store.open_rollbacks()
+                    cmd = type(commands.COMMANDS["extrudecrv"])()
+                    cmd.begin(ctx)
+                    for line in ("Prof", "DeleteInput=Yes"):
+                        cmd.feed(line, ctx)
+                    if nested:
+                        ctx.begin_undo("Outer")
+                        ctx.note_change()
+                    real_add = ctx.add_geometry
+                    made = []
+
+                    def add_then_fail(*args, **kwargs):
+                        result = real_add(*args, **kwargs)
+                        made.append(str(result[0]))
+                        raise RuntimeError("publication fault")
+
+                    if fault == "kernel":
+                        injection = mock.patch.object(bridge, "extrude_curve", side_effect=ValueError("kernel refusal"))
+                    elif fault == "add":
+                        injection = mock.patch.object(ctx, "add_geometry", side_effect=add_then_fail)
+                    elif fault == "snapshot":
+                        injection = mock.patch.object(model, "snapshot", side_effect=RuntimeError("publication fault"))
+                    elif fault in ("rows", "resolve"):
+                        method = "effect_points" if fault == "rows" else "resolve"
+                        injection = mock.patch.object(commands.native_command.Session, method,
+                                                      side_effect=RuntimeError("publication fault"))
+                    else:
+                        injection = mock.patch.object(ctx, "add_geometry", wraps=real_add)
+                    with injection:
+                        if fault in ("snapshot", "rows", "add", "resolve"):
+                            with self.assertRaises(Exception) as caught:
+                                cmd.feed("5", ctx)
+                            self.assertIsInstance(caught.exception, RuntimeError)
+                            self.assertEqual(str(caught.exception), "publication fault")
+                        else:
+                            try:
+                                message, done = cmd.feed("5", ctx)
+                            except Exception as exc:
+                                self.fail(f"first effect after edits failed: {exc}")
+                            self.assertTrue(done, message)
+                            if fault == "kernel":
+                                self.assertIn("kernel refusal", message)
+                    self.assertEqual(store.open_rollbacks(), open_before, "rollback scope leaked")
+                    self.assertIsNone(cmd._native, "native session leaked")
+                    self.assertEqual(ctx.undo.recording, nested)
+                    if nested:
+                        self.assertTrue(ctx.undo.captured, "outer capture was discarded")
+                    self.assertEqual(kernel.object_master_handle(oid), expected)
+                    self.assertEqual(kernel.master_store_entry(model.file.Objects.FindId(oid).Geometry), entry)
+                    if fault:
+                        self.assertEqual({str(o.Attributes.Id) for o in model.file.Objects}, before_ids)
+                        self.assertEqual(ctx.undo.undo_names(), before_undo, "failed publication added an Undo")
+                        if nested:
+                            ctx.undo.abandon()
+                        for created in made:
+                            self.assertIsNone(kernel.object_master_handle(created), "failed solid stayed bound")
+                    else:
+                        if nested:
+                            ctx.end_undo()
+                        self.assertEqual(ctx.undo.undo_names(), ["Outer" if nested else "ExtrudeCrv"] + before_undo)
+                        solid = next(o for o in model.file.Objects if o.Attributes.Name.startswith("Extrusion_"))
+                        self.assertEqual(summary(kernel.object_master(str(solid.Attributes.Id)))[1],
+                                         {"PLANE": 2, "CYLINDER": 1})
+                        self.assertAlmostEqual(ob.volume(kernel.master_of(solid.Geometry)), 45 * 3.141592653589793)
+                        self.assertTrue(ctx.undo_last())
+                        self.assertEqual({str(o.Attributes.Id) for o in model.file.Objects}, before_ids)
+                        self.assertEqual(kernel.object_master_handle(oid), expected)
+                        self.assertTrue(ctx.redo_last())
+                        self.assertEqual(model.object_count(), 2)
+
+
 class ProductionBindingTests(unittest.TestCase):
     """Every binding comes from a production path; these tests only LOOK."""
 

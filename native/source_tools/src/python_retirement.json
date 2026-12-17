@@ -6393,9 +6393,11 @@
         "tests": [
           "native/command_core/tests/sessions.rs",
           "spike/test_extrude_plan_options.py",
-          "spike/test_extrude_options.py"
+          "spike/test_extrude_options.py",
+          "spike/test_native_master_store.py::NativeExtrudePublicationTests"
         ],
         "mutants": [
+          "narwhal3d/commands.py claim after snapshot, FAILED at current revision, restore without rollback scope, scope release omitted, and rollback restore omitted: NativeExtrudePublicationTests assertion RED for all five, restored GREEN (Gate35)",
           "native/command_core/src/extrude.rs BothSides allowed with ToBoundary: extrude_crv_to_boundary_names_the_boundary_and_keeps_the_remembered_distance RED, restored GREEN",
           "native/command_core/src/extrude.rs SetBasePoint ignored by the pick origin: extrude_crv_direction_and_base_point_are_native_steps RED, restored GREEN",
           "native/command_core/src/extrude.rs curve plane ignored for the axis: extrude_crv_axis_is_the_plane_normal_facing_the_cplane_and_points_project_on_it RED, restored GREEN",

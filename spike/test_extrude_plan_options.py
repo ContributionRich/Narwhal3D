@@ -664,7 +664,7 @@ def _run_native_extrude_session_tests():
                 self.undo.stack.append((label, before, after))
                 return True
 
-            def _restore_document(self, snap):
+            def _restore_document(self, snap, rollback=None):
                 self.model.objs, self.model.rev = dict(snap[0]), snap[1]
 
             def geom_by_name(self, name):

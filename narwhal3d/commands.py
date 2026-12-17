@@ -8006,18 +8006,20 @@ class ExtrudeCmd(_ExtrudeCurveCmd):
             raise
         undo = getattr(ctx, "undo", None)
         owns = undo is not None and not undo.recording
-        if undo is not None:
-            ctx.begin_undo(self.name)
         publication = None
-        if undo is not None:
-            publication = {
-                "baseline": ctx.model.snapshot(),
-                "record": undo._open,
-                "captured": undo.captured,
-                "counter": ctx.counters.get("Extrusion") if hasattr(ctx, "counters") else None,
-                "created": selection_state.snapshot_created(ctx.model),
-            }
+        rollback = None
         try:
+            if undo is not None:
+                ctx.begin_undo(self.name)
+                rollback = ctx.model.rollback_scope() if hasattr(ctx.model, "rollback_scope") else None
+                publication = {
+                    "baseline": ctx.model.snapshot(),
+                    "rollback": rollback,
+                    "record": undo._open,
+                    "captured": undo.captured,
+                    "counter": ctx.counters.get("Extrusion") if hasattr(ctx, "counters") else None,
+                    "created": selection_state.snapshot_created(ctx.model),
+                }
             names = session.effect_names(reply)
             (distance, flags, _), direction = session.effect_points(reply)
             flags = int(flags)
@@ -8044,6 +8046,9 @@ class ExtrudeCmd(_ExtrudeCurveCmd):
         except BaseException:
             self._unwind_extrude(ctx, owns, publication, session)
             raise
+        finally:
+            if rollback is not None:
+                rollback.release()
 
     def _unwind_extrude(self, ctx, owns, publication, session):
         stack = getattr(ctx, "undo", None)
@@ -8052,7 +8057,7 @@ class ExtrudeCmd(_ExtrudeCurveCmd):
                 baseline = publication["baseline"]
                 if not NarwhalContext._same_publication_document(baseline, ctx.model.snapshot()):
                     ctx.model.validate_restore(baseline)
-                    ctx._restore_document(baseline)
+                    ctx._restore_document(baseline, publication["rollback"])
                 if not publication["captured"]:
                     publication["record"].before = None
                 if hasattr(ctx, "counters"):
