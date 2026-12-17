@@ -8381,14 +8381,10 @@ def pipe_occt(rail, radius, cap=False, end_radius=None, blend="Global", *,
         if inner_radius is not None:
             _decline("Thick=Yes with intermediate radius stations is not implemented yet")
             return None
-        from . import native_pipe
-        try:
-            station_list = native_pipe.normalize_stations(
-                station_list, is_diameter=False, thick=False
-            )
-        except (ValueError, native_pipe.NativePipeError) as exc:
-            _decline(str(exc))
-            return None
+        # Sorted here so the recorded recipe is canonical; the native replay
+        # (`geometry_core` `pipe_stations`) refuses an out-of-range, rail-end or duplicate
+        # station by name, and that refusal is reported as the decline below.
+        station_list = sorted((float(p), float(r)) for p, r in station_list)
     recipe = {"kind": "pipe", "rail": profile, "radius": float(radius)}
     if end_radius is not None and abs(float(end_radius) - float(radius)) > 1e-12:
         recipe["end_radius"] = float(end_radius)

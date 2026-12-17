@@ -280,8 +280,23 @@ family adds its variant with exactly this value and removes its rows from
 | Fillet/Chamfer | 24 `FILLET_EDGE`, 25 `CHAMFER_EDGE` | 26 `FILLET_EDGES`, 27 `CHAMFER_EDGES` |
 | Rectangle (#320, implemented) | 26 `RECTANGLE` | 28 `CREATE_RECTANGLE` |
 | Plane (#713, implemented) | 27 `PLANE` | 29 `CREATE_PLANAR_SURFACE` |
+| Pipe (#231, implemented) | 28 `PIPE` | 30 `CREATE_PIPE` |
 
-The next free values are command 28 and effect kind 30.
+The next free values are command 29 and effect kind 31.
+
+## `Pipe` (#231)
+
+`Pipe` owns its rails (`Multiple` turns the single pick into a set), `Cap` (default Flat),
+`Thick` (two walls; settable only before the radii), `Diameter/Radius` (switching rescales the
+sizes already entered so their physical size is kept), `ShapeBlending`, the start/end radius
+steps with their Enter defaults (start 1, or 2 as a diameter; end = start; Thick's second start
+= half the first) and the loop "Point for next radius. Press Enter for none:". A point there is
+projected on the first rail by the host (`NC_INPUT_CURVE_POINT`, text `"t,d,0"`), then its size
+is asked; stations sort along the rail and a duplicate or rail-end station is refused. Esc at
+that loop builds the pipe (`NC_PIPE_ESCAPE_COMMITS`). `FitRail`, `ChainEdges`, `Output=SubD`
+and Thick with stations are refused by name, adding nothing. Validation is
+`narwhal_pure_core::pipe_options`; the host builds each rail with the exact OCCT pipe
+(a line rail is one cylinder face, an arc rail one torus face) and never a faceted fallback.
 
 ## Mode families: `nc_mode_plan` (#729, #730)
 

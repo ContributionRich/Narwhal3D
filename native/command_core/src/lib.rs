@@ -13,6 +13,7 @@ pub mod ellipse;
 pub mod engine;
 pub mod extrude;
 pub mod other_commands;
+pub mod pipe;
 pub mod polygon;
 pub mod protocol;
 pub mod rectangle;
@@ -223,6 +224,35 @@ pub struct ExtrudeStateRecord {
     pub names_len: usize,
     pub points: *mut [f64; 3],
     pub points_capacity: usize,
+}
+
+/// `NcPipeState` in include/command_core.h (#231).
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct PipeStateRecord {
+    pub version: u32,
+    pub size: u32,
+    /// `pipe::Role`: 0 rails, 1 start, 2 second start, 3 end, 4 second end, 5 station point,
+    /// 6 station size.
+    pub role: u32,
+    pub step_index: u32,
+    pub step_count: u32,
+    /// 1-based option index whose value is being asked, 0 for none.
+    pub pending_option: u32,
+    /// `NC_PIPE_*`.
+    pub flags: u32,
+    /// `NC_PIPE_CAP_*` and `NC_PIPE_BLEND_*`.
+    pub cap: u32,
+    pub blend: u32,
+    pub station_count: u32,
+    pub name_count: u32,
+    pub reserved: u32,
+    /// The entered start / end size as a radius; 0 when none (see the HAS flags).
+    pub start_radius: f64,
+    pub end_radius: f64,
+    pub names: *mut u8,
+    pub names_capacity: usize,
+    pub names_len: usize,
 }
 
 /// `NcLoftState` in include/command_core.h.
@@ -552,6 +582,7 @@ fn deliver(out: &mut ReplyRecord, reply: &Reply) -> Result<(), i32> {
                 }
                 engine::Payload::CreateRectangle(corners, _) => corners[0],
                 engine::Payload::CreatePlanarSurface(corners) => corners[0],
+                engine::Payload::CreatePipe(request) => request.rows()[1],
                 _ => [0.0; 3],
             };
         }
@@ -882,6 +913,7 @@ pub unsafe extern "C" fn nc_session_claim(session: SessionHandle, claim: *mut Cl
             }
             engine::Payload::CreateRectangle(corners, _) => corners[0],
             engine::Payload::CreatePlanarSurface(corners) => corners[0],
+            engine::Payload::CreatePipe(request) => request.rows()[1],
             engine::Payload::DeleteObjects(_)
             | engine::Payload::HideObjects(_)
             | engine::Payload::LockObjects(_)
@@ -1073,6 +1105,60 @@ pub unsafe extern "C" fn nc_session_line_state(
         record.args = snap.args;
         record.axis_origin = snap.axis_origin;
         record.axis_dir = snap.axis_dir;
+        OK
+    })
+}
+
+/// Read-only `Pipe` state (#231).
+///
+/// # Safety
+/// See `include/command_core.h`.
+#[no_mangle]
+pub unsafe extern "C" fn nc_session_pipe_state(
+    session: SessionHandle,
+    out: *mut PipeStateRecord,
+) -> i32 {
+    let Some(record) = out.as_mut() else {
+        return MALFORMED;
+    };
+    if let Err(status) = header_ok(
+        record.version,
+        record.size,
+        std::mem::size_of::<PipeStateRecord>(),
+    ) {
+        return status;
+    }
+    if record.reserved != 0 || (record.names.is_null() && record.names_capacity != 0) {
+        return MALFORMED;
+    }
+    guarded(FAILED, |registry| {
+        let Some(entry) = registry.get(session) else {
+            return STALE;
+        };
+        let snap = match entry.session.pipe_state() {
+            Ok(snap) => snap,
+            Err(error) => return code(error),
+        };
+        let bytes = snap.names.join("\0").into_bytes();
+        record.role = snap.role as u32;
+        record.step_index = snap.step_index as u32;
+        record.step_count = snap.step_count as u32;
+        record.pending_option = snap.pending_option.map_or(0, |i| i as u32 + 1);
+        record.flags = snap.flags;
+        record.cap = snap.cap as u32;
+        record.blend = snap.blend as u32;
+        record.station_count = snap.station_count as u32;
+        record.name_count = snap.names.len() as u32;
+        record.start_radius = snap.start_radius;
+        record.end_radius = snap.end_radius;
+        record.names_len = bytes.len();
+        if bytes.len() > record.names_capacity {
+            return CAPACITY;
+        }
+        if !bytes.is_empty() {
+            // SAFETY: capacity checked above; the caller guarantees the buffer.
+            unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), record.names, bytes.len()) };
+        }
         OK
     })
 }

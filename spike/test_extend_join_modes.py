@@ -416,7 +416,7 @@ for _stub_name in (
     "narwhal3d.native_solid_constraints", "narwhal3d.native_purge_groups",
     "narwhal3d.native_unit_ops", "narwhal3d.native_units_layer_states",
     "narwhal3d.native_cplane_ops", "narwhal3d.native_project",
-    "narwhal3d.native_split_isocurve", "narwhal3d.native_pipe",
+    "narwhal3d.native_split_isocurve",
     "narwhal3d.native_revolve", "narwhal3d.native_sweep_options",
     "narwhal3d.native_gumball_extrude", "narwhal3d.native_gumball_frame",
     "narwhal3d.native_line_modes", "narwhal3d.native_circle_modes",

@@ -19,6 +19,7 @@
 //! request ordering, revision binding and the explicit `Unsupported` refusals.
 use crate::ellipse;
 use crate::extrude;
+use crate::pipe;
 use crate::polygon::{self, PolygonState};
 use crate::protocol::{
     Arg, CPlane, Context, Descriptor, ModeSwitch, Next, OptionEvent, OptionHit, OptionKind,
@@ -61,6 +62,8 @@ pub enum CommandId {
     Rectangle = 26,
     /// #713: the planar-surface twin of `Rectangle` (the same corner machine).
     Plane = 27,
+    /// #231: exact constant, tapered, thick or station-radius pipes along rail curves.
+    Pipe = 28,
 }
 
 impl CommandId {
@@ -93,6 +96,7 @@ impl CommandId {
             17 => Some(Self::Ellipse),
             26 => Some(Self::Rectangle),
             27 => Some(Self::Plane),
+            28 => Some(Self::Pipe),
             _ => None,
         }
     }
@@ -602,6 +606,8 @@ impl CommandId {
             // compatibility path (`Unsupported`).
             Self::Cylinder => cylinder_descriptor(false),
             Self::Ellipse => ellipse::descriptor(),
+            // MEASURED: commands.py PipeCmd (#231); `pipe::PipeState` owns the dynamic steps.
+            Self::Pipe => pipe::descriptor(),
             // MEASURED: commands.py RectangleCmd (#320). Dynamic steps/modes are owned by
             // `rectangle::RectangleState`; the descriptor supplies the canonical option list
             // and initial steps.
@@ -951,6 +957,11 @@ pub enum EffectKind {
     /// ordered world corners `{c0, c1, c2, c3}` of its rectangular boundary; the host caps
     /// that closed boundary into ONE planar face. The reply/claim `point` is `c0`.
     CreatePlanarSurface = 29,
+    /// Exact pipes along rail curves (#231): `nc_session_effect_names` gives the rails in
+    /// order; `nc_session_effect_points` gives `[cap, blend, flags]`, `[outer_start,
+    /// outer_end, inner_start]`, `[inner_end, station_count, 0]`, then `[t, radius, 0]` per
+    /// station (`pipe::PipeRequest::rows`). APPLIED text = the display names joined by ", ".
+    CreatePipe = 30,
     /// A non-catalog command's `execute`; Rust-level only, never on the C ABI.
     Execute = 1000,
 }
@@ -1116,6 +1127,8 @@ pub enum Payload {
     CreateRectangle([[f64; 3]; 4], Option<f64>),
     /// Four ordered world corners of a planar surface's rectangular boundary (#713).
     CreatePlanarSurface([[f64; 3]; 4]),
+    /// Validated rails, plan and stations of exact pipes (#231).
+    CreatePipe(pipe::PipeRequest),
     Execute(Vec<Arg>),
 }
 
@@ -1162,6 +1175,7 @@ impl Effect {
             Payload::CreateEllipse(..) => EffectKind::CreateEllipse,
             Payload::CreateRectangle(..) => EffectKind::CreateRectangle,
             Payload::CreatePlanarSurface(_) => EffectKind::CreatePlanarSurface,
+            Payload::CreatePipe(_) => EffectKind::CreatePipe,
             Payload::Execute(_) => EffectKind::Execute,
         }
     }
@@ -1384,6 +1398,8 @@ pub struct Session {
     line_mode: Option<LineMode>,
     /// `ExtrudeCrv` steps, axis and remembered distance (#229).
     extrude: extrude::ExtrudeState,
+    /// `Pipe` options, steps and radius stations (#231).
+    pipe: pipe::PipeState,
 }
 
 fn cylinder_descriptor(diameter: bool) -> Arc<Descriptor> {
@@ -1517,6 +1533,7 @@ impl Session {
             },
             line_mode: None,
             extrude: extrude::ExtrudeState::new(extrude_distance),
+            pipe: pipe::PipeState::default(),
         };
         session.after(0, step)
     }
@@ -1928,6 +1945,19 @@ impl Session {
                         Err(reason) => {
                             // MEASURED `CylinderCmd.execute`: "Radius and height must be positive"
                             // ENDS the command (done=True) rather than re-prompting.
+                            self.state = State::Finished;
+                            let reply = self.reply(
+                                request,
+                                Transition::Cancelled,
+                                Some(reason),
+                                clear_selection,
+                            );
+                            return (self, reply);
+                        }
+                    },
+                    Some(CommandId::Pipe) => match self.pipe.payload(&self.protocol) {
+                        Ok(payload) => payload,
+                        Err(reason) => {
                             self.state = State::Finished;
                             let reply = self.reply(
                                 request,
@@ -2986,6 +3016,17 @@ impl Session {
     }
 
     /// The distance to remember once an `ExtrudeCrv` effect was acknowledged (#229).
+    /// Read-only `Pipe` session state for the host's prompt, preview and Esc (#231).
+    pub fn pipe_state(&self) -> Result<pipe::PipeSnapshot, Error> {
+        if self.state == State::Finished {
+            return Err(Error::Closed);
+        }
+        if self.command != Some(CommandId::Pipe) {
+            return Err(Error::Unsupported);
+        }
+        Ok(self.pipe.snapshot(&self.protocol))
+    }
+
     pub fn remembered_extrude_distance(&self) -> Option<f64> {
         self.extrude.remembered()
     }
@@ -3831,7 +3872,8 @@ impl Session {
                 return Err(Error::Malformed)
             }
             Input::CurvePoint(p, t)
-                if (self.rectangle.is_none() && self.command != Some(CommandId::ExtrudeCrv))
+                if (self.rectangle.is_none()
+                    && !matches!(self.command, Some(CommandId::ExtrudeCrv | CommandId::Pipe)))
                     || !p.iter().chain(t.iter()).all(|v| v.is_finite()) =>
             {
                 return Err(Error::Malformed)
@@ -3858,6 +3900,10 @@ impl Session {
         };
         if self.command == Some(CommandId::ExtrudeCrv) {
             let step = next.extrude.feed(&mut next.protocol, input, ctx)?;
+            return Ok(next.after(request, step));
+        }
+        if self.command == Some(CommandId::Pipe) {
+            let step = next.pipe.feed(&mut next.protocol, input, ctx)?;
             return Ok(next.after(request, step));
         }
         if self.command == Some(CommandId::Polygon) {
@@ -4476,6 +4522,7 @@ impl Session {
             }
             Payload::ExtrudeCrv(extrude::ExtrudeRequest { names, .. }) => names,
             Payload::CreateLoft { names, .. } => names,
+            Payload::CreatePipe(request) => &request.names,
             _ => &[],
         })
     }
@@ -4588,6 +4635,7 @@ impl Session {
                 out
             }
             Payload::CreatePlanarSurface(corners) => corners.to_vec(),
+            Payload::CreatePipe(ref request) => request.rows(),
             Payload::CreateRectangle(corners, radius) => {
                 let mut pts = corners.to_vec();
                 if let Some(r) = radius {
@@ -4761,6 +4809,19 @@ impl Session {
                     }
                     _ => format!("Created {made} copy(ies): {text}"),
                 };
+                (Transition::Done, message)
+            }
+            (_, Outcome::Applied { revision, text })
+                if pending.kind() == EffectKind::CreatePipe =>
+            {
+                let Payload::CreatePipe(request) = &pending.payload else {
+                    return Err(Error::Malformed);
+                };
+                if revision <= pending.base_revision || !valid_text(text) {
+                    return Err(Error::Malformed);
+                }
+                let message = pipe::applied_message(request, text).ok_or(Error::Malformed)?;
+                next.revision = revision;
                 (Transition::Done, message)
             }
             (_, Outcome::Applied { revision, text })

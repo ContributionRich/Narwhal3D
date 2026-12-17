@@ -20,6 +20,7 @@ COMMAND_CIRCLE, COMMAND_BOX, COMMAND_CYLINDER, COMMAND_ARC, COMMAND_POLYGON = 13
 COMMAND_ELLIPSE = 17
 COMMAND_RECTANGLE = 26
 COMMAND_PLANE = 27
+COMMAND_PIPE = 28
 COMMAND_BOOLEAN_UNION, COMMAND_BOOLEAN_DIFFERENCE, COMMAND_BOOLEAN_INTERSECTION = 20, 21, 22
 COMMAND_FILLET_EDGE, COMMAND_CHAMFER_EDGE = 24, 25
 COMMAND_EXTRUDE_CRV = 18
@@ -57,6 +58,14 @@ LINE_ARG_NONE, LINE_ARG_POINT, LINE_ARG_NUMBER = 0, 1, 2
 REPLY_CLEAR_SELECTION = 1
 EFFECT_CREATE_RECTANGLE = 28
 EFFECT_CREATE_PLANAR_SURFACE = 29
+EFFECT_CREATE_PIPE = 30
+# NcPipeState (#231): role, flags and the effect's cap/blend numbering.
+PIPE_ROLE_SELECT, PIPE_ROLE_START, PIPE_ROLE_SECOND_START, PIPE_ROLE_END = 0, 1, 2, 3
+PIPE_ROLE_SECOND_END, PIPE_ROLE_STATION_POINT, PIPE_ROLE_STATION_SIZE = 4, 5, 6
+PIPE_THICK, PIPE_DIAMETER, PIPE_MULTIPLE, PIPE_ESCAPE_COMMITS = 1, 2, 4, 8
+PIPE_HAS_START, PIPE_HAS_END, PIPE_OUTPUT_SUBD = 16, 32, 64
+PIPE_EFFECT_THICK, PIPE_EFFECT_TAPERED = 1, 2
+PIPE_CAPS, PIPE_BLENDS = ("None", "Flat", "Round"), ("Local", "Global")
 RECT_MODE_DEFAULT, RECT_MODE_CENTER, RECT_MODE_3POINT, RECT_MODE_VERTICAL = 0, 1, 2, 3
 RECT_MODE_EDGE_MIDPOINT, RECT_MODE_AROUND_CURVE = 4, 5
 (RECT_STEP_FIRST_CORNER, RECT_STEP_OTHER_OR_LENGTH, RECT_STEP_WIDTH,
@@ -127,6 +136,19 @@ class _ExtrudeState(ctypes.Structure):
                 ("reserved", ctypes.c_uint32 * 2), ("default_distance", ctypes.c_double),
                 ("names", _Bytes), ("names_capacity", ctypes.c_size_t), ("names_len", ctypes.c_size_t),
                 ("points", ctypes.POINTER(ctypes.c_double * 3)), ("points_capacity", ctypes.c_size_t)]
+
+
+class _PipeState(ctypes.Structure):
+    _fields_ = [(n, ctypes.c_uint32) for n in (
+        "version", "size", "role", "step_index", "step_count", "pending_option", "flags",
+        "cap", "blend", "station_count", "name_count", "reserved")] + [
+        ("start_radius", ctypes.c_double), ("end_radius", ctypes.c_double),
+        ("names", _Bytes), ("names_capacity", ctypes.c_size_t), ("names_len", ctypes.c_size_t)]
+
+
+PipeState = collections.namedtuple(
+    "PipeState", "role step_index step_count pending_option flags cap blend station_count "
+    "start_radius end_radius names")
 
 
 ExtrudeState = collections.namedtuple(
@@ -263,7 +285,8 @@ def _lib():
             lib.nc_session_rectangle_state.argtypes = [_Session, ctypes.POINTER(_RectangleState)]
             lib.nc_session_rectangle_state.restype = ctypes.c_int32
             for name, record in (("nc_session_extrude_state", _ExtrudeState),
-                                 ("nc_session_loft_state", _LoftState), ("nc_session_claim", _Claim)):
+                                 ("nc_session_loft_state", _LoftState),
+                                 ("nc_session_pipe_state", _PipeState), ("nc_session_claim", _Claim)):
                 fn = getattr(lib, name)
                 fn.argtypes, fn.restype = [_Session, ctypes.POINTER(record)], ctypes.c_int32
             lib.nc_session_destroy.argtypes = [_Session]
@@ -517,6 +540,26 @@ class Session:
             record.direction_index, record.base_index, record.default_distance,
             tuple(text.split("\0")) if record.name_count else (),
             tuple(tuple(points[i]) for i in range(record.point_count)))
+
+    def pipe_state(self):
+        """Read-only Pipe session state for the host's prompt, preview and Esc (#231)."""
+        size = 256
+        for _attempt in range(2):
+            names = (ctypes.c_uint8 * size)()
+            record = _PipeState(version=ABI, size=ctypes.sizeof(_PipeState),
+                                names=ctypes.cast(names, _Bytes), names_capacity=size)
+            status = _lib().nc_session_pipe_state(self._handle, ctypes.byref(record))
+            if status != CAPACITY:
+                break
+            size = max(record.names_len, 1)
+        if status:
+            raise CommandError(f"nc_session_pipe_state failed ({status})")
+        text = bytes(names[:record.names_len]).decode("utf-8")
+        return PipeState(
+            record.role, record.step_index, record.step_count, record.pending_option,
+            record.flags, PIPE_CAPS[record.cap], PIPE_BLENDS[record.blend], record.station_count,
+            float(record.start_radius), float(record.end_radius),
+            tuple(text.split("\0")) if record.name_count else ())
 
     def loft_state(self):
         """Read-only Loft session state for the host's prompt, options and picks (#230)."""

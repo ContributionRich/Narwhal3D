@@ -63,6 +63,7 @@ extern "C" {
 #define NC_COMMAND_LOFT 23u /* #230: curves, Style/Closed/Point options -> CREATE_LOFT */
 #define NC_COMMAND_RECTANGLE 26u /* #320: corners, length/width, Center, 3Point, Vertical, EdgeMidpoint, AroundCurve, Rounded in active CPlane */
 #define NC_COMMAND_PLANE 27u /* #713: Rectangle's corner machine (no Center/Rounded) -> one exact planar surface */
+#define NC_COMMAND_PIPE 28u /* #231: rails, Cap/Thick/Diameter/ShapeBlending/Multiple, radius steps and stations */
 
 #define NC_INPUT_ENTER 1u
 #define NC_INPUT_CANCEL 2u
@@ -191,6 +192,28 @@ extern "C" {
  * boundary into ONE planar face. APPLIED as CREATE_POINT; the message is
  * "Created <name> (planar surface, area <%g>)". */
 #define NC_EFFECT_CREATE_PLANAR_SURFACE 29u
+/* Exact pipes (#231): nc_session_effect_names = the rails in order; nc_session_effect_points =
+ * {cap, blend, NC_PIPE_EFFECT_*}, {outer_start, outer_end, inner_start},
+ * {inner_end, station_count, 0}, then {t, radius, 0} per station (t: normalized arc length).
+ * APPLIED revision > effect_revision, text = the created display names joined by ", " (one per
+ * rail). The host answers one query with NC_INPUT_CURVE_POINT at a radius or station step:
+ * point = the closest point on the first rail, text = "t,d,0" (t its normalized arc-length
+ * position, d the picked point's distance from the rail). A bare NC_INPUT_POINT is UNSUPPORTED. */
+#define NC_EFFECT_CREATE_PIPE 30u
+#define NC_PIPE_EFFECT_THICK 1u
+#define NC_PIPE_EFFECT_TAPERED 2u
+#define NC_PIPE_CAP_NONE 0u
+#define NC_PIPE_CAP_FLAT 1u
+#define NC_PIPE_CAP_ROUND 2u
+#define NC_PIPE_BLEND_LOCAL 0u
+#define NC_PIPE_BLEND_GLOBAL 1u
+#define NC_PIPE_THICK 1u
+#define NC_PIPE_DIAMETER 2u
+#define NC_PIPE_MULTIPLE 4u
+#define NC_PIPE_ESCAPE_COMMITS 8u /* Esc at this prompt builds the pipe: feed NC_INPUT_ENTER */
+#define NC_PIPE_HAS_START 16u
+#define NC_PIPE_HAS_END 32u
+#define NC_PIPE_OUTPUT_SUBD 64u
 
 #define NC_POLYGON_FLAG_INSCRIBED 1u
 #define NC_POLYGON_FLAG_EDGE 2u
@@ -288,6 +311,20 @@ typedef struct {
     double start[3];
     uint8_t *names; size_t names_capacity, names_len; /* curve names typed so far, NUL-separated UTF-8 */
 } NcLoftState;
+
+/* Pipe (#231). role: 0 rails, 1 start, 2 second start, 3 end, 4 second end, 5 station point,
+ * 6 station size. */
+typedef struct {
+    uint32_t version, size;
+    uint32_t role, step_index, step_count;
+    uint32_t pending_option; /* 1-based option whose value is being asked, 0: none */
+    uint32_t flags;          /* NC_PIPE_* */
+    uint32_t cap, blend;     /* NC_PIPE_CAP_*, NC_PIPE_BLEND_* */
+    uint32_t station_count, name_count;
+    uint32_t reserved;       /* zero */
+    double start_radius, end_radius; /* entered sizes as radii (0: none or not positive) */
+    uint8_t *names; size_t names_capacity, names_len; /* chosen rails, NUL-separated UTF-8 */
+} NcPipeState;
 
 /* APPLIED: CREATE_POINT/CREATE_LINE/CREATE_CIRCLE/CREATE_BOX/CREATE_CYLINDER/CREATE_ELLIPSE/CREATE_RECTANGLE/CREATE_PLANAR_SURFACE revision > effect_revision, text = display name.
  * HIDE/LOCK/SHOW/UNLOCK/TRANSLATE text = changed count in canonical decimal
@@ -499,6 +536,7 @@ int32_t nc_session_extrude_state(NcSession session, NcExtrudeState *out);
 /* Read-only snapshot of an active/awaiting Loft session (#230). NC_CAPACITY reports
  * name_count/names_len and leaves the buffer untouched. */
 int32_t nc_session_loft_state(NcSession session, NcLoftState *out);
+int32_t nc_session_pipe_state(NcSession session, NcPipeState *out);
 /* Valid in every state; the handle is stale afterwards and is never reissued.
  * Handles are lifetime checks, not capabilities: in-process callers can guess them. */
 int32_t nc_session_destroy(NcSession session);

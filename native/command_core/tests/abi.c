@@ -28,6 +28,7 @@ _Static_assert(sizeof(NcPolygonState) == 80, "polygon state");
 _Static_assert(sizeof(NcBevelState) == 80, "bevel state");
 _Static_assert(sizeof(NcExtrudeState) == 96, "extrude state");
 _Static_assert(sizeof(NcLoftState) == 80, "loft state");
+_Static_assert(sizeof(NcPipeState) == 88, "pipe state");
 _Static_assert(sizeof(NcModePlanRequest) == 88, "mode plan request");
 
 static char prompt[256], message[128]; /* Circle's prompt is 167 bytes */

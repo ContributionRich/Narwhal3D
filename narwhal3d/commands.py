@@ -24929,207 +24929,20 @@ class ExtractWireframeCmd(Command):
 
 
 class PipeCmd(Command):
-    """`Pipe` -- the command behavior. an EXACT, constant-radius pipe, built by
-    `bridge.pipe_occt`. a line rail is one CYLINDER face, an arc rail one
-    TORUS face, each airtight when capped with the closed-form volume (a line pipe r2 h10 is
-    pi*4*10; an arc rail r2 R10 is pi*4*pi*10) -- against a skinned loft that is a sample and
-    can never be exact. This is rule 0's route: the curved surface is one analytic face, never
-    subdivided into planes.
+    """`Pipe` -- an EXACT constant-, tapered-, two-wall or station-radius pipe, built by
+    `bridge.pipe_occt`: a line rail is one CYLINDER face, an arc rail one TORUS face, each
+    airtight when capped -- never a skinned loft and never `sweep.pipe`'s sampled route.
 
-    steps (the command UI / the command UI): "Select curves to pipe", "Start radius",
-    "End radius". The end radius defaults to the start radius (Enter accepts it) -- the
-    constant-radius pipe the reference CAD application's default flow produces.
-
-    `Cap` defaults to **Flat** -- a capped pipe is airtight and manufacturable.
-    `Cap=None` (open), `Cap=Flat` (planar caps), and `Cap=Round` (exact OCCT
-    hemispherical `SPHERE` caps) are built with durable recipes.
-    `Diameter/Radius` (default `Radius`), `Thick` (two-wall hollow pipe, default `No`),
-    and `Multiple` (multiple rail curves in one Undo step, default `No`) are built
-    with Rust option validation/normalization in `native/pure_core/src/pipe_options.rs`.
-
-    Declared, not built (each reports "not implemented yet" by name when used):
-    `FitRail`, `Output=SubD`, `ChainEdges`, and `Thick=Yes` with intermediate radius
-    stations. A taper or variable-radius pipe (with intermediate stations along the rail)
-    is built exactly: each station radius lands at its exact rail arc-length position;
-    between stations Global is linear and Local an S-curve with zero slope at each station,
-    both in the rail's law parameter, NOT in arc length (`OURS`, MEASURED on a nonuniform
-    rail). A refused option adds nothing.
-    NEVER fall back to `sweep.pipe`'s loft route (the geometry integrity rule).
-    """
+    #231: command_core owns the rails, every option (Cap, Thick, Diameter/Radius,
+    ShapeBlending, Output, Multiple, the refused FitRail/ChainEdges), the radius steps and
+    their Enter defaults, the station loop and the validated plan (`native/command_core/src/
+    pipe.rs`). Python keeps the host glue Rust cannot reach: the one rail query (closest point,
+    arc-length position and distance of a picked point, through rhino3dm), the exact OCCT
+    build of each rail, and publishing every pipe in one Undo record."""
     name = "Pipe"
     description = "Build an exact constant- or variable-radius pipe along a curve."
-    # MEASURED (research_all_13 #105): "Start radius <1.000>" (Enter = 1), "End radius
-    # <1.000>" (Enter = the start radius), then "Point for next radius. Press Enter for
-    # none:" -- Enter ends it and builds the pipe; the input curve is kept. A picked point
-    # projects to the rail and prompts for the radius at that station.
-    # The radius steps take a typed number OR a picked point. MEASURED (research_preview_14
-    # P52): at "Start radius" a circle is drawn live across the rail at its START, sized by
-    # the cursor's distance from the CURVE (a click at (2, 2.5) over the line (0,0,0)-
-    # (4,0,0) gave 2.502); "End radius <start>" draws a second live circle at the END.
-    steps = [("Select curves to pipe:", OBJECTS),
-             ("Start radius <1.000>:", DISTANCE),
-             ("End radius:", DISTANCE),
-             ("Point for next radius. Press Enter for none:", TEXT)]
+    steps = [("Select curves to pipe:", OBJECTS)]
     preselect_names = 1
-
-    def __init__(self):
-        super().__init__()
-        self.size_mode = "radius"
-        self._thick_active = bool(self.opt.get("Thick", False))
-        self._multiple_active = bool(self.opt.get("Multiple", False))
-        self._stations: list[tuple[float, float]] = []
-        self._pending_station: tuple[float, tuple[float, float, float]] | None = None
-        self._sync_steps()
-
-    def _first_rail_name(self):
-        if not self.args:
-            return None
-        first = self.args[0]
-        if isinstance(first, list):
-            return first[0] if first else None
-        return first
-
-    def _sync_steps(self):
-        """Keep `self.steps` aligned with `Multiple`, `Thick`, and `Diameter/Radius`."""
-        select_kind = OBJECTS_MULTI if self._multiple_active else OBJECTS
-        diam = self.size_mode == "diameter"
-        noun = "diameter" if diam else "radius"
-        start_default = "2.000" if diam else "1.000"
-        if len(self.args) >= 2:
-            try:
-                second_default = f"{float(self.args[1]) * 0.5:.3f}"
-            except (TypeError, ValueError):
-                second_default = "1.000" if diam else "0.500"
-        else:
-            second_default = "1.000" if diam else "0.500"
-        if self._pending_station is not None:
-            station_noun = "Diameter" if diam else "Radius"
-            station_step = (
-                f"{station_noun} at point <{self._station_size_default():.3f}>:",
-                DISTANCE,
-            )
-        else:
-            station_step = ("Point for next radius. Press Enter for none:", TEXT)
-        if self._thick_active:
-            # OURS: Thick=Yes prompts for both walls at start and both walls at end.
-            self.steps = [
-                ("Select curves to pipe:", select_kind),
-                (f"Start {noun} <{start_default}>:", DISTANCE),
-                (f"Second start {noun} <{second_default}>:", DISTANCE),
-                (f"End {noun}:", DISTANCE),
-                (f"Second end {noun}:", DISTANCE),
-                station_step,
-            ]
-        else:
-            self.steps = [
-                ("Select curves to pipe:", select_kind),
-                (f"Start {noun} <{start_default}>:", DISTANCE),
-                (f"End {noun}:", DISTANCE),
-                station_step,
-            ]
-
-    def _station_size_default(self) -> float:
-        diam = self.size_mode == "diameter"
-        if self._stations:
-            r = float(self._stations[-1][1])
-            return 2.0 * r if diam else r
-        if len(self.args) >= 3:
-            try:
-                return float(self.args[2])
-            except (TypeError, ValueError):
-                pass
-        if len(self.args) >= 2:
-            try:
-                return float(self.args[1])
-            except (TypeError, ValueError):
-                pass
-        return 2.0 if diam else 1.0
-
-    def _first_rail(self, ctx):
-        name = self._first_rail_name()
-        rail = ctx.geom_by_name(name) if name else None
-        if not isinstance(rail, r3.Curve):
-            raise ValueError("Pipe: there is no rail curve to place a radius station on")
-        return rail
-
-    @staticmethod
-    def _project_station_param(rail, point):
-        from . import arclength, nearest
-        cp = nearest.closest_point_on_curve(rail, tuple(point))
-        total_len = float(arclength.length_of(rail))
-        if not (total_len > 0.0):
-            raise ValueError("Pipe: rail curve has zero length")
-        prefix_len = float(arclength.length_of(rail, rail.Domain.T0, cp.t))
-        return prefix_len / total_len, tuple(cp.point)
-
-    def _is_end_step(self):
-        if self.opt.get("Thick"):
-            return self.step_index in (3, 4)
-        return self.step_index == 2
-
-    def _rail_end(self, ctx_or_resolve, end):
-        name = self._first_rail_name()
-        resolve = (ctx_or_resolve if callable(ctx_or_resolve)
-                   else getattr(ctx_or_resolve, "geom_by_name", None))
-        rail = resolve(name) if (resolve and name) else None
-        if not isinstance(rail, r3.Curve):
-            return None
-        t = rail.Domain.T1 if end else rail.Domain.T0
-        p, v = rail.PointAt(t), rail.TangentAt(t)
-        return (p.X, p.Y, p.Z), (v.X, v.Y, v.Z)
-
-    def _parse_distance(self, text, ctx):
-        stripped = (text or "").strip()
-        try:
-            return parse_number(stripped)
-        except ValueError:
-            pass
-        found = self._rail_end(ctx, self._is_end_step())
-        if found is None:
-            raise ValueError("Pipe: there is no rail to measure the radius from")
-        point = parse_point(stripped, self._active_cplane(ctx), found[0])
-        dist = self._curve_distance(ctx, point)
-        # OURS: a picked point measures radial distance from the rail centerline, so in
-        # Diameter mode store 2 * dist so Rust halving reproduces the exact picked radius.
-        return 2.0 * dist if self.size_mode == "diameter" else dist
-
-    def _curve_distance(self, ctx_or_resolve, point):
-        name = self._first_rail_name()
-        resolve = (ctx_or_resolve if callable(ctx_or_resolve)
-                   else getattr(ctx_or_resolve, "geom_by_name", None))
-        rail = resolve(name) if (resolve and name) else None
-        from . import nearest
-        return nearest.distance_to_curve(rail, tuple(point))     # solved, not sampled
-
-    def _preview_radius(self, raw_value):
-        from . import native_pipe
-        try:
-            return native_pipe.radius_from_input(
-                float(raw_value), is_diameter=(self.size_mode == "diameter"))
-        except ValueError:
-            return 0.0
-
-    def preview_circles(self, resolve, cursor):
-        """The live radius circle(s), across the rail at its start (and end)."""
-        out = []
-        end_step = 3 if self.opt.get("Thick") else 2
-        for end in (False, True):
-            if end and self.step_index < end_step:
-                break
-            found = self._rail_end(resolve, end)
-            if found is None:
-                return []
-            center, tangent = found
-            arg_idx = end_step if end else 1
-            if end or self.step_index == 1:
-                has_value = len(self.args) > arg_idx
-                r = (self._preview_radius(self.args[arg_idx]) if has_value
-                     else self._curve_distance(resolve, cursor))
-            else:
-                r = self._preview_radius(self.args[1])
-            out.append((center, tangent, r))
-        return out
-
     options = (
         opts.Option("Cap", opts.ENUM, choices=("None", "Flat", "Round"), default="Flat",
                     help="Specifies how to cap the ends (default: Flat)."),
@@ -25152,239 +24965,183 @@ class PipeCmd(Command):
         opts.Option("ChainEdges", opts.MODE,
                     help="Selects surface edges touching the selected edge."),
     )
+    _native = None
+    _native_prompt = None
 
-    def on_option_set(self, option, value, ctx):
-        if option.name == "Diameter/Radius":
-            new_mode = "diameter" if str(value).lower().startswith("d") else "radius"
-            if new_mode != self.size_mode:
-                # Preserve the physical radius of any values entered before switching modes.
-                scale = 2.0 if new_mode == "diameter" else 0.5
-                for idx in range(1, len(self.args)):
-                    if isinstance(self.args[idx], (int, float)):
-                        self.args[idx] = float(self.args[idx]) * scale
-                self.size_mode = new_mode
-            self._sync_steps()
-            return f"Pipe: size input is {self.size_mode}", False
-        if option.name == "Thick":
-            wanted = bool(value)
-            if wanted != self._thick_active and self.step_index > 1:
-                self.opt["Thick"] = self._thick_active
-                return "Pipe: Thick must be set before entering radii", False
-            self._thick_active = wanted
-            self._sync_steps()
-            return f"Pipe: Thick={'Yes' if wanted else 'No'}", False
-        if option.name == "Multiple":
-            wanted = bool(value)
-            if wanted != self._multiple_active and self.step_index > 0:
-                self.opt["Multiple"] = self._multiple_active
-                return "Pipe: Multiple must be set before selecting curves", False
-            self._multiple_active = wanted
-            self._sync_steps()
-            return f"Pipe: Multiple={'Yes' if wanted else 'No'}", False
-        return super().on_option_set(option, value, ctx)
+    @property
+    def prompt(self) -> str:
+        return self._native_prompt if self._native is not None else super().prompt
 
-    def _enter_default(self, ctx):
-        # The end radius defaults to the start radius (Enter accepts it) -- the
-        # constant-radius pipe is the default flow, so an empty Enter at the "End radius:"
-        # step takes the value already given at "Start radius:".
-        diam = self.size_mode == "diameter"
-        if self.step_index == 1:
-            return 2.0 if diam else 1.0
-        if self.opt.get("Thick"):
-            if self.step_index == 2 and len(self.args) >= 2:
-                # OURS: default second start wall to half the first start wall.
-                return float(self.args[1]) * 0.5
-            if self.step_index == 3 and len(self.args) >= 2:
-                return float(self.args[1])
-            if self.step_index == 4 and len(self.args) >= 3:
-                return float(self.args[2])
-            if self.step_index == 5:
-                return ""
-            return None
-        if self.step_index == 2 and len(self.args) >= 2:
-            return float(self.args[1])
-        if self.step_index == 3:
-            return ""
-        return None
+    def _state(self):
+        try:
+            return self._native.pipe_state() if self._native is not None else None
+        except native_command.CommandError:
+            return None                 # the session is over
+
+    def _accept(self, ctx, reply):
+        """Mirror the session for the UI: prompt, step kind, option values."""
+        if reply.transition == native_command.EFFECT:
+            self._native.claim(reply, _registry_revision(ctx))
+        self._native_prompt = reply.prompt
+        state = self._state()
+        if state is None:
+            return
+        flags = state.flags
+        self.opt.update({
+            "Cap": state.cap, "ShapeBlending": state.blend,
+            "Thick": bool(flags & native_command.PIPE_THICK),
+            "Multiple": bool(flags & native_command.PIPE_MULTIPLE),
+            "Diameter/Radius": "Diameter" if flags & native_command.PIPE_DIAMETER else "Radius",
+            "Output": "SubD" if flags & native_command.PIPE_OUTPUT_SUBD else "Surface"})
+        select = OBJECTS_MULTI if flags & native_command.PIPE_MULTIPLE else OBJECTS
+        kinds = [select] + [DISTANCE] * (state.step_count - 1)
+        if state.role == native_command.PIPE_ROLE_STATION_POINT:
+            kinds[-1] = TEXT
+        self.steps = [(reply.prompt if i == state.step_index else "", k)
+                      for i, k in enumerate(kinds)]
+        self.step_index = state.step_index
+        self.pending_option = (self.options[state.pending_option - 1]
+                               if state.pending_option else None)
+
+    def begin(self, ctx):
+        model = getattr(ctx, "model", None)
+        if model is not None:
+            selection_state.begin_command(model)
+        getter = getattr(ctx, "selected_objects", None)
+        names = [o.name for o in (getter() or [])] if callable(getter) else []
+        self._native = native_command.Session(
+            native_command.COMMAND_PIPE, _registry_revision(ctx), self._active_cplane(ctx),
+            coords.MODEL_UNIT, names)
+        reply = self._native.first
+        self._accept(ctx, reply)
+        if reply.transition == native_command.PROMPT:
+            return None, False
+        return self._recorded(ctx, lambda: self._complete(ctx, reply))
 
     def escape_commits(self):
         # MEASURED (research_preview_14 P52): Esc at "Point for next radius" BUILT the pipe.
-        return (self.step_index == len(self.steps) - 1
-                and self.pending_option is None
-                and self._pending_station is None)
+        state = self._state()
+        return bool(state and state.flags & native_command.PIPE_ESCAPE_COMMITS)
+
+    def _first_rail(self, ctx, state):
+        name = state.names[0] if state.names else None
+        rail = ctx.geom_by_name(name) if name else None
+        return rail if isinstance(rail, r3.Curve) else None
+
+    def _rail_point(self, ctx, state, text, plane):
+        """The host's one geometry query: `(foot, t, d)` of a typed/picked point."""
+        from . import arclength, nearest
+        rail = self._first_rail(ctx, state)
+        if rail is None:
+            return "Pipe: there is no rail to measure the radius from"
+        dom = rail.Domain
+        base = None
+        if state.role in (native_command.PIPE_ROLE_START, native_command.PIPE_ROLE_SECOND_START,
+                          native_command.PIPE_ROLE_END, native_command.PIPE_ROLE_SECOND_END):
+            at_end = state.role in (native_command.PIPE_ROLE_END,
+                                    native_command.PIPE_ROLE_SECOND_END)
+            p = rail.PointAt(dom.T1 if at_end else dom.T0)
+            base = (p.X, p.Y, p.Z)
+        try:
+            point = tuple(parse_point(text, plane, base))
+        except ValueError as exc:
+            return str(exc)
+        cp = nearest.closest_point_on_curve(rail, point)
+        total = float(arclength.length_of(rail))
+        if not total > 0.0:
+            return "Pipe: rail curve has zero length"
+        t = float(arclength.length_of(rail, dom.T0, cp.t)) / total
+        d = float(nearest.distance_to_curve(rail, point))     # solved, not sampled
+        return tuple(cp.point), t, d
 
     def _feed(self, text, ctx):
-        if self.step_index == len(self.steps) - 1 and self.pending_option is None:
-            stripped = (text or "").strip()
-            if self.options and stripped and not (
-                self._pending_station is not None and self._numeric_input_wins(stripped)
-            ):
-                m = self._match_visible(stripped)
-                if m.status != opts.NONE:
-                    return self._apply_option(m, ctx)
+        session, state = self._native, self._state()
+        if session is None or state is None:
+            return f"{self.name} cancelled", True
+        plane = self._active_cplane(ctx)
+        stripped = (text or "").strip()
+        kind, line, point = native_command.INPUT_TEXT, text or "", (0.0, 0.0, 0.0)
+        thick_station = (state.role == native_command.PIPE_ROLE_STATION_POINT
+                         and state.flags & native_command.PIPE_THICK)
+        if (stripped and not state.pending_option and not thick_station
+                and state.role != native_command.PIPE_ROLE_SELECT
+                and opts.match(stripped, self.options, self.opt).status == opts.NONE):
+            try:
+                parse_number(stripped)
+            except ValueError:
+                resolved = self._rail_point(ctx, state, stripped, plane)
+                if isinstance(resolved, str):
+                    return resolved, False
+                point, t, d = resolved
+                kind, line = native_command.INPUT_CURVE_POINT, f"{t!r},{d!r},0"
+        reply = session.feed(kind, line, _registry_revision(ctx), plane, coords.MODEL_UNIT,
+                             point=point)
+        self._accept(ctx, reply)
+        if reply.transition == native_command.PROMPT:
+            return reply.message, False
+        return self._complete(ctx, reply)
 
-            if self._pending_station is not None:
-                param, pt_on_rail = self._pending_station
-                if not stripped:
-                    raw_val = self._station_size_default()
-                else:
-                    try:
-                        raw_val = parse_number(stripped)
-                    except ValueError:
-                        try:
-                            picked = parse_point(
-                                stripped, self._active_cplane(ctx), pt_on_rail
-                            )
-                            dist = self._curve_distance(ctx, picked)
-                        except ValueError as exc:
-                            return str(exc), False
-                        raw_val = 2.0 * dist if self.size_mode == "diameter" else dist
-                from . import native_pipe
-                try:
-                    radius = native_pipe.radius_from_input(
-                        float(raw_val), is_diameter=(self.size_mode == "diameter")
-                    )
-                    normalized = native_pipe.normalize_stations(
-                        self._stations + [(param, radius)],
-                        is_diameter=False,
-                        thick=self._thick_active,
-                    )
-                except (ValueError, native_pipe.NativePipeError) as exc:
-                    return str(exc), False
-                self._stations = normalized
-                self._pending_station = None
-                self._sync_steps()
-                return f"Pipe: added station radius {radius:g} at {param:.4f}", False
+    def _complete(self, ctx, reply):
+        if reply.transition != native_command.EFFECT:
+            return reply.message, True
+        if reply.effect_kind != native_command.EFFECT_CREATE_PIPE:
+            raise native_command.CommandError(f"unexpected effect {reply.effect_kind}")
+        return self._publish(ctx, reply), True
 
-            if stripped:
-                if self._thick_active:
-                    return (
-                        "Pipe: Thick=Yes with intermediate radius stations is not "
-                        "implemented yet -- press Enter for none"
-                    ), False
-                from . import native_pipe
-                try:
-                    point = parse_point(stripped, self._active_cplane(ctx))
-                    rail = self._first_rail(ctx)
-                    param, pt_on_rail = self._project_station_param(rail, point)
-                    native_pipe.normalize_stations(
-                        self._stations + [(param, 1.0)],
-                        is_diameter=False,
-                        thick=False,
-                    )
-                except (ValueError, native_pipe.NativePipeError) as exc:
-                    return str(exc), False
-                self._pending_station = (param, pt_on_rail)
-                self._sync_steps()
-                return None, False
+    def _refuse(self, reply, refusal):
+        self._native.resolve(reply, native_command.FAILED_OUTCOME, reply.effect_revision,
+                             refusal)
+        return refusal
 
-        prev_step = self.step_index
-        msg, done = super()._feed(text, ctx)
-        if not done and self._thick_active and prev_step == 1 and self.step_index == 2:
-            self._sync_steps()
-        return msg, done
-
-    def execute(self, ctx: NarwhalContext):
-        # Declared, not built: each refuses by name, before anything is added.
-        if self.mode is not None:
-            return f"Pipe: the {self.mode} option is not implemented yet", True
-        if str(self.opt.get("Output", "Surface")) == "SubD":
-            return "Pipe: the Output=SubD option is not implemented yet", True
-
-        raw_names = self.args[0] if self.args else None
-        if isinstance(raw_names, list):
-            names = list(raw_names)
-        elif raw_names:
-            names = [raw_names]
-        else:
-            names = []
-        if not names:
-            return "Pipe: no curve selected", True
-
+    def _publish(self, ctx, reply):
+        session = self._native
+        names = session.effect_names(reply)
+        (cap, blend, flags), (outer_start, outer_end, inner_start), (inner_end, _n, _), \
+            *rows = session.effect_points(reply)
+        thick = bool(int(flags) & native_command.PIPE_EFFECT_THICK)
+        tapered = bool(int(flags) & native_command.PIPE_EFFECT_TAPERED)
+        stations = [(float(t), float(r)) for t, r, _ in rows]
+        cap_mode = native_command.PIPE_CAPS[int(cap)]
         rails = []
         for name in names:
             rail = ctx.geom_by_name(name)
             if rail is None:
-                return f"Pipe: no object named {name!r}", True
+                return self._refuse(reply, f"Pipe: no object named {name!r}")
             if not isinstance(rail, r3.Curve):
-                return f"Pipe: {name!r} is not a curve (a pipe follows a curve)", True
-            rails.append((name, rail))
-
-        thick = bool(self.opt.get("Thick", False))
-        try:
-            if thick:
-                start_val = float(self.args[1])
-                second_start_val = float(self.args[2])
-                end_val = float(self.args[3]) if len(self.args) > 3 else start_val
-                second_end_val = (float(self.args[4]) if len(self.args) > 4
-                                  else second_start_val)
-            else:
-                start_val = float(self.args[1])
-                end_val = float(self.args[2]) if len(self.args) > 2 else start_val
-                second_start_val = 0.0
-                second_end_val = 0.0
-        except (ValueError, IndexError):
-            return "Pipe: a positive radius is required", True
-
-        from . import native_pipe
-        try:
-            plan = native_pipe.plan_pipe(
-                cap=str(self.opt.get("Cap", "Flat")),
-                size_mode=str(self.opt.get("Diameter/Radius", "Radius")),
-                blend=str(self.opt.get("ShapeBlending", "Local")),
-                thick=thick,
-                start_value=start_val,
-                end_value=end_val,
-                second_start_value=second_start_val,
-                second_end_value=second_end_val,
-            )
-        except (ValueError, native_pipe.NativePipeError) as exc:
-            return str(exc), True
-
-        stations = []
-        if self._stations:
-            try:
-                stations = native_pipe.normalize_stations(
-                    self._stations, is_diameter=False, thick=plan.thick
-                )
-            except (ValueError, native_pipe.NativePipeError) as exc:
-                return str(exc), True
+                return self._refuse(
+                    reply, f"Pipe: {name!r} is not a curve (a pipe follows a curve)")
+            rails.append(rail)
 
         # Build all rails before modifying the document so a failure leaves no partial output.
         built = []
-        for _name, rail in rails:
+        for rail in rails:
             kwargs = {
-                "cap": (plan.cap == "Flat"),
-                "end_radius": plan.outer_end if (plan.tapered or stations) else None,
-                "blend": plan.blend,
-                "cap_mode": plan.cap,
-                "inner_radius": plan.inner_start if plan.thick else None,
-                "inner_end_radius": (
-                    plan.inner_end if (plan.thick and plan.tapered) else None
-                ),
+                "cap": cap_mode == "Flat",
+                "end_radius": outer_end if (tapered or stations) else None,
+                "blend": native_command.PIPE_BLENDS[int(blend)],
+                "cap_mode": cap_mode,
+                "inner_radius": inner_start if thick else None,
+                "inner_end_radius": inner_end if (thick and tapered) else None,
             }
             if stations:
                 kwargs["stations"] = stations
-            out = bridge.pipe_occt(rail, plan.outer_start, **kwargs)
+            out = bridge.pipe_occt(rail, outer_start, **kwargs)
             if out is None:
                 reason = bridge.last_occt_decline()
-                return (f"Pipe: the analytic pipe could not be built "
-                        f"({reason or 'reason unknown'}) -- a faceted fallback is refused "
-                        f"(rule 0)"), True
+                return self._refuse(
+                    reply, f"Pipe: the analytic pipe could not be built "
+                           f"({reason or 'reason unknown'}) -- a faceted fallback is refused "
+                           f"(rule 0)")
             built.append(out)
 
-        displays = []
         published = []
         use_guarded = hasattr(ctx, "_guarded_geometry_add")
         try:
             for out in built:
                 if use_guarded:
-                    obj_id, display = ctx.add_geometry(
-                        out, "Pipe", publication_check=lambda: None)
+                    published.append(ctx.add_geometry(out, "Pipe", publication_check=lambda: None))
                 else:
-                    obj_id, display = ctx.add_geometry(out, "Pipe")
-                published.append((obj_id, display))
-                displays.append(display)
+                    published.append(ctx.add_geometry(out, "Pipe"))
         except Exception:
             # Roll back any earlier pipes published in this batch before propagating.
             for obj_id, display in reversed(published):
@@ -25394,10 +25151,8 @@ class PipeCmd(Command):
                     except Exception:  # noqa: BLE001
                         pass
                 try:
-                    ob = None
                     getter = getattr(ctx, "object_by_name", None)
-                    if callable(getter):
-                        ob = getter(display)
+                    ob = getter(display) if callable(getter) else None
                     if ob is None:
                         import bpy
                         ob = bpy.data.objects.get(display)
@@ -25405,34 +25160,36 @@ class PipeCmd(Command):
                         _remove_object_from_scene(ob)
                 except Exception:  # noqa: BLE001
                     pass
+            self._native.close()
             raise
+        displays = ", ".join(display for _obj_id, display in published)
+        return session.resolve(reply, native_command.APPLIED, _published_revision(ctx),
+                               displays).message
 
-        target_label = displays[0] if len(displays) == 1 else f"{len(displays)} pipe(s)"
-        wall_desc = (
-            f"outer {plan.outer_start:g}..{plan.outer_end:g}, "
-            f"inner {plan.inner_start:g}..{plan.inner_end:g}"
-            if (plan.thick and plan.tapered)
-            else (f"outer {plan.outer_start:g}, inner {plan.inner_start:g}"
-                  if plan.thick else None)
-        )
-        if stations:
-            law = (
-                "piecewise linear blend"
-                if plan.blend == "Global"
-                else "Local piecewise S-curve blend"
-            )
-            size_desc = f"radius {plan.outer_start:g} to {plan.outer_end:g}"
-            return (
-                f"Created {target_label} ({size_desc}, {len(stations)} station(s), "
-                f"{plan.cap} cap, {law})"
-            ), True
-        if plan.tapered:
-            law = ("linear taper" if plan.blend == "Global"
-                   else "Local S-curve blend, law not yet measured against the reference")
-            size_desc = wall_desc or f"radius {plan.outer_start:g} to {plan.outer_end:g}"
-            return f"Created {target_label} ({size_desc}, {plan.cap} cap, {law})", True
-        size_desc = wall_desc or f"radius {plan.outer_start:g}"
-        return f"Created {target_label} ({size_desc}, {plan.cap} cap, constant)", True
+    def preview_circles(self, resolve, cursor):
+        """The live radius circle(s), across the rail at its start (and end)."""
+        from . import nearest
+        state = self._state()
+        if state is None or state.role == native_command.PIPE_ROLE_SELECT:
+            return []
+        rail = resolve(state.names[0]) if state.names else None
+        if not isinstance(rail, r3.Curve):
+            return []
+        flags = state.flags
+        out = []
+        for end, has, radius in ((False, native_command.PIPE_HAS_START, state.start_radius),
+                                 (True, native_command.PIPE_HAS_END, state.end_radius)):
+            if end and state.role in (native_command.PIPE_ROLE_START,
+                                      native_command.PIPE_ROLE_SECOND_START):
+                break
+            t = rail.Domain.T1 if end else rail.Domain.T0
+            p, v = rail.PointAt(t), rail.TangentAt(t)
+            r = radius if flags & has else nearest.distance_to_curve(rail, tuple(cursor))
+            out.append(((p.X, p.Y, p.Z), (v.X, v.Y, v.Z), r))
+        return out
+
+    def execute(self, ctx: NarwhalContext):
+        raise native_command.CommandError("Pipe executes through its native session")
 
 
 def _build_registry():
