@@ -116,9 +116,13 @@ def public_documents():
 
 def extrusion_class(mutation=''):
     tree = ast.parse((ROOT / 'narwhal3d/commands.py').read_text())
-    cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == 'ExtrudeCmd')
-    methods = [n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name in
+    classes = {n.name: n for n in tree.body if isinstance(n, ast.ClassDef)}
+    cls = classes['ExtrudeCmd']
+    # The hover side is shared; ExtrudeCrv's own distance is native (command_core sessions.rs).
+    methods = [n for owner in ('_ExtrudeCurveCmd', 'ExtrudeCrvTaperedCmd')
+               for n in classes[owner].body if isinstance(n, ast.FunctionDef) and n.name in
                ('update_extrusion_hover', 'extrusion_typed_distance', '_parse_distance')]
+    assert len(methods) == 3
     mini = ast.Module(body=methods, type_ignores=[])
     text = ast.unparse(mini)
     if mutation == 'sign':

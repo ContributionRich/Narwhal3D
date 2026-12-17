@@ -363,7 +363,7 @@ impl Protocol {
         &self.desc
     }
 
-    fn active_steps(&self) -> &[(String, StepKind)] {
+    pub(crate) fn active_steps(&self) -> &[(String, StepKind)] {
         self.steps.as_deref().unwrap_or(&self.desc.steps)
     }
 
@@ -920,8 +920,16 @@ impl Protocol {
         self.advance(Arg::Text(text.to_owned()))
     }
 
-    fn feed_objects_multi(&mut self, text: &str, ctx: &Context) -> Step {
+    fn feed_objects_multi(
+        &mut self,
+        text: &str,
+        ctx: &Context,
+        single_typed_advances: bool,
+    ) -> Step {
         if !text.is_empty() {
+            if single_typed_advances && self.pending_multi.is_empty() {
+                return self.advance(Arg::Names(vec![text.to_owned()]));
+            }
             self.pending_multi.push(text.to_owned());
             return Step::stay(Some(format!(
                 "{text} added ({} so far) -- press Enter when done",
@@ -953,11 +961,26 @@ impl Protocol {
         self.feed_text_with_option_event(line, ctx).0
     }
 
+    /// `Command._feed` for one typed line, optionally advancing immediately on a single
+    /// typed name at an `ObjectsMulti` step (MEASURED: `ExtrudeCmd._feed_objects_multi_step`).
+    pub fn feed_text_with(&mut self, line: &str, ctx: &Context, single_typed_multi: bool) -> Step {
+        self.feed_text_event_inner(line, ctx, single_typed_multi).0
+    }
+
     /// `Command._feed` for one typed line, also returning any option set/mode event.
     pub fn feed_text_with_option_event(
         &mut self,
         line: &str,
         ctx: &Context,
+    ) -> (Step, Option<OptionEvent>) {
+        self.feed_text_event_inner(line, ctx, false)
+    }
+
+    fn feed_text_event_inner(
+        &mut self,
+        line: &str,
+        ctx: &Context,
+        single_typed_multi: bool,
     ) -> (Step, Option<OptionEvent>) {
         let text = strip(line);
         if let Some(i) = self.pending_option {
@@ -1014,7 +1037,9 @@ impl Protocol {
             );
         }
         match self.kind() {
-            Some(StepKind::ObjectsMulti) => return (self.feed_objects_multi(text, ctx), None),
+            Some(StepKind::ObjectsMulti) => {
+                return (self.feed_objects_multi(text, ctx, single_typed_multi), None)
+            }
             Some(StepKind::Objects) => return (self.feed_objects(text, ctx), None),
             _ => {}
         }

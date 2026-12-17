@@ -94,6 +94,7 @@ const COMMAND_CORE_SOURCES: &[&str] = &[
     "native/command_core/tests/other_commands_plane.rs",
     "native/command_core/src/other_commands/tube.rs",
     "native/command_core/tests/other_commands_tube.rs",
+    "native/command_core/src/extrude.rs",
     "native/command_core/src/polygon.rs",
     "native/command_core/tests/polygon.rs",
     "native/command_core/src/arc.rs",

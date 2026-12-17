@@ -6372,6 +6372,42 @@
       "note": "bytes MEASURED as the three deleted methods at a5e7e112. The option, mode and Enter branches of _EdgeBevelCmd._feed went with them; the method stays to route the radius sub-prompt and native replies."
     },
     {
+      "id": "extrude-crv-command-policy",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "ExtrudeCmd._reset_for_python_replay",
+        "ExtrudeCmd._build_exact_extrusions",
+        "ExtrudeCmd._feed",
+        "ExtrudeCmd._direction_pending",
+        "ExtrudeCmd._base_point_pending",
+        "ExtrudeCmd.on_mode",
+        "ExtrudeCmd.on_option_set",
+        "ExtrudeCmd.execute"
+      ],
+      "bytes": 11182,
+      "native_adapter": "narwhal3d/native_command.py",
+      "native_replacement": "native/command_core/src/extrude.rs ExtrudeState / nc_session_extrude_state (CommandId::ExtrudeCrv)",
+      "status": "retired",
+      "reachable": "none: every ExtrudeCrv input runs in the native session, which never returns NC_UNSUPPORTED for it; Python answers where the reference curve lies, builds the claimed effect's rows and publishes them",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/sessions.rs",
+          "spike/test_extrude_plan_options.py",
+          "spike/test_extrude_options.py"
+        ],
+        "mutants": [
+          "native/command_core/src/extrude.rs BothSides allowed with ToBoundary: extrude_crv_to_boundary_names_the_boundary_and_keeps_the_remembered_distance RED, restored GREEN",
+          "native/command_core/src/extrude.rs SetBasePoint ignored by the pick origin: extrude_crv_direction_and_base_point_are_native_steps RED, restored GREEN",
+          "native/command_core/src/extrude.rs curve plane ignored for the axis: extrude_crv_axis_is_the_plane_normal_facing_the_cplane_and_points_project_on_it RED, restored GREEN",
+          "narwhal3d/commands.py effect direction ignored for the Python default: test_extrude_plan_options.py oblique extrusion RED, restored GREEN",
+          "narwhal3d/commands.py DeleteInput also deletes the boundary: test_extrude_plan_options.py ToBoundary RED, restored GREEN",
+          "narwhal3d/commands.py effect not claimed: test_extrude_plan_options.py claim check RED, restored GREEN"
+        ]
+      },
+      "issue": 229,
+      "note": "ExtrudeCrvTapered and ExtrudeSrf have no native command yet. They keep the Python Direction/SetBasePoint/ToBoundary steps, now one copy (_ExtrudeStepsMixin) instead of two, and ExtrudeCrvTapered has its own 2053-byte execute. The bytes are the source of the eight deleted ExtrudeCmd methods, measured before deletion."
+    },
+    {
       "id": "document-admission-receipts",
       "python_file": "narwhal3d/document_admission.py",
       "symbols": [

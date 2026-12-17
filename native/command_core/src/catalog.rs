@@ -149,6 +149,7 @@ pub const NATIVE: &[(Provider, &str, CommandId)] = &[
     (Provider::Commands, "scale", CommandId::Scale),
     (Provider::Commands, "mirror", CommandId::Mirror),
     (Provider::Commands, "circle", CommandId::Circle),
+    (Provider::Commands, "extrudecrv", CommandId::ExtrudeCrv),
     (Provider::Solid, "filletedge", CommandId::FilletEdge),
     (Provider::Solid, "chamferedge", CommandId::ChamferEdge),
     (Provider::Commands, "polygon", CommandId::Polygon),

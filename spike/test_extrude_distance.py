@@ -266,7 +266,7 @@ check(base_r and all(abs(r - 3.0) < 1e-6 for r in base_r),
 if commands is not None:
     print("\n-- Direction mode: the distance click is constrained to the PICKED axis --")
     ecmd = type(commands.COMMANDS["extrudecrv"])()
-    # Direction mode as `on_mode("Direction")` leaves it: the two direction picks are
+    # Direction mode as `ExtrudeCmd._sync` mirrors it: the two direction picks are
     # INSERTED before the distance step, so the distance step is index 3.
     ecmd.steps = ecmd.steps[:1] + list(ecmd.DIRECTION_STEPS) + ecmd.steps[1:]
     ecmd._dir_arg_index = 1

@@ -18,6 +18,7 @@
 //! forms), MEASURED Research13 #160/#161/#181. OURS: typed effect/acknowledgement records,
 //! request ordering, revision binding and the explicit `Unsupported` refusals.
 use crate::ellipse;
+use crate::extrude;
 use crate::polygon::{self, PolygonState};
 use crate::protocol::{
     Arg, CPlane, Context, Descriptor, ModeSwitch, Next, OptionEvent, OptionHit, OptionKind,
@@ -47,6 +48,7 @@ pub enum CommandId {
     Circle = 13,
     FilletEdge = 24,
     ChamferEdge = 25,
+    ExtrudeCrv = 18,
     Polygon = 19,
     BooleanUnion = 20,
     BooleanDifference = 21,
@@ -78,6 +80,7 @@ impl CommandId {
             13 => Some(Self::Circle),
             24 => Some(Self::FilletEdge),
             25 => Some(Self::ChamferEdge),
+            18 => Some(Self::ExtrudeCrv),
             19 => Some(Self::Polygon),
             20 => Some(Self::BooleanUnion),
             21 => Some(Self::BooleanDifference),
@@ -193,6 +196,7 @@ impl CommandId {
                 ],
             })
         };
+        static EXTRUDE_CRV: OnceLock<Arc<Descriptor>> = OnceLock::new();
         static BOOLEAN_UNION: OnceLock<Arc<Descriptor>> = OnceLock::new();
         static BOOLEAN_DIFFERENCE: OnceLock<Arc<Descriptor>> = OnceLock::new();
         static BOOLEAN_INTERSECTION: OnceLock<Arc<Descriptor>> = OnceLock::new();
@@ -457,6 +461,51 @@ impl CommandId {
                         "ShowChamferDistance",
                         "NextChamferDistance",
                     )
+                })
+                .clone(),
+            // MEASURED: commands.py ExtrudeCmd (steps, preselect_names = 1, options and
+            // their order; Solid defaults Yes per owner report 121). `extrude.rs` owns the
+            // steps Direction, SetBasePoint and ToBoundary add or replace.
+            Self::ExtrudeCrv => EXTRUDE_CRV
+                .get_or_init(|| {
+                    let option =
+                        |name: &str, kind: OptionKind, default: Option<Value>| OptionSpec {
+                            name: name.into(),
+                            kind,
+                            default,
+                        };
+                    let mode = |name: &str| option(name, OptionKind::Mode, None);
+                    Arc::new(Descriptor {
+                        name: "ExtrudeCrv".into(),
+                        steps: vec![
+                            ("Select curves to Extrude:".into(), StepKind::ObjectsMulti),
+                            ("Extrusion distance:".into(), StepKind::DistanceOrPoint),
+                        ],
+                        variable_points: false,
+                        options: vec![
+                            option(
+                                "Output",
+                                OptionKind::Enum(vec!["Surface".into(), "SubD".into()]),
+                                Some(Value::Text("Surface".into())),
+                            ),
+                            mode("Direction"),
+                            option("BothSides", OptionKind::Toggle, Some(Value::Bool(false))),
+                            option("Solid", OptionKind::Toggle, Some(Value::Bool(true))),
+                            option("DeleteInput", OptionKind::Toggle, Some(Value::Bool(false))),
+                            mode("ToBoundary"),
+                            option(
+                                "SplitAtTangents",
+                                OptionKind::Toggle,
+                                Some(Value::Bool(false)),
+                            ),
+                            mode("SetBasePoint"),
+                        ],
+                        preselect_names: 1,
+                        cancel_on_empty_set: false,
+                        silent_empty_cancel: false,
+                        mode_switches: Vec::new(),
+                        step_options: Vec::new(),
+                    })
                 })
                 .clone(),
             Self::Circle => CIRCLE
@@ -766,10 +815,10 @@ pub enum Transition {
 /// NOT implemented: `CommandId::from_raw` refuses each one, so `nc_session_create` answers
 /// `NC_UNSUPPORTED`. A PR that implements a family adds the variant with exactly this value and
 /// moves its row out of these tables; the numbering is written down in the crate README.
-pub const RESERVED_COMMAND_IDS: &[(u32, &str)] = &[(18, "ExtrudeCrv"), (23, "Loft")];
+pub const RESERVED_COMMAND_IDS: &[(u32, &str)] = &[(23, "Loft")];
 
 /// Effect kinds reserved alongside [`RESERVED_COMMAND_IDS`]; no session emits one yet.
-pub const RESERVED_EFFECT_KINDS: &[(u32, &str)] = &[(19, "ExtrudeCrv"), (25, "CreateLoft")];
+pub const RESERVED_EFFECT_KINDS: &[(u32, &str)] = &[(25, "CreateLoft")];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u32)]
@@ -809,6 +858,9 @@ pub enum EffectKind {
     FilletEdges = 26,
     /// Exact edge chamfer (#232): same payload layout as `FilletEdges`.
     ChamferEdges = 27,
+    /// Exact curve extrusion (#229): operand curve names via `nc_session_effect_names`;
+    /// `nc_session_effect_points` gives `[[distance_or_0, flags, 0], cplane_z, picked_pt]`.
+    ExtrudeCrv = 19,
     /// Rigid scaling in place (#226): `nc_session_effect_points` gives the scale matrix's four
     /// columns; each object translates by the image of its bounding-box centre. APPLIED(count).
     RigidTransformObjects = 13,
@@ -944,6 +996,8 @@ pub enum Payload {
     FilletEdges(BevelEffect),
     /// Validated edge chamfer (#232).
     ChamferEdges(BevelEffect),
+    /// One exact extrusion: names, distance, flags and direction (#229).
+    ExtrudeCrv(extrude::ExtrudeRequest),
     /// Four ordered world corners and optional Rounded corner radius.
     CreateRectangle([[f64; 3]; 4], Option<f64>),
     /// Four ordered world corners of a planar surface's rectangular boundary (#713).
@@ -979,6 +1033,7 @@ impl Effect {
             Payload::CreateCircle(..) => EffectKind::CreateCircle,
             Payload::FilletEdges(_) => EffectKind::FilletEdges,
             Payload::ChamferEdges(_) => EffectKind::ChamferEdges,
+            Payload::ExtrudeCrv(_) => EffectKind::ExtrudeCrv,
             Payload::RigidTransformObjects(..) => EffectKind::RigidTransformObjects,
             Payload::CopyRigidTransformed(..) => EffectKind::CopyRigidTransformed,
             Payload::CreatePolygon { .. } => EffectKind::CreatePolygon,
@@ -1202,6 +1257,8 @@ pub struct Session {
     rectangle: Option<RectangleState>,
     /// Line: active native mode (`Vertical`, `Angled`, `FourPoint`, `Bisector`), if any.
     line_mode: Option<LineMode>,
+    /// `ExtrudeCrv` steps, axis and remembered distance (#229).
+    extrude: extrude::ExtrudeState,
 }
 
 fn cylinder_descriptor(diameter: bool) -> Arc<Descriptor> {
@@ -1258,17 +1315,23 @@ pub const MAX_TEXT: usize = 4096;
 impl Session {
     /// A catalog session, `begin` already run (reply request 0).
     pub fn new(command: CommandId, revision: u64, ctx: &Context) -> (Self, Reply) {
-        Self::start(
-            Some(command),
-            Protocol::new(command.descriptor()),
-            revision,
-            ctx,
-        )
+        Self::new_with_extrude_distance(command, revision, ctx, 0.0)
+    }
+
+    /// `new`, with the distance the last acknowledged `ExtrudeCrv` used (its Enter default).
+    pub fn new_with_extrude_distance(
+        command: CommandId,
+        revision: u64,
+        ctx: &Context,
+        extrude_distance: f64,
+    ) -> (Self, Reply) {
+        let protocol = Protocol::new(command.descriptor());
+        Self::start(Some(command), protocol, revision, ctx, extrude_distance)
     }
 
     /// A session for a validated non-catalog descriptor (Rust callers only).
     pub fn with_descriptor(desc: Arc<Descriptor>, revision: u64, ctx: &Context) -> (Self, Reply) {
-        Self::start(None, Protocol::new(desc), revision, ctx)
+        Self::start(None, Protocol::new(desc), revision, ctx, 0.0)
     }
 
     fn start(
@@ -1276,6 +1339,7 @@ impl Session {
         mut protocol: Protocol,
         revision: u64,
         ctx: &Context,
+        extrude_distance: f64,
     ) -> (Self, Reply) {
         let step = protocol.begin(ctx);
         let bevel = matches!(
@@ -1324,6 +1388,7 @@ impl Session {
                 _ => None,
             },
             line_mode: None,
+            extrude: extrude::ExtrudeState::new(extrude_distance),
         };
         session.after(0, step)
     }
@@ -1476,7 +1541,11 @@ impl Session {
             } else if let Some(p) = self.bevel_pending_prompt() {
                 p
             } else {
-                let dynamic = self.cylinder_prompt();
+                let dynamic = if self.command == Some(CommandId::ExtrudeCrv) {
+                    self.extrude.prompt(&self.protocol)
+                } else {
+                    self.cylinder_prompt()
+                };
                 self.protocol
                     .prompt_with_base(dynamic.as_deref().or_else(|| self.first_prompt()))
             }
@@ -1677,6 +1746,21 @@ impl Session {
                             return (self, reply);
                         }
                     },
+                    Some(CommandId::ExtrudeCrv) => {
+                        match self.extrude.payload(&self.protocol, self.normal) {
+                            Ok(payload) => payload,
+                            Err(reason) => {
+                                self.state = State::Finished;
+                                let reply = self.reply(
+                                    request,
+                                    Transition::Cancelled,
+                                    Some(reason),
+                                    clear_selection,
+                                );
+                                return (self, reply);
+                            }
+                        }
+                    }
                     Some(c @ (CommandId::Rotate | CommandId::Scale | CommandId::Mirror)) => {
                         match self.transform(c) {
                             Ok(Some((m, defining))) => {
@@ -2701,6 +2785,22 @@ impl Session {
         Ok(Payload::CreateCylinder(*center, radius, height, self.frame))
     }
 
+    /// The distance to remember once an `ExtrudeCrv` effect was acknowledged (#229).
+    pub fn remembered_extrude_distance(&self) -> Option<f64> {
+        self.extrude.remembered()
+    }
+
+    /// Live `ExtrudeCrv` state for the host's preview and pick constraint (#229).
+    pub fn extrude_state(&self) -> Result<extrude::ExtrudeSnapshot, Error> {
+        if self.command != Some(CommandId::ExtrudeCrv) {
+            return Err(Error::Unsupported);
+        }
+        if self.state == State::Finished {
+            return Err(Error::Closed);
+        }
+        Ok(self.extrude.snapshot(&self.protocol))
+    }
+
     /// The single OBJECTS_MULTI set a selection command collected.
     fn object_set(&self) -> Vec<String> {
         match self.protocol.args.first() {
@@ -3320,15 +3420,21 @@ impl Session {
                 return Err(Error::Malformed)
             }
             Input::CurvePoint(p, t)
-                if self.rectangle.is_none() || !p.iter().chain(t.iter()).all(|v| v.is_finite()) =>
+                if (self.rectangle.is_none() && self.command != Some(CommandId::ExtrudeCrv))
+                    || !p.iter().chain(t.iter()).all(|v| v.is_finite()) =>
             {
                 return Err(Error::Malformed)
             }
             _ => {}
         }
-        // OURS: only Box reads the live cursor; every other family sees the typed line.
+        // OURS: only Box and ExtrudeCrv read the live cursor; every other family sees the
+        // typed line.
         let input = match input {
-            Input::TextWithCursor(t, _) if self.command != Some(CommandId::Box) => Input::Text(t),
+            Input::TextWithCursor(t, _)
+                if !matches!(self.command, Some(CommandId::Box | CommandId::ExtrudeCrv)) =>
+            {
+                Input::Text(t)
+            }
             other => other,
         };
         let mut next = Self {
@@ -3339,6 +3445,10 @@ impl Session {
             cplane: ctx.cplane,
             ..self.clone()
         };
+        if self.command == Some(CommandId::ExtrudeCrv) {
+            let step = next.extrude.feed(&mut next.protocol, input, ctx)?;
+            return Ok(next.after(request, step));
+        }
         if self.command == Some(CommandId::Polygon) {
             let step = next.polygon.feed(&mut next.protocol, input, ctx)?;
             return Ok(next.after(request, step));
@@ -3947,6 +4057,7 @@ impl Session {
                 operands: names, ..
             } => names,
             Payload::FilletEdges(b) | Payload::ChamferEdges(b) => std::slice::from_ref(&b.owner_name),
+            Payload::ExtrudeCrv(extrude::ExtrudeRequest { names, .. }) => names,
             _ => &[],
         })
     }
@@ -4038,6 +4149,10 @@ impl Session {
                 }
                 pts
             }
+            Payload::ExtrudeCrv(ref request) => vec![
+                [request.distance, f64::from(request.flags), 0.0],
+                request.direction,
+            ],
             Payload::CreatePlanarSurface(corners) => corners.to_vec(),
             Payload::CreateRectangle(corners, radius) => {
                 let mut pts = corners.to_vec();
@@ -4211,6 +4326,18 @@ impl Session {
                     }
                     _ => format!("Created {made} copy(ies): {text}"),
                 };
+                (Transition::Done, message)
+            }
+            (_, Outcome::Applied { revision, text }) if pending.kind() == EffectKind::ExtrudeCrv => {
+                let Payload::ExtrudeCrv(request) = &pending.payload else {
+                    return Err(Error::Malformed);
+                };
+                if revision <= pending.base_revision || !valid_text(text) {
+                    return Err(Error::Malformed);
+                }
+                let message = extrude::applied_message(request, text).ok_or(Error::Malformed)?;
+                next.revision = revision;
+                next.extrude.acknowledge(request);
                 (Transition::Done, message)
             }
             (_, Outcome::Applied { revision, text })

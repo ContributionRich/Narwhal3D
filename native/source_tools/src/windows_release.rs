@@ -37,7 +37,7 @@ pub const FORBIDDEN_SUFFIXES: [&str; 5] = [".pyc", ".pyo", ".pdb", ".lib", ".exp
 pub const FORBIDDEN_RUNTIME_TOOLS: [&str; 3] = ["datatoc.exe", "makesdna.exe", "makesrna.exe"];
 pub const APPLICATION_CORE_ABI: u64 = 1;
 pub const APPLICATION_CORE_HISTORY_ABI: u64 = 1;
-pub const APPLICATION_CORE_EXPORTS: [&str; 43] = [
+pub const APPLICATION_CORE_EXPORTS: [&str; 44] = [
     "narwhal_history_abi",
     "narwhal_history_json",
     "narwhal_session_abi",
@@ -69,6 +69,7 @@ pub const APPLICATION_CORE_EXPORTS: [&str; 43] = [
     "nc_session_bevel_state",
     "nc_session_set_cylinder_sticky",
     "nc_session_preview_points",
+    "nc_session_extrude_state",
     "nc_session_rectangle_state",
     // Command catalog (#204), controller (#206), selection family (#223).
     "nc_catalog_configure",

@@ -75,6 +75,10 @@ dist_bp = native_extrude_plan.signed_distance_from_base((0, 0, 2), (9, -4, 7), (
 check(abs(dist_bp - 5.0) < 1e-12, f"signed_distance_from_base measures +5 from z=2 ({dist_bp})")
 dist_neg = native_extrude_plan.signed_distance_from_base((0, 0, 2), (0, 0, -1), (0, 0, 1))
 check(abs(dist_neg + 3.0) < 1e-12, f"signed_distance_from_base preserves negative sign ({dist_neg})")
+for normal, want in (((0, 0, -1), (0, 0, 1)), ((0, -0.6, -0.8), (0, 0.6, 0.8)),
+                     ((-1, 0, 0), (-1, 0, 0)), (None, (0, 0, 1))):
+    got = native_extrude_plan.default_direction(normal, (0, 0, 1))
+    check(got == want, f"default_direction({normal}) faces the CPlane ({got})")
 
 
 # ---------------------------------------------------------------------------
@@ -288,59 +292,53 @@ def _run_command_wiring_tests():
             ctx.end_undo()
             return cmd, msg, done, ctx, list(calls)
 
-        print("\n-- ExtrudeCrv command option wiring --")
+        print("\n-- ExtrudeCrvTapered command option wiring (the Python steps ExtrudeSrf shares) --")
         crv = _StubCurve(start=(0, 0, 0), closed=True, planar=True)
         bnd = _StubBrep(origin=(0, 0, 7))
+        taper = commands.ExtrudeCrvTaperedCmd
 
         # 1. SetBasePoint shifts picked distance reference from (0,0,0) to (0,0,2)
         cmd, msg, done, ctx, rec = _drive(
-            commands.ExtrudeCmd, {"Prof": crv}, ["Prof", "SetBasePoint", "0,0,2", "0,0,7"]
-        )
-        check(
-            done and len(rec) == 1 and rec[0][0] == "make_extrusion"
-            and abs(rec[0][1][1] - 5.0) < 1e-12,
-            f"ExtrudeCrv SetBasePoint (0,0,2) -> pick (0,0,7) yields h=5 ({rec}; {msg!r})",
-        )
-
-        # 2. SplitAtTangents=Yes routes through extrude_curve(..., split_at_tangents=True)
-        cmd, msg, done, ctx, rec = _drive(
-            commands.ExtrudeCmd, {"Prof": crv}, ["Prof", "SplitAtTangents=Yes", "4"]
-        )
+            taper, {"Prof": crv}, ["Prof", "SetBasePoint", "0,0,2", "0,0,7"])
         check(
             done and len(rec) == 1 and rec[0][0] == "extrude_curve"
-            and rec[0][2].get("split_at_tangents") is True and rec[0][1][1] == 4.0,
-            f"ExtrudeCrv SplitAtTangents=Yes forwards flag ({rec}; {msg!r})",
+            and abs(rec[0][1][1] - 5.0) < 1e-12 and rec[0][2]["draft_deg"] == 5.0
+            and msg == "Created Extrusion_1 (h=5)",
+            f"ExtrudeCrvTapered SetBasePoint (0,0,2) -> pick (0,0,7) yields h=5 ({rec}; {msg!r})",
         )
 
-        # 3. ToBoundary routes through extrude_curve_to_boundary
+        # 2. Every option reaches the one kernel call
         cmd, msg, done, ctx, rec = _drive(
-            commands.ExtrudeCmd, {"Prof": crv, "Wall": bnd}, ["Prof", "ToBoundary", "Wall"]
-        )
+            taper, {"Prof": crv},
+            ["Prof", "SplitAtTangents=Yes", "Corners=Round", "FlipAngle=Yes", "Solid=No",
+             "DraftAngle=8", "4"])
+        want = {"direction": (0.0, 0.0, 1.0), "both": False, "solid": False, "draft_deg": 8.0,
+                "corners": "Round", "flip": True, "split_at_tangents": True}
         check(
-            done and len(rec) == 1 and rec[0][0] == "extrude_curve_to_boundary"
-            and rec[0][1][1] is bnd,
-            f"ExtrudeCrv ToBoundary routes to extrude_curve_to_boundary ({rec}; {msg!r})",
+            done and len(rec) == 1 and rec[0][0] == "extrude_curve"
+            and rec[0][1] == (crv, 4.0) and rec[0][2] == want,
+            f"ExtrudeCrvTapered forwards its options ({rec}; {msg!r})",
         )
 
-        # 4. ToBoundary refuses BothSides=Yes without document change
-        cmd, msg, done, ctx, rec = _drive(
-            commands.ExtrudeCmd, {"Prof": crv, "Wall": bnd},
-            ["Prof", "BothSides=Yes", "ToBoundary", "Wall"],
-        )
-        check(
-            done and not ctx.added and "BothSides" in (msg or ""),
-            f"ExtrudeCrv ToBoundary + BothSides=Yes refused cleanly ({msg!r})",
-        )
+        # 3. ToBoundary, bare and as the toolbar macro, uses the boundary builder
+        for line in ("ToBoundary", "_ToBoundary=_Yes"):
+            cmd, msg, done, ctx, rec = _drive(
+                taper, {"Prof": crv, "Wall": bnd}, ["Prof", line, "Wall"])
+            check(
+                done and len(rec) == 1 and rec[0][0] == "extrude_curve_to_boundary"
+                and rec[0][1] == (crv, bnd) and msg == "Created Extrusion_1 (ToBoundary)",
+                f"ExtrudeCrvTapered {line} routes to extrude_curve_to_boundary ({rec}; {msg!r})",
+            )
 
-        # 5. Toolbar macro _ToBoundary=_Yes works on ExtrudeCrv
-        cmd, msg, done, ctx, rec = _drive(
-            commands.ExtrudeCmd, {"Prof": crv, "Wall": bnd},
-            ["Prof", "_ToBoundary=_Yes", "Wall"],
-        )
-        check(
-            done and len(rec) == 1 and rec[0][0] == "extrude_curve_to_boundary",
-            f"ExtrudeCrv macro _ToBoundary=_Yes works ({rec}; {msg!r})",
-        )
+        # 4. Refusals change nothing
+        for objs, lines, want in (
+            ({"Prof": crv}, ["Prof", "ToBoundary", "Wall"], "no boundary object named 'Wall'"),
+            ({}, ["Prof", "4"], "No curve named 'Prof'"),
+            ({"Prof": crv}, ["Prof", "Direction", "1,1,1", "1,1,1", "4"], "points coincide"),
+        ):
+            cmd, msg, done, ctx, rec = _drive(taper, objs, lines)
+            check(done and not rec and not ctx.added and want in (msg or ""),
+                  f"ExtrudeCrvTapered refuses {lines} ({msg!r})")
 
         print("\n-- ExtrudeSrf command option wiring --")
         srf = _StubBrep(origin=(0, 0, 0))
@@ -410,7 +408,7 @@ def _run_command_wiring_tests():
 
         # 11. B3 regression: mid-Direction SetBasePoint refused without corrupting steps/args
         for label, cls, obj_name, obj in (
-            ("ExtrudeCrv", commands.ExtrudeCmd, "Prof", crv),
+            ("ExtrudeCrvTapered", taper, "Prof", crv),
             ("ExtrudeSrf", commands.ExtrudeSrfCmd, "Srf", srf),
         ):
             calls.clear()
@@ -436,7 +434,7 @@ def _run_command_wiring_tests():
 
         # 12. B3 regression: repeated pending SetBasePoint refused without duplicating steps
         for label, cls, obj_name, obj in (
-            ("ExtrudeCrv", commands.ExtrudeCmd, "Prof", crv),
+            ("ExtrudeCrvTapered", taper, "Prof", crv),
             ("ExtrudeSrf", commands.ExtrudeSrfCmd, "Srf", srf),
         ):
             ctx = _Ctx({obj_name: obj})
@@ -454,7 +452,7 @@ def _run_command_wiring_tests():
 
         # 13. B3 regression: pending SetBasePoint -> ToBoundary strips base-point step cleanly
         for label, cls, obj_name, obj, expected_fn in (
-            ("ExtrudeCrv", commands.ExtrudeCmd, "Prof", crv, "extrude_curve_to_boundary"),
+            ("ExtrudeCrvTapered", taper, "Prof", crv, "extrude_curve_to_boundary"),
             ("ExtrudeSrf", commands.ExtrudeSrfCmd, "Srf", srf, "make_extrude_srf_to_boundary"),
         ):
             cmd, msg, done, ctx, rec = _drive(
@@ -481,6 +479,420 @@ def _run_command_wiring_tests():
 
 
 _run_command_wiring_tests()
+
+
+def _run_native_extrude_session_tests():
+    """Exercise the real Rust command_core ExtrudeCrv session (#229) through ExtrudeCmd."""
+    if not os.environ.get("NARWHAL_APPLICATION_CORE"):
+        print("\nSKIPPED: ExtrudeCrv is native; set NARWHAL_APPLICATION_CORE to test it")
+        return
+    print("\n-- ExtrudeCrv native command_core session (#229) --")
+    saved_sys = {}
+    saved_pkg = {}
+    _SENTINEL = object()
+
+    def _install_stub(full_name, mod):
+        saved_sys[full_name] = sys.modules.get(full_name, _SENTINEL)
+        sys.modules[full_name] = mod
+        if full_name.startswith("narwhal3d."):
+            attr = full_name.split(".", 1)[1]
+            saved_pkg[attr] = getattr(_pkg, attr, _SENTINEL)
+            setattr(_pkg, attr, mod)
+
+    calls = []
+    fail_with = [None]
+    stub_r3 = types.ModuleType("rhino3dm")
+    stub_r3.Curve = _StubCurve
+    stub_r3.Brep = _StubBrep
+    stub_r3.Extrusion = _StubExtrusion
+    stub_r3.Point3d = _Pt
+    stub_r3.ObjectMode = types.SimpleNamespace(Normal=0, Hidden=1, Locked=2)
+    stub_r3.ObjectType = types.SimpleNamespace(AnyObject=0)
+    stub_r3.__getattr__ = lambda name: types.SimpleNamespace()
+
+    stub_bridge = types.ModuleType("narwhal3d.bridge")
+    stub_bridge._occt = lambda: None
+    stub_bridge.profile_normal = lambda geom: (0.0, 0.0, 1.0)
+    stub_bridge.planar_face_shape = lambda geom: None
+
+    def _rec(name):
+        def _fn(*args, **kwargs):
+            if fail_with[0] is not None:
+                raise ValueError(fail_with[0])
+            calls.append((name, args, kwargs))
+            return _StubBrep()
+        return _fn
+
+    stub_bridge.make_extrusion = _rec("make_extrusion")
+    stub_bridge.extrude_curve = _rec("extrude_curve")
+    stub_bridge.extrude_curve_to_boundary = _rec("extrude_curve_to_boundary")
+    stub_bridge.make_extrude_srf = _rec("make_extrude_srf")
+    stub_bridge.make_extrude_srf_to_boundary = _rec("make_extrude_srf_to_boundary")
+    stub_bridge.make_planar_srf = lambda curves: [_StubBrep()]
+    stub_bridge.LOFT_STYLES = ("Normal", "Loose", "Tight", "Straight")
+    stub_bridge.SWEEP_STYLES = ("Freeform", "Roadlike")
+    stub_bridge.CURVE_EXTEND_TYPES = ("Line", "Arc", "Smooth", "Natural")
+    stub_bridge.__getattr__ = lambda name: ("Default",) if name.isupper() else (lambda *a, **kw: None)
+
+    stub_names = [
+        "narwhal3d.curve_inputs", "narwhal3d.coil", "narwhal3d.conics",
+        "narwhal3d.catenary", "narwhal3d.tween", "narwhal3d.handlecurve",
+        "narwhal3d.nurbs_data", "narwhal3d.gumball", "narwhal3d.osnap",
+        "narwhal3d.native_document_adapter", "narwhal3d.native_metadata",
+        "narwhal3d.model", "narwhal3d.undo", "narwhal3d.divide",
+        "narwhal3d.project", "narwhal3d.extend", "narwhal3d.trim",
+        "narwhal3d.join", "narwhal3d.offset", "narwhal3d.fillet",
+        "narwhal3d.rebuild", "narwhal3d.boolean", "narwhal3d.measure",
+        "narwhal3d.analysis", "narwhal3d.nearest", "narwhal3d.text",
+        "narwhal3d.export", "narwhal3d.importer", "narwhal3d.solid_commands",
+        "narwhal3d.surface_commands", "narwhal3d.display_commands",
+        "narwhal3d.import_commands", "narwhal3d.named_cplanes",
+        "narwhal3d.isolate_state", "narwhal3d.selection_state",
+        "narwhal3d.user_text", "narwhal3d.grid_settings",
+        "narwhal3d.layer_states", "narwhal3d.alias_table",
+        "narwhal3d.document_clipboard", "narwhal3d.kernel",
+        "narwhal3d.kernel.occt_backend",
+    ]
+    try:
+        _install_stub("rhino3dm", stub_r3)
+        _install_stub("narwhal3d.bridge", stub_bridge)
+        for nm in stub_names:
+            m = types.ModuleType(nm)
+            if nm == "narwhal3d.gumball":
+                m.MODES = ("Move", "Rotate", "Scale")
+            if nm == "narwhal3d.kernel":
+                m.KernelError = type("KernelError", (RuntimeError,), {})
+            m.__getattr__ = lambda name: ("Default",) if name.isupper() else (lambda *a, **kw: None)
+            _install_stub(nm, m)
+
+        for mod_name, rel in (
+            ("narwhal3d.native_document_session", "narwhal3d/native_document_session.py"),
+            ("narwhal3d.native_command", "narwhal3d/native_command.py"),
+            ("narwhal3d.cplane", "narwhal3d/cplane.py"),
+            ("narwhal3d.coords", "narwhal3d/coords.py"),
+            ("narwhal3d.options", "narwhal3d/options.py"),
+            ("narwhal3d.commands", "narwhal3d/commands.py"),
+        ):
+            saved_sys[mod_name] = sys.modules.get(mod_name, _SENTINEL)
+            attr = mod_name.split(".", 1)[1]
+            saved_pkg[attr] = getattr(_pkg, attr, _SENTINEL)
+            loaded = _load_direct(mod_name, rel)
+            setattr(_pkg, attr, loaded)
+
+        commands = sys.modules["narwhal3d.commands"]
+        commands.NarwhalContext._same_publication_document = staticmethod(lambda a, b: a == b)
+
+        class _Undo:
+            def __init__(self):
+                self.recording = False
+                self._open = None
+                self.captured = False
+                self.stack = []
+                self.redo_stack = []
+
+            def abandon(self):
+                self.recording = False
+                self._open = None
+
+        class _Model:
+            def __init__(self, objs):
+                self.objs = dict(objs)
+                self.rev = 1
+                self.observed = True
+
+            def object_registry_revision(self):
+                return {"revision": self.rev, "owner": 1}
+
+            def snapshot(self):
+                # As the real registry: a snapshot observes earlier edits and advances.
+                if not self.observed:
+                    self.observed = True
+                    self.rev += 1
+                return (dict(self.objs), self.rev)
+
+            def validate_restore(self, snap):
+                pass
+
+            def object_id_by_name(self, name):
+                return name if name in self.objs else None
+
+            def remove_object(self, oid):
+                if oid in self.objs:
+                    del self.objs[oid]
+                    self.rev += 1
+
+        class _NativeCtx:
+            def __init__(self, objs, selected=()):
+                self.model = _Model(objs)
+                self.undo = _Undo()
+                self.counters = {}
+                self.added = []
+                self._selected = list(selected)
+
+            def begin_undo(self, label=""):
+                self.undo.recording = True
+                self.undo.captured = False
+                self.undo._open = types.SimpleNamespace(label=label, before=None)
+
+            def note_change(self, label=None):
+                rec = self.undo._open
+                if self.undo.recording and rec is not None and rec.before is None:
+                    rec.before = (dict(self.model.objs), list(self.added), self.model.rev)
+                    self.undo.captured = True
+
+            def end_undo(self):
+                rec = self.undo._open
+                self.undo.recording = False
+                self.undo._open = None
+                if rec is not None and rec.before is not None:
+                    self.undo.stack.append((rec.label, rec.before, (dict(self.model.objs), list(self.added), self.model.rev)))
+                    self.undo.redo_stack.clear()
+
+            def undo_one(self):
+                if not self.undo.stack:
+                    return False
+                label, before, after = self.undo.stack.pop()
+                self.model.objs, self.added, self.model.rev = dict(before[0]), list(before[1]), before[2]
+                self.undo.redo_stack.append((label, before, after))
+                return True
+
+            def redo_one(self):
+                if not self.undo.redo_stack:
+                    return False
+                label, before, after = self.undo.redo_stack.pop()
+                self.model.objs, self.added, self.model.rev = dict(after[0]), list(after[1]), after[2]
+                self.undo.stack.append((label, before, after))
+                return True
+
+            def _restore_document(self, snap):
+                self.model.objs, self.model.rev = dict(snap[0]), snap[1]
+
+            def geom_by_name(self, name):
+                return self.model.objs.get(name)
+
+            def object_by_name(self, name):
+                return None
+
+            def add_geometry(self, geom, base_name, layer_index=None):
+                self.note_change(base_name)
+                nm = f"{base_name}_{len(self.added) + 1}"
+                self.model.objs[nm] = geom
+                self.model.rev += 1
+                self.added.append((nm, geom))
+                return nm, nm
+
+            def selected_objects(self):
+                return [types.SimpleNamespace(name=n) for n in self._selected]
+
+            def active_cplane(self):
+                return None
+
+        crv = _StubCurve(start=(0, 0, 0), closed=True, planar=True)
+        bnd = _StubBrep(origin=(0, 0, 7))
+
+        # 1. Native session + options + single Undo/Redo (including DeleteInput=Yes)
+        calls.clear()
+        ctx = _NativeCtx({"Prof": crv}, selected=["Prof"])
+        cmd = commands.ExtrudeCmd()
+        cmd.begin(ctx)
+        check(cmd._native is not None, "ExtrudeCmd opens a native command_core session")
+        m_subd, d_subd = cmd.feed("Output=SubD", ctx)
+        check(not d_subd and "Output=SubD is not implemented yet" in (m_subd or ""),
+              f"native Output=SubD refused honestly ({m_subd!r})")
+        cmd.feed("BothSides=Yes", ctx)
+        cmd.feed("Solid=No", ctx)
+        cmd.feed("DeleteInput=Yes", ctx)
+        cmd.feed("SplitAtTangents=Yes", ctx)
+        msg, done = cmd.feed("5", ctx)
+        check(
+            done and msg == "Created Extrusion_1 (h=5)" and "Prof" not in ctx.model.objs
+            and len(ctx.undo.stack) == 1 and len(calls) == 1
+            and calls[0][0] == "extrude_curve"
+            and calls[0][2]["both"] is True and calls[0][2]["solid"] is False
+            and calls[0][2]["split_at_tangents"] is True,
+            f"native ExtrudeCrv executes with validated options in 1 Undo ({msg!r})",
+        )
+        check(ctx.undo_one() and "Prof" in ctx.model.objs and len(ctx.added) == 0,
+              "single Undo restores deleted profile and removes extrusion")
+        check(ctx.redo_one() and "Prof" not in ctx.model.objs and len(ctx.added) == 1,
+              "single Redo re-applies extrusion")
+
+        # 2. Failed-kernel atomicity: FAILED at base revision, zero document mutation, no Undo entry
+        calls.clear()
+        fail_with[0] = "noncoplanar curves"
+        ctx_fail = _NativeCtx({"Prof": crv}, selected=["Prof"])
+        rev_before = ctx_fail.model.rev
+        cmd_fail = commands.ExtrudeCmd()
+        cmd_fail.begin(ctx_fail)
+        msg_fail, done_fail = cmd_fail.feed("5", ctx_fail)
+        fail_with[0] = None
+        check(
+            done_fail and msg_fail == "Error: ExtrudeCrv: noncoplanar curves"
+            and ctx_fail.model.rev == rev_before and not ctx_fail.added
+            and len(ctx_fail.undo.stack) == 0,
+            f"kernel refusal surfaces as FAILED with base revision and 0 Undo ({msg_fail!r})",
+        )
+
+        def run(objs, lines, selected=(), hover=None):
+            calls.clear()
+            run_ctx = _NativeCtx(objs, selected=selected)
+            run_cmd = commands.ExtrudeCmd()
+            run_msg, run_done = run_cmd.begin(run_ctx)
+            for line in lines:
+                if hover is not None:
+                    axis = run_cmd.axis_constraint(None, resolve=run_ctx.geom_by_name)
+                    run_cmd.update_extrusion_hover(hover, axis)
+                run_msg, run_done = run_cmd.feed(line, run_ctx)
+            return run_cmd, run_msg, run_done, run_ctx
+
+        # 3. The default is the last distance built: Enter repeats it, a refusal did not change it
+        cmd, msg, done, ctx = run({"Prof": crv}, [""], selected=["Prof"])
+        check(done and msg == "Created Extrusion_1 (h=5)" and calls[0][1][1] == 5.0,
+              f"Enter takes the remembered distance ({msg!r})")
+        cmd, msg, done, ctx = run({"Prof": crv}, ["0"], selected=["Prof"])
+        check(done and msg == "ExtrudeCrv: the extrusion distance must not be zero"
+              and not ctx.added and not ctx.undo.stack and not calls,
+              f"a zero distance changes nothing ({msg!r})")
+
+        # 4. Direction, SetBasePoint and ToBoundary stay in the one native session
+        cmd, msg, done, ctx = run(
+            {"Prof": crv}, ["BothSides=Yes", "Prof", "Direction", "0,0,0"])
+        check(cmd._native is not None and not done and cmd._dir_mode and len(cmd.steps) == 4
+              and cmd.args == [["Prof"], (0.0, 0.0, 0.0)] and cmd.step_index == 2
+              and cmd.prompt.startswith("Second point for direction") and cmd.opt["BothSides"]
+              and cmd.axis_constraint(None, resolve=ctx.geom_by_name) is None,
+              f"Direction's picks are mirrored for the preview ({cmd.args}; {cmd.prompt!r})")
+        cmd.feed("1,0,1", ctx)
+        ax = cmd.axis_constraint(None, resolve=ctx.geom_by_name)
+        check(ax is not None and ax[0] == (0.0, 0.0, 0.0) and abs(ax[1][0] - inv_sqrt2) < 1e-12,
+              f"the distance click is constrained to the picked axis ({ax})")
+        cmd.feed("SetBasePoint", ctx)
+        cmd.feed("1,0,1", ctx)
+        check(cmd.distance_origin(crv) == (1.0, 0.0, 1.0), "the base point moves the pick origin")
+        msg, done = cmd.feed("3,0,3", ctx)
+        want = 2.0 / inv_sqrt2
+        d_vec = calls[0][2]["direction"]
+        check(done and len(calls) == 1 and calls[0][0] == "extrude_curve"
+              and calls[0][2]["both"] is True and abs(calls[0][1][1] - want) < 1e-12
+              and abs(d_vec[0] - inv_sqrt2) < 1e-12 and abs(d_vec[2] - inv_sqrt2) < 1e-12
+              and len(ctx.undo.stack) == 1 and cmd._native is None,
+              f"an oblique extrusion from a base point builds once, in one Undo ({calls}; {msg!r})")
+        for line in ("ToBoundary", "_ToBoundary=_Yes"):
+            cmd, msg, done, ctx = run({"Prof": crv, "Wall": bnd},
+                                      ["Prof", "DeleteInput=Yes", line, "Wall"])
+            check(done and msg == "Created Extrusion_1 (ToBoundary)" and len(calls) == 1
+                  and calls[0][0] == "extrude_curve_to_boundary" and calls[0][1] == (crv, bnd)
+                  and "Wall" in ctx.model.objs and "Prof" not in ctx.model.objs,
+                  f"{line} builds to the boundary and DeleteInput keeps it ({calls}; {msg!r})")
+        cmd, msg, done, ctx = run({"A": crv, "B": crv, "Wall": bnd}, ["ToBoundary", "Wall"],
+                                  selected=["A", "B"])
+        check(done and [call[0] for call in calls] == ["make_extrude_srf_to_boundary"],
+              f"closed planar profiles go to the boundary as one region ({calls}; {msg!r})")
+
+        # 5. The session gets the reference curve's start and plane; a clockwise curve goes up
+        low = _StubCurve(start=(0, 0, 3))
+        real_normal, stub_bridge.profile_normal = stub_bridge.profile_normal, lambda g: (0.0, 0.0, -1.0)
+        try:
+            cmd, msg, done, ctx = run({"Prof": low}, ["0,0,5"], selected=["Prof"])
+        finally:
+            stub_bridge.profile_normal = real_normal
+        check(done and calls[0][1][1] == 2.0 and calls[0][2]["direction"] == (0.0, 0.0, 1.0),
+              f"a pick is measured from the curve along the upward normal ({calls}; {msg!r})")
+        side = _StubCurve(closed=False)
+        cmd, msg, done, ctx = run({"Prof": side}, ["4"], selected=["Prof"], hover=(0.0, 0.0, -9.0))
+        check(done and calls[0][1][1] == -4.0,
+              f"a typed distance goes to the side the preview showed ({calls}; {msg!r})")
+        cmd, msg, done, ctx = run({"Prof": side}, [""], selected=["Prof"], hover=(0.0, 0.0, 9.0))
+        check(done and calls[0][1][1] == -4.0,
+              f"Enter takes the signed default shown, whatever the cursor does ({msg!r})")
+
+        # 6. Refusals: FAILED, nothing added, nothing deleted, no Undo
+        for objs, lines, want in (
+            ({}, ["Nope", "4"], "Error: No curve named 'Nope'"),
+            ({"Prof": crv, "Wall": bnd}, ["Prof", "DeleteInput=Yes", "ToBoundary", "Gone"],
+             "Error: ExtrudeCrv: no boundary object named 'Gone'"),
+            ({"Prof": crv, "Wall": bnd}, ["Prof", "BothSides", "ToBoundary", "Wall"],
+             "ExtrudeCrv: ToBoundary cannot be combined with BothSides"),
+        ):
+            cmd, msg, done, ctx = run(objs, lines)
+            check(done and msg == want and not calls and not ctx.added and not ctx.undo.stack
+                  and ctx.model.objs == objs and cmd._native is None, f"refused: {msg!r}")
+
+        # The effect is claimed once, before the document changes
+        session_type = sys.modules["narwhal3d.native_command"].Session
+        real_claim, claims = session_type.claim, []
+
+        def claim(session, effect, revision):
+            claims.append((effect.effect_kind, revision, len(ctx.added), len(calls)))
+            return real_claim(session, effect, revision)
+
+        calls.clear()
+        ctx = _NativeCtx({"Prof": crv}, selected=["Prof"])
+        cmd = commands.ExtrudeCmd()
+        cmd.begin(ctx)
+        session_type.claim = claim
+        try:
+            msg, done = cmd.feed("-4", ctx)
+        finally:
+            session_type.claim = real_claim
+        check(done and claims == [(19, 1, 0, 0)] and len(ctx.added) == 1,
+              f"the effect is claimed once, before anything is built or published ({claims})")
+
+        # Objects no snapshot has observed yet still extrude, or refuse, in one step
+        for name, want in (("Prof", "Extrusion_1"), ("Nope", "Error: No curve named 'Nope'")):
+            ctx = _NativeCtx({"Prof": crv})
+            ctx.model.observed = False
+            cmd = commands.ExtrudeCmd()
+            msg, done = cmd.begin(ctx)
+            for line in (name, "-4"):
+                msg, done = cmd.feed(line, ctx)
+            made = name == "Prof"
+            check(done and want in msg and len(ctx.added) == made and len(ctx.undo.stack) == made
+                  and cmd._native is None, f"unobserved earlier edits: {msg!r}")
+
+        # 7. A failure while publishing restores the document and leaves no Undo record
+        ctx = _NativeCtx({"A": crv, "B": _StubCurve(closed=False), "C": _StubCurve(closed=False)},
+                         selected=["A", "B", "C"])
+        real_add = ctx.add_geometry
+
+        def failing_add(geom, base_name, layer_index=None):
+            if ctx.added:
+                raise RuntimeError("publication stopped")
+            return real_add(geom, base_name, layer_index)
+
+        ctx.add_geometry = failing_add
+        cmd = commands.ExtrudeCmd()
+        cmd.begin(ctx)
+        cmd.feed("DeleteInput=Yes", ctx)
+        before = dict(ctx.model.objs)
+        try:
+            cmd.feed("4", ctx)
+            raised = False
+        except RuntimeError as exc:
+            raised = str(exc) == "publication stopped"
+        check(raised and ctx.model.objs == before and not ctx.undo.stack
+              and not ctx.undo.recording and cmd._native is None,
+              "an exception after the first object restores every profile, with no Undo record")
+        # and the aborted distance is not remembered
+        cmd, msg, done, ctx = run({"Prof": crv}, [], selected=["Prof"])
+        check(cmd.prompt.startswith("Extrusion distance <-4>"),
+              f"an unpublished distance is not remembered ({cmd.prompt!r})")
+        cmd.on_cancel()
+    finally:
+        for full_name, old in saved_sys.items():
+            if old is _SENTINEL:
+                sys.modules.pop(full_name, None)
+            else:
+                sys.modules[full_name] = old
+        for attr, old in saved_pkg.items():
+            if old is _SENTINEL:
+                if hasattr(_pkg, attr):
+                    delattr(_pkg, attr)
+            else:
+                setattr(_pkg, attr, old)
+
+
+_run_native_extrude_session_tests()
 
 print(f"\n{checks - len(failures)}/{checks} checks passed")
 if failures:

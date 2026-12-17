@@ -3445,6 +3445,555 @@ fn circle_unknown_option_token_still_reports_invalid_number_natively() {
     nc_session_destroy(s);
 }
 
+// ---------------------------------------------------------------------------
+// #229: ExtrudeCrv native session: steps, axis, distance, remembered default, effects, refusals
+// ---------------------------------------------------------------------------
+
+use narwhal_command_core::extrude::{
+    EXTRUDE_BOTH_SIDES, EXTRUDE_DELETE_INPUT, EXTRUDE_SOLID, EXTRUDE_SPLIT_AT_TANGENTS,
+    EXTRUDE_TO_BOUNDARY,
+};
+
+/// The remembered distance is process state, so ExtrudeCrv tests run one at a time and this
+/// holds the value they expect.
+static REMEMBERED: std::sync::Mutex<f64> = std::sync::Mutex::new(0.0);
+
+fn remembered() -> std::sync::MutexGuard<'static, f64> {
+    REMEMBERED.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+const CURVES: &str = "Select curves to Extrude";
+
+fn extrude_prompt(step: &str, flags: u32) -> String {
+    let yn = |bit| if flags & bit != 0 { "Yes" } else { "No" };
+    format!(
+        "{step} ( Output=Surface  Direction  BothSides={}  Solid={}  DeleteInput={}  ToBoundary  SplitAtTangents={}  SetBasePoint ):",
+        yn(EXTRUDE_BOTH_SIDES),
+        yn(EXTRUDE_SOLID),
+        yn(EXTRUDE_DELETE_INPUT),
+        yn(EXTRUDE_SPLIT_AT_TANGENTS),
+    )
+}
+
+fn distance_prompt(default: f64, flags: u32) -> String {
+    extrude_prompt(&format!("Extrusion distance <{default}>"), flags)
+}
+
+struct Extrude {
+    rec: ExtrudeStateRecord,
+    names: String,
+    points: Vec<[f64; 3]>,
+}
+
+fn extrude_record(names: &mut [u8], points: &mut [[f64; 3]]) -> ExtrudeStateRecord {
+    ExtrudeStateRecord {
+        version: ABI_VERSION,
+        size: size_of::<ExtrudeStateRecord>() as u32,
+        step_index: u32::MAX,
+        step_count: u32::MAX,
+        pending_option: u32::MAX,
+        flags: u32::MAX,
+        direction_index: u32::MAX,
+        base_index: u32::MAX,
+        name_count: u32::MAX,
+        point_count: u32::MAX,
+        reserved: [0; 2],
+        default_distance: f64::NAN,
+        names: names.as_mut_ptr(),
+        names_capacity: names.len(),
+        names_len: usize::MAX,
+        points: points.as_mut_ptr(),
+        points_capacity: points.len(),
+    }
+}
+
+fn extrude_state(s: SessionHandle) -> Result<Extrude, i32> {
+    let (mut names, mut points) = (vec![0u8; 64], vec![[f64::NAN; 3]; 8]);
+    let mut rec = extrude_record(&mut names, &mut points);
+    match unsafe { nc_session_extrude_state(s, &mut rec) } {
+        OK => {
+            names.truncate(rec.names_len);
+            points.truncate(rec.point_count as usize);
+            Ok(Extrude {
+                rec,
+                names: String::from_utf8(names).unwrap(),
+                points,
+            })
+        }
+        status => Err(status),
+    }
+}
+
+/// A session with the curve "Prof" chosen and its frame answered: start `start`, normal `normal`.
+fn extrude_on(start: [f64; 3], normal: &str) -> SessionHandle {
+    let (s, _) = create_command(18, 0, ptr::null());
+    feed(s, &text(1, 0, "Prof")).unwrap();
+    let framed = feed(s, &curve_point(2, start, normal)).unwrap();
+    assert_eq!((framed.transition, framed.message.as_str()), (1, ""));
+    s
+}
+
+/// Feeds `lines` from request 3 and returns the last reply.
+fn extrude_lines(s: SessionHandle, lines: &[&str]) -> Seen {
+    let mut last = None;
+    for (i, line) in lines.iter().enumerate() {
+        last = Some(feed(s, &text(3 + i as u64, 0, line)).unwrap());
+    }
+    last.unwrap()
+}
+
+#[test]
+fn extrude_crv_typed_single_profile_and_scalar_distance_creates_acknowledged_effect() {
+    let mut default = remembered();
+    let (s, first) = create_command(18, 10, ptr::null());
+    assert_eq!(first.transition, 1);
+    assert_eq!(first.prompt, extrude_prompt(CURVES, EXTRUDE_SOLID));
+    // A single typed profile name advances immediately (no extra Enter).
+    let step1 = feed(s, &text(1, 10, "Prof")).unwrap();
+    assert_eq!(
+        (step1.transition, step1.message.as_str(), step1.prompt),
+        (1, "", distance_prompt(*default, EXTRUDE_SOLID))
+    );
+    let eff = feed(s, &text(2, 10, "5")).unwrap();
+    assert_eq!(
+        (eff.transition, eff.effect_kind, eff.effect_revision),
+        (2, 19, 10)
+    );
+    assert_eq!(eff.point, [5.0, 2.0, 0.0]);
+    assert_eq!(effect_names(s, 2, eff.effect).unwrap(), vec!["Prof"]);
+    assert_eq!(
+        effect_points(s, 2, eff.effect).unwrap(),
+        [[5.0, 2.0, 0.0], [0.0, 0.0, 1.0]]
+    );
+    // Claim works once, second claim is DUPLICATE.
+    let claimed = claim(s, 2, eff.effect, 10).unwrap();
+    assert_eq!((claimed.effect_kind, claimed.effect_revision), (19, 10));
+    assert_eq!(claim(s, 2, eff.effect, 10).err(), Some(DUPLICATE));
+    // APPLIED without advancing the revision, or without every name, is refused.
+    for (revision, names) in [(10, "Extrusion_1"), (11, ""), (11, "Extrusion_1, ")] {
+        assert_eq!(
+            resolve(s, &outcome(2, eff.effect, revision, OUTCOME_APPLIED, names)).err(),
+            Some(MALFORMED)
+        );
+    }
+    let done = resolve(
+        s,
+        &outcome(2, eff.effect, 11, OUTCOME_APPLIED, "Extrusion_1"),
+    )
+    .unwrap();
+    assert_eq!(
+        (done.transition, done.revision, done.message.as_str()),
+        (3, 11, "Created Extrusion_1 (h=5)")
+    );
+    *default = 5.0;
+    nc_session_destroy(s);
+}
+
+#[test]
+fn extrude_crv_preselection_multi_profile_and_options_work_natively() {
+    let mut default = remembered();
+    let names = ["Outer", "Hole", "Open"];
+    let sel = refs(&names);
+    let (s, first) = create_command(18, 3, &top(&sel));
+    assert_eq!(first.prompt, distance_prompt(*default, EXTRUDE_SOLID));
+    for (request, line, message) in [
+        (1, "BothSides", "BothSides=Yes"),
+        (2, "Solid=No", "Solid=No"),
+        (3, "DeleteInput=Yes", "DeleteInput=Yes"),
+        (4, "SplitAtTangents=Yes", "SplitAtTangents=Yes"),
+        // Output=SubD resets to Surface and says so.
+        (
+            5,
+            "Output=SubD",
+            "ExtrudeCrv: Output=SubD is not implemented yet",
+        ),
+    ] {
+        assert_eq!(feed(s, &text(request, 3, line)).unwrap().message, message);
+    }
+    let sub = feed(s, &text(6, 3, "Output")).unwrap();
+    assert_eq!(sub.prompt, "Output ( Surface  SubD ):");
+    assert_eq!(extrude_state(s).unwrap().rec.pending_option, 1);
+    let flags = EXTRUDE_BOTH_SIDES | EXTRUDE_DELETE_INPUT | EXTRUDE_SPLIT_AT_TANGENTS;
+    let r = feed(s, &text(7, 3, "SubD")).unwrap();
+    assert_eq!(r.message, "ExtrudeCrv: Output=SubD is not implemented yet");
+    assert_eq!(r.prompt, distance_prompt(*default, flags));
+    let st = extrude_state(s).unwrap();
+    assert_eq!((st.rec.flags, st.rec.pending_option), (flags, 0));
+    assert_eq!(
+        (st.rec.name_count, st.names.as_str()),
+        (3, "Outer\0Hole\0Open")
+    );
+    let eff = feed(s, &text(8, 3, "-2.5")).unwrap();
+    assert_eq!(effect_names(s, 8, eff.effect).unwrap(), names);
+    assert_eq!(
+        effect_points(s, 8, eff.effect).unwrap()[0],
+        [-2.5, f64::from(flags), 0.0]
+    );
+    let done = resolve(
+        s,
+        &outcome(
+            8,
+            eff.effect,
+            4,
+            OUTCOME_APPLIED,
+            "Extrusion_1, Extrusion_2",
+        ),
+    )
+    .unwrap();
+    assert_eq!(
+        (done.transition, done.message.as_str()),
+        (3, "Created 2 extrusions: Extrusion_1, Extrusion_2 (h=-2.5)")
+    );
+    *default = -2.5;
+    nc_session_destroy(s);
+}
+
+#[test]
+fn extrude_crv_axis_is_the_plane_normal_facing_the_cplane_and_points_project_on_it() {
+    let _lock = remembered();
+    let tilted = [0.0, 0.6, 0.8];
+    // (normal answered, line or pick, distance, direction); the curve starts at (1,2,3).
+    for (normal, line, distance, direction) in [
+        ("0,0.6,0.8", "4", 4.0, tilted),
+        ("0,-0.6,-0.8", "4", 4.0, tilted), // a reversed winding still goes up
+        ("-1,0,0", "4", 4.0, [-1.0, 0.0, 0.0]), // perpendicular: kept
+        ("0,0,0", "4", 4.0, [0.0, 0.0, 1.0]), // no plane: the CPlane's z
+        ("0,0,1", "1,2,10", 7.0, [0.0, 0.0, 1.0]),
+        ("0,0,1", "9,9,1", -2.0, [0.0, 0.0, 1.0]), // signed, and sideways travel is ignored
+    ] {
+        let s = extrude_on([1.0, 2.0, 3.0], normal);
+        let eff = extrude_lines(s, &[line]);
+        assert_eq!(
+            (eff.transition, eff.effect_kind),
+            (2, 19),
+            "{normal} {line}"
+        );
+        assert_eq!(
+            effect_points(s, 3, eff.effect).unwrap(),
+            [[distance, 2.0, 0.0], direction],
+            "{normal} {line}"
+        );
+        nc_session_destroy(s);
+    }
+    // Nothing to build: a typed zero, or a pick level with the curve.
+    for line in ["0", "7,7,3"] {
+        let s = extrude_on([1.0, 2.0, 3.0], "0,0,1");
+        let r = extrude_lines(s, &[line]);
+        assert_eq!(
+            (r.transition, r.message.as_str()),
+            (4, "ExtrudeCrv: the extrusion distance must not be zero")
+        );
+        nc_session_destroy(s);
+    }
+    // The active CPlane at the distance input reads the typed point and orients the axis.
+    let s = extrude_on([0.0, 0.0, 0.0], "0,1,0");
+    let front_ctx = ContextRecord {
+        origin: [0.0, 4.0, 0.0],
+        ..front("Millimeters", &[])
+    };
+    let eff = feed(s, &with_context(text(3, 0, "3,5"), &front_ctx)).unwrap();
+    assert_eq!(
+        effect_points(s, 3, eff.effect).unwrap(),
+        [[-4.0, 2.0, 0.0], [0.0, -1.0, 0.0]]
+    );
+    nc_session_destroy(s);
+    // Without a reference curve a point measures nothing and is asked again; a number is sent.
+    let (s, _) = create_command(18, 0, ptr::null());
+    assert_eq!(
+        feed(s, &curve_point(1, [0.0; 3], "0,0,1")).err(),
+        Some(MALFORMED),
+        "no curve chosen yet"
+    );
+    feed(s, &text(1, 0, "Missing")).unwrap();
+    for input in [text(2, 0, "0,0,4"), point(3, 0, [0.0, 0.0, 4.0])] {
+        let again = feed(s, &input).unwrap();
+        assert_eq!(
+            (again.transition, again.message.as_str()),
+            (1, "there is no curve to extrude to that point")
+        );
+    }
+    assert_eq!(feed(s, &text(4, 0, "2")).unwrap().transition, 2);
+    nc_session_destroy(s);
+}
+
+#[test]
+fn extrude_crv_typed_distance_goes_to_the_side_the_cursor_showed() {
+    let _lock = remembered();
+    for (line, cursor_z, distance) in [
+        ("4", 9.0, 4.0),
+        ("4", -9.0, -4.0),
+        ("-4", -9.0, -4.0), // an explicit sign wins
+        ("4", 3.0, 4.0),    // level with the curve: no side
+    ] {
+        let s = extrude_on([0.0, 0.0, 3.0], "0,0,1");
+        let typed = InputRecord {
+            kind: INPUT_TEXT_CURSOR,
+            point: [5.0, 5.0, cursor_z],
+            ..text(3, 0, line)
+        };
+        let eff = feed(s, &typed).unwrap();
+        assert_eq!(eff.point[0], distance, "{line} at {cursor_z}");
+        nc_session_destroy(s);
+    }
+}
+
+#[test]
+fn extrude_crv_direction_and_base_point_are_native_steps() {
+    let mut default = remembered();
+    let s = extrude_on([0.0, 0.0, 0.0], "0,0,1");
+    let r = extrude_lines(s, &["Direction"]);
+    assert_eq!(r.message, "ExtrudeCrv: pick the extrusion direction");
+    assert_eq!(r.prompt, extrude_prompt("Base point for direction", 2));
+    let r = feed(s, &text(4, 0, "SetBasePoint")).unwrap();
+    assert_eq!(
+        r.message,
+        "ExtrudeCrv: finish picking Direction before SetBasePoint"
+    );
+    let r = feed(s, &point(5, 0, [1.0, 1.0, 0.0])).unwrap();
+    assert_eq!(r.prompt, extrude_prompt("Second point for direction", 2));
+    let st = extrude_state(s).unwrap();
+    assert_eq!((st.rec.step_index, st.rec.step_count), (2, 4));
+    assert_eq!((st.rec.direction_index, st.rec.base_index), (1, 0));
+    assert_eq!(st.points, [[1.0, 1.0, 0.0]]);
+    // A relative point is measured from the first one: the axis is +X.
+    let r = feed(s, &text(6, 0, "r3,0,0")).unwrap();
+    assert_eq!(r.prompt, distance_prompt(*default, 2));
+    assert_eq!(
+        feed(s, &text(7, 0, "Direction")).unwrap().message,
+        "ExtrudeCrv: choose the curve first"
+    );
+    let r = feed(s, &text(8, 0, "SetBasePoint")).unwrap();
+    assert_eq!(
+        r.message,
+        "ExtrudeCrv: pick the base point for extrusion distance"
+    );
+    assert_eq!(r.prompt, extrude_prompt("Extrusion base point", 2));
+    assert_eq!(
+        feed(s, &text(9, 0, "SetBasePoint")).unwrap().message,
+        "ExtrudeCrv: pick the base point first"
+    );
+    feed(s, &text(10, 0, "2,0,0")).unwrap();
+    let st = extrude_state(s).unwrap();
+    assert_eq!((st.rec.direction_index, st.rec.base_index), (1, 3));
+    assert_eq!((st.rec.step_index, st.points.len()), (4, 3));
+    // x = 9 is 7 past the base point along +X.
+    let eff = feed(s, &text(11, 0, "9,5,5")).unwrap();
+    assert_eq!(
+        effect_points(s, 11, eff.effect).unwrap(),
+        [[7.0, 2.0, 0.0], [1.0, 0.0, 0.0]]
+    );
+    let done = resolve(s, &outcome(11, eff.effect, 1, OUTCOME_APPLIED, "E")).unwrap();
+    assert_eq!(done.message, "Created E (h=7)");
+    *default = 7.0;
+    assert_eq!(extrude_state(s).err(), Some(CLOSED));
+    nc_session_destroy(s);
+
+    // Direction refuses while a base point is being asked; coincident points end the command.
+    let s = extrude_on([0.0; 3], "0,0,1");
+    let r = extrude_lines(s, &["SetBasePoint", "Direction"]);
+    assert_eq!(
+        r.message,
+        "ExtrudeCrv: finish picking SetBasePoint before Direction"
+    );
+    nc_session_destroy(s);
+    let s = extrude_on([0.0; 3], "0,0,1");
+    let r = extrude_lines(s, &["Direction", "1,1,1", "1,1,1", "4"]);
+    assert_eq!(
+        (r.transition, r.message.as_str()),
+        (4, "ExtrudeCrv: the two direction points coincide")
+    );
+    nc_session_destroy(s);
+    // Every mode needs the curves first.
+    for mode in [
+        "Direction",
+        "SetBasePoint",
+        "ToBoundary",
+        "_ToBoundary=_Yes",
+    ] {
+        let (s, _) = create_command(18, 0, ptr::null());
+        let r = feed(s, &text(1, 0, mode)).unwrap();
+        assert_eq!(
+            (r.message.as_str(), r.prompt),
+            (
+                "ExtrudeCrv: choose the curve first",
+                extrude_prompt(CURVES, 2)
+            )
+        );
+        nc_session_destroy(s);
+    }
+}
+
+#[test]
+fn extrude_crv_to_boundary_names_the_boundary_and_keeps_the_remembered_distance() {
+    let default = remembered();
+    let boundary_prompt = extrude_prompt("Select boundary surface", 2);
+    for (on, off) in [
+        ("ToBoundary", "ToBoundary=No"),
+        ("_ToBoundary=_Yes", "_ToBoundary=_No"),
+    ] {
+        let s = extrude_on([0.0; 3], "0,0,-1");
+        let r = extrude_lines(s, &[on]);
+        assert_eq!(r.message, "ExtrudeCrv: select a boundary surface");
+        assert_eq!(r.prompt, boundary_prompt);
+        assert_eq!(extrude_state(s).unwrap().rec.flags, 2 | EXTRUDE_TO_BOUNDARY);
+        assert_eq!(
+            feed(s, &text(4, 0, "SetBasePoint")).unwrap().message,
+            "ExtrudeCrv: SetBasePoint does not apply in ToBoundary mode"
+        );
+        let r = feed(s, &text(5, 0, off)).unwrap();
+        assert_eq!(r.message, "ExtrudeCrv: ToBoundary=No");
+        assert_eq!(r.prompt, distance_prompt(*default, 2));
+        feed(s, &text(6, 0, on)).unwrap();
+        let eff = feed(s, &text(7, 0, "Wall")).unwrap();
+        assert_eq!(effect_names(s, 7, eff.effect).unwrap(), ["Prof", "Wall"]);
+        assert_eq!(
+            effect_points(s, 7, eff.effect).unwrap(),
+            [[0.0, 18.0, 0.0], [0.0, 0.0, 1.0]]
+        );
+        let done = resolve(s, &outcome(7, eff.effect, 1, OUTCOME_APPLIED, "E")).unwrap();
+        assert_eq!(done.message, "Created E (ToBoundary)");
+        nc_session_destroy(s);
+    }
+    // ToBoundary drops a base point still being asked, and keeps a picked Direction.
+    let s = extrude_on([0.0; 3], "0,0,1");
+    let r = extrude_lines(s, &["SetBasePoint", "ToBoundary"]);
+    assert_eq!(r.prompt, boundary_prompt);
+    let r = feed(s, &text(5, 0, "Direction")).unwrap();
+    assert_eq!(r.prompt, extrude_prompt("Base point for direction", 2));
+    feed(s, &text(6, 0, "0,0,0")).unwrap();
+    let r = feed(s, &text(7, 0, "0,5,0")).unwrap();
+    assert_eq!(r.prompt, boundary_prompt);
+    let eff = feed(s, &text(8, 0, "Wall")).unwrap();
+    assert_eq!(effect_points(s, 8, eff.effect).unwrap()[1], [0.0, 1.0, 0.0]);
+    nc_session_destroy(s);
+    let s = extrude_on([0.0; 3], "0,0,1");
+    let r = extrude_lines(s, &["BothSides", "ToBoundary", "Wall"]);
+    assert_eq!(
+        (r.transition, r.message.as_str()),
+        (
+            4,
+            "ExtrudeCrv: ToBoundary cannot be combined with BothSides"
+        )
+    );
+    nc_session_destroy(s);
+    // The boundary runs did not change the default.
+    let (s, _) = create_command(18, 0, ptr::null());
+    assert_eq!(
+        feed(s, &text(1, 0, "Prof")).unwrap().prompt,
+        distance_prompt(*default, 2)
+    );
+    nc_session_destroy(s);
+}
+
+#[test]
+fn extrude_crv_enter_takes_the_last_acknowledged_distance() {
+    let mut default = remembered();
+    // MEASURED (research_preview_14 P36): after a picked 2.9171 the next run shows <2.9171>.
+    let s = extrude_on([0.0; 3], "0,0,1");
+    let eff = extrude_lines(s, &["0,0,-2.9171"]);
+    resolve(s, &outcome(3, eff.effect, 1, OUTCOME_APPLIED, "E")).unwrap();
+    *default = -2.9171;
+    nc_session_destroy(s);
+    // Refused and cancelled runs do not change it, nor does a claimed one in flight.
+    let s = extrude_on([0.0; 3], "0,0,1");
+    let eff = extrude_lines(s, &["8"]);
+    resolve(s, &outcome(3, eff.effect, 0, OUTCOME_FAILED, "no")).unwrap();
+    nc_session_destroy(s);
+    let s = extrude_on([0.0; 3], "0,0,1");
+    assert_eq!(extrude_state(s).unwrap().rec.default_distance, -2.9171);
+    // Enter inside an option's sub-prompt leaves the option, not the command.
+    feed(s, &text(3, 0, "Output")).unwrap();
+    let kept = feed(s, &input(4, 0, INPUT_ENTER)).unwrap();
+    assert_eq!(kept.message, "Output unchanged");
+    assert_eq!(kept.prompt, distance_prompt(-2.9171, 2));
+    let eff = feed(s, &input(5, 0, INPUT_ENTER)).unwrap();
+    assert_eq!((eff.transition, eff.point[0]), (2, -2.9171));
+    nc_session_destroy(s);
+    // A fresh process has no distance: Enter cancels.
+    use narwhal_command_core::engine::{CommandId, Input, Session, Transition};
+    let ctx = narwhal_command_core::protocol::Context::default();
+    let (fresh, _) = Session::new(CommandId::ExtrudeCrv, 0, &ctx);
+    let (fresh, reply) = fresh.feed(1, 0, Input::Text("Prof"), &ctx).unwrap();
+    assert_eq!(reply.prompt, distance_prompt(0.0, 2));
+    let (_, reply) = fresh.feed(2, 0, Input::Enter, &ctx).unwrap();
+    assert_eq!(
+        (reply.transition, reply.message.as_str()),
+        (Transition::Cancelled, "ExtrudeCrv cancelled")
+    );
+}
+
+#[test]
+fn extrude_crv_refusals_stay_at_the_base_revision_and_state_is_validated() {
+    let _lock = remembered();
+    let (s, _) = create_command(18, 5, ptr::null());
+    let empty = feed(s, &input(1, 5, INPUT_ENTER)).unwrap();
+    assert_eq!(
+        (empty.transition, empty.message.as_str()),
+        (1, "Nothing selected")
+    );
+    let cancelled = feed(s, &input(2, 5, INPUT_CANCEL)).unwrap();
+    assert_eq!(
+        (cancelled.transition, cancelled.message.as_str()),
+        (4, "ExtrudeCrv cancelled")
+    );
+    nc_session_destroy(s);
+
+    let (s, _) = create_command(18, 5, ptr::null());
+    feed(s, &text(1, 5, "Prof")).unwrap();
+    // A non-finite distance is refused by the parser (re-prompts, no effect).
+    let nf = feed(s, &text(2, 5, "1e309")).unwrap();
+    assert_eq!(
+        (nf.transition, nf.message.as_str()),
+        (1, "coordinate number outside finite range")
+    );
+    let eff = feed(s, &text(3, 5, "5")).unwrap();
+    let failed = |revision| {
+        let reason = "ExtrudeCrv: noncoplanar";
+        resolve(s, &outcome(3, eff.effect, revision, OUTCOME_FAILED, reason))
+    };
+    assert_eq!(failed(6).err(), Some(MALFORMED));
+    let failed = failed(5).unwrap();
+    assert_eq!(
+        (failed.transition, failed.revision, failed.message.as_str()),
+        (5, 5, "Error: ExtrudeCrv: noncoplanar")
+    );
+    nc_session_destroy(s);
+
+    // nc_session_extrude_state: validation, other commands, stale handles, capacity.
+    assert_eq!(
+        unsafe { nc_session_extrude_state(SessionHandle::default(), ptr::null_mut()) },
+        MALFORMED
+    );
+    let (pt, _) = create_command(1, 0, ptr::null());
+    assert_eq!(extrude_state(pt).err(), Some(UNSUPPORTED));
+    assert_eq!(
+        feed(pt, &curve_point(1, [0.0; 3], "0,0,1")).err(),
+        Some(MALFORMED)
+    );
+    nc_session_destroy(pt);
+    assert_eq!(extrude_state(pt).err(), Some(STALE));
+    let s = extrude_on([0.0; 3], "0,0,1");
+    extrude_lines(s, &["Direction", "1,2,3"]);
+    let (mut names, mut points) = ([0xAAu8; 3], [[f64::NAN; 3]; 1]);
+    let mut rec = extrude_record(&mut names, &mut points);
+    assert_eq!(unsafe { nc_session_extrude_state(s, &mut rec) }, CAPACITY);
+    assert_eq!((rec.name_count, rec.names_len, rec.point_count), (1, 4, 1));
+    assert!(points[0][0].is_nan() && names == [0xAA; 3]);
+    let mut rec = extrude_record(&mut names, &mut points);
+    rec.reserved[1] = 1;
+    assert_eq!(unsafe { nc_session_extrude_state(s, &mut rec) }, MALFORMED);
+    // Shortcuts resolve as in Python: "s" is Solid, "se" is SetBasePoint.
+    nc_session_destroy(s);
+    let s = extrude_on([0.0; 3], "0,0,1");
+    assert_eq!(extrude_lines(s, &["s"]).message, "Solid=No");
+    let r = feed(s, &text(4, 0, "se")).unwrap();
+    assert_eq!(
+        r.message,
+        "ExtrudeCrv: pick the base point for extrusion distance"
+    );
+    nc_session_destroy(s);
+}
+
 #[test]
 fn rotate_copy_toggles_across_all_steps_and_emits_copy_transformed() {
     let selected = ["P"];

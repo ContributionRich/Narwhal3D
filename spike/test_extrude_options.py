@@ -290,7 +290,7 @@ check("at least two profile curves" in helper_refusal,
 selection_ctx = Ctx(profiles, selected=("Outer", "Hole"))
 selection_cmd = commands.ExtrudeCmd()
 selection_msg, selection_done = selection_cmd.begin(selection_ctx)
-# MEASURED (research_preview_14 P36): the prompt is "Extrusion distance", see ExtrudeCmd.steps
+# MEASURED (research_preview_14 P36): the prompt is "Extrusion distance"
 check(selection_cmd.steps[0][1] == commands.OBJECTS_MULTI
       and selection_cmd.args == [["Outer", "Hole"]]
       and selection_cmd.prompt.startswith("Extrusion distance") and not selection_done,
@@ -608,6 +608,65 @@ for opt_line, opt_label in (("Output=SubD", "Output=SubD"),
 
 # DeleteInput=Yes + single Undo/Redo boundary.
 _undo_mod = _load("narwhal3d.undo", "narwhal3d/undo.py")
+
+
+class UndoCtx(Ctx):
+    """The app's Undo bracket: one record, captured before the first change."""
+
+    def __init__(self, named, selected=()):
+        super().__init__(named, selected)
+        self.undo = _undo_mod.UndoStack()
+
+    def begin_undo(self, label):
+        self.undo.begin(label)
+
+    def end_undo(self):
+        self.undo.end()
+
+    def note_change(self, label=None):
+        if self.undo.recording and not self.undo.captured:
+            self.undo.capture(self.model.snapshot())
+
+    def add_geometry(self, geom, base_name, layer_index=None):
+        self.note_change(base_name)
+        return super().add_geometry(geom, base_name, layer_index)
+
+
+# The native ExtrudeCrv on a real document whose curves no snapshot has observed yet (#229).
+for fault in (None, "owned kernel fault"):
+    ctx_native = UndoCtx([("Prof", CIRC)])
+    cmd_native = type(commands.COMMANDS["extrudecrv"])()
+    cmd_native.begin(ctx_native)
+    real_extrude = bridge.extrude_curve
+    if fault:
+        def _refuse(*_args, **_kwargs):
+            raise ValueError(fault)
+        bridge.extrude_curve = _refuse
+    try:
+        for line in ("Prof", "DeleteInput=Yes", "5"):
+            msg_native, done_native = cmd_native.feed(line, ctx_native)
+    finally:
+        bridge.extrude_curve = real_extrude
+    names_native = sorted(o.Attributes.Name for o in ctx_native.model.file.Objects)
+    if fault:
+        check(done_native and fault in msg_native and names_native == ["Prof"]
+              and ctx_native.undo.undo_names() == [],
+              f"a kernel refusal changes nothing and leaves no Undo record ({msg_native!r})")
+        continue
+    made_native = kernel.master_of(ctx_native.geom_by_name("Extrusion_1"))
+    check(done_native and names_native == ["Extrusion_1"]
+          and rel(ob.volume(made_native), 45.0 * math.pi) < 1e-9
+          and ctx_native.undo.undo_names() == ["ExtrudeCrv"],
+          f"native ExtrudeCrv publishes one exact solid in one Undo record ({msg_native!r})")
+    ctx_native.undo.undo(ctx_native.model.snapshot(), restore=ctx_native.model.restore)
+    check([o.Attributes.Name for o in ctx_native.model.file.Objects] == ["Prof"],
+          "one Undo removes the solid and restores the curve")
+    ctx_native.undo.redo(ctx_native.model.snapshot(), restore=ctx_native.model.restore)
+    redone = ctx_native.geom_by_name("Extrusion_1")
+    check(redone is not None and ctx_native.geom_by_name("Prof") is None
+          and rel(ob.volume(kernel.master_of(redone)), 45.0 * math.pi) < 1e-9,
+          "one Redo restores the exact solid")
+
 ctx_del = Ctx([("Prof", SQ2)])
 ctx_del.undo = _undo_mod.UndoStack()
 ctx_del.begin_undo = lambda lbl: ctx_del.undo.begin(lbl)

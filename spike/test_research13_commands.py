@@ -883,7 +883,7 @@ c, msg, done = drive("distance", ["0,0,0"], Ctx(TOP))
 check(base(c.prompt).rstrip(":") == "Second point for distance", f"P34: the second prompt ({c.prompt!r})")
 ctx = Ctx(TOP)
 ctx.add(r3.Circle(r3.Point3d(0, 0, 0), 2).ToNurbsCurve(), "C")
-type(commands.COMMANDS["extrudecrv"])._sticky_values.clear()
+commands._StickyDistanceMixin._sticky_values.clear()   # ExtrudeCrv's own default is native
 c, msg, done = drive("extrudecrv", [], ctx, select=["C"])
 p0 = c.prompt
 msg, done = c.feed("3", ctx)

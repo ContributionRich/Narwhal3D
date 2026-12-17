@@ -186,6 +186,11 @@ fn catalog_abi_contract() {
         (out.record.executor, out.record.command),
         (EXECUTOR_NATIVE, 15)
     );
+    let (_, out) = resolve("extrudecrv");
+    assert_eq!(
+        (out.record.executor, out.record.command),
+        (EXECUTOR_NATIVE, 18)
+    );
     let (_, out) = resolve("rectangle");
     assert_eq!(
         (out.record.executor, out.record.command),
