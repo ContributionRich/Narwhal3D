@@ -365,8 +365,9 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and g34-io: + after-save preview suite (BH-0027).
 // and g34-pytest: - six AI policy suites, now automation_core contracts.
 // and issue #335: UI-core gate in source_tools ui-gate (on main's ui_core_probe); no suite added.
+// and the ChangeDegree master-raise suite (spike/test_changedegree.py, #507).
 const REVIEWED_DISPATCH_SHA: &str =
-    "57febffa28c5cfa220adc4c3041c8d98a79a524c2d06645dd0ca7bda383c97cb";
+    "a10d0c3267b5e727a4b9d41bba689c9a242bb53f1bf623ff01ca9471c1e9d27f";
 // g32-rect: + Rectangle (#415/#320) Blender host suite with EdgeMidpoint/AroundCurve native.
 // g32-prupd: + native Line UI-state suite (#620/#219).
 // g32-perf: + save-after-open reuse, save preview framing, drag redraw scope suites,
@@ -382,13 +383,17 @@ const REVIEWED_DISPATCH_SHA: &str =
 // #457: + dynamic Extend in the real app.
 // #484: the custom-unit suite runs after the document core it needs is built.
 // #565: + OffsetSrf BothSides host suite (BLENDER_SUITES).
-// #617: + native Loft command host suite (BLENDER_SUITES).
-const REVIEWED_ADDITIONS: [&str; 150] = [
+// #617 and #566: exact host suites.
+const REVIEWED_ADDITIONS: [&str; 152] = [
     r#"    spike/test_extend_dynamic_host.py
 "#,
     r#"    spike/test_offsetsrf_both_sides_host.py
 "#,
     r#"    spike/test_loft_command_host.py
+"#,
+    r#"    spike/test_changedegree_host.py
+"#,
+    r#"    spike/test_changedegree.py
 "#,
     r#"    spike/test_surface_intersect.py
 "#,

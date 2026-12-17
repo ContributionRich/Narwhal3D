@@ -194,6 +194,117 @@ TopoDS_Shape replay_recognise_faces(const TopoDS_Shape& shape, const double tol)
   return shape;
 }
 
+// Exact curve degree elevation via Geom_BSplineCurve::IncreaseDegree (#507).
+// Preserves geometry, parameterization and domain; every interior knot multiplicity
+// grows by (target - current). Lowering and non-curve shapes are refused.
+std::int32_t replay_raise_edge_degree(const TopoDS_Edge& edge, const int target,
+                                      TopoDS_Edge& out) {
+  if (BRep_Tool::Degenerated(edge)) {
+    out = edge;
+    return kOk;
+  }
+  double first = 0.0;
+  double last = 0.0;
+  const Handle(Geom_Curve) curve = BRep_Tool::Curve(edge, first, last);
+  if (curve.IsNull()) {
+    return kMalformedBrep;
+  }
+  Handle(Geom_BSplineCurve) bs;
+  const Handle(Geom_BSplineCurve) existing = Handle(Geom_BSplineCurve)::DownCast(curve);
+  if (!existing.IsNull() &&
+      std::abs(first - existing->FirstParameter()) <= 1e-12 &&
+      std::abs(last - existing->LastParameter()) <= 1e-12) {
+    bs = Handle(Geom_BSplineCurve)::DownCast(existing->Copy());
+  } else {
+    const Handle(Geom_BSplineCurve) converted =
+        GeomConvert::CurveToBSplineCurve(new Geom_TrimmedCurve(curve, first, last));
+    if (converted.IsNull()) {
+      return kKernelFailure;
+    }
+    bs = Handle(Geom_BSplineCurve)::DownCast(converted->Copy());
+  }
+  if (bs.IsNull()) {
+    return kKernelFailure;
+  }
+  const int current = bs->Degree();
+  if (target < current) {
+    return kPolicyRefused;
+  }
+  if (target > Geom_BSplineCurve::MaxDegree()) {
+    return kInvalidArgument;
+  }
+  if (target > current) {
+    bs->IncreaseDegree(target);
+  }
+  BRepBuilderAPI_MakeEdge make(bs, bs->FirstParameter(), bs->LastParameter());
+  if (!make.IsDone()) {
+    return kKernelFailure;
+  }
+  TopoDS_Edge rebuilt = make.Edge();
+  if (edge.Orientation() == TopAbs_REVERSED) {
+    rebuilt = TopoDS::Edge(rebuilt.Reversed());
+  }
+  out = rebuilt;
+  return kOk;
+}
+
+std::int32_t replay_raise_shape_degree(const TopoDS_Shape& shape, const int target,
+                                       TopoDS_Shape& out, std::size_t& edges_raised) {
+  if (shape.IsNull()) {
+    return kMalformedBrep;
+  }
+  switch (shape.ShapeType()) {
+    case TopAbs_EDGE: {
+      TopoDS_Edge rebuilt;
+      const std::int32_t status =
+          replay_raise_edge_degree(TopoDS::Edge(shape), target, rebuilt);
+      if (status != kOk) return status;
+      ++edges_raised;
+      out = rebuilt;
+      return kOk;
+    }
+    case TopAbs_WIRE: {
+      BRepBuilderAPI_MakeWire wire_maker;
+      for (TopoDS_Iterator it(shape, false, true); it.More(); it.Next()) {
+        if (it.Value().ShapeType() != TopAbs_EDGE) {
+          return kPolicyRefused;
+        }
+        TopoDS_Edge rebuilt;
+        const std::int32_t status =
+            replay_raise_edge_degree(TopoDS::Edge(it.Value()), target, rebuilt);
+        if (status != kOk) return status;
+        ++edges_raised;
+        wire_maker.Add(rebuilt);
+      }
+      if (!wire_maker.IsDone()) {
+        return kKernelFailure;
+      }
+      TopoDS_Wire rebuilt = wire_maker.Wire();
+      if (shape.Orientation() == TopAbs_REVERSED) {
+        rebuilt = TopoDS::Wire(rebuilt.Reversed());
+      }
+      out = rebuilt;
+      return kOk;
+    }
+    case TopAbs_COMPOUND: {
+      TopoDS_Compound compound;
+      BRep_Builder builder;
+      builder.MakeCompound(compound);
+      for (TopoDS_Iterator it(shape, true, true); it.More(); it.Next()) {
+        TopoDS_Shape child;
+        const std::int32_t status =
+            replay_raise_shape_degree(it.Value(), target, child, edges_raised);
+        if (status != kOk) return status;
+        builder.Add(compound, child);
+      }
+      out = compound;
+      return kOk;
+    }
+    default:
+      return kPolicyRefused;
+  }
+}
+
 template <typename Operation>
 std::int32_t replay_guard(void* const context, Operation&& operation) noexcept {
   if (context == nullptr) {
@@ -627,6 +738,107 @@ extern "C" std::int32_t narwhal_occt_adapter_make_reverse_fixture(
   } catch (...) {
     return kUnexpectedFailure;
   }
+}
+
+// Exact curve degree raise via Geom_BSplineCurve::IncreaseDegree (#507).
+extern "C" std::int32_t narwhal_occt_adapter_replay_increase_degree(
+    void* const context, const std::uint32_t degree) noexcept {
+  if (degree < 1 || degree > static_cast<std::uint32_t>(Geom_BSplineCurve::MaxDegree())) {
+    return kInvalidArgument;
+  }
+  return replay_guard(context, [&](RecipeReplay& replay) {
+    if (replay.stack.empty()) {
+      return kInvalidArgument;
+    }
+    TopoDS_Shape out;
+    std::size_t edges_raised = 0;
+    const std::int32_t status =
+        replay_raise_shape_degree(replay.stack.back(), static_cast<int>(degree), out, edges_raised);
+    if (status != kOk) {
+      return status;
+    }
+    if (edges_raised == 0 || out.IsNull()) {
+      return kPolicyRefused;
+    }
+    replay.stack.back() = out;
+    return kOk;
+  });
+}
+
+// Test fixture: replace the top shape by its first edge trimmed to [first, last].
+extern "C" std::int32_t narwhal_occt_adapter_replay_trim_edge_fixture(
+    void* const context, const double first, const double last) noexcept {
+  return replay_guard(context, [&](RecipeReplay& replay) {
+    if (replay.stack.empty()) {
+      return kInvalidArgument;
+    }
+    TopExp_Explorer exp(replay.stack.back(), TopAbs_EDGE);
+    if (!exp.More()) {
+      return kInvalidArgument;
+    }
+    double low = 0.0;
+    double high = 0.0;
+    const Handle(Geom_Curve) curve = BRep_Tool::Curve(TopoDS::Edge(exp.Current()), low, high);
+    if (curve.IsNull() || first < low || last > high) {
+      return kInvalidArgument;
+    }
+    BRepBuilderAPI_MakeEdge make(curve, first, last);
+    if (!make.IsDone()) {
+      return kKernelFailure;
+    }
+    replay.stack.back() = make.Edge();
+    return kOk;
+  });
+}
+
+// Test inspection of the top shape's only edge: its range, `count` points evenly spaced over
+// it and, for a B-spline, the degree, knots and multiplicities (0 and none otherwise).
+extern "C" std::int32_t narwhal_occt_adapter_replay_inspect_edge_fixture(
+    void* const context, double* const range, double* const points, const std::size_t count,
+    std::int32_t* const degree, double* const knots, std::int32_t* const mults,
+    const std::size_t capacity, std::size_t* const knot_count) noexcept {
+  if (range == nullptr || points == nullptr || count < 2 || degree == nullptr ||
+      knots == nullptr || mults == nullptr || knot_count == nullptr) {
+    return kInvalidArgument;
+  }
+  return replay_guard(context, [&](RecipeReplay& replay) {
+    if (replay.stack.empty()) {
+      return kInvalidArgument;
+    }
+    TopExp_Explorer exp(replay.stack.back(), TopAbs_EDGE);
+    if (!exp.More()) {
+      return kInvalidArgument;
+    }
+    const Handle(Geom_Curve) curve =
+        BRep_Tool::Curve(TopoDS::Edge(exp.Current()), range[0], range[1]);
+    exp.Next();
+    if (curve.IsNull() || exp.More()) {
+      return kInvalidArgument;
+    }
+    for (std::size_t i = 0; i < count; ++i) {
+      const double f = static_cast<double>(i) / static_cast<double>(count - 1);
+      const gp_Pnt p = curve->Value(range[0] + (range[1] - range[0]) * f);
+      points[3 * i] = p.X();
+      points[3 * i + 1] = p.Y();
+      points[3 * i + 2] = p.Z();
+    }
+    *degree = 0;
+    *knot_count = 0;
+    const Handle(Geom_BSplineCurve) spline = Handle(Geom_BSplineCurve)::DownCast(curve);
+    if (!spline.IsNull()) {
+      const int total = spline->NbKnots();
+      if (static_cast<std::size_t>(total) > capacity) {
+        return kInvalidArgument;
+      }
+      *degree = spline->Degree();
+      *knot_count = static_cast<std::size_t>(total);
+      for (int i = 1; i <= total; ++i) {
+        knots[i - 1] = spline->Knot(i);
+        mults[i - 1] = spline->Multiplicity(i);
+      }
+    }
+    return kOk;
+  });
 }
 
 // Serialize the single remaining shape (cached, so a second call only copies).
