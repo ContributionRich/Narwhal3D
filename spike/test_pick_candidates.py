@@ -578,12 +578,11 @@ class PickCandidateTests(unittest.TestCase):
         def assert_display_only(expected):
             with patch.object(ui,'_brep_parts_all', wraps=ui._brep_parts_all) as parts, \
                  patch.object(bridge,'subobject_parts', wraps=bridge.subobject_parts) as sub, \
-                 patch.object(occt,'from_recipe', wraps=occt.from_recipe) as replay, \
-                 patch.object(occt,'make_prism', wraps=occt.make_prism) as prism:
+                 patch.object(occt,'from_recipe', wraps=occt.from_recipe) as replay:
                 keys = hits()
                 self.assertEqual((name,'Object',0) in keys, expected)
-                self.assertEqual((parts.call_count,sub.call_count,replay.call_count,prism.call_count),
-                                 (0,0,0,0), 'cold/warm ordinary picks must never construct exact geometry')
+                self.assertEqual((parts.call_count,sub.call_count,replay.call_count),
+                                 (0,0,0), 'cold/warm ordinary picks must never construct exact geometry')
         with kernel.master_rollback() as masters:
             kernel.forget_masters()  # cold recipe-only picking, not a valid editing session
             try:

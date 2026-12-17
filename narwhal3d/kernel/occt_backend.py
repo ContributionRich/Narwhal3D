@@ -462,31 +462,6 @@ def wire_from_curve(profile):
         raise KernelError(f"could not rebuild a {ctype!r} profile: {e}") from e
 
 
-def make_prism(shape, direction, both=False, solid=True):
-    """Extrude `shape` (a face or shell) straight along `direction` -- ExtrudeSrf.
-
-    `BRepPrimAPI_MakePrism`: a FACE sweeps into a closed SOLID (its two copies are the
-    caps), exact -- a planar face of area A gives volume A |d| with every face analytic.
-    `solid=False` extrudes only the face's BOUNDARY (the side surfaces, open), as the
-    reference CAD application's Solid=No. `both` = BothSides: the result runs from
-    -direction to +direction (twice as long, MEASURED: "creating the object twice as long
-    as you indicate").
-
-    NATIVE: the operand travels as an exact `native_master` snapshot inside a transient
-    `prism` recipe, so a live extrusion and its replay run the same C++ -- including the
-    validity check. A swept face can fold into a closed, BRepCheck-valid shell whose caps
-    intersect (positive volume alone missed that in the Freeform STEP fixture), so a solid
-    is refused as "invalid or self-intersecting". A single planar face swept off its plane
-    checks the face instead of every side-face pair, which is exact for that case.
-    """
-    _need()
-    d = [float(v) for v in direction]
-    if (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]) <= 0.0:
-        raise KernelError("the extrusion distance is zero")
-    return from_recipe({"kind": "prism", "a": native_master_recipe(shape), "dir": d,
-                        "both": bool(both), "solid": bool(solid)})
-
-
 def _inner_wires(face):
     from OCP.BRepTools import BRepTools
     from OCP.TopAbs import TopAbs_WIRE
