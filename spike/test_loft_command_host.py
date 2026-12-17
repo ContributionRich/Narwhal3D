@@ -4,6 +4,7 @@ Run: blender -b --python spike/test_loft_command_host.py
 Python is required for the Blender document and history callbacks; geometry stays native.
 """
 import math
+import subprocess
 from pathlib import Path
 import sys
 import tempfile
@@ -29,7 +30,7 @@ class LoftCommandHost(unittest.TestCase):
     def context(self):
         bpy.data.batch_remove(list(bpy.data.objects))
         ctx = commands.NarwhalContext(model.NarwhalModel())
-        for name, z, radius in (("A", 0, 5), ("B", 10, 8), ("C", 20, 4)):
+        for name, z, radius in (("A", 0, 5), ("B", 10, 8), ("SectionTop", 20, 4)):
             ctx.model.add_object(bridge.make_circle((0, 0, z), radius), name, 0)
         ctx.rebuild_display()
         # As in the app: any table change captures the open record first.
@@ -39,7 +40,7 @@ class LoftCommandHost(unittest.TestCase):
     def sources(self, ctx):
         """Exact control nets. Encoded bytes also archive how often a curve was copied."""
         nets = []
-        for name in "ABC":
+        for name in ("A", "B", "SectionTop"):
             curve = ctx.geom_by_name(name).ToNurbsCurve()
             points = [curve.Points[i] for i in range(len(curve.Points))]
             nets.append(([(p.X, p.Y, p.Z, p.W) for p in points], list(curve.Knots)))
@@ -47,10 +48,13 @@ class LoftCommandHost(unittest.TestCase):
 
     def loft(self, ctx, *lines):
         command = commands.LoftCmd()
-        message, done = command.begin(ctx)
-        for line in lines:
-            self.assertFalse(done, message)
-            message, done = command.feed(line, ctx)
+        try:
+            message, done = command.begin(ctx)
+            for line in lines:
+                self.assertFalse(done, message)
+                message, done = command.feed(line, ctx)
+        except commands.native_command.CommandError as exc:
+            self.fail(f"first effect after document edits must not require retry: {exc}")
         self.assertTrue(done, message)
         return message
 
@@ -81,8 +85,8 @@ class LoftCommandHost(unittest.TestCase):
     def test_every_route_keeps_the_kernel_topology_recipe_reload_and_one_undo(self):
         point = (0.0, 0.0, 30.0)
         for lines, names, options in (
-                (("A", "B", "C", ""), "ABC", {"style": "Normal"}),
-                (("Style=Loose", "A", "B", "C", ""), "ABC", {"style": "Loose"}),
+                (("A", "B", "SectionTop", ""), ("A", "B", "SectionTop"), {"style": "Normal"}),
+                (("Style=Loose", "A", "B", "SectionTop", ""), ("A", "B", "SectionTop"), {"style": "Loose"}),
                 (("A", "B", "Point", "0,0,30"), "AB", {"style": "Normal", "end_point": point})):
             with self.subTest(lines=lines):
                 ctx = self.context()
@@ -111,6 +115,57 @@ class LoftCommandHost(unittest.TestCase):
                 self.assertEqual(ctx.redo_last(), "Loft")
                 self.assertEqual(ctx.model.object_count(), 4)
                 self.assert_master(self.result(ctx), expected)
+
+    def test_first_effect_after_document_change_and_exact_master_rollback(self):
+        for fault in (False, True):
+            with self.subTest(fault=fault):
+                ctx = self.context()
+                oid, _ = ctx.model.add_object(bridge.make_box((0, 0, 0), (2, 3, 0), 4), "Part", 0)
+                ctx.model.replace_geometry(oid, bridge.make_box((20, 0, 0), (22, 3, 0), 4))
+                expected = kernel.object_master_handle(oid)
+                entry = kernel.master_store_entry(ctx.model.file.Objects.FindId(oid).Geometry)
+                ids = {str(o.Attributes.Id) for o in ctx.model.file.Objects}
+                store = kernel.master_store()
+                rollbacks = store.open_rollbacks()
+                real_add = ctx.add_geometry
+
+                def add_then_fail(*args, **kwargs):
+                    real_add(*args, **kwargs)
+                    raise RuntimeError("owned publication fault")
+
+                with patch.object(ctx, "add_geometry", side_effect=add_then_fail if fault else real_add):
+                    if fault:
+                        with self.assertRaises(Exception) as caught:
+                            self.loft(ctx, "A", "B", "")
+                        self.assertIsInstance(caught.exception, RuntimeError)
+                        self.assertEqual(str(caught.exception), "owned publication fault")
+                    else:
+                        self.assertIn("Created", self.loft(ctx, "A", "B", ""))
+                self.assertEqual(store.open_rollbacks(), rollbacks)
+                self.assertEqual(kernel.object_master_handle(oid), expected)
+                self.assertEqual(kernel.master_store_entry(ctx.model.file.Objects.FindId(oid).Geometry), entry)
+                self.assertFalse(ctx.undo.recording)
+                if fault:
+                    self.assertEqual({str(o.Attributes.Id) for o in ctx.model.file.Objects}, ids)
+                    self.assertEqual(ctx.undo.undo_names(), [])
+                else:
+                    self.assertEqual(ctx.undo.undo_names(), ["Loft"])
+                    ctx.undo_last()
+                    self.assertEqual({str(o.Attributes.Id) for o in ctx.model.file.Objects}, ids)
+                    ctx.redo_last()
+                    self.assertEqual(kernel.object_master_handle(oid), expected)
+
+    def test_save_reopens_exactly_in_a_fresh_process(self):
+        ctx = self.context()
+        self.loft(ctx, "Style=Straight", "A", "B", "")
+        with tempfile.TemporaryDirectory() as folder:
+            path = str(Path(folder) / "fresh.3dm")
+            self.assertTrue(ctx.model.save(path))
+            child = subprocess.run([bpy.app.binary_path, "-b", "--factory-startup",
+                                    "--python-exit-code", "1", "--python", __file__,
+                                    "--", "--reopen", path], capture_output=True, text=True, timeout=60)
+            self.assertEqual(child.returncode, 0, child.stdout + child.stderr)
+            self.assertIn("FRESH_LOFT_GREEN", child.stdout)
 
     def test_kernel_refusal_changes_nothing(self):
         ctx = self.context()
@@ -141,5 +196,17 @@ class LoftCommandHost(unittest.TestCase):
 
 
 if __name__ == "__main__":
+    if "--reopen" in sys.argv:
+        loaded = model.NarwhalModel.load(sys.argv[sys.argv.index("--reopen") + 1])
+        geometry = next(o.Geometry for o in loaded.file.Objects if o.Attributes.Name.startswith("Loft"))
+        master = kernel.master_of(geometry)
+        assert master is not None and backend.is_valid(master)
+        assert not backend.is_airtight(master)
+        assert len(backend.unique_faces(master)) == 1
+        assert abs(area(master) - math.pi * 13 * math.sqrt(109)) < 1e-6
+        assert kernel.honesty_problem(geometry) is None
+        assert kernel.recipe_of(geometry) is not None
+        print("FRESH_LOFT_GREEN")
+        sys.exit(0)
     result = unittest.main(argv=[__file__], exit=False, verbosity=2).result
     sys.exit(not result.wasSuccessful())
