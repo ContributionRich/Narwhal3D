@@ -371,7 +371,7 @@ class MockLoftCmdTests(unittest.TestCase):
             def __init__(self):
                 self.added = []
                 self.revision = 1
-                self.observed = True
+                self.observed = self.indexed = True
                 self.released = 0
 
             def object_registry_revision(self):
@@ -383,6 +383,13 @@ class MockLoftCmdTests(unittest.TestCase):
                     self.observed = True
                     self.revision += 1
                 return tuple(self.added)
+
+            def object_id_by_name(self, name):
+                # As the real registry: every name lookup re-reads the object index first.
+                if not self.indexed:
+                    self.indexed = True
+                    self.revision += 1
+                return name if name in curves else None
 
             def rollback_scope(self):
                 def release():
@@ -474,7 +481,7 @@ class MockLoftCmdTests(unittest.TestCase):
             for fault in (None, RuntimeError("owned kernel fault")):
                 for selected in ((), ("c1", "c2")):
                     pending = FakeCtx(curves)
-                    pending.model.observed = False
+                    pending.model.observed = pending.model.indexed = False
                     pending.selection = list(selected)
                     command = commands.LoftCmd()
                     with patch.object(bridge, "loft_brep", side_effect=fault or fake_loft):

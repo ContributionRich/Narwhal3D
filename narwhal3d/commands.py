@@ -9563,7 +9563,11 @@ class LoftCmd(_NativeCreationCommand):
         getter = getattr(ctx, "selected_objects", None)
         return [], [o.name for o in (getter() or [])] if callable(getter) else []
 
-    def _mirror(self, reply):
+    def _accept(self, ctx, reply):
+        # Claim at once: a name lookup or the Undo snapshot observes earlier edits and may
+        # advance the registry past the revision this effect is bound to.
+        if reply.transition == native_command.EFFECT:
+            self._native.claim(reply, _registry_revision(ctx))
         if reply.transition not in (native_command.PROMPT, native_command.EFFECT):
             return                      # the session is over: nothing left to show
         state = self._native.loft_state()
@@ -9587,17 +9591,17 @@ class LoftCmd(_NativeCreationCommand):
             self._native_command_id, _registry_revision(ctx), self._active_cplane(ctx),
             coords.MODEL_UNIT, names)
         reply = self._native.first
-        self._mirror(reply)
+        self._accept(ctx, reply)
         if reply.transition == native_command.PROMPT:
             return refusal, False
         return self._in_one_record(ctx, lambda: self._complete(ctx, self._native, reply))
 
     def _feed(self, text: str, ctx):
         session = self._session(ctx)
-        plane, revision = self._active_cplane(ctx), _registry_revision(ctx)
+        plane = self._active_cplane(ctx)
 
         def send(kind, line="", names=()):
-            return session.feed(kind, line, revision, plane, coords.MODEL_UNIT, names)
+            return session.feed(kind, line, _registry_revision(ctx), plane, coords.MODEL_UNIT, names)
 
         state, text, whole = session.loft_state(), (text or "").strip(), []
         if state.step == 0 and not state.pending_option:
@@ -9607,7 +9611,7 @@ class LoftCmd(_NativeCreationCommand):
                 missing = [n for n in typed if self._refuse_unknown_names([n], ctx)]
                 if missing:
                     reply = send(native_command.INPUT_UNKNOWN_NAMES, names=missing)
-                    self._mirror(reply)
+                    self._accept(ctx, reply)
                     return reply.message, False
             if not text or (option is not None and option.name == "Point" and not state.closed):
                 try:
@@ -9617,19 +9621,12 @@ class LoftCmd(_NativeCreationCommand):
                 for name in components:     # joins the typed names; whole objects do not
                     send(native_command.INPUT_TEXT, name)
         reply = send(native_command.INPUT_TEXT, text, whole)
-        self._mirror(reply)
+        self._accept(ctx, reply)
         if reply.clear_selection:
             self._clear_curve_input_selection(ctx)
         if reply.transition == native_command.PROMPT:
             return reply.message, False
         return self._complete(ctx, session, reply)
-
-    def _complete(self, ctx, session, reply):
-        # Claim first: the Undo snapshot observes earlier edits and may advance the registry
-        # past the revision this effect is bound to.
-        if reply.transition == native_command.EFFECT:
-            session.claim(reply, _registry_revision(ctx))
-        return super()._complete(ctx, session, reply)
 
     def _publish(self, ctx, session, reply):
         self.args = [[self._components.get(n, n) for n in session.effect_names(reply)]]
