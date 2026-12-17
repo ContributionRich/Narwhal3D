@@ -1067,6 +1067,7 @@ BLENDER_SUITES=(
     spike/test_plane_through_pt_host.py
     spike/test_primitive_edge_midpoint_host.py
     spike/test_fillet_extend_arcs_host.py
+    spike/test_fillet_handle_input.py
     spike/test_loft.py
     spike/test_interpolate.py
     spike/test_length_cmd.py

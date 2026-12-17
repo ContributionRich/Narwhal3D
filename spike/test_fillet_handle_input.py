@@ -407,6 +407,130 @@ class HandleInputTests(unittest.TestCase):
                 self.assertIsNone(cmd._native)
 
 
+
+class HostEffectGuardTests(unittest.TestCase):
+    """Actual bpy publication boundary; Rust cannot invoke NarwhalContext's host API."""
+
+    @classmethod
+    def setUpClass(cls):
+        try:
+            import bpy
+        except ImportError:
+            raise unittest.SkipTest("requires actual Blender host; SDK coverage is separate")
+
+    def fixture(self, chamfer):
+        import bpy
+        bpy.data.batch_remove(list(bpy.data.objects))
+        ctx = commands.NarwhalContext(model.NarwhalModel())
+        _, name = ctx.add_geometry(bridge.make_box((0, 0, 0), (10, 10, 0), 10), "Box")
+        ctx.undo = UndoStack()
+        cmd = solid.ChamferEdgeCmd() if chamfer else solid.FilletEdgeCmd()
+        cmd.begin(ctx)
+        self.addCleanup(cmd._close_native)
+        a, b = bridge.bevel_edge_endpoints_occt(ctx.geom_by_name(name), [1])[1]
+        cmd.pick_edge(name, 1, tuple((x + y) / 2 for x, y in zip(a, b)), "plain", ctx)
+        cmd.feed("", ctx)
+        return cmd, ctx, name
+
+    def apply(self, cmd, ctx, reply):
+        try:
+            return cmd._apply_native_effect(ctx, reply)
+        except Exception as exc:
+            self.fail(f"must refuse by name, not raise {type(exc).__name__}: {exc}")
+
+    def assert_unchanged(self, ctx, snapshot):
+        self.assertTrue(ctx.model.snapshot() == snapshot, "document changed on refusal")
+        self.assertFalse(ctx.undo.can_undo)
+        self.assertFalse(ctx.undo.recording)
+
+    def test_owner_rechecked_after_native_claim(self):
+        for chamfer in (False, True):
+            with self.subTest(chamfer=chamfer):
+                cmd, ctx, name = self.fixture(chamfer)
+                reply = cmd._feed_native(ctx, native_command.INPUT_ENTER, "")
+                self.assertEqual(reply.transition, native_command.EFFECT)
+                real = native_command.Session.effect_points
+                baseline = []
+
+                def replace_owner(session, effect):
+                    points = real(session, effect)
+                    old = ctx.model.object_id_by_name(name)
+                    ctx.model.remove_object(old)
+                    ctx.model.add_object(bridge.make_box((20, 0, 0), (30, 10, 0), 10), name, 0)
+                    self.assertNotEqual(ctx.model.object_id_by_name(name), old)
+                    baseline.append(ctx.model.snapshot())
+                    return points
+
+                with patch.object(native_command.Session, "effect_points", replace_owner):
+                    msg, done = self.apply(cmd, ctx, reply)
+                self.assertTrue(done)
+                self.assertIn("source document object changed", msg)
+                self.assert_unchanged(ctx, baseline[0])
+                self.assertIsNone(cmd._candidate)
+                self.assertIsNone(cmd._native)
+
+    def test_unpicked_effect_edge_refused(self):
+        for chamfer in (False, True):
+            with self.subTest(chamfer=chamfer):
+                cmd, ctx, name = self.fixture(chamfer)
+                self.assertNotIn(2, cmd._edge_endpoints)
+                baseline = ctx.model.snapshot()
+                reply = cmd._feed_native(ctx, native_command.INPUT_ENTER, "")
+                self.assertEqual(reply.transition, native_command.EFFECT)
+                real = native_command.Session.effect_points
+                # Fault only the ABI payload read, retaining the actual native claim/resolve.
+                with patch.object(native_command.Session, "effect_points",
+                                  lambda session, effect: [*real(session, effect), (2., 1., 1.)]):
+                    msg, done = self.apply(cmd, ctx, reply)
+                self.assertTrue(done)
+                self.assertIn("edge that was not picked", msg)
+                self.assert_unchanged(ctx, baseline)
+                self.assertIsNone(cmd._native)
+
+    def test_trim_and_join_rechecks_real_open_candidate(self):
+        for chamfer in (False, True):
+            with self.subTest(chamfer=chamfer):
+                cmd, ctx, _ = self.fixture(chamfer)
+                opened = bridge.bevel_edges_occt(cmd._owner_geom, 1, chamfer=chamfer,
+                                                edge_indices=[1], trim_and_join=False)
+                self.assertIsNotNone(opened)
+                self.assertFalse(occt.is_airtight(kernel.master_of(opened)))
+                self.assertIs(solid._exact_or_none(opened, require_airtight=False), opened)
+                baseline = ctx.model.snapshot()
+                # Inject an actual exact, open blend at the producer boundary, not a fake solid.
+                with patch.object(bridge, "bevel_edges_occt", return_value=opened):
+                    self.assertIsNone(cmd._refresh_candidate(ctx))
+                self.assertIsNone(cmd._candidate)
+                self.assert_unchanged(ctx, baseline)
+
+
+def host_guard_mutations():
+    cases = [
+        ("owner recheck", "_apply_native_effect",
+         "if owner != self._owner_name or not self._owner_is_current(ctx):", "if False:",
+         "test_owner_rechecked_after_native_claim"),
+        ("unpicked edge", "_apply_native_effect",
+         "if any(edge not in self._edge_endpoints for edge, _r0, _r1 in edges):", "if False:",
+         "test_unpicked_effect_edge_refused"),
+        ("require airtight", "_refresh_candidate", "require_airtight=trim_and_join",
+         "require_airtight=False", "test_trim_and_join_rechecks_real_open_candidate"),
+    ]
+    for label, method, before, after, test in cases:
+        cls = solid._EdgeBevelCmd
+        code = textwrap.dedent(inspect.getsource(getattr(cls, method)))
+        assert code.count(before) == 1, (label, "mutation target drifted")
+        scope = dict(solid.__dict__)
+        exec(compile(code.replace(before, after), f"<mutation: {label}>", "exec"), scope)
+        with patch.object(cls, method, scope[method]):
+            result = unittest.TestResult()
+            HostEffectGuardTests(test).run(result)
+        assert result.failures and not result.errors and not result.skipped, (label, result.errors, "not RED")
+        print(f"MUTATION RED: {label}: {result.failures[0][1].splitlines()[-1]}")
+        restored = unittest.TextTestRunner().run(HostEffectGuardTests(test))
+        assert restored.wasSuccessful() and not restored.skipped, (label, "restored not GREEN")
+    print("3 actual-host production-guard mutations RED, restored GREEN")
+
+
 def mutations():
     """Run the same assertions against intentionally broken, process-local methods."""
     cls = solid._EdgeBevelCmd
@@ -455,7 +579,11 @@ def mutations():
 
 
 if __name__ == "__main__":
-    if "--mutations" in sys.argv:
+    if "--" in sys.argv:
+        sys.argv = [__file__, *sys.argv[sys.argv.index("--") + 1:]]
+    if "--host-guard-mutations" in sys.argv:
+        host_guard_mutations()
+    elif "--mutations" in sys.argv:
         mutations()
     else:
         unittest.main(verbosity=2)

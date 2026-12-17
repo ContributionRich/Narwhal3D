@@ -860,7 +860,7 @@ pub enum EffectKind {
 /// Validated edge bevel effect payload (#232).
 #[derive(Clone, Debug, PartialEq)]
 pub struct BevelEffect {
-    pub owner: String,
+    pub owner_name: String,
     pub default_size: f64,
     pub trim_and_join: bool,
     /// Publication policy, decided here: the result replaces `owner`, or is added beside it.
@@ -1147,7 +1147,7 @@ struct BevelState {
     chain_open: bool,
     /// The owner is an existing bevel being edited in place.
     editing: bool,
-    owner: Option<String>,
+    owner_name: Option<String>,
     edges: Vec<(u64, f64, f64)>,
 }
 
@@ -1287,7 +1287,7 @@ impl Session {
             pick: BevelPick::Edges,
             chain_open: false,
             editing: false,
-            owner: None,
+            owner_name: None,
             edges: Vec::new(),
         });
         let session = Self {
@@ -2892,7 +2892,7 @@ impl Session {
 
     fn bevel_effect(&self) -> Option<BevelEffect> {
         let bevel = self.bevel.as_ref()?;
-        let owner = bevel.owner.clone()?;
+        let owner = bevel.owner_name.clone()?;
         let trim_and_join = self.bevel_toggle(BEVEL_OPT_TRIM);
         // No edges, or TrimAndJoin=No while editing in place: there is no policy to publish.
         let plan = bevel_options::plan_trim_and_join(
@@ -2903,7 +2903,7 @@ impl Session {
         )
         .ok()?;
         Some(BevelEffect {
-            owner,
+            owner_name: owner,
             default_size: self.bevel_size(),
             trim_and_join,
             replace_input: plan.action == bevel_options::TRIM_ACTION_REPLACE_SOLID,
@@ -3031,7 +3031,7 @@ impl Session {
                             "{cmd_name}: the {size_word} must be finite and positive"
                         ));
                     }
-                    bevel.owner = Some(owner.clone());
+                    bevel.owner_name = Some(owner.clone());
                     bevel.edges.clear();
                     bevel.editing = true;
                     self.protocol
@@ -3051,7 +3051,7 @@ impl Session {
                     bevel.phase = BevelPhase::EditHandles;
                     Ok(format!(
                         "Editing {} ({} edge(s)); edit {size_word} handles or press Enter to accept",
-                        bevel.owner.as_deref().unwrap_or_default(),
+                        bevel.owner_name.as_deref().unwrap_or_default(),
                         bevel.edges.len()
                     ))
                 }
@@ -3087,7 +3087,7 @@ impl Session {
             if bevel.pick == BevelPick::Edit && !bevel.editing {
                 return Ok(format!("{cmd_name}: choose the solid to edit first"));
             }
-            if let Some(existing) = bevel.owner.as_ref().filter(|o| *o != owner) {
+            if let Some(existing) = bevel.owner_name.as_ref().filter(|o| *o != owner) {
                 return Ok(format!(
                     "{cmd_name}: edge {edge_id} belongs to {owner}, but the first edge belongs to {existing}"
                 ));
@@ -3095,7 +3095,7 @@ impl Session {
             let at = bevel.edges.iter().position(|(id, _, _)| *id == edge_id);
             match (op, at) {
                 (BEVEL_OP_ADD, None) => {
-                    bevel.owner = Some(owner.clone());
+                    bevel.owner_name = Some(owner.clone());
                     bevel.edges.push((edge_id, default_size, default_size));
                 }
                 // A re-pick never resets an edited law.
@@ -3107,7 +3107,7 @@ impl Session {
             }
             return Ok(edge_count_text(bevel.edges.len()));
         }
-        let owned = bevel.owner.as_ref() == Some(owner);
+        let owned = bevel.owner_name.as_ref() == Some(owner);
         let Some(entry) = bevel
             .edges
             .iter_mut()
@@ -3946,7 +3946,7 @@ impl Session {
             | Payload::BooleanIntersection {
                 operands: names, ..
             } => names,
-            Payload::FilletEdges(b) | Payload::ChamferEdges(b) => std::slice::from_ref(&b.owner),
+            Payload::FilletEdges(b) | Payload::ChamferEdges(b) => std::slice::from_ref(&b.owner_name),
             _ => &[],
         })
     }
@@ -4121,7 +4121,7 @@ impl Session {
                     format!(
                         "{past} {} edge(s) of {} at {size_word} {size_text}: {text}",
                         b.edges.len(),
-                        b.owner
+                        b.owner_name
                     ),
                 )
             }
@@ -4146,7 +4146,7 @@ impl Session {
                     format!(
                         "{}: unable to {verb} {} at {size_word} {size_text} -- {why}. Nothing was changed.",
                         self.name(),
-                        b.owner
+                        b.owner_name
                     ),
                 )
             }
