@@ -633,15 +633,15 @@ int main(void) {
     input.text_len = 4;
     r = reply();
     CHECK(nc_session_feed(created.session, &input, &r) == NC_OK);
-    NcLoftState lstate;
-    memset(&lstate, 0, sizeof lstate);
-    lstate.version = NC_ABI_VERSION;
-    lstate.size = sizeof lstate;
-    lstate.names = (uint8_t *)names;
-    lstate.names_capacity = sizeof names;
-    CHECK(nc_session_loft_state(created.session, &lstate) == NC_OK);
-    CHECK(lstate.step == 0 && lstate.flags == 0 && lstate.style == 0);
-    CHECK(lstate.name_count == 1 && lstate.names_len == 4 && memcmp(names, "Gone", 4) == 0);
+    NcLoftState loft_state;
+    memset(&loft_state, 0, sizeof loft_state);
+    loft_state.version = NC_ABI_VERSION;
+    loft_state.size = sizeof loft_state;
+    loft_state.names = (uint8_t *)names;
+    loft_state.names_capacity = sizeof names;
+    CHECK(nc_session_loft_state(created.session, &loft_state) == NC_OK);
+    CHECK(loft_state.step == 0 && loft_state.flags == 0 && loft_state.style == 0);
+    CHECK(loft_state.name_count == 1 && loft_state.names_len == 4 && memcmp(names, "Gone", 4) == 0);
     CHECK(nc_session_destroy(created.session) == NC_OK);
     CHECK(nc_session_count() == 0);
 
