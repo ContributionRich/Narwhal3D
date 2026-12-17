@@ -252,6 +252,14 @@ cpp_mutant embedded-loaded-length parity:test_embedded_files_are_carried_exactly
     'if (compressed == 0) {' 'if (false) {'
 cpp_mutant embedded-drops-identity parity:test_embedded_files_are_carried_exactly \
     'if (!file->SetId(source.Id()))' 'if (false && !file->SetId(source.Id()))'
+cpp_mutant embedded-id-recorded parity:test_embedded_files_are_carried_exactly \
+    'if (table.type != ON_ModelComponent::Type::EmbeddedFile && !ON_UuidIsNil(component.Id()))' 'if (!ON_UuidIsNil(component.Id()))'
+cpp_mutant object-archive-capped parity:test_large_embedded_file_is_carried_exactly \
+    'if (position > max_stream || count > max_stream - position) return 0;' 'if (position > max_object || count > max_object - position) return 0;'
+cpp_mutant large-field-carried-whole parity:test_large_embedded_file_is_carried_exactly \
+    'if (value.size() <= max_object) return blob' 'if (true) return blob'
+cpp_mutant large-field-undigested parity:test_large_embedded_file_is_carried_exactly \
+    '    nwm_sha256(value.data(), value.size(), digest.data() + sizeof large_field_tag);' ''
 rust_mutant embedded-file-uncarried parity:test_embedded_files_are_carried_exactly \
     '    "EmbeddedFile",' '' 'pub const CARRIED: [&str; 18] = [' 'pub const CARRIED: [&str; 17] = ['
 # Render content (record kind 6): the host's XML text read twice, identity of content and children.
@@ -340,6 +348,9 @@ ref_mutant content-child-userdata-dropped parity:test_render_content_transfer \
     'if (child->FirstUserData() || child_has_userdata(*child)) return true;' 'if (child_has_userdata(*child)) return true;'
 ref_mutant content-grandchild-userdata-dropped parity:test_render_content_transfer \
     'if (child->FirstUserData() || child_has_userdata(*child)) return true;' 'if (child->FirstUserData()) return true;'
+# A SubD record leaves out exactly the runtime GeometryContentSerialNumber its archive holds.
+ref_mutant subd-serial-compared parity:test_subd_serial_number_is_not_compared \
+    '    if (subd) canonicalize_subd_serial(out, raw);' ''
 # The RDK document XML read twice, so the mirror holds (and writes) the host's attribute order.
 ref_mutant rdk-xml-one-read parity:test_rdk_attribute_order \
     'static_cast<const wchar_t*>(text), false, true))' 'xml.data(), false, true))'
@@ -430,7 +441,8 @@ TMPDIR=/var/tmp "$PY" -B "$HERE/test_parity.py" --library "$WORK/reference/_narw
     || { echo "embedded file transfer fixture FAILED; see $WORK/reference-embedded.log" >&2; exit 1; }
 for case in test_render_content_transfer test_uncarried_write_refusal test_idef_userdata_transfer \
         test_slot_userdata_transfer test_nested_userdata_transfer test_rdk_attribute_order \
-        test_native_tables_are_carried_exactly; do
+        test_native_tables_are_carried_exactly test_subd_serial_number_is_not_compared \
+        test_save_job_writes_a_document_rhino3dm_resaves_differently; do
     TMPDIR=/var/tmp "$PY" -B "$HERE/test_parity.py" --library "$WORK/reference/_narwhal_document_mirror.so" \
         --case "$case" > "$WORK/reference-$case.log" 2>&1 \
         || { echo "$case fixture FAILED; see $WORK/reference-$case.log" >&2; exit 1; }

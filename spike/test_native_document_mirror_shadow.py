@@ -69,15 +69,13 @@ def png(path, width=48, height=32):
                      + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
 
 
-def oversized_embedded_file(folder):
-    """A document the mirror refuses by name at build: render lights are carried now,
-    but an embedded file past the 16 MiB object limit is not."""
-    payload = os.path.join(folder, "large.bin")
-    with open(payload, "wb") as stream:
-        stream.write(os.urandom(17 << 20))
+def unmirrorable_document(folder):
+    """A document the mirror refuses by name at build: past its object row limit. (Large
+    embedded files and objects are carried now; MEASURED in owner documents: a 41 MB image,
+    a 375 MB mesh.)"""
     f = r3.File3dm()
-    f.EmbeddedFiles.Add(r3.EmbeddedFile.Read(payload))
-    os.unlink(payload)
+    for i in range(100_001):
+        f.Objects.AddPoint(float(i), 0.0, 0.0)
     return f
 
 
@@ -339,11 +337,11 @@ class Shadow(Base):
         self.assertEqual(outcomes, ["superseded", "timed_out", "timed_out"])
 
     def test_refusal_and_missing_library_are_recorded_not_raised(self):
-        f = oversized_embedded_file(self.dir)       # past the mirror's 16 MiB object limit
+        f = unmirrorable_document(self.dir)         # past the mirror's object row limit
         self.assertTrue(f.Write(self.path("large.3dm"), 8))
         ndm.shadow_capture(self.path("large.3dm"), 8)
         self.assertEqual([(r[3], r[4], r[12]) for r in self.ledger()],
-                         [("refused", "build", "RuntimeError: mirror cannot serialize an embedded file")])
+                         [("refused", "build", "RuntimeError: mirror row limit")])
         model = self.model(exact=False)
         with mock.patch.dict(os.environ, {ndm.ENV: self.path("missing.so")}):
             self.assertTrue(model.save(self.path("doc.3dm")))
@@ -528,7 +526,7 @@ class NativeWriter(Base):
     def test_an_uncarried_record_type_is_refused_by_name(self):
         folder = self.path("staged")
         os.mkdir(folder)
-        f = oversized_embedded_file(folder)
+        f = unmirrorable_document(folder)
         self.assertTrue(f.Write(os.path.join(folder, "document.3dm"), 8))
         before = sha(os.path.join(folder, "document.3dm"))
         staged = mock.Mock(root=Path(folder), notes=[])
@@ -536,7 +534,7 @@ class NativeWriter(Base):
         self.assertEqual(sha(os.path.join(folder, "document.3dm")), before, "rhino3dm's file is kept")
         self.assertEqual(len(staged.notes), 1, staged.notes)
         [note] = staged.notes
-        self.assertIn("refused at build: RuntimeError: mirror cannot serialize an embedded file", note)
+        self.assertIn("refused at build: RuntimeError: mirror row limit", note)
         self.assertEqual(os.listdir(folder), ["document.3dm"], "no native file left in the save")
 
     def test_writer_setting_reverts_with_one_preference(self):

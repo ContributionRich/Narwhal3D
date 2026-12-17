@@ -1337,6 +1337,23 @@ extern "C" __attribute__((visibility("default"))) int nwm_test_nested_goo_files(
       catch (...) { return -2; }
 }
 
+// ------------------------------------------------ SubD runtime serial number
+// A version-8 file holding one SubD box. MEASURED: a SubD archive holds the runtime
+// GeometryContentSerialNumber, so every read of this file records different SubD bytes
+// unless the comparison leaves that counter out.
+extern "C" __attribute__((visibility("default"))) int nwm_test_subd_write(const char* path, int height) {
+    ON::Begin();
+    ONX_Model model;
+    const ON_3dPoint corners[8] = {ON_3dPoint(0, 0, 0), ON_3dPoint(4, 0, 0), ON_3dPoint(4, 3, 0), ON_3dPoint(0, 3, 0),
+                                   ON_3dPoint(0, 0, height), ON_3dPoint(4, 0, height), ON_3dPoint(4, 3, height), ON_3dPoint(0, 3, height)};
+    ON_SubD* subd = ON_SubD::CreateSubDBox(corners, ON_SubDEdgeTag::Smooth, 2, 2, 1, nullptr);
+    if (!subd) return __LINE__;
+    ON_3dmObjectAttributes* attributes = new ON_3dmObjectAttributes();
+    attributes->m_uuid = ON_UuidFromString("50000000-0000-0000-0000-000000000001");   // only the shape differs
+    if (model.AddManagedModelGeometryComponent(subd, attributes).IsEmpty()) return __LINE__;
+    return model.Write(path, 8) ? 0 : __LINE__;
+}
+
 // ------------------------------------------------ RDK document XML attribute order
 // A version-8 file whose RDK document XML holds a node with three attributes outside the
 // content sections (which every writer regenerates from the components). MEASURED: one read

@@ -58,6 +58,36 @@ def _fault(stage, native):
             raise RuntimeError("fault injection could not rewrite the native file")
 
 
+def _changed(a, b) -> set:
+    """Record keys (kind, id) whose digest differs between two digest lists, or that only
+    one of them holds."""
+    da = {(kind, rid): digest for kind, rid, digest in a}
+    db = {(kind, rid): digest for kind, rid, digest in b}
+    return {key for key in da.keys() | db.keys() if da.get(key) != db.get(key)}
+
+
+def _resave_explains(module, source, mirror, saved_digests, native_digests, scratch):
+    """True when every record in which the native file differs from the save is one that
+    rhino3dm's OWN read+save of the same document also changes, and the native writer
+    reproduces rhino3dm's own save of what it read exactly. MEASURED (owner corpus,
+    2026-12-15): a rhino3dm read+save is not a fixed point -- reopening a save and saving it
+    again, in the app's own runtime too, reverses the attribute order of the RDK document and
+    render content XML (a read prepends each attribute) and rewrites cached mesh bytes of
+    geometry authored elsewhere -- so a native write of the re-read document cannot equal the
+    save before it in those records. Both comparison files are written in the scratch folder,
+    so file references (relative to the archive's folder) are compared like for like."""
+    reference, compare = scratch / "reference.3dm", scratch / "native-compare.3dm"
+    if not reference.exists():
+        if not source.Write(str(reference), 8):
+            raise RuntimeError("rhino3dm could not save the document it read")
+        module.write(mirror, str(compare), str(reference))
+        own = module.records(module.read(str(reference)))
+        if module.records(module.read(str(compare))) != own:
+            return False
+    own_digests = module.digests(module.read(str(reference)))
+    return _changed(native_digests, saved_digests) <= _changed(own_digests, saved_digests)
+
+
 def run(scratch: Path, mode: str) -> dict:
     report = {"mode": mode, "outcome": None, "stage": "load"}
 
@@ -94,7 +124,9 @@ def run(scratch: Path, mode: str) -> dict:
         saved_records = module.records(module.read(str(written)))
         (scratch / "native.nwmrc").write_bytes(native_records)     # the app's Rust ledger
         (scratch / "rhino3dm.nwmrc").write_bytes(saved_records)    # names what differs
-        if native_records != saved_records:
+        if native_records != saved_records and not _resave_explains(
+                module, source, mirror, module.digests(module.read(str(written))),
+                module.digests(module.read(str(native))), scratch):
             report.update(outcome="mismatch", reason="native and rhino3dm record streams differ")
             return report
         if mode == "shadow":
@@ -104,7 +136,8 @@ def run(scratch: Path, mode: str) -> dict:
         back = r3.File3dm.Read(str(native))
         if back is None:
             raise RuntimeError("rhino3dm could not read the native file")
-        if module.digests(back) != module.digests(source):
+        if module.digests(back) != module.digests(source) and not _resave_explains(
+                module, source, mirror, module.digests(source), module.digests(back), scratch):
             report.update(outcome="refused",
                           reason="rhino3dm reads the native file differently from its own save")
             return report
