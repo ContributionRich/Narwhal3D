@@ -1770,6 +1770,21 @@ mod tests {
         interior: Vec<(f64, i32)>,
     }
 
+    /// Profiles are built on the wire list; a `degree` operand is a shape on the stack.
+    fn push_curve_shape(replay: &Replay, json: &str, name: &str) {
+        extern "C" {
+            fn narwhal_occt_adapter_replay_pack(
+                context: *mut c_void,
+                count: usize,
+                source: u32,
+            ) -> i32;
+        }
+        let profile: Value = serde_json::from_str(json).unwrap();
+        crate::recipe_profiles::push_curve(replay, &profile).expect(name);
+        let status = unsafe { narwhal_occt_adapter_replay_pack(replay.0, 1, 1) };
+        assert_eq!(status, ADAPTER_OK, "{name}: pack");
+    }
+
     fn inspect_edge(replay: &Replay) -> Edge {
         extern "C" {
             fn narwhal_occt_adapter_replay_inspect_edge_fixture(
@@ -1839,9 +1854,8 @@ mod tests {
             ("rational", rational, None, 2),
             ("trimmed rational", rational, Some((8.5, 16.25)), 2),
         ] {
-            let profile: Value = serde_json::from_str(profile).unwrap();
             let replay = Replay::new(false).unwrap();
-            crate::recipe_profiles::push_curve(&replay, &profile).expect(name);
+            push_curve_shape(&replay, profile, name);
             if let Some((first, last)) = trim {
                 let status =
                     unsafe { narwhal_occt_adapter_replay_trim_edge_fixture(replay.0, first, last) };
@@ -1889,8 +1903,7 @@ mod tests {
     fn degree_raise_keeps_an_analytic_arc_on_its_circle() {
         let arc = r#"{"ctype":"arc","center":[1,2,3],"normal":[0,0,1],"xaxis":[1,0,0],"radius":4.0,"start":0.25,"end":2.5}"#;
         let replay = Replay::new(false).unwrap();
-        let profile: Value = serde_json::from_str(arc).unwrap();
-        crate::recipe_profiles::push_curve(&replay, &profile).expect("arc");
+        push_curve_shape(&replay, arc, "arc");
         let before = inspect_edge(&replay);
         let status = unsafe { narwhal_occt_adapter_replay_increase_degree(replay.0, 5) };
         assert_eq!(status, ADAPTER_OK);
