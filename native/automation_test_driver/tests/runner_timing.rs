@@ -366,7 +366,7 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and g34-pytest: - six AI policy suites, now automation_core contracts.
 // and issue #335: UI-core gate in source_tools ui-gate (on main's ui_core_probe); no suite added.
 const REVIEWED_DISPATCH_SHA: &str =
-    "7aa307cce49b2705d46334e055758a78c255d0bc7c4978c4e97bcc8d27133397";
+    "bcad2f36ec4f38d84e6e516e26b32afa055acf08b46a660dea42ae5040300d97";
 // g32-rect: + Rectangle (#415/#320) Blender host suite with EdgeMidpoint/AroundCurve native.
 // g32-prupd: + native Line UI-state suite (#620/#219).
 // g32-perf: + save-after-open reuse, save preview framing, drag redraw scope suites,
@@ -774,6 +774,7 @@ fi
 "#,
     // PR #555 follow-up: actual-document Fillet/Chamfer ExtendArcsBy=Line Blender suite.
     r#"    spike/test_fillet_extend_arcs_host.py
+    spike/test_fillet_handle_input.py
 "#,
     r#"    spike/test_surface_mass.py
 "#,
