@@ -540,26 +540,11 @@ pub fn probe_native_library_abi(
     Ok(actual)
 }
 
-/// The document-core artifact directory, admitted by its own verifier.
-pub fn verify_document_core(artifacts: &Path, host: &dyn Host) -> R<Value> {
-    let verifier = pure_gate::project_root().join("scripts/verify_document_core.py");
-    run_checked(
-        host,
-        &[
-            "python3".into(),
-            "-I".into(),
-            "-B".into(),
-            verifier.to_string_lossy().into_owned(),
-            artifacts.to_string_lossy().into_owned(),
-        ],
-        None,
-        None,
-        300,
-    )?;
-    Ok(Value::Object(read_json_object(
-        &artifacts.join("document-core-manifest.json"),
-        "document-core manifest",
-    )?))
+/// The document-core artifact directory, admitted by its own verifier
+/// (`document_core_artifacts`, the Rust port of the retired verify_document_core.py).
+pub fn verify_document_core(artifacts: &Path, _host: &dyn Host) -> R<Value> {
+    let crate_root = crate::document_core_artifacts::crate_dir(&pure_gate::project_root());
+    crate::document_core_artifacts::verify_directory(artifacts, &crate_root)
 }
 
 pub fn validate_native_components(

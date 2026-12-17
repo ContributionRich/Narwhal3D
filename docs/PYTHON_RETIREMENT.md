@@ -10,7 +10,8 @@ from shipped replacement to deletion, and the check that keeps the process hones
 
 Every Python implementation that has a shipped native replacement is recorded in
 [`native/source_tools/src/python_retirement.json`](../native/source_tools/src/python_retirement.json).
-One entry per retirement slice:
+One entry per retirement slice, including build tooling and tests under `scripts/`
+and `spike/` (not just production modules under `narwhal3d/`):
 
 | field | meaning |
 |---|---|

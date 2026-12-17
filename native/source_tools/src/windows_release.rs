@@ -1376,61 +1376,12 @@ pub fn metadata_version(site: &Path, distribution: &str) -> Option<String> {
     None
 }
 
-/// `verify_document_core.source_aggregate`: path NUL sha256 LF over the crate.
+/// `verify_document_core.source_aggregate`: path NUL sha256 LF over the crate. One
+/// implementation, owned by `document_core_artifacts` (the Rust verifier, #342).
 pub fn document_core_source_aggregate(source_root: &Path) -> R<String> {
-    let crate_ = source_root.join("native/document_core");
-    if !crate_.is_dir() || crate_.is_symlink() {
-        return Err(format!(
-            "missing or unsafe document-core crate: {}",
-            crate_.display()
-        ));
-    }
-    fn visit(base: &Path, dir: &Path, top: bool, out: &mut Vec<String>) -> R<()> {
-        for entry in fs::read_dir(dir).map_err(|e| e.to_string())? {
-            let entry = entry.map_err(|e| e.to_string())?;
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if top && (name == ".git" || name == "target") {
-                continue;
-            }
-            let path = entry.path();
-            let relative = path
-                .strip_prefix(base)
-                .unwrap()
-                .to_string_lossy()
-                .replace('\\', "/");
-            let kind = entry.file_type().map_err(|e| e.to_string())?;
-            if kind.is_symlink() {
-                return Err(format!(
-                    "symlink is not a permitted crate source: {relative}"
-                ));
-            }
-            if kind.is_dir() {
-                visit(base, &path, false, out)?;
-            } else if kind.is_file() {
-                out.push(relative);
-            } else {
-                return Err(format!(
-                    "missing or unsafe document-core source file: {}",
-                    path.display()
-                ));
-            }
-        }
-        Ok(())
-    }
-    let mut paths = Vec::new();
-    visit(&crate_, &crate_, true, &mut paths)?;
-    if paths.is_empty() {
-        return Err("document-core source inventory is empty".into());
-    }
-    paths.sort();
-    let mut digest = Sha256::new();
-    for relative in paths {
-        digest.update(relative.as_bytes());
-        digest.update(b"\0");
-        digest.update(sha256_file(&crate_.join(&relative))?.as_bytes());
-        digest.update(b"\n");
-    }
-    Ok(format!("{:x}", digest.finalize()))
+    crate::document_core_artifacts::source_aggregate_for_crate(
+        &source_root.join("native/document_core"),
+    )
 }
 
 fn record_mismatch(record: &Value, expected: &Value) -> Option<String> {

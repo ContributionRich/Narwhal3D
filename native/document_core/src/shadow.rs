@@ -17,7 +17,7 @@
 //! the diagnostics stay in the local data directory; nothing here sends anything anywhere.
 
 use crate::sha256::{digest, hex};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
@@ -336,7 +336,7 @@ pub fn json_string(text: &str) -> String {
 type Key = (u8, String, usize);
 
 fn keyed(records: &[Record]) -> BTreeMap<Key, &Record> {
-    let mut seen: HashMap<(u8, &str), usize> = HashMap::new();
+    let mut seen: BTreeMap<(u8, &str), usize> = BTreeMap::new();
     let mut out = BTreeMap::new();
     for record in records {
         let n = seen.entry((record.kind, record.id.as_str())).or_insert(0);
