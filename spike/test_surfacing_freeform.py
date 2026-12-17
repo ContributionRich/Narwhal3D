@@ -266,10 +266,15 @@ class FreeformTests(unittest.TestCase):
         result=build()
         from OCP.BRepAlgoAPI import BRepAlgoAPI_Check
         for folded_direction in ([0,0,.2],[.13,.27,.09]):
-            with self.assertRaisesRegex(kernel.KernelError,'self-intersecting'):
-                ob.make_prism(result.shape,folded_direction)
+            with self.assertRaisesRegex(ValueError,'self-intersecting'):
+                bridge.make_extrude_srf(publish(result),1,direction=folded_direction)
         direction=[-.13,.27,.09]
-        prism=ob.make_prism(result.shape,direction)
+        geom=bridge.make_extrude_srf(publish(result),1,direction=direction)
+        prism=kernel.master_of(geom)
+        self.assertIsNone(kernel.honesty_problem(geom))
+        self.assertEqual(kernel.recipe_of(geom)['a'],result.recipe)
+        with self.assertRaisesRegex(ValueError,'^ExtrudeSrf: the extrusion distance is zero$'):
+            bridge.make_extrude_srf(publish(result),1,direction=[0,0,0])
         self.assertTrue(ob.is_valid(prism)); self.assertTrue(ob.is_airtight(prism))
         self.assertTrue(BRepAlgoAPI_Check(prism,True,True).IsValid())
         self.assertGreater(ob.volume(prism),0.)

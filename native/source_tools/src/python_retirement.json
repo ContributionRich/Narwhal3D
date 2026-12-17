@@ -6880,6 +6880,36 @@
       },
       "issue": 0,
       "note": "Unused adapter removed; the native export stays."
+    },
+    {
+      "id": "kernel-prism-wrapper",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "make_prism"
+      ],
+      "bytes": 1462,
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/recipe_profiles.rs prism recipe dispatch (already native before wrapper retirement)",
+      "status": "retired",
+      "reachable": "none: bridge.make_extrude_srf calls existing from_recipe directly, using the same transient native_master snapshot while retaining the durable operand recipe",
+      "evidence": {
+        "tests": [
+          "spike/test_surfacing_freeform.py",
+          "spike/test_surfacing_parallel.py",
+          "spike/test_surfacing_step_roundtrip.py",
+          "spike/test_brep_picker_source_cache.py",
+          "spike/test_pick_candidates.py",
+          "spike/test_extrusion_creases.py",
+          "native/geometry_core/src/recipe.rs",
+          "native/geometry_core/src/recipe_profiles.rs"
+        ],
+        "mutants": [
+          "bridge.make_extrude_srf native replay replaced with the input shape: test_nested_operations_and_step assertion RED (missing self-intersection refusal), restored GREEN",
+          "bridge.make_extrude_srf live recipe forced to both=False: actual Blender producer BothSides volume assertion RED, restored GREEN"
+        ]
+      },
+      "issue": 496,
+      "note": "Only a redundant 25-line transport wrapper retired; no new geometry algorithm, speedup, C++ change or completion of all issue acceptance criteria claimed. Existing Rust prism tests cover planar fast-path/full-check selection, self-intersection and invalid hole loops. Existing host/SDK coverage retained; only tests calling the deleted wrapper or wrapping that symbol were rewired. Cache suite unchanged because it already counts from_recipe."
     }
   ]
 }
