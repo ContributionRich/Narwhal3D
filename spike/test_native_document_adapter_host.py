@@ -819,6 +819,148 @@ try:
          undo="Rotate", python=True)
     ctx.select_by_names([])
 
+    # ------------------------------------------------ Move Normal (#224): the surface bridge
+    # The host resolves the picked surface and the point on it, and gives the native session
+    # the foot point and unit normal. Every expected vector below is written out by hand.
+    def corners(name):
+        box = obj(name).Geometry.GetBoundingBox()
+        return [(p.X, p.Y, p.Z) for p in (box.Min, box.Max)]
+
+    def exact_corners(name):
+        """The kernel shape's own box (the master, or the recipe rebuilt); None without one."""
+        from narwhal3d.kernel import occt_backend
+        shape = bridge._occt_operand(obj(name).Geometry)
+        return None if shape is None else [tuple(p) for p in occt_backend.tight_bbox(shape)]
+
+    def near(got, start, vector):
+        return all(abs(g - (s + v)) < 1e-6 for a, b in zip(got, start) for g, s, v in zip(a, b, vector))
+
+    def move_normal(label, source, surface, lines, vector):
+        """One successful Move Normal: document, kernel shape, display, one Undo, Redo, reload."""
+        ctx.select_by_names([source])
+        still, start, exact = (0.0, 0.0, 0.0), corners(source), exact_corners(source)
+        fixed, shown, info = corners(surface), display_offset(source), ctx.undo._info()
+        applied = monitored.applied
+
+        def at(offset, when):
+            check(near(corners(source), start, offset), f"{label}: {when}", (start, corners(source), offset))
+            if exact is not None:
+                check(near(exact_corners(source), exact, offset), f"{label}: {when}, kernel shape too",
+                      (exact, exact_corners(source), offset))
+        got = run("Move", "Normal", surface, *lines)
+        check(st.active_command is None and got == "Moved 1 object(s)", f"{label}: reported", got)
+        check(monitored.applied == applied + 1, f"{label}: the effect went to the native adapter once",
+              monitored.applied - applied)
+        at(vector, "moved along the surface normal")
+        check(near([display_offset(source)], [shown], vector), f"{label}: the display followed",
+              (shown, display_offset(source)))
+        check(near(corners(surface), fixed, still), f"{label}: the picked surface did not move")
+        check(ctx.undo._info()["undo_count"] == info["undo_count"] + 1 and ctx.undo.undo_names()[0] == "Move",
+              f"{label}: exactly one Undo record", (info, ctx.undo._info()))
+        run("Undo")
+        at(still, "Undo restores it")
+        run("Redo")
+        at(vector, "Redo reapplies it")
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "normal.3dm")
+            check(model.save(path), f"{label}: saved")
+            loaded = NarwhalModel.load(path)
+            geom = next(o.Geometry for o in loaded.file.Objects if o.Attributes.Name == source)
+            box = geom.GetBoundingBox()
+            check(near([(p.X, p.Y, p.Z) for p in (box.Min, box.Max)], start, vector),
+                  f"{label}: survives save and reload")
+            if exact is not None:
+                from narwhal3d.kernel import occt_backend
+                shape = bridge._occt_operand(geom)
+                check(shape is not None and near(occt_backend.tight_bbox(shape), exact, vector),
+                      f"{label}: the reloaded kernel shape moved too")
+        run("Undo")
+
+    def drilled(x, y):
+        """A 10 x 10 x 2 block with a through hole of radius 1 at its centre, with its master."""
+        return bridge.boolean_brep(
+            bridge.make_box((x, y, 0), (x + 10, y + 10, 0), 2.0),
+            bridge.make_cylinder((x + 5, y + 5, -1), 1.0, 4.0), "DIFFERENCE")
+
+    # A plane through (20,0,0) whose unit normal is exactly (0.6, 0, 0.8), with no master.
+    tilted = r3.Brep.CreateFromSurface(r3.PlaneSurface(
+        r3.Plane(r3.Point3d(20, 0, 0), r3.Vector3d(0.8, 0, -0.6), r3.Vector3d(0, 1, 0)),
+        r3.Interval(0, 10), r3.Interval(0, 10)).ToNurbsSurface())
+    _, marker_point = real_add_geometry(r3.Point(r3.Point3d(1, 2, 3)), "NormalPoint")
+    _, slope = real_add_geometry(tilted, "NormalSlope")
+    _, plate = real_add_geometry(drilled(40, 0), "NormalPlate")
+    _, solid = real_add_geometry(drilled(60, 0), "NormalSolid")
+    ring_curves = [bridge.make_circle((85, 5, 2), 4.0), bridge.make_circle((85, 5, 2), 1.0)]
+    _, ring = real_add_geometry(bridge.make_planar_srf(ring_curves)[0], "NormalRing")
+    _, wire = real_add_geometry(r3.LineCurve(r3.Point3d(0, 0, 0), r3.Point3d(1, 0, 0)), "NormalWire")
+    from narwhal3d import kernel
+    check(kernel.master_of(obj(solid).Geometry) is not None and kernel.master_of(obj(plate).Geometry) is not None
+          and kernel.master_of(obj(slope).Geometry) is None and not kernel.recipe_of(obj(slope).Geometry),
+          "Move Normal fixtures: two master-bearing solids and one plain surface")
+
+    with forbid(commands.MoveCmd, "Move"):
+        for source in (marker_point, solid):
+            # The picked-points row clicks 2 off the slope; the foot there is (20.8, 1, -0.6).
+            move_normal(f"Move Normal, {source}, typed distance", source, slope,
+                        ["w20.8,1,-0.6", "5"], (3.0, 0.0, 4.0))
+            move_normal(f"Move Normal, {source}, negative distance", source, slope,
+                        ["w20.8,1,-0.6", "-5"], (-3.0, 0.0, -4.0))
+            move_normal(f"Move Normal, {source}, picked points", source, slope,
+                        ["w22,1,1", "w21.8,3,2.4"], (1.8, 0.0, 2.4))
+            move_normal(f"Move Normal, {source}, top of a trimmed solid", source, plate,
+                        ["w42,5,2", "3"], (0.0, 0.0, 3.0))
+            move_normal(f"Move Normal, {source}, side of a trimmed solid", source, plate,
+                        ["w40,5,1", "3"], (-3.0, 0.0, 0.0))
+
+        ctx.select_by_names([marker_point])
+        unchanged("Move Normal in the hole", "Move", lambda: run("Move", "Normal", plate, "w45,5,2"),
+                  f"Move: the picked point is not on {plate}")
+        unchanged("Move Normal on a curve", "Move", lambda: run("Move", "Normal", wire),
+                  "Move: Normal from a curve is not implemented yet")
+        unchanged("Move Normal, then Esc", "Move",
+                  lambda: [run("Move", "Normal", slope, "w20.8,1,-0.6"), st.cancel()], "Move cancelled")
+        # 0.1 inside the ring's hole: off the ring at the default tolerance, on it at 0.2.
+        # One flat face, so the nearest face is never ambiguous; its side is not pinned here.
+        tolerance, start = model.absolute_tolerance(), corners(marker_point)
+        check(tolerance < 0.1, "the document tolerance is below the 0.1 gap", tolerance)
+        unchanged("Move Normal just off the edge", "Move", lambda: run("Move", "Normal", ring, "w85,5.9,2"),
+                  f"Move: the picked point is not on {ring}")
+        model.set_absolute_tolerance(0.2)
+        try:
+            got = run("Move", "Normal", ring, "w85,5.9,2", "3")
+            check(got == "Moved 1 object(s)" and (near(corners(marker_point), start, (0.0, 0.0, 3.0))
+                                                  or near(corners(marker_point), start, (0.0, 0.0, -3.0))),
+                  "Move Normal within a 0.2 document tolerance", (got, start, corners(marker_point)))
+            run("Undo")
+        finally:
+            model.set_absolute_tolerance(tolerance)
+        check(near(corners(marker_point), start, (0.0, 0.0, 0.0)), "the tolerance row was undone")
+
+        # A display failure after the geometry changed rolls everything back.
+        def failing_once(real):
+            pending = [True]
+
+            def call(*args, **kwargs):
+                if pending:
+                    pending.clear()
+                    raise RuntimeError("display failed")
+                return real(*args, **kwargs)
+            return call
+        for source in (marker_point, solid):
+            ctx.select_by_names([source])
+            start, exact, info = corners(source), exact_corners(source), ctx.undo._info()
+            with patched(bridge, "set_matrix_world", failing_once(bridge.set_matrix_world)):
+                got = run("Move", "Normal", slope, "w20.8,1,-0.6", "5")
+            now = ctx.undo._info()
+            check(got == "Error: RuntimeError('display failed')", f"Move Normal rollback, {source}: reported", got)
+            check(near(corners(source), start, (0, 0, 0))
+                  and (exact is None or near(exact_corners(source), exact, (0, 0, 0))),
+                  f"Move Normal rollback, {source}: geometry and kernel shape restored",
+                  (start, corners(source), exact, exact_corners(source)))
+            check((now["undo_count"], now["open_record"]) == (info["undo_count"], info["open_record"]),
+                  f"Move Normal rollback, {source}: no Undo record", (info, now))
+        ctx.select_by_names([])
+
     del ctx.add_geometry
     native_command.Session.resolve = counted_resolve
     native_document_adapter.load = real_load

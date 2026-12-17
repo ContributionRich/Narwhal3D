@@ -3380,7 +3380,7 @@
       "symbols": [
         "MoveCmd.feed"
       ],
-      "bytes": 2961,
+      "bytes": 3059,
       "native_adapter": null,
       "native_replacement": "native/command_core/src/engine.rs Move Normal session (Session::replace_steps_from replaces the FROM/TO tail; signed distance along the surface normal) via narwhal3d/native_command.py",
       "status": "twin",

@@ -11235,7 +11235,8 @@ class MoveCmd(_NativeEffectCommand, _FromToTransformCmd):
                 pt = None
             if pt is not None:
                 origin, unit_normal, _axis_end, err = _surface_normal_at_point(
-                    self._normal_surface, pt, self._normal_surface_name
+                    self._normal_surface, pt, self._normal_surface_name,
+                    tol=_document_tolerance(ctx),
                 )
                 if err is not None:
                     self._native.close()
@@ -11277,7 +11278,8 @@ class MoveCmd(_NativeEffectCommand, _FromToTransformCmd):
             if not _surface_faces(geom):
                 self._native.close()
                 self._native = None
-                return f"Move: {_surface_refusal_reason(geom, surface_name)}", True
+                return (f"Move: {_surface_refusal_reason(geom, surface_name, command_name='Move')}",
+                        True)
             self._normal_surface_name = surface_name
             self._normal_surface = geom
         return result
