@@ -6881,5 +6881,213 @@
       "issue": 0,
       "note": "Unused adapter removed; the native export stays."
     }
+  ],
+  "tooling_entries": [
+    {
+      "id": "observer-tooling-qualify",
+      "python_file": "native/document_observer/qualify.py",
+      "symbols": [
+        "digest",
+        "execute",
+        "platform_tag",
+        "_memory_prefix",
+        "bounded",
+        "linux_compile_command",
+        "windows_compile_command",
+        "link_inputs",
+        "main"
+      ],
+      "bytes": 23638,
+      "original_sha256": "f69cc9eff4a55a00479cd5e19c7ffcd368aad6819a6652b8c2f96fccf7fada8c",
+      "original_git_ref": "227f3a08211cd7d24b98975e196c7a00b30482b4",
+      "native_adapter": null,
+      "native_replacement": "native/document_observer/tests/src/lib.rs",
+      "status": "retired",
+      "reachable": "none: deleted tooling replaced by Rust observer-gate, observer-qualify, observer-qualify-lifetime and tooling contracts; actual SDK/host tests retained",
+      "evidence": {
+        "tests": [
+          "native/document_observer/tests/tests/gate_contracts.rs",
+          "native/document_observer/tests/tests/package_contracts.rs",
+          "native/document_observer/tests/tests/qualify_contracts.rs",
+          "spike/test_document_registry_observer.py"
+        ],
+        "mutants": [
+          "Production observer-gate --stage-dev --mutations: 19 assertion-RED observer mutants, restored control GREEN (private G35/603 qualification receipt; not full-gate qualification)."
+        ]
+      },
+      "issue": 338
+    },
+    {
+      "id": "observer-tooling-qualify-lifetime",
+      "python_file": "native/document_observer/qualify_lifetime.py",
+      "symbols": [
+        "sha",
+        "main"
+      ],
+      "bytes": 13329,
+      "original_sha256": "87394d3800fa44261fdafcda1be59590ae41b04b45981fb6c605fde18a97ec6d",
+      "original_git_ref": "227f3a08211cd7d24b98975e196c7a00b30482b4",
+      "native_adapter": null,
+      "native_replacement": "native/document_observer/tests/src/lib.rs",
+      "status": "retired",
+      "reachable": "none: deleted tooling replaced by Rust observer-gate, observer-qualify, observer-qualify-lifetime and tooling contracts; actual SDK/host tests retained",
+      "evidence": {
+        "tests": [
+          "native/document_observer/tests/tests/gate_contracts.rs",
+          "native/document_observer/tests/tests/package_contracts.rs",
+          "native/document_observer/tests/tests/qualify_contracts.rs",
+          "spike/test_document_registry_observer.py"
+        ],
+        "mutants": [
+          "Production observer-gate --stage-dev --mutations: 19 assertion-RED observer mutants, restored control GREEN (private G35/603 qualification receipt; not full-gate qualification)."
+        ]
+      },
+      "issue": 338
+    },
+    {
+      "id": "observer-tooling-check-document-observer",
+      "python_file": "scripts/check_document_observer.py",
+      "symbols": [
+        "_tls_context",
+        "sha",
+        "verify_sources",
+        "run",
+        "default_python_include",
+        "main"
+      ],
+      "bytes": 9507,
+      "original_sha256": "483467a3b17b6839b9934b06e4807a8dbd9339d9838ae9f30e6217e01c0d54fb",
+      "original_git_ref": "227f3a08211cd7d24b98975e196c7a00b30482b4",
+      "native_adapter": null,
+      "native_replacement": "native/document_observer/tests/src/lib.rs",
+      "status": "retired",
+      "reachable": "none: deleted tooling replaced by Rust observer-gate, observer-qualify, observer-qualify-lifetime and tooling contracts; actual SDK/host tests retained",
+      "evidence": {
+        "tests": [
+          "native/document_observer/tests/tests/gate_contracts.rs",
+          "native/document_observer/tests/tests/package_contracts.rs",
+          "native/document_observer/tests/tests/qualify_contracts.rs",
+          "spike/test_document_registry_observer.py"
+        ],
+        "mutants": [
+          "Production observer-gate --stage-dev --mutations: 19 assertion-RED observer mutants, restored control GREEN (private G35/603 qualification receipt; not full-gate qualification)."
+        ]
+      },
+      "issue": 338
+    },
+    {
+      "id": "observer-tooling-stage-document-observer",
+      "python_file": "scripts/stage_document_observer.py",
+      "symbols": [
+        "selected_host",
+        "digest",
+        "validate_lifetime",
+        "validate",
+        "stage"
+      ],
+      "bytes": 8405,
+      "original_sha256": "81f3d4a7ed4e76c121aa77e722b06b9f2b631e41e6256ece540f5c112c33e312",
+      "original_git_ref": "227f3a08211cd7d24b98975e196c7a00b30482b4",
+      "native_adapter": null,
+      "native_replacement": "native/document_observer/tests/src/lib.rs",
+      "status": "retired",
+      "reachable": "none: deleted tooling replaced by Rust observer-gate, observer-qualify, observer-qualify-lifetime and tooling contracts; actual SDK/host tests retained",
+      "evidence": {
+        "tests": [
+          "native/document_observer/tests/tests/gate_contracts.rs",
+          "native/document_observer/tests/tests/package_contracts.rs",
+          "native/document_observer/tests/tests/qualify_contracts.rs",
+          "spike/test_document_registry_observer.py"
+        ],
+        "mutants": [
+          "Production observer-gate --stage-dev --mutations: 19 assertion-RED observer mutants, restored control GREEN (private G35/603 qualification receipt; not full-gate qualification)."
+        ]
+      },
+      "issue": 338
+    },
+    {
+      "id": "observer-tooling-test-document-observer-gate",
+      "python_file": "spike/test_document_observer_gate.py",
+      "symbols": [
+        "GateTests",
+        "TlsContextTests"
+      ],
+      "bytes": 6947,
+      "original_sha256": "7fc9ddf44673bafebfe3893162007ce0bc7111c5ed2ad80d51cabdc7557a9ec5",
+      "original_git_ref": "227f3a08211cd7d24b98975e196c7a00b30482b4",
+      "native_adapter": null,
+      "native_replacement": "native/document_observer/tests/src/lib.rs",
+      "status": "retired",
+      "reachable": "none: deleted tooling replaced by Rust observer-gate, observer-qualify, observer-qualify-lifetime and tooling contracts; actual SDK/host tests retained",
+      "evidence": {
+        "tests": [
+          "native/document_observer/tests/tests/gate_contracts.rs",
+          "native/document_observer/tests/tests/package_contracts.rs",
+          "native/document_observer/tests/tests/qualify_contracts.rs",
+          "spike/test_document_registry_observer.py"
+        ],
+        "mutants": [
+          "Production observer-gate --stage-dev --mutations: 19 assertion-RED observer mutants, restored control GREEN (private G35/603 qualification receipt; not full-gate qualification)."
+        ]
+      },
+      "issue": 338
+    },
+    {
+      "id": "observer-tooling-test-document-observer-package",
+      "python_file": "spike/test_document_observer_package.py",
+      "symbols": [
+        "PackageTests"
+      ],
+      "bytes": 18671,
+      "original_sha256": "ea4a751447845818853e0e54d8e857c4b5aa226f0b2d1affb7b035739b55de21",
+      "original_git_ref": "227f3a08211cd7d24b98975e196c7a00b30482b4",
+      "native_adapter": null,
+      "native_replacement": "native/document_observer/tests/src/lib.rs",
+      "status": "retired",
+      "reachable": "none: deleted tooling replaced by Rust observer-gate, observer-qualify, observer-qualify-lifetime and tooling contracts; actual SDK/host tests retained",
+      "evidence": {
+        "tests": [
+          "native/document_observer/tests/tests/gate_contracts.rs",
+          "native/document_observer/tests/tests/package_contracts.rs",
+          "native/document_observer/tests/tests/qualify_contracts.rs",
+          "spike/test_document_registry_observer.py"
+        ],
+        "mutants": [
+          "Production observer-gate --stage-dev --mutations: 19 assertion-RED observer mutants, restored control GREEN (private G35/603 qualification receipt; not full-gate qualification)."
+        ]
+      },
+      "issue": 338
+    },
+    {
+      "id": "observer-tooling-test-document-observer-qualify",
+      "python_file": "spike/test_document_observer_qualify.py",
+      "symbols": [
+        "WindowsCommandTests",
+        "LinuxCommandTests",
+        "LinkInputTests",
+        "PlatformTagTests",
+        "ArgumentTests",
+        "MutationAnchorTests"
+      ],
+      "bytes": 9326,
+      "original_sha256": "911e749d5e87588d8b6e92d6c9762a0eb7ca64e800c26094f399545fba3ef4b2",
+      "original_git_ref": "227f3a08211cd7d24b98975e196c7a00b30482b4",
+      "native_adapter": null,
+      "native_replacement": "native/document_observer/tests/src/lib.rs",
+      "status": "retired",
+      "reachable": "none: deleted tooling replaced by Rust observer-gate, observer-qualify, observer-qualify-lifetime and tooling contracts; actual SDK/host tests retained",
+      "evidence": {
+        "tests": [
+          "native/document_observer/tests/tests/gate_contracts.rs",
+          "native/document_observer/tests/tests/package_contracts.rs",
+          "native/document_observer/tests/tests/qualify_contracts.rs",
+          "spike/test_document_registry_observer.py"
+        ],
+        "mutants": [
+          "Production observer-gate --stage-dev --mutations: 19 assertion-RED observer mutants, restored control GREEN (private G35/603 qualification receipt; not full-gate qualification)."
+        ]
+      },
+      "issue": 338
+    }
   ]
 }
