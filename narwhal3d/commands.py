@@ -17813,14 +17813,21 @@ class ChangeDegreeCmd(Command):
                         if base_recipe is None:
                             base_recipe = occt_backend.native_master_recipe(master)
                         new_recipe = {"kind": "degree", "a": base_recipe, "degree": target}
-                    if changed == 0:
-                        ctx.note_change(self.name)   # capture "before" before the 1st change
-                    if not geom.IncreaseDegree(target):
+                    candidate = geom.Duplicate()
+                    if not candidate.IncreaseDegree(target):
                         lines.append(f"{name}: could not raise degree from {current} to {target}")
                         continue
+                    oid = ctx.model.object_id_by_name(name)
+                    if oid is None:
+                        lines.append(f"{name}: no object by that name")
+                        continue
+                    if changed == 0:
+                        ctx.note_change(self.name)   # capture before publishing the prepared curve
                     if raised_master is not None:
-                        kernel.register_master(geom, raised_master)
-                        kernel.record_recipe(geom, new_recipe)
+                        kernel.register_master(candidate, raised_master)
+                        kernel.record_recipe(candidate, new_recipe)
+                    ctx.model.replace_geometry(oid, candidate)
+                    replaced.append((oid, name))
                     lines.append(f"{name}: degree raised {current} -> {target}")
                     changed += 1
         if replaced:

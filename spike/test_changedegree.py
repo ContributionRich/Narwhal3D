@@ -178,7 +178,8 @@ class DocCtx:
     """Minimal command context with real `r3.File3dm` storage and Undo/Redo snapshots."""
 
     def __init__(self, named, selected=()):
-        self.file = r3.File3dm()
+        self.model = model.NarwhalModel()
+        self.file = self.model.file
         self._selected = [StubObj(nm) for nm in selected]
         self.changes = []
         self._undo_stack = []
@@ -193,6 +194,7 @@ class DocCtx:
 
     def _restore(self, blob):
         self.file = r3.File3dm.Decode(blob)
+        self.model.file = self.file
 
     def geom_by_name(self, name):
         for o in self.file.Objects:

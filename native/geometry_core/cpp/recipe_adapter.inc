@@ -265,6 +265,7 @@ std::int32_t replay_raise_shape_degree(const TopoDS_Shape& shape, const int targ
     }
     case TopAbs_WIRE: {
       BRepBuilderAPI_MakeWire wire_maker;
+      std::size_t expected_edges = 0;
       for (TopoDS_Iterator it(shape, false, true); it.More(); it.Next()) {
         if (it.Value().ShapeType() != TopAbs_EDGE) {
           return kPolicyRefused;
@@ -274,12 +275,20 @@ std::int32_t replay_raise_shape_degree(const TopoDS_Shape& shape, const int targ
             replay_raise_edge_degree(TopoDS::Edge(it.Value()), target, rebuilt);
         if (status != kOk) return status;
         ++edges_raised;
+        ++expected_edges;
         wire_maker.Add(rebuilt);
+        // A later successful Add clears a previous disconnected-edge error.
+        if (!wire_maker.IsDone() || wire_maker.Error() != BRepBuilderAPI_WireDone) {
+          return kKernelFailure;
+        }
       }
       if (!wire_maker.IsDone()) {
         return kKernelFailure;
       }
       TopoDS_Wire rebuilt = wire_maker.Wire();
+      std::size_t actual_edges = 0;
+      for (TopoDS_Iterator it(rebuilt); it.More(); it.Next()) ++actual_edges;
+      if (actual_edges != expected_edges) return kKernelFailure;
       if (shape.Orientation() == TopAbs_REVERSED) {
         rebuilt = TopoDS::Wire(rebuilt.Reversed());
       }
@@ -761,6 +770,37 @@ extern "C" std::int32_t narwhal_occt_adapter_replay_increase_degree(
       return kPolicyRefused;
     }
     replay.stack.back() = out;
+    return kOk;
+  });
+}
+
+// Test-only topology setup: promote a profile or create a valid wire stored out of order.
+extern "C" std::int32_t narwhal_occt_adapter_replay_degree_wire_fixture(
+    void* const context, const std::uint32_t kind, std::size_t* const count) noexcept {
+  return replay_guard(context, [&](RecipeReplay& replay) {
+    if (kind == 0) {
+      if (replay.wires.empty()) return kInvalidArgument;
+      replay.stack.push_back(replay.wires.back());
+      replay.wires.pop_back();
+    } else if (kind == 1) {
+      BRep_Builder builder;
+      TopoDS_Wire wire;
+      builder.MakeWire(wire);
+      BRepBuilderAPI_MakeWire ordered;
+      for (int i : {0, 1, 2}) {
+        ordered.Add(BRepBuilderAPI_MakeEdge(gp_Pnt(i, 0, 0), gp_Pnt(i + 1, 0, 0)).Edge());
+      }
+      std::vector<TopoDS_Shape> edges;
+      for (TopoDS_Iterator it(ordered.Wire()); it.More(); it.Next()) edges.push_back(it.Value());
+      for (int i : {0, 2, 1}) builder.Add(wire, edges[i]);
+      if (!BRepCheck_Analyzer(wire).IsValid()) return kKernelFailure;
+      replay.stack.push_back(wire);
+    }
+    if (replay.stack.empty()) return kInvalidArgument;
+    if (count != nullptr) {
+      *count = 0;
+      for (TopExp_Explorer it(replay.stack.back(), TopAbs_EDGE); it.More(); it.Next()) ++*count;
+    }
     return kOk;
   });
 }

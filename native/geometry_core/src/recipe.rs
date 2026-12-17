@@ -1829,6 +1829,23 @@ mod tests {
         }
     }
 
+    extern "C" {
+        fn narwhal_occt_adapter_replay_degree_wire_fixture(
+            context: *mut c_void, kind: u32, count: *mut usize,
+        ) -> i32;
+    }
+
+    #[test]
+    fn degree_raise_refuses_an_out_of_order_wire_without_dropping_edges() {
+        let replay = Replay::new(false).unwrap();
+        let mut count = 0;
+        assert_eq!(unsafe { narwhal_occt_adapter_replay_degree_wire_fixture(replay.0, 1, &mut count) }, ADAPTER_OK);
+        assert_eq!(count, 3);
+        assert_ne!(unsafe { narwhal_occt_adapter_replay_increase_degree(replay.0, 5) }, ADAPTER_OK);
+        assert_eq!(unsafe { narwhal_occt_adapter_replay_degree_wire_fixture(replay.0, 2, &mut count) }, ADAPTER_OK);
+        assert_eq!(count, 3, "refusal must leave the original wire intact");
+    }
+
     fn worst_distance(a: &Edge, b: &Edge) -> f64 {
         let gap = |(p, q): (&[f64; 3], &[f64; 3])| {
             ((p[0] - q[0]).powi(2) + (p[1] - q[1]).powi(2) + (p[2] - q[2]).powi(2)).sqrt()
