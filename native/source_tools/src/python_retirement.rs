@@ -228,6 +228,54 @@ pub fn evaluate(
             covered.insert(adapter.to_string());
         }
     }
+    if let Some(tooling) = ledger.get("tooling_entries") {
+        if let Some(entries) = tooling.as_array() {
+            for entry in entries {
+                let id = entry["id"].as_str().unwrap_or("");
+                let file = entry["python_file"].as_str().unwrap_or("");
+                let tag = format!("tooling retirement `{id}`");
+                if id.is_empty() || !ids.insert(id.to_string()) {
+                    out.push(format!("{tag}: id must be non-empty and unique"));
+                }
+                let safe_path = !file.contains(char::from(92))
+                    && file
+                        .split('/')
+                        .all(|part| !part.is_empty() && part != "." && part != "..")
+                    && ["scripts/", "spike/", "native/"]
+                        .iter()
+                        .any(|prefix| file.starts_with(prefix))
+                    && file.ends_with(".py");
+                if !safe_path
+                    || entry["status"] != "retired"
+                    || entry["bytes"].as_u64().unwrap_or(0) == 0
+                {
+                    out.push(format!("{tag}: requires a safe tooling .py path, retired status and measured bytes"));
+                }
+                if read(file).is_some() {
+                    out.push(format!(
+                        "{tag}: retired tooling file {file} was reintroduced"
+                    ));
+                }
+                let native = entry["native_replacement"].as_str().unwrap_or("");
+                if !exists(native.split_whitespace().next().unwrap_or("")) {
+                    out.push(format!("{tag}: native replacement does not exist"));
+                }
+                let tests = strings(&entry["evidence"], "tests");
+                if tests.is_empty()
+                    || tests
+                        .iter()
+                        .any(|test| !exists(test.split("::").next().unwrap_or("")))
+                {
+                    out.push(format!("{tag}: requires existing parity tests"));
+                }
+                if strings(&entry["evidence"], "mutants").is_empty() {
+                    out.push(format!("{tag}: requires observed RED mutants"));
+                }
+            }
+        } else {
+            out.push("tooling_entries must be an array".into());
+        }
+    }
     for adapter in adapters {
         let Some(text) = read(adapter) else { continue };
         let markers = fallback_markers(&text);

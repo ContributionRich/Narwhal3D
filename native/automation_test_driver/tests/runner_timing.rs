@@ -365,10 +365,10 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and g34-io: + after-save preview suite (BH-0027).
 // and g34-pytest: - six AI policy suites, now automation_core contracts.
 // and issue #335: UI-core gate in source_tools ui-gate (on main's ui_core_probe); no suite added.
-// and the ChangeDegree master-raise suite (spike/test_changedegree.py, #507).
-// and issue #339 (Rust selection-core artifact verification via source_tools).
+// and ChangeDegree exact save/host suites and selection-core artifact verification.
+// and issue #338 (document-observer build, qualification, staging, and contract tests to Rust).
 const REVIEWED_DISPATCH_SHA: &str =
-    "f42432e4d1119d8b74f6400cc5fb0fafcdd9f05896c8e1879f0c1cff0a6d81ef";
+    "8faad33e0783befcfa27f70325945635768d08172bb186585161a41943839994";
 // g32-rect: + Rectangle (#415/#320) Blender host suite with EdgeMidpoint/AroundCurve native.
 // g32-prupd: + native Line UI-state suite (#620/#219).
 // g32-perf: + save-after-open reuse, save preview framing, drag redraw scope suites,
@@ -384,17 +384,35 @@ const REVIEWED_DISPATCH_SHA: &str =
 // #457: + dynamic Extend in the real app.
 // #484: the custom-unit suite runs after the document core it needs is built.
 // #565: + OffsetSrf BothSides host suite (BLENDER_SUITES).
-// #617 and #566: exact host suites.
+// #617: + native Loft command host suite (BLENDER_SUITES).
 const REVIEWED_ADDITIONS: [&str; 152] = [
+    r#"    spike/test_changedegree.py
+"#,
+    r#"    spike/test_changedegree_host.py
+"#,
+    r#"run "document observer qualification against the snapshot SDK (disposable copy)" env PYTHONPATH="$SNAPSHOT_SDK:$PYTHONPATH" \
+    "$RUN_SCRATCH/compact-tools/debug/observer-qualify" --root "$MIRROR_APP" --sdist "$OBSERVER_WORK/rhino3dm-8.35.0.tar.gz" \
+    --source-tree "$OBSERVER_WORK/rhino3dm-8.35.0" --pic-build "$OBSERVER_WORK/on-observe-pic" --python "$PYTHON" \
+    --python-include "$OBSERVER_INCLUDE" --rust-check "$OBSERVER_TARGET/debug/examples/observation_check" \
+    --core "$NARWHAL_APPLICATION_CORE" --output-root "$MIRROR_WORK/observer-qualification" --mutations --stage-dev
+"#,
+    r#"run "document observer lifetime qualification against the snapshot SDK (disposable copy)" \
+    env PYTHONPATH="$SNAPSHOT_SDK:$PYTHONPATH" "$RUN_SCRATCH/compact-tools/debug/observer-qualify-lifetime" \
+    --root "$MIRROR_APP" --sdk-source snapshot --receipt "$SNAPSHOT_OBSERVER/build.json" \
+    --library "$SNAPSHOT_OBSERVER/_narwhal_document_observer.so" --python "$PYTHON" \
+    --python-include "$OBSERVER_INCLUDE" --core "$NARWHAL_APPLICATION_CORE" \
+    --rust-check "$OBSERVER_TARGET/debug/examples/observation_check" \
+    --output "$MIRROR_WORK/lifetime-qualification" --stage-dev
+run "document observer native master lifetime against the snapshot SDK" env PYTHONPATH="$SNAPSHOT_SDK:$PYTHONPATH" NARWHAL_COMPACT_OBSERVER=0 \
+    "$PYTHON" "$MIRROR_APP/native/document_observer/test_master_lifetime.py"
+run "document observer product master lifetime against the snapshot SDK" env PYTHONPATH="$SNAPSHOT_SDK:$PYTHONPATH" NARWHAL_COMPACT_OBSERVER=0 \
+    "$PYTHON" "$MIRROR_APP/native/document_observer/test_master_lifetime_product.py"
+"#,
     r#"    spike/test_extend_dynamic_host.py
 "#,
     r#"    spike/test_offsetsrf_both_sides_host.py
 "#,
     r#"    spike/test_loft_command_host.py
-"#,
-    r#"    spike/test_changedegree_host.py
-"#,
-    r#"    spike/test_changedegree.py
 "#,
     r#"    spike/test_surface_intersect.py
 "#,
@@ -490,12 +508,6 @@ const REVIEWED_ADDITIONS: [&str; 152] = [
     --exclude /vendor --exclude /More_Data --include /artifacts/ --include '/artifacts/automation/***' \
     --exclude '/artifacts/*' --exclude __pycache__ "$ROOT/" "$MIRROR_APP/"
 "#,
-    r#"run "document observer qualification against the snapshot SDK (disposable copy)" env PYTHONPATH="$SNAPSHOT_SDK:$PYTHONPATH" \
-    "$PYTHON" -B "$MIRROR_APP/native/document_observer/qualify.py" --sdist "$OBSERVER_WORK/rhino3dm-8.35.0.tar.gz" \
-    --source-tree "$OBSERVER_WORK/rhino3dm-8.35.0" --pic-build "$OBSERVER_WORK/on-observe-pic" --python "$PYTHON" \
-    --python-include "$OBSERVER_INCLUDE" --rust-check "$OBSERVER_TARGET/debug/examples/observation_check" \
-    --core "$NARWHAL_APPLICATION_CORE" --output-root "$MIRROR_WORK/observer-qualification" --mutations --stage-dev
-"#,
     r#"run "document adapter contracts and SDK selection against the snapshot SDK" env PYTHONPATH="$SNAPSHOT_SDK:$PYTHONPATH" \
     "$PYTHON" -B native/document_adapter/test_adapter.py --library "$ADAPTER_BUILD/build/_narwhal_document_adapter.so" \
     --core "$NARWHAL_APPLICATION_CORE" --observer "$SNAPSHOT_OBSERVER/_narwhal_document_observer.so" \
@@ -521,18 +533,6 @@ const REVIEWED_ADDITIONS: [&str; 152] = [
     --library "$SNAPSHOT_OBSERVER/_narwhal_document_observer.so" --python "$PYTHON" \
     --python-include "$OBSERVER_INCLUDE" --core "$NARWHAL_APPLICATION_CORE" \
     --rust-check "$OBSERVER_TARGET/debug/examples/observation_check"
-"#,
-    r#"run "document observer lifetime qualification against the snapshot SDK (disposable copy)" \
-    env PYTHONPATH="$SNAPSHOT_SDK:$PYTHONPATH" "$PYTHON" -B "$MIRROR_APP/native/document_observer/qualify_lifetime.py" \
-    --sdk-source snapshot --receipt "$SNAPSHOT_OBSERVER/build.json" \
-    --library "$SNAPSHOT_OBSERVER/_narwhal_document_observer.so" --python "$PYTHON" \
-    --python-include "$OBSERVER_INCLUDE" --core "$NARWHAL_APPLICATION_CORE" \
-    --rust-check "$OBSERVER_TARGET/debug/examples/observation_check" \
-    --output "$MIRROR_WORK/lifetime-qualification" --stage-dev
-run "document observer native master lifetime against the snapshot SDK" env PYTHONPATH="$SNAPSHOT_SDK:$PYTHONPATH" NARWHAL_COMPACT_OBSERVER=0 \
-    "$PYTHON" "$MIRROR_APP/native/document_observer/test_master_lifetime.py"
-run "document observer product master lifetime against the snapshot SDK" env PYTHONPATH="$SNAPSHOT_SDK:$PYTHONPATH" NARWHAL_COMPACT_OBSERVER=0 \
-    "$PYTHON" "$MIRROR_APP/native/document_observer/test_master_lifetime_product.py"
 "#,
     r#"    spike/test_native_scene_publish.py
 "#,
@@ -815,7 +815,7 @@ fi
 ];
 // (current, HEAD9853d5b1) text: each current text must occur exactly once and is restored
 // to its reviewed base before the base identity is checked.
-const REVIEWED_REPLACEMENTS: [(&str, &str); 45] = [
+const REVIEWED_REPLACEMENTS: [(&str, &str); 47] = [
     // Issue #335: the UI-core gate moved into source_tools ui-gate + tests/ui_gate.rs, and the
     // transcript ABI/stress suites into ui_core Rust tests. These come first: they restore text
     // that later entries match.
@@ -1222,6 +1222,35 @@ run "Rust shared-witness mutations" "$PYTHON" -B spike/test_document_registry_mu
     (
         "run \"packaging: release package contracts\" \"$PYTHON\" scripts/test_release_packages.py",
         "run \"packaging: EXE and DMG contracts\" \"$PYTHON\" scripts/test_release_packages.py",
+    ),
+    // Issue #338: document-observer build, mutation qualification, lifetime qualification,
+    // staging, and contract tests moved from Python into Rust (native/document_observer/tests).
+    (
+        r#"run "document observer tooling contracts (Rust)" cargo +1.95.0 test --locked --offline --jobs 2 \
+    --manifest-path native/document_observer/tests/Cargo.toml --target-dir "$RUN_SCRATCH/compact-tools"
+run "document observer lifetime admission" "$PYTHON" native/document_observer/test_master_lifetime_admission.py
+run "document observer source gate" "$RUN_SCRATCH/compact-tools/debug/observer-gate" --root "$ROOT" --stage-dev --mutations
+"#,
+        r#"run "document observer packaging contracts" "$PYTHON" -B spike/test_document_observer_package.py
+run "document observer build-gate contracts" "$PYTHON" -B spike/test_document_observer_gate.py
+run "document observer qualify command shapes" "$PYTHON" -B spike/test_document_observer_qualify.py
+run "document observer lifetime admission" "$PYTHON" native/document_observer/test_master_lifetime_admission.py
+run "document observer source gate" "$PYTHON" -B scripts/check_document_observer.py --stage-dev --mutations
+"#,
+    ),
+    (
+        r#"run "document observer lifetime qualification" "$RUN_SCRATCH/compact-tools/debug/observer-qualify-lifetime" \
+    --root "$ROOT" --receipt "$OBSERVER_DIR/build.json" --library "$OBSERVER_DIR/_narwhal_document_observer.so" \
+    --python "$PYTHON" --python-include "$OBSERVER_INCLUDE" --core "$NARWHAL_APPLICATION_CORE" \
+    --rust-check "$OBSERVER_TARGET/debug/examples/observation_check" \
+    --output "$OBSERVER_WORK/lifetime-qualification-$$" --stage-dev
+"#,
+        r#"run "document observer lifetime qualification" "$PYTHON" -B native/document_observer/qualify_lifetime.py \
+    --receipt "$OBSERVER_DIR/build.json" --library "$OBSERVER_DIR/_narwhal_document_observer.so" \
+    --python "$PYTHON" --python-include "$OBSERVER_INCLUDE" --core "$NARWHAL_APPLICATION_CORE" \
+    --rust-check "$OBSERVER_TARGET/debug/examples/observation_check" \
+    --output "$OBSERVER_WORK/lifetime-qualification-$$" --stage-dev
+"#,
     ),
     // Issue #339: selection-core artifact build/verify moved into native/source_tools.
     (

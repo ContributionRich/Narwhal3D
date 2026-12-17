@@ -572,3 +572,78 @@ fn selection_core_owned_retired_symbols_are_rejected() {
     }
     assert_eq!(cases, 55);
 }
+
+#[test]
+fn tooling_retirement_requires_absent_files_and_real_evidence() {
+    let mut value = ledger();
+    value["tooling_entries"] = json!([{
+        "id": "observer-tooling-contract-fixture", "status": "retired",
+        "python_file": "scripts/check_document_observer.py", "bytes": 1,
+        "native_replacement": "native/document_observer/tests/src/gate.rs",
+        "evidence": {"tests": ["native/document_observer/tests/tests/gate_contracts.rs"],
+            "mutants": ["test-only evidence fixture"]}
+    }]);
+    let read = tree(BTreeMap::new());
+    assert!(evaluate(&value, &read, &adapters()).is_empty());
+    let restored = tree(BTreeMap::from([(
+        "scripts/check_document_observer.py".into(),
+        Some("# reintroduced".into()),
+    )]));
+    assert!(evaluate(&value, &restored, &adapters())
+        .iter()
+        .any(|p| p.contains("was reintroduced")));
+    for (key, replacement, needle) in [
+        ("python_file", json!("native/../private.py"), "safe tooling"),
+        ("status", json!("twin"), "retired status"),
+        ("bytes", json!(0), "measured bytes"),
+        (
+            "native_replacement",
+            json!("native/missing.rs"),
+            "native replacement",
+        ),
+        (
+            "evidence",
+            json!({"tests": [], "mutants": []}),
+            "parity tests",
+        ),
+        (
+            "evidence",
+            json!({"tests": ["native/document_observer/tests/tests/gate_contracts.rs"], "mutants": []}),
+            "observed RED",
+        ),
+    ] {
+        let mut mutant = value.clone();
+        mutant["tooling_entries"][0][key] = replacement;
+        assert!(
+            evaluate(&mutant, &read, &adapters())
+                .iter()
+                .any(|p| p.contains(needle)),
+            "{key}"
+        );
+    }
+}
+
+#[test]
+fn observer_tooling_ledger_covers_all_seven_deleted_files() {
+    let value = ledger();
+    let expected = [
+        "native/document_observer/qualify.py",
+        "native/document_observer/qualify_lifetime.py",
+        "scripts/check_document_observer.py",
+        "scripts/stage_document_observer.py",
+        "spike/test_document_observer_gate.py",
+        "spike/test_document_observer_package.py",
+        "spike/test_document_observer_qualify.py",
+    ];
+    let entries = value["tooling_entries"].as_array().expect("tooling ledger");
+    for file in expected {
+        assert_eq!(
+            entries
+                .iter()
+                .filter(|entry| entry["python_file"] == file)
+                .count(),
+            1,
+            "{file}"
+        );
+    }
+}

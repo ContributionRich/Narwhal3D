@@ -90,3 +90,14 @@ of two things:
 * add a `twin` ledger entry linked to an issue that tracks the removal.
 
 The pull request template carries the matching checkbox.
+
+## Retired tooling files
+
+`tooling_entries` records complete deleted Python tooling files separately from
+production twins. These entries must have `status: retired`, a measured positive
+byte count, a repository-relative `.py` path under `scripts/`, `spike/` or
+`native/` (no traversal), an existing Rust replacement, existing parity tests and
+observed RED mutation evidence. Reintroducing even a comment-only file fails the
+check. Original source hashes and Git references make the accounting reproducible.
+Production adapter fallback rules are unchanged; tooling entries do not authorize
+new Python fallbacks or removal of actual SDK/host coverage.

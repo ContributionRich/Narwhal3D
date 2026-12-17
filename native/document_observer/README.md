@@ -77,7 +77,7 @@ never used as geometry and are never exported. A snapshot retains its private ho
 
 ```
 scripts/source_tools.sh app-gate --stage-dev
-python3 -B scripts/check_document_observer.py --stage-dev --mutations
+cargo +1.95.0 run --locked --offline --manifest-path native/document_observer/tests/Cargo.toml --bin observer-gate -- --stage-dev --mutations
 ```
 
 The latter fetches/verifies the pinned source, builds a separate PIC openNURBS copy,
@@ -93,7 +93,7 @@ Windows x86_64 uses the same qualification with the Windows inputs instead of
 (`-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreadedDLL`):
 
 ```
-python -B native\document_observer\qualify.py --source-tree <sdist>\rhino3dm-8.35.0 --sdist <sdist.tar.gz> --vcvars "<VS>\VC\Auxiliary\Build\vcvars64.bat" --opennurbs-lib-dir <dir with opennurbsStatic.lib and zlib.lib> --python-lib <CPython 3.13 libs>\python313.lib --python <python.exe> --python-include <CPython 3.13 include> --rust-check <rust check> --core <narwhal_application_core.dll> --output-root <scratch dir> --mutations [--stage-dev]
+cargo +1.95.0 run --locked --offline --manifest-path native/document_observer/tests/Cargo.toml --bin observer-qualify -- --source-tree <sdist>\rhino3dm-8.35.0 --sdist <sdist.tar.gz> --vcvars "<VS>\VC\Auxiliary\Build\vcvars64.bat" --opennurbs-lib-dir <dir with opennurbsStatic.lib and zlib.lib> --python-lib <CPython 3.13 libs>\python313.lib --python <python.exe> --python-include <CPython 3.13 include> --rust-check <rust check> --core <narwhal_application_core.dll> --output-root <scratch dir> --mutations [--stage-dev]
 ```
 
 Each variant produces `_narwhal_document_observer.pyd` and receives the same control,
@@ -113,7 +113,8 @@ registry operations before any graphical runtime is launched.
 
 Release assembly requires a separately supplied, source-bound observer/core pair
 and retains existing portability checks. Host development qualification is NOT a
-portable release claim. `scripts/stage_document_observer.py` admits `linux-x86_64` and
+portable release claim. `narwhal-source-tools observer-stage` (the same validate/stage
+code as the release assemblers, `native/source_tools/src/windows_assemble.rs`) admits `linux-x86_64` and
 `windows-x86_64` pairs (library `.so` / `.pyd`, core `libnarwhal_application_core.so` /
 `narwhal_application_core.dll`). Existing released packages/assets
 are unchanged.

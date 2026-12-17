@@ -272,11 +272,11 @@ green; Rust, observer, adapter and Python mutants red.
 only through qualification, from the same commit as the application core:
 1. build the application core and place it at
    `artifacts/application-core/linux-x86_64/libnarwhal_application_core.so`;
-2. `scripts/check_document_observer.py --mutations --stage-dev` (PIC openNURBS build,
-   observation checker, `qualify.py` with its mutations, loader and registry checks; it
+2. `observer-gate --mutations --stage-dev` from `native/document_observer/tests` (PIC openNURBS build,
+   observation checker, `observer-qualify` with its mutations, loader and registry checks; it
    stages `artifacts/document-observer/linux-x86_64/{_narwhal_document_observer.so,
    build.json}`);
-3. `native/document_observer/qualify_lifetime.py --receipt <staged build.json> --library
+3. `observer-qualify-lifetime --receipt <staged build.json> --library
    <staged .so> ... --stage-dev` (as `run_tests.sh` does), which adds the
    `master_lifetime` proof; without it master lifetime stays unqualified and its suites
    skip or refuse;

@@ -364,13 +364,13 @@ and this Python ABI. Host proof: `spike/test_native_document_mirror_host.py` (he
 Because only the snapshot host is admitted, `run_tests.sh` runs the host proof and the hook
 mutations under it: `snapshot-package install` puts the built SDK (and its selection marker)
 into a fresh prefix under the run's scratch; a disposable application copy gets an observer
-pair qualified against that SDK by `native/document_observer/qualify.py --mutations
+pair qualified against that SDK by `observer-qualify --mutations
 --stage-dev` (the checkout's stock-qualified pair is untouched); the adapter contracts,
 marker-selection tests and compiled mutations are re-run under the SDK; and Blender runs with
 `--python-use-system-env` and the prefix first on `PYTHONPATH`. The host test asserts that the
 prefix supplied `rhino3dm` and the marker was honoured. The stock host still refuses by name.
 The observer lifetime proof is not re-qualified under the snapshot SDK
-(`qualify_lifetime.py` stages stock only), so these runs use ordinary observer admission.
+(`observer-qualify-lifetime` stages stock only by default), so these runs use ordinary observer admission.
 
 
 ## Final snapshot SDK admission checkpoint — 2026-12-05
