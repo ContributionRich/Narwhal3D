@@ -1,23 +1,19 @@
-"""A refused copy set is all or nothing, and a refused copy leaves no Undo step (#493).
+"""A refused copy set is all or nothing, and takes no Undo snapshot of its own (#493).
 
-Plain Python (no Blender): the native display clone is replaced by a stub that refuses,
-so the rollback in `commands._all_or_nothing_copies` and the owned Undo step in
-`NarwhalContext._add_geometry` run on any host with the native model and Undo stack.
+Plain Python (no Blender), on the real model, Undo stack and `commands._copy_set`; only
+the making of one copy is replaced, so that a chosen copy can be refused.
 
-- a two-object set whose SECOND copy is refused leaves the document, the copy names
-  and the Undo stack exactly as they were, and the refusal is re-raised by name;
-- inside a caller's open record the set rolls the document back but leaves the
-  record open for its owner (a command or a Gumball drag);
-- with the Undo stack disabled, or no stack at all, a refused set still rolls back;
-- a set that succeeds outside a record is ONE Undo step that removes every copy;
-- a refused clone-sourced copy outside a record leaves no Undo step, while a copy
-  that succeeds leaves exactly one;
-- only a proper rigid motion takes the native display clone (`_duplicate_with_transform`
-  asks the same native admission as the display-mesh reuse, #757).
+- outside a record, in a fresh record and in one that already captured, a set whose SECOND
+  copy is refused leaves no copy, no used copy name and no Undo step of its own;
+- a set that succeeds takes no snapshot beyond the record's one "before": none at all once
+  the record has captured (an Alt tap during a Gumball drag, every Array element after
+  the first);
+- a refused Alt tap (the production `ui._gumball_toggle_copy`) keeps the drag so far, and
+  one Undo still takes the whole drag back.
 
-The suite then re-runs each refusal with the rollback (or the owned step) disabled
-and requires RED, so a check that cannot fail is caught.
+The checks are then repeated on faulty copies of the production functions and must go RED.
 """
+import ast
 import os
 import sys
 import types
@@ -27,7 +23,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
 import rhino3dm as r3  # noqa: E402
-from narwhal3d import bridge, commands, undo  # noqa: E402
+from narwhal3d import bridge, commands, gumball, undo  # noqa: E402
 from narwhal3d.model import NarwhalModel  # noqa: E402
 
 failures = []
@@ -37,214 +33,182 @@ def check(cond, label, detail=""):
     print(("  ok    " if cond else "  FAIL  ") + label + ("" if cond else f"  {detail!r}"))
     if not cond:
         failures.append(label)
-    return cond
 
 
 class Ctx:
     """The parts of NarwhalContext that a copy set touches, on the real model and stack."""
 
+    note_change = commands.NarwhalContext.note_change
+
     def __init__(self):
-        self.model = NarwhalModel()
-        self.undo = undo.UndoStack()
-        self.counters = {}
-
-    def note_change(self, name=None):
-        return commands.NarwhalContext.note_change(self, name)
-
-    def next_name(self, base):
-        n = self.counters.get(base, 0) + 1
-        self.counters[base] = n
-        return f"{base} {n}"
+        self.model, self.undo, self.counters = NarwhalModel(), undo.UndoStack(), {}
+        for name, x in (("Src A", 0.0), ("Src B", 1.0)):
+            self.model.add_object(r3.Point(r3.Point3d(x, 0.0, 0.0)), name, None)
 
     def _restore_document(self, snap, rollback=None):
         self.model.restore(snap, rollback)
-        return True
 
-    def names(self):
-        return sorted(o.Attributes.Name for o in self.model.file.Objects)
+    def where(self):
+        return {o.Attributes.Name: o.Geometry.Location.X for o in self.model.file.Objects}
 
-    def add_copy(self, base, x, refuse=False):
-        """One copy as `_add_geometry` makes it: snapshot, name, add -- then the
-        native display clone either succeeds or is refused."""
-        self.note_change(base)
-        name = self.next_name(base)
-        self.model.add_object(r3.Point(r3.Point3d(x, 0.0, 0.0)), name, None)
-        if refuse:
-            raise bridge.NativeScenePublishRefused(
-                "nh_scene_mesh_clone refused the display clone (status 7)")
-        return name
+    def move(self, dx):
+        self.note_change("Move")
+        for name in ("Src A", "Src B"):
+            oid = self.model.object_id_by_name(name)
+            x = self.model.file.Objects.FindId(oid).Geometry.Location.X
+            assert self.model.replace_geometry(oid, r3.Point(r3.Point3d(x + dx, 0.0, 0.0)))
 
 
-def fixture():
+START = {"Src A": 0.0, "Src B": 1.0}
+
+
+def copying(refuse=None):
+    """Make each copy as `_duplicate_with_transform` does; `refuse` names a source whose
+    copy is refused AFTER the document has it, as a failed display publication is."""
+    def duplicate(ctx, name, xform, base):
+        ctx.note_change(base)
+        ctx.counters[base] = n = ctx.counters.get(base, 0) + 1
+        x = ctx.where()[name] + xform.M03
+        ctx.model.add_object(r3.Point(r3.Point3d(x, 0.0, 0.0)), f"{base} {n}", None)
+        if name == refuse:
+            raise RuntimeError("the display was refused")
+        return f"{base} {n}"
+    return patch.object(commands, "_duplicate_with_transform", duplicate)
+
+
+def copy_set(ctx, dx=10.0, refuse=None):
+    """The copies made, or the refusal."""
+    with copying(refuse):
+        try:
+            return commands._copy_set(
+                ctx, ["Src A", "Src B"], lambda _nm: r3.Transform.Translation(dx, 0.0, 0.0), "Copy")
+        except RuntimeError as exc:
+            return str(exc)
+
+
+def refused_sets():
     ctx = Ctx()
-    ctx.model.add_object(r3.Point(r3.Point3d(0.0, 0.0, 0.0)), "Src A", None)
-    ctx.model.add_object(r3.Point(r3.Point3d(1.0, 0.0, 0.0)), "Src B", None)
-    ctx.undo.clear()
-    return ctx
+    got = copy_set(ctx, refuse="Src B")
+    check(got == "the display was refused", "outside a record: the refusal is re-raised", got)
+    check(ctx.where() == START and ctx.counters == {},
+          "outside a record: no copy and no used name is left", (ctx.where(), ctx.counters))
+    check(ctx.undo.undo_names() == [] and not ctx.undo.recording,
+          "outside a record: no Undo step and no open record", ctx.undo.undo_names())
+
+    ctx = Ctx()
+    ctx.undo.begin("Mirror")
+    copy_set(ctx, refuse="Src B")
+    check(ctx.where() == START and ctx.undo.recording,
+          "in a fresh record: no copy is left and the record is still its owner's", ctx.where())
+    ctx.undo.end()
+    check(ctx.undo.undo_names() == [], "in a fresh record: the set left nothing to undo",
+          ctx.undo.undo_names())
+
+    ctx = Ctx()
+    ctx.undo.begin("Array")
+    copy_set(ctx, 10.0)
+    copy_set(ctx, 20.0, refuse="Src B")
+    check(ctx.where() == START, "a later set of one command: the whole command is refused",
+          ctx.where())
 
 
-def refused_set(ctx):
-    def make():
-        return [ctx.add_copy("Copy", 10.0), ctx.add_copy("Copy", 11.0, refuse=True)]
+def snapshots():
+    def counted(ctx, dx):
+        calls = []
+        real = ctx.model.snapshot
+        with patch.object(ctx.model, "snapshot", lambda: calls.append(1) or real()):
+            copy_set(ctx, dx)
+        return len(calls)
+
+    ctx = Ctx()
+    check(counted(ctx, 10.0) == 1, "outside a record: the Undo step's own snapshot only")
+    check(ctx.undo.undo_names() == ["Copy"], "outside a record: one Undo step for the set",
+          ctx.undo.undo_names())
+    ctx.undo.undo(ctx.model.snapshot(), restore=ctx.model.restore)
+    check(ctx.where() == START, "one Undo removes the set", ctx.where())
+    ctx.undo.begin("Array")
+    got = [counted(ctx, 10.0), counted(ctx, 20.0), counted(ctx, 30.0)]
+    check(got == [1, 0, 0], "in a record: one snapshot for the record, none per set", got)
+
+
+def production(module, name, scope, swap=("", "")):
+    """`name` from the module's source, with one piece of text swapped, defined in `scope`."""
+    path = os.path.join(ROOT, "narwhal3d", module)
+    with open(path, encoding="utf-8") as fh:
+        source = fh.read()
+    node = next(n for n in ast.parse(source).body
+                if isinstance(n, ast.FunctionDef) and n.name == name)
+    text = ast.get_source_segment(source, node)
+    assert not swap[0] or text.count(swap[0]) == 1, swap[0]
+    exec(compile(text.replace(*swap) if swap[0] else text, path, "exec"), scope)  # noqa: S102
+
+
+def refused_alt_tap(swap=("", "")):
+    ctx = Ctx()
+    ctx.undo.begin("Gumball Move")
+    ctx.move(7.0)                              # the drag so far, as `_gumball_flush` commits it
+    st = {"kind": gumball.MOVE, "total": 7.0, "axis_dir": (1.0, 0.0, 0.0)}
+    selected = [types.SimpleNamespace(name=n) for n in ("Src A", "Src B")]
+    scope = {
+        "_gumball_drag": st, "_gumball_flush": lambda _st: False, "gumball": gumball,
+        "commands": commands, "app_state": types.SimpleNamespace(ctx=ctx),
+        "bridge": types.SimpleNamespace(selected_display_objects=lambda: selected,
+                                        translation_xform=bridge.translation_xform),
+        "invalidate_snap_cache": lambda: None, "_tag_redraw_viewports": lambda: None}
+    production("ui.py", "_gumball_drag_inverse", scope)
+    production("ui.py", "_gumball_toggle_copy", scope, swap)
+    with copying("Src B"), patch.object(
+            commands, "apply_transform", lambda c, xform: c.move(xform.M03)):
+        message = scope["_gumball_toggle_copy"]()
+    check("copy failed" in message and st["copy"] is False,
+          "a refused Alt tap says so and leaves copy mode", message)
+    check(ctx.where() == {"Src A": 7.0, "Src B": 8.0},
+          "a refused Alt tap leaves no copy and keeps the drag so far", ctx.where())
+    ctx.undo.end()
+    ctx.undo.undo(ctx.model.snapshot(), restore=ctx.model.restore)
+    check(ctx.where() == START and ctx.undo.undo_names() == [],
+          "one Undo takes the whole drag back", (ctx.where(), ctx.undo.undo_names()))
+
+
+for run in (refused_sets, snapshots, refused_alt_tap):
+    print(f"-- {run.__name__} --")
+    run()
+
+print("-- Undo recording off (file import): a set is made as before --")
+ctx = Ctx()
+ctx.undo.enabled = False
+check(copy_set(ctx) == ["Copy 1", "Copy 2"] and len(ctx.where()) == 4, "the copies are made")
+
+
+def mutant(what, run, expect, swap=None):
+    """`run` must fail the check `expect` while one production function is faulty."""
+    before, real = len(failures), commands._all_or_nothing_copies
     try:
-        commands._all_or_nothing_copies(ctx, make, "Copy")
-    except bridge.NativeScenePublishRefused as exc:
-        return exc
-    return None
+        with patch("builtins.print", lambda *a, **k: None):
+            if swap is None:
+                run()
+            else:
+                production("commands.py", "_all_or_nothing_copies", vars(commands), swap)
+                run()
+    finally:
+        commands._all_or_nothing_copies = real
+    red = failures[before:]
+    del failures[before:]
+    check(any(expect in label for label in red), f"RED: {what}", red)
 
 
-def run_refusal_outside_record(label_suffix=""):
-    ctx = fixture()
-    names0, undo0 = ctx.names(), list(ctx.undo.undo_names())
-    refusal = refused_set(ctx)
-    ok = check(refusal is not None and "refused" in str(refusal),
-               "the refused second copy is re-raised by name" + label_suffix, repr(refusal))
-    ok &= check(ctx.names() == names0, "the first copy is rolled back too" + label_suffix,
-                ctx.names())
-    ok &= check(ctx.counters == {}, "no copy name is consumed" + label_suffix, ctx.counters)
-    ok &= check(list(ctx.undo.undo_names()) == undo0 and not ctx.undo.recording,
-                "the refused set leaves no Undo step and no open record" + label_suffix,
-                (ctx.undo.undo_names(), ctx.undo.recording))
-    return ok
-
-
-print("-- a refused second copy rolls the whole set back (outside a record) --")
-run_refusal_outside_record()
-
-print("\n-- inside a caller's record the set rolls back and the record stays the caller's --")
-ctx = fixture()
-names0 = ctx.names()
-ctx.undo.begin("Gumball Move")
-refusal = refused_set(ctx)
-check(refusal is not None, "the refusal reaches the caller", repr(refusal))
-check(ctx.names() == names0, "the document is rolled back", ctx.names())
-check(ctx.undo.recording, "the caller's record is still open for its owner")
-ctx.undo.abandon()
-
-print("\n-- a disabled or missing Undo stack: the document still rolls back --")
-
-
-class BareCtx:
-    """A context with a document and nothing else: no Undo stack, name counters or display."""
-
-    def __init__(self):
-        self.model = fixture().model
-
-    def add_copy(self, _base, x, refuse=False):
-        return Ctx.add_copy(self, "Copy", x, refuse)
-
-    def note_change(self, _name=None):
-        pass
-
-    def next_name(self, base):
-        return f"{base} {len(self.model.file.Objects)}"
-
-
-disabled = fixture()
-disabled.undo.enabled = False
-for label, ctx in (("disabled", disabled), ("missing", BareCtx())):
-    names0 = Ctx.names(ctx)
-    refusal = refused_set(ctx)
-    check(refusal is not None and Ctx.names(ctx) == names0,
-          f"{label} stack: a refused set is rolled back and re-raised", (refusal, Ctx.names(ctx)))
-    made = commands._all_or_nothing_copies(ctx, lambda c=ctx: [c.add_copy("Copy", 10.0)], "Copy")
-    check(len(made) == 1 and len(Ctx.names(ctx)) == len(names0) + 1,
-          f"{label} stack: a set that succeeds is kept", Ctx.names(ctx))
-check(disabled.undo.undo_names() == [], "a disabled stack records nothing")
-
-print("\n-- a set that succeeds is ONE Undo step that removes every copy --")
-ctx = fixture()
-names0 = ctx.names()
-made = commands._all_or_nothing_copies(
-    ctx, lambda: [ctx.add_copy("Copy", 10.0), ctx.add_copy("Copy", 11.0)], "Copy")
-check(made == ["Copy 1", "Copy 2"], "both copies are made", made)
-check(ctx.undo.undo_names() == ["Copy"], "one Undo step for the set", ctx.undo.undo_names())
-record = ctx.undo.undo(ctx.model.snapshot(), restore=ctx.model.restore)
-check(record is not None and record.name == "Copy" and ctx.names() == names0,
-      "one Undo removes both copies", ctx.names())
-
-
-def owned_add(ctx, refuse):
-    """`NarwhalContext._add_geometry` with its body replaced by one stubbed copy."""
-    host = types.SimpleNamespace(
-        undo=ctx.undo,
-        _add_geometry_body=lambda geom, base, layer, pub, attrs, clone: (
-            None, ctx.add_copy(base, 20.0, refuse=refuse)))
-    try:
-        return commands.NarwhalContext._add_geometry(
-            host, None, "Copy", None, clone_source="Src A")
-    except bridge.NativeScenePublishRefused as exc:
-        return exc
-
-
-print("\n-- a refused clone-sourced copy outside a record leaves no Undo step --")
-ctx = fixture()
-got = owned_add(ctx, refuse=True)
-check(isinstance(got, bridge.NativeScenePublishRefused), "the refusal is re-raised", got)
-check(ctx.undo.undo_names() == [] and not ctx.undo.recording,
-      "no Undo step and no open record", (ctx.undo.undo_names(), ctx.undo.recording))
-ctx = fixture()
-got = owned_add(ctx, refuse=False)
-check(not isinstance(got, Exception) and ctx.undo.undo_names() == ["Copy"],
-      "a copy that succeeds is exactly one Undo step", (got, ctx.undo.undo_names()))
-
-print("\n-- only a proper rigid motion is copied by the native display clone --")
-
-
-def transform(rows):
-    xf = r3.Transform(1.0)
-    for r, row in enumerate(rows):
-        for c, value in enumerate(row):
-            setattr(xf, f"M{r}{c}", float(value))
-    return xf
-
-
-def clone_source_for(xf, available=True):
-    ctx, seen = fixture(), []
-    ctx.geom_by_name = lambda name: r3.Point(r3.Point3d(0.0, 0.0, 0.0))
-    ctx.add_geometry = lambda geom, base, layer, *, attributes, clone_source=None: (
-        seen.append(clone_source) or (None, "Copy 1"))
-    with patch.object(bridge, "can_clone_display_object", lambda: available), \
-            patch.object(bridge, "transform_geometry", lambda geom, _xf: geom), \
-            patch.object(commands, "_source_attributes", lambda _ctx, _name: (None, None)):
-        assert commands._duplicate_with_transform(ctx, "Src A", xf, "Copy") == "Copy 1"
-    return seen[0]
-
-
-QUARTER = ((0, -1, 0, 5), (1, 0, 0, -7), (0, 0, 1, 2), (0, 0, 0, 1))
-for label, rows in (("translation", ((1, 0, 0, 5), (0, 1, 0, -7), (0, 0, 1, 2), (0, 0, 0, 1))),
-                    ("quarter turn", QUARTER)):
-    got = clone_source_for(transform(rows))
-    check(got is not None and got[0] == "Src A"
-          and list(got[1]) == [float(v) for row in rows for v in row],
-          f"a {label} clones the source's display mesh by that exact matrix", got)
-for label, rows in (("scaled", ((2, 0, 0, 0), (0, 2, 0, 0), (0, 0, 2, 0), (0, 0, 0, 1))),
-                    ("mirrored", ((-1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1))),
-                    ("sheared", ((1, 0.25, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1)))):
-    got = clone_source_for(transform(rows))
-    check(got is None, f"a {label} copy is meshed normally, never cloned", got)
-check(clone_source_for(transform(QUARTER), available=False) is None,
-      "a runtime without nh_scene_mesh_clone meshes the copy normally")
-
-print("\n-- mutants: each refusal check must go RED --")
-before = len(failures)
-quiet = []
-with patch.object(Ctx, "_restore_document", lambda self, snap, rollback=None: True), \
-        patch("builtins.print", lambda *a, **k: quiet.append(a)):
-    run_refusal_outside_record(" [mutant: no document rollback]")
-check(any("rolled back" in f for f in failures[before:]),
-      "without the document rollback the first copy survives (RED)", failures[before:])
-del failures[before:]
-
-ctx = fixture()
-with patch.object(undo.UndoStack, "abandon", lambda self: self.end()):
-    owned_add(ctx, refuse=True)
-check(ctx.undo.undo_names() != [],
-      "without abandoning the owned step a refused copy leaves an Undo step (RED)",
-      ctx.undo.undo_names())
+print("-- mutants --")
+mutant("the document is not restored", refused_sets, "no copy and no used name",
+       ("ctx._restore_document(before)", "pass"))
+mutant("the record keeps its snapshot", refused_sets, "left nothing to undo",
+       ("record.before = None", "pass"))
+mutant("a set takes its own snapshot", snapshots, "none per set",
+       ("result = make()", "ctx.model.snapshot(); result = make()"))
+mutant("the drag is not re-applied",
+       lambda: refused_alt_tap(("if dragged:", "if False:")), "keeps the drag so far")
 
 print()
 if failures:
     print(f"FAIL: {len(failures)} check(s): {failures}")
     sys.exit(1)
-print("PASS: a refused copy set rolls back whole and leaves no Undo step")
+print("PASS: a refused copy set leaves nothing behind and takes no snapshot of its own")

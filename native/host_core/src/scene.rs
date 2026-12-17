@@ -479,20 +479,6 @@ pub struct ObjectNew {
 
 #[repr(C)]
 #[derive(Clone, Copy)]
-pub struct MeshClone {
-    pub version: u32,
-    pub size: u32,
-    pub scene: *const c_char,
-    pub source_object: *const c_char,
-    pub name: *const c_char,
-    pub faceless_collection: *const c_char,
-    pub transform: *const f32,
-    pub flags: u32,
-    pub reserved: u32,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy)]
 pub struct Remove {
     pub version: u32,
     pub size: u32,
@@ -631,43 +617,6 @@ pub unsafe extern "C" fn nh_scene_object_new_check(request: *const ObjectNew) ->
         || !names
     {
         return MALFORMED;
-    }
-    OK
-}
-
-/// Check a rigid display-mesh clone request (#493).
-///
-/// Whether `transform` is a proper rigid motion is the caller's admission
-/// (`narwhal_pure_core`, #757); this refuses only values that are not finite.
-///
-/// # Safety
-/// `request` is null or readable; its names are terminated or readable to their bound;
-/// `transform` is null or readable for 16 floats.
-#[no_mangle]
-pub unsafe extern "C" fn nh_scene_mesh_clone_check(request: *const MeshClone) -> i32 {
-    let Some(r) = (unsafe { request.as_ref() }) else {
-        return MALFORMED;
-    };
-    if r.version != VERSION {
-        return VERSION_MISMATCH;
-    }
-    if r.size != std::mem::size_of::<MeshClone>() as u32 || r.flags != 0 || r.reserved != 0 {
-        return MALFORMED;
-    }
-    let names = unsafe {
-        name_ok(r.scene)
-            && name_ok(r.source_object)
-            && name_ok(r.name)
-            && (r.faceless_collection.is_null() || name_ok(r.faceless_collection))
-    };
-    if !names {
-        return MALFORMED;
-    }
-    if !r.transform.is_null() {
-        let m = unsafe { &*(r.transform as *const [f32; 16]) };
-        if !m.iter().all(|value| value.is_finite()) {
-            return MALFORMED;
-        }
     }
     OK
 }

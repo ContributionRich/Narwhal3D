@@ -1806,15 +1806,14 @@ class NarwhalContext:
     # -- create a Blender object from rhino3dm geometry
     def add_geometry(self, geom, base_name: str,
                      layer_index: int | None = None, *, publication_check=None,
-                     attributes=None, clone_source=None) -> tuple[str, str]:
+                     attributes=None) -> tuple[str, str]:
         """`attributes`: a complete r3.ObjectAttributes for the new object (a copy's
         source attributes); its Name and LayerIndex are set here, everything else kept."""
         if publication_check is not None:
-            if attributes is not None or clone_source is not None:
+            if attributes is not None:
                 raise TypeError("a guarded publication takes no source attributes")
             return self._guarded_geometry_add(geom, base_name, layer_index, publication_check)
-        return self._add_geometry(geom, base_name, layer_index, attributes=attributes,
-                                  clone_source=clone_source)
+        return self._add_geometry(geom, base_name, layer_index, attributes=attributes)
 
     @staticmethod
     def _same_publication_document(before, after):
@@ -1958,30 +1957,7 @@ class NarwhalContext:
             if model.before_change is before_insert:
                 model.before_change = previous_hook
 
-    def _add_geometry(self, geom, base_name, layer_index, publication=None, attributes=None,
-                      clone_source=None):
-        # #493: a copy outside any open record owns its Undo step, so a refused native
-        # display clone abandons that step instead of leaving an empty one behind.
-        stack = self.undo
-        owns = (publication is None and clone_source is not None
-                and stack.enabled and not stack.recording)
-        if not owns:
-            return self._add_geometry_body(geom, base_name, layer_index, publication,
-                                           attributes, clone_source)
-        stack.begin(base_name)
-        try:
-            added = self._add_geometry_body(geom, base_name, layer_index, publication,
-                                            attributes, clone_source)
-        except BaseException:
-            if stack.recording:
-                stack.abandon()
-            raise
-        if stack.recording:
-            stack.end()
-        return added
-
-    def _add_geometry_body(self, geom, base_name, layer_index, publication, attributes,
-                           clone_source):
+    def _add_geometry(self, geom, base_name, layer_index, publication=None, attributes=None):
         import bpy
 
         def check():
@@ -1992,7 +1968,6 @@ class NarwhalContext:
         self.note_change(base_name)
         check()
         _tag_representation(geom)
-        counter = self.counters.get(base_name, 0)
         display_name = self.next_name(base_name)
         obj_id, _attr = self.model.add_object(geom, display_name, layer_index,
                                               attributes=attributes)
@@ -2007,28 +1982,11 @@ class NarwhalContext:
         resolved = (self.model.current_layer_index if layer_index is None
                     else layer_index)
         _assign_picture_material(self.model, obj_id, geom)
-        if publication is None and clone_source is not None:
-            # #493: a refused native display clone refuses the copy by name and leaves
-            # nothing behind: no model object, no Blender object or mesh, no name used.
-            allocations = {"objects": [], "meshes": []}
-            try:
-                self._make_display_object(geom, display_name, resolved,
-                                          allocations=allocations, clone_source=clone_source)
-            except Exception:
-                self._remove_publication_allocations(allocations)
-                self.model.remove_object(obj_id)
-                if self.counters.get(base_name) == counter + 1:
-                    if counter:
-                        self.counters[base_name] = counter
-                    else:
-                        self.counters.pop(base_name, None)
-                raise
-        elif publication is None:
+        if publication is None:
             self._make_display_object(geom, display_name, resolved)
         else:
             display = self._make_display_object(
-                geom, display_name, resolved, allocations=publication["allocations"],
-                clone_source=clone_source)
+                geom, display_name, resolved, allocations=publication["allocations"])
             if display is None:
                 raise RuntimeError("publication did not create a display object")
         check()
@@ -2151,8 +2109,7 @@ class NarwhalContext:
         return self._make_display_object(geom, name, layer_index, fobj=fobj, layers=layers)
 
     def _make_display_object(self, geom, display_name: str, layer_index: int = 0,
-                             fobj=None, layers=None, *, allocations=None, prepared_display=None,
-                             clone_source=None):
+                             fobj=None, layers=None, *, allocations=None, prepared_display=None):
         """Tessellate `geom` into a Blender object named `display_name`.
 
         Shared by add_geometry (new geometry) and rebuild_display (after Open). `fobj` (the
@@ -2162,24 +2119,6 @@ class NarwhalContext:
         loop (rebuild_display reads it ONCE, then passes it in). When None (add_geometry, or
         a direct call), it is read here as before -- other callers are unchanged.
         """
-        if (clone_source is not None and prepared_display is None
-                and isinstance(geom, (r3.Brep, r3.Extrusion, r3.Surface))
-                and bridge.picture_frame(geom) is None):
-            import bpy
-            import numpy as np
-
-            src_name, rigid_m = clone_source
-            src_ob = bpy.data.objects.get(src_name)
-            if (src_ob is not None and src_ob.type == "MESH" and src_ob.data is not None
-                    and len(src_ob.data.polygons) > 0
-                    and np.allclose(np.asarray(src_ob.matrix_world), np.eye(4), atol=1e-6)):
-                ob = bridge.clone_display_object(
-                    src_name, display_name, rigid_m, allocations=allocations)
-                if not ob.data.materials:
-                    if layers is None:
-                        layers = self.model.layers()
-                    self._apply_layer_material(ob, layer_index, layers)
-                return ob
         # Native publication (blocker A5): the producers RECORD the mesh and the runtime
         # builds it; `bmesh_to_object` hands the recorded mesh to the runtime.
         produce = bridge.geometry_display_spec
@@ -12017,13 +11956,7 @@ def _duplicate_with_transform(ctx: NarwhalContext, name: str, xform: r3.Transfor
     # groups (`_group_copies` maps them to NEW groups) are not copied.
     attrs, _holder = _source_attributes(ctx, name)      # the holder owns attrs: keep it
     layer = int(attrs.LayerIndex) if attrs is not None else None
-    clone = {}
-    if bridge.can_clone_display_object():
-        from . import native_preview
-        rigid = native_preview.admit_rigid_display_transform(bridge._xform_matrix(xform))
-        if rigid is not None:
-            clone["clone_source"] = (name, rigid)
-    _, display_name = ctx.add_geometry(dup, base_name, layer, attributes=attrs, **clone)
+    _, display_name = ctx.add_geometry(dup, base_name, layer, attributes=attrs)
     return display_name
 
 
@@ -12101,40 +12034,41 @@ def _copy_set(ctx: NarwhalContext, names, xform_of, base_name):
     return _all_or_nothing_copies(ctx, make, base_name)
 
 
-def _all_or_nothing_copies(ctx: NarwhalContext, make, base_name="Copy"):
-    """#493: one copy set is all or nothing.
+def _all_or_nothing_copies(ctx: NarwhalContext, make, base_name):
+    """#493: run ``make()``, which makes one copy set; if it raises, leave no copies.
 
-    ``make()`` makes every copy of the set and returns its result. If any copy is refused
-    (or anything else raises), the copies already made are rolled back with the rest of
-    the document, the copy names are released and SelLast's created batch is restored,
-    then the error is re-raised. Outside an open record the set is ONE Undo step that a
-    refusal abandons, so a refused set leaves no Undo step at all. Inside a caller's
-    record (a command, a Gumball drag) the record stays the caller's. A context with no
-    Undo stack, or a disabled one, owns no step; the document still rolls back.
+    The document goes back to the open Undo record's own "before" snapshot, so a set that
+    succeeds takes no snapshot of its own. A record that had already captured goes back to
+    where IT began: a command is refused whole, and a Gumball drag re-applies its move
+    (`ui._gumball_toggle_copy`). With no record open the set is one Undo step, dropped on
+    refusal. With Undo recording off there is no "before" to return to, as for any command.
     """
     stack = getattr(ctx, "undo", None)
-    owns = stack is not None and stack.enabled and not stack.recording
-    baseline = ctx.model.snapshot()
-    names = getattr(ctx, "counters", {})
-    counters = dict(names)
-    created = selection_state.snapshot_created(ctx.model)
+    if stack is None or not stack.enabled:
+        return make()
+    owns = not stack.recording
     if owns:
         stack.begin(base_name)
+    record, captured = stack._open, stack.captured
+    names = getattr(ctx, "counters", {})
+    counters, created = dict(names), selection_state.snapshot_created(ctx.model)
     try:
         result = make()
     except BaseException:
         try:
-            if not NarwhalContext._same_publication_document(baseline, ctx.model.snapshot()):
-                ctx.model.validate_restore(baseline)
-                getattr(ctx, "_restore_document", ctx.model.restore)(baseline)
+            before = record.before
+            if before is not None:
+                ctx._restore_document(before)
+                if not captured:
+                    record.before = None       # nothing left to record
             names.clear()
             names.update(counters)
             selection_state.restore_created(ctx.model, created)
         finally:
-            if owns and stack.recording:
+            if owns:
                 stack.abandon()
         raise
-    if owns and stack.recording:
+    if owns:
         stack.end()
     return result
 

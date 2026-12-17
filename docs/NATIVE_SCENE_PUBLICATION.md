@@ -217,7 +217,6 @@ makes the write Python made:
 |---|---|---|
 | `nh_scene_set_properties` | `ob.<bool> = v`, `ob.matrix_world = M`, `id[key] = v` | RNA set + `RNA_property_update` with the running context (`pyrna_py_to_prop`); ID properties as `BPy_IDProperty_Map_ValidateAndCreate` (in place for the same type, replaced otherwise, a statically typed clash refused). The whole batch is resolved and checked before the first write. |
 | `nh_scene_object_new` | `objects.new(name, mesh)` + `scene.collection.objects.link` | a block instance sharing its definition's mesh |
-| `nh_scene_mesh_clone` | rebuilding a rigid copy's display mesh | `BKE_id_copy` of the source's mesh, positions moved in place, then a new object (#493). The caller admits the transform with `native_preview.admit_rigid_display_transform` (#757); the check refuses only values that are not finite |
 | `nh_scene_remove` | `batch_remove(objects)` then `batch_remove(<their meshes left without users>)` | `BKE_id_multi_delete` + the `NC_WINDOW` notifier, twice; a stale name refuses before anything is deleted |
 | `nh_scene_app_collection` | `bridge.curve_collection` | `collections.new` + `children.link` when missing, each view layer resynced (`vl.layer_collection.children` does) and its layer collection hidden, the app-drawn flag |
 

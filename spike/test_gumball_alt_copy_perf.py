@@ -74,13 +74,6 @@ def centroid(geom):
     return occt.mass_properties(kernel.master_of(geom), True)["volume_centroid"]
 
 
-def vertex_normals(name):
-    ob = bpy.data.objects[name]
-    nrm = np.empty(len(ob.data.vertices) * 3, dtype=np.float32)
-    ob.data.vertex_normals.foreach_get("vector", nrm)
-    return nrm.reshape(-1, 3)
-
-
 def same_display(a, b, shift=(0.0, 0.0, 0.0)):
     if a.shape != b.shape:
         return False
@@ -124,15 +117,8 @@ want_types = occt.face_types(kernel.master_of(src_geom))
 want_vol = occt.volume(kernel.master_of(src_geom))
 c0 = centroid(src_geom)
 verts0 = world_verts(src)
-src_mesh_counts = (len(bpy.data.objects[src].data.vertices),
-                   len(bpy.data.objects[src].data.edges),
-                   len(bpy.data.objects[src].data.polygons))
-src_normals0 = vertex_normals(src)
-src_bw = getattr(bpy.data.objects[src].data, "narwhal_boundary_wires", None)
 check(want_types.get("TORUS", 0) > 0 and want_types.get("CYLINDER", 0) > 0,
       "fixture is an exact filleted, drilled solid", want_types)
-check(bridge.can_clone_display_object(),
-      "the runtime exports nh_scene_mesh_clone (mandatory for this suite)")
 ctx.select_by_names([src])
 ctx.undo.clear()
 before = {o.Attributes.Name for o in ctx.model.file.Objects}
@@ -140,30 +126,35 @@ before = {o.Attributes.Name for o in ctx.model.file.Objects}
 st = drag_state(src, (15.0, 10.0, 5.0))
 ui._gumball_drag = st
 ctx.begin_undo("Gumball Move")
-with Counter(commands, "apply_transform") as applied, \
-        Counter(bridge, "clone_display_object") as cloned, \
-        Counter(bridge, "publish_display_spec") as published:
+with Counter(commands, "apply_transform") as applied:
     for _ in range(7):                           # drag 7 before Alt is tapped
         st["total"] += 1.0
         ui._gumball_apply(bridge.translation_xform((1.0, 0.0, 0.0)))
     check(applied.calls == 0, "a plain drag defers every frame", applied.calls)
-    with Counter(bridge, "display_tessellation") as meshed:
-        message = ui._gumball_toggle_copy()
+    real_set, snapshots = commands._copy_set, []
+
+    def counted_set(*args):
+        with Counter(ctx.model, "snapshot") as taken:
+            made = real_set(*args)
+        snapshots.append(taken.calls)
+        return made
+
+    commands._copy_set = counted_set
+    try:
+        with Counter(bridge, "display_tessellation") as meshed:
+            message = ui._gumball_toggle_copy()
+    finally:
+        commands._copy_set = real_set
+    check(snapshots == [0], "the copy takes no snapshot: the drag's record has one", snapshots)
     check(message and "left 1 copy" in message, "Alt leaves one copy behind", message)
     check(meshed.calls == 0,
           "the copy is drawn from its source's display mesh, not re-meshed", meshed.calls)
     check(applied.calls == 1, "the tap flushes the drag so far once", applied.calls)
-    check(cloned.calls == 1 and published.calls == 0,
-          "the copy publishes once via nh_scene_mesh_clone, not BMesh rebuild",
-          (cloned.calls, published.calls))
     for _ in range(12):                          # keep dragging in copy mode
         st["total"] += 1.0
         ui._gumball_apply(bridge.translation_xform((1.0, 0.0, 0.0)))
     check(applied.calls == 1,
           "copy-mode frames defer: no exact transform per mouse event", applied.calls)
-    check(cloned.calls == 1 and published.calls == 0,
-          "no per-frame display publication while dragging in copy mode",
-          (cloned.calls, published.calls))
     line = ui._gumball_end()
     check(applied.calls == 2, "release applies the rest exactly once", applied.calls)
 check(line == "Gumball: moved 19 along x", "the drag reports its total", line)
@@ -184,19 +175,6 @@ check(math.dist(centroid(ctx.geom_by_name(src)), (c0[0] + 19.0, c0[1], c0[2])) <
       "the original's master moved 19 along x", centroid(ctx.geom_by_name(src)))
 check(copy is not None and same_display(verts0, world_verts(copy)),
       "the copy's display mesh is the source's, at the start position (7 out, 7 back)")
-if copy is not None:
-    copy_ob = bpy.data.objects[copy]
-    copy_counts = (len(copy_ob.data.vertices), len(copy_ob.data.edges),
-                   len(copy_ob.data.polygons))
-    check(copy_counts == src_mesh_counts,
-          "the copy has identical vertex, edge and triangle counts",
-          (copy_counts, src_mesh_counts))
-    nrm_diff = float(np.abs(vertex_normals(copy) - src_normals0).max())
-    check(nrm_diff <= 1e-6,
-          "the copy preserves smooth-shading normals within 1e-6", nrm_diff)
-    if src_bw is not None:
-        check(getattr(copy_ob.data, "narwhal_boundary_wires", None) == src_bw,
-              "the copy preserves narwhal_boundary_wires edge overlay")
 check(same_display(verts0, world_verts(src), (19.0, 0.0, 0.0)),
       "the original's display follows its master")
 check(ctx.undo.undo_names() == ["Gumball Move"], "one Undo step", ctx.undo.undo_names())
@@ -235,85 +213,43 @@ ctx.undo_last()
 names_now = {o.Attributes.Name for o in ctx.model.file.Objects}
 check(names_now == before, "Undo removes the copy", names_now ^ before)
 
-print("\n-- a refused native clone refuses the copy and rolls everything back --")
-ctx = app_state.ctx
-bound = bridge._native_mesh_clone()
-_saved_clone = bridge._NATIVE_MESH_CLONE
-model_names0 = {o.Attributes.Name for o in ctx.model.file.Objects}
-blender_objects0 = {o.name for o in bpy.data.objects}
-blender_meshes0 = {m.name for m in bpy.data.meshes}
-undo0 = list(ctx.undo.undo_names())
-counters0 = dict(ctx.counters)
-refusal = None
+print("\n-- a refused copy leaves no copy and keeps the drag (#493) --")
+ctx = reset()
+src = ctx.add_geometry(drilled_fillet(), "Solid")[1]
+c0 = centroid(ctx.geom_by_name(src))
+verts0, shown = world_verts(src), {o.name for o in bpy.data.objects}
+ctx.select_by_names([src])
+ctx.undo.clear()
+st = drag_state(src, (15.0, 10.0, 5.0))
+ui._gumball_drag = st
+ctx.begin_undo("Gumball Move")
+st["total"] += 7.0
+ui._gumball_apply(bridge.translation_xform((7.0, 0.0, 0.0)))
+real_group = commands._group_copies
+
+
+def refuse(*_args):
+    raise RuntimeError("refused")
+
+
+commands._group_copies = refuse                  # the copy is in the document and on screen
 try:
-    _fn, MeshClone, Result = bound
-    # Any nonzero status is a native refusal of nh_scene_mesh_clone.
-    bridge._NATIVE_MESH_CLONE = (lambda request, result: 7, MeshClone, Result)
-    try:
-        commands._duplicate_with_transform(
-            ctx, src, bridge.translation_xform((0.0, 30.0, 0.0)), "Copy")
-    except bridge.NativeScenePublishRefused as exc:
-        refusal = exc
+    message = ui._gumball_toggle_copy()
 finally:
-    bridge._NATIVE_MESH_CLONE = _saved_clone
-check(refusal is not None and "refused" in str(refusal),
-      "a refused native clone is reported by name", repr(refusal))
-check({o.Attributes.Name for o in ctx.model.file.Objects} == model_names0,
-      "no model object is left behind",
-      {o.Attributes.Name for o in ctx.model.file.Objects} ^ model_names0)
-check({o.name for o in bpy.data.objects} == blender_objects0,
-      "no Blender object is left behind", {o.name for o in bpy.data.objects} ^ blender_objects0)
-check({m.name for m in bpy.data.meshes} == blender_meshes0,
-      "no Blender mesh is left behind", {m.name for m in bpy.data.meshes} ^ blender_meshes0)
-check(list(ctx.undo.undo_names()) == undo0, "the Undo stack is unchanged",
-      (ctx.undo.undo_names(), undo0))
-check(dict(ctx.counters) == counters0, "the copy's name is not consumed",
-      (ctx.counters, counters0))
-
-print("\n-- a refused second copy rolls the whole copy set back --")
-ctx = app_state.ctx
-second = ctx.add_geometry(drilled_fillet(), "Solid")[1]
-_fn, MeshClone, Result = bridge._native_mesh_clone()
-_saved_clone = bridge._NATIVE_MESH_CLONE
-model_names0 = {o.Attributes.Name for o in ctx.model.file.Objects}
-blender_objects0 = {o.name for o in bpy.data.objects}
-blender_meshes0 = {m.name for m in bpy.data.meshes}
-undo0 = list(ctx.undo.undo_names())
-counters0 = dict(ctx.counters)
-clone_calls = []
-
-
-def _first_clone_then_refuse(request, result):
-    clone_calls.append(1)
-    return _fn(request, result) if len(clone_calls) == 1 else 7
-
-
-refusal = None
-try:
-    bridge._NATIVE_MESH_CLONE = (_first_clone_then_refuse, MeshClone, Result)
-    try:
-        commands._copy_set(ctx, [src, second],
-                           lambda _nm: bridge.translation_xform((0.0, 40.0, 0.0)), "Copy")
-    except bridge.NativeScenePublishRefused as exc:
-        refusal = exc
-finally:
-    bridge._NATIVE_MESH_CLONE = _saved_clone
-check(len(clone_calls) == 2, "the first copy cloned and the second was refused", clone_calls)
-check(refusal is not None and "refused" in str(refusal),
-      "the refused second copy is reported by name", repr(refusal))
-check({o.Attributes.Name for o in ctx.model.file.Objects} == model_names0,
-      "the first copy is rolled back from the model too",
-      {o.Attributes.Name for o in ctx.model.file.Objects} ^ model_names0)
-check({o.name for o in bpy.data.objects} == blender_objects0,
-      "no Blender object of the set is left behind",
-      {o.name for o in bpy.data.objects} ^ blender_objects0)
-check({m.name for m in bpy.data.meshes} == blender_meshes0,
-      "no Blender mesh of the set is left behind",
-      {m.name for m in bpy.data.meshes} ^ blender_meshes0)
-check(list(ctx.undo.undo_names()) == undo0, "the refused set leaves no Undo step",
-      (ctx.undo.undo_names(), undo0))
-check(dict(ctx.counters) == counters0, "no copy name of the set is consumed",
-      (ctx.counters, counters0))
+    commands._group_copies = real_group
+check(message and "copy failed" in message, "the refusal is reported", message)
+check([o.Attributes.Name for o in ctx.model.file.Objects] == [src]
+      and {o.name for o in bpy.data.objects} == shown,
+      "no copy is left in the document or on screen")
+st["total"] += 5.0
+ui._gumball_apply(bridge.translation_xform((5.0, 0.0, 0.0)))
+ui._gumball_end()
+check(math.dist(centroid(ctx.geom_by_name(src)), (c0[0] + 12.0, c0[1], c0[2])) < 1e-9,
+      "the drag goes on from where it was", centroid(ctx.geom_by_name(src)))
+check(same_display(verts0, world_verts(src), (12.0, 0.0, 0.0)), "its display follows")
+ctx.undo_last()
+check(math.dist(centroid(ctx.geom_by_name(src)), c0) < 1e-9 and ctx.undo.undo_names() == [],
+      "one Undo takes the whole drag back", ctx.undo.undo_names())
 
 print("\n-- the carried display mesh: rigid motions only, composed correctly --")
 ctx = reset()
