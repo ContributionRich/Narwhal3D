@@ -245,6 +245,14 @@ impl<'a> Transaction<'a> {
         if layer.parent == layer.id || (layer.parent != Id::NIL && self.doc.layer(layer.parent).is_none()) {
             return Err(Error::new("invalid parent layer"));
         }
+        // a layer cannot move under its own descendant
+        let mut at_parent = layer.parent;
+        while at_parent != Id::NIL {
+            if at_parent == layer.id {
+                return Err(Error::new("refused: a layer cannot move under its own sublayer"));
+            }
+            at_parent = self.doc.layer(at_parent).map_or(Id::NIL, |l| l.parent);
+        }
         let before = self.doc.layers[at].clone();
         if before == layer {
             return Ok(());
@@ -273,6 +281,41 @@ impl<'a> Transaction<'a> {
         }
         let before = self.doc.layers[at].clone();
         self.record(Change::Layer { before: Some((at, before)), after: None });
+        Ok(())
+    }
+
+    /// Move a layer under `parent` (Id::NIL: top level).
+    pub fn move_layer(&mut self, id: Id, parent: Id) -> Result<()> {
+        let layer = Layer { parent, ..self.doc.layer(id).ok_or_else(|| Error::new("no such layer"))?.clone() };
+        self.set_layer(layer)
+    }
+
+    /// Delete a layer and all its sublayers. OURS (our documented rule): `delete_layer`
+    /// refuses a parent with children; this deletes the whole tree in one record, refused
+    /// by name when any layer in it holds objects or is the current layer.
+    pub fn delete_layer_tree(&mut self, id: Id) -> Result<()> {
+        self.doc.layer(id).ok_or_else(|| Error::new("no such layer"))?;
+        let mut order = Vec::new();   // children before parents
+        fn walk(doc: &Document, id: Id, out: &mut Vec<Id>) {
+            for l in doc.layers.iter().filter(|l| l.parent == id) {
+                walk(doc, l.id, out);
+            }
+            out.push(id);
+        }
+        walk(self.doc, id, &mut order);
+        for l in &order {
+            let held = self.doc.objects.values().filter(|o| o.attributes.layer == *l).count();
+            let name = self.doc.layer_full_path(*l).unwrap_or_default();
+            if held > 0 {
+                return Err(Error::new(format!("refused: layer \"{name}\" still holds {held} object(s)")));
+            }
+            if self.doc.current_layer == *l {
+                return Err(Error::new(format!("refused: layer \"{name}\" is the current layer")));
+            }
+        }
+        for l in order {
+            self.delete_layer(l)?;
+        }
         Ok(())
     }
 
@@ -600,6 +643,50 @@ impl<'a> Transaction<'a> {
         })
     }
 
+    /// Rhino's Block: a new definition named `name` from `members`, moved so `base` is
+    /// its origin; the members become definition members and one instance placed at `base`
+    /// (on the current layer, else the first member's) takes their place. Returns the
+    /// definition's and the instance's ids.
+    pub fn create_block(&mut self, name: &str, base: [f64; 3], members: &[Id]) -> Result<(Id, Id)> {
+        unique_names(self.doc.blocks.iter().map(|b| b.name.as_str()).chain([name]), "block definition")?;
+        if members.is_empty() {
+            return Err(Error::new("refused: a block definition needs at least one object"));
+        }
+        let mut seen = std::collections::HashSet::new();
+        for m in members {
+            let o = self.doc.object(*m).ok_or_else(|| Error::new("no such object"))?;
+            if o.attributes.mode == MODE_BLOCK_MEMBER || !seen.insert(*m) {
+                return Err(Error::new("refused: an object is already a block definition member (or listed twice)"));
+            }
+        }
+        let to_origin = translation([-base[0], -base[1], -base[2]]);
+        for m in members {
+            let mut o = self.doc.transformed_object(*m, &to_origin)?;
+            o.attributes.mode = MODE_BLOCK_MEMBER;
+            o.attributes.visible = true;
+            self.replace_object(o)?;
+        }
+        let id = Id::new_random();
+        let block = crate::BlockDefinition { id, name: name.to_owned(), members: members.to_vec() };
+        self.change_tables(|t| {
+            t.blocks.push(block);
+            Ok(())
+        })?;
+        let layer = if self.doc.layer(self.doc.current_layer).is_some() {
+            self.doc.current_layer
+        } else {
+            self.doc.objects[&members[0]].attributes.layer
+        };
+        let instance = self.insert(id, &translation(base), layer)?;
+        Ok((id, instance))
+    }
+
+    /// Rhino's Insert: a new instance of a block definition placed by row-major `xform`.
+    pub fn insert(&mut self, definition: Id, xform: &[f64; 16], layer: Id) -> Result<Id> {
+        let object = self.doc.new_instance(definition, xform, layer)?;
+        self.add_object(object)
+    }
+
     /// Commit: one Undo record, or none when nothing changed. Returns whether one was made.
     pub fn commit(mut self) -> bool {
         self.finished = true;
@@ -657,4 +744,8 @@ fn unique_names<'a>(names: impl Iterator<Item = &'a str>, what: &str) -> Result<
         }
     }
     Ok(())
+}
+
+fn translation(t: [f64; 3]) -> [f64; 16] {
+    [1.0, 0.0, 0.0, t[0], 0.0, 1.0, 0.0, t[1], 0.0, 0.0, 1.0, t[2], 0.0, 0.0, 0.0, 1.0]
 }

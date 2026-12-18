@@ -375,6 +375,21 @@ pub(crate) fn save_plan(doc: &Document, overrides: &HashMap<Id, Arc<[u8]>>) -> V
         w.u8(1);
         w.id(doc.current_dim_style);
     }
+    // block definitions: [id, flag 0 keep / 2 new, name, member ids]
+    w.u32(doc.blocks.len() as u32);
+    for b in &doc.blocks {
+        w.id(b.id);
+        if doc.base_blocks.contains(&b.id) {
+            w.u8(0);
+            continue;
+        }
+        w.u8(2);
+        w.str(&b.name);
+        w.u32(b.members.len() as u32);
+        for m in &b.members {
+            w.id(*m);
+        }
+    }
     w.u32(doc.order.len() as u32);
     for id in &doc.order {
         let o = &doc.objects[id];

@@ -409,6 +409,7 @@ pub(crate) struct Tables {
     pub layer_linetypes: HashMap<Id, Id>,
     pub dim_styles: Vec<DimStyle>,
     pub current_dim_style: Id,
+    pub blocks: Vec<BlockDefinition>,
 }
 
 /// What the opened file's settings held (compared at save).
@@ -512,7 +513,8 @@ pub struct Document {
     pub(crate) dim_styles: Vec<DimStyle>,
     pub(crate) current_dim_style: Id,
     hatch_patterns: Vec<HatchPattern>,
-    blocks: Vec<BlockDefinition>,
+    pub(crate) base_blocks: std::collections::HashSet<Id>,
+    pub(crate) blocks: Vec<BlockDefinition>,
     pub(crate) document_text: Vec<(String, String)>,
     pub(crate) cplanes: Vec<NamedCPlane>,
     pub(crate) views: Vec<NamedView>,
@@ -580,6 +582,7 @@ impl Document {
             dim_styles: export.dim_styles.clone(),
             current_dim_style: export.current_dim_style,
             hatch_patterns: export.hatch_patterns.clone(),
+            base_blocks: export.blocks.iter().map(|b| b.id).collect(),
             layer_materials: export.layer_materials.clone(),
             blocks: export.blocks.clone(),
             preview: None,
@@ -698,6 +701,7 @@ impl Document {
             layer_linetypes: self.layer_linetypes.clone(),
             dim_styles: self.dim_styles.clone(),
             current_dim_style: self.current_dim_style,
+            blocks: self.blocks.clone(),
         }
     }
     pub(crate) fn set_tables(&mut self, t: &Tables) {
@@ -712,9 +716,29 @@ impl Document {
         self.layer_linetypes = t.layer_linetypes.clone();
         self.dim_styles = t.dim_styles.clone();
         self.current_dim_style = t.current_dim_style;
+        self.blocks = t.blocks.clone();
     }
     pub fn layers(&self) -> &[Layer] {
         &self.layers
+    }
+    /// A layer's full path name, parents first, joined by "::" as Rhino names sublayers.
+    pub fn layer_full_path(&self, id: Id) -> Option<String> {
+        let mut names = Vec::new();
+        let mut at = id;
+        while at != Id::NIL {
+            let l = self.layer(at)?;
+            if names.len() > self.layers.len() {
+                return None;   // a cycle (never made by a transaction)
+            }
+            names.push(l.name.as_str());
+            at = l.parent;
+        }
+        names.reverse();
+        Some(names.join("::"))
+    }
+    /// The layer a full path names ("Parent::Child").
+    pub fn layer_by_path(&self, path: &str) -> Option<Id> {
+        self.layers.iter().map(|l| l.id).find(|id| self.layer_full_path(*id).as_deref() == Some(path))
     }
     pub fn layer(&self, id: Id) -> Option<&Layer> {
         self.layers.iter().find(|l| l.id == id)
