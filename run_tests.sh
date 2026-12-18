@@ -311,6 +311,11 @@ run "Rust host-sdk format" cargo +1.95.0 fmt --manifest-path native/host_sdk/Car
 run "Rust host-sdk Clippy" cargo +1.95.0 clippy --manifest-path native/host_sdk/Cargo.toml --target-dir "$HOST_SDK_TEST_DIR/target" --all-targets --offline --locked -- -D warnings
 run "Rust host-sdk conformance" cargo +1.95.0 test --manifest-path native/host_sdk/Cargo.toml --target-dir "$HOST_SDK_TEST_DIR/target" --offline --locked
 run "Rust host-sdk minimal example" cargo +1.95.0 run --manifest-path native/host_sdk/Cargo.toml --target-dir "$HOST_SDK_TEST_DIR/target" --example minimal_extension --offline --locked
+DETMATH_TEST_DIR="$PRECLOSE_TEST_DIR/detmath"
+mkdir -p "$DETMATH_TEST_DIR"
+run "Rust detmath format" cargo +1.95.0 fmt --manifest-path native/detmath/Cargo.toml --check
+run "Rust detmath Clippy" cargo +1.95.0 clippy --manifest-path native/detmath/Cargo.toml --target-dir "$DETMATH_TEST_DIR/target" --all-targets --offline --locked -- -D warnings
+run "Rust detmath correct rounding and lint scanner" cargo +1.95.0 test --release --manifest-path native/detmath/Cargo.toml --target-dir "$DETMATH_TEST_DIR/target" --offline --locked
 COMMAND_CORE_TEST_DIR="$PRECLOSE_TEST_DIR/command-core"
 mkdir -p "$COMMAND_CORE_TEST_DIR"
 run "Rust command-core format" cargo +1.95.0 fmt --manifest-path native/command_core/Cargo.toml --check

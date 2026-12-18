@@ -20,8 +20,11 @@
 //! but without a hardware FMA the standard library falls back to the C library's
 //! `fma`, so it is routed here as well.
 //!
-//! `tests/detmath_lint.rs` fails if a direct `.sin(` / `.powf(` / ... call
-//! appears anywhere in this crate's sources outside this file.
+//! Each crate that depends on this one runs [`lint::assert_crate_clean`] from
+//! its `tests/detmath_lint.rs`, which fails on any direct `.sin(` / `.powf(` /
+//! ... call in that crate's sources.
+
+pub mod lint;
 
 /// Deterministic replacements for the platform-dependent `f64` methods.
 pub trait DetMath: Sized + Copy {

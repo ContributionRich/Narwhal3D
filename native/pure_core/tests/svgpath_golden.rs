@@ -62,6 +62,16 @@ fn platform_golden_rows() -> Vec<&'static str> {
     assert_eq!(overrides.len(), 356);
     // The original captures above stay as recorded; every platform now checks
     // the one portable answer (the Linux capture plus portable-math overrides).
+    //
+    // Segment-count noise, kept deliberately. For an arc whose radii only just
+    // fit the chord (a half turn), the centre offset is sqrt(num/den) with num a
+    // rounding residue near zero, so the sweep lands about 2e-8 rad either side
+    // of pi. Past pi, the arc gains a third ~2e-8 rad segment; 242 original
+    // answers carry it. Rows 90, 340 and 630 differ only because the C
+    // library's last bit of cos/sin(rotation) flipped the residue's sign. With
+    // `detmath` the residue, and so the count, is identical on every platform.
+    // A slack rule would remove the dependence but rewrite those 242 recorded
+    // answers, so it is not applied.
     let selected = portable::apply(linux, include_str!("fixtures/svgpath_golden.portable"), '|');
     assert_eq!(selected.len(), 3124);
     assert!(

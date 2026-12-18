@@ -6,6 +6,7 @@
 //! `_local_tolerances`, `_local_resolve_target` and `shape_from_brep_data`. Rust owns the
 //! parsing, validation, signature matching and law orientation; OCCT runs in
 //! `cpp/recipe_bevels.inc`.
+use narwhal_detmath::DetMath;
 
 use crate::recipe::{refuse, write_detail, Refusal, Replay};
 use crate::recipe_profiles::{knot_arrays, truthy};
@@ -484,7 +485,7 @@ pub fn signature_matches(
 }
 
 fn distance(a: &[f64; 3], b: &[f64]) -> f64 {
-    (0.0 + (a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
+    (0.0 + (a[0] - b[0]).dpowi(2) + (a[1] - b[1]).dpowi(2) + (a[2] - b[2]).dpowi(2)).sqrt()
 }
 
 /// `occt_backend._local_resolve_target`: the unique 0-based part matching `target`.
@@ -594,7 +595,7 @@ fn edge_ends(replay: &Replay, kind: &str, index: u64) -> Result<[f64; 6], Refusa
 }
 
 fn dist(a: &[f64], b: &[f64]) -> f64 {
-    (0.0 + (a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
+    (0.0 + (a[0] - b[0]).dpowi(2) + (a[1] - b[1]).dpowi(2) + (a[2] - b[2]).dpowi(2)).sqrt()
 }
 
 /// Optional `trim_and_join` key on `fillet`/`chamfer` recipes (default `true`).

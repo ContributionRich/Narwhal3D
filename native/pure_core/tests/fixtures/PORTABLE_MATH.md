@@ -37,3 +37,7 @@ independent Windows captures stay as records and keep their own checks.
 Three `svgpath_golden` rows (90, 340, 630) change their Bezier segment count:
 each is an arc whose radii are scaled up so the sweep is exactly a half turn,
 where the segment count depends on the last bit of the computed sweep.
+The sweep's noise is about 2e-8 rad, which comes from a square root of a near-zero
+rounding residue, so it is larger than a last-bit effect. With `detmath` it is the
+same on every platform. See the comment in `tests/svgpath_golden.rs` for why no
+slack rule was adopted.

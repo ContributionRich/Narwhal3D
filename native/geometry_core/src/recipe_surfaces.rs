@@ -703,6 +703,7 @@ fn eval_kind(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use narwhal_detmath::DetMath;
 
     #[test]
     fn recipe_floats_parse_exactly_like_python() {
@@ -963,8 +964,8 @@ mod tests {
                 )
             };
             assert_eq!(n, 2, "expected 2 section hits at x=5 for {pipe_json}");
-            let r0 = (points[1].hypot(points[2])).abs();
-            let r1 = (points[4].hypot(points[5])).abs();
+            let r0 = (points[1].dhypot(points[2])).abs();
+            let r1 = (points[4].dhypot(points[5])).abs();
             assert!((r0 - r1).abs() < 1e-3, "asymmetric hit radii {r0} vs {r1}");
             0.5 * (r0 + r1)
         };

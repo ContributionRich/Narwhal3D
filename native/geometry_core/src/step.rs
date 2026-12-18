@@ -381,6 +381,7 @@ pub unsafe extern "C" fn narwhal_geometry_core_step_compound_export_v1(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use narwhal_detmath::DetMath;
 
     extern "C" {
         fn narwhal_occt_adapter_step_unit_static(which: u32, out: *mut c_char, cap: usize) -> i32;
@@ -468,7 +469,7 @@ mod tests {
                     volume.as_mut_ptr(),
                 )
             };
-            let expected = std::f64::consts::PI * 2.0 * scale.powi(3);
+            let expected = std::f64::consts::PI * 2.0 * scale.dpowi(3);
             assert!(
                 (volume[0] - expected).abs() < 1e-9 * expected,
                 "{unit}: {volume:?}"
