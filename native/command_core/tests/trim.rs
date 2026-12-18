@@ -344,7 +344,8 @@ fn refusals_by_name_keep_or_end_the_command_as_trimcmd() {
     // A surface cutter ends the command (MEASURED done=True).
     let (mut d, _) = Drive::with(&["S"]);
     d.curve(surface("S"));
-    let r = d.pick([5.0, 0.0, 0.0], line_l());
+    // MEASURED `TrimCmd.execute`: the cutters are checked before the pick is resolved.
+    let r = d.input(Input::Point([5.0, 0.0, 0.0])).unwrap();
     assert_eq!(r.transition, Transition::Cancelled);
     assert_eq!(
         r.message,
@@ -443,5 +444,18 @@ fn unimplemented_options_are_refused_and_stay_at_their_defaults() {
     assert_eq!(
         (r.transition, r.message.as_str()),
         (Transition::Cancelled, "Trim cancelled")
+    );
+}
+
+#[test]
+fn a_surface_cutter_is_refused_by_name_at_the_pick_even_with_nothing_under_it() {
+    let (mut d, _) = Drive::with(&["BoxCutter"]);
+    let r = d.curve(surface("BoxCutter"));
+    assert_eq!(r.transition, Transition::Prompt, "{}", r.message);
+    let r = d.input(Input::Point([2.0, 0.0, 0.0])).unwrap();
+    assert_eq!(r.transition, Transition::Cancelled);
+    assert_eq!(
+        r.message,
+        "Trim: BoxCutter is not a curve -- trimming with a surface is not implemented yet"
     );
 }

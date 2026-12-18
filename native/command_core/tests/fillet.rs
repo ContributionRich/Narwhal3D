@@ -5,7 +5,7 @@
 use narwhal_command_core::curve_input::{CurveData, CURVE_KIND_ARC};
 use narwhal_command_core::curve_output::{OutputCurve, KIND_ARC, KIND_LINE, KIND_NURBS};
 use narwhal_command_core::engine::{
-    CommandId, EffectKind, Error, Input, Outcome, Reply, Session, Transition,
+    CommandId, EffectKind, Error, Input, Outcome, Reply, Session, StickyStore, Transition,
 };
 use narwhal_command_core::fillet::{
     ADD_CORNER, DELETE, KEEP, REPLACE, ROLE_CURVES, ROLE_SELECT, SEGMENT,
@@ -503,5 +503,35 @@ fn a_radius_too_large_for_the_lines_is_refused_with_the_measured_message() {
         "Unable to fillet the curves. The fillet radius may be too big or the curves may not \
          be on the same plane near the fillet. (fillet radius 50.0 too large for this corner \
          (needs 50.0000 along each arm, have 10.0000))"
+    );
+}
+
+#[test]
+fn a_typed_radius_or_distances_is_remembered_even_when_cancelled() {
+    let (mut d, _) = Drive::new(CommandId::Fillet, &[]);
+    d.line("Radius");
+    let r = d.line("3");
+    assert_eq!(
+        StickyStore::completed(&d.session, &r),
+        Some((CommandId::Fillet, vec![("Radius", Value::Number(3.0))]))
+    );
+    let r = d.input(Input::Cancel).unwrap();
+    assert_eq!(r.transition, Transition::Cancelled);
+    let mut store = StickyStore::new();
+    store.record(StickyStore::completed(&d.session, &r));
+    let ctx = Context::default();
+    let (fresh, first) = Session::new(CommandId::Fillet, 0, &ctx);
+    let (_, first) = store.seed(fresh, first);
+    assert!(first.prompt.contains("Radius=3"), "{}", first.prompt);
+    let (mut c, _) = Drive::new(CommandId::Chamfer, &[]);
+    c.line("Distances");
+    c.line("2");
+    let r = c.input(Input::Cancel).unwrap();
+    assert_eq!(
+        StickyStore::completed(&c.session, &r),
+        Some((
+            CommandId::Chamfer,
+            vec![("Distances", Value::Text("2,1".into()))]
+        ))
     );
 }

@@ -6893,10 +6893,16 @@ impl StickyStore {
         session.seed_sticky(reply, &remembered)
     }
 
-    /// What to remember of `session` when `reply` completed it (`record`).
+    /// What to remember of `session` after `reply` (`record`): a completed session, or any
+    /// reply of a command whose options stick as soon as they are typed.
     pub fn completed(session: &Session, reply: &Reply) -> Option<StickyUpdate> {
         match (reply.transition, session.command()) {
             (Transition::Done, Some(command)) => Some((command, session.sticky_values())),
+            // MEASURED `FilletCmd` / `ChamferCmd`: a typed radius or distances is remembered as
+            // soon as it is typed, even when the command is then cancelled.
+            (_, Some(command @ (CommandId::Fillet | CommandId::Chamfer))) => {
+                Some((command, session.sticky_values()))
+            }
             _ => None,
         }
     }

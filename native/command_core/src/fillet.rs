@@ -862,6 +862,8 @@ fn copy(c: &CurveData) -> OutputCurve {
 }
 
 /// `Curve.Trim(a, b)`: the exact piece of `c` over `[a, b]` (openNURBS `Trim`).
+/// OURS: a piece of a polycurve or free-form curve comes back as ONE exact NURBS curve (its
+/// kinks kept as full-multiplicity knots), not as a polycurve the way the Python path split it.
 fn piece(c: &CurveData, a: f64, b: f64) -> Option<OutputCurve> {
     let (knots, cvs) = trimmed(c.degree + 1, c.rational, &c.knots, &c.cvs, a, b)?;
     output(c, &knots, &cvs)
