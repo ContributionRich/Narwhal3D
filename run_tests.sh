@@ -305,12 +305,25 @@ if [[ -n "${NARWHAL_HOST_CORE_BLENDER:-}" ]]; then
     run "Native host-core owned GUI input" "$HOST_CORE_TEST_DIR/actual-host" --exact actual_gui_input --nocapture
     run "Native startup hook in the owned runtime" "$HOST_CORE_TEST_DIR/actual-host" --exact actual_gui_startup --nocapture
 fi
+run "Rust host-core native hooks harness compilation" rustc +1.95.0 --edition=2024 --test \
+    native/host_core/host/actual_hooks.rs -o "$HOST_CORE_TEST_DIR/actual-hooks"
+run "Rust host-core native hooks trace admission" "$HOST_CORE_TEST_DIR/actual-hooks"
+if [[ -n "${NARWHAL_HOOKS_BLENDER:-}" ]]; then
+    # Needs NARWHAL_HOOKS_RESOURCES, NARWHAL_UI_CORE_LIBRARY and a private display + bus.
+    run "Native hooks (clipboard, region input, timers) in the owned runtime" \
+        "$HOST_CORE_TEST_DIR/actual-hooks" --ignored --exact actual_runtime_hooks --nocapture
+fi
 HOST_SDK_TEST_DIR="$PRECLOSE_TEST_DIR/host-sdk"
 mkdir -p "$HOST_SDK_TEST_DIR"
 run "Rust host-sdk format" cargo +1.95.0 fmt --manifest-path native/host_sdk/Cargo.toml --check
 run "Rust host-sdk Clippy" cargo +1.95.0 clippy --manifest-path native/host_sdk/Cargo.toml --target-dir "$HOST_SDK_TEST_DIR/target" --all-targets --offline --locked -- -D warnings
 run "Rust host-sdk conformance" cargo +1.95.0 test --manifest-path native/host_sdk/Cargo.toml --target-dir "$HOST_SDK_TEST_DIR/target" --offline --locked
 run "Rust host-sdk minimal example" cargo +1.95.0 run --manifest-path native/host_sdk/Cargo.toml --target-dir "$HOST_SDK_TEST_DIR/target" --example minimal_extension --offline --locked
+DETMATH_TEST_DIR="$PRECLOSE_TEST_DIR/detmath"
+mkdir -p "$DETMATH_TEST_DIR"
+run "Rust detmath format" cargo +1.95.0 fmt --manifest-path native/detmath/Cargo.toml --check
+run "Rust detmath Clippy" cargo +1.95.0 clippy --manifest-path native/detmath/Cargo.toml --target-dir "$DETMATH_TEST_DIR/target" --all-targets --offline --locked -- -D warnings
+run "Rust detmath correct rounding and lint scanner" cargo +1.95.0 test --release --manifest-path native/detmath/Cargo.toml --target-dir "$DETMATH_TEST_DIR/target" --offline --locked
 COMMAND_CORE_TEST_DIR="$PRECLOSE_TEST_DIR/command-core"
 mkdir -p "$COMMAND_CORE_TEST_DIR"
 run "Rust command-core format" cargo +1.95.0 fmt --manifest-path native/command_core/Cargo.toml --check
@@ -694,7 +707,7 @@ if command -v cargo >/dev/null 2>&1; then
         run "Rust native host AI/MCP service (MCP tool calls end to end on a headless document, refusals)" \
             env NARWHAL_HOSTDOC_REQUIRE_OPENNURBS=1 NARWHAL_HOSTDOC_REQUIRE_GEOMETRY_CORE=1 \
             NARWHAL_OPENNURBS_TREE="$OBSERVER_WORK/rhino3dm-8.35.0" NARWHAL_OPENNURBS_BUILD="$OBSERVER_WORK/on-observe-pic" \
-            NARWHAL_GEOMETRY_CORE_DIR="$ROOT/native/geometry_core/target/release" LD_LIBRARY_PATH="$OCCT_LIBS" \
+            NARWHAL_GEOMETRY_CORE_DIR="$ROOT/native/geometry_core/target/release" LD_LIBRARY_PATH="$OCCT_LIBS:$ROOT/native/geometry_core/target/release" \
             cargo +1.95.0 test --manifest-path native/host_automation/Cargo.toml --locked --offline --jobs 2
         run "Rust geometry-core Python boundary" env \
             NARWHAL_GEOMETRY_CORE="$ROOT/native/geometry_core/target/release/libnarwhal_geometry_core.so" \
@@ -856,7 +869,6 @@ PURE_SUITES=(
     spike/test_project_cmd.py
     spike/test_project_to_cplane_delete.py
     spike/test_cplane_options.py
-    spike/test_offset_fit_native.py
     spike/test_offset_shell.py
     spike/test_line_samples.py
     spike/test_polyline_samples.py
@@ -870,10 +882,7 @@ PURE_SUITES=(
     spike/test_surface_mass.py
     spike/test_surface_grid.py
     spike/test_surface_display_params.py
-    spike/test_offset_compact.py
-    spike/test_offset_options.py
     spike/test_offsetsrf_solidno_step.py
-    spike/test_offset_report127.py
     spike/test_report121_124.py
     spike/test_extrusion_creases.py
     spike/test_sweep1_mouse_inputs.py
@@ -1052,6 +1061,7 @@ BLENDER_SUITES=(
     spike/test_cap_command.py
     spike/test_loft_command_host.py
     spike/test_changedegree_host.py
+    spike/test_offset_native_host.py
     spike/test_offsetsrf_both_sides_host.py
     spike/test_ai_join_cap_host.py
     spike/test_join_surface_command.py
@@ -1367,6 +1377,7 @@ if [[ -n "${DISPLAY:-}" || -n "${WAYLAND_DISPLAY:-}" ]]; then
     run "preview responsiveness live" "$PYTHON" spike/test_preview_responsiveness_gui.py --run integration
     run "Library actual capture, insertion, drag and Undo" "$PYTHON" spike/test_library_gui.py --launch
     run "Native painter exact pixels live (Draw-list ABI 4)" "$PYTHON" spike/test_native_painter_gui.py --launch
+    run "Command bar painted by the UI core (R4)" "$PYTHON" spike/test_cmdbar_native_paint_gui.py --launch
     run "drawing constraints live" "$PYTHON" spike/test_drawing_behavior_gui.py --launch
     run "Zoom reference-scale actual projection live" "$PYTHON" spike/test_zoom_projection_gui.py --launch
     run "Plan parallel CPlane view live" "$PYTHON" spike/test_plan_gui.py --launch

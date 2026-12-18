@@ -92,6 +92,30 @@ pub fn library_lines(
         .collect()
 }
 
+/// The UI core the patched runtime loads itself at startup and hands input, clipboard,
+/// timers and the command-bar region source (native hooks R1-R4). An inherited value
+/// wins; otherwise only the library adjacent to the application is named, so that
+/// in-process loaders of that same path share one library instance. Empty when absent:
+/// a runtime that never attaches ui_core paints no command bar.
+pub fn ui_core_line(
+    root: &Path,
+    platform: &str,
+    env: &impl Fn(&str) -> Option<String>,
+) -> (String, String) {
+    let value = env("NARWHAL_UI_CORE_LIBRARY")
+        .filter(|v| !v.is_empty())
+        .or_else(|| {
+            let adjacent = root
+                .join("narwhal3d/native")
+                .join(library_file(platform, "narwhal_ui_core"));
+            adjacent
+                .is_file()
+                .then(|| adjacent.to_string_lossy().into_owned())
+        })
+        .unwrap_or_default();
+    ("NARWHAL_UI_CORE_LIBRARY".into(), value)
+}
+
 /// Message (and exit status 2) when the exact-save helper is missing.
 pub const BREP_WRITER_MISSING: &str = "error: BrepWriterMissing: the exact-save helper \
 (brep_writer ONBREP 1) is not available; run scripts/setup_dev_native.sh, or set \
@@ -167,7 +191,8 @@ pub fn launcher_test_report(
     arch: &str,
     env: &impl Fn(&str) -> Option<String>,
 ) -> String {
-    let mut lines = library_lines(root, platform, arch, env);
+    let mut lines = vec![ui_core_line(root, platform, env)];
+    lines.extend(library_lines(root, platform, arch, env));
     let brep = dev_brep_writer(root, platform, arch, env)
         .map(|p| p.to_string_lossy().into_owned())
         .or_else(|| env("NARWHAL3D_BREP_WRITER"))
@@ -247,6 +272,7 @@ pub fn run_with(args: &[String], env: &impl Fn(&str) -> Option<String>) -> Resul
     if launcher_test {
         return Ok(launcher_test_report(&root, &platform, &arch, env));
     }
+    lines.insert(0, ui_core_line(&root, &platform, &env));
     if let Some(dev) = dev {
         lines.push((
             "NARWHAL3D_BREP_WRITER".into(),
@@ -455,7 +481,7 @@ mod tests {
         let pure = put(r.join("narwhal3d/native/libnarwhal_pure_core.so"));
         let report = launcher_test_report(r, "linux", "x86_64", &inherited);
         let expected = format!(
-            "NARWHAL_PURE_CORE={}\nNARWHAL_SELECTION_CORE=\nNARWHAL_CDR_CORE=/inherited/cdr.so\n\
+            "NARWHAL_UI_CORE_LIBRARY=\nNARWHAL_PURE_CORE={}\nNARWHAL_SELECTION_CORE=\nNARWHAL_CDR_CORE=/inherited/cdr.so\n\
              NARWHAL_GEOMETRY_CORE=\nNARWHAL_PLATFORM_CORE=\n\
              NARWHAL3D_BREP_WRITER=/inherited/brep\nLD_LIBRARY_PATH=\n",
             pure.display()
@@ -499,5 +525,22 @@ mod tests {
         assert!(run(&args)
             .unwrap()
             .ends_with(&format!("LD_LIBRARY_PATH={}\n", occt.display())));
+    }
+
+    #[test]
+    fn ui_core_is_the_adjacent_library_unless_inherited() {
+        let t = tree("ui core");
+        let r = &t.0;
+        let none = |_: &str| None;
+        assert_eq!(ui_core_line(r, "linux", &none).1, "");
+        // Only the application-adjacent library counts (one in-process instance).
+        put(r.join("native/ui_core/target/release/libnarwhal_ui_core.so"));
+        assert_eq!(ui_core_line(r, "linux", &none).1, "");
+        let lib = put(r.join("narwhal3d/native/libnarwhal_ui_core.so"));
+        assert_eq!(ui_core_line(r, "linux", &none).1, lib.to_string_lossy());
+        let inherited = |k: &str| (k == "NARWHAL_UI_CORE_LIBRARY").then(|| "/x/ui.so".to_string());
+        assert_eq!(ui_core_line(r, "linux", &inherited).1, "/x/ui.so");
+        let report = launcher_test_report(r, "linux", "x86_64", &none);
+        assert!(report.starts_with(&format!("NARWHAL_UI_CORE_LIBRARY={}\n", lib.display())));
     }
 }

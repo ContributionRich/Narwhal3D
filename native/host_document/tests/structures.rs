@@ -382,7 +382,7 @@ fn explode_and_insert_are_transactions() {
         ([100.0, 0.0, 0.0], [100.0, 1.0, 0.0])
     );
     assert_eq!(doc.object_color(pieces[0], None).unwrap(), GREEN);
-    // one level, as Rhino's Explode: the nested instance stays an instance, placed
+    // one level, as the reference application's Explode: the nested instance stays an instance, placed
     let nested = doc.object(pieces[1]).unwrap().clone();
     assert_eq!(nested.attributes.mode, MODE_NORMAL);
     let placement = nested.geometry.instance.clone().unwrap();

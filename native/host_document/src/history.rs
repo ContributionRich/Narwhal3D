@@ -637,7 +637,7 @@ impl<'a> Transaction<'a> {
         Ok(())
     }
 
-    /// Explode a block instance one level (as Rhino's Explode): each definition member,
+    /// Explode a block instance one level (as the reference application's Explode): each definition member,
     /// moved by the instance placement, becomes a new object on its own layer with the
     /// member's attributes (mode normal, a colour/material "by parent" taking the
     /// instance's). The instance is deleted. Returns the new objects' ids.
@@ -1169,7 +1169,7 @@ impl<'a> Transaction<'a> {
         })
     }
 
-    /// Rhino's Block: a new definition named `name` from `members`, moved so `base` is
+    /// the reference application's Block: a new definition named `name` from `members`, moved so `base` is
     /// its origin; the members become definition members and one instance placed at `base`
     /// (on the current layer, else the first member's) takes their place. Returns the
     /// definition's and the instance's ids.
@@ -1225,7 +1225,7 @@ impl<'a> Transaction<'a> {
         Ok((id, instance))
     }
 
-    /// Rhino's Insert: a new instance of a block definition placed by row-major `xform`.
+    /// the reference application's Insert: a new instance of a block definition placed by row-major `xform`.
     pub fn insert(&mut self, definition: Id, xform: &[f64; 16], layer: Id) -> Result<Id> {
         let object = self.doc.new_instance(definition, xform, layer)?;
         self.add_object(object)

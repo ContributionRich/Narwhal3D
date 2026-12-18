@@ -72,6 +72,21 @@ def packed(points):
     return b"".join(struct.pack("<3d", *p) for p in points)
 
 
+def agrees(got, want, ulps=8):
+    """Bit-equal, or every coordinate within `ulps` units in the last place of the curve's
+    largest coordinate. pure_core evaluates sin/cos/atan2 through `detmath` (correctly
+    rounded, identical on every platform; native/pure_core/tests/fixtures/PORTABLE_MATH.md),
+    while rhino3dm's PointAt uses the host C library, whose last bit differs by glibc version.
+    So arc points may differ from PointAt by a rounding of the trigonometric factor, never more."""
+    if packed(got) == packed(want):
+        return True
+    if len(got) != len(want):
+        return False
+    scale = max((abs(c) for p in want for c in p), default=0.0)
+    tol = ulps * math.ulp(scale) if scale else 0.0
+    return all(abs(a - b) <= tol for p, q in zip(got, want) for a, b in zip(p, q))
+
+
 def record(curve):
     return base64.b64decode(curve.Encode()["data"])
 
@@ -187,7 +202,7 @@ while total < 400_000:
         refused += 1
         refused_valid += curve.IsValid or not str(exc).startswith("display sampling refused")
     else:
-        differ += packed(got) != packed(want)
+        differ += not agrees(got, want)
 check(differ == 0 and refused_valid == 0 and refused < curves // 50 and arcs > curves // 3,
       f"{total} points on {curves} polycurves of lines, arcs ({arcs} polycurves hold one), "
       f"polylines, NURBS and rational conics (scales 1e-9..1e15, -0.0, "
@@ -233,7 +248,7 @@ while arc_curves < 2000:
     want = point_at_samples(arc, n)
     arc_curves += 1
     arc_total += len(want)
-    arc_differ += packed(native_nearest.sample(arc, n)) != packed(want)
+    arc_differ += not agrees(native_nearest.sample(arc, n), want)
 check(type(arc) is r3.ArcCurve and arc_differ == 0
       and native_nearest._native_arc_sample_calls == before + arc_curves,
       f"{arc_total} points on {arc_curves} ArcCurves (arcs and circles, reversed, shifted "

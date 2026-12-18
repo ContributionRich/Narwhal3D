@@ -1074,7 +1074,7 @@ impl Session {
                 TransitionV1::Prompt,
                 step.message.unwrap_or_default(),
             ),
-            Next::Finish => (
+            Next::Finish | Next::Done => (
                 InternalState::Cancelled,
                 TransitionV1::Cancelled,
                 step.message.unwrap_or_else(|| "ExtractPt cancelled".into()),
@@ -1356,7 +1356,7 @@ impl Session {
                         TransitionV1::Prompt,
                         bound_text_bytes(step.message.unwrap_or_default()),
                     ),
-                    Next::Finish => (
+                    Next::Finish | Next::Done => (
                         InternalState::Cancelled,
                         TransitionV1::Cancelled,
                         bound_text_bytes(

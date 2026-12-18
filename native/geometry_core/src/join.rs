@@ -214,6 +214,7 @@ pub unsafe extern "C" fn narwhal_geometry_core_verify_join_v1(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use narwhal_detmath::DetMath;
     extern "C" {
         fn narwhal_occt_adapter_join_fixture(
             kind: u32,
@@ -516,7 +517,7 @@ mod tests {
             (r.valid, r.airtight, r.face_count, r.torus_faces),
             (1, 1, 1, 1)
         );
-        assert!((r.volume - 6. * std::f64::consts::PI.powi(2)).abs() < 1e-9);
+        assert!((r.volume - 6. * std::f64::consts::PI.dpowi(2)).abs() < 1e-9);
         assert_eq!(stats(&closed_face)[..2], [1., 1.]);
         let b = fixture(6);
         let inside = join(&b, 1e-4).unwrap();
@@ -534,7 +535,7 @@ mod tests {
         for (kind, tolerance, volume) in [
             (0, 0.02, 24.),
             (1, 0.02, 12. * std::f64::consts::PI),
-            (13, 0.508, 24. * 25.4_f64.powi(3)),
+            (13, 0.508, 24. * 25.4_f64.dpowi(3)),
         ] {
             let b = fixture(kind);
             let output = join(&b, tolerance)

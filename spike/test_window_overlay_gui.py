@@ -67,8 +67,9 @@ def settle():
 
 
 def capture(name, points):
+    from spike.gate_capture import screenshot as gate_screenshot
     path = OUT / (name + '.png')
-    check(bpy.ops.screen.screenshot(filepath=str(path)) == {'FINISHED'}, name + ': capture')
+    check(gate_screenshot(bpy, filepath=str(path)) == {'FINISHED'}, name + ': capture')
     image = bpy.data.images.load(str(path), check_existing=False)
     try:
         image.colorspace_settings.name = 'Non-Color'  # PNG display bytes, NOT linearized sRGB.

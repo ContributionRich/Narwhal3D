@@ -161,11 +161,15 @@ double surface_distance(const TopoDS_Shape& shape, const gp_Pnt& p) {
   return ext.IsDone() ? ext.Value() : std::numeric_limits<double>::infinity();
 }
 
-// occt_backend.curve_tools_on_face (tol 1e-7, PULL_TOLERANCE 1e-7).
+// The cutting tools of a split (retired occt_backend.curve_tools_on_face; tol 1e-7, pull
+// tolerance 1e-7: OCCT's default left a pulled edge 4.6e-7 off the surface, 1e-9 failed).
+// `how` (optional) receives one code per curve: 0 on the surface (used as is), 1 projected
+// along its plane normal, 2 pulled by closest points, 3 misses the surface.
 std::vector<TopoDS_Shape> surface_curve_tools(const TopoDS_Face& face,
                                               const std::vector<TopoDS_Wire>& wires,
                                               const double* const normals,
-                                              const std::uint32_t* const has_normal) {
+                                              const std::uint32_t* const has_normal,
+                                              std::vector<std::uint8_t>* const how = nullptr) {
   const double tol = 1e-7;
   std::vector<TopoDS_Shape> tools;
   for (std::size_t i = 0; i < wires.size(); ++i) {
@@ -185,6 +189,7 @@ std::vector<TopoDS_Shape> surface_curve_tools(const TopoDS_Face& face,
     }
     if (on_surface) {
       tools.push_back(w);
+      if (how != nullptr) how->push_back(0);
       continue;
     }
     TopoDS_Compound comp;
@@ -213,7 +218,11 @@ std::vector<TopoDS_Shape> surface_curve_tools(const TopoDS_Face& face,
         }
       }
     }
-    if (hits == 0) continue;  // misses the surface
+    if (hits == 0) {
+      if (how != nullptr) how->push_back(3);  // misses the surface
+      continue;
+    }
+    if (how != nullptr) how->push_back(has_normal[i] == 1 ? 1 : 2);
     tools.push_back(comp);
   }
   return tools;
@@ -1353,6 +1362,31 @@ extern "C" std::int32_t narwhal_occt_adapter_replay_split_piece(
       return kPolicyRefused;  // the split piece could not be found again
     }
     replay.stack.push_back(*best);
+    return kOk;
+  });
+}
+
+// How each of the top `curve_count` wires meets the operand's ONE face (occt_backend.
+// curve_tools_on_face's report), one code per curve into `codes` (see surface_curve_tools).
+// Pops the wires and the face; the split itself is replayed by split_piece.
+extern "C" std::int32_t narwhal_occt_adapter_replay_split_report(
+    void* const context, const std::size_t curve_count, const double* const normals,
+    const std::uint32_t* const has_normal, std::uint8_t* const codes) noexcept {
+  if (curve_count > 0 && (normals == nullptr || has_normal == nullptr || codes == nullptr)) {
+    return kInvalidArgument;
+  }
+  return surface_guard(context, [&](RecipeReplay& replay) {
+    if (replay.wires.size() < curve_count) return kInvalidArgument;
+    const std::size_t first = replay.wires.size() - curve_count;
+    const std::vector<TopoDS_Wire> wires(replay.wires.begin() + static_cast<std::ptrdiff_t>(first),
+                                         replay.wires.end());
+    replay.wires.resize(first);
+    const std::vector<TopoDS_Face> base = surface_unique_faces(pop_shape(replay));
+    if (base.size() != 1) return kPolicyRefused;  // the surface must be ONE face
+    std::vector<std::uint8_t> how;
+    surface_curve_tools(base[0], wires, normals, has_normal, &how);
+    if (how.size() != curve_count) return kKernelFailure;
+    std::copy(how.begin(), how.end(), codes);
     return kOk;
   });
 }

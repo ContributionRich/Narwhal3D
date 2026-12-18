@@ -17,7 +17,9 @@ pub const MAX_NODES: usize = 128;
 
 const MATRIX_TOL: f64 = 1e-12;
 
-/// Known native recipe kinds mirrored from `geometry_core::recipe::NATIVE_KINDS`.
+/// Known native recipe kinds mirrored from `geometry_core::recipe::NATIVE_KINDS`. That crate
+/// links OCCT, so it cannot be a dependency here; `known_kinds_match_geometry_core` fails
+/// when the two lists drift apart.
 pub const KNOWN_KINDS: &[&str] = &[
     "boolean",
     "box",
@@ -29,13 +31,16 @@ pub const KNOWN_KINDS: &[&str] = &[
     "degree",
     "edge_surface",
     "extrude_to_boundary",
+    "extrude_to_point",
     "extrusion",
     "face",
     "fillet",
     "infinite_plane",
     "join_exact",
     "local_move",
+    "loft",
     "native_master",
+    "offset",
     "pipe",
     "planar_face",
     "polyhedron",
@@ -758,6 +763,27 @@ mod tests {
     use super::*;
 
     const ID: &str = "123e4567-e89b-12d3-a456-426614174000";
+
+    #[test]
+    fn known_kinds_match_geometry_core() {
+        let source = include_str!("../../geometry_core/src/recipe.rs");
+        let start = source
+            .find("pub const NATIVE_KINDS: &[&str] = &[")
+            .expect("geometry_core NATIVE_KINDS");
+        let body = &source[start..];
+        let body = &body[body.find("= &[").unwrap() + 4..body.find("];").unwrap()];
+        let native: Vec<&str> = body
+            .split(',')
+            .map(|k| k.trim().trim_matches('"'))
+            .filter(|k| !k.is_empty())
+            .collect();
+        assert!(native.len() > 30, "{native:?}");
+        assert_eq!(
+            KNOWN_KINDS,
+            native.as_slice(),
+            "KNOWN_KINDS drifted from NATIVE_KINDS"
+        );
+    }
 
     #[test]
     fn argument_validation_enforces_strict_uuid_only() {

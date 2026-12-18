@@ -88,7 +88,7 @@ impl Object {
 pub struct Document {
     pub objects: Vec<Object>,
     /// Objects that are locked or on a locked layer: displayed, but neither picked nor
-    /// snapped to (Rhino's SnapToLocked is off by default; narwhal3d SnapToLockedCmd).
+    /// snapped to (the reference application's SnapToLocked is off by default; narwhal3d SnapToLockedCmd).
     pub locked: std::collections::BTreeSet<[u8; 16]>,
 }
 

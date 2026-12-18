@@ -12,6 +12,8 @@ from types import MappingProxyType
 from . import native_textfield
 
 MAX_ROWS, MAX_DEPTH, GUARD_BYTES = 65536, 64, 512 * 65
+#: Row text size before scale (popup.rs / the paint snapshot's FONT_SIZE).
+PAINT_FONT_SIZE = 12.0
 Rect = C.c_double * 4
 Measure = C.CFUNCTYPE(C.c_uint32, C.c_int64, C.c_uint32, C.c_double, C.POINTER(C.c_double))
 
@@ -386,10 +388,27 @@ class NativePopup:
         title = str(title or '')
         self._apply(1, rows=descriptors, x=x, y=y, root_count=len(root), title=bool(title),
                     measurement=(flat, title))
+        from . import native_popup_paint
+        native_popup_paint.present(self.handle, self._state.revision, flat, title,
+                                   lambda text: self.measure(text, PAINT_FONT_SIZE * self.scale))
         self._epoch += 1
         self._row_bindings = {(0, len(root)): root}
         self._flat, self._title, self.anchor, self.callback = flat, title, (x, y), callback
         return self
+
+    def draw_list(self, theme, size, stage, font):
+        """The open popup over a `size` window as Draw-list ABI 4 bytes, or None."""
+        from . import native_popup_paint
+        self._ready()
+        return native_popup_paint.draw_list(self.handle, self._state.revision, theme, size,
+                                            stage, font)
+
+    def paint_items(self, theme, region_bounds):
+        """Region-local paint items, for hosts without the native painter."""
+        from . import native_popup_paint
+        self._ready()
+        return native_popup_paint.paint_items(self.handle, self._state.revision, theme,
+                                              region_bounds)
 
     def close(self):
         if self.failed or not self._finalizer.alive:

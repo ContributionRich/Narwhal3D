@@ -645,6 +645,10 @@ void paint(wmWindow *win, const std::vector<uint8_t> &list, const Target &target
 }
 
 /* The region `key` if it is still part of `win`'s screen (or its global areas). */
+WMNarwhalRegionSource region_source = nullptr;
+void *region_source_data = nullptr;
+uint64_t source_painted = 0;
+
 ARegion *live_region(wmWindow *win, uintptr_t key)
 {
   if (key == 0) {
@@ -666,6 +670,20 @@ ARegion *live_region(wmWindow *win, uintptr_t key)
 }
 
 }  // namespace
+
+void WM_narwhal_painter_set_region_source(WMNarwhalRegionSource source, void *data)
+{
+  if (!BLI_thread_is_main()) {
+    return;
+  }
+  region_source = source;
+  region_source_data = data;
+}
+
+uint64_t WM_narwhal_painter_source_painted()
+{
+  return source_painted;
+}
 
 int WM_narwhal_painter_publish(uintptr_t window_key, uint32_t layer, const uint8_t *bytes, size_t len)
 {
@@ -814,12 +832,41 @@ void WM_narwhal_painter_draw(wmWindow *win, uint32_t stage)
 void WM_narwhal_painter_draw_region(wmWindow *win, const ARegion *region)
 {
   if (!BLI_thread_is_main() || painting || win == nullptr || region == nullptr ||
-      region_layers.empty())
+      (region_layers.empty() && region_source == nullptr))
   {
     return;
   }
   painting = true;
   const uintptr_t key = reinterpret_cast<uintptr_t>(win);
+  /* R4: a list the native UI core builds NOW, at paint time, from its own state. */
+  if (region_source != nullptr) {
+    const uint8_t *bytes = nullptr;
+    size_t len = 0;
+    if (region_source(region_source_data, win, region, &bytes, &len) == WM_NARWHAL_PAINTER_OK &&
+        bytes != nullptr && len != 0)
+    {
+      const int status = check_list(bytes, len);
+      if (status != WM_NARWHAL_PAINTER_OK || int(word(bytes, 16)) != region->winx ||
+          int(word(bytes, 20)) != region->winy)
+      {
+        stats.rejected++; /* Malformed or authored for another size: paint nothing. */
+        stats.last_status = uint32_t(status != WM_NARWHAL_PAINTER_OK ? status :
+                                                                       WM_NARWHAL_PAINTER_BAD_ARG);
+      }
+      else {
+        Target target;
+        target.x = region->winrct.xmin;
+        target.y = region->winrct.ymin;
+        target.w = region->winx;
+        target.h = region->winy;
+        target.region = region;
+        const std::vector<uint8_t> list(bytes, bytes + len);
+        paint(win, list, target);
+        stats.region_painted++;
+        source_painted++;
+      }
+    }
+  }
   for (const RegionLayer &slot : region_layers) {
     if (slot.window_key != key || slot.winid != win->winid ||
         slot.region_key != reinterpret_cast<uintptr_t>(region) ||

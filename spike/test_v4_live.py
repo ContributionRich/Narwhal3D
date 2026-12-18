@@ -116,13 +116,14 @@ def wait_for(predicate, label, timeout=12):
 
 
 def run():
+    from spike.gate_capture import screenshot as gate_screenshot
     from narwhal3d import ui, views, shell_popup, shell_input, layer_commands, cplane, design
     sys.path.insert(0, str(ROOT / 'spike'))
     from test_theme_bindings import assert_palette, filtered_caption_rows
     st = ui.app_state
     yield from wait_for(lambda: os.environ.get('NARWHAL3D_UI_READY') == '1'
                        and not ui._viewports_in_progress and ui._viewport_count() == 4
-                       and ui.is_input_active() and bool(ui._toolbar_tab_boxes)
+                       and ui.is_input_active() and bool(ui.toolbar_tab_boxes())
                        and ui._tool_scroll_layout is not None,
                        'ready: four panes, drawn controls and input modal', 45)
     RESULT['dimensions'] = [window().width, window().height]
@@ -201,14 +202,14 @@ def run():
         st.cancel()
         ui.sidebar_flyout_close()
 
-    names = [name for name, x0, x1 in ui._toolbar_tab_boxes if x1 - x0 > ui._fpx(60)][:3]
+    names = [name for name, x0, x1 in ui.toolbar_tab_boxes() if x1 - x0 > ui._fpx(60)][:3]
     check(len(names) == 3, 'three full category targets are drawn')
     for part in ('icon', 'label'):
         for name in names:
             r = ui._window_region(ui._cmdbar_area())
-            _, x0, x1 = next(b for b in ui._toolbar_tab_boxes if b[0] == name)
-            top = ui._toolbar_tab_row_top
-            y = top - ui._fpx(15 + ui.tbar.CATEGORY_ICON / 2) if part == 'icon' else top - ui._toolbar_tab_row_h + ui._fpx(18)
+            _, x0, x1 = next(b for b in ui.toolbar_tab_boxes() if b[0] == name)
+            top = ui.toolbar_tab_row()[0]
+            y = top - ui._fpx(15 + ui.tbar.CATEGORY_ICON / 2) if part == 'icon' else top - ui.toolbar_tab_row()[1] + ui._fpx(18)
             yield from tap('LEFTMOUSE', point=(r.x + (x0 + x1) / 2, r.y + y))
             check(ui.toolbar_tab() == name, f'{name}: {part} click selects category')
             check([(b.left, b.icon) for b in ui._sidebar_buttons] ==
@@ -390,7 +391,7 @@ def run():
     yield 0.3
     OUT.mkdir(exist_ok=True)
     screenshot = str(OUT / 'v4_live.png')
-    check(bpy.ops.screen.screenshot(filepath=screenshot) == {'FINISHED'}, 'final GUI screenshot captured')
+    check(gate_screenshot(bpy, filepath=screenshot) == {'FINISHED'}, 'final GUI screenshot captured')
     image = bpy.data.images.load(screenshot, check_existing=False)
     try:
         image.colorspace_settings.name = 'Non-Color'
@@ -402,7 +403,7 @@ def run():
         for token in ('CONSOLE_BG', 'PROMPT', 'CONSOLE_INPUT'):
             rgb = [v / 255 for v in getattr(design, token)]
             counts[token] = sum(all(abs(pixels[(y * w + x) * 4 + c] - rgb[c]) < .025 for c in range(3))
-                                for y in range(r.y + 8, int(r.y + r.height - ui._toolbar_tab_row_h - 8))
+                                for y in range(r.y + 8, int(r.y + r.height - ui.toolbar_tab_row()[1] - 8))
                                 for x in range(r.x + 10, min(r.x + r.width - 10, r.x + 650)))
             check(counts[token] > (100 if token == 'CONSOLE_BG' else 3), f'console renders {token} palette pixels')
         RESULT['console_pixel_counts'] = counts
@@ -415,6 +416,7 @@ DRIVER = run()
 
 
 def tick():
+    from spike.gate_capture import screenshot as gate_screenshot
     try:
         return next(DRIVER)
     except StopIteration:
@@ -424,7 +426,7 @@ def tick():
         print(error, file=sys.stderr, flush=True)
         try:
             OUT.mkdir(exist_ok=True)
-            bpy.ops.screen.screenshot(filepath=str(OUT / 'v4_live.png'))
+            gate_screenshot(bpy, filepath=str(OUT / 'v4_live.png'))
         except Exception:
             print('Failure screenshot unavailable:\n' + traceback.format_exc(), file=sys.stderr, flush=True)
         finish(1, error)

@@ -41,6 +41,10 @@ import sys
 import types
 
 import rhino3dm as r3
+import os as _os_transforms  # noqa: E402
+# The transform family is native by default; this suite drives the Python protocol (the
+# NARWHAL_PYTHON_TRANSFORMS=1 revert path) because it inspects the Python step state on a fake context.
+_os_transforms.environ.setdefault("NARWHAL_PYTHON_TRANSFORMS", "1")
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ADDON = os.path.join(ROOT, "narwhal3d")

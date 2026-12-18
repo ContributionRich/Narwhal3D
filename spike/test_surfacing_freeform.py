@@ -316,9 +316,11 @@ class FreeformTests(unittest.TestCase):
     def test_older_library_and_buffer_contract(self):
         class Old:
             def narwhal_geometry_core_capabilities(self): return 127
+        # The fixture's exact wires are themselves built natively: make them first.
+        inputs=fixture()
         with patch.object(ng,'_load_locked',return_value=type('Binding',(),{'library':Old()})()):
             self.assertFalse(ng.sweep1_freeform_available())
-            with self.assertRaisesRegex(kernel.KernelError,'capability unavailable'): build()
+            with self.assertRaisesRegex(kernel.KernelError,'capability unavailable'): build(inputs)
         r,s,p=fixture(); data=ob.freeform_inputs_bytes(r,s)
         ng.sweep1_freeform_approx(data,p,[False]*3,1e-7)
         fn=ng._load_locked().library.narwhal_geometry_core_sweep1_freeform_approx_v1

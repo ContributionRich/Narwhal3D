@@ -234,13 +234,14 @@ def approved_quit():
 
 
 def begin():
+    from spike.gate_capture import screenshot as gate_screenshot
     global last
     state['started'] = True
     try:
         import gpu
         state['gpu_backend'] = gpu.platform.backend_type_get()
         state['gpu_renderer'] = gpu.platform.renderer_get()
-        bpy.ops.screen.screenshot(filepath=str(OUT / 'window.png'))
+        gate_screenshot(bpy, filepath=str(OUT / 'window.png'))
     except Exception as exc:
         state['screenshot_note'] = repr(exc)
     last = time.monotonic()

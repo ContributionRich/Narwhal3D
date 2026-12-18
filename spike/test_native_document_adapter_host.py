@@ -668,6 +668,9 @@ try:
     import math
     from narwhal3d import cplane
 
+    def _translation_xf(d):
+        return r3.Transform.Translation(*d)
+
     def xf(name, x):
         dup = obj(name).Geometry.Duplicate()
         dup.Transform(x)
@@ -738,6 +741,70 @@ try:
         edit("Scale Copy Rigid", "Scale", ["Copy", "Rigid", "1,2,0", "2.5"],
              "Moved 1 copy(ies) rigidly: Scale2", undo="Scale", python=True, handed=True,
              expect=lambda: {"Scale2": xf("Line2", commands._ScaleBase._rigid(scale, obj("Line2").Geometry))})
+        # Scale2D (36), Scale1D (37), Rotate3D (38): native protocol + matrix, exactly Python's.
+        scale2d = commands.Scale2DCmd()._compute([["Line2"], (1.0, 2.0, 0.0), 2.5])
+        scale1d = commands.Scale1DCmd()._compute([["Line2"], (1.0, 2.0, 0.0), 2.5, (2.0, 2.0, 0.0)])
+        rot3d = commands.Rotate3DCmd()._compute([["Line2"], (1.0, 1.0, 0.0), (2.0, 3.0, 4.0), 131.0])
+        with forbid(commands.Rotate3DCmd, "Rotate3D"):
+            edit("Scale2D", "Scale2D", ["1,2,0", "2.5"], "Scaled 1 object(s)", undo="Scale2D",
+                 expect=lambda: {"Line2": xf("Line2", scale2d)})
+            edit("Scale2D Enter default", "Scale2D", ["1,2,0", ""], "Scaled 1 object(s)", undo="Scale2D",
+                 expect=lambda: {"Line2": xf("Line2", scale2d)})
+            edit("Scale1D XAxis", "Scale1D", ["1,2,0", "2.5", "XAxis"], "Scaled 1 object(s)", undo="Scale1D",
+                 expect=lambda: {"Line2": xf("Line2", scale1d)})
+            edit("Scale1D Copy", "Scale1D", ["Copy", "1,2,0", "2.5", "2,2,0"], "Scaled 1 copy(ies): Scale1D1",
+                 undo="Scale1D", inserts=1, expect=lambda: {"Scale1D1": xf("Line2", scale1d)})
+            edit("Rotate3D", "Rotate3D", ["1,1,0", "2,3,4", "131"], "Rotated 1 object(s)", undo="Rotate3D",
+                 expect=lambda: {"Line2": xf("Line2", rot3d)})
+            check(commands._AngleCmd._last_axis_points.get("Rotate3D") == [(1.0, 1.0, 0.0), (2.0, 3.0, 4.0)],
+                  "Rotate3D: UseLastAxis will answer with this axis", commands._AngleCmd._last_axis_points)
+            unchanged("Rotate3D cancel", "Rotate3D",
+                      lambda: [run("Rotate3D", "1,1,0", "2,3,4", "5,0,0"), st.cancel()], None)
+        # The live preview is command_core's matrix: exactly what the pick would apply.
+        def preview_of(command, lines, cursor):
+            st.start_command(command)
+            for line in lines:
+                st.feed_line(line)
+            try:
+                return st.active_command.live_xform(cursor)
+            finally:
+                st.cancel()
+        same_xform = lambda a, b: a is not None and all(
+            getattr(a, f"M{r}{c}") == getattr(b, f"M{r}{c}") for r in range(4) for c in range(4))
+        rot3d_ref = commands.Rotate3DCmd()._compute(
+            [["Line2"], (1.0, 1.0, 0.0), (2.0, 3.0, 4.0), (5.0, 0.0, 0.0), (0.0, 5.0, 1.0)])
+        check(same_xform(preview_of("Rotate3D", ["1,1,0", "2,3,4", "5,0,0"], (0.0, 5.0, 1.0)), rot3d_ref),
+              "Rotate3D: the native preview is the reference-point rotation")
+        check(preview_of("Scale2D", ["1,2,0"], (3.5, 2.0, 0.0)) is None,
+              "Scale2D: a first reference point previews nothing")
+        check(same_xform(preview_of("Move", ["1,1,0"], (4.0, 5.0, 6.0)), _translation_xf((3.0, 4.0, 6.0))),
+              "Move: the native preview is the translation from the FROM point")
+        # The rubber band still draws from the native session's collected points.
+        from narwhal3d import preview as _preview
+        st.start_command("Scale")
+        st.feed_line("1,2,0")
+        band = _preview.segments("scale", st.active_command.args, (4.0, 4.0, 0.0), cplane.WORLD_TOP)
+        st.cancel()
+        check(band == [[(1.0, 2.0, 0.0), (4.0, 4.0, 0.0)]], "Scale: the native base->cursor band", band)
+        # Copy's band keeps every placed copy (as its vector off FROM, `preview.preview_copy`).
+        st.start_command("Copy")
+        st.feed_line("1,1,0")
+        st.feed_line("4,3,0")
+        placed = list(st.active_command.args)
+        st.cancel()
+        check(placed == [["Line2"], (1.0, 1.0, 0.0), (3.0, 2.0, 0.0)], "Copy: the placed copy stays in the band",
+              placed)
+        # Revert switch: NARWHAL_PYTHON_TRANSFORMS=1 puts the family back on Python.
+        os.environ[commands.PYTHON_TRANSFORMS_ENV] = "1"
+        try:
+            st.start_command("Scale1D")
+            check(st.active_command._native is None, "revert switch: Scale1D runs its Python protocol")
+            st.cancel()
+        finally:
+            del os.environ[commands.PYTHON_TRANSFORMS_ENV]
+        # A remembered axis answers both axis prompts on the compatibility path, in one record.
+        edit("Rotate3D UseLastAxis (handed)", "Rotate3D", ["u", "131"], "Rotated 1 object(s)",
+             undo="Rotate3D", python=True, handed=True, select=["Line2"], expect=lambda: {"Line2": xf("Line2", rot3d)})
         edit("Mirror", "Mirror", ["0.3,0.7,0", "2.1,-1.9,0"], "Mirrored 1 copy(ies): Mirror1", undo="Mirror",
              inserts=1, expect=lambda: {"Mirror1": xf("Line2", mirror)})
         source, image = obj("Line2").Geometry, obj("Mirror1").Geometry
@@ -799,16 +866,21 @@ try:
          "Mirrored 1 object(s)", undo="Mirror", select=[fixture],
          expect=lambda: {fixture: xf(fixture, matrix)})
     ctx.select_by_names(["Line2"])
-    # The accepted opt-in transform route still has no live preview projection.
-    # Assert honest absence rather than pretending a missing preview was qualified.
-    for command, lines in (("Rotate", ["1,1,0"]), ("Scale", ["1,2,0"]),
-                           ("Mirror", ["0,0,0"])):
+    # The native route's live preview comes from command_core: nothing while the angle /
+    # factor is still open (a cursor there is a first reference point), and for Mirror the
+    # mirror the pick would make.
+    for command, lines, want in (("Rotate", ["1,1,0"], None), ("Scale", ["1,2,0"], None),
+                                 ("Mirror", ["0,0,0"], commands._mirror_xform(
+                                     (0.0, 0.0, 0.0), cplane.cross((4.0, 5.0, 0.0), (0.0, 0.0, 1.0))))):
         st.start_command(command)
         for line in lines:
             st.feed_line(line)
+        got = st.active_command.live_xform((4, 5, 0))
         check(st.active_command._native is not None
-              and st.active_command.live_xform((4, 5, 6)) is None,
-              f"{command}: opt-in live preview remains explicitly unimplemented")
+              and (got is None if want is None else all(
+                  abs(getattr(got, f"M{r}{c}") - getattr(want, f"M{r}{c}")) < 1e-15
+                  for r in range(4) for c in range(4))),
+              f"{command}: the native live preview", got)
         st.cancel()
     # MEASURED `_ScaleBase._feed`: even a refused zero factor becomes the next default.
     unchanged("Scale by zero", "Line", lambda: run("Scale", "1,2,0", "0"),

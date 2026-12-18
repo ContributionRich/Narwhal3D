@@ -1146,7 +1146,7 @@ impl CatenarySessionV1 {
         } = step;
         let transition = match next {
             Next::Continue => Transition::Prompt,
-            Next::Finish => {
+            Next::Finish | Next::Done => {
                 self.state = SessionState::Finished;
                 Transition::Cancelled
             }

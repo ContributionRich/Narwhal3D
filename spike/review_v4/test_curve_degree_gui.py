@@ -179,6 +179,7 @@ def redraw_preview():
 
 
 def curve_case(plane, degree):
+    from spike.gate_capture import screenshot as gate_screenshot
     st = ui.app_state
     label = f'{plane} Degree{degree}'
     before = h['object_ids']()
@@ -199,7 +200,7 @@ def curve_case(plane, degree):
     check(all(row['cursor'] == cursor for row in baseline.values()), label + ' shared world cursor')
     check(st.model.object_count() == len(before), label + ' preview publishes nothing')
     shot = h['OUT'] / (label.replace(' ', '_') + '_preview.png')
-    check(bpy.ops.screen.screenshot(filepath=str(shot)) == {'FINISHED'}, label + ' preview screenshot')
+    check(gate_screenshot(bpy, filepath=str(shot)) == {'FINISHED'}, label + ' preview screenshot')
     RESULT['captures'].append(str(shot))
 
     # Fault injection is strictly in memory; the real draw handler must expose it.
@@ -248,6 +249,7 @@ def curve_case(plane, degree):
 
 
 def evidence_case():
+    from spike.gate_capture import screenshot as gate_screenshot
     ui._draw_text = observe_draw
     st = ui.ai_assistant_state()
     box = ui._right_tab_boxes[ui.rightpanel.tab_names().index("AI Assistant")]
@@ -293,7 +295,7 @@ def evidence_case():
                 check(any(role == 'assistant' and 'Provider prose' in text for role, text in PAINTED_AI),
                       mode + ' provider prose remains a separate assistant bubble')
                 path = h['OUT'] / ('ai_evidence_' + mode + '.png')
-                check(bpy.ops.screen.screenshot(filepath=str(path)) == {'FINISHED'}, mode + ' AI screenshot')
+                check(gate_screenshot(bpy, filepath=str(path)) == {'FINISHED'}, mode + ' AI screenshot')
                 RESULT['captures'].append(str(path))
         RESULT['mutations'].append('dropped-evidence RED -> restored GREEN')
     finally:

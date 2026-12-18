@@ -663,3 +663,105 @@ fn snapshot_host_pin_matches_reviewed_packaging() {
         "mirror admission must pin the reviewed final SDK, not the old snapshot or stock"
     );
 }
+
+/// NWOBS02: a geometry archive past the record field limit reaches the witness as its
+/// length and SHA-256 only; the mirror's record carries that field as the large-field tag
+/// plus the same SHA-256, so the two compare exactly -- and one changed byte does not.
+#[test]
+fn a_digest_witness_field_compares_with_the_large_record_field() {
+    use sha2::{Digest, Sha256};
+    let big = vec![5u8; 16 * 1024 * 1024 + 1];
+    let digest: [u8; 32] = Sha256::digest(&big).into();
+    let mut carried = b"NWM-SHA256\0".to_vec();
+    carried.extend_from_slice(&digest);
+    let mut large = object(A, "a");
+    large[6].1 = carried;
+    let c = cache(&[large, object(B, "b")]);
+    let none = full(None, &tables(), &[]);
+    let v2 = |digest: [u8; 32], len: u64, kind: u8| {
+        let mut out = b"NWOBS02\0".to_vec();
+        out.extend_from_slice(&2u32.to_le_bytes());
+        out.extend_from_slice(A.as_bytes());
+        for blob in [&b"a"[..]] {
+            out.extend_from_slice(&(blob.len() as u32).to_le_bytes());
+            out.extend_from_slice(blob);
+        }
+        out.extend_from_slice(&u32::MAX.to_le_bytes());
+        out.push(kind);
+        out.extend_from_slice(&len.to_le_bytes());
+        out.extend_from_slice(&digest);
+        out.extend_from_slice(&17u32.to_le_bytes());
+        out.extend_from_slice(b"attribute-archive");
+        out.extend_from_slice(B.as_bytes());
+        for blob in [&b"b"[..], b"geometry-archive", b"attribute-archive"] {
+            out.extend_from_slice(&(blob.len() as u32).to_le_bytes());
+            out.extend_from_slice(blob);
+        }
+        out
+    };
+    let len = big.len() as u64;
+    assert_eq!(
+        c.compare(&none, &ids(&[A, B]), Some(&v2(digest, len, 1)))
+            .unwrap(),
+        None
+    );
+    let mut changed = big.clone();
+    changed[1234] ^= 1;
+    let other: [u8; 32] = Sha256::digest(&changed).into();
+    assert_ne!(other, digest, "one changed byte changes the SHA-256");
+    assert_eq!(
+        c.compare(&none, &ids(&[A, B]), Some(&v2(other, len, 1)))
+            .unwrap()
+            .unwrap(),
+        format!("object {A} field geometry differs")
+    );
+    assert!(
+        c.compare(&none, &ids(&[A, B]), Some(&v2(digest, len, 2)))
+            .is_err(),
+        "unknown kind refused"
+    );
+    // The tag applies past the record field limit only: the same digest declared as a
+    // short field is compared bare, and so differs from the tagged record field.
+    assert_eq!(
+        c.compare(&none, &ids(&[A, B]), Some(&v2(digest, 16, 1)))
+            .unwrap()
+            .unwrap(),
+        format!("object {A} field geometry differs")
+    );
+    let mut legacy = v2(digest, len, 1);
+    legacy[..8].copy_from_slice(b"NWOBS01\0");
+    assert!(
+        c.compare(&none, &ids(&[A, B]), Some(&legacy)).is_err(),
+        "NWOBS01 has no digest field"
+    );
+}
+
+/// NWOBS02 may digest a field that fits the record limit (the batch's exact budget was
+/// spent): its SHA-256 is then the record field digest itself.
+#[test]
+fn a_digested_small_witness_field_compares_bare() {
+    use sha2::{Digest, Sha256};
+    let c = cache(&[object(A, "a")]);
+    let none = full(None, &tables(), &[]);
+    let row = |g: [u8; 32]| {
+        let mut out = b"NWOBS02\0".to_vec();
+        out.extend_from_slice(&1u32.to_le_bytes());
+        out.extend_from_slice(A.as_bytes());
+        out.extend_from_slice(&1u32.to_le_bytes());
+        out.push(b'a');
+        out.extend_from_slice(&u32::MAX.to_le_bytes());
+        out.push(1);
+        out.extend_from_slice(&16u64.to_le_bytes());
+        out.extend_from_slice(&g);
+        out.extend_from_slice(&17u32.to_le_bytes());
+        out.extend_from_slice(b"attribute-archive");
+        out
+    };
+    let good: [u8; 32] = Sha256::digest(b"geometry-archive").into();
+    assert_eq!(c.compare(&none, &ids(&[A]), Some(&row(good))).unwrap(), None);
+    let bad: [u8; 32] = Sha256::digest(b"geometry-archivE").into();
+    assert_eq!(
+        c.compare(&none, &ids(&[A]), Some(&row(bad))).unwrap().unwrap(),
+        format!("object {A} field geometry differs")
+    );
+}

@@ -15,7 +15,7 @@
 //! * ONE Undo/Redo history: a [`Transaction`] is one command; commit records exactly one
 //!   record (none when nothing changed), cancel or drop records nothing and restores the
 //!   document.
-//! * Selection state (not part of the history, as in Rhino; Undo deselects what it removes).
+//! * Selection state (not part of the history, as in the reference application; Undo deselects what it removes).
 //! * Open/save `.3dm` ([`Document::open_3dm`], [`Document::save_3dm`]) through the pinned
 //!   openNURBS ONX_Model reader/writer -- "write what was read", the qualified native save
 //!   -- and `.narwhal` ([`Document::open_narwhal`], [`Document::save_narwhal`]) through
@@ -859,7 +859,7 @@ impl Document {
     pub fn layers(&self) -> &[Layer] {
         &self.layers
     }
-    /// A layer's full path name, parents first, joined by "::" as Rhino names sublayers.
+    /// A layer's full path name, parents first, joined by "::" as the reference application names sublayers.
     pub fn layer_full_path(&self, id: Id) -> Option<String> {
         let mut names = Vec::new();
         let mut at = id;
@@ -1125,7 +1125,7 @@ impl Document {
 
     /// The colour an object draws in, by its colour source (layer, object, material,
     /// parent). `parent`: the block instance it is drawn through, if any ("by parent"
-    /// outside a block draws by layer, as Rhino does).
+    /// outside a block draws by layer, as the reference application does).
     pub fn object_color(&self, id: Id, parent: Option<Id>) -> Result<Color> {
         let o = self
             .objects
@@ -1175,7 +1175,7 @@ impl Document {
             .find(|m| m.id == material && material != Id::NIL))
     }
 
-    /// A new block instance of `definition` placed by row-major `xform` (Rhino's Insert);
+    /// A new block instance of `definition` placed by row-major `xform` (the reference application's Insert);
     /// add it with `Transaction::add_object`.
     pub fn new_instance(&self, definition: Id, xform: &[f64; 16], layer: Id) -> Result<Object> {
         if self.block(definition).is_none() {

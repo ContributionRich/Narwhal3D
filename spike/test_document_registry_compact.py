@@ -112,7 +112,9 @@ class CompactIntegration(unittest.TestCase):
         with patch.dict(os.environ, {'NARWHAL_COMPACT_OBSERVER': '0'}):
             self.observer.bind_core(core)
             self.assertFalse(self.observer.compact_status()['available'])
-            self.assertEqual(self.observer.observe(r3.File3dm())[:8], b'NWOBS01\0')
+            # The legacy route binds the same pinned hash for NWOBS02 digest fields.
+            self.assertTrue(self.observer.digest_status()['available'])
+            self.assertEqual(self.observer.observe(r3.File3dm())[:8], b'NWOBS02\0')
         self.observer._evidence['compact']['core_sha256'] = '0' * 64
         with self.assertRaisesRegex(api.ObservationUnavailable, 'source-qualified'):
             self.observer.bind_core(core)

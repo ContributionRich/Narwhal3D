@@ -40,6 +40,7 @@ RESULT = {'status': 'running', 'checks': [], 'states': [], 'events': [],
           'input': 'real Window.event_simulate; no numeric EXEC or radius setter calls'}
 POSITION = (0, 0)
 PAINT = []
+PAINT_SERIAL = None
 FINISH_LOCK = threading.Lock()
 
 
@@ -143,27 +144,22 @@ def cache(cmd):
     return tuple(getattr(cmd, name) for name in cmd._handle_cache_fields)
 
 
-def observe_text(x, y, text, *args, **kwargs):
-    result = ORIGINAL_DRAW(x, y, text, *args, **kwargs)
-    frame = sys._getframe(1)
-    item = frame.f_locals.get('it', {})
-    if (frame.f_code is ui.draw_command_bar.__code__
-            and item.get('kind') == ui.native_cmdbar.ITEM_TEXT_SEGMENT):
-        if item['index'] == 0:
-            PAINT.append([])
-        if PAINT:
-            size = args[0] if args else kwargs.get('size', 13.0)
-            PAINT[-1].append({'text': text, 'x': x, 'y': y,
-                              'right': x + ui._text_width(text, size),
-                              'width': bpy.context.region.width,
-                              'height': bpy.context.region.height})
-    return result
+def observe_text():
+    """Record the prompt segments the UI core painted, if it painted since last asked."""
+    global PAINT_SERIAL
+    info = ui.native_cmdbar.paint_info()
+    if info['serial'] != PAINT_SERIAL:
+        PAINT_SERIAL = info['serial']
+        PAINT.append([{'text': t, 'x': x, 'y': y, 'right': right, 'width': info['width'],
+                       'height': info['height']} for t, x, y, right in info['prompt']])
 
 
 def painted(label, expected, forbidden=(), shot=False):
+    from spike.gate_capture import screenshot as gate_screenshot
     PAINT.clear()
     ui.redraw_cmdbar()
     yield .4
+    observe_text()
     rows = PAINT[-1] if PAINT else []
     text = ''.join(row['text'] for row in rows)
     cmd = st.active_command
@@ -177,7 +173,7 @@ def painted(label, expected, forbidden=(), shot=False):
                              'input_buffer': st.input_buffer, 'undo': st.ctx.undo.undo_names(),
                              'history': st.history[-4:]})
     if shot:
-        check(bpy.ops.screen.screenshot(filepath=str(OUT / (label + '.png'))) == {'FINISHED'},
+        check(gate_screenshot(bpy, filepath=str(OUT / (label + '.png'))) == {'FINISHED'},
               label + ': visible PNG saved')
     check(bool(rows) and expected in text and not any(s in text for s in forbidden),
           label + ': actual painted prompt: ' + expected)
@@ -477,8 +473,6 @@ try:
     from narwhal3d.kernel import occt_backend as ob
     check(not bpy.app.background, 'real GUI required')
     OUT.mkdir(exist_ok=True)
-    ORIGINAL_DRAW = ui._draw_text
-    ui._draw_text = observe_text
     RESULT['owned_pid'] = os.getpid()
     RESULT['source_sha256'] = {name: hashlib.sha256((ROOT / 'narwhal3d' / name).read_bytes()).hexdigest()
                                for name in ('ui.py', 'edge_handles.py', 'solid_commands.py')}

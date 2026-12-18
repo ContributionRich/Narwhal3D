@@ -68,10 +68,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "narwhal-detmath"
+version = "0.1.0"
+dependencies = [
+ "libm",
+]
+
+[[package]]
 name = "narwhal-geometry-core"
 version = "0.1.0"
 dependencies = [
  "base64",
+ "narwhal-detmath",
  "narwhal-pure-core",
  "serde_json",
 ]
@@ -81,7 +89,7 @@ name = "narwhal-pure-core"
 version = "0.1.0"
 dependencies = [
  "flate2",
- "libm",
+ "narwhal-detmath",
 ]
 
 [[package]]

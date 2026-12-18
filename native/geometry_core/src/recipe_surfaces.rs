@@ -72,6 +72,13 @@ extern "C" {
         indices: *const u32,
         open: u32,
     ) -> i32;
+    fn narwhal_occt_adapter_replay_split_report(
+        context: *mut c_void,
+        curve_count: usize,
+        normals: *const f64,
+        has_normal: *const u32,
+        codes: *mut u8,
+    ) -> i32;
     #[allow(clippy::too_many_arguments)]
     fn narwhal_occt_adapter_replay_split_piece(
         context: *mut c_void,
@@ -504,6 +511,29 @@ fn split_piece(
         }
     };
     operand(a)?;
+    let (normals, has_normal) = push_split_curves(replay, curves)?;
+    let status = unsafe {
+        narwhal_occt_adapter_replay_split_piece(
+            replay.context(),
+            curves.len(),
+            normals.as_ptr(),
+            has_normal.as_ptr(),
+            all_pieces,
+            area,
+            centroid.as_ptr(),
+            centroid.len(),
+        )
+    };
+    replay.check(status, kind)?;
+    if shrink {
+        shrink_top(replay, kind)?;
+    }
+    Ok(())
+}
+
+/// Push each `[curve, normal-or-null]` split curve's wire; returns the flat normals and
+/// their presence flags for the adapter.
+fn push_split_curves(replay: &Replay, curves: &[Value]) -> Result<(Vec<f64>, Vec<u32>), Refusal> {
     let (mut normals, mut has_normal) = (Vec::new(), Vec::new());
     for entry in curves {
         let pair = entry
@@ -522,23 +552,85 @@ fn split_piece(
             }
         }
     }
+    Ok((normals, has_normal))
+}
+
+/// How each split curve meets the ONE face of `{"a": <recipe>, "curves": [[curve, normal|null],
+/// ...]}` (UTF-8 JSON), one code per curve: 0 on the surface (used as is), 1 projected along
+/// its plane normal, 2 pulled by closest points, 3 misses the surface. The same C++ builds
+/// the cutting tools of `split_piece`, so the report describes the split that is made.
+pub fn split_curve_report(json: &[u8]) -> Result<Vec<u8>, Refusal> {
+    let value: Value = serde_json::from_slice(json)
+        .map_err(|e| refuse(format!("the split report request is not valid JSON: {e}")))?;
+    let request = value
+        .as_object()
+        .ok_or_else(|| refuse("the split report request must be an object"))?;
+    let a = request
+        .get("a")
+        .ok_or_else(|| refuse("the split report request is missing 'a'"))?;
+    let curves = list(
+        request
+            .get("curves")
+            .ok_or_else(|| refuse("the split report request is missing 'curves'"))?,
+        "split curves",
+    )?;
+    let replay = Replay::new(false)?;
+    crate::recipe::eval(&replay, a, 0)?;
+    let (normals, has_normal) = push_split_curves(&replay, curves)?;
+    let mut codes = vec![0u8; curves.len()];
     let status = unsafe {
-        narwhal_occt_adapter_replay_split_piece(
+        narwhal_occt_adapter_replay_split_report(
             replay.context(),
             curves.len(),
             normals.as_ptr(),
             has_normal.as_ptr(),
-            all_pieces,
-            area,
-            centroid.as_ptr(),
-            centroid.len(),
+            codes.as_mut_ptr(),
         )
     };
-    replay.check(status, kind)?;
-    if shrink {
-        shrink_top(replay, kind)?;
-    }
-    Ok(())
+    replay.check(status, "split report")?;
+    Ok(codes)
+}
+
+/// [`split_curve_report`] over the C ABI: writes one code per curve into `output` when
+/// `capacity` holds them and returns the curve count; negative error + NUL `detail`.
+/// # Safety
+/// `input` readable for `input_length` bytes, `output` writable for `capacity` bytes,
+/// `detail` writable for `detail_capacity` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_split_curve_report_v1(
+    input: *const u8,
+    input_length: usize,
+    output: *mut u8,
+    capacity: usize,
+    detail: *mut u8,
+    detail_capacity: usize,
+) -> i64 {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        crate::recipe::write_detail(detail, detail_capacity, "");
+        if input_length == 0
+            || !crate::span_metadata_is_valid(input, input_length)
+            || !crate::output_metadata_is_valid(output, capacity)
+        {
+            return crate::ERROR_INVALID_ARGUMENT;
+        }
+        if input_length > crate::MAX_BUFFER_BYTES {
+            return crate::ERROR_LIMIT_EXCEEDED;
+        }
+        let json = unsafe { std::slice::from_raw_parts(input, input_length) };
+        match split_curve_report(json) {
+            Err(refusal) => {
+                crate::recipe::write_detail(detail, detail_capacity, &refusal.detail);
+                refusal.code
+            }
+            Ok(codes) => {
+                if capacity >= codes.len() {
+                    unsafe { ptr::copy_nonoverlapping(codes.as_ptr(), output, codes.len()) };
+                }
+                codes.len() as i64
+            }
+        }
+    }))
+    .unwrap_or(crate::ERROR_UNEXPECTED_FAILURE)
 }
 
 fn split_isocurve_piece(
@@ -1004,6 +1096,44 @@ fn eval_kind(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use narwhal_detmath::DetMath;
+
+    #[test]
+    fn split_curve_report_names_how_each_curve_meets_the_face() {
+        let square = r#"{"kind":"planar_face","loops":[[{"ctype":"polyline","points":[[0,0,0],[4,0,0],[4,3,0],[0,3,0],[0,0,0]]}]]}"#;
+        let on = r#"{"ctype":"line","a":[2,0.5,0],"b":[2,2.5,0]}"#;
+        let above = r#"{"ctype":"line","a":[1,-1,2],"b":[1,4,2]}"#;
+        let far = r#"{"ctype":"line","a":[90,-1,2],"b":[90,4,2]}"#;
+        let request = format!(
+            r#"{{"a":{square},"curves":[[{on},null],[{above},[0,0,1]],[{above},null],[{far},[0,0,1]]]}}"#
+        );
+        assert_eq!(
+            split_curve_report(request.as_bytes()).unwrap(),
+            vec![0, 1, 2, 3]
+        );
+        // Over the ABI (two-pass), and a refusal names its cause.
+        let mut codes = [9u8; 4];
+        let mut detail = [0u8; 128];
+        let n = unsafe {
+            narwhal_geometry_core_split_curve_report_v1(
+                request.as_ptr(),
+                request.len(),
+                codes.as_mut_ptr(),
+                codes.len(),
+                detail.as_mut_ptr(),
+                detail.len(),
+            )
+        };
+        assert_eq!((n, codes), (4, [0, 1, 2, 3]));
+        let solid = r#"{"a":{"kind":"box","dx":1,"dy":1,"dz":1},"curves":[]}"#;
+        let refused = split_curve_report(solid.as_bytes()).unwrap_err();
+        assert_eq!(
+            refused.code,
+            crate::ERROR_POLICY_REFUSED,
+            "{}",
+            refused.detail
+        );
+    }
 
     #[test]
     fn recipe_floats_parse_exactly_like_python() {
@@ -1264,8 +1394,8 @@ mod tests {
                 )
             };
             assert_eq!(n, 2, "expected 2 section hits at x=5 for {pipe_json}");
-            let r0 = (points[1].hypot(points[2])).abs();
-            let r1 = (points[4].hypot(points[5])).abs();
+            let r0 = (points[1].dhypot(points[2])).abs();
+            let r1 = (points[4].dhypot(points[5])).abs();
             assert!((r0 - r1).abs() < 1e-3, "asymmetric hit radii {r0} vs {r1}");
             0.5 * (r0 + r1)
         };
@@ -1412,7 +1542,7 @@ mod tests {
         (0..n)
             .map(|i| {
                 let a = std::f64::consts::TAU * i as f64 / n as f64 + 0.1;
-                [r * a.cos(), r * a.sin(), z]
+                [r * a.dcos(), r * a.dsin(), z]
             })
             .collect()
     }
@@ -1553,7 +1683,7 @@ mod tests {
     fn closed_loft_wraps_back_to_the_first_section() {
         // Four circles standing around the z axis (a ring of a torus, major 10, minor 1).
         let at = |a: f64| {
-            let (c, s) = (a.cos(), a.sin());
+            let (c, s) = (a.dcos(), a.dsin());
             format!(
                 r#"{{"ctype":"circle","center":[{},{},0],"normal":[{},{},0],"radius":1}}"#,
                 10.0 * c,

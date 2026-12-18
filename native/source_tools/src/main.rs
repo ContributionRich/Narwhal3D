@@ -201,8 +201,10 @@ fn run() -> Result<(), String> {
                     "--manifest-path",
                 ])
                 .arg(root.join("native/source_tools/Cargo.toml"))
+                // A separate target: rebuilding the binary in place would replace the
+                // executable other gate groups are running from this same cache.
                 .arg("--target-dir")
-                .arg(target)
+                .arg(target.join("contracts"))
                 .current_dir(&root)
                 .status()
                 .map_err(|e| e.to_string())?;

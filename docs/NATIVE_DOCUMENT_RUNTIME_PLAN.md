@@ -72,22 +72,38 @@ x86_64 only.
 
 ## S4: the native writer (implemented, off)
 
-With `document_writer = native`, the background half of a `.narwhal` save runs the same job
-on the staged `document.3dm` (rhino3dm's write, preview included) and then:
+With `document_writer = native`, the background half of a `.narwhal` save takes the staged
+`document.3dm` (rhino3dm's write, preview included) in two steps.
+
+**During the save** (blocking), a job reads that file natively and the native writer writes
+the document it read, for the save's own path; nothing is rebuilt. The job reads the native
+file back and its object and layer counts must equal the document's (else `refused`, stage
+`readback`), and the app re-hashes the file it copies and must get the job's hash (else
+`refused`, stage `handover`). Only then does the native file replace the staged document,
+before the exact-master validation and the atomic container pack. MEASURED (51-70 MB corpus
+documents, median of 3): 4.0-5.6 s against 2.2-2.9 s for rhino3dm's write, at most 1.96x.
+
+**After the save**, a queued `verify` job (never superseded by a newer save) makes the full
+check on the same two files:
 
 1. the native and rhino3dm record streams must be equal, or every record that differs must
    be one that rhino3dm's own read+save of the same document also changes, with the native
    writer reproducing that re-save exactly (else `mismatch`; see below);
 2. rhino3dm reads the native file back and must see exactly what it saw in its own save,
-   under the same rule (else `refused`, stage `verify`);
-3. the app re-hashes the native file it copies and must get the hash the job verified
-   (else `refused`, stage `handover`);
+   under the same rule (else `refused`, stage `verify`).
 
-and only then does the native file replace the staged document, before the exact-master
-validation and the atomic container pack. Staging, crash recovery and Undo are unchanged.
-Any other outcome, including a record type the mirror does not carry (refused by name at
-`build`), a crash or a timeout, is a save note in the command history ("the native document
-writer refused this save (...); it was written by rhino3dm") and a ledger line: that save is
+A failed check is never silent: rhino3dm's own file of that save (the last good file) is
+kept in `<data dir>/mirror-shadow/kept/`, the ledger records the outcome, and the next save
+notes it ("the native document writer's check of an earlier save reported ...; rhino3dm's
+own copy of that save was kept as ..."). A save whose check had not run when the app exited
+is recorded as `superseded`. Why reading rhino3dm's file is enough (MEASURED, 100 corpus
+documents): native read+write equals rhino3dm's own read+write record for record in 99;
+the other differs only in a history record that the source file stores without a persisted
+id, which every read assigns afresh (a file either writer has saved keeps its ids).
+
+Any blocking refusal, including a record type the mirror does not carry (refused by name), a
+crash or a timeout, is a save note in the command history ("the native document writer
+refused this save (...); it was written by rhino3dm") and a ledger line: that save is
 rhino3dm's, never silently. Interchange `.3dm` exports stay rhino3dm-written and shadowed.
 
 Revert: set `document_writer` back to `"rhino3dm"` (or `NARWHAL_DOCUMENT_WRITER=rhino3dm`).
@@ -120,28 +136,43 @@ A field past the 16 MiB record field limit (an owner document holds a 375 MB mes
 
 `document_writer` may default to `native` only when ALL of these hold:
 
-1. **Ledger evidence**, evaluated by `narwhal-document-core shadow-evaluate <data dir>/mirror-shadow`
-   over the saves made from the application window with the mirror library of the newest
+1. **Ledger evidence**, evaluated by `narwhal-document-core shadow-evaluate` over the
+   compared saves made from the application window with the mirror library of the newest
    such save (evidence restarts whenever that library changes; headless and test saves never
-   count; `superseded` and `unavailable` saves are neither evidence nor failures):
-   * at least **50** compared saves,
-   * on at least **7** distinct days,
+   count; `superseded` and `unavailable` saves are neither evidence nor failures), in ONE of
+   two modes:
+   * **window saves** (`shadow-evaluate <data dir>/mirror-shadow`): at least **50** compared
+     saves on at least **7** distinct days;
+   * **automated campaign** (`shadow-evaluate --campaign <manifest.tsv> <data dir>/mirror-shadow`):
+     a driver runs the application's own save paths in a window (`.3dm` save, `.narwhal`
+     save with each writer) and writes one manifest row per compared save: ledger time,
+     mode, outcome, an opaque document key, the object-kind classes the document held and
+     its size. Required: the manifest accounts for every compared save, in order; at least
+     **500** compared saves; at least **100** distinct documents; at least **50** saves
+     written by the native writer; and every kind class saved at least once (`curve`,
+     `nurbs-surface`, `extrusion`, `box`, `cylinder`, `cone`, `sphere`, `torus`, `boolean`,
+     `fillet`, `chamfer`, `pipe`, `loft`, `mesh`, `text`, `block`, `layer`, `material`,
+     `user-text`, `embedded-file`, `corpus`, and `large`, which only a document of at least
+     100 MiB counts for);
+
+   and in both modes:
    * **0** mismatches,
    * **0** refusals,
    * **0** failed or timed-out jobs,
    * every job finished, the slowest within **60 s**.
 2. **Corpus**: every private corpus document writes natively record-for-record equal to
-   rhino3dm's save (S1 exit, 21/21), re-measured with that same mirror library.
+   rhino3dm's save (S1 exit), re-measured with that same mirror library.
 3. **Gate**: a full `./run_tests.sh` is green with that library, including the shadow and
    native-writer suite and all of its mutants RED.
-4. **Owner checkpoint**: the owner approves the default after reading the evaluation.
+4. **Maintainer approval** of the default after reading the evaluation.
 
 The evaluation prints one `[MET]`/`[NOT MET]` line per ledger criterion and exits 0 only
 when all are met (3 otherwise):
 
 ```bash
 narwhal-document-core shadow-summary  ~/.local/share/narwhal3d/mirror-shadow   # what happened
-narwhal-document-core shadow-evaluate ~/.local/share/narwhal3d/mirror-shadow   # S4 criteria
+narwhal-document-core shadow-evaluate ~/.local/share/narwhal3d/mirror-shadow   # window saves
+narwhal-document-core shadow-evaluate --campaign campaign.tsv ~/.local/share/narwhal3d/mirror-shadow
 ```
 
 (`narwhal-document-core` is `runtime/linux-x86_64/bin/narwhal-document-core` in a staged

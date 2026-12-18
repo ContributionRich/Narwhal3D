@@ -190,6 +190,37 @@ Not provided: IME composition, tablet/NDOF/trackpad gestures, multi-window publi
 by the pilot, and Windows hosts. No Python timer, modal operator or class
 registration has been moved onto this service yet; see the design note.
 
+## Native hooks: clipboard, region-aware input, timers, runtime attach (R1-R3)
+
+* **Region input (H1).** `NhInputEvent` now carries the area under the pointer
+  (`area` = `NH_AREA_*`, `area_index` = 1-based position in the window's area list) and
+  the region (`region` = `NH_REGION_*`) with the region-local point and size. The shim
+  (`host/wm_narwhal_hooks.cc`) computes them with the host's own visual-region lookup;
+  validation refuses out-of-range kinds, a region without an area, nonzero fields
+  without a region, or a local point outside the region. Size grew 64 -> 92 bytes.
+* **Clipboard (H3).** `narwhal_host_core_clipboard_get/_set(selection, ...)` over the
+  host clipboard (system or primary selection), UTF-8, bounded by `NH_CLIPBOARD_LIMIT`;
+  `length` always reports the full size so `NH_CAPACITY` says what to allocate. Embedded
+  NUL is refused (the host API takes C strings). Main thread only; BUSY during guarded
+  replacement, CLOSED after shutdown.
+* **Timers (H4).** `nh_timer_schedule/_cancel/_timers_pump/_timers_live`
+  (`src/timers.rs`): repeating, cancellable, at most 32 per session, interval
+  1 ms..1 h. The tick pumps them with a monotonic clock; a late timer fires once (no
+  burst), callbacks run outside the registry lock under the session fence and may
+  schedule or cancel reentrantly. Exported as `narwhal_host_core_timer_schedule/_cancel`.
+* **Runtime attach (R2).** On the first tick with a window the runtime loads the library
+  named by `NARWHAL_UI_CORE_LIBRARY` (absolute path) and calls its
+  `narwhal_ui_core_host_attach(const NhHostApi *)` with the services table (input
+  register/capture/release, clipboard, timers, coalesced redraw). ui_core registers its
+  input receiver there, so input reaches Rust with no Python on the path. One
+  `NARWHAL_HOST_CORE_ATTACH` line reports the outcome. `narwhal3d.sh` sets the variable
+  to the same library the application loads, so both share one instance.
+
+Tests: `tests/timers.rs`, region cases in `tests/input.rs`, the C ABI witness, the C++
+witness `hooks` case (fake host halves) and the actual-runtime qualification
+`host/actual_hooks.rs` (clipboard both ways, region-local press, five timer firings then
+stop; each hook disabled in the shim goes RED).
+
 ## Validation (run from this directory)
 
 ```sh

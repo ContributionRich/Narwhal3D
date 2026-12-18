@@ -712,3 +712,61 @@ fn ffi_round_trip_and_safety_refusals() {
         STATUS_INVALID
     );
 }
+
+/// Bug #1031: a press inside a shaded face, released a few pixels to the right, was a
+/// left-to-right Window that enclosed nothing -- the click selected nothing.
+#[test]
+fn press_on_object_is_a_pick_whatever_the_motion() {
+    use crate::selection_gesture::press_is_pick;
+    use crate::selection_gesture_ffi::{SEL_FLAG_FORCE_RECT, SEL_FLAG_PRESS_ON_OBJECT};
+    // 4 px of hand jitter, past CLICK_TOLERANCE_PX
+    let (x0, y0, x1, y1) = (200.0, 120.0, 204.0, 121.0);
+    assert!(!is_click(x0, y0, x1, y1));
+    assert!(press_is_pick(x0, y0, x1, y1, true, false));
+    assert!(press_is_pick(x0, y0, 600.0, 400.0, true, false));
+    // pressed on nothing: still a rectangle; Alt forces one even on an object
+    assert!(!press_is_pick(x0, y0, x1, y1, false, false));
+    assert!(!press_is_pick(x0, y0, x1, y1, true, true));
+    assert!(press_is_pick(x0, y0, x0 + 1.0, y0, true, true));
+
+    let eval = |op, flags| {
+        let inp = SelectionDragInput {
+            start_x: x0,
+            start_y: y0,
+            now_x: x1,
+            now_y: y1,
+            op,
+            flags,
+        };
+        let mut out = SelectionDragOutput::default();
+        assert_eq!(
+            unsafe { narwhal_ui_selection_drag_eval_v1(&inp, &mut out) },
+            STATUS_OK
+        );
+        out
+    };
+    // during the motion no rubber band starts ...
+    let update = eval(OP_SEL_UPDATE, SEL_FLAG_PRESS_ON_OBJECT);
+    assert_eq!((update.active, update.is_click), (0, 1));
+    // ... and the release picks, even if an update had already gone active
+    let end = eval(OP_SEL_END, SEL_FLAG_PRESS_ON_OBJECT | SEL_FLAG_WAS_ACTIVE);
+    assert_eq!(end.outcome, SelectionEndOutcome::ClickObject as u32);
+    assert_eq!((end.is_click, end.has_rect), (1, 0));
+    // the old behaviour without the press fact, and with Alt held
+    let window = eval(OP_SEL_END, SEL_FLAG_WAS_ACTIVE);
+    assert_eq!(window.outcome, SelectionEndOutcome::DragObjects as u32);
+    assert_eq!(window.drag_mode, DragMode::Window as u32);
+    let forced = eval(
+        OP_SEL_END,
+        SEL_FLAG_PRESS_ON_OBJECT | SEL_FLAG_FORCE_RECT | SEL_FLAG_WAS_ACTIVE,
+    );
+    assert_eq!(forced.outcome, SelectionEndOutcome::DragObjects as u32);
+    assert_eq!(
+        eval(
+            OP_SEL_UPDATE,
+            SEL_FLAG_PRESS_ON_OBJECT | SEL_FLAG_FORCE_RECT
+        )
+        .active,
+        1
+    );
+}

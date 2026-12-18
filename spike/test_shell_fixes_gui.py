@@ -69,6 +69,7 @@ def wait_for(predicate, label, timeout=12):
     yield .2
 
 def run():
+    from spike.gate_capture import screenshot as gate_screenshot
     from narwhal3d import ui, views, shell_popup, design
     st = ui.app_state
     yield from wait_for(lambda: os.environ.get('NARWHAL3D_UI_READY') == '1' and not ui._viewports_in_progress
@@ -203,7 +204,7 @@ def run():
     ui._tag_redraw_bands()
     yield .3
     OUT.mkdir(exist_ok=True)
-    check(bpy.ops.screen.screenshot(filepath=str(OUT / 'shell_fixes.png')) == {'FINISHED'}, 'Display screenshot saved')
+    check(gate_screenshot(bpy, filepath=str(OUT / 'shell_fixes.png')) == {'FINISHED'}, 'Display screenshot saved')
 
 def scroll(ui, st):
     check(ui._show_unavailable and ui.set_toolbar_tab('Mesh Tools') == 'Mesh Tools', 'real Mesh Tools, unavailable shown')

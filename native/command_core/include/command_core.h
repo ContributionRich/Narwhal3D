@@ -64,13 +64,24 @@ extern "C" {
 #define NC_COMMAND_RECTANGLE 26u /* #320: corners, length/width, Center, 3Point, Vertical, EdgeMidpoint, AroundCurve, Rounded in active CPlane */
 #define NC_COMMAND_PLANE 27u /* #713: Rectangle's corner machine (no Center/Rounded) -> one exact planar surface */
 #define NC_COMMAND_PIPE 28u /* #231: rails, Cap/Thick/Diameter/ShapeBlending/Multiple, radius steps and stations */
+#define NC_COMMAND_POLYLINE 39u /* points, Close/Undo; one exact degree-1 curve (CREATE_POLYLINE) */
 #define NC_COMMAND_ARRAY 30u /* #006: X/Y/Z counts, spacings or unit cell in the active CPlane */
 #define NC_COMMAND_ARRAY_LINEAR 35u /* count (Number, original included), two reference points, Preview */
 #define NC_COMMAND_ARRAY_POLAR 31u /* #705: centre, count, fill angle about the active CPlane normal */
 #define NC_COMMAND_DIVIDE 32u /* curves, count/Length/EqualChordLength, Split/DeleteRemainder/MarkEnds/GroupOutput/SubCrv */
 #define NC_COMMAND_EXTEND 33u /* boundaries or a length, curves near an end; or dynamic; Type/Join */
 #define NC_COMMAND_SPLIT 34u /* objects, cutting curves or Point / Isocurve picks; Shrink, Direction */
+#define NC_COMMAND_SCALE2D 36u /* Scale's protocol, uniform in the CPlane x/y; Copy, Rigid, Enter factor native */
+#define NC_COMMAND_SCALE1D 37u /* base, factor then direction (XAxis/YAxis/ZAxis) or two reference points along base->first */
+#define NC_COMMAND_OFFSET 44u /* one curve, a side point; Distance (a number at the side prompt), Corner/Cap/...; SubCrv: host */
+#define NC_COMMAND_JOIN 42u /* the objects to join (a multi-object set step); curves and surfaces joined exactly by the host */
+#define NC_COMMAND_ROTATE3D 38u /* axis start/end, angle or two reference points; SurfaceNormal and a remembered UseLastAxis: host */
+#define NC_COMMAND_FILLET 40u /* two curves (a click also gives its pick point), then each curve's data: FILLET_CURVES */
+#define NC_COMMAND_CHAMFER 41u /* Fillet's protocol with Distances; effect CHAMFER_CURVES */
+#define NC_COMMAND_TRIM 43u /* cutting curves, then picks: each pick trims (TRIM_CURVES) and the session continues */
+#define NC_COMMAND_CRV_DEVIATION 46u /* two curves (with SubCrv), report min/max deviation and markers until Enter */
 #define NC_COMMAND_REVOLVE 29u /* #52: profile, axis, start/revolution angles, FullCircle/DeleteInput/SplitAtTangents */
+#define NC_COMMAND_CURVATURE 45u /* #978: exact curve/surface curvature reporting and MarkCurvature */
 
 #define NC_INPUT_ENTER 1u
 #define NC_INPUT_CANCEL 2u
@@ -100,6 +111,7 @@ extern "C" {
 #define NC_TRANSITION_DONE 3u
 #define NC_TRANSITION_CANCELLED 4u
 #define NC_TRANSITION_FAILED 5u
+#define NC_TRANSITION_CONTINUE 6u /* the effect's outcome was accepted and the session continues */
 
 #define NC_EFFECT_CREATE_POINT 1u
 #define NC_EFFECT_DELETE_OBJECTS 2u /* names via nc_session_effect_names */
@@ -269,6 +281,11 @@ extern "C" {
  * APPLIED revision > effect_revision, text = the created copy count in canonical decimal.
  * Number/Preview become the next session's defaults only after APPLIED. */
 #define NC_EFFECT_CREATE_ARRAY_LINEAR 37u
+/* One exact degree-1 polyline: nc_session_effect_points = the ordered world vertices (a closed
+ * polyline repeats its start); point[] = the first vertex. */
+#define NC_EFFECT_CREATE_POLYLINE 38u
+#define NC_EFFECT_CREATE_OFFSET_CURVE 43u /* Offset: names = the curve; points = side, {distance, tolerance, flags}, {corner, cap, 0}, InCPlane normal */
+#define NC_EFFECT_JOIN_CURVES 41u /* Join: names = the objects in selection order (active first); no points */
 #define NC_ARRAY_LINEAR_HAS_COUNT 1u
 #define NC_ARRAY_LINEAR_HAS_FIRST 2u
 #define NC_ARRAY_LINEAR_PREVIEW 4u
@@ -317,6 +334,40 @@ extern "C" {
 #define NC_SPLIT_ITEM_CURVE 0u
 #define NC_SPLIT_ITEM_SURFACE 1u
 #define NC_SPLIT_ITEM_ISOCURVE 2u
+/* Trim: NcDivideState role NC_TRIM_ROLE_CURVES asks for names[curve_count] (a cutting object;
+ * value = the trims made so far). At NC_TRIM_ROLE_PICK a point is fed (typed or clicked); then
+ * NC_TRIM_ROLE_TARGET asks for the object under it (nc_session_preview_points gives the pick):
+ * feed its exact data with nc_session_feed_curve (a single surface as NC_CURVE_NOT_A_CURVE |
+ * NC_CURVE_SINGLE_SURFACE), or NC_INPUT_TEXT = why nothing trimmable is there. The effect:
+ * names = the object, then (surface) the cutting curves; points = [kind, spans, flags], the
+ * kept spans [a, b, 0] on the fed NURBS (NC_TRIM_JOINED: one curve joined across the seam),
+ * [removed_lo, removed_hi, 0], the pick. APPLIED text = the pieces' display names, one per line
+ * (empty: nothing left); FAILED text = the refusal. Both answer NC_TRANSITION_CONTINUE. */
+#define NC_EFFECT_TRIM_CURVES 42u
+/* Fillet/Chamfer: NcDivideState role NC_CORNER_ROLE_CURVES asks for names[curve_count]: feed a
+ * joined curve's segments first (flags NC_CURVE_SEGMENT_START | NC_CURVE_SEGMENT_END, in
+ * order), then the whole curve. The effect: names = the first and second curve; points row 0 =
+ * [action_a, action_b, flags] (NC_CORNER_KEEP/REPLACE/DELETE; NC_CORNER_ADD_CORNER);
+ * nc_session_effect_curve group 0/1 = each name's replacement (joined in order), group 2 = the
+ * new arc or line. APPLIED text = the display name the message shows. */
+#define NC_EFFECT_CREATE_FILLET_CURVES 39u
+#define NC_EFFECT_CREATE_CHAMFER_CURVES 40u
+#define NC_CORNER_ROLE_SELECT 0u
+#define NC_CORNER_ROLE_VALUE 1u
+#define NC_CORNER_ROLE_CURVES 2u
+#define NC_CORNER_KEEP 0u
+#define NC_CORNER_REPLACE 1u
+#define NC_CORNER_DELETE 2u
+#define NC_CORNER_ADD_CORNER 1u
+#define NC_TRIM_ROLE_SELECT 0u
+#define NC_TRIM_ROLE_PICK 1u
+#define NC_TRIM_ROLE_CURVES 2u
+#define NC_TRIM_ROLE_TARGET 3u
+#define NC_TRIM_ROLE_OPTION 4u
+#define NC_TRIM_ITEM_CURVE 0u
+#define NC_TRIM_ITEM_SURFACE 1u
+#define NC_TRIM_JOINED 1u
+#define NC_TRIM_REMOVED_WRAPS 2u
 #define NC_DIVIDE_ROLE_SELECT 0u
 #define NC_DIVIDE_ROLE_VALUE 1u
 #define NC_DIVIDE_ROLE_CURVES 2u
@@ -331,6 +382,23 @@ extern "C" {
 #define NC_DIVIDE_HAS_VALUE 128u
 #define NC_DIVIDE_EFFECT_SPLIT 1u
 #define NC_DIVIDE_EFFECT_GROUP 2u
+/* MarkCurvature (#978): nc_session_effect_points gives {evaluated_point, center_0, x_0, y_0,
+ * {radius_0, 0, 0}, ...} for 0, 1, or 2 curvature circles; point[] = evaluated_point.
+ * APPLIED: revision > effect_revision, text = display name(s). */
+#define NC_EFFECT_MARK_CURVATURE 44u
+
+/* CrvDeviation: role 0/1 select first/second curve (option SubCrv), role 2 host feeds
+ * both curves via nc_session_feed_curve, role 3 SubCrv picker active, role 4 markers
+ * active until Enter. */
+#define NC_CRV_DEVIATION_ROLE_FIRST 0u
+#define NC_CRV_DEVIATION_ROLE_SECOND 1u
+#define NC_CRV_DEVIATION_ROLE_CURVES 2u
+#define NC_CRV_DEVIATION_ROLE_SUBCRV 3u
+#define NC_CRV_DEVIATION_ROLE_SHOWING 4u
+#define NC_CRV_DEVIATION_SUBCRV_ACTIVE 1u
+#define NC_CRV_DEVIATION_SUBCRV_FIRST 2u
+#define NC_CRV_DEVIATION_SUBCRV_SECOND 4u
+#define NC_CRV_DEVIATION_HAS_RESULT 8u
 
 #define NC_POLYGON_FLAG_INSCRIBED 1u
 #define NC_POLYGON_FLAG_EDGE 2u
@@ -488,6 +556,33 @@ typedef struct {
     double value;            /* the count, length or chord length; zero until entered */
     uint8_t *names; size_t names_capacity, names_len; /* the objects, NUL-separated UTF-8 */
 } NcDivideState;
+
+/* CrvDeviation overlap interval and markers. */
+typedef struct {
+    double u_start, u_end;
+    double min_distance, max_distance;
+    double start_a[3], start_b[3];
+    double end_a[3], end_b[3];
+    double min_a[3], min_b[3];
+    double max_a[3], max_b[3];
+    double min_u, min_v;
+    double max_u, max_v;
+} NcCrvDeviationInterval;
+
+/* CrvDeviation. step_index: 0 first curve, 1 second curve, 2 markers until Enter. */
+typedef struct {
+    uint32_t version, size;
+    uint32_t step_index, step_count;
+    uint32_t role;           /* NC_CRV_DEVIATION_ROLE_* */
+    uint32_t flags;          /* NC_CRV_DEVIATION_* */
+    uint32_t name_count;
+    uint32_t curve_count;
+    uint32_t interval_count;
+    uint32_t reserved;       /* zero */
+    double min_distance, max_distance;
+    uint8_t *names; size_t names_capacity, names_len;
+    NcCrvDeviationInterval *intervals; size_t intervals_capacity;
+} NcCrvDeviationState;
 
 /* Revolve (#52). step_index: 0 curve, 1 axis start, 2 axis end, 3 start angle, 4 revolution. */
 typedef struct {
@@ -777,6 +872,41 @@ int32_t nc_session_array_linear_state(NcSession session, NcArrayLinearState *out
 int32_t nc_session_array_linear_preview(NcSession session, const double cursor[3],
                                         double (*out)[3], size_t capacity, size_t *count);
 int32_t nc_session_divide_state(NcSession session, NcDivideState *out);
+/* Transform family (Move, Copy, Rotate, Scale, Scale2D, Scale1D, Rotate3D, Mirror): the live-preview
+ * matrix, four COLUMNS as in TRANSFORM_OBJECTS, for a WORLD cursor answering the current point step.
+ * *present = 0: nothing to preview now. NC_UNSUPPORTED for other commands, NC_CLOSED once finished. */
+int32_t nc_session_transform_preview(NcSession session, const double cursor[3], double out[4][3],
+                                     uint32_t *present);
+#define NC_CURVATURE_CURVE 1u
+#define NC_CURVATURE_SURFACE 2u
+#define NC_CURVATURE_RATIONAL 1u
+#define NC_CURVATURE_CLOSED_U 2u
+#define NC_CURVATURE_CLOSED_V 4u
+/* Exact NURBS curve or surface target for an active `Curvature` session (#978). */
+typedef struct {
+    uint32_t version, size;
+    uint32_t target_kind; /* NC_CURVATURE_CURVE or NC_CURVATURE_SURFACE */
+    uint32_t flags;       /* bitmask of NC_CURVATURE_{RATIONAL,CLOSED_U,CLOSED_V} */
+    uint32_t order_u;
+    uint32_t order_v;     /* ignored when target_kind == NC_CURVATURE_CURVE */
+    uint32_t reserved;
+    const double *knots_u;
+    size_t knots_u_len;
+    const double *knots_v; /* NULL/0 when target_kind == NC_CURVATURE_CURVE */
+    size_t knots_v_len;
+    const double *cvs;
+    size_t cvs_len;
+} NcCurvatureTarget;
+/* Attach an exact NURBS curve or surface target to an active `Curvature` session (#978).
+ * Returns NC_STALE for unknown handles, NC_UNSUPPORTED for non-Curvature sessions,
+ * NC_BUSY while an effect is pending, NC_CLOSED if finished, NC_MALFORMED on invalid inputs. */
+int32_t nc_session_set_curvature_target(NcSession session, const NcCurvatureTarget *target);
+/* Read-only snapshot of an active CrvDeviation session (#977). Callers must initialize
+ * `version`, `size`, `reserved` (0), `names`, `names_capacity`, `intervals`, and
+ * `intervals_capacity`. On NC_CAPACITY (exception to the reply-only rule), `name_count`,
+ * `names_len`, and `interval_count` are written without writing either output buffer so
+ * callers can reallocate and retry. `names` holds NUL-separated UTF-8 without trailing NUL. */
+int32_t nc_session_crv_deviation_state(NcSession session, NcCrvDeviationState *out);
 /* Valid in every state; the handle is stale afterwards and is never reissued.
  * Handles are lifetime checks, not capabilities: in-process callers can guess them. */
 int32_t nc_session_destroy(NcSession session);

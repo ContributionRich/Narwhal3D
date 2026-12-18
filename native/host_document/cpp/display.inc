@@ -196,7 +196,7 @@ extern "C" uint8_t* nhd_build_surface_brep(const uint8_t* bytes, size_t n, size_
     return r;
 }
 
-// A closed boundary split at its kinks (G1 discontinuities), as Rhino makes one edge per
+// A closed boundary split at its kinks (G1 discontinuities), as the reference application makes one edge per
 // smooth segment: a rectangle is 4 edges, a circle 1. The pieces are exact sub-curves.
 void kink_segments(const ON_Curve& curve, ON_SimpleArray<ON_Curve*>& out) {
     const ON_Interval d = curve.Domain();

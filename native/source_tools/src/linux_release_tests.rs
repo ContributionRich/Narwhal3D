@@ -281,7 +281,7 @@ fn contract_sets_are_exact_and_shared() {
     assert_eq!(EXACT_SAVE_HELPER_NAME, "brep_writer-linux-x86_64");
     assert!(EXACT_SAVE_HELPER.ends_with(EXACT_SAVE_HELPER_NAME));
     assert_eq!(APPLICATION_CORE_HISTORY_ABI, 1);
-    assert_eq!(APPLICATION_CORE_EXPORTS.len(), 46);
+    assert_eq!(APPLICATION_CORE_EXPORTS.len(), 47);
     assert_eq!(
         &APPLICATION_CORE_EXPORTS[..4],
         [
@@ -298,6 +298,10 @@ fn contract_sets_are_exact_and_shared() {
     assert_eq!(APPLICATION_CORE_EXPORTS[43], "nc_planarsrf_plan");
     assert_eq!(APPLICATION_CORE_EXPORTS[44], "nc_dir_plan");
     assert_eq!(APPLICATION_CORE_EXPORTS[45], "nc_layer_plan");
+    assert_eq!(
+        APPLICATION_CORE_EXPORTS[46],
+        "nc_session_set_curvature_target"
+    );
     assert_eq!(PURE_CORE_PROBES.len(), 13);
     assert_eq!(REQUIRED_ARTIFACT_IDS.len(), 6);
     assert_eq!(sorted_patch_inputs().len(), PATCH_INPUTS.len());
@@ -655,7 +659,7 @@ fn verifier_executes_every_probe_against_the_adjacent_slots() {
         .collect();
     assert_eq!(application.len(), 6, "{abi:?}");
     assert!(
-        application.iter().all(|l| l.ends_with(" 46")),
+        application.iter().all(|l| l.ends_with(" 47")),
         "{application:?}"
     );
     for symbol in [
@@ -801,7 +805,7 @@ fn assembler_records_executed_abis_history_and_exports() {
         .find(|l| l.contains("narwhal_history_abi"))
         .unwrap();
     assert!(
-        history.ends_with(" 46"),
+        history.ends_with(" 47"),
         "history probe must demand every export: {history}"
     );
     for (file, symbol, abi) in [
@@ -2350,6 +2354,7 @@ fn repo_source_launch_resolves_current_native_cores() {
     for (name, _) in &sources {
         command.env_remove(name);
     }
+    command.env_remove("NARWHAL_UI_CORE_LIBRARY");
     let output = command.output().unwrap();
     let text = String::from_utf8_lossy(&output.stdout);
     let reported: BTreeMap<String, String> = text
@@ -2364,6 +2369,16 @@ fn repo_source_launch_resolves_current_native_cores() {
         output.status.success() && resolution_matches(&root, &reported, &sources),
         "{text}"
     );
+    // GUI suites rebuild their environment from this report; without the UI core path the
+    // patched runtime never attaches ui_core and paints no command bar (R4 region source).
+    let ui_core = root.join("narwhal3d/native/libnarwhal_ui_core.so");
+    if ui_core.is_file() {
+        assert_eq!(
+            reported.get("NARWHAL_UI_CORE_LIBRARY").map(PathBuf::from),
+            Some(ui_core),
+            "{text}"
+        );
+    }
 }
 
 #[test]

@@ -260,6 +260,30 @@ uint32_t narwhal_ui_cmdbar_select_row_span(const NarwhalCmdbarSelect *state, int
  * whitespace run; any other character is a unit of its own. out: lo, hi. */
 uint32_t narwhal_ui_text_word_bounds(const uint32_t *text, size_t len, int64_t index,
     uint64_t *out);
+/* Runtime attach (R2): the patched runtime loads this library itself and hands it its
+ * services table (native/host_core/include/host_core.h NhHostApi); 0 = attached. */
+int32_t narwhal_ui_core_host_attach(const void *api);
+uint32_t narwhal_ui_core_host_attached(void);
+/* Command-bar paint ABI 2 (native hooks R4, OURS): the UI core paints the command bar at
+ * the runtime's request from state the application publishes as JSON when it changes.
+ * Status 0 ok, 1 malformed, 2 nothing painted / not ready, 5 buffer too small (*needed).
+ * ABI 2 adds text selection (#1028) over the painted rows; region-local points;
+ * which: 0 none, 1 history, 2 input line. */
+uint32_t narwhal_ui_cmdbar_paint_abi(void);
+uint32_t narwhal_ui_cmdbar_paint_publish(const uint8_t *json, size_t len);
+uint32_t narwhal_ui_cmdbar_paint_info(uint8_t *out, size_t capacity, size_t *needed);
+uint32_t narwhal_ui_cmdbar_paint_hit(double x, double y, uint32_t *kind, int64_t *index);
+uint32_t narwhal_ui_cmdbar_paint_preview(uint32_t width, uint32_t height, uint8_t *out,
+    size_t capacity, size_t *needed);
+uint32_t narwhal_ui_cmdbar_paint_select_press(double x, double y, double time_ms,
+    uint32_t *which, uint32_t *clicks);
+uint32_t narwhal_ui_cmdbar_paint_select_drag(double x, double y, uint32_t *which);
+uint32_t narwhal_ui_cmdbar_paint_select_release(uint32_t *which);
+uint32_t narwhal_ui_cmdbar_paint_select_clear(uint32_t keep, uint32_t *changed);
+uint32_t narwhal_ui_cmdbar_paint_select_state(uint32_t *drag, uint32_t *has, int64_t *lo,
+    int64_t *hi, int64_t *caret);
+uint32_t narwhal_ui_cmdbar_paint_select_copy(uint8_t *out, size_t capacity, size_t *needed);
+uint32_t narwhal_ui_cmdbar_paint_select_column_x(int64_t row, int64_t col, double *x);
 /* Text Layout ABI 1 (#213): exact host-substring metric cache & text layout.
  * Carries complete font/revision/size/dpi_scale/style/shaping/text/wrap_width epoch.
  * Never sums per-character widths. Stale/mismatched epoch fails closed (status 2).
@@ -1313,6 +1337,29 @@ uint32_t narwhal_ui_popup_paint_snapshot(
     size_t *out_item_count,
     uint8_t *out_text, size_t text_capacity,
     size_t *out_text_bytes);
+/* Popup paint from the popup handle (popup ABI 1 additions). The host hands over
+ * the open rows' labels once per open (row `rect` ignored; a reopen forgets them),
+ * then asks for the whole window as one Draw-list ABI 4 list, or for region-local
+ * items. Status 0 OK (a closed popup: *needed 0), 1 argument, 2 stale/unpresented,
+ * 3 short (buffers untouched), 4 busy/bound. */
+typedef struct NarwhalPopupTheme {
+    double chip_radius;
+    double menu_bg[4], border_strong[4], border[4], accent[4];
+    double text[4], text_muted[4], text_disabled[4], bar_text_strong[4];
+    double danger_normal[4], danger_selected[4];
+} NarwhalPopupTheme;
+uint32_t narwhal_popup_present(uint64_t handle, uint64_t revision,
+    const uint8_t *title, size_t title_len,
+    const NarwhalPopupPaintRow *rows, size_t row_count,
+    const uint8_t *strings, size_t strings_len);
+uint32_t narwhal_popup_draw_list(uint64_t handle, uint64_t revision,
+    const NarwhalPopupTheme *theme, size_t theme_bytes,
+    uint32_t width, uint32_t height, uint32_t stage, uint32_t font,
+    uint8_t *out, size_t capacity, size_t *needed);
+uint32_t narwhal_popup_paint_items(uint64_t handle, uint64_t revision,
+    const NarwhalPopupTheme *theme, size_t theme_bytes, const double *region,
+    NarwhalPopupPaintItem *out_items, size_t item_capacity, size_t *out_item_count,
+    uint8_t *out_text, size_t text_capacity, size_t *out_text_bytes);
 /* Selection Gesture ABI 1 (#385): selection drag gesture, trim drag sampling
  * and latch transitions, click-select policy, group candidate collapsing, and
  * lone-cutter exclusion. Buffers are caller-owned, valid, aligned, and pairwise

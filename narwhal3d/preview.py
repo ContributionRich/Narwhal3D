@@ -1331,6 +1331,7 @@ PREVIEWS_WITH_DOC = {
     "pipe": preview_pipe,
     "offset": preview_offset,
     "divide": preview_divide,
+    "crvdeviation": preview_divide,
     "extend": preview_extend,
     "tracepicture": preview_trace_picture,
     "extrudecrv": preview_extrudecrv,

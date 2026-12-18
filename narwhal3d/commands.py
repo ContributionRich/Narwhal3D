@@ -9577,6 +9577,11 @@ class LoftCmd(_NativeCreationCommand):
                                display_name).message
 
 
+def _offset_module():
+    from . import offset
+    return offset
+
+
 def _offset_input_key(geom):
     """The data an offset depends on, as an immutable value: type, closed flag, domain, degree,
     order, knots, and control points with weights. Equal keys give equal offsets, so the Offset
@@ -9595,6 +9600,13 @@ def _offset_input_key(geom):
                 order, rational, knots.tobytes(), cvs.tobytes())
     except Exception:  # noqa: BLE001 -- an unreadable curve is simply not cached
         return None
+
+
+#: Revert switch: "1" puts Offset back on its Python protocol (native/command_core otherwise).
+PYTHON_OFFSET_ENV = "NARWHAL_PYTHON_OFFSET"
+PYTHON_JOIN_ENV = "NARWHAL_PYTHON_JOIN"
+_OFFSET_CORNERS = ("Sharp", "Round", "Smooth", "Chamfer")
+_OFFSET_CAPS = ("None", "Flat", "Round")
 
 
 class OffsetCmd(Command):
@@ -9695,7 +9707,128 @@ class OffsetCmd(Command):
 
     accepts_subcrv = True
 
+    # Native by default (revert: NARWHAL_PYTHON_OFFSET=1): command_core owns the steps,
+    # the options, the typed Distance and the side pick (native/command_core/src/offset.rs).
+    # The host keeps what Rust cannot reach yet: the exact offset geometry (rhino3dm curves,
+    # `bridge.offset_curve`), the live preview drawn from it, SubCrv's sub-curve pick, and
+    # publishing in one Undo record.
+    _native = None
+    _native_prompt = None
+
+    @property
+    def prompt(self) -> str:
+        return self._native_prompt if self._native is not None else super().prompt
+
+    def begin(self, ctx):
+        if os.environ.get(PYTHON_OFFSET_ENV) == "1":
+            return super().begin(ctx)
+        model = getattr(ctx, "model", None)
+        if model is not None:
+            selection_state.begin_command(model)
+        self._typed = []
+        plane = self._active_cplane(ctx)
+        self._native = native_command.Session(
+            native_command.COMMAND_OFFSET, _registry_revision(ctx), plane, coords.MODEL_UNIT,
+            self._selection_names(ctx)[:1])
+        reply = self._native.first
+        sticky = OffsetCmd._sticky_distance[0]
+        if reply.transition == native_command.PROMPT and self._native.divide_state().value != sticky:
+            reply = self._native.feed(native_command.INPUT_TEXT, f"Distance={sticky!r}",
+                                      _registry_revision(ctx), plane, coords.MODEL_UNIT)
+            reply.message = None
+        self._accept(ctx, reply)
+        if reply.transition == native_command.PROMPT:
+            return None, False
+        self._native = None
+        return reply.message, True
+
+    @staticmethod
+    def _selection_names(ctx):
+        getter = getattr(ctx, "selected_objects", None)
+        try:
+            return [o.name for o in (getter() or [])] if callable(getter) else []
+        except Exception:  # noqa: BLE001  (no UI: headless callers select nothing)
+            return []
+
+    def _accept(self, ctx, reply):
+        """Mirror the session for the UI and the preview: prompt, step, options, the curve."""
+        if reply.transition == native_command.EFFECT:
+            self._native.claim(reply, _registry_revision(ctx))
+        self._native_prompt = reply.prompt
+        try:
+            state = self._native.divide_state()
+        except native_command.CommandError:
+            return                      # the session is over
+        flags = state.flags
+        self.opt.update({
+            "Distance": state.value,
+            "Loose": bool(flags & native_command.OFFSET_LOOSE),
+            "Trim": bool(flags & native_command.OFFSET_TRIM),
+            "BothSides": bool(flags & native_command.OFFSET_BOTH_SIDES),
+            "InCPlane": bool(flags & native_command.OFFSET_IN_CPLANE),
+            "OutputLayer": ("Input" if flags & native_command.OFFSET_OUTPUT_LAYER_INPUT
+                            else "Current")})
+        OffsetCmd._sticky_distance[0] = state.value
+        self._output_layer_explicit = bool(flags & native_command.OFFSET_OUTPUT_LAYER_EXPLICIT)
+        self.args = list(state.names)
+        self.step_index = state.step_index
+        self.pending_option = self.options[state.role - 1] if state.role else None
+
     def _feed(self, text, ctx):
+        if self._native is None:
+            return self._python_feed(text, ctx)
+        session = self._native
+        try:
+            reply = session.feed(native_command.INPUT_TEXT, text or "", _registry_revision(ctx),
+                                 self._active_cplane(ctx), coords.MODEL_UNIT,
+                                 self._selection_names(ctx))
+        except native_command.Unsupported:
+            return self._hand_off(text, ctx)
+        self._typed.append(text)
+        self._accept(ctx, reply)
+        if reply.transition == native_command.PROMPT:
+            return reply.message, False
+        if reply.transition != native_command.EFFECT:
+            self._native = None
+            return reply.message, True
+        if reply.effect_kind != native_command.EFFECT_CREATE_OFFSET_CURVE:
+            raise native_command.CommandError(f"unexpected effect {reply.effect_kind}")
+        return self._publish(ctx, reply), True
+
+    def _hand_off(self, text, ctx):
+        """SubCrv: replay the lines typed so far on the compatibility path."""
+        distance = OffsetCmd._sticky_distance[0]
+        self._native.close()
+        self._native = None
+        self.args, self.step_index, self.pending_option = [], 0, None
+        self.opt = {o.name: o.default for o in self.options if o.default is not None}
+        self.opt["Distance"] = distance
+        self._output_layer_explicit = False
+        Command.begin(self, ctx)
+        for line in self._typed:
+            self._python_feed(line, ctx)
+        return self._python_feed(text, ctx)
+
+    def _publish(self, ctx, reply):
+        """Build the claimed offset with the exact route and publish it (one Undo record)."""
+        session = self._native
+        self._native = None
+        (name,) = session.effect_names(reply)
+        side, (dist, tol, flags), (corner, cap, _), normal = session.effect_points(reply)
+        flags = int(flags)
+        self.opt.update({"Corner": _OFFSET_CORNERS[int(corner)], "Cap": _OFFSET_CAPS[int(cap)],
+                         "Tolerance": tol})
+        self._side_point = tuple(side)
+        self._native_normal = list(normal) if flags & native_command.OFFSET_IN_CPLANE else None
+        self.args = [name, dist]
+        message, _done = self.execute(ctx)
+        if not (message or "").startswith("Created "):     # every refusal returns before adding
+            return session.resolve(reply, native_command.FAILED_OUTCOME, reply.effect_revision,
+                                   message or "Offset failed").message
+        return session.resolve(reply, native_command.APPLIED, _published_revision(ctx),
+                               message).message
+
+    def _python_feed(self, text, ctx):
         raw = (text or "").strip()
         if (self.step_index == 1 and raw and self.pending_option is None
                 and getattr(self, "_subcrv_state", None) is None):
@@ -9748,8 +9881,10 @@ class OffsetCmd(Command):
                 display_curve = curve
                 if cap != "None" and not bool(geom.IsClosed):
                     try:
-                        display_curve = bridge.cap_offset_curves(geom, curve, cap=cap)
-                    except (ValueError, RuntimeError):
+                        display_curve = bridge.offset_curve(
+                            geom, d, corner=corner, tolerance=tol, loose=loose, trim=trim,
+                            cap=cap).curve
+                    except ValueError:
                         sides.append(None)
                         continue
                 sides.append((display_curve, tuple(bridge.sample_curve_xyz(curve, 256)),
@@ -9794,6 +9929,8 @@ class OffsetCmd(Command):
         plane (the bridge default)."""
         if not self.opt.get("InCPlane"):
             return None
+        if getattr(self, "_native_normal", None) is not None:
+            return self._native_normal          # the CPlane the native effect captured
         return list(self._active_cplane(ctx).normal)
 
     def execute(self, ctx: NarwhalContext):
@@ -9823,91 +9960,15 @@ class OffsetCmd(Command):
             layer_index = _layer_index_of(ctx, name)
         else:
             layer_index = None
-        if cap != "None" and bool(geom.IsClosed):
-            return "Offset: Cap cannot be applied to a closed curve", True
-        plane_normal = self._offset_plane_normal(ctx)
-        if self._side_point is not None and not both_sides:
-            # The side is whichever signed offset lands nearer the picked point.
-            best = None
-            reasons = []
-            for d in (dist, -dist):
-                try:
-                    res = bridge.offset_curve(geom, d, plane_normal=plane_normal,
-                                              corner=corner, tolerance=tol,
-                                              loose=loose, trim=trim, cap="None")
-                except ValueError as e:
-                    reasons.append(str(e))
-                    continue
-                if res.curve is None:
-                    reasons.append(getattr(res, "warning", None) or "no curve")
-                    continue
-                gap = min(bridge.distance_to_curve(c, self._side_point)
-                          for c in getattr(res, "curves", (res.curve,)))
-                if best is None or gap < best[0]:
-                    best = (gap, d)
-            if best is None:
-                why = "; ".join(dict.fromkeys(r for r in reasons if r))
-                return "Offset failed" + (f": {why}" if why else " (degenerate)"), True
-            dist = best[1]
-        results = []
-        per_side_cap = "None" if both_sides else cap
-        for d in ([dist, -dist] if both_sides else [dist]):
-            try:
-                res = bridge.offset_curve(geom, d,
-                                          plane_normal=plane_normal,
-                                          corner=corner, tolerance=tol,
-                                          loose=loose, trim=trim,
-                                          cap=per_side_cap)
-            except ValueError as e:
-                return f"Offset: {e}", True
-            if res.curve is None:
-                why = getattr(res, "warning", None)
-                return "Offset failed" + (f": {why}" if why else " (degenerate)"), True
-            results.append(res)
-        if len(results) == 2:
-            if cap != "None":
-                if (len(getattr(results[0], "curves", (results[0].curve,))) > 1
-                        or len(getattr(results[1], "curves", (results[1].curve,))) > 1):
-                    return ("Offset: Cap cannot be applied when Loose breaks the "
-                            "curve into separate segments", True)
-                try:
-                    capped = bridge.cap_offset_curves(
-                        results[0].curve, results[1].curve, cap=cap
-                    )
-                except (ValueError, RuntimeError) as e:
-                    return f"Offset: {e}", True
-                _, display_name = ctx.add_geometry(capped, "Offset", layer_index)
-                return f"Created {display_name} (both sides, Cap={cap})", True
-            # BothSides: add all offset curves, report count
-            first_name = None
-            added = 0
-            for res in results:
-                for crv in getattr(res, "curves", (res.curve,)):
-                    _, dn = ctx.add_geometry(crv, "Offset", layer_index)
-                    if first_name is None:
-                        first_name = dn
-                    added += 1
-            return f"Created {first_name} and {added - 1} more (both sides)", True
-        out_curves = getattr(results[0], "curves", (results[0].curve,))
-        if len(out_curves) > 1:
-            first_name = None
-            for crv in out_curves:
-                _, dn = ctx.add_geometry(crv, "Offset", layer_index)
-                if first_name is None:
-                    first_name = dn
-            return f"Created {first_name} and {len(out_curves) - 1} more (d={dist:g}, loose)", True
-        out = out_curves[0]
-        _, display_name = ctx.add_geometry(out, "Offset", layer_index)
-        # For a circle, report the radius (expects "r=7" for r=5 offset by 2).
         try:
-            c = out.TryGetCircle(1e-9)
-            if c is not None:
-                return f"Created {display_name} (r={c.Radius:g})", True
-        except Exception:  # noqa: BLE001
-            pass
-        if results[0].exact:
-            return f"Created {display_name} (d={dist:g}, exact)", True
-        return f"Created {display_name} (d={dist:g}, {results[0].warning})", True
+            curves, suffix = _offset_module().run(
+                geom, dist, self._side_point, both_sides=both_sides,
+                plane_normal=self._offset_plane_normal(ctx), corner=corner, tolerance=tol,
+                loose=loose, trim=trim, cap=cap)
+        except ValueError as e:
+            return str(e), True
+        names = [ctx.add_geometry(crv, "Offset", layer_index)[1] for crv in curves]
+        return f"Created {names[0]}{suffix}", True
 
     def _parse_distance(self, text, ctx):
         """Offset's distance: a typed number, or the distance from the offset
@@ -10197,6 +10258,108 @@ def _is_point(v):
     return isinstance(v, tuple) and len(v) == 3
 
 
+#: Revert switch: "1" puts Move, Copy, Rotate, Rotate3D, Scale, Scale1D, Scale2D and Mirror
+#: back on their Python protocol. Otherwise their protocol, matrix and live preview run in
+#: native/command_core by default; the effect goes to native/document_adapter when it is
+#: configured and through bridge.transform_geometry (`NotNative`) when it is not.
+PYTHON_TRANSFORMS_ENV = "NARWHAL_PYTHON_TRANSFORMS"
+
+
+class _HostTransformExecutor:
+    """The adapter stand-in when NARWHAL_DOCUMENT_ADAPTER is not configured: every entry
+    point declines, so the transform family performs the claimed effect through its
+    existing exact Python path (masters, recipes and frames move together)."""
+
+    class NotNative(Exception):
+        pass
+
+    class AdapterError(Exception):
+        pass
+
+    def __getattr__(self, name):
+        if name.startswith("apply_"):
+            def decline(*_args, **_kwargs):
+                raise self.NotNative("no native document adapter configured")
+            return decline
+        raise AttributeError(name)
+
+
+_HOST_TRANSFORM_EXECUTOR = _HostTransformExecutor()
+
+
+def _columns_xform(columns):
+    """An r3.Transform from four matrix COLUMNS (command_core's TRANSFORM_OBJECTS layout)."""
+    xform = r3.Transform(1.0)
+    for c, column in enumerate(columns[:4]):
+        for r in range(3):
+            setattr(xform, f"M{r}{c}", column[r])
+    return xform
+
+
+class _NativeTransformFamily:
+    """Native by default (revert: NARWHAL_PYTHON_TRANSFORMS=1), with the live preview from
+    command_core (`nc_session_transform_preview`); Python only draws it."""
+
+    def _native_enabled(self):
+        return (self._native_command_id is not None
+                and os.environ.get(PYTHON_TRANSFORMS_ENV) != "1")
+
+    def _native_adapter(self):
+        if native_document_adapter.configured():
+            return native_document_adapter.load(native_command.library_path())
+        return _HOST_TRANSFORM_EXECUTOR, None
+
+    def _native_step(self, ctx, reply):
+        result = super()._native_step(ctx, reply)
+        self._project_native_args(self._selection_names(ctx))
+        return result
+
+    def _project_native_args(self, names=()):
+        """The rubber bands (`preview.segments`) read `args`: project command_core's
+        collected points into it -- display only; the native session stays the authority."""
+        session = self._native
+        if session is None:
+            return
+        try:
+            points = session.preview_points()
+        except native_command.CommandError:
+            return
+        points = [tuple(p) for p in points]
+        if self.name == "Copy" and points:
+            # `preview.preview_copy` draws each placed copy from its vector off FROM.
+            start = points[0]
+            self.args = [list(names), start] + [
+                (p[0] - start[0], p[1] - start[1], p[2] - start[2]) for p in points[1:]]
+            return
+        self.args = [list(names)] + points
+
+    def feed(self, text, ctx):
+        # BH-0003 (as `Command._feed_set`): a typed name selects exactly that object and an
+        # unknown one is refused by name at the confirming Enter, the command staying put.
+        if self._native is not None and self._native_prompt.startswith("Select objects"):
+            stripped = (text or "").strip()
+            typed = getattr(self, "_native_typed_set", [])
+            if stripped and opts.match(stripped, self.options).status == opts.NONE:
+                self._native_typed_set = typed + [stripped]
+            elif not stripped and typed:
+                self._native_typed_set = []
+                refusal = self._refuse_unknown_names(typed, ctx)
+                if refusal is not None:
+                    self._native.close()
+                    self._native = None
+                    self.begin(ctx)
+                    return refusal, False
+        return super().feed(text, ctx)
+
+    def live_xform(self, cursor):
+        if self._native is None:
+            return super().live_xform(cursor)
+        if cursor is None:
+            return None
+        columns = self._native.transform_preview(tuple(float(c) for c in cursor))
+        return None if columns is None else _columns_xform(columns)
+
+
 class _NativeEffectCommand:
     """#234 (opt-in, NARWHAL_DOCUMENT_ADAPTER): a command whose protocol runs in
     native/command_core and whose document effect runs in native/document_adapter.
@@ -10228,6 +10391,10 @@ class _NativeEffectCommand:
             return [ob.name for ob in ctx.selected_objects()]
         except Exception:  # noqa: BLE001  (no UI: headless callers select nothing)
             return []
+
+    def _native_adapter(self):
+        """`(module, adapter)` that executes the claimed effect."""
+        return native_document_adapter.load(native_command.library_path())
 
     def _native_begin(self, ctx):
         model = getattr(ctx, "model", None)
@@ -10290,7 +10457,9 @@ class _NativeEffectCommand:
         names = []
         try:
             names = session.effect_names(reply)
-            module, adapter = native_document_adapter.load(native_command.library_path())
+            loader = getattr(self, "_native_adapter", None)   # callers borrow this method
+            module, adapter = (loader() if loader is not None
+                               else native_document_adapter.load(native_command.library_path()))
             ctx.note_change(self.name)          # Undo snapshot BEFORE the document changes
             try:
                 done = self._native_execute(module, adapter, ctx, session, reply, names)
@@ -10545,7 +10714,7 @@ class _NativeCircleCmd(_NativeEffectCommand, CircleCmd):
         return _keeping_last_created(ctx, lambda: super(_NativeCircleCmd, self)._apply_native(ctx, reply))
 
 
-class _NativeTransformCmd(_NativeEffectCommand):
+class _NativeTransformCmd(_NativeTransformFamily, _NativeEffectCommand):
     """#225 Rotate, #226 Scale, #227 Mirror (opt-in, NARWHAL_DOCUMENT_ADAPTER): the protocol and
     its affine matrix run in native/command_core; untagged, ungrouped points and curves are
     transformed (Rotate, Scale: TRANSFORM_OBJECTS) or copied (Mirror: COPY_TRANSFORMED) in
@@ -10593,6 +10762,7 @@ class _NativeTransformCmd(_NativeEffectCommand):
         except native_command.Unsupported:
             self._native.close()
             self._native = None
+            self.args = []                       # drop the native rubber-band projection
             super(_NativeTransformCmd, self).begin(ctx)
             for line in self._typed:
                 self.feed(line, ctx)
@@ -10620,10 +10790,7 @@ class _NativeTransformCmd(_NativeEffectCommand):
 
     def _native_execute(self, module, adapter, ctx, session, reply, names):
         points = session.effect_points(reply)
-        xform = r3.Transform(1.0)
-        for c, column in enumerate(points[:4]):
-            for r in range(3):
-                setattr(xform, f"M{r}{c}", column[r])
+        xform = _columns_xform(points)
         self._xform, self._defining = xform, points[4:]
         owner = ctx.model.object_registry_revision()["owner"]
         if not self._native_rigid:
@@ -11012,7 +11179,7 @@ def _surface_normal_at_point(geom, point, name, tol=None):
     return tuple(float(c) for c in foot_point), unit_normal, axis_end, None
 
 
-class MoveCmd(_NativeEffectCommand, _FromToTransformCmd):
+class MoveCmd(_NativeTransformFamily, _NativeEffectCommand, _FromToTransformCmd):
     """`Move` -- the command behavior. `Vertical` built ("Moves objects perpendicular
     to the current construction plane"; the TO point is projected onto the normal through
     the FROM point, or a distance is typed); `Normal` built (moves along a picked
@@ -11131,11 +11298,11 @@ class MoveCmd(_NativeEffectCommand, _FromToTransformCmd):
                 self.args[2] = origin
         return msg, done
 
-    # #234 transform slice (opt-in, NARWHAL_DOCUMENT_ADAPTER). Untagged geometry moves
-    # in native/document_adapter; geometry with a master, recipe or tag is refused there
-    # (NotNative) and moves through bridge.transform_geometry below, exactly as before.
-    # Not projected in the native mode yet: the live drag preview (`live_xform`) and the
-    # Vertical axis snap, which read Python step state -- no preview shows, never a wrong one.
+    # #234 transform slice (native by default, `_NativeTransformFamily`). Untagged geometry
+    # moves in native/document_adapter when it is configured; anything else (or no adapter)
+    # moves through bridge.transform_geometry below, exactly as before. The live drag preview
+    # comes from command_core; not projected in the native mode yet: the Vertical axis snap,
+    # which reads Python step state -- no snap shows, never a wrong one.
     _native_command_id = native_command.COMMAND_MOVE
     _native_effect = native_command.EFFECT_TRANSLATE_OBJECTS
     _native_apply = "apply_translate_objects"
@@ -11193,6 +11360,7 @@ class MoveCmd(_NativeEffectCommand, _FromToTransformCmd):
             # recorded step-0 selection inputs instead of replaying "" onto the FROM step.
             self._native.close()
             self._native = None
+            self.args = []                       # drop the native rubber-band projection
             super(_NativeEffectCommand, self).begin(ctx)
             for from_select, line in self._typed:
                 if from_select and self.step_index > 0:
@@ -11401,7 +11569,7 @@ class RotateCmd(_NativeTransformCmd, _AngleCmd):
         return self._z, args[1]
 
 
-class Rotate3DCmd(_AngleCmd):
+class Rotate3DCmd(_NativeTransformCmd, _AngleCmd):
     """`Rotate3D` -- the command behavior. steps: "Select the objects. Pick the
     start of the rotation axis. Pick the end of the rotation axis. Type the angle, or pick
     two reference points." Positive is right-handed about start -> end (the help
@@ -11428,6 +11596,22 @@ class Rotate3DCmd(_AngleCmd):
     )
     _n_axis_args = 2
     _reuse_option, _reuse_noun = "UseLastAxis", "rotation axis"
+    _native_command_id = native_command.COMMAND_ROTATE3D
+    _native_effect = (native_command.EFFECT_TRANSFORM_OBJECTS, native_command.EFFECT_COPY_TRANSFORMED)
+    _native_ids, _native_moved = "moved", False
+
+    def _native_input(self, text, ctx):
+        # A remembered axis answers both axis prompts: the compatibility path replays it.
+        if self._native_prompt.startswith("Start of rotation axis"):
+            m = opts.match(text, self.options)
+            if (m.status == opts.BRANCH and m.option.name == self._reuse_option
+                    and _AngleCmd._last_axis_points.get(self.name) is not None):
+                raise native_command.Unsupported(self._reuse_option)
+        return super()._native_input(text, ctx)
+
+    def _native_committed(self):
+        # MEASURED `_AngleCmd._commit`: UseLastAxis answers with this Rotate3D's axis ends.
+        _AngleCmd._last_axis_points[self.name] = [tuple(p) for p in self._defining[:2]]
 
     def __init__(self):
         super().__init__()
@@ -11692,7 +11876,7 @@ class Scale2DCmd(ScaleCmd):
     the active viewport construction plane"  -- unchanged along its normal.
     reference distances are IN the CPlane (the scaling directions)."""
 
-    _native_command_id = None           # Scale2D is not native: only Scale's matrix is
+    _native_command_id = native_command.COMMAND_SCALE2D
 
     name = "Scale2D"
     description = "Scale selected objects in the two CPlane directions."
@@ -11712,7 +11896,7 @@ class Scale2DCmd(ScaleCmd):
         return _affine(m3, args[1])
 
 
-class Scale1DCmd(_ScaleBase):
+class Scale1DCmd(ScaleCmd):
     """`Scale1D`: "Type the scale factor and a direction, or pick two reference points.
     Typing 0 for the scale factor flattens the object in the picked direction.". With reference points the direction is base -> first reference point
     and the size is the second's distance ALONG it; a typed factor adds the reference CAD application's "Scale
@@ -11720,6 +11904,8 @@ class Scale1DCmd(_ScaleBase):
 
     name = "Scale1D"
     description = "Scale selected objects in one direction."
+    _native_command_id = native_command.COMMAND_SCALE1D
+    subcrv_refusal = None               # Scale1D refuses SubCrv generically (not ScaleCmd's words)
     steps = ScaleCmd.steps[:2] + [(_ScaleBase.FACTOR_PROMPT, DISTANCE)]
     options = ScaleCmd.options
     # MEASURED (research_all_13 note 132): after a typed factor the reference CAD application asks "Scale
@@ -12091,7 +12277,7 @@ def _group_copies(ctx: NarwhalContext, pairs):
     return len(mapping)
 
 
-class CopyCmd(_NativeEffectCommand, _FromToTransformCmd):
+class CopyCmd(_NativeTransformFamily, _NativeEffectCommand, _FromToTransformCmd):
     name = "Copy"
     description = ("Copy selected objects: a point to copy from, then a point to "
                    "copy to -- for EACH copy. Press Enter to end the command.")
@@ -13551,8 +13737,74 @@ class JoinCmd(Command):
             if model.before_change is before_insert:
                 model.before_change = previous_hook
 
+    # Native by default (revert: NARWHAL_PYTHON_JOIN=1): command_core owns the selection step,
+    # its preselection, the empty-confirm cancel and the two-object refusal
+    # (native/command_core/src/join.rs). The host keeps the exact joins (curves through Rust
+    # joinchain, surfaces through the native exact sewing join) and publishing in one Undo
+    # record. JoinCopy stays on this protocol.
+    _native = None
+    _native_prompt = None
+    _native_names = None
+
+    @property
+    def prompt(self) -> str:
+        return self._native_prompt if self._native is not None else super().prompt
+
+    def _native_selection(self, ctx):
+        try:
+            return self._ordered_selection(ctx)
+        except Exception:  # noqa: BLE001  (no UI: headless callers select nothing)
+            return []
+
+    def begin(self, ctx):
+        if self._keep_inputs or os.environ.get(PYTHON_JOIN_ENV) == "1":
+            return super().begin(ctx)
+        model = getattr(ctx, "model", None)
+        if model is not None:
+            selection_state.begin_command(model)
+        names = self._native_selection(ctx)
+        if names:
+            self.args = [list(names)]      # mirror the consumed set-step for the UI
+        self._native = native_command.Session(
+            native_command.COMMAND_JOIN, _registry_revision(ctx), self._active_cplane(ctx),
+            coords.MODEL_UNIT, names)
+        reply = self._native.first
+        return self._recorded(ctx, lambda: self._native_reply(ctx, reply))
+
+    def _native_reply(self, ctx, reply):
+        self._native_prompt = reply.prompt
+        if reply.transition == native_command.PROMPT:
+            return reply.message, False
+        if reply.transition != native_command.EFFECT:
+            self._native = None
+            return reply.message, True
+        if reply.effect_kind != native_command.EFFECT_JOIN_CURVES:
+            raise native_command.CommandError(f"unexpected effect {reply.effect_kind}")
+        session, self._native = self._native, None
+        session.claim(reply, _registry_revision(ctx))
+        self._native_names = list(session.effect_names(reply))
+        self.args = [list(self._native_names)]
+        try:
+            message, _done = self.execute(ctx)
+        finally:
+            self._native_names = None
+        if not (message or "").startswith(("Joined ", "Joined copies ")):
+            return session.resolve(reply, native_command.FAILED_OUTCOME, reply.effect_revision,
+                                   message or "Join failed").message, True
+        return session.resolve(reply, native_command.APPLIED, _published_revision(ctx),
+                               message).message, True
+
+    def _feed(self, text, ctx):
+        if self._native is None:
+            return super()._feed(text, ctx)
+        reply = self._native.feed(native_command.INPUT_TEXT, text or "", _registry_revision(ctx),
+                                  self._active_cplane(ctx), coords.MODEL_UNIT,
+                                  self._native_selection(ctx))
+        return self._native_reply(ctx, reply)
+
     def execute(self, ctx: NarwhalContext):
-        names = self._ordered_selection(ctx)
+        names = (list(self._native_names) if self._native_names is not None
+                 else self._ordered_selection(ctx))
         if len(names) < 2:
             return f"{self.name}: select at least two objects to join", True
 
@@ -17892,6 +18144,203 @@ class CrvEndCmd(_CrvEndCmdBase):
     which = "end"
 
 
+class CrvDeviationCmd(Command):
+    """`CrvDeviation` -- report min/max deviation and overlap endpoints between two curves.
+
+    command_core owns the selection steps, SubCrv option and state flags, the Enter-to-clear
+    markers phase, cancel handling, and exact deviation math (`native/command_core/src/crv_deviation.rs`
+    + `native/pure_core/src/crv_deviation.rs`). Python keeps only the host glue: curve lookup
+    and SubCrv picking, plus read-only marker wires in `preview_lines`."""
+
+    name = "CrvDeviation"
+    accepts_subcrv = True
+    records_undo = False
+    description = "Report the minimum and maximum deviation between two curves, with markers."
+    steps = [
+        ("Select first curve:", OBJECTS),
+        ("Select second curve:", OBJECTS),
+        ("Press Enter to clear deviation markers:", TEXT),
+    ]
+    preselect_names = 2
+    cancel_on_empty_set = True
+    options = (
+        opts.Option("SubCrv", opts.MODE,
+                    help="Selects part of a curve as input."),
+    )
+
+    _native = None
+    _native_prompt = None
+    _finished = False
+
+    @property
+    def prompt(self) -> str:
+        if self._native is None or getattr(self, "_subcrv_state", None) is not None:
+            return super().prompt
+        return self._native_prompt
+
+    def prompt_segments(self):
+        """Role-aware prompt text and clickable options (omit SubCrv at ROLE_SHOWING)."""
+        if getattr(self, "_subcrv_state", None) is not None:
+            stage = self._subcrv_state.get("stage", "curve")
+            return opts.prompt_segments(SUBCRV_STAGE_PROMPTS[stage], ())
+        state = self._state()
+        if state is None:
+            return opts.prompt_segments(self.prompt, ())
+        if state.role == native_command.CRV_DEV_ROLE_FIRST:
+            return opts.prompt_segments("Select first curve:", self.options, self.opt)
+        if state.role == native_command.CRV_DEV_ROLE_SECOND:
+            return opts.prompt_segments("Select second curve:", self.options, self.opt)
+        return opts.prompt_segments(self._native_prompt or "", ())
+
+    def preview_curves(self, resolve, cursor):
+        """Display-only live SubCrv span while picking the second point."""
+        return self._subcrv_preview_curves(cursor)
+
+    def preview_lines(self):
+        """Read-only deviation marker wires while markers are displayed until Enter."""
+        state = self._state()
+        if state is None or state.role != native_command.CRV_DEV_ROLE_SHOWING:
+            return ()
+        wires = []
+        for iv in state.intervals:
+            for pa, pb in ((iv.min_a, iv.min_b), (iv.max_a, iv.max_b),
+                           (iv.start_a, iv.start_b), (iv.end_a, iv.end_b)):
+                wires.append((pa, pb))
+        return tuple(wires)
+
+    def _state(self):
+        try:
+            return self._native.crv_deviation_state() if self._native is not None else None
+        except native_command.CommandError:
+            return None
+
+    @staticmethod
+    def _sel_names(ctx):
+        getter = getattr(ctx, "selected_objects", None)
+        if not callable(getter):
+            return []
+        try:
+            return [o.name for o in (getter() or [])]
+        except Exception:  # noqa: BLE001
+            return []
+
+    def _accept(self, ctx, reply):
+        if reply.clear_selection and hasattr(ctx, "select_by_names"):
+            ctx.select_by_names([])
+        self._native_prompt = reply.prompt
+        state = self._state()
+        if state is None:
+            return state
+        self.args = list(state.names)
+        self.steps = [
+            (reply.prompt if i == state.step_index else "",
+             OBJECTS if i < 2 else TEXT)
+            for i in range(state.step_count)
+        ]
+        self.step_index = state.step_index
+        return state
+
+    def _send(self, ctx, kind, text=""):
+        reply = self._native.feed(kind, text, _registry_revision(ctx),
+                                  self._active_cplane(ctx), coords.MODEL_UNIT,
+                                  self._sel_names(ctx))
+        return reply, self._accept(ctx, reply)
+
+    def begin(self, ctx):
+        model = getattr(ctx, "model", None)
+        if model is not None:
+            selection_state.begin_command(model)
+        names = self._sel_names(ctx)
+        self._native = native_command.Session(
+            native_command.COMMAND_CRV_DEVIATION, _registry_revision(ctx),
+            self._active_cplane(ctx), coords.MODEL_UNIT, names)
+        self._subcurves = {}
+        self._finished = False
+        reply = self._native.first
+        state = self._accept(ctx, reply)
+        reply, _state = self._drain_curves(ctx, reply, state)
+        if reply.transition == native_command.PROMPT:
+            return (reply.message or None), False
+        self._finished = True
+        return reply.message, True
+
+    def _feed(self, text, ctx):
+        text = (text or "").strip()
+        if self._native is None and not self._finished:
+            msg, done = self.begin(ctx)
+            if done:
+                return msg, True
+        if self._native is None or self._state() is None:
+            return f"{self.name} cancelled", True
+        if (getattr(self, "_subcrv_state", None) is not None
+                and opts.match(text, self.options, self.opt).status == opts.NONE):
+            message, done = self._feed_subcrv(text, ctx)
+            if not done and self._subcrv_state is None and self._subcrv_result is not None:
+                state_now = self._state()
+                slot_idx = len(state_now.names) if state_now is not None else 0
+                slot_name = self._subcrv_result.source_name or "SubCrv"
+                self._subcurves[(slot_idx, slot_name)] = self._subcrv_result.curve
+                self._subcrv_result = None
+                reply, state = self._send(ctx, native_command.INPUT_TEXT, slot_name)
+                reply, _ = self._drain_curves(ctx, reply, state)
+                if reply.transition != native_command.PROMPT:
+                    self._finished = True
+                    return reply.message, True
+                return reply.message, False
+            if not done and self._subcrv_state is None and self._subcrv_result is None:
+                self._send(ctx, native_command.INPUT_ENTER)
+            if done:
+                self._finished = True
+            return message, done
+        reply, state = self._send(ctx, native_command.INPUT_TEXT, text)
+        if (reply.transition == native_command.PROMPT and state is not None
+                and state.role == native_command.CRV_DEV_ROLE_SUBCRV):
+            saved_args = self.args
+            self.args = []
+            try:
+                refusal, _done = self._begin_subcrv(ctx)
+            finally:
+                self.args = saved_args
+            if refusal:
+                self._send(ctx, native_command.INPUT_ENTER)
+                return refusal, False
+            return reply.message, False
+        reply, _state = self._drain_curves(ctx, reply, state)
+        if reply.transition == native_command.PROMPT:
+            return reply.message, False
+        self._finished = True
+        return reply.message, True
+
+    def _drain_curves(self, ctx, reply, state):
+        pinned_revision = _registry_revision(ctx)
+        while (reply.transition == native_command.PROMPT and state is not None
+               and state.role == native_command.CRV_DEV_ROLE_CURVES):
+            if _registry_revision(ctx) != pinned_revision:
+                reply, _ = self._send(ctx, native_command.INPUT_CANCEL)
+                return reply, None
+            idx = state.curve_count
+            reply = self._feed_curve(ctx, idx, state.names[idx], pinned_revision)
+            if _registry_revision(ctx) != pinned_revision:
+                reply, _ = self._send(ctx, native_command.INPUT_CANCEL)
+                return reply, None
+            state = self._accept(ctx, reply)
+        return reply, state
+
+    def _feed_curve(self, ctx, index, name, revision):
+        """Feed `name`'s exact NURBS form (or the picked SubCrv span) to command_core."""
+        geom = self._subcurves.pop((index, name), None) or ctx.geom_by_name(name)
+        if not isinstance(geom, r3.Curve):
+            return self._native.feed_curve(name, revision, flags=native_command.CURVE_NOT_A_CURVE)
+        nurbs = geom if isinstance(geom, r3.NurbsCurve) else geom.ToNurbsCurve()
+        if nurbs is None:
+            return self._native.feed_curve(name, revision, flags=native_command.CURVE_NO_NURBS)
+        flags = native_command.CURVE_CLOSED if geom.IsClosed else 0
+        return self._native.feed_curve(name, revision, nurbs_data.arrays(nurbs), flags)
+
+    def execute(self, ctx: NarwhalContext):
+        raise native_command.CommandError("CrvDeviation executes through its native session")
+
+
 class ExtractPtCmd(Command):
     """`ExtractPt` -- the command behavior. a point object per control point.
 
@@ -18762,6 +19211,174 @@ class DiameterCmd(_CurvatureRadiusCmd):
     )
 
 
+class CurvatureCmd(_NativeCreationCommand):
+    """Minimal host glue for native `Curvature` (catalog/Undo/display boundary, #978)."""
+
+    name = "Curvature"
+    description = "Show and report curvature at a point on a curve or surface."
+    steps = [
+        ("Select curve or surface for curvature measurement:", OBJECTS),
+        ("Select point on curve or surface for curvature. Press Enter when done:", POINT),
+    ]
+    options = (
+        opts.Option("MarkCurvature", opts.TOGGLE, default=False,
+                    help="Add a point object and curvature circle(s) at the picked location."),
+    )
+    preselect_names = 1
+    cancel_on_empty_set = True
+    _native_command_id = native_command.COMMAND_CURVATURE
+    _native_effect = native_command.EFFECT_MARK_CURVATURE
+
+    def __init__(self):
+        super().__init__()
+        self._target_name = None
+        self._preview_circles = []
+
+    def _sync_prompt(self, prompt_text):
+        text = prompt_text or ""
+        if "MarkCurvature=Yes" in text:
+            self.opt["MarkCurvature"] = True
+        elif "MarkCurvature=No" in text:
+            self.opt["MarkCurvature"] = False
+        self.step_index = 1 if "Select point on curve or surface" in text else 0
+
+    def _attach_target(self, ctx, name):
+        geom = ctx.geom_by_name(name) if callable(getattr(ctx, "geom_by_name", None)) else None
+        if geom is None:
+            return f"Curvature: no object named {name!r}"
+        if isinstance(geom, r3.Curve):
+            nc = geom if isinstance(geom, r3.NurbsCurve) else geom.ToNurbsCurve()
+            if nc is None:
+                return f"Curvature: {name!r} has no NURBS curve representation"
+            order, rational, knots, cvs = nurbs_data.arrays(nc)
+            self._native.set_curvature_curve(order, knots, cvs, rational, bool(getattr(geom, "IsClosed", False)))
+            self._target_name = name
+            return None
+        srf = None
+        if isinstance(geom, r3.Extrusion):
+            geom = geom.ToBrep(True)
+        if isinstance(geom, r3.Brep):
+            faces = geom.Faces
+            if len(faces) == 1:
+                untrimmed = bool(geom.IsSurface) or bool(faces[0].DuplicateFace(False).IsSurface)
+                if not untrimmed:
+                    return f"Curvature: {name!r} is a trimmed Brep face"
+                srf = faces[0].ToNurbsSurface()
+        elif isinstance(geom, (r3.NurbsSurface, r3.Surface)):
+            srf = geom if isinstance(geom, r3.NurbsSurface) else geom.ToNurbsSurface()
+        if srf is None:
+            return f"Curvature: {name!r} is not a curve or single untrimmed surface"
+        import array as _arr
+        ku = _arr.array("d", srf.KnotsU)
+        kv = _arr.array("d", srf.KnotsV)
+        pts = srf.Points
+        cu, cv = int(pts.CountU), int(pts.CountV)
+        rat = bool(srf.IsRational)
+        cvs = _arr.array("d")
+        for i in range(cu):
+            for j in range(cv):
+                p = pts[i, j]
+                cvs.extend((p.X, p.Y, p.Z, p.W) if rat else (p.X, p.Y, p.Z))
+        self._native.set_curvature_surface(
+            int(srf.OrderU), int(srf.OrderV), ku, kv, cvs, rat,
+            bool(srf.IsClosed(0)), bool(srf.IsClosed(1)))
+        self._target_name = name
+        return None
+
+    def begin(self, ctx):
+        model = getattr(ctx, "model", None)
+        if model is not None:
+            selection_state.begin_command(model)
+        getter = getattr(ctx, "selected_objects", None)
+        selected = [o.name for o in (getter() or [])] if callable(getter) else []
+        self._native = native_command.Session(
+            self._native_command_id, _registry_revision(ctx),
+            self._active_cplane(ctx), coords.MODEL_UNIT, selected)
+        reply = self._native.first
+        self._native_prompt = reply.prompt
+        self._sync_prompt(reply.prompt)
+        if selected and self.step_index == 1:
+            err = self._attach_target(ctx, selected[0])
+            if err is not None:
+                self._native.close()
+                return err, True
+        return reply.message or None, False
+
+    def _feed_input(self, ctx, text=""):
+        if self.step_index == 1 and (text or "").strip():
+            getter = getattr(ctx, "cursor_point", None)
+            cursor = getter() if callable(getter) else None
+            if cursor is not None:
+                return native_command.INPUT_TEXT_CURSOR, tuple(float(c) for c in cursor)
+        return native_command.INPUT_TEXT, (0.0, 0.0, 0.0)
+
+    def update_cursor(self, cursor, ctx):
+        """Forward live viewport cursor motion during step 1 and refresh preview circles."""
+        if self._native is None or self.step_index != 1 or cursor is None:
+            return []
+        self._native.feed(
+            native_command.INPUT_TEXT_CURSOR, "", _registry_revision(ctx),
+            self._active_cplane(ctx), coords.MODEL_UNIT,
+            point=tuple(float(c) for c in cursor))
+        self._preview_circles = self._native.preview_points()
+        return self._preview_circles
+
+    def _on_prompt(self, prev_prompt, next_prompt, text, cursor, plane):
+        self._sync_prompt(next_prompt)
+        self._preview_circles = self._native.preview_points() if self._native is not None else []
+
+    def _feed(self, text: str, ctx):
+        session = self._session(ctx)
+        prev = self._native_prompt
+        plane = self._active_cplane(ctx)
+        kind, point = self._feed_input(ctx, text)
+        getter = getattr(ctx, "selected_objects", None)
+        selected = [o.name for o in (getter() or [])] if callable(getter) else []
+        reply = session.feed(kind, text, _registry_revision(ctx), plane, coords.MODEL_UNIT,
+                             selected, point=point)
+        self._native_prompt = reply.prompt
+        self._sync_prompt(reply.prompt)
+        if reply.transition == native_command.PROMPT:
+            if self._target_name is None and self.step_index == 1:
+                candidate = (text or "").strip() or (selected[0] if selected else "")
+                if candidate and not candidate.lower().startswith("markcurvature"):
+                    err = self._attach_target(ctx, candidate)
+                    if err is not None:
+                        session.close()
+                        return err, True
+            self._on_prompt(prev, reply.prompt, text,
+                            point if kind == native_command.INPUT_TEXT_CURSOR else None, plane)
+            return reply.message, False
+        if reply.transition != native_command.EFFECT:
+            self._preview_circles = []
+            session.close()
+            return reply.message, True
+        return self._complete(ctx, session, reply)
+
+    def _publish(self, ctx, session, reply):
+        import types as _t
+        pts = session.effect_points(reply)
+        created = []
+        layer = _layer_index_of(ctx, self._target_name) if self._target_name else None
+        if pts:
+            _, p_name = ctx.add_geometry(bridge.make_point(pts[0]), self.name, layer)
+            created.append(p_name)
+        for i in range(1, len(pts) - 3, 4):
+            center, xaxis, yaxis, rad = pts[i], pts[i + 1], pts[i + 2], pts[i + 3][0]
+            if rad > 0.0:
+                frame = _t.SimpleNamespace(xaxis=xaxis, yaxis=yaxis)
+                _, c_name = ctx.add_geometry(bridge.make_circle(center, rad, frame), self.name, layer)
+                created.append(c_name)
+        done = session.resolve(reply, native_command.APPLIED, _published_revision(ctx),
+                               ", ".join(created) or "Point")
+        self._preview_circles = []
+        session.close()
+        return done.message
+
+    def execute(self, ctx: NarwhalContext):
+        raise native_command.CommandError(f"{self.name} executes through its native session")
+
+
 class _CentroidCmd(Command):
     """Shared body of `AreaCentroid` / `VolumeCentroid`: measure every selected object,
     print the reference CAD application's line (single, or `Cumulative... for %i...`), place a point object at
@@ -19110,6 +19727,10 @@ def _within_pick_range(geom, d, pick_fraction):
     return d <= max(pick_fraction * diagonal((lo.X, lo.Y, lo.Z), (hi.X, hi.Y, hi.Z)), 1e-9)
 
 
+#: Revert switch: "1" puts Fillet and Chamfer back on their Python protocol.
+PYTHON_FILLET_ENV = "NARWHAL_PYTHON_FILLET"
+
+
 class _TwoCurveCmd(Command):
     """Shared by `Fillet` / `Chamfer`: two `OBJECTS` steps, answered by two DIFFERENT
     curves.
@@ -19122,6 +19743,139 @@ class _TwoCurveCmd(Command):
     here takes the first selected curve not already chosen."""
 
     preselect_names = 0
+
+    # Native by default (revert: NARWHAL_PYTHON_FILLET=1): command_core owns the steps, options,
+    # refusals, segment picking, the corner solvers, the trims, extensions and joins, and the
+    # message (native/command_core/src/fillet.rs). Python feeds each curve's exact NURBS form
+    # (a joined curve's segments first) and replaces / adds the exact output curves.
+    _native = None
+    _native_prompt = None
+
+    def begin(self, ctx):
+        if os.environ.get(PYTHON_FILLET_ENV) == "1":
+            return super().begin(ctx)
+        command = native_command.COMMAND_CHAMFER if self.name == "Chamfer" \
+            else native_command.COMMAND_FILLET
+        self._native = native_command.Session(command, _registry_revision(ctx),
+                                              self._active_cplane(ctx), coords.MODEL_UNIT)
+        self._native.set_document_tolerance(self._autoclose_tolerance(ctx))
+        return self._native_settle(ctx, self._native.first)
+
+    def _native_state(self):
+        try:
+            return self._native.divide_state()
+        except native_command.CommandError:
+            return None                 # the session is over
+
+    @property
+    def prompt(self):
+        return self._native_prompt if self._native is not None else super().prompt
+
+    def _feed(self, text, ctx):
+        if self._native is None:
+            return super()._feed(text, ctx)
+        if self._native_state() is None:
+            return f"{self.name} cancelled", True
+        pick = (getattr(self, "pick_points", None) or {}).pop(self.step_index, None)
+        try:
+            selection = [o.name for o in (ctx.selected_objects() or [])]
+        except Exception:  # noqa: BLE001
+            selection = []
+        kind = native_command.INPUT_TEXT if pick is None else native_command.INPUT_TEXT_CURSOR
+        reply = self._native.feed(kind, (text or "").strip(), _registry_revision(ctx),
+                                  self._active_cplane(ctx), coords.MODEL_UNIT, selection,
+                                  point=pick if pick is not None else (0.0, 0.0, 0.0))
+        return self._native_settle(ctx, reply)
+
+    def _native_settle(self, ctx, reply):
+        n = native_command
+        messages = []
+        while True:
+            if reply.message:
+                messages.append(reply.message)
+            if reply.transition == n.EFFECT:
+                self._native.claim(reply, _registry_revision(ctx))
+                reply = self._native_apply(ctx, reply)
+                continue
+            self._native_prompt = reply.prompt
+            state = self._native_state()
+            if state is not None:
+                # Mirror the step kind the viewport reads (an object pick or a typed number).
+                self.steps = [(reply.prompt if i == state.step_index else "",
+                               NUMBER if i == state.step_index and state.role == 1 else OBJECTS)
+                              for i in range(state.step_count)]
+                self.step_index = state.step_index
+            if reply.transition != n.PROMPT:
+                return "\n".join(messages) or None, True
+            if state is None or state.role != n.CORNER_ROLE_CURVES:
+                return "\n".join(messages) or None, False
+            reply = self._native_feed_curve(ctx, state.names[state.curve_count])
+
+    def _native_feed_curve(self, ctx, name):
+        """`name`'s exact NURBS form, a joined curve's segments first (Fillet picks them)."""
+        n = native_command
+        geom, revision = ctx.geom_by_name(name), _registry_revision(ctx)
+        if geom is None:
+            return self._native.feed_curve(name, revision, flags=n.CURVE_MISSING)
+        if not isinstance(geom, r3.Curve):
+            return self._native.feed_curve(name, revision, flags=n.CURVE_NOT_A_CURVE)
+
+        def flags(curve):
+            return ExtendCmd._hints(curve) | (n.CURVE_CLOSED if curve.IsClosed else 0)
+
+        segments = self._flat_segments(geom) if self.name == "Fillet" else []
+        for seg in segments if len(segments) > 1 else ():
+            nurbs = seg if isinstance(seg, r3.NurbsCurve) else seg.ToNurbsCurve()
+            self._native.feed_curve(name, revision, nurbs_data.arrays(nurbs),
+                                    n.CURVE_SEGMENT_START | n.CURVE_SEGMENT_END | flags(seg))
+        nurbs = geom if isinstance(geom, r3.NurbsCurve) else geom.ToNurbsCurve()
+        if nurbs is None:
+            return self._native.feed_curve(name, revision, flags=n.CURVE_NO_NURBS)
+        return self._native.feed_curve(name, revision, nurbs_data.arrays(nurbs), flags(geom))
+
+    def _native_apply(self, ctx, reply):
+        """Replace, delete and add the session's exact output curves in one Undo record."""
+        n, session = native_command, self._native
+        names = list(session.effect_names(reply))
+        action_a, action_b, flags = (int(v) for v in session.effect_points(reply)[0])
+        curves = session.effect_curves(reply)
+        groups = []
+        for g in range(3):
+            parts = [nurbs_data.from_output(c) for c in curves if c.group == g]
+            if len(parts) > 1:
+                whole = r3.PolyCurve()
+                if not all(whole.Append(p) for p in parts):
+                    return session.resolve(reply, n.FAILED_OUTCOME, _registry_revision(ctx),
+                                           f"{self.name}: the pieces could not be joined")
+                whole.RemoveNesting()
+                parts = [whole]
+            groups.append(parts)
+        layer = _layer_index_of(ctx, names[0])
+        shown = None
+        for k, action in enumerate((action_a, action_b)):
+            if action == n.CORNER_REPLACE:
+                new = _replace_curve(ctx, names[k], groups[k])
+                shown = shown or new[0]
+            elif action == n.CORNER_DELETE:
+                _replace_curve(ctx, names[k], [])
+        if flags & n.CORNER_ADD_CORNER:
+            _i, shown = ctx.add_geometry(groups[2][0], self.name, layer)
+        return session.resolve(reply, n.APPLIED, _published_revision(ctx), shown)
+
+    @staticmethod
+    def _flat_segments(geom):
+        """Every SINGLE segment of `geom`, in order. A joined result can hold a polyline
+        inside a polycurve (Join=Yes of two polylines and an arc explodes to
+        [PolylineCurve, NurbsCurve, PolylineCurve]), so explode until nothing splits."""
+        out, todo = [], [geom]
+        while todo:
+            g = todo.pop(0)
+            parts = bridge.explode_curve(g)
+            if parts:
+                todo[0:0] = list(parts)
+            else:
+                out.append(g)
+        return out
 
     def _feed_objects_step(self, text, ctx):
         if not text:
@@ -19265,21 +20019,6 @@ class FilletCmd(_TwoCurveCmd):
 
         return segments, _fillet.segment_near(segments, point)
 
-    @staticmethod
-    def _flat_segments(geom):
-        """Every SINGLE segment of `geom`, in order. A joined result can hold a polyline
-        inside a polycurve (Join=Yes of two polylines and an arc explodes to
-        [PolylineCurve, NurbsCurve, PolylineCurve]), so explode until nothing splits."""
-        out, todo = [], [geom]
-        while todo:
-            g = todo.pop(0)
-            parts = bridge.explode_curve(g)
-            if parts:
-                todo[0:0] = list(parts)
-            else:
-                out.append(g)
-        return out
-
     def _rejoin(self, ctx, picked, trimmed):
         """The joined curve rebuilt around its trimmed segment, or None if it would not
         stay ONE curve (the trim cut it in two)."""
@@ -19399,6 +20138,8 @@ class ChamferCmd(_TwoCurveCmd):
     @property
     def prompt(self):
         base = super().prompt
+        if self._native is not None:
+            return base
         shown = f"Distances={_num(self.distances[0])},{_num(self.distances[1])}"
         return base.replace("( Distances  ", f"( {shown}  ").replace("( Distances )", f"( {shown} )")
 
@@ -19421,6 +20162,8 @@ class ChamferCmd(_TwoCurveCmd):
         return super().on_mode(name, ctx)
 
     def _feed(self, text, ctx):
+        if self._native is not None:
+            return super()._feed(text, ctx)
         at = self.step_index
         kind = self.steps[at][1] if at < len(self.steps) else None
         out = super()._feed(text, ctx)
@@ -19577,8 +20320,27 @@ class SplitCmd(Command):
         geom = ctx.geom_by_name(name)
         try:
             if kind == native_command.SPLIT_ITEM_CURVE:
-                pieces = intersect.split_curve_at_params(
-                    *_native_split_target(*self._fed[name], [row[0] for row in rows]))
+                pieces = []
+                source, nurbs = self._fed[name]
+                for start, end, wrap in rows:
+                    # Rust owns intervals and seam policy; the SDK only cuts them.
+                    target, mapped = _native_split_target(source, nurbs, [start, end])
+                    a, b = mapped
+                    if start == nurbs.Domain.T0:
+                        a = target.Domain.T0
+                    if end == nurbs.Domain.T1:
+                        b = target.Domain.T1
+                    if wrap:
+                        parts = [target.Trim(a, target.Domain.T1),
+                                 target.Trim(target.Domain.T0, b)]
+                        if any(part is None for part in parts):
+                            raise ValueError("planned seam interval could not be cut")
+                        piece = intersect._join(parts)
+                    else:
+                        piece = target.Trim(a, b)
+                    if piece is None:
+                        raise ValueError("planned interval could not be cut")
+                    pieces.append(piece)
             elif kind == native_command.SPLIT_ITEM_SURFACE:
                 pieces, _how = bridge.split_surface(
                     geom, cutters, _cplane_z(self, ctx),
@@ -19649,6 +20411,46 @@ def _trim_evidence(pick, target, cutters, removed):
             f"removed {ends}")
 
 
+#: Revert switch: "1" puts Trim back on its Python protocol (`TrimCmd.execute`).
+PYTHON_TRIM_ENV = "NARWHAL_PYTHON_TRIM"
+
+
+def _native_trim_pieces(geom, nurbs, spans, joined):
+    """The kept spans of a native Trim, cut from `geom` itself with `Curve.Trim` (exact; the
+    class is kept). `spans` are ``[a, b, _]`` rows on `nurbs`, `geom`'s fed NURBS form; a line
+    or polyline shares its parameters, an arc or polycurve is cut at each span end's own
+    closest parameter (its domain ends map to its own), any other curve is cut as its NURBS
+    form. `joined`: the two spans are one curve across a closed curve's seam."""
+    from . import nearest
+
+    shared = isinstance(geom, (r3.LineCurve, r3.PolylineCurve))
+    src = geom if shared or isinstance(geom, (r3.ArcCurve, r3.PolyCurve)) else nurbs
+    n0, n1 = nurbs.Domain.T0, nurbs.Domain.T1
+
+    def own(t):
+        if src is nurbs or shared:
+            return t
+        if t == n0:
+            return src.Domain.T0
+        if t == n1:
+            return src.Domain.T1
+        p = nurbs.PointAt(t)
+        return nearest.closest_point_on_curve(src, (p.X, p.Y, p.Z)).t
+
+    parts = []
+    for a, b, _ in spans:
+        part = src.Trim(own(a), own(b))
+        if part is None:
+            raise ValueError("a kept span could not be cut from the curve")
+        parts.append(part)
+    if joined and len(parts) == 2:
+        whole = r3.PolyCurve()
+        for part in parts:
+            whole.Append(part)
+        return [whole]
+    return parts
+
+
 class TrimCmd(Command):
     """`Trim` (curves) -- the command behavior.
 
@@ -19683,8 +20485,131 @@ class TrimCmd(Command):
                     help="Draw a temporary line to use for the cutting object."),
     )
 
+    # Native by default (revert: NARWHAL_PYTHON_TRIM=1): command_core owns the steps, options,
+    # every refusal, the cut parameters on the fed exact NURBS forms, the piece under the pick
+    # and the message (native/command_core/src/trim.rs). Python feeds exact data, resolves
+    # WHICH object lies under a pick (host picking), cuts the kept spans from the curve itself
+    # (its class kept, exact) or trims a picked single surface with the exact surface kernel.
+    _native = None
+    _native_prompt = None
+
+    def _native_enabled(self):
+        return os.environ.get(PYTHON_TRIM_ENV) != "1"
+
+    def _native_state(self):
+        try:
+            return self._native.divide_state() if self._native is not None else None
+        except native_command.CommandError:
+            return None                 # the session is over
+
+    def begin(self, ctx):
+        if not self._native_enabled():
+            return super().begin(ctx)
+        getter = getattr(ctx, "selected_objects", None)
+        names = [o.name for o in (getter() or [])] if callable(getter) else []
+        self._native = native_command.Session(
+            native_command.COMMAND_TRIM, _registry_revision(ctx), self._active_cplane(ctx),
+            coords.MODEL_UNIT, names)
+        self._fed = {}
+        return self._native_settle(ctx, self._native.first)
+
+    def _native_accept(self, ctx, reply):
+        """Mirror the session into the fields the viewport reads (`step_index`, the cutters in
+        `args[0]` and `_trimmed` for the drag-over gesture)."""
+        if reply.transition == native_command.EFFECT:
+            self._native.claim(reply, _registry_revision(ctx))
+        self._native_prompt = reply.prompt
+        state = self._native_state()
+        if state is not None:
+            self.step_index = state.step_index
+            self._trimmed = int(state.value)
+            if state.step_index >= 1 and state.role != native_command.TRIM_ROLE_CURVES:
+                self.args = [list(state.names)]
+        return state
+
+    def _native_settle(self, ctx, reply):
+        messages = []
+        while True:
+            if reply.message:
+                messages.append(reply.message)
+            if reply.transition == native_command.EFFECT:
+                reply = self._native_apply(ctx, reply)
+                continue
+            state = self._native_accept(ctx, reply)
+            message = "\n".join(messages) or None
+            if reply.transition not in (native_command.PROMPT, native_command.CONTINUE):
+                return message, True
+            if state is not None and state.role == native_command.TRIM_ROLE_CURVES:
+                reply = self._native_feed_object(ctx, state.names[state.curve_count])
+            elif state is not None and state.role == native_command.TRIM_ROLE_TARGET:
+                reply = self._native_feed_target(ctx)
+            else:
+                return message, False
+
+    def _native_feed_object(self, ctx, name):
+        """`name`'s exact NURBS form, or what it is instead."""
+        geom = ctx.geom_by_name(name)
+        revision = _registry_revision(ctx)
+        if geom is None:
+            return self._native.feed_curve(name, revision, flags=native_command.CURVE_MISSING)
+        if not isinstance(geom, r3.Curve):
+            single = native_command.CURVE_SINGLE_SURFACE if bridge.is_single_surface(geom) else 0
+            return self._native.feed_curve(
+                name, revision, flags=native_command.CURVE_NOT_A_CURVE | single)
+        nurbs = geom if isinstance(geom, r3.NurbsCurve) else geom.ToNurbsCurve()
+        if nurbs is None:
+            return self._native.feed_curve(name, revision, flags=native_command.CURVE_NO_NURBS)
+        self._fed[name] = (geom, nurbs)
+        flags = native_command.CURVE_CLOSED if geom.IsClosed else 0
+        return self._native.feed_curve(name, revision, nurbs_data.arrays(nurbs), flags)
+
+    def _native_feed_target(self, ctx):
+        """Host picking: the object under the session's pick, or why nothing is there."""
+        pick = tuple(self._native.preview_points()[-1])
+        name, found = _curve_under_pick(ctx, pick)
+        if name is None:
+            name, _surface = _planar_surface_under_pick(ctx, pick)
+            if name is None:
+                return self._native.feed(native_command.INPUT_TEXT, found,
+                                         _registry_revision(ctx), self._active_cplane(ctx),
+                                         coords.MODEL_UNIT)
+        return self._native_feed_object(ctx, name)
+
+    def _native_apply(self, ctx, reply):
+        """Perform one pick's trim; the session continues with the outcome."""
+        if reply.effect_kind != native_command.EFFECT_TRIM_CURVES:
+            raise native_command.CommandError(f"unexpected effect {reply.effect_kind}")
+        session = self._native
+        names = list(session.effect_names(reply))
+        rows = list(session.effect_points(reply))
+        kind, count, flags = int(rows[0][0]), int(rows[0][1]), int(rows[0][2])
+        name, pick = names[0], tuple(rows[-1])
+        try:
+            if kind == native_command.TRIM_ITEM_SURFACE:
+                surface = ctx.geom_by_name(name)
+                curves = [g for g in map(ctx.geom_by_name, names[1:]) if isinstance(g, r3.Curve)]
+                pieces, _how = bridge.trim_surface(surface, curves, pick, _cplane_z(self, ctx))
+                if len(pieces) == 1 and pieces[0] is surface:
+                    return session.resolve(reply, native_command.FAILED_OUTCOME,
+                                           _registry_revision(ctx),
+                                           f"Trim: the cutting objects do not separate {name}")
+                new = _replace_curve(ctx, name, pieces, base="Surface", keep_selection=True)
+            else:
+                pieces = _native_trim_pieces(*self._fed[name], rows[1:1 + count],
+                                             bool(flags & native_command.TRIM_JOINED))
+                new = _replace_curve(ctx, name, pieces, keep_selection=True)
+        except ValueError as exc:
+            msg = " ".join(str(exc).split("\n"))
+            reason = f"Trim: {msg}" if kind == native_command.TRIM_ITEM_SURFACE else f"Trim: {name}: {msg}"
+            return session.resolve(reply, native_command.FAILED_OUTCOME,
+                                   _registry_revision(ctx), reason)
+        return session.resolve(reply, native_command.APPLIED, _published_revision(ctx),
+                               "\n".join(new))
+
     @property
     def prompt(self):
+        if self._native is not None:
+            return self._native_prompt
         base = super().prompt
         if self.step_index == 1 and getattr(self, "_trimmed", 0) and base.startswith(self.TRIM_PROMPT[:-1]):
             label = self.TRIM_PROMPT[:-1]
@@ -19703,6 +20628,13 @@ class TrimCmd(Command):
         self._trimmed = 0
 
     def _feed(self, text, ctx):
+        if self._native is not None:
+            if self._native_state() is None:
+                return f"{self.name} cancelled", True
+            reply = self._native.feed(native_command.INPUT_TEXT, (text or "").strip(),
+                                      _registry_revision(ctx), self._active_cplane(ctx),
+                                      coords.MODEL_UNIT)
+            return self._native_settle(ctx, reply)
         if (not text.strip() and self.pending_option is None and self.step_index == 1):
             return (f"Trimmed {self._trimmed} time(s)" if self._trimmed else None), True
         return super()._feed(text, ctx)
@@ -25083,7 +26015,7 @@ def _build_registry():
                 AngleCmd, RadiusCmd, DiameterCmd, AreaCentroidCmd,
                 VolumeCentroidCmd, EvaluatePtCmd, FlipCmd, DirCmd, MatchCrvDirCmd, WhatCmd,
                 ChangeDegreeCmd, InsertKnotCmd,
-                CrvStartCmd, CrvEndCmd,
+                CrvStartCmd, CrvEndCmd, CrvDeviationCmd,
                 ExtractPtCmd, ExtractControlPolygonCmd,
                 FilletCmd, ChamferCmd, SplitCmd, TrimCmd, IntersectCmd,
                 SetUserTextCmd, GetUserTextCmd, SetDocumentUserTextCmd, GetDocumentUserTextCmd,
@@ -25105,7 +26037,8 @@ def _build_registry():
                 SelTrimmedSrfCmd,
                 SelUntrimmedSrfCmd,
                 SelShortCrvCmd,
-                SelSmallCmd]:
+                SelSmallCmd,
+                CurvatureCmd]:
         inst = cls()
         cmds[inst.name.lower()] = inst
     return cmds

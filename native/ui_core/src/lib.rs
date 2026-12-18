@@ -7,6 +7,11 @@ mod ai_panel_tests;
 mod allocation_tests;
 pub mod cmdbar;
 mod cmdbar_ffi;
+mod cmdbar_paint;
+mod cmdbar_paint_ffi;
+pub mod cmdbar_paint_select;
+#[cfg(test)]
+mod cmdbar_paint_tests;
 pub mod cmdbar_select;
 mod cmdbar_select_ffi;
 #[cfg(test)]
@@ -37,6 +42,7 @@ pub mod grid_settings;
 mod grid_settings_ffi;
 #[cfg(test)]
 mod grid_settings_tests;
+pub mod host_hooks;
 pub mod keymap_policy;
 mod keymap_policy_ffi;
 #[cfg(test)]

@@ -35,7 +35,7 @@ pub enum Representation {
     ExactMaster,
     /// Exact openNURBS geometry (curves, surfaces, breps, points).
     Exact,
-    /// A mesh object (Rhino's mesh commands).
+    /// A mesh object (the reference application's mesh commands).
     Mesh,
     /// Faceted geometry derived from a mesh: never exact.
     MeshDerived,

@@ -16,8 +16,10 @@ The caller converts ``ui._caption_tree()`` using ``views.caption_action`` and
 captures the target viewport in its callback; this module never consults the
 current viewport to execute an action.
 
-``draw(context)`` draws the intersection with each WINDOW region. ``register``
-installs it for SpaceView3D and SpaceInfo; do not also call it from ui draw passes.
+Painting: with the native painter (Linux) Rust encodes the whole open popup as one
+Draw-list ABI 4 list (``narwhal_popup_draw_list``) that is published to window layer
+3 on every change, so no draw handler exists. Hosts without the painter paint Rust's
+items in ``draw(context)``, which ``register`` installs as a POST_PIXEL handler.
 ``open`` accepts optional ``context``, ``window_size`` and ``scale`` keywords.
 For bpy-free tests use ``native_popup.NativePopup`` directly.
 Keep routing events after dismissal: matching mouse/key releases are consumed.
@@ -25,8 +27,8 @@ Keep routing events after dismissal: matching mouse/key releases are consumed.
 MEASURED: v4 HTML .popup CSS and title.onclick define the anchor, palette,
 minimum width, padding, radius and height limit. OURS: adjacent stacked submenus,
 keyboard navigation, scroll buttons and click-through protection. Python is
-intentional Blender/UI orchestration: it retains Python action payloads/callbacks
-and Blender font/draw glue. The runtime factory uses persistent Rust popup state
+Blender event glue: it retains Python action payloads/callbacks, BLF shortcut
+measurement and (non-native hosts only) GPU/BLF item dispatch. The runtime factory uses persistent Rust popup state
 exclusively; missing/invalid ui_core fails explicitly, with no Python fallback.
 """
 from __future__ import annotations
@@ -37,17 +39,14 @@ from .native_popup import ReleaseEscrow
 # Other metrics live only in popup.rs.
 FONT_SIZE = 12.0
 ANCHOR_GAP = 3.0
+#: Native painter window layer (stage 1, after host overlays): menus paint last.
+PAINTER_LAYER, PAINTER_STAGE = 3, 1
 
 from . import native_popup_paint as _native_popup_paint
 
 
 def _intersection(a, b):
     return _native_popup_paint.rect_intersect(a, b)
-
-
-def region_rect(rect, origin):
-    """Translate only at paint time; the model never depends on a region."""
-    return _native_popup_paint.region_rect(rect, origin)
 
 
 def _make_model(window_size, scale=1.0, measure=None):
@@ -91,8 +90,53 @@ def _detach_failed(model, releases, exc, event=None, was_open=False):
 
 def _redraw():
     if _window is not None:
+        _publish()
         for area in _window.screen.areas:
             area.tag_redraw()
+
+
+def _native():
+    from . import native_painter
+    return native_painter.enabled()
+
+
+def _theme():
+    from . import design
+    color = lambda name: design.rgb01(getattr(design, name))
+    return _native_popup_paint.theme({
+        'chip_radius': design.CHIP_RADIUS,
+        'menu_bg': color('MENU_BG'),
+        'border_strong': color('BORDER_STRONG'),
+        'border': color('BORDER'),
+        'accent': color('ACCENT'),
+        'text': color('TEXT'),
+        'text_muted': color('TEXT_MUTED'),
+        'text_disabled': color('TEXT_DISABLED'),
+        'bar_text_strong': color('BAR_TEXT_STRONG'),
+        'danger_normal': (208 / 255, 77 / 255, 93 / 255, 1.0),
+        'danger_selected': (1.0, 0.85, 0.87, 1.0),
+    })
+
+
+def _publish():
+    """Native painter: hand the runtime the popup's whole-window list from Rust (or
+    clear it). Python only forwards bytes; a failure detaches the popup by name."""
+    if _window is None or not _native():
+        return
+    from . import native_painter, ui
+    model, data = _model, None
+    releases = set()
+    try:
+        if model is not None and model.is_open:
+            releases = set(model._releases)
+            size = (_window.width, _window.height)
+            model.resize(size)
+            data = model.draw_list(_theme(), size, PAINTER_STAGE, ui._DEFAULT_FONT_ID)
+        native_painter.publish(_window, PAINTER_LAYER, data)
+    except Exception as exc:
+        native_painter.publish(_window, PAINTER_LAYER, None)
+        if model is not None:
+            _detach_failed(model, releases, exc)
 
 
 def open(rows, anchor, title, callback, *, context=None, window_size=None, scale=None):
@@ -202,54 +246,24 @@ def _safe_draw(context, window_level=False):
 
 
 def draw(context, window_level=False):
-    """Low-level painter; registered handlers contain failures in _safe_draw."""
+    """Host painter (platforms without the native painter): paint Rust's items."""
     if not is_open() or (_window is not None and context.window != _window):
         return
     model = _model
     import blf
     import gpu
-    from . import design, ui
+    from . import ui
     region = ui._overlay_paint_region(True) if window_level else context.region
-    if region is None or region.type != 'WINDOW':
+    if region is None or region.type != 'WINDOW' or region.width <= 0 or region.height <= 0:
         return
-
     model.resize((region.width, region.height) if window_level else
                  (context.window.width, context.window.height))
     shader = ui._uniform_color_shader()
     if shader is None:
         return
-    if region.width <= 0 or region.height <= 0:
-        return
-    bounds = (region.x, region.y, region.x + region.width, region.y + region.height)
-    color = lambda name: design.rgb01(getattr(design, name))
-    s = model.scale
+    items = model.paint_items(_theme(), (region.x, region.y, region.x + region.width,
+                                         region.y + region.height))
     font = ui._DEFAULT_FONT_ID
-    theme = {
-        'chip_radius': design.CHIP_RADIUS,
-        'menu_bg': color('MENU_BG'),
-        'border_strong': color('BORDER_STRONG'),
-        'border': color('BORDER'),
-        'accent': color('ACCENT'),
-        'text': color('TEXT'),
-        'text_muted': color('TEXT_MUTED'),
-        'text_disabled': color('TEXT_DISABLED'),
-        'bar_text_strong': color('BAR_TEXT_STRONG'),
-        'danger_normal': (208 / 255, 77 / 255, 93 / 255, 1.0),
-        'danger_selected': (1.0, 0.85, 0.87, 1.0),
-    }
-    rev = model._state.layout_revision
-    win_id = _window.as_pointer() if (_window is not None and hasattr(_window, 'as_pointer')) else 0
-    items = _native_popup_paint.popup_paint_snapshot(
-        model.panels,
-        lambda sc: ui._text_width(sc, FONT_SIZE * s),
-        bounds,
-        s,
-        theme,
-        rev,
-        rev,
-        win_id,
-    )
-
     previous = gpu.state.blend_get()
     gpu.state.blend_set('ALPHA')
     try:
@@ -284,8 +298,9 @@ def _draw_window():
 
 
 def register():
-    """Install POST_PIXEL handlers once, after other shell overlays."""
-    if _handlers:
+    """Install POST_PIXEL handlers once, after other shell overlays. With the native
+    painter there are none: the list is published on every change (`_publish`)."""
+    if _handlers or _native():
         return
     import bpy
     try:
@@ -314,5 +329,7 @@ def unregister():
     _handlers.clear()
     if _model is not None:
         _model.dispose()
-    _model = _window = None
+    _model = None
+    _publish()
+    _window = None
     _failure_releases.clear()

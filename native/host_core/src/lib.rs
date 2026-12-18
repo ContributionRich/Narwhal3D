@@ -67,6 +67,7 @@ struct Session {
     input_callbacks: Vec<Option<Entry<(input::InputCallback, usize)>>>,
     captures: Vec<input::Capture>,
     focus: Option<services::WindowHandle>,
+    timers: Vec<Option<Entry<timers::Timer>>>,
 }
 struct Registry {
     next: u32,
@@ -143,6 +144,7 @@ pub mod scene;
 pub mod scheduler;
 pub mod services;
 pub mod startup;
+pub mod timers;
 #[no_mangle]
 pub extern "C" fn nh_session_create(c: Config) -> SessionResult {
     let mut handle = SessionHandle::default();
@@ -165,6 +167,7 @@ pub extern "C" fn nh_session_create(c: Config) -> SessionResult {
             input_callbacks: Vec::new(),
             captures: Vec::new(),
             focus: None,
+            timers: Vec::new(),
         };
         let Some(slot) = insert(&mut r.sessions, SESSIONS, generation, s) else {
             return CAPACITY;

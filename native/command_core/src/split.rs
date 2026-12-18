@@ -12,7 +12,7 @@
 //! the cutters are chosen. Rust solves every cut parameter on that exact data: the crossings
 //! (`curvex::curve_curve_hits`), a cutter end lying on the curve (exact snap), a collinear
 //! overlap (both ends cut, `curvex_cut_policy::overlap_cut_params`), and closest points for
-//! `Point`. The host only splits each curve at the given parameters (keeping its class) and
+//! `Point`. Rust plans final intervals and seam wrapping; the host only cuts them and
 //! replaces it, in one Undo record. Surfaces -- cut by curves, or along isocurves
 //! (`Isocurve`, `Direction`, `Shrink`) -- are split by the host's exact surface kernel; Rust
 //! owns their steps, options, refusals and the message.
@@ -44,7 +44,7 @@ is mesh-derived and would facet it";
 /// OURS (the retired `bridge.split_curve` default): the crossing tolerance.
 pub const CUT_TOL: f64 = 1e-6;
 /// MEASURED `intersect.curve_curve` recursion depth and `_OVERLAP_SAMPLES` / run length.
-const HIT_DEPTH: usize = 40;
+pub(crate) const HIT_DEPTH: usize = 40;
 const OVERLAP_SAMPLES: usize = 120;
 const OVERLAP_RUN: usize = 3;
 
@@ -66,7 +66,7 @@ pub const SPLIT_SHRINK: u32 = 4;
 pub const SPLIT_DIRECTION_V: u32 = 8;
 pub const SPLIT_DIRECTION_BOTH: u32 = 16;
 
-/// Effect item kinds (`[kind, n, 0]` rows).
+/// Effect item kinds (`[kind, row count, final curve piece count]` rows).
 pub const ITEM_CURVE: u32 = 0;
 pub const ITEM_SURFACE: u32 = 1;
 pub const ITEM_ISOCURVE: u32 = 2;
@@ -84,8 +84,9 @@ pub enum Mode {
 pub struct SplitItem {
     pub name: String,
     pub kind: u32,
-    /// `ITEM_CURVE`: sorted, deduplicated cut parameters on the fed NURBS form (the host splits
-    /// with the closed-curve seam rule). `ITEM_ISOCURVE`: the picked points. Else empty.
+    /// `ITEM_CURVE`: final [start, end, wrap] intervals on the fed NURBS form.
+    /// A wrap joins [start, domain end] then [domain start, end]; one row per piece.
+    /// `ITEM_ISOCURVE`: the picked points. Else empty.
     pub rows: Vec<[f64; 3]>,
 }
 
@@ -110,7 +111,7 @@ pub struct SplitRequest {
 }
 
 impl SplitRequest {
-    /// `[items, mode, flags]`, then per item `[kind, rows, 0]` and its rows.
+    /// `[items, mode, flags]`, then `[kind, rows, curve piece count]` and its rows.
     pub fn rows(&self) -> Vec<[f64; 3]> {
         let mode = match self.mode {
             Mode::Cut => 0.0,
@@ -119,7 +120,15 @@ impl SplitRequest {
         };
         let mut rows = vec![[self.items.len() as f64, mode, f64::from(self.flags)]];
         for item in &self.items {
-            rows.push([f64::from(item.kind), item.rows.len() as f64, 0.0]);
+            rows.push([
+                f64::from(item.kind),
+                item.rows.len() as f64,
+                if item.kind == ITEM_CURVE {
+                    item.rows.len() as f64
+                } else {
+                    0.0
+                },
+            ]);
             rows.extend_from_slice(&item.rows);
         }
         rows
@@ -516,15 +525,15 @@ impl SplitState {
     }
 }
 
-fn curve_item(data: &CurveData, params: Vec<f64>) -> SplitItem {
+fn curve_item(data: &CurveData, params: Vec<[f64; 3]>) -> SplitItem {
     SplitItem {
         name: data.name.clone(),
         kind: ITEM_CURVE,
-        rows: params.into_iter().map(|t| [t, 0.0, 0.0]).collect(),
+        rows: params,
     }
 }
 
-fn view(c: &CurveData) -> NurbsView<'_> {
+pub(crate) fn view(c: &CurveData) -> NurbsView<'_> {
     NurbsView {
         order: c.degree + 1,
         knots: &c.knots,
@@ -533,18 +542,34 @@ fn view(c: &CurveData) -> NurbsView<'_> {
     }
 }
 
-/// `params` deduplicated, or `None` when no cut is inside the curve (closed-curve seam rule).
-fn planned(t0: f64, t1: f64, closed: bool, params: &[f64]) -> Result<Option<Vec<f64>>, String> {
+/// Final intervals, including the seam rejoin, or `None` when no cut is interior.
+fn planned(
+    t0: f64,
+    t1: f64,
+    closed: bool,
+    params: &[f64],
+) -> Result<Option<Vec<[f64; 3]>>, String> {
     let bad = |_| "the cut parameters are not finite".to_owned();
     let plan = plan_splits(t0, t1, closed, true, params).map_err(bad)?;
     if plan.interior_cuts.is_empty() {
         return Ok(None);
     }
-    dedupe_params(t0, t1, params).map(Some).map_err(bad)
+    let mut ends = vec![t0];
+    ends.extend_from_slice(&plan.interior_cuts);
+    ends.push(t1);
+    let mut rows: Vec<[f64; 3]> = ends.windows(2).map(|w| [w[0], w[1], 0.0]).collect();
+    if plan.rejoin_seam {
+        let last = rows.pop().expect("interior cut has a tail");
+        rows[0] = [last[0], rows[0][1], 1.0];
+    }
+    Ok(Some(rows))
 }
 
 /// MEASURED `SplitCmd._split_at_points`: each point's closest parameter on the curve.
-pub fn point_params(curve: &CurveData, points: &[[f64; 3]]) -> Result<Option<Vec<f64>>, String> {
+pub fn point_params(
+    curve: &CurveData,
+    points: &[[f64; 3]],
+) -> Result<Option<Vec<[f64; 3]>>, String> {
     let nurbs = curve.nurbs().ok_or("it has no NURBS form")?;
     let (t0, t1) = nurbs.domain();
     let params: Vec<f64> = points
@@ -556,7 +581,7 @@ pub fn point_params(curve: &CurveData, points: &[[f64; 3]]) -> Result<Option<Vec
 
 /// MEASURED `intersect._detect_overlap`: the sampled parameter interval of `a` lying on `b`
 /// (a run of at least three samples within `tol`), or `None`.
-fn detect_overlap(a: &CurveData, b: &CurveData, tol: f64) -> Option<(f64, f64)> {
+pub(crate) fn detect_overlap(a: &CurveData, b: &CurveData, tol: f64) -> Option<(f64, f64)> {
     let (na, nb) = (a.nurbs()?, b.nurbs()?);
     let (t0, t1) = na.domain();
     let at = |i: usize| t0 + (t1 - t0) * i as f64 / OVERLAP_SAMPLES as f64;
@@ -583,7 +608,33 @@ pub fn cut_params(
     curve: &CurveData,
     cutters: &[&CurveData],
     tol: f64,
+) -> Result<Option<Vec<[f64; 3]>>, String> {
+    let (t0, t1, params) = raw_cut_params(curve, cutters, tol)?;
+    planned(t0, t1, curve.closed(), &params)
+}
+
+/// The deduplicated cut parameters (not intervals), or `None` when no cut is interior
+/// (closed-curve seam rule). `Trim` plans its own kept spans from these.
+pub fn cut_values(
+    curve: &CurveData,
+    cutters: &[&CurveData],
+    tol: f64,
 ) -> Result<Option<Vec<f64>>, String> {
+    let (t0, t1, params) = raw_cut_params(curve, cutters, tol)?;
+    let bad = |_| "the cut parameters are not finite".to_owned();
+    let plan = plan_splits(t0, t1, curve.closed(), true, &params).map_err(bad)?;
+    if plan.interior_cuts.is_empty() {
+        return Ok(None);
+    }
+    dedupe_params(t0, t1, &params).map(Some).map_err(bad)
+}
+
+/// The curve's domain and every raw cut parameter the cutters make on it.
+fn raw_cut_params(
+    curve: &CurveData,
+    cutters: &[&CurveData],
+    tol: f64,
+) -> Result<(f64, f64, Vec<f64>), String> {
     let nurbs = curve.nurbs().ok_or("it has no NURBS form")?;
     let (t0, t1) = nurbs.domain();
     let bad = |_| "the cut parameters are not finite".to_owned();
@@ -616,7 +667,7 @@ pub fn cut_params(
             }
         });
     }
-    planned(t0, t1, curve.closed(), &params)
+    Ok((t0, t1, params))
 }
 
 fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {

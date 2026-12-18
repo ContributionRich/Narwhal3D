@@ -94,6 +94,26 @@ pub fn is_click(x0: f64, y0: f64, x1: f64, y1: f64) -> bool {
     (x1 - x0).abs() <= CLICK_TOLERANCE_PX && (y1 - y0).abs() <= CLICK_TOLERANCE_PX
 }
 
+/// True when a selection press resolves as a single pick, whatever the motion.
+///
+/// MEASURED (options/mouse.htm): Alt-drag forces a window/crossing selection "any time",
+/// which "lets you start your window/crossing very near objects that would otherwise be
+/// selected by a single pick". So a press ON a pickable object is a pick, not the start of
+/// a rectangle. The app has no object drag yet, so motion after such a press is
+/// ignored. Bug #1031: a press inside a shaded face plus a few pixels of hand
+/// movement became a left-to-right Window that enclosed nothing and selected nothing.
+#[inline]
+pub fn press_is_pick(
+    x0: f64,
+    y0: f64,
+    x1: f64,
+    y1: f64,
+    press_on_object: bool,
+    force_rect: bool,
+) -> bool {
+    (press_on_object && !force_rect) || is_click(x0, y0, x1, y1)
+}
+
 /// Left-to-right (and vertical `dx == 0`) is Window; right-to-left (`dx < 0`) is Crossing.
 ///
 /// MEASURED (commands/selection_commands.htm): "Drag a selection rectangle from left to

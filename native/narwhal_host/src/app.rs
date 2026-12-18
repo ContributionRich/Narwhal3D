@@ -388,7 +388,7 @@ fn copy_each(
     Ok((made.join(", "), changed))
 }
 
-/// The host's own commands, ahead of the catalog. `SetDisplayMode` is Rhino's command;
+/// The host's own commands, ahead of the catalog. `SetDisplayMode` is the reference application's command;
 /// its interactive `Mode=` prompt is not implemented, so the mode is given on the line.
 fn host_command(line: &str) -> Option<Result<Mode, String>> {
     let mut words = line.split_whitespace();
@@ -441,7 +441,7 @@ fn clip(cam: &crate::camera::Camera, a: (f64, f64), b: (f64, f64)) -> Option<[(f
 /// a build without the `dialogs` feature.
 #[cfg(feature = "dialogs")]
 fn ask_path(open: bool) -> Option<std::path::PathBuf> {
-    ask_file(open, &[("Rhino 3D Models", &["3dm"])])
+    ask_file(open, &[("the reference application 3D Models", &["3dm"])])
 }
 
 #[cfg(not(feature = "dialogs"))]
@@ -452,9 +452,9 @@ fn ask_path(_: bool) -> Option<std::path::PathBuf> {
 /// The file filters of each file command's dialog.
 const IMPORT_FILTERS: [(&str, &[&str]); 2] = [
     ("STEP (*.step, *.stp)", &["step", "stp"]),
-    ("Rhino 3D Models", &["3dm", "narwhal"]),
+    ("the reference application 3D Models", &["3dm", "narwhal"]),
 ];
-const INSERT_FILTERS: [(&str, &[&str]); 1] = [("Rhino 3D Models", &["3dm", "narwhal"])];
+const INSERT_FILTERS: [(&str, &[&str]); 1] = [("the reference application 3D Models", &["3dm", "narwhal"])];
 const EXPORT_FILTERS: [(&str, &[&str]); 2] = [
     ("STEP (*.step, *.stp)", &["step", "stp"]),
     ("STL binary (*.stl)", &["stl"]),
@@ -1111,7 +1111,7 @@ impl App {
     }
 
     /// Flips one Osnap popup row (a mode, Disable, Project or SnapToLocked) and keeps
-    /// the popup open on the new state (Rhino's Osnap control stays up).
+    /// the popup open on the new state (the reference application's Osnap control stays up).
     fn toggle_osnap_row(&mut self, k: usize) {
         use narwhal_host_snaps::Mode;
         let s = &mut self.osnap;
@@ -1283,7 +1283,7 @@ impl App {
             .map(|k| &self.scene.views[k].camera)
     }
 
-    /// Makes the view under `(x, y)` active (Rhino: clicking a viewport activates it)
+    /// Makes the view under `(x, y)` active (reference application: clicking a viewport activates it)
     /// and hands its construction plane to commands; true when it changed.
     pub fn activate_at(&mut self, x: f64, y: f64) -> bool {
         let changed = match self.scene.view_at(x, y) {
@@ -5395,7 +5395,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// MEASURED (Rhino Layers help): a sublayer of a layer that is off does not show.
+    /// MEASURED (Layers help): a sublayer of a layer that is off does not show.
     #[test]
     fn a_sublayer_of_a_hidden_layer_is_hidden() {
         use narwhal_host_document as hd;
@@ -8010,7 +8010,7 @@ mod exchange {
             "{}",
             last(&a)
         );
-        // A bare name that two sublayers share is refused; the full path is not. (Rhino
+        // A bare name that two sublayers share is refused; the full path is not. (the reference application
         // allows one name under different parents, as an opened file may hold.)
         let au = a.history.authority.as_mut().unwrap();
         let mut t = au.doc.begin("Layer");

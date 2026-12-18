@@ -369,7 +369,22 @@ fn every_mutation_anchor_is_unique_in_shared_observer_cpp() {
             "missing compact-witness mutation: {label}"
         );
     }
-    assert_eq!(MUTATIONS.len(), 19);
+    // Each NWOBS02 digest-field mutant is required by name as well.
+    for label in [
+        "digest-budget-ignored",
+        "digest-field-refused",
+        "digest-length-wrong",
+        "digest-copy-kept",
+    ] {
+        assert!(
+            MUTATIONS
+                .iter()
+                .any(|m| m.label == label
+                    && m.case == "test_fields_past_16_mib_are_carried_as_sha256"),
+            "missing digest-field mutation: {label}"
+        );
+    }
+    assert_eq!(MUTATIONS.len(), 23);
     let host_suite =
         fs::read_to_string(repo_root.join("spike/test_document_registry_observer.py")).unwrap();
     for m in MUTATIONS {

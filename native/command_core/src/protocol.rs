@@ -227,6 +227,8 @@ pub enum Next {
     Execute,
     /// The command is over without executing (cancel, unknown option, ...).
     Finish,
+    /// The command completed cleanly without emitting a document effect.
+    Done,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -249,6 +251,13 @@ impl Step {
         Self {
             message,
             next: Next::Finish,
+            clear_selection: false,
+        }
+    }
+    pub(crate) fn done(message: Option<String>) -> Self {
+        Self {
+            message,
+            next: Next::Done,
             clear_selection: false,
         }
     }

@@ -2,7 +2,7 @@
 
 OCCT's surface-deflection control over-refined the extrusion's side wall: 294k display
 vertices for a 3-face solid. The side is straight along its direction, so its edges already
-carry the curvature; `occt_backend._premesh_extrusion_faces` meshes it without that control.
+carry the curvature; the native display mesher (cpp/display_mesh.inc) meshes it without that control.
 This pins the speed, and that the faster mesh is still a closed, faithful display mesh while
 the solid itself retains exact extrusion surfaces. New versioned recipes split real
 G1 creases; the legacy three-face representation remains covered separately.

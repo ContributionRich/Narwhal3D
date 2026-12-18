@@ -155,6 +155,8 @@ for key in ("fillet", "chamfer", "split", "trim", "intersect"):
 # Fillet
 # ===========================================================================
 print("\n-- Fillet --")
+# The compatibility protocol first (the revert switch); the native default follows Chamfer.
+os.environ[commands.PYTHON_FILLET_ENV] = "1"
 ctx = FakeCtx()
 ctx.add(line((0, 0, 0), (10, 0, 0)), "LX")
 ctx.add(line((0, 0, 0), (0, 10, 0)), "LY")
@@ -257,6 +259,100 @@ check(ctx.geom_by_name("LX") is None and len(ctx.geoms()) == 3,
       "...and the inputs were trimmed to it")
 c, msgs, done = drive(ctx, "chamfer", ["Distances", "-1"])
 check("negative" in last(msgs), f"a negative distance is refused ({last(msgs)!r})")
+
+# ===========================================================================
+# Fillet / Chamfer on the native session (command_core fillet.rs; the default)
+# ===========================================================================
+print("\n-- Fillet / Chamfer (native) --")
+del os.environ[commands.PYTHON_FILLET_ENV]
+ctx = FakeCtx()
+ctx.add(line((0, 0, 0), (10, 0, 0)), "LineX")
+ctx.add(line((0, 0, 0), (0, 10, 0)), "LineY")
+c, msgs, done = drive(ctx, "fillet", ["Radius=2", "LineX", "LineY"])
+check(c is not None and c._native is not None, "native: Fillet runs on its native session")
+check(done and last(msgs).startswith("Fillet: fillet R2 -> Fillet_")
+      and last(msgs).endswith(" (inputs trimmed)"), f"native: the measured message ({last(msgs)!r})")
+arcs = [g for g in ctx.geoms() if g.TryGetArc() is not None]
+lines_now = [g for g in ctx.geoms() if g.IsLinear()]
+check(len(arcs) == 1 and is_true_arc(arcs[0], 2.0, (2, 2, 0)) and len(ctx.geoms()) == 3
+      and {frozenset(ends(g)) for g in lines_now}
+      == {frozenset({(2.0, 0.0, 0.0), (10.0, 0.0, 0.0)}),
+          frozenset({(0.0, 2.0, 0.0), (0.0, 10.0, 0.0)})},
+      "native: a TRUE R2 arc centred (2,2), both lines trimmed to the tangent points")
+check(all(isinstance(g, r3.LineCurve) for g in lines_now),
+      "native: a trimmed line stays a line object")
+nxt = type(commands.COMMANDS["fillet"])()
+nxt.begin(ctx)
+check("Radius=2" in (nxt.prompt or ""), f"native: the radius is sticky ({nxt.prompt!r})")
+
+ctx = FakeCtx()
+ctx.add(line((0, 0, 0), (10, 0, 0)), "LineX")
+ctx.add(line((0, 0, 0), (0, 10, 0)), "LineY")
+c, msgs, done = drive(ctx, "fillet", ["Join=Yes", "LineX", "LineY"])
+gs = ctx.geoms()
+L = arclength.length_of(gs[0]) if len(gs) == 1 else None
+check(len(gs) == 1 and L is not None and abs(L - (16 + math.pi)) < 1e-9
+      and last(msgs).startswith("Fillet: fillet R2 and joined -> "),
+      f"native Join=Yes: ONE curve of length 16 + pi ({len(gs)}, L={L!r}; {last(msgs)!r})")
+
+ctx = FakeCtx()
+ctx.add(line((0, 0, 0), (10, 0, 0)), "LineX")
+ctx.add(line((0, 0, 0), (0, 10, 0)), "LineY")
+c, msgs, done = drive(ctx, "fillet", ["Trim=No", "", ""], select=["LineX", "LineY"])
+check(done and len(ctx.geoms()) == 3
+      and ends(ctx.geom_by_name("LineX")) == {(0.0, 0.0, 0.0), (10.0, 0.0, 0.0)},
+      f"native Trim=No + a preselection: inputs kept, one arc added ({last(msgs)!r})")
+
+ctx = FakeCtx()
+ctx.add(line((0, 0, 0), (3, 0, 0)), "ShortX")
+ctx.add(line((0, 0, 0), (0, 3, 0)), "ShortY")
+c, msgs, done = drive(ctx, "fillet", ["Radius=5", "ShortX", "ShortY"])
+check(done and last(msgs).startswith("Unable to fillet the curves.") and len(ctx.geoms()) == 2,
+      f"native: R5 in a 3-unit corner is refused, document unchanged ({last(msgs)[:70]!r})")
+
+ctx = FakeCtx()
+ctx.add(bridge.make_circle((0, 0, 0), 5.0), "CircleFive")
+ctx.add(line((0, 6, 0), (10, 6, 0)), "LineSix")
+c, msgs, done = drive(ctx, "fillet", ["Radius=1", "Trim=No", "CircleFive", "LineSix"])
+arcs = [g for g in ctx.geoms() if g.TryGetArc() is not None
+        and abs(g.TryGetArc().Radius - 1.0) < 1e-9]
+check(len(arcs) == 1 and is_true_arc(arcs[0], 1.0, (math.sqrt(11), 5, 0)),
+      f"native circle + line: a true R1 arc centred (sqrt 11, 5) ({last(msgs)!r})")
+
+# Both picks on ONE polyline round the picked corner and keep it one curve.
+ctx = FakeCtx()
+ctx.add(r3.PolylineCurve([r3.Point3d(0, 0, 0), r3.Point3d(10, 0, 0), r3.Point3d(10, 10, 0)]),
+        "PolyOne")
+c = type(commands.COMMANDS["fillet"])()
+c.begin(ctx)
+c.feed("Radius=2", ctx)
+c.pick_points = {0: (5.0, 0.1, 0.0)}
+c.feed("PolyOne", ctx)
+c.pick_points = {1: (9.9, 5.0, 0.0)}
+msg, done = c.feed("PolyOne", ctx)
+gs = ctx.geoms()
+L = arclength.length_of(gs[0]) if len(gs) == 1 else None
+check(done and len(gs) == 1 and abs(L - (16 + math.pi)) < 1e-9
+      and msg.startswith("Fillet: fillet R2 at the corner of segments 1 and 2 of PolyOne -> "),
+      f"native: two picks on one polyline round its corner, one curve 16 + pi ({L!r}; {msg!r})")
+
+ctx = FakeCtx()
+ctx.add(line((0, 0, 0), (10, 0, 0)), "LineX")
+ctx.add(line((0, 0, 0), (0, 10, 0)), "LineY")
+c, msgs, done = drive(ctx, "chamfer", ["Distances", "2", "3", "LineX", "LineY"])
+cut = [g for g in ctx.geoms() if ends(g) == {(2.0, 0.0, 0.0), (0.0, 3.0, 0.0)}]
+check(c._native is not None and done and len(cut) == 1 and len(ctx.geoms()) == 3
+      and last(msgs).startswith("Chamfer: chamfer 2,3 -> "),
+      f"native chamfer 2,3: the cut runs (2,0) -> (0,3), inputs trimmed ({last(msgs)!r})")
+
+os.environ[commands.PYTHON_FILLET_ENV] = "1"
+ctx = FakeCtx()
+ctx.add(line((0, 0, 0), (10, 0, 0)), "LineX")
+ctx.add(line((0, 0, 0), (0, 10, 0)), "LineY")
+c, msgs, done = drive(ctx, "fillet", ["LineX", "LineY"])
+check(c._native is None and done and "fillet R" in last(msgs),
+      f"revert switch: NARWHAL_PYTHON_FILLET=1 runs the Python protocol ({last(msgs)!r})")
+del os.environ[commands.PYTHON_FILLET_ENV]
 
 # ===========================================================================
 # Split

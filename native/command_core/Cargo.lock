@@ -50,17 +50,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "narwhal-detmath"
+version = "0.1.0"
+dependencies = [
+ "libm",
+]
+
+[[package]]
 name = "narwhal-pure-core"
 version = "0.1.0"
 dependencies = [
  "flate2",
- "libm",
+ "narwhal-detmath",
 ]
 
 [[package]]
 name = "narwhal_command_core"
 version = "0.1.0"
 dependencies = [
+ "narwhal-detmath",
  "narwhal-pure-core",
 ]
 

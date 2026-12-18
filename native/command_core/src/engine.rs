@@ -20,10 +20,15 @@
 use crate::array;
 use crate::array_linear;
 use crate::array_polar;
+use crate::crv_deviation;
+use crate::curvature;
 use crate::divide;
 use crate::ellipse;
 use crate::extend;
 use crate::extrude;
+use crate::fillet;
+use crate::join;
+use crate::offset;
 use crate::pipe;
 use crate::polygon::{self, PolygonState};
 use crate::protocol::{
@@ -34,6 +39,7 @@ use crate::rectangle::{self, RectangleState};
 use crate::revolve;
 use crate::split;
 use crate::text;
+use crate::trim;
 use narwhal_pure_core::bevel_options;
 use narwhal_pure_core::detmath::DetMath;
 use std::sync::{Arc, OnceLock};
@@ -86,9 +92,35 @@ pub enum CommandId {
     Split = 34,
     /// Copies along one reference vector (`ArrayLinear`).
     ArrayLinear = 35,
+    /// `Scale2D`: Scale's protocol, uniform in the active CPlane's x and y only.
+    Scale2D = 36,
+    /// `Scale1D`: scaling along one direction (reference points, or a factor then a direction).
+    Scale1D = 37,
+    /// `Rotate3D`: rotation about an axis through two picked points.
+    Rotate3D = 38,
+    /// `Trim` (curves): remove the picked part of a curve between its crossings with cutting
+    /// curves; each pick trims and the command continues.
+    Trim = 43,
+    /// `Offset`: one curve offset to a picked side by Distance.
+    Offset = 44,
+    /// #978: exact curve/surface curvature evaluation and MarkCurvature.
+    Curvature = 45,
+    /// Report minimum and maximum deviation between two curves, with markers.
+    CrvDeviation = 46,
+    Join = 42,
+    /// `Fillet` (curves): a tangent arc of a radius between two curves, trimming them.
+    Fillet = 40,
+    /// `Chamfer` (curves): a straight line cutting the corner between two curves.
+    Chamfer = 41,
 }
 
 impl CommandId {
+    /// `_ScaleBase`'s commands: a factor or two reference points, the sticky Enter
+    /// factor, a number-or-point second reference, and `Rigid`.
+    pub(crate) fn is_scale_family(self) -> bool {
+        matches!(self, Self::Scale | Self::Scale2D | Self::Scale1D)
+    }
+
     pub fn from_raw(raw: u32) -> Option<Self> {
         match raw {
             1 => Some(Self::Point),
@@ -127,6 +159,16 @@ impl CommandId {
             33 => Some(Self::Extend),
             34 => Some(Self::Split),
             35 => Some(Self::ArrayLinear),
+            36 => Some(Self::Scale2D),
+            37 => Some(Self::Scale1D),
+            38 => Some(Self::Rotate3D),
+            40 => Some(Self::Fillet),
+            41 => Some(Self::Chamfer),
+            43 => Some(Self::Trim),
+            44 => Some(Self::Offset),
+            45 => Some(Self::Curvature),
+            46 => Some(Self::CrvDeviation),
+            42 => Some(Self::Join),
             _ => None,
         }
     }
@@ -145,6 +187,9 @@ impl CommandId {
         static ROTATE: OnceLock<Arc<Descriptor>> = OnceLock::new();
         static SCALE: OnceLock<Arc<Descriptor>> = OnceLock::new();
         static MIRROR: OnceLock<Arc<Descriptor>> = OnceLock::new();
+        static SCALE2D: OnceLock<Arc<Descriptor>> = OnceLock::new();
+        static SCALE1D: OnceLock<Arc<Descriptor>> = OnceLock::new();
+        static ROTATE3D: OnceLock<Arc<Descriptor>> = OnceLock::new();
         static CIRCLE: OnceLock<Arc<Descriptor>> = OnceLock::new();
         static FILLET_EDGE: OnceLock<Arc<Descriptor>> = OnceLock::new();
         static CHAMFER_EDGE: OnceLock<Arc<Descriptor>> = OnceLock::new();
@@ -243,7 +288,7 @@ impl CommandId {
         // MEASURED: commands.py RotateCmd / ScaleCmd / MirrorCmd (_TransformCmd: preselect 1,
         // cancel_on_empty_set; options in order; `Copy` defaults No, Mirror's Yes).
         let transform =
-            |name: &str, steps: [(&str, StepKind); 3], options: &[(&str, Option<bool>)]| {
+            |name: &str, steps: &[(&str, StepKind)], options: &[(&str, Option<bool>)]| {
                 Arc::new(Descriptor {
                     name: name.into(),
                     steps: steps.iter().map(|(p, k)| (p.to_string(), *k)).collect(),
@@ -419,7 +464,7 @@ impl CommandId {
                 .get_or_init(|| {
                     transform(
                         "Rotate",
-                        [
+                        &[
                             ("Select objects to rotate:", StepKind::ObjectsMulti),
                             ("Center of rotation:", StepKind::Point),
                             ("Angle or first reference point:", StepKind::DistanceOrPoint),
@@ -432,7 +477,7 @@ impl CommandId {
                 .get_or_init(|| {
                     transform(
                         "Scale",
-                        [
+                        &[
                             ("Select objects to scale:", StepKind::ObjectsMulti),
                             ("Base point. Press Enter for automatic.:", StepKind::Point),
                             (
@@ -452,7 +497,7 @@ impl CommandId {
                 .get_or_init(|| {
                     transform(
                         "Mirror",
-                        [
+                        &[
                             ("Select objects to mirror:", StepKind::ObjectsMulti),
                             ("Start of mirror plane:", StepKind::Point),
                             ("End of mirror plane:", StepKind::Point),
@@ -464,6 +509,72 @@ impl CommandId {
                             ("YAxis", None),
                             ("ZAxis", None),
                             ("Object", None),
+                            ("SubCrv", None),
+                        ],
+                    )
+                })
+                .clone(),
+            // MEASURED: commands.py Scale2DCmd (ScaleCmd's steps and options).
+            Self::Scale2D => SCALE2D
+                .get_or_init(|| {
+                    transform(
+                        "Scale2D",
+                        &[
+                            ("Select objects to scale:", StepKind::ObjectsMulti),
+                            ("Base point. Press Enter for automatic.:", StepKind::Point),
+                            (
+                                "Scale factor or first reference point:",
+                                StepKind::DistanceOrPoint,
+                            ),
+                        ],
+                        &[
+                            ("Copy", Some(false)),
+                            ("Rigid", Some(false)),
+                            ("SubCrv", None),
+                        ],
+                    )
+                })
+                .clone(),
+            // MEASURED: commands.py Scale1DCmd (ScaleCmd's steps and options; `_AXES` are
+            // offered only at the "Scale direction" prompt, see `SCALE1D_SHOWN`).
+            Self::Scale1D => SCALE1D
+                .get_or_init(|| {
+                    transform(
+                        "Scale1D",
+                        &[
+                            ("Select objects to scale:", StepKind::ObjectsMulti),
+                            ("Base point. Press Enter for automatic.:", StepKind::Point),
+                            (
+                                "Scale factor or first reference point:",
+                                StepKind::DistanceOrPoint,
+                            ),
+                        ],
+                        &[
+                            ("Copy", Some(false)),
+                            ("Rigid", Some(false)),
+                            ("SubCrv", None),
+                            ("XAxis", None),
+                            ("YAxis", None),
+                            ("ZAxis", None),
+                        ],
+                    )
+                })
+                .clone(),
+            // MEASURED: commands.py Rotate3DCmd (steps and options in order).
+            Self::Rotate3D => ROTATE3D
+                .get_or_init(|| {
+                    transform(
+                        "Rotate3D",
+                        &[
+                            ("Select objects to rotate:", StepKind::ObjectsMulti),
+                            ("Start of rotation axis:", StepKind::Point),
+                            ("End of rotation axis:", StepKind::Point),
+                            ("Angle or first reference point:", StepKind::DistanceOrPoint),
+                        ],
+                        &[
+                            ("Copy", Some(false)),
+                            ("SurfaceNormal", None),
+                            ("UseLastAxis", None),
                             ("SubCrv", None),
                         ],
                     )
@@ -647,10 +758,19 @@ impl CommandId {
             Self::Divide => divide::descriptor(),
             // MEASURED: commands.py ExtendCmd; `extend::ExtendState` owns the phases.
             Self::Extend => extend::descriptor(),
+            // MEASURED: commands.py OffsetCmd; `offset::OffsetState` owns the hooks.
+            Self::Offset => offset::descriptor(),
+            Self::Join => join::descriptor(),
             // MEASURED: commands.py SplitCmd; `split::SplitState` owns the steps.
             Self::Split => split::descriptor(),
+            // MEASURED: commands.py TrimCmd; `trim::TrimState` owns the picks.
+            Self::Trim => trim::descriptor(),
+            // MEASURED: commands.py FilletCmd / ChamferCmd; `fillet::CornerState` owns them.
+            Self::Fillet => fillet::fillet_descriptor(),
+            Self::Chamfer => fillet::chamfer_descriptor(),
             // MEASURED round 08 R29; `array_linear::ArrayLinearState` owns the steps.
             Self::ArrayLinear => array_linear::descriptor(),
+            Self::CrvDeviation => crv_deviation::descriptor(),
             // MEASURED: commands.py RectangleCmd (#320). Dynamic steps/modes are owned by
             // `rectangle::RectangleState`; the descriptor supplies the canonical option list
             // and initial steps.
@@ -866,6 +986,7 @@ impl CommandId {
                 })
                 .clone(),
             Self::Arc => crate::arc::descriptor(),
+            Self::Curvature => curvature::descriptor(false),
         }
     }
 }
@@ -901,6 +1022,10 @@ pub enum Transition {
     Cancelled = 4,
     /// Finished because the host reported the effect failed; nothing published.
     Failed = 5,
+    /// The host's outcome for the pending effect was accepted (applied or refused) and the
+    /// session CONTINUES: `prompt` is the next prompt and input is accepted again. Commands that
+    /// change the document repeatedly in one run (Trim's picks) end with `Done` only later.
+    Continue = 6,
 }
 
 /// C ABI numbers RESERVED for command families still under review (gate 31, OURS). They are
@@ -1043,6 +1168,29 @@ pub enum EffectKind {
     /// `nc_session_effect_points` gives the translation of every copy (original excluded).
     /// APPLIED text = the number of created copies in canonical decimal.
     CreateArrayLinear = 37,
+    /// Trim of one picked object: `nc_session_effect_names` gives the object (then, for a
+    /// surface, the cutting curves); `nc_session_effect_points` gives `[kind, spans, flags]`,
+    /// the kept spans `[a, b, 0]` on the fed NURBS, `[removed_lo, removed_hi, 0]` and the pick
+    /// (`trim::TrimRequest::rows`). APPLIED text = the replacement pieces' display names, one per
+    /// line (empty: nothing left); FAILED text = the refusal. Either way the session continues
+    /// (`Transition::Continue`).
+    TrimCurves = 42,
+    /// Offset: `nc_session_effect_names` gives the curve; `nc_session_effect_points` gives the
+    /// side point, `[distance, tolerance, flags]`, `[corner, cap, 0]` and the InCPlane normal
+    /// (`offset::OffsetRequest::rows`). APPLIED text = the host's result line; FAILED reason
+    /// is reported verbatim.
+    CreateOffsetCurve = 43,
+    /// Add point + curvature circle(s) for `Curvature` with `MarkCurvature=Yes` (#978).
+    MarkCurvature = 44,
+    JoinCurves = 41,
+    /// One fillet: `nc_session_effect_names` gives the first and second curve;
+    /// `nc_session_effect_points` row 0 is `[action_a, action_b, flags]` (`fillet::KEEP`,
+    /// `REPLACE`, `DELETE`; `ADD_CORNER`); `nc_session_effect_curve` gives group 0/1 (each
+    /// name's replacement, joined in order) and group 2 (the new arc). APPLIED text = the
+    /// display name the message shows.
+    CreateFilletCurves = 39,
+    /// One chamfer, laid out as [`EffectKind::CreateFilletCurves`] (group 2 is the line).
+    CreateChamferCurves = 40,
     /// A non-catalog command's `execute`; Rust-level only, never on the C ABI.
     Execute = 1000,
 }
@@ -1226,6 +1374,22 @@ pub enum Payload {
     CreateSplit(split::SplitRequest),
     /// The objects and copy offsets of one linear array.
     CreateArrayLinear(array_linear::ArrayLinearRequest),
+    /// One pick's trim.
+    TrimCurves(trim::TrimRequest),
+    /// The validated curve, side, distance and options of one Offset.
+    CreateOffsetCurve(offset::OffsetRequest),
+    /// Evaluated point, 0..=2 curvature circles, and formatted report (#978).
+    MarkCurvature {
+        point: [f64; 3],
+        circles: Vec<narwhal_pure_core::curvature::CurvatureCircle>,
+        report: String,
+    },
+    /// Join: the selected names in selection order.
+    JoinCurves(Vec<String>),
+    /// One fillet's document change.
+    CreateFilletCurves(fillet::CornerRequest),
+    /// One chamfer's document change.
+    CreateChamferCurves(fillet::CornerRequest),
     Execute(Vec<Arg>),
 }
 
@@ -1281,6 +1445,12 @@ impl Effect {
             Payload::CreateExtend(_) => EffectKind::CreateExtend,
             Payload::CreateSplit(_) => EffectKind::CreateSplit,
             Payload::CreateArrayLinear(_) => EffectKind::CreateArrayLinear,
+            Payload::TrimCurves(_) => EffectKind::TrimCurves,
+            Payload::CreateOffsetCurve(_) => EffectKind::CreateOffsetCurve,
+            Payload::MarkCurvature { .. } => EffectKind::MarkCurvature,
+            Payload::JoinCurves(_) => EffectKind::JoinCurves,
+            Payload::CreateFilletCurves(_) => EffectKind::CreateFilletCurves,
+            Payload::CreateChamferCurves(_) => EffectKind::CreateChamferCurves,
             Payload::Execute(_) => EffectKind::Execute,
         }
     }
@@ -1524,12 +1694,22 @@ pub struct Session {
     divide: divide::DivideState,
     /// `Extend` phase, boundaries, curves and fed data.
     extend: extend::ExtendState,
+    /// `Offset`'s OutputLayer bookkeeping.
+    offset: offset::OffsetState,
     /// `Split` mode, chosen objects and fed curves.
     split: split::SplitState,
+    /// `Trim` cutters, fed data, the pending pick and the trim count.
+    trim: trim::TrimState,
+    /// `Fillet` / `Chamfer` picks, fed curves and the planned corner.
+    corner: fillet::CornerState,
     /// The live viewport cursor for `preview_curves` (Rectangle, Plane, Box; display only).
     preview_cursor: Option<[f64; 3]>,
     /// `ArrayLinear` count, reference points and sticky options.
     array_linear: array_linear::ArrayLinearState,
+    /// `Curvature` state, live cursor evaluation, and `MarkCurvature` option (#978).
+    curvature: curvature::CurvatureState,
+    /// `CrvDeviation` curve selection, SubCrv state, and computed deviation/markers.
+    crv_deviation: crv_deviation::CrvDeviationState,
 }
 
 /// Display polylines as exact degree-1 output curves (preview only).
@@ -1615,13 +1795,36 @@ impl Session {
         ctx: &Context,
         extrude_distance: f64,
     ) -> (Self, Reply) {
-        let protocol = Protocol::new(command.descriptor());
-        Self::start(Some(command), protocol, revision, ctx, extrude_distance)
+        Self::new_with_defaults(command, revision, ctx, extrude_distance, false)
+    }
+
+    /// `new`, with sticky session defaults (`ExtrudeCrv` distance and `Curvature` `MarkCurvature`).
+    pub fn new_with_defaults(
+        command: CommandId,
+        revision: u64,
+        ctx: &Context,
+        extrude_distance: f64,
+        mark_curvature: bool,
+    ) -> (Self, Reply) {
+        let desc = if command == CommandId::Curvature {
+            curvature::descriptor(mark_curvature)
+        } else {
+            command.descriptor()
+        };
+        let protocol = Protocol::new(desc);
+        Self::start(
+            Some(command),
+            protocol,
+            revision,
+            ctx,
+            extrude_distance,
+            mark_curvature,
+        )
     }
 
     /// A session for a validated non-catalog descriptor (Rust callers only).
     pub fn with_descriptor(desc: Arc<Descriptor>, revision: u64, ctx: &Context) -> (Self, Reply) {
-        Self::start(None, Protocol::new(desc), revision, ctx, 0.0)
+        Self::start(None, Protocol::new(desc), revision, ctx, 0.0, false)
     }
 
     fn start(
@@ -1630,6 +1833,7 @@ impl Session {
         revision: u64,
         ctx: &Context,
         extrude_distance: f64,
+        mark_curvature: bool,
     ) -> (Self, Reply) {
         let step = protocol.begin(ctx);
         let bevel = matches!(
@@ -1644,6 +1848,15 @@ impl Session {
             owner_name: None,
             edges: Vec::new(),
         });
+        let curvature_state = {
+            let mut st = curvature::CurvatureState::new(mark_curvature);
+            if command == Some(CommandId::Curvature) {
+                if let Some(Arg::Text(name)) = protocol.args.first() {
+                    st.selected_name = Some(name.clone());
+                }
+            }
+            st
+        };
         let mut session = Self {
             command,
             protocol,
@@ -1694,9 +1907,14 @@ impl Session {
             array_polar: array_polar::ArrayPolarState,
             divide: divide::DivideState::default(),
             extend: extend::ExtendState::default(),
+            offset: offset::OffsetState::default(),
             split: split::SplitState::default(),
+            trim: trim::TrimState::default(),
+            corner: fillet::CornerState::new(command == Some(CommandId::Chamfer)),
             preview_cursor: None,
             array_linear: array_linear::ArrayLinearState::default(),
+            curvature: curvature_state,
+            crv_deviation: crv_deviation::CrvDeviationState::default(),
         };
         if command == Some(CommandId::Array) {
             session.array.sync(&mut session.protocol);
@@ -1750,11 +1968,12 @@ impl Session {
         if let State::Awaiting(_) = self.state {
             return Err(Error::Busy);
         }
-        if self.command != Some(CommandId::Extend) {
-            return Err(Error::Unsupported);
-        }
         let mut next = self.clone();
-        next.extend.set_tolerance(tolerance)?;
+        match self.command {
+            Some(CommandId::Extend) => next.extend.set_tolerance(tolerance)?,
+            Some(CommandId::Fillet | CommandId::Chamfer) => next.corner.set_tolerance(tolerance)?,
+            _ => return Err(Error::Unsupported),
+        }
         Ok(next)
     }
 
@@ -1848,15 +2067,37 @@ impl Session {
             let step = next.split.feed_curve(&next.protocol, curve)?;
             return Ok(next.after(request, step));
         }
-        if self.command != Some(CommandId::Divide) {
-            return Err(Error::Unsupported);
+        if matches!(self.command, Some(CommandId::Fillet | CommandId::Chamfer)) {
+            let mut next = Self {
+                last_request: request,
+                revision,
+                ..self.clone()
+            };
+            let step = next.corner.feed_curve(&next.protocol, curve)?;
+            return Ok(next.after(request, step));
+        }
+        if self.command == Some(CommandId::Trim) {
+            let mut next = Self {
+                last_request: request,
+                revision,
+                ..self.clone()
+            };
+            let step = next.trim.feed_curve(&mut next.protocol, curve)?;
+            return Ok(next.after(request, step));
         }
         let mut next = Self {
             last_request: request,
             revision,
             ..self.clone()
         };
-        let step = next.divide.feed_curve(&next.protocol, curve)?;
+        let step = match self.command {
+            Some(CommandId::Divide) => next.divide.feed_curve(&next.protocol, curve)?,
+            Some(CommandId::CrvDeviation) => {
+                next.crv_deviation
+                    .feed_curve(&next.protocol, revision, curve)?
+            }
+            _ => return Err(Error::Unsupported),
+        };
         Ok(next.after(request, step))
     }
 
@@ -2000,6 +2241,24 @@ impl Session {
                 .flatten()
             {
                 p
+            } else if let Some(p) = (self.command == Some(CommandId::Trim))
+                .then(|| self.trim.prompt(&self.protocol))
+                .flatten()
+            {
+                p
+            } else if let Some(p) = (self.command == Some(CommandId::Chamfer))
+                .then(|| self.corner.prompt(&self.protocol))
+                .flatten()
+            {
+                p
+            } else if self.command == Some(CommandId::Scale1D) {
+                let shown: &[usize] = if self.scale1d_direction() {
+                    &[0, 1, 2, 3, 4, 5]
+                } else {
+                    &[0, 1, 2]
+                };
+                self.protocol
+                    .prompt_with_base_and_options(self.first_prompt(), Some(shown))
             } else {
                 let dynamic = if self.command == Some(CommandId::ExtrudeCrv) {
                     self.extrude.prompt(&self.protocol)
@@ -2037,6 +2296,10 @@ impl Session {
             Next::Finish => {
                 self.state = State::Finished;
                 Transition::Cancelled
+            }
+            Next::Done => {
+                self.state = State::Finished;
+                Transition::Done
             }
             Next::Execute => {
                 let payload = match self.command {
@@ -2240,6 +2503,33 @@ impl Session {
                             return (self, reply);
                         }
                     },
+                    Some(CommandId::Fillet | CommandId::Chamfer) => match self.corner.payload() {
+                        Some(payload) => payload,
+                        None => {
+                            self.state = State::Finished;
+                            let reply = self.reply(
+                                request,
+                                Transition::Cancelled,
+                                Some("nothing to fillet".into()),
+                                clear_selection,
+                            );
+                            return (self, reply);
+                        }
+                    },
+                    Some(CommandId::Trim) => match self.trim.payload() {
+                        Some(payload) => payload,
+                        None => {
+                            // Execute comes only from a fed target that planned a trim.
+                            self.state = State::Finished;
+                            let reply = self.reply(
+                                request,
+                                Transition::Cancelled,
+                                Some("Trim: nothing to trim".into()),
+                                clear_selection,
+                            );
+                            return (self, reply);
+                        }
+                    },
                     Some(CommandId::Split) => match self.split.payload(&self.protocol) {
                         Ok(payload) => payload,
                         Err(reason) => {
@@ -2295,6 +2585,34 @@ impl Session {
                             }
                         }
                     }
+                    Some(CommandId::Join) => match join::payload(&self.protocol) {
+                        Ok(payload) => payload,
+                        Err(reason) => {
+                            self.state = State::Finished;
+                            let reply = self.reply(
+                                request,
+                                Transition::Cancelled,
+                                Some(reason),
+                                clear_selection,
+                            );
+                            return (self, reply);
+                        }
+                    },
+                    Some(CommandId::Offset) => {
+                        match self.offset.payload(&self.protocol, self.cplane.z) {
+                            Ok(payload) => payload,
+                            Err(reason) => {
+                                self.state = State::Finished;
+                                let reply = self.reply(
+                                    request,
+                                    Transition::Cancelled,
+                                    Some(reason),
+                                    clear_selection,
+                                );
+                                return (self, reply);
+                            }
+                        }
+                    }
                     Some(CommandId::Revolve) => match self.revolve.payload(&self.protocol) {
                         Ok(payload) => payload,
                         Err(reason) => {
@@ -2336,7 +2654,14 @@ impl Session {
                             }
                         }
                     }
-                    Some(c @ (CommandId::Rotate | CommandId::Scale | CommandId::Mirror)) => {
+                    Some(
+                        c @ (CommandId::Rotate
+                        | CommandId::Scale
+                        | CommandId::Mirror
+                        | CommandId::Scale2D
+                        | CommandId::Scale1D
+                        | CommandId::Rotate3D),
+                    ) => {
                         match self.transform(c) {
                             Ok(Some((m, defining))) => {
                                 let copy = matches!(
@@ -2347,7 +2672,7 @@ impl Session {
                                     self.protocol.option_value("Rigid"),
                                     Some(Value::Bool(true))
                                 );
-                                if c == CommandId::Scale && rigid {
+                                if c.is_scale_family() && rigid {
                                     let _ = defining;
                                     if copy {
                                         Payload::CopyRigidTransformed(self.object_set(), m)
@@ -2420,6 +2745,14 @@ impl Session {
                         }
                     }
                     Some(CommandId::Loft) => self.loft(),
+                    Some(CommandId::Curvature) => {
+                        unreachable!("Curvature handles picks in feed_curvature")
+                    }
+                    Some(CommandId::CrvDeviation) => {
+                        self.state = State::Finished;
+                        let reply = self.reply(request, Transition::Done, message, clear_selection);
+                        return (self, reply);
+                    }
                     None => Payload::Execute(self.protocol.args.clone()),
                 };
                 let effect = Effect {
@@ -2491,6 +2824,8 @@ impl Session {
         if self.awaiting_second {
             return Some(if self.command == Some(CommandId::Mirror) {
                 "Third point of mirror plane:"
+            } else if self.scale1d_direction() {
+                "Scale direction:"
             } else {
                 "Second reference point:"
             });
@@ -2643,12 +2978,195 @@ impl Session {
                 }
                 (affine(m3, mirror_origin), Vec::new())
             }
+            CommandId::Scale2D => {
+                // MEASURED `Scale2DCmd`: reference distances are measured IN the CPlane;
+                // the matrix is f in the plane and 1 along its normal.
+                let origin = point(1);
+                let planar = |p: [f64; 3]| {
+                    let v = sub(p, origin);
+                    let k = dot(v, z);
+                    (dot(v, v) - k * k).max(0.0).sqrt()
+                };
+                let f = match (self.protocol.args.get(2), &self.second) {
+                    (Some(Arg::Number(f)), _) => *f,
+                    (Some(Arg::Point(_)), None) => return Ok(None),
+                    (Some(Arg::Point(a)), Some(b)) => {
+                        let reference = planar(*a);
+                        if reference <= 1e-12 {
+                            return Err("the first reference point is at the base point".into());
+                        }
+                        let new = match b {
+                            Arg::Number(n) => *n,
+                            Arg::Point(p) => planar(*p),
+                            _ => unreachable!("a distance-or-point answer"),
+                        };
+                        new / reference
+                    }
+                    _ => unreachable!("Scale2D's factor is a number or two points"),
+                };
+                if f == 0.0 {
+                    return Err("a scale factor of 0 would flatten the objects to a line".into());
+                }
+                let mut m3 = [[0.0; 3]; 3];
+                for (r, row) in m3.iter_mut().enumerate() {
+                    for (c, v) in row.iter_mut().enumerate() {
+                        *v = (if r == c { f } else { 0.0 }) + (1.0 - f) * z[r] * z[c];
+                    }
+                }
+                (affine(m3, origin), Vec::new())
+            }
+            CommandId::Scale1D => {
+                // MEASURED `Scale1DCmd._compute`: a typed factor then a direction point (or a
+                // CPlane axis); or reference points, the size measured ALONG base -> first.
+                // A factor of 0 flattens (the help: "Typing 0 ... flattens the object").
+                let origin = point(1);
+                let (d, f) = match (self.protocol.args.get(2), &self.second) {
+                    (Some(_), None) => return Ok(None),
+                    (Some(Arg::Number(f)), Some(Arg::Point(p))) => {
+                        let Some(d) = normalize_cplane(sub(*p, origin)) else {
+                            return Err("the direction point is at the base point".into());
+                        };
+                        (d, *f)
+                    }
+                    (Some(Arg::Point(a)), Some(b)) => {
+                        let v = sub(*a, origin);
+                        let reference = dot(v, v).sqrt();
+                        if reference <= 1e-12 {
+                            return Err("the first reference point is at the base point".into());
+                        }
+                        let d = [v[0] / reference, v[1] / reference, v[2] / reference];
+                        let new = match b {
+                            Arg::Number(n) => *n,
+                            Arg::Point(p) => dot(sub(*p, origin), d),
+                            _ => unreachable!("a distance-or-point answer"),
+                        };
+                        (d, new / reference)
+                    }
+                    _ => unreachable!("Scale1D's factor is a number or two points"),
+                };
+                let mut m3 = [[0.0; 3]; 3];
+                for (r, row) in m3.iter_mut().enumerate() {
+                    for (c, v) in row.iter_mut().enumerate() {
+                        *v = (if r == c { 1.0 } else { 0.0 }) + (f - 1.0) * d[r] * d[c];
+                    }
+                }
+                (affine(m3, origin), Vec::new())
+            }
+            CommandId::Rotate3D => {
+                // MEASURED `Rotate3DCmd._axis_and_origin` + `_AngleCmd._compute`: positive is
+                // right-handed about start -> end; reference points are flattened onto the
+                // plane through the start normal to the axis. The axis ends follow the
+                // matrix (the host's UseLastAxis history).
+                let (start, end) = (point(1), point(2));
+                let Some(axis) = normalize_cplane(sub(end, start)) else {
+                    return Err("the two ends of the rotation axis are the same point".into());
+                };
+                let angle = match (self.protocol.args.get(3), &self.second) {
+                    (Some(Arg::Number(deg)), _) => deg * (std::f64::consts::PI / 180.0),
+                    (Some(Arg::Point(_)), None) => return Ok(None),
+                    (Some(Arg::Point(a)), Some(Arg::Point(b))) => {
+                        let flat = |p: &[f64; 3]| {
+                            let v = sub(*p, start);
+                            let k = dot(v, axis);
+                            [v[0] - k * axis[0], v[1] - k * axis[1], v[2] - k * axis[2]]
+                        };
+                        let (u, w) = (flat(a), flat(b));
+                        if dot(u, u) <= 1e-24 || dot(w, w) <= 1e-24 {
+                            return Err("a reference point lies on the rotation axis".into());
+                        }
+                        dot(cross(u, w), axis).datan2(dot(u, w))
+                    }
+                    _ => unreachable!("Rotate3D's angle is a number or two points"),
+                };
+                (affine(rotation(axis, angle), start), vec![start, end])
+            }
             _ => unreachable!("not a transform command"),
         };
         if !matrix.iter().flatten().all(|v| v.is_finite()) {
             return Err("the transform is not finite".into()); // OURS
         }
         Ok(Some((matrix, defining)))
+    }
+
+    /// Scale1D after a typed factor: the added step is "Scale direction", not a reference.
+    fn scale1d_direction(&self) -> bool {
+        self.command == Some(CommandId::Scale1D)
+            && self.awaiting_second
+            && matches!(self.protocol.args.get(2), Some(Arg::Number(_)))
+    }
+
+    /// Scale1D's `XAxis`/`YAxis`/`ZAxis` and Rotate3D's `SurfaceNormal`, `UseLastAxis` and
+    /// `SubCrv`. `Ok(None)`: not one of these; the ordinary protocol answers.
+    fn transform_family_mode(
+        &mut self,
+        input: Input,
+        ctx: &Context,
+    ) -> Result<Option<Step>, Error> {
+        let Input::Text(t) = input else {
+            return Ok(None);
+        };
+        let Some(mode) = self.protocol.peek_mode(t, ctx) else {
+            return Ok(None);
+        };
+        let say = |m: String| {
+            Ok(Some(Step {
+                message: Some(m),
+                next: Next::Continue,
+                clear_selection: false,
+            }))
+        };
+        match (self.command, mode) {
+            (Some(CommandId::Scale1D), "XAxis" | "YAxis" | "ZAxis") => {
+                if !self.scale1d_direction() {
+                    // OURS: Python offers the axes only at "Scale direction"; elsewhere the
+                    // word is not an option there, so say where it belongs.
+                    return say(format!("Scale1D: {mode} answers the scale direction prompt"));
+                }
+                // MEASURED (research_all_13 note 132): XAxis finishes the command, scaling
+                // along X. DERIVED: the active CPlane's axes (`Scale1DCmd.on_mode`).
+                let axis = match mode {
+                    "XAxis" => ctx.cplane.x,
+                    "YAxis" => ctx.cplane.y,
+                    _ => ctx.cplane.z,
+                };
+                let Some(Arg::Point(o)) = self.protocol.args.get(1) else {
+                    unreachable!("Scale1D's base step is a point")
+                };
+                self.second = Some(Arg::Point([o[0] + axis[0], o[1] + axis[1], o[2] + axis[2]]));
+                self.awaiting_second = false;
+                Ok(Some(Step {
+                    message: None,
+                    next: Next::Execute,
+                    clear_selection: false,
+                }))
+            }
+            // MEASURED `Rotate3DCmd.on_mode`: SurfaceNormal picks a surface and a point on it;
+            // the host resolves the exact surface normal, so it owns that branch.
+            (Some(CommandId::Rotate3D), "SurfaceNormal") => {
+                if self.protocol.args.is_empty() {
+                    return say("Rotate3D: select the objects before SurfaceNormal".into());
+                }
+                if self.protocol.step_index != 1 || self.awaiting_second {
+                    return say("Rotate3D: SurfaceNormal answers the rotation axis prompt".into());
+                }
+                Err(Error::Unsupported)
+            }
+            // MEASURED `_AngleCmd.on_mode`: the host feeds both axis points when it has a
+            // previous axis (or hands the command to its compatibility path).
+            (Some(CommandId::Rotate3D), "UseLastAxis") => say(
+                if self.protocol.step_index != 1 || self.awaiting_second {
+                    "Rotate3D: UseLastAxis answers the rotation axis prompt"
+                } else {
+                    "Rotate3D: there is no previous rotation axis yet"
+                }
+                .into(),
+            ),
+            // MEASURED `Rotate3DCmd.subcrv_refusal`.
+            (Some(CommandId::Rotate3D), "SubCrv") => say(
+                "Rotate3D: SubCrv is not implemented yet (Rotate3D transforms document objects rather than an ephemeral sub-curve)".into(),
+            ),
+            _ => Ok(None),
+        }
     }
 
     /// MEASURED `_TransformCmd`: the added "Second reference point" step. Rotate's is a
@@ -2660,8 +3178,19 @@ impl Session {
                 return step;
             }
         }
-        let first = match self.protocol.args.get(2) {
+        let index = if self.command == Some(CommandId::Rotate3D) {
+            3
+        } else {
+            2
+        };
+        let direction = self.scale1d_direction();
+        let first = match self.protocol.args.get(index) {
             Some(Arg::Point(p)) => *p,
+            // Scale1D's "Scale direction" step reads relative input from the base point.
+            Some(Arg::Number(_)) if direction => match self.protocol.args.get(1) {
+                Some(Arg::Point(p)) => *p,
+                _ => unreachable!("Scale1D's base step is a point"),
+            },
             _ => unreachable!("a second reference follows a first reference point"),
         };
         let typed = match input {
@@ -2677,7 +3206,7 @@ impl Session {
                     clear_selection: false,
                 }
             }
-            _ if self.command == Some(CommandId::Scale) => {
+            _ if self.command.is_some_and(CommandId::is_scale_family) && !direction => {
                 match text::parse_number(typed, ctx.model_unit) {
                     Ok(n) => Ok(Arg::Number(n)),
                     Err(_) => text::parse_point(typed, &ctx.cplane, Some(first), ctx.model_unit)
@@ -3494,6 +4023,25 @@ impl Session {
         if self.command == Some(CommandId::Split) {
             return Ok(self.split.snapshot(&self.protocol));
         }
+        if self.command == Some(CommandId::Trim) {
+            return Ok(self.trim.snapshot(&self.protocol));
+        }
+        if self.command == Some(CommandId::Offset) {
+            // Offset shares the record: role = pending option + 1, flags, Distance, the curve.
+            let (role, flags, value, names) = self.offset.snapshot(&self.protocol);
+            return Ok(divide::DivideSnapshot {
+                step_index: self.protocol.step_index,
+                step_count: self.protocol.active_steps().len(),
+                role,
+                flags,
+                curve_count: 0,
+                value,
+                names,
+            });
+        }
+        if matches!(self.command, Some(CommandId::Fillet | CommandId::Chamfer)) {
+            return Ok(self.corner.snapshot(&self.protocol));
+        }
         if self.command != Some(CommandId::Divide) {
             return Err(Error::Unsupported);
         }
@@ -3543,6 +4091,17 @@ impl Session {
         (next, reply)
     }
 
+    /// Read-only `CrvDeviation` session state for prompt mirror, curve feed, and markers.
+    pub fn crv_deviation_state(&self) -> Result<crv_deviation::CrvDeviationSnapshot, Error> {
+        if self.state == State::Finished {
+            return Err(Error::Closed);
+        }
+        if self.command != Some(CommandId::CrvDeviation) {
+            return Err(Error::Unsupported);
+        }
+        Ok(self.crv_deviation.snapshot(&self.protocol))
+    }
+
     /// Read-only `ArrayPolar` session state for the host's prompt mirror and preview (#705).
     pub fn array_polar_state(&self) -> Result<array_polar::ArrayPolarSnapshot, Error> {
         if self.state == State::Finished {
@@ -3568,6 +4127,9 @@ impl Session {
     pub fn sticky_option_names(&self) -> &'static [&'static str] {
         match self.command {
             Some(CommandId::Extend) => &["Type", "Join"],
+            // MEASURED (R5 Fillet item 5, R5 Chamfer): the radius and distances carry over.
+            Some(CommandId::Fillet) => &["Radius"],
+            Some(CommandId::Chamfer) => &["Distances"],
             _ => &[],
         }
     }
@@ -3613,6 +4175,172 @@ impl Session {
 
     pub fn remembered_extrude_distance(&self) -> Option<f64> {
         self.extrude.remembered()
+    }
+
+    /// The `MarkCurvature` option to remember once a `Curvature` session completes (#978).
+    pub fn remembered_mark_curvature(&self) -> Option<bool> {
+        (self.command == Some(CommandId::Curvature)
+            && self.state == State::Finished
+            && self.curvature.completed)
+            .then_some(self.curvature.mark_curvature)
+    }
+
+    /// Attach an exact curve or surface target to a `Curvature` session (#978).
+    pub fn set_curvature_target(&self, target: curvature::CurvatureTarget) -> Result<Self, Error> {
+        if self.state == State::Finished {
+            return Err(Error::Closed);
+        }
+        if let State::Awaiting(_) = self.state {
+            return Err(Error::Busy);
+        }
+        if self.command != Some(CommandId::Curvature) {
+            return Err(Error::Unsupported);
+        }
+        let mut next = self.clone();
+        next.curvature.target = Some(target);
+        Ok(next)
+    }
+
+    /// Read-only `Curvature` session state (#978).
+    pub fn curvature_state(&self) -> Result<&curvature::CurvatureState, Error> {
+        if self.command != Some(CommandId::Curvature) {
+            return Err(Error::Unsupported);
+        }
+        Ok(&self.curvature)
+    }
+
+    fn feed_curvature(
+        mut self,
+        request: u64,
+        input: Input,
+        ctx: &Context,
+    ) -> Result<(Self, Reply), Error> {
+        if input == Input::Cancel {
+            return Ok(self.after(request, Step::finish(Some("Curvature cancelled".into()))));
+        }
+        if let Input::CurvePoint(..) = input {
+            return Err(Error::Malformed);
+        }
+
+        // Handle live cursor movement at the pick step before option/text parsing.
+        if self.protocol.step_index == 1 {
+            if let Input::TextWithCursor(t, cursor) = input {
+                let _ = self.curvature.update_cursor(cursor);
+                if crate::protocol::strip(t).is_empty() && !self.protocol.has_pending_option() {
+                    return Ok(self.after(request, Step::stay(None)));
+                }
+            }
+        }
+
+        let plain_input = match input {
+            Input::TextWithCursor(t, _) => Input::Text(t),
+            other => other,
+        };
+
+        let blank = matches!(plain_input, Input::Enter)
+            || matches!(plain_input, Input::Text(t) if crate::protocol::strip(t).is_empty());
+
+        if blank && !self.protocol.has_pending_option() {
+            if self.protocol.step_index == 0 {
+                if ctx.selection.is_empty() {
+                    return Ok(
+                        self.after(request, Step::finish(Some("Curvature cancelled".into())))
+                    );
+                }
+            } else if self.protocol.step_index == 1 {
+                if self.curvature.reported_count > 0 {
+                    self.curvature.completed = true;
+                    self.state = State::Finished;
+                    let reply = self.reply(request, Transition::Done, None, false);
+                    return Ok((self, reply));
+                }
+                return Ok(self.after(request, Step::finish(Some("Curvature cancelled".into()))));
+            }
+        }
+
+        let (step, event) = match plain_input {
+            Input::Enter => self.protocol.feed_text_with_option_event("", ctx),
+            Input::Text(t) => self.protocol.feed_text_with_option_event(t, ctx),
+            Input::Point(p) => (self.protocol.feed_point(p).ok_or(Error::Unsupported)?, None),
+            Input::Cancel | Input::TextWithCursor(..) | Input::CurvePoint(..) => {
+                unreachable!("handled above")
+            }
+        };
+
+        if let Some(OptionEvent::Set(name, Value::Bool(b))) = event {
+            if name == "MarkCurvature" {
+                self.curvature.mark_curvature = b;
+            }
+        }
+
+        if self.protocol.step_index == 1 && self.curvature.selected_name.is_none() {
+            if let Some(Arg::Text(name)) = self.protocol.args.first() {
+                self.curvature.selected_name = Some(name.clone());
+            }
+        }
+
+        if step.next == Next::Execute {
+            let pick = match self.protocol.args.last() {
+                Some(Arg::Point(p)) => *p,
+                _ => return Err(Error::Malformed),
+            };
+            self.protocol.retract();
+
+            let (point, circles, report) = if let Some(target) = &self.curvature.target {
+                match target.evaluate_nearest(pick) {
+                    Ok(sample) => {
+                        let report = sample.report();
+                        let plan = curvature::MarkCurvaturePlan::from_sample(&sample);
+                        self.curvature.reported_count += 1;
+                        self.curvature.last_pick = Some(sample);
+                        self.curvature.last_report = Some(report.clone());
+                        self.curvature.mark_plan = Some(plan.clone());
+                        (plan.point, plan.circles, report)
+                    }
+                    Err(err) => {
+                        return Ok(self.after(
+                            request,
+                            Step::stay(Some(format!("Curvature: evaluation failed ({err:?})"))),
+                        ));
+                    }
+                }
+            } else {
+                let report = format!(
+                    "Point = ({}, {}, {})",
+                    text::format_g(pick[0]),
+                    text::format_g(pick[1]),
+                    text::format_g(pick[2])
+                );
+                self.curvature.reported_count += 1;
+                self.curvature.last_report = Some(report.clone());
+                self.curvature.mark_plan = Some(curvature::MarkCurvaturePlan {
+                    point: pick,
+                    circles: Vec::new(),
+                });
+                (pick, Vec::new(), report)
+            };
+
+            if self.curvature.mark_curvature {
+                let effect = Effect {
+                    id: self.last_effect + 1,
+                    request,
+                    base_revision: self.revision,
+                    payload: Payload::MarkCurvature {
+                        point,
+                        circles,
+                        report,
+                    },
+                };
+                self.last_effect = effect.id;
+                self.claimed = false;
+                self.state = State::Awaiting(effect);
+                let reply = self.reply(request, Transition::Effect, None, step.clear_selection);
+                return Ok((self, reply));
+            }
+            return Ok(self.after(request, Step::stay(Some(report))));
+        }
+
+        Ok(self.after(request, step))
     }
 
     /// Live `ExtrudeCrv` state for the host's preview and pick constraint (#229).
@@ -4467,8 +5195,8 @@ impl Session {
             }
             _ => {}
         }
-        // OURS: only Box, Rectangle/Plane (the side of a typed length or width), ExtrudeCrv and
-        // Extend (the pick point of an object answer) read the live cursor; every other family
+        // OURS: only Box, Rectangle/Plane (the side of a typed length or width), ExtrudeCrv,
+        // Extend (the pick point of an object answer) Fillet and Curvature read the live cursor; every other family
         // sees the typed line.
         let input = match input {
             Input::TextWithCursor(t, _)
@@ -4480,6 +5208,8 @@ impl Session {
                             | CommandId::Plane
                             | CommandId::ExtrudeCrv
                             | CommandId::Extend
+                            | CommandId::Curvature
+                            | CommandId::Fillet
                     )
                 ) =>
             {
@@ -4495,6 +5225,9 @@ impl Session {
             cplane: ctx.cplane,
             ..self.clone()
         };
+        if self.command == Some(CommandId::Curvature) {
+            return next.feed_curvature(request, input, ctx);
+        }
         if self.command == Some(CommandId::ExtrudeCrv) {
             let step = next.extrude.feed(&mut next.protocol, input, ctx)?;
             return Ok(next.after(request, step));
@@ -4519,8 +5252,25 @@ impl Session {
             let step = next.split.feed(&mut next.protocol, input, ctx)?;
             return Ok(next.after(request, step));
         }
+        if matches!(self.command, Some(CommandId::Fillet | CommandId::Chamfer)) {
+            let step = next.corner.feed(&mut next.protocol, input, ctx)?;
+            return Ok(next.after(request, step));
+        }
+        if self.command == Some(CommandId::Trim) {
+            let step = next.trim.feed(&mut next.protocol, input, ctx)?;
+            let (next, mut reply) = next.after(request, step);
+            if next.trim.done() {
+                // Enter after at least one trim: an acknowledged finish, not a cancel.
+                reply.transition = Transition::Done;
+            }
+            return Ok((next, reply));
+        }
         if self.command == Some(CommandId::ArrayLinear) {
             let step = next.array_linear.feed(&mut next.protocol, input, ctx)?;
+            return Ok(next.after(request, step));
+        }
+        if self.command == Some(CommandId::CrvDeviation) {
+            let step = next.crv_deviation.feed(&mut next.protocol, input, ctx)?;
             return Ok(next.after(request, step));
         }
         if self.command == Some(CommandId::ArrayPolar) {
@@ -4529,6 +5279,10 @@ impl Session {
         }
         if self.command == Some(CommandId::Array) {
             let step = next.array.feed(&mut next.protocol, input, ctx)?;
+            return Ok(next.after(request, step));
+        }
+        if self.command == Some(CommandId::Offset) {
+            let step = next.offset.feed(&mut next.protocol, input, ctx)?;
             return Ok(next.after(request, step));
         }
         if self.command == Some(CommandId::Revolve) {
@@ -4626,6 +5380,9 @@ impl Session {
                 }
             }
         }
+        if let Some(step) = next.transform_family_mode(input, ctx)? {
+            return Ok(next.after(request, step));
+        }
         if self.command == Some(CommandId::Rotate) {
             if let Input::Text(t) = input {
                 // MEASURED `_AngleCmd.on_mode`: UseLastCenter answers the centre prompt
@@ -4653,7 +5410,10 @@ impl Session {
         // The host substitutes its sticky Scale factor as text; a fresh native session defaults to 1.
         let blank = matches!(input, Input::Enter)
             || matches!(input, Input::Text(t) if crate::protocol::strip(t).is_empty());
-        if self.command == Some(CommandId::Scale) && self.protocol.step_index == 2 && blank {
+        if self.command.is_some_and(CommandId::is_scale_family)
+            && self.protocol.step_index == 2
+            && blank
+        {
             let step = next.protocol.feed_text("1", ctx);
             return Ok(next.after(request, step));
         }
@@ -5266,6 +6026,12 @@ impl Session {
             Payload::CreateExtend(request) => &request.names,
             Payload::CreateSplit(request) => &request.names,
             Payload::CreateArrayLinear(request) => &request.names,
+            Payload::TrimCurves(request) => &request.names,
+            Payload::CreateOffsetCurve(request) => std::slice::from_ref(&request.name),
+            Payload::JoinCurves(names) => names,
+            Payload::CreateFilletCurves(request) | Payload::CreateChamferCurves(request) => {
+                &request.names
+            }
             _ => &[],
         })
     }
@@ -5387,6 +6153,10 @@ impl Session {
             Payload::CreateExtend(ref request) => request.rows(),
             Payload::CreateSplit(ref request) => request.rows(),
             Payload::CreateArrayLinear(ref request) => request.offsets.clone(),
+            Payload::TrimCurves(ref request) => request.rows(),
+            Payload::CreateOffsetCurve(ref request) => request.rows(),
+            Payload::CreateFilletCurves(ref request)
+            | Payload::CreateChamferCurves(ref request) => request.rows(),
             Payload::CreateRectangle(corners, radius) => {
                 let mut pts = corners.to_vec();
                 if let Some(r) = radius {
@@ -5394,6 +6164,13 @@ impl Session {
                 }
                 pts
             }
+            Payload::MarkCurvature {
+                point, ref circles, ..
+            } => curvature::MarkCurvaturePlan {
+                point,
+                circles: circles.clone(),
+            }
+            .to_effect_points(),
             _ => Vec::new(),
         })
     }
@@ -5416,6 +6193,9 @@ impl Session {
         }
         Ok(match &pending.payload {
             Payload::CreateExtend(request) => request.curves.clone(),
+            Payload::CreateFilletCurves(request) | Payload::CreateChamferCurves(request) => {
+                request.curves.clone()
+            }
             _ => Vec::new(),
         })
     }
@@ -5506,12 +6286,72 @@ impl Session {
         Ok(next)
     }
 
+    /// The live-preview matrix (COLUMNS, as the TRANSFORM_OBJECTS effect) the transform
+    /// family would apply if the WORLD `cursor` answered the current point step: Move and
+    /// Copy at the TO step, Rotate/Scale/Scale2D/Scale1D/Rotate3D/Mirror once every anchor
+    /// is in. MEASURED `_TransformCmd.live_xform` / `_FromToTransformCmd.live_xform`: the
+    /// cursor is appended to the answers so far; anything incomplete or refused (a zero
+    /// factor, a point on the axis) previews nothing. `Ok(None)`: no preview now.
+    pub fn transform_preview(&self, cursor: [f64; 3]) -> Result<Option<[[f64; 3]; 4]>, Error> {
+        if !cursor.iter().all(|v| v.is_finite()) {
+            return Err(Error::Malformed);
+        }
+        if self.state == State::Finished {
+            return Err(Error::Closed);
+        }
+        let command = self.command.ok_or(Error::Unsupported)?;
+        let translation =
+            |d: [f64; 3]| Some([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], d]);
+        if self.state != State::Active {
+            return Ok(None);
+        }
+        let last = self.protocol.steps().len().saturating_sub(1);
+        let at_last = self.protocol.step_index == last && self.protocol.args.len() == last;
+        Ok(match command {
+            CommandId::Move => {
+                if !at_last || last < 2 {
+                    return Ok(None);
+                }
+                let mut probe = self.clone();
+                probe.protocol.args.push(Arg::Point(cursor));
+                probe.move_vector().and_then(translation)
+            }
+            CommandId::Copy => match self.protocol.args.get(1) {
+                Some(Arg::Point(from)) => translation(sub(cursor, *from)),
+                _ => None,
+            },
+            CommandId::Rotate
+            | CommandId::Scale
+            | CommandId::Mirror
+            | CommandId::Scale2D
+            | CommandId::Scale1D
+            | CommandId::Rotate3D => {
+                let mut probe = self.clone();
+                if self.awaiting_second {
+                    probe.second = Some(Arg::Point(cursor));
+                } else if self.protocol.step_index >= 1 && at_last {
+                    probe.protocol.args.push(Arg::Point(cursor));
+                } else {
+                    return Ok(None);
+                }
+                match probe.transform(command) {
+                    Ok(Some((m, _))) => Some(m),
+                    _ => None,
+                }
+            }
+            _ => return Err(Error::Unsupported),
+        })
+    }
+
     /// The world points collected so far in this session (read-only, for host preview).
     pub fn preview_points(&self) -> Result<Vec<[f64; 3]>, Error> {
         if self.state == State::Finished {
             return Err(Error::Closed);
         }
-        Ok(self
+        if self.command == Some(CommandId::Curvature) {
+            return Ok(self.curvature.preview_points());
+        }
+        let mut points: Vec<[f64; 3]> = self
             .protocol
             .args
             .iter()
@@ -5519,7 +6359,16 @@ impl Session {
                 Arg::Point(p) => Some(*p),
                 _ => None,
             })
-            .collect())
+            .collect();
+        // Copy's placed copies are collected TO points too (kept as vectors from FROM).
+        if let (Some(CommandId::Copy), Some(&from)) = (self.command, points.first()) {
+            points.extend(
+                self.copies
+                    .iter()
+                    .map(|v| [from[0] + v[0], from[1] + v[1], from[2] + v[2]]),
+            );
+        }
+        Ok(points)
     }
 
     /// Accept the host's outcome for the pending effect.
@@ -5560,6 +6409,7 @@ impl Session {
                 | EffectKind::CreateLoft
                 | EffectKind::CreateRectangle
                 | EffectKind::CreatePlanarSurface
+                | EffectKind::MarkCurvature
         );
         let (transition, message) = match (&pending.payload, outcome) {
             (
@@ -5664,7 +6514,10 @@ impl Session {
                     (EffectKind::CopyTransformed, Some(CommandId::Mirror)) => {
                         format!("Mirrored {made} copy(ies): {text}")
                     }
-                    (EffectKind::CopyTransformed, Some(CommandId::Scale)) => {
+                    (EffectKind::CopyTransformed, Some(CommandId::Rotate3D)) => {
+                        format!("Rotated {made} copy(ies): {text}")
+                    }
+                    (EffectKind::CopyTransformed, Some(c)) if c.is_scale_family() => {
                         format!("Scaled {made} copy(ies): {text}")
                     }
                     _ => format!("Created {made} copy(ies): {text}"),
@@ -5696,6 +6549,39 @@ impl Session {
                 let message = extend::applied_message(request, text).ok_or(Error::Malformed)?;
                 next.revision = revision;
                 (Transition::Done, message)
+            }
+            (
+                Payload::CreateFilletCurves(request) | Payload::CreateChamferCurves(request),
+                Outcome::Applied { revision, text },
+            ) => {
+                if revision <= pending.base_revision || !valid_text(text) {
+                    return Err(Error::Malformed);
+                }
+                let message = fillet::applied_message(request, text).ok_or(Error::Malformed)?;
+                next.revision = revision;
+                (Transition::Done, message)
+            }
+            (Payload::TrimCurves(request), Outcome::Applied { revision, text }) => {
+                // One pick's trim published: the session continues for the next pick.
+                if revision <= pending.base_revision || !valid_text(text) {
+                    return Err(Error::Malformed);
+                }
+                let message = next
+                    .trim
+                    .applied(&mut next.protocol, request, text)
+                    .ok_or(Error::Malformed)?;
+                next.revision = revision;
+                next.state = State::Active;
+                (Transition::Continue, message)
+            }
+            (Payload::TrimCurves(_), Outcome::Failed { revision, reason }) => {
+                // Nothing changed; the host's refusal is the message and the picks go on.
+                if revision != pending.base_revision || !valid_text(reason) || reason.is_empty() {
+                    return Err(Error::Malformed);
+                }
+                next.trim.failed(&mut next.protocol);
+                next.state = State::Active;
+                (Transition::Continue, reason.to_owned())
             }
             (_, Outcome::Applied { revision, text })
                 if pending.kind() == EffectKind::CreateSplit =>
@@ -5841,7 +6727,8 @@ impl Session {
                     }
                     // MEASURED `_TransformCmd._commit`: "<verb> <n> object(s)".
                     (_, Some(CommandId::Rotate)) => format!("Rotated {changed} object(s)"),
-                    (_, Some(CommandId::Scale)) => format!("Scaled {changed} object(s)"),
+                    (_, Some(CommandId::Rotate3D)) => format!("Rotated {changed} object(s)"),
+                    (_, Some(c)) if c.is_scale_family() => format!("Scaled {changed} object(s)"),
                     (_, Some(CommandId::Mirror)) => format!("Mirrored {changed} object(s)"),
                     _ => mode_message(pending.kind(), changed),
                 };
@@ -5940,10 +6827,29 @@ impl Session {
                         // MEASURED `RectangleCmd.execute`: f"Created {name} (corners R{radius:g})".
                         format!("Created {text} (corners R{})", text::format_g(*radius))
                     }
+                    Payload::MarkCurvature { report, .. } => {
+                        next.curvature.completed = true;
+                        format!("{report} (marked: {text})")
+                    }
                     _ if creates => format!("Created {text}"),
                     _ => text.to_owned(),
                 };
                 (Transition::Done, message)
+            }
+            (Payload::JoinCurves(_), Outcome::Failed { revision, reason }) => {
+                // MEASURED `JoinCmd.execute`: its refusals are complete sentences and every
+                // input is kept (no partial join).
+                if revision != pending.base_revision || !valid_text(reason) || reason.is_empty() {
+                    return Err(Error::Malformed);
+                }
+                (Transition::Failed, reason.to_owned())
+            }
+            (Payload::CreateOffsetCurve(_), Outcome::Failed { revision, reason }) => {
+                // MEASURED `OffsetCmd.execute`: its refusals are complete sentences.
+                if revision != pending.base_revision || !valid_text(reason) || reason.is_empty() {
+                    return Err(Error::Malformed);
+                }
+                (Transition::Failed, reason.to_owned())
             }
             (_, Outcome::Failed { revision, reason }) => {
                 // No partial publication: a failed effect leaves the base revision.
@@ -6399,10 +7305,16 @@ impl StickyStore {
         session.seed_sticky(reply, &remembered)
     }
 
-    /// What to remember of `session` when `reply` completed it (`record`).
+    /// What to remember of `session` after `reply` (`record`): a completed session, or any
+    /// reply of a command whose options stick as soon as they are typed.
     pub fn completed(session: &Session, reply: &Reply) -> Option<StickyUpdate> {
         match (reply.transition, session.command()) {
             (Transition::Done, Some(command)) => Some((command, session.sticky_values())),
+            // MEASURED `FilletCmd` / `ChamferCmd`: a typed radius or distances is remembered as
+            // soon as it is typed, even when the command is then cancelled.
+            (_, Some(command @ (CommandId::Fillet | CommandId::Chamfer))) => {
+                Some((command, session.sticky_values()))
+            }
             _ => None,
         }
     }

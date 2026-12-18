@@ -526,7 +526,7 @@ impl HostUi {
         // Frame rect (y down) -> list rect (y up).
         let flip = |r: [f64; 4]| [r[0], h - r[3], r[2], h - r[1]];
 
-        // Viewport titles (Rhino labels each viewport at its top-left) and the active
+        // Viewport titles (the reference application labels each viewport at its top-left) and the active
         // viewport's outline when several are shown.
         for (i, (r, name)) in self.marks.views.iter().enumerate() {
             let active = self.marks.active_view == Some(i);

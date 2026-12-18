@@ -18,7 +18,8 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 /// Values the launcher exports only when non-empty; an empty one keeps the inherited value.
-const EXPORT_WHEN_SET: [&str; 6] = [
+const EXPORT_WHEN_SET: [&str; 7] = [
+    "NARWHAL_UI_CORE_LIBRARY",
     "NARWHAL_PURE_CORE",
     "NARWHAL_SELECTION_CORE",
     "NARWHAL_CDR_CORE",

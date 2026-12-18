@@ -71,6 +71,7 @@ def tap(point):
     mouse('LEFTMOUSE','RELEASE',point);yield .2
 
 def run():
+    from spike.gate_capture import screenshot as gate_screenshot
     deadline=time.monotonic()+45
     while not (os.environ.get('NARWHAL3D_UI_READY')=='1' and not ui._viewports_in_progress and ui.is_input_active()):
         if time.monotonic()>deadline: raise RuntimeError('Bootstrap timeout')
@@ -90,7 +91,7 @@ def run():
     # Editor state is fixture setup; submission itself is a real button event.
     panel.open_form('capture');panel._form['field'].insert('Reusable Curve')
     ui._tag_redraw_bands();yield .3
-    bpy.ops.screen.screenshot(filepath=str(OUT/'add-asset-editor.png'))
+    gate_screenshot(bpy, filepath=str(OUT/'add-asset-editor.png'))
     yield from tap(center(panel._hits['category_add']))
     check(panel._form['mode']=='create_category','New category opens its editor from the add-asset form')
     panel._form['field'].insert('Workshop')
@@ -141,12 +142,12 @@ def run():
     try:
         panel._image = lambda *_args: None
         ui._tag_redraw_bands();yield .2
-        bpy.ops.screen.screenshot(filepath=str(OUT/'without-thumbnail.png'))
+        gate_screenshot(bpy, filepath=str(OUT/'without-thumbnail.png'))
     finally:
         panel._image = original_image
         ui._tag_redraw_bands()
     yield .2
-    bpy.ops.screen.screenshot(filepath=str(shot))
+    gate_screenshot(bpy, filepath=str(shot))
     image = bpy.data.images.load(str(shot), check_existing=False)
     try:
         width, height = image.size
@@ -202,14 +203,14 @@ def run():
     check(panel._hover is not None and 0<panel._hover_states.get(asset['id'],0)<9,
           f'real hover has intermediate animation frames instead of switching instantly: hover={bool(panel._hover)}, frames={panel._hover_states}')
     check(not panel._tooltip_ready and panel._tooltip_box is None,'name tooltip is delayed, not flashed immediately')
-    bpy.ops.screen.screenshot(filepath=str(OUT/'hover-transition.png'))
+    gate_screenshot(bpy, filepath=str(OUT/'hover-transition.png'))
     deadline = time.monotonic()+2
     while panel._hover_states.get(asset['id'])!=9 and time.monotonic()<deadline: yield .02
     check(panel._hover_states.get(asset['id'])==9,'hover lift and fade reach their finished state')
     deadline = time.monotonic()+2
     while panel._tooltip_box is None and time.monotonic()<deadline: yield .02
     check(panel._tooltip_ready and panel._tooltip_box is not None,'settled hover visibly shows the full-name/category tooltip')
-    bpy.ops.screen.screenshot(filepath=str(OUT/'hover.png'))
+    gate_screenshot(bpy, filepath=str(OUT/'hover.png'))
     hovered_image = bpy.data.images.load(str(OUT/'hover.png'),check_existing=False)
     try:
         x = round(bounds[2]+2*ui._ui_scale())
@@ -273,7 +274,7 @@ def run():
     yield from tap(center(ui._right_tab_boxes[names.index('AI Assistant')]))
     check(ui.right_tab_index()==names.index('AI Assistant'),'Library does not trap rail events')
     yield from tap(center(ui._right_tab_boxes[names.index('Library')]))
-    bpy.ops.screen.screenshot(filepath=str(OUT/'library.png'))
+    gate_screenshot(bpy, filepath=str(OUT/'library.png'))
     check(not panel._busy,'no pending Library operation')
     # Open the real tile menu and removal editor, not a synthetic action call.
     tile_point = center(panel._tiles[0][1])
@@ -285,7 +286,7 @@ def run():
     yield .2
     check(panel._form and panel._form['mode']=='remove_asset','real menu opens removal confirmation editor')
     check('search' not in panel._hits and 'category' not in panel._hits,'removal editor has no irrelevant editable name/category controls')
-    bpy.ops.screen.screenshot(filepath=str(OUT/'remove-confirmation.png'))
+    gate_screenshot(bpy, filepath=str(OUT/'remove-confirmation.png'))
     image = bpy.data.images.load(str(OUT/'remove-confirmation.png'),check_existing=False)
     try:
         bounds = panel._hits['submit']

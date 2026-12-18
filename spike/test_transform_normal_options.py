@@ -20,6 +20,10 @@ import sys
 import types
 import unittest
 from unittest.mock import patch
+import os as _os_transforms  # noqa: E402
+# The transform family is native by default; this suite drives the Python protocol (the
+# NARWHAL_PYTHON_TRANSFORMS=1 revert path) because its fake contexts have no Undo/document.
+_os_transforms.environ.setdefault("NARWHAL_PYTHON_TRANSFORMS", "1")
 
 ROOT = Path(__file__).resolve().parents[1]
 if "narwhal3d" not in sys.modules:
@@ -603,11 +607,18 @@ class TransformNormalCommandWiringTests(unittest.TestCase):
                     raise self.native_cmd_err()
                 return self.first
 
+            def preview_points(self):
+                return []
+
             def close(self):
                 closed.append(True)
 
         _FakeNativeSession.native_cmd_err = self.native_cmd.Unsupported
         self.nda.configured = lambda: True
+        # This case drives the native dispatch (the default), not the revert path.
+        saved_switch = _os_transforms.environ.pop("NARWHAL_PYTHON_TRANSFORMS", None)
+        self.addCleanup(lambda: saved_switch is not None
+                        and _os_transforms.environ.__setitem__("NARWHAL_PYTHON_TRANSFORMS", saved_switch))
         self.native_cmd.Session = _FakeNativeSession
 
         cmd_n = self.commands.MoveCmd()
@@ -639,6 +650,9 @@ class TransformNormalCommandWiringTests(unittest.TestCase):
                         message=None,
                     )
                 return self.first
+
+            def preview_points(self):
+                return []
 
             def close(self):
                 closed_post.append(True)

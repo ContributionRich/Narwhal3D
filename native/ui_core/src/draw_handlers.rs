@@ -59,7 +59,6 @@ pub const DRAW_HANDLER_GROUPS: &[&str] = &[
 /// Every draw handler, in registration order.
 pub const DRAW_HANDLERS: &[DrawHandlerSpec] = &[
     // command bar, left and right dock bands share the INFO space type
-    h("cmdbar", INFO, "draw_command_bar", PIXEL, false),
     h("cmdbar", INFO, "draw_left_band", PIXEL, false),
     h("cmdbar", INFO, "draw_right_band", PIXEL, false),
     // pane labels, tab strip, then the completion list on top of both
@@ -147,7 +146,6 @@ mod tests {
         assert_eq!(
             rows,
             vec![
-                ("cmdbar", INFO, "draw_command_bar", PIXEL, false),
                 ("cmdbar", INFO, "draw_left_band", PIXEL, false),
                 ("cmdbar", INFO, "draw_right_band", PIXEL, false),
                 ("view_label", V3D, "draw_viewport_label", PIXEL, false),
@@ -231,7 +229,7 @@ mod tests {
         let rows = v.as_array().unwrap();
         assert_eq!(rows.len(), DRAW_HANDLERS.len());
         assert_eq!(
-            rows[6],
+            rows[5],
             serde_json::json!([
                 "view_label",
                 "SpaceView3D",

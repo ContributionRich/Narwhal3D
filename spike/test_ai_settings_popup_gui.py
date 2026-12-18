@@ -250,9 +250,10 @@ def snapshot():
 
 
 def capture(name):
+    from spike.gate_capture import screenshot as gate_screenshot
     import numpy as np
     path = OUT/(name+'.png')
-    check(bpy.ops.screen.screenshot(filepath=str(path)) == {'FINISHED'}, name+': screenshot')
+    check(gate_screenshot(bpy, filepath=str(path)) == {'FINISHED'}, name+': screenshot')
     image = bpy.data.images.load(str(path), check_existing=False)
     try:
         image.colorspace_settings.name = 'Non-Color'

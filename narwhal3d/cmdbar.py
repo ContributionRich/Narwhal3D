@@ -3,7 +3,7 @@
 Why this module exists
 ----------------------
 Draw handlers never fire under ``blender -b``, so anything computed inside
-``draw_command_bar`` is invisible to the headless suites. That is how the
+the command bar's draw is invisible to the headless suites. That is how the
 prompt-off-screen bug survived: the layout arithmetic lived in the draw handler,
 where no test could reach it.
 
@@ -21,7 +21,7 @@ import importlib.util
 from pathlib import Path
 import sys
 
-# Defaults mirrored by ui.draw_command_bar. Kept here so the tests assert on the
+# Defaults mirrored by ui_core's command-bar painter. Kept here so the tests assert on the
 # same numbers the renderer uses.
 LINE_H = 16
 PAD_X = 8

@@ -63,9 +63,16 @@ CARGO_TARGET_DIR="$TARGET" nice -n 19 cargo build --offline --release --quiet -j
     --manifest-path "$CRATE/Cargo.toml" > "$OUT/cargo.log" 2>&1 || { cat "$OUT/cargo.log" >&2; exit 1; }
 POLICY="$TARGET/release/libnarwhal_document_mirror.a"
 LIBRARY="$OUT/_narwhal_document_mirror.so"
+# The bound: a 1 GiB/no-swap systemd scope where a user manager exists, else an
+# address-space rlimit (containers and sessions without one).
+if systemd-run --user --scope --quiet -p MemoryMax=1024M -p MemorySwapMax=0 true >/dev/null 2>&1; then
+  BOUND=(systemd-run --user --scope --quiet -p MemoryMax=1024M -p MemorySwapMax=0)
+else
+  BOUND=(bash -c 'ulimit -v 2097152; exec "$@"' bound)
+fi
 # One bounded compiler job under a private lock, 1 GiB/no-swap scope and a timeout.
 flock -w 300 "$MWORK/compile.lock" \
-    systemd-run --user --scope --quiet -p MemoryMax=1024M -p MemorySwapMax=0 \
+    "${BOUND[@]}" \
     timeout --kill-after=5s 300s nice -n 19 \
     g++ -std=c++17 -O2 -fPIC -shared -fvisibility=hidden -Wall -Wextra -Wno-unused-parameter \
         -Wl,--exclude-libs,ALL \

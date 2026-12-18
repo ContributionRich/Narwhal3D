@@ -1,0 +1,19 @@
+[package]
+name = "narwhal-detmath"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+publish = false
+description = "Platform-independent, correctly rounded transcendental math for Narwhal 3D's native crates"
+
+[dependencies]
+# Pure Rust port of musl libm (MIT): fma and exact special cases; see src/lib.rs.
+libm = "=0.2.16"
+
+[lib]
+name = "narwhal_detmath"
+
+[profile.release]
+codegen-units = 1
+lto = "thin"
+panic = "abort"

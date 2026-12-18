@@ -15,6 +15,8 @@ pub mod controller;
 pub mod controller_abi;
 pub mod create_control_curve_v1;
 pub mod create_interpolated_curve_v1;
+pub mod crv_deviation;
+pub mod curvature;
 pub mod curve_endpoint_markers_v1;
 pub mod curve_input;
 pub mod curve_output;
@@ -26,9 +28,12 @@ pub mod extend;
 pub mod extract_control_polygon_v1;
 pub mod extract_curve_controls_v1;
 pub mod extrude;
+pub mod fillet;
 pub mod handle_curve_session_v1;
+pub mod join;
 pub mod layer_commands;
 pub mod match_curve_direction_v1;
+pub mod offset;
 pub mod other_commands;
 pub mod pipe;
 pub mod polygon;
@@ -39,6 +44,7 @@ pub mod revolve;
 pub mod selection;
 pub mod split;
 pub mod text;
+pub mod trim;
 
 pub use catalog_abi::*;
 pub use controller_abi::*;
@@ -76,6 +82,11 @@ pub const INPUT_NURBS_CURVE: u32 = 9;
 pub const LOFT_CLOSED: u32 = 1;
 pub const LOFT_POINT: u32 = 2;
 pub const LOFT_START: u32 = 4;
+pub const CURVATURE_TARGET_CURVE: u32 = 1;
+pub const CURVATURE_TARGET_SURFACE: u32 = 2;
+pub const CURVATURE_FLAG_RATIONAL: u32 = 1;
+pub const CURVATURE_FLAG_CLOSED_U: u32 = 2;
+pub const CURVATURE_FLAG_CLOSED_V: u32 = 4;
 
 pub const OUTCOME_APPLIED: u32 = 1;
 pub const OUTCOME_FAILED: u32 = 2;
@@ -414,6 +425,53 @@ pub struct DivideStateRecord {
     pub names_len: usize,
 }
 
+/// `NcCrvDeviationInterval` in include/command_core.h.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct CrvDeviationIntervalRecord {
+    pub u_start: f64,
+    pub u_end: f64,
+    pub min_distance: f64,
+    pub max_distance: f64,
+    pub start_a: [f64; 3],
+    pub start_b: [f64; 3],
+    pub end_a: [f64; 3],
+    pub end_b: [f64; 3],
+    pub min_a: [f64; 3],
+    pub min_b: [f64; 3],
+    pub max_a: [f64; 3],
+    pub max_b: [f64; 3],
+    pub min_u: f64,
+    pub min_v: f64,
+    pub max_u: f64,
+    pub max_v: f64,
+}
+
+/// `NcCrvDeviationState` in include/command_core.h.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct CrvDeviationStateRecord {
+    pub version: u32,
+    pub size: u32,
+    pub step_index: u32,
+    pub step_count: u32,
+    /// `NC_CRV_DEVIATION_ROLE_*`.
+    pub role: u32,
+    /// `NC_CRV_DEVIATION_*`.
+    pub flags: u32,
+    pub name_count: u32,
+    pub curve_count: u32,
+    pub interval_count: u32,
+    pub reserved: u32,
+    pub min_distance: f64,
+    pub max_distance: f64,
+    pub names: *mut u8,
+    pub names_capacity: usize,
+    pub names_len: usize,
+    pub intervals: *mut CrvDeviationIntervalRecord,
+    pub intervals_capacity: usize,
+}
+
 /// `NcRevolveState` in include/command_core.h (#52).
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
@@ -516,6 +574,24 @@ pub struct BevelStateRecord {
 }
 
 #[repr(C)]
+#[derive(Clone, Copy)]
+pub struct CurvatureTargetRecord {
+    pub version: u32,
+    pub size: u32,
+    pub target_kind: u32,
+    pub flags: u32,
+    pub order_u: u32,
+    pub order_v: u32,
+    pub reserved: u32,
+    pub knots_u: *const f64,
+    pub knots_u_len: usize,
+    pub knots_v: *const f64,
+    pub knots_v_len: usize,
+    pub cvs: *const f64,
+    pub cvs_len: usize,
+}
+
+#[repr(C)]
 pub struct ReplyRecord {
     pub version: u32,
     pub size: u32,
@@ -552,6 +628,8 @@ struct Registry {
     sticky: engine::StickyStore,
     /// `ArrayLinear` `(Number, Preview)` of the last CREATED array (sticky on completion only).
     array_linear: (u32, bool),
+    /// The last completed `Curvature` session's `MarkCurvature` option (#978).
+    mark_curvature: bool,
 }
 
 static REGISTRY: Mutex<Registry> = Mutex::new(Registry {
@@ -561,6 +639,7 @@ static REGISTRY: Mutex<Registry> = Mutex::new(Registry {
     array_counts: array::DEFAULT_COUNTS,
     sticky: engine::StickyStore::new(),
     array_linear: (array_linear::DEFAULT_COUNT, array_linear::DEFAULT_PREVIEW),
+    mark_curvature: false,
 });
 
 fn code(error: Error) -> i32 {
@@ -592,6 +671,25 @@ fn header_ok(version: u32, size: u32, expected: usize) -> Result<(), i32> {
         return Err(VERSION_MISMATCH);
     }
     Ok(())
+}
+
+/// # Safety
+/// `ptr` must be valid and properly aligned for `len` `f64` elements when `len > 0`.
+unsafe fn borrow_doubles<'a>(ptr: *const f64, len: usize) -> Result<&'a [f64], i32> {
+    if len == 0
+        || len > MAX_SELECTION
+        || ptr.is_null()
+        || !(ptr as usize).is_multiple_of(std::mem::align_of::<f64>())
+    {
+        return Err(MALFORMED);
+    }
+    let bytes = len
+        .checked_mul(std::mem::size_of::<f64>())
+        .ok_or(MALFORMED)?;
+    if (ptr as usize).checked_add(bytes).is_none() {
+        return Err(MALFORMED);
+    }
+    Ok(std::slice::from_raw_parts(ptr, len))
 }
 
 /// # Safety
@@ -776,6 +874,7 @@ fn deliver(out: &mut ReplyRecord, reply: &Reply) -> Result<(), i32> {
                 engine::Payload::CreatePlanarSurface(corners) => corners[0],
                 engine::Payload::CreatePipe(request) => request.rows()[1],
                 engine::Payload::CreateRevolve(request) => request.axis[0],
+                engine::Payload::MarkCurvature { point, .. } => *point,
                 _ => [0.0; 3],
             };
         }
@@ -826,6 +925,7 @@ impl Registry {
         let distance = next.remembered_extrude_distance();
         let counts = next.remembered_array_counts();
         let linear = next.remembered_array_linear();
+        let mark_curvature = next.remembered_mark_curvature();
         entry.session = next;
         self.sticky.record(sticky);
         if let Some(linear) = linear {
@@ -836,6 +936,9 @@ impl Registry {
         }
         if let Some(distance) = distance {
             self.extrude_distance = distance;
+        }
+        if let Some(mark) = mark_curvature {
+            self.mark_curvature = mark;
         }
         OK
     }
@@ -898,11 +1001,12 @@ pub unsafe extern "C" fn nc_session_create(
         } else if command == engine::CommandId::ArrayLinear {
             Session::new_array_linear(config.document_revision, &ctx.view(), registry.array_linear)
         } else {
-            Session::new_with_extrude_distance(
+            Session::new_with_defaults(
                 command,
                 config.document_revision,
                 &ctx.view(),
                 registry.extrude_distance,
+                registry.mark_curvature,
             )
         };
         let (session, reply) = registry.sticky.seed(session, reply);
@@ -1217,13 +1321,19 @@ pub unsafe extern "C" fn nc_session_claim(session: SessionHandle, claim: *mut Cl
             engine::Payload::CreateDivide(request) => request.rows()[0],
             engine::Payload::CreateExtend(request) => request.rows()[0],
             engine::Payload::CreateSplit(request) => request.rows()[0],
+            engine::Payload::TrimCurves(request) => request.rows()[0],
+            engine::Payload::CreateFilletCurves(request)
+            | engine::Payload::CreateChamferCurves(request) => request.rows()[0],
             engine::Payload::CreateArrayLinear(request) => {
                 request.offsets.first().copied().unwrap_or([0.0; 3])
             }
+            engine::Payload::CreateOffsetCurve(request) => request.side,
             engine::Payload::CreateArray(request) => {
                 request.offsets.first().copied().unwrap_or([0.0; 3])
             }
+            engine::Payload::MarkCurvature { point, .. } => *point,
             engine::Payload::DeleteObjects(_)
+            | engine::Payload::JoinCurves(_)
             | engine::Payload::HideObjects(_)
             | engine::Payload::LockObjects(_)
             | engine::Payload::ShowHidden
@@ -1793,6 +1903,166 @@ pub unsafe extern "C" fn nc_session_divide_state(
     })
 }
 
+fn c_span<T>(ptr: *const T, count: usize) -> Option<(usize, usize)> {
+    if count == 0 {
+        return Some((0, 0));
+    }
+    if ptr.is_null() || !(ptr as usize).is_multiple_of(std::mem::align_of::<T>()) {
+        return None;
+    }
+    let bytes = count.checked_mul(std::mem::size_of::<T>())?;
+    if bytes > isize::MAX as usize {
+        return None;
+    }
+    let start = ptr as usize;
+    let end = start.checked_add(bytes)?;
+    Some((start, end))
+}
+
+fn c_spans_overlap(a: (usize, usize), b: (usize, usize)) -> bool {
+    a.0 != a.1 && b.0 != b.1 && a.0 < b.1 && b.0 < a.1
+}
+
+/// Read-only `CrvDeviation` state, computed overlap intervals, and display markers.
+///
+/// # Safety
+/// `out` must point to an aligned `CrvDeviationStateRecord` with initialized input
+/// header/buffer fields (`version`, `size`, `reserved`, `names`, `names_capacity`,
+/// `intervals`, `intervals_capacity`), and any non-empty output buffers must be writable
+/// and disjoint from `out` and each other.
+#[no_mangle]
+pub unsafe extern "C" fn nc_session_crv_deviation_state(
+    session: SessionHandle,
+    out: *mut CrvDeviationStateRecord,
+) -> i32 {
+    const MAX_TOTAL_RECORDS: usize = 65_536;
+    let Some(out_range) = c_span(out, 1) else {
+        return MALFORMED;
+    };
+    // SAFETY: `out` is non-null, aligned, and non-wrapping per check above; read only
+    // documented input fields so caller output fields may remain uninitialized.
+    let (version, size, reserved, names_ptr, names_capacity, intervals_ptr, intervals_capacity) = unsafe {
+        (
+            std::ptr::read(std::ptr::addr_of!((*out).version)),
+            std::ptr::read(std::ptr::addr_of!((*out).size)),
+            std::ptr::read(std::ptr::addr_of!((*out).reserved)),
+            std::ptr::read(std::ptr::addr_of!((*out).names)),
+            std::ptr::read(std::ptr::addr_of!((*out).names_capacity)),
+            std::ptr::read(std::ptr::addr_of!((*out).intervals)),
+            std::ptr::read(std::ptr::addr_of!((*out).intervals_capacity)),
+        )
+    };
+    if let Err(status) = header_ok(
+        version,
+        size,
+        std::mem::size_of::<CrvDeviationStateRecord>(),
+    ) {
+        return status;
+    }
+    if reserved != 0
+        || (names_ptr.is_null() && names_capacity != 0)
+        || (intervals_ptr.is_null() && intervals_capacity != 0)
+        || names_capacity > MAX_TOTAL_RECORDS * 256
+        || intervals_capacity > MAX_TOTAL_RECORDS
+    {
+        return MALFORMED;
+    }
+    let (Some(names_range), Some(intervals_range)) = (
+        c_span(names_ptr, names_capacity),
+        c_span(intervals_ptr, intervals_capacity),
+    ) else {
+        return MALFORMED;
+    };
+    if c_spans_overlap(out_range, names_range)
+        || c_spans_overlap(out_range, intervals_range)
+        || c_spans_overlap(names_range, intervals_range)
+    {
+        return MALFORMED;
+    }
+    guarded(FAILED, |registry| {
+        let Some(entry) = registry.get(session) else {
+            return STALE;
+        };
+        let snap = match entry.session.crv_deviation_state() {
+            Ok(snap) => snap,
+            Err(error) => return code(error),
+        };
+        let bytes = snap.names.join("\0").into_bytes();
+        if snap.intervals.len() > MAX_TOTAL_RECORDS {
+            return LIMIT;
+        }
+        // SAFETY: `out` is non-null, aligned, and disjoint from buffers; write lengths first.
+        unsafe {
+            std::ptr::write(std::ptr::addr_of_mut!((*out).names_len), bytes.len());
+            std::ptr::write(
+                std::ptr::addr_of_mut!((*out).interval_count),
+                snap.intervals.len() as u32,
+            );
+            std::ptr::write(
+                std::ptr::addr_of_mut!((*out).name_count),
+                snap.names.len() as u32,
+            );
+        }
+        if bytes.len() > names_capacity || snap.intervals.len() > intervals_capacity {
+            return CAPACITY;
+        }
+        let rows: Vec<CrvDeviationIntervalRecord> = snap
+            .intervals
+            .iter()
+            .map(|iv| CrvDeviationIntervalRecord {
+                u_start: iv.u_start,
+                u_end: iv.u_end,
+                min_distance: iv.min_distance,
+                max_distance: iv.max_distance,
+                start_a: iv.start_a,
+                start_b: iv.start_b,
+                end_a: iv.end_a,
+                end_b: iv.end_b,
+                min_a: iv.min_a,
+                min_b: iv.min_b,
+                max_a: iv.max_a,
+                max_b: iv.max_b,
+                min_u: iv.min_u,
+                min_v: iv.min_v,
+                max_u: iv.max_u,
+                max_v: iv.max_v,
+            })
+            .collect();
+        // SAFETY: capacities and disjointness checked above; `out` is valid and aligned.
+        unsafe {
+            std::ptr::write(
+                std::ptr::addr_of_mut!((*out).step_index),
+                snap.step_index as u32,
+            );
+            std::ptr::write(
+                std::ptr::addr_of_mut!((*out).step_count),
+                snap.step_count as u32,
+            );
+            std::ptr::write(std::ptr::addr_of_mut!((*out).role), snap.role);
+            std::ptr::write(std::ptr::addr_of_mut!((*out).flags), snap.flags);
+            std::ptr::write(
+                std::ptr::addr_of_mut!((*out).curve_count),
+                snap.curve_count as u32,
+            );
+            std::ptr::write(
+                std::ptr::addr_of_mut!((*out).min_distance),
+                snap.min_distance,
+            );
+            std::ptr::write(
+                std::ptr::addr_of_mut!((*out).max_distance),
+                snap.max_distance,
+            );
+            if !bytes.is_empty() {
+                std::ptr::copy_nonoverlapping(bytes.as_ptr(), names_ptr, bytes.len());
+            }
+            if !rows.is_empty() {
+                std::ptr::copy_nonoverlapping(rows.as_ptr(), intervals_ptr, rows.len());
+            }
+        }
+        OK
+    })
+}
+
 /// Read-only `Revolve` state (#52).
 ///
 /// # Safety
@@ -2021,6 +2291,42 @@ pub extern "C" fn nc_session_set_preview_cursor(
     })
 }
 
+/// The transform family's live-preview matrix (four COLUMNS) for a WORLD cursor;
+/// `*present` is 0 when there is nothing to preview at this step.
+///
+/// # Safety
+/// See `include/command_core.h`.
+#[no_mangle]
+pub unsafe extern "C" fn nc_session_transform_preview(
+    session: SessionHandle,
+    cursor: *const [f64; 3],
+    out: *mut [[f64; 3]; 4],
+    present: *mut u32,
+) -> i32 {
+    let (Some(cursor), Some(out), Some(present)) =
+        (cursor.as_ref().copied(), out.as_mut(), present.as_mut())
+    else {
+        return MALFORMED;
+    };
+    guarded(FAILED, |registry| {
+        let Some(entry) = registry.get(session) else {
+            return STALE;
+        };
+        match entry.session.transform_preview(cursor) {
+            Ok(Some(m)) => {
+                *out = m;
+                *present = 1;
+                OK
+            }
+            Ok(None) => {
+                *present = 0;
+                OK
+            }
+            Err(error) => code(error),
+        }
+    })
+}
+
 /// Read-only world points collected so far in an active session (#322, host preview).
 ///
 /// # Safety
@@ -2166,6 +2472,106 @@ pub unsafe extern "C" fn nc_session_rectangle_state(
         record.step_count = snap.step_count;
         record.steps = snap.steps;
         OK
+    })
+}
+
+/// Attach an exact NURBS curve or surface target to an active `Curvature` session (#978).
+///
+/// # Safety
+/// See `include/command_core.h`.
+#[no_mangle]
+pub unsafe extern "C" fn nc_session_set_curvature_target(
+    session: SessionHandle,
+    target: *const CurvatureTargetRecord,
+) -> i32 {
+    if target.is_null()
+        || !(target as usize).is_multiple_of(std::mem::align_of::<CurvatureTargetRecord>())
+    {
+        return MALFORMED;
+    }
+    let target = unsafe { std::ptr::read(target) };
+    if let Err(status) = header_ok(
+        target.version,
+        target.size,
+        std::mem::size_of::<CurvatureTargetRecord>(),
+    ) {
+        return status;
+    }
+    if target.reserved != 0
+        || (target.flags
+            & !(CURVATURE_FLAG_RATIONAL | CURVATURE_FLAG_CLOSED_U | CURVATURE_FLAG_CLOSED_V))
+            != 0
+    {
+        return MALFORMED;
+    }
+    let total = target
+        .knots_u_len
+        .checked_add(target.knots_v_len)
+        .and_then(|n| n.checked_add(target.cvs_len))
+        .filter(|&n| n <= MAX_SELECTION);
+    if total.is_none() {
+        return MALFORMED;
+    }
+    let rational = (target.flags & CURVATURE_FLAG_RATIONAL) != 0;
+    let closed_u = (target.flags & CURVATURE_FLAG_CLOSED_U) != 0;
+    let closed_v = (target.flags & CURVATURE_FLAG_CLOSED_V) != 0;
+    let built = match target.target_kind {
+        CURVATURE_TARGET_CURVE => {
+            if target.knots_v_len != 0 || !target.knots_v.is_null() {
+                return MALFORMED;
+            }
+            let (Ok(knots), Ok(cvs)) = (
+                borrow_doubles(target.knots_u, target.knots_u_len),
+                borrow_doubles(target.cvs, target.cvs_len),
+            ) else {
+                return MALFORMED;
+            };
+            match curvature::CurvatureTarget::nurbs_curve(
+                target.order_u as usize,
+                knots.to_vec(),
+                cvs.to_vec(),
+                rational,
+                closed_u,
+            ) {
+                Ok(built) => built,
+                Err(_) => return MALFORMED,
+            }
+        }
+        CURVATURE_TARGET_SURFACE => {
+            let (Ok(knots_u), Ok(knots_v), Ok(cvs)) = (
+                borrow_doubles(target.knots_u, target.knots_u_len),
+                borrow_doubles(target.knots_v, target.knots_v_len),
+                borrow_doubles(target.cvs, target.cvs_len),
+            ) else {
+                return MALFORMED;
+            };
+            match curvature::CurvatureTarget::nurbs_surface(
+                [target.order_u as usize, target.order_v as usize],
+                knots_u.to_vec(),
+                knots_v.to_vec(),
+                cvs.to_vec(),
+                rational,
+                closed_u,
+                closed_v,
+            ) {
+                Ok(built) => built,
+                Err(_) => return MALFORMED,
+            }
+        }
+        _ => return MALFORMED,
+    };
+
+    guarded(FAILED, |registry| {
+        let Some(entry) = registry.get(session) else {
+            return STALE;
+        };
+        match entry.session.set_curvature_target(built) {
+            Ok(next) => {
+                entry.session = next;
+                OK
+            }
+            Err(error) => code(error),
+        }
     })
 }
 

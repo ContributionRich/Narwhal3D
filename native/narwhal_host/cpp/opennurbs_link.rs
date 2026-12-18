@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Shared by native/narwhal_host/build.rs and native/host_document/build.rs (`include!`):
 // compiles one openNURBS glue source for the cargo TARGET and links it with the pinned
-// openNURBS static build made by scripts/build_opennurbs_cross.sh. Targets: Linux,
-// x86_64-pc-windows-gnu (MinGW-w64, UCRT) and Apple (osxcross clang). The toolchain comes
+// openNURBS static build made by scripts/build_opennurbs_cross.sh. Targets: Linux and
+// x86_64-pc-windows-gnu (MinGW-w64, UCRT). The toolchain comes
 // from CXX_<target> / AR_<target> (cc-crate convention), then TARGET_CXX / CXX, else the
 // MinGW defaults for Windows and the host tools for native builds.
 
@@ -26,14 +26,6 @@ fn opennurbs_libraries(target: &str) -> Result<Vec<(&'static str, &'static str)>
             ]
             .map(|l| ("dylib", l)),
         );
-    } else if target.ends_with("-apple-darwin") {
-        libs.extend([
-            ("dylib", "c++"),
-            ("framework", "CoreFoundation"),
-            ("framework", "CoreGraphics"),
-            ("framework", "CoreText"),
-            ("framework", "Foundation"),
-        ]);
     } else {
         return Err(format!("openNURBS glue: target not supported: {target}"));
     }
@@ -111,12 +103,6 @@ fn build_opennurbs_glue(
         cxx.args(["-UWIN32", "-DUNICODE", "-D_UNICODE", "-mcrtdll=ucrt"]);
     } else {
         cxx.arg("-fPIC");
-    }
-    if target.ends_with("-apple-darwin") {
-        cxx.args(["-arch", "arm64", "-mmacosx-version-min=11.3"]);
-        if !target.starts_with("aarch64") {
-            panic!("openNURBS glue: only aarch64-apple-darwin is qualified");
-        }
     }
     let status = cxx
         .arg(format!("-I{}", tree.join("src/lib/opennurbs").display()))

@@ -40,7 +40,7 @@ const MAX_SUBDIV_DEPTH: usize = 4;
 const SUBDIV_REL_TOL: f64 = 1e-11;
 const STACK_ORDER_LIMIT: usize = 8;
 
-type P3 = [f64; 3];
+pub(crate) type P3 = [f64; 3];
 
 #[derive(Clone, Copy, Debug, Default)]
 struct RawIntegrals {
@@ -102,7 +102,7 @@ impl SurfaceMass {
     }
 }
 
-fn cross(a: P3, b: P3) -> P3 {
+pub(crate) fn cross(a: P3, b: P3) -> P3 {
     [
         a[1] * b[2] - a[2] * b[1],
         a[2] * b[0] - a[0] * b[2],
@@ -110,15 +110,15 @@ fn cross(a: P3, b: P3) -> P3 {
     ]
 }
 
-fn dot(a: P3, b: P3) -> f64 {
+pub(crate) fn dot(a: P3, b: P3) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
-fn norm(v: P3) -> f64 {
+pub(crate) fn norm(v: P3) -> f64 {
     dot(v, v).sqrt()
 }
 
-fn validate_surface(srf: &SurfaceRecord) -> bool {
+pub(crate) fn validate_surface(srf: &SurfaceRecord) -> bool {
     if (0..2).any(|d| !(2..=MAX_ORDER).contains(&srf.order[d]) || srf.count[d] < srf.order[d]) {
         return false;
     }
@@ -143,7 +143,7 @@ fn validate_surface(srf: &SurfaceRecord) -> bool {
 }
 
 /// Distinct knot breaks in `[t0, t1]` for one parameter direction.
-fn knot_breaks(knots: &[f64], order: usize, count: usize) -> Vec<f64> {
+pub(crate) fn knot_breaks(knots: &[f64], order: usize, count: usize) -> Vec<f64> {
     let t0 = knots[order - 2];
     let t1 = knots[count - 1];
     let span = t1 - t0;
@@ -169,7 +169,7 @@ fn knot_breaks(knots: &[f64], order: usize, count: usize) -> Vec<f64> {
 /// Uses the exact rational quotient rule:
 /// `S = A / W`, `S_u = (A_u - W_u * S) / W`, `S_v = (A_v - W_v * S) / W`.
 #[allow(clippy::needless_range_loop)]
-fn eval_surface_derivs(srf: &SurfaceRecord, u: f64, v: f64) -> Option<[P3; 3]> {
+pub(crate) fn eval_surface_derivs(srf: &SurfaceRecord, u: f64, v: f64) -> Option<[P3; 3]> {
     let [o0, o1] = srf.order;
     let si = span_index(o0, srf.count[0], &srf.knots[0], u, 1, 0);
     let ti = span_index(o1, srf.count[1], &srf.knots[1], v, 1, 0);
