@@ -18,6 +18,7 @@ pub mod object_names;
 pub mod planarsrf;
 pub mod planarsrf_plan;
 pub mod plane;
+pub mod pyramid;
 pub mod selected_modes;
 pub mod sphere;
 pub mod srfpt;

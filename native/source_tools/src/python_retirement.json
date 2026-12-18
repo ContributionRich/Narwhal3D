@@ -8205,6 +8205,28 @@
       },
       "issue": 709,
       "note": "Offline V1 foundation for Ellipsoid three-axis input-role session (#709); 0 B retired pending qualified host activation."
+    },
+    {
+      "id": "pyramid-command-session",
+      "python_file": "narwhal3d/solid_commands.py",
+      "symbols": [
+        "PyramidCmd"
+      ],
+      "bytes": 5309,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/other_commands/pyramid.rs other_commands::pyramid::v1::Session",
+      "status": "twin",
+      "reachable": "runtime activation is deferred; Python PyramidCmd still handles production Pyramid dispatch",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/other_commands_pyramid.rs"
+        ],
+        "mutants": [
+          "native/command_core/src/other_commands/pyramid.rs lock_radius advances stage to StageV1::Height immediately on typed radius: 7 tests RED (typed_radius_locks_at_corner_then_enter_advances_to_height_and_completes_one_request, locked_radius_preserves_radius_when_later_corner_pick_sets_rotation, invalid_answers_reprompt_at_the_same_stage_with_typed_diagnostics, cancel_closes_at_every_live_stage_and_enter_cancels_unless_radius_locked, nonfinite_inputs_and_overflowing_distances_are_rejected_without_advancing, options_can_be_toggled_at_corner_and_height_prompts_and_oversized_refusal_is_rejected, version_and_correlation_controls_leave_state_and_watermark_intact), restored GREEN"
+        ]
+      },
+      "issue": 712,
+      "note": "Offline V1 foundation for Pyramid radius-lock, base-mode and height session (#712); 0 B retired pending qualified host activation."
     }
   ],
   "tooling_entries": [
