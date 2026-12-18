@@ -24,6 +24,7 @@ mod sys {
             size: *mut usize, error: *mut *mut c_char) -> *mut u8;
         pub fn nhd_brep_flip(bytes: *const u8, n: usize, size: *mut usize, error: *mut *mut c_char)
             -> *mut u8;
+        pub fn nhd_curve_nhc(bytes: *const u8, n: usize, size: *mut usize, error: *mut *mut c_char) -> *mut u8;
         pub fn nhd_brep_nhf(bytes: *const u8, n: usize, topo: i32, size: *mut usize, error: *mut *mut c_char)
             -> *mut u8;
         pub fn nhd_brep_signed_volume(bytes: *const u8, n: usize, size: *mut usize, error: *mut *mut c_char)
@@ -151,6 +152,10 @@ mod imp {
     pub fn nhf(bytes: &[u8]) -> Result<Vec<u8>, Error> {
         call!(nhd_brep_nhf(bytes.as_ptr(), bytes.len(), 0))
     }
+    /// A curve or points as "NHC1" for geometry_core's exact edge/wire/vertex build.
+    pub fn nhc(bytes: &[u8]) -> Result<Vec<u8>, Error> {
+        call!(nhd_curve_nhc(bytes.as_ptr(), bytes.len()))
+    }
     /// The brep with its topology ("NHF2") for geometry_core's exact export build.
     pub fn nhf_topology(bytes: &[u8]) -> Result<Vec<u8>, Error> {
         call!(nhd_brep_nhf(bytes.as_ptr(), bytes.len(), 1))
@@ -249,6 +254,7 @@ mod imp {
     pub fn flip(_: &[u8]) -> Result<Vec<u8>, Error> { no() }
     pub fn nhf(_: &[u8]) -> Result<Vec<u8>, Error> { no() }
     pub fn nhf_topology(_: &[u8]) -> Result<Vec<u8>, Error> { no() }
+    pub fn nhc(_: &[u8]) -> Result<Vec<u8>, Error> { no() }
     pub fn signed_volume(_: &[u8]) -> Result<Vec<u8>, Error> { no() }
     pub fn nurbs_curve(_: i32, _: bool, _: i32, _: i32, _: &[f64], _: &[f64]) -> Result<Vec<u8>, Error> { no() }
     pub fn nurbs_surface(_: bool, _: [i32; 2], _: [i32; 2], _: &[f64], _: &[f64], _: &[f64])

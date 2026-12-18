@@ -131,6 +131,8 @@ int64_t narwhal_geometry_core_transform_brep_v1(const uint8_t*, size_t, const do
 int64_t narwhal_geometry_core_faces_from_nurbs_v1(const uint8_t*, size_t, uint32_t, uint8_t*, size_t);
 /* openNURBS brep with topology ("NHF2") as one exact OCCT shape for export; tolerance, format.
  * OURS: only pcurves may be refitted (same-parameter); surfaces and 3-D edge curves stay exact. */
+/* A curve or points ("NHC1") as an exact OCCT wire / vertex / vertex compound at format. */
+int64_t narwhal_geometry_core_wire_from_nhc_v1(const uint8_t*, size_t, uint32_t, uint8_t*, size_t);
 int64_t narwhal_geometry_core_brep_from_nhf2_v1(const uint8_t*, size_t, double, uint32_t, uint8_t*, size_t);
 int64_t narwhal_geometry_core_brep_description_v1(const uint8_t*, size_t, uint8_t*, size_t);
 int64_t narwhal_geometry_core_document_proxy_mesh_v1(const uint8_t*, size_t, uint32_t, uint8_t*, size_t);

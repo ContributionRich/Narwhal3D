@@ -818,6 +818,35 @@ Bytes brep_nhf(const ON_Brep& b, bool topo = false) {
     return o.b;
 }
 
+// A curve or points as "NHC1" for geometry_core wire_from_nhc_v1: u8 kind 1 = one curve
+// (its exact NURBS form, NHF curve layout, then f64 t0, t1), kind 2 = points (u32 count,
+// xyz each). A curve with no exact NURBS form is refused by name.
+uint8_t* nhd_curve_nhc(const uint8_t* bytes, size_t n, size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] {
+        auto g = typed_from<ON_Geometry>(Bytes(bytes, bytes + n), "geometry");
+        Out o;
+        o.bytes("NHC1", 4);
+        if (const ON_Curve* c = ON_Curve::Cast(g.get())) {
+            ON_NurbsCurve nc;
+            // 1: same parameterisation, 2: same point locus -- both exact
+            if (c->GetNurbForm(nc) < 1) throw std::runtime_error("not implemented yet: a curve without an exact NURBS form");
+            nc.ChangeDimension(3);
+            o.u8(1);
+            nhf_curve(o, nc, 3);
+            o.f64(nc.Domain()[0]); o.f64(nc.Domain()[1]);
+        } else if (const ON_Point* p = ON_Point::Cast(g.get())) {
+            o.u8(2); o.u32(1); o.f64(p->point.x); o.f64(p->point.y); o.f64(p->point.z);
+        } else if (const ON_PointCloud* pc = ON_PointCloud::Cast(g.get())) {
+            if (pc->PointCount() == 0) throw std::runtime_error("an empty point cloud");
+            o.u8(2); o.u32(static_cast<uint32_t>(pc->PointCount()));
+            for (int i = 0; i < pc->PointCount(); ++i) { const ON_3dPoint q = pc->m_P[i]; o.f64(q.x); o.f64(q.y); o.f64(q.z); }
+        } else throw std::runtime_error("not a curve or points");
+        r = give(o.b, size);
+    });
+    return r;
+}
+
 uint8_t* nhd_brep_nhf(const uint8_t* bytes, size_t n, int topo, size_t* size, char** error) {
     uint8_t* r = nullptr;
     guard(error, [&] {
