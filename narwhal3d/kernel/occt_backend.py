@@ -3003,39 +3003,6 @@ def _cage_pole_map_once(shape, mapper, min_degree, level):
     return work, worst
 
 
-def _nurbs_where_needed(shape):
-    """`shape` with every NON-elementary face swapped, IN PLACE, for its NURBS conversion.
-
-    With an explicit epsilon, `BRepGProp` is accurate to approximately 1e-16 on PLANE,
-    CYLINDER, SPHERE, CONE, and TORUS faces, but on
-    a `SurfaceOfExtrusion` face it is wrong by up to 8.5e-3 AND does not converge as eps
-    tightens. NURBS-converting that face makes it exact; converting an elementary face
-    instead COSTS it 2e-7. So only the faces that need it are converted, and they are
-    replaced inside the shape (`BRepTools_ReShape`) so the shell stays closed and the
-    volume integral still sees one solid. Returns ``(shape, n_converted)``.
-    """
-    from OCP.BRepAdaptor import BRepAdaptor_Surface
-    from OCP.BRepTools import BRepTools_ReShape
-    from OCP.GeomAbs import (GeomAbs_Plane, GeomAbs_Cylinder, GeomAbs_Sphere,
-                             GeomAbs_Cone, GeomAbs_Torus)
-    from OCP.TopAbs import TopAbs_FACE
-    from OCP.TopExp import TopExp_Explorer
-    from OCP.TopoDS import TopoDS
-
-    elementary = (GeomAbs_Plane, GeomAbs_Cylinder, GeomAbs_Sphere, GeomAbs_Cone,
-                  GeomAbs_Torus)
-    rs = BRepTools_ReShape()
-    n = 0
-    exp = TopExp_Explorer(shape, TopAbs_FACE)
-    while exp.More():
-        f = TopoDS.Face(exp.Current())
-        if BRepAdaptor_Surface(f).GetType() not in elementary:
-            rs.Replace(f, _nurbs_convert(f))
-            n += 1
-        exp.Next()
-    return (rs.Apply(shape) if n else shape), n
-
-
 def mass_properties(shape, solid=True):
     """Exact area (and, for a solid, volume) of `shape`, with honest error estimates.
 
