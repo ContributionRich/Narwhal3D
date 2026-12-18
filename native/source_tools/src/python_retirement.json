@@ -4857,6 +4857,29 @@
       "note": "Offline V1 foundation for Undo/Redo/ClearUndo admission and consent (#731); 0 B retired pending qualified host activation."
     },
     {
+      "id": "catenary-command-definition-output-policy",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "CatenaryCmd"
+      ],
+      "bytes": 4257,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/catenary_command_v1.rs CatenarySessionV1",
+      "status": "twin",
+      "reachable": "production activation is pending; CatenaryCmd in narwhal3d/commands.py still handles live Catenary dispatch, dynamic step switching, default axis calculation, PointCount validation, and MarkApex staging",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/catenary_command_v1.rs",
+          "spike/test_catenary.py"
+        ],
+        "mutants": [
+          "native/command_core/src/catenary_command_v1.rs validate_point_count truncating PointCount=2.5 to 2 instead of refusing: polyline_point_count_five_commits_exact_endpoints_and_fractional_refuses_before_allocation RED, restored GREEN"
+        ]
+      },
+      "issue": 693,
+      "note": "Offline V1 command-session and typed-packet foundation for Catenary (#693); 0 B retired pending qualified SDK curve/point consumer and actual-host Undo/reload checks. Exact CatenaryCmd AST segment = 4257 bytes (on_option_set 190 B, _enter_default 847 B, execute 1496 B, class/steps/options 1724 B)."
+    },
+    {
       "id": "sphere-preview-inline",
       "python_file": "narwhal3d/preview.py",
       "symbols": [
