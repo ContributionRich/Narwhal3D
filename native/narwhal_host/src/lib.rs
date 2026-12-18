@@ -5,6 +5,7 @@
 //! geometry is never replaced by the meshes and polylines drawn here.
 
 pub mod camera;
+pub mod cmdline;
 pub mod document;
 pub mod pick;
 pub mod render;
@@ -109,4 +110,61 @@ impl Scene {
     pub fn pick(&self, x: f64, y: f64) -> Option<pick::Pick> {
         pick::pick(&self.camera, &self.shaded, &self.wires, x, y)
     }
+}
+
+/// What a submitted command line does in this host.
+#[derive(Clone, Debug, PartialEq)]
+pub enum HostCommand {
+    SetMode(Mode),
+    /// A line for the transcript (unknown or not-yet-implemented commands).
+    Message(String),
+}
+
+/// The host's command table (stage 2: display mode only). Case-insensitive like the
+/// app's command names. `SetDisplayMode` is Rhino's command; its interactive
+/// `Mode=` prompt is not implemented, so the mode is given on the same line.
+pub fn host_command(line: &str) -> HostCommand {
+    let mut words = line.split_whitespace();
+    let name = words.next().unwrap_or("").trim_start_matches(['_', '-']);
+    if name.eq_ignore_ascii_case("SetDisplayMode") {
+        let mode = words
+            .next()
+            .map(|m| m.trim_start_matches("Mode=").to_ascii_lowercase());
+        return match mode.as_deref() {
+            Some("wireframe") => HostCommand::SetMode(Mode::Wireframe),
+            Some("shaded") => HostCommand::SetMode(Mode::Shaded),
+            _ => HostCommand::Message(
+                "SetDisplayMode: type \"SetDisplayMode Wireframe\" or \"SetDisplayMode Shaded\" (the Mode prompt is not implemented yet)".into(),
+            ),
+        };
+    }
+    HostCommand::Message(format!("Unknown command: {name}"))
+}
+
+/// Applies a submitted line to the scene; returns the new mode if it changed.
+pub fn run_line(ui: &mut ui::HostUi, line: &str, mode: Mode) -> Mode {
+    match host_command(line) {
+        HostCommand::SetMode(m) => m,
+        HostCommand::Message(msg) => {
+            ui.cmd.message(msg);
+            mode
+        }
+    }
+}
+
+/// Feeds typed text to the command line (`\n` is Enter): headless scripting and tests.
+/// Returns the display mode after any submitted commands.
+pub fn type_text(ui: &mut ui::HostUi, text: &str, mut mode: Mode) -> Mode {
+    use narwhal_ui_core::routing::Key;
+    for ch in text.chars() {
+        let (key, t) = match ch {
+            '\n' => (Key::Ret, String::new()),
+            ' ' => (Key::Space, " ".into()),
+            c => (Key::Other, c.to_string()),
+        };
+        if let ui::Action::Run(line) = ui.key(key, 0, &t) {
+            mode = run_line(ui, &line, mode);
+        }
+    }
+    mode
 }

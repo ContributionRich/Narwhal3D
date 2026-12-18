@@ -5,7 +5,7 @@ mod ai_panel_ffi;
 mod ai_panel_tests;
 #[cfg(test)]
 mod allocation_tests;
-mod cmdbar;
+pub mod cmdbar;
 mod cmdbar_ffi;
 #[cfg(test)]
 mod cmdbar_tests;
@@ -20,7 +20,7 @@ mod curve_pass_ffi;
 mod curve_pass_tests;
 pub mod draw_handlers;
 pub mod draw_list;
-mod editor;
+pub mod editor;
 mod glyphs;
 mod glyphs_ffi;
 pub mod grid_render;

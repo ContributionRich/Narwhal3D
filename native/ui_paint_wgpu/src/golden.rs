@@ -107,6 +107,20 @@ pub fn statusbar_cells() -> Result<Vec<serde_json::Value>, DrawListError> {
     .map_err(|_| DrawListError::BadArg)
 }
 
+/// Horizontal extent `(x0, x1)` of each status bar cell: `ui_units_x` x 20 px wide,
+/// from a 4 px left margin. Hosts hit-test clicks with the same spans.
+pub fn statusbar_spans(cells: &[serde_json::Value]) -> Vec<(f64, f64)> {
+    let mut x = 4.0f64;
+    cells
+        .iter()
+        .map(|cell| {
+            let width = (cell["ui_units_x"].as_f64().unwrap_or(1.0) * 20.0).round();
+            x += width;
+            (x - width, x)
+        })
+        .collect()
+}
+
 /// Draws the status bar band `w` x `h` with its bottom edge at `y0` (bottom-left list
 /// coordinates): background, top border, one cell per pane. Shared by the golden list
 /// and the native host.
@@ -120,9 +134,8 @@ pub fn draw_statusbar(
 ) -> Result<(), DrawListError> {
     l.rect([0.0, y0, w, y0 + h], token(theme, "STATUS_BG"))?;
     l.rect([0.0, y0 + h - 1.0, w, y0 + h], token(theme, "BAR_BORDER"))?;
-    let mut x = 4.0f64;
-    for cell in cells {
-        let width = (cell["ui_units_x"].as_f64().unwrap_or(1.0) * 20.0).round();
+    for (cell, (x, end)) in cells.iter().zip(statusbar_spans(cells)) {
+        let width = end - x;
         let active = cell["active"].as_bool().unwrap_or(true);
         if cell["depress"].as_bool().unwrap_or(false) {
             l.rect(
@@ -143,12 +156,11 @@ pub fn draw_statusbar(
         } else {
             l.text(x + 6.0, y0 + 8.0, 11.0, 0, colour, text.as_bytes())?;
         }
-        x += width;
         l.lines(
             &[
-                x as f32 - 0.5,
+                end as f32 - 0.5,
                 (y0 + 5.0) as f32,
-                x as f32 - 0.5,
+                end as f32 - 0.5,
                 (y0 + h - 6.0) as f32,
             ],
             token(theme, "BAR_BORDER"),

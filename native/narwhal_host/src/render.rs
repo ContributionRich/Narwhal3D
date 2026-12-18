@@ -95,6 +95,17 @@ impl Gpu {
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env())
     }
 
+    /// Instance bound to a window system connection. MEASURED (Xvfb + Mesa, no Vulkan
+    /// driver): without it the GL backend reports "gl not compatible with provided
+    /// surface"; wgpu requires it for GLES presentation (and Wayland).
+    pub fn instance_for_display(
+        display: Box<dyn wgpu::wgt::WgpuHasDisplayHandle>,
+    ) -> wgpu::Instance {
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_with_display_handle_from_env(
+            display,
+        ))
+    }
+
     pub fn adapter(&self) -> &wgpu::Adapter {
         &self.adapter
     }
@@ -338,6 +349,9 @@ impl Renderer {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
+            // The camera's size is the 3D viewport, anchored top-left; the rest of the
+            // target (the UI band below it) is left cleared for the overlay.
+            pass.set_viewport(0.0, 0.0, cam.width as f32, cam.height as f32, 0.0, 1.0);
             pass.set_bind_group(0, &self.bind, &[]);
             if let Some(g) = &self.grid {
                 pass.set_pipeline(&self.backdrop);

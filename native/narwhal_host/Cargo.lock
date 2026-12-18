@@ -1014,6 +1014,7 @@ dependencies = [
  "narwhal-ui-paint-wgpu",
  "narwhal_ui_core",
  "pollster",
+ "serde_json",
  "wgpu",
  "winit",
 ]

@@ -428,6 +428,17 @@ impl Painter {
             .map(|r| r.buffer.layout_runs().map(|l| l.line_w).fold(0.0, f32::max))
     }
 
+    /// Width in physical pixels of `text` shaped as the TEXT op shapes it, without
+    /// keeping a run (host layout: caret and input offsets).
+    pub fn measure(&mut self, font: u32, size: f32, text: &str) -> Result<f32, PaintError> {
+        let run = self.shape(font, size, text)?;
+        Ok(run
+            .buffer
+            .layout_runs()
+            .map(|l| l.line_w)
+            .fold(0.0, f32::max))
+    }
+
     /// Drop all shaped runs and cached text (call when the DPI scale changes).
     pub fn clear_runs(&mut self) {
         self.runs.clear();
