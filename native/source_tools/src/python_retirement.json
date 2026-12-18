@@ -2743,6 +2743,33 @@
       "note": "Deleted the OCP bodies of wire_from_curve and wire_from_curves and the _knot_arrays helper. Parity with the retired Python on 5,603 curves from the owner's files plus synthetic circle/arc/line/polyline/nurbs/kinked/polycurve/refused cases and 3 joined lists: identical shape types, edge counts, byte lengths and the same 8 refusals (messages reworded by the native builder); 918 wires differ only in BinTools bits: edge types, orientations and parameter ranges identical, worst sampled point 3.2e-14."
     },
     {
+      "id": "occt-python-general-transform",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "_aligned_plane",
+        "_recognise_faces",
+        "_recognise_surface",
+        "_inner_wires"
+      ],
+      "bytes": 4425,
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/recipe.rs narwhal_geometry_core_general_transform_v1 (the replay's own GTransform on a mesh-free copy + replay_recognise_faces / replay_aligned_plane in cpp/recipe_adapter.inc); Python keeps the transport wrapper _general_transform, called by transform for non-similarity matrices",
+      "status": "retired",
+      "reachable": "every non-similarity occt_backend.transform (Scale1D/2D, non-uniform scale, shear) now runs native; similarity transforms keep the mesh-preserving gp_Trsf path",
+      "evidence": {
+        "tests": [
+          "native/geometry_core/src/recipe.rs"
+        ],
+        "mutants": [
+          "recipe.rs recognition flag dropped: non_uniform_scale_stays_exact_and_recognises_analytic_faces RED",
+          "recipe.rs singular matrix not refused: non_uniform_scale_stays_exact_and_recognises_analytic_faces RED",
+          "recipe_adapter.inc plane re-axing dropped: non_uniform_scale_stays_exact_and_recognises_analytic_faces RED (untrimmed plane poles outside the face)"
+        ]
+      },
+      "issue": null,
+      "note": "Deleted the OCP bodies of _general_transform, _recognise_faces, _aligned_plane, _recognise_surface and _inner_wires. Parity with the retired Python on 48 shapes (primitives, filleted and drilled solids, 41 real breps) x 5 matrices (stretch, mirror-stretch, shear, mixed scale, singular) x recognise on/off = 480 cases: 479 identical in result type, face types, airtightness and refusals (messages shortened), areas within 2e-15 relative. One sheared real brep differs: OCCT ConvertToAnalytical at 1e-9 recognises a plane on the Python-OCP build's GTransform output (gap 3.1e-15) but declines on the native build's output (ULP-different; it recognises at 1e-8, gap 2.8e-15), so the native result keeps 4 B-spline faces and is not airtight where the Python result was. This is the same answer the native recipe replay already gave that object after save/reload."
+    },
+    {
       "id": "document-worker-dead-exclusive-volume",
       "python_file": "narwhal3d/document_worker.py",
       "symbols": [

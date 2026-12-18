@@ -323,23 +323,6 @@ def increase_degree(shape, degree):
     return from_recipe({"kind": "degree", "a": native_master_recipe(shape), "degree": target})
 
 
-def _inner_wires(face):
-    from OCP.BRepTools import BRepTools
-    from OCP.TopAbs import TopAbs_WIRE
-    from OCP.TopExp import TopExp_Explorer
-    from OCP.TopoDS import TopoDS
-
-    outer = BRepTools.OuterWire_s(face)
-    out = []
-    exp = TopExp_Explorer(face, TopAbs_WIRE)
-    while exp.More():
-        w = TopoDS.Wire(exp.Current())
-        if not w.IsSame(outer):
-            out.append(w)
-        exp.Next()
-    return out
-
-
 def planar_regions(loops):
     """PlanarSrf -- planar faces from closed coplanar curve loops (each loop a list
     of serialized curves). MEASURED (commands/planarsrf.htm): "If a curve is wholly within
@@ -694,117 +677,30 @@ def _general_transform(shape, m, *, recognise=True):
     2^(1/3) -- bbox 50.3968^2 x 12.5992 instead of 80x40x10 -- and `box MINUS box` returned a
     plausible, analytic, WRONG solid with no decline.
 
-    `GTransform` converts every face to a B-spline (exact: a cylinder scaled (2,1,1) has its
-    side on (x/6)^2 + (y/3)^2 = 1 to 1e-15 -- an ELLIPTIC cylinder, still one smooth face,
-    never strips). Faces that ARE still planes, cylinders ... are then recognised back
-    (`_recognise_faces`), so a scaled box stays {PLANE: 6}. A singular matrix is refused.
+    NATIVE (`narwhal_geometry_core_general_transform_v1`): `GTransform` on a mesh-free copy
+    converts every face to an exact B-spline (a cylinder scaled (2,1,1) is an ELLIPTIC
+    cylinder, still one smooth face, never strips); with `recognise`, faces that ARE still
+    planes, cylinders ... are rebuilt as such, a plane re-axed along its B-spline's u, so a
+    scaled box stays {PLANE: 6}. A singular matrix is refused. MEASURED: a mirroring map
+    (det < 0) comes back correctly outward, so no orientation fix-up is needed.
     """
-    from OCP.BRepBuilderAPI import BRepBuilderAPI_Copy, BRepBuilderAPI_GTransform
-    from OCP.gp import gp_GTrsf, gp_Mat, gp_XYZ
+    import ctypes
+    from .. import native_geometry
 
-    det = (m[0] * (m[5] * m[10] - m[6] * m[9]) - m[1] * (m[4] * m[10] - m[6] * m[8])
-           + m[2] * (m[4] * m[9] - m[5] * m[8]))
-    if abs(det) < 1e-15:
-        raise KernelError("the transform flattens the solid (its matrix is singular) -- a "
-                          "zero scale cannot be applied to a solid")
-    g = gp_GTrsf()
-    g.SetVectorialPart(gp_Mat(m[0], m[1], m[2], m[4], m[5], m[6], m[8], m[9], m[10]))
-    g.SetTranslationPart(gp_XYZ(m[3], m[7], m[11]))
-    try:
-        # MEASURED: a meshed circle extrusion gives InvalidPolygonOnTriangulation
-        # after GTransform. Detach exact geometry without display polygons, as in
-        # _nurbs_convert; never clean the shared master or discard its display cache.
-        # This is OCP-handle interop: the Rust core cannot directly consume this handle.
-        clean = BRepBuilderAPI_Copy(shape, True, False).Shape()
-        b = BRepBuilderAPI_GTransform(clean, g, True)
-        b.Build()
-        if not b.IsDone():
-            raise KernelError("the non-uniform transform did not complete")
-        out = b.Shape()
-    except KernelError:
-        raise
-    except Exception as e:  # noqa: BLE001
-        raise KernelError(f"could not apply the non-uniform transform: {e}") from e
-    # MEASURED: a MIRRORING one (det < 0, scale (-2,1,1)) comes back correctly OUTWARD from
-    # GTransform (volume +128 for a 4-cube), so no orientation fix-up is needed here.
-    return _recognise_faces(out) if recognise else out
-
-
-def _aligned_plane(ana, bs):
-    """A recognised plane re-axed along the B-spline's own u direction.
-    `GeomConvert_SurfToAnaSurf` picks arbitrary in-plane axes -- the x = 0 face of a box
-    scaled (2,1,1) came back on a plane rotated 45 deg to its edges, so its UNTRIMMED
-    surface (what the .3dm stores) was a square 1.41x larger than the face, and rhino3dm's
-    bounding box read y -2..6 for a 0..4 solid. Other surface types are returned as is."""
-    from OCP.Geom import Geom_Plane
-    from OCP.gp import gp_Ax3, gp_Dir, gp_Pnt, gp_Vec
-
-    if not isinstance(ana, Geom_Plane):
-        return ana
-    try:
-        u0, u1, v0, v1 = bs.Bounds()
-        p, du, dv = gp_Pnt(), gp_Vec(), gp_Vec()
-        bs.D1(u0, v0, p, du, dv)
-        n = ana.Pln().Axis().Direction()
-        if du.Magnitude() <= 0.0 or n.IsParallel(gp_Dir(du), 1e-9):
-            return ana
-        # keep the recognised normal (its orientation is what the face expects)
-        return Geom_Plane(gp_Ax3(p, n, gp_Dir(du)))
-    except Exception:  # noqa: BLE001
-        return ana
-
-
-def _recognise_faces(shape, tol=None):
-    """Every B-spline face that IS a plane / cylinder / cone / sphere / torus (to `tol`)
-    rebuilt as that surface on its own boundary. A face whose rebuild is not valid keeps its
-    B-spline (exact either way); the result is returned only if it stays valid, else the
-    input is."""
-    from OCP.BRep import BRep_Tool
-    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace
-    from OCP.BRepCheck import BRepCheck_Analyzer
-    from OCP.BRepTools import BRepTools, BRepTools_ReShape
-    from OCP.Geom import Geom_BSplineSurface
-    from OCP.ShapeFix import ShapeFix_Shape
-    from OCP.TopAbs import TopAbs_REVERSED
-    from OCP.TopoDS import TopoDS
-
-    tol = ANALYTIC_RECOGNITION_TOL if tol is None else tol
-    rs = BRepTools_ReShape()
-    changed = 0
-    for f in unique_faces(shape):
-        s = BRep_Tool.Surface_s(f)
-        if not isinstance(s, Geom_BSplineSurface):
-            continue
-        ana = _recognise_surface(s, tol)
-        if ana is s:
-            continue
-        ana = _aligned_plane(ana, s)
-        try:
-            mf = BRepBuilderAPI_MakeFace(ana, BRepTools.OuterWire_s(f), True)
-            for w in _inner_wires(f):
-                mf.Add(w)
-            if not mf.IsDone():
-                continue
-            fx = ShapeFix_Shape(mf.Face())
-            fx.Perform()
-            new = TopoDS.Face(fx.Shape())
-            if not BRepCheck_Analyzer(new).IsValid():
-                continue
-            if f.Orientation() == TopAbs_REVERSED:
-                new = TopoDS.Face(new.Reversed())
-            rs.Replace(f, new)
-            changed += 1
-        except Exception:  # noqa: BLE001
-            continue
-    if not changed:
-        return shape
-    out = rs.Apply(shape)
-    fx = ShapeFix_Shape(out)
-    fx.Perform()
-    out = fx.Shape()
-    if BRepCheck_Analyzer(out).IsValid() and solid_count(out) == solid_count(shape):
-        return out
-    return shape
+    data = bytes(shape_to_bytes(shape, triangles=False))
+    matrix = (ctypes.c_double * 16)(*m)
+    detail = ctypes.create_string_buffer(512)
+    flag = 1 if recognise else 0
+    with native_geometry._lock:
+        fn = _native_distance_fn(native_geometry, "general_transform")
+        size = int(fn(data, len(data), matrix, flag, None, 0, detail, 512))
+        if size > 0:
+            out = (ctypes.c_ubyte * size)()
+            if int(fn(data, len(data), matrix, flag, out, size, detail, 512)) != size:
+                raise KernelError("native transform changed between passes")
+    if size <= 0:
+        raise KernelError(detail.value.decode("utf-8", "replace") or f"native transform refused ({size})")
+    return _downcast(shape_from_bytes(bytes(out)))
 
 
 def replay_payload(recipe):
@@ -3348,6 +3244,8 @@ def _native_distance_fn(native_geometry, name):
                                   ctypes.POINTER(ctypes.c_int64), sz],
         "nearest_face": [ctypes.c_char_p, sz, ctypes.c_uint32, dp, dp],
         "face_normal_samples": [ctypes.c_char_p, sz, dp, sz, dp, sz, dp, sz],
+        "general_transform": [ctypes.c_char_p, sz, dp, ctypes.c_uint32,
+                              ctypes.POINTER(ctypes.c_ubyte), sz, ctypes.c_char_p, sz],
         "wire_from_curve": [ctypes.c_char_p, sz, ctypes.c_uint32, ctypes.POINTER(ctypes.c_ubyte),
                             sz, ctypes.c_char_p, sz],
         "shape_from_brep_data": [ctypes.c_char_p, sz, ctypes.c_double, ctypes.c_double,
@@ -3529,17 +3427,6 @@ def brep_description(shape):
 #: keeping the NURBS faces gave {BSPLINE: 8} and 2.3e-8 (ShapeFix re-projects pcurves on
 #: a B-spline; on a plane or a cylinder the projection is exact).
 ANALYTIC_RECOGNITION_TOL = 1e-9
-
-
-def _recognise_surface(bs, tol):
-    """`bs` as the analytic surface it already is (within `tol`), else `bs` unchanged."""
-    from OCP.GeomConvert import GeomConvert_SurfToAnaSurf
-
-    try:
-        ana = GeomConvert_SurfToAnaSurf(bs).ConvertToAnalytical(float(tol))
-    except Exception:  # noqa: BLE001
-        ana = None
-    return ana if ana is not None else bs
 
 
 def shape_from_brep_data(data, sew_tolerance=1e-6,
