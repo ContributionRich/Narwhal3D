@@ -17,4 +17,5 @@ pub mod planarsrf_plan;
 pub mod plane;
 pub mod selected_modes;
 pub mod srfpt;
+pub mod text_annotation;
 pub mod tube;
