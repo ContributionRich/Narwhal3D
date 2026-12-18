@@ -32,6 +32,8 @@ pub struct Shaded {
     pub normals: Vec<P3>,
     pub triangles: Vec<[u32; 3]>,
     pub owner: Vec<u32>,
+    /// Per triangle: a block-instance member's own resolved colour (None: the owner's).
+    pub tint: Vec<Option<[u8; 4]>>,
 }
 
 /// Display polylines (curves, brep edges): flat points with `offsets[k]..offsets[k+1]`.
@@ -40,6 +42,8 @@ pub struct Wires {
     pub points: Vec<P3>,
     pub offsets: Vec<u64>,
     pub owner: Vec<u32>,
+    /// Per polyline: a block-instance member's own resolved colour (None: the owner's).
+    pub tint: Vec<Option<[u8; 4]>>,
 }
 
 fn sub(a: P3, b: P3) -> P3 {
@@ -562,7 +566,7 @@ pub const TRIM_MAX_PASSES: usize = 12;
 /// finest visible scale): curved trimmed faces refine until within it.
 pub fn shade(doc: &Document, exact: &crate::exact::Cache, tol: f64) -> Shaded {
     let mut out = Shaded::default();
-    for (owner, id, geometry) in flatten(doc) {
+    for (owner, id, geometry, tint) in flatten(doc) {
         match geometry {
             Geometry::Solid(_) => {
                 if let Some(d) = exact.get(id) {
@@ -610,6 +614,7 @@ pub fn shade(doc: &Document, exact: &crate::exact::Cache, tol: f64) -> Shaded {
             | Geometry::Instance(_)
             | Geometry::Annotation { .. } => {}
         }
+        out.tint.resize(out.owner.len(), tint);
     }
     out
 }
@@ -628,7 +633,7 @@ pub fn wires(doc: &Document, pixels_per_unit: f64, exact: &crate::exact::Cache) 
             out.owner.push(owner);
         }
     };
-    for (owner, id, geometry) in flatten(doc) {
+    for (owner, id, geometry, tint) in flatten(doc) {
         match geometry {
             Geometry::Curve(c) => push(sample_curve(c, pixels_per_unit), owner, &mut out),
             Geometry::Brep { edges, .. } => {
@@ -650,31 +655,36 @@ pub fn wires(doc: &Document, pixels_per_unit: f64, exact: &crate::exact::Cache) 
             }
             Geometry::Mesh { .. } | Geometry::Point(_) | Geometry::Instance(_) => {}
         }
+        out.tint.resize(out.owner.len(), tint);
     }
     out
 }
 
 /// Every drawn geometry with its owner (object index) and id: a block instance's
 /// members are drawn as parts of the instance.
-pub fn flatten(doc: &Document) -> Vec<(u32, &[u8; 16], &Geometry)> {
+pub type Flat<'a> = (u32, &'a [u8; 16], &'a Geometry, Option<[u8; 4]>);
+
+/// ... and each instance member's own resolved colour.
+pub fn flatten(doc: &Document) -> Vec<Flat<'_>> {
     fn walk<'a>(
         owner: u32,
         id: &'a [u8; 16],
         g: &'a Geometry,
-        out: &mut Vec<(u32, &'a [u8; 16], &'a Geometry)>,
+        tint: Option<[u8; 4]>,
+        out: &mut Vec<Flat<'a>>,
     ) {
         match g {
             Geometry::Instance(parts) => {
-                for (p, _) in parts {
-                    walk(owner, id, p, out);
+                for (p, c) in parts {
+                    walk(owner, id, p, Some(*c), out);
                 }
             }
-            _ => out.push((owner, id, g)),
+            _ => out.push((owner, id, g, tint)),
         }
     }
     let mut out = Vec::new();
     for (k, o) in doc.objects.iter().enumerate() {
-        walk(k as u32, &o.id, &o.geometry, &mut out);
+        walk(k as u32, &o.id, &o.geometry, None, &mut out);
     }
     out
 }

@@ -1663,29 +1663,87 @@ impl App {
                 .group(&ids)
                 .map(|n| format!("Grouped {} objects as {n}", ids.len())),
             (Some(a), "Ungroup") => a.ungroup(&ids).map(|n| format!("Removed {n} group(s)")),
-            (Some(a), _) => a.explode(&ids).and_then(|(n, made)| {
-                if n < ids.len() {
-                    Err(format!(
-                        "Explode: {} object(s) are not block instances; exploding curves, \
-                         polysurfaces and meshes is not implemented in the native host yet{}",
-                        ids.len() - n,
-                        if n > 0 {
-                            format!(" ({n} instance(s) exploded into {made} objects)")
-                        } else {
-                            String::new()
-                        }
-                    ))
-                } else {
-                    Ok(format!(
-                        "Exploded {n} block instance(s) into {made} objects"
-                    ))
-                }
-            }),
+            (Some(_), _) => self.explode(&ids),
         };
         if which == "Explode" {
             self.scene.selected.clear();
         }
         Some(self.after_layer_edit(Ok(done.unwrap_or_else(|e| e))))
+    }
+
+    /// Explode (MEASURED help: blocks into their components, polysurfaces into
+    /// surfaces, polycurves into segments):
+    /// - block instances one level through host_document;
+    /// - exact OCCT polysurfaces into one exact `face` recipe per face;
+    /// - polylines into their line segments.
+    ///
+    /// Polysurfaces and solids are exploded together as one Undo step, instances as
+    /// another. Anything else is refused by name.
+    fn explode(&mut self, ids: &[narwhal_host_document::Id]) -> Result<String, String> {
+        let mut remove = Vec::new();
+        let mut made: Vec<Geometry> = Vec::new();
+        let mut refused = 0;
+        let mut rest = Vec::new();
+        for id in ids {
+            let Some(o) = self.scene.doc.objects.iter().find(|o| o.id == id.0) else {
+                continue;
+            };
+            match &o.geometry {
+                Geometry::Solid(crate::exact::Source::Recipe(j)) => {
+                    let n = self.scene.exact.get(&o.id).map_or(0, |d| d.faces.len());
+                    if n < 2 {
+                        refused += 1;
+                        continue;
+                    }
+                    let a: serde_json::Value =
+                        serde_json::from_str(j).map_err(|e| e.to_string())?;
+                    for k in 1..=n {
+                        let f = serde_json::json!({"kind": "face", "a": a, "index": k});
+                        made.push(Geometry::Solid(crate::exact::Source::Recipe(f.to_string())));
+                    }
+                    remove.push(o.id_string());
+                }
+                Geometry::Curve(c) if c.order == 2 && c.cvs.len() / 4 > 2 => {
+                    let p: Vec<P3> = c
+                        .cvs
+                        .chunks_exact(4)
+                        .map(|h| [h[0] / h[3], h[1] / h[3], h[2] / h[3]])
+                        .collect();
+                    for w in p.windows(2) {
+                        made.push(Geometry::Curve(line_curve(w[0], w[1])));
+                    }
+                    remove.push(o.id_string());
+                }
+                Geometry::Instance(_) => rest.push(*id),
+                _ => refused += 1,
+            }
+        }
+        let mut done = Vec::new();
+        if !remove.is_empty() {
+            let n = made.len();
+            self.history.replace(
+                &mut self.scene.doc,
+                &remove,
+                made,
+                crate::edit::DEFAULT_COLOR,
+            )?;
+            done.push(format!(
+                "Exploded {} object(s) into {n} pieces",
+                remove.len()
+            ));
+        }
+        if !rest.is_empty() {
+            let a = self.history.authority.as_mut().ok_or("no document")?;
+            let (n, m) = a.explode(&rest)?;
+            done.push(format!("Exploded {n} block instance(s) into {m} objects"));
+        }
+        if refused > 0 {
+            done.push(format!(
+                "Explode: {refused} object(s) not exploded (single curves and surfaces, \
+                 meshes and openNURBS polysurfaces are not implemented in the native host yet)"
+            ));
+        }
+        Ok(done.join("; "))
     }
 
     fn select_command(&mut self, line: &str) -> Option<Changed> {
@@ -4536,6 +4594,16 @@ mod structures {
         // Drawn: the instance's wires are its own (owner = the instance).
         let k = index(&a, 4).unwrap() as u32;
         assert_eq!(a.scene.wires.owner.iter().filter(|&&o| o == k).count(), 2);
+        // ...each member in its own resolved colour (selection still wins).
+        let tints: Vec<_> = (0..a.scene.wires.owner.len())
+            .filter(|&i| a.scene.wires.owner[i] == k)
+            .map(|i| a.scene.wires.tint[i])
+            .collect();
+        assert_eq!(tints, [Some([0, 128, 0, 255]), Some([1, 2, 3, 255])]);
+        let green = crate::render::tinted([1.0; 4], Some(&Some([0, 255, 0, 255])));
+        assert_eq!(green, [0.0, 1.0, 0.0, 1.0]);
+        let sel = crate::render::tinted(crate::render::SELECTED, Some(&Some([0, 255, 0, 255])));
+        assert_eq!(sel, crate::render::SELECTED);
     }
 
     /// Text, dimensions, leaders and dots draw: line work as wires, text through the
@@ -4669,6 +4737,30 @@ mod structures {
         );
         typed(&mut a, "Undo\n");
         assert!(index(&a, 4).is_some(), "Explode is one Undo step");
+        // A polyline explodes into its segments (one Undo step).
+        typed(&mut a, "Polyline\n0,0,0\n1,0,0\n1,1,0\n\n");
+        let n = a.scene.doc.objects.len();
+        a.scene.selected = vec![n as u32 - 1];
+        typed(&mut a, "Explode\n");
+        assert_eq!(
+            a.scene.doc.objects.len(),
+            n + 1,
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        let ends: Vec<(P3, P3)> = a.scene.doc.objects[n - 1..]
+            .iter()
+            .map(|o| ends(&o.geometry))
+            .collect();
+        assert_eq!(
+            ends,
+            [
+                ([0.0; 3], [1.0, 0.0, 0.0]),
+                ([1.0, 0.0, 0.0], [1.0, 1.0, 0.0])
+            ]
+        );
+        typed(&mut a, "Undo\n");
+        assert_eq!(a.scene.doc.objects.len(), n);
         // Exploding a point is refused by name.
         a.scene.selected = vec![index(&a, 1).unwrap() as u32];
         typed(&mut a, "Explode\n");
@@ -4769,6 +4861,33 @@ mod exact_solids {
         typed(&mut a, "Undo\n");
         let (v, _) = solid(&a);
         assert_eq!(v["xform"][3], 0.0);
+    }
+
+    /// Explode splits an exact polysurface into one exact `face` recipe per face
+    /// (a cylinder: 3), as one Undo step.
+    #[test]
+    fn explode_splits_an_exact_polysurface_into_face_recipes() {
+        let mut a = app();
+        typed(&mut a, "Cylinder\n0,0,0\n1\n2\n");
+        a.scene.selected = vec![0];
+        typed(&mut a, "Explode\n");
+        assert_eq!(a.scene.doc.objects.len(), 3, "{:?}", a.hud.cmd.transcript());
+        for o in &a.scene.doc.objects {
+            let Geometry::Solid(s @ crate::exact::Source::Recipe(j)) = &o.geometry else {
+                panic!()
+            };
+            let v: serde_json::Value = serde_json::from_str(j).unwrap();
+            assert_eq!(
+                (v["kind"].as_str(), v["a"]["kind"].as_str()),
+                (Some("face"), Some("cylinder"))
+            );
+            assert_eq!(
+                crate::exact::tessellate("f", s, 0.1).unwrap().faces.len(),
+                1
+            );
+        }
+        typed(&mut a, "Undo\n");
+        assert_eq!(a.scene.doc.objects.len(), 1);
     }
 
     /// Pipe along a line, radius 1, flat caps: 3 exact faces.

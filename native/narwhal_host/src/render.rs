@@ -262,7 +262,7 @@ impl Renderer {
         self.origin = origin;
         let mut v = Vec::with_capacity(shaded.triangles.len() * 3);
         for (k, t) in shaded.triangles.iter().enumerate() {
-            let c = colors[shaded.owner[k] as usize];
+            let c = tinted(colors[shaded.owner[k] as usize], shaded.tint.get(k));
             for &i in t {
                 let n = shaded.normals[i as usize];
                 v.push(Vertex {
@@ -280,7 +280,7 @@ impl Renderer {
     pub fn set_wires(&mut self, gpu: &Gpu, wires: &Wires, colors: &[[f32; 4]]) {
         let mut v = Vec::new();
         for k in 0..wires.owner.len() {
-            let c = colors[wires.owner[k] as usize];
+            let c = tinted(colors[wires.owner[k] as usize], wires.tint.get(k));
             let (a, b) = (wires.offsets[k] as usize, wires.offsets[k + 1] as usize);
             for s in a..b - 1 {
                 for p in [wires.points[s], wires.points[s + 1]] {
@@ -531,5 +531,14 @@ impl Offscreen {
             out.extend_from_slice(&data[s..s + row as usize]);
         }
         out
+    }
+}
+
+/// A block-instance member draws in its own resolved colour, unless the instance is
+/// selected (the selection colour wins).
+pub fn tinted(owner: [f32; 4], tint: Option<&Option<[u8; 4]>>) -> [f32; 4] {
+    match tint {
+        Some(Some(c)) if owner != SELECTED => c.map(|v| v as f32 / 255.0),
+        _ => owner,
     }
 }
