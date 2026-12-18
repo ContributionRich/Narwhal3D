@@ -794,7 +794,14 @@ fn evidence(entries: &[Entry]) -> (Option<String>, Vec<&Entry>) {
         .map(|e| e.library.clone());
     let evidence = entries
         .iter()
-        .filter(|e| e.interactive && e.compared() && Some(&e.library) == library.as_ref())
+        // A job stopped or crashed before it named its library ("-") is evidence AGAINST
+        // the current library: excluding it hid a timed-out campaign save from the
+        // zero-failure criterion (MEASURED: "0 timed out" beside a timed_out ledger line).
+        .filter(|e| {
+            e.interactive
+                && e.compared()
+                && (Some(&e.library) == library.as_ref() || e.library == "-")
+        })
         .collect();
     (library, evidence)
 }
@@ -1237,6 +1244,22 @@ mod tests {
             evaluate(&entries(&lines)).0,
             "not-compared saves are neither evidence nor failures"
         );
+    }
+
+    #[test]
+    fn a_job_stopped_before_naming_its_library_still_fails_the_evidence() {
+        for outcome in ["timed_out", "failed"] {
+            let mut lines = passing();
+            lines.push(line(9, outcome, true, "-", "120.0"));
+            let (met, criteria) = evaluate(&entries(&lines));
+            assert!(!met, "{outcome} without a library must fail");
+            assert!(
+                criteria
+                    .iter()
+                    .any(|c| !c.met && c.name.contains("failed or timed-out")),
+                "{outcome}"
+            );
+        }
     }
 
     /// A clean campaign: every kind class, enough documents and native-writer saves,
