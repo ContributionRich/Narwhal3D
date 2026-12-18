@@ -46,14 +46,39 @@ native archive stack identifies chunk CRC fields and userdata copy counters whil
 writing, including nested geometry. Those bookkeeping bytes are normalized in the
 private output buffer. All other payload bytes remain. This avoids treating the
 copy counters incremented by Undo's native copies as geometric changes; it does not
-pattern-match arbitrary geometry bytes or use a lossy geometric checksum.
+pattern-match arbitrary geometry bytes or use a lossy geometric checksum (an `NWOBS02`
+digest field, below, is an exact SHA-256 of every canonical byte, not a geometric one).
 
 `raw_observe` is a diagnostic/test interface with a DISTINCT `NWRAW01\0` marker. It
 retains valid native archives for round-trip assertions. Rust refuses that marker
 as a registry witness. Geometry/attribute archive round trips and canonical witness
 stability are tested separately.
 
-Limits:100,000 rows,4096 UTF-8 bytes/name,16MiB/archive,128MiB/batch. Rust validates
+`observe(file, capsule)` additionally takes the pinned runtime-hash capsule (the same
+`narwhal.runtime_hash.v1` provider and qualified pair proof as compact). With it the batch
+is always `NWOBS02\0` (without it, always `NWOBS01\0`; one process never mixes them).
+Each geometry/attribute witness is then either exact (`u32` length, bytes) or a **digest
+field**: `u32 0xFFFFFFFF`, a `u8` kind, the `u64` canonical length and 32 bytes. Kind 1,
+SHA-256 over every final canonical byte, is the only kind; Rust refuses any other kind
+and an empty field. A field travels exact while it fits 16 MiB and the batch's 64 MiB
+exact-byte budget, otherwise as a digest produced through the compact private spool
+(bounded in-memory window, unnamed private file beyond it), so observation memory does
+not grow with the archives. MEASURED: three 17.2 MiB point-cloud archives observed with
+18.0 MiB extra peak RSS (one native duplicate plus bounded buffers).
+
+The rule for a digest field, without exception: it answers **equality only** -- "are
+these canonical bytes unchanged?" -- and is never geometry. Nothing is measured,
+rebuilt, exported or compared for nearness from it. Equality relies on the SHA-256
+collision assumption: two different archives are treated as distinct only because a
+SHA-256 collision is assumed infeasible (the same assumption the compact `NWWIT01`
+witness and the registry's per-object fingerprints already make). Every `NWOBS02` row
+fingerprints SHA-256 of `NWOBS02\0`, both lengths and both fields' SHA-256s, whichever
+form each field took, so the budget never changes an unchanged object's fingerprint.
+The opt-in document mirror compares each field with its own record field (a digest is
+that record's SHA-256, or past 16 MiB the tagged SHA-256 the record carries). Without the
+capsule (Windows, or an unqualified pair) a field over 16 MiB refuses by name.
+
+Limits:100,000 rows,4096 UTF-8 bytes/name,16MiB/exact archive field,128MiB/batch. Rust validates
 complete framing, identity uniqueness, UTF-8, nonempty full witness fields and bounds.
 Render lights are not object rows: rhino3dm lists them in `File3dm.Objects` after the
 geometry, but its `FindId` and `Delete` reach model geometry only, so the app cannot address

@@ -95,7 +95,7 @@ class DisplayNames(MutableMapping):
 
 
 def _MIRROR_WITNESS():
-    """The opt-in document mirror consumes each publication's NWOBS01 witness; otherwise
+    """The opt-in document mirror consumes each publication's NWOBS01/NWOBS02 witness; otherwise
     nothing retains it (it is O(document) bytes)."""
     return bool(os.environ.get('NARWHAL_DOCUMENT_MIRROR'))
 

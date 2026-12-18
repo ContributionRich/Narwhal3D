@@ -77,6 +77,11 @@ const DECODE_KIND_SCOPE: ScopeRegion = ScopeRegion {
     end: "/// Scheme 1",
 };
 
+const DECODE_V2_SCOPE: ScopeRegion = ScopeRegion {
+    start: "fn decode_v2(",
+    end: "/// Membership index batch",
+};
+
 const DECODE_COMPACT_SCOPE: ScopeRegion = ScopeRegion {
     start: "fn decode_compact(",
     end: "#[cfg(test)]",
@@ -395,6 +400,69 @@ const OBSERVATION_MUTANTS: &[MutantSpec] = &[
         new: "if input.u32()? != 0 && false {",
         expected_matches: 1,
         scope: Some(DECODE_COMPACT_SCOPE),
+    },
+    MutantSpec {
+        name: "v2-not-dispatched",
+        old: "} else if bytes.starts_with(b\"NWOBS02\\0\") {",
+        new: "} else if false {",
+        expected_matches: 1,
+        scope: None,
+    },
+    MutantSpec {
+        name: "v2-unknown-kind-accepted",
+        old: "if input.take(1)?[0] != DIGEST_KIND_SHA256 {",
+        new: "if input.take(1)?[0] == 255 {",
+        expected_matches: 1,
+        scope: None,
+    },
+    MutantSpec {
+        name: "v2-exact-field-unbounded",
+        old: "if size > MAX_ARCHIVE {",
+        new: "if false {",
+        expected_matches: 1,
+        scope: None,
+    },
+    MutantSpec {
+        name: "v2-fingerprint-skips-lengths",
+        old: "hash.update(geometry.len().to_le_bytes());",
+        new: "",
+        expected_matches: 1,
+        scope: Some(DECODE_V2_SCOPE),
+    },
+    MutantSpec {
+        name: "v2-fingerprint-skips-attributes",
+        old: "hash.update(attributes.sha256());",
+        new: "",
+        expected_matches: 1,
+        scope: Some(DECODE_V2_SCOPE),
+    },
+    MutantSpec {
+        name: "v2-form-changes-fingerprint",
+        old: "hash.update(b\"NWOBS02\\0\");",
+        new: "hash.update([u8::from(matches!(geometry, Field::Exact(_)))]);",
+        expected_matches: 1,
+        scope: Some(DECODE_V2_SCOPE),
+    },
+    MutantSpec {
+        name: "v2-empty-field-accepted",
+        old: "if geometry.len() == 0 || attributes.len() == 0 {",
+        new: "if false {",
+        expected_matches: 1,
+        scope: Some(DECODE_V2_SCOPE),
+    },
+    MutantSpec {
+        name: "v2-duplicate",
+        old: "if !seen.insert(id) {",
+        new: "if !seen.insert(id) && false {",
+        expected_matches: 1,
+        scope: Some(DECODE_V2_SCOPE),
+    },
+    MutantSpec {
+        name: "v2-trailing",
+        old: "if !input.remaining.is_empty() {",
+        new: "if false {",
+        expected_matches: 1,
+        scope: Some(DECODE_V2_SCOPE),
     },
 ];
 

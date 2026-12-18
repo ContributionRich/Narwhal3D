@@ -17,6 +17,7 @@ import os
 import tempfile
 from pathlib import Path
 import struct
+import sys
 import unittest
 import uuid
 
@@ -180,6 +181,116 @@ class ObserverTests(unittest.TestCase):
             attributes = observer.copy_attributes(self.file,oid,holder)
             self.file.Objects.Delete(oid);self.file.Objects.Add(geometry,attributes)
             self.assertEqual(observer.observe(self.file),observer.observe_reference(self.file))
+
+    def test_fields_past_16_mib_are_carried_as_sha256(self):
+        """NWOBS02: three 750000-point clouds (canonical geometry archives past the 16 MiB
+        exact-field cap; the 2.25M-vertex mesh application save is the campaign repro) observe with the pinned
+        runtime hash as length + SHA-256, decoded by the Rust oracle. Without the hash such a
+        field refuses by name. Small rows keep exact bytes; one changed point changes only
+        its row's digest; the extra peak RSS of the observation does not scale with the
+        archives (one native duplicate + bounded buffers, not the serialized bytes)."""
+        if core is None or rust_check is None:
+            self.skipTest('explicit application core (--core) and Rust check (--rust-check) required')
+        loader_path = Path(__file__).resolve().parents[1] / 'narwhal3d/native_document_observer.py'
+        spec = importlib.util.spec_from_file_location('nw_observer_large_fields', loader_path)
+        loader = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(loader)
+        provider = loader._CompactProvider(ctypes.CDLL(str(core)))
+        # Point clouds archive their double coordinates uncompressed: 750000 points are
+        # ~18 MB of canonical bytes each (meshes are zlib-compressed and vary with data).
+        def cloud(changed=None, points=750_000):
+            result = r3.PointCloud()
+            for k in range(points):
+                result.Add(r3.Point3d(k, k % 17, k % 31) if k != changed else r3.Point3d(0.5, 0.5, 0.25))
+            return result
+        mesh = cloud()
+        self.assertEqual(mesh.Count, 750_000)
+        ids = [self.add(mesh.Duplicate(), name=f'large {k}') for k in range(3)]
+        small = self.add(name='small')
+        with self.assertRaisesRegex(RuntimeError, 'pinned runtime hash'):
+            observer.observe(self.file)
+
+        def rows(data):
+            self.assertEqual(data[:8], b'NWOBS02\0')
+            with tempfile.TemporaryDirectory() as folder:
+                path = Path(folder) / 'witness'
+                path.write_bytes(data)
+                result = subprocess.run([str(rust_check), str(path)], capture_output=True, timeout=60)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return {row['id']: row for row in json.loads(result.stdout)['rows']}
+
+        data = observer.observe(self.file, provider.capsule)
+        self.assertLess(len(data), 64 * 1024)
+        first = rows(data)
+        for oid in ids:
+            self.assertGreater(first[oid]['lengths'][0], 16 * 1024 * 1024)
+            self.assertEqual(first[oid]['geometry_bytes'], 0)
+            self.assertGreater(first[oid]['attribute_bytes'], 0)
+        # Equal clouds, different attributes (id, name): equal lengths, distinct row digests.
+        self.assertEqual(len({first[oid]['lengths'][0] for oid in ids}), 1)
+        self.assertEqual(len({first[oid]['digest'] for oid in ids}), 3)
+        # Every NWOBS02 row has a fingerprint; a small row still travels exact.
+        self.assertIsNotNone(first[small]['digest'])
+        self.assertGreater(first[small]['geometry_bytes'], 0)
+        self.assertEqual(observer.observe(self.file, provider.capsule), data, 'repeatable')
+        # One changed point of one cloud (same id, same attributes) changes only its row.
+        changed = cloud(changed=1234)
+        holder = r3.File3dm()
+        attributes = observer.copy_attributes(self.file, ids[1], holder)
+        self.file.Objects.Delete(ids[1]); self.file.Objects.Add(changed, attributes)
+        second = rows(observer.observe(self.file, provider.capsule))
+        self.assertEqual(second[ids[1]]['lengths'], first[ids[1]]['lengths'])
+        self.assertNotEqual(second[ids[1]]['digest'], first[ids[1]]['digest'])
+        for oid in (ids[0], ids[2]):
+            self.assertEqual(second[oid]['digest'], first[oid]['digest'])
+        # Exact bytes are budgeted (64 MiB per batch): five ~14 MB clouds, each under the
+        # 16 MiB field cap, travel exact until the budget is spent, then as digests.
+        for oid in ids + [small]:
+            self.file.Objects.Delete(oid)
+        medium = cloud(points=600_000)
+        budgeted = [self.add(medium.Duplicate(), name=f'medium {k}') for k in range(5)]
+        third = rows(observer.observe(self.file, provider.capsule))
+        sizes = [third[oid]['lengths'][0] for oid in budgeted]
+        self.assertTrue(all(12 * 2**20 < n <= 16 * 2**20 for n in sizes), sizes)
+        exact = [third[oid]['geometry_bytes'] > 0 for oid in budgeted]
+        self.assertEqual(exact, [True] * 4 + [False], 'the fifth exceeds the 64 MiB budget')
+        self.assertEqual(len(set(sizes)), 1)
+        # Alone, the digested fifth travels exact -- with the same row fingerprint.
+        for oid in budgeted[:4]:
+            self.file.Objects.Delete(oid)
+        alone = rows(observer.observe(self.file, provider.capsule))
+        self.assertGreater(alone[budgeted[4]]['geometry_bytes'], 0)
+        self.assertEqual(alone[budgeted[4]]['digest'], third[budgeted[4]]['digest'])
+        self.file.Objects.Delete(budgeted[4])
+        for k, oid in enumerate(ids):
+            geometry = changed if k == 1 else mesh
+            attributes = r3.ObjectAttributes()
+            attributes.Name = f'large {k}'
+            self.file.Objects.Add(geometry.Duplicate(), attributes)
+        # Peak memory, measured in a fresh process: clear VmHWM after the read, observe once.
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'large.3dm'
+            self.assertTrue(self.file.Write(str(path), 8))
+            probe = (
+                'import ctypes,importlib.util,json,sys,rhino3dm as r3\n'
+                'spec=importlib.util.spec_from_file_location("_narwhal_document_observer",sys.argv[1])\n'
+                'o=importlib.util.module_from_spec(spec);spec.loader.exec_module(o)\n'
+                'spec=importlib.util.spec_from_file_location("loader",sys.argv[3])\n'
+                'l=importlib.util.module_from_spec(spec);spec.loader.exec_module(l)\n'
+                'p=l._CompactProvider(ctypes.CDLL(sys.argv[2]));f=r3.File3dm.Read(sys.argv[4])\n'
+                'kib=lambda k:int(next(x for x in open("/proc/self/status") if x.startswith(k)).split()[1])\n'
+                'open("/proc/self/clear_refs","w").write("5");before=kib("VmRSS:")\n'
+                'n=len(o.observe(f,p.capsule))\n'
+                'print(json.dumps(dict(before=before,peak=kib("VmHWM:"),out=n)))\n')
+            result = subprocess.run([sys.executable, '-c', probe, str(Path(observer.__file__)), str(core),
+                                     str(loader_path), str(path)], capture_output=True, text=True, timeout=600)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            memory = json.loads(result.stdout)
+        extra = (memory['peak'] - memory['before']) * 1024
+        archives = sum(first[oid]['lengths'][0] for oid in ids)
+        print(f'NWOBS02 memory: extra peak {extra / 2**20:.1f} MiB for {archives / 2**20:.1f} MiB '
+              f'of digested archives (one archive {first[ids[0]]["lengths"][0] / 2**20:.1f} MiB)', flush=True)
+        self.assertLess(extra, archives // 2, 'observation memory must not scale with the archives')
 
     def test_empty_and_repeat_are_stable(self):
         self.assertEqual(decode(observer.observe(self.file)), [])
