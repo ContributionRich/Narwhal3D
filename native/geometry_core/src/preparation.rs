@@ -1,5 +1,6 @@
 //! Physical station preparation: exact OCCT candidates, Rust admission/ambiguity policy.
 use crate::*;
+use narwhal_detmath::DetMath;
 
 pub const CAPABILITY: u64 = 1 << 8;
 const MAX_INPUT: usize = 16 * 1024 * 1024;
@@ -71,7 +72,7 @@ fn resolve(
         }
     }
     let chosen = chosen.ok_or(7_u32)?;
-    let magnitude = point[0].hypot(point[1]).hypot(point[2]);
+    let magnitude = point[0].dhypot(point[1]).dhypot(point[2]);
     if !magnitude.is_finite() {
         return Err(1);
     }

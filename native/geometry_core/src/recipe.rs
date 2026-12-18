@@ -1133,6 +1133,7 @@ pub unsafe extern "C" fn narwhal_geometry_core_recipe_replay_v1(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use narwhal_detmath::DetMath;
 
     fn refusal(json: &str) -> Refusal {
         replay_recipe(json.as_bytes(), 0).expect_err("must refuse")
@@ -1229,9 +1230,9 @@ mod tests {
     fn wavy_bezier_loop(n: usize) -> String {
         let point = |k: usize| {
             let t = std::f64::consts::TAU * k as f64 / n as f64;
-            let r = 20.0 + 3.0 * (7.0 * t).sin();
-            let dr = 21.0 * (7.0 * t).cos();
-            let (s, c) = t.sin_cos();
+            let r = 20.0 + 3.0 * (7.0 * t).dsin();
+            let dr = 21.0 * (7.0 * t).dcos();
+            let (s, c) = t.dsin_cos();
             ([r * c, r * s], [dr * c - r * s, dr * s + r * c])
         };
         let h = std::f64::consts::TAU / n as f64 / 3.0;
@@ -1651,7 +1652,7 @@ mod tests {
         };
         let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
         let dist = |a: [f64; 3], b: [f64; 3]| {
-            ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
+            ((a[0] - b[0]).dpowi(2) + (a[1] - b[1]).dpowi(2) + (a[2] - b[2]).dpowi(2)).sqrt()
         };
 
         let open_arc = r#"{"kind":"extrusion","profile":{"ctype":"arc","center":[0,0,0],"normal":[0,0,1],"xaxis":[1,0,0],"radius":4.0,"start":0.0,"end":1.5707963267948966},"dir":[0,0,4],"solid":false}"#;
@@ -1859,7 +1860,7 @@ mod tests {
 
     fn worst_distance(a: &Edge, b: &Edge) -> f64 {
         let gap = |(p, q): (&[f64; 3], &[f64; 3])| {
-            ((p[0] - q[0]).powi(2) + (p[1] - q[1]).powi(2) + (p[2] - q[2]).powi(2)).sqrt()
+            ((p[0] - q[0]).dpowi(2) + (p[1] - q[1]).dpowi(2) + (p[2] - q[2]).dpowi(2)).sqrt()
         };
         a.points.iter().zip(&b.points).map(gap).fold(0.0, f64::max)
     }
@@ -1938,7 +1939,7 @@ mod tests {
         let after = inspect_edge(&replay);
         assert_eq!(after.degree, 5);
         for p in &after.points {
-            let radius = ((p[0] - 1.0).powi(2) + (p[1] - 2.0).powi(2)).sqrt();
+            let radius = ((p[0] - 1.0).dpowi(2) + (p[1] - 2.0).dpowi(2)).sqrt();
             assert!(
                 (radius - 4.0).abs() <= 1e-12 && (p[2] - 3.0).abs() <= 1e-12,
                 "{p:?}"

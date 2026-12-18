@@ -2,6 +2,7 @@
 //! `join_exact` verification, `sweep1_parallel`, `sweep1_freeform_approx`, the tapered
 //! `extrusion`, and `native_master` wrapper types. Mirrors `occt_backend.from_recipe` and
 //! `surfacing_backend.replay` / `replay_freeform`.
+use narwhal_detmath::DetMath;
 
 use crate::recipe::{check_recipe_keys, native_master_bytes, refuse, Refusal, Replay};
 use crate::recipe_profiles::{push_curve, truthy, vec3};
@@ -554,7 +555,7 @@ pub(crate) fn eval_tapered_extrusion(
         d[1] / length,
         d[2] / length,
         a,
-        length / a.cos(),
+        length / a.dcos(),
     ];
     let mut needs_cap = 0u32;
     let status = unsafe {
@@ -899,7 +900,7 @@ fn compute_smooth_corner_poles(
         base_lens.push(len);
     }
 
-    let delta = length * alpha.tan();
+    let delta = length * alpha.dtan();
     let s_tap = if inward { -1.0 } else { 1.0 };
     let lift = scale(d_hat, length);
     let mut top_verts = Vec::with_capacity(m);
@@ -994,7 +995,7 @@ fn eval_tapered_extrusion_smooth(
                 d[1] / length,
                 d[2] / length,
                 alpha,
-                length / alpha.cos(),
+                length / alpha.dcos(),
             ];
             let mut needs_cap = 0u32;
             let status = unsafe {

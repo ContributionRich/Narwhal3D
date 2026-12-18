@@ -27,6 +27,8 @@
 // deliberately treats NaN as invalid input.
 #![allow(clippy::needless_range_loop, clippy::neg_cmp_op_on_partial_ord)]
 
+use narwhal_detmath::DetMath;
+
 pub const STATUS_OK: i32 = 0;
 pub const STATUS_INVALID_INPUT: i32 = 1;
 pub const STATUS_NOT_SIMPLE: i32 = 2;
@@ -579,7 +581,7 @@ fn biased_targets(
             }
             let nearest = anchors
                 .iter()
-                .map(|anchor| (sample[0] - anchor[0]).hypot(sample[1] - anchor[1]))
+                .map(|anchor| (sample[0] - anchor[0]).dhypot(sample[1] - anchor[1]))
                 .fold(f64::INFINITY, f64::min);
             [
                 sample[0],
@@ -624,7 +626,7 @@ pub fn fit(
         y0 = y0.min(sample[1]);
         y1 = y1.max(sample[1]);
     }
-    let diagonal = (x1 - x0).hypot(y1 - y0);
+    let diagonal = (x1 - x0).dhypot(y1 - y0);
     if !(diagonal > 0.0) || (x1 - x0) <= diagonal * 1.0e-6 || (y1 - y0) <= diagonal * 1.0e-6 {
         return Err((STATUS_INVALID_INPUT, None));
     }
