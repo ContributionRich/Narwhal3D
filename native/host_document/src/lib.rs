@@ -1614,6 +1614,19 @@ pub mod build {
         }
         Ok(ffi::nurbs_surface(rational, order, count, cv, knots_u, knots_v)?.into())
     }
+    /// An exact polycurve (ON_PolyCurve) of curve segment archives in order, each kept
+    /// as it is; every segment must start where the previous one ends.
+    pub fn poly_curve(segments: &[&[u8]]) -> Result<Arc<[u8]>> {
+        if segments.len() < 2 {
+            return Err(Error::new("a polycurve needs at least two segments"));
+        }
+        let mut plan = (segments.len() as u32).to_le_bytes().to_vec();
+        for c in segments {
+            plan.extend_from_slice(&(c.len() as u32).to_le_bytes());
+            plan.extend_from_slice(c);
+        }
+        Ok(ffi::build_poly_curve(&plan)?.into())
+    }
     /// A point object (ON_Point).
     pub fn point(p: [f64; 3]) -> Result<Arc<[u8]>> {
         if p.iter().any(|v| !v.is_finite()) {

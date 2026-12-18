@@ -249,6 +249,33 @@ extern "C" uint8_t* nhd_build_planar_face(const uint8_t* curves, size_t n, size_
     return r;
 }
 
+// An exact polycurve of curve segments in order (NURBS, line or arc curves, each kept as
+// it is; nothing is approximated). Each segment must start where the previous one ends.
+// Plan: as nhd_build_planar_face.
+extern "C" uint8_t* nhd_build_poly_curve(const uint8_t* curves, size_t n, size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] {
+        In in{curves, n};
+        const uint32_t count = in.u32();
+        if (count < 2) throw std::runtime_error("a polycurve needs at least two segments");
+        ON_PolyCurve pc;
+        for (uint32_t i = 0; i < count; ++i) {
+            auto c = typed_from<ON_Curve>(in.blob(), "a curve");
+            if (i > 0 && pc.PointAtEnd().DistanceTo(c->PointAtStart()) > 1e-9)
+                throw std::runtime_error("polycurve segments do not meet end to start");
+            ON_Curve* raw = c.release();
+            if (!pc.Append(raw)) {
+                delete raw;
+                throw std::runtime_error("openNURBS refused a polycurve segment");
+            }
+        }
+        if (in.at != n) throw std::runtime_error("trailing curve data");
+        if (!pc.IsValid()) throw std::runtime_error("the polycurve is not valid");
+        r = give(archive_of(pc), size);
+    });
+    return r;
+}
+
 // A capped extrusion along +Z by `height` of a closed outer profile in the world XY plane
 // (z = 0) with closed inner profiles (holes), as its exact closed brep (ON_Extrusion's
 // BrepForm: planar caps trimmed by the profiles, side faces swept from the profiles).

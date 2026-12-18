@@ -90,6 +90,13 @@ impl Document {
             }
         }
         let type_name = match facts.kind {
+            1 if o.geometry.class == "ON_PolyCurve" => {
+                if facts.closed[0] {
+                    "closed polycurve"
+                } else {
+                    "polycurve"
+                }
+            }
             1 => {
                 if facts.closed[0] {
                     "closed curve"

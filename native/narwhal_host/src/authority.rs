@@ -31,6 +31,9 @@ pub struct Authority {
     pub pending_copies: Vec<(hd::Id, [f64; 16])>,
     /// The exact archive for the next NEW object (a Box's `brep_box`).
     pub pending_archive: Option<std::sync::Arc<[u8]>>,
+    /// Exact archives for the next NEW objects in order, after `pending_archive` (a
+    /// Join's polycurves, which the display's NURBS form cannot rebuild).
+    pub pending_archives: std::collections::VecDeque<std::sync::Arc<[u8]>>,
     /// Where new objects go (the reference application's current layer; not an Undo step). `None` or a
     /// deleted layer means the first layer.
     pub current_layer: Option<hd::Id>,
@@ -107,6 +110,7 @@ impl Authority {
             pending_xform: None,
             pending_copies: Vec::new(),
             pending_archive: None,
+            pending_archives: Default::default(),
             current_layer: None,
         })
     }
@@ -127,6 +131,7 @@ impl Authority {
                 pending_xform: None,
                 pending_copies: Vec::new(),
                 pending_archive: None,
+                pending_archives: Default::default(),
                 current_layer: None,
             },
             shown,
@@ -140,6 +145,7 @@ impl Authority {
             pending_xform: None,
             pending_copies: Vec::new(),
             pending_archive: None,
+            pending_archives: Default::default(),
             current_layer: None,
         }
     }
@@ -449,6 +455,7 @@ impl Authority {
         let shift = self.pending_xform.take();
         let mut copies = std::mem::take(&mut self.pending_copies).into_iter();
         let mut archive = self.pending_archive.take();
+        let mut queued = std::mem::take(&mut self.pending_archives);
         let layer = self.layer()?;
         let mut objects = Vec::new();
         for o in added {
@@ -504,7 +511,7 @@ impl Authority {
                     new
                 }
                 _ => {
-                    let bytes = match archive.take() {
+                    let bytes = match archive.take().or_else(|| queued.pop_front()) {
                         Some(a) => a,
                         None => encode(&o.geometry)?,
                     };

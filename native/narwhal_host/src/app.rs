@@ -455,7 +455,8 @@ const IMPORT_FILTERS: [(&str, &[&str]); 2] = [
     ("STEP (*.step, *.stp)", &["step", "stp"]),
     ("the reference application 3D Models", &["3dm", "narwhal"]),
 ];
-const INSERT_FILTERS: [(&str, &[&str]); 1] = [("the reference application 3D Models", &["3dm", "narwhal"])];
+const INSERT_FILTERS: [(&str, &[&str]); 1] =
+    [("the reference application 3D Models", &["3dm", "narwhal"])];
 const EXPORT_FILTERS: [(&str, &[&str]); 2] = [
     ("STEP (*.step, *.stp)", &["step", "stp"]),
     ("STL binary (*.stl)", &["stl"]),
@@ -1644,7 +1645,9 @@ impl App {
         };
         match effect {
             // applied above by effects_curves
-            Effect::Corner { .. } => Err("a curve effect outside its handler".into()),
+            Effect::Corner { .. } | Effect::Join(_) => {
+                Err("a curve effect outside its handler".into())
+            }
             Effect::Point(p) => label(Geometry::Point(p), h, doc, "point"),
             Effect::Line(a, b) => label(Geometry::Curve(line_curve(a, b)), h, doc, "line"),
             Effect::Polyline(p) => label(Geometry::Curve(geom::polyline(&p)), h, doc, "polyline"),

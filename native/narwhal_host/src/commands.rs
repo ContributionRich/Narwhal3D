@@ -26,7 +26,7 @@ fn boolean(op: &'static str, names: Vec<String>, delete_input: bool) -> Effect {
     }
 }
 
-pub const NATIVE_HOST_COMMANDS: [CommandId; 40] = [
+pub const NATIVE_HOST_COMMANDS: [CommandId; 41] = [
     CommandId::Point,
     CommandId::Hide,
     CommandId::Lock,
@@ -67,6 +67,7 @@ pub const NATIVE_HOST_COMMANDS: [CommandId; 40] = [
     CommandId::Rotate3D,
     CommandId::Fillet,
     CommandId::Chamfer,
+    CommandId::Join,
 ];
 
 /// A regular polygon's closed vertex loop. MEASURED (bridge.make_polygon and the
@@ -123,6 +124,8 @@ pub enum Effect {
     Box([f64; 3], [f64; 3], f64, CPlane),
     Delete(Vec<String>),
     /// Fillet / Chamfer between two curves: command_core's exact output curves.
+    /// Join the named curves end to end (selection order).
+    Join(Vec<String>),
     Corner {
         chamfer: bool,
         request: narwhal_command_core::fillet::CornerRequest,
@@ -426,6 +429,7 @@ impl Runner {
                     Payload::CreateCylinder(c, r, h, xy) => Some(Effect::Cylinder(c, r, h, xy)),
                     Payload::CreateDivide(r) => Some(Effect::Divide(r)),
                     Payload::CreateExtend(r) => Some(Effect::Extend(r)),
+                    Payload::JoinCurves(names) => Some(Effect::Join(names)),
                     Payload::CreateFilletCurves(request) => Some(Effect::Corner {
                         chamfer: false,
                         request,

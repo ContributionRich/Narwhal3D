@@ -230,3 +230,63 @@ fn point_box_and_surface_builders_are_exact() {
         g => panic!("{g:?}"),
     }
 }
+
+/// A polycurve built from exact segments (a line and a rational quarter arc) stays ONE
+/// ON_PolyCurve object: displayed as its exact NURBS form, saved, and reopened with the
+/// same archive; segments that do not meet are refused.
+#[test]
+fn poly_curve_of_a_line_and_an_arc_is_exact_and_survives_save() {
+    if !require_opennurbs() {
+        return;
+    }
+    let line =
+        build::nurbs_curve(3, false, 2, 2, &[0.0, 0.0, 0.0, 2.0, 0.0, 0.0], &[0.0, 2.0]).unwrap();
+    let w = std::f64::consts::FRAC_1_SQRT_2;
+    let arc = build::nurbs_curve(
+        3,
+        true,
+        3,
+        3,
+        &[2.0, 0.0, 0.0, 1.0, 3.0 * w, 0.0, 0.0, w, 3.0, 1.0, 0.0, 1.0],
+        &[0.0, 0.0, 1.0, 1.0],
+    )
+    .unwrap();
+    let pc = build::poly_curve(&[&line, &arc]).unwrap();
+    match narwhal_host_document::display::decode(&pc).unwrap() {
+        DisplayGeometry::Curve(c) => {
+            assert!(
+                c.rational && c.order == 3,
+                "the arc stays rational degree 2"
+            );
+            let n = c.cv_count();
+            let end = &c.cvs[(n - 1) * 4..n * 4];
+            assert_eq!([end[0] / end[3], end[1] / end[3]], [3.0, 1.0]);
+            assert_eq!(&c.cvs[..2], &[0.0, 0.0]);
+        }
+        g => panic!("{g:?}"),
+    }
+    let gap =
+        build::nurbs_curve(3, false, 2, 2, &[5.0, 0.0, 0.0, 6.0, 0.0, 0.0], &[0.0, 1.0]).unwrap();
+    assert!(
+        build::poly_curve(&[&line, &gap]).is_err(),
+        "segments must meet"
+    );
+    assert!(build::poly_curve(&[&line]).is_err());
+    let s = Scratch::new("d-pc");
+    let mut doc = Document::new().unwrap();
+    let o = doc.new_object(pc.clone(), doc.layers()[0].id).unwrap();
+    let id = o.id;
+    assert_eq!(o.geometry.class, "ON_PolyCurve");
+    let mut tx = doc.begin("Join");
+    tx.add_object(o).unwrap();
+    tx.commit();
+    doc.save_3dm(&s.file("pc.3dm")).unwrap();
+    let again = Document::open_3dm(&s.file("pc.3dm")).unwrap();
+    assert_eq!(again.object(id).unwrap().geometry.class, "ON_PolyCurve");
+    assert_eq!(
+        &*again.geometry_archive(id).unwrap(),
+        &*pc,
+        "byte-exact after reopen"
+    );
+    assert_eq!(again.what(id).unwrap().type_name, "polycurve");
+}
