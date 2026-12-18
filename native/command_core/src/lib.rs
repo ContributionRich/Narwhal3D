@@ -28,6 +28,7 @@ pub mod extend;
 pub mod extract_control_polygon_v1;
 pub mod extract_curve_controls_v1;
 pub mod extrude;
+pub mod fillet;
 pub mod handle_curve_session_v1;
 pub mod join;
 pub mod layer_commands;
@@ -1321,6 +1322,8 @@ pub unsafe extern "C" fn nc_session_claim(session: SessionHandle, claim: *mut Cl
             engine::Payload::CreateExtend(request) => request.rows()[0],
             engine::Payload::CreateSplit(request) => request.rows()[0],
             engine::Payload::TrimCurves(request) => request.rows()[0],
+            engine::Payload::CreateFilletCurves(request)
+            | engine::Payload::CreateChamferCurves(request) => request.rows()[0],
             engine::Payload::CreateArrayLinear(request) => {
                 request.offsets.first().copied().unwrap_or([0.0; 3])
             }

@@ -19727,6 +19727,10 @@ def _within_pick_range(geom, d, pick_fraction):
     return d <= max(pick_fraction * diagonal((lo.X, lo.Y, lo.Z), (hi.X, hi.Y, hi.Z)), 1e-9)
 
 
+#: Revert switch: "1" puts Fillet and Chamfer back on their Python protocol.
+PYTHON_FILLET_ENV = "NARWHAL_PYTHON_FILLET"
+
+
 class _TwoCurveCmd(Command):
     """Shared by `Fillet` / `Chamfer`: two `OBJECTS` steps, answered by two DIFFERENT
     curves.
@@ -19739,6 +19743,139 @@ class _TwoCurveCmd(Command):
     here takes the first selected curve not already chosen."""
 
     preselect_names = 0
+
+    # Native by default (revert: NARWHAL_PYTHON_FILLET=1): command_core owns the steps, options,
+    # refusals, segment picking, the corner solvers, the trims, extensions and joins, and the
+    # message (native/command_core/src/fillet.rs). Python feeds each curve's exact NURBS form
+    # (a joined curve's segments first) and replaces / adds the exact output curves.
+    _native = None
+    _native_prompt = None
+
+    def begin(self, ctx):
+        if os.environ.get(PYTHON_FILLET_ENV) == "1":
+            return super().begin(ctx)
+        command = native_command.COMMAND_CHAMFER if self.name == "Chamfer" \
+            else native_command.COMMAND_FILLET
+        self._native = native_command.Session(command, _registry_revision(ctx),
+                                              self._active_cplane(ctx), coords.MODEL_UNIT)
+        self._native.set_document_tolerance(self._autoclose_tolerance(ctx))
+        return self._native_settle(ctx, self._native.first)
+
+    def _native_state(self):
+        try:
+            return self._native.divide_state()
+        except native_command.CommandError:
+            return None                 # the session is over
+
+    @property
+    def prompt(self):
+        return self._native_prompt if self._native is not None else super().prompt
+
+    def _feed(self, text, ctx):
+        if self._native is None:
+            return super()._feed(text, ctx)
+        if self._native_state() is None:
+            return f"{self.name} cancelled", True
+        pick = (getattr(self, "pick_points", None) or {}).pop(self.step_index, None)
+        try:
+            selection = [o.name for o in (ctx.selected_objects() or [])]
+        except Exception:  # noqa: BLE001
+            selection = []
+        kind = native_command.INPUT_TEXT if pick is None else native_command.INPUT_TEXT_CURSOR
+        reply = self._native.feed(kind, (text or "").strip(), _registry_revision(ctx),
+                                  self._active_cplane(ctx), coords.MODEL_UNIT, selection,
+                                  point=pick if pick is not None else (0.0, 0.0, 0.0))
+        return self._native_settle(ctx, reply)
+
+    def _native_settle(self, ctx, reply):
+        n = native_command
+        messages = []
+        while True:
+            if reply.message:
+                messages.append(reply.message)
+            if reply.transition == n.EFFECT:
+                self._native.claim(reply, _registry_revision(ctx))
+                reply = self._native_apply(ctx, reply)
+                continue
+            self._native_prompt = reply.prompt
+            state = self._native_state()
+            if state is not None:
+                # Mirror the step kind the viewport reads (an object pick or a typed number).
+                self.steps = [(reply.prompt if i == state.step_index else "",
+                               NUMBER if i == state.step_index and state.role == 1 else OBJECTS)
+                              for i in range(state.step_count)]
+                self.step_index = state.step_index
+            if reply.transition != n.PROMPT:
+                return "\n".join(messages) or None, True
+            if state is None or state.role != n.CORNER_ROLE_CURVES:
+                return "\n".join(messages) or None, False
+            reply = self._native_feed_curve(ctx, state.names[state.curve_count])
+
+    def _native_feed_curve(self, ctx, name):
+        """`name`'s exact NURBS form, a joined curve's segments first (Fillet picks them)."""
+        n = native_command
+        geom, revision = ctx.geom_by_name(name), _registry_revision(ctx)
+        if geom is None:
+            return self._native.feed_curve(name, revision, flags=n.CURVE_MISSING)
+        if not isinstance(geom, r3.Curve):
+            return self._native.feed_curve(name, revision, flags=n.CURVE_NOT_A_CURVE)
+
+        def flags(curve):
+            return ExtendCmd._hints(curve) | (n.CURVE_CLOSED if curve.IsClosed else 0)
+
+        segments = self._flat_segments(geom) if self.name == "Fillet" else []
+        for seg in segments if len(segments) > 1 else ():
+            nurbs = seg if isinstance(seg, r3.NurbsCurve) else seg.ToNurbsCurve()
+            self._native.feed_curve(name, revision, nurbs_data.arrays(nurbs),
+                                    n.CURVE_SEGMENT_START | n.CURVE_SEGMENT_END | flags(seg))
+        nurbs = geom if isinstance(geom, r3.NurbsCurve) else geom.ToNurbsCurve()
+        if nurbs is None:
+            return self._native.feed_curve(name, revision, flags=n.CURVE_NO_NURBS)
+        return self._native.feed_curve(name, revision, nurbs_data.arrays(nurbs), flags(geom))
+
+    def _native_apply(self, ctx, reply):
+        """Replace, delete and add the session's exact output curves in one Undo record."""
+        n, session = native_command, self._native
+        names = list(session.effect_names(reply))
+        action_a, action_b, flags = (int(v) for v in session.effect_points(reply)[0])
+        curves = session.effect_curves(reply)
+        groups = []
+        for g in range(3):
+            parts = [nurbs_data.from_output(c) for c in curves if c.group == g]
+            if len(parts) > 1:
+                whole = r3.PolyCurve()
+                if not all(whole.Append(p) for p in parts):
+                    return session.resolve(reply, n.FAILED_OUTCOME, _registry_revision(ctx),
+                                           f"{self.name}: the pieces could not be joined")
+                whole.RemoveNesting()
+                parts = [whole]
+            groups.append(parts)
+        layer = _layer_index_of(ctx, names[0])
+        shown = None
+        for k, action in enumerate((action_a, action_b)):
+            if action == n.CORNER_REPLACE:
+                new = _replace_curve(ctx, names[k], groups[k])
+                shown = shown or new[0]
+            elif action == n.CORNER_DELETE:
+                _replace_curve(ctx, names[k], [])
+        if flags & n.CORNER_ADD_CORNER:
+            _i, shown = ctx.add_geometry(groups[2][0], self.name, layer)
+        return session.resolve(reply, n.APPLIED, _published_revision(ctx), shown)
+
+    @staticmethod
+    def _flat_segments(geom):
+        """Every SINGLE segment of `geom`, in order. A joined result can hold a polyline
+        inside a polycurve (Join=Yes of two polylines and an arc explodes to
+        [PolylineCurve, NurbsCurve, PolylineCurve]), so explode until nothing splits."""
+        out, todo = [], [geom]
+        while todo:
+            g = todo.pop(0)
+            parts = bridge.explode_curve(g)
+            if parts:
+                todo[0:0] = list(parts)
+            else:
+                out.append(g)
+        return out
 
     def _feed_objects_step(self, text, ctx):
         if not text:
@@ -19882,21 +20019,6 @@ class FilletCmd(_TwoCurveCmd):
 
         return segments, _fillet.segment_near(segments, point)
 
-    @staticmethod
-    def _flat_segments(geom):
-        """Every SINGLE segment of `geom`, in order. A joined result can hold a polyline
-        inside a polycurve (Join=Yes of two polylines and an arc explodes to
-        [PolylineCurve, NurbsCurve, PolylineCurve]), so explode until nothing splits."""
-        out, todo = [], [geom]
-        while todo:
-            g = todo.pop(0)
-            parts = bridge.explode_curve(g)
-            if parts:
-                todo[0:0] = list(parts)
-            else:
-                out.append(g)
-        return out
-
     def _rejoin(self, ctx, picked, trimmed):
         """The joined curve rebuilt around its trimmed segment, or None if it would not
         stay ONE curve (the trim cut it in two)."""
@@ -20016,6 +20138,8 @@ class ChamferCmd(_TwoCurveCmd):
     @property
     def prompt(self):
         base = super().prompt
+        if self._native is not None:
+            return base
         shown = f"Distances={_num(self.distances[0])},{_num(self.distances[1])}"
         return base.replace("( Distances  ", f"( {shown}  ").replace("( Distances )", f"( {shown} )")
 
@@ -20038,6 +20162,8 @@ class ChamferCmd(_TwoCurveCmd):
         return super().on_mode(name, ctx)
 
     def _feed(self, text, ctx):
+        if self._native is not None:
+            return super()._feed(text, ctx)
         at = self.step_index
         kind = self.steps[at][1] if at < len(self.steps) else None
         out = super()._feed(text, ctx)

@@ -282,6 +282,17 @@ impl TrimState {
             }
         }
         if matches!(step.next, crate::protocol::Next::Execute) {
+            // MEASURED `TrimCmd.execute`: a surface cutter is refused before anything is picked.
+            if let Some(c) = self
+                .cutter_data
+                .iter()
+                .find(|c| c.exists() && !c.is_curve())
+            {
+                return Ok(Step::finish(Some(format!(
+                    "{NAME}: {} is not a curve -- trimming with a surface is not implemented yet",
+                    c.name
+                ))));
+            }
             // A pick: the host is asked for the object under it.
             self.awaiting_target = true;
             return Ok(Step::stay(step.message));

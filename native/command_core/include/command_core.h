@@ -76,6 +76,8 @@ extern "C" {
 #define NC_COMMAND_OFFSET 44u /* one curve, a side point; Distance (a number at the side prompt), Corner/Cap/...; SubCrv: host */
 #define NC_COMMAND_JOIN 42u /* the objects to join (a multi-object set step); curves and surfaces joined exactly by the host */
 #define NC_COMMAND_ROTATE3D 38u /* axis start/end, angle or two reference points; SurfaceNormal and a remembered UseLastAxis: host */
+#define NC_COMMAND_FILLET 40u /* two curves (a click also gives its pick point), then each curve's data: FILLET_CURVES */
+#define NC_COMMAND_CHAMFER 41u /* Fillet's protocol with Distances; effect CHAMFER_CURVES */
 #define NC_COMMAND_TRIM 43u /* cutting curves, then picks: each pick trims (TRIM_CURVES) and the session continues */
 #define NC_COMMAND_CRV_DEVIATION 46u /* two curves (with SubCrv), report min/max deviation and markers until Enter */
 #define NC_COMMAND_REVOLVE 29u /* #52: profile, axis, start/revolution angles, FullCircle/DeleteInput/SplitAtTangents */
@@ -342,6 +344,21 @@ extern "C" {
  * [removed_lo, removed_hi, 0], the pick. APPLIED text = the pieces' display names, one per line
  * (empty: nothing left); FAILED text = the refusal. Both answer NC_TRANSITION_CONTINUE. */
 #define NC_EFFECT_TRIM_CURVES 42u
+/* Fillet/Chamfer: NcDivideState role NC_CORNER_ROLE_CURVES asks for names[curve_count]: feed a
+ * joined curve's segments first (flags NC_CURVE_SEGMENT_START | NC_CURVE_SEGMENT_END, in
+ * order), then the whole curve. The effect: names = the first and second curve; points row 0 =
+ * [action_a, action_b, flags] (NC_CORNER_KEEP/REPLACE/DELETE; NC_CORNER_ADD_CORNER);
+ * nc_session_effect_curve group 0/1 = each name's replacement (joined in order), group 2 = the
+ * new arc or line. APPLIED text = the display name the message shows. */
+#define NC_EFFECT_CREATE_FILLET_CURVES 39u
+#define NC_EFFECT_CREATE_CHAMFER_CURVES 40u
+#define NC_CORNER_ROLE_SELECT 0u
+#define NC_CORNER_ROLE_VALUE 1u
+#define NC_CORNER_ROLE_CURVES 2u
+#define NC_CORNER_KEEP 0u
+#define NC_CORNER_REPLACE 1u
+#define NC_CORNER_DELETE 2u
+#define NC_CORNER_ADD_CORNER 1u
 #define NC_TRIM_ROLE_SELECT 0u
 #define NC_TRIM_ROLE_PICK 1u
 #define NC_TRIM_ROLE_CURVES 2u

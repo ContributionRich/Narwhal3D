@@ -409,6 +409,35 @@ pub(crate) fn line_line(a0: P3, a1: P3, b0: P3, b1: P3) -> Option<Option<(f64, f
     Some(Some((x[i], x[1 - i])))
 }
 
+/// `Curve.Trim(a, b)` on openNURBS data (`order`, homogeneous `cvs`): the exact sub-curve
+/// `(knots, cvs)` over `[a, b]`, or `None` where openNURBS refuses (rhino3dm gives None).
+pub fn trimmed(
+    order: usize,
+    rational: bool,
+    knots: &[f64],
+    cvs: &[f64],
+    a: f64,
+    b: f64,
+) -> Option<(Vec<f64>, Vec<f64>)> {
+    let mut curve = Curve {
+        order,
+        rational,
+        knots: knots.to_vec(),
+        cvs: cvs.to_vec(),
+    };
+    curve.view()?;
+    (curve.trim(a, b) && curve.view().is_some()).then_some((curve.knots, curve.cvs))
+}
+
+/// `ON_NurbsCurve::Reverse` on openNURBS data: `(knots, cvs)` of the same curve run
+/// backwards on the same domain.
+pub fn reversed(knots: &[f64], cvs: &[f64]) -> (Vec<f64>, Vec<f64>) {
+    let (lo, hi) = (knots[0], knots[knots.len() - 1]);
+    let k = knots.iter().rev().map(|&t| lo + hi - t).collect();
+    let c = cvs.chunks_exact(STRIDE).rev().flatten().copied().collect();
+    (k, c)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -535,5 +564,27 @@ mod tests {
             ),
             None
         );
+    }
+
+    /// The public trim is the same curve over the interval; reversal runs it backwards.
+    #[test]
+    fn trimmed_and_reversed_keep_the_exact_curve() {
+        let w = std::f64::consts::FRAC_1_SQRT_2;
+        let arc = [1.0, 0.0, 0.0, 1.0, w, w, 0.0, w, 0.0, 1.0, 0.0, 1.0];
+        let knots = [0.0, 0.0, 1.0, 1.0];
+        let whole = Nurbs::new(3, &knots, &arc, true).unwrap();
+        let (sk, sc) = trimmed(3, true, &knots, &arc, 0.2, 0.7).unwrap();
+        let sub = Nurbs::new(3, &sk, &sc, true).unwrap();
+        assert_eq!(sub.domain(), (0.2, 0.7));
+        let (rk, rc) = reversed(&knots, &arc);
+        let back = Nurbs::new(3, &rk, &rc, true).unwrap();
+        for i in 0..=10 {
+            let t = 0.2 + 0.05 * f64::from(i);
+            let (p, q) = (sub.point(t), whole.point(t));
+            assert!((0..3).all(|c| (p[c] - q[c]).abs() < 1e-14), "t={t}");
+            let (r, s) = (back.point(1.0 - t), whole.point(t));
+            assert!((0..3).all(|c| (r[c] - s[c]).abs() < 1e-14), "t={t}");
+        }
+        assert!(trimmed(3, true, &knots, &arc, 0.7, 0.2).is_none());
     }
 }

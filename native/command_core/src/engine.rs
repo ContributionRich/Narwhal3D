@@ -26,6 +26,7 @@ use crate::divide;
 use crate::ellipse;
 use crate::extend;
 use crate::extrude;
+use crate::fillet;
 use crate::join;
 use crate::offset;
 use crate::pipe;
@@ -107,6 +108,10 @@ pub enum CommandId {
     /// Report minimum and maximum deviation between two curves, with markers.
     CrvDeviation = 46,
     Join = 42,
+    /// `Fillet` (curves): a tangent arc of a radius between two curves, trimming them.
+    Fillet = 40,
+    /// `Chamfer` (curves): a straight line cutting the corner between two curves.
+    Chamfer = 41,
 }
 
 impl CommandId {
@@ -157,6 +162,8 @@ impl CommandId {
             36 => Some(Self::Scale2D),
             37 => Some(Self::Scale1D),
             38 => Some(Self::Rotate3D),
+            40 => Some(Self::Fillet),
+            41 => Some(Self::Chamfer),
             43 => Some(Self::Trim),
             44 => Some(Self::Offset),
             45 => Some(Self::Curvature),
@@ -758,6 +765,9 @@ impl CommandId {
             Self::Split => split::descriptor(),
             // MEASURED: commands.py TrimCmd; `trim::TrimState` owns the picks.
             Self::Trim => trim::descriptor(),
+            // MEASURED: commands.py FilletCmd / ChamferCmd; `fillet::CornerState` owns them.
+            Self::Fillet => fillet::fillet_descriptor(),
+            Self::Chamfer => fillet::chamfer_descriptor(),
             // MEASURED round 08 R29; `array_linear::ArrayLinearState` owns the steps.
             Self::ArrayLinear => array_linear::descriptor(),
             Self::CrvDeviation => crv_deviation::descriptor(),
@@ -1022,11 +1032,10 @@ pub enum Transition {
 /// NOT implemented: `CommandId::from_raw` refuses each one, so `nc_session_create` answers
 /// `NC_UNSUPPORTED`. A PR that implements a family adds the variant with exactly this value and
 /// moves its row out of these tables; the numbering is written down in the crate README.
-pub const RESERVED_COMMAND_IDS: &[(u32, &str)] = &[(40, "FILLET"), (41, "CHAMFER")];
+pub const RESERVED_COMMAND_IDS: &[(u32, &str)] = &[];
 
 /// Effect kinds reserved alongside [`RESERVED_COMMAND_IDS`]; no session emits one yet.
-pub const RESERVED_EFFECT_KINDS: &[(u32, &str)] =
-    &[(39, "CREATE_FILLET_CURVES"), (40, "CREATE_CHAMFER_CURVES")];
+pub const RESERVED_EFFECT_KINDS: &[(u32, &str)] = &[];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u32)]
@@ -1174,6 +1183,14 @@ pub enum EffectKind {
     /// Add point + curvature circle(s) for `Curvature` with `MarkCurvature=Yes` (#978).
     MarkCurvature = 44,
     JoinCurves = 41,
+    /// One fillet: `nc_session_effect_names` gives the first and second curve;
+    /// `nc_session_effect_points` row 0 is `[action_a, action_b, flags]` (`fillet::KEEP`,
+    /// `REPLACE`, `DELETE`; `ADD_CORNER`); `nc_session_effect_curve` gives group 0/1 (each
+    /// name's replacement, joined in order) and group 2 (the new arc). APPLIED text = the
+    /// display name the message shows.
+    CreateFilletCurves = 39,
+    /// One chamfer, laid out as [`EffectKind::CreateFilletCurves`] (group 2 is the line).
+    CreateChamferCurves = 40,
     /// A non-catalog command's `execute`; Rust-level only, never on the C ABI.
     Execute = 1000,
 }
@@ -1369,6 +1386,10 @@ pub enum Payload {
     },
     /// Join: the selected names in selection order.
     JoinCurves(Vec<String>),
+    /// One fillet's document change.
+    CreateFilletCurves(fillet::CornerRequest),
+    /// One chamfer's document change.
+    CreateChamferCurves(fillet::CornerRequest),
     Execute(Vec<Arg>),
 }
 
@@ -1428,6 +1449,8 @@ impl Effect {
             Payload::CreateOffsetCurve(_) => EffectKind::CreateOffsetCurve,
             Payload::MarkCurvature { .. } => EffectKind::MarkCurvature,
             Payload::JoinCurves(_) => EffectKind::JoinCurves,
+            Payload::CreateFilletCurves(_) => EffectKind::CreateFilletCurves,
+            Payload::CreateChamferCurves(_) => EffectKind::CreateChamferCurves,
             Payload::Execute(_) => EffectKind::Execute,
         }
     }
@@ -1677,6 +1700,8 @@ pub struct Session {
     split: split::SplitState,
     /// `Trim` cutters, fed data, the pending pick and the trim count.
     trim: trim::TrimState,
+    /// `Fillet` / `Chamfer` picks, fed curves and the planned corner.
+    corner: fillet::CornerState,
     /// The live viewport cursor for `preview_curves` (Rectangle, Plane, Box; display only).
     preview_cursor: Option<[f64; 3]>,
     /// `ArrayLinear` count, reference points and sticky options.
@@ -1885,6 +1910,7 @@ impl Session {
             offset: offset::OffsetState::default(),
             split: split::SplitState::default(),
             trim: trim::TrimState::default(),
+            corner: fillet::CornerState::new(command == Some(CommandId::Chamfer)),
             preview_cursor: None,
             array_linear: array_linear::ArrayLinearState::default(),
             curvature: curvature_state,
@@ -1942,11 +1968,12 @@ impl Session {
         if let State::Awaiting(_) = self.state {
             return Err(Error::Busy);
         }
-        if self.command != Some(CommandId::Extend) {
-            return Err(Error::Unsupported);
-        }
         let mut next = self.clone();
-        next.extend.set_tolerance(tolerance)?;
+        match self.command {
+            Some(CommandId::Extend) => next.extend.set_tolerance(tolerance)?,
+            Some(CommandId::Fillet | CommandId::Chamfer) => next.corner.set_tolerance(tolerance)?,
+            _ => return Err(Error::Unsupported),
+        }
         Ok(next)
     }
 
@@ -2038,6 +2065,15 @@ impl Session {
                 ..self.clone()
             };
             let step = next.split.feed_curve(&next.protocol, curve)?;
+            return Ok(next.after(request, step));
+        }
+        if matches!(self.command, Some(CommandId::Fillet | CommandId::Chamfer)) {
+            let mut next = Self {
+                last_request: request,
+                revision,
+                ..self.clone()
+            };
+            let step = next.corner.feed_curve(&next.protocol, curve)?;
             return Ok(next.after(request, step));
         }
         if self.command == Some(CommandId::Trim) {
@@ -2207,6 +2243,11 @@ impl Session {
                 p
             } else if let Some(p) = (self.command == Some(CommandId::Trim))
                 .then(|| self.trim.prompt(&self.protocol))
+                .flatten()
+            {
+                p
+            } else if let Some(p) = (self.command == Some(CommandId::Chamfer))
+                .then(|| self.corner.prompt(&self.protocol))
                 .flatten()
             {
                 p
@@ -2457,6 +2498,19 @@ impl Session {
                                 request,
                                 Transition::Cancelled,
                                 Some(reason),
+                                clear_selection,
+                            );
+                            return (self, reply);
+                        }
+                    },
+                    Some(CommandId::Fillet | CommandId::Chamfer) => match self.corner.payload() {
+                        Some(payload) => payload,
+                        None => {
+                            self.state = State::Finished;
+                            let reply = self.reply(
+                                request,
+                                Transition::Cancelled,
+                                Some("nothing to fillet".into()),
                                 clear_selection,
                             );
                             return (self, reply);
@@ -3985,6 +4039,9 @@ impl Session {
                 names,
             });
         }
+        if matches!(self.command, Some(CommandId::Fillet | CommandId::Chamfer)) {
+            return Ok(self.corner.snapshot(&self.protocol));
+        }
         if self.command != Some(CommandId::Divide) {
             return Err(Error::Unsupported);
         }
@@ -4070,6 +4127,9 @@ impl Session {
     pub fn sticky_option_names(&self) -> &'static [&'static str] {
         match self.command {
             Some(CommandId::Extend) => &["Type", "Join"],
+            // MEASURED (R5 Fillet item 5, R5 Chamfer): the radius and distances carry over.
+            Some(CommandId::Fillet) => &["Radius"],
+            Some(CommandId::Chamfer) => &["Distances"],
             _ => &[],
         }
     }
@@ -5136,7 +5196,7 @@ impl Session {
             _ => {}
         }
         // OURS: only Box, Rectangle/Plane (the side of a typed length or width), ExtrudeCrv,
-        // Extend (the pick point of an object answer) and Curvature read the live cursor; every other family
+        // Extend (the pick point of an object answer) Fillet and Curvature read the live cursor; every other family
         // sees the typed line.
         let input = match input {
             Input::TextWithCursor(t, _)
@@ -5149,6 +5209,7 @@ impl Session {
                             | CommandId::ExtrudeCrv
                             | CommandId::Extend
                             | CommandId::Curvature
+                            | CommandId::Fillet
                     )
                 ) =>
             {
@@ -5189,6 +5250,10 @@ impl Session {
         }
         if self.command == Some(CommandId::Split) {
             let step = next.split.feed(&mut next.protocol, input, ctx)?;
+            return Ok(next.after(request, step));
+        }
+        if matches!(self.command, Some(CommandId::Fillet | CommandId::Chamfer)) {
+            let step = next.corner.feed(&mut next.protocol, input, ctx)?;
             return Ok(next.after(request, step));
         }
         if self.command == Some(CommandId::Trim) {
@@ -5964,6 +6029,9 @@ impl Session {
             Payload::TrimCurves(request) => &request.names,
             Payload::CreateOffsetCurve(request) => std::slice::from_ref(&request.name),
             Payload::JoinCurves(names) => names,
+            Payload::CreateFilletCurves(request) | Payload::CreateChamferCurves(request) => {
+                &request.names
+            }
             _ => &[],
         })
     }
@@ -6087,6 +6155,8 @@ impl Session {
             Payload::CreateArrayLinear(ref request) => request.offsets.clone(),
             Payload::TrimCurves(ref request) => request.rows(),
             Payload::CreateOffsetCurve(ref request) => request.rows(),
+            Payload::CreateFilletCurves(ref request)
+            | Payload::CreateChamferCurves(ref request) => request.rows(),
             Payload::CreateRectangle(corners, radius) => {
                 let mut pts = corners.to_vec();
                 if let Some(r) = radius {
@@ -6123,6 +6193,9 @@ impl Session {
         }
         Ok(match &pending.payload {
             Payload::CreateExtend(request) => request.curves.clone(),
+            Payload::CreateFilletCurves(request) | Payload::CreateChamferCurves(request) => {
+                request.curves.clone()
+            }
             _ => Vec::new(),
         })
     }
@@ -6474,6 +6547,17 @@ impl Session {
                     return Err(Error::Malformed);
                 }
                 let message = extend::applied_message(request, text).ok_or(Error::Malformed)?;
+                next.revision = revision;
+                (Transition::Done, message)
+            }
+            (
+                Payload::CreateFilletCurves(request) | Payload::CreateChamferCurves(request),
+                Outcome::Applied { revision, text },
+            ) => {
+                if revision <= pending.base_revision || !valid_text(text) {
+                    return Err(Error::Malformed);
+                }
+                let message = fillet::applied_message(request, text).ok_or(Error::Malformed)?;
                 next.revision = revision;
                 (Transition::Done, message)
             }
@@ -7221,10 +7305,16 @@ impl StickyStore {
         session.seed_sticky(reply, &remembered)
     }
 
-    /// What to remember of `session` when `reply` completed it (`record`).
+    /// What to remember of `session` after `reply` (`record`): a completed session, or any
+    /// reply of a command whose options stick as soon as they are typed.
     pub fn completed(session: &Session, reply: &Reply) -> Option<StickyUpdate> {
         match (reply.transition, session.command()) {
             (Transition::Done, Some(command)) => Some((command, session.sticky_values())),
+            // MEASURED `FilletCmd` / `ChamferCmd`: a typed radius or distances is remembered as
+            // soon as it is typed, even when the command is then cancelled.
+            (_, Some(command @ (CommandId::Fillet | CommandId::Chamfer))) => {
+                Some((command, session.sticky_values()))
+            }
             _ => None,
         }
     }
