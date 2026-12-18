@@ -191,7 +191,7 @@ pub fn surface_grid(s: &NurbsSurface, us: &[f64], vs: &[f64]) -> Option<Vec<Vec<
     Some(grid)
 }
 
-fn surface_params(s: &NurbsSurface, dir: usize) -> Vec<f64> {
+pub fn surface_params(s: &NurbsSurface, dir: usize) -> Vec<f64> {
     let [nu, nv] = s.count;
     let pt = |i: usize, j: usize| euclid(&s.cvs[(i * nv + j) * 4..(i * nv + j) * 4 + 4]);
     let rows: Vec<Vec<P3>> = if dir == 0 {
@@ -390,6 +390,98 @@ fn bridge_holes(
     Some((outer3, outer))
 }
 
+/// OURS: the most triangles one trimmed face may refine to.
+pub const TRIM_MAX_TRIANGLES: usize = 1 << 15;
+
+/// A trimmed face's display mesh, built in its (u, v) parameter domain: the trim loops
+/// (outer + holes, sampled exactly from their 2-D curves) are bridged and ear-clipped,
+/// then every triangle is split 1-to-4 the same number of times until no edge is longer
+/// than the untrimmed grid's spacing (`us`, `vs`: the same density as untrimmed faces;
+/// shared midpoints, so no cracks), and the vertices are evaluated on the surface.
+/// `None` when the loops do not make a simple region.
+pub fn trimmed_face(
+    face: &crate::document::Face,
+    us: &[f64],
+    vs: &[f64],
+) -> Option<(Vec<P3>, Vec<[u32; 3]>)> {
+    let sample = |l: &[NurbsCurve]| -> Vec<P3> {
+        let mut pts = Vec::new();
+        for c in l {
+            let p = sample_curve(c, 0.0);
+            pts.extend_from_slice(&p[..p.len().saturating_sub(1)]);
+        }
+        pts
+    };
+    let flat = |l: &[P3]| l.iter().map(|p| [p[0], p[1]]).collect::<Vec<_>>();
+    let outer = sample(&face.uv_loops[0]);
+    let holes: Vec<(Vec<P3>, Vec<[f64; 2]>)> = face.uv_loops[1..]
+        .iter()
+        .map(|l| sample(l))
+        .filter(|h| h.len() >= 3)
+        .map(|h| {
+            let f = flat(&h);
+            (h, f)
+        })
+        .collect();
+    if outer.len() < 3 {
+        return None;
+    }
+    let (_, poly) = bridge_holes(outer.clone(), flat(&outer), holes)?;
+    let mut tris: Vec<[usize; 3]> = ear_clip(&poly);
+    if tris.len() + 2 < poly.len() {
+        return None;
+    }
+    // Grid spacing per direction (the untrimmed density); edges are measured in units of it.
+    let step = |p: &[f64]| {
+        p.windows(2)
+            .map(|w| w[1] - w[0])
+            .filter(|d| *d > 1e-12)
+            .fold(f64::INFINITY, f64::min)
+    };
+    let (su, sv) = (step(us), step(vs));
+    if !su.is_finite() || !sv.is_finite() {
+        return None;
+    }
+    let mut uv: Vec<[f64; 2]> = poly;
+    let len = |a: [f64; 2], b: [f64; 2]| ((a[0] - b[0]) / su).hypot((a[1] - b[1]) / sv);
+    let longest = tris
+        .iter()
+        .flat_map(|t| [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])])
+        .map(|(a, b)| len(uv[a], uv[b]))
+        .fold(0.0, f64::max);
+    let mut depth = 0;
+    while longest / f64::from(1u32 << depth) > 1.0
+        && tris.len() << (2 * (depth + 1)) <= TRIM_MAX_TRIANGLES
+    {
+        depth += 1;
+    }
+    for _ in 0..depth {
+        let mut mid = std::collections::HashMap::new();
+        let mut split = |a: usize, b: usize, uv: &mut Vec<[f64; 2]>| {
+            *mid.entry((a.min(b), a.max(b))).or_insert_with(|| {
+                uv.push([(uv[a][0] + uv[b][0]) / 2.0, (uv[a][1] + uv[b][1]) / 2.0]);
+                uv.len() - 1
+            })
+        };
+        let mut next = Vec::with_capacity(tris.len() * 4);
+        for [a, b, c] in tris {
+            let (ab, bc, ca) = (
+                split(a, b, &mut uv),
+                split(b, c, &mut uv),
+                split(c, a, &mut uv),
+            );
+            next.extend([[a, ab, ca], [ab, b, bc], [ca, bc, c], [ab, bc, ca]]);
+        }
+        tris = next;
+    }
+    let mut points = Vec::with_capacity(uv.len());
+    for p in &uv {
+        points.push(surface_grid(&face.surface, &[p[0]], &[p[1]])?[0][0]);
+    }
+    let tris = tris.into_iter().map(|t| t.map(|i| i as u32)).collect();
+    Some((points, tris))
+}
+
 /// Builds the shaded display mesh. NURBS faces are view-independent; exact solids use
 /// their OCCT display from `exact` (trimmed faces, holes included).
 pub fn shade(doc: &Document, exact: &crate::exact::Cache) -> Shaded {
@@ -423,6 +515,12 @@ pub fn shade(doc: &Document, exact: &crate::exact::Cache) -> Shaded {
                     }
                     let us = surface_params(&face.surface, 0);
                     let vs = surface_params(&face.surface, 1);
+                    if !face.uv_loops.is_empty() {
+                        if let Some((v, t)) = trimmed_face(face, &us, &vs) {
+                            out.push_mesh(&v, &t, owner);
+                            continue;
+                        }
+                    }
                     if let Some(grid) = surface_grid(&face.surface, &us, &vs) {
                         out.push_grid(&grid, owner);
                     }
@@ -574,6 +672,102 @@ mod tests {
                 assert!(((p[0] * p[0] + p[1] * p[1]).sqrt() - 2.0).abs() < 1e-12);
             }
             assert!((row[1][2] - 3.0).abs() < 1e-12);
+        }
+    }
+
+    fn square(a: f64, b: f64) -> Vec<NurbsCurve> {
+        let c = [[a, a], [b, a], [b, b], [a, b], [a, a]];
+        c.windows(2)
+            .map(|w| NurbsCurve {
+                order: 2,
+                knots: vec![0.0, 1.0],
+                cvs: vec![w[0][0], w[0][1], 0.0, 1.0, w[1][0], w[1][1], 0.0, 1.0],
+                rational: false,
+            })
+            .collect()
+    }
+
+    /// z = x^2 over [0,1]^2 (degree 2 in u, exact), parameters = (x, y).
+    fn parabolic() -> NurbsSurface {
+        let mut cvs = Vec::new();
+        for (x, z) in [(0.0, 0.0), (0.5, 0.0), (1.0, 1.0)] {
+            for y in [0.0, 1.0] {
+                cvs.extend([x, y, z, 1.0]);
+            }
+        }
+        NurbsSurface {
+            order: [3, 2],
+            count: [3, 2],
+            knots: [vec![0.0, 0.0, 1.0, 1.0], vec![0.0, 1.0]],
+            cvs,
+            rational: false,
+        }
+    }
+
+    fn face(surface: NurbsSurface) -> crate::document::Face {
+        crate::document::Face {
+            surface,
+            planar: false,
+            outer_loop: Vec::new(),
+            inner_loops: Vec::new(),
+            uv_loops: vec![square(0.0, 1.0), square(0.3, 0.7)],
+        }
+    }
+
+    /// A trimmed curved face tessellates in its parameter domain: vertices lie on the
+    /// surface, no triangle covers the hole, the hole's own area is missing, and the
+    /// refinement reaches the untrimmed grid density.
+    #[test]
+    fn trimmed_curved_faces_tessellate_around_their_holes() {
+        let f = face(parabolic());
+        let us = surface_params(&f.surface, 0);
+        let vs = surface_params(&f.surface, 1);
+        let (v, t) = trimmed_face(&f, &us, &vs).expect("a simple trimmed region");
+        for p in &v {
+            assert!((p[2] - p[0] * p[0]).abs() < 1e-12, "on the surface: {p:?}");
+        }
+        let mut area_xy = 0.0;
+        for tri in &t {
+            let [a, b, c] = tri.map(|k| v[k as usize]);
+            area_xy += ((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])).abs() / 2.0;
+            let m = [(a[0] + b[0] + c[0]) / 3.0, (a[1] + b[1] + c[1]) / 3.0];
+            assert!(
+                !(m[0] > 0.3 && m[0] < 0.7 && m[1] > 0.3 && m[1] < 0.7),
+                "a triangle in the hole"
+            );
+        }
+        assert!(
+            (area_xy - (1.0 - 0.16)).abs() < 1e-9,
+            "projected area {area_xy}"
+        );
+        assert!(
+            t.len() > 2 * (us.len() - 1),
+            "refined: {} triangles",
+            t.len()
+        );
+    }
+
+    /// The shaded display uses the trimmed tessellation for a curved trimmed face (not
+    /// the untrimmed grid).
+    #[test]
+    fn shading_a_curved_trimmed_face_leaves_its_hole_open() {
+        let doc = Document {
+            objects: vec![crate::document::Object {
+                id: [7; 16],
+                color: [0; 4],
+                geometry: Geometry::Brep {
+                    faces: vec![face(parabolic())],
+                    edges: Vec::new(),
+                },
+            }],
+            ..Default::default()
+        };
+        let sh = shade(&doc, &crate::exact::Cache::default());
+        assert!(!sh.triangles.is_empty());
+        for t in &sh.triangles {
+            let [a, b, c] = t.map(|k| sh.positions[k as usize]);
+            let m = [(a[0] + b[0] + c[0]) / 3.0, (a[1] + b[1] + c[1]) / 3.0];
+            assert!(!(m[0] > 0.3 && m[0] < 0.7 && m[1] > 0.3 && m[1] < 0.7));
         }
     }
 }

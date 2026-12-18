@@ -108,7 +108,7 @@ pub fn visible(camera: &Camera, occluder: Option<&Shaded>, p: P3) -> bool {
 /// Object snap candidates: point objects and curve / brep edge end points.
 pub fn candidates(doc: &Document) -> Vec<(P3, SnapKind)> {
     let mut out = Vec::new();
-    for o in &doc.objects {
+    for o in doc.objects.iter().filter(|o| !doc.locked.contains(&o.id)) {
         match &o.geometry {
             Geometry::Point(p) => out.push((*p, SnapKind::Point)),
             Geometry::Curve(c) if c.cvs.len() >= 8 => {
@@ -219,6 +219,7 @@ mod tests {
                     geometry: Geometry::Point([-3.0, 2.0, 0.0]),
                 },
             ],
+            ..Default::default()
         }
     }
 

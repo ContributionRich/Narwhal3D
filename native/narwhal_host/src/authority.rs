@@ -216,6 +216,7 @@ pub fn display_of(doc: &hd::Document, id: hd::Id) -> Result<Option<Geometry>, St
                 planar: false,
                 outer_loop: Vec::new(),
                 inner_loops: Vec::new(),
+                uv_loops: Vec::new(),
             }],
             edges: Vec::new(),
         }),
@@ -248,6 +249,13 @@ pub fn display_of(doc: &hd::Document, id: hd::Id) -> Result<Option<Geometry>, St
                     planar: f.planar,
                     outer_loop: lp(f, LoopKind::Outer).into_iter().flatten().collect(),
                     inner_loops: lp(f, LoopKind::Inner),
+                    uv_loops: f
+                        .loops
+                        .iter()
+                        .filter(|l| l.kind == LoopKind::Outer)
+                        .chain(f.loops.iter().filter(|l| l.kind == LoopKind::Inner))
+                        .map(|l| l.trims.iter().map(|t| curve(&t.curve)).collect())
+                        .collect(),
                 })
                 .collect();
             Some(Geometry::Brep { faces, edges })
@@ -276,7 +284,39 @@ pub fn display_cache(doc: &hd::Document) -> Result<crate::document::Document, St
     for &id in doc.object_ids() {
         out.objects.extend(display_object(doc, id)?);
     }
+    out.locked = locked_ids(doc, &out);
     Ok(out)
+}
+
+/// MEASURED (Rhino Layers help: locking a parent layer locks its sublayers): a layer is
+/// locked when it or any parent layer is.
+pub fn layer_locked(doc: &hd::Document, mut id: hd::Id) -> bool {
+    for _ in 0..64 {
+        match doc.layer(id) {
+            None => return false,
+            Some(l) if l.locked => return true,
+            Some(l) if l.parent == hd::Id::NIL => return false,
+            Some(l) => id = l.parent,
+        }
+    }
+    false
+}
+
+/// The displayed objects that are locked: object mode locked (openNURBS
+/// `ON::locked_object` = 2) or on a locked layer.
+pub fn locked_ids(
+    doc: &hd::Document,
+    shown: &crate::document::Document,
+) -> std::collections::BTreeSet<[u8; 16]> {
+    shown
+        .objects
+        .iter()
+        .filter(|o| {
+            doc.object(hd::Id(o.id))
+                .is_some_and(|x| x.attributes.mode == 2 || layer_locked(doc, x.attributes.layer))
+        })
+        .map(|o| o.id)
+        .collect()
 }
 
 thread_local! {
@@ -333,5 +373,6 @@ pub fn refresh_changed(
             .filter(|o| matches!(o.geometry, Geometry::Solid(_))),
     );
     shown.objects = out;
+    shown.locked = locked_ids(doc, shown);
     Ok(())
 }

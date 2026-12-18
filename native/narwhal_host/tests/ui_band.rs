@@ -90,7 +90,9 @@ impl Fixture {
     /// above the band (so the host must restrict its 3D pass to that area).
     fn viewport(&self, mode: Mode) -> (Scene, Vec<u8>) {
         let view_h = ui::viewport_height(H);
-        let mut scene = Scene::new(document::open(&self.file).unwrap(), W as f64, view_h as f64);
+        // The document as the host opens it: host_document's decoder.
+        let (_, doc) = narwhal_host::authority::Authority::open(&self.file).unwrap();
+        let mut scene = Scene::new(doc, W as f64, view_h as f64);
         scene.maximize(true);
         let gpu = Gpu::new(None, Gpu::instance()).expect("a GPU adapter");
         let mut renderer = Renderer::new(&gpu, narwhal_host::render::FORMAT);

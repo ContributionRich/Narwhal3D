@@ -160,6 +160,7 @@ fn quad_face(q: [P3; 4]) -> Face {
         planar: true,
         outer_loop: (0..4).map(|i| line(q[i], q[(i + 1) % 4])).collect(),
         inner_loops: Vec::new(),
+        uv_loops: Vec::new(),
     }
 }
 

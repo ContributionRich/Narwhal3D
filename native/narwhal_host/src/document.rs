@@ -32,6 +32,9 @@ pub struct Face {
     pub outer_loop: Vec<NurbsCurve>,
     /// Inner trim loops (holes), each as 3-D edge curves in loop order.
     pub inner_loops: Vec<Vec<NurbsCurve>>,
+    /// The trim loops in the surface's (u, v) parameter space (outer first, then
+    /// holes), as 2-D curves with z = 0. Empty when the face is not trimmed.
+    pub uv_loops: Vec<Vec<NurbsCurve>>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -72,6 +75,9 @@ impl Object {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Document {
     pub objects: Vec<Object>,
+    /// Objects that are locked or on a locked layer: displayed, but neither picked nor
+    /// snapped to (Rhino's SnapToLocked is off by default; narwhal3d SnapToLockedCmd).
+    pub locked: std::collections::BTreeSet<[u8; 16]>,
 }
 
 #[cfg(has_opennurbs)]
@@ -232,6 +238,7 @@ pub fn decode(bytes: &[u8]) -> Result<Document, String> {
                         planar,
                         outer_loop,
                         inner_loops: Vec::new(),
+                        uv_loops: Vec::new(),
                     });
                 }
                 let ne = r.count(1 << 22)?;
@@ -270,5 +277,8 @@ pub fn decode(bytes: &[u8]) -> Result<Document, String> {
     if r.at != bytes.len() {
         return Err("trailing bytes in document stream".into());
     }
-    Ok(Document { objects })
+    Ok(Document {
+        objects,
+        ..Default::default()
+    })
 }

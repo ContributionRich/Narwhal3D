@@ -1246,6 +1246,7 @@ impl App {
             .objects
             .iter()
             .enumerate()
+            .filter(|(_, o)| !self.scene.doc.locked.contains(&o.id))
             .filter_map(|(k, o)| match o.geometry {
                 Geometry::Point(p) if snap::visible(cam, occluder, p) => {
                     let (sx, sy) = snap::project(cam, p)?;
@@ -1263,7 +1264,13 @@ impl App {
         } else {
             self.scene.pick(x, y)
         };
-        hit.map(|p| p.object)
+        hit.map(|p| p.object).filter(|&k| {
+            !self
+                .scene
+                .doc
+                .locked
+                .contains(&self.scene.doc.objects[k as usize].id)
+        })
     }
 
     /// Names of the selected objects.
@@ -2365,6 +2372,20 @@ mod tests {
             panic!("a brep")
         };
         assert_eq!(faces[0].inner_loops.len(), 1);
+        // The decoder's parameter-space trims tessellate the same region.
+        assert_eq!(faces[0].uv_loops.len(), 2);
+        let us = crate::tess::surface_params(&faces[0].surface, 0);
+        let vs = crate::tess::surface_params(&faces[0].surface, 1);
+        let (v, t) = crate::tess::trimmed_face(&faces[0], &us, &vs).unwrap();
+        let uv_area: f64 = t
+            .iter()
+            .map(|tri| {
+                let [p, q, r] = tri.map(|k| v[k as usize]);
+                let (u, w) = ([q[0] - p[0], q[1] - p[1]], [r[0] - p[0], r[1] - p[1]]);
+                (u[0] * w[1] - u[1] * w[0]).abs() / 2.0
+            })
+            .sum();
+        assert!((uv_area - 84.0).abs() < 1e-6, "trimmed area {uv_area}");
         let sh = &a.scene.shaded;
         let mut area = 0.0;
         for t in &sh.triangles {
@@ -2523,5 +2544,45 @@ mod tests {
             crate::authority::display_cache(&a.history.authority.as_ref().unwrap().doc).unwrap();
         assert_eq!(a.scene.doc, full);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Objects on a locked layer (or a sublayer of one) stay displayed but are neither
+    /// picked nor snapped to (SnapToLocked is off by default).
+    #[test]
+    fn locked_layers_block_picking_and_snapping() {
+        let mut a = app();
+        a.perform(Effect::Point([1.0, 2.0, 0.0])).unwrap();
+        let (x, y) = snap::project(a.scene.camera(), [1.0, 2.0, 0.0]).unwrap();
+        assert!(a.pick_object(x, y).is_some());
+        let id = a.history.authority.as_ref().unwrap().doc.layers()[0].id;
+        a.history
+            .authority
+            .as_mut()
+            .unwrap()
+            .set_layer_flags(id, None, Some(true))
+            .unwrap();
+        a.history.refresh_all(&mut a.scene.doc).unwrap();
+        a.scene.rebuild();
+        assert_eq!(a.scene.doc.objects.len(), 1, "still displayed");
+        assert_eq!(a.pick_object(x, y), None);
+        let modes = snap::Modes {
+            osnap: true,
+            grid: false,
+            ortho: false,
+            grid_spacing: 1.0,
+        };
+        let s = snap::snap(
+            a.scene.camera(),
+            &a.scene.doc,
+            None,
+            x,
+            y,
+            modes,
+            (None, None),
+        );
+        assert!(
+            s.is_none_or(|s| s.kind.is_none()),
+            "no object snap to a locked point"
+        );
     }
 }
