@@ -596,96 +596,104 @@ def _packed(points):
     return b"".join(struct.pack("<3d", *p) for p in points)
 
 
-# Free-form offsets (narwhal_pure_core_offset_fit, native/pure_core/src/offset.rs and
-# offset_boundary.rs): `offset._compact_offset` for a NurbsCurve read from its Encode() record,
-# both the smooth interpolate-and-check loop and the boundary-preserving fit for a C0 corner,
-# an offset cusp or a kinked closed seam. This is the only route: the Python twin is retired,
-# and its answers on rhino3dm 8.35.0 Linux x86_64 are frozen as Rust fixtures
-# (native/pure_core/tests/offset_fit_host_cases.rs). The library is required; a curve Rust
-# cannot decide is refused by name, never fitted another way.
-OFFSET_MAX_FIT_CVS = 125        # a closed cubic through 122 points; offset.rs MAX_FIT_CVS
-OFFSET_MAX_FIT_KNOTS = 127
-_OFFSET_ROOM_LIMIT = 1 << 22    # control points of the largest fit taken from the export
-_OFFSET_FIT, _OFFSET_DECLINED, _OFFSET_NO_FIT, _OFFSET_REFUSED, _OFFSET_ROOM = 0, 1, 2, 3, 4
-_OFFSET_TOO_LARGE = -3
-OFFSET_DECLINED = ("free-form offset refused: the curve has a point where neither derivative "
-                   "defines a tangent, or an evaluation that is not finite")
-OFFSET_TOO_LARGE = "free-form offset refused: the curve has too many spans or pieces"
+# Curve offsets (narwhal_pure_core_curve_offset_v1, native/pure_core/src/curve_offset.rs): the
+# whole Offset dispatch (lines, arcs, circles, polylines, line/arc polycurves, corners, caps,
+# Loose, the free-form fit and the side rule) is Rust. The host only converts the curve to and
+# from rhino3dm. The library is required; there is no other route.
+OFFSET_LOOSE, OFFSET_TRIM, OFFSET_BOTH_SIDES, OFFSET_RAW_NORMAL, OFFSET_SIGNED = 1, 2, 4, 8, 16
+OFFSET_CORNERS = {"Sharp": 0, "Chamfer": 1, "Round": 2, "Smooth": 3}
+OFFSET_CAPS = {"None": 0, "Flat": 1, "Round": 2}
 _offset_fn = None
 _native_offset_calls = 0
 
 
 def _offset_binding():
     global _offset_fn
-    fn = _offset_fn
-    if fn is not None:
-        return fn
     with _lock:
         if _offset_fn is None:
             explicit = os.environ.get(_ENV)
             path = (Path(explicit).expanduser() if explicit else
                     Path(__file__).resolve().parent / "native" / _library_name())
             try:
-                fn = ctypes.CDLL(str(path)).narwhal_pure_core_offset_fit
+                fn = ctypes.CDLL(str(path)).narwhal_pure_core_curve_offset_v1
             except (AttributeError, OSError) as exc:
                 raise NativeNearestError(
-                    f"required offset fit export missing: {path}: {exc}") from exc
-            fn.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_double, _D,
-                           ctypes.c_double, _D, ctypes.c_size_t, _D, ctypes.c_size_t,
-                           ctypes.POINTER(ctypes.c_uint64), _D]
+                    f"required curve offset export missing: {path}: {exc}") from exc
+            fn.argtypes = [ctypes.c_uint32, ctypes.c_uint32, _D, ctypes.c_size_t, _D,
+                           ctypes.c_size_t, ctypes.c_double, _D, _D, ctypes.c_uint32,
+                           ctypes.c_uint32, ctypes.c_uint32, ctypes.c_double, _D,
+                           ctypes.c_size_t, ctypes.c_char_p, ctypes.c_size_t,
+                           ctypes.POINTER(ctypes.c_uint64)]
             fn.restype = ctypes.c_int32
             _offset_fn = fn
         return _offset_fn
 
 
-def offset_fit(curve, distance, n, tolerance):
-    """`offset._compact_offset` for a free-form `NurbsCurve`, in Rust: ``(fit, deviation)``;
-    ``()`` when no smooth fit meets the tolerance; or ``(None, warning)`` when the offset is
-    refused (the boundary-preserving fit's refusal, or a curve Rust cannot decide)."""
+def _offset_curve_of(kind, degree, rational, knots, cvs):
+    pts = [r3.Point3d(*cvs[i:i + 3]) for i in range(0, len(cvs), 4)]
+    if kind == 1:
+        return r3.LineCurve(pts[0], pts[1])
+    if kind == 3:
+        return r3.PolylineCurve(pts)
+    out = r3.NurbsCurve(3, bool(rational), degree + 1, len(pts))
+    for i in range(len(pts)):
+        out.Points[i] = r3.Point4d(*cvs[4 * i:4 * i + 4])
+    for i, k in enumerate(knots):
+        out.Knots[i] = k
+    return out
+
+
+def _offset_objects(data):
+    """`curve_offset::serialize` -> rhino3dm curves (a joined object is one PolyCurve)."""
+    at, objects = 1, []
+    for _ in range(int(data[0])):
+        segments, count = [], int(data[at])
+        at += 1
+        for _ in range(count):
+            kind, degree, rational, nk, nc = (int(v) for v in data[at:at + 5])
+            knots, cvs = data[at + 5:at + 5 + nk], data[at + 5 + nk:at + 5 + nk + 4 * nc]
+            at += 5 + nk + 4 * nc
+            segments.append(_offset_curve_of(kind, degree, rational, knots, cvs))
+        if len(segments) == 1:
+            objects.append(segments[0])
+        else:
+            joined = r3.PolyCurve()
+            for seg in segments:
+                joined.Append(seg)
+            objects.append(joined)
+    return objects, data[at:at + 3]
+
+
+def curve_offset(curve, distance, *, normal=None, side=None, corner="Sharp", cap="None",
+                 flags=0, tolerance=1e-3):
+    """One Rust offset of `curve`: ``(objects, text, exact, deviation, circle_radius)``, or
+    raises ValueError with Rust's reason. `text` is the result-line suffix (`run`) or the
+    warning (OFFSET_RAW_NORMAL / OFFSET_SIGNED)."""
     global _native_offset_calls
-    distance, tolerance = float(distance), float(tolerance)
-    n = tuple(float(c) for c in n)
-    if (len(n) != 3 or not all(math.isfinite(c) for c in n) or not math.isfinite(distance)
-            or abs(distance) < 1e-15 or math.isnan(tolerance)):
-        raise ValueError("offset fit needs a finite non-zero distance, a finite normal "
-                         "and a tolerance")
+    order, rational, knots, cvs = _nurbs_data().arrays(curve.ToNurbsCurve())
     fn = _offset_binding()
-    record = base64.b64decode(curve.Encode()["data"])
-    room = (OFFSET_MAX_FIT_CVS, OFFSET_MAX_FIT_KNOTS)
+    vec = lambda v: None if v is None else (ctypes.c_double * 3)(*map(float, v))  # noqa: E731
+    k = (ctypes.c_double * len(knots))(*knots)
+    c = (ctypes.c_double * len(cvs))(*cvs)
+    room, text_room = 4096, 1024
     for _ in range(2):
-        cvs = array.array("d", bytes(8 * 3 * room[0]))
-        knots = array.array("d", bytes(8 * room[1]))
-        counts = (ctypes.c_uint64 * 2)()
-        deviation = ctypes.c_double()
-        code = fn(record, len(record), distance, (ctypes.c_double * 3)(*n), tolerance,
-                  (ctypes.c_double * len(cvs)).from_buffer(cvs), len(cvs),
-                  (ctypes.c_double * len(knots)).from_buffer(knots), len(knots),
-                  counts, ctypes.byref(deviation))
-        if code != _OFFSET_ROOM:
+        out = (ctypes.c_double * room)()
+        text = ctypes.create_string_buffer(text_room)
+        lens = (ctypes.c_uint64 * 2)()
+        code = fn(order, int(rational), k, len(knots), c, len(cvs) // 4, float(distance),
+                  vec(normal), vec(side), OFFSET_CORNERS[corner], OFFSET_CAPS[cap], flags,
+                  float(tolerance), out, room, text, text_room, lens)
+        if code != 4:
             break
-        m, k = counts[0], counts[1]
-        if not room[0] < m <= _OFFSET_ROOM_LIMIT or k != m + 2:
-            raise NativeNearestError(f"offset fit room protocol {m}/{k}")
-        room = (m, k)
+        room, text_room = max(room, int(lens[0])), max(text_room, int(lens[1]))
     _native_offset_calls += 1
-    if code == _OFFSET_NO_FIT:
-        return ()
-    if code == _OFFSET_REFUSED:
-        return None, None
-    if code == _OFFSET_DECLINED:
-        return None, OFFSET_DECLINED
-    if code == _OFFSET_TOO_LARGE:
-        return None, OFFSET_TOO_LARGE
-    m, k = counts[0], counts[1]
-    if code != _OFFSET_FIT or not 4 <= m <= room[0] or k != m + 2:
-        raise NativeNearestError(f"offset fit protocol status {code}")
-    # As `interpolate.interpolate_curve` builds it; the knots are already in the source domain.
-    fit = r3.NurbsCurve(3, False, 4, m)
-    for i in range(m):
-        fit.Points[i] = r3.Point4d(cvs[3 * i], cvs[3 * i + 1], cvs[3 * i + 2], 1.0)
-    for i in range(k):
-        fit.Knots[i] = knots[i]
-    return fit, deviation.value
+    message = text.raw[:lens[1]].decode()
+    if code == 1:
+        raise ValueError(message)
+    if code != 0:
+        raise NativeNearestError(f"curve offset protocol status {code}")
+    objects, (exact, deviation, radius) = _offset_objects(out[:lens[0]])
+    return objects, message, bool(exact), deviation, (None if math.isnan(radius) else radius)
 
 
 # Surface offsets (narwhal_pure_core_surface_offset, native/pure_core/src/surface_offset.rs):

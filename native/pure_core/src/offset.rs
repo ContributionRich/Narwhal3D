@@ -565,7 +565,12 @@ fn smooth_fit(off: &Offset, closed: bool, tolerance: f64) -> Result<Option<Fit>,
 /// `_python_compact_offset` for a curve read from its record: the boundaries (interior
 /// knots of multiplicity >= degree, and cusps) and a kinked closed seam take the
 /// boundary-preserving fit, anything else the smooth one.
-fn route(source: &Curve, distance: f64, n: P3, tolerance: f64) -> Result<Outcome, Declined> {
+pub(crate) fn route(
+    source: &Curve,
+    distance: f64,
+    n: P3,
+    tolerance: f64,
+) -> Result<Outcome, Declined> {
     let curve = source.view().ok_or(Declined)?;
     let (degree, knots) = curve.degree_and_knots();
     if degree < 2 {

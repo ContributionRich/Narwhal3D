@@ -9577,6 +9577,11 @@ class LoftCmd(_NativeCreationCommand):
                                display_name).message
 
 
+def _offset_module():
+    from . import offset
+    return offset
+
+
 def _offset_input_key(geom):
     """The data an offset depends on, as an immutable value: type, closed flag, domain, degree,
     order, knots, and control points with weights. Equal keys give equal offsets, so the Offset
@@ -9875,8 +9880,10 @@ class OffsetCmd(Command):
                 display_curve = curve
                 if cap != "None" and not bool(geom.IsClosed):
                     try:
-                        display_curve = bridge.cap_offset_curves(geom, curve, cap=cap)
-                    except (ValueError, RuntimeError):
+                        display_curve = bridge.offset_curve(
+                            geom, d, corner=corner, tolerance=tol, loose=loose, trim=trim,
+                            cap=cap).curve
+                    except ValueError:
                         sides.append(None)
                         continue
                 sides.append((display_curve, tuple(bridge.sample_curve_xyz(curve, 256)),
@@ -9952,91 +9959,15 @@ class OffsetCmd(Command):
             layer_index = _layer_index_of(ctx, name)
         else:
             layer_index = None
-        if cap != "None" and bool(geom.IsClosed):
-            return "Offset: Cap cannot be applied to a closed curve", True
-        plane_normal = self._offset_plane_normal(ctx)
-        if self._side_point is not None and not both_sides:
-            # The side is whichever signed offset lands nearer the picked point.
-            best = None
-            reasons = []
-            for d in (dist, -dist):
-                try:
-                    res = bridge.offset_curve(geom, d, plane_normal=plane_normal,
-                                              corner=corner, tolerance=tol,
-                                              loose=loose, trim=trim, cap="None")
-                except ValueError as e:
-                    reasons.append(str(e))
-                    continue
-                if res.curve is None:
-                    reasons.append(getattr(res, "warning", None) or "no curve")
-                    continue
-                gap = min(bridge.distance_to_curve(c, self._side_point)
-                          for c in getattr(res, "curves", (res.curve,)))
-                if best is None or gap < best[0]:
-                    best = (gap, d)
-            if best is None:
-                why = "; ".join(dict.fromkeys(r for r in reasons if r))
-                return "Offset failed" + (f": {why}" if why else " (degenerate)"), True
-            dist = best[1]
-        results = []
-        per_side_cap = "None" if both_sides else cap
-        for d in ([dist, -dist] if both_sides else [dist]):
-            try:
-                res = bridge.offset_curve(geom, d,
-                                          plane_normal=plane_normal,
-                                          corner=corner, tolerance=tol,
-                                          loose=loose, trim=trim,
-                                          cap=per_side_cap)
-            except ValueError as e:
-                return f"Offset: {e}", True
-            if res.curve is None:
-                why = getattr(res, "warning", None)
-                return "Offset failed" + (f": {why}" if why else " (degenerate)"), True
-            results.append(res)
-        if len(results) == 2:
-            if cap != "None":
-                if (len(getattr(results[0], "curves", (results[0].curve,))) > 1
-                        or len(getattr(results[1], "curves", (results[1].curve,))) > 1):
-                    return ("Offset: Cap cannot be applied when Loose breaks the "
-                            "curve into separate segments", True)
-                try:
-                    capped = bridge.cap_offset_curves(
-                        results[0].curve, results[1].curve, cap=cap
-                    )
-                except (ValueError, RuntimeError) as e:
-                    return f"Offset: {e}", True
-                _, display_name = ctx.add_geometry(capped, "Offset", layer_index)
-                return f"Created {display_name} (both sides, Cap={cap})", True
-            # BothSides: add all offset curves, report count
-            first_name = None
-            added = 0
-            for res in results:
-                for crv in getattr(res, "curves", (res.curve,)):
-                    _, dn = ctx.add_geometry(crv, "Offset", layer_index)
-                    if first_name is None:
-                        first_name = dn
-                    added += 1
-            return f"Created {first_name} and {added - 1} more (both sides)", True
-        out_curves = getattr(results[0], "curves", (results[0].curve,))
-        if len(out_curves) > 1:
-            first_name = None
-            for crv in out_curves:
-                _, dn = ctx.add_geometry(crv, "Offset", layer_index)
-                if first_name is None:
-                    first_name = dn
-            return f"Created {first_name} and {len(out_curves) - 1} more (d={dist:g}, loose)", True
-        out = out_curves[0]
-        _, display_name = ctx.add_geometry(out, "Offset", layer_index)
-        # For a circle, report the radius (expects "r=7" for r=5 offset by 2).
         try:
-            c = out.TryGetCircle(1e-9)
-            if c is not None:
-                return f"Created {display_name} (r={c.Radius:g})", True
-        except Exception:  # noqa: BLE001
-            pass
-        if results[0].exact:
-            return f"Created {display_name} (d={dist:g}, exact)", True
-        return f"Created {display_name} (d={dist:g}, {results[0].warning})", True
+            curves, suffix = _offset_module().run(
+                geom, dist, self._side_point, both_sides=both_sides,
+                plane_normal=self._offset_plane_normal(ctx), corner=corner, tolerance=tol,
+                loose=loose, trim=trim, cap=cap)
+        except ValueError as e:
+            return str(e), True
+        names = [ctx.add_geometry(crv, "Offset", layer_index)[1] for crv in curves]
+        return f"Created {names[0]}{suffix}", True
 
     def _parse_distance(self, text, ctx):
         """Offset's distance: a typed number, or the distance from the offset

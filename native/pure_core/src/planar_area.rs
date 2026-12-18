@@ -147,7 +147,7 @@ impl PlaneCurve<'_> {
 
 /// Newell plane fit of 3-D points: `(origin, unit normal)`, or `None` if degenerate
 /// (collinear/zero-area) or non-planar.
-fn newell_plane(pts: &[P3]) -> Option<(P3, P3)> {
+pub(crate) fn newell_plane(pts: &[P3]) -> Option<(P3, P3)> {
     if pts.len() < 3 {
         return None;
     }

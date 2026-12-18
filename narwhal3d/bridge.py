@@ -586,95 +586,32 @@ def curve_curve_intersections(a, b, tol: float = 1e-6):
     return intersect.curve_curve(a, b, tol)
 
 
+def _offset():
+    try:
+        from . import offset
+    except ImportError:  # support direct-file loading outside the package
+        import offset
+    return offset
+
+
 def curve_offset(curve, distance, normal=(0.0, 0.0, 1.0), corner="Sharp",
                  tolerance=1e-3, *, loose=False, trim=True, cap="None"):
-    """Thin wrapper over `offset.curve_offset`.
-
-    rhino3dm has no `Curve.Offset`. The pure module offsets a planar curve in the
-    plane with the given `normal`: exact for lines/circles/arcs/polylines, a
-    fitted approximation (with reported deviation) for general NURBS. Returns an
-    `offset.OffsetResult`. Command wiring (Distance/Corner/BothSides/... options,
-    quoted in `offset.py`) is the command layer's, in commands.py.
-    """
-    try:
-        from . import offset as _offset
-    except ImportError:  # support direct-file loading outside the package
-        import offset as _offset
-    return _offset.curve_offset(curve, distance, normal, corner, tolerance,
-                                loose=loose, trim=trim, cap=cap)
-
-
-def cap_offset_curves(first_curve, second_curve, cap="Flat"):
-    """Close two open offset curves into one closed exact ``PolyCurve``."""
-    try:
-        from . import offset as _offset
-    except ImportError:  # support direct-file loading outside the package
-        import offset as _offset
-    return _offset.cap_offset_pair(first_curve, second_curve, cap=cap)
+    """`offset.curve_offset`: the Rust offset in the plane of `normal` (an `OffsetResult`)."""
+    return _offset().curve_offset(curve, distance, normal, corner, tolerance,
+                                  loose=loose, trim=trim, cap=cap)
 
 
 def offset_curve(curve, distance, plane_normal=None, corner="Sharp", tolerance=1e-3,
                  *, loose=False, trim=True, cap="None"):
-    """THE curve offset for the Offset command -- exact wherever an exact offset
-    exists. Returns an `offset.OffsetResult` (`.curve`, `.exact`, `.max_deviation`,
-    `.warning`). Raises ValueError, naming the reason, when there is no offset (an inward
-    offset past a radius, or an unbuilt corner style).
-
-    Compared at distance 1 with the previous sampled-and-fitted route
-    (`sample_curve_offset` plus a fit through 65 points):
-
-        input            old route max dev   this
-        line             2e-16               0 (exact)
-        L polyline       0.645               0 (exact; Sharp corner)
-        closed rectangle 1.0                 2e-15 (exact)
-        arc r5           4.5e-4              3e-15 (exact: a concentric rational arc)
-        S-curve          0.948               4.6e-4 (approx, within tolerance)
-
-    The old route's offset direction was `FrameAt.YAxis`. That is undefined at a polyline
-    corner, and on a free-form curve it follows the CURVATURE, so it FLIPPED SIDE at an
-    inflection (the S-curve went right, then left).
-
-    * exact for lines, arcs, circles and polylines (`offset.curve_offset`); APPROXIMATE only
-      for a free-form curve (`offset._offset_free_form_approx`, which says why). Then
-      `.exact` is False and `.warning` starts with "approx";
-    * the offset lies in the curve's own plane: `plane_normal` defaults to that plane's
-      normal, turned to face world +Z (a curve in a vertical plane: +Y, then +X), and to
-      world Z for a non-planar curve. the reference CAD application's InCPlane passes the CPlane normal;
-    * SIDE, (the reference CAD application picks it with the mouse): a positive distance is to the LEFT of
-      travel seen from +normal. For a CLOSED planar curve it is OUTWARD whichever way the
-      curve runs, as the old command treated a circle.
-    """
-    # rhino3dm has no `TryGetPlane`; `analysis.curve_plane` is Newell's normal of
-    # points ON the curve -- exact for a planar curve, and its sign is the curve's winding.
-    winding = _analysis().curve_plane(curve)
-    if plane_normal is not None:
-        n = [float(c) for c in plane_normal]
-    elif winding is not None:
-        n = list(winding[1])
-        for k in (2, 1, 0):
-            if abs(n[k]) > 1e-12:
-                if n[k] < 0:
-                    n = [-c for c in n]
-                break
-    else:
-        n = [0.0, 0.0, 1.0]               # a straight line, or a non-planar curve
-    d = float(distance)
-    if bool(curve.IsClosed) and winding is not None \
-            and sum(a * b for a, b in zip(winding[1], n)) > 0.0:
-        d = -d                            # counter-clockwise about n: left is INSIDE
-    res = curve_offset(curve, d, tuple(n), corner, tolerance,
-                       loose=loose, trim=trim, cap=cap)
-    if res.curve is None:
-        raise ValueError(res.warning or "the offset is degenerate")
-    if not res.exact:
-        if loose:
-            res.warning = (f"loose: edit-point offset (degree and knots preserved; "
-                           f"measured max deviation {res.max_deviation:.2e})")
-        else:
-            res.warning = ("approx: a free-form curve has no exact offset curve; fitted to "
-                           f"max deviation {res.max_deviation:.2e}"
-                           + (f" ({res.warning})" if res.warning else ""))
-    return res
+    """THE curve offset for the Offset command (`offset.offset_curve`, all in Rust): exact for
+    lines, arcs, circles, polylines and line/arc polycurves; a free-form curve is fitted and
+    `.exact` is False with a `.warning` starting "approx" (Loose: "loose"). The offset lies in
+    the curve's own plane (its normal turned to face +Z, then +Y, then +X; world Z for a
+    straight or non-planar curve) or in `plane_normal`'s (InCPlane); positive is LEFT of
+    travel seen from the normal, OUTWARD for a closed planar curve. Raises ValueError naming
+    the reason when there is no offset."""
+    return _offset().offset_curve(curve, distance, plane_normal, corner, tolerance,
+                                  loose=loose, trim=trim, cap=cap)
 
 
 def split_curve(curve, cutters, tol: float = 1e-6):
