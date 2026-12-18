@@ -286,12 +286,18 @@ impl History {
         match step {
             Some(Step::Doc) => {
                 let a = self.authority.as_mut().expect("Doc steps need one");
+                // A layer record changes which objects show: redisplay them all.
+                let layers = a.doc.undo_name() == Some("Layer");
                 if a.doc.undo().is_err() {
                     self.steps.push(Step::Doc);
                     return false;
                 }
                 self.redo_steps.push(Step::Doc);
-                self.refresh(doc).is_ok()
+                if layers {
+                    self.refresh_all(doc).is_ok()
+                } else {
+                    self.refresh(doc).is_ok()
+                }
             }
             Some(Step::Solids) => {
                 let r = self.undo.pop().expect("a Solids step has a record");
@@ -313,12 +319,18 @@ impl History {
         match step {
             Some(Step::Doc) => {
                 let a = self.authority.as_mut().expect("Doc steps need one");
+                // A layer record changes which objects show: redisplay them all.
+                let layers = a.doc.redo_name() == Some("Layer");
                 if a.doc.redo().is_err() {
                     self.redo_steps.push(Step::Doc);
                     return false;
                 }
                 self.steps.push(Step::Doc);
-                self.refresh(doc).is_ok()
+                if layers {
+                    self.refresh_all(doc).is_ok()
+                } else {
+                    self.refresh(doc).is_ok()
+                }
             }
             Some(Step::Solids) => {
                 let r = self.redo.pop().expect("a Solids step has a record");
