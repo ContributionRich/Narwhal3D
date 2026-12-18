@@ -132,6 +132,8 @@ const COMMAND_CORE_SOURCES: &[&str] = &[
     "native/command_core/tests/curve_endpoint_markers_v1.rs",
     "native/command_core/src/match_curve_direction_v1.rs",
     "native/command_core/tests/match_curve_direction_v1.rs",
+    "native/command_core/src/catenary_command_v1.rs",
+    "native/command_core/tests/catenary_command_v1.rs",
 ];
 
 const COMPLETENESS_SOURCES: &[&str] = &[
