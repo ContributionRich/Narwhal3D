@@ -8,7 +8,7 @@
 //! restored runs.
 
 use crate::{
-    app_gate::{heavy_lock_path, parse_mem_available_kib, MIN_MEM_AVAILABLE_KIB},
+    app_gate::{heavy_lock_path, MIN_MEM_AVAILABLE_KIB},
     pure_gate, sha,
 };
 use serde_json::{json, Value};
@@ -733,9 +733,9 @@ pub struct RealMutationOps;
 
 impl MutationOps for RealMutationOps {
     fn mem_available_kib(&self) -> Result<u64, String> {
-        let text = fs::read_to_string("/proc/meminfo")
-            .map_err(|e| format!("cannot read /proc/meminfo: {e}"))?;
-        parse_mem_available_kib(&text)
+        narwhal_platform_host::available_memory()
+            .map(|bytes| bytes / 1024)
+            .map_err(|e| format!("cannot read available memory: {e}"))
     }
 
     fn memory_bound_prefix(&self, root: &Path, memory_max: &str) -> Result<Vec<String>, String> {

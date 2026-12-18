@@ -906,6 +906,22 @@ int32_t narwhal_geometry_core_verify_join_v1(const uint8_t *i, size_t n, const u
     }
 }
 
+/// Set to `1` to type-check the Rust side without building OCCT or the C++
+/// adapter (for example on a target without a C++ toolchain). Linking is
+/// poisoned, so `cargo build`/`cargo test` in this mode fail loudly.
+const CHECK_ONLY_ENV: &str = "NARWHAL_GEOMETRY_CHECK_ONLY";
+const CHECK_ONLY_POISON: &str = "narwhal-geometry-check-only-cannot-link";
+
+fn check_only_directives(value: Option<&str>) -> Option<Vec<String>> {
+    if value != Some("1") {
+        return None;
+    }
+    Some(vec![
+        format!("cargo:rustc-link-lib=dylib={CHECK_ONLY_POISON}"),
+        format!("cargo:warning={CHECK_ONLY_ENV}=1: C++ adapter not built; this output cannot link"),
+    ])
+}
+
 fn main() {
     println!("cargo:rerun-if-changed=cpp/occt_adapter.cpp");
     println!("cargo:rerun-if-changed=cpp/sweep_adapter.inc");
@@ -924,6 +940,13 @@ fn main() {
     println!("cargo:rerun-if-changed=include/narwhal_geometry_core.h");
     println!("cargo:rerun-if-env-changed=NARWHAL_OCCT_SOURCE_DIR");
     println!("cargo:rerun-if-env-changed=NARWHAL_OCCT_LIB_DIR");
+    println!("cargo:rerun-if-env-changed={CHECK_ONLY_ENV}");
+    if let Some(lines) = check_only_directives(env::var(CHECK_ONLY_ENV).ok().as_deref()) {
+        for line in lines {
+            println!("{line}");
+        }
+        return;
+    }
 
     let source_dir = required_directory("NARWHAL_OCCT_SOURCE_DIR");
     let library_dir = required_directory("NARWHAL_OCCT_LIB_DIR");
@@ -1032,7 +1055,19 @@ fn main() {
 
 #[cfg(test)]
 mod build_tests {
-    use super::{is_shared_library_name, normalized_source_marker, parse_dumpbin_exports};
+    use super::{
+        check_only_directives, is_shared_library_name, normalized_source_marker,
+        parse_dumpbin_exports, CHECK_ONLY_POISON,
+    };
+
+    #[test]
+    fn check_only_is_opt_in_and_poisons_linking() {
+        assert_eq!(check_only_directives(None), None);
+        assert_eq!(check_only_directives(Some("0")), None);
+        assert_eq!(check_only_directives(Some("")), None);
+        let lines = check_only_directives(Some("1")).unwrap();
+        assert!(lines.contains(&format!("cargo:rustc-link-lib=dylib={CHECK_ONLY_POISON}")));
+    }
 
     #[test]
     fn platform_library_names_are_strict() {

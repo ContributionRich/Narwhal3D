@@ -1,0 +1,10 @@
+[package]
+name = "narwhal-platform-host"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+publish = false
+description = "Dependency-free platform choices (library names, user folders, memory) for Narwhal 3D"
+
+[lib]
+name = "narwhal_platform_host"

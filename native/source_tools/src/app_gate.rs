@@ -634,9 +634,9 @@ impl GateOps for RealGateOps {
     }
 
     fn mem_available_kib(&self) -> Result<u64, String> {
-        let text = fs::read_to_string("/proc/meminfo")
-            .map_err(|e| format!("cannot read /proc/meminfo: {e}"))?;
-        parse_mem_available_kib(&text)
+        narwhal_platform_host::available_memory()
+            .map(|bytes| bytes / 1024)
+            .map_err(|e| format!("cannot read available memory: {e}"))
     }
 
     fn memory_bound_prefix(&self, root: &Path, memory_max: &str) -> Result<Vec<String>, String> {
