@@ -2081,23 +2081,14 @@ def edge_chain(shape, start_index, continuity="Tangency", angle_tolerance_deg=1.
     """Ordered 1-based edge indices of the chain through edge `start_index` (the numbering
     of `edge_curves`), walking from edge to edge through shared vertices.
 
-    OCCT extracts exact edge vertices, endpoints, D1 tangents, and seam/degenerate flags;
-    the graph walk, continuity angle check, gap bridging, and branch detection run in
+    NATIVE `narwhal_geometry_core_edge_chain_records_v1` extracts exact edge vertices,
+    endpoints, unit D1 tangents and seam/degenerate flags in one pass; the graph walk, continuity angle check, gap bridging, and branch detection run in
     ``narwhal_pure_core`` via :mod:`narwhal3d.native_bevel_options`.
     """
+    import ctypes
+    from .. import native_bevel_options, native_geometry
+
     _need()
-    from OCP.BRep import BRep_Tool
-    from OCP.BRepAdaptor import BRepAdaptor_Curve
-    from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_VERTEX
-    from OCP.TopExp import TopExp
-    from OCP.TopoDS import TopoDS
-    from OCP.collections import (
-        IndexedDataMap_TopoDS_Shape_List_TopoDS_Shape_TopTools_ShapeMapHasher as _Ancestors,
-        IndexedMap_TopoDS_Shape_TopTools_ShapeMapHasher as _Map)
-    from OCP.gp import gp_Pnt, gp_Vec
-
-    from .. import native_bevel_options
-
     if continuity == "Curvature":
         raise KernelError("ChainContinuity=Curvature is not implemented yet -- "
                           "use Position or Tangency")
@@ -2113,58 +2104,31 @@ def edge_chain(shape, start_index, continuity="Tangency", angle_tolerance_deg=1.
     if not (math.isfinite(gap) and gap >= 0.0):
         raise KernelError(f"GapTolerance must be zero or positive (got {gap_tolerance})")
 
-    emap = _Map()
-    TopExp.MapShapes_s(shape, TopAbs_EDGE, emap)
-    count = emap.Extent()
+    data = _distance_bytes(shape)
+    with native_geometry._lock:
+        fn = _native_distance_fn(native_geometry, "edge_chain_records")
+        count = int(fn(data, len(data), None, 0))
+        if count > 0:
+            out = (ctypes.c_double * (15 * count))()
+            if int(fn(data, len(data), out, 15 * count)) != count:
+                raise KernelError("native edge chain records changed between passes")
+    if count < 0:
+        raise KernelError(f"native edge chain records refused ({count})")
     start = int(start_index)
     if start != start_index or not 1 <= start <= count:
         raise KernelError(f"edge index {start_index} out of range; this shape has {count} "
                           f"edges numbered 1..{count}")
-    vmap = _Map()
-    TopExp.MapShapes_s(shape, TopAbs_VERTEX, vmap)
-    fmap = _Ancestors()
-    TopExp.MapShapesAndAncestors_s(shape, TopAbs_EDGE, TopAbs_FACE, fmap)
-
-    def tangent_at(adaptor, u):
-        point, d1 = gp_Pnt(), gp_Vec()
-        adaptor.D1(u, point, d1)
-        vec = _unit(d1)
-        return (0.0, 0.0, 0.0) if vec is None else vec
-
     records = []
-    start_is_seam = False
-    for k in range(1, count + 1):
-        edge = TopoDS.Edge(emap.FindKey(k))
-        faces = ([TopoDS.Face(f) for f in fmap.FindFromKey(edge)]
-                 if fmap.Contains(edge) else [])
-        is_seam = bool(BRep_Tool.Degenerated_s(edge) or any(
-            BRep_Tool.IsClosed_s(edge, f) for f in faces))
-        if k == start and is_seam:
-            start_is_seam = True
-        if is_seam:
-            records.append({
-                "edge_id": k,
-                "flags": native_bevel_options.EDGE_FLAG_SEAM_OR_DEGENERATE,
-                "v0": 0, "v1": 0,
-                "p0": (0.0, 0.0, 0.0), "p1": (0.0, 0.0, 0.0),
-                "t0": (0.0, 0.0, 0.0), "t1": (0.0, 0.0, 0.0),
-            })
-            continue
-        adaptor = BRepAdaptor_Curve(edge)
-        u0, u1 = adaptor.FirstParameter(), adaptor.LastParameter()
-        v0 = TopExp.FirstVertex_s(edge, False)
-        v1 = TopExp.LastVertex_s(edge, False)
+    for k in range(count):
+        r = out[15 * k:15 * k + 15]
         records.append({
-            "edge_id": k,
-            "flags": 0,
-            "v0": int(vmap.FindIndex(v0)) if vmap.Contains(v0) else 0,
-            "v1": int(vmap.FindIndex(v1)) if vmap.Contains(v1) else 0,
-            "p0": _xyz(adaptor.Value(u0)),
-            "p1": _xyz(adaptor.Value(u1)),
-            "t0": tangent_at(adaptor, u0),
-            "t1": tangent_at(adaptor, u1),
+            "edge_id": k + 1,
+            "flags": native_bevel_options.EDGE_FLAG_SEAM_OR_DEGENERATE if r[0] else 0,
+            "v0": int(r[1]), "v1": int(r[2]),
+            "p0": tuple(r[3:6]), "p1": tuple(r[6:9]),
+            "t0": tuple(r[9:12]), "t1": tuple(r[12:15]),
         })
-
+    start_is_seam = bool(out[15 * (start - 1)])
     if start_is_seam:
         raise KernelError(f"edge {start} is a seam or degenerate edge and cannot start a chain")
     try:
@@ -3240,6 +3204,7 @@ def _native_distance_fn(native_geometry, name):
         "distances": [ctypes.c_char_p, sz, dp, sz, dp],
         "subshape_distances": [ctypes.c_char_p, sz, ctypes.c_uint32, dp, sz, dp, sz],
         "minimum_distance": [ctypes.c_char_p, sz, ctypes.c_char_p, sz, dp],
+        "edge_chain_records": [ctypes.c_char_p, sz, dp, sz],
         "face_edge_descriptors": [ctypes.c_char_p, sz, ctypes.c_uint32,
                                   ctypes.POINTER(ctypes.c_int64), sz],
         "nearest_face": [ctypes.c_char_p, sz, ctypes.c_uint32, dp, dp],

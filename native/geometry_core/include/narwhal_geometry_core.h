@@ -112,6 +112,7 @@ int64_t narwhal_geometry_core_shape_facts_v1(const uint8_t*, size_t, uint64_t*);
 int64_t narwhal_geometry_core_face_summaries_v1(const uint8_t*, size_t, double*, size_t);
 int64_t narwhal_geometry_core_face_edge_descriptors_v1(const uint8_t*, size_t, uint32_t, int64_t*, size_t);
 int64_t narwhal_geometry_core_nearest_face_v1(const uint8_t*, size_t, uint32_t, const double*, double*);
+int64_t narwhal_geometry_core_edge_chain_records_v1(const uint8_t*, size_t, double*, size_t);
 int64_t narwhal_geometry_core_face_normal_samples_v1(const uint8_t*, size_t, const double*, size_t, const double*, size_t, double*, size_t);
 /* occt_backend.shape_from_brep_data: foreign B-Rep JSON -> exact BinTools bytes. Returns the
  * byte count (two-pass: a short capacity keeps the result for the next identical call);

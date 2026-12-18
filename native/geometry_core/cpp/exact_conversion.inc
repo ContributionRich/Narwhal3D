@@ -1553,3 +1553,79 @@ extern "C" std::int32_t narwhal_occt_adapter_face_normal_samples(
     return kUnexpectedFailure;
   }
 }
+
+// occt_backend.edge_chain's per-edge facts, in the unique-edge map order (edge k = row k-1):
+// 15 values per edge = flags (1: seam or degenerate -- then the rest is zero), first and last
+// vertex indices in the unique-vertex map (0 when absent), the curve's first and last points,
+// and unit D1 tangents there ((0,0,0) when |D1| <= 1e-12). *required = edge count;
+// kBufferTooSmall when capacity < 15 * count.
+extern "C" std::int32_t narwhal_occt_adapter_edge_chain_records(
+    const std::uint8_t* data, std::size_t length, double* out, std::size_t capacity,
+    std::size_t* required) noexcept {
+  if (data == nullptr || length == 0 || required == nullptr || (capacity != 0 && out == nullptr)) {
+    return kInvalidArgument;
+  }
+  TopoDS_Shape shape;
+  try {
+    shape = decoded_distance_shape(data, length);
+  } catch (...) {
+    return kMalformedBrep;
+  }
+  try {
+    ShapeMap edges, vertices;
+    map_shapes(shape, TopAbs_EDGE, edges);
+    map_shapes(shape, TopAbs_VERTEX, vertices);
+    TopTools_IndexedDataMapOfShapeListOfShape ancestors;
+    TopExp::MapShapesAndAncestors(shape, TopAbs_EDGE, TopAbs_FACE, ancestors);
+    const std::size_t count = static_cast<std::size_t>(edges.Extent());
+    *required = count;
+    if (capacity < 15 * count) return kBufferTooSmall;
+    auto unit_tangent = [](const BRepAdaptor_Curve& curve, double u, double* t) {
+      gp_Pnt p;
+      gp_Vec d1;
+      curve.D1(u, p, d1);
+      const double n = d1.Magnitude();
+      if (n <= 1e-12) {
+        t[0] = t[1] = t[2] = 0.0;
+      } else {
+        t[0] = d1.X() / n;
+        t[1] = d1.Y() / n;
+        t[2] = d1.Z() / n;
+      }
+    };
+    for (std::size_t k = 0; k < count; ++k) {
+      double* row = out + 15 * k;
+      std::fill(row, row + 15, 0.0);
+      const TopoDS_Edge edge = TopoDS::Edge(edges.FindKey(static_cast<int>(k) + 1));
+      bool seam = BRep_Tool::Degenerated(edge);
+      if (!seam && ancestors.Contains(edge)) {
+        for (const TopoDS_Shape& f : ancestors.FindFromKey(edge)) {
+          if (BRep_Tool::IsClosed(edge, TopoDS::Face(f))) {
+            seam = true;
+            break;
+          }
+        }
+      }
+      if (seam) {
+        row[0] = 1;
+        continue;
+      }
+      const BRepAdaptor_Curve curve(edge);
+      const double u0 = curve.FirstParameter(), u1 = curve.LastParameter();
+      const TopoDS_Vertex v0 = TopExp::FirstVertex(edge, false);
+      const TopoDS_Vertex v1 = TopExp::LastVertex(edge, false);
+      row[1] = (!v0.IsNull() && vertices.Contains(v0)) ? vertices.FindIndex(v0) : 0;
+      row[2] = (!v1.IsNull() && vertices.Contains(v1)) ? vertices.FindIndex(v1) : 0;
+      const gp_Pnt p0 = curve.Value(u0), p1 = curve.Value(u1);
+      row[3] = p0.X(); row[4] = p0.Y(); row[5] = p0.Z();
+      row[6] = p1.X(); row[7] = p1.Y(); row[8] = p1.Z();
+      unit_tangent(curve, u0, row + 9);
+      unit_tangent(curve, u1, row + 12);
+    }
+    return kOk;
+  } catch (const Standard_Failure&) {
+    return kKernelFailure;
+  } catch (...) {
+    return kUnexpectedFailure;
+  }
+}

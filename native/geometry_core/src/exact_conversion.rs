@@ -91,6 +91,13 @@ extern "C" {
         capacity: usize,
         required: *mut usize,
     ) -> i32;
+    fn narwhal_occt_adapter_edge_chain_records(
+        data: *const u8,
+        length: usize,
+        out: *mut f64,
+        capacity: usize,
+        required: *mut usize,
+    ) -> i32;
     fn narwhal_occt_adapter_nearest_face(
         data: *const u8,
         length: usize,
@@ -1184,6 +1191,67 @@ pub unsafe extern "C" fn narwhal_geometry_core_face_normal_samples_v1(
         }
         unsafe { ptr::copy_nonoverlapping(values.as_ptr(), out, needed) };
         needed as i64
+    }))
+    .unwrap_or(ERROR_UNEXPECTED_FAILURE)
+}
+
+/// Values per edge written by [`narwhal_geometry_core_edge_chain_records_v1`].
+pub const EDGE_CHAIN_RECORD: usize = 15;
+
+/// `occt_backend.edge_chain`'s exact per-edge facts for the pure-core chain planner, one row
+/// of [`EDGE_CHAIN_RECORD`] f64s per unique edge in map order: flags (1 = seam or degenerate,
+/// rest zero), first/last unique-vertex index (0 when absent), first/last curve point, unit D1
+/// tangents there ((0,0,0) when numerically zero). Returns the edge count, writing `out` only
+/// when `capacity >= 15 * count`, or a negative error.
+/// # Safety
+/// `data` readable for `length` bytes, `out` writable for `capacity` f64s.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_edge_chain_records_v1(
+    data: *const u8,
+    length: usize,
+    out: *mut f64,
+    capacity: usize,
+) -> i64 {
+    if length == 0 || length > MAX_BUFFER_BYTES {
+        return ERROR_LIMIT_EXCEEDED;
+    }
+    if !span_metadata_is_valid(data, length)
+        || (capacity != 0 && !span_metadata_is_valid(out.cast_const(), capacity))
+    {
+        return ERROR_INVALID_ARGUMENT;
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        let mut count = 0usize;
+        let status = unsafe {
+            narwhal_occt_adapter_edge_chain_records(data, length, ptr::null_mut(), 0, &mut count)
+        };
+        if status != ADAPTER_OK && status != 1 {
+            return adapter_error(status);
+        }
+        let needed = EDGE_CHAIN_RECORD * count;
+        if capacity < needed || needed == 0 {
+            return count as i64;
+        }
+        let mut values = vec![0f64; needed];
+        let mut again = 0usize;
+        let status = unsafe {
+            narwhal_occt_adapter_edge_chain_records(
+                data,
+                length,
+                values.as_mut_ptr(),
+                values.len(),
+                &mut again,
+            )
+        };
+        if status != ADAPTER_OK || again != count {
+            return if status == ADAPTER_OK {
+                ERROR_KERNEL_FAILURE
+            } else {
+                adapter_error(status)
+            };
+        }
+        unsafe { ptr::copy_nonoverlapping(values.as_ptr(), out, needed) };
+        count as i64
     }))
     .unwrap_or(ERROR_UNEXPECTED_FAILURE)
 }
@@ -2301,5 +2369,68 @@ mod tests {
             )
         };
         assert_eq!(refused, ERROR_LIMIT_EXCEEDED);
+    }
+
+    fn chain_records(bytes: &[u8]) -> Vec<[f64; EDGE_CHAIN_RECORD]> {
+        let n = unsafe {
+            narwhal_geometry_core_edge_chain_records_v1(
+                bytes.as_ptr(),
+                bytes.len(),
+                ptr::null_mut(),
+                0,
+            )
+        };
+        assert!(n > 0, "{n}");
+        let mut out = vec![0f64; EDGE_CHAIN_RECORD * n as usize];
+        let again = unsafe {
+            narwhal_geometry_core_edge_chain_records_v1(
+                bytes.as_ptr(),
+                bytes.len(),
+                out.as_mut_ptr(),
+                out.len(),
+            )
+        };
+        assert_eq!(again, n);
+        out.chunks(EDGE_CHAIN_RECORD)
+            .map(|r| r.try_into().unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn edge_chain_records_carry_exact_ends_vertices_tangents_and_seams() {
+        // A box: 12 straight edges between 8 vertices; each unit tangent is the chord.
+        let rows = chain_records(&box_bytes(1., 2., 3.));
+        assert_eq!(rows.len(), 12);
+        for r in &rows {
+            assert_eq!(r[0], 0.);
+            assert!(
+                r[1] >= 1. && r[1] <= 8. && r[2] >= 1. && r[2] <= 8. && r[1] != r[2],
+                "{r:?}"
+            );
+            let chord = [r[6] - r[3], r[7] - r[4], r[8] - r[5]];
+            let len = (chord[0] * chord[0] + chord[1] * chord[1] + chord[2] * chord[2]).sqrt();
+            for k in 0..3 {
+                assert!((r[9 + k] - chord[k] / len).abs() < 1e-12, "{r:?}");
+                assert!((r[12 + k] - chord[k] / len).abs() < 1e-12, "{r:?}");
+            }
+        }
+        // A cylinder: one seam (flag 1, nothing else) and two closed circles, each starting
+        // and ending on its single vertex with a unit tangent.
+        let cylinder = replayed(r#"{"kind":"cylinder","radius":3,"height":5}"#);
+        let rows = chain_records(&cylinder);
+        assert_eq!(rows.len(), 3);
+        let seams: Vec<_> = rows.iter().filter(|r| r[0] == 1.).collect();
+        assert_eq!(seams.len(), 1);
+        assert!(seams[0][1..].iter().all(|v| *v == 0.), "{:?}", seams[0]);
+        for r in rows.iter().filter(|r| r[0] == 0.) {
+            assert!(r[1] >= 1. && r[1] == r[2], "{r:?}");
+            assert!(near_eq(&r[3..6], &r[6..9]), "{r:?}");
+            assert!(
+                ((r[3] * r[3] + r[4] * r[4]).sqrt() - 3.).abs() < 1e-12,
+                "{r:?}"
+            );
+            let t = (r[9] * r[9] + r[10] * r[10] + r[11] * r[11]).sqrt();
+            assert!((t - 1.).abs() < 1e-12, "{r:?}");
+        }
     }
 }

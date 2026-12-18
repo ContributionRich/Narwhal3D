@@ -2770,6 +2770,31 @@
       "note": "Deleted the OCP bodies of _general_transform, _recognise_faces, _aligned_plane, _recognise_surface and _inner_wires. Parity with the retired Python on 48 shapes (primitives, filleted and drilled solids, 41 real breps) x 5 matrices (stretch, mirror-stretch, shear, mixed scale, singular) x recognise on/off = 480 cases: 479 identical in result type, face types, airtightness and refusals (messages shortened), areas within 2e-15 relative. One sheared real brep differs: OCCT ConvertToAnalytical at 1e-9 recognises a plane on the Python-OCP build's GTransform output (gap 3.1e-15) but declines on the native build's output (ULP-different; it recognises at 1e-8, gap 2.8e-15), so the native result keeps 4 B-spline faces and is not airtight where the Python result was. This is the same answer the native recipe replay already gave that object after save/reload."
     },
     {
+      "id": "occt-python-edge-chain-records",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "edge_chain"
+      ],
+      "inline": true,
+      "bytes": 1227,
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/exact_conversion.rs narwhal_geometry_core_edge_chain_records_v1 (per unique edge: seam/degenerate flag, unique-vertex ends, exact end points and unit D1 tangents, one pass); the walk stays in pure_core plan_edge_chain; Python keeps option validation and the record transport",
+      "status": "retired",
+      "reachable": "FilletEdge/ChamferEdge ChainEdges selection (solid_commands) now reads native records",
+      "evidence": {
+        "tests": [
+          "native/geometry_core/src/exact_conversion.rs"
+        ],
+        "mutants": [
+          "exact_conversion.inc seam not detected: edge_chain_records_carry_exact_ends_vertices_tangents_and_seams RED",
+          "exact_conversion.inc tangent not normalized: edge_chain_records_carry_exact_ends_vertices_tangents_and_seams RED",
+          "exact_conversion.inc last vertex reported as first: edge_chain_records_carry_exact_ends_vertices_tangents_and_seams RED"
+        ]
+      },
+      "issue": null,
+      "note": "Deleted the OCP map/ancestor/BRepAdaptor_Curve record loop of edge_chain. Parity with the retired Python on 48 shapes (primitives, filleted and drilled solids, 41 real breps) x every start edge up to 40 plus 0 and n+1 x 3 option sets = 1,575 cases: identical chains, branch points and refusals."
+    },
+    {
       "id": "document-worker-dead-exclusive-volume",
       "python_file": "narwhal3d/document_worker.py",
       "symbols": [
