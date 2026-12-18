@@ -710,6 +710,13 @@ fn shapes() -> Vec<ObjectFacts> {
             0,
         ),
         obj("pt", OBJECT_POINT, OBJECT_PLANAR, 0),
+        // a stray shape fact on a non-curve, non-brep row must not make it a line
+        obj(
+            "other",
+            OBJECT_OTHER,
+            OBJECT_LINEAR | OBJECT_POLYLINE | OBJECT_PLANAR | OBJECT_TRIMMED,
+            0,
+        ),
     ]
 }
 
@@ -842,4 +849,14 @@ fn selmesh_filter_takes_only_its_visible_unlocked_objects() {
     assert_eq!(fresh, "1 mesh added to selection.");
     assert_eq!(again, "No objects added to selection.");
     assert_eq!(abi_filter(SELECT_MESHES).2, fresh);
+}
+
+#[test]
+fn selline_filter_takes_only_its_visible_unlocked_objects() {
+    let (got, apply, fresh, again) = run_filter(SELECT_LINES);
+    assert_eq!(got, ["line"]);
+    assert_eq!(apply, APPLY_DOCUMENT);
+    assert_eq!(fresh, "1 curve added to selection.");
+    assert_eq!(again, "No objects added to selection.");
+    assert_eq!(abi_filter(SELECT_LINES).2, fresh);
 }

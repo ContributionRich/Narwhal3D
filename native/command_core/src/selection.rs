@@ -53,6 +53,8 @@ pub const SELECT_OPEN_POLYSURFACES: u32 = 24;
 pub const SELECT_EXTRUSIONS: u32 = 25;
 /// SelMesh (#1008).
 pub const SELECT_MESHES: u32 = 26;
+/// SelLine (#1007).
+pub const SELECT_LINES: u32 = 27;
 
 /// The later type filters (#1002-#1019), decided by [`ObjectFacts`] like 4-9.
 const TYPE_FILTERS: &[u32] = &[
@@ -62,6 +64,7 @@ const TYPE_FILTERS: &[u32] = &[
     SELECT_OPEN_POLYSURFACES,
     SELECT_EXTRUSIONS,
     SELECT_MESHES,
+    SELECT_LINES,
 ];
 
 /// Object kinds the host reports (the rhino3dm geometry class).
@@ -145,6 +148,10 @@ impl ObjectFacts {
     fn polysurface(&self) -> bool {
         self.kind == OBJECT_BREP && self.faces > 1
     }
+    /// A shape fact, when the host could read the shape facts.
+    fn shape(&self, flag: u32) -> Option<bool> {
+        (self.flags & OBJECT_SHAPE_UNKNOWN == 0).then_some(self.flags & flag != 0)
+    }
     fn surface(&self) -> bool {
         self.kind == OBJECT_BREP && self.faces == 1
     }
@@ -163,6 +170,7 @@ impl ObjectFacts {
             SELECT_OPEN_POLYSURFACES => self.polysurface() && self.known_solid() == Some(false),
             SELECT_EXTRUSIONS => self.kind == OBJECT_EXTRUSION,
             SELECT_MESHES => self.kind == OBJECT_MESH,
+            SELECT_LINES => self.curve() && self.shape(OBJECT_LINEAR) == Some(true),
             _ => false,
         }
     }
