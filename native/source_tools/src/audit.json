@@ -2398,7 +2398,11 @@
       "native/host_scene/tests/consumer.rs",
       "native/command_core/src/join.rs",
       "native/command_core/tests/join.rs",
-      "spike/test_cmdbar_native_paint_gui.py"
+      "spike/test_cmdbar_native_paint_gui.py",
+      "native/command_core/src/fillet.rs",
+      "native/command_core/tests/fillet.rs",
+      "native/pure_core/src/curve_join.rs",
+      "native/pure_core/tests/curve_join.rs"
     ]
   },
   "FORBIDDEN_EXACT": {
