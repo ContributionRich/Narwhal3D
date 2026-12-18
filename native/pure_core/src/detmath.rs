@@ -1036,12 +1036,12 @@ fn ziv(hi: f64, lo: f64, err: f64) -> Option<f64> {
 /// 2^-64, so this leaves a factor of four.
 const FAST_ERR: f64 = 2.168_404_344_971_009e-19;
 
-/// [sin(r), cos(r)] for the reduced |r| <= ~pi/4, each as (hi, lo) with
-/// relative error below FAST_ERR. sin(a + s) = Sa cos s + Ca sin s and
-/// cos(a + s) = Ca cos s - Sa sin s on the table point a = j/64 nearest |r|,
+/// sin(r) (`want_cos == false`) or cos(r) for the reduced |r| <= ~pi/4, as
+/// (hi, lo) with relative error below FAST_ERR. sin(a + s) = Sa cos s + Ca sin s
+/// and cos(a + s) = Ca cos s - Sa sin s on the table point a = j/64 nearest |r|,
 /// s = d + rl with |d| <= 1/128.
 #[inline(always)]
-fn sin_cos_fast(r: Dd) -> [(f64, f64); 2] {
+fn sin_cos_fast(r: Dd, want_cos: bool) -> (f64, f64) {
     let neg = r.hi < 0.0;
     let (rh, rl) = if neg { (-r.hi, -r.lo) } else { (r.hi, r.lo) };
     let j = (rh * 64.0 + 0.5) as usize;
@@ -1052,14 +1052,23 @@ fn sin_cos_fast(r: Dd) -> [(f64, f64); 2] {
     let cr = z * (-0.5 + z * (1.0 / 24.0 + z * (-1.0 / 720.0 + z * (1.0 / 40_320.0))));
     let (sa, sa_lo) = table(&SIN_T, j);
     let (ca, ca_lo) = table(&COS_T, j);
-    let p = two_prod_unscaled(ca, d);
-    let hs = two_sum(sa, p.hi);
-    let ls = hs.lo + p.lo + sa_lo + ca_lo * d + ca * (rl + sr) + sa * cr - sa * d * rl;
-    let p = two_prod_unscaled(sa, d);
-    let hc = two_sum(ca, -p.hi);
-    let lc = hc.lo - p.lo + ca_lo - sa_lo * d - sa * (rl + sr) + ca * cr - ca * d * rl;
-    let sin = if neg { (-hs.hi, -ls) } else { (hs.hi, ls) };
-    [sin, (hc.hi, lc)]
+    if want_cos {
+        // |Ca| >= 0.7 > |Sa d|, so the fast sum is exact.
+        let p = two_prod_unscaled(sa, d);
+        let h = fast_two_sum(ca, -p.hi);
+        let lo = h.lo - p.lo + ca_lo - sa_lo * d - sa * (rl + sr) + ca * cr - ca * d * rl;
+        (h.hi, lo)
+    } else {
+        // |Sa| >= sin(1/64) > |Ca d| for j >= 1, and Sa = 0 for j = 0.
+        let p = two_prod_unscaled(ca, d);
+        let h = fast_two_sum(sa, p.hi);
+        let lo = h.lo + p.lo + sa_lo + ca_lo * d + ca * (rl + sr) + sa * cr - sa * d * rl;
+        if neg {
+            (-h.hi, -lo)
+        } else {
+            (h.hi, lo)
+        }
+    }
 }
 
 /// Cody-Waite reduction in doubles for |x| < 2^20 pi/2: k pi/2 and k P2 are exact
@@ -1091,7 +1100,7 @@ fn reduce_fast(x: f64) -> Option<(u32, Dd)> {
 /// The correctly rounded sin(r) or cos(r).
 #[inline(always)]
 fn sin_cos_round(r: Dd, want_cos: bool) -> f64 {
-    let (h, lo) = sin_cos_fast(r)[usize::from(want_cos)];
+    let (h, lo) = sin_cos_fast(r, want_cos);
     match ziv(h, lo, h.abs() * FAST_ERR) {
         Some(v) => v,
         None => {
@@ -1106,7 +1115,8 @@ fn sin_cos_round(r: Dd, want_cos: bool) -> f64 {
 
 /// The correctly rounded (sin(r), cos(r)).
 fn sin_cos_round_both(r: Dd) -> (f64, f64) {
-    let [(hs, ls), (hc, lc)] = sin_cos_fast(r);
+    let (hs, ls) = sin_cos_fast(r, false);
+    let (hc, lc) = sin_cos_fast(r, true);
     let s = ziv(hs, ls, hs.abs() * FAST_ERR).unwrap_or_else(|| sin_kernel(r).round());
     let c = ziv(hc, lc, hc.abs() * FAST_ERR).unwrap_or_else(|| cos_kernel(r).round());
     (s, c)
