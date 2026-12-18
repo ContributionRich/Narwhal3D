@@ -85,17 +85,17 @@ pub struct Dynamic {
     pub runpath: Vec<String>,
 }
 
-fn u16_at(b: &[u8], o: usize) -> R<u16> {
+pub(crate) fn u16_at(b: &[u8], o: usize) -> R<u16> {
     b.get(o..o + 2)
         .map(|s| u16::from_le_bytes([s[0], s[1]]))
         .ok_or_else(|| "truncated ELF".into())
 }
-fn u32_at(b: &[u8], o: usize) -> R<u32> {
+pub(crate) fn u32_at(b: &[u8], o: usize) -> R<u32> {
     b.get(o..o + 4)
         .map(|s| u32::from_le_bytes(s.try_into().unwrap()))
         .ok_or_else(|| "truncated ELF".into())
 }
-fn u64_at(b: &[u8], o: usize) -> R<u64> {
+pub(crate) fn u64_at(b: &[u8], o: usize) -> R<u64> {
     b.get(o..o + 8)
         .map(|s| u64::from_le_bytes(s.try_into().unwrap()))
         .ok_or_else(|| "truncated ELF".into())

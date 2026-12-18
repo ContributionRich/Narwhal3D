@@ -46,6 +46,10 @@ const MUTANTS: &[(&str, &str, &str)] = &[
         "    for name in &PACKAGED_ACCELERATORS[1..] {\n        copy_file(",
     ),
     ("linux_release.rs", "if actual.get(path).map(|e| &e[\"type\"]) != Some(&json!(kind)) {", "if false {"),
+    ("linux_release.rs", "    verify_runtime_exports(&blender)?;\n", ""),
+    ("linux_release.rs", "    probe_host_core_abi(&blender, &occt.to_string_lossy(), host)?;\n", ""),
+    ("linux_release.rs", "if defined && function", "if function"),
+    ("linux_release.rs", "if reports != [expected.as_str()] {", "if reports.len() != 1 {"),
 ];
 
 #[test]

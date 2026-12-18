@@ -1002,6 +1002,254 @@ fn appimage_compression_keeps_explicit_cpu_and_memory_bounds() {
     }
 }
 
+// ------------------------------------------- packaged runtime exports and ABI
+
+/// One dynamic symbol: name, info (binding << 4 | type), visibility, section index.
+type Symbol<'a> = (&'a str, u8, u8, u16);
+const GLOBAL_FUNCTION: u8 = 0x12;
+
+/// A minimal x86-64 ELF file: header, names, symbols, then the section table, written from
+/// the ELF-64 layout without the reader under test.
+fn elf_with(symbols: &[Symbol<'_>]) -> Vec<u8> {
+    let mut names = vec![0_u8];
+    let mut table = vec![0_u8; 24];
+    for (name, info, visibility, section) in symbols {
+        table.extend_from_slice(&(names.len() as u32).to_le_bytes());
+        table.extend_from_slice(&[*info, *visibility]);
+        table.extend_from_slice(&section.to_le_bytes());
+        table.extend_from_slice(&[0; 16]);
+        names.extend_from_slice(name.as_bytes());
+        names.push(0);
+    }
+    let names_at = 64_u64;
+    let table_at = names_at + names.len() as u64;
+    let sections_at = table_at + table.len() as u64;
+    let mut file = b"\x7fELF\x02\x01\x01".to_vec();
+    file.resize(16, 0);
+    file.extend_from_slice(&3_u16.to_le_bytes()); // position-independent executable
+    file.extend_from_slice(&62_u16.to_le_bytes()); // x86-64
+    file.resize(40, 0);
+    file.extend_from_slice(&sections_at.to_le_bytes());
+    file.resize(58, 0);
+    file.extend_from_slice(&64_u16.to_le_bytes());
+    file.extend_from_slice(&3_u16.to_le_bytes());
+    file.resize(64, 0);
+    file.extend_from_slice(&names);
+    file.extend_from_slice(&table);
+    file.resize(file.len() + 64, 0); // the null section
+    for (kind, at, len, link) in [
+        (11_u32, table_at, table.len() as u64, 2_u32),
+        (3, names_at, names.len() as u64, 0),
+    ] {
+        let mut section = vec![0_u8; 64];
+        section[4..8].copy_from_slice(&kind.to_le_bytes());
+        section[24..32].copy_from_slice(&at.to_le_bytes());
+        section[32..40].copy_from_slice(&len.to_le_bytes());
+        section[40..44].copy_from_slice(&link.to_le_bytes());
+        file.extend_from_slice(&section);
+    }
+    file
+}
+
+#[test]
+fn only_defined_visible_functions_count_as_exports() {
+    let dir = scratch();
+    let file = elf_with(&[
+        ("global", GLOBAL_FUNCTION, 0, 1),
+        ("weak", 0x22, 0, 1),
+        ("protected", GLOBAL_FUNCTION, 3, 1),
+        ("imported", GLOBAL_FUNCTION, 0, 0),
+        ("local", 0x02, 0, 1),
+        ("data", 0x11, 0, 1),
+        ("hidden", GLOBAL_FUNCTION, 2, 1),
+    ]);
+    let read = |bytes: &[u8]| exported_functions(&put(&dir.0.join("elf"), bytes));
+    let found: Vec<String> = read(&file).unwrap().into_iter().collect();
+    assert_eq!(found, ["global", "protected", "weak"]);
+    for (what, offset, value) in [
+        ("magic", 0, 0_u8),
+        ("32-bit", 4, 1),
+        ("big-endian", 5, 2),
+        ("object file", 16, 1),
+        ("other machine", 18, 183),
+        ("no sections", 60, 0),
+        ("table past the end", 47, 255),
+    ] {
+        let mut bad = file.clone();
+        bad[offset] = value;
+        assert!(read(&bad).is_err(), "{what}");
+    }
+    for len in 0..file.len() {
+        assert!(read(&file[..len]).is_err(), "cut at {len}");
+    }
+    // A file this test did not write: the C library exports `getpid`.
+    let maps = fs::read_to_string("/proc/self/maps").unwrap();
+    let libc = maps
+        .lines()
+        .filter_map(|line| line.split_whitespace().nth(5))
+        .find(|path| path.contains("/libc.so") || path.contains("/libc-"))
+        .expect("libc is mapped");
+    let exports = exported_functions(Path::new(libc)).unwrap();
+    assert!(exports.contains("getpid") && exports.contains("malloc"));
+}
+
+/// Just enough of an AppDir to reach the packaged runtime's own checks.
+fn runtime_probe_appdir(dir: &Path, symbols: &[Symbol<'_>]) {
+    let app = dir.join(APP_ROOT_RELATIVE);
+    let runtime = app.join(RUNTIME_RELATIVE);
+    let native = app.join(NATIVE_COMPONENT_RELATIVE);
+    put(&native.join("libnarwhal_cdr_core.so"), b"library");
+    for name in ["geometry", "platform", "pure", "selection"] {
+        put(
+            &adjacent(&app, &format!("libnarwhal_{name}_core.so")),
+            b"library",
+        );
+    }
+    for path in [
+        app.join("narwhal3d.sh"),
+        runtime.join("blender"),
+        runtime.join("5.2/python/bin/python3.13"),
+        native.join("narwhal-converter-supervisor"),
+        native.join("narwhal-cdr-multiversion"),
+        native.join("narwhal-document-core"),
+        native.join("narwhal-welcome"),
+    ] {
+        let data = match path.file_name().unwrap().to_str().unwrap() {
+            "blender" => elf_with(symbols),
+            "narwhal-welcome" => WELCOME_MARKERS.concat(),
+            _ => b"program".to_vec(),
+        };
+        put(&path, &data);
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    fs::create_dir_all(runtime.join(OCCT_LIB_RELATIVE)).unwrap();
+    put(
+        &runtime.join(".narwhal3d-native-runtime.json"),
+        br#"{"version_first_line": "Narwhal 3D 5.2.2"}"#,
+    );
+}
+
+/// Answers the supervisor, the version banner and, with `probe`, the host-core question.
+fn runtime_probe_host(probe: &'static str) -> Fake {
+    Fake {
+        run: Box::new(move |args, env| {
+            let stdout = if args.iter().any(|a| a == "--memory-mib") {
+                r#"{"returncode": 0, "timed_out": false, "error": null}"#.to_owned()
+            } else if args.iter().any(|a| a == "--python-expr") {
+                let env = env.expect("a clean environment");
+                assert_eq!(env["PYTHONDONTWRITEBYTECODE"], "1");
+                assert!(env["LD_LIBRARY_PATH"].ends_with(OCCT_LIB_RELATIVE));
+                format!("Narwhal 3D 5.2.2\n\n{probe}\nBlender quit\n")
+            } else if args.iter().any(|a| a == COMMAND_SESSION_PROBE) {
+                format!("{COMMAND_SESSION_EXPECTED}\n")
+            } else if args[0].ends_with("/blender") {
+                "Narwhal 3D 5.2.2\n".to_owned()
+            } else {
+                String::new()
+            };
+            Ok(Out {
+                code: 0,
+                stdout,
+                stderr: String::new(),
+            })
+        }),
+        ..Default::default()
+    }
+}
+
+fn runtime_symbols(missing: &str) -> Vec<Symbol<'static>> {
+    // A missing name stays in the file as an import: a text search would accept it.
+    REQUIRED_RUNTIME_EXPORTS
+        .iter()
+        .map(|name| (*name, GLOBAL_FUNCTION, 0, u16::from(*name != missing)))
+        .collect()
+}
+
+#[test]
+fn release_verification_refuses_a_runtime_without_a_required_export() {
+    for missing in REQUIRED_RUNTIME_EXPORTS {
+        let dir = scratch();
+        runtime_probe_appdir(&dir.0, &runtime_symbols(missing));
+        let fake = runtime_probe_host("NARWHAL_HOST_CORE_ABI 1 2");
+        assert_eq!(
+            err(verify_executables_and_imports(&dir.0, &fake)),
+            format!("packaged runtime does not export {missing}")
+        );
+        assert!(fake.logged("run ").is_empty(), "nothing was executed");
+    }
+}
+
+#[test]
+fn release_verification_refuses_a_runtime_of_another_host_core_abi() {
+    let dir = scratch();
+    runtime_probe_appdir(&dir.0, &runtime_symbols(""));
+    for bad in [
+        "",
+        "NARWHAL_HOST_CORE_ABI 2 1", // the runtime has the next ABI version
+        "NARWHAL_HOST_CORE_ABI 2 2",
+        "NARWHAL_HOST_CORE_ABI 1",
+        "NARWHAL_HOST_CORE_ABI 1 2\nNARWHAL_HOST_CORE_ABI 1 2",
+    ] {
+        let e = err(verify_executables_and_imports(
+            &dir.0,
+            &runtime_probe_host(bad),
+        ));
+        assert!(
+            e.contains("host-core ABI 1") && e.contains("nh_scene_publish_mesh"),
+            "{bad:?}: {e}"
+        );
+    }
+    // The right answer gets past the runtime, to the next (unanswered) component.
+    let e = err(verify_executables_and_imports(
+        &dir.0,
+        &runtime_probe_host("NARWHAL_HOST_CORE_ABI 1 2"),
+    ));
+    assert!(e.contains("multi-version CDR reader"), "{e}");
+}
+
+#[test]
+fn repo_runtime_contract_matches_the_patch_and_the_header() {
+    let patch = fs::read_to_string(repo_root().join("blender_patches/apply_host_core.rs")).unwrap();
+    let cmake = patch.split("\"#;").next().unwrap();
+    let mut exports: Vec<&str> = cmake
+        .split("LINKER:--export-dynamic-symbol=")
+        .skip(1)
+        .filter_map(|rest| rest.split('"').next())
+        .collect();
+    let service = patch
+        .split_once("const SERVICE_EXPORTS: [&str; ")
+        .and_then(|(_, rest)| rest.split_once("] = ["))
+        .and_then(|(_, rest)| rest.split_once("];"))
+        .expect("SERVICE_EXPORTS")
+        .0;
+    exports.extend(service.split('"').skip(1).step_by(2));
+    exports.sort_unstable();
+    assert_eq!(exports, REQUIRED_RUNTIME_EXPORTS);
+
+    let header =
+        fs::read_to_string(repo_root().join("native/host_core/include/host_core.h")).unwrap();
+    for line in [
+        format!("#define NH_ABI_VERSION {HOST_CORE_ABI}u"),
+        format!("#define NH_MALFORMED {HOST_CORE_MALFORMED}"),
+        format!("#define NH_VERSION_MISMATCH {HOST_CORE_VERSION_MISMATCH}"),
+    ] {
+        assert!(header.lines().any(|l| l.trim() == line), "{line}");
+    }
+}
+
+/// `NARWHAL_RUNTIME_TREE=<built Linux runtime> cargo test -- --ignored repo_built_runtime`.
+#[test]
+#[ignore = "needs NARWHAL_RUNTIME_TREE, a built Linux runtime"]
+fn repo_built_runtime_exports_and_reports_this_host_core_abi() {
+    let tree = PathBuf::from(std::env::var_os("NARWHAL_RUNTIME_TREE").unwrap());
+    let blender = tree.join("blender");
+    verify_runtime_exports(&blender).unwrap();
+    let libraries = [tree.join("lib"), tree.join(OCCT_LIB_RELATIVE)]
+        .map(|p| p.to_string_lossy().into_owned())
+        .join(":");
+    probe_host_core_abi(&blender, &libraries, &RealHost).unwrap();
+}
+
 // --------------------------------------------------------- runtime markers
 
 /// A self-consistent native runtime, lock and identity (no real ELF needed:

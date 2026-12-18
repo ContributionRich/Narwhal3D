@@ -11,6 +11,7 @@ pub use crate::windows_release::{
     verify_ui_core_source, Scratch, R,
 };
 use crate::{
+    bundle_deps::{u16_at, u32_at, u64_at},
     geometry_artifact_receipt, pdf_bundle, pure_gate, ui_core_probe,
     windows_release::{self as shared, APPLICATION_CORE_EXPORTS},
 };
@@ -21,7 +22,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     io::Read,
-    os::unix::fs::{MetadataExt, PermissionsExt},
+    os::unix::fs::{FileExt, MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
     sync::OnceLock,
 };
@@ -334,6 +335,32 @@ pub const RUNTIME_MARKERS: [&[u8]; 5] = [
     b" - Narwhal 3D",
     b"Narwhal 3D quit",
 ];
+/// Every function the patched runtime exports by name (`blender_patches/apply_host_core.rs`).
+pub const REQUIRED_RUNTIME_EXPORTS: [&str; 18] = [
+    "narwhal_host_core_input_capture",
+    "narwhal_host_core_input_register",
+    "narwhal_host_core_input_release",
+    "narwhal_host_core_input_unregister",
+    "narwhal_host_core_service_register",
+    "narwhal_host_core_service_unregister",
+    "nh_scene_app_collection",
+    "nh_scene_append_material",
+    "nh_scene_data_new",
+    "nh_scene_data_remove",
+    "nh_scene_object_new",
+    "nh_scene_polylines",
+    "nh_scene_publish_mesh",
+    "nh_scene_remove",
+    "nh_scene_render",
+    "nh_scene_rna_set",
+    "nh_scene_select",
+    "nh_scene_set_properties",
+];
+/// `host_core.h`: `NH_ABI_VERSION`, `NH_MALFORMED` and `NH_VERSION_MISMATCH`.
+pub const HOST_CORE_ABI: u32 = 1;
+pub const HOST_CORE_MALFORMED: u32 = 1;
+pub const HOST_CORE_VERSION_MISMATCH: u32 = 2;
+const HOST_CORE_PROBE_TAG: &str = "NARWHAL_HOST_CORE_ABI";
 /// Host check: only the bundled CPython can prove its own wheel imports.
 pub const DEPENDENCY_PROBE: &str = "import importlib.metadata as m, json, sys, rhino3dm, OCP\n\
 print(json.dumps({'python': list(sys.version_info[:2]), 'rhino3dm': m.version('rhino3dm'), \
@@ -1462,6 +1489,133 @@ pub fn document_core_round_trip(document_core: &Path, host: &dyn Host) -> R<()> 
     Ok(())
 }
 
+/// Names of the global or weak functions an x86-64 ELF executable or library defines and
+/// exports: what `dlsym` can find. Imports, and names that only occur as text, do not count.
+pub fn exported_functions(path: &Path) -> R<BTreeSet<String>> {
+    let bad = |what: &str| format!("{}: {what}", path.display());
+    let file = fs::File::open(path).map_err(|e| bad(&e.to_string()))?;
+    let size = file.metadata().map_err(|e| bad(&e.to_string()))?.len();
+    // Only the parts needed: the runtime is hundreds of megabytes.
+    let part = |offset: u64, len: u64| -> R<Vec<u8>> {
+        if offset.checked_add(len).is_none_or(|end| end > size) {
+            return Err(bad("truncated ELF"));
+        }
+        let mut bytes = vec![0; usize::try_from(len).map_err(|e| bad(&e.to_string()))?];
+        file.read_exact_at(&mut bytes, offset)
+            .map_err(|e| bad(&e.to_string()))?;
+        Ok(bytes)
+    };
+    let header = part(0, 64)?;
+    // ELF magic, 64-bit, little-endian; ET_EXEC or ET_DYN; EM_X86_64.
+    if !header.starts_with(b"\x7fELF\x02\x01")
+        || !matches!(u16_at(&header, 16)?, 2 | 3)
+        || u16_at(&header, 18)? != 62
+    {
+        return Err(bad("not an x86-64 ELF executable or library"));
+    }
+    let count = u64::from(u16_at(&header, 60)?);
+    if u16_at(&header, 58)? != 64 {
+        return Err(bad("no ELF section table"));
+    }
+    let table = part(u64_at(&header, 40)?, count * 64)?;
+    let sections: Vec<&[u8]> = table.chunks_exact(64).collect();
+    let content = |section: &[u8]| part(u64_at(section, 24)?, u64_at(section, 32)?);
+    let dynamic = sections
+        .iter()
+        .find(|s| u32_at(s, 4) == Ok(11)) // SHT_DYNSYM
+        .ok_or_else(|| bad("no dynamic symbol table"))?;
+    let names = sections
+        .get(u32_at(dynamic, 40)? as usize)
+        .ok_or_else(|| bad("no dynamic symbol names"))?;
+    let (symbols, names) = (content(dynamic)?, content(names)?);
+    let mut exported = BTreeSet::new();
+    for symbol in symbols.chunks_exact(24) {
+        let defined = u16_at(symbol, 6)? != 0;
+        let function = symbol[4] & 15 == 2;
+        let global_or_weak = matches!(symbol[4] >> 4, 1 | 2);
+        let visible = matches!(symbol[5] & 3, 0 | 3);
+        if defined && function && global_or_weak && visible {
+            let name = names
+                .get(u32_at(symbol, 0)? as usize..)
+                .and_then(|tail| tail.split(|b| *b == 0).next())
+                .ok_or_else(|| bad("dynamic symbol name outside the file"))?;
+            exported.insert(String::from_utf8_lossy(name).into_owned());
+        }
+    }
+    Ok(exported)
+}
+
+/// The runtime file itself exports every entry point the app resolves by name.
+pub fn verify_runtime_exports(blender: &Path) -> R<()> {
+    let exported = exported_functions(blender)?;
+    let missing: Vec<&str> = REQUIRED_RUNTIME_EXPORTS
+        .into_iter()
+        .filter(|name| !exported.contains(*name))
+        .collect();
+    if !missing.is_empty() {
+        return Err(format!(
+            "packaged runtime does not export {}",
+            missing.join(", ")
+        ));
+    }
+    Ok(())
+}
+
+/// Start the packaged runtime and ask that process which host-core ABI it has.
+///
+/// `nh_scene_publish_mesh` checks its result record's version, then its size, before anything
+/// else, so an empty record of the runtime's own version is malformed and any other version is
+/// a mismatch.
+pub fn probe_host_core_abi(blender: &Path, library_path: &str, host: &dyn Host) -> R<()> {
+    let script = format!(
+        "import ctypes as c\n\
+         f = c.CDLL(None).nh_scene_publish_mesh\n\
+         f.argtypes, f.restype = [c.c_void_p, c.c_void_p], c.c_int32\n\
+         call = lambda version: f(None, c.byref((c.c_uint32 * 1024)(version, 0)))\n\
+         print('\\n{HOST_CORE_PROBE_TAG}', call({HOST_CORE_ABI}), call({}), flush=True)\n",
+        HOST_CORE_ABI + 1
+    );
+    let home = Scratch::new(&std::env::temp_dir(), "narwhal3d-host-core-probe-")?;
+    let home_path = home.0.to_string_lossy().into_owned();
+    // Only these variables, so the system environment that Python is told to read (which stops
+    // it writing bytecode into the package) holds nothing of the caller's.
+    let env: Env = [
+        ("PATH", "/usr/bin:/bin"),
+        ("HOME", &home_path),
+        ("BLENDER_USER_RESOURCES", &home_path),
+        ("LD_LIBRARY_PATH", library_path),
+        ("PYTHONDONTWRITEBYTECODE", "1"),
+    ]
+    .into_iter()
+    .map(|(name, value)| (name.to_owned(), value.to_owned()))
+    .collect();
+    let mut args = vec![blender.to_string_lossy().into_owned()];
+    args.extend(strings(&[
+        "-b",
+        "--factory-startup",
+        "--python-use-system-env",
+        "--python-exit-code",
+        "1",
+        "--python-expr",
+        &script,
+    ]));
+    let out = run_checked(host, &args, None, Some(&env), 180)
+        .map_err(|e| format!("packaged runtime host-core probe failed: {e}"))?;
+    let reports: Vec<&str> = out
+        .stdout
+        .lines()
+        .filter_map(|line| line.strip_prefix(HOST_CORE_PROBE_TAG))
+        .collect();
+    let expected = format!(" {HOST_CORE_MALFORMED} {HOST_CORE_VERSION_MISMATCH}");
+    if reports != [expected.as_str()] {
+        return Err(format!(
+            "packaged runtime does not have host-core ABI {HOST_CORE_ABI}: \
+             nh_scene_publish_mesh reported {reports:?}"
+        ));
+    }
+    Ok(())
+}
+
 pub fn verify_executables_and_imports(appdir: &Path, host: &dyn Host) -> R<()> {
     let app_root = appdir.join(APP_ROOT_RELATIVE);
     let runtime = app_root.join(RUNTIME_RELATIVE);
@@ -1502,6 +1656,7 @@ pub fn verify_executables_and_imports(appdir: &Path, host: &dyn Host) -> R<()> {
             ));
         }
     }
+    verify_runtime_exports(&blender)?;
     let welcome_data = fs::read(&welcome).map_err(|e| e.to_string())?;
     if !WELCOME_MARKERS
         .iter()
@@ -1538,6 +1693,7 @@ pub fn verify_executables_and_imports(appdir: &Path, host: &dyn Host) -> R<()> {
     if marker.get("version_first_line") != Some(&json!(first)) {
         return Err("executed native version banner differs from provenance".into());
     }
+    probe_host_core_abi(&blender, &occt.to_string_lossy(), host)?;
     verify_native_library_abis(&app_root, &python, &env, host)?;
     host.ui_core_probe(&adjacent(&app_root, "libnarwhal_ui_core.so"), Some(&env))?;
     let protocol = version_of(&multiversion, host, None, None)
