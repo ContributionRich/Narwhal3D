@@ -1,0 +1,27 @@
+[package]
+name = "narwhal-ui-paint-wgpu"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.95"
+license = "GPL-3.0-or-later"
+publish = false
+description = "wgpu painter for ui_core draw lists (Draw-list ABI 4 plus the proposed v5 ops), with offscreen render-to-texture for tests"
+
+[lib]
+name = "narwhal_ui_paint_wgpu"
+path = "src/lib.rs"
+
+[dependencies]
+bytemuck = { version = "=1.25.2", features = ["derive"] }
+glyphon = "=0.12.0"
+narwhal_ui_core = { path = "../ui_core" }
+pollster = "=0.4.0"
+png = "=0.18.1"
+serde_json = "=1.0.154"
+wgpu = "=30.0.1"
+wuff = "=0.2.10"
+
+[dev-dependencies]
+ab_glyph = "=0.2.32"
+
+[workspace]

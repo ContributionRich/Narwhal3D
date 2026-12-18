@@ -19,7 +19,7 @@ mod curve_pass_ffi;
 #[cfg(test)]
 mod curve_pass_tests;
 pub mod draw_handlers;
-mod draw_list;
+pub mod draw_list;
 mod editor;
 mod glyphs;
 mod glyphs_ffi;
@@ -85,13 +85,15 @@ pub mod sidebar_layout;
 mod sidebar_layout_ffi;
 #[cfg(test)]
 mod sidebar_layout_tests;
-mod statusbar;
+// Public for the wgpu painter's golden lists; its `Result<_, ()>` API predates that.
+#[allow(clippy::result_unit_err)]
+pub mod statusbar;
 mod statusbar_ffi;
 #[cfg(test)]
 mod statusbar_tests;
 mod text_metrics;
 mod text_metrics_ffi;
-mod theme;
+pub mod theme;
 mod theme_ffi;
 mod toolbar;
 mod toolbar_ffi;
