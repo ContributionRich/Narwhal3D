@@ -6281,6 +6281,47 @@ mod exchange {
         }
     }
 
+    /// A menu row says "(Not implemented)" exactly when the host does not run it.
+    #[test]
+    fn menu_labels_match_what_the_host_runs() {
+        use narwhal_host_chrome::content::{menus, MenuRow};
+        let mut a = app();
+        let keys: std::collections::BTreeSet<String> = a
+            .runner
+            .catalog()
+            .entries()
+            .iter()
+            .filter(|e| {
+                matches!(e.executor, Executor::Native(id)
+                    if crate::commands::NATIVE_HOST_COMMANDS.contains(&id))
+            })
+            .map(|e| e.key.clone())
+            .chain(HOST_CHROME_KEYS.iter().map(|k| k.to_string()))
+            .collect();
+        a.enable_chrome().unwrap();
+        fn walk(rows: &[MenuRow], bad: &mut Vec<String>, todo: &mut usize) {
+            for r in rows {
+                match r {
+                    MenuRow::Item { label, enabled, .. } => {
+                        let marked = label.ends_with("(Not implemented)");
+                        if *enabled && marked {
+                            bad.push(label.clone());
+                        }
+                        *todo += usize::from(marked);
+                    }
+                    MenuRow::Submenu { rows, .. } => walk(rows, bad, todo),
+                    MenuRow::Separator => {}
+                }
+            }
+        }
+        let (mut bad, mut todo) = (Vec::new(), 0);
+        for (_, rows) in menus(&keys).unwrap() {
+            walk(&rows, &mut bad, &mut todo);
+        }
+        assert!(bad.is_empty(), "enabled rows still marked: {bad:?}");
+        assert!(todo > 0, "unbuilt rows keep their mark");
+    }
+
     /// Export writes nothing it cannot carry exactly: lines are not meshes (STL), while STEP
     /// carries the line as an exact curve; an unknown format and an empty selection are refused by name.
     #[test]

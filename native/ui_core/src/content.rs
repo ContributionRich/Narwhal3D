@@ -419,27 +419,13 @@ impl Content {
                     }
                 }
             }
-            if menu == "File" && registered.contains("incrementalsave") {
-                // The frozen File menu predates the IncrementalSave command (#535): its row
-                // still carries the unavailable suffix. Drop it only once the command is
-                // actually registered, so an unbuilt command keeps saying so.
-                let suffix = text(self.menu("TODO_SUFFIX")?)?;
-                for row in &mut rows {
-                    if let Ok(items) = tuple(row) {
-                        if items.len() == 4 && items[0] == "item" && items[3] == "incrementalsave" {
-                            if let Some(label) =
-                                items[1].as_str().and_then(|l| l.strip_suffix(suffix))
-                            {
-                                *row = tup(vec![
-                                    items[0].clone(),
-                                    json!(label),
-                                    items[2].clone(),
-                                    items[3].clone(),
-                                ]);
-                            }
-                        }
-                    }
-                }
+            // Frozen rows carry the unavailable suffix from when their command was not
+            // built (IncrementalSave #535, Import/Export/Insert/Purge, ...). Drop it from
+            // every row, nested too, whose command is registered now, so a row's label
+            // always matches whether the host runs it; an unbuilt command keeps saying so.
+            let suffix = text(self.menu("TODO_SUFFIX")?)?;
+            for row in &mut rows {
+                strip_registered_suffix(row, registered, suffix);
             }
             if menu == "Transform" && registered.contains("arraylinear") {
                 // The frozen "Linear Array" row runs the rectangular Array (as the toolbar's
@@ -841,6 +827,44 @@ pub unsafe extern "C" fn narwhal_ui_content_read(
         std::ptr::copy_nonoverlapping(bytes.as_ptr(), output, bytes.len());
     }
     0
+}
+
+/// Removes `suffix` from the label of every `item` row (and popup child) whose command is
+/// in `registered`.
+fn strip_registered_suffix(row: &mut Value, registered: &BTreeSet<String>, suffix: &str) {
+    let Ok(items) = tuple(row).cloned() else {
+        return;
+    };
+    if items.len() == 4 && items[0] == "item" {
+        let registered_row = items[3].as_str().is_some_and(|c| registered.contains(c));
+        if let Some(label) = items[1]
+            .as_str()
+            .and_then(|l| l.strip_suffix(suffix))
+            .filter(|_| registered_row)
+        {
+            *row = tup(vec![
+                items[0].clone(),
+                json!(label),
+                items[2].clone(),
+                items[3].clone(),
+            ]);
+        }
+    } else if items.len() == 5 && items[0] == "popup" {
+        let Ok(children) = tuple(&items[3]) else {
+            return;
+        };
+        let mut children = children.clone();
+        for c in &mut children {
+            strip_registered_suffix(c, registered, suffix);
+        }
+        *row = tup(vec![
+            items[0].clone(),
+            items[1].clone(),
+            items[2].clone(),
+            tup(children),
+            items[4].clone(),
+        ]);
+    }
 }
 
 #[cfg(test)]
