@@ -7715,6 +7715,32 @@
       "note": "Only a redundant 25-line transport wrapper retired; no new geometry algorithm, speedup, C++ change or completion of all issue acceptance criteria claimed. Existing Rust prism tests cover planar fast-path/full-check selection, self-intersection and invalid hole loops. Existing host/SDK coverage retained; only tests calling the deleted wrapper or wrapping that symbol were rewired. Cache suite unchanged because it already counts from_recipe."
     },
     {
+      "id": "intersect-sampled-closest-point",
+      "python_file": "narwhal3d/intersect.py",
+      "symbols": [
+        "_closest_param_sampled"
+      ],
+      "bytes": 3631,
+      "native_adapter": "narwhal3d/native_nearest.py",
+      "native_replacement": "native/pure_core/src/nearest.rs search (the required pure core, reached through nearest.closest_point_on_curve and PreparedCurve)",
+      "status": "retired",
+      "reachable": "only when the required pure core was missing or refused a curve: Split/Trim/overlap closest-point queries swallowed the refusal and answered from a 200-sample golden-section search; they now raise the native refusal by name",
+      "evidence": {
+        "tests": [
+          "spike/test_native_intersect.py",
+          "spike/test_native_nearest.py",
+          "spike/test_trim.py",
+          "spike/test_cut_policy.py",
+          "native/pure_core/tests/nearest25_golden.rs"
+        ],
+        "mutants": [
+          "intersect.py restored to the sampled fallback: test_native_intersect missing-library refusals (closest parameter, point distance) and the retired-symbol check RED 28/31, restored GREEN 31/31",
+          "_closest_t_and_dist alone wrapped in a swallow-and-answer fallback: closest-parameter and point-distance refusals RED 29/31, restored GREEN"
+        ]
+      },
+      "note": "Also removed the ImportError chain that could leave the exact solver as None and the per-point retry after a batch refusal. No geometry algorithm changed; the exact route was already the production answer."
+    },
+    {
       "id": "extract-control-polygon-curve-packets",
       "python_file": "narwhal3d/commands.py",
       "symbols": [

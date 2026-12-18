@@ -216,6 +216,24 @@ except (native.NativeIntersectError, sys.modules["narwhal3d.native_nearest"].Nat
 finally:
     os.environ["NARWHAL_PURE_CORE"] = LIBRARY
 
+# Split/Trim closest-point queries have no sampled stand-in: with the native core
+# missing they refuse by name instead of answering from a Python sample search.
+NearestError = sys.modules["narwhal3d.native_nearest"].NativeNearestError
+for label, call in (
+        ("closest parameter", lambda: ix._closest_param(wave, (0.5, 3.0, 0.0))),
+        ("point distance", lambda: ix._dist_point_to_curve(wave, (0.5, 3.0, 0.0))),
+        ("split by cutter", lambda: ix.split_curve_by(wave, [line_nurbs((0.5, -5, 0), (0.5, 5, 0))]))):
+    os.environ["NARWHAL_PURE_CORE"] = str(ROOT / "no-such-library.so")
+    try:
+        call()
+        check(False, f"{label}: a missing library raises (no sampled fallback)")
+    except (NearestError, native.NativeIntersectError) as error:
+        check(True, f"{label}: a missing library refuses by name ({type(error).__name__})")
+    finally:
+        os.environ["NARWHAL_PURE_CORE"] = LIBRARY
+check(not hasattr(ix, "_closest_param_sampled"), "the retired sampled closest-point twin is gone")
+check(ix._closest_param(wave, (0.0, 0.0, 0.0)) is not None, "with the library the exact route answers")
+
 passed = sum(ok for ok, _ in checks)
 print(f"\n{passed}/{len(checks)} passed")
 sys.exit(0 if passed == len(checks) else 1)

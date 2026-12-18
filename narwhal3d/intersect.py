@@ -37,33 +37,19 @@ CASES, none silently wrong:
 * shared endpoints / a crossing on a span boundary -> exactly one result (deduped)
 * self-intersection (`a is b`) -> REFUSED with ValueError (not supported)
 """
-import math
 
 import rhino3dm as r3
 
-_NEAREST = None
-
 
 def _nearest():
-    """The exact closest-point module, imported lazily (cached), or None if it
-    cannot be loaded (then the sampled fallback is used)."""
-    global _NEAREST
-    if _NEAREST is None:
-        try:
-            from . import nearest as _n
-        except ImportError:
-            try:
-                import nearest as _n
-            except ImportError:
-                import os as _os
-                import sys as _sys
-                _sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
-                try:
-                    import nearest as _n
-                except ImportError:
-                    _n = False
-        _NEAREST = _n
-    return _NEAREST or None
+    """The exact closest-point module (`nearest`, backed by the required native core).
+
+    There is no sampled stand-in: a curve the exact solver refuses raises by name."""
+    try:
+        from . import nearest as _n
+    except ImportError:          # loaded standalone (tests / probes)
+        import nearest as _n
+    return _n
 
 # A single result. For a point hit `overlap` is False and the *_end fields are
 # None. For an overlap, `overlap` is True, (t_a, t_a_end) and (t_b, t_b_end) are
@@ -150,35 +136,16 @@ def _samples(curve, n):
 
 
 def _distances(curve, points, prepared):
-    """``_dist_point_to_curve(curve, p, prepared=prepared)`` for each of `points`.
-
-    One `PreparedCurve.closest_many` call answers them where it can: a single native call
-    for a general NURBS curve, with the bits of the per-point solve. A degenerate domain
-    (which the per-point solve refuses) or any refusal takes the per-point route, which
-    keeps its own fallback.
-    """
-    if prepared is not None and points:
-        d = curve.Domain
-        if d.T1 > d.T0:
-            try:
-                return [r.distance for r in prepared.closest_many(points)]
-            except Exception:  # noqa: BLE001
-                pass
-    return [_dist_point_to_curve(curve, p, prepared=prepared) for p in points]
+    """``_dist_point_to_curve(curve, p, prepared=prepared)`` for each of `points`, in one
+    `PreparedCurve.closest_many` native call. Refusals raise by name."""
+    if not points:
+        return []
+    return [r.distance for r in prepared.closest_many(points)]
 
 
 def _prepared(curve):
-    """A `nearest.PreparedCurve` of `curve`, packed once for one operation's many queries.
-
-    None when the exact solver is unavailable; the callers then take the sampled route.
-    """
-    near = _nearest()
-    if near is None:
-        return None
-    try:
-        return near.PreparedCurve(curve)
-    except Exception:  # noqa: BLE001
-        return None
+    """A `nearest.PreparedCurve` of `curve`, packed once for one operation's many queries."""
+    return _nearest().PreparedCurve(curve)
 
 
 _OVERLAP_SAMPLES = 120
@@ -225,81 +192,16 @@ def _detect_overlap(a, b, tol, samples=_OVERLAP_SAMPLES, run=3):
                   t_a_end=t1, t_b_end=tb1)
 
 
-def _dist_point_to_curve(curve, p, samples=200, prepared=None):
-    """Distance from `p` to the closest point on `curve`.
-
-    Uses the exact solver `nearest.closest_point_on_curve`, whose tolerance comes from
-    `units.py`; the old coarse-sample estimate survives only as a fallback if that route
-    raises. `prepared` is `_prepared(curve)`, the same solver with the curve packed once.
-    """
-    near = _nearest()
-    if near is not None:
-        try:
-            if prepared is not None:
-                return prepared.closest(p).distance
-            return near.closest_point_on_curve(curve, p).distance
-        except Exception:  # noqa: BLE001
-            pass
-    q = curve.PointAt(_closest_param_sampled(curve, p, samples))
-    return math.dist(p, (q.X, q.Y, q.Z))
+def _dist_point_to_curve(curve, p, prepared=None):
+    """Distance from `p` to the closest point on `curve`, from the exact solver
+    `nearest.closest_point_on_curve` (tolerance from `units.py`). `prepared` is
+    `_prepared(curve)`, the same solver with the curve packed once."""
+    return _closest_t_and_dist(curve, p, prepared)[1]
 
 
-def _closest_param(curve, p, samples=200, prepared=None):
-    """Parameter of the closest point on `curve` to `p`.
-
-    Delegates to the exact `nearest.closest_point_on_curve`. The old
-    coarse-sample-then-golden-section estimate below seeded both this function and the
-    overlap detector from 200 uniform samples, which can bracket the wrong local minimum
-    when the true closest point falls between samples. It survives only as a fallback
-    when the exact route raises. `prepared` is as for :func:`_dist_point_to_curve`.
-    """
-    near = _nearest()
-    if near is not None:
-        try:
-            if prepared is not None:
-                return prepared.closest(p).t
-            return near.closest_point_on_curve(curve, p).t
-        except Exception:  # noqa: BLE001
-            pass
-    return _closest_param_sampled(curve, p, samples)
-
-
-def _closest_param_sampled(curve, p, samples=200):
-    """Parameter of the closest point on `curve` to `p`: coarse sample, then a
-    golden-section refine over the best sample's neighbourhood (so the returned
-    distance is the true closest distance, not the nearest-sample distance)."""
-    d = curve.Domain
-    best_t, best = d.T0, math.inf
-    for i in range(samples + 1):
-        t = d.T0 + (d.T1 - d.T0) * i / samples
-        q = curve.PointAt(t)
-        dd = math.dist(p, (q.X, q.Y, q.Z))
-        if dd < best:
-            best, best_t = dd, t
-    step = (d.T1 - d.T0) / samples
-    lo = max(d.T0, best_t - step)
-    hi = min(d.T1, best_t + step)
-
-    def dist_at(t):
-        q = curve.PointAt(t)
-        return math.dist(p, (q.X, q.Y, q.Z))
-
-    gr = (math.sqrt(5.0) - 1.0) / 2.0
-    c1 = hi - gr * (hi - lo)
-    c2 = lo + gr * (hi - lo)
-    f1, f2 = dist_at(c1), dist_at(c2)
-    for _ in range(60):
-        if hi - lo < 1e-15:
-            break
-        if f1 < f2:
-            hi, c2, f2 = c2, c1, f1
-            c1 = hi - gr * (hi - lo)
-            f1 = dist_at(c1)
-        else:
-            lo, c1, f1 = c1, c2, f2
-            c2 = lo + gr * (hi - lo)
-            f2 = dist_at(c2)
-    return 0.5 * (lo + hi)
+def _closest_param(curve, p, prepared=None):
+    """Parameter of the closest point on `curve` to `p`, from the exact solver."""
+    return _closest_t_and_dist(curve, p, prepared)[0]
 
 
 # ---------------------------------------------------------------------------
@@ -323,17 +225,9 @@ def _native_cut_policy():
 
 
 def _closest_t_and_dist(curve, p, prepared=None):
-    near = _nearest()
-    if near is not None:
-        try:
-            res = (prepared.closest(p) if prepared is not None
-                   else near.closest_point_on_curve(curve, p))
-            return res.t, res.distance
-        except Exception:  # noqa: BLE001
-            pass
-    t = _closest_param_sampled(curve, p)
-    q = curve.PointAt(t)
-    return t, math.dist(p, (q.X, q.Y, q.Z))
+    res = (prepared.closest(p) if prepared is not None
+           else _nearest().closest_point_on_curve(curve, p))
+    return res.t, res.distance
 
 
 def _cutter_end_queries(curve, cutter, prepared=None):
