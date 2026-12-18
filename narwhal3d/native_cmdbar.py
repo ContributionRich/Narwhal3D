@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import ctypes as C
 import importlib.util
+import json
 from pathlib import Path
 import sys
 import weakref
@@ -673,3 +674,63 @@ class CmdbarSelection:
             if span is not None:
                 parts.append(rows[row][span[0]:span[1]])
         return "\n".join(parts)
+
+
+# R4: the command bar is painted by the UI core at the host's request. The application
+# only publishes plain state when it changes and reads back what was painted.
+_paint_bound = None
+
+
+def _paint_lib():
+    global _paint_bound
+    lib = _editor.library()
+    if lib is None:
+        raise RuntimeError("command-bar painting requires the native UI core")
+    if lib is not _paint_bound:
+        if lib.narwhal_ui_cmdbar_paint_abi() != 1:
+            raise RuntimeError("command-bar paint ABI mismatch")
+        lib.narwhal_ui_cmdbar_paint_publish.argtypes = [C.c_char_p, C.c_size_t]
+        lib.narwhal_ui_cmdbar_paint_info.argtypes = [C.c_void_p, C.c_size_t, C.POINTER(C.c_size_t)]
+        lib.narwhal_ui_cmdbar_paint_hit.argtypes = [C.c_double, C.c_double, C.POINTER(C.c_uint32),
+                                                    C.POINTER(C.c_int64)]
+        lib.narwhal_ui_cmdbar_paint_preview.argtypes = [C.c_uint32, C.c_uint32, C.c_void_p,
+                                                        C.c_size_t, C.POINTER(C.c_size_t)]
+        _paint_bound = lib
+    return lib
+
+
+def paint_publish(parts):
+    """Hand changed state parts (a dict of plain values) to the painter."""
+    data = json.dumps(parts, ensure_ascii=False, allow_nan=False).encode("utf-8")
+    if _paint_lib().narwhal_ui_cmdbar_paint_publish(data, len(data)) != 0:
+        raise ValueError("command-bar painter refused the published state")
+
+
+def _paint_bytes(fill):
+    needed = C.c_size_t()
+    status = fill(None, 0, C.byref(needed))
+    if status == 2:
+        return None
+    buf = C.create_string_buffer(needed.value)
+    if fill(buf, needed.value, C.byref(needed)) != 0:
+        raise RuntimeError("command-bar painter read failed")
+    return buf.raw[:needed.value]
+
+
+def paint_info():
+    """What the last paint laid out (boxes, prompt line, category scroll)."""
+    return json.loads(_paint_bytes(_paint_lib().narwhal_ui_cmdbar_paint_info))
+
+
+def paint_hit(x, y):
+    """(kind, index) under region-local (x, y) in the last paint: 1 option, 2 tab."""
+    kind, index = C.c_uint32(), C.c_int64()
+    _paint_lib().narwhal_ui_cmdbar_paint_hit(float(x), float(y), C.byref(kind), C.byref(index))
+    return int(kind.value), int(index.value)
+
+
+def paint_preview(width, height):
+    """The list the painter would hand the host for a width x height region, or None."""
+    lib = _paint_lib()
+    return _paint_bytes(lambda out, cap, needed: lib.narwhal_ui_cmdbar_paint_preview(
+        int(width), int(height), out, cap, needed))

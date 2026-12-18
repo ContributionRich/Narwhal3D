@@ -36,6 +36,8 @@ pub type Rgba = [f64; 4];
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Theme {
     pub font_id: u32,
+    /// IMAGE flags of the category icons (the dark theme tones them).
+    pub icon_flags: u32,
     pub scale: f64,
     pub font_size: f64,
     pub input_font: f64,
@@ -183,8 +185,14 @@ fn parse_theme(v: &Value) -> Result<Theme, PublishError> {
         .and_then(Value::as_u64)
         .filter(|f| *f <= u64::from(crate::draw_list::MAX_FONT_ID))
         .ok_or(PublishError::Malformed)? as u32;
+    let icon_flags = v
+        .get("icon_flags")
+        .and_then(Value::as_u64)
+        .filter(|f| *f <= u64::from(crate::draw_list::IMAGE_TONE | crate::draw_list::IMAGE_DARK))
+        .ok_or(PublishError::Malformed)? as u32;
     Ok(Theme {
         font_id,
+        icon_flags,
         scale: num(v, "scale")?,
         font_size: num(v, "font_size")?,
         input_font: num(v, "input_font")?,
@@ -784,7 +792,7 @@ fn paint_tab_row(
                 [cx - half, icon_top - theme.icon_px, cx + half, icon_top],
                 [0.0, 0.0, 1.0, 1.0],
                 icon,
-                0,
+                theme.icon_flags,
             )?;
         }
         let label = points(name);

@@ -56,6 +56,7 @@ fn theme_json() -> String {
         parts.push(format!("\"{k}\":{v}"));
     }
     parts.push("\"font_id\":0".into());
+    parts.push("\"icon_flags\":3".into());
     format!("{{{}}}", parts.join(","))
 }
 
@@ -129,6 +130,12 @@ fn tab_row_options_selection_and_hits() {
         2,
         "two tabs have icons"
     );
+    // Icons carry the theme's IMAGE flags (the record's second word).
+    let flags: Vec<u32> = (0..o.len())
+        .filter(|i| o[*i] == OP_IMAGE)
+        .map(|i| u32::from_le_bytes(bytes[36 + 48 * i..40 + 48 * i].try_into().unwrap()))
+        .collect();
+    assert_eq!(flags, [3, 3]);
     // active chip + hovered chip + console border + console fill
     assert_eq!(o.iter().filter(|&&k| k == OP_TRIS).count(), 4);
     assert_eq!(painted.tab_boxes.len(), 3);

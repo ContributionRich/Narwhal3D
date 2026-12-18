@@ -1375,6 +1375,7 @@ if [[ -n "${DISPLAY:-}" || -n "${WAYLAND_DISPLAY:-}" ]]; then
     run "preview responsiveness live" "$PYTHON" spike/test_preview_responsiveness_gui.py --run integration
     run "Library actual capture, insertion, drag and Undo" "$PYTHON" spike/test_library_gui.py --launch
     run "Native painter exact pixels live (Draw-list ABI 4)" "$PYTHON" spike/test_native_painter_gui.py --launch
+    run "Command bar painted by the UI core (R4)" "$PYTHON" spike/test_cmdbar_native_paint_gui.py --launch
     run "drawing constraints live" "$PYTHON" spike/test_drawing_behavior_gui.py --launch
     run "Zoom reference-scale actual projection live" "$PYTHON" spike/test_zoom_projection_gui.py --launch
     run "Plan parallel CPlane view live" "$PYTHON" spike/test_plan_gui.py --launch

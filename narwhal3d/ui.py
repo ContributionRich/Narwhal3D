@@ -1337,7 +1337,91 @@ def _cmdbar_area():
     return None
 
 
+#: Parts last handed to the UI core's command-bar painter (R4); only changes are sent.
+_cmdbar_published = {}
+
+
+def _cmdbar_theme():
+    """The command bar's colours and metrics, resolved at the interface scale."""
+    from . import native_painter
+    rgb = design.rgb01
+    # The dark theme draws icons through the tone shader (`_image_shader`).
+    tone = native_painter.IMAGE_TONE | native_painter.IMAGE_DARK if design.THEME == 'dark' else 0
+    return {
+        'font_id': _DEFAULT_FONT_ID, 'icon_flags': tone, 'scale': _ui_scale(), 'font_size': _fpx(13.0),
+        'input_font': _fpx(design.CONSOLE_INPUT_FONT), 'margin': _fpx(design.COMMAND_MARGIN),
+        'radius': _fpx(design.RADIUS), 'option_band_h': float(cmdbar.LINE_H),
+        'strip_h': float(_fpx(design.CATEGORY_H)), 'tab_pad': _fpx(5.0),
+        'button_w': float(_fpx(design.CATEGORY_BUTTON_W)), 'gap': _fpx(design.CATEGORY_GAP),
+        'pad_x': _fpx(design.CATEGORY_PAD_X), 'chip_radius': _fpx(design.CHIP_RADIUS),
+        'icon_px': _fpx(tbar.CATEGORY_ICON), 'label_size': _fpx(tbar.CATEGORY_LABEL_FONT),
+        'sep_x0': _fpx(0.5), 'sep_x1': _fpx(1.5), 'inset8': _fpx(8), 'icon_drop': _fpx(10),
+        'bg': CMD_BG, 'box_bg': CMD_BOX_BG, 'box_border': CMD_BOX_BORDER,
+        'focus': rgb(design.CONSOLE_FOCUS), 'history': CMD_HISTORY, 'text': CMD_TEXT,
+        'accent': rgb(design.ACCENT), 'accent_soft': rgb(design.ACCENT_SOFT),
+        'input': rgb(design.CONSOLE_INPUT), 'cursor': CMD_CURSOR, 'tab_bg': TAB_ROW_BG,
+        'bar_border': rgb(design.BAR_BORDER), 'bar_border_soft': rgb(design.BAR_BORDER, 0.6),
+        'tab_active_bg': TAB_ROW_ACTIVE_BG, 'tab_hover_bg': rgb(design.RIBBON_HOVER),
+        'tab_text': TAB_ROW_TEXT, 'tab_active_text': TAB_ROW_ACTIVE_TEXT,
+    }
+
+
+def _cmdbar_tab_icon(name):
+    """The painter's image id of a category's icon, or 0 (no icon)."""
+    icon = tbar.category_icon(name)
+    if _sidebar_texture(icon) is None or icon not in _sidebar_images:
+        return 0
+    from . import native_painter
+    return native_painter.image_id(_sidebar_images[icon])
+
+
+def _publish_cmdbar_state():
+    """Send the command bar's changed state to the UI core, which paints it (R4).
+
+    Plain values only, and only the parts that changed; nothing is drawn here."""
+    from . import native_painter
+    module = native_painter.service()[0]
+    if module is None:
+        return
+    st = app_state
+    cmd = st.active_command
+    prompt, modes = None, []
+    if cmd is not None:
+        prompt = [[text, name] for text, name in _prompt_segments_for(cmd)]
+        try:
+            modes = sorted(str(m) for m in cmd.active_modes())
+        except Exception:  # noqa: BLE001
+            modes = []
+    field = shell_input.sync(st.input_buffer)
+    sel = field.selection()
+    names = list(tbar.tab_names())
+    parts = {
+        'theme': _cmdbar_theme(),
+        'history': [str(line) for line in st.history],
+        'prompt': prompt,
+        'active_modes': modes,
+        'hovered_option': _option_hover,
+        'input': {'text': field.text, 'caret': int(field.caret),
+                  'selection': list(sel) if sel is not None else None,
+                  'active': bool(_input_active)},
+        'tabs': {'names': names, 'icons': [_cmdbar_tab_icon(n) for n in names],
+                 'active': toolbar_tab()},
+        'hovered_tab': _category_hover,
+        'tab_scroll': float(_category_scroll),
+    }
+    if 'measure' not in _cmdbar_published:
+        parts['measure'] = module.measure_service(_DEFAULT_FONT_ID, 1.0)[0]
+    changed = {k: v for k, v in parts.items() if _cmdbar_published.get(k) != v}
+    if changed:
+        native_cmdbar.paint_publish(changed)
+        _cmdbar_published.update(changed)
+
+
 def redraw_cmdbar():
+    try:
+        _publish_cmdbar_state()
+    except Exception as error:  # noqa: BLE001
+        print(f"[narwhal3d] command bar state not published: {error!r}")
     area = _cmdbar_area()
     if area is not None:
         area.tag_redraw()
@@ -12445,6 +12529,10 @@ def set_toolbar_tab(name):
 
 def _tag_redraw_cmdbar_header():
     """Repaint the toolbar strip. Unlike the status bar, its area IS addressable."""
+    try:
+        _publish_cmdbar_state()
+    except Exception as error:  # noqa: BLE001
+        print(f"[narwhal3d] command bar state not published: {error!r}")
     try:
         for area in bpy.context.screen.areas:
             if area.type == "INFO":
