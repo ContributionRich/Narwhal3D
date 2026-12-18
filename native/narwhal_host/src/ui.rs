@@ -109,6 +109,9 @@ pub enum Click {
     Osnap(usize),
 }
 
+/// An open Osnap popup: its top-left and its rows.
+pub type OsnapPopup = ([f64; 2], Vec<(String, bool)>);
+
 /// The Osnap popup's rows: every mode, then Disable, Project and SnapToLocked, each
 /// with its on/off state (MEASURED names: the Osnap control and help).
 pub fn osnap_rows(s: &narwhal_host_snaps::Settings) -> Vec<(String, bool)> {
@@ -198,7 +201,7 @@ pub struct HostUi {
     /// The open layer colour picker or layer context menu.
     pub layer_popup: Option<LayerPopup>,
     /// The open Osnap popup: its top-left and the rows it shows.
-    pub osnap_popup: Option<([f64; 2], Vec<(String, bool)>)>,
+    pub osnap_popup: Option<OsnapPopup>,
 }
 
 impl Default for HostUi {

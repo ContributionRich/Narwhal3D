@@ -172,6 +172,7 @@ pub fn snapper(doc: &Document) -> narwhal_host_snaps::Snapper {
 
 /// The point a click at viewport pixel (x, y) picks. `from` is the previous point of
 /// the running command (Ortho / direction lock reference); `lock` a unit direction.
+#[allow(clippy::too_many_arguments)]
 pub fn snap(
     camera: &Camera,
     doc: &Document,
