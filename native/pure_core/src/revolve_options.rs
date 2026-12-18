@@ -646,6 +646,16 @@ mod tests {
             plan_revolve_tangent_merges(&joins, 4.0, false),
             Err(RevolveTangentError::InvalidAngleTolerance)
         );
+        // Ported from spike/test_revolve_options.py: infinite tolerance and a
+        // 180-degree cusp, which must never merge.
+        assert_eq!(
+            plan_revolve_tangent_merges(&joins, f64::INFINITY, false),
+            Err(RevolveTangentError::InvalidAngleTolerance)
+        );
+        assert_eq!(
+            plan_revolve_tangent_merges(&[([0.0, 0.0, 1.0], [0.0, 0.0, -1.0])], tol, false),
+            Ok(vec![false])
+        );
     }
 
     #[test]
@@ -705,6 +715,18 @@ mod tests {
         assert_eq!(
             resolve_revolve_angles(false, Some(0.0), Some(f64::INFINITY)),
             Err(RevolveAngleError::InvalidRevolutionAngle)
+        );
+        // Ported from spike/test_revolve_options.py: -inf revolution, inf start
+        // and the 0.001-degree margins on both sides of a full turn.
+        for bad in [f64::NEG_INFINITY, f64::NAN, 360.001, -360.001] {
+            assert_eq!(
+                resolve_revolve_angles(false, Some(0.0), Some(bad)),
+                Err(RevolveAngleError::InvalidRevolutionAngle)
+            );
+        }
+        assert_eq!(
+            resolve_revolve_angles(false, Some(f64::INFINITY), Some(90.0)),
+            Err(RevolveAngleError::InvalidStartAngle)
         );
     }
 
