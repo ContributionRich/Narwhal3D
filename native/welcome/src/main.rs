@@ -2282,6 +2282,10 @@ fn show_update_notice(message: &str) -> eframe::Result {
 }
 
 fn main() -> eframe::Result {
+    // The launcher asks each staged entry whether it runs on this machine.
+    if std::env::args_os().nth(1).is_some_and(|a| a == "--probe") {
+        std::process::exit(0);
+    }
     // Lossy: only the entry's own flags are read from this list.
     let args: Vec<String> = std::env::args_os()
         .skip(1)

@@ -2260,6 +2260,8 @@ fn repo_launcher_exports_native_boundaries_and_confines_occt() {
         "--entry \"$WELCOME\" -- \"$@\"",
         "narwhal-welcome",
         "\"$ROOT\"/runtime/*/bin/narwhal-welcome",
+        // Cross-built entries for other machines are skipped: only a runnable one answers.
+        "\"$candidate\" --probe",
     ] {
         assert!(launcher.contains(needle), "{needle}");
     }

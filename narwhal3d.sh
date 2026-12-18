@@ -8,11 +8,11 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # The welcome entry: a development build staged under artifacts/welcome/<platform>-<arch>/,
-# else the packaged one in runtime/<platform>-<arch>/bin/. A tree holds the entry of the
-# machine it was built or packaged for; the entry itself names the platform.
+# else the packaged one in runtime/<platform>-<arch>/bin/: the first that runs on this
+# machine (cross-built entries for other machines cannot answer --probe here).
 WELCOME=
 for candidate in "$ROOT"/artifacts/welcome/*/narwhal-welcome "$ROOT"/runtime/*/bin/narwhal-welcome; do
-  if [[ -x "$candidate" ]]; then
+  if [[ -x "$candidate" ]] && "$candidate" --probe >/dev/null 2>&1; then
     WELCOME="$candidate"
     break
   fi
