@@ -7,6 +7,7 @@
 //! separately qualified host integration.
 pub mod dir_plan;
 pub mod edgesrf;
+pub mod groups;
 pub mod history_commands;
 pub mod mode_plan;
 pub mod mode_swaps;
