@@ -26,7 +26,7 @@ fn boolean(op: &'static str, names: Vec<String>, delete_input: bool) -> Effect {
     }
 }
 
-pub const NATIVE_HOST_COMMANDS: [CommandId; 46] = [
+pub const NATIVE_HOST_COMMANDS: [CommandId; 48] = [
     CommandId::Point,
     CommandId::Hide,
     CommandId::Lock,
@@ -65,6 +65,8 @@ pub const NATIVE_HOST_COMMANDS: [CommandId; 46] = [
     CommandId::Scale2D,
     CommandId::Scale1D,
     CommandId::Rotate3D,
+    CommandId::Orient,
+    CommandId::Orient3Pt,
     CommandId::Fillet,
     CommandId::Chamfer,
     CommandId::Join,

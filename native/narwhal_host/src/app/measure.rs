@@ -1553,4 +1553,43 @@ mod tests {
         typed(&mut a, "UngroupAll\n");
         assert_eq!((groups(&a, 0), groups(&a, 1)), (0, 0));
     }
+
+    /// Orient / Orient3Pt run natively (command_core) and move the line exactly, ONE Undo.
+    #[test]
+    fn orient_moves_exactly() {
+        let mut a = app();
+        typed(&mut a, "Line\n0,0,0\n4,0,0\n");
+        select(&mut a, &[0]);
+        let u = undos(&a);
+        typed(&mut a, "Orient\n0,0,0\n4,0,0\n1,1,0\n1,5,0\n");
+        assert_eq!(undos(&a), u + 1, "{:?}", a.hud.cmd.transcript());
+        assert!(
+            said(&a, "Oriented 1 object(s)"),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        let Geometry::Curve(c) = &a.scene.doc.objects[0].geometry else {
+            panic!()
+        };
+        let p: Vec<f64> = c.cvs.clone();
+        let want = [1.0, 1.0, 0.0, 1.0, 1.0, 5.0, 0.0, 1.0];
+        assert!(
+            p.iter().zip(want).all(|(x, y)| (x - y).abs() < 1e-12),
+            "{p:?}"
+        );
+        select(&mut a, &[0]);
+        typed(
+            &mut a,
+            "Orient3Pt\n1,1,0\n1,5,0\n0,1,0\n0,0,0\n0,4,0\n0,0,1\n",
+        );
+        let Geometry::Curve(c) = &a.scene.doc.objects[0].geometry else {
+            panic!()
+        };
+        let want = [0.0, 0.0, 0.0, 1.0, 0.0, 4.0, 0.0, 1.0];
+        assert!(
+            c.cvs.iter().zip(want).all(|(x, y)| (x - y).abs() < 1e-12),
+            "{:?}",
+            c.cvs
+        );
+    }
 }
