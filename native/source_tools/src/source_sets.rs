@@ -103,6 +103,8 @@ const COMMAND_CORE_SOURCES: &[&str] = &[
     "native/command_core/tests/other_commands_selected_modes.rs",
     "native/command_core/src/other_commands/history_commands.rs",
     "native/command_core/tests/other_commands_history_commands.rs",
+    "native/command_core/src/other_commands/join_surfaces.rs",
+    "native/command_core/tests/other_commands_join_surfaces.rs",
     "native/command_core/src/rectangle.rs",
 ];
 
