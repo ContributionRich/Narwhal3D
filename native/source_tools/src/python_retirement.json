@@ -6773,6 +6773,30 @@
       },
       "issue": 0,
       "note": "Unused adapter removed; the native export stays."
+    },
+    {
+      "id": "curve-endpoint-markers-v1",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "_CrvEndCmdBase",
+        "CrvStartCmd",
+        "CrvEndCmd"
+      ],
+      "bytes": 4012,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/curve_endpoint_markers_v1.rs curve_endpoint_markers_v1::Session",
+      "status": "twin",
+      "reachable": "production CrvStart and CrvEnd still execute _CrvEndCmdBase.execute in narwhal3d/commands.py; the offline Rust curve_endpoint_markers_v1::Session foundation is not yet activated in runtime dispatch",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/curve_endpoint_markers_v1.rs"
+        ],
+        "mutants": [
+          "native/command_core/src/curve_endpoint_markers_v1.rs EndpointChoice::End => start (always serialize Start even for CrvEnd): line_endpoints_and_source_layer_witness_for_crvstart_and_crvend RED (left [1.0, 2.0, 3.0] != right [4.0, 6.0, 3.0]), options_serialize_raw_and_applied_ack_validation RED, point_only_and_mixed_selections_match_retained_source_behavior RED; restored GREEN"
+        ]
+      },
+      "issue": 700,
+      "note": "Offline Rust curve_endpoint_markers_v1::Session and PacketV1 foundation for CrvStart/CrvEnd (#700). Production activation (CommandId/nc_* export registration, qualified CREATE_POINT and exact curve-endpoint SDK capability, actual-host Undo/reload qualification) and Python retirement remain deferred."
     }
   ]
 }

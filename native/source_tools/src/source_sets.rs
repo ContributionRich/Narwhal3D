@@ -103,6 +103,8 @@ const COMMAND_CORE_SOURCES: &[&str] = &[
     "native/command_core/src/other_commands/history_commands.rs",
     "native/command_core/tests/other_commands_history_commands.rs",
     "native/command_core/src/rectangle.rs",
+    "native/command_core/src/curve_endpoint_markers_v1.rs",
+    "native/command_core/tests/curve_endpoint_markers_v1.rs",
 ];
 
 const COMPLETENESS_SOURCES: &[&str] = &[
