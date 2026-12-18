@@ -130,6 +130,11 @@ int64_t narwhal_geometry_core_display_mesh_v1(const uint8_t*, size_t, double, do
  * points, 3 * points (exact curve samples; degenerated edges absent), 3 * vertices]. Two-pass;
  * negative error + NUL detail. */
 int64_t narwhal_geometry_core_subobject_topology_v1(const uint8_t*, size_t, double, double, double*, size_t, char*, size_t);
+/* occt_backend.planar_polyhedron: (input, len, out, capacity f64s, detail, detail_cap) ->
+ * [vertices, xyz..., edges, (a, b)..., faces, per face: loops, per loop: corners, ids...],
+ * ids 1-based in the unique maps, outer loop first and outward. Refusals are negative with a
+ * NUL detail ("the object is not one closed solid", "edge 3 is CURVED", ...). */
+int64_t narwhal_geometry_core_planar_polyhedron_v1(const uint8_t*, size_t, double*, size_t, char*, size_t);
 /* How each split curve meets a ONE-face surface: UTF-8 JSON {"a": recipe, "curves":
  * [[curve, normal|null], ...]} -> one code per curve into out (0 on the surface, 1 projected
  * along its plane normal, 2 pulled by closest points, 3 misses). Returns the curve count

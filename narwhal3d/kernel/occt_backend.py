@@ -1640,61 +1640,42 @@ def planar_polyhedron(shape):
     Refused by name, rather than approximated: a shape that is not one closed solid, any
     face that is not a PLANE, and any edge that is not a straight LINE. Those are what this
     representation cannot hold exactly.
+
+    NATIVE (`narwhal_geometry_core_planar_polyhedron_v1`).
     """
     _need()
-    from OCP.BRep import BRep_Tool
-    from OCP.BRepAdaptor import BRepAdaptor_Curve
-    from OCP.BRepTools import BRepTools, BRepTools_WireExplorer
-    from OCP.GeomAbs import GeomAbs_Line
-    from OCP.TopAbs import TopAbs_ShapeEnum
-    from OCP.TopExp import TopExp, TopExp_Explorer
-    from OCP.TopoDS import TopoDS
-    from OCP.collections import (
-        IndexedMap_TopoDS_Shape_TopTools_ShapeMapHasher as _Map)
+    import ctypes
+    from .. import native_geometry
 
-    if not is_airtight(shape):
-        raise KernelError("the object is not one closed solid")
-    vmap = _Map()
-    TopExp.MapShapes_s(shape, TopAbs_ShapeEnum.TopAbs_VERTEX, vmap)
-    vertices = []
-    for i in range(1, vmap.Extent() + 1):
-        p = BRep_Tool.Pnt_s(TopoDS.Vertex(vmap.FindKey(i)))
-        vertices.append((p.X(), p.Y(), p.Z()))
-    edges = []
-    for i, e in enumerate(_unique_edges(shape), start=1):
-        if BRepAdaptor_Curve(e).GetType() != GeomAbs_Line:
-            raise KernelError(f"edge {i} is CURVED")
-        a, b = TopExp.FirstVertex_s(e), TopExp.LastVertex_s(e)
-        edges.append((vmap.FindIndex(a), vmap.FindIndex(b)))
-
-    def loop_of(wire, face):
-        out = []
-        wex = BRepTools_WireExplorer(wire, face)
-        while wex.More():
-            out.append(vmap.FindIndex(wex.CurrentVertex()))
-            wex.Next()
-        return out
-
+    data = _distance_bytes(shape)
+    detail = ctypes.create_string_buffer(512)
+    with native_geometry._lock:
+        fn = _native_distance_fn(native_geometry, "planar_polyhedron")
+        n = int(fn(data, len(data), None, 0, detail, 512))
+        if n > 0:
+            out = (ctypes.c_double * n)()
+            n = int(fn(data, len(data), out, n, detail, 512))
+    if n <= 0:
+        raise KernelError(detail.value.decode("utf-8", "replace")
+                          or f"the polyhedron could not be read ({n})")
+    v = out[:]
+    nv = int(v[0])
+    c = v[1:1 + 3 * nv]
+    vertices = list(zip(c[0::3], c[1::3], c[2::3]))
+    at = 1 + 3 * nv
+    ne = int(v[at])
+    ids = [int(k) for k in v[at + 1:at + 1 + 2 * ne]]
+    edges = list(zip(ids[0::2], ids[1::2]))
+    at += 1 + 2 * ne
     faces = []
-    for i, f in enumerate(unique_faces(shape), start=1):
-        plane = face_plane(f)
-        if plane is None:
-            raise KernelError(f"face {i} is CURVED ({_face_type_name(f)})")
-        outer_wire = BRepTools.OuterWire_s(f)
-        outer = loop_of(outer_wire, f)
-        if len(outer) < 3:
-            raise KernelError(f"face {i} has fewer than three corners")
-        # MEASURED: `BRepTools_WireExplorer(wire, face)` already walks the outer loop
-        # OUTWARD (counter-clockwise seen from outside) on plain, rotated, mirrored and
-        # boolean solids alike, once `face_plane` reports the true outward normal. No
-        # re-winding is needed.
-        loops = [outer]
-        exp = TopExp_Explorer(f, TopAbs_ShapeEnum.TopAbs_WIRE)
-        while exp.More():
-            w = TopoDS.Wire(exp.Current())
-            exp.Next()
-            if not w.IsSame(outer_wire):
-                loops.append(loop_of(w, f))
+    for _ in range(int(v[at])):
+        at += 1
+        loops = []
+        for _ in range(int(v[at])):
+            at += 1
+            k = int(v[at])
+            loops.append([int(x) for x in v[at + 1:at + 1 + k]])
+            at += k
         faces.append(loops)
     return vertices, faces, edges
 
@@ -2884,6 +2865,7 @@ def _native_distance_fn(native_geometry, name):
         "minimum_distance": [ctypes.c_char_p, sz, ctypes.c_char_p, sz, dp],
         "edge_chain_records": [ctypes.c_char_p, sz, dp, sz],
         "compound": [ctypes.c_char_p, sz, ctypes.POINTER(ctypes.c_ubyte), sz],
+        "planar_polyhedron": [ctypes.c_char_p, sz, dp, sz, ctypes.c_char_p, sz],
         "split_curve_report": [ctypes.c_char_p, sz, ctypes.POINTER(ctypes.c_ubyte), sz,
                                ctypes.c_char_p, sz],
         "subobject_topology": [ctypes.c_char_p, sz, ctypes.c_double, ctypes.c_double, dp, sz,

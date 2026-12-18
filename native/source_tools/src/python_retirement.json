@@ -2898,6 +2898,32 @@
       "note": "Deleted the OCP BRep_Builder/TopoDS_Compound packing from compound, join_pack, freeform_inputs_bytes and visible_outlines (freeform wires now go straight from native wire bytes). Parity on 22 groups of 3 shapes (primitives and real breps): visible_outlines from two views identical in all 44 cases; freeform input bytes identical; join_pack/compound bytes identical in 12 of 22 groups, the rest differ in 1-16 bytes of the same length (BinTools re-normalizing unit directions once more on the native decode; same face types, total area difference 0.0)."
     },
     {
+      "id": "occt-python-planar-polyhedron",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "planar_polyhedron"
+      ],
+      "inline": true,
+      "bytes": 1014,
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/display_mesh.rs narwhal_geometry_core_planar_polyhedron_v1 + cpp/display_mesh.inc (unique-map vertices, straight edges, outward BRepTools_WireExplorer loops with holes; refusals by name); Python keeps the ctypes transport",
+      "status": "retired",
+      "reachable": "polyhedron editing and solid volume (bridge planar_polyhedron callers), primitives pentagon/pyramid tests",
+      "evidence": {
+        "tests": [
+          "native/geometry_core/src/display_mesh.rs"
+        ],
+        "mutants": [
+          "display_mesh.inc loops reversed: planar_polyhedron_walks_outward_loops_and_refuses_curves_by_name RED",
+          "display_mesh.inc holes dropped: planar_polyhedron_walks_outward_loops_and_refuses_curves_by_name RED",
+          "display_mesh.inc airtight check removed: planar_polyhedron_walks_outward_loops_and_refuses_curves_by_name RED",
+          "display_mesh.inc curved-edge check removed: planar_polyhedron_walks_outward_loops_and_refuses_curves_by_name RED"
+        ]
+      },
+      "issue": null,
+      "note": "Deleted the OCP body of planar_polyhedron. Parity with the retired Python on 60 shapes (boxes, wedges, holed/notched/fused/drilled solids, each rotated, mirrored and negatively scaled, a lone face, a twisted brep, 41 real breps): 60/60 identical results and refusal messages. The curved-face and fewer-than-three-corners refusals are kept but no constructible input reaches them (straight-edged solids here always have planar faces); they are not mutation-covered."
+    },
+    {
       "id": "document-worker-dead-exclusive-volume",
       "python_file": "narwhal3d/document_worker.py",
       "symbols": [
