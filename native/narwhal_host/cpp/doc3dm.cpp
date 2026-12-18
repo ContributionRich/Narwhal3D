@@ -76,10 +76,11 @@ bool put_surface(Out& o, const ON_Surface* surface) {
 }
 
 // Kind codes shared with src/document.rs.
-enum Kind : uint32_t { CURVE = 1, BREP = 2, MESH = 3, POINT = 4 };
+// (POINT_KIND: <windows.h>, pulled in by opennurbs.h on Windows, defines POINT.)
+enum Kind : uint32_t { CURVE = 1, BREP = 2, MESH = 3, POINT_KIND = 4 };
 
 void put_brep(Out& o, const ON_Brep& brep) {
-    // Faces: surface + outer-loop edges in loop order (3-D, oriented along the loop).
+    // Faces: surface + every boundary loop (outer, then holes) as 3-D edges and 2-D trims.
     Out faces;
     uint32_t face_count = 0;
     for (int fi = 0; fi < brep.m_F.Count(); ++fi) {
@@ -89,22 +90,37 @@ void put_brep(Out& o, const ON_Brep& brep) {
             continue;
         }
         f.u8(face.IsPlanar() ? 1 : 0);
-        Out loop;
-        uint32_t loop_count = 0;
-        const ON_BrepLoop* outer = face.OuterLoop();
-        if (outer) {
-            for (int ti = 0; ti < outer->m_ti.Count(); ++ti) {
-                const ON_BrepTrim& trim = brep.m_T[outer->m_ti[ti]];
-                if (trim.m_ei < 0) {
-                    continue;  // singular trim (sphere pole): no 3-D edge
-                }
-                if (put_curve(loop, &brep.m_E[trim.m_ei], trim.m_bRev3d)) {
-                    ++loop_count;
-                }
+        // Every trim loop, outer first then inner (holes): the 3-D edges in loop order, and
+        // the 2-D trims in the surface's (u, v) space. Slit / curve-on-surface loops are not
+        // boundaries and are not sent.
+        std::vector<const ON_BrepLoop*> loops;
+        if (const ON_BrepLoop* outer = face.OuterLoop()) {
+            loops.push_back(outer);
+        }
+        for (int li = 0; li < face.m_li.Count(); ++li) {
+            const ON_BrepLoop& loop = brep.m_L[face.m_li[li]];
+            if (loop.m_type == ON_BrepLoop::inner) {
+                loops.push_back(&loop);
             }
         }
-        f.u32(loop_count);
-        f.bytes(loop.b.data(), loop.b.size());
+        f.u32(static_cast<uint32_t>(loops.size()));
+        for (const ON_BrepLoop* loop : loops) {
+            Out edges3, trims2;
+            uint32_t n3 = 0, n2 = 0;
+            for (int ti = 0; ti < loop->m_ti.Count(); ++ti) {
+                const ON_BrepTrim& trim = brep.m_T[loop->m_ti[ti]];
+                if (put_curve(trims2, &trim, false)) {
+                    ++n2;
+                }
+                if (trim.m_ei >= 0 && put_curve(edges3, &brep.m_E[trim.m_ei], trim.m_bRev3d)) {
+                    ++n3;  // singular trims (sphere pole) have no 3-D edge
+                }
+            }
+            f.u32(n3);
+            f.bytes(edges3.b.data(), edges3.b.size());
+            f.u32(n2);
+            f.bytes(trims2.b.data(), trims2.b.size());
+        }
         faces.bytes(f.b.data(), f.b.size());
         ++face_count;
     }
@@ -199,7 +215,7 @@ uint8_t* nh3dm_read(const char* path, size_t* size) {
             obj.f64(point->point.x);
             obj.f64(point->point.y);
             obj.f64(point->point.z);
-            kind = POINT;
+            kind = POINT_KIND;
         }
         if (kind == 0) {
             continue;  // not displayed by the prototype yet (reported by Rust as skipped)
@@ -216,7 +232,7 @@ uint8_t* nh3dm_read(const char* path, size_t* size) {
         ++count;
     }
     Out all;
-    all.bytes("NH3D0001", 8);
+    all.bytes("NH3D0002", 8);
     all.u32(count);
     all.bytes(body.b.data(), body.b.size());
     uint8_t* result = static_cast<uint8_t*>(onmalloc(all.b.size()));

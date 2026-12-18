@@ -5,7 +5,6 @@
 //! them the crate still builds and open/save report "openNURBS glue not built".
 use std::env;
 use std::path::PathBuf;
-use std::process::Command;
 
 fn main() {
     geometry_core();
@@ -22,51 +21,21 @@ fn main() {
     ) else {
         return;
     };
-    let tree = PathBuf::from(tree);
-    let build = PathBuf::from(build);
-    let out = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
-    let compiler = env::var("CXX").unwrap_or_else(|_| "c++".into());
-    let mut objects = Vec::new();
-    // hostdoc.cpp (+ display.inc); exact_form.cpp (native/brep_writer's parser, in-process)
-    for (source, name) in [("cpp/hostdoc.cpp", "hostdoc.o"), ("cpp/exact_form.cpp", "exact_form.o")] {
-        let object = out.join(name);
-        let status = Command::new(&compiler)
-            .args(["-std=c++17", "-O2", "-fPIC", "-c", "-w"])
-            .arg(format!("-I{}", tree.join("src/lib/opennurbs").display()))
-            .arg(source)
-            .arg("-o")
-            .arg(&object)
-            .status()
-            .expect("run the C++ compiler");
-        assert!(status.success(), "{source} failed to compile");
-        objects.push(object);
-    }
-    let archive = out.join("libnhdoc.a");
-    let _ = std::fs::remove_file(&archive);
-    let status = Command::new("ar")
-        .arg("crs")
-        .arg(&archive)
-        .args(&objects)
-        .status()
-        .expect("run ar");
-    assert!(status.success(), "ar failed");
-    println!("cargo:rustc-link-search=native={}", out.display());
-    for dir in ["", "freetype263", "zlib", "android_uuid"] {
-        println!(
-            "cargo:rustc-link-search=native={}",
-            build.join(dir).display()
-        );
-    }
-    for lib in [
+    println!("cargo:rerun-if-changed=../narwhal_host/cpp/opennurbs_link.rs");
+    build_opennurbs_glue(
+        "cpp/hostdoc.cpp",
         "nhdoc",
-        "opennurbsStatic",
-        "opennurbs_public_freetype",
-        "zlib",
-        "android_uuid",
-    ] {
-        println!("cargo:rustc-link-lib=static={lib}");
-    }
-    println!("cargo:rustc-link-lib=dylib=stdc++");
+        &PathBuf::from(&tree),
+        &PathBuf::from(&build),
+    );
+    // exact_form.cpp (native/brep_writer's parser, in-process): its own archive, linked
+    // after hostdoc's (the shared helper builds one source per archive).
+    build_opennurbs_glue(
+        "cpp/exact_form.cpp",
+        "nhdocexact",
+        &PathBuf::from(tree),
+        &PathBuf::from(build),
+    );
     println!("cargo:rustc-cfg=has_opennurbs");
 }
 
@@ -83,3 +52,5 @@ fn geometry_core() {
     println!("cargo:rustc-link-arg=-Wl,-rpath,{dir}");
     println!("cargo:rustc-cfg=has_geometry_core");
 }
+
+include!("../narwhal_host/cpp/opennurbs_link.rs");
