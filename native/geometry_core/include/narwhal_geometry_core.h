@@ -140,6 +140,13 @@ int64_t narwhal_geometry_core_cap_exact_v1(const uint8_t*, size_t, double, uint8
 /* DeleteFace (OURS): the master without faces[0..count) (0-based MapShapes order) as one open
  * shell master, BinTools at format 1..4; kept faces untouched; invalid results refused (-7). */
 int64_t narwhal_geometry_core_delete_faces_v1(const uint8_t*, size_t, const uint32_t*, size_t, uint32_t, uint8_t*, size_t);
+/* Part transform (OURS): the one solid with parts[0..count) of kind (1 face, 2 edge, 3 vertex;
+ * 0-based MapShapes order) moved by a row-major 4x4 similarity (rotate/scale about p:
+ * T(p) L T(-p)), adjacent faces re-solved exactly (plane; coaxial cylinder/cone), BinTools at
+ * format 1..4. -1 bad argument/non-similarity; -7 refused with *reason: 1 not one solid,
+ * 2 bad part, 3 curved edge to a fixed vertex, 4 face not planar, 5 curved face not
+ * re-solvable, 6 invalid result, 7 plane with inner loops. */
+int64_t narwhal_geometry_core_part_transform_v1(const uint8_t*, size_t, uint32_t, const uint32_t*, size_t, const double*, uint32_t, uint8_t*, size_t, int32_t*);
 /* Document masters (native host): schema-1 summary (24 doubles) and exact similarity transform. */
 int32_t narwhal_geometry_core_shape_summary_v1(const uint8_t*, size_t, double*);
 int64_t narwhal_geometry_core_transform_brep_v1(const uint8_t*, size_t, const double*, uint32_t, uint8_t*, size_t);
