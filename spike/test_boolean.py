@@ -7,6 +7,7 @@ import importlib.util
 import math
 import os
 import sys
+import types
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
@@ -15,10 +16,24 @@ sys.path.insert(0, os.path.join(ROOT, "narwhal3d"))
 import bpy  # noqa: E402  (clean scene so repeated runs don't accrete objects)
 import rhino3dm as r3  # noqa: E402
 
-_spec = importlib.util.spec_from_file_location(
-    "bridge", os.path.join(ROOT, "narwhal3d", "bridge.py"))
-bridge = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(bridge)
+# Loaded as package members: bridge and analysis reach the kernel through relative
+# imports, which a top-level module cannot make.
+_pkg = types.ModuleType("narwhal3d")
+_pkg.__path__ = [os.path.join(ROOT, "narwhal3d")]
+_pkg.__package__ = "narwhal3d"
+sys.modules.setdefault("narwhal3d", _pkg)
+
+
+def _load_member(name):
+    spec = importlib.util.spec_from_file_location(
+        "narwhal3d." + name, os.path.join(ROOT, "narwhal3d", name + ".py"))
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["narwhal3d." + name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+bridge = _load_member("bridge")
 
 
 def as_bmesh(spec, via=None):
@@ -33,10 +48,7 @@ def as_bmesh(spec, via=None):
     return bm
 
 
-_aspec = importlib.util.spec_from_file_location(
-    "analysis", os.path.join(ROOT, "narwhal3d", "analysis.py"))
-analysis = importlib.util.module_from_spec(_aspec)
-_aspec.loader.exec_module(analysis)
+analysis = _load_member("analysis")
 
 failures = []
 checks = 0
@@ -197,13 +209,23 @@ check(raised and "INTERSECT" in msg,
       f"a bad operation must raise ValueError naming the valid set (raised={raised}, "
       f"msg={msg!r})")
 
-# --- 8. Rust NURBS quadrature handles both planar boolean proxies and curved
-#        untrimmed spheres accurately without a Python grid density heuristic.
+# --- 8. Rust NURBS quadrature measures untrimmed breps (box, sphere) without a Python
+#        grid density heuristic. A boolean result is measured on its exact master (as
+#        the Volume command does); its proxy now carries real trimmed faces, which the
+#        quadrature must refuse by name rather than measure the untrimmed surfaces.
 check(abs(analysis.solid_volume(box_a) - 8.0) < 1e-9,
       f"a box volume should be 8, got {analysis.solid_volume(box_a)}")
 # (0,0,0)-(2,2,2) UNION (1,1,0)-(3,3,2): 8 + 8 - 1*1*2 overlap = 14, exactly (all planar).
-check(abs(analysis.solid_volume(u) - 14.0) < 1e-9,
-      f"box UNION volume should be 14, got {analysis.solid_volume(u)}")
+_u_mass = analysis.exact_mass(u)
+check(_u_mass is not None and abs(_u_mass["volume"] - 14.0) < 1e-9,
+      f"box UNION exact volume should be 14, got {_u_mass}")
+if any(not bool(f.DuplicateFace(False).IsSurface) for f in u.Faces):
+    try:
+        analysis.solid_volume(u)
+        _trim_refused = False
+    except analysis.TrimmedFaceError:
+        _trim_refused = True
+    check(_trim_refused, "quadrature over a trimmed proxy must refuse, not measure")
 sph_r = 5.0                                           # make_sphere((0, 0, 0), 5.0) above
 check(abs(analysis.surface_area(sph) - 4.0 * math.pi * sph_r * sph_r) / (4.0 * math.pi * sph_r * sph_r) < 1e-10,
       f"sphere area matches 4*pi*r^2 within 1e-10, got {analysis.surface_area(sph)}")
