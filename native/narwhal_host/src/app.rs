@@ -22,6 +22,7 @@ use std::collections::BTreeSet;
 
 mod annot;
 mod docstate;
+mod input;
 mod insert;
 mod parts;
 mod props;

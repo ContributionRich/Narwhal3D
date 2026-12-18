@@ -54,7 +54,7 @@ mod library_panel_ffi;
 #[cfg(test)]
 mod library_panel_tests;
 mod modal_ffi;
-mod navigation;
+pub mod navigation;
 mod navigation_ffi;
 #[cfg(test)]
 mod navigation_tests;

@@ -325,10 +325,11 @@ fn headless(args: Args, started: Instant) -> Result<(), String> {
 mod window {
     use super::*;
     use narwhal_host::app::{Changed, Clipboard};
+    use narwhal_host::buttons::{Button, Release};
     use narwhal_host::camera::{rmb_action, scroll_action, Nav, MOD_ALT, MOD_CTRL, MOD_SHIFT};
     use narwhal_ui_core::routing::Key as RKey;
     use winit::application::ApplicationHandler;
-    use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
+    use winit::event::{ElementState, Ime, MouseButton, MouseScrollDelta, WindowEvent};
     use winit::event_loop::{ActiveEventLoop, EventLoop};
     use winit::keyboard::{Key, ModifiersState, NamedKey};
     use winit::window::{Window, WindowId};
@@ -369,7 +370,11 @@ mod window {
         live: Option<Live>,
         mods: ModifiersState,
         cursor: (f64, f64),
-        rmb: Option<(f64, f64)>,
+        /// Right/middle presses: drags navigate, stationary clicks are commands.
+        buttons: narwhal_host::buttons::Buttons,
+        /// An input method is composing (its keys are not typed).
+        preedit: bool,
+        started: Instant,
         error: Option<String>,
         exit_after: Option<u32>,
         presented: u32,
@@ -417,7 +422,33 @@ mod window {
         (k, text)
     }
 
+    /// A shortcut key's keymap name ("S", "F1", "DEL"), when it can be one.
+    fn shortcut_name(key: &Key) -> Option<String> {
+        match key {
+            Key::Character(c) if c.chars().count() == 1 => Some(c.to_uppercase()),
+            Key::Named(NamedKey::Delete) => Some("DEL".into()),
+            Key::Named(n) => {
+                let f = format!("{n:?}");
+                (f.len() <= 3 && f.starts_with('F') && f[1..].parse::<u8>().is_ok()).then_some(f)
+            }
+            _ => None,
+        }
+    }
+
     impl Win {
+        fn now_ms(&self) -> f64 {
+            self.started.elapsed().as_secs_f64() * 1e3
+        }
+
+        /// ui_core keymap MOD_* bits.
+        fn shortcut_mods(&self) -> u32 {
+            use narwhal_ui_core::keymap_policy::{MOD_ALT, MOD_CTRL, MOD_OSKEY, MOD_SHIFT};
+            (if self.mods.control_key() { MOD_CTRL } else { 0 })
+                | (if self.mods.shift_key() { MOD_SHIFT } else { 0 })
+                | (if self.mods.alt_key() { MOD_ALT } else { 0 })
+                | (if self.mods.super_key() { MOD_OSKEY } else { 0 })
+        }
+
         fn routing_mods(&self) -> u32 {
             use narwhal_ui_core::routing::{ALT, CTRL, OSKEY, SHIFT};
             (if self.mods.control_key() { CTRL } else { 0 })
@@ -546,6 +577,8 @@ mod window {
                 color_space: wgpu::SurfaceColorSpace::Auto,
             };
             surface.configure(&gpu.device, &config);
+            // Composed text (CJK, dead keys) arrives as Ime::Commit.
+            window.set_ime_allowed(true);
             self.app.resize(config.width, config.height);
             let mut overlay = match narwhal_host::ui::Overlay::new(&gpu, format) {
                 Ok(o) => o,
@@ -622,7 +655,22 @@ mod window {
                     self.apply(c);
                 }
                 WindowEvent::KeyboardInput { event, .. } if event.state.is_pressed() => {
-                    let (key, text) = route_key(&event.logical_key, event.text.as_deref());
+                    // Application shortcuts first (Ctrl+S, F1, Delete on an idle line...).
+                    if let Some(name) = shortcut_name(&event.logical_key) {
+                        if let Some(c) = self.app.shortcut(&name, self.shortcut_mods()) {
+                            self.apply(c);
+                            return;
+                        }
+                    }
+                    let (key, mut text) = route_key(&event.logical_key, event.text.as_deref());
+                    // A chord's text is not typed (Alt+X is not "x"), nor a composing key.
+                    if self.mods.control_key()
+                        || self.mods.alt_key()
+                        || self.mods.super_key()
+                        || self.preedit
+                    {
+                        text.clear();
+                    }
                     let mut mods = self.routing_mods();
                     if event.repeat {
                         mods |= narwhal_ui_core::routing::REPEAT;
@@ -631,10 +679,12 @@ mod window {
                     self.apply(c);
                 }
                 WindowEvent::CursorMoved { position, .. } => {
-                    let (dx, dy) = (position.x - self.cursor.0, position.y - self.cursor.1);
                     self.cursor = (position.x, position.y);
-                    if self.rmb.is_some() {
-                        let nav = rmb_action(self.mods());
+                    for (b, dx, dy) in self.buttons.motion(position.x, position.y) {
+                        let nav = match b {
+                            Button::Right => rmb_action(self.mods()),
+                            Button::Middle => narwhal_host::buttons::middle_action(self.mods()),
+                        };
                         let cam = self.app.scene.camera_mut();
                         match nav {
                             Nav::Rotate => cam.orbit(dx, dy),
@@ -660,9 +710,32 @@ mod window {
                         }
                         // Navigating a viewport makes it the active one.
                         self.app.activate_at(x, y);
-                        self.rmb = Some(self.cursor)
+                        let now = self.now_ms();
+                        self.buttons.press(Button::Right, x, y, now);
                     }
-                    (MouseButton::Right, ElementState::Released) => self.rmb = None,
+                    (MouseButton::Right, ElementState::Released) => {
+                        let now = self.now_ms();
+                        let c = match self.buttons.release(Button::Right, now) {
+                            Release::Enter => self.app.right_click(),
+                            Release::ContextMenu => self.app.context_menu(),
+                            _ => return,
+                        };
+                        self.apply(c);
+                    }
+                    (MouseButton::Middle, ElementState::Pressed) => {
+                        let (x, y) = self.cursor;
+                        // Navigating a viewport makes it the active one.
+                        self.app.activate_at(x, y);
+                        let now = self.now_ms();
+                        self.buttons.press(Button::Middle, x, y, now);
+                    }
+                    (MouseButton::Middle, ElementState::Released) => {
+                        let now = self.now_ms();
+                        if self.buttons.release(Button::Middle, now) == Release::MiddleClick {
+                            let c = self.app.middle_click();
+                            self.apply(c);
+                        }
+                    }
                     (MouseButton::Left, ElementState::Pressed) => {
                         let (x, y) = self.cursor;
                         let (shift, ctrl) = (self.mods.shift_key(), self.mods.control_key());
@@ -690,6 +763,23 @@ mod window {
                     let c = self.app.cursor(x, y);
                     self.apply(c);
                 }
+                WindowEvent::Focused(false) => {
+                    // Releases and modifier changes will not arrive while unfocused.
+                    self.buttons.clear();
+                    self.mods = ModifiersState::empty();
+                    self.preedit = false;
+                    let c = self.app.focus_lost();
+                    self.apply(c);
+                }
+                WindowEvent::Ime(ime) => match ime {
+                    Ime::Preedit(text, _) => self.preedit = !text.is_empty(),
+                    Ime::Commit(text) => {
+                        self.preedit = false;
+                        let c = self.app.commit_text(&text);
+                        self.apply(c);
+                    }
+                    Ime::Enabled | Ime::Disabled => self.preedit = false,
+                },
                 WindowEvent::RedrawRequested => {
                     self.redraw();
                     if let (Some(n), Some(live)) = (self.exit_after, &self.live) {
@@ -752,7 +842,9 @@ mod window {
             live: None,
             mods: ModifiersState::empty(),
             cursor: (0.0, 0.0),
-            rmb: None,
+            buttons: Default::default(),
+            preedit: false,
+            started: Instant::now(),
             error: None,
             exit_after: args.exit_after,
             presented: 0,
