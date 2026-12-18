@@ -2672,6 +2672,72 @@ mod brep_conversion_tests {
         assert!(done.airtight);
     }
 
+    /// The unit cube mapped to `origin + x*ex + y*ey + z*ez`: every face a bilinear patch.
+    fn parallelepiped(origin: [f64; 3], ex: [f64; 3], ey: [f64; 3], ez: [f64; 3]) -> Value {
+        let map = |p: [f64; 3]| -> [f64; 3] {
+            std::array::from_fn(|i| origin[i] + p[0] * ex[i] + p[1] * ey[i] + p[2] * ez[i])
+        };
+        let mut data = cube(None, false);
+        for edge in data["edges"].as_array_mut().unwrap() {
+            for pole in edge["poles"].as_array_mut().unwrap() {
+                let p: [f64; 3] = serde_json::from_value(pole.clone()).unwrap();
+                *pole = json!(map(p));
+            }
+        }
+        for face in data["faces"].as_array_mut().unwrap() {
+            for row in face["surface"]["poles"].as_array_mut().unwrap() {
+                for pole in row.as_array_mut().unwrap() {
+                    let p: [f64; 3] = serde_json::from_value(pole.clone()).unwrap();
+                    *pole = json!(map(p));
+                }
+            }
+        }
+        data
+    }
+
+    #[test]
+    fn planar_patch_declined_at_the_tolerance_is_still_recognised_within_it() {
+        // MEASURED (a sheared real brep): ConvertToAnalytical(1e-9) declines this planar
+        // bilinear patch although its deviation is 2.2e-15; it accepts it at 1e-8.
+        let p11 = [8.006_504_585_212_623, -0.157_852_180_202_296_55, 2.246_371_507_755_903];
+        let p12 = [7.717_873_715_456_456, -0.499_300_625_670_667_7, 2.074_583_901_464_684];
+        let p21 = [8.313_472_293_320_258, -0.294_912_098_066_711_15, 2.261_071_200_359_463_5];
+        let ex: [f64; 3] = std::array::from_fn(|i| p12[i] - p11[i]);
+        let ey: [f64; 3] = std::array::from_fn(|i| p21[i] - p11[i]);
+        let n = [
+            ex[1] * ey[2] - ex[2] * ey[1],
+            ex[2] * ey[0] - ex[0] * ey[2],
+            ex[0] * ey[1] - ex[1] * ey[0],
+        ];
+        let done = convert(&parallelepiped(p11, ex, ey, n), 1e-6).expect("converts");
+        exact_unit_cube(&done);
+    }
+
+    #[test]
+    fn the_retry_never_recognises_a_patch_beyond_the_tolerance() {
+        // One corner of the top face 5e-9 out of plane: a deviation between 1e-9 and the
+        // 1e-8 retry, so that face must stay a B-spline (5 planes, not 6).
+        let mut data = cube(None, false);
+        let top = data["faces"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|f| f["surface"]["poles"][0][0] == json!(v('e')))
+            .unwrap();
+        top["surface"]["poles"][1][1] = json!([1.0, 1.0, 1.0 + 5e-9]);
+        let done = convert(&data, 1e-6).expect("converts");
+        let mut facts = [0u64; 15];
+        let status = unsafe {
+            crate::exact_conversion::narwhal_geometry_core_shape_facts_v1(
+                done.bytes.as_ptr(),
+                done.bytes.len(),
+                facts.as_mut_ptr(),
+            )
+        };
+        assert_eq!(status, 0);
+        assert_eq!(&facts[3..5], &[6, 5], "{facts:?}");
+    }
+
     #[test]
     fn plain_cube_converts_exactly_without_collapsing() {
         let done = convert(&cube(None, false), 1e-3).expect("converts");
