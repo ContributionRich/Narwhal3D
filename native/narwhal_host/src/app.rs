@@ -101,6 +101,10 @@ pub struct App {
     annotating: Option<annot::Pending>,
     /// The AutoSave settings (None: this run never autosaves, e.g. tests).
     pub autosave_settings: Option<narwhal_host_document::autosave::AutosaveSettings>,
+    /// The preferences file a real session keeps its settings in (None: tests,
+    /// headless runs) and the preferences last loaded or saved there.
+    prefs_path: Option<std::path::PathBuf>,
+    prefs_seen: Option<crate::prefs::Prefs>,
     /// The running autosave: the document generation and path it follows.
     autosave: Option<(
         u64,
@@ -589,6 +593,8 @@ impl App {
             inserting: None,
             annotating: None,
             autosave_settings: None,
+            prefs_path: None,
+            prefs_seen: None,
             autosave: None,
             press: None,
             choosing: None,
@@ -1336,7 +1342,56 @@ impl App {
         self.mode = mode;
     }
 
+    /// Starts keeping preferences in `path`: its saved settings apply now and later
+    /// changes are written back ([`App::save_prefs`]).
+    pub fn load_prefs(&mut self, path: std::path::PathBuf) {
+        let p = crate::prefs::load(&path);
+        for (key, on) in [
+            ("grid_snap", p.grid_snap),
+            ("ortho", p.ortho),
+            ("gumball", p.gumball),
+        ] {
+            if self.hud.flag(key) != on {
+                self.hud.toggle(key);
+            }
+        }
+        self.osnap.enabled = p.osnap_modes;
+        self.osnap.disabled = p.osnap_disabled;
+        self.osnap.project = p.osnap_project;
+        self.prefs_seen = Some(p);
+        self.prefs_path = Some(path);
+        self.sync();
+    }
+
+    fn current_prefs(&self) -> crate::prefs::Prefs {
+        crate::prefs::Prefs {
+            grid_snap: self.hud.flag("grid_snap"),
+            ortho: self.hud.flag("ortho"),
+            gumball: self.hud.flag("gumball"),
+            osnap_modes: self.osnap.enabled,
+            osnap_disabled: self.osnap.disabled,
+            osnap_project: self.osnap.project,
+        }
+    }
+
+    /// Writes changed preferences to the preferences file (no file: nothing). A failed
+    /// write is reported once per change and retried on the next change.
+    pub fn save_prefs(&mut self) -> Result<(), String> {
+        let Some(path) = self.prefs_path.clone() else {
+            return Ok(());
+        };
+        let now = self.current_prefs();
+        if self.prefs_seen.as_ref() == Some(&now) {
+            return Ok(());
+        }
+        self.prefs_seen = Some(now.clone());
+        crate::prefs::save(&path, &now)
+    }
+
     pub fn sync(&mut self) {
+        if let Err(e) = self.save_prefs() {
+            self.hud.cmd.message(format!("Preferences: {e}"));
+        }
         // `mode` mirrors the active pane (picking and snapping follow what it shows).
         self.mode = self.scene.views[self.scene.active].mode;
         self.sync_layers();
@@ -8034,5 +8089,43 @@ mod exchange {
         assert_eq!(m.summary["airtight"], serde_json::Value::Bool(true));
         typed(&mut b, "Undo\n");
         assert_eq!(b.scene.doc.objects.len(), 0);
+    }
+}
+
+#[cfg(test)]
+mod preferences {
+    use super::tests::{app, typed};
+
+    /// A real session's settings live in the preferences file: changes are written
+    /// back (other keys kept) and the next session starts with them.
+    #[test]
+    fn settings_persist_between_sessions() {
+        let dir = std::env::temp_dir().join(format!("nh-app-prefs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("preferences.json");
+        std::fs::write(&f, br#"{"theme":"dark","gumball":false}"#).unwrap();
+        let mut a = app();
+        assert!(a.hud.flag("gumball"));
+        a.load_prefs(f.clone());
+        assert!(!a.hud.flag("gumball"), "the saved setting applies");
+        a.hud.toggle("ortho");
+        a.osnap.set(narwhal_host_snaps::Mode::Near, true);
+        // The next update writes the change (no explicit save needed).
+        typed(&mut a, "\u{1b}");
+        let text = std::fs::read_to_string(&f).unwrap();
+        assert!(text.contains("\"ortho\": true"), "{text}");
+        assert!(text.contains("\"theme\": \"dark\""), "{text}");
+        a.save_prefs().unwrap();
+        let mut b = app();
+        b.load_prefs(f.clone());
+        assert!(b.hud.flag("ortho"));
+        assert!(!b.hud.flag("gumball"));
+        assert!(b.osnap.enabled.contains(narwhal_host_snaps::Mode::Near));
+        // Without a preferences file (tests, headless) nothing is written.
+        let mut c = app();
+        c.hud.toggle("ortho");
+        c.save_prefs().unwrap();
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

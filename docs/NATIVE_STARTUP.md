@@ -234,3 +234,33 @@ host sidebar categories (`registration.rs`). The host resolves names and calls B
 | `apply_navigation_preferences` | a, later | one preference value; candidate for the native startup profile (needs a runtime rebuild) |
 | `_start_suppression_timer` | b | Blender timer and keymaps; cap 10 and 0.2/0.4 s intervals could move to the manifest |
 | `_setup` timer (scale, layout, theme, chips, handlers, status bar, command line) | b | every step calls Blender; the step order could become a manifest, but needs a live GUI check |
+
+## 10. Choosing the native host (`NARWHAL3D_HOST`)
+
+The Blender host stays the default. `NARWHAL3D_HOST=native ./narwhal3d.sh [file.3dm]`
+starts the native host (`native/narwhal_host`) instead. The launch goes through the same
+exact-save refusal, launch environment and desktop steps, then runs
+`narwhal-host <arguments>`. It looks for the build in this order:
+
+1. `artifacts/narwhal_host/<platform>-<arch>/narwhal-host` (development build)
+2. `runtime/<platform>-<arch>/bin/narwhal-host` (packaged build)
+
+Failures:
+
+* If the native host is not built, the launch fails with exit status 1. It never falls
+  back to Blender.
+* Any value other than `blender`, `native` or empty is refused by name.
+
+This is implemented in `native/welcome/src/launch.rs` (`native_start`).
+
+Lifetimes in a real native session:
+
+* **Preferences.** At start, the native host reads `grid_snap`, `ortho`, `gumball`,
+  `osnap_modes`, `osnap_disabled` and `osnap_project` from the shared preferences file
+  (`narwhal_app_paths::settings_path`). It writes changes back without touching other
+  keys. On a clean exit it writes them once more.
+* **AutoSave.** AutoSave ticks while the window is idle.
+* **Clean exit.** The exit is vetoed while changes are unsaved. Once it goes ahead, the
+  running AutoSave finishes and its recovery file is deleted.
+* **Crash.** After a crash, the recovery file stays. It is offered at the next start
+  that opens no file.

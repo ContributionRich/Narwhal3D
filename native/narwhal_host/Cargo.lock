@@ -1235,6 +1235,7 @@ dependencies = [
  "arboard",
  "base64",
  "bytemuck",
+ "narwhal-app-paths",
  "narwhal-automation",
  "narwhal-document-core",
  "narwhal-host-automation",

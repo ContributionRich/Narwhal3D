@@ -19,6 +19,7 @@ pub mod gumball;
 pub mod layout;
 pub mod mouse;
 pub mod pick;
+pub mod prefs;
 pub mod preview;
 pub mod render;
 pub mod select;

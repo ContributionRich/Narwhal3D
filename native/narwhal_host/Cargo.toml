@@ -30,6 +30,8 @@ narwhal-host-automation = { path = "../host_automation" }
 narwhal-automation = { path = "../automation_core" }
 narwhal-ui-paint-wgpu = { path = "../ui_paint_wgpu" }
 narwhal_command_core = { path = "../command_core" }
+# The preferences file location (shared with application_core and the Blender host).
+narwhal-app-paths = { path = "../app_paths" }
 arboard = { version = "=3.6.1", default-features = false }
 serde_json = "=1.0.154"
 base64 = "=0.22.1"

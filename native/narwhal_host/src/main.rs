@@ -837,6 +837,10 @@ mod window {
                 app.offer_recovery(&settings);
             }
             app.autosave_settings = Some(settings);
+            match narwhal_host::prefs::path() {
+                Ok(path) => app.load_prefs(path),
+                Err(e) => eprintln!("narwhal-host: {e}"),
+            }
         }
         app.clipboard = Box::new(SystemClipboard {
             system: arboard::Clipboard::new().ok(),
@@ -856,6 +860,10 @@ mod window {
             events: args.events,
         };
         el.run_app(&mut win).map_err(|e| e.to_string())?;
+        // A clean exit: preferences written, the recovery file finished (deleted).
+        if let Err(e) = win.app.save_prefs() {
+            eprintln!("narwhal-host: Preferences: {e}");
+        }
         if let Err(e) = win.app.autosave_finish() {
             eprintln!("narwhal-host: AutoSave: {e}");
         }
