@@ -148,6 +148,15 @@ pub fn brep_writer_available(
         || executable(&shipped.with_file_name(format!("brep_writer-{platform}-{arch}.exe")))
 }
 
+/// Print a refusal: named ones keep the launcher's exact wording.
+pub fn report_error(error: &str) {
+    if error.starts_with("error: ") {
+        eprintln!("{error}");
+    } else {
+        eprintln!("narwhal-welcome: {error}");
+    }
+}
+
 /// The launcher test report (`NARWHAL3D_LAUNCHER_TEST=native-paths`): every
 /// library and the exact-save helper as the runtime would see them (resolved,
 /// else inherited, else empty), then `LD_LIBRARY_PATH=` naming the OCCT folder
@@ -182,6 +191,11 @@ pub fn launcher_test_report(
 /// environment (`launch_env::lines`); with `--launcher-test`, the launcher test
 /// report instead. Platform and arch default to this build's own.
 pub fn run(args: &[String]) -> Result<String, String> {
+    run_with(args, &|k: &str| std::env::var(k).ok())
+}
+
+/// [`run`] with the process environment supplied by the caller.
+pub fn run_with(args: &[String], env: &impl Fn(&str) -> Option<String>) -> Result<String, String> {
     let mut root = None;
     let mut platform = None;
     let mut arch = None;
@@ -219,7 +233,6 @@ pub fn run(args: &[String]) -> Result<String, String> {
         }
         _ => return Err("--platform and --arch go together".into()),
     };
-    let env = |k: &str| std::env::var(k).ok();
     let mut lines = library_lines(&root, &platform, &arch, env);
     let dev = dev_brep_writer(&root, &platform, &arch, &env);
     let configured = dev
@@ -232,7 +245,7 @@ pub fn run(args: &[String]) -> Result<String, String> {
         return Err(BREP_WRITER_MISSING.to_string());
     }
     if launcher_test {
-        return Ok(launcher_test_report(&root, &platform, &arch, &env));
+        return Ok(launcher_test_report(&root, &platform, &arch, env));
     }
     if let Some(dev) = dev {
         lines.push((

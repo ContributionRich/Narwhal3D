@@ -661,9 +661,15 @@ mod tests {
             constant("PATCHED_RUNTIME"),
             format!("{RUNTIME_RELATIVE}/blender")
         );
-        assert!(launcher.contains("--launch-env"));
-        assert!(launcher
-            .contains("LD_LIBRARY_PATH|NARWHAL3D_BUNDLED_CXX_DIR|PATH|NARWHAL_DOCUMENT_CORE)"));
+        let launch = fs::read_to_string(manifest.join("../welcome/src/launch.rs")).unwrap();
+        assert!(launcher.contains("--launch --root"));
+        for exported in [
+            "\"LD_LIBRARY_PATH\",",
+            "\"PATH\",",
+            "\"NARWHAL_DOCUMENT_CORE\",",
+        ] {
+            assert!(launch.contains(exported), "{exported}");
+        }
         let occt = format!("{RUNTIME_RELATIVE}/{OCCT_LIB_RELATIVE}");
         let root = tree(
             "release",

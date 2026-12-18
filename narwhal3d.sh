@@ -20,92 +20,44 @@ case "$runtime_arch" in
   amd64|x86-64) runtime_arch=x86_64 ;;
   aarch64|armv8*) runtime_arch=arm64 ;;
 esac
-# The welcome entry resolves the native libraries (adjacent, runtime, target-triple
-# build, then release build; a missing one keeps any inherited value), the application
-# runtime (patched, else stock) and the launch environment: a replacing library path
-# (packaged lib/cxx, lib, then the runtime's OCCT libraries), the bundled C++ folder,
-# and the runtime bin/ on PATH with its document core. Applied here so the native
-# preflight below and the runtime see the same environment.
 WELCOME="${ROOT}/artifacts/welcome/${runtime_platform}-${runtime_arch}/narwhal-welcome"
 [ -x "$WELCOME" ] || WELCOME="${ROOT}/runtime/${runtime_platform}-${runtime_arch}/bin/narwhal-welcome"
-require_brep_writer=--require-brep-writer
-[[ "${1:-}" != --install && "${1:-}" != --uninstall ]] || require_brep_writer=
-if [[ "${NARWHAL3D_LAUNCHER_TEST:-}" == native-paths ]]; then
-  # Test report: the libraries, exact-save helper and OCCT folder the runtime would see.
-  if [[ ! -x "$WELCOME" ]]; then
+BOOTSTRAP="${ROOT}/launch/bootstrap.py"
+if [[ -x "$WELCOME" ]]; then
+  # The welcome entry decides everything before the preflight (native/welcome launch.rs):
+  # the BrepWriterMissing refusal, the NARWHAL3D_LAUNCHER_TEST=native-paths report, the
+  # libraries, runtime and launch environment, desktop integration (--install,
+  # --uninstall, refresh; not inside an AppImage) and the runtime check. Its script
+  # (assignments, or exit 0 when finished) arrives on descriptor 3; stdout stays ours.
+  exec 4>&1
+  launch_script="$("$WELCOME" --launch --root "$ROOT" --platform "$runtime_platform" \
+    --arch "$runtime_arch" -- "$@" 3>&1 1>&4)" || exit $?
+  exec 4>&-
+  eval "$launch_script"
+else
+  # Without the entry nothing can start; the preflight below still names what is
+  # missing, with the runtime's own interpreter and no launch environment.
+  if [[ "${NARWHAL3D_LAUNCHER_TEST:-}" == native-paths ]]; then
     echo "[narwhal3d] native startup entry not found at $WELCOME; it resolves the native paths." >&2
     exit 2
   fi
-  exec "$WELCOME" --native-paths --root "$ROOT" --platform "$runtime_platform" \
-    --arch "$runtime_arch" --launcher-test $require_brep_writer
-fi
-if [ -x "$WELCOME" ]; then
-  # It also exports the development exact-save helper and, for a launch, refuses with
-  # BrepWriterMissing (exit 2) when no helper is available.
-  native_paths="$("$WELCOME" --native-paths --root "$ROOT" --platform "$runtime_platform" \
-    --arch "$runtime_arch" --launch-env $require_brep_writer)" || exit 2
-  while IFS='=' read -r native_name native_path; do
-    case "$native_name" in
-      NARWHAL_PURE_CORE|NARWHAL_SELECTION_CORE|NARWHAL_CDR_CORE|NARWHAL_GEOMETRY_CORE|NARWHAL_PLATFORM_CORE) ;;
-      NARWHAL3D_BREP_WRITER) ;;
-      BLENDER|OCCT_LIBRARY_DIR)
-        printf -v "$native_name" '%s' "$native_path"
-        continue
-        ;;
-      LD_LIBRARY_PATH|NARWHAL3D_BUNDLED_CXX_DIR|PATH|NARWHAL_DOCUMENT_CORE)
-        printf -v "$native_name" '%s' "$native_path"
-        export "$native_name"
-        continue
-        ;;
-      *) continue ;;
-    esac
-    if [ -n "$native_path" ]; then
-      printf -v "$native_name" '%s' "$native_path"
-      export "$native_name"
+  if [[ "${1:-}" == --install || "${1:-}" == --uninstall ]]; then
+    if [[ "$runtime_platform" != linux ]]; then
+      echo "[narwhal3d] desktop integration is not implemented for $runtime_platform source builds"
+      exit 0
+    elif [[ "${NARWHAL3D_APPIMAGE:-0}" == 1 ]]; then
+      echo "[narwhal3d] AppImage desktop integration is managed by the desktop environment"
+      exit 0
     fi
-  done <<<"$native_paths"
-fi
-
-BOOTSTRAP="${ROOT}/launch/bootstrap.py"
-# A mounted AppImage is temporary, so it must not install a desktop entry that points
-# inside its mount. Desktop environments may integrate the AppImage itself.
-if [[ "$runtime_platform" == linux ]]; then
-  if [[ "${NARWHAL3D_APPIMAGE:-0}" != 1 ]]; then
-    # --install: (re)write the desktop entry and exit. Otherwise, auto-install on
-    # first run so the app appears in the launcher without extra steps.
-    # The welcome entry writes the desktop entry, file types and thumbnailer, and
-    # reinstalls when a template changed since the entry was written.
-    desktop_action=refresh
-    case "${1:-}" in
-      --install) desktop_action=install ;;
-      --uninstall) desktop_action=uninstall ;;
-    esac
-    if [[ -x "$WELCOME" ]]; then
-      "$WELCOME" --desktop "$desktop_action" --root "$ROOT" --platform "$runtime_platform" \
-        --arch "$runtime_arch" || true
-    elif [[ "$desktop_action" != refresh ]]; then
-      echo "[narwhal3d] native startup entry not found at $WELCOME; it installs the desktop entry." >&2
-      exit 2
-    fi
-    [[ "$desktop_action" == refresh ]] || exit 0
-  elif [[ "${1:-}" == --install || "${1:-}" == --uninstall ]]; then
-    echo "[narwhal3d] AppImage desktop integration is managed by the desktop environment"
-    exit 0
+    echo "[narwhal3d] native startup entry not found at $WELCOME; it installs the desktop entry." >&2
+    exit 2
   fi
-elif [[ "${1:-}" == --install || "${1:-}" == --uninstall ]]; then
-  echo "[narwhal3d] desktop integration is not implemented for $runtime_platform source builds"
-  exit 0
-fi
-
-if [[ ! -x "$WELCOME" ]]; then
-  # Without the entry nothing can start; the preflight below still names what is
-  # missing, with the runtime's own interpreter and no launch environment.
   BLENDER="${ROOT}/tools/blender-patched/blender"
   [ -x "$BLENDER" ] || BLENDER="${ROOT}/tools/blender-5.2.2-linux-x64/blender"
-fi
-if [[ ! -x "$BLENDER" ]]; then
-  echo "[narwhal3d] error: application runtime not found at $BLENDER" >&2
-  exit 1
+  if [[ ! -x "$BLENDER" ]]; then
+    echo "[narwhal3d] error: application runtime not found at $BLENDER" >&2
+    exit 1
+  fi
 fi
 
 # Native-only owners must match before the modeling runtime starts. AppImages let

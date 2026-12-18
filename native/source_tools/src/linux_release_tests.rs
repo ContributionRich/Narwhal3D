@@ -2240,6 +2240,8 @@ fn repo_launcher_exports_native_boundaries_and_confines_occt() {
         .status()
         .unwrap()
         .success());
+    // The welcome entry's launch mode exports every native library it resolves.
+    let launch = fs::read_to_string(root.join("native/welcome/src/launch.rs")).unwrap();
     for name in [
         "NARWHAL_PURE_CORE",
         "NARWHAL_SELECTION_CORE",
@@ -2247,18 +2249,16 @@ fn repo_launcher_exports_native_boundaries_and_confines_occt() {
         "NARWHAL_GEOMETRY_CORE",
         "NARWHAL_PLATFORM_CORE",
     ] {
-        assert!(launcher.contains(name), "{name}");
+        assert!(launch.contains(&format!("\"{name}\",")), "{name}");
     }
     for needle in [
-        // Library names, the runtime choice and the replacing OCCT library path
-        // are behaviour-tested in the welcome crate (native_paths, launch_env) and
-        // end to end below; the launcher must delegate to it and apply them.
-        "--native-paths --root \"$ROOT\"",
-        "--launch-env",
-        "BLENDER|OCCT_LIBRARY_DIR)",
-        // The test report itself (libraries, helper, OCCT folder) is printed by
-        // the welcome entry: native_paths::launcher_test_report.
-        "--launcher-test",
+        // Library names, the runtime choice, the replacing OCCT library path, the
+        // test report and desktop integration are behaviour-tested in the welcome
+        // crate (native_paths, launch_env, launch) and end to end below; the
+        // launcher must delegate to it and apply the script it hands back.
+        "--launch --root \"$ROOT\"",
+        "3>&1 1>&4",
+        "eval \"$launch_script\"",
         "NARWHAL3D_LAUNCHER_TEST:-",
         "native-paths",
         "narwhal-welcome",

@@ -163,7 +163,7 @@ def compact_closure():
     return compact_sources(ROOT)
 
 
-# The real native-library resolver (the launcher's --native-paths query).
+# The real welcome entry: it prepares the launch (the launcher's --launch query).
 REAL_WELCOME = ROOT / 'artifacts/welcome/linux-x86_64/narwhal-welcome'
 
 class DesktopNativeStartup(unittest.TestCase):
@@ -208,9 +208,10 @@ class DesktopNativeStartup(unittest.TestCase):
         self.started=self.root/'graphical-started'
         for executable in (runtime,self.root/'artifacts/welcome/linux-x86_64/narwhal-welcome'):
             executable.parent.mkdir(parents=True,exist_ok=True)
-            # The launcher asks the welcome entry to resolve native libraries; the fake
-            # entry hands that query to the real resolver and only fakes the launch.
-            executable.write_text('#!/bin/sh\n[ "$1" != --native-paths ] || exec "'+str(REAL_WELCOME)+'" "$@"\n'
+            # The launcher asks the welcome entry to prepare the launch (libraries,
+            # environment, desktop, runtime check); the fake entry hands that to the real
+            # entry and only fakes the graphical start.
+            executable.write_text('#!/bin/sh\ncase "$1" in --native-paths|--launch) exec "'+str(REAL_WELCOME)+'" "$@";; esac\n'
                                   'printf started > "'+str(self.started)+'"\n')
             executable.chmod(0o755)
         self.env={k:v for k,v in os.environ.items() if not k.startswith('NARWHAL')}
@@ -378,7 +379,7 @@ class DesktopNativeStartup(unittest.TestCase):
         welcome = self.root / "artifacts/welcome/linux-x86_64/narwhal-welcome"
         welcome.write_text("#!" + sys.executable + "\n" +
             "import os, pathlib, subprocess, sys\n"
-            "if sys.argv[1:2] == ['--native-paths']:\n"
+            "if sys.argv[1:2] in (['--native-paths'], ['--launch']):\n"
             "    os.execv(%r, [%r] + sys.argv[1:])\n" % (str(REAL_WELCOME), str(REAL_WELCOME)) +
             "root = pathlib.Path(__file__).resolve().parents[3]\n"
             "python = os.environ.get('NARWHAL3D_WELCOME_PREFLIGHT')\n"

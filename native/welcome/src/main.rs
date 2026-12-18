@@ -4,6 +4,7 @@ mod child_process;
 mod cxx_runtime;
 mod desktop;
 
+mod launch;
 mod launch_env;
 #[cfg(target_os = "linux")]
 mod linux_recovery;
@@ -2280,6 +2281,33 @@ fn show_update_notice(message: &str) -> eframe::Result {
     )
 }
 
+/// `--launch` hands its script to the launcher on descriptor 3, so desktop tools keep
+/// the real stdout. The descriptor is closed before any child starts, so no tool can
+/// hold the launcher's capture open.
+#[cfg(unix)]
+fn launch_with_script_descriptor(args: &[String]) -> i32 {
+    use std::os::fd::{BorrowedFd, FromRawFd, OwnedFd};
+    // SAFETY: descriptor 3 is only borrowed to duplicate it; a closed one is refused.
+    let script = match unsafe { BorrowedFd::borrow_raw(3) }.try_clone_to_owned() {
+        Ok(script) => script,
+        Err(_) => {
+            eprintln!(
+                "narwhal-welcome: --launch writes its script to descriptor 3, which is not open"
+            );
+            return 2;
+        }
+    };
+    // SAFETY: descriptor 3 is open (just duplicated) and owned by nothing else here.
+    drop(unsafe { OwnedFd::from_raw_fd(3) });
+    launch::run(args, &mut std::fs::File::from(script))
+}
+
+#[cfg(not(unix))]
+fn launch_with_script_descriptor(_args: &[String]) -> i32 {
+    eprintln!("narwhal-welcome: --launch serves the POSIX shell launcher only");
+    2
+}
+
 fn main() -> eframe::Result {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().map(String::as_str) == Some("--desktop") {
@@ -2296,15 +2324,13 @@ fn main() -> eframe::Result {
                 std::process::exit(0);
             }
             Err(error) => {
-                // Named refusals keep the launcher's exact wording.
-                if error.starts_with("error: ") {
-                    eprintln!("{error}");
-                } else {
-                    eprintln!("narwhal-welcome: {error}");
-                }
+                native_paths::report_error(&error);
                 std::process::exit(2);
             }
         }
+    }
+    if args.first().map(String::as_str) == Some("--launch") {
+        std::process::exit(launch_with_script_descriptor(&args[1..]));
     }
     #[cfg(target_os = "linux")]
     if std::env::var_os("DISPLAY").is_some() {
