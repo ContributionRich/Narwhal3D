@@ -1017,6 +1017,26 @@ impl App {
                 }
             }
         }
+        // Annotation text, in every view (anchors inside the view only).
+        for cam in &cams {
+            for (k, o) in self.scene.doc.objects.iter().enumerate() {
+                let Geometry::Annotation {
+                    text: Some((at, text)),
+                    ..
+                } = &o.geometry
+                else {
+                    continue;
+                };
+                if let Some(s) = snap::project(cam, *at).filter(|s| inside(cam, *s)) {
+                    let c = if self.scene.selected.contains(&(k as u32)) {
+                        crate::render::SELECTED.map(|v| v as f64)
+                    } else {
+                        o.color.map(|v| v as f64 / 255.0)
+                    };
+                    marks.labels.push((s, c, text.clone()));
+                }
+            }
+        }
         for (slot, k) in marks.views.iter_mut().zip(self.scene.visible_views()) {
             slot.1 = self.scene.views[k].name.clone();
         }
@@ -4300,7 +4320,10 @@ mod structures {
     fn opened() -> App {
         let dir = std::env::temp_dir().join(format!("nw-host-structures-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let src = dir.join("structures.3dm");
+        // One file per call: the tests run in parallel.
+        static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let src = dir.join(format!("structures-{n}.3dm"));
         hd::testing::write_structures_fixture(&src).unwrap();
         let mut a = App::new(
             Scene::new(crate::document::Document::default(), 10.0, 10.0),
@@ -4368,6 +4391,61 @@ mod structures {
         assert_eq!(a.scene.wires.owner.iter().filter(|&&o| o == k).count(), 2);
     }
 
+    /// Text, dimensions, leaders and dots draw: line work as wires, text through the
+    /// painter at its anchor; a dimension shows its measurement.
+    #[test]
+    fn annotations_draw_text_and_line_work() {
+        let mut a = opened();
+        let g = |a: &App, t: u8| a.scene.doc.objects[index(a, t).unwrap()].geometry.clone();
+        let Geometry::Annotation { lines, text } = g(&a, 7) else {
+            panic!("{:?}", g(&a, 7))
+        };
+        assert_eq!(lines.len(), 3, "two extension lines and the dimension line");
+        assert_eq!(text.as_ref().unwrap().1, "30.00");
+        let Geometry::Annotation { lines, text } = g(&a, 8) else {
+            panic!()
+        };
+        assert_eq!(
+            lines,
+            vec![vec![[0.0; 3], [5.0, 5.0, 0.0], [10.0, 5.0, 0.0]]]
+        );
+        assert_eq!(text.unwrap(), ([10.0, 5.0, 0.0], "Note".to_string()));
+        let Geometry::Annotation { text, .. } = g(&a, 6) else {
+            panic!()
+        };
+        assert_eq!(text.unwrap(), ([0.0, 0.0, 50.0], "Hello".to_string()));
+        let Geometry::Annotation { text, .. } = g(&a, 9) else {
+            panic!()
+        };
+        assert_eq!(text.unwrap(), ([5.0, 5.0, 5.0], "Dot".to_string()));
+        let k = index(&a, 7).unwrap() as u32;
+        assert_eq!(a.scene.wires.owner.iter().filter(|&&o| o == k).count(), 3);
+        a.sync();
+        let labels: Vec<&str> = a.hud.marks.labels.iter().map(|l| l.2.as_str()).collect();
+        for want in ["Hello", "30.00", "Note", "Dot"] {
+            assert!(labels.contains(&want), "{want} not drawn: {labels:?}");
+        }
+    }
+
+    /// A dimension's "<>" placeholder is its measurement; other text stays.
+    #[test]
+    fn dimension_placeholder_is_the_measurement() {
+        let mut d = hd::display::Annotation {
+            kind: hd::display::AnnotationKind::OtherDimension,
+            text: "R<> mm".into(),
+            plane: [[0.0; 3]; 3],
+            measurement: Some(2.5),
+            points: vec![[1.0, 2.0, 3.0]],
+        };
+        let text = |d: &hd::display::Annotation| match crate::authority::annotation(d) {
+            Geometry::Annotation { text, .. } => text.unwrap().1,
+            _ => unreachable!(),
+        };
+        assert_eq!(text(&d), "R2.50 mm");
+        d.measurement = None;
+        assert_eq!(text(&d), "R<> mm");
+    }
+
     /// Group / Ungroup / Explode act on the selection, each ONE Undo step; a click on
     /// one member of a group selects the whole group.
     #[test]
@@ -4392,10 +4470,12 @@ mod structures {
         let cam = &a.scene.views[a.scene.active].camera;
         let (x, y) = snap::project(cam, [1.0, 0.0, 0.0]).unwrap();
         a.click(x, y);
-        // The view is zoomed far out, so instance 4 is under the cursor too: the menu
-        // offers ONE row for the group (point 1 + instance 5) and one for instance 4.
+        // The view is zoomed far out, so other objects are under the cursor too: the
+        // menu offers ONE row for the group (point 1 + instance 5).
         let (at, rows) = a.hud.choose_popup.clone().expect("menu");
-        assert_eq!(rows.len(), 2, "{rows:?}");
+        let group_rows =
+            |r: &&String| *r == "Point 1" || **r == format!("Block instance {}", i5 + 1);
+        assert_eq!(rows.iter().filter(group_rows).count(), 1, "{rows:?}");
         let k = rows
             .iter()
             .position(|r| r == "Point 1" || r.ends_with(&format!(" {}", i5 + 1)));

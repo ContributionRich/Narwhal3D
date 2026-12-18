@@ -147,7 +147,7 @@ pub fn facts(doc: &Document, locked: &[[u8; 16]]) -> Vec<ObjectFacts> {
                 Geometry::Mesh { .. } => (sel::OBJECT_MESH, 0),
                 // A block instance: no type filter selects it yet (SelBlockInstance is
                 // not in the policy).
-                Geometry::Instance(_) => (sel::OBJECT_OTHER, 0),
+                Geometry::Instance(_) | Geometry::Annotation { .. } => (sel::OBJECT_OTHER, 0),
             };
             ObjectFacts {
                 name: o.id_string(),

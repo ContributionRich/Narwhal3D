@@ -55,6 +55,12 @@ pub enum Geometry {
     /// the instance placement, with the colour it draws in (host_document
     /// `instance_display`; nested instances flattened).
     Instance(Vec<(Geometry, [u8; 4])>),
+    /// An annotation as drawn: its line work (leader polyline, dimension and extension
+    /// lines) and its text at an anchor point (host_document display).
+    Annotation {
+        lines: Vec<Vec<[f64; 3]>>,
+        text: Option<([f64; 3], String)>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]

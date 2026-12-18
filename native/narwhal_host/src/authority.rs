@@ -63,6 +63,7 @@ pub fn encode(g: &Geometry) -> Result<std::sync::Arc<[u8]>, String> {
                 Geometry::Mesh { .. } => "a mesh",
                 Geometry::Solid(_) => "an exact OCCT solid",
                 Geometry::Instance(_) => "a block instance (Insert is not wired yet)",
+                Geometry::Annotation { .. } => "an annotation (not created by the host yet)",
                 Geometry::Curve(_) => unreachable!(),
             }
         )),
@@ -519,6 +520,43 @@ pub fn display_of(doc: &hd::Document, id: hd::Id) -> Result<Option<Geometry>, St
     Ok(from_display(doc.display(id).map_err(err)?))
 }
 
+/// OURS: dimension text precision (decimal places) until DimStyle precision is read.
+pub const DIMENSION_DECIMALS: usize = 2;
+
+/// An annotation's line work and text (host_document's decoded annotation):
+/// a leader is its polyline with the text at its last point; a linear dimension draws
+/// its two extension lines (definition point to arrow point) and the dimension line,
+/// its "<>" text replaced by the measurement at the text point; text and other
+/// dimensions are text at the plane origin / text point; a text dot at its centre.
+pub fn annotation(a: &hd::display::Annotation) -> Geometry {
+    use hd::display::AnnotationKind as K;
+    let p = &a.points;
+    let text = match a.measurement {
+        Some(m) if a.text.contains("<>") || a.text.is_empty() => {
+            let v = format!("{m:.DIMENSION_DECIMALS$}");
+            if a.text.is_empty() {
+                v
+            } else {
+                a.text.replace("<>", &v)
+            }
+        }
+        _ => a.text.clone(),
+    };
+    let (lines, at) = match a.kind {
+        K::Leader => (vec![p.clone()], p.last().copied()),
+        K::LinearDimension if p.len() >= 6 => (
+            vec![vec![p[0], p[2]], vec![p[1], p[3]], vec![p[2], p[3]]],
+            Some(p[5]),
+        ),
+        K::Text => (Vec::new(), Some(a.plane[0])),
+        K::LinearDimension | K::OtherDimension | K::TextDot => (Vec::new(), p.last().copied()),
+    };
+    Geometry::Annotation {
+        lines,
+        text: at.filter(|_| !text.is_empty()).map(|q| (q, text)),
+    }
+}
+
 /// host_document's display geometry as the host draws it (None: not drawn yet).
 fn from_display(d: hd::display::DisplayGeometry) -> Option<Geometry> {
     use hd::display::{DisplayGeometry as D, LoopKind};
@@ -583,7 +621,8 @@ fn from_display(d: hd::display::DisplayGeometry) -> Option<Geometry> {
             Some(Geometry::Brep { faces, edges })
         }
         // Annotations (text, dimensions, leaders) are not drawn by the host yet.
-        D::Points(_) | D::Unsupported(_) | D::Annotation(_) => None,
+        D::Annotation(a) => Some(annotation(&a)),
+        D::Points(_) | D::Unsupported(_) => None,
     }
 }
 

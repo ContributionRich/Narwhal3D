@@ -164,7 +164,7 @@ pub fn snapper(doc: &Document) -> narwhal_host_snaps::Snapper {
                 }
             }
             Geometry::Mesh { vertices, .. } => push(0, G::MeshVertices(vertices.clone())),
-            Geometry::Solid(_) | Geometry::Instance(_) => {}
+            Geometry::Solid(_) | Geometry::Instance(_) | Geometry::Annotation { .. } => {}
         }
     }
     s

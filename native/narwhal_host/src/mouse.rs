@@ -29,6 +29,7 @@ pub fn label(g: &Geometry, k: usize) -> String {
         Geometry::Point(_) => "Point",
         Geometry::Solid(_) => "Solid",
         Geometry::Instance(_) => "Block instance",
+        Geometry::Annotation { .. } => "Annotation",
     };
     format!("{kind} {}", k + 1)
 }
@@ -48,8 +49,13 @@ pub fn scene(s: &Scene, wireframe: bool, groups: &[Option<u64>]) -> hs::Scene {
             locked: s.doc.locked.contains(&o.id),
             hidden: false,
             display: hs::Display {
-                points: match o.geometry {
-                    Geometry::Point(p) => vec![p],
+                points: match &o.geometry {
+                    Geometry::Point(p) => vec![*p],
+                    // An annotation is picked at its text anchor too.
+                    Geometry::Annotation {
+                        text: Some((at, _)),
+                        ..
+                    } => vec![*at],
                     _ => Vec::new(),
                 },
                 ..Default::default()

@@ -148,6 +148,8 @@ pub struct Marks {
     /// The Gumball: coloured segments and filled triangles (window pixels).
     pub gumball: Vec<(Rgba, [(f64, f64); 2])>,
     pub gumball_tris: Vec<(Rgba, [(f64, f64); 3])>,
+    /// Annotation text: anchor (window pixels), colour, text.
+    pub labels: Vec<((f64, f64), Rgba, String)>,
     /// The active object snap: position and its name.
     pub snap: Option<((f64, f64), &'static str)>,
     /// Visible viewports: window rect `[x0, y0, width, height]` and title.
@@ -531,6 +533,18 @@ impl HostUi {
                 &[x0 as f32, (h - y0) as f32, x1 as f32, (h - y1) as f32],
                 token("PREVIEW"),
             )?;
+        }
+        for ((x, y), c, text) in &self.marks.labels {
+            for (k, line) in text.lines().enumerate() {
+                l.text(
+                    *x,
+                    h - (y - k as f64 * (FONT_PX + 2.0)),
+                    FONT_PX,
+                    0,
+                    *c,
+                    line.as_bytes(),
+                )?;
+            }
         }
         for (c, t) in &self.marks.gumball_tris {
             let v: Vec<f32> = t

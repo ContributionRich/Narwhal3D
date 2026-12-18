@@ -249,6 +249,15 @@ pub fn translate(g: &mut Geometry, v: P3) -> Result<(), String> {
                 translate(p, v)?;
             }
         }
+        Geometry::Annotation { lines, text } => {
+            for q in lines
+                .iter_mut()
+                .flatten()
+                .chain(text.iter_mut().map(|t| &mut t.0))
+            {
+                *q = add(*q, v);
+            }
+        }
         Geometry::Point(p) => *p = add(*p, v),
         Geometry::Curve(c) => move_cvs(&mut c.cvs, v),
         Geometry::Brep { faces, edges } => {
@@ -338,6 +347,15 @@ pub fn transform(g: &mut Geometry, m: &[f64; 16]) -> Result<(), String> {
                 transform(p, m)?;
             }
         }
+        Geometry::Annotation { lines, text } => {
+            for q in lines
+                .iter_mut()
+                .flatten()
+                .chain(text.iter_mut().map(|t| &mut t.0))
+            {
+                *q = apply(m, *q);
+            }
+        }
         Geometry::Point(p) => *p = apply(m, *p),
         Geometry::Curve(c) => xform_cvs(&mut c.cvs, m),
         Geometry::Brep { faces, edges } => {
@@ -379,6 +397,10 @@ pub fn bounds(g: &Geometry) -> Option<(P3, P3)> {
         Geometry::Mesh { vertices, .. } => pts.extend(vertices.iter().copied()),
         // Exact solids have no control net here; see `exact::Cache` display bounds.
         Geometry::Solid(_) => return None,
+        Geometry::Annotation { lines, text } => {
+            pts.extend(lines.iter().flatten().copied());
+            pts.extend(text.iter().map(|t| t.0));
+        }
         Geometry::Instance(parts) => {
             for (lo, hi) in parts.iter().filter_map(|(p, _)| bounds(p)) {
                 pts.push(lo);

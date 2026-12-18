@@ -605,7 +605,10 @@ pub fn shade(doc: &Document, exact: &crate::exact::Cache, tol: f64) -> Shaded {
                 vertices,
                 triangles,
             } => out.push_mesh(vertices, triangles, owner),
-            Geometry::Curve(_) | Geometry::Point(_) | Geometry::Instance(_) => {}
+            Geometry::Curve(_)
+            | Geometry::Point(_)
+            | Geometry::Instance(_)
+            | Geometry::Annotation { .. } => {}
         }
     }
     out
@@ -638,6 +641,11 @@ pub fn wires(doc: &Document, pixels_per_unit: f64, exact: &crate::exact::Cache) 
                     for line in d.edges.iter().chain(&d.isos) {
                         push(line.clone(), owner, &mut out);
                     }
+                }
+            }
+            Geometry::Annotation { lines, .. } => {
+                for l in lines {
+                    push(l.clone(), owner, &mut out);
                 }
             }
             Geometry::Mesh { .. } | Geometry::Point(_) | Geometry::Instance(_) => {}
