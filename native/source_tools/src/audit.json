@@ -156,6 +156,8 @@
       "native/command_core/tests/other_commands_sphere.rs",
       "native/command_core/src/curve_through_points_v1.rs",
       "native/command_core/tests/curve_through_points_v1.rs",
+      "native/command_core/src/other_commands/purge_session.rs",
+      "native/command_core/tests/other_commands_purge_session.rs",
       "native/command_core/src/rectangle.rs",
       "native/command_core/src/extract_control_polygon_v1.rs",
       "native/command_core/tests/extract_control_polygon_v1.rs",

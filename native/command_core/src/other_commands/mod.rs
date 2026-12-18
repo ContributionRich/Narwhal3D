@@ -19,6 +19,7 @@ pub mod planarsrf;
 pub mod planarsrf_plan;
 pub mod plane;
 pub mod pyramid;
+pub mod purge_session;
 pub mod selected_modes;
 pub mod sphere;
 pub mod srfpt;

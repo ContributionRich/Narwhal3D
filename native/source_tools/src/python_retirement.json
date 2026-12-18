@@ -5438,6 +5438,33 @@
       "note": "Offline V1 command-session and typed-packet foundation for Catenary (#693); 0 B retired pending qualified SDK curve/point consumer and actual-host Undo/reload checks. Exact CatenaryCmd AST segment = 4257 bytes (on_option_set 190 B, _enter_default 847 B, execute 1496 B, class/steps/options 1724 B)."
     },
     {
+      "id": "purge-layers-groups-materials-session",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "PurgeCmd.begin",
+        "PurgeCmd.execute",
+        "PurgeCmd.on_mode",
+        "PurgeCmd._purge_layers",
+        "PurgeCmd._purge_groups",
+        "PurgeCmd._purge_materials"
+      ],
+      "bytes": 3344,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/other_commands/purge_session.rs other_commands::purge_session::v1::Session",
+      "status": "twin",
+      "reachable": "runtime activation is deferred; Python PurgeCmd still handles production Purge dispatch",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/other_commands_purge_session.rs"
+        ],
+        "mutants": [
+          "native/command_core/src/other_commands/purge_session.rs bare Enter defaulted unchosen type to Groups: begin_without_type_emits_zero_deletions_and_bare_enter_completes_without_undo RED, restored GREEN"
+        ]
+      },
+      "issue": 728,
+      "note": "Offline V1 foundation for Purge (Layers, Groups, Materials) type-choice session (#728); Linetypes excluded as external route; 0 B retired pending qualified host activation."
+    },
+    {
       "id": "sphere-preview-inline",
       "python_file": "narwhal3d/preview.py",
       "symbols": [
