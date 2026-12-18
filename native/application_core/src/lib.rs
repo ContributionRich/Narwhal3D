@@ -12,6 +12,11 @@ pub use file_option_models::{
     narwhal_file_option_models_read_v1, narwhal_file_option_models_release_v1,
     narwhal_file_option_models_reopen_v1, narwhal_file_option_models_resolve_v1,
 };
+pub mod fragment_import_preflight;
+pub use fragment_import_preflight::{
+    narwhal_fragment_import_preflight_abi, narwhal_fragment_import_preflight_prepare_v1,
+    narwhal_fragment_import_preflight_read_v1, narwhal_fragment_import_preflight_release_v1,
+};
 mod bounds_facts;
 mod group_restore;
 mod history;

@@ -8663,6 +8663,29 @@
       },
       "issue": 683,
       "note": "Offline V1 foundation for operation-local import layer resolution and insertion plans (#683); 0 B Python retired pending qualified host activation."
+    },
+    {
+      "id": "import-3dm-resource-remap-preflight",
+      "python_file": "narwhal3d/import_commands.py",
+      "symbols": [
+        "_read_3dm"
+      ],
+      "bytes": 11051,
+      "native_adapter": null,
+      "native_replacement": "native/application_core/src/fragment_import_preflight.rs narwhal_fragment_import_preflight_prepare_v1 / narwhal_fragment_import_preflight_read_v1 / narwhal_fragment_import_preflight_release_v1",
+      "status": "twin",
+      "reachable": "runtime activation deferred (A8 offline foundation without unsupported activation): narwhal3d/import_commands.py::_read_3dm retains Python used-set/remap/name computation pending live host integration",
+      "evidence": {
+        "tests": [
+          "native/application_core/tests/fragment_import_preflight.rs",
+          "spike/test_import_3dm_resources.py"
+        ],
+        "mutants": [
+          "native/application_core/src/fragment_import_preflight.rs drop group 4 from used_groups / object memberships: literal_layer2_material3_groups1_4_unused5_blank_name_and_bylayer_linetype RED"
+        ]
+      },
+      "issue": 684,
+      "note": "Offline C ABI v1 foundation (#684) without unsupported live activation; _read_3dm remains pending until a qualified application_core runtime build stages the exports and wires the SDK adapter."
     }
   ],
   "tooling_entries": [

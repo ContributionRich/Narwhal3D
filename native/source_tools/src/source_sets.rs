@@ -826,6 +826,14 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
         ],
     ),
     (
+        "the public allowlist includes the native 3DM fragment import preflight, header and tests",
+        &[
+            "native/application_core/src/fragment_import_preflight.rs",
+            "native/application_core/include/narwhal_fragment_import_preflight.h",
+            "native/application_core/tests/fragment_import_preflight.rs",
+        ],
+    ),
+    (
         "the public allowlist includes the stage-S2 native document save shadow suite",
         &["spike/test_native_document_mirror_shadow.py"],
     ),
