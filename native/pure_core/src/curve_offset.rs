@@ -9,6 +9,12 @@
 //! segment joints are knots of full multiplicity). Its pieces are classified from the data:
 //! a line, an arc of one circle (consecutive spans of one circle merge), or free-form.
 //!
+//! OURS (a behaviour change from the retired Python dispatch, which classified by rhino3dm
+//! type): a plain NURBS whose pieces are all exact lines or arcs takes the exact route, so a
+//! degree-3 curve with collinear pieces offsets to an exact polyline instead of a fitted
+//! curve. MEASURED through the host adapter (rhino3dm 8.35.0): a degree-3 curve of 60 Bezier
+//! pieces with collinear control points came back as an exact `PolylineCurve`.
+//!
 //! * a line -> a line; a circle or arc -> the concentric circle or arc (every control point
 //!   scaled about the centre, weights kept: exact);
 //! * a polyline -> `offset_corners::offset_polyline` (Sharp/Chamfer/Round/Smooth, Trim);
