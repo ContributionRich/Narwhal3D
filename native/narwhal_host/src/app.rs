@@ -259,17 +259,22 @@ impl App {
                     self.hud.chrome_state.dock_tab = t;
                     Changed::default()
                 }
-                ChromeAction::SetCurrentLayer(id) => {
-                    self.hud.chrome_state.current_layer = Some(id);
+                ChromeAction::SetCurrentLayer(row) => {
+                    if let (Some(id), Some(a)) =
+                        (self.layer_of(row), self.history.authority.as_mut())
+                    {
+                        a.current_layer = Some(id);
+                    }
                     Changed::default()
                 }
-                ChromeAction::ToggleLayerVisible(_)
-                | ChromeAction::ToggleLayerLocked(_)
-                | ChromeAction::PickLayerColor(_)
-                | ChromeAction::OpenLayerMenu(_) => {
-                    self.hud
-                        .cmd
-                        .message("Layers: not implemented in the native host yet");
+                ChromeAction::ToggleLayerVisible(row) | ChromeAction::ToggleLayerLocked(row) => {
+                    let visible = matches!(a, ChromeAction::ToggleLayerVisible(_));
+                    self.toggle_layer(row, visible)
+                }
+                ChromeAction::PickLayerColor(_) | ChromeAction::OpenLayerMenu(_) => {
+                    self.hud.cmd.message(
+                        "Layer colour and layer menu: not implemented in the native host yet",
+                    );
                     Changed::default()
                 }
                 ChromeAction::MenuOpened(_)
@@ -429,7 +434,7 @@ impl App {
                 .and_then(|a| a.doc.path())
                 .and_then(|p| p.file_name())
                 .map_or("Untitled".into(), |n| n.to_string_lossy().into_owned()),
-            current_layer: a.and_then(|a| a.doc.layers().first().map(|l| l.id)),
+            current_layer: a.and_then(|a| a.layer().ok()),
             active_command: self.runner.active_name().map(str::to_string),
             command_phase: None,
             cplane: Some(narwhal_host_automation::Frame {
@@ -512,6 +517,66 @@ impl App {
         changed
     }
 
+    /// The document layer behind Layers-panel row `row` (rows are numbered from 1 in
+    /// document order).
+    fn layer_of(&self, row: u64) -> Option<narwhal_host_document::Id> {
+        let a = self.history.authority.as_ref()?;
+        a.doc
+            .layers()
+            .get((row as usize).checked_sub(1)?)
+            .map(|l| l.id)
+    }
+
+    /// Toggles a layer's visibility or lock as one Undo step and redisplays.
+    fn toggle_layer(&mut self, row: u64, visible: bool) -> Changed {
+        let Some(id) = self.layer_of(row) else {
+            return Changed::default();
+        };
+        let a = self.history.authority.as_mut().expect("layer_of found one");
+        let l = a.doc.layer(id).expect("listed").clone();
+        let done = if visible {
+            a.set_layer_flags(id, Some(!l.visible), None)
+        } else {
+            a.set_layer_flags(id, None, Some(!l.locked))
+        };
+        if let Err(e) = done.and_then(|_| self.refresh_display()) {
+            self.hud.cmd.message(format!("Layers: {e}"));
+        }
+        Changed {
+            redraw: true,
+            upload: true,
+            ..Default::default()
+        }
+    }
+
+    /// The Layers panel rows from the document's layer table.
+    fn sync_layers(&mut self) {
+        let Some(a) = self.history.authority.as_ref() else {
+            return;
+        };
+        let current = a.layer().ok();
+        let st = &mut self.hud.chrome_state;
+        st.layers = a
+            .doc
+            .layers()
+            .iter()
+            .enumerate()
+            .map(|(k, l)| narwhal_host_chrome::LayerRow {
+                id: k as u64 + 1,
+                name: l.name.clone(),
+                color: [l.color[0], l.color[1], l.color[2]],
+                visible: l.visible,
+                locked: l.locked,
+            })
+            .collect();
+        st.current_layer = a
+            .doc
+            .layers()
+            .iter()
+            .position(|l| Some(l.id) == current)
+            .map(|k| k as u64 + 1);
+    }
+
     /// Performs one queued view/panel/layer action from the AI link.
     fn host_action(&mut self, action: crate::automation::HostAction) {
         use crate::automation::HostAction as A;
@@ -540,10 +605,11 @@ impl App {
                     None => self.hud.cmd.message(format!("{id}: no such panel")),
                 }
             }
-            A::SetCurrentLayer(_) => self
-                .hud
-                .cmd
-                .message("Layers: not implemented in the native host yet"),
+            A::SetCurrentLayer(id) => {
+                if let Some(a) = self.history.authority.as_mut() {
+                    a.current_layer = Some(id);
+                }
+            }
         }
     }
 
@@ -625,6 +691,7 @@ impl App {
 
     /// Recompute everything the UI shows from the current state.
     pub fn sync(&mut self) {
+        self.sync_layers();
         let active = self.runner.active_name().is_some();
         self.hud.cmd.active = active;
         self.hud.prompt = self.runner.prompt().map(str::to_string);
@@ -2267,5 +2334,122 @@ mod tests {
             );
         }
         assert!((area - 84.0).abs() < 1e-9, "area {area}");
+    }
+
+    /// The Layers panel shows the document's layer table; hiding a layer is one Undo
+    /// step that hides its objects; the current layer is where new objects go.
+    #[test]
+    fn layers_panel_rows_visibility_undo_and_current_layer() {
+        use narwhal_host_chrome::Target;
+        use narwhal_host_document as hd;
+        use narwhal_ui_core::layers_panel::{COL_CURRENT, COL_ON};
+        let dir = std::env::temp_dir().join(format!("nw-host-layers-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("layers.3dm");
+        hd::testing::write_fixture(&src).unwrap();
+        let (w, h) = (1280u32, 800u32);
+        let mut a = App::new(Scene::new(Document::default(), 10.0, 10.0), Mode::Shaded, h);
+        a.width = w;
+        a.enable_chrome().unwrap();
+        a.resize(w, h);
+        typed(&mut a, &format!("Open {}\n", src.display()));
+        a.hud.encode(w, h, &mut mono).unwrap();
+        let doc = &a.history.authority.as_ref().unwrap().doc;
+        let names: Vec<String> = doc.layers().iter().map(|l| l.name.clone()).collect();
+        let rows: Vec<String> = a
+            .hud
+            .chrome_state
+            .layers
+            .iter()
+            .map(|r| r.name.clone())
+            .collect();
+        assert_eq!(rows, names);
+        assert!(rows.len() >= 2, "{rows:?}");
+        // The layer of the first displayed object.
+        let first = hd::Id(a.scene.doc.objects[0].id);
+        let layer = doc.object(first).unwrap().attributes.layer;
+        let row = doc.layers().iter().position(|l| l.id == layer).unwrap() as u64 + 1;
+        let shown = a.scene.doc.objects.len();
+        // Displayed objects on the layer or its sublayers.
+        let under = |mut l: hd::Id| loop {
+            if l == layer {
+                break true;
+            }
+            match doc.layer(l) {
+                Some(x) if x.parent != hd::Id::NIL => l = x.parent,
+                _ => break false,
+            }
+        };
+        let on_layer = a
+            .scene
+            .doc
+            .objects
+            .iter()
+            .filter(|o| under(doc.object(hd::Id(o.id)).unwrap().attributes.layer))
+            .count();
+        let click = |a: &mut App, t: Target| {
+            // `typed` lays the UI out at the test size; lay it out at this window's.
+            a.hud.encode(w, h, &mut mono).unwrap();
+            let q = a.hud.chrome.as_ref().unwrap().frame().rect_of(&t).unwrap();
+            a.click((q[0] + q[2]) / 2.0, h as f64 - (q[1] + q[3]) / 2.0);
+            a.hud.encode(w, h, &mut mono).unwrap();
+        };
+        click(
+            &mut a,
+            Target::LayerCell {
+                id: row,
+                column: COL_ON,
+            },
+        );
+        assert_eq!(a.scene.doc.objects.len(), shown - on_layer);
+        assert!(!a.hud.chrome_state.layers[row as usize - 1].visible);
+        typed(&mut a, "Undo\n");
+        assert_eq!(a.scene.doc.objects.len(), shown);
+        // Another layer current: a new line goes there.
+        let other = if row == 1 { 2 } else { 1 };
+        click(
+            &mut a,
+            Target::LayerCell {
+                id: other,
+                column: COL_CURRENT,
+            },
+        );
+        assert_eq!(a.hud.chrome_state.current_layer, Some(other));
+        a.perform(Effect::Line([0.0; 3], [1.0, 0.0, 0.0])).unwrap();
+        let doc = &a.history.authority.as_ref().unwrap().doc;
+        let last = *doc.object_ids().last().unwrap();
+        assert_eq!(
+            doc.object(last).unwrap().attributes.layer,
+            doc.layers()[other as usize - 1].id
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// MEASURED (Rhino Layers help): a sublayer of a layer that is off does not show.
+    #[test]
+    fn a_sublayer_of_a_hidden_layer_is_hidden() {
+        use narwhal_host_document as hd;
+        let mut auth = crate::authority::Authority::new().unwrap();
+        let base = auth.doc.layers()[0].clone();
+        let parent = hd::Layer {
+            id: hd::Id::new_random(),
+            name: "Parent".into(),
+            visible: false,
+            ..base.clone()
+        };
+        let child = hd::Layer {
+            id: hd::Id::new_random(),
+            name: "Child".into(),
+            parent: parent.id,
+            visible: true,
+            ..base
+        };
+        let mut t = auth.doc.begin("Layers");
+        t.add_layer(parent.clone()).unwrap();
+        t.add_layer(child.clone()).unwrap();
+        t.commit();
+        assert!(!crate::authority::layer_shown(&auth.doc, child.id));
+        auth.set_layer_flags(parent.id, Some(true), None).unwrap();
+        assert!(crate::authority::layer_shown(&auth.doc, child.id));
     }
 }

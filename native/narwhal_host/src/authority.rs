@@ -26,6 +26,9 @@ pub struct Authority {
     pub pending_translation: Option<[f64; 3]>,
     /// The exact archive for the next NEW object (a Box's `brep_box`).
     pub pending_archive: Option<std::sync::Arc<[u8]>>,
+    /// Where new objects go (Rhino's current layer; not an Undo step). `None` or a
+    /// deleted layer means the first layer.
+    pub current_layer: Option<hd::Id>,
 }
 
 fn err(e: hd::Error) -> String {
@@ -67,6 +70,7 @@ impl Authority {
             doc: hd::Document::new().map_err(err)?,
             pending_translation: None,
             pending_archive: None,
+            current_layer: None,
         })
     }
 
@@ -80,17 +84,34 @@ impl Authority {
                 doc,
                 pending_translation: None,
                 pending_archive: None,
+                current_layer: None,
             },
             shown,
         ))
     }
 
-    fn layer(&self) -> Result<hd::Id, String> {
-        self.doc
-            .layers()
-            .first()
-            .map(|l| l.id)
+    /// The current layer (where new objects go).
+    pub fn layer(&self) -> Result<hd::Id, String> {
+        self.current_layer
+            .filter(|id| self.doc.layer(*id).is_some())
+            .or_else(|| self.doc.layers().first().map(|l| l.id))
             .ok_or_else(|| "the document has no layer".to_string())
+    }
+
+    /// Sets a layer's visible/locked flags as ONE Undo step (Rhino: layer changes undo).
+    pub fn set_layer_flags(
+        &mut self,
+        id: hd::Id,
+        visible: Option<bool>,
+        locked: Option<bool>,
+    ) -> Result<(), String> {
+        let mut layer = self.doc.layer(id).ok_or("no such layer")?.clone();
+        layer.visible = visible.unwrap_or(layer.visible);
+        layer.locked = locked.unwrap_or(layer.locked);
+        let mut t = self.doc.begin("Layer");
+        t.set_layer(layer).map_err(err)?;
+        t.commit();
+        Ok(())
     }
 
     /// Applies one edit record (objects out, objects in) as ONE authority transaction.
@@ -235,6 +256,20 @@ pub fn display_of(doc: &hd::Document, id: hd::Id) -> Result<Option<Geometry>, St
     })
 }
 
+/// MEASURED (Rhino Layers help: turning a parent layer off turns off its sublayers):
+/// a layer shows only when it and every parent layer are on.
+pub fn layer_shown(doc: &hd::Document, mut id: hd::Id) -> bool {
+    for _ in 0..64 {
+        match doc.layer(id) {
+            None => return true,
+            Some(l) if !l.visible => return false,
+            Some(l) if l.parent == hd::Id::NIL => return true,
+            Some(l) => id = l.parent,
+        }
+    }
+    true
+}
+
 /// The display cache for a whole authority document, in document order.
 pub fn display_cache(doc: &hd::Document) -> Result<crate::document::Document, String> {
     let mut out = crate::document::Document::default();
@@ -244,6 +279,10 @@ pub fn display_cache(doc: &hd::Document) -> Result<crate::document::Document, St
         };
         let o = doc.object(id).expect("listed");
         let a = &o.attributes;
+        // Hidden objects and objects on hidden layers are not displayed.
+        if !a.visible || !layer_shown(doc, a.layer) {
+            continue;
+        }
         let color = match (a.color_source, doc.layer(a.layer)) {
             (0, Some(l)) => l.color,
             _ => a.color,
