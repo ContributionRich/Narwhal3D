@@ -8349,6 +8349,28 @@
       },
       "issue": 691,
       "note": "Offline V1 session and periodic-build packet foundation (#691); 0 B retired pending qualified exact SDK curve consumer and actual-host Undo/reload checks. Exact AST line-span size of InterpCrvCmd in narwhal3d/commands.py is 3460 bytes (ast.get_source_segment 3459 bytes)."
+    },
+    {
+      "id": "curve-control-point-session-v1-foundation",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "CurveCmd"
+      ],
+      "bytes": 4418,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/create_control_curve_v1.rs create_control_curve_v1::Session and nc_curve_v1_* packet ABI",
+      "status": "twin",
+      "reachable": "offline native foundation only: runtime activation and bridge.make_polyline adapter wiring are deferred pending actual-host SDK qualification, so narwhal3d/commands.py::CurveCmd remains the production Curve route",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/create_control_curve_v1.rs"
+        ],
+        "mutants": [
+          "native/command_core/src/create_control_curve_v1.rs compute_effective_degree Open branch forced to 1 instead of requested_degree.min((point_count - 1) as u32).max(1): quadratic_midpoint_and_degree_both_fail_under_degree_1_serialization RED (quadratic midpoint axis 1 got 4 want 2), non_world_cplane_typed_coordinates_resolve_to_world RED (cplane quadratic midpoint axis 2 got 34 want 32), and quadratic_bernstein_witness_and_full_abi_roundtrip RED (effective_degree 1 != 2), restored GREEN"
+        ]
+      },
+      "issue": 632,
+      "note": "Offline native session and exact-build packet foundation for CurveCmd (#632); 0 B retired pending actual-host SDK consumer qualification. Exact AST source segment byte size of CurveCmd in narwhal3d/commands.py is 4418 bytes."
     }
   ],
   "tooling_entries": [

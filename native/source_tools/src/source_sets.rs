@@ -140,6 +140,8 @@ const COMMAND_CORE_SOURCES: &[&str] = &[
     "native/command_core/tests/catenary_command_v1.rs",
     "native/command_core/src/create_interpolated_curve_v1.rs",
     "native/command_core/tests/create_interpolated_curve_v1.rs",
+    "native/command_core/src/create_control_curve_v1.rs",
+    "native/command_core/tests/create_control_curve_v1.rs",
 ];
 
 const COMPLETENESS_SOURCES: &[&str] = &[
