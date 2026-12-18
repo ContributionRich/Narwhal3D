@@ -268,7 +268,7 @@ fn headless(args: Args, started: Instant) -> Result<(), String> {
     }
     app.resize(args.size.0, args.size.1);
     let target = Offscreen::new(&gpu, args.size.0, args.size.1);
-    let mut overlay = narwhal_host::ui::Overlay::new(&gpu, narwhal_host::render::FORMAT)?;
+    let mut overlay = narwhal_host::ui::Overlay::new(&gpu, narwhal_host::render::UI_FORMAT)?;
     overlay.register_icons(&gpu, &mut app.hud);
     // Lay the UI out once so clicks hit-test what a frame would show.
     overlay.list(&mut app.hud, args.size.0, args.size.1)?;
@@ -284,7 +284,7 @@ fn headless(args: Args, started: Instant) -> Result<(), String> {
     overlay.paint(
         &gpu,
         &mut app.hud,
-        &target.color_view,
+        &target.ui_view,
         args.size.0,
         args.size.1,
     )?;
@@ -494,9 +494,13 @@ mod window {
                     }
                 };
                 let view = frame.texture.create_view(&Default::default());
+                let viewport = frame.texture.create_view(&wgpu::TextureViewDescriptor {
+                    format: live.config.view_formats.first().copied(),
+                    ..Default::default()
+                });
                 self.app
                     .scene
-                    .draw(&live.gpu, &live.renderer, &view, &live.depth);
+                    .draw(&live.gpu, &live.renderer, &viewport, &live.depth);
                 let (w, h) = (live.config.width, live.config.height);
                 if let Err(e) = live
                     .overlay
@@ -570,6 +574,14 @@ mod window {
                 .copied()
                 .find(|f| !f.is_srgb())
                 .unwrap_or(caps.formats[0]);
+            let srgb_view = Some(format.add_srgb_suffix()).filter(|s| {
+                *s != format
+                    && gpu
+                        .adapter()
+                        .get_downlevel_capabilities()
+                        .flags
+                        .contains(wgpu::DownlevelFlags::SURFACE_VIEW_FORMATS)
+            });
             let config = wgpu::SurfaceConfiguration {
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
                 format,
@@ -578,7 +590,10 @@ mod window {
                 present_mode: wgpu::PresentMode::AutoVsync,
                 desired_maximum_frame_latency: 2,
                 alpha_mode: caps.alpha_modes[0],
-                view_formats: vec![],
+                // The viewport draws through an sRGB view of the surface (linear light,
+                // hardware encoding) where the adapter allows one; the chrome draws
+                // through the plain view.
+                view_formats: srgb_view.into_iter().collect(),
                 color_space: wgpu::SurfaceColorSpace::Auto,
             };
             surface.configure(&gpu.device, &config);
@@ -600,7 +615,7 @@ mod window {
                 replay(&mut self.app, std::slice::from_ref(&e));
                 let _ = overlay.list(&mut self.app.hud, config.width, config.height);
             }
-            let mut renderer = Renderer::new(&gpu, format);
+            let mut renderer = Renderer::new(&gpu, srgb_view.unwrap_or(format));
             renderer.mode = self.app.mode;
             self.app.scene.upload(&gpu, &mut renderer);
             let depth = depth_view(&gpu, config.width, config.height);

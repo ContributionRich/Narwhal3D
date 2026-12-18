@@ -9,13 +9,19 @@ use bytemuck::{Pod, Zeroable};
 use narwhal_ui_core::grid_render::GridSettings;
 use wgpu::util::DeviceExt;
 
-pub const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+/// The viewport's target format: sRGB, so shading and blending happen in linear light
+/// and the hardware encodes on write (the MSAA resolve and glass blend are linear too).
+pub const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
+/// The 2D chrome's format: the same texels viewed without sRGB encoding (its colours
+/// are already display values).
+pub const UI_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 /// OURS: multisample anti-aliasing of the viewport (edges and silhouettes), resolved
 /// into the target. 4 is the count every wgpu backend supports for these formats.
 pub const SAMPLES: u32 = 4;
 
-/// OURS: viewport colours (linear 0..1).
+/// OURS: viewport colours as displayed (sRGB-encoded 0..1; the shader decodes them to
+/// linear light, so a flat colour shows exactly as written).
 pub const BACKGROUND: [f64; 4] = [0.627, 0.627, 0.627, 1.0];
 const GRID_MINOR: [f32; 4] = [0.55, 0.55, 0.55, 1.0];
 const GRID_MAJOR: [f32; 4] = [0.45, 0.45, 0.45, 1.0];
@@ -53,10 +59,22 @@ struct V { @builtin(position) pos: vec4<f32>, @location(0) normal: vec3<f32>, @l
 @vertex fn vs(@location(0) p: vec3<f32>, @location(1) n: vec3<f32>, @location(2) c: vec4<f32>) -> V {
   var o: V; o.pos = u.view_proj * vec4<f32>(p, 1.0); o.normal = n; o.color = c; return o;
 }
-@fragment fn fs_flat(v: V) -> @location(0) vec4<f32> { return v.color; }
+// Colours arrive sRGB-encoded (as displayed) and are lit in linear light. light.w is 1
+// when the target cannot encode (a non-sRGB surface): the shader encodes instead.
+fn to_linear(c: vec3<f32>) -> vec3<f32> {
+  return select(pow((c + 0.055) / 1.055, vec3<f32>(2.4)), c / 12.92, c <= vec3<f32>(0.04045));
+}
+fn to_srgb(c: vec3<f32>) -> vec3<f32> {
+  return select(1.055 * pow(c, vec3<f32>(1.0 / 2.4)) - 0.055, c * 12.92, c <= vec3<f32>(0.0031308));
+}
+fn out(c: vec3<f32>, a: f32) -> vec4<f32> {
+  if (u.light.w > 0.5) { return vec4<f32>(to_srgb(c), a); }
+  return vec4<f32>(c, a);
+}
+@fragment fn fs_flat(v: V) -> @location(0) vec4<f32> { return out(to_linear(v.color.rgb), v.color.a); }
 @fragment fn fs_lit(v: V) -> @location(0) vec4<f32> {
   let l = abs(dot(normalize(v.normal), u.light.xyz));
-  return vec4<f32>(v.color.rgb * (0.35 + 0.65 * l), v.color.a);
+  return out(to_linear(v.color.rgb) * (0.35 + 0.65 * l), v.color.a);
 }
 "#;
 
@@ -401,7 +419,12 @@ impl Renderer {
         let n = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
         let u = Uniforms {
             view_proj: cols,
-            light: [(d[0] / n) as f32, (d[1] / n) as f32, (d[2] / n) as f32, 0.0],
+            light: [
+                (d[0] / n) as f32,
+                (d[1] / n) as f32,
+                (d[2] / n) as f32,
+                if self.format.is_srgb() { 0.0 } else { 1.0 },
+            ],
         };
         gpu.queue
             .write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&u));
@@ -469,7 +492,19 @@ impl Renderer {
         };
         let mut enc = gpu.device.create_command_encoder(&Default::default());
         {
-            let [r, g, b, a] = BACKGROUND;
+            let [r, g, b, a] = if self.format.is_srgb() {
+                let lin = |c: f64| {
+                    if c <= 0.04045 {
+                        c / 12.92
+                    } else {
+                        ((c + 0.055) / 1.055).powf(2.4)
+                    }
+                };
+                let [r, g, b, a] = BACKGROUND;
+                [lin(r), lin(g), lin(b), a]
+            } else {
+                BACKGROUND
+            };
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: None,
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -612,7 +647,10 @@ pub struct Offscreen {
     pub width: u32,
     pub height: u32,
     color: wgpu::Texture,
+    /// The viewport's view of the frame ([`FORMAT`], sRGB).
     pub color_view: wgpu::TextureView,
+    /// The chrome's view of the same frame ([`UI_FORMAT`]).
+    pub ui_view: wgpu::TextureView,
     pub depth_view: wgpu::TextureView,
 }
 
@@ -647,14 +685,21 @@ impl Offscreen {
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            format: FORMAT,
+            format: UI_FORMAT,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-            view_formats: &[],
+            view_formats: &[FORMAT],
         });
+        let view = |format| {
+            color.create_view(&wgpu::TextureViewDescriptor {
+                format: Some(format),
+                ..Default::default()
+            })
+        };
         Self {
             width,
             height,
-            color_view: color.create_view(&Default::default()),
+            color_view: view(FORMAT),
+            ui_view: view(UI_FORMAT),
             color,
             depth_view: depth_view(gpu, width, height),
         }

@@ -731,6 +731,52 @@ mod pane_modes {
         );
     }
 
+    /// Shading is linear light: a 50 % grey (sRGB 128) face lit at cos 0.5 (factor
+    /// 0.35 + 0.65 * 0.5) shows sRGB(lin(128/255) * 0.675) = 107, not the gamma-space
+    /// 128 * 0.675 = 86. The
+    /// shader-encoded fallback (a surface with no sRGB view) matches the sRGB target.
+    #[test]
+    fn shading_is_linear_light_on_both_target_kinds() {
+        let tilt = 60f64.to_radians();
+        let (c, s) = (tilt.cos() * 5.0, tilt.sin() * 5.0);
+        let quad = document::Object {
+            id: [1; 16],
+            color: [128, 128, 128, 255],
+            geometry: document::Geometry::Mesh {
+                vertices: vec![[-5.0, -c, -s], [5.0, -c, -s], [5.0, c, s], [-5.0, c, s]],
+                triangles: vec![[0, 1, 2], [0, 2, 3]],
+            },
+        };
+        let doc = Document {
+            objects: vec![quad],
+            locked: Default::default(),
+        };
+        let (w, h) = (64u32, 64u32);
+        let mut scene = Scene::new(doc, w as f64, h as f64);
+        scene.active = 0;
+        scene.maximize(true);
+        scene.views[0].camera.zoom_extents([-8.0; 3], [8.0; 3]);
+        let gpu = Gpu::new(None, Gpu::instance()).expect("a GPU adapter");
+        let t = render::Offscreen::new(&gpu, w, h);
+        let mut shown = vec![];
+        for (format, view) in [
+            (render::FORMAT, &t.color_view),
+            (render::UI_FORMAT, &t.ui_view),
+        ] {
+            let mut renderer = Renderer::new(&gpu, format);
+            scene.upload(&gpu, &mut renderer);
+            scene.draw(&gpu, &renderer, view, &t.depth_view);
+            let px = t.read(&gpu);
+            let at = |x: u32, y: u32| px[((y * w + x) * 4) as usize];
+            // Inside the face, clear of its edges and the grid (which shows through no
+            // opaque face).
+            shown.push(at(w / 2 + 6, h / 2 + 2) as i32);
+        }
+        for face in shown {
+            assert!((face - 107).abs() <= 2, "lit face {face}");
+        }
+    }
+
     /// Display modes are saved per pane with the layout; a layout saved before per-pane
     /// modes keeps the current mode, and an unknown mode name is refused.
     #[test]

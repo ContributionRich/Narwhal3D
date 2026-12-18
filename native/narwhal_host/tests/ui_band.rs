@@ -235,10 +235,16 @@ fn a_typed_line_is_drawn_and_undo_removes_it() {
     let (scene, base) = fx.viewport(Mode::Shaded);
     let f = fx.frame(&["--type", "Line\\n0,-25,0\\n40,-25,0\\n"]);
     // The exact line's midpoint is drawn dark (default layer colour) on the grid.
+    // Range changed with linear-light shading: the MSAA resolve now averages light, so
+    // a 1-pixel black line straddling two rows resolves to about sRGB 84 and 101 (was
+    // < 60 when coverage was averaged in encoded values). The line must still be
+    // clearly darker than any grid colour (< 110) and at least 40 darker than the same
+    // pixel without it.
     let (mx, my) = narwhal_host::snap::project(scene.camera(), [20.0, -25.0, 0.0]).unwrap();
     let dark = (-2..=2).any(|dy: i32| {
-        let c = px(&f, mx as u32, (my as i32 + dy) as u32);
-        c.iter().all(|&v| v < 60)
+        let (x, y) = (mx as u32, (my as i32 + dy) as u32);
+        let (c, b) = (px(&f, x, y), px(&base, x, y));
+        (0..3).all(|k| c[k] < 110 && b[k] as i32 - c[k] as i32 >= 40)
     });
     assert!(dark, "line drawn at its midpoint");
     assert!(above_band(&f) != above_band(&base));
