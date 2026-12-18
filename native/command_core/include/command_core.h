@@ -72,6 +72,7 @@ extern "C" {
 #define NC_COMMAND_SPLIT 34u /* objects, cutting curves or Point / Isocurve picks; Shrink, Direction */
 #define NC_COMMAND_SCALE2D 36u /* Scale's protocol, uniform in the CPlane x/y; Copy, Rigid, Enter factor native */
 #define NC_COMMAND_SCALE1D 37u /* base, factor then direction (XAxis/YAxis/ZAxis) or two reference points along base->first */
+#define NC_COMMAND_OFFSET 44u /* one curve, a side point; Distance (a number at the side prompt), Corner/Cap/...; SubCrv: host */
 #define NC_COMMAND_ROTATE3D 38u /* axis start/end, angle or two reference points; SurfaceNormal and a remembered UseLastAxis: host */
 #define NC_COMMAND_TRIM 43u /* cutting curves, then picks: each pick trims (TRIM_CURVES) and the session continues */
 #define NC_COMMAND_REVOLVE 29u /* #52: profile, axis, start/revolution angles, FullCircle/DeleteInput/SplitAtTangents */
@@ -274,6 +275,7 @@ extern "C" {
  * APPLIED revision > effect_revision, text = the created copy count in canonical decimal.
  * Number/Preview become the next session's defaults only after APPLIED. */
 #define NC_EFFECT_CREATE_ARRAY_LINEAR 37u
+#define NC_EFFECT_CREATE_OFFSET_CURVE 43u /* Offset: names = the curve; points = side, {distance, tolerance, flags}, {corner, cap, 0}, InCPlane normal */
 #define NC_ARRAY_LINEAR_HAS_COUNT 1u
 #define NC_ARRAY_LINEAR_HAS_FIRST 2u
 #define NC_ARRAY_LINEAR_PREVIEW 4u

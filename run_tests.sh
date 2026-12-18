@@ -1033,6 +1033,7 @@ BLENDER_SUITES=(
     spike/test_cap_command.py
     spike/test_loft_command_host.py
     spike/test_changedegree_host.py
+    spike/test_offset_native_host.py
     spike/test_offsetsrf_both_sides_host.py
     spike/test_ai_join_cap_host.py
     spike/test_join_surface_command.py

@@ -312,6 +312,7 @@ family adds its variant with exactly this value and removes its rows from
 | Split (implemented) | 34 `SPLIT` | 36 `CREATE_SPLIT` |
 | ArrayLinear (implemented) | 35 `ARRAY_LINEAR` | 37 `CREATE_ARRAY_LINEAR` |
 | Trim (curves, implemented) | 43 `TRIM` | 42 `TRIM_CURVES` |
+| Offset (curve, implemented) | 44 `OFFSET` | 43 `CREATE_OFFSET_CURVE` |
 
 Scale2D, Scale1D and Rotate3D take commands 36-38 and reuse the transform effects. Trim's effect
 resolves with `NC_TRANSITION_CONTINUE` (6): the outcome is accepted and the session keeps prompting
