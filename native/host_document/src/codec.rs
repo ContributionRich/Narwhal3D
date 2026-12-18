@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The byte formats crossing to cpp/hostdoc.cpp (little-endian, length-prefixed UTF-8).
-use crate::{Attributes, BlockDefinition, Document, Error, Geometry, Group, Id, Instance, Layer, Material, NamedCPlane, NamedView,
+use crate::{Attributes, BlockDefinition, DimStyle, HatchPattern, Linetype, Document, Error, Geometry, Group, Id, Instance, Layer, Material, NamedCPlane, NamedView,
     Object, Payload, Result};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -132,6 +132,11 @@ pub(crate) struct Export {
     pub document_text: Vec<(String, String)>,
     pub cplanes: Vec<NamedCPlane>,
     pub views: Vec<NamedView>,
+    pub linetypes: Vec<Linetype>,
+    pub layer_linetypes: HashMap<Id, Id>,
+    pub dim_styles: Vec<DimStyle>,
+    pub current_dim_style: Id,
+    pub hatch_patterns: Vec<HatchPattern>,
 }
 
 pub(crate) fn parse_export(bytes: &[u8]) -> Result<Export> {
@@ -173,6 +178,8 @@ pub(crate) fn parse_export(bytes: &[u8]) -> Result<Export> {
             groups: (0..r.u32()?).map(|_| r.id()).collect::<Result<_>>()?,
             material_source: r.u8()?,
             material: r.id()?,
+            linetype_source: r.u8()?,
+            linetype: r.id()?,
             base: Payload::Source,
         };
         let user_strings = r.strings()?;
@@ -204,11 +211,30 @@ pub(crate) fn parse_export(bytes: &[u8]) -> Result<Export> {
     let document_text = (0..r.u32()?).map(|_| Ok((r.str()?, r.str()?))).collect::<Result<Vec<_>>>()?;
     let cplanes = (0..r.u32()?).map(|_| r.cplane()).collect::<Result<Vec<_>>>()?;
     let views = (0..r.u32()? as usize).map(|i| r.view(i)).collect::<Result<Vec<_>>>()?;
+    let mut linetypes = Vec::new();
+    for _ in 0..r.u32()? {
+        let id = r.id()?;
+        let name = r.str()?;
+        let segments = (0..r.u32()?).map(|_| Ok((r.f64()?, r.u8()? == 1))).collect::<Result<Vec<_>>>()?;
+        linetypes.push(Linetype { id, name, segments });
+    }
+    let mut layer_linetypes = HashMap::new();
+    for _ in 0..r.u32()? {
+        let layer = r.id()?;
+        layer_linetypes.insert(layer, r.id()?);
+    }
+    let dim_styles = (0..r.u32()?)
+        .map(|_| Ok(DimStyle { id: r.id()?, name: r.str()?, text_height: r.f64()?, arrow_size: r.f64()? }))
+        .collect::<Result<Vec<_>>>()?;
+    let current_dim_style = r.id()?;
+    let hatch_patterns = (0..r.u32()?)
+        .map(|_| Ok(HatchPattern { id: r.id()?, name: r.str()?, solid: r.u8()? == 0, line_count: r.u32()? }))
+        .collect::<Result<Vec<_>>>()?;
     if r.at != bytes.len() {
         return Err(Error::new("native document export has trailing bytes"));
     }
     Ok(Export { units, tolerance, layers, objects, current_layer, groups, materials, layer_materials, blocks, document_text,
-        cplanes, views })
+        cplanes, views, linetypes, layer_linetypes, dim_styles, current_dim_style, hatch_patterns })
 }
 
 pub(crate) struct GeometryInfo {
@@ -291,6 +317,86 @@ pub(crate) fn save_plan(doc: &Document, overrides: &HashMap<Id, Arc<[u8]>>) -> V
         w.str(&m.name);
         w.0.extend_from_slice(&m.diffuse);
     }
+    // layer materials: flag 0 keep / 1 [layer id, material id] for every layer
+    if doc.layer_materials == doc.base.layer_materials {
+        w.u8(0);
+    } else {
+        w.u8(1);
+        w.u32(doc.layers.len() as u32);
+        for layer in &doc.layers {
+            w.id(layer.id);
+            w.id(doc.layer_materials.get(&layer.id).copied().unwrap_or(Id::NIL));
+        }
+    }
+    w.u32(doc.linetypes.len() as u32);
+    for lt in &doc.linetypes {
+        w.id(lt.id);
+        match doc.base_linetypes.get(&lt.id) {
+            Some(base) if base == lt => {
+                w.u8(0);
+                continue;
+            }
+            Some(_) => w.u8(1),
+            None => w.u8(2),
+        }
+        w.str(&lt.name);
+        if !doc.base_linetypes.contains_key(&lt.id) {
+            w.u32(lt.segments.len() as u32);
+            for (length, line) in &lt.segments {
+                w.f64(*length);
+                w.u8(if *line { 1 } else { 2 });
+            }
+        }
+    }
+    if doc.layer_linetypes == doc.base.layer_linetypes {
+        w.u8(0);
+    } else {
+        w.u8(1);
+        w.u32(doc.layers.len() as u32);
+        for layer in &doc.layers {
+            w.id(layer.id);
+            w.id(doc.layer_linetypes.get(&layer.id).copied().unwrap_or(Id::NIL));
+        }
+    }
+    w.u32(doc.dim_styles.len() as u32);
+    for ds in &doc.dim_styles {
+        w.id(ds.id);
+        if doc.base.dim_styles.iter().any(|b| b == ds) {
+            w.u8(0);
+        } else {
+            w.u8(1);
+            w.f64(ds.text_height);
+            w.f64(ds.arrow_size);
+        }
+    }
+    if doc.current_dim_style == doc.base.current_dim_style {
+        w.u8(0);
+    } else {
+        w.u8(1);
+        w.id(doc.current_dim_style);
+    }
+    // current layer: 0 keep / 1 set
+    if doc.current_layer == doc.base.current_layer || doc.current_layer == Id::NIL {
+        w.u8(0);
+    } else {
+        w.u8(1);
+        w.id(doc.current_layer);
+    }
+    // block definitions: [id, flag 0 keep / 2 new, name, member ids]
+    w.u32(doc.blocks.len() as u32);
+    for b in &doc.blocks {
+        w.id(b.id);
+        if doc.base_blocks.contains(&b.id) {
+            w.u8(0);
+            continue;
+        }
+        w.u8(2);
+        w.str(&b.name);
+        w.u32(b.members.len() as u32);
+        for m in &b.members {
+            w.id(*m);
+        }
+    }
     w.u32(doc.order.len() as u32);
     for id in &doc.order {
         let o = &doc.objects[id];
@@ -330,6 +436,8 @@ pub(crate) fn save_plan(doc: &Document, overrides: &HashMap<Id, Arc<[u8]>>) -> V
             }
             w.u8(a.material_source);
             w.id(a.material);
+            w.u8(a.linetype_source);
+            w.id(a.linetype);
         }
     }
     if doc.document_text == doc.base.document_text {

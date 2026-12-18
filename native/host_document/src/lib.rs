@@ -26,6 +26,8 @@ mod codec;
 pub mod display;
 mod ffi;
 mod history;
+mod io;
+pub use io::{step_unit, MESH_DERIVED, STL_HEADER};
 mod narwhal;
 mod occt;
 mod recipe;
@@ -58,6 +60,8 @@ pub fn brep_signed_volume(bytes: &[u8]) -> Result<f64> {
 }
 pub use history::{Record, Transaction};
 /// openNURBS ON::LengthUnitSystem values for the common units.
+/// The largest preview side `set_preview` accepts (OURS: a host render, scaled down on save).
+pub const MAX_PREVIEW_SIDE: u32 = 8192;
 pub const UNITS_MILLIMETERS: u32 = 2;
 pub const UNITS_CENTIMETERS: u32 = 3;
 pub const UNITS_METERS: u32 = 4;
@@ -220,6 +224,10 @@ pub struct Attributes {
     /// The object's own render material (Id::NIL for none), one of `Document::materials`
     /// (the material table itself is carried as read).
     pub material: Id,
+    /// ON::object_linetype_source (0 layer, 1 object, 3 parent).
+    pub linetype_source: u8,
+    /// The object's own linetype (Id::NIL: continuous), one of `Document::linetypes`.
+    pub linetype: Id,
     /// The attribute record the edited fields above are applied onto.
     pub base: Payload,
 }
@@ -319,6 +327,42 @@ pub struct Material {
     pub diffuse: Color,
 }
 
+/// What `Transaction::purge` deleted.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PurgeReport {
+    pub blocks: Vec<Id>,
+    pub layers: Vec<Id>,
+    pub materials: Vec<Id>,
+    pub linetypes: Vec<Id>,
+}
+
+/// A linetype: its pattern as (length in mm, line or space) segments.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Linetype {
+    pub id: Id,
+    pub name: String,
+    pub segments: Vec<(f64, bool)>,
+}
+
+/// A dimension style (the settings host_document edits; every other setting is kept).
+#[derive(Clone, Debug, PartialEq)]
+pub struct DimStyle {
+    pub id: Id,
+    pub name: String,
+    pub text_height: f64,
+    pub arrow_size: f64,
+}
+
+/// A hatch pattern of the file (read-only).
+#[derive(Clone, Debug, PartialEq)]
+pub struct HatchPattern {
+    pub id: Id,
+    pub name: String,
+    /// Solid fill; otherwise a lines pattern of `line_count` lines.
+    pub solid: bool,
+    pub line_count: u32,
+}
+
 /// A named construction plane (the z axis is x cross y).
 #[derive(Clone, Debug, PartialEq)]
 pub struct NamedCPlane {
@@ -371,6 +415,13 @@ pub(crate) struct Tables {
     pub cplanes: Vec<NamedCPlane>,
     pub views: Vec<NamedView>,
     pub materials: Vec<Material>,
+    pub layer_materials: HashMap<Id, Id>,
+    pub linetypes: Vec<Linetype>,
+    pub layer_linetypes: HashMap<Id, Id>,
+    pub dim_styles: Vec<DimStyle>,
+    pub current_dim_style: Id,
+    pub blocks: Vec<BlockDefinition>,
+    pub current_layer: Id,
 }
 
 /// What the opened file's settings held (compared at save).
@@ -378,6 +429,11 @@ pub(crate) struct SettingsBase {
     pub document_text: Vec<(String, String)>,
     pub cplanes: Vec<NamedCPlane>,
     pub views: Vec<NamedView>,
+    pub layer_materials: HashMap<Id, Id>,
+    pub layer_linetypes: HashMap<Id, Id>,
+    pub dim_styles: Vec<DimStyle>,
+    pub current_dim_style: Id,
+    pub current_layer: Id,
 }
 
 /// A block definition of the file: its member objects (mode MODE_BLOCK_MEMBER).
@@ -463,8 +519,15 @@ pub struct Document {
     base_groups: HashMap<Id, Group>,
     materials: Vec<Material>,
     pub(crate) base_materials: HashMap<Id, Material>,
-    layer_materials: HashMap<Id, Id>,
-    blocks: Vec<BlockDefinition>,
+    pub(crate) layer_materials: HashMap<Id, Id>,
+    pub(crate) linetypes: Vec<Linetype>,
+    pub(crate) base_linetypes: HashMap<Id, Linetype>,
+    pub(crate) layer_linetypes: HashMap<Id, Id>,
+    pub(crate) dim_styles: Vec<DimStyle>,
+    pub(crate) current_dim_style: Id,
+    hatch_patterns: Vec<HatchPattern>,
+    pub(crate) base_blocks: std::collections::HashSet<Id>,
+    pub(crate) blocks: Vec<BlockDefinition>,
     pub(crate) document_text: Vec<(String, String)>,
     pub(crate) cplanes: Vec<NamedCPlane>,
     pub(crate) views: Vec<NamedView>,
@@ -493,6 +556,7 @@ impl Document {
         doc.base_layers.clear();   // nothing is on disk yet: every layer is new at save
         doc.base_groups.clear();
         doc.base_materials.clear();
+        doc.base_linetypes.clear();
         Ok(doc)
     }
 
@@ -522,7 +586,17 @@ impl Document {
             document_text: export.document_text.clone(),
             cplanes: export.cplanes.clone(),
             views: export.views.clone(),
-            base: SettingsBase { document_text: export.document_text, cplanes: export.cplanes, views: export.views },
+            base: SettingsBase { document_text: export.document_text, cplanes: export.cplanes, views: export.views,
+                layer_materials: export.layer_materials.clone(), layer_linetypes: export.layer_linetypes.clone(),
+                dim_styles: export.dim_styles.clone(), current_dim_style: export.current_dim_style,
+                current_layer: export.current_layer },
+            linetypes: export.linetypes.clone(),
+            base_linetypes: export.linetypes.iter().map(|l| (l.id, l.clone())).collect(),
+            layer_linetypes: export.layer_linetypes.clone(),
+            dim_styles: export.dim_styles.clone(),
+            current_dim_style: export.current_dim_style,
+            hatch_patterns: export.hatch_patterns.clone(),
+            base_blocks: export.blocks.iter().map(|b| b.id).collect(),
             layer_materials: export.layer_materials.clone(),
             blocks: export.blocks.clone(),
             preview: None,
@@ -564,9 +638,19 @@ impl Document {
         if width == 0 || height == 0 {
             return Err(Error::new("a preview image needs a non-zero size"));
         }
+        if width > MAX_PREVIEW_SIDE || height > MAX_PREVIEW_SIDE {
+            return Err(Error::new(format!("refused: a preview image is at most {MAX_PREVIEW_SIDE} pixels a side")));
+        }
         let image = Rgba::new(width, height, pixels).map_err(Error::new)?;
         self.preview = Some(Preview { image, tile });
         Ok(())
+    }
+
+    /// The preview stored in the opened file (straight RGBA rows, top to bottom), None when
+    /// it has none or the document was never opened from a file.
+    pub fn opened_preview(&self) -> Result<Option<(u32, u32, Vec<u8>)>> {
+        let Some(path) = &self.path else { return Ok(None) };
+        Ok(preview::read_preview(path).map_err(Error::new)?.map(|i| (i.width, i.height, i.pixels)))
     }
 
     pub fn clear_preview(&mut self) {
@@ -626,6 +710,13 @@ impl Document {
             cplanes: self.cplanes.clone(),
             views: self.views.clone(),
             materials: self.materials.clone(),
+            layer_materials: self.layer_materials.clone(),
+            linetypes: self.linetypes.clone(),
+            layer_linetypes: self.layer_linetypes.clone(),
+            dim_styles: self.dim_styles.clone(),
+            current_dim_style: self.current_dim_style,
+            blocks: self.blocks.clone(),
+            current_layer: self.current_layer,
         }
     }
     pub(crate) fn set_tables(&mut self, t: &Tables) {
@@ -635,9 +726,35 @@ impl Document {
         self.cplanes = t.cplanes.clone();
         self.views = t.views.clone();
         self.materials = t.materials.clone();
+        self.layer_materials = t.layer_materials.clone();
+        self.linetypes = t.linetypes.clone();
+        self.layer_linetypes = t.layer_linetypes.clone();
+        self.dim_styles = t.dim_styles.clone();
+        self.current_dim_style = t.current_dim_style;
+        self.blocks = t.blocks.clone();
+        self.current_layer = t.current_layer;
     }
     pub fn layers(&self) -> &[Layer] {
         &self.layers
+    }
+    /// A layer's full path name, parents first, joined by "::" as Rhino names sublayers.
+    pub fn layer_full_path(&self, id: Id) -> Option<String> {
+        let mut names = Vec::new();
+        let mut at = id;
+        while at != Id::NIL {
+            let l = self.layer(at)?;
+            if names.len() > self.layers.len() {
+                return None;   // a cycle (never made by a transaction)
+            }
+            names.push(l.name.as_str());
+            at = l.parent;
+        }
+        names.reverse();
+        Some(names.join("::"))
+    }
+    /// The layer a full path names ("Parent::Child").
+    pub fn layer_by_path(&self, path: &str) -> Option<Id> {
+        self.layers.iter().map(|l| l.id).find(|id| self.layer_full_path(*id).as_deref() == Some(path))
     }
     pub fn layer(&self, id: Id) -> Option<&Layer> {
         self.layers.iter().find(|l| l.id == id)
@@ -744,6 +861,8 @@ impl Document {
                 groups: Vec::new(),
                 material_source: SOURCE_LAYER,
                 material: Id::NIL,
+                linetype_source: SOURCE_LAYER,
+                linetype: Id::NIL,
                 base: Payload::Archive(ffi::default_attributes()?.into()),
             },
             geometry: Geometry { class: info.class, user_strings: info.user_strings, payload: Payload::Archive(geometry), instance: info.instance },
@@ -775,6 +894,41 @@ impl Document {
     }
     pub fn materials(&self) -> &[Material] {
         &self.materials
+    }
+    /// A layer's render material (None for the default material).
+    pub fn layer_material(&self, layer: Id) -> Option<&Material> {
+        let id = self.layer_materials.get(&layer).copied().unwrap_or(Id::NIL);
+        self.materials.iter().find(|m| m.id == id && id != Id::NIL)
+    }
+    pub fn linetypes(&self) -> &[Linetype] {
+        &self.linetypes
+    }
+    /// A layer's linetype (None: continuous).
+    pub fn layer_linetype(&self, layer: Id) -> Option<&Linetype> {
+        let id = self.layer_linetypes.get(&layer).copied().unwrap_or(Id::NIL);
+        self.linetypes.iter().find(|l| l.id == id && id != Id::NIL)
+    }
+    /// The linetype an object draws with by its source (layer, object, parent); None:
+    /// continuous.
+    pub fn object_linetype(&self, id: Id, parent: Option<Id>) -> Result<Option<&Linetype>> {
+        let a = &self.objects.get(&id).ok_or_else(|| Error::new("no such object"))?.attributes;
+        let lt = match a.linetype_source {
+            SOURCE_OBJECT => a.linetype,
+            SOURCE_PARENT if parent.is_some() => return self.object_linetype(parent.unwrap(), None),
+            _ => self.layer_linetypes.get(&a.layer).copied().unwrap_or(Id::NIL),
+        };
+        Ok(self.linetypes.iter().find(|l| l.id == lt && lt != Id::NIL))
+    }
+    pub fn dim_styles(&self) -> &[DimStyle] {
+        &self.dim_styles
+    }
+    /// The current dimension style's id (may be openNURBS' built-in default, which is not
+    /// in `dim_styles`).
+    pub fn current_dim_style(&self) -> Id {
+        self.current_dim_style
+    }
+    pub fn hatch_patterns(&self) -> &[HatchPattern] {
+        &self.hatch_patterns
     }
     pub fn blocks(&self) -> &[BlockDefinition] {
         &self.blocks

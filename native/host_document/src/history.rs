@@ -3,7 +3,7 @@
 //! as they are made (so a command sees its own edits), commit pushes exactly one record
 //! (none when nothing changed) and clears Redo; cancel -- or dropping the transaction --
 //! reverts every change in reverse order and records nothing.
-use crate::{Color, Document, Error, Group, Id, Layer, Material, NamedCPlane, NamedView, Object, Result, Tables,
+use crate::{Color, DimStyle, Document, Error, Group, Id, Layer, Linetype, Material, NamedCPlane, NamedView, Object, Result, Tables,
     MODE_BLOCK_MEMBER};
 
 #[derive(Clone, Debug)]
@@ -169,6 +169,10 @@ impl<'a> Transaction<'a> {
         if m != Id::NIL && !self.doc.materials.iter().any(|x| x.id == m) {
             return Err(Error::new("the object names a material the document does not hold"));
         }
+        let lt = object.attributes.linetype;
+        if lt != Id::NIL && !self.doc.linetypes.iter().any(|x| x.id == lt) {
+            return Err(Error::new("the object names a linetype the document does not hold"));
+        }
         if let Some(i) = &object.geometry.instance {
             if self.doc.block(i.definition).is_none() {
                 return Err(Error::new("the instance names a block definition the document does not hold"));
@@ -236,10 +240,85 @@ impl<'a> Transaction<'a> {
         Ok(id)
     }
 
+    /// Add the layer a full path names ("Parent::Child"), creating every missing parent in
+    /// this same record. New layers take `settings`' colour, visibility and lock (OURS).
+    /// Refused when the whole path already exists or a name in it is empty.
+    pub fn add_layer_path(&mut self, path: &str, settings: &Layer) -> Result<Id> {
+        if self.doc.layer_by_path(path).is_some() {
+            return Err(Error::new(format!("refused: layer \"{path}\" already exists")));
+        }
+        let mut parent = Id::NIL;
+        let mut prefix = String::new();
+        for name in path.split("::") {
+            if name.is_empty() {
+                return Err(Error::new(format!("refused: layer path \"{path}\" has an empty name")));
+            }
+            if !prefix.is_empty() {
+                prefix.push_str("::");
+            }
+            prefix.push_str(name);
+            parent = match self.doc.layer_by_path(&prefix) {
+                Some(id) => id,
+                None => self.add_layer(Layer { id: Id::new_random(), name: name.to_owned(), parent, ..settings.clone() })?,
+            };
+        }
+        Ok(parent)
+    }
+
+    /// Make a layer of the document current (one Undo record; saved).
+    pub fn set_current_layer(&mut self, id: Id) -> Result<()> {
+        if self.doc.layer(id).is_none() {
+            return Err(Error::new("no such layer"));
+        }
+        self.change_tables(|t| {
+            t.current_layer = id;
+            Ok(())
+        })
+    }
+
+    /// Duplicate a layer: a sibling copy with its settings, layer material and linetype,
+    /// and copies of the objects on that layer only; its sublayers are never copied. The
+    /// copy takes the next free default name "Layer NN" (01, 02, ...; unused anywhere in
+    /// the document) and becomes the current layer. Returns the new layer's id.
+    pub fn duplicate_layer(&mut self, id: Id) -> Result<Id> {
+        let source = self.doc.layer(id).cloned().ok_or_else(|| Error::new("no such layer"))?;
+        let name = (1..).map(|n| format!("Layer {n:02}"))
+            .find(|n| !self.doc.layers.iter().any(|l| &l.name == n)).expect("a free name");
+        let copy = Layer { id: Id::new_random(), name, ..source };
+        let new = self.add_layer(copy)?;
+        self.change_tables(|t| {
+            if let Some(m) = t.layer_materials.get(&id).copied() {
+                t.layer_materials.insert(new, m);
+            }
+            if let Some(l) = t.layer_linetypes.get(&id).copied() {
+                t.layer_linetypes.insert(new, l);
+            }
+            Ok(())
+        })?;
+        for oid in self.doc.order.clone() {
+            let o = &self.doc.objects[&oid];
+            if o.attributes.layer == id && o.attributes.mode != MODE_BLOCK_MEMBER {
+                let mut o = self.doc.duplicate_object(oid)?;
+                o.attributes.layer = new;
+                self.add_object(o)?;
+            }
+        }
+        self.set_current_layer(new)?;
+        Ok(new)
+    }
+
     pub fn set_layer(&mut self, layer: Layer) -> Result<()> {
         let at = self.doc.layers.iter().position(|l| l.id == layer.id).ok_or_else(|| Error::new("no such layer"))?;
         if layer.parent == layer.id || (layer.parent != Id::NIL && self.doc.layer(layer.parent).is_none()) {
             return Err(Error::new("invalid parent layer"));
+        }
+        // a layer cannot move under its own descendant
+        let mut at_parent = layer.parent;
+        while at_parent != Id::NIL {
+            if at_parent == layer.id {
+                return Err(Error::new("refused: a layer cannot move under its own sublayer"));
+            }
+            at_parent = self.doc.layer(at_parent).map_or(Id::NIL, |l| l.parent);
         }
         let before = self.doc.layers[at].clone();
         if before == layer {
@@ -269,6 +348,41 @@ impl<'a> Transaction<'a> {
         }
         let before = self.doc.layers[at].clone();
         self.record(Change::Layer { before: Some((at, before)), after: None });
+        Ok(())
+    }
+
+    /// Move a layer under `parent` (Id::NIL: top level).
+    pub fn move_layer(&mut self, id: Id, parent: Id) -> Result<()> {
+        let layer = Layer { parent, ..self.doc.layer(id).ok_or_else(|| Error::new("no such layer"))?.clone() };
+        self.set_layer(layer)
+    }
+
+    /// Delete a layer and all its sublayers. OURS (our documented rule): `delete_layer`
+    /// refuses a parent with children; this deletes the whole tree in one record, refused
+    /// by name when any layer in it holds objects or is the current layer.
+    pub fn delete_layer_tree(&mut self, id: Id) -> Result<()> {
+        self.doc.layer(id).ok_or_else(|| Error::new("no such layer"))?;
+        let mut order = Vec::new();   // children before parents
+        fn walk(doc: &Document, id: Id, out: &mut Vec<Id>) {
+            for l in doc.layers.iter().filter(|l| l.parent == id) {
+                walk(doc, l.id, out);
+            }
+            out.push(id);
+        }
+        walk(self.doc, id, &mut order);
+        for l in &order {
+            let held = self.doc.objects.values().filter(|o| o.attributes.layer == *l).count();
+            let name = self.doc.layer_full_path(*l).unwrap_or_default();
+            if held > 0 {
+                return Err(Error::new(format!("refused: layer \"{name}\" still holds {held} object(s)")));
+            }
+            if self.doc.current_layer == *l {
+                return Err(Error::new(format!("refused: layer \"{name}\" is the current layer")));
+            }
+        }
+        for l in order {
+            self.delete_layer(l)?;
+        }
         Ok(())
     }
 
@@ -479,6 +593,285 @@ impl<'a> Transaction<'a> {
         })
     }
 
+    /// Assign a layer's render material (None: the default material).
+    pub fn set_layer_material(&mut self, layer: Id, material: Option<Id>) -> Result<()> {
+        if self.doc.layer(layer).is_none() {
+            return Err(Error::new("no such layer"));
+        }
+        let id = material.unwrap_or(Id::NIL);
+        if id != Id::NIL && !self.doc.materials.iter().any(|m| m.id == id) {
+            return Err(Error::new("no such material"));
+        }
+        self.change_tables(|t| {
+            t.layer_materials.insert(layer, id);
+            Ok(())
+        })
+    }
+
+    /// Delete a material. OURS (our rule, documented): while any object or layer names it,
+    /// the delete is refused unless `replacement` is given; then every object and layer
+    /// naming it is reassigned to the replacement in this same transaction (sources
+    /// unchanged), so nothing is left pointing at a missing material.
+    pub fn delete_material(&mut self, id: Id, replacement: Option<Id>) -> Result<()> {
+        let name = self.doc.materials.iter().find(|m| m.id == id).ok_or_else(|| Error::new("no such material"))?.name.clone();
+        if let Some(r) = replacement {
+            if r == id || !self.doc.materials.iter().any(|m| m.id == r) {
+                return Err(Error::new("refused: the replacement must be another material of the document"));
+            }
+        }
+        let users: Vec<Id> = self.doc.order.iter().copied().filter(|o| self.doc.objects[o].attributes.material == id).collect();
+        let layers: Vec<Id> = self.doc.layer_materials.iter().filter(|(_, m)| **m == id).map(|(l, _)| *l).collect();
+        let Some(to) = replacement else {
+            if users.is_empty() && layers.is_empty() {
+                return self.change_tables(|t| {
+                    t.materials.retain(|m| m.id != id);
+                    Ok(())
+                });
+            }
+            return Err(Error::new(format!(
+                "refused: material \"{name}\" is used by {} object(s) and {} layer(s); name a replacement",
+                users.len(), layers.len())));
+        };
+        for o in users {
+            let mut object = self.doc.objects[&o].clone();
+            object.attributes.material = to;
+            self.replace_object(object)?;
+        }
+        self.change_tables(|t| {
+            for l in layers {
+                t.layer_materials.insert(l, to);
+            }
+            t.materials.retain(|m| m.id != id);
+            Ok(())
+        })
+    }
+
+    /// A new linetype. OURS: the pattern alternates line and space segments, starting with
+    /// a line, every length positive (mm on printed output); names are unique.
+    pub fn add_linetype(&mut self, name: &str, segments: Vec<(f64, bool)>) -> Result<Id> {
+        unique_names(self.doc.linetypes.iter().map(|l| l.name.as_str()).chain([name]), "linetype")?;
+        if segments.is_empty() || segments.len() % 2 != 0
+            || segments.iter().enumerate().any(|(i, (len, line))| *line != (i % 2 == 0) || !(*len > 0.0 && len.is_finite()))
+        {
+            return Err(Error::new("refused: a linetype pattern alternates line and space segments of positive length"));
+        }
+        let id = Id::new_random();
+        self.change_tables(|t| {
+            t.linetypes.push(Linetype { id, name: name.to_owned(), segments });
+            Ok(())
+        })?;
+        Ok(id)
+    }
+
+    pub fn rename_linetype(&mut self, id: Id, name: &str) -> Result<()> {
+        unique_names(self.doc.linetypes.iter().filter(|l| l.id != id).map(|l| l.name.as_str()).chain([name]), "linetype")?;
+        self.change_tables(|t| {
+            t.linetypes.iter_mut().find(|l| l.id == id).ok_or_else(|| Error::new("no such linetype"))?.name = name.to_owned();
+            Ok(())
+        })
+    }
+
+    /// Assign a layer's linetype (None: continuous).
+    pub fn set_layer_linetype(&mut self, layer: Id, linetype: Option<Id>) -> Result<()> {
+        if self.doc.layer(layer).is_none() {
+            return Err(Error::new("no such layer"));
+        }
+        let id = linetype.unwrap_or(Id::NIL);
+        if id != Id::NIL && !self.doc.linetypes.iter().any(|l| l.id == id) {
+            return Err(Error::new("no such linetype"));
+        }
+        self.change_tables(|t| {
+            t.layer_linetypes.insert(layer, id);
+            Ok(())
+        })
+    }
+
+    /// Make a dimension style of the document current.
+    pub fn set_current_dim_style(&mut self, id: Id) -> Result<()> {
+        if !self.doc.dim_styles.iter().any(|d| d.id == id) {
+            return Err(Error::new("no such dimension style"));
+        }
+        self.change_tables(|t| {
+            t.current_dim_style = id;
+            Ok(())
+        })
+    }
+
+    /// Set a dimension style's text height and arrow size (both positive).
+    pub fn edit_dim_style(&mut self, id: Id, text_height: f64, arrow_size: f64) -> Result<()> {
+        if !(text_height > 0.0 && text_height.is_finite() && arrow_size > 0.0 && arrow_size.is_finite()) {
+            return Err(Error::new("refused: text height and arrow size must be positive"));
+        }
+        self.change_tables(|t| {
+            let d: &mut DimStyle = t.dim_styles.iter_mut().find(|d| d.id == id).ok_or_else(|| Error::new("no such dimension style"))?;
+            d.text_height = text_height;
+            d.arrow_size = arrow_size;
+            Ok(())
+        })
+    }
+
+    /// Rhino's Block: a new definition named `name` from `members`, moved so `base` is
+    /// its origin; the members become definition members and one instance placed at `base`
+    /// (on the current layer, else the first member's) takes their place. Returns the
+    /// definition's and the instance's ids.
+    pub fn create_block(&mut self, name: &str, base: [f64; 3], members: &[Id]) -> Result<(Id, Id)> {
+        unique_names(self.doc.blocks.iter().map(|b| b.name.as_str()).chain([name]), "block definition")?;
+        if members.is_empty() {
+            return Err(Error::new("refused: a block definition needs at least one object"));
+        }
+        let mut seen = std::collections::HashSet::new();
+        for m in members {
+            let o = self.doc.object(*m).ok_or_else(|| Error::new("no such object"))?;
+            if o.attributes.mode == MODE_BLOCK_MEMBER || !seen.insert(*m) {
+                return Err(Error::new("refused: an object is already a block definition member (or listed twice)"));
+            }
+        }
+        let to_origin = translation([-base[0], -base[1], -base[2]]);
+        for m in members {
+            let mut o = self.doc.transformed_object(*m, &to_origin)?;
+            o.attributes.mode = MODE_BLOCK_MEMBER;
+            o.attributes.visible = true;
+            self.replace_object(o)?;
+        }
+        let id = Id::new_random();
+        let block = crate::BlockDefinition { id, name: name.to_owned(), members: members.to_vec() };
+        self.change_tables(|t| {
+            t.blocks.push(block);
+            Ok(())
+        })?;
+        let layer = if self.doc.layer(self.doc.current_layer).is_some() {
+            self.doc.current_layer
+        } else {
+            self.doc.objects[&members[0]].attributes.layer
+        };
+        let instance = self.insert(id, &translation(base), layer)?;
+        Ok((id, instance))
+    }
+
+    /// Rhino's Insert: a new instance of a block definition placed by row-major `xform`.
+    pub fn insert(&mut self, definition: Id, xform: &[f64; 16], layer: Id) -> Result<Id> {
+        let object = self.doc.new_instance(definition, xform, layer)?;
+        self.add_object(object)
+    }
+
+    /// Import a STEP file: one object per top-level item, an exact OCCT master plus its
+    /// document form, on `layer`, numbers in the document's units. One Undo record.
+    pub fn import_step(&mut self, path: &std::path::Path, layer: Id) -> Result<Vec<Id>> {
+        let objects = self.doc.objects_from_step(path, layer)?;
+        objects.into_iter().map(|o| self.add_object(o)).collect()
+    }
+
+    /// Insert another .3dm/.narwhal: its objects as loose objects (`as_block` None) or as
+    /// a new block definition named `name` with one instance placed by row-major `xform`.
+    /// OURS (our documented rule): objects keep their layers by full path (missing layers
+    /// are created with the file's settings); groups are not carried; a material or
+    /// linetype this document does not hold falls back to "by layer"; files holding block
+    /// instances are refused by name (not implemented yet). Exact masters travel with
+    /// their objects (re-keyed). Returns the new objects, or the one instance.
+    pub fn insert_file(&mut self, path: &std::path::Path, as_block: Option<(&str, [f64; 16])>) -> Result<Vec<Id>> {
+        let other = crate::io::open_any(path)?;
+        if other.object_ids().is_empty() {
+            return Err(Error::new("refused: the file holds no objects to insert"));
+        }
+        if other.objects().any(|o| o.geometry.instance.is_some() || o.attributes.mode == MODE_BLOCK_MEMBER) {
+            return Err(Error::new("refused: inserting a file that holds blocks is not implemented yet"));
+        }
+        let mut made = Vec::new();
+        for id in other.object_ids().to_vec() {
+            let o = other.object(id).ok_or_else(|| Error::new("no such object"))?;
+            let path = other.layer_full_path(o.attributes.layer).ok_or_else(|| Error::new("the file's object names a missing layer"))?;
+            let layer = self.layer_for_path(&other, &path)?;
+            let mut copy = other.duplicate_object(id)?;
+            copy.attributes.layer = layer;
+            copy.attributes.groups.clear();
+            if copy.attributes.material != Id::NIL && !self.doc.materials.iter().any(|m| m.id == copy.attributes.material) {
+                copy.attributes.material = Id::NIL;
+                copy.attributes.material_source = crate::SOURCE_LAYER;
+            }
+            if copy.attributes.linetype != Id::NIL && !self.doc.linetypes.iter().any(|l| l.id == copy.attributes.linetype) {
+                copy.attributes.linetype = Id::NIL;
+                copy.attributes.linetype_source = crate::SOURCE_LAYER;
+            }
+            made.push(self.add_object(copy)?);
+        }
+        let Some((name, xform)) = as_block else { return Ok(made) };
+        let (_, instance) = self.create_block(name, [0.0; 3], &made)?;
+        let placed = self.doc.transformed_object(instance, &xform)?;
+        self.replace_object(placed)?;
+        Ok(vec![instance])
+    }
+
+    /// This document's layer at `path` ("A::B"), creating missing ones like the file's.
+    fn layer_for_path(&mut self, other: &Document, path: &str) -> Result<Id> {
+        let mut parent = Id::NIL;
+        let mut prefix = String::new();
+        for name in path.split("::") {
+            if !prefix.is_empty() {
+                prefix.push_str("::");
+            }
+            prefix.push_str(name);
+            parent = match self.doc.layer_by_path(&prefix) {
+                Some(id) => id,
+                None => {
+                    let source = other.layer_by_path(&prefix).and_then(|id| other.layer(id))
+                        .ok_or_else(|| Error::new("the file's layer path is missing"))?;
+                    let layer = Layer { id: Id::new_random(), parent, ..source.clone() };
+                    self.add_layer(layer)?
+                }
+            };
+        }
+        Ok(parent)
+    }
+
+    /// Purge: delete every unused block definition (with its members; nested definitions
+    /// freed by that too), layer (no objects, no sublayers, not current; one is kept),
+    /// material and linetype (named by no object or layer). One Undo record.
+    pub fn purge(&mut self) -> Result<crate::PurgeReport> {
+        let mut report = crate::PurgeReport::default();
+        loop {
+            let used: std::collections::HashSet<Id> =
+                self.doc.objects.values().filter_map(|o| o.geometry.instance.as_ref().map(|i| i.definition)).collect();
+            let Some(block) = self.doc.blocks.iter().find(|b| !used.contains(&b.id)).cloned() else { break };
+            for m in &block.members {
+                if self.doc.object(*m).is_some() {
+                    self.delete_object(*m)?;
+                }
+            }
+            self.change_tables(|t| {
+                t.blocks.retain(|b| b.id != block.id);
+                Ok(())
+            })?;
+            report.blocks.push(block.id);
+        }
+        loop {
+            let doc = &*self.doc;
+            let unused = doc.layers.iter().map(|l| l.id).find(|id| {
+                doc.layers.len() > 1
+                    && *id != doc.current_layer
+                    && !doc.layers.iter().any(|c| c.parent == *id)
+                    && !doc.objects.values().any(|o| o.attributes.layer == *id)
+            });
+            let Some(id) = unused else { break };
+            self.delete_layer(id)?;
+            report.layers.push(id);
+        }
+        let doc = &*self.doc;
+        let materials: Vec<Id> = doc.materials.iter().map(|m| m.id).filter(|id| {
+            !doc.objects.values().any(|o| o.attributes.material == *id) && !doc.layer_materials.values().any(|m| m == id)
+        }).collect();
+        let linetypes: Vec<Id> = doc.linetypes.iter().map(|l| l.id).filter(|id| {
+            !doc.objects.values().any(|o| o.attributes.linetype == *id) && !doc.layer_linetypes.values().any(|l| l == id)
+        }).collect();
+        self.change_tables(|t| {
+            t.materials.retain(|m| !materials.contains(&m.id));
+            t.linetypes.retain(|l| !linetypes.contains(&l.id));
+            Ok(())
+        })?;
+        report.materials = materials;
+        report.linetypes = linetypes;
+        Ok(report)
+    }
+
     /// Commit: one Undo record, or none when nothing changed. Returns whether one was made.
     pub fn commit(mut self) -> bool {
         self.finished = true;
@@ -536,4 +929,8 @@ fn unique_names<'a>(names: impl Iterator<Item = &'a str>, what: &str) -> Result<
         }
     }
     Ok(())
+}
+
+fn translation(t: [f64; 3]) -> [f64; 16] {
+    [1.0, 0.0, 0.0, t[0], 0.0, 1.0, 0.0, t[1], 0.0, 0.0, 1.0, t[2], 0.0, 0.0, 0.0, 1.0]
 }

@@ -24,6 +24,12 @@ mod sys {
             capacity: usize) -> i64;
         pub fn narwhal_geometry_core_faces_from_nurbs_v1(input: *const u8, length: usize, format: u32,
             output: *mut u8, capacity: usize) -> i64;
+        pub fn narwhal_geometry_core_step_export_v1(input: *const u8, length: usize, unit: *const std::ffi::c_char,
+            output: *mut u8, capacity: usize) -> i64;
+        pub fn narwhal_geometry_core_step_import_v1(path: *const std::ffi::c_char, unit: *const std::ffi::c_char,
+            output: *mut u8, capacity: usize) -> i64;
+        pub fn narwhal_geometry_core_step_compound_export_v1(inputs: *const *const u8, lengths: *const usize,
+            count: usize, unit: *const std::ffi::c_char, output: *mut u8, capacity: usize) -> i64;
         pub fn narwhal_geometry_core_volume_properties_v1(input: *const u8, length: usize, eps: f64,
             only_closed: u32, output: *mut f64) -> i32;
     }
@@ -208,4 +214,73 @@ pub fn summary(bytes: &[u8]) -> Result<Map<String, Value>> {
     m.insert("bounds".into(), Value::Array(bounds));
     m.insert("volume".into(), volume);
     Ok(m)
+}
+
+/// Two-pass call of a geometry_core function writing caller-owned bytes.
+#[cfg(has_geometry_core)]
+fn two_pass(what: &str, call: impl Fn(*mut u8, usize) -> i64) -> Result<Vec<u8>> {
+    let n = call(std::ptr::null_mut(), 0);
+    if n <= 0 {
+        return Err(Error::new(format!("{what}: geometry-core failure {n}")));
+    }
+    let mut out = vec![0u8; n as usize];
+    let k = call(out.as_mut_ptr(), out.len());
+    if k != n {
+        return Err(Error::new(format!("{what}: geometry-core failure {k}")));
+    }
+    Ok(out)
+}
+
+/// Exact masters as one STEP file (STEPControl_AsIs: analytic faces stay analytic), in
+/// `unit` (an OCCT STEP unit name). Several masters go out as one compound.
+#[cfg(has_geometry_core)]
+pub fn step_export(masters: &[&[u8]], unit: &str) -> Result<Vec<u8>> {
+    let unit_c = std::ffi::CString::new(unit).map_err(|_| Error::new("bad unit"))?;
+    if let [one] = masters {
+        return two_pass("STEP export", |o, c| unsafe {
+            sys::narwhal_geometry_core_step_export_v1(one.as_ptr(), one.len(), unit_c.as_ptr(), o, c)
+        });
+    }
+    let ptrs: Vec<*const u8> = masters.iter().map(|m| m.as_ptr()).collect();
+    let lens: Vec<usize> = masters.iter().map(|m| m.len()).collect();
+    two_pass("STEP export (compound)", |o, c| unsafe {
+        sys::narwhal_geometry_core_step_compound_export_v1(ptrs.as_ptr(), lens.as_ptr(), ptrs.len(), unit_c.as_ptr(), o, c)
+    })
+}
+#[cfg(not(has_geometry_core))]
+pub fn step_export(_: &[&[u8]], _: &str) -> Result<Vec<u8>> {
+    Err(Error::new(NOT_BUILT))
+}
+
+/// A STEP file's top-level pieces (solids, shells, faces, edges) as exact BinTools shapes,
+/// numbers in `unit`. geometry_core packs `[u32 LE header length][{"pieces": [[kind,
+/// length], ...]}][bytes...]`; a truncated record is refused.
+#[cfg(has_geometry_core)]
+pub fn step_import(path: &std::path::Path, unit: &str) -> Result<Vec<Vec<u8>>> {
+    use std::os::unix::ffi::OsStrExt;
+    let path_c = std::ffi::CString::new(path.as_os_str().as_bytes()).map_err(|_| Error::new("bad path"))?;
+    let unit_c = std::ffi::CString::new(unit).map_err(|_| Error::new("bad unit"))?;
+    let bytes = two_pass("STEP import", |o, c| unsafe {
+        sys::narwhal_geometry_core_step_import_v1(path_c.as_ptr(), unit_c.as_ptr(), o, c)
+    })?;
+    unpack_import(&bytes).ok_or_else(|| Error::new("STEP import: malformed piece list"))
+}
+
+/// Split geometry_core's packed import into its pieces.
+#[cfg(has_geometry_core)]
+pub(crate) fn unpack_import(bytes: &[u8]) -> Option<Vec<Vec<u8>>> {
+    let h = u32::from_le_bytes(bytes.get(..4)?.try_into().ok()?) as usize;
+    let header: serde_json::Value = serde_json::from_slice(bytes.get(4..4usize.checked_add(h)?)?).ok()?;
+    let mut at = 4 + h;
+    let mut out = Vec::new();
+    for piece in header.get("pieces")?.as_array()? {
+        let n = usize::try_from(piece.get(1)?.as_u64()?).ok()?;
+        out.push(bytes.get(at..at.checked_add(n)?)?.to_vec());
+        at += n;
+    }
+    (at == bytes.len()).then_some(out)
+}
+#[cfg(not(has_geometry_core))]
+pub fn step_import(_: &std::path::Path, _: &str) -> Result<Vec<Vec<u8>>> {
+    Err(Error::new(NOT_BUILT))
 }

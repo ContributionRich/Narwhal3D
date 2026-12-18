@@ -227,6 +227,17 @@ void put_attributes(Out& o, const ON_3dmObjectAttributes& a, const ONX_Model& m)
     for (int i = 0; i < groups.Count(); ++i) o.id(component_id(m, ON_ModelComponent::Type::Group, groups[i]));
     o.u8(static_cast<uint8_t>(a.MaterialSource()));
     o.id(component_id(m, ON_ModelComponent::Type::RenderMaterial, a.m_material_index));
+    // linetype source and linetype (by id; nil: continuous)
+    o.u8(static_cast<uint8_t>(a.LinetypeSource()));
+    o.id(component_id(m, ON_ModelComponent::Type::LinePattern, a.m_linetype_index));
+}
+
+// A component's index by id (-1 for nil); a missing component is refused with `what`.
+int index_of(const ONX_Model& model, ON_ModelComponent::Type type, const ON_UUID& id, const char* what) {
+    if (id == ON_nil_uuid) return -1;
+    const ON_ModelComponent* c = model.ComponentFromId(type, id).ModelComponent();
+    if (!c) throw std::runtime_error(what);
+    return c->Index();
 }
 
 void take_attributes(In& in, ON_3dmObjectAttributes& a, const ONX_Model& model) {
@@ -267,6 +278,9 @@ void take_attributes(In& in, ON_3dmObjectAttributes& a, const ONX_Model& model) 
         if (!m) throw std::runtime_error("an object names a material the document does not hold");
         a.m_material_index = m->Index();
     }
+    a.SetLinetypeSource(ON::ObjectLinetypeSource(in.u8()));
+    a.m_linetype_index = index_of(model, ON_ModelComponent::Type::LinePattern, in.id(),
+                                  "an object names a linetype the document does not hold");
 }
 
 void put_layer(Out& o, const ON_Layer& l) {
@@ -369,6 +383,46 @@ Bytes export_model(const ONX_Model& m) {
     for (int i = 0; i < m.m_settings.m_named_cplanes.Count(); ++i) put_cplane(o, m.m_settings.m_named_cplanes[i]);
     o.u32(static_cast<uint32_t>(m.m_settings.m_named_views.Count()));
     for (int i = 0; i < m.m_settings.m_named_views.Count(); ++i) put_view(o, m.m_settings.m_named_views[i]);
+    // linetypes: id, name, segments [length, 1 line / 2 space]
+    Out lts; uint32_t nlt = 0;
+    ONX_ModelComponentIterator lti(m, ON_ModelComponent::Type::LinePattern);
+    for (const ON_ModelComponent* c = lti.FirstComponent(); c; c = lti.NextComponent())
+        if (const ON_Linetype* lt = ON_Linetype::Cast(c)) {
+            lts.id(lt->Id()); lts.str(lt->Name());
+            lts.u32(static_cast<uint32_t>(lt->SegmentCount()));
+            for (int i = 0; i < lt->SegmentCount(); ++i) {
+                const ON_LinetypeSegment seg = lt->Segment(i);
+                lts.f64(seg.m_length); lts.u8(static_cast<uint8_t>(seg.m_seg_type));
+            }
+            ++nlt;
+        }
+    o.u32(nlt); o.bytes(lts.b.data(), lts.b.size());
+    // each layer's linetype (nil: continuous)
+    Out llts; uint32_t nllt = 0;
+    ONX_ModelComponentIterator llti(m, ON_ModelComponent::Type::Layer);
+    for (const ON_ModelComponent* c = llti.FirstComponent(); c; c = llti.NextComponent())
+        if (const ON_Layer* l = ON_Layer::Cast(c)) {
+            llts.id(l->Id()); llts.id(component_id(m, ON_ModelComponent::Type::LinePattern, l->LinetypeIndex())); ++nllt;
+        }
+    o.u32(nllt); o.bytes(llts.b.data(), llts.b.size());
+    // dimension styles: id, name, text height, arrow size; then the current style's id
+    Out dss; uint32_t nds = 0;
+    ONX_ModelComponentIterator dsi(m, ON_ModelComponent::Type::DimStyle);
+    for (const ON_ModelComponent* c = dsi.FirstComponent(); c; c = dsi.NextComponent())
+        if (const ON_DimStyle* ds = ON_DimStyle::Cast(c)) {
+            dss.id(ds->Id()); dss.str(ds->Name()); dss.f64(ds->TextHeight()); dss.f64(ds->ArrowSize()); ++nds;
+        }
+    o.u32(nds); o.bytes(dss.b.data(), dss.b.size());
+    o.id(m.m_settings.CurrentDimensionStyleId());
+    // hatch patterns: id, name, fill type (0 solid, 1 lines), line count
+    Out hps; uint32_t nhp = 0;
+    ONX_ModelComponentIterator hpi(m, ON_ModelComponent::Type::HatchPattern);
+    for (const ON_ModelComponent* c = hpi.FirstComponent(); c; c = hpi.NextComponent())
+        if (const ON_HatchPattern* hp = ON_HatchPattern::Cast(c)) {
+            hps.id(hp->Id()); hps.str(hp->Name()); hps.u8(static_cast<uint8_t>(hp->FillType()));
+            hps.u32(static_cast<uint32_t>(hp->HatchLineCount())); ++nhp;
+        }
+    o.u32(nhp); o.bytes(hps.b.data(), hps.b.size());
     return o.b;
 }
 
@@ -889,8 +943,10 @@ int nhd_save(void* model, const uint8_t* plan, size_t n, const char* path, char*
                 throw std::runtime_error("openNURBS refused to delete a group");
         // render materials: [id, flag 0 keep / 1 edit / 2 new, name, diffuse colour]
         const uint32_t nmat = in.u32();
+        UuidSet planned_materials;
         for (uint32_t i = 0; i < nmat; ++i) {
             const ON_UUID id = in.id();
+            planned_materials.insert(id);
             const uint8_t flag = in.u8();
             if (flag == 0) {
                 if (fresh.ComponentFromId(ON_ModelComponent::Type::RenderMaterial, id).IsEmpty())
@@ -910,6 +966,137 @@ int nhd_save(void* model, const uint8_t* plan, size_t n, const char* path, char*
             ON_Material mat;
             mat.SetId(id); mat.SetName(name); mat.SetDiffuse(color);
             if (fresh.AddModelComponent(mat, false).IsEmpty()) throw std::runtime_error("openNURBS refused a new material");
+        }
+        // materials absent from the plan were deleted (the host reassigns or refuses users)
+        std::vector<ON_UUID> deleted_materials;
+        ONX_ModelComponentIterator mti(fresh, ON_ModelComponent::Type::RenderMaterial);
+        for (const ON_ModelComponent* c = mti.FirstComponent(); c; c = mti.NextComponent())
+            if (!planned_materials.count(c->Id())) deleted_materials.push_back(c->Id());
+        for (const ON_UUID& id : deleted_materials)
+            if (fresh.RemoveModelComponent(ON_ModelComponent::Type::RenderMaterial, id).IsEmpty())
+                throw std::runtime_error("openNURBS refused to delete a material");
+        // layer materials: flag 0 keep / 1 [layer id, material id (nil: default)]
+        if (in.u8() != 0) {
+            const uint32_t nlm = in.u32();
+            for (uint32_t i = 0; i < nlm; ++i) {
+                ON_ModelComponentReference ref = fresh.LayerFromId(in.id());
+                const ON_UUID mid = in.id();
+                ON_Layer* l = const_cast<ON_Layer*>(ON_Layer::Cast(ref.ModelComponent()));
+                if (!l) throw std::runtime_error("a layer material names a layer the document does not hold");
+                int index = -1;
+                if (mid != ON_nil_uuid) {
+                    const ON_ModelComponent* m = fresh.ComponentFromId(ON_ModelComponent::Type::RenderMaterial, mid).ModelComponent();
+                    if (!m) throw std::runtime_error("a layer names a material the document does not hold");
+                    index = m->Index();
+                }
+                l->SetRenderMaterialIndex(index);
+            }
+        }
+        // linetypes: [id, flag 0 keep / 1 rename / 2 new, name, (new) segments]
+        const uint32_t nlt = in.u32();
+        UuidSet planned_linetypes;
+        for (uint32_t i = 0; i < nlt; ++i) {
+            const ON_UUID id = in.id();
+            planned_linetypes.insert(id);
+            const uint8_t flag = in.u8();
+            if (flag == 0) {
+                if (fresh.ComponentFromId(ON_ModelComponent::Type::LinePattern, id).IsEmpty())
+                    throw std::runtime_error("a kept linetype is not in the opened file");
+                continue;
+            }
+            const ON_wString name = in.str();
+            if (flag == 1) {
+                ON_ModelComponentReference ref = fresh.ComponentFromId(ON_ModelComponent::Type::LinePattern, id);
+                ON_Linetype* lt = const_cast<ON_Linetype*>(ON_Linetype::Cast(ref.ModelComponent()));
+                if (!lt) throw std::runtime_error("a renamed linetype is not in the opened file");
+                lt->SetName(name);
+                continue;
+            }
+            ON_Linetype lt;
+            lt.SetId(id); lt.SetName(name);
+            const uint32_t nseg = in.u32();
+            for (uint32_t k = 0; k < nseg; ++k) {
+                const double length = in.f64();
+                const uint8_t type = in.u8();
+                lt.AppendSegment(ON_LinetypeSegment(length, type == 1 ? ON_LinetypeSegment::eSegType::stLine
+                                                                      : ON_LinetypeSegment::eSegType::stSpace));
+            }
+            if (!lt.IsValid()) throw std::runtime_error("a new linetype is not valid");
+            if (fresh.AddModelComponent(lt, false).IsEmpty()) throw std::runtime_error("openNURBS refused a new linetype");
+        }
+        {   // linetypes absent from the plan were purged (the host checks nothing uses them)
+            std::vector<ON_UUID> gone;
+            ONX_ModelComponentIterator it(fresh, ON_ModelComponent::Type::LinePattern);
+            for (const ON_ModelComponent* c = it.FirstComponent(); c; c = it.NextComponent())
+                if (!planned_linetypes.count(c->Id())) gone.push_back(c->Id());
+            for (const ON_UUID& id : gone)
+                if (fresh.RemoveModelComponent(ON_ModelComponent::Type::LinePattern, id).IsEmpty())
+                    throw std::runtime_error("openNURBS refused to delete a linetype");
+        }
+        // layer linetypes: flag 0 keep / 1 [layer id, linetype id (nil: continuous)]
+        if (in.u8() != 0) {
+            const uint32_t n2 = in.u32();
+            for (uint32_t i = 0; i < n2; ++i) {
+                ON_ModelComponentReference ref = fresh.LayerFromId(in.id());
+                const int index = index_of(fresh, ON_ModelComponent::Type::LinePattern, in.id(),
+                                           "a layer names a linetype the document does not hold");
+                ON_Layer* l = const_cast<ON_Layer*>(ON_Layer::Cast(ref.ModelComponent()));
+                if (!l) throw std::runtime_error("a layer linetype names a layer the document does not hold");
+                l->SetLinetypeIndex(index);
+            }
+        }
+        // dimension styles: [id, flag 0 keep / 1 edit, text height, arrow size]; current id
+        const uint32_t nds = in.u32();
+        for (uint32_t i = 0; i < nds; ++i) {
+            const ON_UUID id = in.id();
+            if (in.u8() == 0) continue;
+            const double text_height = in.f64(), arrow_size = in.f64();
+            ON_ModelComponentReference ref = fresh.ComponentFromId(ON_ModelComponent::Type::DimStyle, id);
+            ON_DimStyle* ds = const_cast<ON_DimStyle*>(ON_DimStyle::Cast(ref.ModelComponent()));
+            if (!ds) throw std::runtime_error("an edited dimension style is not in the opened file");
+            ds->SetTextHeight(text_height);
+            ds->SetArrowSize(arrow_size);
+        }
+        if (in.u8() != 0) {
+            const ON_UUID current = in.id();
+            const ON_ModelComponent* c = fresh.ComponentFromId(ON_ModelComponent::Type::DimStyle, current).ModelComponent();
+            if (!c) throw std::runtime_error("the current dimension style is not in the document");
+            fresh.m_settings.SetCurrentDimensionStyleId(current);
+        }
+        if (in.u8() == 1) {  // current layer
+            const ON_UUID current = in.id();
+            if (fresh.ComponentFromId(ON_ModelComponent::Type::Layer, current).IsEmpty())
+                throw std::runtime_error("the current layer is not in the document");
+            fresh.m_settings.SetCurrentLayerId(current);
+        }
+        // block definitions: [id, flag 0 keep / 2 new, name, member ids]; absent: purged
+        const uint32_t nb = in.u32();
+        UuidSet planned_blocks;
+        for (uint32_t i = 0; i < nb; ++i) {
+            const ON_UUID id = in.id();
+            planned_blocks.insert(id);
+            if (in.u8() == 0) {
+                if (fresh.ComponentFromId(ON_ModelComponent::Type::InstanceDefinition, id).IsEmpty())
+                    throw std::runtime_error("a kept block definition is not in the opened file");
+                continue;
+            }
+            ON_InstanceDefinition d;
+            d.SetId(id);
+            d.SetName(in.str());
+            ON_SimpleArray<ON_UUID> members;
+            const uint32_t nm = in.u32();
+            for (uint32_t k = 0; k < nm; ++k) members.Append(in.id());
+            d.SetInstanceGeometryIdList(members);
+            if (fresh.AddModelComponent(d, false).IsEmpty()) throw std::runtime_error("openNURBS refused a new block definition");
+        }
+        {
+            std::vector<ON_UUID> gone;
+            ONX_ModelComponentIterator it(fresh, ON_ModelComponent::Type::InstanceDefinition);
+            for (const ON_ModelComponent* c = it.FirstComponent(); c; c = it.NextComponent())
+                if (!planned_blocks.count(c->Id())) gone.push_back(c->Id());
+            for (const ON_UUID& id : gone)
+                if (fresh.RemoveModelComponent(ON_ModelComponent::Type::InstanceDefinition, id).IsEmpty())
+                    throw std::runtime_error("openNURBS refused to delete a block definition");
         }
         struct Add { ON_UUID id; std::unique_ptr<ON_Geometry> geom; std::unique_ptr<ON_3dmObjectAttributes> attrs; bool kept = false; };
         std::vector<Add> adds;
@@ -1212,6 +1399,24 @@ extern "C" int nhd_write_structures_fixture(const char* path, char** error) {
         add(leader, 8, [](ON_3dmObjectAttributes&) {});
         ON_TextDot* dot = new ON_TextDot(); dot->SetCenterPoint(ON_3dPoint(5, 5, 5)); dot->SetPrimaryText(L"Dot");
         add(dot, 9, [](ON_3dmObjectAttributes&) {});
+        ON_Linetype dashed; ON_UUID ltid = ON_nil_uuid; ltid.Data4[6] = 0xAB; ltid.Data4[7] = 1;
+        dashed.SetId(ltid); dashed.SetName(L"Dashed");
+        dashed.AppendSegment(ON_LinetypeSegment(2.0, ON_LinetypeSegment::eSegType::stLine));
+        dashed.AppendSegment(ON_LinetypeSegment(1.0, ON_LinetypeSegment::eSegType::stSpace));
+        const int dashed_index = ON_Linetype::Cast(model.AddModelComponent(dashed, false).ModelComponent())->Index();
+        ON_ModelComponentReference cref = model.LayerFromIndex(base);
+        const_cast<ON_Layer*>(ON_Layer::Cast(cref.ModelComponent()))->SetLinetypeIndex(dashed_index);
+        ON_DimStyle mech(ON_DimStyle::Default); ON_UUID dsid = ON_nil_uuid; dsid.Data4[6] = 0xAC; dsid.Data4[7] = 1;
+        mech.SetId(dsid); mech.SetName(L"Mech"); mech.SetTextHeight(3.5); mech.SetArrowSize(2.5);
+        model.AddModelComponent(mech, false);
+        ON_DimStyle arch(ON_DimStyle::Default); ON_UUID asid = dsid; asid.Data4[7] = 2;
+        arch.SetId(asid); arch.SetName(L"Arch"); arch.SetTextHeight(2.0); arch.SetArrowSize(1.5);
+        model.AddModelComponent(arch, false);
+        model.m_settings.SetCurrentDimensionStyleId(dsid);
+        ON_HatchPattern grid; ON_UUID hpid = ON_nil_uuid; hpid.Data4[6] = 0xAD; hpid.Data4[7] = 1;
+        grid.SetId(hpid); grid.SetName(L"Grid"); grid.SetFillType(ON_HatchPattern::HatchFillType::Lines);
+        grid.AddHatchLine(ON_HatchLine(0.0)); grid.AddHatchLine(ON_HatchLine(ON_PI / 2));
+        model.AddModelComponent(grid, false);
         model.SetDocumentUserString(L"Owner", L"Shop");
         model.SetDocumentUserString(L"Job", L"42");
         ON_3dmConstructionPlane cp;
