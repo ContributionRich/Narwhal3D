@@ -196,7 +196,18 @@ NhPumpResult nh_timers_pump(NhSessionHandle session, uint64_t now_ms);
 /* Host services table handed to an in-process native library at attach (R2). The
  * library keeps the pointer for the process lifetime; every entry is main-thread only and
  * returns NH_* statuses. Functions act on the host's default session. */
-#define NH_HOST_API_VERSION 1u
+#define NH_HOST_API_VERSION 2u
+/* R4 paint-time region source: the host asks for a region-local draw list (Draw-list ABI,
+ * width/height equal to the region's) while it composes that region. `*bytes` stays owned
+ * by the library until its next call. NH_OK with `*len == 0` paints nothing. */
+typedef struct {
+    uint32_t version, size;
+    uint32_t area, area_index, region;
+    uint32_t width, height;
+    uint32_t reserved;
+} NhRegionPaintRequest;
+typedef int32_t (*NhRegionPaintCallback)(uintptr_t userdata, const NhRegionPaintRequest *request,
+                                         const uint8_t **bytes, size_t *len);
 typedef struct {
     uint32_t version, size;
     int32_t (*input_register)(NhInputCallback callback, uintptr_t userdata, NhCallbackHandle *out);
@@ -210,6 +221,8 @@ typedef struct {
     int32_t (*timer_cancel)(NhTimerHandle timer);
     /* Repaint the attached window on the next main-loop pass (coalesced). */
     int32_t (*redraw_request)(void);
+    /* Version 2 (R4): install (or with NULL remove) the paint-time region source. */
+    int32_t (*region_painter_set)(NhRegionPaintCallback callback, uintptr_t userdata);
 } NhHostApi;
 typedef int32_t (*NhHostAttach)(const NhHostApi *api);
 /* Native startup profile (#218 A6): applied by the runtime before any Python runs. */

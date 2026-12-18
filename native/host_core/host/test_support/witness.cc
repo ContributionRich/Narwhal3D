@@ -389,6 +389,13 @@ unsigned blender::WM_narwhal_hooks_attach(const void *api) noexcept
   attached_api = static_cast<const NhHostApi *>(api);
   return 1;
 }
+static NhRegionPaintCallback fake_region_painter = nullptr;
+extern "C" int32_t WM_narwhal_hooks_region_painter_set(NhRegionPaintCallback callback,
+                                                       uintptr_t) noexcept
+{
+  fake_region_painter = callback;
+  return NH_OK;
+}
 static NhInputEvent hooked_event{};
 extern "C" uint32_t hooks_input(uintptr_t userdata, NhInputEvent event) noexcept
 {
@@ -413,6 +420,7 @@ static void hooks_case(bContext &c)
   assert(attach_calls == 1 && attached_api != nullptr);
   const NhHostApi &api = *attached_api;
   assert(api.version == NH_HOST_API_VERSION && api.size == sizeof(NhHostApi));
+  assert(api.region_painter_set == WM_narwhal_hooks_region_painter_set);
   // Clipboard: round trip, capacity report, refusals.
   const uint8_t text[] = "copy \xE2\x82\xAC";
   assert(api.clipboard_set(NH_CLIPBOARD_SYSTEM, text, sizeof(text) - 1) == NH_OK);

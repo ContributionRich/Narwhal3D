@@ -18,8 +18,10 @@ _Static_assert(sizeof(NhInputEvent) == 92 && offsetof(NhInputEvent, window) == 8
                "input event ABI");
 _Static_assert(sizeof(NhTimerHandle) == 8 && sizeof(NhTimerResult) == 12 &&
                offsetof(NhTimerResult, handle) == 4, "timer ABI");
-_Static_assert(sizeof(NhHostApi) == 8 + 9 * sizeof(void *) &&
+_Static_assert(sizeof(NhHostApi) == 8 + 10 * sizeof(void *) &&
                offsetof(NhHostApi, input_register) == 8, "host api table ABI");
+_Static_assert(sizeof(NhRegionPaintRequest) == 32 && offsetof(NhRegionPaintRequest, area) == 8 &&
+               offsetof(NhRegionPaintRequest, height) == 24, "region paint request ABI");
 _Static_assert(sizeof(NhInputResult) == 12, "input result ABI");
 _Static_assert(sizeof(NhStartupProfile) == 32 && offsetof(NhStartupProfile, length_unit) == 16 &&
                offsetof(NhStartupProfile, marker_name) == 24, "startup profile ABI");

@@ -10,11 +10,13 @@
 
 #include "BKE_screen.hh"
 #include "BLI_listbase.h"
+#include "BLI_threads.h"
 #include "DNA_screen_types.h"
 #include "DNA_space_types.h"
 #include "ED_screen.hh"
 #include "MEM_guardedalloc.h"
 #include "WM_api.hh"
+#include "WM_narwhal_painter.hh"
 
 #include <cstdio>
 #include <cstdlib>
@@ -25,6 +27,10 @@
 #else
 #  include <dlfcn.h>
 #endif
+
+/* R4: exported to wm_narwhal_host_core.cc's services table. */
+extern "C" int32_t WM_narwhal_hooks_region_painter_set(NhRegionPaintCallback callback,
+                                                       uintptr_t userdata) noexcept;
 
 namespace blender {
 
@@ -180,4 +186,55 @@ unsigned WM_narwhal_hooks_attach(const void *api) noexcept
   return attached;
 }
 
+/* R4 (OURS): the paint-time region source. The painter asks while it composes a region;
+ * the request carries only normalized kinds and the region's pixel size. */
+static NhRegionPaintCallback narwhal_region_painter = nullptr;
+static uintptr_t narwhal_region_painter_data = 0;
+
+static int narwhal_region_source(void * /*data*/,
+                                 const wmWindow *win,
+                                 const ARegion *region,
+                                 const uint8_t **r_bytes,
+                                 size_t *r_len)
+{
+  *r_bytes = nullptr;
+  *r_len = 0;
+  const NhRegionPaintCallback callback = narwhal_region_painter;
+  const bScreen *screen = callback ? WM_window_get_active_screen(win) : nullptr;
+  if (screen == nullptr || region->winx <= 0 || region->winy <= 0) {
+    return WM_NARWHAL_PAINTER_BAD_ARG;
+  }
+  int index = 0;
+  for (const ScrArea &area : screen->areabase) {
+    ++index;
+    if (BLI_findindex(&area.regionbase, region) < 0) {
+      continue;
+    }
+    NhRegionPaintRequest request{};
+    request.version = NH_HOST_API_VERSION;
+    request.size = sizeof(NhRegionPaintRequest);
+    request.area = narwhal_area_kind(area.spacetype);
+    request.area_index = uint32_t(index);
+    request.region = narwhal_region_kind(region->regiontype);
+    request.width = uint32_t(region->winx);
+    request.height = uint32_t(region->winy);
+    const int32_t status = callback(narwhal_region_painter_data, &request, r_bytes, r_len);
+    return status == NH_OK ? WM_NARWHAL_PAINTER_OK : WM_NARWHAL_PAINTER_BAD_ARG;
+  }
+  return WM_NARWHAL_PAINTER_BAD_ARG; /* Global areas (top bar/status bar) are not sourced. */
+}
+
 }  // namespace blender
+
+extern "C" int32_t WM_narwhal_hooks_region_painter_set(NhRegionPaintCallback callback,
+                                                       uintptr_t userdata) noexcept
+{
+  using namespace blender;
+  if (!BLI_thread_is_main()) {
+    return NH_FAILED;
+  }
+  narwhal_region_painter = callback;
+  narwhal_region_painter_data = userdata;
+  WM_narwhal_painter_set_region_source(callback ? narwhal_region_source : nullptr, nullptr);
+  return NH_OK;
+}

@@ -17,7 +17,7 @@ pub const STALE: i32 = 4;
 pub const CLOSED: i32 = 7;
 /// No host attached (the library was loaded by something other than the runtime).
 pub const DETACHED: i32 = -1;
-pub const HOST_API_VERSION: u32 = 1;
+pub const HOST_API_VERSION: u32 = 2;
 pub const CLIPBOARD_SYSTEM: u32 = 0;
 pub const CLIPBOARD_PRIMARY: u32 = 1;
 pub const CLIPBOARD_LIMIT: u32 = 16 * 1024 * 1024;
@@ -75,6 +75,23 @@ pub struct InputEvent {
     pub reserved: u32,
 }
 
+/// R4: what the host asks a paint-time region source for (`NhRegionPaintRequest`).
+#[repr(C)]
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct RegionPaintRequest {
+    pub version: u32,
+    pub size: u32,
+    pub area: u32,
+    pub area_index: u32,
+    pub region: u32,
+    pub width: u32,
+    pub height: u32,
+    pub reserved: u32,
+}
+
+pub type RegionPaintCallback =
+    unsafe extern "C" fn(usize, *const RegionPaintRequest, *mut *const u8, *mut usize) -> i32;
+
 pub type InputCallback = unsafe extern "C" fn(usize, InputEvent) -> u32;
 pub type TimerCallback = unsafe extern "C" fn(usize, Handle, u64) -> u32;
 
@@ -91,6 +108,7 @@ pub struct HostApi {
     pub timer_schedule: Option<unsafe extern "C" fn(u32, TimerCallback, usize, *mut Handle) -> i32>,
     pub timer_cancel: Option<unsafe extern "C" fn(Handle) -> i32>,
     pub redraw_request: Option<unsafe extern "C" fn() -> i32>,
+    pub region_painter_set: Option<unsafe extern "C" fn(Option<RegionPaintCallback>, usize) -> i32>,
 }
 
 static API: AtomicPtr<HostApi> = AtomicPtr::new(std::ptr::null_mut());
@@ -99,6 +117,66 @@ static RECEIVER: Mutex<Option<Handle>> = Mutex::new(None);
 /// A Rust consumer of host input. Returns true when it handled (consumed) the event.
 pub type Consumer = fn(&InputEvent) -> bool;
 static CONSUMERS: Mutex<Vec<Consumer>> = Mutex::new(Vec::new());
+
+/// A Rust producer of one region's pixels, built at paint time from Rust state: an
+/// encoded draw list authored for exactly `width` x `height`, or None to paint nothing.
+pub type RegionPainter = fn(&RegionPaintRequest) -> Option<Vec<u8>>;
+static PAINTERS: Mutex<Vec<(u32, u32, RegionPainter)>> = Mutex::new(Vec::new());
+/// The list handed to the host last; it must outlive the host's paint of it.
+static PAINTED: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+
+/// Registers `painter` for every region of kind `region` in areas of kind `area`
+/// (`AREA_*`/`REGION_*`); one painter per pair, the latest registration wins.
+pub fn set_region_painter(area: u32, region: u32, painter: RegionPainter) {
+    let mut list = PAINTERS.lock().unwrap_or_else(|p| p.into_inner());
+    list.retain(|(a, r, _)| (*a, *r) != (area, region));
+    list.push((area, region, painter));
+}
+
+/// The draw list for `request`, or an empty list (paint nothing).
+pub fn paint_region(request: &RegionPaintRequest) -> Vec<u8> {
+    let painter = PAINTERS
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .iter()
+        .find(|(a, r, _)| (*a, *r) == (request.area, request.region))
+        .map(|(_, _, p)| *p);
+    painter.and_then(|p| p(request)).unwrap_or_default()
+}
+
+unsafe extern "C" fn route_paint(
+    _: usize,
+    request: *const RegionPaintRequest,
+    bytes: *mut *const u8,
+    len: *mut usize,
+) -> i32 {
+    if bytes.is_null() || len.is_null() {
+        return MALFORMED;
+    }
+    unsafe {
+        *bytes = std::ptr::null();
+        *len = 0;
+    }
+    let Some(request) = (unsafe { request.as_ref() }) else {
+        return MALFORMED;
+    };
+    if request.size as usize != std::mem::size_of::<RegionPaintRequest>() {
+        return MALFORMED;
+    }
+    // Never unwind into the host; a panicking painter paints nothing.
+    let Ok(list) = std::panic::catch_unwind(|| paint_region(request)) else {
+        return OK;
+    };
+    let mut painted = PAINTED.lock().unwrap_or_else(|p| p.into_inner());
+    *painted = list;
+    if !painted.is_empty() {
+        unsafe {
+            *bytes = painted.as_ptr();
+            *len = painted.len();
+        }
+    }
+    OK
+}
 
 fn api() -> Option<&'static HostApi> {
     // The host table has process lifetime once attached.
@@ -253,6 +331,11 @@ pub unsafe extern "C" fn narwhal_ui_core_host_attach(api: *const HostApi) -> i32
     if status == OK {
         *RECEIVER.lock().unwrap_or_else(|p| p.into_inner()) = Some(handle);
     }
+    if status == OK {
+        if let Some(set) = table.region_painter_set {
+            unsafe { set(Some(route_paint), 0) };
+        }
+    }
     if probe::enabled() {
         probe::start(status);
     }
@@ -318,8 +401,24 @@ mod probe {
         }
         true
     }
+    /// A solid magenta 24 px square at region-local (10, 10) of every 3D view, built at
+    /// paint time: the actual-runtime test reads it back from the screen.
+    fn paint(request: &RegionPaintRequest) -> Option<Vec<u8>> {
+        let mut list = crate::draw_list::DrawList::new(request.width, request.height, 0).ok()?;
+        list.rect([10.0, 10.0, 34.0, 34.0], [1.0, 0.0, 1.0, 1.0])
+            .ok()?;
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| {
+            emit(serde_json::json!({"event": "paint", "area": request.area,
+                "region": request.region, "w": request.width, "h": request.height}))
+        });
+        list.finish().ok()
+    }
     pub(super) fn start(status: i32) {
         add_consumer(consume);
+        if std::env::var("NARWHAL_UI_CORE_HOOKS_PROBE_PAINT").as_deref() != Ok("0") {
+            set_region_painter(AREA_VIEW3D, REGION_MAIN, paint);
+        }
         let timer = timer_schedule(25, tick, 0).err().unwrap_or(OK);
         emit(serde_json::json!({"event": "attach", "status": status, "timer": timer}));
     }
@@ -338,10 +437,13 @@ mod tests {
         assert_eq!(std::mem::offset_of!(InputEvent, reserved), 88);
         assert_eq!(
             std::mem::size_of::<HostApi>(),
-            8 + 9 * std::mem::size_of::<usize>()
+            8 + 10 * std::mem::size_of::<usize>()
         );
         assert_eq!(std::mem::offset_of!(HostApi, input_register), 8);
         assert_eq!(std::mem::size_of::<Handle>(), 8);
+        assert_eq!(std::mem::size_of::<RegionPaintRequest>(), 32);
+        assert_eq!(std::mem::offset_of!(RegionPaintRequest, area), 8);
+        assert_eq!(std::mem::offset_of!(RegionPaintRequest, height), 24);
     }
 
     static CLIP: StdMutex<Vec<u8>> = StdMutex::new(Vec::new());
@@ -395,7 +497,21 @@ mod tests {
         timer_schedule: Some(sched),
         timer_cancel: Some(one),
         redraw_request: Some(redraw),
+        region_painter_set: Some(painter_set),
     };
+    static SOURCE: StdMutex<Option<RegionPaintCallback>> = StdMutex::new(None);
+    unsafe extern "C" fn painter_set(cb: Option<RegionPaintCallback>, _: usize) -> i32 {
+        *SOURCE.lock().unwrap() = cb;
+        OK
+    }
+    fn info_painter(r: &RegionPaintRequest) -> Option<Vec<u8>> {
+        let mut list = crate::draw_list::DrawList::new(r.width, r.height, 0).ok()?;
+        list.rect([0.0, 0.0, 4.0, 4.0], [1.0, 1.0, 1.0, 1.0]).ok()?;
+        list.finish().ok()
+    }
+    fn panicking_painter(_: &RegionPaintRequest) -> Option<Vec<u8>> {
+        panic!("painter bug")
+    }
     unsafe extern "C" fn redraw() -> i32 {
         OK
     }
@@ -407,7 +523,7 @@ mod tests {
 
     #[test]
     fn attach_validates_registers_and_routes() {
-        let bad = HostApi { version: 2, ..FAKE };
+        let bad = HostApi { version: 1, ..FAKE };
         assert_eq!(
             unsafe { narwhal_ui_core_host_attach(&bad) },
             VERSION_MISMATCH
@@ -451,6 +567,34 @@ mod tests {
         e.code = 7;
         assert_eq!(unsafe { cb(data, e) }, HANDLED);
         assert_eq!(SEEN.lock().unwrap().as_slice(), &[(5, 6), (5, 6)]);
+        // R4: attach installed the paint-time source; it builds a valid list for a
+        // registered (area, region) and paints nothing for any other or on a panic.
+        let source = SOURCE.lock().unwrap().expect("source installed at attach");
+        set_region_painter(AREA_INFO, REGION_MAIN, info_painter);
+        let mut req = RegionPaintRequest {
+            version: HOST_API_VERSION,
+            size: std::mem::size_of::<RegionPaintRequest>() as u32,
+            area: AREA_INFO,
+            area_index: 3,
+            region: REGION_MAIN,
+            width: 640,
+            height: 90,
+            reserved: 0,
+        };
+        let (mut bytes, mut len) = (std::ptr::null(), 0usize);
+        assert_eq!(unsafe { source(0, &req, &mut bytes, &mut len) }, OK);
+        let list = unsafe { std::slice::from_raw_parts(bytes, len) };
+        let summary = crate::draw_list::validate(list).expect("valid list");
+        assert_eq!((summary.width, summary.height), (640, 90));
+        req.region = REGION_NONE;
+        assert_eq!(unsafe { source(0, &req, &mut bytes, &mut len) }, OK);
+        assert_eq!((bytes, len), (std::ptr::null(), 0));
+        req.region = REGION_MAIN;
+        set_region_painter(AREA_INFO, REGION_MAIN, panicking_painter);
+        assert_eq!(unsafe { source(0, &req, &mut bytes, &mut len) }, OK);
+        assert_eq!(len, 0);
+        req.size = 8;
+        assert_eq!(unsafe { source(0, &req, &mut bytes, &mut len) }, MALFORMED);
     }
     unsafe extern "C" fn dummy_timer(_: usize, _: Handle, _: u64) -> u32 {
         TIMER_STOP

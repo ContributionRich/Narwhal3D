@@ -76,6 +76,19 @@ int WM_narwhal_painter_paint_inline(uintptr_t window_key,
                                     uintptr_t region_key,
                                     const uint8_t *bytes,
                                     size_t len);
+/* R4 (OURS): a paint-time list source. For every region the window composes, after its
+ * published region lists, the painter asks `source` for a region-local list built NOW
+ * (`*r_bytes`/`*r_len` stay owned by the source until its next call). The list is
+ * validated and must match the region's size, else nothing paints. One source per
+ * process; nullptr unregisters. Main thread only. */
+using WMNarwhalRegionSource = int (*)(void *data,
+                                      const wmWindow *win,
+                                      const ARegion *region,
+                                      const uint8_t **r_bytes,
+                                      size_t *r_len);
+void WM_narwhal_painter_set_region_source(WMNarwhalRegionSource source, void *data);
+/* How many source lists were painted (qualification counter). */
+uint64_t WM_narwhal_painter_source_painted();
 /* Native pixel size of a live window, or false. Main thread only. */
 bool WM_narwhal_painter_window_size(uintptr_t window_key, int r_size[2]);
 void WM_narwhal_painter_stats(WMNarwhalPainterStats *r_stats);

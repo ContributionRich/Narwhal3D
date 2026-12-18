@@ -51,8 +51,29 @@ def read_back():
     win, index, region = target()
     win.event_simulate('F19', 'PRESS', x=region.x + 5, y=region.y + 5)
     win.event_simulate('F19', 'RELEASE', x=region.x + 5, y=region.y + 5)
-    bpy.app.timers.register(finish, first_interval=1.0)
+    bpy.app.timers.register(pixel, first_interval=1.0)
+_handle = []
+def read_pixels():
+    # R4: the region source paints a magenta square at region-local (10..34) of the 3D
+    # view right after the host composes it; a window overlay runs later in the same
+    # frame and reads the window framebuffer back (host test glue only).
+    import gpu
+    if _handle[1:]:
+        return
+    _handle.append(True)
+    win, index, region = target()
+    fb = gpu.state.active_framebuffer_get()
+    def at(x, y):
+        v = fb.read_color(x, y, 1, 1, 4, 0, 'FLOAT')
+        return ' '.join('%.2f' % c for c in list(v.to_list()[0][0])[:3])
+    out(step='pixel', inside=at(region.x + 20, region.y + 20), outside=at(region.x + 60, region.y + 60))
+    bpy.app.timers.register(finish, first_interval=0.2)
+def pixel():
+    _handle.append(bpy.types.Window.draw_handler_add(read_pixels, (), 'POST_PIXEL'))
+    for area in target()[0].screen.areas:
+        area.tag_redraw()
 def finish():
+    bpy.types.Window.draw_handler_remove(_handle[0])
     out(step='quit')
     bpy.ops.wm.quit_blender()
 bpy.app.timers.register(press, first_interval=2.0)
@@ -143,6 +164,20 @@ fn validate(log: &str) -> Result<(), String> {
     if fired != ["1", "2", "3", "4", "5"] {
         return Err(format!("timer did not repeat 1..=5 then stop: {fired:?}"));
     }
+    // R4: the paint-time source was asked for the 3D view's main region and its list was
+    // composed into the window: magenta inside the square, the host's own pixels outside.
+    let paint = find(&probe, "event", "paint");
+    if paint.len() != 1 || paint[0].get("area") != Some("1") || paint[0].get("region") != Some("1") {
+        return Err(format!("region source never asked for the 3D view: {paint:?}"));
+    }
+    let pixel = find(&driver, "step", "pixel");
+    let magenta = "1.00 0.00 1.00";
+    if pixel.len() != 1
+        || pixel[0].get("inside") != Some(magenta)
+        || pixel[0].get("outside") == Some(magenta)
+    {
+        return Err(format!("source list not composed into the window: {pixel:?}"));
+    }
     if find(&driver, "step", "quit").len() != 1 {
         return Err("driver did not reach quit".into());
     }
@@ -223,6 +258,7 @@ fn good_trace() -> String {
         "NARWHAL_HOST_CORE_ATTACH {\"schema\":1,\"variable\":\"NARWHAL_UI_CORE_LIBRARY\",\"loaded\":true,\"status\":0}",
         "NARWHAL_UI_HOOKS {\"event\":\"attach\",\"status\":0,\"timer\":0}",
         "NARWHAL_UI_HOOKS {\"event\":\"timer\",\"fired\":1}",
+        "NARWHAL_UI_HOOKS {\"area\":1,\"event\":\"paint\",\"h\":700,\"region\":1,\"w\":900}",
         "NARWHAL_UI_HOOKS_TEST {\"step\": \"press\", \"x\": 100, \"y\": 80, \"area_index\": 4, \"rw\": 900, \"rh\": 700}",
         "NARWHAL_UI_HOOKS {\"area\":1,\"area_index\":4,\"code\":1,\"event\":\"input\",\"kind\":2,\"region\":1,\"rh\":700,\"rw\":900,\"rx\":37,\"ry\":23,\"value\":1,\"x\":100,\"y\":80}",
         "NARWHAL_UI_HOOKS {\"area\":1,\"area_index\":4,\"code\":1,\"event\":\"input\",\"kind\":2,\"region\":1,\"rh\":700,\"rw\":900,\"rx\":37,\"ry\":23,\"value\":2,\"x\":100,\"y\":80}",
@@ -233,6 +269,7 @@ fn good_trace() -> String {
         "NARWHAL_UI_HOOKS {\"event\":\"timer\",\"fired\":3}",
         "NARWHAL_UI_HOOKS {\"event\":\"timer\",\"fired\":4}",
         "NARWHAL_UI_HOOKS {\"event\":\"timer\",\"fired\":5}",
+        "NARWHAL_UI_HOOKS_TEST {\"step\": \"pixel\", \"inside\": \"1.00 0.00 1.00\", \"outside\": \"0.24 0.24 0.24\"}",
         "NARWHAL_UI_HOOKS_TEST {\"step\": \"quit\"}",
     ]
     .join("\n")
@@ -242,7 +279,7 @@ fn good_trace() -> String {
 fn trace_admission_accepts_good_and_rejects_each_missing_hook() {
     let good = good_trace();
     validate(&good).unwrap();
-    let faults: [(&str, &str); 9] = [
+    let faults: [(&str, &str); 11] = [
         ("\"loaded\":true", "\"loaded\":false"),
         ("\"rx\":37,\"ry\":23,\"value\":1", "\"rx\":0,\"ry\":0,\"value\":1"),
         ("\"region\":1,\"rh\":700,\"rw\":900,\"rx\":37,\"ry\":23,\"value\":1", "\"region\":0,\"rh\":700,\"rw\":900,\"rx\":37,\"ry\":23,\"value\":1"),
@@ -252,6 +289,8 @@ fn trace_admission_accepts_good_and_rejects_each_missing_hook() {
         ("\"set\":0", "\"set\":-1"),
         ("\"timer\":0}", "\"timer\":-1}"),
         ("{\"step\": \"quit\"}", "{\"step\": \"other\"}"),
+        ("\"inside\": \"1.00 0.00 1.00\"", "\"inside\": \"0.24 0.24 0.24\""),
+        ("\"event\":\"paint\"", "\"event\":\"unpainted\""),
     ];
     for (from, to) in faults {
         assert!(good.contains(from), "fault anchor missing: {from}");

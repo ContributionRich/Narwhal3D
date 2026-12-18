@@ -36,6 +36,7 @@ static_assert(sizeof(NhInputEvent) == 92 && offsetof(NhInputEvent, window) == 8 
               offsetof(NhInputEvent, kind) == 16 && offsetof(NhInputEvent, x) == 40 &&
               offsetof(NhInputEvent, text) == 52 && offsetof(NhInputEvent, area) == 60 &&
               offsetof(NhInputEvent, region_x) == 72 && offsetof(NhInputEvent, reserved) == 88);
+static_assert(sizeof(NhRegionPaintRequest) == 32 && offsetof(NhRegionPaintRequest, height) == 24);
 static_assert(sizeof(NhTimerHandle) == 8 && sizeof(NhTimerResult) == 12);
 static_assert(sizeof(NhInputResult) == 12);
 
@@ -1076,6 +1077,9 @@ extern "C" NARWHAL_HOST_CORE_EXPORT int32_t narwhal_host_core_redraw_request() n
   pilot.native_redraw = true;
   return NH_OK;
 }
+// R4 (wm_narwhal_hooks.cc): installs the paint-time region source in the native painter.
+extern "C" int32_t WM_narwhal_hooks_region_painter_set(NhRegionPaintCallback callback,
+                                                       uintptr_t userdata) noexcept;
 namespace blender {
 namespace {
 // R2 (OURS): the services table handed to attached in-process libraries. Process
@@ -1092,6 +1096,7 @@ const NhHostApi narwhal_host_api = {
     narwhal_host_core_timer_schedule,
     narwhal_host_core_timer_cancel,
     narwhal_host_core_redraw_request,
+    WM_narwhal_hooks_region_painter_set,
 };
 const NhHostApi *host_api() noexcept
 {
