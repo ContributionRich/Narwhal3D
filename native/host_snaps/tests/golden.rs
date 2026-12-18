@@ -765,3 +765,156 @@ fn malformed_input_is_refused_by_name() {
     };
     assert_eq!(s.query(&q2), Err(QueryError::InvalidRadius));
 }
+
+// -- round 2: ellipse axis Quads, control points, self Int, one-shot, SmartTrack ----
+
+/// An ellipse with semi-axes 3 (along u) and 1 (along v), rotated by `ang`.
+fn ellipse(ang: f64) -> Geometry {
+    let (c, s) = (ang.cos(), ang.sin());
+    let u = [c, s, 0.];
+    let v = [-s, c, 0.];
+    let w = std::f64::consts::FRAC_1_SQRT_2;
+    let dirs = [
+        (1., 0., 1.),
+        (1., 1., w),
+        (0., 1., 1.),
+        (-1., 1., w),
+        (-1., 0., 1.),
+        (-1., -1., w),
+        (0., -1., 1.),
+        (1., -1., w),
+        (1., 0., 1.),
+    ];
+    let mut cvs = vec![];
+    for (a, b, wt) in dirs {
+        let p = [3. * a * u[0] + b * v[0], 3. * a * u[1] + b * v[1], 0.];
+        cvs.extend_from_slice(&[p[0] * wt, p[1] * wt, 0., wt]);
+    }
+    let h = FRAC_PI_2;
+    Geometry::Curve(
+        Curve::new(
+            3,
+            vec![0., 0., h, h, 2. * h, 2. * h, 3. * h, 3. * h, 4. * h, 4. * h],
+            cvs,
+            true,
+        )
+        .unwrap(),
+    )
+}
+
+#[test]
+fn oblique_ellipse_adds_axis_end_quads() {
+    let a: f64 = 0.5;
+    let s = snapper(vec![ellipse(a)]);
+    let major = [3. * a.cos(), 3. * a.sin(), 0.];
+    let minor = [-a.sin(), a.cos(), 0.];
+    is(ask(&s, major, &[Mode::Quad], 2., None), Mode::Quad, major);
+    is(ask(&s, minor, &[Mode::Quad], 2., None), Mode::Quad, minor);
+    // a circle offers only the four CPlane extremes, nothing on its 45-degree points
+    let h = std::f64::consts::FRAC_1_SQRT_2;
+    let c = snapper(vec![circle([0., 0., 0.], 2.)]);
+    assert!(ask(&c, [2. * h, 2. * h, 0.], &[Mode::Quad], 2., None).is_none());
+}
+
+#[test]
+fn displayed_control_points_are_point_snaps() {
+    let mut s = Snapper::new();
+    let mut t = Target::new(1, 0, cubic(), false).unwrap();
+    assert!(Target::new(1, 0, cubic(), false)
+        .unwrap()
+        .set_control_points(vec![[f64::NAN, 0., 0.]])
+        .is_err());
+    let s0 = {
+        let mut s0 = Snapper::new();
+        s0.push(t.clone());
+        s0
+    };
+    assert!(
+        ask(&s0, [1., 2., 0.], &[Mode::Point], 2., None).is_none(),
+        "hidden CVs offer nothing"
+    );
+    t.set_control_points(vec![[1., 2., 0.], [2., -1., 0.]])
+        .unwrap();
+    s.push(t);
+    is(
+        ask(&s, [1., 2.1, 0.], &[Mode::Point], 2., None),
+        Mode::Point,
+        [1., 2., 0.],
+    );
+}
+
+#[test]
+fn int_finds_a_curve_crossing_itself() {
+    // a degree-1 bow tie: (0,0)->(4,4)->(4,0)->(0,4) crosses itself at (2,2)
+    let s = snapper(vec![poly(&[
+        [0., 0., 0.],
+        [4., 4., 0.],
+        [4., 0., 0.],
+        [0., 4., 0.],
+    ])]);
+    let snap = ask(&s, [2.1, 2., 0.], &[Mode::Int], 3., None).unwrap();
+    assert_eq!((snap.mode, snap.other), (Mode::Int, Some(0)));
+    assert!(close(snap.point, [2., 2., 0.], 1e-9), "{:?}", snap.point);
+    // a closed circle's seam is not a self-intersection
+    let c = snapper(vec![circle([0., 0., 0.], 2.)]);
+    assert!(ask(&c, [2., 0., 0.], &[Mode::Int], 5., None).is_none());
+}
+
+#[test]
+fn one_shot_applies_to_the_next_pick_only() {
+    let mut st = Settings::default();
+    assert_eq!(st.one_shot("mid"), Some(Mode::Mid));
+    assert_eq!(
+        st.active(false, false),
+        Modes::of(&[Mode::Mid]),
+        "only the one-shot applies"
+    );
+    st.disabled = true;
+    assert_eq!(st.active(false, false), Modes::of(&[Mode::Mid]));
+    st.picked();
+    assert_eq!(
+        st.active(false, false),
+        Modes::NONE,
+        "spent; Disable is back in charge"
+    );
+    assert_eq!(st.one_shot("bogus"), None);
+    st.one_shot("Tan");
+    assert_eq!(
+        st.active(false, true),
+        Modes::NONE,
+        "Tan never on a first point"
+    );
+}
+
+#[test]
+fn smarttrack_capture_limit_and_tracking() {
+    let mut t = SmartTrack::new(2);
+    assert!(
+        !t.hover_capture([9., 9., 0.], Mode::Near),
+        "Near does not auto-capture"
+    );
+    assert!(t.hover_capture([0., 0., 0.], Mode::End));
+    assert!(t.capture([5., 3., 0.]));
+    assert!(t.capture([7., 7., 0.]));
+    assert_eq!(
+        t.points(),
+        &[[5., 3., 0.], [7., 7., 0.]],
+        "oldest dropped at the limit"
+    );
+    let v = top();
+    // near the crossing of (5,3)'s X line and (7,7)'s Y line... i.e. (5,7) or (7,3)
+    let s = t
+        .track(&v, &CPlane::WORLD_XY, px(&v, [5.1, 6.9, 0.]), 5.)
+        .unwrap();
+    assert!(matches!(s.kind, TrackKind::Crossing { .. }));
+    assert!(close(s.point, [5., 7., 0.], 1e-12), "{:?}", s.point);
+    // along (5,3)'s X line, far from any crossing
+    let l = t
+        .track(&v, &CPlane::WORLD_XY, px(&v, [20., 3.2, 0.]), 5.)
+        .unwrap();
+    assert_eq!(l.kind, TrackKind::Line { from: 0 });
+    assert!(close(l.point, [20., 3., 0.], 1e-9), "{:?}", l.point);
+    t.clear();
+    assert!(t.points().is_empty());
+    assert_eq!(SmartTrack::unsupported().len(), 5);
+}

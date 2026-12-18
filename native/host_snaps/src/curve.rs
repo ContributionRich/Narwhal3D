@@ -399,14 +399,14 @@ impl Curve {
     /// and "the average coordinates of the corners of a closed planar polyline".
     /// MEASURED from `bridge._curve_center` (TryGetCircle/Arc/Ellipse, then the closed
     /// polyline corner average). Recognition tolerance 1e-9 x size is OURS.
-    pub(crate) fn center(&self) -> Option<P3> {
+    pub(crate) fn center(&self) -> Option<(P3, bool)> {
         if self.order == 2 {
             let v = self.ends();
             if !self.is_closed() || v.len() < 3 {
                 return None;
             }
             let s = v.iter().fold([0.; 3], |s, (p, _)| add(s, *p));
-            return Some(scale(s, 1. / v.len() as f64));
+            return Some((scale(s, 1. / v.len() as f64), false));
         }
         let (o, n, size) = self.plane()?;
         let e = self.eval();
@@ -443,7 +443,10 @@ impl Curve {
                 .iter()
                 .all(|p| ((p[0] - cx).hypot(p[1] - cy) - r).abs() <= tol)
             {
-                return Some(add(o, scale(add(scale(ux, cx), scale(uy, cy)), size)));
+                return Some((
+                    add(o, scale(add(scale(ux, cx), scale(uy, cy)), size)),
+                    false,
+                ));
             }
         }
         // ellipse: the conic through the samples (smallest eigenvector of the scatter)
@@ -484,7 +487,7 @@ impl Curve {
         let det = 4. * ca * cc - cb * cb;
         let cx = (cb * ce - 2. * cc * cd) / det;
         let cy = (cb * cd - 2. * ca * ce) / det;
-        Some(add(o, scale(add(scale(ux, cx), scale(uy, cy)), size)))
+        Some((add(o, scale(add(scale(ux, cx), scale(uy, cy)), size)), true))
     }
 
     /// `Quad`: "the maximum x or y point relative to the current construction plane".
@@ -711,6 +714,89 @@ impl Curve {
     }
 }
 
+impl Curve {
+    /// Int on ONE curve (Rhino: intersections of curves include a curve crossing
+    /// itself). Seeds: local minima of |C(s) - C(t)| over a sample grid away from the
+    /// diagonal; refined by Gauss-Newton on the exact curve; kept when the residual is
+    /// <= 1e-10 x size and the two parameters are distinct (a closed seam is not a hit).
+    pub(crate) fn self_intersections(&self) -> Vec<(P3, f64, f64)> {
+        if self.order == 2 && self.cv_count() < 4 {
+            return Vec::new();
+        }
+        let e = self.eval();
+        let [a, b] = self.domain();
+        let [lo, hi] = self.cv_box();
+        let size = dist(lo, hi).max(f64::MIN_POSITIVE);
+        let ts = self.samples(8 * self.order);
+        let n = ts.len();
+        if n > 2048 {
+            return Vec::new(); // OURS budget: too many spans to analyse per document change
+        }
+        let ps: Vec<P3> = ts.iter().map(|&t| e.point(t)).collect();
+        let d = |i: usize, j: usize| dist(ps[i], ps[j]);
+        let closed = self.is_closed();
+        let mut out: Vec<(P3, f64, f64)> = Vec::new();
+        for i in 0..n {
+            for j in i + 2..n {
+                let v = d(i, j);
+                let nb = [
+                    (0i64, 1i64),
+                    (0, -1),
+                    (1, 0),
+                    (-1, 0),
+                    (1, 1),
+                    (-1, -1),
+                    (1, -1),
+                    (-1, 1),
+                ];
+                let local = nb.iter().all(|(di, dj)| {
+                    let (ii, jj) = (i as i64 + di, j as i64 + dj);
+                    if ii < 0 || jj < 0 || ii >= n as i64 || jj >= n as i64 || jj - ii < 2 {
+                        return true;
+                    }
+                    v <= d(ii as usize, jj as usize)
+                });
+                let reach = d(i, i + 1).max(d(j - 1, j)) * 2.0;
+                if !local || v > reach {
+                    continue;
+                }
+                let (mut s, mut t) = (ts[i], ts[j]);
+                for _ in 0..60 {
+                    let [cs, ds] = e.point_and_tangent(s);
+                    let [ct, dt] = e.point_and_tangent(t);
+                    let f = sub(cs, ct);
+                    // least squares on [ds, -dt] [du dv]^T = -f
+                    let (a11, a12, a22) = (dot(ds, ds), -dot(ds, dt), dot(dt, dt));
+                    let (b1, b2) = (-dot(ds, f), dot(dt, f));
+                    let det = a11 * a22 - a12 * a12;
+                    if det.abs() <= 1e-300 {
+                        break;
+                    }
+                    let du = (b1 * a22 - a12 * b2) / det;
+                    let dv = (a11 * b2 - a12 * b1) / det;
+                    s = (s + du).clamp(a, b);
+                    t = (t + dv).clamp(a, b);
+                    if du.abs() + dv.abs() <= 1e-15 * (b - a) {
+                        break;
+                    }
+                }
+                let (cs, ct) = (e.point(s), e.point(t));
+                let seam = closed
+                    && ((s - a).abs() <= 1e-9 * (b - a) || (b - s).abs() <= 1e-9 * (b - a))
+                    && ((t - a).abs() <= 1e-9 * (b - a) || (b - t).abs() <= 1e-9 * (b - a));
+                if dist(cs, ct) <= 1e-10 * size
+                    && (s - t).abs() > 1e-6 * (b - a)
+                    && !seam
+                    && !out.iter().any(|h| dist(h.0, cs) < 1e-9)
+                {
+                    out.push((cs, s.min(t), s.max(t)));
+                }
+            }
+        }
+        out
+    }
+}
+
 /// Roots of `f` on [a, b): sign changes between `n` samples, refined by bisection,
 /// kept only when |f| at the root is <= `tol` (a jump at a kink is not a root).
 pub(crate) fn roots(f: impl Fn(f64) -> f64, a: f64, b: f64, n: usize, tol: f64) -> Vec<f64> {
@@ -728,13 +814,14 @@ pub(crate) fn roots(f: impl Fn(f64) -> f64, a: f64, b: f64, n: usize, tol: f64) 
     let mut out = Vec::new();
     for i in 0..n {
         let (mut lo, mut hi, mut flo) = (ts[i], ts[i + 1], vs[i]);
-        if vs[i] == 0. {
-            if i == 0 || vs[i - 1] != 0. {
+        // a root ON a sample (often a span break, e.g. a conic's axis end at a knot)
+        if vs[i].abs() <= 1e-12 {
+            if i == 0 || vs[i - 1].abs() > 1e-12 {
                 out.push(ts[i]);
             }
             continue;
         }
-        if !(vs[i] * vs[i + 1] < 0.) {
+        if !(vs[i] * vs[i + 1] < 0.) || vs[i + 1].abs() <= 1e-12 {
             continue;
         }
         for _ in 0..200 {

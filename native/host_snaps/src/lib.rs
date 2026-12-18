@@ -17,7 +17,9 @@
 mod curve;
 
 use curve::{add, dot, scale, sub};
+mod smarttrack;
 pub use curve::{Curve, CurveRefusal, MAX_CVS, P3};
+pub use smarttrack::{SmartTrack, TrackKind, TrackSnap, TrackUnsupported};
 
 /// The snaps that can persist, in the help's order -- which is also the app's tie
 /// order at equal distance (`osnap.PERSISTENT`, `osnap._choose`).
@@ -125,6 +127,9 @@ pub struct Settings {
     pub radius_px: f64,
     /// MEASURED default off (Options > Modeling Aids ships a setting that turns it on).
     pub snap_to_locked: bool,
+    /// A one-shot snap (typed `End`, or Shift-click on the Osnap panel): it alone
+    /// applies to the NEXT pick, then [`Settings::picked`] clears it.
+    pub one_shot: Option<Mode>,
 }
 
 impl Default for Settings {
@@ -135,6 +140,7 @@ impl Default for Settings {
             project: false,
             radius_px: DEFAULT_RADIUS_PX,
             snap_to_locked: false,
+            one_shot: None,
         }
     }
 }
@@ -153,6 +159,16 @@ impl Settings {
         self.set(m, on);
         on
     }
+    /// Arm a one-shot snap by name (case-insensitive); None for an unknown name.
+    pub fn one_shot(&mut self, name: &str) -> Option<Mode> {
+        let m = Mode::parse(name)?;
+        self.one_shot = Some(m);
+        Some(m)
+    }
+    /// A point was picked: a one-shot snap is spent.
+    pub fn picked(&mut self) {
+        self.one_shot = None;
+    }
     /// Right-click on a snap: "The object snap is enabled and all the recently
     /// enabled object snaps are disabled."
     pub fn only(&mut self, m: Mode) {
@@ -162,6 +178,15 @@ impl Settings {
     /// is on, checked object snaps are enabled temporarily. When Disable is off, checked
     /// object snaps are disabled temporarily"). `first_point` drops Perp and Tan.
     pub fn active(&self, suspend: bool, first_point: bool) -> Modes {
+        if let Some(m) = self.one_shot {
+            // OURS: an explicitly typed one-shot applies even with Disable on or Alt
+            // held; Perp/Tan still cannot apply to a first point (help).
+            return if first_point && m.needs_previous_point() {
+                Modes::NONE
+            } else {
+                Modes::of(&[m])
+            };
+        }
         if self.disabled != suspend {
             return Modes::NONE;
         }
@@ -199,6 +224,10 @@ pub struct Target {
     mids: Vec<(P3, Option<f64>)>,
     center: Option<P3>,
     knots: Vec<(P3, f64)>,
+    /// Ellipse (not circle) axis ends: extra Quads when oblique.
+    axis_ends: Vec<(P3, f64)>,
+    self_ints: Vec<(P3, f64, f64)>,
+    control_points: Vec<P3>,
     bbox: [P3; 2],
 }
 
@@ -210,13 +239,20 @@ impl Target {
         locked: bool,
     ) -> Result<Target, CurveRefusal> {
         let (mut ends, mut mids, mut center, mut knots) = (vec![], vec![], None, vec![]);
+        let (mut axis_ends, mut self_ints) = (vec![], vec![]);
         let pts: Vec<P3> = match &geometry {
             Geometry::Point(p) => vec![*p],
             Geometry::Points(v) | Geometry::MeshVertices(v) => v.clone(),
             Geometry::Curve(c) => {
                 ends = c.ends();
                 mids = c.mids();
-                center = c.center();
+                let cen = c.center();
+                center = cen.map(|x| x.0);
+                if let Some((p, true)) = cen {
+                    // the ends of the ellipse axes: feet of the normals from the centre
+                    axis_ends = c.perps(p);
+                }
+                self_ints = c.self_intersections();
                 knots = c.interior_knots();
                 let mut v = c.cv_box().to_vec();
                 v.extend(center);
@@ -246,8 +282,27 @@ impl Target {
             mids,
             center,
             knots,
+            axis_ends,
+            self_ints,
+            control_points: Vec::new(),
             bbox: [lo, hi],
         })
+    }
+    /// Displayed control/edit points (points on, or the object's grips shown): the help's
+    /// Point snap includes "control point, edit point". The host passes exactly the
+    /// points it displays; an empty list turns them off.
+    pub fn set_control_points(&mut self, points: Vec<P3>) -> Result<(), CurveRefusal> {
+        if points.iter().flatten().any(|v| !v.is_finite()) {
+            return Err(CurveRefusal::NonFinite);
+        }
+        for p in &points {
+            for (k, v) in p.iter().enumerate() {
+                self.bbox[0][k] = self.bbox[0][k].min(*v);
+                self.bbox[1][k] = self.bbox[1][k].max(*v);
+            }
+        }
+        self.control_points = points;
+        Ok(())
     }
     pub fn geometry(&self) -> &Geometry {
         &self.geometry
@@ -470,6 +525,11 @@ impl Snapper {
         let m = q.modes;
         for &i in &live {
             let t = &self.targets[i];
+            if m.contains(Mode::Point) {
+                for p in &t.control_points {
+                    offer(i, Mode::Point, *p, None, None)
+                }
+            }
             match &t.geometry {
                 Geometry::Point(p) if m.contains(Mode::Point) => {
                     offer(i, Mode::Point, *p, None, None)
@@ -501,7 +561,13 @@ impl Snapper {
                         }
                     }
                     if m.contains(Mode::Quad) {
-                        for (p, u) in c.quads(q.cplane.x, q.cplane.y) {
+                        let mut qs = c.quads(q.cplane.x, q.cplane.y);
+                        for (p, u) in &t.axis_ends {
+                            if !qs.iter().any(|(x, _)| curve::dist(*x, *p) < 1e-9) {
+                                qs.push((*p, *u));
+                            }
+                        }
+                        for (p, u) in qs {
                             offer(i, Mode::Quad, p, Some(u), None);
                         }
                     }
@@ -534,6 +600,11 @@ impl Snapper {
             }
         }
         if m.contains(Mode::Int) {
+            for &i in &live {
+                for (p, a, _) in &self.targets[i].self_ints {
+                    offer(i, Mode::Int, *p, Some(*a), Some(i));
+                }
+            }
             let curves: Vec<usize> = live
                 .iter()
                 .copied()
