@@ -6053,6 +6053,29 @@ mod command_breadth {
         assert!(faces[0].planar);
     }
 
+    /// Split/Trim input flags: every Brep and solid is split exactly by this host; only a
+    /// one-face Brep is a single surface (Isocurve), a multi-face one is a polysurface.
+    #[test]
+    fn surfaces_and_polysurfaces_carry_the_exact_split_flags() {
+        use narwhal_command_core::curve_input as ci;
+        let mut a = app();
+        typed(&mut a, "Plane\n0,0,0\n4,3,0\n");
+        let name = a.scene.doc.objects[0].id_string();
+        let one = a.curve_data(&name).flags;
+        assert_eq!(
+            one,
+            ci::CURVE_NOT_A_CURVE | ci::CURVE_HOST_SPLITS_EXACT | ci::CURVE_SINGLE_SURFACE
+        );
+        // An open polysurface: the same face twice is two faces.
+        let Geometry::Brep { faces, .. } = &mut a.scene.doc.objects[0].geometry else {
+            panic!()
+        };
+        let f = faces[0].clone();
+        faces.push(f);
+        let two = a.curve_data(&name).flags;
+        assert_eq!(two, ci::CURVE_NOT_A_CURVE | ci::CURVE_HOST_SPLITS_EXACT);
+    }
+
     /// An exact OCCT cylinder recipe in the active CPlane (3 faces in OCCT).
     #[cfg(feature = "exact")]
     #[test]
