@@ -3548,7 +3548,42 @@ impl App {
 /// implemented in the native host yet.
 impl App {
     /// The Euclidean control points of the object `id` (curves only).
+    /// A trimmed single surface (one exact face, master held): its NURBS surface's
+    /// control points (u-major, index `i * count_v + j`) and counts, from the
+    /// document's exact form. None for anything else.
+    fn trimmed_surface(&self, id: &[u8; 16]) -> Option<(Vec<P3>, [usize; 2])> {
+        let d = &self.history.authority.as_ref()?.doc;
+        let o = d.object(narwhal_host_document::Id(*id))?;
+        let faces: u64 = o
+            .master
+            .as_ref()?
+            .summary
+            .get("face_types")?
+            .as_object()?
+            .values()
+            .filter_map(serde_json::Value::as_u64)
+            .sum();
+        if faces != 1 {
+            return None;
+        }
+        let narwhal_host_document::display::DisplayGeometry::Brep { faces, .. } =
+            d.display(narwhal_host_document::Id(*id)).ok()?
+        else {
+            return None;
+        };
+        let s = &faces.first()?.surface;
+        let p = s
+            .cvs
+            .chunks_exact(4)
+            .map(|h| [h[0] / h[3], h[1] / h[3], h[2] / h[3]])
+            .collect();
+        Some((p, s.count))
+    }
+
     fn control_points(&self, id: &[u8; 16]) -> Vec<P3> {
+        if let Some((p, _)) = self.trimmed_surface(id) {
+            return p;
+        }
         match self
             .scene
             .doc
@@ -3580,16 +3615,17 @@ impl App {
     /// The control polygon: a curve's one polyline; a surface's rows and columns.
     fn control_polygon(&self, id: &[u8; 16]) -> Vec<Vec<P3>> {
         let p = self.control_points(id);
-        let count = self
-            .scene
-            .doc
-            .objects
-            .iter()
-            .find(|o| &o.id == id)
-            .and_then(|o| match &o.geometry {
-                Geometry::Brep { faces, .. } if !p.is_empty() => Some(faces[0].surface.count),
-                _ => None,
-            });
+        let count = self.trimmed_surface(id).map(|(_, c)| c).or_else(|| {
+            self.scene
+                .doc
+                .objects
+                .iter()
+                .find(|o| &o.id == id)
+                .and_then(|o| match &o.geometry {
+                    Geometry::Brep { faces, .. } if !p.is_empty() => Some(faces[0].surface.count),
+                    _ => None,
+                })
+        });
         match count {
             None => vec![p],
             Some([nu, nv]) => {
@@ -3630,6 +3666,8 @@ impl App {
                     {
                         ids.push(o.id)
                     }
+                    // A trimmed single surface (one exact face): its surface's points.
+                    Some(o) if self.trimmed_surface(&o.id).is_some() => ids.push(o.id),
                     // MEASURED (help: PointsOn): "polysurface control points cannot be
                     // turned on" -- Explode or ExtractSrf first. Solids are polysurfaces.
                     Some(o)
@@ -3649,7 +3687,7 @@ impl App {
             }
             if skipped > 0 {
                 self.hud.cmd.message(format!(
-                    "PointsOn: {skipped} object(s) skipped (trimmed-surface, mesh and other \
+                    "PointsOn: {skipped} object(s) skipped (mesh and other \
                      control points are not implemented in the native host yet)"
                 ));
             }
@@ -3730,6 +3768,18 @@ impl App {
             return Err("only affine transforms are supported".into());
         }
         let picked = self.sel_points.clone();
+        let trimmed: Vec<[u8; 16]> = {
+            let mut v: Vec<[u8; 16]> = picked
+                .iter()
+                .map(|(id, _)| *id)
+                .filter(|id| self.trimmed_surface(id).is_some())
+                .collect();
+            v.dedup();
+            v
+        };
+        if !trimmed.is_empty() {
+            return self.move_trimmed_points(&picked, &trimmed, m);
+        }
         let names: Vec<String> = self
             .scene
             .doc
@@ -3767,6 +3817,64 @@ impl App {
             })?;
         self.scene.rebuild();
         Ok(n)
+    }
+}
+
+impl App {
+    /// Moves picked control points of trimmed single surfaces through host_document's
+    /// exact face-point edit (trims kept as their exact 2D curves) as ONE Undo step;
+    /// its refusals pass through by name. Mixed with other objects' points: refused.
+    fn move_trimmed_points(
+        &mut self,
+        picked: &[([u8; 16], usize)],
+        trimmed: &[[u8; 16]],
+        m: &[f64; 16],
+    ) -> Result<usize, String> {
+        if picked.iter().any(|(id, _)| !trimmed.contains(id)) {
+            return Err(
+                "move trimmed-surface points on their own (not with other objects' points)".into(),
+            );
+        }
+        let mut edits = Vec::new();
+        for id in trimmed {
+            let (p, [_, nv]) = self.trimmed_surface(id).ok_or("no such surface")?;
+            let mut moves = Vec::new();
+            for (_, k) in picked.iter().filter(|(i, _)| i == id) {
+                let q = *p.get(*k).ok_or("no such control point")?;
+                let r = geom::apply(m, q);
+                moves.push([
+                    (k / nv) as f64,
+                    (k % nv) as f64,
+                    r[0] - q[0],
+                    r[1] - q[1],
+                    r[2] - q[2],
+                ]);
+            }
+            let a = self
+                .history
+                .authority
+                .as_ref()
+                .expect("checked by trimmed_surface");
+            let edited = a
+                .doc
+                .object_with_moved_points(narwhal_host_document::Id(*id), &moves)
+                .map_err(|e| e.message().to_string())?;
+            edits.push(edited);
+        }
+        let a = self.history.authority.as_mut().expect("checked above");
+        let mut t = a.doc.begin("MovePoint");
+        for o in edits {
+            if let Err(e) = t.replace_object(o) {
+                t.cancel();
+                return Err(e.message().to_string());
+            }
+        }
+        t.commit();
+        let keep = self.sel_points.clone();
+        self.history.refresh_all(&mut self.scene.doc)?;
+        self.scene.rebuild();
+        self.sel_points = keep;
+        Ok(trimmed.len())
     }
 }
 
@@ -7436,6 +7544,64 @@ mod exact_solids {
 mod control_points {
     use super::tests::{four_views, typed};
     use super::*;
+
+    /// A trimmed single surface (a 9 x 9 plane face with a hole, master only): PointsOn
+    /// shows its surface's 2 x 2 points; moving one goes through host_document's exact
+    /// face-point edit as ONE Undo step: the face becomes one exact NURBS face (hole
+    /// kept), the moved point is where it was sent and the others stay.
+    #[cfg(feature = "exact")]
+    #[test]
+    fn trimmed_surface_points_move_exactly() {
+        const HOLED: &str = r#"{"kind":"planar_face","loops":[[{"ctype":"polyline","points":[[0,0,0],[9,0,0],[9,9,0],[0,9,0],[0,0,0]]}],[{"ctype":"circle","center":[4,4,0],"normal":[0,0,1],"xaxis":[1,0,0],"radius":2}]]}"#;
+        let mut a = four_views();
+        let bytes = crate::exact::replay(HOLED).unwrap();
+        a.history
+            .add(
+                &mut a.scene.doc,
+                Geometry::Solid(crate::exact::Source::Master(bytes)),
+            )
+            .unwrap();
+        a.scene.rebuild();
+        a.sync();
+        let id = a.scene.doc.objects[0].id;
+        a.scene.selected = vec![0];
+        typed(&mut a, "PointsOn\n");
+        assert!(a.points_on.contains(&id), "{:?}", a.hud.cmd.transcript());
+        let before = a.control_points(&id);
+        assert_eq!(before.len(), 4, "a plane is its 2 x 2 NURBS");
+        let faces = |a: &App| {
+            let d = &a.history.authority.as_ref().unwrap().doc;
+            let o = d.object(narwhal_host_document::Id(id)).unwrap();
+            o.master.as_ref().unwrap().summary["face_types"].clone()
+        };
+        assert_eq!(faces(&a), serde_json::json!({"PLANE": 1}));
+        a.sel_points = vec![(id, 1)];
+        let m = [
+            1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 3.0, 0.0, 0.0, 0.0, 1.0,
+        ];
+        assert_eq!(a.move_points(&m).unwrap(), 1);
+        assert_eq!(faces(&a), serde_json::json!({"BSPLINE": 1}));
+        let after = a.control_points(&id);
+        for k in 0..4 {
+            let want = if k == 1 {
+                [before[k][0], before[k][1], before[k][2] + 3.0]
+            } else {
+                before[k]
+            };
+            for c in 0..3 {
+                assert!(
+                    (after[k][c] - want[c]).abs() < 1e-9,
+                    "{k}: {after:?} vs {before:?}"
+                );
+            }
+        }
+        typed(&mut a, "Undo\n");
+        assert_eq!(faces(&a), serde_json::json!({"PLANE": 1}), "ONE Undo");
+        // Mixed with another object's points: refused by name, nothing moves.
+        a.sel_points = vec![(id, 0), ([9; 16], 0)];
+        assert!(a.move_points(&m).unwrap_err().contains("on their own"));
+        assert_eq!(faces(&a), serde_json::json!({"PLANE": 1}));
+    }
 
     fn top_line() -> App {
         let mut a = four_views();
