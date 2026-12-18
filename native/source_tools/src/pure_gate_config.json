@@ -177,7 +177,8 @@
       "divide_golden",
       "sweep_frames",
       "conics_net",
-      "dxf_export_plan"
+      "dxf_export_plan",
+      "vector_export_job"
     ]
   },
   "RUST_INTEGRATION_FILES": {
@@ -496,7 +497,9 @@
       "native/pure_core/tests/divide_golden.rs",
       "native/pure_core/tests/conics_net.rs",
       "native/pure_core/tests/dxf_export_plan.h",
-      "native/pure_core/tests/dxf_export_plan.rs"
+      "native/pure_core/tests/dxf_export_plan.rs",
+      "native/pure_core/tests/vector_export_job.h",
+      "native/pure_core/tests/vector_export_job.rs"
     ]
   },
   "RUST_REQUIRED_MODULE_FILES": {
@@ -539,7 +542,8 @@
       "native/pure_core/src/coords_message.rs",
       "native/pure_core/src/preview_compute_plane_loop_projection.rs",
       "native/pure_core/src/preview_compute_rigid_display.rs",
-      "native/pure_core/src/dxf_export_plan.rs"
+      "native/pure_core/src/dxf_export_plan.rs",
+      "native/pure_core/src/vector_export_job.rs"
     ]
   },
   "PURE_CORE_PARSE_EXPORTS": {
