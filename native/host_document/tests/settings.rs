@@ -105,6 +105,13 @@ fn unit_change_scales_on_yes_keeps_numbers_on_no_and_keeps_the_tolerance() {
     let again = Document::open_3dm(&out).unwrap();
     assert_eq!(again.units(), (UNITS_METERS, 0.001));
     assert!(near(&point(&again, 1), &[0.001, 0.0, 0.0]));
+    // Yes scales geometry only: the named CPlane origin and dimension-style text heights
+    // keep their numbers
+    for d in [&doc, &again] {
+        assert_eq!(d.named_cplanes()[0].origin, [1.0, 2.0, 3.0], "CPlane origin is not scaled");
+        assert_eq!(d.dim_styles().iter().map(|s| (s.text_height, s.arrow_size)).collect::<Vec<_>>()[..1], [(3.5, 2.5)],
+                   "dimension text height is not scaled");
+    }
     // No: the numbers stay
     let mut tx = doc.begin("Units");
     assert_eq!(tx.set_units(UNITS_INCHES, false).unwrap(), 1.0);

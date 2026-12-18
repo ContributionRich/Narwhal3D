@@ -196,4 +196,10 @@ mutant purge-layer-linetype src/history.rs 's/ && !doc\.layer_linetypes\.values\
 mutant purge-layer-with-objects src/history.rs 's/                    && !doc\.objects\.values\(\)\.any\(\|o\| o\.attributes\.layer == \*id\)\n//'
 mutant purged-block-still-saved cpp/hostdoc.cpp 's/if \(!planned_blocks\.count\(c->Id\(\)\)\) gone\.push_back\(c->Id\(\)\);//'
 mutant purged-linetype-still-saved cpp/hostdoc.cpp 's/if \(!planned_linetypes\.count\(c->Id\(\)\)\) gone\.push_back\(c->Id\(\)\);//'
+mutant units-scale-cplane-origin src/history.rs 's/            t\.units = units;\n/            t.units = units;\n            for c in t.cplanes.iter_mut() { for v in c.origin.iter_mut() { *v *= factor; } }\n/'
+mutant units-scale-dim-text src/history.rs 's/            t\.units = units;\n/            t.units = units;\n            for d in t.dim_styles.iter_mut() { d.text_height *= factor; }\n/'
+mutant layer-path-parents-flat src/history.rs 's/None => self\.add_layer\(Layer \{ id: Id::new_random\(\), name: name\.to_owned\(\), parent, /None => self.add_layer(Layer { id: Id::new_random(), name: name.to_owned(), parent: Id::NIL, /'
+mutant layer-path-existing-accepted src/history.rs 's/if self\.doc\.layer_by_path\(path\)\.is_some\(\) \{\n            return Err\(Error::new\(format!\("refused: layer \\"\{path\}\\" already exists/if false {\n            return Err(Error::new(format!("refused: layer \\"{path}\\" already exists/'
+mutant duplicate-layer-takes-sublayer-objects src/history.rs 's/if o\.attributes\.layer == id && o\.attributes\.mode != MODE_BLOCK_MEMBER/if (o.attributes.layer == id || self.doc.layer(o.attributes.layer).map_or(false, |l| l.parent == id)) \&\& o.attributes.mode != MODE_BLOCK_MEMBER/'
+mutant duplicate-layer-linetype-dropped src/history.rs 's/t\.layer_linetypes\.insert\(new, l\);/let _ = l;/'
 exit $fail

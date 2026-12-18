@@ -142,3 +142,56 @@ fn layer_tree_sublayers_moves_paths_and_tree_delete() {
     doc.save_3dm(&undone).unwrap();
     assert_eq!(records(&undone).unwrap(), records(&src).unwrap());
 }
+
+#[test]
+fn layer_path_creates_parents_and_duplicate_copies_one_layer_only() {
+    if !require_opennurbs() {
+        return;
+    }
+    let s = Scratch::new("layer-path-dup");
+    let src = fixture(&s);
+    let mut doc = Document::open_3dm(&src).unwrap();
+    let template = doc.layers()[0].clone();
+    let layers_before = doc.layers().len();
+    let records = doc.undo_count();
+    let mut tx = doc.begin("New layer");
+    let bolts = tx.add_layer_path("Parts::Bolts", &template).unwrap();
+    assert!(tx.add_layer_path("Parts::Bolts", &template).is_err(), "an existing path is refused");
+    assert!(tx.add_layer_path("Parts::", &template).is_err());
+    assert!(tx.commit());
+    assert_eq!((doc.layers().len(), doc.undo_count()), (layers_before + 2, records + 1), "parent and child in one record");
+    let parts = doc.layer_by_path("Parts").unwrap();
+    assert_eq!(doc.layer(bolts).unwrap().parent, parts);
+    // a third level under an existing parent adds only the missing one
+    let mut tx = doc.begin("New layer");
+    let nuts = tx.add_layer_path("Parts::Bolts::Nuts", &template).unwrap();
+    tx.commit();
+    assert_eq!((doc.layers().len(), doc.layer(nuts).unwrap().parent), (layers_before + 3, bolts));
+    // objects on Parts and on its sublayer; Parts carries a linetype
+    let dashed = doc.linetypes()[0].id;
+    let mut tx = doc.begin("Fill");
+    for (tag, on) in [(1, parts), (3, bolts)] {
+        let mut o = tx.document().object(oid(tag)).unwrap().clone();
+        o.attributes.layer = on;
+        tx.replace_object(o).unwrap();
+    }
+    tx.set_layer_linetype(parts, Some(dashed)).unwrap();
+    tx.commit();
+    let objects = doc.object_ids().len();
+    let mut tx = doc.begin("Duplicate layer");
+    let copy = tx.duplicate_layer(parts).unwrap();
+    assert!(tx.commit());
+    assert_eq!(doc.layers().len(), layers_before + 4, "only the layer itself is copied");
+    assert!(!doc.layers().iter().any(|l| l.parent == copy), "no sublayers copied");
+    assert_eq!(doc.layer(copy).unwrap().parent, Id::NIL);
+    let on_copy: Vec<Id> = doc.object_ids().iter().copied().filter(|id| doc.object(*id).unwrap().attributes.layer == copy).collect();
+    assert_eq!((on_copy.len(), doc.object_ids().len()), (1, objects + 1), "only the layer's own objects");
+    assert_eq!(doc.layer_linetype(copy).map(|l| l.id), Some(dashed));
+    let out = s.file("dup.3dm");
+    doc.save_3dm(&out).unwrap();
+    let again = Document::open_3dm(&out).unwrap();
+    assert_eq!(again.layer_by_path("Parts copy"), Some(copy));
+    assert_eq!(again.layer_linetype(copy).map(|l| l.id), Some(dashed));
+    doc.undo().unwrap();
+    assert!(doc.layer(copy).is_none() && doc.object_ids().len() == objects, "one Undo removes layer and objects");
+}

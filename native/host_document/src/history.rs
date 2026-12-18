@@ -240,6 +240,58 @@ impl<'a> Transaction<'a> {
         Ok(id)
     }
 
+    /// Add the layer a full path names ("Parent::Child"), creating every missing parent in
+    /// this same record. New layers take `settings`' colour, visibility and lock (OURS).
+    /// Refused when the whole path already exists or a name in it is empty.
+    pub fn add_layer_path(&mut self, path: &str, settings: &Layer) -> Result<Id> {
+        if self.doc.layer_by_path(path).is_some() {
+            return Err(Error::new(format!("refused: layer \"{path}\" already exists")));
+        }
+        let mut parent = Id::NIL;
+        let mut prefix = String::new();
+        for name in path.split("::") {
+            if name.is_empty() {
+                return Err(Error::new(format!("refused: layer path \"{path}\" has an empty name")));
+            }
+            if !prefix.is_empty() {
+                prefix.push_str("::");
+            }
+            prefix.push_str(name);
+            parent = match self.doc.layer_by_path(&prefix) {
+                Some(id) => id,
+                None => self.add_layer(Layer { id: Id::new_random(), name: name.to_owned(), parent, ..settings.clone() })?,
+            };
+        }
+        Ok(parent)
+    }
+
+    /// Duplicate a layer: a sibling copy with its settings, layer material and linetype,
+    /// and copies of the objects on that layer only. Its sublayers are never copied.
+    /// The copy is named "<name> copy" (OURS). Returns the new layer's id.
+    pub fn duplicate_layer(&mut self, id: Id) -> Result<Id> {
+        let source = self.doc.layer(id).cloned().ok_or_else(|| Error::new("no such layer"))?;
+        let copy = Layer { id: Id::new_random(), name: format!("{} copy", source.name), ..source };
+        let new = self.add_layer(copy)?;
+        self.change_tables(|t| {
+            if let Some(m) = t.layer_materials.get(&id).copied() {
+                t.layer_materials.insert(new, m);
+            }
+            if let Some(l) = t.layer_linetypes.get(&id).copied() {
+                t.layer_linetypes.insert(new, l);
+            }
+            Ok(())
+        })?;
+        for oid in self.doc.order.clone() {
+            let o = &self.doc.objects[&oid];
+            if o.attributes.layer == id && o.attributes.mode != MODE_BLOCK_MEMBER {
+                let mut o = self.doc.duplicate_object(oid)?;
+                o.attributes.layer = new;
+                self.add_object(o)?;
+            }
+        }
+        Ok(new)
+    }
+
     pub fn set_layer(&mut self, layer: Layer) -> Result<()> {
         let at = self.doc.layers.iter().position(|l| l.id == layer.id).ok_or_else(|| Error::new("no such layer"))?;
         if layer.parent == layer.id || (layer.parent != Id::NIL && self.doc.layer(layer.parent).is_none()) {
