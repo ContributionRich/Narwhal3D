@@ -11,6 +11,7 @@ crate-type = ["rlib", "cdylib"]
 
 # Official maintained Apache-2.0 MCP SDK; no HTTP, OAuth, macros or model provider.
 [dependencies]
+narwhal_command_core = { path = "../command_core" }
 rmcp = { version = "=3.8.0", default-features = false, features = ["server", "transport-io"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
