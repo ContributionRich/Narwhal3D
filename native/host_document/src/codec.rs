@@ -1,0 +1,212 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The byte formats crossing to cpp/hostdoc.cpp (little-endian, length-prefixed UTF-8).
+use crate::{Attributes, Document, Error, Geometry, Id, Layer, Object, Payload, Result};
+use std::collections::HashMap;
+use std::sync::Arc;
+
+struct Reader<'a> {
+    b: &'a [u8],
+    at: usize,
+}
+impl<'a> Reader<'a> {
+    fn take(&mut self, n: usize) -> Result<&'a [u8]> {
+        if n > self.b.len() - self.at {
+            return Err(Error::new("truncated native document export"));
+        }
+        let s = &self.b[self.at..self.at + n];
+        self.at += n;
+        Ok(s)
+    }
+    fn u8(&mut self) -> Result<u8> {
+        Ok(self.take(1)?[0])
+    }
+    fn u32(&mut self) -> Result<u32> {
+        Ok(u32::from_le_bytes(self.take(4)?.try_into().unwrap()))
+    }
+    fn i32(&mut self) -> Result<i32> {
+        Ok(self.u32()? as i32)
+    }
+    fn f64(&mut self) -> Result<f64> {
+        Ok(f64::from_le_bytes(self.take(8)?.try_into().unwrap()))
+    }
+    fn id(&mut self) -> Result<Id> {
+        Ok(Id(self.take(16)?.try_into().unwrap()))
+    }
+    fn str(&mut self) -> Result<String> {
+        let n = self.u32()? as usize;
+        String::from_utf8(self.take(n)?.to_vec()).map_err(|_| Error::new("native text is not UTF-8"))
+    }
+    fn color(&mut self) -> Result<[u8; 4]> {
+        Ok(self.take(4)?.try_into().unwrap())
+    }
+    fn strings(&mut self) -> Result<Vec<(String, String)>> {
+        let n = self.u32()?;
+        (0..n).map(|_| Ok((self.str()?, self.str()?))).collect()
+    }
+}
+
+#[derive(Default)]
+struct Writer(Vec<u8>);
+impl Writer {
+    fn u8(&mut self, v: u8) {
+        self.0.push(v);
+    }
+    fn u32(&mut self, v: u32) {
+        self.0.extend_from_slice(&v.to_le_bytes());
+    }
+    fn f64(&mut self, v: f64) {
+        self.0.extend_from_slice(&v.to_le_bytes());
+    }
+    fn id(&mut self, v: Id) {
+        self.0.extend_from_slice(&v.0);
+    }
+    fn blob(&mut self, v: &[u8]) {
+        self.u32(v.len() as u32);
+        self.0.extend_from_slice(v);
+    }
+    fn str(&mut self, v: &str) {
+        self.blob(v.as_bytes());
+    }
+}
+
+pub(crate) struct Export {
+    pub units: u32,
+    pub tolerance: f64,
+    pub layers: Vec<Layer>,
+    pub objects: Vec<Object>,
+}
+
+pub(crate) fn parse_export(bytes: &[u8]) -> Result<Export> {
+    let mut r = Reader { b: bytes, at: 0 };
+    if r.take(4)? != b"NHD1" {
+        return Err(Error::new("not a host document export"));
+    }
+    let units = r.u32()?;
+    let tolerance = r.f64()?;
+    let mut layers = Vec::new();
+    let mut by_index = HashMap::new();
+    for _ in 0..r.u32()? {
+        let id = r.id()?;
+        let index = r.i32()?;
+        let name = r.str()?;
+        let parent = r.id()?;
+        let color = r.color()?;
+        let visible = r.u8()? != 0;
+        let locked = r.u8()? != 0;
+        by_index.insert(index, id);
+        layers.push(Layer { id, name, parent, color, visible, locked });
+    }
+    let mut objects = Vec::new();
+    for _ in 0..r.u32()? {
+        let id = r.id()?;
+        let class = r.str()?;
+        let layer_index = r.i32()?;
+        let layer = *by_index.get(&layer_index).ok_or_else(|| {
+            Error::new(format!("object {id:?} names layer index {layer_index}, which the file does not hold"))
+        })?;
+        let attributes = Attributes {
+            layer,
+            name: r.str()?,
+            mode: r.u8()?,
+            visible: r.u8()? != 0,
+            color_source: r.u8()?,
+            color: r.color()?,
+            user_strings: r.strings()?,
+            base: Payload::Source,
+        };
+        let geometry = Geometry { class, user_strings: r.strings()?, payload: Payload::Source };
+        objects.push(Object { id, attributes, geometry, master: None });
+    }
+    if r.at != bytes.len() {
+        return Err(Error::new("native document export has trailing bytes"));
+    }
+    Ok(Export { units, tolerance, layers, objects })
+}
+
+pub(crate) struct GeometryInfo {
+    pub class: String,
+    pub user_strings: Vec<(String, String)>,
+    #[allow(dead_code)]
+    pub bbox: [f64; 6],
+    #[allow(dead_code)]
+    pub brep_faces: u32,
+    #[allow(dead_code)]
+    pub brep_solid: bool,
+}
+
+pub(crate) fn parse_geometry_info(bytes: &[u8]) -> Result<GeometryInfo> {
+    let mut r = Reader { b: bytes, at: 0 };
+    let class = r.str()?;
+    let user_strings = r.strings()?;
+    let mut bbox = [0.0; 6];
+    for v in &mut bbox {
+        *v = r.f64()?;
+    }
+    Ok(GeometryInfo { class, user_strings, bbox, brep_faces: r.u32()?, brep_solid: r.u8()? != 0 })
+}
+
+/// Exact facts about an archive (bounding box, brep face count, closed solid).
+pub fn geometry_facts(bytes: &[u8]) -> Result<([f64; 6], u32, bool)> {
+    let i = parse_geometry_info(&crate::ffi::geometry_info(bytes)?)?;
+    Ok((i.bbox, i.brep_faces, i.brep_solid))
+}
+
+/// The save plan for cpp/hostdoc.cpp `nhd_save`.
+pub(crate) fn save_plan(doc: &Document, overrides: &HashMap<Id, Arc<[u8]>>) -> Vec<u8> {
+    let mut w = Writer::default();
+    w.u32(doc.units);
+    w.f64(doc.tolerance);
+    w.u32(doc.layers.len() as u32);
+    for layer in &doc.layers {
+        w.id(layer.id);
+        match doc.base_layers.get(&layer.id) {
+            Some(base) if base == layer => {
+                w.u8(0);
+                continue;
+            }
+            Some(_) => w.u8(1),
+            None => w.u8(2),
+        }
+        w.str(&layer.name);
+        w.id(layer.parent);
+        w.0.extend_from_slice(&layer.color);
+        w.u8(layer.visible as u8);
+        w.u8(layer.locked as u8);
+    }
+    w.u32(doc.order.len() as u32);
+    for id in &doc.order {
+        let o = &doc.objects[id];
+        w.id(*id);
+        let attr_kind = match (&o.attributes.base, doc.base_objects.get(id)) {
+            (Payload::Source, Some(base)) if *base == o.attributes => 0,
+            (Payload::Source, _) => 2,
+            (Payload::Archive(_), _) => 1,
+        };
+        w.u8(attr_kind);
+        if let Payload::Archive(bytes) = &o.attributes.base {
+            w.blob(bytes);
+        }
+        match (overrides.get(id), &o.geometry.payload) {
+            (Some(bytes), _) | (None, Payload::Archive(bytes)) => {
+                w.u8(1);
+                w.blob(bytes);
+            }
+            (None, Payload::Source) => w.u8(0),
+        }
+        if attr_kind != 0 {
+            let a = &o.attributes;
+            w.id(a.layer);
+            w.str(&a.name);
+            w.u8(a.mode);
+            w.u8(a.visible as u8);
+            w.u8(a.color_source);
+            w.0.extend_from_slice(&a.color);
+            w.u32(a.user_strings.len() as u32);
+            for (k, v) in &a.user_strings {
+                w.str(k);
+                w.str(v);
+            }
+        }
+    }
+    w.0
+}
