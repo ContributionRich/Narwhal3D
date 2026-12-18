@@ -23,9 +23,12 @@
 #![deny(unsafe_code)]
 
 mod codec;
+pub mod display;
 mod ffi;
 mod history;
 mod narwhal;
+mod occt;
+mod recipe;
 
 use std::collections::{BTreeSet, HashMap};
 use std::fmt;
@@ -35,6 +38,7 @@ use std::sync::Arc;
 pub use codec::geometry_facts;
 pub use history::{Record, Transaction};
 pub use narwhal::NarwhalContract;
+pub use occt::DEFAULT_BINTOOLS_FORMAT;
 
 /// The app's geometry user-string keys (narwhal3d/kernel/__init__.py, narwhal_document.py).
 pub const MASTER_KEY: &str = "Narwhal3D:KernelShape";
@@ -42,6 +46,11 @@ pub const RECIPE_KEY: &str = "Narwhal3D:Recipe";
 pub const REPRESENTATION_KEY: &str = "Narwhal3D:Representation";
 pub const ANALYTIC_MASTER: &str = "analytic-master";
 pub const MASTER_DIGEST_KEY: &str = "Narwhal3D:NativeMasterSHA256";
+
+/// Is native/geometry_core (exact OCCT master transform and summaries) linked?
+pub fn geometry_core_available() -> bool {
+    occt::available()
+}
 
 /// Is the openNURBS glue linked? Without it open/save/geometry calls fail by name.
 pub fn opennurbs_available() -> bool {
@@ -176,6 +185,12 @@ impl Master {
         let sha256 = narwhal::sha256(&bintools);
         Master { bintools, sha256, summary: Arc::new(summary) }
     }
+    /// A master from its exact bytes, summarized by OCCT (geometry_core) exactly as the app
+    /// records it in a `.narwhal` manifest.
+    pub fn measure(bintools: Arc<[u8]>) -> Result<Self> {
+        let summary = occt::summary(&bintools)?;
+        Ok(Master::new(bintools, summary))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -214,6 +229,9 @@ pub struct Document {
     changed: BTreeSet<Id>,
     modified: bool,
     contract: Option<NarwhalContract>,
+    /// sha256 hex -> exact master bytes, for `native_master_ref` recipes (never pruned:
+    /// Undo may bring back a recipe naming any of them, as kernel._REF_BYTES).
+    pub(crate) ref_bytes: HashMap<String, Arc<[u8]>>,
 }
 
 impl Document {
@@ -249,6 +267,7 @@ impl Document {
             changed: BTreeSet::new(),
             modified: false,
             contract: None,
+            ref_bytes: HashMap::new(),
         };
         for object in export.objects {
             if doc.objects.contains_key(&object.id) {
@@ -263,7 +282,8 @@ impl Document {
 
     /// Save `.3dm` (openNURBS version 8). Unchanged objects are written exactly as read.
     pub fn save_3dm(&mut self, path: &Path) -> Result<()> {
-        self.write_3dm(path, &HashMap::new())?;
+        let (overrides, _) = self.save_overrides(false)?;
+        self.write_3dm(path, &overrides)?;
         self.path = Some(path.to_path_buf());
         self.modified = false;
         Ok(())
@@ -371,18 +391,74 @@ impl Document {
     }
 
     /// The object with its geometry transformed EXACTLY (openNURBS `ON_Geometry::Transform`
-    /// on the curve/surface/brep itself). `m` is row-major 4x4.
-    /// An object with an OCCT master is refused: the master must follow its proxy (gate 5)
-    /// and only the OCCT kernel can move it.
+    /// on the curve/surface/brep itself). `m` is row-major 4x4. An object with an OCCT master
+    /// moves as bridge.transform_geometry moves it (gate 5): the master by OCCT
+    /// (geometry_core) under a FRESH key with its summary re-measured, and the recipe's
+    /// `xform` composed with `m`. A non-similarity of a master is refused by name.
     pub fn transformed_object(&self, id: Id, m: &[f64; 16]) -> Result<Object> {
         let source = self.objects.get(&id).ok_or_else(|| Error::new("no such object"))?;
-        if source.master.is_some() {
-            return Err(Error::new(
-                "not implemented yet: an exact OCCT master moves only through the OCCT kernel"));
-        }
         let mut out = source.clone();
-        out.geometry = geometry_from(ffi::transform(&self.geometry_archive(id)?, m)?.into())?;
+        let mut bytes: Arc<[u8]> = ffi::transform(&self.geometry_archive(id)?, m)?.into();
+        if let Some(master) = &source.master {
+            let format = self.bintools_format();
+            let moved = Master::measure(occt::transform(&master.bintools, m, format)?.into())?;
+            let key = Id::new_random().to_uuid_string();
+            bytes = ffi::set_user_string(&bytes, MASTER_KEY, Some(&key))?.into();
+            out.master = Some(moved);
+        }
+        if let Some(raw) = source.geometry.recipe() {
+            let composed = recipe::compose_xform(raw, m)?;
+            bytes = ffi::set_user_string(&bytes, RECIPE_KEY, Some(&composed))?.into();
+        }
+        out.geometry = geometry_from(bytes)?;
         Ok(out)
+    }
+
+    fn bintools_format(&self) -> u32 {
+        self.contract.as_ref().and_then(|c| c.0.get("bintools_format")).and_then(|v| v.as_u64())
+            .map_or(occt::DEFAULT_BINTOOLS_FORMAT, |v| v as u32)
+    }
+
+    /// Geometry payloads a save writes instead of the document's: a `native_master_ref`
+    /// recipe stays a ref only in a `.narwhal` where it names the object's own master;
+    /// anywhere else its exact bytes are embedded (kernel.embed_recipe), or the save is
+    /// refused by name. `.narwhal` also binds each master's digest string.
+    pub(crate) fn save_overrides(&self, narwhal: bool) -> Result<(HashMap<Id, Arc<[u8]>>, usize)> {
+        let mut out = HashMap::new();
+        let mut refs_kept = 0;
+        for object in self.objects() {
+            let own = object.master.as_ref().map(|m| narwhal::hex(&m.sha256));
+            let mut bytes: Option<Arc<[u8]>> = None;
+            if let Some(sha) = object.geometry.recipe().and_then(recipe::ref_sha) {
+                if narwhal && own.as_deref() == Some(sha.as_str()) {
+                    refs_kept += 1;
+                } else {
+                    let data = self.ref_bytes.get(&sha).ok_or_else(|| Error::new(format!(
+                        "native_master_ref {} cannot be resolved: its exact master bytes are not in this document",
+                        &sha[..sha.len().min(16)])))?;
+                    let embedded = recipe::embed(object.geometry.recipe().unwrap_or_default(), data)?;
+                    bytes = Some(ffi::set_user_string(&self.geometry_archive(object.id)?, RECIPE_KEY, Some(&embedded))?.into());
+                }
+            }
+            if narwhal {
+                if let Some(digest) = &own {
+                    if object.geometry.user_string(MASTER_DIGEST_KEY) != Some(digest.as_str()) {
+                        let base = match &bytes { Some(b) => b.clone(), None => self.geometry_archive(object.id)? };
+                        bytes = Some(ffi::set_user_string(&base, MASTER_DIGEST_KEY, Some(digest))?.into());
+                    }
+                }
+            }
+            if let Some(b) = bytes {
+                out.insert(object.id, b);
+            }
+        }
+        Ok((out, refs_kept))
+    }
+
+    /// An object's exact geometry decoded for display (curves, surfaces, breps with every
+    /// trim loop, meshes, points).
+    pub fn display(&self, id: Id) -> Result<display::DisplayGeometry> {
+        display::decode(&self.geometry_archive(id)?)
     }
 
     /// The object with one geometry user string set (`Some`) or removed (`None`).
@@ -473,6 +549,34 @@ pub mod build {
         }
         Ok(ffi::nurbs_surface(rational, order, count, cv, knots_u, knots_v)?.into())
     }
+    /// A point object (ON_Point).
+    pub fn point(p: [f64; 3]) -> Result<Arc<[u8]>> {
+        if p.iter().any(|v| !v.is_finite()) {
+            return Err(Error::new("a point needs finite coordinates"));
+        }
+        Ok(ffi::build_point(&p)?.into())
+    }
+    /// An exact box brep (6 planar faces) from its 8 corners in openNURBS ON_BrepBox order:
+    /// bottom face counter-clockwise, then the top face above it.
+    pub fn brep_box(corners: [[f64; 3]; 8]) -> Result<Arc<[u8]>> {
+        let flat: Vec<f64> = corners.iter().flatten().copied().collect();
+        Ok(ffi::build_box(&flat.try_into().unwrap())?.into())
+    }
+    /// A brep of one untrimmed face on an exact surface archive.
+    pub fn brep_from_surface(surface: &[u8]) -> Result<Arc<[u8]>> {
+        Ok(ffi::build_surface_brep(surface)?.into())
+    }
+    /// A planar brep face bounded by `outer` (a closed planar curve archive) with `holes`
+    /// (closed curves in the same plane). Edges and trims stay exact curves.
+    pub fn planar_face(outer: &[u8], holes: &[&[u8]]) -> Result<Arc<[u8]>> {
+        let mut plan = Vec::new();
+        plan.extend_from_slice(&(1 + holes.len() as u32).to_le_bytes());
+        for c in std::iter::once(outer).chain(holes.iter().copied()) {
+            plan.extend_from_slice(&(c.len() as u32).to_le_bytes());
+            plan.extend_from_slice(c);
+        }
+        Ok(ffi::build_planar_face(&plan)?.into())
+    }
 }
 
 /// Test support: openNURBS-built fixtures and comparison records.
@@ -484,6 +588,10 @@ pub mod testing {
     /// recipe and master keys).
     pub fn write_fixture(path: &Path) -> Result<()> {
         ffi::write_fixture(path)
+    }
+    /// SHA-256 hex of bytes (as the app's master digests).
+    pub fn sha256_hex(bytes: &[u8]) -> String {
+        crate::narwhal::hex(&crate::narwhal::sha256(bytes))
     }
     /// Canonical per-record comparison stream of a file (settings + every table, keyed by
     /// id; chunk CRCs and userdata copy counters zeroed; properties excluded).

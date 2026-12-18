@@ -1,0 +1,204 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Exact geometry for display (included by hostdoc.cpp): an object's archive decoded to its
+// NURBS data -- curves, surfaces, brep faces with EVERY trim loop (outer and inner, with
+// their 2-D parameter-space trims), edges, meshes and points. Nothing is tessellated here;
+// the renderer samples these for display only.
+namespace {
+
+enum DisplayKind : uint32_t { D_NONE = 0, D_CURVE = 1, D_BREP = 2, D_MESH = 3, D_POINT = 4, D_POINTS = 5, D_SURFACE = 6 };
+
+bool put_nurbs_curve(Out& o, const ON_Curve* curve, bool reverse) {
+    ON_NurbsCurve nc;
+    if (!curve || !curve->GetNurbForm(nc) || nc.m_dim < 2 || nc.m_dim > 3) return false;
+    if (reverse) nc.Reverse();
+    o.u32(static_cast<uint32_t>(nc.m_dim));
+    o.u32(static_cast<uint32_t>(nc.m_order));
+    o.u32(static_cast<uint32_t>(nc.m_cv_count));
+    o.u8(nc.m_is_rat ? 1 : 0);
+    for (int i = 0; i < nc.KnotCount(); ++i) o.f64(nc.m_knot[i]);
+    for (int i = 0; i < nc.m_cv_count; ++i) {
+        ON_4dPoint cv;
+        nc.GetCV(i, cv);   // homogeneous; w = 1 when not rational
+        o.f64(cv.x); o.f64(cv.y); o.f64(nc.m_dim > 2 ? cv.z : 0.0); o.f64(cv.w);
+    }
+    return true;
+}
+
+bool put_nurbs_surface(Out& o, const ON_Surface* surface) {
+    ON_NurbsSurface ns;
+    if (!surface || !surface->GetNurbForm(ns) || ns.m_dim != 3) return false;
+    o.u32(static_cast<uint32_t>(ns.m_order[0])); o.u32(static_cast<uint32_t>(ns.m_order[1]));
+    o.u32(static_cast<uint32_t>(ns.m_cv_count[0])); o.u32(static_cast<uint32_t>(ns.m_cv_count[1]));
+    o.u8(ns.m_is_rat ? 1 : 0);
+    for (int d = 0; d < 2; ++d) for (int i = 0; i < ns.KnotCount(d); ++i) o.f64(ns.m_knot[d][i]);
+    for (int i = 0; i < ns.m_cv_count[0]; ++i)
+        for (int j = 0; j < ns.m_cv_count[1]; ++j) {
+            ON_4dPoint cv;
+            ns.GetCV(i, j, cv);
+            o.f64(cv.x); o.f64(cv.y); o.f64(cv.z); o.f64(cv.w);
+        }
+    return true;
+}
+
+void put_display_brep(Out& o, const ON_Brep& brep) {
+    o.u32(static_cast<uint32_t>(brep.m_F.Count()));
+    for (int fi = 0; fi < brep.m_F.Count(); ++fi) {
+        const ON_BrepFace& face = brep.m_F[fi];
+        if (!put_nurbs_surface(o, face.SurfaceOf())) throw std::runtime_error("a brep face surface has no NURBS form");
+        o.u8(face.IsPlanar() ? 1 : 0);
+        o.u8(face.m_bRev ? 1 : 0);
+        o.u32(static_cast<uint32_t>(face.m_li.Count()));
+        for (int li = 0; li < face.m_li.Count(); ++li) {
+            const ON_BrepLoop& loop = brep.m_L[face.m_li[li]];
+            o.u8(static_cast<uint8_t>(loop.m_type));   // ON_BrepLoop::TYPE: 1 outer, 2 inner, 3 slit, 4 crvonsrf
+            o.u32(static_cast<uint32_t>(loop.m_ti.Count()));
+            for (int ti = 0; ti < loop.m_ti.Count(); ++ti) {
+                const ON_BrepTrim& trim = brep.m_T[loop.m_ti[ti]];
+                o.i32(trim.m_ei);          // -1: singular trim (a sphere pole), no 3-D edge
+                o.u8(trim.m_bRev3d ? 1 : 0);
+                if (!put_nurbs_curve(o, &trim, false)) throw std::runtime_error("a brep trim has no NURBS form");
+            }
+        }
+    }
+    o.u32(static_cast<uint32_t>(brep.m_E.Count()));
+    for (int ei = 0; ei < brep.m_E.Count(); ++ei)
+        if (!put_nurbs_curve(o, &brep.m_E[ei], false)) throw std::runtime_error("a brep edge has no NURBS form");
+}
+
+Bytes display_of(const ON_Geometry& g) {
+    Out o;
+    o.bytes("NHG1", 4);
+    if (const ON_Curve* c = ON_Curve::Cast(&g)) {
+        o.u32(D_CURVE);
+        if (!put_nurbs_curve(o, c, false)) throw std::runtime_error("the curve has no NURBS form");
+    } else if (const ON_Brep* b = ON_Brep::Cast(&g)) {
+        o.u32(D_BREP);
+        put_display_brep(o, *b);
+    } else if (const ON_Mesh* m = ON_Mesh::Cast(&g)) {
+        o.u32(D_MESH);
+        o.u32(static_cast<uint32_t>(m->m_V.Count()));
+        for (int i = 0; i < m->m_V.Count(); ++i) { const ON_3dPoint p = m->Vertex(i); o.f64(p.x); o.f64(p.y); o.f64(p.z); }
+        Out tris; uint32_t n = 0;
+        for (int i = 0; i < m->m_F.Count(); ++i) {
+            const ON_MeshFace& f = m->m_F[i];
+            tris.u32(f.vi[0]); tris.u32(f.vi[1]); tris.u32(f.vi[2]); ++n;
+            if (f.IsQuad()) { tris.u32(f.vi[0]); tris.u32(f.vi[2]); tris.u32(f.vi[3]); ++n; }
+        }
+        o.u32(n); o.bytes(tris.b.data(), tris.b.size());
+    } else if (const ON_Point* p = ON_Point::Cast(&g)) {
+        o.u32(D_POINT); o.f64(p->point.x); o.f64(p->point.y); o.f64(p->point.z);
+    } else if (const ON_PointCloud* pc = ON_PointCloud::Cast(&g)) {
+        o.u32(D_POINTS); o.u32(static_cast<uint32_t>(pc->m_P.Count()));
+        for (int i = 0; i < pc->m_P.Count(); ++i) { o.f64(pc->m_P[i].x); o.f64(pc->m_P[i].y); o.f64(pc->m_P[i].z); }
+    } else if (const ON_Surface* s = ON_Surface::Cast(&g); s && !ON_Extrusion::Cast(&g)) {
+        o.u32(D_SURFACE);
+        if (!put_nurbs_surface(o, s)) throw std::runtime_error("the surface has no NURBS form");
+    } else if (g.HasBrepForm()) {
+        // Extrusions, SubD and other brep-capable objects: their exact brep form.
+        std::unique_ptr<ON_Brep> form(g.BrepForm(nullptr));
+        if (!form) throw std::runtime_error("the object has no brep form");
+        o.u32(D_BREP);
+        put_display_brep(o, *form);
+    } else {
+        o.u32(D_NONE);
+        o.str(ON_wString(g.ClassId()->ClassName()));
+    }
+    return o.b;
+}
+
+}  // namespace
+
+extern "C" uint8_t* nhd_display(const uint8_t* bytes, size_t n, size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] {
+        auto g = typed_from<ON_Geometry>(Bytes(bytes, bytes + n), "geometry");
+        r = give(display_of(*g), size);
+    });
+    return r;
+}
+
+// Builders: a point, a box brep, a brep of one untrimmed surface, and a planar face
+// bounded by closed curves (the first the outer boundary, the rest holes).
+extern "C" uint8_t* nhd_build_point(const double* xyz, size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] { ON_Point p(ON_3dPoint(xyz[0], xyz[1], xyz[2])); r = give(archive_of(p), size); });
+    return r;
+}
+
+extern "C" uint8_t* nhd_build_box(const double* corners24, size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] {
+        ON_3dPoint c[8];
+        for (int i = 0; i < 8; ++i) c[i] = ON_3dPoint(corners24[3 * i], corners24[3 * i + 1], corners24[3 * i + 2]);
+        std::unique_ptr<ON_Brep> b(ON_BrepBox(c));
+        if (!b || !b->IsValid()) throw std::runtime_error("the box corners do not make a valid box");
+        r = give(archive_of(*b), size);
+    });
+    return r;
+}
+
+extern "C" uint8_t* nhd_build_surface_brep(const uint8_t* bytes, size_t n, size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] {
+        auto s = typed_from<ON_Surface>(Bytes(bytes, bytes + n), "a surface");
+        std::unique_ptr<ON_Brep> b(ON_Brep::New());
+        ON_Surface* raw = s.release();
+        if (!b->Create(raw)) { delete raw; throw std::runtime_error("the surface does not make a brep"); }
+        if (!b->IsValid()) throw std::runtime_error("the surface does not make a valid brep");
+        r = give(archive_of(*b), size);
+    });
+    return r;
+}
+
+// A closed boundary split at its kinks (G1 discontinuities), as Rhino makes one edge per
+// smooth segment: a rectangle is 4 edges, a circle 1. The pieces are exact sub-curves.
+void kink_segments(const ON_Curve& curve, ON_SimpleArray<ON_Curve*>& out) {
+    const ON_Interval d = curve.Domain();
+    std::vector<double> cuts;
+    double t0 = d[0], t;
+    while (curve.GetNextDiscontinuity(ON::continuity::G1_locus_continuous, t0, d[1], &t)) {
+        if (t <= t0 || t >= d[1]) break;
+        cuts.push_back(t);
+        t0 = t;
+    }
+    ON_Curve* rest = curve.DuplicateCurve();
+    for (double c : cuts) {
+        ON_Curve* left = nullptr; ON_Curve* right = nullptr;
+        if (!rest->Split(c, left, right)) { delete left; delete right; continue; }
+        delete rest;
+        out.Append(left);
+        rest = right;
+    }
+    out.Append(rest);
+}
+
+// `curves`: u32 count, then [u32 length, archive] per closed planar curve.
+extern "C" uint8_t* nhd_build_planar_face(const uint8_t* curves, size_t n, size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] {
+        In in{curves, n};
+        const uint32_t count = in.u32();
+        if (count == 0) throw std::runtime_error("a planar face needs a boundary");
+        std::vector<std::unique_ptr<ON_Curve>> loops;
+        for (uint32_t i = 0; i < count; ++i) loops.push_back(typed_from<ON_Curve>(in.blob(), "a curve"));
+        if (in.at != n) throw std::runtime_error("trailing curve data");
+        ON_Plane plane;
+        if (!loops[0]->IsClosed() || !loops[0]->IsPlanar(&plane, 1e-9)) throw std::runtime_error("the boundary is not a closed planar curve");
+        ON_SimpleArray<ON_Curve*> outer;
+        kink_segments(*loops[0], outer);
+        std::unique_ptr<ON_Brep> b(ON_BrepTrimmedPlane(plane, outer, true));
+        for (int k = 0; k < outer.Count(); ++k) delete outer[k];
+        if (!b) throw std::runtime_error("the boundary does not bound a face");
+        for (uint32_t i = 1; i < count; ++i) {
+            if (!loops[i]->IsClosed() || !loops[i]->IsInPlane(plane, 1e-9)) throw std::runtime_error("a hole is not a closed curve in the face's plane");
+            ON_SimpleArray<ON_Curve*> hole;
+            kink_segments(*loops[i], hole);
+            const bool ok = b->NewPlanarFaceLoop(0, ON_BrepLoop::inner, hole, true);
+            for (int k = 0; k < hole.Count(); ++k) delete hole[k];
+            if (!ok) throw std::runtime_error("a hole could not be added");
+        }
+        if (!b->IsValid()) throw std::runtime_error("the planar face is not valid");
+        r = give(archive_of(*b), size);
+    });
+    return r;
+}

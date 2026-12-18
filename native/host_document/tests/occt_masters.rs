@@ -1,0 +1,260 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Gate 5 (coherence) and gate 6 (round trip) for REAL OCCT masters moved, copied and created
+//! by the host through native/geometry_core.
+mod common;
+use common::{require_opennurbs, Scratch};
+use narwhal_host_document::{
+    geometry_core_available, geometry_facts, Document, Id, Master, MASTER_DIGEST_KEY, MASTER_KEY, RECIPE_KEY,
+};
+use serde_json::Value;
+use std::sync::Arc;
+
+extern "C" {
+    fn narwhal_geometry_core_make_box_brep(dx: f64, dy: f64, dz: f64, out: *mut u8, capacity: usize) -> i64;
+    fn narwhal_geometry_core_recipe_replay_v1(input: *const u8, length: usize, flags: u32, out: *mut u8,
+        capacity: usize, detail: *mut u8, detail_capacity: usize) -> i64;
+}
+
+/// An exact OCCT shape replayed from a recipe by geometry_core.
+fn replay(recipe: &str) -> Arc<[u8]> {
+    unsafe {
+        let n = narwhal_geometry_core_recipe_replay_v1(recipe.as_ptr(), recipe.len(), 0, std::ptr::null_mut(), 0, std::ptr::null_mut(), 0);
+        assert!(n > 0, "replay {recipe}: {n}");
+        let mut b = vec![0u8; n as usize];
+        assert_eq!(narwhal_geometry_core_recipe_replay_v1(recipe.as_ptr(), recipe.len(), 0, b.as_mut_ptr(), b.len(), std::ptr::null_mut(), 0), n);
+        b.into()
+    }
+}
+
+fn occt_box() -> Arc<[u8]> {
+    unsafe {
+        let n = narwhal_geometry_core_make_box_brep(10.0, 10.0, 10.0, std::ptr::null_mut(), 0);
+        let mut b = vec![0u8; n as usize];
+        assert_eq!(narwhal_geometry_core_make_box_brep(10.0, 10.0, 10.0, b.as_mut_ptr(), b.len()), n);
+        b.into()
+    }
+}
+
+fn ready() -> bool {
+    if !require_opennurbs() {
+        return false;
+    }
+    if !geometry_core_available() {
+        assert!(std::env::var_os("NARWHAL_HOSTDOC_REQUIRE_GEOMETRY_CORE").is_none(), "geometry_core required");
+        eprintln!("skipped: geometry_core not linked");
+        return false;
+    }
+    true
+}
+
+fn oid(tag: u8) -> Id {
+    let mut b = [0u8; 16];
+    b[15] = tag;
+    Id(b)
+}
+
+const MOVE: [f64; 16] = [1.0, 0.0, 0.0, 100.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, -5.0, 0.0, 0.0, 0.0, 1.0];
+
+/// The fixture opened as .3dm (NO .narwhal contract) with a real OCCT master on the box.
+fn doc(s: &Scratch) -> Document {
+    let src = s.file("fixture.3dm");
+    narwhal_host_document::testing::write_fixture(&src).unwrap();
+    let mut doc = Document::open_3dm(&src).unwrap();
+    let mut boxed = doc.object(oid(5)).unwrap().clone();
+    boxed.master = Some(Master::measure(occt_box()).unwrap());
+    let mut tx = doc.begin("Bind");
+    tx.replace_object(boxed).unwrap();
+    tx.commit();
+    doc
+}
+
+fn bounds(m: &Master) -> Vec<f64> {
+    m.summary["bounds"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect()
+}
+
+/// gate 5: the master's exact bounds are where the proxy is.
+fn coherent(doc: &Document, id: Id) {
+    let o = doc.object(id).unwrap();
+    let proxy = geometry_facts(&doc.geometry_archive(id).unwrap()).unwrap().0;
+    let master = Master::measure(o.master.as_ref().unwrap().bintools.clone()).unwrap();
+    assert_eq!(bounds(&master), proxy.to_vec(), "master follows proxy");
+    assert_eq!(*master.summary, *o.master.as_ref().unwrap().summary, "summary is the master's own");
+}
+
+#[test]
+fn measured_summary_is_the_apps_schema1_record() {
+    if !ready() {
+        return;
+    }
+    let m = Master::measure(occt_box()).unwrap();
+    let want: Value = serde_json::json!({"wrapper_type": "TopoDS_Shape", "shape_enum": 2, "airtight": true,
+        "face_types": {"PLANE": 6}, "bounds": [0.0, 0.0, 0.0, 10.0, 10.0, 10.0],
+        // MEASURED: the app's document_schema1_volume (OCP, eps 1e-13) gives exactly this
+        "volume": 999.9999999999998});
+    assert_eq!(Value::Object(m.summary.as_ref().clone()), want);
+}
+
+#[test]
+fn open_and_curved_masters_are_summarized_as_the_app_does() {
+    if !ready() {
+        return;
+    }
+    let face = Master::measure(replay(r#"{"kind":"planar_face","loops":[[{"ctype":"polyline","points":[[0,0,0],[9,0,0],[9,9,0],[0,9,0],[0,0,0]]}]]}"#)).unwrap();
+    assert_eq!(face.summary["airtight"], false);
+    assert_eq!(face.summary["volume"], Value::Null, "an open shape has no volume");
+    assert_eq!(face.summary["face_types"], serde_json::json!({"PLANE": 1}));
+    let cyl = Master::measure(replay(r#"{"kind":"cylinder","radius":3,"height":5}"#)).unwrap();
+    assert_eq!(cyl.summary["airtight"], true);
+    assert_eq!(cyl.summary["face_types"], serde_json::json!({"CYLINDER": 1, "PLANE": 2}));
+    let v = cyl.summary["volume"].as_f64().unwrap();
+    assert!((v - std::f64::consts::PI * 45.0).abs() < 1e-9, "{v}");
+}
+
+#[test]
+fn moving_a_master_moves_master_key_summary_and_recipe_together() {
+    if !ready() {
+        return;
+    }
+    let s = Scratch::new("o1");
+    let mut doc = doc(&s);
+    let before = doc.object(oid(5)).unwrap().clone();
+    let moved = doc.transformed_object(oid(5), &MOVE).unwrap();
+    assert_ne!(moved.master.as_ref().unwrap().bintools, before.master.as_ref().unwrap().bintools);
+    assert_ne!(moved.geometry.user_string(MASTER_KEY), before.geometry.user_string(MASTER_KEY), "fresh key");
+    assert_eq!(bounds(moved.master.as_ref().unwrap()), [100.0, 0.0, -5.0, 110.0, 10.0, 5.0]);
+    let recipe: Value = serde_json::from_str(moved.geometry.recipe().unwrap()).unwrap();
+    let x: Vec<f64> = recipe["xform"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+    assert_eq!(x, MOVE.to_vec(), "recipe xform = move @ identity");
+    assert_eq!(recipe["kind"], "box");
+    let mut tx = doc.begin("Move");
+    tx.replace_object(moved.clone()).unwrap();
+    tx.commit();
+    coherent(&doc, oid(5));
+    let out = s.file("moved.narwhal");
+    doc.save_narwhal(&out).unwrap();
+    let again = Document::open_narwhal(&out).unwrap();
+    coherent(&again, oid(5));
+    assert_eq!(again.object(oid(5)).unwrap().master, moved.master);
+    assert_eq!(again.object_ids(), doc.object_ids(), "the moved object keeps its place");
+    // Undo puts master, key and recipe back together
+    doc.undo().unwrap();
+    assert_eq!(*doc.object(oid(5)).unwrap(), before);
+    coherent(&doc, oid(5));
+}
+
+#[test]
+fn a_second_move_composes_and_rotation_is_exact() {
+    if !ready() {
+        return;
+    }
+    let s = Scratch::new("o2");
+    let mut doc = doc(&s);
+    let once = doc.transformed_object(oid(5), &MOVE).unwrap();
+    let mut tx = doc.begin("Move");
+    tx.replace_object(once).unwrap();
+    tx.commit();
+    // 90 degrees about z
+    let rot = [0.0, -1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
+    let twice = doc.transformed_object(oid(5), &rot).unwrap();
+    assert_eq!(bounds(twice.master.as_ref().unwrap()), [-10.0, 100.0, -5.0, 0.0, 110.0, 5.0]);
+    let recipe: Value = serde_json::from_str(twice.geometry.recipe().unwrap()).unwrap();
+    let x: Vec<f64> = recipe["xform"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+    assert_eq!(x, vec![0.0, -1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 100.0, 0.0, 0.0, 1.0, -5.0, 0.0, 0.0, 0.0, 1.0]);
+    assert_eq!(twice.master.as_ref().unwrap().summary["volume"].as_f64().unwrap().round(), 1000.0);
+}
+
+#[test]
+fn shear_of_a_master_is_refused_by_name() {
+    if !ready() {
+        return;
+    }
+    let s = Scratch::new("o3");
+    let doc = doc(&s);
+    let err = doc.transformed_object(oid(5), &[2.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0])
+        .unwrap_err();
+    assert!(err.message().contains("not implemented yet"), "{err}");
+}
+
+#[test]
+fn copy_then_move_gives_two_independent_masters() {
+    if !ready() {
+        return;
+    }
+    let s = Scratch::new("o4");
+    let mut doc = doc(&s);
+    let copy = doc.duplicate_object(oid(5)).unwrap();
+    let id = copy.id;
+    let mut tx = doc.begin("Copy");
+    tx.add_object(copy).unwrap();
+    tx.commit();
+    let moved = doc.transformed_object(id, &MOVE).unwrap();
+    let mut tx = doc.begin("Move");
+    tx.replace_object(moved).unwrap();
+    tx.commit();
+    coherent(&doc, oid(5));
+    coherent(&doc, id);
+    let out = s.file("copy.narwhal");
+    doc.save_narwhal(&out).unwrap();
+    let again = Document::open_narwhal(&out).unwrap();
+    assert_eq!(bounds(again.object(oid(5)).unwrap().master.as_ref().unwrap()), [0.0, 0.0, 0.0, 10.0, 10.0, 10.0]);
+    assert_eq!(bounds(again.object(id).unwrap().master.as_ref().unwrap()), [100.0, 0.0, -5.0, 110.0, 10.0, 5.0]);
+}
+
+#[test]
+fn new_narwhal_without_an_opened_contract_round_trips() {
+    if !ready() {
+        return;
+    }
+    let s = Scratch::new("o5");
+    let mut doc = doc(&s);
+    assert!(doc.narwhal_contract().is_none());
+    let out = s.file("new.narwhal");
+    doc.save_narwhal(&out).unwrap();
+    let again = Document::open_narwhal(&out).unwrap();
+    let c = &again.narwhal_contract().unwrap().0;
+    assert_eq!(c["occt_version"], "8.0.1.0");
+    assert_eq!(c["bintools_format"], 4);
+    assert_eq!(c["schema"], 1);
+    assert_eq!(again.object(oid(5)).unwrap().master, doc.object(oid(5)).unwrap().master);
+}
+
+/// A `native_master_ref` recipe stays a ref only where it names the object's own master;
+/// otherwise its exact bytes are embedded (a moved master, a .3dm save).
+#[test]
+fn master_refs_are_kept_or_embedded() {
+    if !ready() {
+        return;
+    }
+    let s = Scratch::new("o6");
+    let mut doc = doc(&s);
+    let sha = narwhal_host_document::testing::sha256_hex(&doc.object(oid(5)).unwrap().master.as_ref().unwrap().bintools);
+    let r = format!("{{\"encoding\": \"OCCT BinTools\", \"kind\": \"native_master_ref\", \"sha256\": \"{sha}\", \"wrapper_type\": \"TopoDS_Solid\"}}");
+    let o = doc.with_geometry_user_string(oid(5), RECIPE_KEY, Some(&r)).unwrap();
+    let mut tx = doc.begin("Ref");
+    tx.replace_object(o).unwrap();
+    tx.commit();
+    let kept = s.file("kept.narwhal");
+    doc.save_narwhal(&kept).unwrap();
+    let again = Document::open_narwhal(&kept).unwrap();
+    assert_eq!(again.narwhal_contract().unwrap().0["schema"], 2, "a kept ref is schema 2");
+    assert_eq!(again.object(oid(5)).unwrap().geometry.recipe(), Some(r.as_str()));
+    assert!(again.object(oid(5)).unwrap().geometry.user_string(MASTER_DIGEST_KEY).is_some());
+    // .3dm: the bytes do not travel, so the ref is embedded
+    doc.save_3dm(&s.file("ref.3dm")).unwrap();
+    let flat = Document::open_3dm(&s.file("ref.3dm")).unwrap();
+    let embedded: Value = serde_json::from_str(flat.object(oid(5)).unwrap().geometry.recipe().unwrap()).unwrap();
+    assert_eq!(embedded["kind"], "native_master");
+    assert!(embedded.get("sha256").is_none());
+    // moved: the ref names the OLD bytes, which are embedded with the composed xform
+    let moved = doc.transformed_object(oid(5), &MOVE).unwrap();
+    let mut tx = doc.begin("Move");
+    tx.replace_object(moved).unwrap();
+    tx.commit();
+    let out = s.file("moved.narwhal");
+    doc.save_narwhal(&out).unwrap();
+    let again = Document::open_narwhal(&out).unwrap();
+    assert_eq!(again.narwhal_contract().unwrap().0["schema"], 1);
+    let rec: Value = serde_json::from_str(again.object(oid(5)).unwrap().geometry.recipe().unwrap()).unwrap();
+    assert_eq!(rec["kind"], "native_master");
+    assert_eq!(rec["xform"][3], 100.0);
+}

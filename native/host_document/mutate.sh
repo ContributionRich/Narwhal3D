@@ -3,23 +3,31 @@
 # Needs NARWHAL_OPENNURBS_TREE / NARWHAL_OPENNURBS_BUILD (as run_tests.sh sets them).
 set -u
 cd "$(dirname "$0")"
-export NARWHAL_HOSTDOC_REQUIRE_OPENNURBS=1
+export NARWHAL_HOSTDOC_REQUIRE_OPENNURBS=1 NARWHAL_HOSTDOC_REQUIRE_GEOMETRY_CORE=1
+: "${NARWHAL_GEOMETRY_CORE_DIR:?set to the geometry_core release directory}"
 fail=0
+# geometry_core is linked as a shared library: a mutant there needs its release rebuilt
+# (NARWHAL_GEOMETRY_CORE_DIR must be that build's release directory).
+rebuild_core() {
+    case $1 in ../geometry_core/*) (cd ../geometry_core && CARGO_TARGET_DIR="$(dirname "$NARWHAL_GEOMETRY_CORE_DIR")" \
+        cargo +1.95.0 build --release --offline -q >/dev/null 2>&1) ;; esac
+}
 mutant() {  # name file perl-substitution
     local name=$1 file=$2 expr=$3
     cp "$file" "$file.orig"
     perl -0pi -e "$expr" "$file"
     if cmp -s "$file" "$file.orig"; then
         echo "MUTANT NOT APPLIED: $name"; fail=1
-    elif cargo +1.95.0 test --offline -q >/dev/null 2>&1; then
+    elif ! rebuild_core "$file" || cargo +1.95.0 test --offline -q >/dev/null 2>&1; then
         echo "SURVIVED: $name"; fail=1
     else
         echo "RED: $name"
     fi
     mv "$file.orig" "$file"
     touch "$file"   # the restored copy is older than the mutant build: force a rebuild
+    rebuild_core "$file" || { echo "geometry_core failed to rebuild after restore"; exit 2; }
 }
-mutant keeps-deleted-objects cpp/hostdoc.cpp 's/if \(!kept\.count\(c->Id\(\)\)\) remove\.push_back/if (false) remove.push_back/'
+mutant keeps-deleted-objects cpp/hostdoc.cpp 's/ON_ModelComponentReference ref = fresh\.RemoveModelComponent\(ON_ModelComponent::Type::ModelGeometry, id\);/ON_ModelComponentReference ref = kept.count(id) ? fresh.RemoveModelComponent(ON_ModelComponent::Type::ModelGeometry, id) : ON_ModelComponentReference();/'
 mutant ignores-layer-edits cpp/hostdoc.cpp 's/take_layer\(in, \*l\);\n                continue;/{ ON_Layer scratch; take_layer(in, scratch); }\n                continue;/'
 mutant drops-attribute-edits src/codec.rs 's/\(Payload::Source, _\) => 2,/(Payload::Source, _) => 0,/'
 mutant drop-does-not-cancel src/history.rs 's/if !self\.finished \{\n            self\.rollback\(\);/if !self.finished {\n            self.finished = true;/'
@@ -29,8 +37,24 @@ mutant commit-keeps-redo src/history.rs 's/self\.undo\.push\(record\);\n        
 mutant undo-keeps-selection src/history.rs 's/doc\.selection\.remove\(id\);/let _ = id;/'
 mutant undo-loses-order src/history.rs 's/doc\.order\.insert\(\(\*at\)\.min\(doc\.order\.len\(\)\), \*id\);/doc.order.push(*id);/'
 mutant no-sha-check src/narwhal.rs 's/if hex_sha\(&sha\) != digest \{/if false {/'
-mutant no-digest-binding src/narwhal.rs 's/if object\.geometry\.user_string\(MASTER_DIGEST_KEY\) != Some\(digest\.as_str\(\)\) \{\n                let bytes/if false {\n                let bytes/'
+mutant no-digest-binding src/lib.rs 's/if object\.geometry\.user_string\(MASTER_DIGEST_KEY\) != Some\(digest\.as_str\(\)\) \{/if false {/'
 mutant copy-keeps-key src/lib.rs 's/if copy\.master\.is_some\(\) \{/if false {/'
 mutant no-honesty-check src/narwhal.rs 's/if declared == Some\(ANALYTIC_MASTER\) \{/if false {/'
-mutant moves-master src/lib.rs 's/if source\.master\.is_some\(\) \{\n            return Err/if false {\n            return Err/'
+mutant master-left-behind src/lib.rs 's/out\.master = Some\(moved\);/let _ = moved;/'
+mutant stale-master-key src/lib.rs 's/bytes = ffi::set_user_string\(&bytes, MASTER_KEY, Some\(&key\)\)\?\.into\(\);/let _ = &key;/'
+mutant recipe-left-behind src/lib.rs 's/bytes = ffi::set_user_string\(&bytes, RECIPE_KEY, Some\(&composed\)\)\?\.into\(\);/let _ = composed;/'
+mutant compose-wrong-order src/recipe.rs 's/let after = mat_mul\(matrix, &before\);/let after = mat_mul(\&before, matrix);/'
+mutant ref-never-embedded src/lib.rs 's/if narwhal && own\.as_deref\(\) == Some\(sha\.as_str\(\)\) \{/if true {/'
+mutant schema-always-1 src/narwhal.rs 's/if refs_kept > 0 \{ 2 \} else \{ 1 \}/1/'
+mutant no-default-contract src/narwhal.rs 's/self\.contract\.clone\(\)\.unwrap_or_else\(default_contract\)/self.contract.clone().ok_or_else(|| Error::new("no contract"))?/'
+mutant edited-appended cpp/hostdoc.cpp 's/        for \(auto& a : adds\) \{\n            ON_ModelComponentReference ref;/        std::stable_partition(adds.begin(), adds.end(), [](const Add\& a) { return a.kept; });\n        for (auto\& a : adds) {\n            ON_ModelComponentReference ref;/'
+mutant core-transform-drops-translation ../geometry_core/cpp/document_master.inc 's/trsf\.SetValues\(m\[0\], m\[1\], m\[2\], m\[3\], m\[4\], m\[5\], m\[6\], m\[7\], m\[8\], m\[9\], m\[10\], m\[11\]\)/trsf.SetValues(m[0], m[1], m[2], 0.0, m[4], m[5], m[6], 0.0, m[8], m[9], m[10], 0.0)/'
+mutant core-summary-miscounts-faces ../geometry_core/cpp/document_master.inc 's/output\[3 \+ index\] \+= 1\.0;/output[3 + index] += 2.0;/'
+mutant core-open-called-airtight ../geometry_core/cpp/document_master.inc 's/output\[2\] = schema1_airtight\(shape\) \? 1\.0 : 0\.0;/output[2] = 1.0;/'
+mutant display-drops-inner-loops cpp/display.inc 's/o\.u32\(static_cast<uint32_t>\(face\.m_li\.Count\(\)\)\);\n        for \(int li = 0; li < face\.m_li\.Count\(\); \+\+li\) \{/o.u32(face.m_li.Count() ? 1u : 0u);\n        for (int li = 0; li < (face.m_li.Count() ? 1 : 0); ++li) {/'
+mutant display-quad-one-triangle cpp/display.inc 's/if \(f\.IsQuad\(\)\) \{ tris/if (false) { tris/'
+mutant display-extrusion-unsupported cpp/display.inc 's/\} else if \(g\.HasBrepForm\(\)\) \{/} else if (false) {/'
+mutant display-weight-dropped cpp/display.inc 's/o\.f64\(nc\.m_dim > 2 \? cv\.z : 0\.0\); o\.f64\(cv\.w\);/o.f64(nc.m_dim > 2 ? cv.z : 0.0); o.f64(1.0);/'
+mutant planar-face-no-kink-split cpp/display.inc 's/    while \(curve\.GetNextDiscontinuity/    while (false \&\& curve.GetNextDiscontinuity/'
+mutant planar-face-ignores-holes cpp/display.inc 's/for \(uint32_t i = 1; i < count; \+\+i\) \{\n            if \(!loops/for (uint32_t i = count; i < count; ++i) {\n            if (!loops/'
 exit $fail

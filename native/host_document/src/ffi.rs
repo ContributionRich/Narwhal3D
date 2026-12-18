@@ -33,6 +33,11 @@ mod sys {
             error: *mut *mut c_char) -> c_int;
         pub fn nhd_records(path: *const c_char, size: *mut usize, error: *mut *mut c_char) -> *mut u8;
         pub fn nhd_write_fixture(path: *const c_char, error: *mut *mut c_char) -> c_int;
+        pub fn nhd_display(bytes: *const u8, n: usize, size: *mut usize, error: *mut *mut c_char) -> *mut u8;
+        pub fn nhd_build_point(xyz: *const f64, size: *mut usize, error: *mut *mut c_char) -> *mut u8;
+        pub fn nhd_build_box(corners: *const f64, size: *mut usize, error: *mut *mut c_char) -> *mut u8;
+        pub fn nhd_build_surface_brep(bytes: *const u8, n: usize, size: *mut usize, error: *mut *mut c_char) -> *mut u8;
+        pub fn nhd_build_planar_face(bytes: *const u8, n: usize, size: *mut usize, error: *mut *mut c_char) -> *mut u8;
     }
 }
 
@@ -135,6 +140,21 @@ mod imp {
         call!(nhd_nurbs_surface(rational as i32, order[0], order[1], count[0], count[1], cv.as_ptr(),
             ku.as_ptr(), kv.as_ptr()))
     }
+    pub fn display(bytes: &[u8]) -> Result<Vec<u8>, Error> {
+        call!(nhd_display(bytes.as_ptr(), bytes.len()))
+    }
+    pub fn build_point(p: &[f64; 3]) -> Result<Vec<u8>, Error> {
+        call!(nhd_build_point(p.as_ptr()))
+    }
+    pub fn build_box(c: &[f64; 24]) -> Result<Vec<u8>, Error> {
+        call!(nhd_build_box(c.as_ptr()))
+    }
+    pub fn build_surface_brep(bytes: &[u8]) -> Result<Vec<u8>, Error> {
+        call!(nhd_build_surface_brep(bytes.as_ptr(), bytes.len()))
+    }
+    pub fn build_planar_face(bytes: &[u8]) -> Result<Vec<u8>, Error> {
+        call!(nhd_build_planar_face(bytes.as_ptr(), bytes.len()))
+    }
     pub fn records(path: &Path) -> Result<Vec<u8>, Error> {
         let p = cpath(path)?;
         call!(nhd_records(p.as_ptr()))
@@ -173,6 +193,11 @@ mod imp {
     pub fn nurbs_surface(_: bool, _: [i32; 2], _: [i32; 2], _: &[f64], _: &[f64], _: &[f64])
         -> Result<Vec<u8>, Error> { no() }
     pub fn records(_: &Path) -> Result<Vec<u8>, Error> { no() }
+    pub fn display(_: &[u8]) -> Result<Vec<u8>, Error> { no() }
+    pub fn build_point(_: &[f64; 3]) -> Result<Vec<u8>, Error> { no() }
+    pub fn build_box(_: &[f64; 24]) -> Result<Vec<u8>, Error> { no() }
+    pub fn build_surface_brep(_: &[u8]) -> Result<Vec<u8>, Error> { no() }
+    pub fn build_planar_face(_: &[u8]) -> Result<Vec<u8>, Error> { no() }
     pub fn write_fixture(_: &Path) -> Result<(), Error> { no() }
 }
 
