@@ -402,3 +402,25 @@ fn windows_msvc_math_error_capture_and_code23_parity() {
     }
     assert_eq!(seen_ids.len(), linux_code23.len());
 }
+
+#[test]
+fn retired_python_host_smoke_values_at_the_abi() {
+    // The exact live values the deleted spike/test_native_calc.py smoke asserted through the
+    // deleted narwhal3d/calc.py wrapper, pinned here at the C ABI instead.
+    let r = eval_calc("1+2*3", "Meters");
+    assert_eq!((r.code, r.value), (0, 7.0));
+    let r = eval_calc("27cm", "Meters");
+    assert_eq!(r.code, 0);
+    assert!((r.value - 0.27).abs() < 1e-12, "{r:?}");
+    let r = eval_calc("1/0", "Meters");
+    assert_eq!((r.code, r.start, r.end), (3, 0, 3));
+    let r = eval_calc("pow(1e308,2)", "Meters");
+    assert_eq!((r.code, r.start, r.end), (23, 0, 3));
+    // A non-string model unit reaches Rust as model kind 0 with no unit text.
+    let r = eval_calc_raw(&u32s("1+2*3"), &[], 0);
+    assert_eq!((r.code, r.value), (0, 7.0));
+    let r = eval_calc_raw(&u32s("1mm"), &[], 0);
+    assert_eq!((r.code, r.start, r.end), (4, 1, 3), "{r:?}");
+    let r = eval_calc_raw(&u32s("16'5\""), &[], 0);
+    assert_eq!(r.code, 24, "{r:?}");
+}

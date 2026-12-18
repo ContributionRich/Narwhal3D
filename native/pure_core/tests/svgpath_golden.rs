@@ -642,3 +642,30 @@ fn abi_invalid_pointers_and_budget() {
         -1
     );
 }
+
+#[test]
+fn retired_python_host_smoke_values_at_the_abi() {
+    // The exact live values the deleted spike/test_native_svgpath.py asserted through the
+    // deleted narwhal3d/svgpath.py wrapper, pinned here at the C ABI instead.
+    let (p, o, f) = parsed("M 0 0 L 10 0 Z");
+    assert_eq!((o, f, p.len()), (vec![0], vec![1], 16));
+    let error = |case: &str| {
+        let text: Vec<u32> = case.chars().map(u32::from).collect();
+        let mut counts = [usize::MAX; 2];
+        let mut err = PathError::default();
+        let status = unsafe { call(&text, &mut [], &mut [], &mut [], &mut counts, &mut err) };
+        assert_eq!((status, counts), (2, [0, 0]), "{case}");
+        err
+    };
+    let e = error("1");
+    assert_eq!((e.kind, e.value), (1, 1.0));
+    let e = error("M 0 0 5 L 1 2");
+    assert_eq!(
+        (e.kind, e.command, e.expected, e.actual),
+        (3, u32::from(b'M'), 2, 1)
+    );
+    let e = error("+");
+    assert_eq!((e.kind, e.start, e.end), (4, 0, 1));
+    let e = error("M0 0L\u{b2} 1");
+    assert_eq!((e.kind, e.start, e.end), (4, 5, 6));
+}
