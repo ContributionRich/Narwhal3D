@@ -14,8 +14,8 @@
 //! - 3: output buffer too short (`out_count` / `sample_count` receives required length)
 
 use crate::selection_gesture::{
-    at_selection_step, ctrl_shift_group_member_applies, drag_mode, group_candidates, is_click,
-    is_trim_drag_command, modifier_action, normalise_rect, plan_trim_samples,
+    at_selection_step, ctrl_shift_group_member_applies, drag_mode, group_candidates,
+    is_trim_drag_command, modifier_action, normalise_rect, plan_trim_samples, press_is_pick,
     resolve_choices_route, resolve_selection_end, shift_length_component_accept,
     shift_length_component_gate, trim_drag_excluded_lone_index, trim_step_hit, PickMode,
     SelectionAction, SelectionEndOutcome, SubobjectKind,
@@ -41,7 +41,13 @@ pub const SEL_FLAG_WAS_ACTIVE: u32 = 1 << 2;
 pub const SEL_FLAG_IS_ALIGNING: u32 = 1 << 3;
 pub const SEL_FLAG_HAS_PICK_EDGE: u32 = 1 << 4;
 pub const SEL_FLAG_HAS_GRIPS_VISIBLE: u32 = 1 << 5;
-const SEL_FLAG_MASK: u32 = SEL_FLAG_SHIFT
+/// The press landed on a pickable object (host pick at the press point).
+pub const SEL_FLAG_PRESS_ON_OBJECT: u32 = 1 << 6;
+/// Alt was held at the press: always a window/crossing rectangle.
+pub const SEL_FLAG_FORCE_RECT: u32 = 1 << 7;
+const SEL_FLAG_MASK: u32 = SEL_FLAG_PRESS_ON_OBJECT
+    | SEL_FLAG_FORCE_RECT
+    | SEL_FLAG_SHIFT
     | SEL_FLAG_CTRL
     | SEL_FLAG_WAS_ACTIVE
     | SEL_FLAG_IS_ALIGNING
@@ -295,10 +301,18 @@ pub unsafe extern "C" fn narwhal_ui_selection_drag_eval_v1(
     let shift = (inp.flags & SEL_FLAG_SHIFT) != 0;
     let ctrl = (inp.flags & SEL_FLAG_CTRL) != 0;
     let was_active = (inp.flags & SEL_FLAG_WAS_ACTIVE) != 0;
+    let held_pick = press_is_pick(
+        inp.start_x,
+        inp.start_y,
+        inp.now_x,
+        inp.now_y,
+        (inp.flags & SEL_FLAG_PRESS_ON_OBJECT) != 0,
+        (inp.flags & SEL_FLAG_FORCE_RECT) != 0,
+    );
 
     let reply = match inp.op {
         OP_SEL_UPDATE => {
-            let click = is_click(inp.start_x, inp.start_y, inp.now_x, inp.now_y);
+            let click = held_pick;
             let active = !click;
             let rect = normalise_rect(inp.start_x, inp.start_y, inp.now_x, inp.now_y);
             let mode = drag_mode(inp.start_x, inp.now_x);
@@ -347,7 +361,7 @@ pub unsafe extern "C" fn narwhal_ui_selection_drag_eval_v1(
                 inp.now_y,
                 shift,
                 ctrl,
-                was_active,
+                was_active && !held_pick,
                 is_aligning,
                 has_pick_edge,
                 has_grips_visible,

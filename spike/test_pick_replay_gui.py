@@ -52,6 +52,8 @@ def launch():
     source.add_argument('--file', type=Path)
     source.add_argument('--synthetic', action='store_true', help='generate public exact boxes')
     parser.add_argument('--focus', default='', help='object to frame (as ZS did), e.g. Copy396')
+    parser.add_argument('--jitter', default='0,0',
+                        help='DX,DY pixels the hand moves between press and release (bug #1031)')
     args = parser.parse_args()
     out = Path(tempfile.mkdtemp(prefix='pick-replay-gui-'))
     if args.synthetic:
@@ -90,6 +92,7 @@ def launch():
         folder.mkdir()
         env[key] = str(folder)
     env.update(PICK_REPLAY_OUTPUT=str(out), PICK_REPLAY_FILE=str(model), PICK_REPLAY_FOCUS=args.focus,
+               PICK_REPLAY_JITTER=args.jitter,
                PYTHONDONTWRITEBYTECODE='1', NARWHAL3D_SETTINGS_FILE=str(out / 'preferences.json'),
                NARWHAL3D_NO_DIALOGS='1', NARWHAL3D_DEFER_FIRST_PRESENT='1',
                NARWHAL3D_STATUSBAR_HEIGHT='37', PYTHONPATH=str(ROOT / 'vendor/occt'))
@@ -278,6 +281,7 @@ def run():
         low = Vector(tuple(min(p[i] for p in box) for i in range(3)))
         high = Vector(tuple(max(p[i] for p in box) for i in range(3)))
     RESULT['focus'] = None if focus is None else focus.name
+    RESULT['jitter'] = JITTER
     points, misses = [], []
     # Oblique faces are what the bug needs: several elevations and azimuths.
     for elevation, azimuth in VIEWS:
@@ -299,7 +303,18 @@ def run():
             yield .1
             event('LEFTMOUSE', 'PRESS', point)
             yield .05
-            event('LEFTMOUSE', 'RELEASE', point)
+            # A person's hand moves a little while the button is down (#1031): drag with the
+            # button held, then release where the cursor ended up.
+            if JITTER != (0.0, 0.0):
+                moved = (point[0] + JITTER[0] / 2, point[1] + JITTER[1] / 2)
+                event('MOUSEMOVE', 'NOTHING', moved)
+                yield .03
+                moved = (point[0] + JITTER[0], point[1] + JITTER[1])
+                event('MOUSEMOVE', 'NOTHING', moved)
+                yield .03
+            else:
+                moved = point
+            event('LEFTMOUSE', 'RELEASE', moved)
             yield .25
             session = ui.selection_menu.current()
             if session is not None:
@@ -374,6 +389,7 @@ try:
     from mathutils import Euler, Vector
     from narwhal3d import ui, filedialog, file_commands
     check(not bpy.app.background, 'real window required')
+    JITTER = tuple(float(v) for v in os.environ.get('PICK_REPLAY_JITTER', '0,0').split(','))
     STEPS = run()
     bpy.app.timers.register(tick, first_interval=.1)
 except BaseException:

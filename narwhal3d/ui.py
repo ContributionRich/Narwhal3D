@@ -10536,7 +10536,8 @@ class NARWHAL_OT_command_input(Operator):
                             clear_control_point_selection()
                         self._redraw()
                         return {"RUNNING_MODAL"}
-                    _sel_drag_begin(area, region, rx, ry, shift=event.shift, ctrl=event.ctrl)
+                    _sel_drag_begin(area, region, rx, ry, shift=event.shift, ctrl=event.ctrl,
+                                    alt=event.alt)
                     self._redraw()
                     return {"RUNNING_MODAL"}
                 elif pkind == shell_input.PTR_SELECTION_COMMAND:
@@ -10568,7 +10569,8 @@ class NARWHAL_OT_command_input(Operator):
                             st.feed_line('')
                         self._redraw()
                         return {"RUNNING_MODAL"}
-                    _sel_drag_begin(area, region, rx, ry, shift=event.shift, ctrl=event.ctrl)
+                    _sel_drag_begin(area, region, rx, ry, shift=event.shift, ctrl=event.ctrl,
+                                    alt=event.alt)
                     self._redraw()
                     return {"RUNNING_MODAL"}
                 elif pkind == shell_input.PTR_PASS_THROUGH:
@@ -22488,12 +22490,35 @@ def _trim_drag_end(mouse_x=None, mouse_y=None):
     return trimmed
 
 
-def _sel_drag_begin(area, region, rx, ry, shift=False, ctrl=False):
-    """Record the press. Always succeeds -- it may turn out to be a click."""
+def _press_on_object(area, region, rx, ry):
+    """Whether region pixel (rx, ry) picks an object -- the fact the Rust gesture policy
+    needs to keep a press on an object a pick (`press_is_pick`, bug #1031). The
+    candidates are the ones the release's click reads, so this warms that cache."""
+    import sys
+    space = getattr(area, "spaces", None)
+    space = space.active if space is not None else None
+    if space is None or getattr(space, "region_3d", None) is None:
+        return False
+    try:
+        return bool(pick_candidates.at(sys.modules[__name__], area, space, region,
+                                       rx, ry, 'object'))
+    except native_selection.REFUSALS:
+        raise
+    except Exception as e:  # noqa: BLE001 -- named, then the press is a plain gesture
+        print(f"[narwhal3d] press pick failed: {e!r}")
+        return False
+
+
+def _sel_drag_begin(area, region, rx, ry, shift=False, ctrl=False, alt=False):
+    """Record the press. Always succeeds -- it may turn out to be a click.
+
+    A press ON an object stays a pick however the hand moves before release, unless
+    Alt forces a rectangle (MEASURED, options/mouse.htm; decided in Rust)."""
     global _sel_drag
 
     _sel_drag = {"start": (rx, ry), "now": (rx, ry), "pane": _pane_key(area),
-                 "shift": shift, "ctrl": ctrl, "active": False}
+                 "shift": shift, "ctrl": ctrl, "active": False, "force_rect": bool(alt),
+                 "on_object": (not alt) and _press_on_object(area, region, rx, ry)}
     return True
 
 
@@ -22508,7 +22533,9 @@ def _sel_drag_update(mouse_x, mouse_y):
     st["now"] = (mouse_x - region.x, mouse_y - region.y)
     x0, y0 = st["start"]
     x1, y1 = st["now"]
-    st["active"] = _sel_gesture.selection_drag_update(x0, y0, x1, y1, st["shift"], st["ctrl"])
+    st["active"] = _sel_gesture.selection_drag_update(
+        x0, y0, x1, y1, st["shift"], st["ctrl"],
+        press_on_object=st.get("on_object", False), force_rect=st.get("force_rect", False))
     return st["active"]
 
 
@@ -22661,6 +22688,7 @@ def _sel_drag_end():
         is_aligning=bool(getattr(cmd, '_aligning', False)),
         has_pick_edge=callable(getattr(cmd, 'pick_edge', None)),
         has_grips_visible=rv3d is not None and effective_points_on(),
+        press_on_object=st.get("on_object", False), force_rect=st.get("force_rect", False),
     )
     if outcome == _sel_gesture.OUTCOME_ALIGN_CLICK:
         _sweep_orientation_click(area, space, region, x0, y0, shift=shift, ctrl=ctrl)
