@@ -1584,7 +1584,6 @@
         "end_arc",
         "end_segment",
         "plan_extend_output",
-        "native_extend (whole module)",
         "ExtendCmd._feed",
         "ExtendCmd._length_to_boundary",
         "ExtendCmd._extend_one",
