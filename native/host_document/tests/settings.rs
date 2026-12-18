@@ -244,3 +244,54 @@ fn material_table_add_rename_colour_and_assign() {
     doc.save_3dm(&undone).unwrap();
     assert_eq!(records(&undone).unwrap(), records(&src).unwrap());
 }
+
+#[test]
+fn material_delete_refuses_or_reassigns_and_layers_take_materials() {
+    if !require_opennurbs() {
+        return;
+    }
+    let s = Scratch::new("set-matdel");
+    let src = fixture(&s);
+    let mut doc = Document::open_3dm(&src).unwrap();
+    let red = doc.materials()[0].id;
+    let layer = doc.layers()[0].id;
+    assert!(doc.layer_material(layer).is_none());
+    let mut tx = doc.begin("Materials");
+    let e = tx.delete_material(red, None).unwrap_err();
+    assert!(e.message().contains("2 object(s)") && e.message().contains("replacement"), "{e}");
+    assert!(tx.delete_material(red, Some(red)).is_err());
+    let blue = tx.add_material("Blue", [0, 0, 255, 255]).unwrap();
+    let spare = tx.add_material("Spare", [9, 9, 9, 255]).unwrap();
+    tx.delete_material(spare, None).unwrap();
+    assert!(tx.set_layer_material(layer, Some(Id::new_random())).is_err());
+    assert!(tx.set_layer_material(Id::new_random(), Some(blue)).is_err());
+    tx.set_layer_material(layer, Some(red)).unwrap();
+    // reassignment: objects 1 and 4 and the layer move to Blue, Red goes
+    tx.delete_material(red, Some(blue)).unwrap();
+    assert!(tx.commit());
+    assert_eq!(doc.undo_count(), 1);
+    assert_eq!(doc.object(oid(1)).unwrap().attributes.material, blue);
+    let out = s.file("deleted.3dm");
+    doc.save_3dm(&out).unwrap();
+    let again = Document::open_3dm(&out).unwrap();
+    let mats: Vec<_> = again.materials().iter().map(|m| (m.id, m.name.as_str())).collect();
+    assert_eq!(mats, [(blue, "Blue")]);
+    for t in [1, 4] {
+        assert_eq!(again.object_material(oid(t), None).unwrap().map(|m| m.id), Some(blue), "object {t}");
+    }
+    assert_eq!(again.layer_material(layer).map(|m| m.id), Some(blue));
+    assert_eq!(again.object_material(oid(3), None).unwrap().map(|m| m.id), Some(blue), "by layer");
+    // clearing a saved layer material saves too
+    let mut reopened = Document::open_3dm(&out).unwrap();
+    let mut tx = reopened.begin("Layer material");
+    tx.set_layer_material(layer, None).unwrap();
+    assert!(tx.commit());
+    let cleared = s.file("cleared.3dm");
+    reopened.save_3dm(&cleared).unwrap();
+    assert!(Document::open_3dm(&cleared).unwrap().layer_material(layer).is_none());
+    doc.undo().unwrap();
+    assert_eq!(doc.materials().len(), 1);
+    let undone = s.file("undone.3dm");
+    doc.save_3dm(&undone).unwrap();
+    assert_eq!(records(&undone).unwrap(), records(&src).unwrap());
+}

@@ -371,6 +371,7 @@ pub(crate) struct Tables {
     pub cplanes: Vec<NamedCPlane>,
     pub views: Vec<NamedView>,
     pub materials: Vec<Material>,
+    pub layer_materials: HashMap<Id, Id>,
 }
 
 /// What the opened file's settings held (compared at save).
@@ -378,6 +379,7 @@ pub(crate) struct SettingsBase {
     pub document_text: Vec<(String, String)>,
     pub cplanes: Vec<NamedCPlane>,
     pub views: Vec<NamedView>,
+    pub layer_materials: HashMap<Id, Id>,
 }
 
 /// A block definition of the file: its member objects (mode MODE_BLOCK_MEMBER).
@@ -463,7 +465,7 @@ pub struct Document {
     base_groups: HashMap<Id, Group>,
     materials: Vec<Material>,
     pub(crate) base_materials: HashMap<Id, Material>,
-    layer_materials: HashMap<Id, Id>,
+    pub(crate) layer_materials: HashMap<Id, Id>,
     blocks: Vec<BlockDefinition>,
     pub(crate) document_text: Vec<(String, String)>,
     pub(crate) cplanes: Vec<NamedCPlane>,
@@ -522,7 +524,8 @@ impl Document {
             document_text: export.document_text.clone(),
             cplanes: export.cplanes.clone(),
             views: export.views.clone(),
-            base: SettingsBase { document_text: export.document_text, cplanes: export.cplanes, views: export.views },
+            base: SettingsBase { document_text: export.document_text, cplanes: export.cplanes, views: export.views,
+                layer_materials: export.layer_materials.clone() },
             layer_materials: export.layer_materials.clone(),
             blocks: export.blocks.clone(),
             preview: None,
@@ -626,6 +629,7 @@ impl Document {
             cplanes: self.cplanes.clone(),
             views: self.views.clone(),
             materials: self.materials.clone(),
+            layer_materials: self.layer_materials.clone(),
         }
     }
     pub(crate) fn set_tables(&mut self, t: &Tables) {
@@ -635,6 +639,7 @@ impl Document {
         self.cplanes = t.cplanes.clone();
         self.views = t.views.clone();
         self.materials = t.materials.clone();
+        self.layer_materials = t.layer_materials.clone();
     }
     pub fn layers(&self) -> &[Layer] {
         &self.layers
@@ -775,6 +780,11 @@ impl Document {
     }
     pub fn materials(&self) -> &[Material] {
         &self.materials
+    }
+    /// A layer's render material (None for the default material).
+    pub fn layer_material(&self, layer: Id) -> Option<&Material> {
+        let id = self.layer_materials.get(&layer).copied().unwrap_or(Id::NIL);
+        self.materials.iter().find(|m| m.id == id && id != Id::NIL)
     }
     pub fn blocks(&self) -> &[BlockDefinition] {
         &self.blocks

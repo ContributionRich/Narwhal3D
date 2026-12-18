@@ -479,6 +479,59 @@ impl<'a> Transaction<'a> {
         })
     }
 
+    /// Assign a layer's render material (None: the default material).
+    pub fn set_layer_material(&mut self, layer: Id, material: Option<Id>) -> Result<()> {
+        if self.doc.layer(layer).is_none() {
+            return Err(Error::new("no such layer"));
+        }
+        let id = material.unwrap_or(Id::NIL);
+        if id != Id::NIL && !self.doc.materials.iter().any(|m| m.id == id) {
+            return Err(Error::new("no such material"));
+        }
+        self.change_tables(|t| {
+            t.layer_materials.insert(layer, id);
+            Ok(())
+        })
+    }
+
+    /// Delete a material. OURS (our rule, documented): while any object or layer names it,
+    /// the delete is refused unless `replacement` is given; then every object and layer
+    /// naming it is reassigned to the replacement in this same transaction (sources
+    /// unchanged), so nothing is left pointing at a missing material.
+    pub fn delete_material(&mut self, id: Id, replacement: Option<Id>) -> Result<()> {
+        let name = self.doc.materials.iter().find(|m| m.id == id).ok_or_else(|| Error::new("no such material"))?.name.clone();
+        if let Some(r) = replacement {
+            if r == id || !self.doc.materials.iter().any(|m| m.id == r) {
+                return Err(Error::new("refused: the replacement must be another material of the document"));
+            }
+        }
+        let users: Vec<Id> = self.doc.order.iter().copied().filter(|o| self.doc.objects[o].attributes.material == id).collect();
+        let layers: Vec<Id> = self.doc.layer_materials.iter().filter(|(_, m)| **m == id).map(|(l, _)| *l).collect();
+        let Some(to) = replacement else {
+            if users.is_empty() && layers.is_empty() {
+                return self.change_tables(|t| {
+                    t.materials.retain(|m| m.id != id);
+                    Ok(())
+                });
+            }
+            return Err(Error::new(format!(
+                "refused: material \"{name}\" is used by {} object(s) and {} layer(s); name a replacement",
+                users.len(), layers.len())));
+        };
+        for o in users {
+            let mut object = self.doc.objects[&o].clone();
+            object.attributes.material = to;
+            self.replace_object(object)?;
+        }
+        self.change_tables(|t| {
+            for l in layers {
+                t.layer_materials.insert(l, to);
+            }
+            t.materials.retain(|m| m.id != id);
+            Ok(())
+        })
+    }
+
     /// Commit: one Undo record, or none when nothing changed. Returns whether one was made.
     pub fn commit(mut self) -> bool {
         self.finished = true;

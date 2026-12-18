@@ -291,6 +291,17 @@ pub(crate) fn save_plan(doc: &Document, overrides: &HashMap<Id, Arc<[u8]>>) -> V
         w.str(&m.name);
         w.0.extend_from_slice(&m.diffuse);
     }
+    // layer materials: flag 0 keep / 1 [layer id, material id] for every layer
+    if doc.layer_materials == doc.base.layer_materials {
+        w.u8(0);
+    } else {
+        w.u8(1);
+        w.u32(doc.layers.len() as u32);
+        for layer in &doc.layers {
+            w.id(layer.id);
+            w.id(doc.layer_materials.get(&layer.id).copied().unwrap_or(Id::NIL));
+        }
+    }
     w.u32(doc.order.len() as u32);
     for id in &doc.order {
         let o = &doc.objects[id];

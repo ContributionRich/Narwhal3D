@@ -889,8 +889,10 @@ int nhd_save(void* model, const uint8_t* plan, size_t n, const char* path, char*
                 throw std::runtime_error("openNURBS refused to delete a group");
         // render materials: [id, flag 0 keep / 1 edit / 2 new, name, diffuse colour]
         const uint32_t nmat = in.u32();
+        UuidSet planned_materials;
         for (uint32_t i = 0; i < nmat; ++i) {
             const ON_UUID id = in.id();
+            planned_materials.insert(id);
             const uint8_t flag = in.u8();
             if (flag == 0) {
                 if (fresh.ComponentFromId(ON_ModelComponent::Type::RenderMaterial, id).IsEmpty())
@@ -910,6 +912,31 @@ int nhd_save(void* model, const uint8_t* plan, size_t n, const char* path, char*
             ON_Material mat;
             mat.SetId(id); mat.SetName(name); mat.SetDiffuse(color);
             if (fresh.AddModelComponent(mat, false).IsEmpty()) throw std::runtime_error("openNURBS refused a new material");
+        }
+        // materials absent from the plan were deleted (the host reassigns or refuses users)
+        std::vector<ON_UUID> deleted_materials;
+        ONX_ModelComponentIterator mti(fresh, ON_ModelComponent::Type::RenderMaterial);
+        for (const ON_ModelComponent* c = mti.FirstComponent(); c; c = mti.NextComponent())
+            if (!planned_materials.count(c->Id())) deleted_materials.push_back(c->Id());
+        for (const ON_UUID& id : deleted_materials)
+            if (fresh.RemoveModelComponent(ON_ModelComponent::Type::RenderMaterial, id).IsEmpty())
+                throw std::runtime_error("openNURBS refused to delete a material");
+        // layer materials: flag 0 keep / 1 [layer id, material id (nil: default)]
+        if (in.u8() != 0) {
+            const uint32_t nlm = in.u32();
+            for (uint32_t i = 0; i < nlm; ++i) {
+                ON_ModelComponentReference ref = fresh.LayerFromId(in.id());
+                const ON_UUID mid = in.id();
+                ON_Layer* l = const_cast<ON_Layer*>(ON_Layer::Cast(ref.ModelComponent()));
+                if (!l) throw std::runtime_error("a layer material names a layer the document does not hold");
+                int index = -1;
+                if (mid != ON_nil_uuid) {
+                    const ON_ModelComponent* m = fresh.ComponentFromId(ON_ModelComponent::Type::RenderMaterial, mid).ModelComponent();
+                    if (!m) throw std::runtime_error("a layer names a material the document does not hold");
+                    index = m->Index();
+                }
+                l->SetRenderMaterialIndex(index);
+            }
         }
         struct Add { ON_UUID id; std::unique_ptr<ON_Geometry> geom; std::unique_ptr<ON_3dmObjectAttributes> attrs; bool kept = false; };
         std::vector<Add> adds;
