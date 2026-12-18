@@ -590,13 +590,32 @@ pub fn prepare_isolated_crate(crate_dir: &Path, scratch_root: &Path) -> Result<P
     let native_dir = crate_dir
         .parent()
         .ok_or_else(|| "application_core crate has no parent directory".to_string())?;
+    // Every sibling path dependency (command_core, startup, platform_host, ...) must
+    // point back at the real tree: the copy lives elsewhere, so `../x` would not resolve.
+    let mut siblings: Vec<String> = Vec::new();
+    let mut rest = manifest.as_str();
+    while let Some(at) = rest.find("path = \"../") {
+        let tail = &rest[at + "path = \"../".len()..];
+        let end = tail
+            .find('"')
+            .ok_or_else(|| "unterminated path dependency in the copied manifest".to_string())?;
+        siblings.push(tail[..end].to_string());
+        rest = &tail[end..];
+    }
     for sibling in ["command_core", "startup"] {
-        let relative = format!("path = \"../{sibling}\"");
-        if !manifest.contains(&relative) {
+        if !siblings.iter().any(|s| s == sibling) {
             return Err(format!(
-                "expected path dependency {relative} in the copied manifest"
+                "expected path dependency path = \"../{sibling}\" in the copied manifest"
             ));
         }
+    }
+    siblings.sort();
+    siblings.dedup();
+    for sibling in &siblings {
+        if sibling.contains("..") || sibling.contains('\\') {
+            return Err(format!("refusing unusual path dependency ../{sibling}"));
+        }
+        let relative = format!("path = \"../{sibling}\"");
         let sibling_path = native_dir.join(sibling).to_string_lossy().into_owned();
         let quoted = serde_json::to_string(&sibling_path)
             .map_err(|e| format!("cannot quote path {sibling_path}: {e}"))?;

@@ -208,8 +208,11 @@ fn isolated_crate_copy_rewrites_command_core_dependency_without_touching_shared_
     let work = prepare_isolated_crate(&crate_dir, &scratch.0).unwrap();
 
     let manifest = fs::read_to_string(work.join("Cargo.toml")).unwrap();
-    assert!(!manifest.contains("path = \"../command_core\""));
-    for sibling in ["command_core", "startup"] {
+    assert!(
+        !manifest.contains("path = \"../"),
+        "a relative path dependency survived the copy:\n{manifest}"
+    );
+    for sibling in ["command_core", "startup", "platform_host"] {
         assert!(
             !manifest.contains(&format!("path = \"../{sibling}\"")),
             "unresolved dependency: {sibling}"
