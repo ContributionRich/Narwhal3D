@@ -169,6 +169,35 @@ fn profile_of(doc: &crate::document::Document, name: &str) -> Result<serde_json:
     Ok(curve_profile(c))
 }
 
+/// An extrusion profile: a non-rational degree-1 curve travels as a `polyline` (its poles
+/// are exactly its vertices), so each straight segment extrudes to its own PLANE face and
+/// a rectangle gives 4 sides + 2 caps, as the reference does (it splits kinky surfaces at
+/// creases). A single kinked degree-1 B-spline face would be one creased face. Any other
+/// curve is `curve_profile`.
+fn extrusion_profile_of(
+    doc: &crate::document::Document,
+    name: &str,
+) -> Result<serde_json::Value, String> {
+    let o = doc
+        .objects
+        .iter()
+        .find(|o| o.id_string() == name)
+        .ok_or_else(|| format!("{name}: no longer in the document"))?;
+    let Geometry::Curve(c) = &o.geometry else {
+        return Err(format!("{name}: not a curve"));
+    };
+    Ok(extrusion_profile(c))
+}
+
+pub(crate) fn extrusion_profile(c: &crate::document::NurbsCurve) -> serde_json::Value {
+    let rational = c.cvs.chunks_exact(4).any(|h| (h[3] - 1.0).abs() > 0.0);
+    if c.order == 2 && !rational && c.cvs.len() >= 8 {
+        let points: Vec<P3> = c.cvs.chunks_exact(4).map(|h| [h[0], h[1], h[2]]).collect();
+        return serde_json::json!({"ctype": "polyline", "points": points});
+    }
+    curve_profile(c)
+}
+
 pub(crate) fn curve_profile(c: &crate::document::NurbsCurve) -> serde_json::Value {
     let (poles, weights): (Vec<P3>, Vec<f64>) = c
         .cvs
@@ -1755,7 +1784,7 @@ impl App {
                     .names
                     .iter()
                     .map(|n| {
-                        let profile = profile_of(doc, n)?;
+                        let profile = extrusion_profile_of(doc, n)?;
                         exact_solid(
                             "extrusion",
                             serde_json::json!({"kind": "extrusion", "profile": profile,
@@ -3836,7 +3865,7 @@ impl App {
                 let solid = !open && closed_planar(c);
                 exact_solid(
                     "extrusion",
-                    serde_json::json!({"kind": "extrusion", "profile": curve_profile(c),
+                    serde_json::json!({"kind": "extrusion", "profile": extrusion_profile(c),
                         "dir": v, "both": false, "solid": solid}),
                 )
             })
@@ -6713,9 +6742,9 @@ mod exact_solids {
                 && d[2].as_f64().unwrap().abs() < 1e-9,
             "{d}"
         );
-        // MEASURED: the degree-1 rectangle extrudes to ONE kinked side face + 2 caps
-        // (splitting at kinks into 4 planes is a separate, pre-existing gap).
-        assert_eq!(faces, 3);
+        // 4 planar sides + 2 caps: the kinked rectangle is split at its creases.
+        assert_eq!(v["profile"]["ctype"], "polyline");
+        assert_eq!(faces, 6);
         assert!(
             (closed_volume(&a) - 24.0).abs() < 1e-9,
             "{}",
@@ -6731,7 +6760,7 @@ mod exact_solids {
         let (v, faces) = solid(&a);
         assert_eq!(v["dir"], serde_json::json!([0.0, 0.0, 4.0]));
         assert_eq!(v["solid"], false);
-        assert_eq!(faces, 1, "Solid=No: the kinked side face, no caps");
+        assert_eq!(faces, 4, "Solid=No: the four planar walls, no caps");
         assert_eq!(closed_volume(&a), 0.0);
     }
 

@@ -149,6 +149,41 @@ if ring:
           "the ring is extruded 5 along the CLOSED profiles' normal (X), not CPlane Z",
           f"x extent {bb.Max.X - bb.Min.X}, z extent {bb.Max.Z - bb.Min.Z}")
 
+print("\n-- ExtrudeCrv: an OPEN planar curve on the Front plane, extruded from Perspective --")
+# Owner report (gate 36): a flat curve drawn on Front could only extrude up/down (CPlane Z of
+# the Perspective view) -- within its own plane -- into a flat shape. MEASURED
+# commands/extrudecrv.htm: "A planar curve extrudes vertically to the curve plane by
+# default"; only a non-planar curve uses the CPlane Z. The headless CPlane is World Top.
+for label, pts in (("open polyline", [(0, 0, 0), (4, 0, 0), (4, 0, 3)]),
+                   ("open cubic", [(0, 0, 0), (4, 0, 0), (4, 0, 3), (0, 0, 3)])):
+    ctx = reset()
+    crv = (r3.PolylineCurve([r3.Point3d(*p) for p in pts]) if len(pts) == 3 else
+           r3.Curve.CreateControlPointCurve([r3.Point3d(*p) for p in pts], 3))
+    name = ctx.add_geometry(crv, "Open")[1]
+    before = set(doc_names(ctx))
+    msg = extrude_with_command(ctx, [name], 5.0)
+    made = new_objects(ctx, before)
+    bb = made[0].Geometry.GetBoundingBox() if len(made) == 1 else None
+    check(bb is not None and abs((bb.Max.Y - bb.Min.Y) - 5.0) < 1e-6
+          and abs((bb.Max.Z - bb.Min.Z) - 3.0) < 1e-6,
+          f"{label} in world XZ extrudes 5 along its plane normal (Y), not CPlane Z ({msg!r})",
+          None if bb is None else (bb.Max.Y - bb.Min.Y, bb.Max.Z - bb.Min.Z))
+    check(len(made) == 1 and is_open_surface(made[0].Geometry),
+          f"{label}: an open curve stays an exact open surface with Solid=Yes")
+
+ctx = reset()
+skew = r3.PolylineCurve([r3.Point3d(*p) for p in
+                         ((0, 0, 0), (4, 0, 0), (4, 3, 2), (0, 3, 5))])
+name = ctx.add_geometry(skew, "Skew")[1]
+before = set(doc_names(ctx))
+extrude_with_command(ctx, [name], 5.0)
+made = new_objects(ctx, before)
+bb = made[0].Geometry.GetBoundingBox() if len(made) == 1 else None
+# Z only: the display proxy's Y bound of a ruled surface is not tight.
+check(bb is not None and abs(bb.Min.Z) < 1e-6 and abs(bb.Max.Z - 10.0) < 1e-6,
+      "a NON-planar open curve extrudes along the active CPlane Z (z 0..5 + 5)",
+      None if bb is None else (bb.Min.Z, bb.Max.Z))
+
 print("\n-- Gumball extrude: the same mixed set, preview then one commit --")
 ctx = reset()
 outer, hole = ring_profiles(ctx)
