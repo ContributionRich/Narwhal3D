@@ -44,7 +44,7 @@ From `DRAW_HANDLERS` (ui_core) plus the extra registrations in `ui.py`,
 | `draw_point_markers` (17861) | PIXEL | which objects/points shown | packing native (`pointdisplay`) |
 | `draw_gumball` (24889) | VIEW | `gumball.build` handle geometry, `gumball_solid_triangles` back-face/shade, `gumball.pick`/`_gumball_hit` | unclaimed (#572 only adds the orbit pivot) |
 | `_print_dialog_layout` (19707) | PIXEL | print dialog boxes | unclaimed |
-| `shell_popup`, `ai_settings_popup`, `workspace_overlay` | PIXEL | popup layouts | AI panel #583 (settings popup unclaimed) |
+| `shell_popup`, `ai_settings_popup`, `workspace_overlay` | PIXEL | popup layouts | AI panel #583; settings popup ported gate 36 |
 
 Layout/hit-test functions outside `ui.py`:
 
@@ -89,6 +89,7 @@ for porting and not touched.
 6. **Print dialog layout** (`_print_dialog_layout`) and the AI settings popup
    layout (`ai_settings_popup.py`), `shell_popup.py`. **Print dialog geometry
    (layout, open list, hit test, notes box, page sheet, preview polylines, text
-   width) ported in gate 33 (`ui_print_dialog.rs`, print-dialog ABI 1); the AI
-   settings popup and `shell_popup.py` remain.**
+   width) ported in gate 33 (`ui_print_dialog.rs`, print-dialog ABI 1). AI settings
+   popup layout, open list, hit test, list keys, Tab order and scroll ported in gate 36
+   (`ui_ai_settings_popup.rs`, AI-settings-popup ABI 1); `shell_popup.py` remains.**
 7. **Left band / command bar drawing residue** after #571 lands.
