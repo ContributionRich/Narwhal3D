@@ -44,7 +44,7 @@ is mesh-derived and would facet it";
 /// OURS (the retired `bridge.split_curve` default): the crossing tolerance.
 pub const CUT_TOL: f64 = 1e-6;
 /// MEASURED `intersect.curve_curve` recursion depth and `_OVERLAP_SAMPLES` / run length.
-const HIT_DEPTH: usize = 40;
+pub(crate) const HIT_DEPTH: usize = 40;
 const OVERLAP_SAMPLES: usize = 120;
 const OVERLAP_RUN: usize = 3;
 
@@ -524,7 +524,7 @@ fn curve_item(data: &CurveData, params: Vec<f64>) -> SplitItem {
     }
 }
 
-fn view(c: &CurveData) -> NurbsView<'_> {
+pub(crate) fn view(c: &CurveData) -> NurbsView<'_> {
     NurbsView {
         order: c.degree + 1,
         knots: &c.knots,
@@ -556,7 +556,7 @@ pub fn point_params(curve: &CurveData, points: &[[f64; 3]]) -> Result<Option<Vec
 
 /// MEASURED `intersect._detect_overlap`: the sampled parameter interval of `a` lying on `b`
 /// (a run of at least three samples within `tol`), or `None`.
-fn detect_overlap(a: &CurveData, b: &CurveData, tol: f64) -> Option<(f64, f64)> {
+pub(crate) fn detect_overlap(a: &CurveData, b: &CurveData, tol: f64) -> Option<(f64, f64)> {
     let (na, nb) = (a.nurbs()?, b.nurbs()?);
     let (t0, t1) = na.domain();
     let at = |i: usize| t0 + (t1 - t0) * i as f64 / OVERLAP_SAMPLES as f64;

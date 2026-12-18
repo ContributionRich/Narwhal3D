@@ -311,12 +311,20 @@ family adds its variant with exactly this value and removes its rows from
 | Extend (implemented) | 33 `EXTEND` | 35 `CREATE_EXTEND` |
 | Split (implemented) | 34 `SPLIT` | 36 `CREATE_SPLIT` |
 | ArrayLinear (implemented) | 35 `ARRAY_LINEAR` | 37 `CREATE_ARRAY_LINEAR` |
+| Fillet (curves, implemented) | 40 `FILLET` | 39 `CREATE_FILLET_CURVES` |
+| Chamfer (curves, implemented) | 41 `CHAMFER` | 40 `CREATE_CHAMFER_CURVES` |
 | Trim (curves, implemented) | 43 `TRIM` | 42 `TRIM_CURVES` |
 
 Scale2D, Scale1D and Rotate3D take commands 36-38 and reuse the transform effects. Trim's effect
 resolves with `NC_TRANSITION_CONTINUE` (6): the outcome is accepted and the session keeps prompting
 for the next pick; Enter after a trim ends it with `DONE`. The next free values are recorded in the
 shared id ledger (command 45, effect kind 44 at the time of writing).
+
+Fillet and Chamfer (curves) choose two curves (a click also gives its pick point), then ask for
+each curve's exact data (`NC_CORNER_ROLE_CURVES`; a joined curve's segments first, flagged
+`NC_CURVE_SEGMENT_START | NC_CURVE_SEGMENT_END`). Rust picks the segment, solves the corner, trims
+(openNURBS `Trim`), extends and joins; the effect row 0 is `[action_a, action_b, flags]` and the
+exact output curves come in groups (0/1 replace each curve, 2 is the new arc or line).
 
 ## `Pipe` (#231)
 

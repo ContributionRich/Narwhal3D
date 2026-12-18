@@ -82,7 +82,7 @@ pub mod numparse;
 pub mod numparse_owned;
 pub mod nurbs_kinks;
 pub mod nurbs_record;
-mod nurbs_trim;
+pub mod nurbs_trim;
 pub mod obj;
 pub mod offset;
 mod offset_boundary;

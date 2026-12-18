@@ -8798,12 +8798,8 @@
       "python_file": "narwhal3d/commands.py",
       "symbols": [
         "TrimCmd.execute",
-        "TrimCmd._feed (Python branch)",
         "TrimCmd.on_option_set",
-        "TrimCmd.prompt (Python branch)",
-        "_trim_evidence",
-        "bridge.trim_split_pieces",
-        "bridge.trim_curve"
+        "_trim_evidence"
       ],
       "bytes": 0,
       "native_adapter": null,
@@ -8826,6 +8822,161 @@
       },
       "issue": 200,
       "note": "Retire after one gate qualifies the native default: remove the revert switch and the symbols above together (the surface trim, host picking and _native_trim_pieces stay as host glue)."
+    },
+    {
+      "id": "trim-curves-python-protocol-bridge",
+      "python_file": "narwhal3d/bridge.py",
+      "symbols": [
+        "trim_split_pieces",
+        "trim_curve"
+      ],
+      "bytes": 0,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/trim.rs (CommandId 43 Trim, EffectKind 42 TrimCurves, Transition::Continue)",
+      "status": "twin",
+      "reachable": "Native is the default for Trim; the Python protocol, cut planning and piece choice remain reachable only through the revert switch NARWHAL_PYTHON_TRIM=1 and through suites that call TrimCmd.execute directly.",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/trim.rs",
+          "spike/test_trim_split_once.py"
+        ],
+        "mutants": [
+          "closed-curve kept spans not joined: a_closed_curve_keeps_one_curve_joined_across_the_seam RED; restored GREEN",
+          "seam rule piece count (one cut of a closed curve trims): one_crossing_of_a_closed_curve_is_not_a_trim RED; restored GREEN",
+          "APPLIED resolves with Done instead of Continue: a_middle_pick_keeps_both_outer_spans_and_the_session_continues RED; restored GREEN",
+          "trimmed cutter not replaced by its pieces: a_trimmed_cutter_keeps_cutting_as_its_pieces RED; restored GREEN",
+          "host seam join dropped: 'native: a closed curve keeps one exact arc curve' RED; restored GREEN",
+          "revert switch ignored: host 'revert switch: NARWHAL_PYTHON_TRIM=1 runs the Python protocol' RED; restored GREEN"
+        ]
+      },
+      "issue": 200,
+      "note": "Retire after one gate qualifies the native default: remove the revert switch and the symbols above together (the surface trim, host picking and _native_trim_pieces stay as host glue)."
+    },
+    {
+      "id": "fillet-chamfer-curves-python-protocol",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "FilletCmd.execute",
+        "FilletCmd.on_option_set",
+        "FilletCmd._picked_segment",
+        "FilletCmd._rejoin",
+        "FilletCmd._fillet_one_curve",
+        "ChamferCmd.execute",
+        "ChamferCmd.on_option_set",
+        "ChamferCmd.on_mode",
+        "ChamferCmd._enter_default",
+        "_TwoCurveCmd._feed_objects_step",
+        "_TwoCurveCmd._curves",
+        "_TwoCurveCmd._commit"
+      ],
+      "bytes": 0,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/fillet.rs (CommandId 40 Fillet / 41 Chamfer, EffectKind 39 CreateFilletCurves / 40 CreateChamferCurves); native/pure_core/src/nurbs_trim.rs trimmed/reversed",
+      "status": "twin",
+      "reachable": "Native is the default for Fillet and Chamfer; the Python protocol, routing, trims, extensions, joins and segment picking remain reachable only through the revert switch NARWHAL_PYTHON_FILLET=1 and through suites that call fillet.py directly.",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/fillet.rs",
+          "spike/test_curve_tools.py"
+        ],
+        "mutants": [
+          "trimmed line built tan->far instead of in its own direction: a_line_corner_fillet_is_an_exact_arc_and_trims_both_lines_in_their_own_direction RED; restored GREEN",
+          "Join=Yes second chain not turned to start at the corner: join_makes_one_chain_end_to_end_and_deletes_the_second_curve RED; restored GREEN",
+          "trimmed pieces lose their class (always NURBS): a_picked_segment_of_a_joined_curve_is_filleted_and_the_curve_rebuilt_around_it RED; restored GREEN",
+          "a pick on a joined curve ignores its segment: a_picked_segment_of_a_joined_curve_is_filleted_and_the_curve_rebuilt_around_it RED; restored GREEN",
+          "chamfer distances swapped: chamfer_asks_both_distances_and_cuts_the_first_on_the_first_curve RED; restored GREEN",
+          "Enter reuses an already-chosen curve: enter_takes_the_first_selected_curve_not_already_chosen RED; restored GREEN",
+          "a refused radius is kept: a_radius_that_is_not_positive_is_refused_and_the_old_one_kept RED; restored GREEN",
+          "a free-form piece is the whole curve: a_free_form_curve_is_trimmed_as_an_exact_piece_of_itself RED; restored GREEN",
+          "nurbs_trim::trimmed returns the whole curve: trimmed_and_reversed_keep_the_exact_curve RED; restored GREEN",
+          "revert switch ignored: host 'revert switch: NARWHAL_PYTHON_FILLET=1 runs the Python protocol' RED; restored GREEN",
+          "host PolyCurve join of a group's pieces dropped: host 'native Join=Yes: ONE curve of length 16 + pi' RED; restored GREEN",
+          "joined curve's segments not fed: host 'native: two picks on one polyline round its corner' RED; restored GREEN"
+        ]
+      },
+      "issue": 200,
+      "note": "Retire after one gate qualifies the native default: remove the revert switch and the symbols above together (native_fillet.py's solver bindings go with them; _flat_segments and the host apply stay as host glue)."
+    },
+    {
+      "id": "fillet-chamfer-curves-python-protocol-kernel",
+      "python_file": "narwhal3d/fillet.py",
+      "symbols": [
+        "fillet_curves",
+        "chamfer_curves",
+        "_fillet_general",
+        "_chamfer_general",
+        "_trim_at_point",
+        "_trim_at_point_keep_end",
+        "_trim_or_extend_input",
+        "_trim_input",
+        "_join_extension",
+        "_apply_smooth_trim",
+        "segment_near",
+        "corner_for_picks",
+        "fillet_adjacent_segments"
+      ],
+      "bytes": 0,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/fillet.rs (CommandId 40 Fillet / 41 Chamfer, EffectKind 39 CreateFilletCurves / 40 CreateChamferCurves); native/pure_core/src/nurbs_trim.rs trimmed/reversed",
+      "status": "twin",
+      "reachable": "Native is the default for Fillet and Chamfer; the Python protocol, routing, trims, extensions, joins and segment picking remain reachable only through the revert switch NARWHAL_PYTHON_FILLET=1 and through suites that call fillet.py directly.",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/fillet.rs",
+          "spike/test_curve_tools.py"
+        ],
+        "mutants": [
+          "trimmed line built tan->far instead of in its own direction: a_line_corner_fillet_is_an_exact_arc_and_trims_both_lines_in_their_own_direction RED; restored GREEN",
+          "Join=Yes second chain not turned to start at the corner: join_makes_one_chain_end_to_end_and_deletes_the_second_curve RED; restored GREEN",
+          "trimmed pieces lose their class (always NURBS): a_picked_segment_of_a_joined_curve_is_filleted_and_the_curve_rebuilt_around_it RED; restored GREEN",
+          "a pick on a joined curve ignores its segment: a_picked_segment_of_a_joined_curve_is_filleted_and_the_curve_rebuilt_around_it RED; restored GREEN",
+          "chamfer distances swapped: chamfer_asks_both_distances_and_cuts_the_first_on_the_first_curve RED; restored GREEN",
+          "Enter reuses an already-chosen curve: enter_takes_the_first_selected_curve_not_already_chosen RED; restored GREEN",
+          "a refused radius is kept: a_radius_that_is_not_positive_is_refused_and_the_old_one_kept RED; restored GREEN",
+          "a free-form piece is the whole curve: a_free_form_curve_is_trimmed_as_an_exact_piece_of_itself RED; restored GREEN",
+          "nurbs_trim::trimmed returns the whole curve: trimmed_and_reversed_keep_the_exact_curve RED; restored GREEN",
+          "revert switch ignored: host 'revert switch: NARWHAL_PYTHON_FILLET=1 runs the Python protocol' RED; restored GREEN",
+          "host PolyCurve join of a group's pieces dropped: host 'native Join=Yes: ONE curve of length 16 + pi' RED; restored GREEN",
+          "joined curve's segments not fed: host 'native: two picks on one polyline round its corner' RED; restored GREEN"
+        ]
+      },
+      "issue": 200,
+      "note": "Retire after one gate qualifies the native default: remove the revert switch and the symbols above together (native_fillet.py's solver bindings go with them; _flat_segments and the host apply stay as host glue)."
+    },
+    {
+      "id": "fillet-chamfer-curves-python-protocol-bridge",
+      "python_file": "narwhal3d/bridge.py",
+      "symbols": [
+        "fillet_curves",
+        "chamfer_curves"
+      ],
+      "bytes": 0,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/fillet.rs (CommandId 40 Fillet / 41 Chamfer, EffectKind 39 CreateFilletCurves / 40 CreateChamferCurves); native/pure_core/src/nurbs_trim.rs trimmed/reversed",
+      "status": "twin",
+      "reachable": "Native is the default for Fillet and Chamfer; the Python protocol, routing, trims, extensions, joins and segment picking remain reachable only through the revert switch NARWHAL_PYTHON_FILLET=1 and through suites that call fillet.py directly.",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/fillet.rs",
+          "spike/test_curve_tools.py"
+        ],
+        "mutants": [
+          "trimmed line built tan->far instead of in its own direction: a_line_corner_fillet_is_an_exact_arc_and_trims_both_lines_in_their_own_direction RED; restored GREEN",
+          "Join=Yes second chain not turned to start at the corner: join_makes_one_chain_end_to_end_and_deletes_the_second_curve RED; restored GREEN",
+          "trimmed pieces lose their class (always NURBS): a_picked_segment_of_a_joined_curve_is_filleted_and_the_curve_rebuilt_around_it RED; restored GREEN",
+          "a pick on a joined curve ignores its segment: a_picked_segment_of_a_joined_curve_is_filleted_and_the_curve_rebuilt_around_it RED; restored GREEN",
+          "chamfer distances swapped: chamfer_asks_both_distances_and_cuts_the_first_on_the_first_curve RED; restored GREEN",
+          "Enter reuses an already-chosen curve: enter_takes_the_first_selected_curve_not_already_chosen RED; restored GREEN",
+          "a refused radius is kept: a_radius_that_is_not_positive_is_refused_and_the_old_one_kept RED; restored GREEN",
+          "a free-form piece is the whole curve: a_free_form_curve_is_trimmed_as_an_exact_piece_of_itself RED; restored GREEN",
+          "nurbs_trim::trimmed returns the whole curve: trimmed_and_reversed_keep_the_exact_curve RED; restored GREEN",
+          "revert switch ignored: host 'revert switch: NARWHAL_PYTHON_FILLET=1 runs the Python protocol' RED; restored GREEN",
+          "host PolyCurve join of a group's pieces dropped: host 'native Join=Yes: ONE curve of length 16 + pi' RED; restored GREEN",
+          "joined curve's segments not fed: host 'native: two picks on one polyline round its corner' RED; restored GREEN"
+        ]
+      },
+      "issue": 200,
+      "note": "Retire after one gate qualifies the native default: remove the revert switch and the symbols above together (native_fillet.py's solver bindings go with them; _flat_segments and the host apply stay as host glue)."
     }
   ],
   "tooling_entries": [
