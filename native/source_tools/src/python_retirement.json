@@ -4857,6 +4857,28 @@
       "note": "Offline V1 foundation for Undo/Redo/ClearUndo admission and consent (#731); 0 B retired pending qualified host activation."
     },
     {
+      "id": "curvethroughpt-command-session-foundation",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "CurveThroughPtCmd"
+      ],
+      "bytes": 1852,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/curve_through_points_v1.rs curve_through_points_v1::Session",
+      "status": "twin",
+      "reachable": "offline native foundation only; production dispatch remains Python CurveThroughPtCmd pending qualified exact SDK curve consumer and host Undo/reload activation",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/curve_through_points_v1.rs"
+        ],
+        "mutants": [
+          "native/command_core/src/curve_through_points_v1.rs collect_unique_points coordinate deduplication removed: control_point_literal_witness_dedup_and_bernstein_midpoint_via_c_abi (left: 4, right: 3) and interpolated_witness_passes_through_interior_point_not_control (left: 4, right: 3) RED, restored GREEN"
+        ]
+      },
+      "issue": 702,
+      "note": "Offline V1 foundation for CurveThroughPt point-input collection and exact-fit command packet (#702); 0 B Python retired pending qualified exact SDK curve consumer and actual-host activation."
+    },
+    {
       "id": "sphere-preview-inline",
       "python_file": "narwhal3d/preview.py",
       "symbols": [
