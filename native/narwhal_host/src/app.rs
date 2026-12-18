@@ -8238,6 +8238,39 @@ mod host_gaps {
         }
     }
 
+    /// Timing (run by hand with --ignored --nocapture): decoding a 200-solid document
+    /// for display, twice (the second decode is what every refresh pays).
+    #[cfg(feature = "exact")]
+    #[test]
+    #[ignore]
+    fn decode_200_solids_timing() {
+        let mut a = app();
+        for k in 0..200 {
+            typed(&mut a, &format!("Cylinder\n{},0,0\n1\n2\n", 3 * k));
+        }
+        let d = &a.history.authority.as_ref().unwrap().doc;
+        assert_eq!(d.object_ids().len(), 200);
+        for pass in 1..=2 {
+            let t = std::time::Instant::now();
+            au::display_cache(d).unwrap();
+            eprintln!("TIMING pass {pass}: {:?}", t.elapsed());
+        }
+    }
+
+    /// The recipe-vs-master check replays once per (master, recipe), not per decode.
+    #[cfg(feature = "exact")]
+    #[test]
+    fn the_rebuild_check_replays_once_per_change() {
+        let mut a = app();
+        typed(&mut a, "Cylinder\n0,0,0\n1\n2\n");
+        let d = &a.history.authority.as_ref().unwrap().doc;
+        let before = au::REPLAYS.with(|n| n.get());
+        for _ in 0..3 {
+            au::display_cache(d).unwrap();
+        }
+        assert!(au::REPLAYS.with(|n| n.get()) - before <= 1);
+    }
+
     /// A legacy triangulated stand-in with no master is labelled faceted legacy geometry.
     #[cfg(feature = "exact")]
     #[test]

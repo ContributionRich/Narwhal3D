@@ -914,7 +914,7 @@ pub fn display_of(doc: &hd::Document, id: hd::Id) -> Result<Option<Geometry>, St
     // loses. Without a master, the recipe; never the triangulated proxy.
     if let Some(o) = doc.object(id) {
         match (&o.master, o.geometry.recipe()) {
-            (Some(m), Some(recipe)) if crate::exact::rebuilds(recipe, &m.bintools) => {
+            (Some(m), Some(recipe)) if rebuilds_cached(recipe, m) => {
                 return Ok(Some(Geometry::Solid(crate::exact::Source::Recipe(
                     recipe.to_string(),
                 ))));
@@ -1218,6 +1218,29 @@ pub fn layer_shown(doc: &hd::Document, mut id: hd::Id) -> bool {
     true
 }
 
+/// [`crate::exact::rebuilds`], remembered per (master digest, recipe) so the replay runs
+/// once per change, not on every decode. Bounded: cleared past 4096 entries.
+fn rebuilds_cached(recipe: &str, m: &hd::Master) -> bool {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    type Seen = HashMap<([u8; 32], String), bool>;
+    static SEEN: OnceLock<Mutex<Seen>> = OnceLock::new();
+    let key = (m.sha256, recipe.to_string());
+    let seen = SEEN.get_or_init(Default::default);
+    if let Some(&v) = seen.lock().ok().and_then(|g| g.get(&key).copied()).as_ref() {
+        return v;
+    }
+    let v = crate::exact::rebuilds(recipe, &m.bintools);
+    if let Ok(mut g) = seen.lock() {
+        if g.len() >= 4096 {
+            g.clear();
+        }
+        g.insert(key, v);
+    }
+    REPLAYS.with(|n| n.set(n.get() + 1));
+    v
+}
+
 /// The display cache for a whole authority document, in document order.
 pub fn display_cache(doc: &hd::Document) -> Result<crate::document::Document, String> {
     let mut out = crate::document::Document::default();
@@ -1262,6 +1285,8 @@ pub fn locked_ids(
 thread_local! {
     /// Objects decoded for display on this thread (tests measure incremental refresh).
     pub static DECODED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// Recipe-vs-master replays run on this thread (the check is cached).
+    pub static REPLAYS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     /// Shown objects the host cannot draw yet, by openNURBS class (see [`take_undrawn`]).
     static UNDRAWN: std::cell::RefCell<std::collections::BTreeMap<String, usize>> =
         const { std::cell::RefCell::new(std::collections::BTreeMap::new()) };
