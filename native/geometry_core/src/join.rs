@@ -238,6 +238,15 @@ mod tests {
     extern "C" {
         fn narwhal_occt_adapter_join_roundtrip(input: *const u8, length: usize) -> i32;
     }
+    extern "C" {
+        fn narwhal_occt_adapter_join_same_trims_probe() -> i32;
+    }
+    /// The trim check is geometric: a re-parametrized trim with the same image is the same
+    /// trim; one moved by 1e-6 is not.
+    #[test]
+    fn join_trim_check_accepts_reparametrized_and_refuses_moved_trims() {
+        assert_eq!(unsafe { narwhal_occt_adapter_join_same_trims_probe() }, 7);
+    }
     #[test]
     fn exact_join_roundtrip_transform_and_downstream_boolean() {
         let b = join(&fixture(1), 1e-6).unwrap();

@@ -113,10 +113,18 @@ fn split_and_trim_a_surface_by_a_curve_exactly() {
     assert!(e.message().contains("do not separate"), "{}", e.message());
 }
 
-/// OCCT's exact Join only sews boundaries it can share without re-parameterising a trim;
-/// these NURBS surfaces would need that, so it is refused by name (never approximated).
+/// The exact surfaces of an object's faces, as displayed from its exact form.
+fn face_surfaces(doc: &Document, id: Id) -> Vec<narwhal_host_document::display::NurbsSurface> {
+    match doc.display(id).unwrap() {
+        DisplayGeometry::Brep { faces, .. } => faces.into_iter().map(|f| f.surface).collect(),
+        g => panic!("{g:?}"),
+    }
+}
+
+/// Join sews existing boundaries only: adjacent NURBS surfaces become one polysurface whose
+/// faces keep their exact surfaces; inputs that touch nothing join nothing.
 #[test]
-fn join_surfaces_is_exact_or_refused_by_name() {
+fn join_surfaces_sews_exactly_and_keeps_the_surfaces() {
     if !ready() {
         return;
     }
@@ -129,10 +137,31 @@ fn join_surfaces_is_exact_or_refused_by_name() {
         0,
         "apart: nothing joins"
     );
-    let e = doc.join_surfaces(&[a, b], 0.002).unwrap_err();
-    assert!(
-        e.message().starts_with("refused: exact Join"),
-        "{}",
-        e.message()
-    );
+    let joined = doc.join_surfaces(&[a, b], 0.002).unwrap();
+    assert_eq!(joined.len(), 1);
+    assert_eq!(joined[0].0, vec![a, b]);
+    assert_eq!(xs(&joined[0].1, &doc).1, 2, "one polysurface of two faces");
+    // two pieces of one split surface join back, each face on its own unchanged surface
+    let s = add(&mut doc, plane(0.0, 10.0));
+    let cut = add(&mut doc, line([4.0, -1.0, 0.0], [4.0, 11.0, 0.0]));
+    let pieces = doc.split_surface(s, &[cut], None).unwrap();
+    let ids: Vec<Id> = pieces.iter().map(|p| p.id).collect();
+    let mut tx = doc.begin("Pieces");
+    for p in pieces {
+        tx.add_object(p).unwrap();
+    }
+    tx.commit();
+    let mut before: Vec<_> = ids.iter().flat_map(|i| face_surfaces(&doc, *i)).collect();
+    let joined = doc.join_surfaces(&ids, 0.002).unwrap();
+    assert_eq!(joined.len(), 1);
+    let o = joined[0].1.clone();
+    let id = o.id;
+    let mut tx = doc.begin("Join");
+    tx.add_object(o).unwrap();
+    tx.commit();
+    let mut after = face_surfaces(&doc, id);
+    let key = |s: &narwhal_host_document::display::NurbsSurface| format!("{:?}", s.cvs);
+    before.sort_by_key(key);
+    after.sort_by_key(key);
+    assert_eq!(after, before, "the sewn faces keep their exact surfaces");
 }

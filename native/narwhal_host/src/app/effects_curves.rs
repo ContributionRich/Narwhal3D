@@ -1168,22 +1168,31 @@ mod tests {
     }
 
     #[test]
-    fn join_of_surfaces_is_exact_or_refused_by_name() {
+    fn join_adjacent_surfaces_into_one_polysurface_in_one_undo() {
         let mut a = app();
         typed(&mut a, "Plane\n0,0,0\n5,10,0\n");
         typed(&mut a, "Plane\n5,0,0\n10,10,0\n");
         let n = names(&a);
         typed(&mut a, "SelAll\nJoin\n");
         assert!(
-            a.hud
-                .cmd
-                .transcript()
-                .iter()
-                .any(|m| m.contains("refused: exact Join")),
+            last(&a).contains("Joined 2 objects into 1"),
             "{:?}",
             a.hud.cmd.transcript()
         );
-        assert_eq!(names(&a), n, "a refused Join keeps every input");
+        assert_eq!(a.scene.doc.objects.len(), 1);
+        let auth = a.history.authority.as_ref().unwrap();
+        let id = narwhal_host_document::Id(a.scene.doc.objects[0].id);
+        assert!(
+            auth.doc.object(id).unwrap().master.is_some(),
+            "an exact OCCT master"
+        );
+        let what = auth.what(id).unwrap();
+        assert!(
+            what.starts_with("polysurface") && what.contains("2 faces"),
+            "{what}"
+        );
+        typed(&mut a, "Undo\n");
+        assert_eq!(names(&a), n, "one Undo restores both surfaces");
     }
 
     #[test]

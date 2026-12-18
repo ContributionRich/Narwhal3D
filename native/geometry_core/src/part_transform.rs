@@ -132,6 +132,7 @@ pub unsafe extern "C" fn narwhal_geometry_core_part_transform_v1(
 mod tests {
     use super::*;
     use crate::document_master::{narwhal_geometry_core_shape_summary_v1, SUMMARY_VALUES};
+    use narwhal_detmath::DetMath;
     use std::f64::consts::PI;
     use std::ptr;
 
@@ -233,7 +234,7 @@ mod tests {
     }
 
     fn rot_x(a: f64) -> [[f64; 3]; 3] {
-        let (s, c) = a.sin_cos();
+        let (s, c) = a.dsin_cos();
         [[1.0, 0.0, 0.0], [0.0, c, -s], [0.0, s, c]]
     }
 
@@ -256,7 +257,7 @@ mod tests {
         );
         assert_eq!((s[PLANE], s[22]), (6.0, 6.0), "the side faces stay planar");
         // the YZ section is the quad (0,0) (10,0) (5+5c, 10+5s) (5-5c, 10-5s), extruded 10 in X
-        let (sn, c) = a.sin_cos();
+        let (sn, c) = a.dsin_cos();
         let q = [
             (0.0, 0.0),
             (10.0, 0.0),
@@ -301,7 +302,7 @@ mod tests {
     #[test]
     fn edits_that_cannot_stay_exact_are_refused_by_reason() {
         let a = 10f64.to_radians();
-        let (sn, c) = a.sin_cos();
+        let (sn, c) = a.dsin_cos();
         let spin = [[c, -sn, 0.0], [sn, c, 0.0], [0.0, 0.0, 1.0]];
         let box_ = make_box();
         let refused = |e: Result<Vec<u8>, (i64, i32)>| e.unwrap_err();
