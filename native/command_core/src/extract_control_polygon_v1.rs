@@ -1052,7 +1052,7 @@ impl SessionV1 {
                 prompt: self.protocol.prompt(),
                 message: bound_text_utf8(step.message.unwrap_or_default()),
             }),
-            Next::Finish => {
+            Next::Finish | Next::Done => {
                 self.phase = SessionPhaseV1::Closed;
                 Ok(ReplyV1 {
                     request_id,

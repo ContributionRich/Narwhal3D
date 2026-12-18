@@ -3,6 +3,7 @@
 # 2026-12-10: ah, hv, ma and mh re-derived with MatchCrvDir registered (its name joins the fuzzy candidates); the native resolver is now the only implementation.
 # 2026-12-11: dy, uy, pramid and prmd re-derived with TruncatedPyramid registered (its name joins the fuzzy candidates, making those four ambiguous).
 # 2026-12-11: in re-derived with IncrementalSave registered (alphabetically first prefix match before insertknot).
+# 2026-12-18: cr and vv re-derived with CrvDeviation registered (alphabetically first cr prefix; vv joins CrvDeviation fuzzy match).
 a	addtogroup
 b	blendcrv
 c	cageedit
@@ -98,7 +99,7 @@ cn	-
 co	cone
 cp	cplane
 cq	-
-cr	crvend
+cr	crvdeviation
 cs	-
 ct	-
 cu	curve
@@ -596,7 +597,7 @@ vr	-
 vs	-
 vt	-
 vu	-
-vv	revolve
+vv	-
 vw	-
 vx	-
 vy	curvethroughpolyline

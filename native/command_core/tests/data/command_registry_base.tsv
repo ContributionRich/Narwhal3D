@@ -145,6 +145,7 @@ changedegree	ChangeDegree	ChangeDegreeCmd
 insertknot	InsertKnot	InsertKnotCmd
 crvstart	CrvStart	CrvStartCmd
 crvend	CrvEnd	CrvEndCmd
+crvdeviation	CrvDeviation	CrvDeviationCmd
 extractpt	ExtractPt	ExtractPtCmd
 extractcontrolpolygon	ExtractControlPolygon	ExtractControlPolygonCmd
 fillet	Fillet	FilletCmd

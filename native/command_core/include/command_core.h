@@ -67,6 +67,7 @@ extern "C" {
 #define NC_COMMAND_ARRAY 30u /* #006: X/Y/Z counts, spacings or unit cell in the active CPlane */
 #define NC_COMMAND_ARRAY_POLAR 31u /* #705: centre, count, fill angle about the active CPlane normal */
 #define NC_COMMAND_DIVIDE 32u /* curves, count/Length/EqualChordLength, Split/DeleteRemainder/MarkEnds/GroupOutput/SubCrv */
+#define NC_COMMAND_CRV_DEVIATION 33u /* two curves (with SubCrv), report min/max deviation and markers until Enter */
 #define NC_COMMAND_REVOLVE 29u /* #52: profile, axis, start/revolution angles, FullCircle/DeleteInput/SplitAtTangents */
 
 #define NC_INPUT_ENTER 1u
@@ -280,6 +281,19 @@ extern "C" {
 #define NC_DIVIDE_EFFECT_SPLIT 1u
 #define NC_DIVIDE_EFFECT_GROUP 2u
 
+/* CrvDeviation: role 0/1 select first/second curve (option SubCrv), role 2 host feeds
+ * both curves via nc_session_feed_curve, role 3 SubCrv picker active, role 4 markers
+ * active until Enter. */
+#define NC_CRV_DEVIATION_ROLE_FIRST 0u
+#define NC_CRV_DEVIATION_ROLE_SECOND 1u
+#define NC_CRV_DEVIATION_ROLE_CURVES 2u
+#define NC_CRV_DEVIATION_ROLE_SUBCRV 3u
+#define NC_CRV_DEVIATION_ROLE_SHOWING 4u
+#define NC_CRV_DEVIATION_SUBCRV_ACTIVE 1u
+#define NC_CRV_DEVIATION_SUBCRV_FIRST 2u
+#define NC_CRV_DEVIATION_SUBCRV_SECOND 4u
+#define NC_CRV_DEVIATION_HAS_RESULT 8u
+
 #define NC_POLYGON_FLAG_INSCRIBED 1u
 #define NC_POLYGON_FLAG_EDGE 2u
 #define NC_POLYGON_FLAG_STAR 4u
@@ -425,6 +439,33 @@ typedef struct {
     double value;            /* the count, length or chord length; zero until entered */
     uint8_t *names; size_t names_capacity, names_len; /* the objects, NUL-separated UTF-8 */
 } NcDivideState;
+
+/* CrvDeviation overlap interval and markers. */
+typedef struct {
+    double u_start, u_end;
+    double min_distance, max_distance;
+    double start_a[3], start_b[3];
+    double end_a[3], end_b[3];
+    double min_a[3], min_b[3];
+    double max_a[3], max_b[3];
+    double min_u, min_v;
+    double max_u, max_v;
+} NcCrvDeviationInterval;
+
+/* CrvDeviation. step_index: 0 first curve, 1 second curve, 2 markers until Enter. */
+typedef struct {
+    uint32_t version, size;
+    uint32_t step_index, step_count;
+    uint32_t role;           /* NC_CRV_DEVIATION_ROLE_* */
+    uint32_t flags;          /* NC_CRV_DEVIATION_* */
+    uint32_t name_count;
+    uint32_t curve_count;
+    uint32_t interval_count;
+    uint32_t reserved;       /* zero */
+    double min_distance, max_distance;
+    uint8_t *names; size_t names_capacity, names_len;
+    NcCrvDeviationInterval *intervals; size_t intervals_capacity;
+} NcCrvDeviationState;
 
 /* Revolve (#52). step_index: 0 curve, 1 axis start, 2 axis end, 3 start angle, 4 revolution. */
 typedef struct {
@@ -672,6 +713,12 @@ int32_t nc_session_revolve_state(NcSession session, NcRevolveState *out);
 int32_t nc_session_array_state(NcSession session, NcArrayState *out);
 int32_t nc_session_array_polar_state(NcSession session, NcArrayPolarState *out);
 int32_t nc_session_divide_state(NcSession session, NcDivideState *out);
+/* Read-only snapshot of an active CrvDeviation session (#977). Callers must initialize
+ * `version`, `size`, `reserved` (0), `names`, `names_capacity`, `intervals`, and
+ * `intervals_capacity`. On NC_CAPACITY (exception to the reply-only rule), `name_count`,
+ * `names_len`, and `interval_count` are written without writing either output buffer so
+ * callers can reallocate and retry. `names` holds NUL-separated UTF-8 without trailing NUL. */
+int32_t nc_session_crv_deviation_state(NcSession session, NcCrvDeviationState *out);
 /* Valid in every state; the handle is stale afterwards and is never reissued.
  * Handles are lifetime checks, not capabilities: in-process callers can guess them. */
 int32_t nc_session_destroy(NcSession session);

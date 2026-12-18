@@ -11,6 +11,7 @@ pub mod catalog;
 pub mod catalog_abi;
 pub mod controller;
 pub mod controller_abi;
+pub mod crv_deviation;
 pub mod curve_endpoint_markers_v1;
 pub mod curve_input;
 pub mod divide;
@@ -352,6 +353,53 @@ pub struct DivideStateRecord {
     pub names: *mut u8,
     pub names_capacity: usize,
     pub names_len: usize,
+}
+
+/// `NcCrvDeviationInterval` in include/command_core.h.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct CrvDeviationIntervalRecord {
+    pub u_start: f64,
+    pub u_end: f64,
+    pub min_distance: f64,
+    pub max_distance: f64,
+    pub start_a: [f64; 3],
+    pub start_b: [f64; 3],
+    pub end_a: [f64; 3],
+    pub end_b: [f64; 3],
+    pub min_a: [f64; 3],
+    pub min_b: [f64; 3],
+    pub max_a: [f64; 3],
+    pub max_b: [f64; 3],
+    pub min_u: f64,
+    pub min_v: f64,
+    pub max_u: f64,
+    pub max_v: f64,
+}
+
+/// `NcCrvDeviationState` in include/command_core.h.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct CrvDeviationStateRecord {
+    pub version: u32,
+    pub size: u32,
+    pub step_index: u32,
+    pub step_count: u32,
+    /// `NC_CRV_DEVIATION_ROLE_*`.
+    pub role: u32,
+    /// `NC_CRV_DEVIATION_*`.
+    pub flags: u32,
+    pub name_count: u32,
+    pub curve_count: u32,
+    pub interval_count: u32,
+    pub reserved: u32,
+    pub min_distance: f64,
+    pub max_distance: f64,
+    pub names: *mut u8,
+    pub names_capacity: usize,
+    pub names_len: usize,
+    pub intervals: *mut CrvDeviationIntervalRecord,
+    pub intervals_capacity: usize,
 }
 
 /// `NcRevolveState` in include/command_core.h (#52).
@@ -1537,6 +1585,166 @@ pub unsafe extern "C" fn nc_session_divide_state(
         if !bytes.is_empty() {
             // SAFETY: capacity checked above; the caller guarantees the buffer.
             unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), record.names, bytes.len()) };
+        }
+        OK
+    })
+}
+
+fn c_span<T>(ptr: *const T, count: usize) -> Option<(usize, usize)> {
+    if count == 0 {
+        return Some((0, 0));
+    }
+    if ptr.is_null() || !(ptr as usize).is_multiple_of(std::mem::align_of::<T>()) {
+        return None;
+    }
+    let bytes = count.checked_mul(std::mem::size_of::<T>())?;
+    if bytes > isize::MAX as usize {
+        return None;
+    }
+    let start = ptr as usize;
+    let end = start.checked_add(bytes)?;
+    Some((start, end))
+}
+
+fn c_spans_overlap(a: (usize, usize), b: (usize, usize)) -> bool {
+    a.0 != a.1 && b.0 != b.1 && a.0 < b.1 && b.0 < a.1
+}
+
+/// Read-only `CrvDeviation` state, computed overlap intervals, and display markers.
+///
+/// # Safety
+/// `out` must point to an aligned `CrvDeviationStateRecord` with initialized input
+/// header/buffer fields (`version`, `size`, `reserved`, `names`, `names_capacity`,
+/// `intervals`, `intervals_capacity`), and any non-empty output buffers must be writable
+/// and disjoint from `out` and each other.
+#[no_mangle]
+pub unsafe extern "C" fn nc_session_crv_deviation_state(
+    session: SessionHandle,
+    out: *mut CrvDeviationStateRecord,
+) -> i32 {
+    const MAX_TOTAL_RECORDS: usize = 65_536;
+    let Some(out_range) = c_span(out, 1) else {
+        return MALFORMED;
+    };
+    // SAFETY: `out` is non-null, aligned, and non-wrapping per check above; read only
+    // documented input fields so caller output fields may remain uninitialized.
+    let (version, size, reserved, names_ptr, names_capacity, intervals_ptr, intervals_capacity) = unsafe {
+        (
+            std::ptr::read(std::ptr::addr_of!((*out).version)),
+            std::ptr::read(std::ptr::addr_of!((*out).size)),
+            std::ptr::read(std::ptr::addr_of!((*out).reserved)),
+            std::ptr::read(std::ptr::addr_of!((*out).names)),
+            std::ptr::read(std::ptr::addr_of!((*out).names_capacity)),
+            std::ptr::read(std::ptr::addr_of!((*out).intervals)),
+            std::ptr::read(std::ptr::addr_of!((*out).intervals_capacity)),
+        )
+    };
+    if let Err(status) = header_ok(
+        version,
+        size,
+        std::mem::size_of::<CrvDeviationStateRecord>(),
+    ) {
+        return status;
+    }
+    if reserved != 0
+        || (names_ptr.is_null() && names_capacity != 0)
+        || (intervals_ptr.is_null() && intervals_capacity != 0)
+        || names_capacity > MAX_TOTAL_RECORDS * 256
+        || intervals_capacity > MAX_TOTAL_RECORDS
+    {
+        return MALFORMED;
+    }
+    let (Some(names_range), Some(intervals_range)) = (
+        c_span(names_ptr, names_capacity),
+        c_span(intervals_ptr, intervals_capacity),
+    ) else {
+        return MALFORMED;
+    };
+    if c_spans_overlap(out_range, names_range)
+        || c_spans_overlap(out_range, intervals_range)
+        || c_spans_overlap(names_range, intervals_range)
+    {
+        return MALFORMED;
+    }
+    guarded(FAILED, |registry| {
+        let Some(entry) = registry.get(session) else {
+            return STALE;
+        };
+        let snap = match entry.session.crv_deviation_state() {
+            Ok(snap) => snap,
+            Err(error) => return code(error),
+        };
+        let bytes = snap.names.join("\0").into_bytes();
+        if snap.intervals.len() > MAX_TOTAL_RECORDS {
+            return LIMIT;
+        }
+        // SAFETY: `out` is non-null, aligned, and disjoint from buffers; write lengths first.
+        unsafe {
+            std::ptr::write(std::ptr::addr_of_mut!((*out).names_len), bytes.len());
+            std::ptr::write(
+                std::ptr::addr_of_mut!((*out).interval_count),
+                snap.intervals.len() as u32,
+            );
+            std::ptr::write(
+                std::ptr::addr_of_mut!((*out).name_count),
+                snap.names.len() as u32,
+            );
+        }
+        if bytes.len() > names_capacity || snap.intervals.len() > intervals_capacity {
+            return CAPACITY;
+        }
+        let rows: Vec<CrvDeviationIntervalRecord> = snap
+            .intervals
+            .iter()
+            .map(|iv| CrvDeviationIntervalRecord {
+                u_start: iv.u_start,
+                u_end: iv.u_end,
+                min_distance: iv.min_distance,
+                max_distance: iv.max_distance,
+                start_a: iv.start_a,
+                start_b: iv.start_b,
+                end_a: iv.end_a,
+                end_b: iv.end_b,
+                min_a: iv.min_a,
+                min_b: iv.min_b,
+                max_a: iv.max_a,
+                max_b: iv.max_b,
+                min_u: iv.min_u,
+                min_v: iv.min_v,
+                max_u: iv.max_u,
+                max_v: iv.max_v,
+            })
+            .collect();
+        // SAFETY: capacities and disjointness checked above; `out` is valid and aligned.
+        unsafe {
+            std::ptr::write(
+                std::ptr::addr_of_mut!((*out).step_index),
+                snap.step_index as u32,
+            );
+            std::ptr::write(
+                std::ptr::addr_of_mut!((*out).step_count),
+                snap.step_count as u32,
+            );
+            std::ptr::write(std::ptr::addr_of_mut!((*out).role), snap.role);
+            std::ptr::write(std::ptr::addr_of_mut!((*out).flags), snap.flags);
+            std::ptr::write(
+                std::ptr::addr_of_mut!((*out).curve_count),
+                snap.curve_count as u32,
+            );
+            std::ptr::write(
+                std::ptr::addr_of_mut!((*out).min_distance),
+                snap.min_distance,
+            );
+            std::ptr::write(
+                std::ptr::addr_of_mut!((*out).max_distance),
+                snap.max_distance,
+            );
+            if !bytes.is_empty() {
+                std::ptr::copy_nonoverlapping(bytes.as_ptr(), names_ptr, bytes.len());
+            }
+            if !rows.is_empty() {
+                std::ptr::copy_nonoverlapping(rows.as_ptr(), intervals_ptr, rows.len());
+            }
         }
         OK
     })

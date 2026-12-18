@@ -82,7 +82,7 @@ pub const BASE: &[&str] = &[
     "OptionsExport", "BooleanUnion", "BooleanDifference", "BooleanIntersection", "Length",
     "Area", "Volume", "Distance", "BoundingBox", "Angle", "Radius", "Diameter", "AreaCentroid",
     "VolumeCentroid", "EvaluatePt", "Flip", "Dir", "MatchCrvDir", "What", "ChangeDegree", "InsertKnot",
-    "CrvStart", "CrvEnd", "ExtractPt", "ExtractControlPolygon", "Fillet", "Chamfer", "Split",
+    "CrvStart", "CrvEnd", "CrvDeviation", "ExtractPt", "ExtractControlPolygon", "Fillet", "Chamfer", "Split",
     "Trim", "Intersect", "SetUserText", "GetUserText", "SetDocumentUserText",
     "GetDocumentUserText", "Grid", "SnapSize", "Units", "Picture", "TracePicture", "BlendCrv",
     "Rebuild", "PlanarSrf", "EdgeSrf", "ExtrudeSrf", "ExtrudeCrvTapered", "ExtrudeCrvToPoint",
@@ -176,6 +176,7 @@ pub const NATIVE: &[(Provider, &str, CommandId)] = &[
     (Provider::Commands, "array", CommandId::Array),
     (Provider::Commands, "arraypolar", CommandId::ArrayPolar),
     (Provider::Commands, "divide", CommandId::Divide),
+    (Provider::Commands, "crvdeviation", CommandId::CrvDeviation),
 ];
 
 /// `alias_table._MACROS`, verbatim and in source order.

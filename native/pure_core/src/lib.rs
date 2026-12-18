@@ -37,6 +37,7 @@ pub mod coords_message;
 pub mod coords_owned;
 pub mod cplane;
 pub mod cplane_ops;
+pub mod crv_deviation;
 pub mod curve_degree_approx;
 pub mod curve_direction;
 pub mod curve_extend;
