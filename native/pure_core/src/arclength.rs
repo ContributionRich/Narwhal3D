@@ -84,14 +84,12 @@ impl CurveLengthRefusal {
     }
 }
 
-/// Exact-to-tolerance arc length of an openNURBS NURBS curve by 24-point Gauss-Legendre
-/// quadrature per knot span, refusing invalid or degenerate curves with a classified reason.
-pub fn nurbs_curve_length(
+/// Validate openNURBS NURBS invariants without running quadrature.
+pub(crate) fn validate_nurbs_inputs(
     order: usize,
     knots: &[f64],
     cvs: &[f64],
-    rational: bool,
-) -> Result<f64, CurveLengthRefusal> {
+) -> Result<(usize, f64, f64), CurveLengthRefusal> {
     if !(2..=MAX_ORDER).contains(&order) || !cvs.len().is_multiple_of(CV_STRIDE) {
         return Err(CurveLengthRefusal::InvalidOrderOrCvCount);
     }
@@ -137,6 +135,18 @@ pub fn nurbs_curve_length(
             return Err(CurveLengthRefusal::NonPositiveWeight);
         }
     }
+    Ok((cv_count, t0, t1))
+}
+
+/// Exact-to-tolerance arc length of an openNURBS NURBS curve by 24-point Gauss-Legendre
+/// quadrature per knot span, refusing invalid or degenerate curves with a classified reason.
+pub fn nurbs_curve_length(
+    order: usize,
+    knots: &[f64],
+    cvs: &[f64],
+    rational: bool,
+) -> Result<f64, CurveLengthRefusal> {
+    let (_cv_count, t0, t1) = validate_nurbs_inputs(order, knots, cvs)?;
     let curve =
         Nurbs::new(order, knots, cvs, rational).ok_or(CurveLengthRefusal::InvalidOrderOrCvCount)?;
     let eps = (t1 - t0) * PARAM_EPS;
@@ -664,7 +674,7 @@ impl Prepared<'_, '_> {
 }
 
 /// 24-point Gauss-Legendre rule on `[-1, 1]`, matching `arclength._gauss_legendre(24)`.
-fn gauss_legendre_24() -> &'static ([f64; GL_ORDER], [f64; GL_ORDER]) {
+pub(crate) fn gauss_legendre_24() -> &'static ([f64; GL_ORDER], [f64; GL_ORDER]) {
     static RULE: OnceLock<([f64; GL_ORDER], [f64; GL_ORDER])> = OnceLock::new();
     RULE.get_or_init(|| {
         let mut nodes = [0.0; GL_ORDER];
