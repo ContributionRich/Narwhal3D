@@ -87,6 +87,8 @@ pub fn inputs(root: &Path, name: &str) -> Result<Vec<String>, String> {
         ],
         "required_cores_precede_blender_callers" => vec!["run_tests.sh".into()],
         "retired_public_oracles_are_data_and_rust_only" => Vec::new(),
+        // The tessellation source-retirement AST contract inspects exactly one source file.
+        "test_contract_earclip_static" => vec!["narwhal3d/tessellate.py".into()],
         _ => return Err(format!("unknown native policy case: {name}")),
     };
     p.sort();
@@ -639,6 +641,45 @@ pub fn check(root: &Path, c: &Value, name: &str, files: &Value) -> Result<Value,
                 s.matches("spike/test_native_only_policy.py").count() == 1,
                 "single host/native policy suite",
             );
+        }
+        "test_contract_earclip_static" => {
+            // Bounded tests-specific contract for narwhal3d/tessellate.py. The full compiler
+            // AST is walked, unreachable branches included: retired earclip engine symbols
+            // may not appear in Name or FunctionDef position (comments and string constants
+            // are not identifier nodes), and the public wrappers stay thin delegations.
+            let path = "narwhal3d/tessellate.py";
+            let t = tree(root, files, path)?;
+            let identifiers: Vec<&str> = nodes(&t)
+                .iter()
+                .filter_map(|n| match n["_type"].as_str() {
+                    Some("Name") => n["id"].as_str(),
+                    Some("FunctionDef") => n["name"].as_str(),
+                    _ => None,
+                })
+                .collect();
+            for symbol in [
+                "_point_in_triangle",
+                "_convex_fan",
+                "_native_ear_clip",
+                "NATIVE_EAR_CLIP_MIN_POINTS",
+                "NATIVE_CONCAVE_MIN_POINTS",
+            ] {
+                check(
+                    !identifiers.contains(&symbol),
+                    &format!("no retired earclip symbol: {path}: {symbol}"),
+                );
+            }
+            // Every wrapper in the retired Python loop is required; a missing definition is
+            // an explicit error, not a silently skipped assertion.
+            for name in ["ear_clip", "signed_area", "plane_basis", "project_to_plane"] {
+                let body = nodes(named(&t, "FunctionDef", name)?);
+                for kind in ["For", "While", "BinOp"] {
+                    check(
+                        !body.iter().any(|n| n["_type"] == kind),
+                        &format!("no {kind} in {name}: {path}"),
+                    );
+                }
+            }
         }
         _ => return Err(format!("unknown native policy case: {name}")),
     }
