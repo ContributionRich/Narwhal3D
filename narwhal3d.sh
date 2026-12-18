@@ -63,11 +63,10 @@ fi
 # Native-only owners must match before the modeling runtime starts. AppImages let
 # the welcome supervisor show preparation/recovery while it runs the same preflight;
 # source and direct launches check here before starting either graphical executable.
-if [[ "$runtime_platform" == linux ]]; then
+# With the entry, --launch above ran this check (launch.rs preflight).
+if [[ "$runtime_platform" == linux && ! -x "$WELCOME" ]]; then
   native_python="$(dirname "$BLENDER")/5.2/python/bin/python3.13"
-  if [[ "${NARWHAL3D_APPIMAGE:-0}" == 1 && -x "$WELCOME" ]]; then
-    export NARWHAL3D_WELCOME_PREFLIGHT="$native_python"
-  elif [[ ! -x "$native_python" ]] || ! "$native_python" -I -B "$ROOT/launch/check_native.py"; then
+  if [[ ! -x "$native_python" ]] || ! "$native_python" -I -B "$ROOT/launch/check_native.py"; then
     # No host dialog program: stderr, plus a log a desktop launch can be read from.
     startup_log="${NARWHAL3D_DATA_DIR:-$HOME/.local/share/narwhal3d}/startup-error.log"
     startup_error='Narwhal 3D cannot start because required native components are missing or incompatible. Rebuild or reinstall matching components. No modeling window was opened.'

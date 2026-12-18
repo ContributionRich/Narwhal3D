@@ -1590,6 +1590,7 @@ version = "0.4.15"
 dependencies = [
  "eframe",
  "image",
+ "libc",
  "narwhal-document-core",
  "narwhal-platform-host",
  "narwhal-startup",

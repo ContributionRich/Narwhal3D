@@ -160,6 +160,12 @@ fn run_inner(
     for (k, v) in exports(&lines) {
         std::env::set_var(k, v);
     }
+    // Launcher values are not exported, but an inherited exported one takes the new value.
+    for (k, v) in &lines {
+        if (k == "BLENDER" || k == "OCCT_LIBRARY_DIR") && env(k).is_some() {
+            std::env::set_var(k, v);
+        }
+    }
     let install = action != "refresh";
     if platform == "linux" {
         if env("NARWHAL3D_APPIMAGE").as_deref() != Some("1") {
@@ -195,7 +201,144 @@ fn run_inner(
         eprintln!("[narwhal3d] error: application runtime not found at {blender}");
         return Ok(1);
     }
-    finish(script_out, &script(&lines))
+    let mut text = script(&lines);
+    if platform == "linux" {
+        match preflight(Path::new(&root), Path::new(&blender), env) {
+            Preflight::HandedToWelcome(python) => {
+                // The AppImage welcome shows preparation/recovery while it runs the check.
+                std::env::set_var(PREFLIGHT_ENV, &python);
+                text.push_str(&format!("export {PREFLIGHT_ENV}={}\n", quote(&python)));
+            }
+            Preflight::Passed => {}
+            Preflight::Failed => {
+                report_startup_failure(env);
+                return Ok(2);
+            }
+        }
+    }
+    finish(script_out, &text)
+}
+
+const PREFLIGHT_ENV: &str = "NARWHAL3D_WELCOME_PREFLIGHT";
+/// Shown on stderr and appended to the startup log when the native check fails.
+pub const STARTUP_ERROR: &str = "Narwhal 3D cannot start because required native components \
+are missing or incompatible. Rebuild or reinstall matching components. No modeling window was opened.";
+
+enum Preflight {
+    HandedToWelcome(String),
+    Passed,
+    Failed,
+}
+
+/// Native-only owners must match before the modeling runtime starts: the runtime's
+/// own interpreter runs launch/check_native.py, or an AppImage welcome runs it itself.
+fn preflight(root: &Path, blender: &Path, env: &impl Fn(&str) -> Option<String>) -> Preflight {
+    let python = blender
+        .parent()
+        .unwrap_or(Path::new(""))
+        .join("5.2/python/bin/python3.13");
+    if env("NARWHAL3D_APPIMAGE").as_deref() == Some("1") {
+        return Preflight::HandedToWelcome(python.to_string_lossy().into_owned());
+    }
+    let passed = executable(&python)
+        && std::process::Command::new(&python)
+            .args(["-I", "-B"])
+            .arg(root.join("launch/check_native.py"))
+            .status()
+            .is_ok_and(|s| s.success());
+    if passed {
+        Preflight::Passed
+    } else {
+        Preflight::Failed
+    }
+}
+
+/// The startup log a desktop launch can be read from (no host dialog program).
+pub fn startup_log(env: &impl Fn(&str) -> Option<String>) -> std::path::PathBuf {
+    match env("NARWHAL3D_DATA_DIR").filter(|v| !v.is_empty()) {
+        Some(dir) => Path::new(&dir).join("startup-error.log"),
+        None => Path::new(&env("HOME").unwrap_or_default())
+            .join(".local/share/narwhal3d/startup-error.log"),
+    }
+}
+
+/// `YYYY-MM-DDTHH:MM:SS+hhmm` in local time (strftime `%Y-%m-%dT%H:%M:%S%z`).
+pub fn local_timestamp(unix_seconds: i64) -> String {
+    let (fields, offset) = local_fields(unix_seconds);
+    let [y, mo, d, h, mi, s] = fields;
+    let sign = if offset < 0 { '-' } else { '+' };
+    let minutes = offset.unsigned_abs() / 60;
+    format!(
+        "{y:04}-{mo:02}-{d:02}T{h:02}:{mi:02}:{s:02}{sign}{:02}{:02}",
+        minutes / 60,
+        minutes % 60
+    )
+}
+
+#[cfg(unix)]
+fn local_fields(unix_seconds: i64) -> ([i64; 6], i64) {
+    let time: libc::time_t = unix_seconds as libc::time_t;
+    // SAFETY: localtime_r writes only into the zeroed tm we own.
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    let ok = !unsafe { libc::localtime_r(&time, &mut tm) }.is_null();
+    if !ok {
+        return (utc_fields(unix_seconds), 0);
+    }
+    (
+        [
+            tm.tm_year as i64 + 1900,
+            tm.tm_mon as i64 + 1,
+            tm.tm_mday as i64,
+            tm.tm_hour as i64,
+            tm.tm_min as i64,
+            tm.tm_sec as i64,
+        ],
+        tm.tm_gmtoff as i64,
+    )
+}
+
+#[cfg(not(unix))]
+fn local_fields(unix_seconds: i64) -> ([i64; 6], i64) {
+    (utc_fields(unix_seconds), 0)
+}
+
+/// Civil UTC date and time (days-from-civil inverse).
+fn utc_fields(unix_seconds: i64) -> [i64; 6] {
+    let days = unix_seconds.div_euclid(86_400);
+    let secs = unix_seconds.rem_euclid(86_400);
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    [y, m, d, secs / 3600, secs % 3600 / 60, secs % 60]
+}
+
+fn report_startup_failure(env: &impl Fn(&str) -> Option<String>) {
+    eprintln!("[narwhal3d] required native startup check failed; graphical runtime not launched");
+    eprintln!("[narwhal3d] {STARTUP_ERROR}");
+    let log = startup_log(env);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or_default();
+    let line = format!("{} {STARTUP_ERROR}\n", local_timestamp(now));
+    let written = log
+        .parent()
+        .is_some_and(|dir| std::fs::create_dir_all(dir).is_ok())
+        && std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&log)
+            .and_then(|mut f| f.write_all(line.as_bytes()))
+            .is_ok();
+    if written {
+        eprintln!("[narwhal3d] written to {}", log.display());
+    }
 }
 
 fn finish(script_out: &mut dyn Write, text: &str) -> Result<i32, String> {
@@ -314,5 +457,53 @@ mod tests {
             launch(r, "model.3dm"),
             (0, format!("BLENDER={}\n", quote(stock.to_str().unwrap())))
         );
+    }
+
+    #[test]
+    fn utc_civil_fields_and_offset_format() {
+        assert_eq!(utc_fields(0), [1970, 1, 1, 0, 0, 0]);
+        assert_eq!(utc_fields(951_825_599), [2000, 2, 29, 11, 59, 59]);
+        assert_eq!(utc_fields(-1), [1969, 12, 31, 23, 59, 59]);
+        // The local offset comes from the C library, as bash's printf %(...)T does.
+        let stamp = local_timestamp(0);
+        assert_eq!(stamp.len(), "1970-01-01T00:00:00+0000".len(), "{stamp}");
+        assert!(matches!(stamp.as_bytes()[19], b'+' | b'-'), "{stamp}");
+    }
+
+    #[test]
+    fn startup_log_follows_the_data_dir_else_home() {
+        let env = |k: &str| match k {
+            "HOME" => Some("/h".to_string()),
+            "NARWHAL3D_DATA_DIR" => Some("/d".to_string()),
+            _ => None,
+        };
+        assert_eq!(startup_log(&env), Path::new("/d/startup-error.log"));
+        let empty = |k: &str| match k {
+            "HOME" => Some("/h".to_string()),
+            "NARWHAL3D_DATA_DIR" => Some(String::new()),
+            _ => None,
+        };
+        assert_eq!(
+            startup_log(&empty),
+            Path::new("/h/.local/share/narwhal3d/startup-error.log")
+        );
+    }
+
+    #[test]
+    fn local_timestamp_matches_strftime_in_this_time_zone() {
+        // GNU date formats with the same C library rules bash's printf %(...)T uses.
+        for t in [0i64, 1_000_000_000, 1_782_000_000] {
+            let Ok(out) = std::process::Command::new("date")
+                .arg(format!("--date=@{t}"))
+                .arg("+%Y-%m-%dT%H:%M:%S%z")
+                .output()
+            else {
+                return;
+            };
+            assert_eq!(
+                String::from_utf8_lossy(&out.stdout).trim(),
+                local_timestamp(t)
+            );
+        }
     }
 }

@@ -20,6 +20,10 @@ sha2 = "0.10"
 [dev-dependencies]
 narwhal-startup = { path = "../startup", features = ["test-fixtures"] }
 
+[target.'cfg(unix)'.dependencies]
+# Local UTC offset for the startup-error log (already in the lock through other crates).
+libc = "0.2"
+
 [target.'cfg(target_os = "linux")'.dependencies]
 raw-window-handle = "=0.6.2"
 x11rb = { version = "=0.13.2", default-features = false }
