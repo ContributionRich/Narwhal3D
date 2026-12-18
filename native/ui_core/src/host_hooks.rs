@@ -335,6 +335,7 @@ pub unsafe extern "C" fn narwhal_ui_core_host_attach(api: *const HostApi) -> i32
         if let Some(set) = table.region_painter_set {
             unsafe { set(Some(route_paint), 0) };
         }
+        set_region_painter(AREA_INFO, REGION_MAIN, crate::cmdbar_paint::region_painter);
     }
     if probe::enabled() {
         probe::start(status);
