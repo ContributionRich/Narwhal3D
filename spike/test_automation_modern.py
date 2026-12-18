@@ -223,6 +223,15 @@ class ModernTests(unittest.TestCase):
                     self.assertFalse(data["operations"][0]["execution_available"])
                     self.assert_no_app_read(app)
                     continue
+                if tool == "narwhal.commands":
+                    # Answered by the core from its own catalog: never a host read.
+                    client.call("commands", tool, {"limit": 2})
+                    data = self.assert_reply(client, "commands")["result"]["structuredContent"]
+                    self.assertEqual(data["schema"], "narwhal.commands.v1")
+                    self.assertFalse(data["execution_available"])
+                    self.assertEqual(len(data["entries"]), 2)
+                    self.assert_no_app_read(app)
+                    continue
                 seq += 1
                 arguments = ({"object_id": base.UUID} if tool == "narwhal.object_summary" else
                              {"offset": 0, "limit": 2} if tool in ("narwhal.objects", "narwhal.layers", "narwhal.groups") else
