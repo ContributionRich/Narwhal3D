@@ -49,6 +49,8 @@ enum Ev {
     Type(String),
     Cursor(f64, f64),
     Click(f64, f64),
+    /// A left drag: press at the first point, move, release at the second.
+    Drag(f64, f64, f64, f64),
 }
 
 fn replay(app: &mut App, events: &[Ev]) {
@@ -57,6 +59,11 @@ fn replay(app: &mut App, events: &[Ev]) {
             Ev::Type(t) => app.type_text(t),
             Ev::Cursor(x, y) => app.cursor(*x, *y),
             Ev::Click(x, y) => app.click(*x, *y),
+            Ev::Drag(x0, y0, x1, y1) => {
+                app.press_with(*x0, *y0, false, false);
+                app.cursor(*x1, *y1);
+                app.release(*x1, *y1)
+            }
         };
     }
 }
@@ -129,6 +136,12 @@ fn parse() -> Result<Args, String> {
             "--click" => {
                 let (x, y) = xy(&value()?, "--click")?;
                 a.events.push(Ev::Click(x, y))
+            }
+            "--drag" => {
+                let v = value()?;
+                let (a0, b0) = v.split_once(';').ok_or("--drag x0,y0;x1,y1")?;
+                let ((x0, y0), (x1, y1)) = (xy(a0, "--drag")?, xy(b0, "--drag")?);
+                a.events.push(Ev::Drag(x0, y0, x1, y1))
             }
             "--exit-after-frames" => {
                 a.exit_after = Some(value()?.parse().map_err(|_| "bad --exit-after-frames")?)
@@ -625,7 +638,13 @@ mod window {
                     (MouseButton::Right, ElementState::Released) => self.rmb = None,
                     (MouseButton::Left, ElementState::Pressed) => {
                         let (x, y) = self.cursor;
-                        let c = self.app.click(x, y);
+                        let (shift, ctrl) = (self.mods.shift_key(), self.mods.control_key());
+                        let c = self.app.press_with(x, y, shift, ctrl);
+                        self.apply(c);
+                    }
+                    (MouseButton::Left, ElementState::Released) => {
+                        let (x, y) = self.cursor;
+                        let c = self.app.release(x, y);
                         self.apply(c);
                     }
                     _ => {}

@@ -23,6 +23,8 @@ narwhal-selection-core = { path = "../selection_core" }
 narwhal_ui_core = { path = "../ui_core" }
 narwhal-host-chrome = { path = "../host_chrome" }
 narwhal-host-snaps = { path = "../host_snaps" }
+narwhal-host-select = { path = "../host_select" }
+narwhal-host-gumball = { path = "../host_gumball" }
 narwhal-host-document = { path = "../host_document" }
 narwhal-host-automation = { path = "../host_automation" }
 narwhal-automation = { path = "../automation_core" }

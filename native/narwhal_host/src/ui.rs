@@ -107,6 +107,8 @@ pub enum Click {
     LayerMenu(u64, layer_popup::MenuItem),
     /// A row of the Osnap popup (see [`osnap_rows`]).
     Osnap(usize),
+    /// A row of the "Choose object" menu.
+    Choose(usize),
 }
 
 /// An open Osnap popup: its top-left and its rows.
@@ -202,6 +204,10 @@ pub struct HostUi {
     pub layer_popup: Option<LayerPopup>,
     /// The open Osnap popup: its top-left and the rows it shows.
     pub osnap_popup: Option<OsnapPopup>,
+    /// The open "Choose object" menu: its top-left and row labels.
+    pub choose_popup: Option<([f64; 2], Vec<String>)>,
+    /// The selection rectangle being dragged (`x0, y0, x1, y1`, window pixels).
+    pub sel_rect: Option<[f64; 4]>,
 }
 
 impl Default for HostUi {
@@ -233,6 +239,8 @@ impl HostUi {
             review: None,
             layer_popup: None,
             osnap_popup: None,
+            choose_popup: None,
+            sel_rect: None,
         }
     }
 
@@ -366,6 +374,15 @@ impl HostUi {
             if inside(card) {
                 return Click::Band;
             }
+        }
+        if let Some((at, rows)) = self.choose_popup.take() {
+            for k in 0..rows.len() {
+                let r = layer_popup::menu_row(at, k);
+                if x >= r[0] && x < r[0] + r[2] && y >= r[1] && y < r[1] + r[3] {
+                    return Click::Choose(k);
+                }
+            }
+            return Click::Band;
         }
         if let Some((at, rows)) = self.osnap_popup.take() {
             // Rows use the layer menu's row geometry (OURS); a click elsewhere closes it.
@@ -699,6 +716,38 @@ impl HostUi {
         // The chrome last, so its dropdowns cover everything else.
         if let Some(c) = self.chrome.as_mut() {
             c.layout(width, height, &self.chrome_state, measure, &mut l)?;
+        }
+        // The selection rectangle: Window solid edges, Crossing (right to left) thinner.
+        if let Some([x0, y0, x1, y1]) = self.sel_rect {
+            let t = if x1 < x0 { 1.0 } else { 2.0 };
+            let (a, b) = (x0.min(x1), x0.max(x1));
+            let (c, d) = (y0.min(y1), y0.max(y1));
+            for q in [
+                [a, c, b, c + t],
+                [a, d - t, b, d],
+                [a, c, a + t, d],
+                [b - t, c, b, d],
+            ] {
+                l.rect(flip(q), token("CONSOLE_TEXT"))?;
+            }
+        }
+        // The "Choose object" menu, over the chrome.
+        if let Some((at, rows)) = &self.choose_popup {
+            let r = |q: [f64; 4]| flip([q[0], q[1], q[0] + q[2], q[1] + q[3]]);
+            let last = layer_popup::menu_row(*at, rows.len().saturating_sub(1));
+            let frame = [at[0], at[1], last[2], last[1] + last[3] - at[1]];
+            l.rect(r(frame), token("CONSOLE_BG"))?;
+            for (k, label) in rows.iter().enumerate() {
+                let q = layer_popup::menu_row(*at, k);
+                l.text(
+                    q[0] + 10.0,
+                    h - (q[1] + 16.0),
+                    FONT_PX,
+                    0,
+                    token("CONSOLE_TEXT"),
+                    label.as_bytes(),
+                )?;
+            }
         }
         // The Osnap popup, over the chrome.
         if let Some((at, rows)) = &self.osnap_popup {

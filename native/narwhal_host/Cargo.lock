@@ -1235,7 +1235,9 @@ dependencies = [
  "narwhal-host-automation",
  "narwhal-host-chrome",
  "narwhal-host-document",
+ "narwhal-host-gumball",
  "narwhal-host-scene",
+ "narwhal-host-select",
  "narwhal-host-snaps",
  "narwhal-pure-core",
  "narwhal-selection-core",
@@ -1281,8 +1283,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "narwhal-host-gumball"
+version = "0.1.0"
+dependencies = [
+ "narwhal-pure-core",
+ "narwhal_ui_core",
+]
+
+[[package]]
 name = "narwhal-host-scene"
 version = "0.1.0"
+
+[[package]]
+name = "narwhal-host-select"
+version = "0.1.0"
+dependencies = [
+ "narwhal_ui_core",
+]
 
 [[package]]
 name = "narwhal-host-snaps"

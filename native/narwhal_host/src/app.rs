@@ -78,6 +78,13 @@ pub struct App {
     lock: Option<P3>,
     /// The layer whose new name the next command line is (layer menu Rename).
     renaming: Option<narwhal_host_document::Id>,
+    /// A left press in an idle viewport, waiting for its release (pick or rectangle).
+    press: Option<([f64; 2], narwhal_host_select::Mods)>,
+    /// The open "Choose object" menu's candidates and the gesture's modifiers.
+    choosing: Option<(
+        Vec<narwhal_host_select::Candidate>,
+        narwhal_host_select::Mods,
+    )>,
 }
 
 /// See [`App::thumbnail`].
@@ -281,6 +288,8 @@ impl App {
             cursor: None,
             lock: None,
             renaming: None,
+            press: None,
+            choosing: None,
         };
         app.width = (app.scene.area[0] + app.scene.area[2]) as u32;
         app.sync();
@@ -1659,6 +1668,12 @@ impl App {
     pub fn cursor(&mut self, x: f64, y: f64) -> Changed {
         let _ = self.chrome_input(ChromeInput::PointerMove { x, y });
         self.cursor = Some((x, y));
+        // A drag from an empty spot (or with Alt) shows the selection rectangle.
+        self.hud.sel_rect = self.press.and_then(|(at, m)| {
+            let on = !m.alt && self.press_on_object(at);
+            (!narwhal_host_select::press_is_pick(at, [x, y], on, m.alt))
+                .then_some([at[0], at[1], x, y])
+        });
         self.sync();
         Changed {
             redraw: true,
@@ -1742,11 +1757,92 @@ impl App {
         Some([0, 1, 2].map(|i| (lo[i] + hi[i]) / 2.0))
     }
 
-    /// Left click with Shift (add to selection) / Ctrl (remove from selection).
+    /// Left click (press and release in place) with Shift (add to selection) / Ctrl
+    /// (remove from selection).
     pub fn click_with(&mut self, x: f64, y: f64, shift: bool, ctrl: bool) -> Changed {
+        let mut c = self.press_with(x, y, shift, ctrl);
+        let r = self.release(x, y);
+        c.redraw |= r.redraw;
+        c.upload |= r.upload;
+        c
+    }
+
+    /// The idle-viewport release: a pick (#1031: a press on an object is a pick
+    /// however the hand moved; Alt forces the rectangle; within 3 px is a click) or a
+    /// window (left to right) / crossing (right to left) rectangle.
+    pub fn release(&mut self, x: f64, y: f64) -> Changed {
+        self.hud.sel_rect = None;
+        let Some((at, mods)) = self.press.take() else {
+            return Changed::default();
+        };
+        let Some(k) = self.scene.view_at(at[0], at[1]) else {
+            return Changed::default();
+        };
+        let view = crate::mouse::view(&self.scene.views[k].camera);
+        let scene = self.select_scene();
+        let mut sel = narwhal_host_select::Selector::default();
+        sel.selection.objects = self.scene.selected.iter().map(|&k| k as u128).collect();
+        match sel.release(&scene, &view, at, [x, y], mods) {
+            narwhal_host_select::ClickResult::Selected(s) => self.set_selected(&s.objects),
+            narwhal_host_select::ClickResult::Menu { candidates, anchor } => {
+                let rows = candidates.iter().map(|c| c.label.clone()).collect();
+                self.hud.choose_popup = Some((anchor, rows));
+                self.choosing = Some((candidates, mods));
+            }
+            narwhal_host_select::ClickResult::Unchanged => {}
+        }
+        self.sync();
+        Changed {
+            redraw: true,
+            upload: true,
+            ..Default::default()
+        }
+    }
+
+    /// Whether a press lands on a pickable object (host_select's click candidates).
+    fn press_on_object(&self, at: [f64; 2]) -> bool {
+        self.scene.view_at(at[0], at[1]).is_some_and(|k| {
+            let view = crate::mouse::view(&self.scene.views[k].camera);
+            !self.select_scene().candidates(&view, at, false).is_empty()
+        })
+    }
+
+    fn select_scene(&self) -> narwhal_host_select::Scene {
+        crate::mouse::scene(&self.scene, self.mode == Mode::Wireframe, &[])
+    }
+
+    fn set_selected(&mut self, objects: &[u128]) {
+        let mut v: Vec<u32> = objects.iter().map(|&k| k as u32).collect();
+        v.sort_unstable();
+        v.dedup();
+        self.scene.selected = v;
+    }
+
+    /// Left press with Shift / Ctrl (Alt comes from [`App::alt`]).
+    pub fn press_with(&mut self, x: f64, y: f64, shift: bool, ctrl: bool) -> Changed {
         self.cursor = Some((x, y));
+        self.press = None;
         self.activate_at(x, y);
         // An open popup is on top of everything, the chrome included.
+        if self.hud.choose_popup.is_some() {
+            let hit = self.hud.click(x, y, self.width, self.height);
+            if let (Click::Choose(k), Some((cands, mods))) = (hit, self.choosing.take()) {
+                let scene = self.select_scene();
+                let mut sel = narwhal_host_select::Selector::default();
+                sel.selection.objects = self.scene.selected.iter().map(|&k| k as u128).collect();
+                if let narwhal_host_select::ClickResult::Selected(s) =
+                    sel.choose(&scene, &cands[k], mods)
+                {
+                    self.set_selected(&s.objects);
+                }
+            }
+            self.choosing = None;
+            return Changed {
+                redraw: true,
+                upload: true,
+                ..Default::default()
+            };
+        }
         if self.hud.osnap_popup.is_some() {
             if let Click::Osnap(k) = self.hud.click(x, y, self.width, self.height) {
                 self.toggle_osnap_row(k);
@@ -1784,6 +1880,7 @@ impl App {
                 self.log(step)
             }
             Click::Review(allow) => return self.decide_review(allow),
+            Click::Choose(_) => Changed::default(),
             Click::Osnap(k) => {
                 self.toggle_osnap_row(k);
                 return Changed {
@@ -1827,27 +1924,15 @@ impl App {
                 None => Changed::default(),
             },
             Click::Viewport => {
-                let hit = self.pick_object(x, y);
-                // MEASURED (Rhino help, selecting objects): a click selects, Shift+click
-                // adds, Ctrl+click removes; a click on nothing clears the selection.
-                let sel = &mut self.scene.selected;
-                match (hit, shift, ctrl) {
-                    (Some(k), _, true) => sel.retain(|&s| s != k),
-                    (Some(k), true, _) => {
-                        if !sel.contains(&k) {
-                            sel.push(k);
-                        }
-                    }
-                    (Some(k), false, false) => *sel = vec![k],
-                    (None, false, false) => sel.clear(),
-                    (None, _, _) => {}
-                }
-                sel.sort_unstable();
-                Changed {
-                    redraw: true,
-                    upload: true,
-                    ..Default::default()
-                }
+                self.press = Some((
+                    [x, y],
+                    narwhal_host_select::Mods {
+                        shift,
+                        ctrl,
+                        alt: self.alt,
+                    },
+                ));
+                Changed::default()
             }
         };
         if changed.geometry {
@@ -2197,7 +2282,7 @@ mod tests {
         assert!(hits_down(&a, 5.1, 5.2));
     }
 
-    fn four_views() -> App {
+    pub(super) fn four_views() -> App {
         let mut a = app();
         typed(&mut a, "MaxViewport\n");
         assert!(!a.scene.maximized);
@@ -2298,6 +2383,16 @@ mod tests {
         let (x, y) = snap::project(&right, p).unwrap();
         a.click(x, y);
         assert_eq!(a.scene.active, 3);
+        // Both points are within the 6 px aperture in Right: the "Choose object" menu
+        // (host_select), nearest first; confirming its row selects.
+        let (at, rows) = a.hud.choose_popup.clone().expect("ambiguous: menu");
+        assert_eq!(rows, ["Point 1", "Point 2"]);
+        assert!(
+            a.scene.selected.is_empty(),
+            "nothing changes until a row is confirmed"
+        );
+        let r = narwhal_ui_core::layer_popup::menu_row(at, 0);
+        a.click(r[0] + 5.0, r[1] + r[3] / 2.0);
         assert_eq!(
             a.scene.selected,
             vec![0],
@@ -3587,5 +3682,95 @@ mod command_breadth {
         for q in [[6.0, 0.0, 0.0], [1.0, 5.0, 0.0], [6.0, 5.0, 0.0]] {
             assert!(ends.iter().any(|e| near(*e, q)), "{q:?} in {ends:?}");
         }
+    }
+}
+
+#[cfg(test)]
+mod mouse_selection {
+    use super::tests::{four_views, typed};
+    use super::*;
+
+    /// Screen position of world point `p` in the active view.
+    fn at(a: &App, p: P3) -> (f64, f64) {
+        snap::project(&a.scene.views[a.scene.active].camera, p).unwrap()
+    }
+
+    fn drag(a: &mut App, from: (f64, f64), to: (f64, f64), shift: bool) {
+        a.press_with(from.0, from.1, shift, false);
+        a.cursor(to.0, to.1);
+        a.release(to.0, to.1);
+    }
+
+    /// Two lines: 0 along y = 0, 1 from (2, 3) to (6, 3).
+    fn two_lines() -> App {
+        let mut a = four_views();
+        a.scene.active = 0; // Top
+        typed(&mut a, "Line\n0,0,0\n4,0,0\n");
+        typed(&mut a, "Line\n2,3,0\n6,3,0\n");
+        a.scene.selected.clear();
+        a
+    }
+
+    /// Left-to-right is a Window (whole object inside), right-to-left a Crossing
+    /// (touching is enough); Shift adds; the rectangle is drawn while dragging.
+    #[test]
+    fn window_and_crossing_rectangles() {
+        let mut a = two_lines();
+        let (p, q) = (at(&a, [-2.0, -2.0, 0.0]), at(&a, [5.0, 5.0, 0.0]));
+        // Window around line 0 entirely and line 1 only partly: line 0.
+        a.press_with(p.0, p.1, false, false);
+        a.cursor(q.0, q.1);
+        assert_eq!(
+            a.hud.sel_rect,
+            Some([p.0, p.1, q.0, q.1]),
+            "rectangle shown"
+        );
+        a.release(q.0, q.1);
+        assert_eq!(a.hud.sel_rect, None);
+        assert_eq!(a.scene.selected, vec![0]);
+        // The same rectangle dragged right to left is a Crossing: both.
+        drag(&mut a, q, p, false);
+        assert_eq!(a.scene.selected, vec![0, 1]);
+        // A window around line 1 only, with Shift, adds to an empty-then-0 selection.
+        a.scene.selected = vec![0];
+        let (r, s) = (at(&a, [1.0, 1.5, 0.0]), at(&a, [8.0, 5.0, 0.0]));
+        drag(&mut a, r, s, true);
+        assert_eq!(a.scene.selected, vec![0, 1]);
+        // A plain window over nothing clears.
+        let (e, f) = (at(&a, [10.0, 10.0, 0.0]), at(&a, [12.0, 12.0, 0.0]));
+        drag(&mut a, e, f, false);
+        assert!(a.scene.selected.is_empty());
+    }
+
+    /// #1031: a press ON an object is a pick however the hand jitters (5 px here,
+    /// beyond the 3 px click tolerance, would otherwise be a tiny rectangle that
+    /// selects nothing); Alt forces the rectangle.
+    #[test]
+    fn a_press_on_an_object_is_a_pick_despite_5px_jitter_and_alt_forces_a_window() {
+        let mut a = two_lines();
+        let (x, y) = at(&a, [2.0, 0.0, 0.0]);
+        drag(&mut a, (x, y), (x + 5.0, y + 5.0), false);
+        assert_eq!(
+            a.scene.selected,
+            vec![0],
+            "jitter on an object is still a pick"
+        );
+        assert_eq!(a.hud.sel_rect, None);
+        a.scene.selected.clear();
+        a.alt = true;
+        a.press_with(x, y, false, false);
+        a.cursor(x + 5.0, y + 5.0);
+        assert!(a.hud.sel_rect.is_some(), "Alt: the rectangle");
+        a.release(x + 5.0, y + 5.0);
+        assert!(
+            a.scene.selected.is_empty(),
+            "Alt + drag is a window: nothing inside"
+        );
+        // From empty space, 5 px is a (tiny) rectangle, not a click on the line.
+        a.alt = false;
+        let (u, v) = at(&a, [2.0, 1.5, 0.0]);
+        a.scene.selected = vec![1];
+        drag(&mut a, (u, v), (u + 5.0, v + 5.0), false);
+        assert!(a.scene.selected.is_empty());
     }
 }
