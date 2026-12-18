@@ -101,7 +101,7 @@ cq	-
 cr	crvend
 cs	-
 ct	-
-cu	curve
+cu	curvature
 cv	-
 cw	-
 cx	-
@@ -751,7 +751,7 @@ plln	-
 line	line
 lnes	-
 lns	-
-curv	curve
+curv	curvature
 crve	crvend
 cre	-
 handlecurv	handlecurve

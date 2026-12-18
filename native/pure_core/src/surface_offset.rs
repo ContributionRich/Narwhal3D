@@ -194,7 +194,7 @@ pub(crate) fn surface_is_valid(s: &Surface) -> bool {
 /// (index loops, as openNURBS's pointer walks):
 /// `[P, Ds, Dt, Dss, Dst, Dtt]`, the rows past `der_count` zero.
 #[allow(clippy::needless_range_loop)]
-fn evaluate(
+pub(crate) fn evaluate(
     srf: &Surface,
     s: f64,
     t: f64,

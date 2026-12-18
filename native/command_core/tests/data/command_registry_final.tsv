@@ -175,6 +175,7 @@ osnap	Osnap	OsnapCmd	commands
 disableosnap	DisableOsnap	DisableOsnapCmd	commands
 projectosnap	ProjectOsnap	ProjectOsnapCmd	commands
 snaptolocked	SnapToLocked	SnapToLockedCmd	commands
+curvature	Curvature	CurvatureCmd	commands
 import	Import	ImportCmd	import_commands
 filletedge	FilletEdge	FilletEdgeCmd	solid_commands
 chamferedge	ChamferEdge	ChamferEdgeCmd	solid_commands

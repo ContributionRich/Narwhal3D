@@ -63,6 +63,7 @@ extern "C" {
 #define NC_COMMAND_LOFT 23u /* #230: curves, Style/Closed/Point options -> CREATE_LOFT */
 #define NC_COMMAND_RECTANGLE 26u /* #320: corners, length/width, Center, 3Point, Vertical, EdgeMidpoint, AroundCurve, Rounded in active CPlane */
 #define NC_COMMAND_PLANE 27u /* #713: Rectangle's corner machine (no Center/Rounded) -> one exact planar surface */
+#define NC_COMMAND_CURVATURE 28u /* #978: exact curve/surface curvature reporting and MarkCurvature */
 
 #define NC_INPUT_ENTER 1u
 #define NC_INPUT_CANCEL 2u
@@ -191,6 +192,10 @@ extern "C" {
  * boundary into ONE planar face. APPLIED as CREATE_POINT; the message is
  * "Created <name> (planar surface, area <%g>)". */
 #define NC_EFFECT_CREATE_PLANAR_SURFACE 29u
+/* MarkCurvature (#978): nc_session_effect_points gives {evaluated_point, center_0, x_0, y_0,
+ * {radius_0, 0, 0}, ...} for 0, 1, or 2 curvature circles; point[] = evaluated_point.
+ * APPLIED: revision > effect_revision, text = display name(s). */
+#define NC_EFFECT_MARK_CURVATURE 30u
 
 #define NC_POLYGON_FLAG_INSCRIBED 1u
 #define NC_POLYGON_FLAG_EDGE 2u
@@ -499,6 +504,30 @@ int32_t nc_session_extrude_state(NcSession session, NcExtrudeState *out);
 /* Read-only snapshot of an active/awaiting Loft session (#230). NC_CAPACITY reports
  * name_count/names_len and leaves the buffer untouched. */
 int32_t nc_session_loft_state(NcSession session, NcLoftState *out);
+#define NC_CURVATURE_CURVE 1u
+#define NC_CURVATURE_SURFACE 2u
+#define NC_CURVATURE_RATIONAL 1u
+#define NC_CURVATURE_CLOSED_U 2u
+#define NC_CURVATURE_CLOSED_V 4u
+/* Exact NURBS curve or surface target for an active `Curvature` session (#978). */
+typedef struct {
+    uint32_t version, size;
+    uint32_t target_kind; /* NC_CURVATURE_CURVE or NC_CURVATURE_SURFACE */
+    uint32_t flags;       /* bitmask of NC_CURVATURE_{RATIONAL,CLOSED_U,CLOSED_V} */
+    uint32_t order_u;
+    uint32_t order_v;     /* ignored when target_kind == NC_CURVATURE_CURVE */
+    uint32_t reserved;
+    const double *knots_u;
+    size_t knots_u_len;
+    const double *knots_v; /* NULL/0 when target_kind == NC_CURVATURE_CURVE */
+    size_t knots_v_len;
+    const double *cvs;
+    size_t cvs_len;
+} NcCurvatureTarget;
+/* Attach an exact NURBS curve or surface target to an active `Curvature` session (#978).
+ * Returns NC_STALE for unknown handles, NC_UNSUPPORTED for non-Curvature sessions,
+ * NC_BUSY while an effect is pending, NC_CLOSED if finished, NC_MALFORMED on invalid inputs. */
+int32_t nc_session_set_curvature_target(NcSession session, const NcCurvatureTarget *target);
 /* Valid in every state; the handle is stale afterwards and is never reissued.
  * Handles are lifetime checks, not capabilities: in-process callers can guess them. */
 int32_t nc_session_destroy(NcSession session);

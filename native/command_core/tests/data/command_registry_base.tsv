@@ -175,3 +175,4 @@ osnap	Osnap	OsnapCmd
 disableosnap	DisableOsnap	DisableOsnapCmd
 projectosnap	ProjectOsnap	ProjectOsnapCmd
 snaptolocked	SnapToLocked	SnapToLockedCmd
+curvature	Curvature	CurvatureCmd
