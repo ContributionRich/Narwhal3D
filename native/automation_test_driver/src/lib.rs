@@ -416,6 +416,13 @@ pub fn scope_args(cap: u64, build: bool, unit: &str) -> Result<Vec<String>, Stri
     if ![1024, 1536].contains(&cap) {
         return Err("unsupported resident cap".into());
     }
+    // A cold baseline build compiles the path dependencies (command_core, pure_core)
+    // at -j1, which needs several minutes; non-build commands keep the short bound.
+    let runtime = if build {
+        "RuntimeMaxSec=605s"
+    } else {
+        "RuntimeMaxSec=175s"
+    };
     Ok([
         "--user",
         "--scope",
@@ -427,7 +434,7 @@ pub fn scope_args(cap: u64, build: bool, unit: &str) -> Result<Vec<String>, Stri
         "-p",
         "MemorySwapMax=0",
         "-p",
-        "RuntimeMaxSec=175s",
+        runtime,
         "-p",
         "TimeoutStopSec=2s",
         "-p",
@@ -435,7 +442,7 @@ pub fn scope_args(cap: u64, build: bool, unit: &str) -> Result<Vec<String>, Stri
         "timeout",
         "--signal=TERM",
         "--kill-after=2s",
-        if build { "170s" } else { "30s" },
+        if build { "600s" } else { "30s" },
     ]
     .into_iter()
     .map(str::to_owned)
@@ -471,10 +478,10 @@ mod resource_tests {
             for expected in [
                 format!("MemoryMax={cap}M"),
                 "MemorySwapMax=0".into(),
-                "RuntimeMaxSec=175s".into(),
+                "RuntimeMaxSec=605s".into(),
                 "TimeoutStopSec=2s".into(),
                 "KillMode=control-group".into(),
-                "170s".into(),
+                "600s".into(),
                 "--kill-after=2s".into(),
             ] {
                 assert!(a.contains(&expected));

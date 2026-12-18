@@ -148,10 +148,10 @@ fn scope_properties_and_hard_kill() {
     let unit = format!("narwhal-driver-containment-{}", std::process::id());
     let mut args = automation_test_driver::scope_args(1024, true, &unit).unwrap();
     for a in &mut args {
-        if a == "170s" {
+        if a == "600s" {
             *a = "1s".into();
         }
-        if a == "RuntimeMaxSec=175s" {
+        if a == "RuntimeMaxSec=605s" {
             *a = "RuntimeMaxSec=5s".into();
         }
     }

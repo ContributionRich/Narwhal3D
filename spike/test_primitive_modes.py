@@ -326,7 +326,7 @@ class _IsolatedCommandsEnv:
             stub_names = (
                 "curve_inputs", "coil", "conics", "catenary", "tween", "handlecurve",
                 "nurbs_data", "native_document_adapter", "native_metadata", "model",
-                "undo", "divide", "project", "extend", "named_cplanes",
+                "undo", "divide", "project", "named_cplanes",
                 "user_text", "grid_settings",
                 "layer_states", "alias_table", "document_clipboard",
             )

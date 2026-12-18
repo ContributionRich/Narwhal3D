@@ -174,7 +174,7 @@ def _load_commands_module(test_case):
         "curve_inputs", "coil", "conics", "catenary", "tween", "handlecurve",
         "nurbs_data", "gumball", "native_extrude_plan", "native_metadata",
         "native_primitive_modes", "native_project", "native_revolve",
-        "native_transform_normal", "model", "divide", "project", "extend",
+        "native_transform_normal", "model", "divide", "project",
         "trim", "offset", "intersect", "fillet", "blend", "curve_bool",
         "planar_area", "user_text", "named_cplanes", "isolate_state",
         "layer_states", "alias_table", "document_clipboard", "analysis",
