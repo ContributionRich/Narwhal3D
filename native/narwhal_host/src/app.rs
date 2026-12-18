@@ -104,6 +104,8 @@ pub struct App {
     isolated: Vec<[u8; 16]>,
     /// Objects whose control points are on (PointsOn), by id.
     pub points_on: Vec<[u8; 16]>,
+    /// Selected sub-objects (Ctrl+Shift picks): object index, kind, part index.
+    pub sel_parts: Vec<(u128, narwhal_host_select::PartKind, u32)>,
     /// Selected control points: object id and control-point index.
     pub sel_points: Vec<([u8; 16], usize)>,
     /// A running SelWindow (false) / SelCrossing (true): its first corner once given.
@@ -493,6 +495,7 @@ impl App {
             points_on: Vec::new(),
             sel_points: Vec::new(),
             sel_rect_cmd: None,
+            sel_parts: Vec::new(),
             last_created: Vec::new(),
             prev_selection: Vec::new(),
             seen_selection: Vec::new(),
@@ -1359,6 +1362,7 @@ impl App {
                 }
             }
         }
+        self.part_marks(&mut marks, &cams);
         self.gumball_marks(&mut marks);
         self.hud.marks = marks;
     }
@@ -2449,6 +2453,51 @@ impl App {
         Some(redraw)
     }
 
+    /// The selected sub-objects, projected into every view (clipped to it).
+    fn part_marks(&self, marks: &mut Marks, cams: &[&crate::camera::Camera]) {
+        use narwhal_host_select::PartKind;
+        if self.sel_parts.is_empty() {
+            return;
+        }
+        let parts = crate::mouse::scene(&self.scene, false, &[]);
+        for &(obj, kind, index) in &self.sel_parts {
+            let Some(p) = parts
+                .objects
+                .get(obj as usize)
+                .and_then(|o| o.parts.iter().find(|p| p.kind == kind && p.index == index))
+            else {
+                continue;
+            };
+            for cam in cams {
+                let inside = |s: (f64, f64)| cam.contains(s.0, s.1);
+                for line in &p.display.polylines {
+                    for w in line.windows(2) {
+                        if let (Some(a), Some(b)) =
+                            (snap::project(cam, w[0]), snap::project(cam, w[1]))
+                        {
+                            if let Some(seg) = clip(cam, a, b) {
+                                marks.parts.push(seg);
+                            }
+                        }
+                    }
+                }
+                if kind == PartKind::Face {
+                    for t in &p.display.triangles {
+                        let q: Vec<_> = t.iter().filter_map(|v| snap::project(cam, *v)).collect();
+                        if q.len() == 3 && q.iter().all(|s| inside(*s)) {
+                            marks.part_tris.push([q[0], q[1], q[2]]);
+                        }
+                    }
+                }
+                for v in &p.display.points {
+                    if let Some(s) = snap::project(cam, *v).filter(|s| inside(*s)) {
+                        marks.part_points.push(s);
+                    }
+                }
+            }
+        }
+    }
+
     /// Selects exactly the objects named (those still shown).
     fn select_names(&mut self, names: &[String]) {
         let mut v: Vec<u32> = (0..self.scene.doc.objects.len() as u32)
@@ -2937,8 +2986,12 @@ impl App {
         let scene = self.select_scene();
         let mut sel = narwhal_host_select::Selector::default();
         sel.selection.objects = self.scene.selected.iter().map(|&k| k as u128).collect();
+        sel.selection.parts = self.sel_parts.clone();
         match sel.release(&scene, &view, at, [x, y], mods) {
-            narwhal_host_select::ClickResult::Selected(s) => self.set_selected(&s.objects),
+            narwhal_host_select::ClickResult::Selected(s) => {
+                self.set_selected(&s.objects);
+                self.sel_parts = s.parts;
+            }
             narwhal_host_select::ClickResult::Menu { candidates, anchor } => {
                 let rows = candidates.iter().map(|c| c.label.clone()).collect();
                 self.hud.choose_popup = Some((anchor, rows));
@@ -2999,13 +3052,16 @@ impl App {
                 let scene = self.select_scene();
                 let mut sel = narwhal_host_select::Selector::default();
                 sel.selection.objects = self.scene.selected.iter().map(|&k| k as u128).collect();
+                sel.selection.parts = self.sel_parts.clone();
                 if let narwhal_host_select::ClickResult::Selected(s) =
                     sel.choose(&scene, &cands[k], mods)
                 {
                     self.set_selected(&s.objects);
+                    self.sel_parts = s.parts;
                 }
             }
             self.choosing = None;
+            self.sync();
             return Changed {
                 redraw: true,
                 upload: true,
@@ -5867,6 +5923,69 @@ mod exact_solids {
         };
         let d = crate::exact::tessellate("t", s, 0.1).unwrap();
         (serde_json::from_str(j).unwrap(), d.faces.len())
+    }
+
+    /// Ctrl+Shift picks an exact solid's faces, edges and vertices as sub-objects (the
+    /// object itself is not selected), draws them, and a plain click elsewhere clears them.
+    #[test]
+    fn subobject_picks_on_exact_solids() {
+        use narwhal_host_select::PartKind;
+        let mut a = app();
+        let solid = Geometry::Solid(crate::exact::Source::Recipe(
+            r#"{"kind":"box","dx":4,"dy":4,"dz":4}"#.into(),
+        ));
+        a.history.add(&mut a.scene.doc, solid).unwrap();
+        a.scene.rebuild();
+        a.sync();
+        let cam = *a.scene.camera();
+        let at = |p: P3| snap::project(&cam, p).unwrap();
+        // The top face's middle.
+        let (x, y) = at([2.0, 2.0, 4.0]);
+        a.click_with(x, y, true, true);
+        assert!(a.scene.selected.is_empty(), "the object is not selected");
+        assert_eq!(a.sel_parts.len(), 1, "{:?}", a.sel_parts);
+        assert_eq!(a.sel_parts[0].1, PartKind::Face);
+        assert!(
+            !a.hud.marks.part_tris.is_empty(),
+            "the face is drawn selected"
+        );
+        // An edge's middle adds that edge.
+        // An edge's middle touches the edge and both faces: the "Choose" menu, edge first.
+        let (x, y) = at([2.0, 0.0, 4.0]);
+        a.click_with(x, y, true, true);
+        let (m, rows) = a.hud.choose_popup.clone().expect("a menu");
+        assert!(rows[0].contains("edge"), "{rows:?}");
+        let r = narwhal_ui_core::layer_popup::menu_row(m, 0);
+        a.click(r[0] + 5.0, r[1] + r[3] / 2.0);
+        assert_eq!(a.sel_parts.len(), 2, "{:?}", a.sel_parts);
+        assert_eq!(a.sel_parts[1].1, PartKind::Edge);
+        assert!(!a.hud.marks.parts.is_empty());
+        // A corner adds a vertex.
+        let (x, y) = at([4.0, 0.0, 4.0]);
+        a.click_with(x, y, true, true);
+        let (m, rows) = a.hud.choose_popup.clone().expect("a menu");
+        let k = rows
+            .iter()
+            .position(|r| r.contains("vertex"))
+            .expect("a vertex row");
+        let r = narwhal_ui_core::layer_popup::menu_row(m, k);
+        a.click(r[0] + 5.0, r[1] + r[3] / 2.0);
+        assert_eq!(
+            a.sel_parts.last().unwrap().1,
+            PartKind::Vertex,
+            "{:?}",
+            a.sel_parts
+        );
+        // A direct pick (no menu) adds to the sub-objects already selected.
+        let n = a.sel_parts.len();
+        let (x, y) = at([2.0, 0.0, 2.0]);
+        a.click_with(x, y, true, true);
+        assert!(a.hud.choose_popup.is_none());
+        assert_eq!(a.sel_parts.len(), n + 1, "{:?}", a.sel_parts);
+        // A plain click on nothing clears the sub-object selection.
+        a.click_with(2.0, 2.0, false, false);
+        assert!(a.sel_parts.is_empty());
+        assert!(a.hud.marks.part_tris.is_empty());
     }
 
     /// Object snaps reach an exact solid's OCCT edges: Cen of a cylinder's top circle is

@@ -153,6 +153,10 @@ pub struct Marks {
     /// The Gumball: coloured segments and filled triangles (window pixels).
     pub gumball: Vec<(Rgba, [(f64, f64); 2])>,
     pub gumball_tris: Vec<(Rgba, [(f64, f64); 3])>,
+    /// Selected sub-objects (Ctrl+Shift): edge segments, face triangles, vertices.
+    pub parts: Vec<[(f64, f64); 2]>,
+    pub part_tris: Vec<[(f64, f64); 3]>,
+    pub part_points: Vec<(f64, f64)>,
     /// Annotation text: anchor (window pixels), colour, text.
     pub labels: Vec<((f64, f64), Rgba, String)>,
     /// The active object snap: position and its name.
@@ -562,6 +566,28 @@ impl HostUi {
                     line.as_bytes(),
                 )?;
             }
+        }
+        // Selected sub-objects in the selection colour (faces translucent).
+        let sel = [1.0, 1.0, 0.0, 1.0];
+        for t in &self.marks.part_tris {
+            let v: Vec<f32> = t
+                .iter()
+                .flat_map(|&(x, y)| [x as f32, (h - y) as f32])
+                .collect();
+            l.tris(&v, [1.0, 1.0, 0.0, 0.35])?;
+        }
+        if !self.marks.parts.is_empty() {
+            l.line_width(3.0)?;
+            for [(x0, y0), (x1, y1)] in &self.marks.parts {
+                l.lines(
+                    &[*x0 as f32, (h - y0) as f32, *x1 as f32, (h - y1) as f32],
+                    sel,
+                )?;
+            }
+            l.line_width(1.0)?;
+        }
+        for (x, y) in &self.marks.part_points {
+            l.rect(flip([x - 3.0, y - 3.0, x + 3.0, y + 3.0]), sel)?;
         }
         for (c, t) in &self.marks.gumball_tris {
             let v: Vec<f32> = t
