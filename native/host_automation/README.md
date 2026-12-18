@@ -1,0 +1,68 @@
+# native/host_automation
+
+The AI/MCP host-side service for the native host. `automation_core::host_service::Service`
+owns the private automation channel and hands every admitted request to one execute
+callback. In the Blender host that callback is Python (`narwhal3d/automation_host.py`).
+This crate is the same callback for the native host, written against `native/host_document`
+and `native/command_core` sessions.
+
+## Wiring (in the host's crate, not this one)
+
+```rust
+let mut auto = HostAutomation::new(APP_VERSION, &nonce, modeling_opt_in)?;
+auto.set_producer(Box::new(host_solids));        // the host's exact solid kernel (box/sphere/...)
+let mut service = Service::new(channel, &nonce, auto.tools(), Instant::now()).unwrap();
+
+// every frame, on the main thread:
+let facts = HostFacts { ui_ready, document_generation, title, current_layer,
+                        active_command, command_phase, cplane, view };
+auto.pump(&mut service, &mut doc, &facts, Instant::now());
+if let Some(review) = auto.pending_review() { /* draw the approval card */ }
+// the person's click:
+auto.decide(&mut doc, &facts, allow)?;
+```
+
+* `channel`: the inherited Unix socket (`host_service::unix::Socket`), the same one the
+  Blender pump uses. `nonce`: the launcher's 32-hex session.
+* `document_generation` must change when the host replaces its document (New/Open); the
+  next request then revokes the session (as `_execute` does).
+* After `decide` the host re-reads `doc.take_changed()` for display, as after any command.
+
+## What it serves (MEASURED from the Blender path unless marked)
+
+| tool | source of truth |
+|---|---|
+| the 10 reads (`automation_tools.TOOLS`) | `ApplicationReader`: same argument rules, 48 KiB paging, keys, codes |
+| `narwhal.model`, `narwhal.model_result`, `narwhal.model_cancel` | `automation_core` validator + Conversation/Gate stage, decide, consume, publication, lookup |
+| EXTENSION `undo`/`redo`/`delete`/`command` ops in `narwhal.model` | issues #1038, #1037, #1044 |
+| EXTENSION `narwhal.save`, `narwhal.save_result` | issue #1047 (save to current path only) |
+| EXTENSION `update_layer` (#1039), `mirror`/`array` (#1041) ops in `narwhal.model` | single-step batches, one Undo record each |
+| EXTENSION `narwhal.view` (#1046), `narwhal.show_panel` + `narwhal.ui_state` (#1049) | view-only: queued `HostAction`s, no Undo |
+
+The host drains `auto.take_actions()` every frame and performs each `HostAction`
+(standard/named view, projection, display mode, show panel, set current layer). Names
+are validated against `HostFacts.named_views/display_modes/panels`; unknown names are
+`object_not_found`. Published objects carry `NarwhalAI.Component`/`NarwhalAI.Batch`
+(MEASURED token `<conversation>:<serial>` for `narwhal.model`; OURS `<request_id>` for
+mirror/array and `command:<name>` for commands). `offset_curve`/`split_curve`/`trim_curve`
+are refused (`native_curve_edit_unavailable`): command_core has no such session at this base.
+
+Differences, all refused by name:
+
+* `blender_version` is `""`; `narwhal.groups` is `read_failed` (host_document has no group
+  table yet); `object_summary.revision_token` is `null`.
+* Not built here, refused before review: `point` (`native_point_object_unavailable`),
+  interpolated `curve` (`native_interpolated_curve_unavailable`), `create_group`, and every
+  kernel op (`extrude`, `boolean`, `loft`, `revolve`, `pipe`, `bevel`, ...:
+  `native_kernel_operation_unavailable`); solids without a producer
+  (`native_solid_kernel_unavailable`); transforming an object with an OCCT master
+  (`analytic_master_transform_unavailable`).
+* Undo: the Blender MCP path refuses every external undo. Here local approval is the
+  explicit request, and only the latest record this session published may be undone (and
+  only that undo redone), while the document is unchanged since.
+
+## Tests
+
+`cargo +1.95.0 test` with `NARWHAL_OPENNURBS_TREE`/`NARWHAL_OPENNURBS_BUILD` (see
+run_tests.sh). `tests/e2e.rs` frames real MCP requests through `host_service::Service`.
+`./mutate.sh`: 20 mutants, each must go RED.

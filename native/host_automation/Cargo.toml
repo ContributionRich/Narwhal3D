@@ -1,0 +1,25 @@
+[package]
+name = "narwhal-host-automation"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+license = "GPL-3.0-or-later"
+publish = false
+description = "AI/MCP host-side service for the native host: automation_core's execute callback against host_document and command_core sessions"
+
+[lib]
+name = "narwhal_host_automation"
+path = "src/lib.rs"
+
+[dependencies]
+narwhal-automation = { path = "../automation_core" }
+narwhal-host-document = { path = "../host_document" }
+narwhal_command_core = { path = "../command_core" }
+serde_json = { version = "=1.0.154", features = ["float_roundtrip"] }
+sha2 = "0.10"
+
+[workspace]
+
+[profile.dev]
+debug = 0
+incremental = false

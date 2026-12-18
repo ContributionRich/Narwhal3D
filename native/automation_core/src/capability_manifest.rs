@@ -370,6 +370,9 @@ pub fn manifest(request: &ManifestRequest) -> Result<Value, &'static str> {
             "blockers": tool_blockers,
             "schema": tool.parameters,
         });
+        if tool.name == "narwhal_commands" {
+            entry["read_only"] = json!(true);
+        }
         if tool.name == "narwhal_model" {
             entry["action_variants"] = json!(action_variants(&modeling_schema));
         }

@@ -740,7 +740,7 @@ fn capability_authority_unchanged_and_full_catalog_default_preserved() {
 
     // Compact discovery matches full catalog count without enabling anything.
     let disc = compact_discovery();
-    assert_eq!(disc.tool_count, 34);
+    assert_eq!(disc.tool_count, 35);
     assert!(!disc.enables_tools);
 }
 
@@ -751,7 +751,7 @@ fn ffi_dispatch_roundtrip_enforces_subset_and_discovery_contracts() {
     // Stateless compact discovery & tool schema lookup (handle 0).
     let disc = ffi_call(0, json!({"op": "compact_tool_discovery"}));
     assert_eq!(disc["status"], json!("compact_tool_discovery"));
-    assert_eq!(disc["tool_count"], json!(34));
+    assert_eq!(disc["tool_count"], json!(35));
     assert_eq!(disc["enables_tools"], json!(false));
     let digest = disc["catalog_digest"].as_str().unwrap().to_string();
 
@@ -922,7 +922,7 @@ fn default_envelope_is_bounded_without_hiding_discovery_or_explicit_access() {
     let b = binding(DOC_A);
     let mut conv = Conversation::new(79, b.clone()).unwrap();
     let discovery = compact_discovery();
-    assert_eq!(discovery.tool_count, 34);
+    assert_eq!(discovery.tool_count, 35);
     let ready = conv
         .begin(b.clone(), Some("inspect".into()), Value::Null, 30_000, 512)
         .unwrap();

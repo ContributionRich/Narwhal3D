@@ -417,6 +417,18 @@ impl ServerHandler for Server {
                 Ok(tool_error(code, modern))
             };
         }
+        if request.name == "narwhal.commands" {
+            return Ok(match narwhal_automation::command_catalog::read(&args) {
+                Ok(value) => {
+                    let mut result =
+                        CallToolResult::success(vec![ContentBlock::text(value.to_string())]);
+                    result.structured_content = Some(value);
+                    result.meta = response_meta(modern);
+                    result.into()
+                }
+                Err(code) => tool_error(code, modern),
+            });
+        }
         if request.name == "narwhal.operations" {
             let value = actions::operations();
             let mut result = CallToolResult::success(vec![ContentBlock::text(value.to_string())]);
@@ -527,6 +539,32 @@ async fn run() -> Result<(), &'static str> {
 mod tests {
     use super::*;
     #[test]
+    fn command_catalog_is_metadata_only_with_shared_schema_and_validation() {
+        let tools = tool_list();
+        let tool = tools
+            .iter()
+            .find(|tool| tool.name == "narwhal.commands")
+            .unwrap();
+        let encoded = serde_json::to_value(tool).unwrap();
+        assert_eq!(
+            encoded["inputSchema"],
+            narwhal_automation::command_catalog::schema()
+        );
+        assert_eq!(encoded["annotations"]["readOnlyHint"], true);
+        assert_eq!(encoded["annotations"]["destructiveHint"], false);
+        for args in [
+            json!({"limit":32}),
+            json!({"limit":33}),
+            json!({"limit":1,"cursor":"unknown"}),
+        ] {
+            let args = args.as_object().unwrap();
+            assert_eq!(
+                validate_arguments("narwhal.commands", args),
+                narwhal_automation::command_catalog::validate(args)
+            );
+        }
+    }
+    #[test]
     fn only_read_tools_and_exact_arguments() {
         for (name, _, _) in catalog::READS.iter().take(3) {
             assert!(validate_arguments(name, &JsonObject::new()).is_ok());
@@ -555,7 +593,7 @@ mod tests {
             )
             .is_ok()
         );
-        assert_eq!(tool_list().len(), 12);
+        assert_eq!(tool_list().len(), 13);
         assert!(validate_arguments("narwhal.capabilities", &JsonObject::new()).is_ok());
         assert!(
             validate_arguments(
@@ -570,6 +608,57 @@ mod tests {
                 json!({"offset":0,"limit":33}).as_object().unwrap()
             )
             .is_err()
+        );
+    }
+}
+
+/// #1050: the in-app agent catalog and the MCP server's tool list must expose the same
+/// tools (underscore vs dot form), except the listed, explained exclusions.
+#[cfg(test)]
+mod parity {
+    use super::*;
+    use std::collections::BTreeSet;
+
+    const IN_APP_ONLY: &[&str] = &[];
+    /// MEASURED drift, each with its reason. Polling/cancel: the in-app loop receives
+    /// results from the host directly and cancels from the approval card, while an external
+    /// client must poll. The other four are in `definitions()` and handled in-app
+    /// (conversation.rs tool dispatch) but filtered out of `agent_definitions()`, the list
+    /// sent to the provider -- a recorded gap for #1050, not silently accepted.
+    const MCP_ONLY: &[&str] = &[
+        "narwhal.capture_view_result",
+        "narwhal.export_result",
+        "narwhal.model_result",
+        "narwhal.model_cancel",
+        "narwhal.draft",
+        "narwhal.rail_pipe_design",
+        "narwhal.reconcile_resume",
+        "narwhal.surface_net_variation",
+    ];
+
+    #[test]
+    fn in_app_agent_and_mcp_server_expose_the_same_tools() {
+        // SAFETY: single test reading the flag; no other thread mutates it.
+        unsafe { std::env::set_var("NARWHAL_AUTOMATION_MODELING", "reviewed-v1") };
+        let mcp: BTreeSet<String> = tool_list()
+            .into_iter()
+            .map(|t| t.name.to_string())
+            .collect();
+        let agent: BTreeSet<String> = narwhal_automation::catalog::agent_definitions()
+            .into_iter()
+            .map(|t| t.name.replacen("narwhal_", "narwhal.", 1))
+            .collect();
+        let missing_in_mcp: Vec<_> = agent
+            .difference(&mcp)
+            .filter(|n| !IN_APP_ONLY.contains(&n.as_str()))
+            .collect();
+        let missing_in_app: Vec<_> = mcp
+            .difference(&agent)
+            .filter(|n| !MCP_ONLY.contains(&n.as_str()))
+            .collect();
+        assert!(
+            missing_in_mcp.is_empty() && missing_in_app.is_empty(),
+            "in-app only: {missing_in_mcp:?}; MCP only: {missing_in_app:?}"
         );
     }
 }

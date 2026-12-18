@@ -10,6 +10,7 @@ pub mod capability_manifest;
 pub mod catalog;
 pub mod clarified_parameters;
 pub mod clearance_report;
+pub mod command_catalog;
 pub mod context_pack;
 pub mod conversation;
 pub mod curve_detail_page;
