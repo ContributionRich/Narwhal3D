@@ -526,6 +526,7 @@ const LAYER_COMMAND_ROWS: &[(&str, &str)] = &[
     ("changetocurrentlayer", "Change Objects to Current Layer"),
     ("setlayertoobject", "Set Current Layer to Object"),
     ("onelayeroff", "Turn Off Layer of Object"),
+    ("matchlayer", "Match Object Layer"),
 ];
 /// Append `items` to the children of the first top-level popup labelled `label`.
 fn append_to_popup(rows: &mut [Value], label: &str, items: Vec<Value>) {

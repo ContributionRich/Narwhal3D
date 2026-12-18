@@ -83,7 +83,7 @@ EXPECTED_RUNNABLE_COUNTS = {
     "Transform": 17,
     "Analyze": 13,
     "Render": 0,
-    "Tools": 11,
+    "Tools": 12,
     "Window": 0,
     "Help": 2,
 }

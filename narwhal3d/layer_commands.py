@@ -296,7 +296,18 @@ class OneLayerOffCmd(SetLayerToObjectCmd):
     steps = [("Select object on the layer to turn off:", commands.OBJECTS)]
 
 
-PROVIDED = (LayerCmd, ChangeLayerCmd, ChangeToCurrentLayerCmd, SetLayerToObjectCmd, OneLayerOffCmd)
+class MatchLayerCmd(_NativeLayerCmd):
+    name, op = "MatchLayer", 3
+    description = "Move the selected objects onto the layer of another object you pick."
+    steps = [("Select objects to change layer:", commands.OBJECTS_MULTI),
+             ("Select object on the target layer:", commands.OBJECTS)]
+
+    def inputs(self):
+        return {"chosen": self.args[0], "picked": self.args[1]}
+
+
+PROVIDED = (LayerCmd, ChangeLayerCmd, ChangeToCurrentLayerCmd, SetLayerToObjectCmd, OneLayerOffCmd,
+            MatchLayerCmd)
 for _cls in PROVIDED:
     _inst = _cls()
     commands.COMMANDS[_inst.name.lower()] = _inst

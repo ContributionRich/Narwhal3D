@@ -134,5 +134,13 @@ check(done and ctx.model.file.Layers[0].Visible and len(ctx.undo._undo) == depth
       f"the current layer is refused with no Undo ({msg!r})")
 abandoned("onelayeroff", ["Pt"])
 
+print("MatchLayer")
+ctx = fresh()
+depth = len(ctx.undo._undo)
+msg, done = run(ctx, "matchlayer", ["Cyl", "", "Pt"])
+check(done and layer_of(ctx, "Cyl") == 1 and len(ctx.undo._undo) == depth + 1,
+      f"the selected object takes the picked object's layer in one Undo step ({msg!r})")
+abandoned("matchlayer", ["Cyl", "", "Pt"])
+
 print(f"\n{len(failures)} failure(s)")
 sys.exit(1 if failures else 0)
