@@ -338,7 +338,7 @@ lt	-
 lu	-
 lv	-
 lw	lockswap
-lx	helix
+lx	-
 ly	-
 lz	-
 ma	matchcrvdir
@@ -645,7 +645,7 @@ xo	-
 xp	-
 xq	-
 xr	-
-xs	extrudesrf
+xs	-
 xt	-
 xu	-
 xv	-
@@ -947,7 +947,7 @@ stobjectname	setobjectname
 stbetae	setobjectname
 selgrou	selgroup
 slgroup	selgroup
-slru	selgroup
+slru	-
 selke	selkey
 slkey	-
 sle	-

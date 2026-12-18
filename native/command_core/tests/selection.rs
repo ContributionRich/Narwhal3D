@@ -823,3 +823,13 @@ fn selopenpolysrf_filter_takes_only_its_visible_unlocked_objects() {
     assert_eq!(again, "No objects added to selection.");
     assert_eq!(abi_filter(SELECT_OPEN_POLYSURFACES).2, fresh);
 }
+
+#[test]
+fn selextrusion_filter_takes_only_its_visible_unlocked_objects() {
+    let (got, apply, fresh, again) = run_filter(SELECT_EXTRUSIONS);
+    assert_eq!(got, ["ext"]);
+    assert_eq!(apply, APPLY_DOCUMENT);
+    assert_eq!(fresh, "1 extrusion added to selection.");
+    assert_eq!(again, "No objects added to selection.");
+    assert_eq!(abi_filter(SELECT_EXTRUSIONS).2, fresh);
+}

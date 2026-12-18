@@ -179,3 +179,4 @@ selclosedsrf	SelClosedSrf	SelClosedSrfCmd
 selopensrf	SelOpenSrf	SelOpenSrfCmd
 selclosedpolysrf	SelClosedPolysrf	SelClosedPolysrfCmd
 selopenpolysrf	SelOpenPolysrf	SelOpenPolysrfCmd
+selextrusion	SelExtrusion	SelExtrusionCmd
