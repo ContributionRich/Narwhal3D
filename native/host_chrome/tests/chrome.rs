@@ -428,9 +428,9 @@ fn properties_and_unbuilt_panels() {
         t.contains(&"Layer 01".to_string()),
         "a shared value is shown"
     );
-    s.dock_tab = DockTab::Library;
+    s.dock_tab = DockTab::AiAssistant;
     assert!(texts(&lay(&mut c, &s))
-        .contains(&"Library: not implemented in the native host yet".to_string()));
+        .contains(&"AI Assistant: not implemented in the native host yet".to_string()));
 }
 
 /// The Display panel marks the active viewport's mode (or with All the shared one),
@@ -600,4 +600,64 @@ fn report_panel_controls_and_typing() {
         narwhal_host_chrome::panels::report::MAX_CHARS
     );
     assert!(s.report.status.contains("limited"));
+}
+
+/// The Library panel: tiles for the filtered assets; the filter cycles All -> each
+/// category -> All; clicks return the insert / add actions.
+#[test]
+fn library_panel_lists_and_acts() {
+    let mut c = Chrome::new(&registry()).unwrap();
+    let mut s = state();
+    s.dock_tab = DockTab::Library;
+    let asset = |id: &str, name: &str, cat: &str| LibraryAsset {
+        id: id.into(),
+        name: name.into(),
+        category_id: cat.into(),
+        source_file: format!("/lib/{id}.3dm"),
+    };
+    s.library = LibraryPanel {
+        categories: vec![
+            ("uncategorized".into(), "Uncategorized".into()),
+            ("c1".into(), "Fixtures".into()),
+        ],
+        category: None,
+        assets: vec![
+            asset("a1", "Bolt", "c1"),
+            asset("a2", "Plate", "uncategorized"),
+        ],
+        status: String::new(),
+    };
+    let t = texts(&lay(&mut c, &s));
+    for want in ["Category: All", "Add current file", "Bolt", "Plate"] {
+        assert!(t.contains(&want.to_string()), "{want} in {t:?}");
+    }
+    let f = c.frame().clone();
+    let r = |t: Target| f.rect_of(&t).expect("drawn");
+    assert_eq!(
+        click(
+            &mut c,
+            r(Target::LibraryAsset("a1".into())),
+            PointerButton::Left
+        ),
+        [Action::LibraryInsert("a1".into()), Action::Redraw]
+    );
+    assert_eq!(
+        click(&mut c, r(Target::LibraryAdd), PointerButton::Left),
+        [Action::LibraryAddCurrent, Action::Redraw]
+    );
+    assert_eq!(
+        click(&mut c, r(Target::LibraryCategory), PointerButton::Left),
+        [Action::LibraryNextCategory, Action::Redraw]
+    );
+    s.library.next_category();
+    s.library.next_category();
+    assert_eq!(s.library.category_id(), Some("c1"));
+    let t = texts(&lay(&mut c, &s));
+    assert!(t.contains(&"Category: Fixtures".to_string()), "{t:?}");
+    assert!(
+        t.contains(&"Bolt".to_string()) && !t.contains(&"Plate".to_string()),
+        "{t:?}"
+    );
+    s.library.next_category();
+    assert_eq!(s.library.category, None, "back to All");
 }

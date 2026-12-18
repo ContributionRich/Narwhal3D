@@ -35,6 +35,7 @@ use narwhal_ui_core::theme::{token_rgb, ThemeId};
 use narwhal_ui_core::{toolbar, ui_right_dock};
 pub use panels::dialog::{Answer, Dialog, DialogInput, DialogKey, Outcome};
 pub use panels::display::DisplayPanel;
+pub use panels::library::{LibraryAsset, LibraryPanel};
 pub use panels::report::ReportPanel;
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
@@ -87,7 +88,11 @@ impl DockTab {
     pub fn built(self) -> bool {
         matches!(
             self,
-            DockTab::Layers | DockTab::Properties | DockTab::Display | DockTab::BugReport
+            DockTab::Layers
+                | DockTab::Properties
+                | DockTab::Display
+                | DockTab::BugReport
+                | DockTab::Library
         )
     }
 }
@@ -146,6 +151,7 @@ pub struct ChromeState {
     pub selection: Vec<SelectedObject>,
     pub display: DisplayPanel,
     pub report: ReportPanel,
+    pub library: LibraryPanel,
 }
 
 impl Default for ChromeState {
@@ -160,6 +166,7 @@ impl Default for ChromeState {
             selection: Vec::new(),
             display: DisplayPanel::default(),
             report: ReportPanel::default(),
+            library: LibraryPanel::default(),
         }
     }
 }
@@ -208,6 +215,10 @@ pub enum Target {
     ReportText,
     ReportCheck(usize),
     ReportSubmit,
+    /// Library panel: the category filter, "Add current file", an asset tile (by id).
+    LibraryCategory,
+    LibraryAdd,
+    LibraryAsset(String),
     /// Any other chrome surface (panel backgrounds, headers): consumes clicks.
     Surface,
 }
@@ -266,6 +277,12 @@ pub enum Action {
     ReportToggle(usize),
     /// Bug Report: write the report.
     ReportSubmit,
+    /// Library: the next category filter (All, then each category).
+    LibraryNextCategory,
+    /// Library: add the current document's file to the library.
+    LibraryAddCurrent,
+    /// Library: insert this asset (by id) into the document.
+    LibraryInsert(String),
     /// Chrome-only state changed (hover, open submenu): repaint.
     Redraw,
     /// The chrome took the input and nothing else happens.
@@ -843,6 +860,7 @@ impl Chrome {
             DockTab::Properties => self.draw_properties(l, content, state, hits)?,
             DockTab::Display => self.draw_display(l, content, state, hits)?,
             DockTab::BugReport => self.draw_report(l, content, state, measure, hits)?,
+            DockTab::Library => self.draw_library(l, content, state, measure, hits)?,
             other => {
                 let msg = format!("{}: not implemented in the native host yet", other.name());
                 l.clip_push(
@@ -1471,6 +1489,11 @@ impl Chrome {
                 if button == PointerButton::Left =>
             {
                 Self::report_click(t)
+            }
+            t @ (Target::LibraryCategory | Target::LibraryAdd | Target::LibraryAsset(_))
+                if button == PointerButton::Left =>
+            {
+                Self::library_click(t)
             }
             _ => vec![Action::Consumed],
         }

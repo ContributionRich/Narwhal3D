@@ -3,4 +3,5 @@
 
 pub mod dialog;
 pub mod display;
+pub mod library;
 pub mod report;

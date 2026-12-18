@@ -29,6 +29,7 @@ mod effects_curves;
 mod gumball_menu;
 mod input;
 mod insert;
+mod library;
 mod parts;
 mod picture;
 pub use picture::service_capture;
@@ -695,6 +696,11 @@ impl App {
             ..Default::default()
         };
         for a in actions {
+            if let Some(c) = self.library_action(&a) {
+                changed.geometry |= c.geometry;
+                changed.upload |= c.upload;
+                continue;
+            }
             if let Some(c) = self.report_action(&a) {
                 changed.geometry |= c.geometry;
                 changed.upload |= c.upload;
@@ -721,6 +727,9 @@ impl App {
                 }
                 ChromeAction::SetDockTab(t) => {
                     self.hud.chrome_state.dock_tab = t;
+                    if t == narwhal_host_chrome::DockTab::Library {
+                        self.library_refresh();
+                    }
                     Changed::default()
                 }
                 ChromeAction::SetCurrentLayer(row) => {
@@ -756,7 +765,10 @@ impl App {
                     }
                     Changed::default()
                 }
-                ChromeAction::ReportNextCategory
+                ChromeAction::LibraryNextCategory
+                | ChromeAction::LibraryAddCurrent
+                | ChromeAction::LibraryInsert(_)
+                | ChromeAction::ReportNextCategory
                 | ChromeAction::ReportFocus(_)
                 | ChromeAction::ReportToggle(_)
                 | ChromeAction::ReportSubmit
