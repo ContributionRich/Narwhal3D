@@ -47,7 +47,9 @@ def default_root():
     if sys.platform == 'win32':
         base = Path(os.environ.get('LOCALAPPDATA', str(Path.home() / 'AppData/Local')))
     else:
-        base = Path(os.environ.get('XDG_DATA_HOME', str(Path.home() / '.local/share')))
+        # XDG spec: an empty or relative XDG_DATA_HOME is ignored.
+        xdg = os.environ.get('XDG_DATA_HOME', '')
+        base = Path(xdg) if os.path.isabs(xdg) else Path.home() / '.local/share'
     return base / 'Narwhal3D/library'
 
 
