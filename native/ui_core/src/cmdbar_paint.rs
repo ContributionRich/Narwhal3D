@@ -105,6 +105,8 @@ pub struct Painted {
     pub cmdbar: (u64, u64),
     pub option_names: Vec<String>,
     pub option_boxes: Vec<(String, f64, f64)>,
+    /// Painted prompt segments: (text, x, baseline y, right edge).
+    pub prompt: Vec<(String, f64, f64, f64)>,
     pub prompt_y: f64,
     pub toolbar: (u64, u64),
     pub tab_names: Vec<String>,
@@ -123,6 +125,7 @@ pub(crate) static PAINTED: Mutex<Painted> = Mutex::new(Painted {
     cmdbar: (0, 0),
     option_names: Vec::new(),
     option_boxes: Vec::new(),
+    prompt: Vec::new(),
     prompt_y: 0.0,
     toolbar: (0, 0),
     tab_names: Vec::new(),
@@ -621,6 +624,8 @@ pub fn paint(
             ITEM_TEXT_SEGMENT => {
                 if let Some((s, _)) = usize::try_from(it.index).ok().and_then(|i| segments.get(i)) {
                     let ur = it.unclipped_rect;
+                    let w = seg_inputs[it.index as usize].width;
+                    painted.prompt.push((s.clone(), ur[0], ur[1], ur[0] + w));
                     text(&mut list, ur[0], ur[1], s, theme.font_size, font, ink)?;
                 }
             }
@@ -880,6 +885,7 @@ pub fn painted_json(p: &Painted) -> Vec<u8> {
         "height": p.height,
         "prompt_y": p.prompt_y,
         "options": p.option_boxes,
+        "prompt": p.prompt,
         "option_names": p.option_names,
         "tabs": p.tab_boxes,
         "tab_names": p.tab_names,

@@ -127,6 +127,7 @@ RESULT = dict(status='running', mode=MODE, checks=[], events=[], states=[], capt
 FINISH_LOCK = threading.Lock()
 POSITION = (0, 0)
 PAINT = deque(maxlen=8)
+PAINT_SERIAL = None
 
 
 def check(ok, label):
@@ -192,17 +193,13 @@ def line(text):
     yield from tap('RET')
 
 
-def observe_text(x, y, text, *args, **kwargs):
-    result = ORIGINAL_DRAW(x, y, text, *args, **kwargs)
-    frame = sys._getframe(1)
-    item = frame.f_locals.get('it', {})
-    if (frame.f_code is ui.draw_command_bar.__code__
-            and item.get('kind') == ui.native_cmdbar.ITEM_TEXT_SEGMENT):
-        if item['index'] == 0:
-            PAINT.append([])
-        if PAINT:
-            PAINT[-1].append(str(text))
-    return result
+def observe_text():
+    """Record the prompt text the UI core painted, if it painted since last asked."""
+    global PAINT_SERIAL
+    info = ui.native_cmdbar.paint_info()
+    if info['serial'] != PAINT_SERIAL:
+        PAINT_SERIAL = info['serial']
+        PAINT.append([t for t, *_ in info['prompt']])
 
 
 def painted(label, expected=None, shot=False):
@@ -210,6 +207,7 @@ def painted(label, expected=None, shot=False):
     PAINT.clear()
     ui.redraw_cmdbar(); ui._tag_redraw_viewports()
     yield .4
+    observe_text()
     text = ''.join(PAINT[-1]) if PAINT else ''
     check(bool(text) and (expected is None or expected in text), 'visible command bar: '+label)
     RESULT['states'].append(dict(label=label, painted_prompt=text, input=st.input_buffer,
@@ -333,8 +331,6 @@ try:
     check('narwhal3d' not in sys.modules and not os.environ.get('NARWHAL3D_UI_READY'), 'fixture precedes actual bootstrap')
     sys.path.insert(0, str(ROOT))
     from narwhal3d import ui
-    ORIGINAL_DRAW = ui._draw_text
-    ui._draw_text = observe_text  # Passive observer; always forwards real drawing.
     STEPS = run()
     threading.Thread(target=lambda: (time.sleep(170), finish('170s GUI watchdog')), daemon=True).start()
     bpy.app.timers.register(tick, first_interval=.1)

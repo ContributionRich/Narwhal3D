@@ -55,7 +55,6 @@ from . import ui_icon_data
 from . import ai_transport
 from . import ai_settings_popup
 from . import textfield
-from . import native_text_layout
 from . import glyphs
 from . import shell_popup
 from . import selection_menu
@@ -401,7 +400,6 @@ def _draw_centered_panel_text(rect, text, size, color):
 
 
 #: Persistent native single-line text layout session for the command bar (#213).
-_command_field_layout = native_text_layout.SingleLineTextLayout()
 
 
 def _text_width(text, size=13.0, font_id=_DEFAULT_FONT_ID) -> float:
@@ -1381,7 +1379,8 @@ def _publish_cmdbar_state():
     Plain values only, and only the parts that changed; nothing is drawn here."""
     from . import native_painter
     module = native_painter.service()[0]
-    if module is None:
+    # Nothing paints without a window, and icon textures cannot be made there.
+    if module is None or bpy.app.background:
         return
     st = app_state
     cmd = st.active_command
@@ -1585,33 +1584,26 @@ def _tag_redraw_viewports():
 # to a live option/candidate, and every state change redraws the bar.
 # ---------------------------------------------------------------------------
 
-_option_boxes = []        # [(option_name, x0, x1)] in bar-region coords
-_option_line_y = 0        # the y of the prompt line those boxes sit on
-_cmdbar_layout = None     # lazy native_cmdbar.CmdbarLayout
-_cmdbar_snapshot = None   # last published native console snapshot
 _completion_index = 0     # which candidate the highlight points at (row index)
 
 
-def _get_cmdbar_layout():
-    global _cmdbar_layout
-    if _cmdbar_layout is None:
-        _cmdbar_layout = native_cmdbar.CmdbarLayout()
-    return _cmdbar_layout
+def _cmdbar_painted():
+    """What the UI core last painted in the command bar (boxes, prompt line, scroll)."""
+    try:
+        return native_cmdbar.paint_info()
+    except Exception:  # noqa: BLE001
+        return {'options': [], 'tabs': [], 'prompt_y': 0.0, 'row_top': 0.0,
+                'row_h': float(tbar.TAB_ROW_H), 'scroll': 0.0, 'scroll_max': 0.0,
+                'option_names': [], 'tab_names': []}
 
 
 def _hit_cmdbar_option(rx, ry):
-    """Hit-test an option on the last published native console snapshot."""
-    snap = _cmdbar_snapshot
-    if snap is None:
+    """The option under region-local (rx, ry) in what the UI core painted, or None."""
+    kind, index = native_cmdbar.paint_hit(rx, ry)
+    if kind != 1:
         return None
-    hit = snap.hit(rx, ry)
-    return hit["name"] if hit["kind"] == native_cmdbar.HIT_OPTION else None
-
-
-def _set_option_boxes(boxes, line_y=0):
-    global _option_boxes, _option_line_y
-    _option_boxes = list(boxes or [])
-    _option_line_y = line_y
+    names = _cmdbar_painted()['option_names']
+    return names[index] if 0 <= index < len(names) else None
 
 
 def _set_completion_index(index):
@@ -1620,8 +1612,24 @@ def _set_completion_index(index):
 
 
 def get_option_boxes():
-    """The option hit-boxes the last draw produced (for tests/introspection)."""
-    return list(_option_boxes)
+    """The option hit-boxes of the last paint, [(name, x0, x1)] (tests/introspection)."""
+    return [tuple(box) for box in _cmdbar_painted()['options']]
+
+
+def option_line_y():
+    """The y of the prompt line the option boxes sit on, in bar-region coords."""
+    return _cmdbar_painted()['prompt_y']
+
+
+def toolbar_tab_boxes():
+    """The category strip's hit boxes of the last paint, [(name, x0, x1)]."""
+    return [tuple(box) for box in _cmdbar_painted()['tabs']]
+
+
+def toolbar_tab_row():
+    """(top, height) of the category strip in bar-region coords."""
+    info = _cmdbar_painted()
+    return info['row_top'], info['row_h']
 
 
 def _click_command_bar(win_x, win_y):
@@ -2296,168 +2304,6 @@ def _uniform_color_shader():
         except Exception:  # noqa: BLE001
             continue
     return None
-
-
-def draw_command_bar(context=None):
-    """Draw handler for the INFO (command bar) region.
-
-    ``Space.draw_handler_add(cb, args, ...)`` calls ``cb(*args)`` and does NOT
-    inject a context, so with the empty args tuple we register this with, the
-    parameter must be optional — otherwise every draw raises
-    ``TypeError: draw_command_bar missing 1 required positional argument``
-    and the command bar silently never appears. Headless tests cannot catch this
-    because draw handlers never fire under ``-b``.
-    """
-    import bpy
-
-    if context is None:
-        context = bpy.context
-    if _record_region(_REGION_SLOTS['command_bar'], lambda: draw_command_bar(context)):
-        return
-
-    try:
-        gpu = _paint_gpu()
-        from gpu_extras.batch import batch_for_shader
-    except Exception:  # noqa: BLE001
-        return
-
-    region = getattr(context, "region", None)
-    if region is None:
-        return
-    # this handler is registered on the INFO SPACE TYPE, so it runs for the LEFT
-    # DOCK BAND as well as the command bar. Without this it painted the band white and
-    # laid a clipped tab row and prompt into a 114 px strip. Found by a mutation that
-    # removed the BAND's own handler and saw nothing fail -- because this one was
-    # covering for it, which also made the band's paint gate unable to distinguish
-    # them.
-    if _info_area_is_band(getattr(context, "area", None)):
-        return
-    w = region.width
-    h = region.height
-    if w < 4 or h < 4:
-        return
-
-    shader = _uniform_color_shader()
-    if shader is None:
-        return
-    # Blender 5.2 has no gpu.state.color_mask_enable (that call raised
-    # AttributeError on every draw). The state we actually want for UI drawing is
-    # alpha blending; verified members are color_mask_set / blend_set.
-    prev_blend = gpu.state.blend_get()
-    gpu.state.blend_set("ALPHA")
-    try:
-        shader.bind()
-
-        def fill(x0, y0, x1, y1, color):
-            _draw_rect(shader, x0, y0, x1, y1, color)
-
-        # background: the design's dark frame
-        fill(0, 0, w, h, CMD_BG)
-
-        scale = _ui_scale()
-        font_size = _fpx(13.0)
-        input_font = _fpx(design.CONSOLE_INPUT_FONT)
-        margin = _fpx(design.COMMAND_MARGIN)
-        st = app_state
-        tab_row_h = _draw_toolbar_tab_row(shader, w, h, font_size)
-
-        cmd = st.active_command
-        if cmd is not None:
-            segments = list(_prompt_segments_for(cmd))
-            try:
-                in_use = set(cmd.active_modes())
-            except Exception:  # noqa: BLE001
-                in_use = set()
-            trailing_space = _text_width(" ", font_size)
-        else:
-            segments = [("Command: ", None)]
-            in_use = ()
-            trailing_space = 0.0
-
-        field = shell_input.sync(st.input_buffer)
-        caret_x, sel_range = _command_field_layout.layout_field(
-            field,
-            size=input_font,
-            dpi_scale=_ui_scale(),
-            font_id=_DEFAULT_FONT_ID,
-        )
-
-        global _cmdbar_snapshot
-        snap = _get_cmdbar_layout().publish_console(
-            width=w,
-            height=h,
-            scale=scale,
-            tab_row_h=tab_row_h,
-            console_margin=margin,
-            input_font=input_font,
-            option_band_h=float(cmdbar.LINE_H),
-            history_count=len(st.history),
-            segments=segments,
-            measure=lambda text: _text_width(text, font_size),
-            active_modes=in_use,
-            hovered_option=_option_hover,
-            trailing_space=trailing_space,
-            input_active=_input_active,
-            selection_range=sel_range,
-            caret_x=caret_x,
-        )
-        _cmdbar_snapshot = snap
-        items = snap.read_items()
-        boxes = [
-            (snap.option_names[it["index"]], it["rect"][0], it["rect"][2])
-            for it in items
-            if it["kind"] == native_cmdbar.ITEM_OPTION_SEGMENT
-        ]
-        _set_option_boxes(boxes, snap.prompt_y)
-
-        accent_ink = design.rgb01(design.ACCENT)
-        for it in items:
-            kind = it["kind"]
-            r = it["rect"]
-            if kind == native_cmdbar.ITEM_CONSOLE_BOX:
-                _draw_round_rect(shader, r[0], r[1], r[2], r[3],
-                                 _fpx(design.RADIUS), CMD_BOX_BG, border=CMD_BOX_BORDER)
-            elif kind == native_cmdbar.ITEM_FOCUS_LINE:
-                shader.bind()
-                fill(r[0], r[1], r[2], r[3], design.rgb01(design.CONSOLE_FOCUS))
-            elif kind == native_cmdbar.ITEM_HISTORY_ROW:
-                idx = it["index"]
-                if 0 <= idx < len(st.history):
-                    hsel = _cmdbar_sel["history"]
-                    span = hsel.row_span(idx, len(st.history[idx])) if hsel else None
-                    if span is not None:
-                        xs = _cmdbar_history_layout.line_span_x(
-                            st.history[idx], span[0], span[1], size=font_size,
-                            dpi_scale=_ui_scale(), font_id=_DEFAULT_FONT_ID)
-                        if xs is not None:
-                            x0 = round(r[0]) + xs[0]
-                            _alpha_blend()
-                            shader.bind()
-                            fill(x0, r[1], max(x0 + 1.0, round(r[0]) + xs[1]), r[3],
-                                 design.rgb01(design.ACCENT_SOFT))
-                    _draw_text(r[0], r[1], st.history[idx], font_size, CMD_HISTORY)
-            elif kind == native_cmdbar.ITEM_TEXT_SEGMENT:
-                idx = it["index"]
-                if 0 <= idx < len(segments):
-                    ink = accent_ink if (it["flags"] & native_cmdbar.ITEM_FLAG_HIGHLIGHTED) else CMD_TEXT
-                    ur = it["unclipped_rect"]
-                    _draw_text(ur[0], ur[1], segments[idx][0], font_size, ink)
-            elif kind == native_cmdbar.ITEM_MODE_UNDERLINE:
-                ink = accent_ink if (it["flags"] & native_cmdbar.ITEM_FLAG_HIGHLIGHTED) else CMD_TEXT
-                shader.bind()
-                fill(r[0], r[1], r[2], r[3], ink)
-            elif kind == native_cmdbar.ITEM_SELECTION_RECT:
-                _alpha_blend()
-                shader.bind()
-                fill(r[0], r[1], r[2], r[3], design.rgb01(design.ACCENT_SOFT))
-            elif kind == native_cmdbar.ITEM_INPUT_TEXT:
-                _draw_text(r[0], r[1], field.text, input_font, design.rgb01(design.CONSOLE_INPUT))
-            elif kind == native_cmdbar.ITEM_CARET_RECT:
-                shader.bind()
-                fill(r[0], r[1], r[2], r[3], CMD_CURSOR)
-    finally:
-        # never leak blend state back into Blender's own drawing
-        gpu.state.blend_set(prev_blend)
 
 
 def pane_label(area):
@@ -8714,7 +8560,7 @@ _NATIVE_CHROME = ((0, 0, lambda: draw_sidebar_tooltip_overlay(window_level=True)
                   (2, 0, lambda: draw_sidebar_flyout_overlay(window_level=True)))
 
 #: Region producers of the native painter: one slot per region draw handler.
-_REGION_SLOTS = {'command_bar': 0, 'left_band': 1, 'right_band': 2}
+_REGION_SLOTS = {'left_band': 1, 'right_band': 2}
 
 
 #: producer -> repr of its last failed region recording. A failed recording paints
@@ -12034,7 +11880,6 @@ def _caption_popup_action(action, explanation):
 
 _console_focus = False
 _category_scroll = 0.0
-_category_scroll_max = 0.0
 _tool_scroll = {}
 _tool_scroll_x = {}
 _tool_scroll_layout = None
@@ -12151,8 +11996,9 @@ def _shell_chrome_event(event):
     mx, my = event.mouse_x, event.mouse_y
     bar = _cmdbar_area()
     r = _window_region(bar) if bar is not None else None
+    tab_row_h = toolbar_tab_row()[1]
     cmdbar_tab = bool(r and r.x <= mx < r.x + r.width
-                      and r.y + r.height - _toolbar_tab_row_h <= my < r.y + r.height)
+                      and r.y + r.height - tab_row_h <= my < r.y + r.height)
     tool_vp = bool(_tool_scroll_layout is not None
                    and _inside_box(mx, my, _tool_scroll_layout['viewport']))
     layer_vp = bool(rightpanel.TABS[_right_tab].name == 'Layers'
@@ -12161,7 +12007,7 @@ def _shell_chrome_event(event):
     flyout_btn = sidebar_flyout_action_at(mx, my) if event.type == 'RIGHTMOUSE' else None
     side_hit = sidebar_action_at(mx, my) if event.type == 'RIGHTMOUSE' else None
     cmdbar_body = bool(bar and bar.x <= mx < bar.x + bar.width
-                       and bar.y <= my < bar.y + bar.height - _toolbar_tab_row_h)
+                       and bar.y <= my < bar.y + bar.height - tab_row_h)
     tab = viewport_tab_at(mx, my) if event.type == 'LEFTMOUSE' else None
     corner = pane_corner_button_at(mx, my) if event.type == 'LEFTMOUSE' else None
     arrow = pane_title_arrow_at(mx, my) if event.type == 'LEFTMOUSE' else None
@@ -12181,7 +12027,8 @@ def _shell_chrome_event(event):
     for pkind, pdetail in shell_input.pointer_plan(shell_input.PHASE_SHELL_CHROME, event, hits):
         if pkind == shell_input.PTR_SCROLL_CATEGORY_STRIP:
             direction = 1 if pdetail & 1 else -1
-            _category_scroll = max(0, min(_category_scroll_max, _category_scroll + direction * _fpx(83)))
+            painted = _cmdbar_painted()
+            _category_scroll = max(0, min(painted['scroll_max'], painted['scroll'] + direction * _fpx(83)))
             redraw_cmdbar()
             return True
         if pkind == shell_input.PTR_SCROLL_TOOL_BAND:
@@ -12381,93 +12228,9 @@ TAB_ROW_ACTIVE_BG = design.rgb01(design.ACCENT_DEEP)
 TAB_ROW_TEXT = design.rgb01(design.BAR_TEXT)
 TAB_ROW_ACTIVE_TEXT = design.rgb01(design.BAR_TEXT_STRONG)
 
-#: The tab row's boxes from the last draw, for hit-testing. Recorded rather than
-#: recomputed for the same reason the prompt's option boxes are: the row we test is
-#: then measured from the very glyphs we drew and cannot drift from it.
-_toolbar_tab_boxes = []
-_toolbar_tab_row_top = 0.0
-_toolbar_tab_snapshot = None
-
-
 #: The compact category strip (UI design). True draws it in place of the old icon
 #: strip and text tab row.
 CATEGORY_STRIP = True
-_toolbar_tab_row_h = float(tbar.TAB_ROW_H)
-
-
-def _draw_toolbar_tab_row(shader, w, h, font_size):
-    """Draw the category strip across the top of the command-bar region and return
-    the height it used (0.0 when nothing fits).
-    """
-    global _toolbar_tab_boxes, _toolbar_tab_row_top, _toolbar_tab_row_h
-    global _category_scroll, _category_scroll_max, _toolbar_tab_snapshot
-
-    names = tbar.tab_names()
-    strip_h = float(_fpx(design.CATEGORY_H))
-    if not names or h < strip_h + 20:
-        _toolbar_tab_boxes = []
-        if _toolbar_tab_snapshot is not None:
-            _toolbar_tab_snapshot.close()
-            _toolbar_tab_snapshot = None
-        return 0.0
-    row_top = float(h)
-    row_bot = row_top - strip_h
-    pad = _fpx(5.0)
-    button_w = float(_fpx(design.CATEGORY_BUTTON_W))
-    if _toolbar_tab_snapshot is None:
-        _toolbar_tab_snapshot = tbar._native.ToolbarSnapshot()
-    draw_cells, hit_cells = _toolbar_tab_snapshot.publish_category_scroll(
-        names, (0, row_bot, w, row_top), _category_scroll,
-        button_w=button_w, gap=_fpx(design.CATEGORY_GAP), pad=_fpx(design.CATEGORY_PAD_X),
-    )
-    _category_scroll = _toolbar_tab_snapshot.reply.offset
-    _category_scroll_max = _toolbar_tab_snapshot.reply.max_offset
-    boxes = [(names[i], x0, x1) for i, x0, y0, x1, y1 in draw_cells]
-    _toolbar_tab_boxes = [(names[i], x0, x1) for i, x0, y0, x1, y1 in hit_cells]
-    _toolbar_tab_row_top = row_top
-    _toolbar_tab_row_h = strip_h
-
-    _draw_rect(shader, 0, row_bot, w, row_top, TAB_ROW_BG)
-    _draw_rect(shader, 0, row_bot, w, row_bot + 1, design.rgb01(design.BAR_BORDER))
-    active = toolbar_tab()
-    icon_px = _fpx(tbar.CATEGORY_ICON)
-    label_size = _fpx(tbar.CATEGORY_LABEL_FONT)
-    img_shader = _image_shader()
-    try:
-        from gpu_extras.batch import batch_for_shader
-    except Exception:  # noqa: BLE001
-        batch_for_shader = None
-    for name, x0, x1 in boxes:
-        y0, y1 = row_bot + pad, row_top - pad
-        if name == active:
-            shader.bind()
-            _draw_round_rect(shader, x0, y0, x1, y1, _fpx(design.CHIP_RADIUS),
-                             TAB_ROW_ACTIVE_BG)
-        else:
-            if name == _category_hover:
-                shader.bind()
-                _draw_round_rect(shader, x0, y0, x1, y1, _fpx(design.CHIP_RADIUS),
-                                 design.rgb01(design.RIBBON_HOVER))
-            shader.bind()
-            _draw_rect(shader, x1 + _fpx(0.5), y0 + _fpx(8), x1 + _fpx(1.5), y1 - _fpx(8),
-                       design.rgb01(design.BAR_BORDER, 0.6))
-        cx = (x0 + x1) / 2.0
-        icon_top = y1 - _fpx(10)
-        tex = _sidebar_texture(tbar.category_icon(name))
-        # `blf` text drawing leaves blending off; icons need alpha or they draw on black
-        _alpha_blend()
-        if tex is not None and img_shader is not None and batch_for_shader is not None:
-            ix0, ix1 = cx - icon_px / 2.0, cx + icon_px / 2.0
-            iy0, iy1 = icon_top - icon_px, icon_top
-            try:
-                _draw_icon(img_shader, tbar.category_icon(name), ix0, iy0, ix1, iy1)
-            except Exception:  # noqa: BLE001
-                if _RECORDER is not None:
-                    raise
-        text_w = _text_width(name, label_size)
-        _draw_text(cx - text_w / 2.0, y0 + _fpx(8), name, label_size,
-                   TAB_ROW_ACTIVE_TEXT if name == active else TAB_ROW_TEXT)
-    return strip_h
 
 
 def toolbar_tab_row_at(mouse_x, mouse_y):
@@ -12485,9 +12248,9 @@ def toolbar_tab_row_at(mouse_x, mouse_y):
     if region is None or not (region.x <= mouse_x < region.x + region.width
                               and region.y <= mouse_y < region.y + region.height):
         return None
-    if _toolbar_tab_snapshot is None:
-        return None
-    return _toolbar_tab_snapshot.hit_tab_name(mouse_x - region.x, mouse_y - region.y)
+    kind, index = native_cmdbar.paint_hit(mouse_x - region.x, mouse_y - region.y)
+    names = _cmdbar_painted()['tab_names'] if kind == 2 else ()
+    return names[index] if 0 <= index < len(names) else None
 
 
 #: The category button under the pointer, highlighted by the draw.

@@ -2,11 +2,13 @@
 
 Real runtime, private display. For several command-bar states (idle, typing, a
 selection, a running command's options with one hovered, a hovered/scrolled category
-strip, the completion list open) the application only publishes plain state; the UI
-core lays out and encodes the region's draw list itself. Each list must be
-byte-identical to `REFERENCE` -- the list the former application-side painter recorded
-for the same state (identical lists are identical pixels: one painter paints both). Hit
-tests must answer from what was painted. Gate entry (isolated HOME/XDG, GUI lock):
+strip, the completion list open, the other theme) the application only publishes plain
+state; the UI core lays out and encodes the region's draw list itself. Each list must
+match `spike/fixtures/cmdbar_native_paint_expected.json`: hashes recorded while the
+former application-side painter still existed, when every list was byte-identical to
+its recording (identical lists are identical pixels: one painter paints both). Hit
+tests must answer from what was painted, and the application must hold no draw path.
+Gate entry (isolated HOME/XDG):
   python3 spike/test_cmdbar_native_paint_gui.py --launch
 """
 import json
@@ -73,44 +75,24 @@ def finish(code, error=None):
     os._exit(code)
 
 
-def records(data):
-    import struct
-    n = struct.unpack_from('<I', data, 8)[0]
-    return [data[32 + 48 * i:80 + 48 * i] for i in range(n)], data[32 + 48 * n:]
-
-
-def diff(a, b):
-    """First differing record (index, op a, op b), or None."""
-    ra, arena_a = records(a)
-    rb, arena_b = records(b)
-    for i, (x, y) in enumerate(zip(ra, rb)):
-        if x != y:
-            return {'record': i, 'ops': [x[0], y[0]], 'a': x.hex(), 'b': y.hex()}
-    if len(ra) != len(rb):
-        return {'record': min(len(ra), len(rb)), 'counts': [len(ra), len(rb)]}
-    return None if arena_a == arena_b else {'arena': True}
-
-
 def cmdbar():
     area = ui._cmdbar_area()
     return area, next(r for r in area.regions if r.type == 'WINDOW')
 
 
 def compare(name):
+    import hashlib
     area, region = cmdbar()
     ui._publish_cmdbar_state()
-    with bpy.context.temp_override(area=area, region=region):
-        reference = ui._record_region_list(REFERENCE, lambda: ui.draw_command_bar(bpy.context), region)
     painted = native_cmdbar.paint_preview(region.width, region.height)
-    row = RESULT['states'][name] = {'size': [region.width, region.height],
-                                    'bytes': [len(reference or b''), len(painted or b'')]}
-    row['diff'] = None if reference == painted else diff(reference or b'', painted or b'')
+    got = [region.width, region.height, hashlib.sha256(painted or b'').hexdigest()]
+    RESULT['states'][name] = got
     check(painted is not None and len(painted) > 32, name + ': the UI core painted the command bar')
-    check(reference == painted, name + ': list identical to the former painter ' + json.dumps(row['diff']))
+    check(got == EXPECTED[name], name + ': list identical to the former painter\'s ' + repr(got))
     return region
 
 
-REFERENCE = 'former application painter'
+EXPECTED = json.loads((ROOT / 'spike' / 'fixtures' / 'cmdbar_native_paint_expected.json').read_text())['states']
 
 
 def run():
@@ -162,6 +144,9 @@ def run():
     yield .3
     compare('other_theme')
     check(all(row['ok'] for row in RESULT['checks']), 'all command-bar paint checks passed')
+    check(not hasattr(ui, 'draw_command_bar') and not hasattr(ui, '_draw_toolbar_tab_row'),
+          'the application holds no command-bar draw path')
+    check(set(RESULT['states']) == set(EXPECTED), 'every expected state was compared')
 
 
 def tick():

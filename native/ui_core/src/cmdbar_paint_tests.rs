@@ -141,6 +141,9 @@ fn tab_row_options_selection_and_hits() {
     assert_eq!(painted.tab_boxes.len(), 3);
     assert_eq!(painted.option_boxes.len(), 1);
     assert_eq!(painted.option_names, ["Mode"]);
+    let prompt: String = painted.prompt.iter().map(|p| p.0.as_str()).collect();
+    assert_eq!(prompt, "Start point (Mode)");
+    assert!(painted.prompt.iter().all(|p| p.3 > p.1));
     // A selection is a blend followed by its rect.
     assert!(o.windows(2).filter(|w| w == &[OP_BLEND, OP_RECT]).count() >= 1);
 
