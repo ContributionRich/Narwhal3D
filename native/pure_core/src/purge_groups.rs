@@ -376,6 +376,32 @@ mod tests {
         assert_eq!(out_len, 0);
     }
 
+    // Ported from spike/test_purge_groups.py: a seeded sweep against the
+    // independent definition "indices in 0..count that no in-range membership names".
+    #[test]
+    fn seeded_sweep_matches_independent_unused_definition() {
+        let mut seed = 20_260_607_u64;
+        let mut next = |lo: i64, hi: i64| {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            lo + ((seed >> 33) % (hi - lo + 1) as u64) as i64
+        };
+        for _ in 0..25 {
+            let count = next(0, 64);
+            let len = next(0, 128);
+            let memberships: Vec<i64> = (0..len).map(|_| next(-8, count + 8)).collect();
+            let want: Vec<u32> = (0..count)
+                .filter(|i| !memberships.contains(i))
+                .map(|i| i as u32)
+                .collect();
+            assert_eq!(
+                unused_group_indices(count as usize, &memberships),
+                Some(want)
+            );
+        }
+        assert_eq!(unused_group_indices(0, &[-1, 0, 1, 999]), Some(vec![]));
+        assert_eq!(unused_group_indices(4, &[3, 2, 1, 0]), Some(vec![]));
+    }
+
     #[test]
     fn large_sparse_table_preserves_order() {
         let count = 10_000usize;
