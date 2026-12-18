@@ -95,7 +95,7 @@ mod text_metrics;
 mod text_metrics_ffi;
 pub mod theme;
 mod theme_ffi;
-mod toolbar;
+pub mod toolbar;
 mod toolbar_ffi;
 #[cfg(test)]
 mod toolbar_tests;
