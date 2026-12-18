@@ -152,5 +152,21 @@ ctx.selected.clear()
 msg, done = run(ctx, "sellayernumber", ["7"])
 check(done and ctx.selected == [] and "no layer number 7" in msg, f"out of range is reported ({msg!r})")
 
+print("OneLayerOn")
+ctx = fresh()
+depth = len(ctx.undo._undo)
+msg, done = run(ctx, "onelayeron", ["b"])
+layers = ctx.model.file.Layers
+check(done and [layers[i].Visible for i in range(3)] == [False, False, True]
+      and ctx.model.current_layer_index == 2 and len(ctx.undo._undo) == depth + 1,
+      f"only B is on and current, one Undo step ({msg!r})")
+ctx.undo_last()
+check([layers[i].Visible for i in range(3)] == [True, True, True] and ctx.model.current_layer_index == 0,
+      "Undo restores every layer and the current layer")
+msg, done = run(ctx, "onelayeron", ["Select=Pt", ""])
+check(done and ctx.model.current_layer_index == 1 and not ctx.model.file.Layers[0].Visible,
+      f"Select names the layer by an object ({msg!r})")
+abandoned("onelayeron", ["Select=Pt", ""])
+
 print(f"\n{len(failures)} failure(s)")
 sys.exit(1 if failures else 0)

@@ -316,8 +316,46 @@ class SelLayerNumberCmd(_NativeLayerCmd):
         return {"answers": [self.args[0]]}
 
 
+class _LayerByNameOrObject(_NativeLayerCmd):
+    """The layer is typed at the last step, or named by an object through the pick option
+    (OURS: the option takes the object's name; a viewport click is not implemented yet), after
+    which Enter at the layer prompt runs the command."""
+    pick_option = "Select"
+    _picked = None
+
+    def begin(self, ctx):
+        self._picked = None
+        return super().begin(ctx)
+
+    def on_option_set(self, option, value, ctx):
+        if option.name != self.pick_option:
+            return None
+        self._picked = str(value).strip()
+        return f"{self.name}: the layer of {self._picked} (press Enter)", False
+
+    def _enter_default(self, ctx):
+        return "" if self._picked else None
+
+    def inputs(self):
+        typed = self.args[-1]
+        return {"chosen": self.args[0] if len(self.args) > 1 else (), "picked": self._picked,
+                "answers": [typed] if typed else [], "options": self.option_bits()}
+
+    def option_bits(self):
+        return 0
+
+
+class OneLayerOnCmd(_LayerByNameOrObject):
+    name, op = "OneLayerOn", 5
+    description = "Turn one layer on and every other layer off; it becomes the current layer."
+    steps = [("Layer to keep on:", TEXT)]
+    preselect_names = 0
+    options = (opts.Option("Select", opts.VALUE, value_kind="text",
+                           help="Name an object; its layer is the one kept on."),)
+
+
 PROVIDED = (LayerCmd, ChangeLayerCmd, ChangeToCurrentLayerCmd, SetLayerToObjectCmd, OneLayerOffCmd,
-            MatchLayerCmd, SelLayerNumberCmd)
+            MatchLayerCmd, SelLayerNumberCmd, OneLayerOnCmd)
 for _cls in PROVIDED:
     _inst = _cls()
     commands.COMMANDS[_inst.name.lower()] = _inst

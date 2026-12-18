@@ -459,6 +459,7 @@ fn late_providers_register_in_the_order_the_host_reports() {
         "onelayeroff",
         "matchlayer",
         "sellayernumber",
+        "onelayeron",
     ];
     assert_eq!(&keys[BASE.len()..BASE.len() + layer_tail.len()], layer_tail);
     assert_eq!(
