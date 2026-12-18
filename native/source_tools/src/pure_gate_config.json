@@ -92,6 +92,7 @@
       "interpolate_helpers_golden",
       "stl_owned",
       "stl_host_cases",
+      "stl_import",
       "stl_import_safety",
       "catenary_boundary",
       "catenary_golden",
@@ -352,6 +353,7 @@
       "native/pure_core/tests/stl_host_cases.rs",
       "native/pure_core/tests/obj_host_cases.rs",
       "native/pure_core/tests/dxf_host_cases.rs",
+      "native/pure_core/tests/stl_import.rs",
       "native/pure_core/tests/stl_import_safety.rs",
       "native/pure_core/tests/interpolate_helpers.h",
       "native/pure_core/tests/fixtures/coil_numeric.txt",
@@ -586,7 +588,8 @@
       "native/pure_core/src/volume_moments.rs",
       "native/pure_core/src/check_report.rs",
       "native/pure_core/src/show_edges.rs",
-      "native/pure_core/src/hydrostatics.rs"
+      "native/pure_core/src/hydrostatics.rs",
+      "native/pure_core/src/stl_import.rs"
     ]
   },
   "PURE_CORE_PARSE_EXPORTS": {

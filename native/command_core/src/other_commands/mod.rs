@@ -30,6 +30,7 @@ pub mod show_edges;
 pub mod show_edges_off;
 pub mod sphere;
 pub mod srfpt;
+pub mod stl_import;
 pub mod sweep_sessions;
 pub mod torus;
 pub mod tube;
