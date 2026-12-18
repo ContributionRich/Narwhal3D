@@ -388,11 +388,6 @@ pub fn payload(
                 r.point = Some(*p);
                 r.flags |= SURFACE_THROUGH_POINT;
             }
-            if on(protocol, "BothSides") {
-                return Err(
-                    "OffsetSrf: BothSides is not implemented in the native host yet".into(),
-                );
-            }
             r.distance = number(protocol, "Distance", 1.0) * if state.flip { -1.0 } else { 1.0 };
             if !r.distance.is_finite() || r.distance == 0.0 {
                 return Err("OffsetSrf: the offset distance must not be zero".into());
@@ -421,10 +416,18 @@ pub fn applied_message(r: &SurfaceRequest, text: &str) -> Option<String> {
             crate::text::format_num(r.distance),
             r.faces.len() + r.picks.len()
         ),
-        CommandId::OffsetSrf => format!(
-            "Created {text} (offset {})",
-            crate::text::format_g(r.distance)
+        // MEASURED `OffsetSrfCmd.execute`: "(offset +/-{span})" for BothSides, else
+        // "(offset {d})", both through `_num`.
+        CommandId::OffsetSrf if r.flag(SURFACE_BOTH_SIDES) => format!(
+            "Created {text} (offset +/-{})",
+            crate::text::format_num(r.distance.abs())
         ),
+        CommandId::OffsetSrf => {
+            format!(
+                "Created {text} (offset {})",
+                crate::text::format_num(r.distance)
+            )
+        }
         _ => format!("Created {text}"),
     })
 }

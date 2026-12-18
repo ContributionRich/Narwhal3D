@@ -422,30 +422,74 @@ impl App {
                 )?]
             }
             CommandId::OffsetSrf => {
+                // MEASURED `OffsetSrfCmd.execute`: a single surface offsets by
+                // `thick_surface` (Solid=Yes) or alone (Solid=No), BothSides at +d and -d
+                // (pure_core `offset_srf_distances`; two solids are united); a polysurface
+                // offsets as one `offset` shape and refuses BothSides.
                 let mut out = Vec::new();
                 for n in &r.names {
                     let a = recipe_named(doc, n)?;
+                    let bytes = crate::exact::replay(&a.to_string())?;
+                    let single = face_count(&a)? == 1;
                     let mut distance = r.distance;
                     if let (true, Some(p)) = (r.flag(sc::SURFACE_THROUGH_POINT), r.point) {
-                        // MEASURED `OffsetSrfCmd._through_distance`: the point's signed
-                        // distance along the surface's own normal at the closest point. On a
-                        // plane that is the projection onto its normal.
-                        let n_ = face_normal(&a).ok_or_else(|| {
-                            format!(
+                        if !single {
+                            return Err(format!(
                                 "OffsetSrf: ThroughPoint needs a single surface; {n:?} is not one"
-                            )
-                        })?;
-                        let o = face_point(&a).ok_or("OffsetSrf: the surface has no boundary")?;
-                        distance = dot(sub(p, o), n_);
-                        if distance.abs() <= crate::commands::DOCUMENT_TOLERANCE {
-                            return Err("OffsetSrf: the point lies on the surface".into());
+                            ));
+                        }
+                        distance = through_distance(&bytes, p)?;
+                    }
+                    if !single {
+                        if r.flag(sc::SURFACE_BOTH_SIDES) {
+                            return Err("OffsetSrf: BothSides on POLYSURFACES is not implemented \
+                                        yet -- a single surface is"
+                                .into());
+                        }
+                        out.push(exact_solid(
+                            "OffsetSrf",
+                            json!({"kind": "offset", "a": a, "distance": distance,
+                                "solid": r.flag(sc::SURFACE_SOLID)}),
+                        )?);
+                        continue;
+                    }
+                    let (count, ds) = narwhal_pure_core::offset_shell::offset_srf_distances(
+                        distance,
+                        r.flag(sc::SURFACE_BOTH_SIDES),
+                        crate::commands::DOCUMENT_TOLERANCE,
+                    )
+                    .map_err(|e| {
+                        use narwhal_pure_core::offset_shell::OffsetSrfPlanError as E;
+                        format!(
+                            "OffsetSrf: {}",
+                            match e {
+                                E::ZeroDistance => "the offset distance must not be zero",
+                                E::InvalidInput => "invalid offset distance or tolerance",
+                            }
+                        )
+                    })?;
+                    let ds = &ds[..count];
+                    if r.flag(sc::SURFACE_SOLID) {
+                        let solids: Vec<Value> = ds
+                            .iter()
+                            .map(|d| json!({"kind": "thick_surface", "a": a, "distance": d}))
+                            .collect();
+                        let recipe = match solids.as_slice() {
+                            [one] => one.clone(),
+                            [s1, s2] => json!({"kind": "boolean", "op": "UNION", "a": s1, "b": s2}),
+                            _ => unreachable!("one or two distances"),
+                        };
+                        out.push(exact_solid("OffsetSrf", recipe)?);
+                    } else {
+                        // OURS: the exact OCCT offset face, where Python fits a NURBS
+                        // approximation (`offset.surface_offset`, exact only for planes).
+                        for d in ds {
+                            out.push(exact_solid(
+                                "OffsetSrf",
+                                json!({"kind": "offset", "a": a, "distance": d, "solid": false}),
+                            )?);
                         }
                     }
-                    out.push(exact_solid(
-                        "OffsetSrf",
-                        json!({"kind": "offset", "a": a, "distance": distance,
-                            "solid": r.flag(sc::SURFACE_SOLID)}),
-                    )?);
                 }
                 if r.flag(sc::SURFACE_DELETE_INPUT) {
                     remove = r.names.clone();
@@ -553,15 +597,67 @@ fn native_master(bytes: &[u8]) -> Result<Value, String> {
     Ok(node(wrapper))
 }
 
-/// A point on a `planar_face` recipe's outer boundary.
-fn face_point(a: &Value) -> Option<P3> {
-    let first = a.get("loops")?.get(0)?.get(0)?;
-    let v = match first.get("ctype")?.as_str()? {
-        "circle" => first.get("center")?,
-        "polyline" => first.get("points")?.get(0)?,
-        _ => first.get("poles")?.get(0)?,
-    };
-    serde_json::from_value(v.clone()).ok()
+/// The number of faces of an exact recipe (OCCT topology).
+fn face_count(a: &Value) -> Result<usize, String> {
+    Ok(
+        crate::exact::tessellate("count", &crate::exact::Source::Recipe(a.to_string()), 1.0)?
+            .faces
+            .len(),
+    )
+}
+
+/// MEASURED `OffsetSrfCmd._through_distance`: the point's signed distance along the
+/// surface normal at the exact closest point (geometry_core `nearest_face_v1` mode 2, the
+/// `closest_point_and_normal_on_shape` query), signed by pure_core `through_point_distance`.
+fn through_distance(bytes: &[u8], p: P3) -> Result<f64, String> {
+    #[cfg(feature = "exact")]
+    {
+        extern "C" {
+            fn narwhal_geometry_core_nearest_face_v1(
+                data: *const u8,
+                length: usize,
+                mode: u32,
+                point: *const f64,
+                out: *mut f64,
+            ) -> i64;
+        }
+        let mut out = [0f64; 13];
+        let found = unsafe {
+            narwhal_geometry_core_nearest_face_v1(
+                bytes.as_ptr(),
+                bytes.len(),
+                2,
+                p.as_ptr(),
+                out.as_mut_ptr(),
+            )
+        };
+        if found != 1 {
+            return Err("OffsetSrf: the surface has no face near that point".into());
+        }
+        narwhal_pure_core::offset_shell::through_point_distance(
+            p,
+            [out[1], out[2], out[3]],
+            [out[4], out[5], out[6]],
+            crate::commands::DOCUMENT_TOLERANCE,
+        )
+        .map_err(|e| {
+            use narwhal_pure_core::offset_shell::ThroughPointError as E;
+            // MEASURED `native_offset_shell.through_point_distance` messages.
+            format!(
+                "OffsetSrf: {}",
+                match e {
+                    E::ZeroDistance => "the point lies on the surface, so the offset would be zero",
+                    E::DegenerateNormal => "the surface normal at the closest point is degenerate",
+                    E::InvalidInput => "invalid through-point coordinates or tolerance",
+                }
+            )
+        })
+    }
+    #[cfg(not(feature = "exact"))]
+    {
+        let _ = (bytes, p);
+        Err("OffsetSrf: ThroughPoint needs the exact (OCCT) build".into())
+    }
 }
 
 /// The 1-based id of the display face nearest `p` (display face order is the topology
@@ -955,5 +1051,54 @@ mod tests {
         assert!(last(&a).contains("1 face(s) picked"), "{}", last(&a));
         typed(&mut a, "\n");
         assert_open_top_shell(&a);
+    }
+
+    /// ThroughPoint on a curved single surface (a 45-degree cylinder patch of radius 10, the
+    /// Arc command's centre/start/end): the exact closest point and normal sign the
+    /// distance; Solid=Yes is the radius 10..12 sector shell.
+    #[test]
+    fn offsetsrf_through_point_on_a_curved_surface() {
+        let mut a = app();
+        typed(&mut a, "Arc\n0,0,0\n10,0,0\n5,5,0\n");
+        a.scene.selected = vec![0];
+        typed(&mut a, "ExtrudeCrv\n4\n");
+        let s = a.scene.doc.objects.last().unwrap().id_string();
+        let t = std::f64::consts::PI / 8.0;
+        typed(
+            &mut a,
+            &format!(
+                "OffsetSrf\n{s}\nThroughPoint\n{},{},2\n",
+                12.0 * t.cos(),
+                12.0 * t.sin()
+            ),
+        );
+        let (v, i) = last_solid(&a);
+        assert_eq!(v["kind"], "thick_surface", "{}", last(&a));
+        assert!(
+            (v["distance"].as_f64().unwrap().abs() - 2.0).abs() < 1e-9,
+            "{v}"
+        );
+        let shell = std::f64::consts::PI / 8.0 * (144.0 - 100.0) * 4.0;
+        assert!((i.volume - shell).abs() < 1e-6 * shell, "{}", i.volume);
+    }
+
+    /// BothSides on a single surface: +d and -d, united into one airtight slab.
+    #[test]
+    fn offsetsrf_both_sides_unites_one_slab() {
+        let mut a = app();
+        typed(&mut a, "Circle\n0,0,0\n2\n");
+        let c = name(&a, 0);
+        typed(&mut a, &format!("PlanarSrf\n{c}\n\n"));
+        let s = name(&a, 1);
+        typed(&mut a, &format!("OffsetSrf\n{s}\nBothSides=Yes\n\n"));
+        assert!(last(&a).ends_with("(offset +/-1)"), "{}", last(&a));
+        let (v, i) = last_solid(&a);
+        assert_eq!(
+            (v["kind"].as_str(), v["op"].as_str()),
+            (Some("boolean"), Some("UNION"))
+        );
+        assert_eq!(i.airtight, 1);
+        let slab = std::f64::consts::PI * 4.0 * 2.0;
+        assert!((i.volume - slab).abs() < 1e-6 * slab, "{}", i.volume);
     }
 }
