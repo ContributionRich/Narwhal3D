@@ -18,12 +18,19 @@ mod sys {
         pub fn narwhal_geometry_core_shape_summary_v1(input: *const u8, length: usize, output: *mut f64) -> i32;
         pub fn narwhal_geometry_core_transform_brep_v1(input: *const u8, length: usize, matrix: *const f64,
             format: u32, output: *mut u8, capacity: usize) -> i64;
+        pub fn narwhal_geometry_core_document_proxy_mesh_v1(input: *const u8, length: usize, codec: u32,
+            output: *mut u8, capacity: usize) -> i64;
+        pub fn narwhal_geometry_core_faces_from_nurbs_v1(input: *const u8, length: usize, format: u32,
+            output: *mut u8, capacity: usize) -> i64;
+        pub fn narwhal_geometry_core_volume_properties_v1(input: *const u8, length: usize, eps: f64,
+            only_closed: u32, output: *mut f64) -> i32;
     }
 }
 
 fn core_error(code: i64) -> Error {
     Error::new(match code {
-        -7 => "not implemented yet: a non-uniform scale or shear of an exact master (needs the gp_GTrsf rebuild)".into(),
+        -1 => "refused: an invalid argument or a singular transform (it would flatten the exact master)".to_string(),
+        -4 => "refused: OCCT could not apply the transform to the exact master (BRepBuilderAPI_GTransform failed)".to_string(),
         -5 => "the master is not readable OCCT BinTools".to_string(),
         -2 => "the master exceeds the geometry-core limits".to_string(),
         c => format!("geometry-core failure {c}"),
@@ -68,6 +75,77 @@ pub fn transform(bytes: &[u8], m: &[f64; 16], format: u32) -> Result<Vec<u8>> {
 }
 #[cfg(not(has_geometry_core))]
 pub fn transform(_: &[u8], _: &[f64; 16], _: u32) -> Result<Vec<u8>> {
+    Err(Error::new(NOT_BUILT))
+}
+
+/// Signed volume of openNURBS faces ("NHF1" from the host's openNURBS glue) imported
+/// exactly into OCCT: BRepGProp over every face with its orientation (OnlyClosed = false),
+/// adaptive to 1e-12. Positive = outward faces.
+#[cfg(has_geometry_core)]
+pub fn faces_signed_volume(nhf: &[u8]) -> Result<f64> {
+    let n = unsafe {
+        sys::narwhal_geometry_core_faces_from_nurbs_v1(nhf.as_ptr(), nhf.len(), DEFAULT_BINTOOLS_FORMAT, std::ptr::null_mut(), 0)
+    };
+    if n < 0 {
+        return Err(core_error(n));
+    }
+    let mut shape = vec![0u8; n as usize];
+    let k = unsafe {
+        sys::narwhal_geometry_core_faces_from_nurbs_v1(nhf.as_ptr(), nhf.len(), DEFAULT_BINTOOLS_FORMAT, shape.as_mut_ptr(), shape.len())
+    };
+    if k != n {
+        return Err(core_error(if k < 0 { k } else { -6 }));
+    }
+    let mut out = [0.0f64; 5];
+    let status = unsafe {
+        sys::narwhal_geometry_core_volume_properties_v1(shape.as_ptr(), shape.len(), 1e-12, 0, out.as_mut_ptr())
+    };
+    if status != 0 {
+        return Err(core_error(status as i64));
+    }
+    if !out[0].is_finite() {
+        return Err(Error::new("OCCT measured no finite volume for the faces"));
+    }
+    Ok(out[0])
+}
+#[cfg(not(has_geometry_core))]
+pub fn faces_signed_volume(_: &[u8]) -> Result<f64> {
+    Err(Error::new(NOT_BUILT))
+}
+
+/// The app's display proxy mesh of a master by schema-1 document proxy `codec` (1..=4):
+/// flat vertices and triangles, reversed faces' winding flipped. `Ok(None)` when OCCT
+/// produced no triangles (the app then retries the coarser codec).
+#[cfg(has_geometry_core)]
+pub fn document_proxy_mesh(bytes: &[u8], codec: u32) -> Result<Option<(Vec<f64>, Vec<u32>)>> {
+    let n = unsafe {
+        sys::narwhal_geometry_core_document_proxy_mesh_v1(bytes.as_ptr(), bytes.len(), codec, std::ptr::null_mut(), 0)
+    };
+    if n == -4 {
+        return Ok(None);
+    }
+    if n < 8 {
+        return Err(core_error(n.min(-6)));
+    }
+    let mut out = vec![0u8; n as usize];
+    let k = unsafe {
+        sys::narwhal_geometry_core_document_proxy_mesh_v1(bytes.as_ptr(), bytes.len(), codec, out.as_mut_ptr(), out.len())
+    };
+    if k != n {
+        return Err(core_error(if k < 0 { k } else { -6 }));
+    }
+    let word = |at: usize| u32::from_le_bytes(out[at..at + 4].try_into().unwrap()) as usize;
+    let (nv, nt) = (word(0), word(4));
+    if out.len() != 8 + nv * 24 + nt * 12 {
+        return Err(Error::new("geometry-core returned a malformed display mesh"));
+    }
+    let verts = (0..nv * 3).map(|i| f64::from_le_bytes(out[8 + i * 8..16 + i * 8].try_into().unwrap())).collect();
+    let base = 8 + nv * 24;
+    let tris = (0..nt * 3).map(|i| word(base + i * 4) as u32).collect();
+    Ok(Some((verts, tris)))
+}
+#[cfg(not(has_geometry_core))]
+pub fn document_proxy_mesh(_: &[u8], _: u32) -> Result<Option<(Vec<f64>, Vec<u32>)>> {
     Err(Error::new(NOT_BUILT))
 }
 

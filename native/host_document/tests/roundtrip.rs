@@ -270,3 +270,52 @@ fn corpus_round_trip() {
     }
     assert!(differ.is_empty() && refused.is_empty());
 }
+
+#[test]
+fn saves_carry_the_host_preview_image() {
+    if !require_opennurbs() {
+        return;
+    }
+    use narwhal_document_core::preview::read_preview;
+    let s = Scratch::new("preview");
+    let src = s.file("fixture.3dm");
+    narwhal_host_document::testing::write_fixture(&src).unwrap();
+    let mut doc = Document::open_3dm(&src).unwrap();
+    assert!(doc.set_preview(2, 2, vec![0; 15], false).is_err(), "wrong pixel count is refused");
+    assert!(doc.set_preview(0, 2, vec![], false).is_err());
+    // left half red, right half blue
+    let (w, h) = (8u32, 4u32);
+    let mut px = Vec::new();
+    for _ in 0..h {
+        for x in 0..w {
+            px.extend_from_slice(if x < w / 2 { &[255, 0, 0, 255] } else { &[0, 0, 255, 255] });
+        }
+    }
+    doc.set_preview(w, h, px.clone(), false).unwrap();
+    let out = s.file("with.3dm");
+    doc.save_3dm(&out).unwrap();
+    assert_eq!(doc.preview_error(), None);
+    let p = read_preview(&out).unwrap().expect("the .3dm carries a preview");
+    let at = |x: u32, y: u32| &p.pixels[((y * p.width + x) * 4) as usize..][..3];
+    assert!(at(1, p.height / 2)[0] > 200 && at(1, p.height / 2)[2] < 50, "left is red: {:?}", at(1, p.height / 2));
+    assert!(at(p.width - 2, p.height / 2)[2] > 200, "right is blue");
+    assert!(Document::open_3dm(&out).unwrap().object_ids().len() == doc.object_ids().len());
+    // a .narwhal carries it in document.3dm and still verifies its digests on reopen
+    let project = s.file("with.narwhal");
+    let boxed = doc.object_ids().iter().copied().find(|id| doc.object(*id).unwrap().attributes.name == "box").unwrap();
+    let mut tx = doc.begin("Delete");
+    tx.delete_object(boxed).unwrap(); // its master lives in the app, not this fixture
+    tx.commit();
+    let clear: Vec<u8> = px.chunks(4).flat_map(|c| [c[0], c[1], c[2], 0]).collect();
+    doc.set_preview(w, h, clear, true).unwrap();
+    doc.save_narwhal(&project).unwrap();
+    assert_eq!(doc.preview_error(), None);
+    let tile = read_preview(&project).unwrap().expect("the .narwhal carries a preview");
+    let left = &tile.pixels[((tile.height / 2 * tile.width + 1) * 4) as usize..][..3];
+    assert!(left[0] < 200 && left[2] > 100, "a clear pixel shows the tile background, not red: {left:?}");
+    Document::open_narwhal(&project).unwrap();
+    doc.clear_preview();
+    let big = s.file("none.3dm");
+    doc.save_3dm(&big).unwrap();
+    assert_eq!(doc.preview_error(), None);
+}

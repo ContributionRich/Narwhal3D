@@ -30,12 +30,32 @@ mod narwhal;
 mod occt;
 mod recipe;
 
+use narwhal_document_core::{png::Rgba, preview};
 use std::collections::{BTreeSet, HashMap};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 pub use codec::geometry_facts;
+
+/// Signed volume of an exact brep (or extrusion) archive, positive = outward faces. A brep
+/// whose faces are all untrimmed surfaces is integrated in openNURBS; any other goes to
+/// OCCT through geometry_core (the faces imported exactly with their trims, then
+/// BRepGProp). Refused by name when neither can measure it exactly.
+pub fn brep_signed_volume(bytes: &[u8]) -> Result<f64> {
+    match ffi::signed_volume(bytes) {
+        Ok(b) => {
+            let a: [u8; 8] = b.as_slice().try_into().map_err(|_| Error::new("malformed volume"))?;
+            Ok(f64::from_ne_bytes(a))
+        }
+        Err(untrimmed) => {
+            if !untrimmed.message().contains("trimmed face") {
+                return Err(untrimmed);
+            }
+            occt::faces_signed_volume(&ffi::nhf(bytes)?)
+        }
+    }
+}
 pub use history::{Record, Transaction};
 pub use narwhal::NarwhalContract;
 pub use occt::DEFAULT_BINTOOLS_FORMAT;
@@ -45,6 +65,10 @@ pub const MASTER_KEY: &str = "Narwhal3D:KernelShape";
 pub const RECIPE_KEY: &str = "Narwhal3D:Recipe";
 pub const REPRESENTATION_KEY: &str = "Narwhal3D:Representation";
 pub const ANALYTIC_MASTER: &str = "analytic-master";
+/// bridge._proxy_from_occt: "exact" or "triangulated" document form of a master's proxy.
+pub const DOCUMENT_FORM_KEY: &str = "Narwhal3D:DocumentForm";
+/// bridge.PROXY_WELD_TOL: the proxy mesh weld.
+const PROXY_WELD_TOL: f64 = 1e-7;
 pub const MASTER_DIGEST_KEY: &str = "Narwhal3D:NativeMasterSHA256";
 
 /// Is native/geometry_core (exact OCCT master transform and summaries) linked?
@@ -212,6 +236,12 @@ pub struct Layer {
 }
 
 /// The document. Mutate only through a [`Transaction`].
+#[derive(Debug, Clone)]
+struct Preview {
+    image: Rgba,
+    tile: bool,
+}
+
 pub struct Document {
     native: ffi::Model,
     path: Option<PathBuf>,
@@ -223,6 +253,11 @@ pub struct Document {
     /// What the opened file holds: compared at save to decide what is unchanged.
     base_objects: HashMap<Id, Attributes>,
     base_layers: HashMap<Id, Layer>,
+    /// The opened file's current layer (Id::NIL when it names none); it cannot be deleted.
+    current_layer: Id,
+    /// The host-rendered file preview written into every save, and why the last one failed.
+    preview: Option<Preview>,
+    preview_error: Option<String>,
     selection: BTreeSet<Id>,
     history: history::History,
     revision: u64,
@@ -261,6 +296,9 @@ impl Document {
             objects: HashMap::new(),
             base_objects: HashMap::new(),
             base_layers: export.layers.iter().map(|l| (l.id, l.clone())).collect(),
+            current_layer: export.current_layer,
+            preview: None,
+            preview_error: None,
             selection: BTreeSet::new(),
             history: history::History::new(1000),
             revision: 0,
@@ -284,9 +322,41 @@ impl Document {
     pub fn save_3dm(&mut self, path: &Path) -> Result<()> {
         let (overrides, _) = self.save_overrides(false)?;
         self.write_3dm(path, &overrides)?;
+        self.embed_preview(path);
         self.path = Some(path.to_path_buf());
         self.modified = false;
         Ok(())
+    }
+
+    /// The file preview (thumbnail) written into every later save, from the host's straight
+    /// (non-premultiplied) RGBA pixels, rows top to bottom. `tile` composites it over the
+    /// Recent-tile background as the app's tile previews are. It is scaled to the openNURBS
+    /// preview size by narwhal-document-core, exactly as the app does.
+    pub fn set_preview(&mut self, width: u32, height: u32, pixels: Vec<u8>, tile: bool) -> Result<()> {
+        if width == 0 || height == 0 {
+            return Err(Error::new("a preview image needs a non-zero size"));
+        }
+        let image = Rgba::new(width, height, pixels).map_err(Error::new)?;
+        self.preview = Some(Preview { image, tile });
+        Ok(())
+    }
+
+    pub fn clear_preview(&mut self) {
+        self.preview = None;
+    }
+
+    /// Why the last save carried no preview, when one was set. A preview never fails a save.
+    pub fn preview_error(&self) -> Option<&str> {
+        self.preview_error.as_deref()
+    }
+
+    pub(crate) fn embed_preview(&mut self, document_3dm: &Path) {
+        self.preview_error = None;
+        let Some(p) = &self.preview else { return };
+        let image = if p.tile { preview::over_tile_background(&p.image) } else { p.image.clone() };
+        if let Err(e) = preview::embed_preview(document_3dm, &image) {
+            self.preview_error = Some(format!("preview image omitted: {e}"));
+        }
     }
 
     /// `overrides`: geometry payloads to write instead of the document's (save-only edits).
@@ -307,6 +377,10 @@ impl Document {
     }
     pub fn layer(&self, id: Id) -> Option<&Layer> {
         self.layers.iter().find(|l| l.id == id)
+    }
+    /// The opened file's current layer (Id::NIL when it names none).
+    pub fn current_layer(&self) -> Id {
+        self.current_layer
     }
     /// Object ids in document order.
     pub fn object_ids(&self) -> &[Id] {
@@ -352,6 +426,36 @@ impl Document {
     }
 
     /// A new object (fresh id) on `layer` from an exact geometry archive.
+    /// A new object for an exact OCCT `master` (e.g. a boolean result), with the display
+    /// proxy the app writes next to a master (bridge._proxy_from_occt, triangulated form):
+    /// the master's schema-1 document-proxy mesh (codec 2 = the viewport policy, codec 4
+    /// = the app's coarser retry when OCCT emits no triangles), welded at 1e-7 by the app's
+    /// own weld, as an `ON_BrepFromMesh` brep with single-precision vertices exactly as
+    /// rhino3dm's `Brep.CreateFromMesh`. Tagged as `register_master` tags: KernelShape =
+    /// a fresh `m-<hex>` key, Representation = analytic-master, plus DocumentForm =
+    /// triangulated and the recipe when given. The proxy only draws; the master is the
+    /// geometry (and is what .narwhal saves).
+    pub fn object_from_master(&self, master: Master, layer: Id, recipe: Option<&str>) -> Result<Object> {
+        let (verts, tris) = match occt::document_proxy_mesh(&master.bintools, 2)? {
+            Some(mesh) => mesh,
+            None => occt::document_proxy_mesh(&master.bintools, 4)?
+                .ok_or_else(|| Error::new("OCCT produced no display triangles for the master"))?,
+        };
+        let welded = narwhal_pure_core::weld::weld_mesh(&verts, &tris, PROXY_WELD_TOL)
+            .ok_or_else(|| Error::new("the display mesh could not be welded"))?;
+        let mut bytes: Arc<[u8]> = ffi::build_mesh_proxy(&welded.verts, &welded.tris)?.into();
+        let key = format!("m-{}", Id::new_random().to_uuid_string().replace('-', ""));
+        bytes = ffi::set_user_string(&bytes, DOCUMENT_FORM_KEY, Some("triangulated"))?.into();
+        bytes = ffi::set_user_string(&bytes, MASTER_KEY, Some(&key))?.into();
+        bytes = ffi::set_user_string(&bytes, REPRESENTATION_KEY, Some(ANALYTIC_MASTER))?.into();
+        if let Some(recipe) = recipe {
+            bytes = ffi::set_user_string(&bytes, RECIPE_KEY, Some(recipe))?.into();
+        }
+        let mut object = self.new_object(bytes, layer)?;
+        object.master = Some(master);
+        Ok(object)
+    }
+
     pub fn new_object(&self, geometry: Arc<[u8]>, layer: Id) -> Result<Object> {
         if self.layer(layer).is_none() {
             return Err(Error::new("no such layer"));
@@ -468,6 +572,21 @@ impl Document {
         Ok(out)
     }
 
+    /// `object` (possibly not in the document) with a closed brep's faces pointing outward:
+    /// flipped when a reflection left them inward. Additive (host_automation mirror).
+    pub fn object_oriented_outward(&self, object: &Object) -> Result<Object> {
+        let bytes = match &object.geometry.payload {
+            Payload::Archive(b) => b.clone(),
+            Payload::Source => self.geometry_archive(object.id)?,
+        };
+        let mut out = object.clone();
+        let info = codec::parse_geometry_info(&ffi::geometry_info(&bytes)?)?;
+        if info.class == "ON_Brep" && info.brep_solid && brep_signed_volume(&bytes)? < 0.0 {
+            out.geometry = geometry_from(ffi::flip(&bytes)?.into())?;
+        }
+        Ok(out)
+    }
+
     /// `object` (possibly not yet in the document) with one geometry user string set or
     /// removed. Additive (host_automation's NarwhalAI tags on new objects).
     pub fn object_with_geometry_user_string(&self, object: &Object, key: &str, value: Option<&str>) -> Result<Object> {
@@ -581,13 +700,23 @@ pub mod build {
     /// A planar brep face bounded by `outer` (a closed planar curve archive) with `holes`
     /// (closed curves in the same plane). Edges and trims stay exact curves.
     pub fn planar_face(outer: &[u8], holes: &[&[u8]]) -> Result<Arc<[u8]>> {
+        Ok(ffi::build_planar_face(&profile_plan(outer, holes))?.into())
+    }
+
+    /// A capped extrusion along +Z by `height` of a closed outer profile in the world XY
+    /// plane with closed holes: an exact closed brep (planar caps trimmed by the profiles).
+    pub fn extrusion(outer: &[u8], holes: &[&[u8]], height: f64) -> Result<Arc<[u8]>> {
+        Ok(ffi::build_extrusion(&profile_plan(outer, holes), height)?.into())
+    }
+
+    fn profile_plan(outer: &[u8], holes: &[&[u8]]) -> Vec<u8> {
         let mut plan = Vec::new();
         plan.extend_from_slice(&(1 + holes.len() as u32).to_le_bytes());
         for c in std::iter::once(outer).chain(holes.iter().copied()) {
             plan.extend_from_slice(&(c.len() as u32).to_le_bytes());
             plan.extend_from_slice(c);
         }
-        Ok(ffi::build_planar_face(&plan)?.into())
+        plan
     }
 }
 
@@ -600,6 +729,11 @@ pub mod testing {
     /// recipe and master keys).
     pub fn write_fixture(path: &Path) -> Result<()> {
         ffi::write_fixture(path)
+    }
+    /// A capped cylinder on an ON_RevSurface whose angle parameter spans `t` (and is
+    /// optionally transposed): exercises the exact revolution parameter map.
+    pub fn revolution_cylinder(radius: f64, height: f64, t: [f64; 2], transposed: bool) -> Result<std::sync::Arc<[u8]>> {
+        Ok(ffi::testing_cylinder(radius, height, t, transposed)?.into())
     }
     /// SHA-256 hex of bytes (as the app's master digests).
     pub fn sha256_hex(bytes: &[u8]) -> String {
@@ -649,5 +783,29 @@ pub mod testing {
             }
         }
         Ok(Records { settings, tables })
+    }
+}
+
+#[cfg(test)]
+mod preview_tests {
+    use super::*;
+
+    /// A preview that cannot be written never fails the save: the save keeps its file and
+    /// the reason is reported.
+    #[test]
+    fn a_failed_preview_is_reported_not_fatal() {
+        if !opennurbs_available() {
+            return;
+        }
+        let mut doc = Document::new().unwrap();
+        doc.set_preview(1, 1, vec![1, 2, 3, 4], false).unwrap();
+        let dir = std::env::temp_dir().join(format!("nhd-preview-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let junk = dir.join("not.3dm");
+        std::fs::write(&junk, b"not a 3dm archive at all").unwrap();
+        doc.embed_preview(&junk);
+        let error = doc.preview_error().map(str::to_owned);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(error.unwrap_or_default().contains("preview image omitted"));
     }
 }

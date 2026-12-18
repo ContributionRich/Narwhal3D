@@ -221,6 +221,29 @@ impl<'a> Transaction<'a> {
         Ok(())
     }
 
+    /// Delete a layer. Refused (by name) while any object is on it, while it has child
+    /// layers, when it is the document's current layer or its last layer.
+    pub fn delete_layer(&mut self, id: Id) -> Result<()> {
+        let at = self.doc.layers.iter().position(|l| l.id == id).ok_or_else(|| Error::new("no such layer"))?;
+        let name = &self.doc.layers[at].name;
+        if self.doc.layers.len() == 1 {
+            return Err(Error::new("refused: a document keeps at least one layer"));
+        }
+        let held = self.doc.objects.values().filter(|o| o.attributes.layer == id).count();
+        if held > 0 {
+            return Err(Error::new(format!("refused: layer \"{name}\" still holds {held} object(s)")));
+        }
+        if self.doc.layers.iter().any(|l| l.parent == id) {
+            return Err(Error::new(format!("refused: layer \"{name}\" has child layers")));
+        }
+        if self.doc.current_layer == id {
+            return Err(Error::new(format!("refused: layer \"{name}\" is the current layer")));
+        }
+        let before = self.doc.layers[at].clone();
+        self.record(Change::Layer { before: Some((at, before)), after: None });
+        Ok(())
+    }
+
     /// Commit: one Undo record, or none when nothing changed. Returns whether one was made.
     pub fn commit(mut self) -> bool {
         self.finished = true;

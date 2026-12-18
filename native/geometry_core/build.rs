@@ -55,6 +55,7 @@ const REQUIRED_LIBRARIES: &[&str] = &[
     "TKBool",
     "TKHLR",
     "TKBO",
+    "TKMesh",
     "TKShHealing",
     "TKGeomAlgo",
     "TKPrim",
