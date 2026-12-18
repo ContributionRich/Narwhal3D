@@ -273,6 +273,7 @@ def observe_segments(name, args, cursor, plane, **kwargs):
 
 
 def painted(label, count=None, shot=False):
+    from spike.gate_capture import screenshot as gate_screenshot
     PAINT.clear(); WIRES.clear()
     ui.redraw_cmdbar(); ui._tag_redraw_viewports()
     yield .4
@@ -290,7 +291,7 @@ def painted(label, count=None, shot=False):
         wires=list(WIRES.values())))
     if shot:
         path = OUT/(label.replace(' ', '_')+'.png')
-        check(bpy.ops.screen.screenshot(filepath=str(path)) == {'FINISHED'}, label+' screenshot')
+        check(gate_screenshot(bpy, filepath=str(path)) == {'FINISHED'}, label+' screenshot')
         RESULT['captures'].append(str(path))
 
 

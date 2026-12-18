@@ -161,6 +161,7 @@ def observe_text(x, y, text, *args, **kwargs):
 
 
 def painted(label, expected, forbidden=(), shot=False):
+    from spike.gate_capture import screenshot as gate_screenshot
     PAINT.clear()
     ui.redraw_cmdbar()
     yield .4
@@ -177,7 +178,7 @@ def painted(label, expected, forbidden=(), shot=False):
                              'input_buffer': st.input_buffer, 'undo': st.ctx.undo.undo_names(),
                              'history': st.history[-4:]})
     if shot:
-        check(bpy.ops.screen.screenshot(filepath=str(OUT / (label + '.png'))) == {'FINISHED'},
+        check(gate_screenshot(bpy, filepath=str(OUT / (label + '.png'))) == {'FINISHED'},
               label + ': visible PNG saved')
     check(bool(rows) and expected in text and not any(s in text for s in forbidden),
           label + ': actual painted prompt: ' + expected)

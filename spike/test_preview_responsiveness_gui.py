@@ -462,6 +462,7 @@ def extrude_point(drag, amount):
 
 
 def extrusion_case(annulus=False):
+    from spike.gate_capture import screenshot as gate_screenshot
     global LIVE, LAST_EVENT
     names = [st.ctx.add_geometry(bridge.make_circle((0, 0, 0), 5), 'PreviewCircle')[1]]
     if annulus:
@@ -514,7 +515,7 @@ def extrusion_case(annulus=False):
     timing = stats(LIVE, start_seq)
     LIVE = None
     shot = OUT / ('annulus-held.png' if annulus else 'circle-held.png')
-    check(bpy.ops.screen.screenshot(filepath=str(shot)) == {'FINISHED'}, 'actual held preview screenshot saved')
+    check(gate_screenshot(bpy, filepath=str(shot)) == {'FINISHED'}, 'actual held preview screenshot saved')
     builds = ALL_COUNTS['ui._extrude_compute']
     event('LEFTMOUSE', 'RELEASE')
     yield from wait_for(lambda: ui._gumball_drag is None and not st.ctx.undo.recording, 'real release completes exact transaction')
@@ -617,6 +618,7 @@ def source_change_case(names, area, region, space):
 
 
 def fillet_case():
+    from spike.gate_capture import screenshot as gate_screenshot
     global LIVE, LAST_EVENT
     ui.set_gumball(False)
     area, region, space = panel('Top', (10, 10, 0), 42)
@@ -693,7 +695,7 @@ def fillet_case():
     check(0 < sections < sent_count, 'real burst coalesces section work while preserving latest value')
     timing = stats(LIVE, start_seq)
     LIVE = None
-    check(bpy.ops.screen.screenshot(filepath=str(OUT / 'fillet-held.png')) == {'FINISHED'},
+    check(gate_screenshot(bpy, filepath=str(OUT / 'fillet-held.png')) == {'FINISHED'},
           'actual held Fillet screenshot saved')
     builds = ALL_COUNTS['fillet._refresh_candidate']
     event('LEFTMOUSE', 'RELEASE')
