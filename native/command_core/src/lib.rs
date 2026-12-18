@@ -16,6 +16,7 @@ pub mod curve_endpoint_markers_v1;
 pub mod curve_input;
 pub mod curve_output;
 pub mod divide;
+pub mod curve_through_points_v1;
 pub mod ellipse;
 pub mod engine;
 pub mod extend;
