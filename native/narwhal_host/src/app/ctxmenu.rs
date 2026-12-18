@@ -26,6 +26,8 @@ pub(super) enum Action {
     Customise,
     /// Run this command line as if typed.
     Run(String),
+    /// Gumball menu row k.
+    Gumball(usize),
 }
 
 /// The three context menus (MEASURED names).
@@ -160,6 +162,7 @@ impl App {
                 self.hud.cmd.paste(&line);
                 self.key(Key::Ret, 0, "")
             }
+            Some(Action::Gumball(k)) => self.gumball_menu_pick(k),
             None => Changed {
                 redraw: true,
                 ..Default::default()

@@ -42,6 +42,7 @@ impl App {
             || self.inserting.is_some()
             || self.annotating.is_some()
             || self.gum_typed.is_some()
+            || self.gum_menu.strength_prompt
             || self.sel_rect_cmd.is_some();
         waiting.then(|| "a prompt".to_string())
     }

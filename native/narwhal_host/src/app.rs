@@ -24,6 +24,7 @@ mod annot;
 mod clipboard;
 mod ctxmenu;
 mod docstate;
+mod gumball_menu;
 mod input;
 mod insert;
 mod parts;
@@ -153,6 +154,8 @@ pub struct App {
     view_menu: Option<usize>,
     /// The open context or middle-button menu's row actions (it uses the choose popup).
     popup_actions: Option<Vec<ctxmenu::Action>>,
+    /// The Gumball menu's settings (relocation, alignment, dragging).
+    gum_menu: gumball_menu::State,
 }
 
 /// A running Gumball drag.
@@ -604,6 +607,7 @@ impl App {
             choosing: None,
             view_menu: None,
             popup_actions: None,
+            gum_menu: Default::default(),
             isolated: Vec::new(),
             points_on: Vec::new(),
             sel_points: Vec::new(),
@@ -2911,6 +2915,12 @@ impl App {
                     }
                 }
             }
+            Action::Run(line) if self.gum_menu.strength_prompt => {
+                self.hud.cmd.clear();
+                let c = self.gumball_strength_typed(&line);
+                self.sync();
+                c
+            }
             Action::Run(line) if self.gum_typed.is_some() => {
                 self.hud.cmd.clear();
                 let c = self.gumball_typed(&line);
@@ -2995,6 +3005,14 @@ impl App {
             Action::Cancel if self.doc_prompt.is_some() => self.doc_prompt_cancel(),
             Action::Cancel if self.inserting.is_some() => self.insert_cancel(),
             Action::Cancel if self.annotating.is_some() => self.annotation_cancel(),
+            Action::Cancel if self.gum_menu.strength_prompt => {
+                self.gum_menu.strength_prompt = false;
+                self.hud.cmd.message("Gumball: drag strength unchanged");
+                Changed {
+                    redraw: true,
+                    ..Default::default()
+                }
+            }
             Action::Cancel => {
                 if self.runner.active_name().is_some() {
                     let step = self.runner.feed(Input::Cancel);
@@ -3906,7 +3924,14 @@ impl App {
         {
             return None;
         }
-        crate::gumball::widget(&self.scene.views[view].camera, self.selection_centre()?)
+        let cam = &self.scene.views[view].camera;
+        let c = self.selection_centre()?;
+        let o = self.gum_menu.offset;
+        let [_, x, y, n] = cam.cplane;
+        let axes = self.gum_menu.turn.unwrap_or_else(|| {
+            gumball_menu::align_axes(self.gum_menu.align, [x, y, n], cam.rotation)
+        });
+        crate::gumball::widget_with(cam, [c[0] + o[0], c[1] + o[1], c[2] + o[2]], axes)
     }
 
     /// A press on a Gumball handle begins its drag; true when the Gumball took it.
@@ -3922,7 +3947,25 @@ impl App {
             return false;
         };
         self.gum_typed = None;
+        if widget.handles[i].kind == narwhal_host_gumball::KIND_MENU {
+            self.gumball_menu([x, y]);
+            self.sync();
+            return true;
+        }
         match crate::gumball::begin(&cam, &widget, i, [x, y], shift, ctrl) {
+            Ok((drag, _))
+                if self.gum_menu.relocating
+                    && !matches!(
+                        drag.mode,
+                        narwhal_host_gumball::Mode::Move
+                            | narwhal_host_gumball::Mode::Plane
+                            | narwhal_host_gumball::Mode::Origin
+                    ) =>
+            {
+                self.hud
+                    .cmd
+                    .message("Gumball: relocate with a move arrow, a Move 2D handle or the origin");
+            }
             Ok((drag, axis)) => {
                 self.gum = Some(GumDrag {
                     drag,
@@ -3950,8 +3993,12 @@ impl App {
             .then_some(GridSettings::default().spacing);
         // An object snap under the cursor (osnap on, Alt not held) carries the widget
         // centre onto it (host_gumball: Origin drags).
+        // Smooth Dragging (the Gumball menu) ignores object snaps.
         let osnap = self
-            .snapped(x, y)
+            .gum_menu
+            .snappy
+            .then(|| self.snapped(x, y))
+            .flatten()
             .filter(|s| matches!(s.kind, Some(snap::SnapKind::Osnap(_))))
             .map(|s| s.point);
         let Some(g) = self.gum.as_mut() else {
@@ -3962,7 +4009,7 @@ impl App {
         let plane_point = crate::gumball::plane_hit(&cam, [x, y], g.widget.frame.origin, plane);
         let [c, cx, cy, cn] = cam.cplane;
         let settings = narwhal_host_gumball::DragSettings {
-            strength_percent: narwhal_host_gumball::DEFAULT_DRAG_STRENGTH,
+            strength_percent: self.gum_menu.strength,
             grid,
             cplane: narwhal_host_gumball::Frame {
                 origin: c,
@@ -4042,8 +4089,26 @@ impl App {
                 return c;
             }
         }
+        if self.gum_menu.relocating {
+            // Relocate: the drag's translation moves the widget, not the objects.
+            let t = [g.total[3], g.total[7], g.total[11]];
+            let o = &mut self.gum_menu.offset;
+            *o = [o[0] + t[0], o[1] + t[1], o[2] + t[2]];
+            self.hud.cmd.message("Gumball: relocated");
+            self.sync();
+            return redraw;
+        }
         let copy = g.copy && narwhal_host_gumball::copy_is_available(g.drag.mode);
         let c = self.gumball_apply(g.total, copy);
+        // A Rotate drag turns the widget with the objects unless AutoReset is on.
+        if g.drag.mode == narwhal_host_gumball::Mode::Rotate && !copy {
+            self.gum_menu.turn = (!self.gum_menu.autoreset).then(|| {
+                g.widget
+                    .frame
+                    .axes
+                    .map(|a| gumball_menu::turn_dir(&g.total, a))
+            });
+        }
         self.sync();
         c
     }
