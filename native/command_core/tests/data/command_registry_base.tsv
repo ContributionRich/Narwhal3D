@@ -185,3 +185,4 @@ selline	SelLine	SelLineCmd
 selpolyline	SelPolyline	SelPolylineCmd
 selplanarcrv	SelPlanarCrv	SelPlanarCrvCmd
 selplanarsrf	SelPlanarSrf	SelPlanarSrfCmd
+seltrimmedsrf	SelTrimmedSrf	SelTrimmedSrfCmd

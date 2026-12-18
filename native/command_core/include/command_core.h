@@ -851,6 +851,7 @@ int32_t nc_controller_report(const NcControllerOutcome *outcome, NcControllerAct
 #define NC_SELECT_POLYLINES 28u  /* SelPolyline: type filter like 4-9 */
 #define NC_SELECT_PLANAR_CURVES 29u /* SelPlanarCrv: type filter like 4-9 */
 #define NC_SELECT_PLANAR_SURFACES 30u /* SelPlanarSrf: type filter like 4-9 */
+#define NC_SELECT_TRIMMED_SURFACES 31u /* SelTrimmedSrf: type filter like 4-9 */
 /* 15-19 return their report from nc_selection_compute; rows past object_count +
  * before_count are arguments[]. */
 #define NC_OBJECT_OTHER 0u      /* kind: the rhino3dm geometry class */
