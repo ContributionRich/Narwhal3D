@@ -57,7 +57,7 @@ impl Os {
         app: &str,
         env: impl Fn(&str) -> Option<String>,
     ) -> Result<PathBuf, PlatformError> {
-        self.user_dir(app, env, "XDG_DATA_HOME", ".local/share", "LOCALAPPDATA")
+        Ok(self.data_base(env)?.join(app))
     }
 
     /// Per-user config folder for `app`, from the given environment lookup.
@@ -66,27 +66,57 @@ impl Os {
         app: &str,
         env: impl Fn(&str) -> Option<String>,
     ) -> Result<PathBuf, PlatformError> {
-        self.user_dir(app, env, "XDG_CONFIG_HOME", ".config", "APPDATA")
+        Ok(self.config_base(env)?.join(app))
     }
 
-    fn user_dir(
+    /// Per-user data base folder: Linux `XDG_DATA_HOME` when absolute, else
+    /// `$HOME/.local/share`; Windows `LOCALAPPDATA`, else
+    /// `USERPROFILE\AppData\Local`.
+    pub fn data_base(self, env: impl Fn(&str) -> Option<String>) -> Result<PathBuf, PlatformError> {
+        self.user_base(
+            env,
+            "XDG_DATA_HOME",
+            ".local/share",
+            "LOCALAPPDATA",
+            "Local",
+        )
+    }
+
+    /// Per-user config base folder: Linux `XDG_CONFIG_HOME` when absolute, else
+    /// `$HOME/.config`; Windows `APPDATA`, else `USERPROFILE\AppData\Roaming`.
+    pub fn config_base(
         self,
-        app: &str,
+        env: impl Fn(&str) -> Option<String>,
+    ) -> Result<PathBuf, PlatformError> {
+        self.user_base(env, "XDG_CONFIG_HOME", ".config", "APPDATA", "Roaming")
+    }
+
+    fn user_base(
+        self,
         env: impl Fn(&str) -> Option<String>,
         xdg: &str,
         home_rel: &str,
         win: &str,
+        win_rel: &str,
     ) -> Result<PathBuf, PlatformError> {
         let set = |k: &str| env(k).filter(|v| !v.is_empty());
-        let base = match self {
+        match self {
+            // The XDG spec says a relative value must be ignored.
             Self::Linux => match set(xdg) {
-                Some(v) if v.starts_with('/') => PathBuf::from(v),
-                _ => PathBuf::from(set("HOME").ok_or(PlatformError::Missing("HOME".into()))?)
-                    .join(home_rel),
+                Some(v) if v.starts_with('/') => Ok(PathBuf::from(v)),
+                _ => set("HOME")
+                    .map(|home| PathBuf::from(home).join(home_rel))
+                    .ok_or(PlatformError::Missing(format!(
+                        "HOME (or an absolute {xdg})"
+                    ))),
             },
-            Self::Windows => PathBuf::from(set(win).ok_or(PlatformError::Missing(win.into()))?),
-        };
-        Ok(base.join(app))
+            Self::Windows => match set(win) {
+                Some(v) => Ok(PathBuf::from(v)),
+                None => set("USERPROFILE")
+                    .map(|p| PathBuf::from(p).join("AppData").join(win_rel))
+                    .ok_or(PlatformError::Missing(format!("{win} (or USERPROFILE)"))),
+            },
+        }
     }
 }
 
@@ -190,10 +220,10 @@ mod tests {
             Os::Linux.data_dir("app", env(&e)).unwrap(),
             PathBuf::from("/h/.local/share/app")
         );
-        assert_eq!(
-            Os::Linux.data_dir("app", env(&[])),
-            Err(PlatformError::Missing("HOME".into()))
-        );
+        assert!(matches!(
+            Os::Linux.data_dir("app", env(&[("XDG_DATA_HOME", "rel")])),
+            Err(PlatformError::Missing(_))
+        ));
     }
 
     #[test]
@@ -206,6 +236,16 @@ mod tests {
         assert_eq!(
             Os::Windows.config_dir("app", env(&e)).unwrap(),
             PathBuf::from(r"C:\R").join("app")
+        );
+        let profile = [("USERPROFILE", r"C:\U"), ("APPDATA", "")];
+        let user = PathBuf::from(r"C:\U").join("AppData");
+        assert_eq!(
+            Os::Windows.config_base(env(&profile)).unwrap(),
+            user.join("Roaming")
+        );
+        assert_eq!(
+            Os::Windows.data_base(env(&profile)).unwrap(),
+            user.join("Local")
         );
         assert!(Os::Windows
             .config_dir("app", env(&[("HOME", "/h")]))
