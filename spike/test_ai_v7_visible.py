@@ -212,7 +212,8 @@ def wait(predicate,label,seconds=8):
 
 
 def capture(name):
-    path=OUT/(name+'.png');check(bpy.ops.screen.screenshot(filepath=str(path))=={'FINISHED'},name+' screenshot');REPORT['captures'].append(str(path))
+    from spike.gate_capture import screenshot as gate_screenshot
+    path=OUT/(name+'.png');check(gate_screenshot(bpy, filepath=str(path))=={'FINISHED'},name+' screenshot');REPORT['captures'].append(str(path))
 
 
 def send(prompt,consent=False):

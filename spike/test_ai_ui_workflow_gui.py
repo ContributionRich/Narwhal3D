@@ -331,8 +331,9 @@ def wait(predicate, label, seconds=5):
 
 
 def capture(name):
+    from spike.gate_capture import screenshot as gate_screenshot
     path = OUT / (name + ".png")
-    check(bpy.ops.screen.screenshot(filepath=str(path)) == {"FINISHED"}, name + " screenshot")
+    check(gate_screenshot(bpy, filepath=str(path)) == {"FINISHED"}, name + " screenshot")
     RESULT["captures"].append(str(path))
 
 

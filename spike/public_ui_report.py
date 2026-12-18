@@ -76,10 +76,11 @@ def _registered_operator_state(ui, bpy):
 
 
 def _capture_path(bpy, path):
+    from spike.gate_capture import screenshot as gate_screenshot
     os.makedirs(ARTIFACTS, exist_ok=True)
     try:
         bpy.ops.wm.redraw_timer(type="DRAW_WIN_SWAP", iterations=2)
-        result = bpy.ops.screen.screenshot(filepath=path)
+        result = gate_screenshot(bpy, filepath=path)
         return ("FINISHED" in result and os.path.isfile(path)
                 and os.path.getsize(path) > 0)
     except Exception as exc:  # noqa: BLE001

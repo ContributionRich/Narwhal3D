@@ -253,6 +253,7 @@ def observe_text(x, y, text, *args, **kwargs):
 
 
 def painted(label, expected=None, shot=False):
+    from spike.gate_capture import screenshot as gate_screenshot
     PAINT.clear()
     ui.redraw_cmdbar()
     ui._tag_redraw_viewports()
@@ -263,7 +264,7 @@ def painted(label, expected=None, shot=False):
         command=getattr(st.active_command, 'name', None), object_count=st.model.object_count()))
     if shot:
         path = OUT/(label.replace(' ', '_').replace(':', '')+'.png')
-        check(bpy.ops.screen.screenshot(filepath=str(path)) == {'FINISHED'}, label+' screenshot')
+        check(gate_screenshot(bpy, filepath=str(path)) == {'FINISHED'}, label+' screenshot')
         RESULT['captures'].append(str(path))
 
 

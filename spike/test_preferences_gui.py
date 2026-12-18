@@ -167,6 +167,7 @@ def print_choice(key, value):
 
 
 def draw_checks(name):
+    from spike.gate_capture import screenshot as gate_screenshot
     records = {key: {'rect': [], 'text': []} for key in
                ('_draw_bug_panel', '_draw_ai_panel', 'draw_print_dialog')}
     def capture(kind, original):
@@ -216,7 +217,7 @@ def draw_checks(name):
         if name == 'dark':
             check(design.rgb01(design.FIELD_BG) != (1, 1, 1, 1), 'dark fields are not white')
         OUT.mkdir(exist_ok=True)
-        bpy.ops.screen.screenshot(filepath=str(OUT / f'preferences_{name}.png'))
+        gate_screenshot(bpy, filepath=str(OUT / f'preferences_{name}.png'))
         ui.close_print_dialog()
     RESULT['draws'][name] = {key: {k: len(v) for k, v in rec.items()} for key, rec in records.items()}
 

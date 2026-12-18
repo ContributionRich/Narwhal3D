@@ -247,8 +247,9 @@ def screen_point(world):
 
 
 def screenshot_edges(label, a, b, color):
+    from spike.gate_capture import screenshot as gate_screenshot
     path = OUT / (label + '.png')
-    check(bpy.ops.screen.screenshot(filepath=str(path)) == {'FINISHED'}, label + ': real screenshot saved', fatal=True)
+    check(gate_screenshot(bpy, filepath=str(path)) == {'FINISHED'}, label + ': real screenshot saved', fatal=True)
     image = bpy.data.images.load(str(path), check_existing=False)
     try:
         image.colorspace_settings.name = 'Non-Color'

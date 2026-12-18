@@ -116,6 +116,7 @@ def wait_for(predicate, label, timeout=12):
 
 
 def run():
+    from spike.gate_capture import screenshot as gate_screenshot
     from narwhal3d import ui, views, shell_popup, shell_input, layer_commands, cplane, design
     sys.path.insert(0, str(ROOT / 'spike'))
     from test_theme_bindings import assert_palette, filtered_caption_rows
@@ -390,7 +391,7 @@ def run():
     yield 0.3
     OUT.mkdir(exist_ok=True)
     screenshot = str(OUT / 'v4_live.png')
-    check(bpy.ops.screen.screenshot(filepath=screenshot) == {'FINISHED'}, 'final GUI screenshot captured')
+    check(gate_screenshot(bpy, filepath=screenshot) == {'FINISHED'}, 'final GUI screenshot captured')
     image = bpy.data.images.load(screenshot, check_existing=False)
     try:
         image.colorspace_settings.name = 'Non-Color'
@@ -415,6 +416,7 @@ DRIVER = run()
 
 
 def tick():
+    from spike.gate_capture import screenshot as gate_screenshot
     try:
         return next(DRIVER)
     except StopIteration:
@@ -424,7 +426,7 @@ def tick():
         print(error, file=sys.stderr, flush=True)
         try:
             OUT.mkdir(exist_ok=True)
-            bpy.ops.screen.screenshot(filepath=str(OUT / 'v4_live.png'))
+            gate_screenshot(bpy, filepath=str(OUT / 'v4_live.png'))
         except Exception:
             print('Failure screenshot unavailable:\n' + traceback.format_exc(), file=sys.stderr, flush=True)
         finish(1, error)
