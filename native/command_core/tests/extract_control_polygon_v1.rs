@@ -25,7 +25,7 @@ use narwhal_command_core::{
     REPLY_CLEAR_SELECTION, SESSIONS, STALE, UNSUPPORTED, VERSION_MISMATCH,
 };
 use std::collections::BTreeMap;
-use std::mem::size_of;
+use std::mem::{size_of, MaybeUninit};
 use std::ptr;
 
 fn id(tag: u8) -> [u8; 16] {
@@ -1661,4 +1661,465 @@ fn registry_enforces_session_capacity_limit() {
         assert_eq!(unsafe { ecp_v1_session_destroy(&mut reg, h) }, OK);
     }
     assert_eq!(reg.count(), 0);
+}
+
+#[test]
+fn maybe_uninit_ffi_buffers_alignment_and_self_overlap_guards() {
+    let mut reg = SessionRegistryV1::new();
+    let quad = nurbs_record(
+        70,
+        "mu_quad",
+        7,
+        2,
+        false,
+        vec![
+            HomogeneousControlPointV1::unweighted([0.0, 0.0, 0.0]),
+            HomogeneousControlPointV1::unweighted([1.0, 3.0, 0.0]),
+            HomogeneousControlPointV1::unweighted([4.0, 0.0, 0.0]),
+        ],
+    );
+    let skipped = CurveInputRecordV1 {
+        object_id: id(71),
+        object_revision: 1,
+        name: "mu_pt".into(),
+        source_layer: 0,
+        source: CurveSourceKindV1::UnsupportedObject {
+            kind: "Point".into(),
+        },
+    };
+    let ctx = ContextV1 {
+        current_layer: 3,
+        selection: vec!["mu_quad".into(), "mu_pt".into()],
+        objects: vec![quad, skipped],
+        ..Default::default()
+    };
+
+    // Uninitialized ReplyRecordV1 buffers: CAPACITY first, then OK.
+    let mut uninit_prompt: Vec<MaybeUninit<u8>> = vec![MaybeUninit::uninit(); 4];
+    let mut uninit_msg: Vec<MaybeUninit<u8>> = vec![MaybeUninit::uninit(); 4];
+    let mut reply_rec = ReplyRecordV1 {
+        version: ABI_VERSION,
+        size: size_of::<ReplyRecordV1>() as u32,
+        request_id: 0,
+        document_revision: 0,
+        transition: 0,
+        family_id: 0,
+        op_id: 0,
+        flags: 0,
+        effect_id: 0,
+        effect_revision: 0,
+        reserved: 0,
+        prompt: uninit_prompt.as_mut_ptr().cast::<u8>(),
+        prompt_capacity: uninit_prompt.len(),
+        prompt_len: 0,
+        message: uninit_msg.as_mut_ptr().cast::<u8>(),
+        message_capacity: uninit_msg.len(),
+        message_len: 0,
+    };
+
+    // Empty prompt ctx triggers CAPACITY on uninitialized ReplyRecordV1 buffers.
+    let empty_ctx = ContextV1::default();
+    let cap_res =
+        unsafe { ecp_v1_session_create(&mut reg, &config(0, 1), &empty_ctx, &mut reply_rec) };
+    assert_eq!(cap_res.status, CAPACITY);
+    assert_eq!(reg.count(), 0);
+    uninit_prompt.resize_with(reply_rec.prompt_len, MaybeUninit::uninit);
+    uninit_msg.resize_with(reply_rec.message_len.max(1), MaybeUninit::uninit);
+    reply_rec.prompt = uninit_prompt.as_mut_ptr().cast::<u8>();
+    reply_rec.prompt_capacity = uninit_prompt.len();
+    reply_rec.message = uninit_msg.as_mut_ptr().cast::<u8>();
+    reply_rec.message_capacity = uninit_msg.len();
+    let prompt_res =
+        unsafe { ecp_v1_session_create(&mut reg, &config(0, 1), &empty_ctx, &mut reply_rec) };
+    assert_eq!(prompt_res.status, OK);
+    let init_prompt = unsafe {
+        std::slice::from_raw_parts(uninit_prompt.as_ptr().cast::<u8>(), reply_rec.prompt_len)
+    };
+    assert_eq!(
+        std::str::from_utf8(init_prompt).unwrap(),
+        "Select curves or surfaces ( OutputLayer=Current ):"
+    );
+    assert_eq!(
+        unsafe { ecp_v1_session_destroy(&mut reg, prompt_res.session) },
+        OK
+    );
+
+    // Preselected session emitting effect for MaybeUninit packet & encoder tests.
+    let created = unsafe { ecp_v1_session_create(&mut reg, &config(0, 5), &ctx, &mut reply_rec) };
+    assert_eq!(created.status, OK);
+    assert_eq!(reply_rec.transition, TRANSITION_EFFECT);
+    let eid = reply_rec.effect_id;
+
+    // 1. ecp_v1_encode_packet with MaybeUninit<usize> + Vec<MaybeUninit<u8>> (CAPACITY -> OK).
+    let mut uninit_len = MaybeUninit::<usize>::uninit();
+    let mut short_wire: Vec<MaybeUninit<u8>> = vec![MaybeUninit::uninit(); 8];
+    assert_eq!(
+        unsafe {
+            ecp_v1_encode_packet(
+                &reg,
+                created.session,
+                0,
+                eid,
+                short_wire.as_mut_ptr().cast::<u8>(),
+                short_wire.len(),
+                uninit_len.as_mut_ptr(),
+            )
+        },
+        CAPACITY
+    );
+    let required_len = unsafe { uninit_len.assume_init() };
+    assert!(required_len > 8);
+
+    let mut uninit_len2 = MaybeUninit::<usize>::uninit();
+    let mut full_wire: Vec<MaybeUninit<u8>> = vec![MaybeUninit::uninit(); required_len];
+    assert_eq!(
+        unsafe {
+            ecp_v1_encode_packet(
+                &reg,
+                created.session,
+                0,
+                eid,
+                full_wire.as_mut_ptr().cast::<u8>(),
+                full_wire.len(),
+                uninit_len2.as_mut_ptr(),
+            )
+        },
+        OK
+    );
+    let written_len = unsafe { uninit_len2.assume_init() };
+    assert_eq!(written_len, required_len);
+    let wire_slice =
+        unsafe { std::slice::from_raw_parts(full_wire.as_ptr().cast::<u8>(), written_len) };
+    let decoded = decode_packet(wire_slice).expect("decode MaybeUninit wire");
+    assert_eq!(
+        decoded.polylines[0].vertices,
+        vec![[0.0, 0.0, 0.0], [1.0, 3.0, 0.0], [4.0, 0.0, 0.0]]
+    );
+
+    // Unaligned out_len pointer must return MALFORMED without writing.
+    let mut unaligned_storage = [0u8; size_of::<usize>() + 4];
+    let unaligned_len_ptr = unsafe { unaligned_storage.as_mut_ptr().add(1).cast::<usize>() };
+    assert_eq!(
+        unsafe {
+            ecp_v1_encode_packet(
+                &reg,
+                created.session,
+                0,
+                eid,
+                ptr::null_mut(),
+                0,
+                unaligned_len_ptr,
+            )
+        },
+        MALFORMED
+    );
+
+    // 2. ecp_v1_session_read_packet with MaybeUninit outputs (CAPACITY -> OK).
+    let mut mu_bufs = PacketBuffersV1 {
+        version: ABI_VERSION,
+        size: size_of::<PacketBuffersV1>() as u32,
+        request_id: 0,
+        effect_id: eid,
+        reserved: 0,
+        header: ptr::null_mut(),
+        polylines: ptr::null_mut(),
+        polylines_capacity: 0,
+        polylines_count: 0,
+        vertices: ptr::null_mut(),
+        vertices_capacity: 0,
+        vertices_count: 0,
+        skipped_names: ptr::null_mut(),
+        skipped_names_capacity: 0,
+        skipped_names_len: 0,
+    };
+    assert_eq!(
+        unsafe { ecp_v1_session_read_packet(&reg, created.session, &mut mu_bufs) },
+        CAPACITY
+    );
+    assert_eq!(mu_bufs.polylines_count, 1);
+    assert_eq!(mu_bufs.vertices_count, 3);
+    assert_eq!(mu_bufs.skipped_names_len, 5);
+
+    // Self-overlap: skipped_names overlapping `mu_bufs` itself must return MALFORMED.
+    let mu_bufs_ptr = (&mut mu_bufs as *mut PacketBuffersV1).cast::<u8>();
+    mu_bufs.skipped_names = mu_bufs_ptr;
+    mu_bufs.skipped_names_capacity = 4;
+    assert_eq!(
+        unsafe { ecp_v1_session_read_packet(&reg, created.session, &mut mu_bufs) },
+        MALFORMED
+    );
+
+    // Unaligned header pointer must return MALFORMED.
+    let mut raw_hdr_storage = [0u8; size_of::<PacketHeaderV1>() + 8];
+    let unaligned_hdr = unsafe { raw_hdr_storage.as_mut_ptr().add(1).cast::<PacketHeaderV1>() };
+    mu_bufs.skipped_names = ptr::null_mut();
+    mu_bufs.skipped_names_capacity = 0;
+    mu_bufs.header = unaligned_hdr;
+    assert_eq!(
+        unsafe { ecp_v1_session_read_packet(&reg, created.session, &mut mu_bufs) },
+        MALFORMED
+    );
+
+    // Valid MaybeUninit read succeeds.
+    let mut mu_hdr = MaybeUninit::<PacketHeaderV1>::uninit();
+    let mut mu_descs: Vec<MaybeUninit<PolylineDescriptorV1>> =
+        vec![MaybeUninit::uninit(); mu_bufs.polylines_count];
+    let mut mu_verts: Vec<MaybeUninit<[f64; 3]>> =
+        vec![MaybeUninit::uninit(); mu_bufs.vertices_count];
+    let mut mu_skipped: Vec<MaybeUninit<u8>> =
+        vec![MaybeUninit::uninit(); mu_bufs.skipped_names_len];
+    let mut read_bufs = PacketBuffersV1 {
+        version: ABI_VERSION,
+        size: size_of::<PacketBuffersV1>() as u32,
+        request_id: 0,
+        effect_id: eid,
+        reserved: 0,
+        header: mu_hdr.as_mut_ptr(),
+        polylines: mu_descs.as_mut_ptr().cast::<PolylineDescriptorV1>(),
+        polylines_capacity: mu_descs.len(),
+        polylines_count: 0,
+        vertices: mu_verts.as_mut_ptr().cast::<[f64; 3]>(),
+        vertices_capacity: mu_verts.len(),
+        vertices_count: 0,
+        skipped_names: mu_skipped.as_mut_ptr().cast::<u8>(),
+        skipped_names_capacity: mu_skipped.len(),
+        skipped_names_len: 0,
+    };
+    assert_eq!(
+        unsafe { ecp_v1_session_read_packet(&reg, created.session, &mut read_bufs) },
+        OK
+    );
+    let init_hdr = unsafe { mu_hdr.assume_init() };
+    let init_desc = unsafe { mu_descs[0].assume_init() };
+    let init_verts = unsafe {
+        [
+            mu_verts[0].assume_init(),
+            mu_verts[1].assume_init(),
+            mu_verts[2].assume_init(),
+        ]
+    };
+    let init_skipped = unsafe {
+        std::slice::from_raw_parts(
+            mu_skipped.as_ptr().cast::<u8>(),
+            read_bufs.skipped_names_len,
+        )
+    };
+    assert_eq!(init_hdr.polyline_count, 1);
+    assert_eq!(init_desc.vertex_count, 3);
+    assert_eq!(
+        init_verts,
+        [[0.0, 0.0, 0.0], [1.0, 3.0, 0.0], [4.0, 0.0, 0.0]]
+    );
+    assert_eq!(init_skipped, b"mu_pt");
+
+    assert_eq!(
+        unsafe { ecp_v1_session_destroy(&mut reg, created.session) },
+        OK
+    );
+}
+
+#[test]
+fn multi_polyline_preflight_rollback_and_solid_mesh_point_display_proxy_refusals() {
+    // (a) Multi-polyline consumer preflight failure on second curve leaves document completely unchanged.
+    let mut doc = MockSdkDocument::new(30);
+    doc.insert_source(ConsumerObject {
+        id: id(80),
+        revision: 2,
+        layer: 1,
+        degree: 1,
+        vertices: vec![[0.0, 0.0, 0.0], [2.0, 0.0, 0.0]],
+        raw_bytes: vec![1, 2, 3],
+    });
+    doc.insert_source(ConsumerObject {
+        id: id(81),
+        revision: 5, // document has revision 5, while packet was built against stale revision 4
+        layer: 1,
+        degree: 1,
+        vertices: vec![[0.0, 1.0, 0.0], [2.0, 1.0, 0.0]],
+        raw_bytes: vec![4, 5, 6],
+    });
+    let initial_snapshot = (doc.objects.clone(), doc.revision, doc.undo_stack.len());
+
+    let ctx_two = ContextV1 {
+        selection: vec!["c1".into(), "c2".into()],
+        objects: vec![
+            CurveInputRecordV1 {
+                object_id: id(80),
+                object_revision: 2,
+                name: "c1".into(),
+                source_layer: 1,
+                source: CurveSourceKindV1::Line {
+                    start: [0.0, 0.0, 0.0],
+                    end: [2.0, 0.0, 0.0],
+                },
+            },
+            CurveInputRecordV1 {
+                object_id: id(81),
+                object_revision: 4, // stale on second curve!
+                name: "c2".into(),
+                source_layer: 1,
+                source: CurveSourceKindV1::Line {
+                    start: [0.0, 1.0, 0.0],
+                    end: [2.0, 1.0, 0.0],
+                },
+            },
+        ],
+        ..Default::default()
+    };
+    let (session, reply) = SessionV1::create(&config(0, 30), &ctx_two).unwrap();
+    assert_eq!(reply.transition, TRANSITION_EFFECT);
+    let pkt = session.pending_packet(0, reply.effect_id).unwrap();
+    assert_eq!(pkt.polylines.len(), 2);
+
+    let err = doc
+        .apply_packet(pkt)
+        .expect_err("stale second curve must fail consumer preflight");
+    assert!(err.contains("c2"));
+    assert_eq!(
+        (doc.objects.clone(), doc.revision, doc.undo_stack.len()),
+        initial_snapshot
+    );
+
+    // Acknowledge failure at base revision 30; also test cancellation on an identical second session.
+    let (closed_fail, fail_reply) = session
+        .resolve(EffectOutcomeV1::Failed {
+            document_revision: 30,
+            reason: &err,
+        })
+        .unwrap();
+    assert!(closed_fail.is_closed());
+    assert_eq!(fail_reply.transition, TRANSITION_FAILED);
+    assert_eq!(fail_reply.document_revision, 30);
+
+    let (session2, reply2) = SessionV1::create(&config(0, 30), &ctx_two).unwrap();
+    assert_eq!(reply2.transition, TRANSITION_EFFECT);
+    let (closed_cancel, cancel_reply) = session2
+        .resolve(EffectOutcomeV1::Cancelled {
+            document_revision: 30,
+        })
+        .unwrap();
+    assert!(closed_cancel.is_closed());
+    assert_eq!(cancel_reply.transition, TRANSITION_CANCELLED);
+    assert_eq!(
+        (doc.objects.clone(), doc.revision, doc.undo_stack.len()),
+        initial_snapshot
+    );
+
+    // (b) Solid/Brep, Mesh, Point, and DisplayProxyOnly inputs are refused by name and kind.
+    let excluded = vec![
+        CurveInputRecordV1 {
+            object_id: id(82),
+            object_revision: 1,
+            name: "box_solid".into(),
+            source_layer: 0,
+            source: CurveSourceKindV1::UnsupportedObject {
+                kind: "Solid".into(),
+            },
+        },
+        CurveInputRecordV1 {
+            object_id: id(83),
+            object_revision: 1,
+            name: "brep_poly".into(),
+            source_layer: 0,
+            source: CurveSourceKindV1::UnsupportedObject {
+                kind: "Brep".into(),
+            },
+        },
+        CurveInputRecordV1 {
+            object_id: id(84),
+            object_revision: 1,
+            name: "tri_mesh".into(),
+            source_layer: 0,
+            source: CurveSourceKindV1::UnsupportedObject {
+                kind: "Mesh".into(),
+            },
+        },
+        CurveInputRecordV1 {
+            object_id: id(85),
+            object_revision: 1,
+            name: "lone_pt".into(),
+            source_layer: 0,
+            source: CurveSourceKindV1::UnsupportedObject {
+                kind: "Point".into(),
+            },
+        },
+        CurveInputRecordV1 {
+            object_id: id(86),
+            object_revision: 1,
+            name: "proxy_only".into(),
+            source_layer: 0,
+            source: CurveSourceKindV1::UnsupportedObject {
+                kind: "DisplayProxyOnly".into(),
+            },
+        },
+    ];
+    for rec in &excluded {
+        let one_ctx = ContextV1 {
+            selection: vec![rec.name.clone()],
+            objects: vec![rec.clone()],
+            ..Default::default()
+        };
+        let (s_one, r_one) = SessionV1::create(&config(0, 1), &one_ctx).unwrap();
+        assert!(s_one.is_closed());
+        assert_eq!(r_one.transition, TRANSITION_CANCELLED);
+        assert_eq!(r_one.effect_id, 0);
+        assert!(r_one.message.contains(&rec.name));
+        let CurveSourceKindV1::UnsupportedObject { ref kind } = rec.source else {
+            panic!("expected UnsupportedObject");
+        };
+        assert!(r_one.message.contains(kind));
+    }
+
+    // Mixed selection: 1 valid curve + all excluded kinds -> emits only the curve, skips all 5 by name.
+    let valid_curve = CurveInputRecordV1 {
+        object_id: id(87),
+        object_revision: 1,
+        name: "real_curve".into(),
+        source_layer: 2,
+        source: CurveSourceKindV1::Line {
+            start: [1.0, 2.0, 3.0],
+            end: [4.0, 5.0, 6.0],
+        },
+    };
+    let mut mixed_objs = excluded;
+    mixed_objs.push(valid_curve);
+    let mixed_ctx = ContextV1 {
+        selection: vec![
+            "box_solid".into(),
+            "brep_poly".into(),
+            "tri_mesh".into(),
+            "lone_pt".into(),
+            "proxy_only".into(),
+            "real_curve".into(),
+        ],
+        objects: mixed_objs,
+        current_layer: 0,
+        ..Default::default()
+    };
+    let (s_mix, r_mix) = SessionV1::create(&config(0, 10), &mixed_ctx).unwrap();
+    assert_eq!(r_mix.transition, TRANSITION_EFFECT);
+    let mix_pkt = s_mix.pending_packet(0, r_mix.effect_id).unwrap();
+    assert_eq!(mix_pkt.polylines.len(), 1);
+    assert_eq!(mix_pkt.polylines[0].source_name, "real_curve");
+    assert_eq!(
+        mix_pkt.skipped_names,
+        vec![
+            "box_solid",
+            "brep_poly",
+            "tri_mesh",
+            "lone_pt",
+            "proxy_only"
+        ]
+    );
+    let (closed_mix, done_mix) = s_mix
+        .resolve(EffectOutcomeV1::Applied {
+            document_revision: 11,
+            created_count: 1,
+            summary: "",
+        })
+        .unwrap();
+    assert!(closed_mix.is_closed());
+    assert!(done_mix
+        .message
+        .contains("5 skipped: box_solid, brep_poly, tri_mesh, lone_pt, proxy_only"));
 }

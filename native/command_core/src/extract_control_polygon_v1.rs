@@ -36,7 +36,7 @@ use crate::{
     OUT_OF_ORDER, REPLY_CLEAR_SELECTION, SESSIONS, STALE, UNSUPPORTED, VERSION_MISMATCH,
 };
 use std::collections::{HashMap, HashSet};
-use std::mem::size_of;
+use std::mem::{align_of, size_of};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::{Arc, OnceLock};
 
@@ -1863,7 +1863,7 @@ pub unsafe extern "C" fn ecp_v1_session_create(
         if reg.poisoned {
             return fail(FAILED);
         }
-        let Some(cfg) = config.as_ref().copied() else {
+        let Some(cfg) = aligned_ref(config) else {
             return fail(MALFORMED);
         };
         let out_ref = match reply_out(out) {
@@ -1983,7 +1983,7 @@ pub unsafe extern "C" fn ecp_v1_session_claim(
         if reg.poisoned {
             return FAILED;
         }
-        let Some(record) = claim.as_mut() else {
+        let Some(record) = aligned_mut(claim) else {
             return MALFORMED;
         };
         let Some(entry) = reg.get(session) else {
@@ -2027,7 +2027,8 @@ pub unsafe extern "C" fn ecp_v1_session_read_packet(
         if reg.poisoned {
             return FAILED;
         }
-        let Some(buf) = buffers.as_mut() else {
+        let buf_addr = buffers as usize;
+        let Some(buf) = aligned_mut(buffers) else {
             return MALFORMED;
         };
         if let Err(status) = header_ok(buf.version, buf.size, size_of::<PacketBuffersV1>()) {
@@ -2037,11 +2038,14 @@ pub unsafe extern "C" fn ecp_v1_session_read_packet(
             || (buf.polylines.is_null() && buf.polylines_capacity != 0)
             || (buf.vertices.is_null() && buf.vertices_capacity != 0)
             || (buf.skipped_names.is_null() && buf.skipped_names_capacity != 0)
+            || !is_aligned::<PacketHeaderV1>(buf.header)
+            || !is_aligned::<PolylineDescriptorV1>(buf.polylines)
+            || !is_aligned::<[f64; 3]>(buf.vertices)
         {
             return MALFORMED;
         }
-        // Check non-overlap between caller output buffers before touching memory.
-        if output_spans_overlap(buf) {
+        // Check non-overlap between `buffers` itself and all caller output buffers before touching memory.
+        if output_spans_overlap(buf_addr, buf) {
             return MALFORMED;
         }
         let packet = match reg.pending_packet(session, buf.request_id, buf.effect_id) {
@@ -2124,7 +2128,7 @@ pub unsafe extern "C" fn ecp_v1_encode_packet(
         if reg.poisoned {
             return FAILED;
         }
-        if out_len.is_null() {
+        if out_len.is_null() || !is_aligned::<usize>(out_len) {
             return MALFORMED;
         }
         if out_buf.is_null() && out_capacity != 0 {
@@ -2140,9 +2144,6 @@ pub unsafe extern "C" fn ecp_v1_encode_packet(
         {
             return MALFORMED;
         }
-        let Some(len_ref) = out_len.as_mut() else {
-            return MALFORMED;
-        };
         let packet = match reg.pending_packet(session, request_id, effect_id) {
             Ok(p) => p,
             Err(status) => return status,
@@ -2151,7 +2152,8 @@ pub unsafe extern "C" fn ecp_v1_encode_packet(
             Ok(sz) => sz,
             Err(status) => return status,
         };
-        *len_ref = required;
+        // Write via ptr::write instead of forming `&mut usize` over potentially uninitialized storage.
+        std::ptr::write(out_len, required);
         if out_capacity < required || out_buf.is_null() {
             return CAPACITY;
         }
@@ -2185,7 +2187,7 @@ pub unsafe extern "C" fn ecp_v1_session_resolve(
         if reg.poisoned {
             return FAILED;
         }
-        let Some(rec) = outcome.as_ref().copied() else {
+        let Some(rec) = aligned_ref(outcome) else {
             return MALFORMED;
         };
         if let Err(status) = header_ok(rec.version, rec.size, size_of::<OutcomeRecordV1>()) {
@@ -2463,13 +2465,49 @@ unsafe fn borrowed_text<'a>(ptr: *const u8, len: usize) -> Result<&'a str, i32> 
     Ok(text)
 }
 
+fn is_aligned<T>(ptr: *const T) -> bool {
+    ptr.is_null() || (ptr as usize).is_multiple_of(align_of::<T>())
+}
+
+unsafe fn aligned_ref<T: Copy>(ptr: *const T) -> Option<T> {
+    if ptr.is_null() || !is_aligned(ptr) {
+        return None;
+    }
+    ptr.as_ref().copied()
+}
+
+unsafe fn aligned_mut<'a, T>(ptr: *mut T) -> Option<&'a mut T> {
+    if ptr.is_null() || !is_aligned(ptr) {
+        return None;
+    }
+    ptr.as_mut()
+}
+
 unsafe fn reply_out<'a>(out: *mut ReplyRecordV1) -> Result<&'a mut ReplyRecordV1, i32> {
-    let Some(r) = out.as_mut() else {
+    let out_addr = out as usize;
+    let Some(r) = aligned_mut(out) else {
         return Err(MALFORMED);
     };
     header_ok(r.version, r.size, size_of::<ReplyRecordV1>())?;
     if (r.prompt.is_null() && r.prompt_capacity != 0)
         || (r.message.is_null() && r.message_capacity != 0)
+    {
+        return Err(MALFORMED);
+    }
+    if (!r.prompt.is_null()
+        && spans_overlap(
+            out_addr,
+            size_of::<ReplyRecordV1>(),
+            r.prompt as usize,
+            r.prompt_capacity,
+        ))
+        || (!r.message.is_null()
+            && spans_overlap(
+                out_addr,
+                size_of::<ReplyRecordV1>(),
+                r.message as usize,
+                r.message_capacity,
+            ))
     {
         return Err(MALFORMED);
     }
@@ -2522,8 +2560,9 @@ fn spans_overlap(a_ptr: usize, a_len: usize, b_ptr: usize, b_len: usize) -> bool
     a_ptr < b_end && b_ptr < a_end
 }
 
-fn output_spans_overlap(buf: &PacketBuffersV1) -> bool {
+fn output_spans_overlap(buffers_addr: usize, buf: &PacketBuffersV1) -> bool {
     let spans = [
+        (buffers_addr, size_of::<PacketBuffersV1>()),
         (
             if buf.header.is_null() {
                 0
