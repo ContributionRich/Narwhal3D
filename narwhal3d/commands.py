@@ -41,7 +41,6 @@ from . import coords
 # has its own `options` attribute (the per-command tuple) and the two names would
 # otherwise read as the same thing.
 from . import native_array_linear
-from . import native_array_polar
 from . import native_command
 from . import native_document_adapter
 from . import native_extend
@@ -12421,69 +12420,101 @@ class ArrayLinearCmd(Command):
 
 
 class ArrayPolarCmd(Command):
+    """`ArrayPolar` -- copies of the selection about the active CPlane normal.
+
+    #705: command_core owns the centre (Enter = the CPlane origin), the item count and its
+    retries, the fill angle (Enter = 360), "Press Enter to accept", the zero-fill refusal and
+    the exact rigid transform of every copy (`native/command_core/src/array_polar.rs`).
+    Python keeps the host glue: copying the objects in one Undo record."""
     name = "ArrayPolar"
     description = "Polar array of selected objects about the CPlane normal."
-    # MEASURED (research_all_13 #007) + spec (docs/ARRAYPOLAR_PARTIAL_FILL_SPEC.md):
-    # Enter at centre = CPlane origin; count < 2 prints "Number must be bigger than or equal to 2"
-    # and asks again; non-whole count is silently asked again; Enter at fill angle = 360;
-    # Enter at accept creates. Axis is the CPlane normal through centre; partial and negative
-    # fill angles are computed by Rust (`native_array_polar`); fill 0 is refused by name.
-    steps = [("Select objects to array:", OBJECTS_MULTI),
-             ("Center of polar array. Press Enter to use the CPlane origin:", POINT),
-             ("Number of items:", NUMBER),
-             ("Angle to fill or first reference point <360>:", NUMBER),
-             ("Press Enter to accept:", TEXT)]
+    steps = [("Select objects to array:", OBJECTS_MULTI)]
     preselect_names = 1
     cancel_on_empty_set = True
+    _native = None
+    _native_prompt = None
+    _KINDS = (OBJECTS_MULTI, POINT, NUMBER, NUMBER, TEXT)
 
-    def _enter_default(self, ctx):
-        if self.step_index == 1:
-            return tuple(float(c) for c in self._active_cplane(ctx).origin)
-        if self.step_index == 3:
-            return 360.0
-        if self.step_index == 4:
-            return ""
-        return None
+    @property
+    def prompt(self) -> str:
+        return self._native_prompt if self._native is not None else super().prompt
+
+    def _state(self):
+        try:
+            return self._native.array_polar_state() if self._native is not None else None
+        except native_command.CommandError:
+            return None                 # the session is over
+
+    def _accept(self, ctx, reply):
+        if reply.transition == native_command.EFFECT:
+            self._native.claim(reply, _registry_revision(ctx))
+        self._native_prompt = reply.prompt
+        state = self._state()
+        if state is None:
+            return
+        # The answers so far, as the preview and history read them: objects, centre, count, fill.
+        self.args = [list(state.names)] if state.names else []
+        for bit, value in ((native_command.ARRAY_POLAR_HAS_CENTER, state.center),
+                           (native_command.ARRAY_POLAR_HAS_COUNT, float(state.count)),
+                           (native_command.ARRAY_POLAR_HAS_FILL, state.fill)):
+            if self.args and state.flags & bit:
+                self.args.append(value)
+        self.steps = [(reply.prompt if i == state.step_index else "", self._KINDS[min(i, 4)])
+                      for i in range(state.step_count)]
+        self.step_index = state.step_index
+
+    def begin(self, ctx):
+        model = getattr(ctx, "model", None)
+        if model is not None:
+            selection_state.begin_command(model)
+        getter = getattr(ctx, "selected_objects", None)
+        names = [o.name for o in (getter() or [])] if callable(getter) else []
+        self._native = native_command.Session(
+            native_command.COMMAND_ARRAY_POLAR, _registry_revision(ctx), self._active_cplane(ctx),
+            coords.MODEL_UNIT, names)
+        reply = self._native.first
+        self._accept(ctx, reply)
+        if reply.transition == native_command.PROMPT:
+            return None, False
+        return self._recorded(ctx, lambda: self._complete(ctx, reply))
 
     def _feed(self, text, ctx):
-        raw = (text or "").strip()
-        if self.pending_option is None and raw:
-            if self.step_index == 2:
-                try:
-                    value = parse_number(raw)
-                except ValueError:
-                    value = None
-                if value is not None and value != int(value):
-                    return None, False
-                if value is not None and value < 2:
-                    return "Number must be bigger than or equal to 2", False
-            if self.step_index == 4:
-                return "ArrayPolar: press Enter to accept", False
-        return super()._feed(text, ctx)
+        if self._native is None or self._state() is None:
+            return f"{self.name} cancelled", True
+        reply = self._native.feed(native_command.INPUT_TEXT, text or "", _registry_revision(ctx),
+                                  self._active_cplane(ctx), coords.MODEL_UNIT)
+        self._accept(ctx, reply)
+        if reply.transition == native_command.PROMPT:
+            return reply.message, False
+        return self._complete(ctx, reply)
+
+    def _complete(self, ctx, reply):
+        if reply.transition != native_command.EFFECT:
+            return reply.message, True
+        if reply.effect_kind != native_command.EFFECT_CREATE_ARRAY_POLAR:
+            raise native_command.CommandError(f"unexpected effect {reply.effect_kind}")
+        session = self._native
+        names = list(session.effect_names(reply))
+        rows = list(session.effect_points(reply))
+        ctx.note_change(self.name)
+        made = []
+        # Four rows per copy: the rotation's three rows, then the translation.
+        for i in range(0, len(rows) - 3, 4):
+            xform = r3.Transform(1.0)
+            for r in range(3):
+                for c in range(3):
+                    setattr(xform, f"M{r}{c}", rows[i + r][c])
+                setattr(xform, f"M{r}3", rows[i + 3][r])
+            made += _copy_set(ctx, names, lambda _nm, t=xform: t, "Array")
+        if not made:
+            refusal = "ArrayPolar: none of the objects could be copied -- nothing was created"
+            session.resolve(reply, native_command.FAILED_OUTCOME, reply.effect_revision, refusal)
+            return refusal, True
+        return session.resolve(reply, native_command.APPLIED, _published_revision(ctx),
+                               str(len(made))).message, True
 
     def execute(self, ctx: NarwhalContext):
-        center, count, fill = self.args[1:4]
-        if not ctx.selected_objects():
-            return "Nothing selected", True
-        count = int(count)
-        axis = tuple(float(c) for c in self._active_cplane(ctx).zaxis)
-        try:
-            steps = native_array_polar.compute_polar_steps(center, axis, count, float(fill))
-        except native_array_polar.ArrayPolarInputError as exc:
-            return f"ArrayPolar: {exc}. Nothing was created.", True
-        note_change = getattr(ctx, "note_change", None)
-        if callable(note_change):
-            note_change(self.name)
-        names = [ob.name for ob in ctx.selected_objects()]
-        made = []
-        # Step 0 is the original; steps[1:] are the copies with Rust-computed 4x4 matrices.
-        for _angle_deg, mat in steps[1:]:
-            xform = r3.Transform(1.0)
-            for r in range(4):
-                for c in range(4):
-                    setattr(xform, f"M{r}{c}", mat[r * 4 + c])
-            made += _copy_set(ctx, names, lambda _nm, t=xform: t, "Array")
-        return f"Created {len(made)} array element(s)", True
+        raise native_command.CommandError("ArrayPolar executes through its native session")
 
 
 # ---------------------------------------------------------------------------

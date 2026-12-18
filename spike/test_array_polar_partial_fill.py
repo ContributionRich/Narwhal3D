@@ -1,10 +1,8 @@
-"""Standalone Rust FFI and command-wiring tests for ArrayPolar partial fill (#465).
+"""Command-wiring tests for ArrayPolar partial fill (#465) through its native session (#705).
 
-Verifies:
-1. ``narwhal3d.native_array_polar`` and the C ABI exports in ``narwhal_pure_core``
-   (spec vectors: 5 items @ 180/90/360/-180 deg, zero-fill and invalid-count refusals,
-   and fail-closed missing/empty library behavior).
-2. Full ``ArrayPolarCmd`` wiring on an asymmetric L-shaped polyline fixture off the axis:
+The step machine, refusals and copy transforms run in ``native/command_core`` (its own
+traces are ``native/command_core/tests/array_polar.rs``). Verifies the full ``ArrayPolarCmd``
+wiring on an asymmetric L-shaped polyline fixture off the axis:
    partial fill (180 deg, 90 deg), full circle (360 deg), negative fill (-180 deg),
    zero-fill refusal by name, CPlane rotated 90 deg about X (rotation about CPlane Z),
    and single-Undo removal of all copies.
@@ -44,8 +42,6 @@ def _load_real(name, rel):
     spec.loader.exec_module(mod)
     return mod
 
-
-native_array_polar = _load_real("native_array_polar", "narwhal3d/native_array_polar.py")
 
 ASYMMETRIC_L = (
     (10.0, 0.0, 0.0),
@@ -102,15 +98,6 @@ class _StubPolylineCurve:
         return [(p.X, p.Y, p.Z) for p in self.points]
 
 
-def _apply_flat_mat(mat, pt):
-    x, y, z = pt
-    return (
-        mat[0] * x + mat[1] * y + mat[2] * z + mat[3],
-        mat[4] * x + mat[5] * y + mat[6] * z + mat[7],
-        mat[8] * x + mat[9] * y + mat[10] * z + mat[11],
-    )
-
-
 def _rodrigues(pt, center, axis, angle_deg):
     ax, ay, az = axis
     norm = math.sqrt(ax * ax + ay * ay + az * az)
@@ -136,7 +123,7 @@ def _load_isolated_commands():
         return _load_isolated_commands_inner()
     finally:
         for k in list(sys.modules):
-            if k not in saved and k != "narwhal3d.native_array_polar":
+            if k not in saved:
                 sys.modules.pop(k, None)
         for k, v in saved.items():
             if v is not None:
@@ -239,8 +226,6 @@ def _load_isolated_commands_inner():
         spec.loader.exec_module(mod)
         loaded[real_name] = mod
 
-    _set_mod("narwhal3d.native_array_polar", native_array_polar)
-
     spec = importlib.util.spec_from_file_location(
         "narwhal3d.commands", ROOT / "narwhal3d/commands.py"
     )
@@ -307,9 +292,9 @@ class _FakeModel:
         self.snapshot = snapshot
         self.restore = restore
 
-    @staticmethod
-    def object_registry_revision():
-        return {"revision": 1, "owner": 1}
+    def object_registry_revision(self):
+        # Advances with every added object, as the real registry does on a capture.
+        return {"revision": len(self.file.Objects), "owner": 1}
 
 
 class _FakeCtx:
@@ -387,62 +372,10 @@ def _drive_array_polar(commands_mod, ctx, inputs):
         ctx.undo_stack.end()
 
 
-class TestNativeArrayPolarFFI(unittest.TestCase):
-    def setUp(self):
-        native_array_polar._reset_for_tests()
-
-    def test_spec_vectors_through_dll(self):
-        before = native_array_polar._native_calls
-        cases = (
-            (5, 180.0, [0.0, 45.0, 90.0, 135.0, 180.0]),
-            (5, 90.0, [0.0, 22.5, 45.0, 67.5, 90.0]),
-            (5, 360.0, [0.0, 72.0, 144.0, 216.0, 288.0]),
-            (5, -180.0, [0.0, -45.0, -90.0, -135.0, -180.0]),
-            (6, -360.0, [0.0, -60.0, -120.0, -180.0, -240.0, -300.0]),
-        )
-        for count, fill_deg, expected in cases:
-            step = native_array_polar.step_angle_deg(count, fill_deg)
-            self.assertAlmostEqual(step, expected[1], places=12)
-            steps = native_array_polar.compute_polar_steps(
-                (0.0, 0.0, 0.0), (0.0, 0.0, 1.0), count, fill_deg
-            )
-            self.assertEqual(len(steps), count)
-            for (actual, _mat), exp in zip(steps, expected):
-                self.assertAlmostEqual(actual, exp, places=12)
-        self.assertGreaterEqual(native_array_polar._native_calls, before + len(cases) * 3)
-
-    def test_refuses_zero_fill_invalid_count_and_nonfinite(self):
-        for zero in (0.0, -0.0, 1e-13, -1e-13):
-            with self.assertRaises(native_array_polar.ArrayPolarInputError) as cm:
-                native_array_polar.compute_polar_steps((0, 0, 0), (0, 0, 1), 5, zero)
-            self.assertEqual(cm.exception.code, native_array_polar.ERR_ZERO_FILL)
-        with self.assertRaises(native_array_polar.ArrayPolarInputError) as cm:
-            native_array_polar.step_angle_deg(1, 180.0)
-        self.assertEqual(cm.exception.code, native_array_polar.ERR_INVALID_COUNT)
-        with self.assertRaises(native_array_polar.ArrayPolarInputError):
-            native_array_polar.compute_polar_steps((0, 0, 0), (0, 0, 0), 5, 180.0)
-        with self.assertRaises(native_array_polar.ArrayPolarInputError):
-            native_array_polar.compute_polar_steps((math.nan, 0, 0), (0, 0, 1), 5, 180.0)
-
-    def test_fail_closed_when_library_missing_or_empty_env(self):
-        with patch.dict(os.environ, {"NARWHAL_PURE_CORE": ""}):
-            native_array_polar._reset_for_tests()
-            with self.assertRaises(native_array_polar.NativeArrayPolarError):
-                native_array_polar.step_angle_deg(5, 180.0)
-        with patch.dict(os.environ, {"NARWHAL_PURE_CORE": str(ROOT / "nonexistent_pure_core.dll")}):
-            native_array_polar._reset_for_tests()
-            with self.assertRaises(native_array_polar.NativeArrayPolarError):
-                native_array_polar.compute_polar_steps((0, 0, 0), (0, 0, 1), 5, 180.0)
-        native_array_polar._reset_for_tests()
-
-
 class TestArrayPolarCmdPartialFill(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.commands, cls.cplane = _load_isolated_commands()
-
-    def setUp(self):
-        native_array_polar._reset_for_tests()
 
     def test_native_protocol_is_source_bound(self):
         self.assertEqual(Path(self.commands.native_command.__file__).resolve(),
@@ -471,18 +404,11 @@ class TestArrayPolarCmdPartialFill(unittest.TestCase):
             )
             self.assertTrue(done, msg)
             self.assertEqual(len(ctx.added), 4)
-            rust_steps = native_array_polar.compute_polar_steps(
-                (0.0, 0.0, 0.0), (0.0, 0.0, 1.0), 5, fill_deg
-            )
-            for idx, (copy_geom, exp_angle) in enumerate(zip(ctx.added, expected_angles), start=1):
-                rust_angle, rust_mat = rust_steps[idx]
-                self.assertAlmostEqual(rust_angle, exp_angle, places=12)
-                expected_from_rust = [_apply_flat_mat(rust_mat, p) for p in ASYMMETRIC_L]
+            for copy_geom, exp_angle in zip(ctx.added, expected_angles):
                 expected_analytic = [
                     _rodrigues(p, (0.0, 0.0, 0.0), (0.0, 0.0, 1.0), exp_angle)
                     for p in ASYMMETRIC_L
                 ]
-                self._assert_pts_close(copy_geom.coords(), expected_from_rust, tol=1e-12)
                 self._assert_pts_close(copy_geom.coords(), expected_analytic, tol=1e-12)
 
     def test_negative_fill_reverses_direction_and_zero_fill_refused_by_name(self):
@@ -538,6 +464,33 @@ class TestArrayPolarCmdPartialFill(unittest.TestCase):
         self._assert_pts_close([ctx.added[0].coords()[0]], [(0.0, 2.0, 10.0)], tol=1e-12)
         self._assert_pts_close([ctx.added[0].coords()[5]], [(-2.0, 2.0, 10.0)], tol=1e-12)
         self._assert_pts_close([ctx.added[1].coords()[0]], [(-10.0, 2.0, 0.0)], tol=1e-12)
+
+    def test_session_answers_feed_the_preview_and_count_retries(self):
+        ctx = _FakeCtx(self.cplane.WORLD_TOP)
+        ctx.add("L", _StubPolylineCurve(ASYMMETRIC_L), select=True)
+        cmd = self.commands.ArrayPolarCmd()
+        msg, done = cmd.begin(ctx)
+        self.assertFalse(done, msg)
+        self.assertTrue(cmd.prompt.startswith("Center of polar array"), cmd.prompt)
+        msg, done = cmd.feed("1,2,3", ctx)
+        self.assertEqual((msg, done), (None, False))
+        for bad, want in (("1", "Number must be bigger than or equal to 2"), ("2.5", None)):
+            msg, done = cmd.feed(bad, ctx)
+            self.assertEqual((msg or None, done), (want, False), bad)
+            self.assertTrue(cmd.prompt.startswith("Number of items"), cmd.prompt)
+        cmd.feed("6", ctx)
+        # The preview reads the session's answers: objects, centre, count.
+        self.assertEqual(cmd.args, [["L"], (1.0, 2.0, 3.0), 6.0])
+        self.assertEqual(cmd.step_index, 3)
+        preview = _load_real("preview", "narwhal3d/preview.py")
+        rows = preview.segments("ArrayPolar", cmd.args, (1, 5, 7), self.cplane.WORLD_TOP)
+        self.assertEqual(rows[1], [(1.0, 2.0, 3.0), (1.0, 5.0, 7.0)])
+        msg, done = cmd.feed("x", ctx)
+        self.assertFalse(done)
+        cmd.feed("", ctx)
+        msg, done = cmd.feed("go", ctx)
+        self.assertEqual((msg, done), ("ArrayPolar: press Enter to accept", False))
+        self.assertEqual(len(ctx.added), 0)
 
     def test_one_undo_removes_every_copy(self):
         ctx = _FakeCtx(self.cplane.WORLD_TOP)

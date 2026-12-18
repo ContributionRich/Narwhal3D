@@ -938,7 +938,6 @@
       "narwhal3d/native_revolve.py",
       "narwhal3d/native_array_linear.py",
       "narwhal3d/native_transform_normal.py",
-      "narwhal3d/native_array_polar.py",
       "narwhal3d/native_subcrv.py",
       "narwhal3d/native_extend.py",
       "narwhal3d/native_split_isocurve.py",

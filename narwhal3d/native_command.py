@@ -23,6 +23,7 @@ COMMAND_PLANE = 27
 COMMAND_PIPE = 28
 COMMAND_REVOLVE = 29
 COMMAND_ARRAY = 30
+COMMAND_ARRAY_POLAR = 31
 COMMAND_BOOLEAN_UNION, COMMAND_BOOLEAN_DIFFERENCE, COMMAND_BOOLEAN_INTERSECTION = 20, 21, 22
 COMMAND_FILLET_EDGE, COMMAND_CHAMFER_EDGE = 24, 25
 COMMAND_EXTRUDE_CRV = 18
@@ -77,6 +78,8 @@ EFFECT_CREATE_ARRAY = 32
 # NcArrayState (#006): the accept role and the flags.
 ARRAY_ROLE_ACCEPT = 9
 ARRAY_HAS_CORNER, ARRAY_HAS_X, ARRAY_HAS_Y, ARRAY_HAS_Z = 1, 2, 4, 8
+EFFECT_CREATE_ARRAY_POLAR = 33
+ARRAY_POLAR_HAS_CENTER, ARRAY_POLAR_HAS_COUNT, ARRAY_POLAR_HAS_FILL = 1, 2, 4
 RECT_MODE_DEFAULT, RECT_MODE_CENTER, RECT_MODE_3POINT, RECT_MODE_VERTICAL = 0, 1, 2, 3
 RECT_MODE_EDGE_MIDPOINT, RECT_MODE_AROUND_CURVE = 4, 5
 (RECT_STEP_FIRST_CORNER, RECT_STEP_OTHER_OR_LENGTH, RECT_STEP_WIDTH,
@@ -167,6 +170,18 @@ class _ArrayState(ctypes.Structure):
 
 ArrayState = collections.namedtuple(
     "ArrayState", "role step_index step_count flags counts spacings corner names")
+
+
+class _ArrayPolarState(ctypes.Structure):
+    _fields_ = [(n, ctypes.c_uint32) for n in (
+        "version", "size", "step_index", "step_count", "flags", "count", "name_count",
+        "reserved")] + [
+        ("center", ctypes.c_double * 3), ("fill", ctypes.c_double),
+        ("names", _Bytes), ("names_capacity", ctypes.c_size_t), ("names_len", ctypes.c_size_t)]
+
+
+ArrayPolarState = collections.namedtuple(
+    "ArrayPolarState", "step_index step_count flags count center fill names")
 
 
 class _RevolveState(ctypes.Structure):
@@ -326,6 +341,7 @@ def _lib():
                                  ("nc_session_pipe_state", _PipeState),
                                  ("nc_session_revolve_state", _RevolveState),
                                  ("nc_session_array_state", _ArrayState),
+                                 ("nc_session_array_polar_state", _ArrayPolarState),
                                  ("nc_session_claim", _Claim)):
                 fn = getattr(lib, name)
                 fn.argtypes, fn.restype = [_Session, ctypes.POINTER(record)], ctypes.c_int32
@@ -619,6 +635,24 @@ class Session:
             record.role, record.step_index, record.step_count, record.flags,
             tuple(record.counts), tuple(record.spacings), tuple(record.corner),
             tuple(text.split("\0")) if record.name_count else ())
+
+    def array_polar_state(self):
+        """Read-only ArrayPolar session state for the prompt mirror and preview (#705)."""
+        size = 256
+        for _attempt in range(2):
+            names = (ctypes.c_uint8 * size)()
+            record = _ArrayPolarState(version=ABI, size=ctypes.sizeof(_ArrayPolarState),
+                                      names=ctypes.cast(names, _Bytes), names_capacity=size)
+            status = _lib().nc_session_array_polar_state(self._handle, ctypes.byref(record))
+            if status != CAPACITY:
+                break
+            size = max(record.names_len, 1)
+        if status:
+            raise CommandError(f"nc_session_array_polar_state failed ({status})")
+        text = bytes(names[:record.names_len]).decode("utf-8")
+        return ArrayPolarState(
+            record.step_index, record.step_count, record.flags, record.count,
+            tuple(record.center), record.fill, tuple(text.split("\0")) if record.name_count else ())
 
     def revolve_state(self):
         """Read-only Revolve session state for the host's angle query and preview (#52)."""

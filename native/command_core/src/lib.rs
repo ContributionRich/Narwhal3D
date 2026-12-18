@@ -6,6 +6,7 @@
 //! `include/command_core.h` for the exact contract and `README.md` for its scope.
 pub mod arc;
 pub mod array;
+pub mod array_polar;
 pub mod catalog;
 pub mod catalog_abi;
 pub mod controller;
@@ -275,6 +276,27 @@ pub struct ArrayStateRecord {
     /// Entered X/Y/Z spacings (see the HAS flags) and the unit cell's first corner.
     pub spacings: [f64; 3],
     pub corner: [f64; 3],
+    pub names: *mut u8,
+    pub names_capacity: usize,
+    pub names_len: usize,
+}
+
+/// `NcArrayPolarState` in include/command_core.h (#705).
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct ArrayPolarStateRecord {
+    pub version: u32,
+    pub size: u32,
+    pub step_index: u32,
+    pub step_count: u32,
+    /// `NC_ARRAY_POLAR_*`.
+    pub flags: u32,
+    /// Zero until entered.
+    pub count: u32,
+    pub name_count: u32,
+    pub reserved: u32,
+    pub center: [f64; 3],
+    pub fill: f64,
     pub names: *mut u8,
     pub names_capacity: usize,
     pub names_len: usize,
@@ -975,6 +997,9 @@ pub unsafe extern "C" fn nc_session_claim(session: SessionHandle, claim: *mut Cl
             engine::Payload::CreatePlanarSurface(corners) => corners[0],
             engine::Payload::CreatePipe(request) => request.rows()[1],
             engine::Payload::CreateRevolve(request) => request.axis[0],
+            engine::Payload::CreateArrayPolar(request) => {
+                request.rows().get(3).copied().unwrap_or([0.0; 3])
+            }
             engine::Payload::CreateArray(request) => {
                 request.offsets.first().copied().unwrap_or([0.0; 3])
             }
@@ -1266,6 +1291,57 @@ pub unsafe extern "C" fn nc_session_array_state(
         record.name_count = snap.names.len() as u32;
         record.spacings = snap.spacings;
         record.corner = snap.corner;
+        record.names_len = bytes.len();
+        if bytes.len() > record.names_capacity {
+            return CAPACITY;
+        }
+        if !bytes.is_empty() {
+            // SAFETY: capacity checked above; the caller guarantees the buffer.
+            unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), record.names, bytes.len()) };
+        }
+        OK
+    })
+}
+
+/// Read-only `ArrayPolar` state (#705).
+///
+/// # Safety
+/// See `include/command_core.h`.
+#[no_mangle]
+pub unsafe extern "C" fn nc_session_array_polar_state(
+    session: SessionHandle,
+    out: *mut ArrayPolarStateRecord,
+) -> i32 {
+    let Some(record) = out.as_mut() else {
+        return MALFORMED;
+    };
+    if let Err(status) = header_ok(
+        record.version,
+        record.size,
+        std::mem::size_of::<ArrayPolarStateRecord>(),
+    ) {
+        return status;
+    }
+    if record.names.is_null() && record.names_capacity != 0 {
+        return MALFORMED;
+    }
+    guarded(FAILED, |registry| {
+        let Some(entry) = registry.get(session) else {
+            return STALE;
+        };
+        let snap = match entry.session.array_polar_state() {
+            Ok(snap) => snap,
+            Err(error) => return code(error),
+        };
+        let bytes = snap.names.join("\0").into_bytes();
+        record.step_index = snap.step_index as u32;
+        record.step_count = snap.step_count as u32;
+        record.flags = snap.flags;
+        record.count = snap.count;
+        record.name_count = snap.names.len() as u32;
+        record.reserved = 0;
+        record.center = snap.center;
+        record.fill = snap.fill;
         record.names_len = bytes.len();
         if bytes.len() > record.names_capacity {
             return CAPACITY;

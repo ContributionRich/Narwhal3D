@@ -1551,6 +1551,38 @@
       "issue": null
     },
     {
+      "id": "array-polar-python-session",
+      "python_file": "narwhal3d/native_array_polar.py",
+      "symbols": [
+        "compute_polar_steps",
+        "step_angle_deg",
+        "_bindings",
+        "_raise_rc",
+        "ArrayPolarCmd._enter_default",
+        "ArrayPolarCmd._feed",
+        "ArrayPolarCmd.execute"
+      ],
+      "bytes": 6532,
+      "native_adapter": "narwhal3d/commands.py ArrayPolarCmd (host copy glue only)",
+      "native_replacement": "native/command_core/src/array_polar.rs (CommandId ArrayPolar=31, EffectKind CreateArrayPolar=33) over native/pure_core/src/array_polar_spec.rs compute_polar_steps",
+      "status": "retired",
+      "reachable": "none: ArrayPolar runs through its native session; the centre/count/fill/accept steps, refusals and copy transforms are Rust, and the ctypes binding module is deleted",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/array_polar.rs",
+          "spike/test_array_polar_partial_fill.py",
+          "spike/test_research13_commands.py"
+        ],
+        "mutants": [
+          "axis read from CPlane Y instead of the normal: 3 array_polar.rs traces RED",
+          "count < 2 accepted and non-whole count accepted: count_refusals_and_retries RED",
+          "host transposing the copy rotation: 3 test_array_polar_partial_fill RED",
+          "adapter dropping the centre from args: preview mirror test RED"
+        ]
+      },
+      "issue": 705
+    },
+    {
       "id": "osnap-uncalled-helpers",
       "python_file": "narwhal3d/osnap.py",
       "symbols": [

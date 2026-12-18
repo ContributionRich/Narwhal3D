@@ -65,6 +65,7 @@ extern "C" {
 #define NC_COMMAND_PLANE 27u /* #713: Rectangle's corner machine (no Center/Rounded) -> one exact planar surface */
 #define NC_COMMAND_PIPE 28u /* #231: rails, Cap/Thick/Diameter/ShapeBlending/Multiple, radius steps and stations */
 #define NC_COMMAND_ARRAY 30u /* #006: X/Y/Z counts, spacings or unit cell in the active CPlane */
+#define NC_COMMAND_ARRAY_POLAR 31u /* #705: centre, count, fill angle about the active CPlane normal */
 #define NC_COMMAND_REVOLVE 29u /* #52: profile, axis, start/revolution angles, FullCircle/DeleteInput/SplitAtTangents */
 
 #define NC_INPUT_ENTER 1u
@@ -240,6 +241,13 @@ extern "C" {
 #define NC_ARRAY_HAS_X 2u
 #define NC_ARRAY_HAS_Y 4u
 #define NC_ARRAY_HAS_Z 8u
+/* Polar arrays (#705): nc_session_effect_names = the objects; nc_session_effect_points = four
+ * rows per copy (original excluded): the three rows of its rotation, then its translation.
+ * APPLIED revision > effect_revision, text = the created copy count in canonical decimal. */
+#define NC_EFFECT_CREATE_ARRAY_POLAR 33u
+#define NC_ARRAY_POLAR_HAS_CENTER 1u
+#define NC_ARRAY_POLAR_HAS_COUNT 2u
+#define NC_ARRAY_POLAR_HAS_FILL 4u
 
 #define NC_POLYGON_FLAG_INSCRIBED 1u
 #define NC_POLYGON_FLAG_EDGE 2u
@@ -363,6 +371,17 @@ typedef struct {
     double spacings[3], corner[3];
     uint8_t *names; size_t names_capacity, names_len; /* the objects, NUL-separated UTF-8 */
 } NcArrayState;
+
+/* ArrayPolar (#705). step_index: 0 objects, 1 centre, 2 count, 3 fill angle, 4 accept. */
+typedef struct {
+    uint32_t version, size;
+    uint32_t step_index, step_count;
+    uint32_t flags;          /* NC_ARRAY_POLAR_* */
+    uint32_t count;          /* zero until entered */
+    uint32_t name_count, reserved;
+    double center[3], fill;  /* fill in degrees */
+    uint8_t *names; size_t names_capacity, names_len; /* the objects, NUL-separated UTF-8 */
+} NcArrayPolarState;
 
 /* Revolve (#52). step_index: 0 curve, 1 axis start, 2 axis end, 3 start angle, 4 revolution. */
 typedef struct {
@@ -589,6 +608,7 @@ int32_t nc_session_loft_state(NcSession session, NcLoftState *out);
 int32_t nc_session_pipe_state(NcSession session, NcPipeState *out);
 int32_t nc_session_revolve_state(NcSession session, NcRevolveState *out);
 int32_t nc_session_array_state(NcSession session, NcArrayState *out);
+int32_t nc_session_array_polar_state(NcSession session, NcArrayPolarState *out);
 /* Valid in every state; the handle is stale afterwards and is never reissued.
  * Handles are lifetime checks, not capabilities: in-process callers can guess them. */
 int32_t nc_session_destroy(NcSession session);

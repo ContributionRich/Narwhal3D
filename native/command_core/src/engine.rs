@@ -18,6 +18,7 @@
 //! forms), MEASURED Research13 #160/#161/#181. OURS: typed effect/acknowledgement records,
 //! request ordering, revision binding and the explicit `Unsupported` refusals.
 use crate::array;
+use crate::array_polar;
 use crate::ellipse;
 use crate::extrude;
 use crate::pipe;
@@ -70,6 +71,8 @@ pub enum CommandId {
     Revolve = 29,
     /// #006: the rectangular X x Y x Z array in the active CPlane.
     Array = 30,
+    /// #705: copies about the active CPlane normal.
+    ArrayPolar = 31,
 }
 
 impl CommandId {
@@ -105,6 +108,7 @@ impl CommandId {
             28 => Some(Self::Pipe),
             29 => Some(Self::Revolve),
             30 => Some(Self::Array),
+            31 => Some(Self::ArrayPolar),
             _ => None,
         }
     }
@@ -620,6 +624,8 @@ impl CommandId {
             Self::Revolve => revolve::descriptor(),
             // MEASURED: commands.py ArrayLinearCmd (#006); `array::ArrayState` owns the steps.
             Self::Array => array::descriptor(),
+            // MEASURED: commands.py ArrayPolarCmd (#705); `array_polar::ArrayPolarState` owns the steps.
+            Self::ArrayPolar => array_polar::descriptor(),
             // MEASURED: commands.py RectangleCmd (#320). Dynamic steps/modes are owned by
             // `rectangle::RectangleState`; the descriptor supplies the canonical option list
             // and initial steps.
@@ -983,6 +989,10 @@ pub enum EffectKind {
     /// `nc_session_effect_points` gives the translation of every copy (original excluded).
     /// APPLIED text = the number of created copies in canonical decimal.
     CreateArray = 32,
+    /// Polar array copies (#705): `nc_session_effect_names` gives the objects;
+    /// `nc_session_effect_points` gives four rows per copy (the three rows of its rotation,
+    /// then its translation). APPLIED text = the number of created copies in canonical decimal.
+    CreateArrayPolar = 33,
     /// A non-catalog command's `execute`; Rust-level only, never on the C ABI.
     Execute = 1000,
 }
@@ -1154,6 +1164,8 @@ pub enum Payload {
     CreateRevolve(revolve::RevolveRequest),
     /// The objects and copy offsets of one rectangular array (#006).
     CreateArray(array::ArrayRequest),
+    /// The objects and copy transforms of one polar array (#705).
+    CreateArrayPolar(array_polar::ArrayPolarRequest),
     Execute(Vec<Arg>),
 }
 
@@ -1203,6 +1215,7 @@ impl Effect {
             Payload::CreatePipe(_) => EffectKind::CreatePipe,
             Payload::CreateRevolve(_) => EffectKind::CreateRevolve,
             Payload::CreateArray(_) => EffectKind::CreateArray,
+            Payload::CreateArrayPolar(_) => EffectKind::CreateArrayPolar,
             Payload::Execute(_) => EffectKind::Execute,
         }
     }
@@ -1431,6 +1444,8 @@ pub struct Session {
     revolve: revolve::RevolveState,
     /// `Array` counts, spacing steps and unit cell (#006).
     array: array::ArrayState,
+    /// `ArrayPolar` steps (#705).
+    array_polar: array_polar::ArrayPolarState,
 }
 
 fn cylinder_descriptor(diameter: bool) -> Arc<Descriptor> {
@@ -1567,6 +1582,7 @@ impl Session {
             pipe: pipe::PipeState::default(),
             revolve: revolve::RevolveState::default(),
             array: array::ArrayState::default(),
+            array_polar: array_polar::ArrayPolarState,
         };
         if command == Some(CommandId::Array) {
             session.array.sync(&mut session.protocol);
@@ -2007,6 +2023,21 @@ impl Session {
                             return (self, reply);
                         }
                     },
+                    Some(CommandId::ArrayPolar) => {
+                        match self.array_polar.payload(&self.protocol, self.cplane.z) {
+                            Ok(payload) => payload,
+                            Err(reason) => {
+                                self.state = State::Finished;
+                                let reply = self.reply(
+                                    request,
+                                    Transition::Cancelled,
+                                    Some(reason),
+                                    clear_selection,
+                                );
+                                return (self, reply);
+                            }
+                        }
+                    }
                     Some(CommandId::Revolve) => match self.revolve.payload(&self.protocol) {
                         Ok(payload) => payload,
                         Err(reason) => {
@@ -3114,6 +3145,17 @@ impl Session {
         Ok(self.array.snapshot(&self.protocol))
     }
 
+    /// Read-only `ArrayPolar` session state for the host's prompt mirror and preview (#705).
+    pub fn array_polar_state(&self) -> Result<array_polar::ArrayPolarSnapshot, Error> {
+        if self.state == State::Finished {
+            return Err(Error::Closed);
+        }
+        if self.command != Some(CommandId::ArrayPolar) {
+            return Err(Error::Unsupported);
+        }
+        Ok(self.array_polar.snapshot(&self.protocol))
+    }
+
     /// The counts an `Array` session entered (the next session's Enter defaults).
     pub fn remembered_array_counts(&self) -> Option<[u32; 3]> {
         if self.command == Some(CommandId::Array) {
@@ -4019,6 +4061,10 @@ impl Session {
             let step = next.pipe.feed(&mut next.protocol, input, ctx)?;
             return Ok(next.after(request, step));
         }
+        if self.command == Some(CommandId::ArrayPolar) {
+            let step = next.array_polar.feed(&mut next.protocol, input, ctx)?;
+            return Ok(next.after(request, step));
+        }
         if self.command == Some(CommandId::Array) {
             let step = next.array.feed(&mut next.protocol, input, ctx)?;
             return Ok(next.after(request, step));
@@ -4646,6 +4692,7 @@ impl Session {
             Payload::CreatePipe(request) => &request.names,
             Payload::CreateRevolve(request) => std::slice::from_ref(&request.name),
             Payload::CreateArray(request) => &request.names,
+            Payload::CreateArrayPolar(request) => &request.names,
             _ => &[],
         })
     }
@@ -4761,6 +4808,7 @@ impl Session {
             Payload::CreatePipe(ref request) => request.rows(),
             Payload::CreateRevolve(ref request) => request.rows(),
             Payload::CreateArray(ref request) => request.offsets.clone(),
+            Payload::CreateArrayPolar(ref request) => request.rows(),
             Payload::CreateRectangle(corners, radius) => {
                 let mut pts = corners.to_vec();
                 if let Some(r) = radius {
@@ -4946,6 +4994,20 @@ impl Session {
                     return Err(Error::Malformed);
                 }
                 let message = array::applied_message(request, text).ok_or(Error::Malformed)?;
+                next.revision = revision;
+                (Transition::Done, message)
+            }
+            (_, Outcome::Applied { revision, text })
+                if pending.kind() == EffectKind::CreateArrayPolar =>
+            {
+                let Payload::CreateArrayPolar(request) = &pending.payload else {
+                    return Err(Error::Malformed);
+                };
+                if revision <= pending.base_revision {
+                    return Err(Error::Malformed);
+                }
+                let message =
+                    array_polar::applied_message(request, text).ok_or(Error::Malformed)?;
                 next.revision = revision;
                 (Transition::Done, message)
             }

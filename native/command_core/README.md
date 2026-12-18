@@ -283,8 +283,9 @@ family adds its variant with exactly this value and removes its rows from
 | Pipe (#231, implemented) | 28 `PIPE` | 30 `CREATE_PIPE` |
 | Revolve (#52, implemented) | 29 `REVOLVE` | 31 `CREATE_REVOLVE` |
 | Array (#006, implemented) | 30 `ARRAY` | 32 `CREATE_ARRAY` |
+| ArrayPolar (#705, implemented) | 31 `ARRAY_POLAR` | 33 `CREATE_ARRAY_POLAR` |
 
-The next free values are command 31 and effect kind 33.
+The next free values are command 32 and effect kind 34.
 
 ## `Pipe` (#231)
 
@@ -307,6 +308,14 @@ sessions), the spacing steps they imply ("Unit cell or X spacing" when X and Y b
 the unit cell from two corners or a typed length, the Y/Z Enter defaults, "Press Enter to
 accept", the zero-spacing, 1 x 1 x 1 and Z-level refusals and the exact offset of every copy
 along the active CPlane axes. The host copies the objects to those offsets in one Undo record.
+
+## `ArrayPolar` (#705)
+
+`ArrayPolar` owns the centre (Enter = the CPlane origin), the item count (a non-whole count is
+asked again silently, below 2 is refused by message), the fill angle (Enter = 360), "Press Enter
+to accept", the zero-fill refusal and the exact rigid transform of every copy about the active
+CPlane normal (`narwhal_pure_core::array_polar_spec`). The host copies the objects in one Undo
+record.
 
 ## `Revolve` (#52)
 
