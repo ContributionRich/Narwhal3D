@@ -1097,6 +1097,20 @@ int32_t nc_planarsrf_plan(NcPlanarSrfPlan *request);
 ptrdiff_t nc_dir_plan(uint32_t phase, size_t flipped, const uint8_t *kinds, size_t count,
                       const uint8_t *text, size_t text_len, uint8_t *out, size_t capacity);
 
+/* Layer commands: native/command_core/src/layer_commands.rs decides ChangeToCurrentLayer,
+ * CopyToLayer, MatchLayer, SetLayerToObject, OneLayerOn, OneLayerOff, DupLayer and
+ * SelLayerNumber from a tab/newline request and writes the encoded plan. Returns the length
+ * written, or -NC_MALFORMED / -NC_CAPACITY (nothing written). */
+#define NC_LAYER_CHANGE_TO_CURRENT 1u
+#define NC_LAYER_COPY_TO_LAYER 2u
+#define NC_LAYER_MATCH_LAYER 3u
+#define NC_LAYER_SET_LAYER_TO_OBJECT 4u
+#define NC_LAYER_ONE_LAYER_ON 5u
+#define NC_LAYER_ONE_LAYER_OFF 6u
+#define NC_LAYER_DUP_LAYER 7u
+#define NC_LAYER_SEL_LAYER_NUMBER 8u
+ptrdiff_t nc_layer_plan(const uint8_t *input, size_t len, uint8_t *out, size_t capacity);
+
 #ifdef __cplusplus
 }
 #endif

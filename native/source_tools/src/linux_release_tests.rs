@@ -281,7 +281,7 @@ fn contract_sets_are_exact_and_shared() {
     assert_eq!(EXACT_SAVE_HELPER_NAME, "brep_writer-linux-x86_64");
     assert!(EXACT_SAVE_HELPER.ends_with(EXACT_SAVE_HELPER_NAME));
     assert_eq!(APPLICATION_CORE_HISTORY_ABI, 1);
-    assert_eq!(APPLICATION_CORE_EXPORTS.len(), 45);
+    assert_eq!(APPLICATION_CORE_EXPORTS.len(), 46);
     assert_eq!(
         &APPLICATION_CORE_EXPORTS[..4],
         [
@@ -297,6 +297,7 @@ fn contract_sets_are_exact_and_shared() {
     assert_eq!(APPLICATION_CORE_EXPORTS[42], "nc_mode_plan");
     assert_eq!(APPLICATION_CORE_EXPORTS[43], "nc_planarsrf_plan");
     assert_eq!(APPLICATION_CORE_EXPORTS[44], "nc_dir_plan");
+    assert_eq!(APPLICATION_CORE_EXPORTS[45], "nc_layer_plan");
     assert_eq!(PURE_CORE_PROBES.len(), 13);
     assert_eq!(REQUIRED_ARTIFACT_IDS.len(), 6);
     assert_eq!(sorted_patch_inputs().len(), PATCH_INPUTS.len());
@@ -654,7 +655,7 @@ fn verifier_executes_every_probe_against_the_adjacent_slots() {
         .collect();
     assert_eq!(application.len(), 6, "{abi:?}");
     assert!(
-        application.iter().all(|l| l.ends_with(" 45")),
+        application.iter().all(|l| l.ends_with(" 46")),
         "{application:?}"
     );
     for symbol in [
@@ -800,7 +801,7 @@ fn assembler_records_executed_abis_history_and_exports() {
         .find(|l| l.contains("narwhal_history_abi"))
         .unwrap();
     assert!(
-        history.ends_with(" 45"),
+        history.ends_with(" 46"),
         "history probe must demand every export: {history}"
     );
     for (file, symbol, abi) in [

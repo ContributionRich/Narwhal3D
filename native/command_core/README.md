@@ -425,6 +425,16 @@ them in its one Undo record, and prints the returned message. It takes no `NC_CO
 options are offered, what an option or typed text means, and every message. The host samples
 the exact geometry, draws the arrows and flips inside its one Undo record.
 
+## Layer commands: `nc_layer_plan`
+
+ChangeToCurrentLayer, CopyToLayer, MatchLayer, SetLayerToObject, OneLayerOn, OneLayerOff,
+DupLayer and SelLayerNumber are decided by one stateless export (`src/layer_commands.rs`).
+The host sends the layer table, the current layer, one row per named object (layer,
+hidden/locked, chosen/picked) and the typed answers; the reply lists the objects to move or
+copy, layer on/off changes, the layer to make current, a layer to create, rows to select and
+the report line. The host applies it inside its one Undo record (none when nothing changes);
+copies go through the exact copy path, so analytic masters and recipes are duplicated.
+
 ## `Rectangle` modes (#320, #556, #564)
 
 All six Rectangle options run natively (`src/rectangle.rs`): the default corners,
