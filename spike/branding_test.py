@@ -137,14 +137,20 @@ check(os.path.isfile(ICON), "substituted Icon target does not exist")
 
 # Installed app ID and public-only launcher identity.
 primary_text = open(PRIMARY_LAUNCHER).read() if os.path.isfile(PRIMARY_LAUNCHER) else ""
-check('DESKTOP_FILE="${APP_DIR}/narwhal3d.desktop"' in primary_text,
+# Desktop integration lives in the welcome entry (native/welcome/src/desktop.rs).
+desktop_text = open(os.path.join(ROOT, "native", "welcome", "src", "desktop.rs")).read()
+check('const DESKTOP_ID: &str = "narwhal3d.desktop";' in desktop_text
+      and "app_dir.join(DESKTOP_ID)" in desktop_text,
       f"primary launcher must install app id {APP_ID}")
-check('DESKTOP_FILE="${APP_DIR}/narwhal3d.desktop"' in primary_text,
+check(desktop_text.count('"narwhal3d.desktop"') == 1,
       "primary launcher installs only the Narwhal desktop entry")
-check("xdg-mime default narwhal3d.desktop" in primary_text,
+check('quiet(xdg, &["default".as_ref(), DESKTOP_ID.as_ref(), mime]);' in desktop_text
+      and desktop_text.count("set_default(&xdg, ") == 2,
       "the .3dm default must use narwhal3d.desktop")
-check('MIME_XML="${ROOT}/launch/narwhal3d-3dm.xml"' in primary_text,
+check('root.join("launch/narwhal3d-3dm.xml")' in desktop_text,
       "primary launcher must use narwhal3d-3dm.xml")
+check("--desktop" in primary_text,
+      "the primary launcher delegates desktop integration to the welcome entry")
 check("[narwhal3d]" in primary_text,
       "primary launcher must emit the Narwhal log identity")
 check('"${NARWHAL3D_APPIMAGE:-0}" != 1' in primary_text,

@@ -2,6 +2,7 @@
 mod child_process;
 #[cfg(target_os = "linux")]
 mod cxx_runtime;
+mod desktop;
 
 #[cfg(target_os = "linux")]
 mod linux_recovery;
@@ -2280,6 +2281,13 @@ fn show_update_notice(message: &str) -> eframe::Result {
 
 fn main() -> eframe::Result {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("--desktop") {
+        if let Err(error) = desktop::run(&args[1..]) {
+            eprintln!("narwhal-welcome: {error}");
+            std::process::exit(2);
+        }
+        std::process::exit(0);
+    }
     if args.first().map(String::as_str) == Some("--native-paths") {
         match native_paths::run(&args[1..]) {
             Ok(text) => {

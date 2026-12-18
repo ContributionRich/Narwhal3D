@@ -822,6 +822,7 @@
       "native/welcome/src/linux_recovery.rs",
       "native/welcome/src/main.rs",
       "native/welcome/src/child_process.rs",
+      "native/welcome/src/desktop.rs",
       "native/welcome/src/native_paths.rs",
       "native/welcome/src/native_stacking.rs",
       "native/welcome/src/shutdown_approval.rs",

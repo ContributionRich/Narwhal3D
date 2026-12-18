@@ -414,6 +414,7 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
             "native/welcome/Cargo.toml",
             "native/welcome/src/main.rs",
             "native/welcome/src/child_process.rs",
+            "native/welcome/src/desktop.rs",
             "native/welcome/src/native_paths.rs",
             "native/welcome/src/native_stacking.rs",
             "native/welcome/src/recent_previews.rs",

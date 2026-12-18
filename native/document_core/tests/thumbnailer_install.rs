@@ -45,6 +45,18 @@ impl Sandbox {
             )
             .unwrap();
         }
+        // The launcher's desktop integration runs in the welcome entry.
+        let welcome = std::env::var_os("NARWHAL_WELCOME_BIN")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| repository.join("artifacts/welcome/linux-x86_64/narwhal-welcome"));
+        assert!(
+            welcome.is_file(),
+            "the welcome entry is required (build native/welcome and stage it, or set NARWHAL_WELCOME_BIN): {}",
+            welcome.display()
+        );
+        let staged = root.join("app/artifacts/welcome/linux-x86_64/narwhal-welcome");
+        fs::create_dir_all(staged.parent().unwrap()).unwrap();
+        fs::copy(&welcome, &staged).unwrap();
         fs::create_dir_all(root.join("stubs")).unwrap();
         for (tool, body) in [
             // A desktop that already knows .3dm under its own type name.
