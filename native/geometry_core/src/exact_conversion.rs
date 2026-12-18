@@ -1,7 +1,6 @@
 //! SDK conversion boundary: exact elementary support construction at shifted U seams.
 //! Raw BinTools callers must isolate untrusted decoding; live SDK handles are serialized by the caller.
 use crate::*;
-use narwhal_detmath::DetMath;
 
 extern "C" {
     fn narwhal_occt_adapter_nurbs_convert_seam_safe(
@@ -1333,6 +1332,7 @@ pub unsafe extern "C" fn narwhal_geometry_core_edge_chain_records_v1(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use narwhal_detmath::DetMath;
     extern "C" {
         fn narwhal_occt_adapter_conversion_fixture(
             kind: u32,

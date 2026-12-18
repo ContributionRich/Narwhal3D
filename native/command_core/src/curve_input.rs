@@ -30,6 +30,10 @@ pub const CURVE_SEGMENT_END: u32 = 128;
 /// `NC_CURVE_SINGLE_SURFACE`: with `NC_CURVE_NOT_A_CURVE`, the object is one single surface
 /// (Split's Isocurve mode splits only those; polysurfaces and solids are refused by name).
 pub const CURVE_SINGLE_SURFACE: u32 = 256;
+/// `NC_CURVE_HOST_SPLITS_EXACT`: with `NC_CURVE_NOT_A_CURVE`, the host splits and trims this
+/// polysurface or solid exactly itself, so Split (Curve mode) and Trim plan it instead of
+/// refusing it. A host without an exact splitter never sets it and keeps the refusal.
+pub const CURVE_HOST_SPLITS_EXACT: u32 = 512;
 const KNOWN_FLAGS: u32 = CURVE_CLOSED
     | CURVE_NOT_A_CURVE
     | CURVE_NO_NURBS
@@ -38,7 +42,8 @@ const KNOWN_FLAGS: u32 = CURVE_CLOSED
     | CURVE_KIND_ARC
     | CURVE_SEGMENT_START
     | CURVE_SEGMENT_END
-    | CURVE_SINGLE_SURFACE;
+    | CURVE_SINGLE_SURFACE
+    | CURVE_HOST_SPLITS_EXACT;
 
 /// Highest accepted degree (openNURBS order 32).
 pub const MAX_DEGREE: u32 = 31;

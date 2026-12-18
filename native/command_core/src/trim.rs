@@ -19,7 +19,7 @@
 //! the host's exact surface kernel. The session then continues (`Transition::Continue`) for
 //! the next pick; a trimmed cutting object keeps cutting as its remaining pieces.
 
-use crate::curve_input::{CurveData, CURVE_SINGLE_SURFACE};
+use crate::curve_input::{CurveData, CURVE_HOST_SPLITS_EXACT, CURVE_SINGLE_SURFACE};
 use crate::engine::{Error, Input, Payload};
 use crate::protocol::{
     Arg, Context, Descriptor, OptionEvent, OptionKind, OptionSpec, Protocol, Step, StepKind, Value,
@@ -367,7 +367,7 @@ impl TrimState {
             .cloned()
             .collect();
         if !target.is_curve() {
-            if target.flags & CURVE_SINGLE_SURFACE == 0 {
+            if target.flags & (CURVE_SINGLE_SURFACE | CURVE_HOST_SPLITS_EXACT) == 0 {
                 return Err((format!("{NAME}: {}: {SURFACE_REFUSAL}", target.name), false));
             }
             let names = std::iter::once(target.name.clone())

@@ -630,7 +630,7 @@ impl App {
     }
 
     /// A surface or polysurface (as displayed) whose extents hold `p` (the smallest one),
-    /// for Trim's pick; an exact recipe solid is not found by a pick yet
+    /// for Trim's pick; an exact recipe solid by the box of its OCCT display
     /// (OURS: picking only selects; the cut itself is OCCT's).
     fn surface_under(&self, p: [f64; 3]) -> Option<String> {
         self.scene
@@ -640,6 +640,18 @@ impl App {
             .filter_map(|o| {
                 let (lo, hi) = match &o.geometry {
                     Geometry::Brep { .. } => crate::geom::bounds(&o.geometry)?,
+                    // An exact recipe solid: the box of its OCCT display.
+                    Geometry::Solid(_) => {
+                        let d = self.scene.exact.get(&o.id)?;
+                        let mut pts = d.faces.iter().flat_map(|f| f.vertices.iter());
+                        let first = *pts.next()?;
+                        pts.fold((first, first), |(lo, hi), q| {
+                            (
+                                [0, 1, 2].map(|i| lo[i].min(q[i])),
+                                [0, 1, 2].map(|i| hi[i].max(q[i])),
+                            )
+                        })
+                    }
                     _ => return None,
                 };
                 let pad = 1e-6 * (0..3).map(|k| hi[k] - lo[k]).fold(1.0, f64::max);
@@ -1258,5 +1270,23 @@ mod tests {
         assert_eq!(names(&a), n);
         typed(&mut a, &format!("Trim\n{}\n\n9,5,0\n\n", n[1]));
         assert_eq!(faces(&a), vec![2], "{:?}", a.hud.cmd.transcript());
+    }
+
+    #[test]
+    fn trim_finds_a_recipe_solid_under_the_pick() {
+        let mut a = app();
+        typed(&mut a, "Cylinder\n1,2,0\n2\n5\n");
+        assert!(matches!(
+            a.scene.doc.objects[0].geometry,
+            Geometry::Solid(_)
+        ));
+        typed(&mut a, "Line\n-2,2,5\n4,2,5\n");
+        let n = names(&a);
+        typed(&mut a, &format!("Trim\n{}\n\n1,3,5\n\n", n[1]));
+        let t = a.hud.cmd.transcript().join("\n");
+        // The host received the solid: a curve on one face cannot separate it, so the
+        // exact splitter refuses it by name (not "nothing trimmable under the pick").
+        assert!(t.contains("do not separate it exactly"), "{t}");
+        assert_eq!(names(&a), n);
     }
 }

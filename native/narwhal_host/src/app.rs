@@ -2160,11 +2160,25 @@ impl App {
                     &c.cvs,
                 )
             }
-            // Surfaces, polysurfaces and solids: the host splits and trims all of them
-            // exactly through OCCT (effects_curves), so command_core may plan them.
-            Some(Geometry::Brep { .. } | Geometry::Solid(_)) => CurveData::new(
+            // The host splits and trims surfaces, polysurfaces and solids exactly through
+            // OCCT (effects_curves); only a one-face Brep is a single surface (Isocurve).
+            Some(Geometry::Brep { faces, .. }) => CurveData::new(
                 name,
-                ci::CURVE_NOT_A_CURVE | ci::CURVE_SINGLE_SURFACE,
+                ci::CURVE_NOT_A_CURVE
+                    | ci::CURVE_HOST_SPLITS_EXACT
+                    | if faces.len() == 1 {
+                        ci::CURVE_SINGLE_SURFACE
+                    } else {
+                        0
+                    },
+                0,
+                0,
+                &[],
+                &[],
+            ),
+            Some(Geometry::Solid(_)) => CurveData::new(
+                name,
+                ci::CURVE_NOT_A_CURVE | ci::CURVE_HOST_SPLITS_EXACT,
                 0,
                 0,
                 &[],

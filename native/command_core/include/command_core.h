@@ -103,6 +103,7 @@ extern "C" {
 #define NC_CURVE_SEGMENT_START 64u /* the first segment of the polycurve fed next, same name */
 #define NC_CURVE_SEGMENT_END 128u  /* the last segment of the polycurve fed next, same name */
 #define NC_CURVE_SINGLE_SURFACE 256u /* with NC_CURVE_NOT_A_CURVE: one single surface (Split) */
+#define NC_CURVE_HOST_SPLITS_EXACT 512u /* with NC_CURVE_NOT_A_CURVE: the host splits/trims this polysurface or solid exactly */
 #define NC_CURVE_MAX_DEGREE 31u
 #define NC_CURVE_MAX_CVS 65536u
 
