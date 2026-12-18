@@ -155,6 +155,12 @@ Pure reads take handle and exact operation revision:
 - `narwhal_popup_guards`: sorted NUL-terminated key names and bytes written; a buffer
   of 33,280 bytes always suffices under the native bounds.
 - `narwhal_popup_destroy(handle)`: explicit release; repeated destruction is stale.
+- `narwhal_popup_present`: the open rows' labels, shortcuts (host-measured widths) and
+  flags, once per open; a reopen forgets them, a different row count is stale.
+- `narwhal_popup_draw_list`: the whole open popup over a window as one Draw-list ABI 4
+  list (empty when closed). This is the paint API a native host calls directly; the
+  Blender adapter only publishes the bytes to painter window layer 3.
+- `narwhal_popup_paint_items`: region-local paint items, for hosts without a painter.
 
 Statuses: **0** success; **1** argument/descriptor; **2** stale handle/revision;
 **3** resource/range bound; **4** busy/poisoned registry; **5** metric failure.

@@ -5161,7 +5161,6 @@
       "python_file": "narwhal3d/shell_popup.py",
       "symbols": [
         "_intersection",
-        "region_rect",
         "draw"
       ],
       "inline": true,
@@ -5169,7 +5168,7 @@
       "native_adapter": "narwhal3d/native_popup_paint.py",
       "native_replacement": "native/ui_core/src/ui_popup_paint_workspace_snapshot.rs narwhal_ui_popup_paint_snapshot, narwhal_ui_popup_rect_intersect, narwhal_ui_popup_region_rect",
       "status": "retired",
-      "reachable": "none: _intersection, region_rect, and draw delegate all clipping, coordinate translation, and decoration placement to ui_core Popup Paint ABI 1 via narwhal3d/native_popup_paint.py with no Python fallback; Python retains only Blender RNA reads, BLF string width measurement, and GPU/BLF draw dispatch",
+      "reachable": "none: _intersection and draw delegate all clipping, coordinate translation, and decoration placement to ui_core Popup Paint ABI 1 via narwhal3d/native_popup_paint.py with no Python fallback; Python retains only Blender RNA reads, BLF string width measurement, and GPU/BLF draw dispatch",
       "evidence": {
         "tests": [
           "native/ui_core/tests/ui_popup_paint_workspace_snapshot.rs",
@@ -7285,6 +7284,36 @@
       },
       "issue": 0,
       "note": "Gate 33 A4 #3, split from print-dialog-layout-hit (whose host names stay as adapters). bytes MEASURED as the two deleted definitions at fca292da."
+    },
+    {
+      "id": "shell-popup-paint-marshalling",
+      "python_file": "narwhal3d/native_popup_paint.py",
+      "symbols": [
+        "popup_paint_snapshot",
+        "_encode_theme_colors",
+        "_PaintRequest",
+        "_PaintPanel"
+      ],
+      "bytes": 2844,
+      "native_adapter": "narwhal3d/native_popup_paint.py",
+      "native_replacement": "native/ui_core/src/popup_ffi.rs narwhal_popup_present, narwhal_popup_draw_list, narwhal_popup_paint_items; native/ui_core/src/ui_popup_paint_workspace_snapshot.rs popup_window_draw_list, round_rect_tris, PopupPaintSnapshot::encode_draw_list",
+      "status": "retired",
+      "reachable": "none: the popup's labels are handed to Rust once per open; with the native painter Rust encodes the whole open popup as one Draw-list ABI 4 list that shell_popup only publishes (window layer 3), and hosts without it read items straight from the popup handle. Python no longer marshals panels, rows or theme sentinels per frame, and region_rect had no caller",
+      "evidence": {
+        "tests": [
+          "native/ui_core/src/popup_tests.rs",
+          "spike/test_shell_popup.py"
+        ],
+        "mutants": [
+          "popup_ffi.rs open keeps the previous labels: popup_window_draw_list_is_painted_from_rust_state RED",
+          "popup_ffi.rs presented row count unchecked: popup_window_draw_list_is_painted_from_rust_state RED",
+          "encode_draw_list panel border fan dropped / text_raw for text / final blend dropped: popup_window_draw_list_is_painted_from_rust_state RED",
+          "encode_draw_list clip per text run / inner radius not inset / empty runs recorded: popup_encoding_matches_the_recorded_host_sequence RED",
+          "shell_popup publish removed / painter layer 3 -> 2: spike/test_shell_popup.py --mutations RED"
+        ]
+      },
+      "issue": 829,
+      "note": "Parity before deletion: 2000 random popups (nested trees, separators, disabled/danger/checked rows, scales 0.75-2, window sizes 300-3840, hover/keys/wheel/click/resize steps) recorded through the old Python draw loop and the native recorder, compared byte for byte with the Rust list: identical in every frame. bytes MEASURED as native_popup_paint.py 10430 -> 7753 plus the 167-byte region_rect."
     },
     {
       "id": "shell-popup-layout-constants",

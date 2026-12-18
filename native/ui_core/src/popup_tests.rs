@@ -264,3 +264,269 @@ fn popup_layout_revision_advances_on_every_relayout() {
     p.layout();
     assert!(p.layout_revision > resized);
 }
+
+fn ops(list: &[u8]) -> Vec<u32> {
+    let records = crate::draw_list::validate(list)
+        .expect("valid draw list")
+        .records;
+    let mut out = Vec::new();
+    for i in 0..records {
+        let at = crate::draw_list::HEADER_BYTES + i * crate::draw_list::RECORD_BYTES;
+        out.push(u32::from_le_bytes([
+            list[at],
+            list[at + 1],
+            list[at + 2],
+            list[at + 3],
+        ]));
+    }
+    out
+}
+
+unsafe fn present(h: u64, revision: u64, labels: &[&str]) -> u32 {
+    use crate::ui_popup_paint_workspace_snapshot as paint;
+    let mut strings = Vec::new();
+    let rows: Vec<paint::NarwhalPopupPaintRow> = labels
+        .iter()
+        .map(|l| {
+            let off = strings.len() as u32;
+            strings.extend_from_slice(l.as_bytes());
+            paint::NarwhalPopupPaintRow {
+                label_off: off,
+                label_len: l.len() as u32,
+                flags: paint::ROW_FLAG_ENABLED | paint::ROW_FLAG_HAS_ACTION,
+                ..Default::default()
+            }
+        })
+        .collect();
+    narwhal_popup_present(
+        h,
+        revision,
+        b"Menu".as_ptr(),
+        4,
+        rows.as_ptr(),
+        rows.len(),
+        strings.as_ptr(),
+        strings.len(),
+    )
+}
+
+unsafe fn window_list(h: u64, revision: u64) -> Result<Vec<u8>, u32> {
+    let theme = PopupThemeAbi {
+        chip_radius: 4.0,
+        menu_bg: [0.1, 0.1, 0.1, 1.0],
+        border_strong: [0.5, 0.5, 0.5, 1.0],
+        text: [1.0; 4],
+        ..Default::default()
+    };
+    let size = std::mem::size_of::<PopupThemeAbi>();
+    let mut needed = 0usize;
+    let rc = narwhal_popup_draw_list(
+        h,
+        revision,
+        &theme,
+        size,
+        1000,
+        800,
+        1,
+        0,
+        std::ptr::null_mut(),
+        0,
+        &mut needed,
+    );
+    if rc == 0 && needed == 0 {
+        return Ok(Vec::new());
+    }
+    if rc != 3 {
+        return Err(rc);
+    }
+    let mut out = vec![0u8; needed];
+    let mut small = 0usize;
+    // A short buffer is refused untouched.
+    let mut short = vec![7u8; needed - 1];
+    assert_eq!(
+        narwhal_popup_draw_list(
+            h,
+            revision,
+            &theme,
+            size,
+            1000,
+            800,
+            1,
+            0,
+            short.as_mut_ptr(),
+            short.len(),
+            &mut small,
+        ),
+        3
+    );
+    assert!(short.iter().all(|&b| b == 7));
+    match narwhal_popup_draw_list(
+        h,
+        revision,
+        &theme,
+        size,
+        1000,
+        800,
+        1,
+        0,
+        out.as_mut_ptr(),
+        out.len(),
+        &mut needed,
+    ) {
+        0 => Ok(out),
+        rc => Err(rc),
+    }
+}
+
+#[test]
+fn popup_window_draw_list_is_painted_from_rust_state() {
+    use crate::draw_list::{OP_BLEND, OP_RECT, OP_TEXT, OP_TEXT_CLIP, OP_TRIS};
+    unsafe {
+        let mut out = Reply::default();
+        let create = Request {
+            x: 1000.0,
+            y: 800.0,
+            scale: 1.0,
+            ..Default::default()
+        };
+        assert_eq!(apply(0, create, &[], "", &mut out), 0);
+        let h = out.handle;
+        let open = Request {
+            op: 1,
+            x: 120.0,
+            y: 650.0,
+            root_count: 2,
+            title: 1,
+            ..Default::default()
+        };
+        assert_eq!(apply(h, open, &[Row::default(); 2], "", &mut out), 0);
+        // Unpresented: refused as stale, never painted with no labels.
+        assert_eq!(window_list(h, out.revision), Err(2));
+        // Wrong row count: refused.
+        assert_eq!(present(h, out.revision, &["A"]), 2);
+        assert_eq!(present(h, out.revision, &["Alpha", "Beta"]), 0);
+        let list = window_list(h, out.revision).unwrap();
+        assert!(list.windows(5).any(|w| w == b"Alpha"));
+        let ops = ops(&list);
+        // Alpha blend; panel = border fan then the inset fill fan; then the title and
+        // two labels, each behind its own clip; blend restored.
+        assert_eq!(ops[..3], [OP_BLEND, OP_TRIS, OP_TRIS]);
+        assert_eq!(*ops.last().unwrap(), OP_BLEND);
+        assert_eq!(ops.iter().filter(|&&o| o == OP_TEXT).count(), 3);
+        assert_eq!(ops.iter().filter(|&&o| o == OP_TEXT_CLIP).count(), 3);
+        assert!(!ops.contains(&OP_RECT));
+        // Hover selects row 0: the selection is a rect under its label.
+        let p = crate::popup_ffi::tests_panel_row(h, out.revision);
+        let mv = Request {
+            op: 2,
+            value: 0,
+            x: p.0,
+            y: p.1,
+            ..Default::default()
+        };
+        assert_eq!(apply(h, mv, &[], "MOUSEMOVE", &mut out), 0);
+        let hovered = ops_of(window_list(h, out.revision).unwrap());
+        assert_eq!(hovered.iter().filter(|&&o| o == OP_RECT).count(), 1);
+        // A reopen forgets the old labels even with the same row count.
+        assert_eq!(apply(h, open, &[Row::default(); 2], "", &mut out), 0);
+        assert_eq!(window_list(h, out.revision), Err(2));
+        assert_eq!(present(h, out.revision, &["Gamma", "Delta"]), 0);
+        let list = window_list(h, out.revision).unwrap();
+        assert!(!list.windows(5).any(|w| w == b"Alpha"));
+        // Closed: nothing to paint.
+        let close = Request {
+            op: 4,
+            ..Default::default()
+        };
+        assert_eq!(apply(h, close, &[], "", &mut out), 0);
+        assert_eq!(window_list(h, out.revision), Ok(Vec::new()));
+        assert_eq!(narwhal_popup_destroy(h), 0);
+        assert_eq!(window_list(h, out.revision), Err(2));
+    }
+}
+
+fn ops_of(list: Vec<u8>) -> Vec<u32> {
+    ops(&list)
+}
+
+#[test]
+fn popup_round_rect_matches_the_host_fan() {
+    use crate::ui_popup_paint_workspace_snapshot::round_rect_tris;
+    // Square corners: two triangles.
+    assert_eq!(round_rect_tris([0.0, 0.0, 10.0, 4.0], 0.0).len(), 12);
+    // 4 corners x 7 outline points, one fan triangle each.
+    let t = round_rect_tris([0.0, 0.0, 10.0, 4.0], 3.0);
+    assert_eq!(t.len(), 28 * 6);
+    // The radius is clamped to half the short side: every vertex stays inside.
+    assert!(t
+        .chunks(2)
+        .all(|p| (0.0..=10.0).contains(&p[0]) && (0.0..=4.0).contains(&p[1])));
+    // First fan triangle: centre, then the top-right corner's first outline point.
+    assert_eq!(t[..4], [5.0, 2.0, 10.0, 2.0]);
+}
+
+#[test]
+fn popup_encoding_matches_the_recorded_host_sequence() {
+    use crate::draw_list::DrawList;
+    use crate::ui_popup_paint_workspace_snapshot::*;
+    let item = |kind, rect, text: &str| PaintItem {
+        kind,
+        panel_index: 0,
+        row_index: None,
+        rect,
+        origin: [10.0, 12.5],
+        font_size: if kind == PaintItemKind::PanelBg {
+            2.0
+        } else {
+            12.0
+        },
+        radius: if kind == PaintItemKind::PanelBg {
+            5.0
+        } else {
+            0.0
+        },
+        color: [0.1, 0.2, 0.3, 1.0],
+        border_color: [0.9, 0.8, 0.7, 1.0],
+        text: text.to_owned(),
+    };
+    let a = [0.0, 0.0, 100.0, 50.0];
+    let b = [0.0, 20.0, 100.0, 40.0];
+    let snap = PopupPaintSnapshot {
+        layout_revision: 1,
+        window_id: 0,
+        region_bounds: [0.0, 0.0, 200.0, 100.0],
+        origin: [0.0, 0.0],
+        scale: 1.0,
+        items: vec![
+            item(PaintItemKind::PanelBg, a, ""),
+            item(PaintItemKind::ShortcutText, b, "Ctrl+N"),
+            item(PaintItemKind::ChildGlyph, b, "›"),
+            item(PaintItemKind::LabelText, [5.0, 5.0, 6.0, 6.0], ""),
+            item(PaintItemKind::LabelText, a, "New"),
+            item(PaintItemKind::SelectedRow, b, ""),
+        ],
+    };
+    let mut want = DrawList::new(200, 100, 1).unwrap();
+    want.blend(true).unwrap();
+    want.tris(&round_rect_tris(a, 5.0), [0.9, 0.8, 0.7, 1.0])
+        .unwrap();
+    want.tris(
+        &round_rect_tris([2.0, 2.0, 98.0, 48.0], 3.0),
+        [0.1, 0.2, 0.3, 1.0],
+    )
+    .unwrap();
+    want.text_clip(0, true, b).unwrap(); // once for both runs sharing a rectangle
+    want.text(10.0, 12.5, 12.0, 0, [0.1, 0.2, 0.3, 1.0], b"Ctrl+N")
+        .unwrap();
+    want.text(10.0, 12.5, 12.0, 0, [0.1, 0.2, 0.3, 1.0], "›".as_bytes())
+        .unwrap();
+    want.text_clip(0, true, a).unwrap(); // an empty run records nothing
+    want.text(10.0, 12.5, 12.0, 0, [0.1, 0.2, 0.3, 1.0], b"New")
+        .unwrap();
+    want.rect(b, [0.1, 0.2, 0.3, 1.0]).unwrap();
+    want.blend(true).unwrap();
+    assert_eq!(
+        snap.encode_draw_list(200, 100, 1, 0).unwrap(),
+        want.finish().unwrap()
+    );
+}
