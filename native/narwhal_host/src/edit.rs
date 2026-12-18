@@ -75,6 +75,34 @@ impl History {
         names
     }
 
+    /// Removes the named objects and appends new ones as ONE Undo record (a Boolean
+    /// that deletes its inputs); returns the new names.
+    pub fn replace(
+        &mut self,
+        doc: &mut Document,
+        remove: &[String],
+        geometry: Vec<Geometry>,
+        color: [u8; 4],
+    ) -> Vec<String> {
+        let removed: Vec<Object> = doc
+            .objects
+            .iter()
+            .filter(|o| remove.contains(&o.id_string()))
+            .cloned()
+            .collect();
+        let added: Vec<Object> = geometry
+            .into_iter()
+            .map(|geometry| Object {
+                id: self.id(),
+                color,
+                geometry,
+            })
+            .collect();
+        let names = added.iter().map(Object::id_string).collect();
+        self.commit(doc, Record { removed, added });
+        names
+    }
+
     pub fn add(&mut self, doc: &mut Document, geometry: Geometry) -> String {
         self.add_all(doc, vec![geometry], DEFAULT_COLOR).remove(0)
     }
@@ -105,34 +133,36 @@ impl History {
         &mut self,
         doc: &mut Document,
         names: &[String],
-        edit: impl Fn(&mut Geometry),
-    ) -> usize {
+        edit: impl Fn(&mut Geometry) -> Result<(), String>,
+    ) -> Result<usize, String> {
         let removed: Vec<Object> = doc
             .objects
             .iter()
             .filter(|o| names.contains(&o.id_string()))
             .cloned()
             .collect();
+        // All or nothing: one refusal leaves the document untouched.
         let added = removed
             .iter()
             .map(|o| {
                 let mut o = o.clone();
-                edit(&mut o.geometry);
-                o
+                edit(&mut o.geometry)?;
+                Ok(o)
             })
-            .collect::<Vec<_>>();
+            .collect::<Result<Vec<_>, String>>()?;
         let n = added.len();
         if n > 0 {
             self.commit(doc, Record { removed, added });
         }
-        n
+        Ok(n)
     }
 
     /// The named objects' geometry, in document order.
+    /// The named objects' geometry and colour, in `names` order (missing names skipped).
     pub fn geometry_of(doc: &Document, names: &[String]) -> Vec<(Geometry, [u8; 4])> {
-        doc.objects
+        names
             .iter()
-            .filter(|o| names.contains(&o.id_string()))
+            .filter_map(|n| doc.objects.iter().find(|o| &o.id_string() == n))
             .map(|o| (o.geometry.clone(), o.color))
             .collect()
     }
@@ -182,7 +212,7 @@ mod tests {
             h.modify(&mut doc, std::slice::from_ref(&p), |g| {
                 crate::geom::translate(g, [1.0, 0.0, 0.0])
             }),
-            1
+            Ok(1)
         );
         let moved = |d: &Document| {
             d.objects

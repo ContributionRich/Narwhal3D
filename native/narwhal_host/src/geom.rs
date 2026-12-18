@@ -208,9 +208,10 @@ fn move_cvs(cvs: &mut [f64], v: P3) {
     }
 }
 
-/// Exact translation of any geometry by `v`.
-pub fn translate(g: &mut Geometry, v: P3) {
+/// Exact translation of any geometry by `v` (an OCCT master refuses by name).
+pub fn translate(g: &mut Geometry, v: P3) -> Result<(), String> {
     match g {
+        Geometry::Solid(s) => *s = crate::exact::translate(s, v)?,
         Geometry::Point(p) => *p = add(*p, v),
         Geometry::Curve(c) => move_cvs(&mut c.cvs, v),
         Geometry::Brep { faces, edges } => {
@@ -230,6 +231,7 @@ pub fn translate(g: &mut Geometry, v: P3) {
             }
         }
     }
+    Ok(())
 }
 
 /// Control-point bounding box (contains the exact geometry: NURBS lie in the hull).
@@ -245,6 +247,8 @@ pub fn bounds(g: &Geometry) -> Option<(P3, P3)> {
         Geometry::Curve(c) => from(&c.cvs),
         Geometry::Brep { faces, .. } => faces.iter().for_each(|f| from(&f.surface.cvs)),
         Geometry::Mesh { vertices, .. } => pts.extend(vertices.iter().copied()),
+        // Exact solids have no control net here; see `exact::Cache` display bounds.
+        Geometry::Solid(_) => return None,
     }
     let first = *pts.first()?;
     Some(pts.iter().fold((first, first), |(lo, hi), p| {
@@ -334,10 +338,10 @@ mod tests {
         assert_eq!((faces.len(), edges.len()), (6, 12));
         assert!(faces.iter().all(|f| f.planar && f.outer_loop.len() == 4));
         assert_eq!(bounds(&g), Some(([0.0; 3], [3.0, 2.0, 4.0])));
-        translate(&mut g, [1.0, -1.0, 0.5]);
+        translate(&mut g, [1.0, -1.0, 0.5]).unwrap();
         assert_eq!(bounds(&g), Some(([1.0, -1.0, 0.5], [4.0, 1.0, 4.5])));
         let mut c = Geometry::Curve(circle([0.0; 3], 1.0, [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]));
-        translate(&mut c, [5.0, 0.0, 0.0]);
+        translate(&mut c, [5.0, 0.0, 0.0]).unwrap();
         let Geometry::Curve(c) = c else { panic!() };
         for p in eval(&c, 0) {
             assert!(((p[0] - 5.0).hypot(p[1]) - 1.0).abs() < 1e-12);

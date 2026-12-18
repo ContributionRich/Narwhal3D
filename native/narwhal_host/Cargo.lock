@@ -1042,6 +1042,7 @@ dependencies = [
  "arboard",
  "bytemuck",
  "narwhal-document-core",
+ "narwhal-host-scene",
  "narwhal-pure-core",
  "narwhal-selection-core",
  "narwhal-ui-paint-wgpu",
@@ -1052,6 +1053,10 @@ dependencies = [
  "wgpu",
  "winit",
 ]
+
+[[package]]
+name = "narwhal-host-scene"
+version = "0.1.0"
 
 [[package]]
 name = "narwhal-pure-core"

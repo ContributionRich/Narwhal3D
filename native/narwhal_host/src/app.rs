@@ -261,8 +261,56 @@ impl App {
                 Ok((n.to_string(), n > 0))
             }
             Effect::Move(names, v) => {
-                let n = h.modify(doc, &names, |g| geom::translate(g, v));
+                let n = h.modify(doc, &names, |g| geom::translate(g, v))?;
                 Ok((n.to_string(), n > 0))
+            }
+            Effect::Boolean {
+                op,
+                names,
+                targets,
+                delete,
+            } => {
+                let operands = History::geometry_of(doc, &names);
+                let mut sources = Vec::new();
+                for (g, _) in &operands {
+                    match g {
+                        Geometry::Solid(s) => sources.push(s),
+                        _ => {
+                            return Err("only exact OCCT solids can be combined in the native \
+                                        host yet (openNURBS breps are not converted)"
+                                .into())
+                        }
+                    }
+                }
+                if sources.len() != names.len() {
+                    return Err("an operand is no longer in the document".into());
+                }
+                // DIFFERENCE: each target minus every cutter, one result per target.
+                let groups: Vec<Vec<&crate::exact::Source>> = if op == "DIFFERENCE" {
+                    sources[..targets]
+                        .iter()
+                        .map(|t| {
+                            std::iter::once(*t)
+                                .chain(sources[targets..].iter().copied())
+                                .collect()
+                        })
+                        .collect()
+                } else {
+                    vec![sources.clone()]
+                };
+                let mut results = Vec::new();
+                for g in groups {
+                    let s = crate::exact::boolean(op, &g)?;
+                    // Replay it now: an empty or failed result refuses, nothing changes.
+                    let d = crate::exact::tessellate("boolean", &s, 1.0)?;
+                    if d.faces.is_empty() {
+                        return Err("the Boolean result is empty".into());
+                    }
+                    results.push(Geometry::Solid(s));
+                }
+                let color = operands.first().map_or(crate::edit::DEFAULT_COLOR, |o| o.1);
+                let made = h.replace(doc, &delete, results, color);
+                Ok((made.join(", "), true))
             }
             Effect::Copy(names, vectors) => {
                 let originals = History::geometry_of(doc, &names);
@@ -270,7 +318,7 @@ impl App {
                 for v in &vectors {
                     for (g, _) in &originals {
                         let mut g = g.clone();
-                        geom::translate(&mut g, *v);
+                        geom::translate(&mut g, *v)?;
                         copies.push(g);
                     }
                 }
@@ -913,6 +961,74 @@ mod tests {
         // One Undo record each.
         a.key(Key::Z, CTRL, "z");
         assert_eq!(a.scene.doc.objects.len(), 1);
+    }
+
+    #[cfg(feature = "exact")]
+    fn solid(a: &mut App, json: &str) -> String {
+        let name = a.history.add(
+            &mut a.scene.doc,
+            Geometry::Solid(crate::exact::Source::Recipe(json.into())),
+        );
+        a.scene.rebuild();
+        name
+    }
+
+    #[cfg(feature = "exact")]
+    fn hits_down(a: &App, x: f64, y: f64) -> bool {
+        crate::pick::first_hit(&a.scene.shaded, [x, y, 50.0], [0.0, 0.0, -1.0]).is_some()
+    }
+
+    /// Exact OCCT solids display from their masters: trimmed faces keep the hole,
+    /// isocurves are drawn, Move and BooleanDifference stay exact recipes (one Undo).
+    #[cfg(feature = "exact")]
+    #[test]
+    fn exact_solids_display_with_holes_and_booleans_stay_exact() {
+        let mut a = app();
+        let bx = solid(&mut a, r#"{"kind":"box","dx":10,"dy":10,"dz":4}"#);
+        let cyl = solid(
+            &mut a,
+            r#"{"kind":"cylinder","radius":2,"height":4,"xform":[1,0,0,5,0,1,0,5,0,0,1,0,0,0,0,1]}"#,
+        );
+        assert!(a.scene.exact.errors(&a.scene.doc).is_empty());
+        assert!(
+            hits_down(&a, 5.1, 5.2),
+            "the cylinder fills the hole for now"
+        );
+        typed(&mut a, &format!("BooleanDifference\n{bx}\n\n{cyl}\n\n"));
+        assert!(last(&a).starts_with("Created "), "{}", last(&a));
+        // MEASURED defaults: DeleteInput=Yes removes the target, DeleteCutters=No keeps
+        // the cutter.
+        assert_eq!(a.scene.doc.objects.len(), 2);
+        assert_eq!(a.scene.doc.objects[0].id_string(), cyl);
+        typed(&mut a, &format!("Delete\n{cyl}\n\n"));
+        let o = &a.scene.doc.objects[0];
+        let Geometry::Solid(crate::exact::Source::Recipe(j)) = &o.geometry else {
+            panic!("{:?}", o.geometry)
+        };
+        assert!(j.contains("\"op\":\"DIFFERENCE\""), "{j}");
+        let d = a.scene.exact.get(&o.id).unwrap();
+        assert_eq!(d.faces.len(), 7);
+        assert_eq!(d.faces.iter().filter(|f| f.surface_type == 1).count(), 1);
+        assert!(!d.isos.is_empty(), "isocurves are drawn");
+        assert!(a.scene.wires.owner.len() >= d.edges.len() + d.isos.len());
+        assert!(
+            !hits_down(&a, 5.1, 5.2),
+            "a ray through the bore hits nothing"
+        );
+        assert!(hits_down(&a, 1.1, 1.2), "material is hit");
+        // Exact Move: the whole drilled box (and its bore) moves 20 in x.
+        let name = o.id_string();
+        typed(&mut a, &format!("Move\n{name}\n\n0,0,0\n20,0,0\n"));
+        assert!(!hits_down(&a, 1.1, 1.2));
+        assert!(hits_down(&a, 21.1, 1.2));
+        assert!(!hits_down(&a, 25.1, 5.2));
+        // One Undo each: Move, Delete, then the Boolean (the target comes back).
+        a.key(Key::Z, CTRL, "z");
+        assert!(hits_down(&a, 1.1, 1.2));
+        a.key(Key::Z, CTRL, "z");
+        a.key(Key::Z, CTRL, "z");
+        assert_eq!(a.scene.doc.objects.len(), 2);
+        assert!(hits_down(&a, 5.1, 5.2));
     }
 
     #[test]

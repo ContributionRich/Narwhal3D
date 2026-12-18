@@ -1,7 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! `narwhal-host [FILE.3dm] [--headless --out FRAME.png] [--size WxH] [--mode shaded|wireframe]
 //!               [--pick X,Y]... [--frames N] [--write-fixture PATH]
-//!               [--type TEXT] [--cursor X,Y] [--click X,Y]... [--exit-after-frames N]`
+//!               [--type TEXT] [--cursor X,Y] [--click X,Y]... [--exit-after-frames N]
+//!               [--recipe FILE.json]... [--master FILE.brep]...`
+//!
+//! `--recipe`/`--master` add exact OCCT solids (a geometry_core recipe tree, or a BinTools
+//! master) to the document; they display only in a build with the `exact` feature. The
+//! .3dm reader does not resolve the app's saved masters/recipes yet.
 //!
 //! Scripted input, applied in argument order before the headless frame (or the first
 //! window frame): `--type` types into the command line (`\n` Enter, `\t` Tab, `\e`
@@ -29,6 +34,7 @@ struct Args {
     fixture: Option<PathBuf>,
     events: Vec<Ev>,
     exit_after: Option<u32>,
+    solids: Vec<narwhal_host::exact::Source>,
 }
 
 enum Ev {
@@ -67,6 +73,7 @@ fn parse() -> Result<Args, String> {
         fixture: None,
         events: Vec::new(),
         exit_after: None,
+        solids: Vec::new(),
     };
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
@@ -114,6 +121,16 @@ fn parse() -> Result<Args, String> {
             "--exit-after-frames" => {
                 a.exit_after = Some(value()?.parse().map_err(|_| "bad --exit-after-frames")?)
             }
+            "--recipe" => {
+                let f = value()?;
+                let json = std::fs::read_to_string(&f).map_err(|e| format!("{f}: {e}"))?;
+                a.solids.push(narwhal_host::exact::Source::Recipe(json));
+            }
+            "--master" => {
+                let f = value()?;
+                let bytes = std::fs::read(&f).map_err(|e| format!("{f}: {e}"))?;
+                a.solids.push(narwhal_host::exact::Source::Master(bytes));
+            }
             "--frames" => a.frames = value()?.parse().map_err(|_| "bad --frames")?,
             "--write-fixture" => a.fixture = Some(value()?.into()),
             f if !f.starts_with("--") && a.file.is_none() => a.file = Some(f.into()),
@@ -125,14 +142,28 @@ fn parse() -> Result<Args, String> {
 
 fn load(args: &Args) -> Result<Scene, String> {
     let t = Instant::now();
-    let doc = match &args.file {
+    let mut doc = match &args.file {
         Some(f) => document::open(f)?,
         None => document::Document::default(),
     };
+    for (k, s) in args.solids.iter().enumerate() {
+        // Ids distinct from the edit history's (`nwhost` suffix) and the file's.
+        let mut id = [0u8; 16];
+        id[..8].copy_from_slice(&(k as u64).to_le_bytes());
+        id[8..].copy_from_slice(b"nwsolid\x80");
+        doc.objects.push(document::Object {
+            id,
+            color: narwhal_host::edit::DEFAULT_COLOR,
+            geometry: document::Geometry::Solid(s.clone()),
+        });
+    }
     let read_ms = t.elapsed().as_secs_f64() * 1e3;
     let t = Instant::now();
     let view_h = ui::viewport_height(args.size.1);
     let scene = Scene::new(doc, args.size.0 as f64, view_h as f64);
+    for (id, why) in scene.exact.errors(&scene.doc) {
+        eprintln!("solid {id} is not displayed: {why}");
+    }
     println!(
         "loaded objects={} triangles={} wires={} read_ms={read_ms:.1} display_ms={:.1}",
         scene.doc.objects.len(),

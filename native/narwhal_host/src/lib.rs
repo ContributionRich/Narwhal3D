@@ -10,6 +10,7 @@ pub mod cmdline;
 pub mod commands;
 pub mod document;
 pub mod edit;
+pub mod exact;
 pub mod geom;
 pub mod pick;
 pub mod render;
@@ -30,6 +31,8 @@ pub struct Scene {
     pub camera: Camera,
     /// Selected object indices (sorted, unique).
     pub selected: Vec<u32>,
+    /// Display data of exact OCCT solids at the current view scale.
+    pub exact: exact::Cache,
     wire_ppu: f64,
 }
 
@@ -37,42 +40,64 @@ pub struct Scene {
 /// changes by more than this factor.
 pub const WIRE_REBUILD_FACTOR: f64 = 1.5;
 
+/// OURS: the scale exact solids are first tessellated at, only to find the extents.
+const BOOTSTRAP_UNITS_PER_PIXEL: f64 = 1.0;
+
 impl Scene {
     pub fn new(doc: Document, width: f64, height: f64) -> Self {
-        let shaded = tess::shade(&doc);
+        let mut exact = exact::Cache::default();
+        exact.update(&doc, BOOTSTRAP_UNITS_PER_PIXEL);
         let mut camera = Camera::new(width, height);
-        let coarse = tess::wires(&doc, 0.0);
-        if let Some((lo, hi)) = tess::bounds(&shaded, &coarse) {
+        // Coarse display first: its bounds fit the view and bound the exact scale.
+        let wires = tess::wires(&doc, 0.0, &exact);
+        let shaded = tess::shade(&doc, &exact);
+        if let Some((lo, hi)) = tess::bounds(&shaded, &wires) {
             camera.zoom_extents(lo, hi);
         }
-        let ppu = camera.pixels_per_unit();
-        Self {
-            wires: tess::wires(&doc, ppu),
-            doc,
+        let mut scene = Self {
             shaded,
+            wires,
+            doc,
             camera,
             selected: Vec::new(),
-            wire_ppu: ppu,
+            exact,
+            wire_ppu: 0.0,
+        };
+        scene.retessellate();
+        scene
+    }
+
+    /// The conservative exact-solid display scale for the current view.
+    fn exact_units_per_pixel(&self) -> f64 {
+        match tess::bounds(&self.shaded, &self.wires) {
+            Some((lo, hi)) => exact::units_per_pixel(&self.camera, lo, hi),
+            None => 1.0 / self.camera.pixels_per_unit(),
         }
+    }
+
+    fn retessellate(&mut self) {
+        let upp = self.exact_units_per_pixel();
+        self.exact.update(&self.doc, upp);
+        self.shaded = tess::shade(&self.doc, &self.exact);
+        let ppu = self.camera.pixels_per_unit();
+        self.wires = tess::wires(&self.doc, ppu, &self.exact);
+        self.wire_ppu = ppu;
     }
 
     /// Re-tessellates after a document edit (display data only), keeping the view.
     pub fn rebuild(&mut self) {
-        self.shaded = tess::shade(&self.doc);
-        let ppu = self.camera.pixels_per_unit();
-        self.wires = tess::wires(&self.doc, ppu);
-        self.wire_ppu = ppu;
+        self.retessellate();
         // Edits reorder objects (a modified object is re-appended): clear it.
         self.selected.clear();
     }
 
-    /// Re-samples wires if the view scale moved enough; true when rebuilt.
+    /// Re-samples wires (and exact solids) if the view scale moved enough; true when
+    /// rebuilt.
     pub fn refresh_wires(&mut self) -> bool {
         let ppu = self.camera.pixels_per_unit();
         let ratio = ppu / self.wire_ppu;
         if !(1.0 / WIRE_REBUILD_FACTOR..=WIRE_REBUILD_FACTOR).contains(&ratio) {
-            self.wires = tess::wires(&self.doc, ppu);
-            self.wire_ppu = ppu;
+            self.retessellate();
             return true;
         }
         false

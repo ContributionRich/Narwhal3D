@@ -214,6 +214,26 @@ fn surface_params(s: &NurbsSurface, dir: usize) -> Vec<f64> {
 }
 
 impl Shaded {
+    /// Appends an indexed mesh with area-weighted vertex normals (smooth within it).
+    fn push_mesh(&mut self, vertices: &[P3], triangles: &[[u32; 3]], owner: u32) {
+        let base = self.positions.len() as u32;
+        let mut normals = vec![[0.0; 3]; vertices.len()];
+        for t in triangles {
+            let [a, b, c] = t.map(|i| vertices[i as usize]);
+            let n = cross(sub(b, a), sub(c, a));
+            for &i in t {
+                let m = &mut normals[i as usize];
+                *m = [m[0] + n[0], m[1] + n[1], m[2] + n[2]];
+            }
+        }
+        self.positions.extend_from_slice(vertices);
+        self.normals.extend(normals.into_iter().map(unit));
+        for t in triangles {
+            self.triangles.push(t.map(|i| base + i));
+            self.owner.push(owner);
+        }
+    }
+
     fn push_grid(&mut self, grid: &[Vec<P3>], owner: u32) {
         let (nu, nv) = (grid.len(), grid[0].len());
         if nu < 2 || nv < 2 {
@@ -284,12 +304,20 @@ impl Shaded {
     }
 }
 
-/// Builds the shaded display mesh (view-independent).
-pub fn shade(doc: &Document) -> Shaded {
+/// Builds the shaded display mesh. NURBS faces are view-independent; exact solids use
+/// their OCCT display from `exact` (trimmed faces, holes included).
+pub fn shade(doc: &Document, exact: &crate::exact::Cache) -> Shaded {
     let mut out = Shaded::default();
     for (index, object) in doc.objects.iter().enumerate() {
         let owner = index as u32;
         match &object.geometry {
+            Geometry::Solid(_) => {
+                if let Some(d) = exact.get(&object.id) {
+                    for f in &d.faces {
+                        out.push_mesh(&f.vertices, &f.triangles, owner);
+                    }
+                }
+            }
             Geometry::Brep { faces, .. } => {
                 for face in faces {
                     if face.planar && !face.outer_loop.is_empty() {
@@ -312,32 +340,16 @@ pub fn shade(doc: &Document) -> Shaded {
             Geometry::Mesh {
                 vertices,
                 triangles,
-            } => {
-                let base = out.positions.len() as u32;
-                let mut normals = vec![[0.0; 3]; vertices.len()];
-                for t in triangles {
-                    let [a, b, c] = t.map(|i| vertices[i as usize]);
-                    let n = cross(sub(b, a), sub(c, a));
-                    for &i in t {
-                        let m = &mut normals[i as usize];
-                        *m = [m[0] + n[0], m[1] + n[1], m[2] + n[2]];
-                    }
-                }
-                out.positions.extend_from_slice(vertices);
-                out.normals.extend(normals.into_iter().map(unit));
-                for t in triangles {
-                    out.triangles.push(t.map(|i| base + i));
-                    out.owner.push(owner);
-                }
-            }
+            } => out.push_mesh(vertices, triangles, owner),
             Geometry::Curve(_) | Geometry::Point(_) => {}
         }
     }
     out
 }
 
-/// Builds the wires at the current view's density.
-pub fn wires(doc: &Document, pixels_per_unit: f64) -> Wires {
+/// Builds the wires at the current view's density: curves, brep edges, and an exact
+/// solid's OCCT edges and trimmed isocurves.
+pub fn wires(doc: &Document, pixels_per_unit: f64, exact: &crate::exact::Cache) -> Wires {
     let mut out = Wires {
         offsets: vec![0],
         ..Default::default()
@@ -356,6 +368,13 @@ pub fn wires(doc: &Document, pixels_per_unit: f64) -> Wires {
             Geometry::Brep { edges, .. } => {
                 for e in edges {
                     push(sample_curve(e, pixels_per_unit), owner, &mut out);
+                }
+            }
+            Geometry::Solid(_) => {
+                if let Some(d) = exact.get(&object.id) {
+                    for line in d.edges.iter().chain(&d.isos) {
+                        push(line.clone(), owner, &mut out);
+                    }
                 }
             }
             Geometry::Mesh { .. } | Geometry::Point(_) => {}

@@ -14,7 +14,20 @@ use narwhal_command_core::engine::{
 };
 use narwhal_command_core::protocol::{CPlane, Context, StepKind};
 
-pub const NATIVE_HOST_COMMANDS: [CommandId; 10] = [
+fn boolean(op: &'static str, names: Vec<String>, delete_input: bool) -> Effect {
+    Effect::Boolean {
+        op,
+        targets: names.len(),
+        delete: if delete_input {
+            names.clone()
+        } else {
+            Vec::new()
+        },
+        names,
+    }
+}
+
+pub const NATIVE_HOST_COMMANDS: [CommandId; 13] = [
     CommandId::Point,
     CommandId::Line,
     CommandId::Polyline,
@@ -25,6 +38,9 @@ pub const NATIVE_HOST_COMMANDS: [CommandId; 10] = [
     CommandId::Delete,
     CommandId::Move,
     CommandId::Copy,
+    CommandId::BooleanUnion,
+    CommandId::BooleanDifference,
+    CommandId::BooleanIntersection,
 ];
 
 /// A document change the host must make, then acknowledge with [`Runner::applied`].
@@ -45,6 +61,14 @@ pub enum Effect {
     Delete(Vec<String>),
     Move(Vec<String>, [f64; 3]),
     Copy(Vec<String>, Vec<[f64; 3]>),
+    /// `op` (UNION, DIFFERENCE, INTERSECTION), operands (Difference: targets then
+    /// cutters), the target count, and which operands to delete.
+    Boolean {
+        op: &'static str,
+        names: Vec<String>,
+        targets: usize,
+        delete: Vec<String>,
+    },
 }
 
 /// What happened, for the transcript and the caller.
@@ -212,6 +236,32 @@ impl Runner {
                     Payload::DeleteObjects(n) => Some(Effect::Delete(n)),
                     Payload::TranslateObjects(n, v) => Some(Effect::Move(n, v)),
                     Payload::CopyObjects(n, v) => Some(Effect::Copy(n, v)),
+                    Payload::BooleanUnion {
+                        operands,
+                        delete_input,
+                    } => Some(boolean("UNION", operands, delete_input)),
+                    Payload::BooleanIntersection {
+                        operands,
+                        delete_input,
+                    } => Some(boolean("INTERSECTION", operands, delete_input)),
+                    Payload::BooleanDifference {
+                        names,
+                        target_count,
+                        delete_input,
+                        delete_cutters,
+                    } => {
+                        let delete = match (delete_input, delete_cutters) {
+                            (false, _) => Vec::new(),
+                            (true, false) => names[..target_count].to_vec(),
+                            (true, true) => names.clone(),
+                        };
+                        Some(Effect::Boolean {
+                            op: "DIFFERENCE",
+                            names,
+                            targets: target_count,
+                            delete,
+                        })
+                    }
                     _ => None,
                 };
                 if step.effect.is_none() {

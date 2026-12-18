@@ -44,6 +44,8 @@ pub enum Geometry {
         triangles: Vec<[u32; 3]>,
     },
     Point([f64; 3]),
+    /// An exact OCCT solid (recipe tree or master); display comes from `exact`.
+    Solid(crate::exact::Source),
 }
 
 #[derive(Clone, Debug, PartialEq)]

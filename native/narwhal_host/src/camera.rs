@@ -198,6 +198,11 @@ impl Camera {
         mul(&proj, &view)
     }
 
+    /// World units per screen pixel at view depth `depth`.
+    pub fn units_per_pixel_at(&self, depth: f64) -> f64 {
+        2.0 * self.half_tan() * depth / self.width.max(self.height)
+    }
+
     /// Screen pixels per world unit at the target distance.
     pub fn pixels_per_unit(&self) -> f64 {
         self.width.max(self.height) / (2.0 * self.half_tan() * self.distance)
