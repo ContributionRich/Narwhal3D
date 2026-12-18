@@ -5349,6 +5349,28 @@
       "note": "Offline V1 foundation for Units standard-unit consent and tolerance session (#726); 0 B retired pending qualified host activation."
     },
     {
+      "id": "layer-state-manager-non-import-session",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "LayerStateManagerCmd"
+      ],
+      "bytes": 5832,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/other_commands/layer_states_session.rs other_commands::layer_states_session::v1::Session",
+      "status": "twin",
+      "reachable": "runtime activation is deferred; Python LayerStateManagerCmd still handles production LayerStateManager dispatch (Import remains external)",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/other_commands_layer_states_session.rs"
+        ],
+        "mutants": [
+          "native/command_core/src/other_commands/layer_states_session.rs enter_action Retain staged Rename arguments on switch to Save: rename_old_a_then_switch_to_save_clears_arguments_and_produces_save_b and typed_action_switch_also_resets_arguments_after_rename_old RED, restored GREEN"
+        ]
+      },
+      "issue": 727,
+      "note": "Offline V1 foundation for non-Import LayerStateManager command actions (#727); 0 B retired pending qualified host activation."
+    },
+    {
       "id": "sphere-preview-inline",
       "python_file": "narwhal3d/preview.py",
       "symbols": [

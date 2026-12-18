@@ -10,6 +10,7 @@ pub mod dir_plan;
 pub mod document_usertext;
 pub mod edgesrf;
 pub mod history_commands;
+pub mod layer_states_session;
 pub mod mode_plan;
 pub mod mode_swaps;
 pub mod object_names;
