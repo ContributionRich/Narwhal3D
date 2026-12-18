@@ -179,25 +179,39 @@ def shared_edge_pairs(items_a, items_b, stations=EDGE_STATIONS):
         by_object.setdefault(item.name, []).append(index)
     for name, indices in by_object.items():
         brep = items[indices[0]].geom
-        selected = {items[index].face_index: index for index in indices}
+        by_face = {}
+        for index in indices:
+            by_face.setdefault(items[index].face_index, []).append(index)
         edge_faces = _edge_faces(brep)
         for edge_index in sorted(edge_faces):
-            owners = [face for face in edge_faces[edge_index] if face in selected]
+            owners = [face for face in edge_faces[edge_index] if face in by_face]
+            combinations = []
             for position, face_a in enumerate(owners):
                 for face_b in owners[position + 1:]:
-                    index_a, index_b = selected[face_a], selected[face_b]
-                    kind = 0 if (index_a < a_count) == (index_b < a_count) else 1
-                    rows, note = _sample(brep, edge_index, face_a, face_b, stations)
-                    if note is not None:
-                        notes.append(f"{name}: {note}")
-                        continue
-                    if not rows:
-                        continue
-                    edge = brep.Edges[edge_index]
-                    ends = (_xyz(edge.PointAtStart), _xyz(edge.PointAtEnd))
-                    pairs.append((index_a, index_b, kind, ends[0], ends[1],
-                                  len(samples), len(rows)))
-                    samples.extend(rows)
+                    combinations.extend((index_a, index_b)
+                                        for index_a in by_face[face_a]
+                                        for index_b in by_face[face_b])
+            # The same face picked on both sides still makes a pair, so the
+            # overlap is measured instead of silently collapsing the pick.
+            for face in owners:
+                copies = by_face[face]
+                combinations.extend((copies[k], copies[l])
+                                    for k in range(len(copies))
+                                    for l in range(k + 1, len(copies)))
+            for index_a, index_b in combinations:
+                kind = 0 if (index_a < a_count) == (index_b < a_count) else 1
+                rows, note = _sample(brep, edge_index, items[index_a].face_index,
+                                     items[index_b].face_index, stations)
+                if note is not None:
+                    notes.append(f"{name}: {note}")
+                    continue
+                if not rows:
+                    continue
+                edge = brep.Edges[edge_index]
+                ends = (_xyz(edge.PointAtStart), _xyz(edge.PointAtEnd))
+                pairs.append((index_a, index_b, kind, ends[0], ends[1],
+                              len(samples), len(rows)))
+                samples.extend(rows)
     if not pairs:
         notes.append("no selected surfaces share an edge")
     return pairs, samples, notes

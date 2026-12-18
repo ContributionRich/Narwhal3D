@@ -104,6 +104,9 @@ else:
     expanded = host.chain_selection(items[:2], items[2:3], report)
     check(len(expanded[0]) == 2 and len(expanded[1]) == 1 and expanded[2] == 0,
           "chain expansion keeps only the seed components")
+    duplicate = host.validate(items, items, gap_tolerance=1e-6)
+    check(duplicate["code"] & 4 and duplicate["summary"]["overlaps"] == 6,
+          "the same faces on both sides are reported as an overlap")
 
 passed, total = calls["ok"], calls["n"]
 print(f"\n{passed}/{total} host checks passed")
