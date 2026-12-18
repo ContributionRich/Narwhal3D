@@ -23,6 +23,7 @@ use std::collections::BTreeSet;
 mod annot;
 mod docstate;
 mod insert;
+mod parts;
 mod props;
 
 /// Where copied text goes. The window uses the system clipboard when it can.
@@ -1474,6 +1475,29 @@ impl App {
             };
             if let Some(m) = m {
                 let n = self.move_points(&m)?;
+                return Ok((n.to_string(), n > 0));
+            }
+        }
+        // With faces or edges of a solid picked, Move / the Gumball move THEM.
+        if !self.sel_parts.is_empty() {
+            let m = match &effect {
+                Effect::Move(_, v) => Some(geom::translation(*v)),
+                Effect::Transform { m, copy: false, .. } => Some(*m),
+                Effect::Transform { copy: true, .. } => {
+                    return Err("copying faces and edges of a solid is not implemented yet".into())
+                }
+                // Never the whole solid when only its parts are picked.
+                Effect::Delete(_) => {
+                    return Err(
+                        "deleting faces and edges of a solid is not implemented yet \
+                                (it needs an exact open-shell operation)"
+                            .into(),
+                    )
+                }
+                _ => None,
+            };
+            if let Some(m) = m {
+                let n = self.move_parts(&m)?;
                 return Ok((n.to_string(), n > 0));
             }
         }
@@ -2977,6 +3001,14 @@ impl App {
                 }
             }
         }
+        // Picked faces and edges: their solids (commands then act on the parts).
+        for &(obj, _, _) in &self.sel_parts {
+            if let Some(o) = self.scene.doc.objects.get(obj as usize) {
+                if !names.contains(&o.id_string()) {
+                    names.push(o.id_string());
+                }
+            }
+        }
         names
     }
 
@@ -2996,6 +3028,9 @@ impl App {
             let p = self.selected_point_positions();
             let n = p.len() as f64;
             return (n > 0.0).then(|| [0, 1, 2].map(|i| p.iter().map(|q| q[i]).sum::<f64>() / n));
+        }
+        if !self.sel_parts.is_empty() {
+            return self.parts_centre();
         }
         let boxes: Vec<(P3, P3)> = self
             .scene
@@ -3538,7 +3573,9 @@ impl App {
 impl App {
     fn gumball_widget(&self, view: usize) -> Option<crate::gumball::Widget> {
         if !self.hud.flag("gumball")
-            || (self.scene.selected.is_empty() && self.sel_points.is_empty())
+            || (self.scene.selected.is_empty()
+                && self.sel_points.is_empty()
+                && self.sel_parts.is_empty())
             || self.runner.active_name().is_some()
         {
             return None;
@@ -6318,6 +6355,96 @@ mod exact_solids {
         };
         let d = crate::exact::tessellate("t", s, 0.1).unwrap();
         (serde_json::from_str(j).unwrap(), d.faces.len())
+    }
+
+    /// Move on a picked face of an exact solid moves that face exactly (an OCCT local
+    /// move: still six planar faces, now 5 tall) as one Undo; a vertex is refused by
+    /// name and leaves the document alone.
+    #[test]
+    fn move_acts_on_a_picked_face_exactly() {
+        let mut a = app();
+        let solid = Geometry::Solid(crate::exact::Source::Recipe(
+            r#"{"kind":"box","dx":4,"dy":4,"dz":4}"#.into(),
+        ));
+        a.history.add(&mut a.scene.doc, solid).unwrap();
+        a.scene.rebuild();
+        a.sync();
+        let cam = *a.scene.camera();
+        let (x, y) = snap::project(&cam, [2.0, 2.0, 4.0]).unwrap();
+        a.click_with(x, y, true, true);
+        assert_eq!(a.sel_parts.len(), 1);
+        let n = a.history.authority.as_ref().unwrap().doc.undo_count();
+        typed(&mut a, "Move\n0,0,0\n0,0,1\n");
+        assert_eq!(
+            a.history.authority.as_ref().unwrap().doc.undo_count(),
+            n + 1,
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        let Geometry::Solid(s @ crate::exact::Source::Master(_)) = &a.scene.doc.objects[0].geometry
+        else {
+            panic!("{:?}", a.hud.cmd.transcript())
+        };
+        let d = crate::exact::tessellate("t", s, 0.01).unwrap();
+        assert_eq!(d.faces.len(), 6);
+        assert!(d.faces.iter().all(|f| f.surface_type == 0), "all planar");
+        let zs = d.faces.iter().flat_map(|f| f.vertices.iter().map(|v| v[2]));
+        let (lo, hi) = zs.fold((f64::MAX, f64::MIN), |(l, h), z| (l.min(z), h.max(z)));
+        assert!(lo.abs() < 1e-9 && (hi - 5.0).abs() < 1e-9, "{lo}..{hi}");
+        // One Undo restores the box (its recipe).
+        typed(&mut a, "Undo\n");
+        assert!(matches!(
+            &a.scene.doc.objects[0].geometry,
+            Geometry::Solid(crate::exact::Source::Recipe(_))
+        ));
+        // A picked edge (the top front one, via the Choose menu) moves exactly: the
+        // two faces meeting there tilt, the solid keeps 6 faces and grows to y = -1.
+        a.sel_parts.clear();
+        let (x, y) = snap::project(&cam, [2.0, 0.0, 4.0]).unwrap();
+        a.click_with(x, y, true, true);
+        let (m, rows) = a.hud.choose_popup.clone().expect("a menu");
+        assert!(rows[0].contains("edge"), "{rows:?}");
+        let r = narwhal_ui_core::layer_popup::menu_row(m, 0);
+        a.click(r[0] + 5.0, r[1] + r[3] / 2.0);
+        assert_eq!(a.sel_parts.len(), 1);
+        let n = a.history.authority.as_ref().unwrap().doc.undo_count();
+        typed(&mut a, "Move\n0,0,0\n0,-1,0\n");
+        assert_eq!(
+            a.history.authority.as_ref().unwrap().doc.undo_count(),
+            n + 1,
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        let Geometry::Solid(s) = &a.scene.doc.objects[0].geometry else {
+            panic!()
+        };
+        let d = crate::exact::tessellate("t", s, 0.01).unwrap();
+        assert_eq!(d.faces.len(), 6);
+        let ylo = d
+            .faces
+            .iter()
+            .flat_map(|f| f.vertices.iter().map(|v| v[1]))
+            .fold(f64::MAX, f64::min);
+        assert!((ylo + 1.0).abs() < 1e-9, "{ylo}");
+        // Delete with a part picked never deletes the whole solid.
+        typed(&mut a, "Delete\n");
+        assert_eq!(a.scene.doc.objects.len(), 1, "{:?}", a.hud.cmd.transcript());
+        // A vertex is refused by name.
+        a.sel_parts = vec![(0, narwhal_host_select::PartKind::Vertex, 0)];
+        typed(&mut a, "Move\n0,0,0\n0,0,1\n");
+        assert_eq!(
+            a.history.authority.as_ref().unwrap().doc.undo_count(),
+            n + 1
+        );
+        assert!(
+            a.hud
+                .cmd
+                .transcript()
+                .iter()
+                .any(|l| l.contains("vertex of a solid is not implemented")),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
     }
 
     /// Ctrl+Shift picks an exact solid's faces, edges and vertices as sub-objects (the

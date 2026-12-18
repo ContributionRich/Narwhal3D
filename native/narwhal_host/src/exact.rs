@@ -223,6 +223,87 @@ pub fn edge_curves(source: &Source) -> Result<Vec<crate::document::NurbsCurve>, 
         .collect()
 }
 
+/// The BinTools bytes of a solid (a recipe replayed exactly).
+#[cfg(feature = "exact")]
+pub fn brep_bytes(source: &Source) -> Result<Vec<u8>, String> {
+    match source {
+        Source::Recipe(json) => replay(json),
+        Source::Master(b) => Ok(b.clone()),
+    }
+}
+
+/// geometry_core component kinds (`COMPONENT_FACE` / `COMPONENT_EDGE`).
+pub const COMPONENT_FACE: u32 = 1;
+pub const COMPONENT_EDGE: u32 = 2;
+
+/// Moves one face or edge (`index` 0-based, in `TopExp::MapShapes` order as displayed)
+/// of a solid by `v` through geometry_core's exact topology-local reconstruction; the
+/// result is an OCCT master (the recipe no longer describes it). Refusals by name.
+#[cfg(feature = "exact")]
+pub fn move_component(source: &Source, kind: u32, index: u32, v: P3) -> Result<Source, String> {
+    extern "C" {
+        fn narwhal_geometry_core_move_component_brep(
+            input: *const u8,
+            input_length: usize,
+            component_kind: u32,
+            component_index: u64,
+            dx: f64,
+            dy: f64,
+            dz: f64,
+            output: *mut u8,
+            capacity: usize,
+            certificate: *mut u64,
+        ) -> i64;
+    }
+    let input = brep_bytes(source)?;
+    // NarwhalLocalMoveCertificateV3: 248 bytes; status at 8, refusal reason at 12.
+    let mut cert = [0u64; 31];
+    let call = |out: *mut u8, cap: usize, cert: &mut [u64; 31]| unsafe {
+        narwhal_geometry_core_move_component_brep(
+            input.as_ptr(),
+            input.len(),
+            kind,
+            u64::from(index) + 1,
+            v[0],
+            v[1],
+            v[2],
+            out,
+            cap,
+            cert.as_mut_ptr(),
+        )
+    };
+    let why = |n: i64, cert: &[u64; 31]| -> String {
+        let reason = (cert[1] >> 32) as u32;
+        let what = match reason {
+            1 => "the solid is not airtight",
+            2 => "no such face or edge",
+            3 => "the move would make it degenerate",
+            4 => "its boundary is not supported by the exact local move",
+            5 | 6 => "the move would change the solid's topology",
+            7 | 8 => "the neighbouring surfaces cannot be rebuilt unambiguously",
+            9 => "the result would not stay smooth",
+            10 => "the result would leave the modelling tolerance",
+            _ => "the exact local move failed",
+        };
+        format!("refused: {what} (code {n}, reason {reason})")
+    };
+    let n = call(std::ptr::null_mut(), 0, &mut cert);
+    if n <= 0 || n > 256 * 1024 * 1024 {
+        return Err(why(n, &cert));
+    }
+    let mut out = vec![0u8; n as usize];
+    let m = call(out.as_mut_ptr(), out.len(), &mut cert);
+    if m != n {
+        return Err(why(m, &cert));
+    }
+    Ok(Source::Master(out))
+}
+
+#[cfg(not(feature = "exact"))]
+pub fn move_component(_: &Source, _: u32, _: u32, _: P3) -> Result<Source, String> {
+    Err("exact OCCT solids need a native host built with the `exact` feature".into())
+}
+
 #[cfg(not(feature = "exact"))]
 pub fn edge_curves(_source: &Source) -> Result<Vec<crate::document::NurbsCurve>, String> {
     Err("exact OCCT solids need a native host built with the `exact` feature".into())

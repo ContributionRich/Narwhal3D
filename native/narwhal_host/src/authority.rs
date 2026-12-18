@@ -469,6 +469,17 @@ impl Authority {
                     new
                 }
                 (Some(_), Some(m)) => self.doc.transformed_object(id, &m).map_err(err)?,
+                // A solid rebuilt in place (a face or edge moved): the new exact master,
+                // with the object's attributes.
+                (Some(old), None) if matches!(o.geometry, Geometry::Solid(_)) => {
+                    let Geometry::Solid(source) = &o.geometry else {
+                        unreachable!()
+                    };
+                    let attributes = old.attributes.clone();
+                    let mut new = self.master_object(source, attributes.layer)?;
+                    new.attributes = attributes;
+                    new
+                }
                 (None, _) if copies.len() > 0 => {
                     let (from, m) = copies.next().expect("non-empty");
                     // A copy keeps its source's attributes (layer included), as Rhino's.
