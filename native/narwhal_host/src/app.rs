@@ -6429,19 +6429,78 @@ mod exact_solids {
         // Delete with a part picked never deletes the whole solid.
         typed(&mut a, "Delete\n");
         assert_eq!(a.scene.doc.objects.len(), 1, "{:?}", a.hud.cmd.transcript());
-        // A vertex is refused by name.
-        a.sel_parts = vec![(0, narwhal_host_select::PartKind::Vertex, 0)];
+        // A vertex, numbered as OCCT numbers it: the drawn corner (4, 0, 4) moves.
+        typed(&mut a, "Undo\n");
+        let parts = crate::mouse::scene(&a.scene, false, &[]);
+        let find = |kind, test: &dyn Fn(&narwhal_host_select::Display) -> bool| {
+            parts.objects[0]
+                .parts
+                .iter()
+                .find(|p| p.kind == kind && test(&p.display))
+                .map(|p| p.index)
+                .expect("the part")
+        };
+        use narwhal_host_select::PartKind;
+        let corner = find(PartKind::Vertex, &|d| d.points.contains(&[4.0, 0.0, 4.0]));
+        a.sel_parts = vec![(0, PartKind::Vertex, corner)];
+        let n = a.history.authority.as_ref().unwrap().doc.undo_count();
+        typed(&mut a, "Move\n0,0,0\n0,0,1\n");
+        assert_eq!(
+            a.history.authority.as_ref().unwrap().doc.undo_count(),
+            n + 1,
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        let Geometry::Solid(s) = &a.scene.doc.objects[0].geometry else {
+            panic!()
+        };
+        let d = crate::exact::tessellate("t", s, 0.01).unwrap();
+        let verts: Vec<P3> = d.faces.iter().flat_map(|f| f.vertices.clone()).collect();
+        let near = |q: P3| {
+            verts
+                .iter()
+                .any(|v| (0..3).all(|i| (v[i] - q[i]).abs() < 1e-9))
+        };
+        assert!(
+            near([4.0, 0.0, 5.0]) && !near([4.0, 4.0, 5.0]),
+            "only that corner rose"
+        );
+        // Two faces at once (top and bottom, both up 1): one Undo, the box at z 1..5.
+        typed(&mut a, "Undo\n");
+        let flat = |z: f64| {
+            move |d: &narwhal_host_select::Display| {
+                !d.triangles.is_empty() && d.triangles.iter().flatten().all(|p| p[2] == z)
+            }
+        };
+        let (top, bottom) = (
+            find(PartKind::Face, &flat(4.0)),
+            find(PartKind::Face, &flat(0.0)),
+        );
+        a.sel_parts = vec![(0, PartKind::Face, top), (0, PartKind::Face, bottom)];
+        let n = a.history.authority.as_ref().unwrap().doc.undo_count();
         typed(&mut a, "Move\n0,0,0\n0,0,1\n");
         assert_eq!(
             a.history.authority.as_ref().unwrap().doc.undo_count(),
             n + 1
         );
+        let Geometry::Solid(s) = &a.scene.doc.objects[0].geometry else {
+            panic!()
+        };
+        let d = crate::exact::tessellate("t", s, 0.01).unwrap();
+        let zs = d.faces.iter().flat_map(|f| f.vertices.iter().map(|v| v[2]));
+        let (lo, hi) = zs.fold((f64::MAX, f64::MIN), |(l, h), z| (l.min(z), h.max(z)));
+        assert!(
+            (lo - 1.0).abs() < 1e-9 && (hi - 5.0).abs() < 1e-9,
+            "{lo}..{hi}"
+        );
+        // Rotating parts is refused by name.
+        typed(&mut a, "Rotate\n0,0,0\n30\n");
         assert!(
             a.hud
                 .cmd
                 .transcript()
                 .iter()
-                .any(|l| l.contains("vertex of a solid is not implemented")),
+                .any(|l| l.contains("rotating or scaling faces")),
             "{:?}",
             a.hud.cmd.transcript()
         );

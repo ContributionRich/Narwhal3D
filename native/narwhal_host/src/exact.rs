@@ -48,7 +48,11 @@ pub struct FaceMesh {
 pub struct Display {
     pub faces: Vec<FaceMesh>,
     pub edges: Vec<Vec<P3>>,
+    /// Each drawn edge's `TopExp::MapShapes` index (degenerate edges are not drawn).
+    pub edge_ids: Vec<u32>,
     pub isos: Vec<Vec<P3>>,
+    /// Topological vertices in `TopExp::MapShapes` order.
+    pub vertices: Vec<P3>,
 }
 
 /// Tessellates one solid for display at `units_per_pixel` (a conservative lower bound
@@ -83,7 +87,9 @@ pub fn tessellate(id: &str, source: &Source, units_per_pixel: f64) -> Result<Dis
             })
             .collect(),
         edges: o.edges.iter().map(|e| e.points.clone()).collect(),
+        edge_ids: o.edges.iter().map(|e| e.topology_index).collect(),
         isos: o.isos.iter().map(|e| e.points.clone()).collect(),
+        vertices: o.vertices.clone(),
     })
 }
 
@@ -235,8 +241,9 @@ pub fn brep_bytes(source: &Source) -> Result<Vec<u8>, String> {
 /// geometry_core component kinds (`COMPONENT_FACE` / `COMPONENT_EDGE`).
 pub const COMPONENT_FACE: u32 = 1;
 pub const COMPONENT_EDGE: u32 = 2;
+pub const COMPONENT_VERTEX: u32 = 3;
 
-/// Moves one face or edge (`index` 0-based, in `TopExp::MapShapes` order as displayed)
+/// Moves one face, edge or vertex (`index` 0-based, in `TopExp::MapShapes` order as displayed)
 /// of a solid by `v` through geometry_core's exact topology-local reconstruction; the
 /// result is an OCCT master (the recipe no longer describes it). Refusals by name.
 #[cfg(feature = "exact")]

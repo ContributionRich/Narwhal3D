@@ -9,7 +9,7 @@ use crate::exact;
 use narwhal_host_select::PartKind;
 
 impl App {
-    /// Moves the one picked face or edge by the translation `m` (row-major); returns how
+    /// Moves the picked faces, edges and vertices by the translation `m` (row-major); returns how
     /// many objects changed.
     pub(super) fn move_parts(&mut self, m: &[f64; 16]) -> Result<usize, String> {
         let identity_part =
@@ -20,33 +20,53 @@ impl App {
             );
         }
         let v = [m[3], m[7], m[11]];
-        let [(obj, kind, index)] = self.sel_parts[..] else {
-            return Err("moving several faces or edges at once is not implemented yet".into());
-        };
-        let component = match kind {
-            PartKind::Face => exact::COMPONENT_FACE,
-            PartKind::Edge => exact::COMPONENT_EDGE,
-            PartKind::Vertex => {
-                return Err("moving a vertex of a solid is not implemented yet".into());
+        // Per solid, its picked parts moved in turn (the exact local move keeps the
+        // topology and its MapShapes numbering, which geometry_core verifies).
+        let mut moved: Vec<([u8; 16], exact::Source)> = Vec::new();
+        for &(obj, kind, index) in &self.sel_parts {
+            let component = match kind {
+                PartKind::Face => exact::COMPONENT_FACE,
+                PartKind::Edge => exact::COMPONENT_EDGE,
+                PartKind::Vertex => exact::COMPONENT_VERTEX,
+            };
+            let o = self
+                .scene
+                .doc
+                .objects
+                .get(obj as usize)
+                .ok_or("the picked object is gone")?;
+            let source = match moved.iter().find(|(id, _)| *id == o.id) {
+                Some((_, s)) => s.clone(),
+                None => match &o.geometry {
+                    Geometry::Solid(s) => s.clone(),
+                    _ => {
+                        return Err("moving faces and edges of surfaces and meshes is not \
+                                    implemented yet"
+                            .into())
+                    }
+                },
+            };
+            let next = exact::move_component(&source, component, index, v)?;
+            match moved.iter_mut().find(|(id, _)| *id == o.id) {
+                Some(e) => e.1 = next,
+                None => moved.push((o.id, next)),
             }
-        };
-        let o = self
+        }
+        let names: Vec<String> = self
             .scene
             .doc
             .objects
-            .get(obj as usize)
-            .ok_or("the picked object is gone")?;
-        let Geometry::Solid(source) = &o.geometry else {
-            return Err(
-                "moving faces and edges of surfaces and meshes is not implemented yet".into(),
-            );
-        };
-        let moved = exact::move_component(source, component, index, v)?;
-        let name = o.id_string();
-        let n = self.history.modify(&mut self.scene.doc, &[name], |g| {
-            *g = Geometry::Solid(moved.clone());
-            Ok(())
-        })?;
+            .iter()
+            .filter(|o| moved.iter().any(|(id, _)| *id == o.id))
+            .map(|o| o.id_string())
+            .collect();
+        let n = self
+            .history
+            .modify_each(&mut self.scene.doc, &names, |id, g| {
+                let (_, s) = moved.iter().find(|(i, _)| i == id).ok_or("lost")?;
+                *g = Geometry::Solid(s.clone());
+                Ok(())
+            })?;
         if n > 0 {
             self.scene.rebuild();
         }

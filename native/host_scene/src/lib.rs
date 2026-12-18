@@ -22,6 +22,8 @@ pub struct Object {
     pub faces: Vec<Face>,
     pub edges: Vec<Polyline>,
     pub isos: Vec<Polyline>,
+    /// Topological vertices in `TopExp::MapShapes` order.
+    pub vertices: Vec<Point>,
 }
 #[derive(Debug, Clone)]
 pub struct Master {
@@ -241,6 +243,8 @@ fn tess_master(master: &Master, tol: f64, isos: u32) -> Result<Object> {
     }
     let edges = r.lines()?;
     let isos = r.lines()?;
+    let nv = r.count()?;
+    let vertices = r.points(nv)?;
     if !r.0.is_empty() {
         return Err(Error("trailing native data".into()));
     }
@@ -249,6 +253,7 @@ fn tess_master(master: &Master, tol: f64, isos: u32) -> Result<Object> {
         faces,
         edges,
         isos,
+        vertices,
     })
 }
 #[cfg(test)]

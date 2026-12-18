@@ -5,7 +5,6 @@
 
 use crate::camera::Camera;
 use crate::document::Geometry;
-use crate::tess::P3;
 use crate::Scene;
 use narwhal_host_select as hs;
 
@@ -80,9 +79,8 @@ pub fn scene(s: &Scene, wireframe: bool, groups: &[Option<u64>]) -> hs::Scene {
         }
     }
     // Exact solids: their OCCT faces, edges and vertices are sub-objects (Ctrl+Shift).
-    // Face and edge indices are the OCCT topology order (MEASURED display_edge_ids_v1:
-    // display edge k is topology index k); vertices are the distinct edge end points in
-    // edge order (OURS).
+    // Face, edge and vertex indices are the OCCT topology order (TopExp::MapShapes, as
+    // host_scene reports it; a drawn edge carries its own index).
     for (k, o) in s.doc.objects.iter().enumerate() {
         let (Geometry::Solid(_), Some(d)) = (&o.geometry, s.exact.get(&o.id)) else {
             continue;
@@ -102,24 +100,19 @@ pub fn scene(s: &Scene, wireframe: bool, groups: &[Option<u64>]) -> hs::Scene {
                 },
             });
         }
-        let mut vertices: Vec<P3> = Vec::new();
+        // Numbered as OCCT numbers them (TopExp::MapShapes), which is what the exact
+        // local operations address.
         for (i, e) in d.edges.iter().enumerate() {
             parts.push(hs::Part {
                 kind: hs::PartKind::Edge,
-                index: i as u32,
+                index: d.edge_ids.get(i).copied().unwrap_or(i as u32),
                 display: hs::Display {
                     polylines: vec![e.clone()],
                     ..Default::default()
                 },
             });
-            for p in [e.first(), e.last()].into_iter().flatten() {
-                let near = |q: &P3| (0..3).all(|j| (q[j] - p[j]).abs() <= 1e-9);
-                if !vertices.iter().any(near) {
-                    vertices.push(*p);
-                }
-            }
         }
-        for (i, v) in vertices.into_iter().enumerate() {
+        for (i, &v) in d.vertices.iter().enumerate() {
             parts.push(hs::Part {
                 kind: hs::PartKind::Vertex,
                 index: i as u32,
