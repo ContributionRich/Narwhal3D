@@ -8,7 +8,9 @@ use std::path::PathBuf;
 use std::process::Command;
 
 fn main() {
+    geometry_core();
     println!("cargo:rerun-if-changed=cpp/hostdoc.cpp");
+    println!("cargo:rerun-if-changed=cpp/display.inc");
     println!("cargo:rerun-if-env-changed=NARWHAL_OPENNURBS_TREE");
     println!("cargo:rerun-if-env-changed=NARWHAL_OPENNURBS_BUILD");
     println!("cargo:rustc-check-cfg=cfg(has_opennurbs)");
@@ -59,4 +61,18 @@ fn main() {
     }
     println!("cargo:rustc-link-lib=dylib=stdc++");
     println!("cargo:rustc-cfg=has_opennurbs");
+}
+
+/// Links native/geometry_core (exact OCCT transform and master summaries) through its C ABI
+/// when NARWHAL_GEOMETRY_CORE_DIR names the directory holding libnarwhal_geometry_core.so.
+fn geometry_core() {
+    println!("cargo:rerun-if-env-changed=NARWHAL_GEOMETRY_CORE_DIR");
+    println!("cargo:rustc-check-cfg=cfg(has_geometry_core)");
+    let Ok(dir) = env::var("NARWHAL_GEOMETRY_CORE_DIR") else {
+        return;
+    };
+    println!("cargo:rustc-link-search=native={dir}");
+    println!("cargo:rustc-link-lib=dylib=narwhal_geometry_core");
+    println!("cargo:rustc-link-arg=-Wl,-rpath,{dir}");
+    println!("cargo:rustc-cfg=has_geometry_core");
 }

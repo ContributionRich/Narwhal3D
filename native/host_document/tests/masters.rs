@@ -127,14 +127,12 @@ fn copied_master_is_rekeyed_and_both_survive() {
 }
 
 #[test]
-fn master_on_an_undeclared_proxy_and_moving_a_master_are_refused() {
+fn master_on_an_undeclared_proxy_is_refused() {
     if !require_opennurbs() {
         return;
     }
     let s = Scratch::new("m4");
     let (mut doc, master) = with_master(&s);
-    let err = doc.transformed_object(oid(5), &[1.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]).unwrap_err();
-    assert!(err.message().contains("not implemented yet"), "{err}");
     let mut cyl = doc.object(oid(4)).unwrap().clone();
     cyl.master = Some(master);
     let mut tx = doc.begin("Bad");
@@ -163,17 +161,6 @@ fn recipe_edit_is_one_undo_record_and_survives() {
     assert!(doc.object(oid(4)).unwrap().geometry.recipe().unwrap().contains("10.0"));
 }
 
-#[test]
-fn document_without_contract_is_refused_by_name() {
-    if !require_opennurbs() {
-        return;
-    }
-    let s = Scratch::new("m6");
-    let mut doc = Document::new().unwrap();
-    let err = doc.save_narwhal(&s.file("n.narwhal")).unwrap_err();
-    assert!(err.message().contains("not implemented yet"), "{err}");
-}
-
 /// An app-written .narwhal (NARWHAL_HOSTDOC_NARWHAL_FILE) opens with its masters verified and
 /// saves to a file that reopens identically.
 #[test]
@@ -188,11 +175,54 @@ fn app_written_narwhal_round_trips() {
     let s = Scratch::new("app");
     let mut doc = Document::open_narwhal(std::path::Path::new(&file)).unwrap();
     let masters = doc.objects().filter(|o| o.master.is_some()).count();
+    let mut checked = 0;
+    let mut moved_checked = 0;
+    if narwhal_host_document::geometry_core_available() {
+        for o in doc.objects() {
+            if let Some(m) = &o.master {
+                // The app's own Open admission (narwhal_document._hydrate_load): topology and
+                // face types exact, volume within 1e-10 and bounds within 1e-9 relative. (A
+                // master measured before BinTools serialization differs in the last ULP.)
+                let ours = Master::measure(m.bintools.clone()).unwrap().summary;
+                let theirs = &m.summary;
+                for k in ["shape_enum", "airtight", "face_types"] {
+                    assert_eq!(ours[k], theirs[k], "{:?}: {k}", o.id);
+                }
+                let close = |a: &Value, b: &Value, rel: f64| match (a.as_f64(), b.as_f64()) {
+                    (Some(a), Some(b)) => (a - b).abs() <= rel * b.abs().max(1.0),
+                    _ => a == b,
+                };
+                assert!(close(&ours["volume"], &theirs["volume"], 1e-10), "{:?}: volume", o.id);
+                for (a, b) in ours["bounds"].as_array().unwrap().iter().zip(theirs["bounds"].as_array().unwrap()) {
+                    assert!(close(a, b, 1e-9), "{:?}: bounds {a} vs {b}", o.id);
+                }
+                checked += 1;
+                // gate 5 on real masters: moved, the proxy and master stay together within the
+                // app's Open admission tolerance (max(1e-7, 10 x document tolerance)).
+                let tol = (doc.units().1 * 10.0).max(1e-7);
+                let proxy_before = narwhal_host_document::geometry_facts(&doc.geometry_archive(o.id).unwrap()).unwrap().0;
+                let master_before: Vec<f64> = ours["bounds"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+                if proxy_before.iter().zip(&master_before).all(|(a, b)| (a - b).abs() <= tol) {
+                    let mv = [1.0, 0.0, 0.0, 37.5, 0.0, 1.0, 0.0, -12.25, 0.0, 0.0, 1.0, 3.0, 0.0, 0.0, 0.0, 1.0];
+                    let moved = doc.transformed_object(o.id, &mv).unwrap();
+                    let p = narwhal_host_document::geometry_facts(match &moved.geometry.payload {
+                        narwhal_host_document::Payload::Archive(b) => b,
+                        _ => unreachable!(),
+                    }).unwrap().0;
+                    let mb: Vec<f64> = moved.master.as_ref().unwrap().summary["bounds"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+                    for (a, b) in p.iter().zip(&mb) {
+                        assert!((a - b).abs() <= tol, "{:?}: moved proxy {a} vs master {b}", o.id);
+                    }
+                    moved_checked += 1;
+                }
+            }
+        }
+    }
     let out = s.file("app.narwhal");
     doc.save_narwhal(&out).unwrap();
     let again = Document::open_narwhal(&out).unwrap();
     assert_eq!(again.objects().cloned().collect::<Vec<_>>(), doc.objects().cloned().collect::<Vec<_>>());
-    eprintln!("app file: {} objects, {masters} masters round-tripped", doc.object_ids().len());
+    eprintln!("app file: {} objects, {masters} masters round-tripped, {checked} summaries re-measured natively, {moved_checked} moved coherently", doc.object_ids().len());
 }
 
 /// A master whose bytes do not match the manifest's SHA-256 is refused, not attached.

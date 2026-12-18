@@ -416,6 +416,9 @@ uint8_t* nhd_nurbs_surface(int rational, int order_u, int order_v, int count_u, 
 int nhd_save(void* model, const uint8_t* plan, size_t n, const char* path, char** error) {
     return guard(error, [&] {
         const Model& open = *static_cast<Model*>(model);
+        // Removed source components, kept alive while `fresh` borrows their objects (declared
+        // first so they outlive it).
+        std::map<std::string, ON_ModelComponentReference> held;
         ONX_Model fresh;
         if (open.source.empty()) {
             // A new document: settings as created; every layer comes from the plan.
@@ -454,7 +457,7 @@ int nhd_save(void* model, const uint8_t* plan, size_t n, const char* path, char*
         ONX_ModelComponentIterator li(fresh, ON_ModelComponent::Type::Layer);
         for (const ON_ModelComponent* c = li.FirstComponent(); c; c = li.NextComponent())
             if (!planned_layers.count(c->Id())) throw std::runtime_error("not implemented yet: deleting a layer of the opened file");
-        struct Add { ON_UUID id; std::unique_ptr<ON_Geometry> geom; std::unique_ptr<ON_3dmObjectAttributes> attrs; };
+        struct Add { ON_UUID id; std::unique_ptr<ON_Geometry> geom; std::unique_ptr<ON_3dmObjectAttributes> attrs; bool kept = false; };
         std::vector<Add> adds;
         UuidSet kept;
         const uint32_t no = in.u32();
@@ -466,9 +469,9 @@ int nhd_save(void* model, const uint8_t* plan, size_t n, const char* path, char*
             const uint8_t geom_kind = in.u8();
             Bytes geom_bytes;
             if (geom_kind == 1) geom_bytes = in.blob();
-            if (attr_kind == 0 && geom_kind == 0) { kept.insert(id); continue; }
+            if (attr_kind == 0 && geom_kind == 0) { kept.insert(id); adds.push_back(Add{id, nullptr, nullptr, true}); continue; }
             const auto* c = geometry_component(fresh, id);
-            Add a{id, nullptr, nullptr};
+            Add a{id, nullptr, nullptr, false};
             if (geom_kind == 1) a.geom = typed_from<ON_Geometry>(geom_bytes, "geometry");
             else if (c) a.geom.reset(ON_Geometry::Cast(c->Geometry(nullptr)->Duplicate()));
             else throw std::runtime_error("an object's source geometry is not in the opened file");
@@ -480,15 +483,30 @@ int nhd_save(void* model, const uint8_t* plan, size_t n, const char* path, char*
             adds.push_back(std::move(a));
         }
         if (in.at != n) throw std::runtime_error("host plan has trailing bytes");
-        std::vector<ON_UUID> remove;
+        // Every object is re-added in the plan's (the document's) order: an edited object
+        // keeps its place. Kept objects are the very source objects (not copies), borrowed.
+        auto key = [](const ON_UUID& id) { return std::string(reinterpret_cast<const char*>(&id), 16); };
+        std::vector<ON_UUID> all;
         ONX_ModelComponentIterator gi(fresh, ON_ModelComponent::Type::ModelGeometry);
-        for (const ON_ModelComponent* c = gi.FirstComponent(); c; c = gi.NextComponent())
-            if (!kept.count(c->Id())) remove.push_back(c->Id());
-        for (const auto& id : remove) fresh.RemoveModelComponent(ON_ModelComponent::Type::ModelGeometry, id);
+        for (const ON_ModelComponent* c = gi.FirstComponent(); c; c = gi.NextComponent()) all.push_back(c->Id());
+        for (const auto& id : all) {
+            ON_ModelComponentReference ref = fresh.RemoveModelComponent(ON_ModelComponent::Type::ModelGeometry, id);
+            if (kept.count(id)) held.emplace(key(id), ref);
+        }
         for (auto& a : adds) {
-            ON_ModelComponentReference ref = fresh.AddManagedModelGeometryComponent(a.geom.get(), a.attrs.get(), false);
+            ON_ModelComponentReference ref;
+            if (a.kept) {
+                const auto it = held.find(key(a.id));
+                const auto* g = it == held.end() ? nullptr : ON_ModelGeometryComponent::Cast(it->second.ModelComponent());
+                if (!g) throw std::runtime_error("a kept object is not in the opened file");
+                ref = fresh.AddModelGeometryComponentForExperts(
+                    false, const_cast<ON_Geometry*>(g->Geometry(nullptr)),
+                    false, const_cast<ON_3dmObjectAttributes*>(g->Attributes(nullptr)), false);
+            } else {
+                ref = fresh.AddManagedModelGeometryComponent(a.geom.get(), a.attrs.get(), false);
+                if (!ref.IsEmpty()) { a.geom.release(); a.attrs.release(); }
+            }
             if (ref.IsEmpty()) throw std::runtime_error("openNURBS refused an object (duplicate id?)");
-            a.geom.release(); a.attrs.release();
         }
         ON_wString text; ON_TextLog log(text);
         if (!fresh.Write(path, 8, &log)) throw std::runtime_error("native write failed: " + log_string(text));
@@ -611,9 +629,23 @@ int nhd_write_fixture(const char* path, char** error) {
         box->SetUserString(L"Narwhal3D:Representation", L"analytic-master");
         box->SetUserString(L"Narwhal3D:Recipe", L"{\"kind\":\"box\",\"size\":[10,10,10]}");
         add(box, 5, hidden, L"box");
+        ON_Mesh* mesh = new ON_Mesh(2, 4, false, false);   // a quad and a triangle
+        const double mv[4][3] = {{0, 0, 20}, {4, 0, 20}, {4, 4, 20}, {0, 4, 20}};
+        for (int i = 0; i < 4; ++i) mesh->SetVertex(i, ON_3dPoint(mv[i][0], mv[i][1], mv[i][2]));
+        mesh->SetQuad(0, 0, 1, 2, 3);
+        mesh->SetTriangle(1, 0, 2, 3);
+        add(mesh, 6, base, L"mesh");
+        ON_PointCloud* cloud = new ON_PointCloud();
+        cloud->AppendPoint(ON_3dPoint(1, 2, 3));
+        cloud->AppendPoint(ON_3dPoint(4, 5, 6));
+        add(cloud, 7, base, L"cloud");
+        ON_Extrusion* ext = ON_Extrusion::Cylinder(ON_Cylinder(ON_Circle(ON_Plane(ON_3dPoint(60, 0, 0), ON_3dVector::ZAxis), 2.0), 3.0), true, true);
+        add(ext, 8, base, L"extrusion");
+        add(new ON_Point(ON_3dPoint(-1, -2, -3)), 9, base, L"point");
         ON_wString text; ON_TextLog log(text);
         if (!model.Write(path, 8, &log)) throw std::runtime_error("fixture write failed: " + log_string(text));
     });
 }
 
 }  // extern "C"
+#include "display.inc"

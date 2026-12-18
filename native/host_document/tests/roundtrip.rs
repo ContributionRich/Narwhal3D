@@ -33,7 +33,8 @@ fn fixture_opens_with_its_layers_objects_and_exact_classes() {
     assert!(!doc.layers()[3].visible);
     assert_eq!(doc.layers()[2].parent, doc.layers()[1].id);
     let classes: Vec<_> = doc.objects().map(|o| o.geometry.class.as_str()).collect();
-    assert_eq!(classes, ["ON_NurbsCurve", "ON_NurbsCurve", "ON_NurbsSurface", "ON_Brep", "ON_Brep"]);
+    assert_eq!(classes, ["ON_NurbsCurve", "ON_NurbsCurve", "ON_NurbsSurface", "ON_Brep", "ON_Brep", "ON_Mesh",
+        "ON_PointCloud", "ON_Extrusion", "ON_Point"]);
     let cyl = doc.object(oid(4)).unwrap();
     assert_eq!(cyl.attributes.name, "cylinder");
     assert_eq!(cyl.attributes.layer, doc.layers()[2].id);
@@ -57,7 +58,7 @@ fn unedited_save_has_identical_records() {
     let a = records(&src).unwrap();
     let b = records(&out).unwrap();
     assert_eq!(a, b);
-    assert!(a.tables.keys().filter(|k| k.0 == MODEL_GEOMETRY).count() == 5);
+    assert!(a.tables.keys().filter(|k| k.0 == MODEL_GEOMETRY).count() == 9);
     // and the reopened document is the same document
     let again = Document::open_3dm(&out).unwrap();
     assert_eq!(again.layers(), doc.layers());
@@ -108,6 +109,7 @@ fn edits_survive_save_and_unchanged_objects_are_written_as_read() {
     let again = Document::open_3dm(&out).unwrap();
     assert_eq!(again.layers(), doc.layers());
     assert!(again.object(oid(1)).is_none());
+    assert_eq!(again.object_ids(), doc.object_ids(), "edited objects keep their place");
     for o in doc.objects() {
         let r = again.object(o.id).unwrap();
         let mut a = o.attributes.clone();

@@ -11,6 +11,7 @@ use std::ptr;
 use std::sync::{Arc, Mutex, OnceLock};
 
 pub mod cap;
+pub mod document_master;
 pub mod exact_conversion;
 pub mod freeform;
 pub mod freeform_math;

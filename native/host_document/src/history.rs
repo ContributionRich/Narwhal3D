@@ -154,12 +154,20 @@ impl<'a> Transaction<'a> {
         Ok(())
     }
 
+    /// Master bytes stay resolvable for `native_master_ref` recipes, Undo included.
+    fn remember(&mut self, object: &Object) {
+        if let Some(m) = &object.master {
+            self.doc.ref_bytes.insert(crate::narwhal::hex(&m.sha256), m.bintools.clone());
+        }
+    }
+
     /// Add a new object at the end of the document.
     pub fn add_object(&mut self, object: Object) -> Result<Id> {
         if self.doc.objects.contains_key(&object.id) || object.id == Id::NIL {
             return Err(Error::new("an object with that id already exists"));
         }
         self.check_object(&object)?;
+        self.remember(&object);
         let id = object.id;
         let at = self.doc.order.len();
         self.record(Change::Object { id, before: None, after: Some((at, object)) });
@@ -171,6 +179,7 @@ impl<'a> Transaction<'a> {
         let id = object.id;
         let at = self.doc.order.iter().position(|x| *x == id).ok_or_else(|| Error::new("no such object"))?;
         self.check_object(&object)?;
+        self.remember(&object);
         let before = self.doc.objects[&id].clone();
         if before == object {
             return Ok(());

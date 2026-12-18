@@ -125,6 +125,9 @@ int32_t narwhal_geometry_core_surface_properties_v1(const uint8_t*, size_t, doub
  * untrusted C ABI decode/verification calls require a hard memory/time supervisor;
  * the application's cap_worker.py provides that boundary. */
 int64_t narwhal_geometry_core_cap_exact_v1(const uint8_t*, size_t, double, uint8_t*, size_t);
+/* Document masters (native host): schema-1 summary (24 doubles) and exact similarity transform. */
+int32_t narwhal_geometry_core_shape_summary_v1(const uint8_t*, size_t, double*);
+int64_t narwhal_geometry_core_transform_brep_v1(const uint8_t*, size_t, const double*, uint32_t, uint8_t*, size_t);
 /* Rebuilt source must match snapshot, and closure must reproduce frozen result. */
 int32_t narwhal_geometry_core_verify_cap_v1(const uint8_t*, size_t, const uint8_t*, size_t,
                                           const uint8_t*, size_t, double);
