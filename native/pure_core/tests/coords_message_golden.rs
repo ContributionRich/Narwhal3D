@@ -37,6 +37,26 @@ fn section(tag: &str) -> Vec<Vec<&'static str>> {
         .collect()
 }
 
+/// MEASURED: glibc's strerror(ERANGE); MSVC's (tests/fixtures/
+/// math_error_windows_msvc.txt) and the BSD/macOS libc's read "Result too large".
+const GLIBC_ERANGE: &str = "Numerical result out of range";
+/// The captured message with glibc's ERANGE wording replaced by the host's.
+fn host_wording(want: Vec<u32>) -> Vec<u32> {
+    let from: Vec<u32> = GLIBC_ERANGE.chars().map(u32::from).collect();
+    let Some(at) = want.windows(from.len()).position(|w| w == from) else {
+        return want;
+    };
+    let mut out = want[..at].to_vec();
+    out.extend(HOST_ERANGE.chars().map(u32::from));
+    out.extend_from_slice(&want[at + from.len()..]);
+    out
+}
+const HOST_ERANGE: &str = if cfg!(target_os = "linux") {
+    GLIBC_ERANGE
+} else {
+    "Result too large"
+};
+
 #[test]
 fn fixture_identity() {
     assert_eq!(GOLDEN.lines().count(), 15871);
@@ -72,10 +92,10 @@ fn messages_match_python_error_and_calc_error() {
         reply.bearing.value = f(b[1]);
         reply.bearing.start = num(b[2]);
         reply.bearing.end = num(b[3]);
-        // The ERANGE wording is the host C library's; this capture is glibc.
+        // The ERANGE wording is the host C library's; this capture is glibc,
+        // so off Linux the row expects the host's own wording instead.
         if !cfg!(target_os = "linux") && reply.code == 20 && reply.calc.code == 23 {
             host_skipped += 1;
-            continue;
         }
         codes.insert((reply.code, reply.calc.code, reply.bearing.code));
         let got = message(&text, model, &reply, None);
@@ -83,7 +103,7 @@ fn messages_match_python_error_and_calc_error() {
             assert_eq!(got, Err(MessageError::UnknownCode), "row {r:?}");
             refused += 1;
         } else {
-            let want = cps(r[7].strip_prefix("OK:").unwrap());
+            let want = host_wording(cps(r[7].strip_prefix("OK:").unwrap()));
             assert_eq!(got, Ok(Some(want)), "row {r:?}");
             ok += 1;
         }

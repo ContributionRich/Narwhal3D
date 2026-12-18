@@ -820,6 +820,9 @@ pub(crate) fn tan(x: f64) -> f64 {
     if x == 0.0 || !x.is_finite() {
         return if x == 0.0 { x } else { f64::NAN };
     }
+    if let Some(v) = tan_try(x) {
+        return v;
+    }
     let (q, r) = reduce_pio2(x);
     let (s, c) = (sin_kernel(r), cos_kernel(r));
     if q & 1 == 0 {
@@ -1331,7 +1334,9 @@ fn exp_finish(a: Dd) -> f64 {
         return exp_scaled(a, 0);
     }
     let (m, k) = exp_dd(a);
-    if (-1021..=1022).contains(&k) {
+    // Below 2^-960 the scaled tail would turn subnormal and lose the bits
+    // that decide the rounding; m.round() then an exact ldexp is safe there.
+    if (-960..=1022).contains(&k) {
         m.scale(pow2(k)).round()
     } else {
         ldexp(m.round(), k)
@@ -1356,6 +1361,9 @@ fn expm1_dd(a: Dd) -> Dd {
 pub(crate) fn exp(x: f64) -> f64 {
     if x.is_nan() {
         return x;
+    }
+    if let Some(v) = exp_try(x) {
+        return v;
     }
     exp_finish(Dd::from(x))
 }
@@ -1420,6 +1428,9 @@ pub(crate) fn ln(x: f64) -> f64 {
     }
     if x == 1.0 {
         return 0.0;
+    }
+    if let Some(v) = ln_try(x) {
+        return v;
     }
     ln_dd(Dd::from(x)).round()
 }
@@ -1486,17 +1497,25 @@ pub(crate) fn pow(x: f64, y: f64) -> f64 {
     // integer part of k y becomes an exact power of two; keeping it out of the
     // logarithm preserves the absolute precision that decides results which
     // sit within ~2^-106 of a rounding midpoint (x next to a power of two).
+    if let Some(r) = pow_try(ax, y) {
+        return sign * r;
+    }
+    sign * pow_slow(ax, y)
+}
+
+/// ax^y for finite ax > 0 and finite y through the double-double route.
+fn pow_slow(ax: f64, y: f64) -> f64 {
     let (m, k) = frexp_sqrt2(ax);
     let lm = ln_dd(Dd::from(m));
     let est = (k as f64 * LN2.hi + lm.hi) * y;
     if est.abs() > 2000.0 {
-        return sign * if est > 0.0 { f64::INFINITY } else { 0.0 };
+        return if est > 0.0 { f64::INFINITY } else { 0.0 };
     }
     let ky = two_prod(k as f64, y);
     let whole = ky.hi.round();
     let frac = two_sum(ky.hi - whole, ky.lo);
     let u = LN2.mul(frac).add(lm.mul_f(y));
-    sign * exp_scaled(u, whole as i32)
+    exp_scaled(u, whole as i32)
 }
 
 /// m in [sqrt(1/2), sqrt(2)) and k with x = m 2^k, for finite x > 0.
@@ -1644,12 +1663,566 @@ fn pow_int_exact(x: f64, n: u32) -> Option<f64> {
     Some(scale_exp(Dd::from(f), exp2 as i32).hi)
 }
 
+/// 2^(j/256), (hi, lo) bit patterns from 70-digit decimal evaluation.
+static EXP2_T: [[u64; 2]; 256] = [
+    [0x3FF0000000000000, 0x0000000000000000],
+    [0x3FF00B1AFA5ABCBF, 0xBC84F6B2A7609F71],
+    [0x3FF0163DA9FB3335, 0x3C9B61299AB8CDB7],
+    [0x3FF02168143B0281, 0xBC82BF310FC54EB6],
+    [0x3FF02C9A3E778061, 0xBC719083535B085D],
+    [0x3FF037D42E11BBCC, 0x3C656811EEADE11A],
+    [0x3FF04315E86E7F85, 0xBC90A31C1977C96E],
+    [0x3FF04E5F72F654B1, 0x3C84C3793AA0D08D],
+    [0x3FF059B0D3158574, 0x3C8D73E2A475B465],
+    [0x3FF0650A0E3C1F89, 0xBC95CB7B5799C397],
+    [0x3FF0706B29DDF6DE, 0xBC8C91DFE2B13C27],
+    [0x3FF07BD42B72A836, 0x3C83233454458700],
+    [0x3FF0874518759BC8, 0x3C6186BE4BB284FF],
+    [0x3FF092BDF66607E0, 0xBC968063800A3FD1],
+    [0x3FF09E3ECAC6F383, 0x3C91487818316136],
+    [0x3FF0A9C79B1F3919, 0x3C85D16C873D1D38],
+    [0x3FF0B5586CF9890F, 0x3C98A62E4ADC610B],
+    [0x3FF0C0F145E46C85, 0x3C94F98906D21CEF],
+    [0x3FF0CC922B7247F7, 0x3C901EDC16E24F71],
+    [0x3FF0D83B23395DEC, 0xBC9BC14DE43F316A],
+    [0x3FF0E3EC32D3D1A2, 0x3C403A1727C57B53],
+    [0x3FF0EFA55FDFA9C5, 0xBC949DB9BC54021B],
+    [0x3FF0FB66AFFED31B, 0xBC6B9BEDC44EBD7B],
+    [0x3FF1073028D7233E, 0x3C8D46EB1692FDD5],
+    [0x3FF11301D0125B51, 0xBC96C51039449B3A],
+    [0x3FF11EDBAB5E2AB6, 0xBC9CA454F703FB72],
+    [0x3FF12ABDC06C31CC, 0xBC51B514B36CA5C7],
+    [0x3FF136A814F204AB, 0xBC67108FBA48DCF0],
+    [0x3FF1429AAEA92DE0, 0xBC932FBF9AF1369E],
+    [0x3FF14E95934F312E, 0xBC8B91E839BF44AB],
+    [0x3FF15A98C8A58E51, 0x3C82406AB9EEAB0A],
+    [0x3FF166A45471C3C2, 0x3C58F23B82EA1A32],
+    [0x3FF172B83C7D517B, 0xBC819041B9D78A76],
+    [0x3FF17ED48695BBC0, 0x3C709E3FE2AC5A64],
+    [0x3FF18AF9388C8DEA, 0xBC911023D1970F6C],
+    [0x3FF1972658375D2F, 0x3C94AADD85F17E08],
+    [0x3FF1A35BEB6FCB75, 0x3C8E5B4C7B4968E4],
+    [0x3FF1AF99F8138A1C, 0x3C97BF85A4B69280],
+    [0x3FF1BBE084045CD4, 0xBC995386352EF607],
+    [0x3FF1C82F95281C6B, 0x3C9009778010F8C9],
+    [0x3FF1D4873168B9AA, 0x3C9E016E00A2643C],
+    [0x3FF1E0E75EB44027, 0xBC96FDD8088CB6DE],
+    [0x3FF1ED5022FCD91D, 0xBC91DF98027BB78C],
+    [0x3FF1F9C18438CE4D, 0xBC9BF524A097AF5C],
+    [0x3FF2063B88628CD6, 0x3C8DC775814A8495],
+    [0x3FF212BE3578A819, 0x3C93592D2CFCAAC9],
+    [0x3FF21F49917DDC96, 0x3C82A97E9494A5EE],
+    [0x3FF22BDDA27912D1, 0x3C8D34FB5577D69F],
+    [0x3FF2387A6E756238, 0x3C99B07EB6C70573],
+    [0x3FF2451FFB82140A, 0x3C8ACFCC911CA996],
+    [0x3FF251CE4FB2A63F, 0x3C8AC155BEF4F4A4],
+    [0x3FF25E85711ECE75, 0x3C93E1A24AC31B2C],
+    [0x3FF26B4565E27CDD, 0x3C82BD339940E9D9],
+    [0x3FF2780E341DDF29, 0x3C9E067C05F9E76C],
+    [0x3FF284DFE1F56381, 0xBC9A4C3A8C3F0D7E],
+    [0x3FF291BA7591BB70, 0xBC82CC7228401CBD],
+    [0x3FF29E9DF51FDEE1, 0x3C8612E8AFAD1255],
+    [0x3FF2AB8A66D10F13, 0xBC995743191690A7],
+    [0x3FF2B87FD0DAD990, 0xBC410ADCD6381AA4],
+    [0x3FF2C57E39771B2F, 0xBC950145A6EB5124],
+    [0x3FF2D285A6E4030B, 0x3C90024754DB41D5],
+    [0x3FF2DF961F641589, 0x3C9D16CFFBBCE198],
+    [0x3FF2ECAFA93E2F56, 0x3C71CA0F45D52383],
+    [0x3FF2F9D24ABD886B, 0xBC653C55532BDA93],
+    [0x3FF306FE0A31B715, 0x3C86F46AD23182E4],
+    [0x3FF31432EDEEB2FD, 0x3C8959A3F3F3FCD1],
+    [0x3FF32170FC4CD831, 0x3C8A9CE78E18047C],
+    [0x3FF32EB83BA8EA32, 0xBC9C45E83CB4F318],
+    [0x3FF33C08B26416FF, 0x3C932721843659A6],
+    [0x3FF3496266E3FA2D, 0xBC835A75930881A4],
+    [0x3FF356C55F929FF1, 0xBC8B5CEE5C4E4628],
+    [0x3FF36431A2DE883B, 0xBC8C3144A06CB85E],
+    [0x3FF371A7373AA9CB, 0xBC963AEABF42EAE2],
+    [0x3FF37F26231E754A, 0xBC99F5CA9ECEB23C],
+    [0x3FF38CAE6D05D866, 0xBC9E958D3C9904BD],
+    [0x3FF39A401B7140EF, 0xBC99A9A5FC8E2934],
+    [0x3FF3A7DB34E59FF7, 0xBC75E436D661F5E3],
+    [0x3FF3B57FBFEC6CF4, 0x3C954C66E26FFF18],
+    [0x3FF3C32DC313A8E5, 0xBC9EFFF8375D29C3],
+    [0x3FF3D0E544EDE173, 0x3C7FE8D08C284C71],
+    [0x3FF3DEA64C123422, 0x3C8ADA0911F09EBC],
+    [0x3FF3EC70DF1C5175, 0xBC8AF6637B8C9BCA],
+    [0x3FF3FA4504AC801C, 0xBC97D023F956F9F3],
+    [0x3FF40822C367A024, 0x3C8BDDF8B6F4D048],
+    [0x3FF4160A21F72E2A, 0xBC5EF3691C309278],
+    [0x3FF423FB2709468A, 0xBC98462DC0B314DD],
+    [0x3FF431F5D950A897, 0xBC81C7DDE35F7999],
+    [0x3FF43FFA3F84B9D4, 0x3C8880BE9704C003],
+    [0x3FF44E086061892D, 0x3C489B7A04EF80D0],
+    [0x3FF45C2042A7D232, 0xBC68641982FB1F8E],
+    [0x3FF46A41ED1D0057, 0x3C9C944BD1648A76],
+    [0x3FF4786D668B3237, 0xBC9C20F0ED445733],
+    [0x3FF486A2B5C13CD0, 0x3C73C1A3B69062F0],
+    [0x3FF494E1E192AED2, 0xBC83B2895E499EA0],
+    [0x3FF4A32AF0D7D3DE, 0x3C99CB62F3D1BE56],
+    [0x3FF4B17DEA6DB7D7, 0xBC8125B87F2897F0],
+    [0x3FF4BFDAD5362A27, 0x3C7D4397AFEC42E2],
+    [0x3FF4CE41B817C114, 0x3C905E29690ABD5D],
+    [0x3FF4DCB299FDDD0D, 0x3C98ECDBBC6A7833],
+    [0x3FF4EB2D81D8ABFF, 0xBC95257D2E5D7A52],
+    [0x3FF4F9B2769D2CA7, 0xBC94B309D25957E3],
+    [0x3FF508417F4531EE, 0x3C7A249B49B7465F],
+    [0x3FF516DAA2CF6642, 0xBC8F768569BD93EF],
+    [0x3FF5257DE83F4EEF, 0xBC7C998D43EFEF71],
+    [0x3FF5342B569D4F82, 0xBC807ABE1DB13CAD],
+    [0x3FF542E2F4F6AD27, 0x3C87926D192D5F7E],
+    [0x3FF551A4CA5D920F, 0xBC8D689CEFEDE59B],
+    [0x3FF56070DDE910D2, 0xBC90FB6E168EEBF0],
+    [0x3FF56F4736B527DA, 0x3C99BB2C011D93AD],
+    [0x3FF57E27DBE2C4CF, 0xBC90B98C8A57B9C4],
+    [0x3FF58D12D497C7FD, 0x3C8295E15B9A1DE8],
+    [0x3FF59C0827FF07CC, 0xBC97E2CEE467E60F],
+    [0x3FF5AB07DD485429, 0x3C96324C054647AD],
+    [0x3FF5BA11FBA87A03, 0xBC9B77A14C233E1A],
+    [0x3FF5C9268A5946B7, 0x3C3C4B1B816986A2],
+    [0x3FF5D84590998B93, 0xBC9CD6A7A8B45643],
+    [0x3FF5E76F15AD2148, 0x3C9BA6F93080E65E],
+    [0x3FF5F6A320DCEB71, 0xBC89EADDE3CDCF92],
+    [0x3FF605E1B976DC09, 0xBC93E2429B56DE47],
+    [0x3FF6152AE6CDF6F4, 0x3C9E4B3E4AB84C27],
+    [0x3FF6247EB03A5585, 0xBC9383C17E40B497],
+    [0x3FF633DD1D1929FD, 0x3C984710BEB964E5],
+    [0x3FF6434634CCC320, 0xBC8C483C759D8933],
+    [0x3FF652B9FEBC8FB7, 0xBC9AE3D5C9A73E09],
+    [0x3FF6623882552225, 0xBC9BB60987591C34],
+    [0x3FF671C1C70833F6, 0xBC8E8732586C6134],
+    [0x3FF68155D44CA973, 0x3C6038AE44F73E65],
+    [0x3FF690F4B19E9538, 0x3C8804BD9AEB445D],
+    [0x3FF6A09E667F3BCD, 0xBC9BDD3413B26456],
+    [0x3FF6B052FA75173E, 0x3C7A38F52C9A9D0E],
+    [0x3FF6C012750BDABF, 0xBC72895667FF0B0D],
+    [0x3FF6CFDCDDD47645, 0x3C9C7AA9B6F17309],
+    [0x3FF6DFB23C651A2F, 0xBC6BBE3A683C88AB],
+    [0x3FF6EF9298593AE5, 0xBC90B9749E1AC8B2],
+    [0x3FF6FF7DF9519484, 0xBC883C0F25860EF6],
+    [0x3FF70F7466F42E87, 0x3C59D644D45AA65F],
+    [0x3FF71F75E8EC5F74, 0xBC816E4786887A99],
+    [0x3FF72F8286EAD08A, 0xBC920AA02CD62C72],
+    [0x3FF73F9A48A58174, 0xBC90A8D96C65D53C],
+    [0x3FF74FBD35D7CBFD, 0x3C9047FD618A6E1C],
+    [0x3FF75FEB564267C9, 0xBC90245957316DD3],
+    [0x3FF77024B1AB6E09, 0x3C9B7877169147F8],
+    [0x3FF780694FDE5D3F, 0x3C9866B80A02162D],
+    [0x3FF790B938AC1CF6, 0x3C9349A862AADD3E],
+    [0x3FF7A11473EB0187, 0xBC841577EE04992F],
+    [0x3FF7B17B0976CFDB, 0xBC9BEBB58468DC88],
+    [0x3FF7C1ED0130C132, 0x3C9F124CD1164DD6],
+    [0x3FF7D26A62FF86F0, 0x3C91BDDBFB72B8B4],
+    [0x3FF7E2F336CF4E62, 0x3C705D02BA15797E],
+    [0x3FF7F3878491C491, 0xBC807F11CF9311AE],
+    [0x3FF80427543E1A12, 0xBC927C86626D972B],
+    [0x3FF814D2ADD106D9, 0x3C9464370D151D4D],
+    [0x3FF82589994CCE13, 0xBC9D4C1DD41532D8],
+    [0x3FF8364C1EB941F7, 0x3C999B9A31DF2BD5],
+    [0x3FF8471A4623C7AD, 0xBC88D684A341CDFB],
+    [0x3FF857F4179F5B21, 0xBC5BA748F8B216D0],
+    [0x3FF868D99B4492ED, 0xBC9FC6F89BD4F6BA],
+    [0x3FF879CAD931A436, 0x3C85D2D7D2DB47BD],
+    [0x3FF88AC7D98A6699, 0x3C9994C2F37CB53A],
+    [0x3FF89BD0A478580F, 0x3C9D53954475202B],
+    [0x3FF8ACE5422AA0DB, 0x3C96E9F156864B27],
+    [0x3FF8BE05BAD61778, 0x3C9ECB5EFC43446E],
+    [0x3FF8CF3216B5448C, 0xBC70D55E32E9E3AA],
+    [0x3FF8E06A5E0866D9, 0xBC97114A6FC9B2E6],
+    [0x3FF8F1AE99157736, 0x3C85CC13A2E3976C],
+    [0x3FF902FED0282C8A, 0x3C9592CA85FE3FD2],
+    [0x3FF9145B0B91FFC6, 0xBC9DD6792E582524],
+    [0x3FF925C353AA2FE2, 0xBC83455FA639DB7F],
+    [0x3FF93737B0CDC5E5, 0xBC675FC781B57EBC],
+    [0x3FF948B82B5F98E5, 0xBC8DC3D6797D2D99],
+    [0x3FF95A44CBC8520F, 0xBC764B7C96A5F039],
+    [0x3FF96BDD9A7670B3, 0xBC5BA5967F19C896],
+    [0x3FF97D829FDE4E50, 0xBC9D185B7C1B85D1],
+    [0x3FF98F33E47A22A2, 0x3C7CABDAA24C78ED],
+    [0x3FF9A0F170CA07BA, 0xBC9173BD91CEE632],
+    [0x3FF9B2BB4D53FE0D, 0xBC9DD84E4DF6D518],
+    [0x3FF9C49182A3F090, 0x3C7C7C46B071F2BE],
+    [0x3FF9D674194BB8D5, 0xBC9516BEA3DD8233],
+    [0x3FF9E86319E32323, 0x3C7824CA78E64C6E],
+    [0x3FF9FA5E8D07F29E, 0xBC84A9CEAAF1FACE],
+    [0x3FFA0C667B5DE565, 0xBC9359495D1CD533],
+    [0x3FFA1E7AED8EB8BB, 0x3C9C6618EE8BE70E],
+    [0x3FFA309BEC4A2D33, 0x3C96305C7DDC36AB],
+    [0x3FFA42C980460AD8, 0xBC9AA780589FB120],
+    [0x3FFA5503B23E255D, 0xBC9D2F6EDB8D41E1],
+    [0x3FFA674A8AF46052, 0x3C650F5630670366],
+    [0x3FFA799E1330B358, 0x3C9BCB7ECAC563C7],
+    [0x3FFA8BFE53C12E59, 0xBC94F867B2BA15A9],
+    [0x3FFA9E6B5579FDBF, 0x3C90FAC90EF7FD31],
+    [0x3FFAB0E521356EBA, 0x3C889C31DAE94545],
+    [0x3FFAC36BBFD3F37A, 0xBC8F9234CAE76CD0],
+    [0x3FFAD5FF3A3C2774, 0x3C97EF3BB6B1B8E5],
+    [0x3FFAE89F995AD3AD, 0x3C97A1CD345DCC81],
+    [0x3FFAFB4CE622F2FF, 0xBC94B2FC0F315ECD],
+    [0x3FFB0E07298DB666, 0xBC9BDEF54C80E425],
+    [0x3FFB20CE6C9A8952, 0x3C94DD024A0756CC],
+    [0x3FFB33A2B84F15FB, 0xBC62805E3084D708],
+    [0x3FFB468415B749B1, 0xBC7F763DE9DF7C90],
+    [0x3FFB59728DE5593A, 0xBC9C71DFBBBA6DE3],
+    [0x3FFB6C6E29F1C52A, 0x3C92A8F352883F6E],
+    [0x3FFB7F76F2FB5E47, 0xBC75584F7E54AC3B],
+    [0x3FFB928CF22749E4, 0xBC9B721654CB65C6],
+    [0x3FFBA5B030A1064A, 0xBC9EFCD30E54292E],
+    [0x3FFBB8E0B79A6F1F, 0xBC3F52D1C9696205],
+    [0x3FFBCC1E904BC1D2, 0x3C823DD07A2D9E84],
+    [0x3FFBDF69C3F3A207, 0xBC3C262360EA5B52],
+    [0x3FFBF2C25BD71E09, 0xBC9EFDCA3F6B9C73],
+    [0x3FFC06286141B33D, 0xBC8D8A5AA1FBCA34],
+    [0x3FFC199BDD85529C, 0x3C811065895048DD],
+    [0x3FFC2D1CD9FA652C, 0xBC96E51617C8A5D7],
+    [0x3FFC40AB5FFFD07A, 0x3C9B4537E083C60A],
+    [0x3FFC544778FAFB22, 0x3C912F072493B5AF],
+    [0x3FFC67F12E57D14B, 0x3C92884DFF483CAD],
+    [0x3FFC7BA88988C933, 0xBC8E76BBBE255559],
+    [0x3FFC8F6D9406E7B5, 0x3C71ACBC48805C44],
+    [0x3FFCA3405751C4DB, 0xBC87F2BED10D08F5],
+    [0x3FFCB720DCEF9069, 0x3C7503CBD1E949DB],
+    [0x3FFCCB0F2E6D1675, 0xBC7D220F86009093],
+    [0x3FFCDF0B555DC3FA, 0xBC8DD83B53829D72],
+    [0x3FFCF3155B5BAB74, 0xBC9A08E9B86DFF57],
+    [0x3FFD072D4A07897C, 0xBC9CBC3743797A9C],
+    [0x3FFD1B532B08C968, 0x3C955636219A36EE],
+    [0x3FFD2F87080D89F2, 0xBC9D487B719D8578],
+    [0x3FFD43C8EACAA1D6, 0x3C93DB53BF5A1614],
+    [0x3FFD5818DCFBA487, 0x3C82ED02D75B3707],
+    [0x3FFD6C76E862E6D3, 0x3C5FE87A4A8165A0],
+    [0x3FFD80E316C98398, 0xBC911EC18BEDDFE8],
+    [0x3FFD955D71FF6075, 0x3C9A052DBB9AF6BE],
+    [0x3FFDA9E603DB3285, 0x3C9C2300696DB532],
+    [0x3FFDBE7CD63A8315, 0xBC9B76F1926B8BE4],
+    [0x3FFDD321F301B460, 0x3C92DA5778F018C3],
+    [0x3FFDE7D5641C0658, 0xBC9CA5528E79BA8F],
+    [0x3FFDFC97337B9B5F, 0xBC91A5CD4F184B5C],
+    [0x3FFE11676B197D17, 0xBC72B529BD5C7F44],
+    [0x3FFE264614F5A129, 0xBC97B627817A1496],
+    [0x3FFE3B333B16EE12, 0xBC99F4A431FDC68B],
+    [0x3FFE502EE78B3FF6, 0x3C839E8980A9CC8F],
+    [0x3FFE653924676D76, 0xBC863FF87522B735],
+    [0x3FFE7A51FBC74C83, 0x3C92D522CA0C8DE2],
+    [0x3FFE8F7977CDB740, 0xBC91089480B054B1],
+    [0x3FFEA4AFA2A490DA, 0xBC9E9C23179C2893],
+    [0x3FFEB9F4867CCA6E, 0x3C94832F2293E4F2],
+    [0x3FFECF482D8E67F1, 0xBC9C93F3B411AD8C],
+    [0x3FFEE4AAA2188510, 0x3C91C68DA487568D],
+    [0x3FFEFA1BEE615A27, 0x3C9DC7F486A4B6B0],
+    [0x3FFF0F9C1CB6412A, 0xBC93220065181D45],
+    [0x3FFF252B376BBA97, 0x3C93A1A5BF0D8E43],
+    [0x3FFF3AC948DD7274, 0xBC795A5A3ED837DE],
+    [0x3FFF50765B6E4540, 0x3C99D3E12DD8A18B],
+    [0x3FFF6632798844F8, 0x3C9FA37B3539343E],
+    [0x3FFF7BFDAD9CBE14, 0xBC9DBB12D006350A],
+    [0x3FFF91D802243C89, 0xBC612EA8A779F689],
+    [0x3FFFA7C1819E90D8, 0x3C874853F3A5931E],
+    [0x3FFFBDBA3692D514, 0xBC79677315098EB6],
+    [0x3FFFD3C22B8F71F1, 0x3C62EB74966579E7],
+    [0x3FFFE9D96B2A23D9, 0x3C74A6037442FDE3],
+];
+
+/// For i = 90..=182: inv = 128/i rounded to a double, and -ln(inv) as (hi, lo)
+/// bit patterns from 70-digit decimal evaluation of that exact double.
+static LN_T: [[u64; 3]; 93] = [
+    [0x3FF6C16C16C16C17, 0xBFD68AC83E9C6A15, 0x3C6ACD8A9145FF44],
+    [0x3FF6816816816817, 0xBFD5D5BDDF595F31, 0xBC4D5F75B9A23AE4],
+    [0x3FF642C8590B2164, 0xBFD522AE0738A3D7, 0xBC73840B263ACB43],
+    [0x3FF6058160581606, 0xBFD4718DC271C41C, 0xBC7D8FB4C14C56EE],
+    [0x3FF5C9882B931057, 0xBFD3C25277333183, 0xBC7152D81AF5713A],
+    [0x3FF58ED2308158ED, 0xBFD314F1E1D35CE3, 0xBC722966F61A3C23],
+    [0x3FF5555555555555, 0xBFD269621134DB91, 0xBC7E0EFADD9DB02A],
+    [0x3FF51D07EAE2F815, 0xBFD1BF99635A6B95, 0x3C7E9575C2124912],
+    [0x3FF4E5E0A72F0539, 0xBFD1178E8227E47A, 0xBC7B8CE2D07F1CB7],
+    [0x3FF4AFD6A052BF5B, 0xBFD07138604D5864, 0x3C324E912B16EC8B],
+    [0x3FF47AE147AE147B, 0xBFCF991C6CB3B37A, 0xBC5ECCA0CDF30143],
+    [0x3FF446F86562D9FB, 0xBFCE530EFFE71013, 0x3C6F7627EF82F3F0],
+    [0x3FF4141414141414, 0xBFCD1037F2655E7B, 0x3C53F3ADB7B71CBC],
+    [0x3FF3E22CBCE4A902, 0xBFCBD087383BD8AA, 0x3C41165504AD749E],
+    [0x3FF3B13B13B13B14, 0xBFCA93ED3C8AD9E5, 0xBC6BCAFA9DE97202],
+    [0x3FF3813813813814, 0xBFC95A5ADCF70182, 0xBC68A16283FDBD1C],
+    [0x3FF3521CFB2B78C1, 0xBFC823C16551A3C0, 0xBC66DCD318F4187E],
+    [0x3FF323E34A2B10BF, 0xBFC6F0128B756AB9, 0x3C437967087859B9],
+    [0x3FF2F684BDA12F68, 0xBFC5BF406B543DB0, 0x3C21F5B44C0DF7F7],
+    [0x3FF2C9FB4D812CA0, 0xBFC4913D8333B563, 0x3C50D5604930F137],
+    [0x3FF29E4129E4129E, 0xBFC365FCB0159014, 0xBC6BEA08D2DCA256],
+    [0x3FF27350B8812735, 0xBFC23D712A49C201, 0xBC651C7E9EFAE297],
+    [0x3FF2492492492492, 0xBFC1178E8227E47A, 0x3C50E63A5F01C693],
+    [0x3FF21FB78121FB78, 0xBFBFE89139DBD565, 0x3C5AC9F4215F9394],
+    [0x3FF1F7047DC11F70, 0xBFBDA7276384469E, 0xBC5401FA71733017],
+    [0x3FF1CF06ADA2811D, 0xBFBB6AC88DAD5B1D, 0x3C5002BF768E52D0],
+    [0x3FF1A7B9611A7B96, 0xBFB9335E5D594988, 0x3C5478A85704CCB7],
+    [0x3FF1811811811812, 0xBFB700D30AEAC0E8, 0xBC4A36A677B4C8B2],
+    [0x3FF15B1E5F75270D, 0xBFB4D3115D207EAC, 0xBC3DA7D0B1E10B2F],
+    [0x3FF135C81135C811, 0xBFB2AA04A44717A1, 0xBC5AEA2C72D05C08],
+    [0x3FF1111111111111, 0xBFB08598B59E3A06, 0x3C5DD7009902BF32],
+    [0x3FF0ECF56BE69C90, 0xBFACCB73CDDDB2D0, 0x3C4E48FB0500EFD5],
+    [0x3FF0C9714FBCDA3B, 0xBFA894AA149FB34B, 0x3C42BA0B44CFAEE5],
+    [0x3FF0A6810A6810A7, 0xBFA466AED42DE3F9, 0x3C39BADEFE942718],
+    [0x3FF0842108421084, 0xBFA0415D89E74440, 0xBC4C05CF1D753621],
+    [0x3FF0624DD2F1A9FC, 0xBF98492528C8CAC5, 0x3C3D192D0619FA68],
+    [0x3FF0410410410410, 0xBF90205658935837, 0xBC327C8E8416E717],
+    [0x3FF0204081020408, 0xBF8010157588DE69, 0xBC146662D417CECE],
+    [0x3FF0000000000000, 0x0000000000000000, 0x0000000000000000],
+    [0x3FEFC07F01FC07F0, 0x3F7FE02A6B106799, 0xBBCE44B7E3711E7F],
+    [0x3FEF81F81F81F820, 0x3F8FC0A8B0FC03C4, 0xBC183092C5964281],
+    [0x3FEF44659E4A4271, 0x3F97B91B07D5B126, 0xBC16D80AB38E9430],
+    [0x3FEF07C1F07C1F08, 0x3F9F829B0E7832F8, 0x3C333E3F04F1EF25],
+    [0x3FEECC07B301ECC0, 0x3FA39E87B9FEBD68, 0xBC45BFA937F551B7],
+    [0x3FEE9131ABF0B767, 0x3FA77458F632DCFF, 0x3C08D3CA87B92968],
+    [0x3FEE573AC901E574, 0x3FAB42DD711971B9, 0x3C40A34531F67DB5],
+    [0x3FEE1E1E1E1E1E1E, 0x3FAF0A30C01162A8, 0x3C485F325C5BBACD],
+    [0x3FEDE5D6E3F8868A, 0x3FB16536EEA37AE3, 0x3C52189705CF74CA],
+    [0x3FEDAE6076B981DB, 0x3FB341D7961BD1D0, 0xBC53599F227BECBB],
+    [0x3FED77B654B82C34, 0x3FB51B073F06183C, 0xBC55B61C65E5741A],
+    [0x3FED41D41D41D41D, 0x3FB6F0D28AE56B4E, 0xBC420DB323097324],
+    [0x3FED0CB58F6EC074, 0x3FB8C345D6319B23, 0xBC5294D2F5668495],
+    [0x3FECD85689039B0B, 0x3FBA926D3A4AD562, 0xBC4D7A16EAB1E2AD],
+    [0x3FECA4B3055EE191, 0x3FBC5E548F5BC743, 0x3C42EB0BF7C0B0D9],
+    [0x3FEC71C71C71C71C, 0x3FBE27076E2AF2EA, 0xBC361578001E015A],
+    [0x3FEC3F8F01C3F8F0, 0x3FBFEC9131DBEABC, 0xBC55746B9981B36C],
+    [0x3FEC0E070381C0E0, 0x3FC0D77E7CD08E5B, 0x3C69A5DC5E9030AD],
+    [0x3FEBDD2B899406F7, 0x3FC1B72AD52F67A2, 0xBC6FBE7EE5C69946],
+    [0x3FEBACF914C1BAD0, 0x3FC29552F81FF521, 0x3C6301771C407DC0],
+    [0x3FEB7D6C3DDA338B, 0x3FC371FC201E8F75, 0x3C1E6CB62AF18A02],
+    [0x3FEB4E81B4E81B4F, 0x3FC44D2B6CCB7D1C, 0x3C47D3D950F87E23],
+    [0x3FEB2036406C80D9, 0x3FC526E5E3A1B438, 0xBC6546FF8A470D3A],
+    [0x3FEAF286BCA1AF28, 0x3FC5FF3070A793D6, 0xBC5BC60EFAFC6F6C],
+    [0x3FEAC5701AC5701B, 0x3FC6D60FE719D21B, 0x3C6D551D97132E87],
+    [0x3FEA98EF606A63BE, 0x3FC7AB890210D907, 0xBC61072534A57E7D],
+    [0x3FEA6D01A6D01A6D, 0x3FC87FA06520C911, 0xBC69F7FDBFA08D9A],
+    [0x3FEA41A41A41A41A, 0x3FC9525A9CF456B6, 0xBC626FB3E2B1D1DA],
+    [0x3FEA16D3F97A4B02, 0x3FCA23BC1FE2B561, 0x3C624DC46C1EA664],
+    [0x3FE9EC8E951033D9, 0x3FCAF3C94E80BFF3, 0x3C6A3398064DF33E],
+    [0x3FE9C2D14EE4A102, 0x3FCBC286742D8CD4, 0x3C5CFCE744870F57],
+    [0x3FE999999999999A, 0x3FCC8FF7C79A9A20, 0xBC64F689F8434011],
+    [0x3FE970E4F80CB872, 0x3FCD5C216B4FBB94, 0xBC5A37794D03657D],
+    [0x3FE948B0FCD6E9E0, 0x3FCE27076E2AF2E8, 0xBC461578001E015E],
+    [0x3FE920FB49D0E229, 0x3FCEF0ADCBDC5935, 0x3C6E8637950DC20D],
+    [0x3FE8F9C18F9C18FA, 0x3FCFB9186D5E3E29, 0x3C6355519B0DE535],
+    [0x3FE8D3018D3018D3, 0x3FD0402594B4D041, 0xBC608EC217A5022D],
+    [0x3FE8ACB90F6BF3AA, 0x3FD0A324E27390E2, 0x3C7BDCFDE8061C03],
+    [0x3FE886E5F0ABB04A, 0x3FD1058BF9AE4AD4, 0x3C03F415699663EC],
+    [0x3FE8618618618618, 0x3FD1675CABABA60F, 0x3C2CE63EAB883727],
+    [0x3FE83C977AB2BEDD, 0x3FD1C898C16999FB, 0x3C79F1A39D500E3C],
+    [0x3FE8181818181818, 0x3FD22941FBCF7966, 0xBC5DBD7AC258A2BD],
+    [0x3FE7F405FD017F40, 0x3FD2895A13DE86A4, 0x3C77AD24C13F040F],
+    [0x3FE7D05F417D05F4, 0x3FD2E8E2BAE11D31, 0xBC61E99B72BD7BF2],
+    [0x3FE7AD2208E0ECC3, 0x3FD347DD9A987D56, 0xBC716EA62C048CFB],
+    [0x3FE78A4C8178A4C8, 0x3FD3A64C556945EA, 0x3C3CBCD735D03424],
+    [0x3FE767DCE434A9B1, 0x3FD404308686A7E4, 0xBC6F79F6C1059CDB],
+    [0x3FE745D1745D1746, 0x3FD4618BC21C5EC2, 0xBC27A42642661C62],
+    [0x3FE724287F46DEBC, 0x3FD4BE5F957778A1, 0xBC54B366B609027A],
+    [0x3FE702E05C0B8170, 0x3FD51AAD872DF82E, 0xBC7D8DB0A7CC1543],
+    [0x3FE6E1F76B4337C7, 0x3FD5767717455A6C, 0xBC6FB2A49AF933E8],
+    [0x3FE6C16C16C16C17, 0x3FD5D1BDBF5809CA, 0xBC77DC9C7C23801F],
+    [0x3FE6A13CD1537290, 0x3FD62C82F2B9C796, 0xBC5090A0DD59FE35],
+    [0x3FE6816816816817, 0x3FD686C81E9B14AD, 0x3C7710AF840538E3],
+];
+
+// ----- fast paths for exp, ln, tan, pow and the hyperbolics (Ziv) ---------
+//
+// Same contract as above: a double-precision evaluation with error-free steps
+// and a stated bound; when the bound straddles a rounding boundary the
+// double-double route decides. The relative error of every (hi, lo) below was
+// audited against the double-double route in `fast_paths_audit`.
+
+/// ln(2)/256 split for Cody-Waite reduction: E0 has 34 significant bits, so
+/// k * E0 is exact for |k| < 2^19; the rest of ln(2)/256 below E1 is ~5e-30.
+const EXP_E0: f64 = f64::from_bits(0x3F66_2E42_FEF8_0000);
+const EXP_E1: f64 = f64::from_bits(0x3D31_CF79_ABC9_E3B4);
+const EXP_INV: f64 = f64::from_bits(0x4077_1547_652B_82FE); // 256/ln(2)
+
+/// exp(xh + xl) for |xh| <= 708.3 as (hi, lo, n): the value is (hi + lo) 2^n,
+/// hi in [~0.99, ~2.01), relative error of (hi, lo) below 2^-66.
+#[inline(always)]
+fn exp_fast(xh: f64, xl: f64) -> (f64, f64, i32) {
+    const SHIFT: f64 = 6_755_399_441_055_744.0; // 1.5 * 2^52
+    let kf = (xh * EXP_INV + SHIFT) - SHIFT;
+    let k = kf as i64;
+    // xh - kf E0 is exact (Sterbenz); |r| <= ln(2)/512 + tiny.
+    let r = two_sum(xh - kf * EXP_E0, xl - kf * EXP_E1);
+    let (rh, rl) = (r.hi, r.lo);
+    // exp(rh) - 1 - rh; the omitted r^6/720 is below 2^-66.
+    let p = rh * rh * (0.5 + rh * (1.0 / 6.0 + rh * (1.0 / 24.0 + rh * (1.0 / 120.0))));
+    let (th, tl) = table(&EXP2_T, (k & 255) as usize);
+    // T (1 + q), q = rh + rl + p (+ rh rl, far below the bound).
+    let m = two_prod_unscaled(th, rh);
+    let h = fast_two_sum(th, m.hi);
+    let lo = h.lo + m.lo + tl + th * (rl + p) + tl * (rh + p);
+    (h.hi, lo, (k >> 8) as i32)
+}
+
+/// ln(2) split so that e * LN2_A is exact for |e| < 2^11; the rest below
+/// LN2_B is ~2e-31.
+const LN2_A: f64 = f64::from_bits(0x3FE6_2E42_FEFA_3800);
+const LN2_B: f64 = f64::from_bits(0x3D2E_F357_93C7_6730);
+
+/// ln(x) for a positive normal x as (hi, lo), relative error below 2^-67:
+/// x = 2^e m, m inv_i = 1 + r with inv_i ~ 128/i, ln x = e ln2 - ln(inv_i) + ln1p(r).
+#[inline(always)]
+fn ln_fast(x: f64) -> (f64, f64) {
+    // Branch-free split x = 2^e m with m in [sqrt(1/2), sqrt(2)).
+    let bits = x.to_bits();
+    let k = (bits.wrapping_sub(0x3FE6_A09E_667F_3BCD) as i64) >> 52;
+    let m = f64::from_bits(bits.wrapping_sub((k as u64) << 52));
+    let e = k;
+    let i = (m * 128.0 + 0.5) as usize;
+    let [inv, lh, ll] = LN_T[i - 90].map(f64::from_bits);
+    // m inv = 1 + rh + rl exactly (Dekker; P.hi - 1 is exact by Sterbenz).
+    let pr = two_prod_unscaled(m, inv);
+    let (rh, rl) = (pr.hi - 1.0, pr.lo);
+    // ln1p(r) = r - r^2/2 + r^3 (1/3 - r/4 + ...), |r| < 2^-7.4; terms past
+    // r^10 are below 2^-80. rl (up to 2^-54) enters through the derivative
+    // 1 - r + r^2; its square is far below the bound.
+    let sq = two_prod_unscaled(rh, rh);
+    let t = rh
+        * sq.hi
+        * (1.0 / 3.0
+            + rh * (-0.25
+                + rh * (0.2
+                    + rh * (-1.0 / 6.0
+                        + rh * (1.0 / 7.0 + rh * (-0.125 + rh * (1.0 / 9.0 + rh * -0.1)))))));
+    let ef = e as f64;
+    let s = two_sum(ef * LN2_A, lh);
+    let s2 = two_sum(s.hi, rh);
+    let s3 = two_sum(s2.hi, -0.5 * sq.hi);
+    let lo = s.lo + s2.lo + s3.lo + ll + ef * LN2_B + rl - 0.5 * sq.lo + rl * (sq.hi - rh) + t;
+    let f = fast_two_sum(s3.hi, lo);
+    (f.hi, f.lo)
+}
+
+/// Relative bound used for ln_fast results (the audit measures below 2^-70).
+const LN_ERR: f64 = 6.776_263_578_034_403e-21; // 2^-67
+/// Absolute bound for ln_fast results: the rounding of the r^3 polynomial
+/// (|r^3/3| < 2^-23) dominates; the audit measures 2^-75.
+const LN_ABS: f64 = 1.058_791_184_067_875_4e-22; // 2^-73
+
+/// The correctly rounded exp(x) when the fast path decides, else None.
+// `!(a <= b)` is deliberate: it also rejects NaN.
+#[allow(clippy::neg_cmp_op_on_partial_ord)]
+#[inline(always)]
+fn exp_try(x: f64) -> Option<f64> {
+    if !(x.abs() <= 708.0) {
+        return None;
+    }
+    let (h, l, n) = exp_fast(x, 0.0);
+    ziv(h, l, h * FAST_ERR).map(|v| v * pow2(n))
+}
+
+#[inline(always)]
+fn ln_try(x: f64) -> Option<f64> {
+    if !(f64::MIN_POSITIVE..=f64::MAX).contains(&x) {
+        return None;
+    }
+    let (h, l) = ln_fast(x);
+    ziv(h, l, h.abs() * LN_ERR)
+}
+
+#[inline(always)]
+fn tan_try(x: f64) -> Option<f64> {
+    let (q, r) = reduce_fast(x)?;
+    // sin_cos_fast's (hi, lo) are not normalised.
+    let s = sin_cos_fast(r, false);
+    let c = sin_cos_fast(r, true);
+    let Dd { hi: sh, lo: sl } = fast_two_sum(s.0, s.1);
+    let Dd { hi: ch, lo: cl } = fast_two_sum(c.0, c.1);
+    let (nh, nl, dh, dl) = if q & 1 == 0 {
+        (sh, sl, ch, cl)
+    } else {
+        (-ch, -cl, sh, sl)
+    };
+    if nh == 0.0 {
+        return None;
+    }
+    let qh = nh / dh;
+    let p = two_prod(qh, dh);
+    let ql = (((nh - p.hi) - p.lo) + nl - qh * dl) / dh;
+    ziv(qh, ql, qh.abs() * (3.0 * FAST_ERR))
+}
+
+/// (exp(a), exp(-a)) as DD values for 0 <= a <= 708 through the fast kernel
+/// (two independent evaluations rather than a double-double division).
+#[inline(always)]
+fn exp_pair(a: f64) -> (Dd, Dd) {
+    let (h, l, n) = exp_fast(a, 0.0);
+    let (h2, l2, n2) = exp_fast(-a, 0.0);
+    (
+        fast_two_sum(h, l).scale(pow2(n)),
+        fast_two_sum(h2, l2).scale(pow2(n2)),
+    )
+}
+
+// `!(a <= b)` is deliberate: it also rejects NaN.
+#[allow(clippy::neg_cmp_op_on_partial_ord)]
+#[inline(always)]
+fn cosh_try(ax: f64) -> Option<f64> {
+    if !(ax <= 708.0) {
+        return None;
+    }
+    let (e, f) = exp_pair(ax);
+    let v = e.add(f).scale(0.5);
+    ziv(v.hi, v.lo, v.hi * (2.0 * FAST_ERR))
+}
+
+#[inline(always)]
+fn sinh_try(ax: f64) -> Option<f64> {
+    // Below 0.35 the subtraction cancels; the double-double route decides.
+    if !(0.35..=708.0).contains(&ax) {
+        return None;
+    }
+    let (e, f) = exp_pair(ax);
+    let v = e.sub(f).scale(0.5);
+    ziv(v.hi, v.lo, v.hi * (6.0 * FAST_ERR))
+}
+
+#[inline(always)]
+fn tanh_try(ax: f64) -> Option<f64> {
+    if !(0.35..=22.0).contains(&ax) {
+        return None;
+    }
+    let (e, f) = exp_pair(ax);
+    let (num, den) = (e.sub(f), e.add(f));
+    let qh = num.hi / den.hi;
+    let p = two_prod_unscaled(qh, den.hi);
+    let ql = (((num.hi - p.hi) - p.lo) + num.lo - qh * den.lo) / den.hi;
+    ziv(qh, ql, qh * (10.0 * FAST_ERR))
+}
+
+/// x^y for x > 0 normal and finite y through ln_fast and exp_fast, when the
+/// product y ln x stays within the normal exp range.
+// `!(a <= b)` is deliberate: it also rejects NaN.
+#[allow(clippy::neg_cmp_op_on_partial_ord)]
+#[inline(always)]
+fn pow_try(x: f64, y: f64) -> Option<f64> {
+    if !((f64::MIN_POSITIVE..=f64::MAX).contains(&x) && y.abs() <= 1.0e300) {
+        return None;
+    }
+    let (lh, ll) = ln_fast(x);
+    let t = two_prod(y, lh);
+    let th = t.hi;
+    if !(th.abs() <= 708.0) {
+        return None;
+    }
+    let tl = t.lo + y * ll;
+    let (h, l, n) = exp_fast(th, tl);
+    // Relative error: the argument error |y| err(ln x) plus its roundings
+    // (below |t| 2^-100), and exp's own.
+    let eln = (lh.abs() * LN_ERR).min(LN_ABS);
+    let err = h * (y.abs() * eln + th.abs() * 1.0e-30 + FAST_ERR);
+    ziv(h, l, err).map(|v| v * pow2(n))
+}
+
 // ----- hyperbolic ----------------------------------------------------------
 
 pub(crate) fn sinh(x: f64) -> f64 {
     let ax = x.abs();
     if !x.is_finite() || ax < 1.0e-9 {
         return x;
+    }
+    if let Some(v) = sinh_try(ax) {
+        return v.copysign(x);
     }
     let r = if ax > 709.0 {
         exp_finish(Dd::from(ax).sub(LN2))
@@ -1668,6 +2241,9 @@ pub(crate) fn cosh(x: f64) -> f64 {
     if ax < 1.0e-9 {
         return 1.0;
     }
+    if let Some(v) = cosh_try(ax) {
+        return v;
+    }
     if ax > 709.0 {
         return exp_finish(Dd::from(ax).sub(LN2));
     }
@@ -1682,6 +2258,9 @@ pub(crate) fn tanh(x: f64) -> f64 {
     }
     if ax > 22.0 {
         return 1.0f64.copysign(x);
+    }
+    if let Some(v) = tanh_try(ax) {
+        return v.copysign(x);
     }
     let p = expm1_dd(Dd::from(2.0 * ax));
     p.div(p.add_f(2.0)).round().copysign(x)
@@ -1981,6 +2560,14 @@ mod tests {
             0xC008000000000000,
             0x4080000000000005,
         ),
+        // Result near 2^-1019: scaling the double-double tail made it
+        // subnormal and rounded it (70-digit check: ...449 is nearer).
+        (
+            "exp",
+            0xC08613615592F908,
+            0x0000000000000000,
+            0x003CCB681E429421,
+        ),
         (
             "exp",
             0x3CA0000000000000,
@@ -2063,6 +2650,177 @@ mod tests {
         assert_eq!(710.0f64.dsinh(), 710.0f64.dcosh());
         assert_eq!(800.0f64.dcosh(), inf);
         assert_eq!(f64::MAX.dasinh(), f64::from_bits(0x408633CE8FB9F87E));
+    }
+
+    /// Deterministic xorshift64* stream for the audits.
+    struct Rng(u64);
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 >> 12;
+            self.0 ^= self.0 << 25;
+            self.0 ^= self.0 >> 27;
+            self.0.wrapping_mul(0x2545_F491_4F6C_DD1D)
+        }
+        /// Uniform in [lo, hi).
+        fn range(&mut self, lo: f64, hi: f64) -> f64 {
+            lo + (hi - lo) * ((self.next() >> 11) as f64 * (1.0 / 9_007_199_254_740_992.0))
+        }
+        /// Log-uniform positive value in [2^lo, 2^hi).
+        fn log(&mut self, lo: f64, hi: f64) -> f64 {
+            let e = self.range(lo, hi);
+            let i = e.floor();
+            super::ldexp(1.0 + (e - i), i as i32).max(f64::MIN_POSITIVE)
+        }
+    }
+
+    fn rel(a: super::Dd, b: super::Dd) -> f64 {
+        (a.sub(b).hi / b.hi).abs()
+    }
+
+    fn tan_slow(x: f64) -> f64 {
+        let (q, r) = super::reduce_pio2(x);
+        let (s, c) = (super::sin_kernel(r), super::cos_kernel(r));
+        if q & 1 == 0 {
+            s.div(c).round()
+        } else {
+            c.div(s).neg().round()
+        }
+    }
+
+    /// Every fast path must return exactly the double-double result (both are
+    /// correctly rounded), and the fast kernels' measured error must sit well
+    /// inside the bound their Ziv tests assume.
+    #[test]
+    fn fast_paths_audit() {
+        use super::{exp_fast, ln_fast, Dd};
+        let mut g = Rng(0x9E37_79B9_7F4A_7C15);
+        let (mut e_exp, mut e_ln, mut e_ln_abs) = (0.0f64, 0.0f64, 0.0f64);
+        let mut hits = [0usize; 7];
+        let mut tanh_n = 0usize;
+        for _ in 0..200_000 {
+            // exp
+            let x = g.range(-708.0, 708.0);
+            let (h, l, n) = exp_fast(x, 0.0);
+            let (m, k) = super::exp_dd(Dd::from(x));
+            let fast = super::scale_exp(super::fast_two_sum(h, l), n - k);
+            e_exp = e_exp.max(rel(fast, m));
+            hits[0] += super::exp_try(x).is_some() as usize;
+            assert_eq!(
+                x.dexp().to_bits(),
+                super::exp_finish(Dd::from(x)).to_bits(),
+                "exp({x:e})"
+            );
+            // ln
+            let x = g.log(-1020.0, 1020.0);
+            let (h, l) = ln_fast(x);
+            let want = super::ln_dd(Dd::from(x));
+            if want.hi != 0.0 {
+                e_ln = e_ln.max(rel(super::fast_two_sum(h, l), want));
+            }
+            e_ln_abs = e_ln_abs.max(super::fast_two_sum(h, l).sub(want).hi.abs());
+            hits[1] += super::ln_try(x).is_some() as usize;
+            assert_eq!(x.dln().to_bits(), want.round().to_bits(), "ln({x:e})");
+            let x = g.range(0.5, 2.0);
+            assert_eq!(
+                x.dln().to_bits(),
+                super::ln_dd(Dd::from(x)).round().to_bits(),
+                "ln({x:e})"
+            );
+            // tan
+            let x = g.range(-1.0e4, 1.0e4);
+            hits[2] += super::tan_try(x).is_some() as usize;
+            assert_eq!(x.dtan().to_bits(), tan_slow(x).to_bits(), "tan({x:e})");
+            // pow
+            let (x, y) = (g.log(-60.0, 60.0), g.range(-15.0, 15.0));
+            hits[3] += super::pow_try(x, y).is_some() as usize;
+            assert_eq!(
+                x.dpowf(y).to_bits(),
+                super::pow_slow(x, y).to_bits(),
+                "pow({x:e}, {y:e})"
+            );
+            // hyperbolics
+            let x = g.range(0.0, 30.0);
+            let e = super::exp_value(Dd::from(x));
+            let cosh = e.add(Dd::from(1.0).div(e)).scale(0.5).round();
+            hits[4] += super::cosh_try(x).is_some() as usize;
+            assert_eq!(x.dcosh().to_bits(), cosh.to_bits(), "cosh({x:e})");
+            let p = super::expm1_dd(Dd::from(x));
+            let sinh = p.add(p.div(p.add_f(1.0))).scale(0.5).round();
+            hits[5] += super::sinh_try(x).is_some() as usize;
+            assert_eq!(x.dsinh().to_bits(), sinh.to_bits(), "sinh({x:e})");
+            if x <= 22.0 {
+                let p = super::expm1_dd(Dd::from(2.0 * x));
+                let tanh = p.div(p.add_f(2.0)).round();
+                tanh_n += 1;
+                hits[6] += super::tanh_try(x).is_some() as usize;
+                assert_eq!(x.dtanh().to_bits(), tanh.to_bits(), "tanh({x:e})");
+            }
+        }
+        // MEASURED: exp below 2^-66 against the bound 2^-62; ln below 2^-70
+        // relative against 2^-67 and about 2^-75 absolute against 2^-73.
+        assert!(e_exp < super::FAST_ERR / 16.0, "exp kernel error {e_exp:e}");
+        assert!(e_ln < super::LN_ERR / 8.0, "ln kernel error {e_ln:e}");
+        assert!(
+            e_ln_abs < super::LN_ABS / 4.0,
+            "ln kernel abs error {e_ln_abs:e}"
+        );
+        // The fast paths must actually decide almost every call.
+        for (i, &h) in hits.iter().enumerate() {
+            let n = if i == 6 { tanh_n } else { 200_000 };
+            assert!(h * 100 > n * 95, "fast path {i} decided only {h} of {n}");
+        }
+    }
+
+    /// Speed against the platform library (run with --ignored --nocapture).
+    #[test]
+    #[ignore]
+    fn fast_paths_speed() {
+        use std::hint::black_box;
+        use std::time::Instant;
+        type F = (&'static str, fn(f64) -> f64, fn(f64) -> f64, f64, f64);
+        let cases: [F; 7] = [
+            ("exp", |x| x.dexp(), f64::exp, -700.0, 700.0),
+            ("ln", |x| x.dln(), f64::ln, 1.0e-300, 1.0e300),
+            ("tan", |x| x.dtan(), f64::tan, -100.0, 100.0),
+            (
+                "pow",
+                |x| x.dpowf(1.37),
+                |x| x.powf(1.37),
+                1.0e-100,
+                1.0e100,
+            ),
+            ("sinh", |x| x.dsinh(), f64::sinh, -30.0, 30.0),
+            ("cosh", |x| x.dcosh(), f64::cosh, -30.0, 30.0),
+            ("tanh", |x| x.dtanh(), f64::tanh, -20.0, 20.0),
+        ];
+        let mut g = Rng(7);
+        for (name, ours, plat, lo, hi) in cases {
+            let xs: Vec<f64> = (0..1_000_000)
+                .map(|_| {
+                    if name == "ln" || name == "pow" {
+                        g.log(-330.0, 330.0)
+                    } else {
+                        g.range(lo, hi)
+                    }
+                })
+                .collect();
+            let time = |f: fn(f64) -> f64| {
+                let t = Instant::now();
+                let mut s = 0.0;
+                for &x in &xs {
+                    s += f(black_box(x));
+                }
+                black_box(s);
+                t.elapsed().as_secs_f64()
+            };
+            let (a, b) = (time(ours), time(plat));
+            println!(
+                "{name}: detmath {:.1} ns, platform {:.1} ns, ratio {:.2}",
+                a * 1e3,
+                b * 1e3,
+                a / b
+            );
+        }
     }
 
     #[test]
