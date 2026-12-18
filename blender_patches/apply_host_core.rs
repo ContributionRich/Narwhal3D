@@ -92,7 +92,18 @@ elseif(WIN32)
     "LINKER:/EXPORT:nh_scene_data_new"
     "LINKER:/EXPORT:nh_scene_data_remove"
     "LINKER:/EXPORT:nh_scene_polylines"
-    "LINKER:/EXPORT:nh_scene_render")
+    "LINKER:/EXPORT:nh_scene_render"
+    "LINKER:/EXPORT:narwhal_host_core_service_register"
+    "LINKER:/EXPORT:narwhal_host_core_service_unregister"
+    "LINKER:/EXPORT:narwhal_host_core_input_register"
+    "LINKER:/EXPORT:narwhal_host_core_input_unregister"
+    "LINKER:/EXPORT:narwhal_host_core_input_capture"
+    "LINKER:/EXPORT:narwhal_host_core_input_release"
+    "LINKER:/EXPORT:narwhal_host_core_clipboard_get"
+    "LINKER:/EXPORT:narwhal_host_core_clipboard_set"
+    "LINKER:/EXPORT:narwhal_host_core_timer_schedule"
+    "LINKER:/EXPORT:narwhal_host_core_timer_cancel"
+    "LINKER:/EXPORT:narwhal_host_core_redraw_request")
 endif()
 "#;
 // Native input service: consumed events leave through the existing pie-filter
@@ -105,7 +116,8 @@ fn input_hook() -> String {
 // A7 native servicing & #216 native input registration: exact host-core entry points
 // exported from the executable (exact names, never a wildcard). Unix version script only.
 // Shares SYMBOLS with the scene export above; the two anchors are disjoint.
-const SERVICE_SYMBOLS_ANCHOR: &str = "global:\n  /* Essential symbols for the program to start and exit. */";
+const SERVICE_SYMBOLS_ANCHOR: &str =
+    "global:\n  /* Essential symbols for the program to start and exit. */";
 const SERVICE_EXPORTS: [&str; 11] = [
     "narwhal_host_core_service_register",
     "narwhal_host_core_service_unregister",
@@ -253,7 +265,8 @@ fn plan(root: &Path) -> Result<Vec<(PathBuf, String)>, String> {
         // A mutated installed export must not be stacked under a second one.
         if relative == SYMBOLS
             && old == SCENE_SYMBOLS_ANCHOR
-            && text.contains("NARWHAL_SCENE_PUBLICATION_V1") {
+            && text.contains("NARWHAL_SCENE_PUBLICATION_V1")
+        {
             return Err(format!("changed installed symbol export: {relative}"));
         }
         // Partial/mutated installed CMake blocks must not be stacked.
@@ -270,10 +283,10 @@ fn plan(root: &Path) -> Result<Vec<(PathBuf, String)>, String> {
         ("windowmanager/intern/wm_narwhal_hooks.cc", HOOKS),
     ] {
         let path = root.join(relative);
-        if let Ok(meta) = fs::symlink_metadata(&path) {
-            if !meta.is_file() || meta.file_type().is_symlink() {
-                return Err(format!("not a regular destination: {}", path.display()));
-            }
+        if let Ok(meta) = fs::symlink_metadata(&path)
+            && (!meta.is_file() || meta.file_type().is_symlink())
+        {
+            return Err(format!("not a regular destination: {}", path.display()));
         }
         files.push((path, text.into()));
     }
@@ -351,6 +364,33 @@ mod tests {
         }
     }
     #[test]
+    fn windows_hook_exports_and_package_wiring() {
+        let windows = cmake_block(true);
+        let exports = &windows[windows.find("elseif(WIN32)").unwrap()..];
+        for name in SERVICE_EXPORTS {
+            assert_eq!(
+                exports
+                    .matches(&format!("\"LINKER:/EXPORT:{name}\""))
+                    .count(),
+                1,
+                "{name}"
+            );
+        }
+        let launcher = include_str!("../packaging/windows/narwhal3d_launcher.c");
+        assert!(
+            launcher.contains("SetEnvironmentVariableW(L\"NARWHAL_UI_CORE_LIBRARY\", ui_core)")
+        );
+        assert!(launcher.contains("GetFileAttributesW(ui_core)"));
+        assert!(launcher.contains("narwhal_ui_core.dll"));
+        let builder = include_str!("../scripts/build_windows_preview.ps1");
+        assert!(builder.contains("$env:NARWHAL_HOST_CORE_ARCHIVE = $HostCoreArchiveCmake"));
+        assert!(builder.contains("-DNARWHAL_HOST_CORE_ARCHIVE="));
+        assert!(builder.contains("native/host_core/host/wm_narwhal_hooks.cc"));
+        assert!(builder.contains("RequiredHookExports"));
+        assert!(HOOKS.contains("LoadLibraryA(path)"));
+        assert!(HOOKS.contains("GetProcAddress(library, narwhal_attach_symbol)"));
+    }
+    #[test]
     fn windows_cmake_additions_are_windows_only() {
         // Linux output must stay byte-identical to the pre-Windows block.
         assert_eq!(cmake_block(false), CMAKE);
@@ -360,9 +400,15 @@ mod tests {
         assert!(windows.contains(
             "elseif(MSVC)\n  target_link_libraries(bf_windowmanager PUBLIC ntdll userenv ws2_32 dbghelp)\nendif()"
         ));
-        let env = windows.find(CMAKE_WINDOWS_ARCHIVE_ENV).expect("env fallback");
+        let env = windows
+            .find(CMAKE_WINDOWS_ARCHIVE_ENV)
+            .expect("env fallback");
         assert!(env < windows.find("if(NOT IS_ABSOLUTE").unwrap());
-        assert_eq!(windows.len(), CMAKE.len() + CMAKE_WINDOWS_ARCHIVE_ENV.len() + CMAKE_WINDOWS_LIBS.len() - CMAKE_WINDOWS_LIBS_ANCHOR.len());
+        assert_eq!(
+            windows.len(),
+            CMAKE.len() + CMAKE_WINDOWS_ARCHIVE_ENV.len() + CMAKE_WINDOWS_LIBS.len()
+                - CMAKE_WINDOWS_LIBS_ANCHOR.len()
+        );
     }
     #[test]
     fn service_exports_are_exact_and_reach_the_version_script() {
@@ -380,10 +426,19 @@ mod tests {
                 .or_else(|| SHIM.find("extern \"C\" {\r\n"))
                 .expect("C declaration block");
             let declared = SHIM[block..].find(&format!("NARWHAL_HOST_CORE_EXPORT int32_t {name}("));
-            assert!(declared.is_some_and(|d| block + d < SHIM.find(&definition).unwrap()), "{name}");
+            assert!(
+                declared.is_some_and(|d| block + d < SHIM.find(&definition).unwrap()),
+                "{name}"
+            );
         }
-        assert!(!map.contains("narwhal_host_core_service_*"), "never a wildcard export");
-        assert!(!map.contains("narwhal_host_core_input_*"), "never a wildcard export");
+        assert!(
+            !map.contains("narwhal_host_core_service_*"),
+            "never a wildcard export"
+        );
+        assert!(
+            !map.contains("narwhal_host_core_input_*"),
+            "never a wildcard export"
+        );
         apply(&f.0, true).unwrap();
         // A changed anchor is refused before any write.
         let g = Fixture::new();
@@ -831,7 +886,10 @@ mod tests {
         assert_eq!(fs::read_to_string(&hooks).unwrap(), HOOKS);
         let cmake = fs::read_to_string(f.0.join("windowmanager/CMakeLists.txt")).unwrap();
         assert_eq!(cmake.matches("  intern/wm_narwhal_hooks.cc\n").count(), 1);
-        assert!(cmake.contains("intern/wm_narwhal_hooks.cc PROPERTIES COMPILE_OPTIONS \"-fexceptions\""));
+        assert!(
+            cmake
+                .contains("intern/wm_narwhal_hooks.cc PROPERTIES COMPILE_OPTIONS \"-fexceptions\"")
+        );
         // The host services table names every clipboard and timer export.
         for name in [
             "narwhal_host_core_clipboard_get",
@@ -840,7 +898,11 @@ mod tests {
             "narwhal_host_core_timer_cancel",
         ] {
             assert!(SERVICE_EXPORTS.contains(&name), "{name}");
-            assert_eq!(SHIM.matches(&format!("    {name},\n")).count(), 1, "{name} in table");
+            assert_eq!(
+                SHIM.matches(&format!("    {name},\n")).count(),
+                1,
+                "{name} in table"
+            );
         }
         assert!(HOOKS.contains("WM_clipboard_text_get(primary, true, &len)"));
         assert!(HOOKS.contains("WM_clipboard_text_set(text.c_str(), primary)"));

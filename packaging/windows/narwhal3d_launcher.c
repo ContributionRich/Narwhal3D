@@ -90,15 +90,17 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR command_line, 
   }
   *slash = L'\0';
 
-  wchar_t runtime[32768], bootstrap[32768], welcome[32768];
-  if (_snwprintf(runtime, 32768, L"%ls\\runtime\\blender.exe", root) < 0 ||
+  wchar_t runtime[32768], bootstrap[32768], welcome[32768], ui_core[32768];
+  if (_snwprintf(ui_core, 32768, L"%ls\\app\\runtime\\windows-x86_64\\bin\\narwhal_ui_core.dll", root) < 0 ||
+      _snwprintf(runtime, 32768, L"%ls\\runtime\\blender.exe", root) < 0 ||
       _snwprintf(bootstrap, 32768, L"%ls\\app\\launch\\bootstrap.py", root) < 0 ||
       _snwprintf(welcome, 32768,
                  L"%ls\\app\\runtime\\windows-x86_64\\bin\\narwhal-welcome.exe", root) < 0) {
     show_error(L"The portable Narwhal 3D path is too long.");
     return 2;
   }
-  if (GetFileAttributesW(runtime) == INVALID_FILE_ATTRIBUTES ||
+  if (GetFileAttributesW(ui_core) == INVALID_FILE_ATTRIBUTES ||
+      GetFileAttributesW(runtime) == INVALID_FILE_ATTRIBUTES ||
       GetFileAttributesW(bootstrap) == INVALID_FILE_ATTRIBUTES ||
       GetFileAttributesW(welcome) == INVALID_FILE_ATTRIBUTES) {
     show_error(L"The portable package is incomplete. Keep Narwhal3D.exe beside the app and runtime folders.");
@@ -141,7 +143,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR command_line, 
     }
   }
 
-  if (!SetEnvironmentVariableW(L"NARWHAL3D_PACKAGE_FORMAT", L"windows-portable") ||
+  if (!SetEnvironmentVariableW(L"NARWHAL_UI_CORE_LIBRARY", ui_core) ||
+      !SetEnvironmentVariableW(L"NARWHAL3D_PACKAGE_FORMAT", L"windows-portable") ||
       !SetEnvironmentVariableW(L"NARWHAL3D_WINDOWS", L"1") ||
       !SetEnvironmentVariableW(L"NARWHAL3D_VERSION", NARWHAL3D_VERSION) ||
       !SetEnvironmentVariableW(L"NARWHAL3D_PACKAGE_PATH", root)) {
