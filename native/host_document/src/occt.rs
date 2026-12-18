@@ -105,6 +105,16 @@ mod sys {
             capacity: usize,
             reason: *mut i32,
         ) -> i64;
+        pub fn narwhal_geometry_core_face_points_v1(
+            input: *const u8,
+            length: usize,
+            moves: *const f64,
+            count: usize,
+            format: u32,
+            output: *mut u8,
+            capacity: usize,
+            reason: *mut i32,
+        ) -> i64;
         pub fn narwhal_geometry_core_volume_properties_v1(
             input: *const u8,
             length: usize,
@@ -283,6 +293,58 @@ pub fn part_transform(
 }
 #[cfg(not(has_geometry_core))]
 pub fn part_transform(_: &[u8], _: u32, _: &[u32], _: &[f64; 16], _: u32) -> Result<Vec<u8>> {
+    Err(Error::new(NOT_BUILT))
+}
+
+/// The one trimmed face in `bytes` with control points moved (`[i, j, dx, dy, dz]`, 0-based),
+/// trims kept as their exact 2D curves, BinTools at `format`. Refusals come back by name.
+#[cfg(has_geometry_core)]
+pub fn face_points(bytes: &[u8], moves: &[[f64; 5]], format: u32) -> Result<Vec<u8>> {
+    let mut reason = 0i32;
+    let mut call = |out: *mut u8, capacity: usize| unsafe {
+        sys::narwhal_geometry_core_face_points_v1(
+            bytes.as_ptr(),
+            bytes.len(),
+            moves.as_ptr().cast(),
+            moves.len(),
+            format,
+            out,
+            capacity,
+            &mut reason,
+        )
+    };
+    let n = call(std::ptr::null_mut(), 0);
+    if n == -7 {
+        return Err(Error::new(format!(
+            "refused: {}",
+            match reason {
+                1 => "control points can be edited on a single surface, not a polysurface",
+                2 => "not implemented yet: control points of this kind of surface (only NURBS and planes)",
+                3 => "no such control point on this surface",
+                4 => "the surface's NURBS form would not keep its trims in place",
+                5 => "a trim of this surface cannot be kept exact",
+                6 => "the edited surface would not be valid with its trims",
+                _ => "the control-point edit cannot stay exact",
+            }
+        )));
+    }
+    if n == -1 {
+        return Err(Error::new(
+            "refused: choose at least one control point to move",
+        ));
+    }
+    if n < 0 {
+        return Err(core_error(n));
+    }
+    let mut out = vec![0u8; n as usize];
+    let k = call(out.as_mut_ptr(), out.len());
+    if k != n {
+        return Err(core_error(if k < 0 { k } else { -6 }));
+    }
+    Ok(out)
+}
+#[cfg(not(has_geometry_core))]
+pub fn face_points(_: &[u8], _: &[[f64; 5]], _: u32) -> Result<Vec<u8>> {
     Err(Error::new(NOT_BUILT))
 }
 

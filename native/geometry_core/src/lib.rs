@@ -14,6 +14,7 @@ pub mod cap;
 pub mod delete_faces;
 pub mod document_master;
 pub mod exact_conversion;
+pub mod face_points;
 pub mod freeform;
 pub mod freeform_math;
 pub mod height_field;
