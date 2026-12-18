@@ -509,6 +509,14 @@ fn malformed_abi_pointers_versions_overlaps_and_capacity_leave_outputs_untouched
         3
     );
 
+    // Bare destination filename with empty parent directory is rejected synchronously.
+    let bare_dest = make_start(&items, b"MM", Some(b"out.step"), None, null_mut());
+    assert_eq!(
+        unsafe { narwhal_step_export_job_start_v1(&bare_dest, token.as_mut_ptr()) },
+        3
+    );
+    assert_eq!(unsafe { token.assume_init() }, SENTINEL_U64);
+
     // Input/output aliasing: token overlaps request buffer or unit buffer.
     #[repr(C)]
     struct Overlap {

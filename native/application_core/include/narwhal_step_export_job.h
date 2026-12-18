@@ -28,7 +28,7 @@
  *    native C/C++ function (never Python) invoked OUTSIDE all Rust locks. When
  *    compound_export_fn is NULL, the worker resolves the native geometry_core
  *    library from NARWHAL_GEOMETRY_CORE (reusing narwhal_geometry_core_step_export_v1
- *    for single-shape batches and narwhal_occt_adapter_step_compound_export_v1
+ *    for single-shape batches and narwhal_geometry_core_step_compound_export_v1
  *    for multi-shape compounds); if unavailable, the job fails with
  *    NARWHAL_STEP_EXPORT_UNAVAILABLE (no Python fallback).
  *  - poll_v1 writes all fields of narwhal_step_export_job_poll_v1_t without

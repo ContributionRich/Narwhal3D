@@ -7170,7 +7170,7 @@
       ],
       "bytes": 1778,
       "native_adapter": null,
-      "native_replacement": "native/application_core/src/step_export_job.rs narwhal_step_export_job_start_v1 / native/geometry_core/cpp/step_adapter.inc narwhal_occt_adapter_step_compound_export_v1",
+      "native_replacement": "native/application_core/src/step_export_job.rs narwhal_step_export_job_start_v1 / native/geometry_core/src/step.rs narwhal_geometry_core_step_compound_export_v1",
       "status": "twin",
       "reachable": "production: export_objects routes .step/.stp to _export_step; live SDK acquisition hookup stays pending until native master/recipe acquisition lands",
       "evidence": {
@@ -7183,7 +7183,7 @@
         ]
       },
       "issue": 677,
-      "note": "Offline native STEP batch worker and refusal ownership plus additive C++ compound wrapper (narwhal_occt_adapter_step_compound_export_v1). _export_step stays in place until live native SDK acquisition wiring lands."
+      "note": "Offline native STEP batch worker and refusal ownership plus additive Rust/C++ compound wrapper (narwhal_geometry_core_step_compound_export_v1 / narwhal_occt_adapter_step_compound_export_v1). _export_step stays in place until live native SDK acquisition wiring lands."
     }
   ],
   "tooling_entries": [

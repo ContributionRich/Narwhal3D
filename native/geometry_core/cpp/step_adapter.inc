@@ -9,15 +9,9 @@
 #include <STEPControl_Writer.hxx>
 #include <TopoDS_Compound.hxx>
 
+#include <cstring>
+#include <limits>
 #include <mutex>
-
-#if defined(_WIN32)
-#define NARWHAL_STEP_ADAPTER_EXPORT __declspec(dllexport)
-#elif defined(__GNUC__) || defined(__clang__)
-#define NARWHAL_STEP_ADAPTER_EXPORT __attribute__((visibility("default")))
-#else
-#define NARWHAL_STEP_ADAPTER_EXPORT
-#endif
 
 namespace {
 
@@ -28,6 +22,24 @@ struct NativeBlob {
 std::mutex& step_statics_lock() {
   static std::mutex lock;
   return lock;
+}
+
+bool adapter_span_wraps(const void* const ptr, const std::size_t bytes) noexcept {
+  if (bytes == 0) return false;
+  if (ptr == nullptr) return true;
+  const auto start = reinterpret_cast<std::uintptr_t>(ptr);
+  return bytes > std::numeric_limits<std::uintptr_t>::max() - start;
+}
+
+bool adapter_spans_overlap(const void* const a,
+                           const std::size_t a_len,
+                           const void* const b,
+                           const std::size_t b_len) noexcept {
+  if (a_len == 0 || b_len == 0) return false;
+  const auto a_start = reinterpret_cast<std::uintptr_t>(a);
+  const auto b_start = reinterpret_cast<std::uintptr_t>(b);
+  if (adapter_span_wraps(a, a_len) || adapter_span_wraps(b, b_len)) return true;
+  return a_start < b_start + b_len && b_start < a_start + a_len;
 }
 
 // Shared STEP writer under the existing process-global unit-static lock/restore.
@@ -128,9 +140,10 @@ extern "C" void* narwhal_occt_adapter_step_export(const std::uint8_t* const inpu
 // Additive exact compound STEP export wrapper (#677): deserializes `count` exact
 // BinTools inputs, composes a TopoDS_Compound (or passes a single shape directly,
 // matching occt_backend.compound), and writes STEPControl_AsIs bytes into caller storage.
-// Two-pass contract: sets *required; returns kBufferTooSmall (1) without touching output
-// when capacity < *required, or kOk (0) after copying.
-extern "C" NARWHAL_STEP_ADAPTER_EXPORT std::int32_t narwhal_occt_adapter_step_compound_export_v1(
+// Two-pass contract: validates all pointers/spans/overlaps before touching *required;
+// returns kBufferTooSmall (1) without touching output when capacity < *required, or
+// kOk (0) after copying.
+extern "C" std::int32_t narwhal_occt_adapter_step_compound_export_v1(
     const std::uint8_t* const* const inputs,
     const std::size_t* const lengths,
     const std::size_t count,
@@ -138,22 +151,12 @@ extern "C" NARWHAL_STEP_ADAPTER_EXPORT std::int32_t narwhal_occt_adapter_step_co
     std::uint8_t* const output,
     const std::size_t capacity,
     std::size_t* const required) noexcept {
-  if (required == nullptr) return kInvalidArgument;
-  if (capacity != 0 && output == nullptr) {
+  if (required == nullptr || adapter_span_wraps(required, sizeof(std::size_t))) {
     return kInvalidArgument;
   }
-  if (output != nullptr && capacity != 0) {
-    const auto out_start = reinterpret_cast<std::uintptr_t>(output);
-    const auto req_start = reinterpret_cast<std::uintptr_t>(required);
-    const std::size_t req_size = sizeof(std::size_t);
-    if (capacity <= std::numeric_limits<std::uintptr_t>::max() - out_start &&
-        req_size <= std::numeric_limits<std::uintptr_t>::max() - req_start &&
-        out_start < req_start + req_size &&
-        req_start < out_start + capacity) {
-      return kInvalidArgument;
-    }
+  if (capacity != 0 && (output == nullptr || adapter_span_wraps(output, capacity))) {
+    return kInvalidArgument;
   }
-  *required = 0;
   if (inputs == nullptr || lengths == nullptr || count == 0 || unit == nullptr) {
     return kInvalidArgument;
   }
@@ -162,8 +165,40 @@ extern "C" NARWHAL_STEP_ADAPTER_EXPORT std::int32_t narwhal_occt_adapter_step_co
   if (count > kMaxStepBatchItems) {
     return kLimitExceeded;
   }
+  if (count > std::numeric_limits<std::size_t>::max() / sizeof(const std::uint8_t*) ||
+      count > std::numeric_limits<std::size_t>::max() / sizeof(std::size_t)) {
+    return kLimitExceeded;
+  }
+  const std::size_t inputs_bytes = count * sizeof(const std::uint8_t*);
+  const std::size_t lengths_bytes = count * sizeof(std::size_t);
+  if (adapter_span_wraps(inputs, inputs_bytes) || adapter_span_wraps(lengths, lengths_bytes)) {
+    return kInvalidArgument;
+  }
+  if (adapter_spans_overlap(required, sizeof(std::size_t), inputs, inputs_bytes) ||
+      adapter_spans_overlap(required, sizeof(std::size_t), lengths, lengths_bytes)) {
+    return kInvalidArgument;
+  }
+  if (capacity != 0 &&
+      (adapter_spans_overlap(output, capacity, required, sizeof(std::size_t)) ||
+       adapter_spans_overlap(output, capacity, inputs, inputs_bytes) ||
+       adapter_spans_overlap(output, capacity, lengths, lengths_bytes))) {
+    return kInvalidArgument;
+  }
+  const std::size_t unit_bytes = std::strlen(unit) + 1;
+  if (adapter_span_wraps(unit, unit_bytes) ||
+      adapter_spans_overlap(required, sizeof(std::size_t), unit, unit_bytes) ||
+      (capacity != 0 && adapter_spans_overlap(output, capacity, unit, unit_bytes))) {
+    return kInvalidArgument;
+  }
   for (std::size_t i = 0; i < count; ++i) {
-    if (inputs[i] == nullptr || lengths[i] == 0) {
+    if (inputs[i] == nullptr || lengths[i] == 0 || adapter_span_wraps(inputs[i], lengths[i])) {
+      return kInvalidArgument;
+    }
+    if (lengths[i] > kMaxStepOutputBytes) {
+      return kLimitExceeded;
+    }
+    if (adapter_spans_overlap(required, sizeof(std::size_t), inputs[i], lengths[i]) ||
+        (capacity != 0 && adapter_spans_overlap(output, capacity, inputs[i], lengths[i]))) {
       return kInvalidArgument;
     }
   }

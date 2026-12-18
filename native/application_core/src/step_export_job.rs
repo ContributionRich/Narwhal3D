@@ -372,7 +372,10 @@ fn parse_start_inputs(
             MAX_PATH_BYTES,
         )?;
         let path = PathBuf::from(raw);
-        if path.as_os_str().is_empty() || path.file_name().is_none() {
+        if path.as_os_str().is_empty()
+            || path.file_name().is_none()
+            || path.parent().is_none_or(|p| p.as_os_str().is_empty())
+        {
             return Err(INVALID);
         }
         Some(path)
@@ -674,15 +677,14 @@ mod dynlib {
     pub(super) type CStrLike = std::ffi::CStr;
 }
 
-type AdapterCompoundFn = unsafe extern "C" fn(
+type GeometryCompoundStepFn = unsafe extern "C" fn(
     inputs: *const *const u8,
     lengths: *const usize,
     count: usize,
     unit: *const c_char,
     output: *mut u8,
     capacity: usize,
-    required: *mut usize,
-) -> i32;
+) -> i64;
 
 type GeometrySingleStepFn = unsafe extern "C" fn(
     input: *const u8,
@@ -691,6 +693,37 @@ type GeometrySingleStepFn = unsafe extern "C" fn(
     output: *mut u8,
     capacity: usize,
 ) -> i64;
+
+fn run_two_pass_geometry_core(
+    invoke: impl Fn(*mut u8, usize) -> i64,
+) -> Result<Vec<u8>, (i32, String)> {
+    let required = invoke(std::ptr::null_mut(), 0);
+    if required <= 0 {
+        return Err(map_geometry_i64_error(required));
+    }
+    let Ok(required_len) = usize::try_from(required) else {
+        return Err((LIMIT, "STEP SDK output size overflows usize".to_owned()));
+    };
+    if required_len > MAX_BYTES {
+        return Err((
+            LIMIT,
+            "STEP SDK output exceeds maximum buffer size".to_owned(),
+        ));
+    }
+    let mut buffer = vec![0u8; required_len];
+    let written = invoke(buffer.as_mut_ptr(), buffer.len());
+    if written != required {
+        return Err(if written < 0 {
+            map_geometry_i64_error(written)
+        } else {
+            (
+                KERNEL_ERROR,
+                "STEP SDK output changed between passes".to_owned(),
+            )
+        });
+    }
+    Ok(buffer)
+}
 
 fn run_two_pass_compound(
     invoke: impl Fn(*mut u8, usize, *mut usize) -> i32,
@@ -776,10 +809,10 @@ fn invoke_sdk_export(
 
     // Prefer the additive compound wrapper when exported; for single-shape batches,
     // reuse the existing narwhal_geometry_core_step_export_v1 export.
-    if let Some(sym) = unsafe { library.symbol(c"narwhal_occt_adapter_step_compound_export_v1") } {
-        // SAFETY: symbol matches AdapterCompoundFn signature in step_adapter.inc.
-        let func: AdapterCompoundFn = unsafe { std::mem::transmute(sym) };
-        return run_two_pass_compound(|out, cap, req| unsafe {
+    if let Some(sym) = unsafe { library.symbol(c"narwhal_geometry_core_step_compound_export_v1") } {
+        // SAFETY: symbol matches GeometryCompoundStepFn in geometry_core/src/step.rs.
+        let func: GeometryCompoundStepFn = unsafe { std::mem::transmute(sym) };
+        return run_two_pass_geometry_core(|out, cap| unsafe {
             func(
                 ptrs.as_ptr(),
                 lens.as_ptr(),
@@ -787,7 +820,6 @@ fn invoke_sdk_export(
                 unit_c.as_ptr(),
                 out,
                 cap,
-                req,
             )
         });
     }
@@ -797,53 +829,20 @@ fn invoke_sdk_export(
     {
         // SAFETY: symbol matches GeometrySingleStepFn in geometry_core/src/step.rs.
         let func: GeometrySingleStepFn = unsafe { std::mem::transmute(sym) };
-        let required = unsafe {
+        return run_two_pass_geometry_core(|out, cap| unsafe {
             func(
                 first_pin.brep.as_ptr(),
                 first_pin.brep.len(),
                 unit_c.as_ptr(),
-                std::ptr::null_mut(),
-                0,
+                out,
+                cap,
             )
-        };
-        if required <= 0 {
-            return Err(map_geometry_i64_error(required));
-        }
-        let Ok(required_len) = usize::try_from(required) else {
-            return Err((LIMIT, "STEP SDK output size overflows usize".to_owned()));
-        };
-        if required_len > MAX_BYTES {
-            return Err((
-                LIMIT,
-                "STEP SDK output exceeds maximum buffer size".to_owned(),
-            ));
-        }
-        let mut buffer = vec![0u8; required_len];
-        let written = unsafe {
-            func(
-                first_pin.brep.as_ptr(),
-                first_pin.brep.len(),
-                unit_c.as_ptr(),
-                buffer.as_mut_ptr(),
-                buffer.len(),
-            )
-        };
-        if written != required {
-            return Err(if written < 0 {
-                map_geometry_i64_error(written)
-            } else {
-                (
-                    KERNEL_ERROR,
-                    "STEP SDK single-shape output changed between passes".to_owned(),
-                )
-            });
-        }
-        return Ok(buffer);
+        });
     }
 
     Err((
         UNAVAILABLE,
-        "native STEP compound export wrapper narwhal_occt_adapter_step_compound_export_v1 is unavailable"
+        "native STEP compound export wrapper narwhal_geometry_core_step_compound_export_v1 is unavailable"
             .to_owned(),
     ))
 }
