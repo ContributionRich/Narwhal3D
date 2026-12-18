@@ -72,22 +72,38 @@ x86_64 only.
 
 ## S4: the native writer (implemented, off)
 
-With `document_writer = native`, the background half of a `.narwhal` save runs the same job
-on the staged `document.3dm` (rhino3dm's write, preview included) and then:
+With `document_writer = native`, the background half of a `.narwhal` save takes the staged
+`document.3dm` (rhino3dm's write, preview included) in two steps.
+
+**During the save** (blocking), a job reads that file natively and the native writer writes
+the document it read, for the save's own path; nothing is rebuilt. The job reads the native
+file back and its object and layer counts must equal the document's (else `refused`, stage
+`readback`), and the app re-hashes the file it copies and must get the job's hash (else
+`refused`, stage `handover`). Only then does the native file replace the staged document,
+before the exact-master validation and the atomic container pack. MEASURED (51-70 MB corpus
+documents, median of 3): 4.0-5.6 s against 2.2-2.9 s for rhino3dm's write, at most 1.96x.
+
+**After the save**, a queued `verify` job (never superseded by a newer save) makes the full
+check on the same two files:
 
 1. the native and rhino3dm record streams must be equal, or every record that differs must
    be one that rhino3dm's own read+save of the same document also changes, with the native
    writer reproducing that re-save exactly (else `mismatch`; see below);
 2. rhino3dm reads the native file back and must see exactly what it saw in its own save,
-   under the same rule (else `refused`, stage `verify`);
-3. the app re-hashes the native file it copies and must get the hash the job verified
-   (else `refused`, stage `handover`);
+   under the same rule (else `refused`, stage `verify`).
 
-and only then does the native file replace the staged document, before the exact-master
-validation and the atomic container pack. Staging, crash recovery and Undo are unchanged.
-Any other outcome, including a record type the mirror does not carry (refused by name at
-`build`), a crash or a timeout, is a save note in the command history ("the native document
-writer refused this save (...); it was written by rhino3dm") and a ledger line: that save is
+A failed check is never silent: rhino3dm's own file of that save (the last good file) is
+kept in `<data dir>/mirror-shadow/kept/`, the ledger records the outcome, and the next save
+notes it ("the native document writer's check of an earlier save reported ...; rhino3dm's
+own copy of that save was kept as ..."). A save whose check had not run when the app exited
+is recorded as `superseded`. Why reading rhino3dm's file is enough (MEASURED, 100 corpus
+documents): native read+write equals rhino3dm's own read+write record for record in 99;
+the other differs only in a history record that the source file stores without a persisted
+id, which every read assigns afresh (a file either writer has saved keeps its ids).
+
+Any blocking refusal, including a record type the mirror does not carry (refused by name), a
+crash or a timeout, is a save note in the command history ("the native document writer
+refused this save (...); it was written by rhino3dm") and a ledger line: that save is
 rhino3dm's, never silently. Interchange `.3dm` exports stay rhino3dm-written and shadowed.
 
 Revert: set `document_writer` back to `"rhino3dm"` (or `NARWHAL_DOCUMENT_WRITER=rhino3dm`).

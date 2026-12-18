@@ -11,9 +11,11 @@ application or the user's save. Input: `<scratch>/rhino3dm.3dm`, a copy of the f
 save wrote, and `<scratch>/archive-path`, the path it wrote. Output: `<scratch>/native.3dm` and ONE report line on stdout. The stage in
 progress is kept in `<scratch>/stage` so a process that dies still names where.
 
-  shadow  write natively, read both files natively, compare record for record
-  write   the same, then rhino3dm reads the native file back and must see what it saw in
-          its own save; the report carries the SHA-256 of the verified native file
+  shadow  build from rhino3dm's document, write natively, compare record for record
+  write   (blocking) write the document read natively from rhino3dm's file, read it back,
+          check the counts; the report carries the SHA-256 of the native file
+  verify  (after the save) the full record compare, then rhino3dm reads the native file
+          back and must see what it saw in its own save
 """
 import hashlib
 import json
@@ -49,6 +51,12 @@ def _fault(stage, native):
         ctypes.string_at(0)
     elif action == "hang":
         time.sleep(3600)
+    elif action == "truncate":            # the native file loses its last object
+        import rhino3dm as r3
+        doc = r3.File3dm.Read(str(native))
+        doc.Objects.Delete(list(doc.Objects)[-1].Attributes.Id)
+        if not doc.Write(str(native), 8):
+            raise RuntimeError("fault injection could not rewrite the native file")
     elif action == "corrupt":             # one record of the native file changes
         import rhino3dm as r3
         doc = r3.File3dm.Read(str(native))
@@ -132,6 +140,13 @@ def _resave_explains(module, source, mirror, saved_digests, native_digests, scra
 
 
 def run(scratch: Path, mode: str) -> dict:
+    """`shadow`: build from the saved file's rhino3dm document, write, compare.
+    `write` (S4, blocking): the native writer writes the document it READ from rhino3dm's
+    staged file -- no rebuild -- for the save's path, reads it back and checks the object
+    and layer counts. MEASURED (corpus, 100 documents): native read+write equals
+    rhino3dm's own read+write record for record in 99, the other differs only in the id
+    of one history record. `verify` (S4, after the save): the full record compare and the
+    rhino3dm read-back of the native file the save used."""
     report = {"mode": mode, "outcome": None, "stage": "load"}
 
     written, native = scratch / "rhino3dm.3dm", scratch / "native.3dm"
@@ -143,25 +158,44 @@ def run(scratch: Path, mode: str) -> dict:
 
     try:
         stage("load")
-        if mode not in ("shadow", "write"):
+        if mode not in ("shadow", "write", "verify"):
             raise ValueError(f"unknown job mode {mode!r}")
-        if mode == "shadow" and hasattr(os, "nice"):
-            os.nice(10)                   # a diagnostic: never compete with the user
+        if mode != "write" and hasattr(os, "nice"):
+            os.nice(10)                   # after the save: never compete with the user
         from narwhal3d import native_document_mirror as ndm
         module = _OnceEach(ndm.load())    # admission: only a library qualified for this host
         report["library"] = ndm._loaded["digest"]
+        # Written for the save's own path, not the scratch folder: file references are
+        # archived relative to the archive's folder (the save wrote them relative to its own).
+        archive_path = (scratch / "archive-path").read_text(encoding="utf-8")
+        if mode == "write":
+            stage("read")
+            mirror = module.read(str(written))
+            stage("write")
+            module.write(mirror, os.fspath(native), archive_path)
+            stage("readback")
+            want, got = module.stats(mirror), module.stats(module.read(str(native)))
+            if (want["objects"], want["layers"]) != (got["objects"], got["layers"]):
+                report.update(outcome="refused", reason=f"the native file holds {got['objects']} objects and "
+                              f"{got['layers']} layers, the saved document {want['objects']} and {want['layers']}")
+                return report
+            with open(native, "rb") as stream:
+                report["sha256"] = hashlib.file_digest(stream, "sha256").hexdigest()
+            report["outcome"] = "written"
+            stage("report")
+            return report
         import rhino3dm as r3
         stage("read")
         source = r3.File3dm.Read(str(written))
         if source is None:
             raise RuntimeError("rhino3dm could not read the saved file")
-        stage("build")
-        mirror = module.build(source)
-        stage("write")
-        # Written for the save's own path, not the scratch folder: file references are
-        # archived relative to the archive's folder (the save wrote them relative to its own).
-        archive_path = (scratch / "archive-path").read_text(encoding="utf-8")
-        module.write(mirror, str(native), archive_path)
+        if mode == "shadow":
+            stage("build")
+            mirror = module.build(source)
+            stage("write")
+            module.write(mirror, str(native), archive_path)
+        else:
+            mirror = module.read(str(written))   # what the blocking write wrote from
         stage("compare")
         native_records = module.records(module.read(str(native)))
         saved_records = module.records(module.read(str(written)))
@@ -184,8 +218,6 @@ def run(scratch: Path, mode: str) -> dict:
             report.update(outcome="refused",
                           reason="rhino3dm reads the native file differently from its own save")
             return report
-        with open(native, "rb") as stream:
-            report["sha256"] = hashlib.file_digest(stream, "sha256").hexdigest()
         report["outcome"] = "written"
         stage("report")
     except Exception as exc:  # noqa: BLE001 -- every refusal is reported, by stage
