@@ -656,7 +656,8 @@ APPLY_NONE, APPLY_VIEWPORT = 0, 1
 _SelObject = type("_SelObject", (ctypes.Structure,), {"_fields_": [
     ("name", ctypes.c_void_p), ("name_len", _SIZE)] + [(n, _U32) for n in ("kind", "flags", "faces", "layer")] + [
     (f"{n}{s}", t) for n in ("groups", "user_text", "fingerprint") for s, t in (("", ctypes.c_void_p),
-                                                                              ("_count", _SIZE))]})
+                                                                              ("_count", _SIZE))] + [
+    ("display_color", ctypes.c_uint8 * 4), ("has_display_color", _U32)]})
 _SelRequest = type("_SelRequest", (ctypes.Structure,), {"_fields_": [
     (n, _U32) for n in ("version", "size", "command", "apply")] + [
     (f"{n}{s}", t) for n in ("objects", "before", "wanted", "found") for s, t in (("", ctypes.c_void_p),
@@ -674,17 +675,26 @@ def _texts(names):
 
 
 def _selection(fn, command, rows, before, wanted=(), found=(), groups=(), args=()):
-    """Call `fn` with `rows` = [(name, kind, flags, faces, groups, user_text, layer, fingerprint)],
+    """Call `fn` with `rows` = [(name, kind, flags, faces, groups, user_text, layer, fingerprint[, display_color])],
     retrying once on CAPACITY."""
     keep, objects = [], []
-    for name, kind, flags, faces, member, user, layer, print_ in rows:
+    for row in rows:
+        name, kind, flags, faces, member, user, layer, print_ = row[:8]
+        color = row[8] if len(row) > 8 else None
         (data, length), ids = _buffer(name), (_U32 * max(len(member), 1))(*member)
-        pairs = _texts([text for row in user for text in row])
+        pairs = _texts([text for entry in user for text in entry])
         mark = _buffer(print_) if print_ is not None else (None, 0)
+        if color is None:
+            rgba, has_color = (ctypes.c_uint8 * 4)(0, 0, 0, 0), 0
+        else:
+            alpha = int(color[3]) if len(color) > 3 else 255
+            rgba = (ctypes.c_uint8 * 4)(int(color[0]), int(color[1]), int(color[2]), alpha)
+            has_color = 1
         keep += [data, ids, pairs, mark]
         objects.append(_SelObject(ctypes.cast(data, ctypes.c_void_p), length, kind, flags, faces, layer,
                                   ctypes.addressof(ids), len(member), pairs[1], pairs[2],
-                                  mark[0] is not None and ctypes.addressof(mark[0]) or None, mark[1]))
+                                  mark[0] is not None and ctypes.addressof(mark[0]) or None, mark[1],
+                                  rgba, has_color))
     table = (_SelObject * max(len(objects), 1))(*objects)
     texts = [_texts(before), _texts(found), _texts(groups), _texts(args)]
     order = (_U32 * max(len(wanted), 1))(*wanted)
@@ -705,14 +715,33 @@ def _selection(fn, command, rows, before, wanted=(), found=(), groups=(), args=(
     return record.apply, list(rows_out[:record.rows_len]), line
 
 
+_selection_verified_for = None
+
+
+def _verify_selection_layout(lib):
+    """Reject stale ABI-1 libraries lacking SelColor (and the 88-byte _SelObject layout)."""
+    global _selection_verified_for
+    if _selection_verified_for is lib:
+        return
+    typed = _text("selcolor")
+    status, _rec, texts = _call(lib.nc_catalog_resolve, _CatalogEntry, *typed)
+    if status != 0 or texts[0] != "selcolor":
+        raise CommandError("application core is stale and lacks the 88-byte selection layout")
+    _selection_verified_for = lib
+
+
 def select_objects(command, rows, before, groups=(), args=()):
     """`(APPLY_*, rows to select, refusal line or None)`; rows past `len(rows)` index `before`."""
-    return _selection(_lib().nc_selection_compute, command, rows, before, groups=groups, args=args)
+    lib = _lib()
+    _verify_selection_layout(lib)
+    return _selection(lib.nc_selection_compute, command, rows, before, groups=groups, args=args)
 
 
 def selection_report(command, rows, before, wanted, found):
     """The report line for what the command added, or None when it prints nothing."""
-    return _selection(_lib().nc_selection_report, command, rows, before, wanted, found)[2]
+    lib = _lib()
+    _verify_selection_layout(lib)
+    return _selection(lib.nc_selection_report, command, rows, before, wanted, found)[2]
 
 
 # Mode families (#729/#730), decided in native/command_core/src/other_commands/mode_plan.rs.

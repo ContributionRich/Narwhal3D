@@ -668,6 +668,8 @@ int32_t nc_controller_report(const NcControllerOutcome *outcome, NcControllerAct
 #define NC_SELECT_PREVIOUS 17u
 #define NC_SELECT_DUPLICATES 18u
 #define NC_SELECT_WORD 19u      /* one answer at Select's prompt; NC_APPLY_NONE + no report = Enter ends */
+#define NC_SELECT_ID 20u        /* arguments[0] = object ID; fingerprint carries Attributes.Id */
+#define NC_SELECT_COLOR 21u     /* arguments[0] = R,G,B / R,G,B,A / #RRGGBB; matches display_color */
 /* 15-19 return their report from nc_selection_compute; rows past object_count +
  * before_count are arguments[]. */
 #define NC_OBJECT_OTHER 0u      /* kind: the rhino3dm geometry class */
@@ -697,6 +699,8 @@ typedef struct {
     size_t user_text_count;
     const uint8_t *fingerprint; /* SelDup: the host's shape+position fingerprint; NULL unreadable */
     size_t fingerprint_len;
+    uint8_t display_color[4];   /* SelColor: resolved RGBA when has_display_color == 1 */
+    uint32_t has_display_color; /* 1 when display_color is set, 0 when unreadable/unset */
 } NcSelectionObject;
 
 typedef struct {

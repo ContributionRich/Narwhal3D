@@ -22528,15 +22528,70 @@ class PointsOffCmd(Command):
         return None, True
 
 
-def _selection_facts(fobj, selector=0):
-    """`(name, kind, flags, faces, groups, user text, layer, fingerprint)` of one document
-    object for the native selection commands (#223): host facts only -- every decision is
-    native. Groups and user text are read for the property commands (10-14), the
+def _normalize_rgba(value):
+    if value is None:
+        return None
+    try:
+        seq = tuple(int(c) for c in value)
+    except (TypeError, ValueError):
+        return None
+    if len(seq) == 3:
+        seq = (*seq, 255)
+    if len(seq) != 4 or any(c < 0 or c > 255 for c in seq):
+        return None
+    return seq
+
+
+def _resolved_display_color(attrs, file):
+    """Resolve an object's display RGBA (by object, layer, or parent) from host facts."""
+    if file is not None and callable(getattr(attrs, "DrawColor", None)):
+        try:
+            rgba = _normalize_rgba(attrs.DrawColor(file))
+            if rgba is not None:
+                return rgba
+        except Exception:  # noqa: BLE001 -- stub documents fall through to ColorSource
+            pass
+    try:
+        src = attrs.ColorSource
+        if src == r3.ObjectColorSource.ColorFromObject or int(src) == 1:
+            return _normalize_rgba(attrs.ObjectColor)
+        if src in (r3.ObjectColorSource.ColorFromLayer, r3.ObjectColorSource.ColorFromParent) or int(src) in (0, 3):
+            if file is not None:
+                try:
+                    layer = file.Layers[int(attrs.LayerIndex)]
+                    rgba = _normalize_rgba(layer.Color)
+                    if rgba is not None:
+                        return rgba
+                except Exception:  # noqa: BLE001
+                    pass
+            return _normalize_rgba(getattr(attrs, "ObjectColor", None))
+        if src == r3.ObjectColorSource.ColorFromMaterial or int(src) == 2:
+            if file is not None:
+                try:
+                    mat = file.Materials[int(attrs.MaterialIndex)]
+                    rgba = _normalize_rgba(mat.DiffuseColor)
+                    if rgba is not None:
+                        return rgba
+                except Exception:  # noqa: BLE001
+                    pass
+    except Exception:  # noqa: BLE001
+        pass
+    return _normalize_rgba(getattr(attrs, "ObjectColor", None))
+
+
+def _selection_facts(fobj, selector=0, file=None):
+    """`(name, kind, flags, faces, groups, user text, layer, fingerprint, display_color)`
+    of one document object for the native selection commands (#223): host facts only --
+    every decision is native. Groups and user text are read for the property commands
+    (10-14), group membership and resolved display color for SelColor (21), and the
     geometry fingerprint for SelDup (18)."""
     rich = 10 <= selector <= 14
     geom, attrs, modes = fobj.Geometry, fobj.Attributes, r3.ObjectMode
     flags = ((attrs.Mode == modes.Hidden) | (attrs.Mode == modes.Locked) << 1
              | (attrs.Mode not in (modes.Normal, modes.Hidden, modes.Locked)) << 4)
+    if selector == 21 and (isinstance(geom, r3.InstanceReference)
+                           or getattr(attrs, "IsInstanceDefinitionObject", False)):
+        flags |= 16
     kind = next((k for k, cls in enumerate((r3.Curve, r3.Point, r3.Brep, r3.Extrusion, r3.Mesh), 1)
                  if isinstance(geom, cls)), 0)
     faces = 0
@@ -22548,11 +22603,12 @@ def _selection_facts(fobj, selector=0):
     except Exception:  # noqa: BLE001 -- an unreadable object matches no type filter
         flags |= 8 if kind == 1 else 0
     groups, user = [], []
-    if rich:
+    if rich or selector == 21:
         try:
             groups = [int(g) for g in attrs.GetGroupList2() or []]
         except Exception:  # noqa: BLE001 -- unreadable memberships: in no group
             groups = []
+    if rich:
         try:
             rows = attrs.GetUserStrings2() or []
         except Exception:  # noqa: BLE001 -- unreadable user text matches nothing
@@ -22568,7 +22624,8 @@ def _selection_facts(fobj, selector=0):
     mark = None if mark is None else repr(_zero_signs(mark))
     if selector == 20:      # SelID: the text slot carries the object's ID
         mark = str(attrs.Id)
-    return attrs.Name, kind, flags, faces, groups, user, int(attrs.LayerIndex), mark
+    display_color = _resolved_display_color(attrs, file) if selector == 21 else None
+    return attrs.Name, kind, flags, faces, groups, user, int(attrs.LayerIndex), mark, display_color
 
 
 def _zero_signs(value):
@@ -22603,7 +22660,7 @@ class _NativeSelectCmd(Command):
     def _native(self, ctx, arguments):
         """Compute natively, apply the rows; `(apply, line, names, found, report(found))`."""
         file = ctx.model.file
-        rows = [_selection_facts(f, self.selector) for f in file.Objects if f.Attributes.Name]
+        rows = [_selection_facts(f, self.selector, file=file) for f in file.Objects if f.Attributes.Name]
         before = [ob.name for ob in ctx.selected_objects()]
         apply, wanted, line = native_command.select_objects(
             self.selector, rows, before, self.table(file), arguments)
@@ -22738,6 +22795,62 @@ class SelIDCmd(_NativeSelectCmd):
 
     name, description, selector = "SelID", "Select an object by its object ID.", 20
     steps = [("Object ID:", TEXT)]
+
+
+class SelColorCmd(_NativeSelectCmd):
+    """`SelColor` -- select objects by display color (the decision is native, #1004).
+
+    The host only resolves each object's display color fact and applies the returned
+    selection without recording an Undo step; color parsing and filtering live in
+    `native/command_core/src/selection.rs` (`SELECT_COLOR`)."""
+
+    name = "SelColor"
+    description = "Select objects by display color."
+    selector = 21
+    steps = [("Select color:", TEXT)]
+    options = (
+        opts.Option("Color", opts.MODE, help="Pick a color."),
+        opts.Option("RGBA", opts.VALUE, value_kind="text",
+                    help="Type R,G,B, R,G,B,A, or #RRGGBB color."),
+    )
+
+    def arguments(self, ctx):
+        if self.args:
+            return [str(self.args[0])]
+        rgba = self.opt.get("RGBA")
+        return [str(rgba)] if rgba is not None else []
+
+    def _run_color(self, ctx, color_text: str, *, reprompt_on_invalid: bool):
+        apply, line, _names, found, report = self._native(ctx, [color_text])
+        if apply == native_command.APPLY_NONE:
+            if reprompt_on_invalid and line and line.startswith("SelColor: "):
+                self.opt["RGBA"] = None
+                return line, False
+            return line, True
+        return (line if line is not None else report(found)), True
+
+    def on_option_set(self, option, value, ctx):
+        if option.name == "RGBA":
+            return self._run_color(ctx, str(value), reprompt_on_invalid=True)
+        return None
+
+    def on_mode(self, name: str, ctx):
+        if name == "Color":
+            picker = getattr(ctx, "pick_color", None)
+            if not callable(picker):
+                return "SelColor: color picker requires a viewport session; enter RGBA", False
+            picked = picker()
+            if picked is None:
+                return "SelColor cancelled", True
+            if isinstance(picked, str):
+                color_text = picked
+            else:
+                rgba = _normalize_rgba(picked)
+                if rgba is None:
+                    return f"SelColor: invalid picked color {picked!r}", False
+                color_text = ",".join(str(c) for c in rgba)
+            return self._run_color(ctx, color_text, reprompt_on_invalid=False)
+        return super().on_mode(name, ctx)
 
 
 class SetObjectNameCmd(Command):
@@ -25456,7 +25569,7 @@ def _build_registry():
                 UndoCmd, RedoCmd, ClearUndoCmd, PointsOnCmd, PointsOffCmd,
                 SelAllCmd, SelNoneCmd, InvertCmd,
                 SelCrvCmd, SelSrfCmd, SelPolysrfCmd, SelPtCmd,
-                SelClosedCrvCmd, SelOpenCrvCmd, SelDupCmd, SelNameCmd, SelIDCmd, SetObjectNameCmd,
+                SelClosedCrvCmd, SelOpenCrvCmd, SelDupCmd, SelNameCmd, SelIDCmd, SelColorCmd, SetObjectNameCmd,
                 SelGroupCmd, SelKeyCmd, SelValueCmd, SelKeyValueCmd, SelLayerCmd,
                 SelLastCmd, SelPrevCmd,
                 HideCmd, ShowCmd, LockCmd, UnlockCmd,
