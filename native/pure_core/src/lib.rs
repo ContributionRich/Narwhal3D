@@ -139,6 +139,7 @@ pub mod python_norm;
 mod python_text;
 pub mod remove_join_cv;
 pub mod revolve_options;
+pub mod show_edges;
 pub mod solid_constraints;
 pub mod split_isocurve;
 pub mod stl;
