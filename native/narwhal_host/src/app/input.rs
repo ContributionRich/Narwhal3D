@@ -115,6 +115,7 @@ impl App {
         self.hud.sel_rect = None;
         self.gum = None;
         self.gum_alt = None;
+        self.scene.set_preview(Default::default());
         self.alt = false;
         self.shift = false;
         self.sync();

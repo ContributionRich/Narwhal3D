@@ -465,6 +465,11 @@ mod window {
 
         fn apply(&mut self, c: Changed) {
             if let Some(live) = &mut self.live {
+                if std::mem::take(&mut self.app.scene.preview_dirty) {
+                    live.renderer
+                        .set_preview(&live.gpu, &self.app.scene.preview);
+                    live.window.request_redraw();
+                }
                 if c.upload || c.geometry {
                     live.renderer.mode = self.app.mode;
                     self.app.scene.upload(&live.gpu, &mut live.renderer);

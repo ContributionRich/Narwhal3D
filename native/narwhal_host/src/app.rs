@@ -3453,7 +3453,7 @@ impl App {
         };
         if on {
             let mut ids = Vec::new();
-            let mut skipped = 0;
+            let (mut poly, mut skipped) = (0, 0);
             for &k in &self.scene.selected {
                 match self.scene.doc.objects.get(k as usize) {
                     Some(o) if matches!(o.geometry, Geometry::Curve(_)) => ids.push(o.id),
@@ -3463,13 +3463,27 @@ impl App {
                     {
                         ids.push(o.id)
                     }
+                    // MEASURED (help: PointsOn): "polysurface control points cannot be
+                    // turned on" -- Explode or ExtractSrf first. Solids are polysurfaces.
+                    Some(o)
+                        if matches!(&o.geometry, Geometry::Brep { faces, .. } if faces.len() > 1)
+                            || matches!(o.geometry, Geometry::Solid(_)) =>
+                    {
+                        poly += 1
+                    }
                     _ => skipped += 1,
                 }
             }
+            if poly > 0 {
+                self.hud.cmd.message(format!(
+                    "PointsOn: {poly} polysurface(s) skipped: polysurface control points cannot \
+                     be turned on (Explode or ExtractSrf first)"
+                ));
+            }
             if skipped > 0 {
                 self.hud.cmd.message(format!(
-                    "PointsOn: {skipped} object(s) skipped (polysurface, trimmed-surface and \
-                     solid control points are not implemented in the native host yet)"
+                    "PointsOn: {skipped} object(s) skipped (trimmed-surface, mesh and other \
+                     control points are not implemented in the native host yet)"
                 ));
             }
             for id in ids {
@@ -3682,12 +3696,22 @@ impl App {
                 g.extrude = u.extrude;
             }
         }
+        // The shaded preview: the extrusion's sides, or the selection moved.
+        let preview = match (g.moved, g.extrude) {
+            (false, _) => Default::default(),
+            (true, Some(v)) => crate::preview::extruded(&self.scene.wires, &self.scene.selected, v),
+            (true, None) => {
+                crate::preview::transformed(&self.scene.shaded, &self.scene.selected, &g.total)
+            }
+        };
+        self.scene.set_preview(preview);
     }
 
     fn gumball_release(&mut self, x: f64, y: f64) -> Changed {
         self.gumball_drag(x, y);
         let g = self.gum.take().expect("checked");
         self.gum_alt = None;
+        self.scene.set_preview(Default::default());
         let redraw = Changed {
             redraw: true,
             ..Default::default()
@@ -5919,7 +5943,23 @@ mod gumball_wiring {
         let n = a.history.authority.as_ref().unwrap().doc.undo_count();
         a.press_with(x, y, false, true);
         a.cursor(x + 40.0, y);
+        // Shaded preview: the rectangle's four sides swept along +X (display only).
+        let upp = crate::gumball::world_per_pixel(&cam, [2.0, 2.0, 0.0]).unwrap();
+        let p = &a.scene.preview;
+        assert!(
+            a.scene.preview_dirty && p.triangles.len() >= 8,
+            "{}",
+            p.triangles.len()
+        );
+        let xmax = p.positions.iter().map(|q| q[0]).fold(f64::MIN, f64::max);
+        assert!((xmax - (4.0 + 40.0 * upp)).abs() < 1e-6, "{xmax}");
+        assert_eq!(
+            a.scene.doc.objects.len(),
+            1,
+            "nothing is made before release"
+        );
         a.release(x + 40.0, y);
+        assert!(a.scene.preview.triangles.is_empty(), "the preview ends");
         assert_eq!(a.scene.doc.objects.len(), 2, "{:?}", a.hud.cmd.transcript());
         assert_eq!(
             a.history.authority.as_ref().unwrap().doc.undo_count(),
@@ -5949,6 +5989,49 @@ mod gumball_wiring {
                 _ => panic!(),
             }
         ));
+    }
+
+    /// A move drag of a shaded surface previews its display triangles SHADED under the
+    /// running matrix; focus loss drops the drag and the preview, applying nothing.
+    #[test]
+    fn a_drag_previews_the_selection_shaded() {
+        let mut a = four_views();
+        a.scene.active = 0;
+        typed(&mut a, "Plane\n0,0,0\n4,4,0\n");
+        assert!(
+            !a.scene.shaded.triangles.is_empty(),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        a.scene.selected = vec![0];
+        a.sync();
+        let cam = a.scene.views[0].camera;
+        let w = crate::gumball::widget(&cam, [2.0, 2.0, 0.0]).unwrap();
+        let h = w
+            .handles
+            .iter()
+            .find(|h| h.kind == hg::KIND_MOVE && h.axis == 0)
+            .unwrap();
+        let line = &h.hot[0];
+        let (x, y) = snap::project(&cam, line[line.len() / 2]).unwrap();
+        let upp = crate::gumball::world_per_pixel(&cam, [2.0, 2.0, 0.0]).unwrap();
+        a.press_with(x, y, false, false);
+        a.cursor(x + 30.0, y);
+        let p = &a.scene.preview;
+        assert_eq!(p.triangles.len(), a.scene.shaded.triangles.len());
+        let xmin = p.positions.iter().map(|q| q[0]).fold(f64::MAX, f64::min);
+        assert!((xmin - 30.0 * upp).abs() < 1e-6, "{xmin}");
+        a.focus_lost();
+        assert!(a.scene.preview.triangles.is_empty());
+        a.release(x + 30.0, y);
+        let lo = a
+            .scene
+            .shaded
+            .positions
+            .iter()
+            .map(|q| q[0])
+            .fold(f64::MAX, f64::min);
+        assert!(lo.abs() < 1e-9, "nothing moved: {lo}");
     }
 
     /// Alt tapped during a move drag copies: the original stays, a moved copy appears;
@@ -7187,7 +7270,41 @@ mod control_points {
         a.scene.selected = vec![k];
         typed(&mut a, "PointsOn\n");
         assert!(a.points_on.is_empty(), "{:?}", a.hud.cmd.transcript());
-        assert!(a.hud.cmd.transcript().join(" ").contains("polysurface"));
+        assert!(a
+            .hud
+            .cmd
+            .transcript()
+            .join(" ")
+            .contains("polysurface control points cannot be turned on"));
+    }
+
+    /// A point edit is one exact transaction on the SAME object: its name, layer and other
+    /// attributes stay (it is not re-created on the current layer).
+    #[test]
+    fn a_point_edit_keeps_the_objects_attributes() {
+        let mut a = top_line();
+        let id = a.scene.doc.objects[0].id;
+        let hid = narwhal_host_document::Id(id);
+        let auth = a.history.authority.as_mut().unwrap();
+        let root = auth.doc.layers()[0].id;
+        let layer = auth.new_layer(root).unwrap();
+        auth.set_properties(&[hid], Some("keep"), Some(layer))
+            .unwrap();
+        a.history.refresh_all(&mut a.scene.doc).unwrap();
+        a.sel_points = vec![(id, 1)];
+        a.move_points(&geom::translation([0.0, 1.0, 0.0])).unwrap();
+        let o = a
+            .history
+            .authority
+            .as_ref()
+            .unwrap()
+            .doc
+            .object(hid)
+            .unwrap()
+            .clone();
+        assert_eq!(o.attributes.name, "keep");
+        assert_eq!(o.attributes.layer, layer);
+        assert_eq!(cvs(&a)[1], [4.0, 1.0, 0.0, 1.0]);
     }
 
     /// Each curve moves only ITS picked points.

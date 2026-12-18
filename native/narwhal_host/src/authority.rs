@@ -491,6 +491,18 @@ impl Authority {
                     };
                     self.master_object(source, layer)?
                 }
+                // The same object edited in place (control points, Flip...): its new
+                // exact geometry with ALL its attributes (name, layer, colour, groups).
+                (Some(old), None) => {
+                    let attributes = old.attributes.clone();
+                    let bytes = match archive.take() {
+                        Some(a) => a,
+                        None => encode(&o.geometry)?,
+                    };
+                    let mut new = self.doc.new_object(bytes, attributes.layer).map_err(err)?;
+                    new.attributes = attributes;
+                    new
+                }
                 _ => {
                     let bytes = match archive.take() {
                         Some(a) => a,

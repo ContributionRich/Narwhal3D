@@ -19,6 +19,8 @@ const GRID_MAJOR: [f32; 4] = [0.45, 0.45, 0.45, 1.0];
 const AXIS_X: [f32; 4] = [0.6, 0.1, 0.1, 1.0];
 const AXIS_Y: [f32; 4] = [0.1, 0.5, 0.1, 1.0];
 pub const SELECTED: [f32; 4] = [1.0, 1.0, 0.0, 1.0];
+/// OURS: a drag preview's shaded colour (the selection yellow).
+pub const PREVIEW: [f32; 4] = SELECTED;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -130,6 +132,8 @@ pub struct Renderer {
     grid: Option<Buffer>,
     shaded: Option<Buffer>,
     wires: Option<Buffer>,
+    /// A drag's shaded preview (drawn in every display mode, OURS colour).
+    preview: Option<Buffer>,
     pub mode: Mode,
 }
 
@@ -239,6 +243,7 @@ impl Renderer {
             origin: [0.0; 3],
             grid: None,
             shaded: None,
+            preview: None,
             wires: None,
             mode: Mode::Shaded,
         }
@@ -274,6 +279,22 @@ impl Renderer {
         }
         self.shaded = Self::upload(gpu, &v);
         self.grid = Self::upload(gpu, &grid_vertices(origin));
+    }
+
+    /// Uploads a drag's shaded preview (OURS: the selection highlight yellow, lit).
+    pub fn set_preview(&mut self, gpu: &Gpu, preview: &Shaded) {
+        let mut v = Vec::with_capacity(preview.triangles.len() * 3);
+        for t in &preview.triangles {
+            for &i in t {
+                let n = preview.normals[i as usize];
+                v.push(Vertex {
+                    pos: f32v(preview.positions[i as usize], self.origin),
+                    normal: [n[0] as f32, n[1] as f32, n[2] as f32],
+                    color: PREVIEW,
+                });
+            }
+        }
+        self.preview = Self::upload(gpu, &v);
     }
 
     /// Uploads the wires (rebuilt when the view density changes).
@@ -398,6 +419,11 @@ impl Renderer {
                 pass.set_pipeline(&self.lit);
                 pass.set_vertex_buffer(0, s.buffer.slice(..));
                 pass.draw(0..s.count, 0..1);
+            }
+            if let Some(p) = &self.preview {
+                pass.set_pipeline(&self.lit);
+                pass.set_vertex_buffer(0, p.buffer.slice(..));
+                pass.draw(0..p.count, 0..1);
             }
             pass.set_pipeline(&self.lines);
             if let Some(b) = &self.wires {

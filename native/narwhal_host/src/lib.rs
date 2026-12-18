@@ -18,6 +18,7 @@ pub mod geom;
 pub mod gumball;
 pub mod mouse;
 pub mod pick;
+pub mod preview;
 pub mod render;
 pub mod select;
 pub mod snap;
@@ -48,6 +49,10 @@ pub struct Scene {
     pub selected: Vec<u32>,
     /// Display data of exact OCCT solids at the current view scale.
     pub exact: exact::Cache,
+    /// A running drag's shaded preview (display only; see [`preview`]).
+    pub preview: tess::Shaded,
+    /// The preview changed since the renderer last took it.
+    pub preview_dirty: bool,
     wire_ppu: f64,
 }
 
@@ -94,6 +99,8 @@ impl Scene {
             maximized: false,
             area: [0.0, 0.0, width, height],
             selected: Vec::new(),
+            preview: Default::default(),
+            preview_dirty: false,
             exact,
             wire_ppu: 0.0,
         };
@@ -285,6 +292,15 @@ impl Scene {
             &self.colors(renderer.mode, false),
         );
         renderer.set_wires(gpu, &self.wires, &self.colors(renderer.mode, true));
+        renderer.set_preview(gpu, &self.preview);
+    }
+
+    /// Sets the drag preview (empty: none).
+    pub fn set_preview(&mut self, preview: tess::Shaded) {
+        if !(preview.triangles.is_empty() && self.preview.triangles.is_empty()) {
+            self.preview = preview;
+            self.preview_dirty = true;
+        }
     }
 
     /// The file preview: the Perspective view (layout slot 1) rendered alone into a

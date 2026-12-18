@@ -1,0 +1,147 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Shaded DRAG previews (display only, never geometry): the selection's display
+//! triangles under the running Gumball matrix, and a Gumball extrusion's side strips.
+//! They are rebuilt from the display mesh on every pointer move; the exact edit happens
+//! at release (AGENTS.md rule 0: a viewport mesh only draws).
+use crate::tess::{Shaded, Wires, P3};
+
+fn apply(m: &[f64; 16], p: P3) -> P3 {
+    [0, 1, 2].map(|r| m[4 * r] * p[0] + m[4 * r + 1] * p[1] + m[4 * r + 2] * p[2] + m[4 * r + 3])
+}
+
+fn cross(a: P3, b: P3) -> P3 {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+fn unit(v: P3) -> P3 {
+    let n = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+    if n > 0.0 {
+        v.map(|c| c / n)
+    } else {
+        [0.0, 0.0, 1.0]
+    }
+}
+
+/// The normal under the affine `m`: transformed by its linear part's cofactor matrix
+/// (the inverse transpose up to scale), which keeps it perpendicular under non-uniform
+/// scale and flips it with a mirror.
+fn normal(m: &[f64; 16], n: P3) -> P3 {
+    let c = |r: usize| [m[4 * r], m[4 * r + 1], m[4 * r + 2]];
+    let (r0, r1, r2) = (c(0), c(1), c(2));
+    // Columns of the cofactor matrix are cross products of the rows.
+    let cof = [cross(r1, r2), cross(r2, r0), cross(r0, r1)];
+    unit([0, 1, 2].map(|i| cof[i][0] * n[0] + cof[i][1] * n[1] + cof[i][2] * n[2]))
+}
+
+/// The triangles of `owners` from `shaded`, moved by `m` (owner indices kept).
+pub fn transformed(shaded: &Shaded, owners: &[u32], m: &[f64; 16]) -> Shaded {
+    let mut out = Shaded::default();
+    let mut map = std::collections::HashMap::new();
+    for (k, t) in shaded.triangles.iter().enumerate() {
+        if !owners.contains(&shaded.owner[k]) {
+            continue;
+        }
+        let tri = t.map(|i| {
+            *map.entry(i).or_insert_with(|| {
+                out.positions.push(apply(m, shaded.positions[i as usize]));
+                out.normals.push(normal(m, shaded.normals[i as usize]));
+                (out.positions.len() - 1) as u32
+            })
+        });
+        out.triangles.push(tri);
+        out.owner.push(shaded.owner[k]);
+        out.tint.push(shaded.tint.get(k).copied().flatten());
+    }
+    out
+}
+
+/// A Gumball extrusion's sides: every display polyline of `owners` swept by `v`, as
+/// quads (two triangles each) with their face normals.
+pub fn extruded(wires: &Wires, owners: &[u32], v: P3) -> Shaded {
+    let mut out = Shaded::default();
+    for k in 0..wires.owner.len() {
+        if !owners.contains(&wires.owner[k]) {
+            continue;
+        }
+        let pts = &wires.points[wires.offsets[k] as usize..wires.offsets[k + 1] as usize];
+        for s in pts.windows(2) {
+            let (a, b) = (s[0], s[1]);
+            let a2 = [a[0] + v[0], a[1] + v[1], a[2] + v[2]];
+            let b2 = [b[0] + v[0], b[1] + v[1], b[2] + v[2]];
+            let n = unit(cross([b[0] - a[0], b[1] - a[1], b[2] - a[2]], v));
+            let base = out.positions.len() as u32;
+            out.positions.extend([a, b, b2, a2]);
+            out.normals.extend([n; 4]);
+            for t in [[base, base + 1, base + 2], [base, base + 2, base + 3]] {
+                out.triangles.push(t);
+                out.owner.push(wires.owner[k]);
+                out.tint.push(None);
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn quad(owner: u32) -> Shaded {
+        Shaded {
+            positions: vec![[0.0; 3], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0]],
+            normals: vec![[0.0, 0.0, 1.0]; 3],
+            triangles: vec![[0, 1, 2]],
+            owner: vec![owner],
+            tint: vec![None],
+        }
+    }
+
+    #[test]
+    fn only_the_selection_moves_and_normals_stay_perpendicular() {
+        let mut s = quad(0);
+        let other = quad(1);
+        s.positions.extend(other.positions);
+        s.normals.extend(other.normals);
+        s.triangles.push([3, 4, 5]);
+        s.owner.push(1);
+        s.tint.push(None);
+        // Non-uniform scale x2 then a shear-free rotation: the plane z=0 stays z=0 after
+        // scaling; translate +5 in z.
+        let m = [
+            2., 0., 0., 0., 0., 1., 0., 0., 0., 0., 3., 5., 0., 0., 0., 1.,
+        ];
+        let p = transformed(&s, &[0], &m);
+        assert_eq!(p.triangles.len(), 1);
+        assert_eq!(p.owner, vec![0]);
+        assert_eq!(p.positions[1], [2.0, 0.0, 5.0]);
+        assert_eq!(p.normals[0], [0.0, 0.0, 1.0]);
+        // A tilted face under non-uniform scale: the normal follows the inverse transpose.
+        let mut t = quad(0);
+        t.normals = vec![unit([1.0, 0.0, 1.0]); 3];
+        let n = transformed(&t, &[0], &m).normals[0];
+        let e = unit([0.5, 0.0, 1.0 / 3.0]);
+        assert!((0..3).all(|i| (n[i] - e[i]).abs() < 1e-12), "{n:?}");
+    }
+
+    #[test]
+    fn an_extrusion_preview_is_the_swept_strip() {
+        let w = Wires {
+            points: vec![[0.0; 3], [2.0, 0.0, 0.0], [2.0, 2.0, 0.0]],
+            offsets: vec![0, 3],
+            owner: vec![4],
+            tint: vec![None],
+        };
+        let s = extruded(&w, &[4], [0.0, 0.0, 3.0]);
+        assert_eq!(s.triangles.len(), 4);
+        assert_eq!(
+            &s.positions[..4],
+            &[[0.0; 3], [2.0, 0.0, 0.0], [2.0, 0.0, 3.0], [0.0, 0.0, 3.0]]
+        );
+        assert_eq!(s.normals[0], [0.0, -1.0, 0.0]);
+        assert!(extruded(&w, &[0], [0.0, 0.0, 3.0]).triangles.is_empty());
+    }
+}
