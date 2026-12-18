@@ -169,6 +169,11 @@ int64_t narwhal_geometry_core_subshapes_v1(const uint8_t*, size_t, uint32_t, uin
  * containing it ascending. Negative with a NUL detail when refused (out of range). */
 int64_t narwhal_geometry_core_incidence_v1(const uint8_t*, size_t, uint32_t, uint64_t, uint32_t,
                                            uint64_t*, size_t, char*, size_t);
+/* Part facts by unique-map id (kind 1 face / 2 edge / 3 vertex, index 1-based) -> out[5] =
+ * [type, degenerated, x, y, z]: GeomAbs surface/curve type, edge parameter midpoint or the
+ * vertex point. -1 with *count = part count when the index is out of range. */
+int64_t narwhal_geometry_core_part_info_v1(const uint8_t*, size_t, uint32_t, uint64_t, double*,
+                                           uint64_t*);
 /* How each split curve meets a ONE-face surface: UTF-8 JSON {"a": recipe, "curves":
  * [[curve, normal|null], ...]} -> one code per curve into out (0 on the surface, 1 projected
  * along its plane normal, 2 pulled by closest points, 3 misses). Returns the curve count

@@ -24,6 +24,14 @@ extern "C" {
         sink_context: *mut c_void,
         sink: unsafe extern "C" fn(*mut c_void, *const f64, usize),
     ) -> i32;
+    fn narwhal_occt_adapter_part_info(
+        data: *const u8,
+        length: usize,
+        kind: u32,
+        index: u64,
+        out: *mut f64,
+        count: *mut usize,
+    ) -> i32;
     fn narwhal_occt_adapter_subshapes(
         data: *const u8,
         length: usize,
@@ -794,6 +802,71 @@ pub unsafe extern "C" fn narwhal_geometry_core_planar_polyhedron_v1(
     .unwrap_or(ERROR_UNEXPECTED_FAILURE)
 }
 
+/// One unique part's light facts: `[type, degenerated, x, y, z]` -- a face's
+/// `GeomAbs_SurfaceType`; an edge's `GeomAbs_CurveType`, degenerated flag and parameter
+/// midpoint; a vertex's point. `Err((code, count))` carries the part count when `index` is
+/// out of range (`ERROR_INVALID_ARGUMENT`).
+pub fn part_info(brep: &[u8], kind: u32, index: u64) -> Result<[f64; 5], (i64, usize)> {
+    let mut out = [0.0f64; 5];
+    let mut count = 0usize;
+    let status = unsafe {
+        narwhal_occt_adapter_part_info(
+            brep.as_ptr(),
+            brep.len(),
+            kind,
+            index,
+            out.as_mut_ptr(),
+            &mut count,
+        )
+    };
+    if status != ADAPTER_OK {
+        return Err((adapter_error(status), count));
+    }
+    Ok(out)
+}
+
+/// [`part_info`]: writes 5 doubles and returns 0; on an out-of-range `index` returns
+/// `ERROR_INVALID_ARGUMENT` with the part count in `*count`; other errors negative.
+/// # Safety
+/// `input` readable for `input_length` bytes, `output` writable for 5 f64s, `count` for one.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_part_info_v1(
+    input: *const u8,
+    input_length: usize,
+    kind: u32,
+    index: u64,
+    output: *mut f64,
+    count: *mut u64,
+) -> i64 {
+    catch_unwind(AssertUnwindSafe(|| {
+        if input_length == 0
+            || output.is_null()
+            || count.is_null()
+            || !span_metadata_is_valid(input, input_length)
+        {
+            return ERROR_INVALID_ARGUMENT;
+        }
+        if input_length > MAX_BUFFER_BYTES {
+            return ERROR_LIMIT_EXCEEDED;
+        }
+        let brep = unsafe { std::slice::from_raw_parts(input, input_length) };
+        match part_info(brep, kind, index) {
+            Ok(values) => {
+                unsafe {
+                    ptr::copy_nonoverlapping(values.as_ptr(), output, 5);
+                    *count = 0;
+                }
+                0
+            }
+            Err((code, parts)) => {
+                unsafe { *count = parts as u64 };
+                code
+            }
+        }
+    }))
+    .unwrap_or(ERROR_UNEXPECTED_FAILURE)
+}
+
 unsafe extern "C" fn collect_blob(context: *mut c_void, bytes: *const u8, count: usize) {
     if context.is_null() || (bytes.is_null() && count != 0) {
         return;
@@ -1442,6 +1515,39 @@ mod tests {
                 (v(&poles[0]), v(poles.last().unwrap()))
             }
         }
+    }
+
+    #[test]
+    fn part_info_reads_types_points_and_midpoints() {
+        let cone = replayed(r#"{"kind":"cone","radius":2,"height":3}"#);
+        // Faces: GeomAbs_Cone (2) and GeomAbs_Plane (0).
+        let mut types: Vec<f64> = (1..=2)
+            .map(|f| part_info(&cone, 1, f).unwrap()[0])
+            .collect();
+        types.sort_by(f64::total_cmp);
+        assert_eq!(types, vec![0.0, 2.0]);
+        // Edges: the base circle, the seam line and the degenerated apex (which OCCT also
+        // reads as a zero-radius circle, so the base circle is the non-degenerated one).
+        let edges: Vec<[f64; 5]> = (1..=3).map(|e| part_info(&cone, 2, e).unwrap()).collect();
+        assert_eq!(edges.iter().filter(|e| e[1] == 1.0).count(), 1, "{edges:?}");
+        let circle = edges
+            .iter()
+            .find(|e| e[0] == 1.0 && e[1] == 0.0)
+            .expect("a GeomAbs_Circle edge");
+        // The base circle's parameter midpoint is at angle pi on the radius-2 circle.
+        assert!(
+            (circle[2] + 2.0).abs() < 1e-12 && circle[3].abs() < 1e-12,
+            "{circle:?}"
+        );
+        let points: Vec<[f64; 5]> = (1..=2).map(|v| part_info(&cone, 3, v).unwrap()).collect();
+        assert!(points
+            .iter()
+            .any(|p| (p[4] - 3.0).abs() < 1e-12 && p[2].abs() < 1e-12));
+        assert_eq!(
+            part_info(&cone, 2, 4).unwrap_err(),
+            (ERROR_INVALID_ARGUMENT, 3)
+        );
+        assert_eq!(part_info(&cone, 2, 0).unwrap_err().1, 3);
     }
 
     #[test]

@@ -746,3 +746,65 @@ extern "C" std::int32_t narwhal_occt_adapter_incidence(
     return kUnexpectedFailure;
   }
 }
+
+// One unique part's light facts (occt_backend._face_type_name, edge_at, edge_midpoint,
+// vertex_at, _local_point): out = [type, degenerated, x, y, z]. A face: its
+// GeomAbs_SurfaceType. An edge: its GeomAbs_CurveType, 1 when degenerated, and the point
+// at its parameter midpoint (NaN where a degenerated edge has none). A vertex: its point.
+// `*count` receives the `kind` part count; an out-of-range `index` is kInvalidArgument.
+extern "C" std::int32_t narwhal_occt_adapter_part_info(const std::uint8_t* data,
+                                                       const std::size_t length,
+                                                       const std::uint32_t kind,
+                                                       const std::uint64_t index,
+                                                       double* const out,
+                                                       std::size_t* const count) noexcept {
+  TopAbs_ShapeEnum type;
+  if (data == nullptr || length == 0 || out == nullptr || count == nullptr ||
+      !topology_kind(kind, type)) {
+    return kInvalidArgument;
+  }
+  TopoDS_Shape shape;
+  try {
+    shape = decoded_distance_shape(data, length);
+  } catch (...) {
+    return kMalformedBrep;
+  }
+  try {
+    ShapeMap parts;
+    map_shapes(shape, type, parts);
+    *count = static_cast<std::size_t>(parts.Extent());
+    if (index < 1 || index > static_cast<std::uint64_t>(parts.Extent())) return kInvalidArgument;
+    const TopoDS_Shape& part = parts.FindKey(static_cast<int>(index));
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    out[0] = 0.0;
+    out[1] = 0.0;
+    out[2] = out[3] = out[4] = nan;
+    if (kind == 1) {
+      out[0] = static_cast<double>(BRepAdaptor_Surface(TopoDS::Face(part)).GetType());
+    } else if (kind == 2) {
+      const TopoDS_Edge edge = TopoDS::Edge(part);
+      out[1] = BRep_Tool::Degenerated(edge) ? 1.0 : 0.0;
+      try {
+        const BRepAdaptor_Curve adaptor(edge);
+        out[0] = static_cast<double>(adaptor.GetType());
+        const gp_Pnt p =
+            adaptor.Value(0.5 * (adaptor.FirstParameter() + adaptor.LastParameter()));
+        out[2] = p.X();
+        out[3] = p.Y();
+        out[4] = p.Z();
+      } catch (const Standard_Failure&) {
+        if (out[1] == 0.0) throw;
+      }
+    } else {
+      const gp_Pnt p = BRep_Tool::Pnt(TopoDS::Vertex(part));
+      out[2] = p.X();
+      out[3] = p.Y();
+      out[4] = p.Z();
+    }
+    return kOk;
+  } catch (const Standard_Failure&) {
+    return kKernelFailure;
+  } catch (...) {
+    return kUnexpectedFailure;
+  }
+}

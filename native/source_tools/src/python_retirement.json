@@ -3144,6 +3144,36 @@
       "note": "Deleted the three OCP TopExp.MapShapes/IndexedMap bodies. The sub-shapes are now exact copies read from their own BinTools blobs (cached per parent, so one parent yields the same objects on every call, and each copy's blob is reused for native queries); they no longer share topology with the parent or each other, so incidence goes through incident_ids. Parity before deletion: 60 shapes (30 recipes and their mirrors), 1050 sub-shapes, 947 byte-identical and 103 identical in every per-part query (plane, loops, centroid, types, edge recipe, degenerated flag, bbox, vertex point) and orientation, 0 differences. Two tests inspected live OCP sub-shapes (mesh state, IsSame against the parent) and now take their own TopExp maps: the local B-rep oracle (an independent oracle, now independent of production's maps too, with a new parity check against them) and test_meshed_master_transform (mesh handles live on the master's own faces; copies would pass its no-mesh checks vacuously)."
     },
     {
+      "id": "occt-python-part-info",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "_face_type_name",
+        "edge_at",
+        "edge_midpoint",
+        "vertex_at",
+        "_local_point"
+      ],
+      "inline": true,
+      "bytes": 1497,
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/display_mesh.rs narwhal_geometry_core_part_info_v1 (GeomAbs type, degenerated flag, edge parameter midpoint or vertex point by unique-map id)",
+      "status": "retired",
+      "reachable": "Face-type names, edge picking checks, edge midpoints and vertex points used by local BRep moves, edge recipes and snapping",
+      "evidence": {
+        "tests": [
+          "native/geometry_core/src/display_mesh.rs",
+          "spike/test_local_brep_move_oracle.py"
+        ],
+        "mutants": [
+          "degenerated edge never flagged: part_info_reads_types_points_and_midpoints RED",
+          "edge midpoint read at the first parameter: part_info_reads_types_points_and_midpoints RED",
+          "face surface type lost: part_info_reads_types_points_and_midpoints RED",
+          "one-past-the-end index accepted: part_info_reads_types_points_and_midpoints RED"
+        ]
+      },
+      "note": "Parity against the OCP implementation on 60 shapes: 1832 identical results and 554 identical refusals with the same messages, 0 differences."
+    },
+    {
       "id": "document-worker-dead-exclusive-volume",
       "python_file": "narwhal3d/document_worker.py",
       "symbols": [

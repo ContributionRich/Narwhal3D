@@ -1728,13 +1728,43 @@ def planar_polyhedron(shape):
     return vertices, faces, edges
 
 
-def _face_type_name(face):
-    from OCP.BRepAdaptor import BRepAdaptor_Surface
+#: `GeomAbs_SurfaceType` names in enum order, as `_face_type_name` prints them.
+_SURFACE_TYPE_NAMES = ("PLANE", "CYLINDER", "CONE", "SPHERE", "TORUS", "BEZIERSURFACE",
+                       "BSPLINESURFACE", "SURFACEOFREVOLUTION", "SURFACEOFEXTRUSION",
+                       "OFFSETSURFACE", "OTHERSURFACE")
 
+
+def _part_info(shape, kind, index):
+    """`narwhal_geometry_core_part_info_v1`: ``([type, degenerated, x, y, z], None)`` for
+    part `index` of `kind` (1 face, 2 edge, 3 vertex), or ``(None, part count)`` when
+    `index` is out of range."""
+    import ctypes
+    from .. import native_geometry
+
+    data = _distance_bytes(shape)
+    out = (ctypes.c_double * 5)()
+    count = ctypes.c_uint64(0)
+    with native_geometry._lock:
+        fn = _native_distance_fn(native_geometry, "part_info")
+        status = int(fn(data, len(data), kind, max(0, int(index)), out, ctypes.byref(count)))
+    if status == -1:
+        return None, int(count.value)
+    if status != 0:
+        raise KernelError(f"native part query failed ({status})")
+    return list(out), None
+
+
+def _face_type_name(face):
+    """The face's surface type (``PLANE``, ``CYLINDER``, ``BSPLINESURFACE`` ...), or
+    ``"not a plane"`` when it cannot be read. NATIVE (`part_info_v1`)."""
     try:
-        return str(BRepAdaptor_Surface(face).GetType()).split("_")[-1].upper()
-    except Exception:  # noqa: BLE001
+        info, _ = _part_info(face, 1, 1)
+    except KernelError:
         return "not a plane"
+    if info is None:
+        return "not a plane"
+    t = int(info[0])
+    return _SURFACE_TYPE_NAMES[t] if 0 <= t < len(_SURFACE_TYPE_NAMES) else "OTHERSURFACE"
 
 
 def subobject_topology(shape, deflection=DISPLAY_DEFLECTION, angle=DISPLAY_ANGLE):
@@ -1798,17 +1828,15 @@ def edge_at(shape, index):
     (`_edge_recipe`: a line stays a ``line``, a circle an ``arc``, else NURBS). Refused by
     name when out of range or degenerated (a point, not a curve)."""
     _need()
-    from OCP.BRep import BRep_Tool
-
-    edges = _unique_edges(shape)
     i = int(index)
-    if i < 1 or i > len(edges):
+    info, count = _part_info(shape, 2, i)
+    if info is None:
         raise KernelError(
-            f"edge index {i} out of range; this shape has {len(edges)} edges numbered "
-            f"1..{len(edges)}")
-    if BRep_Tool.Degenerated_s(edges[i - 1]):
+            f"edge index {i} out of range; this shape has {count} edges numbered "
+            f"1..{count}")
+    if info[1]:
         raise KernelError(f"edge {i} is degenerated (a singular point, not a curve)")
-    return _edge_recipe(edges[i - 1])
+    return _edge_recipe(_unique_edges(shape)[i - 1])
 
 
 #: ChainContinuity levels `edge_chain` knows. Curvature (G2) is named but NOT built:
@@ -1939,41 +1967,38 @@ def face_edge_descriptors(shape, face_index):
 
 def edge_midpoint(shape, index):
     """``(x, y, z)`` at the parameter midpoint of the `index`-th edge. It lies ON the curve;
-    the midpoint of a chord does not, for an arc."""
+    the midpoint of a chord does not, for an arc. NATIVE (`part_info_v1`)."""
     _need()
-    from OCP.BRepAdaptor import BRepAdaptor_Curve
-
-    edges = _unique_edges(shape)
     i = int(index)
-    if i != index or not 1 <= i <= len(edges):
-        raise KernelError(f"edge index {index} out of range; this shape has {len(edges)} "
-                          f"edges numbered 1..{len(edges)}")
-    adaptor = BRepAdaptor_Curve(edges[i - 1])
-    return _xyz(adaptor.Value(0.5 * (adaptor.FirstParameter() + adaptor.LastParameter())))
+    info, count = _part_info(shape, 2, i if i == index else 0)
+    if i != index or info is None:
+        if count is None:
+            count = len(_unique_edges(shape))
+        raise KernelError(f"edge index {index} out of range; this shape has {count} "
+                          f"edges numbered 1..{count}")
+    return tuple(info[2:5])
 
 
 def vertex_at(shape, index):
-    """Return the `index`-th (1-based) unique vertex as ``(x, y, z)``."""
+    """Return the `index`-th (1-based) unique vertex as ``(x, y, z)``. NATIVE (`part_info_v1`)."""
     _need()
-    from OCP.BRep import BRep_Tool
-
-    verts = _unique_vertices(shape)
     i = int(index)
-    if i < 1 or i > len(verts):
+    info, count = _part_info(shape, 3, i)
+    if info is None:
         raise KernelError(
-            f"vertex index {i} out of range; this shape has {len(verts)} vertices numbered "
-            f"1..{len(verts)}")
-    p = BRep_Tool.Pnt_s(verts[i - 1])
-    return (p.X(), p.Y(), p.Z())
+            f"vertex index {i} out of range; this shape has {count} vertices numbered "
+            f"1..{count}")
+    return tuple(info[2:5])
 
 
 
 
 def _local_point(vertex):
-    from OCP.BRep import BRep_Tool
-
-    point = BRep_Tool.Pnt_s(vertex)
-    return point.X(), point.Y(), point.Z()
+    """A vertex's exact point. NATIVE (`part_info_v1`)."""
+    info, _ = _part_info(vertex, 3, 1)
+    if info is None:
+        raise KernelError("not a vertex")
+    return tuple(info[2:5])
 
 
 def _native_subobject_json(shape, component, index):
@@ -2691,6 +2716,8 @@ def _native_distance_fn(native_geometry, name):
         "split_curve_report": [ctypes.c_char_p, sz, ctypes.POINTER(ctypes.c_ubyte), sz,
                                ctypes.c_char_p, sz],
         "face_plane": [ctypes.c_char_p, sz, dp],
+        "part_info": [ctypes.c_char_p, sz, ctypes.c_uint32, ctypes.c_uint64, dp,
+                      ctypes.POINTER(ctypes.c_uint64)],
         "subshapes": [ctypes.c_char_p, sz, ctypes.c_uint32, ctypes.POINTER(ctypes.c_ubyte), sz],
         "incidence": [ctypes.c_char_p, sz, ctypes.c_uint32, ctypes.c_uint64, ctypes.c_uint32,
                       ctypes.POINTER(ctypes.c_uint64), sz, ctypes.c_char_p, sz],
