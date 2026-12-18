@@ -1063,6 +1063,12 @@ int nhd_save(void* model, const uint8_t* plan, size_t n, const char* path, char*
             if (!c) throw std::runtime_error("the current dimension style is not in the document");
             fresh.m_settings.SetCurrentDimensionStyleId(current);
         }
+        if (in.u8() == 1) {  // current layer
+            const ON_UUID current = in.id();
+            if (fresh.ComponentFromId(ON_ModelComponent::Type::Layer, current).IsEmpty())
+                throw std::runtime_error("the current layer is not in the document");
+            fresh.m_settings.SetCurrentLayerId(current);
+        }
         // block definitions: [id, flag 0 keep / 2 new, name, member ids]; absent: purged
         const uint32_t nb = in.u32();
         UuidSet planned_blocks;

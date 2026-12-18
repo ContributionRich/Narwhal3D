@@ -202,4 +202,8 @@ mutant layer-path-parents-flat src/history.rs 's/None => self\.add_layer\(Layer 
 mutant layer-path-existing-accepted src/history.rs 's/if self\.doc\.layer_by_path\(path\)\.is_some\(\) \{\n            return Err\(Error::new\(format!\("refused: layer \\"\{path\}\\" already exists/if false {\n            return Err(Error::new(format!("refused: layer \\"{path}\\" already exists/'
 mutant duplicate-layer-takes-sublayer-objects src/history.rs 's/if o\.attributes\.layer == id && o\.attributes\.mode != MODE_BLOCK_MEMBER/if (o.attributes.layer == id || self.doc.layer(o.attributes.layer).map_or(false, |l| l.parent == id)) \&\& o.attributes.mode != MODE_BLOCK_MEMBER/'
 mutant duplicate-layer-linetype-dropped src/history.rs 's/t\.layer_linetypes\.insert\(new, l\);/let _ = l;/'
+mutant duplicate-not-current src/history.rs 's/        self\.set_current_layer\(new\)\?;\n//'
+mutant duplicate-name-not-next-free src/history.rs 's/\.find\(\|n\| !self\.doc\.layers\.iter\(\)\.any\(\|l\| &l\.name == n\)\)/.find(|_| true)/'
+mutant current-layer-not-saved cpp/hostdoc.cpp 's/fresh\.m_settings\.SetCurrentLayerId\(current\);/(void)current;/'
+mutant current-layer-undo-lost src/lib.rs 's/        self\.current_layer = t\.current_layer;\n//'
 exit $fail

@@ -421,6 +421,7 @@ pub(crate) struct Tables {
     pub dim_styles: Vec<DimStyle>,
     pub current_dim_style: Id,
     pub blocks: Vec<BlockDefinition>,
+    pub current_layer: Id,
 }
 
 /// What the opened file's settings held (compared at save).
@@ -432,6 +433,7 @@ pub(crate) struct SettingsBase {
     pub layer_linetypes: HashMap<Id, Id>,
     pub dim_styles: Vec<DimStyle>,
     pub current_dim_style: Id,
+    pub current_layer: Id,
 }
 
 /// A block definition of the file: its member objects (mode MODE_BLOCK_MEMBER).
@@ -586,7 +588,8 @@ impl Document {
             views: export.views.clone(),
             base: SettingsBase { document_text: export.document_text, cplanes: export.cplanes, views: export.views,
                 layer_materials: export.layer_materials.clone(), layer_linetypes: export.layer_linetypes.clone(),
-                dim_styles: export.dim_styles.clone(), current_dim_style: export.current_dim_style },
+                dim_styles: export.dim_styles.clone(), current_dim_style: export.current_dim_style,
+                current_layer: export.current_layer },
             linetypes: export.linetypes.clone(),
             base_linetypes: export.linetypes.iter().map(|l| (l.id, l.clone())).collect(),
             layer_linetypes: export.layer_linetypes.clone(),
@@ -713,6 +716,7 @@ impl Document {
             dim_styles: self.dim_styles.clone(),
             current_dim_style: self.current_dim_style,
             blocks: self.blocks.clone(),
+            current_layer: self.current_layer,
         }
     }
     pub(crate) fn set_tables(&mut self, t: &Tables) {
@@ -728,6 +732,7 @@ impl Document {
         self.dim_styles = t.dim_styles.clone();
         self.current_dim_style = t.current_dim_style;
         self.blocks = t.blocks.clone();
+        self.current_layer = t.current_layer;
     }
     pub fn layers(&self) -> &[Layer] {
         &self.layers

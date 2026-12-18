@@ -375,6 +375,13 @@ pub(crate) fn save_plan(doc: &Document, overrides: &HashMap<Id, Arc<[u8]>>) -> V
         w.u8(1);
         w.id(doc.current_dim_style);
     }
+    // current layer: 0 keep / 1 set
+    if doc.current_layer == doc.base.current_layer || doc.current_layer == Id::NIL {
+        w.u8(0);
+    } else {
+        w.u8(1);
+        w.id(doc.current_layer);
+    }
     // block definitions: [id, flag 0 keep / 2 new, name, member ids]
     w.u32(doc.blocks.len() as u32);
     for b in &doc.blocks {

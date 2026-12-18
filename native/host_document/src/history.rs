@@ -265,12 +265,26 @@ impl<'a> Transaction<'a> {
         Ok(parent)
     }
 
+    /// Make a layer of the document current (one Undo record; saved).
+    pub fn set_current_layer(&mut self, id: Id) -> Result<()> {
+        if self.doc.layer(id).is_none() {
+            return Err(Error::new("no such layer"));
+        }
+        self.change_tables(|t| {
+            t.current_layer = id;
+            Ok(())
+        })
+    }
+
     /// Duplicate a layer: a sibling copy with its settings, layer material and linetype,
-    /// and copies of the objects on that layer only. Its sublayers are never copied.
-    /// The copy is named "<name> copy" (OURS). Returns the new layer's id.
+    /// and copies of the objects on that layer only; its sublayers are never copied. The
+    /// copy takes the next free default name "Layer NN" (01, 02, ...; unused anywhere in
+    /// the document) and becomes the current layer. Returns the new layer's id.
     pub fn duplicate_layer(&mut self, id: Id) -> Result<Id> {
         let source = self.doc.layer(id).cloned().ok_or_else(|| Error::new("no such layer"))?;
-        let copy = Layer { id: Id::new_random(), name: format!("{} copy", source.name), ..source };
+        let name = (1..).map(|n| format!("Layer {n:02}"))
+            .find(|n| !self.doc.layers.iter().any(|l| &l.name == n)).expect("a free name");
+        let copy = Layer { id: Id::new_random(), name, ..source };
         let new = self.add_layer(copy)?;
         self.change_tables(|t| {
             if let Some(m) = t.layer_materials.get(&id).copied() {
@@ -289,6 +303,7 @@ impl<'a> Transaction<'a> {
                 self.add_object(o)?;
             }
         }
+        self.set_current_layer(new)?;
         Ok(new)
     }
 

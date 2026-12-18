@@ -187,11 +187,19 @@ fn layer_path_creates_parents_and_duplicate_copies_one_layer_only() {
     let on_copy: Vec<Id> = doc.object_ids().iter().copied().filter(|id| doc.object(*id).unwrap().attributes.layer == copy).collect();
     assert_eq!((on_copy.len(), doc.object_ids().len()), (1, objects + 1), "only the layer's own objects");
     assert_eq!(doc.layer_linetype(copy).map(|l| l.id), Some(dashed));
+    assert_eq!(doc.layer(copy).unwrap().name, "Layer 01", "the next free default name");
+    assert_eq!(doc.current_layer(), copy, "the duplicate becomes current");
+    let mut tx = doc.begin("Duplicate layer");
+    let second = tx.duplicate_layer(parts).unwrap();
+    assert_eq!(tx.document().layer(second).unwrap().name, "Layer 02");
+    tx.cancel();
     let out = s.file("dup.3dm");
     doc.save_3dm(&out).unwrap();
     let again = Document::open_3dm(&out).unwrap();
-    assert_eq!(again.layer_by_path("Parts copy"), Some(copy));
+    assert_eq!(again.layer_by_path("Layer 01"), Some(copy));
+    assert_eq!(again.current_layer(), copy, "the current layer is saved");
     assert_eq!(again.layer_linetype(copy).map(|l| l.id), Some(dashed));
     doc.undo().unwrap();
     assert!(doc.layer(copy).is_none() && doc.object_ids().len() == objects, "one Undo removes layer and objects");
+    assert_eq!(doc.current_layer(), Document::open_3dm(&src).unwrap().current_layer(), "Undo restores the current layer");
 }
