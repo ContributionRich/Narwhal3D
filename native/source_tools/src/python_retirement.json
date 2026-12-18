@@ -9147,6 +9147,35 @@
       "note": "Retire after one gate qualifies the native default, together with the revert switch. The offset geometry, the side rule and the result line are Rust (entry offset-curve-dispatch); both protocols only convert and publish."
     },
     {
+      "id": "join-chain-assembly",
+      "python_file": "narwhal3d/bridge.py",
+      "symbols": [
+        "_build_polyline_chain",
+        "_build_polycurve_chain"
+      ],
+      "bytes": 2621,
+      "native_adapter": "narwhal3d/native_nearest.py",
+      "native_replacement": "native/pure_core/src/curve_join.rs narwhal_pure_core_join_chain_v1",
+      "status": "retired",
+      "reachable": "none: bridge.join_curves builds every chain through native_nearest.join_chain; a missing library raises",
+      "evidence": {
+        "tests": [
+          "native/pure_core/tests/curve_join.rs",
+          "spike/test_join.py"
+        ],
+        "mutants": [
+          "curve_join.rs straight-run merge disabled: a_mixed_chain_merges_consecutive_straight_members_and_keeps_curves_exact RED",
+          "curve_join.rs joint-within-tolerance merge disabled: 3 curve_join tests RED",
+          "curve_join.rs reversed curve member kept forward: a_mixed_chain... RED",
+          "curve_join.rs reversed straight member kept forward: lines_join_into_one_polyline... RED",
+          "native_nearest.py reverse flag dropped: spike/test_join.py RED",
+          "native_nearest.py polycurve member not flattened: spike/test_join.py RED"
+        ]
+      },
+      "issue": 200,
+      "note": "OURS: whether a member is straight is decided from its exact NURBS data (curve_offset::whole: degree-1 or collinear exact spans), not rhino3dm IsPolyline; bridge._polyline_vertices stays for its other callers."
+    },
+    {
       "id": "join-python-protocol",
       "python_file": "narwhal3d/commands.py",
       "symbols": [
