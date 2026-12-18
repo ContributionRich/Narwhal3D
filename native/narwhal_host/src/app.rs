@@ -33,6 +33,7 @@ mod parts;
 mod picture;
 pub use picture::service_capture;
 mod props;
+mod report;
 mod unsaved;
 mod viewmenu;
 
@@ -694,6 +695,11 @@ impl App {
             ..Default::default()
         };
         for a in actions {
+            if let Some(c) = self.report_action(&a) {
+                changed.geometry |= c.geometry;
+                changed.upload |= c.upload;
+                continue;
+            }
             let c = match a {
                 ChromeAction::RunCommand(key) => {
                     if self.runner.active_name().is_some() {
@@ -750,7 +756,11 @@ impl App {
                     }
                     Changed::default()
                 }
-                ChromeAction::MenuOpened(_)
+                ChromeAction::ReportNextCategory
+                | ChromeAction::ReportFocus(_)
+                | ChromeAction::ReportToggle(_)
+                | ChromeAction::ReportSubmit
+                | ChromeAction::MenuOpened(_)
                 | ChromeAction::MenuClosed
                 | ChromeAction::Redraw
                 | ChromeAction::Consumed => Changed::default(),
@@ -1412,6 +1422,7 @@ impl App {
 
     /// The Display panel's rows: implemented modes and each pane's mode.
     fn sync_display_panel(&mut self) {
+        self.hud.chrome_state.report.available = report::AVAILABLE;
         let name = |m: Mode| match m {
             Mode::Wireframe => "Wireframe",
             Mode::Shaded => "Shaded",
@@ -2993,6 +3004,9 @@ impl App {
         if let Some(c) = self.dialog_key(key, mods, text) {
             return c;
         }
+        if let Some(c) = self.report_key(key, text) {
+            return c;
+        }
         // Escape closes an open menu first (its submenus one at a time).
         if key == Key::Esc {
             if let Some(c) = self.chrome_input(ChromeInput::Escape) {
@@ -3507,6 +3521,9 @@ impl App {
         if let Some(c) = self.dialog_input(narwhal_host_chrome::DialogInput::Down { x, y }) {
             return c;
         }
+        // A press anywhere takes the keyboard from the report text (its own box gives
+        // it back through the chrome).
+        self.hud.chrome_state.report.focused = false;
         if let Some(d) = self.divider_at(x, y) {
             self.divider = Some(d);
             return Changed {

@@ -120,7 +120,7 @@ fn origin_file(file: &Path) -> PathBuf {
 }
 
 /// `YYYYmmdd-HHMMSS` of `t` in local time, as the app stamps unsaved autosaves.
-fn stamp(t: SystemTime) -> Result<String> {
+pub fn stamp(t: SystemTime) -> Result<String> {
     let secs = t
         .duration_since(SystemTime::UNIX_EPOCH)
         .map(|d| d.as_secs())

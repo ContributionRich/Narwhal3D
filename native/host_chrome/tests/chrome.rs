@@ -428,9 +428,9 @@ fn properties_and_unbuilt_panels() {
         t.contains(&"Layer 01".to_string()),
         "a shared value is shown"
     );
-    s.dock_tab = DockTab::BugReport;
+    s.dock_tab = DockTab::Library;
     assert!(texts(&lay(&mut c, &s))
-        .contains(&"Bug Report: not implemented in the native host yet".to_string()));
+        .contains(&"Library: not implemented in the native host yet".to_string()));
 }
 
 /// The Display panel marks the active viewport's mode (or with All the shared one),
@@ -530,4 +530,74 @@ fn icons_are_drawn_only_once_registered() {
         .collect();
     // 24 px icon centred in the 35 px New cell ([4, 652, 39, 687]): pad 5.5 -> rounded.
     assert_eq!(drawn, [(id, [10.0, 658.0, 34.0, 682.0])]);
+}
+
+/// The Bug Report panel: each control returns its action; typed keys edit the text only
+/// while it has the focus; unavailable checks say they are not implemented.
+#[test]
+fn report_panel_controls_and_typing() {
+    use narwhal_host_chrome::panels::dialog::DialogKey;
+    let mut c = Chrome::new(&registry()).unwrap();
+    let mut s = state();
+    s.dock_tab = DockTab::BugReport;
+    s.report.available = [false, true, false, true, false];
+    let t = texts(&lay(&mut c, &s));
+    for want in [
+        "Report a problem",
+        "Category: Bug",
+        "Describe the problem",
+        "Include session log",
+        "Include current file",
+        "Include screenshot (not in the native host yet)",
+        "Submit report",
+    ] {
+        assert!(t.contains(&want.to_string()), "{want} in {t:?}");
+    }
+    let f = c.frame().clone();
+    let r = |t: Target| f.rect_of(&t).expect("drawn");
+    for (target, want) in [
+        (Target::ReportCategory, Action::ReportNextCategory),
+        (Target::ReportText, Action::ReportFocus(true)),
+        (Target::ReportCheck(3), Action::ReportToggle(3)),
+        (Target::ReportSubmit, Action::ReportSubmit),
+    ] {
+        assert_eq!(
+            click(&mut c, r(target.clone()), PointerButton::Left),
+            [want, Action::Redraw],
+            "{target:?}"
+        );
+    }
+    // Keys: ignored until focused, then typed; Esc gives the keyboard back.
+    assert!(!s.report.key(&DialogKey::Char('x')));
+    s.report.focused = true;
+    for k in [
+        DialogKey::Char('a'),
+        DialogKey::Char('b'),
+        DialogKey::Backspace,
+        DialogKey::Enter,
+        DialogKey::Char('c'),
+    ] {
+        assert!(s.report.key(&k));
+    }
+    assert_eq!(s.report.text, "a\nc");
+    s.report.category = 3;
+    let t = texts(&lay(&mut c, &s));
+    assert!(
+        t.contains(&"Category: Missing feature".to_string()),
+        "{t:?}"
+    );
+    assert!(
+        t.contains(&"c|".to_string()),
+        "the caret on the last line: {t:?}"
+    );
+    assert!(s.report.key(&DialogKey::Escape));
+    assert!(!s.report.focused);
+    s.report.text = "x".repeat(narwhal_host_chrome::panels::report::MAX_CHARS);
+    s.report.focused = true;
+    s.report.key(&DialogKey::Char('y'));
+    assert_eq!(
+        s.report.text.len(),
+        narwhal_host_chrome::panels::report::MAX_CHARS
+    );
+    assert!(s.report.status.contains("limited"));
 }

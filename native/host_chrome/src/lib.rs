@@ -35,6 +35,7 @@ use narwhal_ui_core::theme::{token_rgb, ThemeId};
 use narwhal_ui_core::{toolbar, ui_right_dock};
 pub use panels::dialog::{Answer, Dialog, DialogInput, DialogKey, Outcome};
 pub use panels::display::DisplayPanel;
+pub use panels::report::ReportPanel;
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -86,7 +87,7 @@ impl DockTab {
     pub fn built(self) -> bool {
         matches!(
             self,
-            DockTab::Layers | DockTab::Properties | DockTab::Display
+            DockTab::Layers | DockTab::Properties | DockTab::Display | DockTab::BugReport
         )
     }
 }
@@ -144,6 +145,7 @@ pub struct ChromeState {
     pub current_layer: Option<u64>,
     pub selection: Vec<SelectedObject>,
     pub display: DisplayPanel,
+    pub report: ReportPanel,
 }
 
 impl Default for ChromeState {
@@ -157,6 +159,7 @@ impl Default for ChromeState {
             current_layer: None,
             selection: Vec::new(),
             display: DisplayPanel::default(),
+            report: ReportPanel::default(),
         }
     }
 }
@@ -200,6 +203,11 @@ pub enum Target {
     DisplayMode(String),
     /// Display panel: a viewport row, by pane index.
     DisplayViewport(usize),
+    /// Bug Report panel: the category box, the text box, a check (ui_core order), Submit.
+    ReportCategory,
+    ReportText,
+    ReportCheck(usize),
+    ReportSubmit,
     /// Any other chrome surface (panel backgrounds, headers): consumes clicks.
     Surface,
 }
@@ -250,6 +258,14 @@ pub enum Action {
     SetDisplayMode(String),
     /// Display panel: make this pane (index) the active viewport.
     ActivateViewport(usize),
+    /// Bug Report: the next category.
+    ReportNextCategory,
+    /// Bug Report: the text box takes (true) or gives back (false) the keyboard.
+    ReportFocus(bool),
+    /// Bug Report: toggle a check (`panels::report::CHECKS` index).
+    ReportToggle(usize),
+    /// Bug Report: write the report.
+    ReportSubmit,
     /// Chrome-only state changed (hover, open submenu): repaint.
     Redraw,
     /// The chrome took the input and nothing else happens.
@@ -826,6 +842,7 @@ impl Chrome {
             DockTab::Layers => self.draw_layers(l, content, state, hits)?,
             DockTab::Properties => self.draw_properties(l, content, state, hits)?,
             DockTab::Display => self.draw_display(l, content, state, hits)?,
+            DockTab::BugReport => self.draw_report(l, content, state, measure, hits)?,
             other => {
                 let msg = format!("{}: not implemented in the native host yet", other.name());
                 l.clip_push(
@@ -1446,6 +1463,14 @@ impl Chrome {
                 if button == PointerButton::Left =>
             {
                 Self::display_click(t)
+            }
+            t @ (Target::ReportCategory
+            | Target::ReportText
+            | Target::ReportCheck(_)
+            | Target::ReportSubmit)
+                if button == PointerButton::Left =>
+            {
+                Self::report_click(t)
             }
             _ => vec![Action::Consumed],
         }
