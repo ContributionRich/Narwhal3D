@@ -557,4 +557,35 @@ mod tests {
         assert_eq!(r.completions("li", 3)[0], "Line");
         assert_eq!(r.resolve("poi").as_deref(), Some("Point"));
     }
+
+    /// Prints which catalog commands the native host runs (run with --nocapture).
+    #[test]
+    fn catalog_census() {
+        let r = Runner::new();
+        let (mut native, mut not, mut unavailable) = (Vec::new(), Vec::new(), Vec::new());
+        for e in r.catalog().entries() {
+            match &e.executor {
+                Executor::Native(id) if NATIVE_HOST_COMMANDS.contains(id) => {
+                    native.push(e.name.clone())
+                }
+                Executor::Unavailable(_) => unavailable.push(e.name.clone()),
+                _ => not.push(format!(
+                    "{}{}",
+                    e.name,
+                    if matches!(e.executor, Executor::Native(_)) {
+                        "*"
+                    } else {
+                        ""
+                    }
+                )),
+            }
+        }
+        eprintln!(
+            "CENSUS native={} not={} unavailable={}",
+            native.len(),
+            not.len(),
+            unavailable.len()
+        );
+        eprintln!("NOT {}", not.join(" "));
+    }
 }

@@ -1,0 +1,161 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The selection commands (SelAll, SelNone, Invert and the object-type filters). The
+//! policy is command_core's `selection` (MEASURED from the retired Python commands):
+//! this module only reports one fact row per document object and applies the rows it
+//! returns. Hidden and locked objects are reported so the policy can skip them.
+
+use crate::document::{Document, Geometry, NurbsCurve};
+use narwhal_command_core::selection::{self as sel, ObjectFacts};
+
+/// The command_core selection command for a catalog name.
+pub fn command(name: &str) -> Option<u32> {
+    Some(match name {
+        "SelAll" => sel::SELECT_ALL,
+        "SelNone" => sel::SELECT_NONE,
+        "Invert" => sel::SELECT_INVERT,
+        "SelCrv" => sel::SELECT_CURVES,
+        "SelSrf" => sel::SELECT_SURFACES,
+        "SelPolysrf" => sel::SELECT_POLYSURFACES,
+        "SelPt" => sel::SELECT_POINTS,
+        "SelClosedCrv" => sel::SELECT_CLOSED_CURVES,
+        "SelOpenCrv" => sel::SELECT_OPEN_CURVES,
+        "SelClosedSrf" => sel::SELECT_CLOSED_SURFACES,
+        "SelOpenSrf" => sel::SELECT_OPEN_SURFACES,
+        "SelClosedPolysrf" => sel::SELECT_CLOSED_POLYSURFACES,
+        "SelOpenPolysrf" => sel::SELECT_OPEN_POLYSURFACES,
+        "SelExtrusion" => sel::SELECT_EXTRUSIONS,
+        "SelMesh" => sel::SELECT_MESHES,
+        "SelLine" => sel::SELECT_LINES,
+        "SelPolyline" => sel::SELECT_POLYLINES,
+        "SelPlanarCrv" => sel::SELECT_PLANAR_CURVES,
+        "SelPlanarSrf" => sel::SELECT_PLANAR_SURFACES,
+        "SelTrimmedSrf" => sel::SELECT_TRIMMED_SURFACES,
+        "SelUntrimmedSrf" => sel::SELECT_UNTRIMMED_SURFACES,
+        _ => return None,
+    })
+}
+
+fn points(c: &NurbsCurve) -> Vec<[f64; 3]> {
+    c.cvs
+        .chunks_exact(4)
+        .map(|h| [h[0] / h[3], h[1] / h[3], h[2] / h[3]])
+        .collect()
+}
+
+fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+fn norm(a: [f64; 3]) -> f64 {
+    (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt()
+}
+
+/// OURS: the shape tests' absolute tolerance (Rhino's default 0.001 model units).
+const TOL: f64 = 1e-3;
+
+/// Control points coplanar (a NURBS curve lies in its control hull, so this is exact).
+fn planar(p: &[[f64; 3]]) -> bool {
+    let Some(&o) = p.first() else { return true };
+    let mut normal = None;
+    for (i, a) in p.iter().enumerate() {
+        for b in &p[i + 1..] {
+            let n = cross(sub(*a, o), sub(*b, o));
+            if norm(n) > TOL * TOL {
+                normal = Some(n);
+                break;
+            }
+        }
+        if normal.is_some() {
+            break;
+        }
+    }
+    let Some(n) = normal else { return true };
+    let l = norm(n);
+    p.iter().all(|q| {
+        let d = sub(*q, o);
+        ((d[0] * n[0] + d[1] * n[1] + d[2] * n[2]) / l).abs() <= TOL
+    })
+}
+
+/// Control points collinear (a degree-1 curve through collinear vertices is a line).
+fn collinear(p: &[[f64; 3]]) -> bool {
+    let (Some(&a), Some(&b)) = (p.first(), p.last()) else {
+        return true;
+    };
+    let d = sub(b, a);
+    let l = norm(d);
+    l > 0.0 && p.iter().all(|q| norm(cross(sub(*q, a), d)) / l <= TOL)
+}
+
+/// One fact row per displayed object (hidden objects are not displayed, so they can
+/// never be selected).
+pub fn facts(doc: &Document, locked: &[[u8; 16]]) -> Vec<ObjectFacts> {
+    doc.objects
+        .iter()
+        .map(|o| {
+            let mut flags = 0;
+            if locked.contains(&o.id) {
+                flags |= sel::OBJECT_LOCKED;
+            }
+            let (kind, faces) = match &o.geometry {
+                Geometry::Point(_) => (sel::OBJECT_POINT, 0),
+                Geometry::Curve(c) => {
+                    let p = points(c);
+                    let closed = p.len() > 2 && norm(sub(p[0], p[p.len() - 1])) <= TOL;
+                    if closed {
+                        flags |= sel::OBJECT_CLOSED;
+                    }
+                    if c.order == 2 {
+                        flags |= sel::OBJECT_POLYLINE;
+                        if p.len() == 2 || (!closed && collinear(&p)) {
+                            flags |= sel::OBJECT_LINEAR;
+                        }
+                    }
+                    if planar(&p) {
+                        flags |= sel::OBJECT_PLANAR;
+                    }
+                    (sel::OBJECT_CURVE, 0)
+                }
+                Geometry::Brep { faces, .. } => {
+                    // Closedness of an openNURBS brep is not decoded here yet.
+                    flags |= sel::OBJECT_CLOSED_UNKNOWN;
+                    if let [f] = faces.as_slice() {
+                        if f.planar {
+                            flags |= sel::OBJECT_PLANAR;
+                        }
+                        if !f.uv_loops.is_empty() || !f.inner_loops.is_empty() {
+                            flags |= sel::OBJECT_TRIMMED;
+                        }
+                    } else {
+                        flags |= sel::OBJECT_SHAPE_UNKNOWN;
+                    }
+                    (sel::OBJECT_BREP, faces.len() as u32)
+                }
+                // An exact OCCT solid: a closed polysurface.
+                Geometry::Solid(_) => {
+                    flags |= sel::OBJECT_CLOSED | sel::OBJECT_SHAPE_UNKNOWN;
+                    (sel::OBJECT_BREP, 2)
+                }
+                Geometry::Mesh { .. } => (sel::OBJECT_MESH, 0),
+            };
+            ObjectFacts {
+                name: o.id_string(),
+                kind,
+                flags,
+                faces,
+                groups: Vec::new(),
+                user_text: Vec::new(),
+                layer: 0,
+                fingerprint: None,
+            }
+        })
+        .collect()
+}

@@ -16,6 +16,7 @@ pub mod exact;
 pub mod geom;
 pub mod pick;
 pub mod render;
+pub mod select;
 pub mod snap;
 pub mod tess;
 pub mod ui;

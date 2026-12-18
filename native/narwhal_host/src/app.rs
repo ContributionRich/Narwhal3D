@@ -1276,6 +1276,9 @@ impl App {
         if word.eq_ignore_ascii_case("undo") || word.eq_ignore_ascii_case("redo") {
             return self.undo(word.eq_ignore_ascii_case("redo"));
         }
+        if let Some(c) = self.select_command(line) {
+            return c;
+        }
         self.runner.selection = self.selection_names();
         match self.runner.start(line) {
             Some(step) => {
@@ -1291,6 +1294,39 @@ impl App {
             }
         }
         changed
+    }
+
+    /// SelAll, SelNone, Invert and the type filters: command_core's selection policy
+    /// over this document's fact rows; the selection is not an Undo step.
+    fn select_command(&mut self, line: &str) -> Option<Changed> {
+        use narwhal_command_core::selection as sel;
+        let word = line.split_whitespace().next()?;
+        let name = self.runner.resolve(word)?;
+        let command = crate::select::command(&name)?;
+        let locked: Vec<[u8; 16]> = self.scene.doc.locked.iter().copied().collect();
+        let facts = crate::select::facts(&self.scene.doc, &locked);
+        let before = self.selection_names();
+        let before_ref: Vec<&str> = before.iter().map(String::as_str).collect();
+        let (rows, _) = sel::select(command, &facts, &before_ref)?;
+        let shown = self.scene.doc.objects.len();
+        self.scene.selected = rows
+            .iter()
+            .filter(|&&r| r < shown)
+            .map(|&r| r as _)
+            .collect();
+        self.scene.selected.sort_unstable();
+        let found: Vec<String> = self.selection_names();
+        let found_ref: Vec<&str> = found.iter().map(String::as_str).collect();
+        if let Some(m) = sel::report(command, &facts, &before_ref, &rows, &found_ref) {
+            self.hud.cmd.message(m);
+        }
+        self.hud.cmd.set_last(&name);
+        self.sync();
+        Some(Changed {
+            redraw: true,
+            upload: true,
+            ..Default::default()
+        })
     }
 
     fn undo(&mut self, redo: bool) -> Changed {
@@ -3133,6 +3169,53 @@ mod command_breadth {
         let px = &img.pixels[..4];
         assert!(px[0] > 150 && px[1] < 80 && px[2] < 90, "{px:?}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The selection commands follow command_core's policy: type filters pick by
+    /// kind and shape, hidden and locked objects are never selected.
+    #[test]
+    fn selection_commands_filter_by_type_and_skip_hidden_and_locked() {
+        let mut a = app();
+        typed(&mut a, "Line\n0,0,0\n3,0,0\n");
+        typed(&mut a, "Polyline\n0,0,0\n1,1,0\n2,0,0\n\n");
+        typed(&mut a, "Circle\n0,0,0\n2\n");
+        typed(&mut a, "Point\n5,5,0\n");
+        typed(&mut a, "Plane\n0,0,0\n4,3,0\n");
+        let names: Vec<String> = a.scene.doc.objects.iter().map(|o| o.id_string()).collect();
+        let sel = |a: &mut App, cmd: &str| {
+            typed(a, &format!("{cmd}\n"));
+            let mut s = a.selection_names();
+            s.sort();
+            s
+        };
+        let pick = |idx: &[usize]| {
+            let mut v: Vec<String> = idx.iter().map(|&k| names[k].clone()).collect();
+            v.sort();
+            v
+        };
+        assert_eq!(sel(&mut a, "SelCrv"), pick(&[0, 1, 2]));
+        assert_eq!(sel(&mut a, "SelLine"), pick(&[0]));
+        assert_eq!(sel(&mut a, "SelPolyline"), pick(&[1]));
+        assert_eq!(sel(&mut a, "SelClosedCrv"), pick(&[2]));
+        assert_eq!(sel(&mut a, "SelOpenCrv"), pick(&[0, 1]));
+        assert_eq!(sel(&mut a, "SelPt"), pick(&[3]));
+        assert_eq!(sel(&mut a, "SelSrf"), pick(&[4]));
+        assert_eq!(sel(&mut a, "SelPlanarSrf"), pick(&[4]));
+        assert_eq!(sel(&mut a, "SelNone"), Vec::<String>::new());
+        assert_eq!(sel(&mut a, "SelAll"), pick(&[0, 1, 2, 3, 4]));
+        // Hidden and locked objects are skipped; Invert flips among the selectable.
+        typed(&mut a, "SelNone\n");
+        typed(&mut a, &format!("Hide\n{}\n\n", names[3]));
+        typed(&mut a, &format!("Lock\n{}\n\n", names[0]));
+        assert_eq!(sel(&mut a, "SelAll"), pick(&[1, 2, 4]));
+        a.scene.selected = vec![a
+            .scene
+            .doc
+            .objects
+            .iter()
+            .position(|o| o.id_string() == names[1])
+            .unwrap() as _];
+        assert_eq!(sel(&mut a, "Invert"), pick(&[2, 4]));
     }
 
     #[test]
