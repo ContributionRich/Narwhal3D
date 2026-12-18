@@ -9431,7 +9431,8 @@ class RevolveCmd(Command):
     def _publish(self, ctx, reply):
         session = self._native
         (name,) = session.effect_names(reply)
-        a1, a2, (start_deg, end_deg, _rev), (flags, _, _) = session.effect_points(reply)
+        a1, a2, (start_deg, end_deg, rev), (flags, _, _) = session.effect_points(reply)
+        self.args = [name, a1, a2, start_deg, rev]       # the answers, as the session ends
         geom = ctx.geom_by_name(name)
         if geom is None or not isinstance(geom, r3.Curve):
             return self._refuse(reply, f"No curve named {name!r}")
@@ -24846,6 +24847,17 @@ class PipeCmd(Command):
             kinds[-1] = TEXT
         self.steps = [(reply.prompt if i == state.step_index else "", k)
                       for i, k in enumerate(kinds)]
+        # The answers so far, for the preview (it draws while `args` is non-empty and adds
+        # the radius guide while `len(args) == step_index`). The inner Thick radius stays in
+        # the session, which does not export it: its slot is None.
+        args = [state.names[0] if state.names else ""]
+        if flags & native_command.PIPE_HAS_START:
+            args.append(state.start_radius)
+            if flags & native_command.PIPE_THICK and state.step_index > 2:
+                args.append(None)
+        if flags & native_command.PIPE_HAS_END:
+            args.append(state.end_radius)
+        self.args = args
         self.step_index = state.step_index
         self.pending_option = (self.options[state.pending_option - 1]
                                if state.pending_option else None)
