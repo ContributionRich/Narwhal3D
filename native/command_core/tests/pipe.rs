@@ -369,7 +369,11 @@ fn radius_stations_sort_refuse_duplicates_and_rail_ends() {
     // The size default is the last station ALONG the rail, not the last one entered.
     let (mut d, _) = Drive::new(&["R1"]);
     let r = d.run(&["1", "1", "@0.8,0", "3", "@0.2,0", "1.5", "@0.5,0"]);
-    assert!(r.prompt.starts_with("Radius at point <3.000>"), "{}", r.prompt);
+    assert!(
+        r.prompt.starts_with("Radius at point <3.000>"),
+        "{}",
+        r.prompt
+    );
 
     // A non-positive station size is refused and the station stays pending.
     let (mut d, _) = Drive::new(&["R1"]);
