@@ -89,6 +89,9 @@ pub struct PrimitiveRequest {
     pub y: [f64; 3],
     pub z: [f64; 3],
     pub shape: Shape,
+    /// The `(radius, height)` to remember as the next run's `<default>`s (Sphere, Cone
+    /// default flow only, MEASURED `_StickySizeMixin._feed`).
+    pub sticky: Option<[f64; 2]>,
 }
 
 impl PrimitiveRequest {
@@ -183,6 +186,9 @@ pub struct PrimState {
     locked_radius: Option<f64>,
     /// The picked pyramid corner (rotates the base polygon).
     corner: Option<[f64; 3]>,
+    /// Sticky `(radius, height)` supplied by the host (the values last USED), else the
+    /// first-use defaults.
+    sticky: Option<[f64; 2]>,
 }
 
 impl Default for PrimState {
@@ -193,6 +199,7 @@ impl Default for PrimState {
             sides: 5,
             locked_radius: None,
             corner: None,
+            sticky: None,
         }
     }
 }
@@ -221,11 +228,12 @@ fn size_step(cmd: CommandId) -> Option<usize> {
     .then_some(1)
 }
 
-/// MEASURED first-use `<default>` of a step that Enter accepts (`_sticky_defaults`).
-fn enter_default(cmd: CommandId, step: usize) -> Option<f64> {
-    match (cmd, step) {
-        (CommandId::Sphere, 1) | (CommandId::Cone, 1) => Some(1.0),
-        (CommandId::Cone, 2) => Some(10.0),
+/// MEASURED first-use `(radius, height)` `<default>`s (`_sticky_defaults`): Sphere `{1: 1.0}`,
+/// Cone `{1: 1.0, 2: 10.0}`.
+pub fn first_sticky(cmd: CommandId) -> Option<[f64; 2]> {
+    match cmd {
+        CommandId::Sphere => Some([1.0, 0.0]),
+        CommandId::Cone => Some([1.0, 10.0]),
         _ => None,
     }
 }
@@ -445,11 +453,26 @@ fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
 fn add_scaled(p: [f64; 3], v: [f64; 3], s: f64) -> [f64; 3] {
     [p[0] + v[0] * s, p[1] + v[1] * s, p[2] + v[2] * s]
 }
-fn neg(v: [f64; 3]) -> [f64; 3] {
-    [-v[0], -v[1], -v[2]]
-}
 
 impl PrimState {
+    /// The host's per-command sticky `(radius, height)` (MEASURED `_StickySizeMixin`).
+    pub fn set_sticky(&mut self, values: [f64; 2]) {
+        self.sticky = Some(values);
+    }
+
+    /// The `<default>` the current step shows and Enter accepts: only on the command's own
+    /// size/height step, not while a size mode replaces the radius label.
+    fn enter_default(&self, cmd: CommandId, step: usize) -> Option<f64> {
+        let values = self.sticky.or(first_sticky(cmd))?;
+        match (cmd, step) {
+            (CommandId::Sphere | CommandId::Cone, 1) if self.size == SizeMode::Radius => {
+                Some(values[0])
+            }
+            (CommandId::Cone, 2) => Some(values[1]),
+            _ => None,
+        }
+    }
+
     /// The prompt for the current step, with the size mode and Enter default applied.
     pub fn prompt(&self, cmd: CommandId, protocol: &Protocol) -> Option<String> {
         let i = protocol.step_index;
@@ -466,9 +489,7 @@ impl PrimState {
             };
             label = label.replace("inscribed", which);
         }
-        if let Some(v) = enter_default(cmd, i)
-            .filter(|_| size_step(cmd) != Some(i) || self.size == SizeMode::Radius)
-        {
+        if let Some(v) = self.enter_default(cmd, i) {
             let stem = label.trim_end_matches(':');
             label = format!("{stem} <{v:.3}>:");
         }
@@ -565,7 +586,7 @@ impl PrimState {
         }
         // 4. Enter accepts a step's `<default>`.
         if text == Some("") {
-            if let Some(v) = enter_default(cmd, step) {
+            if let Some(v) = self.enter_default(cmd, step) {
                 return Ok(protocol.advance_arg(Arg::Number(v)));
             }
         }
@@ -634,16 +655,12 @@ impl PrimState {
                 v
             })
         };
-        // OURS: a height's sign. Typed: the CPlane +Z is positive (reference help). Picked:
-        // the distance from the base, negative when the pick lies below the CPlane.
+        // MEASURED (Python DISTANCE step): a typed height is the number as typed (its sign
+        // kept), a picked one the distance from the base point (never negative).
         let height = |i: usize| -> Result<f64, String> {
             match a.get(i) {
                 Some(Arg::Number(v)) => Ok(*v),
-                Some(Arg::Point(p)) => {
-                    let v = sub(*p, c);
-                    let d = text::dist(c, *p);
-                    Ok(if dot(v, z) < 0.0 { -d } else { d })
-                }
+                Some(Arg::Point(p)) => Ok(text::dist(c, *p)),
                 _ => Err(format!("{name}: missing the height")),
             }
         };
@@ -656,14 +673,7 @@ impl PrimState {
             y,
             z,
             shape,
-        };
-        // A negative height builds in the flipped frame (x, -y, -z): still right-handed.
-        let up = |h: f64| {
-            if h < 0.0 {
-                (x, neg(y), neg(z))
-            } else {
-                (x, y, z)
-            }
+            sticky: None,
         };
         let r = match cmd {
             CommandId::Sphere => {
@@ -671,25 +681,31 @@ impl PrimState {
                 if !pos(r) {
                     return Err("Radius must be positive".into());
                 }
-                req(c, x, y, z, Shape::Sphere { radius: r })
+                PrimitiveRequest {
+                    sticky: Some([r, 0.0]),
+                    ..req(c, x, y, z, Shape::Sphere { radius: r })
+                }
             }
             CommandId::Cone => {
                 let (r, h) = (size(1)?, height(2)?);
-                if !pos(r) || h == 0.0 {
+                // MEASURED `ConeCmd.execute`: `typed <= 0 or h <= 0` ends the command.
+                if !pos(r) || !pos(h) {
                     return Err("Radius and height must be positive".into());
                 }
-                let (fx, fy, fz) = up(h);
-                req(
-                    c,
-                    fx,
-                    fy,
-                    fz,
-                    Shape::Cone {
-                        radius: r,
-                        height: h.abs(),
-                        solid,
-                    },
-                )
+                PrimitiveRequest {
+                    sticky: Some([r, h]),
+                    ..req(
+                        c,
+                        x,
+                        y,
+                        z,
+                        Shape::Cone {
+                            radius: r,
+                            height: h,
+                            solid,
+                        },
+                    )
+                }
             }
             CommandId::Torus => {
                 let major = val(1, c)?;
@@ -706,14 +722,21 @@ impl PrimState {
                     _ => return Err(format!("{name}: missing the second radius")),
                 };
                 if !(pos(major) && pos(minor)) {
-                    return Err("Torus: both radii must be positive".into());
+                    return Err(format!(
+                        "Torus: a torus needs 0 < minor radius < major radius (got major {}, \
+                         minor {}); a spindle or horn torus intersects itself",
+                        text::format_g(major),
+                        text::format_g(minor)
+                    ));
                 }
+                // MEASURED: Python passes the radii to the shared `torus` recipe, whose
+                // refusal is this text; the command ends with it, nothing built.
                 if minor >= major {
                     return Err(format!(
-                        "Torus: the second radius ({}) must be smaller than the radius ({}) \
-                         -- a self-intersecting torus is not a valid solid",
-                        text::format_g(minor),
-                        text::format_g(major)
+                        "Torus: a torus needs 0 < minor radius < major radius (got major {}, \
+                         minor {}); a spindle or horn torus intersects itself",
+                        text::format_g(major),
+                        text::format_g(minor)
                     ));
                 }
                 req(c, x, y, z, Shape::Torus { major, minor })
@@ -757,16 +780,17 @@ impl PrimState {
                 let (r1, h) = (size(1)?, height(2)?);
                 let top = add_scaled(c, z, h);
                 let r2 = val(3, top)?;
-                if !(pos(r1) && pos(r2)) || h == 0.0 || (r1 - r2).abs() <= 1e-12 {
+                // MEASURED: the shared `truncated_cone` recipe's refusal.
+                if !(pos(r1) && pos(r2) && pos(h)) || (r1 - r2).abs() <= 1e-12 {
                     return Err(format!(
                         "TruncatedCone: a truncated cone needs two DIFFERENT positive radii and \
-                         a non-zero height (got {}, {}, {})",
+                         a positive height (got {}, {}, {})",
                         text::format_g(r1),
                         text::format_g(r2),
                         text::format_g(h)
                     ));
                 }
-                let (fx, fy, fz) = up(h);
+                let (fx, fy, fz) = (x, y, z);
                 req(
                     c,
                     fx,
@@ -775,24 +799,33 @@ impl PrimState {
                     Shape::TruncatedCone {
                         radius: r1,
                         top: r2,
-                        height: h.abs(),
+                        height: h,
                         solid,
                     },
                 )
             }
             CommandId::Tube => {
                 let (r1, r2, h) = (val(1, c)?, val(2, c)?, height(3)?);
-                if !(pos(r1) && pos(r2)) || h == 0.0 {
-                    return Err("Tube: both radii and the height must be non-zero".into());
-                }
+                // MEASURED `TubeCmd._make`: equal radii end the command; anything else the
+                // shared `tube` recipe refuses with this text.
                 if r1 == r2 {
                     return Err(
                         "Tube: the two walls have the same radius -- a tube needs a wall".into(),
                     );
                 }
-                let (fx, fy, fz) = up(h);
+                let (ro, ri) = (r1.max(r2), r1.min(r2));
+                if !(pos(ri) && pos(h)) {
+                    return Err(format!(
+                        "Tube: a tube needs 0 < inner radius < outer radius and a positive \
+                         height (got outer {}, inner {}, height {})",
+                        text::format_g(ro),
+                        text::format_g(ri),
+                        text::format_g(h)
+                    ));
+                }
+                let (fx, fy, fz) = (x, y, z);
                 // MEASURED `TubeCmd`: BothSides/WallThickness are refused by name.
-                let (base, len) = (c, h.abs());
+                let (base, len) = (c, h);
                 req(
                     base,
                     fx,

@@ -6122,6 +6122,56 @@ mod command_breadth {
         assert_eq!(two, ci::CURVE_NOT_A_CURVE | ci::CURVE_HOST_SPLITS_EXACT);
     }
 
+    /// Sticky `<default>`s (MEASURED `_StickySizeMixin`): Sphere, Cone and Cylinder remember
+    /// the radius/height last used, Enter accepts them; heights follow Python's signs.
+    #[cfg(feature = "exact")]
+    #[test]
+    fn primitive_sticky_defaults_and_heights_match_python() {
+        use std::f64::consts::PI;
+        let volume = |a: &App| {
+            let o = a.scene.doc.objects.last().expect("an object");
+            let d = a.history.authority.as_ref().unwrap();
+            let h = d
+                .doc
+                .object(narwhal_host_document::Id(o.id))
+                .unwrap()
+                .clone();
+            h.master.unwrap().summary["volume"].as_f64().unwrap()
+        };
+        let mut a = app();
+        typed(&mut a, "Sphere\n0,0,0\n3\n");
+        typed(&mut a, "Sphere\n9,0,0\n");
+        let p = a.runner.prompt().unwrap_or_default().to_string();
+        assert!(p.starts_with("Radius <3.000>"), "{p}");
+        typed(&mut a, "\n");
+        assert!((volume(&a) - 36.0 * PI).abs() < 1e-6, "{}", volume(&a));
+        typed(&mut a, "Cone\n0,20,0\n2\n4\n");
+        typed(&mut a, "Cone\n9,20,0\n\n\n");
+        assert!(
+            (volume(&a) - 16.0 * PI / 3.0).abs() < 1e-6,
+            "{}",
+            volume(&a)
+        );
+        typed(&mut a, "Cylinder\n0,40,0\n2\n3\n");
+        typed(&mut a, "Cylinder\n9,40,0\n\n\n");
+        assert!((volume(&a) - 12.0 * PI).abs() < 1e-6, "{}", volume(&a));
+        // MEASURED `ConeCmd.execute`: a typed negative height ends the command.
+        let n = a.scene.doc.objects.len();
+        typed(&mut a, "Cone\n0,60,0\n2\n-3\n");
+        assert_eq!(last(&a), "Radius and height must be positive");
+        assert_eq!(a.scene.doc.objects.len(), n);
+        // MEASURED `make_pyramid`: a typed negative height builds below the CPlane.
+        typed(&mut a, "Pyramid\nNumSides\n4\n0,80,0\n1,81,0\n-6\n");
+        assert!((volume(&a) - 8.0).abs() < 1e-6, "{}", volume(&a));
+        // The torus recipe's refusal, as Python reports it.
+        typed(&mut a, "Torus\n0,0,0\n2\n3\n");
+        assert_eq!(
+            last(&a),
+            "Torus: a torus needs 0 < minor radius < major radius (got major 2, minor 3); \
+             a spindle or horn torus intersects itself"
+        );
+    }
+
     /// Solid primitives (worker A parity): each is ONE exact recipe solid with the analytic
     /// faces, airtightness and closed-form volume of its Python twin (`bridge.make_*`).
     #[cfg(feature = "exact")]
@@ -6271,7 +6321,7 @@ mod command_breadth {
                 "Tube\nWallThickness\n",
                 "Tube: the WallThickness option is not implemented yet",
             ),
-            ("Torus\n0,0,0\n2\n3\n", "must be smaller"),
+            ("Torus\n0,0,0\n2\n3\n", "spindle or horn"),
         ] {
             let mut a = app();
             typed(&mut a, script);

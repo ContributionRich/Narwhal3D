@@ -224,6 +224,9 @@ struct Active {
     session: Session,
     prompt: String,
     effect: Option<(u64, u64)>,
+    /// The pending effect's sticky `(radius, height)`, remembered once it is applied.
+    remember: Option<[f64; 2]>,
+    id: CommandId,
 }
 
 pub struct Runner {
@@ -238,6 +241,9 @@ pub struct Runner {
     /// Curvature on a polysurface: every face's exact surface; each picked point measures
     /// the face whose surface comes nearest it (OURS).
     pub curvature_faces: Vec<narwhal_command_core::curvature::CurvatureTarget>,
+    /// Sphere/Cone/Cylinder: the `(radius, height)` each last USED, its next `<default>`s
+    /// (MEASURED `_StickySizeMixin`, per command class for the process).
+    sticky: Vec<(CommandId, [f64; 2])>,
 }
 
 impl Default for Runner {
@@ -268,6 +274,7 @@ impl Runner {
             selection: Vec::new(),
             cplane: CPlane::WORLD_TOP,
             curvature_faces: Vec::new(),
+            sticky: Vec::new(),
         }
     }
 
@@ -356,11 +363,18 @@ impl Runner {
                 session = s;
             }
         }
+        if let Some(&(_, [r, h])) = self.sticky.iter().find(|(c, _)| *c == id) {
+            if let Ok(s) = session.set_primitive_sticky(r, h) {
+                session = s;
+            }
+        }
         self.active = Some(Active {
             name: entry.name.clone(),
             session,
             prompt: String::new(),
             effect: None,
+            remember: None,
+            id,
         });
         self.apply(reply, &mut step);
         Some(step)
@@ -380,6 +394,11 @@ impl Runner {
                     .effect
                     .expect("an effect transition carries its effect");
                 a.effect = Some((e.request, e.id));
+                a.remember = match &e.payload {
+                    Payload::CreatePrimitive(r) => r.sticky,
+                    Payload::CreateCylinder(_, r, h, _) => Some([*r, *h]),
+                    _ => None,
+                };
                 step.effect = match e.payload {
                     Payload::CreatePoint(p) => Some(Effect::Point(p)),
                     Payload::CreateLine(a, b) => Some(Effect::Line(a, b)),
@@ -583,6 +602,13 @@ impl Runner {
         };
         if changed {
             self.revision += 1;
+            if let Some(a) = self.active.as_ref() {
+                if let Some(v) = a.remember {
+                    let id = a.id;
+                    self.sticky.retain(|(c, _)| *c != id);
+                    self.sticky.push((id, v));
+                }
+            }
         }
         let revision = self.revision;
         self.ack(Outcome::Applied { revision, text }, &mut step);

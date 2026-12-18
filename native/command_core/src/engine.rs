@@ -1969,6 +1969,26 @@ impl Session {
         session.after(0, step)
     }
 
+    /// Set the host's sticky `(radius, height)` `<default>`s for Sphere, Cone or Cylinder
+    /// (MEASURED `_StickySizeMixin`: the values last USED by that command).
+    pub fn set_primitive_sticky(&self, radius: f64, height: f64) -> Result<Self, Error> {
+        if self.command == Some(CommandId::Cylinder) {
+            return self.set_cylinder_sticky(radius, height);
+        }
+        if self.state == State::Finished {
+            return Err(Error::Closed);
+        }
+        if !matches!(self.command, Some(CommandId::Sphere | CommandId::Cone)) {
+            return Err(Error::Unsupported);
+        }
+        if !(radius.is_finite() && height.is_finite()) {
+            return Err(Error::Malformed);
+        }
+        let mut next = self.clone();
+        next.prims.set_sticky([radius, height]);
+        Ok(next)
+    }
+
     /// Set per-session Cylinder sticky `(radius, height)` defaults supplied by the host
     /// (single source of truth while the host compatibility path exists, #488).
     pub fn set_cylinder_sticky(&self, radius: f64, height: f64) -> Result<Self, Error> {
