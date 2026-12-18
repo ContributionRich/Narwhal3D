@@ -1,0 +1,181 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! `.narwhal` open/save: the app's container (narwhal3d/narwhal_document.py) through
+//! `narwhal-document-core`. `document.3dm` goes through the openNURBS writer; every exact
+//! master (`masters/<uuid>.brep`, OCCT BinTools) is carried byte for byte with its manifest
+//! record and checked by SHA-256 on open. This crate never decodes or re-measures a master:
+//! a master the opened file did not hold (no OCCT-measured record) is refused by name.
+use crate::{Document, Error, Id, Master, Result, ANALYTIC_MASTER, MASTER_DIGEST_KEY, REPRESENTATION_KEY};
+use narwhal_document_core::{container, sha256 as sha};
+use serde_json::{Map, Value};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+pub const FORMAT: &str = "Narwhal 3D Document";
+const MASTER_ENCODING: &str = "OCCT BinTools";
+const MAX_MANIFEST: u64 = 16 * 1024 * 1024;
+const MAX_MASTER: u64 = 256 * 1024 * 1024;
+
+/// The opened file's manifest fields other than `masters` (format, schema, summary codec,
+/// OCCT version, BinTools format ...), written back unchanged.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NarwhalContract(pub Map<String, Value>);
+
+pub(crate) fn sha256(bytes: &[u8]) -> [u8; 32] {
+    sha::digest(bytes)
+}
+
+fn hex_sha(bytes: &[u8; 32]) -> String {
+    sha::hex(bytes)
+}
+
+struct Scratch(PathBuf);
+impl Scratch {
+    fn path(tag: &str) -> Result<Self> {
+        let p = std::env::temp_dir().join(format!("narwhal-hostdoc-{tag}-{}", Id::new_random().to_uuid_string()));
+        Ok(Scratch(p))
+    }
+}
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn io(what: &str, e: impl std::fmt::Display) -> Error {
+    Error::new(format!("{what}: {e}"))
+}
+
+impl Document {
+    /// Open a `.narwhal`: unpack (validated), read document.3dm, attach each master after
+    /// checking its SHA-256 against the manifest and the object's digest user string.
+    pub fn open_narwhal(path: &Path) -> Result<Self> {
+        let scratch = Scratch::path("open")?;
+        container::unpack(path, &scratch.0).map_err(|e| io("the container cannot be unpacked", e))?;
+        let manifest_path = scratch.0.join("manifest.json");
+        let size = std::fs::metadata(&manifest_path).map_err(|e| io("manifest.json", e))?.len();
+        if size > MAX_MANIFEST {
+            return Err(Error::new("native document manifest exceeds 16 MiB"));
+        }
+        let manifest: Value = serde_json::from_slice(&std::fs::read(&manifest_path).map_err(|e| io("manifest.json", e))?)
+            .map_err(|e| io("manifest.json is not JSON", e))?;
+        let Value::Object(mut manifest) = manifest else {
+            return Err(Error::new("manifest.json is not an object"));
+        };
+        if manifest.get("format").and_then(Value::as_str) != Some(FORMAT) {
+            return Err(Error::new("not a Narwhal 3D Document"));
+        }
+        match manifest.get("schema").and_then(Value::as_u64) {
+            Some(1 | 2) => {}
+            _ => return Err(Error::new("unsupported .narwhal schema")),
+        }
+        if manifest.get("master_encoding").and_then(Value::as_str) != Some(MASTER_ENCODING) {
+            return Err(Error::new("unsupported master encoding"));
+        }
+        let member = manifest.get("document_member").and_then(Value::as_str).unwrap_or("document.3dm").to_owned();
+        if member.contains('/') || member.contains('\\') || member == ".." {
+            return Err(Error::new("invalid document member"));
+        }
+        let masters = match manifest.remove("masters") {
+            Some(Value::Array(m)) => m,
+            _ => return Err(Error::new("manifest has no masters list")),
+        };
+        let mut doc = Document::open_3dm(&scratch.0.join(&member))?;
+        for record in masters {
+            let Value::Object(mut record) = record else {
+                return Err(Error::new("a master record is not an object"));
+            };
+            let take = |r: &mut Map<String, Value>, k: &str| match r.remove(k) {
+                Some(Value::String(s)) => Ok(s),
+                _ => Err(Error::new(format!("a master record has no {k}"))),
+            };
+            let object_id = take(&mut record, "object_id")?;
+            let member = take(&mut record, "member")?;
+            let digest = take(&mut record, "sha256")?;
+            let id = Id::parse_uuid(&object_id).ok_or_else(|| Error::new("a master names an invalid object id"))?;
+            if member != format!("masters/{object_id}.brep") {
+                return Err(Error::new(format!("master {object_id} has an unexpected member {member:?}")));
+            }
+            let file = scratch.0.join(&member);
+            let len = std::fs::metadata(&file).map_err(|e| io(&format!("master {object_id}"), e))?.len();
+            if len == 0 || len > MAX_MASTER {
+                return Err(Error::new(format!("exact master {object_id} has unsupported size {len}")));
+            }
+            let bytes: Arc<[u8]> = std::fs::read(&file).map_err(|e| io(&format!("master {object_id}"), e))?.into();
+            let sha = sha256(&bytes);
+            if hex_sha(&sha) != digest {
+                return Err(Error::new(format!("master {object_id} does not match its SHA-256")));
+            }
+            let object = doc.objects.get_mut(&id).ok_or_else(|| Error::new(format!("master {object_id} names no object")))?;
+            if object.geometry.user_string(MASTER_DIGEST_KEY) != Some(digest.as_str()) {
+                return Err(Error::new(format!("object {object_id} is not bound to its master's digest")));
+            }
+            if object.master.is_some() {
+                return Err(Error::new(format!("object {object_id} has two masters")));
+            }
+            object.master = Some(Master { bintools: bytes, sha256: sha, summary: Arc::new(record) });
+        }
+        doc.contract = Some(NarwhalContract(manifest));
+        doc.path = Some(path.to_path_buf());
+        Ok(doc)
+    }
+
+    /// Save a `.narwhal`. Refuses (by name, writing nothing) an object whose representation
+    /// tag and master disagree, and any document without the opened file's OCCT contract.
+    pub fn save_narwhal(&mut self, path: &Path) -> Result<()> {
+        let contract = self.contract.clone().ok_or_else(|| Error::new(
+            "not implemented yet: a .narwhal needs the OCCT format contract of an opened .narwhal"))?;
+        let mut records = Vec::new();
+        let mut overrides = HashMap::new();
+        let scratch = Scratch::path("save")?;
+        std::fs::create_dir_all(scratch.0.join("masters")).map_err(|e| io("staging", e))?;
+        for object in self.objects() {
+            let name = if object.attributes.name.is_empty() { "(unnamed)" } else { &object.attributes.name };
+            let declared = object.geometry.user_string(REPRESENTATION_KEY);
+            let Some(master) = &object.master else {
+                if declared == Some(ANALYTIC_MASTER) {
+                    return Err(Error::new(format!("{name} claims an exact master but none is registered")));
+                }
+                continue;
+            };
+            if declared != Some(ANALYTIC_MASTER) {
+                return Err(Error::new(format!("{name} has an exact master but declares {declared:?}")));
+            }
+            if sha256(&master.bintools) != master.sha256 {
+                return Err(Error::new(format!("{name}: master bytes do not match their SHA-256")));
+            }
+            let uuid = object.id.to_uuid_string();
+            let member = format!("masters/{uuid}.brep");
+            std::fs::write(scratch.0.join(&member), &master.bintools).map_err(|e| io("staging a master", e))?;
+            let digest = hex_sha(&master.sha256);
+            if object.geometry.user_string(MASTER_DIGEST_KEY) != Some(digest.as_str()) {
+                let bytes = crate::ffi::set_user_string(&self.geometry_archive(object.id)?, MASTER_DIGEST_KEY, Some(&digest))?;
+                overrides.insert(object.id, Arc::<[u8]>::from(bytes));
+            }
+            let mut record = (*master.summary).clone();
+            record.insert("object_id".into(), Value::String(uuid));
+            record.insert("member".into(), Value::String(member));
+            record.insert("sha256".into(), Value::String(digest));
+            records.push(Value::Object(record));
+        }
+        let member = contract.0.get("document_member").and_then(Value::as_str).unwrap_or("document.3dm").to_owned();
+        self.write_3dm(&scratch.0.join(&member), &overrides)?;
+        let mut manifest = contract.0.clone();
+        manifest.insert("masters".into(), Value::Array(records));
+        let mut text = serde_json::to_vec(&Value::Object(manifest)).map_err(|e| io("manifest", e))?;
+        text.push(b'\n');
+        if text.len() as u64 > MAX_MANIFEST {
+            return Err(Error::new("native document manifest exceeds 16 MiB"));
+        }
+        std::fs::write(scratch.0.join("manifest.json"), text).map_err(|e| io("staging the manifest", e))?;
+        container::pack(&scratch.0, path).map_err(|e| io("the container cannot be written", e))?;
+        self.path = Some(path.to_path_buf());
+        self.modified = false;
+        Ok(())
+    }
+
+    /// Attach the contract of another `.narwhal` (e.g. to save a document opened as .3dm).
+    pub fn set_narwhal_contract(&mut self, contract: NarwhalContract) {
+        self.contract = Some(contract);
+    }
+}
