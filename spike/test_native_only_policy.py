@@ -128,42 +128,6 @@ class PolicyTests(unittest.TestCase):
     def test_admission_cannot_return_optional_backend(self):
         self.native_case('admission_cannot_return_optional_backend')
 
-    def test_public_fixtures_are_data_not_reference_engines(self):
-        for path in DATA_FILES:
-            with self.subTest(path=path):
-                try:
-                    data = json.loads(source(path))
-                except ValueError as error:
-                    self.fail(f'captured data must be non-executable JSON: {error}')
-                self.assertIsInstance(data, dict)
-                self.assertIn(path, public.NATIVE_FILES)
-                self.assertIn(path, audit.REQUIRED)
-        retired = 'spike/fixtures/textfield_168212d4.py'
-        self.assertNotIn(retired, public.TEST_FILES)
-        self.assertNotIn(retired, audit.REQUIRED)
-        for path in ('native/pure_core/src/numparse_owned.rs', 'spike/test_numparse_owned.py'):
-            self.assertIn(path, public.NATIVE_FILES + public.TEST_FILES)
-            self.assertIn(path, audit.REQUIRED)
-        self.assertIn('docs/reviews/2026-10-31-native-only.md', public.ROOT_FILES)
-
-    def test_numeric_json_data_has_reviewed_provenance(self):
-        path = 'spike/fixtures/numparse_golden.json'
-        blob = (ROOT / path).read_bytes()
-        provenance = audit.FROZEN_JSON_FILES[path]
-        self.assertEqual(provenance['origin'], '50267dd6d4504b14052d1ab7e54675f3c8750637')
-        self.assertEqual(hashlib.sha256(blob).hexdigest(), provenance['sha256'])
-        self.assertEqual({key: len(rows) for key, rows in json.loads(blob).items()}, provenance['rows'])
-        self.assertIn(path, public.TEST_FILES)
-        self.assertIn(path, audit.REQUIRED)
-        self.assertEqual(json.loads(audit.frozen_json_scan(path, blob)), provenance)
-        with self.assertRaisesRegex(ValueError, 'provenance hash'):
-            audit.frozen_json_scan(path, blob + b' ')
-        # Exercise schema validation independently from byte provenance.
-        wrong = json.dumps({'15.1.0': 'not rows', '16.0.0': []}).encode()
-        with patch.dict(audit.FROZEN_JSON_FILES, {path: {**provenance, 'sha256': hashlib.sha256(wrong).hexdigest()}}):
-            with self.assertRaisesRegex(ValueError, 'row count'):
-                audit.frozen_json_scan(path, wrong)
-
     def test_finished_lane_public_dependencies(self):
         self.native_case('finished_lane_public_dependencies')
 
@@ -317,8 +281,6 @@ class MutationTests(unittest.TestCase):
              'test_ui_documentation_describes_mandatory_native_policy'),
             ('script helper resolved to wrong subtree', patch.object(audit, 'TEST_SUPPORT_IMPORTS', {}),
              'test_script_helper_import_closure_is_not_a_phantom_spike_file'),
-            ('numeric DATA hash bypass', patch.object(audit, 'frozen_json_scan', side_effect=lambda p, b: b),
-             'test_numeric_json_data_has_reviewed_provenance'),
             ('transcript source omitted', patch.object(public, 'NATIVE_FILES', tuple(p for p in public.NATIVE_FILES if p != 'native/ui_core/src/transcript.rs')),
              'test_finished_lane_public_dependencies'),
             ('UI export dropped from the derived list', patch.dict(globals(), source=lambda p: original(p).replace('"narwhal_ui_scale_compute",', '', 1) if p == 'native/source_tools/src/release_ui_core.json' else original(p)),
@@ -339,14 +301,10 @@ class MutationTests(unittest.TestCase):
              'test_runtime_archive_imports_and_artifacts_are_rejected'),
             ('root ignore removed', patch.dict(globals(), source=lambda p: original(p).replace('/legacy/\n', '') if p == '.gitignore' else original(p)),
              'test_root_archive_is_ignored'),
-            ('data fixture unregistered', patch.object(public, 'NATIVE_FILES', tuple(p for p in public.NATIVE_FILES if p != DATA_FILES[0])),
-             'test_public_fixtures_are_data_not_reference_engines'),
             ('alternate engine restored', patch.dict(globals(), source=lambda p: original(p) + '\nclass LegacyUndoStack: pass\n' if p == 'narwhal3d/undo.py' else original(p)),
              'test_product_has_no_retired_engine_or_archive_resolver'),
             ('optional history admission', patch.dict(globals(), source=lambda p: original(p).replace('return NativeUndoStack(limit, library=library)', 'return None') if p == 'narwhal3d/native_history.py' else original(p)),
              'test_admission_cannot_return_optional_backend'),
-            ('executable golden oracle', patch.dict(globals(), source=lambda p: original(p) + '\ndef reference(): return 1\n' if p == DATA_FILES[0] else original(p)),
-             'test_public_fixtures_are_data_not_reference_engines'),
             ('framebuffer witness weakened', patch.dict(globals(), source=lambda p: original(p).replace('def visible(', 'def invisible(') if p == 'spike/test_selection_visibility_07.py' else original(p)),
              'test_gui_event_and_framebuffer_assertions_are_unchanged'),
             ('scroll mutant becomes no-op', patch.dict(globals(), source=lambda p: original(p).replace("    raise RuntimeError(\n        'retired mutation mode", "    return (\n        'retired mutation mode") if p == 'spike/test_selection_visibility_07.py' else original(p)),

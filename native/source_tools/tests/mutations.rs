@@ -172,6 +172,14 @@ fn producer_faults_are_assertion_red_restored_green() {
             before.replace("if value[\"sha256\"].as_str() != Some(&digest)", "if false"),
         ),
         (
+            "row count validation removed",
+            "test_29_numeric_data_provenance_hash_and_schema_are_independently_pinned",
+            before.replace(
+                "let rows = data[version]\n                .as_array()\n                .ok_or(\"frozen DATA row count mismatch\")?;\n            if rows.len() as u64 != count.as_u64().unwrap_or(u64::MAX) {\n                return Err(\"frozen DATA row count mismatch\".into());\n            }",
+                "let rows: &[Value] = &[];\n            let _ = count;",
+            ),
+        ),
+        (
             "import closure removed",
             "recursive_import_closure",
             before.replace("req.extend(deps);", "let _ = deps;"),
