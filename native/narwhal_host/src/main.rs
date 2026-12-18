@@ -2,7 +2,10 @@
 //! `narwhal-host [FILE.3dm] [--headless --out FRAME.png] [--size WxH] [--mode shaded|wireframe]
 //!               [--pick X,Y]... [--frames N] [--write-fixture PATH]
 //!               [--type TEXT] [--cursor X,Y] [--click X,Y]... [--exit-after-frames N]
-//!               [--recipe FILE.json]... [--master FILE.brep]... [--maximize]`
+//!               [--recipe FILE.json]... [--master FILE.brep]... [--maximize] [--bare]`
+//!
+//! `--bare` leaves out the application chrome (menus, toolbars, side panels) and keeps
+//! only the command line and status bar below the viewports.
 //!
 //! `--maximize` starts with the active (Perspective) viewport maximized instead of the
 //! four-view layout.
@@ -39,6 +42,7 @@ struct Args {
     exit_after: Option<u32>,
     solids: Vec<narwhal_host::exact::Source>,
     maximize: bool,
+    bare: bool,
 }
 
 enum Ev {
@@ -79,6 +83,7 @@ fn parse() -> Result<Args, String> {
         exit_after: None,
         solids: Vec::new(),
         maximize: false,
+        bare: false,
     };
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
@@ -86,6 +91,7 @@ fn parse() -> Result<Args, String> {
         match arg.as_str() {
             "--headless" => a.headless = true,
             "--maximize" => a.maximize = true,
+            "--bare" => a.bare = true,
             "--out" => a.out = Some(value()?.into()),
             "--size" => {
                 let v = value()?;
@@ -211,8 +217,13 @@ fn headless(args: Args, started: Instant) -> Result<(), String> {
         gpu.adapter_info.name, gpu.adapter_info.backend
     );
     let mut app = App::new(scene, args.mode, args.size.1);
+    if !args.bare {
+        app.enable_chrome()?;
+    }
+    app.resize(args.size.0, args.size.1);
     let target = Offscreen::new(&gpu, args.size.0, args.size.1);
     let mut overlay = narwhal_host::ui::Overlay::new(&gpu, narwhal_host::render::FORMAT)?;
+    overlay.register_icons(&gpu, &mut app.hud);
     // Lay the UI out once so clicks hit-test what a frame would show.
     overlay.list(&mut app.hud, args.size.0, args.size.1)?;
     for e in &args.events {
@@ -478,6 +489,7 @@ mod window {
                     return;
                 }
             };
+            overlay.register_icons(&gpu, &mut self.app.hud);
             // Scripted events (smoke checks) after the first layout, like the headless path.
             let _ = overlay.list(&mut self.app.hud, config.width, config.height);
             for e in std::mem::take(&mut self.events) {
@@ -548,8 +560,17 @@ mod window {
                 }
                 WindowEvent::MouseInput { state, button, .. } => match (button, state) {
                     (MouseButton::Right, ElementState::Pressed) => {
-                        // Navigating a viewport makes it the active one.
                         let (x, y) = self.cursor;
+                        let input = narwhal_host_chrome::Input::PointerDown {
+                            x,
+                            y,
+                            button: narwhal_host_chrome::PointerButton::Right,
+                        };
+                        if let Some(c) = self.app.chrome_input(input) {
+                            self.apply(c);
+                            return;
+                        }
+                        // Navigating a viewport makes it the active one.
                         self.app.activate_at(x, y);
                         self.rmb = Some(self.cursor)
                     }
@@ -608,6 +629,9 @@ mod window {
     pub fn run(scene: Scene, args: Args) -> Result<(), String> {
         let el = EventLoop::new().map_err(|e| e.to_string())?;
         let mut app = App::new(scene, args.mode, args.size.1);
+        if !args.bare {
+            app.enable_chrome()?;
+        }
         app.clipboard = Box::new(SystemClipboard {
             system: arboard::Clipboard::new().ok(),
             memory: None,

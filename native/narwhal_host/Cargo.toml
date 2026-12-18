@@ -21,6 +21,7 @@ narwhal-document-core = { path = "../document_core" }
 narwhal-pure-core = { path = "../pure_core" }
 narwhal-selection-core = { path = "../selection_core" }
 narwhal_ui_core = { path = "../ui_core" }
+narwhal-host-chrome = { path = "../host_chrome" }
 narwhal-ui-paint-wgpu = { path = "../ui_paint_wgpu" }
 narwhal_command_core = { path = "../command_core" }
 arboard = { version = "=3.6.1", default-features = false }

@@ -12,10 +12,13 @@ use crate::snap::{self, Modes, Snapped};
 use crate::tess::P3;
 use crate::ui::{self, Action, Click, HostUi, Marks};
 use crate::Scene;
+use narwhal_command_core::catalog::Executor;
 use narwhal_command_core::engine::Input;
 use narwhal_command_core::protocol::StepKind;
+use narwhal_host_chrome::{Action as ChromeAction, Input as ChromeInput, PointerButton};
 use narwhal_ui_core::grid_render::GridSettings;
 use narwhal_ui_core::routing::Key;
+use std::collections::BTreeSet;
 
 /// Where copied text goes. The window uses the system clipboard when it can.
 pub trait Clipboard {
@@ -53,10 +56,22 @@ pub struct App {
     pub history: History,
     pub mode: Mode,
     pub height: u32,
+    pub width: u32,
     pub clipboard: Box<dyn Clipboard>,
     cursor: Option<(f64, f64)>,
     lock: Option<P3>,
 }
+
+/// Chrome command keys the host runs itself (view commands and history), besides the
+/// native catalog's.
+pub const HOST_CHROME_KEYS: [&str; 6] = [
+    "undo",
+    "redo",
+    "maxviewport",
+    "4view",
+    "setview",
+    "setdisplaymode",
+];
 
 /// The host's own commands, ahead of the catalog. `SetDisplayMode` is Rhino's command;
 /// its interactive `Mode=` prompt is not implemented, so the mode is given on the line.
@@ -121,19 +136,109 @@ impl App {
             history: History::default(),
             mode,
             height,
+            width: 0,
             clipboard: Box::new(MemoryClipboard::default()),
             cursor: None,
             lock: None,
         };
+        app.width = (app.scene.area[0] + app.scene.area[2]) as u32;
         app.sync();
         app
     }
 
     pub fn resize(&mut self, width: u32, height: u32) {
         self.height = height;
-        self.scene
-            .set_area(0.0, 0.0, width as f64, ui::viewport_height(height) as f64);
+        self.width = width;
+        let [x, y, w, h] = self.hud.bands(width, height).viewport;
+        self.scene.set_area(x, y, w, h);
         self.sync();
+    }
+
+    /// Turns the application chrome on (menus, toolbars, panels) and re-lays the
+    /// viewports into its viewport region. The chrome runs the host's own commands and
+    /// the native catalog's; every other entry says it is not implemented (rule 4).
+    pub fn enable_chrome(&mut self) -> Result<(), String> {
+        let mut keys: BTreeSet<String> = self
+            .runner
+            .catalog()
+            .entries()
+            .iter()
+            .filter(|e| {
+                matches!(e.executor, Executor::Native(id)
+                    if crate::commands::NATIVE_HOST_COMMANDS.contains(&id))
+            })
+            .map(|e| e.key.clone())
+            .collect();
+        keys.extend(HOST_CHROME_KEYS.iter().map(|k| k.to_string()));
+        self.hud.enable_chrome(&keys)?;
+        if self.width > 0 {
+            self.resize(self.width, self.height);
+        }
+        Ok(())
+    }
+
+    /// Pointer or Escape input for the chrome. `None` when the chrome is off or the
+    /// input is not its own (the viewport takes it).
+    pub fn chrome_input(&mut self, input: ChromeInput) -> Option<Changed> {
+        let actions = self.hud.chrome.as_mut()?.event(input);
+        if actions.is_empty() {
+            return None;
+        }
+        let mut changed = Changed {
+            redraw: true,
+            ..Default::default()
+        };
+        for a in actions {
+            let c = match a {
+                ChromeAction::RunCommand(key) => {
+                    if self.runner.active_name().is_some() {
+                        let step = self.runner.feed(Input::Cancel);
+                        let _ = self.log(step);
+                    }
+                    self.hud.cmd.message(format!("> {key}"));
+                    self.run_name(&key)
+                }
+                ChromeAction::NotImplemented(what) => {
+                    self.hud
+                        .cmd
+                        .message(format!("{what}: not implemented in the native host yet"));
+                    Changed::default()
+                }
+                ChromeAction::SetToolbarTab(t) => {
+                    self.hud.chrome_state.active_tab = Some(t);
+                    Changed::default()
+                }
+                ChromeAction::SetDockTab(t) => {
+                    self.hud.chrome_state.dock_tab = t;
+                    Changed::default()
+                }
+                ChromeAction::SetCurrentLayer(id) => {
+                    self.hud.chrome_state.current_layer = Some(id);
+                    Changed::default()
+                }
+                ChromeAction::ToggleLayerVisible(_)
+                | ChromeAction::ToggleLayerLocked(_)
+                | ChromeAction::PickLayerColor(_)
+                | ChromeAction::OpenLayerMenu(_) => {
+                    self.hud
+                        .cmd
+                        .message("Layers: not implemented in the native host yet");
+                    Changed::default()
+                }
+                ChromeAction::MenuOpened(_)
+                | ChromeAction::MenuClosed
+                | ChromeAction::Redraw
+                | ChromeAction::Consumed => Changed::default(),
+            };
+            changed.geometry |= c.geometry;
+            changed.upload |= c.upload;
+        }
+        if changed.geometry {
+            self.scene.rebuild();
+            changed.upload = true;
+        }
+        self.sync();
+        Some(changed)
     }
 
     /// The viewport commands: `MaxViewport` (toggle, MEASURED help: maximizes the active
@@ -576,6 +681,12 @@ impl App {
     }
 
     pub fn key(&mut self, key: Key, mods: u32, text: &str) -> Changed {
+        // Escape closes an open menu first (its submenus one at a time).
+        if key == Key::Esc {
+            if let Some(c) = self.chrome_input(ChromeInput::Escape) {
+                return c;
+            }
+        }
         let action = self.hud.key(key, mods, text);
         let mut changed = match action {
             Action::None => return Changed::default(),
@@ -695,6 +806,7 @@ impl App {
     }
 
     pub fn cursor(&mut self, x: f64, y: f64) -> Changed {
+        let _ = self.chrome_input(ChromeInput::PointerMove { x, y });
         self.cursor = Some((x, y));
         self.sync();
         Changed {
@@ -776,7 +888,15 @@ impl App {
     pub fn click_with(&mut self, x: f64, y: f64, shift: bool, ctrl: bool) -> Changed {
         self.cursor = Some((x, y));
         self.activate_at(x, y);
-        let mut changed = match self.hud.click(x, y, self.height) {
+        let input = ChromeInput::PointerDown {
+            x,
+            y,
+            button: PointerButton::Left,
+        };
+        if let Some(c) = self.chrome_input(input) {
+            return c;
+        }
+        let mut changed = match self.hud.click(x, y, self.width, self.height) {
             Click::Band => Changed {
                 redraw: true,
                 ..Default::default()
@@ -1426,5 +1546,85 @@ mod tests {
         a.cursor(x, y);
         assert_eq!(a.hud.marks.snap.map(|s| s.1), Some("Point"));
         assert_eq!(a.hud.marks.points.len(), 1);
+    }
+
+    /// The chrome around the viewports: its viewport region holds the views, a menu
+    /// opens and Escape closes it, a toolbar button for a native command runs it,
+    /// one for anything else says it is not implemented, and clicks on the chrome never
+    /// reach the viewport.
+    #[test]
+    fn chrome_regions_menus_and_toolbar_buttons_drive_the_host() {
+        use narwhal_host_chrome::Target;
+        let (w, h) = (1280u32, 800u32);
+        let mut a = App::new(Scene::new(Document::default(), 10.0, 10.0), Mode::Shaded, h);
+        a.width = w;
+        a.enable_chrome().unwrap();
+        a.resize(w, h);
+        a.hud.encode(w, h, &mut mono).unwrap();
+        let r = narwhal_host_chrome::Chrome::regions(w, h, 1.0);
+        assert_eq!(r.status[3] - r.status[1], 37.0);
+        assert_eq!(r.console[3] - r.console[1], 75.0);
+        let v = r.viewport;
+        assert_eq!(
+            a.scene.area,
+            [v[0], h as f64 - v[3], v[2] - v[0], v[3] - v[1]]
+        );
+        assert!(
+            a.scene.area[0] > 0.0,
+            "the left toolbar is beside the viewports"
+        );
+        // List rect -> window centre.
+        let at = |a: &App, t: &Target| {
+            let q = a.hud.chrome.as_ref().unwrap().frame().rect_of(t).unwrap();
+            ((q[0] + q[2]) / 2.0, h as f64 - (q[1] + q[3]) / 2.0)
+        };
+        let (x, y) = at(&a, &Target::MenuTitle(0));
+        a.click(x, y);
+        a.hud.encode(w, h, &mut mono).unwrap();
+        assert!(a.hud.chrome.as_ref().unwrap().open_menu().is_some());
+        a.key(Key::Esc, 0, "");
+        assert!(a.hud.chrome.as_ref().unwrap().open_menu().is_none());
+        a.hud.encode(w, h, &mut mono).unwrap();
+
+        let find = |a: &App, want: &dyn Fn(&str) -> bool| {
+            let c = a.hud.chrome.as_ref().unwrap();
+            c.toolbar_tabs().iter().find_map(|(tab, buttons)| {
+                buttons
+                    .iter()
+                    .position(|b| b.command.as_deref().is_some_and(want))
+                    .map(|i| (tab.clone(), i))
+            })
+        };
+        let press = |a: &mut App, (tab, i): (String, usize)| {
+            let (x, y) = at(a, &Target::Category(tab));
+            a.click(x, y);
+            a.hud.encode(w, h, &mut mono).unwrap();
+            let (x, y) = at(a, &Target::Tool(i));
+            a.click(x, y);
+            a.hud.encode(w, h, &mut mono).unwrap();
+        };
+        let mv = find(&a, &|c| c == "move").expect("a Move button");
+        press(&mut a, mv);
+        assert_eq!(a.runner.active_name(), Some("Move"));
+        a.key(Key::Esc, 0, "");
+        assert_eq!(a.runner.active_name(), None);
+        let other = find(&a, &|c| c == "fillet").expect("a Fillet button");
+        press(&mut a, other);
+        assert_eq!(a.runner.active_name(), None);
+        assert!(
+            a.hud
+                .cmd
+                .transcript()
+                .iter()
+                .any(|l| l.starts_with("fillet: not implemented")),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        assert!(a.scene.doc.objects.is_empty() && a.scene.selected.is_empty());
+        // A host view command from the toolbar: 4View after MaxViewport restores four.
+        a.scene.maximize(true);
+        let four = find(&a, &|c| c == "4view").expect("a 4View button");
+        press(&mut a, four);
+        assert!(!a.scene.maximized);
     }
 }

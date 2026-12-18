@@ -1042,6 +1042,7 @@ dependencies = [
  "arboard",
  "bytemuck",
  "narwhal-document-core",
+ "narwhal-host-chrome",
  "narwhal-host-scene",
  "narwhal-pure-core",
  "narwhal-selection-core",
@@ -1052,6 +1053,16 @@ dependencies = [
  "serde_json",
  "wgpu",
  "winit",
+]
+
+[[package]]
+name = "narwhal-host-chrome"
+version = "0.1.0"
+dependencies = [
+ "narwhal-ui-paint-wgpu",
+ "narwhal_ui_core",
+ "serde_json",
+ "wgpu",
 ]
 
 [[package]]

@@ -24,6 +24,19 @@ use narwhal_ui_paint_wgpu::{decode_v4, golden, FontSet, PaintList, Painter};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeSet;
 
+pub use narwhal_host_chrome::{Chrome, ChromeState};
+
+/// Where the status bar, the command console and the viewports go in a frame.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Bands {
+    /// Status bar height along the bottom.
+    pub status_h: f64,
+    /// Command console rect, list coordinates (y up): `[x0, y0, x1, y1]`.
+    pub console: [f64; 4],
+    /// Viewport area, window coordinates (y down): `[x, y, width, height]`.
+    pub viewport: [f64; 4],
+}
+
 /// OURS: band geometry in physical pixels.
 pub const STATUS_H: u32 = 26;
 pub const COMMAND_H: u32 = 44;
@@ -143,6 +156,9 @@ pub struct HostUi {
     state: Map<String, Value>,
     unimplemented: BTreeSet<String>,
     layout: Option<Layout>,
+    /// The application chrome (menus, toolbars, side panels); `None` = the bare band.
+    pub chrome: Option<Box<Chrome>>,
+    pub chrome_state: ChromeState,
 }
 
 impl Default for HostUi {
@@ -169,6 +185,41 @@ impl HostUi {
                 .map(|s| s.to_string())
                 .collect(),
             layout: None,
+            chrome: None,
+            chrome_state: ChromeState::default(),
+        }
+    }
+
+    /// Turns the chrome on; `registered` are the command keys the host can run.
+    pub fn enable_chrome(&mut self, registered: &BTreeSet<String>) -> Result<(), String> {
+        self.chrome = Some(Box::new(Chrome::new(registered)?));
+        Ok(())
+    }
+
+    /// Band geometry for a `width` x `height` frame. With the chrome these are
+    /// `Chrome::regions` (MEASURED design.py: console 65 + 2 x 5 px, status 37 px);
+    /// without it, the bare band below the viewport.
+    pub fn bands(&self, width: u32, height: u32) -> Bands {
+        let (w, h) = (width as f64, height as f64);
+        if self.chrome.is_some() {
+            let r = Chrome::regions(width, height, self.chrome_state.scale);
+            let v = r.viewport;
+            return Bands {
+                status_h: r.status[3] - r.status[1],
+                console: r.console,
+                viewport: [
+                    v[0],
+                    h - v[3],
+                    (v[2] - v[0]).max(1.0),
+                    (v[3] - v[1]).max(1.0),
+                ],
+            };
+        }
+        let s = STATUS_H as f64;
+        Bands {
+            status_h: s,
+            console: [0.0, s, w, s + COMMAND_H as f64],
+            viewport: [0.0, 0.0, w, viewport_height(height) as f64],
         }
     }
 
@@ -246,10 +297,13 @@ impl HostUi {
     }
 
     /// Left click at frame pixel (x, y) in a `height` px frame.
-    pub fn click(&mut self, x: f64, y: f64, height: u32) -> Click {
+    pub fn click(&mut self, x: f64, y: f64, width: u32, height: u32) -> Click {
+        let b = self.bands(width, height);
+        let ly = height as f64 - y;
+        let popup_y = if self.chrome.is_some() { ly } else { y };
         if let Some(l) = self.layout.as_ref().filter(|l| l.height == height) {
             if let Some(p) = &l.popup {
-                let h = p.hit(x, y);
+                let h = p.hit(x, popup_y);
                 if h.kind == completion::HIT_ROW {
                     if let Some(name) = self.completions.get(h.index as usize) {
                         return Click::Completion(name.clone());
@@ -260,20 +314,23 @@ impl HostUi {
                 }
             }
         }
-        let top = height.saturating_sub(band_height()) as f64;
-        if y < top {
+        let v = b.viewport;
+        if x >= v[0] && x < v[0] + v[2] && y >= v[1] && y < v[1] + v[3] {
             return Click::Viewport;
         }
-        if y < (height - STATUS_H) as f64 {
-            let ly = (height - STATUS_H) as f64 - y;
+        let c = b.console;
+        if ly >= c[1] && ly < c[3] {
             if let Some(l) = self.layout.as_ref().filter(|l| l.height == height) {
-                let h = l.cmd.hit(x, ly);
+                let h = l.cmd.hit(x, ly - c[1]);
                 if h.kind == cmdbar::HIT_OPTION {
                     if let Some(t) = l.options.get(h.index as usize) {
                         return Click::Option(t.clone());
                     }
                 }
             }
+            return Click::Band;
+        }
+        if ly >= b.status_h {
             return Click::Band;
         }
         let cells = self.cells();
@@ -378,10 +435,12 @@ impl HostUi {
             l.text(x + 8.0, h - y - 16.0, FONT_PX, 0, c, label.as_bytes())?;
         }
 
-        golden::draw_statusbar(&mut l, THEME, &self.cells(), w, 0.0, STATUS_H as f64)?;
+        let b = self.bands(width, height);
+        golden::draw_statusbar(&mut l, THEME, &self.cells(), w, 0.0, b.status_h)?;
 
         // Command line.
-        let y0 = STATUS_H as f64;
+        let y0 = b.console[1];
+        let console_w = b.console[2] - b.console[0];
         let prompt = self.prompt.clone().unwrap_or_else(|| PROMPT.to_string());
         let pieces = prompt_segments(&prompt);
         let mut options = Vec::new();
@@ -416,8 +475,8 @@ impl HostUi {
         }
         let params = LayoutParams {
             flags,
-            width: w,
-            height: COMMAND_H as f64,
+            width: console_w,
+            height: b.console[3] - b.console[1],
             scale: 1.0,
             line_h: LINE_H,
             pad_x: PAD_X,
@@ -436,7 +495,7 @@ impl HostUi {
             match item.kind {
                 cmdbar::ITEM_BACKGROUND => {
                     l.rect(r, token("CONSOLE_BG"))?;
-                    l.rect([0.0, r[3] - 1.0, w, r[3]], token("CONSOLE_BORDER"))?;
+                    l.rect([0.0, r[3] - 1.0, console_w, r[3]], token("CONSOLE_BORDER"))?;
                 }
                 cmdbar::ITEM_HISTORY_ROW => {
                     let line = &self.cmd.transcript()[item.index as usize];
@@ -465,8 +524,10 @@ impl HostUi {
             }
         }
 
-        // Completion popup, rising from the top of the band at the input.
-        let band_top = h - band_height() as f64;
+        // Completion popup: rising from the top of the bare band, or dropping below the
+        // chrome's console (list coordinates, so its rows run downwards).
+        let chrome = self.chrome.is_some();
+        let band_top = if chrome { y0 } else { h - band_height() as f64 };
         let popup = (!self.completions.is_empty()).then(|| {
             let entries: Vec<CompletionEntryInput> = self
                 .completions
@@ -497,7 +558,7 @@ impl HostUi {
         });
         if let Some(p) = &popup {
             for item in &p.items {
-                let r = flip(item.rect);
+                let r = if chrome { item.rect } else { flip(item.rect) };
                 match item.kind {
                     completion::ITEM_BACKDROP => l.rect(r, token("CONSOLE_BG"))?,
                     completion::ITEM_ROW => {
@@ -518,6 +579,10 @@ impl HostUi {
             options,
             popup,
         });
+        // The chrome last, so its dropdowns cover everything else.
+        if let Some(c) = self.chrome.as_mut() {
+            c.layout(width, height, &self.chrome_state, measure, &mut l)?;
+        }
         l.finish()
     }
 }
@@ -533,6 +598,21 @@ impl Overlay {
         Ok(Self {
             painter: Painter::new(&gpu.device, &gpu.queue, format, fonts),
         })
+    }
+
+    /// Loads the chrome's packaged toolbar and panel icons (ids from
+    /// `narwhal_host_chrome::ICON_ID_BASE`); returns how many loaded. The folder is
+    /// `NARWHAL_ICONS_DIR`, else the source tree's `narwhal3d/icons`.
+    pub fn register_icons(&mut self, gpu: &Gpu, ui: &mut HostUi) -> usize {
+        let Some(chrome) = ui.chrome.as_mut() else {
+            return 0;
+        };
+        let dir = std::env::var_os("NARWHAL_ICONS_DIR")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| {
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../narwhal3d/icons")
+            });
+        chrome.register_icons(&mut self.painter, &gpu.device, &gpu.queue, &dir)
     }
 
     pub fn list(&mut self, ui: &mut HostUi, width: u32, height: u32) -> Result<PaintList, String> {
@@ -590,7 +670,7 @@ mod tests {
         ui.encode(640, 400, &mut mono).unwrap();
         // "Start of line ( " is 16 chars -> options start at PAD_X + 112.
         let prompt_y = 400.0 - STATUS_H as f64 - PAD_Y - 5.0;
-        let click = |ui: &mut HostUi, x| ui.click(x, prompt_y, 400);
+        let click = |ui: &mut HostUi, x| ui.click(x, prompt_y, 640, 400);
         assert_eq!(
             click(&mut ui, PAD_X + 112.0 + 20.0),
             Click::Option("BothSides".into())
@@ -607,14 +687,14 @@ mod tests {
         let band_top = 400.0 - band_height() as f64;
         let x = PAD_X + 9.0 * 7.0 + 10.0;
         assert_eq!(
-            ui.click(x, band_top - 5.0, 400),
+            ui.click(x, band_top - 5.0, 640, 400),
             Click::Completion("Line".into())
         );
         assert_eq!(
-            ui.click(x, band_top - LINE_H - 5.0, 400),
+            ui.click(x, band_top - LINE_H - 5.0, 640, 400),
             Click::Completion("LineThroughPoints".into())
         );
-        assert_eq!(ui.click(x, 50.0, 400), Click::Viewport);
+        assert_eq!(ui.click(x, 50.0, 640, 400), Click::Viewport);
     }
 
     fn pane_x(ui: &HostUi, id: &str) -> f64 {
@@ -635,16 +715,19 @@ mod tests {
             ("osnap", "osnap", false),
         ] {
             assert_eq!(ui.flag(key), before, "{key}");
-            assert_eq!(ui.click(pane_x(&ui, pane), y, 400), Click::Band);
+            assert_eq!(ui.click(pane_x(&ui, pane), y, 640, 400), Click::Band);
             assert_eq!(ui.flag(key), !before, "{key}");
         }
-        assert_eq!(ui.click(pane_x(&ui, "smarttrack"), y, 400), Click::Band);
+        assert_eq!(
+            ui.click(pane_x(&ui, "smarttrack"), y, 640, 400),
+            Click::Band
+        );
         assert!(ui
             .cmd
             .transcript()
             .last()
             .unwrap()
             .contains("not implemented"));
-        assert_eq!(ui.click(100.0, 100.0, 400), Click::Viewport);
+        assert_eq!(ui.click(100.0, 100.0, 640, 400), Click::Viewport);
     }
 }

@@ -64,7 +64,7 @@ impl Fixture {
         let size = format!("{W}x{H}");
         let run = Command::new(env!("CARGO_BIN_EXE_narwhal-host"))
             .arg(&self.file)
-            .args(["--headless", "--size", &size, "--mode", "shaded"])
+            .args(["--headless", "--size", &size, "--mode", "shaded", "--bare"])
             // These frames compare against the single maximized Perspective view.
             .args(if extra.first() == Some(&"--four") {
                 &[][..]
