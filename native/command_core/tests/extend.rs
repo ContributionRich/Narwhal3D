@@ -339,6 +339,68 @@ fn dynamic_extend_by_a_typed_length_or_a_picked_point() {
 }
 
 #[test]
+fn the_dynamic_preview_follows_the_cursor_and_changes_nothing() {
+    let (mut d, _) = Drive::new();
+    // Nothing to preview before the dynamic end is asked for.
+    d.session = d.session.set_preview_cursor([13.0, 4.0, 0.0]).unwrap();
+    assert!(d.session.preview_curves().is_empty());
+    d.line("");
+    d.pick(
+        line_curve("L", [0.0; 3], [10.0, 0.0, 0.0]),
+        Some([9.0, 0.0, 0.0]),
+    );
+    let prompt = d.session.divide_state().unwrap();
+    d.session = d.session.set_preview_cursor([13.0, 4.0, 0.0]).unwrap();
+    let preview = d.session.preview_curves();
+    // The extension alone (Join=No), from the end to the cursor's projection.
+    assert_eq!(
+        (preview.len(), preview[0].kind, preview[0].join),
+        (1, KIND_LINE, JOIN_NEW)
+    );
+    assert!(near(point_of(&preview[0], 0), [10.0, 0.0, 0.0]));
+    assert!(near(point_of(&preview[0], 1), [13.0, 0.0, 0.0]));
+    // A cursor behind the end previews nothing; the session state is untouched.
+    d.session = d.session.set_preview_cursor([5.0, 1.0, 0.0]).unwrap();
+    assert!(d.session.preview_curves().is_empty());
+    assert_eq!(d.session.divide_state().unwrap(), prompt);
+    // The pick is still an ordinary answer, merged as Join says.
+    let r = d.input(Input::Point([12.0, -1.0, 0.0])).unwrap();
+    assert_eq!(r.transition, Transition::Effect);
+    assert!(near(point_of(&d.curves(&r)[0], 1), [12.0, 0.0, 0.0]));
+    assert_eq!(
+        d.session.set_preview_cursor([0.0; 3]).err(),
+        Some(Error::Busy)
+    );
+    assert!(d.session.preview_curves().is_empty());
+
+    // Type=Line on an arc: the cursor is projected on the end tangent, not the circle.
+    let (mut d, _) = Drive::new();
+    d.line("");
+    d.line("Type=Line");
+    d.pick(quarter("Q"), Some([0.1, 1.0, 0.0]));
+    d.session = d.session.set_preview_cursor([-2.0, 1.5, 0.0]).unwrap();
+    let preview = d.session.preview_curves();
+    assert_eq!(preview.len(), 1, "{preview:?}");
+    assert_eq!(preview[0].kind, KIND_LINE);
+    assert!(near(point_of(&preview[0], 0), [0.0, 1.0, 0.0]));
+    assert!(
+        near(point_of(&preview[0], 1), [-2.0, 1.0, 0.0]),
+        "{preview:?}"
+    );
+
+    // Only Extend has a cursor preview; a bad cursor is refused.
+    assert_eq!(
+        d.session.set_preview_cursor([f64::NAN, 0.0, 0.0]).err(),
+        Some(Error::Malformed)
+    );
+    let (box_session, _) = Session::new(CommandId::Box, 0, &ctx());
+    assert_eq!(
+        box_session.set_preview_cursor([0.0; 3]).err(),
+        Some(Error::Unsupported)
+    );
+}
+
+#[test]
 fn esc_at_any_phase_cancels_without_an_effect() {
     let (mut d, _) = Drive::new();
     d.line("3");

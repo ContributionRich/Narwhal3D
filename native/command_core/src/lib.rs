@@ -1859,6 +1859,28 @@ pub extern "C" fn nc_session_set_document_tolerance(session: SessionHandle, tole
     })
 }
 
+/// The live viewport cursor (WORLD) for the session's preview curves (Extend's dynamic end).
+#[no_mangle]
+pub extern "C" fn nc_session_set_preview_cursor(
+    session: SessionHandle,
+    x: f64,
+    y: f64,
+    z: f64,
+) -> i32 {
+    guarded(FAILED, |registry| {
+        let Some(entry) = registry.get(session) else {
+            return STALE;
+        };
+        match entry.session.set_preview_cursor([x, y, z]) {
+            Ok(next) => {
+                entry.session = next;
+                OK
+            }
+            Err(error) => code(error),
+        }
+    })
+}
+
 /// Read-only world points collected so far in an active session (#322, host preview).
 ///
 /// # Safety

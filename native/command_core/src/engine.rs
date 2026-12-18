@@ -5186,7 +5186,28 @@ impl Session {
     /// The session's live preview curves for the last cursor input (display only; empty when
     /// the current step has nothing to preview). Read-only.
     pub fn preview_curves(&self) -> Vec<crate::curve_output::OutputCurve> {
-        Vec::new()
+        match (&self.state, self.command) {
+            (State::Awaiting(_) | State::Finished, _) => Vec::new(),
+            (_, Some(CommandId::Extend)) => self.extend.preview_curves(&self.protocol),
+            _ => Vec::new(),
+        }
+    }
+
+    /// The live viewport cursor (WORLD) for `preview_curves`; display only, it answers
+    /// nothing and touches no document state (Extend's dynamic end).
+    pub fn set_preview_cursor(&self, cursor: [f64; 3]) -> Result<Self, Error> {
+        if self.state == State::Finished {
+            return Err(Error::Closed);
+        }
+        if let State::Awaiting(_) = self.state {
+            return Err(Error::Busy);
+        }
+        if self.command != Some(CommandId::Extend) {
+            return Err(Error::Unsupported);
+        }
+        let mut next = self.clone();
+        next.extend.set_preview_cursor(cursor)?;
+        Ok(next)
     }
 
     /// The world points collected so far in this session (read-only, for host preview).

@@ -171,6 +171,8 @@ pub struct ExtendState {
     asked: Option<(String, Option<[f64; 3]>)>,
     segments: Vec<CurveData>,
     tolerance: Option<f64>,
+    /// The last live cursor (`set_preview_cursor`), for the dynamic preview only.
+    cursor: Option<[f64; 3]>,
     result: Option<Result<ExtendRequest, String>>,
 }
 
@@ -340,7 +342,7 @@ impl ExtendState {
         point: Option<Result<[f64; 3], String>>,
     ) -> Step {
         if let Some(n) = number {
-            let (name, query) = self.dynamic_query(step::IS_NUMBER, None);
+            let (name, query) = self.dynamic_query(protocol, step::IS_NUMBER, None);
             let query = step::ExtendStep { number: n, ..query };
             return self.apply(protocol, &query, &name, raw, None);
         }
@@ -366,41 +368,21 @@ impl ExtendState {
         } else {
             0
         };
-        let (name, query) = self.dynamic_query(facts, picked);
+        let (name, query) = self.dynamic_query(protocol, facts, picked);
         self.apply(protocol, &query, &name, raw, Some(detail))
     }
 
-    fn dynamic_query(&self, facts: u32, point: Option<[f64; 3]>) -> (String, step::ExtendStep) {
+    fn dynamic_query(
+        &self,
+        protocol: &Protocol,
+        facts: u32,
+        point: Option<[f64; 3]>,
+    ) -> (String, step::ExtendStep) {
         let Some((fed, end)) = &self.dynamic else {
             return (String::new(), step::ExtendStep::default());
         };
-        let mut q = step::ExtendStep {
-            phase: self.phase,
-            facts: facts | step::HAS_OBJECT,
-            end: u32::from(*end),
-            ..Default::default()
-        };
-        if fed.whole.is_curve() {
-            q.facts |= step::OBJECT_IS_CURVE;
-            if fed.whole.closed() {
-                q.facts |= step::CURVE_IS_CLOSED;
-            }
-        }
-        if let (Some(p), true) = (point, fed.whole.is_curve()) {
-            q.point = p;
-            if let Some(info) = EndInfo::read(fed, *end) {
-                q.end_kind = info.seg_kind as u32;
-                q.end_point = info.point;
-                q.tangent = info.raw_tangent;
-                q.facts |= step::HAS_TANGENT;
-                if let Some(arc) = info.seg_arc {
-                    q.facts |= step::HAS_ARC;
-                    q.arc_center = arc.center;
-                    q.arc_radius = arc.radius;
-                    q.arc_angles = [0.0, arc.angle];
-                }
-            }
-        }
+        let style = style_of(&option_text(protocol, "Type", "Natural"));
+        let q = dynamic_step(fed, *end, self.phase, style, facts, point);
         (fed.whole.name.clone(), q)
     }
 
@@ -525,6 +507,28 @@ impl ExtendState {
         Step::stay(message)
     }
 
+    /// The live cursor of the dynamic end (display only; never an answer).
+    pub fn set_preview_cursor(&mut self, cursor: [f64; 3]) -> Result<(), Error> {
+        if cursor.iter().any(|v| !v.is_finite()) {
+            return Err(Error::Malformed);
+        }
+        self.cursor = Some(cursor);
+        Ok(())
+    }
+
+    /// MEASURED `ExtendCmd.preview_curves`: while the dynamic end is asked for, the extension
+    /// the cursor would make, as Join=No builds it; nothing when that pick would be refused.
+    pub fn preview_curves(&self, protocol: &Protocol) -> Vec<OutputCurve> {
+        let (Some(cursor), Some((fed, end))) = (self.cursor, &self.dynamic) else {
+            return Vec::new();
+        };
+        if self.phase != step::PHASE_DYNAMIC_END {
+            return Vec::new();
+        }
+        let style = style_of(&option_text(protocol, "Type", "Natural"));
+        dynamic_preview(fed, *end, style, cursor, self.tol())
+    }
+
     /// The effect, or why nothing changes (no effect, no Undo).
     pub fn payload(&self) -> Result<Payload, String> {
         match &self.result {
@@ -608,6 +612,73 @@ impl ExtendState {
             push_one(&mut request, fed, end, length, self.tol());
         }
         Self::finish_request(request)
+    }
+}
+
+/// MEASURED `extend.command_step`: one dynamic-end answer's facts. The Type option goes with
+/// it (a picked end is projected on the line or the circle of that style).
+fn dynamic_step(
+    fed: &Fed,
+    end: u8,
+    phase: u32,
+    style: ExtendStyle,
+    facts: u32,
+    point: Option<[f64; 3]>,
+) -> step::ExtendStep {
+    let mut q = step::ExtendStep {
+        phase,
+        facts: facts | step::HAS_OBJECT,
+        style: style.code(),
+        end: u32::from(end),
+        ..Default::default()
+    };
+    if fed.whole.is_curve() {
+        q.facts |= step::OBJECT_IS_CURVE;
+        if fed.whole.closed() {
+            q.facts |= step::CURVE_IS_CLOSED;
+        }
+    }
+    if let (Some(p), true) = (point, fed.whole.is_curve()) {
+        q.point = p;
+        if let Some(info) = EndInfo::read(fed, end) {
+            q.end_kind = info.seg_kind as u32;
+            q.end_point = info.point;
+            q.tangent = info.raw_tangent;
+            q.facts |= step::HAS_TANGENT;
+            if let Some(arc) = info.seg_arc {
+                q.facts |= step::HAS_ARC;
+                q.arc_center = arc.center;
+                q.arc_radius = arc.radius;
+                q.arc_angles = [0.0, arc.angle];
+            }
+        }
+    }
+    q
+}
+
+/// The extension a cursor at `cursor` would make at the dynamic end, built as Join=No
+/// (`ExtendCmd.preview_curves`); empty when that pick would be refused.
+fn dynamic_preview(
+    fed: &Fed,
+    end: u8,
+    style: ExtendStyle,
+    cursor: [f64; 3],
+    tol: f64,
+) -> Vec<OutputCurve> {
+    let query = dynamic_step(
+        fed,
+        end,
+        step::PHASE_DYNAMIC_END,
+        style,
+        step::IS_POINT,
+        Some(cursor),
+    );
+    match step::extend_step(&query) {
+        Some(reply) if reply.action == step::ACTION_EXTEND => {
+            extend_curve(fed, end, reply.length, style, ExtendJoinMode::No, tol, 0)
+                .unwrap_or_default()
+        }
+        _ => Vec::new(),
     }
 }
 
@@ -1208,3 +1279,6 @@ mod oracle_data;
 #[cfg(test)]
 #[allow(clippy::type_complexity)]
 mod parity;
+#[cfg(test)]
+#[allow(clippy::approx_constant)] // generated MEASURED data
+mod preview_oracle;

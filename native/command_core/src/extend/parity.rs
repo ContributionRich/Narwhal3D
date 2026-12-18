@@ -201,3 +201,75 @@ fn every_boundary_length_matches_the_python_extend() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
     assert!(BOUNDARY_CASES.iter().filter(|b| b.length.is_ok()).count() >= 60);
 }
+
+/// One dynamic-preview oracle case: the retired `ExtendCmd.preview_curves` for a cursor at
+/// `cursor`, as `(length, class, degree, rational, knots, cvs)` of the extension, or nothing.
+pub struct P {
+    pub curve: &'static str,
+    pub end: &'static str,
+    pub style: &'static str,
+    pub cursor: [f64; 3],
+    pub result: Option<(f64, &'static str, u32, bool, &'static [f64], &'static [f64])>,
+}
+
+#[test]
+fn every_dynamic_preview_matches_the_python_preview_exactly() {
+    use super::preview_oracle::PREVIEW_CASES;
+    // The session's default tolerance (the probe passed 0.01 too).
+    let tol = 0.01;
+    let mut failures = Vec::new();
+    for p in PREVIEW_CASES {
+        let end = if p.end == "Start" { END_START } else { END_END };
+        let got = dynamic_preview(&fed(p.curve), end, style_of(p.style), p.cursor, tol);
+        let label = format!("{} {} {} {:?}", p.curve, p.end, p.style, p.cursor);
+        let ok = match (&p.result, got.as_slice()) {
+            (None, []) => true,
+            (Some((_, class, degree, rational, knots, cvs)), [out]) => {
+                out.join == JOIN_NEW
+                    && same(
+                        out,
+                        class,
+                        &C {
+                            degree: *degree,
+                            rational: *rational,
+                            knots,
+                            cvs,
+                        },
+                    )
+            }
+            _ => false,
+        };
+        if !ok {
+            failures.push(format!(
+                "{label}: want {:?} got {got:?}",
+                p.result.map(|r| r.0)
+            ));
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{} of {}:\n{}",
+        failures.len(),
+        PREVIEW_CASES.len(),
+        failures.join("\n")
+    );
+    // Lines and arcs, both ends, every Type that previews, and refused picks.
+    for style in ["Natural", "Line", "Arc"] {
+        for end in ["Start", "End"] {
+            assert!(
+                PREVIEW_CASES
+                    .iter()
+                    .any(|p| p.style == style && p.end == end && p.result.is_some()),
+                "{style} {end}"
+            );
+        }
+    }
+    for class in ["LineCurve", "NurbsCurve"] {
+        assert!(PREVIEW_CASES
+            .iter()
+            .any(|p| matches!(p.result, Some((_, k, ..)) if k == class)));
+    }
+    assert!(PREVIEW_CASES
+        .iter()
+        .any(|p| p.style == "Smooth" && p.result.is_none()));
+}
