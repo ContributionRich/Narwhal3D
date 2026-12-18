@@ -9,6 +9,7 @@ pub mod catalog;
 pub mod catalog_abi;
 pub mod controller;
 pub mod controller_abi;
+pub mod create_control_curve_v1;
 pub mod ellipse;
 pub mod engine;
 pub mod extrude;
