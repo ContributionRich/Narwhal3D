@@ -4,7 +4,7 @@
 mod common;
 use common::{require_opennurbs, Scratch};
 use narwhal_host_document::testing::{records, write_fixture, write_structures_fixture};
-use narwhal_host_document::{geometry_core_available, Document, Id, Master, MESH_DERIVED, REPRESENTATION_KEY,
+use narwhal_host_document::{MODE_BLOCK_MEMBER, geometry_core_available, Document, Id, Master, MESH_DERIVED, REPRESENTATION_KEY,
     SOURCE_OBJECT, STL_HEADER, UNITS_INCHES};
 use serde_json::Value;
 use std::sync::Arc;
@@ -212,9 +212,70 @@ fn insert_file_as_objects_or_block_in_one_record() {
     doc.save_3dm(&out).unwrap();
     let again = Document::open_3dm(&out).unwrap();
     assert_eq!(again.block(placement.definition).unwrap().name, "Fixture");
-    // a file with blocks is refused by name
+}
+
+#[test]
+fn insert_file_with_blocks_remaps_definitions_and_renames_clashes() {
+    if !require_opennurbs() {
+        return;
+    }
+    let s = Scratch::new("io-insert-blocks");
+    let fixture = s.file("f.3dm");
+    write_fixture(&fixture).unwrap();
+    let source = s.file("structures.3dm");
+    write_structures_fixture(&source).unwrap();
+    let other = Document::open_3dm(&source).unwrap();
+    // the target already defines a block named "Inner"
+    let mut doc = Document::open_3dm(&fixture).unwrap();
+    let mut tx = doc.begin("Block");
+    let (own_inner, _) = tx.create_block("Inner", [0.0; 3], &[oid(1)]).unwrap();
+    tx.commit();
+    let objects = doc.object_ids().len();
+    let records = doc.undo_count();
     let mut tx = doc.begin("Insert");
-    assert!(tx.insert_file(&target_path, None).unwrap_err().message().contains("blocks"));
+    let made = tx.insert_file(&source, None).unwrap();
+    assert!(tx.commit());
+    assert_eq!(doc.undo_count(), records + 1, "one Undo record");
+    assert_eq!(doc.object_ids().len(), objects + other.object_ids().len(), "members come along");
+    let top = other.object_ids().iter().filter(|id| other.object(**id).unwrap().attributes.mode != MODE_BLOCK_MEMBER).count();
+    assert_eq!(made.len(), top, "only top-level objects are returned");
+    let mut names: Vec<&str> = doc.blocks().iter().map(|b| b.name.as_str()).collect();
+    names.sort();
+    assert_eq!(names, ["Inner", "Inner (2)", "Outer"], "a clashing name takes the first free suffix");
+    assert_eq!(doc.block(own_inner).unwrap().members, [oid(1)], "the existing definition is untouched");
+    let inner2 = doc.blocks().iter().find(|b| b.name == "Inner (2)").unwrap().clone();
+    let outer = doc.blocks().iter().find(|b| b.name == "Outer").unwrap().clone();
+    assert!(other.blocks().iter().all(|b| doc.block(b.id).is_none()), "definitions are re-keyed");
+    assert_eq!((inner2.members.len(), outer.members.len()), (1, 2));
+    assert!(inner2.members.iter().chain(&outer.members).all(|m| doc.object(*m).unwrap().attributes.mode == MODE_BLOCK_MEMBER));
+    // Outer's nested instance now names the inserted Inner, never the target's own Inner
+    let nested: Vec<Id> = outer.members.iter().filter_map(|m| doc.object(*m).unwrap().geometry.instance.as_ref().map(|i| i.definition)).collect();
+    assert_eq!(nested, [inner2.id]);
+    // each inserted instance draws exactly what it drew in its own file
+    for old in [oid(4), oid(5)] {
+        let want = other.instance_display(old).unwrap();
+        let xform = other.object(old).unwrap().geometry.instance.as_ref().unwrap().xform;
+        let new = *made.iter().find(|id| doc.object(**id).unwrap().geometry.instance.as_ref().is_some_and(|i| i.xform == xform)).unwrap();
+        let got = doc.instance_display(new).unwrap();
+        assert_eq!(got.iter().map(|p| p.0).collect::<Vec<_>>(), want.iter().map(|p| p.0).collect::<Vec<_>>());
+        assert_eq!(got.len(), want.len());
+    }
+    let out = s.file("inserted.3dm");
+    doc.save_3dm(&out).unwrap();
+    let again = Document::open_3dm(&out).unwrap();
+    assert_eq!(again.blocks().len(), 3);
+    assert_eq!(again.block(inner2.id).unwrap().members, inner2.members);
+    doc.undo().unwrap();
+    assert_eq!((doc.blocks().len(), doc.object_ids().len()), (1, objects), "Undo removes definitions and members");
+    // as one block: the nested definitions come along under the new one
+    let mut tx = doc.begin("Insert");
+    let place = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 9.0, 0.0, 0.0, 0.0, 1.0];
+    let inst = tx.insert_file(&source, Some(("Structures", place))).unwrap();
+    assert!(tx.commit());
+    let def = doc.object(inst[0]).unwrap().geometry.instance.clone().unwrap().definition;
+    assert_eq!(doc.block(def).unwrap().members.len(), top);
+    assert_eq!(doc.blocks().len(), 4);
+    assert!(doc.instance_display(inst[0]).unwrap().len() > top, "nested instances draw through");
 }
 
 #[test]

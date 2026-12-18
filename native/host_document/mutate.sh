@@ -214,4 +214,8 @@ mutant nhf2-solid-inside-out ../geometry_core/cpp/document_master.inc 's/if \(pr
 mutant step-mesh-not-refused-as-mesh src/io.rs 's/"ON_Mesh" => return Err/"ON_MeshX" => return Err/'
 mutant step-missing-master-exports-stand-in src/io.rs 's/if tag == Some\(ANALYTIC_MASTER\) \{/if false {/'
 mutant step-surfaces-not-converted src/io.rs 's/"ON_Extrusion", "ON_NurbsSurface", /"ON_Extrusion", "ON_NurbsSurfaceX", /'
+mutant insert-block-name-clash-kept src/history.rs 's/let name = if taken\.contains\(&b\.name\) \{/let name = if false {/'
+mutant insert-nested-instance-not-remapped src/history.rs 's/crate::ffi::build_instance\(&definition\.0, &i\.xform\)/crate::ffi::build_instance(\&i.definition.0, \&i.xform)/'
+mutant insert-block-members-lost src/history.rs 's/                        b\.members = list;\n//'
+mutant insert-members-returned src/history.rs 's/            if o\.attributes\.mode != MODE_BLOCK_MEMBER \{\n                made\.push\(new\);/            if true {\n                made.push(new);/'
 exit $fail
