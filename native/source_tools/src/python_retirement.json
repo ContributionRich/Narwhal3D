@@ -5492,6 +5492,58 @@
       "note": "Offline V1 foundation for Group/AddToGroup/RemoveFromGroup/SetGroupName/Ungroup/UngroupAll membership and target-resolution planning (#721); 0 B retired pending qualified host activation."
     },
     {
+      "id": "cage-edit-command-session",
+      "python_file": "narwhal3d/surface_commands.py",
+      "symbols": [
+        "CageEditCmd._sync_options",
+        "CageEditCmd.on_mode",
+        "CageEditCmd.active_modes",
+        "CageEditCmd.execute"
+      ],
+      "bytes": 4382,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/other_commands/cage_session.rs other_commands::cage_session::v1::Session",
+      "status": "twin",
+      "reachable": "runtime activation is deferred; Python CageEditCmd still handles production CageEdit dispatch",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/other_commands_cage_session.rs"
+        ],
+        "mutants": [
+          "native/command_core/src/other_commands/cage_session.rs preserve Box point/height answers on Line switch: controller_modes_expose_only_active_axis_parameters_and_switch_clears_box_answers RED, restored GREEN",
+          "native/command_core/src/other_commands/cage_session.rs bypass trimmed-captive guard: parameter_gates_and_captive_kind_refusals_emit_no_binding_plan RED, restored GREEN",
+          "native/command_core/src/other_commands/cage_session.rs ignore recipe_valid=false: malformed_binding_controls_and_recipe_valid_false_produce_no_plan RED, restored GREEN"
+        ]
+      },
+      "issue": 732,
+      "note": "Offline V1 foundation for CageEdit controller-switch, active-axis parameter filtering, and captive admission (#732); 0 B retired pending qualified host activation."
+    },
+    {
+      "id": "cage-captive-binding-admission",
+      "python_file": "narwhal3d/cage.py",
+      "symbols": [
+        "captive_points",
+        "_validate_captives",
+        "binding_of"
+      ],
+      "bytes": 1030,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/other_commands/cage_session.rs other_commands::cage_session::v1::Session",
+      "status": "twin",
+      "reachable": "runtime activation is deferred; Python cage.captive_points, _validate_captives, and binding_of still handle production CageEdit captive admission",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/other_commands_cage_session.rs"
+        ],
+        "mutants": [
+          "native/command_core/src/other_commands/cage_session.rs bypass trimmed-captive guard: parameter_gates_and_captive_kind_refusals_emit_no_binding_plan RED, restored GREEN",
+          "native/command_core/src/other_commands/cage_session.rs ignore recipe_valid=false: malformed_binding_controls_and_recipe_valid_false_produce_no_plan RED, restored GREEN"
+        ]
+      },
+      "issue": 732,
+      "note": "Offline V1 foundation for CageEdit captive/recipe/binding admission (#732); 0 B retired pending qualified host activation."
+    },
+    {
       "id": "sphere-preview-inline",
       "python_file": "narwhal3d/preview.py",
       "symbols": [
