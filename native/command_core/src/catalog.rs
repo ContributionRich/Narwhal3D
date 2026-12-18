@@ -207,6 +207,7 @@ pub const NATIVE: &[(Provider, &str, CommandId)] = &[
     (Provider::Commands, "divide", CommandId::Divide),
     (Provider::Commands, "extend", CommandId::Extend),
     (Provider::Commands, "split", CommandId::Split),
+    (Provider::Commands, "evaluateuvpt", CommandId::EvaluateUVPt),
 ];
 
 /// `alias_table._MACROS`, verbatim and in source order.

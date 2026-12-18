@@ -385,7 +385,13 @@ fn native_is_claimed_only_for_implemented_commands_with_the_adapter_enabled() {
         document_adapter: true,
         ..HostFacts::default()
     });
-    let mut got = native(&on);
+    // `EvaluateUVPt` has its `NATIVE` catalog entry registered ahead of Python/UI menu
+    // activation (`content13` / `command_registry_base.tsv`), so register it explicitly on a
+    // probe catalog to verify the full `CommandId` closure without drifting the 200-entry
+    // measured Python registry.
+    let mut with_unwired = on.clone();
+    with_unwired.register(Provider::Commands, "EvaluateUVPt");
+    let mut got = native(&with_unwired);
     got.sort_by_key(|(_, id)| *id as u32);
     // Reserved numbers leave gaps (README "Reserved ABI numbers"), so scan a bounded range.
     let want: Vec<(String, CommandId)> = (1..=256)
@@ -395,6 +401,21 @@ fn native_is_claimed_only_for_implemented_commands_with_the_adapter_enabled() {
     // Data-driven: a new CommandId (Line, Copy, ...) fails here until NATIVE has its row.
     assert!(want.len() >= 7);
     assert_eq!(got, want);
+    assert!(NATIVE.iter().any(|&(p, k, id)| {
+        p == Provider::Commands && k == "evaluateuvpt" && id == CommandId::EvaluateUVPt
+    }));
+    let mut off_eval = default_catalog();
+    off_eval.register(Provider::Commands, "EvaluateUVPt");
+    assert_eq!(
+        off_eval.get("evaluateuvpt").unwrap().executor,
+        Executor::HostCompatibility
+    );
+    let mut wrong_provider = on.clone();
+    wrong_provider.register(Provider::Surface, "EvaluateUVPt");
+    assert_eq!(
+        wrong_provider.get("evaluateuvpt").unwrap().executor,
+        Executor::HostCompatibility
+    );
     for entry in on.entries() {
         if !matches!(entry.executor, Executor::Native(_)) {
             assert_eq!(entry.executor, Executor::HostCompatibility, "{}", entry.key);

@@ -71,6 +71,7 @@ extern "C" {
 #define NC_COMMAND_EXTEND 33u /* boundaries or a length, curves near an end; or dynamic; Type/Join */
 #define NC_COMMAND_SPLIT 34u /* objects, cutting curves or Point / Isocurve picks; Shrink, Direction */
 #define NC_COMMAND_REVOLVE 29u /* #52: profile, axis, start/revolution angles, FullCircle/DeleteInput/SplitAtTangents */
+#define NC_COMMAND_EVALUATE_UV_PT 36u /* #979: surface (u,v) inverse evaluation, CreatePoint/Normalized options */
 
 #define NC_INPUT_ENTER 1u
 #define NC_INPUT_CANCEL 2u
@@ -331,6 +332,11 @@ extern "C" {
 #define NC_DIVIDE_HAS_VALUE 128u
 #define NC_DIVIDE_EFFECT_SPLIT 1u
 #define NC_DIVIDE_EFFECT_GROUP 2u
+/* Surface (u, v) inverse evaluation (#979): nc_session_effect_names gives {target_name};
+ * nc_session_effect_points gives {point, {create_point, normalized, 0}}; point[] = point.
+ * When create_point is 1, APPLIED requires revision > base_revision and non-empty text;
+ * when 0, revision >= base_revision is accepted. */
+#define NC_EFFECT_EVALUATE_UV_PT 38u
 
 #define NC_POLYGON_FLAG_INSCRIBED 1u
 #define NC_POLYGON_FLAG_EDGE 2u

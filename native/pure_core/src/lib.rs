@@ -56,6 +56,7 @@ pub mod dxf_export_plan;
 pub mod earclip;
 pub mod edgepick;
 pub mod ellipse_around_curve;
+pub mod evaluate_uv_pt;
 pub mod extend;
 pub mod extend_command;
 pub mod extrude_plan;
