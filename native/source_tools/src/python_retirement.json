@@ -6882,6 +6882,7 @@
       "note": "Unused adapter removed; the native export stays."
     },
     {
+<<<<<<< HEAD
       "id": "document-core-artifact-builder",
       "python_file": "scripts/build_document_core.py",
       "symbols": [
@@ -7369,6 +7370,29 @@
         ]
       },
       "issue": 338
+    },
+    {
+      "id": "extract-control-polygon-curve-packets",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "ExtractControlPolygonCmd._curve_points",
+        "ExtractControlPolygonCmd.execute"
+      ],
+      "bytes": 3236,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/extract_control_polygon_v1.rs extract_control_polygon_v1::SessionV1",
+      "status": "twin",
+      "reachable": "runtime activation is deferred; Python ExtractControlPolygonCmd._curve_points and ExtractControlPolygonCmd.execute still handle production curve and surface/mesh ExtractControlPolygon dispatch pending exact SDK curve-writer qualification",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/extract_control_polygon_v1.rs"
+        ],
+        "mutants": [
+          "native/command_core/src/extract_control_polygon_v1.rs extract_nurbs_vertices replaces middle control vertex with evaluated quadratic curve midpoint [1.5, 1.5, 0.0]: quadratic_curve_produces_exact_three_control_vertices_not_evaluated_midpoint, mock_sdk_consumer_preserves_source_identity_and_undo_redo_semantics, and rational_weights_periodic_wrap_and_polycurve_joints_are_preserved RED, restored GREEN"
+        ]
+      },
+      "issue": 699,
+      "note": "Offline V1 foundation for curve-only ExtractControlPolygon exact control-net packets (#699); surface-grid/mesh output stays excluded and 0 B Python retired pending qualified host activation and curve-writer checks."
     }
   ]
 }
