@@ -629,16 +629,19 @@ impl App {
         steps
     }
 
-    /// A single surface whose extents hold `p` (the smallest one), for Trim's pick
+    /// A surface or polysurface (as displayed) whose extents hold `p` (the smallest one),
+    /// for Trim's pick; an exact recipe solid is not found by a pick yet
     /// (OURS: picking only selects; the cut itself is OCCT's).
     fn surface_under(&self, p: [f64; 3]) -> Option<String> {
         self.scene
             .doc
             .objects
             .iter()
-            .filter(|o| matches!(&o.geometry, Geometry::Brep { faces, .. } if faces.len() == 1))
             .filter_map(|o| {
-                let (lo, hi) = crate::geom::bounds(&o.geometry)?;
+                let (lo, hi) = match &o.geometry {
+                    Geometry::Brep { .. } => crate::geom::bounds(&o.geometry)?,
+                    _ => return None,
+                };
                 let pad = 1e-6 * (0..3).map(|k| hi[k] - lo[k]).fold(1.0, f64::max);
                 (0..3)
                     .all(|k| p[k] >= lo[k] - pad && p[k] <= hi[k] + pad)
@@ -1221,5 +1224,39 @@ mod tests {
         );
         assert_eq!(a.scene.doc.objects.len(), 3, "{:?}", a.hud.cmd.transcript());
         assert_eq!(layer_of(&a, 2), home, "Cap: the input's layer");
+    }
+
+    #[test]
+    fn split_and_trim_a_polysurface_keep_it_one_polysurface() {
+        let mut a = app();
+        typed(&mut a, "Plane\n0,0,0\n5,10,0\n");
+        typed(&mut a, "Plane\n5,0,0\n10,10,0\n");
+        typed(&mut a, "SelAll\nJoin\n");
+        typed(&mut a, "SelNone\n");
+        typed(&mut a, "Line\n7,-1,0\n7,11,0\n");
+        let n = names(&a);
+        typed(&mut a, &format!("Split\n{}\n\n{}\n\n", n[0], n[1]));
+        let faces = |a: &super::App| {
+            let auth = a.history.authority.as_ref().unwrap();
+            let mut f: Vec<usize> = surfaces(a)
+                .iter()
+                .map(|k| {
+                    let id = narwhal_host_document::Id(a.scene.doc.objects[*k].id);
+                    match auth.doc.display(id).unwrap() {
+                        narwhal_host_document::display::DisplayGeometry::Brep { faces, .. } => {
+                            faces.len()
+                        }
+                        g => panic!("{g:?}"),
+                    }
+                })
+                .collect();
+            f.sort();
+            f
+        };
+        assert_eq!(faces(&a), vec![1, 2], "{:?}", a.hud.cmd.transcript());
+        typed(&mut a, "Undo\n");
+        assert_eq!(names(&a), n);
+        typed(&mut a, &format!("Trim\n{}\n\n9,5,0\n\n", n[1]));
+        assert_eq!(faces(&a), vec![2], "{:?}", a.hud.cmd.transcript());
     }
 }

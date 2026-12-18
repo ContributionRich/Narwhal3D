@@ -285,10 +285,10 @@ pub fn compound_parts(_: &[u8], _: u32) -> Result<Vec<Vec<u8>>> {
     Err(Error::new(NOT_BUILT))
 }
 
-/// One surface (a one-face shape) split exactly by the shapes in the compound `tools`
-/// (OCCT BRepAlgoAPI_Splitter); with `pick`, the piece nearest it is dropped (Trim). The
-/// pieces as one-face shells. Cutters that do not separate it, or a polysurface, are
-/// refused by name.
+/// A surface, polysurface or solid split exactly by the shapes in the compound `tools`
+/// (OCCT BRepAlgoAPI_Splitter on the whole shape); with `pick`, the piece nearest it is
+/// dropped (Trim). Each piece is one shell. Cutters that do not separate it are refused by
+/// name.
 #[cfg(has_geometry_core)]
 pub fn surface_split(
     bytes: &[u8],
@@ -312,8 +312,7 @@ pub fn surface_split(
     let n = call(std::ptr::null_mut(), 0);
     if n == -7 {
         return Err(Error::new(
-            "refused: the cutting objects do not separate the surface exactly \
-             (or it is a polysurface, which is not split yet)",
+            "refused: the cutting objects do not separate it exactly",
         ));
     }
     if n < 0 {

@@ -165,3 +165,32 @@ fn join_surfaces_sews_exactly_and_keeps_the_surfaces() {
     after.sort_by_key(key);
     assert_eq!(after, before, "the sewn faces keep their exact surfaces");
 }
+
+/// A polysurface splits as one shape: the piece the cut leaves connected stays ONE
+/// polysurface; Trim drops the piece under the pick.
+#[test]
+fn split_and_trim_a_polysurface_keep_connected_faces_together() {
+    if !ready() {
+        return;
+    }
+    let mut doc = Document::new().unwrap();
+    let a = add(&mut doc, plane(0.0, 5.0));
+    let b = add(&mut doc, plane(5.0, 10.0));
+    let (_, joined) = doc.join_surfaces(&[a, b], 0.002).unwrap().remove(0);
+    let p = joined.id;
+    let mut tx = doc.begin("Join");
+    tx.add_object(joined).unwrap();
+    tx.commit();
+    let cut = add(&mut doc, line([7.0, -1.0, 0.0], [7.0, 11.0, 0.0]));
+    let pieces = doc.split_surface(p, &[cut], None).unwrap();
+    let mut faces: Vec<u32> = pieces.iter().map(|o| xs(o, &doc).1).collect();
+    faces.sort();
+    assert_eq!(
+        faces,
+        vec![1, 2],
+        "[0,7] stays one 2-face polysurface, [7,10] one face"
+    );
+    let kept = doc.split_surface(p, &[cut], Some([9.0, 5.0, 0.0])).unwrap();
+    assert_eq!(kept.len(), 1);
+    assert_eq!(xs(&kept[0], &doc).1, 2);
+}

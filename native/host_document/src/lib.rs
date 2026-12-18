@@ -1359,11 +1359,11 @@ impl Document {
         Ok(self.exact_master(id)?.bintools)
     }
 
-    /// Split (OURS): surface object `id` cut exactly by `cutters` (curves or surfaces) through
+    /// Split (OURS): surface, polysurface or solid object `id` cut exactly by `cutters` (curves or surfaces) through
     /// OCCT; with `pick`, the piece nearest it is dropped (Trim). The pieces as new objects
     /// with `id`'s attributes (new ids, exact masters, no recipe). Commit with one
     /// transaction (delete `id`, add the pieces) for one Undo. Refused by name when the
-    /// cutters do not separate it, or for a polysurface.
+    /// cutters do not separate it. A polysurface piece stays one polysurface.
     pub fn split_surface(
         &self,
         id: Id,

@@ -2160,7 +2160,9 @@ impl App {
                     &c.cvs,
                 )
             }
-            Some(Geometry::Brep { faces, .. }) if faces.len() == 1 => CurveData::new(
+            // Surfaces, polysurfaces and solids: the host splits and trims all of them
+            // exactly through OCCT (effects_curves), so command_core may plan them.
+            Some(Geometry::Brep { .. } | Geometry::Solid(_)) => CurveData::new(
                 name,
                 ci::CURVE_NOT_A_CURVE | ci::CURVE_SINGLE_SURFACE,
                 0,
