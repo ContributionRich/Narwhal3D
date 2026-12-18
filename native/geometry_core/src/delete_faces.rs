@@ -97,6 +97,28 @@ mod tests {
             capacity: usize,
             required: *mut usize,
         ) -> i32;
+        fn narwhal_occt_adapter_face_fingerprint(
+            input: *const u8,
+            length: usize,
+            index: u32,
+            out: *mut f64,
+        ) -> i32;
+    }
+
+    /// Every face of `b` as exact numbers (type, orientation, UV bounds, frame, radius).
+    fn fingerprints(b: &[u8]) -> Vec<[u64; 16]> {
+        let mut all = Vec::new();
+        for i in 0.. {
+            let mut out = [0.0f64; 16];
+            let status = unsafe {
+                narwhal_occt_adapter_face_fingerprint(b.as_ptr(), b.len(), i, out.as_mut_ptr())
+            };
+            if status != 0 {
+                break;
+            }
+            all.push(out.map(f64::to_bits));
+        }
+        all
     }
 
     fn make_box() -> Vec<u8> {
@@ -186,5 +208,20 @@ mod tests {
             delete(&source, &[0, 1, 2, 3, 4, 5]),
             Err(ERROR_POLICY_REFUSED)
         );
+    }
+
+    #[test]
+    fn every_kept_face_keeps_its_exact_surface_parameters_bit_for_bit() {
+        for (source, gone) in [(make_box(), 5usize), (cylinder(), 1)] {
+            let before = fingerprints(&source);
+            let after = fingerprints(&delete(&source, &[gone as u32]).unwrap());
+            let mut kept = before.clone();
+            kept.remove(gone);
+            assert_eq!(after.len(), kept.len());
+            for face in &after {
+                assert!(kept.contains(face), "a kept face changed: {face:?}");
+            }
+            assert!(!after.contains(&before[gone]), "the deleted face is gone");
+        }
     }
 }

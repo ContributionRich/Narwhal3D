@@ -1293,6 +1293,28 @@ impl Document {
         Ok(out)
     }
 
+    /// DeleteFace (OURS): object `id` with `faces` (0-based OCCT face order of its master)
+    /// removed, as a replacement for the same object (same id and attributes). Its master
+    /// is the exact open shell geometry_core returns, its document form is rebuilt from that
+    /// master (an open polysurface, never a solid), and its recipe is dropped: the old
+    /// recipe would rebuild the faces that are gone. Commit with
+    /// `Transaction::replace_object` for one Undo. An object without a master is refused.
+    pub fn object_without_faces(&self, id: Id, faces: &[u32]) -> Result<Object> {
+        let source = self
+            .objects
+            .get(&id)
+            .ok_or_else(|| Error::new("no such object"))?;
+        let master = source.master.as_ref().ok_or_else(|| {
+            Error::new("not implemented yet: DeleteFace needs an exact OCCT master")
+        })?;
+        let open = occt::delete_faces(&master.bintools, faces, self.bintools_format())?;
+        let mut out =
+            self.object_from_master(Master::measure(open.into())?, source.attributes.layer, None)?;
+        out.id = source.id;
+        out.attributes = source.attributes.clone();
+        Ok(out)
+    }
+
     fn bintools_format(&self) -> u32 {
         self.contract
             .as_ref()

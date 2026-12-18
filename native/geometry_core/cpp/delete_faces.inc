@@ -52,3 +52,43 @@ extern "C" std::int32_t narwhal_occt_adapter_delete_faces(
   } catch (const Standard_Failure&) { return kKernelFailure;
   } catch (...) { return kUnexpectedFailure; }
 }
+
+// Test support: face `index` (0-based MapShapes order) as exact numbers to compare bit for
+// bit: surface type, orientation, UV bounds, and the plane or cylinder frame (plus radius).
+// out[16]; returns 0, or kPolicyRefused for another surface type or index.
+extern "C" std::int32_t narwhal_occt_adapter_face_fingerprint(const std::uint8_t* input,
+                                                             std::size_t length,
+                                                             std::uint32_t index,
+                                                             double* out) noexcept {
+  if (input == nullptr || length == 0 || out == nullptr) return kInvalidArgument;
+  try {
+    TopTools_IndexedMapOfShape faces;
+    TopExp::MapShapes(deserialize_shape(input, length), TopAbs_FACE, faces);
+    if (index >= static_cast<std::uint32_t>(faces.Extent())) return kPolicyRefused;
+    const TopoDS_Face face = TopoDS::Face(faces(static_cast<int>(index) + 1));
+    const BRepAdaptor_Surface surface(face, false);
+    gp_Ax3 frame;
+    double radius = 0.0;
+    if (surface.GetType() == GeomAbs_Plane) {
+      frame = surface.Plane().Position();
+    } else if (surface.GetType() == GeomAbs_Cylinder) {
+      frame = surface.Cylinder().Position();
+      radius = surface.Cylinder().Radius();
+    } else {
+      return kPolicyRefused;
+    }
+    double u0, u1, v0, v1;
+    BRepTools::UVBounds(face, u0, u1, v0, v1);
+    const gp_Pnt& p = frame.Location();
+    const gp_Dir& z = frame.Direction();
+    const gp_Dir& x = frame.XDirection();
+    const double values[16] = {static_cast<double>(surface.GetType()),
+                               static_cast<double>(face.Orientation()),
+                               u0, u1, v0, v1, p.X(), p.Y(), p.Z(), z.X(), z.Y(), z.Z(),
+                               x.X(), x.Y(), x.Z(), radius};
+    std::copy(values, values + 16, out);
+    return 0;
+  } catch (...) {
+    return kMalformedBrep;
+  }
+}

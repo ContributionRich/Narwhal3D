@@ -84,6 +84,15 @@ mod sys {
             output: *mut u8,
             capacity: usize,
         ) -> i64;
+        pub fn narwhal_geometry_core_delete_faces_v1(
+            input: *const u8,
+            length: usize,
+            faces: *const u32,
+            count: usize,
+            format: u32,
+            output: *mut u8,
+            capacity: usize,
+        ) -> i64;
         pub fn narwhal_geometry_core_volume_properties_v1(
             input: *const u8,
             length: usize,
@@ -158,6 +167,42 @@ pub fn transform(bytes: &[u8], m: &[f64; 16], format: u32) -> Result<Vec<u8>> {
 }
 #[cfg(not(has_geometry_core))]
 pub fn transform(_: &[u8], _: &[f64; 16], _: u32) -> Result<Vec<u8>> {
+    Err(Error::new(NOT_BUILT))
+}
+
+/// The master without `faces` (0-based OCCT face order) as one exact open shell, BinTools
+/// at `format`: the kept faces are the source's own, never refit or tessellated.
+#[cfg(has_geometry_core)]
+pub fn delete_faces(bytes: &[u8], faces: &[u32], format: u32) -> Result<Vec<u8>> {
+    let call = |out: *mut u8, capacity: usize| unsafe {
+        sys::narwhal_geometry_core_delete_faces_v1(
+            bytes.as_ptr(),
+            bytes.len(),
+            faces.as_ptr(),
+            faces.len(),
+            format,
+            out,
+            capacity,
+        )
+    };
+    let n = call(std::ptr::null_mut(), 0);
+    if n == -7 || n == -1 {
+        return Err(Error::new(
+            "refused: deleting those faces leaves no valid exact surface (choose some faces, each once, not all of them)",
+        ));
+    }
+    if n < 0 {
+        return Err(core_error(n));
+    }
+    let mut out = vec![0u8; n as usize];
+    let k = call(out.as_mut_ptr(), out.len());
+    if k != n {
+        return Err(core_error(if k < 0 { k } else { -6 }));
+    }
+    Ok(out)
+}
+#[cfg(not(has_geometry_core))]
+pub fn delete_faces(_: &[u8], _: &[u32], _: u32) -> Result<Vec<u8>> {
     Err(Error::new(NOT_BUILT))
 }
 
