@@ -625,6 +625,64 @@ impl Curve {
         })
     }
 
+    /// Sorted unique span breakpoints across the curve's domain.
+    pub(crate) fn span_breaks(&self) -> Result<Vec<f64>, Declined> {
+        let (d0, d1) = self.domain()?;
+        if !d0.is_finite() || !d1.is_finite() || d1 <= d0 {
+            return Err(Declined);
+        }
+        let eps = (d1 - d0) * 1e-12;
+        let mut breaks = vec![d0];
+        let mut push_interior = |val: f64| {
+            if val.is_finite()
+                && val > d0 + eps
+                && val < d1 - eps
+                && breaks.last().is_none_or(|&prev| val - prev > eps)
+            {
+                breaks.push(val);
+            }
+        };
+        match self {
+            Curve::Line { .. } | Curve::Arc(_) => {}
+            Curve::Nurbs {
+                order, knots, cvs, ..
+            } => {
+                let count = cvs.len() / 4;
+                if *order >= 2 && count >= *order && knots.len() == count + *order - 2 {
+                    for &k in &knots[*order - 1..count - 1] {
+                        push_interior(k);
+                    }
+                }
+            }
+            Curve::Polyline { t, .. } => {
+                for &ti in t {
+                    push_interior(ti);
+                }
+            }
+            Curve::Poly { t, segments } => {
+                for (i, seg) in segments.iter().enumerate() {
+                    let (Some(&a), Some(&b)) = (t.get(i), t.get(i + 1)) else {
+                        return Err(Declined);
+                    };
+                    if i > 0 {
+                        push_interior(a);
+                    }
+                    let (s0, s1) = seg.domain()?;
+                    if s1 > s0 {
+                        for sb in seg.span_breaks()? {
+                            let u = (sb - s0) / (s1 - s0);
+                            if u > 1e-12 && u < 1.0 - 1e-12 {
+                                push_interior(a + u * (b - a));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        breaks.push(d1);
+        Ok(breaks)
+    }
+
     /// Every number the curve carries is finite.
     fn is_finite(&self) -> bool {
         match self {
@@ -1851,6 +1909,30 @@ impl Analytic {
             Analytic::Plane(_) => Err(Declined),
             Analytic::Rev(r) => r.iso_curve(dir, c),
             Analytic::Extrusion(e) => e.iso_curve(dir, c),
+        }
+    }
+
+    /// Sorted unique integration breakpoints along parameter direction `dir` (`0` or `1`).
+    pub(crate) fn span_breaks(&self, dir: usize) -> Result<Vec<f64>, Declined> {
+        match self {
+            Analytic::Plane(p) => {
+                let domain = p.domain.get(dir).copied().ok_or(Declined)?;
+                Ok(vec![domain.0, domain.1])
+            }
+            Analytic::Rev(r) => {
+                if (dir == 0) != r.transposed {
+                    Ok(vec![r.t.0, r.t.1])
+                } else {
+                    r.curve.span_breaks()
+                }
+            }
+            Analytic::Extrusion(e) => {
+                if dir == e.path_dir() {
+                    Ok(vec![e.path_domain.0, e.path_domain.1])
+                } else {
+                    e.profile.span_breaks()
+                }
+            }
         }
     }
 }

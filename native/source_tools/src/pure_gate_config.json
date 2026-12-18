@@ -179,6 +179,7 @@
       "preview_compute_mesh_tree",
       "preview_compute_trim_loop_display",
       "divide_golden",
+      "dim_area_exact",
       "sweep_frames",
       "conics_net"
     ]
@@ -496,12 +497,14 @@
       "native/pure_core/tests/preview_compute_mesh_record.rs",
       "native/pure_core/tests/preview_compute_trim_loop_display.rs",
       "native/pure_core/tests/divide_golden.rs",
+      "native/pure_core/tests/dim_area_exact.rs",
       "native/pure_core/tests/conics_net.rs"
     ]
   },
   "RUST_REQUIRED_MODULE_FILES": {
     "$tuple": [
       "native/pure_core/src/remove_join_cv.rs",
+      "native/pure_core/src/dim_area.rs",
       "native/pure_core/src/preview_compute_truncatedcone.rs",
       "native/pure_core/src/preview_compute_pyramid.rs",
       "native/pure_core/src/preview_compute_curve.rs",
