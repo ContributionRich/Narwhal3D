@@ -131,8 +131,21 @@ with Counter(commands, "apply_transform") as applied:
         st["total"] += 1.0
         ui._gumball_apply(bridge.translation_xform((1.0, 0.0, 0.0)))
     check(applied.calls == 0, "a plain drag defers every frame", applied.calls)
-    with Counter(bridge, "display_tessellation") as meshed:
-        message = ui._gumball_toggle_copy()
+    real_set, snapshots = commands._copy_set, []
+
+    def counted_set(*args):
+        with Counter(ctx.model, "snapshot") as taken:
+            made = real_set(*args)
+        snapshots.append(taken.calls)
+        return made
+
+    commands._copy_set = counted_set
+    try:
+        with Counter(bridge, "display_tessellation") as meshed:
+            message = ui._gumball_toggle_copy()
+    finally:
+        commands._copy_set = real_set
+    check(snapshots == [0], "the copy takes no snapshot: the drag's record has one", snapshots)
     check(message and "left 1 copy" in message, "Alt leaves one copy behind", message)
     check(meshed.calls == 0,
           "the copy is drawn from its source's display mesh, not re-meshed", meshed.calls)
@@ -199,6 +212,44 @@ ctx = app_state.ctx
 ctx.undo_last()
 names_now = {o.Attributes.Name for o in ctx.model.file.Objects}
 check(names_now == before, "Undo removes the copy", names_now ^ before)
+
+print("\n-- a refused copy leaves no copy and keeps the drag (#493) --")
+ctx = reset()
+src = ctx.add_geometry(drilled_fillet(), "Solid")[1]
+c0 = centroid(ctx.geom_by_name(src))
+verts0, shown = world_verts(src), {o.name for o in bpy.data.objects}
+ctx.select_by_names([src])
+ctx.undo.clear()
+st = drag_state(src, (15.0, 10.0, 5.0))
+ui._gumball_drag = st
+ctx.begin_undo("Gumball Move")
+st["total"] += 7.0
+ui._gumball_apply(bridge.translation_xform((7.0, 0.0, 0.0)))
+real_group = commands._group_copies
+
+
+def refuse(*_args):
+    raise RuntimeError("refused")
+
+
+commands._group_copies = refuse                  # the copy is in the document and on screen
+try:
+    message = ui._gumball_toggle_copy()
+finally:
+    commands._group_copies = real_group
+check(message and "copy failed" in message, "the refusal is reported", message)
+check([o.Attributes.Name for o in ctx.model.file.Objects] == [src]
+      and {o.name for o in bpy.data.objects} == shown,
+      "no copy is left in the document or on screen")
+st["total"] += 5.0
+ui._gumball_apply(bridge.translation_xform((5.0, 0.0, 0.0)))
+ui._gumball_end()
+check(math.dist(centroid(ctx.geom_by_name(src)), (c0[0] + 12.0, c0[1], c0[2])) < 1e-9,
+      "the drag goes on from where it was", centroid(ctx.geom_by_name(src)))
+check(same_display(verts0, world_verts(src), (12.0, 0.0, 0.0)), "its display follows")
+ctx.undo_last()
+check(math.dist(centroid(ctx.geom_by_name(src)), c0) < 1e-9 and ctx.undo.undo_names() == [],
+      "one Undo takes the whole drag back", ctx.undo.undo_names())
 
 print("\n-- the carried display mesh: rigid motions only, composed correctly --")
 ctx = reset()

@@ -23580,19 +23580,22 @@ def _gumball_toggle_copy():
     if back is None:
         st["copy"] = False
         return gumball.copy_not_available_message(kind)
-    made = []
+    ctx = app_state.ctx
+    dragged = ctx.undo.recording and ctx.undo.captured    # the record holds the drag so far
     try:
-        ctx = app_state.ctx
-        pairs = []
-        for ob in bridge.selected_display_objects():
-            name = commands._duplicate_with_transform(ctx, ob.name, back, "Copy")
-            if name:
-                made.append(name)
-                pairs.append((ob.name, name))
-        # the same rule as the Copy command: copied groups become NEW groups
-        commands._group_copies(ctx, pairs)
+        made = commands._copy_set(
+            ctx, [ob.name for ob in bridge.selected_display_objects()], lambda _nm: back, "Copy")
     except Exception as e:  # noqa: BLE001
         st["copy"] = False
+        if dragged:
+            # #493: the refused set took the document back to the drag's start; the drag goes on
+            try:
+                commands.apply_transform(
+                    ctx, bridge.translation_xform((-back.M03, -back.M13, -back.M23)))
+            except Exception as again:  # noqa: BLE001
+                st["transform_error"] = f"Gumball: transform failed ({again})"
+        invalidate_snap_cache()
+        _tag_redraw_viewports()
         return f"Gumball: copy failed ({e!r})"
     if not made:
         st["copy"] = False

@@ -12026,14 +12026,56 @@ def _copy_set(ctx: NarwhalContext, names, xform_of, base_name):
     """ONE copy set: each named object duplicated by ``xform_of(name)`` (an r3.Transform),
     then grouped like its original (`_group_copies`; #150: a mirrored group stays a
     group). Returns the copies' display names in creation order."""
-    made, pairs = [], []
-    for nm in names:
-        copy = _duplicate_with_transform(ctx, nm, xform_of(nm), base_name)
-        if copy:
-            made.append(copy)
-            pairs.append((nm, copy))
-    _group_copies(ctx, pairs)
-    return made
+    def make():
+        made, pairs = [], []
+        for nm in names:
+            copy = _duplicate_with_transform(ctx, nm, xform_of(nm), base_name)
+            if copy:
+                made.append(copy)
+                pairs.append((nm, copy))
+        _group_copies(ctx, pairs)
+        return made
+
+    return _all_or_nothing_copies(ctx, make, base_name)
+
+
+def _all_or_nothing_copies(ctx: NarwhalContext, make, base_name):
+    """#493: run ``make()``, which makes one copy set; if it raises, leave no copies.
+
+    The document goes back to the open Undo record's own "before" snapshot, so a set that
+    succeeds takes no snapshot of its own. A record that had already captured goes back to
+    where IT began: a command is refused whole, and a Gumball drag re-applies its move
+    (`ui._gumball_toggle_copy`). With no record open the set is one Undo step, dropped on
+    refusal. With Undo recording off there is no "before" to return to, as for any command.
+    """
+    stack = getattr(ctx, "undo", None)
+    if stack is None or not stack.enabled:
+        return make()
+    owns = not stack.recording
+    if owns:
+        stack.begin(base_name)
+    record, captured = stack._open, stack.captured
+    names = getattr(ctx, "counters", {})
+    counters, created = dict(names), selection_state.snapshot_created(ctx.model)
+    try:
+        result = make()
+    except BaseException:
+        try:
+            before = record.before
+            if before is not None:
+                ctx._restore_document(before)
+                if not captured:
+                    record.before = None       # nothing left to record
+            names.clear()
+            names.update(counters)
+            selection_state.restore_created(ctx.model, created)
+        finally:
+            if owns:
+                stack.abandon()
+        raise
+    if owns:
+        stack.end()
+    return result
 
 
 def _group_copies(ctx: NarwhalContext, pairs):

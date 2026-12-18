@@ -367,8 +367,9 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and issue #335: UI-core gate in source_tools ui-gate (on main's ui_core_probe); no suite added.
 // and ChangeDegree exact save/host suites and selection-core artifact verification.
 // and issue #338 (document-observer build, qualification, staging, and contract tests to Rust).
+// and the plain-Python copy-set rollback suite (spike/test_copy_set_rollback.py, #493).
 const REVIEWED_DISPATCH_SHA: &str =
-    "8faad33e0783befcfa27f70325945635768d08172bb186585161a41943839994";
+    "b917b0f15db54ae8a7d01c5dc4f95826707df563b2232161c52a03b10e47b668";
 // g32-rect: + Rectangle (#415/#320) Blender host suite with EdgeMidpoint/AroundCurve native.
 // g32-prupd: + native Line UI-state suite (#620/#219).
 // g32-perf: + save-after-open reuse, save preview framing, drag redraw scope suites,
@@ -385,7 +386,7 @@ const REVIEWED_DISPATCH_SHA: &str =
 // #484: the custom-unit suite runs after the document core it needs is built.
 // #565: + OffsetSrf BothSides host suite (BLENDER_SUITES).
 // #617: + native Loft command host suite (BLENDER_SUITES).
-const REVIEWED_ADDITIONS: [&str; 152] = [
+const REVIEWED_ADDITIONS: [&str; 153] = [
     r#"    spike/test_changedegree.py
 "#,
     r#"    spike/test_changedegree_host.py
@@ -413,6 +414,8 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
     r#"    spike/test_offsetsrf_both_sides_host.py
 "#,
     r#"    spike/test_loft_command_host.py
+"#,
+    r#"    spike/test_copy_set_rollback.py
 "#,
     r#"    spike/test_surface_intersect.py
 "#,
