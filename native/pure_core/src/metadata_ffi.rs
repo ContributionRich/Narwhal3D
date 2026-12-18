@@ -13,6 +13,15 @@ pub extern "C" fn narwhal_pure_core_rgb_to_aci(r: f64, g: f64, b: f64) -> u32 {
     }
 }
 
+/// Light-background display colour of a concrete ACI index: bit 24 set plus 0xRRGGBB, or
+/// zero for ByBlock (0), ByLayer (256) and out-of-range indices. Negative = layer off.
+#[cfg_attr(feature = "c-abi", no_mangle)]
+pub extern "C" fn narwhal_pure_core_aci_display_rgb(index: i64) -> u32 {
+    aci_colors::aci_display_rgb(index).map_or(0, |[r, g, b]| {
+        1 << 24 | u32::from(r) << 16 | u32::from(g) << 8 | u32::from(b)
+    })
+}
+
 /// Packed LE report: u32 width count, f64 widths, u32 warning count,
 /// then (u32 UTF-8 byte length, bytes) per warning. No writes on short output.
 /// Returns 0 on success, 1 for a size query/short buffer, -1 on invalid input.

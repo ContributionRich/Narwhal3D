@@ -127,6 +127,34 @@ def rgb_to_aci(r, g, b):
     return index, bool(value & 256)
 
 
+@lru_cache(maxsize=4)
+def _aci_binding(path):
+    library = _load(path)[0]
+    try:
+        function = library.narwhal_pure_core_aci_display_rgb
+    except AttributeError:
+        return None
+    function.argtypes = [ctypes.c_int64]
+    function.restype = ctypes.c_uint32
+    return function
+
+
+def aci_display_rgb(index):
+    """Light-background RGB of a concrete ACI index (Rust table), or None for ByBlock,
+    ByLayer and out-of-range. ctypes glue only: Python cannot reach the export otherwise."""
+    function = _aci_binding(os.environ.get("NARWHAL_PURE_CORE") or _PACKAGED_LIBRARY)
+    if function is None:
+        raise RuntimeError("ACI display colours require native export narwhal_pure_core_aci_display_rgb")
+    if type(index) is not int or not -(1 << 63) < index < (1 << 63):
+        return None
+    value = function(index)
+    if value == 0:
+        return None
+    if value >> 24 != 1:
+        raise RuntimeError("narwhal_pure_core_aci_display_rgb returned an invalid result")
+    return (value >> 16) & 255, (value >> 8) & 255, value & 255
+
+
 def widths_from_text(text):
     if type(text) is not str:
         _STATUS["widths"] = "native required: non-exact string"
