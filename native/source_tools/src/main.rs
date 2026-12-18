@@ -2,7 +2,7 @@ use narwhal_source_tools::*;
 use serde_json::{json, Value};
 use std::{
     io::{self, Read},
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 fn main() {
     if let Err(e) = run() {
@@ -201,6 +201,10 @@ fn run() -> Result<(), String> {
                     "--manifest-path",
                 ])
                 .arg(root.join("native/source_tools/Cargo.toml"))
+                .args(lean_test_selection(
+                    &root,
+                    std::env::var("NW_SOURCE_TOOLS_TESTS").ok(),
+                )?)
                 // A separate target: rebuilding the binary in place would replace the
                 // executable other gate groups are running from this same cache.
                 .arg("--target-dir")
@@ -286,4 +290,159 @@ fn run() -> Result<(), String> {
         _ => return Err(format!("unknown command: {command}")),
     }
     Ok(())
+}
+
+/// Release, packaging and platform qualification test binaries: the lean gate profile
+/// (`NW_SOURCE_TOOLS_TESTS=lean`) does not run them; the full profile always does.
+pub const RELEASE_QUALIFICATION_TESTS: &[&str] = &[
+    "linux_release_mutations",
+    "pure_packaging_closure",
+    "release_pdf_closure",
+    "ui_offline_package",
+    "windows_host_core_release",
+    "windows_preclose_release",
+    "windows_release_mutations",
+    "windows_transport",
+];
+
+/// The cargo test selection: nothing (every target) for the full profile; for `lean`, the
+/// library, the binaries and every integration test except the release qualification ones.
+fn lean_test_selection(root: &Path, profile: Option<String>) -> Result<Vec<String>, String> {
+    match profile.as_deref() {
+        None | Some("") | Some("full") => Ok(Vec::new()),
+        Some("lean-build") => {
+            let mut args = lean_test_selection(root, Some("lean".into()))?;
+            args.push("--no-run".into());
+            Ok(args)
+        }
+        Some(piece) if piece.starts_with("lean:") => {
+            let piece = &piece["lean:".len()..];
+            if !LEAN_PIECES.contains(&piece) {
+                return Err(format!("unknown source-tools lean piece {piece:?}"));
+            }
+            let lean = lean_test_selection(root, Some("lean".into()))?;
+            Ok(lean_piece(&lean, piece))
+        }
+        Some("lean") => {
+            let dir = root.join("native/source_tools/tests");
+            let mut names: Vec<String> = std::fs::read_dir(&dir)
+                .map_err(|e| format!("{}: {e}", dir.display()))?
+                .filter_map(|e| e.ok())
+                .filter_map(|e| {
+                    let name = e.file_name().into_string().ok()?;
+                    name.strip_suffix(".rs").map(str::to_owned)
+                })
+                .collect();
+            names.sort();
+            for required in RELEASE_QUALIFICATION_TESTS {
+                if !names.iter().any(|n| n == required) {
+                    return Err(format!("release qualification test {required} is missing"));
+                }
+            }
+            let mut args = vec!["--lib".to_owned(), "--bins".to_owned()];
+            for n in names {
+                if !RELEASE_QUALIFICATION_TESTS.contains(&n.as_str()) {
+                    args.push("--test".into());
+                    args.push(n);
+                }
+            }
+            Ok(args)
+        }
+        Some(other) => Err(format!("unknown NW_SOURCE_TOOLS_TESTS profile {other:?}")),
+    }
+}
+
+/// Lean pieces run as separate gate groups after one shared `lean-build` compile,
+/// so the slow test binaries run side by side instead of one after another.
+/// `rest` takes every selection that no named piece claims.
+pub const LEAN_PIECES: &[&str] = &["pure_gate", "mutations", "python_retirement", "rest"];
+
+fn lean_piece(lean: &[String], piece: &str) -> Vec<String> {
+    let named = &LEAN_PIECES[..LEAN_PIECES.len() - 1];
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < lean.len() {
+        if lean[i] == "--test" {
+            let name = &lean[i + 1];
+            let owner = if named.contains(&name.as_str()) {
+                name.as_str()
+            } else {
+                "rest"
+            };
+            if owner == piece {
+                out.push("--test".to_owned());
+                out.push(name.clone());
+            }
+            i += 2;
+        } else {
+            if piece == "rest" {
+                out.push(lean[i].clone());
+            }
+            i += 1;
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod lean_selection_tests {
+    use super::*;
+
+    #[test]
+    fn lean_excludes_exactly_the_release_qualification_tests() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        assert!(lean_test_selection(&root, None).unwrap().is_empty());
+        assert!(lean_test_selection(&root, Some("full".into()))
+            .unwrap()
+            .is_empty());
+        let lean = lean_test_selection(&root, Some("lean".into())).unwrap();
+        assert_eq!(&lean[..2], &["--lib".to_owned(), "--bins".to_owned()]);
+        // An independent copy of the reviewed exclusions: a dropped or added one is RED.
+        let excluded = [
+            "linux_release_mutations",
+            "pure_packaging_closure",
+            "release_pdf_closure",
+            "ui_offline_package",
+            "windows_host_core_release",
+            "windows_preclose_release",
+            "windows_release_mutations",
+            "windows_transport",
+        ];
+        assert_eq!(RELEASE_QUALIFICATION_TESTS, &excluded[..]);
+        for t in excluded {
+            assert!(!lean.iter().any(|a| a == t), "{t} must not run in lean");
+        }
+        let files = std::fs::read_dir(root.join("native/source_tools/tests"))
+            .unwrap()
+            .count();
+        assert_eq!(
+            lean.len(),
+            2 + 2 * (files - excluded.len()),
+            "every other test runs"
+        );
+        assert!(lean.iter().any(|a| a == "contracts"));
+        assert!(lean.iter().any(|a| a == "python_retirement"));
+        assert!(lean_test_selection(&root, Some("fast".into())).is_err());
+        // The pieces partition the lean selection exactly: nothing dropped, nothing twice.
+        let build = lean_test_selection(&root, Some("lean-build".into())).unwrap();
+        assert_eq!(build.last().map(String::as_str), Some("--no-run"));
+        assert_eq!(&build[..build.len() - 1], &lean[..]);
+        let mut seen: Vec<String> = Vec::new();
+        for piece in ["pure_gate", "mutations", "python_retirement", "rest"] {
+            let sel = lean_test_selection(&root, Some(format!("lean:{piece}"))).unwrap();
+            assert!(!sel.is_empty(), "{piece} selects nothing");
+            if piece != "rest" {
+                assert_eq!(sel, vec!["--test".to_owned(), piece.to_owned()]);
+            }
+            for a in sel.into_iter().filter(|a| a != "--test") {
+                assert!(!seen.contains(&a), "{a} selected twice");
+                seen.push(a);
+            }
+        }
+        let mut want: Vec<String> = lean.iter().filter(|a| *a != "--test").cloned().collect();
+        want.sort();
+        seen.sort();
+        assert_eq!(seen, want, "pieces must cover the lean selection");
+        assert!(lean_test_selection(&root, Some("lean:other".into())).is_err());
+    }
 }

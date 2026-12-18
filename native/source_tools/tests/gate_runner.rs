@@ -590,3 +590,89 @@ run "after independent" bash -c 'echo after-independent >> "$E"'
     );
     assert!(String::from_utf8_lossy(&out.stderr).contains("after-broken"));
 }
+
+/// The production profile block and `lean_skips` selector, verbatim, asked about
+/// labels in groups: `full` never skips; `lean` skips whole groups, keeps only the
+/// GUI smoke labels in smoke groups, skips the listed release labels, and skips the
+/// Blender build only when blender_patches is unchanged since the base.
+#[test]
+fn lean_skips_selects_exactly_the_reviewed_suites() {
+    let source = fs::read_to_string(root().join("run_tests.sh")).unwrap();
+    let a = source.find("# Gate profiles").expect("profile block");
+    let b = source[a..].find("\n}\nrun() {").expect("lean_skips end") + a + 3;
+    let block = &source[a..b];
+    let cases: &[(&str, &str, &str, bool)] = &[
+        ("full", "mirror-build", "anything", false),
+        ("full", "gui", "spike/test_cad_mode.py", false),
+        (
+            "full",
+            "packaging",
+            "packaging: assemble Windows release",
+            false,
+        ),
+        ("lean", "mirror-build", "anything", true),
+        ("lean", "adapter-snapshot", "anything", true),
+        ("lean", "gui", "spike/ui_smoke.py", false),
+        ("lean", "gui", "spike/test_cad_mode.py", true),
+        ("lean", "blender-extra", "spike/test_boolean.py", false),
+        ("lean", "blender-extra", "spike/other.py", true),
+        (
+            "lean",
+            "packaging",
+            "packaging: assemble Windows release",
+            true,
+        ),
+        (
+            "lean",
+            "source-tools",
+            "source-tools Rust release-qualification contracts",
+            true,
+        ),
+        (
+            "lean",
+            "source-tools",
+            "source-tools Rust contracts: rest",
+            false,
+        ),
+        ("lean", "host-native", "packaging: Blender build", true),
+        ("lean", "observer", "spike/ui_smoke.py", false),
+    ];
+    let mut script = format!(
+        "set -euo pipefail\nROOT={:?}\nNW_GATE_BASE=HEAD\n{block}\n",
+        root()
+    );
+    for (profile, group, label, _) in cases {
+        script += &format!(
+            "NW_GATE_PROFILE={profile} GATE_CURRENT={group}; if lean_skips {label:?}; then echo skip; else echo run; fi\n"
+        );
+    }
+    let out = Command::new("bash")
+        .arg("-c")
+        .arg(&script)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let got: Vec<String> = String::from_utf8(out.stdout)
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    let want: Vec<&str> = cases
+        .iter()
+        .map(|c| if c.3 { "skip" } else { "run" })
+        .collect();
+    for ((c, g), w) in cases.iter().zip(&got).zip(&want) {
+        assert_eq!(g, w, "{c:?}");
+    }
+    assert_eq!(got.len(), cases.len());
+    let bad = Command::new("bash")
+        .arg("-c")
+        .arg(format!("NW_GATE_PROFILE=fast\n{block}"))
+        .output()
+        .unwrap();
+    assert_eq!(bad.status.code(), Some(2), "unknown profile is refused");
+}
