@@ -857,12 +857,12 @@ extern "C" std::int32_t narwhal_occt_adapter_binary_format() noexcept {
 
 // Bound this kernel's default OCCT thread pool (occt_backend.document_validation_threads):
 // exact validation runs in THIS kernel, so this is the pool its parallel work uses.
-// Returns the pool's resulting thread count.
+// Returns the pool's resulting thread count; `threads` 0 only reads it.
 extern "C" std::int32_t narwhal_occt_adapter_validation_threads(const std::int32_t threads) noexcept {
-  if (threads < 1) return kInvalidArgument;
+  if (threads < 0) return kInvalidArgument;
   try {
     const Handle(OSD_ThreadPool)& pool = OSD_ThreadPool::DefaultPool();
-    pool->Init(threads);
+    if (threads > 0) pool->Init(threads);
     return static_cast<std::int32_t>(pool->NbThreads());
   } catch (...) {
     return kUnexpectedFailure;

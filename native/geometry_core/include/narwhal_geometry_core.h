@@ -178,7 +178,8 @@ int64_t narwhal_geometry_core_part_info_v1(const uint8_t*, size_t, uint32_t, uin
 int64_t narwhal_geometry_core_schema1_volume_v1(const uint8_t*, size_t, double*);
 /* This kernel's current BinTools format version. */
 int64_t narwhal_geometry_core_binary_format_v1(void);
-/* Bound this kernel's default OCCT thread pool -> resulting thread count, negative error. */
+/* Bound this kernel's default OCCT thread pool (0 only reads it) -> its thread count, negative
+ * error. */
 int64_t narwhal_geometry_core_validation_threads_v1(uint32_t);
 /* Exact interior G1 breaks (one degree) of the 3D curve of the ONE edge in the BinTools input
  * -> count (written when it fits out_cap; none unless a B-spline). -7 undefined tangent. */

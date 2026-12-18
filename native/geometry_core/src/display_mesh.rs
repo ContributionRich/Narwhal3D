@@ -1056,16 +1056,13 @@ pub extern "C" fn narwhal_geometry_core_binary_format_v1() -> i64 {
     i64::from(unsafe { narwhal_occt_adapter_binary_format() })
 }
 
-/// Bounds this kernel's default OCCT thread pool to `threads` (>= 1); returns the pool's
-/// resulting thread count, or a negative error.
+/// Bounds this kernel's default OCCT thread pool to `threads` (>= 1; 0 only reads it);
+/// returns the pool's resulting thread count, or a negative error.
 #[no_mangle]
 pub extern "C" fn narwhal_geometry_core_validation_threads_v1(threads: u32) -> i64 {
     let Ok(threads) = i32::try_from(threads) else {
         return ERROR_INVALID_ARGUMENT;
     };
-    if threads < 1 {
-        return ERROR_INVALID_ARGUMENT;
-    }
     match unsafe { narwhal_occt_adapter_validation_threads(threads) } {
         count if count > 0 => i64::from(count),
         status => adapter_error(status),
@@ -1814,8 +1811,13 @@ mod tests {
         };
         assert_eq!(bound(2), 2);
         assert_eq!(bound(3), 3);
+        assert_eq!(bound(0), 3, "0 reads the pool without changing it");
         assert_eq!(bound(2), 2);
-        assert!(narwhal_geometry_core_validation_threads_v1(0) < 0);
+        assert_eq!(bound(0), 2);
+        assert_eq!(
+            narwhal_geometry_core_validation_threads_v1(u32::MAX),
+            ERROR_INVALID_ARGUMENT
+        );
     }
 
     #[test]
