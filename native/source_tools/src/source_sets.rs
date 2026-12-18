@@ -82,6 +82,8 @@ const COMMAND_CORE_SOURCES: &[&str] = &[
     "native/command_core/src/selection.rs",
     "native/command_core/tests/selection.rs",
     "native/command_core/src/other_commands/mod.rs",
+    "native/command_core/src/other_commands/area_moments.rs",
+    "native/command_core/tests/other_commands_area_moments.rs",
     "native/command_core/src/other_commands/edgesrf.rs",
     "native/command_core/tests/other_commands_edgesrf.rs",
     "native/command_core/src/other_commands/srfpt.rs",
@@ -545,6 +547,8 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
 
             "native/pure_core/src/plane_fit.rs",
             "native/pure_core/src/surface_mass.rs",
+            "native/pure_core/src/area_moments.rs",
+            "native/pure_core/tests/area_moments.rs",
             "native/pure_core/src/pointdisplay.rs",
             "native/pure_core/src/polyline_helpers.rs",
             "native/pure_core/src/preview_compute_polycurve_stitch.rs",

@@ -118,7 +118,7 @@ fn norm(v: P3) -> f64 {
     dot(v, v).sqrt()
 }
 
-fn validate_surface(srf: &SurfaceRecord) -> bool {
+pub(crate) fn validate_surface(srf: &SurfaceRecord) -> bool {
     if (0..2).any(|d| !(2..=MAX_ORDER).contains(&srf.order[d]) || srf.count[d] < srf.order[d]) {
         return false;
     }
@@ -169,7 +169,7 @@ fn knot_breaks(knots: &[f64], order: usize, count: usize) -> Vec<f64> {
 /// Uses the exact rational quotient rule:
 /// `S = A / W`, `S_u = (A_u - W_u * S) / W`, `S_v = (A_v - W_v * S) / W`.
 #[allow(clippy::needless_range_loop)]
-fn eval_surface_derivs(srf: &SurfaceRecord, u: f64, v: f64) -> Option<[P3; 3]> {
+pub(crate) fn eval_surface_derivs(srf: &SurfaceRecord, u: f64, v: f64) -> Option<[P3; 3]> {
     let [o0, o1] = srf.order;
     let si = span_index(o0, srf.count[0], &srf.knots[0], u, 1, 0);
     let ti = span_index(o1, srf.count[1], &srf.knots[1], v, 1, 0);
