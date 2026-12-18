@@ -8527,6 +8527,11 @@ fn transform_preview_is_the_matrix_the_pick_would_apply() {
         [3.0, 4.0, 6.0],
         "still from the FROM point after a placed copy"
     );
+    // The placed copy is a collected TO point for the host's rubber band.
+    assert_eq!(
+        preview_points(s).unwrap(),
+        [[1.0, 1.0, 0.0], [2.0, 2.0, 0.0]]
+    );
     let e = feed(s, &input(3, 3, INPUT_ENTER)).unwrap();
     assert_eq!(e.transition, 2);
     assert_eq!(
@@ -8565,4 +8570,14 @@ fn transform_preview_is_the_matrix_the_pick_would_apply() {
     feed(s, &input(2, 3, INPUT_CANCEL)).unwrap();
     assert_eq!(transform_preview(s, [0.0; 3]), Err(CLOSED));
     nc_session_destroy(s);
+}
+
+fn preview_points(s: SessionHandle) -> Result<Vec<[f64; 3]>, i32> {
+    let mut buffer = [[0.0; 3]; 16];
+    let mut record = points_record(0, 0, &mut buffer);
+    let status = unsafe { nc_session_preview_points(s, &mut record) };
+    if status != OK {
+        return Err(status);
+    }
+    Ok(buffer[..record.count as usize].to_vec())
 }

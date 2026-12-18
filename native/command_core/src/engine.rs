@@ -2805,7 +2805,7 @@ impl Session {
                         if dot(u, u) <= 1e-24 || dot(w, w) <= 1e-24 {
                             return Err("a reference point lies on the rotation axis".into());
                         }
-                        dot(cross(u, w), axis).atan2(dot(u, w))
+                        dot(cross(u, w), axis).datan2(dot(u, w))
                     }
                     _ => unreachable!("Rotate3D's angle is a number or two points"),
                 };
@@ -5829,7 +5829,7 @@ impl Session {
         if self.state == State::Finished {
             return Err(Error::Closed);
         }
-        Ok(self
+        let mut points: Vec<[f64; 3]> = self
             .protocol
             .args
             .iter()
@@ -5837,7 +5837,16 @@ impl Session {
                 Arg::Point(p) => Some(*p),
                 _ => None,
             })
-            .collect())
+            .collect();
+        // Copy's placed copies are collected TO points too (kept as vectors from FROM).
+        if let (Some(CommandId::Copy), Some(&from)) = (self.command, points.first()) {
+            points.extend(
+                self.copies
+                    .iter()
+                    .map(|v| [from[0] + v[0], from[1] + v[1], from[2] + v[2]]),
+            );
+        }
+        Ok(points)
     }
 
     /// Accept the host's outcome for the pending effect.

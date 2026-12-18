@@ -786,6 +786,14 @@ try:
         band = _preview.segments("scale", st.active_command.args, (4.0, 4.0, 0.0), cplane.WORLD_TOP)
         st.cancel()
         check(band == [[(1.0, 2.0, 0.0), (4.0, 4.0, 0.0)]], "Scale: the native base->cursor band", band)
+        # Copy's band keeps every placed copy (as its vector off FROM, `preview.preview_copy`).
+        st.start_command("Copy")
+        st.feed_line("1,1,0")
+        st.feed_line("4,3,0")
+        placed = list(st.active_command.args)
+        st.cancel()
+        check(placed == [["Line2"], (1.0, 1.0, 0.0), (3.0, 2.0, 0.0)], "Copy: the placed copy stays in the band",
+              placed)
         # Revert switch: NARWHAL_PYTHON_TRANSFORMS=1 puts the family back on Python.
         os.environ[commands.PYTHON_TRANSFORMS_ENV] = "1"
         try:

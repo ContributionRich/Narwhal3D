@@ -10250,10 +10250,10 @@ class _NativeTransformFamily:
 
     def _native_step(self, ctx, reply):
         result = super()._native_step(ctx, reply)
-        self._project_native_args()
+        self._project_native_args(self._selection_names(ctx))
         return result
 
-    def _project_native_args(self):
+    def _project_native_args(self, names=()):
         """The rubber bands (`preview.segments`) read `args`: project command_core's
         collected points into it -- display only; the native session stays the authority."""
         session = self._native
@@ -10263,7 +10263,14 @@ class _NativeTransformFamily:
             points = session.preview_points()
         except native_command.CommandError:
             return
-        self.args = [[]] + [tuple(p) for p in points]
+        points = [tuple(p) for p in points]
+        if self.name == "Copy" and points:
+            # `preview.preview_copy` draws each placed copy from its vector off FROM.
+            start = points[0]
+            self.args = [list(names), start] + [
+                (p[0] - start[0], p[1] - start[1], p[2] - start[2]) for p in points[1:]]
+            return
+        self.args = [list(names)] + points
 
     def feed(self, text, ctx):
         # BH-0003 (as `Command._feed_set`): a typed name selects exactly that object and an
