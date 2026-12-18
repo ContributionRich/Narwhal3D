@@ -387,6 +387,7 @@ const REVIEWED_DISPATCH_SHA: &str =
 // #565: + OffsetSrf BothSides host suite (BLENDER_SUITES).
 // #617: + native Loft command host suite (BLENDER_SUITES).
 // Divide exact stations: - the sampled-polyline divide adapter suite (adapter deleted).
+// Native Extend: - the Python extend.py / native_extend.py suites (modules deleted).
 const REVIEWED_ADDITIONS: [&str; 153] = [
     r#"    spike/test_changedegree.py
 "#,
@@ -720,8 +721,6 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
 "#,
     r#"    spike/test_native_selection_state.py
 "#,
-    r#"    spike/test_extend_join_modes.py
-"#,
     r#"    spike/test_rebuild_surface.py
 "#,
     r#"    run "Rust UI-core statusbar" env NARWHAL_UI_CORE_LIBRARY="$UI_CORE_LIBRARY" \
@@ -798,8 +797,6 @@ fi
     r#"    spike/test_ellipse_native.py
 "#,
     r#"    run "Plan parallel CPlane view live" "$PYTHON" spike/test_plan_gui.py --launch
-"#,
-    r#"    spike/test_extend_curve.py
 "#,
     r#"    spike/test_divide_split_equal_chord.py
 "#,

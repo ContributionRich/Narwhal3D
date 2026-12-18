@@ -25,6 +25,7 @@ COMMAND_REVOLVE = 29
 COMMAND_ARRAY = 30
 COMMAND_ARRAY_POLAR = 31
 COMMAND_DIVIDE = 32
+COMMAND_EXTEND = 33
 COMMAND_BOOLEAN_UNION, COMMAND_BOOLEAN_DIFFERENCE, COMMAND_BOOLEAN_INTERSECTION = 20, 21, 22
 COMMAND_FILLET_EDGE, COMMAND_CHAMFER_EDGE = 24, 25
 COMMAND_EXTRUDE_CRV = 18
@@ -33,7 +34,11 @@ INPUT_ENTER, INPUT_CANCEL, INPUT_TEXT, INPUT_POINT, INPUT_TEXT_CURSOR = 1, 2, 3,
 INPUT_CURVE_POINT = 7  # point on a curve + a vector: Rectangle's tangent, ExtrudeCrv's plane normal
 INPUT_UNKNOWN_NAMES = 8  # Loft: unknown typed document names
 INPUT_NURBS_CURVE = 9  # nc_session_feed_curve: one named curve's exact NURBS data
-CURVE_CLOSED, CURVE_NOT_A_CURVE, CURVE_NO_NURBS = 1, 2, 4
+CURVE_CLOSED, CURVE_NOT_A_CURVE, CURVE_NO_NURBS, CURVE_MISSING = 1, 2, 4, 8
+CURVE_KIND_POLYLINE, CURVE_KIND_ARC, CURVE_SEGMENT_START, CURVE_SEGMENT_END = 16, 32, 64, 128
+OUT_CURVE_NURBS, OUT_CURVE_LINE, OUT_CURVE_ARC, OUT_CURVE_POLYLINE = 0, 1, 2, 3
+OUT_JOIN_NEW, OUT_JOIN_MERGE, OUT_JOIN_JOINED = 0, 1, 2
+OUT_CURVE_SOURCE = 1
 PROMPT, EFFECT, DONE, CANCELLED, FAILED = 1, 2, 3, 4, 5
 EFFECT_CREATE_POINT, EFFECT_DELETE_OBJECTS = 1, 2
 EFFECT_HIDE_OBJECTS, EFFECT_LOCK_OBJECTS, EFFECT_SHOW_HIDDEN, EFFECT_UNLOCK_LOCKED = 3, 4, 5, 6
@@ -84,6 +89,8 @@ ARRAY_HAS_CORNER, ARRAY_HAS_X, ARRAY_HAS_Y, ARRAY_HAS_Z = 1, 2, 4, 8
 EFFECT_CREATE_ARRAY_POLAR = 33
 ARRAY_POLAR_HAS_CENTER, ARRAY_POLAR_HAS_COUNT, ARRAY_POLAR_HAS_FILL = 1, 2, 4
 EFFECT_CREATE_DIVIDE = 34
+EFFECT_CREATE_EXTEND = 35
+EXTEND_ROLE_ANSWER, EXTEND_ROLE_CURVES = 0, 2
 DIVIDE_ROLE_SELECT, DIVIDE_ROLE_VALUE, DIVIDE_ROLE_CURVES, DIVIDE_ROLE_SUBCRV = 0, 1, 2, 3
 (DIVIDE_LENGTH, DIVIDE_CHORD, DIVIDE_SPLIT, DIVIDE_DELETE_REMAINDER, DIVIDE_MARK_ENDS,
  DIVIDE_GROUP_OUTPUT, DIVIDE_SUBCRV) = 1, 2, 4, 8, 16, 32, 64
@@ -119,6 +126,21 @@ class _Names(ctypes.Structure):
                 ("request", ctypes.c_uint64), ("effect", ctypes.c_uint64),
                 ("count", ctypes.c_uint32), ("reserved", ctypes.c_uint32),
                 ("names", _Bytes), ("names_capacity", ctypes.c_size_t), ("names_len", ctypes.c_size_t)]
+
+
+class _EffectCurve(ctypes.Structure):
+    _fields_ = [("version", ctypes.c_uint32), ("size", ctypes.c_uint32),
+                ("request", ctypes.c_uint64), ("effect", ctypes.c_uint64)] + [
+        (n, ctypes.c_uint32) for n in (
+            "index", "count", "kind", "join", "group", "flags", "degree", "rational")] + [
+        ("knots", ctypes.POINTER(ctypes.c_double)), ("knot_capacity", ctypes.c_size_t),
+        ("knot_count", ctypes.c_size_t),
+        ("cvs", ctypes.POINTER(ctypes.c_double)), ("cv_capacity", ctypes.c_size_t),
+        ("cv_count", ctypes.c_size_t)]
+
+
+EffectCurve = collections.namedtuple(
+    "EffectCurve", "kind join group flags degree rational knots cvs")
 
 
 class _Points(ctypes.Structure):
@@ -363,6 +385,10 @@ def _lib():
                 getattr(lib, name).restype = ctypes.c_int32
             lib.nc_session_set_cylinder_sticky.argtypes = [_Session, ctypes.c_double, ctypes.c_double]
             lib.nc_session_set_cylinder_sticky.restype = ctypes.c_int32
+            lib.nc_session_set_document_tolerance.argtypes = [_Session, ctypes.c_double]
+            lib.nc_session_set_document_tolerance.restype = ctypes.c_int32
+            lib.nc_session_effect_curve.argtypes = [_Session, ctypes.POINTER(_EffectCurve)]
+            lib.nc_session_effect_curve.restype = ctypes.c_int32
             lib.nc_session_preview_points.argtypes = [_Session, ctypes.POINTER(_Points)]
             lib.nc_session_preview_points.restype = ctypes.c_int32
             lib.nc_session_rectangle_state.argtypes = [_Session, ctypes.POINTER(_RectangleState)]
@@ -523,6 +549,45 @@ class Session:
         """The points an effect carries: COPY_OBJECTS's copy vectors, for instance (#224)."""
         return self._read_points(_lib().nc_session_effect_points, effect.request, effect.effect,
                                  "nc_session_effect_points")
+
+    def set_document_tolerance(self, tolerance):
+        """The document's absolute tolerance, for a session that measures with it (Extend)."""
+        status = _lib().nc_session_set_document_tolerance(self._handle, float(tolerance))
+        if status:
+            raise CommandError(f"nc_session_set_document_tolerance failed ({status})")
+
+    def effect_curves(self, effect):
+        """The exact curves of a pending effect, in order: `EffectCurve` with the class hint,
+        the join, the group, and the homogeneous data (none for OUT_CURVE_SOURCE)."""
+        fn = _lib().nc_session_effect_curve
+
+        def read(index, knots=0, cvs=0):
+            kb = (ctypes.c_double * max(knots, 1))()
+            cb = (ctypes.c_double * max(4 * cvs, 1))()
+            record = _EffectCurve(version=ABI, size=ctypes.sizeof(_EffectCurve),
+                                  request=effect.request, effect=effect.effect, index=index,
+                                  knots=ctypes.cast(kb, ctypes.POINTER(ctypes.c_double)),
+                                  knot_capacity=knots,
+                                  cvs=ctypes.cast(cb, ctypes.POINTER(ctypes.c_double)),
+                                  cv_capacity=cvs)
+            status = fn(self._handle, ctypes.byref(record))
+            return status, record, kb, cb
+
+        status, record, _kb, _cb = read(0xFFFFFFFF)
+        if status:
+            raise CommandError(f"nc_session_effect_curve failed ({status})")
+        out = []
+        for index in range(record.count):
+            status, r, _kb, _cb = read(index)
+            if status == CAPACITY:
+                status, r, kb, cb = read(index, r.knot_count, r.cv_count)
+            else:
+                kb, cb = _kb, _cb
+            if status:
+                raise CommandError(f"nc_session_effect_curve failed ({status})")
+            out.append(EffectCurve(r.kind, r.join, r.group, r.flags, r.degree, bool(r.rational),
+                                   tuple(kb[:r.knot_count]), tuple(cb[:4 * r.cv_count])))
+        return out
 
     def preview_points(self):
         """The world points collected so far in this session (read-only, for host preview, #322)."""

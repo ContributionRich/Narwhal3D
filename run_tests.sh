@@ -802,7 +802,6 @@ PURE_SUITES=(
     spike/test_research13_commands.py
     spike/test_what.py
     spike/test_curve_tools.py
-    spike/test_extend_join_modes.py
     spike/test_changedegree_lower.py
     spike/test_split_isocurve_shrink.py
     spike/test_planar_face_step_export.py
@@ -823,7 +822,6 @@ PURE_SUITES=(
     spike/test_curve_inputs.py
     spike/test_subcrv_input.py
     spike/test_project_cmd.py
-    spike/test_extend_curve.py
     spike/test_project_to_cplane_delete.py
     spike/test_cplane_options.py
     spike/test_offset_fit_native.py

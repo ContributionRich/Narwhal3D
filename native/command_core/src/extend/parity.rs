@@ -8,17 +8,17 @@ use crate::curve_input::{CURVE_CLOSED, CURVE_KIND_ARC, CURVE_KIND_POLYLINE};
 use crate::curve_output::FLAG_SOURCE;
 
 pub struct C {
-    degree: u32,
-    rational: bool,
-    knots: &'static [f64],
-    cvs: &'static [f64],
+    pub degree: u32,
+    pub rational: bool,
+    pub knots: &'static [f64],
+    pub cvs: &'static [f64],
 }
 
 pub struct F {
-    whole: C,
-    kind: u32,
-    closed: bool,
-    segments: &'static [(C, u32)],
+    pub whole: C,
+    pub kind: u32,
+    pub closed: bool,
+    pub segments: &'static [(C, u32)],
 }
 
 pub enum Len {
@@ -26,23 +26,23 @@ pub enum Len {
 }
 
 pub struct Case {
-    curve: &'static str,
-    end: &'static str,
-    style: &'static str,
-    join: &'static str,
-    length: Len,
-    result: Result<(&'static str, &'static [(&'static str, C)]), &'static str>,
+    pub curve: &'static str,
+    pub end: &'static str,
+    pub style: &'static str,
+    pub join: &'static str,
+    pub length: Len,
+    pub result: Result<(&'static str, &'static [(&'static str, C)]), &'static str>,
 }
 
 pub struct B {
-    curve: &'static str,
-    end: &'static str,
-    style: &'static str,
-    bounds: &'static [&'static str],
-    length: Result<f64, &'static str>,
+    pub curve: &'static str,
+    pub end: &'static str,
+    pub style: &'static str,
+    pub bounds: &'static [&'static str],
+    pub length: Result<f64, &'static str>,
 }
 
-include!("oracle_data.rs");
+use super::oracle_data::{BOUNDARY_CASES, CASES, FED};
 
 const TOL: f64 = 0.001;
 

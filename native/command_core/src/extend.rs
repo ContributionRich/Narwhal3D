@@ -1203,5 +1203,8 @@ fn length_to_boundary(
 }
 
 #[cfg(test)]
-#[allow(clippy::approx_constant, clippy::type_complexity)] // generated MEASURED data
+#[allow(clippy::approx_constant)] // generated MEASURED data
+mod oracle_data;
+#[cfg(test)]
+#[allow(clippy::type_complexity)]
 mod parity;

@@ -43,7 +43,6 @@ from . import coords
 from . import native_array_linear
 from . import native_command
 from . import native_document_adapter
-from . import native_extend
 from . import native_extrude_plan
 from . import native_metadata
 from . import native_primitive_modes
@@ -67,7 +66,6 @@ from . import project
 # ValueError with a message written to be surfaced verbatim for the cases it
 # refuses (Smooth, Natural resolving to Smooth, Arc on a non-arc, closed,
 # non-positive length).
-from . import extend
 # The pure Named CPlane model stores `cplane.CPlane` values and has no bpy or
 # rhino3dm dependency.
 from . import named_cplanes
@@ -14386,252 +14384,27 @@ class ProjectToCPlaneCmd(Command):
 
 
 class ExtendCmd(Command):
-    """`Extend` -- the command behavior. Extend a curve's end by a typed length.
+    """`Extend` -- lengthen curves to boundary objects, by a typed length, or dynamically.
 
-    (the command behavior):
-
-        Steps:
-          * "Select a curve or an surface edge near the end."
-          * "Pick the end of the extension or type a length."
-        Options:
-          * ``Type`` -- Natural | Line | Arc | Smooth
-            (Natural: "Lines, polylines, and polycurves with a line at the end
-             to extend are extended by line. Arcs and polycurves with arc at the
-             end to extend are extended by same radius arc. Other curves are
-             extended smooth." Line: "Makes a line extension tangent to the
-             original curve." Arc: "Makes an arc extension tangent to the
-             original curve." Smooth: "Makes a smooth curve extension curvature
-             continuous with the original curve.")
-
-    **Scope: Type = Natural | Line | Arc.** The kernel half is exact (`narwhal3d/extend.py`): a line
-    extending a line MERGES to one longer line, and a same-radius arc extending
-    an arc MERGES to one wider arc on the same circle -- exactly as Where the extension is a different kind of geometry (a tangent line off a
-    free-form curve) it is JOINED as a PolyCurve segment, which is the
-    documented fallback, not a shortcut.
-
-    **`Type=Smooth` and `Natural` on a free-form curve REPORT rather than
-    approximate.** The kernel (`extend.extend_curve`) raises ValueError with a
-    message written to be surfaced verbatim -- Smooth is curvature-continuous
-    (a fit, not a formula), and `Natural` on a free-form resolves to Smooth by
-    the rule ("Other curves are extended smooth"). Silently falling
-    back to a tangent line where the reference CAD application makes a smooth curve would be a lie, so
-    the refusal is surfaced, not hidden (the explicit-refusal policy). The same path surfaces
-    the kernel's other refusals: `Arc` on a non-arc end, a closed curve, and a
-    non-positive length.
-
-    **The end nearest the pick is extended**, to a boundary object, by a typed length, or
-    to a picked end (dynamic, #457). `Type=Arc`'s `Center` / `ToPoint`
-    sub-options are outstanding. `Join` supports ``Merge`` (default), ``Yes``
-    (PolyCurve of untouched original plus extension), and ``No`` (original kept
-    untouched, extension added as a new curve).
-
-    **Object management (flagged):** the reference CAD application's `Join` default is MERGE --
-    "the extension is merged into the curve itself rather than added as a
-    segment," so the net result is ONE longer curve. We reproduce that net
-    effect: the input curve is removed and the extension added as a new object
-    (the same pattern as `Project`'s `DeleteInput`), inside one undo record.
-    The in-place merge (keeping the input's name/ID) is OUTSTANDING -- see the
-    entry. An unimplemented thing must never look implemented (the explicit-refusal policy), so the
-    message says the input was replaced rather than implying it was edited in
-    place.
-    """
+    command_core owns the phases (boundaries or a length, then the curves, each extended at
+    the end nearest its pick; Enter with no boundary for dynamic extend), the Type/Join
+    options, Undo of the last curve, every refusal and message, and the geometry: the host
+    feeds each named object's exact NURBS form (a polycurve's end segments first) and Rust
+    builds the extension -- a merged line or polyline, a same-radius arc on the same circle,
+    or a tangent line joined beside a free-form end -- and solves the boundary crossing on the
+    exact tangent line or circle (`native/command_core/src/extend.rs`). `Type=Smooth`, and
+    `Natural` on a free-form end, are refused by name rather than approximated. Python keeps
+    the host glue: reading curves out of the document and rebuilding, joining and replacing
+    the exact output curves in one Undo record. The live dynamic preview is not ported yet."""
 
     name = "Extend"
     description = ("Extend curves to boundary objects, or by a typed length "
                    "(Type Natural, Line or Arc).")
-    # MEASURED (research_preview_14 R5 Extend): the first prompt asks for BOUNDARIES or a
-    # length -- "Select boundary objects or enter extension length. Press Enter for dynamic
-    # extend ( Type=Natural  Join=Merge )"; picks accumulate, Enter ends the set; a typed 2
-    # sets ExtensionLength=2 and advances. Then "Select curve to extend", which repeats with
-    # ". Press Enter when done" (each picked curve is extended at the end NEAREST the pick)
-    # until Enter. Enter with no boundary enters dynamic extend: select a curve near an end,
-    # then pick the end of the extension or type a length (Issue #457).
-    BOUNDARY_PROMPT = ("Select boundary objects or enter extension length. "
-                       "Press Enter for dynamic extend:")
-    CURVE_PROMPT = "Select curve to extend:"
-    DYNAMIC_END_PROMPT = "Pick the end of the extension or type a length:"
-    steps = [(BOUNDARY_PROMPT, OBJECTS), (CURVE_PROMPT, OBJECTS)]
-
-    def __init__(self):
-        super().__init__()
-        self._boundaries = []
-        self._length = None
-        self._phase = native_extend.BOUNDARIES
-        self._dynamic_target = None  # (name, end) during dynamic end/length pick
-        self._targets = []          # [(name, pick point or None)]
-
-    @property
-    def prompt(self):
-        base = super().prompt
-        if self.pending_option is not None or self.step_index > 1:
-            return base
-        label = self.steps[self.step_index][0][:-1]
-        extra = ""
-        if self.step_index == 1:
-            if self._length is not None:
-                extra = f"  ExtensionLength={_num(self._length)}"
-            if self._targets:
-                base = base.replace(label, label + ". Press Enter when done", 1)
-                extra += "  Undo"
-        if extra and base.endswith(" ):"):
-            base = base[:-3] + extra + " ):"
-        return base
-
-    def on_mode(self, name, ctx):
-        if name == "Undo" and self.step_index == 1 and self._targets:
-            self._targets.pop()
-            return None, False
-        return super().on_mode(name, ctx)
-
-    def _feed(self, text, ctx):
-        raw = (text or "").strip()
-        if self.pending_option is not None or (
-                raw and self.options and opts.match(raw, self.options, self.opt).status
-                != opts.NONE):
-            return super()._feed(text, ctx)
-        if raw.lower() == "undo" and self.step_index == 1:
-            return self.on_mode("Undo", ctx)
-        # Rust decides what the answer means and refuses it; this only reads facts and applies.
-        n = native_extend
-        name, end = self._dynamic_target or (raw, "End")
-        geom = ctx.geom_by_name(name) if name else None
-        number = point = None
-        detail = ""
-        if raw:
-            try:
-                number = parse_number(raw)
-            except ValueError:
-                if self._phase == n.DYNAMIC_END and isinstance(geom, r3.Curve):
-                    p = geom.PointAtEnd if end == "End" else geom.PointAtStart
-                    try:
-                        point = parse_point(raw, self._active_cplane(ctx), (p.X, p.Y, p.Z))
-                    except ValueError as e:
-                        detail = str(e)
-        reply, message = extend.command_step(
-            self._phase, self.opt.get("Type", "Natural"), empty=not raw, number=number,
-            point=point, geom=geom, end=end, boundaries=len(self._boundaries),
-            curves=len(self._targets))
-        if message:
-            message = message.format(name=repr(name), answer=repr(raw), detail=detail)
-        picks = getattr(self, "pick_points", None) or {}
-        if reply.action == n.ADD_BOUNDARY:
-            self._boundaries.append(raw)
-        elif reply.action == n.SET_LENGTH:
-            self._length = reply.length
-        elif reply.action == n.ADD_CURVE:
-            self._targets.append((raw, picks.pop(1, None)))
-        elif reply.action == n.SET_TARGET:
-            self._dynamic_target = (raw, self._nearest_end(geom, picks.pop(1, None)))
-            self.steps = [*self.steps, (self.DYNAMIC_END_PROMPT, DISTANCE)]
-        elif reply.action == n.RUN:
-            self.args = [list(self._boundaries), list(self._targets)]
-            self.step_index = len(self.steps)
-            return self.execute(ctx)
-        elif reply.action == n.EXTEND:
-            self.args = [name, end, reply.length]
-            self.step_index = len(self.steps)
-            return self._extend_one(ctx, name, geom, end, reply.length), True
-        self._phase = reply.phase
-        self.step_index = (0, 1, 1, 2)[reply.phase]
-        return message, reply.action == n.FINISH
-
-    def preview_curves(self, resolve, cursor):
-        """Display-only live dynamic extension while picking the end point."""
-        if self._dynamic_target is None or cursor is None or not callable(resolve):
-            return []
-        name, end = self._dynamic_target
-        geom, style = resolve(name), self.opt.get("Type", "Natural")
-        reply, _ = extend.command_step(self._phase, style, point=cursor, geom=geom, end=end)
-        if reply.action != native_extend.EXTEND:
-            return []
-        try:
-            ext = extend.extend_curve(geom, end, reply.length, style=style, join="No")
-        except ValueError:
-            return []
-        if isinstance(ext, r3.LineCurve):
-            a, b = ext.PointAtStart, ext.PointAtEnd
-            return [[(float(a.X), float(a.Y), float(a.Z)),
-                     (float(b.X), float(b.Y), float(b.Z))]]
-        pts = bridge.sample_curve_xyz(ext, 48) if bridge is not None else None
-        return [pts] if pts and len(pts) >= 2 else []
-
-    @staticmethod
-    def _nearest_end(geom, pick):
-        if pick is None:
-            return "End"
-        a, b = geom.PointAtStart, geom.PointAtEnd
-        return native_extend.nearest_end((a.X, a.Y, a.Z), (b.X, b.Y, b.Z), pick)
-
-    def _length_to_boundary(self, ctx, geom, end, style, tol):
-        """The extension length that ends `geom` exactly on the nearest boundary crossing.
-
-        The extension is first built LONG (same style, so the same exact line/arc), its
-        crossings with every boundary curve are found, and the length that puts the new end
-        on each crossing is solved by bisection along that exact extension (to 1e-12)."""
-        pts = [geom.PointAtStart, geom.PointAtEnd]
-        boundaries = []
-        for name in self._boundaries:
-            b = ctx.geom_by_name(name)
-            if not isinstance(b, r3.Curve):
-                raise ValueError(f"{name!r} is not a curve -- extending to surface "
-                                 f"boundaries is not implemented yet")
-            boundaries.append(b)
-            pts += [b.PointAtStart, b.PointAtEnd]
-        span = max(math.dist((p.X, p.Y, p.Z), (q.X, q.Y, q.Z)) for p in pts for q in pts)
-        big = 4.0 * span + 1.0
-        kind = style if style in ("Line", "Arc") else extend.natural_style_for(geom, end)
-        if kind == "Smooth":
-            # surfaces the kernel's own refusal wording
-            extend.extend_curve(geom, end, 1.0, style=style, tolerance=tol)
-        dom = geom.Domain
-        if end == "End":
-            e, t = geom.PointAtEnd, geom.TangentAt(dom.T1)
-        else:
-            e, t = geom.PointAtStart, geom.TangentAt(dom.T0)
-            t = r3.Vector3d(-t.X, -t.Y, -t.Z)
-        origin = (e.X, e.Y, e.Z)
-        out = (t.X, t.Y, t.Z)
-        if kind == "Line":
-            # the extension is the tangent line: its length to a crossing is the distance
-            probe = bridge.make_line(origin, tuple(origin[i] + out[i] * big for i in range(3)))
-            measure = lambda x: math.dist(origin, x)  # noqa: E731
-        else:
-            arc = extend.end_arc(geom, end)
-            if arc is None:
-                raise ValueError("Type=Arc needs the end being extended to be an arc")
-            c, r = arc.Center, float(arc.Radius)
-            n = arc.Plane.ZAxis
-            center, normal = (c.X, c.Y, c.Z), (n.X, n.Y, n.Z)
-            radial = _sub3(origin, center)
-            sense = 1.0 if cplane.dot(cplane.cross(normal, radial), out) > 0 else -1.0
-            probe = r3.Circle(r).ToNurbsCurve()
-            probe.Transform(r3.Transform.PlaneToPlane(r3.Plane.WorldXY(), arc.Plane))
-
-            def measure(x):
-                v = _sub3(x, center)
-                ang = math.atan2(cplane.dot(normal, cplane.cross(radial, v)),
-                                 cplane.dot(radial, v)) * sense
-                return r * (ang % (2 * math.pi))
-        best = None
-        for b in boundaries:
-            for hit in bridge.curve_curve_intersections(probe, b, tol):
-                p = hit.point
-                x = (p.X, p.Y, p.Z) if hasattr(p, "X") else tuple(float(v) for v in p)
-                length = measure(x)
-                if length <= tol:
-                    continue
-                if best is None or length < best:
-                    best = length
-        if best is None:
-            raise ValueError("the curve does not reach any boundary")
-        return best
-    # the `Type` option -- the only one that affects the typed-length
-    # geometry. All four documented values are settable; the kernel is the
-    # authority on which it can APPLY (Smooth, and Natural-on-a-free-form,
-    # raise, and the command surfaces that verbatim -- see the docstring).
+    steps = [("Select boundary objects or enter extension length. "
+              "Press Enter for dynamic extend:", OBJECTS),
+             ("Select curve to extend:", OBJECTS)]
     options = (
-        opts.Option("Type", opts.ENUM,
-                    default="Natural",
+        opts.Option("Type", opts.ENUM, default="Natural",
                     choices=("Natural", "Line", "Arc", "Smooth"),
                     help=("How the extension is built. Natural: lines and "
                           "polylines by line, arcs by a same-radius arc, other "
@@ -14644,68 +14417,149 @@ class ExtendCmd(Command):
                           "No: add the extension as a separate curve.")),
     )
 
-    def execute(self, ctx: NarwhalContext):
-        lines = []
-        style = self.opt.get("Type", "Natural")
-        tol = _document_tolerance(ctx)
-        bracket = (len(self._targets) > 1
-                   and hasattr(ctx, "begin_undo")
-                   and hasattr(ctx, "end_undo"))
-        if bracket:
-            ctx.begin_undo(self.name)
-        try:
-            for name, pick in self._targets:
-                geom = ctx.geom_by_name(name)
-                if not isinstance(geom, r3.Curve):
-                    lines.append(f"Extend: {name!r} is not a curve (extending a point, surface "
-                                 f"or edge is not implemented yet)")
-                    continue
-                end = self._nearest_end(geom, pick)
-                try:
-                    length = (self._length if self._length is not None
-                              else self._length_to_boundary(ctx, geom, end, style, tol))
-                except ValueError as e:
-                    lines.append(f"Extend: {name}: {e}")
-                    continue
-                lines.append(self._extend_one(ctx, name, geom, end, length))
-        finally:
-            if bracket:
-                ctx.end_undo()
-        return "\n".join(lines) or "Extend: nothing was extended", True
+    _native = None
+    _native_prompt = None
 
-    def _extend_one(self, ctx, name, geom, end, length):
+    @property
+    def prompt(self) -> str:
+        return super().prompt if self._native is None else self._native_prompt
+
+    def preview_curves(self, resolve, cursor):
+        """The live dynamic preview moves to the native session next; none until then."""
+        return []
+
+    def _state(self):
+        try:
+            return self._native.divide_state() if self._native is not None else None
+        except native_command.CommandError:
+            return None                 # the session is over
+
+    def _accept(self, ctx, reply):
+        if reply.transition == native_command.EFFECT:
+            self._native.claim(reply, _registry_revision(ctx))
+        self._native_prompt = reply.prompt
+        state = self._state()
+        if state is not None:
+            self.steps = [(reply.prompt if i == state.step_index else "",
+                           DISTANCE if i == 2 else OBJECTS) for i in range(state.step_count)]
+            self.step_index = state.step_index
+        return state
+
+    def begin(self, ctx):
+        self._native = native_command.Session(
+            native_command.COMMAND_EXTEND, _registry_revision(ctx), self._active_cplane(ctx),
+            coords.MODEL_UNIT)
+        self._native.set_document_tolerance(_document_tolerance(ctx))
+        self._accept(ctx, self._native.first)
+        return None, False
+
+    def _feed(self, text, ctx):
+        if self._native is None or self._state() is None:
+            return f"{self.name} cancelled", True
+        picks = getattr(self, "pick_points", None) or {}
+        pick = picks.pop(self.step_index, None)
+        kind = native_command.INPUT_TEXT if pick is None else native_command.INPUT_TEXT_CURSOR
+        reply = self._native.feed(kind, (text or "").strip(), _registry_revision(ctx),
+                                  self._active_cplane(ctx), coords.MODEL_UNIT,
+                                  point=pick if pick is not None else (0.0, 0.0, 0.0))
+        state = self._accept(ctx, reply)
+        while (reply.transition == native_command.PROMPT and state is not None
+               and state.role == native_command.EXTEND_ROLE_CURVES):
+            reply = self._feed_object(ctx, state.names[0])
+            state = self._accept(ctx, reply)
+        if reply.transition == native_command.PROMPT:
+            return reply.message, False
+        return self._complete(ctx, reply)
+
+    @staticmethod
+    def _hints(curve):
+        """The class read the session's NURBS data is checked against (OURS: hints only)."""
+        flags = 0
+        try:
+            if isinstance(curve, (r3.LineCurve, r3.PolylineCurve)) or (
+                    curve.IsPolyline() and curve.TryGetPolyline() is not None):
+                flags |= native_command.CURVE_KIND_POLYLINE
+        except (AttributeError, TypeError):
+            pass
+        try:
+            if curve.TryGetArc() is not None:
+                flags |= native_command.CURVE_KIND_ARC
+        except (AttributeError, TypeError):
+            pass
+        return flags
+
+    def _feed_object(self, ctx, name):
+        """The session's curve query: `name`'s exact NURBS form, a polycurve's ends first."""
+        n = native_command
+        geom, revision = ctx.geom_by_name(name), _registry_revision(ctx)
+        if geom is None:
+            return self._native.feed_curve(name, revision, flags=n.CURVE_MISSING)
         if not isinstance(geom, r3.Curve):
-            return (f"Extend: {name!r} is not a curve (Extend works on curves; "
-                    "extending a point, surface or edge is not implemented yet)"), True
+            return self._native.feed_curve(name, revision, flags=n.CURVE_NOT_A_CURVE)
+        nurbs = geom if isinstance(geom, r3.NurbsCurve) else geom.ToNurbsCurve()
+        if nurbs is None:
+            return self._native.feed_curve(name, revision, flags=n.CURVE_NO_NURBS)
+        count = int(geom.SegmentCount) if isinstance(geom, r3.PolyCurve) else 0
+        for flag, index in ((n.CURVE_SEGMENT_START, 0), (n.CURVE_SEGMENT_END, count - 1)):
+            seg = geom.SegmentCurve(index) if count else None
+            seg_nurbs = seg.ToNurbsCurve() if seg is not None else None
+            if seg_nurbs is not None:
+                self._native.feed_curve(name, revision, nurbs_data.arrays(seg_nurbs),
+                                        flag | self._hints(seg))
+        flags = self._hints(geom) | (n.CURVE_CLOSED if geom.IsClosed else 0)
+        return self._native.feed_curve(name, revision, nurbs_data.arrays(nurbs), flags)
 
-        join_mode = self.opt.get("Join", "Merge")
-        style = self.opt.get("Type", "Natural")
+    @staticmethod
+    def _joined(parts, tol):
+        """`parts` (the source and its extension, in order) as one PolyCurve without a gap."""
+        pc = r3.PolyCurve()
+        for part in parts:
+            if not pc.Append(part):
+                raise ValueError(f"could not append a {type(part).__name__} to the polycurve "
+                                 f"while joining the extension")
+        pc.RemoveNesting()
+        if pc.HasGap:
+            raise ValueError("the extension does not meet the curve")
+        return pc
+
+    def _complete(self, ctx, reply):
+        if reply.transition != native_command.EFFECT:
+            return reply.message, True
+        if reply.effect_kind != native_command.EFFECT_CREATE_EXTEND:
+            raise native_command.CommandError(f"unexpected effect {reply.effect_kind}")
+        session = self._native
+        names = list(session.effect_names(reply))
+        rows = list(session.effect_points(reply))
+        curves = session.effect_curves(reply)
+        tol = _document_tolerance(ctx)
+        results = []
         try:
-            plan = extend.plan_extend_output(end, join_mode)
-            result = extend.extend_curve(
-                geom, end, float(length),
-                style=style,
-                tolerance=_document_tolerance(ctx),
-                join=join_mode)
+            for i, name in enumerate(names):
+                source = ctx.geom_by_name(name)
+                parts = [source if c.flags & native_command.OUT_CURVE_SOURCE
+                         else nurbs_data.from_output(c) for c in curves if c.group == i]
+                results.append(parts[0] if len(parts) == 1 else self._joined(parts, tol))
         except ValueError as e:
-            return str(e)
-
+            return session.resolve(reply, native_command.FAILED_OUTCOME,
+                                   _published_revision(ctx), str(e)).message, True
         ctx.note_change(self.name)
-        layer_index = _layer_index_of(ctx, name)
-        if plan.replace_original:
-            oid = ctx.model.object_id_by_name(name)
-            if oid is not None:
-                ctx.model.remove_object(oid)
-            ob = ctx.object_by_name(name)
-            if ob is not None:
-                _remove_object_from_scene(ob)
-        base = "Line" if isinstance(result, r3.LineCurve) else "Curve"
-        _, display_name = ctx.add_geometry(result, base, layer_index)
-        action = ("input replaced" if join_mode == "Merge"
-                  else "joined" if join_mode == "Yes"
-                  else "input kept")
-        return (f"Extended {name} by {_num(length)} (Type={style}, Join={join_mode}) -> "
-                f"{display_name} ({action})")
+        shown = []
+        for name, (replace, _length, _), result in zip(names, rows, results):
+            layer_index = _layer_index_of(ctx, name)
+            if replace:
+                oid = ctx.model.object_id_by_name(name)
+                if oid is not None:
+                    ctx.model.remove_object(oid)
+                ob = ctx.object_by_name(name)
+                if ob is not None:
+                    _remove_object_from_scene(ob)
+            base = "Line" if isinstance(result, r3.LineCurve) else "Curve"
+            shown.append(ctx.add_geometry(result, base, layer_index)[1])
+        return session.resolve(reply, native_command.APPLIED, _published_revision(ctx),
+                               "\n".join(shown)).message, True
+
+    def execute(self, ctx: NarwhalContext):
+        raise native_command.CommandError("Extend executes through its native session")
 
 
 class DivideCmd(Command):

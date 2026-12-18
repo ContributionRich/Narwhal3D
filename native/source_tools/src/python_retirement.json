@@ -1551,6 +1551,46 @@
       "issue": null
     },
     {
+      "id": "extend-python-command-and-geometry",
+      "python_file": "narwhal3d/extend.py",
+      "symbols": [
+        "extend_curve",
+        "command_step",
+        "natural_style_for",
+        "end_arc",
+        "end_segment",
+        "plan_extend_output",
+        "native_extend (whole module)",
+        "ExtendCmd._feed",
+        "ExtendCmd._length_to_boundary",
+        "ExtendCmd._extend_one",
+        "ExtendCmd._nearest_end",
+        "ExtendCmd.on_mode",
+        "ExtendCmd.execute"
+      ],
+      "bytes": 27529,
+      "native_adapter": "narwhal3d/native_command.py",
+      "native_replacement": "native/command_core/src/extend.rs (CommandId Extend=33 / CREATE_EXTEND=35, nc_session_effect_curve, nc_session_set_document_tolerance); pure_core curvex::curve_curve_hits / arc_nurbs",
+      "status": "retired",
+      "reachable": "none: ExtendCmd is a native session; the host only feeds curves and rebuilds, joins and replaces the exact output curves; a missing application core raises CommandError with no Python fallback",
+      "evidence": {
+        "tests": [
+          "native/command_core/src/extend/parity.rs",
+          "native/command_core/tests/extend.rs"
+        ],
+        "mutants": [
+          "arc output not reversed toward the kept end: parity.rs RED (36 of 216)",
+          "boundary crossing at the end kept (length <= tol not skipped): parity.rs boundary lengths RED",
+          "arc class hint ignored: both parity tests RED",
+          "prompt Undo extra dropped: tests/extend.rs prompts RED",
+          "effect issued when nothing extends: tests/extend.rs no-effect RED",
+          "pick point dropped (end chosen as End): tests/extend.rs Join and typed-length traces RED"
+        ]
+      },
+      "issue": null,
+      "note": "extend.py 11417 B and native_extend.py 16112 B deleted; their suites spike/test_extend_curve.py and spike/test_extend_join_modes.py (49395 B) are replaced by the Rust parity data generated from the retired code at 715d7d21 (216 extensions and 360 boundary lengths, outputs within 1e-12) and the session traces. A host-level differential run of the real ExtendCmd (150 scenarios, old tree vs new) matched every message, prompt and document curve within 1e-12. The live dynamic preview is not ported yet."
+    },
+    {
       "id": "divide-python-stations",
       "python_file": "narwhal3d/native_divide_chord.py",
       "symbols": [

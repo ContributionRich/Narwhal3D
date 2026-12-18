@@ -585,12 +585,23 @@ try:
 except Exception as e:  # noqa: BLE001
     CROWS.append(("project.*", True, "LOAD FAILED", 0, 0, repr(e)[:40]))
 try:
-    extend = _load("narwhal3d.extend", "narwhal3d/extend.py")
-    crow("extend.extend_curve(arc)", True,
-         lambda: extend.extend_curve(
-             bridge.make_arc((0, 0, 0), (5, 5, 0), (10, 0, 0)), "End", 2.0))
+    ncmd = _load("narwhal3d.native_command", "narwhal3d/native_command.py")
+    ndata = _load("narwhal3d.nurbs_data", "narwhal3d/nurbs_data.py")
+    WORLD = _load("narwhal3d.cplane", "narwhal3d/cplane.py").WORLD_TOP
+
+    def _native_extend_arc():
+        """The native Extend session merging 2 into an arc's end: its exact output."""
+        s = ncmd.Session(ncmd.COMMAND_EXTEND, 0, WORLD, "Millimeters")
+        s.set_document_tolerance(0.001)
+        for text in ("2", "Arc"):
+            s.feed(ncmd.INPUT_TEXT_CURSOR, text, 0, WORLD, "Millimeters", point=(10, 0, 0))
+        arc = bridge.make_arc((0, 0, 0), (5, 5, 0), (10, 0, 0))
+        s.feed_curve("Arc", 0, ndata.arrays(arc), ncmd.CURVE_KIND_ARC)
+        (out,) = s.effect_curves(s.feed(ncmd.INPUT_TEXT, "", 0, WORLD, "Millimeters"))
+        return ndata.from_output(out)
+    crow("Extend (native session, arc)", True, _native_extend_arc)
 except Exception as e:  # noqa: BLE001
-    CROWS.append(("extend.extend_curve", True, "LOAD FAILED", 0, 0, repr(e)[:40]))
+    CROWS.append(("Extend (native session)", True, "LOAD FAILED", 0, 0, repr(e)[:40]))
 try:
     intersectm = _load("narwhal3d.intersect", "narwhal3d/intersect.py")
     crow("intersect.split_curve_at(circle)", True,
