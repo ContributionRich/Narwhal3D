@@ -47,6 +47,46 @@ pub fn direction_from_points(base: [f64; 3], second: [f64; 3]) -> Result<[f64; 3
     ])
 }
 
+/// The unit normal of the plane a curve lies in, from points sampled along it (Newell's
+/// method over the closed point loop), or `None` when the points are not planar within
+/// `max(1e-7, extent * 1e-6)` or are collinear. Open planar curves have a plane too, so
+/// ExtrudeCrv extrudes them perpendicular to it (MEASURED commands/extrudecrv.htm: the
+/// default direction is the curve-plane normal; only a non-planar curve uses the CPlane).
+pub fn curve_plane_normal(points: &[[f64; 3]]) -> Option<[f64; 3]> {
+    if points.len() < 3 || points.iter().any(|p| !vec3_finite(*p)) {
+        return None;
+    }
+    let mut n = [0.0; 3];
+    for (i, a) in points.iter().enumerate() {
+        let b = points[(i + 1) % points.len()];
+        n[0] += (a[1] - b[1]) * (a[2] + b[2]);
+        n[1] += (a[2] - b[2]) * (a[0] + b[0]);
+        n[2] += (a[0] - b[0]) * (a[1] + b[1]);
+    }
+    let o = points[0];
+    let extent = points
+        .iter()
+        .map(|p| {
+            dot3(
+                [p[0] - o[0], p[1] - o[1], p[2] - o[2]],
+                [p[0] - o[0], p[1] - o[1], p[2] - o[2]],
+            )
+            .sqrt()
+        })
+        .fold(0.0_f64, f64::max);
+    let len = dot3(n, n).sqrt();
+    // Collinear points enclose (almost) no area: no plane.
+    if !len.is_finite() || len <= 1e-9 * extent * extent || len <= DIR_EPS {
+        return None;
+    }
+    let unit = [n[0] / len, n[1] / len, n[2] / len];
+    let tol = (extent * 1e-6).max(1e-7);
+    points
+        .iter()
+        .all(|p| dot3([p[0] - o[0], p[1] - o[1], p[2] - o[2]], unit).abs() <= tol)
+        .then_some(unit)
+}
+
 /// The direction a curve extrudes along when none was picked: its plane normal turned to the
 /// positive `cplane_z` side (a perpendicular one keeps its sign), else `cplane_z`.
 pub fn default_direction(normal: Option<[f64; 3]>, cplane_z: [f64; 3]) -> Result<[f64; 3], i32> {
@@ -261,6 +301,36 @@ mod tests {
         assert_eq!(
             default_direction(None, [f64::INFINITY, 0.0, 0.0]),
             Err(ERR_INVALID)
+        );
+    }
+
+    #[test]
+    fn curve_plane_normal_is_the_profile_plane_not_world_z() {
+        let circle = |f: &dyn Fn(f64, f64) -> [f64; 3]| -> Vec<[f64; 3]> {
+            (0..32)
+                .map(|i| {
+                    let t = i as f64 / 32.0 * std::f64::consts::TAU;
+                    f(2.0 * t.cos(), 2.0 * t.sin())
+                })
+                .collect()
+        };
+        // Front (world XZ) circle: normal along Y.
+        let n = curve_plane_normal(&circle(&|a, b| [a, 3.0, b])).unwrap();
+        assert!(
+            n[0].abs() < 1e-12 && (n[1].abs() - 1.0).abs() < 1e-12 && n[2].abs() < 1e-12,
+            "{n:?}"
+        );
+        // Right (world YZ) open polyline: normal along X.
+        let n = curve_plane_normal(&[[1.0, 0.0, 0.0], [1.0, 4.0, 0.0], [1.0, 4.0, 2.0]]).unwrap();
+        assert!((n[0].abs() - 1.0).abs() < 1e-12, "{n:?}");
+        // Top circle: along Z.
+        let n = curve_plane_normal(&circle(&|a, b| [a, b, 0.0])).unwrap();
+        assert!((n[2] - 1.0).abs() < 1e-12, "{n:?}");
+        // Non-planar (a helix-like loop) and collinear points have no plane.
+        assert_eq!(curve_plane_normal(&circle(&|a, b| [a, b, a * b])), None);
+        assert_eq!(
+            curve_plane_normal(&[[0.0; 3], [1.0, 1.0, 1.0], [2.0, 2.0, 2.0]]),
+            None
         );
     }
 

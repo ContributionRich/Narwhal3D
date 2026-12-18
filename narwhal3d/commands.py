@@ -7753,7 +7753,8 @@ class _ExtrudeCurveCmd(_ExtrudeAxisMixin, Command):
         """The unit direction a curve extrudes along when none was picked -- the ONE rule
         the distance, the click constraint and the preview all use.
 
-        Planar curves use their profile-plane normal; non-planar curves use the active
+        Planar curves (open or closed, MEASURED extrudecrv.htm) use their plane normal; a
+        line has none, and non-planar curves use the active
         CPlane Z direction. Because a profile normal inherits curve winding, it is oriented
         toward the positive CPlane Z side so positive distances consistently extrude away
         from the construction plane. A profile perpendicular to the CPlane keeps its own
@@ -7763,7 +7764,7 @@ class _ExtrudeCurveCmd(_ExtrudeAxisMixin, Command):
         if plane is not None:
             z = getattr(plane, "normal", None) or getattr(plane, "zaxis", None)
         z = tuple(float(c) for c in z) if z is not None else (0.0, 0.0, 1.0)
-        normal = bridge.profile_normal(geom) if geom is not None and geom.IsClosed else None
+        normal = bridge.profile_normal(geom) if geom is not None and geom.IsPlanar() else None
         return native_extrude_plan.default_direction(normal, z)
 
     def axis_constraint(self, plane, resolve=None):
@@ -7918,7 +7919,7 @@ class ExtrudeCmd(_ExtrudeCurveCmd):
             curve = self._extrude_curve(ctx)
             if curve is not None:
                 start = curve.PointAtStart
-                normal = (bridge.profile_normal(curve) if curve.IsClosed else None) or (0.0, 0.0, 0.0)
+                normal = (bridge.profile_normal(curve) if curve.IsPlanar() else None) or (0.0, 0.0, 0.0)
                 self._native_prompt = self._feed_native(
                     ctx, native_command.INPUT_CURVE_POINT, ",".join(repr(float(v)) for v in normal),
                     (start.X, start.Y, start.Z)).prompt

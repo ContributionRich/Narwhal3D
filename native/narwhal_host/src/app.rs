@@ -1962,6 +1962,15 @@ impl App {
             let more = self.log(next);
             changed.upload |= more.upload;
         }
+        // ExtrudeCrv measures along the reference curve's plane normal (#bug: it used the
+        // CPlane Z, so a Front-plane profile extruded within its own plane).
+        if let Some(names) = self.runner.extrude_frame_wanted() {
+            let (start, normal) = self.extrude_frame(&names);
+            let next = self.runner.feed_extrude_frame(start, normal);
+            let more = self.log(next);
+            changed.geometry |= more.geometry;
+            changed.upload |= more.upload;
+        }
         // Divide/Extend ask for the selected curves' exact NURBS data.
         if let Some(name) = self.runner.wanted_curve() {
             let data = self.curve_data(&name);
@@ -1971,6 +1980,33 @@ impl App {
             changed.upload |= more.upload;
         }
         changed
+    }
+
+    /// ExtrudeCrv's reference curve: the first planar curve of `names` (its start and
+    /// unit plane normal), else the first curve's start with no plane (`[0; 3]`), which
+    /// command_core answers with the active CPlane Z.
+    fn extrude_frame(&self, names: &[String]) -> (P3, P3) {
+        use narwhal_pure_core::extrude_plan::curve_plane_normal;
+        let mut first = None;
+        for name in names {
+            let Some(Geometry::Curve(c)) = self
+                .scene
+                .doc
+                .objects
+                .iter()
+                .find(|o| o.id_string() == *name)
+                .map(|o| &o.geometry)
+            else {
+                continue;
+            };
+            let pts = crate::tess::sample_curve(c, 0.0);
+            let Some(&start) = pts.first() else { continue };
+            if let Some(n) = curve_plane_normal(&pts) {
+                return (start, n);
+            }
+            first.get_or_insert(start);
+        }
+        (first.unwrap_or([0.0; 3]), [0.0; 3])
     }
 
     /// The named object's exact NURBS form for command_core (`NOT_A_CURVE` / `MISSING`
@@ -6349,7 +6385,12 @@ mod exact_solids {
 
     /// The last object's recipe and its exact OCCT face count.
     fn solid(a: &App) -> (serde_json::Value, usize) {
-        let o = a.scene.doc.objects.last().expect("an object");
+        let o = a
+            .scene
+            .doc
+            .objects
+            .last()
+            .unwrap_or_else(|| panic!("no object: {:?}", a.hud.cmd.transcript()));
         let Geometry::Solid(s @ crate::exact::Source::Recipe(j)) = &o.geometry else {
             panic!("{:?} {:?}", o.geometry, a.hud.cmd.transcript())
         };
@@ -6588,6 +6629,135 @@ mod exact_solids {
         assert!((w - std::f64::consts::FRAC_1_SQRT_2).abs() < 1e-12, "{w}");
         assert_eq!(v["dir"], serde_json::json!([0.0, 0.0, 5.0]));
         assert_eq!(faces, 3);
+    }
+
+    /// Exact closed-shell volume of the last object (0 for an open shell): geometry_core
+    /// `volume_properties_v1` with `only_closed`, so an uncapped result measures 0.
+    #[cfg(feature = "exact")]
+    fn closed_volume(a: &App) -> f64 {
+        extern "C" {
+            fn narwhal_geometry_core_volume_properties_v1(
+                input: *const u8,
+                input_length: usize,
+                eps: f64,
+                only_closed: u32,
+                output: *mut f64,
+            ) -> i32;
+        }
+        let Geometry::Solid(s) = &a.scene.doc.objects.last().unwrap().geometry else {
+            panic!("not a solid")
+        };
+        let bytes = crate::exact::brep_bytes(s).unwrap();
+        let mut out = [0.0; 5];
+        let rc = unsafe {
+            narwhal_geometry_core_volume_properties_v1(
+                bytes.as_ptr(),
+                bytes.len(),
+                1e-9,
+                1,
+                out.as_mut_ptr(),
+            )
+        };
+        assert_eq!(rc, 0);
+        out[0].abs()
+    }
+
+    /// Bug report (gate 36): a circle drawn on the Front plane, extruded in Perspective with
+    /// Solid=Yes, extruded along world Z -- within its own plane -- into a flat, open shape.
+    /// The default direction is the curve-plane normal (+-Y here), and the cylinder is
+    /// capped: 3 faces, closed, volume exactly pi r^2 h.
+    #[cfg(feature = "exact")]
+    #[test]
+    fn extrudecrv_front_plane_circle_extrudes_along_its_normal() {
+        let mut a = super::tests::four_views();
+        a.scene.active = 2; // Front
+        a.sync_cplane();
+        typed(&mut a, "Circle\n0,0,0\n2\n");
+        a.scene.active = 1; // Perspective: CPlane is world Top
+        a.sync_cplane();
+        a.scene.selected = vec![0];
+        typed(&mut a, "ExtrudeCrv\nSolid=Yes\n5\n");
+        let (v, faces) = solid(&a);
+        let d = &v["dir"];
+        assert!(
+            d[0].as_f64().unwrap().abs() < 1e-9
+                && (d[1].as_f64().unwrap().abs() - 5.0).abs() < 1e-9
+                && d[2].as_f64().unwrap().abs() < 1e-9,
+            "{d}"
+        );
+        assert_eq!(v["solid"], true);
+        assert_eq!(faces, 3);
+        let vol = closed_volume(&a);
+        let exact = std::f64::consts::PI * 4.0 * 5.0;
+        assert!((vol - exact).abs() < 1e-9 * exact, "{vol} vs {exact}");
+    }
+
+    /// A Right-plane rectangle extrudes along X into a box; a Top one still along Z;
+    /// Solid=No leaves the open (zero closed volume) surface.
+    #[cfg(feature = "exact")]
+    #[test]
+    fn extrudecrv_right_rectangle_is_a_box_along_x_and_top_stays_z() {
+        let mut a = super::tests::four_views();
+        a.scene.active = 3; // Right
+        a.sync_cplane();
+        typed(&mut a, "Rectangle\n0,0,0\n3,2,0\n");
+        a.scene.active = 1;
+        a.sync_cplane();
+        a.scene.selected = vec![0];
+        typed(&mut a, "ExtrudeCrv\nSolid=Yes\n4\n");
+        let (v, faces) = solid(&a);
+        let d = &v["dir"];
+        assert!(
+            (d[0].as_f64().unwrap().abs() - 4.0).abs() < 1e-9
+                && d[1].as_f64().unwrap().abs() < 1e-9
+                && d[2].as_f64().unwrap().abs() < 1e-9,
+            "{d}"
+        );
+        // MEASURED: the degree-1 rectangle extrudes to ONE kinked side face + 2 caps
+        // (splitting at kinks into 4 planes is a separate, pre-existing gap).
+        assert_eq!(faces, 3);
+        assert!(
+            (closed_volume(&a) - 24.0).abs() < 1e-9,
+            "{}",
+            closed_volume(&a)
+        );
+
+        let mut a = super::tests::four_views();
+        a.scene.active = 0; // Top
+        a.sync_cplane();
+        typed(&mut a, "Rectangle\n0,0,0\n3,2,0\n");
+        a.scene.selected = vec![0];
+        typed(&mut a, "ExtrudeCrv\nSolid=No\n4\n");
+        let (v, faces) = solid(&a);
+        assert_eq!(v["dir"], serde_json::json!([0.0, 0.0, 4.0]));
+        assert_eq!(v["solid"], false);
+        assert_eq!(faces, 1, "Solid=No: the kinked side face, no caps");
+        assert_eq!(closed_volume(&a), 0.0);
+    }
+
+    /// A non-planar closed curve has no plane: it extrudes along the active CPlane Z.
+    #[cfg(feature = "exact")]
+    #[test]
+    fn extrudecrv_non_planar_curve_uses_the_cplane_normal() {
+        let mut a = super::tests::four_views();
+        a.scene.active = 0;
+        a.sync_cplane();
+        typed(&mut a, "Polyline\n0,0,0\n4,0,0\n4,3,2\n0,3,5\nClose\n");
+        a.scene.active = 2; // Front: CPlane Z is not world Z
+        a.sync_cplane();
+        let z = a.runner.cplane.z;
+        a.scene.selected = vec![0];
+        typed(&mut a, "ExtrudeCrv\nSolid=No\n3\n");
+        let o = a.scene.doc.objects.last().unwrap();
+        let Geometry::Solid(crate::exact::Source::Recipe(j)) = &o.geometry else {
+            panic!("{:?}", a.hud.cmd.transcript())
+        };
+        let v: serde_json::Value = serde_json::from_str(j).unwrap();
+        let d: Vec<f64> = (0..3).map(|i| v["dir"][i].as_f64().unwrap()).collect();
+        assert!(
+            (0..3).all(|i| (d[i] - 3.0 * z[i]).abs() < 1e-9),
+            "{d:?} vs {z:?}"
+        );
     }
 
     /// Revolve a line about a vertical axis through (1, 0, 0) a full turn: one exact surface of revolution.

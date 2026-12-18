@@ -184,6 +184,8 @@ struct Active {
     session: Session,
     prompt: String,
     effect: Option<(u64, u64)>,
+    /// ExtrudeCrv: the reference curve's start and plane were reported.
+    framed: bool,
 }
 
 pub struct Runner {
@@ -317,6 +319,7 @@ impl Runner {
             session,
             prompt: String::new(),
             effect: None,
+            framed: false,
         });
         self.apply(reply, &mut step);
         Some(step)
@@ -545,6 +548,26 @@ impl Runner {
         (st.role == narwhal_command_core::divide::ROLE_CURVES)
             .then(|| st.names.get(st.curve_count).cloned())
             .flatten()
+    }
+
+    /// ExtrudeCrv's chosen curve names while command_core does not yet know where the
+    /// reference curve lies (its start point and plane normal); `None` otherwise.
+    pub fn extrude_frame_wanted(&self) -> Option<Vec<String>> {
+        let a = self.active.as_ref()?;
+        if a.effect.is_some() || a.framed {
+            return None;
+        }
+        let st = a.session.extrude_state().ok()?;
+        (!st.names.is_empty()).then_some(st.names)
+    }
+
+    /// Reports the reference curve's start and plane normal (`[0; 3]`: no plane) once, so
+    /// the default direction is the curve-plane normal rather than the CPlane Z.
+    pub fn feed_extrude_frame(&mut self, start: [f64; 3], normal: [f64; 3]) -> Step {
+        if let Some(a) = self.active.as_mut() {
+            a.framed = true;
+        }
+        self.feed(Input::CurvePoint(start, normal))
     }
 
     /// Feeds the exact curve [`Runner::wanted_curve`] asked for.
