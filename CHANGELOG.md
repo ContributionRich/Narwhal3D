@@ -4,6 +4,8 @@ All notable public changes will be recorded here. Narwhal 3D is an extremely ear
 
 ## Unreleased
 
+- **View cube navigation:** every 3D viewport shows an orientation cube in its top-right corner. Click a face centre to snap to that axis view (through the host's own axis operator, so the construction grid follows) or an edge/corner for the combined view; the hovered cell highlights. Rust computes the projection, the 3x3 cell hit test and the target view quaternion, and clicks route through the Rust pointer plan.
+
 ## 0.4.15 — 2026-11-28
 
 Changes since the published 0.4.14 packages:

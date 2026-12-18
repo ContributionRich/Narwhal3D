@@ -677,6 +677,25 @@ uint32_t narwhal_ui_toolbar_hit(uint64_t handle, uint64_t revision,
     NarwhalToolbarHit *output, size_t output_bytes);
 uint32_t narwhal_ui_toolbar_query(uint32_t op, const uint8_t *input,
     size_t input_len, uint8_t *output, size_t capacity, size_t *required);
+/* View Cube ABI 1 (#1097): projected navigation-cube face polygons, 3x3 cell
+ * hit testing and the target view quaternion. `quat` is (w, x, y, z); `box` is
+ * (x0, y0, size) in region pixels. Pure: no registry or allocation.
+ * Face=88, Hit=112 bytes. Status: 0 OK, 1 invalid argument/pointer, 3 output
+ * too short (writes the required count to *count and no faces). A hit miss is
+ * status 0 with hit->face = 0xFFFFFFFF. */
+typedef struct NarwhalViewCubeFace {
+    uint32_t face, visible, reserved[2];
+    double polygon[4][2], depth;
+} NarwhalViewCubeFace;
+typedef struct NarwhalViewCubeHit {
+    uint32_t face, cell_u, cell_v, axis;
+    double quat[4], polygon[4][2];
+} NarwhalViewCubeHit;
+uint32_t narwhal_ui_view_cube_abi(void);
+uint32_t narwhal_ui_view_cube_layout(const double quat[4], const double box[3],
+    NarwhalViewCubeFace *faces, size_t capacity, size_t *count);
+uint32_t narwhal_ui_view_cube_hit(const double quat[4], const double box[3],
+    double x, double y, NarwhalViewCubeHit *output, size_t output_bytes);
 /* Viewport chrome geometry ABI 1 (#369, #212): immutable revisioned draw/hit
  * snapshots for title chip, title arrow, corner button, tab strip & wheel
  * cycling, and Osnap panel rows.

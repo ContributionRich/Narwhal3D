@@ -129,6 +129,8 @@ from . import bridge
 from . import kernel
 from . import native_gumball_frame
 from . import native_orbit_pivot
+# The view cube's projection, 3x3 cell hit test and snapped view quaternion.
+from . import native_view_cube as _vcube
 from . import grid_settings as grid_store
 # the Gumball transform widget. Its placement, drawable geometry,
 # hit-testing and drag math are all pure and live in `gumball` (unit-tested by
@@ -363,6 +365,27 @@ def _draw_rects(shader, rects, color):
     pos = []
     for x0, y0, x1, y1 in rects:
         pos += [(x0, y0), (x1, y0), (x0, y1), (x1, y0), (x1, y1), (x0, y1)]
+    if _RECORDER is not None:
+        _record_tris(pos, color)
+        return
+    try:
+        from gpu_extras.batch import batch_for_shader
+    except Exception:  # noqa: BLE001
+        return
+    batch = batch_for_shader(shader, "TRIS", {"pos": pos})
+    shader.uniform_float("color", color)
+    batch.draw(shader)
+
+
+def _draw_tris(shader, tris, color):
+    """`_draw_tri` for MANY triangles of one colour, in ONE batch.
+
+    The view cube draws a dozen small triangles per face; one native draw call
+    per triangle would be one too many per pane per frame.
+    """
+    if not tris:
+        return
+    pos = [p for tri in tris for p in tri]
     if _RECORDER is not None:
         _record_tris(pos, color)
         return
@@ -709,26 +732,31 @@ def _assign_view(area, quat, perspective, axis=None):
     return True
 
 
-def _apply_view_axis(area, quat):
+def _apply_view_axis(area, quat, axis=None, reset_camera=True):
     """Re-set an ortho pane through ``view3d.view_axis`` so its grid draws.
 
-    Needs the area AND its WINDOW/NONE region in the override, and re-applies the
-    the reference CAD application target/zoom afterwards because the operator resets them. Any failure is
+    Needs the area AND its WINDOW/NONE region in the override. Any failure is
     non-fatal: the quaternion already assigned by the caller stands, which is what
     keeps the headless suites green.
 
     `quat` is passed only to verify afterwards that the operator left the pane
     pointing where we asked -- if it did not, we restore the quaternion rather
     than leave the pane silently mis-aimed.
+
+    `axis` names the view explicitly (a view-cube click); when None it is
+    inferred from `quat` for the three startup views. `reset_camera` re-applies
+    the reference CAD application's measured target/zoom after the operator (which
+    resets them), so a user-initiated view change keeps its camera.
     """
     axis_by_quat = {
         tuple(round(c, 4) for c in VIEW_TOP): "TOP",
         tuple(round(c, 4) for c in VIEW_FRONT): "FRONT",
         tuple(round(c, 4) for c in VIEW_RIGHT): "RIGHT",
     }
-    axis = axis_by_quat.get(tuple(round(c, 4) for c in quat))
     if axis is None:
-        return
+        axis = axis_by_quat.get(tuple(round(c, 4) for c in quat))
+        if axis is None:
+            return
     region = next((r for r in area.regions
                    if r.type == "WINDOW" and r.alignment == "NONE"), None)
     if region is None:
@@ -740,9 +768,10 @@ def _apply_view_axis(area, quat):
     try:
         with bpy.context.temp_override(area=area, region=region):
             bpy.ops.view3d.view_axis(type=axis)
-        # the operator resets target and zoom, so restore the reference CAD application's measured values
-        sp.region_3d.view_location = VIEW_TARGET
-        sp.region_3d.view_distance = ORTHO_DISTANCE
+        if reset_camera:
+            # the operator resets target and zoom, so restore the measured values
+            sp.region_3d.view_location = VIEW_TARGET
+            sp.region_3d.view_distance = ORTHO_DISTANCE
     except Exception as e:  # noqa: BLE001
         print(f"[narwhal3d] view_axis({axis}) unavailable, keeping quaternion: {e!r}")
         return
@@ -2597,6 +2626,12 @@ def draw_viewport_label(context=None):
         if _pane_key(area) == _title_arrow_hover_key:
             _draw_round_rect(shader, *arrow_box, _fpx(design.CHIP_RADIUS), (1, 1, 1, .16))
         _draw_tri(shader, tri, text_rgba)
+        try:
+            _draw_view_cube(shader, area, region, sp.region_3d, corner)
+        except Exception as e:  # noqa: BLE001
+            if _RECORDER is not None:
+                raise   # a failed recording is an error, never a partial list
+            print(f"[narwhal3d] view cube draw failed: {e!r}")
     finally:
         # never leak blend state back into Blender's own drawing
         gpu.state.blend_set(prev_blend)
@@ -10132,7 +10167,7 @@ class NARWHAL_OT_command_input(Operator):
             lnew_btn = layer_new_button_at(mx, my)
             lrow = layer_row_at(mx, my)
             in_v3d = _point_in_view3d(mx, my)
-            area = sp = region = pick = vp_tab = p_title = p_corner = p_arrow = None
+            area = sp = region = pick = vp_tab = p_title = p_corner = p_arrow = v_cube = None
             comp_box = False
             if in_v3d:
                 area, sp, region = _view3d_under_mouse(mx, my)
@@ -10144,6 +10179,7 @@ class NARWHAL_OT_command_input(Operator):
                     p_title = pane_title_at(mx, my)
                     p_corner = pane_corner_button_at(mx, my)
                     p_arrow = pane_title_arrow_at(mx, my)
+                    v_cube = view_cube_at(mx, my)
             hits = shell_input.pointer_bits(
                 layer_search_focused=layer_search_focused(),
                 osnap_panel=osnap_row is not None,
@@ -10168,6 +10204,7 @@ class NARWHAL_OT_command_input(Operator):
                 pane_title=p_title is not None,
                 pane_corner_button=p_corner is not None,
                 pane_title_arrow=p_arrow is not None,
+                view_cube=v_cube is not None,
                 gumball_numeric=gumball_numeric_active(),
                 at_selection_step=cmd is not None and _at_selection_step(cmd),
             )
@@ -10356,6 +10393,12 @@ class NARWHAL_OT_command_input(Operator):
                     set_active_pane(area)
                     toggle_maximize(area)
                     _tag_redraw_viewports()
+                    return {"RUNNING_MODAL"}
+                elif pkind == shell_input.PTR_VIEW_CUBE:
+                    msg = view_cube_click(*v_cube)
+                    if msg:
+                        st.log(msg)
+                    self._redraw()
                     return {"RUNNING_MODAL"}
                 elif pkind == shell_input.PTR_PANE_TITLE_ARROW:
                     if set_active_pane(area):
@@ -11947,6 +11990,7 @@ def _shell_chrome_event(event):
     corner = pane_corner_button_at(mx, my) if event.type == 'LEFTMOUSE' else None
     arrow = pane_title_arrow_at(mx, my) if event.type == 'LEFTMOUSE' else None
     title = pane_title_at(mx, my) if event.type == 'LEFTMOUSE' else None
+    cube = view_cube_at(mx, my) if event.type == 'LEFTMOUSE' else None
     hits = shell_input.pointer_bits(
         cmdbar_tab_row=cmdbar_tab,
         tool_scroll_viewport=tool_vp,
@@ -11958,6 +12002,7 @@ def _shell_chrome_event(event):
         pane_corner_button=corner is not None,
         pane_title_arrow=arrow is not None,
         pane_title=title is not None,
+        view_cube=cube is not None,
     )
     for pkind, pdetail in shell_input.pointer_plan(shell_input.PHASE_SHELL_CHROME, event, hits):
         if pkind == shell_input.PTR_SCROLL_CATEGORY_STRIP:
@@ -12017,6 +12062,11 @@ def _shell_chrome_event(event):
             _last_title_click = (time.monotonic(), _pane_key(area))
             set_active_pane(area)
             _tag_redraw_viewports()
+            return True
+        elif pkind == shell_input.PTR_VIEW_CUBE:
+            message = view_cube_click(*cube)
+            if message:
+                app_state.log(message)
             return True
     return False
 
@@ -12779,6 +12829,7 @@ def _track_cursor(mouse_x, mouse_y):
     _layer_hover_update(mouse_x, mouse_y)
     _tool_scroll_pointer(mouse_x, mouse_y)
     _title_arrow_hover_update(mouse_x, mouse_y)
+    _view_cube_hover_update(mouse_x, mouse_y)
     _option_hover_update(mouse_x, mouse_y)
     if not _point_in_view3d(mouse_x, mouse_y):
         # v7 retains the last real model coordinates when entering chrome. In
@@ -20693,6 +20744,185 @@ def pane_title_arrow_at(mouse_x, mouse_y):
     if snap is not None and snap.hit_title_arrow(mouse_x - region.x, mouse_y - region.y):
         return area, space, region
     return None
+
+
+# ---------------------------------------------------------------------------
+# THE VIEW CUBE
+#
+# A navigation cube in the top-right corner of every 3D viewport, like the
+# orientation gizmos in Blender and other modelers. It shows the scene axes in
+# the camera's orientation; each face is a 3x3 grid whose centre snaps to that
+# axis view and whose edges/corners snap to the neighbouring combined views.
+#
+# Rust owns the projection, the cell classification and the target quaternion
+# (`narwhal3d/native_view_cube.py`). This half only paints the returned polygons
+# and routes a click through the Rust pointer plan, exactly like the tab strip.
+# ---------------------------------------------------------------------------
+
+#: The hovered cell: ``(pane key, face, cell_u, cell_v, polygon)`` or None.
+_view_cube_hover = None
+
+
+def _view_cube_box(region, corner_rect):
+    """``(x0, y0, size)`` for the cube in a WINDOW region, or None if it cannot fit.
+
+    Placed just below the maximize/restore button, inset from the pane's
+    top-right corner. `corner_rect` is that button's box from the shared Rust
+    chrome snapshot, so both controls agree on where the corner is.
+    """
+    if corner_rect is None:
+        return None
+    size = _fpx(views.VIEW_CUBE_SIZE)
+    margin = _fpx(views.VIEW_CUBE_MARGIN)
+    x1 = region.width - margin
+    y1 = corner_rect[1] - _fpx(views.VIEW_CUBE_GAP)
+    x0, y0 = x1 - size, y1 - size
+    if x0 < 0 or y0 < 0:
+        return None
+    return (x0, y0, size)
+
+
+def _quad_tris(quad):
+    """Two triangles covering a convex quad."""
+    return [(quad[0], quad[1], quad[2]), (quad[0], quad[2], quad[3])]
+
+
+def _line_quad(p0, p1, width):
+    """A thick line from `p0` to `p1` as a quad, or None when degenerate."""
+    dx, dy = p1[0] - p0[0], p1[1] - p0[1]
+    length = math.hypot(dx, dy)
+    if length <= 1e-9:
+        return None
+    nx, ny = -dy / length * width * 0.5, dx / length * width * 0.5
+    return ((p0[0] + nx, p0[1] + ny), (p1[0] + nx, p1[1] + ny),
+            (p1[0] - nx, p1[1] - ny), (p0[0] - nx, p0[1] - ny))
+
+
+def _draw_view_cube(shader, area, region, rv3d, corner_rect):
+    """POST_PIXEL: the navigation cube of one 3D viewport."""
+    box = _view_cube_box(region, corner_rect)
+    if box is None:
+        return
+    quat = tuple(float(c) for c in rv3d.view_rotation)
+    faces = _vcube.layout(quat, *box)
+    visible = sorted((f for f in faces if f["visible"]), key=lambda f: f["depth"])
+    if not visible:
+        return
+    # Painter's order: the farthest visible face first.
+    face_tris, line_tris = [], []
+    for face in visible:
+        quad = face["polygon"]
+        face_tris += _quad_tris(quad)
+        for index in range(4):
+            thick = _line_quad(quad[index], quad[(index + 1) % 4], 1.0)
+            if thick is not None:
+                line_tris += _quad_tris(thick)
+        p0, p1, p2, p3 = quad
+
+        def cell_point(u, v):
+            top = (p0[0] + u * (p1[0] - p0[0]), p0[1] + u * (p1[1] - p0[1]))
+            bottom = (p3[0] + u * (p2[0] - p3[0]), p3[1] + u * (p2[1] - p3[1]))
+            return (top[0] + v * (bottom[0] - top[0]), top[1] + v * (bottom[1] - top[1]))
+
+        for k in (1.0 / 3.0, 2.0 / 3.0):
+            for a, b in ((cell_point(k, 0.0), cell_point(k, 1.0)),
+                         (cell_point(0.0, k), cell_point(1.0, k))):
+                thick = _line_quad(a, b, 1.0)
+                if thick is not None:
+                    line_tris += _quad_tris(thick)
+    hover = _view_cube_hover
+    hover_tris = (_quad_tris(hover[4])
+                  if hover is not None and hover[0] == _pane_key(area) else [])
+
+    _draw_tris(shader, face_tris, views.gpu_rgba(views.VIEW_CUBE_FACE_FILL, 0.72))
+    _draw_tris(shader, line_tris, views.gpu_rgba(views.VIEW_CUBE_EDGE, 0.35))
+    _draw_tris(shader, hover_tris, views.gpu_rgba(views.VIEW_CUBE_HOVER, 0.85))
+
+    # Labels last, over the fills and the grid.
+    blf = _paint_blf()
+    ink = views.gpu_rgba(views.VIEW_CUBE_TEXT)
+    for face in visible:
+        quad = face["polygon"]
+        centre = (sum(p[0] for p in quad) / 4.0, sum(p[1] for p in quad) / 4.0)
+        label = _vcube.FACE_NAMES[face["face"]]
+        size = _fpx(views.VIEW_CUBE_FONT)
+        blf.size(_DEFAULT_FONT_ID, size)
+        width, height = blf.dimensions(_DEFAULT_FONT_ID, label)
+        span = min(math.dist(quad[0], quad[1]), math.dist(quad[1], quad[2]))
+        if width > span * 0.86 and width > 0.0:
+            size *= span * 0.86 / width
+            if size < 5.0:
+                continue
+            blf.size(_DEFAULT_FONT_ID, size)
+            width, height = blf.dimensions(_DEFAULT_FONT_ID, label)
+        _draw_text(centre[0] - width / 2.0, centre[1] - height / 2.0, label, size, ink)
+
+
+def view_cube_at(mouse_x, mouse_y):
+    """``(area, hit)`` when the window cursor is on a view cube cell, else None.
+
+    The hit is the shared Rust result: ``face``, ``cell_u``/``cell_v``, ``axis``
+    (face + 1 for a centre cell) and the target view ``quat``.
+    """
+    area, space, region = _view3d_under_mouse(mouse_x, mouse_y)
+    if region is None or space is None or getattr(space, "region_3d", None) is None:
+        return None
+    snap = _pane_chrome_snapshot(area, region)
+    if snap is None:
+        return None
+    box = _view_cube_box(region, snap.corner_rect)
+    if box is None:
+        return None
+    try:
+        hit = _vcube.hit(tuple(space.region_3d.view_rotation), *box,
+                         mouse_x - region.x, mouse_y - region.y)
+    except Exception:  # noqa: BLE001
+        return None
+    return (area, hit) if hit is not None else None
+
+
+def _view_cube_hover_update(mouse_x, mouse_y):
+    """Track the hovered cube cell so the draw can highlight it."""
+    global _view_cube_hover
+    found = view_cube_at(mouse_x, mouse_y)
+    next_hover = None
+    if found is not None:
+        area, hit = found
+        next_hover = (_pane_key(area), hit["face"], hit["cell_u"], hit["cell_v"],
+                      hit["polygon"])
+    if next_hover != _view_cube_hover:
+        _view_cube_hover = next_hover
+        _tag_redraw_viewports()
+
+
+def view_cube_click(area, hit):
+    """Snap `area` to the picked cube cell. Returns the line to log, or None."""
+    global _view_cube_hover
+    space = _view3d_space(area)
+    rv3d = getattr(space, "region_3d", None) if space is not None else None
+    if rv3d is None or hit is None:
+        return None
+    # The highlighted cell was measured against the old orientation.
+    _view_cube_hover = None
+    if set_active_pane(area):
+        _tag_redraw_viewports()
+    quat = tuple(hit["quat"])
+    try:
+        from mathutils import Quaternion
+        rv3d.view_perspective = "ORTHO"
+        rv3d.view_rotation = Quaternion(quat)
+    except Exception as e:  # noqa: BLE001
+        return f"the view could not be set: {e!r}"
+    if hit["axis"]:
+        # Blender's own axis operator is the only way the construction grid
+        # learns the view is axis-aligned; keep the camera's target and zoom.
+        _apply_view_axis(area, quat, axis=_vcube.FACE_NAMES[hit["axis"] - 1],
+                         reset_camera=False)
+    _tag_redraw_viewports()
+    name = _vcube.FACE_NAMES[hit["face"]]
+    kind = ("view", "edge view", "corner view")[
+        sum(1 for c in (hit["cell_u"], hit["cell_v"]) if c != 1)]
+    return f"Snapped to the {name} {kind}"
 
 
 # --- maximize / restore ----------------------------------------------------

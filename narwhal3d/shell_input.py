@@ -75,7 +75,8 @@ PHASE_TITLE_DOUBLECLICK, PHASE_SHELL_CHROME, PHASE_MODAL_POINTER, PHASE_TOOL_SCR
  PTR_LAYER_NEW_BUTTON, PTR_COMMIT_LAYER_RENAME, PTR_LAYER_ROW, PTR_ACTIVATE_PANE,
  PTR_OFFER_POINT_PICK, PTR_COMPLETION_ITEM, PTR_COMPLETION_BOX, PTR_VIEWPORT_TAB,
  PTR_PANE_TITLE, PTR_PANE_CORNER_BUTTON, PTR_PANE_TITLE_ARROW, PTR_OFFER_GUMBALL_RELOCATE,
- PTR_OFFER_GUMBALL_BEGIN, PTR_SELECTION_IDLE, PTR_SELECTION_COMMAND) = range(49)
+ PTR_OFFER_GUMBALL_BEGIN, PTR_SELECTION_IDLE, PTR_SELECTION_COMMAND,
+ PTR_VIEW_CUBE) = range(50)
 POINTER_HITS = (
     "title_release_guard", "title_double_click_match", "tool_scroll_drag",
     "tool_scroll_indicator", "tool_scroll_track", "tool_scroll_thumb",
@@ -87,6 +88,7 @@ POINTER_HITS = (
     "layer_new_button", "layer_rename_editing", "layer_row", "in_view3d",
     "has_region", "has_space", "active_command", "wants_point",
     "completion_item", "completion_box", "gumball_numeric", "at_selection_step",
+    "view_cube",
 )
 _POINTER_HIT_INDEX = {name: 1 << i for i, name in enumerate(POINTER_HITS)}
 

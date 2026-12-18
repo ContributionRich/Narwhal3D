@@ -347,6 +347,7 @@ pub fn pointer_stage_code(stage: PointerStage) -> ModalStage {
         PointerStage::OfferGumballBegin => (46, 0),
         PointerStage::SelectionIdle => (47, 0),
         PointerStage::SelectionCommand => (48, 0),
+        PointerStage::ViewCube => (49, 0),
     };
     ModalStage { kind, detail }
 }
