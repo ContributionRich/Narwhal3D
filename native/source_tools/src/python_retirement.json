@@ -6966,6 +6966,29 @@
       "note": "Unused adapter removed; the native export stays."
     },
     {
+      "id": "object-names-commands-admission",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "SetObjectNameCmd",
+        "RenameCmd"
+      ],
+      "bytes": 6909,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/other_commands/object_names.rs other_commands::object_names::v1::Session",
+      "status": "twin",
+      "reachable": "runtime activation is deferred; Python SetObjectNameCmd and RenameCmd still handle production SetObjectName/Rename dispatch",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/other_commands_object_names.rs"
+        ],
+        "mutants": [
+          "native/command_core/src/other_commands/object_names.rs emit first document row ID instead of resolved target ID in NamePatchV1: witness_1_rename_collision_refuses_and_unique_rename_targets_a_when_b_is_first_row and 5 sibling tests RED, restored GREEN"
+        ]
+      },
+      "issue": 722,
+      "note": "Offline V1 foundation for SetObjectName and Rename (#722); 0 B retired pending qualified host activation."
+    },
+    {
       "id": "curve-endpoint-markers-v1",
       "python_file": "narwhal3d/commands.py",
       "symbols": [
