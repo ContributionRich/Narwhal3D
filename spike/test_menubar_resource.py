@@ -81,7 +81,7 @@ EXPECTED_RUNNABLE_COUNTS = {
     "Mesh": 0,
     "Drafting": 2,
     "Transform": 17,
-    "Analyze": 13,
+    "Analyze": 14,
     "Render": 0,
     "Tools": 8,
     "Window": 0,
@@ -98,7 +98,7 @@ EXPECTED_TODO_COUNTS = {
     "Mesh": 39,
     "Drafting": 32,
     "Transform": 17,
-    "Analyze": 1,
+    "Analyze": 0,
     "Render": 33,
     "Tools": 3,
     "Window": 2,
@@ -189,7 +189,7 @@ def _():
         for tab in data.toolbar_data.TABS for record in tab["buttons"]
         if record.get("command")
     }
-    assert len(todos) == 359, len(todos)
+    assert len(todos) == 358, len(todos)
     assert EXPECTED_SERVICE_TODOS <= payloads
     assert toolbar_commands - registered <= payloads
     for menu, label, command in todos:

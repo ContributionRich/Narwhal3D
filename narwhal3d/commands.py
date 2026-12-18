@@ -18002,6 +18002,203 @@ class CrvEndCmd(_CrvEndCmdBase):
     which = "end"
 
 
+class CrvDeviationCmd(Command):
+    """`CrvDeviation` -- report min/max deviation and overlap endpoints between two curves.
+
+    command_core owns the selection steps, SubCrv option and state flags, the Enter-to-clear
+    markers phase, cancel handling, and exact deviation math (`native/command_core/src/crv_deviation.rs`
+    + `native/pure_core/src/crv_deviation.rs`). Python keeps only the host glue: curve lookup
+    and SubCrv picking, plus read-only marker wires in `preview_lines`."""
+
+    name = "CrvDeviation"
+    accepts_subcrv = True
+    records_undo = False
+    description = "Report the minimum and maximum deviation between two curves, with markers."
+    steps = [
+        ("Select first curve:", OBJECTS),
+        ("Select second curve:", OBJECTS),
+        ("Press Enter to clear deviation markers:", TEXT),
+    ]
+    preselect_names = 2
+    cancel_on_empty_set = True
+    options = (
+        opts.Option("SubCrv", opts.MODE,
+                    help="Selects part of a curve as input."),
+    )
+
+    _native = None
+    _native_prompt = None
+    _finished = False
+
+    @property
+    def prompt(self) -> str:
+        if self._native is None or getattr(self, "_subcrv_state", None) is not None:
+            return super().prompt
+        return self._native_prompt
+
+    def prompt_segments(self):
+        """Role-aware prompt text and clickable options (omit SubCrv at ROLE_SHOWING)."""
+        if getattr(self, "_subcrv_state", None) is not None:
+            stage = self._subcrv_state.get("stage", "curve")
+            return opts.prompt_segments(SUBCRV_STAGE_PROMPTS[stage], ())
+        state = self._state()
+        if state is None:
+            return opts.prompt_segments(self.prompt, ())
+        if state.role == native_command.CRV_DEV_ROLE_FIRST:
+            return opts.prompt_segments("Select first curve:", self.options, self.opt)
+        if state.role == native_command.CRV_DEV_ROLE_SECOND:
+            return opts.prompt_segments("Select second curve:", self.options, self.opt)
+        return opts.prompt_segments(self._native_prompt or "", ())
+
+    def preview_curves(self, resolve, cursor):
+        """Display-only live SubCrv span while picking the second point."""
+        return self._subcrv_preview_curves(cursor)
+
+    def preview_lines(self):
+        """Read-only deviation marker wires while markers are displayed until Enter."""
+        state = self._state()
+        if state is None or state.role != native_command.CRV_DEV_ROLE_SHOWING:
+            return ()
+        wires = []
+        for iv in state.intervals:
+            for pa, pb in ((iv.min_a, iv.min_b), (iv.max_a, iv.max_b),
+                           (iv.start_a, iv.start_b), (iv.end_a, iv.end_b)):
+                wires.append((pa, pb))
+        return tuple(wires)
+
+    def _state(self):
+        try:
+            return self._native.crv_deviation_state() if self._native is not None else None
+        except native_command.CommandError:
+            return None
+
+    @staticmethod
+    def _sel_names(ctx):
+        getter = getattr(ctx, "selected_objects", None)
+        if not callable(getter):
+            return []
+        try:
+            return [o.name for o in (getter() or [])]
+        except Exception:  # noqa: BLE001
+            return []
+
+    def _accept(self, ctx, reply):
+        if reply.clear_selection and hasattr(ctx, "select_by_names"):
+            ctx.select_by_names([])
+        self._native_prompt = reply.prompt
+        state = self._state()
+        if state is None:
+            return state
+        self.args = list(state.names)
+        self.steps = [
+            (reply.prompt if i == state.step_index else "",
+             OBJECTS if i < 2 else TEXT)
+            for i in range(state.step_count)
+        ]
+        self.step_index = state.step_index
+        return state
+
+    def _send(self, ctx, kind, text=""):
+        reply = self._native.feed(kind, text, _registry_revision(ctx),
+                                  self._active_cplane(ctx), coords.MODEL_UNIT,
+                                  self._sel_names(ctx))
+        return reply, self._accept(ctx, reply)
+
+    def begin(self, ctx):
+        model = getattr(ctx, "model", None)
+        if model is not None:
+            selection_state.begin_command(model)
+        names = self._sel_names(ctx)
+        self._native = native_command.Session(
+            native_command.COMMAND_CRV_DEVIATION, _registry_revision(ctx),
+            self._active_cplane(ctx), coords.MODEL_UNIT, names)
+        self._subcurves = {}
+        self._finished = False
+        reply = self._native.first
+        state = self._accept(ctx, reply)
+        reply, _state = self._drain_curves(ctx, reply, state)
+        if reply.transition == native_command.PROMPT:
+            return (reply.message or None), False
+        self._finished = True
+        return reply.message, True
+
+    def _feed(self, text, ctx):
+        text = (text or "").strip()
+        if self._native is None and not self._finished:
+            msg, done = self.begin(ctx)
+            if done:
+                return msg, True
+        if self._native is None or self._state() is None:
+            return f"{self.name} cancelled", True
+        if (getattr(self, "_subcrv_state", None) is not None
+                and opts.match(text, self.options, self.opt).status == opts.NONE):
+            message, done = self._feed_subcrv(text, ctx)
+            if not done and self._subcrv_state is None and self._subcrv_result is not None:
+                state_now = self._state()
+                slot_idx = len(state_now.names) if state_now is not None else 0
+                slot_name = self._subcrv_result.source_name or "SubCrv"
+                self._subcurves[(slot_idx, slot_name)] = self._subcrv_result.curve
+                self._subcrv_result = None
+                reply, state = self._send(ctx, native_command.INPUT_TEXT, slot_name)
+                reply, _ = self._drain_curves(ctx, reply, state)
+                if reply.transition != native_command.PROMPT:
+                    self._finished = True
+                    return reply.message, True
+                return reply.message, False
+            if not done and self._subcrv_state is None and self._subcrv_result is None:
+                self._send(ctx, native_command.INPUT_ENTER)
+            if done:
+                self._finished = True
+            return message, done
+        reply, state = self._send(ctx, native_command.INPUT_TEXT, text)
+        if (reply.transition == native_command.PROMPT and state is not None
+                and state.role == native_command.CRV_DEV_ROLE_SUBCRV):
+            saved_args = self.args
+            self.args = []
+            try:
+                refusal, _done = self._begin_subcrv(ctx)
+            finally:
+                self.args = saved_args
+            if refusal:
+                self._send(ctx, native_command.INPUT_ENTER)
+                return refusal, False
+            return reply.message, False
+        reply, _state = self._drain_curves(ctx, reply, state)
+        if reply.transition == native_command.PROMPT:
+            return reply.message, False
+        self._finished = True
+        return reply.message, True
+
+    def _drain_curves(self, ctx, reply, state):
+        pinned_revision = _registry_revision(ctx)
+        while (reply.transition == native_command.PROMPT and state is not None
+               and state.role == native_command.CRV_DEV_ROLE_CURVES):
+            if _registry_revision(ctx) != pinned_revision:
+                reply, _ = self._send(ctx, native_command.INPUT_CANCEL)
+                return reply, None
+            idx = state.curve_count
+            reply = self._feed_curve(ctx, idx, state.names[idx], pinned_revision)
+            if _registry_revision(ctx) != pinned_revision:
+                reply, _ = self._send(ctx, native_command.INPUT_CANCEL)
+                return reply, None
+            state = self._accept(ctx, reply)
+        return reply, state
+
+    def _feed_curve(self, ctx, index, name, revision):
+        """Feed `name`'s exact NURBS form (or the picked SubCrv span) to command_core."""
+        geom = self._subcurves.pop((index, name), None) or ctx.geom_by_name(name)
+        if not isinstance(geom, r3.Curve):
+            return self._native.feed_curve(name, revision, flags=native_command.CURVE_NOT_A_CURVE)
+        nurbs = geom if isinstance(geom, r3.NurbsCurve) else geom.ToNurbsCurve()
+        if nurbs is None:
+            return self._native.feed_curve(name, revision, flags=native_command.CURVE_NO_NURBS)
+        flags = native_command.CURVE_CLOSED if geom.IsClosed else 0
+        return self._native.feed_curve(name, revision, nurbs_data.arrays(nurbs), flags)
+
+    def execute(self, ctx: NarwhalContext):
+        raise native_command.CommandError("CrvDeviation executes through its native session")
+
+
 class ExtractPtCmd(Command):
     """`ExtractPt` -- the command behavior. a point object per control point.
 
@@ -25137,7 +25334,7 @@ def _build_registry():
                 AngleCmd, RadiusCmd, DiameterCmd, AreaCentroidCmd,
                 VolumeCentroidCmd, EvaluatePtCmd, FlipCmd, DirCmd, MatchCrvDirCmd, WhatCmd,
                 ChangeDegreeCmd, InsertKnotCmd,
-                CrvStartCmd, CrvEndCmd,
+                CrvStartCmd, CrvEndCmd, CrvDeviationCmd,
                 ExtractPtCmd, ExtractControlPolygonCmd,
                 FilletCmd, ChamferCmd, SplitCmd, TrimCmd, IntersectCmd,
                 SetUserTextCmd, GetUserTextCmd, SetDocumentUserTextCmd, GetDocumentUserTextCmd,

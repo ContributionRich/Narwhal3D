@@ -34,6 +34,8 @@ _Static_assert(sizeof(NcArrayState) == 112, "array state");
 _Static_assert(sizeof(NcArrayPolarState) == 88, "array polar state");
 _Static_assert(sizeof(NcCurveInput) == 96, "curve input");
 _Static_assert(sizeof(NcDivideState) == 64, "divide state");
+_Static_assert(sizeof(NcCrvDeviationInterval) == 256, "crv deviation interval");
+_Static_assert(sizeof(NcCrvDeviationState) == 96, "crv deviation state");
 _Static_assert(sizeof(NcModePlanRequest) == 88, "mode plan request");
 
 static char prompt[256], message[128]; /* Circle's prompt is 167 bytes */
@@ -204,7 +206,7 @@ int main(void) {
     entry.name_capacity = sizeof cname;
     entry.reason = (uint8_t *)reason;
     entry.reason_capacity = sizeof reason;
-    CHECK(nc_catalog_count() == 200);
+    CHECK(nc_catalog_count() == 201);
     CHECK(nc_catalog_resolve((const uint8_t *)"m", 1, &entry) == NC_OK);
     CHECK(entry.executor == NC_EXECUTOR_HOST && entry.key_len == 4 && memcmp(key, "move", 4) == 0);
     NcCatalogConfig cfg = {NC_ABI_VERSION, sizeof cfg, 1, 7,
@@ -217,9 +219,9 @@ int main(void) {
     CHECK(entry.executor == NC_EXECUTOR_UNAVAILABLE && entry.provider == NC_PROVIDER_SOLID);
     CHECK(nc_catalog_resolve((const uint8_t *)"bxo", 3, &entry) == NC_NOT_FOUND);
     /* the module that did not load follows the reported ones */
-    CHECK(nc_catalog_entry(199, &entry) == NC_OK && entry.name_len == 16 && memcmp(cname, "TruncatedPyramid", 16) == 0);
+    CHECK(nc_catalog_entry(200, &entry) == NC_OK && entry.name_len == 16 && memcmp(cname, "TruncatedPyramid", 16) == 0);
     CHECK(entry.executor == NC_EXECUTOR_UNAVAILABLE && entry.reason_len > 0);
-    CHECK(nc_catalog_entry(200, &entry) == NC_NOT_FOUND);
+    CHECK(nc_catalog_entry(201, &entry) == NC_NOT_FOUND);
     char options[32], amessage[96];
     NcCatalogAlias alias;
     memset(&alias, 0, sizeof alias);

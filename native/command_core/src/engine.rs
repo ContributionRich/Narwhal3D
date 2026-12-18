@@ -19,6 +19,7 @@
 //! request ordering, revision binding and the explicit `Unsupported` refusals.
 use crate::array;
 use crate::array_polar;
+use crate::crv_deviation;
 use crate::divide;
 use crate::ellipse;
 use crate::extrude;
@@ -76,6 +77,8 @@ pub enum CommandId {
     ArrayPolar = 31,
     /// Points along curves, or the curves split, at exact stations.
     Divide = 32,
+    /// Report minimum and maximum deviation between two curves, with markers.
+    CrvDeviation = 33,
 }
 
 impl CommandId {
@@ -113,6 +116,7 @@ impl CommandId {
             30 => Some(Self::Array),
             31 => Some(Self::ArrayPolar),
             32 => Some(Self::Divide),
+            33 => Some(Self::CrvDeviation),
             _ => None,
         }
     }
@@ -630,6 +634,7 @@ impl CommandId {
             Self::ArrayPolar => array_polar::descriptor(),
             // MEASURED: commands.py DivideCmd; `divide::DivideState` owns the steps.
             Self::Divide => divide::descriptor(),
+            Self::CrvDeviation => crv_deviation::descriptor(),
             // MEASURED: commands.py RectangleCmd (#320). Dynamic steps/modes are owned by
             // `rectangle::RectangleState`; the descriptor supplies the canonical option list
             // and initial steps.
@@ -1468,6 +1473,8 @@ pub struct Session {
     array_polar: array_polar::ArrayPolarState,
     /// `Divide` mode, value, SubCrv and fed curves.
     divide: divide::DivideState,
+    /// `CrvDeviation` curve selection, SubCrv state, and computed deviation/markers.
+    crv_deviation: crv_deviation::CrvDeviationState,
 }
 
 fn cylinder_descriptor(diameter: bool) -> Arc<Descriptor> {
@@ -1611,6 +1618,7 @@ impl Session {
             array: array::ArrayState::default(),
             array_polar: array_polar::ArrayPolarState,
             divide: divide::DivideState::default(),
+            crv_deviation: crv_deviation::CrvDeviationState::default(),
         };
         if command == Some(CommandId::Array) {
             session.array.sync(&mut session.protocol);
@@ -1711,15 +1719,19 @@ impl Session {
         curve: crate::curve_input::CurveData,
     ) -> Result<(Self, Reply), Error> {
         self.admit(request, revision)?;
-        if self.command != Some(CommandId::Divide) {
-            return Err(Error::Unsupported);
-        }
         let mut next = Self {
             last_request: request,
             revision,
             ..self.clone()
         };
-        let step = next.divide.feed_curve(&next.protocol, curve)?;
+        let step = match self.command {
+            Some(CommandId::Divide) => next.divide.feed_curve(&next.protocol, curve)?,
+            Some(CommandId::CrvDeviation) => {
+                next.crv_deviation
+                    .feed_curve(&next.protocol, revision, curve)?
+            }
+            _ => return Err(Error::Unsupported),
+        };
         Ok(next.after(request, step))
     }
 
@@ -1886,6 +1898,10 @@ impl Session {
             Next::Finish => {
                 self.state = State::Finished;
                 Transition::Cancelled
+            }
+            Next::Done => {
+                self.state = State::Finished;
+                Transition::Done
             }
             Next::Execute => {
                 let payload = match self.command {
@@ -2226,6 +2242,11 @@ impl Session {
                         }
                     }
                     Some(CommandId::Loft) => self.loft(),
+                    Some(CommandId::CrvDeviation) => {
+                        self.state = State::Finished;
+                        let reply = self.reply(request, Transition::Done, message, clear_selection);
+                        return (self, reply);
+                    }
                     None => Payload::Execute(self.protocol.args.clone()),
                 };
                 let effect = Effect {
@@ -3291,6 +3312,17 @@ impl Session {
         Ok(self.divide.snapshot(&self.protocol))
     }
 
+    /// Read-only `CrvDeviation` session state for prompt mirror, curve feed, and markers.
+    pub fn crv_deviation_state(&self) -> Result<crv_deviation::CrvDeviationSnapshot, Error> {
+        if self.state == State::Finished {
+            return Err(Error::Closed);
+        }
+        if self.command != Some(CommandId::CrvDeviation) {
+            return Err(Error::Unsupported);
+        }
+        Ok(self.crv_deviation.snapshot(&self.protocol))
+    }
+
     /// Read-only `ArrayPolar` session state for the host's prompt mirror and preview (#705).
     pub fn array_polar_state(&self) -> Result<array_polar::ArrayPolarSnapshot, Error> {
         if self.state == State::Finished {
@@ -4209,6 +4241,10 @@ impl Session {
         }
         if self.command == Some(CommandId::Divide) {
             let step = next.divide.feed(&mut next.protocol, input, ctx)?;
+            return Ok(next.after(request, step));
+        }
+        if self.command == Some(CommandId::CrvDeviation) {
+            let step = next.crv_deviation.feed(&mut next.protocol, input, ctx)?;
             return Ok(next.after(request, step));
         }
         if self.command == Some(CommandId::ArrayPolar) {

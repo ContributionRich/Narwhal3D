@@ -112,6 +112,8 @@ const COMMAND_CORE_SOURCES: &[&str] = &[
     "native/command_core/tests/extract_control_polygon_v1.rs",
     "native/command_core/src/curve_endpoint_markers_v1.rs",
     "native/command_core/tests/curve_endpoint_markers_v1.rs",
+    "native/command_core/src/crv_deviation.rs",
+    "native/command_core/tests/crv_deviation.rs",
 ];
 
 const COMPLETENESS_SOURCES: &[&str] = &[
@@ -496,6 +498,7 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
             "native/pure_core/src/display_modes.rs",
             "native/pure_core/src/distribute.rs",
             "native/pure_core/src/divide.rs",
+            "native/pure_core/src/crv_deviation.rs",
             "native/pure_core/src/divide_chord.rs",
             "native/pure_core/src/dxf.rs",
             "native/pure_core/src/earclip.rs",
