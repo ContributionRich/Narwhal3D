@@ -921,14 +921,24 @@ run() {
     ),
     (
         r#"if [[ "$NW_GATE_PROFILE" == lean ]]; then
-    run "source-tools Rust contracts (lean: release qualification excluded)" \
-        env NW_SOURCE_TOOLS_TESTS=lean scripts/source_tools.sh test
+    # One compile, then the slow test binaries run as parallel groups from it.
+    run "source-tools Rust contracts build (lean: release qualification excluded)" \
+        env NW_SOURCE_TOOLS_TESTS=lean-build scripts/source_tools.sh test
     run "source-tools Rust release-qualification contracts" false   # planned as K: never runs in lean
 else
     run "source-tools Rust contracts" scripts/source_tools.sh test
 fi
+run "public preview and document producer qualification" "$PYTHON" scripts/test_source_tools_host.py
+if [[ "$NW_GATE_PROFILE" == lean ]]; then
+    for piece in pure_gate mutations python_retirement rest; do
+        gate_group "source-tools-${piece//_/-}" --after source-tools
+        run "source-tools Rust contracts: $piece" \
+            env "NW_SOURCE_TOOLS_TESTS=lean:$piece" scripts/source_tools.sh test
+    done
+fi
 "#,
         r#"run "source-tools Rust contracts" scripts/source_tools.sh test
+run "public preview and document producer qualification" "$PYTHON" scripts/test_source_tools_host.py
 "#,
     ),
     (

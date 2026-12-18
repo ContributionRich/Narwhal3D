@@ -310,6 +310,19 @@ pub const RELEASE_QUALIFICATION_TESTS: &[&str] = &[
 fn lean_test_selection(root: &Path, profile: Option<String>) -> Result<Vec<String>, String> {
     match profile.as_deref() {
         None | Some("") | Some("full") => Ok(Vec::new()),
+        Some("lean-build") => {
+            let mut args = lean_test_selection(root, Some("lean".into()))?;
+            args.push("--no-run".into());
+            Ok(args)
+        }
+        Some(piece) if piece.starts_with("lean:") => {
+            let piece = &piece["lean:".len()..];
+            if !LEAN_PIECES.contains(&piece) {
+                return Err(format!("unknown source-tools lean piece {piece:?}"));
+            }
+            let lean = lean_test_selection(root, Some("lean".into()))?;
+            Ok(lean_piece(&lean, piece))
+        }
         Some("lean") => {
             let dir = root.join("native/source_tools/tests");
             let mut names: Vec<String> = std::fs::read_dir(&dir)
@@ -337,6 +350,38 @@ fn lean_test_selection(root: &Path, profile: Option<String>) -> Result<Vec<Strin
         }
         Some(other) => Err(format!("unknown NW_SOURCE_TOOLS_TESTS profile {other:?}")),
     }
+}
+
+/// Lean pieces run as separate gate groups after one shared `lean-build` compile,
+/// so the slow test binaries run side by side instead of one after another.
+/// `rest` takes every selection that no named piece claims.
+pub const LEAN_PIECES: &[&str] = &["pure_gate", "mutations", "python_retirement", "rest"];
+
+fn lean_piece(lean: &[String], piece: &str) -> Vec<String> {
+    let named = &LEAN_PIECES[..LEAN_PIECES.len() - 1];
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < lean.len() {
+        if lean[i] == "--test" {
+            let name = &lean[i + 1];
+            let owner = if named.contains(&name.as_str()) {
+                name.as_str()
+            } else {
+                "rest"
+            };
+            if owner == piece {
+                out.push("--test".to_owned());
+                out.push(name.clone());
+            }
+            i += 2;
+        } else {
+            if piece == "rest" {
+                out.push(lean[i].clone());
+            }
+            i += 1;
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -378,5 +423,26 @@ mod lean_selection_tests {
         assert!(lean.iter().any(|a| a == "contracts"));
         assert!(lean.iter().any(|a| a == "python_retirement"));
         assert!(lean_test_selection(&root, Some("fast".into())).is_err());
+        // The pieces partition the lean selection exactly: nothing dropped, nothing twice.
+        let build = lean_test_selection(&root, Some("lean-build".into())).unwrap();
+        assert_eq!(build.last().map(String::as_str), Some("--no-run"));
+        assert_eq!(&build[..build.len() - 1], &lean[..]);
+        let mut seen: Vec<String> = Vec::new();
+        for piece in ["pure_gate", "mutations", "python_retirement", "rest"] {
+            let sel = lean_test_selection(&root, Some(format!("lean:{piece}"))).unwrap();
+            assert!(!sel.is_empty(), "{piece} selects nothing");
+            if piece != "rest" {
+                assert_eq!(sel, vec!["--test".to_owned(), piece.to_owned()]);
+            }
+            for a in sel.into_iter().filter(|a| a != "--test") {
+                assert!(!seen.contains(&a), "{a} selected twice");
+                seen.push(a);
+            }
+        }
+        let mut want: Vec<String> = lean.iter().filter(|a| *a != "--test").cloned().collect();
+        want.sort();
+        seen.sort();
+        assert_eq!(seen, want, "pieces must cover the lean selection");
+        assert!(lean_test_selection(&root, Some("lean:other".into())).is_err());
     }
 }

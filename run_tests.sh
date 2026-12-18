@@ -294,13 +294,21 @@ run "preflight: native presentation provenance" "$PYTHON" -B spike/test_deferred
 run "preflight: Windows build contracts" "$PYTHON" -B spike/test_windows_build.py
 gate_group source-tools --after packaging
 if [[ "$NW_GATE_PROFILE" == lean ]]; then
-    run "source-tools Rust contracts (lean: release qualification excluded)" \
-        env NW_SOURCE_TOOLS_TESTS=lean scripts/source_tools.sh test
+    # One compile, then the slow test binaries run as parallel groups from it.
+    run "source-tools Rust contracts build (lean: release qualification excluded)" \
+        env NW_SOURCE_TOOLS_TESTS=lean-build scripts/source_tools.sh test
     run "source-tools Rust release-qualification contracts" false   # planned as K: never runs in lean
 else
     run "source-tools Rust contracts" scripts/source_tools.sh test
 fi
 run "public preview and document producer qualification" "$PYTHON" scripts/test_source_tools_host.py
+if [[ "$NW_GATE_PROFILE" == lean ]]; then
+    for piece in pure_gate mutations python_retirement rest; do
+        gate_group "source-tools-${piece//_/-}" --after source-tools
+        run "source-tools Rust contracts: $piece" \
+            env "NW_SOURCE_TOOLS_TESTS=lean:$piece" scripts/source_tools.sh test
+    done
+fi
 gate_group host-native --after packaging
 run "packaging: bootstrap" scripts/bootstrap_dev_linux.sh --self-check
 run "development setup: runtime, headers and pinned inputs" "$PYTHON" -B spike/test_dev_setup.py
