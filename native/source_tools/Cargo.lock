@@ -184,12 +184,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "narwhal-platform-host"
+version = "0.1.0"
+
+[[package]]
 name = "narwhal-source-tools"
 version = "0.1.0"
 dependencies = [
  "base64",
  "flate2",
  "libloading",
+ "narwhal-platform-host",
  "regex",
  "ruzstd",
  "serde",

@@ -120,6 +120,9 @@ pub const COMPILE_INPUTS: &[&str] = &[
     "blender_patches/narwhal3d_window_icons.json",
     "scripts/bootstrap_dev_linux.sh",
     "rhino3dm_patches/build_rhino3dm.sh",
+    // Path dependency of this crate.
+    "native/platform_host/Cargo.toml",
+    "native/platform_host/src/lib.rs",
 ];
 
 pub fn copy_compile_inputs(original: &Path, scratch: &Path) {

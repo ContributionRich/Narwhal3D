@@ -924,3 +924,17 @@ fn startup_dependency_inputs_are_hashed_and_drift_is_refused() {
     fs::write(&startup, "pub const STARTUP: u32 = 2;\n").unwrap();
     assert!(stage_with_ops(&sandbox.root, &library, &receipt, &mut sandbox.ops).is_err());
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn real_available_memory_is_reported_in_kib() {
+    use narwhal_source_tools::app_gate::RealGateOps;
+    let meminfo = std::fs::read_to_string("/proc/meminfo").unwrap();
+    let direct = parse_mem_available_kib(&meminfo).unwrap();
+    let real = RealGateOps::default().mem_available_kib().unwrap();
+    // Free memory moves between the two reads; a unit error is 1024x off.
+    assert!(
+        real > direct / 2 && real < direct * 2,
+        "real {real} vs {direct}"
+    );
+}
