@@ -302,3 +302,45 @@ fn the_default_layout_is_four_views_each_drawing_the_document() {
         assert!(title > 10, "quadrant {qx},{qy} has a title: {title}");
     }
 }
+
+/// The Save preview is the Perspective view rendered alone: a tall thin box stands
+/// up in it (a plan view would show its small square footprint).
+#[test]
+fn the_thumbnail_is_the_perspective_view() {
+    let mut doc = document::Document::default();
+    doc.objects.push(document::Object {
+        id: [7; 16],
+        color: [200, 30, 40, 255],
+        geometry: narwhal_host::geom::boxed(
+            [-0.5, -0.5, 0.0],
+            [0.5, 0.5, 0.0],
+            10.0,
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+        )
+        .unwrap(),
+    });
+    let scene = Scene::new(doc, 800.0, 600.0);
+    let gpu = Gpu::new(None, Gpu::instance()).unwrap();
+    let (w, h) = (300u32, 200u32);
+    let p = scene.thumbnail(&gpu, Mode::Shaded, w, h);
+    assert_eq!(p.len(), (w * h * 4) as usize);
+    // The red box's pixels (the grid and background are grey).
+    let (mut x0, mut x1, mut y0, mut y1) = (w, 0, h, 0);
+    for y in 0..h {
+        for x in 0..w {
+            let i = ((y * w + x) * 4) as usize;
+            if p[i] as i32 - p[i + 1] as i32 > 60 {
+                (x0, x1, y0, y1) = (x0.min(x), x1.max(x), y0.min(y), y1.max(y));
+            }
+        }
+    }
+    assert!(x1 > x0 && y1 > y0, "the box is drawn");
+    assert!(
+        y1 - y0 > 2 * (x1 - x0),
+        "it stands up: {}x{}",
+        x1 - x0,
+        y1 - y0
+    );
+}

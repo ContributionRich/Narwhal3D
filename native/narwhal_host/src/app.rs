@@ -67,11 +67,17 @@ pub struct App {
     /// sets it in a `dialogs` build; headless runs keep typed paths).
     pub dialogs: bool,
     pub clipboard: Box<dyn Clipboard>,
+    /// Renders the Save preview (the Perspective view) as `(width, height, RGBA rows)`;
+    /// the window and headless runs install one. `None`: files are saved without one.
+    pub thumbnail: Option<Thumbnailer>,
     cursor: Option<(f64, f64)>,
     lock: Option<P3>,
     /// The layer whose new name the next command line is (layer menu Rename).
     renaming: Option<narwhal_host_document::Id>,
 }
+
+/// See [`App::thumbnail`].
+pub type Thumbnailer = Box<dyn FnMut(&Scene, Mode) -> Result<(u32, u32, Vec<u8>), String>>;
 
 /// Chrome command keys the host runs itself (view commands and history), besides the
 /// native catalog's.
@@ -265,6 +271,7 @@ impl App {
             seen_revision: 0,
             dialogs: false,
             clipboard: Box::new(MemoryClipboard::default()),
+            thumbnail: None,
             cursor: None,
             lock: None,
             renaming: None,
@@ -498,9 +505,23 @@ impl App {
             }
         };
         self.ensure_authority().map_err(|e| format!("Save: {e}"))?;
+        let shot = self.thumbnail.as_mut().map(|f| f(&self.scene, self.mode));
         let a = self.history.authority.as_mut().expect("set above");
+        let mut note = String::new();
+        match shot {
+            Some(Ok((w, h, px))) => {
+                if let Err(e) = a.doc.set_preview(w, h, px, false) {
+                    note = format!(" (no preview image: {})", e.message());
+                }
+            }
+            Some(Err(e)) => note = format!(" (no preview image: {e})"),
+            None => {}
+        }
         a.save(&path).map_err(|e| format!("Save: {e}"))?;
-        Ok(format!("Saved {}", path.display()))
+        if let Some(e) = a.doc.preview_error() {
+            note = format!(" ({e})");
+        }
+        Ok(format!("Saved {}{note}", path.display()))
     }
 
     /// Makes the host's objects authoritative (a new document holding them as one step)
@@ -3044,6 +3065,27 @@ mod command_breadth {
         ];
         let r = |q: P3| ((q[0] - centre[0]).powi(2) + (q[1] - centre[1]).powi(2)).sqrt();
         assert!((r(p[0]) - 2.0).abs() < 1e-9, "{}", r(p[0]));
+    }
+
+    /// Save embeds the thumbnailer's image as the file preview.
+    #[test]
+    fn save_embeds_the_thumbnail_as_the_file_preview() {
+        let (mut a, _) = with_line();
+        a.thumbnail = Some(Box::new(|_: &Scene, _: Mode| {
+            Ok((64, 48, [200u8, 30, 40, 255].repeat(64 * 48)))
+        }));
+        let dir = std::env::temp_dir().join(format!("nw-host-thumb-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("t.3dm");
+        typed(&mut a, &format!("Save {}\n", path.display()));
+        assert!(last(&a).starts_with("Saved "), "{}", last(&a));
+        assert!(!last(&a).contains("preview"), "{}", last(&a));
+        let img = narwhal_document_core::preview::read_preview(&path)
+            .unwrap()
+            .expect("a preview");
+        let px = &img.pixels[..4];
+        assert!(px[0] > 150 && px[1] < 80 && px[2] < 90, "{px:?}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

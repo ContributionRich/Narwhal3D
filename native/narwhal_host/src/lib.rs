@@ -282,6 +282,22 @@ impl Scene {
         renderer.set_wires(gpu, &self.wires, &self.colors(renderer.mode, true));
     }
 
+    /// The file preview: the Perspective view (layout slot 1) rendered alone into a
+    /// `width` x `height` offscreen frame in display `mode`. RGBA8 rows, top to bottom.
+    pub fn thumbnail(&self, gpu: &Gpu, mode: render::Mode, width: u32, height: u32) -> Vec<u8> {
+        let mut renderer = Renderer::new(gpu, render::FORMAT);
+        renderer.mode = mode;
+        self.upload(gpu, &mut renderer);
+        let mut cam = self.views[1].camera.clone();
+        cam.x0 = 0.0;
+        cam.y0 = 0.0;
+        cam.width = width as f64;
+        cam.height = height as f64;
+        let target = render::Offscreen::new(gpu, width, height);
+        renderer.draw_view(gpu, &cam, &target.color_view, &target.depth_view, true);
+        target.read(gpu)
+    }
+
     pub fn pick(&self, x: f64, y: f64) -> Option<pick::Pick> {
         let cam = &self.views[self.view_at(x, y).unwrap_or(self.active)].camera;
         pick::pick(cam, &self.shaded, &self.wires, x, y)

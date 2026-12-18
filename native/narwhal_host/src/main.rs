@@ -194,7 +194,26 @@ fn load(args: &Args) -> Result<(Scene, Option<Authority>), String> {
     Ok((scene, authority))
 }
 
+/// OURS: the Save preview is rendered at this size; narwhal-document-core scales it to
+/// the openNURBS preview size, as the app does.
+const THUMBNAIL: (u32, u32) = (600, 400);
+
 fn make_app(loaded: (Scene, Option<Authority>), mode: Mode, height: u32) -> App {
+    let mut app = make_app_inner(loaded, mode, height);
+    // Its own GPU device, made on the first Save only.
+    let mut gpu: Option<Gpu> = None;
+    app.thumbnail = Some(Box::new(move |scene: &Scene, mode: Mode| {
+        if gpu.is_none() {
+            gpu = Some(Gpu::new(None, Gpu::instance())?);
+        }
+        let g = gpu.as_ref().expect("made above");
+        let (w, h) = THUMBNAIL;
+        Ok((w, h, scene.thumbnail(g, mode, w, h)))
+    }));
+    app
+}
+
+fn make_app_inner(loaded: (Scene, Option<Authority>), mode: Mode, height: u32) -> App {
     match loaded {
         (scene, Some(a)) => App::open(a, scene, mode, height),
         (scene, None) => App::new(scene, mode, height),
