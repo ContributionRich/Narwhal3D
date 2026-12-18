@@ -4,6 +4,8 @@ All notable public changes will be recorded here. Narwhal 3D is an extremely ear
 
 ## Unreleased
 
+- **SurfaceFillet native policy core:** Rust `pure_core::surface_fillet` now owns two-set surface-selection validation (per-side connectivity, side overlap, named gap offenders), tangent-chain propagation with angle and gap tolerances, closed-chain ordering, conic fillet cross-sections (circular default with a sharpness parameter), measured G0/G1/G2 continuity, single-span Bezier span policy and start/end condition planning. The required `native_surface_fillet` adapter carries the C ABI, and the box-topology host sampling of shared Brep edges is exercised against rhino3dm. The exact OCCT chain-fillet construction and the `FilletSrf` command are not implemented yet; docs/gaps.md records the remaining work.
+
 ## 0.4.15 — 2026-11-28
 
 Changes since the published 0.4.14 packages:

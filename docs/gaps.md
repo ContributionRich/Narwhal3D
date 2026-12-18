@@ -82,7 +82,7 @@ Remaining work includes:
 | Extrusion | Partial | Remaining output (`Output=SubD`) and tapered smooth-corner (`Corners=Smooth`) options |
 | Surface offset | Partial | Polysurfaces, both sides, corners, through-point, loose mode, certified fitted deviation |
 | Surface intersection/trim | Partial | Kernel intersection curves, polysurface trims, periodic seams, tangency/overlap handling |
-| Blend/fillet/match/connect | Missing | Shared continuity solver with measured G0/G1/G2 behavior |
+| Blend/fillet/match/connect | Missing | The native SurfaceFillet policy core exists in Rust (`pure_core::surface_fillet`): two-set chain validation and propagation, conic sections, measured G0/G1/G2, Bezier span policy and end conditions. The exact OCCT chain-fillet construction, the `FilletSrf` command/UI and kernel-backed document output remain |
 | Network/patch | Missing | Tolerance-fitted construction with achieved-deviation reporting |
 | Pull/untrim | Missing command breadth | Trim-aware pull and retained underlying-surface reconstruction |
 | Surface control editing | Missing | Master-aware control-point, degree, knot, rebuild, and fairing operations |
