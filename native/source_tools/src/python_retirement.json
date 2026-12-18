@@ -8567,6 +8567,31 @@
       },
       "issue": 681,
       "note": "Offline V1 foundation for A8 IO format/route/default models (#681); exact AST byte sum for _normalise (615 B) + _export_route (230 B) = 845 B; 0 B retired pending qualified host activation."
+    },
+    {
+      "id": "import-diagnostics-named-summary",
+      "python_file": "narwhal3d/import_commands.py",
+      "symbols": [
+        "_named",
+        "_summary"
+      ],
+      "bytes": 778,
+      "native_adapter": null,
+      "native_replacement": "native/application_core/src/import_diagnostics.rs narwhal_import_diagnostics_create_v1 / narwhal_import_diagnostics_append_v1 / narwhal_import_diagnostics_finalize_v1 / narwhal_import_diagnostics_read_v1 / narwhal_import_diagnostics_release_v1",
+      "status": "twin",
+      "reachable": "offline V1 foundation: live Python _named, _summary, and _read_3dm formatting loops in narwhal3d/import_commands.py remain pending host activation",
+      "evidence": {
+        "tests": [
+          "native/application_core/tests/import_diagnostics.rs",
+          "spike/test_import.py",
+          "spike/test_import_3dm_resources.py"
+        ],
+        "mutants": [
+          "native/application_core/src/import_diagnostics.rs Disposition::Refused increments carried_resources: literal_refused_r_stays_refused_and_carried_zero_in_report_and_message RED, restored GREEN"
+        ]
+      },
+      "issue": 682,
+      "note": "Offline V1 foundation for import diagnostics (#682); 0 B retired pending qualified host activation and message parity."
     }
   ],
   "tooling_entries": [
