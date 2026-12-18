@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The byte formats crossing to cpp/hostdoc.cpp (little-endian, length-prefixed UTF-8).
 use crate::{
-    Attributes, BlockDefinition, DimStyle, Document, Error, Geometry, Group, HatchPattern, Id,
-    Instance, Layer, Linetype, Material, NamedCPlane, NamedView, Object, Payload, Result,
+    Attributes, BlockDefinition, DimStyle, Document, EmbeddedFile, Error, Geometry, Group,
+    HatchPattern, Id, Instance, Layer, Linetype, Material, NamedCPlane, NamedView, Object, Payload,
+    Result,
 };
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -137,6 +138,7 @@ pub(crate) struct Export {
     pub current_layer: Id,
     pub groups: Vec<Group>,
     pub materials: Vec<Material>,
+    pub embedded: Vec<EmbeddedFile>,
     pub layer_materials: HashMap<Id, Id>,
     pub blocks: Vec<BlockDefinition>,
     pub document_text: Vec<(String, String)>,
@@ -235,6 +237,16 @@ pub(crate) fn parse_export(bytes: &[u8]) -> Result<Export> {
             name: r.str()?,
             diffuse: r.color()?,
             transparency: r.f64()?,
+            texture: r.str()?,
+        });
+    }
+    let mut embedded = Vec::new();
+    for _ in 0..r.u32()? {
+        let name = r.str()?;
+        let n = r.u32()? as usize;
+        embedded.push(EmbeddedFile {
+            name,
+            bytes: r.take(n)?.into(),
         });
     }
     let mut layer_materials = HashMap::new();
@@ -304,6 +316,7 @@ pub(crate) fn parse_export(bytes: &[u8]) -> Result<Export> {
         current_layer,
         groups,
         materials,
+        embedded,
         layer_materials,
         blocks,
         document_text,
@@ -404,6 +417,13 @@ pub(crate) fn save_plan(doc: &Document, overrides: &HashMap<Id, Arc<[u8]>>) -> V
         w.str(&m.name);
         w.0.extend_from_slice(&m.diffuse);
         w.f64(m.transparency);
+        w.str(&m.texture);
+    }
+    // embedded files: the whole table [name, bytes] (it replaces the file's)
+    w.u32(doc.embedded.len() as u32);
+    for e in &doc.embedded {
+        w.str(&e.name);
+        w.blob(&e.bytes);
     }
     // layer materials: flag 0 keep / 1 [layer id, material id] for every layer
     if doc.layer_materials == doc.base.layer_materials {

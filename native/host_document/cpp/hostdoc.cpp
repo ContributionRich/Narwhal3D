@@ -392,15 +392,33 @@ Bytes export_model(const ONX_Model& m) {
         groups.id(c->Id()); groups.str(c->Name()); ++ng;
     }
     o.u32(ng); o.bytes(groups.b.data(), groups.b.size());
-    // render materials: id, name, diffuse colour, transparency (0 opaque .. 1 clear)
+    // render materials: id, name, diffuse colour, transparency (0 opaque .. 1 clear),
+    // the first bitmap texture's file name (empty: none)
     Out mats; uint32_t nm = 0;
     ONX_ModelComponentIterator mi(m, ON_ModelComponent::Type::RenderMaterial);
     for (const ON_ModelComponent* c = mi.FirstComponent(); c; c = mi.NextComponent())
         if (const ON_Material* mat = ON_Material::Cast(c)) {
             mats.id(mat->Id()); mats.str(mat->Name()); mats.color(mat->Diffuse());
-            mats.f64(mat->Transparency()); ++nm;
+            mats.f64(mat->Transparency());
+            const int ti = mat->FindTexture(nullptr, ON_Texture::TYPE::bitmap_texture);
+            mats.str(ti >= 0 ? mat->m_textures[ti].m_image_file_reference.FullPath() : ON_wString());
+            ++nm;
         }
     o.u32(nm); o.bytes(mats.b.data(), mats.b.size());
+    // embedded files: name, bytes
+    Out emb; uint32_t ne = 0;
+    ONX_ModelComponentIterator ei(m, ON_ModelComponent::Type::EmbeddedFile);
+    for (const ON_ModelComponent* c = ei.FirstComponent(); c; c = ei.NextComponent())
+        if (const ON_EmbeddedFile* f = ON_EmbeddedFile::Cast(c)) {
+            ON_Buffer buf;
+            if (!f->SaveToBuffer(buf)) throw std::runtime_error("an embedded file could not be read");
+            Bytes data(static_cast<size_t>(buf.Size()));
+            buf.SeekFromStart(0);
+            if (!data.empty() && buf.Read(data.size(), data.data()) != data.size())
+                throw std::runtime_error("an embedded file could not be read");
+            emb.str(f->Filename()); emb.blob(data); ++ne;
+        }
+    o.u32(ne); o.bytes(emb.b.data(), emb.b.size());
     // each layer's render material (nil for none)
     Out lmats; uint32_t nlm = 0;
     ONX_ModelComponentIterator lmi(m, ON_ModelComponent::Type::Layer);
@@ -1146,6 +1164,13 @@ int nhd_save(const void* model, const uint8_t* plan, size_t n, const char* path,
             const double transparency = in.f64();
             if (!(transparency >= 0.0 && transparency <= 1.0))
                 throw std::runtime_error("material transparency outside 0..1");
+            const ON_wString texture = in.str();
+            auto set_texture = [&](ON_Material& mt) {
+                const int ti = mt.FindTexture(nullptr, ON_Texture::TYPE::bitmap_texture);
+                if (ti >= 0) mt.m_textures.Remove(ti);
+                if (!texture.IsEmpty() && mt.AddTexture(texture, ON_Texture::TYPE::bitmap_texture) < 0)
+                    throw std::runtime_error("openNURBS refused a material texture");
+            };
             if (flag == 1) {
                 ON_ModelComponentReference ref = fresh.ComponentFromId(ON_ModelComponent::Type::RenderMaterial, id);
                 ON_Material* mat = const_cast<ON_Material*>(ON_Material::Cast(ref.ModelComponent()));
@@ -1153,12 +1178,38 @@ int nhd_save(const void* model, const uint8_t* plan, size_t n, const char* path,
                 mat->SetName(name);
                 mat->SetDiffuse(color);
                 mat->SetTransparency(transparency);
+                set_texture(*mat);
                 continue;
             }
             ON_Material mat;
             mat.SetId(id); mat.SetName(name); mat.SetDiffuse(color);
             mat.SetTransparency(transparency);
+            set_texture(mat);
             if (fresh.AddModelComponent(mat, false).IsEmpty()) throw std::runtime_error("openNURBS refused a new material");
+        }
+        // embedded files: the whole table [name, bytes] replaces the file's
+        {
+            std::vector<ON_UUID> old;
+            ONX_ModelComponentIterator ei(fresh, ON_ModelComponent::Type::EmbeddedFile);
+            for (const ON_ModelComponent* c = ei.FirstComponent(); c; c = ei.NextComponent()) old.push_back(c->Id());
+            for (const ON_UUID& id : old)
+                if (fresh.RemoveModelComponent(ON_ModelComponent::Type::EmbeddedFile, id).IsEmpty())
+                    throw std::runtime_error("openNURBS refused to replace an embedded file");
+            const uint32_t nef = in.u32();
+            for (uint32_t i = 0; i < nef; ++i) {
+                const ON_wString name = in.str();
+                const Bytes data = in.blob();
+                ON_Buffer buf;
+                if (!data.empty() && buf.Write(data.size(), data.data()) != data.size())
+                    throw std::runtime_error("an embedded file could not be written");
+                buf.SeekFromStart(0);
+                ON_EmbeddedFile ef;
+                if (!ef.LoadFromBuffer(buf)) throw std::runtime_error("openNURBS refused an embedded file");
+                ef.SetFilename(name);
+                // A new component: openNURBS assigns its id and index.
+                if (fresh.AddModelComponent(ef, true).IsEmpty())
+                    throw std::runtime_error("openNURBS refused an embedded file");
+            }
         }
         // materials absent from the plan were deleted (the host reassigns or refuses users)
         std::vector<ON_UUID> deleted_materials;
