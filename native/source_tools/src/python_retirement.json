@@ -4857,6 +4857,28 @@
       "note": "Offline V1 foundation for Undo/Redo/ClearUndo admission and consent (#731); 0 B retired pending qualified host activation."
     },
     {
+      "id": "units-standard-consent-tolerance-session",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "UnitsCmd"
+      ],
+      "bytes": 9476,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/other_commands/units_session.rs other_commands::units_session::v1::Session",
+      "status": "twin",
+      "reachable": "runtime activation is deferred; Python UnitsCmd still handles production Units dispatch",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/other_commands_units_session.rs"
+        ],
+        "mutants": [
+          "native/command_core/src/other_commands/units_session.rs ConsentChoice::No emit scale intent (scale_geometry=true, Some(conversion_factor)): witness_1_populated_mm_to_inches_consent_no_vs_yes_and_enter_default_yes, two_independent_sessions_do_not_share_state_or_watermarks, and invalid_inputs_retry_at_current_prompt_without_losing_staged_tolerance RED (3 failed); restored GREEN"
+        ]
+      },
+      "issue": 726,
+      "note": "Offline V1 foundation for Units standard-unit consent and tolerance session (#726); 0 B retired pending qualified host activation."
+    },
+    {
       "id": "sphere-preview-inline",
       "python_file": "narwhal3d/preview.py",
       "symbols": [
