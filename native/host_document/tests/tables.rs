@@ -1,0 +1,150 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Linetypes, dimension styles, hatch patterns and the file preview: read, edit as
+//! transactions (one Undo record), save, reopen.
+mod common;
+use common::{require_opennurbs, Scratch};
+use narwhal_host_document::testing::{records, write_structures_fixture};
+use narwhal_host_document::{Document, Id, MAX_PREVIEW_SIDE, SOURCE_OBJECT};
+use std::path::PathBuf;
+
+fn tid(kind: u8, tag: u8) -> Id {
+    let mut b = [0u8; 16];
+    b[14] = kind;
+    b[15] = tag;
+    Id(b)
+}
+fn oid(tag: u8) -> Id {
+    tid(0, tag)
+}
+fn fixture(s: &Scratch) -> PathBuf {
+    let p = s.file("structures.3dm");
+    write_structures_fixture(&p).unwrap();
+    p
+}
+
+#[test]
+fn reads_linetypes_dimension_styles_and_hatch_patterns() {
+    if !require_opennurbs() {
+        return;
+    }
+    let s = Scratch::new("tab-read");
+    let doc = Document::open_3dm(&fixture(&s)).unwrap();
+    let dashed = tid(0xAB, 1);
+    let lts: Vec<_> = doc.linetypes().iter().map(|l| (l.id, l.name.as_str(), l.segments.clone())).collect();
+    assert_eq!(lts, [(dashed, "Dashed", vec![(2.0, true), (1.0, false)])]);
+    let layer = doc.layers()[0].id;
+    assert_eq!(doc.layer_linetype(layer).map(|l| l.id), Some(dashed));
+    assert_eq!(doc.object_linetype(oid(1), None).unwrap().map(|l| l.id), Some(dashed), "by layer");
+    let mech = doc.dim_styles().iter().find(|d| d.name == "Mech").unwrap();
+    assert_eq!((mech.id, mech.text_height, mech.arrow_size), (tid(0xAC, 1), 3.5, 2.5));
+    assert_eq!(doc.current_dim_style(), mech.id);
+    let hatches: Vec<_> = doc.hatch_patterns().iter().map(|h| (h.id, h.name.as_str(), h.solid, h.line_count)).collect();
+    assert_eq!(hatches, [(tid(0xAD, 1), "Grid", false, 2)]);
+}
+
+#[test]
+fn linetypes_add_rename_and_assign() {
+    if !require_opennurbs() {
+        return;
+    }
+    let s = Scratch::new("tab-lt");
+    let src = fixture(&s);
+    let mut doc = Document::open_3dm(&src).unwrap();
+    let dashed = tid(0xAB, 1);
+    let layer = doc.layers()[0].id;
+    let mut tx = doc.begin("Linetypes");
+    assert!(tx.add_linetype("Dashed", vec![(1.0, true), (1.0, false)]).unwrap_err().message().contains("two"));
+    assert!(tx.add_linetype("Odd", vec![(1.0, true)]).is_err());
+    assert!(tx.add_linetype("Gap first", vec![(1.0, false), (1.0, true)]).is_err());
+    assert!(tx.add_linetype("Zero", vec![(0.0, true), (1.0, false)]).is_err());
+    let dots = tx.add_linetype("Dots", vec![(0.2, true), (0.8, false)]).unwrap();
+    tx.rename_linetype(dashed, "Hidden line").unwrap();
+    tx.set_layer_linetype(layer, Some(dots)).unwrap();
+    assert!(tx.set_layer_linetype(layer, Some(Id::new_random())).is_err());
+    let mut o = tx.document().object(oid(2)).unwrap().clone();
+    o.attributes.linetype_source = SOURCE_OBJECT;
+    o.attributes.linetype = dashed;
+    tx.replace_object(o).unwrap();
+    let mut bad = tx.document().object(oid(3)).unwrap().clone();
+    bad.attributes.linetype = Id::new_random();
+    assert!(tx.replace_object(bad).unwrap_err().message().contains("linetype"));
+    assert!(tx.commit());
+    assert_eq!(doc.undo_count(), 1);
+    let out = s.file("lt.3dm");
+    doc.save_3dm(&out).unwrap();
+    let again = Document::open_3dm(&out).unwrap();
+    let lts: Vec<_> = again.linetypes().iter().map(|l| (l.id, l.name.as_str(), l.segments.clone())).collect();
+    assert_eq!(lts, [(dashed, "Hidden line", vec![(2.0, true), (1.0, false)]), (dots, "Dots", vec![(0.2, true), (0.8, false)])]);
+    assert_eq!(again.layer_linetype(layer).map(|l| l.id), Some(dots));
+    assert_eq!(again.object_linetype(oid(2), None).unwrap().map(|l| l.id), Some(dashed), "by object");
+    assert_eq!(again.object_linetype(oid(1), None).unwrap().map(|l| l.id), Some(dots), "by layer");
+    // clearing a saved layer linetype saves too
+    let mut reopened = Document::open_3dm(&out).unwrap();
+    let mut tx = reopened.begin("Layer linetype");
+    tx.set_layer_linetype(layer, None).unwrap();
+    assert!(tx.commit());
+    let cleared = s.file("cleared.3dm");
+    reopened.save_3dm(&cleared).unwrap();
+    assert!(Document::open_3dm(&cleared).unwrap().layer_linetype(layer).is_none());
+    doc.undo().unwrap();
+    let undone = s.file("undone.3dm");
+    doc.save_3dm(&undone).unwrap();
+    assert_eq!(records(&undone).unwrap(), records(&src).unwrap());
+}
+
+#[test]
+fn dimension_style_current_and_sizes_in_one_undo() {
+    if !require_opennurbs() {
+        return;
+    }
+    let s = Scratch::new("tab-ds");
+    let src = fixture(&s);
+    let mut doc = Document::open_3dm(&src).unwrap();
+    let mech = tid(0xAC, 1);
+    let other = doc.dim_styles().iter().find(|d| d.name == "Arch").map(|d| d.id);
+    assert!(other.is_some());
+    let mut tx = doc.begin("Dimension style");
+    assert!(tx.edit_dim_style(mech, 0.0, 1.0).is_err() && tx.edit_dim_style(mech, 1.0, -1.0).is_err());
+    assert!(tx.edit_dim_style(Id::new_random(), 1.0, 1.0).is_err());
+    assert!(tx.set_current_dim_style(Id::new_random()).is_err());
+    tx.edit_dim_style(mech, 5.0, 4.0).unwrap();
+    if let Some(o) = other {
+        tx.set_current_dim_style(o).unwrap();
+    }
+    assert!(tx.commit());
+    assert_eq!(doc.undo_count(), 1);
+    let out = s.file("ds.3dm");
+    doc.save_3dm(&out).unwrap();
+    let again = Document::open_3dm(&out).unwrap();
+    let m = again.dim_styles().iter().find(|d| d.id == mech).unwrap();
+    assert_eq!((m.text_height, m.arrow_size), (5.0, 4.0));
+    if let Some(o) = other {
+        assert_eq!(again.current_dim_style(), o);
+    }
+    doc.undo().unwrap();
+    let undone = s.file("undone.3dm");
+    doc.save_3dm(&undone).unwrap();
+    assert_eq!(records(&undone).unwrap(), records(&src).unwrap());
+}
+
+#[test]
+fn preview_is_written_on_save_and_read_from_the_opened_file() {
+    if !require_opennurbs() {
+        return;
+    }
+    let s = Scratch::new("tab-prev");
+    let mut doc = Document::open_3dm(&fixture(&s)).unwrap();
+    assert_eq!(doc.opened_preview().unwrap(), None, "the fixture has none");
+    assert!(doc.set_preview(0, 4, vec![], false).is_err());
+    assert!(doc.set_preview(2, 2, vec![0; 15], false).is_err(), "pixels must match the size");
+    assert!(doc.set_preview(MAX_PREVIEW_SIDE + 1, 1, vec![0; (MAX_PREVIEW_SIDE as usize + 1) * 4], false).is_err());
+    let red: Vec<u8> = [200u8, 0, 0, 255].repeat(16 * 16);
+    doc.set_preview(16, 16, red, false).unwrap();
+    let out = s.file("preview.3dm");
+    doc.save_3dm(&out).unwrap();
+    assert_eq!(doc.preview_error(), None);
+    let (w, h, px) = Document::open_3dm(&out).unwrap().opened_preview().unwrap().expect("a preview");
+    assert!(w > 0 && h > 0 && px.len() == (w * h * 4) as usize);
+    let mid = ((h / 2 * w + w / 2) * 4) as usize;
+    assert!(px[mid] > 150 && px[mid + 1] < 50 && px[mid + 2] < 50, "the host's image: {:?}", &px[mid..mid + 4]);
+}

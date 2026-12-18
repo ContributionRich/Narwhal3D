@@ -3,7 +3,7 @@
 //! as they are made (so a command sees its own edits), commit pushes exactly one record
 //! (none when nothing changed) and clears Redo; cancel -- or dropping the transaction --
 //! reverts every change in reverse order and records nothing.
-use crate::{Color, Document, Error, Group, Id, Layer, Material, NamedCPlane, NamedView, Object, Result, Tables,
+use crate::{Color, DimStyle, Document, Error, Group, Id, Layer, Linetype, Material, NamedCPlane, NamedView, Object, Result, Tables,
     MODE_BLOCK_MEMBER};
 
 #[derive(Clone, Debug)]
@@ -168,6 +168,10 @@ impl<'a> Transaction<'a> {
         let m = object.attributes.material;
         if m != Id::NIL && !self.doc.materials.iter().any(|x| x.id == m) {
             return Err(Error::new("the object names a material the document does not hold"));
+        }
+        let lt = object.attributes.linetype;
+        if lt != Id::NIL && !self.doc.linetypes.iter().any(|x| x.id == lt) {
+            return Err(Error::new("the object names a linetype the document does not hold"));
         }
         if let Some(i) = &object.geometry.instance {
             if self.doc.block(i.definition).is_none() {
@@ -528,6 +532,70 @@ impl<'a> Transaction<'a> {
                 t.layer_materials.insert(l, to);
             }
             t.materials.retain(|m| m.id != id);
+            Ok(())
+        })
+    }
+
+    /// A new linetype. OURS: the pattern alternates line and space segments, starting with
+    /// a line, every length positive (mm on printed output); names are unique.
+    pub fn add_linetype(&mut self, name: &str, segments: Vec<(f64, bool)>) -> Result<Id> {
+        unique_names(self.doc.linetypes.iter().map(|l| l.name.as_str()).chain([name]), "linetype")?;
+        if segments.is_empty() || segments.len() % 2 != 0
+            || segments.iter().enumerate().any(|(i, (len, line))| *line != (i % 2 == 0) || !(*len > 0.0 && len.is_finite()))
+        {
+            return Err(Error::new("refused: a linetype pattern alternates line and space segments of positive length"));
+        }
+        let id = Id::new_random();
+        self.change_tables(|t| {
+            t.linetypes.push(Linetype { id, name: name.to_owned(), segments });
+            Ok(())
+        })?;
+        Ok(id)
+    }
+
+    pub fn rename_linetype(&mut self, id: Id, name: &str) -> Result<()> {
+        unique_names(self.doc.linetypes.iter().filter(|l| l.id != id).map(|l| l.name.as_str()).chain([name]), "linetype")?;
+        self.change_tables(|t| {
+            t.linetypes.iter_mut().find(|l| l.id == id).ok_or_else(|| Error::new("no such linetype"))?.name = name.to_owned();
+            Ok(())
+        })
+    }
+
+    /// Assign a layer's linetype (None: continuous).
+    pub fn set_layer_linetype(&mut self, layer: Id, linetype: Option<Id>) -> Result<()> {
+        if self.doc.layer(layer).is_none() {
+            return Err(Error::new("no such layer"));
+        }
+        let id = linetype.unwrap_or(Id::NIL);
+        if id != Id::NIL && !self.doc.linetypes.iter().any(|l| l.id == id) {
+            return Err(Error::new("no such linetype"));
+        }
+        self.change_tables(|t| {
+            t.layer_linetypes.insert(layer, id);
+            Ok(())
+        })
+    }
+
+    /// Make a dimension style of the document current.
+    pub fn set_current_dim_style(&mut self, id: Id) -> Result<()> {
+        if !self.doc.dim_styles.iter().any(|d| d.id == id) {
+            return Err(Error::new("no such dimension style"));
+        }
+        self.change_tables(|t| {
+            t.current_dim_style = id;
+            Ok(())
+        })
+    }
+
+    /// Set a dimension style's text height and arrow size (both positive).
+    pub fn edit_dim_style(&mut self, id: Id, text_height: f64, arrow_size: f64) -> Result<()> {
+        if !(text_height > 0.0 && text_height.is_finite() && arrow_size > 0.0 && arrow_size.is_finite()) {
+            return Err(Error::new("refused: text height and arrow size must be positive"));
+        }
+        self.change_tables(|t| {
+            let d: &mut DimStyle = t.dim_styles.iter_mut().find(|d| d.id == id).ok_or_else(|| Error::new("no such dimension style"))?;
+            d.text_height = text_height;
+            d.arrow_size = arrow_size;
             Ok(())
         })
     }
