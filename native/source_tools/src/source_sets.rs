@@ -150,6 +150,8 @@ const COMMAND_CORE_SOURCES: &[&str] = &[
     "native/command_core/tests/create_control_curve_v1.rs",
     "native/command_core/src/curvature.rs",
     "native/command_core/tests/curvature.rs",
+    "native/command_core/src/crv_deviation.rs",
+    "native/command_core/tests/crv_deviation.rs",
 ];
 
 const COMPLETENESS_SOURCES: &[&str] = &[
@@ -544,6 +546,7 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
             "native/pure_core/src/display_modes.rs",
             "native/pure_core/src/distribute.rs",
             "native/pure_core/src/divide.rs",
+            "native/pure_core/src/crv_deviation.rs",
             "native/pure_core/src/divide_chord.rs",
             "native/pure_core/src/dxf.rs",
             "native/pure_core/src/dxf_export_plan.rs",

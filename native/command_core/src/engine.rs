@@ -20,6 +20,7 @@
 use crate::array;
 use crate::array_linear;
 use crate::array_polar;
+use crate::crv_deviation;
 use crate::curvature;
 use crate::divide;
 use crate::ellipse;
@@ -102,6 +103,8 @@ pub enum CommandId {
     Offset = 44,
     /// #978: exact curve/surface curvature evaluation and MarkCurvature.
     Curvature = 45,
+    /// Report minimum and maximum deviation between two curves, with markers.
+    CrvDeviation = 46,
 }
 
 impl CommandId {
@@ -155,6 +158,7 @@ impl CommandId {
             43 => Some(Self::Trim),
             44 => Some(Self::Offset),
             45 => Some(Self::Curvature),
+            46 => Some(Self::CrvDeviation),
             _ => None,
         }
     }
@@ -752,6 +756,7 @@ impl CommandId {
             Self::Trim => trim::descriptor(),
             // MEASURED round 08 R29; `array_linear::ArrayLinearState` owns the steps.
             Self::ArrayLinear => array_linear::descriptor(),
+            Self::CrvDeviation => crv_deviation::descriptor(),
             // MEASURED: commands.py RectangleCmd (#320). Dynamic steps/modes are owned by
             // `rectangle::RectangleState`; the descriptor supplies the canonical option list
             // and initial steps.
@@ -1013,11 +1018,7 @@ pub enum Transition {
 /// NOT implemented: `CommandId::from_raw` refuses each one, so `nc_session_create` answers
 /// `NC_UNSUPPORTED`. A PR that implements a family adds the variant with exactly this value and
 /// moves its row out of these tables; the numbering is written down in the crate README.
-pub const RESERVED_COMMAND_IDS: &[(u32, &str)] = &[
-    (40, "FILLET"),
-    (41, "CHAMFER"),
-    (42, "JOIN"),
-];
+pub const RESERVED_COMMAND_IDS: &[(u32, &str)] = &[(40, "FILLET"), (41, "CHAMFER"), (42, "JOIN")];
 
 /// Effect kinds reserved alongside [`RESERVED_COMMAND_IDS`]; no session emits one yet.
 pub const RESERVED_EFFECT_KINDS: &[(u32, &str)] = &[
@@ -1677,6 +1678,8 @@ pub struct Session {
     array_linear: array_linear::ArrayLinearState,
     /// `Curvature` state, live cursor evaluation, and `MarkCurvature` option (#978).
     curvature: curvature::CurvatureState,
+    /// `CrvDeviation` curve selection, SubCrv state, and computed deviation/markers.
+    crv_deviation: crv_deviation::CrvDeviationState,
 }
 
 /// Display polylines as exact degree-1 output curves (preview only).
@@ -1880,6 +1883,7 @@ impl Session {
             preview_cursor: None,
             array_linear: array_linear::ArrayLinearState::default(),
             curvature: curvature_state,
+            crv_deviation: crv_deviation::CrvDeviationState::default(),
         };
         if command == Some(CommandId::Array) {
             session.array.sync(&mut session.protocol);
@@ -2040,15 +2044,19 @@ impl Session {
             let step = next.trim.feed_curve(&mut next.protocol, curve)?;
             return Ok(next.after(request, step));
         }
-        if self.command != Some(CommandId::Divide) {
-            return Err(Error::Unsupported);
-        }
         let mut next = Self {
             last_request: request,
             revision,
             ..self.clone()
         };
-        let step = next.divide.feed_curve(&next.protocol, curve)?;
+        let step = match self.command {
+            Some(CommandId::Divide) => next.divide.feed_curve(&next.protocol, curve)?,
+            Some(CommandId::CrvDeviation) => {
+                next.crv_deviation
+                    .feed_curve(&next.protocol, revision, curve)?
+            }
+            _ => return Err(Error::Unsupported),
+        };
         Ok(next.after(request, step))
     }
 
@@ -2242,6 +2250,10 @@ impl Session {
             Next::Finish => {
                 self.state = State::Finished;
                 Transition::Cancelled
+            }
+            Next::Done => {
+                self.state = State::Finished;
+                Transition::Done
             }
             Next::Execute => {
                 let payload = match self.command {
@@ -2663,6 +2675,11 @@ impl Session {
                     Some(CommandId::Loft) => self.loft(),
                     Some(CommandId::Curvature) => {
                         unreachable!("Curvature handles picks in feed_curvature")
+                    }
+                    Some(CommandId::CrvDeviation) => {
+                        self.state = State::Finished;
+                        let reply = self.reply(request, Transition::Done, message, clear_selection);
+                        return (self, reply);
                     }
                     None => Payload::Execute(self.protocol.args.clone()),
                 };
@@ -3999,6 +4016,17 @@ impl Session {
         (next, reply)
     }
 
+    /// Read-only `CrvDeviation` session state for prompt mirror, curve feed, and markers.
+    pub fn crv_deviation_state(&self) -> Result<crv_deviation::CrvDeviationSnapshot, Error> {
+        if self.state == State::Finished {
+            return Err(Error::Closed);
+        }
+        if self.command != Some(CommandId::CrvDeviation) {
+            return Err(Error::Unsupported);
+        }
+        Ok(self.crv_deviation.snapshot(&self.protocol))
+    }
+
     /// Read-only `ArrayPolar` session state for the host's prompt mirror and preview (#705).
     pub fn array_polar_state(&self) -> Result<array_polar::ArrayPolarSnapshot, Error> {
         if self.state == State::Finished {
@@ -5156,6 +5184,10 @@ impl Session {
         }
         if self.command == Some(CommandId::ArrayLinear) {
             let step = next.array_linear.feed(&mut next.protocol, input, ctx)?;
+            return Ok(next.after(request, step));
+        }
+        if self.command == Some(CommandId::CrvDeviation) {
+            let step = next.crv_deviation.feed(&mut next.protocol, input, ctx)?;
             return Ok(next.after(request, step));
         }
         if self.command == Some(CommandId::ArrayPolar) {

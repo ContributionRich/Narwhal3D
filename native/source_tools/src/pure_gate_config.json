@@ -175,6 +175,7 @@
       "preview_compute_mesh_tree",
       "preview_compute_trim_loop_display",
       "divide_golden",
+      "crv_deviation_golden",
       "sweep_frames",
       "conics_net",
       "dxf_export_plan",
@@ -523,7 +524,8 @@
       "native/pure_core/tests/fixtures/surface_records_more_linux.portable",
       "native/pure_core/tests/fixtures/svgpath_golden.portable",
       "native/pure_core/tests/portable/mod.rs",
-      "native/pure_core/tests/curvature.rs"
+      "native/pure_core/tests/curvature.rs",
+      "native/pure_core/tests/crv_deviation_golden.rs"
     ]
   },
   "RUST_REQUIRED_MODULE_FILES": {
@@ -568,7 +570,8 @@
       "native/pure_core/src/preview_compute_rigid_display.rs",
       "native/pure_core/src/dxf_export_plan.rs",
       "native/pure_core/src/vector_export_job.rs",
-      "native/pure_core/src/curvature.rs"
+      "native/pure_core/src/curvature.rs",
+      "native/pure_core/src/crv_deviation.rs"
     ]
   },
   "PURE_CORE_PARSE_EXPORTS": {

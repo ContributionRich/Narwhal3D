@@ -7,6 +7,7 @@
 //! `ON_NurbsSurface::Evaluate` with exact rational quotient rule), as well as
 //! `nurbs_record` / `surface_record` decoders for encoded curve/surface records.
 
+use crate::detmath::DetMath;
 use crate::nearest::{self, Nurbs, MAX_ORDER};
 use crate::nurbs_record::{self, read_surface, SurfaceRecord, MAX_SURFACE_CVS};
 use crate::surface_offset::{
@@ -460,7 +461,7 @@ pub fn surface_curvature_from_derivatives(
     let mean = 0.5 * (w11 + w22);
     let gaussian = w11 * w22 - w12 * w12;
     let half_diff = 0.5 * (w11 - w22);
-    let disc = half_diff.hypot(w12);
+    let disc = half_diff.dhypot(w12);
     let k_plus = mean + disc;
     let k_minus = mean - disc;
 

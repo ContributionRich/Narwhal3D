@@ -31,6 +31,7 @@ COMMAND_ARRAY_LINEAR = 35
 COMMAND_SCALE2D, COMMAND_SCALE1D, COMMAND_ROTATE3D = 36, 37, 38
 COMMAND_OFFSET = 44
 COMMAND_CURVATURE = 45
+COMMAND_CRV_DEVIATION = 46
 COMMAND_BOOLEAN_UNION, COMMAND_BOOLEAN_DIFFERENCE, COMMAND_BOOLEAN_INTERSECTION = 20, 21, 22
 COMMAND_FILLET_EDGE, COMMAND_CHAMFER_EDGE = 24, 25
 COMMAND_EXTRUDE_CRV = 18
@@ -119,6 +120,10 @@ DIVIDE_EFFECT_SPLIT, DIVIDE_EFFECT_GROUP = 1, 2
 EFFECT_MARK_CURVATURE = 44
 CURVATURE_TARGET_CURVE, CURVATURE_TARGET_SURFACE = 1, 2
 CURVATURE_FLAG_RATIONAL, CURVATURE_FLAG_CLOSED_U, CURVATURE_FLAG_CLOSED_V = 1, 2, 4
+# NcCrvDeviationState (#977): role and flags.
+(CRV_DEV_ROLE_FIRST, CRV_DEV_ROLE_SECOND, CRV_DEV_ROLE_CURVES,
+ CRV_DEV_ROLE_SUBCRV, CRV_DEV_ROLE_SHOWING) = 0, 1, 2, 3, 4
+CRV_DEV_SUBCRV_ACTIVE, CRV_DEV_SUBCRV_FIRST, CRV_DEV_SUBCRV_SECOND, CRV_DEV_HAS_RESULT = 1, 2, 4, 8
 RECT_MODE_DEFAULT, RECT_MODE_CENTER, RECT_MODE_3POINT, RECT_MODE_VERTICAL = 0, 1, 2, 3
 RECT_MODE_EDGE_MIDPOINT, RECT_MODE_AROUND_CURVE = 4, 5
 (RECT_STEP_FIRST_CORNER, RECT_STEP_OTHER_OR_LENGTH, RECT_STEP_WIDTH,
@@ -260,6 +265,32 @@ class _DivideState(ctypes.Structure):
 
 DivideState = collections.namedtuple(
     "DivideState", "step_index step_count role flags curve_count value names")
+
+
+class _CrvDeviationInterval(ctypes.Structure):
+    _fields_ = [(n, ctypes.c_double) for n in (
+        "u_start", "u_end", "min_distance", "max_distance")] + [
+        (n, ctypes.c_double * 3) for n in (
+            "start_a", "start_b", "end_a", "end_b", "min_a", "min_b", "max_a", "max_b")] + [
+        (n, ctypes.c_double) for n in ("min_u", "min_v", "max_u", "max_v")]
+
+
+class _CrvDeviationState(ctypes.Structure):
+    _fields_ = [(n, ctypes.c_uint32) for n in (
+        "version", "size", "step_index", "step_count", "role", "flags", "name_count",
+        "curve_count", "interval_count", "reserved")] + [
+        ("min_distance", ctypes.c_double), ("max_distance", ctypes.c_double),
+        ("names", _Bytes), ("names_capacity", ctypes.c_size_t), ("names_len", ctypes.c_size_t),
+        ("intervals", ctypes.POINTER(_CrvDeviationInterval)), ("intervals_capacity", ctypes.c_size_t)]
+
+
+CrvDeviationInterval = collections.namedtuple(
+    "CrvDeviationInterval",
+    "u_start u_end min_distance max_distance start_a start_b end_a end_b "
+    "min_a min_b max_a max_b min_u min_v max_u max_v")
+CrvDeviationState = collections.namedtuple(
+    "CrvDeviationState",
+    "step_index step_count role flags curve_count min_distance max_distance names intervals")
 
 
 class _RevolveState(ctypes.Structure):
@@ -458,6 +489,7 @@ def _lib():
                                  ("nc_session_array_polar_state", _ArrayPolarState),
                                  ("nc_session_array_linear_state", _ArrayLinearState),
                                  ("nc_session_divide_state", _DivideState),
+                                 ("nc_session_crv_deviation_state", _CrvDeviationState),
                                  ("nc_session_claim", _Claim)):
                 fn = getattr(lib, name)
                 fn.argtypes, fn.restype = [_Session, ctypes.POINTER(record)], ctypes.c_int32
@@ -585,6 +617,41 @@ class Session:
         return DivideState(record.step_index, record.step_count, record.role, record.flags,
                            record.curve_count, record.value,
                            tuple(text.split("\0")) if record.name_count else ())
+
+    def crv_deviation_state(self):
+        """Read-only CrvDeviation session state and overlap interval markers (#977)."""
+        names_size, iv_size = 256, 8
+        for _attempt in range(2):
+            names = (ctypes.c_uint8 * names_size)()
+            intervals = (_CrvDeviationInterval * iv_size)()
+            record = _CrvDeviationState(
+                version=ABI, size=ctypes.sizeof(_CrvDeviationState),
+                names=ctypes.cast(names, _Bytes), names_capacity=names_size,
+                intervals=ctypes.cast(intervals, ctypes.POINTER(_CrvDeviationInterval)),
+                intervals_capacity=iv_size)
+            status = _lib().nc_session_crv_deviation_state(self._handle, ctypes.byref(record))
+            if status != CAPACITY:
+                break
+            names_size = max(record.names_len, 1)
+            iv_size = max(record.interval_count, 1)
+        if status:
+            raise CommandError(f"nc_session_crv_deviation_state failed ({status})")
+        text = bytes(names[:record.names_len]).decode("utf-8")
+        rows = tuple(
+            CrvDeviationInterval(
+                float(row.u_start), float(row.u_end),
+                float(row.min_distance), float(row.max_distance),
+                tuple(row.start_a), tuple(row.start_b),
+                tuple(row.end_a), tuple(row.end_b),
+                tuple(row.min_a), tuple(row.min_b),
+                tuple(row.max_a), tuple(row.max_b),
+                float(row.min_u), float(row.min_v),
+                float(row.max_u), float(row.max_v))
+            for row in intervals[:record.interval_count])
+        return CrvDeviationState(
+            record.step_index, record.step_count, record.role, record.flags,
+            record.curve_count, float(record.min_distance), float(record.max_distance),
+            tuple(text.split("\0")) if record.name_count else (), rows)
 
     def resolve(self, effect, outcome, revision, text=""):
         # Native text is bounded and NUL-free; keep a valid UTF-8 prefix of the reason.
