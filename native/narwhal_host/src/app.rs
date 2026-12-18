@@ -23,6 +23,7 @@ use std::collections::BTreeSet;
 mod annot;
 mod clipboard;
 mod docstate;
+mod effects_curves;
 mod input;
 mod insert;
 mod parts;
@@ -1632,6 +1633,9 @@ impl App {
                 return Ok((n.to_string(), n > 0));
             }
         }
+        if effects_curves::handles(&effect) {
+            return self.curve_effect(effect);
+        }
         let doc = &mut self.scene.doc;
         let h = &mut self.history;
         let label = |g: Geometry, h: &mut History, doc: &mut crate::document::Document, l: &str| {
@@ -1639,6 +1643,8 @@ impl App {
             Ok((l.to_string(), true))
         };
         match effect {
+            // applied above by effects_curves
+            Effect::Corner { .. } => Err("a curve effect outside its handler".into()),
             Effect::Point(p) => label(Geometry::Point(p), h, doc, "point"),
             Effect::Line(a, b) => label(Geometry::Curve(line_curve(a, b)), h, doc, "line"),
             Effect::Polyline(p) => label(Geometry::Curve(geom::polyline(&p)), h, doc, "polyline"),
@@ -4771,7 +4777,7 @@ mod tests {
         assert_eq!(a.runner.active_name(), Some("Move"));
         a.key(Key::Esc, 0, "");
         assert_eq!(a.runner.active_name(), None);
-        let other = find(&a, &|c| c == "fillet").expect("a Fillet button");
+        let other = find(&a, &|c| c == "twist").expect("a Twist button");
         press(&mut a, other);
         assert_eq!(a.runner.active_name(), None);
         assert!(
@@ -4779,7 +4785,7 @@ mod tests {
                 .cmd
                 .transcript()
                 .iter()
-                .any(|l| l.starts_with("fillet: not implemented")),
+                .any(|l| l.starts_with("twist: not implemented")),
             "{:?}",
             a.hud.cmd.transcript()
         );

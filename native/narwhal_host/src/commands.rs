@@ -26,7 +26,7 @@ fn boolean(op: &'static str, names: Vec<String>, delete_input: bool) -> Effect {
     }
 }
 
-pub const NATIVE_HOST_COMMANDS: [CommandId; 35] = [
+pub const NATIVE_HOST_COMMANDS: [CommandId; 40] = [
     CommandId::Point,
     CommandId::Hide,
     CommandId::Lock,
@@ -62,6 +62,11 @@ pub const NATIVE_HOST_COMMANDS: [CommandId; 35] = [
     CommandId::Loft,
     CommandId::FilletEdge,
     CommandId::ChamferEdge,
+    CommandId::Scale2D,
+    CommandId::Scale1D,
+    CommandId::Rotate3D,
+    CommandId::Fillet,
+    CommandId::Chamfer,
 ];
 
 /// A regular polygon's closed vertex loop. MEASURED (bridge.make_polygon and the
@@ -117,6 +122,11 @@ pub enum Effect {
     /// Base corners, height and the CPlane the height was given in.
     Box([f64; 3], [f64; 3], f64, CPlane),
     Delete(Vec<String>),
+    /// Fillet / Chamfer between two curves: command_core's exact output curves.
+    Corner {
+        chamfer: bool,
+        request: narwhal_command_core::fillet::CornerRequest,
+    },
     /// Object mode for the named objects (1 hidden, 2 locked).
     SetMode(Vec<String>, u8),
     /// Every object in mode `.0` back to normal (Show: 1, Unlock: 2).
@@ -416,6 +426,14 @@ impl Runner {
                     Payload::CreateCylinder(c, r, h, xy) => Some(Effect::Cylinder(c, r, h, xy)),
                     Payload::CreateDivide(r) => Some(Effect::Divide(r)),
                     Payload::CreateExtend(r) => Some(Effect::Extend(r)),
+                    Payload::CreateFilletCurves(request) => Some(Effect::Corner {
+                        chamfer: false,
+                        request,
+                    }),
+                    Payload::CreateChamferCurves(request) => Some(Effect::Corner {
+                        chamfer: true,
+                        request,
+                    }),
                     Payload::ExtrudeCrv(r) => Some(Effect::ExtrudeCrv(r)),
                     Payload::CreateRevolve(r) => Some(Effect::Revolve(r)),
                     Payload::CreatePipe(r) => Some(Effect::Pipe(r)),
