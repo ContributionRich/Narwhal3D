@@ -26,7 +26,7 @@ fn boolean(op: &'static str, names: Vec<String>, delete_input: bool) -> Effect {
     }
 }
 
-pub const NATIVE_HOST_COMMANDS: [CommandId; 27] = [
+pub const NATIVE_HOST_COMMANDS: [CommandId; 29] = [
     CommandId::Point,
     CommandId::Hide,
     CommandId::Lock,
@@ -42,6 +42,8 @@ pub const NATIVE_HOST_COMMANDS: [CommandId; 27] = [
     CommandId::ArrayPolar,
     CommandId::ArrayLinear,
     CommandId::Cylinder,
+    CommandId::Divide,
+    CommandId::Extend,
     CommandId::Line,
     CommandId::Polyline,
     CommandId::Circle,
@@ -90,6 +92,9 @@ pub fn polygon_vertices(
     out
 }
 
+/// OURS: Rhino's default absolute tolerance (model units) until the document has one.
+pub const DOCUMENT_TOLERANCE: f64 = 0.001;
+
 /// A document change the host must make, then acknowledge with [`Runner::applied`].
 #[derive(Clone, Debug, PartialEq)]
 pub enum Effect {
@@ -131,6 +136,8 @@ pub enum Effect {
     PlanarSurface([[f64; 3]; 4]),
     /// Centre, radius, height, frame x and y.
     Cylinder([f64; 3], f64, f64, [[f64; 3]; 2]),
+    Divide(narwhal_command_core::divide::DivideRequest),
+    Extend(narwhal_command_core::extend::ExtendRequest),
     Move(Vec<String>, [f64; 3]),
     Copy(Vec<String>, Vec<[f64; 3]>),
     /// `op` (UNION, DIFFERENCE, INTERSECTION), operands (Difference: targets then
@@ -276,7 +283,13 @@ impl Runner {
             cplane: self.cplane,
             ..Default::default()
         };
-        let (session, reply) = Session::new(id, self.revision, &ctx);
+        let (mut session, reply) = Session::new(id, self.revision, &ctx);
+        if id == CommandId::Extend {
+            // OURS until the document reports one: Rhino's default absolute tolerance.
+            if let Ok(s) = session.set_document_tolerance(DOCUMENT_TOLERANCE) {
+                session = s;
+            }
+        }
         self.active = Some(Active {
             name: entry.name.clone(),
             session,
@@ -379,6 +392,8 @@ impl Runner {
                     }
                     Payload::CreatePlanarSurface(c) => Some(Effect::PlanarSurface(c)),
                     Payload::CreateCylinder(c, r, h, xy) => Some(Effect::Cylinder(c, r, h, xy)),
+                    Payload::CreateDivide(r) => Some(Effect::Divide(r)),
+                    Payload::CreateExtend(r) => Some(Effect::Extend(r)),
                     Payload::TranslateObjects(n, v) => Some(Effect::Move(n, v)),
                     Payload::CopyObjects(n, v) => Some(Effect::Copy(n, v)),
                     Payload::BooleanUnion {
@@ -470,6 +485,44 @@ impl Runner {
         };
         let revision = self.revision;
         self.ack(Outcome::Failed { revision, reason }, &mut step);
+        step
+    }
+
+    /// The curve the running command needs next as exact data (Divide and Extend ask
+    /// for the selected curves' NURBS forms), if any.
+    pub fn wanted_curve(&self) -> Option<String> {
+        let a = self.active.as_ref()?;
+        if a.effect.is_some() {
+            return None;
+        }
+        let st = a.session.divide_state().ok()?;
+        (st.role == narwhal_command_core::divide::ROLE_CURVES)
+            .then(|| st.names.get(st.curve_count).cloned())
+            .flatten()
+    }
+
+    /// Feeds the exact curve [`Runner::wanted_curve`] asked for.
+    pub fn feed_curve(&mut self, curve: narwhal_command_core::curve_input::CurveData) -> Step {
+        let mut step = Step {
+            messages: Vec::new(),
+            effect: None,
+        };
+        let Some(a) = self.active.as_ref() else {
+            return step;
+        };
+        self.request += 1;
+        match a.session.feed_curve(self.request, self.revision, curve) {
+            Ok((session, reply)) => {
+                if let Some(a) = self.active.as_mut() {
+                    a.session = session;
+                }
+                self.apply(reply, &mut step);
+            }
+            Err(e) => {
+                step.messages.push(error_text(e, "curve"));
+                self.active = None;
+            }
+        }
         step
     }
 

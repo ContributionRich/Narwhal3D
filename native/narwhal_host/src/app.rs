@@ -1196,6 +1196,65 @@ impl App {
                 }
                 label(geom::planar_quad(c), h, doc, "plane")
             }
+            Effect::Divide(r) => {
+                if r.split {
+                    return Err("Divide Split=Yes: not implemented in the native host yet".into());
+                }
+                if r.group {
+                    return Err(
+                        "Divide GroupOutput: groups are not implemented in the native host yet"
+                            .into(),
+                    );
+                }
+                let pts: Vec<Geometry> = r
+                    .plans
+                    .iter()
+                    .flat_map(|p| p.items.iter().chain(&p.marks))
+                    .map(|p| Geometry::Point(*p))
+                    .collect();
+                let made = h.add_all(doc, pts, crate::edit::DEFAULT_COLOR)?;
+                // APPLIED: the pieces count (0 when placing points).
+                Ok(("0".to_string(), !made.is_empty()))
+            }
+            Effect::Extend(r) => {
+                use narwhal_command_core::curve_output::{FLAG_SOURCE, JOIN_NEW};
+                if r.curves
+                    .iter()
+                    .any(|c| c.flags & FLAG_SOURCE != 0 || c.join != JOIN_NEW)
+                {
+                    return Err("Extend Join=Merge/Yes: joining is not implemented in the native host yet (use Join=No)".into());
+                }
+                let mut made = Vec::new();
+                let mut groups = Vec::new();
+                for c in &r.curves {
+                    let d = c.data.as_ref().ok_or("an output curve without data")?;
+                    made.push(Geometry::Curve(crate::document::NurbsCurve {
+                        order: d.degree + 1,
+                        knots: d.knots.clone(),
+                        cvs: d.cvs.clone(),
+                        rational: d.rational,
+                    }));
+                    groups.push(c.group as usize);
+                }
+                let remove: Vec<String> = r
+                    .extended
+                    .iter()
+                    .filter(|e| e.replace)
+                    .map(|e| e.name.clone())
+                    .collect();
+                let color = crate::edit::DEFAULT_COLOR;
+                let names = h.replace(doc, &remove, made, color)?;
+                // APPLIED: one display name per extended curve.
+                let lines: Vec<String> = (0..r.extended.len())
+                    .map(|i| {
+                        groups
+                            .iter()
+                            .position(|g| *g == i)
+                            .map_or_else(String::new, |k| names[k].clone())
+                    })
+                    .collect();
+                Ok((lines.join("\n"), true))
+            }
             Effect::Cylinder(c, r, height, [x, y]) => {
                 if !cfg!(feature = "exact") {
                     return Err("Cylinder: needs the exact (OCCT) build of the native host".into());
@@ -1234,7 +1293,54 @@ impl App {
             let more = self.log(next);
             changed.upload |= more.upload;
         }
+        // Divide/Extend ask for the selected curves' exact NURBS data.
+        if let Some(name) = self.runner.wanted_curve() {
+            let data = self.curve_data(&name);
+            let next = self.runner.feed_curve(data);
+            let more = self.log(next);
+            changed.geometry |= more.geometry;
+            changed.upload |= more.upload;
+        }
         changed
+    }
+
+    /// The named object's exact NURBS form for command_core (`NOT_A_CURVE` / `MISSING`
+    /// when it is none).
+    fn curve_data(&self, name: &str) -> narwhal_command_core::curve_input::CurveData {
+        use narwhal_command_core::curve_input::{self as ci, CurveData};
+        let o = self
+            .scene
+            .doc
+            .objects
+            .iter()
+            .find(|o| o.id_string() == name);
+        let made = match o.map(|o| &o.geometry) {
+            Some(Geometry::Curve(c)) => {
+                let n = c.cvs.len() / 4;
+                let first = &c.cvs[..4];
+                let last = &c.cvs[4 * (n - 1)..];
+                let at = |h: &[f64]| [h[0] / h[3], h[1] / h[3], h[2] / h[3]];
+                let (p, q) = (at(first), at(last));
+                let closed = (0..3).all(|k| (p[k] - q[k]).abs() <= 1e-12);
+                let mut flags = if closed { ci::CURVE_CLOSED } else { 0 };
+                if c.order == 2 {
+                    flags |= ci::CURVE_KIND_POLYLINE;
+                }
+                CurveData::new(
+                    name,
+                    flags,
+                    c.order as u32 - 1,
+                    u32::from(c.rational),
+                    &c.knots,
+                    &c.cvs,
+                )
+            }
+            Some(_) => CurveData::new(name, ci::CURVE_NOT_A_CURVE, 0, 0, &[], &[]),
+            None => CurveData::new(name, ci::CURVE_MISSING, 0, 0, &[], &[]),
+        };
+        made.unwrap_or_else(|_| {
+            CurveData::new(name, ci::CURVE_NO_NURBS, 0, 0, &[], &[]).expect("a no-data record")
+        })
     }
 
     fn run_name(&mut self, line: &str) -> Changed {
@@ -3216,6 +3322,58 @@ mod command_breadth {
             .position(|o| o.id_string() == names[1])
             .unwrap() as _];
         assert_eq!(sel(&mut a, "Invert"), pick(&[2, 4]));
+    }
+
+    #[test]
+    fn divide_and_extend_measure_the_exact_curves() {
+        let (mut a, l) = with_line();
+        let u = undos(&a);
+        typed(&mut a, &format!("Divide\n{l}\n\n4\n"));
+        assert_eq!(last(&a), "Placed 5 point(s) on 1 curve(s)");
+        let pts: Vec<P3> = a
+            .scene
+            .doc
+            .objects
+            .iter()
+            .filter_map(|o| match o.geometry {
+                Geometry::Point(p) => Some(p),
+                _ => None,
+            })
+            .collect();
+        for x in [1.0, 1.5, 2.0, 2.5, 3.0] {
+            assert!(
+                pts.iter().any(|p| near(*p, [x, 0.0, 0.0])),
+                "{x} in {pts:?}"
+            );
+        }
+        assert_eq!(undos(&a), u + 1);
+        // Extend by a typed length, Join=No: the exact extension piece is a new curve
+        // (command_core's output), the input is kept.
+        let (mut b, l2) = with_line();
+        typed(&mut b, &format!("Extend\nJoin=No\n2\n{l2}\n\n"));
+        assert!(last(&b).starts_with("Extended "), "{}", last(&b));
+        assert_eq!(b.scene.doc.objects.len(), 2);
+        let (p, _) = curve(&b, 1);
+        let (s0, e0) = (p[0], *p.last().unwrap());
+        let len = ((e0[0] - s0[0]).powi(2) + (e0[1] - s0[1]).powi(2)).sqrt();
+        assert!((len - 2.0).abs() < 1e-9, "{p:?}");
+        assert!(
+            near(s0, [3.0, 0.0, 0.0]),
+            "it continues from the end: {p:?}"
+        );
+        assert!(p.iter().all(|q| q[1].abs() < 1e-12 && q[2].abs() < 1e-12));
+        // Join=Merge is refused by name, nothing changes.
+        typed(&mut b, &format!("Extend\nJoin=Merge\n2\n{l2}\n\n"));
+        assert!(
+            b.hud
+                .cmd
+                .transcript()
+                .iter()
+                .any(|m| m.contains("not implemented")),
+            "{:?}",
+            b.hud.cmd.transcript()
+        );
+        assert_eq!(b.scene.doc.objects.len(), 2);
     }
 
     #[test]
