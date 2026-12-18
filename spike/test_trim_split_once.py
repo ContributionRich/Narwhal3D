@@ -185,25 +185,14 @@ try:
     packs.clear()
     prepared_hits = [repr(x) for x in intersect.curve_curve(wave_a, near_copy)]
     prepared_packs = len(packs)
-    real_prepared = intersect._prepared
-    intersect._prepared = lambda curve: None
-    try:
-        packs.clear()
-        unprepared_hits = [repr(x) for x in intersect.curve_curve(wave_a, near_copy)]
-        unprepared_packs = len(packs)
-    finally:
-        intersect._prepared = real_prepared
 finally:
     nearest._native_pack = real_pack
 
 check(prepared_packs <= 2,
       "overlap detection packs the operand once, not once per closest query",
       f"{prepared_packs} pack(s)")
-# The box prune (below) removes most closest queries on this pair, so the number of packs
-# without the prepared operand is compared with the prepared count, not with a fixed 50.
-check(unprepared_packs > prepared_packs and unprepared_hits == prepared_hits,
-      "without the prepared operand every query repacks, with identical intersections",
-      f"{unprepared_packs} pack(s), hits equal={unprepared_hits == prepared_hits}")
+# The unprepared per-query route was retired (90cb15d3): overlap detection always packs
+# its operand once, so there is no second path to compare against.
 
 
 # --- Exact pruning and early exits. Each is held against the behaviour it replaced. ------
@@ -318,8 +307,8 @@ for label, a, b in overlap_pairs:
           and (batched == 1 or not general or isinstance(b, r3.PolylineCurve)),
           f"overlap test, {label}: the per-sample loop's answer "
           f"({'overlap' if want else 'none'}; {batched} batch call(s))")
-# The batch answers only where the per-sample solve would: not on a degenerate domain
-# (which that solve refuses), and a refused batch falls back to it.
+# The sampled fallback was retired (90cb15d3): every query goes to the native batch, and a
+# refusal (a degenerate domain included) raises by name instead of being re-answered.
 class StubPrepared:
     def __init__(self, refuse=False):
         self.many = self.one = 0
@@ -336,18 +325,18 @@ class StubPrepared:
         return types.SimpleNamespace(distance=7.0, t=0.0)
 
 
-class Degenerate:
-    Domain = r3.Interval(1.0, 1.0)
-
-
 stub = StubPrepared()
-answer = intersect._distances(Degenerate(), [(0.0, 0.0, 0.0), (1.0, 0.0, 0.0)], stub)
-check(answer == [7.0, 7.0] and (stub.many, stub.one) == (0, 2),
-      "a degenerate domain takes the per-sample route, not the batch")
-stub = StubPrepared(refuse=True)
 answer = intersect._distances(long_wave, [(0.0, 0.0, 0.0), (1.0, 0.0, 0.0)], stub)
-check(answer == [7.0, 7.0] and (stub.many, stub.one) == (1, 2),
-      "a refused batch falls back to the per-sample route")
+check(answer == [5.0, 5.0] and (stub.many, stub.one) == (1, 0),
+      "the distances come from one native batch, never a per-sample route")
+stub = StubPrepared(refuse=True)
+try:
+    intersect._distances(long_wave, [(0.0, 0.0, 0.0), (1.0, 0.0, 0.0)], stub)
+    refused = False
+except RuntimeError:
+    refused = True
+check(refused and (stub.many, stub.one) == (1, 0),
+      "a refused batch raises by name; nothing answers it from another route")
 stub = StubPrepared()
 check(intersect._distances(long_wave, [], stub) == [] and stub.many == 0,
       "no batch is asked for an empty query list")
