@@ -45,6 +45,30 @@ extern "C" {
         parallel: u32,
         out: *mut f64,
     ) -> i32;
+    fn narwhal_occt_adapter_distances(
+        data: *const u8,
+        length: usize,
+        points: *const f64,
+        count: usize,
+        out: *mut f64,
+    ) -> i32;
+    fn narwhal_occt_adapter_subshape_distances(
+        data: *const u8,
+        length: usize,
+        kind: u32,
+        points: *const f64,
+        count: usize,
+        out: *mut f64,
+        capacity: usize,
+        required: *mut usize,
+    ) -> i32;
+    fn narwhal_occt_adapter_minimum_distance(
+        a: *const u8,
+        a_length: usize,
+        b: *const u8,
+        b_length: usize,
+        out: *mut f64,
+    ) -> i32;
     fn narwhal_occt_adapter_edge_curves(
         data: *const u8,
         length: usize,
@@ -474,6 +498,165 @@ pub unsafe extern "C" fn narwhal_geometry_core_edge_curves_v1(
             unsafe { ptr::copy_nonoverlapping(json.as_ptr(), output, json.len()) };
         }
         json.len() as i64
+    }))
+    .unwrap_or(ERROR_UNEXPECTED_FAILURE)
+}
+
+/// Most points one distance call accepts.
+pub const MAX_DISTANCE_POINTS: usize = 1 << 20;
+
+fn points_are_valid(points: *const f64, count: usize) -> bool {
+    count == 0
+        || (span_metadata_is_valid(points, 3 * count)
+            && unsafe { std::slice::from_raw_parts(points, 3 * count) }
+                .iter()
+                .all(|c| c.is_finite()))
+}
+
+/// Exact distance from each of `count` points (`points` = xyz triples) to caller-owned
+/// BinTools bytes, deserialized once: `out[i]`, +inf where OCCT's query does not complete.
+/// Returns 0 or a negative error; `out` is written only on success.
+/// # Safety
+/// `data` readable for `length` bytes, `points` for `3 * count` f64s, `out` writable for
+/// `count` f64s.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_distances_v1(
+    data: *const u8,
+    length: usize,
+    points: *const f64,
+    count: usize,
+    out: *mut f64,
+) -> i64 {
+    if length == 0 || length > MAX_BUFFER_BYTES || count > MAX_DISTANCE_POINTS {
+        return ERROR_LIMIT_EXCEEDED;
+    }
+    if !span_metadata_is_valid(data, length)
+        || !points_are_valid(points, count)
+        || (count != 0 && !span_metadata_is_valid(out.cast_const(), count))
+    {
+        return ERROR_INVALID_ARGUMENT;
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        let mut values = vec![0f64; count];
+        let status = unsafe {
+            narwhal_occt_adapter_distances(data, length, points, count, values.as_mut_ptr())
+        };
+        if status != ADAPTER_OK {
+            return adapter_error(status);
+        }
+        unsafe { ptr::copy_nonoverlapping(values.as_ptr(), out, count) };
+        0
+    }))
+    .unwrap_or(ERROR_UNEXPECTED_FAILURE)
+}
+
+/// Exact distance from each point to every unique face (`kind` 0) or edge (`kind` 1) of
+/// caller-owned BinTools bytes, in the unique-shape map order (`unique_faces`,
+/// `_unique_edges`): `out[i * m + j]` for part `j + 1`. Returns `m`, writing `out` only when
+/// `capacity >= count * m`, or a negative error.
+/// # Safety
+/// `data` readable for `length` bytes, `points` for `3 * count` f64s, `out` writable for
+/// `capacity` f64s.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_subshape_distances_v1(
+    data: *const u8,
+    length: usize,
+    kind: u32,
+    points: *const f64,
+    count: usize,
+    out: *mut f64,
+    capacity: usize,
+) -> i64 {
+    if length == 0 || length > MAX_BUFFER_BYTES || count > MAX_DISTANCE_POINTS {
+        return ERROR_LIMIT_EXCEEDED;
+    }
+    if kind > 1
+        || !span_metadata_is_valid(data, length)
+        || !points_are_valid(points, count)
+        || (capacity != 0 && !span_metadata_is_valid(out.cast_const(), capacity))
+    {
+        return ERROR_INVALID_ARGUMENT;
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        let mut parts = 0usize;
+        let status = unsafe {
+            narwhal_occt_adapter_subshape_distances(
+                data,
+                length,
+                kind,
+                points,
+                count,
+                ptr::null_mut(),
+                0,
+                &mut parts,
+            )
+        };
+        let needed = count.saturating_mul(parts);
+        if status == 1 || (status == ADAPTER_OK && needed == 0) {
+            if capacity < needed || needed == 0 {
+                return parts as i64;
+            }
+        } else if status != ADAPTER_OK {
+            return adapter_error(status);
+        }
+        let mut values = vec![0f64; needed];
+        let mut again = 0usize;
+        let status = unsafe {
+            narwhal_occt_adapter_subshape_distances(
+                data,
+                length,
+                kind,
+                points,
+                count,
+                values.as_mut_ptr(),
+                values.len(),
+                &mut again,
+            )
+        };
+        if status != ADAPTER_OK || again != parts {
+            return if status == ADAPTER_OK {
+                ERROR_KERNEL_FAILURE
+            } else {
+                adapter_error(status)
+            };
+        }
+        unsafe { ptr::copy_nonoverlapping(values.as_ptr(), out, needed) };
+        parts as i64
+    }))
+    .unwrap_or(ERROR_UNEXPECTED_FAILURE)
+}
+
+/// Exact minimum distance between two caller-owned BinTools shapes (+inf when OCCT's query
+/// does not complete). Returns 0 or a negative error.
+/// # Safety
+/// Both spans readable; `out` one writable f64.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_minimum_distance_v1(
+    a: *const u8,
+    a_length: usize,
+    b: *const u8,
+    b_length: usize,
+    out: *mut f64,
+) -> i64 {
+    if a_length == 0 || b_length == 0 || a_length > MAX_BUFFER_BYTES || b_length > MAX_BUFFER_BYTES
+    {
+        return ERROR_LIMIT_EXCEEDED;
+    }
+    if !span_metadata_is_valid(a, a_length)
+        || !span_metadata_is_valid(b, b_length)
+        || !span_metadata_is_valid(out.cast_const(), 1)
+    {
+        return ERROR_INVALID_ARGUMENT;
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        let mut value = 0f64;
+        let status =
+            unsafe { narwhal_occt_adapter_minimum_distance(a, a_length, b, b_length, &mut value) };
+        if status != ADAPTER_OK {
+            return adapter_error(status);
+        }
+        unsafe { out.write(value) };
+        0
     }))
     .unwrap_or(ERROR_UNEXPECTED_FAILURE)
 }
@@ -985,5 +1168,101 @@ mod tests {
         assert_eq!(edge_curves_json(&[]).as_deref(), Some("[]"));
         assert!(edge_curves_json(&[1.0, 1.0, 2.0, 2.0, 0.0]).is_none());
         assert!(edge_curves_json(&[1.5, 1.0, 0.0, 0.0]).is_none());
+    }
+
+    fn distances(bytes: &[u8], points: &[[f64; 3]]) -> Vec<f64> {
+        let mut out = vec![0f64; points.len()];
+        let status = unsafe {
+            narwhal_geometry_core_distances_v1(
+                bytes.as_ptr(),
+                bytes.len(),
+                points.as_ptr().cast(),
+                points.len(),
+                out.as_mut_ptr(),
+            )
+        };
+        assert_eq!(status, 0);
+        out
+    }
+
+    fn part_distances(bytes: &[u8], kind: u32, points: &[[f64; 3]]) -> (usize, Vec<f64>) {
+        let call = |out: &mut [f64]| unsafe {
+            narwhal_geometry_core_subshape_distances_v1(
+                bytes.as_ptr(),
+                bytes.len(),
+                kind,
+                points.as_ptr().cast(),
+                points.len(),
+                out.as_mut_ptr(),
+                out.len(),
+            )
+        };
+        let parts = call(&mut []);
+        assert!(parts > 0, "{parts}");
+        let mut out = vec![0f64; points.len() * parts as usize];
+        assert_eq!(call(&mut out), parts);
+        (parts as usize, out)
+    }
+
+    #[test]
+    fn distances_are_exact_to_curved_surfaces_and_parts() {
+        let cylinder = replayed(r#"{"kind":"cylinder","radius":3,"height":5}"#);
+        // Outside the wall, inside the solid (distance 0), above the lid, on the rim.
+        let points = [
+            [5.0, 0.0, 2.0],
+            [1.0, 0.0, 2.0],
+            [0.0, 0.0, 7.0],
+            [0.0, 3.0, 5.0],
+        ];
+        let d = distances(&cylinder, &points);
+        let expected = [2.0, 0.0, 2.0, 0.0];
+        for (got, want) in d.iter().zip(expected) {
+            assert!((got - want).abs() < 1e-12, "{d:?}");
+        }
+        // Per face: the point at (1, 0, 2) is 2 from the wall and 2 / 3 from the lids.
+        let (faces, per) = part_distances(&cylinder, 0, &points[1..2]);
+        assert_eq!(faces, 3);
+        let mut sorted = per.clone();
+        sorted.sort_by(f64::total_cmp);
+        for (got, want) in sorted.iter().zip([2.0, 2.0, 3.0]) {
+            assert!((got - want).abs() < 1e-12, "{per:?}");
+        }
+        // Per edge for two points: two circles and a seam, row-major by point.
+        let (edges, per) = part_distances(&cylinder, 1, &points[2..4]);
+        assert_eq!((edges, per.len()), (3, 6));
+        assert!(per[3..].iter().any(|d| d.abs() < 1e-12), "{per:?}");
+        assert!(per[..3].iter().all(|d| *d >= 2.0 - 1e-12), "{per:?}");
+        let mut m = f64::NAN;
+        let other = box_bytes(1., 1., 1.);
+        let far = replayed(
+            r#"{"kind":"sphere","radius":1,"xform":[1,0,0,10, 0,1,0,0, 0,0,1,0, 0,0,0,1]}"#,
+        );
+        assert_eq!(
+            unsafe {
+                narwhal_geometry_core_minimum_distance_v1(
+                    cylinder.as_ptr(),
+                    cylinder.len(),
+                    far.as_ptr(),
+                    far.len(),
+                    &mut m,
+                )
+            },
+            0
+        );
+        assert!((m - 6.0).abs() < 1e-12, "{m}");
+        let nan = [[f64::NAN, 0.0, 0.0]];
+        let mut out = [0f64];
+        assert_eq!(
+            unsafe {
+                narwhal_geometry_core_distances_v1(
+                    other.as_ptr(),
+                    other.len(),
+                    nan.as_ptr().cast(),
+                    1,
+                    out.as_mut_ptr(),
+                )
+            },
+            ERROR_INVALID_ARGUMENT
+        );
     }
 }

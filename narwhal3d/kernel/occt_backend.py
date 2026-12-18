@@ -3539,25 +3539,104 @@ def point_uv_on_face(face, point, tol=1e-7):
 
 
 def minimum_distance(left, right):
-    """Exact shape-to-shape distance through the OCP SDK; no proxy geometry."""
-    _need()
-    from OCP.BRepExtrema import BRepExtrema_DistShapeShape
+    """Exact shape-to-shape distance (NATIVE `narwhal_geometry_core_minimum_distance_v1`);
+    no proxy geometry. +inf when the kernel query does not complete."""
+    import ctypes
+    from .. import native_geometry
 
-    query = BRepExtrema_DistShapeShape(left, right)
-    query.Perform()
-    return query.Value() if query.IsDone() else float("inf")
+    _need()
+    blobs = [bytes(shape_to_bytes(shape, triangles=False)) for shape in (left, right)]
+    if not all(0 < len(b) <= native_geometry.MAX_BUFFER_BYTES for b in blobs):
+        raise KernelError("distance input exceeds transport budget")
+    out = ctypes.c_double(0.0)
+    with native_geometry._lock:
+        fn = _native_distance_fn(native_geometry, "minimum_distance")
+        fn.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_char_p, ctypes.c_size_t,
+                       ctypes.POINTER(ctypes.c_double)]
+        fn.restype = ctypes.c_int64
+        status = int(fn(blobs[0], len(blobs[0]), blobs[1], len(blobs[1]), ctypes.byref(out)))
+    if status:
+        raise KernelError(f"native minimum distance refused ({status})")
+    return out.value
+
+
+def _native_distance_fn(native_geometry, name):
+    binding = native_geometry._load_locked()
+    symbol = f"narwhal_geometry_core_{name}_v1"
+    if binding is None or not hasattr(binding.library, symbol):
+        raise KernelError(f"native {name.replace('_', ' ')} unavailable")
+    return getattr(binding.library, symbol)
+
+
+def _point_array(points):
+    import ctypes
+
+    flat = [float(c) for p in points for c in p]
+    if len(flat) % 3 or not all(math.isfinite(c) for c in flat):
+        raise KernelError("distance points must be finite xyz triples")
+    return (ctypes.c_double * max(1, len(flat)))(*flat), len(flat) // 3
+
+
+def distances_to_shape(shape, points):
+    """Exact distance from each of `points` to `shape`, the shape serialized ONCE (NATIVE
+    `narwhal_geometry_core_distances_v1`). +inf where the kernel query does not complete."""
+    import ctypes
+    from .. import native_geometry
+
+    _need()
+    data = bytes(shape_to_bytes(shape, triangles=False))
+    if not 0 < len(data) <= native_geometry.MAX_BUFFER_BYTES:
+        raise KernelError("distance input exceeds transport budget")
+    flat, count = _point_array(points)
+    out = (ctypes.c_double * max(1, count))()
+    with native_geometry._lock:
+        fn = _native_distance_fn(native_geometry, "distances")
+        fn.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.POINTER(ctypes.c_double),
+                       ctypes.c_size_t, ctypes.POINTER(ctypes.c_double)]
+        fn.restype = ctypes.c_int64
+        status = int(fn(data, len(data), flat, count, out))
+    if status:
+        raise KernelError(f"native distances refused ({status})")
+    return list(out[:count])
 
 
 def distance_to_shape(shape, point):
-    """The distance from `point` to `shape`."""
-    _need()
-    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeVertex
-    from OCP.BRepExtrema import BRepExtrema_DistShapeShape
-    from OCP.gp import gp_Pnt
+    """The distance from `point` to `shape` (one point of `distances_to_shape`)."""
+    return distances_to_shape(shape, [point])[0]
 
-    v = BRepBuilderAPI_MakeVertex(gp_Pnt(*[float(c) for c in point])).Vertex()
-    ext = BRepExtrema_DistShapeShape(v, shape)
-    return ext.Value() if ext.IsDone() else float("inf")
+
+def part_distances(shape, kind, points):
+    """``rows[i][j]``: exact distance from point `i` to unique face (`kind` "face") or edge
+    ("edge") `j + 1` of `shape`, in `unique_faces` / `_unique_edges` order. The shape is
+    serialized once (NATIVE `narwhal_geometry_core_subshape_distances_v1`)."""
+    import ctypes
+    from .. import native_geometry
+
+    _need()
+    code = {"face": 0, "edge": 1}.get(kind)
+    if code is None:
+        raise KernelError(f"part distances measure faces or edges, not {kind!r}")
+    data = bytes(shape_to_bytes(shape, triangles=False))
+    if not 0 < len(data) <= native_geometry.MAX_BUFFER_BYTES:
+        raise KernelError("distance input exceeds transport budget")
+    flat, count = _point_array(points)
+    with native_geometry._lock:
+        fn = _native_distance_fn(native_geometry, "subshape_distances")
+        fn.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_uint32,
+                       ctypes.POINTER(ctypes.c_double), ctypes.c_size_t,
+                       ctypes.POINTER(ctypes.c_double), ctypes.c_size_t]
+        fn.restype = ctypes.c_int64
+        parts = int(fn(data, len(data), code, flat, count, None, 0))
+        if parts > 0 and count:
+            out = (ctypes.c_double * (parts * count))()
+            again = int(fn(data, len(data), code, flat, count, out, parts * count))
+            if again != parts:
+                raise KernelError(f"native part distances changed ({again})")
+    if parts < 0:
+        raise KernelError(f"native part distances refused ({parts})")
+    if not count or not parts:
+        return [[] for _ in range(count)]
+    return [list(out[i * parts:(i + 1) * parts]) for i in range(count)]
 
 
 def closest_point_and_normal_on_shape(shape, point):

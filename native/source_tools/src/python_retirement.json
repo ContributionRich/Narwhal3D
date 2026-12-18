@@ -2390,6 +2390,32 @@
       "note": "Deleted the OCP STEPControl_Reader/Interface_Static/explorer body of import_step. Parity with the retired Python on 12 shapes exported in MM and INCH and read back in MM and INCH (48 reads): identical units, pieces, face types, airtightness, areas and bounds; a cylinder stays {PLANE:2, CYLINDER:1}. Missing file and unknown unit still raise KernelError."
     },
     {
+      "id": "occt-python-distances",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "distance_to_shape",
+        "minimum_distance"
+      ],
+      "inline": true,
+      "bytes": 690,
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/exact_conversion.rs narwhal_geometry_core_distances_v1 (many points, shape decoded once), narwhal_geometry_core_subshape_distances_v1 (points x unique faces or edges in map order) and narwhal_geometry_core_minimum_distance_v1; Python keeps serialization wrappers distances_to_shape, distance_to_shape and part_distances",
+      "status": "retired",
+      "reachable": "every distance caller now runs native",
+      "evidence": {
+        "tests": [
+          "native/geometry_core/src/exact_conversion.rs"
+        ],
+        "mutants": [
+          "exact_conversion.inc every point measured at the first: distances_are_exact_to_curved_surfaces_and_parts RED",
+          "exact_conversion.inc part distances column-major: distances_are_exact_to_curved_surfaces_and_parts RED",
+          "exact_conversion.inc minimum distance zeroed: distances_are_exact_to_curved_surfaces_and_parts RED"
+        ]
+      },
+      "issue": null,
+      "note": "Deleted the OCP BRepExtrema bodies of distance_to_shape and minimum_distance. Parity with the retired Python: 1545 distances (60 points x 10 shapes incl. cylinder, torus, NURBS, edge; per-face and per-edge rows; 45 shape pairs) bit-identical."
+    },
+    {
       "id": "document-worker-dead-exclusive-volume",
       "python_file": "narwhal3d/document_worker.py",
       "symbols": [

@@ -607,3 +607,100 @@ extern "C" std::int32_t narwhal_occt_adapter_edge_curves(const std::uint8_t* dat
     return kUnexpectedFailure;
   }
 }
+
+// occt_backend.distance_to_shape / minimum_distance, batched so a caller ranking many points
+// or sub-shapes deserializes the shape ONCE. Exact BRepExtrema distances; +inf where the
+// query does not complete, as before.
+namespace {
+double point_distance(const TopoDS_Shape& shape, const double* p) {
+  const TopoDS_Vertex v = BRepBuilderAPI_MakeVertex(gp_Pnt(p[0], p[1], p[2])).Vertex();
+  BRepExtrema_DistShapeShape ext(v, shape);
+  return ext.IsDone() ? ext.Value() : std::numeric_limits<double>::infinity();
+}
+}  // namespace
+
+// out[i] = distance from point i (xyz in points[3i..]) to `shape`.
+extern "C" std::int32_t narwhal_occt_adapter_distances(const std::uint8_t* data,
+                                                       std::size_t length,
+                                                       const double* points, std::size_t count,
+                                                       double* out) noexcept {
+  if (data == nullptr || length == 0 || (count != 0 && (points == nullptr || out == nullptr))) {
+    return kInvalidArgument;
+  }
+  TopoDS_Shape shape;
+  try {
+    shape = deserialize_shape(data, length);
+  } catch (...) {
+    return kMalformedBrep;
+  }
+  try {
+    for (std::size_t i = 0; i < count; ++i) out[i] = point_distance(shape, points + 3 * i);
+    return kOk;
+  } catch (const Standard_Failure&) {
+    return kKernelFailure;
+  } catch (...) {
+    return kUnexpectedFailure;
+  }
+}
+
+// out[i * m + j] = distance from point i to the (j+1)-th unique face (kind 0) or edge (kind 1)
+// of `shape`, in the unique-shape map order unique_faces / _unique_edges use; *required = m.
+// kBufferTooSmall (with *required set) when `capacity` < count * m.
+extern "C" std::int32_t narwhal_occt_adapter_subshape_distances(
+    const std::uint8_t* data, std::size_t length, std::uint32_t kind, const double* points,
+    std::size_t count, double* out, std::size_t capacity, std::size_t* required) noexcept {
+  if (data == nullptr || length == 0 || kind > 1 || required == nullptr ||
+      (count != 0 && points == nullptr) || (capacity != 0 && out == nullptr)) {
+    return kInvalidArgument;
+  }
+  TopoDS_Shape shape;
+  try {
+    shape = deserialize_shape(data, length);
+  } catch (...) {
+    return kMalformedBrep;
+  }
+  try {
+    ShapeMap parts;
+    map_shapes(shape, kind == 0 ? TopAbs_FACE : TopAbs_EDGE, parts);
+    const std::size_t m = static_cast<std::size_t>(parts.Extent());
+    *required = m;
+    if (capacity < count * m) return kBufferTooSmall;
+    for (std::size_t j = 0; j < m; ++j) {
+      const TopoDS_Shape& part = parts.FindKey(static_cast<int>(j) + 1);
+      for (std::size_t i = 0; i < count; ++i) out[i * m + j] = point_distance(part, points + 3 * i);
+    }
+    return kOk;
+  } catch (const Standard_Failure&) {
+    return kKernelFailure;
+  } catch (...) {
+    return kUnexpectedFailure;
+  }
+}
+
+// *out = exact minimum distance between two shapes (+inf when the query does not complete).
+extern "C" std::int32_t narwhal_occt_adapter_minimum_distance(const std::uint8_t* a,
+                                                              std::size_t a_length,
+                                                              const std::uint8_t* b,
+                                                              std::size_t b_length,
+                                                              double* out) noexcept {
+  if (a == nullptr || b == nullptr || a_length == 0 || b_length == 0 || out == nullptr) {
+    return kInvalidArgument;
+  }
+  TopoDS_Shape left, right;
+  try {
+    left = deserialize_shape(a, a_length);
+    right = deserialize_shape(b, b_length);
+  } catch (...) {
+    return kMalformedBrep;
+  }
+  try {
+    BRepExtrema_DistShapeShape query(left, right);
+    query.Perform();
+    *out = query.IsDone() ? query.Value() : std::numeric_limits<double>::infinity();
+    return kOk;
+  } catch (const Standard_Failure&) {
+    return kKernelFailure;
+  } catch (...) {
+    return kUnexpectedFailure;
+  }
+}
