@@ -136,7 +136,8 @@ pub fn aci_to_rgb(index: Value) -> Result<[u8; 3], AciError> {
 
 /// DERIVED: the full 256-entry ACI display palette for a LIGHT (white) background -- the
 /// AutoCAD 2020 sheet-layout default palette as published in ezdxf's `colors.py`
-/// (`DXF_DEFAULT_PAPERSPACE_COLORS`, MIT licence). Published ACI tables disagree in the
+/// (`DXF_DEFAULT_PAPERSPACE_COLORS`, Copyright (c) 2020 Manfred Moitzi, MIT licence; the full
+/// notice is in THIRD_PARTY_NOTICES). Published ACI tables disagree in the
 /// 10-255 shades and greys, so this is a chosen reference, not a measured universal truth.
 /// OURS: index 7 ("white/black") is BLACK here, the common CAD convention on a light
 /// background, because the viewport background is light. Index 0 (ByBlock) is a placeholder

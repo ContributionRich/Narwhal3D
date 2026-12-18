@@ -7977,6 +7977,55 @@
       },
       "issue": null,
       "note": "Deleted narwhal3d/macro_plan.py, narwhal3d/native_macro_plan.py and their host-adapter spike test (28388 bytes in all, 19303 of them in narwhal3d/). The values that test asserted through the wrapper are pinned at the C ABI in the Rust tests named here; the Rust export is kept for the pure-core ABI manifest."
+    },
+    {
+      "id": "dead-host-wrapper-aci-colors",
+      "python_file": "narwhal3d/aci_colors.py",
+      "symbols": [
+        "aci_to_rgb",
+        "rgb_to_aci",
+        "_validate_rgb"
+      ],
+      "bytes": 4434,
+      "native_adapter": null,
+      "native_replacement": "native/pure_core/src/aci_colors.rs aci_to_rgb/rgb_to_aci (and narwhal_pure_core_aci_display_rgb for import colours)",
+      "status": "retired",
+      "reachable": "none: no module under narwhal3d/ or launch/ imported narwhal3d/aci_colors.py; only spike/portfolio_review/test_metadata.py did",
+      "evidence": {
+        "tests": [
+          "native/pure_core/tests/aci_colors_host_cases.rs",
+          "spike/portfolio_review/test_metadata.py"
+        ],
+        "mutants": [
+          "native/pure_core/src/aci_colors.rs ACI 9 table entry -> (128,128,128): aci_colors_host_cases RED (2 tests) and test_metadata.py aci_display_rgb RED"
+        ]
+      },
+      "issue": null,
+      "note": "Deleted with its only Rust route in native_metadata.py (rgb_to_aci and the narwhal_pure_core_rgb_to_aci binding). The Rust export is kept; it no longer has an in-app caller."
+    },
+    {
+      "id": "native-metadata-rgb-to-aci",
+      "python_file": "narwhal3d/native_metadata.py",
+      "symbols": [
+        "rgb_to_aci",
+        "_rgb_refused",
+        "_RGB_REQUIRED"
+      ],
+      "bytes": 953,
+      "native_adapter": null,
+      "native_replacement": "none: dead code, its only caller narwhal3d/aci_colors.py was itself unreachable from the application",
+      "status": "retired",
+      "reachable": "none: only narwhal3d/aci_colors.py called it",
+      "evidence": {
+        "tests": [
+          "native/pure_core/tests/aci_colors_host_cases.rs"
+        ],
+        "mutants": [
+          "retired symbol reintroduced in native_metadata.py: ledger check RED"
+        ]
+      },
+      "issue": null,
+      "note": "Removed the rgb_to_aci route and its ctypes binding slot; _load now returns (library, widths)."
     }
   ],
   "tooling_entries": [

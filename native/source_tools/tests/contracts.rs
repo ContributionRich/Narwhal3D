@@ -128,6 +128,30 @@ fn exact_legal_attribution() {
         assert!(!audit("notes.txt", &b).is_empty());
     }
 }
+/// The ACI palette is copied data from ezdxf (MIT): the notice must ship and the table must point at it.
+#[test]
+fn copied_ezdxf_aci_table_keeps_its_mit_notice() {
+    let r = root();
+    let notices = fs::read_to_string(r.join("THIRD_PARTY_NOTICES")).unwrap();
+    for term in [
+        "ezdxf 1.4.5 (ACI colour table data)",
+        "DXF_DEFAULT_PAPERSPACE_COLORS",
+        "Copyright (c) 2020 Manfred Moitzi",
+        "The above copyright notice and this permission notice shall be included in all",
+        "THE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND",
+    ] {
+        assert!(notices.contains(term), "THIRD_PARTY_NOTICES lacks {term:?}");
+    }
+    let table = fs::read_to_string(r.join("native/pure_core/src/aci_colors.rs")).unwrap();
+    for term in [
+        "ezdxf",
+        "Manfred Moitzi",
+        "MIT licence",
+        "THIRD_PARTY_NOTICES",
+    ] {
+        assert!(table.contains(term), "aci_colors.rs lacks {term:?}");
+    }
+}
 #[test]
 fn archive_refusal() {
     let c = config();

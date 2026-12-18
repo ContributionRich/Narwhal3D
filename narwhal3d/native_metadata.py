@@ -16,7 +16,7 @@ import unicodedata
 _MAX_INPUT = 1024 * 1024
 _MAX_OUTPUT = 64 * 1024 * 1024
 _STATUS = {}
-_CALLS = {"rgb": 0, "widths": 0, "user_text": 0}
+_CALLS = {"widths": 0, "user_text": 0}
 
 ATTACH_ATTRIBUTES = 0
 ATTACH_OBJECT = 1
@@ -76,15 +76,9 @@ def _load(path):
         version.argtypes = []
         version.restype = ctypes.c_uint32
         if version() != 1:
-            return None, None, None
+            return None, None
     except (OSError, ValueError, AttributeError):
-        return None, None, None
-    try:
-        rgb = library.narwhal_pure_core_rgb_to_aci
-        rgb.argtypes = [ctypes.c_double] * 3
-        rgb.restype = ctypes.c_uint32
-    except AttributeError:
-        rgb = None
+        return None, None
     try:
         widths = library.narwhal_pure_core_printwidths
         widths.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_void_p,
@@ -92,7 +86,7 @@ def _load(path):
         widths.restype = ctypes.c_int32
     except AttributeError:
         widths = None
-    return library, rgb, widths
+    return library, widths
 
 
 def _bindings():
@@ -101,30 +95,6 @@ def _bindings():
 
 def status():
     return {"routes": dict(_STATUS), "calls": dict(_CALLS)}
-
-
-_RGB_REQUIRED = "ACI nearest-colour conversion requires native export narwhal_pure_core_rgb_to_aci"
-
-
-def _rgb_refused(reason):
-    _STATUS["rgb"] = f"native required: {reason}"
-    return RuntimeError(f"{_RGB_REQUIRED}: {reason}")
-
-
-def rgb_to_aci(r, g, b):
-    function = _bindings()[1]
-    if function is None:
-        raise _rgb_refused("export unavailable")
-    try:
-        value = function(r, g, b)
-    except (OSError, ctypes.ArgumentError) as error:
-        raise _rgb_refused("call failed") from error
-    index = value & 255
-    if not 1 <= index <= 9 or value not in (index, index | 256):
-        raise _rgb_refused("invalid result")
-    _CALLS["rgb"] += 1
-    _STATUS["rgb"] = "native"
-    return index, bool(value & 256)
 
 
 @lru_cache(maxsize=4)
@@ -170,7 +140,7 @@ def widths_from_text(text):
     if len(data) > _MAX_INPUT:
         _STATUS["widths"] = "native required: native size bound"
         return None
-    function = _bindings()[2]
+    function = _bindings()[1]
     if function is None:
         _STATUS["widths"] = "native required: native export unavailable"
         return None
