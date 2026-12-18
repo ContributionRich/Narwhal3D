@@ -3,6 +3,7 @@
 #ifdef NARWHAL_HOST_CORE_TESTING
 #  include "narwhal_host_core_abi.h"
 #endif
+#include <cstdint>
 namespace blender {
 struct bContext;
 struct wmWindow;
@@ -17,6 +18,21 @@ bool WM_narwhal_host_core_exit() noexcept;
 // object intact: callers must return before any destructive host operation.
 bool WM_narwhal_host_core_invalidate_begin() noexcept;
 void WM_narwhal_host_core_invalidate_end() noexcept;
+// wm_narwhal_hooks.cc (OURS): the Blender-specific halves of the native hooks. Plain
+// types only; the core shim owns the ABI. Statuses are NH_* values. Main thread only.
+struct NarwhalRegionHit {
+  uint32_t area = 0, area_index = 0, region = 0;
+  int32_t x = 0, y = 0;
+  uint32_t width = 0, height = 0;
+};
+// The area/region under window point `xy`, normalized to NH_AREA_*/NH_REGION_* kinds.
+void WM_narwhal_hooks_region(const wmWindow *win, const int xy[2], NarwhalRegionHit &out) noexcept;
+int32_t WM_narwhal_hooks_clipboard_get(bool primary, uint8_t *buffer, uint32_t capacity,
+                                       uint32_t *length) noexcept;
+int32_t WM_narwhal_hooks_clipboard_set(bool primary, const uint8_t *utf8, uint32_t length) noexcept;
+// Loads the in-process native libraries named by the environment once and hands each the
+// host services table (`api` is a `const NhHostApi *`). Returns how many attached.
+unsigned WM_narwhal_hooks_attach(const void *api) noexcept;
 class NarwhalHostCoreLifetimeGuard {
   bool acquired_;
  public:

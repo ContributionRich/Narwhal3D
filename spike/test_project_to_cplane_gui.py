@@ -76,7 +76,7 @@ def option_point(name):
     area = ui._cmdbar_area()
     region = next(r for r in area.regions if r.type == 'WINDOW')
     x0, x1 = next((b[1], b[2]) for b in ui.get_option_boxes() if b[0] == name)
-    return region.x + (x0 + x1) / 2, region.y + ui._option_line_y + cmdbar.LINE_H / 2
+    return region.x + (x0 + x1) / 2, region.y + ui.option_line_y() + cmdbar.LINE_H / 2
 
 
 def click_option(name):

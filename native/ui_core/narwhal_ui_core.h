@@ -260,6 +260,30 @@ uint32_t narwhal_ui_cmdbar_select_row_span(const NarwhalCmdbarSelect *state, int
  * whitespace run; any other character is a unit of its own. out: lo, hi. */
 uint32_t narwhal_ui_text_word_bounds(const uint32_t *text, size_t len, int64_t index,
     uint64_t *out);
+/* Runtime attach (R2): the patched runtime loads this library itself and hands it its
+ * services table (native/host_core/include/host_core.h NhHostApi); 0 = attached. */
+int32_t narwhal_ui_core_host_attach(const void *api);
+uint32_t narwhal_ui_core_host_attached(void);
+/* Command-bar paint ABI 2 (native hooks R4, OURS): the UI core paints the command bar at
+ * the runtime's request from state the application publishes as JSON when it changes.
+ * Status 0 ok, 1 malformed, 2 nothing painted / not ready, 5 buffer too small (*needed).
+ * ABI 2 adds text selection (#1028) over the painted rows; region-local points;
+ * which: 0 none, 1 history, 2 input line. */
+uint32_t narwhal_ui_cmdbar_paint_abi(void);
+uint32_t narwhal_ui_cmdbar_paint_publish(const uint8_t *json, size_t len);
+uint32_t narwhal_ui_cmdbar_paint_info(uint8_t *out, size_t capacity, size_t *needed);
+uint32_t narwhal_ui_cmdbar_paint_hit(double x, double y, uint32_t *kind, int64_t *index);
+uint32_t narwhal_ui_cmdbar_paint_preview(uint32_t width, uint32_t height, uint8_t *out,
+    size_t capacity, size_t *needed);
+uint32_t narwhal_ui_cmdbar_paint_select_press(double x, double y, double time_ms,
+    uint32_t *which, uint32_t *clicks);
+uint32_t narwhal_ui_cmdbar_paint_select_drag(double x, double y, uint32_t *which);
+uint32_t narwhal_ui_cmdbar_paint_select_release(uint32_t *which);
+uint32_t narwhal_ui_cmdbar_paint_select_clear(uint32_t keep, uint32_t *changed);
+uint32_t narwhal_ui_cmdbar_paint_select_state(uint32_t *drag, uint32_t *has, int64_t *lo,
+    int64_t *hi, int64_t *caret);
+uint32_t narwhal_ui_cmdbar_paint_select_copy(uint8_t *out, size_t capacity, size_t *needed);
+uint32_t narwhal_ui_cmdbar_paint_select_column_x(int64_t row, int64_t col, double *x);
 /* Text Layout ABI 1 (#213): exact host-substring metric cache & text layout.
  * Carries complete font/revision/size/dpi_scale/style/shaping/text/wrap_width epoch.
  * Never sums per-character widths. Stale/mismatched epoch fails closed (status 2).

@@ -271,7 +271,7 @@ const REQUIRED_PAYLOAD_PATHS: [&str; 42] = [
 ];
 /// Inputs hashed into the native runtime's provenance marker by
 /// `scripts/build_blender_linux.sh` (unchanged by this port).
-pub const PATCH_INPUTS: [&str; 46] = [
+pub const PATCH_INPUTS: [&str; 49] = [
     "blender_patches/apply_narwhal3d_branding.py",
     "blender_patches/apply_app_drawn.py",
     "blender_patches/boundary_wire_patcher.rs",
@@ -294,7 +294,9 @@ pub const PATCH_INPUTS: [&str; 46] = [
     "native/host_core/README.md",
     "native/host_core/src/lib.rs",
     "native/host_core/src/scheduler.rs",
+    "native/host_core/src/timers.rs",
     "native/host_core/tests/scheduler.rs",
+    "native/host_core/tests/timers.rs",
     "native/host_core/src/services.rs",
     "native/host_core/tests/services.rs",
     "native/host_core/src/input.rs",
@@ -308,6 +310,7 @@ pub const PATCH_INPUTS: [&str; 46] = [
     "native/host_core/tests/abi.c",
     "native/host_core/host/WM_narwhal_host_core.hh",
     "native/host_core/host/wm_narwhal_host_core.cc",
+    "native/host_core/host/wm_narwhal_hooks.cc",
     "native/host_core/host/WM_narwhal_startup.hh",
     "native/host_core/host/wm_narwhal_startup.cc",
     "native/host_core/host/wm_narwhal_scene.cc",

@@ -98,7 +98,7 @@ fn send(s: SessionHandle, e: InputEvent) -> InputResult {
 
 #[test]
 fn layout_matches_c_header() {
-    assert_eq!(std::mem::size_of::<InputEvent>(), 64);
+    assert_eq!(std::mem::size_of::<InputEvent>(), 92);
     assert_eq!(std::mem::align_of::<InputEvent>(), 4);
     assert_eq!(std::mem::offset_of!(InputEvent, window), 8);
     assert_eq!(std::mem::offset_of!(InputEvent, kind), 16);
@@ -106,7 +106,14 @@ fn layout_matches_c_header() {
     assert_eq!(std::mem::offset_of!(InputEvent, x), 40);
     assert_eq!(std::mem::offset_of!(InputEvent, text_len), 48);
     assert_eq!(std::mem::offset_of!(InputEvent, text), 52);
-    assert_eq!(std::mem::offset_of!(InputEvent, reserved), 60);
+    assert_eq!(std::mem::offset_of!(InputEvent, area), 60);
+    assert_eq!(std::mem::offset_of!(InputEvent, area_index), 64);
+    assert_eq!(std::mem::offset_of!(InputEvent, region), 68);
+    assert_eq!(std::mem::offset_of!(InputEvent, region_x), 72);
+    assert_eq!(std::mem::offset_of!(InputEvent, region_y), 76);
+    assert_eq!(std::mem::offset_of!(InputEvent, region_width), 80);
+    assert_eq!(std::mem::offset_of!(InputEvent, region_height), 84);
+    assert_eq!(std::mem::offset_of!(InputEvent, reserved), 88);
     assert_eq!(std::mem::size_of::<InputResult>(), 12);
 }
 
@@ -570,4 +577,69 @@ fn reregistration_invalid_handles_reentrancy_and_zero_leaks() {
     assert_eq!(nh_tasks_close(s), OK);
     assert_eq!(nh_session_destroy(s), OK);
     assert_eq!(nh_session_destroy(other), OK);
+}
+
+static REGION_SEEN: Mutex<Option<InputEvent>> = Mutex::new(None);
+unsafe extern "C" fn region_probe(_: usize, e: InputEvent) -> u32 {
+    *REGION_SEEN.lock().unwrap() = Some(e);
+    PASS
+}
+#[test]
+fn region_fields_are_validated_and_delivered_unchanged() {
+    let _serial = TEST_SERIAL.lock().unwrap_or_else(|p| p.into_inner());
+    let s = session();
+    let doc = nh_document_create(s).handle;
+    let w = nh_window_create(s, doc).handle;
+    assert_eq!(
+        unsafe { nh_input_register(s, Some(region_probe), 0) }.status,
+        OK
+    );
+    let mut e = event(w, KIND_BUTTON, VALUE_PRESS, 1);
+    e.area = AREA_INFO;
+    e.area_index = 3;
+    e.region = REGION_MAIN;
+    e.region_x = 12;
+    e.region_y = 7;
+    e.region_width = 300;
+    e.region_height = 40;
+    assert_eq!(validate(&e), OK);
+    assert_eq!(send(s, e).status, OK);
+    let got = REGION_SEEN.lock().unwrap().take().expect("delivered");
+    assert_eq!(
+        (
+            got.area,
+            got.area_index,
+            got.region,
+            got.region_x,
+            got.region_y
+        ),
+        (AREA_INFO, 3, REGION_MAIN, 12, 7)
+    );
+    assert_eq!((got.region_width, got.region_height), (300, 40));
+    let bad: [&dyn Fn(&mut InputEvent); 9] = [
+        &|e| e.area = 9,
+        &|e| e.region = 7,
+        &|e| e.area_index = 0,
+        &|e| e.region_width = 0,
+        &|e| e.region_x = 300,
+        &|e| e.region_y = -1,
+        &|e| e.region = REGION_NONE,
+        &|e| e.area = AREA_NONE,
+        &|e| e.reserved = 1,
+    ];
+    for (i, mutate) in bad.iter().enumerate() {
+        let mut m = e;
+        mutate(&mut m);
+        assert_eq!(validate(&m), MALFORMED, "mutation {i}");
+        assert_eq!(send(s, m).status, MALFORMED, "dispatch {i}");
+    }
+    let mut none = event(w, KIND_MOTION, VALUE_NONE, 0);
+    none.area = AREA_OTHER;
+    none.area_index = 1;
+    assert_eq!(
+        validate(&none),
+        OK,
+        "an area without a region is a valid shape"
+    );
+    assert_eq!(nh_session_destroy(s), OK);
 }

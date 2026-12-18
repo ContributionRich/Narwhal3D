@@ -191,9 +191,9 @@ def _inspect(layout_was_ready):
     bar = ui._cmdbar_area()
     bar_region = (next((r for r in bar.regions if r.type == "WINDOW"), None)
                   if bar is not None else None)
-    boxes = list(ui._toolbar_tab_boxes)
+    boxes = list(ui.toolbar_tab_boxes())
     if bar_region is not None:
-        top, height = ui._toolbar_tab_row_top, ui._toolbar_tab_row_h
+        top, height = ui.toolbar_tab_row()
         for name, x0, x1 in boxes:
             for frac in (0.85, 0.5, 0.15):
                 ui.set_toolbar_tab("Standard" if name != "Standard" else "Display")
@@ -207,15 +207,15 @@ def _inspect(layout_was_ready):
     if bar_region is not None and boxes and left is not None:
         name, x0, x1 = boxes[3]
         ui.category_hover_update(bar_region.x + (x0 + x1) / 2.0,
-                                 bar_region.y + ui._toolbar_tab_row_top
-                                 - ui._toolbar_tab_row_h / 2.0)
+                                 bar_region.y + ui.toolbar_tab_row()[0]
+                                 - ui.toolbar_tab_row()[1] / 2.0)
         on_button = ui._category_hover
         # A point in the left dock at the strip's region-relative height: the docks are
         # INFO areas too, and must not be read against the strip's boxes.
         ui.category_hover_update(left.x + (x0 + x1) / 2.0 if (x0 + x1) / 2.0 < left.width
                                  else left.x + 10,
-                                 left.y + ui._toolbar_tab_row_top
-                                 - ui._toolbar_tab_row_h / 2.0)
+                                 left.y + ui.toolbar_tab_row()[0]
+                                 - ui.toolbar_tab_row()[1] / 2.0)
         in_dock = ui._category_hover
         hover_ok = (on_button == name and in_dock is None, on_button, in_dock)
     check("the hovered category lights up, and only over the strip",
@@ -554,11 +554,11 @@ def _inspect(layout_was_ready):
     # switches the panel, and the panel's first runnable tool starts its command.
     started = None
     want = None
-    tf_box = next((b for b in ui._toolbar_tab_boxes if b[0] == "Transform"), None)
+    tf_box = next((b for b in ui.toolbar_tab_boxes() if b[0] == "Transform"), None)
     if bar_region is not None and tf_box is not None:
         ui._click_command_bar(bar_region.x + (tf_box[1] + tf_box[2]) / 2.0,
-                              bar_region.y + ui._toolbar_tab_row_top
-                              - ui._toolbar_tab_row_h / 2.0)
+                              bar_region.y + ui.toolbar_tab_row()[0]
+                              - ui.toolbar_tab_row()[1] / 2.0)
         bpy.ops.wm.redraw_timer(type="DRAW_WIN_SWAP", iterations=1)
         for cell in ui._sidebar_cells:
             hit = ui.sidebar_action_at((cell[1] + cell[3]) / 2.0, (cell[2] + cell[4]) / 2.0)

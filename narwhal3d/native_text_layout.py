@@ -6,9 +6,8 @@ Python owns ctypes marshaling, host font/BLF measurement callbacks, and weakref
 cleanup. Rust owns the exact-substring metric cache, fail-closed epoch validation,
 and layout algorithms (wrap_spans, caret_xy, index_at, selection_rects).
 
-Single-line command-field layout (`narwhal3d/ui.py:draw_command_bar`) is activated
-on `SingleLineTextLayout` via Text Layout ABI 1; other `textfield.py` callers remain
-in `textfield.py` until separately qualified.
+The single-line command field is laid out and painted by ui_core itself
+(`cmdbar_paint.rs`); other `textfield.py` callers remain until separately qualified.
 """
 from __future__ import annotations
 
@@ -532,106 +531,6 @@ def _blf_measure_for(font_id: int, size: float):
         return float(blf.dimensions(font_id, sub)[0])
 
     return _measure
-
-
-class SingleLineTextLayout:
-    """Persistent native single-line caret/selection layout over Text Layout ABI 1.
-
-    Tracks `(editor_handle, editor_text_revision)` with font, size, DPI scale,
-    style, and shaping epochs so steady-state redraws reuse the Rust cache with
-    0 host callbacks while any change invalidates deterministically. Fails closed.
-    """
-
-    def __init__(self, lib: C.CDLL | None = None):
-        self._lib = lib
-        self._session: NativeTextLayoutSession | None = None
-        self._epoch: TextMetricEpoch | None = None
-        self._text_key: tuple[int, int] | None = None
-        self._text_rev: int = 0
-
-    def close(self) -> None:
-        if self._session is not None:
-            self._session.close()
-            self._session = None
-            self._epoch = None
-            self._text_key = None
-
-    def stats(self) -> TextMetricStats | None:
-        return None if self._session is None else self._session.stats()
-
-    def layout_field(
-        self,
-        field,
-        *,
-        size: float,
-        dpi_scale: float = 1.0,
-        font_id: int = 0,
-        font_revision: int = 1,
-        style_revision: int = 1,
-        shaping_epoch: int = 1,
-        measure=None,
-    ) -> tuple[float, tuple[float, float] | None]:
-        """Return `(caret_x, (sel_x0, sel_x1) | None)` via Rust Text Layout ABI 1."""
-        state = field._native.state
-        key = (int(state.handle), int(state.text_revision))
-        if key != self._text_key:
-            self._text_rev += 1
-            self._text_key = key
-        epoch = TextMetricEpoch(
-            font_instance=int(font_id) + 1,
-            font_revision=int(font_revision),
-            size=float(size),
-            dpi_scale=float(dpi_scale),
-            style_revision=int(style_revision),
-            shaping_epoch=int(shaping_epoch),
-            text_revision=self._text_rev,
-            wrap_width=0.0,
-        )
-        if self._session is None:
-            self._session = NativeTextLayoutSession(epoch, lib=self._lib)
-        elif epoch != self._epoch:
-            self._session.set_epoch(epoch)
-        self._epoch = epoch
-
-        provider = _blf_measure_for(font_id, size) if measure is None else measure
-        text = field.text
-        spans = [(0, len(text))]
-        sel = field.selection()
-        rects = self._session.selection_rects(spans, text, sel, provider, epoch=epoch)
-        sel_rect = (rects[0][1], rects[0][2]) if rects else None
-        caret_x, _line = self._session.caret_xy(spans, text, field.caret, provider, epoch=epoch)
-        return (caret_x, sel_rect)
-
-    def line_index_at(self, text: str, x: float, *, size: float, dpi_scale: float = 1.0,
-                      font_id: int = 0, measure=None) -> int:
-        """Caret index nearest pixel `x` in one unwrapped line (Rust `index_at`)."""
-        epoch, provider = self._line_epoch(text, size, dpi_scale, font_id, measure)
-        return self._session.index_at([(0, len(text))], text, x, 0, provider, epoch=epoch)
-
-    def line_span_x(self, text: str, lo: int, hi: int, *, size: float, dpi_scale: float = 1.0,
-                    font_id: int = 0, measure=None):
-        """`(x0, x1)` of `text[lo:hi]` in one unwrapped line (Rust `selection_rects`)."""
-        epoch, provider = self._line_epoch(text, size, dpi_scale, font_id, measure)
-        rects = self._session.selection_rects([(0, len(text))], text, (lo, hi), provider,
-                                              epoch=epoch)
-        return (rects[0][1], rects[0][2]) if rects else None
-
-    def _line_epoch(self, text, size, dpi_scale, font_id, measure):
-        key = ("line", text)
-        if key != self._text_key:
-            self._text_rev += 1
-            self._text_key = key
-        epoch = TextMetricEpoch(
-            font_instance=int(font_id) + 1, font_revision=1, size=float(size),
-            dpi_scale=float(dpi_scale), style_revision=1, shaping_epoch=1,
-            text_revision=self._text_rev, wrap_width=0.0,
-        )
-        if self._session is None:
-            self._session = NativeTextLayoutSession(epoch, lib=self._lib)
-        elif epoch != self._epoch:
-            self._session.set_epoch(epoch)
-        self._epoch = epoch
-        return epoch, (_blf_measure_for(font_id, size) if measure is None else measure)
 
 
 def qualify_against_blf(samples: list[tuple[str, float]], font_id: int = 0, size: float = 13.0, dpi_scale: float = 1.0) -> dict:

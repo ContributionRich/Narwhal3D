@@ -319,6 +319,9 @@ $HostCoreInputPaths = @(
     "native/host_core/host/WM_narwhal_startup.hh",
     "native/host_core/host/wm_narwhal_startup.cc",
     "native/host_core/host/wm_narwhal_scene.cc",
+    "native/host_core/host/wm_narwhal_hooks.cc",
+    "native/host_core/src/timers.rs",
+    "native/host_core/tests/timers.rs",
     "native/host_core/host/README.md",
     "native/host_core/host/tests.rs",
     "native/host_core/host/test_support/BKE_context.hh",
@@ -888,6 +891,28 @@ print(json.dumps({'native_ui_api': 'ok', 'ui_scale': scale, 'background': bpy.ap
                   'statusbar_logical_pixels': 37}))
 '@ | Set-Content -LiteralPath $RuntimeApiProbe -Encoding UTF8
 $NativeRuntimeDirectory = Join-Path $BuildDirectory 'bin'
+# Refuse a stale or incompletely exported runtime before staging a package.
+$HookExportWrapper = Join-Path $Workspace 'dump_hook_exports.cmd'
+@"
+@echo off
+call "$Vcvars64" $WindowsSdkVersion -vcvars_ver=$MsvcToolsetVersion >nul
+if errorlevel 1 exit /b 1
+dumpbin /nologo /exports "$BuildDirectory\bin\blender.exe"
+exit /b %errorlevel%
+"@ | Set-Content -LiteralPath $HookExportWrapper -Encoding ASCII
+$HookExportTable = & $Cmd /d /c $HookExportWrapper
+if ($LASTEXITCODE -ne 0) { throw 'cannot inspect Blender hook exports' }
+$RequiredHookExports = @(
+    'narwhal_host_core_clipboard_get', 'narwhal_host_core_clipboard_set',
+    'narwhal_host_core_timer_schedule', 'narwhal_host_core_timer_cancel',
+    'narwhal_host_core_redraw_request'
+)
+foreach ($HookExport in $RequiredHookExports) {
+    if (-not ($HookExportTable -match ('\s' + [regex]::Escape($HookExport) + '\s*$'))) {
+        throw "Blender runtime is missing hook export: $HookExport"
+    }
+}
+
 Invoke-BoundaryWirePatch -Check
 Invoke-StatusbarAndOverlayPatches -Check
 Invoke-PreclosePatch -Check

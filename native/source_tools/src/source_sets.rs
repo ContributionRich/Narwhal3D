@@ -12,7 +12,9 @@ const HOST_CORE_SOURCES: &[&str] = &[
     "native/host_core/README.md",
     "native/host_core/src/lib.rs",
     "native/host_core/src/scheduler.rs",
+    "native/host_core/src/timers.rs",
     "native/host_core/tests/scheduler.rs",
+    "native/host_core/tests/timers.rs",
     "native/host_core/src/services.rs",
     "native/host_core/tests/services.rs",
     "native/host_core/src/input.rs",
@@ -26,6 +28,7 @@ const HOST_CORE_SOURCES: &[&str] = &[
     "native/host_core/tests/abi.c",
     "native/host_core/host/WM_narwhal_host_core.hh",
     "native/host_core/host/wm_narwhal_host_core.cc",
+    "native/host_core/host/wm_narwhal_hooks.cc",
     "native/host_core/host/WM_narwhal_startup.hh",
     "native/host_core/host/wm_narwhal_startup.cc",
     "native/host_core/host/wm_narwhal_scene.cc",
@@ -203,6 +206,10 @@ const COMPLETENESS_SOURCES: &[&str] = &[
     "native/ui_core/src/cmdbar_select.rs",
     "native/ui_core/src/cmdbar_select_ffi.rs",
     "native/ui_core/src/cmdbar_select_tests.rs",
+    "native/ui_core/src/cmdbar_paint.rs",
+    "native/ui_core/src/cmdbar_paint_ffi.rs",
+    "native/ui_core/src/cmdbar_paint_select.rs",
+    "native/ui_core/src/cmdbar_paint_tests.rs",
     "native/ui_core/tests/cmdbar_completion_layout.rs",
     "native/ui_core/src/completion.rs",
     "native/ui_core/src/completion_ffi.rs",
@@ -429,7 +436,10 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
     ),
     (
         "native host-core actual GUI qualification source (not a linked runtime input)",
-        &["native/host_core/host/actual_host.rs"],
+        &[
+            "native/host_core/host/actual_host.rs",
+            "native/host_core/host/actual_hooks.rs",
+        ],
     ),
     (
         "native host-core pilot patcher, ABI, shim and witness source closure",
@@ -1010,6 +1020,8 @@ mod host_core_registration_tests {
             "Rust host-core actual-host harness compilation",
             "Rust host-core actual-host trace admission",
             "Native host-core owned GUI lifecycle",
+            "Rust host-core native hooks harness compilation",
+            "Rust host-core native hooks trace admission",
             "Rust native-startup patcher compilation",
             "Rust native-startup patcher tests",
             "Native startup hook in the owned runtime",
@@ -1105,6 +1117,7 @@ mod host_core_registration_tests {
             .iter()
             .copied()
             .chain(std::iter::once("native/host_core/host/actual_host.rs"))
+            .chain(std::iter::once("native/host_core/host/actual_hooks.rs"))
         {
             assert!(
                 native.iter().any(|p| p == path),
@@ -1119,6 +1132,9 @@ mod host_core_registration_tests {
         assert!(PROJECT_SOURCE_GROUPS
             .iter()
             .any(|(_, paths)| paths.contains(&"native/host_core/host/actual_host.rs")));
+        assert!(PROJECT_SOURCE_GROUPS
+            .iter()
+            .any(|(_, paths)| paths.contains(&"native/host_core/host/actual_hooks.rs")));
         assert!(!native
             .iter()
             .any(|p| p.starts_with("native/host_core/target/")));

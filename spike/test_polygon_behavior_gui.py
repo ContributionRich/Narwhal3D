@@ -169,6 +169,7 @@ FINISH_LOCK = threading.Lock()
 POSITION = (0, 0)
 SHIFT_HELD = False
 PAINT = deque(maxlen=8)
+PAINT_SERIAL = None
 WIRES = {}
 
 
@@ -251,17 +252,13 @@ def type_text(text, submit=True):
         yield from tap('RET')
 
 
-def observe_text(x, y, text, *args, **kwargs):
-    result = ORIGINAL_DRAW(x, y, text, *args, **kwargs)
-    frame = sys._getframe(1)
-    item = frame.f_locals.get('it', {})
-    if (frame.f_code is ui.draw_command_bar.__code__
-            and item.get('kind') == ui.native_cmdbar.ITEM_TEXT_SEGMENT):
-        if item['index'] == 0:
-            PAINT.append([])
-        if PAINT:
-            PAINT[-1].append(str(text))
-    return result
+def observe_text():
+    """Record the prompt text the UI core painted, if it painted since last asked."""
+    global PAINT_SERIAL
+    info = ui.native_cmdbar.paint_info()
+    if info['serial'] != PAINT_SERIAL:
+        PAINT_SERIAL = info['serial']
+        PAINT.append([t for t, *_ in info['prompt']])
 
 
 def observe_segments(name, args, cursor, plane, **kwargs):
@@ -277,6 +274,7 @@ def painted(label, count=None, shot=False):
     PAINT.clear(); WIRES.clear()
     ui.redraw_cmdbar(); ui._tag_redraw_viewports()
     yield .4
+    observe_text()
     text = ''.join(PAINT[-1]) if PAINT else ''
     check(bool(text) and (count is None or 'NumSides='+str(count) in text), 'visible command bar: '+label)
     if count is not None:
@@ -562,9 +560,7 @@ try:
     check('narwhal3d' not in sys.modules and not os.environ.get('NARWHAL3D_UI_READY'), 'test precedes actual bootstrap')
     sys.path.insert(0, str(ROOT))
     from narwhal3d import ui, commands, preview
-    ORIGINAL_DRAW = ui._draw_text
     ORIGINAL_SEGMENTS = preview.segments
-    ui._draw_text = observe_text
     preview.segments = observe_segments
     STEPS = run()
     threading.Thread(target=lambda: (time.sleep(170), finish('170s GUI watchdog')), daemon=True).start()

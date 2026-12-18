@@ -551,7 +551,7 @@ def run():
     deadline = time.monotonic() + 60
     while not (os.environ.get('NARWHAL3D_UI_READY') == '1'
                and not ui._viewports_in_progress and ui._viewport_count() == 4
-               and ui.is_input_active() and bool(ui._toolbar_tab_boxes)):
+               and ui.is_input_active() and bool(ui.toolbar_tab_boxes())):
         if time.monotonic() > deadline:
             raise AssertionError('60s timeout waiting for screenshot-ready GUI/layout/input')
         yield .1

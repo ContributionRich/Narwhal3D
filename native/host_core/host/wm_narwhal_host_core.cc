@@ -7,6 +7,7 @@
 #include "WM_api.hh"
 #include "WM_types.hh"
 #include <array>
+#include <chrono>
 #include <cstddef>
 #include <cstdio>
 #include <cstdlib>
@@ -31,9 +32,12 @@ static_assert(sizeof(NhTaskReceipt) == 8 && sizeof(NhPumpResult) == 8);
 static_assert(sizeof(NhDocumentHandle) == 8 && sizeof(NhWindowHandle) == 8 &&
               sizeof(NhDocumentResult) == 12 && sizeof(NhWindowResult) == 12 &&
               sizeof(NhRedrawResult) == 8);
-static_assert(sizeof(NhInputEvent) == 64 && offsetof(NhInputEvent, window) == 8 &&
+static_assert(sizeof(NhInputEvent) == 92 && offsetof(NhInputEvent, window) == 8 &&
               offsetof(NhInputEvent, kind) == 16 && offsetof(NhInputEvent, x) == 40 &&
-              offsetof(NhInputEvent, text) == 52 && offsetof(NhInputEvent, reserved) == 60);
+              offsetof(NhInputEvent, text) == 52 && offsetof(NhInputEvent, area) == 60 &&
+              offsetof(NhInputEvent, region_x) == 72 && offsetof(NhInputEvent, reserved) == 88);
+static_assert(sizeof(NhRegionPaintRequest) == 32 && offsetof(NhRegionPaintRequest, height) == 24);
+static_assert(sizeof(NhTimerHandle) == 8 && sizeof(NhTimerResult) == 12);
 static_assert(sizeof(NhInputResult) == 12);
 
 namespace blender {
@@ -57,8 +61,17 @@ struct Pilot {
   unsigned invalidation_depth = 0;
   bool active = false;
   bool stopped = false;
+  bool attached = false;
+  bool native_redraw = false;
 };
 Pilot pilot;
+uint64_t now_ms() noexcept
+{
+  return uint64_t(std::chrono::duration_cast<std::chrono::milliseconds>(
+                      std::chrono::steady_clock::now().time_since_epoch())
+                      .count());
+}
+const NhHostApi *host_api() noexcept;
 bool pilot_enabled() noexcept;
 namespace input {
 void reset() noexcept;
@@ -586,12 +599,28 @@ void WM_narwhal_host_core_tick(bContext *C) noexcept
       if (window.status != NH_OK) { return; }
       pilot.window = window.handle;
     }
+    // R2: in-process native libraries attach once, natively, when the first window
+    // scope exists; they register their own receivers through the services table.
+    if (!pilot.attached) {
+      pilot.attached = true;
+      WM_narwhal_hooks_attach(host_api());
+    }
     // OURS: kind 1 is a pilot tick; payload is a counter, not Blender event semantics.
     const NhEvent event{NH_ABI_VERSION, sizeof(NhEvent), pilot.object, 1, 0, ++pilot.ticks};
     const int status = nh_dispatch(pilot.session, event);
     if (status != NH_OK) {
       marker("dispatch_error", status, pilot.ticks);
       return;
+    }
+    // H4: repeating native timers run on this same main-loop pump.
+    const NhPumpResult timers = nh_timers_pump(pilot.session, now_ms());
+    if (timers.status != NH_OK) {
+      marker("timer_error", timers.status, pilot.ticks);
+    }
+    // R2: a repaint requested by an attached library (coalesced, this window only).
+    if (pilot.native_redraw) {
+      pilot.native_redraw = false;
+      WM_event_add_notifier_ex(wm, win, NC_WINDOW, nullptr);
     }
     if (!probe) {
       return; // The default session: scopes, tick and input; no probe exercise.
@@ -707,6 +736,16 @@ bool WM_narwhal_host_core_input(bContext *C, wmWindow *win, const wmEvent *event
     if (!input::normalize(*event, pilot.window, normalized)) {
       return false;
     }
+    // H1: the area/region under the pointer, so receivers need no layout from elsewhere.
+    NarwhalRegionHit hit;
+    WM_narwhal_hooks_region(win, event->xy, hit);
+    normalized.area = hit.area;
+    normalized.area_index = hit.area_index;
+    normalized.region = hit.region;
+    normalized.region_x = hit.x;
+    normalized.region_y = hit.y;
+    normalized.region_width = hit.width;
+    normalized.region_height = hit.height;
     return input::deliver(normalized).handled == 1;
   }
   catch (...) {
@@ -750,6 +789,15 @@ NARWHAL_HOST_CORE_EXPORT int32_t narwhal_host_core_input_register(NhInputCallbac
 NARWHAL_HOST_CORE_EXPORT int32_t narwhal_host_core_input_unregister(NhCallbackHandle) noexcept;
 NARWHAL_HOST_CORE_EXPORT int32_t narwhal_host_core_input_capture(NhCallbackHandle) noexcept;
 NARWHAL_HOST_CORE_EXPORT int32_t narwhal_host_core_input_release(NhCallbackHandle) noexcept;
+NARWHAL_HOST_CORE_EXPORT int32_t narwhal_host_core_clipboard_get(uint32_t, uint8_t *, uint32_t,
+                                                                 uint32_t *) noexcept;
+NARWHAL_HOST_CORE_EXPORT int32_t narwhal_host_core_clipboard_set(uint32_t, const uint8_t *,
+                                                                 uint32_t) noexcept;
+NARWHAL_HOST_CORE_EXPORT int32_t narwhal_host_core_timer_schedule(uint32_t, NhTimerCallback,
+                                                                  uintptr_t,
+                                                                  NhTimerHandle *) noexcept;
+NARWHAL_HOST_CORE_EXPORT int32_t narwhal_host_core_timer_cancel(NhTimerHandle) noexcept;
+NARWHAL_HOST_CORE_EXPORT int32_t narwhal_host_core_redraw_request() noexcept;
 }
 extern "C" NARWHAL_HOST_CORE_EXPORT int32_t narwhal_host_core_service_register(
     NhCallback callback, uintptr_t userdata, NhCallbackHandle *out) noexcept
@@ -905,3 +953,154 @@ extern "C" NARWHAL_HOST_CORE_EXPORT int32_t narwhal_host_core_input_release(
     return NH_FAILED;
   }
 }
+// H3 clipboard exports (OURS). UTF-8 text of the host clipboard (selection 0) or the
+// primary selection (1, where the platform has one). Main thread only; never in the
+// middle of a guarded replacement. `length` always reports the full text size, so a
+// CAPACITY refusal tells the caller how much to allocate. Bounded by NH_CLIPBOARD_LIMIT.
+extern "C" NARWHAL_HOST_CORE_EXPORT int32_t narwhal_host_core_clipboard_get(
+    uint32_t selection, uint8_t *buffer, uint32_t capacity, uint32_t *length) noexcept
+{
+  using namespace blender;
+  try {
+    if (!length) {
+      return NH_MALFORMED;
+    }
+    *length = 0;
+    if (selection > NH_CLIPBOARD_PRIMARY || (capacity != 0 && !buffer)) {
+      return NH_MALFORMED;
+    }
+    if (!BLI_thread_is_main()) {
+      return NH_BUSY;
+    }
+    if (pilot.stopped) {
+      return NH_CLOSED;
+    }
+    if (pilot.invalidation_depth != 0) {
+      return NH_BUSY;
+    }
+    return WM_narwhal_hooks_clipboard_get(selection == NH_CLIPBOARD_PRIMARY, buffer, capacity,
+                                          length);
+  }
+  catch (...) {
+    return NH_FAILED;
+  }
+}
+extern "C" NARWHAL_HOST_CORE_EXPORT int32_t narwhal_host_core_clipboard_set(
+    uint32_t selection, const uint8_t *utf8, uint32_t length) noexcept
+{
+  using namespace blender;
+  try {
+    if (selection > NH_CLIPBOARD_PRIMARY || (length != 0 && !utf8) ||
+        length > NH_CLIPBOARD_LIMIT)
+    {
+      return NH_MALFORMED;
+    }
+    if (!BLI_thread_is_main()) {
+      return NH_BUSY;
+    }
+    if (pilot.stopped) {
+      return NH_CLOSED;
+    }
+    if (pilot.invalidation_depth != 0) {
+      return NH_BUSY;
+    }
+    static const uint8_t empty = 0;
+    return WM_narwhal_hooks_clipboard_set(selection == NH_CLIPBOARD_PRIMARY,
+                                          length ? utf8 : &empty, length);
+  }
+  catch (...) {
+    return NH_FAILED;
+  }
+}
+// H4 timer exports (OURS): repeating callbacks on the default session, pumped from
+// WM_narwhal_host_core_tick with a monotonic clock. Main thread only.
+extern "C" NARWHAL_HOST_CORE_EXPORT int32_t narwhal_host_core_timer_schedule(
+    uint32_t interval_ms, NhTimerCallback callback, uintptr_t userdata, NhTimerHandle *out) noexcept
+{
+  using namespace blender;
+  try {
+    if (!out) {
+      return NH_MALFORMED;
+    }
+    *out = {};
+    if (!BLI_thread_is_main()) {
+      return NH_FAILED;
+    }
+    if (!callback) {
+      return NH_MALFORMED;
+    }
+    if (pilot.stopped) {
+      return NH_CLOSED;
+    }
+    const int status = ensure_session();
+    if (status != NH_OK) {
+      return status;
+    }
+    const NhTimerResult r = nh_timer_schedule(pilot.session, interval_ms, callback, userdata,
+                                              now_ms());
+    if (r.status == NH_OK) {
+      *out = r.handle;
+    }
+    return r.status;
+  }
+  catch (...) {
+    return NH_FAILED;
+  }
+}
+extern "C" NARWHAL_HOST_CORE_EXPORT int32_t narwhal_host_core_timer_cancel(
+    NhTimerHandle timer) noexcept
+{
+  using namespace blender;
+  try {
+    if (!BLI_thread_is_main()) {
+      return NH_FAILED;
+    }
+    if (!pilot.active) {
+      return NH_CLOSED;
+    }
+    return nh_timer_cancel(pilot.session, timer);
+  }
+  catch (...) {
+    return NH_FAILED;
+  }
+}
+// R2 redraw export (OURS): coalesced repaint of the attached window on the next tick.
+extern "C" NARWHAL_HOST_CORE_EXPORT int32_t narwhal_host_core_redraw_request() noexcept
+{
+  using namespace blender;
+  if (!BLI_thread_is_main()) {
+    return NH_FAILED;
+  }
+  if (pilot.stopped || !pilot.active) {
+    return NH_CLOSED;
+  }
+  pilot.native_redraw = true;
+  return NH_OK;
+}
+// R4 (wm_narwhal_hooks.cc): installs the paint-time region source in the native painter.
+extern "C" int32_t WM_narwhal_hooks_region_painter_set(NhRegionPaintCallback callback,
+                                                       uintptr_t userdata) noexcept;
+namespace blender {
+namespace {
+// R2 (OURS): the services table handed to attached in-process libraries. Process
+// lifetime; every entry is one of the exports above with its own guards.
+const NhHostApi narwhal_host_api = {
+    NH_HOST_API_VERSION,
+    sizeof(NhHostApi),
+    narwhal_host_core_input_register,
+    narwhal_host_core_input_unregister,
+    narwhal_host_core_input_capture,
+    narwhal_host_core_input_release,
+    narwhal_host_core_clipboard_get,
+    narwhal_host_core_clipboard_set,
+    narwhal_host_core_timer_schedule,
+    narwhal_host_core_timer_cancel,
+    narwhal_host_core_redraw_request,
+    WM_narwhal_hooks_region_painter_set,
+};
+const NhHostApi *host_api() noexcept
+{
+  return &narwhal_host_api;
+}
+}  // namespace
+}  // namespace blender

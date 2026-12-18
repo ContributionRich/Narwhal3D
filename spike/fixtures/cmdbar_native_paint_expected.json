@@ -1,0 +1,5 @@
+{
+ "schema": 1,
+ "note": "sha256 of ui_core's command-bar draw list per state in a 1600x1000 window, recorded while the former application painter still existed and byte-identical to its recording (commit cc369bbc qualification).",
+ "states": {"completion_open": [1598, 128, "50f22dd9325924b2f40f352d8676bc1b021ffa1096b7b7fd0cc814872aee9057"], "empty": [1598, 128, "32eb8ed957dec215115d643aa0617b58fb717b3678e627e40f96e198d165dd11"], "option_hover": [1598, 128, "98eb7b4d8445418e8450a3d7911e05491311e3e756a50ee346feabad1303a283"], "options": [1598, 128, "6043778de240603b5d0b1f1a1154e5264f82a575064faccfd4229ff9d8b6c63c"], "other_theme": [1598, 128, "ec3f810dc065b6dfa824d0e82a632ae6e86403176cbec8f72b709957b075044a"], "selection": [1598, 128, "9f2b9efcbef4feb13e4f69bae61df710ec5b3f706540d9d2e0562acd9c5c8112"], "tab_hover_scroll": [1598, 128, "239aa79d2f751dcd7df7c4e23380c16e5b83ebe0b7732b3c415e4491cd9cf83c"], "typing": [1598, 128, "35b1d40165a2001e9317a8d64e6f3e3ea1978a627f3ce55a6dee2da8290e994a"]}
+}

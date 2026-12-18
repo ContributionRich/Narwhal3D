@@ -2354,6 +2354,7 @@ fn repo_source_launch_resolves_current_native_cores() {
     for (name, _) in &sources {
         command.env_remove(name);
     }
+    command.env_remove("NARWHAL_UI_CORE_LIBRARY");
     let output = command.output().unwrap();
     let text = String::from_utf8_lossy(&output.stdout);
     let reported: BTreeMap<String, String> = text
@@ -2368,6 +2369,16 @@ fn repo_source_launch_resolves_current_native_cores() {
         output.status.success() && resolution_matches(&root, &reported, &sources),
         "{text}"
     );
+    // GUI suites rebuild their environment from this report; without the UI core path the
+    // patched runtime never attaches ui_core and paints no command bar (R4 region source).
+    let ui_core = root.join("narwhal3d/native/libnarwhal_ui_core.so");
+    if ui_core.is_file() {
+        assert_eq!(
+            reported.get("NARWHAL_UI_CORE_LIBRARY").map(PathBuf::from),
+            Some(ui_core),
+            "{text}"
+        );
+    }
 }
 
 #[test]
