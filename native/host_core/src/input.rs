@@ -26,6 +26,22 @@ const MOD_ALL: u32 = MOD_SHIFT | MOD_CTRL | MOD_ALT | MOD_META | MOD_HYPER;
 /// Output-only delivery flags; producers must send zero.
 pub const FLAG_FOCUSED: u32 = 1;
 pub const FLAG_CAPTURED: u32 = 2;
+/// Area kinds (OURS: normalized from the host's space types by the shim).
+pub const AREA_NONE: u32 = 0;
+pub const AREA_VIEW3D: u32 = 1;
+pub const AREA_INFO: u32 = 2;
+pub const AREA_STATUSBAR: u32 = 3;
+pub const AREA_TOPBAR: u32 = 4;
+pub const AREA_OTHER: u32 = 15;
+/// Region kinds (OURS: normalized from the host's region types by the shim).
+pub const REGION_NONE: u32 = 0;
+pub const REGION_MAIN: u32 = 1;
+pub const REGION_HEADER: u32 = 2;
+pub const REGION_FOOTER: u32 = 3;
+pub const REGION_TOOLS: u32 = 4;
+pub const REGION_SIDEBAR: u32 = 5;
+pub const REGION_TOOL_HEADER: u32 = 6;
+pub const REGION_OTHER: u32 = 15;
 pub const PASS: u32 = 0;
 pub const HANDLED: u32 = 1;
 /// OURS: normalized key codes. Zero means "no normalized code" (still delivered).
@@ -73,6 +89,17 @@ pub struct InputEvent {
     pub y: i32,
     pub text_len: u32,
     pub text: [u8; TEXT_BYTES],
+    /// Host area under the pointer (`AREA_*`), its 1-based position in the window's
+    /// area list (an opaque per-layout identity), and the region kind (`REGION_*`).
+    pub area: u32,
+    pub area_index: u32,
+    pub region: u32,
+    /// Pointer relative to the region's lower-left corner (same axes as `x`/`y`) and
+    /// the region size in pixels. All zero when `region` is `REGION_NONE`.
+    pub region_x: i32,
+    pub region_y: i32,
+    pub region_width: u32,
+    pub region_height: u32,
     pub reserved: u32,
 }
 #[repr(C)]
@@ -95,6 +122,28 @@ fn key_code(code: u32) -> bool {
         | KEY_MODIFIER_FIRST..=KEY_MODIFIER_LAST | KEY_PAD_FIRST..=KEY_PAD_LAST)
 }
 
+fn region_valid(e: &InputEvent) -> bool {
+    let area_ok = matches!(e.area, AREA_NONE..=AREA_TOPBAR | AREA_OTHER);
+    let region_ok = matches!(e.region, REGION_NONE..=REGION_TOOL_HEADER | REGION_OTHER);
+    if !area_ok || !region_ok {
+        return false;
+    }
+    if e.area == AREA_NONE && (e.area_index != 0 || e.region != REGION_NONE) {
+        return false;
+    }
+    if e.area != AREA_NONE && e.area_index == 0 {
+        return false;
+    }
+    if e.region == REGION_NONE {
+        return e.region_x == 0 && e.region_y == 0 && e.region_width == 0 && e.region_height == 0;
+    }
+    // The region is the one under the pointer, so the local point lies inside it.
+    e.region_x >= 0
+        && e.region_y >= 0
+        && (e.region_x as u32) < e.region_width
+        && (e.region_y as u32) < e.region_height
+}
+
 /// Pure contract check of a producer event. Returns OK, VERSION_MISMATCH or MALFORMED.
 pub fn validate(e: &InputEvent) -> i32 {
     if e.version != VERSION {
@@ -105,6 +154,7 @@ pub fn validate(e: &InputEvent) -> i32 {
         || e.flags != 0
         || e.modifiers & !MOD_ALL != 0
         || e.text_len as usize > TEXT_BYTES
+        || !region_valid(e)
     {
         return MALFORMED;
     }

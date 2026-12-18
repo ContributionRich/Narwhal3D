@@ -146,8 +146,26 @@ typedef struct {
     int32_t x, y;
     uint32_t text_len;
     uint8_t text[NH_INPUT_TEXT_BYTES];
+    /* Area/region under the pointer (H1). Region-local point; all zero without a region. */
+    uint32_t area, area_index, region;
+    int32_t region_x, region_y;
+    uint32_t region_width, region_height;
     uint32_t reserved;
 } NhInputEvent;
+#define NH_AREA_NONE 0u
+#define NH_AREA_VIEW3D 1u
+#define NH_AREA_INFO 2u
+#define NH_AREA_STATUSBAR 3u
+#define NH_AREA_TOPBAR 4u
+#define NH_AREA_OTHER 15u
+#define NH_REGION_NONE 0u
+#define NH_REGION_MAIN 1u
+#define NH_REGION_HEADER 2u
+#define NH_REGION_FOOTER 3u
+#define NH_REGION_TOOLS 4u
+#define NH_REGION_SIDEBAR 5u
+#define NH_REGION_TOOL_HEADER 6u
+#define NH_REGION_OTHER 15u
 typedef struct { int32_t status; uint32_t handled, delivered; } NhInputResult;
 typedef uint32_t (*NhInputCallback)(uintptr_t userdata, NhInputEvent event);
 NhCallbackResult nh_input_register(NhSessionHandle session, NhInputCallback callback,
@@ -158,6 +176,42 @@ int32_t nh_input_capture(NhSessionHandle session, NhWindowHandle window,
 int32_t nh_input_release(NhSessionHandle session, NhWindowHandle window,
                          NhCallbackHandle callback);
 NhInputResult nh_input_dispatch(NhSessionHandle session, NhInputEvent event);
+/* Repeating main-thread timers (H4), pumped by the host with its monotonic clock. */
+#define NH_TIMER_LIMIT 32u
+#define NH_TIMER_MAX_INTERVAL_MS 3600000u
+#define NH_TIMER_CONTINUE 0u
+#define NH_TIMER_STOP 1u
+typedef struct { uint32_t slot, generation; } NhTimerHandle;
+typedef struct { int32_t status; NhTimerHandle handle; } NhTimerResult;
+typedef uint32_t (*NhTimerCallback)(uintptr_t userdata, NhTimerHandle timer, uint64_t fired);
+NhTimerResult nh_timer_schedule(NhSessionHandle session, uint32_t interval_ms,
+                                NhTimerCallback callback, uintptr_t userdata, uint64_t now_ms);
+int32_t nh_timer_cancel(NhSessionHandle session, NhTimerHandle timer);
+uint32_t nh_timers_live(NhSessionHandle session);
+NhPumpResult nh_timers_pump(NhSessionHandle session, uint64_t now_ms);
+/* Clipboard (H3): UTF-8 text through the host's own clipboard. Main thread only. */
+#define NH_CLIPBOARD_SYSTEM 0u
+#define NH_CLIPBOARD_PRIMARY 1u
+#define NH_CLIPBOARD_LIMIT (16u * 1024u * 1024u)
+/* Host services table handed to an in-process native library at attach (R2). The
+ * library keeps the pointer for the process lifetime; every entry is main-thread only and
+ * returns NH_* statuses. Functions act on the host's default session. */
+#define NH_HOST_API_VERSION 1u
+typedef struct {
+    uint32_t version, size;
+    int32_t (*input_register)(NhInputCallback callback, uintptr_t userdata, NhCallbackHandle *out);
+    int32_t (*input_unregister)(NhCallbackHandle callback);
+    int32_t (*input_capture)(NhCallbackHandle callback);
+    int32_t (*input_release)(NhCallbackHandle callback);
+    int32_t (*clipboard_get)(uint32_t selection, uint8_t *buffer, uint32_t capacity, uint32_t *length);
+    int32_t (*clipboard_set)(uint32_t selection, const uint8_t *utf8, uint32_t length);
+    int32_t (*timer_schedule)(uint32_t interval_ms, NhTimerCallback callback, uintptr_t userdata,
+                              NhTimerHandle *out);
+    int32_t (*timer_cancel)(NhTimerHandle timer);
+    /* Repaint the attached window on the next main-loop pass (coalesced). */
+    int32_t (*redraw_request)(void);
+} NhHostApi;
+typedef int32_t (*NhHostAttach)(const NhHostApi *api);
 /* Native startup profile (#218 A6): applied by the runtime before any Python runs. */
 #define NH_STARTUP_SESSION_ONLY_PREFERENCES 1u
 #define NH_STARTUP_NO_SPLASH 2u

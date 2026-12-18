@@ -260,6 +260,10 @@ uint32_t narwhal_ui_cmdbar_select_row_span(const NarwhalCmdbarSelect *state, int
  * whitespace run; any other character is a unit of its own. out: lo, hi. */
 uint32_t narwhal_ui_text_word_bounds(const uint32_t *text, size_t len, int64_t index,
     uint64_t *out);
+/* Runtime attach (R2): the patched runtime loads this library itself and hands it its
+ * services table (native/host_core/include/host_core.h NhHostApi); 0 = attached. */
+int32_t narwhal_ui_core_host_attach(const void *api);
+uint32_t narwhal_ui_core_host_attached(void);
 /* Text Layout ABI 1 (#213): exact host-substring metric cache & text layout.
  * Carries complete font/revision/size/dpi_scale/style/shaping/text/wrap_width epoch.
  * Never sums per-character widths. Stale/mismatched epoch fails closed (status 2).

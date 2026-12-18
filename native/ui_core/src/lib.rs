@@ -37,6 +37,7 @@ pub mod grid_settings;
 mod grid_settings_ffi;
 #[cfg(test)]
 mod grid_settings_tests;
+pub mod host_hooks;
 pub mod keymap_policy;
 mod keymap_policy_ffi;
 #[cfg(test)]

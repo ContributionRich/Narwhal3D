@@ -9,6 +9,8 @@ const HEADER: &str = include_str!("../native/host_core/host/WM_narwhal_host_core
 const ABI: &str = include_str!("../native/host_core/include/host_core.h");
 // Scene publication (A5): display data only; exported by name from the executable.
 const SCENE: &str = include_str!("../native/host_core/host/wm_narwhal_scene.cc");
+// Native hooks (H1 region, H3 clipboard, R2 library attach): the Blender-specific halves.
+const HOOKS: &str = include_str!("../native/host_core/host/wm_narwhal_hooks.cc");
 const SYMBOLS: &str = "../creator/symbols_unix.map";
 const SCENE_SYMBOLS_ANCHOR: &str = "\nlocal:\n  *;\n};";
 const SCENE_SYMBOLS_EXPORT: &str = "\n  /* NARWHAL_SCENE_PUBLICATION_V1: native scene-publication entry points. */\n  nh_scene_*;\nlocal:\n  *;\n};";
@@ -50,9 +52,9 @@ if(UNIX AND NOT APPLE)
 endif()
 # Blender may disable exceptions globally; only this boundary shim needs catch(...).
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-  set_source_files_properties(intern/wm_narwhal_host_core.cc intern/wm_narwhal_scene.cc PROPERTIES COMPILE_OPTIONS "-fexceptions")
+  set_source_files_properties(intern/wm_narwhal_host_core.cc intern/wm_narwhal_scene.cc intern/wm_narwhal_hooks.cc PROPERTIES COMPILE_OPTIONS "-fexceptions")
 elseif(MSVC)
-  set_source_files_properties(intern/wm_narwhal_host_core.cc intern/wm_narwhal_scene.cc PROPERTIES COMPILE_OPTIONS "/EHsc")
+  set_source_files_properties(intern/wm_narwhal_host_core.cc intern/wm_narwhal_scene.cc intern/wm_narwhal_hooks.cc PROPERTIES COMPILE_OPTIONS "/EHsc")
 else()
   message(FATAL_ERROR "host_core pilot exception boundary requires a qualified compiler")
 endif()
@@ -104,13 +106,18 @@ fn input_hook() -> String {
 // exported from the executable (exact names, never a wildcard). Unix version script only.
 // Shares SYMBOLS with the scene export above; the two anchors are disjoint.
 const SERVICE_SYMBOLS_ANCHOR: &str = "global:\n  /* Essential symbols for the program to start and exit. */";
-const SERVICE_EXPORTS: [&str; 6] = [
+const SERVICE_EXPORTS: [&str; 11] = [
     "narwhal_host_core_service_register",
     "narwhal_host_core_service_unregister",
     "narwhal_host_core_input_register",
     "narwhal_host_core_input_unregister",
     "narwhal_host_core_input_capture",
     "narwhal_host_core_input_release",
+    "narwhal_host_core_clipboard_get",
+    "narwhal_host_core_clipboard_set",
+    "narwhal_host_core_timer_schedule",
+    "narwhal_host_core_timer_cancel",
+    "narwhal_host_core_redraw_request",
 ];
 fn symbols_export() -> String {
     let entries: String = SERVICE_EXPORTS
@@ -150,7 +157,7 @@ fn edits() -> Vec<(&'static str, &'static str, String)> {
          "  intern/wm_files.cc\n  intern/wm_narwhal_scene.cc\n".into()),
         (SYMBOLS, SCENE_SYMBOLS_ANCHOR, SCENE_SYMBOLS_EXPORT.into()),
         ("windowmanager/CMakeLists.txt", "  intern/wm_event_system.cc\n",
-         "  intern/wm_event_system.cc\n  intern/wm_narwhal_host_core.cc\n  WM_narwhal_host_core.hh\n  narwhal_host_core_abi.h\n".into()),
+         "  intern/wm_event_system.cc\n  intern/wm_narwhal_host_core.cc\n  intern/wm_narwhal_hooks.cc\n  WM_narwhal_host_core.hh\n  narwhal_host_core_abi.h\n".into()),
         ("windowmanager/CMakeLists.txt", "blender_add_lib_nolist(bf_windowmanager \"${SRC}\" \"${INC}\" \"${INC_SYS}\" \"${LIB}\")",
          format!("blender_add_lib_nolist(bf_windowmanager \"${{SRC}}\" \"${{INC}}\" \"${{INC_SYS}}\" \"${{LIB}}\")\n{}", cmake_block(cfg!(windows)))),
     ].into_iter().chain(std::iter::once((
@@ -260,6 +267,7 @@ fn plan(root: &Path) -> Result<Vec<(PathBuf, String)>, String> {
         ("windowmanager/WM_narwhal_host_core.hh", HEADER),
         ("windowmanager/narwhal_host_core_abi.h", ABI),
         ("windowmanager/intern/wm_narwhal_scene.cc", SCENE),
+        ("windowmanager/intern/wm_narwhal_hooks.cc", HOOKS),
     ] {
         let path = root.join(relative);
         if let Ok(meta) = fs::symlink_metadata(&path) {
@@ -763,7 +771,7 @@ mod tests {
         let cmake = fs::read_to_string(f.0.join("windowmanager/CMakeLists.txt")).unwrap();
         assert_eq!(cmake.matches("  intern/wm_narwhal_scene.cc\n").count(), 1);
         assert!(cmake.contains(
-            "intern/wm_narwhal_host_core.cc intern/wm_narwhal_scene.cc PROPERTIES COMPILE_OPTIONS \"-fexceptions\""
+            "intern/wm_narwhal_host_core.cc intern/wm_narwhal_scene.cc intern/wm_narwhal_hooks.cc PROPERTIES COMPILE_OPTIONS \"-fexceptions\""
         ));
         for option in [
             "\"LINKER:--undefined=nh_scene_publish_mesh\"",
@@ -814,5 +822,32 @@ mod tests {
         apply(&f.0, false).unwrap();
         assert_eq!(fs::read_to_string(&map).unwrap(), text);
         assert_eq!(fs::read_to_string(&shim).unwrap(), SCENE);
+    }
+    #[test]
+    fn native_hooks_are_compiled_exported_and_tracked() {
+        let f = Fixture::new();
+        apply(&f.0, false).unwrap();
+        let hooks = f.0.join("windowmanager/intern/wm_narwhal_hooks.cc");
+        assert_eq!(fs::read_to_string(&hooks).unwrap(), HOOKS);
+        let cmake = fs::read_to_string(f.0.join("windowmanager/CMakeLists.txt")).unwrap();
+        assert_eq!(cmake.matches("  intern/wm_narwhal_hooks.cc\n").count(), 1);
+        assert!(cmake.contains("intern/wm_narwhal_hooks.cc PROPERTIES COMPILE_OPTIONS \"-fexceptions\""));
+        // The host services table names every clipboard and timer export.
+        for name in [
+            "narwhal_host_core_clipboard_get",
+            "narwhal_host_core_clipboard_set",
+            "narwhal_host_core_timer_schedule",
+            "narwhal_host_core_timer_cancel",
+        ] {
+            assert!(SERVICE_EXPORTS.contains(&name), "{name}");
+            assert_eq!(SHIM.matches(&format!("    {name},\n")).count(), 1, "{name} in table");
+        }
+        assert!(HOOKS.contains("WM_clipboard_text_get(primary, true, &len)"));
+        assert!(HOOKS.contains("WM_clipboard_text_set(text.c_str(), primary)"));
+        // A mutated hooks file is reported by --check and restored by apply.
+        fs::write(&hooks, "mutated hooks").unwrap();
+        assert!(apply(&f.0, true).is_err());
+        apply(&f.0, false).unwrap();
+        assert_eq!(fs::read_to_string(&hooks).unwrap(), HOOKS);
     }
 }

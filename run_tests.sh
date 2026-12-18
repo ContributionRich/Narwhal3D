@@ -305,6 +305,14 @@ if [[ -n "${NARWHAL_HOST_CORE_BLENDER:-}" ]]; then
     run "Native host-core owned GUI input" "$HOST_CORE_TEST_DIR/actual-host" --exact actual_gui_input --nocapture
     run "Native startup hook in the owned runtime" "$HOST_CORE_TEST_DIR/actual-host" --exact actual_gui_startup --nocapture
 fi
+run "Rust host-core native hooks harness compilation" rustc +1.95.0 --edition=2024 --test \
+    native/host_core/host/actual_hooks.rs -o "$HOST_CORE_TEST_DIR/actual-hooks"
+run "Rust host-core native hooks trace admission" "$HOST_CORE_TEST_DIR/actual-hooks"
+if [[ -n "${NARWHAL_HOOKS_BLENDER:-}" ]]; then
+    # Needs NARWHAL_HOOKS_RESOURCES, NARWHAL_UI_CORE_LIBRARY and a private display + bus.
+    run "Native hooks (clipboard, region input, timers) in the owned runtime" \
+        "$HOST_CORE_TEST_DIR/actual-hooks" --ignored --exact actual_runtime_hooks --nocapture
+fi
 HOST_SDK_TEST_DIR="$PRECLOSE_TEST_DIR/host-sdk"
 mkdir -p "$HOST_SDK_TEST_DIR"
 run "Rust host-sdk format" cargo +1.95.0 fmt --manifest-path native/host_sdk/Cargo.toml --check
