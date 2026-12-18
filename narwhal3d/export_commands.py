@@ -339,26 +339,182 @@ def _export_dxf(model, objs, path, tolerance):
 
 
 def _export_2d(model, objs, path, hairline=False, cdr_version=15):
-    from . import print_commands
+    import ctypes as C
+    import time
+    import uuid
+    from . import native_abi, native_vector_export, print_commands
 
     view = print_commands._view()
+    low = path.lower()
+    if low.endswith(".cdr"):
+        if view.perspective:
+            raise ValueError("a 2-D export of a PERSPECTIVE view cannot preserve scale -- "
+                             "export from Top, Front, Right or another parallel view")
+        setup = print2d.PageSetup(size=print2d.DRAWING, area="Extents", scale=1.0,
+                                  color="PrintColor")
+        page = print2d.build_page(model, view, setup, objects=objs)
+        if not page.strokes:
+            raise ValueError("nothing in the export prints as curves")
+        print2d.write(path, page, os.path.splitext(os.path.basename(path))[0],
+                      hairline=hairline, cdr_version=cdr_version)
+        w, h, abbr = page.size_in_unit()
+        msg = (f"Exported {len(page.strokes)} curve(s) to {path} at 1:1 "
+               f"({w:.{print2d.PAPER_DIGITS[page.unit] - 2}f} x "
+               f"{h:.{print2d.PAPER_DIGITS[page.unit] - 2}f} {abbr})"
+               " as native CorelDRAW v15 (2015/X7 compatible)")
+        if page.notes:
+            msg += ". NOTE: " + "; ".join(page.notes)
+        return msg
+
+    if not low.endswith((".pdf", ".ai", ".svg")):
+        raise ValueError(f"{path!r}: 2-D export writes .pdf, .ai, .svg or .cdr")
+
+    start_type = native_abi.struct(
+        "NarwhalVectorExportJobStartV1",
+        "abi_version record_size flags reserved0:u32 job_uuid:u8[16] request:VectorRequestV1",
+        {"VectorRequestV1": native_vector_export.Request},
+    )
+    status_type = native_abi.struct(
+        "NarwhalVectorExportJobStatusV1",
+        "abi_version record_size job_state:u32 failure_code:i32 job_uuid:u8[16] "
+        "format flags:u32 required_bytes written_bytes:u64",
+    )
+    binding = native_abi.Binding(
+        native_vector_export.NativeVectorError,
+        native_abi.pure_core(native_vector_export.NativeVectorError),
+        {
+            "narwhal_vector_export_job_start_v1": "i32: *Start *u64",
+            "narwhal_vector_export_job_poll_v1": "i32: u64 u32 u32 *Status *u8 usize",
+            "narwhal_vector_export_job_cancel_v1": "i32: u64",
+            "narwhal_vector_export_job_release_v1": "i32: u64",
+        },
+        abi=(("narwhal_pure_core_abi_version", 1),),
+        ns={"Start": start_type, "Status": status_type},
+        unavailable="required vector native library missing or stale: {exc}",
+        missing="required vector native job export missing or stale: {exc}",
+    )
+    binding()
+    start_fn, poll_fn, cancel_fn, release_fn = binding.fns
+
+    pending = getattr(_export_2d, "_pending_tokens", None)
+    if pending is None:
+        pending = []
+        _export_2d._pending_tokens = pending
+
+    def _release_token(token_value):
+        if not token_value:
+            return True
+        for _ in range(500):
+            if release_fn(token_value) != -7:
+                return True
+            time.sleep(0.001)
+        if token_value not in pending:
+            pending.append(token_value)
+        return False
+
+    for stale_tok in list(pending):
+        if _release_token(stale_tok):
+            pending.remove(stale_tok)
+
+    is_pdf = low.endswith((".pdf", ".ai"))
+    flags = (2 if low.endswith(".ai") else 0) | (1 if view.perspective else 0)
     if view.perspective:
-        raise ValueError("a 2-D export of a PERSPECTIVE view cannot preserve scale -- "
-                         "export from Top, Front, Right or another parallel view")
+        req, _keep = native_vector_export._pack([], 1.0, 1.0, "", None, is_pdf)
+        spec = start_type(1, C.sizeof(start_type), flags, 0,
+                          (C.c_ubyte * 16)(*uuid.uuid4().bytes), req)
+        tok = C.c_uint64(0)
+        rc = start_fn(C.byref(spec), C.byref(tok))
+        if tok.value:
+            _release_token(tok.value)
+        if rc == -9:
+            raise ValueError("a 2-D export of a PERSPECTIVE view cannot preserve scale -- "
+                             "export from Top, Front, Right or another parallel view")
+        raise native_vector_export.NativeVectorError(
+            f"vector export job perspective check failed ({rc})"
+        )
+
     setup = print2d.PageSetup(size=print2d.DRAWING, area="Extents", scale=1.0,
                               color="PrintColor")
     page = print2d.build_page(model, view, setup, objects=objs)
     if not page.strokes:
         raise ValueError("nothing in the export prints as curves")
-    print2d.write(path, page, os.path.splitext(os.path.basename(path))[0],
-                  hairline=hairline, cdr_version=cdr_version)
+
+    unit_name, abbr, unit_mm = print2d.paper_unit(page.unit)
+    unit_spec = None if is_pdf else (abbr, unit_mm, print2d.PAPER_DIGITS[unit_name])
+    title = os.path.splitext(os.path.basename(path))[0]
+    req, _keep = native_vector_export._pack(
+        page.strokes, page.width_mm, page.height_mm, title, unit_spec, is_pdf
+    )
+    spec = start_type(1, C.sizeof(start_type), flags, 0,
+                      (C.c_ubyte * 16)(*uuid.uuid4().bytes), req)
+    tok = C.c_uint64(0)
+    rc = start_fn(C.byref(spec), C.byref(tok))
+    if rc == -9:
+        if tok.value:
+            _release_token(tok.value)
+        raise ValueError("a 2-D export of a PERSPECTIVE view cannot preserve scale -- "
+                         "export from Top, Front, Right or another parallel view")
+    if rc == -11:
+        if tok.value:
+            _release_token(tok.value)
+        raise ValueError("nothing in the export prints as curves")
+    if rc != 0 or not tok.value:
+        if tok.value:
+            _release_token(tok.value)
+        if rc in (-2, -3, -4, -5, -10):
+            raise native_vector_export.VectorInputError(f"vector export job refused ({rc})")
+        raise native_vector_export.NativeVectorError(f"vector export job start failed ({rc})")
+
+    body_failed = False
+    try:
+        status = status_type()
+        for _ in range(60_000):
+            rc = poll_fn(tok.value, 1, C.sizeof(status_type), C.byref(status), None, 0)
+            if rc not in (0, -3):
+                raise native_vector_export.NativeVectorError(
+                    f"vector export job poll failed ({rc})"
+                )
+            if status.job_state != 0:
+                break
+            time.sleep(0.0005)
+        if status.job_state == 0:
+            cancel_fn(tok.value)
+            raise native_vector_export.NativeVectorError("vector export job timed out")
+        if status.job_state == 2:
+            raise native_vector_export.NativeVectorError("vector export job was cancelled")
+        if status.job_state == 3:
+            raise native_vector_export.NativeVectorError(
+                f"vector export job failed ({status.failure_code})"
+            )
+        n = int(status.required_bytes)
+        if not 16 <= n <= 512 * 1024 * 1024:
+            raise native_vector_export.NativeVectorError(
+                f"vector export job returned invalid byte count ({n})"
+            )
+        out = bytearray(n)
+        view_buf = (C.c_ubyte * n).from_buffer(out)
+        rc = poll_fn(tok.value, 1, C.sizeof(status_type), C.byref(status), view_buf, n)
+        if rc != 0 or int(status.written_bytes) != n:
+            raise native_vector_export.NativeVectorError(
+                f"vector export job result copy failed ({rc})"
+            )
+        with open(path, "wb") as stream:
+            stream.write(out)
+    except Exception:
+        body_failed = True
+        if tok.value:
+            cancel_fn(tok.value)
+        raise
+    finally:
+        if tok.value and not _release_token(tok.value) and not body_failed:
+            raise native_vector_export.NativeVectorError(
+                "vector export job remained BUSY during release"
+            )
+
     w, h, abbr = page.size_in_unit()
     msg = (f"Exported {len(page.strokes)} curve(s) to {path} at 1:1 "
            f"({w:.{print2d.PAPER_DIGITS[page.unit] - 2}f} x "
            f"{h:.{print2d.PAPER_DIGITS[page.unit] - 2}f} {abbr})")
-    if path.lower().endswith(".cdr"):
-        msg += " as native CorelDRAW v15 (2015/X7 compatible)"
-
     if page.notes:
         msg += ". NOTE: " + "; ".join(page.notes)
     return msg

@@ -7161,6 +7161,29 @@
       },
       "issue": 496,
       "note": "Only a redundant 25-line transport wrapper retired; no new geometry algorithm, speedup, C++ change or completion of all issue acceptance criteria claimed. Existing Rust prism tests cover planar fast-path/full-check selection, self-intersection and invalid hole loops. Existing host/SDK coverage retained; only tests calling the deleted wrapper or wrapping that symbol were rewired. Cache suite unchanged because it already counts from_recipe."
+    },
+    {
+      "id": "export-2d-file-job-wrapper",
+      "python_file": "narwhal3d/export_commands.py",
+      "symbols": [
+        "_export_2d"
+      ],
+      "bytes": 1071,
+      "native_adapter": null,
+      "native_replacement": "native/pure_core/src/vector_export_job.rs narwhal_vector_export_job_start_v1, narwhal_vector_export_job_poll_v1, narwhal_vector_export_job_cancel_v1, narwhal_vector_export_job_release_v1",
+      "status": "twin",
+      "reachable": "PDF/AI/SVG file-job admission wired via _export_2d; CDR remains in print2d.write and print2d.build_page remains pending; Blender/rhino3dm host suites pending Linux/Blender runtime",
+      "evidence": {
+        "tests": [
+          "native/pure_core/tests/vector_export_job.rs",
+          "spike/test_export_cmd.py"
+        ],
+        "mutants": [
+          "native/pure_core/src/vector_export_job.rs ignore FLAG_PERSPECTIVE: perspective_flag_refuses_before_job_creation_and_publishes_no_token RED (left: 0, right: -9), restored GREEN"
+        ]
+      },
+      "issue": 680,
+      "note": "OURS: A8 vector export file-job admission over owned VectorRequestV1 spans. _export_2d remains a twin until Blender/rhino3dm host qualification runs and print2d.build_page completes in its lane."
     }
   ],
   "tooling_entries": [
