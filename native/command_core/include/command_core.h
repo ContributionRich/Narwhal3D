@@ -841,6 +841,8 @@ int32_t nc_controller_report(const NcControllerOutcome *outcome, NcControllerAct
 #define NC_SELECT_PREVIOUS 17u
 #define NC_SELECT_DUPLICATES 18u
 #define NC_SELECT_WORD 19u      /* one answer at Select's prompt; NC_APPLY_NONE + no report = Enter ends */
+#define NC_SELECT_ID 20u        /* arguments[0] = object ID; fingerprint = Attributes.Id */
+#define NC_SELECT_NON_MANIFOLD 21u /* visible, unlocked, non-abnormal non-manifold breps/meshes */
 /* 15-19 return their report from nc_selection_compute; rows past object_count +
  * before_count are arguments[]. */
 #define NC_OBJECT_OTHER 0u      /* kind: the rhino3dm geometry class */
@@ -854,6 +856,7 @@ int32_t nc_controller_report(const NcControllerOutcome *outcome, NcControllerAct
 #define NC_OBJECT_CLOSED 4u
 #define NC_OBJECT_CLOSED_UNKNOWN 8u
 #define NC_OBJECT_ABNORMAL 16u  /* mode is not Normal, Hidden or Locked */
+#define NC_OBJECT_NON_MANIFOLD 32u /* brep or mesh edge shared by 3 or more faces */
 #define NC_APPLY_VIEWPORT 1u    /* apply through the viewport session (refuse without one) */
 #define NC_APPLY_DOCUMENT 2u    /* apply on the document context */
 #define NC_APPLY_ADD 3u         /* apply on the document context; rows >= object_count are before[] */

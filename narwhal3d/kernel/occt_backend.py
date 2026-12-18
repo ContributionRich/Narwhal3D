@@ -1105,6 +1105,30 @@ def _edge_visibility(shape, tangent_angle=None):
     return mapping, visible, counts
 
 
+def has_non_manifold_edge(shape):
+    """True when any topological B-Rep edge is shared by three or more distinct faces."""
+    _need()
+    from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE
+    from OCP.TopExp import TopExp
+    from OCP.TopoDS import TopoDS
+    from OCP.collections import (
+        IndexedDataMap_TopoDS_Shape_List_TopoDS_Shape_TopTools_ShapeMapHasher)
+
+    mapping = IndexedDataMap_TopoDS_Shape_List_TopoDS_Shape_TopTools_ShapeMapHasher()
+    TopExp.MapShapesAndAncestors_s(shape, TopAbs_EDGE, TopAbs_FACE, mapping)
+    for index in range(1, mapping.Size() + 1):
+        ancestors = [TopoDS.Face(f) for f in mapping.FindFromIndex(index)]
+        if len(ancestors) < 3:
+            continue
+        distinct = []
+        for face in ancestors:
+            if not any(face.IsSame(seen) for seen in distinct):
+                distinct.append(face)
+        if len(distinct) >= 3:
+            return True
+    return False
+
+
 def tessellate_with_edges(shape, deflection=DISPLAY_DEFLECTION, angle=DISPLAY_EDGE_ANGLE,
                            tangent_angle=None):
     """``(vertices, triangles, edge_pairs)``: `tessellate` plus the vertex pairs lying on

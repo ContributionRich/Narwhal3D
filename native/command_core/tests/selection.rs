@@ -209,7 +209,7 @@ fn the_c_abi_returns_rows_and_the_report() {
     let mut r = request(77, &rows, &mut out, &mut text);
     assert_eq!(unsafe { nc_selection_compute(&mut r) }, MALFORMED);
     let mut bad = rows.clone();
-    bad[0].flags = 32; // past the defined flag bits
+    bad[0].flags = 64; // past the defined flag bits
     let mut r = request(SELECT_ALL, &bad, &mut out, &mut text);
     assert_eq!(unsafe { nc_selection_compute(&mut r) }, MALFORMED);
     let wanted = [7u32];
@@ -664,4 +664,282 @@ fn selid_refuses_unknown_malformed_empty_hidden_and_locked_by_name() {
             ))
         );
     }
+}
+
+#[test]
+fn selnonmanifold_selects_non_manifold_polysurfaces_and_meshes_only() {
+    let mut grouped = obj("grouped_nm", OBJECT_BREP, OBJECT_NON_MANIFOLD, 3);
+    grouped.groups = vec![0];
+    let f = vec![
+        obj("tjunction", OBJECT_BREP, OBJECT_NON_MANIFOLD, 3),
+        obj("nm_mesh", OBJECT_MESH, OBJECT_NON_MANIFOLD, 0),
+        grouped,
+        obj("box", OBJECT_BREP, 0, 6),
+        obj("open_poly", OBJECT_BREP, 0, 3),
+        obj("srf", OBJECT_BREP, 0, 1),
+        obj("man_mesh", OBJECT_MESH, 0, 0),
+        obj("crv", OBJECT_CURVE, OBJECT_NON_MANIFOLD, 0),
+        obj("pt", OBJECT_POINT, OBJECT_NON_MANIFOLD, 0),
+        obj("ext", OBJECT_EXTRUSION, OBJECT_NON_MANIFOLD, 0),
+        obj("inst_ref", OBJECT_OTHER, OBJECT_NON_MANIFOLD, 0),
+        obj(
+            "hidden_nm",
+            OBJECT_BREP,
+            OBJECT_HIDDEN | OBJECT_NON_MANIFOLD,
+            3,
+        ),
+        obj(
+            "locked_nm",
+            OBJECT_MESH,
+            OBJECT_LOCKED | OBJECT_NON_MANIFOLD,
+            0,
+        ),
+        obj(
+            "inst_def",
+            OBJECT_BREP,
+            OBJECT_ABNORMAL | OBJECT_NON_MANIFOLD,
+            3,
+        ),
+    ];
+    let (rows, apply) = select(SELECT_NON_MANIFOLD, &f, &[]).unwrap();
+    assert_eq!(apply, APPLY_DOCUMENT);
+    let selected_names: Vec<&str> = rows.iter().map(|&i| f[i].name.as_str()).collect();
+    assert_eq!(selected_names, ["tjunction", "nm_mesh", "grouped_nm"]);
+    assert_eq!(
+        report(SELECT_NON_MANIFOLD, &f, &[], &rows, &[]).unwrap(),
+        "3 objects added to selection."
+    );
+    let poly_only = vec![
+        obj("tj1", OBJECT_BREP, OBJECT_NON_MANIFOLD, 3),
+        obj("tj2", OBJECT_BREP, OBJECT_NON_MANIFOLD, 4),
+        obj("box", OBJECT_BREP, 0, 6),
+    ];
+    let (pr, _) = select(SELECT_NON_MANIFOLD, &poly_only, &[]).unwrap();
+    assert_eq!(
+        report(SELECT_NON_MANIFOLD, &poly_only, &[], &pr, &[]).unwrap(),
+        "2 polysurfaces added to selection."
+    );
+    let mesh_only = vec![obj("m", OBJECT_MESH, OBJECT_NON_MANIFOLD, 0)];
+    let (mr, _) = select(SELECT_NON_MANIFOLD, &mesh_only, &[]).unwrap();
+    assert_eq!(
+        report(SELECT_NON_MANIFOLD, &mesh_only, &[], &mr, &[]).unwrap(),
+        "1 mesh added to selection."
+    );
+    assert_eq!(
+        report(SELECT_NON_MANIFOLD, &poly_only[2..], &[], &[], &[]).unwrap(),
+        "No objects added to selection."
+    );
+}
+
+#[test]
+fn selection_ffi_handles_maybe_uninit_capacity_and_ok() {
+    use std::mem::MaybeUninit;
+
+    let rows_in = [
+        SelectionObject {
+            name: b"TJ".as_ptr(),
+            name_len: 2,
+            kind: OBJECT_BREP,
+            flags: OBJECT_NON_MANIFOLD,
+            faces: 3,
+            layer: 0,
+            groups: ptr::null(),
+            group_count: 0,
+            user_text: ptr::null(),
+            user_text_count: 0,
+            fingerprint: ptr::null(),
+            fingerprint_len: 0,
+        },
+        SelectionObject {
+            name: b"Box".as_ptr(),
+            name_len: 3,
+            kind: OBJECT_BREP,
+            flags: 0,
+            faces: 6,
+            layer: 0,
+            groups: ptr::null(),
+            group_count: 0,
+            user_text: ptr::null(),
+            user_text_count: 0,
+            fingerprint: ptr::null(),
+            fingerprint_len: 0,
+        },
+    ];
+
+    // CAPACITY on MaybeUninit outputs leaves buffers untouched and reports lengths.
+    let mut uninit_rows: [MaybeUninit<u32>; 0] = [];
+    let mut uninit_rep: [MaybeUninit<u8>; 4] = [MaybeUninit::uninit(); 4];
+    let mut r = SelectionRequest {
+        version: ABI_VERSION,
+        size: size_of::<SelectionRequest>() as u32,
+        command: SELECT_NON_MANIFOLD,
+        apply: 99,
+        objects: rows_in.as_ptr(),
+        object_count: rows_in.len(),
+        before: ptr::null(),
+        before_count: 0,
+        wanted: ptr::null(),
+        wanted_count: 0,
+        found: ptr::null(),
+        found_count: 0,
+        rows: uninit_rows.as_mut_ptr().cast::<u32>(),
+        rows_capacity: 0,
+        rows_len: 0,
+        report: uninit_rep.as_mut_ptr().cast::<u8>(),
+        report_capacity: uninit_rep.len(),
+        report_len: 99,
+        has_report: 99,
+        reserved: 0,
+        groups: ptr::null(),
+        group_count: 0,
+        arguments: ptr::null(),
+        argument_count: 0,
+    };
+    assert_eq!(unsafe { nc_selection_compute(&mut r) }, CAPACITY);
+    assert_eq!((r.rows_len, r.report_len, r.apply), (1, 0, 99));
+
+    // OK on MaybeUninit outputs initializes the returned slices cleanly.
+    let mut ok_rows: [MaybeUninit<u32>; 2] = [MaybeUninit::uninit(); 2];
+    let mut ok_rep: [MaybeUninit<u8>; 64] = [MaybeUninit::uninit(); 64];
+    r.rows = ok_rows.as_mut_ptr().cast::<u32>();
+    r.rows_capacity = ok_rows.len();
+    r.report = ok_rep.as_mut_ptr().cast::<u8>();
+    r.report_capacity = ok_rep.len();
+    assert_eq!(unsafe { nc_selection_compute(&mut r) }, OK);
+    assert_eq!((r.rows_len, r.apply, r.has_report), (1, APPLY_DOCUMENT, 0));
+    let selected_idx = unsafe { ok_rows[0].assume_init() };
+    assert_eq!(selected_idx, 0);
+
+    let wanted = [selected_idx];
+    r.wanted = wanted.as_ptr();
+    r.wanted_count = wanted.len();
+    // CAPACITY on nc_selection_report with MaybeUninit report buffer
+    let mut tiny_rep: [MaybeUninit<u8>; 4] = [MaybeUninit::uninit(); 4];
+    r.report = tiny_rep.as_mut_ptr().cast::<u8>();
+    r.report_capacity = tiny_rep.len();
+    assert_eq!(unsafe { nc_selection_report(&mut r) }, CAPACITY);
+    let need = r.report_len;
+    assert_eq!(need, "1 polysurface added to selection.".len());
+
+    // OK on nc_selection_report with MaybeUninit report buffer
+    r.report = ok_rep.as_mut_ptr().cast::<u8>();
+    r.report_capacity = ok_rep.len();
+    assert_eq!(unsafe { nc_selection_report(&mut r) }, OK);
+    assert_eq!((r.has_report, r.report_len), (1, need));
+    let msg_bytes: Vec<u8> = ok_rep[..r.report_len]
+        .iter()
+        .map(|b| unsafe { b.assume_init() })
+        .collect();
+    assert_eq!(msg_bytes, b"1 polysurface added to selection.");
+}
+
+#[test]
+fn selection_ffi_rejects_overlap_alignment_and_address_wrap() {
+    let name = b"A";
+    let row = SelectionObject {
+        name: name.as_ptr(),
+        name_len: name.len(),
+        kind: OBJECT_CURVE,
+        flags: 0,
+        faces: 0,
+        layer: 0,
+        groups: ptr::null(),
+        group_count: 0,
+        user_text: ptr::null(),
+        user_text_count: 0,
+        fingerprint: ptr::null(),
+        fingerprint_len: 0,
+    };
+    let rows = [row];
+    let mut buf = [0u8; 256];
+    let (mut out_rows, mut out_rep) = ([0u32; 4], [0u8; 64]);
+
+    // 1. Overlapping rows and report buffers -> MALFORMED
+    let mut r = request(SELECT_ALL, &rows, &mut out_rows, &mut out_rep);
+    r.rows = buf.as_mut_ptr().cast::<u32>();
+    r.rows_capacity = 4;
+    r.report = buf[4..].as_mut_ptr();
+    r.report_capacity = 32;
+    assert_eq!(unsafe { nc_selection_compute(&mut r) }, MALFORMED);
+
+    // 2. Output buffer overlapping input slice -> MALFORMED
+    let mut shared_names = *b"AB";
+    let overlap_rows = [SelectionObject {
+        name: shared_names.as_ptr(),
+        name_len: 2,
+        ..row
+    }];
+    let mut r = request(SELECT_ALL, &overlap_rows, &mut out_rows, &mut out_rep);
+    r.report = shared_names.as_mut_ptr();
+    r.report_capacity = 2;
+    assert_eq!(unsafe { nc_selection_compute(&mut r) }, MALFORMED);
+
+    // 3. Output buffer overlapping request -> MALFORMED
+    let mut r = request(SELECT_ALL, &rows, &mut out_rows, &mut out_rep);
+    r.report = (&raw mut r).cast::<u8>();
+    r.report_capacity = 8;
+    assert_eq!(unsafe { nc_selection_compute(&mut r) }, MALFORMED);
+
+    // 4. Misaligned rows pointer -> MALFORMED
+    let mut r = request(SELECT_ALL, &rows, &mut out_rows, &mut out_rep);
+    let misaligned_addr = (buf.as_ptr() as usize) | 1;
+    r.rows = misaligned_addr as *mut u32;
+    r.rows_capacity = 4;
+    assert_eq!(unsafe { nc_selection_compute(&mut r) }, MALFORMED);
+
+    // 5. Address-space wrap on input / output span -> MALFORMED
+    let mut r = request(SELECT_ALL, &rows, &mut out_rows, &mut out_rep);
+    r.rows = (usize::MAX - 3) as *mut u32;
+    r.rows_capacity = 2; // 8 bytes -> wraps past usize::MAX
+    assert_eq!(unsafe { nc_selection_compute(&mut r) }, MALFORMED);
+
+    let mut r = request(SELECT_ALL, &rows, &mut out_rows, &mut out_rep);
+    r.report = usize::MAX as *mut u8;
+    r.report_capacity = 2; // wraps past usize::MAX
+    assert_eq!(unsafe { nc_selection_compute(&mut r) }, MALFORMED);
+
+    let wrap_rows = [SelectionObject {
+        name: usize::MAX as *const u8,
+        name_len: 2,
+        ..row
+    }];
+    let mut r = request(SELECT_ALL, &wrap_rows, &mut out_rows, &mut out_rep);
+    assert_eq!(unsafe { nc_selection_compute(&mut r) }, MALFORMED);
+
+    // 6. Both report and rows capacities checked before mutating either buffer:
+    // SELECT_WORD "All" produces both 1 row and a non-empty report; with report fitting
+    // and rows_capacity=0, CAPACITY is returned and neither buffer is written.
+    let all_arg = [TextRef {
+        text: b"All".as_ptr(),
+        len: 3,
+    }];
+    let mut sentinel = [0xAAu8; 64];
+    let mut r = request(SELECT_WORD, &rows, &mut out_rows, &mut sentinel);
+    r.arguments = all_arg.as_ptr();
+    r.argument_count = 1;
+    r.rows_capacity = 0;
+    assert_eq!(unsafe { nc_selection_compute(&mut r) }, CAPACITY);
+    assert_eq!(r.rows_len, 1);
+    assert_eq!(r.report_len, "1 curve added to selection.".len());
+    assert_eq!(sentinel, [0xAAu8; 64]);
+
+    let empty_arg = [TextRef {
+        text: b"".as_ptr(),
+        len: 0,
+    }];
+    let mut r = request(SELECT_NAME, &rows, &mut out_rows, &mut sentinel);
+    r.arguments = empty_arg.as_ptr();
+    r.argument_count = 1;
+    r.report_capacity = 4; // too small for "SelName: no object name or pattern given"
+    assert_eq!(unsafe { nc_selection_compute(&mut r) }, CAPACITY);
+    assert_eq!(sentinel, [0xAAu8; 64]);
+
+    // 7. Null fingerprint with non-zero length -> MALFORMED
+    let bad_fps = [SelectionObject {
+        fingerprint: ptr::null(),
+        fingerprint_len: 5,
+        ..row
+    }];
+    let mut r = request(SELECT_ALL, &bad_fps, &mut out_rows, &mut out_rep);
+    assert_eq!(unsafe { nc_selection_compute(&mut r) }, MALFORMED);
 }
