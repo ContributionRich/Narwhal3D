@@ -180,7 +180,8 @@
       "preview_compute_trim_loop_display",
       "divide_golden",
       "sweep_frames",
-      "conics_net"
+      "conics_net",
+      "check_report"
     ]
   },
   "RUST_INTEGRATION_FILES": {
@@ -195,6 +196,7 @@
       "native/pure_core/tests/surface_display_host_cases.rs",
       "native/pure_core/tests/planar_area_host_cases.rs",
       "native/pure_core/tests/preview_compute_polyhedron_winding.rs",
+      "native/pure_core/tests/check_report.rs",
       "native/pure_core/tests/preview_compute_plane_loop_projection.rs",
       "native/pure_core/tests/preview_compute_extrusion_canonical.rs",
       "native/pure_core/tests/dxf_approx_frozen.rs",
@@ -537,7 +539,8 @@
       "native/pure_core/src/preview_compute_coil.rs",
       "native/pure_core/src/coords_message.rs",
       "native/pure_core/src/preview_compute_plane_loop_projection.rs",
-      "native/pure_core/src/preview_compute_rigid_display.rs"
+      "native/pure_core/src/preview_compute_rigid_display.rs",
+      "native/pure_core/src/check_report.rs"
     ]
   },
   "PURE_CORE_PARSE_EXPORTS": {
