@@ -61,7 +61,7 @@ pub enum CommandId {
     Rectangle = 26,
     /// #713: the planar-surface twin of `Rectangle` (the same corner machine).
     Plane = 27,
-    Polyline = 28,
+    Polyline = 36,
 }
 
 impl CommandId {
@@ -94,7 +94,7 @@ impl CommandId {
             17 => Some(Self::Ellipse),
             26 => Some(Self::Rectangle),
             27 => Some(Self::Plane),
-            28 => Some(Self::Polyline),
+            36 => Some(Self::Polyline),
             _ => None,
         }
     }
@@ -957,7 +957,7 @@ pub enum EffectKind {
     /// One exact degree-1 polyline curve: `nc_session_effect_points` gives the ordered
     /// world vertices (a closed polyline repeats its start as the last vertex); the
     /// reply/claim `point` is the first vertex.
-    CreatePolyline = 30,
+    CreatePolyline = 38,
     /// A non-catalog command's `execute`; Rust-level only, never on the C ABI.
     Execute = 1000,
 }
