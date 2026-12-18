@@ -15,6 +15,7 @@ pub mod edgesrf;
 pub mod ellipsoid;
 pub mod groups;
 pub mod history_commands;
+pub mod hydrostatics;
 pub mod layer_states_session;
 pub mod mode_plan;
 pub mod mode_swaps;
