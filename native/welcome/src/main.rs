@@ -1,6 +1,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 mod child_process;
-#[cfg(target_os = "linux")]
+// The environment name is shared by every target; only Linux configures a bundled C++ runtime.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod cxx_runtime;
 mod desktop;
 
