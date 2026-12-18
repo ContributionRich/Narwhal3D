@@ -315,6 +315,10 @@ impl App {
     /// Pointer or Escape input for the chrome. `None` when the chrome is off or the
     /// input is not its own (the viewport takes it).
     pub fn chrome_input(&mut self, input: ChromeInput) -> Option<Changed> {
+        let pointer = match input {
+            ChromeInput::PointerDown { x, y, .. } => Some([x, y]),
+            _ => None,
+        };
         let actions = self.hud.chrome.as_mut()?.event(input);
         if actions.is_empty() {
             return None;
@@ -362,12 +366,8 @@ impl App {
                 ChromeAction::PickLayerColor(row) | ChromeAction::OpenLayerMenu(row) => {
                     let menu = matches!(a, ChromeAction::OpenLayerMenu(_));
                     if self.layer_of(row).is_some() {
-                        let v = self.hud.bands(self.width, self.height).viewport;
-                        self.hud.layer_popup = Some(crate::ui::LayerPopup {
-                            row,
-                            menu,
-                            at: [v[0] + 20.0, v[1] + 40.0],
-                        });
+                        let at = self.popup_at(pointer, menu);
+                        self.hud.layer_popup = Some(crate::ui::LayerPopup { row, menu, at });
                     }
                     Changed::default()
                 }
@@ -675,6 +675,26 @@ impl App {
             upload: true,
             ..Default::default()
         }
+    }
+
+    /// Where a layer popup opens: at the clicked cell, kept inside the window (to the
+    /// cell's left when it would leave the right edge, as the Layers dock is on the
+    /// right; raised when it would leave the bottom). OURS: no reference placement.
+    fn popup_at(&self, pointer: Option<[f64; 2]>, menu: bool) -> [f64; 2] {
+        use narwhal_ui_core::layer_popup::{color_frame, menu_frame};
+        let Some([x, y]) = pointer else {
+            let v = self.hud.bands(self.width, self.height).viewport;
+            return [v[0] + 20.0, v[1] + 40.0];
+        };
+        let f = if menu {
+            menu_frame([0.0; 2])
+        } else {
+            color_frame([0.0; 2])
+        };
+        let (w, h) = (self.width as f64, self.height as f64);
+        let px = if x + f[2] > w { (x - f[2]).max(0.0) } else { x };
+        let py = if y + f[3] > h { (h - f[3]).max(0.0) } else { y };
+        [px, py]
     }
 
     /// A layer colour swatch: sets the layer's colour as ONE Undo step.
@@ -1544,6 +1564,17 @@ impl App {
     pub fn click_with(&mut self, x: f64, y: f64, shift: bool, ctrl: bool) -> Changed {
         self.cursor = Some((x, y));
         self.activate_at(x, y);
+        // An open layer popup is on top of everything, the chrome included.
+        if self.hud.layer_popup.is_some() {
+            return match self.hud.click(x, y, self.width, self.height) {
+                Click::LayerColor(row, rgb) => self.set_layer_color(row, rgb),
+                Click::LayerMenu(row, item) => self.layer_menu(row, item),
+                _ => Changed {
+                    redraw: true,
+                    ..Default::default()
+                },
+            };
+        }
         let input = ChromeInput::PointerDown {
             x,
             y,
@@ -2808,8 +2839,24 @@ mod tests {
         a.scene.selected = vec![0];
         cell(&mut a, COL_COLOR);
         assert!(!a.hud.layer_popup.expect("picker open").menu);
+        // It opens at the clicked cell (inside the window).
+        let q = {
+            let t = Target::LayerCell {
+                id: 1,
+                column: COL_COLOR,
+            };
+            a.hud.chrome.as_ref().unwrap().frame().rect_of(&t).unwrap()
+        };
+        let (cx, cy) = ((q[0] + q[2]) / 2.0, h as f64 - (q[1] + q[3]) / 2.0);
+        let f = layer_popup::color_frame(at(&a));
+        assert!((f[1] - cy).abs() < 1.0, "{f:?} vs click y {cy}");
+        assert!(
+            (f[0] - cx).abs() < 1.0 || (f[0] + f[2] - cx).abs() < 1.0,
+            "{f:?} vs {cx}"
+        );
+        assert!(f[0] >= 0.0 && f[0] + f[2] <= w as f64);
         let v = a.hud.bands(w, h).viewport;
-        a.click(v[0] + v[2] - 3.0, v[1] + v[2].min(v[3]) - 3.0);
+        a.click(v[0] + 3.0, v[1] + 3.0);
         assert!(a.hud.layer_popup.is_none());
         assert_eq!(a.scene.selected, vec![0], "the closing click only closes");
         assert_eq!(lay(&a)[0], first);

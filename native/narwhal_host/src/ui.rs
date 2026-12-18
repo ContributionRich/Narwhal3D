@@ -665,7 +665,11 @@ impl HostUi {
                 )?;
             }
         }
-        // The open layer popup.
+        // The chrome last, so its dropdowns cover everything else.
+        if let Some(c) = self.chrome.as_mut() {
+            c.layout(width, height, &self.chrome_state, measure, &mut l)?;
+        }
+        // The open layer popup, over the chrome (it opens on the Layers dock).
         if let Some(p) = self.layer_popup {
             let r = |q: [f64; 4]| flip([q[0], q[1], q[0] + q[2], q[1] + q[3]]);
             if p.menu {
@@ -693,10 +697,6 @@ impl HostUi {
                     l.rect(r(layer_popup::swatch_rect(p.at, k)), rgba)?;
                 }
             }
-        }
-        // The chrome last, so its dropdowns cover everything else.
-        if let Some(c) = self.chrome.as_mut() {
-            c.layout(width, height, &self.chrome_state, measure, &mut l)?;
         }
         l.finish()
     }
