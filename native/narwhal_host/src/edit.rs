@@ -178,6 +178,16 @@ impl History {
         names: &[String],
         edit: impl Fn(&mut Geometry) -> Result<(), String>,
     ) -> Result<usize, String> {
+        self.modify_each(doc, names, |_, g| edit(g))
+    }
+
+    /// [`History::modify`] with the object's id handed to `edit`.
+    pub fn modify_each(
+        &mut self,
+        doc: &mut Document,
+        names: &[String],
+        edit: impl Fn(&[u8; 16], &mut Geometry) -> Result<(), String>,
+    ) -> Result<usize, String> {
         let removed: Vec<Object> = doc
             .objects
             .iter()
@@ -189,7 +199,7 @@ impl History {
             .iter()
             .map(|o| {
                 let mut o = o.clone();
-                edit(&mut o.geometry)?;
+                edit(&o.id, &mut o.geometry)?;
                 Ok(o)
             })
             .collect::<Result<Vec<_>, String>>()?;

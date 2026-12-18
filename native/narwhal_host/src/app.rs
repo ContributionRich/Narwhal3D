@@ -80,6 +80,10 @@ pub struct App {
     renaming: Option<narwhal_host_document::Id>,
     /// A left press in an idle viewport, waiting for its release (pick or rectangle).
     press: Option<([f64; 2], narwhal_host_select::Mods)>,
+    /// Objects whose control points are on (PointsOn), by id.
+    pub points_on: Vec<[u8; 16]>,
+    /// Selected control points: object id and control-point index.
+    pub sel_points: Vec<([u8; 16], usize)>,
     /// Shift is held (Gumball: Scale3D, 45 degree rotate steps).
     pub shift: bool,
     /// A running Gumball drag.
@@ -357,6 +361,8 @@ impl App {
             renaming: None,
             press: None,
             choosing: None,
+            points_on: Vec::new(),
+            sel_points: Vec::new(),
             shift: false,
             gum: None,
             gum_typed: None,
@@ -1057,6 +1063,31 @@ impl App {
                 }
             }
         }
+        // Control points (PointsOn): the control polygon and the points, selected ones
+        // in the selection colour.
+        for cam in &cams {
+            for id in &self.points_on {
+                let p = self.control_points(id);
+                for w in p.windows(2) {
+                    if let (Some(a), Some(b)) = (snap::project(cam, w[0]), snap::project(cam, w[1]))
+                    {
+                        if let Some(seg) = clip(cam, a, b) {
+                            marks.gumball.push(([0.5, 0.5, 0.5, 1.0], seg));
+                        }
+                    }
+                }
+                for (k, q) in p.iter().enumerate() {
+                    if let Some(s) = snap::project(cam, *q).filter(|s| inside(cam, *s)) {
+                        let c = if self.sel_points.contains(&(*id, k)) {
+                            crate::render::SELECTED.map(|v| v as f64)
+                        } else {
+                            [0.0, 0.0, 0.0, 1.0]
+                        };
+                        marks.points.push((s, c));
+                    }
+                }
+            }
+        }
         // Annotation text, in every view (anchors inside the view only).
         for cam in &cams {
             for (k, o) in self.scene.doc.objects.iter().enumerate() {
@@ -1149,6 +1180,18 @@ impl App {
     /// Performs a command effect on the document (one Undo record) and returns the
     /// APPLIED text, whether the document changed, or the reason it was refused.
     fn perform(&mut self, effect: Effect) -> Result<(String, bool), String> {
+        // With control points selected, Move / Rotate / Scale move the POINTS.
+        if !self.sel_points.is_empty() {
+            let m = match &effect {
+                Effect::Move(_, v) => Some(geom::translation(*v)),
+                Effect::Transform { m, copy: false, .. } => Some(*m),
+                _ => None,
+            };
+            if let Some(m) = m {
+                let n = self.move_points(&m)?;
+                return Ok((n.to_string(), n > 0));
+            }
+        }
         let doc = &mut self.scene.doc;
         let h = &mut self.history;
         let label = |g: Geometry, h: &mut History, doc: &mut crate::document::Document, l: &str| {
@@ -1611,6 +1654,9 @@ impl App {
         if let Some(c) = self.select_command(line) {
             return c;
         }
+        if let Some(c) = self.points_command(word) {
+            return c;
+        }
         if let Some(c) = self.structure_command(word) {
             return c;
         }
@@ -2028,12 +2074,22 @@ impl App {
 
     /// Names of the selected objects.
     pub fn selection_names(&self) -> Vec<String> {
-        self.scene
+        let mut names: Vec<String> = self
+            .scene
             .selected
             .iter()
             .filter_map(|&k| self.scene.doc.objects.get(k as usize))
             .map(|o| o.id_string())
-            .collect()
+            .collect();
+        // Selected control points: their objects (commands then move the points).
+        for (id, _) in &self.sel_points {
+            if let Some(o) = self.scene.doc.objects.iter().find(|o| &o.id == id) {
+                if !names.contains(&o.id_string()) {
+                    names.push(o.id_string());
+                }
+            }
+        }
+        names
     }
 
     /// MEASURED (command_core README, Move/Copy): Enter at the FROM step means the
@@ -2048,6 +2104,11 @@ impl App {
 
     /// The selection's bounding-box centre.
     fn selection_centre(&self) -> Option<P3> {
+        if !self.sel_points.is_empty() {
+            let p = self.selected_point_positions();
+            let n = p.len() as f64;
+            return (n > 0.0).then(|| [0, 1, 2].map(|i| p.iter().map(|q| q[i]).sum::<f64>() / n));
+        }
         let boxes: Vec<(P3, P3)> = self
             .scene
             .selected
@@ -2098,6 +2159,11 @@ impl App {
         let Some((at, mods)) = self.press.take() else {
             return Changed::default();
         };
+        if !self.points_on.is_empty() {
+            if let Some(c) = self.release_on_points(at, [x, y], mods) {
+                return c;
+            }
+        }
         let Some(k) = self.scene.view_at(at[0], at[1]) else {
             return Changed::default();
         };
@@ -2310,6 +2376,177 @@ impl App {
     }
 }
 
+/// Control points (PointsOn / PointsOff) of curves: drawn, picked (click, window),
+/// and moved EXACTLY (each control point's Euclidean position under the matrix, its
+/// weight kept) by the Gumball, Move, Rotate and Scale, as one Undo record.
+/// Surface and polysurface control points are not implemented in the native host yet.
+impl App {
+    /// The Euclidean control points of the object `id` (curves only).
+    fn control_points(&self, id: &[u8; 16]) -> Vec<P3> {
+        match self
+            .scene
+            .doc
+            .objects
+            .iter()
+            .find(|o| &o.id == id)
+            .map(|o| &o.geometry)
+        {
+            Some(Geometry::Curve(c)) => c
+                .cvs
+                .chunks_exact(4)
+                .map(|h| [h[0] / h[3], h[1] / h[3], h[2] / h[3]])
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    fn selected_point_positions(&self) -> Vec<P3> {
+        self.sel_points
+            .iter()
+            .filter_map(|(id, k)| self.control_points(id).get(*k).copied())
+            .collect()
+    }
+
+    /// PointsOn turns on the selected curves' control points (the objects are
+    /// deselected); PointsOff turns all of them off.
+    fn points_command(&mut self, word: &str) -> Option<Changed> {
+        let on = if word.eq_ignore_ascii_case("PointsOn") {
+            true
+        } else if word.eq_ignore_ascii_case("PointsOff") {
+            false
+        } else {
+            return None;
+        };
+        self.hud
+            .cmd
+            .message(format!("> {}", if on { "PointsOn" } else { "PointsOff" }));
+        if on {
+            let mut ids = Vec::new();
+            let mut skipped = 0;
+            for &k in &self.scene.selected {
+                match self.scene.doc.objects.get(k as usize) {
+                    Some(o) if matches!(o.geometry, Geometry::Curve(_)) => ids.push(o.id),
+                    _ => skipped += 1,
+                }
+            }
+            if skipped > 0 {
+                self.hud.cmd.message(format!(
+                    "PointsOn: {skipped} object(s) skipped (surface and polysurface control \
+                     points are not implemented in the native host yet)"
+                ));
+            }
+            for id in ids {
+                if !self.points_on.contains(&id) {
+                    self.points_on.push(id);
+                }
+            }
+            self.scene.selected.clear();
+        } else {
+            self.points_on.clear();
+            self.sel_points.clear();
+        }
+        self.sync();
+        Some(Changed {
+            redraw: true,
+            upload: true,
+            ..Default::default()
+        })
+    }
+
+    /// A release while points are on: a click within 6 px of a control point picks it,
+    /// a rectangle catching control points selects them (Shift adds, Ctrl removes). A
+    /// plain click elsewhere (measured rule (b)) drops the point selection and lets the
+    /// object pick run. None: the object rules take the gesture.
+    fn release_on_points(
+        &mut self,
+        at: [f64; 2],
+        end: [f64; 2],
+        mods: narwhal_host_select::Mods,
+    ) -> Option<Changed> {
+        use narwhal_ui_core::selection_gesture as g;
+        let cam = self.scene.views[self.scene.view_at(at[0], at[1])?].camera;
+        let click = g::is_click(at[0], at[1], end[0], end[1]);
+        let mut hits: Vec<([u8; 16], usize)> = Vec::new();
+        let mut best: Option<(f64, ([u8; 16], usize))> = None;
+        let (lo, hi) = (
+            [at[0].min(end[0]), at[1].min(end[1])],
+            [at[0].max(end[0]), at[1].max(end[1])],
+        );
+        for id in &self.points_on {
+            for (k, p) in self.control_points(id).iter().enumerate() {
+                let Some((sx, sy)) = snap::project(&cam, *p) else {
+                    continue;
+                };
+                if click {
+                    let d = (sx - at[0]).hypot(sy - at[1]);
+                    if d <= narwhal_host_select::OBJECT_PICK_PX && best.is_none_or(|b| d < b.0) {
+                        best = Some((d, (*id, k)));
+                    }
+                } else if sx >= lo[0] && sx <= hi[0] && sy >= lo[1] && sy <= hi[1] {
+                    hits.push((*id, k));
+                }
+            }
+        }
+        if let Some((_, p)) = best {
+            hits.push(p);
+        }
+        if hits.is_empty() {
+            if !(mods.shift || mods.ctrl) {
+                self.sel_points.clear();
+            }
+            return None;
+        }
+        let action = g::modifier_action(mods.shift, mods.ctrl);
+        self.sel_points = narwhal_host_select::apply(&self.sel_points, &hits, action);
+        self.scene.selected.clear();
+        self.sync();
+        Some(Changed {
+            redraw: true,
+            ..Default::default()
+        })
+    }
+
+    /// Moves the selected control points by `m` exactly, as one Undo record.
+    fn move_points(&mut self, m: &[f64; 16]) -> Result<usize, String> {
+        if !geom::is_affine(m) {
+            return Err("only affine transforms are supported".into());
+        }
+        let picked = self.sel_points.clone();
+        let names: Vec<String> = self
+            .scene
+            .doc
+            .objects
+            .iter()
+            .filter(|o| picked.iter().any(|(id, _)| id == &o.id))
+            .map(|o| o.id_string())
+            .collect();
+        let n = self
+            .history
+            .modify_each(&mut self.scene.doc, &names, |id, g| {
+                let Geometry::Curve(c) = g else {
+                    return Err("control points of this object cannot be moved yet".into());
+                };
+                for (pid, k) in &picked {
+                    if pid != id {
+                        continue;
+                    }
+                    let h = c
+                        .cvs
+                        .get_mut(4 * k..4 * k + 4)
+                        .ok_or("no such control point")?;
+                    let w = h[3];
+                    let p = geom::apply(m, [h[0] / w, h[1] / w, h[2] / w]);
+                    h[0] = p[0] * w;
+                    h[1] = p[1] * w;
+                    h[2] = p[2] * w;
+                }
+                Ok(())
+            })?;
+        self.scene.rebuild();
+        Ok(n)
+    }
+}
+
 /// The Gumball (`host_gumball` + [`crate::gumball`]): shown on a selection when no
 /// command runs and the Gumball status pane is on; a drag previews and then applies
 /// its matrix EXACTLY to the selection as ONE Undo record; a click on an arrow, arc or
@@ -2318,7 +2555,7 @@ impl App {
 impl App {
     fn gumball_widget(&self, view: usize) -> Option<crate::gumball::Widget> {
         if !self.hud.flag("gumball")
-            || self.scene.selected.is_empty()
+            || (self.scene.selected.is_empty() && self.sel_points.is_empty())
             || self.runner.active_name().is_some()
         {
             return None;
@@ -4901,5 +5138,137 @@ mod exact_solids {
         assert_eq!(v["kind"], "pipe");
         assert_eq!(v["radius"], 1.0);
         assert_eq!(faces, 3);
+    }
+}
+
+#[cfg(test)]
+mod control_points {
+    use super::tests::{four_views, typed};
+    use super::*;
+
+    fn top_line() -> App {
+        let mut a = four_views();
+        a.scene.active = 0;
+        typed(&mut a, "Line\n0,0,0\n4,0,0\n");
+        a.scene.selected = vec![0];
+        typed(&mut a, "PointsOn\n");
+        a
+    }
+
+    fn at(a: &App, p: P3) -> (f64, f64) {
+        snap::project(&a.scene.views[0].camera, p).unwrap()
+    }
+
+    fn cvs(a: &App) -> Vec<[f64; 4]> {
+        let Geometry::Curve(c) = &a.scene.doc.objects[0].geometry else {
+            panic!()
+        };
+        c.cvs
+            .chunks_exact(4)
+            .map(|h| [h[0], h[1], h[2], h[3]])
+            .collect()
+    }
+
+    /// PointsOn shows the curve's control points; a click picks one; Move moves just
+    /// that point exactly, as one Undo step; a window picks the points inside it.
+    #[test]
+    fn points_on_pick_window_and_move() {
+        let mut a = top_line();
+        let id = a.scene.doc.objects[0].id;
+        assert_eq!(a.points_on, vec![id]);
+        assert!(a.scene.selected.is_empty(), "PointsOn deselects the object");
+        a.sync();
+        assert!(a.hud.marks.points.len() >= 2, "the points are drawn");
+        let (x, y) = at(&a, [4.0, 0.0, 0.0]);
+        a.click(x, y);
+        assert_eq!(a.sel_points, vec![(id, 1)]);
+        typed(&mut a, "Move\n0,0,0\n0,3,0\n");
+        assert_eq!(cvs(&a), vec![[0.0, 0.0, 0.0, 1.0], [4.0, 3.0, 0.0, 1.0]]);
+        typed(&mut a, "Undo\n");
+        assert_eq!(cvs(&a), vec![[0.0, 0.0, 0.0, 1.0], [4.0, 0.0, 0.0, 1.0]]);
+        // A window around (0, 0, 0) only: point 0.
+        let (p, q) = (at(&a, [-1.0, -1.0, 0.0]), at(&a, [1.0, 1.0, 0.0]));
+        a.press_with(p.0, p.1, false, false);
+        a.release(q.0, q.1);
+        assert_eq!(a.sel_points, vec![(id, 0)]);
+        typed(&mut a, "PointsOff\n");
+        assert!(a.points_on.is_empty() && a.sel_points.is_empty());
+    }
+
+    /// Each curve moves only ITS picked points.
+    #[test]
+    fn only_the_picked_objects_points_move() {
+        let mut a = four_views();
+        a.scene.active = 0;
+        typed(&mut a, "Line\n0,0,0\n4,0,0\n");
+        typed(&mut a, "Line\n0,5,0\n4,5,0\n");
+        let (i0, i1) = (a.scene.doc.objects[0].id, a.scene.doc.objects[1].id);
+        a.points_on = vec![i0, i1];
+        a.sel_points = vec![(i0, 1), (i1, 0)];
+        a.move_points(&geom::translation([0.0, 1.0, 0.0])).unwrap();
+        let o = |id| a.scene.doc.objects.iter().find(|o| o.id == id).unwrap();
+        let Geometry::Curve(c) = &o(i1).geometry else {
+            panic!()
+        };
+        assert_eq!(c.cvs, vec![0.0, 6.0, 0.0, 1.0, 4.0, 5.0, 0.0, 1.0]);
+        let Geometry::Curve(c) = &o(i0).geometry else {
+            panic!()
+        };
+        assert_eq!(c.cvs, vec![0.0, 0.0, 0.0, 1.0, 4.0, 1.0, 0.0, 1.0]);
+    }
+
+    /// The Gumball sits on the selected points and moves them (typed 2 on X).
+    #[test]
+    fn the_gumball_moves_control_points() {
+        let mut a = top_line();
+        let (x, y) = at(&a, [0.0, 0.0, 0.0]);
+        a.click(x, y);
+        let cam = a.scene.views[0].camera;
+        let w = crate::gumball::widget(&cam, [0.0; 3]).unwrap();
+        let h = w
+            .handles
+            .iter()
+            .find(|h| h.kind == narwhal_host_gumball::KIND_MOVE && h.axis == 0)
+            .unwrap();
+        let (hx, hy) = snap::project(&cam, h.hot[0][h.hot[0].len() / 2]).unwrap();
+        a.click(hx, hy);
+        typed(&mut a, "2\n");
+        assert_eq!(cvs(&a), vec![[2.0, 0.0, 0.0, 1.0], [4.0, 0.0, 0.0, 1.0]]);
+    }
+
+    /// MEASURED rule (b): a plain click on an object while points are selected replaces
+    /// the selection: points off, object on.
+    #[test]
+    fn a_plain_click_on_an_object_replaces_selected_points() {
+        let mut a = top_line();
+        a.hud.toggle("gumball");
+        let (x, y) = at(&a, [4.0, 0.0, 0.0]);
+        a.click(x, y);
+        assert_eq!(a.sel_points.len(), 1);
+        let (x, y) = at(&a, [2.0, 0.0, 0.0]);
+        a.click(x, y);
+        assert!(a.sel_points.is_empty(), "points off");
+        assert_eq!(a.scene.selected, vec![0], "object on");
+    }
+
+    /// A rational curve's control point moves in Euclidean space, its weight kept.
+    #[test]
+    fn moving_a_weighted_point_keeps_its_weight() {
+        let mut a = four_views();
+        a.scene.active = 0;
+        typed(&mut a, "Circle\n0,0,0\n2\n");
+        let id = a.scene.doc.objects[0].id;
+        a.points_on = vec![id];
+        a.sel_points = vec![(id, 1)];
+        let before = cvs(&a)[1];
+        a.move_points(&geom::translation([1.0, 0.0, 0.0])).unwrap();
+        let after = cvs(&a)[1];
+        let w = before[3];
+        assert!(w < 0.99, "a weighted point");
+        assert!((after[3] - w).abs() < 1e-15);
+        assert!(
+            (after[0] / w - (before[0] / w + 1.0)).abs() < 1e-12,
+            "{before:?} {after:?}"
+        );
     }
 }

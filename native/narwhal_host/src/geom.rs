@@ -313,7 +313,7 @@ pub fn from_rows(r: [[f64; 4]; 3]) -> [f64; 16] {
     m
 }
 
-fn apply(m: &[f64; 16], p: P3) -> P3 {
+pub fn apply(m: &[f64; 16], p: P3) -> P3 {
     let r = |i: usize| m[4 * i] * p[0] + m[4 * i + 1] * p[1] + m[4 * i + 2] * p[2] + m[4 * i + 3];
     [r(0), r(1), r(2)]
 }
