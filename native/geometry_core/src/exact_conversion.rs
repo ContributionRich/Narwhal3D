@@ -93,6 +93,13 @@ extern "C" {
         capacity: usize,
         required: *mut usize,
     ) -> i32;
+    fn narwhal_occt_adapter_brep_description(
+        data: *const u8,
+        length: usize,
+        output: *mut u8,
+        capacity: usize,
+        required: *mut usize,
+    ) -> i32;
     fn narwhal_occt_adapter_visible_outlines(
         data: *const u8,
         length: usize,
@@ -600,6 +607,139 @@ pub unsafe extern "C" fn narwhal_geometry_core_visible_outlines_v1(
             narwhal_occt_adapter_visible_outlines(data, length, frame, tangent, out, room, required)
         })
     }
+}
+
+/// `value` as the shortest text that reads back to it, in the brep_writer protocol's
+/// historical spelling: fixed point with at least one decimal for decimal exponents -4..16,
+/// otherwise `d.ddde+XX` with a signed exponent of at least two digits; `nan`, `inf`, `-0.0`.
+pub fn protocol_number(value: f64) -> String {
+    if value.is_nan() {
+        return "nan".into();
+    }
+    if value.is_infinite() {
+        return if value > 0.0 { "inf" } else { "-inf" }.into();
+    }
+    if value == 0.0 {
+        return if value.is_sign_negative() {
+            "-0.0"
+        } else {
+            "0.0"
+        }
+        .into();
+    }
+    let sci = format!("{:e}", value.abs());
+    let (mantissa, exponent) = sci.split_once('e').unwrap_or((&sci, "0"));
+    let exponent: i32 = exponent.parse().unwrap_or(0);
+    let digits: String = mantissa.chars().filter(char::is_ascii_digit).collect();
+    let sign = if value < 0.0 { "-" } else { "" };
+    let body = if (-4..16).contains(&exponent) {
+        if exponent >= 0 {
+            let whole = exponent as usize + 1;
+            if digits.len() <= whole {
+                format!("{digits}{}.0", "0".repeat(whole - digits.len()))
+            } else {
+                format!("{}.{}", &digits[..whole], &digits[whole..])
+            }
+        } else {
+            format!("0.{}{digits}", "0".repeat((-exponent - 1) as usize))
+        }
+    } else {
+        let fraction = if digits.len() > 1 {
+            format!(".{}", &digits[1..])
+        } else {
+            String::new()
+        };
+        let mark = if exponent < 0 { '-' } else { '+' };
+        format!("{}{fraction}e{mark}{:02}", &digits[..1], exponent.abs())
+    };
+    format!("{sign}{body}")
+}
+
+/// Replace every 0x01 + 16-hex-digit IEEE placeholder in `raw` by `protocol_number`.
+fn expand_numbers(raw: &[u8]) -> Option<String> {
+    let mut out = String::with_capacity(raw.len());
+    let mut at = 0usize;
+    while at < raw.len() {
+        if raw[at] == 1 {
+            let hex = std::str::from_utf8(raw.get(at + 1..at + 17)?).ok()?;
+            let bits = u64::from_str_radix(hex, 16).ok()?;
+            out.push_str(&protocol_number(f64::from_bits(bits)));
+            at += 17;
+        } else {
+            let byte = raw[at];
+            if !byte.is_ascii() {
+                return None;
+            }
+            out.push(byte as char);
+            at += 1;
+        }
+    }
+    Some(out)
+}
+
+/// Caller-owned BinTools bytes as the `brep_writer` protocol text, as
+/// `occt_backend.brep_description` wrote it in Python: the shape seam-safely NURBS-converted,
+/// shared vertices and edges once, every face explored FORWARD with its orientation flag,
+/// outer loop first, seams twice, a degenerated edge a singular trim. Returns the text length
+/// (writing it when `capacity` suffices) or a negative error.
+/// # Safety
+/// `data` must be readable for `length` bytes and `output` writable for `capacity` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_brep_description_v1(
+    data: *const u8,
+    length: usize,
+    output: *mut u8,
+    capacity: usize,
+) -> i64 {
+    if length == 0 || length > MAX_BUFFER_BYTES || capacity > MAX_BUFFER_BYTES {
+        return ERROR_LIMIT_EXCEEDED;
+    }
+    if !span_metadata_is_valid(data, length)
+        || !output_metadata_is_valid(output, capacity)
+        || spans_overlap(data, length, output, capacity)
+    {
+        return ERROR_INVALID_ARGUMENT;
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        let mut required = 0usize;
+        let status = unsafe {
+            narwhal_occt_adapter_brep_description(data, length, ptr::null_mut(), 0, &mut required)
+        };
+        if status != ADAPTER_OK && status != ADAPTER_BUFFER_TOO_SMALL {
+            return adapter_error(status);
+        }
+        if required > MAX_BUFFER_BYTES {
+            return ERROR_LIMIT_EXCEEDED;
+        }
+        let mut raw = vec![0u8; required];
+        let status = unsafe {
+            narwhal_occt_adapter_brep_description(
+                data,
+                length,
+                raw.as_mut_ptr(),
+                raw.len(),
+                &mut required,
+            )
+        };
+        if status != ADAPTER_OK || required != raw.len() {
+            return if status == ADAPTER_OK {
+                ERROR_KERNEL_FAILURE
+            } else {
+                adapter_error(status)
+            };
+        }
+        let Some(text) = expand_numbers(&raw) else {
+            return ERROR_KERNEL_FAILURE;
+        };
+        if text.len() > MAX_BUFFER_BYTES {
+            return ERROR_LIMIT_EXCEEDED;
+        }
+        if text.len() <= capacity {
+            unsafe { ptr::copy_nonoverlapping(text.as_ptr(), output, text.len()) };
+        }
+        text.len() as i64
+    }))
+    .unwrap_or(ERROR_UNEXPECTED_FAILURE)
 }
 
 /// Two-pass edge-curve records from `adapter(out, capacity, required)`, written as
@@ -1440,6 +1580,70 @@ mod tests {
             refused(&boxes, [0., 1., 0., 0., 1., 0.]),
             ERROR_INVALID_ARGUMENT
         );
+    }
+
+    #[test]
+    fn protocol_numbers_keep_their_historical_spelling() {
+        let cases: [(f64, &str); 14] = [
+            (1e-7, "1e-07"),
+            (1e16, "1e+16"),
+            (1e15, "1000000000000000.0"),
+            (123456789012345678.0, "1.2345678901234568e+17"),
+            (0.0001, "0.0001"),
+            (0.00012, "0.00012"),
+            (1.5e-5, "1.5e-05"),
+            (-0.0, "-0.0"),
+            (3.0, "3.0"),
+            (2.5e-300, "2.5e-300"),
+            (1.0 / 3.0, "0.3333333333333333"),
+            (-1e-4, "-0.0001"),
+            (1e22, "1e+22"),
+            (5e-324, "5e-324"),
+        ];
+        for (value, text) in cases {
+            assert_eq!(protocol_number(value), text, "{value:e}");
+        }
+        assert_eq!(
+            protocol_number(-7.347880794884119e-16),
+            "-7.347880794884119e-16"
+        );
+    }
+
+    #[test]
+    fn brep_description_shares_topology_and_spells_exact_numbers() {
+        let cylinder = replayed(r#"{"kind":"cylinder","radius":3,"height":5}"#);
+        let call = |out: &mut [u8]| unsafe {
+            let ptr = if out.is_empty() {
+                ptr::null_mut()
+            } else {
+                out.as_mut_ptr()
+            };
+            narwhal_geometry_core_brep_description_v1(
+                cylinder.as_ptr(),
+                cylinder.len(),
+                ptr,
+                out.len(),
+            )
+        };
+        let n = call(&mut []);
+        assert!(n > 0, "{n}");
+        let mut out = vec![0u8; n as usize];
+        assert_eq!(call(&mut out), n);
+        let text = String::from_utf8(out).unwrap();
+        let heads: Vec<&str> = text
+            .lines()
+            .filter(|l| {
+                ["ONBREP", "tol", "vertices", "edges", "faces"]
+                    .contains(&l.split(' ').next().unwrap_or(""))
+            })
+            .collect();
+        // Two circles and one seam shared by three faces, two vertices.
+        assert_eq!(
+            heads,
+            ["ONBREP 1", "tol 1e-07", "vertices 2", "edges 3", "faces 3"]
+        );
+        assert_eq!(text.lines().nth(3), Some("3.0 -7.347880794884119e-16 5.0"));
+        assert!(!text.bytes().any(|b| b == 1), "every placeholder expanded");
     }
 
     #[test]

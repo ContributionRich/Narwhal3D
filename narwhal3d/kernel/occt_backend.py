@@ -3710,60 +3710,10 @@ def closest_point_and_normal_on_shape(shape, point):
 # Describe the analytic master as an exact .3dm B-Rep for openNURBS
 # --------------------------------------------------------------------------
 
-def _fmt(x):
-    return repr(float(x))
-
-
-def _flat_knots(knot, mult, nb):
-    """OCCT knots + multiplicities -> openNURBS/rhino3dm's flat vector (minus the first
-    and last of the full clamped one)."""
-    flat = []
-    for i in range(1, nb + 1):
-        flat.extend([knot(i)] * mult(i))
-    return flat[1:-1]
-
-
-def _curve_text(bs, dim):
-    """A Geom(2d)_BSplineCurve in the helper's `<curve>` form (homogeneous CVs)."""
-    if bs.IsPeriodic():
-        bs.SetNotPeriodic()
-    n, deg = bs.NbPoles(), bs.Degree()
-    rational = bs.IsRational()
-    out = [str(dim), "1" if rational else "0", str(deg + 1), str(n)]
-    for i in range(1, n + 1):
-        p = bs.Pole(i)
-        w = bs.Weight(i) if rational else 1.0
-        coords = [p.X(), p.Y()] + ([p.Z()] if dim == 3 else [])
-        out += [_fmt(c * w) for c in coords] + ([_fmt(w)] if rational else [])
-    out += [_fmt(k) for k in _flat_knots(bs.Knot, bs.Multiplicity, bs.NbKnots())]
-    return " ".join(out)
-
-
-def _surface_text(bs):
-    if bs.IsUPeriodic():
-        bs.SetUNotPeriodic()
-    if bs.IsVPeriodic():
-        bs.SetVNotPeriodic()
-    nu, nv = bs.NbUPoles(), bs.NbVPoles()
-    rational = bs.IsURational() or bs.IsVRational()
-    out = ["1" if rational else "0", str(bs.UDegree() + 1), str(bs.VDegree() + 1),
-           str(nu), str(nv)]
-    for i in range(1, nu + 1):
-        for j in range(1, nv + 1):
-            p = bs.Pole(i, j)
-            w = bs.Weight(i, j) if rational else 1.0
-            out += [_fmt(p.X() * w), _fmt(p.Y() * w), _fmt(p.Z() * w)]
-            if rational:
-                out.append(_fmt(w))
-    out += [_fmt(k) for k in _flat_knots(bs.UKnot, bs.UMultiplicity, bs.NbUKnots())]
-    out += [_fmt(k) for k in _flat_knots(bs.VKnot, bs.VMultiplicity, bs.NbVKnots())]
-    return " ".join(out)
-
-
 def brep_description(shape):
     """`shape` as the `brep_writer` protocol text (see kernel/brep_writer.cpp).
 
-    The shape is NURBS-converted first (`BRepBuilderAPI_NurbsConvert`): exact for planes,
+    NATIVE (`narwhal_geometry_core_brep_description_v1`). The shape is NURBS-converted first (`BRepBuilderAPI_NurbsConvert`): exact for planes,
     cylinders, cones, spheres, tori and B-splines -- openNURBS stores every face as a NURBS
     surface anyway, which is how a the reference CAD application cylinder is stored. Topology is shared: an edge
     used by two faces is ONE openNURBS edge with two trims; a seam edge appears twice in its
@@ -3772,99 +3722,30 @@ def brep_description(shape):
     REVERSED orientation is carried as `m_bRev`. A trim along a REVERSED edge runs against
     the edge's 3-D curve (`rev3d`) and its parameter-space curve is reversed to match.
     """
+    import ctypes
+    from .. import native_geometry
+
     _need()
-    from OCP.BRep import BRep_Tool
-    from OCP.BRepTools import BRepTools, BRepTools_WireExplorer
-    from OCP.collections import (
-        IndexedMap_TopoDS_Shape_TopTools_ShapeMapHasher as _Map)
-    from OCP.Geom import Geom_BSplineSurface, Geom_TrimmedCurve
-    from OCP.Geom2d import Geom2d_TrimmedCurve
-    from OCP.Geom2dConvert import Geom2dConvert
-    from OCP.GeomConvert import GeomConvert
-    from OCP.TopAbs import (TopAbs_EDGE, TopAbs_FACE, TopAbs_FORWARD, TopAbs_REVERSED,
-                            TopAbs_VERTEX, TopAbs_WIRE)
-    from OCP.TopExp import TopExp, TopExp_Explorer
-    from OCP.TopoDS import TopoDS
-
-    s = _nurbs_convert(shape)
-    vmap, emap = _Map(), _Map()
-    TopExp.MapShapes_s(s, TopAbs_VERTEX, vmap)
-    TopExp.MapShapes_s(s, TopAbs_EDGE, emap)
-
-    tol = 1e-7
-    lines = ["ONBREP 1"]
-    verts = []
-    for i in range(1, vmap.Extent() + 1):
-        v = TopoDS.Vertex(vmap.FindKey(i))
-        p = BRep_Tool.Pnt_s(v)
-        tol = max(tol, BRep_Tool.Tolerance_s(v))
-        verts.append(f"{_fmt(p.X())} {_fmt(p.Y())} {_fmt(p.Z())}")
-    on_edge = {}                       # OCCT edge map index -> openNURBS edge index
-    edges = []
-    for i in range(1, emap.Extent() + 1):
-        e = TopoDS.Edge(emap.FindKey(i))
-        if BRep_Tool.Degenerated_s(e):
-            continue
-        ef = TopoDS.Edge(e.Oriented(TopAbs_FORWARD))
-        first, last = BRep_Tool.Range_s(ef)
-        curve = BRep_Tool.Curve_s(ef, first, last)
-        bs = GeomConvert.CurveToBSplineCurve_s(Geom_TrimmedCurve(curve, first, last))
-        v0 = vmap.FindIndex(TopExp.FirstVertex_s(ef)) - 1
-        v1 = vmap.FindIndex(TopExp.LastVertex_s(ef)) - 1
-        tol = max(tol, BRep_Tool.Tolerance_s(ef))
-        on_edge[i] = len(edges)
-        edges.append(f"{v0} {v1} {_curve_text(bs, 3)}")
-    faces = []
-    exp = TopExp_Explorer(s, TopAbs_FACE)
-    while exp.More():
-        face = TopoDS.Face(exp.Current())
-        exp.Next()
-        rev = 1 if face.Orientation() == TopAbs_REVERSED else 0
-        ff = TopoDS.Face(face.Oriented(TopAbs_FORWARD))
-        surf = BRep_Tool.Surface_s(ff)
-        if not isinstance(surf, Geom_BSplineSurface):
-            # OCP hands back the DYNAMIC type (MEASURED: there is no DownCast); anything
-            # NurbsConvert left non-B-spline (a trimmed/offset wrapper) is converted exactly
-            surf = GeomConvert.SurfaceToBSplineSurface_s(surf)
-        parts = [str(rev), _surface_text(surf)]
-        outer = BRepTools.OuterWire_s(ff)
-        wires = [outer]
-        wexp = TopExp_Explorer(ff, TopAbs_WIRE)
-        while wexp.More():
-            w = TopoDS.Wire(wexp.Current())
-            if not w.IsSame(outer):
-                wires.append(w)
-            wexp.Next()
-        parts.append(str(len(wires)))
-        for li, w in enumerate(wires):
-            trims = []
-            we = BRepTools_WireExplorer(w, ff)
-            while we.More():
-                e = we.Current()
-                we.Next()
-                first, last = BRep_Tool.Range_s(e)
-                c2 = BRep_Tool.CurveOnSurface_s(e, ff, first, last)
-                b2 = Geom2dConvert.CurveToBSplineCurve_s(Geom2d_TrimmedCurve(c2, first, last))
-                reversed_ = e.Orientation() == TopAbs_REVERSED
-                if reversed_:
-                    b2.Reverse()
-                if BRep_Tool.Degenerated_s(e):
-                    vi = vmap.FindIndex(TopExp.FirstVertex_s(e)) - 1
-                    trims.append(f"-1 0 {vi} {_curve_text(b2, 2)}")
-                else:
-                    ei = on_edge[emap.FindIndex(e)]
-                    trims.append(f"{ei} {1 if reversed_ else 0} -1 {_curve_text(b2, 2)}")
-            parts.append(f"{1 if li == 0 else 2} {len(trims)}")
-            parts.extend(trims)
-        faces.append("\n".join(parts))
-    lines.append(f"tol {_fmt(max(tol, 1e-7))}")
-    lines.append(f"vertices {len(verts)}")
-    lines += verts
-    lines.append(f"edges {len(edges)}")
-    lines += edges
-    lines.append(f"faces {len(faces)}")
-    lines += faces
-    return "\n".join(lines) + "\n"
+    data = bytes(shape_to_bytes(shape, triangles=False))
+    if not 0 < len(data) <= native_geometry.MAX_BUFFER_BYTES:
+        raise KernelError("brep description input exceeds transport budget")
+    with native_geometry._lock:
+        binding = native_geometry._load_locked()
+        symbol = "narwhal_geometry_core_brep_description_v1"
+        if binding is None or not hasattr(binding.library, symbol):
+            raise KernelError("native brep description unavailable")
+        fn = getattr(binding.library, symbol)
+        fn.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_void_p, ctypes.c_size_t]
+        fn.restype = ctypes.c_int64
+        size = int(fn(data, len(data), None, 0))
+        if size > 0:
+            out = (ctypes.c_ubyte * size)()
+            written = int(fn(data, len(data), out, size))
+            if written != size:
+                raise KernelError(f"native brep description changed size ({written})")
+    if size <= 0:
+        raise KernelError(f"native brep description refused ({size})")
+    return bytes(out).decode("ascii")
 
 
 # --------------------------------------------------------------------------

@@ -2488,6 +2488,30 @@
       "note": "Deleted the OCP HLRBRep_Algo/HLRBRep_HLRToShape/BRepLib body of visible_outlines; geometry_core now links TKHLR. Parity with the retired Python on 100 calls (10 shape sets incl. sphere, cylinder, filleted box, torus, drilled box, a moved cylinder hidden with others, extrusion, revolution, NURBS and the empty list; 5 views incl. an oblique one; tangent edges on and off): identical records."
     },
     {
+      "id": "occt-python-brep-description",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "brep_description"
+      ],
+      "inline": true,
+      "bytes": 5787,
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/exact_conversion.rs narwhal_geometry_core_brep_description_v1 (seam-safe NURBS conversion, shared vertex and edge maps, FORWARD face loops and trims in C++; every number spelled by the Rust protocol_number); Python keeps the serialization wrapper brep_description",
+      "status": "retired",
+      "reachable": "every brep_writer description (onbrep) now runs native",
+      "evidence": {
+        "tests": [
+          "native/geometry_core/src/exact_conversion.rs"
+        ],
+        "mutants": [
+          "exact_conversion.rs protocol_number fixed-point range widened to 1e-5: protocol_numbers_keep_their_historical_spelling RED",
+          "exact_conversion.inc vertex Z omitted: brep_description_shares_topology_and_spells_exact_numbers RED"
+        ]
+      },
+      "issue": null,
+      "note": "Deleted the OCP map/explorer/GeomConvert body of brep_description and its _fmt, _flat_knots, _curve_text and _surface_text helpers. Parity with the retired Python on 33 shapes (cylinder, cone, sphere, torus, filleted and drilled boxes, B-spline, kinked and moved extrusions, revolution, Bezier, offset and NURBS faces, compounds, booleans; 179846 bytes of text): byte-identical."
+    },
+    {
       "id": "document-worker-dead-exclusive-volume",
       "python_file": "narwhal3d/document_worker.py",
       "symbols": [

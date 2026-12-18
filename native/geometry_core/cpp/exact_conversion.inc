@@ -16,6 +16,8 @@
 #include <HLRAlgo_Projector.hxx>
 #include <HLRBRep_Algo.hxx>
 #include <HLRBRep_HLRToShape.hxx>
+#include <Geom2dConvert.hxx>
+#include <Geom2d_TrimmedCurve.hxx>
 #include <array>
 #include <cstring>
 #include <list>
@@ -895,6 +897,204 @@ extern "C" std::int32_t narwhal_occt_adapter_visible_outlines(
     if (capacity < records.size()) return kBufferTooSmall;
     if (!records.empty()) std::memcpy(out, records.data(), records.size() * sizeof(double));
     return kOk;
+  } catch (const Standard_Failure&) {
+    return kKernelFailure;
+  } catch (...) {
+    return kUnexpectedFailure;
+  }
+}
+
+// occt_backend.brep_description: the brep_writer protocol text of `shape`, NURBS-converted
+// seam-safely first (as _nurbs_convert, including its BinTools round trip). Every floating
+// value is written as a placeholder -- byte 0x01 then its 16 hex IEEE bits -- which the Rust
+// export replaces by the shortest round-trip text the protocol has always carried.
+namespace {
+void put_number(std::string& out, double value) {
+  std::uint64_t bits = 0;
+  std::memcpy(&bits, &value, sizeof bits);
+  static const char* hex = "0123456789abcdef";
+  out.push_back('\x01');
+  for (int shift = 60; shift >= 0; shift -= 4) out.push_back(hex[(bits >> shift) & 0xF]);
+}
+
+template <typename Knot, typename Mult>
+void put_flat_knots(std::string& out, int count, Knot knot, Mult mult) {
+  std::vector<double> flat;
+  for (int i = 1; i <= count; ++i) {
+    for (int m = 0; m < mult(i); ++m) flat.push_back(knot(i));
+  }
+  for (std::size_t i = 1; i + 1 < flat.size(); ++i) {
+    out.push_back(' ');
+    put_number(out, flat[i]);
+  }
+}
+
+template <typename Curve>
+std::string curve_text(const Handle(Curve)& bs, int dim) {
+  if (bs->IsPeriodic()) bs->SetNotPeriodic();
+  const int n = bs->NbPoles();
+  const bool rational = bs->IsRational();
+  std::string out = std::to_string(dim) + (rational ? " 1 " : " 0 ") +
+                    std::to_string(bs->Degree() + 1) + " " + std::to_string(n);
+  for (int i = 1; i <= n; ++i) {
+    const auto p = bs->Pole(i);
+    const double w = rational ? bs->Weight(i) : 1.0;
+    std::vector<double> coords = {p.X(), p.Y()};
+    if constexpr (std::is_same_v<Curve, Geom_BSplineCurve>) coords.push_back(p.Z());
+    for (const double c : coords) {
+      out.push_back(' ');
+      put_number(out, c * w);
+    }
+    if (rational) {
+      out.push_back(' ');
+      put_number(out, w);
+    }
+  }
+  put_flat_knots(out, bs->NbKnots(), [&](int i) { return bs->Knot(i); },
+                 [&](int i) { return bs->Multiplicity(i); });
+  return out;
+}
+
+std::string surface_text(const Handle(Geom_BSplineSurface)& bs) {
+  if (bs->IsUPeriodic()) bs->SetUNotPeriodic();
+  if (bs->IsVPeriodic()) bs->SetVNotPeriodic();
+  const int nu = bs->NbUPoles(), nv = bs->NbVPoles();
+  const bool rational = bs->IsURational() || bs->IsVRational();
+  std::string out = std::string(rational ? "1 " : "0 ") + std::to_string(bs->UDegree() + 1) +
+                    " " + std::to_string(bs->VDegree() + 1) + " " + std::to_string(nu) + " " +
+                    std::to_string(nv);
+  for (int i = 1; i <= nu; ++i) {
+    for (int j = 1; j <= nv; ++j) {
+      const gp_Pnt p = bs->Pole(i, j);
+      const double w = rational ? bs->Weight(i, j) : 1.0;
+      for (const double c : {p.X() * w, p.Y() * w, p.Z() * w}) {
+        out.push_back(' ');
+        put_number(out, c);
+      }
+      if (rational) {
+        out.push_back(' ');
+        put_number(out, w);
+      }
+    }
+  }
+  put_flat_knots(out, bs->NbUKnots(), [&](int i) { return bs->UKnot(i); },
+                 [&](int i) { return bs->UMultiplicity(i); });
+  put_flat_knots(out, bs->NbVKnots(), [&](int i) { return bs->VKnot(i); },
+                 [&](int i) { return bs->VMultiplicity(i); });
+  return out;
+}
+}  // namespace
+
+extern "C" std::int32_t narwhal_occt_adapter_brep_description(const std::uint8_t* data,
+                                                             std::size_t length,
+                                                             std::uint8_t* output,
+                                                             std::size_t capacity,
+                                                             std::size_t* required) noexcept {
+  if (data == nullptr || length == 0 || required == nullptr ||
+      (capacity != 0 && output == nullptr)) {
+    return kInvalidArgument;
+  }
+  TopoDS_Shape source;
+  try {
+    source = deserialize_shape(data, length);
+  } catch (...) {
+    return kMalformedBrep;
+  }
+  try {
+    TopoDS_Shape clean = BRepBuilderAPI_Copy(source, true, false).Shape();
+    BRepTools::Clean(clean);
+    const TopoDS_Shape converted = SeamSafeNurbsConvert(clean).Shape();
+    const std::string bytes = serialize_shape(converted);
+    const TopoDS_Shape s = deserialize_shape(reinterpret_cast<const std::uint8_t*>(bytes.data()),
+                                             bytes.size());
+    ShapeMap vmap, emap;
+    map_shapes(s, TopAbs_VERTEX, vmap);
+    map_shapes(s, TopAbs_EDGE, emap);
+    double tol = 1e-7;
+    std::vector<std::string> verts, edges, faces;
+    for (int i = 1; i <= vmap.Extent(); ++i) {
+      const TopoDS_Vertex v = TopoDS::Vertex(vmap.FindKey(i));
+      const gp_Pnt p = BRep_Tool::Pnt(v);
+      tol = std::max(tol, BRep_Tool::Tolerance(v));
+      std::string line;
+      put_number(line, p.X());
+      line.push_back(' ');
+      put_number(line, p.Y());
+      line.push_back(' ');
+      put_number(line, p.Z());
+      verts.push_back(line);
+    }
+    std::vector<long> on_edge(static_cast<std::size_t>(emap.Extent()) + 1, -1);
+    for (int i = 1; i <= emap.Extent(); ++i) {
+      const TopoDS_Edge e = TopoDS::Edge(emap.FindKey(i));
+      if (BRep_Tool::Degenerated(e)) continue;
+      const TopoDS_Edge ef = TopoDS::Edge(e.Oriented(TopAbs_FORWARD));
+      double first = 0.0, last = 0.0;
+      BRep_Tool::Range(ef, first, last);
+      double f = first, l = last;
+      const Handle(Geom_Curve) curve = BRep_Tool::Curve(ef, f, l);
+      if (curve.IsNull()) return kKernelFailure;
+      const Handle(Geom_BSplineCurve) bs =
+          GeomConvert::CurveToBSplineCurve(new Geom_TrimmedCurve(curve, first, last));
+      const int v0 = vmap.FindIndex(TopExp::FirstVertex(ef)) - 1;
+      const int v1 = vmap.FindIndex(TopExp::LastVertex(ef)) - 1;
+      tol = std::max(tol, BRep_Tool::Tolerance(ef));
+      on_edge[static_cast<std::size_t>(i)] = static_cast<long>(edges.size());
+      edges.push_back(std::to_string(v0) + " " + std::to_string(v1) + " " + curve_text(bs, 3));
+    }
+    for (TopExp_Explorer exp(s, TopAbs_FACE); exp.More(); exp.Next()) {
+      const TopoDS_Face face = TopoDS::Face(exp.Current());
+      const int rev = face.Orientation() == TopAbs_REVERSED ? 1 : 0;
+      const TopoDS_Face ff = TopoDS::Face(face.Oriented(TopAbs_FORWARD));
+      const Handle(Geom_Surface) raw = BRep_Tool::Surface(ff);
+      Handle(Geom_BSplineSurface) surf = Handle(Geom_BSplineSurface)::DownCast(raw);
+      if (surf.IsNull()) surf = GeomConvert::SurfaceToBSplineSurface(raw);
+      std::string text = std::to_string(rev) + "\n" + surface_text(surf);
+      const TopoDS_Wire outer = BRepTools::OuterWire(ff);
+      std::vector<TopoDS_Wire> wires = {outer};
+      for (TopExp_Explorer w(ff, TopAbs_WIRE); w.More(); w.Next()) {
+        const TopoDS_Wire wire = TopoDS::Wire(w.Current());
+        if (!wire.IsSame(outer)) wires.push_back(wire);
+      }
+      text += "\n" + std::to_string(wires.size());
+      for (std::size_t li = 0; li < wires.size(); ++li) {
+        std::vector<std::string> trims;
+        for (BRepTools_WireExplorer we(wires[li], ff); we.More(); we.Next()) {
+          const TopoDS_Edge e = we.Current();
+          double first = 0.0, last = 0.0;
+          BRep_Tool::Range(e, first, last);
+          double f = first, l = last;
+          const Handle(Geom2d_Curve) c2 = BRep_Tool::CurveOnSurface(e, ff, f, l);
+          if (c2.IsNull()) return kKernelFailure;
+          const Handle(Geom2d_BSplineCurve) b2 =
+              Geom2dConvert::CurveToBSplineCurve(new Geom2d_TrimmedCurve(c2, first, last));
+          const bool reversed = e.Orientation() == TopAbs_REVERSED;
+          if (reversed) b2->Reverse();
+          if (BRep_Tool::Degenerated(e)) {
+            const int vi = vmap.FindIndex(TopExp::FirstVertex(e)) - 1;
+            trims.push_back("-1 0 " + std::to_string(vi) + " " + curve_text(b2, 2));
+          } else {
+            const int index = emap.FindIndex(e);
+            if (index < 1 || on_edge[static_cast<std::size_t>(index)] < 0) return kKernelFailure;
+            trims.push_back(std::to_string(on_edge[static_cast<std::size_t>(index)]) +
+                            (reversed ? " 1 -1 " : " 0 -1 ") + curve_text(b2, 2));
+          }
+        }
+        text += "\n" + std::string(li == 0 ? "1 " : "2 ") + std::to_string(trims.size());
+        for (const std::string& trim : trims) text += "\n" + trim;
+      }
+      faces.push_back(text);
+    }
+    std::string out = "ONBREP 1\ntol ";
+    put_number(out, std::max(tol, 1e-7));
+    out += "\nvertices " + std::to_string(verts.size());
+    for (const std::string& line : verts) out += "\n" + line;
+    out += "\nedges " + std::to_string(edges.size());
+    for (const std::string& line : edges) out += "\n" + line;
+    out += "\nfaces " + std::to_string(faces.size());
+    for (const std::string& line : faces) out += "\n" + line;
+    out += "\n";
+    return copy_serialized(out, output, capacity, required);
   } catch (const Standard_Failure&) {
     return kKernelFailure;
   } catch (...) {
