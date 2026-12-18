@@ -20,6 +20,7 @@ pub mod alias_owned;
 pub mod arclength;
 pub mod array_linear;
 pub mod array_polar_spec;
+pub mod audit_3dm;
 pub mod bearing_owned;
 pub mod bevel_options;
 pub mod blend;
