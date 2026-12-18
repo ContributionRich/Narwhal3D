@@ -6804,17 +6804,72 @@ mod exact_solids {
             (lo - 1.0).abs() < 1e-9 && (hi - 5.0).abs() < 1e-9,
             "{lo}..{hi}"
         );
-        // Rotating parts is refused by name.
-        typed(&mut a, "Rotate\n0,0,0\n30\n");
-        assert!(
-            a.hud
-                .cmd
-                .transcript()
-                .iter()
-                .any(|l| l.contains("rotating or scaling faces")),
-            "{:?}",
-            a.hud.cmd.transcript()
+    }
+
+    /// Rotating a picked face tilts it EXACTLY (host_document object_with_transformed_parts):
+    /// a box's top turned 10 degrees about its centre line stays 6 planar faces, airtight,
+    /// with the closed-form volume and top height; one Undo.
+    #[test]
+    fn rotating_a_picked_face_tilts_it_exactly() {
+        let mut a = app();
+        let solid = Geometry::Solid(crate::exact::Source::Recipe(
+            r#"{"kind":"box","dx":4,"dy":4,"dz":4}"#.into(),
+        ));
+        a.history.add(&mut a.scene.doc, solid).unwrap();
+        a.scene.rebuild();
+        a.sync();
+        let cam = *a.scene.camera();
+        let (x, y) = snap::project(&cam, [2.0, 2.0, 4.0]).unwrap();
+        a.click_with(x, y, true, true);
+        assert_eq!(a.sel_parts.len(), 1);
+        let t = 10f64.to_radians();
+        let (c, s) = (t.cos(), t.sin());
+        // T(p) * Rx(10) * T(-p), p = (2, 2, 4).
+        let rx = [1., 0., 0., 0., 0., c, -s, 0., 0., s, c, 0., 0., 0., 0., 1.];
+        let mul = |a: &[f64; 16], b: &[f64; 16]| -> [f64; 16] {
+            std::array::from_fn(|i| (0..4).map(|k| a[4 * (i / 4) + k] * b[4 * k + i % 4]).sum())
+        };
+        let m = mul(
+            &geom::translation([2.0, 2.0, 4.0]),
+            &mul(&rx, &geom::translation([-2.0, -2.0, -4.0])),
         );
+        let n = a.history.authority.as_ref().unwrap().doc.undo_count();
+        a.move_parts(&m).unwrap();
+        assert_eq!(
+            a.history.authority.as_ref().unwrap().doc.undo_count(),
+            n + 1
+        );
+        let id = narwhal_host_document::Id(a.scene.doc.objects[0].id);
+        let o = a
+            .history
+            .authority
+            .as_ref()
+            .unwrap()
+            .doc
+            .object(id)
+            .unwrap()
+            .clone();
+        let sm = o.master.unwrap().summary.as_ref().clone();
+        assert_eq!(sm["face_types"], serde_json::json!({"PLANE": 6}), "{sm:?}");
+        assert_eq!(sm["airtight"], serde_json::Value::Bool(true));
+        // The face turns rigidly: its edges at y = 2 -+ 2cos10, z = 4 -+ 2sin10; the side
+        // planes re-solve through them, so the yz section has area 16 - 4d, d = 2 - 2cos10.
+        let d = 2.0 - 2.0 * c;
+        let v = sm["volume"].as_f64().unwrap();
+        assert!((v - 4.0 * (16.0 - 4.0 * d)).abs() < 1e-9, "{sm:?}");
+        let top = sm["bounds"][5].as_f64().unwrap();
+        assert!((top - (4.0 + 2.0 * s)).abs() < 1e-9, "{top}");
+        typed(&mut a, "Undo\n");
+        let o = a
+            .history
+            .authority
+            .as_ref()
+            .unwrap()
+            .doc
+            .object(id)
+            .unwrap()
+            .clone();
+        assert!(o.geometry.recipe().is_some(), "Undo brings the box back");
     }
 
     /// Ctrl+Shift picks an exact solid's faces, edges and vertices as sub-objects (the
