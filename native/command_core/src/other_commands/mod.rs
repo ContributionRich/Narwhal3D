@@ -15,6 +15,7 @@ pub mod object_names;
 pub mod planarsrf;
 pub mod planarsrf_plan;
 pub mod plane;
+pub mod sel_block_instance;
 pub mod selected_modes;
 pub mod srfpt;
 pub mod tube;
