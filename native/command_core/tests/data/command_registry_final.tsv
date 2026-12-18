@@ -80,6 +80,7 @@ selopencrv	SelOpenCrv	SelOpenCrvCmd	commands
 seldup	SelDup	SelDupCmd	commands
 selname	SelName	SelNameCmd	commands
 selid	SelID	SelIDCmd	commands
+selvisible	SelVisible	SelVisibleCmd	commands
 setobjectname	SetObjectName	SetObjectNameCmd	commands
 selgroup	SelGroup	SelGroupCmd	commands
 selkey	SelKey	SelKeyCmd	commands

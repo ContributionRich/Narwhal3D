@@ -3,6 +3,7 @@
 # 2026-12-10: ah, hv, ma and mh re-derived with MatchCrvDir registered (its name joins the fuzzy candidates); the native resolver is now the only implementation.
 # 2026-12-11: dy, uy, pramid and prmd re-derived with TruncatedPyramid registered (its name joins the fuzzy candidates, making those four ambiguous).
 # 2026-12-11: in re-derived with IncrementalSave registered (alphabetically first prefix match before insertknot).
+# 2026-12-18: lb and vb re-derived with SelVisible registered (lb becomes ambiguous with copytoclipboard; vb uniquely fuzzy-matches selvisible).
 a	addtogroup
 b	blendcrv
 c	cageedit
@@ -316,7 +317,7 @@ kx	-
 ky	-
 kz	-
 la	layer
-lb	copytoclipboard
+lb	-
 lc	-
 ld	-
 le	length
@@ -576,7 +577,7 @@ ux	-
 uy	-
 uz	-
 va	-
-vb	-
+vb	selvisible
 vc	-
 vd	-
 ve	-

@@ -22,8 +22,8 @@ _Static_assert(sizeof(NcControllerRequest) == 56, "controller request");
 _Static_assert(sizeof(NcControllerOutcome) == 40, "controller outcome");
 _Static_assert(sizeof(NcControllerAction) == 72, "controller action");
 _Static_assert(sizeof(NcEffectPoints) == 48, "effect points");
-_Static_assert(sizeof(NcSelectionObject) == 80, "selection object");
-_Static_assert(sizeof(NcSelectionRequest) == 168, "selection request");
+_Static_assert(sizeof(NcSelectionObject) == 88, "selection object");
+_Static_assert(sizeof(NcSelectionRequest) == 176, "selection request");
 _Static_assert(sizeof(NcPolygonState) == 80, "polygon state");
 _Static_assert(sizeof(NcBevelState) == 80, "bevel state");
 _Static_assert(sizeof(NcExtrudeState) == 96, "extrude state");
@@ -204,7 +204,7 @@ int main(void) {
     entry.name_capacity = sizeof cname;
     entry.reason = (uint8_t *)reason;
     entry.reason_capacity = sizeof reason;
-    CHECK(nc_catalog_count() == 200);
+    CHECK(nc_catalog_count() == 201);
     CHECK(nc_catalog_resolve((const uint8_t *)"m", 1, &entry) == NC_OK);
     CHECK(entry.executor == NC_EXECUTOR_HOST && entry.key_len == 4 && memcmp(key, "move", 4) == 0);
     NcCatalogConfig cfg = {NC_ABI_VERSION, sizeof cfg, 1, 7,
@@ -217,9 +217,9 @@ int main(void) {
     CHECK(entry.executor == NC_EXECUTOR_UNAVAILABLE && entry.provider == NC_PROVIDER_SOLID);
     CHECK(nc_catalog_resolve((const uint8_t *)"bxo", 3, &entry) == NC_NOT_FOUND);
     /* the module that did not load follows the reported ones */
-    CHECK(nc_catalog_entry(199, &entry) == NC_OK && entry.name_len == 16 && memcmp(cname, "TruncatedPyramid", 16) == 0);
+    CHECK(nc_catalog_entry(200, &entry) == NC_OK && entry.name_len == 16 && memcmp(cname, "TruncatedPyramid", 16) == 0);
     CHECK(entry.executor == NC_EXECUTOR_UNAVAILABLE && entry.reason_len > 0);
-    CHECK(nc_catalog_entry(200, &entry) == NC_NOT_FOUND);
+    CHECK(nc_catalog_entry(201, &entry) == NC_NOT_FOUND);
     char options[32], amessage[96];
     NcCatalogAlias alias;
     memset(&alias, 0, sizeof alias);
@@ -788,8 +788,8 @@ int main(void) {
     CHECK(nc_session_count() == 0);
 
     /* Selection (#223): SelAll takes the visible line, never the hidden one. */
-    NcSelectionObject objs[2] = {{(const uint8_t *)"L1", 2, NC_OBJECT_CURVE, 0, 0, 0, NULL, 0, NULL, 0, NULL, 0},
-                                 {(const uint8_t *)"H", 1, NC_OBJECT_CURVE, NC_OBJECT_HIDDEN, 0, 0, NULL, 0, NULL, 0, NULL, 0}};
+    NcSelectionObject objs[2] = {{(const uint8_t *)"L1", 2, NC_OBJECT_CURVE, 0, 0, 0, NULL, 0, NULL, 0, NULL, 0, 0, 0},
+                                 {(const uint8_t *)"H", 1, NC_OBJECT_CURVE, NC_OBJECT_HIDDEN, 0, 0, NULL, 0, NULL, 0, NULL, 0, 0, 0}};
     uint32_t rows[2];
     NcSelectionRequest sel;
     memset(&sel, 0, sizeof sel);
@@ -800,8 +800,31 @@ int main(void) {
     sel.object_count = 2;
     sel.rows = rows;
     sel.rows_capacity = 2;
+    sel.object_size = sizeof(NcSelectionObject);
     CHECK(nc_selection_compute(&sel) == NC_OK && sel.rows_len == 1 && rows[0] == 0);
     CHECK(sel.apply == NC_APPLY_VIEWPORT);
+
+    /* SelVisible (#1020): unoccluded surface inside crossing window is selected; occluded and curves skipped. */
+    NcSelectionObject vis_objs[3] = {
+        {(const uint8_t *)"S1", 2, NC_OBJECT_BREP, NC_OBJECT_IN_CROSSING_WINDOW, 1, 0, NULL, 0, NULL, 0, NULL, 0, 12, 0},
+        {(const uint8_t *)"M_occ", 5, NC_OBJECT_MESH, NC_OBJECT_IN_CROSSING_WINDOW, 0, 0, NULL, 0, NULL, 0, NULL, 0, 0, 0},
+        {(const uint8_t *)"C1", 2, NC_OBJECT_CURVE, NC_OBJECT_IN_CROSSING_WINDOW, 0, 0, NULL, 0, NULL, 0, NULL, 0, 8, 0},
+    };
+    uint32_t vis_rows[3];
+    NcSelectionRequest vis_sel;
+    memset(&vis_sel, 0, sizeof vis_sel);
+    vis_sel.version = NC_ABI_VERSION;
+    vis_sel.size = sizeof vis_sel;
+    vis_sel.command = NC_SELECT_VISIBLE;
+    vis_sel.objects = vis_objs;
+    vis_sel.object_count = 3;
+    vis_sel.rows = vis_rows;
+    vis_sel.rows_capacity = 3;
+    vis_sel.object_size = sizeof(NcSelectionObject);
+    CHECK(nc_selection_compute(&vis_sel) == NC_OK && vis_sel.rows_len == 1 && vis_rows[0] == 0);
+    CHECK(vis_sel.apply == NC_APPLY_DOCUMENT);
+    vis_sel.object_size = 80;
+    CHECK(nc_selection_compute(&vis_sel) == NC_MALFORMED);
 
     /* Polygon (#321): nc_session_polygon_state reports live state and CreatePolygon points. */
     NcSessionConfig polygoning = {NC_ABI_VERSION, sizeof polygoning, NC_COMMAND_POLYGON, 0, 9, NULL};
