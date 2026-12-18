@@ -194,30 +194,39 @@ pub fn display_of(doc: &hd::Document, id: hd::Id) -> Result<Option<Geometry>, St
                 surface: surface(&s),
                 planar: false,
                 outer_loop: Vec::new(),
+                inner_loops: Vec::new(),
             }],
             edges: Vec::new(),
         }),
         D::Brep { faces, edges } => {
             let edges: Vec<NurbsCurve> = edges.iter().map(curve).collect();
+            // A face's loops of one kind, each as its 3-D edges in trim order.
+            let lp = |f: &hd::display::Face, kind: LoopKind| -> Vec<Vec<NurbsCurve>> {
+                f.loops
+                    .iter()
+                    .filter(|l| l.kind == kind)
+                    .map(|l| {
+                        l.trims
+                            .iter()
+                            .filter_map(|t| {
+                                let e = edges.get(t.edge?)?;
+                                Some(if t.edge_reversed {
+                                    reversed(e)
+                                } else {
+                                    e.clone()
+                                })
+                            })
+                            .collect()
+                    })
+                    .collect()
+            };
             let faces = faces
                 .iter()
                 .map(|f| Face {
                     surface: surface(&f.surface),
                     planar: f.planar,
-                    outer_loop: f
-                        .loops
-                        .iter()
-                        .filter(|l| l.kind == LoopKind::Outer)
-                        .flat_map(|l| &l.trims)
-                        .filter_map(|t| {
-                            let e = edges.get(t.edge?)?;
-                            Some(if t.edge_reversed {
-                                reversed(e)
-                            } else {
-                                e.clone()
-                            })
-                        })
-                        .collect(),
+                    outer_loop: lp(f, LoopKind::Outer).into_iter().flatten().collect(),
+                    inner_loops: lp(f, LoopKind::Inner),
                 })
                 .collect();
             Some(Geometry::Brep { faces, edges })

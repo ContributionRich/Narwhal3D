@@ -159,6 +159,7 @@ fn quad_face(q: [P3; 4]) -> Face {
         },
         planar: true,
         outer_loop: (0..4).map(|i| line(q[i], q[(i + 1) % 4])).collect(),
+        inner_loops: Vec::new(),
     }
 }
 
@@ -234,7 +235,11 @@ pub fn translate(g: &mut Geometry, v: P3) -> Result<(), String> {
         Geometry::Brep { faces, edges } => {
             for f in faces {
                 move_cvs(&mut f.surface.cvs, v);
-                for e in &mut f.outer_loop {
+                for e in f
+                    .outer_loop
+                    .iter_mut()
+                    .chain(f.inner_loops.iter_mut().flatten())
+                {
                     move_cvs(&mut e.cvs, v);
                 }
             }

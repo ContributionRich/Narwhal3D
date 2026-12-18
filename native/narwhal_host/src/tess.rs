@@ -268,7 +268,7 @@ impl Shaded {
         }
     }
 
-    fn push_polygon(&mut self, loop3: &[P3], owner: u32) -> bool {
+    fn push_polygon(&mut self, loop3: &[P3], holes: &[Vec<P3>], owner: u32) -> bool {
         if loop3.len() < 3 {
             return false;
         }
@@ -287,14 +287,23 @@ impl Shaded {
             cross([0.0, 1.0, 0.0], n)
         });
         let y = cross(n, x);
-        let poly: Vec<[f64; 2]> = loop3.iter().map(|&p| [dot(p, x), dot(p, y)]).collect();
+        let flat =
+            |l: &[P3]| -> Vec<[f64; 2]> { l.iter().map(|&p| [dot(p, x), dot(p, y)]).collect() };
+        let holes: Vec<(Vec<P3>, Vec<[f64; 2]>)> = holes
+            .iter()
+            .filter(|h| h.len() >= 3)
+            .map(|h| (h.clone(), flat(h)))
+            .collect();
+        let Some((merged, poly)) = bridge_holes(loop3.to_vec(), flat(loop3), holes) else {
+            return false;
+        };
         let tris = ear_clip(&poly);
-        if tris.len() + 2 < loop3.len() {
+        if tris.len() + 2 < poly.len() {
             return false;
         }
         let base = self.positions.len() as u32;
-        self.positions.extend_from_slice(loop3);
-        self.normals.extend(std::iter::repeat_n(n, loop3.len()));
+        self.positions.extend_from_slice(&merged);
+        self.normals.extend(std::iter::repeat_n(n, merged.len()));
         for t in tris {
             self.triangles
                 .push([base + t[0] as u32, base + t[1] as u32, base + t[2] as u32]);
@@ -302,6 +311,83 @@ impl Shaded {
         }
         true
     }
+}
+
+fn area2(p: &[[f64; 2]]) -> f64 {
+    (0..p.len())
+        .map(|i| {
+            let (a, b) = (p[i], p[(i + 1) % p.len()]);
+            a[0] * b[1] - b[0] * a[1]
+        })
+        .sum()
+}
+
+/// True when open segments `a-b` and `c-d` cross (shared endpoints do not count).
+fn crosses(a: [f64; 2], b: [f64; 2], c: [f64; 2], d: [f64; 2]) -> bool {
+    let o = |p: [f64; 2], q: [f64; 2], r: [f64; 2]| {
+        (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0])
+    };
+    if a == c || a == d || b == c || b == d {
+        return false;
+    }
+    let (d1, d2, d3, d4) = (o(c, d, a), o(c, d, b), o(a, b, c), o(a, b, d));
+    d1 * d2 < 0.0 && d3 * d4 < 0.0
+}
+
+/// Joins the holes into the outer loop with zero-width bridges (the standard
+/// hole-to-outer cut: from each hole's right-most vertex to the nearest outer vertex it
+/// can see), so one ear clip fills a face with holes. The outer loop runs
+/// counter-clockwise and each hole clockwise in the 2-D frame. `None` when a hole has
+/// no visible bridge (not a simple face).
+#[allow(clippy::type_complexity)]
+fn bridge_holes(
+    mut outer3: Vec<P3>,
+    mut outer: Vec<[f64; 2]>,
+    mut holes: Vec<(Vec<P3>, Vec<[f64; 2]>)>,
+) -> Option<(Vec<P3>, Vec<[f64; 2]>)> {
+    if area2(&outer) < 0.0 {
+        outer.reverse();
+        outer3.reverse();
+    }
+    for (h3, h) in &mut holes {
+        if area2(h) > 0.0 {
+            h.reverse();
+            h3.reverse();
+        }
+    }
+    let right = |h: &[[f64; 2]]| {
+        (0..h.len())
+            .max_by(|&i, &j| h[i][0].total_cmp(&h[j][0]))
+            .unwrap_or(0)
+    };
+    holes.sort_by(|a, b| b.1[right(&b.1)][0].total_cmp(&a.1[right(&a.1)][0]));
+    for k in 0..holes.len() {
+        let (h3, h) = &holes[k];
+        let m = right(h);
+        let mp = h[m];
+        let edges = |l: &[[f64; 2]]| -> Vec<([f64; 2], [f64; 2])> {
+            (0..l.len()).map(|i| (l[i], l[(i + 1) % l.len()])).collect()
+        };
+        let mut blockers = edges(&outer);
+        for (_, other) in &holes[k..] {
+            blockers.extend(edges(other));
+        }
+        let visible = |v: [f64; 2]| !blockers.iter().any(|&(c, d)| crosses(mp, v, c, d));
+        let vi = (0..outer.len())
+            .filter(|&i| visible(outer[i]))
+            .min_by(|&i, &j| {
+                let d = |p: [f64; 2]| (p[0] - mp[0]).powi(2) + (p[1] - mp[1]).powi(2);
+                d(outer[i]).total_cmp(&d(outer[j]))
+            })?;
+        let r2: Vec<[f64; 2]> = (0..=h.len()).map(|t| h[(m + t) % h.len()]).collect();
+        let r3: Vec<P3> = (0..=h3.len()).map(|t| h3[(m + t) % h3.len()]).collect();
+        let at = vi + 1;
+        let back2 = [outer[vi]];
+        let back3 = [outer3[vi]];
+        outer.splice(at..at, r2.into_iter().chain(back2));
+        outer3.splice(at..at, r3.into_iter().chain(back3));
+    }
+    Some((outer3, outer))
 }
 
 /// Builds the shaded display mesh. NURBS faces are view-independent; exact solids use
@@ -321,12 +407,17 @@ pub fn shade(doc: &Document, exact: &crate::exact::Cache) -> Shaded {
             Geometry::Brep { faces, .. } => {
                 for face in faces {
                     if face.planar && !face.outer_loop.is_empty() {
-                        let mut loop3: Vec<P3> = Vec::new();
-                        for edge in &face.outer_loop {
-                            let pts = sample_curve(edge, 0.0);
-                            loop3.extend_from_slice(&pts[..pts.len().saturating_sub(1)]);
-                        }
-                        if out.push_polygon(&loop3, owner) {
+                        let sample = |l: &[crate::document::NurbsCurve]| {
+                            let mut loop3: Vec<P3> = Vec::new();
+                            for edge in l {
+                                let pts = sample_curve(edge, 0.0);
+                                loop3.extend_from_slice(&pts[..pts.len().saturating_sub(1)]);
+                            }
+                            loop3
+                        };
+                        let holes: Vec<Vec<P3>> =
+                            face.inner_loops.iter().map(|l| sample(l)).collect();
+                        if out.push_polygon(&sample(&face.outer_loop), &holes, owner) {
                             continue;
                         }
                     }

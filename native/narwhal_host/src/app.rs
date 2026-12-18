@@ -2217,4 +2217,55 @@ mod tests {
         typed(&mut a, "Undo\n");
         assert_eq!(a.hud.cmd.transcript().last().unwrap(), "Nothing to undo");
     }
+
+    /// A planar face with a hole (host_document's `planar_face`) shades as the face minus
+    /// the hole: the decoder's inner loop reaches the fill, which bridges it in.
+    #[test]
+    fn planar_faces_with_holes_shade_without_the_hole() {
+        use narwhal_host_document as hd;
+        let mut a = app();
+        let closed = |pts: &[[f64; 3]]| {
+            let mut p = pts.to_vec();
+            p.push(pts[0]);
+            let c = geom::polyline(&p);
+            crate::authority::encode(&Geometry::Curve(c)).unwrap()
+        };
+        let outer = closed(&[
+            [0.0, 0.0, 0.0],
+            [10.0, 0.0, 0.0],
+            [10.0, 10.0, 0.0],
+            [0.0, 10.0, 0.0],
+        ]);
+        let hole = closed(&[
+            [3.0, 3.0, 0.0],
+            [7.0, 3.0, 0.0],
+            [7.0, 7.0, 0.0],
+            [3.0, 7.0, 0.0],
+        ]);
+        let face = hd::build::planar_face(&outer, &[&hole]).unwrap();
+        let auth = a.history.authority.as_mut().unwrap();
+        let layer = auth.doc.layers()[0].id;
+        let object = auth.doc.new_object(face, layer).unwrap();
+        let mut t = auth.doc.begin("Face");
+        t.add_object(object).unwrap();
+        t.commit();
+        a.refresh_display().unwrap();
+        let Geometry::Brep { faces, .. } = &a.scene.doc.objects[0].geometry else {
+            panic!("a brep")
+        };
+        assert_eq!(faces[0].inner_loops.len(), 1);
+        let sh = &a.scene.shaded;
+        let mut area = 0.0;
+        for t in &sh.triangles {
+            let [p, q, r] = t.map(|k| sh.positions[k as usize]);
+            let (u, v) = ([q[0] - p[0], q[1] - p[1]], [r[0] - p[0], r[1] - p[1]]);
+            area += (u[0] * v[1] - u[1] * v[0]).abs() / 2.0;
+            let c = [(p[0] + q[0] + r[0]) / 3.0, (p[1] + q[1] + r[1]) / 3.0];
+            assert!(
+                !(c[0] > 3.0 && c[0] < 7.0 && c[1] > 3.0 && c[1] < 7.0),
+                "a triangle inside the hole"
+            );
+        }
+        assert!((area - 84.0).abs() < 1e-9, "area {area}");
+    }
 }

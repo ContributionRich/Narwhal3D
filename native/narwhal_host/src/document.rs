@@ -30,6 +30,8 @@ pub struct Face {
     pub planar: bool,
     /// Outer trim loop as 3-D edge curves in loop order.
     pub outer_loop: Vec<NurbsCurve>,
+    /// Inner trim loops (holes), each as 3-D edge curves in loop order.
+    pub inner_loops: Vec<Vec<NurbsCurve>>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -229,6 +231,7 @@ pub fn decode(bytes: &[u8]) -> Result<Document, String> {
                         surface,
                         planar,
                         outer_loop,
+                        inner_loops: Vec::new(),
                     });
                 }
                 let ne = r.count(1 << 22)?;
