@@ -65,7 +65,13 @@ impl Fixture {
         let run = Command::new(env!("CARGO_BIN_EXE_narwhal-host"))
             .arg(&self.file)
             .args(["--headless", "--size", &size, "--mode", "shaded"])
-            .args(extra)
+            // These frames compare against the single maximized Perspective view.
+            .args(if extra.first() == Some(&"--four") {
+                &[][..]
+            } else {
+                &["--maximize"][..]
+            })
+            .args(extra.iter().filter(|a| **a != "--four"))
             .arg("--out")
             .arg(&out)
             .output()
@@ -84,13 +90,14 @@ impl Fixture {
     /// above the band (so the host must restrict its 3D pass to that area).
     fn viewport(&self, mode: Mode) -> (Scene, Vec<u8>) {
         let view_h = ui::viewport_height(H);
-        let scene = Scene::new(document::open(&self.file).unwrap(), W as f64, view_h as f64);
+        let mut scene = Scene::new(document::open(&self.file).unwrap(), W as f64, view_h as f64);
+        scene.maximize(true);
         let gpu = Gpu::new(None, Gpu::instance()).expect("a GPU adapter");
         let mut renderer = Renderer::new(&gpu, narwhal_host::render::FORMAT);
         renderer.mode = mode;
         scene.upload(&gpu, &mut renderer);
         let target = Offscreen::new(&gpu, W, view_h);
-        renderer.draw(&gpu, &scene.camera, &target.color_view, &target.depth_view);
+        renderer.draw(&gpu, scene.camera(), &target.color_view, &target.depth_view);
         let mut rows = target.read(&gpu);
         rows.resize((W * H * 4) as usize, 0);
         (scene, rows)
@@ -103,12 +110,16 @@ impl Drop for Fixture {
     }
 }
 
+/// Rows of the viewport title (drawn over the 3D view at its top-left).
+const TITLE_ROWS: u32 = (ui::VIEW_TITLE_INSET + ui::FONT_PX + 6.0) as u32;
+
+/// The 3D viewport area above the band, below the viewport's title rows.
 fn above_band(p: &[u8]) -> &[u8] {
-    &p[..(H - ui::band_height()) as usize * (W * 4) as usize]
+    &p[(TITLE_ROWS * W * 4) as usize..(H - ui::band_height()) as usize * (W * 4) as usize]
 }
 
 fn project(scene: &Scene, p: [f64; 3]) -> (u32, u32) {
-    let c = &scene.camera;
+    let c = scene.camera();
     let m = c.view_projection();
     let v = [p[0], p[1], p[2], 1.0];
     let row = |r: usize| (0..4).map(|k| m[r * 4 + k] * v[k]).sum::<f64>();
@@ -160,6 +171,12 @@ fn headless_frame_is_the_viewport_above_the_ui_band() {
         above_band(&f) == above_band(&viewport),
         "viewport above the band"
     );
+    // The viewport's title is drawn over its top-left corner.
+    let title = (0..TITLE_ROWS)
+        .flat_map(|y| (0..120).map(move |x| (x, y)))
+        .filter(|&(x, y)| px(&f, x, y) != px(&viewport, x, y))
+        .count();
+    assert!(title > 20, "the Perspective title is drawn ({title} px)");
     let (bx, by) = project(&scene, [5.0, 5.0, 10.0]);
     assert!(by < H - ui::band_height(), "box top is in the viewport");
     let c = px(&f, bx, by);
@@ -216,7 +233,7 @@ fn a_typed_line_is_drawn_and_undo_removes_it() {
     let (scene, base) = fx.viewport(Mode::Shaded);
     let f = fx.frame(&["--type", "Line\\n0,-25,0\\n40,-25,0\\n"]);
     // The exact line's midpoint is drawn dark (default layer colour) on the grid.
-    let (mx, my) = narwhal_host::snap::project(&scene.camera, [20.0, -25.0, 0.0]).unwrap();
+    let (mx, my) = narwhal_host::snap::project(scene.camera(), [20.0, -25.0, 0.0]).unwrap();
     let dark = (-2..=2).any(|dy: i32| {
         let c = px(&f, mx as u32, (my as i32 + dy) as u32);
         c.iter().all(|&v| v < 60)
@@ -227,9 +244,15 @@ fn a_typed_line_is_drawn_and_undo_removes_it() {
     assert!(msg > 40, "\"Created line\" in the transcript: {msg}");
     // One Undo record: Undo restores the viewport exactly.
     let undone = fx.frame(&["--type", "Line\\n0,-25,0\\n40,-25,0\\nUndo\\n"]);
+    let diff: Vec<(u32, u32)> = (TITLE_ROWS..H - ui::band_height())
+        .flat_map(|y| (0..W).map(move |x| (x, y)))
+        .filter(|&(x, y)| px(&undone, x, y) != px(&base, x, y))
+        .collect();
     assert!(
-        above_band(&undone) == above_band(&base),
-        "undo restores the view"
+        diff.is_empty(),
+        "undo restores the view: {} px differ, first {:?}",
+        diff.len(),
+        &diff[..diff.len().min(5)]
     );
 }
 
@@ -238,7 +261,7 @@ fn a_typed_box_is_shaded_and_a_typed_delete_removes_it() {
     let fx = Fixture::new("box");
     let (scene, base) = fx.viewport(Mode::Shaded);
     let f = fx.frame(&["--type", "Box\\n-15,0,0\\n-5,10,0\\n8\\n"]);
-    let (bx, by) = narwhal_host::snap::project(&scene.camera, [-10.0, 5.0, 8.0]).unwrap();
+    let (bx, by) = narwhal_host::snap::project(scene.camera(), [-10.0, 5.0, 8.0]).unwrap();
     let c = px(&f, bx as u32, by as u32);
     assert!(
         c != px(&base, bx as u32, by as u32) && c[0] > 100 && c[0].abs_diff(c[2]) < 6,
@@ -255,4 +278,25 @@ fn a_typed_box_is_shaded_and_a_typed_delete_removes_it() {
         "Delete\\n",
     ]);
     assert!(above_band(&g) == above_band(&base), "deleted");
+}
+
+#[test]
+fn the_default_layout_is_four_views_each_drawing_the_document() {
+    let fx = Fixture::new("four");
+    let f = fx.frame(&["--four", "--type", "Box\\n-15,0,0\\n-5,10,0\\n8\\n"]);
+    // Each quadrant shows its title and the shaded box somewhere inside it.
+    let vh = H - ui::band_height();
+    let (hw, hh) = (W / 2, vh / 2);
+    let bg = rgb(narwhal_host::render::BACKGROUND);
+    for (qx, qy) in [(0, 0), (hw, 0), (0, hh), (hw, hh)] {
+        let (_, other) = census(
+            &f,
+            (qx + 1, qx + hw - 1),
+            (qy + TITLE_ROWS, qy + hh - 1),
+            bg,
+        );
+        assert!(other > 50, "quadrant {qx},{qy} draws the box: {other}");
+        let (_, title) = census(&f, (qx + 2, qx + 90), (qy + 2, qy + TITLE_ROWS), bg);
+        assert!(title > 10, "quadrant {qx},{qy} has a title: {title}");
+    }
 }

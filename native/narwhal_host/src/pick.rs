@@ -77,7 +77,7 @@ pub fn pick(cam: &Camera, shaded: &Shaded, wires: &Wires, x: f64, y: f64) -> Opt
     if n > 0 {
         let matrix = cam.view_projection();
         let flat: Vec<f64> = wires.points.iter().flatten().copied().collect();
-        let mouse = [x, cam.height - y];
+        let mouse = [x - cam.x0, cam.height - (y - cam.y0)];
         let (mut seg, mut par, mut dist, mut valid) =
             (vec![0u64; n], vec![0.0; n], vec![0.0; n], vec![0u8; n]);
         // SAFETY: buffers sized as the ABI documents; nothing overlaps.
@@ -98,7 +98,6 @@ pub fn pick(cam: &Camera, shaded: &Shaded, wires: &Wires, x: f64, y: f64) -> Opt
             )
         };
         if status == 0 {
-            let eye = cam.eye();
             let mut best: Option<(usize, f64)> = None;
             for k in 0..n {
                 if valid[k] == 0 || dist[k] > CURVE_PICK_PX {
@@ -108,10 +107,8 @@ pub fn pick(cam: &Camera, shaded: &Shaded, wires: &Wires, x: f64, y: f64) -> Opt
                 let start = wires.offsets[k] as usize + seg[k] as usize;
                 let (a, b) = (wires.points[start], wires.points[start + 1]);
                 let p = [0, 1, 2].map(|i| a[i] + (b[i] - a[i]) * par[k]);
-                let depth =
-                    ((p[0] - eye[0]).powi(2) + (p[1] - eye[1]).powi(2) + (p[2] - eye[2]).powi(2))
-                        .sqrt();
-                let dir = [0, 1, 2].map(|i| (p[i] - eye[i]) / depth);
+                let (eye, dir) = cam.ray_to(p);
+                let depth = (0..3).map(|i| (p[i] - eye[i]).powi(2)).sum::<f64>().sqrt();
                 if let Some((_, t)) = first_hit(shaded, eye, dir) {
                     // OURS: 1e-4 relative slack; an edge lies on its own faces.
                     if t < depth * (1.0 - 1e-4) {

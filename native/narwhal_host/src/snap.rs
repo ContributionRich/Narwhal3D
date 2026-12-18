@@ -52,20 +52,26 @@ pub fn project(camera: &Camera, p: P3) -> Option<(f64, f64)> {
     let w = row(3);
     (w > 1e-12).then(|| {
         (
-            (row(0) / w + 1.0) * camera.width / 2.0,
-            (1.0 - row(1) / w) * camera.height / 2.0,
+            camera.x0 + (row(0) / w + 1.0) * camera.width / 2.0,
+            camera.y0 + (1.0 - row(1) / w) * camera.height / 2.0,
         )
     })
 }
 
-/// Where the cursor ray meets the world XY plane.
+fn dot(a: P3, b: P3) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+/// Where the cursor ray meets the view's construction plane.
 pub fn plane_point(camera: &Camera, x: f64, y: f64) -> Option<P3> {
     let (o, d) = camera.ray(x, y);
-    if d[2].abs() < 1e-12 {
+    let [c, _, _, n] = camera.cplane;
+    let dn = dot(d, n);
+    if dn.abs() < 1e-12 {
         return None;
     }
-    let t = -o[2] / d[2];
-    (t > 0.0).then(|| [o[0] + d[0] * t, o[1] + d[1] * t, 0.0])
+    let t = dot([c[0] - o[0], c[1] - o[1], c[2] - o[2]], n) / dn;
+    (t > 0.0).then(|| [0, 1, 2].map(|i| o[i] + d[i] * t))
 }
 
 fn curve_ends(c: &NurbsCurve) -> [P3; 2] {
@@ -88,13 +94,11 @@ pub fn visible(camera: &Camera, occluder: Option<&Shaded>, p: P3) -> bool {
     let Some(shaded) = occluder else {
         return true;
     };
-    let e = camera.eye();
-    let d = [p[0] - e[0], p[1] - e[1], p[2] - e[2]];
-    let dist = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+    let (e, u) = camera.ray_to(p);
+    let dist = (0..3).map(|i| (p[i] - e[i]).powi(2)).sum::<f64>().sqrt();
     if dist < 1e-12 {
         return true;
     }
-    let u = d.map(|c| c / dist);
     match crate::pick::first_hit(shaded, e, u) {
         Some((_, t)) => t >= dist * (1.0 - VISIBLE_TOLERANCE),
         None => true,
@@ -150,20 +154,32 @@ pub fn snap(
         }
     }
     let mut p = plane_point(camera, x, y)?;
+    let [c, ax, ay, _] = camera.cplane;
+    // CPlane coordinates (u, v) of a world point, and back.
+    let uv = |p: P3| {
+        let r = [p[0] - c[0], p[1] - c[1], p[2] - c[2]];
+        (dot(r, ax), dot(r, ay))
+    };
+    let at = |u: f64, v: f64| [0, 1, 2].map(|i| c[i] + ax[i] * u + ay[i] * v);
     if modes.grid && modes.grid_spacing > 0.0 {
         let s = modes.grid_spacing;
-        p = [(p[0] / s).round() * s, (p[1] / s).round() * s, 0.0];
+        let (u, v) = uv(p);
+        p = at((u / s).round() * s, (v / s).round() * s);
     }
     if let Some(base) = from {
         if let Some(d) = lock {
             let t = (0..3).map(|i| (p[i] - base[i]) * d[i]).sum::<f64>();
             p = [0, 1, 2].map(|i| base[i] + d[i] * t);
         } else if modes.ortho {
-            if (p[0] - base[0]).abs() >= (p[1] - base[1]).abs() {
-                p = [p[0], base[1], base[2]];
+            // Along the CPlane axis the cursor moved furthest on, through `base`.
+            let r = [p[0] - base[0], p[1] - base[1], p[2] - base[2]];
+            let axis = if dot(r, ax).abs() >= dot(r, ay).abs() {
+                ax
             } else {
-                p = [base[0], p[1], base[2]];
-            }
+                ay
+            };
+            let t = dot(r, axis);
+            p = [0, 1, 2].map(|i| base[i] + axis[i] * t);
         }
     }
     Some(Snapped {

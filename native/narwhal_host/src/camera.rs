@@ -23,7 +23,78 @@ pub struct Camera {
     pub distance: f64,
     pub width: f64,
     pub height: f64,
+    /// Parallel (orthographic) projection; the scale is the perspective scale at the
+    /// target distance, so switching keeps the target plane's size.
+    pub parallel: bool,
+    /// The viewport's top-left corner in window pixels: every pixel coordinate this
+    /// camera takes or returns is a WINDOW coordinate.
+    pub x0: f64,
+    pub y0: f64,
+    /// The view's construction plane: origin, x, y, z (unit, right-handed).
+    pub cplane: [P3; 4],
 }
+
+/// The world Top construction plane.
+pub const CPLANE_TOP: [P3; 4] = [[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+/// The world Front construction plane (XZ, normal -Y).
+pub const CPLANE_FRONT: [P3; 4] = [[0.0; 3], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, -1.0, 0.0]];
+/// The world Right construction plane (YZ, normal +X).
+pub const CPLANE_RIGHT: [P3; 4] = [[0.0; 3], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]];
+
+/// MEASURED (views.py, from the reference application's default cameras): view
+/// rotations `(w, x, y, z)` mapping view space to world, looking down view -Z.
+pub const VIEW_TOP: [f64; 4] = [1.0, 0.0, 0.0, 0.0];
+// The app stores the measured 4-digit value (normalized on use), not FRAC_1_SQRT_2.
+#[allow(clippy::approx_constant)]
+pub const VIEW_FRONT: [f64; 4] = [0.7071, 0.7071, 0.0, 0.0];
+pub const VIEW_RIGHT: [f64; 4] = [0.5, 0.5, 0.5, 0.5];
+pub const VIEW_PERSP: [f64; 4] = [0.836518, 0.482962, 0.129406, 0.224139];
+/// MEASURED (views.py): camera distances from the origin target.
+pub const PERSP_DISTANCE: f64 = 146.058;
+pub const ORTHO_DISTANCE: f64 = 31.494;
+
+/// One default named view: rotation, distance, projection and construction plane.
+pub struct NamedView {
+    pub name: &'static str,
+    pub rotation: [f64; 4],
+    pub distance: f64,
+    pub parallel: bool,
+    pub cplane: [P3; 4],
+}
+
+/// The default named views. Rotations and distances MEASURED (views.py); each parallel
+/// view's construction plane faces it (Rhino's world Top/Front/Right CPlanes), and
+/// Perspective uses the world Top CPlane.
+pub const NAMED_VIEWS: [NamedView; 4] = [
+    NamedView {
+        name: "Top",
+        rotation: VIEW_TOP,
+        distance: ORTHO_DISTANCE,
+        parallel: true,
+        cplane: CPLANE_TOP,
+    },
+    NamedView {
+        name: "Front",
+        rotation: VIEW_FRONT,
+        distance: ORTHO_DISTANCE,
+        parallel: true,
+        cplane: CPLANE_FRONT,
+    },
+    NamedView {
+        name: "Right",
+        rotation: VIEW_RIGHT,
+        distance: ORTHO_DISTANCE,
+        parallel: true,
+        cplane: CPLANE_RIGHT,
+    },
+    NamedView {
+        name: "Perspective",
+        rotation: VIEW_PERSP,
+        distance: PERSP_DISTANCE,
+        parallel: false,
+        cplane: CPLANE_TOP,
+    },
+];
 
 /// ui_core navigation actions (`NavAction` codes).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -124,7 +195,63 @@ impl Camera {
             distance: 50.0,
             width,
             height,
+            parallel: false,
+            x0: 0.0,
+            y0: 0.0,
+            cplane: CPLANE_TOP,
         }
+    }
+
+    /// A default named view (`Top`, `Front`, `Right`, `Perspective`), case-insensitive.
+    pub fn named(name: &str, width: f64, height: f64) -> Option<Self> {
+        let v = NAMED_VIEWS
+            .iter()
+            .find(|v| v.name.eq_ignore_ascii_case(name))?;
+        let n = v.rotation.iter().map(|c| c * c).sum::<f64>().sqrt();
+        Some(Self {
+            rotation: v.rotation.map(|c| c / n),
+            distance: v.distance,
+            parallel: v.parallel,
+            cplane: v.cplane,
+            ..Self::new(width, height)
+        })
+    }
+
+    /// Sets the rotation and projection of a named view, keeping target and offset.
+    pub fn set_named(&mut self, name: &str) -> bool {
+        match Self::named(name, self.width, self.height) {
+            Some(c) => {
+                self.rotation = c.rotation;
+                self.parallel = c.parallel;
+                self.cplane = c.cplane;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// View direction (unit, toward the target).
+    pub fn forward(&self) -> P3 {
+        rotate(self.rotation, [0.0, 0.0, -1.0])
+    }
+
+    /// The view ray through world point `p`: origin and unit direction toward `p`.
+    /// Parallel views start the ray far behind `p` along the view direction.
+    pub fn ray_to(&self, p: P3) -> (P3, P3) {
+        if self.parallel {
+            let f = self.forward();
+            let back = self.distance * 1e3;
+            return ([0, 1, 2].map(|i| p[i] - f[i] * back), f);
+        }
+        let e = self.eye();
+        let d = [p[0] - e[0], p[1] - e[1], p[2] - e[2]];
+        let n = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt().max(1e-300);
+        (e, d.map(|c| c / n))
+    }
+
+    /// Whether window pixel `(x, y)` lies in this viewport.
+    pub fn contains(&self, x: f64, y: f64) -> bool {
+        x >= self.x0 && x < self.x0 + self.width && y >= self.y0 && y < self.y0 + self.height
     }
 
     pub fn eye(&self) -> P3 {
@@ -176,6 +303,31 @@ impl Camera {
         } else {
             (self.height / (self.width * t), 1.0 / t)
         };
+        if self.parallel {
+            // Orthographic: the perspective scale at the target plane; depth spans
+            // +-1000 distances around the eye so nothing in front or behind is clipped.
+            let (ox, oy) = (sx / self.distance, sy / self.distance);
+            let (n, f) = (-self.distance * 1e3, self.distance * 1e3);
+            let proj = [
+                ox,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                oy,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                -1.0 / (f - n),
+                -n / (f - n),
+                0.0,
+                0.0,
+                0.0,
+                1.0,
+            ];
+            return mul(&proj, &view);
+        }
         let (n, f) = self.clip();
         let proj = [
             sx,
@@ -200,6 +352,9 @@ impl Camera {
 
     /// World units per screen pixel at view depth `depth`.
     pub fn units_per_pixel_at(&self, depth: f64) -> f64 {
+        if self.parallel {
+            return 1.0 / self.pixels_per_unit();
+        }
         2.0 * self.half_tan() * depth / self.width.max(self.height)
     }
 
@@ -255,10 +410,16 @@ impl Camera {
 
     /// Unit ray through a window pixel (y down): origin, direction.
     pub fn ray(&self, px: f64, py: f64) -> (P3, P3) {
+        let (px, py) = (px - self.x0, py - self.y0);
         let t = self.half_tan();
         let m = self.width.max(self.height) / 2.0;
         let sx = (px - self.width / 2.0) / m * t;
         let sy = (self.height / 2.0 - py) / m * t;
+        if self.parallel {
+            let on_target = rotate(self.rotation, [sx * self.distance, sy * self.distance, 0.0]);
+            let p = [0, 1, 2].map(|i| self.target[i] + on_target[i]);
+            return self.ray_to(p);
+        }
         let d = rotate(self.rotation, [sx, sy, -1.0]);
         let n = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
         (self.eye(), [d[0] / n, d[1] / n, d[2] / n])

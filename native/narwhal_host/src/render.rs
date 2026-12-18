@@ -295,12 +295,26 @@ impl Renderer {
         self.wires = Self::upload(gpu, &v);
     }
 
+    /// Clears the target and draws one view.
     pub fn draw(
         &self,
         gpu: &Gpu,
         cam: &Camera,
         target: &wgpu::TextureView,
         depth: &wgpu::TextureView,
+    ) {
+        self.draw_view(gpu, cam, target, depth, true);
+    }
+
+    /// Draws one view into its rect (`cam.x0, y0, width, height`), clearing the whole
+    /// target first when `clear` (the first view of a frame).
+    pub fn draw_view(
+        &self,
+        gpu: &Gpu,
+        cam: &Camera,
+        target: &wgpu::TextureView,
+        depth: &wgpu::TextureView,
+        clear: bool,
     ) {
         let o = self.origin;
         let shift = [
@@ -333,14 +347,22 @@ impl Renderer {
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color { r, g, b, a }),
+                        load: if clear {
+                            wgpu::LoadOp::Clear(wgpu::Color { r, g, b, a })
+                        } else {
+                            wgpu::LoadOp::Load
+                        },
                         store: wgpu::StoreOp::Store,
                     },
                 })],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view: depth,
                     depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(1.0),
+                        load: if clear {
+                            wgpu::LoadOp::Clear(1.0)
+                        } else {
+                            wgpu::LoadOp::Load
+                        },
                         store: wgpu::StoreOp::Store,
                     }),
                     stencil_ops: None,
@@ -349,9 +371,23 @@ impl Renderer {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            // The camera's size is the 3D viewport, anchored top-left; the rest of the
-            // target (the UI band below it) is left cleared for the overlay.
-            pass.set_viewport(0.0, 0.0, cam.width as f32, cam.height as f32, 0.0, 1.0);
+            // The camera's rect is its viewport; views never overlap, so sharing the
+            // depth buffer is safe. The rest of the target is left for the overlay.
+            pass.set_viewport(
+                cam.x0 as f32,
+                cam.y0 as f32,
+                cam.width as f32,
+                cam.height as f32,
+                0.0,
+                1.0,
+            );
+            let (sx, sy) = (cam.x0.max(0.0) as u32, cam.y0.max(0.0) as u32);
+            pass.set_scissor_rect(
+                sx,
+                sy,
+                (cam.width as u32).max(1),
+                (cam.height as u32).max(1),
+            );
             pass.set_bind_group(0, &self.bind, &[]);
             if let Some(g) = &self.grid {
                 pass.set_pipeline(&self.backdrop);

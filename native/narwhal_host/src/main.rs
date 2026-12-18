@@ -2,7 +2,10 @@
 //! `narwhal-host [FILE.3dm] [--headless --out FRAME.png] [--size WxH] [--mode shaded|wireframe]
 //!               [--pick X,Y]... [--frames N] [--write-fixture PATH]
 //!               [--type TEXT] [--cursor X,Y] [--click X,Y]... [--exit-after-frames N]
-//!               [--recipe FILE.json]... [--master FILE.brep]...`
+//!               [--recipe FILE.json]... [--master FILE.brep]... [--maximize]`
+//!
+//! `--maximize` starts with the active (Perspective) viewport maximized instead of the
+//! four-view layout.
 //!
 //! `--recipe`/`--master` add exact OCCT solids (a geometry_core recipe tree, or a BinTools
 //! master) to the document; they display only in a build with the `exact` feature. The
@@ -35,6 +38,7 @@ struct Args {
     events: Vec<Ev>,
     exit_after: Option<u32>,
     solids: Vec<narwhal_host::exact::Source>,
+    maximize: bool,
 }
 
 enum Ev {
@@ -74,12 +78,14 @@ fn parse() -> Result<Args, String> {
         events: Vec::new(),
         exit_after: None,
         solids: Vec::new(),
+        maximize: false,
     };
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
         let mut value = || it.next().ok_or(format!("{arg} needs a value"));
         match arg.as_str() {
             "--headless" => a.headless = true,
+            "--maximize" => a.maximize = true,
             "--out" => a.out = Some(value()?.into()),
             "--size" => {
                 let v = value()?;
@@ -160,7 +166,8 @@ fn load(args: &Args) -> Result<Scene, String> {
     let read_ms = t.elapsed().as_secs_f64() * 1e3;
     let t = Instant::now();
     let view_h = ui::viewport_height(args.size.1);
-    let scene = Scene::new(doc, args.size.0 as f64, view_h as f64);
+    let mut scene = Scene::new(doc, args.size.0 as f64, view_h as f64);
+    scene.maximize(args.maximize);
     for (id, why) in scene.exact.errors(&scene.doc) {
         eprintln!("solid {id} is not displayed: {why}");
     }
@@ -178,7 +185,8 @@ fn report_picks(scene: &mut Scene, args: &Args) {
     for &(x, y) in &args.picks {
         let hit = if args.mode == Mode::Wireframe {
             let empty = Default::default();
-            narwhal_host::pick::pick(&scene.camera, &empty, &scene.wires, x, y)
+            let cam = &scene.views[scene.view_at(x, y).unwrap_or(scene.active)].camera;
+            narwhal_host::pick::pick(cam, &empty, &scene.wires, x, y)
         } else {
             scene.pick(x, y)
         };
@@ -214,12 +222,8 @@ fn headless(args: Args, started: Instant) -> Result<(), String> {
     let mut renderer = Renderer::new(&gpu, narwhal_host::render::FORMAT);
     renderer.mode = app.mode;
     app.scene.upload(&gpu, &mut renderer);
-    renderer.draw(
-        &gpu,
-        &app.scene.camera,
-        &target.color_view,
-        &target.depth_view,
-    );
+    app.scene
+        .draw(&gpu, &renderer, &target.color_view, &target.depth_view);
     overlay.paint(
         &gpu,
         &mut app.hud,
@@ -241,13 +245,9 @@ fn headless(args: Args, started: Instant) -> Result<(), String> {
     if args.frames > 0 {
         let t = Instant::now();
         for _ in 0..args.frames {
-            app.scene.camera.orbit(2.0, 0.0);
-            renderer.draw(
-                &gpu,
-                &app.scene.camera,
-                &target.color_view,
-                &target.depth_view,
-            );
+            app.scene.camera_mut().orbit(2.0, 0.0);
+            app.scene
+                .draw(&gpu, &renderer, &target.color_view, &target.depth_view);
             let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
         }
         println!(
@@ -401,8 +401,9 @@ mod window {
                     }
                 };
                 let view = frame.texture.create_view(&Default::default());
-                live.renderer
-                    .draw(&live.gpu, &self.app.scene.camera, &view, &live.depth);
+                self.app
+                    .scene
+                    .draw(&live.gpu, &live.renderer, &view, &live.depth);
                 let (w, h) = (live.config.width, live.config.height);
                 if let Err(e) = live
                     .overlay
@@ -512,6 +513,14 @@ mod window {
                     }
                 }
                 WindowEvent::ModifiersChanged(m) => self.mods = m.state(),
+                WindowEvent::KeyboardInput { event, .. }
+                    if event.state.is_pressed()
+                        && self.mods.control_key()
+                        && matches!(&event.logical_key, winit::keyboard::Key::Character(c) if c.eq_ignore_ascii_case("m")) =>
+                {
+                    let c = self.app.toggle_maximize();
+                    self.apply(c);
+                }
                 WindowEvent::KeyboardInput { event, .. } if event.state.is_pressed() => {
                     let (key, text) = route_key(&event.logical_key, event.text.as_deref());
                     let mut mods = self.routing_mods();
@@ -526,7 +535,7 @@ mod window {
                     self.cursor = (position.x, position.y);
                     if self.rmb.is_some() {
                         let nav = rmb_action(self.mods());
-                        let cam = &mut self.app.scene.camera;
+                        let cam = self.app.scene.camera_mut();
                         match nav {
                             Nav::Rotate => cam.orbit(dx, dy),
                             Nav::Pan => cam.pan(dx, dy),
@@ -538,7 +547,12 @@ mod window {
                     self.apply(c);
                 }
                 WindowEvent::MouseInput { state, button, .. } => match (button, state) {
-                    (MouseButton::Right, ElementState::Pressed) => self.rmb = Some(self.cursor),
+                    (MouseButton::Right, ElementState::Pressed) => {
+                        // Navigating a viewport makes it the active one.
+                        let (x, y) = self.cursor;
+                        self.app.activate_at(x, y);
+                        self.rmb = Some(self.cursor)
+                    }
                     (MouseButton::Right, ElementState::Released) => self.rmb = None,
                     (MouseButton::Left, ElementState::Pressed) => {
                         let (x, y) = self.cursor;
@@ -553,7 +567,9 @@ mod window {
                         MouseScrollDelta::PixelDelta(p) => p.y / 40.0,
                     };
                     if matches!(scroll_action(self.mods()), Nav::Zoom | Nav::Dolly) {
-                        self.app.scene.camera.zoom(notches);
+                        let (x, y) = self.cursor;
+                        self.app.activate_at(x, y);
+                        self.app.scene.camera_mut().zoom(notches);
                     }
                     let (x, y) = self.cursor;
                     let c = self.app.cursor(x, y);
@@ -572,8 +588,8 @@ mod window {
                                 c.format,
                                 live.gpu.adapter_info.name,
                                 live.gpu.adapter_info.backend,
-                                self.app.scene.camera.width,
-                                self.app.scene.camera.height,
+                                self.app.scene.camera().width,
+                                self.app.scene.camera().height,
                                 self.app.scene.doc.objects.len(),
                                 self.app.prompt(),
                                 self.app.hud.cmd.transcript().last(),

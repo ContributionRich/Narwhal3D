@@ -76,6 +76,37 @@ fn host_command(line: &str) -> Option<Result<Mode, String>> {
     })
 }
 
+/// Clips a pixel segment to a view's rect (Liang-Barsky); `None` when outside.
+fn clip(cam: &crate::camera::Camera, a: (f64, f64), b: (f64, f64)) -> Option<[(f64, f64); 2]> {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let (mut t0, mut t1) = (0.0f64, 1.0f64);
+    for (p, q) in [
+        (-dx, a.0 - cam.x0),
+        (dx, cam.x0 + cam.width - a.0),
+        (-dy, a.1 - cam.y0),
+        (dy, cam.y0 + cam.height - a.1),
+    ] {
+        if p == 0.0 {
+            if q < 0.0 {
+                return None;
+            }
+        } else {
+            let r = q / p;
+            if p < 0.0 {
+                t0 = t0.max(r);
+            } else {
+                t1 = t1.min(r);
+            }
+        }
+    }
+    (t0 <= t1).then_some({
+        [
+            (a.0 + t0 * dx, a.1 + t0 * dy),
+            (a.0 + t1 * dx, a.1 + t1 * dy),
+        ]
+    })
+}
+
 fn unit(v: P3) -> Option<P3> {
     let n = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
     (n > 1e-12).then(|| v.map(|c| c / n))
@@ -100,9 +131,84 @@ impl App {
 
     pub fn resize(&mut self, width: u32, height: u32) {
         self.height = height;
-        self.scene.camera.width = width as f64;
-        self.scene.camera.height = ui::viewport_height(height) as f64;
+        self.scene
+            .set_area(0.0, 0.0, width as f64, ui::viewport_height(height) as f64);
         self.sync();
+    }
+
+    /// The viewport commands: `MaxViewport` (toggle, MEASURED help: maximizes the active
+    /// viewport), `4View` (MEASURED help: the first run shows the four viewports at the
+    /// same size, the next restores the default view angles and CPlanes) and
+    /// `SetView [World] Top|Front|Right|Perspective` (sets the active view's direction
+    /// and projection; the CPlane stays, as the help says for Perspective -- OURS for
+    /// the others, whose CPlane reset is an option not modelled here).
+    fn view_command(&mut self, line: &str) -> Option<Result<(), String>> {
+        let mut words = line.split_whitespace();
+        let name = words.next()?.trim_start_matches(['_', '-', '!']);
+        let s = &mut self.scene;
+        if name.eq_ignore_ascii_case("MaxViewport") {
+            s.maximize(!s.maximized);
+            return Some(Ok(()));
+        }
+        if name.eq_ignore_ascii_case("4View") {
+            if s.maximized {
+                s.maximize(false);
+            } else {
+                for (v, n) in s.views.iter_mut().zip(crate::FOUR_VIEWS) {
+                    v.camera.set_named(n);
+                    v.name = n.to_string();
+                }
+            }
+            return Some(Ok(()));
+        }
+        if !name.eq_ignore_ascii_case("SetView") {
+            return None;
+        }
+        let mut view = words.next().unwrap_or("");
+        if view.eq_ignore_ascii_case("World") {
+            view = words.next().unwrap_or("");
+        }
+        let Some(v) = crate::camera::NAMED_VIEWS
+            .iter()
+            .find(|v| v.name.eq_ignore_ascii_case(view))
+        else {
+            return Some(Err(format!(
+                "SetView: type \"SetView World Top|Front|Right|Perspective\" ({} is not implemented in the native host yet)",
+                if view.is_empty() { "the interactive prompt" } else { view }
+            )));
+        };
+        let cam = s.camera_mut();
+        let cplane = cam.cplane;
+        cam.set_named(v.name);
+        cam.cplane = cplane;
+        s.views[s.active].name = v.name.to_string();
+        Some(Ok(()))
+    }
+
+    /// The camera of the visible view under window pixel `(x, y)`, if any.
+    fn view_camera(&self, x: f64, y: f64) -> Option<&crate::camera::Camera> {
+        self.scene
+            .view_at(x, y)
+            .map(|k| &self.scene.views[k].camera)
+    }
+
+    /// Makes the view under `(x, y)` active (Rhino: clicking a viewport activates it)
+    /// and hands its construction plane to commands; true when it changed.
+    pub fn activate_at(&mut self, x: f64, y: f64) -> bool {
+        let changed = match self.scene.view_at(x, y) {
+            Some(k) if k != self.scene.active => {
+                self.scene.active = k;
+                true
+            }
+            _ => false,
+        };
+        self.sync_cplane();
+        changed
+    }
+
+    fn sync_cplane(&mut self) {
+        let [origin, x, y, z] = self.scene.camera().cplane;
+        self.runner.cplane = narwhal_command_core::protocol::CPlane { origin, x, y, z };
     }
 
     fn modes(&self) -> Modes {
@@ -120,14 +226,11 @@ impl App {
     }
 
     fn snapped(&self, x: f64, y: f64) -> Option<Snapped> {
-        let in_view = y < self.scene.camera.height && x >= 0.0 && x < self.scene.camera.width;
-        if !in_view {
-            return None;
-        }
+        let camera = self.view_camera(x, y)?;
         let from = self.runner.active_name().and(self.from());
         let lock = from.and(self.lock);
         snap::snap(
-            &self.scene.camera,
+            camera,
             &self.scene.doc,
             (self.mode == Mode::Shaded).then_some(&self.scene.shaded),
             x,
@@ -155,38 +258,66 @@ impl App {
             self.hud.highlight = 0;
             self.hud.completions = completions;
         }
-        let cam = &self.scene.camera;
+        self.sync_cplane();
         let occluder = (self.mode == Mode::Shaded).then_some(&self.scene.shaded);
         let mut marks = Marks::default();
-        for (k, o) in self.scene.doc.objects.iter().enumerate() {
-            if let Geometry::Point(p) = o.geometry {
-                if !snap::visible(cam, occluder, p) {
-                    continue;
-                }
-                if let Some(s) = snap::project(cam, p).filter(|s| s.1 < cam.height) {
-                    let c = if self.scene.selected.contains(&(k as u32)) {
-                        crate::render::SELECTED.map(|v| v as f64)
-                    } else {
-                        o.color.map(|v| v as f64 / 255.0)
-                    };
-                    marks.points.push((s, c));
+        let cams: Vec<&crate::camera::Camera> = self
+            .scene
+            .visible_views()
+            .into_iter()
+            .map(|k| &self.scene.views[k].camera)
+            .collect();
+        // A projected mark belongs to a view only inside that view's rect.
+        let inside = |cam: &crate::camera::Camera, s: (f64, f64)| cam.contains(s.0, s.1);
+        for cam in &cams {
+            marks
+                .views
+                .push(([cam.x0, cam.y0, cam.width, cam.height], String::new()));
+            for (k, o) in self.scene.doc.objects.iter().enumerate() {
+                if let Geometry::Point(p) = o.geometry {
+                    if !snap::visible(cam, occluder, p) {
+                        continue;
+                    }
+                    if let Some(s) = snap::project(cam, p).filter(|s| inside(cam, *s)) {
+                        let c = if self.scene.selected.contains(&(k as u32)) {
+                            crate::render::SELECTED.map(|v| v as f64)
+                        } else {
+                            o.color.map(|v| v as f64 / 255.0)
+                        };
+                        marks.points.push((s, c));
+                    }
                 }
             }
         }
+        for (slot, k) in marks.views.iter_mut().zip(self.scene.visible_views()) {
+            slot.1 = self.scene.views[k].name.clone();
+        }
+        marks.active_view = self
+            .scene
+            .visible_views()
+            .iter()
+            .position(|&k| k == self.scene.active);
         let snapped = self.cursor.and_then(|(x, y)| self.snapped(x, y));
         self.hud.set_coordinates(snapped.map(|s| s.point));
         if active {
             if let Some(s) = snapped {
-                if let Some(k) = s.kind {
+                let cursor_cam = self.cursor.and_then(|(x, y)| self.view_camera(x, y));
+                if let (Some(k), Some(cam)) = (s.kind, cursor_cam) {
                     if let Some(p) = snap::project(cam, s.point) {
                         marks.snap = Some((p, k.label()));
                     }
                 }
+                // The dynamic preview is drawn in every view, clipped to it.
                 let shape = self.preview_shape(s.point);
-                for w in shape.windows(2) {
-                    if let (Some(a), Some(b)) = (snap::project(cam, w[0]), snap::project(cam, w[1]))
-                    {
-                        marks.preview.push([a, b]);
+                for cam in &cams {
+                    for w in shape.windows(2) {
+                        if let (Some(a), Some(b)) =
+                            (snap::project(cam, w[0]), snap::project(cam, w[1]))
+                        {
+                            if let Some(seg) = clip(cam, a, b) {
+                                marks.preview.push(seg);
+                            }
+                        }
                     }
                 }
             }
@@ -359,6 +490,15 @@ impl App {
             redraw: true,
             ..Default::default()
         };
+        if let Some(result) = self.view_command(line) {
+            if let Err(msg) = result {
+                self.hud.cmd.message(msg);
+            }
+            self.hud.cmd.set_last(line.trim());
+            self.sync();
+            changed.upload = true;
+            return changed;
+        }
         if let Some(result) = host_command(line) {
             match result {
                 Ok(mode) => {
@@ -423,6 +563,18 @@ impl App {
     }
 
     /// A key press. `mods` are ui_core routing modifier bits.
+    /// MEASURED (MaxViewport help): Ctrl+M toggles maximizing the active viewport. The
+    /// window routes it here (ui_core's key table has no M).
+    pub fn toggle_maximize(&mut self) -> Changed {
+        let _ = self.view_command("MaxViewport");
+        self.sync();
+        Changed {
+            redraw: true,
+            upload: true,
+            ..Default::default()
+        }
+    }
+
     pub fn key(&mut self, key: Key, mods: u32, text: &str) -> Changed {
         let action = self.hud.key(key, mods, text);
         let mut changed = match action {
@@ -559,7 +711,7 @@ impl App {
     /// The object under viewport pixel (x, y): a visible point object within the
     /// curve pick radius first (OURS: points as curves), then wires and faces.
     pub fn pick_object(&self, x: f64, y: f64) -> Option<u32> {
-        let cam = &self.scene.camera;
+        let cam = self.view_camera(x, y)?;
         let occluder = (self.mode == Mode::Shaded).then_some(&self.scene.shaded);
         let point = self
             .scene
@@ -623,6 +775,7 @@ impl App {
     /// Left click with Shift (add to selection) / Ctrl (remove from selection).
     pub fn click_with(&mut self, x: f64, y: f64, shift: bool, ctrl: bool) -> Changed {
         self.cursor = Some((x, y));
+        self.activate_at(x, y);
         let mut changed = match self.hud.click(x, y, self.height) {
             Click::Band => Changed {
                 redraw: true,
@@ -738,8 +891,10 @@ mod tests {
 
     fn app() -> App {
         let mut scene = Scene::new(Document::default(), W as f64, ui::viewport_height(H) as f64);
+        // The single-view tests run in the maximized Perspective view.
+        scene.maximize(true);
         scene
-            .camera
+            .camera_mut()
             .zoom_extents([-10.0, -10.0, 0.0], [10.0, 10.0, 2.0]);
         let mut a = App::new(scene, Mode::Shaded, H);
         a.hud.encode(W, H, &mut mono).unwrap();
@@ -752,7 +907,7 @@ mod tests {
     }
 
     fn click_at(a: &mut App, p: P3) {
-        let (x, y) = snap::project(&a.scene.camera, p).unwrap();
+        let (x, y) = snap::project(a.scene.camera(), p).unwrap();
         a.click(x, y);
         a.hud.encode(W, H, &mut mono).unwrap();
     }
@@ -779,7 +934,7 @@ mod tests {
         click_at(&mut a, [1.1, 2.2, 0.0]);
         assert!(a.prompt().starts_with("End of line"));
         // The rubber band follows the cursor.
-        let (x, y) = snap::project(&a.scene.camera, [5.0, 2.0, 0.0]).unwrap();
+        let (x, y) = snap::project(a.scene.camera(), [5.0, 2.0, 0.0]).unwrap();
         a.cursor(x, y);
         assert_eq!(a.hud.marks.preview.len(), 1);
         click_at(&mut a, [4.9, -2.1, 0.0]);
@@ -841,13 +996,13 @@ mod tests {
         typed(&mut a, "Line\n1,1,0\n4,1,0\n");
         a.hud.toggle("osnap");
         typed(&mut a, "Line\n");
-        let (x, y) = snap::project(&a.scene.camera, [4.0, 1.0, 0.0]).unwrap();
+        let (x, y) = snap::project(a.scene.camera(), [4.0, 1.0, 0.0]).unwrap();
         a.cursor(x + 5.0, y + 4.0);
         assert_eq!(a.hud.marks.snap.map(|s| s.1), Some("End"));
         a.click(x + 5.0, y + 4.0);
         assert_eq!(a.runner.preview_points(), vec![[4.0, 1.0, 0.0]]);
         // Tab with nothing typed locks the direction toward the cursor.
-        let (x, y) = snap::project(&a.scene.camera, [6.0, 3.0, 0.0]).unwrap();
+        let (x, y) = snap::project(a.scene.camera(), [6.0, 3.0, 0.0]).unwrap();
         a.cursor(x, y);
         a.key(Key::Tab, 0, "");
         assert_eq!(last(&a), "Direction locked");
@@ -943,7 +1098,7 @@ mod tests {
         // Clicks: the preview chains every placed point to the cursor, and clicking the
         // start again after three points autocloses.
         typed(&mut a, "Polyline\n");
-        let at = |a: &App, p: P3| snap::project(&a.scene.camera, p).unwrap();
+        let at = |a: &App, p: P3| snap::project(a.scene.camera(), p).unwrap();
         for p in [[10.0, 0.0, 0.0], [14.0, 0.0, 0.0], [14.0, 3.0, 0.0]] {
             let (x, y) = at(&a, p);
             a.click(x, y);
@@ -1031,11 +1186,175 @@ mod tests {
         assert!(hits_down(&a, 5.1, 5.2));
     }
 
+    fn four_views() -> App {
+        let mut a = app();
+        typed(&mut a, "MaxViewport\n");
+        assert!(!a.scene.maximized);
+        for v in &mut a.scene.views {
+            v.camera
+                .zoom_extents([-10.0, -10.0, -10.0], [10.0, 10.0, 10.0]);
+        }
+        a.sync();
+        a
+    }
+
+    #[test]
+    fn four_views_are_top_perspective_front_right_with_parallel_projections() {
+        let a = four_views();
+        let s = &a.scene;
+        let names: Vec<&str> = s.views.iter().map(|v| v.name.as_str()).collect();
+        assert_eq!(names, ["Top", "Perspective", "Front", "Right"]);
+        let parallel: Vec<bool> = s.views.iter().map(|v| v.camera.parallel).collect();
+        assert_eq!(parallel, [true, false, true, true]);
+        // A 2x2 grid of the viewport area: Top top-left, Right bottom-right.
+        let (w, h) = (W as f64, ui::viewport_height(H) as f64);
+        let top = &s.views[0].camera;
+        let right = &s.views[3].camera;
+        assert_eq!((top.x0, top.y0), (0.0, 0.0));
+        assert!((right.x0 + right.width - w).abs() < 1e-9);
+        assert!((right.y0 + right.height - h).abs() < 1e-9);
+        assert!(top.width < w / 2.0 && top.height < h / 2.0);
+        assert_eq!(s.view_at(right.x0 + 5.0, right.y0 + 5.0), Some(3));
+        // Perspective is top-right, Front bottom-left.
+        let (persp, front) = (&s.views[1].camera, &s.views[2].camera);
+        assert!(persp.x0 > top.x0 && persp.y0 == top.y0);
+        assert!(front.x0 == top.x0 && front.y0 > top.y0);
+        // Parallel: points along the view direction land on the same pixel.
+        let p0 = snap::project(top, [3.0, 2.0, -5.0]).unwrap();
+        let p1 = snap::project(top, [3.0, 2.0, 7.0]).unwrap();
+        assert!((p0.0 - p1.0).abs() < 1e-9 && (p0.1 - p1.1).abs() < 1e-9);
+        let persp = &s.views[1].camera;
+        let q0 = snap::project(persp, [3.0, 2.0, -5.0]).unwrap();
+        let q1 = snap::project(persp, [3.0, 2.0, 7.0]).unwrap();
+        assert!(
+            (q0.0 - q1.0).hypot(q0.1 - q1.1) > 1.0,
+            "perspective is not parallel"
+        );
+        // Titles are drawn per view, the active one (Perspective) highlighted.
+        assert_eq!(a.hud.marks.views.len(), 4);
+        assert_eq!(a.hud.marks.active_view, Some(1));
+    }
+
+    #[test]
+    fn the_rubber_band_is_drawn_in_every_view_clipped_to_it() {
+        let mut a = four_views();
+        // Zoom the Front view far in so the band runs past its edges.
+        a.scene.views[2].camera.distance /= 20.0;
+        typed(&mut a, "Line\n-8,0,-8\n");
+        let top = a.scene.views[0].camera;
+        a.cursor(top.x0 + top.width * 0.9, top.y0 + top.height * 0.9);
+        let segs = &a.hud.marks.preview;
+        assert!(segs.len() >= 2, "drawn in several views: {}", segs.len());
+        for [p, q] in segs {
+            let inside = a.scene.views.iter().any(|v| {
+                let c = &v.camera;
+                let ok = |(x, y): (f64, f64)| {
+                    x >= c.x0 - 1e-9
+                        && x <= c.x0 + c.width + 1e-9
+                        && y >= c.y0 - 1e-9
+                        && y <= c.y0 + c.height + 1e-9
+                };
+                ok(*p) && ok(*q)
+            });
+            assert!(inside, "segment {p:?}-{q:?} leaves its view");
+        }
+    }
+
+    #[test]
+    fn clicks_activate_views_and_pick_on_each_views_construction_plane() {
+        let mut a = four_views();
+        // A click in the Front view activates it and picks on world XZ.
+        let front = a.scene.views[2].camera;
+        let (x, y) = snap::project(&front, [2.0, 0.0, 3.0]).unwrap();
+        typed(&mut a, "Point\n");
+        a.click(x, y);
+        assert_eq!(a.scene.active, 2);
+        let Geometry::Point(p) = a.scene.doc.objects[0].geometry else {
+            panic!()
+        };
+        assert!(
+            (p[0] - 2.0).abs() < 1e-6 && p[1].abs() < 1e-9 && (p[2] - 3.0).abs() < 1e-6,
+            "{p:?}"
+        );
+        // Typed coordinates are CPlane coordinates of the active (Front) view.
+        typed(&mut a, "Point\n1,2,0\n");
+        let Geometry::Point(q) = a.scene.doc.objects[1].geometry else {
+            panic!()
+        };
+        assert_eq!(q, [1.0, 0.0, 2.0]);
+        // A click in the Right view activates it and selects the point there.
+        let right = a.scene.views[3].camera;
+        let (x, y) = snap::project(&right, p).unwrap();
+        a.click(x, y);
+        assert_eq!(a.scene.active, 3);
+        assert_eq!(
+            a.scene.selected,
+            vec![0],
+            "the Front-made point picked in Right"
+        );
+        // ...and picks new points on world YZ.
+        typed(&mut a, "Point\n");
+        a.click(right.x0 + right.width * 0.3, right.y0 + right.height * 0.4);
+        let Geometry::Point(r) = a.scene.doc.objects[2].geometry else {
+            panic!()
+        };
+        assert_eq!(r[0], 0.0, "{r:?}");
+        assert!(r[1] != 0.0 && r[2] != 0.0, "{r:?}");
+    }
+
+    #[test]
+    fn max_viewport_four_view_and_set_view_commands() {
+        let mut a = four_views();
+        let top = a.scene.views[0].camera;
+        a.click(top.x0 + 10.0, top.y0 + 10.0);
+        assert_eq!(a.scene.active, 0);
+        typed(&mut a, "MaxViewport\n");
+        assert!(a.scene.maximized);
+        assert_eq!(a.scene.visible_views(), vec![0]);
+        assert_eq!(a.scene.camera().width, W as f64);
+        assert_eq!(a.hud.marks.views.len(), 1);
+        a.toggle_maximize();
+        assert!(!a.scene.maximized);
+        // SetView changes direction and projection, keeps the CPlane, renames the view.
+        let front = a.scene.views[2].camera;
+        a.click(front.x0 + 10.0, front.y0 + 10.0);
+        typed(&mut a, "SetView World Perspective\n");
+        let v = &a.scene.views[2];
+        assert_eq!(v.name, "Perspective");
+        assert!(!v.camera.parallel);
+        assert_eq!(
+            v.camera.cplane,
+            crate::camera::CPLANE_FRONT,
+            "the CPlane stays"
+        );
+        typed(&mut a, "SetView Bottom\n");
+        assert!(
+            last(&a).contains("Bottom is not implemented"),
+            "{}",
+            last(&a)
+        );
+        // 4View (not maximized) restores the default angles, projections and CPlanes.
+        a.scene.views[2].camera.orbit(30.0, 10.0);
+        typed(&mut a, "4View\n");
+        let names: Vec<&str> = a.scene.views.iter().map(|v| v.name.as_str()).collect();
+        assert_eq!(names, ["Top", "Perspective", "Front", "Right"]);
+        assert_eq!(a.scene.views[0].camera.rotation, crate::camera::VIEW_TOP);
+        assert!(a.scene.views[0].camera.parallel);
+        assert_eq!(a.scene.views[2].camera.cplane, crate::camera::CPLANE_FRONT);
+        let n = |q: [f64; 4]| q.iter().map(|c| c * c).sum::<f64>().sqrt();
+        let f = crate::camera::VIEW_FRONT;
+        let r = a.scene.views[2].camera.rotation;
+        assert!((0..4).all(|i| (r[i] - f[i] / n(f)).abs() < 1e-12));
+        // 4View while maximized first shows the four views again.
+        typed(&mut a, "MaxViewport\n4View\n");
+        assert!(!a.scene.maximized);
+    }
+
     #[test]
     fn point_picking_and_selection_modifiers() {
         let mut a = app();
         typed(&mut a, "Point\n1,1,0\nPoint\n-4,3,0\n");
-        let at = |a: &App, p: P3| snap::project(&a.scene.camera, p).unwrap();
+        let at = |a: &App, p: P3| snap::project(a.scene.camera(), p).unwrap();
         let (x, y) = at(&a, [1.0, 1.0, 0.0]);
         a.click(x + 3.0, y - 2.0);
         assert_eq!(a.scene.selected, vec![0]);
@@ -1057,7 +1376,7 @@ mod tests {
     fn delete_move_and_copy_with_exact_transforms_and_one_undo_each() {
         let mut a = app();
         typed(&mut a, "Line\n0,0,0\n2,0,0\n");
-        let (x, y) = snap::project(&a.scene.camera, [1.0, 0.0, 0.0]).unwrap();
+        let (x, y) = snap::project(a.scene.camera(), [1.0, 0.0, 0.0]).unwrap();
         a.click(x, y);
         assert_eq!(a.scene.selected, vec![0]);
         // Move: Enter at FROM uses the bounding-box centre (1,0,0).
@@ -1099,7 +1418,7 @@ mod tests {
         typed(&mut a, "Point\n0,0,5\nBox\n-6,-6,0\n6,6,0\n10\n");
         a.hud.toggle("osnap");
         typed(&mut a, "Line\n");
-        let (x, y) = snap::project(&a.scene.camera, [0.0, 0.0, 5.0]).unwrap();
+        let (x, y) = snap::project(a.scene.camera(), [0.0, 0.0, 5.0]).unwrap();
         a.cursor(x, y);
         assert_eq!(a.hud.marks.snap, None, "the point inside the box is hidden");
         assert!(a.hud.marks.points.is_empty());

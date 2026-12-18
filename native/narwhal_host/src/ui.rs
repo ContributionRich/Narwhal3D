@@ -96,7 +96,14 @@ pub struct Marks {
     pub preview: Vec<[(f64, f64); 2]>,
     /// The active object snap: position and its name.
     pub snap: Option<((f64, f64), &'static str)>,
+    /// Visible viewports: window rect `[x0, y0, width, height]` and title.
+    pub views: Vec<([f64; 4], String)>,
+    /// Index into `views` of the active viewport.
+    pub active_view: Option<usize>,
 }
+
+/// OURS: viewport title inset from the view's top-left corner.
+pub const VIEW_TITLE_INSET: f64 = 6.0;
 
 /// One prompt piece: its text and, for an option field, the token a click feeds.
 pub fn prompt_segments(prompt: &str) -> Vec<(String, Option<String>)> {
@@ -311,6 +318,37 @@ impl HostUi {
         let (w, h) = (width as f64, height as f64);
         // Frame rect (y down) -> list rect (y up).
         let flip = |r: [f64; 4]| [r[0], h - r[3], r[2], h - r[1]];
+
+        // Viewport titles (Rhino labels each viewport at its top-left) and the active
+        // viewport's outline when several are shown.
+        for (i, (r, name)) in self.marks.views.iter().enumerate() {
+            let active = self.marks.active_view == Some(i);
+            let c = token(if active {
+                "ACCENT_TITLE"
+            } else {
+                "VIEWPORT_TEXT"
+            });
+            let base = h - (r[1] + VIEW_TITLE_INSET + FONT_PX);
+            l.text(
+                r[0] + VIEW_TITLE_INSET,
+                base,
+                FONT_PX,
+                0,
+                c,
+                name.as_bytes(),
+            )?;
+            if active && self.marks.views.len() > 1 {
+                let q = flip([r[0], r[1], r[0] + r[2], r[1] + r[3]]);
+                let (x0, y0, x1, y1) = (q[0] + 0.5, q[1] + 0.5, q[2] - 0.5, q[3] - 0.5);
+                l.lines(
+                    &[
+                        x0, y0, x1, y0, x1, y0, x1, y1, x1, y1, x0, y1, x0, y1, x0, y0,
+                    ]
+                    .map(|v| v as f32),
+                    token("ACCENT"),
+                )?;
+            }
+        }
 
         // Viewport marks.
         for &((x, y), c) in &self.marks.points {

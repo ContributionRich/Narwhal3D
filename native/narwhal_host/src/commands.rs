@@ -92,6 +92,8 @@ pub struct Runner {
     pub revision: u64,
     /// The document selection (object names), offered to commands that preselect.
     pub selection: Vec<String>,
+    /// The active view's construction plane (typed coordinates are CPlane coordinates).
+    pub cplane: CPlane,
 }
 
 impl Default for Runner {
@@ -120,6 +122,7 @@ impl Runner {
             request: 0,
             revision: 1,
             selection: Vec::new(),
+            cplane: CPlane::WORLD_TOP,
         }
     }
 
@@ -198,6 +201,7 @@ impl Runner {
         let selection = self.selection.clone();
         let ctx = Context {
             selection: &selection,
+            cplane: self.cplane,
             ..Default::default()
         };
         let (session, reply) = Session::new(id, self.revision, &ctx);
@@ -344,6 +348,7 @@ impl Runner {
             input,
             &Context {
                 selection: &self.selection,
+                cplane: self.cplane,
                 ..Default::default()
             },
         ) {

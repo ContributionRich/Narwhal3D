@@ -52,7 +52,7 @@ fn reads_exact_geometry() {
 
 #[test]
 fn display_samples_lie_on_the_exact_surfaces() {
-    let scene = Scene::new(fixture(), W as f64, H as f64);
+    let scene = classic(Scene::new(fixture(), W as f64, H as f64));
     let s = &scene.shaded;
     let mut seen = [0usize; 3];
     for (k, t) in s.triangles.iter().enumerate() {
@@ -82,7 +82,7 @@ fn display_samples_lie_on_the_exact_surfaces() {
 
 #[test]
 fn curve_wire_samples_are_finite_and_continuous() {
-    let scene = Scene::new(fixture(), W as f64, H as f64);
+    let scene = classic(Scene::new(fixture(), W as f64, H as f64));
     let w = &scene.wires;
     let k = w.owner.iter().position(|&o| o == 3).expect("curve wire");
     let pts = &w.points[w.offsets[k] as usize..w.offsets[k + 1] as usize];
@@ -97,8 +97,19 @@ fn curve_wire_samples_are_finite_and_continuous() {
     }
 }
 
+/// The maximized Perspective view looking from the prototype's original direction
+/// (these pixel and pick expectations were measured from it).
+fn classic(mut scene: Scene) -> Scene {
+    scene.maximize(true);
+    let (lo, hi) = narwhal_host::tess::bounds(&scene.shaded, &scene.wires).unwrap();
+    let cam = scene.camera_mut();
+    cam.rotation = narwhal_host::camera::Camera::new(1.0, 1.0).rotation;
+    cam.zoom_extents(lo, hi);
+    scene
+}
+
 fn project(scene: &Scene, p: [f64; 3]) -> (f64, f64) {
-    let m = scene.camera.view_projection();
+    let m = scene.camera().view_projection();
     let v = [p[0], p[1], p[2], 1.0];
     let row = |r: usize| (0..4).map(|k| m[r * 4 + k] * v[k]).sum::<f64>();
     let w = row(3);
@@ -109,13 +120,13 @@ fn project(scene: &Scene, p: [f64; 3]) -> (f64, f64) {
 }
 
 fn render(mode: Mode) -> (Scene, Vec<u8>) {
-    let scene = Scene::new(fixture(), W as f64, H as f64);
+    let scene = classic(Scene::new(fixture(), W as f64, H as f64));
     let gpu = Gpu::new(None, Gpu::instance()).expect("a GPU adapter (hardware or software)");
     let mut renderer = Renderer::new(&gpu, narwhal_host::render::FORMAT);
     renderer.mode = mode;
     scene.upload(&gpu, &mut renderer);
     let target = Offscreen::new(&gpu, W, H);
-    renderer.draw(&gpu, &scene.camera, &target.color_view, &target.depth_view);
+    renderer.draw(&gpu, scene.camera(), &target.color_view, &target.depth_view);
     let pixels = target.read(&gpu);
     (scene, pixels)
 }
@@ -200,7 +211,7 @@ fn wireframe_frame_is_hollow_with_edges_drawn() {
 
 #[test]
 fn picking_returns_the_object_under_the_cursor() {
-    let scene = Scene::new(fixture(), W as f64, H as f64);
+    let scene = classic(Scene::new(fixture(), W as f64, H as f64));
     let pick = |p: [f64; 3]| {
         let (x, y) = project(&scene, p);
         scene
@@ -220,13 +231,13 @@ fn picking_returns_the_object_under_the_cursor() {
     let (x, y) = project(&scene, SPHERE);
     let empty = Default::default();
     assert_eq!(
-        narwhal_host::pick::pick(&scene.camera, &empty, &scene.wires, x, y),
+        narwhal_host::pick::pick(scene.camera(), &empty, &scene.wires, x, y),
         None
     );
     // Occlusion: in wireframe the box top centre hits a (back) edge; shaded, that edge is
     // hidden by the top face, so the face is picked.
     let (x, y) = project(&scene, [5.0, 5.0, 10.0]);
-    let wire = narwhal_host::pick::pick(&scene.camera, &empty, &scene.wires, x, y);
+    let wire = narwhal_host::pick::pick(scene.camera(), &empty, &scene.wires, x, y);
     assert_eq!(wire.map(|h| (h.object, h.by_wire)), Some((0, true)));
     assert_eq!(
         scene.pick(x, y).map(|h| (h.object, h.by_wire)),
