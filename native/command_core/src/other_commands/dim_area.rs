@@ -1140,7 +1140,12 @@ pub mod v1 {
                         actions: Vec::new(),
                     })
                 }
-                StageV1::Service | StageV1::Closed => unreachable!("handled before point"),
+                StageV1::Service | StageV1::Closed => Err(self.error(
+                    ErrorCodeV1::OutOfOrderRequest,
+                    Some(self.correlation),
+                    FamilyFieldV1::Family,
+                    "DimArea: point input is not valid in this stage",
+                )),
             }
         }
 

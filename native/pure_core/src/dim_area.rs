@@ -1433,4 +1433,56 @@ mod tests {
         assert_eq!(status, FieldStatus::Valid);
         assert!((field.exact_area.unwrap() - 4.0 * PI).abs() <= 1e-9);
     }
+
+    #[test]
+    fn encoded_analytic_plane_surface_and_encoded_nurbs_curve_record_compute_exact_area() {
+        // 1. Encoded ON_PlaneSurface (7.0 x 5.0 rectangle -> exact area 35.0)
+        let mut plane_body = vec![0x11u8];
+        let vals: [f64; 24] = [
+            0.0, 0.0, 0.0, // origin
+            1.0, 0.0, 0.0, // xaxis
+            0.0, 1.0, 0.0, // yaxis
+            0.0, 0.0, 1.0, // zaxis
+            0.0, 0.0, 1.0, 0.0, // plane equation
+            0.0, 2.0, // u domain
+            0.0, 3.0, // v domain
+            -1.0, 6.0, // u extents (width = 7.0)
+            1.0, 6.0, // v extents (height = 5.0)
+        ];
+        for v in vals {
+            plane_body.extend_from_slice(&v.to_le_bytes());
+        }
+        let crc = crate::nurbs_record::crc32(&plane_body);
+        plane_body.extend_from_slice(&crc.to_le_bytes());
+        let encoded_plane =
+            crate::nurbs_record::framed(&crate::surface_record::PLANE_SURFACE_UUID, &plane_body);
+        let plane_res = compute_area(&AreaGeometry::Surface {
+            face: ExactFace::EncodedAnalyticSurface {
+                record: encoded_plane,
+            },
+            display_mesh: None,
+        })
+        .unwrap();
+        assert_eq!(plane_res.source_kind, AreaSourceKind::Surface);
+        assert!((plane_res.area - 35.0).abs() <= 1e-12);
+
+        // 2. Encoded ON_NurbsCurve record (4.0 x 3.0 rectangle -> exact area 12.0)
+        let pts = [
+            [0.0, 0.0, 1.0],
+            [4.0, 0.0, 1.0],
+            [4.0, 3.0, 1.0],
+            [0.0, 3.0, 1.0],
+            [0.0, 0.0, 1.0],
+        ];
+        let nurbs_rec = crate::nurbs_record::nurbs_record(2, &[0.0, 1.0, 2.0, 3.0, 4.0], &pts);
+        let crv_res = compute_area(&AreaGeometry::ClosedPlanarCurve(
+            ClosedPlanarCurveSpec::EncodedRecord {
+                shape: Vec::new(),
+                nurbs_record: nurbs_rec,
+            },
+        ))
+        .unwrap();
+        assert_eq!(crv_res.source_kind, AreaSourceKind::ClosedPlanarCurve);
+        assert!((crv_res.area - 12.0).abs() <= 1e-12);
+    }
 }

@@ -1915,7 +1915,10 @@ impl Analytic {
     /// Sorted unique integration breakpoints along parameter direction `dir` (`0` or `1`).
     pub(crate) fn span_breaks(&self, dir: usize) -> Result<Vec<f64>, Declined> {
         match self {
-            Analytic::Plane(p) => Ok(vec![p.domain[dir].0, p.domain[dir].1]),
+            Analytic::Plane(p) => {
+                let domain = p.domain.get(dir).copied().ok_or(Declined)?;
+                Ok(vec![domain.0, domain.1])
+            }
             Analytic::Rev(r) => {
                 if (dir == 0) != r.transposed {
                     Ok(vec![r.t.0, r.t.1])
