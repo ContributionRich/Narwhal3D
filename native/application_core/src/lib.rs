@@ -6,6 +6,11 @@ pub use admission::{narwhal_admission_abi, narwhal_admission_json};
 pub mod clipboard_envelope;
 pub use clipboard_envelope::{narwhal_clipboard_envelope_abi, narwhal_clipboard_envelope_json};
 pub mod binding_restore_delta;
+pub mod fragment_import_preflight;
+pub use fragment_import_preflight::{
+    narwhal_fragment_import_preflight_abi, narwhal_fragment_import_preflight_prepare_v1,
+    narwhal_fragment_import_preflight_read_v1, narwhal_fragment_import_preflight_release_v1,
+};
 mod bounds_facts;
 mod group_restore;
 mod history;
