@@ -1672,8 +1672,9 @@ impl App {
             Effect::Rectangle(c, None) => {
                 label(Geometry::Curve(geom::rectangle(c)), h, doc, "rectangle")
             }
-            Effect::Rectangle(_, Some(_)) => {
-                Err("Rounded rectangles are not implemented in the native host yet".into())
+            Effect::Rectangle(c, Some(r)) => {
+                let g = Geometry::Curve(effects_curves::rounded_rectangle(c, r)?);
+                label(g, h, doc, "rounded rectangle")
             }
             Effect::Box(a, b, height, p) => match geom::boxed(a, b, height, p.x, p.y, p.z) {
                 Some(g) => {

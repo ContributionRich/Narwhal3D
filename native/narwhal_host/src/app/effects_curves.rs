@@ -870,6 +870,61 @@ impl App {
     }
 }
 
+/// A rounded rectangle as ONE exact closed degree-2 NURBS curve (OURS): each side a
+/// degree-2 line, each corner a rational quarter circle of radius `r` (weight 1/sqrt 2 on
+/// the corner), tangent where they meet. Corners `c` in loop order; parameter = arc length.
+pub(crate) fn rounded_rectangle(
+    c: [[f64; 3]; 4],
+    r: f64,
+) -> Result<crate::document::NurbsCurve, String> {
+    let sub = |a: [f64; 3], b: [f64; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    let len = |a: [f64; 3]| (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt();
+    let at = |p: [f64; 3], d: [f64; 3], t: f64| [p[0] + d[0] * t, p[1] + d[1] * t, p[2] + d[2] * t];
+    let side = |i: usize| sub(c[(i + 1) % 4], c[i]);
+    let short = (0..4).map(|i| len(side(i))).fold(f64::MAX, f64::min);
+    if !(r > 0.0) || !r.is_finite() || r > 0.5 * short + 1e-12 {
+        return Err(format!(
+            "Rounded rectangle: the corner radius {r} does not fit (at most half the shorter side)"
+        ));
+    }
+    let unit = |i: usize| {
+        let d = side(i);
+        let l = len(d);
+        [d[0] / l, d[1] / l, d[2] / l]
+    };
+    let w = std::f64::consts::FRAC_1_SQRT_2;
+    let mut cvs: Vec<f64> = Vec::new();
+    let mut knots = vec![0.0, 0.0];
+    let mut t = 0.0;
+    let mut push = |p: [f64; 3], wt: f64| cvs.extend([p[0] * wt, p[1] * wt, p[2] * wt, wt]);
+    let start = at(c[0], unit(0), r);
+    push(start, 1.0);
+    for i in 0..4 {
+        let d = unit(i);
+        let a = at(c[i], d, r);
+        let b = at(c[(i + 1) % 4], d, -r);
+        let l = len(sub(b, a));
+        if l > 1e-12 {
+            push(at(a, d, 0.5 * l), 1.0);
+            push(b, 1.0);
+            t += l;
+            knots.extend([t, t]);
+        }
+        // the corner arc at c[i + 1]: from b, through the corner (weighted), to the next side
+        let e = at(c[(i + 1) % 4], unit((i + 1) % 4), r);
+        push(c[(i + 1) % 4], w);
+        push(e, 1.0);
+        t += r * std::f64::consts::FRAC_PI_2;
+        knots.extend([t, t]);
+    }
+    Ok(crate::document::NurbsCurve {
+        order: 3,
+        knots,
+        cvs,
+        rational: true,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::tests::{app, last, typed};
@@ -1432,5 +1487,45 @@ mod tests {
             })),
             "{t}"
         );
+    }
+
+    #[test]
+    fn rounded_rectangle_is_one_exact_curve_of_lines_and_quarter_circles() {
+        let mut a = app();
+        typed(&mut a, "Rectangle\nRounded\n0,0,0\n10,6,0\n2\n");
+        assert_eq!(a.scene.doc.objects.len(), 1, "{:?}", a.hud.cmd.transcript());
+        let Geometry::Curve(c) = &a.scene.doc.objects[0].geometry else {
+            panic!("{:?}", a.scene.doc.objects[0].geometry)
+        };
+        assert!(c.rational && c.order == 3);
+        assert_eq!(c.cvs.len() / 4, 17);
+        // Every point of the curve lies on the rounded outline: on a side, or exactly r from
+        // its corner arc's centre.
+        let centres = [[2.0, 2.0], [8.0, 2.0], [8.0, 4.0], [2.0, 4.0]];
+        let pts = crate::tess::sample_curve(c, 1000.0);
+        assert!(pts.len() > 40);
+        for p in pts {
+            let on_side = (p[1].abs() < 1e-9 || (p[1] - 6.0).abs() < 1e-9)
+                && (2.0..=8.0).contains(&p[0])
+                || (p[0].abs() < 1e-9 || (p[0] - 10.0).abs() < 1e-9) && (2.0..=4.0).contains(&p[1]);
+            let on_arc = centres.iter().any(|q| {
+                (((p[0] - q[0]).powi(2) + (p[1] - q[1]).powi(2)).sqrt() - 2.0).abs() < 1e-9
+            });
+            assert!(on_side || on_arc, "{p:?}");
+        }
+        typed(&mut a, "Rectangle\nRounded\n0,0,0\n10,6,0\n4\n");
+        assert_eq!(
+            a.scene.doc.objects.len(),
+            1,
+            "a radius past half the short side is refused"
+        );
+        let quad = [
+            [0.0, 0.0, 0.0],
+            [10.0, 0.0, 0.0],
+            [10.0, 6.0, 0.0],
+            [0.0, 6.0, 0.0],
+        ];
+        assert!(super::rounded_rectangle(quad, 3.0).is_ok());
+        assert!(super::rounded_rectangle(quad, 3.5).is_err());
     }
 }
