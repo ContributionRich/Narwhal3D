@@ -2203,6 +2203,9 @@ fn writer_units(name: &[u8], mode: u8) -> Result<(i64, Option<i64>), WriterError
     };
     Ok((code, Some(if english { 0 } else { 1 })))
 }
+pub(crate) fn writer_units_metadata(name: &[u8], mode: u8) -> Option<(i64, Option<i64>)> {
+    writer_units(name, mode).ok()
+}
 struct WriterPlan {
     names: Vec<u8>,
     lengths: Vec<i64>,

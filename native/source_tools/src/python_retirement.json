@@ -7161,6 +7161,30 @@
       },
       "issue": 496,
       "note": "Only a redundant 25-line transport wrapper retired; no new geometry algorithm, speedup, C++ change or completion of all issue acceptance criteria claimed. Existing Rust prism tests cover planar fast-path/full-check selection, self-intersection and invalid hole loops. Existing host/SDK coverage retained; only tests calling the deleted wrapper or wrapping that symbol were rewired. Cache suite unchanged because it already counts from_recipe."
+    },
+    {
+      "id": "dxf-export-plan-inline",
+      "python_file": "narwhal3d/export_commands.py",
+      "symbols": [
+        "_export_dxf"
+      ],
+      "bytes": 1914,
+      "native_adapter": "narwhal3d/native_dxf_export_plan.py",
+      "native_replacement": "native/pure_core/src/dxf_export_plan.rs narwhal_dxf_export_plan_prepare_v1 narwhal_dxf_export_plan_read_v1 narwhal_dxf_export_plan_release_v1",
+      "status": "retired",
+      "inline": true,
+      "reachable": "none: _export_dxf delegates layer deduplication, color packing, unit metadata, diagnostic classification and summary/error formatting fail-closed to narwhal3d/native_dxf_export_plan.py (narwhal_dxf_export_plan_prepare_v1 / read_v1 / release_v1); missing or stale pure_core raises NativeDxfExportPlanError with no Python fallback",
+      "evidence": {
+        "tests": [
+          "native/pure_core/tests/dxf_export_plan.rs",
+          "spike/test_export_cmd.py"
+        ],
+        "mutants": [
+          "native/pure_core/src/dxf_export_plan.rs dxf_coord_scale returns 25.4 for inches: millimeters_and_inches_keep_model_coordinates_and_exact_vs_approx_diagnostics RED (point(1,2,3) [25.4, 50.8, 76.2] != [1.0, 2.0, 3.0]), restored GREEN"
+        ]
+      },
+      "issue": 679,
+      "note": "Inline retirement (#679): deleted _export_dxf's Python layer/color/unit/diagnostic/message loops (1914 deleted bytes in diff) while retaining _dxf_entities and host rhino3dm/print2d/dxf_writer orchestration. Windows host disclosure: Linux/Blender/rhino3dm runtime suites (spike/test_export_cmd.py, spike/test_dxf_approx.py, spike/test_print_export_units.py) could not run locally."
     }
   ],
   "tooling_entries": [
