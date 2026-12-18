@@ -92,104 +92,8 @@ def _need():
 # A solid whose recipe is unavailable is refused by name rather than approximated.
 # --------------------------------------------------------------------------
 
-#: Primitive kinds that can be rebuilt here, and the parameters each needs.
-RECIPE_KINDS = {
-    "box": ("dx", "dy", "dz"),
-    "cylinder": ("radius", "height"),
-    "sphere": ("radius",),
-    "cone": ("radius", "height"),
-    # Exact curve degree elevation (`Geom_BSplineCurve::IncreaseDegree` in native
-    # `geometry_core`): `a` is the operand's recipe, `degree` is the target integer degree.
-    "degree": ("a", "degree"),
-    # An extrusion is driven by a serialized planar profile. Without this recipe,
-    # unioning two extruded circles falls back to the mesh route and yields 3260 facets.
-    "extrusion": ("profile", "dir"),
-    # A round tube along a rail, and closing a shape's planar ends. `pipe` carries the
-    # rail as a serialized curve; `cap` nests its operand like the booleans do. An optional
-    # `end_radius` makes it a linear taper (`make_pipe_tapered`).
-    "pipe": ("rail", "radius"),
-    "cap": ("a",),
-    # One face of another solid -- what Explode makes of a master-backed polysurface.
-    # `index` is the face's position in `unique_faces(a)`, so the piece rebuilds from its
-    # parent's recipe after a reload exactly as a beveled edge does.
-    "face": ("index", "a"),
-    # A planar face given by its boundary loops (outer first, then holes), each a list
-    # of serialized curves in traversal order. What an exact planar Trim/Split produces, and
-    # what a Picture is -- recorded as the RESULT's boundary, so it rebuilds exactly.
-    "planar_face": ("loops",),
-    # A sweep along one rail (`BRepOffsetAPI_MakePipeShell`) -- `binormal` None is
-    # the reference CAD application's Freeform (corrected Frenet), a direction is Roadlike (constant binormal).
-    "sweep1": ("rail", "section"),
-    "sweep1_freeform_approx": ("version", "rail", "sections", "parameters", "reverse", "tolerance"),
-    # OURS: explicit bounded parallel-section interpolation; never replaces Freeform.
-    "sweep1_parallel": ("version", "rail", "sections", "parameters", "axis", "across",
-                        "reverse", "tolerance"),
-    # A surface/polysurface given by its own exact faces (`brep_data`) -- what a Loft or
-    # Sweep2 produces, recorded as the result so it rebuilds bit-for-bit.
-    "brep_data": ("data",),
-    # OURS: the exact master itself (base64 OCCT BinTools, triangles omitted). Save uses it
-    # when an older construction recipe can no longer be PROVEN identical to the master the
-    # user is looking at; the master is the geometry, so it becomes the recipe. Exact.
-    "native_master": ("data",),
-    "join_exact": ("version", "operands", "tolerance", "result"),
-    # A shape extruded straight (ExtrudeSrf): `a` is the operand's recipe, `dir` the
-    # full extrusion vector; `both` = BothSides, `solid` = Solid (a face -> a closed solid).
-    "prism": ("a", "dir"),
-    # Flip / Dir: reverse an open surface/polysurface or curve natively, refusing closed solids.
-    "reverse": ("a",),
-    # Intersect InfinitePlane: the unbounded face on the plane of `a`'s ONE planar face.
-    "infinite_plane": ("a",),
-    # ExtrudeCrv / ExtrudeSrf ToBoundary: exact OCCT boolean split against `boundary`.
-    "extrude_to_boundary": ("source", "boundary", "dir"),
-    # ExtrudeCrvToPoint: exact OCCT ruled extrusion of a curve to an apex point.
-    "extrude_to_point": ("profile", "apex"),
-    # EdgeSrf -- the Coons surface of 2, 3 or 4 boundary curves (in loop order).
-    "edge_surface": ("curves",),
-    # Revolve: `profile` (a serialized curve) about the axis through `origin` along
-    # `axis`, by `angle` degrees. A closed profile revolved a full turn is a solid.
-    "revolve": ("profile", "origin", "axis", "angle"),
-    # One piece of a curved single-face surface split by curves: `a` is the surface's
-    # recipe, `curves` [[curve, normal|None], ...], `signature` {area, centroid} of the piece.
-    "split_piece": ("a", "curves", "signature"),
-    # One piece of a single-face surface split by exact UV isocurves (`u_params`, `v_params`).
-    "split_isocurve_piece": ("a", "u_params", "v_params", "signature"),
-    # Shell (`remove` = 1-based face indices of `a`), OffsetSrf Solid=Yes (single surface),
-    # and OffsetSrf on joined polysurfaces/closed solids (`offset`).
-    "shell": ("a", "remove", "thickness"),
-    "thick_surface": ("a", "distance"),
-    "offset": ("a", "distance"),
-    # A closed solid of planar polygon faces -- `vertices` [[x, y, z], ...] and `faces`
-    # [[loop, hole, ...], ...], each loop a list of 1-based vertex indices, the outer one
-    # wound OUTWARD. What moving a face, edge
-    # or vertex of a planar-faced solid produces, recorded as the RESULT so it rebuilds
-    # exactly (every face is a real PLANE through its own corners).
-    "polyhedron": ("vertices", "faces"),
-    # An exact topology-local edit. The parent recipe is rebuilt first, then only the
-    # selected component and its incident topology are reconstructed. Unsupported
-    # N-sided surface deformation is refused rather than approximated.
-    "local_move": ("a", "component", "index", "vector", "target"),
-    # These primitives are built canonically about the origin (axis +Z) and placed by the
-    # recipe's `xform`, as box, cylinder, and cone are. An ellipsoid needs no separate kind:
-    # it is a unit `sphere` whose transform carries non-uniform axis scaling, applied exactly
-    # through `GTransform`.
-    "torus": ("major", "minor"),
-    "truncated_cone": ("radius", "top", "height"),
-    "tube": ("outer", "inner", "height"),
-    # Edge bevels. `a` is the operand's recipe, so a filleted boolean rebuilds its
-    # whole history -- and so a fillet can itself be an operand of another boolean.
-    # `edges` is OPTIONAL: absent means every edge. Recording it is what lets a
-    # selectively-beveled solid rebuild identically after a reload.
-    "fillet": ("size", "a"),
-    "chamfer": ("size", "a"),
-    # A recipe is a tree, not just a primitive. A boolean records its operands'
-    # recipes and its operation, so it can rebuild itself from nothing but the data stored
-    # in the .3dm. That is what lets an analytic solid SURVIVE SAVE AND RELOAD: masters are
-    # process-local by design, so without this a reopened boolean result was a 264-face
-    # proxy with a dangling master id and its real geometry gone.
-    #
-    # It also composes to any depth, because an operand's recipe may itself be a boolean.
-    "boolean": ("op", "a", "b"),
-}
+# Every native recipe kind and the keys it accepts live in one place, the Rust replay:
+# `native/geometry_core/src/recipe.rs` (`NATIVE_KINDS`, `RECIPE_SCHEMAS`).
 
 #: Maximum recipe-tree depth, guarding against cyclic or unreasonable input
 #: turning a document load into a hang; 64 nested booleans is far beyond real modelling.
@@ -1053,7 +957,7 @@ def document_validation_threads():
 
 
 def native_master_recipe(shape):
-    """A `native_master` recipe holding `shape` exactly (see RECIPE_KINDS)."""
+    """A `native_master` recipe holding `shape` exactly (see geometry_core `RECIPE_SCHEMAS`)."""
     import base64
 
     data = bytes(shape_to_bytes(shape, triangles=False,
