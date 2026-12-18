@@ -18,6 +18,7 @@ pub mod curve_input;
 pub mod curve_output;
 pub mod divide;
 pub mod curve_through_points_v1;
+pub mod create_interpolated_curve_v1;
 pub mod ellipse;
 pub mod engine;
 pub mod extend;
