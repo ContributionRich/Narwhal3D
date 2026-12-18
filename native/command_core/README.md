@@ -313,7 +313,8 @@ family adds its variant with exactly this value and removes its rows from
 | ArrayLinear (implemented) | 35 `ARRAY_LINEAR` | 37 `CREATE_ARRAY_LINEAR` |
 | Scale2D, Scale1D, Rotate3D (implemented) | 36, 37, 38 | the transform effects |
 | Polyline (reserved) | 39 | 38 `CREATE_POLYLINE` |
-| Fillet, Chamfer, Join, Trim (reserved) | 40, 41, 42, 43 | 39-42 |
+| Fillet, Chamfer, Trim (reserved) | 40, 41, 43 | 39, 40, 42 |
+| Join (implemented) | 42 `JOIN` | 41 `JOIN_CURVES` |
 | Offset (implemented) | 44 `OFFSET` | 43 `CREATE_OFFSET_CURVE` |
 
 The next free values are command 45 and effect kind 44.

@@ -27,6 +27,7 @@ pub mod extract_control_polygon_v1;
 pub mod extract_curve_controls_v1;
 pub mod extrude;
 pub mod handle_curve_session_v1;
+pub mod join;
 pub mod layer_commands;
 pub mod match_curve_direction_v1;
 pub mod offset;
@@ -1223,6 +1224,7 @@ pub unsafe extern "C" fn nc_session_claim(session: SessionHandle, claim: *mut Cl
                 request.offsets.first().copied().unwrap_or([0.0; 3])
             }
             engine::Payload::DeleteObjects(_)
+            | engine::Payload::JoinCurves(_)
             | engine::Payload::HideObjects(_)
             | engine::Payload::LockObjects(_)
             | engine::Payload::ShowHidden

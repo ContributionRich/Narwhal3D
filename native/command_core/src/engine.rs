@@ -24,6 +24,7 @@ use crate::divide;
 use crate::ellipse;
 use crate::extend;
 use crate::extrude;
+use crate::join;
 use crate::offset;
 use crate::pipe;
 use crate::polygon::{self, PolygonState};
@@ -94,6 +95,7 @@ pub enum CommandId {
     Rotate3D = 38,
     /// `Offset`: one curve offset to a picked side by Distance.
     Offset = 44,
+    Join = 42,
 }
 
 impl CommandId {
@@ -144,6 +146,7 @@ impl CommandId {
             37 => Some(Self::Scale1D),
             38 => Some(Self::Rotate3D),
             44 => Some(Self::Offset),
+            42 => Some(Self::Join),
             _ => None,
         }
     }
@@ -734,6 +737,7 @@ impl CommandId {
             Self::Extend => extend::descriptor(),
             // MEASURED: commands.py OffsetCmd; `offset::OffsetState` owns the hooks.
             Self::Offset => offset::descriptor(),
+            Self::Join => join::descriptor(),
             // MEASURED: commands.py SplitCmd; `split::SplitState` owns the steps.
             Self::Split => split::descriptor(),
             // MEASURED round 08 R29; `array_linear::ArrayLinearState` owns the steps.
@@ -998,7 +1002,6 @@ pub const RESERVED_COMMAND_IDS: &[(u32, &str)] = &[
     (39, "Polyline"),
     (40, "Fillet"),
     (41, "Chamfer"),
-    (42, "Join"),
     (43, "Trim"),
 ];
 
@@ -1007,7 +1010,6 @@ pub const RESERVED_EFFECT_KINDS: &[(u32, &str)] = &[
     (38, "CreatePolyline"),
     (39, "CreateFilletCurves"),
     (40, "CreateChamferCurves"),
-    (41, "JoinCurves"),
     (42, "TrimCurves"),
 ];
 
@@ -1143,6 +1145,7 @@ pub enum EffectKind {
     /// (`offset::OffsetRequest::rows`). APPLIED text = the host's result line; FAILED reason
     /// is reported verbatim.
     CreateOffsetCurve = 43,
+    JoinCurves = 41,
     /// A non-catalog command's `execute`; Rust-level only, never on the C ABI.
     Execute = 1000,
 }
@@ -1326,6 +1329,8 @@ pub enum Payload {
     CreateArrayLinear(array_linear::ArrayLinearRequest),
     /// The validated curve, side, distance and options of one Offset.
     CreateOffsetCurve(offset::OffsetRequest),
+    /// Join: the selected names in selection order.
+    JoinCurves(Vec<String>),
     Execute(Vec<Arg>),
 }
 
@@ -1381,6 +1386,7 @@ impl Effect {
             Payload::CreateSplit(_) => EffectKind::CreateSplit,
             Payload::CreateArrayLinear(_) => EffectKind::CreateArrayLinear,
             Payload::CreateOffsetCurve(_) => EffectKind::CreateOffsetCurve,
+            Payload::JoinCurves(_) => EffectKind::JoinCurves,
             Payload::Execute(_) => EffectKind::Execute,
         }
     }
@@ -2381,6 +2387,19 @@ impl Session {
                             }
                         }
                     }
+                    Some(CommandId::Join) => match join::payload(&self.protocol) {
+                        Ok(payload) => payload,
+                        Err(reason) => {
+                            self.state = State::Finished;
+                            let reply = self.reply(
+                                request,
+                                Transition::Cancelled,
+                                Some(reason),
+                                clear_selection,
+                            );
+                            return (self, reply);
+                        }
+                    },
                     Some(CommandId::Offset) => {
                         match self.offset.payload(&self.protocol, self.cplane.z) {
                             Ok(payload) => payload,
@@ -5590,6 +5609,7 @@ impl Session {
             Payload::CreateSplit(request) => &request.names,
             Payload::CreateArrayLinear(request) => &request.names,
             Payload::CreateOffsetCurve(request) => std::slice::from_ref(&request.name),
+            Payload::JoinCurves(names) => names,
             _ => &[],
         })
     }
@@ -6328,6 +6348,14 @@ impl Session {
                     _ => text.to_owned(),
                 };
                 (Transition::Done, message)
+            }
+            (Payload::JoinCurves(_), Outcome::Failed { revision, reason }) => {
+                // MEASURED `JoinCmd.execute`: its refusals are complete sentences and every
+                // input is kept (no partial join).
+                if revision != pending.base_revision || !valid_text(reason) || reason.is_empty() {
+                    return Err(Error::Malformed);
+                }
+                (Transition::Failed, reason.to_owned())
             }
             (Payload::CreateOffsetCurve(_), Outcome::Failed { revision, reason }) => {
                 // MEASURED `OffsetCmd.execute`: its refusals are complete sentences.

@@ -8820,6 +8820,35 @@
       "note": "Retire after one gate qualifies the native default, together with the revert switch. The offset geometry, the side rule and the result line are Rust (entry offset-curve-dispatch); both protocols only convert and publish."
     },
     {
+      "id": "join-python-protocol",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "JoinCmd._ordered_selection"
+      ],
+      "bytes": 0,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/join.rs (CommandId 42 Join, EffectKind 41 JOIN_CURVES)",
+      "status": "twin",
+      "reachable": "Native is the default for Join; the Python protocol remains reachable through the revert switch NARWHAL_PYTHON_JOIN=1 and for JoinCopy.",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/join.rs",
+          "spike/test_join.py"
+        ],
+        "mutants": [
+          "join.rs duplicate names kept: an_empty_confirm_cancels_and_one_object_is_refused RED",
+          "join.rs one object accepted: an_empty_confirm_cancels_and_one_object_is_refused RED",
+          "join.rs cancel_on_empty_set false: an_empty_confirm_cancels_and_one_object_is_refused RED",
+          "engine.rs Join left in RESERVED_COMMAND_IDS: join_is_implemented_not_reserved_and_in_the_catalog RED",
+          "engine.rs JoinCurves failure reason rewritten: applied_text_and_failed_reasons_are_the_hosts_sentences RED",
+          "commands.py Join always on the Python protocol: spike/test_join.py native-session check RED",
+          "commands.py JoinCopy taken native: spike/test_join.py protocol check RED"
+        ]
+      },
+      "issue": 200,
+      "note": "The joins themselves were already native (curves: pure_core joinchain.rs; surfaces: the geometry_core exact sewing join with masters and recipes). Retire the Python selection protocol after one gate qualifies the native default, together with the revert switch."
+    },
+    {
       "id": "offset-curve-dispatch",
       "python_file": "narwhal3d/offset.py",
       "symbols": [

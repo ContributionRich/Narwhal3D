@@ -468,6 +468,49 @@ msg, done = run_cmd("join", ctx)
 check(len(doc(ctx)) == 1 and msg.startswith("Joined 2 curves into 1:"),
       f"Join itself still replaces its inputs ({msg!r})")
 
+# Join runs natively by default (command_core CommandId 42, effect JOIN_CURVES 41); JoinCopy
+# and the revert switch NARWHAL_PYTHON_JOIN=1 keep the Python protocol.
+native_command = sys.modules["narwhal3d.native_command"]
+sessions = []
+_real_session = native_command.Session
+
+
+def _spy_session(command, *a, **k):
+    sessions.append((command, list(a[3]) if len(a) > 3 else None))
+    return _real_session(command, *a, **k)
+
+
+native_command.Session = _spy_session
+try:
+    ctx = join_ctx(touching()[:2])
+    depth = len(ctx.undo._undo)
+    msg, done = run_cmd("join", ctx)
+    check(sessions[-1:] == [(native_command.COMMAND_JOIN, ["A", "B"])] and done
+          and msg.startswith("Joined 2 curves into 1:") and len(doc(ctx)) == 1
+          and len(ctx.undo._undo) == depth + 1,
+          f"native Join: the session takes the selection, one Undo record ({msg!r})")
+    ctx = join_ctx([("A", line((0, 0, 0), (1, 0, 0))), ("B", line((3, 0, 0), (4, 0, 0)))])
+    before = doc(ctx)
+    msg, done = run_cmd("join", ctx)
+    check(done and msg.startswith("Join: those curves do not touch end-to-end")
+          and doc(ctx) == before, f"native Join: the host's refusal is reported, inputs kept ({msg!r})")
+    ctx = join_ctx(touching()[:1])
+    msg, done = run_cmd("join", ctx)
+    check(done and msg == "Join: select at least two objects to join",
+          f"native Join: one object is refused by the session ({msg!r})")
+    count = len(sessions)
+    run_cmd("joincopy", join_ctx(touching()[:2]))
+    os.environ["NARWHAL_PYTHON_JOIN"] = "1"
+    try:
+        ctx = join_ctx(touching()[:2])
+        msg, done = run_cmd("join", ctx)
+    finally:
+        del os.environ["NARWHAL_PYTHON_JOIN"]
+    check(len(sessions) == count and msg.startswith("Joined 2 curves into 1:"),
+          f"JoinCopy and the revert switch stay on the Python protocol ({msg!r})")
+finally:
+    native_command.Session = _real_session
+
 print()
 print("=" * 64)
 if failures:
