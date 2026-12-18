@@ -74,147 +74,59 @@ class ProjectNativeCoreTests(unittest.TestCase):
     def setUp(self):
         native_project._reset_for_tests()
 
-    def test_direction_cplane_z_and_view_contract(self):
+    # Numeric cases (normalization, Front/rotated view closed forms, oblique and
+    # idempotent matrices, layer routing, dome deviation) are Rust unit tests in
+    # native/pure_core/src/project_ops.rs. These check only the ctypes adapter:
+    # one native call per request, return shapes, and every error-code message.
+    def test_adapter_routes_values_and_maps_every_refusal_message(self):
         before = native_project._native_calls
         d = native_project.resolve_direction("CPlaneZ", (0.0, 0.0, 3.0))
         self.assertEqual(native_project._native_calls, before + 1)
-        self.assertAlmostEqual(d[0], 0.0, places=12)
-        self.assertAlmostEqual(d[1], 0.0, places=12)
-        self.assertAlmostEqual(d[2], 1.0, places=12)
-
-        # Oblique View direction normalizes cleanly.
-        v = native_project.resolve_direction(
-            "View", (0.0, 0.0, 1.0), (1.0, 0.0, -1.0), check_plane_angle=True
-        )
-        inv_s2 = 1.0 / math.sqrt(2.0)
-        self.assertAlmostEqual(v[0], inv_s2, places=12)
-        self.assertAlmostEqual(v[1], 0.0, places=12)
-        self.assertAlmostEqual(v[2], -inv_s2, places=12)
-
-        # Perspective viewport refuses Direction=View by name (OURS:),
-        # while Direction=CPlaneZ still succeeds in a perspective viewport.
-        with self.assertRaisesRegex(ValueError, "perspective viewport is not implemented yet"):
-            native_project.resolve_direction(
-                "View",
-                (0.0, 0.0, 1.0),
-                (0.0, 0.0, -1.0),
-                check_plane_angle=True,
-                is_perspective=True,
-            )
-        d_persp = native_project.resolve_direction(
-            "CPlaneZ",
-            (0.0, 0.0, 3.0),
-            (0.0, 0.0, -1.0),
-            check_plane_angle=True,
-            is_perspective=True,
-        )
-        self.assertAlmostEqual(d_persp[2], 1.0, places=12)
-
-        # View without camera refuses cleanly.
-        with self.assertRaisesRegex(ValueError, "viewport camera"):
-            native_project.resolve_direction("View", (0.0, 0.0, 1.0), None)
-
-        # View parallel to CPlane refuses when check_plane_angle=True.
-        with self.assertRaisesRegex(ValueError, "construction plane"):
-            native_project.resolve_direction(
-                "View", (0.0, 0.0, 1.0), (1.0, 2.0, 0.0), check_plane_angle=True
-            )
-
-        # Horizontal View is permitted for surface projection (check_plane_angle=False).
+        self.assertEqual(tuple(round(c, 12) for c in d), (0.0, 0.0, 1.0))
         vh = native_project.resolve_direction(
             "View", (0.0, 0.0, 1.0), (3.0, 4.0, 0.0), check_plane_angle=False
         )
         self.assertAlmostEqual(vh[0], 0.6, places=12)
         self.assertAlmostEqual(vh[1], 0.8, places=12)
-        self.assertAlmostEqual(vh[2], 0.0, places=12)
-
-    def test_plane_projection_matrix_and_point_front_and_rotated_view(self):
-        def _apply(mat, p):
-            return (
-                mat[0] * p[0] + mat[1] * p[1] + mat[2] * p[2] + mat[3],
-                mat[4] * p[0] + mat[5] * p[1] + mat[6] * p[2] + mat[7],
-                mat[8] * p[0] + mat[9] * p[1] + mat[10] * p[2] + mat[11],
-            )
-
-        # 1. Front view (0, 1, 0): 9-CV circle at y=-5 projected onto y=0 moves
-        # every control point by (0, 5, 0) within 1e-12.
-        r = 3.0
-        cx, cy, cz = 1.5, -5.0, 2.0
-        cvs = [
-            (cx + r, cy, cz),
-            (cx + r, cy, cz + r),
-            (cx, cy, cz + r),
-            (cx - r, cy, cz + r),
-            (cx - r, cy, cz),
-            (cx - r, cy, cz - r),
-            (cx, cy, cz - r),
-            (cx + r, cy, cz - r),
-            (cx + r, cy, cz),
-        ]
-        front_mat = native_project.plane_projection_matrix(
-            (0.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 1.0, 0.0)
+        refusals = (
+            ("perspective viewport is not implemented yet",
+             ("View", (0.0, 0.0, 1.0), (0.0, 0.0, -1.0)),
+             {"check_plane_angle": True, "is_perspective": True}),
+            ("viewport camera", ("View", (0.0, 0.0, 1.0), None), {}),
+            ("construction plane", ("View", (0.0, 0.0, 1.0), (1.0, 2.0, 0.0)),
+             {"check_plane_angle": True}),
         )
-        for p in cvs:
-            q_mat = _apply(front_mat, p)
-            q_pt = native_project.project_point_to_plane(
-                p, (0.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 1.0, 0.0)
-            )
-            want = (p[0], p[1] + 5.0, p[2])
-            for k in range(3):
-                self.assertAlmostEqual(q_mat[k], want[k], places=12)
-                self.assertAlmostEqual(q_pt[k], want[k], places=12)
+        for message, args, kwargs in refusals:
+            with self.assertRaisesRegex(ValueError, message):
+                native_project.resolve_direction(*args, **kwargs)
 
-        # 2. Rotated parallel view (3, -4, -5) onto World XY (z=0): matches
-        # independent closed-form affine formula within 1e-12.
-        vdir = (3.0, -4.0, -5.0)
-        rot_mat = native_project.plane_projection_matrix(
-            (0.0, 0.0, 0.0), (0.0, 0.0, 1.0), vdir
+        mat = native_project.plane_projection_matrix(
+            (0.0, 0.0, 0.0), (0.0, 0.0, 1.0), (3.0, -4.0, -5.0)
         )
-        for p in ((1.0, 2.0, 5.0), (-3.5, 4.25, 10.0), (0.0, -1.0, -2.5)):
-            want = (
-                p[0] - (p[2] / vdir[2]) * vdir[0],
-                p[1] - (p[2] / vdir[2]) * vdir[1],
-                0.0,
-            )
-            q_mat = _apply(rot_mat, p)
-            q_pt = native_project.project_point_to_plane(
-                p, (0.0, 0.0, 0.0), (0.0, 0.0, 1.0), vdir
-            )
-            for k in range(3):
-                self.assertAlmostEqual(q_mat[k], want[k], places=12)
-                self.assertAlmostEqual(q_pt[k], want[k], places=12)
-
-        # 3. Parallel direction refuses cleanly.
+        self.assertEqual(len(mat), 16)
+        q = native_project.project_point_to_plane(
+            (1.0, 2.0, 5.0), (0.0, 0.0, 0.0), (0.0, 0.0, 1.0), (3.0, -4.0, -5.0)
+        )
+        self.assertAlmostEqual(q[0], 4.0, places=12)
+        self.assertAlmostEqual(q[1], -2.0, places=12)
+        self.assertAlmostEqual(q[2], 0.0, places=12)
         with self.assertRaisesRegex(ValueError, "lies in the plane"):
             native_project.plane_projection_matrix(
                 (0.0, 0.0, 0.0), (0.0, 0.0, 1.0), (1.0, 2.0, 0.0)
             )
 
-    def test_output_layer_current_input_target_and_named(self):
         layers = ("Default", "Curves", "TargetSrf")
-        self.assertIsNone(
-            native_project.resolve_output_layer("Current", 1, 2, layers)
-        )
-        self.assertEqual(
-            native_project.resolve_output_layer("Input", 1, 2, layers), 1
-        )
-        self.assertEqual(
-            native_project.resolve_output_layer("TargetObject", 1, 2, layers), 2
-        )
+        self.assertIsNone(native_project.resolve_output_layer("Current", 1, 2, layers))
+        self.assertEqual(native_project.resolve_output_layer("Input", 1, 2, layers), 1)
+        self.assertEqual(native_project.resolve_output_layer("targetsrf", 1, None, layers), 2)
         with self.assertRaisesRegex(ValueError, "TargetObject"):
             native_project.resolve_output_layer("TargetObject", 1, None, layers)
-        # Named layer routing (case-insensitive).
-        self.assertEqual(
-            native_project.resolve_output_layer("targetsrf", 1, None, layers), 2
-        )
         with self.assertRaisesRegex(ValueError, "OutputLayer"):
             native_project.resolve_output_layer("MissingLayer", 1, 2, layers)
 
-    def test_loose_deviation_from_a_curved_dome(self):
-        # The chord between (-4, 0, 3.36) and (4, 0, 3.36) lies ~0.64 below the dome's apex.
-        curve_cvs = [-4.0, 0.0, 3.36, 1.0, 4.0, 0.0, 3.36, 1.0]
         dev = native_project.measure_loose_deviation(
-            1, [0.0, 1.0], curve_cvs, *_parabolic_dome(), (0.0, 0.0, -1.0), 65
+            1, [0.0, 1.0], [-4.0, 0.0, 3.36, 1.0, 4.0, 0.0, 3.36, 1.0],
+            *_parabolic_dome(), (0.0, 0.0, -1.0), 65,
         )
         self.assertGreater(dev, 0.5)
         self.assertLessEqual(dev, 0.641)
@@ -264,24 +176,6 @@ class ProjectNativeCoreTests(unittest.TestCase):
         )
 
     def test_plane_projection_and_pull_native_and_host(self):
-        # Oblique projection matrix is idempotent (P * P == P) and matches project_point_to_plane.
-        m = native_project.plane_projection_matrix(
-            (0.0, 0.0, 2.0), (0.0, 0.0, 1.0), (1.0, 0.0, -1.0)
-        )
-        for i in range(4):
-            for j in range(4):
-                sq = sum(m[i * 4 + k] * m[k * 4 + j] for k in range(4))
-                self.assertAlmostEqual(sq, m[i * 4 + j], places=12)
-        pt = native_project.project_point_to_plane(
-            (1.0, 5.0, 6.0), (0.0, 0.0, 2.0), (0.0, 0.0, 1.0), (1.0, 0.0, -1.0)
-        )
-        self.assertAlmostEqual(pt[0], 5.0, places=12)
-        self.assertAlmostEqual(pt[1], 5.0, places=12)
-        self.assertAlmostEqual(pt[2], 2.0, places=12)
-        with self.assertRaisesRegex(ValueError, "lies in the plane"):
-            native_project.plane_projection_matrix(
-                (0.0, 0.0, 0.0), (0.0, 0.0, 1.0), (1.0, 0.0, 0.0)
-            )
         _, _, collapsed = native_project.check_bbox_collapse(
             (0.0, 0.0, 0.0), (0.0, 0.0, 5.0), (0.0, 0.0, 0.0), (0.0, 0.0, 0.0), 0.01
         )

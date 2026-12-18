@@ -14,7 +14,6 @@ import ctypes
 import importlib.util
 import os
 from pathlib import Path
-import random
 import subprocess
 import sys
 import tempfile
@@ -38,12 +37,6 @@ except ImportError:
     _HAVE_RHINO3DM = False
 
 
-def _oracle_unused(group_count, memberships):
-    """Independent test-only specification oracle for unused group indices."""
-    used = {m for m in memberships if 0 <= m < group_count}
-    return tuple(i for i in range(group_count) if i not in used)
-
-
 def _load_pkg_module(name, rel):
     full = f"narwhal3d.{name}"
     if full in sys.modules:
@@ -59,77 +52,18 @@ class PurgeGroupsNativeTests(unittest.TestCase):
     def setUp(self):
         native_purge_groups._reset_for_tests()
 
-    def test_parity_with_oracle_across_empty_sparse_duplicate_and_out_of_range(self):
-        cases = [
-            (0, []),
-            (0, [-1, 0, 1, 999]),
-            (5, []),
-            (4, [0, 1, 2, 3]),
-            (4, [3, 2, 1, 0]),
-            (6, [0, 2, 2, 5, 0]),
-            (7, [5, -1, 2, 2, 5, 100, -(1 << 63), (1 << 63) - 1, -(1 << 70), (1 << 70), 0, 5]),
-        ]
-        rng = random.Random(20260607)
-        for trial in range(25):
-            count = rng.randint(0, 64)
-            m_len = rng.randint(0, 128)
-            memberships = [rng.randint(-8, count + 8) for _ in range(m_len)]
-            cases.append((count, memberships))
-
-        for group_count, memberships in cases:
-            with self.subTest(group_count=group_count, n_memberships=len(memberships)):
-                before = native_purge_groups._native_calls
-                got = native_purge_groups.unused_group_indices(group_count, memberships)
-                self.assertEqual(native_purge_groups._native_calls, before + 1)
-                self.assertEqual(got, _oracle_unused(group_count, memberships))
-
-    def test_large_sparse_table(self):
-        count = 10_000
-        memberships = [i for i in range(0, count, 4)] + [-10, count, count + 50, 0, 4]
-        got = native_purge_groups.unused_group_indices(count, memberships)
-        want = _oracle_unused(count, memberships)
-        self.assertEqual(len(got), len(want))
-        self.assertTrue(got == want, f"mismatch at prefix: got={got[:8]} want={want[:8]}")
-
-    def test_direct_c_abi_short_buffer_and_error_contracts(self):
-        native_purge_groups._binding()
-        lib = native_purge_groups._cache[2]
-        fn = lib.narwhal_pure_core_unused_groups_v1
-
-        memberships = (ctypes.c_int64 * 3)(0, 2, 2)
-        out_len = ctypes.c_size_t(0xDEAD)
-        sentinel = native_purge_groups._SENTINEL_U32
-        out_buf = (ctypes.c_uint32 * 4)(sentinel, sentinel, sentinel, sentinel)
-
-        # Short buffer (capacity=1 < 2 needed) returns 1, updates out_len, leaves out_buf untouched.
-        rc_short = fn(4, memberships, 3, out_buf, 1, ctypes.byref(out_len))
-        self.assertEqual(rc_short, 1)
-        self.assertEqual(out_len.value, 2)
-        self.assertEqual(list(out_buf), [sentinel] * 4)
-
-        # Zero capacity size query returns 1 with null output pointer.
-        out_len.value = 0
-        rc_query = fn(4, memberships, 3, None, 0, ctypes.byref(out_len))
-        self.assertEqual(rc_query, 1)
-        self.assertEqual(out_len.value, 2)
-
-        # Null out_len returns -1 and leaves out_buf untouched.
-        rc_null_len = fn(4, memberships, 3, out_buf, 4, None)
-        self.assertEqual(rc_null_len, -1)
-        self.assertEqual(list(out_buf), [sentinel] * 4)
-
-        # Null memberships with non-zero length returns -1 and leaves out_len & out_buf untouched.
-        out_len.value = 999
-        rc_null_in = fn(4, None, 1, out_buf, 4, ctypes.byref(out_len))
-        self.assertEqual(rc_null_in, -1)
-        self.assertEqual(out_len.value, 999)
-        self.assertEqual(list(out_buf), [sentinel] * 4)
-
-        # Success writes exact ascending unused indices and leaves trailing slots untouched.
-        rc_ok = fn(4, memberships, 3, out_buf, 4, ctypes.byref(out_len))
-        self.assertEqual(rc_ok, 0)
-        self.assertEqual(out_len.value, 2)
-        self.assertEqual(list(out_buf), [1, 3, sentinel, sentinel])
+    # The seeded oracle sweep, 10,000-group table and raw C ABI short-buffer/null
+    # contracts are Rust unit tests in native/pure_core/src/purge_groups.rs.
+    def test_adapter_passes_memberships_and_clamps_python_ints(self):
+        before = native_purge_groups._native_calls
+        got = native_purge_groups.unused_group_indices(
+            7, [5, -1, 2, 2, 5, 100, -(1 << 63), (1 << 63) - 1, -(1 << 70), (1 << 70), 0, 5]
+        )
+        self.assertEqual(native_purge_groups._native_calls, before + 1)
+        self.assertEqual(got, (1, 3, 4, 6))
+        self.assertEqual(native_purge_groups.unused_group_indices(5, []), (0, 1, 2, 3, 4))
+        self.assertEqual(native_purge_groups.unused_group_indices(0, [0]), ())
+        self.assertEqual(native_purge_groups.unused_group_indices(2, [1 << 70, -(1 << 70)]), (0, 1))
 
     def test_input_validation_rejects_non_int_bool_and_out_of_bounds(self):
         for bad_count in (-1, True, False, "4", 1.5, native_purge_groups._MAX_GROUPS + 1):

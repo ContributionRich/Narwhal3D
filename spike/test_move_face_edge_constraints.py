@@ -14,12 +14,10 @@ Covers:
 """
 from __future__ import annotations
 
-import ctypes
 import importlib.util
 import math
 import os
 from pathlib import Path
-import random
 import sys
 import tempfile
 import types
@@ -53,69 +51,6 @@ def _load_pkg_module(name, rel):
     return mod
 
 
-def _oracle_edge_constrain(mode, disp, normals):
-    """Independent test-only reference oracle for MoveEdge normal constraints."""
-    def unit(v):
-        mag = math.sqrt(sum(c * c for c in v))
-        if mag <= 1e-12:
-            raise ValueError("degenerate")
-        return tuple(c / mag for c in v)
-
-    if mode == "FirstFaceNormal":
-        if not normals:
-            raise ValueError("no faces")
-        if normals[0] is None:
-            raise ValueError("curved")
-        axis = unit(normals[0])
-    elif mode == "SecondFaceNormal":
-        if len(normals) < 2:
-            raise ValueError("fewer than 2")
-        if normals[1] is None:
-            raise ValueError("curved")
-        axis = unit(normals[1])
-    elif mode == "AverageFacesNormal":
-        if len(normals) < 2:
-            raise ValueError("fewer than 2")
-        if normals[0] is None or normals[1] is None:
-            raise ValueError("curved")
-        u1 = unit(normals[0])
-        u2 = unit(normals[1])
-        s = tuple(u1[i] + u2[i] for i in range(3))
-        if math.sqrt(sum(c * c for c in s)) <= 1e-9:
-            raise ValueError("opposing")
-        axis = unit(s)
-    else:
-        raise ValueError(mode)
-    d = sum(disp[i] * axis[i] for i in range(3))
-    if abs(d) <= 1e-14 * max(1.0, math.sqrt(sum(c * c for c in disp))):
-        return (0.0, 0.0, 0.0)
-    return tuple(axis[i] * d for i in range(3))
-
-
-def _oracle_face_to_boundary(fo, fn, bo, bn):
-    """Independent test-only reference oracle for parallel-plane MoveFace ToBoundary."""
-    def unit(v):
-        mag = math.sqrt(sum(c * c for c in v))
-        if mag <= 1e-12:
-            raise ValueError("degenerate")
-        return tuple(c / mag for c in v)
-
-    uf = unit(fn)
-    ub = unit(bn)
-    denom = sum(uf[i] * ub[i] for i in range(3))
-    if abs(denom) <= 1e-9:
-        raise ValueError("parallel")
-    cx = uf[1] * ub[2] - uf[2] * ub[1]
-    cy = uf[2] * ub[0] - uf[0] * ub[2]
-    cz = uf[0] * ub[1] - uf[1] * ub[0]
-    if math.sqrt(cx * cx + cy * cy + cz * cz) > 1e-6:
-        raise ValueError("tilted")
-    t = sum((bo[i] - fo[i]) * ub[i] for i in range(3)) / denom
-    if abs(t) <= 1e-12:
-        raise ValueError("zero")
-    return tuple(uf[i] * t for i in range(3))
-
-
 class SolidConstraintsNativeTests(unittest.TestCase):
     def setUp(self):
         native_solid_constraints._reset_for_tests()
@@ -125,30 +60,23 @@ class SolidConstraintsNativeTests(unittest.TestCase):
         for i in range(3):
             self.assertAlmostEqual(actual[i], expected[i], delta=tol)
 
-    def test_edge_constraints_match_oracle_across_deterministic_and_random_inputs(self):
-        rng = random.Random(20261208)
-        cases = [
-            ("FirstFaceNormal", (2.0, -3.0, 4.0), [(0.0, -2.0, 0.0), (0.0, 0.0, 3.0)]),
-            ("SecondFaceNormal", (2.0, -3.0, 4.0), [(0.0, -2.0, 0.0), (0.0, 0.0, 3.0)]),
-            ("AverageFacesNormal", (2.0, -3.0, 4.0), [(0.0, -2.0, 0.0), (0.0, 0.0, 3.0)]),
-            ("FirstFaceNormal", (1.0, 2.0, 3.0), [(0.0, 0.0, 1.0)]),
-            ("FirstFaceNormal", (1.0, 2.0, 3.0), [(0.0, 0.0, 1.0), None]),
-            ("FirstFaceNormal", (5.0, -2.0, 0.0), [(0.0, 0.0, 1.0), (1.0, 0.0, 0.0)]),
-        ]
-        for _ in range(25):
-            n1 = (rng.uniform(-5, 5), rng.uniform(-5, 5), rng.uniform(0.5, 5))
-            n2 = (rng.uniform(-5, 5), rng.uniform(-5, 5), rng.uniform(0.5, 5))
-            disp = (rng.uniform(-10, 10), rng.uniform(-10, 10), rng.uniform(-10, 10))
-            for mode in ("FirstFaceNormal", "SecondFaceNormal", "AverageFacesNormal"):
-                cases.append((mode, disp, [n1, n2]))
-
-        for mode, disp, normals in cases:
-            with self.subTest(mode=mode, disp=disp, normals=normals):
-                before = native_solid_constraints._native_calls
-                got = native_solid_constraints.move_edge_constrain(mode, disp, normals)
-                self.assertEqual(native_solid_constraints._native_calls, before + 1)
-                expected = _oracle_edge_constrain(mode, disp, normals)
-                self.assertVecAlmostEqual(got, expected)
+    # The seeded oracle sweep, closed forms and raw C ABI sentinel cases are Rust
+    # unit tests in native/pure_core/src/solid_constraints.rs. Here: the adapter.
+    def test_edge_constraint_adapter_routes_modes_and_optional_normals(self):
+        normals = [(0.0, -2.0, 0.0), (0.0, 0.0, 3.0)]
+        for mode, want in (
+            ("FirstFaceNormal", (0.0, -3.0, 0.0)),
+            ("SecondFaceNormal", (0.0, 0.0, 4.0)),
+            ("AverageFacesNormal", (0.0, -3.5, 3.5)),
+        ):
+            before = native_solid_constraints._native_calls
+            got = native_solid_constraints.move_edge_constrain(mode, (2.0, -3.0, 4.0), normals)
+            self.assertEqual(native_solid_constraints._native_calls, before + 1)
+            self.assertVecAlmostEqual(got, want)
+        got = native_solid_constraints.move_edge_constrain(
+            "FirstFaceNormal", (1.0, 2.0, 3.0), [(0.0, 0.0, 1.0), None]
+        )
+        self.assertVecAlmostEqual(got, (0.0, 0.0, 3.0))
 
     def test_edge_constraint_refuses_missing_curved_opposing_and_ambiguous_faces(self):
         disp = (1.0, 2.0, 3.0)
@@ -173,12 +101,12 @@ class SolidConstraintsNativeTests(unittest.TestCase):
             ((2.0, 2.0, 10.0), (0.0, 0.0, 1.0), (2.0, 2.0, 6.0), (0.0, 0.0, 1.0)),
             ((3.0, 2.0, 2.0), (1.0, 0.0, 0.0), (8.5, 2.0, 2.0), (-1.0, 0.0, 0.0)),
         ]
-        for fo, fn, bo, bn in cases:
+        for (fo, fn, bo, bn), want in zip(cases, ((0.0, 0.0, 4.5), (0.0, 0.0, -4.0), (5.5, 0.0, 0.0))):
             with self.subTest(fo=fo, fn=fn, bo=bo, bn=bn):
                 before = native_solid_constraints._native_calls
                 got = native_solid_constraints.move_face_to_boundary(fo, fn, bo, bn)
                 self.assertEqual(native_solid_constraints._native_calls, before + 1)
-                self.assertVecAlmostEqual(got, _oracle_face_to_boundary(fo, fn, bo, bn))
+                self.assertVecAlmostEqual(got, want)
 
         # 30-degree tilted plane through (2, 2, 6): refused explicitly as tilted / not implemented yet.
         tilt_rad = math.radians(30.0)
@@ -212,44 +140,6 @@ class SolidConstraintsNativeTests(unittest.TestCase):
                 (2.0, 2.0, 3.0), (0.0, 0.0, 1.0),
                 (2.0, 2.0, 3.0), (0.0, 0.0, 1.0),
             )
-
-    def test_c_abi_rejects_overlap_non_finite_and_preserves_output_on_error(self):
-        edge_fn, face_fn = native_solid_constraints._binding()
-        sentinel = native_solid_constraints._SENTINEL_F64
-
-        disp = (ctypes.c_double * 3)(1.0, 2.0, 3.0)
-        norms = (ctypes.c_double * 6)(0.0, 1.0, 0.0, 0.0, 0.0, 1.0)
-        flags = (ctypes.c_uint8 * 2)(1, 1)
-        out = (ctypes.c_double * 3)(sentinel, sentinel, sentinel)
-
-        # Overlap between displacement and out must fail with -1 without touching out.
-        rc_overlap = edge_fn(1, disp, norms, flags, 2, disp)
-        self.assertEqual(rc_overlap, -1)
-        self.assertEqual(list(disp), [1.0, 2.0, 3.0])
-
-        # Semantic error must leave out untouched at sentinel.
-        rc_one = edge_fn(2, disp, norms, flags, 1, out)
-        self.assertEqual(rc_one, 3)
-        self.assertEqual(list(out), [sentinel, sentinel, sentinel])
-
-        # Tilted boundary (code 6), overlap (-1), and NaN (-1) leave out untouched.
-        fo = (ctypes.c_double * 3)(2.0, 2.0, 3.0)
-        fn = (ctypes.c_double * 3)(0.0, 0.0, 1.0)
-        bo = (ctypes.c_double * 3)(2.0, 2.0, 8.0)
-        bn_tilted = (ctypes.c_double * 3)(0.0, -0.5, math.sqrt(3.0) / 2.0)
-        rc_tilted = face_fn(1, fo, fn, 1, bo, bn_tilted, out)
-        self.assertEqual(rc_tilted, 6)
-        self.assertEqual(list(out), [sentinel, sentinel, sentinel])
-
-        bn_par = (ctypes.c_double * 3)(0.0, 0.0, 1.0)
-        rc_face_overlap = face_fn(1, fo, fn, 1, bo, bn_par, bo)
-        self.assertEqual(rc_face_overlap, -1)
-        self.assertEqual(list(bo), [2.0, 2.0, 8.0])
-
-        bo_nan = (ctypes.c_double * 3)(0.0, 0.0, math.nan)
-        rc_nan = face_fn(1, fo, fn, 1, bo_nan, bn_par, out)
-        self.assertEqual(rc_nan, -1)
-        self.assertEqual(list(out), [sentinel, sentinel, sentinel])
 
     def test_missing_or_stale_native_library_refuses_without_fallback(self):
         with tempfile.TemporaryDirectory() as tmp:

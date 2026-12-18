@@ -437,6 +437,69 @@ mod tests {
         assert_vec_close(avg, [0.0, -1.0, 1.0], 1e-12);
     }
 
+    // Ported from spike/test_move_face_edge_constraints.py: a seeded sweep of
+    // tilted normals for all three modes, checked against the independent
+    // definition axis * (disp . axis), plus the NaN boundary ABI refusal.
+    #[test]
+    fn move_edge_modes_match_independent_projection_sweep() {
+        fn unit(v: [f64; 3]) -> [f64; 3] {
+            let m = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+            [v[0] / m, v[1] / m, v[2] / m]
+        }
+        let mut seed = 20_261_208_u64;
+        let mut next = |lo: f64, hi: f64| {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            lo + (hi - lo) * ((seed >> 11) as f64 / (1u64 << 53) as f64)
+        };
+        let mut cases = vec![([2.0, -3.0, 4.0], [0.0, -2.0, 0.0], [0.0, 0.0, 3.0])];
+        for _ in 0..25 {
+            let n1 = [next(-5.0, 5.0), next(-5.0, 5.0), next(0.5, 5.0)];
+            let n2 = [next(-5.0, 5.0), next(-5.0, 5.0), next(0.5, 5.0)];
+            let d = [next(-10.0, 10.0), next(-10.0, 10.0), next(-10.0, 10.0)];
+            cases.push((d, n1, n2));
+        }
+        for (disp, n1, n2) in cases {
+            let (u1, u2) = (unit(n1), unit(n2));
+            let avg = unit([u1[0] + u2[0], u1[1] + u2[1], u1[2] + u2[2]]);
+            for (mode, axis) in [
+                (EDGE_MODE_FIRST_FACE_NORMAL, u1),
+                (EDGE_MODE_SECOND_FACE_NORMAL, u2),
+                (EDGE_MODE_AVERAGE_FACES_NORMAL, avg),
+            ] {
+                let t = disp[0] * axis[0] + disp[1] * axis[1] + disp[2] * axis[2];
+                let want = [axis[0] * t, axis[1] * t, axis[2] * t];
+                let got = move_edge_constrain(mode, disp, &[Some(n1), Some(n2)]).unwrap();
+                assert_vec_close(got, want, 1e-12);
+            }
+        }
+        // FirstFaceNormal ignores a curved second face.
+        let got = move_edge_constrain(
+            EDGE_MODE_FIRST_FACE_NORMAL,
+            [1.0, 2.0, 3.0],
+            &[Some([0.0, 0.0, 1.0]), None],
+        )
+        .unwrap();
+        assert_vec_close(got, [0.0, 0.0, 3.0], 1e-12);
+
+        let fo = [2.0, 2.0, 3.0];
+        let n = [0.0, 0.0, 1.0];
+        let bo = [0.0, 0.0, f64::NAN];
+        let mut out = [7.0; 3];
+        let rc = unsafe {
+            narwhal_pure_core_move_face_to_boundary_v1(
+                1,
+                fo.as_ptr(),
+                n.as_ptr(),
+                1,
+                bo.as_ptr(),
+                n.as_ptr(),
+                out.as_mut_ptr(),
+            )
+        };
+        assert_eq!(rc, ERR_INVALID);
+        assert_eq!(out, [7.0; 3]);
+    }
+
     #[test]
     fn move_edge_orthogonal_displacement_yields_exact_zero() {
         let normals = [Some([0.0, 0.0, 1.0]), Some([1.0, 0.0, 0.0])];
