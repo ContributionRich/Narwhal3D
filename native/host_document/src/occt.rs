@@ -18,6 +18,10 @@ mod sys {
         pub fn narwhal_geometry_core_shape_summary_v1(input: *const u8, length: usize, output: *mut f64) -> i32;
         pub fn narwhal_geometry_core_transform_brep_v1(input: *const u8, length: usize, matrix: *const f64,
             format: u32, output: *mut u8, capacity: usize) -> i64;
+        pub fn narwhal_geometry_core_faces_from_nurbs_v1(input: *const u8, length: usize, format: u32,
+            output: *mut u8, capacity: usize) -> i64;
+        pub fn narwhal_geometry_core_volume_properties_v1(input: *const u8, length: usize, eps: f64,
+            only_closed: u32, output: *mut f64) -> i32;
     }
 }
 
@@ -69,6 +73,41 @@ pub fn transform(bytes: &[u8], m: &[f64; 16], format: u32) -> Result<Vec<u8>> {
 }
 #[cfg(not(has_geometry_core))]
 pub fn transform(_: &[u8], _: &[f64; 16], _: u32) -> Result<Vec<u8>> {
+    Err(Error::new(NOT_BUILT))
+}
+
+/// Signed volume of openNURBS faces ("NHF1" from the host's openNURBS glue) imported
+/// exactly into OCCT: BRepGProp over every face with its orientation (OnlyClosed = false),
+/// adaptive to 1e-12. Positive = outward faces.
+#[cfg(has_geometry_core)]
+pub fn faces_signed_volume(nhf: &[u8]) -> Result<f64> {
+    let n = unsafe {
+        sys::narwhal_geometry_core_faces_from_nurbs_v1(nhf.as_ptr(), nhf.len(), DEFAULT_BINTOOLS_FORMAT, std::ptr::null_mut(), 0)
+    };
+    if n < 0 {
+        return Err(core_error(n));
+    }
+    let mut shape = vec![0u8; n as usize];
+    let k = unsafe {
+        sys::narwhal_geometry_core_faces_from_nurbs_v1(nhf.as_ptr(), nhf.len(), DEFAULT_BINTOOLS_FORMAT, shape.as_mut_ptr(), shape.len())
+    };
+    if k != n {
+        return Err(core_error(if k < 0 { k } else { -6 }));
+    }
+    let mut out = [0.0f64; 5];
+    let status = unsafe {
+        sys::narwhal_geometry_core_volume_properties_v1(shape.as_ptr(), shape.len(), 1e-12, 0, out.as_mut_ptr())
+    };
+    if status != 0 {
+        return Err(core_error(status as i64));
+    }
+    if !out[0].is_finite() {
+        return Err(Error::new("OCCT measured no finite volume for the faces"));
+    }
+    Ok(out[0])
+}
+#[cfg(not(has_geometry_core))]
+pub fn faces_signed_volume(_: &[u8]) -> Result<f64> {
     Err(Error::new(NOT_BUILT))
 }
 

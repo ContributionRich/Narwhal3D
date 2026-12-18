@@ -37,6 +37,25 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 pub use codec::geometry_facts;
+
+/// Signed volume of an exact brep (or extrusion) archive, positive = outward faces. A brep
+/// whose faces are all untrimmed surfaces is integrated in openNURBS; any other goes to
+/// OCCT through geometry_core (the faces imported exactly with their trims, then
+/// BRepGProp). Refused by name when neither can measure it exactly.
+pub fn brep_signed_volume(bytes: &[u8]) -> Result<f64> {
+    match ffi::signed_volume(bytes) {
+        Ok(b) => {
+            let a: [u8; 8] = b.as_slice().try_into().map_err(|_| Error::new("malformed volume"))?;
+            Ok(f64::from_ne_bytes(a))
+        }
+        Err(untrimmed) => {
+            if !untrimmed.message().contains("trimmed face") {
+                return Err(untrimmed);
+            }
+            occt::faces_signed_volume(&ffi::nhf(bytes)?)
+        }
+    }
+}
 pub use history::{Record, Transaction};
 pub use narwhal::NarwhalContract;
 pub use occt::DEFAULT_BINTOOLS_FORMAT;
@@ -519,6 +538,33 @@ impl Document {
         Ok(out)
     }
 
+    /// `object` (possibly not in the document) with a closed brep's faces pointing outward:
+    /// flipped when a reflection left them inward. Additive (host_automation mirror).
+    pub fn object_oriented_outward(&self, object: &Object) -> Result<Object> {
+        let bytes = match &object.geometry.payload {
+            Payload::Archive(b) => b.clone(),
+            Payload::Source => self.geometry_archive(object.id)?,
+        };
+        let mut out = object.clone();
+        let info = codec::parse_geometry_info(&ffi::geometry_info(&bytes)?)?;
+        if info.class == "ON_Brep" && info.brep_solid && brep_signed_volume(&bytes)? < 0.0 {
+            out.geometry = geometry_from(ffi::flip(&bytes)?.into())?;
+        }
+        Ok(out)
+    }
+
+    /// `object` (possibly not yet in the document) with one geometry user string set or
+    /// removed. Additive (host_automation's NarwhalAI tags on new objects).
+    pub fn object_with_geometry_user_string(&self, object: &Object, key: &str, value: Option<&str>) -> Result<Object> {
+        let bytes = match &object.geometry.payload {
+            Payload::Archive(b) => b.clone(),
+            Payload::Source => self.geometry_archive(object.id)?,
+        };
+        let mut out = object.clone();
+        out.geometry = geometry_from(ffi::set_user_string(&bytes, key, value)?.into())?;
+        Ok(out)
+    }
+
     // ---- selection -------------------------------------------------------------------
     pub fn selection(&self) -> &BTreeSet<Id> {
         &self.selection
@@ -620,13 +666,23 @@ pub mod build {
     /// A planar brep face bounded by `outer` (a closed planar curve archive) with `holes`
     /// (closed curves in the same plane). Edges and trims stay exact curves.
     pub fn planar_face(outer: &[u8], holes: &[&[u8]]) -> Result<Arc<[u8]>> {
+        Ok(ffi::build_planar_face(&profile_plan(outer, holes))?.into())
+    }
+
+    /// A capped extrusion along +Z by `height` of a closed outer profile in the world XY
+    /// plane with closed holes: an exact closed brep (planar caps trimmed by the profiles).
+    pub fn extrusion(outer: &[u8], holes: &[&[u8]], height: f64) -> Result<Arc<[u8]>> {
+        Ok(ffi::build_extrusion(&profile_plan(outer, holes), height)?.into())
+    }
+
+    fn profile_plan(outer: &[u8], holes: &[&[u8]]) -> Vec<u8> {
         let mut plan = Vec::new();
         plan.extend_from_slice(&(1 + holes.len() as u32).to_le_bytes());
         for c in std::iter::once(outer).chain(holes.iter().copied()) {
             plan.extend_from_slice(&(c.len() as u32).to_le_bytes());
             plan.extend_from_slice(c);
         }
-        Ok(ffi::build_planar_face(&plan)?.into())
+        plan
     }
 }
 
@@ -639,6 +695,11 @@ pub mod testing {
     /// recipe and master keys).
     pub fn write_fixture(path: &Path) -> Result<()> {
         ffi::write_fixture(path)
+    }
+    /// A capped cylinder on an ON_RevSurface whose angle parameter spans `t` (and is
+    /// optionally transposed): exercises the exact revolution parameter map.
+    pub fn revolution_cylinder(radius: f64, height: f64, t: [f64; 2], transposed: bool) -> Result<std::sync::Arc<[u8]>> {
+        Ok(ffi::testing_cylinder(radius, height, t, transposed)?.into())
     }
     /// SHA-256 hex of bytes (as the app's master digests).
     pub fn sha256_hex(bytes: &[u8]) -> String {

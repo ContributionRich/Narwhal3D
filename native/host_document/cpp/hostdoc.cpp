@@ -459,6 +459,166 @@ uint8_t* nhd_geometry_transform(const uint8_t* bytes, size_t n, const double* m1
     return r;
 }
 
+// Additive (host_automation): signed volume of a brep whose every face is its whole
+// untrimmed surface (ON_Brep::FaceIsSurface), by the divergence theorem,
+// V = 1/3 sum over faces of the integral of P . (Su x Sv) (negated for reversed faces),
+// Gauss-Legendre 8x8 per knot span. Exact for bilinear planar faces (boxes).
+// Positive = outward faces. Trimmed faces are refused (not implemented).
+static double signed_volume_of(const ON_Brep& b) {
+    static const double x[8] = {-0.9602898564975363, -0.7966664774136267, -0.5255324099163290,
+        -0.1834346424956498, 0.1834346424956498, 0.5255324099163290, 0.7966664774136267, 0.9602898564975363};
+    static const double w[8] = {0.1012285362903763, 0.2223810344533745, 0.3137066458778873,
+        0.3626837833783620, 0.3626837833783620, 0.3137066458778873, 0.2223810344533745, 0.1012285362903763};
+    double volume = 0.0;
+    for (int fi = 0; fi < b.m_F.Count(); ++fi) {
+        if (!b.FaceIsSurface(fi)) throw std::runtime_error("a trimmed face: signed volume not implemented");
+        const ON_BrepFace& f = b.m_F[fi];
+        const ON_Surface* srf = f.SurfaceOf();
+        if (!srf) throw std::runtime_error("face without surface");
+        const int cu = srf->SpanCount(0), cv = srf->SpanCount(1);
+        std::vector<double> su(cu + 1), sv(cv + 1);
+        srf->GetSpanVector(0, su.data()); srf->GetSpanVector(1, sv.data());
+        double face = 0.0;
+        for (int i = 0; i < cu; ++i) for (int j = 0; j < cv; ++j) {
+            const double hu = 0.5 * (su[i + 1] - su[i]), hv = 0.5 * (sv[j + 1] - sv[j]);
+            for (int a = 0; a < 8; ++a) for (int c = 0; c < 8; ++c) {
+                ON_3dPoint p; ON_3dVector du, dv;
+                srf->Ev1Der(su[i] + hu * (x[a] + 1.0), sv[j] + hv * (x[c] + 1.0), p, du, dv);
+                face += w[a] * w[c] * hu * hv * (ON_3dVector(p) * ON_CrossProduct(du, dv));
+            }
+        }
+        volume += f.m_bRev ? -face : face;
+    }
+    return volume / 3.0;
+}
+
+// Additive (host_automation, mirror): a reflection reverses orientation. MEASURED: the
+// stand-alone ON_Brep::SolidOrientation cannot tell inward from outward (returns 2), so the
+// host measures a closed brep's signed volume (here when untrimmed, else through OCCT via
+// nhd_brep_nhf) and flips it when negative.
+uint8_t* nhd_brep_flip(const uint8_t* bytes, size_t n, size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] {
+        auto g = typed_from<ON_Geometry>(Bytes(bytes, bytes + n), "geometry");
+        ON_Brep* b = ON_Brep::Cast(g.get());
+        if (!b) throw std::runtime_error("not a brep");
+        b->Flip();
+        r = give(archive_of(*g), size);
+    });
+    return r;
+}
+
+
+// The brep's faces as "NHF1" for geometry_core's exact OCCT import (format documented at
+// narwhal_occt_adapter_faces_from_nurbs): each face's surface in its EXACT parameterisation
+// (a NURBS form only when it keeps the surface's parameters; a revolution as OCCT's
+// (angle, profile) surface with the trims mapped by the exact affine angle map) and every
+// trim as a NURBS pcurve. Anything else is refused by name, never approximated.
+static void nhf_curve(Out& o, const ON_NurbsCurve& c, int dim) {
+    o.u8(c.IsRational() ? 1 : 0);
+    o.u32(static_cast<uint32_t>(c.Order())); o.u32(static_cast<uint32_t>(c.CVCount()));
+    for (int i = 0; i < c.CVCount(); ++i) {
+        const double* cv = c.CV(i);
+        const double w = c.IsRational() ? cv[c.Dimension()] : 1.0;
+        for (int k = 0; k < dim; ++k) o.f64(k < c.Dimension() ? cv[k] / w : 0.0);
+        o.f64(w);
+    }
+    for (int i = 0; i < c.KnotCount(); ++i) o.f64(c.Knot(i));
+}
+
+Bytes brep_nhf(const ON_Brep& b) {
+    Out o;
+    o.bytes("NHF1", 4);
+    o.u32(static_cast<uint32_t>(b.m_F.Count()));
+    for (int fi = 0; fi < b.m_F.Count(); ++fi) {
+        const ON_BrepFace& f = b.m_F[fi];
+        if (f.ProxySurfaceIsTransposed()) throw std::runtime_error("not implemented yet: a transposed face for the OCCT import");
+        const ON_Surface* srf = f.SurfaceOf();
+        if (!srf) throw std::runtime_error("a face without a surface");
+        o.u8(f.m_bRev ? 1 : 0);
+        // exact affine map of trim coordinates into the OCCT surface's (u, v)
+        bool swap = false; double u0 = 0.0, us = 1.0;
+        if (const ON_RevSurface* rev = ON_RevSurface::Cast(srf)) {
+            ON_NurbsCurve profile;
+            if (!rev->m_curve || rev->m_curve->GetNurbForm(profile) != 1)
+                throw std::runtime_error("not implemented yet: a revolution whose profile has no same-parameter NURBS form");
+            o.u8(2);
+            const ON_3dPoint p = rev->m_axis.from; const ON_3dVector d = rev->m_axis.Direction();
+            o.f64(p.x); o.f64(p.y); o.f64(p.z); o.f64(d.x); o.f64(d.y); o.f64(d.z);
+            nhf_curve(o, profile, 3);
+            // transposed: swapping the trims' (u, v) also reverses every loop's winding, which
+            // is exactly the reversal of the normal d(profile) x d(angle) against OCCT's
+            swap = rev->m_bTransposed;
+            us = rev->m_angle.Length() / rev->m_t.Length();
+            u0 = rev->m_angle[0] - rev->m_t[0] * us;
+        } else {
+            ON_NurbsSurface ns;
+            if (srf->GetNurbForm(ns) != 1)
+                throw std::runtime_error(std::string("not implemented yet: an exact OCCT import of a ") +
+                                         srf->ClassId()->ClassName() + " face");
+            o.u8(1);
+            o.u8(ns.IsRational() ? 1 : 0);
+            o.u32(static_cast<uint32_t>(ns.Order(0))); o.u32(static_cast<uint32_t>(ns.Order(1)));
+            o.u32(static_cast<uint32_t>(ns.CVCount(0))); o.u32(static_cast<uint32_t>(ns.CVCount(1)));
+            for (int i = 0; i < ns.CVCount(0); ++i)
+                for (int j = 0; j < ns.CVCount(1); ++j) {
+                    const double* cv = ns.CV(i, j);
+                    const double w = ns.IsRational() ? cv[3] : 1.0;
+                    o.f64(cv[0] / w); o.f64(cv[1] / w); o.f64(cv[2] / w); o.f64(w);
+                }
+            for (int dir = 0; dir < 2; ++dir)
+                for (int i = 0; i < ns.KnotCount(dir); ++i) o.f64(ns.Knot(dir, i));
+        }
+        o.u32(static_cast<uint32_t>(f.m_li.Count()));
+        for (int lk = 0; lk < f.m_li.Count(); ++lk) {
+            const ON_BrepLoop& loop = b.m_L[f.m_li[lk]];
+            o.u32(static_cast<uint32_t>(loop.m_ti.Count()));
+            for (int tk = 0; tk < loop.m_ti.Count(); ++tk) {
+                const ON_BrepTrim& t = b.m_T[loop.m_ti[tk]];
+                ON_NurbsCurve c;
+                if (t.GetNurbForm(c) <= 0) throw std::runtime_error("not implemented yet: a trim without a NURBS form");
+                c.ChangeDimension(2);
+                for (int i = 0; i < c.CVCount(); ++i) {
+                    double* cv = c.CV(i);
+                    const double w = c.IsRational() ? cv[2] : 1.0;
+                    if (swap) std::swap(cv[0], cv[1]);
+                    cv[0] = u0 * w + us * cv[0];   // exact on homogeneous coordinates
+                }
+                o.u8(t.m_type == ON_BrepTrim::singular ? 1 : 0);
+                nhf_curve(o, c, 2);
+            }
+        }
+    }
+    return o.b;
+}
+
+uint8_t* nhd_brep_nhf(const uint8_t* bytes, size_t n, size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] {
+        auto g = typed_from<ON_Geometry>(Bytes(bytes, bytes + n), "geometry");
+        std::unique_ptr<ON_Brep> owned;
+        const ON_Brep* b = ON_Brep::Cast(g.get());
+        if (!b) if (const ON_Extrusion* e = ON_Extrusion::Cast(g.get())) { owned.reset(e->BrepForm()); b = owned.get(); }
+        if (!b) throw std::runtime_error("not a brep");
+        r = give(brep_nhf(*b), size);
+    });
+    return r;
+}
+
+uint8_t* nhd_brep_signed_volume(const uint8_t* bytes, size_t n, size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] {
+        auto g = typed_from<ON_Geometry>(Bytes(bytes, bytes + n), "geometry");
+        const ON_Brep* b = ON_Brep::Cast(g.get());
+        if (!b) throw std::runtime_error("not a brep");
+        const double volume = signed_volume_of(*b);
+        Bytes out(sizeof(double));
+        std::memcpy(out.data(), &volume, sizeof(double));
+        r = give(out, size);
+    });
+    return r;
+}
+
 // ON_NurbsCurve from its exact data: cv = (dim or dim+1 if rational) * count doubles.
 uint8_t* nhd_nurbs_curve(int dim, int rational, int order, int count, const double* cv, const double* knots,
                          size_t* size, char** error) {

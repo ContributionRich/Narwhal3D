@@ -69,4 +69,13 @@ mutant preview-not-embedded-3dm src/lib.rs 's/        self\.embed_preview\(path\
 mutant preview-not-embedded-narwhal src/narwhal.rs 's/        self\.embed_preview\(&scratch\.0\.join\(&member\)\);\n//'
 mutant preview-tile-ignored src/lib.rs 's/let image = if p\.tile \{/let image = if false {/'
 mutant preview-error-swallowed src/lib.rs 's/self\.preview_error = Some\(format!\("preview image omitted: \{e\}"\)\);/let _ = e;/'
+mutant nhf-drops-holes cpp/hostdoc.cpp 's/o\.u32\(static_cast<uint32_t>\(f\.m_li\.Count\(\)\)\);\n        for \(int lk = 0; lk < f\.m_li\.Count\(\); \+\+lk\) \{/o.u32(1u);\n        for (int lk = 0; lk < 1; ++lk) {/'
+mutant nhf-ignores-reversed cpp/hostdoc.cpp 's/o\.u8\(f\.m_bRev \? 1 : 0\);\n        \/\/ exact affine/o.u8(0);\n        \/\/ exact affine/'
+mutant nhf-angle-map-identity cpp/hostdoc.cpp 's/us = rev->m_angle\.Length\(\) \/ rev->m_t\.Length\(\);/us = 1.0;/'
+mutant nhf-no-swap cpp/hostdoc.cpp 's/swap = rev->m_bTransposed;/swap = false;/'
+mutant core-face-never-reversed ../geometry_core/cpp/document_master.inc 's/if \(reversed\) face\.Reverse\(\);//'
+mutant core-axis-misread ../geometry_core/cpp/document_master.inc 's/gp_Vec d\(dx, dy, dz\);/gp_Vec d(dz, dy, dx);/'
+mutant orient-never-flips src/lib.rs 's/brep_signed_volume\(&bytes\)\? < 0\.0/brep_signed_volume(\&bytes)? < -1e300/'
+mutant orient-flips-outward src/lib.rs 's/brep_signed_volume\(&bytes\)\? < 0\.0/brep_signed_volume(\&bytes)? > 0.0/'
+mutant trimmed-not-routed-to-occt src/lib.rs 's/if !untrimmed\.message\(\)\.contains\("trimmed face"\) \{/if true {/'
 exit $fail

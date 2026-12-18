@@ -202,3 +202,57 @@ extern "C" uint8_t* nhd_build_planar_face(const uint8_t* curves, size_t n, size_
     });
     return r;
 }
+
+// A capped extrusion along +Z by `height` of a closed outer profile in the world XY plane
+// (z = 0) with closed inner profiles (holes), as its exact closed brep (ON_Extrusion's
+// BrepForm: planar caps trimmed by the profiles, side faces swept from the profiles).
+// Plan: as nhd_build_planar_face.
+extern "C" uint8_t* nhd_build_extrusion(const uint8_t* curves, size_t n, double height, size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] {
+        In in{curves, n};
+        const uint32_t count = in.u32();
+        if (count == 0) throw std::runtime_error("an extrusion needs a profile");
+        if (!(height > 0.0) || !std::isfinite(height)) throw std::runtime_error("an extrusion needs a positive height");
+        ON_Extrusion e;
+        if (!e.SetPathAndUp(ON_3dPoint(0, 0, 0), ON_3dPoint(0, 0, height), ON_3dVector::YAxis))
+            throw std::runtime_error("openNURBS refused the extrusion path");
+        for (uint32_t i = 0; i < count; ++i) {
+            auto c = typed_from<ON_Curve>(in.blob(), "a curve");
+            ON_BoundingBox box = c->BoundingBox();
+            if (!c->IsClosed() || std::fabs(box.m_min.z) > 1e-12 || std::fabs(box.m_max.z) > 1e-12)
+                throw std::runtime_error("a profile is not a closed curve in the world XY plane");
+            ON_Curve* raw = c.release();
+            if (!(i == 0 ? e.SetOuterProfile(raw, true) : e.AddInnerProfile(raw))) {
+                delete raw;
+                throw std::runtime_error("openNURBS refused a profile");
+            }
+        }
+        if (in.at != n) throw std::runtime_error("trailing curve data");
+        std::unique_ptr<ON_Brep> b(e.BrepForm());
+        if (!b || !b->IsValid() || !b->IsSolid()) throw std::runtime_error("the extrusion is not a valid closed brep");
+        r = give(archive_of(*b), size);
+    });
+    return r;
+}
+
+// Test support: a capped cylinder (radius r, height h, axis +Z) on an ON_RevSurface whose
+// angle parameter runs over [t0, t1] instead of [0, 2pi] and, optionally, is transposed:
+// the revolution parameterisations the OCCT import must map exactly.
+extern "C" uint8_t* nhd_testing_cylinder(double radius, double height, double t0, double t1, int transposed,
+                                         size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] {
+        ON_RevSurface* rev = new ON_RevSurface();
+        rev->m_curve = new ON_LineCurve(ON_3dPoint(radius, 0, 0), ON_3dPoint(radius, 0, height));
+        rev->m_axis = ON_Line(ON_3dPoint(0, 0, 0), ON_3dPoint(0, 0, 1));
+        rev->m_angle.Set(0.0, 2.0 * ON_PI);
+        rev->m_t.Set(t0, t1);
+        if (transposed) rev->Transpose();
+        std::unique_ptr<ON_Brep> b(ON_BrepRevSurface(rev, true, true));
+        delete rev;
+        if (!b || !b->IsValid() || !b->IsSolid()) throw std::runtime_error("the test cylinder is not a valid closed brep");
+        r = give(archive_of(*b), size);
+    });
+    return r;
+}

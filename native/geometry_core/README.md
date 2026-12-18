@@ -538,3 +538,17 @@ int64_t narwhal_geometry_core_transform_brep_v1(
   X-stretched cylinder becomes one elliptic BSPLINE face, never facets), then re-runs the
   app's analytic recognition at 1e-9. If OCCT fails or the result is invalid it returns -4
   (kernel failure); nothing is approximated.
+
+```c
+int64_t narwhal_geometry_core_faces_from_nurbs_v1(
+    const uint8_t* nhf, size_t nhf_len, uint32_t bintools_format, uint8_t* out, size_t capacity);
+```
+
+* `faces_from_nurbs_v1` imports openNURBS brep faces ("NHF1", written by
+  `native/host_document` and documented at `narwhal_occt_adapter_faces_from_nurbs`) EXACTLY
+  as an OCCT compound of trimmed faces. A face is either a B-spline surface or a revolution
+  (OCCT's angle/profile parameters, with the host mapping the trims through the exact
+  affine angle map). Each face is bounded by wires of its trim pcurves. The result is
+  BinTools for `volume_properties_v1` with `only_closed = 0`, which gives the signed volume
+  of a trimmed closed brep (positive = outward). The same two-pass buffer contract applies;
+  malformed input returns -5.

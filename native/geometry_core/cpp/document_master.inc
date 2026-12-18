@@ -6,6 +6,11 @@
 // 256 MiB member limit (MEASURED: an owner document's master exceeds that budget). As every
 // BinTools read here, untrusted input belongs behind the caller's process supervisor.
 #include <BRepCheck_Shell.hxx>
+#include <Geom_SurfaceOfRevolution.hxx>
+#include <TColStd_Array2OfReal.hxx>
+#include <TopoDS_Compound.hxx>
+#include <cstring>
+#include <memory>
 namespace {
 // occt_backend.is_airtight: valid, exactly one solid, and every shell closed (the
 // Closed() flag, else BRepCheck_Shell).
@@ -130,6 +135,174 @@ extern "C" std::int32_t narwhal_occt_adapter_transform_shape(
     }
     std::ostringstream stream(std::ios::out | std::ios::binary);
     BinTools::Write(out, stream, false, false, static_cast<BinTools_FormatVersion>(format));
+    if (!stream.good()) return kKernelFailure;
+    return copy_serialized(stream.str(), output, capacity, required);
+  } catch (const std::invalid_argument&) { return kMalformedBrep;
+  } catch (const Standard_Failure&) { return kKernelFailure;
+  } catch (...) { return kUnexpectedFailure; }
+}
+
+// openNURBS faces -> OCCT, exactly (native host: signed volume and orientation of trimmed
+// breps). Input "NHF1" (little-endian), written by native/host_document from ON_Brep:
+//   u32 faces; per face: u8 reversed, u8 kind (1 NURBS surface, 2 revolution), surface,
+//   u32 loops; per loop: u32 trims; per trim: u8 singular, 2-D curve.
+//   NURBS surface: u8 rational, u32 order_u, order_v, count_u, count_v, count_u*count_v*4
+//     doubles (x, y, z, w; Euclidean, u-major), knots_u, knots_v (openNURBS layout:
+//     count + order - 2 values, the end knots implied).
+//   revolution: axis point (3), axis direction (3), 3-D profile curve. OCCT's parameters
+//     are (angle, profile parameter); the host maps the trims into them exactly.
+//   curve: u8 rational, u32 order, u32 count, count*(dim+1) doubles (Euclidean + w), knots.
+// Each face is its surface bounded by wires built from the trim pcurves (the 3-D edges are
+// not needed by the surface integrals); the result is a compound of faces in BinTools.
+// Nothing is approximated: an inconsistent input is refused (kMalformedBrep).
+namespace {
+struct NhfReader {
+  const std::uint8_t* p; std::size_t n, at = 0;
+  void need(std::size_t k) { if (k > n - at) throw std::invalid_argument("NHF1 truncated"); }
+  std::uint8_t u8() { need(1); return p[at++]; }
+  std::uint32_t u32() { need(4); std::uint32_t v; std::memcpy(&v, p + at, 4); at += 4; return v; }
+  double f64() {
+    need(8); double v; std::memcpy(&v, p + at, 8); at += 8;
+    if (!std::isfinite(v)) throw std::invalid_argument("NHF1 non-finite value");
+    return v;
+  }
+  std::uint32_t count(std::uint32_t limit) {
+    const std::uint32_t v = u32();
+    if (v > limit) throw std::invalid_argument("NHF1 count exceeds its limit");
+    return v;
+  }
+};
+// openNURBS knots (count + order - 2) -> OCCT distinct knots + multiplicities.
+void nhf_knots(NhfReader& r, int order, int count, TColStd_Array1OfReal*& knots,
+               TColStd_Array1OfInteger*& mults) {
+  std::vector<double> k(static_cast<std::size_t>(order + count - 2));
+  for (double& v : k) v = r.f64();
+  std::vector<double> distinct; std::vector<int> mult;
+  for (std::size_t i = 0; i < k.size(); ++i) {
+    if (i > 0 && k[i] < k[i - 1]) throw std::invalid_argument("NHF1 knots decrease");
+    if (!distinct.empty() && k[i] == distinct.back()) ++mult.back();
+    else { distinct.push_back(k[i]); mult.push_back(1); }
+  }
+  if (distinct.size() < 2) throw std::invalid_argument("NHF1 degenerate knots");
+  ++mult.front(); ++mult.back();
+  knots = new TColStd_Array1OfReal(1, static_cast<int>(distinct.size()));
+  mults = new TColStd_Array1OfInteger(1, static_cast<int>(distinct.size()));
+  for (std::size_t i = 0; i < distinct.size(); ++i) {
+    knots->SetValue(static_cast<int>(i + 1), distinct[i]);
+    mults->SetValue(static_cast<int>(i + 1), mult[i]);
+  }
+}
+template <int Dim> Handle(Standard_Transient) nhf_curve(NhfReader& r) {
+  const bool rational = r.u8() != 0;
+  const int order = static_cast<int>(r.count(64)), count = static_cast<int>(r.count(100000));
+  if (order < 2 || count < order) throw std::invalid_argument("NHF1 curve order/count");
+  std::vector<double> c(static_cast<std::size_t>(count) * (Dim + 1));
+  for (double& v : c) v = r.f64();
+  TColStd_Array1OfReal* knots = nullptr; TColStd_Array1OfInteger* mults = nullptr;
+  nhf_knots(r, order, count, knots, mults);
+  std::unique_ptr<TColStd_Array1OfReal> k(knots); std::unique_ptr<TColStd_Array1OfInteger> m(mults);
+  TColStd_Array1OfReal w(1, count);
+  for (int i = 0; i < count; ++i) {
+    w.SetValue(i + 1, c[i * (Dim + 1) + Dim]);
+    if (!(w(i + 1) > 0.0)) throw std::invalid_argument("NHF1 weight not positive");
+  }
+  if constexpr (Dim == 2) {
+    TColgp_Array1OfPnt2d poles(1, count);
+    for (int i = 0; i < count; ++i) poles.SetValue(i + 1, gp_Pnt2d(c[i * 3], c[i * 3 + 1]));
+    if (rational) return new Geom2d_BSplineCurve(poles, w, *k, *m, order - 1);
+    return new Geom2d_BSplineCurve(poles, *k, *m, order - 1);
+  } else {
+    TColgp_Array1OfPnt poles(1, count);
+    for (int i = 0; i < count; ++i) poles.SetValue(i + 1, gp_Pnt(c[i * 4], c[i * 4 + 1], c[i * 4 + 2]));
+    if (rational) return new Geom_BSplineCurve(poles, w, *k, *m, order - 1);
+    return new Geom_BSplineCurve(poles, *k, *m, order - 1);
+  }
+}
+Handle(Geom_Surface) nhf_surface(NhfReader& r, std::uint8_t kind) {
+  if (kind == 2) {
+    // one read per statement: argument evaluation order is unspecified
+    const double ox = r.f64(), oy = r.f64(), oz = r.f64();
+    const double dx = r.f64(), dy = r.f64(), dz = r.f64();
+    gp_Pnt o(ox, oy, oz);
+    gp_Vec d(dx, dy, dz);
+    if (d.Magnitude() == 0.0) throw std::invalid_argument("NHF1 revolution axis");
+    Handle(Geom_Curve) profile = Handle(Geom_Curve)::DownCast(nhf_curve<3>(r));
+    return new Geom_SurfaceOfRevolution(profile, gp_Ax1(o, gp_Dir(d)));
+  }
+  if (kind != 1) throw std::invalid_argument("NHF1 surface kind");
+  const bool rational = r.u8() != 0;
+  const int ou = static_cast<int>(r.count(64)), ov = static_cast<int>(r.count(64));
+  const int nu = static_cast<int>(r.count(10000)), nv = static_cast<int>(r.count(10000));
+  if (ou < 2 || ov < 2 || nu < ou || nv < ov || static_cast<std::size_t>(nu) * nv > 1000000)
+    throw std::invalid_argument("NHF1 surface order/count");
+  TColgp_Array2OfPnt poles(1, nu, 1, nv);
+  TColStd_Array2OfReal w(1, nu, 1, nv);
+  for (int i = 1; i <= nu; ++i)
+    for (int j = 1; j <= nv; ++j) {
+      const double x = r.f64(), y = r.f64(), z = r.f64(), wt = r.f64();
+      if (!(wt > 0.0)) throw std::invalid_argument("NHF1 weight not positive");
+      poles.SetValue(i, j, gp_Pnt(x, y, z)); w.SetValue(i, j, wt);
+    }
+  TColStd_Array1OfReal *ku = nullptr, *kv = nullptr; TColStd_Array1OfInteger *mu = nullptr, *mv = nullptr;
+  nhf_knots(r, ou, nu, ku, mu);
+  std::unique_ptr<TColStd_Array1OfReal> a(ku); std::unique_ptr<TColStd_Array1OfInteger> b(mu);
+  nhf_knots(r, ov, nv, kv, mv);
+  std::unique_ptr<TColStd_Array1OfReal> c(kv); std::unique_ptr<TColStd_Array1OfInteger> d(mv);
+  if (rational) return new Geom_BSplineSurface(poles, w, *ku, *kv, *mu, *mv, ou - 1, ov - 1);
+  return new Geom_BSplineSurface(poles, *ku, *kv, *mu, *mv, ou - 1, ov - 1);
+}
+}  // namespace
+
+extern "C" std::int32_t narwhal_occt_adapter_faces_from_nurbs(
+    const std::uint8_t* input, std::size_t length, std::uint32_t format, std::uint8_t* output,
+    std::size_t capacity, std::size_t* required) noexcept {
+  if (input == nullptr || length < 8 || required == nullptr || (capacity != 0 && output == nullptr))
+    return kInvalidArgument;
+  *required = 0;
+  try {
+    if (std::memcmp(input, "NHF1", 4) != 0) return kMalformedBrep;
+    NhfReader r{input, length, 4};
+    BRep_Builder builder;
+    TopoDS_Compound compound;
+    builder.MakeCompound(compound);
+    const std::uint32_t faces = r.count(100000);
+    const double tol = Precision::Confusion();
+    for (std::uint32_t fi = 0; fi < faces; ++fi) {
+      const bool reversed = r.u8() != 0;
+      const std::uint8_t kind = r.u8();
+      Handle(Geom_Surface) surface = nhf_surface(r, kind);
+      TopoDS_Face face;
+      builder.MakeFace(face, surface, tol);
+      const std::uint32_t loops = r.count(100000);
+      for (std::uint32_t li = 0; li < loops; ++li) {
+        TopoDS_Wire wire;
+        builder.MakeWire(wire);
+        const std::uint32_t trims = r.count(100000);
+        for (std::uint32_t ti = 0; ti < trims; ++ti) {
+          const bool singular = r.u8() != 0;
+          Handle(Geom2d_BSplineCurve) pc = Handle(Geom2d_BSplineCurve)::DownCast(nhf_curve<2>(r));
+          const double t0 = pc->FirstParameter(), t1 = pc->LastParameter();
+          TopoDS_Edge edge;
+          builder.MakeEdge(edge);
+          builder.UpdateEdge(edge, pc, face, tol);
+          builder.Range(edge, face, t0, t1);
+          if (singular) builder.Degenerated(edge, true);
+          TopoDS_Vertex v0, v1;
+          const gp_Pnt2d a = pc->Value(t0), z = pc->Value(t1);
+          builder.MakeVertex(v0, surface->Value(a.X(), a.Y()), tol);
+          builder.MakeVertex(v1, surface->Value(z.X(), z.Y()), tol);
+          builder.Add(edge, v0.Oriented(TopAbs_FORWARD));
+          builder.Add(edge, v1.Oriented(TopAbs_REVERSED));
+          builder.Add(wire, edge);
+        }
+        builder.Add(face, wire);
+      }
+      if (reversed) face.Reverse();
+      builder.Add(compound, face);
+    }
+    if (r.at != r.n) return kMalformedBrep;
+    std::ostringstream stream(std::ios::out | std::ios::binary);
+    BinTools::Write(compound, stream, false, false, static_cast<BinTools_FormatVersion>(format));
     if (!stream.good()) return kKernelFailure;
     return copy_serialized(stream.str(), output, capacity, required);
   } catch (const std::invalid_argument&) { return kMalformedBrep;

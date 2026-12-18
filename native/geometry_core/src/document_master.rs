@@ -16,6 +16,14 @@ extern "C" {
         capacity: usize,
         required: *mut usize,
     ) -> i32;
+    fn narwhal_occt_adapter_faces_from_nurbs(
+        input: *const u8,
+        length: usize,
+        format: u32,
+        output: *mut u8,
+        capacity: usize,
+        required: *mut usize,
+    ) -> i32;
 }
 
 /// Values in a schema-1 shape summary (`output` of [`narwhal_geometry_core_shape_summary_v1`]).
@@ -122,6 +130,57 @@ pub unsafe extern "C" fn narwhal_geometry_core_transform_brep_v1(
                 length,
                 m.as_ptr(),
                 similarity,
+                format,
+                output,
+                capacity,
+                &mut required,
+            )
+        };
+        if status == ADAPTER_OK || (status == ADAPTER_BUFFER_TOO_SMALL && capacity == 0) {
+            if required > MAX_BUFFER_BYTES {
+                ERROR_LIMIT_EXCEEDED
+            } else {
+                required as i64
+            }
+        } else if status == ADAPTER_BUFFER_TOO_SMALL {
+            ERROR_BUFFER_TOO_SMALL
+        } else {
+            adapter_error(status)
+        }
+    }))
+    .unwrap_or(ERROR_UNEXPECTED_FAILURE)
+}
+
+/// openNURBS brep faces ("NHF1", written by native/host_document) built EXACTLY as an OCCT
+/// compound of trimmed faces (NURBS or revolution surfaces bounded by their trim pcurves),
+/// written as BinTools at `format`, for `volume_properties_v1` (signed volume, orientation)
+/// of trimmed breps. Malformed input is -5. Two-pass buffer contract as `cap_exact_v1`.
+/// # Safety
+/// `input` readable for `length`; `output` writable for `capacity`.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_faces_from_nurbs_v1(
+    input: *const u8,
+    length: usize,
+    format: u32,
+    output: *mut u8,
+    capacity: usize,
+) -> i64 {
+    if length == 0 || length > MAX_BUFFER_BYTES || capacity > MAX_BUFFER_BYTES {
+        return ERROR_LIMIT_EXCEEDED;
+    }
+    if !span_metadata_is_valid(input, length)
+        || (capacity != 0 && !span_metadata_is_valid(output, capacity))
+        || spans_overlap(input, length, output, capacity)
+        || !(1..=4).contains(&format)
+    {
+        return ERROR_INVALID_ARGUMENT;
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        let mut required = 0;
+        let status = unsafe {
+            narwhal_occt_adapter_faces_from_nurbs(
+                input,
+                length,
                 format,
                 output,
                 capacity,
@@ -250,6 +309,163 @@ mod tests {
             ),
             Err(ERROR_INVALID_ARGUMENT),
             "a singular map is refused"
+        );
+    }
+
+    /// NHF1 of an axis-aligned cube [0,1]^3: six bilinear faces, each trimmed by the four
+    /// edges of its parameter square, outward unless `flip`.
+    fn nhf_cube(flip: bool) -> Vec<u8> {
+        let mut b = b"NHF1".to_vec();
+        let f = |b: &mut Vec<u8>, v: f64| b.extend_from_slice(&v.to_le_bytes());
+        let u = |b: &mut Vec<u8>, v: u32| b.extend_from_slice(&v.to_le_bytes());
+        b.extend_from_slice(&6u32.to_le_bytes());
+        // (origin, du, dv) with du x dv outward
+        let faces: [([f64; 3], [f64; 3], [f64; 3]); 6] = [
+            ([0.0, 0.0, 0.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]),
+            ([0.0, 0.0, 1.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+            ([0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]),
+            ([0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+            ([0.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0]),
+            ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]),
+        ];
+        for (o, du, dv) in faces {
+            b.push(u8::from(flip));
+            b.push(1);
+            b.push(0);
+            for v in [2, 2, 2, 2] {
+                u(&mut b, v);
+            }
+            for i in 0..2 {
+                for j in 0..2 {
+                    for k in 0..3 {
+                        f(&mut b, o[k] + i as f64 * du[k] + j as f64 * dv[k]);
+                    }
+                    f(&mut b, 1.0);
+                }
+            }
+            for v in [0.0, 1.0, 0.0, 1.0] {
+                f(&mut b, v);
+            }
+            u(&mut b, 1);
+            u(&mut b, 4);
+            let corners = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0), (0.0, 0.0)];
+            for w in corners.windows(2) {
+                b.push(0);
+                b.push(0);
+                u(&mut b, 2);
+                u(&mut b, 2);
+                for p in [w[0], w[1]] {
+                    f(&mut b, p.0);
+                    f(&mut b, p.1);
+                    f(&mut b, 1.0);
+                }
+                f(&mut b, 0.0);
+                f(&mut b, 1.0);
+            }
+        }
+        b
+    }
+
+    fn faces_volume(nhf: &[u8]) -> f64 {
+        unsafe {
+            let n = narwhal_geometry_core_faces_from_nurbs_v1(
+                nhf.as_ptr(),
+                nhf.len(),
+                4,
+                std::ptr::null_mut(),
+                0,
+            );
+            assert!(n > 0, "faces_from_nurbs {n}");
+            let mut out = vec![0u8; n as usize];
+            assert_eq!(
+                narwhal_geometry_core_faces_from_nurbs_v1(
+                    nhf.as_ptr(),
+                    nhf.len(),
+                    4,
+                    out.as_mut_ptr(),
+                    out.len()
+                ),
+                n
+            );
+            let mut v = [0.0; 5];
+            assert_eq!(
+                crate::narwhal_geometry_core_volume_properties_v1(
+                    out.as_ptr(),
+                    out.len(),
+                    1e-12,
+                    0,
+                    v.as_mut_ptr()
+                ),
+                0
+            );
+            v[0]
+        }
+    }
+
+    #[test]
+    fn nurbs_faces_give_the_signed_volume() {
+        assert!((faces_volume(&nhf_cube(false)) - 1.0).abs() < 1e-12);
+        assert!(
+            (faces_volume(&nhf_cube(true)) + 1.0).abs() < 1e-12,
+            "reversed faces: negative"
+        );
+        let cube = nhf_cube(false);
+        let cut = &cube[..cube.len() - 3];
+        let n = unsafe {
+            narwhal_geometry_core_faces_from_nurbs_v1(
+                cut.as_ptr(),
+                cut.len(),
+                4,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        assert_eq!(n, ERROR_MALFORMED_BREP);
+    }
+
+    #[test]
+    /// The side of a cylinder (r 3, h 7, axis +Z through the origin) as a revolution face:
+    /// its divergence share of the volume is r * (2 pi r h) / 3.
+    fn revolution_face_is_exact() {
+        let mut b = b"NHF1".to_vec();
+        let f = |b: &mut Vec<u8>, v: f64| b.extend_from_slice(&v.to_le_bytes());
+        let u = |b: &mut Vec<u8>, v: u32| b.extend_from_slice(&v.to_le_bytes());
+        u(&mut b, 1);
+        b.push(0);
+        b.push(2);
+        for v in [0.0, 0.0, 0.0, 0.0, 0.0, 1.0] {
+            f(&mut b, v);
+        }
+        b.push(0);
+        u(&mut b, 2);
+        u(&mut b, 2);
+        for v in [3.0, 0.0, 0.0, 1.0, 3.0, 0.0, 7.0, 1.0] {
+            f(&mut b, v);
+        }
+        f(&mut b, 0.0);
+        f(&mut b, 7.0);
+        u(&mut b, 1);
+        u(&mut b, 4);
+        let tau = 2.0 * std::f64::consts::PI;
+        let c = [(0.0, 0.0), (tau, 0.0), (tau, 7.0), (0.0, 7.0), (0.0, 0.0)];
+        for w in c.windows(2) {
+            b.push(0);
+            b.push(0);
+            u(&mut b, 2);
+            u(&mut b, 2);
+            for p in [w[0], w[1]] {
+                f(&mut b, p.0);
+                f(&mut b, p.1);
+                f(&mut b, 1.0);
+            }
+            f(&mut b, 0.0);
+            f(&mut b, 1.0);
+        }
+        let want = 2.0 * std::f64::consts::PI * 9.0 * 7.0 / 3.0;
+        assert!(
+            (faces_volume(&b) - want).abs() < 1e-10 * want,
+            "{}",
+            faces_volume(&b)
         );
     }
 }
