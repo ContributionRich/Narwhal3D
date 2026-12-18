@@ -179,6 +179,7 @@
       "preview_compute_mesh_tree",
       "preview_compute_trim_loop_display",
       "divide_golden",
+      "dim_angle_golden",
       "sweep_frames",
       "conics_net"
     ]
@@ -496,6 +497,7 @@
       "native/pure_core/tests/preview_compute_mesh_record.rs",
       "native/pure_core/tests/preview_compute_trim_loop_display.rs",
       "native/pure_core/tests/divide_golden.rs",
+      "native/pure_core/tests/dim_angle_golden.rs",
       "native/pure_core/tests/conics_net.rs"
     ]
   },
@@ -537,7 +539,8 @@
       "native/pure_core/src/preview_compute_coil.rs",
       "native/pure_core/src/coords_message.rs",
       "native/pure_core/src/preview_compute_plane_loop_projection.rs",
-      "native/pure_core/src/preview_compute_rigid_display.rs"
+      "native/pure_core/src/preview_compute_rigid_display.rs",
+      "native/pure_core/src/dim_angle.rs"
     ]
   },
   "PURE_CORE_PARSE_EXPORTS": {
