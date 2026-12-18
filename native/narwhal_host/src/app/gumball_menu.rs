@@ -419,6 +419,18 @@ mod tests {
         let z = widget(&a).frame.axes[2];
         assert!(close(z, [-f[0], -f[1], -f[2]]), "toward the eye: {z:?}");
         pick(&mut a, Entry::AlignWorld);
+        // Type a 90 degree rotation about Z (click the Z arc, type 90): the selection
+        // turns and the Gumball stays on it, still aligned (a typed value is no drag).
+        let (x, y) = handle(&a, hg::KIND_ROTATE, 2);
+        a.press_with(x, y, false, false);
+        a.release(x, y);
+        typed(&mut a, "90\n");
+        assert_eq!(
+            a.scene.selected,
+            vec![0],
+            "the typed turn keeps the selection"
+        );
+        assert!(close(widget(&a).frame.axes[0], [1.0, 0.0, 0.0]));
         // A Rotate drag turns it (AutoReset off by default).
         let (x, y) = handle(&a, hg::KIND_ROTATE, 2);
         let c = snap::project(&a.scene.views[0].camera, widget(&a).frame.origin).unwrap();

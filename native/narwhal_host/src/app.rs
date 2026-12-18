@@ -4152,9 +4152,11 @@ impl App {
                     self.scene.rebuild();
                 }
                 self.scene.selected = keep;
+                // Already rebuilt: a caller's rebuild (the typed-value path) would drop
+                // the selection the Gumball keeps.
                 Changed {
                     redraw: true,
-                    geometry: changed,
+                    geometry: false,
                     upload: changed,
                 }
             }
