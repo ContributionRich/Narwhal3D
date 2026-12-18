@@ -821,64 +821,6 @@ def tessellate(shape, deflection=DISPLAY_DEFLECTION, angle=DISPLAY_ANGLE):
 #: edge filtering is separate; this finer mesh remains necessary for smooth surfaces and
 #: silhouettes.
 DISPLAY_EDGE_ANGLE = 0.12
-def _edge_visibility(shape, tangent_angle=None):
-    """OCCT edge map, visible map indices, and CAD-style category counts.
-
-    Shaded mode keeps naked/non-manifold boundaries and creases. Smooth internal edges and
-    periodic seams are separate the reference CAD application display switches and default off.
-    """
-    from OCP.BRep import BRep_Tool
-    from OCP.GeomAbs import (GeomAbs_C1, GeomAbs_C2, GeomAbs_C3, GeomAbs_CN,
-                             GeomAbs_G1, GeomAbs_G2)
-    from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE
-    from OCP.TopExp import TopExp
-    from OCP.TopoDS import TopoDS
-    from OCP.collections import (
-        IndexedDataMap_TopoDS_Shape_List_TopoDS_Shape_TopTools_ShapeMapHasher)
-
-    mapping = IndexedDataMap_TopoDS_Shape_List_TopoDS_Shape_TopTools_ShapeMapHasher()
-    TopExp.MapShapesAndAncestors_s(shape, TopAbs_EDGE, TopAbs_FACE, mapping)
-    visible, counts = set(), {"boundary": 0, "seam": 0, "tangent": 0,
-                              "crease": 0, "nonmanifold": 0}
-    for index in range(1, mapping.Size() + 1):
-        edge = TopoDS.Edge(mapping.FindKey(index))
-        faces = [TopoDS.Face(f) for f in mapping.FindFromIndex(index)]
-        if len(faces) == 1:
-            if BRep_Tool.IsClosed_s(edge, faces[0]):
-                counts["seam"] += 1
-            else:
-                counts["boundary"] += 1
-                visible.add(index)
-        elif len(faces) == 2:
-            # A periodic seam can appear twice in the ancestor list, both entries the SAME
-            # face. It is not a structural edge.
-            if faces[0].IsSame(faces[1]):
-                counts["seam"] += 1
-                continue
-            # Do not infer tangency from a small angle. Intentionally shallow relief can
-            # contain thousands of genuine C0 edges below one degree; an angle heuristic
-            # suppresses those edges and incorrectly smooths the model. Suppress only
-            # continuity that the B-Rep itself explicitly guarantees.
-            try:
-                continuity = BRep_Tool.Continuity_s(edge, faces[0], faces[1])
-            except Exception:  # noqa: BLE001
-                continuity = None
-            if continuity in (GeomAbs_G1, GeomAbs_G2, GeomAbs_C1, GeomAbs_C2,
-                              GeomAbs_C3, GeomAbs_CN):
-                # A tangent join is still a structural boundary between two distinct
-                # analytic faces. Fillet-to-plane edges remain visible in shaded CAD views;
-                # only a periodic seam whose two ancestors are the SAME face is hidden.
-                counts["tangent"] += 1
-                visible.add(index)
-            else:
-                counts["crease"] += 1
-                visible.add(index)
-        else:
-            counts["nonmanifold"] += 1
-            visible.add(index)
-    return mapping, visible, counts
-
-
 def tessellate_with_edges(shape, deflection=DISPLAY_DEFLECTION, angle=DISPLAY_EDGE_ANGLE,
                            tangent_angle=None):
     """``(vertices, triangles, edge_pairs)``: `tessellate` plus the vertex pairs lying on
@@ -958,214 +900,47 @@ def document_proxy_tessellation(shape, codec=1):
     return vertices, triangles
 
 
-def _document_proxy_mesh(shape, codec):
-    from OCP.BRepTools import BRepTools
-    from OCP.BRepMesh import BRepMesh_IncrementalMesh
-    if codec not in (1, 2, 3, 4):
-        raise KernelError(f"unsupported document proxy codec {codec}")
-    deflection = 0.08 if codec in (3, 4) else 0.02
-    BRepTools.Clean_s(shape)
-    if codec in (2, 4):
-        from OCP.BRepAdaptor import BRepAdaptor_Surface
-        from OCP.GeomAbs import GeomAbs_SurfaceType
-        from OCP.IMeshTools import IMeshTools_Parameters
-        from OCP.TopAbs import TopAbs_ShapeEnum
-        from OCP.TopExp import TopExp_Explorer
-        from OCP.TopoDS import TopoDS
-        params = IMeshTools_Parameters()
-        params.Deflection, params.Angle, params.InParallel = deflection, 0.3, True
-        params.ControlSurfaceDeflection = False
-        params.DeflectionInterior, params.AngleInterior = deflection * 50.0, 1.0
-        exp = TopExp_Explorer(shape, TopAbs_ShapeEnum.TopAbs_FACE)
-        while exp.More():
-            face = TopoDS.Face(exp.Current())
-            if BRepAdaptor_Surface(face).GetType() == GeomAbs_SurfaceType.GeomAbs_SurfaceOfExtrusion:
-                BRepMesh_IncrementalMesh(face, params)
-            exp.Next()
-    BRepMesh_IncrementalMesh(shape, deflection, False, 0.3, True)
-
-
 def _tessellate(shape, deflection, angle, want_edges, tangent_angle=None, *, document_codec=None):
-    """The mesher behind `tessellate` / `tessellate_with_edges`. Never the geometry.
+    """The mesher behind `tessellate` / `tessellate_with_edges` /
+    `document_proxy_tessellation`. Never the geometry.
 
-    Tessellation is legitimate for viewport rendering, but it must never replace the
-    document geometry. The analytic shape remains the master and this mesh is only its
-    display representation.
-
-    A REVERSED face has its winding flipped, so normals come out consistent and smooth
-    shading works. Without that a unioned solid shades inside-out in patches.
+    NATIVE (`narwhal_geometry_core_display_mesh_v1`): OCCT meshes a mesh-free copy (the
+    master is untouched and keeps no triangulation), linear-extrusion faces first; REVERSED
+    faces are flipped so shading is outward; with `want_edges`, extrusion walls are zipped
+    into rungs and the vertex pairs on every visible B-Rep edge (all but periodic seams)
+    are returned. `document_codec` 1-4 selects a frozen document proxy mesher.
+    `tangent_angle` is accepted for compatibility; tangent joins are always drawn.
     """
     _need()
-    from OCP.BRep import BRep_Tool
-    from OCP.BRepMesh import BRepMesh_IncrementalMesh
-    from OCP.BRepTools import BRepTools
-    from OCP.TopAbs import TopAbs_Orientation, TopAbs_ShapeEnum
-    from OCP.TopExp import TopExp_Explorer
-    from OCP.TopLoc import TopLoc_Location
-    from OCP.TopoDS import TopoDS
+    import ctypes
+    from .. import native_geometry
 
-    # MEASURED: `BRepMesh_IncrementalMesh` CACHES its triangulation on the shape, and a
-    # second call with a different deflection silently REUSES the old one -- asking for
-    # 0.002 after 0.5 returned the identical 402 vertices. For a viewport that would mean
-    # zooming in never refines the display, and the shape keeping whatever density it was
-    # first drawn at. `BRepTools.Clean_s` drops the cached mesh so the deflection actually
-    # applies. Two successive density requests must therefore produce distinct meshes.
-    if document_codec is None:
-        _display_mesh(shape, deflection, angle)
-    else:
-        _document_proxy_mesh(shape, document_codec)
-    verts = []
-    tris = []
-    edges = []
-    edge_map = visible_edges = None
-    if want_edges:
-        edge_map, visible_edges, _counts = _edge_visibility(shape, tangent_angle)
-    exp = TopExp_Explorer(shape, TopAbs_ShapeEnum.TopAbs_FACE)
-    while exp.More():
-        face = TopoDS.Face(exp.Current())
-        loc = TopLoc_Location()
-        tri = BRep_Tool.Triangulation_s(face, loc)
-        if tri is None:
-            exp.Next()
-            continue
-        trsf = loc.Transformation()
-        base = len(verts)
-        # Performance only: an identity location moves nothing, so its `Transformed` call
-        # is skipped for each node; the resulting values are unchanged.
-        if loc.IsIdentity():
-            for i in range(1, tri.NbNodes() + 1):
-                p = tri.Node(i)
-                verts.append((p.X(), p.Y(), p.Z()))
-        else:
-            for i in range(1, tri.NbNodes() + 1):
-                p = tri.Node(i).Transformed(trsf)
-                verts.append((p.X(), p.Y(), p.Z()))
-        flipped = (face.Orientation() == TopAbs_Orientation.TopAbs_REVERSED)
-        tri_list = [tri.Triangle(i).Get() for i in range(1, tri.NbTriangles() + 1)]
-        zipped = _ruled_strip(face, tri, tri_list, verts, base) if want_edges else None
-        if zipped is not None:
-            tri_list = zipped
-        for a, b, c in tri_list:
-            if flipped:
-                a, c = c, a
-            tris.append((base + a - 1, base + b - 1, base + c - 1))
-        if want_edges:
-            # Ask OCCT which triangulation nodes represent each TOPOLOGICAL edge. This is
-            # exact and avoids mistaking arbitrary triangle boundaries for Brep edges.
-            seen = set()
-            edge_exp = TopExp_Explorer(face, TopAbs_ShapeEnum.TopAbs_EDGE)
-            while edge_exp.More():
-                edge = TopoDS.Edge(edge_exp.Current())
-                map_index = edge_map.FindIndex(edge)
-                if map_index in visible_edges and map_index not in seen:
-                    seen.add(map_index)
-                    polygon = BRep_Tool.PolygonOnTriangulation_s(edge, tri, loc)
-                    if polygon is not None:
-                        nodes = list(polygon.Nodes())
-                        edges.extend((base + a - 1, base + b - 1)
-                                     for a, b in zip(nodes, nodes[1:]))
-                edge_exp.Next()
-        exp.Next()
-    if not tris:
-        raise KernelError("tessellation produced no triangles")
+    data = _distance_bytes(shape)
+    detail = ctypes.create_string_buffer(512)
+    flags = 1 if want_edges else 0
+    codec = 0 if document_codec is None else int(document_codec)
+    if codec not in (0, 1, 2, 3, 4):
+        raise KernelError(f"unsupported document proxy codec {document_codec}")
+    with native_geometry._lock:
+        fn = _native_distance_fn(native_geometry, "display_mesh")
+        n = int(fn(data, len(data), float(deflection), float(angle), flags, codec,
+                   None, 0, detail, 512))
+        if n > 0:
+            out = (ctypes.c_double * n)()
+            n = int(fn(data, len(data), float(deflection), float(angle), flags, codec,
+                       out, n, detail, 512))
+    if n <= 0:
+        raise KernelError(detail.value.decode("utf-8", "replace")
+                          or f"the display mesher failed ({n})")
+    nv, nt, ne = int(out[0]), int(out[1]), int(out[2])
+    flat = out[3:]
+    at = 3 * nv
+    verts = list(zip(flat[0:at:3], flat[1:at:3], flat[2:at:3]))
+    ints = [int(k) for k in flat[at:]]
+    t3 = 3 * nt
+    tris = list(zip(ints[0:t3:3], ints[1:t3:3], ints[2:t3:3]))
+    edges = list(zip(ints[t3:t3 + 2 * ne:2], ints[t3 + 1:t3 + 2 * ne:2]))
     return verts, tris, edges
-
-
-#: Relative tolerance for deciding whether a node lies on a boundary row in `_ruled_strip`.
-RULED_ROW_TOL = 1e-7
-
-
-def _ruled_direction(face):
-    """0 / 1 when `face`'s surface is a straight-line RULING in u / v -- an extrusion wall:
-    degree 1 with two poles that way, or a surface of linear extrusion (ruled in v) --
-    else None."""
-    from OCP.BRepAdaptor import BRepAdaptor_Surface
-    from OCP.GeomAbs import GeomAbs_BSplineSurface, GeomAbs_SurfaceOfExtrusion
-
-    s = BRepAdaptor_Surface(face, True)
-    kind = s.GetType()
-    if kind == GeomAbs_SurfaceOfExtrusion:
-        return 1
-    if kind == GeomAbs_BSplineSurface:
-        bs = s.BSpline()
-        if bs.VDegree() == 1 and bs.NbVPoles() == 2:
-            return 1
-        if bs.UDegree() == 1 and bs.NbUPoles() == 2:
-            return 0
-    return None
-
-
-def _ruled_strip(face, tri, tri_list, verts, base):
-    """Re-triangulate an extrusion WALL as a strip of rungs, or None to keep OCCT's.
-
-    OCCT can mesh a thin ruled wall with skewed fans, joining one node on the bottom to
-    several on the top. Neighbouring triangles then crease and the viewport draws false
-    lines across the wall. In a representative model, 82 of 153 walls also contained
-    interior nodes and exhibited the artifact. A wall that is straight along its rulings
-    is exactly the ruled surface
-    between its two boundary rows, so the row nodes alone are zipped in parameter order
-    (interior nodes are dropped): each triangle spans one rung, the strip follows the
-    rulings and creases only where the profile turns. The row nodes are OCCT's own, shared
-    with the caps, so the wall still meets them exactly. Display only."""
-    try:
-        d = _ruled_direction(face)
-        if d is None or not tri.HasUVNodes():
-            return None
-        uv = [tri.UVNode(i) for i in range(1, tri.NbNodes() + 1)]
-        along = [(p.X(), p.Y())[1 - d] for p in uv]   # parameter ALONG the profile
-        across = [(p.X(), p.Y())[d] for p in uv]      # parameter along the ruling
-        lo, hi = min(across), max(across)
-        span = hi - lo
-        if span <= 0:
-            return None
-        tol = RULED_ROW_TOL * max(1.0, abs(lo), abs(hi)) + 1e-9 * span
-        row0 = [i for i in range(len(uv)) if abs(across[i] - lo) <= tol]
-        row1 = [i for i in range(len(uv)) if abs(across[i] - hi) <= tol]
-        if len(row0) < 2 or len(row1) < 2:
-            return None                     # not a two-row wall (trimmed): keep OCCT's
-        row0.sort(key=lambda i: along[i])
-        row1.sort(key=lambda i: along[i])
-        a0, a1 = along[row0[0]], along[row0[-1]]
-        b0, b1 = along[row1[0]], along[row1[-1]]
-        if max(abs(a0 - b0), abs(a1 - b1)) > 1e-6 * max(1.0, abs(a1 - a0)):
-            return None                     # the rows do not span the same profile range
-        out = []
-        i = j = 0
-        while i < len(row0) - 1 or j < len(row1) - 1:
-            if j >= len(row1) - 1 or (i < len(row0) - 1
-                                      and along[row0[i + 1]] <= along[row1[j + 1]]):
-                out.append((row0[i] + 1, row0[i + 1] + 1, row1[j] + 1))
-                i += 1
-            else:
-                out.append((row1[j] + 1, row0[i] + 1, row1[j + 1] + 1))
-                j += 1
-
-        def normal_sum(ts):
-            # Use the same arithmetic and order as the generator form it replaces; avoiding
-            # generator overhead saved approximately three seconds on a large model.
-            sx = sy = sz = 0.0
-            off = base - 1
-            for a, b, c in ts:
-                pa = verts[off + a]
-                pb = verts[off + b]
-                pc = verts[off + c]
-                ux = pb[0] - pa[0]
-                uy = pb[1] - pa[1]
-                uz = pb[2] - pa[2]
-                vx = pc[0] - pa[0]
-                vy = pc[1] - pa[1]
-                vz = pc[2] - pa[2]
-                sx += uy * vz - uz * vy
-                sy += uz * vx - ux * vz
-                sz += ux * vy - uy * vx
-            return sx, sy, sz
-
-        n_old, n_new = normal_sum(tri_list), normal_sum(out)
-        if sum(p * q for p, q in zip(n_old, n_new)) < 0:
-            out = [(a, c, b) for a, b, c in out]    # keep OCCT's winding (face side)
-        return out
-    except Exception:  # noqa: BLE001
-        return None
 
 
 # --------------------------------------------------------------------------
@@ -3205,6 +2980,8 @@ def _native_distance_fn(native_geometry, name):
         "subshape_distances": [ctypes.c_char_p, sz, ctypes.c_uint32, dp, sz, dp, sz],
         "minimum_distance": [ctypes.c_char_p, sz, ctypes.c_char_p, sz, dp],
         "edge_chain_records": [ctypes.c_char_p, sz, dp, sz],
+        "display_mesh": [ctypes.c_char_p, sz, ctypes.c_double, ctypes.c_double,
+                         ctypes.c_uint32, ctypes.c_uint32, dp, sz, ctypes.c_char_p, sz],
         "face_edge_descriptors": [ctypes.c_char_p, sz, ctypes.c_uint32,
                                   ctypes.POINTER(ctypes.c_int64), sz],
         "nearest_face": [ctypes.c_char_p, sz, ctypes.c_uint32, dp, dp],

@@ -42,7 +42,16 @@ CASES = (
     ("uniform", (2.0, 2.0, 2.0), 0.0),
     ("mirror_similarity", (-1.0, 1.0, 1.0), 0.0),
 )
-MESHERS = (occt.tessellate_with_edges, occt.subobject_topology)
+
+
+def display_mesher(shape):
+    """The Python display/pick mesher that still triangulates a master in place.
+    (`tessellate_with_edges` is native and meshes a copy; see
+    test_tessellate_with_edges_leaves_the_master_unmeshed.)"""
+    occt._display_mesh(shape, occt.DISPLAY_DEFLECTION, occt.DISPLAY_EDGE_ANGLE)
+
+
+MESHERS = (display_mesher, occt.subobject_topology)
 
 
 def make_source(region=False):
@@ -128,6 +137,13 @@ class MeshedMasterTransformTests(unittest.TestCase):
         for old, new in zip(before, after):
             self.assertIs(old[0], new[0], "transform replaced the shared display mesh")
             self.assertEqual(old[1:], new[1:], "transform changed cached display data")
+
+    def test_tessellate_with_edges_leaves_the_master_unmeshed(self):
+        master = BRepBuilderAPI_Copy(kernel.master_of(make_source()), True, False).Shape()
+        verts, tris, edges = occt.tessellate_with_edges(master)
+        self.assertTrue(verts and tris and edges)
+        self.assertTrue(all(BRep_Tool.Triangulation_s(face, TopLoc_Location()) is None
+                            for face in occt.unique_faces(master)))
 
     def test_display_mesh_is_the_trigger(self):
         matrix = bridge._xform_matrix(xform_for((2.0, 1.0, 1.0), 0.0))

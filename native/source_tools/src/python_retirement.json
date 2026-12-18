@@ -2795,6 +2795,33 @@
       "note": "Deleted the OCP map/ancestor/BRepAdaptor_Curve record loop of edge_chain. Parity with the retired Python on 48 shapes (primitives, filleted and drilled solids, 41 real breps) x every start edge up to 40 plus 0 and n+1 x 3 option sets = 1,575 cases: identical chains, branch points and refusals."
     },
     {
+      "id": "occt-python-display-tessellation",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "_tessellate"
+      ],
+      "inline": true,
+      "bytes": 10313,
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/display_mesh.rs narwhal_geometry_core_display_mesh_v1 + cpp/display_mesh.inc (OCCT meshes a mesh-free copy, extrusion faces first; REVERSED faces flipped; visible B-Rep edge polygons with periodic seams hidden; extrusion walls zipped into rungs in Rust; frozen document proxy codecs 1-4); Python keeps the ctypes transport and the retry wrapper",
+      "status": "retired",
+      "reachable": "every viewport display mesh (tessellate / tessellate_with_edges via bridge), document proxy validation (document_proxy_tessellation) and Mesh export",
+      "evidence": {
+        "tests": [
+          "native/geometry_core/src/display_mesh.rs",
+          "spike/test_meshed_master_transform.py"
+        ],
+        "mutants": [
+          "display_mesh.rs REVERSED faces not flipped: cylinder_mesh_is_closed_outward_and_draws_only_real_edges RED",
+          "display_mesh.inc periodic seam drawn: cylinder_mesh_is_closed_outward_and_draws_only_real_edges RED",
+          "display_mesh.inc face location ignored: located_faces_are_meshed_where_their_location_puts_them RED",
+          "display_mesh.rs rung order < instead of <=: ruled_wall_is_zipped_into_rungs_between_its_rows RED"
+        ]
+      },
+      "issue": null,
+      "note": "Deleted the OCP bodies of _tessellate, _edge_visibility, _ruled_direction, _ruled_strip and _document_proxy_mesh (RULED_ROW_TOL moved to Rust). _display_mesh/_premesh_extrusion_faces stay for subobject_topology. Parity with the retired Python on 106 shapes (5 primitives, 101 real breps) x {tessellate, tessellate_with_edges, codecs 1-4} = 636 cases: 619 identical vertices, triangles and edges; 17 (3 shapes) have identical vertices and edges and differ only in a few planar triangle diagonals (the native OCCT build's floating point; document_proxy compares display surfaces, not diagonals). The master is no longer left carrying a display triangulation (test_meshed_master_transform now meshes explicitly for its hazard and asserts tessellate_with_edges leaves the master unmeshed). The BRepTools::Clean of the Python path is redundant on the mesh-free copy (equivalent mutant) and was dropped."
+    },
+    {
       "id": "document-worker-dead-exclusive-volume",
       "python_file": "narwhal3d/document_worker.py",
       "symbols": [
