@@ -1068,7 +1068,7 @@ pub unsafe extern "C" fn narwhal_geometry_core_subshapes_v1(
 ) -> i64 {
     catch_unwind(AssertUnwindSafe(|| {
         if input_length == 0
-            || !(1..=3).contains(&kind)
+            || !(1..=5).contains(&kind)
             || !span_metadata_is_valid(input, input_length)
             || (capacity != 0 && !span_metadata_is_valid(output.cast_const(), capacity))
         {
@@ -1739,6 +1739,71 @@ mod tests {
             (ERROR_INVALID_ARGUMENT, 3)
         );
         assert_eq!(part_info(&cone, 2, 0).unwrap_err().1, 3);
+    }
+
+    #[test]
+    fn subshapes_traverse_solids_and_compound_children_in_order() {
+        let cube = replayed(r#"{"kind":"box","dx":1,"dy":1,"dz":1}"#);
+        let cylinder = replayed(r#"{"kind":"cylinder","radius":1,"height":2}"#);
+        let packed = pack_subshapes(&[cylinder.clone(), cube.clone()]);
+        let n = unsafe {
+            crate::exact_conversion::narwhal_geometry_core_compound_v1(
+                packed.as_ptr(),
+                packed.len(),
+                ptr::null_mut(),
+                0,
+            )
+        };
+        assert!(n > 0, "{n}");
+        let mut group = vec![0u8; n as usize];
+        let wrote = unsafe {
+            crate::exact_conversion::narwhal_geometry_core_compound_v1(
+                packed.as_ptr(),
+                packed.len(),
+                group.as_mut_ptr(),
+                group.len(),
+            )
+        };
+        assert_eq!(wrote, n);
+        // Children and solids come back in order: the cylinder (3 faces), then the box (6).
+        for kind in [4, 5] {
+            let faces: Vec<usize> = subshapes(&group, kind)
+                .unwrap()
+                .iter()
+                .map(|part| subshapes(part, 1).unwrap().len())
+                .collect();
+            assert_eq!(faces, vec![3, 6], "kind {kind}");
+        }
+        // A group of a face and a solid: two children, one solid.
+        let face = subshapes(&cylinder, 1).unwrap().remove(0);
+        let mixed_packed = pack_subshapes(&[face, cube.clone()]);
+        let mut mixed = vec![0u8; 1 << 16];
+        let m = unsafe {
+            crate::exact_conversion::narwhal_geometry_core_compound_v1(
+                mixed_packed.as_ptr(),
+                mixed_packed.len(),
+                mixed.as_mut_ptr(),
+                mixed.len(),
+            )
+        };
+        assert!(m > 0, "{m}");
+        mixed.truncate(m as usize);
+        let faces_of = |kind| -> Vec<usize> {
+            subshapes(&mixed, kind)
+                .unwrap()
+                .iter()
+                .map(|part| subshapes(part, 1).unwrap().len())
+                .collect()
+        };
+        assert_eq!(faces_of(5), vec![1, 6]);
+        assert_eq!(faces_of(4), vec![6]);
+        // A lone solid is one solid, but not a group compound.
+        assert_eq!(subshapes(&cube, 4).unwrap().len(), 1);
+        assert_eq!(subshapes(&cube, 5).unwrap_err().code, ERROR_POLICY_REFUSED);
+        assert_eq!(
+            subshapes(&cube, 6).unwrap_err().code,
+            ERROR_INVALID_ARGUMENT
+        );
     }
 
     #[test]

@@ -3231,6 +3231,35 @@
       "note": "Randomized parity against the OCP implementation (degrees 1-4, repeated poles, mixed multiplicities): 477 identical results with 532 breaks and 123 identical undefined-tangent refusals, 0 differences. The test's Python-source TANGENT_MUTATION hooks (first-only, left-sign) became the native mutants above."
     },
     {
+      "id": "occt-python-solid-components-join-unpack",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "solid_components",
+        "join_unpack"
+      ],
+      "inline": true,
+      "bytes": 1614,
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/display_mesh.rs narwhal_geometry_core_subshapes_v1 kinds 4 (every solid occurrence, TopExp_Explorer order) and 5 (a group compound's direct children, TopoDS_Iterator), each an exact BinTools blob",
+      "status": "retired",
+      "reachable": "Boolean results split into solids (bridge boolean commands) and exact Join group extraction (bridge join)",
+      "evidence": {
+        "tests": [
+          "native/geometry_core/src/display_mesh.rs",
+          "spike/test_join_surfaces.py",
+          "spike/test_join_surface_command.py",
+          "spike/test_native_recipe_replay.py"
+        ],
+        "mutants": [
+          "group children read as solids: subshapes_traverse_solids_and_compound_children_in_order RED",
+          "solids read as direct children: subshapes_traverse_solids_and_compound_children_in_order RED",
+          "a non-compound accepted as a group: subshapes_traverse_solids_and_compound_children_in_order RED",
+          "solids in reverse order: subshapes_traverse_solids_and_compound_children_in_order RED"
+        ]
+      },
+      "note": "Parity against the OCP implementation on recipe replays and booleans (one, two and three solids), group compounds and non-compounds: 90 identical results (type, volume, face types, bounds) and 27 identical refusals, 0 differences. Not covered: a compound repeating the same solid twice (explorer occurrences), which no producer makes."
+    },
+    {
       "id": "document-worker-dead-exclusive-volume",
       "python_file": "narwhal3d/document_worker.py",
       "symbols": [

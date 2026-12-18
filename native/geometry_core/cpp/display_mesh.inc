@@ -3,6 +3,7 @@
 // of the shape and is never document geometry.
 #include <BRepMesh_IncrementalMesh.hxx>
 #include <OSD_ThreadPool.hxx>
+#include <TopoDS_Iterator.hxx>
 #include <IMeshTools_Parameters.hxx>
 #include <Poly_PolygonOnTriangulation.hxx>
 #include <Poly_Triangulation.hxx>
@@ -662,11 +663,14 @@ bool topology_kind(const std::uint32_t kind, TopAbs_ShapeEnum& type) {
 // occt_backend.unique_faces / _unique_edges / _unique_vertices: every unique sub-shape of
 // `kind` (1 face, 2 edge, 3 vertex) in TopExp::MapShapes order, each streamed to `sink` as
 // its own BinTools blob (the map key: its location and orientation as first met).
+// Kinds 4 (solid occurrences in explorer order) and 5 (a compound's direct children) are
+// traversals, not unique maps.
 extern "C" std::int32_t narwhal_occt_adapter_subshapes(
     const std::uint8_t* data, const std::size_t length, const std::uint32_t kind,
     void* const sink_context, void (*const sink)(void*, const std::uint8_t*, std::size_t)) noexcept {
-  TopAbs_ShapeEnum type;
-  if (data == nullptr || length == 0 || sink == nullptr || !topology_kind(kind, type)) {
+  TopAbs_ShapeEnum type = TopAbs_SHAPE;
+  if (data == nullptr || length == 0 || sink == nullptr ||
+      !(kind == 4 || kind == 5 || topology_kind(kind, type))) {
     return kInvalidArgument;
   }
   TopoDS_Shape shape;
@@ -676,6 +680,22 @@ extern "C" std::int32_t narwhal_occt_adapter_subshapes(
     return kMalformedBrep;
   }
   try {
+    auto emit = [&](const TopoDS_Shape& part) {
+      const std::string blob = serialize_shape(part);
+      sink(sink_context, reinterpret_cast<const std::uint8_t*>(blob.data()), blob.size());
+    };
+    if (kind == 4) {
+      // occt_backend.solid_components: every solid OCCURRENCE, in TopExp_Explorer order.
+      for (TopExp_Explorer it(shape, TopAbs_SOLID); it.More(); it.Next()) emit(it.Current());
+      return kOk;
+    }
+    if (kind == 5) {
+      // occt_backend.join_unpack: a compound's direct children (TopoDS_Iterator, location
+      // and orientation composed); anything but a compound is kPolicyRefused.
+      if (shape.ShapeType() != TopAbs_COMPOUND) return kPolicyRefused;
+      for (TopoDS_Iterator it(shape); it.More(); it.Next()) emit(it.Value());
+      return kOk;
+    }
     ShapeMap parts;
     map_shapes(shape, type, parts);
     for (int i = 1; i <= parts.Extent(); ++i) {

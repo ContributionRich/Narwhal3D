@@ -942,23 +942,16 @@ def is_valid(shape):
 def solid_components(shape):
     """Extract exact OCCT solids, validating every connected result before publication.
 
-    Python is SDK glue here: TopExp owns topology traversal, not a Python geometry engine.
+    NATIVE (`narwhal_geometry_core_subshapes_v1` kind 4): every solid occurrence in
+    TopExp_Explorer order, each read back from its own exact BinTools blob.
     """
     _need()
-    from OCP.TopAbs import TopAbs_SOLID
-    from OCP.TopExp import TopExp_Explorer
-    from OCP.TopoDS import TopoDS
-
     if not is_valid(shape):
         raise KernelError("boolean result is not valid")
-    explorer = TopExp_Explorer(shape, TopAbs_SOLID)
-    solids = []
-    while explorer.More():
-        solid = TopoDS.Solid(explorer.Current())
+    solids = _native_parts(_distance_bytes(shape), 4)
+    for solid in solids:
         if not is_airtight(solid) or not volume(solid) > 0:
             raise KernelError("boolean component is not airtight with positive volume")
-        solids.append(solid)
-        explorer.Next()
     if not solids:
         raise KernelError("boolean produced no solid -- the inputs may not overlap")
     return solids
@@ -1439,7 +1432,8 @@ ANALYTIC_FACE_TYPES = ("PLANE", "CYLINDER", "SPHERE", "CONE", "TORUS",
 # --------------------------------------------------------------------------
 
 #: Sub-shape kinds of `narwhal_geometry_core_subshapes_v1` and the class each is read back as.
-_SUBSHAPE_KINDS = {1: "TopoDS_Face", 2: "TopoDS_Edge", 3: "TopoDS_Vertex"}
+_SUBSHAPE_KINDS = {1: "TopoDS_Face", 2: "TopoDS_Edge", 3: "TopoDS_Vertex", 4: "TopoDS_Solid",
+                   5: "TopoDS_Shape"}
 #: id(parent) -> (weakref, guard, {kind: [sub-shapes]}): the lists a parent's callers share, so
 #: the same parent yields the very same sub-shape objects on every call.
 _SUBSHAPES = {}
@@ -1454,32 +1448,12 @@ def _native_subshapes(shape, kind):
     unique-shape map order. NATIVE (`narwhal_geometry_core_subshapes_v1`): each is read back
     from its own exact BinTools blob, so sub-shapes from one call do not share topology with
     each other or with `shape` -- ask `incident_ids` for incidence, never `IsSame`."""
-    import ctypes
-    from .. import native_geometry
-
     _need()
     key, guard = id(shape), _distance_guard(shape)
     hit = _SUBSHAPES.get(key)
     if hit is not None and hit[0]() is shape and hit[1] == guard and kind in hit[2]:
         return list(hit[2][kind])
-    data = _distance_bytes(shape)
-    with native_geometry._lock:
-        fn = _native_distance_fn(native_geometry, "subshapes")
-        n = int(fn(data, len(data), kind, None, 0))
-        if n > 0:
-            out = (ctypes.c_ubyte * n)()
-            n = int(fn(data, len(data), kind, out, n))
-    if n < 0:
-        raise KernelError(f"native sub-shapes refused ({n})")
-    packed = bytes(out) if n > 0 else b""
-    parts, at = [], 0
-    while at < len(packed):
-        size = int.from_bytes(packed[at:at + 8], "little")
-        blob = packed[at + 8:at + 8 + size]
-        at += 8 + size
-        part = shape_from_bytes(blob, as_type=_SUBSHAPE_KINDS[kind])
-        _remember_subshape_bytes(part, blob)
-        parts.append(part)
+    parts = _native_parts(_distance_bytes(shape), kind)
     if hit is None or hit[0]() is not shape or hit[1] != guard:
         try:
             ref = weakref.ref(shape, lambda _r, k=key: _SUBSHAPES.pop(k, None))
@@ -1492,6 +1466,39 @@ def _native_subshapes(shape, kind):
         _SUBSHAPES[key] = hit
     hit[2][kind] = parts
     return list(parts)
+
+
+def _native_parts(data, kind):
+    """`narwhal_geometry_core_subshapes_v1` on BinTools `data`: kinds 1-3 the unique maps,
+    4 every solid occurrence in explorer order, 5 a compound's direct children (status -7
+    when `data` is not a compound). Each part is read back from its own exact blob."""
+    import ctypes
+    from .. import native_geometry
+
+    with native_geometry._lock:
+        fn = _native_distance_fn(native_geometry, "subshapes")
+        n = int(fn(data, len(data), kind, None, 0))
+        if n > 0:
+            out = (ctypes.c_ubyte * n)()
+            n = int(fn(data, len(data), kind, out, n))
+    if n < 0:
+        raise _PartsRefused(n)
+    packed = bytes(out) if n > 0 else b""
+    parts, at = [], 0
+    while at < len(packed):
+        size = int.from_bytes(packed[at:at + 8], "little")
+        blob = packed[at + 8:at + 8 + size]
+        at += 8 + size
+        part = shape_from_bytes(blob, as_type=_SUBSHAPE_KINDS[kind])
+        _remember_subshape_bytes(part, blob)
+        parts.append(part)
+    return parts
+
+
+class _PartsRefused(KernelError):
+    def __init__(self, status):
+        super().__init__(f"native sub-shapes refused ({status})")
+        self.status = status
 
 
 def _remember_subshape_bytes(part, blob):
@@ -3397,16 +3404,15 @@ def join_pack(shapes):
 
 
 def join_unpack(data):
-    """SDK-only direct result extraction, in native report order; no face matching."""
+    """SDK-only direct result extraction, in native report order; no face matching.
+    NATIVE (`narwhal_geometry_core_subshapes_v1` kind 5): the group compound's direct
+    children, each read back from its own exact BinTools blob."""
     _need()
-    from OCP.TopoDS import TopoDS_Iterator
-    from OCP.TopAbs import TopAbs_COMPOUND
-    shape = shape_from_bytes(data)
-    if shape.ShapeType() != TopAbs_COMPOUND:
-        raise KernelError("exact Join output is not a group compound")
-    groups = []
-    iterator = TopoDS_Iterator(shape)
-    while iterator.More():
-        groups.append(iterator.Value())
-        iterator.Next()
-    return groups
+    try:
+        return _native_parts(bytes(data), 5)
+    except _PartsRefused as e:
+        if e.status == -7:
+            raise KernelError("exact Join output is not a group compound") from None
+        if e.status == -5:
+            raise KernelError("the binary BRep could not be read") from None
+        raise
