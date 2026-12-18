@@ -219,7 +219,10 @@ def run_layer_plan(cmd, ctx, chosen=(), picked=None, answers=(), options=0):
     ok, records = native_command.layer_plan(cmd.op, options, ctx.model.current_layer_index,
                                             layers, objects, answers)
     if ok and any(r[0] in "NMCVK" for r in records):
-        ctx.note_change(cmd.name)
+        # The current layer is session state outside the Undo snapshot (as Layer's Current
+        # option): a plan that only changes it records no Undo step.
+        if any(r[0] in "NMCV" for r in records):
+            ctx.note_change(cmd.name)
         new = None
         for kind, *rest in records:
             layer = (new if rest[-1] == "-1" else int(rest[-1])) if kind in "MCK" else None

@@ -392,6 +392,7 @@ const REVIEWED_DISPATCH_SHA: &str =
 // Native Extend preview: + Extend host session suite (PURE_SUITES).
 // g37-wiring: + toolbar UI actions and AutoSave Options suite (BLENDER_SUITES).
 // g37-layers: + native layer commands host suite (PURE_SUITES).
+// g37-layers: + native layer commands host suite (BLENDER_SUITES).
 const REVIEWED_ADDITIONS: [&str; 153] = [
     r#"    spike/test_changedegree.py
 "#,
