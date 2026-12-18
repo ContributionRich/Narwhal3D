@@ -3260,6 +3260,33 @@
       "note": "Parity against the OCP implementation on recipe replays and booleans (one, two and three solids), group compounds and non-compounds: 90 identical results (type, volume, face types, bounds) and 27 identical refusals, 0 differences. Not covered: a compound repeating the same solid twice (explorer occurrences), which no producer makes."
     },
     {
+      "id": "occt-python-bevel-edge-endpoints",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "bevel_edge_endpoints"
+      ],
+      "inline": true,
+      "bytes": 598,
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/display_mesh.rs narwhal_geometry_core_edge_ends_v1 (TopExp::FirstVertex/LastVertex with the unique-map edge's own orientation)",
+      "status": "retired",
+      "reachable": "Variable fillet and chamfer radius handles: solid_commands edge selection, bridge.bevel_edge_endpoints_occt and bevel_edges anchors",
+      "evidence": {
+        "tests": [
+          "native/geometry_core/src/display_mesh.rs",
+          "spike/test_variable_edge_fillet.py",
+          "spike/test_fillet_handle_input.py"
+        ],
+        "mutants": [
+          "edge orientation ignored: edge_ends_follow_the_edge_walking_direction RED",
+          "first and last ends swapped: edge_ends_follow_the_edge_walking_direction RED",
+          "degenerated edge accepted: edge_ends_follow_the_edge_walking_direction RED",
+          "one-past-the-end index accepted: edge_ends_follow_the_edge_walking_direction RED"
+        ]
+      },
+      "note": "Parity against the OCP implementation on recipe replays, mirrored, rotated and reversed shapes and single faces (every index plus 0, -1, n+1 and 1.5): 1011 identical results and 645 identical refusals with the same messages, 0 differences."
+    },
+    {
       "id": "document-worker-dead-exclusive-volume",
       "python_file": "narwhal3d/document_worker.py",
       "symbols": [

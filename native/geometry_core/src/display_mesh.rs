@@ -24,6 +24,13 @@ extern "C" {
         sink_context: *mut c_void,
         sink: unsafe extern "C" fn(*mut c_void, *const f64, usize),
     ) -> i32;
+    fn narwhal_occt_adapter_edge_ends(
+        data: *const u8,
+        length: usize,
+        index: u64,
+        out: *mut f64,
+        count: *mut usize,
+    ) -> i32;
     fn narwhal_occt_adapter_kink_parameters(
         data: *const u8,
         length: usize,
@@ -877,6 +884,68 @@ pub unsafe extern "C" fn narwhal_geometry_core_part_info_v1(
     .unwrap_or(ERROR_UNEXPECTED_FAILURE)
 }
 
+/// Oriented world end points `[first xyz, last xyz]` of unique edge `index` (1-based), in
+/// its topological walking direction. `Err((ERROR_INVALID_ARGUMENT, edge count))` when out
+/// of range; `ERROR_POLICY_REFUSED` for a degenerated edge or a missing vertex.
+pub fn edge_ends(brep: &[u8], index: u64) -> Result<[f64; 6], (i64, usize)> {
+    let mut out = [0.0f64; 6];
+    let mut count = 0usize;
+    let status = unsafe {
+        narwhal_occt_adapter_edge_ends(
+            brep.as_ptr(),
+            brep.len(),
+            index,
+            out.as_mut_ptr(),
+            &mut count,
+        )
+    };
+    if status != ADAPTER_OK {
+        return Err((adapter_error(status), count));
+    }
+    Ok(out)
+}
+
+/// [`edge_ends`]: writes 6 doubles and returns 0; an out-of-range `index` returns
+/// `ERROR_INVALID_ARGUMENT` with the edge count in `*count`; other errors negative.
+/// # Safety
+/// `input` readable for `input_length` bytes, `output` writable for 6 f64s, `count` for one.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_edge_ends_v1(
+    input: *const u8,
+    input_length: usize,
+    index: u64,
+    output: *mut f64,
+    count: *mut u64,
+) -> i64 {
+    catch_unwind(AssertUnwindSafe(|| {
+        if input_length == 0
+            || output.is_null()
+            || count.is_null()
+            || !span_metadata_is_valid(input, input_length)
+        {
+            return ERROR_INVALID_ARGUMENT;
+        }
+        if input_length > MAX_BUFFER_BYTES {
+            return ERROR_LIMIT_EXCEEDED;
+        }
+        let brep = unsafe { std::slice::from_raw_parts(input, input_length) };
+        match edge_ends(brep, index) {
+            Ok(values) => {
+                unsafe {
+                    ptr::copy_nonoverlapping(values.as_ptr(), output, 6);
+                    *count = 0;
+                }
+                0
+            }
+            Err((code, edges)) => {
+                unsafe { *count = edges as u64 };
+                code
+            }
+        }
+    }))
+    .unwrap_or(ERROR_UNEXPECTED_FAILURE)
+}
+
 /// The exact interior G1 breaks of the ONE edge in `brep` (the one-degree rule
 /// `extrusion_crease_curves` uses); empty when its 3D curve is not a B-spline.
 /// `ERROR_POLICY_REFUSED` for an undefined one-sided tangent; `ERROR_INVALID_ARGUMENT` when
@@ -1651,6 +1720,47 @@ mod tests {
                 (v(&poles[0]), v(poles.last().unwrap()))
             }
         }
+    }
+
+    #[test]
+    fn edge_ends_follow_the_edge_walking_direction() {
+        // A degree-1 polyline wire: its two edges walk (0,0,0)->(2,0,0)->(2,3,0).
+        let wire = crate::recipe_profiles::wire_bytes(
+            br#"{"ctype":"polyline","points":[[0,0,0],[2,0,0],[2,3,0]]}"#,
+            false,
+        )
+        .unwrap();
+        let mut ends: Vec<[f64; 6]> = (1..=2).map(|e| edge_ends(&wire, e).unwrap()).collect();
+        ends.sort_by(|a, b| a[0].total_cmp(&b[0]).then(a[4].total_cmp(&b[4])));
+        assert_eq!(
+            ends,
+            vec![
+                [0.0, 0.0, 0.0, 2.0, 0.0, 0.0],
+                [2.0, 0.0, 0.0, 2.0, 3.0, 0.0]
+            ]
+        );
+        assert_eq!(edge_ends(&wire, 3), Err((ERROR_INVALID_ARGUMENT, 2)));
+        assert_eq!(edge_ends(&wire, 0), Err((ERROR_INVALID_ARGUMENT, 2)));
+        // Each box face walks one closed loop: its edges' starts are exactly their ends. Half
+        // of the edges run reversed in their face, so ignoring orientation breaks the loop.
+        let cube = replayed(r#"{"kind":"box","dx":1,"dy":2,"dz":3}"#);
+        for face in subshapes(&cube, 1).unwrap() {
+            let ends: Vec<[f64; 6]> = (1..=4).map(|e| edge_ends(&face, e).unwrap()).collect();
+            let key = |p: &[f64]| p.iter().map(|v| v.to_bits()).collect::<Vec<u64>>();
+            let mut starts: Vec<Vec<u64>> = ends.iter().map(|e| key(&e[..3])).collect();
+            let mut stops: Vec<Vec<u64>> = ends.iter().map(|e| key(&e[3..])).collect();
+            starts.sort();
+            stops.sort();
+            assert_eq!(starts, stops, "a face loop does not close");
+            starts.dedup();
+            assert_eq!(starts.len(), 4, "four distinct corners");
+        }
+        // A cone's apex edge is degenerated: no usable ends.
+        let cone = replayed(r#"{"kind":"cone","radius":2,"height":3}"#);
+        let refused = (1..=3)
+            .filter(|&e| matches!(edge_ends(&cone, e), Err((ERROR_POLICY_REFUSED, 3))))
+            .count();
+        assert_eq!(refused, 1);
     }
 
     #[test]

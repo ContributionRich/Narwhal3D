@@ -908,3 +908,47 @@ extern "C" std::int32_t narwhal_occt_adapter_kink_parameters(const std::uint8_t*
     return kUnexpectedFailure;
   }
 }
+
+// occt_backend.bevel_edge_endpoints: the oriented world end points of unique edge `index`
+// (1-based): out = [first xyz, last xyz] from TopExp::FirstVertex/LastVertex with the
+// edge's own orientation, i.e. its topological walking direction. `*count` receives the
+// edge count; an out-of-range index is kInvalidArgument, a degenerated edge or a missing
+// vertex kPolicyRefused.
+extern "C" std::int32_t narwhal_occt_adapter_edge_ends(const std::uint8_t* data,
+                                                       const std::size_t length,
+                                                       const std::uint64_t index,
+                                                       double* const out,
+                                                       std::size_t* const count) noexcept {
+  if (data == nullptr || length == 0 || out == nullptr || count == nullptr) {
+    return kInvalidArgument;
+  }
+  TopoDS_Shape shape;
+  try {
+    shape = decoded_distance_shape(data, length);
+  } catch (...) {
+    return kMalformedBrep;
+  }
+  try {
+    ShapeMap edges;
+    map_shapes(shape, TopAbs_EDGE, edges);
+    *count = static_cast<std::size_t>(edges.Extent());
+    if (index < 1 || index > static_cast<std::uint64_t>(edges.Extent())) return kInvalidArgument;
+    const TopoDS_Edge edge = TopoDS::Edge(edges.FindKey(static_cast<int>(index)));
+    const TopoDS_Vertex first = TopExp::FirstVertex(edge, Standard_True);
+    const TopoDS_Vertex last = TopExp::LastVertex(edge, Standard_True);
+    if (BRep_Tool::Degenerated(edge) || first.IsNull() || last.IsNull()) return kPolicyRefused;
+    const gp_Pnt a = BRep_Tool::Pnt(first);
+    const gp_Pnt b = BRep_Tool::Pnt(last);
+    out[0] = a.X();
+    out[1] = a.Y();
+    out[2] = a.Z();
+    out[3] = b.X();
+    out[4] = b.Y();
+    out[5] = b.Z();
+    return kOk;
+  } catch (const Standard_Failure&) {
+    return kKernelFailure;
+  } catch (...) {
+    return kUnexpectedFailure;
+  }
+}

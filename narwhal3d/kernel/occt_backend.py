@@ -2727,6 +2727,7 @@ def _native_distance_fn(native_geometry, name):
         "face_plane": [ctypes.c_char_p, sz, dp],
         "schema1_volume": [ctypes.c_char_p, sz, dp],
         "kink_parameters": [ctypes.c_char_p, sz, dp, sz],
+        "edge_ends": [ctypes.c_char_p, sz, ctypes.c_uint64, dp, ctypes.POINTER(ctypes.c_uint64)],
         "binary_format": [],
         "validation_threads": [ctypes.c_uint32],
         "part_info": [ctypes.c_char_p, sz, ctypes.c_uint32, ctypes.c_uint64, dp,
@@ -3169,22 +3170,29 @@ def bevel_edge_endpoints(shape, indices):
     Order is the edge's topological walking direction, not sorted coordinates. Persist these
     coordinates with the radii: map order and even edge orientation may change on replay.
     Closed edges have coincident ends; they support constant, not independent-end laws.
-    This is OCCT inspection/interop, not a Python geometry implementation.
+    NATIVE (`narwhal_geometry_core_edge_ends_v1`): TopExp First/LastVertex on the edge's
+    own orientation.
     """
-    from OCP.BRep import BRep_Tool
-    from OCP.TopExp import TopExp
+    import ctypes
+    from .. import native_geometry
 
-    edges = _unique_edges(shape)
+    data = _distance_bytes(shape)
+    out = (ctypes.c_double * 6)()
+    count = ctypes.c_uint64(0)
     result = {}
     for index in indices:
         i = int(index)
-        if i != index or not 1 <= i <= len(edges):
-            raise KernelError(f"invalid bevel edge index {index}; expected 1..{len(edges)}")
-        edge = edges[i - 1]
-        vertices = (TopExp.FirstVertex_s(edge, True), TopExp.LastVertex_s(edge, True))
-        if BRep_Tool.Degenerated_s(edge) or any(v.IsNull() for v in vertices):
+        with native_geometry._lock:
+            fn = _native_distance_fn(native_geometry, "edge_ends")
+            status = int(fn(data, len(data), max(0, i), out, ctypes.byref(count)))
+        if i != index or status == -1:
+            edges = int(count.value) if status == -1 else len(_unique_edges(shape))
+            raise KernelError(f"invalid bevel edge index {index}; expected 1..{edges}")
+        if status == -7:
             raise KernelError(f"edge {i} has no usable fillet endpoints")
-        result[i] = [list(BRep_Tool.Pnt_s(v).Coord()) for v in vertices]
+        if status != 0:
+            raise KernelError(f"native edge end query failed ({status})")
+        result[i] = [list(out[0:3]), list(out[3:6])]
     return result
 
 
