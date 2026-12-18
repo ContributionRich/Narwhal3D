@@ -104,11 +104,42 @@ pub fn snapshot(src: &Path, dst: &Path) -> Result<(), String> {
         fs::copy(p, dst.join(n)).map_err(|e| e.to_string())?;
     }
     let manifest = fs::read_to_string(dst.join("Cargo.toml")).map_err(|e| e.to_string())?;
-    if src.join("build.rs").exists() || manifest.contains("build =") || manifest.contains("path =")
-    {
+    if src.join("build.rs").exists() || manifest.contains("build =") {
         return Err("unsupported build hook/path dependency".into());
     }
+    // A sibling crate path dependency (`path = "../x"`) is never mutated: the snapshot
+    // refers to its canonical absolute location, which must be a separate crate.
+    let manifest = absolute_path_dependencies(&manifest, src)?;
+    fs::write(dst.join("Cargo.toml"), manifest).map_err(|e| e.to_string())?;
     Ok(())
+}
+fn absolute_path_dependencies(manifest: &str, src: &Path) -> Result<String, String> {
+    let own = fs::canonicalize(src).map_err(|e| e.to_string())?;
+    let mut out = String::with_capacity(manifest.len());
+    let mut rest = manifest;
+    while let Some(at) = rest.find("path =") {
+        let (head, tail) = rest.split_at(at);
+        out.push_str(head);
+        let after = tail["path =".len()..].trim_start();
+        let quoted = after
+            .strip_prefix('"')
+            .and_then(|v| v.find('"').map(|end| &v[..end]))
+            .ok_or("unsupported build hook/path dependency")?;
+        let dep = fs::canonicalize(src.join(quoted))
+            .map_err(|_| "unsupported build hook/path dependency".to_string())?;
+        if dep.starts_with(&own) || !dep.join("Cargo.toml").is_file() {
+            return Err("unsupported build hook/path dependency".into());
+        }
+        let text = dep.to_str().ok_or("unsupported path")?;
+        if text.contains('"') || text.contains('\\') {
+            return Err("unsupported path".into());
+        }
+        out.push_str(&format!("path = \"{text}\""));
+        let consumed = tail.len() - after.len() + quoted.len() + 2;
+        rest = &tail[consumed..];
+    }
+    out.push_str(rest);
+    Ok(out)
 }
 pub fn source_hash(src: &Path) -> String {
     let mut paths: Vec<_> = fs::read_dir(src.join("src"))
@@ -285,6 +316,42 @@ pub fn classify(code: i32, out: &str, rust: bool) -> Status {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn snapshot_points_sibling_path_dependencies_at_their_absolute_crate() {
+        let root = std::env::temp_dir().join(format!("nw-snapshot-path-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        for c in ["a/src", "b/src"] {
+            fs::create_dir_all(root.join(c)).unwrap();
+        }
+        fs::write(root.join("b/Cargo.toml"), "[package]\nname='b'\n").unwrap();
+        fs::write(root.join("a/src/lib.rs"), "").unwrap();
+        fs::write(root.join("a/Cargo.lock"), "").unwrap();
+        fs::write(
+            root.join("a/Cargo.toml"),
+            "[dependencies]\nb = { path = \"../b\" }\n",
+        )
+        .unwrap();
+        snapshot(&root.join("a"), &root.join("snap")).unwrap();
+        let b = fs::canonicalize(root.join("b")).unwrap();
+        assert_eq!(
+            fs::read_to_string(root.join("snap/Cargo.toml")).unwrap(),
+            format!("[dependencies]\nb = {{ path = \"{}\" }}\n", b.display())
+        );
+        // A path into the mutated crate itself, or to a non-crate, stays refused.
+        for bad in ["\"./src\"", "\"../nowhere\""] {
+            fs::write(
+                root.join("a/Cargo.toml"),
+                format!("[dependencies]\nb = {{ path = {bad} }}\n"),
+            )
+            .unwrap();
+            let _ = fs::remove_dir_all(root.join("snap"));
+            assert!(
+                snapshot(&root.join("a"), &root.join("snap")).is_err(),
+                "{bad}"
+            );
+        }
+        fs::remove_dir_all(&root).unwrap();
+    }
     #[test]
     fn catalog_guard() {
         catalog();
