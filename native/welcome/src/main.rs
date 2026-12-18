@@ -2287,7 +2287,12 @@ fn main() -> eframe::Result {
                 std::process::exit(0);
             }
             Err(error) => {
-                eprintln!("narwhal-welcome: {error}");
+                // Named refusals keep the launcher's exact wording.
+                if error.starts_with("error: ") {
+                    eprintln!("{error}");
+                } else {
+                    eprintln!("narwhal-welcome: {error}");
+                }
                 std::process::exit(2);
             }
         }

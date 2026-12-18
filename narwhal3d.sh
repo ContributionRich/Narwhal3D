@@ -82,11 +82,16 @@ fi
 WELCOME="${ROOT}/artifacts/welcome/${runtime_platform}-${runtime_arch}/narwhal-welcome"
 [ -x "$WELCOME" ] || WELCOME="${ROOT}/runtime/${runtime_platform}-${runtime_arch}/bin/narwhal-welcome"
 if [ -x "$WELCOME" ]; then
+  # It also exports the development exact-save helper and, for a launch, refuses with
+  # BrepWriterMissing (exit 2) when no helper is available.
+  require_brep_writer=--require-brep-writer
+  [[ "${1:-}" != --install && "${1:-}" != --uninstall ]] || require_brep_writer=
   native_paths="$("$WELCOME" --native-paths --root "$ROOT" --platform "$runtime_platform" \
-    --arch "$runtime_arch")" || exit 2
+    --arch "$runtime_arch" $require_brep_writer)" || exit 2
   while IFS='=' read -r native_name native_path; do
     case "$native_name" in
       NARWHAL_PURE_CORE|NARWHAL_SELECTION_CORE|NARWHAL_CDR_CORE|NARWHAL_GEOMETRY_CORE|NARWHAL_PLATFORM_CORE) ;;
+      NARWHAL3D_BREP_WRITER) ;;
       *) continue ;;
     esac
     if [ -n "$native_path" ]; then
@@ -95,26 +100,12 @@ if [ -x "$WELCOME" ]; then
     fi
   done <<<"$native_paths"
 fi
-# A source checkout uses the exact-save helper built by scripts/setup_dev_native.sh; packages ship
-# their own in narwhal3d/kernel/bin, which onbrep.py finds without this variable.
-dev_brep_writer="$ROOT/artifacts/brep-writer/${runtime_platform}-${runtime_arch}/brep_writer-${runtime_platform}-${runtime_arch}"
-if [[ -z "${NARWHAL3D_BREP_WRITER:-}" && -x "$dev_brep_writer" ]]; then
-  export NARWHAL3D_BREP_WRITER="$dev_brep_writer"
-fi
-# MANDATORY in a source checkout (packages ship kernel/bin/brep_writer-*). Without it every
-# exact solid becomes a triangulated proxy (MEASURED ~800x larger). Explicit opt-out:
-# NARWHAL3D_ALLOW_NO_BREP_WRITER=1. --install/--uninstall only write desktop integration and
-# never save geometry, so they do not need the helper.
-shipped_brep_writer="$ROOT/narwhal3d/kernel/bin/brep_writer-${runtime_platform}-${runtime_arch}"
-if [[ "${1:-}" != --install && "${1:-}" != --uninstall \
-      && -z "${NARWHAL3D_ALLOW_NO_BREP_WRITER:-}" && ! -x "${NARWHAL3D_BREP_WRITER:-}" \
-      && ! -x "$shipped_brep_writer" && ! -x "$shipped_brep_writer.exe" ]]; then
-  echo "error: BrepWriterMissing: the exact-save helper (brep_writer ONBREP 1) is not available;" \
-       "run scripts/setup_dev_native.sh, or set NARWHAL3D_ALLOW_NO_BREP_WRITER=1 to run degraded on purpose" >&2
-  exit 2
-fi
 
 if [[ "${NARWHAL3D_LAUNCHER_TEST:-}" == native-paths ]]; then
+  if [[ ! -x "$WELCOME" ]]; then
+    echo "[narwhal3d] native startup entry not found at $WELCOME; it resolves the native paths." >&2
+    exit 2
+  fi
   printf 'NARWHAL_PURE_CORE=%s\n' "${NARWHAL_PURE_CORE:-}"
   printf 'NARWHAL_SELECTION_CORE=%s\n' "${NARWHAL_SELECTION_CORE:-}"
   printf 'NARWHAL_CDR_CORE=%s\n' "${NARWHAL_CDR_CORE:-}"

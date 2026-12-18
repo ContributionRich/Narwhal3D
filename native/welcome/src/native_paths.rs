@@ -92,13 +92,75 @@ pub fn library_lines(
         .collect()
 }
 
-/// `--native-paths --root R --platform P --arch A`: print the library lines.
+/// Message (and exit status 2) when the exact-save helper is missing.
+pub const BREP_WRITER_MISSING: &str = "error: BrepWriterMissing: the exact-save helper \
+(brep_writer ONBREP 1) is not available; run scripts/setup_dev_native.sh, or set \
+NARWHAL3D_ALLOW_NO_BREP_WRITER=1 to run degraded on purpose";
+
+fn executable(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        path.metadata()
+            .map(|m| m.permissions().mode() & 0o111 != 0)
+            .unwrap_or(false)
+    }
+    #[cfg(not(unix))]
+    {
+        path.exists()
+    }
+}
+
+/// The development exact-save helper to export, when nothing is configured.
+pub fn dev_brep_writer(
+    root: &Path,
+    platform: &str,
+    arch: &str,
+    env: &impl Fn(&str) -> Option<String>,
+) -> Option<PathBuf> {
+    if env("NARWHAL3D_BREP_WRITER").is_some_and(|v| !v.is_empty()) {
+        return None;
+    }
+    let name = format!("brep_writer-{platform}-{arch}");
+    let dev = root
+        .join(format!("artifacts/brep-writer/{platform}-{arch}"))
+        .join(name);
+    executable(&dev).then_some(dev)
+}
+
+/// Whether an exact-save helper is available: the configured one, or the
+/// helper shipped in the package. `NARWHAL3D_ALLOW_NO_BREP_WRITER` waives it.
+pub fn brep_writer_available(
+    root: &Path,
+    platform: &str,
+    arch: &str,
+    configured: Option<&str>,
+    env: &impl Fn(&str) -> Option<String>,
+) -> bool {
+    if env("NARWHAL3D_ALLOW_NO_BREP_WRITER").is_some_and(|v| !v.is_empty()) {
+        return true;
+    }
+    let shipped = root.join(format!(
+        "narwhal3d/kernel/bin/brep_writer-{platform}-{arch}"
+    ));
+    configured.is_some_and(|c| !c.is_empty() && executable(Path::new(c)))
+        || executable(&shipped)
+        || executable(&shipped.with_file_name(format!("brep_writer-{platform}-{arch}.exe")))
+}
+
+/// `--native-paths --root R --platform P --arch A [--require-brep-writer]`:
+/// print the library lines and the development exact-save helper, if any.
 pub fn run(args: &[String]) -> Result<String, String> {
     let mut root = None;
     let mut platform = None;
     let mut arch = None;
+    let mut require_brep_writer = false;
     let mut rest = args.iter();
     while let Some(flag) = rest.next() {
+        if flag == "--require-brep-writer" {
+            require_brep_writer = true;
+            continue;
+        }
         let value = rest.next().ok_or(format!("{flag} needs a value"))?;
         match flag.as_str() {
             "--root" => root = Some(PathBuf::from(value)),
@@ -110,7 +172,24 @@ pub fn run(args: &[String]) -> Result<String, String> {
     let root = root.ok_or("--root is required")?;
     let platform = platform.ok_or("--platform is required")?;
     let arch = arch.ok_or("--arch is required")?;
-    let lines = library_lines(&root, &platform, &arch, |k| std::env::var(k).ok());
+    let env = |k: &str| std::env::var(k).ok();
+    let mut lines = library_lines(&root, &platform, &arch, env);
+    let dev = dev_brep_writer(&root, &platform, &arch, &env);
+    let configured = dev
+        .as_ref()
+        .map(|p| p.to_string_lossy().into_owned())
+        .or_else(|| env("NARWHAL3D_BREP_WRITER"));
+    if require_brep_writer
+        && !brep_writer_available(&root, &platform, &arch, configured.as_deref(), &env)
+    {
+        return Err(BREP_WRITER_MISSING.to_string());
+    }
+    if let Some(dev) = dev {
+        lines.push((
+            "NARWHAL3D_BREP_WRITER".into(),
+            dev.to_string_lossy().into_owned(),
+        ));
+    }
     Ok(lines.iter().map(|(k, v)| format!("{k}={v}\n")).collect())
 }
 
@@ -136,6 +215,65 @@ mod tests {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(&path, b"x").unwrap();
         path
+    }
+
+    fn exec(path: PathBuf) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        put(path.clone());
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    #[test]
+    fn brep_writer_rules() {
+        let t = tree("brep");
+        let r = &t.0;
+        let none = |_: &str| None;
+        let dev_path = r.join("artifacts/brep-writer/linux-x86_64/brep_writer-linux-x86_64");
+        put(dev_path.clone());
+        assert_eq!(
+            dev_brep_writer(r, "linux", "x86_64", &none),
+            None,
+            "not executable"
+        );
+        assert!(!brep_writer_available(r, "linux", "x86_64", None, &none));
+        exec(dev_path.clone());
+        assert_eq!(
+            dev_brep_writer(r, "linux", "x86_64", &none),
+            Some(dev_path.clone())
+        );
+        let set = |k: &str| (k == "NARWHAL3D_BREP_WRITER").then(|| "/custom".to_string());
+        assert_eq!(
+            dev_brep_writer(r, "linux", "x86_64", &set),
+            None,
+            "configured wins"
+        );
+        assert!(brep_writer_available(
+            r,
+            "linux",
+            "x86_64",
+            dev_path.to_str(),
+            &none
+        ));
+        assert!(!brep_writer_available(
+            r,
+            "linux",
+            "x86_64",
+            Some("/missing"),
+            &none
+        ));
+        let allow = |k: &str| (k == "NARWHAL3D_ALLOW_NO_BREP_WRITER").then(|| "1".to_string());
+        assert!(brep_writer_available(
+            r,
+            "linux",
+            "x86_64",
+            Some("/missing"),
+            &allow
+        ));
+        exec(r.join("narwhal3d/kernel/bin/brep_writer-linux-x86_64.exe"));
+        assert!(brep_writer_available(r, "linux", "x86_64", None, &none));
+        assert!(BREP_WRITER_MISSING.ends_with("to run degraded on purpose"));
+        assert!(BREP_WRITER_MISSING.contains("available; run scripts"));
     }
 
     #[test]

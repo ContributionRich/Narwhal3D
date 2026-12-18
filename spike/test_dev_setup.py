@@ -135,8 +135,10 @@ self_check = subprocess.run([str(ROOT / "scripts/setup_dev_native.sh"), "--self-
 check(self_check.returncode == 0 and "self-check: OK" in self_check.stdout,
       "setup_dev_native.sh --self-check passes without downloads")
 launcher = (ROOT / "narwhal3d.sh").read_text(encoding="utf-8")
-check('dev_brep_writer="$ROOT/artifacts/brep-writer/' in launcher
-      and 'if [[ -z "${NARWHAL3D_BREP_WRITER:-}" && -x "$dev_brep_writer" ]]' in launcher,
+# The welcome entry's native_paths tests (Rust) cover when the development helper is chosen;
+# the launcher must delegate that choice and the BrepWriterMissing refusal to it.
+check('--native-paths --root "$ROOT"' in launcher and "--require-brep-writer" in launcher
+      and "NARWHAL3D_BREP_WRITER) ;;" in launcher,
       "the launcher uses the development exact-save helper only when nothing else is configured")
 
 # GUI suites strip NARWHAL* variables and rebuild them from the launcher's native-paths report, so
