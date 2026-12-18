@@ -22,6 +22,7 @@ use std::collections::BTreeSet;
 
 mod annot;
 mod clipboard;
+mod ctxmenu;
 mod docstate;
 mod input;
 mod insert;
@@ -150,6 +151,8 @@ pub struct App {
     )>,
     /// The pane whose title menu is open (it uses the choose popup).
     view_menu: Option<usize>,
+    /// The open context or middle-button menu's row actions (it uses the choose popup).
+    popup_actions: Option<Vec<ctxmenu::Action>>,
 }
 
 /// A running Gumball drag.
@@ -600,6 +603,7 @@ impl App {
             press: None,
             choosing: None,
             view_menu: None,
+            popup_actions: None,
             isolated: Vec::new(),
             points_on: Vec::new(),
             sel_points: Vec::new(),
@@ -3335,6 +3339,15 @@ impl App {
         // An open popup is on top of everything, the chrome included.
         if self.hud.choose_popup.is_some() {
             let hit = self.hud.click(x, y, self.width, self.height);
+            if let Some(actions) = self.popup_actions.take() {
+                return match hit {
+                    Click::Choose(row) => self.popup_pick(actions, row),
+                    _ => Changed {
+                        redraw: true,
+                        ..Default::default()
+                    },
+                };
+            }
             if let Some(view) = self.view_menu.take() {
                 return match hit {
                     Click::Choose(row) => self.view_menu_pick(view, row),

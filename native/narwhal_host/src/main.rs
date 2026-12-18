@@ -792,13 +792,21 @@ mod window {
                     self.apply(c);
                 }
                 WindowEvent::Ime(ime) => match ime {
-                    Ime::Preedit(text, _) => self.preedit = !text.is_empty(),
+                    Ime::Preedit(text, _) => {
+                        self.preedit = !text.is_empty();
+                        let c = self.app.preedit(&text);
+                        self.apply(c);
+                    }
                     Ime::Commit(text) => {
                         self.preedit = false;
                         let c = self.app.commit_text(&text);
                         self.apply(c);
                     }
-                    Ime::Enabled | Ime::Disabled => self.preedit = false,
+                    Ime::Enabled | Ime::Disabled => {
+                        self.preedit = false;
+                        let c = self.app.preedit("");
+                        self.apply(c);
+                    }
                 },
                 WindowEvent::RedrawRequested => {
                     self.redraw();
