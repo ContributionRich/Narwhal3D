@@ -477,7 +477,7 @@ impl Runner {
                     }
                     Payload::CreatePlanarSurface(c) => Some(Effect::PlanarSurface(c)),
                     Payload::CreateCylinder(c, r, h, xy) => Some(Effect::Cylinder(c, r, h, xy)),
-                    Payload::CreatePrimitive(r) => Some(Effect::Primitive(r)),
+                    Payload::CreatePrimitive(r) => Some(Effect::Primitive(*r)),
                     Payload::CreateDivide(r) => Some(Effect::Divide(r)),
                     Payload::CreateExtend(r) => Some(Effect::Extend(r)),
                     Payload::JoinCurves(names) => Some(Effect::Join(names)),

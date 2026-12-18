@@ -1334,7 +1334,7 @@ pub enum Payload {
     CreateBox([f64; 3], [f64; 3], f64, CPlane),
     /// Centre, radius, height and the frame's x and y axes (the active CPlane's).
     CreateCylinder([f64; 3], f64, f64, [[f64; 3]; 2]),
-    CreatePrimitive(crate::primitives::PrimitiveRequest),
+    CreatePrimitive(Box<crate::primitives::PrimitiveRequest>),
     /// Arc start, a point on the arc and end, world coordinates (#322).
     CreateArc([f64; 3], [f64; 3], [f64; 3]),
     /// Names and the scale matrix's columns for Rigid scaling in place / copied (#226).
@@ -2466,7 +2466,7 @@ impl Session {
                         | CommandId::TruncatedPyramid
                         | CommandId::Tube),
                     ) => match self.prims.build(c, &self.protocol, &self.cplane) {
-                        Ok(r) => Payload::CreatePrimitive(r),
+                        Ok(r) => Payload::CreatePrimitive(Box::new(r)),
                         Err(reason) => {
                             self.state = State::Finished;
                             let reply = self.reply(
