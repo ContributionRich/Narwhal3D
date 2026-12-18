@@ -211,7 +211,7 @@ class DesktopNativeStartup(unittest.TestCase):
             # The launcher asks the welcome entry to prepare the launch (libraries,
             # environment, desktop, runtime check); the fake entry hands that to the real
             # entry and only fakes the graphical start.
-            executable.write_text('#!/bin/sh\ncase "$1" in --native-paths|--launch) exec "'+str(REAL_WELCOME)+'" "$@";; esac\n'
+            executable.write_text('#!/bin/sh\ncase "$1" in --probe) exit 0;; --native-paths|--launch) exec "'+str(REAL_WELCOME)+'" "$@";; esac\n'
                                   'printf started > "'+str(self.started)+'"\n')
             executable.chmod(0o755)
         self.env={k:v for k,v in os.environ.items() if not k.startswith('NARWHAL')}
@@ -385,6 +385,8 @@ class DesktopNativeStartup(unittest.TestCase):
         welcome = self.root / "artifacts/welcome/linux-x86_64/narwhal-welcome"
         welcome.write_text("#!" + sys.executable + "\n" +
             "import os, pathlib, subprocess, sys\n"
+            "if sys.argv[1:2] == ['--probe']:\n"
+            "    sys.exit(0)\n"
             "if sys.argv[1:2] in (['--native-paths'], ['--launch']):\n"
             "    os.execv(%r, [%r] + sys.argv[1:])\n" % (str(REAL_WELCOME), str(REAL_WELCOME)) +
             "root = pathlib.Path(__file__).resolve().parents[3]\n"
