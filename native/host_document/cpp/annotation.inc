@@ -27,9 +27,27 @@ static ON_wString nhd_text(const char* utf8, size_t n) {
     return ON_wString(ON_String(utf8, static_cast<int>(n)));
 }
 
+// openNURBS reads annotation text as RTF (MEASURED: "{a}" came back as "a"), so the
+// host's plain text has RTF's three special characters escaped.
+static ON_wString nhd_plain(const char* utf8, size_t n) {
+    const ON_wString t = nhd_text(utf8, n);
+    ON_wString out;
+    for (int i = 0; i < t.Length(); ++i) {
+        const wchar_t c = t[i];
+        if (c == L'\\' || c == L'{' || c == L'}') out += L'\\';
+        out += c;
+    }
+    return out;
+}
+
 static uint8_t* nhd_give_annotation(const ON_Annotation& a, size_t* size) {
-    if (a.HasDimensionStyleOverrides()) throw std::runtime_error("the annotation would need dimension style overrides");
     return give(archive_of(a), size);
+}
+
+// height > 0 and not the style's: the annotation's own text height (a style override).
+static void nhd_height(ON_Annotation& a, const ON_DimStyle& style, double height) {
+    if (!(height >= 0.0) || !std::isfinite(height)) throw std::runtime_error("a text height must be positive");
+    if (height > 0.0 && height != style.TextHeight()) a.SetTextHeight(&style, height);
 }
 
 // The hatch pattern index of `id`: openNURBS' Solid (a system pattern, index -1) or a
@@ -51,15 +69,16 @@ static ON_UUID nhd_pattern_id(const ONX_Model& m, int index) {
 extern "C" {
 
 uint8_t* nhd_build_text(const uint8_t* style16, double text_height, double arrow_size, const double* plane9,
-                        const char* text, size_t n, size_t* size, char** error) {
+                        const char* text, size_t n, double height, size_t* size, char** error) {
     uint8_t* r = nullptr;
     guard(error, [&] {
         const ON_DimStyle style = nhd_parent_style(style16, text_height, arrow_size);
-        const ON_wString t = nhd_text(text, n);
+        const ON_wString t = nhd_plain(text, n);
         if (t.IsEmpty()) throw std::runtime_error("a text needs some text");
         ON_Text a;
         if (!a.Create(static_cast<const wchar_t*>(t), &style, nhd_plane(plane9)))
             throw std::runtime_error("openNURBS refused the text");
+        nhd_height(a, style, height);
         r = nhd_give_annotation(a, size);
     });
     return r;
@@ -73,7 +92,7 @@ uint8_t* nhd_build_leader(const uint8_t* style16, double text_height, double arr
         const ON_DimStyle style = nhd_parent_style(style16, text_height, arrow_size);
         std::vector<ON_3dPoint> p;
         for (uint32_t i = 0; i < count; ++i) p.emplace_back(points[3 * i], points[3 * i + 1], points[3 * i + 2]);
-        const ON_wString t = nhd_text(text, n);
+        const ON_wString t = nhd_plain(text, n);
         ON_Leader a;
         if (!a.Create(static_cast<const wchar_t*>(t), &style, static_cast<int>(count), p.data(), nhd_plane(plane9), false, 0.0))
             throw std::runtime_error("openNURBS refused the leader");
@@ -132,10 +151,18 @@ uint8_t* nhd_edit_text(const uint8_t* bytes, size_t nb, double text_height, doub
     guard(error, [&] {
         auto o = object_from(Bytes(bytes, bytes + nb));
         ON_Annotation* a = ON_Annotation::Cast(o.get());
-        if (!a || !(ON_Text::Cast(a) || ON_Leader::Cast(a))) throw std::runtime_error("only a text or a leader has editable text");
+        if (ON_Dimension* d = ON_Dimension::Cast(a)) {
+            // A dimension's text: "<>" stands for the measurement; RTF-escaped like a text's
+            // (MEASURED: "{x} <>" displayed as "x 12.00").
+            const ON_wString t = nhd_plain(text, n);
+            d->SetUserText(static_cast<const wchar_t*>(t));
+            r = nhd_give_annotation(*d, size);
+            return;
+        }
+        if (!a || !(ON_Text::Cast(a) || ON_Leader::Cast(a))) throw std::runtime_error("only a text, leader or dimension has editable text");
         const ON_UUID sid = a->DimensionStyleId();
         const ON_DimStyle style = nhd_parent_style(reinterpret_cast<const uint8_t*>(&sid), text_height, arrow_size);
-        const ON_wString t = nhd_text(text, n);
+        const ON_wString t = nhd_plain(text, n);
         if (ON_Text::Cast(a) && t.IsEmpty()) throw std::runtime_error("a text needs some text");
         if (!a->ReplaceTextString(static_cast<const wchar_t*>(t), &style)) throw std::runtime_error("openNURBS refused the text");
         r = nhd_give_annotation(*a, size);
@@ -203,13 +230,13 @@ uint8_t* nhd_edit_hatch(const void* model, const uint8_t* bytes, size_t nb, cons
 // kind u8 (1 text, 2 leader, 3 linear, 4 aligned, 5 radius, 6 diameter, 7 angular,
 // 8 hatch); plain text; style id; measurement; horizontal and vertical alignment (u8);
 // hatch: pattern id, rotation, scale, loop count, then per loop the curve class name.
-uint8_t* nhd_annotation_info(const void* model, const uint8_t* bytes, size_t nb, size_t* size, char** error) {
+uint8_t* nhd_annotation_info(const void* model, const uint8_t* bytes, size_t nb, uint32_t units, size_t* size, char** error) {
     uint8_t* r = nullptr;
     guard(error, [&] {
         auto o = object_from(Bytes(bytes, bytes + nb));
         Out out;
         if (const ON_Hatch* h = ON_Hatch::Cast(o.get())) {
-            out.u8(8); out.str(L""); out.id(ON_nil_uuid); out.f64(0.0); out.u8(0); out.u8(0);
+            out.u8(8); out.str(L""); out.str(L""); out.id(ON_nil_uuid); out.f64(0.0); out.u8(0); out.u8(0); out.f64(0.0);
             out.id(nhd_pattern_id(static_cast<const Model*>(model)->model, h->PatternIndex()));
             out.f64(h->PatternRotation()); out.f64(h->PatternScale());
             out.u32(static_cast<uint32_t>(h->LoopCount()));
@@ -237,8 +264,26 @@ uint8_t* nhd_annotation_info(const void* model, const uint8_t* bytes, size_t nb,
         if (const ON_Dimension* d = ON_Dimension::Cast(a)) measure = d->Measurement();
         ON::TextHorizontalAlignment hz; ON::TextVerticalAlignment vt;
         a->GetAlignment(hz, vt);
-        out.u8(kind); out.str(a->PlainText()); out.id(a->DimensionStyleId()); out.f64(measure);
+        const ON_Dimension* dim = ON_Dimension::Cast(a);
+        ON_wString shown = a->PlainText();
+        if (dim) {  // the dimension's own text, unescaped
+            const ON_wString raw(dim->UserText());
+            shown = ON_wString();
+            for (int i = 0; i < raw.Length(); ++i) {
+                if (raw[i] == L'\\' && i + 1 < raw.Length() && (raw[i + 1] == L'\\' || raw[i + 1] == L'{' || raw[i + 1] == L'}')) ++i;
+                shown += raw[i];
+            }
+        }
+        // The text as displayed (a dimension's rebuilt in its document units; the parent
+        // style is openNURBS' default carrying the annotation's style id).
+        if (dim) {
+            ON_DimStyle parent(ON_DimStyle::Default);
+            parent.SetId(a->DimensionStyleId());
+            dim->UpdateDimensionText(ON::LengthUnitSystemFromUnsigned(units), &a->DimensionStyle(parent));
+        }
+        out.u8(kind); out.str(shown); out.str(a->PlainText()); out.id(a->DimensionStyleId()); out.f64(measure);
         out.u8(static_cast<uint8_t>(hz)); out.u8(static_cast<uint8_t>(vt));
+        out.f64(a->HasDimensionStyleOverrides() ? a->DimensionStyle(ON_DimStyle::Default).TextHeight() : 0.0);
         r = give(out.b, size);
     });
     return r;

@@ -2,7 +2,9 @@
 //! Native Import/Export: STEP of exact OCCT masters (geometry_core), binary STL of mesh
 //! objects, and reading another .3dm/.narwhal for Insert.
 use crate::display::DisplayGeometry;
-use crate::{occt, Document, ANALYTIC_MASTER, Error, Id, Master, Object, Result, REPRESENTATION_KEY};
+use crate::{
+    occt, Document, Error, Id, Master, Object, Result, ANALYTIC_MASTER, REPRESENTATION_KEY,
+};
 use std::path::Path;
 
 /// The app's mesh-derived representation tag (narwhal3d/kernel MESH_DERIVED).
@@ -11,10 +13,25 @@ pub const MESH_DERIVED: &str = "mesh-derived";
 pub const STL_HEADER: &str = "Narwhal3D binary STL: mesh objects (mesh, not exact geometry)";
 
 /// openNURBS classes with an exact brep form (faces on their own surfaces).
-const EXACT_CLASSES: [&str; 6] = ["ON_Brep", "ON_Extrusion", "ON_NurbsSurface", "ON_PlaneSurface", "ON_RevSurface", "ON_SumSurface"];
+const EXACT_CLASSES: [&str; 6] = [
+    "ON_Brep",
+    "ON_Extrusion",
+    "ON_NurbsSurface",
+    "ON_PlaneSurface",
+    "ON_RevSurface",
+    "ON_SumSurface",
+];
 
 /// openNURBS curve and point classes STEP export writes as exact edges/wires and vertices.
-const CURVE_CLASSES: [&str; 7] = ["ON_NurbsCurve", "ON_LineCurve", "ON_ArcCurve", "ON_PolylineCurve", "ON_PolyCurve", "ON_Point", "ON_PointCloud"];
+const CURVE_CLASSES: [&str; 7] = [
+    "ON_NurbsCurve",
+    "ON_LineCurve",
+    "ON_ArcCurve",
+    "ON_PolylineCurve",
+    "ON_PolyCurve",
+    "ON_Point",
+    "ON_PointCloud",
+];
 
 /// openNURBS unit system -> the OCCT STEP unit name (occt_backend.STEP_UNITS); refused for
 /// units STEP cannot declare.
@@ -30,12 +47,20 @@ pub fn step_unit(units: u32) -> Result<&'static str> {
         8 => "INCH",
         9 => "FT",
         10 => "MI",
-        u => return Err(Error::new(format!("refused: STEP cannot declare unit system {u}"))),
+        u => {
+            return Err(Error::new(format!(
+                "refused: STEP cannot declare unit system {u}"
+            )))
+        }
     })
 }
 
 fn label(o: &Object) -> String {
-    if o.attributes.name.is_empty() { o.id.to_uuid_string() } else { format!("\"{}\"", o.attributes.name) }
+    if o.attributes.name.is_empty() {
+        o.id.to_uuid_string()
+    } else {
+        format!("\"{}\"", o.attributes.name)
+    }
 }
 
 impl Document {
@@ -54,7 +79,9 @@ impl Document {
         let unit = step_unit(self.units().0)?;
         let mut shapes: Vec<std::borrow::Cow<'_, [u8]>> = Vec::new();
         for id in ids {
-            let o = self.object(*id).ok_or_else(|| Error::new("no such object"))?;
+            let o = self
+                .object(*id)
+                .ok_or_else(|| Error::new("no such object"))?;
             let tag = o.geometry.user_string(REPRESENTATION_KEY);
             if tag == Some(MESH_DERIVED) {
                 return Err(Error::new(format!(
@@ -69,35 +96,61 @@ impl Document {
                     "refused: {} names an exact OCCT master that is missing; its stand-in is not exported", label(o))));
             }
             match o.geometry.class.as_str() {
-                "ON_Mesh" => return Err(Error::new(format!(
-                    "refused: {} is a mesh; STEP export carries exact geometry only", label(o)))),
+                "ON_Mesh" => {
+                    return Err(Error::new(format!(
+                        "refused: {} is a mesh; STEP export carries exact geometry only",
+                        label(o)
+                    )))
+                }
                 c if EXACT_CLASSES.contains(&c) => {
-                    let exact = self.exact_shape(*id)
-                        .map_err(|e| Error::new(format!("refused: {} has no exact STEP form: {}", label(o), e.message())))?;
+                    let exact = self.exact_shape(*id).map_err(|e| {
+                        Error::new(format!(
+                            "refused: {} has no exact STEP form: {}",
+                            label(o),
+                            e.message()
+                        ))
+                    })?;
                     shapes.push(std::borrow::Cow::Owned(exact));
                 }
                 c if CURVE_CLASSES.contains(&c) => {
                     let exact = crate::ffi::nhc(&self.geometry_archive(*id)?)
                         .and_then(|nhc| occt::exact_shape_from_nhc(&nhc))
-                        .map_err(|e| Error::new(format!("refused: {} has no exact STEP form: {}", label(o), e.message())))?;
+                        .map_err(|e| {
+                            Error::new(format!(
+                                "refused: {} has no exact STEP form: {}",
+                                label(o),
+                                e.message()
+                            ))
+                        })?;
                     shapes.push(std::borrow::Cow::Owned(exact));
                 }
-                class => return Err(Error::new(format!(
-                    "refused: STEP export of {} (a {class}) is not implemented yet", label(o)))),
+                class => {
+                    return Err(Error::new(format!(
+                        "refused: STEP export of {} (a {class}) is not implemented yet",
+                        label(o)
+                    )))
+                }
             }
         }
         let refs: Vec<&[u8]> = shapes.iter().map(|s| s.as_ref()).collect();
         let bytes = occt::step_export(&refs, unit)?;
-        std::fs::write(path, bytes).map_err(|e| Error::new(format!("cannot write {}: {e}", path.display())))
+        std::fs::write(path, bytes)
+            .map_err(|e| Error::new(format!("cannot write {}: {e}", path.display())))
     }
 
     /// A plain openNURBS brep, extrusion or surface as an exact OCCT master: the faces' own
     /// surfaces and the brep's own 3-D edge curves, shared; closed -> an outward solid.
     /// Refused by name when any part has no exact form (never approximated).
     pub fn exact_master(&self, id: Id) -> Result<Master> {
-        let o = self.object(id).ok_or_else(|| Error::new("no such object"))?;
+        let o = self
+            .object(id)
+            .ok_or_else(|| Error::new("no such object"))?;
         if !EXACT_CLASSES.contains(&o.geometry.class.as_str()) {
-            return Err(Error::new(format!("refused: {} (a {}) has no exact brep form", label(o), o.geometry.class)));
+            return Err(Error::new(format!(
+                "refused: {} (a {}) has no exact brep form",
+                label(o),
+                o.geometry.class
+            )));
         }
         Master::measure(self.exact_shape(id)?.into())
     }
@@ -122,15 +175,27 @@ impl Document {
         }
         let mut triangles: Vec<[[f64; 3]; 3]> = Vec::new();
         for id in ids {
-            let o = self.object(*id).ok_or_else(|| Error::new("no such object"))?;
+            let o = self
+                .object(*id)
+                .ok_or_else(|| Error::new("no such object"))?;
             if o.geometry.class != "ON_Mesh" {
                 return Err(Error::new(format!(
                     "refused: {} is not a mesh (STL export carries mesh objects only; mesh it first)", label(o))));
             }
-            let DisplayGeometry::Mesh { vertices, triangles: tris } = self.display(*id)? else {
+            let DisplayGeometry::Mesh {
+                vertices,
+                triangles: tris,
+            } = self.display(*id)?
+            else {
                 return Err(Error::new("the mesh did not decode as a mesh"));
             };
-            triangles.extend(tris.iter().map(|t| [vertices[t[0] as usize], vertices[t[1] as usize], vertices[t[2] as usize]]));
+            triangles.extend(tris.iter().map(|t| {
+                [
+                    vertices[t[0] as usize],
+                    vertices[t[1] as usize],
+                    vertices[t[2] as usize],
+                ]
+            }));
         }
         let mut out = Vec::with_capacity(84 + 50 * triangles.len());
         let mut header = [b' '; 80];
@@ -141,9 +206,17 @@ impl Document {
         for [a, b, c] in &triangles {
             let u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
             let v = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
-            let n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+            let n = [
+                u[1] * v[2] - u[2] * v[1],
+                u[2] * v[0] - u[0] * v[2],
+                u[0] * v[1] - u[1] * v[0],
+            ];
             let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
-            let n = if len > 0.0 { [n[0] / len, n[1] / len, n[2] / len] } else { [0.0; 3] };
+            let n = if len > 0.0 {
+                [n[0] / len, n[1] / len, n[2] / len]
+            } else {
+                [0.0; 3]
+            };
             for p in [&n, a, b, c] {
                 for x in p {
                     out.extend_from_slice(&(*x as f32).to_le_bytes());
@@ -151,13 +224,17 @@ impl Document {
             }
             out.extend_from_slice(&0u16.to_le_bytes());
         }
-        std::fs::write(path, out).map_err(|e| Error::new(format!("cannot write {}: {e}", path.display())))
+        std::fs::write(path, out)
+            .map_err(|e| Error::new(format!("cannot write {}: {e}", path.display())))
     }
 }
 
 /// Open another document for Insert (.narwhal by extension, else .3dm).
 pub(crate) fn open_any(path: &Path) -> Result<Document> {
-    if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("narwhal")) {
+    if path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("narwhal"))
+    {
         Document::open_narwhal(path)
     } else {
         Document::open_3dm(path)

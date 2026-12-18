@@ -118,28 +118,41 @@ static void remember_style(const ON_UUID& id) {
 
 // An object's complete archive: WriteObject of a private duplicate (userdata may
 // DeleteAfterWrite, so the document's own object is never written).
+// openNURBS writes an annotation's style overrides only when its parent style is in the
+// writing archive's manifest (Internal_Write3dmDimStyleOverrides), so the annotation's
+// style is listed there; the result is read back and refused if the overrides were lost.
+static void list_style(const ON_BinaryArchive& archive, const ON_UUID& id) {
+    ON_wString assigned;
+    const_cast<ON_ComponentManifest&>(archive.Manifest())
+        .AddComponentToManifest(ON_ModelComponent::Type::DimStyle, 0, ON_nil_uuid, id,
+                                static_cast<const wchar_t*>(ON_IdToString(id)), assigned);
+}
+
+std::unique_ptr<ON_Object> object_from(const Bytes& bytes);
+
 Bytes archive_of(const ON_Object& object) {
-    if (const auto* a = dynamic_cast<const ON_Annotation*>(&object))
-        if (a->HasDimensionStyleOverrides())
-            throw std::runtime_error("not implemented yet: an annotation with dimension style overrides cannot be carried as one object");
-    if (const auto* a = dynamic_cast<const ON_Annotation*>(&object)) remember_style(a->DimensionStyleId());
+    const auto* annotation = dynamic_cast<const ON_Annotation*>(&object);
+    if (annotation) remember_style(annotation->DimensionStyleId());
     std::unique_ptr<ON_Object> copy(object.Duplicate());
     if (!copy) throw std::runtime_error("object duplication failed");
     ON_Write3dmBufferArchive archive(0, max_stream, archive_3dm_version, ON::Version());
+    if (annotation && annotation->DimensionStyleId() != ON_nil_uuid) list_style(archive, annotation->DimensionStyleId());
     if (!archive.WriteObject(*copy)) throw std::runtime_error("object serialization failed");
     const auto* d = static_cast<const uint8_t*>(archive.Buffer());
-    return Bytes(d, d + archive.SizeOfArchive());
+    Bytes out(d, d + archive.SizeOfArchive());
+    if (annotation && annotation->HasDimensionStyleOverrides()) {
+        auto back = object_from(out);
+        const auto* b = ON_Annotation::Cast(back.get());
+        if (!b || !b->HasDimensionStyleOverrides())
+            throw std::runtime_error("an annotation's dimension style overrides could not be carried");
+    }
+    return out;
 }
 
 std::unique_ptr<ON_Object> object_from(const Bytes& bytes) {
     ON_Read3dmBufferArchive archive(bytes.size(), bytes.data(), false, archive_3dm_version, ON::Version());
     archive.SetReferencedComponentIndexMapping(false);   // a standalone archive has no tables
-    auto& manifest = const_cast<ON_ComponentManifest&>(archive.Manifest());
-    for (const ON_UUID& id : annotation_styles()) {
-        ON_wString assigned;
-        manifest.AddComponentToManifest(ON_ModelComponent::Type::DimStyle, 0, ON_nil_uuid, id,
-                                        static_cast<const wchar_t*>(ON_IdToString(id)), assigned);
-    }
+    for (const ON_UUID& id : annotation_styles()) list_style(archive, id);
     ON_Object* raw = nullptr;
     const int rc = archive.ReadObject(&raw);
     std::unique_ptr<ON_Object> owned(raw);

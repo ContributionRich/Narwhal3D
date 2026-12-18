@@ -56,7 +56,9 @@ pub fn available() -> bool {
 #[cfg(has_geometry_core)]
 fn raw_summary(bytes: &[u8]) -> Result<[f64; 24]> {
     let mut out = [0.0f64; 24];
-    let status = unsafe { sys::narwhal_geometry_core_shape_summary_v1(bytes.as_ptr(), bytes.len(), out.as_mut_ptr()) };
+    let status = unsafe {
+        sys::narwhal_geometry_core_shape_summary_v1(bytes.as_ptr(), bytes.len(), out.as_mut_ptr())
+    };
     if status != 0 {
         return Err(core_error(status as i64));
     }
@@ -71,14 +73,28 @@ fn raw_summary(_: &[u8]) -> Result<[f64; 24]> {
 #[cfg(has_geometry_core)]
 pub fn transform(bytes: &[u8], m: &[f64; 16], format: u32) -> Result<Vec<u8>> {
     let n = unsafe {
-        sys::narwhal_geometry_core_transform_brep_v1(bytes.as_ptr(), bytes.len(), m.as_ptr(), format, std::ptr::null_mut(), 0)
+        sys::narwhal_geometry_core_transform_brep_v1(
+            bytes.as_ptr(),
+            bytes.len(),
+            m.as_ptr(),
+            format,
+            std::ptr::null_mut(),
+            0,
+        )
     };
     if n < 0 {
         return Err(core_error(n));
     }
     let mut out = vec![0u8; n as usize];
     let k = unsafe {
-        sys::narwhal_geometry_core_transform_brep_v1(bytes.as_ptr(), bytes.len(), m.as_ptr(), format, out.as_mut_ptr(), out.len())
+        sys::narwhal_geometry_core_transform_brep_v1(
+            bytes.as_ptr(),
+            bytes.len(),
+            m.as_ptr(),
+            format,
+            out.as_mut_ptr(),
+            out.len(),
+        )
     };
     if k != n {
         return Err(core_error(if k < 0 { k } else { -6 }));
@@ -96,21 +112,39 @@ pub fn transform(_: &[u8], _: &[f64; 16], _: u32) -> Result<Vec<u8>> {
 #[cfg(has_geometry_core)]
 pub fn faces_signed_volume(nhf: &[u8]) -> Result<f64> {
     let n = unsafe {
-        sys::narwhal_geometry_core_faces_from_nurbs_v1(nhf.as_ptr(), nhf.len(), DEFAULT_BINTOOLS_FORMAT, std::ptr::null_mut(), 0)
+        sys::narwhal_geometry_core_faces_from_nurbs_v1(
+            nhf.as_ptr(),
+            nhf.len(),
+            DEFAULT_BINTOOLS_FORMAT,
+            std::ptr::null_mut(),
+            0,
+        )
     };
     if n < 0 {
         return Err(core_error(n));
     }
     let mut shape = vec![0u8; n as usize];
     let k = unsafe {
-        sys::narwhal_geometry_core_faces_from_nurbs_v1(nhf.as_ptr(), nhf.len(), DEFAULT_BINTOOLS_FORMAT, shape.as_mut_ptr(), shape.len())
+        sys::narwhal_geometry_core_faces_from_nurbs_v1(
+            nhf.as_ptr(),
+            nhf.len(),
+            DEFAULT_BINTOOLS_FORMAT,
+            shape.as_mut_ptr(),
+            shape.len(),
+        )
     };
     if k != n {
         return Err(core_error(if k < 0 { k } else { -6 }));
     }
     let mut out = [0.0f64; 5];
     let status = unsafe {
-        sys::narwhal_geometry_core_volume_properties_v1(shape.as_ptr(), shape.len(), 1e-12, 0, out.as_mut_ptr())
+        sys::narwhal_geometry_core_volume_properties_v1(
+            shape.as_ptr(),
+            shape.len(),
+            1e-12,
+            0,
+            out.as_mut_ptr(),
+        )
     };
     if status != 0 {
         return Err(core_error(status as i64));
@@ -131,7 +165,13 @@ pub fn faces_signed_volume(_: &[u8]) -> Result<f64> {
 #[cfg(has_geometry_core)]
 pub fn document_proxy_mesh(bytes: &[u8], codec: u32) -> Result<Option<(Vec<f64>, Vec<u32>)>> {
     let n = unsafe {
-        sys::narwhal_geometry_core_document_proxy_mesh_v1(bytes.as_ptr(), bytes.len(), codec, std::ptr::null_mut(), 0)
+        sys::narwhal_geometry_core_document_proxy_mesh_v1(
+            bytes.as_ptr(),
+            bytes.len(),
+            codec,
+            std::ptr::null_mut(),
+            0,
+        )
     };
     if n == -4 {
         return Ok(None);
@@ -141,7 +181,13 @@ pub fn document_proxy_mesh(bytes: &[u8], codec: u32) -> Result<Option<(Vec<f64>,
     }
     let mut out = vec![0u8; n as usize];
     let k = unsafe {
-        sys::narwhal_geometry_core_document_proxy_mesh_v1(bytes.as_ptr(), bytes.len(), codec, out.as_mut_ptr(), out.len())
+        sys::narwhal_geometry_core_document_proxy_mesh_v1(
+            bytes.as_ptr(),
+            bytes.len(),
+            codec,
+            out.as_mut_ptr(),
+            out.len(),
+        )
     };
     if k != n {
         return Err(core_error(if k < 0 { k } else { -6 }));
@@ -149,9 +195,13 @@ pub fn document_proxy_mesh(bytes: &[u8], codec: u32) -> Result<Option<(Vec<f64>,
     let word = |at: usize| u32::from_le_bytes(out[at..at + 4].try_into().unwrap()) as usize;
     let (nv, nt) = (word(0), word(4));
     if out.len() != 8 + nv * 24 + nt * 12 {
-        return Err(Error::new("geometry-core returned a malformed display mesh"));
+        return Err(Error::new(
+            "geometry-core returned a malformed display mesh",
+        ));
     }
-    let verts = (0..nv * 3).map(|i| f64::from_le_bytes(out[8 + i * 8..16 + i * 8].try_into().unwrap())).collect();
+    let verts = (0..nv * 3)
+        .map(|i| f64::from_le_bytes(out[8 + i * 8..16 + i * 8].try_into().unwrap()))
+        .collect();
     let base = 8 + nv * 24;
     let tris = (0..nt * 3).map(|i| word(base + i * 4) as u32).collect();
     Ok(Some((verts, tris)))
@@ -164,12 +214,26 @@ pub fn document_proxy_mesh(_: &[u8], _: u32) -> Result<Option<(Vec<f64>, Vec<u32
 /// The master as brep_writer's "ONBREP 1" text (occt_backend.brep_description).
 #[cfg(has_geometry_core)]
 pub fn brep_description(bytes: &[u8]) -> Result<String> {
-    let n = unsafe { sys::narwhal_geometry_core_brep_description_v1(bytes.as_ptr(), bytes.len(), std::ptr::null_mut(), 0) };
+    let n = unsafe {
+        sys::narwhal_geometry_core_brep_description_v1(
+            bytes.as_ptr(),
+            bytes.len(),
+            std::ptr::null_mut(),
+            0,
+        )
+    };
     if n <= 0 {
         return Err(core_error(n.min(-6)));
     }
     let mut out = vec![0u8; n as usize];
-    let k = unsafe { sys::narwhal_geometry_core_brep_description_v1(bytes.as_ptr(), bytes.len(), out.as_mut_ptr(), out.len()) };
+    let k = unsafe {
+        sys::narwhal_geometry_core_brep_description_v1(
+            bytes.as_ptr(),
+            bytes.len(),
+            out.as_mut_ptr(),
+            out.len(),
+        )
+    };
     if k != n {
         return Err(core_error(if k < 0 { k } else { -6 }));
     }
@@ -181,7 +245,17 @@ pub fn brep_description(_: &[u8]) -> Result<String> {
 }
 
 /// GeomAbs_SurfaceType value -> the name occt_backend.face_types reports.
-const FACE_NAMES: [&str; 9] = ["PLANE", "CYLINDER", "CONE", "SPHERE", "TORUS", "BEZIER", "BSPLINE", "REVOLUTION", "EXTRUSION"];
+const FACE_NAMES: [&str; 9] = [
+    "PLANE",
+    "CYLINDER",
+    "CONE",
+    "SPHERE",
+    "TORUS",
+    "BEZIER",
+    "BSPLINE",
+    "REVOLUTION",
+    "EXTRUSION",
+];
 
 /// The schema-1 summary the app records for a master (narwhal_document._shape_record),
 /// without object_id/member/sha256. `wrapper_type` is what a BinTools read yields
@@ -206,7 +280,11 @@ pub fn summary(bytes: &[u8]) -> Result<Map<String, Value>> {
         return Err(Error::new("the master has non-finite exact bounds"));
     }
     let airtight = s[2] != 0.0;
-    let volume = if airtight { Value::from(s[21]) } else { Value::Null };
+    let volume = if airtight {
+        Value::from(s[21])
+    } else {
+        Value::Null
+    };
     if airtight && !s[21].is_finite() {
         return Err(Error::new("the master has a non-finite exact volume"));
     }
@@ -306,7 +384,14 @@ pub fn step_import(_: &std::path::Path, _: &str) -> Result<Vec<Vec<u8>>> {
 #[cfg(has_geometry_core)]
 pub fn exact_shape_from_nhf2(nhf2: &[u8], tolerance: f64) -> Result<Vec<u8>> {
     two_pass("exact brep", |o, c| unsafe {
-        sys::narwhal_geometry_core_brep_from_nhf2_v1(nhf2.as_ptr(), nhf2.len(), tolerance, DEFAULT_BINTOOLS_FORMAT, o, c)
+        sys::narwhal_geometry_core_brep_from_nhf2_v1(
+            nhf2.as_ptr(),
+            nhf2.len(),
+            tolerance,
+            DEFAULT_BINTOOLS_FORMAT,
+            o,
+            c,
+        )
     })
 }
 #[cfg(not(has_geometry_core))]
@@ -319,7 +404,13 @@ pub fn exact_shape_from_nhf2(_: &[u8], _: f64) -> Result<Vec<u8>> {
 #[cfg(has_geometry_core)]
 pub fn exact_shape_from_nhc(nhc: &[u8]) -> Result<Vec<u8>> {
     two_pass("exact wire", |o, c| unsafe {
-        sys::narwhal_geometry_core_wire_from_nhc_v1(nhc.as_ptr(), nhc.len(), DEFAULT_BINTOOLS_FORMAT, o, c)
+        sys::narwhal_geometry_core_wire_from_nhc_v1(
+            nhc.as_ptr(),
+            nhc.len(),
+            DEFAULT_BINTOOLS_FORMAT,
+            o,
+            c,
+        )
     })
 }
 #[cfg(not(has_geometry_core))]

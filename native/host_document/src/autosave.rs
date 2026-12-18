@@ -33,7 +33,14 @@ pub const KEEP: usize = 10;
 
 /// The app's preferences file (native/app_paths, as application_core resolves it).
 pub fn app_settings_file() -> Option<PathBuf> {
-    narwhal_app_paths::settings_path(narwhal_app_paths::Platform::current(), None, None, None, None).ok()
+    narwhal_app_paths::settings_path(
+        narwhal_app_paths::Platform::current(),
+        None,
+        None,
+        None,
+        None,
+    )
+    .ok()
 }
 
 /// The app's data folder (native/app_paths: narwhal3d file_commands._data_dir).
@@ -53,26 +60,41 @@ pub struct AutosaveSettings {
 impl AutosaveSettings {
     /// The app's AutoSave settings from its environment and preferences file.
     pub fn from_app() -> Self {
-        Self::resolve(app_settings_file().as_deref(), &app_data_dir(), narwhal_app_paths::env_nonempty("NARWHAL3D_AUTOSAVE_MINUTES").as_deref())
+        Self::resolve(
+            app_settings_file().as_deref(),
+            &app_data_dir(),
+            narwhal_app_paths::env_nonempty("NARWHAL3D_AUTOSAVE_MINUTES").as_deref(),
+        )
     }
     /// The settings from explicit sources (tests, hosts with their own lookup).
-    pub fn resolve(settings_file: Option<&Path>, data_dir: &Path, env_minutes: Option<&str>) -> Self {
+    pub fn resolve(
+        settings_file: Option<&Path>,
+        data_dir: &Path,
+        env_minutes: Option<&str>,
+    ) -> Self {
         let from_file = || {
             let text = std::fs::read_to_string(settings_file?).ok()?;
             let value: serde_json::Value = serde_json::from_str(&text).ok()?;
             // an integer, as the app's typed store requires ("20" or 20.5 is the wrong type)
             value.get("autosave_minutes")?.as_i64().map(|m| m as f64)
         };
-        let minutes = env_minutes.and_then(|m| m.trim().parse::<f64>().ok()).filter(|m| m.is_finite())
-            .or_else(from_file).unwrap_or(DEFAULT_MINUTES);
-        Self { minutes, folder: data_dir.join("autosave") }
+        let minutes = env_minutes
+            .and_then(|m| m.trim().parse::<f64>().ok())
+            .filter(|m| m.is_finite())
+            .or_else(from_file)
+            .unwrap_or(DEFAULT_MINUTES);
+        Self {
+            minutes,
+            folder: data_dir.join("autosave"),
+        }
     }
     pub fn enabled(&self) -> bool {
         self.minutes > 0.0
     }
     /// The interval (None: off).
     pub fn interval(&self) -> Option<Duration> {
-        self.enabled().then(|| Duration::from_secs_f64(self.minutes * 60.0))
+        self.enabled()
+            .then(|| Duration::from_secs_f64(self.minutes * 60.0))
     }
 }
 
@@ -99,15 +121,21 @@ fn origin_file(file: &Path) -> PathBuf {
 
 /// `YYYYmmdd-HHMMSS` of `t` in local time, as the app stamps unsaved autosaves.
 fn stamp(t: SystemTime) -> Result<String> {
-    let secs = t.duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0) as i64;
-    Ok(crate::ffi::local_stamp(secs)?)
+    let secs = t
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0) as i64;
+    crate::ffi::local_stamp(secs)
 }
 
 /// The app's autosave file for a document at `path` (None: unsaved) in `folder`.
 pub fn recovery_file(folder: &Path, path: Option<&Path>, now: SystemTime) -> Result<PathBuf> {
     let name = match path {
         Some(p) => {
-            let stem = p.file_stem().map(|s| s.to_string_lossy().into_owned()).filter(|s| !s.is_empty())
+            let stem = p
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+                .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| "Untitled".into());
             format!("{stem}_autosave.{RECOVERY_EXTENSION}")
         }
@@ -174,7 +202,9 @@ impl Autosave {
     /// Change the interval (minutes; `<= 0` switches autosave off).
     pub fn set_minutes(&mut self, minutes: f64) -> Result<()> {
         if !minutes.is_finite() {
-            return Err(Error::new("refused: the autosave interval must be a number"));
+            return Err(Error::new(
+                "refused: the autosave interval must be a number",
+            ));
         }
         self.settings.minutes = minutes;
         if self.settings.enabled() {
@@ -209,14 +239,21 @@ impl Autosave {
         if let Some(e) = self.failure.take() {
             return Err(e);
         }
-        let Some(interval) = self.settings.interval() else { return Ok(false) };
+        let Some(interval) = self.settings.interval() else {
+            return Ok(false);
+        };
         let since = self.last_save.unwrap_or(self.started);
-        if now.saturating_duration_since(since) < interval || self.saved_revision == Some(doc.revision()) || self.busy() {
+        if now.saturating_duration_since(since) < interval
+            || self.saved_revision == Some(doc.revision())
+            || self.busy()
+        {
             return Ok(false);
         }
         let (snapshot, _) = doc.narwhal_snapshot()?;
         let (file, origin) = (self.file.clone(), origin_of(doc));
-        self.worker = Some(std::thread::spawn(move || write_recovery(snapshot, file, origin)));
+        self.worker = Some(std::thread::spawn(move || {
+            write_recovery(snapshot, file, origin)
+        }));
         self.saved_revision = Some(doc.revision());
         self.last_save = Some(now);
         Ok(true)
@@ -267,7 +304,9 @@ impl Autosave {
 }
 
 fn origin_of(doc: &Document) -> String {
-    doc.path().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default()
+    doc.path()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_default()
 }
 
 /// Recovery files left in `folder` (a session that did not exit cleanly), newest first.
@@ -280,17 +319,29 @@ pub fn pending_recoveries(folder: &Path) -> Result<Vec<Recovery>> {
     };
     for entry in entries {
         let file = entry.map_err(|e| io("recovery folder", e))?.path();
-        if !file.is_file() || file.extension().and_then(|e| e.to_str()) != Some(RECOVERY_EXTENSION) {
+        if !file.is_file() || file.extension().and_then(|e| e.to_str()) != Some(RECOVERY_EXTENSION)
+        {
             continue;
         }
-        let saved = std::fs::metadata(&file).and_then(|m| m.modified()).map_err(|e| io("recovery file", e))?;
-        let original = std::fs::read_to_string(origin_file(&file)).ok().filter(|s| !s.is_empty()).map(PathBuf::from);
-        let original_is_newer = original.as_ref()
+        let saved = std::fs::metadata(&file)
+            .and_then(|m| m.modified())
+            .map_err(|e| io("recovery file", e))?;
+        let original = std::fs::read_to_string(origin_file(&file))
+            .ok()
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from);
+        let original_is_newer = original
+            .as_ref()
             .and_then(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok())
             .is_some_and(|t| t > saved);
-        out.push(Recovery { file, original, saved, original_is_newer });
+        out.push(Recovery {
+            file,
+            original,
+            saved,
+            original_is_newer,
+        });
     }
-    out.sort_by(|a, b| b.saved.cmp(&a.saved));
+    out.sort_by_key(|r| std::cmp::Reverse(r.saved));
     Ok(out)
 }
 

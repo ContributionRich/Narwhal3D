@@ -32,22 +32,42 @@ fn layer_states_save_restore_and_persist() {
     tx.save_layer_state("Plot").unwrap();
     assert!(tx.commit());
     assert_eq!(doc.undo_count(), records + 1);
-    assert!(doc.document_user_text().iter().all(|(k, _)| !k.starts_with("Narwhal3D:")), "kept out of user text");
+    assert!(
+        doc.document_user_text()
+            .iter()
+            .all(|(k, _)| !k.starts_with("Narwhal3D:")),
+        "kept out of user text"
+    );
     // change visibility, lock and colour, then restore in one record
     let mut tx = doc.begin("Edit");
     let la = tx.document().layer(a).unwrap().clone();
-    tx.set_layer(narwhal_host_document::Layer { visible: false, ..la }).unwrap();
+    tx.set_layer(narwhal_host_document::Layer {
+        visible: false,
+        ..la
+    })
+    .unwrap();
     let lb = tx.document().layer(b).unwrap().clone();
-    tx.set_layer(narwhal_host_document::Layer { locked: true, color: [9, 9, 9, 255], ..lb }).unwrap();
+    tx.set_layer(narwhal_host_document::Layer {
+        locked: true,
+        color: [9, 9, 9, 255],
+        ..lb
+    })
+    .unwrap();
     tx.commit();
     let records = doc.undo_count();
     let mut tx = doc.begin("Restore layer state");
     assert_eq!(tx.restore_layer_state("Plot").unwrap(), 2);
     assert!(tx.restore_layer_state("Missing").is_err());
     assert!(tx.commit());
-    assert_eq!((doc.layers(), doc.undo_count()), (snapshot.as_slice(), records + 1));
+    assert_eq!(
+        (doc.layers(), doc.undo_count()),
+        (snapshot.as_slice(), records + 1)
+    );
     doc.undo().unwrap();
-    assert!(!doc.layer(a).unwrap().visible, "Undo of a restore brings the edits back");
+    assert!(
+        !doc.layer(a).unwrap().visible,
+        "Undo of a restore brings the edits back"
+    );
     // stored in the file
     let out = s.file("states.3dm");
     doc.save_3dm(&out).unwrap();
@@ -65,7 +85,14 @@ fn layer_states_save_restore_and_persist() {
     tx.save_layer_state("Plot").unwrap();
     tx.save_layer_state("Other").unwrap();
     tx.commit();
-    assert_eq!(again.layer_states().iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["Plot", "Other"]);
+    assert_eq!(
+        again
+            .layer_states()
+            .iter()
+            .map(|s| s.name.as_str())
+            .collect::<Vec<_>>(),
+        ["Plot", "Other"]
+    );
     let mut tx = again.begin("Delete layer state");
     tx.delete_layer_state("Plot").unwrap();
     assert!(tx.delete_layer_state("Plot").is_err());
@@ -73,7 +100,9 @@ fn layer_states_save_restore_and_persist() {
     assert_eq!(again.layer_states().len(), 1);
     // users cannot write the reserved entries
     let mut tx = again.begin("Text");
-    assert!(tx.set_document_user_text("Narwhal3D:LayerStates", Some("[]")).is_err());
+    assert!(tx
+        .set_document_user_text("Narwhal3D:LayerStates", Some("[]"))
+        .is_err());
 }
 
 #[test]
@@ -86,7 +115,10 @@ fn named_selections_save_restore_and_persist() {
     write_structures_fixture(&src).unwrap();
     let mut doc = Document::open_3dm(&src).unwrap();
     let mut tx = doc.begin("Save selection");
-    assert!(tx.save_named_selection("Empty").is_err(), "nothing selected");
+    assert!(
+        tx.save_named_selection("Empty").is_err(),
+        "nothing selected"
+    );
     drop(tx);
     doc.select(oid(1), true);
     doc.select(oid(3), true);
@@ -97,7 +129,10 @@ fn named_selections_save_restore_and_persist() {
     assert_eq!(doc.undo_count(), records + 1);
     doc.clear_selection();
     assert_eq!(doc.restore_named_selection("Pair").unwrap(), 2);
-    assert_eq!(doc.selection().iter().copied().collect::<Vec<_>>(), [oid(1), oid(3)]);
+    assert_eq!(
+        doc.selection().iter().copied().collect::<Vec<_>>(),
+        [oid(1), oid(3)]
+    );
     assert!(doc.restore_named_selection("Nope").is_err());
     let out = s.file("sel.3dm");
     doc.save_3dm(&out).unwrap();
@@ -108,7 +143,10 @@ fn named_selections_save_restore_and_persist() {
     tx.delete_object(oid(3)).unwrap();
     tx.commit();
     assert_eq!(again.restore_named_selection("Pair").unwrap(), 1);
-    assert_eq!(again.selection().iter().copied().collect::<Vec<_>>(), [oid(1)]);
+    assert_eq!(
+        again.selection().iter().copied().collect::<Vec<_>>(),
+        [oid(1)]
+    );
     let mut tx = again.begin("Delete selection");
     tx.delete_named_selection("Pair").unwrap();
     tx.commit();
