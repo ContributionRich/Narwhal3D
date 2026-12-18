@@ -21,6 +21,7 @@ use narwhal_ui_core::routing::Key;
 use std::collections::BTreeSet;
 
 mod docstate;
+mod props;
 
 /// Where copied text goes. The window uses the system clipboard when it can.
 pub trait Clipboard {
@@ -84,6 +85,8 @@ pub struct App {
     prop_prompt: Option<&'static str>,
     /// LayerStateManager / NamedSelections / the recovery offer waiting for typed input.
     doc_prompt: Option<docstate::DocPrompt>,
+    /// The open Properties picker's edits, row by row.
+    prop_choices: Vec<props::Choice>,
     /// The AutoSave settings (None: this run never autosaves, e.g. tests).
     pub autosave_settings: Option<narwhal_host_document::autosave::AutosaveSettings>,
     /// The running autosave: the document generation and path it follows.
@@ -477,6 +480,7 @@ impl App {
             renaming: None,
             prop_prompt: None,
             doc_prompt: None,
+            prop_choices: Vec::new(),
             autosave_settings: None,
             autosave: None,
             press: None,
@@ -588,6 +592,7 @@ impl App {
                     }
                     Changed::default()
                 }
+                ChromeAction::EditProperty(field) => self.edit_property(field, pointer),
                 ChromeAction::MenuOpened(_)
                 | ChromeAction::MenuClosed
                 | ChromeAction::Redraw
@@ -1195,6 +1200,7 @@ impl App {
     /// Recompute everything the UI shows from the current state.
     pub fn sync(&mut self) {
         self.sync_layers();
+        self.sync_properties();
         let now = self.selection_names();
         if now != self.seen_selection {
             if !self.seen_selection.is_empty() {
@@ -2974,6 +2980,18 @@ impl App {
                 ..Default::default()
             };
         }
+        if self.hud.prop_popup.is_some() {
+            return match self.hud.click(x, y, self.width, self.height) {
+                Click::Prop(k) => self.pick_property(k),
+                _ => {
+                    self.prop_choices.clear();
+                    Changed {
+                        redraw: true,
+                        ..Default::default()
+                    }
+                }
+            };
+        }
         if self.hud.osnap_popup.is_some() {
             if let Click::Osnap(k) = self.hud.click(x, y, self.width, self.height) {
                 self.toggle_osnap_row(k);
@@ -3011,7 +3029,7 @@ impl App {
                 self.log(step)
             }
             Click::Review(allow) => return self.decide_review(allow),
-            Click::Choose(_) => Changed::default(),
+            Click::Choose(_) | Click::Prop(_) => Changed::default(),
             Click::Osnap(k) => {
                 self.toggle_osnap_row(k);
                 return Changed {

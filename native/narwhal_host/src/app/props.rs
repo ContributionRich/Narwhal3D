@@ -1,0 +1,326 @@
+//! The editable Properties panel: what it shows for the selection, and its edits.
+//!
+//! Name and Layer ask on the command line (SetObjectName / ChangeLayer). Colour,
+//! linetype, material, print colour and print width open a picker; choosing a row edits
+//! every selected object as ONE Undo step. Sources: 0 layer, 1 object, 2 material (colour)
+//! or display colour (print colour), 3 parent. OURS: the print-width list (the reference
+//! application offers a longer list of widths).
+use super::{App, Changed};
+use narwhal_host_chrome::{PropField, SelectedObject};
+use narwhal_host_document as hd;
+use narwhal_ui_core::layer_popup::PALETTE;
+
+/// One picker row's edit.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Choice {
+    Color(u8, [u8; 3]),
+    Linetype(u8, hd::Id),
+    Material(u8, hd::Id),
+    PrintColor(u8, [u8; 3]),
+    PrintWidth(u8, f64),
+}
+
+const WIDTHS: [f64; 9] = [0.13, 0.18, 0.25, 0.35, 0.5, 0.7, 1.0, 1.4, 2.0];
+
+fn source_label(source: u8, own: &str) -> String {
+    match source {
+        0 => "By Layer".into(),
+        3 => "By Parent".into(),
+        _ => own.to_string(),
+    }
+}
+
+fn width_label(w: f64) -> String {
+    if w == 0.0 {
+        "Default".into()
+    } else if w < 0.0 {
+        "No Print".into()
+    } else {
+        format!("{w} mm")
+    }
+}
+
+fn rgb(c: hd::Color) -> [u8; 3] {
+    [c[0], c[1], c[2]]
+}
+
+impl App {
+    /// The Properties panel's rows for the current selection.
+    pub(super) fn sync_properties(&mut self) {
+        let ids = self.selected_ids();
+        let Some(a) = self.history.authority.as_ref() else {
+            self.hud.chrome_state.selection.clear();
+            return;
+        };
+        let d = &a.doc;
+        self.hud.chrome_state.selection = ids
+            .iter()
+            .filter_map(|id| {
+                let o = d.object(*id)?;
+                let at = &o.attributes;
+                let named = |list: Vec<(hd::Id, String)>, id: hd::Id, none: &str| {
+                    list.into_iter()
+                        .find(|(i, _)| *i == id && id != hd::Id::NIL)
+                        .map_or(none.to_string(), |(_, n)| n)
+                };
+                let linetypes = d
+                    .linetypes()
+                    .iter()
+                    .map(|l| (l.id, l.name.clone()))
+                    .collect();
+                let materials = d
+                    .materials()
+                    .iter()
+                    .map(|m| (m.id, m.name.clone()))
+                    .collect();
+                let color = d.object_color(*id, None).map(rgb).unwrap_or_default();
+                Some(SelectedObject {
+                    name: at.name.clone(),
+                    layer: d
+                        .layer(at.layer)
+                        .map(|l| l.name.clone())
+                        .unwrap_or_default(),
+                    color,
+                    color_source: match at.color_source {
+                        2 => "By Material".into(),
+                        s => source_label(s, ""),
+                    },
+                    linetype: source_label(
+                        at.linetype_source,
+                        &named(linetypes, at.linetype, "Continuous"),
+                    ),
+                    material: source_label(
+                        at.material_source,
+                        &named(materials, at.material, "Default"),
+                    ),
+                    print_color: match at.print_color_source {
+                        2 => color,
+                        _ => rgb(at.print_color),
+                    },
+                    print_color_source: match at.print_color_source {
+                        2 => "By Display".into(),
+                        s => source_label(s, ""),
+                    },
+                    print_width: source_label(at.print_width_source, &width_label(at.print_width)),
+                })
+            })
+            .collect();
+    }
+
+    /// A Properties row was clicked: Name and Layer ask on the command line; the others
+    /// open their picker at `pointer`.
+    pub(super) fn edit_property(&mut self, field: PropField, pointer: Option<[f64; 2]>) -> Changed {
+        let quiet = Changed {
+            redraw: true,
+            ..Default::default()
+        };
+        match field {
+            PropField::Name => return self.property_command("SetObjectName").unwrap_or(quiet),
+            PropField::Layer => return self.property_command("ChangeLayer").unwrap_or(quiet),
+            _ => {}
+        }
+        let Some(a) = self.history.authority.as_ref() else {
+            return quiet;
+        };
+        let by = |c: fn(u8) -> Choice| {
+            vec![
+                ("By Layer".to_string(), None, c(0)),
+                ("By Parent".to_string(), None, c(3)),
+            ]
+        };
+        let palette = |c: fn([u8; 3]) -> Choice| {
+            PALETTE.iter().map(move |p| {
+                (
+                    format!("#{:02X}{:02X}{:02X}", p[0], p[1], p[2]),
+                    Some(*p),
+                    c(*p),
+                )
+            })
+        };
+        let mut rows: Vec<(String, Option<[u8; 3]>, Choice)> = match field {
+            PropField::Color => {
+                let mut v = by(|s| Choice::Color(s, [0; 3]));
+                v.push(("By Material".into(), None, Choice::Color(2, [0; 3])));
+                v.extend(palette(|p| Choice::Color(1, p)));
+                v
+            }
+            PropField::PrintColor => {
+                let mut v = by(|s| Choice::PrintColor(s, [0; 3]));
+                v.push(("By Display".into(), None, Choice::PrintColor(2, [0; 3])));
+                v.extend(palette(|p| Choice::PrintColor(1, p)));
+                v
+            }
+            PropField::Linetype => {
+                let mut v = by(|s| Choice::Linetype(s, hd::Id::NIL));
+                v.push(("Continuous".into(), None, Choice::Linetype(1, hd::Id::NIL)));
+                v.extend(
+                    a.doc
+                        .linetypes()
+                        .iter()
+                        .map(|l| (l.name.clone(), None, Choice::Linetype(1, l.id))),
+                );
+                v
+            }
+            PropField::Material => {
+                let mut v = by(|s| Choice::Material(s, hd::Id::NIL));
+                v.push(("Default".into(), None, Choice::Material(1, hd::Id::NIL)));
+                v.extend(a.doc.materials().iter().map(|m| {
+                    (
+                        m.name.clone(),
+                        Some(rgb(m.diffuse)),
+                        Choice::Material(1, m.id),
+                    )
+                }));
+                v
+            }
+            _ => {
+                let mut v = by(|s| Choice::PrintWidth(s, 0.0));
+                for w in [0.0, -1.0].into_iter().chain(WIDTHS) {
+                    v.push((width_label(w), None, Choice::PrintWidth(1, w)));
+                }
+                v
+            }
+        };
+        let at = self.popup_at(pointer, true);
+        self.hud.prop_popup = Some((at, rows.iter().map(|(l, s, _)| (l.clone(), *s)).collect()));
+        self.prop_choices = rows.drain(..).map(|(_, _, c)| c).collect();
+        quiet
+    }
+
+    /// A picker row was chosen: edit the selection, ONE Undo step.
+    pub(super) fn pick_property(&mut self, k: usize) -> Changed {
+        let choices = std::mem::take(&mut self.prop_choices);
+        let Some(choice) = choices.get(k).cloned() else {
+            return Changed {
+                redraw: true,
+                ..Default::default()
+            };
+        };
+        let ids = self.selected_ids();
+        let done = match self.history.authority.as_mut() {
+            None => Err("no document".to_string()),
+            Some(a) => match choice {
+                Choice::Color(s, c) => a.set_object_color(&ids, s, [c[0], c[1], c[2], 255]),
+                Choice::PrintColor(s, c) => {
+                    a.set_object_print_color(&ids, s, [c[0], c[1], c[2], 255])
+                }
+                Choice::Linetype(s, l) => a.set_object_linetype(&ids, s, l),
+                Choice::Material(s, m) => a.set_object_material(&ids, s, m),
+                Choice::PrintWidth(s, w) => a.set_object_print_width(&ids, s, w),
+            },
+        }
+        .map(|n| format!("Properties: changed {n} object(s)"))
+        .map_err(|e| format!("Properties: {e}"));
+        let mut c = self.keep_selection_after_edit(done);
+        c.geometry = true;
+        c
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::typed;
+    use super::*;
+    use crate::document::Document;
+    use crate::render::Mode;
+    use crate::Scene;
+    use narwhal_host_chrome::{DockTab, Target};
+
+    fn mono(t: &str, _: f64) -> f64 {
+        t.chars().count() as f64 * 7.0
+    }
+
+    /// Each Properties row edits the selection: Name asks on the command line; colour,
+    /// linetype and print width pick from a list; each edit is ONE Undo step and the
+    /// panel shows the result.
+    #[test]
+    fn properties_rows_edit_the_selection() {
+        let dir = std::env::temp_dir().join(format!("nw-host-props-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("p.3dm");
+        hd::testing::write_fixture(&src).unwrap();
+        let (w, h) = (1280u32, 800u32);
+        let mut a = App::new(Scene::new(Document::default(), 10.0, 10.0), Mode::Shaded, h);
+        a.width = w;
+        a.enable_chrome().unwrap();
+        a.resize(w, h);
+        typed(&mut a, &format!("Open {}\n", src.display()));
+        a.hud.chrome_state.dock_tab = DockTab::Properties;
+        a.scene.selected = vec![0];
+        a.sync();
+        let row = |a: &mut App, f: PropField| {
+            a.hud.encode(w, h, &mut mono).unwrap();
+            let q = a
+                .hud
+                .chrome
+                .as_ref()
+                .unwrap()
+                .frame()
+                .rect_of(&Target::Property(f))
+                .expect("row");
+            a.click((q[0] + q[2]) / 2.0, h as f64 - (q[1] + q[3]) / 2.0);
+        };
+        let pick = |a: &mut App, k: usize| {
+            let (at, _) = a.hud.prop_popup.clone().expect("picker open");
+            let q = narwhal_ui_core::layer_popup::menu_row(at, k);
+            a.click(q[0] + 5.0, q[1] + q[3] / 2.0);
+        };
+        let id = a.history.authority.as_ref().unwrap().doc.object_ids()[0];
+        let attrs = |a: &App| {
+            a.history
+                .authority
+                .as_ref()
+                .unwrap()
+                .doc
+                .object(id)
+                .unwrap()
+                .attributes
+                .clone()
+        };
+        let undos = |a: &App| a.history.authority.as_ref().unwrap().doc.undo_count();
+        // Colour: the 5th row is the palette's second colour (By Layer, By Parent, By Material first).
+        let n = undos(&a);
+        row(&mut a, PropField::Color);
+        pick(&mut a, 4);
+        assert_eq!(
+            (attrs(&a).color_source, rgb(attrs(&a).color)),
+            (1, PALETTE[1])
+        );
+        assert_eq!(undos(&a), n + 1);
+        assert_eq!(a.hud.chrome_state.selection[0].color, PALETTE[1]);
+        assert_eq!(a.scene.selected, vec![0], "still selected");
+        // Print width 0.35 mm: By Layer, By Parent, Default, No Print, then the widths.
+        row(&mut a, PropField::PrintWidth);
+        pick(&mut a, 4 + 3);
+        assert_eq!(
+            (attrs(&a).print_width_source, attrs(&a).print_width),
+            (1, 0.35)
+        );
+        assert_eq!(a.hud.chrome_state.selection[0].print_width, "0.35 mm");
+        // Linetype By Parent; print colour By Display; material Default.
+        row(&mut a, PropField::Linetype);
+        pick(&mut a, 1);
+        assert_eq!(attrs(&a).linetype_source, 3);
+        assert_eq!(a.hud.chrome_state.selection[0].linetype, "By Parent");
+        row(&mut a, PropField::PrintColor);
+        pick(&mut a, 2);
+        assert_eq!(attrs(&a).print_color_source, 2);
+        row(&mut a, PropField::Material);
+        pick(&mut a, 2);
+        assert_eq!(attrs(&a).material_source, 1);
+        assert_eq!(undos(&a), n + 5);
+        // A click outside the picker closes it unchanged.
+        row(&mut a, PropField::Color);
+        a.click(1.0, 1.0);
+        assert!(a.hud.prop_popup.is_none());
+        assert_eq!(undos(&a), n + 5);
+        // Name asks on the command line.
+        let old = attrs(&a).name;
+        row(&mut a, PropField::Name);
+        typed(&mut a, "Bolt\n");
+        assert_eq!(attrs(&a).name, "Bolt");
+        typed(&mut a, "Undo\n");
+        assert_eq!(attrs(&a).name, old);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

@@ -644,6 +644,70 @@ impl Authority {
         }
     }
 
+    fn each(
+        &mut self,
+        ids: &[hd::Id],
+        f: impl Fn(&mut hd::Transaction<'_>, hd::Id) -> hd::Result<()>,
+    ) -> Result<usize, String> {
+        if ids.is_empty() {
+            return Err("select objects first".into());
+        }
+        self.step("Properties", |t| {
+            for id in ids {
+                f(t, *id)?;
+            }
+            Ok(ids.len())
+        })
+    }
+
+    /// Properties: display colour and its source (0 layer, 1 object, 2 material, 3
+    /// parent) on `ids`, ONE Undo step.
+    pub fn set_object_color(
+        &mut self,
+        ids: &[hd::Id],
+        source: u8,
+        color: hd::Color,
+    ) -> Result<usize, String> {
+        self.each(ids, |t, id| t.set_object_color(id, source, color))
+    }
+    /// Properties: linetype (Id::NIL continuous) and its source, ONE Undo step.
+    pub fn set_object_linetype(
+        &mut self,
+        ids: &[hd::Id],
+        source: u8,
+        linetype: hd::Id,
+    ) -> Result<usize, String> {
+        self.each(ids, |t, id| t.set_object_linetype(id, source, linetype))
+    }
+    /// Properties: render material (Id::NIL none) and its source, ONE Undo step.
+    pub fn set_object_material(
+        &mut self,
+        ids: &[hd::Id],
+        source: u8,
+        material: hd::Id,
+    ) -> Result<usize, String> {
+        self.each(ids, |t, id| t.set_object_material(id, source, material))
+    }
+    /// Properties: print colour and its source (2: the display colour), ONE Undo step.
+    pub fn set_object_print_color(
+        &mut self,
+        ids: &[hd::Id],
+        source: u8,
+        color: hd::Color,
+    ) -> Result<usize, String> {
+        self.each(ids, |t, id| t.set_object_print_color(id, source, color))
+    }
+    /// Properties: print width in mm (0 default, below 0 not printed) and its source,
+    /// ONE Undo step.
+    pub fn set_object_print_width(
+        &mut self,
+        ids: &[hd::Id],
+        source: u8,
+        width: f64,
+    ) -> Result<usize, String> {
+        self.each(ids, |t, id| t.set_object_print_width(id, source, width))
+    }
+
     /// The layer named by a full path ("A::B") or, if unique, a bare name.
     pub fn find_layer(&self, text: &str) -> Result<hd::Id, String> {
         let text = text.trim();

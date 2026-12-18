@@ -55,5 +55,5 @@ pub const MENU_MIN_W: f64 = 160.0; // OURS
 pub const MENU_PAD_Y: f64 = 4.0; // OURS
 pub const TEXT_BASE: f64 = 7.0; // OURS baseline above a row's bottom for 12 px text
 pub const PROPS_ROW_H: f64 = 26.0; // OURS (layers ROW_H)
-pub const PROPS_LABEL_W: f64 = 64.0; // OURS
+pub const PROPS_LABEL_W: f64 = 84.0; // OURS
 pub const SIDEBAR_PAD: f64 = 2.0; // MEASURED toolbars.SIDEBAR_PAD
