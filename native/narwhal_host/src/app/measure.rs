@@ -655,7 +655,12 @@ impl App {
             }
         }
         let m = mass(&bytes, volume)?;
-        Ok((m[0].abs(), [m[1], m[2], m[3]], m[4].abs()))
+        // geometry_core mass_report: integration is never claimed exact (MASS_ERR_FLOOR 1e-12).
+        Ok((
+            m[0].abs(),
+            [m[1], m[2], m[3]],
+            m[4].abs().max(m[0].abs() * 1e-12),
+        ))
     }
 
     fn tool_finish(&mut self, p: Pending) -> Changed {
