@@ -977,6 +977,25 @@ fn v1_contract_controls_versions_correlation_unsolicited_and_pending_service_rep
         Session::begin(req2).expect_err("request_id 2").code,
         ErrorCodeV1::OutOfOrderRequest
     );
+    let mut zero_sess = make_input(
+        0,
+        ObjectNameOperationV1::Rename,
+        rows.clone(),
+        Vec::new(),
+        false,
+    );
+    assert_eq!(
+        Session::begin(zero_sess.clone())
+            .expect_err("zero session_id")
+            .code,
+        ErrorCodeV1::InvalidIdentity
+    );
+    zero_sess.correlation.session_id = SESSION_S;
+    zero_sess.correlation.document_id = [0u8; 16];
+    assert_eq!(
+        Session::begin(zero_sess).expect_err("nil document_id").code,
+        ErrorCodeV1::InvalidIdentity
+    );
 
     // 2. Admitted session S=41, D=[17;16], rev=7, begin req=1.
     let (mut session, begin_step) = Session::begin(make_input(
@@ -1370,6 +1389,7 @@ fn reachable_resource_limits_and_non_finite_rejections() {
         false,
     ))
     .expect("begin");
+    let s_snapshot = s.clone();
     assert_eq!(
         s.feed(parsed_event(
             SESSION_S,
@@ -1380,12 +1400,14 @@ fn reachable_resource_limits_and_non_finite_rejections() {
         .code,
         ErrorCodeV1::NonFinite
     );
+    assert_eq!(s, s_snapshot);
     assert_eq!(
         s.feed(parsed_event(SESSION_S, 2, ParsedInputV1::Scalar(f64::NAN),))
             .expect_err("NaN scalar")
             .code,
         ErrorCodeV1::NonFinite
     );
+    assert_eq!(s, s_snapshot);
     assert_eq!(s.last_accepted_request_id(), 1);
 
     // 3. Exact MAX_TOTAL_RECORDS (65,536) admitted at begin; 65,537 rejected with LimitExceeded.
@@ -1456,7 +1478,7 @@ fn reachable_resource_limits_and_non_finite_rejections() {
         .expect("MAX_SELECTED_TARGETS reply succeeds");
     assert!(matches!(step_ready.outcome, StepOutcomeV1::Ready { .. }));
 
-    // 32,769 preselected targets rejected at begin.
+    // 32,769 preselected targets rejected at begin (combined limit).
     let over_target_facts: Vec<ObjectNameFactV1> = (1..=(MAX_SELECTED_TARGETS + 1) as u32)
         .map(|i| fact(id_from_u32(i), 1, "Old"))
         .collect();
@@ -1465,12 +1487,53 @@ fn reachable_resource_limits_and_non_finite_rejections() {
         Session::begin(make_input(
             SESSION_S,
             ObjectNameOperationV1::SetObjectName,
-            over_target_facts,
+            over_target_facts.clone(),
             over_ops,
             false,
         ))
         .expect_err("MAX_SELECTED_TARGETS + 1 must fail")
         .code,
+        ErrorCodeV1::LimitExceeded
+    );
+
+    // Isolated selected-target cap check via selection event (32,768 accepted vs 32,769 rejected).
+    let (mut s_sel_ok, _) = Session::begin(make_input(
+        SESSION_S,
+        ObjectNameOperationV1::SetObjectName,
+        over_target_facts.clone(),
+        Vec::new(),
+        false,
+    ))
+    .expect("begin isolated target cap ok");
+    assert!(s_sel_ok
+        .feed(parsed_event(
+            SESSION_S,
+            2,
+            ParsedInputV1::ObjectSelection(ObjectSelectionV1::Ids(exact_ids)),
+        ))
+        .is_ok());
+
+    let over_ids: Vec<ObjectIdV1> = over_target_facts
+        .iter()
+        .map(|f| f.operand.object_id)
+        .collect();
+    let (mut s_sel_over, _) = Session::begin(make_input(
+        SESSION_S,
+        ObjectNameOperationV1::SetObjectName,
+        over_target_facts,
+        Vec::new(),
+        false,
+    ))
+    .expect("begin isolated target cap over");
+    assert_eq!(
+        s_sel_over
+            .feed(parsed_event(
+                SESSION_S,
+                2,
+                ParsedInputV1::ObjectSelection(ObjectSelectionV1::Ids(over_ids)),
+            ))
+            .expect_err("32,769 selected IDs must fail MAX_SELECTED_TARGETS")
+            .code,
         ErrorCodeV1::LimitExceeded
     );
 
@@ -1498,7 +1561,8 @@ fn reachable_resource_limits_and_non_finite_rejections() {
         ErrorCodeV1::LimitExceeded
     );
 
-    // AppendCounter pushing a 16,383-byte name over 16,384 bytes (" 1" = +2 bytes) is rejected.
+    // AppendCounter pushing a 16,383-byte name over 16,384 bytes (" 1" = +2 bytes) is rejected;
+    // 16,382-byte base name (" 1" = 16,384 bytes) fits.
     let (mut s_suffix, _) = Session::begin(make_input(
         SESSION_S,
         ObjectNameOperationV1::SetObjectName,
@@ -1518,6 +1582,17 @@ fn reachable_resource_limits_and_non_finite_rejections() {
             .code,
         ErrorCodeV1::LimitExceeded
     );
+    let step_fit = s_suffix
+        .feed(parsed_event(
+            SESSION_S,
+            2,
+            ParsedInputV1::SuppliedName("b".repeat(MAX_TEXT_FIELD_BYTES - 2)),
+        ))
+        .expect("16,382 + ' 1' = 16,384 fits");
+    assert!(matches!(
+        step_fit.outcome,
+        StepOutcomeV1::AwaitService { .. }
+    ));
 
     // 6. Aggregate payload bound: 2048 * 16384 = 33,554,432 bytes admitted; +1 byte rejected.
     let chunk_count = MAX_AGGREGATE_PAYLOAD_BYTES / MAX_TEXT_FIELD_BYTES;
@@ -1614,7 +1689,13 @@ fn typed_set_object_name_unknown_entry_clears_pending_and_diagnostics_stay_bound
             ParsedInputV1::Text("Alpha".to_string()),
         ))
         .expect("stage Alpha");
-    assert!(matches!(step2.outcome, StepOutcomeV1::AwaitInput { .. }));
+    match step2.outcome {
+        StepOutcomeV1::AwaitInput { prompt, .. } => {
+            assert_eq!(prompt.staged_ids, vec![ID_A]);
+            assert_eq!(prompt.staged_names, vec!["Alpha".to_string()]);
+        }
+        other => panic!("expected AwaitInput staging Alpha, got {other:?}"),
+    }
 
     let step3 = s
         .feed(parsed_event(
@@ -1793,14 +1874,22 @@ fn staged_names_envelope_limits_and_combined_plan_payload_precheck() {
     .expect("begin staged names limit test");
     // Stage 1025 copies in batch 1 (16,793,600 bytes) -> ok.
     let batch1 = vec![big_name.clone(); 1025];
-    assert!(s_stage
+    let step_batch1 = s_stage
         .feed(parsed_event(
             SESSION_S,
             2,
-            ParsedInputV1::ObjectSelection(ObjectSelectionV1::Names(batch1)),
+            ParsedInputV1::ObjectSelection(ObjectSelectionV1::Names(batch1.clone())),
         ))
-        .is_ok());
-    // Stage another 1024 copies in batch 2 (total 2049 * 16384 > 32 MiB) -> LimitExceeded, watermark stays 2!
+        .expect("batch1 should stage");
+    match step_batch1.outcome {
+        StepOutcomeV1::AwaitInput { prompt, .. } => {
+            assert_eq!(prompt.staged_names.len(), batch1.len());
+            assert_eq!(prompt.staged_ids, vec![ID_A]);
+        }
+        other => panic!("expected AwaitInput after batch1, got {other:?}"),
+    }
+    let stage_snapshot = s_stage.clone();
+    // Stage another 1024 copies in batch 2 (total 2049 * 16384 > 32 MiB) -> LimitExceeded, state & watermark preserved!
     let batch2 = vec![big_name; 1024];
     assert_eq!(
         s_stage
@@ -1813,6 +1902,7 @@ fn staged_names_envelope_limits_and_combined_plan_payload_precheck() {
             .code,
         ErrorCodeV1::LimitExceeded
     );
+    assert_eq!(s_stage, stage_snapshot);
     assert_eq!(s_stage.last_accepted_request_id(), 2);
 
     // 3. Staging Ids after Names at the 65,536-record envelope boundary returns LimitExceeded
