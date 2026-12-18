@@ -1352,8 +1352,15 @@ impl Document {
 
     /// An object's exact geometry decoded for display (curves, surfaces, breps with every
     /// trim loop, meshes, points).
+    /// Annotations carry their document description (style sizes, definition points).
     pub fn display(&self, id: Id) -> Result<display::DisplayGeometry> {
-        display::decode(&self.geometry_archive(id)?)
+        let mut d = display::decode(&self.geometry_archive(id)?)?;
+        if let display::DisplayGeometry::Annotation(a) = &mut d {
+            if a.kind != display::AnnotationKind::TextDot {
+                a.info = self.annotation_info(id).ok().map(Box::new);
+            }
+        }
+        Ok(d)
     }
 
     /// The object with one geometry user string set (`Some`) or removed (`None`).

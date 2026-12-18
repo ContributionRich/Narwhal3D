@@ -900,10 +900,15 @@ pub const DIMENSION_DECIMALS: usize = 2;
 /// its "<>" text replaced by the measurement at the text point; text and other
 /// dimensions are text at the plane origin / text point; a text dot at its centre.
 pub fn annotation(a: &hd::display::Annotation) -> Geometry {
+    use hd::annotation::{AnnotationKind as I, DimensionKind as D};
     use hd::display::AnnotationKind as K;
+    type P3 = crate::tess::P3;
     let p = &a.points;
-    let text = match a.measurement {
-        Some(m) if a.text.contains("<>") || a.text.is_empty() => {
+    let info = a.info.as_ref();
+    let text = match (info, a.measurement) {
+        // The document's displayed text (a dimension's measurement in its units).
+        (Some(i), _) if !i.display_text.is_empty() || i.text.is_empty() => i.display_text.clone(),
+        (_, Some(m)) if a.text.contains("<>") || a.text.is_empty() => {
             let v = format!("{m:.DIMENSION_DECIMALS$}");
             if a.text.is_empty() {
                 v
@@ -913,38 +918,48 @@ pub fn annotation(a: &hd::display::Annotation) -> Geometry {
         }
         _ => a.text.clone(),
     };
-    // An open arrowhead at `tip` pointing away from `from`, in the annotation plane.
-    // OURS: 1 unit long, 15 degrees each side (the style's arrow size is not in the
-    // display description yet).
-    let n = {
-        let (x, y) = (a.plane[1], a.plane[2]);
+    let sub = |a: P3, b: P3| [0, 1, 2].map(|i| a[i] - b[i]);
+    let len = |d: P3| (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+    let unit = |d: P3| {
+        let l = len(d);
+        (l > 1e-12).then(|| d.map(|v| v / l))
+    };
+    let cross = |x: P3, y: P3| {
         [
             x[1] * y[2] - x[2] * y[1],
             x[2] * y[0] - x[0] * y[2],
             x[0] * y[1] - x[1] * y[0],
         ]
     };
-    type P3 = crate::tess::P3;
+    let n = cross(a.plane[1], a.plane[2]);
+    // OURS when the document gives no size: 1 unit.
+    let size = info.map_or(1.0, |i| i.arrow_size);
+    // An open arrowhead at `tip` pointing away from `from`, in the annotation plane,
+    // `size` long, 15 degrees each side. OURS: the open shape.
     let arrow = |tip: P3, from: P3| -> Vec<P3> {
-        let d = [0, 1, 2].map(|i| from[i] - tip[i]);
-        let l = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
-        if l < 1e-12 {
+        let Some(d) = unit(sub(from, tip)) else {
             return Vec::new();
-        }
-        let d = d.map(|v| v / l);
-        let side = [
-            n[1] * d[2] - n[2] * d[1],
-            n[2] * d[0] - n[0] * d[2],
-            n[0] * d[1] - n[1] * d[0],
-        ];
+        };
+        let side = cross(n, d);
         let (c, s) = (15f64.to_radians().cos(), 15f64.to_radians().sin());
-        let wing = |k: f64| [0, 1, 2].map(|i| tip[i] + d[i] * c + side[i] * s * k);
+        let wing = |k: f64| [0, 1, 2].map(|i| tip[i] + (d[i] * c + side[i] * s * k) * size);
         vec![wing(1.0), tip, wing(-1.0)]
     };
-    let (lines, at) = match a.kind {
-        K::Leader if p.len() >= 2 => (vec![p.clone(), arrow(p[0], p[1])], p.last().copied()),
-        K::Leader => (vec![p.clone()], p.last().copied()),
-        K::LinearDimension if p.len() >= 6 => (
+    // The arc about `c` of radius `r` in the (u, v) plane from angle t0 to t1.
+    let arc = |c: P3, r: f64, u: P3, v: P3, t0: f64, t1: f64| -> Vec<P3> {
+        let k = ((t1 - t0).abs() / 5f64.to_radians()).ceil().max(2.0) as usize;
+        (0..=k)
+            .map(|j| {
+                let t = t0 + (t1 - t0) * j as f64 / k as f64;
+                [0, 1, 2].map(|i| c[i] + r * (u[i] * t.cos() + v[i] * t.sin()))
+            })
+            .collect()
+    };
+    let kind = info.map(|i| i.kind);
+    let (lines, at) = match (a.kind, kind) {
+        (K::Leader, _) if p.len() >= 2 => (vec![p.clone(), arrow(p[0], p[1])], p.last().copied()),
+        (K::Leader, _) => (vec![p.clone()], p.last().copied()),
+        (K::LinearDimension, _) if p.len() >= 6 => (
             vec![
                 vec![p[0], p[2]],
                 vec![p[1], p[3]],
@@ -954,12 +969,112 @@ pub fn annotation(a: &hd::display::Annotation) -> Geometry {
             ],
             Some(p[5]),
         ),
-        K::Text => (Vec::new(), Some(a.plane[0])),
-        K::LinearDimension | K::OtherDimension | K::TextDot => (Vec::new(), p.last().copied()),
+        // centre, ray points, arrow points (on the arc), dimension-line point, text.
+        (_, Some(I::Dimension(D::Angular))) => {
+            let q = &info.expect("kind").points;
+            match (q.len() >= 7).then(|| unit(sub(q[3], q[0]))).flatten() {
+                Some(u) => {
+                    let c = q[0];
+                    let r = len(sub(q[5], c));
+                    let v = cross(n, u);
+                    let ang = |p: P3| {
+                        let d = sub(p, c);
+                        let (x, y) = (
+                            d[0] * u[0] + d[1] * u[1] + d[2] * u[2],
+                            d[0] * v[0] + d[1] * v[1] + d[2] * v[2],
+                        );
+                        y.atan2(x)
+                    };
+                    let (t1, tm) = (ang(q[4]), ang(q[5]));
+                    // Sweep from the first arrow (angle 0) to the second through the
+                    // dimension-line point.
+                    let norm = |t: f64| t.rem_euclid(std::f64::consts::TAU);
+                    let t1 = if norm(tm) <= norm(t1) {
+                        norm(t1)
+                    } else {
+                        norm(t1) - std::f64::consts::TAU
+                    };
+                    let arc_pts = arc(c, r, u, v, 0.0, t1);
+                    let m = arc_pts.len();
+                    let mut l = vec![vec![q[1], q[3]], vec![q[2], q[4]]];
+                    l.push(arrow(arc_pts[0], arc_pts[1]));
+                    l.push(arrow(arc_pts[m - 1], arc_pts[m - 2]));
+                    l.push(arc_pts);
+                    (l, Some(q[6]))
+                }
+                _ => (Vec::new(), q.last().copied()),
+            }
+        }
+        // centre, radius point, dimension-line point, knee.
+        (_, Some(I::Dimension(d @ (D::Radius | D::Diameter)))) => {
+            let q = &info.expect("kind").points;
+            if q.len() >= 4 {
+                let (c, r, dl, knee) = (q[0], q[1], q[2], q[3]);
+                // Without a knee (it sits on the radius point) the arrow follows the
+                // dimension line.
+                let from = if len(sub(knee, r)) > 1e-9 { knee } else { dl };
+                let mut l = vec![vec![r, knee, dl], arrow(r, from)];
+                if d == D::Diameter {
+                    let opp = [0, 1, 2].map(|i| 2.0 * c[i] - r[i]);
+                    l.push(vec![opp, r]);
+                    l.push(arrow(opp, r));
+                }
+                (l, Some(dl))
+            } else {
+                (Vec::new(), q.last().copied())
+            }
+        }
+        // base, defining point, leader point, kink 1, kink 2.
+        (_, Some(I::Dimension(D::Ordinate))) => {
+            let q = &info.expect("kind").points;
+            if q.len() >= 5 {
+                (vec![vec![q[1], q[3], q[4], q[2]]], Some(q[2]))
+            } else {
+                (Vec::new(), q.last().copied())
+            }
+        }
+        (K::Text, _) => (Vec::new(), Some(a.plane[0])),
+        (K::LinearDimension | K::OtherDimension | K::TextDot, _) => (Vec::new(), p.last().copied()),
+    };
+    // The text in its plane at its height: a text or leader left/top at its anchor,
+    // a dimension's centred on its text point along the dimension. OURS: the placement.
+    let strokes = match (info, at) {
+        (Some(i), Some(q)) if !text.is_empty() && i.text_height > 0.0 => {
+            let h = i.text_height;
+            let mut x = unit(i.plane.x_axis).unwrap_or([1.0, 0.0, 0.0]);
+            if a.kind == K::LinearDimension && p.len() >= 4 {
+                if let Some(d) = unit(sub(p[3], p[2])) {
+                    // Read left to right along the dimension line.
+                    x = if d[0] + d[1] + d[2] < 0.0 {
+                        d.map(|v| -v)
+                    } else {
+                        d
+                    };
+                }
+            }
+            let y = unit(cross(n, x)).unwrap_or(i.plane.y_axis);
+            let rows = text.lines().count().max(1) as f64;
+            let w = text
+                .lines()
+                .map(|l| crate::strokefont::width(l, h))
+                .fold(0.0, f64::max);
+            let (du, dv) = match i.kind {
+                I::Text => (0.0, -h),
+                I::Leader => (h * 0.5, -h * 0.5),
+                _ => (
+                    -w / 2.0,
+                    ((rows - 1.0) * crate::strokefont::LINE_SPACING * h - h) / 2.0,
+                ),
+            };
+            let start = [0, 1, 2].map(|k| q[k] + x[k] * du + y[k] * dv);
+            crate::strokefont::strokes(&text, start, x, y, h)
+        }
+        _ => Vec::new(),
     };
     Geometry::Annotation {
-        lines,
+        lines: lines.into_iter().filter(|l| l.len() >= 2).collect(),
         text: at.filter(|_| !text.is_empty()).map(|q| (q, text)),
+        strokes,
     }
 }
 

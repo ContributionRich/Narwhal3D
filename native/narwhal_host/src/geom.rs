@@ -249,9 +249,14 @@ pub fn translate(g: &mut Geometry, v: P3) -> Result<(), String> {
                 translate(p, v)?;
             }
         }
-        Geometry::Annotation { lines, text } => {
+        Geometry::Annotation {
+            lines,
+            text,
+            strokes,
+        } => {
             for q in lines
                 .iter_mut()
+                .chain(strokes.iter_mut())
                 .flatten()
                 .chain(text.iter_mut().map(|t| &mut t.0))
             {
@@ -347,9 +352,14 @@ pub fn transform(g: &mut Geometry, m: &[f64; 16]) -> Result<(), String> {
                 transform(p, m)?;
             }
         }
-        Geometry::Annotation { lines, text } => {
+        Geometry::Annotation {
+            lines,
+            text,
+            strokes,
+        } => {
             for q in lines
                 .iter_mut()
+                .chain(strokes.iter_mut())
                 .flatten()
                 .chain(text.iter_mut().map(|t| &mut t.0))
             {
@@ -397,8 +407,12 @@ pub fn bounds(g: &Geometry) -> Option<(P3, P3)> {
         Geometry::Mesh { vertices, .. } => pts.extend(vertices.iter().copied()),
         // Exact solids have no control net here; see `exact::Cache` display bounds.
         Geometry::Solid(_) => return None,
-        Geometry::Annotation { lines, text } => {
-            pts.extend(lines.iter().flatten().copied());
+        Geometry::Annotation {
+            lines,
+            text,
+            strokes,
+        } => {
+            pts.extend(lines.iter().chain(strokes).flatten().copied());
             pts.extend(text.iter().map(|t| t.0));
         }
         Geometry::Instance(parts) => {

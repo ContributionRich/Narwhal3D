@@ -268,4 +268,11 @@ mutant override-parent-not-listed cpp/hostdoc.cpp 's/if \(annotation && annotati
 mutant text-height-ignored cpp/annotation.inc 's/if \(height > 0\.0 && height != style\.TextHeight\(\)\) a\.SetTextHeight/if (false) a.SetTextHeight/'
 mutant text-height-unchecked src/annotation.rs 's/if height\.is_some_and\(\|h\| !\(h > 0\.0 && h\.is_finite\(\)\)\) \{/if false {/'
 mutant dimension-text-unescaped cpp/annotation.inc 's/const ON_wString t = nhd_plain\(text, n\);\n(\s*)d->SetUserText/const ON_wString t = nhd_text(text, n);\n$1d->SetUserText/'
+mutant angular-points-dropped cpp/annotation.inc 's/pts\.resize\(7\); ok\(d->Get3dPoints/pts.resize(0); if (false) ok(d->Get3dPoints/'
+mutant leader-points-dropped cpp/annotation.inc 's/ok\(l->Point3d\(static_cast<int>\(i\), p\)\); pts\.push_back\(p\);/ok(l->Point3d(static_cast<int>(i), p));/'
+mutant plane-not-described cpp/annotation.inc 's/const ON_Plane& pl = a->Plane\(\);/const ON_Plane pl = ON_Plane::World_xy;/'
+mutant style-arrow-ignored src/annotation.rs 's/arrow_size = if a > 0\.0 \{ a \} else \{ default_a \};/arrow_size = default_a;/'
+mutant style-height-ignored src/annotation.rs 's/unwrap_or\(if h > 0\.0 \{ h \} else \{ default_h \}\)/unwrap_or(default_h)/'
+mutant ordinate-created src/annotation.rs 's/return Err\(Error::new\(\n\s*"not implemented yet: creating an ordinate dimension",\n\s*\)\)/return Ok(4)/'
+mutant display-without-info src/lib.rs 's/a\.info = self\.annotation_info\(id\)\.ok\(\)\.map\(Box::new\);/let _ = id;/'
 exit $fail

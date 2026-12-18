@@ -60,6 +60,8 @@ pub enum Geometry {
     Annotation {
         lines: Vec<Vec<[f64; 3]>>,
         text: Option<([f64; 3], String)>,
+        /// The text drawn in its plane at its height (empty: drawn as a screen label).
+        strokes: Vec<Vec<[f64; 3]>>,
     },
 }
 

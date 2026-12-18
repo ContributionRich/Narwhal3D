@@ -51,6 +51,8 @@ pub enum DimensionKind {
     Diameter,
     /// points = center, a point on each ray, a point on the arc.
     Angular,
+    /// Read from files only (creating one is not implemented yet).
+    Ordinate,
 }
 
 /// The Solid hatch pattern: openNURBS' built-in {B319435D-86B6-4D89-972D-1F75FEF0D950}.
@@ -93,6 +95,8 @@ pub enum AnnotationKind {
 /// What an annotation or hatch object is.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AnnotationInfo {
+    /// The object described.
+    pub id: Id,
     pub kind: AnnotationKind,
     /// Plain text of a text or leader; a dimension's own text, where "<>" stands for
     /// the measurement (a new dimension's text is "<>").
@@ -109,6 +113,19 @@ pub struct AnnotationInfo {
     pub hatch: Option<HatchSettings>,
     /// Per hatch loop, the openNURBS class of its (exact, 2D) curve.
     pub loop_classes: Vec<String>,
+    /// The plane the annotation (and its text) lies in; `WORLD_XY` for a hatch.
+    pub plane: AnnotationPlane,
+    /// The text height drawn: the override, else the style's.
+    pub text_height: f64,
+    /// The style's arrowhead size.
+    pub arrow_size: f64,
+    /// Definition points in world coordinates (a hatch has none):
+    /// linear/aligned: extension 1, extension 2, arrow 1, arrow 2, dimension line, text;
+    /// angular: centre, ray point 1, ray point 2, arrow 1, arrow 2, dimension line, text;
+    /// radius/diameter: centre, radius point, dimension line, knee;
+    /// ordinate: base, defining point, leader point, kink 1, kink 2;
+    /// leader: its points; text: none.
+    pub points: Vec<[f64; 3]>,
 }
 
 /// openNURBS ON::TextHorizontalAlignment::Left / ON::TextVerticalAlignment::Top.
@@ -168,6 +185,7 @@ impl crate::Document {
             6 => AnnotationKind::Dimension(DimensionKind::Diameter),
             7 => AnnotationKind::Dimension(DimensionKind::Angular),
             8 => AnnotationKind::Hatch,
+            9 => AnnotationKind::Dimension(DimensionKind::Ordinate),
             k => return Err(Error::new(format!("unknown annotation kind {k}"))),
         };
         let text = r.str()?;
@@ -178,7 +196,23 @@ impl crate::Document {
         let own_height = r.f64()?;
         let text_height_override = (own_height > 0.0).then_some(own_height);
         let (mut hatch, mut loop_classes) = (None, Vec::new());
-        if kind == AnnotationKind::Hatch {
+        let (mut plane, mut points) = (AnnotationPlane::WORLD_XY, Vec::new());
+        let (mut text_height, mut arrow_size) = (0.0, 0.0);
+        let p3 = |r: &mut Reader| -> Result<[f64; 3]> { Ok([r.f64()?, r.f64()?, r.f64()?]) };
+        if kind != AnnotationKind::Hatch {
+            plane = AnnotationPlane {
+                origin: p3(&mut r)?,
+                x_axis: p3(&mut r)?,
+                y_axis: p3(&mut r)?,
+            };
+            let (default_h, default_a) = (r.f64()?, r.f64()?);
+            for _ in 0..r.u32()? {
+                points.push(p3(&mut r)?);
+            }
+            let (_, h, a) = self.style_of(dim_style);
+            text_height = text_height_override.unwrap_or(if h > 0.0 { h } else { default_h });
+            arrow_size = if a > 0.0 { a } else { default_a };
+        } else {
             hatch = Some(HatchSettings {
                 pattern: r.id()?,
                 rotation: r.f64()?,
@@ -189,6 +223,7 @@ impl crate::Document {
             }
         }
         Ok(AnnotationInfo {
+            id,
             kind,
             text,
             display_text,
@@ -198,6 +233,10 @@ impl crate::Document {
             text_height_override,
             hatch,
             loop_classes,
+            plane,
+            text_height,
+            arrow_size,
+            points,
         })
     }
 
@@ -214,14 +253,19 @@ impl crate::Document {
     }
 }
 
-fn kind_code(kind: DimensionKind) -> u32 {
-    match kind {
+fn kind_code(kind: DimensionKind) -> Result<u32> {
+    Ok(match kind {
         DimensionKind::Linear => 0,
         DimensionKind::Aligned => 1,
         DimensionKind::Radius => 2,
         DimensionKind::Diameter => 3,
         DimensionKind::Angular => 4,
-    }
+        DimensionKind::Ordinate => {
+            return Err(Error::new(
+                "not implemented yet: creating an ordinate dimension",
+            ))
+        }
+    })
 }
 
 impl Transaction<'_> {
@@ -280,7 +324,7 @@ impl Transaction<'_> {
         self.add_geometry(ffi::build_dimension(
             (&id, h, a),
             &plane.flat(),
-            kind_code(kind),
+            kind_code(kind)?,
             points,
         )?)
     }

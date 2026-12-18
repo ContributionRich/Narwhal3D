@@ -164,7 +164,10 @@ impl Document {
     pub(crate) fn objects_from_step(&self, path: &Path, layer: Id) -> Result<Vec<Object>> {
         let unit = step_unit(self.units().0)?;
         let shapes = occt::step_import(path, unit)?;
-        shapes.into_iter().map(|s| self.object_from_master(Master::measure(s.into())?, layer, None)).collect()
+        shapes
+            .into_iter()
+            .map(|s| self.object_from_master(Master::measure(s.into())?, layer, None))
+            .collect()
     }
 
     /// Write mesh objects as one binary STL (the header says so). Anything that is not a

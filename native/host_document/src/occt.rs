@@ -15,27 +15,82 @@ pub const DEFAULT_BINTOOLS_FORMAT: u32 = 4;
 #[cfg(has_geometry_core)]
 mod sys {
     extern "C" {
-        pub fn narwhal_geometry_core_shape_summary_v1(input: *const u8, length: usize, output: *mut f64) -> i32;
-        pub fn narwhal_geometry_core_transform_brep_v1(input: *const u8, length: usize, matrix: *const f64,
-            format: u32, output: *mut u8, capacity: usize) -> i64;
-        pub fn narwhal_geometry_core_document_proxy_mesh_v1(input: *const u8, length: usize, codec: u32,
-            output: *mut u8, capacity: usize) -> i64;
-        pub fn narwhal_geometry_core_brep_description_v1(input: *const u8, length: usize, output: *mut u8,
-            capacity: usize) -> i64;
-        pub fn narwhal_geometry_core_faces_from_nurbs_v1(input: *const u8, length: usize, format: u32,
-            output: *mut u8, capacity: usize) -> i64;
-        pub fn narwhal_geometry_core_step_export_v1(input: *const u8, length: usize, unit: *const std::ffi::c_char,
-            output: *mut u8, capacity: usize) -> i64;
-        pub fn narwhal_geometry_core_step_import_v1(path: *const std::ffi::c_char, unit: *const std::ffi::c_char,
-            output: *mut u8, capacity: usize) -> i64;
-        pub fn narwhal_geometry_core_step_compound_export_v1(inputs: *const *const u8, lengths: *const usize,
-            count: usize, unit: *const std::ffi::c_char, output: *mut u8, capacity: usize) -> i64;
-        pub fn narwhal_geometry_core_wire_from_nhc_v1(input: *const u8, length: usize, format: u32,
-            output: *mut u8, capacity: usize) -> i64;
-        pub fn narwhal_geometry_core_brep_from_nhf2_v1(input: *const u8, length: usize, tolerance: f64,
-            format: u32, output: *mut u8, capacity: usize) -> i64;
-        pub fn narwhal_geometry_core_volume_properties_v1(input: *const u8, length: usize, eps: f64,
-            only_closed: u32, output: *mut f64) -> i32;
+        pub fn narwhal_geometry_core_shape_summary_v1(
+            input: *const u8,
+            length: usize,
+            output: *mut f64,
+        ) -> i32;
+        pub fn narwhal_geometry_core_transform_brep_v1(
+            input: *const u8,
+            length: usize,
+            matrix: *const f64,
+            format: u32,
+            output: *mut u8,
+            capacity: usize,
+        ) -> i64;
+        pub fn narwhal_geometry_core_document_proxy_mesh_v1(
+            input: *const u8,
+            length: usize,
+            codec: u32,
+            output: *mut u8,
+            capacity: usize,
+        ) -> i64;
+        pub fn narwhal_geometry_core_brep_description_v1(
+            input: *const u8,
+            length: usize,
+            output: *mut u8,
+            capacity: usize,
+        ) -> i64;
+        pub fn narwhal_geometry_core_faces_from_nurbs_v1(
+            input: *const u8,
+            length: usize,
+            format: u32,
+            output: *mut u8,
+            capacity: usize,
+        ) -> i64;
+        pub fn narwhal_geometry_core_step_export_v1(
+            input: *const u8,
+            length: usize,
+            unit: *const std::ffi::c_char,
+            output: *mut u8,
+            capacity: usize,
+        ) -> i64;
+        pub fn narwhal_geometry_core_step_import_v1(
+            path: *const std::ffi::c_char,
+            unit: *const std::ffi::c_char,
+            output: *mut u8,
+            capacity: usize,
+        ) -> i64;
+        pub fn narwhal_geometry_core_step_compound_export_v1(
+            inputs: *const *const u8,
+            lengths: *const usize,
+            count: usize,
+            unit: *const std::ffi::c_char,
+            output: *mut u8,
+            capacity: usize,
+        ) -> i64;
+        pub fn narwhal_geometry_core_wire_from_nhc_v1(
+            input: *const u8,
+            length: usize,
+            format: u32,
+            output: *mut u8,
+            capacity: usize,
+        ) -> i64;
+        pub fn narwhal_geometry_core_brep_from_nhf2_v1(
+            input: *const u8,
+            length: usize,
+            tolerance: f64,
+            format: u32,
+            output: *mut u8,
+            capacity: usize,
+        ) -> i64;
+        pub fn narwhal_geometry_core_volume_properties_v1(
+            input: *const u8,
+            length: usize,
+            eps: f64,
+            only_closed: u32,
+            output: *mut f64,
+        ) -> i32;
     }
 }
 
@@ -331,13 +386,26 @@ pub fn step_export(masters: &[&[u8]], unit: &str) -> Result<Vec<u8>> {
     let unit_c = std::ffi::CString::new(unit).map_err(|_| Error::new("bad unit"))?;
     if let [one] = masters {
         return two_pass("STEP export", |o, c| unsafe {
-            sys::narwhal_geometry_core_step_export_v1(one.as_ptr(), one.len(), unit_c.as_ptr(), o, c)
+            sys::narwhal_geometry_core_step_export_v1(
+                one.as_ptr(),
+                one.len(),
+                unit_c.as_ptr(),
+                o,
+                c,
+            )
         });
     }
     let ptrs: Vec<*const u8> = masters.iter().map(|m| m.as_ptr()).collect();
     let lens: Vec<usize> = masters.iter().map(|m| m.len()).collect();
     two_pass("STEP export (compound)", |o, c| unsafe {
-        sys::narwhal_geometry_core_step_compound_export_v1(ptrs.as_ptr(), lens.as_ptr(), ptrs.len(), unit_c.as_ptr(), o, c)
+        sys::narwhal_geometry_core_step_compound_export_v1(
+            ptrs.as_ptr(),
+            lens.as_ptr(),
+            ptrs.len(),
+            unit_c.as_ptr(),
+            o,
+            c,
+        )
     })
 }
 #[cfg(not(has_geometry_core))]
@@ -351,7 +419,8 @@ pub fn step_export(_: &[&[u8]], _: &str) -> Result<Vec<u8>> {
 #[cfg(has_geometry_core)]
 pub fn step_import(path: &std::path::Path, unit: &str) -> Result<Vec<Vec<u8>>> {
     use std::os::unix::ffi::OsStrExt;
-    let path_c = std::ffi::CString::new(path.as_os_str().as_bytes()).map_err(|_| Error::new("bad path"))?;
+    let path_c =
+        std::ffi::CString::new(path.as_os_str().as_bytes()).map_err(|_| Error::new("bad path"))?;
     let unit_c = std::ffi::CString::new(unit).map_err(|_| Error::new("bad unit"))?;
     let bytes = two_pass("STEP import", |o, c| unsafe {
         sys::narwhal_geometry_core_step_import_v1(path_c.as_ptr(), unit_c.as_ptr(), o, c)
@@ -363,7 +432,8 @@ pub fn step_import(path: &std::path::Path, unit: &str) -> Result<Vec<Vec<u8>>> {
 #[cfg(has_geometry_core)]
 pub(crate) fn unpack_import(bytes: &[u8]) -> Option<Vec<Vec<u8>>> {
     let h = u32::from_le_bytes(bytes.get(..4)?.try_into().ok()?) as usize;
-    let header: serde_json::Value = serde_json::from_slice(bytes.get(4..4usize.checked_add(h)?)?).ok()?;
+    let header: serde_json::Value =
+        serde_json::from_slice(bytes.get(4..4usize.checked_add(h)?)?).ok()?;
     let mut at = 4 + h;
     let mut out = Vec::new();
     for piece in header.get("pieces")?.as_array()? {

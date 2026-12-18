@@ -1354,13 +1354,18 @@ impl App {
         // Annotation text, in every view (anchors inside the view only).
         for cam in &cams {
             for (k, o) in self.scene.doc.objects.iter().enumerate() {
+                // Text drawn in its plane (strokes) needs no screen label.
                 let Geometry::Annotation {
                     text: Some((at, text)),
+                    strokes,
                     ..
                 } = &o.geometry
                 else {
                     continue;
                 };
+                if !strokes.is_empty() {
+                    continue;
+                }
                 if let Some(s) = snap::project(cam, *at).filter(|s| inside(cam, *s)) {
                     let c = if self.scene.selected.contains(&(k as u32)) {
                         crate::render::SELECTED.map(|v| v as f64)
@@ -6014,13 +6019,19 @@ mod structures {
         assert_eq!(sel, crate::render::SELECTED);
     }
 
-    /// Text, dimensions, leaders and dots draw: line work as wires, text through the
-    /// painter at its anchor; a dimension shows its measurement.
+    /// Text, dimensions, leaders and dots draw: line work as wires with arrowheads of
+    /// the style's arrow size; text in its own plane at its height (a dot's text is a
+    /// screen label); a dimension shows its measurement.
     #[test]
     fn annotations_draw_text_and_line_work() {
         let mut a = opened();
         let g = |a: &App, t: u8| a.scene.doc.objects[index(a, t).unwrap()].geometry.clone();
-        let Geometry::Annotation { lines, text } = g(&a, 7) else {
+        let Geometry::Annotation {
+            lines,
+            text,
+            strokes,
+        } = g(&a, 7)
+        else {
             panic!("{:?}", g(&a, 7))
         };
         assert_eq!(
@@ -6032,7 +6043,17 @@ mod structures {
         assert_eq!(lines[3][1], lines[2][0]);
         assert_eq!(lines[4][1], lines[2][1]);
         assert_eq!(text.as_ref().unwrap().1, "30.00");
-        let Geometry::Annotation { lines, text } = g(&a, 8) else {
+        // The arrowhead is the style's arrow size long.
+        let size = (0..3)
+            .map(|i| (lines[3][0][i] - lines[3][1][i]).powi(2))
+            .sum::<f64>()
+            .sqrt();
+        let doc = &a.history.authority.as_ref().unwrap().doc;
+        let info = doc.annotation_info(hd::Id(a.scene.doc.objects[index(&a, 7).unwrap()].id));
+        assert!((size - info.unwrap().arrow_size).abs() < 1e-9, "{size}");
+        let dim_strokes = strokes.len();
+        assert!(dim_strokes > 0, "the measurement is drawn as text strokes");
+        let Geometry::Annotation { lines, text, .. } = g(&a, 8) else {
             panic!()
         };
         assert_eq!(
@@ -6043,10 +6064,22 @@ mod structures {
         assert_eq!(lines.len(), 2, "and its arrowhead");
         assert_eq!(lines[1][1], [0.0; 3], "at its first point");
         assert_eq!(text.unwrap(), ([10.0, 5.0, 0.0], "Note".to_string()));
-        let Geometry::Annotation { text, .. } = g(&a, 6) else {
+        let Geometry::Annotation { text, strokes, .. } = g(&a, 6) else {
             panic!()
         };
         assert_eq!(text.unwrap(), ([0.0, 0.0, 50.0], "Hello".to_string()));
+        // In its plane (z = 50), one text height tall, starting at its anchor (left/top).
+        let doc = &a.history.authority.as_ref().unwrap().doc;
+        let h = doc
+            .annotation_info(hd::Id(a.scene.doc.objects[index(&a, 6).unwrap()].id))
+            .unwrap()
+            .text_height;
+        let pts: Vec<_> = strokes.iter().flatten().collect();
+        assert!(!pts.is_empty() && pts.iter().all(|p| (p[2] - 50.0).abs() < 1e-9));
+        let (lo, hi) = pts
+            .iter()
+            .fold((f64::MAX, f64::MIN), |(l, u), p| (l.min(p[1]), u.max(p[1])));
+        assert!((lo + h).abs() < 1e-9 && hi.abs() < 1e-9, "{lo} {hi} h={h}");
         let Geometry::Annotation { text, .. } = g(&a, 9) else {
             panic!()
         };
@@ -6054,13 +6087,88 @@ mod structures {
         let k = index(&a, 7).unwrap() as u32;
         assert_eq!(
             a.scene.wires.owner.iter().filter(|&&o| o == k).count(),
-            5,
-            "dimension line work and arrowheads are drawn"
+            5 + dim_strokes,
+            "dimension line work, arrowheads and text are drawn"
         );
         a.sync();
         let labels: Vec<&str> = a.hud.marks.labels.iter().map(|l| l.2.as_str()).collect();
-        for want in ["Hello", "30.00", "Note", "Dot"] {
-            assert!(labels.contains(&want), "{want} not drawn: {labels:?}");
+        assert!(
+            !labels.is_empty() && labels.iter().all(|l| *l == "Dot"),
+            "only the dot is a label (one per view); text in a plane is not: {labels:?}"
+        );
+    }
+
+    /// Dimension line work from the document's description: arrowheads the style's
+    /// arrow size long, an angle's arc on the side of its dimension-line point (the
+    /// reflex side too), and the displayed text from the document.
+    #[test]
+    fn dimension_line_work_uses_the_style_and_definition_points() {
+        use hd::annotation::{AnnotationInfo, AnnotationKind as I, AnnotationPlane, DimensionKind};
+        let info = |kind, points: Vec<P3>| AnnotationInfo {
+            id: hd::Id([0; 16]),
+            kind,
+            text: "<>".into(),
+            display_text: "shown".into(),
+            dim_style: hd::Id([0; 16]),
+            measurement: 1.0,
+            alignment: (0, 0),
+            text_height_override: None,
+            hatch: None,
+            loop_classes: Vec::new(),
+            plane: AnnotationPlane::WORLD_XY,
+            text_height: 0.5,
+            arrow_size: 2.5,
+            points,
+        };
+        let draw = |i: AnnotationInfo| {
+            let d = hd::display::Annotation {
+                kind: hd::display::AnnotationKind::OtherDimension,
+                text: "<>".into(),
+                plane: [[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+                measurement: Some(1.0),
+                points: vec![*i.points.last().unwrap()],
+                info: Some(Box::new(i)),
+            };
+            match crate::authority::annotation(&d) {
+                Geometry::Annotation {
+                    lines,
+                    text,
+                    strokes,
+                } => (lines, text.unwrap().1, strokes),
+                _ => unreachable!(),
+            }
+        };
+        let dist = |p: P3, q: P3| (0..3).map(|k| (p[k] - q[k]).powi(2)).sum::<f64>().sqrt();
+        // The reflex side: rays at 0 and 90 degrees, dimension line at 225 degrees.
+        let s2 = std::f64::consts::FRAC_1_SQRT_2 * 4.0;
+        let (lines, text, strokes) = draw(info(
+            I::Dimension(DimensionKind::Angular),
+            vec![
+                [0.0; 3],
+                [10.0, 0.0, 0.0],
+                [0.0, 10.0, 0.0],
+                [4.0, 0.0, 0.0],
+                [0.0, 4.0, 0.0],
+                [-s2, -s2, 0.0],
+                [-s2, -s2, 0.0],
+            ],
+        ));
+        assert_eq!(text, "shown", "the document's displayed text");
+        assert!(!strokes.is_empty());
+        let arc = lines.iter().find(|l| l.len() > 3).expect("the arc");
+        assert!(
+            arc.iter().any(|p| dist(*p, [-s2, -s2, 0.0]) < 0.2),
+            "through the dimension-line point"
+        );
+        assert!(
+            arc.iter().all(|p| !(p[0] > 0.1 && p[1] > 0.1)),
+            "not the 90 degree side"
+        );
+        for h in lines.iter().filter(|l| l.len() == 3) {
+            assert!(
+                (dist(h[0], h[1]) - 2.5).abs() < 1e-9,
+                "the style's arrow size"
+            );
         }
     }
 
@@ -6073,6 +6181,7 @@ mod structures {
             plane: [[0.0; 3]; 3],
             measurement: Some(2.5),
             points: vec![[1.0, 2.0, 3.0]],
+            info: None,
         };
         let text = |d: &hd::display::Annotation| match crate::authority::annotation(d) {
             Geometry::Annotation { text, .. } => text.unwrap().1,

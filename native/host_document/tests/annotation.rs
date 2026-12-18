@@ -492,3 +492,109 @@ fn dimension_text_starting_with_a_brace_is_kept() {
         info.display_text
     );
 }
+
+fn near(p: [f64; 3], q: [f64; 3]) -> bool {
+    (0..3).all(|i| (p[i] - q[i]).abs() < 1e-9)
+}
+
+/// What a display needs to draw an annotation: its id, plane, text height, the style's
+/// arrow size and the definition points in world coordinates.
+#[test]
+fn annotations_describe_their_plane_sizes_and_definition_points() {
+    if !require_opennurbs() {
+        return;
+    }
+    let s = Scratch::new("ann-points");
+    let mut doc = Document::new().unwrap();
+    let p = AnnotationPlane::WORLD_XY;
+    let angular = one(&mut doc, "Dim", |t| {
+        t.add_dimension(
+            DimensionKind::Angular,
+            &[
+                [1.0, 2.0, 0.0],
+                [11.0, 2.0, 0.0],
+                [1.0, 12.0, 0.0],
+                [6.0, 7.0, 0.0],
+            ],
+            &p,
+        )
+        .unwrap()
+    });
+    let radius = one(&mut doc, "Dim", |t| {
+        t.add_dimension(
+            DimensionKind::Radius,
+            &[[1.0, 1.0, 0.0], [3.0, 1.0, 0.0], [4.0, 2.0, 0.0], [0.0; 3]],
+            &p,
+        )
+        .unwrap()
+    });
+    let linear = one(&mut doc, "Dim", |t| {
+        t.add_dimension(
+            DimensionKind::Linear,
+            &[[0.0; 3], [30.0, 4.0, 0.0], [15.0, 8.0, 0.0], [0.0; 3]],
+            &p,
+        )
+        .unwrap()
+    });
+    let tilted = AnnotationPlane {
+        origin: [5.0, 6.0, 7.0],
+        x_axis: [0.0, 1.0, 0.0],
+        y_axis: [0.0, 0.0, 1.0],
+    };
+    let leader = one(&mut doc, "Leader", |t| {
+        t.add_leader(&[[5.0, 6.0, 7.0], [5.0, 9.0, 9.0]], "L", &tilted)
+            .unwrap()
+    });
+    let again = reopen(&mut doc, &s, "points.3dm");
+    for d in [&doc, &again] {
+        let a = d.annotation_info(angular).unwrap();
+        assert_eq!(a.id, angular);
+        assert_eq!(a.points.len(), 7, "{:?}", a.points);
+        assert!(near(a.points[0], [1.0, 2.0, 0.0]), "centre {:?}", a.points);
+        assert!(near(a.points[1], [11.0, 2.0, 0.0]) && near(a.points[2], [1.0, 12.0, 0.0]));
+        assert!(a.arrow_size > 0.0 && a.text_height > 0.0);
+        let r = d.annotation_info(radius).unwrap();
+        assert_eq!(r.points.len(), 4);
+        assert!(near(r.points[0], [1.0, 1.0, 0.0]) && near(r.points[1], [3.0, 1.0, 0.0]));
+        let l = d.annotation_info(linear).unwrap();
+        assert_eq!(l.points.len(), 6);
+        assert!(near(l.points[0], [0.0; 3]) && near(l.points[1], [30.0, 4.0, 0.0]));
+        let q = d.annotation_info(leader).unwrap();
+        assert!(near(q.plane.origin, [5.0, 6.0, 7.0]) && near(q.plane.x_axis, [0.0, 1.0, 0.0]));
+        assert_eq!(q.points.len(), 2);
+        assert!(near(q.points[1], [5.0, 9.0, 9.0]), "{:?}", q.points);
+    }
+    // The display description carries the same facts.
+    let narwhal_host_document::display::DisplayGeometry::Annotation(shown) =
+        doc.display(angular).unwrap()
+    else {
+        panic!("not an annotation")
+    };
+    let info = shown.info.expect("the document's description");
+    assert_eq!((info.id, info.points.len()), (angular, 7));
+    // The style's own arrow size and text height are what draws.
+    let src = s.file("structures.3dm");
+    write_structures_fixture(&src).unwrap();
+    let mut styled = Document::open_3dm(&src).unwrap();
+    let style = styled.dim_styles()[0].id;
+    let dim = one(&mut styled, "Dim", |t| {
+        t.edit_dim_style(style, 2.5, 0.75).unwrap();
+        t.set_current_dim_style(style).unwrap();
+        t.add_dimension(
+            DimensionKind::Linear,
+            &[[0.0; 3], [30.0, 4.0, 0.0], [15.0, 8.0, 0.0], [0.0; 3]],
+            &p,
+        )
+        .unwrap()
+    });
+    let i = styled.annotation_info(dim).unwrap();
+    assert_eq!((i.text_height, i.arrow_size), (2.5, 0.75));
+    let mut t = doc.begin("Ordinate");
+    assert!(
+        t.add_dimension(DimensionKind::Ordinate, &[[0.0; 3]; 4], &p)
+            .unwrap_err()
+            .to_string()
+            .contains("not implemented"),
+        "an ordinate dimension is refused by name"
+    );
+}

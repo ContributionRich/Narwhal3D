@@ -500,6 +500,21 @@ mod tests {
         let i = info(&a, newest(&a));
         assert_eq!(i.kind, K::Dimension(DimensionKind::Radius));
         assert!((i.measurement - 2.0).abs() < 1e-9, "{}", i.measurement);
+        // Drawn: radius point -> knee -> dimension line, an arrowhead of the style's
+        // size at the radius point, and the text in its plane.
+        let dist = |p: P3, q: P3| (0..3).map(|k| (p[k] - q[k]).powi(2)).sum::<f64>().sqrt();
+        let Some(Geometry::Annotation { lines, strokes, .. }) =
+            a.scene.doc.objects.last().map(|o| o.geometry.clone())
+        else {
+            panic!()
+        };
+        assert!(
+            (dist(lines[0][0], [10.0, 0.0, 0.0]) - 2.0).abs() < 1e-9,
+            "{lines:?}"
+        );
+        assert_eq!(lines[1][1], lines[0][0], "the arrowhead's tip");
+        assert!((dist(lines[1][0], lines[1][1]) - i.arrow_size).abs() < 1e-9);
+        assert!(!strokes.is_empty());
         a.scene.selected = vec![k];
         typed(&mut a, "DimDiameter\n14,2,0\n");
         assert!((info(&a, newest(&a)).measurement - 4.0).abs() < 1e-9);
@@ -528,6 +543,33 @@ mod tests {
             "{}",
             i.measurement
         );
+        // Drawn: an arc about the vertex through the dimension-line point, from ray to
+        // ray, with an arrowhead of the style's size at each end.
+        let Some(Geometry::Annotation { lines, strokes, .. }) =
+            a.scene.doc.objects.last().map(|o| o.geometry.clone())
+        else {
+            panic!()
+        };
+        let c = i.points[0];
+        let r = dist(i.points[5], c);
+        let arc = lines.iter().find(|l| l.len() > 3).expect("the arc");
+        assert!(arc.iter().all(|p| (dist(*p, c) - r).abs() < 1e-9));
+        let (s, e) = (arc[0], arc[arc.len() - 1]);
+        assert!(
+            s[1].abs() < 1e-9 && (e[0] - 20.0).abs() < 1e-9,
+            "{s:?} {e:?}"
+        );
+        assert!(
+            arc.iter().all(|p| p[0] >= 20.0 - 1e-9 && p[1] >= -1e-9),
+            "the 90 degree side"
+        );
+        let heads: Vec<_> = lines.iter().filter(|l| l.len() == 3).collect();
+        assert_eq!(heads.len(), 2);
+        for h in heads {
+            assert!(h[1] == s || h[1] == e);
+            assert!((dist(h[0], h[1]) - i.arrow_size).abs() < 1e-9);
+        }
+        assert!(!strokes.is_empty());
         // Hatch.
         typed(&mut a, "Hatch\n");
         assert!(

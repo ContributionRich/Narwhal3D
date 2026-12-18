@@ -228,7 +228,15 @@ uint8_t* nhd_edit_hatch(const void* model, const uint8_t* bytes, size_t nb, cons
 }
 
 // kind u8 (1 text, 2 leader, 3 linear, 4 aligned, 5 radius, 6 diameter, 7 angular,
-// 8 hatch); plain text; style id; measurement; horizontal and vertical alignment (u8);
+// 8 hatch, 9 ordinate); plain text; style id; measurement; horizontal and vertical
+// alignment (u8); own text height (0: none); then for annotations: the annotation plane
+// (origin, x, y), openNURBS' default text height and arrow size, and the definition
+// points in world coordinates (u32 count, then x y z each):
+//   linear/aligned: extension 1, extension 2, arrow 1, arrow 2, dimension line, text;
+//   angular: centre, ray point 1, ray point 2, arrow 1, arrow 2, dimension line, text;
+//   radius/diameter: centre, radius point, dimension line, knee;
+//   ordinate: base, defining point, leader point, kink 1, kink 2;
+//   leader: its points; text: none.
 // hatch: pattern id, rotation, scale, loop count, then per loop the curve class name.
 uint8_t* nhd_annotation_info(const void* model, const uint8_t* bytes, size_t nb, uint32_t units, size_t* size, char** error) {
     uint8_t* r = nullptr;
@@ -259,6 +267,7 @@ uint8_t* nhd_annotation_info(const void* model, const uint8_t* bytes, size_t nb,
         case ON::AnnotationType::Radius: kind = 5; break;
         case ON::AnnotationType::Diameter: kind = 6; break;
         case ON::AnnotationType::Angular: case ON::AnnotationType::Angular3pt: kind = 7; break;
+        case ON::AnnotationType::Ordinate: kind = 9; break;
         default: throw std::runtime_error("not implemented yet: this annotation type");
         }
         if (const ON_Dimension* d = ON_Dimension::Cast(a)) measure = d->Measurement();
@@ -284,6 +293,26 @@ uint8_t* nhd_annotation_info(const void* model, const uint8_t* bytes, size_t nb,
         out.u8(kind); out.str(shown); out.str(a->PlainText()); out.id(a->DimensionStyleId()); out.f64(measure);
         out.u8(static_cast<uint8_t>(hz)); out.u8(static_cast<uint8_t>(vt));
         out.f64(a->HasDimensionStyleOverrides() ? a->DimensionStyle(ON_DimStyle::Default).TextHeight() : 0.0);
+        const ON_Plane& pl = a->Plane();
+        for (const double v : {pl.origin.x, pl.origin.y, pl.origin.z, pl.xaxis.x, pl.xaxis.y, pl.xaxis.z, pl.yaxis.x, pl.yaxis.y, pl.yaxis.z}) out.f64(v);
+        out.f64(ON_DimStyle::Default.TextHeight()); out.f64(ON_DimStyle::Default.ArrowSize());
+        std::vector<ON_3dPoint> pts;
+        auto ok = [](bool b) { if (!b) throw std::runtime_error("the dimension's points are not valid"); };
+        if (const ON_DimLinear* d = ON_DimLinear::Cast(a)) {
+            pts.resize(6); ok(d->Get3dPoints(&pts[0], &pts[1], &pts[2], &pts[3], &pts[4], &pts[5]));
+        } else if (const ON_DimAngular* d = ON_DimAngular::Cast(a)) {
+            pts.resize(7); ok(d->Get3dPoints(&pts[0], &pts[1], &pts[2], &pts[3], &pts[4], &pts[5], &pts[6]));
+        } else if (const ON_DimRadial* d = ON_DimRadial::Cast(a)) {
+            pts.resize(4); ok(d->Get3dPoints(&pts[0], &pts[1], &pts[2], &pts[3]));
+        } else if (const ON_DimOrdinate* d = ON_DimOrdinate::Cast(a)) {
+            pts.resize(5); ok(d->Get3dPoints(&pts[0], &pts[1], &pts[2], &pts[3], &pts[4]));
+        } else if (const ON_Leader* l = ON_Leader::Cast(a)) {
+            for (ON__UINT32 i = 0; i < l->PointCount(); ++i) {
+                ON_3dPoint p; ok(l->Point3d(static_cast<int>(i), p)); pts.push_back(p);
+            }
+        }
+        out.u32(static_cast<uint32_t>(pts.size()));
+        for (const ON_3dPoint& p : pts) { out.f64(p.x); out.f64(p.y); out.f64(p.z); }
         r = give(out.b, size);
     });
     return r;
