@@ -12964,6 +12964,20 @@ class NARWHAL_OT_run_command_option(Operator):
         return {"FINISHED"}
 
 
+#: Diagnostic display modes are a draw-only overlay, so Blender's shading enums
+#: cannot read them back. This maps a stable space pointer to ``(name, style)``;
+#: switching to any ordinary mode drops the entry.
+_diagnostic_display_modes = {}
+
+
+def _space_key(space):
+    """Stable identity for a SpaceView3D across Blender's Python wrappers."""
+    try:
+        return space.as_pointer()
+    except Exception:  # noqa: BLE001
+        return id(space)
+
+
 def set_display_mode(area, name):
     """Put viewport `area` into display mode `name`. Returns ``(ok, message)``.
 
@@ -12981,6 +12995,8 @@ def set_display_mode(area, name):
       visible (`OURS (#65)`). Picking and selection remain on the real document geometry.
     * X-Ray -> recognized and explicitly refused as "not implemented yet" until opaque
       shading with curves, points, and isocurves drawn through surfaces is built.
+    * Diffuse/Chrome -> neutral Workbench base plus the diagnostic POST_VIEW overlay
+      (`draw_diagnostic_shading`); parameters and color ramps come from Rust.
     """
     policy, err = views.display_mode_policy(name)
     if policy is None:
@@ -12994,7 +13010,34 @@ def set_display_mode(area, name):
         return False, "that is not a viewport"
     sh = space.shading
     ov = space.overlay
+    key = _space_key(space)
     lit = policy.lit
+    if shading is not None and shading.startswith("DIAGNOSTIC_"):
+        # OURS: diagnostic modes are a POST_VIEW overlay over neutral Workbench
+        # shading. The overlay is draw-only: picking, selection, depth and the
+        # document geometry stay Blender's.
+        style = views.diagnostic_style(policy.mode_id)
+        if style is None:
+            return False, f"the {label} display mode is not implemented yet"
+        sh.type = "SOLID"
+        sh.light = "FLAT"
+        sh.show_xray = False
+        sh.show_shadows = False
+        sh.show_cavity = False
+        sh.color_type = "SINGLE"
+        sh.single_color = (0.35, 0.35, 0.35)
+        sh.background_type = "VIEWPORT"
+        sh.background_color = VIEWPORT_BG[:3]
+        ov.show_wireframes = False
+        ov.wireframe_threshold = 0.0
+        ov.show_floor = False
+        ov.show_ortho_grid = False
+        ov.show_axis_x = False
+        ov.show_axis_y = False
+        _diagnostic_display_modes[key] = (label, style)
+        area.tag_redraw()
+        return True, f"{pane_label(area)}: {label}"
+    _diagnostic_display_modes.pop(key, None)
     # Compatibility display rules:
     # * Shaded: a light-grey object with BLACK EDGES over the normal grid -- the edges
     #  matter: sub-object picking (Ctrl+Shift) needs them visible.
@@ -13055,6 +13098,9 @@ def display_mode_of(area):
     space = next((s_ for s_ in area.spaces if s_.type == "VIEW_3D"), None)
     if space is None:
         return None
+    diagnostic = _diagnostic_display_modes.get(_space_key(space))
+    if diagnostic is not None:
+        return diagnostic[0]
     return views.display_mode_for_shading(
         space.shading.type,
         lit=(space.shading.type == "SOLID" and space.shading.color_type == "SINGLE"),
@@ -13078,6 +13124,196 @@ def set_display_mode_scope(name, scope="Active"):
     return "; ".join(msgs)
 
 
+# ---------------------------------------------------------------------------
+# Diagnostic display shading overlay (Diffuse / Chrome / Zebra / Curvature)
+#
+# GLSL is host glue: it only turns the world-space normal, the view vector and
+# the Rust-supplied parameters (`views.diagnostic_style`) into a color. Nothing
+# here reads or changes the document, selection, Undo or export state.
+# ---------------------------------------------------------------------------
+
+_DIAGNOSTIC_VERT_SRC = """
+void main()
+{
+  v_world = pos;
+  v_normal = normal;
+  gl_Position = ModelViewProjectionMatrix * vec4(pos, 1.0);
+}
+"""
+
+_DIAGNOSTIC_FRAG_SRC = """
+void main()
+{
+  vec3 N = normalize(v_normal);
+  vec3 V = normalize(camera_pos.xyz - v_world);
+  vec3 color;
+  if (style == 0) {
+    /* Diffuse: matte lambert ramp with an ambient floor. */
+    float d = max(dot(N, normalize(vec3(0.35, 0.45, 0.82))), 0.0);
+    float t = clamp(ambient + (1.0 - ambient) * d, 0.0, 1.0);
+    color = t < 0.5 ? mix(ramp_low.rgb, ramp_mid.rgb, t * 2.0)
+                   : mix(ramp_mid.rgb, ramp_high.rgb, (t - 0.5) * 2.0);
+  } else if (style == 1) {
+    /* Chrome: studio-environment reflection with a tight highlight. */
+    vec3 R = reflect(-V, N);
+    float t = clamp(R.z * 0.5 + 0.5, 0.0, 1.0);
+    vec3 base = t < 0.5 ? mix(ramp_low.rgb, ramp_mid.rgb, t * 2.0)
+                       : mix(ramp_mid.rgb, ramp_high.rgb, (t - 0.5) * 2.0);
+    float spec = pow(max(dot(R, normalize(vec3(0.25, 0.55, 0.80))), 0.0), 48.0);
+    color = base + spec + ambient;
+  } else {
+    color = ramp_mid.rgb;
+  }
+  fragColor = vec4(color, 1.0);
+}
+"""
+
+_diagnostic_gpu = {"shader": None, "failed": None, "fmt": None}
+#: object name -> (mesh/matrix key, GPUBatch)
+_diagnostic_batches = {}
+
+
+def _diagnostic_shader():
+    """The diagnostic overlay shader (built once), or None when this GPU cannot."""
+    g = _diagnostic_gpu
+    if g["shader"] is not None or g["failed"] is not None:
+        return g["shader"]
+    try:
+        import gpu
+
+        interface = gpu.types.GPUStageInterfaceInfo("narwhal_diagnostic_iface")
+        interface.smooth("VEC3", "v_world")
+        interface.smooth("VEC3", "v_normal")
+        info = gpu.types.GPUShaderCreateInfo()
+        info.push_constant("MAT4", "ModelViewProjectionMatrix")
+        info.push_constant("VEC4", "camera_pos")
+        info.push_constant("INT", "style")
+        info.push_constant("FLOAT", "stripe_frequency")
+        info.push_constant("FLOAT", "curvature_scale")
+        info.push_constant("FLOAT", "ambient")
+        info.push_constant("VEC4", "ramp_low")
+        info.push_constant("VEC4", "ramp_mid")
+        info.push_constant("VEC4", "ramp_high")
+        info.vertex_in(0, "VEC3", "pos")
+        info.vertex_in(1, "VEC3", "normal")
+        info.vertex_out(interface)
+        info.fragment_out(0, "VEC4", "fragColor")
+        info.vertex_source(_DIAGNOSTIC_VERT_SRC)
+        info.fragment_source(_DIAGNOSTIC_FRAG_SRC)
+        fmt = gpu.types.GPUVertFormat()
+        fmt.attr_add(id="pos", comp_type="F32", len=3, fetch_mode="FLOAT")
+        fmt.attr_add(id="normal", comp_type="F32", len=3, fetch_mode="FLOAT")
+        g.update(shader=gpu.shader.create_from_info(info), fmt=fmt)
+    except Exception as e:  # noqa: BLE001
+        g["failed"] = repr(e)
+        print(f"[narwhal3d] diagnostic shading shader unavailable ({e!r})")
+        return None
+    return g["shader"]
+
+
+def _diagnostic_object_arrays(ob):
+    """``(pos, normal)`` world-space triangle arrays for a mesh object, or None."""
+    import numpy as np
+
+    me = ob.data
+    if me is None or not len(me.polygons):
+        return None
+    me.calc_loop_triangles()
+    if not len(me.loop_triangles):
+        return None
+    tri = np.empty(len(me.loop_triangles) * 3, dtype=np.int32)
+    me.loop_triangles.foreach_get("vertices", tri)
+    co = np.empty(len(me.vertices) * 3, dtype=np.float32)
+    me.vertices.foreach_get("co", co)
+    no = np.empty(len(me.vertices) * 3, dtype=np.float32)
+    me.vertices.foreach_get("normal", no)
+    mw = np.array(ob.matrix_world, dtype=np.float32)
+    linear = mw[:3, :3]
+    world = co.reshape(-1, 3) @ linear.T + mw[:3, 3]
+    try:
+        normal_matrix = np.linalg.inv(linear).T
+    except np.linalg.LinAlgError:
+        return None
+    world_normals = no.reshape(-1, 3) @ normal_matrix.T
+    lengths = np.linalg.norm(world_normals, axis=1)
+    lengths[lengths == 0.0] = 1.0
+    world_normals /= lengths[:, None]
+    return world[tri], world_normals[tri]
+
+
+def draw_diagnostic_shading():
+    """POST_VIEW: paint the active diagnostic mode over the real geometry."""
+    try:
+        import gpu
+        from gpu_extras.batch import batch_for_shader
+    except Exception:  # noqa: BLE001
+        return
+    space = getattr(bpy.context, "space_data", None)
+    rv3d = getattr(bpy.context, "region_data", None)
+    if space is None or rv3d is None:
+        return
+    entry = _diagnostic_display_modes.get(_space_key(space))
+    if entry is None:
+        return
+    _name, style = entry
+    shader = _diagnostic_shader()
+    if shader is None:
+        return
+    try:
+        view_layer = bpy.context.view_layer
+        objects = [ob for ob in view_layer.objects
+                   if ob.type == "MESH" and ob.visible_get()]
+    except Exception:  # noqa: BLE001
+        return
+    live = set()
+    batches = []
+    for ob in objects:
+        try:
+            key = (ob.data.as_pointer(), len(ob.data.vertices), len(ob.data.polygons),
+                   tuple(c for row in ob.matrix_world for c in row))
+        except Exception:  # noqa: BLE001
+            continue
+        live.add(ob.name)
+        cached = _diagnostic_batches.get(ob.name)
+        if cached is None or cached[0] != key:
+            arrays = _diagnostic_object_arrays(ob)
+            if arrays is None:
+                continue
+            pos, normal = arrays
+            cached = (key, batch_for_shader(shader, "TRIS", {"pos": pos, "normal": normal}))
+            _diagnostic_batches[ob.name] = cached
+        batches.append(cached[1])
+    for name in tuple(_diagnostic_batches):
+        if name not in live:
+            del _diagnostic_batches[name]
+    if not batches:
+        return
+    camera = rv3d.view_matrix.inverted().translation
+    try:
+        gpu.state.blend_set("NONE")
+        gpu.state.depth_test_set("LESS_EQUAL")
+        gpu.state.depth_mask_set(False)
+        shader.bind()
+        shader.uniform_float("camera_pos", (*camera, 1.0))
+        shader.uniform_int("style", int(style.style))
+        shader.uniform_float("stripe_frequency", style.stripe_frequency)
+        shader.uniform_float("curvature_scale", style.curvature_scale)
+        shader.uniform_float("ambient", style.ambient)
+        shader.uniform_float("ramp_low", style.ramp_low)
+        shader.uniform_float("ramp_mid", style.ramp_mid)
+        shader.uniform_float("ramp_high", style.ramp_high)
+        for batch in batches:
+            batch.draw(shader)
+    except Exception as e:  # noqa: BLE001
+        print(f"[narwhal3d] diagnostic shading draw failed: {e!r}")
+    finally:
+        try:
+            gpu.state.depth_test_set("NONE")
+            gpu.state.depth_mask_set(True)
+        except Exception:  # noqa: BLE001
+            pass
+
+
 class NARWHAL_MT_recent_files(bpy.types.Menu):
     """File > Recent File: the newest files first; a click runs Open on it."""
     bl_idname = "NARWHAL_MT_recent_files"
@@ -13097,7 +13333,7 @@ class NARWHAL_MT_recent_files(bpy.types.Menu):
 
 
 class NARWHAL_OT_set_display_mode(Operator):
-    """A display-mode row of the viewport title menu, or Ctrl+Alt+W/S/R/G/X."""
+    """A display-mode row of the viewport title menu, or Ctrl+Alt+W/S/R/G/X/D/C."""
     bl_idname = "narwhal.set_display_mode"
     bl_label = "Set Display Mode"
     mode: StringProperty(default="")
@@ -18829,6 +19065,9 @@ def rendered_picture_objects(space):
 
 
 def display_mode_of_space(space):
+    diagnostic = _diagnostic_display_modes.get(_space_key(space))
+    if diagnostic is not None:
+        return diagnostic[0]
     try:
         return views.display_mode_for_shading(
             space.shading.type,
