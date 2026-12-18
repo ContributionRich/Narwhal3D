@@ -26,7 +26,7 @@ fn boolean(op: &'static str, names: Vec<String>, delete_input: bool) -> Effect {
     }
 }
 
-pub const NATIVE_HOST_COMMANDS: [CommandId; 46] = [
+pub const NATIVE_HOST_COMMANDS: [CommandId; 54] = [
     CommandId::Point,
     CommandId::Hide,
     CommandId::Lock,
@@ -73,6 +73,14 @@ pub const NATIVE_HOST_COMMANDS: [CommandId; 46] = [
     CommandId::Trim,
     CommandId::Curvature,
     CommandId::CrvDeviation,
+    CommandId::Sphere,
+    CommandId::Cone,
+    CommandId::Torus,
+    CommandId::Ellipsoid,
+    CommandId::TruncatedCone,
+    CommandId::Pyramid,
+    CommandId::TruncatedPyramid,
+    CommandId::Tube,
 ];
 
 /// A regular polygon's closed vertex loop. MEASURED (bridge.make_polygon and the
@@ -172,6 +180,8 @@ pub enum Effect {
     PlanarSurface([[f64; 3]; 4]),
     /// Centre, radius, height, frame x and y.
     Cylinder([f64; 3], f64, f64, [[f64; 3]; 2]),
+    /// An exact solid primitive (Sphere..Tube).
+    Primitive(narwhal_command_core::primitives::PrimitiveRequest),
     Divide(narwhal_command_core::divide::DivideRequest),
     Extend(narwhal_command_core::extend::ExtendRequest),
     /// Exact OCCT solids/surfaces from curves (recipes replayed by geometry_core).
@@ -448,6 +458,7 @@ impl Runner {
                     }
                     Payload::CreatePlanarSurface(c) => Some(Effect::PlanarSurface(c)),
                     Payload::CreateCylinder(c, r, h, xy) => Some(Effect::Cylinder(c, r, h, xy)),
+                    Payload::CreatePrimitive(r) => Some(Effect::Primitive(r)),
                     Payload::CreateDivide(r) => Some(Effect::Divide(r)),
                     Payload::CreateExtend(r) => Some(Effect::Extend(r)),
                     Payload::JoinCurves(names) => Some(Effect::Join(names)),

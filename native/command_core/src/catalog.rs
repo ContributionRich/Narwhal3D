@@ -218,6 +218,18 @@ pub const NATIVE: &[(Provider, &str, CommandId)] = &[
     (Provider::Commands, "join", CommandId::Join),
     (Provider::Commands, "fillet", CommandId::Fillet),
     (Provider::Commands, "chamfer", CommandId::Chamfer),
+    (Provider::Commands, "sphere", CommandId::Sphere),
+    (Provider::Commands, "cone", CommandId::Cone),
+    (Provider::Solid, "torus", CommandId::Torus),
+    (Provider::Solid, "ellipsoid", CommandId::Ellipsoid),
+    (Provider::Solid, "truncatedcone", CommandId::TruncatedCone),
+    (Provider::Solid, "pyramid", CommandId::Pyramid),
+    (
+        Provider::Solid,
+        "truncatedpyramid",
+        CommandId::TruncatedPyramid,
+    ),
+    (Provider::Solid, "tube", CommandId::Tube),
 ];
 
 /// `alias_table._MACROS`, verbatim and in source order.

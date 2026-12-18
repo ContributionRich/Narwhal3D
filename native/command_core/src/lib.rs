@@ -38,6 +38,7 @@ pub mod other_commands;
 pub mod pipe;
 pub mod polygon;
 pub mod polyline;
+pub mod primitives;
 pub mod protocol;
 pub mod rectangle;
 pub mod revolve;
@@ -826,6 +827,7 @@ fn deliver(out: &mut ReplyRecord, reply: &Reply) -> Result<(), i32> {
                 | engine::Payload::CreateBox(p, ..)
                 | engine::Payload::CreateCylinder(p, ..)
                 | engine::Payload::CreateArc(p, ..) => *p,
+                engine::Payload::CreatePrimitive(r) => r.center,
                 engine::Payload::CreatePolygon { center, .. } => *center,
                 engine::Payload::CreatePolygonPolyline { points, .. }
                 | engine::Payload::CreatePolyline(points) => {
@@ -1269,6 +1271,7 @@ pub unsafe extern "C" fn nc_session_claim(session: SessionHandle, claim: *mut Cl
             | engine::Payload::CreateBox(p, ..)
             | engine::Payload::CreateCylinder(p, ..)
             | engine::Payload::CreateArc(p, ..) => *p,
+            engine::Payload::CreatePrimitive(r) => r.center,
             engine::Payload::CreatePolygon { center, .. } => *center,
             engine::Payload::CreatePolygonPolyline { points, .. }
             | engine::Payload::CreatePolyline(points) => {

@@ -1,0 +1,941 @@
+//! Native solid primitives: `Sphere`, `Cone`, `Torus`, `Ellipsoid`, `TruncatedCone`,
+//! `Pyramid`, `TruncatedPyramid` and `Tube`.
+//!
+//! Compatibility source (READ, MEASURED): `narwhal3d/commands.py` `SphereCmd` / `ConeCmd`
+//! and `narwhal3d/solid_commands.py` `TorusCmd`, `EllipsoidCmd`, `TruncatedConeCmd`,
+//! `TubeCmd`, `PyramidCmd`, `TruncatedPyramidCmd`, with the geometry of the matching
+//! `bridge.make_*`. Each command ends in ONE `Payload::CreatePrimitive` whose
+//! [`PrimitiveRequest`] the host turns into an exact geometry_core recipe (`sphere`,
+//! `cone`, `torus`, `truncated_cone`, `tube`, `polyhedron`, or for the open `Solid=No`
+//! cones a `revolve` of the profile line). Nothing here is tessellated.
+//!
+//! Options the reference help lists that are not built natively (construction modes such
+//! as `2Point`, `Tangent`, `AroundCurve`, `DirectionConstraint`, `WallThickness`) are
+//! declared as MODE options, so the protocol refuses each by name: "<Cmd>: the <Name>
+//! option is not implemented yet", nothing built.
+use crate::engine::{CommandId, Error, Input};
+use crate::protocol::{
+    strip, Arg, CPlane, Context, Descriptor, OptionHit, OptionKind, OptionSpec, Protocol, Step,
+    StepKind, Value,
+};
+use crate::text;
+use narwhal_pure_core::detmath::DetMath;
+use std::f64::consts::PI;
+use std::sync::{Arc, OnceLock};
+
+/// The eight commands this module owns.
+pub fn owns(cmd: CommandId) -> bool {
+    matches!(
+        cmd,
+        CommandId::Sphere
+            | CommandId::Cone
+            | CommandId::Torus
+            | CommandId::Ellipsoid
+            | CommandId::TruncatedCone
+            | CommandId::Pyramid
+            | CommandId::TruncatedPyramid
+            | CommandId::Tube
+    )
+}
+
+/// The exact shape, in the frame of [`PrimitiveRequest`].
+#[derive(Clone, Debug, PartialEq)]
+pub enum Shape {
+    Sphere {
+        radius: f64,
+    },
+    /// `solid == false` is Cone's `Solid=No`: the lateral face only, base open.
+    Cone {
+        radius: f64,
+        height: f64,
+        solid: bool,
+    },
+    Torus {
+        major: f64,
+        minor: f64,
+    },
+    /// Half-axes along the frame's x, y and z.
+    Ellipsoid {
+        a: f64,
+        b: f64,
+        c: f64,
+    },
+    TruncatedCone {
+        radius: f64,
+        top: f64,
+        height: f64,
+        solid: bool,
+    },
+    Tube {
+        outer: f64,
+        inner: f64,
+        height: f64,
+    },
+    /// World vertices and 1-based outward-wound faces (`polyhedron` recipe). `open` is
+    /// `Solid=No` (no base / top faces).
+    Polyhedron {
+        vertices: Vec<[f64; 3]>,
+        faces: Vec<Vec<u32>>,
+        open: bool,
+    },
+}
+
+/// One exact primitive: `center` + right-handed unit frame, and the shape in it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PrimitiveRequest {
+    pub command: CommandId,
+    pub center: [f64; 3],
+    pub x: [f64; 3],
+    pub y: [f64; 3],
+    pub z: [f64; 3],
+    pub shape: Shape,
+}
+
+impl PrimitiveRequest {
+    /// `nc_session_effect_points`: `{center, x, y, z, params...}`; a polyhedron's world
+    /// vertices follow its `[vertex_count, face_count, open]` row.
+    pub fn points(&self) -> Vec<[f64; 3]> {
+        let mut v = vec![self.center, self.x, self.y, self.z];
+        match &self.shape {
+            Shape::Sphere { radius } => v.push([*radius, 0.0, 0.0]),
+            Shape::Cone {
+                radius,
+                height,
+                solid,
+            } => v.push([*radius, *height, f64::from(u8::from(*solid))]),
+            Shape::Torus { major, minor } => v.push([*major, *minor, 0.0]),
+            Shape::Ellipsoid { a, b, c } => v.push([*a, *b, *c]),
+            Shape::TruncatedCone {
+                radius,
+                top,
+                height,
+                solid,
+            } => {
+                v.push([*radius, *top, *height]);
+                v.push([f64::from(u8::from(*solid)), 0.0, 0.0]);
+            }
+            Shape::Tube {
+                outer,
+                inner,
+                height,
+            } => v.push([*outer, *inner, *height]),
+            Shape::Polyhedron {
+                vertices,
+                faces,
+                open,
+            } => {
+                v.push([
+                    vertices.len() as f64,
+                    faces.len() as f64,
+                    f64::from(u8::from(*open)),
+                ]);
+                v.extend(vertices.iter().copied());
+            }
+        }
+        v
+    }
+
+    /// MEASURED `SphereCmd.execute`: "Created {name} (r={radius:g})"; the others print
+    /// "Created {name}".
+    pub fn created_message(&self, name: &str) -> String {
+        match self.shape {
+            Shape::Sphere { radius } => format!("Created {name} (r={})", text::format_g(radius)),
+            _ => format!("Created {name}"),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SizeMode {
+    Radius,
+    Diameter,
+    Circumference,
+    Area,
+}
+
+impl SizeMode {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Radius => "Radius",
+            Self::Diameter => "Diameter",
+            Self::Circumference => "Circumference",
+            Self::Area => "Area",
+        }
+    }
+    /// MEASURED `SizeStepMixin.radius_from`: Area is the circle's area (r = sqrt(A/pi)).
+    fn radius_from(self, v: f64) -> f64 {
+        match self {
+            Self::Radius => v,
+            Self::Diameter => v / 2.0,
+            Self::Circumference => v / (2.0 * PI),
+            Self::Area => (v / PI).sqrt(),
+        }
+    }
+}
+
+/// Per-session state of one primitive command.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PrimState {
+    size: SizeMode,
+    pub inscribed: bool,
+    pub sides: u32,
+    /// Pyramid's typed-radius LOCK at the corner prompt.
+    locked_radius: Option<f64>,
+    /// The picked pyramid corner (rotates the base polygon).
+    corner: Option<[f64; 3]>,
+}
+
+impl Default for PrimState {
+    fn default() -> Self {
+        Self {
+            size: SizeMode::Radius,
+            inscribed: true,
+            sides: 5,
+            locked_radius: None,
+            corner: None,
+        }
+    }
+}
+
+const SIZE_MODES: [&str; 4] = ["Radius", "Diameter", "Circumference", "Area"];
+
+fn name_of(cmd: CommandId) -> &'static str {
+    match cmd {
+        CommandId::Sphere => "Sphere",
+        CommandId::Cone => "Cone",
+        CommandId::Torus => "Torus",
+        CommandId::Ellipsoid => "Ellipsoid",
+        CommandId::TruncatedCone => "TruncatedCone",
+        CommandId::Pyramid => "Pyramid",
+        CommandId::TruncatedPyramid => "TruncatedPyramid",
+        _ => "Tube",
+    }
+}
+
+/// Which step (if any) takes the base-circle size in `SizeMode`.
+fn size_step(cmd: CommandId) -> Option<usize> {
+    matches!(
+        cmd,
+        CommandId::Sphere | CommandId::Cone | CommandId::TruncatedCone
+    )
+    .then_some(1)
+}
+
+/// MEASURED first-use `<default>` of a step that Enter accepts (`_sticky_defaults`).
+fn enter_default(cmd: CommandId, step: usize) -> Option<f64> {
+    match (cmd, step) {
+        (CommandId::Sphere, 1) | (CommandId::Cone, 1) => Some(1.0),
+        (CommandId::Cone, 2) => Some(10.0),
+        _ => None,
+    }
+}
+
+fn is_pyramid(cmd: CommandId) -> bool {
+    matches!(cmd, CommandId::Pyramid | CommandId::TruncatedPyramid)
+}
+
+/// The descriptor, MEASURED from the Python class and the reference help's option list.
+pub fn descriptor(cmd: CommandId) -> Arc<Descriptor> {
+    static CELLS: [OnceLock<Arc<Descriptor>>; 8] = [const { OnceLock::new() }; 8];
+    let slot = match cmd {
+        CommandId::Sphere => 0,
+        CommandId::Cone => 1,
+        CommandId::Torus => 2,
+        CommandId::Ellipsoid => 3,
+        CommandId::TruncatedCone => 4,
+        CommandId::Pyramid => 5,
+        CommandId::TruncatedPyramid => 6,
+        _ => 7,
+    };
+    CELLS[slot]
+        .get_or_init(|| Arc::new(build_descriptor(cmd)))
+        .clone()
+}
+
+fn build_descriptor(cmd: CommandId) -> Descriptor {
+    let mode = |n: &str| OptionSpec {
+        name: n.into(),
+        kind: OptionKind::Mode,
+        default: None,
+    };
+    let toggle = |n: &str, on: bool| OptionSpec {
+        name: n.into(),
+        kind: OptionKind::Toggle,
+        default: Some(Value::Bool(on)),
+    };
+    let modes = |names: &[&str]| names.iter().map(|n| mode(n)).collect::<Vec<_>>();
+    let p = StepKind::Point;
+    let d = StepKind::DistanceOrPoint;
+    let st = |s: &[(&str, StepKind)]| {
+        s.iter()
+            .map(|(l, k)| ((*l).to_owned(), *k))
+            .collect::<Vec<_>>()
+    };
+    let circle_modes = [
+        "Diameter",
+        "Circumference",
+        "Area",
+        "ProjectOsnap",
+        "2Point",
+        "3Point",
+        "Tangent",
+        "FitPoints",
+    ];
+    let (steps, options) = match cmd {
+        CommandId::Sphere => (
+            st(&[("Center of sphere:", p), ("Radius:", d)]),
+            modes(&[
+                "Diameter",
+                "Circumference",
+                "Area",
+                "Orientation",
+                "ProjectOsnap",
+                "2Point",
+                "3Point",
+                "4Point",
+                "Tangent",
+                "AroundCurve",
+                "FitPoints",
+            ]),
+        ),
+        CommandId::Cone => {
+            let mut o = modes(&circle_modes);
+            o.extend(modes(&["DirectionConstraint", "Vertical", "AroundCurve"]));
+            o.push(toggle("Solid", true));
+            (
+                st(&[("Base of cone:", p), ("Radius:", d), ("End of cone:", d)]),
+                o,
+            )
+        }
+        CommandId::Torus => (
+            st(&[
+                ("Center of torus:", p),
+                ("Radius:", d),
+                ("Second radius:", d),
+            ]),
+            modes(&[
+                "Vertical",
+                "AroundCurve",
+                "2Point",
+                "3Point",
+                "Tangent",
+                "FitPoints",
+                "Diameter",
+                "DirectionConstraint",
+                "FixInnerDimension",
+            ]),
+        ),
+        CommandId::Ellipsoid => (
+            st(&[
+                ("Ellipsoid center:", p),
+                ("End of first axis:", p),
+                ("End of second axis:", d),
+                ("End of third axis:", d),
+            ]),
+            modes(&[
+                "Corner",
+                "Diameter",
+                "FromFoci",
+                "Vertical",
+                "AroundCurve",
+                "MarkFoci",
+            ]),
+        ),
+        CommandId::TruncatedCone => {
+            let mut o = modes(&circle_modes);
+            o.extend(modes(&["DirectionConstraint", "Vertical", "AroundCurve"]));
+            o.push(toggle("Solid", true));
+            (
+                st(&[
+                    ("Base of truncated cone:", p),
+                    ("Radius at base:", d),
+                    ("Top of truncated cone:", d),
+                    ("Radius at top:", d),
+                ]),
+                o,
+            )
+        }
+        CommandId::Tube => {
+            let o = modes(&[
+                "DirectionConstraint",
+                "Vertical",
+                "AroundCurve",
+                "2Point",
+                "3Point",
+                "Tangent",
+                "FitPoints",
+                "Diameter",
+                "WallThickness",
+                "BothSides",
+            ]);
+            (
+                st(&[
+                    ("Base of tube:", p),
+                    ("Radius:", d),
+                    ("Radius:", d),
+                    ("End of tube:", d),
+                ]),
+                o,
+            )
+        }
+        _ => {
+            let truncated = cmd == CommandId::TruncatedPyramid;
+            let mut o = vec![OptionSpec {
+                name: "NumSides".into(),
+                kind: OptionKind::NumberValue,
+                default: Some(Value::Number(5.0)),
+            }];
+            o.extend(modes(&["Inscribed", "Circumscribed"]));
+            o.push(toggle("Solid", true));
+            o.extend(modes(&[
+                "DirectionConstraint",
+                "Vertical",
+                "AroundCurve",
+                "Star",
+                "Edge",
+            ]));
+            let s = if truncated {
+                st(&[
+                    ("Center of inscribed truncated pyramid:", p),
+                    ("Corner of truncated pyramid:", d),
+                    ("End of truncated pyramid:", d),
+                    ("Radius at top:", d),
+                ])
+            } else {
+                st(&[
+                    ("Center of inscribed pyramid:", p),
+                    ("Corner of pyramid:", d),
+                    ("End of pyramid:", d),
+                ])
+            };
+            (s, o)
+        }
+    };
+    Descriptor {
+        name: name_of(cmd).into(),
+        steps,
+        variable_points: false,
+        options,
+        preselect_names: 0,
+        cancel_on_empty_set: false,
+        silent_empty_cancel: false,
+        mode_switches: Vec::new(),
+        step_options: Vec::new(),
+    }
+}
+
+/// `v > 0` and not NaN.
+fn pos(v: f64) -> bool {
+    v > 0.0
+}
+
+fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+fn add_scaled(p: [f64; 3], v: [f64; 3], s: f64) -> [f64; 3] {
+    [p[0] + v[0] * s, p[1] + v[1] * s, p[2] + v[2] * s]
+}
+fn neg(v: [f64; 3]) -> [f64; 3] {
+    [-v[0], -v[1], -v[2]]
+}
+
+impl PrimState {
+    /// The prompt for the current step, with the size mode and Enter default applied.
+    pub fn prompt(&self, cmd: CommandId, protocol: &Protocol) -> Option<String> {
+        let i = protocol.step_index;
+        let (label, _) = protocol.steps().get(i)?;
+        let mut label = label.clone();
+        if size_step(cmd) == Some(i) && self.size != SizeMode::Radius {
+            label = format!("{}:", self.size.label());
+        }
+        if is_pyramid(cmd) && i == 0 {
+            let which = if self.inscribed {
+                "inscribed"
+            } else {
+                "circumscribed"
+            };
+            label = label.replace("inscribed", which);
+        }
+        if let Some(v) = enter_default(cmd, i)
+            .filter(|_| size_step(cmd) != Some(i) || self.size == SizeMode::Radius)
+        {
+            let stem = label.trim_end_matches(':');
+            label = format!("{stem} <{v:.3}>:");
+        }
+        Some(label)
+    }
+
+    /// Feed one normalized input.
+    pub fn feed(
+        &mut self,
+        cmd: CommandId,
+        protocol: &mut Protocol,
+        input: Input,
+        ctx: &Context,
+    ) -> Result<Step, Error> {
+        let name = name_of(cmd);
+        if input == Input::Cancel {
+            return Ok(Step::finish(Some(format!("{name} cancelled"))));
+        }
+        let text = match input {
+            Input::CurvePoint(..) => return Err(Error::Malformed),
+            Input::Point(_) => None,
+            Input::Enter => Some(""),
+            Input::Text(t) | Input::TextWithCursor(t, _) => Some(strip(t)),
+            Input::Cancel => Some(""),
+        };
+        // 1. NumSides sub-prompt: a whole number >= 3 (MEASURED `PyramidCmd.on_option_set`).
+        if let Some(pending) = protocol.pending_option() {
+            let Some(t) = text else {
+                return Err(Error::Unsupported);
+            };
+            if is_pyramid(cmd) && pending == 0 && !t.is_empty() {
+                return Ok(match protocol.coerce(0, t) {
+                    Ok(Value::Number(v)) if v.is_finite() && v.fract() == 0.0 && v >= 3.0 => {
+                        self.sides = v.min(10_000.0) as u32;
+                        protocol.set_option_value_at(0, Value::Number(f64::from(self.sides)));
+                        protocol.set_pending_option(None);
+                        Step::stay(Some(format!("NumSides={}", self.sides)))
+                    }
+                    Ok(_) => Step::stay(Some(format!(
+                        "{name}: NumSides must be a whole number >= 3"
+                    ))),
+                    Err(e) => Step::stay(Some(e)),
+                });
+            }
+            return Ok(protocol.feed_text(t, ctx));
+        }
+        let step = protocol.step_index;
+        // 2. The implemented modes: size modes at the size step, Inscribed/Circumscribed.
+        if let Some(t) = text.filter(|t| !t.is_empty()) {
+            if let Some(mode) = protocol.peek_mode(t, ctx) {
+                let mode = mode.to_owned();
+                if let Some(s) = self.apply_mode(cmd, protocol, &mode) {
+                    return Ok(s);
+                }
+            }
+            // Pyramid: `NumSides=7` inline must still validate.
+            if is_pyramid(cmd) {
+                if let OptionHit::Set(0, Value::Number(v)) = protocol.match_option(t) {
+                    if !(v.is_finite() && v.fract() == 0.0 && v >= 3.0) {
+                        return Ok(Step::stay(Some(format!(
+                            "{name}: NumSides must be a whole number >= 3"
+                        ))));
+                    }
+                    self.sides = v.min(10_000.0) as u32;
+                }
+            }
+        }
+        // 3. Pyramid corner prompt: a typed number LOCKS the radius (MEASURED P02).
+        if is_pyramid(cmd) && step == 1 {
+            match (input, text) {
+                (Input::Point(p), _) if self.locked_radius.is_some() => {
+                    self.corner = Some(p);
+                    let r = self.locked_radius.unwrap_or_default();
+                    return Ok(protocol.advance_arg(Arg::Number(r)));
+                }
+                (_, Some("")) if self.locked_radius.is_some() => {
+                    self.corner = None;
+                    let r = self.locked_radius.unwrap_or_default();
+                    return Ok(protocol.advance_arg(Arg::Number(r)));
+                }
+                (_, Some(t)) if !t.is_empty() => {
+                    if let Ok(v) = text::parse_number(t, ctx.model_unit) {
+                        if !(v > 0.0 && v.is_finite()) {
+                            return Ok(Step::stay(Some(format!(
+                                "{name}: the radius must be positive"
+                            ))));
+                        }
+                        self.locked_radius = Some(v);
+                        return Ok(Step::stay(None));
+                    }
+                }
+                _ => {}
+            }
+        }
+        // 4. Enter accepts a step's `<default>`.
+        if text == Some("") {
+            if let Some(v) = enter_default(cmd, step) {
+                return Ok(protocol.advance_arg(Arg::Number(v)));
+            }
+        }
+        let s = match (input, text) {
+            (Input::Point(p), _) => protocol.feed_point(p).ok_or(Error::Unsupported)?,
+            (_, Some(t)) => protocol.feed_text(t, ctx),
+            _ => return Err(Error::Unsupported),
+        };
+        Ok(s)
+    }
+
+    fn apply_mode(&mut self, cmd: CommandId, protocol: &Protocol, mode: &str) -> Option<Step> {
+        let name = name_of(cmd);
+        if SIZE_MODES.contains(&mode) && size_step(cmd).is_some() {
+            if protocol.step_index > 1 {
+                return Some(Step::stay(Some(format!(
+                    "{name}: {mode} applies to the base circle's size"
+                ))));
+            }
+            self.size = match mode {
+                "Diameter" => SizeMode::Diameter,
+                "Circumference" => SizeMode::Circumference,
+                "Area" => SizeMode::Area,
+                _ => SizeMode::Radius,
+            };
+            let m = mode.to_lowercase();
+            return Some(Step::stay(Some(format!(
+                "{name}: size mode is now {m} -- type a {m} value at the next prompt."
+            ))));
+        }
+        if is_pyramid(cmd) && (mode == "Inscribed" || mode == "Circumscribed") {
+            self.inscribed = mode == "Inscribed";
+            return Some(Step::stay(Some(format!("{name}: {mode}"))));
+        }
+        None
+    }
+
+    /// Build the exact request; an `Err` ends the command with that message.
+    pub fn build(
+        &self,
+        cmd: CommandId,
+        protocol: &Protocol,
+        cplane: &CPlane,
+    ) -> Result<PrimitiveRequest, String> {
+        let name = name_of(cmd);
+        let a = &protocol.args;
+        let Some(Arg::Point(c)) = a.first() else {
+            return Err(format!("{name}: missing the centre point"));
+        };
+        let c = *c;
+        let (x, y, z) = (cplane.x, cplane.y, cplane.z);
+        // A step's value: a typed number, or a picked point's distance from `from`.
+        let val = |i: usize, from: [f64; 3]| -> Result<f64, String> {
+            match a.get(i) {
+                Some(Arg::Number(v)) => Ok(*v),
+                Some(Arg::Point(p)) => Ok(text::dist(from, *p)),
+                _ => Err(format!("{name}: missing a value")),
+            }
+        };
+        let typed = |i: usize| matches!(a.get(i), Some(Arg::Number(_)));
+        let size = |i: usize| -> Result<f64, String> {
+            let v = val(i, c)?;
+            Ok(if typed(i) {
+                self.size.radius_from(v)
+            } else {
+                v
+            })
+        };
+        // OURS: a height's sign. Typed: the CPlane +Z is positive (reference help). Picked:
+        // the distance from the base, negative when the pick lies below the CPlane.
+        let height = |i: usize| -> Result<f64, String> {
+            match a.get(i) {
+                Some(Arg::Number(v)) => Ok(*v),
+                Some(Arg::Point(p)) => {
+                    let v = sub(*p, c);
+                    let d = text::dist(c, *p);
+                    Ok(if dot(v, z) < 0.0 { -d } else { d })
+                }
+                _ => Err(format!("{name}: missing the height")),
+            }
+        };
+        let solid = !matches!(protocol.option_value("Solid"), Some(Value::Bool(false)));
+        let finite = |v: &[f64]| v.iter().all(|t| t.is_finite());
+        let req = |center, x, y, z, shape| PrimitiveRequest {
+            command: cmd,
+            center,
+            x,
+            y,
+            z,
+            shape,
+        };
+        // A negative height builds in the flipped frame (x, -y, -z): still right-handed.
+        let up = |h: f64| {
+            if h < 0.0 {
+                (x, neg(y), neg(z))
+            } else {
+                (x, y, z)
+            }
+        };
+        let r = match cmd {
+            CommandId::Sphere => {
+                let r = size(1)?;
+                if !pos(r) {
+                    return Err("Radius must be positive".into());
+                }
+                req(c, x, y, z, Shape::Sphere { radius: r })
+            }
+            CommandId::Cone => {
+                let (r, h) = (size(1)?, height(2)?);
+                if !pos(r) || h == 0.0 {
+                    return Err("Radius and height must be positive".into());
+                }
+                let (fx, fy, fz) = up(h);
+                req(
+                    c,
+                    fx,
+                    fy,
+                    fz,
+                    Shape::Cone {
+                        radius: r,
+                        height: h.abs(),
+                        solid,
+                    },
+                )
+            }
+            CommandId::Torus => {
+                let major = val(1, c)?;
+                let minor = match a.get(2) {
+                    Some(Arg::Number(v)) => *v,
+                    // MEASURED `TorusCmd._parse_distance`: a picked second radius is
+                    // measured from the base circle.
+                    Some(Arg::Point(p)) => {
+                        let v = sub(*p, c);
+                        let h = dot(v, z);
+                        let rho = (dot(v, v) - h * h).max(0.0).sqrt();
+                        (rho - major).dhypot(h)
+                    }
+                    _ => return Err(format!("{name}: missing the second radius")),
+                };
+                if !(pos(major) && pos(minor)) {
+                    return Err("Torus: both radii must be positive".into());
+                }
+                if minor >= major {
+                    return Err(format!(
+                        "Torus: the second radius ({}) must be smaller than the radius ({}) \
+                         -- a self-intersecting torus is not a valid solid",
+                        text::format_g(minor),
+                        text::format_g(major)
+                    ));
+                }
+                req(c, x, y, z, Shape::Torus { major, minor })
+            }
+            CommandId::Ellipsoid => {
+                let Some(Arg::Point(e1)) = a.get(1) else {
+                    return Err("Ellipsoid: missing the first axis".into());
+                };
+                let v = sub(*e1, c);
+                let v = add_scaled(v, z, -dot(v, z));
+                let la = dot(v, v).sqrt();
+                if !pos(la) {
+                    return Err(
+                        "Ellipsoid: the first axis has no length in the construction plane".into(),
+                    );
+                }
+                let ex = [v[0] / la, v[1] / la, v[2] / la];
+                let ey = cross(z, ex);
+                let (lb, lc) = (val(2, c)?, val(3, c)?);
+                if !(pos(lb) && pos(lc)) {
+                    return Err(format!(
+                        "Ellipsoid: every half-axis must be positive (got {}, {}, {})",
+                        text::format_g(la),
+                        text::format_g(lb),
+                        text::format_g(lc)
+                    ));
+                }
+                req(
+                    c,
+                    ex,
+                    ey,
+                    z,
+                    Shape::Ellipsoid {
+                        a: la,
+                        b: lb,
+                        c: lc,
+                    },
+                )
+            }
+            CommandId::TruncatedCone => {
+                let (r1, h) = (size(1)?, height(2)?);
+                let top = add_scaled(c, z, h);
+                let r2 = val(3, top)?;
+                if !(pos(r1) && pos(r2)) || h == 0.0 || (r1 - r2).abs() <= 1e-12 {
+                    return Err(format!(
+                        "TruncatedCone: a truncated cone needs two DIFFERENT positive radii and \
+                         a non-zero height (got {}, {}, {})",
+                        text::format_g(r1),
+                        text::format_g(r2),
+                        text::format_g(h)
+                    ));
+                }
+                let (fx, fy, fz) = up(h);
+                req(
+                    c,
+                    fx,
+                    fy,
+                    fz,
+                    Shape::TruncatedCone {
+                        radius: r1,
+                        top: r2,
+                        height: h.abs(),
+                        solid,
+                    },
+                )
+            }
+            CommandId::Tube => {
+                let (r1, r2, h) = (val(1, c)?, val(2, c)?, height(3)?);
+                if !(pos(r1) && pos(r2)) || h == 0.0 {
+                    return Err("Tube: both radii and the height must be non-zero".into());
+                }
+                if r1 == r2 {
+                    return Err(
+                        "Tube: the two walls have the same radius -- a tube needs a wall".into(),
+                    );
+                }
+                let (fx, fy, fz) = up(h);
+                // MEASURED `TubeCmd`: BothSides/WallThickness are refused by name.
+                let (base, len) = (c, h.abs());
+                req(
+                    base,
+                    fx,
+                    fy,
+                    fz,
+                    Shape::Tube {
+                        outer: r1.max(r2),
+                        inner: r1.min(r2),
+                        height: len,
+                    },
+                )
+            }
+            _ => {
+                let truncated = cmd == CommandId::TruncatedPyramid;
+                let n = self.sides;
+                if n < 3 {
+                    return Err(format!("{name}: needs at least 3 sides"));
+                }
+                let corner = self.corner.or(match a.get(1) {
+                    Some(Arg::Point(p)) => Some(*p),
+                    _ => None,
+                });
+                let r = match a.get(1) {
+                    Some(Arg::Number(v)) => *v,
+                    Some(Arg::Point(p)) => {
+                        // the radius is in the CPlane: the pick projected onto it.
+                        let v = sub(*p, c);
+                        let v = add_scaled(v, z, -dot(v, z));
+                        dot(v, v).sqrt()
+                    }
+                    _ => return Err(format!("{name}: missing the corner")),
+                };
+                let h = height(2)?;
+                if !pos(r) || h == 0.0 {
+                    return Err(format!(
+                        "{name} needs a positive radius and a non-zero height"
+                    ));
+                }
+                // The frame's +x turns to the picked corner (MEASURED `_rotated_frame`).
+                let (mut fx, mut fy) = (x, y);
+                if let Some(p) = corner {
+                    let v = sub(p, c);
+                    let v = add_scaled(v, z, -dot(v, z));
+                    let l = dot(v, v).sqrt();
+                    if l > 0.0 {
+                        fx = [v[0] / l, v[1] / l, v[2] / l];
+                        fy = cross(z, fx);
+                    }
+                }
+                let ring = |radius: f64, w: f64| -> Vec<[f64; 3]> {
+                    (0..n)
+                        .map(|k| {
+                            let nf = f64::from(n);
+                            // inscribed: a corner on +x; circumscribed: a side midpoint.
+                            let (rr, t) = if self.inscribed {
+                                (radius, 2.0 * PI * f64::from(k) / nf)
+                            } else {
+                                (
+                                    radius / (PI / nf).dcos(),
+                                    PI / nf + 2.0 * PI * f64::from(k) / nf,
+                                )
+                            };
+                            let (u, v) = (rr * t.dcos(), rr * t.dsin());
+                            [
+                                c[0] + fx[0] * u + fy[0] * v + z[0] * w,
+                                c[1] + fx[1] * u + fy[1] * v + z[1] * w,
+                                c[2] + fx[2] * u + fy[2] * v + z[2] * w,
+                            ]
+                        })
+                        .collect()
+                };
+                let mut verts = ring(r, 0.0);
+                let up_ = h > 0.0;
+                let base: Vec<u32> = if up_ {
+                    (1..=n).rev().collect()
+                } else {
+                    (1..=n).collect()
+                };
+                let mut faces = Vec::new();
+                if truncated {
+                    let r2 = val(3, add_scaled(c, z, h))?;
+                    if r2 == 0.0 {
+                        return Err("TruncatedPyramid: top radius must be positive; use \
+                                    Pyramid for a pointed apex"
+                            .into());
+                    }
+                    if !pos(r2) {
+                        return Err("TruncatedPyramid: top radius must be positive".into());
+                    }
+                    verts.extend(ring(r2, h));
+                    let top: Vec<u32> = if up_ {
+                        (n + 1..=2 * n).collect()
+                    } else {
+                        (n + 1..=2 * n).rev().collect()
+                    };
+                    if solid {
+                        faces.push(base);
+                        faces.push(top);
+                    }
+                    for i in 0..n {
+                        let (a0, a1) = (i + 1, (i + 1) % n + 1);
+                        faces.push(if up_ {
+                            vec![a0, a1, n + a1, n + a0]
+                        } else {
+                            vec![a1, a0, n + a0, n + a1]
+                        });
+                    }
+                } else {
+                    verts.push(add_scaled(c, z, h));
+                    let apex = n + 1;
+                    if solid {
+                        faces.push(base);
+                    }
+                    for i in 0..n {
+                        let (a0, a1) = (i + 1, (i + 1) % n + 1);
+                        faces.push(if up_ {
+                            vec![a0, a1, apex]
+                        } else {
+                            vec![a1, a0, apex]
+                        });
+                    }
+                }
+                if !verts.iter().all(|v| finite(v)) {
+                    return Err(format!("{name}: the result is not finite"));
+                }
+                req(
+                    c,
+                    fx,
+                    fy,
+                    z,
+                    Shape::Polyhedron {
+                        vertices: verts,
+                        faces,
+                        open: !solid,
+                    },
+                )
+            }
+        };
+        let frame_ok = [r.center, r.x, r.y, r.z].iter().all(|v| finite(v));
+        let shape_ok = finite(&r.points().concat());
+        if !frame_ok || !shape_ok {
+            return Err(format!("{name}: the result is not finite"));
+        }
+        Ok(r)
+    }
+}

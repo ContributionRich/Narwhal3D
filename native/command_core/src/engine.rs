@@ -110,6 +110,14 @@ pub enum CommandId {
     Join = 42,
     /// `Fillet` (curves): a tangent arc of a radius between two curves, trimming them.
     Fillet = 40,
+    Sphere = 47,
+    Cone = 48,
+    Torus = 49,
+    Ellipsoid = 50,
+    TruncatedCone = 51,
+    Pyramid = 52,
+    TruncatedPyramid = 53,
+    Tube = 54,
     /// `Chamfer` (curves): a straight line cutting the corner between two curves.
     Chamfer = 41,
 }
@@ -169,6 +177,14 @@ impl CommandId {
             45 => Some(Self::Curvature),
             46 => Some(Self::CrvDeviation),
             42 => Some(Self::Join),
+            47 => Some(Self::Sphere),
+            48 => Some(Self::Cone),
+            49 => Some(Self::Torus),
+            50 => Some(Self::Ellipsoid),
+            51 => Some(Self::TruncatedCone),
+            52 => Some(Self::Pyramid),
+            53 => Some(Self::TruncatedPyramid),
+            54 => Some(Self::Tube),
             _ => None,
         }
     }
@@ -737,6 +753,14 @@ impl CommandId {
                 })
                 .clone(),
             Self::Polygon => polygon::descriptor(),
+            Self::Sphere
+            | Self::Cone
+            | Self::Torus
+            | Self::Ellipsoid
+            | Self::TruncatedCone
+            | Self::Pyramid
+            | Self::TruncatedPyramid
+            | Self::Tube => crate::primitives::descriptor(self),
             Self::Polyline => crate::polyline::descriptor(),
             // MEASURED (research_all_13 #035, research_preview_14 P03): "Base of cylinder",
             // "Radius <r>", "End of cylinder <5.000>"; radius and height each take a picked
@@ -1111,6 +1135,16 @@ pub enum EffectKind {
     /// One exact cylinder (#488): `nc_session_effect_points` gives the centre, the frame's
     /// x and y axes and `[radius, height, 0]`; the reply/claim `point` is the centre.
     CreateCylinder = 16,
+    /// Exact solid primitives (Sphere..Tube): `nc_session_effect_points` gives
+    /// `PrimitiveRequest::points` (`{center, x, y, z, params...}`).
+    CreateSphere = 45,
+    CreateCone = 46,
+    CreateTorus = 47,
+    CreateEllipsoid = 48,
+    CreateTruncatedCone = 49,
+    CreatePyramid = 50,
+    CreateTruncatedPyramid = 51,
+    CreateTube = 52,
     /// One exact rational arc (#322): `nc_session_effect_points` gives `[start, on_arc, end]`
     /// in world coordinates; the reply/claim `point` is `start`.
     CreateArc = 17,
@@ -1300,6 +1334,7 @@ pub enum Payload {
     CreateBox([f64; 3], [f64; 3], f64, CPlane),
     /// Centre, radius, height and the frame's x and y axes (the active CPlane's).
     CreateCylinder([f64; 3], f64, f64, [[f64; 3]; 2]),
+    CreatePrimitive(crate::primitives::PrimitiveRequest),
     /// Arc start, a point on the arc and end, world coordinates (#322).
     CreateArc([f64; 3], [f64; 3], [f64; 3]),
     /// Names and the scale matrix's columns for Rigid scaling in place / copied (#226).
@@ -1433,6 +1468,16 @@ impl Effect {
             Payload::BooleanIntersection { .. } => EffectKind::BooleanIntersection,
             Payload::CreateBox(..) => EffectKind::CreateBox,
             Payload::CreateCylinder(..) => EffectKind::CreateCylinder,
+            Payload::CreatePrimitive(ref r) => match r.command {
+                CommandId::Sphere => EffectKind::CreateSphere,
+                CommandId::Cone => EffectKind::CreateCone,
+                CommandId::Torus => EffectKind::CreateTorus,
+                CommandId::Ellipsoid => EffectKind::CreateEllipsoid,
+                CommandId::TruncatedCone => EffectKind::CreateTruncatedCone,
+                CommandId::Pyramid => EffectKind::CreatePyramid,
+                CommandId::TruncatedPyramid => EffectKind::CreateTruncatedPyramid,
+                _ => EffectKind::CreateTube,
+            },
             Payload::CreateArc(..) => EffectKind::CreateArc,
             Payload::CreateEllipse(..) => EffectKind::CreateEllipse,
             Payload::CreateRectangle(..) => EffectKind::CreateRectangle,
@@ -1661,6 +1706,7 @@ pub struct Session {
     cplane: CPlane,
     /// `Polygon` family state (#321).
     polygon: PolygonState,
+    prims: crate::primitives::PrimState,
     /// Box: signed typed length (from "Other corner of base or length:") and width.
     box_length: Option<f64>,
     box_width: Option<f64>,
@@ -1881,6 +1927,7 @@ impl Session {
             circle: CircleState::default(),
             cplane: ctx.cplane,
             polygon: PolygonState::default(),
+            prims: crate::primitives::PrimState::default(),
             box_length: None,
             box_width: None,
             cylinder_sticky: (1.0, 5.0),
@@ -2224,6 +2271,10 @@ impl Session {
         let prompt = if self.state == State::Active {
             if self.command == Some(CommandId::Polyline) {
                 crate::polyline::prompt(&self.protocol)
+            } else if let Some(c) = self.command.filter(|c| crate::primitives::owns(*c)) {
+                let base = self.prims.prompt(c, &self.protocol);
+                self.protocol
+                    .prompt_with_base_and_options(base.as_deref(), None)
             } else if self.command == Some(CommandId::Polygon) {
                 self.protocol.prompt_with_base_and_options(
                     self.polygon.step_prompt(&self.protocol),
@@ -2374,6 +2425,28 @@ impl Session {
                         .build_payload(&self.cplane)
                     {
                         Ok(payload) => payload,
+                        Err(reason) => {
+                            self.state = State::Finished;
+                            let reply = self.reply(
+                                request,
+                                Transition::Cancelled,
+                                Some(reason),
+                                clear_selection,
+                            );
+                            return (self, reply);
+                        }
+                    },
+                    Some(
+                        c @ (CommandId::Sphere
+                        | CommandId::Cone
+                        | CommandId::Torus
+                        | CommandId::Ellipsoid
+                        | CommandId::TruncatedCone
+                        | CommandId::Pyramid
+                        | CommandId::TruncatedPyramid
+                        | CommandId::Tube),
+                    ) => match self.prims.build(c, &self.protocol, &self.cplane) {
+                        Ok(r) => Payload::CreatePrimitive(r),
                         Err(reason) => {
                             self.state = State::Finished;
                             let reply = self.reply(
@@ -5289,6 +5362,10 @@ impl Session {
             let step = next.revolve.feed(&mut next.protocol, input, ctx)?;
             return Ok(next.after(request, step));
         }
+        if let Some(c) = self.command.filter(|c| crate::primitives::owns(*c)) {
+            let step = next.prims.feed(c, &mut next.protocol, input, ctx)?;
+            return Ok(next.after(request, step));
+        }
         if self.command == Some(CommandId::Polygon) {
             let step = next.polygon.feed(&mut next.protocol, input, ctx)?;
             return Ok(next.after(request, step));
@@ -6111,6 +6188,7 @@ impl Session {
             Payload::CreateCylinder(center, radius, height, [x, y]) => {
                 vec![center, x, y, [radius, height, 0.0]]
             }
+            Payload::CreatePrimitive(ref r) => r.points(),
             Payload::CreateArc(start, on_arc, end) => vec![start, on_arc, end],
             Payload::CreateEllipse(geom) => match geom.foci {
                 Some([f1, f2]) => vec![geom.center, geom.axis1, geom.axis2, f1, f2],
@@ -6404,6 +6482,14 @@ impl Session {
                 | EffectKind::CreatePolyline
                 | EffectKind::CreateBox
                 | EffectKind::CreateCylinder
+                | EffectKind::CreateSphere
+                | EffectKind::CreateCone
+                | EffectKind::CreateTorus
+                | EffectKind::CreateEllipsoid
+                | EffectKind::CreateTruncatedCone
+                | EffectKind::CreatePyramid
+                | EffectKind::CreateTruncatedPyramid
+                | EffectKind::CreateTube
                 | EffectKind::CreateArc
                 | EffectKind::CreateEllipse
                 | EffectKind::CreateLoft
@@ -6755,6 +6841,7 @@ impl Session {
                         // MEASURED `CircleCmd.execute`: f"Created {name} (r={radius:g})".
                         format!("Created {text} (r={})", text::format_g(*radius))
                     }
+                    Payload::CreatePrimitive(r) => r.created_message(text),
                     Payload::CreatePolygon { radius, sides, .. } => {
                         // MEASURED `PolygonCmd.execute`: f"Created {name} ({sides} sides, r={radius:g})".
                         format!(

@@ -235,6 +235,93 @@ pub(crate) fn align_loft_sections(
 
 /// An exact OCCT solid from a recipe, replayed now: a refusal (or an empty result)
 /// changes nothing. Needs the exact build.
+/// The exact geometry_core recipe of a solid primitive (MEASURED `bridge.make_*`): the
+/// analytic kinds placed by the request's frame; an ellipsoid is a unit `sphere` under
+/// diag(a, b, c); `Solid=No` cones are the exact `revolve` of their profile line.
+fn primitive_recipe(
+    r: &narwhal_command_core::primitives::PrimitiveRequest,
+) -> (&'static str, serde_json::Value) {
+    use narwhal_command_core::primitives::Shape;
+    let s3 = |v: [f64; 3], k: f64| [v[0] * k, v[1] * k, v[2] * k];
+    let xf = |kx: f64, ky: f64, kz: f64| {
+        geom::from_columns([s3(r.x, kx), s3(r.y, ky), s3(r.z, kz), r.center]).to_vec()
+    };
+    let at = |u: f64, w: f64| [0, 1, 2].map(|i| r.center[i] + r.x[i] * u + r.z[i] * w);
+    let revolve = |r1: f64, r2: f64, h: f64| {
+        serde_json::json!({"kind": "revolve",
+            "profile": {"ctype": "line", "a": at(r1, 0.0), "b": at(r2, h)},
+            "origin": r.center, "axis": r.z, "angle": 360.0})
+    };
+    match &r.shape {
+        Shape::Sphere { radius } => (
+            "sphere",
+            serde_json::json!({"kind": "sphere", "radius": radius, "xform": xf(1., 1., 1.)}),
+        ),
+        Shape::Cone {
+            radius,
+            height,
+            solid: true,
+        } => (
+            "cone",
+            serde_json::json!({"kind": "cone", "radius": radius, "height": height,
+                "xform": xf(1., 1., 1.)}),
+        ),
+        Shape::Cone { radius, height, .. } => ("cone", revolve(*radius, 0.0, *height)),
+        Shape::Torus { major, minor } => (
+            "torus",
+            serde_json::json!({"kind": "torus", "major": major, "minor": minor,
+                "xform": xf(1., 1., 1.)}),
+        ),
+        Shape::Ellipsoid { a, b, c } => (
+            "ellipsoid",
+            serde_json::json!({"kind": "sphere", "radius": 1.0, "xform": xf(*a, *b, *c)}),
+        ),
+        Shape::TruncatedCone {
+            radius,
+            top,
+            height,
+            solid: true,
+        } => (
+            "truncatedcone",
+            serde_json::json!({"kind": "truncated_cone", "radius": radius, "top": top,
+                "height": height, "xform": xf(1., 1., 1.)}),
+        ),
+        Shape::TruncatedCone {
+            radius,
+            top,
+            height,
+            ..
+        } => ("truncatedcone", revolve(*radius, *top, *height)),
+        Shape::Tube {
+            outer,
+            inner,
+            height,
+        } => (
+            "tube",
+            serde_json::json!({"kind": "tube", "outer": outer, "inner": inner,
+                "height": height, "xform": xf(1., 1., 1.)}),
+        ),
+        Shape::Polyhedron {
+            vertices,
+            faces,
+            open,
+        } => {
+            let what = if r.command == narwhal_command_core::engine::CommandId::Pyramid {
+                "pyramid"
+            } else {
+                "truncatedpyramid"
+            };
+            let faces: Vec<Vec<&Vec<u32>>> = faces.iter().map(|f| vec![f]).collect();
+            let mut j = serde_json::json!({"kind": "polyhedron", "vertices": vertices,
+                "faces": faces});
+            if *open {
+                j["open"] = serde_json::Value::Bool(true);
+            }
+            (what, j)
+        }
+    }
+}
+
 fn exact_solid(what: &str, recipe: serde_json::Value) -> Result<Geometry, String> {
     if !cfg!(feature = "exact") {
         return Err(format!(
@@ -1997,6 +2084,22 @@ impl App {
                 };
                 let names = h.replace(doc, &remove, vec![made], owner.color)?;
                 Ok((names.join(", "), true))
+            }
+            Effect::Primitive(r) => {
+                let (what, recipe) = primitive_recipe(&r);
+                let made = exact_solid(what, recipe)?;
+                // MEASURED `ctx.add_geometry(geom, base_name)`: the Python base names.
+                let shown = match what {
+                    "sphere" => "Sphere",
+                    "cone" => "Cone",
+                    "torus" => "Torus",
+                    "ellipsoid" => "Ellipsoid",
+                    "truncatedcone" => "TruncatedCone",
+                    "tube" => "Tube",
+                    "pyramid" => "Pyramid",
+                    _ => "TruncatedPyramid",
+                };
+                label(made, h, doc, shown)
             }
             Effect::Cylinder(c, r, height, [x, y]) => {
                 if !cfg!(feature = "exact") {
@@ -6017,6 +6120,168 @@ mod command_breadth {
         faces.push(f);
         let two = a.curve_data(&name).flags;
         assert_eq!(two, ci::CURVE_NOT_A_CURVE | ci::CURVE_HOST_SPLITS_EXACT);
+    }
+
+    /// Solid primitives (worker A parity): each is ONE exact recipe solid with the analytic
+    /// faces, airtightness and closed-form volume of its Python twin (`bridge.make_*`).
+    #[cfg(feature = "exact")]
+    #[test]
+    fn solid_primitives_are_exact_analytic_solids() {
+        use std::f64::consts::PI;
+        let summary = |a: &App| {
+            let o = a.scene.doc.objects.last().expect("an object");
+            let d = a.history.authority.as_ref().unwrap();
+            let h = d
+                .doc
+                .object(narwhal_host_document::Id(o.id))
+                .unwrap()
+                .clone();
+            assert!(h.geometry.recipe().is_some(), "a recipe solid");
+            h.master.expect("an OCCT master").summary.as_ref().clone()
+        };
+        let pent = |r: f64| 2.5 * r * r * (2.0 * PI / 5.0).sin();
+        let cases: Vec<(&str, serde_json::Value, Option<bool>, f64, &str)> = vec![
+            (
+                "Sphere\n0,0,0\n2\n",
+                serde_json::json!({"SPHERE": 1}),
+                Some(true),
+                4.0 / 3.0 * PI * 8.0,
+                "Created Sphere (r=2)",
+            ),
+            (
+                "Sphere\nDiameter\n1,2,3\n6\n",
+                serde_json::json!({"SPHERE": 1}),
+                Some(true),
+                4.0 / 3.0 * PI * 27.0,
+                "Created Sphere (r=3)",
+            ),
+            (
+                "Cone\n0,0,0\n2\n5\n",
+                serde_json::json!({"CONE": 1, "PLANE": 1}),
+                Some(true),
+                PI * 4.0 * 5.0 / 3.0,
+                "Created Cone",
+            ),
+            (
+                "Cone\n0,0,0\n\n\n",
+                serde_json::json!({"CONE": 1, "PLANE": 1}),
+                Some(true),
+                PI * 10.0 / 3.0,
+                "Created Cone",
+            ),
+            (
+                "Torus\n0,0,0\n5\n1.5\n",
+                serde_json::json!({"TORUS": 1}),
+                Some(true),
+                2.0 * PI * PI * 5.0 * 2.25,
+                "Created Torus",
+            ),
+            (
+                "Ellipsoid\n0,0,0\n2,0,0\n3\n4\n",
+                serde_json::json!({"BSPLINE": 1}),
+                Some(true),
+                4.0 / 3.0 * PI * 24.0,
+                "Created Ellipsoid",
+            ),
+            (
+                "TruncatedCone\n0,0,0\n2\n8\n1\n",
+                serde_json::json!({"CONE": 1, "PLANE": 2}),
+                Some(true),
+                PI * 8.0 * (4.0 + 2.0 + 1.0) / 3.0,
+                "Created TruncatedCone",
+            ),
+            (
+                "Tube\n0,0,0\n3\n4\n7\n",
+                serde_json::json!({"CYLINDER": 2, "PLANE": 2}),
+                Some(true),
+                PI * 7.0 * (16.0 - 9.0),
+                "Created Tube",
+            ),
+            (
+                "Pyramid\n0,0,0\n2\n\n3\n",
+                serde_json::json!({"PLANE": 6}),
+                Some(true),
+                pent(2.0) * 3.0 / 3.0,
+                "Created Pyramid",
+            ),
+            (
+                "Pyramid\nNumSides\n4\n0,0,0\n1,1,0\n6\n",
+                serde_json::json!({"PLANE": 5}),
+                Some(true),
+                4.0 * 6.0 / 3.0,
+                "Created Pyramid",
+            ),
+            (
+                "TruncatedPyramid\n0,0,0\n2\n\n3\n1\n",
+                serde_json::json!({"PLANE": 7}),
+                Some(true),
+                3.0 / 3.0 * (pent(2.0) + pent(1.0) + (pent(2.0) * pent(1.0)).sqrt()),
+                "Created TruncatedPyramid",
+            ),
+            (
+                "Pyramid\nSolid\nNo\n0,0,0\n2\n\n3\n",
+                serde_json::json!({"PLANE": 5}),
+                Some(false),
+                0.0,
+                "Created Pyramid",
+            ),
+            (
+                "Cone\nSolid\nNo\n0,0,0\n2\n5\n",
+                serde_json::json!({"CONE": 1}),
+                Some(false),
+                0.0,
+                "Created Cone",
+            ),
+        ];
+        for (script, faces, airtight, volume, message) in cases {
+            let mut a = app();
+            typed(&mut a, script);
+            assert_eq!(
+                a.scene.doc.objects.len(),
+                1,
+                "{script}: {:?}",
+                a.hud.cmd.transcript()
+            );
+            assert_eq!(last(&a), message, "{script}");
+            let m = summary(&a);
+            assert_eq!(m["face_types"], faces, "{script}: {m:?}");
+            assert_eq!(
+                m["airtight"],
+                serde_json::Value::Bool(airtight.unwrap()),
+                "{script}"
+            );
+            if airtight == Some(true) {
+                let v = m["volume"].as_f64().unwrap();
+                assert!(
+                    (v - volume).abs() < 1e-6 * volume,
+                    "{script}: {v} vs {volume}"
+                );
+            }
+            // one Undo removes it
+            typed(&mut a, "Undo\n");
+            assert!(a.scene.doc.objects.is_empty(), "{script}");
+        }
+        // Refused by name, nothing built; Esc builds nothing.
+        for (script, needle) in [
+            (
+                "Sphere\n2Point\n",
+                "Sphere: the 2Point option is not implemented yet",
+            ),
+            (
+                "Tube\nWallThickness\n",
+                "Tube: the WallThickness option is not implemented yet",
+            ),
+            ("Torus\n0,0,0\n2\n3\n", "must be smaller"),
+        ] {
+            let mut a = app();
+            typed(&mut a, script);
+            assert!(
+                a.hud.cmd.transcript().iter().any(|l| l.contains(needle)),
+                "{script}: {:?}",
+                a.hud.cmd.transcript()
+            );
+            assert!(a.scene.doc.objects.is_empty());
+        }
     }
 
     /// An exact OCCT cylinder recipe in the active CPlane (3 faces in OCCT).
