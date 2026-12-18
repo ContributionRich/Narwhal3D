@@ -85,9 +85,21 @@ pub enum CommandId {
     Split = 34,
     /// Copies along one reference vector (`ArrayLinear`).
     ArrayLinear = 35,
+    /// `Scale2D`: Scale's protocol, uniform in the active CPlane's x and y only.
+    Scale2D = 36,
+    /// `Scale1D`: scaling along one direction (reference points, or a factor then a direction).
+    Scale1D = 37,
+    /// `Rotate3D`: rotation about an axis through two picked points.
+    Rotate3D = 38,
 }
 
 impl CommandId {
+    /// `_ScaleBase`'s commands: a factor or two reference points, the sticky Enter
+    /// factor, a number-or-point second reference, and `Rigid`.
+    pub(crate) fn is_scale_family(self) -> bool {
+        matches!(self, Self::Scale | Self::Scale2D | Self::Scale1D)
+    }
+
     pub fn from_raw(raw: u32) -> Option<Self> {
         match raw {
             1 => Some(Self::Point),
@@ -125,6 +137,9 @@ impl CommandId {
             33 => Some(Self::Extend),
             34 => Some(Self::Split),
             35 => Some(Self::ArrayLinear),
+            36 => Some(Self::Scale2D),
+            37 => Some(Self::Scale1D),
+            38 => Some(Self::Rotate3D),
             _ => None,
         }
     }
@@ -143,6 +158,9 @@ impl CommandId {
         static ROTATE: OnceLock<Arc<Descriptor>> = OnceLock::new();
         static SCALE: OnceLock<Arc<Descriptor>> = OnceLock::new();
         static MIRROR: OnceLock<Arc<Descriptor>> = OnceLock::new();
+        static SCALE2D: OnceLock<Arc<Descriptor>> = OnceLock::new();
+        static SCALE1D: OnceLock<Arc<Descriptor>> = OnceLock::new();
+        static ROTATE3D: OnceLock<Arc<Descriptor>> = OnceLock::new();
         static CIRCLE: OnceLock<Arc<Descriptor>> = OnceLock::new();
         static FILLET_EDGE: OnceLock<Arc<Descriptor>> = OnceLock::new();
         static CHAMFER_EDGE: OnceLock<Arc<Descriptor>> = OnceLock::new();
@@ -241,7 +259,7 @@ impl CommandId {
         // MEASURED: commands.py RotateCmd / ScaleCmd / MirrorCmd (_TransformCmd: preselect 1,
         // cancel_on_empty_set; options in order; `Copy` defaults No, Mirror's Yes).
         let transform =
-            |name: &str, steps: [(&str, StepKind); 3], options: &[(&str, Option<bool>)]| {
+            |name: &str, steps: &[(&str, StepKind)], options: &[(&str, Option<bool>)]| {
                 Arc::new(Descriptor {
                     name: name.into(),
                     steps: steps.iter().map(|(p, k)| (p.to_string(), *k)).collect(),
@@ -417,7 +435,7 @@ impl CommandId {
                 .get_or_init(|| {
                     transform(
                         "Rotate",
-                        [
+                        &[
                             ("Select objects to rotate:", StepKind::ObjectsMulti),
                             ("Center of rotation:", StepKind::Point),
                             ("Angle or first reference point:", StepKind::DistanceOrPoint),
@@ -430,7 +448,7 @@ impl CommandId {
                 .get_or_init(|| {
                     transform(
                         "Scale",
-                        [
+                        &[
                             ("Select objects to scale:", StepKind::ObjectsMulti),
                             ("Base point. Press Enter for automatic.:", StepKind::Point),
                             (
@@ -450,7 +468,7 @@ impl CommandId {
                 .get_or_init(|| {
                     transform(
                         "Mirror",
-                        [
+                        &[
                             ("Select objects to mirror:", StepKind::ObjectsMulti),
                             ("Start of mirror plane:", StepKind::Point),
                             ("End of mirror plane:", StepKind::Point),
@@ -462,6 +480,72 @@ impl CommandId {
                             ("YAxis", None),
                             ("ZAxis", None),
                             ("Object", None),
+                            ("SubCrv", None),
+                        ],
+                    )
+                })
+                .clone(),
+            // MEASURED: commands.py Scale2DCmd (ScaleCmd's steps and options).
+            Self::Scale2D => SCALE2D
+                .get_or_init(|| {
+                    transform(
+                        "Scale2D",
+                        &[
+                            ("Select objects to scale:", StepKind::ObjectsMulti),
+                            ("Base point. Press Enter for automatic.:", StepKind::Point),
+                            (
+                                "Scale factor or first reference point:",
+                                StepKind::DistanceOrPoint,
+                            ),
+                        ],
+                        &[
+                            ("Copy", Some(false)),
+                            ("Rigid", Some(false)),
+                            ("SubCrv", None),
+                        ],
+                    )
+                })
+                .clone(),
+            // MEASURED: commands.py Scale1DCmd (ScaleCmd's steps and options; `_AXES` are
+            // offered only at the "Scale direction" prompt, see `SCALE1D_SHOWN`).
+            Self::Scale1D => SCALE1D
+                .get_or_init(|| {
+                    transform(
+                        "Scale1D",
+                        &[
+                            ("Select objects to scale:", StepKind::ObjectsMulti),
+                            ("Base point. Press Enter for automatic.:", StepKind::Point),
+                            (
+                                "Scale factor or first reference point:",
+                                StepKind::DistanceOrPoint,
+                            ),
+                        ],
+                        &[
+                            ("Copy", Some(false)),
+                            ("Rigid", Some(false)),
+                            ("SubCrv", None),
+                            ("XAxis", None),
+                            ("YAxis", None),
+                            ("ZAxis", None),
+                        ],
+                    )
+                })
+                .clone(),
+            // MEASURED: commands.py Rotate3DCmd (steps and options in order).
+            Self::Rotate3D => ROTATE3D
+                .get_or_init(|| {
+                    transform(
+                        "Rotate3D",
+                        &[
+                            ("Select objects to rotate:", StepKind::ObjectsMulti),
+                            ("Start of rotation axis:", StepKind::Point),
+                            ("End of rotation axis:", StepKind::Point),
+                            ("Angle or first reference point:", StepKind::DistanceOrPoint),
+                        ],
+                        &[
+                            ("Copy", Some(false)),
+                            ("SurfaceNormal", None),
+                            ("UseLastAxis", None),
                             ("SubCrv", None),
                         ],
                     )
@@ -1968,6 +2052,14 @@ impl Session {
                 .flatten()
             {
                 p
+            } else if self.command == Some(CommandId::Scale1D) {
+                let shown: &[usize] = if self.scale1d_direction() {
+                    &[0, 1, 2, 3, 4, 5]
+                } else {
+                    &[0, 1, 2]
+                };
+                self.protocol
+                    .prompt_with_base_and_options(self.first_prompt(), Some(shown))
             } else {
                 let dynamic = if self.command == Some(CommandId::ExtrudeCrv) {
                     self.extrude.prompt(&self.protocol)
@@ -2301,7 +2393,14 @@ impl Session {
                             }
                         }
                     }
-                    Some(c @ (CommandId::Rotate | CommandId::Scale | CommandId::Mirror)) => {
+                    Some(
+                        c @ (CommandId::Rotate
+                        | CommandId::Scale
+                        | CommandId::Mirror
+                        | CommandId::Scale2D
+                        | CommandId::Scale1D
+                        | CommandId::Rotate3D),
+                    ) => {
                         match self.transform(c) {
                             Ok(Some((m, defining))) => {
                                 let copy = matches!(
@@ -2312,7 +2411,7 @@ impl Session {
                                     self.protocol.option_value("Rigid"),
                                     Some(Value::Bool(true))
                                 );
-                                if c == CommandId::Scale && rigid {
+                                if c.is_scale_family() && rigid {
                                     let _ = defining;
                                     if copy {
                                         Payload::CopyRigidTransformed(self.object_set(), m)
@@ -2456,6 +2555,8 @@ impl Session {
         if self.awaiting_second {
             return Some(if self.command == Some(CommandId::Mirror) {
                 "Third point of mirror plane:"
+            } else if self.scale1d_direction() {
+                "Scale direction:"
             } else {
                 "Second reference point:"
             });
@@ -2608,12 +2709,195 @@ impl Session {
                 }
                 (affine(m3, mirror_origin), Vec::new())
             }
+            CommandId::Scale2D => {
+                // MEASURED `Scale2DCmd`: reference distances are measured IN the CPlane;
+                // the matrix is f in the plane and 1 along its normal.
+                let origin = point(1);
+                let planar = |p: [f64; 3]| {
+                    let v = sub(p, origin);
+                    let k = dot(v, z);
+                    (dot(v, v) - k * k).max(0.0).sqrt()
+                };
+                let f = match (self.protocol.args.get(2), &self.second) {
+                    (Some(Arg::Number(f)), _) => *f,
+                    (Some(Arg::Point(_)), None) => return Ok(None),
+                    (Some(Arg::Point(a)), Some(b)) => {
+                        let reference = planar(*a);
+                        if reference <= 1e-12 {
+                            return Err("the first reference point is at the base point".into());
+                        }
+                        let new = match b {
+                            Arg::Number(n) => *n,
+                            Arg::Point(p) => planar(*p),
+                            _ => unreachable!("a distance-or-point answer"),
+                        };
+                        new / reference
+                    }
+                    _ => unreachable!("Scale2D's factor is a number or two points"),
+                };
+                if f == 0.0 {
+                    return Err("a scale factor of 0 would flatten the objects to a line".into());
+                }
+                let mut m3 = [[0.0; 3]; 3];
+                for (r, row) in m3.iter_mut().enumerate() {
+                    for (c, v) in row.iter_mut().enumerate() {
+                        *v = (if r == c { f } else { 0.0 }) + (1.0 - f) * z[r] * z[c];
+                    }
+                }
+                (affine(m3, origin), Vec::new())
+            }
+            CommandId::Scale1D => {
+                // MEASURED `Scale1DCmd._compute`: a typed factor then a direction point (or a
+                // CPlane axis); or reference points, the size measured ALONG base -> first.
+                // A factor of 0 flattens (the help: "Typing 0 ... flattens the object").
+                let origin = point(1);
+                let (d, f) = match (self.protocol.args.get(2), &self.second) {
+                    (Some(_), None) => return Ok(None),
+                    (Some(Arg::Number(f)), Some(Arg::Point(p))) => {
+                        let Some(d) = normalize_cplane(sub(*p, origin)) else {
+                            return Err("the direction point is at the base point".into());
+                        };
+                        (d, *f)
+                    }
+                    (Some(Arg::Point(a)), Some(b)) => {
+                        let v = sub(*a, origin);
+                        let reference = dot(v, v).sqrt();
+                        if reference <= 1e-12 {
+                            return Err("the first reference point is at the base point".into());
+                        }
+                        let d = [v[0] / reference, v[1] / reference, v[2] / reference];
+                        let new = match b {
+                            Arg::Number(n) => *n,
+                            Arg::Point(p) => dot(sub(*p, origin), d),
+                            _ => unreachable!("a distance-or-point answer"),
+                        };
+                        (d, new / reference)
+                    }
+                    _ => unreachable!("Scale1D's factor is a number or two points"),
+                };
+                let mut m3 = [[0.0; 3]; 3];
+                for (r, row) in m3.iter_mut().enumerate() {
+                    for (c, v) in row.iter_mut().enumerate() {
+                        *v = (if r == c { 1.0 } else { 0.0 }) + (f - 1.0) * d[r] * d[c];
+                    }
+                }
+                (affine(m3, origin), Vec::new())
+            }
+            CommandId::Rotate3D => {
+                // MEASURED `Rotate3DCmd._axis_and_origin` + `_AngleCmd._compute`: positive is
+                // right-handed about start -> end; reference points are flattened onto the
+                // plane through the start normal to the axis. The axis ends follow the
+                // matrix (the host's UseLastAxis history).
+                let (start, end) = (point(1), point(2));
+                let Some(axis) = normalize_cplane(sub(end, start)) else {
+                    return Err("the two ends of the rotation axis are the same point".into());
+                };
+                let angle = match (self.protocol.args.get(3), &self.second) {
+                    (Some(Arg::Number(deg)), _) => deg * (std::f64::consts::PI / 180.0),
+                    (Some(Arg::Point(_)), None) => return Ok(None),
+                    (Some(Arg::Point(a)), Some(Arg::Point(b))) => {
+                        let flat = |p: &[f64; 3]| {
+                            let v = sub(*p, start);
+                            let k = dot(v, axis);
+                            [v[0] - k * axis[0], v[1] - k * axis[1], v[2] - k * axis[2]]
+                        };
+                        let (u, w) = (flat(a), flat(b));
+                        if dot(u, u) <= 1e-24 || dot(w, w) <= 1e-24 {
+                            return Err("a reference point lies on the rotation axis".into());
+                        }
+                        dot(cross(u, w), axis).datan2(dot(u, w))
+                    }
+                    _ => unreachable!("Rotate3D's angle is a number or two points"),
+                };
+                (affine(rotation(axis, angle), start), vec![start, end])
+            }
             _ => unreachable!("not a transform command"),
         };
         if !matrix.iter().flatten().all(|v| v.is_finite()) {
             return Err("the transform is not finite".into()); // OURS
         }
         Ok(Some((matrix, defining)))
+    }
+
+    /// Scale1D after a typed factor: the added step is "Scale direction", not a reference.
+    fn scale1d_direction(&self) -> bool {
+        self.command == Some(CommandId::Scale1D)
+            && self.awaiting_second
+            && matches!(self.protocol.args.get(2), Some(Arg::Number(_)))
+    }
+
+    /// Scale1D's `XAxis`/`YAxis`/`ZAxis` and Rotate3D's `SurfaceNormal`, `UseLastAxis` and
+    /// `SubCrv`. `Ok(None)`: not one of these; the ordinary protocol answers.
+    fn transform_family_mode(
+        &mut self,
+        input: Input,
+        ctx: &Context,
+    ) -> Result<Option<Step>, Error> {
+        let Input::Text(t) = input else {
+            return Ok(None);
+        };
+        let Some(mode) = self.protocol.peek_mode(t, ctx) else {
+            return Ok(None);
+        };
+        let say = |m: String| {
+            Ok(Some(Step {
+                message: Some(m),
+                next: Next::Continue,
+                clear_selection: false,
+            }))
+        };
+        match (self.command, mode) {
+            (Some(CommandId::Scale1D), "XAxis" | "YAxis" | "ZAxis") => {
+                if !self.scale1d_direction() {
+                    // OURS: Python offers the axes only at "Scale direction"; elsewhere the
+                    // word is not an option there, so say where it belongs.
+                    return say(format!("Scale1D: {mode} answers the scale direction prompt"));
+                }
+                // MEASURED (research_all_13 note 132): XAxis finishes the command, scaling
+                // along X. DERIVED: the active CPlane's axes (`Scale1DCmd.on_mode`).
+                let axis = match mode {
+                    "XAxis" => ctx.cplane.x,
+                    "YAxis" => ctx.cplane.y,
+                    _ => ctx.cplane.z,
+                };
+                let Some(Arg::Point(o)) = self.protocol.args.get(1) else {
+                    unreachable!("Scale1D's base step is a point")
+                };
+                self.second = Some(Arg::Point([o[0] + axis[0], o[1] + axis[1], o[2] + axis[2]]));
+                self.awaiting_second = false;
+                Ok(Some(Step {
+                    message: None,
+                    next: Next::Execute,
+                    clear_selection: false,
+                }))
+            }
+            // MEASURED `Rotate3DCmd.on_mode`: SurfaceNormal picks a surface and a point on it;
+            // the host resolves the exact surface normal, so it owns that branch.
+            (Some(CommandId::Rotate3D), "SurfaceNormal") => {
+                if self.protocol.args.is_empty() {
+                    return say("Rotate3D: select the objects before SurfaceNormal".into());
+                }
+                if self.protocol.step_index != 1 || self.awaiting_second {
+                    return say("Rotate3D: SurfaceNormal answers the rotation axis prompt".into());
+                }
+                Err(Error::Unsupported)
+            }
+            // MEASURED `_AngleCmd.on_mode`: the host feeds both axis points when it has a
+            // previous axis (or hands the command to its compatibility path).
+            (Some(CommandId::Rotate3D), "UseLastAxis") => say(
+                if self.protocol.step_index != 1 || self.awaiting_second {
+                    "Rotate3D: UseLastAxis answers the rotation axis prompt"
+                } else {
+                    "Rotate3D: there is no previous rotation axis yet"
+                }
+                .into(),
+            ),
+            // MEASURED `Rotate3DCmd.subcrv_refusal`.
+            (Some(CommandId::Rotate3D), "SubCrv") => say(
+                "Rotate3D: SubCrv is not implemented yet (Rotate3D transforms document objects rather than an ephemeral sub-curve)".into(),
+            ),
+            _ => Ok(None),
+        }
     }
 
     /// MEASURED `_TransformCmd`: the added "Second reference point" step. Rotate's is a
@@ -2625,8 +2909,19 @@ impl Session {
                 return step;
             }
         }
-        let first = match self.protocol.args.get(2) {
+        let index = if self.command == Some(CommandId::Rotate3D) {
+            3
+        } else {
+            2
+        };
+        let direction = self.scale1d_direction();
+        let first = match self.protocol.args.get(index) {
             Some(Arg::Point(p)) => *p,
+            // Scale1D's "Scale direction" step reads relative input from the base point.
+            Some(Arg::Number(_)) if direction => match self.protocol.args.get(1) {
+                Some(Arg::Point(p)) => *p,
+                _ => unreachable!("Scale1D's base step is a point"),
+            },
             _ => unreachable!("a second reference follows a first reference point"),
         };
         let typed = match input {
@@ -2642,7 +2937,7 @@ impl Session {
                     clear_selection: false,
                 }
             }
-            _ if self.command == Some(CommandId::Scale) => {
+            _ if self.command.is_some_and(CommandId::is_scale_family) && !direction => {
                 match text::parse_number(typed, ctx.model_unit) {
                     Ok(n) => Ok(Arg::Number(n)),
                     Err(_) => text::parse_point(typed, &ctx.cplane, Some(first), ctx.model_unit)
@@ -4587,6 +4882,9 @@ impl Session {
                 }
             }
         }
+        if let Some(step) = next.transform_family_mode(input, ctx)? {
+            return Ok(next.after(request, step));
+        }
         if self.command == Some(CommandId::Rotate) {
             if let Input::Text(t) = input {
                 // MEASURED `_AngleCmd.on_mode`: UseLastCenter answers the centre prompt
@@ -4614,7 +4912,10 @@ impl Session {
         // The host substitutes its sticky Scale factor as text; a fresh native session defaults to 1.
         let blank = matches!(input, Input::Enter)
             || matches!(input, Input::Text(t) if crate::protocol::strip(t).is_empty());
-        if self.command == Some(CommandId::Scale) && self.protocol.step_index == 2 && blank {
+        if self.command.is_some_and(CommandId::is_scale_family)
+            && self.protocol.step_index == 2
+            && blank
+        {
             let step = next.protocol.feed_text("1", ctx);
             return Ok(next.after(request, step));
         }
@@ -5466,12 +5767,69 @@ impl Session {
         Ok(next)
     }
 
+    /// The live-preview matrix (COLUMNS, as the TRANSFORM_OBJECTS effect) the transform
+    /// family would apply if the WORLD `cursor` answered the current point step: Move and
+    /// Copy at the TO step, Rotate/Scale/Scale2D/Scale1D/Rotate3D/Mirror once every anchor
+    /// is in. MEASURED `_TransformCmd.live_xform` / `_FromToTransformCmd.live_xform`: the
+    /// cursor is appended to the answers so far; anything incomplete or refused (a zero
+    /// factor, a point on the axis) previews nothing. `Ok(None)`: no preview now.
+    pub fn transform_preview(&self, cursor: [f64; 3]) -> Result<Option<[[f64; 3]; 4]>, Error> {
+        if !cursor.iter().all(|v| v.is_finite()) {
+            return Err(Error::Malformed);
+        }
+        if self.state == State::Finished {
+            return Err(Error::Closed);
+        }
+        let command = self.command.ok_or(Error::Unsupported)?;
+        let translation =
+            |d: [f64; 3]| Some([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], d]);
+        if self.state != State::Active {
+            return Ok(None);
+        }
+        let last = self.protocol.steps().len().saturating_sub(1);
+        let at_last = self.protocol.step_index == last && self.protocol.args.len() == last;
+        Ok(match command {
+            CommandId::Move => {
+                if !at_last || last < 2 {
+                    return Ok(None);
+                }
+                let mut probe = self.clone();
+                probe.protocol.args.push(Arg::Point(cursor));
+                probe.move_vector().and_then(translation)
+            }
+            CommandId::Copy => match self.protocol.args.get(1) {
+                Some(Arg::Point(from)) => translation(sub(cursor, *from)),
+                _ => None,
+            },
+            CommandId::Rotate
+            | CommandId::Scale
+            | CommandId::Mirror
+            | CommandId::Scale2D
+            | CommandId::Scale1D
+            | CommandId::Rotate3D => {
+                let mut probe = self.clone();
+                if self.awaiting_second {
+                    probe.second = Some(Arg::Point(cursor));
+                } else if self.protocol.step_index >= 1 && at_last {
+                    probe.protocol.args.push(Arg::Point(cursor));
+                } else {
+                    return Ok(None);
+                }
+                match probe.transform(command) {
+                    Ok(Some((m, _))) => Some(m),
+                    _ => None,
+                }
+            }
+            _ => return Err(Error::Unsupported),
+        })
+    }
+
     /// The world points collected so far in this session (read-only, for host preview).
     pub fn preview_points(&self) -> Result<Vec<[f64; 3]>, Error> {
         if self.state == State::Finished {
             return Err(Error::Closed);
         }
-        Ok(self
+        let mut points: Vec<[f64; 3]> = self
             .protocol
             .args
             .iter()
@@ -5479,7 +5837,16 @@ impl Session {
                 Arg::Point(p) => Some(*p),
                 _ => None,
             })
-            .collect())
+            .collect();
+        // Copy's placed copies are collected TO points too (kept as vectors from FROM).
+        if let (Some(CommandId::Copy), Some(&from)) = (self.command, points.first()) {
+            points.extend(
+                self.copies
+                    .iter()
+                    .map(|v| [from[0] + v[0], from[1] + v[1], from[2] + v[2]]),
+            );
+        }
+        Ok(points)
     }
 
     /// Accept the host's outcome for the pending effect.
@@ -5623,7 +5990,10 @@ impl Session {
                     (EffectKind::CopyTransformed, Some(CommandId::Mirror)) => {
                         format!("Mirrored {made} copy(ies): {text}")
                     }
-                    (EffectKind::CopyTransformed, Some(CommandId::Scale)) => {
+                    (EffectKind::CopyTransformed, Some(CommandId::Rotate3D)) => {
+                        format!("Rotated {made} copy(ies): {text}")
+                    }
+                    (EffectKind::CopyTransformed, Some(c)) if c.is_scale_family() => {
                         format!("Scaled {made} copy(ies): {text}")
                     }
                     _ => format!("Created {made} copy(ies): {text}"),
@@ -5800,7 +6170,8 @@ impl Session {
                     }
                     // MEASURED `_TransformCmd._commit`: "<verb> <n> object(s)".
                     (_, Some(CommandId::Rotate)) => format!("Rotated {changed} object(s)"),
-                    (_, Some(CommandId::Scale)) => format!("Scaled {changed} object(s)"),
+                    (_, Some(CommandId::Rotate3D)) => format!("Rotated {changed} object(s)"),
+                    (_, Some(c)) if c.is_scale_family() => format!("Scaled {changed} object(s)"),
                     (_, Some(CommandId::Mirror)) => format!("Mirrored {changed} object(s)"),
                     _ => mode_message(pending.kind(), changed),
                 };

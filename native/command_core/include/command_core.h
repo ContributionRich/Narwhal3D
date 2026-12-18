@@ -70,6 +70,9 @@ extern "C" {
 #define NC_COMMAND_DIVIDE 32u /* curves, count/Length/EqualChordLength, Split/DeleteRemainder/MarkEnds/GroupOutput/SubCrv */
 #define NC_COMMAND_EXTEND 33u /* boundaries or a length, curves near an end; or dynamic; Type/Join */
 #define NC_COMMAND_SPLIT 34u /* objects, cutting curves or Point / Isocurve picks; Shrink, Direction */
+#define NC_COMMAND_SCALE2D 36u /* Scale's protocol, uniform in the CPlane x/y; Copy, Rigid, Enter factor native */
+#define NC_COMMAND_SCALE1D 37u /* base, factor then direction (XAxis/YAxis/ZAxis) or two reference points along base->first */
+#define NC_COMMAND_ROTATE3D 38u /* axis start/end, angle or two reference points; SurfaceNormal and a remembered UseLastAxis: host */
 #define NC_COMMAND_REVOLVE 29u /* #52: profile, axis, start/revolution angles, FullCircle/DeleteInput/SplitAtTangents */
 
 #define NC_INPUT_ENTER 1u
@@ -777,6 +780,11 @@ int32_t nc_session_array_linear_state(NcSession session, NcArrayLinearState *out
 int32_t nc_session_array_linear_preview(NcSession session, const double cursor[3],
                                         double (*out)[3], size_t capacity, size_t *count);
 int32_t nc_session_divide_state(NcSession session, NcDivideState *out);
+/* Transform family (Move, Copy, Rotate, Scale, Scale2D, Scale1D, Rotate3D, Mirror): the live-preview
+ * matrix, four COLUMNS as in TRANSFORM_OBJECTS, for a WORLD cursor answering the current point step.
+ * *present = 0: nothing to preview now. NC_UNSUPPORTED for other commands, NC_CLOSED once finished. */
+int32_t nc_session_transform_preview(NcSession session, const double cursor[3], double out[4][3],
+                                     uint32_t *present);
 /* Valid in every state; the handle is stale afterwards and is never reissued.
  * Handles are lifetime checks, not capabilities: in-process callers can guess them. */
 int32_t nc_session_destroy(NcSession session);
