@@ -7,21 +7,16 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# Converter tools are optional at launch, but an app-local bundle must win over
-# host tools. Normal launch deliberately does not download or bootstrap it.
-runtime_platform="$(uname -s 2>/dev/null || printf unknown)"
-runtime_arch="$(uname -m 2>/dev/null || printf unknown)"
-case "$runtime_platform" in
-  Linux*) runtime_platform=linux ;;
-  MINGW*|MSYS*|CYGWIN*) runtime_platform=windows ;;
-  *) runtime_platform="$(printf '%s' "$runtime_platform" | tr '[:upper:]' '[:lower:]')" ;;
-esac
-case "$runtime_arch" in
-  amd64|x86-64) runtime_arch=x86_64 ;;
-  aarch64|armv8*) runtime_arch=arm64 ;;
-esac
-WELCOME="${ROOT}/artifacts/welcome/${runtime_platform}-${runtime_arch}/narwhal-welcome"
-[ -x "$WELCOME" ] || WELCOME="${ROOT}/runtime/${runtime_platform}-${runtime_arch}/bin/narwhal-welcome"
+# The welcome entry: a development build staged under artifacts/welcome/<platform>-<arch>/,
+# else the packaged one in runtime/<platform>-<arch>/bin/. A tree holds the entry of the
+# machine it was built or packaged for; the entry itself names the platform.
+WELCOME=
+for candidate in "$ROOT"/artifacts/welcome/*/narwhal-welcome "$ROOT"/runtime/*/bin/narwhal-welcome; do
+  if [[ -x "$candidate" ]]; then
+    WELCOME="$candidate"
+    break
+  fi
+done
 if [[ -x "$WELCOME" ]]; then
   # The welcome entry does the whole launch (native/welcome launch.rs): the
   # BrepWriterMissing refusal, the NARWHAL3D_LAUNCHER_TEST=native-paths report, the
@@ -29,8 +24,7 @@ if [[ -x "$WELCOME" ]]; then
   # --uninstall, refresh; not inside an AppImage), the runtime check, the native
   # preflight with its startup-error.log, and finally it becomes the supervising
   # welcome window. There is no direct runtime start (docs/NATIVE_STARTUP.md).
-  exec "$WELCOME" --launch --root "$ROOT" --platform "$runtime_platform" \
-    --arch "$runtime_arch" --entry "$WELCOME" -- "$@"
+  exec "$WELCOME" --launch --root "$ROOT" --entry "$WELCOME" -- "$@"
 fi
-echo "[narwhal3d] native startup entry not found at $WELCOME; build it with scripts/setup_dev_native.sh. No modeling window was opened." >&2
+echo "[narwhal3d] native startup entry (narwhal-welcome) not found in $ROOT/artifacts/welcome or $ROOT/runtime; build it with scripts/setup_dev_native.sh. No modeling window was opened." >&2
 exit 2

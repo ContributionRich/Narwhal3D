@@ -261,7 +261,7 @@ launch_rs = (ROOT / "native" / "welcome" / "src" / "launch.rs").read_text(encodi
 check('--entry "$WELCOME" -- "$@"' in launcher and '.arg("--runtime")' in launch_rs
       and 'join("launch/bootstrap.py")' in launch_rs,
       "launcher delegates child supervision and argument forwarding to the native welcome")
-check('runtime/${runtime_platform}-${runtime_arch}/bin/narwhal-welcome' in launcher,
+check('"$ROOT"/runtime/*/bin/narwhal-welcome' in launcher,
       "launcher supports a packaged platform-specific welcome binary")
 check('--python "$BOOTSTRAP"' not in launcher
       and launcher.rstrip().endswith("exit 2"),

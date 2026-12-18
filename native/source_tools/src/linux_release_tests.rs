@@ -2259,7 +2259,7 @@ fn repo_launcher_exports_native_boundaries_and_confines_occt() {
         "exec \"$WELCOME\" --launch --root \"$ROOT\"",
         "--entry \"$WELCOME\" -- \"$@\"",
         "narwhal-welcome",
-        "runtime/${runtime_platform}-${runtime_arch}/bin",
+        "\"$ROOT\"/runtime/*/bin/narwhal-welcome",
     ] {
         assert!(launcher.contains(needle), "{needle}");
     }

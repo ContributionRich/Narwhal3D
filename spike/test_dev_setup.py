@@ -127,8 +127,7 @@ check("OCCT_REVISION=b8f597c677811d1f9f4d8a97f5ae2825c0353a42" in setup
       "setup pins the OCCT revision and never replaces an existing patched runtime")
 welcome_dest = 'artifacts/welcome/linux-x86_64/'
 check("native/welcome/Cargo.toml" in setup and welcome_dest in setup
-      and f'WELCOME="${{ROOT}}/{welcome_dest.replace("linux-x86_64/", "${runtime_platform}-${runtime_arch}/")}narwhal-welcome"'
-      in (ROOT / "narwhal3d.sh").read_text(encoding="utf-8"),
+      and '"$ROOT"/artifacts/welcome/*/narwhal-welcome' in (ROOT / "narwhal3d.sh").read_text(encoding="utf-8"),
       "setup stages the welcome window where the launcher looks for it")
 self_check = subprocess.run([str(ROOT / "scripts/setup_dev_native.sh"), "--self-check"],
                             capture_output=True, text=True)
