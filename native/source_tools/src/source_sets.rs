@@ -106,6 +106,8 @@ const COMMAND_CORE_SOURCES: &[&str] = &[
     "native/command_core/tests/other_commands_ellipsoid.rs",
     "native/command_core/src/other_commands/volume_moments.rs",
     "native/command_core/tests/other_commands_volume_moments.rs",
+    "native/command_core/src/other_commands/check.rs",
+    "native/command_core/tests/other_commands_check.rs",
     "native/command_core/src/extrude.rs",
     "native/command_core/src/polygon.rs",
     "native/command_core/tests/polygon.rs",
@@ -601,6 +603,8 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
             "native/pure_core/src/pipe_options.rs",
             "native/pure_core/src/planar_area.rs",
             "native/pure_core/src/preview_compute_polyhedron_winding.rs",
+            "native/pure_core/src/check_report.rs",
+            "native/pure_core/tests/check_report.rs",
             "native/pure_core/src/preview_compute_plane_loop_projection.rs",
 
             "native/pure_core/src/plane_fit.rs",

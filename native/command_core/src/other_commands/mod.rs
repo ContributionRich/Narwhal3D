@@ -8,6 +8,7 @@
 pub mod area_moments;
 pub mod attribute_usertext;
 pub mod cage_session;
+pub mod check;
 pub mod dir_plan;
 pub mod document_usertext;
 pub mod edgesrf;
