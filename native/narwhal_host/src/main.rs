@@ -655,6 +655,7 @@ mod window {
     pub fn run(loaded: (Scene, Option<super::Authority>), args: Args) -> Result<(), String> {
         let el = EventLoop::new().map_err(|e| e.to_string())?;
         let mut app = super::make_app(loaded, args.mode, args.size.1);
+        app.dialogs = cfg!(feature = "dialogs");
         if !args.bare {
             app.enable_chrome()?;
         }

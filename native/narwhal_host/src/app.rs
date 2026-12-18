@@ -63,6 +63,9 @@ pub struct App {
     pub generation: u64,
     /// The authority revision the AI link last saw (to notice its edits).
     seen_revision: u64,
+    /// Ask with the native file dialog when Open/Save has no typed path (the window
+    /// sets it in a `dialogs` build; headless runs keep typed paths).
+    pub dialogs: bool,
     pub clipboard: Box<dyn Clipboard>,
     cursor: Option<(f64, f64)>,
     lock: Option<P3>,
@@ -131,6 +134,23 @@ fn clip(cam: &crate::camera::Camera, a: (f64, f64), b: (f64, f64)) -> Option<[(f
     })
 }
 
+/// The native file dialog (Open or Save As), `.3dm` filter. `None` when cancelled or in
+/// a build without the `dialogs` feature.
+#[cfg(feature = "dialogs")]
+fn ask_path(open: bool) -> Option<std::path::PathBuf> {
+    let d = rfd::FileDialog::new().add_filter("Rhino 3D Models", &["3dm"]);
+    if open {
+        d.pick_file()
+    } else {
+        d.save_file()
+    }
+}
+
+#[cfg(not(feature = "dialogs"))]
+fn ask_path(_: bool) -> Option<std::path::PathBuf> {
+    None
+}
+
 fn unit(v: P3) -> Option<P3> {
     let n = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
     (n > 1e-12).then(|| v.map(|c| c / n))
@@ -187,6 +207,7 @@ impl App {
             automation: None,
             generation: 0,
             seen_revision: 0,
+            dialogs: false,
             clipboard: Box::new(MemoryClipboard::default()),
             cursor: None,
             lock: None,
@@ -355,7 +376,23 @@ impl App {
             .trim_start_matches(['_', '-', '!'])
             .to_ascii_lowercase();
         let path = rest.trim().trim_matches('"');
-        let path = (!path.is_empty()).then(|| std::path::PathBuf::from(path));
+        let mut path = (!path.is_empty()).then(|| std::path::PathBuf::from(path));
+        let untitled = self
+            .history
+            .authority
+            .as_ref()
+            .is_none_or(|a| a.doc.path().is_none());
+        let asks = match word.as_str() {
+            "open" | "saveas" => true,
+            "save" => untitled,
+            _ => false,
+        };
+        if path.is_none() && self.dialogs && asks {
+            path = ask_path(word == "open");
+            if path.is_none() {
+                return Some(Ok(format!("{word}: cancelled")));
+            }
+        }
         Some(match word.as_str() {
             "open" => self.open_file(path),
             "save" | "saveas" => self.save_file(path, word == "saveas"),
