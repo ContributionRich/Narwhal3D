@@ -575,6 +575,122 @@ impl Authority {
     }
 }
 
+impl Authority {
+    /// Properties edits on `ids` as ONE Undo step: `name` (SetObjectName) and/or `layer`
+    /// (ChangeLayer / ChangeToCurrentLayer). Returns how many objects changed.
+    pub fn set_properties(
+        &mut self,
+        ids: &[hd::Id],
+        name: Option<&str>,
+        layer: Option<hd::Id>,
+    ) -> Result<usize, String> {
+        if ids.is_empty() {
+            return Err("select objects first".into());
+        }
+        let mut t = self.doc.begin("Properties");
+        let done = (|| {
+            for id in ids {
+                if let Some(n) = name {
+                    t.set_object_name(*id, n)?;
+                }
+                if let Some(l) = layer {
+                    t.set_object_layer(*id, l)?;
+                }
+            }
+            Ok::<_, hd::Error>(())
+        })();
+        match done {
+            Ok(()) => {
+                t.commit();
+                Ok(ids.len())
+            }
+            Err(e) => {
+                t.cancel();
+                Err(e.message().to_string())
+            }
+        }
+    }
+
+    /// The layer named by a full path ("A::B") or, if unique, a bare name.
+    pub fn find_layer(&self, text: &str) -> Result<hd::Id, String> {
+        let text = text.trim();
+        if let Some(id) = self.doc.layer_by_path(text) {
+            return Ok(id);
+        }
+        let hits: Vec<hd::Id> = self
+            .doc
+            .layers()
+            .iter()
+            .filter(|l| l.name.eq_ignore_ascii_case(text))
+            .map(|l| l.id)
+            .collect();
+        match hits.as_slice() {
+            [one] => Ok(*one),
+            [] => Err(format!("no layer named {text:?}")),
+            _ => Err(format!(
+                "{text:?} names several layers; type its full path (A::B)"
+            )),
+        }
+    }
+
+    /// Rhino's What, one paragraph per object (host_document's report).
+    pub fn what(&self, id: hd::Id) -> Result<String, String> {
+        let r = self.doc.what(id).map_err(err)?;
+        let f = &r.facts;
+        let o = self.doc.object(id).ok_or("no such object")?;
+        let layer = self
+            .doc
+            .layer_full_path(o.attributes.layer)
+            .unwrap_or_default();
+        let mut out = format!("{} on layer {layer:?}", r.type_name);
+        if !o.attributes.name.is_empty() {
+            out.push_str(&format!(", named {:?}", o.attributes.name));
+        }
+        if f.degree[0] >= 0 {
+            out.push_str(&format!(", degree {}", f.degree[0]));
+            if f.degree[1] >= 0 {
+                out.push_str(&format!(" x {}", f.degree[1]));
+            }
+        }
+        if f.control_points[0] >= 0 {
+            out.push_str(&format!(", {} control points", f.control_points[0]));
+            if f.control_points[1] >= 0 {
+                out.push_str(&format!(" x {}", f.control_points[1]));
+            }
+        }
+        if f.faces > 0 {
+            out.push_str(&format!(", {} faces", f.faces));
+        }
+        if f.closed[0] {
+            out.push_str(", closed");
+        }
+        if f.solid {
+            out.push_str(", solid");
+        }
+        let e = f.extents;
+        out.push_str(&format!(
+            ", extents ({:.3}, {:.3}, {:.3}) to ({:.3}, {:.3}, {:.3}); {}",
+            e[0],
+            e[1],
+            e[2],
+            e[3],
+            e[4],
+            e[5],
+            match r.representation {
+                hd::properties::Representation::ExactMaster => "exact (OCCT master)",
+                hd::properties::Representation::Exact => "exact",
+                hd::properties::Representation::Mesh => "mesh",
+                hd::properties::Representation::MeshDerived => "faceted (mesh-derived)",
+                hd::properties::Representation::MissingMaster =>
+                    "its exact master is missing: the display is not the geometry",
+                hd::properties::Representation::Instance => "block instance",
+                hd::properties::Representation::Other => "not geometry",
+            }
+        ));
+        Ok(out)
+    }
+}
+
 fn has_ext(path: &Path, exts: &[&str]) -> bool {
     path.extension()
         .and_then(|e| e.to_str())

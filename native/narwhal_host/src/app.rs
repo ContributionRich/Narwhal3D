@@ -78,6 +78,8 @@ pub struct App {
     lock: Option<P3>,
     /// The layer whose new name the next command line is (layer menu Rename).
     renaming: Option<narwhal_host_document::Id>,
+    /// SetObjectName / ChangeLayer waiting for their typed answer.
+    prop_prompt: Option<&'static str>,
     /// A left press in an idle viewport, waiting for its release (pick or rectangle).
     press: Option<([f64; 2], narwhal_host_select::Mods)>,
     /// Objects hidden by the last Isolate (Unisolate shows them again).
@@ -204,7 +206,11 @@ fn exact_solid(what: &str, recipe: serde_json::Value) -> Result<Geometry, String
 pub type Thumbnailer = Box<dyn FnMut(&Scene, Mode) -> Result<(u32, u32, Vec<u8>), String>>;
 
 /// Catalog commands the host runs itself (structure, control points, selection).
-pub const HOST_RUN_COMMANDS: [&str; 19] = [
+pub const HOST_RUN_COMMANDS: [&str; 23] = [
+    "What",
+    "SetObjectName",
+    "ChangeLayer",
+    "ChangeToCurrentLayer",
     "Osnap",
     "DisableOsnap",
     "Ortho",
@@ -454,6 +460,7 @@ impl App {
             cursor: None,
             lock: None,
             renaming: None,
+            prop_prompt: None,
             press: None,
             choosing: None,
             isolated: Vec::new(),
@@ -1178,7 +1185,8 @@ impl App {
             self.seen_selection = now;
         }
         let active = self.runner.active_name().is_some();
-        self.hud.cmd.active = active;
+        // A typed answer (a name or layer path) may hold spaces.
+        self.hud.cmd.active = active || self.prop_prompt.is_some();
         self.hud.prompt = self.runner.prompt().map(str::to_string);
         if !active {
             self.lock = None;
@@ -1925,6 +1933,9 @@ impl App {
         if let Some(c) = self.structure_command(word) {
             return c;
         }
+        if let Some(c) = self.property_command(word) {
+            return c;
+        }
         if self.runner.resolve(word).as_deref() == Some("Osnap") {
             let v = self.hud.bands(self.width, self.height).viewport;
             self.hud.osnap_popup = Some((
@@ -1980,6 +1991,85 @@ impl App {
             self.scene.selected.clear();
         }
         Some(self.after_layer_edit(Ok(done.unwrap_or_else(|e| e))))
+    }
+
+    /// The selected objects' document ids.
+    fn selected_ids(&self) -> Vec<narwhal_host_document::Id> {
+        self.scene
+            .selected
+            .iter()
+            .filter_map(|&k| self.scene.doc.objects.get(k as usize))
+            .map(|o| narwhal_host_document::Id(o.id))
+            .collect()
+    }
+
+    /// Properties edits and the What report:
+    /// - What: one line per selected object (type, degree, control points, extents and
+    ///   whether the geometry is exact);
+    /// - SetObjectName / ChangeLayer: ask for the name / layer, then edit every selected
+    ///   object as ONE Undo step;
+    /// - ChangeToCurrentLayer: move the selection to the current layer, ONE Undo step.
+    fn property_command(&mut self, word: &str) -> Option<Changed> {
+        let which = [
+            "What",
+            "SetObjectName",
+            "ChangeLayer",
+            "ChangeToCurrentLayer",
+        ]
+        .into_iter()
+        .find(|w| w.eq_ignore_ascii_case(word))?;
+        let ids = self.selected_ids();
+        let Some(a) = self.history.authority.as_mut() else {
+            self.hud.cmd.message(format!("{which}: no document"));
+            return Some(Changed::default());
+        };
+        if ids.is_empty() {
+            self.hud
+                .cmd
+                .message(format!("{which}: select objects first"));
+            return Some(Changed::default());
+        }
+        match which {
+            "What" => {
+                for id in &ids {
+                    let line = a.what(*id).unwrap_or_else(|e| format!("What: {e}"));
+                    self.hud.cmd.message(line);
+                }
+                Some(Changed {
+                    redraw: true,
+                    ..Default::default()
+                })
+            }
+            "ChangeToCurrentLayer" => {
+                let done = a
+                    .layer()
+                    .and_then(|l| a.set_properties(&ids, None, Some(l)))
+                    .map(|n| format!("Moved {n} object(s) to the current layer"));
+                Some(self.keep_selection_after_edit(done))
+            }
+            _ => {
+                self.prop_prompt = Some(which);
+                self.sync();
+                self.hud.cmd.message(if which == "SetObjectName" {
+                    "New object name:".to_string()
+                } else {
+                    "Layer name or path (A::B):".to_string()
+                });
+                Some(Changed {
+                    redraw: true,
+                    ..Default::default()
+                })
+            }
+        }
+    }
+
+    /// after_layer_edit, keeping the selected objects selected (the edit keeps their ids).
+    fn keep_selection_after_edit(&mut self, done: Result<String, String>) -> Changed {
+        let names = self.selection_names();
+        let c = self.after_layer_edit(Ok(done.unwrap_or_else(|e| e)));
+        self.select_names(&names);
+        self.sync();
+        c
     }
 
     /// Explode (MEASURED help: blocks into their components, polysurfaces into
@@ -2481,6 +2571,23 @@ impl App {
                 let c = self.gumball_typed(&line);
                 self.sync();
                 c
+            }
+            Action::Run(line) if self.prop_prompt.is_some() => {
+                let which = self.prop_prompt.take().expect("checked");
+                self.hud.cmd.clear();
+                let ids = self.selected_ids();
+                let done = match self.history.authority.as_mut() {
+                    None => Err("no document".to_string()),
+                    Some(_) if line.trim().is_empty() => Ok(format!("{which}: cancelled")),
+                    Some(a) if which == "SetObjectName" => a
+                        .set_properties(&ids, Some(line.trim()), None)
+                        .map(|n| format!("Named {n} object(s) {:?}", line.trim())),
+                    Some(a) => a.find_layer(&line).and_then(|l| {
+                        a.set_properties(&ids, None, Some(l))
+                            .map(|n| format!("Moved {n} object(s) to layer {:?}", line.trim()))
+                    }),
+                };
+                self.keep_selection_after_edit(done.map_err(|e| format!("{which}: {e}")))
             }
             Action::Run(line) if self.renaming.is_some() => {
                 let id = self.renaming.take().expect("checked");
@@ -6325,6 +6432,96 @@ mod exchange {
         }
         assert!(bad.is_empty(), "enabled rows still marked: {bad:?}");
         assert!(todo > 0, "unbuilt rows keep their mark");
+    }
+
+    /// What reports the selection; SetObjectName, ChangeLayer and ChangeToCurrentLayer
+    /// edit it as ONE Undo step each and keep it selected.
+    #[test]
+    fn what_name_and_layer_edits() {
+        let mut a = app();
+        typed(&mut a, "Line\n0,0,0\n4,0,0\n");
+        typed(&mut a, "What\n");
+        assert!(last(&a).contains("select objects first"), "{}", last(&a));
+        typed(&mut a, "SelAll\n");
+        typed(&mut a, "What\n");
+        let w = last(&a);
+        assert!(w.contains("degree 1") && w.contains("; exact"), "{w}");
+        let id = doc(&a).object_ids()[0];
+        let undo = |a: &App| doc(a).undo_count();
+        let n0 = undo(&a);
+        typed(&mut a, "SetObjectName\nBolt\n");
+        assert_eq!(
+            doc(&a).object(id).unwrap().attributes.name,
+            "Bolt",
+            "{}",
+            last(&a)
+        );
+        assert_eq!(undo(&a), n0 + 1);
+        assert_eq!(a.scene.selected, vec![0], "still selected");
+        let home = doc(&a).object(id).unwrap().attributes.layer;
+        let other = a
+            .history
+            .authority
+            .as_mut()
+            .unwrap()
+            .new_layer(narwhal_host_document::Id::NIL)
+            .unwrap();
+        let name = doc(&a).layer(other).unwrap().name.clone();
+        let n1 = undo(&a);
+        typed(&mut a, &format!("ChangeLayer\n{name}\n"));
+        assert_eq!(
+            doc(&a).object(id).unwrap().attributes.layer,
+            other,
+            "{}",
+            last(&a)
+        );
+        assert_eq!(undo(&a), n1 + 1);
+        typed(&mut a, "ChangeToCurrentLayer\n");
+        assert_eq!(
+            doc(&a).object(id).unwrap().attributes.layer,
+            home,
+            "{}",
+            last(&a)
+        );
+        typed(&mut a, "Undo\n");
+        assert_eq!(doc(&a).object(id).unwrap().attributes.layer, other);
+        typed(&mut a, "SelAll\n");
+        typed(&mut a, "ChangeLayer\nNo Such Layer\n");
+        assert!(
+            last(&a).contains("no layer named \"No Such Layer\""),
+            "{}",
+            last(&a)
+        );
+        // A bare name that two sublayers share is refused; the full path is not. (Rhino
+        // allows one name under different parents, as an opened file may hold.)
+        let au = a.history.authority.as_mut().unwrap();
+        let mut t = au.doc.begin("Layer");
+        let mut sub = |parent| {
+            t.add_layer(narwhal_host_document::Layer {
+                id: narwhal_host_document::Id::new_random(),
+                name: "Sub".into(),
+                parent,
+                color: [0, 0, 0, 255],
+                visible: true,
+                locked: false,
+            })
+            .unwrap()
+        };
+        let child = sub(other);
+        sub(home);
+        t.commit();
+        a.after_layer_edit(Ok(String::new()));
+        typed(&mut a, "SelAll\n");
+        typed(&mut a, "ChangeLayer\nSub\n");
+        assert!(last(&a).contains("names several layers"), "{}", last(&a));
+        typed(&mut a, "SelAll\n");
+        typed(&mut a, &format!("ChangeLayer\n{name}::Sub\n"));
+        assert_eq!(
+            doc(&a).object(id).unwrap().attributes.layer,
+            child,
+            "{}",
+            last(&a)
+        );
     }
 
     /// Export writes nothing it cannot carry exactly: lines are not meshes (STL), while STEP
