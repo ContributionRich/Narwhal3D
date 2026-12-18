@@ -154,6 +154,10 @@ int32_t narwhal_geometry_core_verify_cap_v1(const uint8_t*, size_t, const uint8_
 int64_t narwhal_geometry_core_step_export_v1(const uint8_t *brep, size_t length,
                                              const char *unit, uint8_t *output,
                                              size_t capacity);
+int64_t narwhal_geometry_core_step_compound_export_v1(const uint8_t *const *inputs,
+                                                      const size_t *lengths, size_t count,
+                                                      const char *unit, uint8_t *output,
+                                                      size_t capacity);
 #define NARWHAL_GEOMETRY_REPLAY_FLAG_SUPERVISED UINT32_C(1)
 /* The caller is the supervised Cap worker itself (requires SUPERVISED). */
 #define NARWHAL_GEOMETRY_REPLAY_FLAG_IN_WORKER UINT32_C(2)

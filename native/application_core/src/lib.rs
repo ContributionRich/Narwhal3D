@@ -43,6 +43,12 @@ mod runtime_images;
 mod save_jobs;
 mod selection_state;
 mod session;
+pub mod step_export_job;
+pub use step_export_job::{
+    narwhal_step_export_job_cancel_v1, narwhal_step_export_job_poll_v1,
+    narwhal_step_export_job_read_v1, narwhal_step_export_job_release_v1,
+    narwhal_step_export_job_start_v1,
+};
 mod table;
 mod user_settings;
 mod validation_shards;

@@ -36,7 +36,7 @@ pub const REQUIRED_CAPABILITIES: u64 = (1 << 13) - 1;
 pub const SOURCE_RECEIPT: &str = "geometry-core-source.json";
 pub const DEFAULT_LIBRARY: &str = "libnarwhal_geometry_core.so";
 
-pub const EXPORTS: [&str; 45] = [
+pub const EXPORTS: [&str; 46] = [
     "narwhal_geometry_core_abi_version",
     "narwhal_geometry_core_capabilities",
     "narwhal_geometry_core_cap_exact_v1",
@@ -58,6 +58,7 @@ pub const EXPORTS: [&str; 45] = [
     "narwhal_geometry_core_recipe_replay_batch_free_v1",
     "narwhal_geometry_core_resolve_edge_targets_v1",
     "narwhal_geometry_core_step_export_v1",
+    "narwhal_geometry_core_step_compound_export_v1",
     "narwhal_geometry_core_sweep1_freeform_approx_v1",
     "narwhal_geometry_core_sweep1_parallel_v1",
     "narwhal_geometry_core_surface_properties_v1",
@@ -508,7 +509,7 @@ mod tests {
         assert_eq!(m["abi"], 4);
         assert_eq!(m["required_capabilities"], 8191);
         assert_eq!(m["exports"], exports_value());
-        assert_eq!(EXPORTS.len(), 45);
+        assert_eq!(EXPORTS.len(), 46);
         assert_eq!(
             m["join_semantics"],
             json!({"suite": "exact Join startup", "exact_faces": 3, "closed": true, "operand_count": 3, "recipe_verified": true})
