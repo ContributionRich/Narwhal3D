@@ -33,13 +33,28 @@ fn fixture_opens_with_its_layers_objects_and_exact_classes() {
     assert!(!doc.layers()[3].visible);
     assert_eq!(doc.layers()[2].parent, doc.layers()[1].id);
     let classes: Vec<_> = doc.objects().map(|o| o.geometry.class.as_str()).collect();
-    assert_eq!(classes, ["ON_NurbsCurve", "ON_NurbsCurve", "ON_NurbsSurface", "ON_Brep", "ON_Brep", "ON_Mesh",
-        "ON_PointCloud", "ON_Extrusion", "ON_Point"]);
+    assert_eq!(
+        classes,
+        [
+            "ON_NurbsCurve",
+            "ON_NurbsCurve",
+            "ON_NurbsSurface",
+            "ON_Brep",
+            "ON_Brep",
+            "ON_Mesh",
+            "ON_PointCloud",
+            "ON_Extrusion",
+            "ON_Point"
+        ]
+    );
     let cyl = doc.object(oid(4)).unwrap();
     assert_eq!(cyl.attributes.name, "cylinder");
     assert_eq!(cyl.attributes.layer, doc.layers()[2].id);
     assert!(cyl.geometry.recipe().unwrap().contains("cylinder"));
-    assert_eq!(cyl.attributes.user_strings, [("Part".to_string(), "cylinder".to_string())]);
+    assert_eq!(
+        cyl.attributes.user_strings,
+        [("Part".to_string(), "cylinder".to_string())]
+    );
     // Exact: the capped cylinder is 3 faces (2 planar discs + 1 wrapping surface), solid.
     let (_, faces, solid) = geometry_facts(&doc.geometry_archive(oid(4)).unwrap()).unwrap();
     assert_eq!((faces, solid), (3, true));
@@ -62,7 +77,10 @@ fn unedited_save_has_identical_records() {
     // and the reopened document is the same document
     let again = Document::open_3dm(&out).unwrap();
     assert_eq!(again.layers(), doc.layers());
-    assert_eq!(again.objects().cloned().collect::<Vec<_>>(), doc.objects().cloned().collect::<Vec<_>>());
+    assert_eq!(
+        again.objects().cloned().collect::<Vec<_>>(),
+        doc.objects().cloned().collect::<Vec<_>>()
+    );
 }
 
 #[test]
@@ -82,11 +100,19 @@ fn edits_survive_save_and_unchanged_objects_are_written_as_read() {
     new.attributes.name = "new curve".into();
     let new_id = new.id;
     let moved = doc
-        .transformed_object(oid(2), &[1.0, 0.0, 0.0, 5.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0])
+        .transformed_object(
+            oid(2),
+            &[
+                1.0, 0.0, 0.0, 5.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+            ],
+        )
         .unwrap();
     let mut renamed = doc.object(oid(3)).unwrap().clone();
     renamed.attributes.name = "renamed".into();
-    renamed.attributes.user_strings.push(("Finish".into(), "matte".into()));
+    renamed
+        .attributes
+        .user_strings
+        .push(("Finish".into(), "matte".into()));
     let layer_id = Id::new_random();
     {
         let mut tx = doc.begin("Edits");
@@ -94,8 +120,15 @@ fn edits_survive_save_and_unchanged_objects_are_written_as_read() {
         tx.replace_object(moved).unwrap();
         tx.replace_object(renamed).unwrap();
         tx.delete_object(oid(1)).unwrap();
-        tx.add_layer(Layer { id: layer_id, name: "New".into(), parent: parts, color: [1, 2, 3, 255], visible: true, locked: true })
-            .unwrap();
+        tx.add_layer(Layer {
+            id: layer_id,
+            name: "New".into(),
+            parent: parts,
+            color: [1, 2, 3, 255],
+            visible: true,
+            locked: true,
+        })
+        .unwrap();
         let mut hidden = tx.document().layers()[3].clone();
         hidden.name = "Hidden renamed".into();
         tx.set_layer(hidden).unwrap();
@@ -109,7 +142,11 @@ fn edits_survive_save_and_unchanged_objects_are_written_as_read() {
     let again = Document::open_3dm(&out).unwrap();
     assert_eq!(again.layers(), doc.layers());
     assert!(again.object(oid(1)).is_none());
-    assert_eq!(again.object_ids(), doc.object_ids(), "edited objects keep their place");
+    assert_eq!(
+        again.object_ids(),
+        doc.object_ids(),
+        "edited objects keep their place"
+    );
     for o in doc.objects() {
         let r = again.object(o.id).unwrap();
         let mut a = o.attributes.clone();
@@ -119,17 +156,37 @@ fn edits_survive_save_and_unchanged_objects_are_written_as_read() {
         assert_eq!(r.geometry.user_strings, o.geometry.user_strings);
     }
     // the moved curve moved by exactly 5 in x, the new curve is where it was built
-    let before = geometry_facts(&Document::open_3dm(&src).unwrap().geometry_archive(oid(2)).unwrap()).unwrap().0;
-    let after = geometry_facts(&again.geometry_archive(oid(2)).unwrap()).unwrap().0;
+    let before = geometry_facts(
+        &Document::open_3dm(&src)
+            .unwrap()
+            .geometry_archive(oid(2))
+            .unwrap(),
+    )
+    .unwrap()
+    .0;
+    let after = geometry_facts(&again.geometry_archive(oid(2)).unwrap())
+        .unwrap()
+        .0;
     assert_eq!(after[0], before[0] + 5.0);
     assert_eq!(after[3], before[3] + 5.0);
     // openNURBS ON_NurbsCurve::BoundingBox is the control-point box (exact curve max y is 1.5)
-    assert_eq!(geometry_facts(&again.geometry_archive(new_id).unwrap()).unwrap().0, [0.0, 0.0, 0.0, 4.0, 2.0, 0.0]);
+    assert_eq!(
+        geometry_facts(&again.geometry_archive(new_id).unwrap())
+            .unwrap()
+            .0,
+        [0.0, 0.0, 0.0, 4.0, 2.0, 0.0]
+    );
     // the box (untouched) is written exactly as read
     let a = records(&src).unwrap();
     let b = records(&out).unwrap();
-    assert_eq!(a.tables[&(MODEL_GEOMETRY, oid(5))], b.tables[&(MODEL_GEOMETRY, oid(5))]);
-    assert_eq!(a.tables[&(LAYER, doc.layers()[0].id)], b.tables[&(LAYER, doc.layers()[0].id)]);
+    assert_eq!(
+        a.tables[&(MODEL_GEOMETRY, oid(5))],
+        b.tables[&(MODEL_GEOMETRY, oid(5))]
+    );
+    assert_eq!(
+        a.tables[&(LAYER, doc.layers()[0].id)],
+        b.tables[&(LAYER, doc.layers()[0].id)]
+    );
     assert_eq!(a.settings, b.settings);
     // and a second save of the reopened file is a fixed point
     let mut again = again;
@@ -160,8 +217,13 @@ fn new_document_saves_and_reopens() {
     let again = Document::open_3dm(&out).unwrap();
     assert_eq!(again.layers(), doc.layers());
     assert_eq!(again.object(id).unwrap().geometry.class, "ON_NurbsCurve");
-    let bbox = geometry_facts(&again.geometry_archive(id).unwrap()).unwrap().0;
-    assert!((bbox[3] - 1.0).abs() < 1e-12 && (bbox[4] - 1.0).abs() < 1e-12, "{bbox:?}");
+    let bbox = geometry_facts(&again.geometry_archive(id).unwrap())
+        .unwrap()
+        .0;
+    assert!(
+        (bbox[3] - 1.0).abs() < 1e-12 && (bbox[4] - 1.0).abs() < 1e-12,
+        "{bbox:?}"
+    );
 }
 
 #[test]
@@ -174,12 +236,22 @@ fn deleting_a_layer_of_the_opened_file_is_refused_by_name() {
     let s = Scratch::new("layer");
     let mut doc = Document::open_3dm(&fixture(&s)).unwrap();
     let mut tx = doc.begin("Layer");
-    tx.add_layer(Layer { id: Id::new_random(), name: "tmp".into(), parent: Id::NIL, color: [0; 4], visible: true, locked: false })
-        .unwrap();
+    tx.add_layer(Layer {
+        id: Id::new_random(),
+        name: "tmp".into(),
+        parent: Id::NIL,
+        color: [0; 4],
+        visible: true,
+        locked: false,
+    })
+    .unwrap();
     tx.commit();
     doc.undo().unwrap();
     doc.save_3dm(&s.file("x.3dm")).unwrap();
-    assert_eq!(Document::open_3dm(&s.file("x.3dm")).unwrap().layers().len(), 4);
+    assert_eq!(
+        Document::open_3dm(&s.file("x.3dm")).unwrap().layers().len(),
+        4
+    );
 }
 
 fn rhino3dm_python() -> Option<String> {
@@ -229,8 +301,12 @@ fn corpus_round_trip() {
     };
     let python = rhino3dm_python();
     let s = Scratch::new("corpus");
-    let mut files: Vec<_> = std::fs::read_dir(&dir).unwrap().filter_map(|e| e.ok()).map(|e| e.path())
-        .filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("3dm"))).collect();
+    let mut files: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("3dm")))
+        .collect();
     files.sort();
     let (mut same, mut differ, mut refused, mut crc_only) = (0, Vec::new(), Vec::new(), 0usize);
     let mut crc_classes = std::collections::BTreeSet::new();
@@ -245,11 +321,29 @@ fn corpus_round_trip() {
             Some(py) => {
                 let r = s.file("r.3dm");
                 rhino3dm_resave(py, f, &r);
-                match records(&r) { Ok(r) => r, Err(e) => { refused.push(format!("{}: reference records: {e}", f.display())); continue; } }
+                match records(&r) {
+                    Ok(r) => r,
+                    Err(e) => {
+                        refused.push(format!("{}: reference records: {e}", f.display()));
+                        continue;
+                    }
+                }
             }
-            None => match records(f) { Ok(r) => r, Err(e) => { refused.push(format!("{}: source records: {e}", f.display())); continue; } },
+            None => match records(f) {
+                Ok(r) => r,
+                Err(e) => {
+                    refused.push(format!("{}: source records: {e}", f.display()));
+                    continue;
+                }
+            },
         };
-        let ours = match records(&out) { Ok(r) => r, Err(e) => { refused.push(format!("{}: our records: {e}", f.display())); continue; } };
+        let ours = match records(&out) {
+            Ok(r) => r,
+            Err(e) => {
+                refused.push(format!("{}: our records: {e}", f.display()));
+                continue;
+            }
+        };
         for ((kind, _), v) in ours.tables.iter().filter(|(_, v)| v.starts_with(b"CRC:")) {
             crc_only += 1;
             let n = u32::from_le_bytes(v[4..8].try_into().unwrap()) as usize;
@@ -258,9 +352,23 @@ fn corpus_round_trip() {
         if ours == reference {
             same += 1;
         } else {
-            let keys: Vec<_> = reference.tables.iter().filter(|(k, v)| ours.tables.get(k) != Some(v)).map(|(k, _)| k.0)
-                .chain(ours.tables.keys().filter(|k| !reference.tables.contains_key(k)).map(|k| k.0)).collect();
-            differ.push(format!("{}: settings_equal={} differing table types {keys:?}", f.display(), ours.settings == reference.settings));
+            let keys: Vec<_> = reference
+                .tables
+                .iter()
+                .filter(|(k, v)| ours.tables.get(k) != Some(v))
+                .map(|(k, _)| k.0)
+                .chain(
+                    ours.tables
+                        .keys()
+                        .filter(|k| !reference.tables.contains_key(k))
+                        .map(|k| k.0),
+                )
+                .collect();
+            differ.push(format!(
+                "{}: settings_equal={} differing table types {keys:?}",
+                f.display(),
+                ours.settings == reference.settings
+            ));
         }
     }
     eprintln!("corpus: {} files, {same} identical, {} differ, {} refused; {crc_only} records compared by DataCRC only {crc_classes:?}",
@@ -281,28 +389,46 @@ fn saves_carry_the_host_preview_image() {
     let src = s.file("fixture.3dm");
     narwhal_host_document::testing::write_fixture(&src).unwrap();
     let mut doc = Document::open_3dm(&src).unwrap();
-    assert!(doc.set_preview(2, 2, vec![0; 15], false).is_err(), "wrong pixel count is refused");
+    assert!(
+        doc.set_preview(2, 2, vec![0; 15], false).is_err(),
+        "wrong pixel count is refused"
+    );
     assert!(doc.set_preview(0, 2, vec![], false).is_err());
     // left half red, right half blue
     let (w, h) = (8u32, 4u32);
     let mut px = Vec::new();
     for _ in 0..h {
         for x in 0..w {
-            px.extend_from_slice(if x < w / 2 { &[255, 0, 0, 255] } else { &[0, 0, 255, 255] });
+            px.extend_from_slice(if x < w / 2 {
+                &[255, 0, 0, 255]
+            } else {
+                &[0, 0, 255, 255]
+            });
         }
     }
     doc.set_preview(w, h, px.clone(), false).unwrap();
     let out = s.file("with.3dm");
     doc.save_3dm(&out).unwrap();
     assert_eq!(doc.preview_error(), None);
-    let p = read_preview(&out).unwrap().expect("the .3dm carries a preview");
+    let p = read_preview(&out)
+        .unwrap()
+        .expect("the .3dm carries a preview");
     let at = |x: u32, y: u32| &p.pixels[((y * p.width + x) * 4) as usize..][..3];
-    assert!(at(1, p.height / 2)[0] > 200 && at(1, p.height / 2)[2] < 50, "left is red: {:?}", at(1, p.height / 2));
+    assert!(
+        at(1, p.height / 2)[0] > 200 && at(1, p.height / 2)[2] < 50,
+        "left is red: {:?}",
+        at(1, p.height / 2)
+    );
     assert!(at(p.width - 2, p.height / 2)[2] > 200, "right is blue");
     assert!(Document::open_3dm(&out).unwrap().object_ids().len() == doc.object_ids().len());
     // a .narwhal carries it in document.3dm and still verifies its digests on reopen
     let project = s.file("with.narwhal");
-    let boxed = doc.object_ids().iter().copied().find(|id| doc.object(*id).unwrap().attributes.name == "box").unwrap();
+    let boxed = doc
+        .object_ids()
+        .iter()
+        .copied()
+        .find(|id| doc.object(*id).unwrap().attributes.name == "box")
+        .unwrap();
     let mut tx = doc.begin("Delete");
     tx.delete_object(boxed).unwrap(); // its master lives in the app, not this fixture
     tx.commit();
@@ -310,9 +436,14 @@ fn saves_carry_the_host_preview_image() {
     doc.set_preview(w, h, clear, true).unwrap();
     doc.save_narwhal(&project).unwrap();
     assert_eq!(doc.preview_error(), None);
-    let tile = read_preview(&project).unwrap().expect("the .narwhal carries a preview");
+    let tile = read_preview(&project)
+        .unwrap()
+        .expect("the .narwhal carries a preview");
     let left = &tile.pixels[((tile.height / 2 * tile.width + 1) * 4) as usize..][..3];
-    assert!(left[0] < 200 && left[2] > 100, "a clear pixel shows the tile background, not red: {left:?}");
+    assert!(
+        left[0] < 200 && left[2] > 100,
+        "a clear pixel shows the tile background, not red: {left:?}"
+    );
     Document::open_narwhal(&project).unwrap();
     doc.clear_preview();
     let big = s.file("none.3dm");

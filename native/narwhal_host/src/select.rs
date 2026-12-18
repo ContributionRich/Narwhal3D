@@ -58,7 +58,7 @@ fn norm(a: [f64; 3]) -> f64 {
     (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt()
 }
 
-/// OURS: the shape tests' absolute tolerance (Rhino's default 0.001 model units).
+/// OURS: the shape tests' absolute tolerance (the reference application's default 0.001 model units).
 const TOL: f64 = 1e-3;
 
 /// Control points coplanar (a NURBS curve lies in its control hull, so this is exact).

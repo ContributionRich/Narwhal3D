@@ -3,17 +3,32 @@
 //! as they are made (so a command sees its own edits), commit pushes exactly one record
 //! (none when nothing changed) and clears Redo; cancel -- or dropping the transaction --
 //! reverts every change in reverse order and records nothing.
-use crate::{Color, DimStyle, Document, Error, Group, Id, Layer, Linetype, Material, NamedCPlane, NamedView, Object, Result, Tables,
-    MODE_BLOCK_MEMBER};
+use crate::{
+    Color, DimStyle, Document, Error, Group, Id, Layer, Linetype, Material, NamedCPlane, NamedView,
+    Object, Result, Tables, MODE_BLOCK_MEMBER,
+};
 
 #[derive(Clone, Debug)]
 pub(crate) enum Change {
     /// `before`: the object and its position in document order.
-    Object { id: Id, before: Option<(usize, Object)>, after: Option<(usize, Object)> },
-    Layer { before: Option<(usize, Layer)>, after: Option<(usize, Layer)> },
-    Group { before: Option<(usize, Group)>, after: Option<(usize, Group)> },
+    Object {
+        id: Id,
+        before: Option<(usize, Object)>,
+        after: Option<(usize, Object)>,
+    },
+    Layer {
+        before: Option<(usize, Layer)>,
+        after: Option<(usize, Layer)>,
+    },
+    Group {
+        before: Option<(usize, Group)>,
+        after: Option<(usize, Group)>,
+    },
     /// Units, tolerance, document user text, named construction planes and views, materials.
-    Tables { before: Box<Tables>, after: Box<Tables> },
+    Tables {
+        before: Box<Tables>,
+        after: Box<Tables>,
+    },
 }
 
 /// One Undo record: one command.
@@ -31,7 +46,11 @@ pub(crate) struct History {
 
 impl History {
     pub fn new(limit: usize) -> Self {
-        Self { undo: Vec::new(), redo: Vec::new(), limit: limit.max(1) }
+        Self {
+            undo: Vec::new(),
+            redo: Vec::new(),
+            limit: limit.max(1),
+        }
     }
     pub fn can_undo(&self) -> bool {
         !self.undo.is_empty()
@@ -71,7 +90,11 @@ fn apply(doc: &mut Document, change: &Change, forward: bool) {
     doc.modified = true;
     match change {
         Change::Object { id, before, after } => {
-            let (from, to) = if forward { (before, after) } else { (after, before) };
+            let (from, to) = if forward {
+                (before, after)
+            } else {
+                (after, before)
+            };
             if from.is_some() {
                 doc.objects.remove(id);
                 doc.order.retain(|x| x != id);
@@ -88,24 +111,42 @@ fn apply(doc: &mut Document, change: &Change, forward: bool) {
             doc.changed.insert(*id);
         }
         Change::Layer { before, after } => {
-            let (from, to) = if forward { (before, after) } else { (after, before) };
-            let id = from.as_ref().or(to.as_ref()).map(|(_, l)| l.id).unwrap_or_default();
+            let (from, to) = if forward {
+                (before, after)
+            } else {
+                (after, before)
+            };
+            let id = from
+                .as_ref()
+                .or(to.as_ref())
+                .map(|(_, l)| l.id)
+                .unwrap_or_default();
             if from.is_some() {
                 doc.layers.retain(|l| l.id != id);
             }
             if let Some((at, layer)) = to {
-                doc.layers.insert((*at).min(doc.layers.len()), layer.clone());
+                doc.layers
+                    .insert((*at).min(doc.layers.len()), layer.clone());
             }
             doc.changed.insert(id);
         }
         Change::Group { before, after } => {
-            let (from, to) = if forward { (before, after) } else { (after, before) };
-            let id = from.as_ref().or(to.as_ref()).map(|(_, g)| g.id).unwrap_or_default();
+            let (from, to) = if forward {
+                (before, after)
+            } else {
+                (after, before)
+            };
+            let id = from
+                .as_ref()
+                .or(to.as_ref())
+                .map(|(_, g)| g.id)
+                .unwrap_or_default();
             if from.is_some() {
                 doc.groups.retain(|g| g.id != id);
             }
             if let Some((at, group)) = to {
-                doc.groups.insert((*at).min(doc.groups.len()), group.clone());
+                doc.groups
+                    .insert((*at).min(doc.groups.len()), group.clone());
             }
             doc.changed.insert(id);
         }
@@ -114,7 +155,11 @@ fn apply(doc: &mut Document, change: &Change, forward: bool) {
 }
 
 pub(crate) fn undo(doc: &mut Document) -> Result<String> {
-    let record = doc.history.undo.pop().ok_or_else(|| Error::new("nothing to undo"))?;
+    let record = doc
+        .history
+        .undo
+        .pop()
+        .ok_or_else(|| Error::new("nothing to undo"))?;
     for change in record.changes.iter().rev() {
         apply(doc, change, false);
     }
@@ -124,7 +169,11 @@ pub(crate) fn undo(doc: &mut Document) -> Result<String> {
 }
 
 pub(crate) fn redo(doc: &mut Document) -> Result<String> {
-    let record = doc.history.redo.pop().ok_or_else(|| Error::new("nothing to redo"))?;
+    let record = doc
+        .history
+        .redo
+        .pop()
+        .ok_or_else(|| Error::new("nothing to redo"))?;
     for change in &record.changes {
         apply(doc, change, true);
     }
@@ -145,7 +194,13 @@ pub struct Transaction<'a> {
 impl<'a> Transaction<'a> {
     pub(crate) fn new(doc: &'a mut Document, name: &str) -> Self {
         let modified_before = doc.modified;
-        Self { doc, name: name.to_owned(), changes: Vec::new(), finished: false, modified_before }
+        Self {
+            doc,
+            name: name.to_owned(),
+            changes: Vec::new(),
+            finished: false,
+            modified_before,
+        }
     }
 
     /// The document as this command has changed it so far.
@@ -160,22 +215,37 @@ impl<'a> Transaction<'a> {
 
     fn check_object(&self, object: &Object) -> Result<()> {
         if self.doc.layer(object.attributes.layer).is_none() {
-            return Err(Error::new("the object names a layer the document does not hold"));
+            return Err(Error::new(
+                "the object names a layer the document does not hold",
+            ));
         }
-        if let Some(g) = object.attributes.groups.iter().find(|g| self.doc.group(**g).is_none()) {
-            return Err(Error::new(format!("the object names group {g:?}, which the document does not hold")));
+        if let Some(g) = object
+            .attributes
+            .groups
+            .iter()
+            .find(|g| self.doc.group(**g).is_none())
+        {
+            return Err(Error::new(format!(
+                "the object names group {g:?}, which the document does not hold"
+            )));
         }
         let m = object.attributes.material;
         if m != Id::NIL && !self.doc.materials.iter().any(|x| x.id == m) {
-            return Err(Error::new("the object names a material the document does not hold"));
+            return Err(Error::new(
+                "the object names a material the document does not hold",
+            ));
         }
         let lt = object.attributes.linetype;
         if lt != Id::NIL && !self.doc.linetypes.iter().any(|x| x.id == lt) {
-            return Err(Error::new("the object names a linetype the document does not hold"));
+            return Err(Error::new(
+                "the object names a linetype the document does not hold",
+            ));
         }
         if let Some(i) = &object.geometry.instance {
             if self.doc.block(i.definition).is_none() {
-                return Err(Error::new("the instance names a block definition the document does not hold"));
+                return Err(Error::new(
+                    "the instance names a block definition the document does not hold",
+                ));
             }
         }
         if let Some(m) = &object.master {
@@ -189,7 +259,9 @@ impl<'a> Transaction<'a> {
     /// Master bytes stay resolvable for `native_master_ref` recipes, Undo included.
     fn remember(&mut self, object: &Object) {
         if let Some(m) = &object.master {
-            self.doc.ref_bytes.insert(crate::narwhal::hex(&m.sha256), m.bintools.clone());
+            self.doc
+                .ref_bytes
+                .insert(crate::narwhal::hex(&m.sha256), m.bintools.clone());
         }
     }
 
@@ -202,28 +274,50 @@ impl<'a> Transaction<'a> {
         self.remember(&object);
         let id = object.id;
         let at = self.doc.order.len();
-        self.record(Change::Object { id, before: None, after: Some((at, object)) });
+        self.record(Change::Object {
+            id,
+            before: None,
+            after: Some((at, object)),
+        });
         Ok(id)
     }
 
     /// Replace an object (same id, same place in document order).
     pub fn replace_object(&mut self, object: Object) -> Result<()> {
         let id = object.id;
-        let at = self.doc.order.iter().position(|x| *x == id).ok_or_else(|| Error::new("no such object"))?;
+        let at = self
+            .doc
+            .order
+            .iter()
+            .position(|x| *x == id)
+            .ok_or_else(|| Error::new("no such object"))?;
         self.check_object(&object)?;
         self.remember(&object);
         let before = self.doc.objects[&id].clone();
         if before == object {
             return Ok(());
         }
-        self.record(Change::Object { id, before: Some((at, before)), after: Some((at, object)) });
+        self.record(Change::Object {
+            id,
+            before: Some((at, before)),
+            after: Some((at, object)),
+        });
         Ok(())
     }
 
     pub fn delete_object(&mut self, id: Id) -> Result<()> {
-        let at = self.doc.order.iter().position(|x| *x == id).ok_or_else(|| Error::new("no such object"))?;
+        let at = self
+            .doc
+            .order
+            .iter()
+            .position(|x| *x == id)
+            .ok_or_else(|| Error::new("no such object"))?;
         let before = self.doc.objects[&id].clone();
-        self.record(Change::Object { id, before: Some((at, before)), after: None });
+        self.record(Change::Object {
+            id,
+            before: Some((at, before)),
+            after: None,
+        });
         Ok(())
     }
 
@@ -236,7 +330,10 @@ impl<'a> Transaction<'a> {
         }
         let id = layer.id;
         let at = self.doc.layers.len();
-        self.record(Change::Layer { before: None, after: Some((at, layer)) });
+        self.record(Change::Layer {
+            before: None,
+            after: Some((at, layer)),
+        });
         Ok(id)
     }
 
@@ -245,13 +342,17 @@ impl<'a> Transaction<'a> {
     /// Refused when the whole path already exists or a name in it is empty.
     pub fn add_layer_path(&mut self, path: &str, settings: &Layer) -> Result<Id> {
         if self.doc.layer_by_path(path).is_some() {
-            return Err(Error::new(format!("refused: layer \"{path}\" already exists")));
+            return Err(Error::new(format!(
+                "refused: layer \"{path}\" already exists"
+            )));
         }
         let mut parent = Id::NIL;
         let mut prefix = String::new();
         for name in path.split("::") {
             if name.is_empty() {
-                return Err(Error::new(format!("refused: layer path \"{path}\" has an empty name")));
+                return Err(Error::new(format!(
+                    "refused: layer path \"{path}\" has an empty name"
+                )));
             }
             if !prefix.is_empty() {
                 prefix.push_str("::");
@@ -259,7 +360,12 @@ impl<'a> Transaction<'a> {
             prefix.push_str(name);
             parent = match self.doc.layer_by_path(&prefix) {
                 Some(id) => id,
-                None => self.add_layer(Layer { id: Id::new_random(), name: name.to_owned(), parent, ..settings.clone() })?,
+                None => self.add_layer(Layer {
+                    id: Id::new_random(),
+                    name: name.to_owned(),
+                    parent,
+                    ..settings.clone()
+                })?,
             };
         }
         Ok(parent)
@@ -281,10 +387,20 @@ impl<'a> Transaction<'a> {
     /// copy takes the next free default name "Layer NN" (01, 02, ...; unused anywhere in
     /// the document) and becomes the current layer. Returns the new layer's id.
     pub fn duplicate_layer(&mut self, id: Id) -> Result<Id> {
-        let source = self.doc.layer(id).cloned().ok_or_else(|| Error::new("no such layer"))?;
-        let name = (1..).map(|n| format!("Layer {n:02}"))
-            .find(|n| !self.doc.layers.iter().any(|l| &l.name == n)).expect("a free name");
-        let copy = Layer { id: Id::new_random(), name, ..source };
+        let source = self
+            .doc
+            .layer(id)
+            .cloned()
+            .ok_or_else(|| Error::new("no such layer"))?;
+        let name = (1..)
+            .map(|n| format!("Layer {n:02}"))
+            .find(|n| !self.doc.layers.iter().any(|l| &l.name == n))
+            .expect("a free name");
+        let copy = Layer {
+            id: Id::new_random(),
+            name,
+            ..source
+        };
         let new = self.add_layer(copy)?;
         self.change_tables(|t| {
             if let Some(m) = t.layer_materials.get(&id).copied() {
@@ -308,15 +424,24 @@ impl<'a> Transaction<'a> {
     }
 
     pub fn set_layer(&mut self, layer: Layer) -> Result<()> {
-        let at = self.doc.layers.iter().position(|l| l.id == layer.id).ok_or_else(|| Error::new("no such layer"))?;
-        if layer.parent == layer.id || (layer.parent != Id::NIL && self.doc.layer(layer.parent).is_none()) {
+        let at = self
+            .doc
+            .layers
+            .iter()
+            .position(|l| l.id == layer.id)
+            .ok_or_else(|| Error::new("no such layer"))?;
+        if layer.parent == layer.id
+            || (layer.parent != Id::NIL && self.doc.layer(layer.parent).is_none())
+        {
             return Err(Error::new("invalid parent layer"));
         }
         // a layer cannot move under its own descendant
         let mut at_parent = layer.parent;
         while at_parent != Id::NIL {
             if at_parent == layer.id {
-                return Err(Error::new("refused: a layer cannot move under its own sublayer"));
+                return Err(Error::new(
+                    "refused: a layer cannot move under its own sublayer",
+                ));
             }
             at_parent = self.doc.layer(at_parent).map_or(Id::NIL, |l| l.parent);
         }
@@ -324,36 +449,65 @@ impl<'a> Transaction<'a> {
         if before == layer {
             return Ok(());
         }
-        self.record(Change::Layer { before: Some((at, before)), after: Some((at, layer)) });
+        self.record(Change::Layer {
+            before: Some((at, before)),
+            after: Some((at, layer)),
+        });
         Ok(())
     }
 
     /// Delete a layer. Refused (by name) while any object is on it, while it has child
     /// layers, when it is the document's current layer or its last layer.
     pub fn delete_layer(&mut self, id: Id) -> Result<()> {
-        let at = self.doc.layers.iter().position(|l| l.id == id).ok_or_else(|| Error::new("no such layer"))?;
+        let at = self
+            .doc
+            .layers
+            .iter()
+            .position(|l| l.id == id)
+            .ok_or_else(|| Error::new("no such layer"))?;
         let name = &self.doc.layers[at].name;
         if self.doc.layers.len() == 1 {
             return Err(Error::new("refused: a document keeps at least one layer"));
         }
-        let held = self.doc.objects.values().filter(|o| o.attributes.layer == id).count();
+        let held = self
+            .doc
+            .objects
+            .values()
+            .filter(|o| o.attributes.layer == id)
+            .count();
         if held > 0 {
-            return Err(Error::new(format!("refused: layer \"{name}\" still holds {held} object(s)")));
+            return Err(Error::new(format!(
+                "refused: layer \"{name}\" still holds {held} object(s)"
+            )));
         }
         if self.doc.layers.iter().any(|l| l.parent == id) {
-            return Err(Error::new(format!("refused: layer \"{name}\" has child layers")));
+            return Err(Error::new(format!(
+                "refused: layer \"{name}\" has child layers"
+            )));
         }
         if self.doc.current_layer == id {
-            return Err(Error::new(format!("refused: layer \"{name}\" is the current layer")));
+            return Err(Error::new(format!(
+                "refused: layer \"{name}\" is the current layer"
+            )));
         }
         let before = self.doc.layers[at].clone();
-        self.record(Change::Layer { before: Some((at, before)), after: None });
+        self.record(Change::Layer {
+            before: Some((at, before)),
+            after: None,
+        });
         Ok(())
     }
 
     /// Move a layer under `parent` (Id::NIL: top level).
     pub fn move_layer(&mut self, id: Id, parent: Id) -> Result<()> {
-        let layer = Layer { parent, ..self.doc.layer(id).ok_or_else(|| Error::new("no such layer"))?.clone() };
+        let layer = Layer {
+            parent,
+            ..self
+                .doc
+                .layer(id)
+                .ok_or_else(|| Error::new("no such layer"))?
+                .clone()
+        };
         self.set_layer(layer)
     }
 
@@ -361,8 +515,10 @@ impl<'a> Transaction<'a> {
     /// refuses a parent with children; this deletes the whole tree in one record, refused
     /// by name when any layer in it holds objects or is the current layer.
     pub fn delete_layer_tree(&mut self, id: Id) -> Result<()> {
-        self.doc.layer(id).ok_or_else(|| Error::new("no such layer"))?;
-        let mut order = Vec::new();   // children before parents
+        self.doc
+            .layer(id)
+            .ok_or_else(|| Error::new("no such layer"))?;
+        let mut order = Vec::new(); // children before parents
         fn walk(doc: &Document, id: Id, out: &mut Vec<Id>) {
             for l in doc.layers.iter().filter(|l| l.parent == id) {
                 walk(doc, l.id, out);
@@ -371,13 +527,22 @@ impl<'a> Transaction<'a> {
         }
         walk(self.doc, id, &mut order);
         for l in &order {
-            let held = self.doc.objects.values().filter(|o| o.attributes.layer == *l).count();
+            let held = self
+                .doc
+                .objects
+                .values()
+                .filter(|o| o.attributes.layer == *l)
+                .count();
             let name = self.doc.layer_full_path(*l).unwrap_or_default();
             if held > 0 {
-                return Err(Error::new(format!("refused: layer \"{name}\" still holds {held} object(s)")));
+                return Err(Error::new(format!(
+                    "refused: layer \"{name}\" still holds {held} object(s)"
+                )));
             }
             if self.doc.current_layer == *l {
-                return Err(Error::new(format!("refused: layer \"{name}\" is the current layer")));
+                return Err(Error::new(format!(
+                    "refused: layer \"{name}\" is the current layer"
+                )));
             }
         }
         for l in order {
@@ -390,42 +555,90 @@ impl<'a> Transaction<'a> {
     pub fn add_group(&mut self, name: &str) -> Result<Id> {
         let id = Id::new_random();
         let at = self.doc.groups.len();
-        self.record(Change::Group { before: None, after: Some((at, Group { id, name: name.to_owned() })) });
+        self.record(Change::Group {
+            before: None,
+            after: Some((
+                at,
+                Group {
+                    id,
+                    name: name.to_owned(),
+                },
+            )),
+        });
         Ok(id)
     }
 
     pub fn rename_group(&mut self, id: Id, name: &str) -> Result<()> {
-        let at = self.doc.groups.iter().position(|g| g.id == id).ok_or_else(|| Error::new("no such group"))?;
+        let at = self
+            .doc
+            .groups
+            .iter()
+            .position(|g| g.id == id)
+            .ok_or_else(|| Error::new("no such group"))?;
         let before = self.doc.groups[at].clone();
         if before.name == name {
             return Ok(());
         }
-        let after = Group { id, name: name.to_owned() };
-        self.record(Change::Group { before: Some((at, before)), after: Some((at, after)) });
+        let after = Group {
+            id,
+            name: name.to_owned(),
+        };
+        self.record(Change::Group {
+            before: Some((at, before)),
+            after: Some((at, after)),
+        });
         Ok(())
     }
 
     /// Delete a group. Refused while any object (block members included) is in it:
     /// ungroup first, in the same transaction.
     pub fn delete_group(&mut self, id: Id) -> Result<()> {
-        let at = self.doc.groups.iter().position(|g| g.id == id).ok_or_else(|| Error::new("no such group"))?;
-        let held = self.doc.objects.values().filter(|o| o.attributes.groups.contains(&id)).count();
+        let at = self
+            .doc
+            .groups
+            .iter()
+            .position(|g| g.id == id)
+            .ok_or_else(|| Error::new("no such group"))?;
+        let held = self
+            .doc
+            .objects
+            .values()
+            .filter(|o| o.attributes.groups.contains(&id))
+            .count();
         if held > 0 {
-            return Err(Error::new(format!("refused: group \"{}\" still holds {held} object(s)", self.doc.groups[at].name)));
+            return Err(Error::new(format!(
+                "refused: group \"{}\" still holds {held} object(s)",
+                self.doc.groups[at].name
+            )));
         }
         let before = self.doc.groups[at].clone();
-        self.record(Change::Group { before: Some((at, before)), after: None });
+        self.record(Change::Group {
+            before: Some((at, before)),
+            after: None,
+        });
         Ok(())
     }
 
-    /// Explode a block instance one level (as Rhino's Explode): each definition member,
+    /// Explode a block instance one level (as the reference application's Explode): each definition member,
     /// moved by the instance placement, becomes a new object on its own layer with the
     /// member's attributes (mode normal, a colour/material "by parent" taking the
     /// instance's). The instance is deleted. Returns the new objects' ids.
     pub fn explode(&mut self, id: Id) -> Result<Vec<Id>> {
-        let instance = self.doc.object(id).ok_or_else(|| Error::new("no such object"))?.clone();
-        let placement = instance.geometry.instance.clone().ok_or_else(|| Error::new("not a block instance"))?;
-        let block = self.doc.block(placement.definition).ok_or_else(|| Error::new("the block definition is missing"))?.clone();
+        let instance = self
+            .doc
+            .object(id)
+            .ok_or_else(|| Error::new("no such object"))?
+            .clone();
+        let placement = instance
+            .geometry
+            .instance
+            .clone()
+            .ok_or_else(|| Error::new("not a block instance"))?;
+        let block = self
+            .doc
+            .block(placement.definition)
+            .ok_or_else(|| Error::new("the block definition is missing"))?
+            .clone();
         let mut made = Vec::new();
         for member in &block.members {
             let mut piece = self.doc.transformed_object(*member, &placement.xform)?;
@@ -453,7 +666,10 @@ impl<'a> Transaction<'a> {
         let mut after = before.clone();
         edit(&mut after)?;
         if after != before {
-            self.record(Change::Tables { before: Box::new(before), after: Box::new(after) });
+            self.record(Change::Tables {
+                before: Box::new(before),
+                after: Box::new(after),
+            });
         }
         Ok(())
     }
@@ -464,10 +680,16 @@ impl<'a> Transaction<'a> {
     /// OURS: named construction planes and views are not scaled.
     pub fn set_units(&mut self, units: u32, scale: bool) -> Result<f64> {
         Document::unit_scale(units, units)?;
-        let factor = if scale { Document::unit_scale(self.doc.units, units)? } else { 1.0 };
+        let factor = if scale {
+            Document::unit_scale(self.doc.units, units)?
+        } else {
+            1.0
+        };
         if factor != 1.0 {
             let f = factor;
-            let s = [f, 0.0, 0.0, 0.0, 0.0, f, 0.0, 0.0, 0.0, 0.0, f, 0.0, 0.0, 0.0, 0.0, 1.0];
+            let s = [
+                f, 0.0, 0.0, 0.0, 0.0, f, 0.0, 0.0, 0.0, 0.0, f, 0.0, 0.0, 0.0, 0.0, 1.0,
+            ];
             for id in self.doc.order.clone() {
                 let source = self.doc.objects[&id].clone();
                 let scaled = match &source.geometry.instance {
@@ -475,17 +697,23 @@ impl<'a> Transaction<'a> {
                     // (the definition's members are scaled themselves)
                     Some(i) => {
                         if i.xform[12..16] != [0.0, 0.0, 0.0, 1.0] {
-                            return Err(Error::new("refused: a block instance has a projective placement"));
+                            return Err(Error::new(
+                                "refused: a block instance has a projective placement",
+                            ));
                         }
                         let mut x = i.xform;
                         for k in [3, 7, 11] {
                             x[k] *= f;
                         }
-                        let mut bytes: std::sync::Arc<[u8]> = crate::ffi::build_instance(&i.definition.0, &x)?.into();
+                        let mut bytes: std::sync::Arc<[u8]> =
+                            crate::ffi::build_instance(&i.definition.0, &x)?.into();
                         for (k, v) in &source.geometry.user_strings {
                             bytes = crate::ffi::set_user_string(&bytes, k, Some(v))?.into();
                         }
-                        Object { geometry: crate::geometry_from(bytes)?, ..source }
+                        Object {
+                            geometry: crate::geometry_from(bytes)?,
+                            ..source
+                        }
                     }
                     None => self.doc.transformed_object(id, &s)?,
                 };
@@ -502,7 +730,9 @@ impl<'a> Transaction<'a> {
     /// The absolute tolerance (in model units).
     pub fn set_tolerance(&mut self, tolerance: f64) -> Result<()> {
         if !(tolerance > 0.0 && tolerance.is_finite()) {
-            return Err(Error::new("refused: the tolerance must be a positive number"));
+            return Err(Error::new(
+                "refused: the tolerance must be a positive number",
+            ));
         }
         self.change_tables(|t| {
             t.tolerance = tolerance;
@@ -526,7 +756,11 @@ impl<'a> Transaction<'a> {
         if key.is_empty() {
             return Err(Error::new("refused: a user text key cannot be empty"));
         }
-        let mut o = self.doc.object(id).ok_or_else(|| Error::new("no such object"))?.clone();
+        let mut o = self
+            .doc
+            .object(id)
+            .ok_or_else(|| Error::new("no such object"))?
+            .clone();
         set_text(&mut o.attributes.user_strings, key, value);
         self.replace_object(o)
     }
@@ -537,9 +771,18 @@ impl<'a> Transaction<'a> {
         unique_names(planes.iter().map(|p| p.name.as_str()), "construction plane")?;
         for p in &planes {
             let (x, y) = (p.x_axis, p.y_axis);
-            let c = [x[1] * y[2] - x[2] * y[1], x[2] * y[0] - x[0] * y[2], x[0] * y[1] - x[1] * y[0]];
-            if c.iter().map(|v| v * v).sum::<f64>() < 1e-24 || p.origin.iter().any(|v| !v.is_finite()) {
-                return Err(Error::new(format!("refused: construction plane \"{}\" has no plane", p.name)));
+            let c = [
+                x[1] * y[2] - x[2] * y[1],
+                x[2] * y[0] - x[0] * y[2],
+                x[0] * y[1] - x[1] * y[0],
+            ];
+            if c.iter().map(|v| v * v).sum::<f64>() < 1e-24
+                || p.origin.iter().any(|v| !v.is_finite())
+            {
+                return Err(Error::new(format!(
+                    "refused: construction plane \"{}\" has no plane",
+                    p.name
+                )));
             }
         }
         self.change_tables(|t| {
@@ -555,14 +798,26 @@ impl<'a> Transaction<'a> {
         for v in &views {
             let [l, r, b, t, n, f] = v.frustum;
             if !ids.insert(v.id) || v.id == Id::NIL {
-                return Err(Error::new(format!("refused: view \"{}\" needs its own id", v.name)));
+                return Err(Error::new(format!(
+                    "refused: view \"{}\" needs its own id",
+                    v.name
+                )));
             }
             if !(l < r && b < t && n > 0.0 && n < f) {
-                return Err(Error::new(format!("refused: view \"{}\" has no valid frustum", v.name)));
+                return Err(Error::new(format!(
+                    "refused: view \"{}\" has no valid frustum",
+                    v.name
+                )));
             }
         }
-        if let Some(v) = views.iter().find(|v| v.source.is_some_and(|i| i >= self.doc.base.views.len())) {
-            return Err(Error::new(format!("view \"{}\" names a source view the file does not hold", v.name)));
+        if let Some(v) = views
+            .iter()
+            .find(|v| v.source.is_some_and(|i| i >= self.doc.base.views.len()))
+        {
+            return Err(Error::new(format!(
+                "view \"{}\" names a source view the file does not hold",
+                v.name
+            )));
         }
         self.change_tables(|t| {
             t.views = views;
@@ -573,10 +828,21 @@ impl<'a> Transaction<'a> {
     /// A new render material; assign it with `Attributes::material` and
     /// `set_material_source(SOURCE_OBJECT)`.
     pub fn add_material(&mut self, name: &str, diffuse: Color) -> Result<Id> {
-        unique_names(self.doc.materials.iter().map(|m| m.name.as_str()).chain([name]), "material")?;
+        unique_names(
+            self.doc
+                .materials
+                .iter()
+                .map(|m| m.name.as_str())
+                .chain([name]),
+            "material",
+        )?;
         let id = Id::new_random();
         self.change_tables(|t| {
-            t.materials.push(Material { id, name: name.to_owned(), diffuse });
+            t.materials.push(Material {
+                id,
+                name: name.to_owned(),
+                diffuse,
+            });
             Ok(())
         })?;
         Ok(id)
@@ -584,9 +850,21 @@ impl<'a> Transaction<'a> {
 
     /// Rename a material or change its basic (diffuse) colour.
     pub fn edit_material(&mut self, id: Id, name: &str, diffuse: Color) -> Result<()> {
-        unique_names(self.doc.materials.iter().filter(|m| m.id != id).map(|m| m.name.as_str()).chain([name]), "material")?;
+        unique_names(
+            self.doc
+                .materials
+                .iter()
+                .filter(|m| m.id != id)
+                .map(|m| m.name.as_str())
+                .chain([name]),
+            "material",
+        )?;
         self.change_tables(|t| {
-            let m = t.materials.iter_mut().find(|m| m.id == id).ok_or_else(|| Error::new("no such material"))?;
+            let m = t
+                .materials
+                .iter_mut()
+                .find(|m| m.id == id)
+                .ok_or_else(|| Error::new("no such material"))?;
             m.name = name.to_owned();
             m.diffuse = diffuse;
             Ok(())
@@ -613,14 +891,35 @@ impl<'a> Transaction<'a> {
     /// naming it is reassigned to the replacement in this same transaction (sources
     /// unchanged), so nothing is left pointing at a missing material.
     pub fn delete_material(&mut self, id: Id, replacement: Option<Id>) -> Result<()> {
-        let name = self.doc.materials.iter().find(|m| m.id == id).ok_or_else(|| Error::new("no such material"))?.name.clone();
+        let name = self
+            .doc
+            .materials
+            .iter()
+            .find(|m| m.id == id)
+            .ok_or_else(|| Error::new("no such material"))?
+            .name
+            .clone();
         if let Some(r) = replacement {
             if r == id || !self.doc.materials.iter().any(|m| m.id == r) {
-                return Err(Error::new("refused: the replacement must be another material of the document"));
+                return Err(Error::new(
+                    "refused: the replacement must be another material of the document",
+                ));
             }
         }
-        let users: Vec<Id> = self.doc.order.iter().copied().filter(|o| self.doc.objects[o].attributes.material == id).collect();
-        let layers: Vec<Id> = self.doc.layer_materials.iter().filter(|(_, m)| **m == id).map(|(l, _)| *l).collect();
+        let users: Vec<Id> = self
+            .doc
+            .order
+            .iter()
+            .copied()
+            .filter(|o| self.doc.objects[o].attributes.material == id)
+            .collect();
+        let layers: Vec<Id> = self
+            .doc
+            .layer_materials
+            .iter()
+            .filter(|(_, m)| **m == id)
+            .map(|(l, _)| *l)
+            .collect();
         let Some(to) = replacement else {
             if users.is_empty() && layers.is_empty() {
                 return self.change_tables(|t| {
@@ -649,24 +948,53 @@ impl<'a> Transaction<'a> {
     /// A new linetype. OURS: the pattern alternates line and space segments, starting with
     /// a line, every length positive (mm on printed output); names are unique.
     pub fn add_linetype(&mut self, name: &str, segments: Vec<(f64, bool)>) -> Result<Id> {
-        unique_names(self.doc.linetypes.iter().map(|l| l.name.as_str()).chain([name]), "linetype")?;
-        if segments.is_empty() || segments.len() % 2 != 0
-            || segments.iter().enumerate().any(|(i, (len, line))| *line != (i % 2 == 0) || !(*len > 0.0 && len.is_finite()))
+        unique_names(
+            self.doc
+                .linetypes
+                .iter()
+                .map(|l| l.name.as_str())
+                .chain([name]),
+            "linetype",
+        )?;
+        if segments.is_empty()
+            || segments.len() % 2 != 0
+            || segments
+                .iter()
+                .enumerate()
+                .any(|(i, (len, line))| *line != (i % 2 == 0) || !(*len > 0.0 && len.is_finite()))
         {
-            return Err(Error::new("refused: a linetype pattern alternates line and space segments of positive length"));
+            return Err(Error::new(
+                "refused: a linetype pattern alternates line and space segments of positive length",
+            ));
         }
         let id = Id::new_random();
         self.change_tables(|t| {
-            t.linetypes.push(Linetype { id, name: name.to_owned(), segments });
+            t.linetypes.push(Linetype {
+                id,
+                name: name.to_owned(),
+                segments,
+            });
             Ok(())
         })?;
         Ok(id)
     }
 
     pub fn rename_linetype(&mut self, id: Id, name: &str) -> Result<()> {
-        unique_names(self.doc.linetypes.iter().filter(|l| l.id != id).map(|l| l.name.as_str()).chain([name]), "linetype")?;
+        unique_names(
+            self.doc
+                .linetypes
+                .iter()
+                .filter(|l| l.id != id)
+                .map(|l| l.name.as_str())
+                .chain([name]),
+            "linetype",
+        )?;
         self.change_tables(|t| {
-            t.linetypes.iter_mut().find(|l| l.id == id).ok_or_else(|| Error::new("no such linetype"))?.name = name.to_owned();
+            t.linetypes
+                .iter_mut()
+                .find(|l| l.id == id)
+                .ok_or_else(|| Error::new("no such linetype"))?
+                .name = name.to_owned();
             Ok(())
         })
     }
@@ -699,31 +1027,55 @@ impl<'a> Transaction<'a> {
 
     /// Set a dimension style's text height and arrow size (both positive).
     pub fn edit_dim_style(&mut self, id: Id, text_height: f64, arrow_size: f64) -> Result<()> {
-        if !(text_height > 0.0 && text_height.is_finite() && arrow_size > 0.0 && arrow_size.is_finite()) {
-            return Err(Error::new("refused: text height and arrow size must be positive"));
+        if !(text_height > 0.0
+            && text_height.is_finite()
+            && arrow_size > 0.0
+            && arrow_size.is_finite())
+        {
+            return Err(Error::new(
+                "refused: text height and arrow size must be positive",
+            ));
         }
         self.change_tables(|t| {
-            let d: &mut DimStyle = t.dim_styles.iter_mut().find(|d| d.id == id).ok_or_else(|| Error::new("no such dimension style"))?;
+            let d: &mut DimStyle = t
+                .dim_styles
+                .iter_mut()
+                .find(|d| d.id == id)
+                .ok_or_else(|| Error::new("no such dimension style"))?;
             d.text_height = text_height;
             d.arrow_size = arrow_size;
             Ok(())
         })
     }
 
-    /// Rhino's Block: a new definition named `name` from `members`, moved so `base` is
+    /// the reference application's Block: a new definition named `name` from `members`, moved so `base` is
     /// its origin; the members become definition members and one instance placed at `base`
     /// (on the current layer, else the first member's) takes their place. Returns the
     /// definition's and the instance's ids.
     pub fn create_block(&mut self, name: &str, base: [f64; 3], members: &[Id]) -> Result<(Id, Id)> {
-        unique_names(self.doc.blocks.iter().map(|b| b.name.as_str()).chain([name]), "block definition")?;
+        unique_names(
+            self.doc
+                .blocks
+                .iter()
+                .map(|b| b.name.as_str())
+                .chain([name]),
+            "block definition",
+        )?;
         if members.is_empty() {
-            return Err(Error::new("refused: a block definition needs at least one object"));
+            return Err(Error::new(
+                "refused: a block definition needs at least one object",
+            ));
         }
         let mut seen = std::collections::HashSet::new();
         for m in members {
-            let o = self.doc.object(*m).ok_or_else(|| Error::new("no such object"))?;
+            let o = self
+                .doc
+                .object(*m)
+                .ok_or_else(|| Error::new("no such object"))?;
             if o.attributes.mode == MODE_BLOCK_MEMBER || !seen.insert(*m) {
-                return Err(Error::new("refused: an object is already a block definition member (or listed twice)"));
+                return Err(Error::new(
+                    "refused: an object is already a block definition member (or listed twice)",
+                ));
             }
         }
         let to_origin = translation([-base[0], -base[1], -base[2]]);
@@ -734,7 +1086,11 @@ impl<'a> Transaction<'a> {
             self.replace_object(o)?;
         }
         let id = Id::new_random();
-        let block = crate::BlockDefinition { id, name: name.to_owned(), members: members.to_vec() };
+        let block = crate::BlockDefinition {
+            id,
+            name: name.to_owned(),
+            members: members.to_vec(),
+        };
         self.change_tables(|t| {
             t.blocks.push(block);
             Ok(())
@@ -748,7 +1104,7 @@ impl<'a> Transaction<'a> {
         Ok((id, instance))
     }
 
-    /// Rhino's Insert: a new instance of a block definition placed by row-major `xform`.
+    /// the reference application's Insert: a new instance of a block definition placed by row-major `xform`.
     pub fn insert(&mut self, definition: Id, xform: &[f64; 16], layer: Id) -> Result<Id> {
         let object = self.doc.new_instance(definition, xform, layer)?;
         self.add_object(object)
@@ -768,33 +1124,60 @@ impl<'a> Transaction<'a> {
     /// linetype this document does not hold falls back to "by layer"; files holding block
     /// instances are refused by name (not implemented yet). Exact masters travel with
     /// their objects (re-keyed). Returns the new objects, or the one instance.
-    pub fn insert_file(&mut self, path: &std::path::Path, as_block: Option<(&str, [f64; 16])>) -> Result<Vec<Id>> {
+    pub fn insert_file(
+        &mut self,
+        path: &std::path::Path,
+        as_block: Option<(&str, [f64; 16])>,
+    ) -> Result<Vec<Id>> {
         let other = crate::io::open_any(path)?;
         if other.object_ids().is_empty() {
             return Err(Error::new("refused: the file holds no objects to insert"));
         }
-        if other.objects().any(|o| o.geometry.instance.is_some() || o.attributes.mode == MODE_BLOCK_MEMBER) {
-            return Err(Error::new("refused: inserting a file that holds blocks is not implemented yet"));
+        if other
+            .objects()
+            .any(|o| o.geometry.instance.is_some() || o.attributes.mode == MODE_BLOCK_MEMBER)
+        {
+            return Err(Error::new(
+                "refused: inserting a file that holds blocks is not implemented yet",
+            ));
         }
         let mut made = Vec::new();
         for id in other.object_ids().to_vec() {
-            let o = other.object(id).ok_or_else(|| Error::new("no such object"))?;
-            let path = other.layer_full_path(o.attributes.layer).ok_or_else(|| Error::new("the file's object names a missing layer"))?;
+            let o = other
+                .object(id)
+                .ok_or_else(|| Error::new("no such object"))?;
+            let path = other
+                .layer_full_path(o.attributes.layer)
+                .ok_or_else(|| Error::new("the file's object names a missing layer"))?;
             let layer = self.layer_for_path(&other, &path)?;
             let mut copy = other.duplicate_object(id)?;
             copy.attributes.layer = layer;
             copy.attributes.groups.clear();
-            if copy.attributes.material != Id::NIL && !self.doc.materials.iter().any(|m| m.id == copy.attributes.material) {
+            if copy.attributes.material != Id::NIL
+                && !self
+                    .doc
+                    .materials
+                    .iter()
+                    .any(|m| m.id == copy.attributes.material)
+            {
                 copy.attributes.material = Id::NIL;
                 copy.attributes.material_source = crate::SOURCE_LAYER;
             }
-            if copy.attributes.linetype != Id::NIL && !self.doc.linetypes.iter().any(|l| l.id == copy.attributes.linetype) {
+            if copy.attributes.linetype != Id::NIL
+                && !self
+                    .doc
+                    .linetypes
+                    .iter()
+                    .any(|l| l.id == copy.attributes.linetype)
+            {
                 copy.attributes.linetype = Id::NIL;
                 copy.attributes.linetype_source = crate::SOURCE_LAYER;
             }
             made.push(self.add_object(copy)?);
         }
-        let Some((name, xform)) = as_block else { return Ok(made) };
+        let Some((name, xform)) = as_block else {
+            return Ok(made);
+        };
         let (_, instance) = self.create_block(name, [0.0; 3], &made)?;
         let placed = self.doc.transformed_object(instance, &xform)?;
         self.replace_object(placed)?;
@@ -813,9 +1196,15 @@ impl<'a> Transaction<'a> {
             parent = match self.doc.layer_by_path(&prefix) {
                 Some(id) => id,
                 None => {
-                    let source = other.layer_by_path(&prefix).and_then(|id| other.layer(id))
+                    let source = other
+                        .layer_by_path(&prefix)
+                        .and_then(|id| other.layer(id))
                         .ok_or_else(|| Error::new("the file's layer path is missing"))?;
-                    let layer = Layer { id: Id::new_random(), parent, ..source.clone() };
+                    let layer = Layer {
+                        id: Id::new_random(),
+                        parent,
+                        ..source.clone()
+                    };
                     self.add_layer(layer)?
                 }
             };
@@ -829,9 +1218,21 @@ impl<'a> Transaction<'a> {
     pub fn purge(&mut self) -> Result<crate::PurgeReport> {
         let mut report = crate::PurgeReport::default();
         loop {
-            let used: std::collections::HashSet<Id> =
-                self.doc.objects.values().filter_map(|o| o.geometry.instance.as_ref().map(|i| i.definition)).collect();
-            let Some(block) = self.doc.blocks.iter().find(|b| !used.contains(&b.id)).cloned() else { break };
+            let used: std::collections::HashSet<Id> = self
+                .doc
+                .objects
+                .values()
+                .filter_map(|o| o.geometry.instance.as_ref().map(|i| i.definition))
+                .collect();
+            let Some(block) = self
+                .doc
+                .blocks
+                .iter()
+                .find(|b| !used.contains(&b.id))
+                .cloned()
+            else {
+                break;
+            };
             for m in &block.members {
                 if self.doc.object(*m).is_some() {
                     self.delete_object(*m)?;
@@ -856,12 +1257,24 @@ impl<'a> Transaction<'a> {
             report.layers.push(id);
         }
         let doc = &*self.doc;
-        let materials: Vec<Id> = doc.materials.iter().map(|m| m.id).filter(|id| {
-            !doc.objects.values().any(|o| o.attributes.material == *id) && !doc.layer_materials.values().any(|m| m == id)
-        }).collect();
-        let linetypes: Vec<Id> = doc.linetypes.iter().map(|l| l.id).filter(|id| {
-            !doc.objects.values().any(|o| o.attributes.linetype == *id) && !doc.layer_linetypes.values().any(|l| l == id)
-        }).collect();
+        let materials: Vec<Id> = doc
+            .materials
+            .iter()
+            .map(|m| m.id)
+            .filter(|id| {
+                !doc.objects.values().any(|o| o.attributes.material == *id)
+                    && !doc.layer_materials.values().any(|m| m == id)
+            })
+            .collect();
+        let linetypes: Vec<Id> = doc
+            .linetypes
+            .iter()
+            .map(|l| l.id)
+            .filter(|id| {
+                !doc.objects.values().any(|o| o.attributes.linetype == *id)
+                    && !doc.layer_linetypes.values().any(|l| l == id)
+            })
+            .collect();
         self.change_tables(|t| {
             t.materials.retain(|m| !materials.contains(&m.id));
             t.linetypes.retain(|l| !linetypes.contains(&l.id));
@@ -932,5 +1345,7 @@ fn unique_names<'a>(names: impl Iterator<Item = &'a str>, what: &str) -> Result<
 }
 
 fn translation(t: [f64; 3]) -> [f64; 16] {
-    [1.0, 0.0, 0.0, t[0], 0.0, 1.0, 0.0, t[1], 0.0, 0.0, 1.0, t[2], 0.0, 0.0, 0.0, 1.0]
+    [
+        1.0, 0.0, 0.0, t[0], 0.0, 1.0, 0.0, t[1], 0.0, 0.0, 1.0, t[2], 0.0, 0.0, 0.0, 1.0,
+    ]
 }

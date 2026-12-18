@@ -31,7 +31,7 @@ pub struct Authority {
     pub pending_copies: Vec<(hd::Id, [f64; 16])>,
     /// The exact archive for the next NEW object (a Box's `brep_box`).
     pub pending_archive: Option<std::sync::Arc<[u8]>>,
-    /// Where new objects go (Rhino's current layer; not an Undo step). `None` or a
+    /// Where new objects go (the reference application's current layer; not an Undo step). `None` or a
     /// deleted layer means the first layer.
     pub current_layer: Option<hd::Id>,
 }
@@ -112,7 +112,7 @@ impl Authority {
             .ok_or_else(|| "the document has no layer".to_string())
     }
 
-    /// Sets a layer's visible/locked flags as ONE Undo step (Rhino: layer changes undo).
+    /// Sets a layer's visible/locked flags as ONE Undo step (reference application: layer changes undo).
     pub fn set_layer_flags(
         &mut self,
         id: hd::Id,
@@ -165,7 +165,7 @@ impl Authority {
 
     /// Deletes an empty layer as ONE Undo step. host_document refuses a layer that holds
     /// objects or sublayers, or the last layer; the host's current layer is refused too
-    /// (Rhino cannot delete the current layer).
+    /// (the reference application cannot delete the current layer).
     pub fn delete_layer(&mut self, id: hd::Id) -> Result<String, String> {
         let name = self.doc.layer(id).ok_or("no such layer")?.name.clone();
         if self.layer().ok() == Some(id) {
@@ -431,7 +431,7 @@ impl Authority {
                 (Some(_), Some(m)) => self.doc.transformed_object(id, &m).map_err(err)?,
                 (None, _) if copies.len() > 0 => {
                     let (from, m) = copies.next().expect("non-empty");
-                    // A copy keeps its source's attributes (layer included), as Rhino's.
+                    // A copy keeps its source's attributes (layer included), as the reference application's.
                     self.doc.transformed_object(from, &m).map_err(err)?
                 }
                 (None, _) if matches!(o.geometry, Geometry::Solid(_)) => {
@@ -655,7 +655,7 @@ fn from_display(d: hd::display::DisplayGeometry) -> Option<Geometry> {
     }
 }
 
-/// MEASURED (Rhino Layers help: turning a parent layer off turns off its sublayers):
+/// MEASURED (Layers help: turning a parent layer off turns off its sublayers):
 /// a layer shows only when it and every parent layer are on.
 pub fn layer_shown(doc: &hd::Document, mut id: hd::Id) -> bool {
     for _ in 0..64 {
@@ -679,7 +679,7 @@ pub fn display_cache(doc: &hd::Document) -> Result<crate::document::Document, St
     Ok(out)
 }
 
-/// MEASURED (Rhino Layers help: locking a parent layer locks its sublayers): a layer is
+/// MEASURED (Layers help: locking a parent layer locks its sublayers): a layer is
 /// locked when it or any parent layer is.
 pub fn layer_locked(doc: &hd::Document, mut id: hd::Id) -> bool {
     for _ in 0..64 {

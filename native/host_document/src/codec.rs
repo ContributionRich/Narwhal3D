@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The byte formats crossing to cpp/hostdoc.cpp (little-endian, length-prefixed UTF-8).
-use crate::{Attributes, BlockDefinition, DimStyle, HatchPattern, Linetype, Document, Error, Geometry, Group, Id, Instance, Layer, Material, NamedCPlane, NamedView,
-    Object, Payload, Result};
+use crate::{
+    Attributes, BlockDefinition, DimStyle, Document, Error, Geometry, Group, HatchPattern, Id,
+    Instance, Layer, Linetype, Material, NamedCPlane, NamedView, Object, Payload, Result,
+};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -57,7 +59,14 @@ impl<'a> Reader<'a> {
             location: self.p3()?,
             direction: self.p3()?,
             up: self.p3()?,
-            frustum: [self.f64()?, self.f64()?, self.f64()?, self.f64()?, self.f64()?, self.f64()?],
+            frustum: [
+                self.f64()?,
+                self.f64()?,
+                self.f64()?,
+                self.f64()?,
+                self.f64()?,
+                self.f64()?,
+            ],
             target: self.p3()?,
             display_mode: self.id()?,
             source: Some(source),
@@ -76,7 +85,8 @@ impl<'a> Reader<'a> {
     }
     fn str(&mut self) -> Result<String> {
         let n = self.u32()? as usize;
-        String::from_utf8(self.take(n)?.to_vec()).map_err(|_| Error::new("native text is not UTF-8"))
+        String::from_utf8(self.take(n)?.to_vec())
+            .map_err(|_| Error::new("native text is not UTF-8"))
     }
     fn color(&mut self) -> Result<[u8; 4]> {
         Ok(self.take(4)?.try_into().unwrap())
@@ -157,7 +167,14 @@ pub(crate) fn parse_export(bytes: &[u8]) -> Result<Export> {
         let visible = r.u8()? != 0;
         let locked = r.u8()? != 0;
         by_index.insert(index, id);
-        layers.push(Layer { id, name, parent, color, visible, locked });
+        layers.push(Layer {
+            id,
+            name,
+            parent,
+            color,
+            visible,
+            locked,
+        });
     }
     let mut objects = Vec::new();
     for _ in 0..r.u32()? {
@@ -165,7 +182,9 @@ pub(crate) fn parse_export(bytes: &[u8]) -> Result<Export> {
         let class = r.str()?;
         let layer_index = r.i32()?;
         let layer = *by_index.get(&layer_index).ok_or_else(|| {
-            Error::new(format!("object {id:?} names layer index {layer_index}, which the file does not hold"))
+            Error::new(format!(
+                "object {id:?} names layer index {layer_index}, which the file does not hold"
+            ))
         })?;
         let attributes = Attributes {
             layer,
@@ -184,17 +203,34 @@ pub(crate) fn parse_export(bytes: &[u8]) -> Result<Export> {
         };
         let user_strings = r.strings()?;
         let instance = r.instance()?;
-        let geometry = Geometry { class, user_strings, payload: Payload::Source, instance };
-        objects.push(Object { id, attributes, geometry, master: None });
+        let geometry = Geometry {
+            class,
+            user_strings,
+            payload: Payload::Source,
+            instance,
+        };
+        objects.push(Object {
+            id,
+            attributes,
+            geometry,
+            master: None,
+        });
     }
     let current_layer = r.id()?;
     let mut groups = Vec::new();
     for _ in 0..r.u32()? {
-        groups.push(Group { id: r.id()?, name: r.str()? });
+        groups.push(Group {
+            id: r.id()?,
+            name: r.str()?,
+        });
     }
     let mut materials = Vec::new();
     for _ in 0..r.u32()? {
-        materials.push(Material { id: r.id()?, name: r.str()?, diffuse: r.color()? });
+        materials.push(Material {
+            id: r.id()?,
+            name: r.str()?,
+            diffuse: r.color()?,
+        });
     }
     let mut layer_materials = HashMap::new();
     for _ in 0..r.u32()? {
@@ -208,14 +244,22 @@ pub(crate) fn parse_export(bytes: &[u8]) -> Result<Export> {
         let members = (0..r.u32()?).map(|_| r.id()).collect::<Result<_>>()?;
         blocks.push(BlockDefinition { id, name, members });
     }
-    let document_text = (0..r.u32()?).map(|_| Ok((r.str()?, r.str()?))).collect::<Result<Vec<_>>>()?;
-    let cplanes = (0..r.u32()?).map(|_| r.cplane()).collect::<Result<Vec<_>>>()?;
-    let views = (0..r.u32()? as usize).map(|i| r.view(i)).collect::<Result<Vec<_>>>()?;
+    let document_text = (0..r.u32()?)
+        .map(|_| Ok((r.str()?, r.str()?)))
+        .collect::<Result<Vec<_>>>()?;
+    let cplanes = (0..r.u32()?)
+        .map(|_| r.cplane())
+        .collect::<Result<Vec<_>>>()?;
+    let views = (0..r.u32()? as usize)
+        .map(|i| r.view(i))
+        .collect::<Result<Vec<_>>>()?;
     let mut linetypes = Vec::new();
     for _ in 0..r.u32()? {
         let id = r.id()?;
         let name = r.str()?;
-        let segments = (0..r.u32()?).map(|_| Ok((r.f64()?, r.u8()? == 1))).collect::<Result<Vec<_>>>()?;
+        let segments = (0..r.u32()?)
+            .map(|_| Ok((r.f64()?, r.u8()? == 1)))
+            .collect::<Result<Vec<_>>>()?;
         linetypes.push(Linetype { id, name, segments });
     }
     let mut layer_linetypes = HashMap::new();
@@ -224,17 +268,48 @@ pub(crate) fn parse_export(bytes: &[u8]) -> Result<Export> {
         layer_linetypes.insert(layer, r.id()?);
     }
     let dim_styles = (0..r.u32()?)
-        .map(|_| Ok(DimStyle { id: r.id()?, name: r.str()?, text_height: r.f64()?, arrow_size: r.f64()? }))
+        .map(|_| {
+            Ok(DimStyle {
+                id: r.id()?,
+                name: r.str()?,
+                text_height: r.f64()?,
+                arrow_size: r.f64()?,
+            })
+        })
         .collect::<Result<Vec<_>>>()?;
     let current_dim_style = r.id()?;
     let hatch_patterns = (0..r.u32()?)
-        .map(|_| Ok(HatchPattern { id: r.id()?, name: r.str()?, solid: r.u8()? == 0, line_count: r.u32()? }))
+        .map(|_| {
+            Ok(HatchPattern {
+                id: r.id()?,
+                name: r.str()?,
+                solid: r.u8()? == 0,
+                line_count: r.u32()?,
+            })
+        })
         .collect::<Result<Vec<_>>>()?;
     if r.at != bytes.len() {
         return Err(Error::new("native document export has trailing bytes"));
     }
-    Ok(Export { units, tolerance, layers, objects, current_layer, groups, materials, layer_materials, blocks, document_text,
-        cplanes, views, linetypes, layer_linetypes, dim_styles, current_dim_style, hatch_patterns })
+    Ok(Export {
+        units,
+        tolerance,
+        layers,
+        objects,
+        current_layer,
+        groups,
+        materials,
+        layer_materials,
+        blocks,
+        document_text,
+        cplanes,
+        views,
+        linetypes,
+        layer_linetypes,
+        dim_styles,
+        current_dim_style,
+        hatch_patterns,
+    })
 }
 
 pub(crate) struct GeometryInfo {
@@ -259,7 +334,14 @@ pub(crate) fn parse_geometry_info(bytes: &[u8]) -> Result<GeometryInfo> {
     }
     let brep_faces = r.u32()?;
     let brep_solid = r.u8()? != 0;
-    Ok(GeometryInfo { class, user_strings, bbox, brep_faces, brep_solid, instance: r.instance()? })
+    Ok(GeometryInfo {
+        class,
+        user_strings,
+        bbox,
+        brep_faces,
+        brep_solid,
+        instance: r.instance()?,
+    })
 }
 
 /// Exact facts about an archive (bounding box, brep face count, closed solid).
@@ -325,7 +407,11 @@ pub(crate) fn save_plan(doc: &Document, overrides: &HashMap<Id, Arc<[u8]>>) -> V
         w.u32(doc.layers.len() as u32);
         for layer in &doc.layers {
             w.id(layer.id);
-            w.id(doc.layer_materials.get(&layer.id).copied().unwrap_or(Id::NIL));
+            w.id(doc
+                .layer_materials
+                .get(&layer.id)
+                .copied()
+                .unwrap_or(Id::NIL));
         }
     }
     w.u32(doc.linetypes.len() as u32);
@@ -355,7 +441,11 @@ pub(crate) fn save_plan(doc: &Document, overrides: &HashMap<Id, Arc<[u8]>>) -> V
         w.u32(doc.layers.len() as u32);
         for layer in &doc.layers {
             w.id(layer.id);
-            w.id(doc.layer_linetypes.get(&layer.id).copied().unwrap_or(Id::NIL));
+            w.id(doc
+                .layer_linetypes
+                .get(&layer.id)
+                .copied()
+                .unwrap_or(Id::NIL));
         }
     }
     w.u32(doc.dim_styles.len() as u32);

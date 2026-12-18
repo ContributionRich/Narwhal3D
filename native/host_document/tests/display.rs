@@ -26,8 +26,15 @@ fn every_fixture_object_decodes_exactly() {
     let doc = fixture(&s);
     match doc.display(oid(1)).unwrap() {
         DisplayGeometry::Curve(c) => {
-            assert_eq!((c.dim, c.order, c.cv_count(), c.rational), (3, 3, 9, true), "a circle is degree-2 rational, 9 CVs");
-            assert!((c.cvs[7] - std::f64::consts::FRAC_1_SQRT_2).abs() < 1e-15, "corner weight");
+            assert_eq!(
+                (c.dim, c.order, c.cv_count(), c.rational),
+                (3, 3, 9, true),
+                "a circle is degree-2 rational, 9 CVs"
+            );
+            assert!(
+                (c.cvs[7] - std::f64::consts::FRAC_1_SQRT_2).abs() < 1e-15,
+                "corner weight"
+            );
         }
         g => panic!("{g:?}"),
     }
@@ -39,26 +46,47 @@ fn every_fixture_object_decodes_exactly() {
         DisplayGeometry::Brep { faces, edges } => {
             assert_eq!(faces.len(), 3, "2 discs + 1 wrapping surface, never facets");
             assert_eq!(faces.iter().filter(|f| f.planar).count(), 2);
-            assert!(faces.iter().all(|f| f.loops.len() == 1 && f.loops[0].kind == LoopKind::Outer));
-            assert!(faces.iter().flat_map(|f| &f.loops).flat_map(|l| &l.trims).all(|t| t.curve.dim == 2));
+            assert!(faces
+                .iter()
+                .all(|f| f.loops.len() == 1 && f.loops[0].kind == LoopKind::Outer));
+            assert!(faces
+                .iter()
+                .flat_map(|f| &f.loops)
+                .flat_map(|l| &l.trims)
+                .all(|t| t.curve.dim == 2));
             assert_eq!(edges.len(), 3, "two circles and a seam");
         }
         g => panic!("{g:?}"),
     }
     match doc.display(oid(6)).unwrap() {
-        DisplayGeometry::Mesh { vertices, triangles } => {
+        DisplayGeometry::Mesh {
+            vertices,
+            triangles,
+        } => {
             assert_eq!(vertices.len(), 4);
-            assert_eq!(triangles, [[0, 1, 2], [0, 2, 3], [0, 2, 3]], "a quad splits in two");
+            assert_eq!(
+                triangles,
+                [[0, 1, 2], [0, 2, 3], [0, 2, 3]],
+                "a quad splits in two"
+            );
             assert_eq!(vertices[2], [4.0, 4.0, 20.0]);
         }
         g => panic!("{g:?}"),
     }
-    assert_eq!(doc.display(oid(7)).unwrap(), DisplayGeometry::Points(vec![[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]]));
+    assert_eq!(
+        doc.display(oid(7)).unwrap(),
+        DisplayGeometry::Points(vec![[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]])
+    );
     match doc.display(oid(8)).unwrap() {
-        DisplayGeometry::Brep { faces, .. } => assert_eq!(faces.len(), 3, "the extrusion's exact brep form"),
+        DisplayGeometry::Brep { faces, .. } => {
+            assert_eq!(faces.len(), 3, "the extrusion's exact brep form")
+        }
         g => panic!("{g:?}"),
     }
-    assert_eq!(doc.display(oid(9)).unwrap(), DisplayGeometry::Point([-1.0, -2.0, -3.0]));
+    assert_eq!(
+        doc.display(oid(9)).unwrap(),
+        DisplayGeometry::Point([-1.0, -2.0, -3.0])
+    );
 }
 
 #[test]
@@ -66,16 +94,46 @@ fn planar_face_with_a_hole_keeps_its_inner_loop() {
     if !require_opennurbs() {
         return;
     }
-    let square = build::nurbs_curve(3, false, 2, 5,
-        &[0.0, 0.0, 0.0, 10.0, 0.0, 0.0, 10.0, 10.0, 0.0, 0.0, 10.0, 0.0, 0.0, 0.0, 0.0], &[0.0, 1.0, 2.0, 3.0, 4.0]).unwrap();
+    let square = build::nurbs_curve(
+        3,
+        false,
+        2,
+        5,
+        &[
+            0.0, 0.0, 0.0, 10.0, 0.0, 0.0, 10.0, 10.0, 0.0, 0.0, 10.0, 0.0, 0.0, 0.0, 0.0,
+        ],
+        &[0.0, 1.0, 2.0, 3.0, 4.0],
+    )
+    .unwrap();
     let w = std::f64::consts::FRAC_1_SQRT_2;
     let (cx, cy, r) = (5.0, 5.0, 2.0);
     let mut cv = Vec::new();
-    for (i, (x, y)) in [(1.0, 0.0), (1.0, 1.0), (0.0, 1.0), (-1.0, 1.0), (-1.0, 0.0), (-1.0, -1.0), (0.0, -1.0), (1.0, -1.0), (1.0, 0.0)].iter().enumerate() {
+    for (i, (x, y)) in [
+        (1.0, 0.0),
+        (1.0, 1.0),
+        (0.0, 1.0),
+        (-1.0, 1.0),
+        (-1.0, 0.0),
+        (-1.0, -1.0),
+        (0.0, -1.0),
+        (1.0, -1.0),
+        (1.0, 0.0),
+    ]
+    .iter()
+    .enumerate()
+    {
         let wt = if i % 2 == 1 { w } else { 1.0 };
         cv.extend_from_slice(&[(cx + r * x) * wt, (cy + r * y) * wt, 0.0, wt]);
     }
-    let circle = build::nurbs_curve(3, true, 3, 9, &cv, &[0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 4.0, 4.0]).unwrap();
+    let circle = build::nurbs_curve(
+        3,
+        true,
+        3,
+        9,
+        &cv,
+        &[0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 4.0, 4.0],
+    )
+    .unwrap();
     let face = build::planar_face(&square, &[&circle]).unwrap();
     match narwhal_host_document::display::decode(&face).unwrap() {
         DisplayGeometry::Brep { faces, edges } => {
@@ -83,9 +141,16 @@ fn planar_face_with_a_hole_keeps_its_inner_loop() {
             let kinds: Vec<_> = faces[0].loops.iter().map(|l| l.kind).collect();
             assert_eq!(kinds, [LoopKind::Outer, LoopKind::Inner]);
             assert_eq!(faces[0].loops[0].trims.len(), 4);
-            assert_eq!(faces[0].loops[1].trims.len(), 1, "the hole is one exact circle, not segments");
+            assert_eq!(
+                faces[0].loops[1].trims.len(),
+                1,
+                "the hole is one exact circle, not segments"
+            );
             let hole_edge = &edges[faces[0].loops[1].trims[0].edge.unwrap()];
-            assert!(hole_edge.rational && hole_edge.order == 3, "the hole edge is the exact rational circle");
+            assert!(
+                hole_edge.rational && hole_edge.order == 3,
+                "the hole edge is the exact rational circle"
+            );
         }
         g => panic!("{g:?}"),
     }
@@ -110,25 +175,53 @@ fn point_box_and_surface_builders_are_exact() {
     if !require_opennurbs() {
         return;
     }
-    assert_eq!(narwhal_host_document::display::decode(&build::point([1.5, 2.0, -3.0]).unwrap()).unwrap(),
-        DisplayGeometry::Point([1.5, 2.0, -3.0]));
+    assert_eq!(
+        narwhal_host_document::display::decode(&build::point([1.5, 2.0, -3.0]).unwrap()).unwrap(),
+        DisplayGeometry::Point([1.5, 2.0, -3.0])
+    );
     assert!(build::point([f64::NAN, 0.0, 0.0]).is_err());
-    let c = [[0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [2.0, 3.0, 0.0], [0.0, 3.0, 0.0], [0.0, 0.0, 4.0], [2.0, 0.0, 4.0], [2.0, 3.0, 4.0], [0.0, 3.0, 4.0]];
+    let c = [
+        [0.0, 0.0, 0.0],
+        [2.0, 0.0, 0.0],
+        [2.0, 3.0, 0.0],
+        [0.0, 3.0, 0.0],
+        [0.0, 0.0, 4.0],
+        [2.0, 0.0, 4.0],
+        [2.0, 3.0, 4.0],
+        [0.0, 3.0, 4.0],
+    ];
     let b = build::brep_box(c).unwrap();
     let (bbox, faces, solid) = geometry_facts(&b).unwrap();
-    assert_eq!((bbox, faces, solid), ([0.0, 0.0, 0.0, 2.0, 3.0, 4.0], 6, true));
+    assert_eq!(
+        (bbox, faces, solid),
+        ([0.0, 0.0, 0.0, 2.0, 3.0, 4.0], 6, true)
+    );
     match narwhal_host_document::display::decode(&b).unwrap() {
         DisplayGeometry::Brep { faces, edges } => {
-            assert!(faces.iter().all(|f| f.planar && f.loops.len() == 1 && f.loops[0].trims.len() == 4));
+            assert!(faces
+                .iter()
+                .all(|f| f.planar && f.loops.len() == 1 && f.loops[0].trims.len() == 4));
             assert_eq!(edges.len(), 12);
         }
         g => panic!("{g:?}"),
     }
     let mut flat = c;
     flat[4] = [0.0, 0.0, 0.0];
-    assert!(build::brep_box(flat).is_err(), "a degenerate box is refused");
-    let srf = build::nurbs_surface(false, [2, 2], [2, 2], &[0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0], &[0.0, 1.0], &[0.0, 1.0]).unwrap();
-    match narwhal_host_document::display::decode(&build::brep_from_surface(&srf).unwrap()).unwrap() {
+    assert!(
+        build::brep_box(flat).is_err(),
+        "a degenerate box is refused"
+    );
+    let srf = build::nurbs_surface(
+        false,
+        [2, 2],
+        [2, 2],
+        &[0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+        &[0.0, 1.0],
+        &[0.0, 1.0],
+    )
+    .unwrap();
+    match narwhal_host_document::display::decode(&build::brep_from_surface(&srf).unwrap()).unwrap()
+    {
         DisplayGeometry::Brep { faces, .. } => {
             assert_eq!(faces.len(), 1);
             assert_eq!(faces[0].loops[0].trims.len(), 4);

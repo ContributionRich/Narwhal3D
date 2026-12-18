@@ -15,7 +15,7 @@
 //! * ONE Undo/Redo history: a [`Transaction`] is one command; commit records exactly one
 //!   record (none when nothing changed), cancel or drop records nothing and restores the
 //!   document.
-//! * Selection state (not part of the history, as in Rhino; Undo deselects what it removes).
+//! * Selection state (not part of the history, as in the reference application; Undo deselects what it removes).
 //! * Open/save `.3dm` ([`Document::open_3dm`], [`Document::save_3dm`]) through the pinned
 //!   openNURBS ONX_Model reader/writer -- "write what was read", the qualified native save
 //!   -- and `.narwhal` ([`Document::open_narwhal`], [`Document::save_narwhal`]) through
@@ -47,7 +47,10 @@ pub use codec::geometry_facts;
 pub fn brep_signed_volume(bytes: &[u8]) -> Result<f64> {
     match ffi::signed_volume(bytes) {
         Ok(b) => {
-            let a: [u8; 8] = b.as_slice().try_into().map_err(|_| Error::new("malformed volume"))?;
+            let a: [u8; 8] = b
+                .as_slice()
+                .try_into()
+                .map_err(|_| Error::new("malformed volume"))?;
             Ok(f64::from_ne_bytes(a))
         }
         Err(untrimmed) => {
@@ -94,12 +97,22 @@ fn exact_document_form(bintools: &[u8]) -> std::result::Result<Vec<u8>, String> 
 /// A master's document form: the exact openNURBS form when `exact` and it builds, else the
 /// app's triangulated proxy (with the reason the exact form was declined).
 fn document_form_of(bintools: &[u8], exact: bool) -> Result<(Arc<[u8]>, Option<String>)> {
-    let attempt = if exact { exact_document_form(bintools) } else { Err("exact form not attempted".into()) };
+    let attempt = if exact {
+        exact_document_form(bintools)
+    } else {
+        Err("exact form not attempted".into())
+    };
     Ok(match attempt {
-        Ok(exact) => (ffi::set_user_string(&exact, DOCUMENT_FORM_KEY, Some("exact"))?.into(), None),
+        Ok(exact) => (
+            ffi::set_user_string(&exact, DOCUMENT_FORM_KEY, Some("exact"))?.into(),
+            None,
+        ),
         Err(why) => {
             let proxy = triangulated_proxy(bintools)?;
-            (ffi::set_user_string(&proxy, DOCUMENT_FORM_KEY, Some("triangulated"))?.into(), Some(why))
+            (
+                ffi::set_user_string(&proxy, DOCUMENT_FORM_KEY, Some("triangulated"))?.into(),
+                Some(why),
+            )
         }
     })
 }
@@ -159,8 +172,11 @@ impl Id {
         for half in 0..2 {
             let mut h = RandomState::new().build_hasher();
             h.write_u64(SEQ.fetch_add(1, Ordering::Relaxed));
-            h.write_u128(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_nanos()));
+            h.write_u128(
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_nanos()),
+            );
             out[half * 8..half * 8 + 8].copy_from_slice(&h.finish().to_le_bytes());
         }
         // openNURBS stores Data1..3 little-endian; the version nibble lives in Data3's high byte.
@@ -185,7 +201,10 @@ impl Id {
         for (i, slot) in v.iter_mut().enumerate() {
             *slot = u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).ok()?;
         }
-        Some(Id([v[3], v[2], v[1], v[0], v[5], v[4], v[7], v[6], v[8], v[9], v[10], v[11], v[12], v[13], v[14], v[15]]))
+        Some(Id([
+            v[3], v[2], v[1], v[0], v[5], v[4], v[7], v[6], v[8], v[9], v[10], v[11], v[12], v[13],
+            v[14], v[15],
+        ]))
     }
 }
 impl fmt::Debug for Id {
@@ -263,7 +282,9 @@ impl Attributes {
     }
     fn set_mode(&mut self, flag: u8, on: bool) -> Result<()> {
         if self.mode == MODE_BLOCK_MEMBER {
-            return Err(Error::new("refused: a block definition member's mode belongs to its block"));
+            return Err(Error::new(
+                "refused: a block definition member's mode belongs to its block",
+            ));
         }
         if on {
             self.mode = flag;
@@ -276,7 +297,14 @@ impl Attributes {
     /// Colour by source: SOURCE_LAYER, SOURCE_OBJECT (with `color`), COLOR_SOURCE_MATERIAL
     /// or SOURCE_PARENT.
     pub fn set_color(&mut self, source: u8, color: Option<Color>) -> Result<()> {
-        if ![SOURCE_LAYER, SOURCE_OBJECT, COLOR_SOURCE_MATERIAL, SOURCE_PARENT].contains(&source) {
+        if ![
+            SOURCE_LAYER,
+            SOURCE_OBJECT,
+            COLOR_SOURCE_MATERIAL,
+            SOURCE_PARENT,
+        ]
+        .contains(&source)
+        {
             return Err(Error::new("unknown colour source"));
         }
         self.color_source = source;
@@ -399,10 +427,27 @@ pub struct NamedView {
 
 impl NamedView {
     /// A new named view (a fresh id).
-    pub fn new(name: &str, parallel: bool, location: [f64; 3], direction: [f64; 3], up: [f64; 3],
-               frustum: [f64; 6], target: [f64; 3]) -> Self {
-        NamedView { id: Id::new_random(), name: name.to_owned(), parallel, location, direction, up, frustum, target,
-            display_mode: Id::NIL, source: None }
+    pub fn new(
+        name: &str,
+        parallel: bool,
+        location: [f64; 3],
+        direction: [f64; 3],
+        up: [f64; 3],
+        frustum: [f64; 6],
+        target: [f64; 3],
+    ) -> Self {
+        NamedView {
+            id: Id::new_random(),
+            name: name.to_owned(),
+            parallel,
+            location,
+            direction,
+            up,
+            frustum,
+            target,
+            display_mode: Id::NIL,
+            source: None,
+        }
     }
 }
 
@@ -446,7 +491,10 @@ pub struct BlockDefinition {
 
 impl Geometry {
     pub fn user_string(&self, key: &str) -> Option<&str> {
-        self.user_strings.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str())
+        self.user_strings
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.as_str())
     }
     pub fn recipe(&self) -> Option<&str> {
         self.user_string(RECIPE_KEY)
@@ -469,7 +517,11 @@ impl Master {
     /// A master from its exact bytes and the OCCT-measured manifest summary.
     pub fn new(bintools: Arc<[u8]>, summary: serde_json::Map<String, serde_json::Value>) -> Self {
         let sha256 = narwhal::sha256(&bintools);
-        Master { bintools, sha256, summary: Arc::new(summary) }
+        Master {
+            bintools,
+            sha256,
+            summary: Arc::new(summary),
+        }
     }
     /// A master from its exact bytes, summarized by OCCT (geometry_core) exactly as the app
     /// records it in a `.narwhal` manifest.
@@ -553,7 +605,7 @@ impl Document {
     pub fn new() -> Result<Self> {
         let native = ffi::Model::new()?;
         let mut doc = Self::from_native(native, None)?;
-        doc.base_layers.clear();   // nothing is on disk yet: every layer is new at save
+        doc.base_layers.clear(); // nothing is on disk yet: every layer is new at save
         doc.base_groups.clear();
         doc.base_materials.clear();
         doc.base_linetypes.clear();
@@ -586,10 +638,16 @@ impl Document {
             document_text: export.document_text.clone(),
             cplanes: export.cplanes.clone(),
             views: export.views.clone(),
-            base: SettingsBase { document_text: export.document_text, cplanes: export.cplanes, views: export.views,
-                layer_materials: export.layer_materials.clone(), layer_linetypes: export.layer_linetypes.clone(),
-                dim_styles: export.dim_styles.clone(), current_dim_style: export.current_dim_style,
-                current_layer: export.current_layer },
+            base: SettingsBase {
+                document_text: export.document_text,
+                cplanes: export.cplanes,
+                views: export.views,
+                layer_materials: export.layer_materials.clone(),
+                layer_linetypes: export.layer_linetypes.clone(),
+                dim_styles: export.dim_styles.clone(),
+                current_dim_style: export.current_dim_style,
+                current_layer: export.current_layer,
+            },
             linetypes: export.linetypes.clone(),
             base_linetypes: export.linetypes.iter().map(|l| (l.id, l.clone())).collect(),
             layer_linetypes: export.layer_linetypes.clone(),
@@ -613,7 +671,8 @@ impl Document {
             if doc.objects.contains_key(&object.id) {
                 return Err(Error::new(format!("duplicate object id {:?}", object.id)));
             }
-            doc.base_objects.insert(object.id, object.attributes.clone());
+            doc.base_objects
+                .insert(object.id, object.attributes.clone());
             doc.order.push(object.id);
             doc.objects.insert(object.id, object);
         }
@@ -634,12 +693,20 @@ impl Document {
     /// (non-premultiplied) RGBA pixels, rows top to bottom. `tile` composites it over the
     /// Recent-tile background as the app's tile previews are. It is scaled to the openNURBS
     /// preview size by narwhal-document-core, exactly as the app does.
-    pub fn set_preview(&mut self, width: u32, height: u32, pixels: Vec<u8>, tile: bool) -> Result<()> {
+    pub fn set_preview(
+        &mut self,
+        width: u32,
+        height: u32,
+        pixels: Vec<u8>,
+        tile: bool,
+    ) -> Result<()> {
         if width == 0 || height == 0 {
             return Err(Error::new("a preview image needs a non-zero size"));
         }
         if width > MAX_PREVIEW_SIDE || height > MAX_PREVIEW_SIDE {
-            return Err(Error::new(format!("refused: a preview image is at most {MAX_PREVIEW_SIDE} pixels a side")));
+            return Err(Error::new(format!(
+                "refused: a preview image is at most {MAX_PREVIEW_SIDE} pixels a side"
+            )));
         }
         let image = Rgba::new(width, height, pixels).map_err(Error::new)?;
         self.preview = Some(Preview { image, tile });
@@ -649,8 +716,12 @@ impl Document {
     /// The preview stored in the opened file (straight RGBA rows, top to bottom), None when
     /// it has none or the document was never opened from a file.
     pub fn opened_preview(&self) -> Result<Option<(u32, u32, Vec<u8>)>> {
-        let Some(path) = &self.path else { return Ok(None) };
-        Ok(preview::read_preview(path).map_err(Error::new)?.map(|i| (i.width, i.height, i.pixels)))
+        let Some(path) = &self.path else {
+            return Ok(None);
+        };
+        Ok(preview::read_preview(path)
+            .map_err(Error::new)?
+            .map(|i| (i.width, i.height, i.pixels)))
     }
 
     pub fn clear_preview(&mut self) {
@@ -665,7 +736,11 @@ impl Document {
     pub(crate) fn embed_preview(&mut self, document_3dm: &Path) {
         self.preview_error = None;
         let Some(p) = &self.preview else { return };
-        let image = if p.tile { preview::over_tile_background(&p.image) } else { p.image.clone() };
+        let image = if p.tile {
+            preview::over_tile_background(&p.image)
+        } else {
+            p.image.clone()
+        };
         if let Err(e) = preview::embed_preview(document_3dm, &image) {
             self.preview_error = Some(format!("preview image omitted: {e}"));
         }
@@ -699,7 +774,9 @@ impl Document {
     pub fn unit_scale(from: u32, to: u32) -> Result<f64> {
         match ffi::unit_scale(from, to) {
             f if f > 0.0 && f.is_finite() => Ok(f),
-            _ => Err(Error::new(format!("refused: no length conversion between unit systems {from} and {to}"))),
+            _ => Err(Error::new(format!(
+                "refused: no length conversion between unit systems {from} and {to}"
+            ))),
         }
     }
     pub(crate) fn tables(&self) -> Tables {
@@ -737,14 +814,14 @@ impl Document {
     pub fn layers(&self) -> &[Layer] {
         &self.layers
     }
-    /// A layer's full path name, parents first, joined by "::" as Rhino names sublayers.
+    /// A layer's full path name, parents first, joined by "::" as the reference application names sublayers.
     pub fn layer_full_path(&self, id: Id) -> Option<String> {
         let mut names = Vec::new();
         let mut at = id;
         while at != Id::NIL {
             let l = self.layer(at)?;
             if names.len() > self.layers.len() {
-                return None;   // a cycle (never made by a transaction)
+                return None; // a cycle (never made by a transaction)
             }
             names.push(l.name.as_str());
             at = l.parent;
@@ -754,7 +831,10 @@ impl Document {
     }
     /// The layer a full path names ("Parent::Child").
     pub fn layer_by_path(&self, path: &str) -> Option<Id> {
-        self.layers.iter().map(|l| l.id).find(|id| self.layer_full_path(*id).as_deref() == Some(path))
+        self.layers
+            .iter()
+            .map(|l| l.id)
+            .find(|id| self.layer_full_path(*id).as_deref() == Some(path))
     }
     pub fn layer(&self, id: Id) -> Option<&Layer> {
         self.layers.iter().find(|l| l.id == id)
@@ -792,14 +872,20 @@ impl Document {
     /// The exact openNURBS archive of an object's geometry (materialized from the opened
     /// file when the payload is [`Payload::Source`]).
     pub fn geometry_archive(&self, id: Id) -> Result<Arc<[u8]>> {
-        let object = self.objects.get(&id).ok_or_else(|| Error::new("no such object"))?;
+        let object = self
+            .objects
+            .get(&id)
+            .ok_or_else(|| Error::new("no such object"))?;
         match &object.geometry.payload {
             Payload::Archive(bytes) => Ok(bytes.clone()),
             Payload::Source => Ok(self.native.object_archive(&id.0, false)?.into()),
         }
     }
     fn attributes_archive(&self, id: Id) -> Result<Arc<[u8]>> {
-        let object = self.objects.get(&id).ok_or_else(|| Error::new("no such object"))?;
+        let object = self
+            .objects
+            .get(&id)
+            .ok_or_else(|| Error::new("no such object"))?;
         match &object.attributes.base {
             Payload::Archive(bytes) => Ok(bytes.clone()),
             Payload::Source => Ok(self.native.object_archive(&id.0, true)?.into()),
@@ -817,20 +903,34 @@ impl Document {
     /// then tagged as `register_master` tags: KernelShape = a fresh `m-<hex>` key,
     /// Representation = analytic-master, plus the recipe when given. Either way the
     /// master is the geometry (and is what .narwhal saves).
-    pub fn object_from_master(&self, master: Master, layer: Id, recipe: Option<&str>) -> Result<Object> {
+    pub fn object_from_master(
+        &self,
+        master: Master,
+        layer: Id,
+        recipe: Option<&str>,
+    ) -> Result<Object> {
         Ok(self.object_from_master_reported(master, layer, recipe)?.0)
     }
 
     /// `object_from_master` plus why the exact form was declined (`None` = exact), the
     /// app's `bridge.last_document_form()`.
-    pub fn object_from_master_reported(&self, master: Master, layer: Id, recipe: Option<&str>)
-        -> Result<(Object, Option<String>)> {
+    pub fn object_from_master_reported(
+        &self,
+        master: Master,
+        layer: Id,
+        recipe: Option<&str>,
+    ) -> Result<(Object, Option<String>)> {
         self.object_from_master_form(master, layer, recipe, true)
     }
 
     /// `exact == false` skips straight to the triangulated fallback (testing only).
-    pub(crate) fn object_from_master_form(&self, master: Master, layer: Id, recipe: Option<&str>, exact: bool)
-        -> Result<(Object, Option<String>)> {
+    pub(crate) fn object_from_master_form(
+        &self,
+        master: Master,
+        layer: Id,
+        recipe: Option<&str>,
+        exact: bool,
+    ) -> Result<(Object, Option<String>)> {
         let (mut bytes, reason) = document_form_of(&master.bintools, exact)?;
         let key = format!("m-{}", Id::new_random().to_uuid_string().replace('-', ""));
         bytes = ffi::set_user_string(&bytes, MASTER_KEY, Some(&key))?.into();
@@ -865,7 +965,12 @@ impl Document {
                 linetype: Id::NIL,
                 base: Payload::Archive(ffi::default_attributes()?.into()),
             },
-            geometry: Geometry { class: info.class, user_strings: info.user_strings, payload: Payload::Archive(geometry), instance: info.instance },
+            geometry: Geometry {
+                class: info.class,
+                user_strings: info.user_strings,
+                payload: Payload::Archive(geometry),
+                instance: info.instance,
+            },
             master: None,
         })
     }
@@ -890,7 +995,11 @@ impl Document {
     }
     /// Objects in a group, in document order.
     pub fn group_members(&self, id: Id) -> Vec<Id> {
-        self.order.iter().copied().filter(|o| self.objects[o].attributes.groups.contains(&id)).collect()
+        self.order
+            .iter()
+            .copied()
+            .filter(|o| self.objects[o].attributes.groups.contains(&id))
+            .collect()
     }
     pub fn materials(&self) -> &[Material] {
         &self.materials
@@ -911,11 +1020,21 @@ impl Document {
     /// The linetype an object draws with by its source (layer, object, parent); None:
     /// continuous.
     pub fn object_linetype(&self, id: Id, parent: Option<Id>) -> Result<Option<&Linetype>> {
-        let a = &self.objects.get(&id).ok_or_else(|| Error::new("no such object"))?.attributes;
+        let a = &self
+            .objects
+            .get(&id)
+            .ok_or_else(|| Error::new("no such object"))?
+            .attributes;
         let lt = match a.linetype_source {
             SOURCE_OBJECT => a.linetype,
-            SOURCE_PARENT if parent.is_some() => return self.object_linetype(parent.unwrap(), None),
-            _ => self.layer_linetypes.get(&a.layer).copied().unwrap_or(Id::NIL),
+            SOURCE_PARENT if parent.is_some() => {
+                return self.object_linetype(parent.unwrap(), None)
+            }
+            _ => self
+                .layer_linetypes
+                .get(&a.layer)
+                .copied()
+                .unwrap_or(Id::NIL),
         };
         Ok(self.linetypes.iter().find(|l| l.id == lt && lt != Id::NIL))
     }
@@ -939,35 +1058,57 @@ impl Document {
 
     /// The colour an object draws in, by its colour source (layer, object, material,
     /// parent). `parent`: the block instance it is drawn through, if any ("by parent"
-    /// outside a block draws by layer, as Rhino does).
+    /// outside a block draws by layer, as the reference application does).
     pub fn object_color(&self, id: Id, parent: Option<Id>) -> Result<Color> {
-        let o = self.objects.get(&id).ok_or_else(|| Error::new("no such object"))?;
+        let o = self
+            .objects
+            .get(&id)
+            .ok_or_else(|| Error::new("no such object"))?;
         let a = &o.attributes;
         Ok(match a.color_source {
             SOURCE_OBJECT => a.color,
             COLOR_SOURCE_MATERIAL => match self.object_material(id, parent)? {
                 Some(m) => m.diffuse,
-                None => self.layer(a.layer).map(|l| l.color).unwrap_or([0, 0, 0, 255]),
+                None => self
+                    .layer(a.layer)
+                    .map(|l| l.color)
+                    .unwrap_or([0, 0, 0, 255]),
             },
             SOURCE_PARENT if parent.is_some() => self.object_color(parent.unwrap(), None)?,
-            _ => self.layer(a.layer).ok_or_else(|| Error::new("the object's layer is missing"))?.color,
+            _ => {
+                self.layer(a.layer)
+                    .ok_or_else(|| Error::new("the object's layer is missing"))?
+                    .color
+            }
         })
     }
 
     /// The render material an object uses, by its material source (layer, object,
     /// parent); `None` for the default material.
     pub fn object_material(&self, id: Id, parent: Option<Id>) -> Result<Option<&Material>> {
-        let o = self.objects.get(&id).ok_or_else(|| Error::new("no such object"))?;
+        let o = self
+            .objects
+            .get(&id)
+            .ok_or_else(|| Error::new("no such object"))?;
         let a = &o.attributes;
         let material = match a.material_source {
             SOURCE_OBJECT => a.material,
-            SOURCE_PARENT if parent.is_some() => return self.object_material(parent.unwrap(), None),
-            _ => self.layer_materials.get(&a.layer).copied().unwrap_or(Id::NIL),
+            SOURCE_PARENT if parent.is_some() => {
+                return self.object_material(parent.unwrap(), None)
+            }
+            _ => self
+                .layer_materials
+                .get(&a.layer)
+                .copied()
+                .unwrap_or(Id::NIL),
         };
-        Ok(self.materials.iter().find(|m| m.id == material && material != Id::NIL))
+        Ok(self
+            .materials
+            .iter()
+            .find(|m| m.id == material && material != Id::NIL))
     }
 
-    /// A new block instance of `definition` placed by row-major `xform` (Rhino's Insert);
+    /// A new block instance of `definition` placed by row-major `xform` (the reference application's Insert);
     /// add it with `Transaction::add_object`.
     pub fn new_instance(&self, definition: Id, xform: &[f64; 16], layer: Id) -> Result<Object> {
         if self.block(definition).is_none() {
@@ -979,35 +1120,67 @@ impl Document {
     /// What a block instance draws: every definition member's display geometry with the
     /// placement that carries it to the instance (nested instances flattened, depth
     /// limited), and the colour it draws in.
-    pub fn instance_display(&self, id: Id) -> Result<Vec<([f64; 16], display::DisplayGeometry, Color)>> {
+    pub fn instance_display(
+        &self,
+        id: Id,
+    ) -> Result<Vec<([f64; 16], display::DisplayGeometry, Color)>> {
         let mut out = Vec::new();
-        let identity = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
+        let identity = [
+            1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+        ];
         self.instance_parts(id, &identity, id, 0, &mut out)?;
         Ok(out)
     }
 
-    fn instance_parts(&self, id: Id, outer: &[f64; 16], top: Id, depth: usize,
-                      out: &mut Vec<([f64; 16], display::DisplayGeometry, Color)>) -> Result<()> {
+    fn instance_parts(
+        &self,
+        id: Id,
+        outer: &[f64; 16],
+        top: Id,
+        depth: usize,
+        out: &mut Vec<([f64; 16], display::DisplayGeometry, Color)>,
+    ) -> Result<()> {
         if depth > 32 {
-            return Err(Error::new("block instances nest deeper than 32 levels (a cycle?)"));
+            return Err(Error::new(
+                "block instances nest deeper than 32 levels (a cycle?)",
+            ));
         }
-        let o = self.objects.get(&id).ok_or_else(|| Error::new("no such object"))?;
-        let placement = o.geometry.instance.clone().ok_or_else(|| Error::new("not a block instance"))?;
-        let block = self.block(placement.definition).ok_or_else(|| Error::new("the block definition is missing"))?;
+        let o = self
+            .objects
+            .get(&id)
+            .ok_or_else(|| Error::new("no such object"))?;
+        let placement = o
+            .geometry
+            .instance
+            .clone()
+            .ok_or_else(|| Error::new("not a block instance"))?;
+        let block = self
+            .block(placement.definition)
+            .ok_or_else(|| Error::new("the block definition is missing"))?;
         let xform = recipe::mat_mul(outer, &placement.xform);
         for member in &block.members {
-            let m = self.objects.get(member).ok_or_else(|| Error::new("a block member is missing"))?;
+            let m = self
+                .objects
+                .get(member)
+                .ok_or_else(|| Error::new("a block member is missing"))?;
             if m.geometry.instance.is_some() {
                 self.instance_parts(*member, &xform, top, depth + 1, out)?;
             } else {
-                out.push((xform, self.display(*member)?, self.object_color(*member, Some(top))?));
+                out.push((
+                    xform,
+                    self.display(*member)?,
+                    self.object_color(*member, Some(top))?,
+                ));
             }
         }
         Ok(())
     }
 
     pub fn duplicate_object(&self, id: Id) -> Result<Object> {
-        let source = self.objects.get(&id).ok_or_else(|| Error::new("no such object"))?;
+        let source = self
+            .objects
+            .get(&id)
+            .ok_or_else(|| Error::new("no such object"))?;
         let mut copy = source.clone();
         copy.id = Id::new_random();
         copy.attributes.base = Payload::Archive(self.attributes_archive(id)?);
@@ -1026,7 +1199,10 @@ impl Document {
     /// (geometry_core) under a FRESH key with its summary re-measured, and the recipe's
     /// `xform` composed with `m`. A non-similarity of a master is refused by name.
     pub fn transformed_object(&self, id: Id, m: &[f64; 16]) -> Result<Object> {
-        let source = self.objects.get(&id).ok_or_else(|| Error::new("no such object"))?;
+        let source = self
+            .objects
+            .get(&id)
+            .ok_or_else(|| Error::new("no such object"))?;
         let mut out = source.clone();
         let mut bytes: Arc<[u8]>;
         if let Some(master) = &source.master {
@@ -1068,7 +1244,10 @@ impl Document {
     }
 
     fn bintools_format(&self) -> u32 {
-        self.contract.as_ref().and_then(|c| c.0.get("bintools_format")).and_then(|v| v.as_u64())
+        self.contract
+            .as_ref()
+            .and_then(|c| c.0.get("bintools_format"))
+            .and_then(|v| v.as_u64())
             .map_or(occt::DEFAULT_BINTOOLS_FORMAT, |v| v as u32)
     }
 
@@ -1089,15 +1268,28 @@ impl Document {
                     let data = self.ref_bytes.get(&sha).ok_or_else(|| Error::new(format!(
                         "native_master_ref {} cannot be resolved: its exact master bytes are not in this document",
                         &sha[..sha.len().min(16)])))?;
-                    let embedded = recipe::embed(object.geometry.recipe().unwrap_or_default(), data)?;
-                    bytes = Some(ffi::set_user_string(&self.geometry_archive(object.id)?, RECIPE_KEY, Some(&embedded))?.into());
+                    let embedded =
+                        recipe::embed(object.geometry.recipe().unwrap_or_default(), data)?;
+                    bytes = Some(
+                        ffi::set_user_string(
+                            &self.geometry_archive(object.id)?,
+                            RECIPE_KEY,
+                            Some(&embedded),
+                        )?
+                        .into(),
+                    );
                 }
             }
             if narwhal {
                 if let Some(digest) = &own {
                     if object.geometry.user_string(MASTER_DIGEST_KEY) != Some(digest.as_str()) {
-                        let base = match &bytes { Some(b) => b.clone(), None => self.geometry_archive(object.id)? };
-                        bytes = Some(ffi::set_user_string(&base, MASTER_DIGEST_KEY, Some(digest))?.into());
+                        let base = match &bytes {
+                            Some(b) => b.clone(),
+                            None => self.geometry_archive(object.id)?,
+                        };
+                        bytes = Some(
+                            ffi::set_user_string(&base, MASTER_DIGEST_KEY, Some(digest))?.into(),
+                        );
                     }
                 }
             }
@@ -1115,9 +1307,19 @@ impl Document {
     }
 
     /// The object with one geometry user string set (`Some`) or removed (`None`).
-    pub fn with_geometry_user_string(&self, id: Id, key: &str, value: Option<&str>) -> Result<Object> {
-        let mut out = self.objects.get(&id).ok_or_else(|| Error::new("no such object"))?.clone();
-        out.geometry = geometry_from(ffi::set_user_string(&self.geometry_archive(id)?, key, value)?.into())?;
+    pub fn with_geometry_user_string(
+        &self,
+        id: Id,
+        key: &str,
+        value: Option<&str>,
+    ) -> Result<Object> {
+        let mut out = self
+            .objects
+            .get(&id)
+            .ok_or_else(|| Error::new("no such object"))?
+            .clone();
+        out.geometry =
+            geometry_from(ffi::set_user_string(&self.geometry_archive(id)?, key, value)?.into())?;
         Ok(out)
     }
 
@@ -1138,7 +1340,12 @@ impl Document {
 
     /// `object` (possibly not yet in the document) with one geometry user string set or
     /// removed. Additive (host_automation's NarwhalAI tags on new objects).
-    pub fn object_with_geometry_user_string(&self, object: &Object, key: &str, value: Option<&str>) -> Result<Object> {
+    pub fn object_with_geometry_user_string(
+        &self,
+        object: &Object,
+        key: &str,
+        value: Option<&str>,
+    ) -> Result<Object> {
         let bytes = match &object.geometry.payload {
             Payload::Archive(b) => b.clone(),
             Payload::Source => self.geometry_archive(object.id)?,
@@ -1199,7 +1406,12 @@ impl Document {
 
 pub(crate) fn geometry_from(bytes: Arc<[u8]>) -> Result<Geometry> {
     let info = codec::parse_geometry_info(&ffi::geometry_info(&bytes)?)?;
-    Ok(Geometry { class: info.class, user_strings: info.user_strings, payload: Payload::Archive(bytes), instance: info.instance })
+    Ok(Geometry {
+        class: info.class,
+        user_strings: info.user_strings,
+        payload: Payload::Archive(bytes),
+        instance: info.instance,
+    })
 }
 
 /// Exact geometry builders (openNURBS objects, archived).
@@ -1208,23 +1420,41 @@ pub mod build {
     use std::sync::Arc;
     /// A NURBS curve: `cv` holds `count` points of `dim` (+1 weight when rational,
     /// homogeneous as openNURBS stores them); `knots` has order+count-2 values.
-    pub fn nurbs_curve(dim: i32, rational: bool, order: i32, count: i32, cv: &[f64], knots: &[f64])
-        -> Result<Arc<[u8]>> {
+    pub fn nurbs_curve(
+        dim: i32,
+        rational: bool,
+        order: i32,
+        count: i32,
+        cv: &[f64],
+        knots: &[f64],
+    ) -> Result<Arc<[u8]>> {
         let stride = (dim + rational as i32) as usize;
-        if order < 2 || count < order || cv.len() != stride * count as usize
-            || knots.len() != (order + count - 2) as usize {
+        if order < 2
+            || count < order
+            || cv.len() != stride * count as usize
+            || knots.len() != (order + count - 2) as usize
+        {
             return Err(Error::new("NURBS curve data has the wrong size"));
         }
         Ok(ffi::nurbs_curve(dim, rational, order, count, cv, knots)?.into())
     }
     /// A 3-D NURBS surface; `cv` is u-major (`cv[(i*count_v + j)*stride]`).
-    pub fn nurbs_surface(rational: bool, order: [i32; 2], count: [i32; 2], cv: &[f64], knots_u: &[f64],
-        knots_v: &[f64]) -> Result<Arc<[u8]>> {
+    pub fn nurbs_surface(
+        rational: bool,
+        order: [i32; 2],
+        count: [i32; 2],
+        cv: &[f64],
+        knots_u: &[f64],
+        knots_v: &[f64],
+    ) -> Result<Arc<[u8]>> {
         let stride = 3 + rational as usize;
-        if order.iter().any(|o| *o < 2) || count[0] < order[0] || count[1] < order[1]
+        if order.iter().any(|o| *o < 2)
+            || count[0] < order[0]
+            || count[1] < order[1]
             || cv.len() != stride * (count[0] * count[1]) as usize
             || knots_u.len() != (order[0] + count[0] - 2) as usize
-            || knots_v.len() != (order[1] + count[1] - 2) as usize {
+            || knots_v.len() != (order[1] + count[1] - 2) as usize
+        {
             return Err(Error::new("NURBS surface data has the wrong size"));
         }
         Ok(ffi::nurbs_surface(rational, order, count, cv, knots_u, knots_v)?.into())
@@ -1286,13 +1516,22 @@ pub mod testing {
     }
     /// A capped cylinder on an ON_RevSurface whose angle parameter spans `t` (and is
     /// optionally transposed): exercises the exact revolution parameter map.
-    pub fn revolution_cylinder(radius: f64, height: f64, t: [f64; 2], transposed: bool) -> Result<std::sync::Arc<[u8]>> {
+    pub fn revolution_cylinder(
+        radius: f64,
+        height: f64,
+        t: [f64; 2],
+        transposed: bool,
+    ) -> Result<std::sync::Arc<[u8]>> {
         Ok(ffi::testing_cylinder(radius, height, t, transposed)?.into())
     }
     /// The app's triangulated fallback document object for a master (what
     /// `Document::object_from_master` writes when the exact form is declined).
-    pub fn object_from_master_triangulated(doc: &super::Document, master: super::Master, layer: Id,
-        recipe: Option<&str>) -> Result<super::Object> {
+    pub fn object_from_master_triangulated(
+        doc: &super::Document,
+        master: super::Master,
+        layer: Id,
+        recipe: Option<&str>,
+    ) -> Result<super::Object> {
         Ok(doc.object_from_master_form(master, layer, recipe, false)?.0)
     }
     /// A master's brep_writer "ONBREP 1" description (occt_backend.brep_description).

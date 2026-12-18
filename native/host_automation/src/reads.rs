@@ -382,29 +382,56 @@ pub(crate) fn read(
         // automation_core::groups owns identities, membership, truncation and JSON (as the
         // Blender path's _groups); this is the table traversal.
         "narwhal.groups" => {
-            use narwhal_automation::groups::{GroupTableInput, GroupTableRow, ObjectGroupRow, discover_groups};
-            let offset = args.get("offset").and_then(Value::as_u64).ok_or("invalid_arguments")? as usize;
-            let limit = args.get("limit").and_then(Value::as_u64).ok_or("invalid_arguments")? as usize;
+            use narwhal_automation::groups::{
+                GroupTableInput, GroupTableRow, ObjectGroupRow, discover_groups,
+            };
+            let offset = args
+                .get("offset")
+                .and_then(Value::as_u64)
+                .ok_or("invalid_arguments")? as usize;
+            let limit = args
+                .get("limit")
+                .and_then(Value::as_u64)
+                .ok_or("invalid_arguments")? as usize;
             let table = doc.groups();
             let end = table.len().min(offset.saturating_add(limit));
-            let groups: Vec<GroupTableRow> = (offset..end).map(|index| GroupTableRow {
-                index, id: table[index].id.to_uuid_string(), name: Some(table[index].name.clone()),
-                omitted_member_count: 0, missing_member_count: 0 }).collect();
+            let groups: Vec<GroupTableRow> = (offset..end)
+                .map(|index| GroupTableRow {
+                    index,
+                    id: table[index].id.to_uuid_string(),
+                    name: Some(table[index].name.clone()),
+                    omitted_member_count: 0,
+                    missing_member_count: 0,
+                })
+                .collect();
             if doc.object_ids().len() as u64 > MAX_SCAN {
                 return Err("scan_limit");
             }
             let objects: Vec<ObjectGroupRow> = if offset < end {
-                doc.objects().map(|o| ObjectGroupRow {
-                    object_id: Some(o.id.to_uuid_string()),
-                    group_indices: o.attributes.groups.iter()
-                        .filter_map(|g| table.iter().position(|t| t.id == *g)).map(|i| i as i64).collect(),
-                    missing: false,
-                }).collect()
+                doc.objects()
+                    .map(|o| ObjectGroupRow {
+                        object_id: Some(o.id.to_uuid_string()),
+                        group_indices: o
+                            .attributes
+                            .groups
+                            .iter()
+                            .filter_map(|g| table.iter().position(|t| t.id == *g))
+                            .map(|i| i as i64)
+                            .collect(),
+                        missing: false,
+                    })
+                    .collect()
             } else {
                 Vec::new()
             };
-            discover_groups(GroupTableInput { offset, limit, total_count: table.len(),
-                total_objects: doc.object_ids().len(), groups, objects })
+            discover_groups(GroupTableInput {
+                offset,
+                limit,
+                total_count: table.len(),
+                total_objects: doc.object_ids().len(),
+                groups,
+                objects,
+            })
         }
         "narwhal.workspace" => {
             let mut result = json!({

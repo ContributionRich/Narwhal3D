@@ -15,23 +15,67 @@ pub const DEFAULT_BINTOOLS_FORMAT: u32 = 4;
 #[cfg(has_geometry_core)]
 mod sys {
     extern "C" {
-        pub fn narwhal_geometry_core_shape_summary_v1(input: *const u8, length: usize, output: *mut f64) -> i32;
-        pub fn narwhal_geometry_core_transform_brep_v1(input: *const u8, length: usize, matrix: *const f64,
-            format: u32, output: *mut u8, capacity: usize) -> i64;
-        pub fn narwhal_geometry_core_document_proxy_mesh_v1(input: *const u8, length: usize, codec: u32,
-            output: *mut u8, capacity: usize) -> i64;
-        pub fn narwhal_geometry_core_brep_description_v1(input: *const u8, length: usize, output: *mut u8,
-            capacity: usize) -> i64;
-        pub fn narwhal_geometry_core_faces_from_nurbs_v1(input: *const u8, length: usize, format: u32,
-            output: *mut u8, capacity: usize) -> i64;
-        pub fn narwhal_geometry_core_step_export_v1(input: *const u8, length: usize, unit: *const std::ffi::c_char,
-            output: *mut u8, capacity: usize) -> i64;
-        pub fn narwhal_geometry_core_step_import_v1(path: *const std::ffi::c_char, unit: *const std::ffi::c_char,
-            output: *mut u8, capacity: usize) -> i64;
-        pub fn narwhal_geometry_core_step_compound_export_v1(inputs: *const *const u8, lengths: *const usize,
-            count: usize, unit: *const std::ffi::c_char, output: *mut u8, capacity: usize) -> i64;
-        pub fn narwhal_geometry_core_volume_properties_v1(input: *const u8, length: usize, eps: f64,
-            only_closed: u32, output: *mut f64) -> i32;
+        pub fn narwhal_geometry_core_shape_summary_v1(
+            input: *const u8,
+            length: usize,
+            output: *mut f64,
+        ) -> i32;
+        pub fn narwhal_geometry_core_transform_brep_v1(
+            input: *const u8,
+            length: usize,
+            matrix: *const f64,
+            format: u32,
+            output: *mut u8,
+            capacity: usize,
+        ) -> i64;
+        pub fn narwhal_geometry_core_document_proxy_mesh_v1(
+            input: *const u8,
+            length: usize,
+            codec: u32,
+            output: *mut u8,
+            capacity: usize,
+        ) -> i64;
+        pub fn narwhal_geometry_core_brep_description_v1(
+            input: *const u8,
+            length: usize,
+            output: *mut u8,
+            capacity: usize,
+        ) -> i64;
+        pub fn narwhal_geometry_core_faces_from_nurbs_v1(
+            input: *const u8,
+            length: usize,
+            format: u32,
+            output: *mut u8,
+            capacity: usize,
+        ) -> i64;
+        pub fn narwhal_geometry_core_step_export_v1(
+            input: *const u8,
+            length: usize,
+            unit: *const std::ffi::c_char,
+            output: *mut u8,
+            capacity: usize,
+        ) -> i64;
+        pub fn narwhal_geometry_core_step_import_v1(
+            path: *const std::ffi::c_char,
+            unit: *const std::ffi::c_char,
+            output: *mut u8,
+            capacity: usize,
+        ) -> i64;
+        pub fn narwhal_geometry_core_step_compound_export_v1(
+            inputs: *const *const u8,
+            lengths: *const usize,
+            count: usize,
+            unit: *const std::ffi::c_char,
+            output: *mut u8,
+            capacity: usize,
+        ) -> i64;
+        pub fn narwhal_geometry_core_volume_properties_v1(
+            input: *const u8,
+            length: usize,
+            eps: f64,
+            only_closed: u32,
+            output: *mut f64,
+        ) -> i32;
     }
 }
 
@@ -52,7 +96,9 @@ pub fn available() -> bool {
 #[cfg(has_geometry_core)]
 fn raw_summary(bytes: &[u8]) -> Result<[f64; 24]> {
     let mut out = [0.0f64; 24];
-    let status = unsafe { sys::narwhal_geometry_core_shape_summary_v1(bytes.as_ptr(), bytes.len(), out.as_mut_ptr()) };
+    let status = unsafe {
+        sys::narwhal_geometry_core_shape_summary_v1(bytes.as_ptr(), bytes.len(), out.as_mut_ptr())
+    };
     if status != 0 {
         return Err(core_error(status as i64));
     }
@@ -67,14 +113,28 @@ fn raw_summary(_: &[u8]) -> Result<[f64; 24]> {
 #[cfg(has_geometry_core)]
 pub fn transform(bytes: &[u8], m: &[f64; 16], format: u32) -> Result<Vec<u8>> {
     let n = unsafe {
-        sys::narwhal_geometry_core_transform_brep_v1(bytes.as_ptr(), bytes.len(), m.as_ptr(), format, std::ptr::null_mut(), 0)
+        sys::narwhal_geometry_core_transform_brep_v1(
+            bytes.as_ptr(),
+            bytes.len(),
+            m.as_ptr(),
+            format,
+            std::ptr::null_mut(),
+            0,
+        )
     };
     if n < 0 {
         return Err(core_error(n));
     }
     let mut out = vec![0u8; n as usize];
     let k = unsafe {
-        sys::narwhal_geometry_core_transform_brep_v1(bytes.as_ptr(), bytes.len(), m.as_ptr(), format, out.as_mut_ptr(), out.len())
+        sys::narwhal_geometry_core_transform_brep_v1(
+            bytes.as_ptr(),
+            bytes.len(),
+            m.as_ptr(),
+            format,
+            out.as_mut_ptr(),
+            out.len(),
+        )
     };
     if k != n {
         return Err(core_error(if k < 0 { k } else { -6 }));
@@ -92,21 +152,39 @@ pub fn transform(_: &[u8], _: &[f64; 16], _: u32) -> Result<Vec<u8>> {
 #[cfg(has_geometry_core)]
 pub fn faces_signed_volume(nhf: &[u8]) -> Result<f64> {
     let n = unsafe {
-        sys::narwhal_geometry_core_faces_from_nurbs_v1(nhf.as_ptr(), nhf.len(), DEFAULT_BINTOOLS_FORMAT, std::ptr::null_mut(), 0)
+        sys::narwhal_geometry_core_faces_from_nurbs_v1(
+            nhf.as_ptr(),
+            nhf.len(),
+            DEFAULT_BINTOOLS_FORMAT,
+            std::ptr::null_mut(),
+            0,
+        )
     };
     if n < 0 {
         return Err(core_error(n));
     }
     let mut shape = vec![0u8; n as usize];
     let k = unsafe {
-        sys::narwhal_geometry_core_faces_from_nurbs_v1(nhf.as_ptr(), nhf.len(), DEFAULT_BINTOOLS_FORMAT, shape.as_mut_ptr(), shape.len())
+        sys::narwhal_geometry_core_faces_from_nurbs_v1(
+            nhf.as_ptr(),
+            nhf.len(),
+            DEFAULT_BINTOOLS_FORMAT,
+            shape.as_mut_ptr(),
+            shape.len(),
+        )
     };
     if k != n {
         return Err(core_error(if k < 0 { k } else { -6 }));
     }
     let mut out = [0.0f64; 5];
     let status = unsafe {
-        sys::narwhal_geometry_core_volume_properties_v1(shape.as_ptr(), shape.len(), 1e-12, 0, out.as_mut_ptr())
+        sys::narwhal_geometry_core_volume_properties_v1(
+            shape.as_ptr(),
+            shape.len(),
+            1e-12,
+            0,
+            out.as_mut_ptr(),
+        )
     };
     if status != 0 {
         return Err(core_error(status as i64));
@@ -127,7 +205,13 @@ pub fn faces_signed_volume(_: &[u8]) -> Result<f64> {
 #[cfg(has_geometry_core)]
 pub fn document_proxy_mesh(bytes: &[u8], codec: u32) -> Result<Option<(Vec<f64>, Vec<u32>)>> {
     let n = unsafe {
-        sys::narwhal_geometry_core_document_proxy_mesh_v1(bytes.as_ptr(), bytes.len(), codec, std::ptr::null_mut(), 0)
+        sys::narwhal_geometry_core_document_proxy_mesh_v1(
+            bytes.as_ptr(),
+            bytes.len(),
+            codec,
+            std::ptr::null_mut(),
+            0,
+        )
     };
     if n == -4 {
         return Ok(None);
@@ -137,7 +221,13 @@ pub fn document_proxy_mesh(bytes: &[u8], codec: u32) -> Result<Option<(Vec<f64>,
     }
     let mut out = vec![0u8; n as usize];
     let k = unsafe {
-        sys::narwhal_geometry_core_document_proxy_mesh_v1(bytes.as_ptr(), bytes.len(), codec, out.as_mut_ptr(), out.len())
+        sys::narwhal_geometry_core_document_proxy_mesh_v1(
+            bytes.as_ptr(),
+            bytes.len(),
+            codec,
+            out.as_mut_ptr(),
+            out.len(),
+        )
     };
     if k != n {
         return Err(core_error(if k < 0 { k } else { -6 }));
@@ -145,9 +235,13 @@ pub fn document_proxy_mesh(bytes: &[u8], codec: u32) -> Result<Option<(Vec<f64>,
     let word = |at: usize| u32::from_le_bytes(out[at..at + 4].try_into().unwrap()) as usize;
     let (nv, nt) = (word(0), word(4));
     if out.len() != 8 + nv * 24 + nt * 12 {
-        return Err(Error::new("geometry-core returned a malformed display mesh"));
+        return Err(Error::new(
+            "geometry-core returned a malformed display mesh",
+        ));
     }
-    let verts = (0..nv * 3).map(|i| f64::from_le_bytes(out[8 + i * 8..16 + i * 8].try_into().unwrap())).collect();
+    let verts = (0..nv * 3)
+        .map(|i| f64::from_le_bytes(out[8 + i * 8..16 + i * 8].try_into().unwrap()))
+        .collect();
     let base = 8 + nv * 24;
     let tris = (0..nt * 3).map(|i| word(base + i * 4) as u32).collect();
     Ok(Some((verts, tris)))
@@ -160,12 +254,26 @@ pub fn document_proxy_mesh(_: &[u8], _: u32) -> Result<Option<(Vec<f64>, Vec<u32
 /// The master as brep_writer's "ONBREP 1" text (occt_backend.brep_description).
 #[cfg(has_geometry_core)]
 pub fn brep_description(bytes: &[u8]) -> Result<String> {
-    let n = unsafe { sys::narwhal_geometry_core_brep_description_v1(bytes.as_ptr(), bytes.len(), std::ptr::null_mut(), 0) };
+    let n = unsafe {
+        sys::narwhal_geometry_core_brep_description_v1(
+            bytes.as_ptr(),
+            bytes.len(),
+            std::ptr::null_mut(),
+            0,
+        )
+    };
     if n <= 0 {
         return Err(core_error(n.min(-6)));
     }
     let mut out = vec![0u8; n as usize];
-    let k = unsafe { sys::narwhal_geometry_core_brep_description_v1(bytes.as_ptr(), bytes.len(), out.as_mut_ptr(), out.len()) };
+    let k = unsafe {
+        sys::narwhal_geometry_core_brep_description_v1(
+            bytes.as_ptr(),
+            bytes.len(),
+            out.as_mut_ptr(),
+            out.len(),
+        )
+    };
     if k != n {
         return Err(core_error(if k < 0 { k } else { -6 }));
     }
@@ -177,7 +285,17 @@ pub fn brep_description(_: &[u8]) -> Result<String> {
 }
 
 /// GeomAbs_SurfaceType value -> the name occt_backend.face_types reports.
-const FACE_NAMES: [&str; 9] = ["PLANE", "CYLINDER", "CONE", "SPHERE", "TORUS", "BEZIER", "BSPLINE", "REVOLUTION", "EXTRUSION"];
+const FACE_NAMES: [&str; 9] = [
+    "PLANE",
+    "CYLINDER",
+    "CONE",
+    "SPHERE",
+    "TORUS",
+    "BEZIER",
+    "BSPLINE",
+    "REVOLUTION",
+    "EXTRUSION",
+];
 
 /// The schema-1 summary the app records for a master (narwhal_document._shape_record),
 /// without object_id/member/sha256. `wrapper_type` is what a BinTools read yields
@@ -202,7 +320,11 @@ pub fn summary(bytes: &[u8]) -> Result<Map<String, Value>> {
         return Err(Error::new("the master has non-finite exact bounds"));
     }
     let airtight = s[2] != 0.0;
-    let volume = if airtight { Value::from(s[21]) } else { Value::Null };
+    let volume = if airtight {
+        Value::from(s[21])
+    } else {
+        Value::Null
+    };
     if airtight && !s[21].is_finite() {
         return Err(Error::new("the master has a non-finite exact volume"));
     }
@@ -238,13 +360,26 @@ pub fn step_export(masters: &[&[u8]], unit: &str) -> Result<Vec<u8>> {
     let unit_c = std::ffi::CString::new(unit).map_err(|_| Error::new("bad unit"))?;
     if let [one] = masters {
         return two_pass("STEP export", |o, c| unsafe {
-            sys::narwhal_geometry_core_step_export_v1(one.as_ptr(), one.len(), unit_c.as_ptr(), o, c)
+            sys::narwhal_geometry_core_step_export_v1(
+                one.as_ptr(),
+                one.len(),
+                unit_c.as_ptr(),
+                o,
+                c,
+            )
         });
     }
     let ptrs: Vec<*const u8> = masters.iter().map(|m| m.as_ptr()).collect();
     let lens: Vec<usize> = masters.iter().map(|m| m.len()).collect();
     two_pass("STEP export (compound)", |o, c| unsafe {
-        sys::narwhal_geometry_core_step_compound_export_v1(ptrs.as_ptr(), lens.as_ptr(), ptrs.len(), unit_c.as_ptr(), o, c)
+        sys::narwhal_geometry_core_step_compound_export_v1(
+            ptrs.as_ptr(),
+            lens.as_ptr(),
+            ptrs.len(),
+            unit_c.as_ptr(),
+            o,
+            c,
+        )
     })
 }
 #[cfg(not(has_geometry_core))]
@@ -258,7 +393,8 @@ pub fn step_export(_: &[&[u8]], _: &str) -> Result<Vec<u8>> {
 #[cfg(has_geometry_core)]
 pub fn step_import(path: &std::path::Path, unit: &str) -> Result<Vec<Vec<u8>>> {
     use std::os::unix::ffi::OsStrExt;
-    let path_c = std::ffi::CString::new(path.as_os_str().as_bytes()).map_err(|_| Error::new("bad path"))?;
+    let path_c =
+        std::ffi::CString::new(path.as_os_str().as_bytes()).map_err(|_| Error::new("bad path"))?;
     let unit_c = std::ffi::CString::new(unit).map_err(|_| Error::new("bad unit"))?;
     let bytes = two_pass("STEP import", |o, c| unsafe {
         sys::narwhal_geometry_core_step_import_v1(path_c.as_ptr(), unit_c.as_ptr(), o, c)
@@ -270,7 +406,8 @@ pub fn step_import(path: &std::path::Path, unit: &str) -> Result<Vec<Vec<u8>>> {
 #[cfg(has_geometry_core)]
 pub(crate) fn unpack_import(bytes: &[u8]) -> Option<Vec<Vec<u8>>> {
     let h = u32::from_le_bytes(bytes.get(..4)?.try_into().ok()?) as usize;
-    let header: serde_json::Value = serde_json::from_slice(bytes.get(4..4usize.checked_add(h)?)?).ok()?;
+    let header: serde_json::Value =
+        serde_json::from_slice(bytes.get(4..4usize.checked_add(h)?)?).ok()?;
     let mut at = 4 + h;
     let mut out = Vec::new();
     for piece in header.get("pieces")?.as_array()? {

@@ -218,13 +218,25 @@ fn run(
             Built::Group { name, members } => {
                 // One record: the group row and every membership (MEASURED receipt shape:
                 // ai_modeling._publish_create_group).
-                let gid = tx.add_group(&name).map_err(|_| fail("modeling_group_unverified"))?;
+                let gid = tx
+                    .add_group(&name)
+                    .map_err(|_| fail("modeling_group_unverified"))?;
                 for m in &members {
-                    let mut o = tx.document().object(*m).ok_or(fail("object_not_found"))?.clone();
+                    let mut o = tx
+                        .document()
+                        .object(*m)
+                        .ok_or(fail("object_not_found"))?
+                        .clone();
                     o.attributes.groups.push(gid);
-                    tx.replace_object(o).map_err(|_| fail("modeling_group_unverified"))?;
+                    tx.replace_object(o)
+                        .map_err(|_| fail("modeling_group_unverified"))?;
                 }
-                let actual: Vec<String> = tx.document().group_members(gid).iter().map(Id::to_uuid_string).collect();
+                let actual: Vec<String> = tx
+                    .document()
+                    .group_members(gid)
+                    .iter()
+                    .map(Id::to_uuid_string)
+                    .collect();
                 let expected: Vec<String> = members.iter().map(Id::to_uuid_string).collect();
                 let verified = narwhal_automation::group_state::verify_members(expected, actual)
                     .map_err(|c| fail(c))?;
@@ -295,7 +307,10 @@ enum Built {
     },
     Layer(Layer),
     /// automation_core::group_state::creation's plan: name and member ids.
-    Group { name: String, members: Vec<Id> },
+    Group {
+        name: String,
+        members: Vec<Id>,
+    },
 }
 
 /// MEASURED: inspect_geometry's receipt facts, measured on the stored object.
@@ -588,7 +603,7 @@ fn solid(
 }
 
 /// Rational quadratic circle in the world XY plane through `center`, 9 CVs, corner weights
-/// sqrt(2)/2, domain = arc length (as Rhino builds it; the native host's geom.rs too).
+/// sqrt(2)/2, domain = arc length (as the reference application builds it; the native host's geom.rs too).
 pub(crate) fn circle(c: [f64; 3], r: f64) -> Result<std::sync::Arc<[u8]>, &'static str> {
     frame_circle(c, r, [1.0, 0.0, 0.0], [0.0, 1.0, 0.0])
 }
@@ -787,31 +802,68 @@ mod tests {
 /// automation_core's create_group policy (the Blender path's `validate_create_group`) on
 /// this document: explicit existing unlocked objects on available layers, 1-64 members, a
 /// free case-folded name (or the next `GroupN`).
-fn group_plan(doc: &Document, object_ids: &[String], name: Option<String>) -> Result<(String, Vec<Id>), &'static str> {
+fn group_plan(
+    doc: &Document,
+    object_ids: &[String],
+    name: Option<String>,
+) -> Result<(String, Vec<Id>), &'static str> {
     use narwhal_automation::group_state::{Member, Row, creation};
     use narwhal_automation::workspace::LayerRow;
-    let groups: Vec<Row> = doc.groups().iter().enumerate()
-        .map(|(index, g)| Row { id: g.id.to_uuid_string(), name: g.name.clone(), index }).collect();
-    let objects: Vec<Member> = object_ids.iter().map(|requested| {
-        let o = Id::parse_uuid(requested).and_then(|id| doc.object(id));
-        Member {
-            requested_id: requested.clone(),
-            object_id: o.map(|o| o.id.to_uuid_string()),
-            locked: o.is_some_and(|o| o.attributes.mode == narwhal_host_document::MODE_LOCKED
-                || o.attributes.mode == narwhal_host_document::MODE_BLOCK_MEMBER),
-            layer_id: o.map(|o| o.attributes.layer.to_uuid_string()),
-        }
-    }).collect();
-    let layers: Vec<LayerRow> = doc.layers().iter().map(|l| LayerRow {
-        id: l.id.to_uuid_string(),
-        parent_id: (l.parent != Id::NIL).then(|| l.parent.to_uuid_string()),
-        visible: l.visible,
-        locked: l.locked,
-    }).collect();
-    let plan = creation(groups, objects, layers, name, Id::new_random().to_uuid_string())?;
-    let name = plan["name"].as_str().ok_or("modeling_group_unverified")?.to_string();
-    let members = plan["member_ids"].as_array().ok_or("modeling_group_unverified")?
-        .iter().map(|v| v.as_str().and_then(Id::parse_uuid).ok_or("modeling_group_unverified"))
+    let groups: Vec<Row> = doc
+        .groups()
+        .iter()
+        .enumerate()
+        .map(|(index, g)| Row {
+            id: g.id.to_uuid_string(),
+            name: g.name.clone(),
+            index,
+        })
+        .collect();
+    let objects: Vec<Member> = object_ids
+        .iter()
+        .map(|requested| {
+            let o = Id::parse_uuid(requested).and_then(|id| doc.object(id));
+            Member {
+                requested_id: requested.clone(),
+                object_id: o.map(|o| o.id.to_uuid_string()),
+                locked: o.is_some_and(|o| {
+                    o.attributes.mode == narwhal_host_document::MODE_LOCKED
+                        || o.attributes.mode == narwhal_host_document::MODE_BLOCK_MEMBER
+                }),
+                layer_id: o.map(|o| o.attributes.layer.to_uuid_string()),
+            }
+        })
+        .collect();
+    let layers: Vec<LayerRow> = doc
+        .layers()
+        .iter()
+        .map(|l| LayerRow {
+            id: l.id.to_uuid_string(),
+            parent_id: (l.parent != Id::NIL).then(|| l.parent.to_uuid_string()),
+            visible: l.visible,
+            locked: l.locked,
+        })
+        .collect();
+    let plan = creation(
+        groups,
+        objects,
+        layers,
+        name,
+        Id::new_random().to_uuid_string(),
+    )?;
+    let name = plan["name"]
+        .as_str()
+        .ok_or("modeling_group_unverified")?
+        .to_string();
+    let members = plan["member_ids"]
+        .as_array()
+        .ok_or("modeling_group_unverified")?
+        .iter()
+        .map(|v| {
+            v.as_str()
+                .and_then(Id::parse_uuid)
+                .ok_or("modeling_group_unverified")
+        })
         .collect::<Result<Vec<_>, _>>()?;
     Ok((name, members))
 }

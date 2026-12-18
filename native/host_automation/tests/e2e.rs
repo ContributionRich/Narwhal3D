@@ -578,7 +578,11 @@ fn reads_layers_workspace_selection_with_host_facts() {
     assert_eq!(sel["objects"][0]["name"], "Ring");
     // the group table is read now (empty in a new document)
     let groups = r.ok("narwhal.groups", json!({"offset":0,"limit":1}));
-    assert_eq!((groups["total_count"].clone(), groups["groups"].clone()), (json!(0), json!([])), "{groups}");
+    assert_eq!(
+        (groups["total_count"].clone(), groups["groups"].clone()),
+        (json!(0), json!([])),
+        "{groups}"
+    );
 }
 
 #[test]
@@ -590,8 +594,15 @@ fn groups_create_list_and_ungroup_through_local_approval() {
     let b1 = new_box(&mut r, "g1", [0.0; 3]);
     let b2 = new_box(&mut r, "g2", [5.0, 0.0, 0.0]);
     let b3 = new_box(&mut r, "g3", [10.0, 0.0, 0.0]);
-    let create = |name: &str, ids: &[&str]| step("g", "Group", true, Value::Null,
-        json!({"op":"create_group","object_ids":ids,"name":name}));
+    let create = |name: &str, ids: &[&str]| {
+        step(
+            "g",
+            "Group",
+            true,
+            Value::Null,
+            json!({"op":"create_group","object_ids":ids,"name":name}),
+        )
+    };
     // rejected on the card: nothing changes
     let records = r.doc.undo_count();
     let rejected = r.model("gr0", create("Pair", &[&b1, &b2]), false);
@@ -600,10 +611,19 @@ fn groups_create_list_and_ungroup_through_local_approval() {
     // approved: one group, both members, one Undo record, the receipt names them
     let result = r.model("gr1", create("Pair", &[&b1, &b2]), true);
     let group = &result["output"]["group"];
-    assert_eq!((group["name"].clone(), group["member_count"].clone()), (json!("Pair"), json!(2)), "{result}");
+    assert_eq!(
+        (group["name"].clone(), group["member_count"].clone()),
+        (json!("Pair"), json!(2)),
+        "{result}"
+    );
     assert_eq!(r.doc.undo_count(), records + 1);
     let gid = Id::parse_uuid(group["group_id"].as_str().unwrap()).unwrap();
-    let mut members: Vec<String> = r.doc.group_members(gid).iter().map(Id::to_uuid_string).collect();
+    let mut members: Vec<String> = r
+        .doc
+        .group_members(gid)
+        .iter()
+        .map(Id::to_uuid_string)
+        .collect();
     members.sort();
     let mut want = vec![b1.clone(), b2.clone()];
     want.sort();
@@ -611,7 +631,11 @@ fn groups_create_list_and_ungroup_through_local_approval() {
     // listed by narwhal.groups (automation_core's discovery)
     let listed = r.ok("narwhal.groups", json!({"offset":0,"limit":8}));
     assert_eq!(listed["total_count"], 1, "{listed}");
-    assert_eq!(listed["groups"][0]["group_id"], gid.to_uuid_string(), "{listed}");
+    assert_eq!(
+        listed["groups"][0]["group_id"],
+        gid.to_uuid_string(),
+        "{listed}"
+    );
     assert_eq!(listed["groups"][0]["name"], "Pair");
     assert_eq!(listed["groups"][0]["member_count"], 2, "{listed}");
     // refusals by automation_core's policy: a case-folded name collision, a locked member
@@ -624,30 +648,58 @@ fn groups_create_list_and_ungroup_through_local_approval() {
     tx.replace_object(o).unwrap();
     tx.commit();
     let locked = r.model("gr3", create("Solo", &[&b3]), true);
-    assert_eq!(locked["output"]["reason"], "group_member_unavailable", "{locked}");
+    assert_eq!(
+        locked["output"]["reason"], "group_member_unavailable",
+        "{locked}"
+    );
     assert_eq!(r.doc.groups().len(), 1);
     // ungroup: refused before review for an object in no group or locked
-    let ungroup = |ids: &[&str]| step("u", "Ungroup", false, Value::Null, json!({"op":"ungroup","sources":ids}));
-    let refused = r.ok("narwhal.model", json!({"request_id":"ug0","batch":ungroup(&[&b3])}));
+    let ungroup = |ids: &[&str]| {
+        step(
+            "u",
+            "Ungroup",
+            false,
+            Value::Null,
+            json!({"op":"ungroup","sources":ids}),
+        )
+    };
+    let refused = r.ok(
+        "narwhal.model",
+        json!({"request_id":"ug0","batch":ungroup(&[&b3])}),
+    );
     assert_eq!(refused["code"], "object_locked", "{refused}");
     let mut o = r.doc.object(b3_id).unwrap().clone();
     o.attributes.set_locked(false).unwrap();
     let mut tx = r.doc.begin("Unlock");
     tx.replace_object(o).unwrap();
     tx.commit();
-    let refused = r.ok("narwhal.model", json!({"request_id":"ug1","batch":ungroup(&[&b3])}));
+    let refused = r.ok(
+        "narwhal.model",
+        json!({"request_id":"ug1","batch":ungroup(&[&b3])}),
+    );
     assert_eq!(refused["code"], "object_not_grouped", "{refused}");
     // the card lists the object and the group it leaves; approval: one Undo record
-    let staged = r.ok("narwhal.model", json!({"request_id":"ug2","batch":ungroup(&[&b1])}));
+    let staged = r.ok(
+        "narwhal.model",
+        json!({"request_id":"ug2","batch":ungroup(&[&b1])}),
+    );
     assert_eq!(staged["status"], "awaiting_local_review", "{staged}");
     let review = r.auto.pending_review().unwrap().clone();
     assert_eq!(review.kind, ReviewKind::Extension);
     assert_eq!(review.summary["objects"][0]["object_id"], b1.as_str());
-    assert_eq!(review.summary["objects"][0]["groups"][0]["name"], "Pair", "{}", review.summary);
+    assert_eq!(
+        review.summary["objects"][0]["groups"][0]["name"], "Pair",
+        "{}",
+        review.summary
+    );
     let before = r.doc.undo_count();
     r.auto.decide(&mut r.doc, &r.facts, true).unwrap();
     let done = r.ok("narwhal.model_result", json!({"request_id":"ug2"}));
-    assert_eq!(done["result"]["output"]["ungrouped"][0]["left_groups"], json!([gid.to_uuid_string()]), "{done}");
+    assert_eq!(
+        done["result"]["output"]["ungrouped"][0]["left_groups"],
+        json!([gid.to_uuid_string()]),
+        "{done}"
+    );
     assert_eq!(r.doc.undo_count(), before + 1);
     assert_eq!(r.doc.group_members(gid), [Id::parse_uuid(&b2).unwrap()]);
     let listed = r.ok("narwhal.groups", json!({"offset":0,"limit":8}));

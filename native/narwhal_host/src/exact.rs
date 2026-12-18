@@ -28,7 +28,7 @@ pub enum Source {
 
 /// OURS: on-screen display deflection, in pixels.
 pub const TOLERANCE_PX: f64 = 0.75;
-/// OURS (Rhino's default surface isocurve density shows one interior iso per span on
+/// OURS (the reference application's default surface isocurve density shows one interior iso per span on
 /// simple surfaces): interior isocurves per UV direction.
 pub const ISOS_PER_DIRECTION: u32 = 1;
 /// Re-tessellate when the view scale moves by more than this factor.

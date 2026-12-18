@@ -9,10 +9,10 @@
 //!   because only an in-app turn can set the Gate's undo intent).
 //! * `delete` (#1037): `{op:"delete", sources:[uuid,...]}` 1-64 distinct non-nil UUIDs,
 //!   publish=false, replace=null. Locked objects (object or effective layer) refused by name.
-//! * `ungroup` (OURS, Rhino's Ungroup): `{op:"ungroup", sources:[uuid,...]}` 1-64 distinct
+//! * `ungroup` (OURS, the reference application's Ungroup): `{op:"ungroup", sources:[uuid,...]}` 1-64 distinct
 //!   objects, publish=false, replace=null. Each leaves every group it is in, in one Undo
 //!   record; locked objects (`object_locked`) and objects in no group (`object_not_grouped`)
-//!   are refused before review. Groups left empty stay in the table (as Rhino keeps them
+//!   are refused before review. Groups left empty stay in the table (as the reference application keeps them
 //!   until purged). Local approval: the card lists every object and the groups it leaves.
 //! * `command` (#1044): `{op:"command", name, options:{}, points:[[x,y,z]...], objects:[uuid...]}`
 //!   runs an allowlisted command through the SAME command_core session engine the host's
@@ -752,7 +752,10 @@ pub(crate) fn decide(
 /// Ungroup refuses what Delete refuses (locked) and objects in no group.
 fn ungroupable(doc: &Document, id: Id) -> Result<(), &'static str> {
     deletable(doc, id)?;
-    if doc.object(id).is_some_and(|o| o.attributes.groups.is_empty()) {
+    if doc
+        .object(id)
+        .is_some_and(|o| o.attributes.groups.is_empty())
+    {
         return Err("object_not_grouped");
     }
     Ok(())
@@ -769,7 +772,8 @@ fn ungroup(doc: &mut Document, ids: &[Id], label: &str) -> Result<Value, &'stati
         left.push(json!({"object_id":id.to_uuid_string(),
             "left_groups":o.attributes.groups.iter().map(Id::to_uuid_string).collect::<Vec<_>>()}));
         o.attributes.groups.clear();
-        tx.replace_object(o).map_err(|_| "modeling_publication_failed")?;
+        tx.replace_object(o)
+            .map_err(|_| "modeling_publication_failed")?;
     }
     tx.commit();
     Ok(json!({"applied":true,"objects":[],"ungrouped":left,"undo":format!("AI {label}")}))
@@ -1145,7 +1149,7 @@ fn layer_edit_refusal(
     let Some(l) = doc.layer(layer) else {
         return Some("layer_not_found");
     };
-    // MEASURED (Rhino): the current layer cannot be hidden or locked.
+    // MEASURED (reference application): the current layer cannot be hidden or locked.
     if facts.current_layer == Some(layer) && (visible == Some(false) || locked == Some(true)) {
         return Some("current_layer_cannot_be_hidden_or_locked");
     }

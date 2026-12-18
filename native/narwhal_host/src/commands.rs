@@ -98,7 +98,7 @@ pub fn polygon_vertices(
     out
 }
 
-/// OURS: Rhino's default absolute tolerance (model units) until the document has one.
+/// OURS: the reference application's default absolute tolerance (model units) until the document has one.
 pub const DOCUMENT_TOLERANCE: f64 = 0.001;
 
 /// A document change the host must make, then acknowledge with [`Runner::applied`].
@@ -307,7 +307,7 @@ impl Runner {
         };
         let (mut session, reply) = Session::new(id, self.revision, &ctx);
         if id == CommandId::Extend {
-            // OURS until the document reports one: Rhino's default absolute tolerance.
+            // OURS until the document reports one: the reference application's default absolute tolerance.
             if let Ok(s) = session.set_document_tolerance(DOCUMENT_TOLERANCE) {
                 session = s;
             }
