@@ -375,7 +375,7 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and g37-offset: + native curve Offset Blender host suite; - the retired Python Offset dispatch suites.
 // and g37-hooks: native hooks harness (R1-R3) and the R4 command-bar UI-core paint suite.
 const REVIEWED_DISPATCH_SHA: &str =
-    "0968482d4260aad2b8a65f682abec5f801ef24baa724aa7e53082a4c5b4399bf";
+    "1b915452b6ca45f3f8ba5302abaa9d7e1f9e6e6b3d327129e0af5caefd63f268";
 // g32-rect: + Rectangle (#415/#320) Blender host suite with EdgeMidpoint/AroundCurve native.
 // g32-prupd: + native Line UI-state suite (#620/#219).
 // g32-perf: + save-after-open reuse, save preview framing, drag redraw scope suites,

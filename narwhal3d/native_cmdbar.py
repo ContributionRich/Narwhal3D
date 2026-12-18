@@ -573,109 +573,6 @@ class CmdbarLayout:
             _destroy_handle(self._lib, handle)
 
 
-class _SelectState(C.Structure):
-    """Rust `cmdbar_select::SelectState` (64 bytes); zeroed = no selection."""
-    _fields_ = [
-        ("anchor_row", C.c_int64), ("anchor_lo", C.c_int64), ("anchor_hi", C.c_int64),
-        ("caret_row", C.c_int64), ("caret_col", C.c_int64), ("unit", C.c_uint32),
-        ("dragging", C.c_uint32), ("last_press_ms", C.c_double),
-        ("last_x", C.c_float), ("last_y", C.c_float),
-    ]
-
-
-def _points(text):
-    return (C.c_uint32 * max(1, len(text)))(*map(ord, text)), len(text)
-
-
-class CmdbarSelection:
-    """Mouse text selection over command-bar rows; the model is Rust (cmdbar_select.rs).
-
-    Rows are (row, col) code-point positions; the host maps pointer x to col with the
-    text-layout ``index_at`` export, then only routes press/drag/release here.
-    """
-
-    MULTI_CLICK_MS = 400.0  # OURS: the common desktop double-click interval
-    SLOP_PX = 4.0
-
-    def __init__(self):
-        self._lib = library()
-        self._state = _SelectState()
-        lib = self._lib
-        if getattr(lib, "_cmdbar_select_bound", False):
-            return
-        if lib.narwhal_ui_cmdbar_select_abi() != 1:
-            raise RuntimeError("command-bar selection ABI mismatch")
-        ptr, u32p = C.c_void_p, C.POINTER(C.c_uint32)
-        lib.narwhal_ui_cmdbar_select_press.argtypes = [
-            ptr, u32p, C.c_size_t, C.c_int64, C.c_int64, C.c_int64, C.c_double,
-            C.c_float, C.c_float, C.c_double, C.c_float, u32p]
-        lib.narwhal_ui_cmdbar_select_drag.argtypes = [
-            ptr, u32p, C.c_size_t, C.c_int64, C.c_int64, C.c_int64]
-        lib.narwhal_ui_cmdbar_select_release.argtypes = [ptr]
-        lib.narwhal_ui_cmdbar_select_clear.argtypes = [ptr]
-        lib.narwhal_ui_cmdbar_select_range.argtypes = [ptr, C.POINTER(C.c_int64), u32p]
-        lib.narwhal_ui_cmdbar_select_row_span.argtypes = [
-            ptr, C.c_int64, C.c_size_t, C.POINTER(C.c_uint64), u32p]
-        for name in ("press", "drag", "release", "clear", "range", "row_span"):
-            getattr(lib, "narwhal_ui_cmdbar_select_" + name).restype = C.c_uint32
-        lib._cmdbar_select_bound = True
-
-    def _check(self, rc):
-        if rc:
-            raise RuntimeError(f"command-bar selection call failed ({rc})")
-
-    @property
-    def dragging(self) -> bool:
-        return bool(self._state.dragging)
-
-    def press(self, text, row, col, rows, time_ms, x, y) -> int:
-        buf, n = _points(text)
-        clicks = C.c_uint32(0)
-        self._check(self._lib.narwhal_ui_cmdbar_select_press(
-            C.byref(self._state), buf, n, int(row), int(col), int(rows), float(time_ms),
-            float(x), float(y), self.MULTI_CLICK_MS, self.SLOP_PX, C.byref(clicks)))
-        return int(clicks.value)
-
-    def drag(self, text, row, col, rows):
-        buf, n = _points(text)
-        self._check(self._lib.narwhal_ui_cmdbar_select_drag(
-            C.byref(self._state), buf, n, int(row), int(col), int(rows)))
-
-    def release(self):
-        self._check(self._lib.narwhal_ui_cmdbar_select_release(C.byref(self._state)))
-
-    def clear(self):
-        self._check(self._lib.narwhal_ui_cmdbar_select_clear(C.byref(self._state)))
-
-    def range(self):
-        """Ordered ``(row0, col0, row1, col1)`` or None."""
-        out = (C.c_int64 * 4)()
-        has = C.c_uint32(0)
-        self._check(self._lib.narwhal_ui_cmdbar_select_range(
-            C.byref(self._state), out, C.byref(has)))
-        return tuple(out) if has.value else None
-
-    def row_span(self, row, length):
-        """Selected ``(lo, hi)`` of one row, or None."""
-        out = (C.c_uint64 * 2)()
-        has = C.c_uint32(0)
-        self._check(self._lib.narwhal_ui_cmdbar_select_row_span(
-            C.byref(self._state), int(row), int(length), out, C.byref(has)))
-        return (int(out[0]), int(out[1])) if has.value else None
-
-    def copy_text(self, rows) -> str:
-        """The selected text of ``rows`` (a sequence of strings), rows joined by newlines."""
-        r = self.range()
-        if r is None:
-            return ""
-        parts = []
-        for row in range(max(0, r[0]), min(len(rows) - 1, r[2]) + 1):
-            span = self.row_span(row, len(rows[row]))
-            if span is not None:
-                parts.append(rows[row][span[0]:span[1]])
-        return "\n".join(parts)
-
-
 # R4: the command bar is painted by the UI core at the host's request. The application
 # only publishes plain state when it changes and reads back what was painted.
 _paint_bound = None
@@ -687,8 +584,18 @@ def _paint_lib():
     if lib is None:
         raise RuntimeError("command-bar painting requires the native UI core")
     if lib is not _paint_bound:
-        if lib.narwhal_ui_cmdbar_paint_abi() != 1:
+        if lib.narwhal_ui_cmdbar_paint_abi() != 2:
             raise RuntimeError("command-bar paint ABI mismatch")
+        u32p, i64p = C.POINTER(C.c_uint32), C.POINTER(C.c_int64)
+        lib.narwhal_ui_cmdbar_paint_select_press.argtypes = [C.c_double] * 3 + [u32p, u32p]
+        lib.narwhal_ui_cmdbar_paint_select_drag.argtypes = [C.c_double, C.c_double, u32p]
+        lib.narwhal_ui_cmdbar_paint_select_release.argtypes = [u32p]
+        lib.narwhal_ui_cmdbar_paint_select_clear.argtypes = [C.c_uint32, u32p]
+        lib.narwhal_ui_cmdbar_paint_select_state.argtypes = [u32p, u32p, i64p, i64p, i64p]
+        lib.narwhal_ui_cmdbar_paint_select_copy.argtypes = [C.c_void_p, C.c_size_t,
+                                                            C.POINTER(C.c_size_t)]
+        lib.narwhal_ui_cmdbar_paint_select_column_x.argtypes = [C.c_int64, C.c_int64,
+                                                                C.POINTER(C.c_double)]
         lib.narwhal_ui_cmdbar_paint_publish.argtypes = [C.c_char_p, C.c_size_t]
         lib.narwhal_ui_cmdbar_paint_info.argtypes = [C.c_void_p, C.c_size_t, C.POINTER(C.c_size_t)]
         lib.narwhal_ui_cmdbar_paint_hit.argtypes = [C.c_double, C.c_double, C.POINTER(C.c_uint32),
@@ -734,3 +641,60 @@ def paint_preview(width, height):
     lib = _paint_lib()
     return _paint_bytes(lambda out, cap, needed: lib.narwhal_ui_cmdbar_paint_preview(
         int(width), int(height), out, cap, needed))
+
+
+# #1028 text selection: Rust (cmdbar_paint_select.rs) hit-tests the painted rows, counts
+# clicks, extends drags, paints the highlight and holds the copy text. Which text:
+SELECT_NONE, SELECT_HISTORY, SELECT_INPUT = 0, 1, 2
+
+
+def select_press(x, y, time_ms):
+    """Press at region-local (x, y): (which, clicks); which is SELECT_NONE off the text."""
+    which, clicks = C.c_uint32(), C.c_uint32()
+    if _paint_lib().narwhal_ui_cmdbar_paint_select_press(
+            float(x), float(y), float(time_ms), C.byref(which), C.byref(clicks)):
+        return SELECT_NONE, 0
+    return int(which.value), int(clicks.value)
+
+
+def select_drag(x, y):
+    """Extend a held selection to region-local (x, y); the live drag's text or SELECT_NONE."""
+    which = C.c_uint32()
+    if _paint_lib().narwhal_ui_cmdbar_paint_select_drag(float(x), float(y), C.byref(which)):
+        return SELECT_NONE
+    return int(which.value)
+
+
+def select_release():
+    which = C.c_uint32()
+    _paint_lib().narwhal_ui_cmdbar_paint_select_release(C.byref(which))
+    return int(which.value)
+
+
+def select_clear(keep=SELECT_NONE):
+    """Drop every selection but `keep`; True when a visible one went away."""
+    changed = C.c_uint32()
+    _paint_lib().narwhal_ui_cmdbar_paint_select_clear(int(keep), C.byref(changed))
+    return bool(changed.value)
+
+
+def select_state():
+    """(live drag, input range (lo, hi) or None, input caret column)."""
+    drag, has = C.c_uint32(), C.c_uint32()
+    lo, hi, caret = C.c_int64(), C.c_int64(), C.c_int64()
+    _paint_lib().narwhal_ui_cmdbar_paint_select_state(
+        C.byref(drag), C.byref(has), C.byref(lo), C.byref(hi), C.byref(caret))
+    return int(drag.value), ((lo.value, hi.value) if has.value else None), int(caret.value)
+
+
+def select_copy_text():
+    """The selected history text, or ""."""
+    return (_paint_bytes(_paint_lib().narwhal_ui_cmdbar_paint_select_copy) or b"").decode("utf-8")
+
+
+def select_column_x(row, col):
+    """Region x before column `col` of painted history row `row`, or None."""
+    x = C.c_double()
+    if _paint_lib().narwhal_ui_cmdbar_paint_select_column_x(int(row), int(col), C.byref(x)):
+        return None
+    return x.value

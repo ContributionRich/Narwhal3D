@@ -185,3 +185,187 @@ fn rounded_rect_matches_the_fan_shape() {
     assert_eq!(&tris[2..4], &[40.0, 14.0]);
     assert_eq!(round_rect_tris(0.0, 0.0, 4.0, 4.0, 0.0).len(), 12);
 }
+
+// ---- #1028 text selection on the painted bar (ported from the application painter) ----
+use crate::cmdbar_paint_select::{self as sel, WHICH_HISTORY, WHICH_INPUT, WHICH_NONE};
+
+fn selection_bar() -> (State, Painted) {
+    let s = state(concat!(
+        ",\"history\":[\"first line\",\"alpha beta gamma\"]",
+        ",\"input\":{\"text\":\"Line one\",\"caret\":8,\"selection\":null,\"active\":true}"
+    ));
+    let (_, painted) = paint(&s, 800, 92, &mut Fake, &Painted::default()).unwrap();
+    (s, painted)
+}
+
+/// Region x of the boundary before `col` of history row `row` (7 px per code point).
+fn col_x(p: &Painted, row: i64, col: i64) -> f64 {
+    let r = p.history_rows.iter().find(|(i, _)| *i == row).unwrap().1;
+    r[0].round() + 7.0 * col as f64
+}
+
+fn row_y(p: &Painted, row: i64) -> f64 {
+    let r = p.history_rows.iter().find(|(i, _)| *i == row).unwrap().1;
+    (r[1] + r[3]) / 2.0
+}
+
+#[test]
+fn painted_rows_and_input_rect_are_recorded() {
+    let (_, p) = selection_bar();
+    assert_eq!(
+        p.history_rows.iter().map(|r| r.0).collect::<Vec<_>>(),
+        [1],
+        "the newest row is painted"
+    );
+    assert!(p.input_rect.is_some());
+}
+
+#[test]
+fn drag_selects_and_copies_the_dragged_history_span() {
+    let (mut s, p) = selection_bar();
+    let y = row_y(&p, 1);
+    let mut t = s.text_select;
+    let (w, c) = sel::press(&s, &p, &mut t, &mut Fake, col_x(&p, 1, 0) + 1.0, y, 0.0).unwrap();
+    assert_eq!((w, c), (WHICH_HISTORY, 1));
+    for col in [3, 7, 10] {
+        assert_eq!(
+            sel::drag(&s, &p, &mut t, &mut Fake, col_x(&p, 1, col), y).unwrap(),
+            WHICH_HISTORY
+        );
+    }
+    assert_eq!(sel::release(&mut t), WHICH_HISTORY);
+    assert_eq!(t.drag, WHICH_NONE, "release ends the drag");
+    assert_eq!(sel::history_copy_text(&s, &t), "alpha beta");
+    // No live drag: moves change nothing.
+    assert_eq!(
+        sel::drag(&s, &p, &mut t, &mut Fake, col_x(&p, 1, 2), y).unwrap(),
+        WHICH_NONE
+    );
+    assert_eq!(sel::history_copy_text(&s, &t), "alpha beta");
+
+    // The painter draws the highlight (blend + rect) under the row's text.
+    s.text_select = t;
+    let (with, _) = paint(&s, 800, 92, &mut Fake, &p).unwrap();
+    s.text_select = Default::default();
+    let (without, _) = paint(&s, 800, 92, &mut Fake, &p).unwrap();
+    let pairs = |b: &[u8]| {
+        ops(b)
+            .windows(2)
+            .filter(|w| w == &[OP_BLEND, OP_RECT])
+            .count()
+    };
+    assert_eq!(pairs(&with), pairs(&without) + 1);
+}
+
+#[test]
+fn drag_past_the_row_clamps_to_its_end_and_a_click_clears() {
+    let (s, p) = selection_bar();
+    let y = row_y(&p, 1);
+    let r = p.history_rows[0].1;
+    let mut t = s.text_select;
+    sel::press(&s, &p, &mut t, &mut Fake, col_x(&p, 1, 6), y, 0.0).unwrap();
+    sel::drag(&s, &p, &mut t, &mut Fake, col_x(&p, 1, 8), y).unwrap();
+    // Below the bottom painted row (smaller y) clamps to the row's end.
+    sel::drag(&s, &p, &mut t, &mut Fake, col_x(&p, 1, 8), r[1] - 60.0).unwrap();
+    sel::release(&mut t);
+    assert_eq!(sel::history_copy_text(&s, &t), "beta gamma");
+    // Above the top painted row clamps to its start.
+    sel::press(&s, &p, &mut t, &mut Fake, col_x(&p, 1, 6), y, 5000.0).unwrap();
+    sel::drag(&s, &p, &mut t, &mut Fake, col_x(&p, 1, 8), r[3] + 60.0).unwrap();
+    assert_eq!(sel::history_copy_text(&s, &t), "alpha ");
+    sel::release(&mut t);
+    // A single click (well after the last press) leaves nothing to copy.
+    sel::press(&s, &p, &mut t, &mut Fake, col_x(&p, 1, 3), y, 9000.0).unwrap();
+    sel::release(&mut t);
+    assert_eq!(sel::history_copy_text(&s, &t), "");
+    // A press off every text drops the selection and starts nothing.
+    sel::press(&s, &p, &mut t, &mut Fake, col_x(&p, 1, 0), y, 9500.0).unwrap();
+    sel::drag(&s, &p, &mut t, &mut Fake, col_x(&p, 1, 5), y).unwrap();
+    sel::release(&mut t);
+    assert_eq!(sel::history_copy_text(&s, &t), "alpha");
+    assert_eq!(
+        sel::press(&s, &p, &mut t, &mut Fake, 799.0, 1.0, 20000.0).unwrap(),
+        (WHICH_NONE, 0)
+    );
+    assert_eq!(
+        (sel::history_copy_text(&s, &t), t.drag),
+        (String::new(), WHICH_NONE)
+    );
+}
+
+#[test]
+fn double_click_selects_a_word_and_triple_click_the_row() {
+    let (s, p) = selection_bar();
+    let y = row_y(&p, 1);
+    let x = col_x(&p, 1, 8); // inside "beta"
+    let mut t = s.text_select;
+    let mut now = 1000.0;
+    for want in [1, 2] {
+        let (_, c) = sel::press(&s, &p, &mut t, &mut Fake, x, y, now).unwrap();
+        assert_eq!(c, want);
+        sel::release(&mut t);
+        now += 60.0;
+    }
+    assert_eq!(sel::history_copy_text(&s, &t), "beta");
+    let (_, c) = sel::press(&s, &p, &mut t, &mut Fake, x + 1.0, y, now).unwrap();
+    sel::release(&mut t);
+    assert_eq!(
+        (c, sel::history_copy_text(&s, &t).as_str()),
+        (3, "alpha beta gamma")
+    );
+    // Presses spaced beyond the multi-click interval never count up.
+    let mut fresh = Default::default();
+    for k in 0..3 {
+        let (_, c) = sel::press(
+            &s,
+            &p,
+            &mut fresh,
+            &mut Fake,
+            x,
+            y,
+            50_000.0 + 1000.0 * k as f64,
+        )
+        .unwrap();
+        assert_eq!(c, 1);
+        sel::release(&mut fresh);
+    }
+}
+
+#[test]
+fn input_line_press_and_drag_select_in_the_field_and_clear_the_history() {
+    let (s, p) = selection_bar();
+    let r = p.input_rect.unwrap();
+    let (y, x0) = ((r[1] + r[3]) / 2.0, r[0].round());
+    let mut t = s.text_select;
+    // A history selection first.
+    sel::press(
+        &s,
+        &p,
+        &mut t,
+        &mut Fake,
+        col_x(&p, 1, 0),
+        row_y(&p, 1),
+        0.0,
+    )
+    .unwrap();
+    sel::drag(&s, &p, &mut t, &mut Fake, col_x(&p, 1, 5), row_y(&p, 1)).unwrap();
+    sel::release(&mut t);
+    assert_eq!(sel::history_copy_text(&s, &t), "alpha");
+    // Input font 14: 7.538 px per code point; press at column 1, drag to column 4.
+    let w = 7.0 * 14.0 / 13.0;
+    let (which, _) = sel::press(&s, &p, &mut t, &mut Fake, x0 + w, y, 3000.0).unwrap();
+    assert_eq!(which, WHICH_INPUT);
+    assert_eq!(
+        sel::history_copy_text(&s, &t),
+        "",
+        "the history selection is cleared"
+    );
+    assert_eq!(sel::input_range(&t), (None, 1));
+    sel::drag(&s, &p, &mut t, &mut Fake, x0 + 4.0 * w, y + 200.0).unwrap();
+    assert_eq!(sel::input_range(&t), (Some((1, 4)), 4));
+    assert_eq!(sel::release(&mut t), WHICH_INPUT);
+    // Clearing while keeping the input leaves its range alone.
+    assert!(!sel::clear(&mut t, WHICH_INPUT));
+    assert!(sel::clear(&mut t, WHICH_NONE));
+    assert_eq!(sel::input_range(&t).0, None);
+}

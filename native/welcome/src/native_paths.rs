@@ -526,4 +526,21 @@ mod tests {
             .unwrap()
             .ends_with(&format!("LD_LIBRARY_PATH={}\n", occt.display())));
     }
+
+    #[test]
+    fn ui_core_is_the_adjacent_library_unless_inherited() {
+        let t = tree("ui core");
+        let r = &t.0;
+        let none = |_: &str| None;
+        assert_eq!(ui_core_line(r, "linux", &none).1, "");
+        // Only the application-adjacent library counts (one in-process instance).
+        put(r.join("native/ui_core/target/release/libnarwhal_ui_core.so"));
+        assert_eq!(ui_core_line(r, "linux", &none).1, "");
+        let lib = put(r.join("narwhal3d/native/libnarwhal_ui_core.so"));
+        assert_eq!(ui_core_line(r, "linux", &none).1, lib.to_string_lossy());
+        let inherited = |k: &str| (k == "NARWHAL_UI_CORE_LIBRARY").then(|| "/x/ui.so".to_string());
+        assert_eq!(ui_core_line(r, "linux", &inherited).1, "/x/ui.so");
+        let report = launcher_test_report(r, "linux", "x86_64", &none);
+        assert!(report.starts_with(&format!("NARWHAL_UI_CORE_LIBRARY={}\n", lib.display())));
+    }
 }

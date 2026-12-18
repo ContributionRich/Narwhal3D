@@ -1680,171 +1680,102 @@ def _click_command_bar(win_x, win_y):
 
 
 # ---- command-bar text selection (#1028) ----------------------------------------
-# Rust (cmdbar_select.rs) owns click counting, word/line units, drag clamping and the
-# ordered range; text_index_at (the draw's glyph metrics) maps x to a column. Here we
-# only route the pointer, push input-line ranges into the TextField, paint and copy.
-_cmdbar_history_layout = native_text_layout.SingleLineTextLayout()
-_cmdbar_input_layout = native_text_layout.SingleLineTextLayout()
-_cmdbar_sel = {"history": None, "input": None, "drag": None}
+# Rust (cmdbar_paint_select.rs) owns it on the painted bar: hit testing the painted rows
+# with the host's glyph metrics, click counting, word/line units, drag clamping, the
+# highlight and the copy text. Here we only route the pointer and apply input-line
+# ranges to the TextField (which the input publication paints).
 
 
-def _cmdbar_selection(which):
-    if _cmdbar_sel[which] is None:
-        _cmdbar_sel[which] = native_cmdbar.CmdbarSelection()
-    return _cmdbar_sel[which]
+def _cmdbar_now_ms():
+    import time
+    return time.monotonic() * 1000.0
 
 
-def _cmdbar_text_items():
-    """(input_text_rect | None, [(history_index, rect)]) from the drawn snapshot."""
-    snap = _cmdbar_snapshot
-    if snap is None:
-        return None, []
-    inp, rows = None, []
-    for it in snap.read_items():
-        if it["kind"] == native_cmdbar.ITEM_INPUT_TEXT:
-            inp = it["rect"]
-        elif it["kind"] == native_cmdbar.ITEM_HISTORY_ROW:
-            rows.append((it["index"], it["rect"]))
-    return inp, rows
-
-
-def _cmdbar_history_font():
-    return _fpx(13.0)
-
-
-def _cmdbar_text_at(rx, ry, *, clamp):
-    """("input", 0, col, text) or ("history", row, col, text) under region (rx, ry).
-
-    With `clamp`, a point outside every row snaps to the nearest visible history row
-    (above the top row = its start, below the bottom row = its end)."""
-    inp, rows = _cmdbar_text_items()
-    st = app_state
-    if inp is not None and not clamp and inp[1] <= ry < inp[3] and rx >= inp[0] - 4:
-        text = shell_input.sync(st.input_buffer).text
-        col = _cmdbar_input_layout.line_index_at(
-            text, rx - round(inp[0]), size=_fpx(design.CONSOLE_INPUT_FONT),
-            dpi_scale=_ui_scale(), font_id=_DEFAULT_FONT_ID)
-        return ("input", 0, col, text)
-    rows = [(i, r) for i, r in rows if 0 <= i < len(st.history)]
-    if not rows:
+def _cmdbar_region_point(win_x, win_y, *, inside):
+    area = _cmdbar_area()
+    region = next((r for r in area.regions if r.type == "WINDOW"), None) if area else None
+    if region is None or (inside and not (region.x <= win_x < region.x + region.width
+                                          and region.y <= win_y < region.y + region.height)):
         return None
-    hit = next(((i, r) for i, r in rows if r[1] <= ry < r[3]), None)
-    if hit is None:
-        if not clamp:
-            return None
-        top = max(rows, key=lambda ir: ir[1][3])
-        bottom = min(rows, key=lambda ir: ir[1][1])
-        if ry >= top[1][3]:
-            return ("history", top[0], -1, st.history[top[0]])
-        return ("history", bottom[0], 1 << 40, st.history[bottom[0]])
-    idx, r = hit
-    text = st.history[idx]
-    col = _cmdbar_history_layout.line_index_at(
-        text, rx - round(r[0]), size=_cmdbar_history_font(), dpi_scale=_ui_scale(),
-        font_id=_DEFAULT_FONT_ID)
-    return ("history", idx, col, text)
+    return win_x - region.x, win_y - region.y
 
 
 def _cmdbar_push_input_selection():
-    sel = _cmdbar_selection("input")
+    _drag, rng, caret = native_cmdbar.select_state()
     field = shell_input.sync(app_state.input_buffer)
-    r = sel.range()
-    if r is None:
-        field.set_caret(sel._state.caret_col, select=False)
+    if rng is None:
+        field.set_caret(caret, select=False)
     else:
-        field.set_caret(r[1], select=False)
-        field.set_caret(r[3], select=True)
+        field.set_caret(rng[0], select=False)
+        field.set_caret(rng[1], select=True)
+
+
+def _cmdbar_deselect_field():
+    field = shell_input.sync(app_state.input_buffer)
+    if field.selection() is not None:
+        field.set_caret(field.caret, select=False)
+        return True
+    return False
 
 
 def _cmdbar_text_press(rx, ry):
     """Start a text selection; True when the press landed on command-bar text."""
-    import time
-    hit = _cmdbar_text_at(rx, ry, clamp=False)
-    # Keep the pressed selection's click history: the Rust state counts double and
-    # triple clicks only across presses it was not cleared between.
-    cmdbar_selection_clear(keep=None if hit is None else hit[0])
-    if hit is None:
-        return False
-    which, row, col, text = hit
-    rows = 1 if which == "input" else len(app_state.history)
-    _cmdbar_selection(which).press(text, row, col, rows, time.monotonic() * 1000.0, rx, ry)
-    _cmdbar_sel["drag"] = which
-    if which == "input":
+    which, _clicks = native_cmdbar.select_press(rx, ry, _cmdbar_now_ms())
+    if which != native_cmdbar.SELECT_INPUT:
+        _cmdbar_deselect_field()
+    if which == native_cmdbar.SELECT_INPUT:
         _cmdbar_push_input_selection()
     redraw_cmdbar()
-    return True
+    return which != native_cmdbar.SELECT_NONE
 
 
 def _cmdbar_press_on_text(win_x, win_y):
     """True when a window point lies on command-bar input or history text."""
-    area = _cmdbar_area()
-    region = next((r for r in area.regions if r.type == "WINDOW"), None) if area else None
-    if region is None or not (region.x <= win_x < region.x + region.width
-                              and region.y <= win_y < region.y + region.height):
+    point = _cmdbar_region_point(win_x, win_y, inside=True)
+    if point is None:
         return False
-    return _cmdbar_text_at(win_x - region.x, win_y - region.y, clamp=False) is not None
+    info = _cmdbar_painted()
+    rx, ry = point
+    inp = info.get('input_rect')
+    if inp is not None and inp[1] <= ry < inp[3] and rx >= inp[0] - 4:
+        return True
+    return any(r[1] <= ry < r[3] for _i, r in info.get('history_rows', ()))
+
+
+def cmdbar_selection_dragging():
+    """True while a command-bar text drag holds the pointer."""
+    return native_cmdbar.select_state()[0] != native_cmdbar.SELECT_NONE
 
 
 def cmdbar_selection_drag(win_x, win_y):
     """Extend a held selection to the pointer; True while a drag is live."""
-    which = _cmdbar_sel["drag"]
-    area = _cmdbar_area()
-    region = next((r for r in area.regions if r.type == "WINDOW"), None) if area else None
-    if which is None or region is None:
+    point = _cmdbar_region_point(win_x, win_y, inside=False)
+    if point is None:
         return False
-    rx, ry = win_x - region.x, win_y - region.y
-    sel = _cmdbar_selection(which)
-    if which == "input":
-        inp, _rows = _cmdbar_text_items()
-        if inp is None:
-            return True
-        text = shell_input.sync(app_state.input_buffer).text
-        col = _cmdbar_input_layout.line_index_at(
-            text, rx - round(inp[0]), size=_fpx(design.CONSOLE_INPUT_FONT),
-            dpi_scale=_ui_scale(), font_id=_DEFAULT_FONT_ID)
-        sel.drag(text, 0, col, 1)
+    which = native_cmdbar.select_drag(*point)
+    if which == native_cmdbar.SELECT_NONE:
+        return False
+    if which == native_cmdbar.SELECT_INPUT:
         _cmdbar_push_input_selection()
-    else:
-        hit = _cmdbar_text_at(rx, ry, clamp=True)
-        if hit is not None and hit[0] == "history":
-            sel.drag(hit[3], hit[1], hit[2], len(app_state.history))
     redraw_cmdbar()
     return True
 
 
 def cmdbar_selection_release():
     """End a held selection drag; True when one was live."""
-    which = _cmdbar_sel["drag"]
-    if which is None:
-        return False
-    _cmdbar_selection(which).release()
-    _cmdbar_sel["drag"] = None
-    return True
+    return native_cmdbar.select_release() != native_cmdbar.SELECT_NONE
 
 
-def cmdbar_selection_clear(keep=None):
-    """Click elsewhere: drop both selections (history and input line) and any drag.
-
-    `keep` ("history" or "input") leaves that selection's state alone for a press that
-    lands on its text: the press replaces the range itself and must see the earlier
-    presses to count a double or triple click."""
-    _cmdbar_sel["drag"] = None
-    field = shell_input.sync(app_state.input_buffer)
-    if keep != "input" and field.selection() is not None:
-        field.set_caret(field.caret, select=False)
+def cmdbar_selection_clear():
+    """Click elsewhere: drop both selections (history and input line) and any drag."""
+    changed = _cmdbar_deselect_field()
+    if native_cmdbar.select_clear() or changed:
         redraw_cmdbar()
-    for which in ("history", "input"):
-        if which == keep:
-            continue
-        if _cmdbar_sel[which] is not None and _cmdbar_sel[which].range() is not None:
-            _cmdbar_sel[which].clear()
-            redraw_cmdbar()
 
 
 def cmdbar_history_copy_text():
     """Selected history text for Ctrl+C, or "" when nothing there is selected."""
-    sel = _cmdbar_sel["history"]
-    return "" if sel is None else sel.copy_text(app_state.history)
+    return native_cmdbar.select_copy_text()
 
 
 def _option_click_line(cmd, opt_name):

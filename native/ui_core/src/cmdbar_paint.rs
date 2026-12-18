@@ -94,6 +94,8 @@ pub struct State {
     pub active_tab: Option<String>,
     pub hovered_tab: Option<String>,
     pub tab_scroll: f64,
+    /// Mouse text selection over the history rows and the input line (#1028).
+    pub text_select: crate::cmdbar_paint_select::Selection,
 }
 
 /// What the last paint laid out; hit tests and the application read this.
@@ -115,6 +117,9 @@ pub struct Painted {
     pub row_h: f64,
     pub scroll: f64,
     pub scroll_max: f64,
+    /// Painted history rows: (history index, rect), and the input text rect.
+    pub history_rows: Vec<(i64, [f64; 4])>,
+    pub input_rect: Option<[f64; 4]>,
 }
 
 pub(crate) static STATE: Mutex<Option<State>> = Mutex::new(None);
@@ -134,6 +139,8 @@ pub(crate) static PAINTED: Mutex<Painted> = Mutex::new(Painted {
     row_h: 0.0,
     scroll: 0.0,
     scroll_max: 0.0,
+    history_rows: Vec::new(),
+    input_rect: None,
 });
 
 #[derive(Debug, PartialEq, Eq)]
@@ -610,6 +617,27 @@ pub fn paint(
                     .ok()
                     .and_then(|i| state.history.get(i))
                 {
+                    painted.history_rows.push((it.index, r));
+                    let cps = points(line);
+                    if let Some((lo, hi)) = state.text_select.history.row_span(it.index, cps.len())
+                    {
+                        let xs = crate::cmdbar_paint_select::span_x(
+                            measure,
+                            font,
+                            theme.font_size,
+                            &cps,
+                            lo as i64,
+                            hi as i64,
+                        )?;
+                        if let Some((a, b)) = xs {
+                            let x0 = r[0].round() + a;
+                            list.blend(true)?;
+                            list.rect(
+                                [x0, r[1], (x0 + 1.0).max(r[0].round() + b), r[3]],
+                                theme.accent_soft,
+                            )?;
+                        }
+                    }
                     text(
                         &mut list,
                         r[0],
@@ -634,15 +662,18 @@ pub fn paint(
                 list.blend(true)?;
                 list.rect(r, theme.accent_soft)?;
             }
-            ITEM_INPUT_TEXT => text(
-                &mut list,
-                r[0],
-                r[1],
-                &state.input_text,
-                theme.input_font,
-                font,
-                theme.input,
-            )?,
+            ITEM_INPUT_TEXT => {
+                painted.input_rect = Some(r);
+                text(
+                    &mut list,
+                    r[0],
+                    r[1],
+                    &state.input_text,
+                    theme.input_font,
+                    font,
+                    theme.input,
+                )?;
+            }
             ITEM_CARET_RECT => list.rect(r, theme.cursor)?,
             _ => {}
         }
@@ -893,6 +924,8 @@ pub fn painted_json(p: &Painted) -> Vec<u8> {
         "row_h": p.row_h,
         "scroll": p.scroll,
         "scroll_max": p.scroll_max,
+        "history_rows": p.history_rows,
+        "input_rect": p.input_rect,
     })
     .to_string()
     .into_bytes()
@@ -919,4 +952,28 @@ pub fn paint_current(width: u32, height: u32) -> Option<Vec<u8>> {
     let (bytes, painted) = paint(&state, width, height, &mut HostMeasure(f), &previous).ok()?;
     *PAINTED.lock().unwrap_or_else(|p| p.into_inner()) = painted;
     Some(bytes)
+}
+
+/// Run a selection event against the published state and the last paint with the host
+/// measurement service, storing the selection it leaves. `None` when nothing is painted.
+pub fn with_selection<T>(
+    event: impl FnOnce(
+        &State,
+        &Painted,
+        &mut crate::cmdbar_paint_select::Selection,
+        &mut dyn Measure,
+    ) -> Result<T, LayoutError>,
+) -> Option<T> {
+    let state = STATE.lock().unwrap_or_else(|p| p.into_inner()).clone()?;
+    if state.measure == 0 {
+        return None;
+    }
+    let f: MeasureFn = unsafe { std::mem::transmute::<usize, MeasureFn>(state.measure) };
+    let painted = PAINTED.lock().unwrap_or_else(|p| p.into_inner()).clone();
+    let mut selection = state.text_select;
+    let out = event(&state, &painted, &mut selection, &mut HostMeasure(f)).ok()?;
+    if let Some(s) = STATE.lock().unwrap_or_else(|p| p.into_inner()).as_mut() {
+        s.text_select = selection;
+    }
+    Some(out)
 }

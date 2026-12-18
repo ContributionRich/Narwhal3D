@@ -9,6 +9,7 @@ pub mod cmdbar;
 mod cmdbar_ffi;
 mod cmdbar_paint;
 mod cmdbar_paint_ffi;
+pub mod cmdbar_paint_select;
 #[cfg(test)]
 mod cmdbar_paint_tests;
 pub mod cmdbar_select;
