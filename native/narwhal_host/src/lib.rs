@@ -4,6 +4,7 @@
 //! objects with the selection core. Display data only: the document's exact NURBS
 //! geometry is never replaced by the meshes and polylines drawn here.
 
+pub mod ai;
 pub mod app;
 pub mod authority;
 pub mod automation;
