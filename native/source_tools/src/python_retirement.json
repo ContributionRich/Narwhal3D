@@ -4857,6 +4857,28 @@
       "note": "Offline V1 foundation for Undo/Redo/ClearUndo admission and consent (#731); 0 B retired pending qualified host activation."
     },
     {
+      "id": "explode-surfaces-offline-v1-foundation",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "ExplodeCmd"
+      ],
+      "bytes": 5593,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/other_commands/explode_surfaces.rs other_commands::explode_surfaces::v1::Session",
+      "status": "twin",
+      "reachable": "runtime activation is deferred; Python ExplodeCmd and bridge.explode_brep still handle production Explode dispatch",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/other_commands_explode_surfaces.rs"
+        ],
+        "mutants": [
+          "native/command_core/src/other_commands/explode_surfaces.rs validate_exact_face accept !face.recipe_valid proxy face list: proxy_only_face_list_without_provenance_is_refused_with_no_plan and plan_validate_rejects_structural_and_provenance_tampering RED, restored GREEN"
+        ]
+      },
+      "issue": 718,
+      "note": "Offline V1 foundation for Explode (surfaces/polysurfaces only) exact-face result planning (#718); 0 B retired pending qualified host activation."
+    },
+    {
       "id": "sphere-preview-inline",
       "python_file": "narwhal3d/preview.py",
       "symbols": [
