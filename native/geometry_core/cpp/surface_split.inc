@@ -153,3 +153,54 @@ extern "C" std::int32_t narwhal_occt_adapter_compound_part(
   } catch (const Standard_Failure&) { return kKernelFailure;
   } catch (...) { return kUnexpectedFailure; }
 }
+
+// OURS: Split Isocurve's cutters. The ONE face of `input`, and for every point (x, y, z) its
+// nearest (u, v) on the face's own surface; `direction` 0 = U (the isocurve running along u,
+// v fixed), 1 = V (along v, u fixed), 2 = both. Each cutter is the surface's own exact
+// isocurve over the face's parameter box, so the split pieces keep the surface unchanged.
+// Output: a compound of edges (Split's `tools`). A point off the surface is refused.
+#include <GeomAPI_ProjectPointOnSurf.hxx>
+extern "C" std::int32_t narwhal_occt_adapter_isocurve_tools(
+    const std::uint8_t* input, std::size_t length, const double* points, std::uint32_t count,
+    std::uint32_t direction, std::uint32_t format, std::uint8_t* output, std::size_t capacity,
+    std::size_t* required) noexcept {
+  if (input == nullptr || length == 0 || points == nullptr || count == 0 || direction > 2 ||
+      required == nullptr || (capacity != 0 && output == nullptr))
+    return kInvalidArgument;
+  *required = 0;
+  try {
+    const TopoDS_Shape shape = deserialize_shape(input, length);
+    TopTools_IndexedMapOfShape faces;
+    TopExp::MapShapes(shape, TopAbs_FACE, faces);
+    if (faces.Extent() != 1) return kPolicyRefused;
+    const TopoDS_Face face = TopoDS::Face(faces(1));
+    const Handle(Geom_Surface) surface = BRep_Tool::Surface(face);
+    if (surface.IsNull()) return kPolicyRefused;
+    double u0, u1, v0, v1;
+    BRepTools::UVBounds(face, u0, u1, v0, v1);
+    const double tolerance = std::max(1e-6, BRep_Tool::Tolerance(face) * 10.0);
+    BRep_Builder builder;
+    TopoDS_Compound tools;
+    builder.MakeCompound(tools);
+    for (std::uint32_t i = 0; i < count; ++i) {
+      const gp_Pnt p(points[3 * i], points[3 * i + 1], points[3 * i + 2]);
+      GeomAPI_ProjectPointOnSurf project(p, surface, u0, u1, v0, v1);
+      if (project.NbPoints() < 1 || project.LowerDistance() > tolerance) return kPolicyRefused;
+      double u, v;
+      project.LowerDistanceParameters(u, v);
+      if (direction != 1) {  // U: along u at this v
+        BRepBuilderAPI_MakeEdge edge(surface->VIso(v), u0, u1);
+        if (!edge.IsDone()) return kPolicyRefused;
+        builder.Add(tools, edge.Edge());
+      }
+      if (direction != 0) {  // V: along v at this u
+        BRepBuilderAPI_MakeEdge edge(surface->UIso(u), v0, v1);
+        if (!edge.IsDone()) return kPolicyRefused;
+        builder.Add(tools, edge.Edge());
+      }
+    }
+    return write_shape(tools, format, output, capacity, required);
+  } catch (const std::invalid_argument&) { return kMalformedBrep;
+  } catch (const Standard_Failure&) { return kKernelFailure;
+  } catch (...) { return kUnexpectedFailure; }
+}

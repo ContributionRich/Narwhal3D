@@ -1370,10 +1370,6 @@ impl Document {
         cutters: &[Id],
         pick: Option<[f64; 3]>,
     ) -> Result<Vec<Object>> {
-        let source = self
-            .objects
-            .get(&id)
-            .ok_or_else(|| Error::new("no such object"))?;
         if cutters.is_empty() {
             return Err(Error::new("refused: no cutting objects"));
         }
@@ -1384,7 +1380,34 @@ impl Document {
             .collect::<Result<_>>()?;
         let refs: Vec<&[u8]> = tools.iter().map(|t| &t[..]).collect();
         let tools = occt::compound(&refs)?;
-        occt::surface_split(&shape, &tools, pick, self.bintools_format())?
+        self.split_by_tools(id, &shape, &tools, pick)
+    }
+
+    /// Split Isocurve (OURS): the one surface `id` split exactly along its own isocurves
+    /// through `points` (`direction` 0 U, 1 V, 2 both); every piece keeps the surface.
+    pub fn split_isocurve(
+        &self,
+        id: Id,
+        points: &[[f64; 3]],
+        direction: u32,
+    ) -> Result<Vec<Object>> {
+        let shape = self.exact_shape_of(id)?;
+        let tools = occt::isocurve_tools(&shape, points, direction, self.bintools_format())?;
+        self.split_by_tools(id, &shape, &tools, None)
+    }
+
+    fn split_by_tools(
+        &self,
+        id: Id,
+        shape: &[u8],
+        tools: &[u8],
+        pick: Option<[f64; 3]>,
+    ) -> Result<Vec<Object>> {
+        let source = self
+            .objects
+            .get(&id)
+            .ok_or_else(|| Error::new("no such object"))?;
+        occt::surface_split(shape, tools, pick, self.bintools_format())?
             .into_iter()
             .map(|piece| {
                 let mut o = self.object_from_master(

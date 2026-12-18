@@ -512,8 +512,22 @@ impl App {
                     }
                     n
                 })
+            } else if r.flags & split::SPLIT_SHRINK != 0 {
+                Err("Shrink=Yes is not implemented in the native host yet".into())
             } else {
-                Err("splitting along isocurves is not implemented in the native host yet".into())
+                let direction = if r.flags & split::SPLIT_DIRECTION_BOTH != 0 {
+                    2
+                } else if r.flags & split::SPLIT_DIRECTION_V != 0 {
+                    1
+                } else {
+                    0
+                };
+                self.split_isocurve(&item.name, &item.rows, direction)
+                    .map(|pieces| {
+                        let n = pieces.len();
+                        surfaces.extend(pieces);
+                        n
+                    })
             };
             match outcome {
                 Ok(n) if n < 2 => lines.push("0".into()),
@@ -530,6 +544,25 @@ impl App {
         }
         self.commit_exact("Split", &remove, made, None, surfaces)?;
         Ok((text, true))
+    }
+
+    /// Split Isocurve: one surface's exact pieces along its own isocurves through
+    /// `points` (host_document `split_isocurve`; `direction` 0 U, 1 V, 2 both).
+    fn split_isocurve(
+        &self,
+        name: &str,
+        points: &[[f64; 3]],
+        direction: u32,
+    ) -> Result<Vec<hd::Object>, String> {
+        let id = self.id_named(name)?;
+        let a = self
+            .history
+            .authority
+            .as_ref()
+            .ok_or("no document: edits need the native document")?;
+        a.doc
+            .split_isocurve(id, points, direction)
+            .map_err(|e| e.message().to_string())
     }
 
     /// A surface's exact pieces cut by `cutters` through OCCT (host_document
@@ -1287,6 +1320,27 @@ mod tests {
         // The host received the solid: a curve on one face cannot separate it, so the
         // exact splitter refuses it by name (not "nothing trimmable under the pick").
         assert!(t.contains("do not separate it exactly"), "{t}");
+        assert_eq!(names(&a), n);
+    }
+
+    #[test]
+    fn split_isocurve_cuts_a_surface_along_its_own_isocurves() {
+        let mut a = app();
+        typed(&mut a, "Plane\n0,0,0\n10,10,0\n");
+        let n = names(&a);
+        typed(
+            &mut a,
+            &format!("Split\n{}\n\nIsocurve\nDirection\nBoth\n4,6,0\n\n", n[0]),
+        );
+        assert_eq!(surfaces(&a).len(), 4, "{:?}", a.hud.cmd.transcript());
+        typed(&mut a, "Undo\n");
+        assert_eq!(names(&a), n);
+        typed(
+            &mut a,
+            &format!("Split\n{}\n\nShrink=Yes\nIsocurve\n4,6,0\n\n", n[0]),
+        );
+        let t = a.hud.cmd.transcript().join("\n");
+        assert!(t.contains("Shrink=Yes is not implemented"), "{t}");
         assert_eq!(names(&a), n);
     }
 }
