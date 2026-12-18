@@ -1315,6 +1315,38 @@ impl Document {
         Ok(out)
     }
 
+    /// Rotate or scale parts (OURS): object `id` with `parts` (0-based OCCT order of its
+    /// master) of `kind` (1 face, 2 edge, 3 vertex) moved by the row-major similarity `m`
+    /// (world coordinates; about a point `p` pass `T(p) * L * T(-p)`), adjacent faces
+    /// re-solved exactly. Returned as a replacement for the same object (same id and
+    /// attributes), exact document form rebuilt from the new master, recipe dropped (it would
+    /// rebuild the old shape). Commit with `Transaction::replace_object` for one Undo. An
+    /// object without a master, or an edit that cannot stay exact, is refused by name.
+    pub fn object_with_transformed_parts(
+        &self,
+        id: Id,
+        kind: u32,
+        parts: &[u32],
+        m: &[f64; 16],
+    ) -> Result<Object> {
+        let source = self
+            .objects
+            .get(&id)
+            .ok_or_else(|| Error::new("no such object"))?;
+        let master = source.master.as_ref().ok_or_else(|| {
+            Error::new("not implemented yet: moving parts needs an exact OCCT master")
+        })?;
+        let moved = occt::part_transform(&master.bintools, kind, parts, m, self.bintools_format())?;
+        let mut out = self.object_from_master(
+            Master::measure(moved.into())?,
+            source.attributes.layer,
+            None,
+        )?;
+        out.id = source.id;
+        out.attributes = source.attributes.clone();
+        Ok(out)
+    }
+
     fn bintools_format(&self) -> u32 {
         self.contract
             .as_ref()

@@ -4566,3 +4566,4 @@ extern "C" std::int32_t narwhal_occt_adapter_make_local_move_fixture(
 #include "recipe_bevels.inc"
 #include "document_master.inc"
 #include "delete_faces.inc"
+#include "part_transform.inc"

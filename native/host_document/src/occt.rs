@@ -93,6 +93,18 @@ mod sys {
             output: *mut u8,
             capacity: usize,
         ) -> i64;
+        pub fn narwhal_geometry_core_part_transform_v1(
+            input: *const u8,
+            length: usize,
+            kind: u32,
+            parts: *const u32,
+            count: usize,
+            matrix: *const f64,
+            format: u32,
+            output: *mut u8,
+            capacity: usize,
+            reason: *mut i32,
+        ) -> i64;
         pub fn narwhal_geometry_core_volume_properties_v1(
             input: *const u8,
             length: usize,
@@ -203,6 +215,74 @@ pub fn delete_faces(bytes: &[u8], faces: &[u32], format: u32) -> Result<Vec<u8>>
 }
 #[cfg(not(has_geometry_core))]
 pub fn delete_faces(_: &[u8], _: &[u32], _: u32) -> Result<Vec<u8>> {
+    Err(Error::new(NOT_BUILT))
+}
+
+/// Why geometry_core refused a part transform, by its `REASON_*` code.
+#[cfg_attr(not(has_geometry_core), allow(dead_code))]
+fn part_refusal(reason: i32) -> String {
+    format!(
+        "refused: {}",
+        match reason {
+            1 => "the object is not exactly one solid",
+            2 => "choose each part once, from this object",
+            3 => "a curved edge joins a moved and a fixed corner",
+            4 => "an adjacent flat face would no longer be flat",
+            5 => "an adjacent curved face would not stay an exact cylinder or cone",
+            6 => "the result would not be one valid closed solid",
+            7 => "not implemented yet: an adjacent flat face with holes",
+            _ => "the part transform cannot stay exact",
+        }
+    )
+}
+
+/// The one solid in `bytes` with `parts` (0-based OCCT order) of `kind` (1 face, 2 edge,
+/// 3 vertex) moved by the row-major similarity `m`, adjacent faces re-solved exactly,
+/// BinTools at `format`. Refusals come back by name.
+#[cfg(has_geometry_core)]
+pub fn part_transform(
+    bytes: &[u8],
+    kind: u32,
+    parts: &[u32],
+    m: &[f64; 16],
+    format: u32,
+) -> Result<Vec<u8>> {
+    let mut reason = 0i32;
+    let mut call = |out: *mut u8, capacity: usize| unsafe {
+        sys::narwhal_geometry_core_part_transform_v1(
+            bytes.as_ptr(),
+            bytes.len(),
+            kind,
+            parts.as_ptr(),
+            parts.len(),
+            m.as_ptr(),
+            format,
+            out,
+            capacity,
+            &mut reason,
+        )
+    };
+    let n = call(std::ptr::null_mut(), 0);
+    if n == -7 {
+        return Err(Error::new(part_refusal(reason)));
+    }
+    if n == -1 {
+        return Err(Error::new(
+            "refused: choose at least one face, edge or vertex, and a rotation or uniform scale",
+        ));
+    }
+    if n < 0 {
+        return Err(core_error(n));
+    }
+    let mut out = vec![0u8; n as usize];
+    let k = call(out.as_mut_ptr(), out.len());
+    if k != n {
+        return Err(core_error(if k < 0 { k } else { -6 }));
+    }
+    Ok(out)
+}
+#[cfg(not(has_geometry_core))]
+pub fn part_transform(_: &[u8], _: u32, _: &[u32], _: &[f64; 16], _: u32) -> Result<Vec<u8>> {
     Err(Error::new(NOT_BUILT))
 }
 

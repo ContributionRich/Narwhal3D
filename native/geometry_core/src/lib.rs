@@ -18,6 +18,7 @@ pub mod freeform;
 pub mod freeform_math;
 pub mod height_field;
 pub mod join;
+pub mod part_transform;
 pub mod preparation;
 pub mod recipe;
 pub mod recipe_batch;
