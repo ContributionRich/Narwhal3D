@@ -7293,6 +7293,59 @@ mod exact_solids {
             (0..3).all(|i| (e[i] - [8.0, 3.0, 4.0][i]).abs() < 1e-12),
             "{e:?}"
         );
+        let close = |p: P3, q: P3| (0..3).all(|i| (p[i] - q[i]).abs() < 1e-9);
+        // Mid of the box's top edge (6,3,4)-(8,3,4).
+        let m = at(&a, narwhal_host_snaps::Mode::Mid, [7.0, 3.0, 4.0]).expect("a mid snap");
+        assert!(close(m, [7.0, 3.0, 4.0]), "{m:?}");
+        // Perp and Tan from a base point to the cylinder's top circle (r 2, z 4): the foot
+        // from (0,5,4) is (0,2,4); a tangent from (4,0,4) touches at (1, sqrt 3, 4).
+        let from = |a: &App, m, near: P3, base: P3| {
+            let mut s = narwhal_host_snaps::Settings::default();
+            s.only(m);
+            let (x, y) = snap::project(a.scene.camera(), near).unwrap();
+            let modes = snap::Modes {
+                first_point: false,
+                ..modes
+            };
+            snap::snap(
+                a.scene.camera(),
+                &a.scene.doc,
+                &a.scene.exact,
+                None,
+                x + 1.0,
+                y,
+                modes,
+                (Some(base), None),
+                &s,
+            )
+            .filter(|s| matches!(s.kind, Some(snap::SnapKind::Osnap(_))))
+            .map(|s| s.point)
+        };
+        let p = from(
+            &a,
+            narwhal_host_snaps::Mode::Perp,
+            [0.0, 2.0, 4.0],
+            [0.0, 5.0, 4.0],
+        );
+        assert!(p.is_some_and(|p| close(p, [0.0, 2.0, 4.0])), "perp {p:?}");
+        let t3 = 3f64.sqrt();
+        let t = from(
+            &a,
+            narwhal_host_snaps::Mode::Tan,
+            [1.0, t3, 4.0],
+            [4.0, 0.0, 4.0],
+        );
+        assert!(t.is_some_and(|p| close(p, [1.0, t3, 4.0])), "tan {t:?}");
+        // Int of a line across the top circle with the exact circle edge: (2,0,4).
+        a.history
+            .add(
+                &mut a.scene.doc,
+                Geometry::Curve(crate::edit::line_curve([-3.0, 0.0, 4.0], [3.0, 0.0, 4.0])),
+            )
+            .unwrap();
+        a.scene.rebuild();
+        let i = at(&a, narwhal_host_snaps::Mode::Int, [2.0, 0.0, 4.0]).expect("an int snap");
+        assert!(close(i, [2.0, 0.0, 4.0]), "{i:?}");
     }
 
     /// ExtrudeCrv of a circle with Solid=Yes: an exact extrusion recipe of the circle's
