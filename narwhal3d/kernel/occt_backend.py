@@ -1919,8 +1919,6 @@ def vertex_at(shape, index):
     return (p.X(), p.Y(), p.Z())
 
 
-def _local_shape_index(shapes, query):
-    return next((i for i, shape in enumerate(shapes) if shape.IsSame(query)), None)
 
 
 def _local_point(vertex):
@@ -1930,193 +1928,59 @@ def _local_point(vertex):
     return point.X(), point.Y(), point.Z()
 
 
+def _native_subobject_json(shape, component, index):
+    """`narwhal_geometry_core_subobject_signature_v1` on the exact master, decoded."""
+    import ctypes
+    import json
+    from .. import native_geometry
+
+    data = shape_to_bytes(shape, triangles=False)
+    detail = ctypes.create_string_buffer(512)
+    with native_geometry._lock:
+        fn = _native_distance_fn(native_geometry, "subobject_signature")
+        n = int(fn(data, len(data), component, index, None, 0, detail, 512))
+        if n > 0:
+            out = (ctypes.c_ubyte * n)()
+            n = int(fn(data, len(data), component, index, out, n, detail, 512))
+    if n <= 0:
+        raise KernelError(detail.value.decode("utf-8", "replace")
+                          or f"native subobject signature failed ({n})")
+    return json.loads(bytes(out))
+
+
 def _local_tolerances(shape):
     """Build/sew and comparison tolerances derived from OCCT and this shape.
 
-    OCCT's 1e-7 geometric confusion and the shape's own stored tolerances govern building.
-    Comparison is deliberately tighter: parametric confusion, coordinate ULPs, and at most
-    one eighth of an input tolerance. The extent terms keep both values meaningful from
-    millimetre-scale micro-parts through kilometre coordinates without permitting an
-    already-loose input tolerance to hide a wrong selected component.
+    NATIVE (`subobject_signature_v1` component 0, recipe_bevels.rs `tolerances_from`):
+    OCCT's 1e-7 geometric confusion and the shape's own stored tolerances govern building;
+    comparison is tighter (parametric confusion, coordinate ULPs, at most one eighth of an
+    input tolerance). An input tolerance too loose for the shape's extent is refused.
     """
-    from OCP.BRep import BRep_Tool
-    from OCP.Precision import Precision
-    from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_VERTEX
-
-    low, high = tight_bbox(shape)
-    extent = max(max(high[i] - low[i] for i in range(3)), Precision.Confusion_s())
-    coordinate = max(1.0, *(abs(value) for value in low + high))
-    ulp = math.ulp(coordinate)
-    input_tolerance = max(
-        BRep_Tool.MaxTolerance_s(shape, TopAbs_VERTEX),
-        BRep_Tool.MaxTolerance_s(shape, TopAbs_EDGE),
-        BRep_Tool.MaxTolerance_s(shape, TopAbs_FACE),
-    )
-    loose_limit = max(1000.0 * Precision.Confusion_s(), extent * 1e-4)
-    if input_tolerance > loose_limit:
-        raise KernelError(
-            f"local move refused: input tolerance {input_tolerance:g} is too large for "
-            f"shape extent {extent:g}")
-    comparison = max(
-        Precision.PConfusion_s(), 64.0 * ulp,
-        min(input_tolerance / 8.0, extent * 1e-10),
-    )
-    build = max(Precision.Confusion_s(), input_tolerance, 8.0 * comparison)
-    sew = min(4.0 * build, loose_limit)
-    return {"build": build, "sew": sew, "compare": comparison,
-            "extent": extent, "input": input_tolerance, "ulp": ulp}
+    try:
+        return _native_subobject_json(shape, 0, 0)
+    except KernelError as exc:
+        raise KernelError(f"local move refused: {exc}") from None
 
 
-def _local_edge_vertices(edge, vertices):
-    from OCP.TopAbs import TopAbs_VERTEX
-    from OCP.TopExp import TopExp_Explorer
-    from OCP.TopoDS import TopoDS
-
-    result = []
-    explorer = TopExp_Explorer(edge, TopAbs_VERTEX)
-    while explorer.More():
-        index = _local_shape_index(vertices, TopoDS.Vertex(explorer.Current()))
-        if index is None:
-            raise KernelError("local move refused: an edge vertex is outside the solid")
-        if index not in result:
-            result.append(index)
-        explorer.Next()
-    return result
 
 
-def _local_curve_type(edge):
-    from OCP.BRep import BRep_Tool
-    from OCP.BRepAdaptor import BRepAdaptor_Curve
-    from OCP.Geom import Geom_TrimmedCurve
-    from OCP.GeomAbs import GeomAbs_BSplineCurve, GeomAbs_Circle, GeomAbs_Ellipse, GeomAbs_Line
-    from OCP.GeomConvert import GeomConvert_CurveToAnaCurve
-    from OCP.Precision import Precision
-
-    if BRep_Tool.Degenerated_s(edge):
-        return "DEGENERATED"
-    adaptor = BRepAdaptor_Curve(edge)
-    curve_type = adaptor.GetType()
-    if curve_type != GeomAbs_BSplineCurve:
-        return str(curve_type).split("_")[-1].upper()
-    first, last = adaptor.FirstParameter(), adaptor.LastParameter()
-    curve = BRep_Tool.Curve_s(edge, first, last)
-    if curve is None:
-        return "BSPLINECURVE"
-    trimmed = Geom_TrimmedCurve(curve, first, last)
-    # Curved targets precede LINE: OCCT's converter reports a misleading tiny LINE gap
-    # for a rational quarter-circle when output parameters are Python value arguments.
-    for target, name in ((GeomAbs_Circle, "CIRCLE"), (GeomAbs_Ellipse, "ELLIPSE"),
-                         (GeomAbs_Line, "LINE")):
-        converter = GeomConvert_CurveToAnaCurve(trimmed)
-        converter.SetTarget(target)
-        try:
-            converted = converter.ConvertToAnalytical(
-                Precision.PConfusion_s(), trimmed, first, last, first, last)
-        except Exception:  # noqa: BLE001
-            converted = False
-        if converted and converter.Gap() <= Precision.PConfusion_s():
-            return name
-    return "BSPLINECURVE"
 
 
-def _local_part_type(part, kind):
-    if kind == "face":
-        return _face_type_name(part)
-    if kind == "edge":
-        return _local_curve_type(part)
-    return "VERTEX"
 
 
-def _local_signature_adjacency(shape, kind, part):
-    from OCP.BRep import BRep_Tool
-    from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE
-    from OCP.TopExp import TopExp_Explorer
-    from OCP.TopoDS import TopoDS
-
-    faces, edges = unique_faces(shape), _unique_edges(shape)
-    if kind == "face":
-        edge_types = []
-        degenerated = 0
-        explorer = TopExp_Explorer(part, TopAbs_EDGE)
-        seen = []
-        while explorer.More():
-            edge = TopoDS.Edge(explorer.Current())
-            if not any(old.IsSame(edge) for old in seen):
-                seen.append(edge)
-                if BRep_Tool.Degenerated_s(edge):
-                    degenerated += 1
-                else:
-                    edge_types.append(_local_curve_type(edge))
-            explorer.Next()
-        return {"edge_types": sorted(edge_types), "real_boundaries": len(edge_types),
-                "degenerated": degenerated}
-    if kind == "edge":
-        adjacent_faces = []
-        for face in faces:
-            explorer = TopExp_Explorer(face, TopAbs_EDGE)
-            while explorer.More():
-                if TopoDS.Edge(explorer.Current()).IsSame(part):
-                    adjacent_faces.append(_face_type_name(face))
-                    break
-                explorer.Next()
-        vertices = _unique_vertices(shape)
-        endpoints = _local_edge_vertices(part, vertices)
-        valences = []
-        for endpoint in endpoints:
-            valences.append(sum(endpoint in _local_edge_vertices(edge, vertices)
-                                for edge in edges))
-        return {"face_types": sorted(adjacent_faces), "endpoint_valences": sorted(valences)}
-
-    vertex_index = _local_shape_index(_unique_vertices(shape), part)
-    edge_types = []
-    face_types_ = []
-    if vertex_index is None:
-        raise KernelError("local move target signature: vertex is outside the parent")
-    vertices = _unique_vertices(shape)
-    incident_edges = [edge for edge in edges
-                      if vertex_index in _local_edge_vertices(edge, vertices)]
-    edge_types = sorted(_local_curve_type(edge) for edge in incident_edges)
-    for face in faces:
-        explorer = TopExp_Explorer(face, TopAbs_EDGE)
-        found = False
-        while explorer.More() and not found:
-            edge = TopoDS.Edge(explorer.Current())
-            found = any(edge.IsSame(incident) for incident in incident_edges)
-            explorer.Next()
-        if found:
-            face_types_.append(_face_type_name(face))
-    return {"edge_types": edge_types, "face_types": sorted(face_types_),
-            "edge_valence": len(incident_edges)}
 
 
 def local_subobject_signature(shape, kind, index):
-    """Return a JSON-safe geometric/topological identity for a local-move target."""
+    """Return a JSON-safe geometric/topological identity for a local-move target.
+
+    NATIVE (`narwhal_geometry_core_subobject_signature_v1`): the same C++ measurement the
+    persisted-bevel resolver matches against (recipe_bevels.inc `bevel_signatures`), so a
+    signature recorded here and one resolved on replay cannot drift apart.
+    """
     _need()
     if kind not in ("face", "edge", "vertex"):
         raise KernelError(f"local move target signature: unsupported kind {kind!r}")
-    parts = {"face": unique_faces(shape), "edge": _unique_edges(shape),
-             "vertex": _unique_vertices(shape)}[kind]
-    position = int(index) - 1
-    if position < 0 or position >= len(parts):
-        raise KernelError(
-            f"local move target signature: {kind} index {index} is outside 1..{len(parts)}")
-    part = parts[position]
-    if kind == "vertex":
-        centroid = _local_point(part)
-        measure = 0.0
-        bounds = centroid, centroid
-    else:
-        measure, centroid = _local_part_measure(part, kind)
-        bounds = tight_bbox(part)
-    return {
-        "version": 1,
-        "component": kind,
-        "type": _local_part_type(part, kind),
-        "measure": float(measure),
-        "centroid": [float(value) for value in centroid],
-        "bounds": [[float(value) for value in corner] for corner in bounds],
-        "adjacency": _local_signature_adjacency(shape, kind, part),
-    }
+    return _native_subobject_json(shape, ("face", "edge", "vertex").index(kind) + 1, int(index))
 
 
 def resolve_edge_targets(shape, hints, targets):
@@ -2137,17 +2001,6 @@ def resolve_edge_targets(shape, hints, targets):
     return list(outcome.data)
 
 
-def _local_part_measure(part, kind):
-    # Native twin: recipe_bevels.inc bevel_signatures (span_safe_surface at the same eps).
-    if kind != "edge":
-        return _surface_properties(part, 1e-10)
-    from OCP.BRepGProp import BRepGProp
-    from OCP.GProp import GProp_GProps
-
-    props = GProp_GProps()
-    BRepGProp.LinearProperties_s(part, props)
-    center = props.CentreOfMass()
-    return props.Mass(), (center.X(), center.Y(), center.Z())
 
 
 def local_continuity_report(shape):
@@ -2868,6 +2721,8 @@ def _native_distance_fn(native_geometry, name):
         "planar_polyhedron": [ctypes.c_char_p, sz, dp, sz, ctypes.c_char_p, sz],
         "split_curve_report": [ctypes.c_char_p, sz, ctypes.POINTER(ctypes.c_ubyte), sz,
                                ctypes.c_char_p, sz],
+        "subobject_signature": [ctypes.c_char_p, sz, ctypes.c_uint32, ctypes.c_uint64,
+                                ctypes.POINTER(ctypes.c_ubyte), sz, ctypes.c_char_p, sz],
         "subobject_topology": [ctypes.c_char_p, sz, ctypes.c_double, ctypes.c_double, dp, sz,
                                ctypes.c_char_p, sz],
         "display_mesh": [ctypes.c_char_p, sz, ctypes.c_double, ctypes.c_double,

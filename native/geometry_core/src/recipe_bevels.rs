@@ -2143,6 +2143,111 @@ pub unsafe extern "C" fn narwhal_geometry_core_bevel_sections_v1(
     .unwrap_or(crate::ERROR_UNEXPECTED_FAILURE)
 }
 
+/// `occt_backend.local_subobject_signature` (components 1 face, 2 edge, 3 vertex, 1-based
+/// `index` in `TopExp::MapShapes` order) or, for component 0, `_local_tolerances` -- as
+/// UTF-8 JSON measured on exact BinTools bytes.
+pub fn subobject_signature_json(
+    brep: &[u8],
+    component: u32,
+    index: u64,
+) -> Result<Vec<u8>, Refusal> {
+    if component > VERTEX {
+        return Err(refuse(format!(
+            "local move target signature: unsupported kind {component}"
+        )));
+    }
+    let replay = Replay::new(false)?;
+    let status =
+        unsafe { narwhal_occt_adapter_replay_bytes(replay.context(), brep.as_ptr(), brep.len()) };
+    replay.check(status, "signature")?;
+    let value = if component == 0 {
+        let t = local_tolerances(&replay, "signature")?;
+        let mut m = [0.0f64; 11];
+        let status = unsafe {
+            narwhal_occt_adapter_replay_tolerance_inputs(replay.context(), m.as_mut_ptr())
+        };
+        replay.check(status, "signature")?;
+        let coordinate = m[..6].iter().fold(1.0f64, |acc, v| acc.max(v.abs()));
+        json!({"build": t.build, "sew": t.sew, "compare": t.compare, "extent": t.extent,
+               "input": t.input, "ulp": ulp(coordinate)})
+    } else {
+        let parts = signatures(&replay, "signature", component)?;
+        let name = ["", "face", "edge", "vertex"][component as usize];
+        let position = usize::try_from(index).unwrap_or(0);
+        let Some(part) = position.checked_sub(1).and_then(|p| parts.get(p)) else {
+            return Err(refuse(format!(
+                "local move target signature: {name} index {index} is outside 1..{}",
+                parts.len()
+            )));
+        };
+        json!({"version": 1, "component": part.component, "type": part.kind,
+               "measure": part.measure, "centroid": part.centroid, "bounds": part.bounds,
+               "adjacency": part.adjacency})
+    };
+    serde_json::to_vec(&value).map_err(|_| refuse("signature could not be encoded"))
+}
+
+/// The last query: (input bytes, component, index, JSON), so the fill pass reuses it.
+type SignatureEntry = (Vec<u8>, u32, u64, Vec<u8>);
+
+static LAST_SIGNATURE: std::sync::Mutex<Option<SignatureEntry>> = std::sync::Mutex::new(None);
+
+/// Two-pass C ABI for [`subobject_signature_json`]: returns the JSON length (writing it only
+/// when `capacity` holds it all), or a negative error with a NUL-terminated `detail`.
+///
+/// # Safety
+///
+/// `brep` readable for `brep_length` bytes; `output` writable for `capacity` bytes when
+/// nonzero; `detail` writable for `detail_capacity` bytes when nonzero.
+#[allow(clippy::too_many_arguments)]
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_subobject_signature_v1(
+    brep: *const u8,
+    brep_length: usize,
+    component: u32,
+    index: u64,
+    output: *mut u8,
+    capacity: usize,
+    detail: *mut u8,
+    detail_capacity: usize,
+) -> i64 {
+    catch_unwind(AssertUnwindSafe(|| {
+        write_detail(detail, detail_capacity, "");
+        if brep_length == 0 || !span_metadata_is_valid(brep, brep_length) {
+            return ERROR_INVALID_ARGUMENT;
+        }
+        if brep_length > MAX_BUFFER_BYTES || capacity > MAX_BUFFER_BYTES {
+            return ERROR_LIMIT_EXCEEDED;
+        }
+        if capacity != 0
+            && (output.is_null() || spans_overlap(brep, brep_length, output.cast_const(), capacity))
+        {
+            return ERROR_INVALID_ARGUMENT;
+        }
+        let input = unsafe { std::slice::from_raw_parts(brep, brep_length) };
+        let mut cache = LAST_SIGNATURE.lock().unwrap_or_else(|e| e.into_inner());
+        let hit =
+            matches!(&*cache, Some((b, c, i, _)) if b == input && *c == component && *i == index);
+        if !hit {
+            match subobject_signature_json(input, component, index) {
+                Ok(json) => *cache = Some((input.to_vec(), component, index, json)),
+                Err(refusal) => {
+                    write_detail(detail, detail_capacity, &refusal.detail);
+                    return refusal.code;
+                }
+            }
+        }
+        let length = cache.as_ref().map_or(0, |entry| entry.3.len());
+        if capacity >= length {
+            if let Some((_, _, _, json)) = cache.take() {
+                unsafe { ptr::copy_nonoverlapping(json.as_ptr(), output, length) };
+            }
+        }
+        length as i64
+    }))
+    .unwrap_or(ERROR_UNEXPECTED_FAILURE)
+}
+
 #[cfg(test)]
 mod tests {
 
@@ -2485,6 +2590,58 @@ mod tests {
     }
 
     #[test]
+    fn subobject_signatures_measure_one_part_and_refuse_by_name() {
+        let required = unsafe {
+            crate::narwhal_geometry_core_make_box_brep(12.0, 8.0, 6.0, ptr::null_mut(), 0)
+        };
+        let mut brep = vec![0u8; required as usize];
+        let written = unsafe {
+            crate::narwhal_geometry_core_make_box_brep(
+                12.0,
+                8.0,
+                6.0,
+                brep.as_mut_ptr(),
+                brep.len(),
+            )
+        };
+        assert_eq!(written, required);
+        let get = |component, index| -> Value {
+            serde_json::from_slice(&subobject_signature_json(&brep, component, index).unwrap())
+                .unwrap()
+        };
+        let face = get(FACE, 1);
+        assert_eq!(face["type"], "PLANE");
+        assert_eq!(face["adjacency"]["real_boundaries"], 4);
+        assert_eq!(
+            face["adjacency"]["edge_types"],
+            json!(["LINE", "LINE", "LINE", "LINE"])
+        );
+        // Face 1 of a box is an 8 x 6 side: area 48, centroid on its plane.
+        assert!((face["measure"].as_f64().unwrap() - 48.0).abs() < 1e-9);
+        let edge = get(EDGE, 1);
+        assert_eq!(
+            edge["adjacency"],
+            json!({"face_types": ["PLANE", "PLANE"], "endpoint_valences": [3, 3]})
+        );
+        assert!((edge["measure"].as_f64().unwrap() - 6.0).abs() < 1e-9);
+        let vertex = get(VERTEX, 8);
+        assert_eq!(vertex["adjacency"]["edge_valence"], 3);
+        assert_eq!(vertex["bounds"][0], vertex["bounds"][1]);
+        assert_eq!(vertex["measure"], 0.0);
+        let tolerances = get(0, 0);
+        assert!(tolerances["compare"].as_f64().unwrap() < tolerances["build"].as_f64().unwrap());
+        assert!(tolerances["ulp"].as_f64().unwrap() > 0.0);
+        let err = subobject_signature_json(&brep, EDGE, 13).unwrap_err();
+        assert!(
+            err.detail.contains("edge index 13 is outside 1..12"),
+            "{}",
+            err.detail
+        );
+        assert!(subobject_signature_json(&brep, FACE, 0).is_err());
+        assert!(subobject_signature_json(&brep, 4, 1).is_err());
+    }
+
+    #[test]
     fn resolve_edge_targets_core_resolves_one_based_and_refuses_bad_targets() {
         let required = unsafe {
             crate::narwhal_geometry_core_make_box_brep(12.0, 8.0, 6.0, ptr::null_mut(), 0)
@@ -2699,9 +2856,21 @@ mod brep_conversion_tests {
     fn planar_patch_declined_at_the_tolerance_is_still_recognised_within_it() {
         // MEASURED (a sheared real brep): ConvertToAnalytical(1e-9) declines this planar
         // bilinear patch although its deviation is 2.2e-15; it accepts it at 1e-8.
-        let p11 = [8.006_504_585_212_623, -0.157_852_180_202_296_55, 2.246_371_507_755_903];
-        let p12 = [7.717_873_715_456_456, -0.499_300_625_670_667_7, 2.074_583_901_464_684];
-        let p21 = [8.313_472_293_320_258, -0.294_912_098_066_711_15, 2.261_071_200_359_463_5];
+        let p11 = [
+            8.006_504_585_212_623,
+            -0.157_852_180_202_296_55,
+            2.246_371_507_755_903,
+        ];
+        let p12 = [
+            7.717_873_715_456_456,
+            -0.499_300_625_670_667_7,
+            2.074_583_901_464_684,
+        ];
+        let p21 = [
+            8.313_472_293_320_258,
+            -0.294_912_098_066_711_15,
+            2.261_071_200_359_463_5,
+        ];
         let ex: [f64; 3] = std::array::from_fn(|i| p12[i] - p11[i]);
         let ey: [f64; 3] = std::array::from_fn(|i| p21[i] - p11[i]);
         let n = [

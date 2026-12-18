@@ -116,8 +116,8 @@ for kind, index in (("vertex", 3), ("edge", 1), ("face", 1)):
     replay = occt.from_recipe(recipe)
     assert topology(replay) == (1, 4, 4)
     assert occt.is_valid(replay) and not occt.is_airtight(replay)
-    old_area, _ = occt._local_part_measure(moved_shape, "face")
-    replay_area, _ = occt._local_part_measure(replay, "face")
+    old_area, _ = occt._surface_properties(moved_shape, 1e-10)
+    replay_area, _ = occt._surface_properties(replay, 1e-10)
     assert abs(old_area - replay_area) <= 1e-8
 
 # Exact local moves are native-only: without the core, every Sweep1 part is refused BY

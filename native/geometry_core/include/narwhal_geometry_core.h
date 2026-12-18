@@ -135,6 +135,11 @@ int64_t narwhal_geometry_core_subobject_topology_v1(const uint8_t*, size_t, doub
  * ids 1-based in the unique maps, outer loop first and outward. Refusals are negative with a
  * NUL detail ("the object is not one closed solid", "edge 3 is CURVED", ...). */
 int64_t narwhal_geometry_core_planar_polyhedron_v1(const uint8_t*, size_t, double*, size_t, char*, size_t);
+/* occt_backend.local_subobject_signature / _local_tolerances: (brep, len, component 0 tolerances
+ * | 1 face | 2 edge | 3 vertex, 1-based index, out, capacity, detail, detail_cap) -> UTF-8 JSON
+ * length (written only when capacity holds it), or negative error with detail. */
+int64_t narwhal_geometry_core_subobject_signature_v1(const uint8_t*, size_t, uint32_t, uint64_t,
+                                                     uint8_t*, size_t, char*, size_t);
 /* How each split curve meets a ONE-face surface: UTF-8 JSON {"a": recipe, "curves":
  * [[curve, normal|null], ...]} -> one code per curve into out (0 on the surface, 1 projected
  * along its plane normal, 2 pulled by closest points, 3 misses). Returns the curve count

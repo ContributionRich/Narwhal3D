@@ -2948,6 +2948,33 @@
       "note": "Deleted the OCP STEPControl_Writer/Interface_Static twin. test_native_recipe_replay already proved the retired Python and the native writer byte-identical after timestamp normalization for 7 shapes x 3 units; it now checks that the written file holds exactly the native bytes. An unknown unit is still refused by name before the native call."
     },
     {
+      "id": "occt-python-local-subobject-signature",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "local_subobject_signature",
+        "_local_tolerances"
+      ],
+      "inline": true,
+      "bytes": 8218,
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/recipe_bevels.rs narwhal_geometry_core_subobject_signature_v1 (recipe_bevels.inc bevel_signatures + tolerances_from, the measurement the persisted edge_targets resolver already matched against)",
+      "status": "retired",
+      "reachable": "Local face/edge/vertex move targets (bridge local move), bevel edge_targets recording, and the local B-rep move oracle tolerances",
+      "evidence": {
+        "tests": [
+          "native/geometry_core/src/recipe_bevels.rs",
+          "spike/test_local_brep_move_oracle.py",
+          "spike/test_bug104_subobject_move.py"
+        ],
+        "mutants": [
+          "index taken 0-based (parts.get(position)): test_local_brep_move_oracle RED (sphere pole boundary)",
+          "build/compare tolerances swapped: test_local_brep_move_oracle RED (ordered compare/build/sew, 3 checks)"
+        ]
+      },
+      "issue": null,
+      "note": "Parity before deletion: 30 recipe shapes, every face/edge/vertex signature plus tolerances, 555 identical values and 90 matching out-of-range refusals, 0 differences. Deleted helpers: _local_shape_index, _local_edge_vertices, _local_curve_type, _local_part_type, _local_signature_adjacency, _local_part_measure. test_bug104 now measures the face area with _surface_properties at the same 1e-10 epsilon the deleted _local_part_measure used."
+    },
+    {
       "id": "document-worker-dead-exclusive-volume",
       "python_file": "narwhal3d/document_worker.py",
       "symbols": [
