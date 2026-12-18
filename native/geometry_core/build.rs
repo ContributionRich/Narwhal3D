@@ -959,6 +959,7 @@ fn main() {
     println!("cargo:rerun-if-changed=cpp/freeform_adapter.inc");
     println!("cargo:rerun-if-changed=cpp/preparation_adapter.inc");
     println!("cargo:rerun-if-changed=cpp/join_adapter.inc");
+    println!("cargo:rerun-if-changed=cpp/delete_faces.inc");
     println!("cargo:rerun-if-changed=cpp/cap_adapter.inc");
     println!("cargo:rerun-if-changed=cpp/exact_budget.inc");
     println!("cargo:rerun-if-changed=cpp/exact_conversion.inc");
