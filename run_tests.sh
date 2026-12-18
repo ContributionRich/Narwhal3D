@@ -799,6 +799,7 @@ PURE_SUITES=(
     spike/test_ellipse_markfoci_ignored.py
     spike/test_t117.py
     spike/test_divide_split_equal_chord.py
+    spike/test_extend_host_session.py
     spike/test_research13_commands.py
     spike/test_what.py
     spike/test_curve_tools.py

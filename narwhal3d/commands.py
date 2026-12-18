@@ -14386,16 +14386,10 @@ class ProjectToCPlaneCmd(Command):
 class ExtendCmd(Command):
     """`Extend` -- lengthen curves to boundary objects, by a typed length, or dynamically.
 
-    command_core owns the phases (boundaries or a length, then the curves, each extended at
-    the end nearest its pick; Enter with no boundary for dynamic extend), the Type/Join
-    options, Undo of the last curve, every refusal and message, and the geometry: the host
-    feeds each named object's exact NURBS form (a polycurve's end segments first) and Rust
-    builds the extension -- a merged line or polyline, a same-radius arc on the same circle,
-    or a tangent line joined beside a free-form end -- and solves the boundary crossing on the
-    exact tangent line or circle (`native/command_core/src/extend.rs`). `Type=Smooth`, and
-    `Natural` on a free-form end, are refused by name rather than approximated. Python keeps
-    the host glue: reading curves out of the document and rebuilding, joining and replacing
-    the exact output curves in one Undo record. The live dynamic preview is not ported yet."""
+    command_core owns the phases, options, refusals, the exact extensions and the live preview
+    (`native/command_core/src/extend.rs`); Smooth is refused by name, never approximated.
+    Python feeds each object's exact NURBS form (a polycurve's end segments first), rebuilds,
+    joins and replaces the output curves in one Undo record, and draws the preview."""
 
     name = "Extend"
     description = ("Extend curves to boundary objects, or by a typed length "
@@ -14425,8 +14419,13 @@ class ExtendCmd(Command):
         return super().prompt if self._native is None else self._native_prompt
 
     def preview_curves(self, resolve, cursor):
-        """The live dynamic preview moves to the native session next; none until then."""
-        return []
+        """Display-only live dynamic extension, built by the session from the cursor."""
+        try:
+            curves = self._native.preview_curves(cursor) if cursor and self._state() else []
+        except native_command.CommandError:
+            return []
+        return [[tuple(c.cvs[i:i + 3]) for i in (0, 4)] if c.kind == native_command.OUT_CURVE_LINE
+                else bridge.sample_curve_xyz(nurbs_data.from_output(c), 48) for c in curves]
 
     def _state(self):
         try:

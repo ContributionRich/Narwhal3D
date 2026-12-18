@@ -388,6 +388,7 @@ const REVIEWED_DISPATCH_SHA: &str =
 // #617: + native Loft command host suite (BLENDER_SUITES).
 // Divide exact stations: - the sampled-polyline divide adapter suite (adapter deleted).
 // Native Extend: - the Python extend.py / native_extend.py suites (modules deleted).
+// Native Extend preview: + Extend host session suite (PURE_SUITES).
 const REVIEWED_ADDITIONS: [&str; 153] = [
     r#"    spike/test_changedegree.py
 "#,
@@ -799,6 +800,8 @@ fi
     r#"    run "Plan parallel CPlane view live" "$PYTHON" spike/test_plan_gui.py --launch
 "#,
     r#"    spike/test_divide_split_equal_chord.py
+"#,
+    r#"    spike/test_extend_host_session.py
 "#,
     r#"    spike/test_flip_dir.py
 "#,

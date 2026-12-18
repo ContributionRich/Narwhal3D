@@ -139,6 +139,7 @@ class _EffectCurve(ctypes.Structure):
         ("cv_count", ctypes.c_size_t)]
 
 
+_PREVIEW = collections.namedtuple("_Preview", "request effect")(0, 0)
 EffectCurve = collections.namedtuple(
     "EffectCurve", "kind join group flags degree rational knots cvs")
 
@@ -387,6 +388,8 @@ def _lib():
             lib.nc_session_set_cylinder_sticky.restype = ctypes.c_int32
             lib.nc_session_set_document_tolerance.argtypes = [_Session, ctypes.c_double]
             lib.nc_session_set_document_tolerance.restype = ctypes.c_int32
+            lib.nc_session_set_preview_cursor.argtypes = [_Session] + [ctypes.c_double] * 3
+            lib.nc_session_set_preview_cursor.restype = ctypes.c_int32
             lib.nc_session_effect_curve.argtypes = [_Session, ctypes.POINTER(_EffectCurve)]
             lib.nc_session_effect_curve.restype = ctypes.c_int32
             lib.nc_session_preview_points.argtypes = [_Session, ctypes.POINTER(_Points)]
@@ -588,6 +591,13 @@ class Session:
             out.append(EffectCurve(r.kind, r.join, r.group, r.flags, r.degree, bool(r.rational),
                                    tuple(kb[:r.knot_count]), tuple(cb[:4 * r.cv_count])))
         return out
+
+    def preview_curves(self, cursor):
+        """The exact live preview curves for the WORLD cursor (display only)."""
+        status = _lib().nc_session_set_preview_cursor(self._handle, *map(float, cursor))
+        if status:
+            raise CommandError(f"nc_session_set_preview_cursor failed ({status})")
+        return self.effect_curves(_PREVIEW)
 
     def preview_points(self):
         """The world points collected so far in this session (read-only, for host preview, #322)."""

@@ -1167,6 +1167,7 @@
       "spike/test_sweep1_mouse_inputs.py",
       "spike/test_t117.py",
       "spike/test_divide_split_equal_chord.py",
+      "spike/test_extend_host_session.py",
       "spike/test_textfield.py",
       "spike/test_array_linear_spacing.py",
       "spike/test_transform_cmds.py",

@@ -1,9 +1,5 @@
-"""Extend's host glue without a window: what `ExtendCmd` feeds its native session and the live
-dynamic preview it draws from it. Runs on the bundled Python (rhino3dm + the native libraries).
-
-A polycurve is fed with its end segments first; without them the session sees only the whole
-curve's NURBS, cannot tell that it ends in an arc, and a Natural extension there is refused.
-"""
+"""`ExtendCmd` host glue without a window: the curves it feeds and the live dynamic preview.
+A polycurve's end segments must be fed, else its arc end is not seen and Natural refuses it."""
 import math
 import os
 import sys
@@ -15,8 +11,6 @@ from narwhal3d import commands  # noqa: E402
 
 
 class Ctx:
-    """The document as `ExtendCmd` reads it: names to geometry, nothing else."""
-
     def __init__(self, **geoms):
         self.geoms = geoms
 
@@ -25,14 +19,13 @@ class Ctx:
 
 
 def dynamic(geom, pick):
-    """`Extend`, Enter for dynamic extend, then the curve picked near `pick`."""
     ctx = Ctx(C=geom)
     cmd = commands.ExtendCmd()
     cmd.begin(ctx)
     assert cmd._feed("", ctx)[1] is False
     cmd.pick_points = {cmd.step_index: pick}
     message, done = cmd._feed("C", ctx)
-    assert not done and cmd.prompt.startswith("Pick the end of the extension"), (message, cmd.prompt)
+    assert not done and cmd.prompt.startswith("Pick the end of the extension"), message
     return cmd, ctx
 
 

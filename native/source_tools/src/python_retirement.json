@@ -1570,15 +1570,19 @@
       ],
       "bytes": 27529,
       "native_adapter": "narwhal3d/native_command.py",
-      "native_replacement": "native/command_core/src/extend.rs (CommandId Extend=33 / CREATE_EXTEND=35, nc_session_effect_curve, nc_session_set_document_tolerance); pure_core curvex::curve_curve_hits / arc_nurbs",
+      "native_replacement": "native/command_core/src/extend.rs (CommandId Extend=33 / CREATE_EXTEND=35, nc_session_effect_curve, nc_session_set_document_tolerance, nc_session_set_preview_cursor); pure_core curvex::curve_curve_hits / arc_nurbs",
       "status": "retired",
       "reachable": "none: ExtendCmd is a native session; the host only feeds curves and rebuilds, joins and replaces the exact output curves; a missing application core raises CommandError with no Python fallback",
       "evidence": {
         "tests": [
           "native/command_core/src/extend/parity.rs",
-          "native/command_core/tests/extend.rs"
+          "native/command_core/tests/extend.rs",
+          "spike/test_extend_host_session.py"
         ],
         "mutants": [
+          "Type dropped from the dynamic pick: parity.rs preview RED (11 of 360), tests/extend.rs preview RED",
+          "preview built as Join=Merge: parity.rs preview RED (47 of 360)",
+          "polycurve end segments not fed: test_extend_host_session.py RED",
           "arc output not reversed toward the kept end: parity.rs RED (36 of 216)",
           "boundary crossing at the end kept (length <= tol not skipped): parity.rs boundary lengths RED",
           "arc class hint ignored: both parity tests RED",
