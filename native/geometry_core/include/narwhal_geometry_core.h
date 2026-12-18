@@ -110,6 +110,8 @@ int64_t narwhal_geometry_core_document_differences_v1(const uint8_t*, size_t, co
 int64_t narwhal_geometry_core_face_covers_translated_v1(const uint8_t*, size_t, const uint8_t*, size_t, const double*, int32_t*);
 int64_t narwhal_geometry_core_shape_facts_v1(const uint8_t*, size_t, uint64_t*);
 int64_t narwhal_geometry_core_face_summaries_v1(const uint8_t*, size_t, double*, size_t);
+int64_t narwhal_geometry_core_face_edge_descriptors_v1(const uint8_t*, size_t, uint32_t, int64_t*, size_t);
+int64_t narwhal_geometry_core_nearest_face_v1(const uint8_t*, size_t, uint32_t, const double*, double*);
 int64_t narwhal_geometry_core_mass_properties_v1(const uint8_t*, size_t, uint32_t, double*);
 int64_t narwhal_geometry_core_tight_bbox_v1(const uint8_t*, size_t, uint32_t, double*);
 int64_t narwhal_geometry_core_edge_curves_v1(const uint8_t*, size_t, uint8_t*, size_t);

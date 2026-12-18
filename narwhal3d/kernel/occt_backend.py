@@ -2409,82 +2409,39 @@ def face_edge_descriptors(shape, face_index):
     """Extract 1-based edge IDs and seam/degenerate flags belonging to face `face_index`.
 
     Returns ``{"face_edges": [...], "face_edge_flags": [...], "valid_edges": [...]}``
-    for pure-Rust selection planning in :mod:`narwhal3d.native_bevel_options`.
+    for pure-Rust selection planning in :mod:`narwhal3d.native_bevel_options`. NATIVE
+    (`narwhal_geometry_core_face_edge_descriptors_v1`): edge continuity is classified by
+    `BRepLib::EncodeRegularity` on a copy, so the operand is never modified.
     """
+    import ctypes
+    from .. import native_bevel_options, native_geometry
+
     _need()
-    from OCP.BRep import BRep_Tool
-    from OCP.BRepBuilderAPI import BRepBuilderAPI_Copy
-    from OCP.BRepLib import BRepLib
-    from OCP.GeomAbs import (GeomAbs_C1, GeomAbs_C2, GeomAbs_C3, GeomAbs_CN,
-                             GeomAbs_G1, GeomAbs_G2)
-    from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE
-    from OCP.TopExp import TopExp, TopExp_Explorer
-    from OCP.TopoDS import TopoDS
-    from OCP.collections import (
-        IndexedDataMap_TopoDS_Shape_List_TopoDS_Shape_TopTools_ShapeMapHasher as _Ancestors,
-        IndexedMap_TopoDS_Shape_TopTools_ShapeMapHasher as _Map)
-
-    from .. import native_bevel_options
-
-    try:
-        copied = BRepBuilderAPI_Copy(shape, True).Shape()
-        BRepLib.EncodeRegularity_s(copied)
-    except Exception as exc:  # noqa: BLE001
-        raise KernelError(f"FaceEdges: failed to classify edge continuity: {exc}") from exc
-
-    fmap = _Map()
-    TopExp.MapShapes_s(copied, TopAbs_FACE, fmap)
-    fcount = fmap.Extent()
     idx = int(face_index)
+    data = _distance_bytes(shape)
+    if not 0 < len(data) <= native_geometry.MAX_BUFFER_BYTES:
+        raise KernelError("FaceEdges: input exceeds transport budget")
+    native_index = idx if idx == face_index and 1 <= idx <= 0xFFFFFFFF else 0
+    with native_geometry._lock:
+        fn = _native_distance_fn(native_geometry, "face_edge_descriptors")
+        rows = int(fn(data, len(data), native_index, None, 0))
+        if rows >= 0:
+            out = (ctypes.c_int64 * (2 + 2 * rows))()
+            again = int(fn(data, len(data), native_index, out, 2 + 2 * rows))
+            if again != rows:
+                raise KernelError(f"FaceEdges: native edge descriptors changed ({again})")
+    if rows < 0:
+        raise KernelError(f"FaceEdges: failed to classify edge continuity ({rows})")
+    fcount, ecount = int(out[0]), int(out[1])
     if idx != face_index or not 1 <= idx <= fcount:
         raise KernelError(f"face index {face_index} out of range; this shape has {fcount} "
                           f"faces numbered 1..{fcount}")
-    emap = _Map()
-    TopExp.MapShapes_s(copied, TopAbs_EDGE, emap)
-    ecount = emap.Extent()
-    ef_ancestors = _Ancestors()
-    TopExp.MapShapesAndAncestors_s(copied, TopAbs_EDGE, TopAbs_FACE, ef_ancestors)
-    tangent_continuities = (
-        GeomAbs_G1, GeomAbs_G2, GeomAbs_C1, GeomAbs_C2, GeomAbs_C3, GeomAbs_CN
-    )
-
-    face = TopoDS.Face(fmap.FindKey(idx))
-    face_edges = []
-    face_edge_flags = []
-    exp = TopExp_Explorer(face, TopAbs_EDGE)
-    while exp.More():
-        edge = TopoDS.Edge(exp.Current())
-        eid = int(emap.FindIndex(edge))
-        if eid >= 1:
-            faces = ([TopoDS.Face(f) for f in ef_ancestors.FindFromKey(edge)]
-                     if ef_ancestors.Contains(edge) else [])
-            is_seam = bool(BRep_Tool.Degenerated_s(edge) or any(
-                BRep_Tool.IsClosed_s(edge, f) for f in faces))
-            distinct_faces = []
-            for f in faces:
-                if not any(f.IsSame(prev) for prev in distinct_faces):
-                    distinct_faces.append(f)
-            is_tangent = False
-            if len(distinct_faces) == 2:
-                try:
-                    continuity = BRep_Tool.Continuity_s(
-                        edge, distinct_faces[0], distinct_faces[1])
-                except Exception as exc:  # noqa: BLE001
-                    raise KernelError(
-                        f"FaceEdges: failed to read edge continuity on edge {eid}: {exc}"
-                    ) from exc
-                is_tangent = continuity in tangent_continuities
-            flags = 0
-            if is_seam:
-                flags |= native_bevel_options.EDGE_FLAG_SEAM_OR_DEGENERATE
-            if is_tangent:
-                flags |= native_bevel_options.EDGE_FLAG_TANGENT
-            face_edges.append(eid)
-            face_edge_flags.append(flags)
-        exp.Next()
+    flag_bits = ((1, native_bevel_options.EDGE_FLAG_SEAM_OR_DEGENERATE),
+                 (2, native_bevel_options.EDGE_FLAG_TANGENT))
     return {
-        "face_edges": face_edges,
-        "face_edge_flags": face_edge_flags,
+        "face_edges": [int(out[2 + 2 * i]) for i in range(rows)],
+        "face_edge_flags": [sum(flag for bit, flag in flag_bits if out[3 + 2 * i] & bit)
+                            for i in range(rows)],
         "valid_edges": list(range(1, ecount + 1)),
     }
 
@@ -2883,119 +2840,67 @@ def nearest_face_radius(shape, point):
     two, a free-form surface a different one in every direction), and for a CYLINDER /
     CONE / SPHERE the ``center`` and ``axis`` of the circle through ``foot``.
 
-    All analytic: the radius is the face's own `gp_Cylinder.Radius()` etc., never a
-    measurement of the triangles. On a tie (a pick on the rim, equally near the wall and
-    the cap) the CURVED face wins -- the rim's radius IS the wall's.
+    All analytic (NATIVE `narwhal_geometry_core_nearest_face_v1` mode 0): the radius is the
+    face's own `gp_Cylinder.Radius()` etc., never a measurement of the triangles. On a tie
+    (a pick on the rim, equally near the wall and the cap) the CURVED face wins -- the rim's
+    radius IS the wall's.
     """
-    _need()
-    import math
-
-    from OCP.BRepAdaptor import BRepAdaptor_Surface
-    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeVertex
-    from OCP.BRepExtrema import BRepExtrema_DistShapeShape
-    from OCP.GeomAbs import (GeomAbs_Plane, GeomAbs_Cylinder, GeomAbs_Sphere,
-                             GeomAbs_Cone, GeomAbs_Torus)
-    from OCP.gp import gp_Pnt
-
-    vertex = BRepBuilderAPI_MakeVertex(gp_Pnt(*[float(c) for c in point])).Vertex()
-    found = []
-    for face in unique_faces(shape):
-        ext = BRepExtrema_DistShapeShape(vertex, face)
-        if not ext.IsDone() or ext.NbSolution() < 1:
-            continue
-        q = ext.PointOnShape2(1)
-        found.append((ext.Value(), face, (q.X(), q.Y(), q.Z())))
-    if not found:
+    r = _nearest_face(shape, point, 0)
+    if r is None:
         return None
-    best = min(d for d, _f, _q in found)
-    tied = [f for f in found if f[0] <= best + 1e-7]
-    curved = [f for f in tied
-              if BRepAdaptor_Surface(f[1]).GetType() != GeomAbs_Plane]
-    dist, face, foot = (curved or tied)[0]
-    surf = BRepAdaptor_Surface(face)
-    t = surf.GetType()
-    out = {"distance": dist, "foot": foot, "radius": None,
-           "kind": str(t).split("_")[-1].upper()}
-
-    def on_axis(ax):
-        loc, d = ax.Location(), ax.Direction()
-        o = (loc.X(), loc.Y(), loc.Z())
-        u = (d.X(), d.Y(), d.Z())
-        s = sum((foot[i] - o[i]) * u[i] for i in range(3))
-        return tuple(o[i] + s * u[i] for i in range(3)), u
-
-    if t == GeomAbs_Plane:
-        out.update(kind="PLANE", radius=math.inf)
-    elif t == GeomAbs_Cylinder:
-        c, u = on_axis(surf.Cylinder().Axis())
-        out.update(kind="CYLINDER", radius=surf.Cylinder().Radius(), center=c, axis=u)
-    elif t == GeomAbs_Cone:
+    foot = tuple(r[2:5])
+    out = {"distance": r[1], "foot": foot, "radius": None,
+           "kind": _SUMMARY_FACE_TYPES[int(r[0])]}
+    extras = int(r[12])
+    if extras:
+        out.update(center=tuple(r[6:9]), axis=tuple(r[9:12]) if extras == 1 else None)
+    if out["kind"] == "CONE":
         # the circular SECTION through the foot: its radius is the foot's distance from
         # the axis (exact, since the foot lies on the cone)
-        c, u = on_axis(surf.Cone().Axis())
-        out.update(kind="CONE", radius=math.dist(foot, c), center=c, axis=u)
-    elif t == GeomAbs_Sphere:
-        loc = surf.Sphere().Location()
-        out.update(kind="SPHERE", radius=surf.Sphere().Radius(),
-                   center=(loc.X(), loc.Y(), loc.Z()), axis=None)
-    elif t == GeomAbs_Torus:
-        out.update(kind="TORUS")
+        out["radius"] = math.dist(foot, out["center"])
+    elif not math.isnan(r[5]):
+        out["radius"] = r[5]
     return out
+
+
+def _nearest_face(shape, point, mode):
+    """The native nearest-face row (`narwhal_geometry_core_nearest_face_v1`) or None when no
+    face of `shape` can be measured. The shape's bytes and decoded shape are reused."""
+    import ctypes
+    from .. import native_geometry
+
+    _need()
+    x, y, z = (float(c) for c in point)
+    if not (math.isfinite(x) and math.isfinite(y) and math.isfinite(z)):
+        raise KernelError("nearest face point must be a finite xyz triple")
+    data = _distance_bytes(shape)
+    if not 0 < len(data) <= native_geometry.MAX_BUFFER_BYTES:
+        raise KernelError("nearest face input exceeds transport budget")
+    out = (ctypes.c_double * 13)()
+    with native_geometry._lock:
+        status = int(_native_distance_fn(native_geometry, "nearest_face")(
+            data, len(data), mode, (ctypes.c_double * 3)(x, y, z), out))
+    if status < 0:
+        raise KernelError(f"native nearest face refused ({status})")
+    return list(out) if status == 1 else None
 
 
 def nearest_face_frame(shape, point):
     """Exact ``(foot, du, dv, normal)`` on the face of `shape` closest to `point`, or None.
 
-    Uses trim-aware ``BRepExtrema_DistShapeShape`` to find the closest face point
-    (including trimmed boundaries and hole rims), recovers ``(u, v)`` on that
-    face via ``ShapeAnalysis_Surface::ValueOfUV``, and evaluates
-    ``BRepAdaptor_Surface::D1`` (accounting for ``TopAbs_REVERSED``) so marked
-    triangulated display proxies are never evaluated in place of the exact master.
-
-    Lives in Python OCP glue for now because it runs direct
-    ``BRepExtrema_DistShapeShape`` and ``BRepAdaptor_Surface.D1`` queries on live
-    ``TopoDS_Face`` operands; ready to move into ``native/geometry_core`` once
-    live face-frame FFI is added.
+    NATIVE (`narwhal_geometry_core_nearest_face_v1` mode 1): trim-aware
+    ``BRepExtrema_DistShapeShape`` finds the closest face point (including trimmed
+    boundaries and hole rims), ``ShapeAnalysis_Surface::ValueOfUV`` recovers ``(u, v)`` on
+    that face, and ``BRepAdaptor_Surface::D1`` (accounting for ``TopAbs_REVERSED``) is
+    evaluated there, so triangulated display proxies are never evaluated in place of the
+    exact master.
     """
-    _need()
-    from OCP.BRep import BRep_Tool
-    from OCP.BRepAdaptor import BRepAdaptor_Surface
-    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeVertex
-    from OCP.BRepExtrema import BRepExtrema_DistShapeShape
-    from OCP.ShapeAnalysis import ShapeAnalysis_Surface
-    from OCP.TopAbs import TopAbs_REVERSED
-    from OCP.gp import gp_Pnt, gp_Vec
-
-    vertex = BRepBuilderAPI_MakeVertex(gp_Pnt(*[float(c) for c in point])).Vertex()
-    best = None
-    for face in unique_faces(shape):
-        ext = BRepExtrema_DistShapeShape(vertex, face)
-        if not ext.IsDone() or ext.NbSolution() < 1:
-            continue
-        d = ext.Value()
-        q = ext.PointOnShape2(1)
-        if best is None or d < best[0]:
-            best = (d, face, (q.X(), q.Y(), q.Z()))
-    if best is None:
+    r = _nearest_face(shape, point, 1)
+    if r is None:
         return None
-    _dist, face, foot = best
-    # `BRep_Tool.Surface_s(face)` (1-arg overload) already returns the surface
-    # transformed by `face.Location()`, so `foot` must remain in world coordinates.
-    foot_pnt = gp_Pnt(*foot)
-    tol = max(float(BRep_Tool.Tolerance_s(face)), 1e-7)
-    uv = ShapeAnalysis_Surface(BRep_Tool.Surface_s(face)).ValueOfUV(foot_pnt, tol)
-    surf = BRepAdaptor_Surface(face)
-    pnt, d1u, d1v = gp_Pnt(), gp_Vec(), gp_Vec()
-    surf.D1(uv.X(), uv.Y(), pnt, d1u, d1v)
-    normal = d1u.Crossed(d1v)
-    if face.Orientation() == TopAbs_REVERSED:
-        normal.Reverse()
-    out_pt = (pnt.X(), pnt.Y(), pnt.Z())
-    out_du = (d1u.X(), d1u.Y(), d1u.Z())
-    out_dv = (d1v.X(), d1v.Y(), d1v.Z())
-    out_n = (normal.X(), normal.Y(), normal.Z())
+    out_pt, out_du, out_dv, out_n = (tuple(r[i:i + 3]) for i in (0, 3, 6, 9))
     if not (
-        all(math.isfinite(c) for c in (*out_pt, *out_du, *out_dv, *out_n))
+        all(math.isfinite(c) for c in r[:12])
         and math.hypot(*out_n) > 1e-12
         and math.hypot(*out_du) > 1e-12
     ):
@@ -3562,6 +3467,9 @@ def _native_distance_fn(native_geometry, name):
         "distances": [ctypes.c_char_p, sz, dp, sz, dp],
         "subshape_distances": [ctypes.c_char_p, sz, ctypes.c_uint32, dp, sz, dp, sz],
         "minimum_distance": [ctypes.c_char_p, sz, ctypes.c_char_p, sz, dp],
+        "face_edge_descriptors": [ctypes.c_char_p, sz, ctypes.c_uint32,
+                                  ctypes.POINTER(ctypes.c_int64), sz],
+        "nearest_face": [ctypes.c_char_p, sz, ctypes.c_uint32, dp, dp],
     }[name]
     fn.restype = ctypes.c_int64
     _DISTANCE_FNS[name] = (library, fn)
@@ -3673,46 +3581,15 @@ def part_distances(shape, kind, points):
 def closest_point_and_normal_on_shape(shape, point):
     """Exact closest point and outward unit normal on the nearest face of `shape`.
 
-    Uses OCCT's exact ``BRepExtrema_DistShapeShape`` and ``BRepAdaptor_Surface``
-    derivatives (never tessellated display triangles). Returns
-    ``(distance, foot_xyz, normal_xyz)`` or ``None`` if `shape` has no faces.
+    NATIVE (`narwhal_geometry_core_nearest_face_v1` mode 2): OCCT's exact
+    ``BRepExtrema_DistShapeShape`` and ``BRepAdaptor_Surface`` derivatives (never
+    tessellated display triangles). Returns ``(distance, foot_xyz, normal_xyz)`` or ``None``
+    if `shape` has no faces.
     """
-    _need()
-    from OCP.BRepAdaptor import BRepAdaptor_Surface
-    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeVertex
-    from OCP.BRepExtrema import BRepExtrema_DistShapeShape
-    from OCP.GeomAPI import GeomAPI_ProjectPointOnSurf
-    from OCP.TopAbs import TopAbs_REVERSED
-    from OCP.gp import gp_Pnt, gp_Vec
-
-    vertex = BRepBuilderAPI_MakeVertex(gp_Pnt(*[float(c) for c in point])).Vertex()
-    best = None
-    for face in unique_faces(shape):
-        ext = BRepExtrema_DistShapeShape(vertex, face)
-        if not ext.IsDone() or ext.NbSolution() < 1:
-            continue
-        dist = float(ext.Value())
-        if best is not None and dist >= best[0]:
-            continue
-        q = ext.PointOnShape2(1)
-        foot = (q.X(), q.Y(), q.Z())
-        surf = BRepAdaptor_Surface(face)
-        loc = face.Location()
-        q_local = q.Transformed(loc.Transformation().Inverted()) if not loc.IsIdentity() else q
-        proj = GeomAPI_ProjectPointOnSurf(q_local, surf.Surface().Surface())
-        if proj.NbPoints() < 1:
-            continue
-        u, v = proj.LowerDistanceParameters()
-        p_eval, du, dv = gp_Pnt(), gp_Vec(), gp_Vec()
-        surf.D1(u, v, p_eval, du, dv)
-        n = du.Crossed(dv)
-        if n.Magnitude() <= 1e-12:
-            continue
-        n.Normalize()
-        if face.Orientation() == TopAbs_REVERSED:
-            n.Reverse()
-        best = (dist, foot, (n.X(), n.Y(), n.Z()))
-    return best
+    r = _nearest_face(shape, point, 2)
+    if r is None:
+        return None
+    return (r[0], tuple(r[1:4]), tuple(r[4:7]))
 
 
 # --------------------------------------------------------------------------

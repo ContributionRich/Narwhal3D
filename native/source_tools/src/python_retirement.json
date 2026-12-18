@@ -2609,6 +2609,58 @@
       "note": "Deleted the OCP map/explorer/GeomConvert body of brep_description and its _fmt, _flat_knots, _curve_text and _surface_text helpers. Parity with the retired Python on 33 shapes (cylinder, cone, sphere, torus, filleted and drilled boxes, B-spline, kinked and moved extrusions, revolution, Bezier, offset and NURBS faces, compounds, booleans; 179846 bytes of text): byte-identical."
     },
     {
+      "id": "occt-python-face-edge-descriptors",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "face_edge_descriptors"
+      ],
+      "inline": true,
+      "bytes": 1452,
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/exact_conversion.rs narwhal_geometry_core_face_edge_descriptors_v1 (EncodeRegularity on a copy, unique face/edge maps, per-edge seam/degenerate and G1-or-better continuity flags in one pass); Python keeps the serialization wrapper face_edge_descriptors",
+      "status": "retired",
+      "reachable": "every face_edge_descriptors caller (bridge FaceEdges / native bevel options) now runs native",
+      "evidence": {
+        "tests": [
+          "native/geometry_core/src/exact_conversion.rs"
+        ],
+        "mutants": [
+          "exact_conversion.inc tangent never set: face_edge_descriptors_flag_seams_and_tangent_fillet_edges RED",
+          "exact_conversion.inc seam bit dropped: face_edge_descriptors_flag_seams_and_tangent_fillet_edges RED"
+        ]
+      },
+      "issue": null,
+      "note": "Deleted the OCP BRepBuilderAPI_Copy/EncodeRegularity/TopExp map/ancestor/BRep_Tool.Continuity body of face_edge_descriptors. Parity with the retired Python on 16 shapes (every face index plus 0 and n+1, incl. filleted box, cylinder seams, cone, sphere, torus, drilled and fused booleans, B-spline extrusion, revolution, located and rotated solids, a reversed face): identical edge ids, flags, valid edges and out-of-range messages."
+    },
+    {
+      "id": "occt-python-nearest-face",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "nearest_face_radius",
+        "nearest_face_frame",
+        "closest_point_and_normal_on_shape"
+      ],
+      "inline": true,
+      "bytes": 4461,
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/exact_conversion.rs narwhal_geometry_core_nearest_face_v1 (per-face BRepExtrema from a vertex over unique faces; mode 0 analytic radius/center/axis with curved-face tie preference, mode 1 ShapeAnalysis_Surface ValueOfUV + D1 frame, mode 2 projected unit normal); Python keeps the wrappers and the cone section radius",
+      "status": "retired",
+      "reachable": "Radius, CPlane/face-frame picks, Flip/normal transforms and the audit now run native",
+      "evidence": {
+        "tests": [
+          "native/geometry_core/src/exact_conversion.rs"
+        ],
+        "mutants": [
+          "exact_conversion.inc no curved-face tie preference: nearest_face_reads_exact_radius_frame_and_normal RED",
+          "exact_conversion.inc cylinder radius doubled: nearest_face_reads_exact_radius_frame_and_normal RED",
+          "exact_conversion.inc mode 1 REVERSED flip dropped: nearest_face_reads_exact_radius_frame_and_normal RED",
+          "exact_conversion.inc mode 2 REVERSED flip dropped: nearest_face_reads_exact_radius_frame_and_normal RED"
+        ]
+      },
+      "issue": null,
+      "note": "Deleted the OCP per-face BRepExtrema/BRepAdaptor_Surface/ShapeAnalysis_Surface/GeomAPI_ProjectPointOnSurf bodies of nearest_face_radius, nearest_face_frame and closest_point_and_normal_on_shape. Parity with the retired Python: 864 queries (18 points x 16 shapes x 3 functions) identical except one rotated-cone center 1 ULP apart (Python's compensated sum() vs a plain dot product)."
+    },
+    {
       "id": "document-worker-dead-exclusive-volume",
       "python_file": "narwhal3d/document_worker.py",
       "symbols": [
