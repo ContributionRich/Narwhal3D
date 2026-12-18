@@ -197,6 +197,8 @@ struct GumDrag {
     view: usize,
     kind: u32,
     axis: usize,
+    /// The pressed handle's `axis` (its key is `(kind, handle_axis)`): drawn highlighted.
+    handle_axis: i32,
     widget: crate::gumball::Widget,
     press: [f64; 2],
     moved: bool,
@@ -4234,6 +4236,7 @@ impl App {
                     view,
                     kind: widget.handles[i].kind,
                     axis,
+                    handle_axis: widget.handles[i].axis,
                     widget,
                     press: [x, y],
                     moved: false,
@@ -4556,7 +4559,22 @@ impl App {
                 }
                 None => self.gumball_widget(k),
             };
-            let Some(w) = widget else { continue };
+            let Some(mut w) = widget else { continue };
+            // MEASURED narwhal3d/ui.py gumball draw: the dragged handle, else the one
+            // under the cursor, draws in gumball.HIGHLIGHT_COLOR.
+            let active = match &self.gum {
+                Some(g) => w
+                    .handles
+                    .iter()
+                    .position(|h| h.kind == g.kind && h.axis == g.handle_axis),
+                None => self
+                    .cursor
+                    .filter(|&(x, y)| self.scene.view_at(x, y) == Some(k))
+                    .and_then(|(x, y)| crate::gumball::pick(cam, &w, [x, y])),
+            };
+            if let Some(i) = active {
+                w.handles[i].color = crate::gumball::HIGHLIGHT_COLOR;
+            }
             for (c, lines, solids) in crate::gumball::strokes(cam, &w) {
                 for l in lines {
                     for s in l.windows(2) {
@@ -6469,6 +6487,46 @@ mod gumball_wiring {
         (0..3).all(|i| (p[i] - q[i]).abs() < 1e-9)
     }
 
+    /// MEASURED narwhal3d/ui.py gumball draw: the handle under the cursor (and the one
+    /// being dragged) draws in gumball.HIGHLIGHT_COLOR; the others keep their colour.
+    #[test]
+    fn the_handle_under_the_cursor_and_the_dragged_one_draw_highlighted() {
+        let mut a = selected_line();
+        let hi = crate::gumball::HIGHLIGHT_COLOR;
+        assert_eq!(hi, [1.0, 0.85, 0.1, 1.0]);
+        let lit = |a: &App| a.hud.marks.gumball.iter().filter(|(c, _)| *c == hi).count();
+        a.cursor(5.0, 300.0);
+        assert_eq!(lit(&a), 0, "nothing under the cursor");
+        let (x, y) = handle(&a, hg::KIND_MOVE, 0);
+        a.cursor(x, y);
+        assert!(lit(&a) > 0, "the hovered X arrow is highlighted");
+        let n = a.hud.marks.gumball.len();
+        assert!(lit(&a) < n, "only that handle");
+        a.press_with(x, y, false, false);
+        a.cursor(x + 30.0, y + 30.0);
+        assert!(
+            lit(&a) > 0,
+            "the dragged arrow stays highlighted off the handle"
+        );
+        a.release(x + 30.0, y + 30.0);
+        // Pixels: the hovered arrow's shaft in the highlight colour.
+        a.cursor(x, y);
+        let gpu = crate::render::Gpu::new(None, crate::render::Gpu::instance()).expect("GPU");
+        let mut overlay = crate::ui::Overlay::new(&gpu, crate::render::UI_FORMAT).unwrap();
+        let (w, h) = (super::tests::W, super::tests::H);
+        let t = crate::render::Offscreen::new(&gpu, w, h);
+        overlay.paint(&gpu, &mut a.hud, &t.ui_view, w, h).unwrap();
+        let px = t.read(&gpu);
+        let (x, y) = handle(&a, hg::KIND_MOVE, 0);
+        let found = (-3i32..=3).any(|dy| {
+            (-3i32..=3).any(|dx| {
+                let k = (((y as i32 + dy) as u32) * w + (x as i32 + dx) as u32) as usize * 4;
+                (0..3).all(|i| (px[k + i] as f64 - hi[i] * 255.0).abs() < 12.0)
+            })
+        });
+        assert!(found, "the highlighted shaft is drawn");
+    }
+
     /// Dragging the X arrow 40 px moves the selection by 40 px of world along X,
     /// exactly, as ONE Undo record; the Gumball is drawn and the drag previewed.
     #[test]
@@ -8261,6 +8319,68 @@ mod control_points {
             "white centre {:?}",
             &px[k..k + 4]
         );
+    }
+
+    /// The HUD marks in the Blender host's colours and sizes (MEASURED narwhal3d/ui.py):
+    /// the object-snap box SNAP_MARKER_COLOR, half-width SNAP_MARKER_PX = 7 at 1 px;
+    /// a selected sub-object vertex an 8 px SUBOBJECT_COLOR square; the selection
+    /// rectangle a SELECTION_RECT_FILL_ALPHA fill under a 2 px stroke, blue (Window)
+    /// or green (Crossing).
+    #[test]
+    fn snap_subobject_and_selection_rectangle_marks_draw_like_the_blender_host() {
+        let mut a = four_views();
+        a.sync();
+        let gpu = crate::render::Gpu::new(None, crate::render::Gpu::instance()).expect("GPU");
+        let mut overlay = crate::ui::Overlay::new(&gpu, crate::render::UI_FORMAT).unwrap();
+        let near =
+            |p: [u8; 4], c: [f64; 4]| (0..3).all(|i| (p[i] as f64 - c[i] * 255.0).abs() < 12.0);
+        for crossing in [false, true] {
+            a.hud.marks.snap = Some(((100.0, 100.0), "End"));
+            a.hud.marks.part_points = vec![(200.0, 100.0)];
+            a.hud.sel_rect = Some(if crossing {
+                [380.0, 60.0, 300.0, 160.0]
+            } else {
+                [300.0, 60.0, 380.0, 160.0]
+            });
+            // A fresh target each time: the overlay blends over what it holds.
+            let t = crate::render::Offscreen::new(&gpu, W, H);
+            overlay.paint(&gpu, &mut a.hud, &t.ui_view, W, H).unwrap();
+            let px = t.read(&gpu);
+            let get = |x: u32, y: u32| {
+                let k = (y * W + x) as usize * 4;
+                [px[k], px[k + 1], px[k + 2], px[k + 3]]
+            };
+            // Snap box: its edges 7 px from the centre, nothing at 4 px or 9 px.
+            let snap = crate::ui::SNAP_MARKER_COLOR;
+            assert_eq!(snap, [0.80, 0.10, 0.40, 1.0]);
+            let on_edge = (93..=94).chain(106..=107).any(|x| near(get(x, 100), snap));
+            assert!(on_edge, "snap box edge at 7 px");
+            assert!(!near(get(104, 100), snap) && !near(get(110, 100), snap));
+            // Its label starts right of the box (x + 7 + 4).
+            let label = (111..140).any(|x| (85..112).any(|y| near(get(x, y), snap)));
+            assert!(label, "snap label in the marker colour");
+            // Sub-object vertex: an 8 px square in the selection yellow.
+            let sel = crate::render::SELECTED.map(|v| v as f64);
+            assert!(
+                near(get(203, 103), sel) && near(get(197, 97), sel),
+                "8 px square"
+            );
+            assert!(!near(get(206, 100), sel), "not wider than 8 px");
+            // Selection rectangle: stroke colour on the edge, a faint fill inside.
+            let stroke = if crossing {
+                crate::ui::CROSSING_RECT_COLOR
+            } else {
+                crate::ui::WINDOW_RECT_COLOR
+            };
+            assert!(
+                near(get(340, 60), stroke) && near(get(340, 61), stroke),
+                "2 px stroke"
+            );
+            let fill = get(340, 110);
+            assert!(fill[3] > 0, "filled inside");
+            let alpha = fill[3] as f64 / 255.0;
+            assert!((alpha - 0.16).abs() < 0.03, "fill alpha {alpha} {fill:?}");
+        }
     }
 
     /// A surface object (a rational bicubic... here a 3x3 degree-2 patch with one

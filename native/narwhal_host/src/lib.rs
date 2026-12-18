@@ -444,8 +444,9 @@ impl Scene {
             .unwrap_or([0.0; 3])
     }
 
-    /// Per-object colours: faces use the object colour; wires are dark in shaded mode
-    /// (OURS) and the object colour in wireframe; the selection is highlighted.
+    /// Per-object colours: faces use the object colour; wires on a black layer use the
+    /// theme WIRE colour, other wires are dark in shaded mode (OURS) and the object
+    /// colour in wireframe; the selection is highlighted.
     pub fn colors(&self, mode: Mode, wires: bool) -> Vec<[f32; 4]> {
         self.doc
             .objects
@@ -454,6 +455,12 @@ impl Scene {
             .map(|(k, o)| {
                 if self.selected.contains(&(k as u32)) {
                     return render::SELECTED;
+                }
+                // MEASURED narwhal3d/ui.py `_curve_colour_map` / `WIRE_COLOR`: a wire on a
+                // black (0, 0, 0) layer draws in the theme's WIRE colour, any other in
+                // its own colour.
+                if wires && o.color[..3] == [0, 0, 0] {
+                    return crate::ui::token("WIRE").map(|v| v as f32);
                 }
                 let c = o.color.map(|v| v as f32 / 255.0);
                 // OURS: black (the default layer colour) would shade as a silhouette; faces
@@ -668,7 +675,7 @@ mod pane_modes {
         let c = frame(&scene);
         assert_eq!(centre(&b, top), centre(&c, top));
         // A shaded pane shows the face; a wireframe pane shows the background through it.
-        let bg = render::BACKGROUND.map(|v| (v * 255.0).round() as i32);
+        let bg = render::background().map(|v| (v * 255.0).round() as i32);
         let is_bg = |p: [u8; 3]| (0..3).all(|k| (p[k] as i32 - bg[k]).abs() <= 3);
         assert!(is_bg(centre(&a, top)), "{:?}", centre(&a, top));
         assert!(!is_bg(centre(&a, front)), "{:?}", centre(&a, front));
@@ -807,6 +814,96 @@ mod pane_modes {
         );
     }
 
+    /// The viewport's colours are the Blender host's theme colours (MEASURED
+    /// narwhal3d/grid_render.py `draw` and ui.py `VIEWPORT_BG`, `SELECT_COLOR`,
+    /// `WIRE_COLOR` / `_curve_colour_map`): background VIEWPORT_BG; minor and major grid
+    /// lines GRID_MINOR / GRID_MAJOR; the positive X and Y axes AXIS_X / AXIS_Y; a curve
+    /// on a black layer in WIRE, a selected one in SELECT_COLOR (1, 0.85, 0).
+    #[test]
+    fn viewport_background_grid_axes_and_wires_use_the_blender_host_colours() {
+        let line = |a: [f64; 3], b: [f64; 3], id: u8| document::Object {
+            id: [id; 16],
+            color: [0, 0, 0, 255],
+            geometry: document::Geometry::Curve(document::NurbsCurve {
+                order: 2,
+                knots: vec![0.0, 1.0],
+                cvs: vec![a[0], a[1], a[2], 1.0, b[0], b[1], b[2], 1.0],
+                rational: false,
+            }),
+        };
+        let doc = Document {
+            objects: vec![
+                line([-6.5, 2.5, 0.0], [-1.5, 2.5, 0.0], 1),
+                line([-6.5, 4.5, 0.0], [-1.5, 4.5, 0.0], 2),
+            ],
+            ..Default::default()
+        };
+        // Odd size: the axes (through the view centre) fall on pixel centres.
+        let mut scene = Scene::new(doc, 201.0, 201.0);
+        scene.active = 0;
+        scene.maximize(true);
+        scene.views[0].mode = Mode::Wireframe;
+        scene.views[0]
+            .camera
+            .zoom_extents([-12.0, -6.0, 0.0], [12.0, 6.0, 0.0]);
+        scene.selected = vec![1];
+        let gpu = Gpu::new(None, Gpu::instance()).expect("a GPU adapter");
+        let (w, _h, px) = scene.capture(&gpu, 0).unwrap();
+        let cam = scene.views[0].camera;
+        let rgb = |c: [f64; 4]| c.map(|v| (v * 255.0).round() as i32);
+        // The colour nearest `want` within 1 px of world point `p` (a 1 px line may
+        // fall between pixels: multisampling leaves it a few levels off).
+        let best = |p: [f64; 3], want: [i32; 4]| {
+            let (x, y) = snap::project(&cam, p).unwrap();
+            let mut d = i32::MAX;
+            for dy in -1i32..=1 {
+                for dx in -1i32..=1 {
+                    let k = ((y as i32 + dy) as usize * w as usize + (x as i32 + dx) as usize) * 4;
+                    let e = (0..3)
+                        .map(|i| (px[k + i] as i32 - want[i]).abs())
+                        .max()
+                        .unwrap();
+                    d = d.min(e);
+                }
+            }
+            d
+        };
+        let tok = |n: &str| rgb(ui::token(n));
+        assert!(
+            best([-9.5, -4.5, 0.0], tok("VIEWPORT_BG")) <= 3,
+            "background"
+        );
+        assert!(
+            best([3.0, -4.5, 0.0], tok("GRID_MINOR")) <= 10,
+            "minor line"
+        );
+        assert!(
+            best([-10.0, -4.5, 0.0], tok("GRID_MAJOR")) <= 10,
+            "major line"
+        );
+        assert!(best([5.5, 0.0, 0.0], tok("AXIS_X")) <= 6, "X axis");
+        assert!(best([0.0, 3.5, 0.0], tok("AXIS_Y")) <= 6, "Y axis");
+        assert!(best([-4.0, 2.5, 0.0], tok("WIRE")) <= 6, "black layer wire");
+        let sel = rgb(render::SELECTED.map(|v| v as f64));
+        assert_eq!(sel, [255, 217, 0, 255]);
+        // The selected wire's hue: the brightest pixel across it has G / R = 0.85
+        // (multisampling may blend a 1 px line with the background, which keeps
+        // the hue close; the old (1, 1, 0) gives 1.0).
+        let (x, y) = snap::project(&cam, [-4.0, 4.5, 0.0]).unwrap();
+        let hot = (-2i32..=2)
+            .map(|dy| {
+                let k = ((y as i32 + dy) as usize * w as usize + x as usize) * 4;
+                [px[k] as f64, px[k + 1] as f64, px[k + 2] as f64]
+            })
+            .max_by(|a, b| a[0].total_cmp(&b[0]))
+            .unwrap();
+        let ratio = hot[1] / hot[0];
+        assert!(
+            hot[0] > 150.0 && (0.8..0.9).contains(&ratio),
+            "selected wire {hot:?}"
+        );
+    }
+
     /// Perspective views sort glass by distance from the eye: of two half-clear layers
     /// the nearer (green, z = 1, the eye above) is blended last, in either document
     /// order.
@@ -850,10 +947,11 @@ mod pane_modes {
             let t = render::Offscreen::new(&gpu, w, h);
             scene.draw(&gpu, &renderer, &t.color_view, &t.depth_view);
             let px = t.read(&gpu);
-            let at = ((h / 2 + 3) * w + w / 2 + 5) as usize * 4;
+            // Sampled in the -x, -y quadrant, clear of the coloured X axis (theme AXIS_X
+            // red, which would add red under both layers). Correct order measured G 90 /
+            // R 65 on the dark theme.
+            let at = ((h / 2 - 7) * w + w / 2 - 9) as usize * 4;
             let p = [px[at], px[at + 1], px[at + 2]];
-            // Correct order measured G 129 / R 117 (the grid shows through both layers);
-            // reversed, red leads by a similar margin.
             assert!(p[1] > p[0] + 6, "the nearer glass is drawn last: {p:?}");
         }
     }
@@ -910,7 +1008,8 @@ mod pane_modes {
     fn render_readback_gives_colour_and_sample0_depth() {
         let quad = |z: f64, id: u8| document::Object {
             id: [id; 16],
-            color: [200, 50, 50, 255],
+            // Blue: the theme X axis (AXIS_X) is red and runs under the face.
+            color: [50, 50, 200, 255],
             geometry: document::Geometry::Mesh {
                 vertices: vec![[1.0, -1.0, z], [7.0, -1.0, z], [7.0, 1.0, z], [1.0, 1.0, z]],
                 triangles: vec![[0, 1, 2], [0, 2, 3]],
@@ -939,7 +1038,7 @@ mod pane_modes {
             let mut face = vec![];
             for k in 0..(w * h) as usize {
                 let p = &rgba[k * 4..k * 4 + 3];
-                if p[0] as i32 > p[1] as i32 + 60 {
+                if p[2] as i32 > p[1] as i32 + 60 {
                     face.push(depth[k]);
                 }
             }

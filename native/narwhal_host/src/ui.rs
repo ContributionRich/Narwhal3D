@@ -55,6 +55,15 @@ pub const POLYGON_DASH_PX: f64 = 4.0;
 pub const POLYGON_GAP_PX: f64 = 4.0;
 /// MEASURED narwhal3d/ui.py ACTIVE_CONTROL_POINT_COLOR (a selected control point).
 pub const ACTIVE_CONTROL_POINT: [f64; 4] = [1.0, 0.85, 0.1, 1.0];
+/// MEASURED narwhal3d/ui.py SNAP_MARKER_COLOR (= SNAP_LABEL_COLOR) and SNAP_MARKER_PX.
+pub const SNAP_MARKER_COLOR: [f64; 4] = [0.80, 0.10, 0.40, 1.0];
+pub const SNAP_MARKER_PX: f64 = 7.0;
+/// MEASURED narwhal3d/ui.py WINDOW_RECT_COLOR, CROSSING_RECT_COLOR,
+/// SELECTION_RECT_FILL_ALPHA and SELECTION_RECT_STROKE_PX.
+pub const WINDOW_RECT_COLOR: [f64; 4] = [0.20, 0.45, 0.95, 1.0];
+pub const CROSSING_RECT_COLOR: [f64; 4] = [0.15, 0.70, 0.30, 1.0];
+pub const SELECTION_RECT_FILL_ALPHA: f64 = 0.16;
+pub const SELECTION_RECT_STROKE_PX: f64 = 2.0;
 /// Baseline above a row's bottom edge.
 const BASELINE: f64 = 5.0;
 pub const THEME: ThemeId = ThemeId::Dark;
@@ -657,14 +666,16 @@ impl HostUi {
                 )?;
             }
         }
-        // Selected sub-objects in the selection colour (faces translucent).
-        let sel = [1.0, 1.0, 0.0, 1.0];
+        // Selected sub-objects in the selection colour (faces translucent). MEASURED
+        // narwhal3d/ui.py `draw_subobject_highlight`: SUBOBJECT_COLOR, faces at 0.35
+        // alpha, edges 3 px, vertices 8 px squares.
+        let sel = crate::render::SELECTED.map(|v| v as f64);
         for t in &self.marks.part_tris {
             let v: Vec<f32> = t
                 .iter()
                 .flat_map(|&(x, y)| [x as f32, (h - y) as f32])
                 .collect();
-            l.tris(&v, [1.0, 1.0, 0.0, 0.35])?;
+            l.tris(&v, [sel[0], sel[1], sel[2], 0.35])?;
         }
         if !self.marks.parts.is_empty() {
             l.line_width(3.0)?;
@@ -677,7 +688,7 @@ impl HostUi {
             l.line_width(1.0)?;
         }
         for (x, y) in &self.marks.part_points {
-            l.rect(flip([x - 3.0, y - 3.0, x + 3.0, y + 3.0]), sel)?;
+            l.rect(flip([x - 4.0, y - 4.0, x + 4.0, y + 4.0]), sel)?;
         }
         for (c, t) in &self.marks.gumball_tris {
             let v: Vec<f32> = t
@@ -696,10 +707,13 @@ impl HostUi {
             }
             l.line_width(1.0)?;
         }
+        // MEASURED narwhal3d/ui.py snap marker: SNAP_MARKER_COLOR box of half-width
+        // SNAP_MARKER_PX at 1 px, the label in SNAP_LABEL_COLOR at
+        // (x + h + 4, y + h - 2) y up (ui_core `ui_snap_marker::snap_marker`).
         if let Some(((x, y), label)) = self.marks.snap {
-            let c = token("OSNAP_BG");
-            let r = flip([x - 4.0, y - 4.0, x + 4.0, y + 4.0]);
-            l.line_width(2.0)?;
+            let c = SNAP_MARKER_COLOR;
+            let hs = SNAP_MARKER_PX;
+            let r = flip([x - hs, y - hs, x + hs, y + hs]);
             l.lines(
                 &[
                     r[0], r[1], r[2], r[1], r[2], r[1], r[2], r[3], r[2], r[3], r[0], r[3], r[0],
@@ -708,8 +722,14 @@ impl HostUi {
                 .map(|v| v as f32),
                 c,
             )?;
-            l.line_width(1.0)?;
-            l.text(x + 8.0, h - y - 16.0, FONT_PX, 0, c, label.as_bytes())?;
+            l.text(
+                x + hs + 4.0,
+                h - y + hs - 2.0,
+                FONT_PX,
+                0,
+                c,
+                label.as_bytes(),
+            )?;
         }
 
         let b = self.bands(width, height);
@@ -908,18 +928,30 @@ impl HostUi {
         if let Some(c) = self.chrome.as_mut() {
             c.layout(width, height, &self.chrome_state, measure, &mut l)?;
         }
-        // The selection rectangle: Window solid edges, Crossing (right to left) thinner.
+        // The selection rectangle. MEASURED narwhal3d/ui.py (point marker draw, `drag`):
+        // a translucent fill (SELECTION_RECT_FILL_ALPHA) then a SELECTION_RECT_STROKE_PX
+        // stroke, blue for Window and green for Crossing (right to left).
         if let Some([x0, y0, x1, y1]) = self.sel_rect {
-            let t = if x1 < x0 { 1.0 } else { 2.0 };
+            let t = SELECTION_RECT_STROKE_PX;
             let (a, b) = (x0.min(x1), x0.max(x1));
             let (c, d) = (y0.min(y1), y0.max(y1));
+            let stroke = if x1 < x0 {
+                CROSSING_RECT_COLOR
+            } else {
+                WINDOW_RECT_COLOR
+            };
+            l.blend(true)?;
+            l.rect(
+                flip([a, c, b, d]),
+                [stroke[0], stroke[1], stroke[2], SELECTION_RECT_FILL_ALPHA],
+            )?;
             for q in [
                 [a, c, b, c + t],
                 [a, d - t, b, d],
                 [a, c, a + t, d],
                 [b - t, c, b, d],
             ] {
-                l.rect(flip(q), token("CONSOLE_TEXT"))?;
+                l.rect(flip(q), stroke)?;
             }
         }
         // The "Choose object" menu, over the chrome.

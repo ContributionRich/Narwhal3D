@@ -36,14 +36,21 @@ const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 /// into the target. 4 is the count every wgpu backend supports for these formats.
 pub const SAMPLES: u32 = 4;
 
-/// OURS: viewport colours as displayed (sRGB-encoded 0..1; the shader decodes them to
-/// linear light, so a flat colour shows exactly as written).
-pub const BACKGROUND: [f64; 4] = [0.627, 0.627, 0.627, 1.0];
-const GRID_MINOR: [f32; 4] = [0.55, 0.55, 0.55, 1.0];
-const GRID_MAJOR: [f32; 4] = [0.45, 0.45, 0.45, 1.0];
-const AXIS_X: [f32; 4] = [0.6, 0.1, 0.1, 1.0];
-const AXIS_Y: [f32; 4] = [0.1, 0.5, 0.1, 1.0];
-pub const SELECTED: [f32; 4] = [1.0, 1.0, 0.0, 1.0];
+/// Viewport colours as displayed (sRGB-encoded 0..1; the shader decodes them to
+/// linear light, so a flat colour shows exactly as written). MEASURED: the Blender
+/// host takes the viewport background, grid and axis colours from the theme tokens
+/// (narwhal3d/grid_render.py `draw`: design.VIEWPORT_BG, GRID_MINOR, GRID_MAJOR,
+/// AXIS_X, AXIS_Y; ui.py `VIEWPORT_BG`), so these read the host's theme
+/// ([`crate::ui::THEME`]) the same way.
+pub fn background() -> [f64; 4] {
+    crate::ui::token("VIEWPORT_BG")
+}
+fn theme_f32(name: &str) -> [f32; 4] {
+    crate::ui::token(name).map(|v| v as f32)
+}
+/// MEASURED narwhal3d/ui.py `SELECT_COLOR` (1.0, 0.85, 0.0): selected objects, curves
+/// and sub-objects.
+pub const SELECTED: [f32; 4] = [1.0, 0.85, 0.0, 1.0];
 /// OURS: a drag preview's shaded colour (the selection yellow).
 pub const PREVIEW: [f32; 4] = SELECTED;
 
@@ -723,10 +730,10 @@ impl Renderer {
                         ((c + 0.055) / 1.055).powf(2.4)
                     }
                 };
-                let [r, g, b, a] = BACKGROUND;
+                let [r, g, b, a] = background();
                 [lin(r), lin(g), lin(b), a]
             } else {
-                BACKGROUND
+                background()
             };
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: None,
@@ -842,6 +849,8 @@ fn wire_vertices(wires: &Wires, colors: &[[f32; 4]], origin: P3) -> Vec<Vertex> 
 /// CPlane grid lines from ui_core's default settings; positive half-axes coloured.
 fn grid_vertices(origin: P3) -> Vec<Vertex> {
     let g = GridSettings::default();
+    let (minor, major) = (theme_f32("GRID_MINOR"), theme_f32("GRID_MAJOR"));
+    let (axis_x, axis_y) = (theme_f32("AXIS_X"), theme_f32("AXIS_Y"));
     let n = g.line_count;
     let ext = g.spacing * n as f64;
     let mut v = Vec::new();
@@ -856,16 +865,12 @@ fn grid_vertices(origin: P3) -> Vec<Vertex> {
     };
     for i in -n..=n {
         let s = i as f64 * g.spacing;
-        let c = if i % g.major_every == 0 {
-            GRID_MAJOR
-        } else {
-            GRID_MINOR
-        };
+        let c = if i % g.major_every == 0 { major } else { minor };
         if i == 0 {
-            line([-ext, 0.0, 0.0], [0.0, 0.0, 0.0], GRID_MAJOR);
-            line([0.0, 0.0, 0.0], [ext, 0.0, 0.0], AXIS_X);
-            line([0.0, -ext, 0.0], [0.0, 0.0, 0.0], GRID_MAJOR);
-            line([0.0, 0.0, 0.0], [0.0, ext, 0.0], AXIS_Y);
+            line([-ext, 0.0, 0.0], [0.0, 0.0, 0.0], major);
+            line([0.0, 0.0, 0.0], [ext, 0.0, 0.0], axis_x);
+            line([0.0, -ext, 0.0], [0.0, 0.0, 0.0], major);
+            line([0.0, 0.0, 0.0], [0.0, ext, 0.0], axis_y);
         } else {
             line([s, -ext, 0.0], [s, ext, 0.0], c);
             line([-ext, s, 0.0], [ext, s, 0.0], c);

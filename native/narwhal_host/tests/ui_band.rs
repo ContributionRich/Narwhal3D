@@ -234,17 +234,16 @@ fn a_typed_line_is_drawn_and_undo_removes_it() {
     let fx = Fixture::new("line");
     let (scene, base) = fx.viewport(Mode::Shaded);
     let f = fx.frame(&["--type", "Line\\n0,-25,0\\n40,-25,0\\n"]);
-    // The exact line's midpoint is drawn dark (default layer colour) on the grid.
-    // Range changed with linear-light shading: the MSAA resolve now averages light, so
-    // a 1-pixel black line straddling two rows resolves to about sRGB 84 and 101 (was
-    // < 60 when coverage was averaged in encoded values). The line must still be
-    // clearly darker than any grid colour (< 110) and at least 40 darker than the same
-    // pixel without it.
+    // The exact line's midpoint is drawn in the theme WIRE colour: MEASURED
+    // narwhal3d/ui.py `_curve_colour_map` / `WIRE_COLOR` (a curve on a black layer
+    // draws in design.WIRE). On the host's dark theme that is light (C9D1DB) over the
+    // dark VIEWPORT_BG, so the line is at least 40 lighter than the same pixel
+    // without it (a 1-pixel line straddling two rows resolves to part coverage).
     let (mx, my) = narwhal_host::snap::project(scene.camera(), [20.0, -25.0, 0.0]).unwrap();
     let dark = (-2..=2).any(|dy: i32| {
         let (x, y) = (mx as u32, (my as i32 + dy) as u32);
         let (c, b) = (px(&f, x, y), px(&base, x, y));
-        (0..3).all(|k| c[k] < 110 && b[k] as i32 - c[k] as i32 >= 40)
+        (0..3).all(|k| c[k] as i32 - b[k] as i32 >= 40)
     });
     assert!(dark, "line drawn at its midpoint");
     assert!(above_band(&f) != above_band(&base));
@@ -295,7 +294,7 @@ fn the_default_layout_is_four_views_each_drawing_the_document() {
     // Each quadrant shows its title and the shaded box somewhere inside it.
     let vh = H - ui::band_height();
     let (hw, hh) = (W / 2, vh / 2);
-    let bg = rgb(narwhal_host::render::BACKGROUND);
+    let bg = rgb(narwhal_host::render::background());
     for (qx, qy) in [(0, 0), (hw, 0), (0, hh), (hw, hh)] {
         let (_, other) = census(
             &f,
