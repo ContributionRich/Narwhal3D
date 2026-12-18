@@ -369,6 +369,7 @@ fn registered_layer_commands_join_tools_layers_only_when_registered() {
         ("sellayernumber", "Select Objects by Layer Number"),
         ("onelayeron", "Show Only One Layer"),
         ("copytolayer", "Copy Objects to Layer"),
+        ("duplayer", "Duplicate Layer"),
     ];
     let mut all = base.to_vec();
     all.extend(added.iter().map(|(key, _)| *key));

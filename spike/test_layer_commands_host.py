@@ -195,5 +195,23 @@ msg, done = run(ctx, "copytolayer", ["Pt", "", "B"])
 check(done and "locked" in msg and len(ctx.undo._undo) == depth, f"a locked target is refused ({msg!r})")
 abandoned("copytolayer", ["Cyl", "", "A"])
 
+print("DupLayer")
+ctx = fresh()
+ctx.model.file.Layers[1].Color = (10, 20, 30, 255)
+depth, count = len(ctx.undo._undo), len(ctx.model.file.Objects)
+msg, done = run(ctx, "duplayer", ["A", ""])
+layers = ctx.model.file.Layers
+on_new = [o.Attributes.Name for o in ctx.model.file.Objects if int(o.Attributes.LayerIndex) == 3]
+check(done and len(layers) == 4 and layers[3].Name == "A 001" and tuple(layers[3].Color)[:3] == (10, 20, 30)
+      and len(on_new) == 1 and len(ctx.model.file.Objects) == count + 1 and len(ctx.undo._undo) == depth + 1,
+      f"A 001 keeps A's colour and holds a copy of Pt, one Undo step ({msg!r})")
+ctx.undo_last()
+check(len(ctx.model.file.Layers) == 3 and len(ctx.model.file.Objects) == count, "Undo removes layer and copy")
+msg, done = run(ctx, "duplayer", ["Default", "SetCurrent=Yes", "Solids"])
+copy = next(o.Attributes.Name for o in ctx.model.file.Objects if int(o.Attributes.LayerIndex) == 3)
+check(done and ctx.model.current_layer_index == 3 and len(ctx.geom_by_name(copy).Faces) == 3,
+      f"the duplicated layer holds the exact cylinder copy and is current ({msg!r})")
+abandoned("duplayer", ["A", ""])
+
 print(f"\n{len(failures)} failure(s)")
 sys.exit(1 if failures else 0)

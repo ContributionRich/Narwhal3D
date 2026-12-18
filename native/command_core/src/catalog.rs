@@ -155,6 +155,7 @@ pub const LATE: &[(Provider, &[&str])] = &[
             "SelLayerNumber",
             "OneLayerOn",
             "CopyToLayer",
+            "DupLayer",
         ],
     ),
 ];

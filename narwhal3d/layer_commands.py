@@ -371,8 +371,23 @@ class CopyToLayerCmd(_LayerByNameOrObject):
         return bool(self.opt.get("SetCurrent")) + 2 * bool(self.opt.get("NewLayer"))
 
 
+class DupLayerCmd(_NativeLayerCmd):
+    name, op = "DupLayer", 7
+    description = "Duplicate a layer with its settings and a copy of every object on it."
+    steps = [("Layer to duplicate:", TEXT), ("Name of the new layer (Enter for the next free name):", TEXT)]
+    preselect_names = 0
+    options = (opts.Option("SetCurrent", opts.TOGGLE, default=False,
+                           help="Make the new layer current."),)
+
+    def _enter_default(self, ctx):
+        return "" if len(self.args) == 1 else None
+
+    def inputs(self):
+        return {"answers": self.args[:2], "options": int(bool(self.opt.get("SetCurrent")))}
+
+
 PROVIDED = (LayerCmd, ChangeLayerCmd, ChangeToCurrentLayerCmd, SetLayerToObjectCmd, OneLayerOffCmd,
-            MatchLayerCmd, SelLayerNumberCmd, OneLayerOnCmd, CopyToLayerCmd)
+            MatchLayerCmd, SelLayerNumberCmd, OneLayerOnCmd, CopyToLayerCmd, DupLayerCmd)
 for _cls in PROVIDED:
     _inst = _cls()
     commands.COMMANDS[_inst.name.lower()] = _inst
