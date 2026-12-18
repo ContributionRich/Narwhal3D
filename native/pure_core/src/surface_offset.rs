@@ -325,7 +325,7 @@ pub(crate) fn point_at(srf: &Surface, s: f64, t: f64) -> Result<P3, Declined> {
 
 /// `surface.NormalAt(s, t)`: `ON_Surface::EvNormal` with side 0; the zero vector where it
 /// fails.
-fn normal_at(srf: &Surface, s: f64, t: f64) -> Result<P3, Declined> {
+pub(crate) fn normal_at(srf: &Surface, s: f64, t: f64) -> Result<P3, Declined> {
     let domains = (domain(srf, 0), domain(srf, 1));
     ev_normal_at(s, t, domains, |der, side| evaluate(srf, s, t, der, side))
 }
