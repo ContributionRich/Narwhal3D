@@ -5157,6 +5157,62 @@ def extract_subobject(geom, kind, sub_id):
                       table[i - 1].Location.Z)
 
 
+def has_non_manifold_edge(geom):
+    """True when a Brep edge is shared by 3+ faces or a Mesh edge borders > 2 faces."""
+    if isinstance(geom, r3.Brep):
+        source, topo = _subobject_source(geom)
+        if source in ("master", "recipe") and topo is not None:
+            occt = _occt()
+            if occt is not None:
+                return bool(occt.has_non_manifold_edge(topo))
+        getter = getattr(geom, "GetUserString", None)
+        if callable(getter) and getter(_kernel().DOCUMENT_FORM_KEY) == "triangulated":
+            raise ValueError("non-manifold check requires the OCCT master")
+        edge_faces = {}
+        bfaces = geom.Faces
+        for fi in range(len(bfaces)):
+            floops = bfaces[fi].Loops
+            for li in range(len(floops)):
+                trims = floops[li].Trims
+                for ti in range(len(trims)):
+                    ei = int(trims[ti].EdgeIndex)
+                    if ei >= 0:
+                        edge_faces.setdefault(ei, set()).add(fi)
+        return any(len(fs) >= 3 for fs in edge_faces.values())
+    if isinstance(geom, r3.Mesh):
+        verts = geom.Vertices
+        canon = {}
+        vid_map = []
+        for i in range(len(verts)):
+            p = verts[i]
+            key = (float(p.X), float(p.Y), float(p.Z))
+            vid_map.append(canon.setdefault(key, len(canon)))
+        edge_counts = {}
+        mfaces = geom.Faces
+        for i in range(len(mfaces)):
+            f = mfaces[i]
+            a, b, c, d = int(f[0]), int(f[1]), int(f[2]), int(f[3])
+            corners = [vid_map[a], vid_map[b], vid_map[c]]
+            if d != c:
+                corners.append(vid_map[d])
+            seen_in_face = set()
+            n = len(corners)
+            for k in range(n):
+                u, v = corners[k], corners[(k + 1) % n]
+                if u == v:
+                    continue
+                edge = (u, v) if u < v else (v, u)
+                if edge in seen_in_face:
+                    continue
+                seen_in_face.add(edge)
+                cnt = edge_counts.get(edge, 0) + 1
+                if cnt > 2:
+                    return True
+                edge_counts[edge] = cnt
+        return False
+    return False
+
+
 # --------------------------------------------------------------------------
 # Move a sub-object of a solid
 # --------------------------------------------------------------------------

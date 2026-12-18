@@ -22441,6 +22441,9 @@ def _selection_facts(fobj, selector=0):
             flags |= 4 if geom.IsClosed else 0
         elif kind == 3:
             faces = len(geom.Faces)
+        if selector == native_command.SELECT_NON_MANIFOLD and kind in (3, 5):
+            if bridge.has_non_manifold_edge(geom):
+                flags |= native_command.OBJECT_NON_MANIFOLD
     except Exception:  # noqa: BLE001 -- an unreadable object matches no type filter
         flags |= 8 if kind == 1 else 0
     groups, user = [], []
@@ -22558,6 +22561,12 @@ class SelClosedCrvCmd(_NativeSelectCmd):
 
 class SelOpenCrvCmd(_NativeSelectCmd):
     name, description, selector = "SelOpenCrv", "Select all open curves.", 9
+
+
+class SelNonManifoldCmd(_NativeSelectCmd):
+    name = "SelNonManifold"
+    description = "Select all non-manifold polysurfaces and meshes."
+    selector = native_command.SELECT_NON_MANIFOLD
 
 
 def _geometry_fingerprint(geom):
@@ -25122,7 +25131,7 @@ def _build_registry():
                 SelCrvCmd, SelSrfCmd, SelPolysrfCmd, SelPtCmd,
                 SelClosedCrvCmd, SelOpenCrvCmd, SelDupCmd, SelNameCmd, SelIDCmd, SetObjectNameCmd,
                 SelGroupCmd, SelKeyCmd, SelValueCmd, SelKeyValueCmd, SelLayerCmd,
-                SelLastCmd, SelPrevCmd,
+                SelLastCmd, SelPrevCmd, SelNonManifoldCmd,
                 HideCmd, ShowCmd, LockCmd, UnlockCmd,
                 ShowSelectedCmd, UnlockSelectedCmd, HideSwapCmd, LockSwapCmd,
                 IsolateCmd, UnisolateCmd, AddToGroupCmd, RemoveFromGroupCmd,

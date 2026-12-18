@@ -258,6 +258,29 @@ ctx.add("E", 0)                         # same line as L1
 check(prop("seldup") == (["E"], "Found 1 duplicate. 1 object added to selection."),
       "SelDup selects the unlocked copy only")
 
+# #1010 SelNonManifold: selects visible, unlocked non-manifold meshes/polysurfaces, never boxes/manifold meshes.
+ctx = fixture()
+ctx.model.add_object(bridge.make_box((0, 0, 0), (1, 1, 0), 1), "ManifoldBox", 0)
+ctx.model.add_object(
+    bridge.mesh_from_triangles(
+        [(0, 0, 0), (1, 0, 0), (0, 1, 0), (0, -1, 0)],
+        [(0, 1, 2), (0, 1, 3)],
+    ),
+    "ManifoldMesh",
+    0,
+)
+nm_mesh = bridge.mesh_from_triangles(
+    [(0, 0, 0), (1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1)],
+    [(0, 1, 2), (0, 1, 3), (0, 1, 4)],
+)
+ctx.model.add_object(nm_mesh, "TJunctionMesh", 0)
+ctx.model.add_object(nm_mesh, "HiddenNMMesh", 0)
+ctx.model.file.Objects[-1].Attributes.Mode = r3.ObjectMode.Hidden
+check(prop("selnonmanifold") == (["TJunctionMesh"], "1 mesh added to selection."),
+      "SelNonManifold selects only the visible, unlocked non-manifold mesh")
+check(commands.COMMANDS["selnonmanifold"].records_undo is False,
+      "SelNonManifold records no Undo step")
+
 
 failed = [label for ok, label in checks if not ok]
 print(f"\n{len(checks) - len(failed)}/{len(checks)} passed")

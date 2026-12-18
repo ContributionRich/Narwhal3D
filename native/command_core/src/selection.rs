@@ -41,6 +41,8 @@ pub const SELECT_WORD: u32 = 19;
 /// SelID: `arguments[0]` = the typed object ID; each row's `fingerprint` carries that object's
 /// `Attributes.Id` text. Adds to the selection like SelName.
 pub const SELECT_ID: u32 = 20;
+/// SelNonManifold: visible, unlocked, non-abnormal non-manifold polysurfaces and meshes.
+pub const SELECT_NON_MANIFOLD: u32 = 21;
 
 /// Object kinds the host reports (the rhino3dm geometry class).
 pub const OBJECT_OTHER: u32 = 0;
@@ -58,6 +60,18 @@ pub const OBJECT_CLOSED: u32 = 4;
 pub const OBJECT_CLOSED_UNKNOWN: u32 = 8;
 /// Mode is neither Normal, Hidden nor Locked (property commands take Normal only).
 pub const OBJECT_ABNORMAL: u32 = 16;
+/// A brep or mesh with at least one edge shared by three or more faces.
+pub const OBJECT_NON_MANIFOLD: u32 = 32;
+
+const MAX_OBJECTS: usize = 1_048_576;
+const MAX_LIST: usize = 1_048_576;
+const MAX_STRING_BYTES: usize = 16 * 1024 * 1024;
+const DEFINED_OBJECT_FLAGS: u32 = OBJECT_HIDDEN
+    | OBJECT_LOCKED
+    | OBJECT_CLOSED
+    | OBJECT_CLOSED_UNKNOWN
+    | OBJECT_ABNORMAL
+    | OBJECT_NON_MANIFOLD;
 
 /// How the host applies the selection: through the viewport session (refusing
 /// without one, as `SelAll` always has) or straight on the document context.
@@ -103,6 +117,9 @@ impl ObjectFacts {
         (self.curve() && self.flags & OBJECT_CLOSED_UNKNOWN == 0)
             .then_some(self.flags & OBJECT_CLOSED != 0)
     }
+    fn non_manifold(&self) -> bool {
+        matches!(self.kind, OBJECT_BREP | OBJECT_MESH) && (self.flags & OBJECT_NON_MANIFOLD) != 0
+    }
     fn matches(&self, command: u32) -> bool {
         match command {
             SELECT_CURVES => self.curve(),
@@ -111,6 +128,7 @@ impl ObjectFacts {
             SELECT_POINTS => self.kind == OBJECT_POINT,
             SELECT_CLOSED_CURVES => self.known_closed() == Some(true),
             SELECT_OPEN_CURVES => self.known_closed() == Some(false),
+            SELECT_NON_MANIFOLD => self.non_manifold(),
             _ => false,
         }
     }
@@ -161,6 +179,12 @@ pub fn select(
                 .collect(),
             APPLY_DOCUMENT,
         ),
+        SELECT_NON_MANIFOLD => (
+            (0..objects.len())
+                .filter(|&i| objects[i].normal() && objects[i].matches(command))
+                .collect(),
+            APPLY_DOCUMENT,
+        ),
         _ => return None,
     })
 }
@@ -180,10 +204,12 @@ pub fn report(
         SELECT_ALL | SELECT_INVERT => found.to_vec(),
         _ => wanted
             .iter()
-            .map(|&i| {
-                objects
-                    .get(i)
-                    .map_or_else(|| before[i - objects.len()], |o| o.name.as_str())
+            .filter_map(|&i| {
+                if i < objects.len() {
+                    objects.get(i).map(|o| o.name.as_str())
+                } else {
+                    before.get(i - objects.len()).copied()
+                }
             })
             .collect(),
     };
@@ -209,26 +235,36 @@ fn fnmatch(name: &[char], pattern: &[char]) -> bool {
             if rest.get(j) == Some(&']') {
                 j += 1;
             }
-            while j < rest.len() && rest[j] != ']' {
+            while let Some(&ch) = rest.get(j) {
+                if ch == ']' {
+                    break;
+                }
                 j += 1;
             }
             if j >= rest.len() {
                 return name.first() == Some(&'[') && fnmatch(&name[1..], rest);
             }
-            let class = &rest[usize::from(negate)..j];
+            let Some(class) = rest.get(usize::from(negate)..j) else {
+                return false;
+            };
             let Some(&c) = name.first() else { return false };
             let mut hit = false;
             let mut k = 0;
-            while k < class.len() {
-                if k + 2 < class.len() && class[k + 1] == '-' {
-                    hit |= class[k] <= c && c <= class[k + 2];
-                    k += 3;
-                } else {
-                    hit |= class[k] == c;
-                    k += 1;
+            while let Some(&ck) = class.get(k) {
+                if class.get(k + 1) == Some(&'-') {
+                    if let Some(&ck2) = class.get(k + 2) {
+                        hit |= ck <= c && c <= ck2;
+                        k += 3;
+                        continue;
+                    }
                 }
+                hit |= ck == c;
+                k += 1;
             }
-            hit != negate && fnmatch(&name[1..], &rest[j + 1..])
+            hit != negate
+                && rest
+                    .get(j + 1..)
+                    .is_some_and(|tail| fnmatch(&name[1..], tail))
         }
         _ => name.first() == Some(&p) && fnmatch(&name[1..], rest),
     }
@@ -249,11 +285,15 @@ fn text_matches(text: &str, pattern: &str) -> bool {
     let p: Vec<char> = pattern.chars().collect();
     let mut toks = Vec::new();
     let mut i = 0;
-    while i < p.len() {
-        toks.push(match p[i] {
-            '~' if i + 1 < p.len() => {
-                i += 1;
-                Tok::Lit(p[i])
+    while let Some(&ch) = p.get(i) {
+        toks.push(match ch {
+            '~' => {
+                if let Some(&next) = p.get(i + 1) {
+                    i += 1;
+                    Tok::Lit(next)
+                } else {
+                    Tok::Lit('~')
+                }
             }
             '*' => Tok::Any,
             '?' => Tok::One,
@@ -390,7 +430,11 @@ pub fn select_property(
             rows
         }
         SELECT_KEY | SELECT_VALUE | SELECT_KEY_VALUE => {
-            let label = ["SelKey", "SelValue", "SelKeyValue"][(command - SELECT_KEY) as usize];
+            let label = match command {
+                SELECT_KEY => "SelKey",
+                SELECT_VALUE => "SelValue",
+                _ => "SelKeyValue",
+            };
             let (key, value) = (arg(0), arg(1));
             if command == SELECT_KEY_VALUE && (key.is_empty() || value.is_empty()) {
                 return Some(Err(format!("{label}: key and value are required")));
@@ -457,9 +501,20 @@ pub fn select_more(
             }
             let pattern = lower_chars(raw);
             let matches: Vec<u32> = (0..table.len() as u32)
-                .filter(|&i| fnmatch(&lower_chars(table[i as usize]), &pattern))
+                .filter(|&i| {
+                    table
+                        .get(i as usize)
+                        .is_some_and(|entry| fnmatch(&lower_chars(entry), &pattern))
+                })
                 .collect();
-            let shown = |i: usize| if table[i].is_empty() { "?" } else { table[i] };
+            let shown = |i: usize| {
+                let entry = table.get(i).copied().unwrap_or("");
+                if entry.is_empty() {
+                    "?"
+                } else {
+                    entry
+                }
+            };
             if matches.is_empty() {
                 let have: Vec<&str> = (0..table.len()).map(shown).collect();
                 return refuse(&format!(
@@ -484,24 +539,30 @@ pub fn select_more(
             (rows, APPLY_DOCUMENT, Some(line))
         }
         SELECT_LAST | SELECT_PREVIOUS => {
-            let history = args.get(1..).unwrap_or(&[]);
-            if args.is_empty() || (command == SELECT_LAST && history.is_empty()) {
+            let Some(&first_arg) = args.first() else {
                 return refuse(if command == SELECT_LAST {
                     "SelLast: nothing has been created this session to select (the 'last created objects' set is empty)"
                 } else {
                     "SelPrev: there is no previous selection to re-select (a selection has never been made)"
                 });
+            };
+            let history = args.get(1..).unwrap_or(&[]);
+            if command == SELECT_LAST && history.is_empty() {
+                return refuse(
+                    "SelLast: nothing has been created this session to select (the 'last created objects' set is empty)",
+                );
             }
-            let deselect = args[0] == "1";
+            let deselect = first_arg == "1";
             let history_rows = (0..history.len()).map(|i| n + b + 1 + i);
             let (rows, prior): (Vec<usize>, &[&str]) = if deselect {
                 (history_rows.collect(), &[])
             } else {
                 let seen: Vec<String> = before.iter().map(|x| x.to_lowercase()).collect();
                 let mut rows: Vec<usize> = (n..n + b).collect();
-                rows.extend(
-                    history_rows.filter(|&i| !seen.contains(&args[i - n - b].to_lowercase())),
-                );
+                rows.extend(history_rows.filter(|&i| {
+                    args.get(i - n - b)
+                        .is_some_and(|a| !seen.contains(&a.to_lowercase()))
+                }));
                 (rows, before)
             };
             let names: Vec<usize> = (0..history.len()).map(|i| n + b + 1 + i).collect();
@@ -585,10 +646,10 @@ fn pool<'a>(
 ) -> Vec<&'a str> {
     let (n, b) = (objects.len(), before.len());
     rows.iter()
-        .map(|&i| match i {
-            i if i < n => objects[i].name.as_str(),
-            i if i < n + b => before[i - n],
-            i => args[i - n - b],
+        .filter_map(|&i| match i {
+            i if i < n => objects.get(i).map(|o| o.name.as_str()),
+            i if i < n + b => before.get(i - n).copied(),
+            i => args.get(i - n - b).copied(),
         })
         .collect()
 }
@@ -683,48 +744,158 @@ pub struct SelectionRequest {
     pub argument_count: usize,
 }
 
-unsafe fn slice<'a, T>(ptr: *const T, len: usize) -> Result<&'a [T], i32> {
-    match (ptr.is_null(), len) {
-        (_, 0) => Ok(&[]),
-        (true, _) => Err(MALFORMED),
-        _ => Ok(std::slice::from_raw_parts(ptr, len)),
+fn spans_overlap(a: (usize, usize), b: (usize, usize)) -> bool {
+    a.0 < b.1 && b.0 < a.1
+}
+
+fn raw_span<T>(ptr: *const T, len: usize) -> Result<Option<(usize, usize)>, i32> {
+    if len == 0 {
+        return Ok(None);
+    }
+    if ptr.is_null() {
+        return Err(MALFORMED);
+    }
+    let addr = ptr as usize;
+    if !addr.is_multiple_of(std::mem::align_of::<T>()) {
+        return Err(MALFORMED);
+    }
+    let bytes = len.checked_mul(std::mem::size_of::<T>()).ok_or(MALFORMED)?;
+    if bytes > isize::MAX as usize {
+        return Err(MALFORMED);
+    }
+    let end = addr.checked_add(bytes).ok_or(MALFORMED)?;
+    Ok(Some((addr, end)))
+}
+
+fn validate_span<T>(
+    ptr: *const T,
+    len: usize,
+    max_len: usize,
+    writable: &[Option<(usize, usize)>],
+) -> Result<Option<(usize, usize)>, i32> {
+    if len > max_len {
+        return Err(MALFORMED);
+    }
+    let Some(span) = raw_span(ptr, len)? else {
+        return Ok(None);
+    };
+    if writable.iter().flatten().any(|&w| spans_overlap(span, w)) {
+        return Err(MALFORMED);
+    }
+    Ok(Some(span))
+}
+
+fn validate_out_span<T>(ptr: *mut T, cap: usize) -> Result<Option<(usize, usize)>, i32> {
+    raw_span(ptr.cast_const(), cap)
+}
+
+unsafe fn slice<'a, T>(
+    ptr: *const T,
+    len: usize,
+    max_len: usize,
+    writable: &[Option<(usize, usize)>],
+) -> Result<&'a [T], i32> {
+    if validate_span(ptr, len, max_len, writable)?.is_none() {
+        Ok(&[])
+    } else {
+        Ok(std::slice::from_raw_parts(ptr, len))
     }
 }
 
-unsafe fn text<'a>(ptr: *const u8, len: usize) -> Result<&'a str, i32> {
-    std::str::from_utf8(slice(ptr, len)?).map_err(|_| MALFORMED)
+unsafe fn text<'a>(
+    ptr: *const u8,
+    len: usize,
+    writable: &[Option<(usize, usize)>],
+) -> Result<&'a str, i32> {
+    std::str::from_utf8(slice(ptr, len, MAX_STRING_BYTES, writable)?).map_err(|_| MALFORMED)
 }
 
-unsafe fn names<'a>(refs: &[crate::TextRef]) -> Result<Vec<&'a str>, i32> {
-    refs.iter().map(|r| text(r.text, r.len)).collect()
+unsafe fn names<'a>(
+    refs: &[crate::TextRef],
+    writable: &[Option<(usize, usize)>],
+) -> Result<Vec<&'a str>, i32> {
+    refs.iter().map(|r| text(r.text, r.len, writable)).collect()
 }
 
-unsafe fn objects(rows: &[SelectionObject]) -> Result<Vec<ObjectFacts>, i32> {
+unsafe fn objects(
+    rows: &[SelectionObject],
+    writable: &[Option<(usize, usize)>],
+) -> Result<Vec<ObjectFacts>, i32> {
     rows.iter()
         .map(|r| {
-            if r.kind > OBJECT_MESH || r.flags > 31 || r.user_text_count % 2 != 0 {
+            if r.kind > OBJECT_MESH
+                || (r.flags & !DEFINED_OBJECT_FLAGS) != 0
+                || r.user_text_count % 2 != 0
+            {
                 return Err(MALFORMED);
             }
-            let user = names(slice(r.user_text, r.user_text_count)?)?;
+            let user_refs = slice(r.user_text, r.user_text_count, MAX_LIST, writable)?;
+            let user = names(user_refs, writable)?;
+            let mut pairs = Vec::with_capacity(user.len() / 2);
+            for kv in user.chunks_exact(2) {
+                pairs.push((kv[0].to_owned(), kv[1].to_owned()));
+            }
+            let fingerprint = if r.fingerprint.is_null() {
+                if r.fingerprint_len != 0 {
+                    return Err(MALFORMED);
+                }
+                None
+            } else {
+                Some(text(r.fingerprint, r.fingerprint_len, writable)?.to_owned())
+            };
             Ok(ObjectFacts {
-                name: text(r.name, r.name_len)?.to_owned(),
+                name: text(r.name, r.name_len, writable)?.to_owned(),
                 kind: r.kind,
                 flags: r.flags,
                 faces: r.faces,
                 layer: r.layer,
-                fingerprint: if r.fingerprint.is_null() {
-                    None
-                } else {
-                    Some(text(r.fingerprint, r.fingerprint_len)?.to_owned())
-                },
-                groups: slice(r.groups, r.group_count)?.to_vec(),
-                user_text: user
-                    .chunks(2)
-                    .map(|kv| (kv[0].to_owned(), kv[1].to_owned()))
-                    .collect(),
+                fingerprint,
+                groups: slice(r.groups, r.group_count, MAX_LIST, writable)?.to_vec(),
+                user_text: pairs,
             })
         })
         .collect()
+}
+
+unsafe fn read_request(
+    request: *mut SelectionRequest,
+) -> Result<(SelectionRequest, (usize, usize)), i32> {
+    let Some(req_span) = raw_span(request.cast_const(), 1)? else {
+        return Err(MALFORMED);
+    };
+    let req = std::ptr::read(request);
+    header_ok(
+        req.version,
+        req.size,
+        std::mem::size_of::<SelectionRequest>(),
+    )?;
+    if req.reserved != 0 {
+        return Err(MALFORMED);
+    }
+    Ok((req, req_span))
+}
+
+fn check_writable_disjoint(
+    req_span: (usize, usize),
+    rows_span: Option<(usize, usize)>,
+    report_span: Option<(usize, usize)>,
+) -> Result<(), i32> {
+    if let Some(rs) = rows_span {
+        if spans_overlap(req_span, rs) {
+            return Err(MALFORMED);
+        }
+    }
+    if let Some(rep) = report_span {
+        if spans_overlap(req_span, rep) {
+            return Err(MALFORMED);
+        }
+    }
+    if let (Some(rs), Some(rep)) = (rows_span, report_span) {
+        if spans_overlap(rs, rep) {
+            return Err(MALFORMED);
+        }
+    }
+    Ok(())
 }
 
 fn guarded(f: impl FnOnce() -> Result<i32, i32>) -> i32 {
@@ -738,12 +909,27 @@ fn guarded(f: impl FnOnce() -> Result<i32, i32>) -> i32 {
 #[no_mangle]
 pub unsafe extern "C" fn nc_selection_compute(request: *mut SelectionRequest) -> i32 {
     guarded(|| {
-        let r = request.as_mut().ok_or(MALFORMED)?;
-        header_ok(r.version, r.size, std::mem::size_of::<SelectionRequest>())?;
-        let objects = objects(slice(r.objects, r.object_count)?)?;
-        let before = names(slice(r.before, r.before_count)?)?;
-        let groups = names(slice(r.groups, r.group_count)?)?;
-        let args = names(slice(r.arguments, r.argument_count)?)?;
+        let (r, req_span) = read_request(request)?;
+        let rows_span = validate_out_span(r.rows, r.rows_capacity)?;
+        let report_span = validate_out_span(r.report, r.report_capacity)?;
+        check_writable_disjoint(req_span, rows_span, report_span)?;
+        let writable = [Some(req_span), rows_span, report_span];
+        let objects = objects(
+            slice(r.objects, r.object_count, MAX_OBJECTS, &writable)?,
+            &writable,
+        )?;
+        let before = names(
+            slice(r.before, r.before_count, MAX_LIST, &writable)?,
+            &writable,
+        )?;
+        let groups = names(
+            slice(r.groups, r.group_count, MAX_LIST, &writable)?,
+            &writable,
+        )?;
+        let args = names(
+            slice(r.arguments, r.argument_count, MAX_LIST, &writable)?,
+            &writable,
+        )?;
         let (rows, apply, refusal) = match select(r.command, &objects, &before) {
             Some((rows, apply)) => (rows, apply, None),
             None => match select_property(r.command, &objects, &before, &groups, &args) {
@@ -754,26 +940,23 @@ pub unsafe extern "C" fn nc_selection_compute(request: *mut SelectionRequest) ->
                 }
             },
         };
-        // a refusal, or the report of a command whose line needs no apply result
-        if let Some(line) = refusal {
-            r.report_len = line.len();
-            if line.len() > r.report_capacity {
-                return Ok(CAPACITY);
-            }
-            std::ptr::copy_nonoverlapping(line.as_ptr(), r.report, line.len());
-            r.has_report = 1;
-        }
-        r.rows_len = rows.len();
-        if rows.len() > r.rows_capacity {
+        let report_bytes = refusal.as_deref().map_or(&[][..], str::as_bytes);
+        let has_report = u32::from(refusal.is_some());
+        if report_bytes.len() > r.report_capacity || rows.len() > r.rows_capacity {
+            std::ptr::addr_of_mut!((*request).report_len).write(report_bytes.len());
+            std::ptr::addr_of_mut!((*request).rows_len).write(rows.len());
             return Ok(CAPACITY);
         }
-        if !rows.is_empty() {
-            let out = std::slice::from_raw_parts_mut(r.rows, rows.len());
-            for (slot, row) in out.iter_mut().zip(&rows) {
-                *slot = *row as u32;
-            }
+        if !report_bytes.is_empty() {
+            std::ptr::copy_nonoverlapping(report_bytes.as_ptr(), r.report, report_bytes.len());
         }
-        r.apply = apply;
+        for (idx, &row) in rows.iter().enumerate() {
+            std::ptr::write(r.rows.add(idx), row as u32);
+        }
+        std::ptr::addr_of_mut!((*request).report_len).write(report_bytes.len());
+        std::ptr::addr_of_mut!((*request).has_report).write(has_report);
+        std::ptr::addr_of_mut!((*request).rows_len).write(rows.len());
+        std::ptr::addr_of_mut!((*request).apply).write(apply);
         Ok(OK)
     })
 }
@@ -785,31 +968,45 @@ pub unsafe extern "C" fn nc_selection_compute(request: *mut SelectionRequest) ->
 #[no_mangle]
 pub unsafe extern "C" fn nc_selection_report(request: *mut SelectionRequest) -> i32 {
     guarded(|| {
-        let r = request.as_mut().ok_or(MALFORMED)?;
-        header_ok(r.version, r.size, std::mem::size_of::<SelectionRequest>())?;
-        let objects = objects(slice(r.objects, r.object_count)?)?;
-        let before = names(slice(r.before, r.before_count)?)?;
-        let found = names(slice(r.found, r.found_count)?)?;
-        let wanted: Vec<usize> = slice(r.wanted, r.wanted_count)?
+        let (r, req_span) = read_request(request)?;
+        let report_span = validate_out_span(r.report, r.report_capacity)?;
+        check_writable_disjoint(req_span, None, report_span)?;
+        let writable = [Some(req_span), None, report_span];
+        let objects = objects(
+            slice(r.objects, r.object_count, MAX_OBJECTS, &writable)?,
+            &writable,
+        )?;
+        let before = names(
+            slice(r.before, r.before_count, MAX_LIST, &writable)?,
+            &writable,
+        )?;
+        let found = names(
+            slice(r.found, r.found_count, MAX_LIST, &writable)?,
+            &writable,
+        )?;
+        let wanted: Vec<usize> = slice(r.wanted, r.wanted_count, MAX_LIST, &writable)?
             .iter()
             .map(|&i| i as usize)
             .collect();
         if wanted.iter().any(|&i| i >= objects.len() + before.len())
-            || !((SELECT_ALL..=SELECT_KEY_VALUE).contains(&r.command) || r.command == SELECT_ID)
+            || !((SELECT_ALL..=SELECT_KEY_VALUE).contains(&r.command)
+                || r.command == SELECT_ID
+                || r.command == SELECT_NON_MANIFOLD)
         // later ids report from compute
         {
             return Err(MALFORMED);
         }
         let line = report(r.command, &objects, &before, &wanted, &found);
         let bytes = line.as_deref().unwrap_or("").as_bytes();
-        r.report_len = bytes.len();
         if bytes.len() > r.report_capacity {
+            std::ptr::addr_of_mut!((*request).report_len).write(bytes.len());
             return Ok(CAPACITY);
         }
         if !bytes.is_empty() {
             std::ptr::copy_nonoverlapping(bytes.as_ptr(), r.report, bytes.len());
         }
-        r.has_report = u32::from(line.is_some());
+        std::ptr::addr_of_mut!((*request).report_len).write(bytes.len());
+        std::ptr::addr_of_mut!((*request).has_report).write(u32::from(line.is_some()));
         Ok(OK)
     })
 }
