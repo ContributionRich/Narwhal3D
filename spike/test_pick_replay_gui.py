@@ -1,6 +1,7 @@
 """OURS: replay face-interior clicks on a real model in a shaded perspective view.
 
-  python3 -B spike/test_pick_replay_gui.py --launch --file bug_reports/files/0159.3dm
+  python3 -B spike/test_pick_replay_gui.py --launch --synthetic
+  python3 -B spike/test_pick_replay_gui.py --launch --file /path/to/model.3dm
 
 Bug #159: clicks clearly inside an object's face selected nothing in a shaded
 perspective view (the face-hit occlusion was judged on a re-projected second ray).
@@ -11,7 +12,14 @@ scene ray cast meets on the cursor ray (so it is visible and owned by that objec
 point is then clicked with a real Window.event_simulate press/release and must select
 something: an empty selection is the bug. A pick of another object whose geometry lies
 within a pixel or two of the click (this model has overlapping copies) is reported, not
-failed.
+failed. Overlap menus are confirmed through real row clicks; selection is cleared
+before each sample so a prior selection cannot conceal a missed event. Samples
+exclude drawn viewport controls and require their pane to remain live.
+
+MEASURED: the original replay left DisableOsnap awaiting an option, bypassing idle
+selection, and could click the maximize corner then reuse destroyed pane handles.
+Completing setup and excluding chrome is necessary before diagnosing pick math.
+The synthetic mode writes 27 exact box BReps through the rhino3dm host API.
 
 The model file is the owner's and is never committed: pass it with --file. Launcher follows
 test_selection_menu_gui.py: fresh HOME/settings, shared GUI lock, 4G/no swap, 240s timeout.
@@ -40,13 +48,30 @@ def launch():
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--launch', action='store_true')
-    parser.add_argument('--file', required=True, type=Path)
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument('--file', type=Path)
+    source.add_argument('--synthetic', action='store_true', help='generate public exact boxes')
     parser.add_argument('--focus', default='', help='object to frame (as ZS did), e.g. Copy396')
     args = parser.parse_args()
-    model = args.file.resolve()
-    if not model.is_file():
-        raise SystemExit(f'model file not found: {model}')
     out = Path(tempfile.mkdtemp(prefix='pick-replay-gui-'))
+    if args.synthetic:
+        # Host/API fixture glue: rhino3dm owns exact .3dm construction and writing.
+        import rhino3dm as r3
+        document = r3.File3dm()
+        for index in range(27):
+            x, y, z = (index % 3) * 4, ((index // 3) % 3) * 4, (index // 9) * 4
+            box = r3.Brep.CreateFromBox(r3.Box(r3.BoundingBox(
+                r3.Point3d(x, y, z), r3.Point3d(x + 2, y + 2, z + 2))))
+            attrs = r3.ObjectAttributes()
+            attrs.Name = f'Fixture{index}'
+            document.Objects.AddBrep(box, attrs)
+        model = out / 'synthetic.3dm'
+        if not document.Write(str(model), 8):
+            raise RuntimeError('synthetic fixture write failed')
+    else:
+        model = args.file.resolve()
+        if not model.is_file():
+            raise SystemExit(f'model file not found: {model}')
     print('PICK_REPLAY_OUTPUT', out, flush=True)
     env = os.environ.copy()
     for key in ('NARWHAL3D_UI_READY', 'NARWHAL3D_THEME', 'NARWHAL3D_WELCOME_REQUEST',
@@ -199,7 +224,15 @@ def samples(region, rv3d, only):
                 continue
             if (location - centre).length > 1e-3 * max(1.0, (centre - origin).length):
                 continue
-            found.append((ob.name, (region.x + q.x, region.y + q.y), (location - origin).length))
+            point = (region.x + round(q.x), region.y + round(q.y))
+            # Drawn viewport chrome is not a face-selection target, even when a
+            # model triangle lies behind it. In particular, the corner maximizes
+            # the pane and destroys every saved Area/Space/Region handle.
+            if any(hit(*point) is not None for hit in (
+                    ui.pane_corner_button_at, ui.pane_title_at, ui.pane_title_arrow_at)):
+                DEBUG['chrome'] = DEBUG.get('chrome', 0) + 1
+                continue
+            found.append((ob.name, point, (location - origin).length))
             kept += 1
             if kept == 3:
                 break
@@ -230,6 +263,8 @@ def run():
     ui.set_active_pane(area)
     ui.set_gumball(False)
     st.feed_line('DisableOsnap')
+    st.feed_line('Enable')
+    check(st.active_command is None, 'snap setup finished; clicks reach idle selection')
     space.shading.type = 'SOLID'
     rv3d = space.region_3d
     obs = [ob for ob in bpy.data.objects if ob.name in names and ob.type == 'MESH']
@@ -255,6 +290,10 @@ def run():
         pool = [pt for ob in sorted(obs, key=lambda o: o.name) for pt in samples(region, rv3d, ob.name)]
         pool = pool[::max(1, len(pool) // PER_VIEW)][:PER_VIEW]
         for name, point, depth in pool:
+            check(any(a.as_pointer() == area.as_pointer() for a in window().screen.areas)
+                  and area.spaces.active == space, 'sample pane is still live')
+            ui.selection_menu.close()
+            ui.apply_selection([])
             points.append((name, point, depth))
             event('MOUSEMOVE', 'NOTHING', point)
             yield .1
@@ -262,6 +301,18 @@ def run():
             yield .05
             event('LEFTMOUSE', 'RELEASE', point)
             yield .25
+            session = ui.selection_menu.current()
+            if session is not None:
+                panel = session['menu'].panels[0]
+                rect = ui.shell_popup._intersection(panel.row_rects[0], panel.body)
+                check(rect is not None, 'overlap menu has a visible first row')
+                row = ((rect[0] + rect[2]) / 2, (rect[1] + rect[3]) / 2)
+                event('MOUSEMOVE', 'NOTHING', row)
+                yield .1
+                event('LEFTMOUSE', 'PRESS', row)
+                yield .05
+                event('LEFTMOUSE', 'RELEASE', row)
+                yield .25
             got = sorted(ui.selection_names())
             RESULT['clicks'].append({'object': name, 'point': point, 'selected': got})
             if got != [name]:
@@ -273,7 +324,7 @@ def run():
                 depths = {}
                 for other in got:
                     ob = bpy.data.objects.get(other)
-                    if ob is None or ob.type != 'MESH':
+                    if ob is None or ob.type != 'MESH' or not ob.visible_get():
                         continue
                     inv = ob.matrix_world.inverted()
                     ok, loc, _n, _i = ob.ray_cast(inv @ origin, (inv.to_3x3() @ direction).normalized())
