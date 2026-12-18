@@ -110,5 +110,15 @@ check(done and len(ctx.undo._undo) == depth and "0 objects" in msg,
       f"nothing to change records no Undo ({msg!r})")
 abandoned("changetocurrentlayer", ["Cyl", ""])
 
+print("SetLayerToObject")
+ctx = fresh()
+depth = len(ctx.undo._undo)
+msg, done = run(ctx, "setlayertoobject", ["Pt"])
+check(done and ctx.model.current_layer_index == 1 and len(ctx.undo._undo) == depth + 1,
+      f"the picked object's layer is current, one Undo step ({msg!r})")
+ctx.undo_last()
+check(ctx.model.current_layer_index == 0, "Undo restores the current layer")
+abandoned("setlayertoobject", ["Pt"])
+
 print(f"\n{len(failures)} failure(s)")
 sys.exit(1 if failures else 0)

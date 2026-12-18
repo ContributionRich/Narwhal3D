@@ -5,6 +5,7 @@
 # 2026-12-17: c, p, P, w and con (aliases C, P, W, COn with unbuilt targets) now resolve to nothing so the alias's not-implemented message is shown.
 # 2026-12-11: in re-derived with IncrementalSave registered (alphabetically first prefix match before insertknot).
 # 2026-12-17: caglyr, cangelayer, cnc re-derived with ChangeToCurrentLayer registered (its name joins the prefix/fuzzy candidates).
+# 2026-12-17: aj, bj, ej, lb, lj, sj, tj, yc, yj re-derived with SetLayerToObject registered (its name joins the prefix/fuzzy candidates).
 a	addtogroup
 b	blendcrv
 c	-
@@ -40,7 +41,7 @@ af	-
 ag	-
 ah	-
 ai	-
-aj	-
+aj	setlayertoobject
 ak	snaptolocked
 al	-
 am	-
@@ -66,7 +67,7 @@ bf	booleandifference
 bg	-
 bh	-
 bi	-
-bj	setobjectname
+bj	-
 bk	-
 bl	blendcrv
 bm	-
@@ -144,7 +145,7 @@ ef	-
 eg	-
 eh	-
 ei	-
-ej	setobjectname
+ej	-
 ek	-
 el	ellipse
 em	-
@@ -318,7 +319,7 @@ kx	-
 ky	-
 kz	-
 la	layer
-lb	copytoclipboard
+lb	-
 lc	-
 ld	-
 le	length
@@ -326,7 +327,7 @@ lf	-
 lg	-
 lh	-
 li	line
-lj	-
+lj	setlayertoobject
 lk	-
 ll	-
 lm	-
@@ -508,7 +509,7 @@ sf	-
 sg	-
 sh	shell
 si	-
-sj	setobjectname
+sj	-
 sk	-
 sl	-
 sm	-
@@ -534,7 +535,7 @@ tf	-
 tg	-
 th	-
 ti	-
-tj	setobjectname
+tj	-
 tk	-
 tl	-
 tm	-
@@ -657,14 +658,14 @@ xy	extractcontrolpolygon
 xz	-
 ya	-
 yb	-
-yc	copytoclipboard
+yc	-
 yd	-
 ye	-
 yf	-
 yg	-
 yh	-
 yi	-
-yj	-
+yj	setlayertoobject
 yk	-
 yl	-
 ym	-

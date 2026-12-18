@@ -215,3 +215,4 @@ export	Export	ExportCmd	export_commands
 setdisplaymode	SetDisplayMode	SetDisplayModeCmd	display_commands
 changelayer	ChangeLayer	ChangeLayerCmd	layer_commands
 changetocurrentlayer	ChangeToCurrentLayer	ChangeToCurrentLayerCmd	layer_commands
+setlayertoobject	SetLayerToObject	SetLayerToObjectCmd	layer_commands

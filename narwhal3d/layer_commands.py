@@ -267,8 +267,12 @@ class _NativeLayerCmd(commands.Command):
     preselect_names = 1
     cancel_on_empty_set = True
 
+    def inputs(self):
+        """`run_layer_plan` keywords from the answers (default: the selected set)."""
+        return {"chosen": self.args[0] if self.args else ()}
+
     def execute(self, ctx):
-        return run_layer_plan(self, ctx, chosen=self.args[0] if self.args else ()), True
+        return run_layer_plan(self, ctx, **self.inputs()), True
 
 
 class ChangeToCurrentLayerCmd(_NativeLayerCmd):
@@ -277,7 +281,16 @@ class ChangeToCurrentLayerCmd(_NativeLayerCmd):
     steps = [("Select objects to change to the current layer:", commands.OBJECTS_MULTI)]
 
 
-PROVIDED = (LayerCmd, ChangeLayerCmd, ChangeToCurrentLayerCmd)
+class SetLayerToObjectCmd(_NativeLayerCmd):
+    name, op = "SetLayerToObject", 4
+    description = "Make the layer of a picked object the current layer."
+    steps = [("Select object on the layer to make current:", commands.OBJECTS)]
+
+    def inputs(self):
+        return {"picked": self.args[0]}
+
+
+PROVIDED = (LayerCmd, ChangeLayerCmd, ChangeToCurrentLayerCmd, SetLayerToObjectCmd)
 for _cls in PROVIDED:
     _inst = _cls()
     commands.COMMANDS[_inst.name.lower()] = _inst

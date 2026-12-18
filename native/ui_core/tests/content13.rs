@@ -361,15 +361,19 @@ fn registered_layer_commands_join_tools_layers_only_when_registered() {
         keys(tools_layers_rows(&base)),
         ["layer", "layerstatemanager"]
     );
+    let added = [
+        ("changetocurrentlayer", "Change Objects to Current Layer"),
+        ("setlayertoobject", "Set Current Layer to Object"),
+    ];
     let mut all = base.to_vec();
-    all.push("changetocurrentlayer");
+    all.extend(added.iter().map(|(key, _)| *key));
     let rows = tools_layers_rows(&all);
-    assert_eq!(
-        rows.last().unwrap(),
-        &(
-            "Change Objects to Current Layer".to_string(),
-            "changetocurrentlayer".to_string()
-        )
-    );
-    assert_eq!(rows.len(), 3);
+    let want: Vec<(String, String)> = added
+        .iter()
+        .map(|(key, label)| (label.to_string(), key.to_string()))
+        .collect();
+    assert_eq!(rows[2..], want[..]);
+    // each row appears only once its command is registered
+    let without_first = tools_layers_rows(&all[..all.len() - 1]);
+    assert_eq!(without_first.len(), rows.len() - 1);
 }

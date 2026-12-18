@@ -145,7 +145,12 @@ pub const LATE: &[(Provider, &[&str])] = &[
     (Provider::Display, &["SetDisplayMode"]),
     (
         Provider::Layer,
-        &["Layer", "ChangeLayer", "ChangeToCurrentLayer"],
+        &[
+            "Layer",
+            "ChangeLayer",
+            "ChangeToCurrentLayer",
+            "SetLayerToObject",
+        ],
     ),
 ];
 

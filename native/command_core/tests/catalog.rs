@@ -451,7 +451,12 @@ fn late_providers_register_in_the_order_the_host_reports() {
     let keys: Vec<&str> = catalog.entries().iter().map(|e| e.key.as_str()).collect();
     let base: Vec<String> = BASE.iter().map(|n| n.to_lowercase()).collect();
     assert_eq!(keys[..BASE.len()], base);
-    let layer_tail = ["export", "changelayer", "changetocurrentlayer"];
+    let layer_tail = [
+        "export",
+        "changelayer",
+        "changetocurrentlayer",
+        "setlayertoobject",
+    ];
     assert_eq!(&keys[BASE.len()..BASE.len() + layer_tail.len()], layer_tail);
     assert_eq!(
         keys[BASE.len() + layer_tail.len()],

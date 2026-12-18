@@ -522,8 +522,10 @@ impl Content {
     }
 }
 /// (command key, Tools > Layers label) for the native layer commands, in menu order.
-const LAYER_COMMAND_ROWS: &[(&str, &str)] =
-    &[("changetocurrentlayer", "Change Objects to Current Layer")];
+const LAYER_COMMAND_ROWS: &[(&str, &str)] = &[
+    ("changetocurrentlayer", "Change Objects to Current Layer"),
+    ("setlayertoobject", "Set Current Layer to Object"),
+];
 /// Append `items` to the children of the first top-level popup labelled `label`.
 fn append_to_popup(rows: &mut [Value], label: &str, items: Vec<Value>) {
     if items.is_empty() {
