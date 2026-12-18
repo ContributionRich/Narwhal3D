@@ -2940,6 +2940,132 @@
       "note": "Deleted the OCP bodies of subobject_topology, _sample_edge, _display_mesh and _premesh_extrusion_faces (and EXTRUSION_INTERIOR_*; the C++ display mesher holds them). Parity with the retired Python on 106 shapes x 2 deflection/angle pairs = 212 cases: 207 identical; 5 differ in one face's triangle diagonals only (same nodes and triangle count; edges and vertices identical). Masters are no longer triangulated in place by any production mesher; test_meshed_master_transform keeps the meshed-master hazard covered with a test-local in-place mesher."
     },
     {
+      "id": "occt-python-compound-packing",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "compound_bytes"
+      ],
+      "inline": true,
+      "bytes": 1418,
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/exact_conversion.rs narwhal_geometry_core_compound_v1 + cpp/exact_conversion.inc narwhal_occt_adapter_compound; compound, join_pack, freeform_inputs_bytes and visible_outlines pack through it",
+      "status": "retired",
+      "reachable": "Make2D (visible_outlines), Join (join_pack), Freeform/Sweep inputs, multi-solid STEP export (compound)",
+      "evidence": {
+        "tests": [
+          "native/geometry_core/src/exact_conversion.rs"
+        ],
+        "mutants": [
+          "exact_conversion.inc last part dropped: compound_holds_every_part_exactly RED",
+          "exact_conversion.inc zero-length part accepted: compound_holds_every_part_exactly RED"
+        ]
+      },
+      "issue": null,
+      "note": "Deleted the OCP BRep_Builder/TopoDS_Compound packing from compound, join_pack, freeform_inputs_bytes and visible_outlines (freeform wires now go straight from native wire bytes). Parity on 22 groups of 3 shapes (primitives and real breps): visible_outlines from two views identical in all 44 cases; freeform input bytes identical; join_pack/compound bytes identical in 12 of 22 groups, the rest differ in 1-16 bytes of the same length (BinTools re-normalizing unit directions once more on the native decode; same face types, total area difference 0.0)."
+    },
+    {
+      "id": "occt-python-planar-polyhedron",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "planar_polyhedron"
+      ],
+      "inline": true,
+      "bytes": 1014,
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/display_mesh.rs narwhal_geometry_core_planar_polyhedron_v1 + cpp/display_mesh.inc (unique-map vertices, straight edges, outward BRepTools_WireExplorer loops with holes; refusals by name); Python keeps the ctypes transport",
+      "status": "retired",
+      "reachable": "polyhedron editing and solid volume (bridge planar_polyhedron callers), primitives pentagon/pyramid tests",
+      "evidence": {
+        "tests": [
+          "native/geometry_core/src/display_mesh.rs"
+        ],
+        "mutants": [
+          "display_mesh.inc loops reversed: planar_polyhedron_walks_outward_loops_and_refuses_curves_by_name RED",
+          "display_mesh.inc holes dropped: planar_polyhedron_walks_outward_loops_and_refuses_curves_by_name RED",
+          "display_mesh.inc airtight check removed: planar_polyhedron_walks_outward_loops_and_refuses_curves_by_name RED",
+          "display_mesh.inc curved-edge check removed: planar_polyhedron_walks_outward_loops_and_refuses_curves_by_name RED"
+        ]
+      },
+      "issue": null,
+      "note": "Deleted the OCP body of planar_polyhedron. Parity with the retired Python on 60 shapes (boxes, wedges, holed/notched/fused/drilled solids, each rotated, mirrored and negatively scaled, a lone face, a twisted brep, 41 real breps): 60/60 identical results and refusal messages. The curved-face and fewer-than-three-corners refusals are kept but no constructible input reaches them (straight-edged solids here always have planar faces); they are not mutation-covered."
+    },
+    {
+      "id": "occt-python-step-export",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "export_step"
+      ],
+      "inline": true,
+      "bytes": 464,
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/step.rs narwhal_geometry_core_step_export_v1 (STEPControl_AsIs, unit statics set and restored in C++); occt_backend.export_step only validates the unit name and writes the returned bytes",
+      "status": "retired",
+      "reachable": "Export STEP (export_commands._export_step) and every caller of occt_backend.export_step",
+      "evidence": {
+        "tests": [
+          "spike/test_native_recipe_replay.py",
+          "native/geometry_core/src/step.rs"
+        ],
+        "mutants": [
+          "occt_backend.export_step writing a truncated payload: test_native_recipe_replay step-export subtests RED"
+        ]
+      },
+      "issue": null,
+      "note": "Deleted the OCP STEPControl_Writer/Interface_Static twin. test_native_recipe_replay already proved the retired Python and the native writer byte-identical after timestamp normalization for 7 shapes x 3 units; it now checks that the written file holds exactly the native bytes. An unknown unit is still refused by name before the native call."
+    },
+    {
+      "id": "occt-python-local-subobject-signature",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "local_subobject_signature",
+        "_local_tolerances"
+      ],
+      "inline": true,
+      "bytes": 8218,
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/recipe_bevels.rs narwhal_geometry_core_subobject_signature_v1 (recipe_bevels.inc bevel_signatures + tolerances_from, the measurement the persisted edge_targets resolver already matched against)",
+      "status": "retired",
+      "reachable": "Local face/edge/vertex move targets (bridge local move), bevel edge_targets recording, and the local B-rep move oracle tolerances",
+      "evidence": {
+        "tests": [
+          "native/geometry_core/src/recipe_bevels.rs",
+          "spike/test_local_brep_move_oracle.py",
+          "spike/test_bug104_subobject_move.py"
+        ],
+        "mutants": [
+          "index taken 0-based (parts.get(position)): test_local_brep_move_oracle RED (sphere pole boundary)",
+          "build/compare tolerances swapped: test_local_brep_move_oracle RED (ordered compare/build/sew, 3 checks)"
+        ]
+      },
+      "issue": null,
+      "note": "Parity before deletion: 30 recipe shapes, every face/edge/vertex signature plus tolerances, 555 identical values and 90 matching out-of-range refusals, 0 differences. Deleted helpers: _local_shape_index, _local_edge_vertices, _local_curve_type, _local_part_type, _local_signature_adjacency, _local_part_measure. test_bug104 now measures the face area with _surface_properties at the same 1e-10 epsilon the deleted _local_part_measure used."
+    },
+    {
+      "id": "occt-python-local-continuity-report",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "local_continuity_report"
+      ],
+      "inline": true,
+      "bytes": 891,
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/cpp/display_mesh.inc narwhal_occt_adapter_continuity_counts via narwhal_geometry_core_subobject_signature_v1 component 4 (recipe_bevels.rs)",
+      "status": "retired",
+      "reachable": "Local B-rep move continuity reporting (local_brep_move oracle checks)",
+      "evidence": {
+        "tests": [
+          "native/geometry_core/src/recipe_bevels.rs",
+          "spike/test_local_brep_move_oracle.py"
+        ],
+        "mutants": [
+          "G1/C1 names swapped: test_local_brep_move_oracle RED (6 checks)",
+          "edges with one face (seams) counted: test_local_brep_move_oracle RED (8 checks)"
+        ]
+      },
+      "issue": null,
+      "note": "Deleted the OCP TopExp_Explorer ancestor scan and BRep_Tool.Continuity_s loop. Parity before deletion: 30 recipe shapes, identical reports. Ancestors now come from TopExp::MapShapesAndUniqueAncestors (distinct faces, as the Python IsSame scan counted)."
+    },
+    {
       "id": "document-worker-dead-exclusive-volume",
       "python_file": "narwhal3d/document_worker.py",
       "symbols": [

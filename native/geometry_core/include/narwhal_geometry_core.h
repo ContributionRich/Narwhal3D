@@ -113,6 +113,10 @@ int64_t narwhal_geometry_core_face_summaries_v1(const uint8_t*, size_t, double*,
 int64_t narwhal_geometry_core_face_edge_descriptors_v1(const uint8_t*, size_t, uint32_t, int64_t*, size_t);
 int64_t narwhal_geometry_core_nearest_face_v1(const uint8_t*, size_t, uint32_t, const double*, double*);
 int64_t narwhal_geometry_core_edge_chain_records_v1(const uint8_t*, size_t, double*, size_t);
+/* One compound holding BinTools shapes: input = repeated [u64 LE length][BinTools bytes];
+ * returns the compound's BinTools byte count (no triangulation), copying when capacity
+ * holds it; parts are decoded independently (no shared sub-shapes). */
+int64_t narwhal_geometry_core_compound_v1(const uint8_t*, size_t, uint8_t*, size_t);
 /* DISPLAY mesh of exact BinTools bytes (never document geometry; a mesh-free copy is meshed).
  * (input, len, deflection, angle, flags bit0 = visible B-Rep edge pairs, codec 0 = live
  * viewport / 1-4 = frozen document proxy codecs, out, capacity f64s, detail, detail_cap).
@@ -126,6 +130,17 @@ int64_t narwhal_geometry_core_display_mesh_v1(const uint8_t*, size_t, double, do
  * points, 3 * points (exact curve samples; degenerated edges absent), 3 * vertices]. Two-pass;
  * negative error + NUL detail. */
 int64_t narwhal_geometry_core_subobject_topology_v1(const uint8_t*, size_t, double, double, double*, size_t, char*, size_t);
+/* occt_backend.planar_polyhedron: (input, len, out, capacity f64s, detail, detail_cap) ->
+ * [vertices, xyz..., edges, (a, b)..., faces, per face: loops, per loop: corners, ids...],
+ * ids 1-based in the unique maps, outer loop first and outward. Refusals are negative with a
+ * NUL detail ("the object is not one closed solid", "edge 3 is CURVED", ...). */
+int64_t narwhal_geometry_core_planar_polyhedron_v1(const uint8_t*, size_t, double*, size_t, char*, size_t);
+/* occt_backend.local_subobject_signature / _local_tolerances: (brep, len, component 0 tolerances
+ * | 1 face | 2 edge | 3 vertex | 4 local_continuity_report, 1-based index, out, capacity,
+ * detail, detail_cap) -> UTF-8 JSON
+ * length (written only when capacity holds it), or negative error with detail. */
+int64_t narwhal_geometry_core_subobject_signature_v1(const uint8_t*, size_t, uint32_t, uint64_t,
+                                                     uint8_t*, size_t, char*, size_t);
 /* How each split curve meets a ONE-face surface: UTF-8 JSON {"a": recipe, "curves":
  * [[curve, normal|null], ...]} -> one code per curve into out (0 on the surface, 1 projected
  * along its plane normal, 2 pulled by closest points, 3 misses). Returns the curve count

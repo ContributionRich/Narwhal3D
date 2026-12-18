@@ -92,6 +92,14 @@ extern "C" {
         capacity: usize,
         required: *mut usize,
     ) -> i32;
+    fn narwhal_occt_adapter_compound(
+        blobs: *const *const u8,
+        lengths: *const usize,
+        count: usize,
+        output: *mut u8,
+        capacity: usize,
+        required: *mut usize,
+    ) -> i32;
     fn narwhal_occt_adapter_edge_chain_records(
         data: *const u8,
         length: usize,
@@ -1192,6 +1200,71 @@ pub unsafe extern "C" fn narwhal_geometry_core_face_normal_samples_v1(
         }
         unsafe { ptr::copy_nonoverlapping(values.as_ptr(), out, needed) };
         needed as i64
+    }))
+    .unwrap_or(ERROR_UNEXPECTED_FAILURE)
+}
+
+/// Most shapes one [`narwhal_geometry_core_compound_v1`] call packs.
+pub const MAX_COMPOUND_PARTS: usize = 1 << 20;
+
+/// BinTools bytes of one compound holding the BinTools shapes in `input`, in order:
+/// `input` is a sequence of `[u64 little-endian length][that many BinTools bytes]`. The parts
+/// are decoded independently (they share no sub-shapes). Returns the byte count, copying only
+/// when `capacity` holds it, or a negative error.
+/// # Safety
+/// `input` readable for `input_length` bytes, `output` writable for `capacity` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_compound_v1(
+    input: *const u8,
+    input_length: usize,
+    output: *mut u8,
+    capacity: usize,
+) -> i64 {
+    if input_length == 0 || input_length > MAX_BUFFER_BYTES || capacity > MAX_BUFFER_BYTES {
+        return ERROR_LIMIT_EXCEEDED;
+    }
+    if !span_metadata_is_valid(input, input_length)
+        || (capacity != 0 && !span_metadata_is_valid(output.cast_const(), capacity))
+    {
+        return ERROR_INVALID_ARGUMENT;
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        let bytes = unsafe { std::slice::from_raw_parts(input, input_length) };
+        let (mut blobs, mut lengths) = (Vec::new(), Vec::new());
+        let mut at = 0usize;
+        while at < bytes.len() {
+            let Some(head) = bytes.get(at..at + 8) else {
+                return ERROR_INVALID_ARGUMENT;
+            };
+            let n = u64::from_le_bytes(head.try_into().unwrap_or([0; 8])) as usize;
+            at += 8;
+            if n > bytes.len() - at || blobs.len() == MAX_COMPOUND_PARTS {
+                return ERROR_INVALID_ARGUMENT;
+            }
+            blobs.push(bytes[at..].as_ptr());
+            lengths.push(n);
+            at += n;
+        }
+        let mut required = 0usize;
+        let status = unsafe {
+            narwhal_occt_adapter_compound(
+                blobs.as_ptr(),
+                lengths.as_ptr(),
+                blobs.len(),
+                if capacity == 0 {
+                    ptr::null_mut()
+                } else {
+                    output
+                },
+                capacity,
+                &mut required,
+            )
+        };
+        match status {
+            ADAPTER_OK => required as i64,
+            ADAPTER_BUFFER_TOO_SMALL => required as i64,
+            other => adapter_error(other),
+        }
     }))
     .unwrap_or(ERROR_UNEXPECTED_FAILURE)
 }
@@ -2370,6 +2443,51 @@ mod tests {
             )
         };
         assert_eq!(refused, ERROR_LIMIT_EXCEEDED);
+    }
+
+    fn packed(parts: &[&[u8]]) -> Vec<u8> {
+        let mut input = Vec::new();
+        for p in parts {
+            input.extend_from_slice(&(p.len() as u64).to_le_bytes());
+            input.extend_from_slice(p);
+        }
+        let n = unsafe {
+            narwhal_geometry_core_compound_v1(input.as_ptr(), input.len(), ptr::null_mut(), 0)
+        };
+        assert!(n > 0, "{n}");
+        let mut out = vec![0u8; n as usize];
+        let again = unsafe {
+            narwhal_geometry_core_compound_v1(
+                input.as_ptr(),
+                input.len(),
+                out.as_mut_ptr(),
+                out.len(),
+            )
+        };
+        assert_eq!(again, n);
+        out
+    }
+
+    #[test]
+    fn compound_holds_every_part_exactly() {
+        let cylinder = replayed(r#"{"kind":"cylinder","radius":3,"height":5}"#);
+        let cube = replayed(r#"{"kind":"box","dx":1,"dy":1,"dz":1}"#);
+        let both = packed(&[&cylinder, &cube]);
+        // [valid, solids, airtight, faces, plane, cylinder, ...]
+        let (_, f) = facts(&both);
+        assert_eq!((f[0], f[1], f[3], f[4], f[5]), (1, 2, 9, 8, 1), "{f:?}");
+        let one = packed(&[&cube]);
+        assert_eq!(&facts(&one).1[..5], &[1, 1, 1, 6, 6]);
+        // Truncated or zero-length parts are refused.
+        let mut bad = (cube.len() as u64 + 1).to_le_bytes().to_vec();
+        bad.extend_from_slice(&cube);
+        let r = unsafe {
+            narwhal_geometry_core_compound_v1(bad.as_ptr(), bad.len(), ptr::null_mut(), 0)
+        };
+        assert_eq!(r, ERROR_INVALID_ARGUMENT);
+        let zero = 0u64.to_le_bytes();
+        let r = unsafe { narwhal_geometry_core_compound_v1(zero.as_ptr(), 8, ptr::null_mut(), 0) };
+        assert_eq!(r, ERROR_INVALID_ARGUMENT);
     }
 
     fn chain_records(bytes: &[u8]) -> Vec<[f64; EDGE_CHAIN_RECORD]> {

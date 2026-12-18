@@ -353,7 +353,12 @@ class NativeStepExport(unittest.TestCase):
     @staticmethod
     def normalized(data):
         import re
-        return re.sub(rb"'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}'", b"'<time>'", data)
+        data = re.sub(rb"'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}'", b"'<time>'", data)
+        # The writer numbers each export and assembly usage in the process ("... 8.0 2'",
+        # NEXT_ASSEMBLY_USAGE_OCCURRENCE('3'): both files now come from the same native
+        # writer, so those counters differ between them.
+        data = re.sub(rb"(STEP translator \d+\.\d+) \d+(?:\.\d+)*'", rb"\1 <n>'", data)
+        return re.sub(rb"NEXT_ASSEMBLY_USAGE_OCCURRENCE\('\d+'", b"NEXT_ASSEMBLY_USAGE_OCCURRENCE('<n>'", data)
 
     def test_identical_to_python_export(self):
         import tempfile

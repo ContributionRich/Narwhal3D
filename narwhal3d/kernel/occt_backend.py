@@ -314,17 +314,33 @@ def _loop_samples(loop, per=8):
     return pts
 
 
-def freeform_inputs_bytes(rail, sections):
-    """OCP-handle interop only: exact ordered wires for the native sweep adapter."""
-    from OCP.BRep import BRep_Builder
-    from OCP.TopoDS import TopoDS_Compound
+def compound_bytes(parts):
+    """BinTools bytes (no triangulation) of ONE compound holding the BinTools shapes `parts`
+    in order. NATIVE (`narwhal_geometry_core_compound_v1`); each part is decoded on its own,
+    so the parts share no sub-shapes."""
+    import ctypes
+    import struct
+    from .. import native_geometry
 
-    compound = TopoDS_Compound()
-    builder = BRep_Builder()
-    builder.MakeCompound(compound)
-    for curve in [rail] + list(sections):
-        builder.Add(compound, wire_from_curve(curve))
-    return shape_to_bytes(compound, triangles=False)
+    parts = [bytes(p) for p in parts]
+    if not parts or any(not p for p in parts):
+        raise KernelError("a compound needs at least one non-empty shape")
+    payload = b"".join(struct.pack("<Q", len(p)) + p for p in parts)
+    with native_geometry._lock:
+        fn = _native_distance_fn(native_geometry, "compound")
+        size = int(fn(payload, len(payload), None, 0))
+        if size > 0:
+            out = (ctypes.c_ubyte * size)()
+            if int(fn(payload, len(payload), out, size)) != size:
+                raise KernelError("native compound changed between passes")
+    if size <= 0:
+        raise KernelError(f"the shapes could not be packed into one compound ({size})")
+    return bytes(out)
+
+
+def freeform_inputs_bytes(rail, sections):
+    """Exact ordered wires for the native sweep adapter, as one compound's bytes."""
+    return compound_bytes(_native_wire_bytes(curve, 0) for curve in [rail] + list(sections))
 
 
 def edge_curves(shape):
@@ -1528,61 +1544,42 @@ def planar_polyhedron(shape):
     Refused by name, rather than approximated: a shape that is not one closed solid, any
     face that is not a PLANE, and any edge that is not a straight LINE. Those are what this
     representation cannot hold exactly.
+
+    NATIVE (`narwhal_geometry_core_planar_polyhedron_v1`).
     """
     _need()
-    from OCP.BRep import BRep_Tool
-    from OCP.BRepAdaptor import BRepAdaptor_Curve
-    from OCP.BRepTools import BRepTools, BRepTools_WireExplorer
-    from OCP.GeomAbs import GeomAbs_Line
-    from OCP.TopAbs import TopAbs_ShapeEnum
-    from OCP.TopExp import TopExp, TopExp_Explorer
-    from OCP.TopoDS import TopoDS
-    from OCP.collections import (
-        IndexedMap_TopoDS_Shape_TopTools_ShapeMapHasher as _Map)
+    import ctypes
+    from .. import native_geometry
 
-    if not is_airtight(shape):
-        raise KernelError("the object is not one closed solid")
-    vmap = _Map()
-    TopExp.MapShapes_s(shape, TopAbs_ShapeEnum.TopAbs_VERTEX, vmap)
-    vertices = []
-    for i in range(1, vmap.Extent() + 1):
-        p = BRep_Tool.Pnt_s(TopoDS.Vertex(vmap.FindKey(i)))
-        vertices.append((p.X(), p.Y(), p.Z()))
-    edges = []
-    for i, e in enumerate(_unique_edges(shape), start=1):
-        if BRepAdaptor_Curve(e).GetType() != GeomAbs_Line:
-            raise KernelError(f"edge {i} is CURVED")
-        a, b = TopExp.FirstVertex_s(e), TopExp.LastVertex_s(e)
-        edges.append((vmap.FindIndex(a), vmap.FindIndex(b)))
-
-    def loop_of(wire, face):
-        out = []
-        wex = BRepTools_WireExplorer(wire, face)
-        while wex.More():
-            out.append(vmap.FindIndex(wex.CurrentVertex()))
-            wex.Next()
-        return out
-
+    data = _distance_bytes(shape)
+    detail = ctypes.create_string_buffer(512)
+    with native_geometry._lock:
+        fn = _native_distance_fn(native_geometry, "planar_polyhedron")
+        n = int(fn(data, len(data), None, 0, detail, 512))
+        if n > 0:
+            out = (ctypes.c_double * n)()
+            n = int(fn(data, len(data), out, n, detail, 512))
+    if n <= 0:
+        raise KernelError(detail.value.decode("utf-8", "replace")
+                          or f"the polyhedron could not be read ({n})")
+    v = out[:]
+    nv = int(v[0])
+    c = v[1:1 + 3 * nv]
+    vertices = list(zip(c[0::3], c[1::3], c[2::3]))
+    at = 1 + 3 * nv
+    ne = int(v[at])
+    ids = [int(k) for k in v[at + 1:at + 1 + 2 * ne]]
+    edges = list(zip(ids[0::2], ids[1::2]))
+    at += 1 + 2 * ne
     faces = []
-    for i, f in enumerate(unique_faces(shape), start=1):
-        plane = face_plane(f)
-        if plane is None:
-            raise KernelError(f"face {i} is CURVED ({_face_type_name(f)})")
-        outer_wire = BRepTools.OuterWire_s(f)
-        outer = loop_of(outer_wire, f)
-        if len(outer) < 3:
-            raise KernelError(f"face {i} has fewer than three corners")
-        # MEASURED: `BRepTools_WireExplorer(wire, face)` already walks the outer loop
-        # OUTWARD (counter-clockwise seen from outside) on plain, rotated, mirrored and
-        # boolean solids alike, once `face_plane` reports the true outward normal. No
-        # re-winding is needed.
-        loops = [outer]
-        exp = TopExp_Explorer(f, TopAbs_ShapeEnum.TopAbs_WIRE)
-        while exp.More():
-            w = TopoDS.Wire(exp.Current())
-            exp.Next()
-            if not w.IsSame(outer_wire):
-                loops.append(loop_of(w, f))
+    for _ in range(int(v[at])):
+        at += 1
+        loops = []
+        for _ in range(int(v[at])):
+            at += 1
+            k = int(v[at])
+            loops.append([int(x) for x in v[at + 1:at + 1 + k]])
+            at += k
         faces.append(loops)
     return vertices, faces, edges
 
@@ -1826,8 +1823,6 @@ def vertex_at(shape, index):
     return (p.X(), p.Y(), p.Z())
 
 
-def _local_shape_index(shapes, query):
-    return next((i for i, shape in enumerate(shapes) if shape.IsSame(query)), None)
 
 
 def _local_point(vertex):
@@ -1837,193 +1832,59 @@ def _local_point(vertex):
     return point.X(), point.Y(), point.Z()
 
 
+def _native_subobject_json(shape, component, index):
+    """`narwhal_geometry_core_subobject_signature_v1` on the exact master, decoded."""
+    import ctypes
+    import json
+    from .. import native_geometry
+
+    data = shape_to_bytes(shape, triangles=False)
+    detail = ctypes.create_string_buffer(512)
+    with native_geometry._lock:
+        fn = _native_distance_fn(native_geometry, "subobject_signature")
+        n = int(fn(data, len(data), component, index, None, 0, detail, 512))
+        if n > 0:
+            out = (ctypes.c_ubyte * n)()
+            n = int(fn(data, len(data), component, index, out, n, detail, 512))
+    if n <= 0:
+        raise KernelError(detail.value.decode("utf-8", "replace")
+                          or f"native subobject signature failed ({n})")
+    return json.loads(bytes(out))
+
+
 def _local_tolerances(shape):
     """Build/sew and comparison tolerances derived from OCCT and this shape.
 
-    OCCT's 1e-7 geometric confusion and the shape's own stored tolerances govern building.
-    Comparison is deliberately tighter: parametric confusion, coordinate ULPs, and at most
-    one eighth of an input tolerance. The extent terms keep both values meaningful from
-    millimetre-scale micro-parts through kilometre coordinates without permitting an
-    already-loose input tolerance to hide a wrong selected component.
+    NATIVE (`subobject_signature_v1` component 0, recipe_bevels.rs `tolerances_from`):
+    OCCT's 1e-7 geometric confusion and the shape's own stored tolerances govern building;
+    comparison is tighter (parametric confusion, coordinate ULPs, at most one eighth of an
+    input tolerance). An input tolerance too loose for the shape's extent is refused.
     """
-    from OCP.BRep import BRep_Tool
-    from OCP.Precision import Precision
-    from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_VERTEX
-
-    low, high = tight_bbox(shape)
-    extent = max(max(high[i] - low[i] for i in range(3)), Precision.Confusion_s())
-    coordinate = max(1.0, *(abs(value) for value in low + high))
-    ulp = math.ulp(coordinate)
-    input_tolerance = max(
-        BRep_Tool.MaxTolerance_s(shape, TopAbs_VERTEX),
-        BRep_Tool.MaxTolerance_s(shape, TopAbs_EDGE),
-        BRep_Tool.MaxTolerance_s(shape, TopAbs_FACE),
-    )
-    loose_limit = max(1000.0 * Precision.Confusion_s(), extent * 1e-4)
-    if input_tolerance > loose_limit:
-        raise KernelError(
-            f"local move refused: input tolerance {input_tolerance:g} is too large for "
-            f"shape extent {extent:g}")
-    comparison = max(
-        Precision.PConfusion_s(), 64.0 * ulp,
-        min(input_tolerance / 8.0, extent * 1e-10),
-    )
-    build = max(Precision.Confusion_s(), input_tolerance, 8.0 * comparison)
-    sew = min(4.0 * build, loose_limit)
-    return {"build": build, "sew": sew, "compare": comparison,
-            "extent": extent, "input": input_tolerance, "ulp": ulp}
+    try:
+        return _native_subobject_json(shape, 0, 0)
+    except KernelError as exc:
+        raise KernelError(f"local move refused: {exc}") from None
 
 
-def _local_edge_vertices(edge, vertices):
-    from OCP.TopAbs import TopAbs_VERTEX
-    from OCP.TopExp import TopExp_Explorer
-    from OCP.TopoDS import TopoDS
-
-    result = []
-    explorer = TopExp_Explorer(edge, TopAbs_VERTEX)
-    while explorer.More():
-        index = _local_shape_index(vertices, TopoDS.Vertex(explorer.Current()))
-        if index is None:
-            raise KernelError("local move refused: an edge vertex is outside the solid")
-        if index not in result:
-            result.append(index)
-        explorer.Next()
-    return result
 
 
-def _local_curve_type(edge):
-    from OCP.BRep import BRep_Tool
-    from OCP.BRepAdaptor import BRepAdaptor_Curve
-    from OCP.Geom import Geom_TrimmedCurve
-    from OCP.GeomAbs import GeomAbs_BSplineCurve, GeomAbs_Circle, GeomAbs_Ellipse, GeomAbs_Line
-    from OCP.GeomConvert import GeomConvert_CurveToAnaCurve
-    from OCP.Precision import Precision
-
-    if BRep_Tool.Degenerated_s(edge):
-        return "DEGENERATED"
-    adaptor = BRepAdaptor_Curve(edge)
-    curve_type = adaptor.GetType()
-    if curve_type != GeomAbs_BSplineCurve:
-        return str(curve_type).split("_")[-1].upper()
-    first, last = adaptor.FirstParameter(), adaptor.LastParameter()
-    curve = BRep_Tool.Curve_s(edge, first, last)
-    if curve is None:
-        return "BSPLINECURVE"
-    trimmed = Geom_TrimmedCurve(curve, first, last)
-    # Curved targets precede LINE: OCCT's converter reports a misleading tiny LINE gap
-    # for a rational quarter-circle when output parameters are Python value arguments.
-    for target, name in ((GeomAbs_Circle, "CIRCLE"), (GeomAbs_Ellipse, "ELLIPSE"),
-                         (GeomAbs_Line, "LINE")):
-        converter = GeomConvert_CurveToAnaCurve(trimmed)
-        converter.SetTarget(target)
-        try:
-            converted = converter.ConvertToAnalytical(
-                Precision.PConfusion_s(), trimmed, first, last, first, last)
-        except Exception:  # noqa: BLE001
-            converted = False
-        if converted and converter.Gap() <= Precision.PConfusion_s():
-            return name
-    return "BSPLINECURVE"
 
 
-def _local_part_type(part, kind):
-    if kind == "face":
-        return _face_type_name(part)
-    if kind == "edge":
-        return _local_curve_type(part)
-    return "VERTEX"
 
 
-def _local_signature_adjacency(shape, kind, part):
-    from OCP.BRep import BRep_Tool
-    from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE
-    from OCP.TopExp import TopExp_Explorer
-    from OCP.TopoDS import TopoDS
-
-    faces, edges = unique_faces(shape), _unique_edges(shape)
-    if kind == "face":
-        edge_types = []
-        degenerated = 0
-        explorer = TopExp_Explorer(part, TopAbs_EDGE)
-        seen = []
-        while explorer.More():
-            edge = TopoDS.Edge(explorer.Current())
-            if not any(old.IsSame(edge) for old in seen):
-                seen.append(edge)
-                if BRep_Tool.Degenerated_s(edge):
-                    degenerated += 1
-                else:
-                    edge_types.append(_local_curve_type(edge))
-            explorer.Next()
-        return {"edge_types": sorted(edge_types), "real_boundaries": len(edge_types),
-                "degenerated": degenerated}
-    if kind == "edge":
-        adjacent_faces = []
-        for face in faces:
-            explorer = TopExp_Explorer(face, TopAbs_EDGE)
-            while explorer.More():
-                if TopoDS.Edge(explorer.Current()).IsSame(part):
-                    adjacent_faces.append(_face_type_name(face))
-                    break
-                explorer.Next()
-        vertices = _unique_vertices(shape)
-        endpoints = _local_edge_vertices(part, vertices)
-        valences = []
-        for endpoint in endpoints:
-            valences.append(sum(endpoint in _local_edge_vertices(edge, vertices)
-                                for edge in edges))
-        return {"face_types": sorted(adjacent_faces), "endpoint_valences": sorted(valences)}
-
-    vertex_index = _local_shape_index(_unique_vertices(shape), part)
-    edge_types = []
-    face_types_ = []
-    if vertex_index is None:
-        raise KernelError("local move target signature: vertex is outside the parent")
-    vertices = _unique_vertices(shape)
-    incident_edges = [edge for edge in edges
-                      if vertex_index in _local_edge_vertices(edge, vertices)]
-    edge_types = sorted(_local_curve_type(edge) for edge in incident_edges)
-    for face in faces:
-        explorer = TopExp_Explorer(face, TopAbs_EDGE)
-        found = False
-        while explorer.More() and not found:
-            edge = TopoDS.Edge(explorer.Current())
-            found = any(edge.IsSame(incident) for incident in incident_edges)
-            explorer.Next()
-        if found:
-            face_types_.append(_face_type_name(face))
-    return {"edge_types": edge_types, "face_types": sorted(face_types_),
-            "edge_valence": len(incident_edges)}
 
 
 def local_subobject_signature(shape, kind, index):
-    """Return a JSON-safe geometric/topological identity for a local-move target."""
+    """Return a JSON-safe geometric/topological identity for a local-move target.
+
+    NATIVE (`narwhal_geometry_core_subobject_signature_v1`): the same C++ measurement the
+    persisted-bevel resolver matches against (recipe_bevels.inc `bevel_signatures`), so a
+    signature recorded here and one resolved on replay cannot drift apart.
+    """
     _need()
     if kind not in ("face", "edge", "vertex"):
         raise KernelError(f"local move target signature: unsupported kind {kind!r}")
-    parts = {"face": unique_faces(shape), "edge": _unique_edges(shape),
-             "vertex": _unique_vertices(shape)}[kind]
-    position = int(index) - 1
-    if position < 0 or position >= len(parts):
-        raise KernelError(
-            f"local move target signature: {kind} index {index} is outside 1..{len(parts)}")
-    part = parts[position]
-    if kind == "vertex":
-        centroid = _local_point(part)
-        measure = 0.0
-        bounds = centroid, centroid
-    else:
-        measure, centroid = _local_part_measure(part, kind)
-        bounds = tight_bbox(part)
-    return {
-        "version": 1,
-        "component": kind,
-        "type": _local_part_type(part, kind),
-        "measure": float(measure),
-        "centroid": [float(value) for value in centroid],
-        "bounds": [[float(value) for value in corner] for corner in bounds],
-        "adjacency": _local_signature_adjacency(shape, kind, part),
-    }
+    return _native_subobject_json(shape, ("face", "edge", "vertex").index(kind) + 1, int(index))
 
 
 def resolve_edge_targets(shape, hints, targets):
@@ -2044,49 +1905,19 @@ def resolve_edge_targets(shape, hints, targets):
     return list(outcome.data)
 
 
-def _local_part_measure(part, kind):
-    # Native twin: recipe_bevels.inc bevel_signatures (span_safe_surface at the same eps).
-    if kind != "edge":
-        return _surface_properties(part, 1e-10)
-    from OCP.BRepGProp import BRepGProp
-    from OCP.GProp import GProp_GProps
-
-    props = GProp_GProps()
-    BRepGProp.LinearProperties_s(part, props)
-    center = props.CentreOfMass()
-    return props.Mass(), (center.X(), center.Y(), center.Z())
 
 
 def local_continuity_report(shape):
     """Stored OCCT continuity classes for every manifold edge of ``shape``.
 
     This reports topology metadata; it does not claim that a local stretch preserves G1.
-    """
-    from OCP.BRep import BRep_Tool
-    from OCP.TopAbs import TopAbs_EDGE
-    from OCP.TopExp import TopExp_Explorer
-    from OCP.TopoDS import TopoDS
 
-    faces = unique_faces(shape)
-    report = {}
-    for edge in _unique_edges(shape):
-        ancestors = []
-        for face in faces:
-            explorer = TopExp_Explorer(face, TopAbs_EDGE)
-            while explorer.More():
-                if TopoDS.Edge(explorer.Current()).IsSame(edge):
-                    ancestors.append(face)
-                    break
-                explorer.Next()
-        if len(ancestors) != 2:
-            continue
-        try:
-            name = str(BRep_Tool.Continuity_s(
-                edge, ancestors[0], ancestors[1])).split("_")[-1]
-        except Exception:  # noqa: BLE001
-            name = "UNKNOWN"
-        report[name] = report.get(name, 0) + 1
-    return dict(sorted(report.items()))
+    NATIVE (`subobject_signature_v1` component 4): every edge shared by exactly two distinct
+    faces, counted by `BRep_Tool::Continuity` class name ("C0", "G1", ...; "UNKNOWN" where
+    OCCT raised).
+    """
+    _need()
+    return dict(sorted(_native_subobject_json(shape, 4, 0).items()))
 
 
 def surface_centroid(shape):
@@ -2437,6 +2268,10 @@ def wire_from_curves(dicts):
 
 
 def _native_wire(curves, joined):
+    return _downcast(shape_from_bytes(_native_wire_bytes(curves, joined)))
+
+
+def _native_wire_bytes(curves, joined):
     import ctypes
     import json
     from .. import native_geometry
@@ -2456,7 +2291,7 @@ def _native_wire(curves, joined):
                 raise KernelError("native wire changed between passes")
     if size <= 0:
         raise KernelError(detail.value.decode("utf-8", "replace") or f"native wire refused ({size})")
-    return _downcast(shape_from_bytes(bytes(out)))
+    return bytes(out)
 
 
 def face_from_curve_loops(loops):
@@ -2524,19 +2359,13 @@ def visible_outlines(shapes, normal, xaxis, tangent_edges=True):
     """
     import ctypes
     import json
-    from OCP.BRep import BRep_Builder
-    from OCP.TopoDS import TopoDS_Compound
     from .. import native_geometry
 
     _need()
     shapes = list(shapes)
     if not shapes:
         return []
-    packed, builder = TopoDS_Compound(), BRep_Builder()
-    builder.MakeCompound(packed)
-    for s in shapes:
-        builder.Add(packed, s)
-    data = bytes(shape_to_bytes(packed, triangles=False))
+    data = compound_bytes(shape_to_bytes(s, triangles=False) for s in shapes)
     if not 0 < len(data) <= native_geometry.MAX_BUFFER_BYTES:
         raise KernelError("visible outline input exceeds transport budget")
     frame = (ctypes.c_double * 6)(*[float(v) for v in (*normal, *xaxis)])
@@ -2940,8 +2769,12 @@ def _native_distance_fn(native_geometry, name):
         "subshape_distances": [ctypes.c_char_p, sz, ctypes.c_uint32, dp, sz, dp, sz],
         "minimum_distance": [ctypes.c_char_p, sz, ctypes.c_char_p, sz, dp],
         "edge_chain_records": [ctypes.c_char_p, sz, dp, sz],
+        "compound": [ctypes.c_char_p, sz, ctypes.POINTER(ctypes.c_ubyte), sz],
+        "planar_polyhedron": [ctypes.c_char_p, sz, dp, sz, ctypes.c_char_p, sz],
         "split_curve_report": [ctypes.c_char_p, sz, ctypes.POINTER(ctypes.c_ubyte), sz,
                                ctypes.c_char_p, sz],
+        "subobject_signature": [ctypes.c_char_p, sz, ctypes.c_uint32, ctypes.c_uint64,
+                                ctypes.POINTER(ctypes.c_ubyte), sz, ctypes.c_char_p, sz],
         "subobject_topology": [ctypes.c_char_p, sz, ctypes.c_double, ctypes.c_double, dp, sz,
                                ctypes.c_char_p, sz],
         "display_mesh": [ctypes.c_char_p, sz, ctypes.c_double, ctypes.c_double,
@@ -3493,18 +3326,10 @@ def bevel_edges(shape, size, indices=None, chamfer=False, edge_radii=None,
 def compound(shapes):
     """Return one compound shape holding all input shapes for a multi-solid STEP file."""
     _need()
-    from OCP.BRep import BRep_Builder
-    from OCP.TopoDS import TopoDS_Compound
-
     shapes = list(shapes)
     if len(shapes) == 1:
         return shapes[0]
-    out = TopoDS_Compound()
-    b = BRep_Builder()
-    b.MakeCompound(out)
-    for s in shapes:
-        b.Add(out, s)
-    return out
+    return shape_from_bytes(compound_bytes(shape_to_bytes(s, triangles=False) for s in shapes))
 
 
 #: OCCT STEP unit names (`write.step.unit` / `xstep.cascade.unit`) for the reference CAD application units.
@@ -3584,46 +3409,29 @@ def export_step(shape, path, unit="MM"):
 
     Returns the number of bytes written. Raises KernelError rather than writing a file
     the caller might assume succeeded.
+
+    NATIVE (`narwhal_geometry_core_step_export_v1`, capability bit 12): the C++ writer sets
+    both unit statics and restores them; Python only writes the returned bytes.
     """
     _need()
-    from OCP.Interface import Interface_Static
-    from OCP.STEPControl import STEPControl_Writer, STEPControl_StepModelType
+    from .. import native_geometry
 
-    # MEASURED: the unit statics do not EXIST until the STEP controller is initialised --
-    # before the first `STEPControl_Writer()`, `SetCVal_s` returns False and `CVal_s` ''.
-    writer = STEPControl_Writer()
-    keys = ("xstep.cascade.unit", "write.step.unit")
-    saved = {k: Interface_Static.CVal_s(k) for k in keys}
-    try:
-        for k in keys:
-            if not Interface_Static.SetCVal_s(k, str(unit)):
-                raise KernelError(f"OCCT does not know the STEP unit {unit!r}")
-        # `mode` is an ENUM, not an int -- passing 0 raises a pybind TypeError.
-        writer.Transfer(shape, STEPControl_StepModelType.STEPControl_AsIs)
-        writer.Write(path)
-    except KernelError:
-        raise
-    except Exception as e:  # noqa: BLE001
-        raise KernelError(f"STEP export failed: {e}") from e
-    finally:
-        for k, v in saved.items():
-            Interface_Static.SetCVal_s(k, v)
+    if str(unit) not in STEP_UNITS.values():
+        raise KernelError(f"OCCT does not know the STEP unit {unit!r}")
+    result = native_geometry.export_step(shape_to_bytes(shape, triangles=False), str(unit))
+    if not result.ok:
+        raise KernelError(f"STEP export failed: {result.detail}")
+    with open(path, "wb") as stream:
+        stream.write(result.data)
     if not os.path.exists(path) or os.path.getsize(path) == 0:
         raise KernelError(f"STEP export wrote nothing to {path}")
     return os.path.getsize(path)
 
 
 def join_pack(shapes):
-    """SDK-only exact compound packing; provenance and grouping live in native OCCT."""
+    """Exact compound packing; provenance and grouping live in native OCCT."""
     _need()
-    from OCP.BRep import BRep_Builder
-    from OCP.TopoDS import TopoDS_Compound
-    builder = BRep_Builder()
-    compound = TopoDS_Compound()
-    builder.MakeCompound(compound)
-    for shape in shapes:
-        builder.Add(compound, shape)
-    return shape_to_bytes(compound, triangles=False)
+    return compound_bytes(shape_to_bytes(s, triangles=False) for s in shapes)
 
 
 def join_unpack(data):

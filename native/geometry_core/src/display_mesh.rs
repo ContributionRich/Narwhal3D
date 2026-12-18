@@ -18,6 +18,12 @@ extern "C" {
         sink_context: *mut c_void,
         sink: unsafe extern "C" fn(*mut c_void, *const f64, usize),
     ) -> i32;
+    fn narwhal_occt_adapter_planar_polyhedron(
+        data: *const u8,
+        length: usize,
+        sink_context: *mut c_void,
+        sink: unsafe extern "C" fn(*mut c_void, *const f64, usize),
+    ) -> i32;
     fn narwhal_occt_adapter_subobject_topology(
         data: *const u8,
         length: usize,
@@ -564,6 +570,186 @@ pub unsafe extern "C" fn narwhal_geometry_core_subobject_topology_v1(
     .unwrap_or(ERROR_UNEXPECTED_FAILURE)
 }
 
+/// GeomAbs_SurfaceType names as `occt_backend` spells them in refusals.
+const SURFACE_TYPE_NAMES: [&str; 11] = [
+    "PLANE",
+    "CYLINDER",
+    "CONE",
+    "SPHERE",
+    "TORUS",
+    "BEZIERSURFACE",
+    "BSPLINESURFACE",
+    "SURFACEOFREVOLUTION",
+    "SURFACEOFEXTRUSION",
+    "OFFSETSURFACE",
+    "OTHERSURFACE",
+];
+
+/// A closed solid of planar faces and straight edges (`occt_backend.planar_polyhedron`):
+/// vertex / face / edge ids are positions + 1 in the unique maps; each face's outer loop
+/// comes first, walked outward, then its holes.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Polyhedron {
+    pub vertices: Vec<[f64; 3]>,
+    pub faces: Vec<Vec<Vec<usize>>>,
+    pub edges: Vec<[usize; 2]>,
+}
+
+pub fn planar_polyhedron(shape: &[u8]) -> Result<Polyhedron, Refusal> {
+    let mut stream: Vec<f64> = Vec::new();
+    let status = unsafe {
+        narwhal_occt_adapter_planar_polyhedron(
+            shape.as_ptr(),
+            shape.len(),
+            (&mut stream as *mut Vec<f64>).cast(),
+            collect,
+        )
+    };
+    if status != ADAPTER_OK {
+        return Err(Refusal {
+            code: adapter_error(status),
+            detail: "the polyhedron could not be read".into(),
+        });
+    }
+    let mut at = 0usize;
+    let h = take(&stream, &mut at, 3)?;
+    let (code, index) = (stream[h.start], count(stream[h.start + 1])?);
+    let refusal = |detail: String| {
+        Err(Refusal {
+            code: ERROR_POLICY_REFUSED,
+            detail,
+        })
+    };
+    match code as i64 {
+        0 => {}
+        1 => return refusal("the object is not one closed solid".into()),
+        2 => return refusal(format!("edge {index} is CURVED")),
+        3 => {
+            let kind = SURFACE_TYPE_NAMES
+                .get(count(stream[h.start + 2])?)
+                .copied()
+                .unwrap_or("not a plane");
+            return refusal(format!("face {index} is CURVED ({kind})"));
+        }
+        4 => return refusal(format!("face {index} has fewer than three corners")),
+        _ => {
+            return Err(Refusal {
+                code: ERROR_KERNEL_FAILURE,
+                detail: "unknown polyhedron status".into(),
+            })
+        }
+    }
+    let next = |at: &mut usize| -> Result<usize, Refusal> {
+        let r = take(&stream, at, 1)?;
+        count(stream[r.start])
+    };
+    let mut out = Polyhedron::default();
+    let nv = next(&mut at)?;
+    let r = take(&stream, &mut at, nv.saturating_mul(3))?;
+    out.vertices = stream[r]
+        .chunks_exact(3)
+        .map(|p| [p[0], p[1], p[2]])
+        .collect();
+    let id = |v: usize| -> Result<usize, Refusal> {
+        if v == 0 || v > nv {
+            Err(Refusal {
+                code: ERROR_KERNEL_FAILURE,
+                detail: "the polyhedron names a vertex it does not have".into(),
+            })
+        } else {
+            Ok(v)
+        }
+    };
+    let ne = next(&mut at)?;
+    for _ in 0..ne {
+        let a = id(next(&mut at)?)?;
+        let b = id(next(&mut at)?)?;
+        out.edges.push([a, b]);
+    }
+    let nf = next(&mut at)?;
+    for _ in 0..nf {
+        let nl = next(&mut at)?;
+        let mut loops = Vec::with_capacity(nl);
+        for _ in 0..nl {
+            let n = next(&mut at)?;
+            let mut ids = Vec::with_capacity(n);
+            for _ in 0..n {
+                ids.push(id(next(&mut at)?)?);
+            }
+            loops.push(ids);
+        }
+        out.faces.push(loops);
+    }
+    if at != stream.len() {
+        return Err(Refusal {
+            code: ERROR_KERNEL_FAILURE,
+            detail: "the polyhedron record has trailing values".into(),
+        });
+    }
+    Ok(out)
+}
+
+fn flatten_polyhedron(p: &Polyhedron) -> Vec<f64> {
+    let mut out = vec![p.vertices.len() as f64];
+    out.extend(p.vertices.iter().flatten());
+    out.push(p.edges.len() as f64);
+    out.extend(p.edges.iter().flatten().map(|&v| v as f64));
+    out.push(p.faces.len() as f64);
+    for loops in &p.faces {
+        out.push(loops.len() as f64);
+        for l in loops {
+            out.push(l.len() as f64);
+            out.extend(l.iter().map(|&v| v as f64));
+        }
+    }
+    out
+}
+
+/// [`planar_polyhedron`] of `input` (BinTools) as f64s: `[vertices, xyz..., edges, (a, b)
+/// vertex ids..., faces, per face: loops, per loop: corners, vertex ids...]`, ids 1-based.
+/// Returns the value count (the result is rebuilt per call), copying when `capacity` holds
+/// it; a refusal is negative with a NUL `detail` naming it ("edge 3 is CURVED").
+/// # Safety
+/// `input` readable for `input_length` bytes, `output` writable for `capacity` f64s,
+/// `detail` for `detail_capacity` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_planar_polyhedron_v1(
+    input: *const u8,
+    input_length: usize,
+    output: *mut f64,
+    capacity: usize,
+    detail: *mut u8,
+    detail_capacity: usize,
+) -> i64 {
+    catch_unwind(AssertUnwindSafe(|| {
+        write_detail(detail, detail_capacity, "");
+        if input_length == 0
+            || !span_metadata_is_valid(input, input_length)
+            || (capacity != 0 && !span_metadata_is_valid(output.cast_const(), capacity))
+        {
+            return ERROR_INVALID_ARGUMENT;
+        }
+        if input_length > MAX_BUFFER_BYTES || capacity > MAX_BUFFER_BYTES {
+            return ERROR_LIMIT_EXCEEDED;
+        }
+        let shape = unsafe { std::slice::from_raw_parts(input, input_length) };
+        match planar_polyhedron(shape) {
+            Err(refusal) => {
+                write_detail(detail, detail_capacity, &refusal.detail);
+                refusal.code
+            }
+            Ok(p) => {
+                let values = flatten_polyhedron(&p);
+                if capacity >= values.len() {
+                    unsafe { ptr::copy_nonoverlapping(values.as_ptr(), output, values.len()) };
+                }
+                values.len() as i64
+            }
+        }
+    }))
+    .unwrap_or(ERROR_UNEXPECTED_FAILURE)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -704,6 +890,56 @@ mod tests {
         // Vertices: the apex and the base seam vertex.
         assert_eq!(parts.vertices.len(), 2);
         assert!(parts.vertices.iter().any(|p| (p[2] - 6.0).abs() < 1e-9));
+    }
+
+    #[test]
+    fn planar_polyhedron_walks_outward_loops_and_refuses_curves_by_name() {
+        let cube = replayed(r#"{"kind":"box","dx":2,"dy":3,"dz":4}"#);
+        let p = planar_polyhedron(&cube).expect("a box is a polyhedron");
+        assert_eq!((p.vertices.len(), p.edges.len(), p.faces.len()), (8, 12, 6));
+        // Every outer loop's Newell normal points away from the centre (1, 1.5, 2).
+        for loops in &p.faces {
+            assert_eq!(loops.len(), 1);
+            let l = &loops[0];
+            let (mut n, mut c) = ([0.0f64; 3], [0.0f64; 3]);
+            for (k, &a) in l.iter().enumerate() {
+                let (p0, p1) = (p.vertices[a - 1], p.vertices[l[(k + 1) % l.len()] - 1]);
+                n[0] += (p0[1] - p1[1]) * (p0[2] + p1[2]);
+                n[1] += (p0[2] - p1[2]) * (p0[0] + p1[0]);
+                n[2] += (p0[0] - p1[0]) * (p0[1] + p1[1]);
+                for i in 0..3 {
+                    c[i] += p0[i] / l.len() as f64;
+                }
+            }
+            let out = [c[0] - 1.0, c[1] - 1.5, c[2] - 2.0];
+            assert!(
+                n[0] * out[0] + n[1] * out[1] + n[2] * out[2] > 0.0,
+                "{l:?} winds inward"
+            );
+        }
+        // Edge ends are the edge's own vertices.
+        for &[a, b] in &p.edges {
+            let (pa, pb) = (p.vertices[a - 1], p.vertices[b - 1]);
+            let moved = (0..3).filter(|&i| (pa[i] - pb[i]).abs() > 1e-12).count();
+            assert_eq!(moved, 1, "a box edge runs along one axis");
+        }
+        // A plate with a square hole: the top and bottom faces carry an inner loop.
+        let plate = replayed(
+            r#"{"kind":"boolean","op":"DIFFERENCE","a":{"kind":"box","dx":10,"dy":10,"dz":4},"b":{"kind":"box","dx":4,"dy":4,"dz":6,"xform":[1,0,0,3, 0,1,0,3, 0,0,1,-1, 0,0,0,1]}}"#,
+        );
+        let holed = planar_polyhedron(&plate).expect("a holed plate is a polyhedron");
+        assert_eq!(holed.faces.iter().filter(|f| f.len() == 2).count(), 2);
+        let cylinder = replayed(r#"{"kind":"cylinder","radius":3,"height":5}"#);
+        let err = planar_polyhedron(&cylinder).unwrap_err();
+        assert!(err.detail.contains("is CURVED"), "{}", err.detail);
+        assert!(err.detail.starts_with("edge "), "{}", err.detail);
+        let face = replayed(
+            r#"{"kind":"planar_face","loops":[[{"ctype":"polyline","points":[[0,0,0],[4,0,0],[4,3,0],[0,0,0]]}]]}"#,
+        );
+        assert_eq!(
+            planar_polyhedron(&face).unwrap_err().detail,
+            "the object is not one closed solid"
+        );
     }
 
     #[test]

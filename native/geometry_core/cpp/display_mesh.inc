@@ -256,3 +256,116 @@ extern "C" std::int32_t narwhal_occt_adapter_subobject_topology(
     return kKernelFailure;
   }
 }
+
+// occt_backend.planar_polyhedron: `data` as vertices / outward planar face loops / straight
+// edges, in the unique-map orders whose positions are the vertex / face / edge ids. Streams
+// [status, index, type] then, when status == 0:
+//   [vertices, xyz..., edges, (first, last vertex id)..., faces,
+//    per face: loops, per loop: corners, vertex ids...]
+// status: 0 ok, 1 not one closed solid, 2 edge `index` is curved, 3 face `index` is curved
+// (`type` = GeomAbs_SurfaceType), 4 face `index` has fewer than three corners.
+#include <BRepTools_WireExplorer.hxx>
+extern "C" std::int32_t narwhal_occt_adapter_planar_polyhedron(
+    const std::uint8_t* data, const std::size_t length, void* const sink_context,
+    void (*const sink)(void*, const double*, std::size_t)) noexcept {
+  if (data == nullptr || length == 0 || sink == nullptr) return kInvalidArgument;
+  TopoDS_Shape shape;
+  try {
+    shape = decoded_distance_shape(data, length);
+  } catch (...) {
+    return kMalformedBrep;
+  }
+  try {
+    auto refuse = [&](double status, double index, double type) {
+      const double head[3] = {status, index, type};
+      sink(sink_context, head, 3);
+      return kOk;
+    };
+    if (!is_airtight(shape)) return refuse(1, 0, 0);
+    ShapeMap vertices, edges, faces;
+    map_shapes(shape, TopAbs_VERTEX, vertices);
+    map_shapes(shape, TopAbs_EDGE, edges);
+    map_shapes(shape, TopAbs_FACE, faces);
+    std::vector<double> out;
+    out.push_back(vertices.Extent());
+    for (int i = 1; i <= vertices.Extent(); ++i) {
+      const gp_Pnt p = BRep_Tool::Pnt(TopoDS::Vertex(vertices.FindKey(i)));
+      out.push_back(p.X());
+      out.push_back(p.Y());
+      out.push_back(p.Z());
+    }
+    out.push_back(edges.Extent());
+    for (int i = 1; i <= edges.Extent(); ++i) {
+      const TopoDS_Edge edge = TopoDS::Edge(edges.FindKey(i));
+      if (BRepAdaptor_Curve(edge).GetType() != GeomAbs_Line) return refuse(2, i, 0);
+      out.push_back(vertices.FindIndex(TopExp::FirstVertex(edge)));
+      out.push_back(vertices.FindIndex(TopExp::LastVertex(edge)));
+    }
+    out.push_back(faces.Extent());
+    for (int i = 1; i <= faces.Extent(); ++i) {
+      const TopoDS_Face face = TopoDS::Face(faces.FindKey(i));
+      const GeomAbs_SurfaceType type = BRepAdaptor_Surface(face).GetType();
+      if (type != GeomAbs_Plane) return refuse(3, i, static_cast<double>(type));
+      auto loop_of = [&](const TopoDS_Wire& wire) {
+        std::vector<double> ids;
+        for (BRepTools_WireExplorer w(wire, face); w.More(); w.Next()) {
+          ids.push_back(vertices.FindIndex(w.CurrentVertex()));
+        }
+        return ids;
+      };
+      const TopoDS_Wire outer_wire = BRepTools::OuterWire(face);
+      std::vector<std::vector<double>> loops{loop_of(outer_wire)};
+      if (loops[0].size() < 3) return refuse(4, i, 0);
+      for (TopExp_Explorer w(face, TopAbs_WIRE); w.More(); w.Next()) {
+        const TopoDS_Wire wire = TopoDS::Wire(w.Current());
+        if (!wire.IsSame(outer_wire)) loops.push_back(loop_of(wire));
+      }
+      out.push_back(loops.size());
+      for (const auto& loop : loops) {
+        out.push_back(loop.size());
+        out.insert(out.end(), loop.begin(), loop.end());
+      }
+    }
+    const double ok[3] = {0, 0, 0};
+    sink(sink_context, ok, 3);
+    sink(sink_context, out.data(), out.size());
+    return kOk;
+  } catch (...) {
+    return kKernelFailure;
+  }
+}
+
+// occt_backend.local_continuity_report: the stored continuity class of every edge shared by
+// exactly two distinct faces. counts[0..6] = C0 G1 C1 G2 C2 C3 CN (GeomAbs_Shape order),
+// counts[7] = UNKNOWN (OCCT raised while reading it).
+extern "C" std::int32_t narwhal_occt_adapter_continuity_counts(const std::uint8_t* data,
+                                                               const std::size_t length,
+                                                               std::uint64_t* const counts) noexcept {
+  if (data == nullptr || length == 0 || counts == nullptr) return kInvalidArgument;
+  TopoDS_Shape shape;
+  try {
+    shape = decoded_distance_shape(data, length);
+  } catch (...) {
+    return kMalformedBrep;
+  }
+  try {
+    for (int i = 0; i < 8; ++i) counts[i] = 0;
+    TopTools_IndexedDataMapOfShapeListOfShape ancestors;
+    TopExp::MapShapesAndUniqueAncestors(shape, TopAbs_EDGE, TopAbs_FACE, ancestors);
+    for (int i = 1; i <= ancestors.Extent(); ++i) {
+      const TopTools_ListOfShape& faces = ancestors.FindFromIndex(i);
+      if (faces.Extent() != 2) continue;
+      try {
+        const GeomAbs_Shape order = BRep_Tool::Continuity(
+            TopoDS::Edge(ancestors.FindKey(i)), TopoDS::Face(faces.First()), TopoDS::Face(faces.Last()));
+        const int slot = static_cast<int>(order);
+        ++counts[slot >= 0 && slot < 7 ? slot : 7];
+      } catch (...) {
+        ++counts[7];
+      }
+    }
+    return kOk;
+  } catch (...) {
+    return kUnexpectedFailure;
+  }
+}
