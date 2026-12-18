@@ -484,6 +484,10 @@ run "Rust selection-core tests (static, random, registration)" cargo +1.95.0 tes
 run "Rust selection-core unit and osnap retirement tests" cargo +1.95.0 test \
     --manifest-path native/selection_core/Cargo.toml --locked --offline --jobs 2 \
     --lib --test osnap_retirement
+run "Rust native host prototype (openNURBS read, display tessellation, offscreen pixels, picking)" \
+    env NARWHAL_HOST_REQUIRE_OPENNURBS=1 NARWHAL_OPENNURBS_TREE="$OBSERVER_WORK/rhino3dm-8.35.0" \
+    NARWHAL_OPENNURBS_BUILD="$OBSERVER_WORK/on-observe-pic" cargo +1.95.0 test \
+    --manifest-path native/narwhal_host/Cargo.toml --locked --offline --jobs 2
 
 # These Blender callers can construct editors and document history during import.
 SELECTION_CORE="$ROOT/artifacts/selection-core/linux-x86_64/libnarwhal_selection_core.so"

@@ -1,0 +1,469 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! DISPLAY tessellation only. Every vertex here is a sample of the exact NURBS geometry in
+//! `document`; nothing produced here is ever written back, measured or exported.
+//!
+//! * Curves and edges (wires) are evaluated with pure_core's openNURBS-order evaluator at
+//!   a VIEW-DEPENDENT density: each span gets enough segments that no segment turns more
+//!   than `CURVE_MAX_ANGLE_DEG` (the app's `tessellate.CURVE_MAX_ANGLE_DEG`) and none is
+//!   longer than `WIRE_MAX_SEGMENT_PX` on screen (OURS).
+//! * Faces: a planar face is triangulated inside its outer trim loop (pure_core's ear
+//!   clipper, as the app's `_add_trimmed_planar_face`); any other face is grid-sampled over
+//!   its domain (the app's display grid for untrimmed primitive faces). Trimmed curved faces
+//!   and inner loops (holes) are NOT handled yet (they draw untrimmed / unholed).
+
+use crate::document::{Document, Geometry, NurbsCurve, NurbsSurface};
+use narwhal_pure_core::earclip::ear_clip;
+use narwhal_pure_core::nearest::Nurbs;
+
+pub const CURVE_MAX_ANGLE_DEG: f64 = 5.0;
+/// OURS: longest wire segment on screen.
+pub const WIRE_MAX_SEGMENT_PX: f64 = 6.0;
+/// OURS: face grid angle per segment (coarser than wires; shading hides facets).
+pub const FACE_MAX_ANGLE_DEG: f64 = 7.5;
+const MAX_SEGMENTS_PER_SPAN: usize = 256;
+const FACE_MAX_PER_SPAN: usize = 48;
+
+pub type P3 = [f64; 3];
+
+/// Display mesh of every object: positions, smooth normals, triangles; owner per triangle.
+#[derive(Clone, Debug, Default)]
+pub struct Shaded {
+    pub positions: Vec<P3>,
+    pub normals: Vec<P3>,
+    pub triangles: Vec<[u32; 3]>,
+    pub owner: Vec<u32>,
+}
+
+/// Display polylines (curves, brep edges): flat points with `offsets[k]..offsets[k+1]`.
+#[derive(Clone, Debug, Default)]
+pub struct Wires {
+    pub points: Vec<P3>,
+    pub offsets: Vec<u64>,
+    pub owner: Vec<u32>,
+}
+
+fn sub(a: P3, b: P3) -> P3 {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+fn dot(a: P3, b: P3) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+fn cross(a: P3, b: P3) -> P3 {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+fn norm(a: P3) -> f64 {
+    dot(a, a).sqrt()
+}
+fn unit(a: P3) -> P3 {
+    let n = norm(a);
+    if n > 0.0 {
+        [a[0] / n, a[1] / n, a[2] / n]
+    } else {
+        [0.0, 0.0, 1.0]
+    }
+}
+
+fn euclid(cv: &[f64]) -> P3 {
+    let w = if cv[3] != 0.0 { cv[3] } else { 1.0 };
+    [cv[0] / w, cv[1] / w, cv[2] / w]
+}
+
+/// Non-empty spans in openNURBS numbering: span `i` is `knots[i + order - 2] ..
+/// knots[i + order - 1]` and is shaped by CVs `i .. i + order`.
+fn spans(order: usize, knots: &[f64], count: usize) -> Vec<(usize, f64, f64)> {
+    (0..=count - order)
+        .map(|i| (i, knots[i + order - 2], knots[i + order - 1]))
+        .filter(|(_, a, b)| b > a)
+        .collect()
+}
+
+/// Turning of the control polygon `pts` (radians).
+fn polygon_turn(pts: &[P3]) -> f64 {
+    let mut turn = 0.0;
+    for w in pts.windows(3) {
+        let (a, b) = (sub(w[1], w[0]), sub(w[2], w[1]));
+        let (na, nb) = (norm(a), norm(b));
+        if na > 0.0 && nb > 0.0 {
+            turn += (dot(a, b) / (na * nb)).clamp(-1.0, 1.0).acos();
+        }
+    }
+    turn
+}
+
+fn polygon_length(pts: &[P3]) -> f64 {
+    pts.windows(2).map(|w| norm(sub(w[1], w[0]))).sum()
+}
+
+/// Parameters along one direction: per-span counts from the turning and on-screen length
+/// of each row's control polygon over that span.
+fn params(
+    order: usize,
+    knots: &[f64],
+    rows: &[Vec<P3>],
+    max_angle_deg: f64,
+    max_len: Option<f64>,
+    cap: usize,
+) -> Vec<f64> {
+    let count = rows[0].len();
+    let spans = spans(order, knots, count);
+    let mut out = Vec::new();
+    for &(i, a, b) in &spans {
+        let mut n = 1usize;
+        if order > 2 {
+            for row in rows {
+                let cvs = &row[i..i + order];
+                let turn = polygon_turn(cvs).to_degrees();
+                n = n.max((turn / max_angle_deg).ceil() as usize).max(2);
+                if let Some(len) = max_len {
+                    n = n.max((polygon_length(cvs) / len).ceil() as usize);
+                }
+            }
+        }
+        let n = n.min(cap);
+        for k in 0..n {
+            out.push(a + (b - a) * k as f64 / n as f64);
+        }
+    }
+    if let Some(&(_, _, b)) = spans.last() {
+        out.push(b);
+    }
+    out
+}
+
+fn curve_eval(c: &NurbsCurve) -> Option<Nurbs<'_>> {
+    Nurbs::new(c.order, &c.knots, &c.cvs, c.rational)
+}
+
+/// Display samples of a curve. `pixels_per_unit` sets the on-screen segment bound.
+pub fn sample_curve(c: &NurbsCurve, pixels_per_unit: f64) -> Vec<P3> {
+    let Some(eval) = curve_eval(c) else {
+        return Vec::new();
+    };
+    let pts: Vec<P3> = c.cvs.chunks_exact(4).map(euclid).collect();
+    let max_len = (pixels_per_unit > 0.0).then(|| WIRE_MAX_SEGMENT_PX / pixels_per_unit);
+    let ts = params(
+        c.order,
+        &c.knots,
+        &[pts],
+        CURVE_MAX_ANGLE_DEG,
+        max_len,
+        MAX_SEGMENTS_PER_SPAN,
+    );
+    ts.iter().map(|&t| eval.point(t)).collect()
+}
+
+/// Evaluates a NURBS surface on a parameter grid: `grid[i][j]` at `(us[i], vs[j])`.
+/// Two passes of pure_core's curve evaluator: along v per CV row (homogeneous, as
+/// non-rational 4-vectors), then the rational curve along u.
+pub fn surface_grid(s: &NurbsSurface, us: &[f64], vs: &[f64]) -> Option<Vec<Vec<P3>>> {
+    let [nu, nv] = s.count;
+    // Row i, v-direction: channel arrays [X,Y,Z,1] and [W,0,0,1] (non-rational).
+    let mut rows_xyz = Vec::with_capacity(nu);
+    let mut rows_w = Vec::with_capacity(nu);
+    for i in 0..nu {
+        let mut xyz = Vec::with_capacity(nv * 4);
+        let mut w = Vec::with_capacity(nv * 4);
+        for j in 0..nv {
+            let cv = &s.cvs[(i * nv + j) * 4..(i * nv + j) * 4 + 4];
+            xyz.extend_from_slice(&[cv[0], cv[1], cv[2], 1.0]);
+            w.extend_from_slice(&[cv[3], 0.0, 0.0, 1.0]);
+        }
+        rows_xyz.push(xyz);
+        rows_w.push(w);
+    }
+    let mut grid = vec![Vec::with_capacity(vs.len()); us.len()];
+    let mut column = vec![0.0; nu * 4];
+    for &v in vs {
+        for i in 0..nu {
+            let p = Nurbs::new(s.order[1], &s.knots[1], &rows_xyz[i], false)?.point(v);
+            let w = Nurbs::new(s.order[1], &s.knots[1], &rows_w[i], false)?.point(v)[0];
+            column[i * 4..i * 4 + 4].copy_from_slice(&[p[0], p[1], p[2], w]);
+        }
+        let ucurve = Nurbs::new(s.order[0], &s.knots[0], &column, s.rational)?;
+        for (k, &u) in us.iter().enumerate() {
+            grid[k].push(ucurve.point(u));
+        }
+    }
+    Some(grid)
+}
+
+fn surface_params(s: &NurbsSurface, dir: usize) -> Vec<f64> {
+    let [nu, nv] = s.count;
+    let pt = |i: usize, j: usize| euclid(&s.cvs[(i * nv + j) * 4..(i * nv + j) * 4 + 4]);
+    let rows: Vec<Vec<P3>> = if dir == 0 {
+        (0..nv)
+            .map(|j| (0..nu).map(|i| pt(i, j)).collect())
+            .collect()
+    } else {
+        (0..nu)
+            .map(|i| (0..nv).map(|j| pt(i, j)).collect())
+            .collect()
+    };
+    params(
+        s.order[dir],
+        &s.knots[dir],
+        &rows,
+        FACE_MAX_ANGLE_DEG,
+        None,
+        FACE_MAX_PER_SPAN,
+    )
+}
+
+impl Shaded {
+    fn push_grid(&mut self, grid: &[Vec<P3>], owner: u32) {
+        let (nu, nv) = (grid.len(), grid[0].len());
+        if nu < 2 || nv < 2 {
+            return;
+        }
+        let base = self.positions.len() as u32;
+        for i in 0..nu {
+            for j in 0..nv {
+                let du = sub(grid[(i + 1).min(nu - 1)][j], grid[i.saturating_sub(1)][j]);
+                let dv = sub(grid[i][(j + 1).min(nv - 1)], grid[i][j.saturating_sub(1)]);
+                let mut n = cross(du, dv);
+                if norm(n) < 1e-14 {
+                    // degenerate (pole): use the neighbouring row's normal direction
+                    let ii = if i == 0 { 1 } else { nu - 2 };
+                    let du = sub(grid[(ii + 1).min(nu - 1)][j], grid[ii - 1][j]);
+                    let dv = sub(grid[ii][(j + 1).min(nv - 1)], grid[ii][j.saturating_sub(1)]);
+                    n = cross(du, dv);
+                }
+                self.positions.push(grid[i][j]);
+                self.normals.push(unit(n));
+            }
+        }
+        let at = |i: usize, j: usize| base + (i * nv + j) as u32;
+        for i in 0..nu - 1 {
+            for j in 0..nv - 1 {
+                self.triangles
+                    .push([at(i, j), at(i + 1, j), at(i + 1, j + 1)]);
+                self.triangles
+                    .push([at(i, j), at(i + 1, j + 1), at(i, j + 1)]);
+                self.owner.extend([owner, owner]);
+            }
+        }
+    }
+
+    fn push_polygon(&mut self, loop3: &[P3], owner: u32) -> bool {
+        if loop3.len() < 3 {
+            return false;
+        }
+        // Newell normal, then a 2-D frame in that plane.
+        let mut n = [0.0; 3];
+        for k in 0..loop3.len() {
+            let (a, b) = (loop3[k], loop3[(k + 1) % loop3.len()]);
+            n[0] += (a[1] - b[1]) * (a[2] + b[2]);
+            n[1] += (a[2] - b[2]) * (a[0] + b[0]);
+            n[2] += (a[0] - b[0]) * (a[1] + b[1]);
+        }
+        let n = unit(n);
+        let x = unit(if n[0].abs() < 0.9 {
+            cross([1.0, 0.0, 0.0], n)
+        } else {
+            cross([0.0, 1.0, 0.0], n)
+        });
+        let y = cross(n, x);
+        let poly: Vec<[f64; 2]> = loop3.iter().map(|&p| [dot(p, x), dot(p, y)]).collect();
+        let tris = ear_clip(&poly);
+        if tris.len() + 2 < loop3.len() {
+            return false;
+        }
+        let base = self.positions.len() as u32;
+        self.positions.extend_from_slice(loop3);
+        self.normals.extend(std::iter::repeat_n(n, loop3.len()));
+        for t in tris {
+            self.triangles
+                .push([base + t[0] as u32, base + t[1] as u32, base + t[2] as u32]);
+            self.owner.push(owner);
+        }
+        true
+    }
+}
+
+/// Builds the shaded display mesh (view-independent).
+pub fn shade(doc: &Document) -> Shaded {
+    let mut out = Shaded::default();
+    for (index, object) in doc.objects.iter().enumerate() {
+        let owner = index as u32;
+        match &object.geometry {
+            Geometry::Brep { faces, .. } => {
+                for face in faces {
+                    if face.planar && !face.outer_loop.is_empty() {
+                        let mut loop3: Vec<P3> = Vec::new();
+                        for edge in &face.outer_loop {
+                            let pts = sample_curve(edge, 0.0);
+                            loop3.extend_from_slice(&pts[..pts.len().saturating_sub(1)]);
+                        }
+                        if out.push_polygon(&loop3, owner) {
+                            continue;
+                        }
+                    }
+                    let us = surface_params(&face.surface, 0);
+                    let vs = surface_params(&face.surface, 1);
+                    if let Some(grid) = surface_grid(&face.surface, &us, &vs) {
+                        out.push_grid(&grid, owner);
+                    }
+                }
+            }
+            Geometry::Mesh {
+                vertices,
+                triangles,
+            } => {
+                let base = out.positions.len() as u32;
+                let mut normals = vec![[0.0; 3]; vertices.len()];
+                for t in triangles {
+                    let [a, b, c] = t.map(|i| vertices[i as usize]);
+                    let n = cross(sub(b, a), sub(c, a));
+                    for &i in t {
+                        let m = &mut normals[i as usize];
+                        *m = [m[0] + n[0], m[1] + n[1], m[2] + n[2]];
+                    }
+                }
+                out.positions.extend_from_slice(vertices);
+                out.normals.extend(normals.into_iter().map(unit));
+                for t in triangles {
+                    out.triangles.push(t.map(|i| base + i));
+                    out.owner.push(owner);
+                }
+            }
+            Geometry::Curve(_) | Geometry::Point(_) => {}
+        }
+    }
+    out
+}
+
+/// Builds the wires at the current view's density.
+pub fn wires(doc: &Document, pixels_per_unit: f64) -> Wires {
+    let mut out = Wires {
+        offsets: vec![0],
+        ..Default::default()
+    };
+    let push = |pts: Vec<P3>, owner: u32, out: &mut Wires| {
+        if pts.len() >= 2 {
+            out.points.extend(pts);
+            out.offsets.push(out.points.len() as u64);
+            out.owner.push(owner);
+        }
+    };
+    for (index, object) in doc.objects.iter().enumerate() {
+        let owner = index as u32;
+        match &object.geometry {
+            Geometry::Curve(c) => push(sample_curve(c, pixels_per_unit), owner, &mut out),
+            Geometry::Brep { edges, .. } => {
+                for e in edges {
+                    push(sample_curve(e, pixels_per_unit), owner, &mut out);
+                }
+            }
+            Geometry::Mesh { .. } | Geometry::Point(_) => {}
+        }
+    }
+    out
+}
+
+/// Axis-aligned bounds of everything displayed.
+pub fn bounds(shaded: &Shaded, wires: &Wires) -> Option<(P3, P3)> {
+    let mut it = shaded.positions.iter().chain(wires.points.iter());
+    let first = *it.next()?;
+    Some(it.fold((first, first), |(lo, hi), p| {
+        (
+            [lo[0].min(p[0]), lo[1].min(p[1]), lo[2].min(p[2])],
+            [hi[0].max(p[0]), hi[1].max(p[1]), hi[2].max(p[2])],
+        )
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn circle() -> NurbsCurve {
+        // openNURBS' rational degree-2 circle, radius 2: 9 CVs.
+        let s = std::f64::consts::FRAC_1_SQRT_2;
+        let pts = [
+            (2., 0., 1.),
+            (2., 2., s),
+            (0., 2., 1.),
+            (-2., 2., s),
+            (-2., 0., 1.),
+            (-2., -2., s),
+            (0., -2., 1.),
+            (2., -2., s),
+            (2., 0., 1.),
+        ];
+        let mut cvs = Vec::new();
+        for (x, y, w) in pts {
+            cvs.extend_from_slice(&[x * w, y * w, 0.0, w]);
+        }
+        NurbsCurve {
+            order: 3,
+            knots: vec![0., 0., 1., 1., 2., 2., 3., 3., 4., 4.],
+            cvs,
+            rational: true,
+        }
+    }
+
+    #[test]
+    fn circle_samples_lie_on_the_exact_circle_and_are_smooth() {
+        let pts = sample_curve(&circle(), 0.0);
+        assert!(pts.len() >= 72, "{} samples", pts.len()); // <= 5 degrees per segment
+        for p in &pts {
+            assert!((norm(*p) - 2.0).abs() < 1e-12, "{p:?}");
+        }
+    }
+
+    #[test]
+    fn each_span_is_sized_by_its_own_control_points() {
+        // Degree 2: span 0 (CVs 0..3) is straight, span 1 (CVs 1..4) turns 90 degrees.
+        let row = vec![
+            [0.0, 0.0, 0.0],
+            [10.0, 0.0, 0.0],
+            [20.0, 0.0, 0.0],
+            [20.0, 10.0, 0.0],
+        ];
+        let ts = params(3, &[0.0, 0.0, 1.0, 2.0, 2.0], &[row], 5.0, None, 256);
+        let first = ts.iter().filter(|&&t| t < 1.0).count();
+        let second = ts.iter().filter(|&&t| (1.0..2.0).contains(&t)).count();
+        assert_eq!(first, 2, "{ts:?}");
+        assert!(second >= 18, "{ts:?}");
+    }
+
+    #[test]
+    fn wire_density_follows_zoom() {
+        let far = sample_curve(&circle(), 1.0).len();
+        let near = sample_curve(&circle(), 100.0).len();
+        assert!(near > 2 * far, "near {near} far {far}");
+    }
+
+    #[test]
+    fn rational_surface_grid_is_exact() {
+        // Cylinder r=2 h=3: circle x line, u = circle, v = height.
+        let c = circle();
+        let mut cvs = Vec::new();
+        for cv in c.cvs.chunks_exact(4) {
+            for h in [0.0, 3.0] {
+                cvs.extend_from_slice(&[cv[0], cv[1], h * cv[3], cv[3]]);
+            }
+        }
+        let s = NurbsSurface {
+            order: [3, 2],
+            count: [9, 2],
+            knots: [c.knots.clone(), vec![0., 1.]],
+            cvs,
+            rational: true,
+        };
+        let us = surface_params(&s, 0);
+        let vs = surface_params(&s, 1);
+        assert_eq!(vs.len(), 2, "straight direction must stay one segment");
+        let grid = surface_grid(&s, &us, &vs).unwrap();
+        for row in &grid {
+            for p in row {
+                assert!(((p[0] * p[0] + p[1] * p[1]).sqrt() - 2.0).abs() < 1e-12);
+            }
+            assert!((row[1][2] - 3.0).abs() < 1e-12);
+        }
+    }
+}
