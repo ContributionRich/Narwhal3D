@@ -19058,20 +19058,31 @@ class CurvatureCmd(_NativeCreationCommand):
         reply = self._native.first
         self._native_prompt = reply.prompt
         self._sync_prompt(reply.prompt)
-        if len(selected) == 1 and self.step_index == 1:
+        if selected and self.step_index == 1:
             err = self._attach_target(ctx, selected[0])
             if err is not None:
                 self._native.close()
                 return err, True
         return reply.message or None, False
 
-    def _feed_input(self, ctx):
-        if self.step_index == 1:
+    def _feed_input(self, ctx, text=""):
+        if self.step_index == 1 and (text or "").strip():
             getter = getattr(ctx, "cursor_point", None)
             cursor = getter() if callable(getter) else None
             if cursor is not None:
                 return native_command.INPUT_TEXT_CURSOR, tuple(float(c) for c in cursor)
         return native_command.INPUT_TEXT, (0.0, 0.0, 0.0)
+
+    def update_cursor(self, cursor, ctx):
+        """Forward live viewport cursor motion during step 1 and refresh preview circles."""
+        if self._native is None or self.step_index != 1 or cursor is None:
+            return []
+        self._native.feed(
+            native_command.INPUT_TEXT_CURSOR, "", _registry_revision(ctx),
+            self._active_cplane(ctx), coords.MODEL_UNIT,
+            point=tuple(float(c) for c in cursor))
+        self._preview_circles = self._native.preview_points()
+        return self._preview_circles
 
     def _on_prompt(self, prev_prompt, next_prompt, text, cursor, plane):
         self._sync_prompt(next_prompt)
@@ -19081,7 +19092,7 @@ class CurvatureCmd(_NativeCreationCommand):
         session = self._session(ctx)
         prev = self._native_prompt
         plane = self._active_cplane(ctx)
-        kind, point = self._feed_input(ctx)
+        kind, point = self._feed_input(ctx, text)
         getter = getattr(ctx, "selected_objects", None)
         selected = [o.name for o in (getter() or [])] if callable(getter) else []
         reply = session.feed(kind, text, _registry_revision(ctx), plane, coords.MODEL_UNIT,
