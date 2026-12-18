@@ -215,7 +215,7 @@ fn compare_point_list<'s>(
 }
 
 /// `ON_NurbsSurface::IsClosed(dir)`.
-fn surface_is_closed(srf: &Surface, dir: usize) -> bool {
+pub(crate) fn surface_is_closed(srf: &Surface, dir: usize) -> bool {
     let (order, count, knot) = (srf.order[dir], srf.count[dir], &srf.knots[dir]);
     let rational = srf.rational;
     let [n0, n1] = srf.count;

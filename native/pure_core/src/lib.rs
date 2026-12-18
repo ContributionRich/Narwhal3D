@@ -157,6 +157,7 @@ pub mod show_edges;
 pub mod solid_constraints;
 pub mod split_isocurve;
 pub mod stl;
+pub mod stl_export;
 pub mod stl_import;
 pub mod subcrv;
 pub mod surface;

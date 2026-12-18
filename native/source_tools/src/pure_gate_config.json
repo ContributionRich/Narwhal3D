@@ -189,7 +189,8 @@
       "check_report",
       "show_edges",
       "hydrostatics_golden",
-      "obj_import"
+      "obj_import",
+      "stl_export"
     ]
   },
   "RUST_INTEGRATION_FILES": {
@@ -352,6 +353,7 @@
       "native/pure_core/tests/coil_golden.rs",
       "native/pure_core/tests/interpolate_helpers_golden.rs",
       "native/pure_core/tests/stl_owned.rs",
+      "native/pure_core/tests/stl_export.rs",
       "native/pure_core/tests/stl_host_cases.rs",
       "native/pure_core/tests/obj_host_cases.rs",
       "native/pure_core/tests/dxf_host_cases.rs",
@@ -595,7 +597,8 @@
       "native/pure_core/src/hydrostatics.rs",
       "native/pure_core/src/stl_import.rs",
       "native/pure_core/src/obj_import.rs",
-      "native/pure_core/src/dxf_import.rs"
+      "native/pure_core/src/dxf_import.rs",
+      "native/pure_core/src/stl_export.rs"
     ]
   },
   "PURE_CORE_PARSE_EXPORTS": {
