@@ -135,6 +135,8 @@
       "native/command_core/src/other_commands/history_commands.rs",
       "native/command_core/tests/other_commands_history_commands.rs",
       "native/command_core/src/rectangle.rs",
+      "native/command_core/src/match_curve_direction_v1.rs",
+      "native/command_core/tests/match_curve_direction_v1.rs",
       "blender_patches/apply_preclose.rs",
       "blender_patches/boundary_wire_patcher.rs",
       "blender_patches/apply_statusbar_height.rs",

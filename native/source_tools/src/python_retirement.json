@@ -7161,6 +7161,29 @@
       },
       "issue": 496,
       "note": "Only a redundant 25-line transport wrapper retired; no new geometry algorithm, speedup, C++ change or completion of all issue acceptance criteria claimed. Existing Rust prism tests cover planar fast-path/full-check selection, self-intersection and invalid hole loops. Existing host/SDK coverage retained; only tests calling the deleted wrapper or wrapping that symbol were rewired. Cache suite unchanged because it already counts from_recipe."
+    },
+    {
+      "id": "match-curve-direction-session",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "MatchCrvDirCmd"
+      ],
+      "bytes": 3614,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/match_curve_direction_v1.rs match_curve_direction_v1::Session",
+      "status": "twin",
+      "reachable": "runtime activation is deferred; Python MatchCrvDirCmd still handles production MatchCrvDir dispatch (pending qualified SDK curve-reversal adapter)",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/match_curve_direction_v1.rs",
+          "spike/test_matchcrvdir.py"
+        ],
+        "mutants": [
+          "native/command_core/src/match_curve_direction_v1.rs apply first reversal before finishing refusal preflight: late_invalid_target_refuses_whole_batch_without_changing_first_target_orientation RED on changed endpoint orientation, restored GREEN"
+        ]
+      },
+      "issue": 701,
+      "note": "Offline V1 foundation for MatchCrvDir reference/target session and atomic reversal plan (#701); 0 B retired pending qualified host activation. Exact AST byte count of MatchCrvDirCmd = 3614 B."
     }
   ],
   "tooling_entries": [

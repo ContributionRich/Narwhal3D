@@ -12,6 +12,7 @@ pub mod controller_abi;
 pub mod ellipse;
 pub mod engine;
 pub mod extrude;
+pub mod match_curve_direction_v1;
 pub mod other_commands;
 pub mod polygon;
 pub mod protocol;
