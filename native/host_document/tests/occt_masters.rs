@@ -406,3 +406,49 @@ fn coherent_within(doc: &Document, id: Id, tol: f64) {
         assert!((p - m).abs() <= tol, "proxy {proxy:?} vs master {master:?}");
     }
 }
+
+/// A solid with a master and NO recipe whose document form is the triangulated stand-in
+/// moves: the master moves exactly, and the stand-in is rebuilt from the moved master (the
+/// exact form when it builds) instead of transforming the triangles. It saves, reopens and
+/// stays coherent.
+#[test]
+fn a_recipe_less_master_with_a_triangulated_stand_in_moves() {
+    if !ready() {
+        return;
+    }
+    let recipe = r#"{"kind":"boolean","op":"DIFFERENCE","a":{"kind":"box","dx":20,"dy":20,"dz":6},"b":{"kind":"cylinder","radius":3,"height":10,"xform":[1,0,0,10,0,1,0,10,0,0,1,-2,0,0,0,1]}}"#;
+    let master = Master::measure(replay(recipe)).unwrap();
+    let mut doc = Document::new().unwrap();
+    let object = narwhal_host_document::testing::object_from_master_triangulated(&doc, master.clone(), doc.layers()[0].id, None).unwrap();
+    assert_eq!(object.geometry.recipe(), None);
+    assert_eq!(object.geometry.user_string(DOCUMENT_FORM_KEY), Some("triangulated"));
+    let old_key = object.geometry.user_string(MASTER_KEY).unwrap().to_owned();
+    let id = object.id;
+    let mut tx = doc.begin("Add");
+    tx.add_object(object).unwrap();
+    tx.commit();
+    let moved = doc.transformed_object(id, &MOVE).unwrap();
+    let m = moved.master.clone().unwrap();
+    let (b0, b1) = (bounds(&master), bounds(&m));
+    let expect: Vec<f64> = b0.iter().enumerate().map(|(i, v)| v + [100.0, 0.0, -5.0][i % 3]).collect();
+    for (a, b) in b1.iter().zip(&expect) {
+        assert!((a - b).abs() < 1e-9, "master {b1:?} vs {expect:?}");
+    }
+    let g = &moved.geometry;
+    assert_eq!(g.user_string(DOCUMENT_FORM_KEY), Some("exact"), "rebuilt from the master, exact when it builds");
+    assert_eq!(g.user_string(REPRESENTATION_KEY), Some("analytic-master"));
+    assert_eq!(g.recipe(), None);
+    assert_ne!(g.user_string(MASTER_KEY), Some(old_key.as_str()));
+    let mut tx = doc.begin("Move");
+    tx.replace_object(moved).unwrap();
+    tx.commit();
+    coherent_within(&doc, id, 1e-7);
+    let (_, faces, solid) = geometry_facts(&doc.geometry_archive(id).unwrap()).unwrap();
+    assert!(solid && faces == 7, "the drilled box: 7 exact faces, closed ({faces}, {solid})");
+    let s = Scratch::new("o-norecipe");
+    let out = s.file("moved.narwhal");
+    doc.save_narwhal(&out).unwrap();
+    let again = Document::open_narwhal(&out).unwrap();
+    assert_eq!(again.object(id).unwrap().master.as_ref().unwrap().sha256, m.sha256);
+    coherent_within(&again, id, 1e-7);
+}

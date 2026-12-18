@@ -138,4 +138,6 @@ mutant view-location-not-taken cpp/hostdoc.cpp 's/SetCameraLocation\(loc\)/SetCa
 mutant material-rename-not-saved cpp/hostdoc.cpp 's/mat->SetName\(name\);\n                mat->SetDiffuse/mat->SetDiffuse/'
 mutant material-colour-not-saved cpp/hostdoc.cpp 's/mat->SetDiffuse\(color\);\n                continue;/continue;/'
 mutant material-add-not-saved cpp/hostdoc.cpp 's/if \(fresh\.AddModelComponent\(mat, false\)\.IsEmpty\(\)\) throw std::runtime_error\("openNURBS refused a new material"\);//'
+mutant stand-in-transformed-not-rebuilt src/lib.rs 's/ffi::transform\(&self\.geometry_archive\(id\)\?, m\)\.ok\(\)\n            \} else \{\n                None\n            \};/Some(ffi::transform(&self.geometry_archive(id)?, m)?)\n            } else {\n                Some(ffi::transform(&self.geometry_archive(id)?, m)?)\n            };/'
+mutant rebuilt-form-drops-user-strings src/lib.rs 's/if k != DOCUMENT_FORM_KEY \{\n                            form = /if false {\n                            form = /'
 exit $fail

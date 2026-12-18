@@ -87,6 +87,19 @@ fn exact_document_form(bintools: &[u8]) -> std::result::Result<Vec<u8>, String> 
 /// viewport policy, codec 4 = the app's coarser retry when OCCT emits no triangles),
 /// welded at 1e-7 by the app's own weld, as an `ON_BrepFromMesh` brep with
 /// single-precision vertices exactly as rhino3dm's `Brep.CreateFromMesh`. Display only.
+/// A master's document form: the exact openNURBS form when `exact` and it builds, else the
+/// app's triangulated proxy (with the reason the exact form was declined).
+fn document_form_of(bintools: &[u8], exact: bool) -> Result<(Arc<[u8]>, Option<String>)> {
+    let attempt = if exact { exact_document_form(bintools) } else { Err("exact form not attempted".into()) };
+    Ok(match attempt {
+        Ok(exact) => (ffi::set_user_string(&exact, DOCUMENT_FORM_KEY, Some("exact"))?.into(), None),
+        Err(why) => {
+            let proxy = triangulated_proxy(bintools)?;
+            (ffi::set_user_string(&proxy, DOCUMENT_FORM_KEY, Some("triangulated"))?.into(), Some(why))
+        }
+    })
+}
+
 fn triangulated_proxy(bintools: &[u8]) -> Result<Vec<u8>> {
     let (verts, tris) = match occt::document_proxy_mesh(bintools, 2)? {
         Some(mesh) => mesh,
@@ -701,14 +714,7 @@ impl Document {
     /// `exact == false` skips straight to the triangulated fallback (testing only).
     pub(crate) fn object_from_master_form(&self, master: Master, layer: Id, recipe: Option<&str>, exact: bool)
         -> Result<(Object, Option<String>)> {
-        let attempt = if exact { exact_document_form(&master.bintools) } else { Err("exact form not attempted".into()) };
-        let (mut bytes, reason): (Arc<[u8]>, Option<String>) = match attempt {
-            Ok(exact) => (ffi::set_user_string(&exact, DOCUMENT_FORM_KEY, Some("exact"))?.into(), None),
-            Err(why) => {
-                let proxy = triangulated_proxy(&master.bintools)?;
-                (ffi::set_user_string(&proxy, DOCUMENT_FORM_KEY, Some("triangulated"))?.into(), Some(why))
-            }
-        };
+        let (mut bytes, reason) = document_form_of(&master.bintools, exact)?;
         let key = format!("m-{}", Id::new_random().to_uuid_string().replace('-', ""));
         bytes = ffi::set_user_string(&bytes, MASTER_KEY, Some(&key))?.into();
         bytes = ffi::set_user_string(&bytes, REPRESENTATION_KEY, Some(ANALYTIC_MASTER))?.into();
@@ -868,13 +874,36 @@ impl Document {
     pub fn transformed_object(&self, id: Id, m: &[f64; 16]) -> Result<Object> {
         let source = self.objects.get(&id).ok_or_else(|| Error::new("no such object"))?;
         let mut out = source.clone();
-        let mut bytes: Arc<[u8]> = ffi::transform(&self.geometry_archive(id)?, m)?.into();
+        let mut bytes: Arc<[u8]>;
         if let Some(master) = &source.master {
             let format = self.bintools_format();
             let moved = Master::measure(occt::transform(&master.bintools, m, format)?.into())?;
+            // An exact document form moves exactly with its master. A stand-in (the app's
+            // triangulated proxy, or any form whose own transform openNURBS refuses) is
+            // rebuilt from the moved master, keeping the object's other geometry user strings.
+            let exact_form = source.geometry.user_string(DOCUMENT_FORM_KEY) == Some("exact");
+            let direct = if exact_form || source.geometry.user_string(DOCUMENT_FORM_KEY).is_none() {
+                ffi::transform(&self.geometry_archive(id)?, m).ok()
+            } else {
+                None
+            };
+            bytes = match direct {
+                Some(b) => b.into(),
+                None => {
+                    let (mut form, _) = document_form_of(&moved.bintools, true)?;
+                    for (k, v) in &source.geometry.user_strings {
+                        if k != DOCUMENT_FORM_KEY {
+                            form = ffi::set_user_string(&form, k, Some(v))?.into();
+                        }
+                    }
+                    form
+                }
+            };
             let key = Id::new_random().to_uuid_string();
             bytes = ffi::set_user_string(&bytes, MASTER_KEY, Some(&key))?.into();
             out.master = Some(moved);
+        } else {
+            bytes = ffi::transform(&self.geometry_archive(id)?, m)?.into();
         }
         if let Some(raw) = source.geometry.recipe() {
             let composed = recipe::compose_xform(raw, m)?;
