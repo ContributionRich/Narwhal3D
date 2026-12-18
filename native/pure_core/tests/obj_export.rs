@@ -778,7 +778,7 @@ fn degree5_bump_small_scale_weights_trapezoid_and_hole_only_surface_work_accurat
     // 1. Degree-5 Bezier span with zeros at 0, 0.25, 0.5, 0.75, 1.0 and peak > 3 at t=0.125:
     //    must subdivide rather than accepting a single straight segment.
     let mut bernstein_y = [0.0_f64; 6];
-    // Evaluate 1024 * t * (t-0.25) * (t-0.5) * (t-0.75) * (t-1.0) at 6 Chebyshev/uniform nodes
+    // Evaluate 1024 * t * (t - 0.25) * (t - 0.5) * (t - 0.75) * (t - 1.0) at 6 Chebyshev/uniform nodes
     // and convert via exact degree-5 Bezier control points:
     // p(t) = 1024*t^5 - 2560*t^4 + 2240*t^3 - 800*t^2 + 96*t
     // In Bernstein basis of degree 5: c_k = sum_{j=0}^k C(k,j)/C(5,j) * a_j
