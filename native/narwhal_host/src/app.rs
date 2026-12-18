@@ -61,6 +61,8 @@ pub struct App {
     pub automation: Option<crate::automation::Automation>,
     /// Changes when Open replaces the document (revokes an automation session).
     pub generation: u64,
+    /// The authority revision the AI link last saw (to notice its edits).
+    seen_revision: u64,
     pub clipboard: Box<dyn Clipboard>,
     cursor: Option<(f64, f64)>,
     lock: Option<P3>,
@@ -184,6 +186,7 @@ impl App {
             width: 0,
             automation: None,
             generation: 0,
+            seen_revision: 0,
             clipboard: Box::new(MemoryClipboard::default()),
             cursor: None,
             lock: None,
@@ -494,7 +497,8 @@ impl App {
             return changed;
         };
         link.pump(&mut a.doc, &facts);
-        let edited = !a.doc.take_changed().is_empty();
+        let edited = a.doc.revision() != self.seen_revision;
+        self.seen_revision = a.doc.revision();
         let actions = link.auto.take_actions();
         let card = link.auto.pending_review().map(crate::automation::card_text);
         if edited && self.refresh_display().is_ok() {
@@ -539,7 +543,10 @@ impl App {
         } else {
             a.set_layer_flags(id, None, Some(!l.locked))
         };
-        if let Err(e) = done.and_then(|_| self.refresh_display()) {
+        let all = done.and_then(|_| self.history.refresh_all(&mut self.scene.doc));
+        self.scene.selected.clear();
+        self.scene.rebuild();
+        if let Err(e) = all {
             self.hud.cmd.message(format!("Layers: {e}"));
         }
         Changed {
@@ -2451,5 +2458,33 @@ mod tests {
         assert!(!crate::authority::layer_shown(&auth.doc, child.id));
         auth.set_layer_flags(parent.id, Some(true), None).unwrap();
         assert!(crate::authority::layer_shown(&auth.doc, child.id));
+    }
+
+    /// Undo re-decodes only what changed (take_changed), not the whole document; the
+    /// display still matches a full decode afterwards.
+    #[test]
+    fn undo_redisplays_incrementally() {
+        use crate::authority::DECODED;
+        let dir = std::env::temp_dir().join(format!("nw-host-incr-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("in.3dm");
+        narwhal_host_document::testing::write_fixture(&src).unwrap();
+        let mut a = app();
+        typed(&mut a, &format!("Open {}\n", src.display()));
+        let shown = a.scene.doc.objects.len();
+        assert!(shown >= 4);
+        a.perform(Effect::Line([0.0; 3], [5.0, 0.0, 0.0])).unwrap();
+        let before = DECODED.with(|n| n.get());
+        typed(&mut a, "Undo\n");
+        typed(&mut a, "Redo\n");
+        assert_eq!(
+            DECODED.with(|n| n.get()) - before,
+            1,
+            "only the line, once (Redo)"
+        );
+        let full =
+            crate::authority::display_cache(&a.history.authority.as_ref().unwrap().doc).unwrap();
+        assert_eq!(a.scene.doc, full);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

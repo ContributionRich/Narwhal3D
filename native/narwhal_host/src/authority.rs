@@ -274,24 +274,64 @@ pub fn layer_shown(doc: &hd::Document, mut id: hd::Id) -> bool {
 pub fn display_cache(doc: &hd::Document) -> Result<crate::document::Document, String> {
     let mut out = crate::document::Document::default();
     for &id in doc.object_ids() {
-        let Some(geometry) = display_of(doc, id)? else {
-            continue;
-        };
-        let o = doc.object(id).expect("listed");
-        let a = &o.attributes;
-        // Hidden objects and objects on hidden layers are not displayed.
-        if !a.visible || !layer_shown(doc, a.layer) {
-            continue;
-        }
-        let color = match (a.color_source, doc.layer(a.layer)) {
-            (0, Some(l)) => l.color,
-            _ => a.color,
-        };
-        out.objects.push(Object {
-            id: id.0,
-            color,
-            geometry,
-        });
+        out.objects.extend(display_object(doc, id)?);
     }
     Ok(out)
+}
+
+thread_local! {
+    /// Objects decoded for display on this thread (tests measure incremental refresh).
+    pub static DECODED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// One object as displayed: `None` when hidden (itself or its layers) or not drawable.
+pub fn display_object(doc: &hd::Document, id: hd::Id) -> Result<Option<Object>, String> {
+    let Some(o) = doc.object(id) else {
+        return Ok(None);
+    };
+    let a = &o.attributes;
+    // Hidden objects and objects on hidden layers are not displayed.
+    if !a.visible || !layer_shown(doc, a.layer) {
+        return Ok(None);
+    }
+    DECODED.with(|n| n.set(n.get() + 1));
+    let Some(geometry) = display_of(doc, id)? else {
+        return Ok(None);
+    };
+    let color = match (a.color_source, doc.layer(a.layer)) {
+        (0, Some(l)) => l.color,
+        _ => a.color,
+    };
+    Ok(Some(Object {
+        id: id.0,
+        color,
+        geometry,
+    }))
+}
+
+/// Brings `shown` up to date by re-decoding only the objects the document reports
+/// changed (`take_changed`); everything else is reused, in document order. Solids the
+/// document does not hold (the history's overlay) are kept.
+pub fn refresh_changed(
+    doc: &mut hd::Document,
+    shown: &mut crate::document::Document,
+) -> Result<(), String> {
+    let changed: std::collections::HashSet<[u8; 16]> =
+        doc.take_changed().into_iter().map(|id| id.0).collect();
+    let mut by: std::collections::HashMap<[u8; 16], Object> =
+        shown.objects.drain(..).map(|o| (o.id, o)).collect();
+    let mut out = Vec::with_capacity(doc.object_ids().len());
+    for &id in doc.object_ids() {
+        match by.remove(&id.0) {
+            Some(o) if !changed.contains(&id.0) => out.push(o),
+            _ if !changed.contains(&id.0) => {}
+            _ => out.extend(display_object(doc, id)?),
+        }
+    }
+    out.extend(
+        by.into_values()
+            .filter(|o| matches!(o.geometry, Geometry::Solid(_))),
+    );
+    shown.objects = out;
+    Ok(())
 }

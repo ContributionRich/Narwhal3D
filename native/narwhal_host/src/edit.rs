@@ -100,6 +100,8 @@ impl History {
         let overlay = match self.authority.as_mut() {
             Some(a) if !all().any(solid) => {
                 a.apply(&record.removed, &record.added)?;
+                // The display already has these objects (the swap below).
+                let _ = a.doc.take_changed();
                 false
             }
             Some(_) if !all().all(solid) => {
@@ -123,11 +125,20 @@ impl History {
         Ok(())
     }
 
-    /// Rebuilds the display cache from the authority, keeping the overlay's solids.
-    pub fn refresh(&self, doc: &mut Document) -> Result<(), String> {
-        let Some(a) = self.authority.as_ref() else {
+    /// Updates the display cache from the authority: only what it reports changed.
+    pub fn refresh(&mut self, doc: &mut Document) -> Result<(), String> {
+        match self.authority.as_mut() {
+            Some(a) => crate::authority::refresh_changed(&mut a.doc, doc),
+            None => Ok(()),
+        }
+    }
+
+    /// Rebuilds the whole display cache (a layer shown or hidden changes many objects).
+    pub fn refresh_all(&mut self, doc: &mut Document) -> Result<(), String> {
+        let Some(a) = self.authority.as_mut() else {
             return Ok(());
         };
+        let _ = a.doc.take_changed();
         let mut shown = crate::authority::display_cache(&a.doc)?;
         shown.objects.extend(
             doc.objects
