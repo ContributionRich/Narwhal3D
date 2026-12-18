@@ -64,6 +64,7 @@ pub mod gumball_extrude;
 pub mod gumball_frame;
 pub mod handlecurve;
 pub mod handlecurve_spec;
+pub mod hydrostatics;
 pub mod incremental_save;
 pub mod interpolate;
 pub mod joinchain;
