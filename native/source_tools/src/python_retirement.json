@@ -7161,6 +7161,29 @@
       },
       "issue": 496,
       "note": "Only a redundant 25-line transport wrapper retired; no new geometry algorithm, speedup, C++ change or completion of all issue acceptance criteria claimed. Existing Rust prism tests cover planar fast-path/full-check selection, self-intersection and invalid hole loops. Existing host/SDK coverage retained; only tests calling the deleted wrapper or wrapping that symbol were rewired. Cache suite unchanged because it already counts from_recipe."
+    },
+    {
+      "id": "export-commands-step-batch",
+      "python_file": "narwhal3d/export_commands.py",
+      "symbols": [
+        "_export_step"
+      ],
+      "bytes": 1778,
+      "native_adapter": null,
+      "native_replacement": "native/application_core/src/step_export_job.rs narwhal_step_export_job_start_v1 / native/geometry_core/cpp/step_adapter.inc narwhal_occt_adapter_step_compound_export_v1",
+      "status": "twin",
+      "reachable": "production: export_objects routes .step/.stp to _export_step; live SDK acquisition hookup stays pending until native master/recipe acquisition lands",
+      "evidence": {
+        "tests": [
+          "native/application_core/tests/step_export_job.rs",
+          "spike/test_export_cmd.py"
+        ],
+        "mutants": [
+          "native/application_core/src/step_export_job.rs filter B and publish A: valid_a_plus_mesh_derived_b_refuses_b_and_leaves_destination_keep RED (destination overwritten and named B refusal absent), restored GREEN"
+        ]
+      },
+      "issue": 677,
+      "note": "Offline native STEP batch worker and refusal ownership plus additive C++ compound wrapper (narwhal_occt_adapter_step_compound_export_v1). _export_step stays in place until live native SDK acquisition wiring lands."
     }
   ],
   "tooling_entries": [
