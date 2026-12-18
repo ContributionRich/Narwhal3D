@@ -154,6 +154,7 @@ pub mod project_ops;
 pub mod purge_groups;
 pub mod python_norm;
 mod python_text;
+pub mod rebuild_curve;
 pub mod remove_join_cv;
 pub mod revolve_options;
 pub mod show_edges;

@@ -37,9 +37,10 @@ pub(super) enum Tool {
     SetGroupName,
     UngroupAll,
     ChangeDegree,
+    Rebuild,
 }
 
-const NAMES: [(&str, Tool); 13] = [
+const NAMES: [(&str, Tool); 14] = [
     ("Length", Tool::Length),
     ("Area", Tool::Area),
     ("Volume", Tool::Volume),
@@ -53,6 +54,7 @@ const NAMES: [(&str, Tool); 13] = [
     ("SetGroupName", Tool::SetGroupName),
     ("UngroupAll", Tool::UngroupAll),
     ("ChangeDegree", Tool::ChangeDegree),
+    ("Rebuild", Tool::Rebuild),
 ];
 
 /// A running tool.
@@ -74,6 +76,53 @@ pub(super) struct Pending {
     copy: bool,
     /// Angle `TwoObjects`.
     two_objects: bool,
+    /// Object names typed at an object-set prompt (Python `_pending_multi`).
+    typed: Vec<String>,
+    /// Rebuild's options.
+    rebuild: RebuildOptions,
+}
+
+/// Rebuild's options (Python RebuildCmd.options; not sticky).
+#[derive(Clone, Debug)]
+struct RebuildOptions {
+    point_count: [Option<i64>; 3],
+    degree: [Option<i64>; 3],
+    /// `_last_set` / `_last_set_u` / `_last_set_v` is PointCount.
+    last_point_count: [bool; 3],
+    delete_input: bool,
+    current_layer: bool,
+    preserve_tangents: bool,
+}
+
+impl Default for RebuildOptions {
+    fn default() -> Self {
+        RebuildOptions {
+            point_count: [None; 3],
+            degree: [None; 3],
+            last_point_count: [false; 3],
+            delete_input: true,
+            current_layer: false,
+            preserve_tangents: false,
+        }
+    }
+}
+
+impl Tool {
+    fn name(self) -> &'static str {
+        NAMES.iter().find(|(_, t)| *t == self).expect("named").0
+    }
+    /// Python `cancel_on_empty_set`.
+    fn cancels_on_empty_set(self) -> bool {
+        matches!(
+            self,
+            Tool::Area
+                | Tool::BoundingBox
+                | Tool::AddToGroup
+                | Tool::RemoveFromGroup
+                | Tool::SetGroupName
+                | Tool::ChangeDegree
+        )
+    }
 }
 
 impl Pending {
@@ -89,6 +138,8 @@ impl Pending {
             output: "Solids",
             copy: false,
             two_objects: false,
+            typed: Vec::new(),
+            rebuild: RebuildOptions::default(),
         }
     }
 }
@@ -415,6 +466,129 @@ fn direction(g: &Geometry) -> Option<P3> {
     }
 }
 
+/// Rebuild's option names (Python RebuildCmd.options), index into the count/degree pairs.
+const REBUILD_OPTIONS: [&str; 9] = [
+    "PointCount",
+    "Degree",
+    "PointCountU",
+    "PointCountV",
+    "DegreeU",
+    "DegreeV",
+    "DeleteInput",
+    "CurrentLayer",
+    "PreserveTangents",
+];
+
+/// A Rebuild option answer (`Name=value` or a bare toggle), or None.
+fn rebuild_option(text: &str) -> Option<(String, Option<String>)> {
+    let (n, v) = option_parts(text);
+    REBUILD_OPTIONS
+        .iter()
+        .find(|o| o.eq_ignore_ascii_case(&n))
+        .map(|o| (o.to_string(), v))
+}
+
+/// Python `RebuildCmd.on_option_set` (and the toggles): the message to show, if any.
+fn apply_rebuild_option(o: &mut RebuildOptions, name: &str, value: Option<&str>) -> Option<String> {
+    let toggle = |v: Option<&str>, cur: bool| match v.map(|v| v.to_ascii_lowercase()) {
+        Some(v) => matches!(v.as_str(), "yes" | "true" | "on"),
+        None => !cur,
+    };
+    match name {
+        "DeleteInput" => {
+            o.delete_input = toggle(value, o.delete_input);
+            return None;
+        }
+        "CurrentLayer" => {
+            o.current_layer = toggle(value, o.current_layer);
+            return None;
+        }
+        "PreserveTangents" => {
+            o.preserve_tangents = toggle(value, o.preserve_tangents);
+            return None;
+        }
+        _ => {}
+    }
+    let (k, is_count, count_key, deg_key) = match name {
+        "PointCount" => (0, true, "PointCount", "Degree"),
+        "Degree" => (0, false, "PointCount", "Degree"),
+        "PointCountU" => (1, true, "PointCountU", "DegreeU"),
+        "DegreeU" => (1, false, "PointCountU", "DegreeU"),
+        "PointCountV" => (2, true, "PointCountV", "DegreeV"),
+        _ => (2, false, "PointCountV", "DegreeV"),
+    };
+    let v: Option<f64> = value.and_then(|v| v.trim().parse().ok());
+    let Some(v) = v.filter(|v| v.fract() == 0.0 && *v >= 1.0) else {
+        if is_count {
+            o.point_count[k] = None;
+        } else {
+            o.degree[k] = None;
+        }
+        return Some(format!(
+            "Rebuild: {name} must be a whole number of at least 1"
+        ));
+    };
+    if !is_count && v > narwhal_pure_core::rebuild_curve::MAX_DEGREE as f64 {
+        o.degree[k] = None;
+        return Some(format!(
+            "Rebuild: degree can be at most {}",
+            narwhal_pure_core::rebuild_curve::MAX_DEGREE
+        ));
+    }
+    let v = v as i64;
+    if is_count {
+        o.point_count[k] = Some(v);
+    } else {
+        o.degree[k] = Some(v);
+    }
+    o.last_point_count[k] = is_count;
+    if let (Some(n), Some(p)) = (o.point_count[k], o.degree[k]) {
+        let (n2, p2) = narwhal_pure_core::rebuild_curve::normalize_counts(n, p, is_count);
+        o.point_count[k] = Some(n2 as i64);
+        o.degree[k] = Some(p2 as i64);
+        if (n2 as i64, p2 as i64) != (n, p) {
+            return Some(format!(
+                "Rebuild: {count_key}={n2} {deg_key}={p2} (Point count = Degree + 1, kept automatically)"
+            ));
+        }
+    }
+    Some(format!("Rebuild: {name}={v}"))
+}
+
+/// `RebuildCmd._own_counts`: the curve's point count ("one less point" when closed) and
+/// degree.
+fn own_counts(c: &NurbsCurve) -> (usize, usize) {
+    let n = c.cvs.len() / 4;
+    let p = c.order - 1;
+    if !closed(c) {
+        return (n, p);
+    }
+    // Periodic: the first p CVs repeat at the end.
+    let periodic =
+        n > p && (0..p * 4).all(|i| (c.cvs[i] - c.cvs[(n - p) * 4 + i]).abs() <= 1e-12) && p > 1;
+    (n - if periodic { p } else { 1 }, p)
+}
+
+/// Is the surface closed in direction `k` (its first and last CV rows coincide)?
+fn closed_dir(s: &crate::document::NurbsSurface, k: usize) -> bool {
+    let cv = |i: usize, j: usize| {
+        let h = &s.cvs[(i * s.count[1] + j) * 4..][..4];
+        [h[0] / h[3], h[1] / h[3], h[2] / h[3]]
+    };
+    let (nu, nv) = (s.count[0], s.count[1]);
+    if k == 0 {
+        (0..nv).all(|j| {
+            let d = sub(cv(0, j), cv(nu - 1, j));
+            dot(d, d).sqrt() <= 1e-10
+        })
+    } else {
+        (0..nu).all(|i| {
+            let d = sub(cv(i, 0), cv(i, nv - 1));
+            dot(d, d).sqrt() <= 1e-10
+        })
+    }
+}
+
 impl App {
     /// Starts a measuring or group tool by name.
     pub(super) fn tool_command(&mut self, word: &str) -> Option<Changed> {
@@ -498,6 +672,7 @@ impl App {
             Tool::SetGroupName if p.second => "New group name:",
             Tool::SetGroupName => "Select groups to name:",
             Tool::UngroupAll => "",
+            Tool::Rebuild => "Select curves or surfaces to rebuild:",
             Tool::ChangeDegree if p.second => "Degree:",
             Tool::ChangeDegree => "Select the objects:",
         };
@@ -624,15 +799,6 @@ impl App {
             self.hud.cmd.message(msg);
             return quiet();
         }
-        if tool == Tool::Angle && p.two_objects && !text.is_empty() {
-            match self.object_named(&text) {
-                Some((k, _)) if !self.scene.selected.contains(&k) => self.scene.selected.push(k),
-                Some(_) => {}
-                None => self.hud.cmd.message(format!("No object named '{text}'")),
-            }
-            self.sync();
-            return quiet();
-        }
         match (tool, p.second) {
             (Tool::AddToGroup, true) if !text.is_empty() => {
                 return self.tool_group_target(GroupTarget::Name(text))
@@ -687,6 +853,15 @@ impl App {
                     Some(v) => matches!(v.as_str(), "yes" | "true" | "on"),
                     None => !p.copy,
                 };
+                self.ask_tool();
+                return quiet();
+            }
+            (Tool::Rebuild, _) if rebuild_option(&text).is_some() => {
+                let m = rebuild_option(&text).expect("checked");
+                let msg = apply_rebuild_option(&mut p.rebuild, &m.0, m.1.as_deref());
+                if let Some(msg) = msg {
+                    self.hud.cmd.message(msg);
+                }
                 self.ask_tool();
                 return quiet();
             }
@@ -770,24 +945,61 @@ impl App {
                 };
             }
             _ if !text.is_empty() => {
-                // A typed object name adds that object to the object step's selection.
-                match self.object_named(&text) {
-                    Some((k, _)) => {
-                        if !self.scene.selected.contains(&k) {
-                            self.scene.selected.push(k);
-                        }
-                    }
-                    None => self.hud.cmd.message(format!("No object named '{text}'")),
-                }
+                // Python `_feed_objects_multi_step`: a typed name is accumulated and the
+                // step stays open until Enter.
+                p.typed.push(text.clone());
+                let n = p.typed.len();
+                self.hud.cmd.message(format!(
+                    "{text} added ({n} so far) -- press Enter when done"
+                ));
                 self.sync();
                 return quiet();
             }
             _ => {}
         }
-        // Enter: the picked objects end the object step.
-        let ids = self.selected_ids();
+        // Enter: the typed names, else the selection, end the object step.
+        let typed = std::mem::take(&mut p.typed);
+        let ids = if typed.is_empty() {
+            self.selected_ids()
+        } else {
+            let missing: Vec<String> = typed
+                .iter()
+                .filter(|n| self.object_named(n).is_none())
+                .map(|n| format!("'{n}'"))
+                .collect();
+            if !missing.is_empty() {
+                let noun = if missing.len() == 1 {
+                    "object"
+                } else {
+                    "objects"
+                };
+                self.hud.cmd.message(format!(
+                    "{}: no {noun} named {}",
+                    tool.name(),
+                    missing.join(", ")
+                ));
+                self.sync();
+                return quiet();
+            }
+            let mut ids: Vec<hd::Id> = Vec::new();
+            for n in &typed {
+                let id = self.object_named(n).expect("checked").1;
+                if !ids.contains(&id) {
+                    ids.push(id);
+                }
+            }
+            ids
+        };
         if ids.is_empty() {
-            return self.tool_cancel();
+            if tool.cancels_on_empty_set() {
+                self.tooling = None;
+                self.hud.cmd.message(format!("{} cancelled", tool.name()));
+                self.sync();
+                return quiet();
+            }
+            self.hud.cmd.message("Nothing selected".to_string());
+            self.sync();
+            return quiet();
         }
         let p = self.tooling.as_mut().expect("running");
         match (p.tool, p.second) {
@@ -972,6 +1184,7 @@ impl App {
                 return self.centroid(&p.objects, p.tool == Tool::VolumeCentroid)
             }
             Tool::BoundingBox => return self.bounding_box(&p),
+            Tool::Rebuild => return self.rebuild(&p),
             Tool::AddToGroup
             | Tool::RemoveFromGroup
             | Tool::SetGroupName
@@ -1528,6 +1741,192 @@ impl App {
         for l in lines {
             self.hud.cmd.message(l);
         }
+        self.sync();
+        edited()
+    }
+
+    /// Rebuild (Python RebuildCmd.execute): each curve rebuilt by pure_core
+    /// `rebuild_curve`, each untrimmed single surface by `rebuild_surface`, replacing the
+    /// input (DeleteInput) as ONE Undo step; Python's report line.
+    fn rebuild(&mut self, p: &Pending) -> Changed {
+        use narwhal_pure_core::rebuild_curve as rb;
+        let o = &p.rebuild;
+        let tol = {
+            let a = self.history.authority.as_ref().expect("ensured");
+            a.doc.units().1
+        };
+        let (mut done_curves, mut done_surfaces, mut worst) = (0usize, 0usize, 0f64);
+        let (mut skipped, mut notes) = (Vec::new(), Vec::new());
+        let mut out: Vec<(String, Geometry)> = Vec::new();
+        for id in &p.objects {
+            let name = self.label_of(*id);
+            let display = self
+                .scene
+                .doc
+                .objects
+                .iter()
+                .find(|x| x.id == id.0)
+                .map(|x| x.id_string())
+                .unwrap_or_default();
+            match self.geometry_of(*id) {
+                Some(Geometry::Curve(c)) => {
+                    let (own_n, own_p) = own_counts(&c);
+                    let n = o.point_count[0].unwrap_or(own_n as i64);
+                    let d = o.degree[0].unwrap_or(own_p as i64);
+                    let (n, d) = rb::normalize_counts(n, d, o.last_point_count[0]);
+                    match rb::rebuild_curve(
+                        c.order,
+                        &c.knots,
+                        &c.cvs,
+                        c.rational,
+                        n,
+                        d,
+                        o.preserve_tangents,
+                        tol,
+                    ) {
+                        Ok(r) => {
+                            notes.extend(r.notes.clone());
+                            worst = worst.max(r.deviation);
+                            out.push((
+                                display,
+                                Geometry::Curve(NurbsCurve {
+                                    order: r.order,
+                                    knots: r.knots,
+                                    cvs: r.cvs,
+                                    rational: false,
+                                }),
+                            ));
+                            done_curves += 1;
+                        }
+                        Err(e) => skipped.push(format!("{name} ({e})")),
+                    }
+                }
+                Some(Geometry::Brep { faces, edges })
+                    if crate::authority::surface_object(&faces, &edges) =>
+                {
+                    let s = &faces[0].surface;
+                    let closed = [closed_dir(s, 0), closed_dir(s, 1)];
+                    let own = |k: usize| {
+                        let n = s.count[k] - usize::from(closed[k]);
+                        (n as i64, (s.order[k] - 1) as i64)
+                    };
+                    let pick = |k: usize| {
+                        let (n, d) = own(k);
+                        rb::normalize_counts(
+                            o.point_count[k].unwrap_or(n),
+                            o.degree[k].unwrap_or(d),
+                            o.last_point_count[k],
+                        )
+                    };
+                    let ((nu, pu), (nv, pv)) = (pick(1), pick(2));
+                    let _ = own;
+                    match rb::rebuild_surface(
+                        s.order,
+                        s.count,
+                        [&s.knots[0], &s.knots[1]],
+                        &s.cvs,
+                        s.rational,
+                        closed,
+                        [nu, nv],
+                        [pu, pv],
+                    ) {
+                        Ok((order, count, knots, cvs, dev)) => {
+                            worst = worst.max(dev);
+                            let surface = crate::document::NurbsSurface {
+                                order,
+                                count,
+                                knots,
+                                cvs,
+                                rational: false,
+                            };
+                            out.push((
+                                display,
+                                Geometry::Brep {
+                                    faces: vec![crate::document::Face {
+                                        surface,
+                                        planar: false,
+                                        outer_loop: Vec::new(),
+                                        inner_loops: Vec::new(),
+                                        uv_loops: Vec::new(),
+                                    }],
+                                    edges: Vec::new(),
+                                },
+                            ));
+                            done_surfaces += 1;
+                        }
+                        Err(e) => skipped.push(format!("{name} ({e})")),
+                    }
+                }
+                Some(Geometry::Brep { faces, .. }) if faces.len() > 1 => skipped.push(format!(
+                    "{name} (rebuilding polysurfaces is not implemented yet)"
+                )),
+                Some(Geometry::Brep { .. }) => skipped.push(format!(
+                    "{name} (rebuilding trimmed surfaces is not implemented yet)"
+                )),
+                Some(Geometry::Solid(_)) => skipped.push(format!(
+                    "{name} (rebuilding solids with an analytic master is not implemented yet)"
+                )),
+                Some(Geometry::Mesh { .. }) => {
+                    skipped.push(format!("{name} (rebuilding Mesh is not implemented yet)"))
+                }
+                Some(_) => {
+                    skipped.push(format!("{name} (rebuilding Point is not implemented yet)"))
+                }
+                None => skipped.push(format!("{name} (not found)")),
+            }
+        }
+        let done = done_curves + done_surfaces;
+        if done == 0 {
+            let mut m = "Rebuild: nothing rebuilt".to_string();
+            if !skipped.is_empty() {
+                m += &format!(" -- {}", skipped.join("; "));
+            }
+            self.hud.cmd.message(m);
+            self.sync();
+            return quiet();
+        }
+        let remove: Vec<String> = if o.delete_input {
+            out.iter().map(|(n, _)| n.clone()).collect()
+        } else {
+            Vec::new()
+        };
+        let geoms: Vec<Geometry> = out.into_iter().map(|(_, g)| g).collect();
+        let made = self.history.replace(
+            &mut self.scene.doc,
+            &remove,
+            geoms,
+            crate::edit::DEFAULT_COLOR,
+        );
+        self.scene.rebuild();
+        let made = match made {
+            Ok(m) => m,
+            Err(e) => {
+                self.hud.cmd.message(format!("Rebuild: {e}"));
+                self.sync();
+                return quiet();
+            }
+        };
+        let kind = if done_surfaces == 0 {
+            "curve(s)"
+        } else if done_curves == 0 {
+            "surface(s)"
+        } else {
+            "object(s)"
+        };
+        let mut msg = format!(
+            "Rebuilt {done} {kind} -> {}. Maximum deviation = {}",
+            made.join(", "),
+            fmt_g(worst, 6)
+        );
+        notes.sort();
+        notes.dedup();
+        if !notes.is_empty() {
+            msg += &format!(" ({})", notes.join("; "));
+        }
+        if !skipped.is_empty() {
+            msg += &format!("; skipped {}", skipped.join("; "));
+        }
+        self.hud.cmd.message(msg);
         self.sync();
         edited()
     }
@@ -2284,6 +2683,50 @@ mod tests {
         assert!(said(
             &a,
             "ChangeDegree: the degree must be a whole number of at least 1"
+        ));
+    }
+
+    /// Rebuild: a circle rebuilt to 8 points / degree 3 (Python's options and report),
+    /// replacing the input as ONE Undo step; typed names accumulate until Enter.
+    #[test]
+    fn rebuild_curves() {
+        let mut a = app();
+        typed(&mut a, "Circle\n0,0,0\n2\n");
+        a.scene.selected.clear();
+        a.sync();
+        let n = a.scene.doc.objects[0].id_string();
+        let u = undos(&a);
+        typed(&mut a, &format!("Rebuild\nPointCount=8\nDegree=3\n{n}\n"));
+        assert!(said(&a, "Rebuild: PointCount=8"));
+        assert!(said(
+            &a,
+            &format!("{n} added (1 so far) -- press Enter when done")
+        ));
+        typed(&mut a, "\n");
+        let t = a.hud.cmd.transcript().join("\n");
+        assert!(t.contains("Rebuilt 1 curve(s) -> "), "{t}");
+        assert_eq!(undos(&a), u + 1);
+        assert_eq!(a.scene.doc.objects.len(), 1);
+        let Geometry::Curve(c) = &a.scene.doc.objects[0].geometry else {
+            panic!()
+        };
+        assert_eq!(c.order, 4);
+        let dev: f64 = t
+            .rsplit("Maximum deviation = ")
+            .next()
+            .unwrap()
+            .split_whitespace()
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert!(dev > 0.0 && dev < 0.01, "{t}");
+        typed(&mut a, "Rebuild\nnope\n\n");
+        assert!(said(&a, "Rebuild: no object named 'nope'"));
+        typed(&mut a, "Degree=2.5\n");
+        assert!(said(
+            &a,
+            "Rebuild: Degree must be a whole number of at least 1"
         ));
     }
 }
