@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The byte formats crossing to cpp/hostdoc.cpp (little-endian, length-prefixed UTF-8).
-use crate::{Attributes, BlockDefinition, Document, Error, Geometry, Group, Id, Instance, Layer, Material, Object, Payload, Result};
+use crate::{Attributes, BlockDefinition, Document, Error, Geometry, Group, Id, Instance, Layer, Material, NamedCPlane, NamedView,
+    Object, Payload, Result};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -31,6 +32,36 @@ impl<'a> Reader<'a> {
     }
     fn id(&mut self) -> Result<Id> {
         Ok(Id(self.take(16)?.try_into().unwrap()))
+    }
+    fn p3(&mut self) -> Result<[f64; 3]> {
+        Ok([self.f64()?, self.f64()?, self.f64()?])
+    }
+    fn cplane(&mut self) -> Result<NamedCPlane> {
+        Ok(NamedCPlane {
+            name: self.str()?,
+            origin: self.p3()?,
+            x_axis: self.p3()?,
+            y_axis: self.p3()?,
+            grid_spacing: self.f64()?,
+            snap_spacing: self.f64()?,
+            grid_line_count: self.i32()?,
+            thick_line_frequency: self.i32()?,
+            depth_buffered: self.u8()? != 0,
+        })
+    }
+    fn view(&mut self, source: usize) -> Result<NamedView> {
+        Ok(NamedView {
+            id: self.id()?,
+            name: self.str()?,
+            parallel: self.u8()? != 0,
+            location: self.p3()?,
+            direction: self.p3()?,
+            up: self.p3()?,
+            frustum: [self.f64()?, self.f64()?, self.f64()?, self.f64()?, self.f64()?, self.f64()?],
+            target: self.p3()?,
+            display_mode: self.id()?,
+            source: Some(source),
+        })
     }
     fn instance(&mut self) -> Result<Option<Instance>> {
         if self.u8()? == 0 {
@@ -75,6 +106,14 @@ impl Writer {
         self.u32(v.len() as u32);
         self.0.extend_from_slice(v);
     }
+    fn i32(&mut self, v: i32) {
+        self.u32(v as u32);
+    }
+    fn p3(&mut self, p: &[f64; 3]) {
+        for v in p {
+            self.f64(*v);
+        }
+    }
     fn str(&mut self, v: &str) {
         self.blob(v.as_bytes());
     }
@@ -90,6 +129,9 @@ pub(crate) struct Export {
     pub materials: Vec<Material>,
     pub layer_materials: HashMap<Id, Id>,
     pub blocks: Vec<BlockDefinition>,
+    pub document_text: Vec<(String, String)>,
+    pub cplanes: Vec<NamedCPlane>,
+    pub views: Vec<NamedView>,
 }
 
 pub(crate) fn parse_export(bytes: &[u8]) -> Result<Export> {
@@ -159,10 +201,14 @@ pub(crate) fn parse_export(bytes: &[u8]) -> Result<Export> {
         let members = (0..r.u32()?).map(|_| r.id()).collect::<Result<_>>()?;
         blocks.push(BlockDefinition { id, name, members });
     }
+    let document_text = (0..r.u32()?).map(|_| Ok((r.str()?, r.str()?))).collect::<Result<Vec<_>>>()?;
+    let cplanes = (0..r.u32()?).map(|_| r.cplane()).collect::<Result<Vec<_>>>()?;
+    let views = (0..r.u32()? as usize).map(|i| r.view(i)).collect::<Result<Vec<_>>>()?;
     if r.at != bytes.len() {
         return Err(Error::new("native document export has trailing bytes"));
     }
-    Ok(Export { units, tolerance, layers, objects, current_layer, groups, materials, layer_materials, blocks })
+    Ok(Export { units, tolerance, layers, objects, current_layer, groups, materials, layer_materials, blocks, document_text,
+        cplanes, views })
 }
 
 pub(crate) struct GeometryInfo {
@@ -231,6 +277,20 @@ pub(crate) fn save_plan(doc: &Document, overrides: &HashMap<Id, Arc<[u8]>>) -> V
         }
         w.str(&group.name);
     }
+    w.u32(doc.materials.len() as u32);
+    for m in &doc.materials {
+        w.id(m.id);
+        match doc.base_materials.get(&m.id) {
+            Some(base) if base == m => {
+                w.u8(0);
+                continue;
+            }
+            Some(_) => w.u8(1),
+            None => w.u8(2),
+        }
+        w.str(&m.name);
+        w.0.extend_from_slice(&m.diffuse);
+    }
     w.u32(doc.order.len() as u32);
     for id in &doc.order {
         let o = &doc.objects[id];
@@ -270,6 +330,52 @@ pub(crate) fn save_plan(doc: &Document, overrides: &HashMap<Id, Arc<[u8]>>) -> V
             }
             w.u8(a.material_source);
             w.id(a.material);
+        }
+    }
+    if doc.document_text == doc.base.document_text {
+        w.u8(0);
+    } else {
+        w.u8(1);
+        w.u32(doc.document_text.len() as u32);
+        for (k, v) in &doc.document_text {
+            w.str(k);
+            w.str(v);
+        }
+    }
+    if doc.cplanes == doc.base.cplanes {
+        w.u8(0);
+    } else {
+        w.u8(1);
+        w.u32(doc.cplanes.len() as u32);
+        for c in &doc.cplanes {
+            w.str(&c.name);
+            w.p3(&c.origin);
+            w.p3(&c.x_axis);
+            w.p3(&c.y_axis);
+            w.f64(c.grid_spacing);
+            w.f64(c.snap_spacing);
+            w.i32(c.grid_line_count);
+            w.i32(c.thick_line_frequency);
+            w.u8(c.depth_buffered as u8);
+        }
+    }
+    if doc.views == doc.base.views {
+        w.u8(0);
+    } else {
+        w.u8(1);
+        w.u32(doc.views.len() as u32);
+        for v in &doc.views {
+            w.i32(v.source.map_or(-1, |i| i as i32));
+            w.id(v.id);
+            w.str(&v.name);
+            w.u8(v.parallel as u8);
+            w.p3(&v.location);
+            w.p3(&v.direction);
+            w.p3(&v.up);
+            for f in v.frustum {
+                w.f64(f);
+            }
+            w.p3(&v.target);
         }
     }
     w.0

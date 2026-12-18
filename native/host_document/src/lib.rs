@@ -57,6 +57,12 @@ pub fn brep_signed_volume(bytes: &[u8]) -> Result<f64> {
     }
 }
 pub use history::{Record, Transaction};
+/// openNURBS ON::LengthUnitSystem values for the common units.
+pub const UNITS_MILLIMETERS: u32 = 2;
+pub const UNITS_CENTIMETERS: u32 = 3;
+pub const UNITS_METERS: u32 = 4;
+pub const UNITS_INCHES: u32 = 8;
+pub const UNITS_FEET: u32 = 9;
 pub use narwhal::NarwhalContract;
 pub use occt::DEFAULT_BINTOOLS_FORMAT;
 
@@ -81,6 +87,19 @@ fn exact_document_form(bintools: &[u8]) -> std::result::Result<Vec<u8>, String> 
 /// viewport policy, codec 4 = the app's coarser retry when OCCT emits no triangles),
 /// welded at 1e-7 by the app's own weld, as an `ON_BrepFromMesh` brep with
 /// single-precision vertices exactly as rhino3dm's `Brep.CreateFromMesh`. Display only.
+/// A master's document form: the exact openNURBS form when `exact` and it builds, else the
+/// app's triangulated proxy (with the reason the exact form was declined).
+fn document_form_of(bintools: &[u8], exact: bool) -> Result<(Arc<[u8]>, Option<String>)> {
+    let attempt = if exact { exact_document_form(bintools) } else { Err("exact form not attempted".into()) };
+    Ok(match attempt {
+        Ok(exact) => (ffi::set_user_string(&exact, DOCUMENT_FORM_KEY, Some("exact"))?.into(), None),
+        Err(why) => {
+            let proxy = triangulated_proxy(bintools)?;
+            (ffi::set_user_string(&proxy, DOCUMENT_FORM_KEY, Some("triangulated"))?.into(), Some(why))
+        }
+    })
+}
+
 fn triangulated_proxy(bintools: &[u8]) -> Result<Vec<u8>> {
     let (verts, tris) = match occt::document_proxy_mesh(bintools, 2)? {
         Some(mesh) => mesh,
@@ -300,6 +319,67 @@ pub struct Material {
     pub diffuse: Color,
 }
 
+/// A named construction plane (the z axis is x cross y).
+#[derive(Clone, Debug, PartialEq)]
+pub struct NamedCPlane {
+    pub name: String,
+    pub origin: [f64; 3],
+    pub x_axis: [f64; 3],
+    pub y_axis: [f64; 3],
+    pub grid_spacing: f64,
+    pub snap_spacing: f64,
+    pub grid_line_count: i32,
+    pub thick_line_frequency: i32,
+    pub depth_buffered: bool,
+}
+
+/// A named view: its camera and frustum. One read from the file keeps every other view
+/// setting (display mode, page settings ...) on save; a new one starts from openNURBS'
+/// defaults.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NamedView {
+    pub id: Id,
+    pub name: String,
+    pub parallel: bool,
+    pub location: [f64; 3],
+    pub direction: [f64; 3],
+    pub up: [f64; 3],
+    /// left, right, bottom, top, near, far.
+    pub frustum: [f64; 6],
+    pub target: [f64; 3],
+    /// The display mode the view was saved with (read-only; Id::NIL for a new view).
+    pub display_mode: Id,
+    /// The opened file's view this one was read as (index in its table).
+    pub(crate) source: Option<usize>,
+}
+
+impl NamedView {
+    /// A new named view (a fresh id).
+    pub fn new(name: &str, parallel: bool, location: [f64; 3], direction: [f64; 3], up: [f64; 3],
+               frustum: [f64; 6], target: [f64; 3]) -> Self {
+        NamedView { id: Id::new_random(), name: name.to_owned(), parallel, location, direction, up, frustum, target,
+            display_mode: Id::NIL, source: None }
+    }
+}
+
+/// The document-wide tables a transaction records as one before/after pair.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Tables {
+    pub units: u32,
+    pub tolerance: f64,
+    pub document_text: Vec<(String, String)>,
+    pub cplanes: Vec<NamedCPlane>,
+    pub views: Vec<NamedView>,
+    pub materials: Vec<Material>,
+}
+
+/// What the opened file's settings held (compared at save).
+pub(crate) struct SettingsBase {
+    pub document_text: Vec<(String, String)>,
+    pub cplanes: Vec<NamedCPlane>,
+    pub views: Vec<NamedView>,
+}
+
 /// A block definition of the file: its member objects (mode MODE_BLOCK_MEMBER).
 #[derive(Clone, Debug, PartialEq)]
 pub struct BlockDefinition {
@@ -382,8 +462,13 @@ pub struct Document {
     groups: Vec<Group>,
     base_groups: HashMap<Id, Group>,
     materials: Vec<Material>,
+    pub(crate) base_materials: HashMap<Id, Material>,
     layer_materials: HashMap<Id, Id>,
     blocks: Vec<BlockDefinition>,
+    pub(crate) document_text: Vec<(String, String)>,
+    pub(crate) cplanes: Vec<NamedCPlane>,
+    pub(crate) views: Vec<NamedView>,
+    pub(crate) base: SettingsBase,
     /// The opened file's current layer (Id::NIL when it names none); it cannot be deleted.
     current_layer: Id,
     /// The host-rendered file preview written into every save, and why the last one failed.
@@ -407,6 +492,7 @@ impl Document {
         let mut doc = Self::from_native(native, None)?;
         doc.base_layers.clear();   // nothing is on disk yet: every layer is new at save
         doc.base_groups.clear();
+        doc.base_materials.clear();
         Ok(doc)
     }
 
@@ -432,6 +518,11 @@ impl Document {
             groups: export.groups.clone(),
             base_groups: export.groups.iter().map(|g| (g.id, g.clone())).collect(),
             materials: export.materials.clone(),
+            base_materials: export.materials.iter().map(|m| (m.id, m.clone())).collect(),
+            document_text: export.document_text.clone(),
+            cplanes: export.cplanes.clone(),
+            views: export.views.clone(),
+            base: SettingsBase { document_text: export.document_text, cplanes: export.cplanes, views: export.views },
             layer_materials: export.layer_materials.clone(),
             blocks: export.blocks.clone(),
             preview: None,
@@ -508,6 +599,42 @@ impl Document {
     /// openNURBS ON::LengthUnitSystem value and absolute tolerance.
     pub fn units(&self) -> (u32, f64) {
         (self.units, self.tolerance)
+    }
+    /// Document user text (key order kept).
+    pub fn document_user_text(&self) -> &[(String, String)] {
+        &self.document_text
+    }
+    pub fn named_cplanes(&self) -> &[NamedCPlane] {
+        &self.cplanes
+    }
+    pub fn named_views(&self) -> &[NamedView] {
+        &self.views
+    }
+    /// The factor converting lengths from unit system `from` to `to` (openNURBS
+    /// ON::UnitScale); refused for "none", custom or unknown units.
+    pub fn unit_scale(from: u32, to: u32) -> Result<f64> {
+        match ffi::unit_scale(from, to) {
+            f if f > 0.0 && f.is_finite() => Ok(f),
+            _ => Err(Error::new(format!("refused: no length conversion between unit systems {from} and {to}"))),
+        }
+    }
+    pub(crate) fn tables(&self) -> Tables {
+        Tables {
+            units: self.units,
+            tolerance: self.tolerance,
+            document_text: self.document_text.clone(),
+            cplanes: self.cplanes.clone(),
+            views: self.views.clone(),
+            materials: self.materials.clone(),
+        }
+    }
+    pub(crate) fn set_tables(&mut self, t: &Tables) {
+        self.units = t.units;
+        self.tolerance = t.tolerance;
+        self.document_text = t.document_text.clone();
+        self.cplanes = t.cplanes.clone();
+        self.views = t.views.clone();
+        self.materials = t.materials.clone();
     }
     pub fn layers(&self) -> &[Layer] {
         &self.layers
@@ -587,14 +714,7 @@ impl Document {
     /// `exact == false` skips straight to the triangulated fallback (testing only).
     pub(crate) fn object_from_master_form(&self, master: Master, layer: Id, recipe: Option<&str>, exact: bool)
         -> Result<(Object, Option<String>)> {
-        let attempt = if exact { exact_document_form(&master.bintools) } else { Err("exact form not attempted".into()) };
-        let (mut bytes, reason): (Arc<[u8]>, Option<String>) = match attempt {
-            Ok(exact) => (ffi::set_user_string(&exact, DOCUMENT_FORM_KEY, Some("exact"))?.into(), None),
-            Err(why) => {
-                let proxy = triangulated_proxy(&master.bintools)?;
-                (ffi::set_user_string(&proxy, DOCUMENT_FORM_KEY, Some("triangulated"))?.into(), Some(why))
-            }
-        };
+        let (mut bytes, reason) = document_form_of(&master.bintools, exact)?;
         let key = format!("m-{}", Id::new_random().to_uuid_string().replace('-', ""));
         bytes = ffi::set_user_string(&bytes, MASTER_KEY, Some(&key))?.into();
         bytes = ffi::set_user_string(&bytes, REPRESENTATION_KEY, Some(ANALYTIC_MASTER))?.into();
@@ -754,13 +874,36 @@ impl Document {
     pub fn transformed_object(&self, id: Id, m: &[f64; 16]) -> Result<Object> {
         let source = self.objects.get(&id).ok_or_else(|| Error::new("no such object"))?;
         let mut out = source.clone();
-        let mut bytes: Arc<[u8]> = ffi::transform(&self.geometry_archive(id)?, m)?.into();
+        let mut bytes: Arc<[u8]>;
         if let Some(master) = &source.master {
             let format = self.bintools_format();
             let moved = Master::measure(occt::transform(&master.bintools, m, format)?.into())?;
+            // An exact document form moves exactly with its master. A stand-in (the app's
+            // triangulated proxy, or any form whose own transform openNURBS refuses) is
+            // rebuilt from the moved master, keeping the object's other geometry user strings.
+            let exact_form = source.geometry.user_string(DOCUMENT_FORM_KEY) == Some("exact");
+            let direct = if exact_form || source.geometry.user_string(DOCUMENT_FORM_KEY).is_none() {
+                ffi::transform(&self.geometry_archive(id)?, m).ok()
+            } else {
+                None
+            };
+            bytes = match direct {
+                Some(b) => b.into(),
+                None => {
+                    let (mut form, _) = document_form_of(&moved.bintools, true)?;
+                    for (k, v) in &source.geometry.user_strings {
+                        if k != DOCUMENT_FORM_KEY {
+                            form = ffi::set_user_string(&form, k, Some(v))?.into();
+                        }
+                    }
+                    form
+                }
+            };
             let key = Id::new_random().to_uuid_string();
             bytes = ffi::set_user_string(&bytes, MASTER_KEY, Some(&key))?.into();
             out.master = Some(moved);
+        } else {
+            bytes = ffi::transform(&self.geometry_archive(id)?, m)?.into();
         }
         if let Some(raw) = source.geometry.recipe() {
             let composed = recipe::compose_xform(raw, m)?;

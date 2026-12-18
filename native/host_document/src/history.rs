@@ -3,7 +3,8 @@
 //! as they are made (so a command sees its own edits), commit pushes exactly one record
 //! (none when nothing changed) and clears Redo; cancel -- or dropping the transaction --
 //! reverts every change in reverse order and records nothing.
-use crate::{Document, Error, Group, Id, Layer, Object, Result, MODE_BLOCK_MEMBER};
+use crate::{Color, Document, Error, Group, Id, Layer, Material, NamedCPlane, NamedView, Object, Result, Tables,
+    MODE_BLOCK_MEMBER};
 
 #[derive(Clone, Debug)]
 pub(crate) enum Change {
@@ -11,6 +12,8 @@ pub(crate) enum Change {
     Object { id: Id, before: Option<(usize, Object)>, after: Option<(usize, Object)> },
     Layer { before: Option<(usize, Layer)>, after: Option<(usize, Layer)> },
     Group { before: Option<(usize, Group)>, after: Option<(usize, Group)> },
+    /// Units, tolerance, document user text, named construction planes and views, materials.
+    Tables { before: Box<Tables>, after: Box<Tables> },
 }
 
 /// One Undo record: one command.
@@ -106,6 +109,7 @@ fn apply(doc: &mut Document, change: &Change, forward: bool) {
             }
             doc.changed.insert(id);
         }
+        Change::Tables { before, after } => doc.set_tables(if forward { after } else { before }),
     }
 }
 
@@ -330,6 +334,151 @@ impl<'a> Transaction<'a> {
         Ok(made)
     }
 
+    fn change_tables(&mut self, edit: impl FnOnce(&mut Tables) -> Result<()>) -> Result<()> {
+        let before = self.doc.tables();
+        let mut after = before.clone();
+        edit(&mut after)?;
+        if after != before {
+            self.record(Change::Tables { before: Box::new(before), after: Box::new(after) });
+        }
+        Ok(())
+    }
+
+    /// Change the unit system. With `scale` (the prompt's Yes) every object is scaled about
+    /// the world origin by the conversion factor; without it the numbers are kept. The
+    /// tolerance is not converted. Returns the factor applied (1 when not scaling).
+    /// OURS: named construction planes and views are not scaled.
+    pub fn set_units(&mut self, units: u32, scale: bool) -> Result<f64> {
+        Document::unit_scale(units, units)?;
+        let factor = if scale { Document::unit_scale(self.doc.units, units)? } else { 1.0 };
+        if factor != 1.0 {
+            let f = factor;
+            let s = [f, 0.0, 0.0, 0.0, 0.0, f, 0.0, 0.0, 0.0, 0.0, f, 0.0, 0.0, 0.0, 0.0, 1.0];
+            for id in self.doc.order.clone() {
+                let source = self.doc.objects[&id].clone();
+                let scaled = match &source.geometry.instance {
+                    // S X S^-1: the placement's translation scales, its linear part does not
+                    // (the definition's members are scaled themselves)
+                    Some(i) => {
+                        if i.xform[12..16] != [0.0, 0.0, 0.0, 1.0] {
+                            return Err(Error::new("refused: a block instance has a projective placement"));
+                        }
+                        let mut x = i.xform;
+                        for k in [3, 7, 11] {
+                            x[k] *= f;
+                        }
+                        let mut bytes: std::sync::Arc<[u8]> = crate::ffi::build_instance(&i.definition.0, &x)?.into();
+                        for (k, v) in &source.geometry.user_strings {
+                            bytes = crate::ffi::set_user_string(&bytes, k, Some(v))?.into();
+                        }
+                        Object { geometry: crate::geometry_from(bytes)?, ..source }
+                    }
+                    None => self.doc.transformed_object(id, &s)?,
+                };
+                self.replace_object(scaled)?;
+            }
+        }
+        self.change_tables(|t| {
+            t.units = units;
+            Ok(())
+        })?;
+        Ok(factor)
+    }
+
+    /// The absolute tolerance (in model units).
+    pub fn set_tolerance(&mut self, tolerance: f64) -> Result<()> {
+        if !(tolerance > 0.0 && tolerance.is_finite()) {
+            return Err(Error::new("refused: the tolerance must be a positive number"));
+        }
+        self.change_tables(|t| {
+            t.tolerance = tolerance;
+            Ok(())
+        })
+    }
+
+    /// Set (Some) or remove (None) a document user text entry; a new key goes last.
+    pub fn set_document_user_text(&mut self, key: &str, value: Option<&str>) -> Result<()> {
+        if key.is_empty() {
+            return Err(Error::new("refused: a user text key cannot be empty"));
+        }
+        self.change_tables(|t| {
+            set_text(&mut t.document_text, key, value);
+            Ok(())
+        })
+    }
+
+    /// Set (Some) or remove (None) an object's attribute user text.
+    pub fn set_object_user_text(&mut self, id: Id, key: &str, value: Option<&str>) -> Result<()> {
+        if key.is_empty() {
+            return Err(Error::new("refused: a user text key cannot be empty"));
+        }
+        let mut o = self.doc.object(id).ok_or_else(|| Error::new("no such object"))?.clone();
+        set_text(&mut o.attributes.user_strings, key, value);
+        self.replace_object(o)
+    }
+
+    /// Replace the named construction planes (names unique and non-empty; axes that make a
+    /// plane).
+    pub fn set_named_cplanes(&mut self, planes: Vec<NamedCPlane>) -> Result<()> {
+        unique_names(planes.iter().map(|p| p.name.as_str()), "construction plane")?;
+        for p in &planes {
+            let (x, y) = (p.x_axis, p.y_axis);
+            let c = [x[1] * y[2] - x[2] * y[1], x[2] * y[0] - x[0] * y[2], x[0] * y[1] - x[1] * y[0]];
+            if c.iter().map(|v| v * v).sum::<f64>() < 1e-24 || p.origin.iter().any(|v| !v.is_finite()) {
+                return Err(Error::new(format!("refused: construction plane \"{}\" has no plane", p.name)));
+            }
+        }
+        self.change_tables(|t| {
+            t.cplanes = planes;
+            Ok(())
+        })
+    }
+
+    /// Replace the named views (names and ids unique; a valid frustum).
+    pub fn set_named_views(&mut self, views: Vec<NamedView>) -> Result<()> {
+        unique_names(views.iter().map(|v| v.name.as_str()), "view")?;
+        let mut ids = std::collections::HashSet::new();
+        for v in &views {
+            let [l, r, b, t, n, f] = v.frustum;
+            if !ids.insert(v.id) || v.id == Id::NIL {
+                return Err(Error::new(format!("refused: view \"{}\" needs its own id", v.name)));
+            }
+            if !(l < r && b < t && n > 0.0 && n < f) {
+                return Err(Error::new(format!("refused: view \"{}\" has no valid frustum", v.name)));
+            }
+        }
+        if let Some(v) = views.iter().find(|v| v.source.is_some_and(|i| i >= self.doc.base.views.len())) {
+            return Err(Error::new(format!("view \"{}\" names a source view the file does not hold", v.name)));
+        }
+        self.change_tables(|t| {
+            t.views = views;
+            Ok(())
+        })
+    }
+
+    /// A new render material; assign it with `Attributes::material` and
+    /// `set_material_source(SOURCE_OBJECT)`.
+    pub fn add_material(&mut self, name: &str, diffuse: Color) -> Result<Id> {
+        unique_names(self.doc.materials.iter().map(|m| m.name.as_str()).chain([name]), "material")?;
+        let id = Id::new_random();
+        self.change_tables(|t| {
+            t.materials.push(Material { id, name: name.to_owned(), diffuse });
+            Ok(())
+        })?;
+        Ok(id)
+    }
+
+    /// Rename a material or change its basic (diffuse) colour.
+    pub fn edit_material(&mut self, id: Id, name: &str, diffuse: Color) -> Result<()> {
+        unique_names(self.doc.materials.iter().filter(|m| m.id != id).map(|m| m.name.as_str()).chain([name]), "material")?;
+        self.change_tables(|t| {
+            let m = t.materials.iter_mut().find(|m| m.id == id).ok_or_else(|| Error::new("no such material"))?;
+            m.name = name.to_owned();
+            m.diffuse = diffuse;
+            Ok(())
+        })
+    }
+
     /// Commit: one Undo record, or none when nothing changed. Returns whether one was made.
     pub fn commit(mut self) -> bool {
         self.finished = true;
@@ -363,4 +512,28 @@ impl Drop for Transaction<'_> {
             self.rollback();
         }
     }
+}
+
+fn set_text(list: &mut Vec<(String, String)>, key: &str, value: Option<&str>) {
+    match (list.iter().position(|(k, _)| k == key), value) {
+        (Some(i), Some(v)) => list[i].1 = v.to_owned(),
+        (Some(i), None) => {
+            list.remove(i);
+        }
+        (None, Some(v)) => list.push((key.to_owned(), v.to_owned())),
+        (None, None) => {}
+    }
+}
+
+fn unique_names<'a>(names: impl Iterator<Item = &'a str>, what: &str) -> Result<()> {
+    let mut seen = std::collections::HashSet::new();
+    for n in names {
+        if n.is_empty() {
+            return Err(Error::new(format!("refused: a {what} needs a name")));
+        }
+        if !seen.insert(n) {
+            return Err(Error::new(format!("refused: two {what}s named \"{n}\"")));
+        }
+    }
+    Ok(())
 }

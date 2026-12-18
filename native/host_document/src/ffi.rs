@@ -41,6 +41,7 @@ mod sys {
         pub fn nhd_testing_cylinder(radius: f64, height: f64, t0: f64, t1: f64, transposed: c_int,
             size: *mut usize, error: *mut *mut c_char) -> *mut u8;
         pub fn nhd_write_fixture(path: *const c_char, error: *mut *mut c_char) -> c_int;
+        pub fn nhd_unit_scale(from: u32, to: u32) -> f64;
         pub fn nhd_write_structures_fixture(path: *const c_char, error: *mut *mut c_char) -> c_int;
         pub fn nhd_display(bytes: *const u8, n: usize, size: *mut usize, error: *mut *mut c_char) -> *mut u8;
         pub fn nhd_build_point(xyz: *const f64, size: *mut usize, error: *mut *mut c_char) -> *mut u8;
@@ -184,6 +185,9 @@ mod imp {
     pub fn brep_from_description(text: &str) -> Result<Vec<u8>, Error> {
         call!(nhd_brep_from_description(text.as_ptr().cast(), text.len()))
     }
+    pub fn unit_scale(from: u32, to: u32) -> f64 {
+        unsafe { sys::nhd_unit_scale(from, to) }
+    }
     pub fn build_instance(id: &[u8; 16], m: &[f64; 16]) -> Result<Vec<u8>, Error> {
         call!(nhd_build_instance(id.as_ptr(), m.as_ptr()))
     }
@@ -253,6 +257,7 @@ mod imp {
     pub fn build_extrusion(_: &[u8], _: f64) -> Result<Vec<u8>, Error> { no() }
     pub fn build_mesh_proxy(_: &[f64], _: &[u32]) -> Result<Vec<u8>, Error> { no() }
     pub fn build_instance(_: &[u8; 16], _: &[f64; 16]) -> Result<Vec<u8>, Error> { no() }
+    pub fn unit_scale(_: u32, _: u32) -> f64 { 0.0 }
     pub fn brep_from_description(_: &str) -> Result<Vec<u8>, Error> { no() }
     pub fn write_fixture(_: &Path) -> Result<(), Error> { no() }
     pub fn write_structures_fixture(_: &Path) -> Result<(), Error> { no() }
