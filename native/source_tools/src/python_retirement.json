@@ -4857,6 +4857,28 @@
       "note": "Offline V1 foundation for Undo/Redo/ClearUndo admission and consent (#731); 0 B retired pending qualified host activation."
     },
     {
+      "id": "cone-construction-height-admission",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "ConeCmd"
+      ],
+      "bytes": 4330,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/other_commands/cone.rs other_commands::cone::v1::Session",
+      "status": "twin",
+      "reachable": "runtime activation is deferred; Python ConeCmd still handles production Cone dispatch",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/other_commands_cone.rs"
+        ],
+        "mutants": [
+          "native/command_core/src/other_commands/cone.rs final height <= 0.0 admission guard removed: witness_zero_height_and_negative_radius_yield_no_request_and_no_plan RED, restored GREEN"
+        ]
+      },
+      "issue": 707,
+      "note": "Offline V1 foundation for Cone construction/height admission and plan (#707); 0 B retired pending qualified host activation."
+    },
+    {
       "id": "sphere-preview-inline",
       "python_file": "narwhal3d/preview.py",
       "symbols": [
