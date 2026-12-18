@@ -32,7 +32,7 @@ fn redraw() -> Changed {
 
 impl App {
     /// A command or prompt is waiting for input (shortcuts must not interrupt it).
-    fn busy(&self) -> Option<String> {
+    pub(super) fn busy(&self) -> Option<String> {
         if let Some(name) = self.runner.active_name() {
             return Some(name.to_string());
         }
@@ -42,6 +42,7 @@ impl App {
             || self.inserting.is_some()
             || self.annotating.is_some()
             || self.gum_typed.is_some()
+            || self.gum_menu.strength_prompt
             || self.sel_rect_cmd.is_some();
         waiting.then(|| "a prompt".to_string())
     }
@@ -91,26 +92,16 @@ impl App {
         self.key(Key::Ret, 0, "")
     }
 
-    /// A right click held for the context-menu delay.
-    pub fn context_menu(&mut self) -> Changed {
-        self.hud
-            .cmd
-            .message("The viewport context menu is not implemented in the native host yet");
-        self.sync();
-        redraw()
-    }
-
-    /// A stationary middle click (Pan mode: click and hold opens the popup menu).
-    pub fn middle_click(&mut self) -> Changed {
-        self.hud
-            .cmd
-            .message("The middle-button popup menu is not implemented in the native host yet");
-        self.sync();
+    /// Text an input method is composing: drawn at the command line's caret until it is
+    /// committed or cleared.
+    pub fn preedit(&mut self, text: &str) -> Changed {
+        self.hud.cmd.set_preedit(text);
         redraw()
     }
 
     /// Text an input method committed (composed characters): typed into the command line.
     pub fn commit_text(&mut self, text: &str) -> Changed {
+        self.hud.cmd.set_preedit("");
         self.hud.cmd.paste(text);
         self.sync();
         redraw()
@@ -122,6 +113,7 @@ impl App {
     pub fn focus_lost(&mut self) -> Changed {
         self.press = None;
         self.divider = None;
+        self.hud.cmd.set_preedit("");
         self.hud.sel_rect = None;
         self.gum = None;
         self.gum_alt = None;

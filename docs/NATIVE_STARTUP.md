@@ -255,7 +255,7 @@ This is implemented in `native/welcome/src/launch.rs` (`native_start`).
 
 Lifetimes in a real native session:
 
-* **Preferences.** At start, the native host reads `grid_snap`, `ortho`, `gumball`,
+* **Preferences.** Through application_core's user settings, at start the native host reads `grid_snap`, `ortho`, `gumball`,
   `osnap_modes`, `osnap_disabled` and `osnap_project` from the shared preferences file
   (`narwhal_app_paths::settings_path`). It writes changes back without touching other
   keys. On a clean exit it writes them once more.

@@ -653,7 +653,27 @@ pub fn wires(doc: &Document, pixels_per_unit: f64, exact: &crate::exact::Cache) 
                     push(l.clone(), owner, &mut out);
                 }
             }
-            Geometry::Mesh { .. } | Geometry::Point(_) | Geometry::Instance(_) => {}
+            // A mesh's wires are its edges, each once (shared edges are not doubled).
+            Geometry::Mesh {
+                vertices,
+                triangles,
+            } => {
+                let mut seen = std::collections::BTreeSet::new();
+                for t in triangles {
+                    for (a, b) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
+                        let key = (a.min(b), a.max(b));
+                        let (Some(p), Some(q)) =
+                            (vertices.get(a as usize), vertices.get(b as usize))
+                        else {
+                            continue;
+                        };
+                        if a != b && seen.insert(key) {
+                            push(vec![*p, *q], owner, &mut out);
+                        }
+                    }
+                }
+            }
+            Geometry::Point(_) | Geometry::Instance(_) => {}
         }
         out.tint.resize(out.owner.len(), tint);
     }
@@ -704,6 +724,46 @@ pub fn bounds(shaded: &Shaded, wires: &Wires) -> Option<(P3, P3)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A mesh draws its edges as wires, each shared edge once: a quad split into two
+    /// triangles is 5 edges (4 sides and the diagonal).
+    #[test]
+    fn mesh_wires_are_its_edges_once() {
+        let mut doc = Document::default();
+        doc.objects.push(crate::document::Object {
+            id: [7; 16],
+            color: [10, 20, 30, 255],
+            geometry: Geometry::Mesh {
+                vertices: vec![
+                    [0.0, 0.0, 0.0],
+                    [1.0, 0.0, 0.0],
+                    [1.0, 1.0, 0.0],
+                    [0.0, 1.0, 0.0],
+                ],
+                triangles: vec![[0, 1, 2], [0, 2, 3]],
+            },
+        });
+        let w = wires(&doc, 1.0, &crate::exact::Cache::default());
+        assert_eq!(w.owner.len(), 5);
+        let mut segs: Vec<[P3; 2]> = (0..5)
+            .map(|k| {
+                let a = w.offsets[k] as usize;
+                let (p, q) = (w.points[a], w.points[a + 1]);
+                if p < q {
+                    [p, q]
+                } else {
+                    [q, p]
+                }
+            })
+            .collect();
+        segs.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        segs.dedup();
+        assert_eq!(segs.len(), 5, "no edge twice");
+        assert!(
+            segs.contains(&[[0.0, 0.0, 0.0], [1.0, 1.0, 0.0]]),
+            "the diagonal"
+        );
+    }
 
     fn circle() -> NurbsCurve {
         // openNURBS' rational degree-2 circle, radius 2: 9 CVs.

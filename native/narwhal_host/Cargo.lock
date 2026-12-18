@@ -1211,6 +1211,22 @@ name = "narwhal-app-paths"
 version = "0.1.0"
 
 [[package]]
+name = "narwhal-application-core"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "flate2",
+ "narwhal-app-paths",
+ "narwhal-platform-host",
+ "narwhal-pure-core",
+ "narwhal-startup",
+ "narwhal_command_core",
+ "serde",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
 name = "narwhal-automation"
 version = "0.1.0"
 dependencies = [
@@ -1242,7 +1258,7 @@ dependencies = [
  "arboard",
  "base64",
  "bytemuck",
- "narwhal-app-paths",
+ "narwhal-application-core",
  "narwhal-automation",
  "narwhal-document-core",
  "narwhal-host-automation",
@@ -1323,6 +1339,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "narwhal-platform-host"
+version = "0.1.0"
+
+[[package]]
 name = "narwhal-pure-core"
 version = "0.1.0"
 dependencies = [
@@ -1332,6 +1352,10 @@ dependencies = [
 
 [[package]]
 name = "narwhal-selection-core"
+version = "0.1.0"
+
+[[package]]
+name = "narwhal-startup"
 version = "0.1.0"
 
 [[package]]

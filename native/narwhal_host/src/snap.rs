@@ -112,11 +112,11 @@ pub fn visible(camera: &Camera, occluder: Option<&Shaded>, p: P3) -> bool {
     }
 }
 
-/// Object snap candidates: point objects and curve / brep edge end points.
+/// Object snap candidates: point objects and curve / brep edge end points (block
+/// instance members included, already placed by the instance).
 pub fn candidates(doc: &Document) -> Vec<(P3, SnapKind)> {
-    let mut out = Vec::new();
-    for o in doc.objects.iter().filter(|o| !doc.locked.contains(&o.id)) {
-        match &o.geometry {
+    fn add(g: &Geometry, out: &mut Vec<(P3, SnapKind)>) {
+        match g {
             Geometry::Point(p) => out.push((*p, SnapKind::Point)),
             Geometry::Curve(c) if c.cvs.len() >= 8 => {
                 out.extend(curve_ends(c).map(|p| (p, SnapKind::End)))
@@ -126,15 +126,22 @@ pub fn candidates(doc: &Document) -> Vec<(P3, SnapKind)> {
                     out.extend(curve_ends(e).map(|p| (p, SnapKind::End)));
                 }
             }
+            Geometry::Instance(parts) => parts.iter().for_each(|(g, _)| add(g, out)),
             _ => {}
         }
+    }
+    let mut out = Vec::new();
+    for o in doc.objects.iter().filter(|o| !doc.locked.contains(&o.id)) {
+        add(&o.geometry, &mut out);
     }
     out
 }
 
 /// The host_snaps targets of the displayed objects: exact curves, brep edges, points
 /// and mesh vertices. A curve host_snaps refuses offers no snaps (never a polyline).
-/// Exact OCCT solids offer none yet (their master edges are not fed).
+/// Exact OCCT solids snap to their exact OCCT edges. A block instance snaps to its
+/// members as drawn (each already carried by the instance placement; parts numbered
+/// in member order).
 pub fn snapper(doc: &Document, exact: &crate::exact::Cache) -> narwhal_host_snaps::Snapper {
     use narwhal_host_snaps::{Curve, Geometry as G, Target};
     let mut s = narwhal_host_snaps::Snapper::new();
@@ -144,35 +151,35 @@ pub fn snapper(doc: &Document, exact: &crate::exact::Cache) -> narwhal_host_snap
     for o in &doc.objects {
         let id = u128::from_le_bytes(o.id);
         let locked = doc.locked.contains(&o.id);
-        let mut push = |part: u32, g: G| {
-            if let Ok(t) = Target::new(id, part, g, locked) {
+        let mut part = 0u32;
+        // Every snappable piece takes the next part number, even one host_snaps
+        // refuses, so edge k stays part k.
+        let mut push = |g: Option<G>| {
+            if let Some(Ok(t)) = g.map(|g| Target::new(id, part, g, locked)) {
                 s.push(t);
             }
+            part += 1;
         };
-        match &o.geometry {
-            Geometry::Point(p) => push(0, G::Point(*p)),
-            Geometry::Curve(c) => {
-                if let Some(c) = curve(c) {
-                    push(0, G::Curve(c));
-                }
-            }
-            Geometry::Brep { edges, .. } => {
-                for (i, e) in edges.iter().enumerate() {
-                    if let Some(c) = curve(e) {
-                        push(i as u32, G::Curve(c));
+        let mut stack = vec![&o.geometry];
+        while let Some(g) = stack.pop() {
+            match g {
+                Geometry::Point(p) => push(Some(G::Point(*p))),
+                Geometry::Curve(c) => push(curve(c).map(G::Curve)),
+                Geometry::Brep { edges, .. } => {
+                    for e in edges {
+                        push(curve(e).map(G::Curve));
                     }
                 }
-            }
-            Geometry::Mesh { vertices, .. } => push(0, G::MeshVertices(vertices.clone())),
-            // Exact solids snap to their exact OCCT edges (ends are the vertices).
-            Geometry::Solid(_) => {
-                for (i, e) in exact.edges(&o.id).iter().enumerate() {
-                    if let Some(c) = curve(e) {
-                        push(i as u32, G::Curve(c));
+                Geometry::Mesh { vertices, .. } => push(Some(G::MeshVertices(vertices.clone()))),
+                // Exact solids snap to their exact OCCT edges (ends are the vertices).
+                Geometry::Solid(_) => {
+                    for e in exact.edges(&o.id) {
+                        push(curve(e).map(G::Curve));
                     }
                 }
+                Geometry::Instance(parts) => stack.extend(parts.iter().rev().map(|(g, _)| g)),
+                Geometry::Annotation { .. } => {}
             }
-            Geometry::Instance(_) | Geometry::Annotation { .. } => {}
         }
     }
     s

@@ -443,7 +443,7 @@ impl Scene {
                 // OURS: black (the default layer colour) would shade as a silhouette; faces
                 // fall back to a neutral material grey.
                 let c = if !wires && c[0] + c[1] + c[2] < 0.15 {
-                    [0.8, 0.8, 0.8, 1.0]
+                    [0.8, 0.8, 0.8, c[3]]
                 } else {
                     c
                 };
@@ -505,7 +505,7 @@ impl Scene {
     /// The file preview: the Perspective view (layout slot 1) rendered alone into a
     /// `width` x `height` offscreen frame in display `mode`. RGBA8 rows, top to bottom.
     pub fn thumbnail(&self, gpu: &Gpu, mode: render::Mode, width: u32, height: u32) -> Vec<u8> {
-        let mut renderer = Renderer::new(gpu, render::FORMAT);
+        let mut renderer = Renderer::new(gpu, render::viewport_format(gpu));
         renderer.mode = mode;
         self.upload(gpu, &mut renderer);
         // The first Perspective view (else the active one).
@@ -558,7 +558,7 @@ mod pane_modes {
             v.camera.zoom_extents([5.3, 5.3, 4.8], [5.7, 5.7, 5.2]);
         }
         let gpu = Gpu::new(None, Gpu::instance()).expect("a GPU adapter");
-        let mut renderer = Renderer::new(&gpu, render::FORMAT);
+        let mut renderer = Renderer::new(&gpu, render::viewport_format(&gpu));
         scene.upload(&gpu, &mut renderer);
         let frame = |scene: &Scene| {
             let t = render::Offscreen::new(&gpu, w, h);
@@ -621,6 +621,160 @@ mod pane_modes {
         assert!(!row_has(&px, &dark), "wireframe: no dark edge");
         scene.views[top].mode = Mode::Shaded;
         assert!(row_has(&frame(&scene), &dark), "shaded: the edge is dark");
+    }
+
+    /// Anti-aliasing: a slanted red box edge in a wireframe view blends with the grey
+    /// background (partial-coverage pixels), which a single-sampled line never does.
+    #[test]
+    fn wires_are_anti_aliased() {
+        let dir = std::env::temp_dir().join(format!("nh-aa-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("fixture.3dm");
+        document::write_fixture(&path).unwrap();
+        let doc = document::open(&path).unwrap();
+        std::fs::remove_dir_all(&dir).ok();
+        let (w, h) = (256u32, 256u32);
+        let mut scene = Scene::new(doc, w as f64, h as f64);
+        scene.maximize(true);
+        let k = scene.active;
+        scene.views[k].mode = Mode::Wireframe;
+        scene.views[k].camera.zoom_extents([0.0; 3], [10.0; 3]);
+        let gpu = Gpu::new(None, Gpu::instance()).expect("a GPU adapter");
+        let mut renderer = Renderer::new(&gpu, render::viewport_format(&gpu));
+        scene.upload(&gpu, &mut renderer);
+        let t = render::Offscreen::new(&gpu, w, h);
+        scene.draw(&gpu, &renderer, &t.color_view, &t.depth_view);
+        let px = t.read(&gpu);
+        let blended = px
+            .chunks_exact(4)
+            .filter(|p| {
+                // A grey-to-red (160,160,160)-(200,0,0) mixture: red rises as green and
+                // blue fall together (the red X axis is darker than the background).
+                p[0] >= 158 && p[1] > 20 && p[1] < 140 && (p[1] as i32 - p[2] as i32).abs() <= 3
+            })
+            .count();
+        assert!(blended > 20, "{blended} blended edge pixels");
+    }
+
+    /// A render-material transparency shows what is behind: a half-clear blue square
+    /// over an opaque red one blends the two, an opaque blue square hides the red, and
+    /// the result does not depend on the document order (glass is sorted per view).
+    #[test]
+    fn transparent_faces_blend_with_what_is_behind() {
+        fn quad(z: f64, color: [u8; 4], id: u8) -> document::Object {
+            document::Object {
+                id: [id; 16],
+                color,
+                geometry: document::Geometry::Mesh {
+                    vertices: vec![
+                        [-5.0, -5.0, z],
+                        [5.0, -5.0, z],
+                        [5.0, 5.0, z],
+                        [-5.0, 5.0, z],
+                    ],
+                    triangles: vec![[0, 1, 2], [0, 2, 3]],
+                },
+            }
+        }
+        let centre = |objects: Vec<document::Object>| -> [u8; 4] {
+            let doc = Document {
+                objects,
+                locked: Default::default(),
+            };
+            let (w, h) = (64u32, 64u32);
+            let mut scene = Scene::new(doc, w as f64, h as f64);
+            scene.active = 0; // Top: parallel, looking down -Z.
+            scene.maximize(true);
+            scene.views[0]
+                .camera
+                .zoom_extents([-5.0, -5.0, 0.0], [5.0, 5.0, 1.0]);
+            let gpu = Gpu::new(None, Gpu::instance()).expect("a GPU adapter");
+            let mut renderer = Renderer::new(&gpu, render::viewport_format(&gpu));
+            scene.upload(&gpu, &mut renderer);
+            let t = render::Offscreen::new(&gpu, w, h);
+            scene.draw(&gpu, &renderer, &t.color_view, &t.depth_view);
+            let px = t.read(&gpu);
+            let at = ((h / 2 + 3) * w + w / 2 + 3) as usize * 4;
+            [px[at], px[at + 1], px[at + 2], px[at + 3]]
+        };
+        let red = [200, 0, 0, 255];
+        let opaque = centre(vec![quad(0.0, red, 1), quad(1.0, [0, 0, 200, 255], 2)]);
+        assert!(
+            opaque[0] < 10 && opaque[2] > 60,
+            "opaque blue hides red: {opaque:?}"
+        );
+        for objects in [
+            vec![quad(0.0, red, 1), quad(1.0, [0, 0, 200, 128], 2)],
+            vec![quad(1.0, [0, 0, 200, 128], 2), quad(0.0, red, 1)],
+        ] {
+            let p = centre(objects);
+            assert!(
+                p[0] > 30 && p[2] > 30,
+                "half-clear blue over red blends: {p:?}"
+            );
+        }
+        // Two glass layers: the nearer (green) must be blended last, so it dominates.
+        let green = [0, 200, 0, 128];
+        let redglass = [200, 0, 0, 128];
+        for objects in [
+            vec![quad(1.0, green, 1), quad(0.0, redglass, 2)],
+            vec![quad(0.0, redglass, 2), quad(1.0, green, 1)],
+        ] {
+            let p = centre(objects);
+            assert!(p[1] > p[0] + 20, "the nearer glass is drawn last: {p:?}");
+        }
+        // Glass behind an opaque face is hidden by it (depth test still applies).
+        let behind = centre(vec![quad(1.0, red, 1), quad(0.0, [0, 0, 200, 128], 2)]);
+        assert!(
+            behind[2] < 10 && behind[0] > 60,
+            "glass behind red is hidden: {behind:?}"
+        );
+    }
+
+    /// Shading is linear light: a 50 % grey (sRGB 128) face lit at cos 0.5 (factor
+    /// 0.35 + 0.65 * 0.5) shows sRGB(lin(128/255) * 0.675) = 107, not the gamma-space
+    /// 128 * 0.675 = 86. The
+    /// shader-encoded fallback (a surface with no sRGB view) matches the sRGB target.
+    #[test]
+    fn shading_is_linear_light_on_both_target_kinds() {
+        let tilt = 60f64.to_radians();
+        let (c, s) = (tilt.cos() * 5.0, tilt.sin() * 5.0);
+        let quad = document::Object {
+            id: [1; 16],
+            color: [128, 128, 128, 255],
+            geometry: document::Geometry::Mesh {
+                vertices: vec![[-5.0, -c, -s], [5.0, -c, -s], [5.0, c, s], [-5.0, c, s]],
+                triangles: vec![[0, 1, 2], [0, 2, 3]],
+            },
+        };
+        let doc = Document {
+            objects: vec![quad],
+            locked: Default::default(),
+        };
+        let (w, h) = (64u32, 64u32);
+        let mut scene = Scene::new(doc, w as f64, h as f64);
+        scene.active = 0;
+        scene.maximize(true);
+        scene.views[0].camera.zoom_extents([-8.0; 3], [8.0; 3]);
+        let gpu = Gpu::new(None, Gpu::instance()).expect("a GPU adapter");
+        let t = render::Offscreen::new(&gpu, w, h);
+        let mut shown = vec![];
+        for (format, view) in [
+            (render::viewport_format(&gpu), &t.color_view),
+            (render::UI_FORMAT, &t.ui_view),
+        ] {
+            let mut renderer = Renderer::new(&gpu, format);
+            scene.upload(&gpu, &mut renderer);
+            scene.draw(&gpu, &renderer, view, &t.depth_view);
+            let px = t.read(&gpu);
+            let at = |x: u32, y: u32| px[((y * w + x) * 4) as usize];
+            // Inside the face, clear of its edges and the grid (which shows through no
+            // opaque face).
+            shown.push(at(w / 2 + 6, h / 2 + 2) as i32);
+        }
+        for face in shown {
+            assert!((face - 107).abs() <= 2, "lit face {face}");
+        }
     }
 
     /// Display modes are saved per pane with the layout; a layout saved before per-pane

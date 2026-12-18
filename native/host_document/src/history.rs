@@ -963,6 +963,7 @@ impl<'a> Transaction<'a> {
                 id,
                 name: name.to_owned(),
                 diffuse,
+                transparency: 0.0,
             });
             Ok(())
         })?;
@@ -988,6 +989,23 @@ impl<'a> Transaction<'a> {
                 .ok_or_else(|| Error::new("no such material"))?;
             m.name = name.to_owned();
             m.diffuse = diffuse;
+            Ok(())
+        })
+    }
+
+    /// Set a material's transparency (0 opaque .. 1 fully clear); outside 0..1 refused.
+    pub fn set_material_transparency(&mut self, id: Id, transparency: f64) -> Result<()> {
+        if !(0.0..=1.0).contains(&transparency) {
+            return Err(Error::new(
+                "refused: transparency is 0 (opaque) to 1 (clear)",
+            ));
+        }
+        self.change_tables(|t| {
+            t.materials
+                .iter_mut()
+                .find(|m| m.id == id)
+                .ok_or_else(|| Error::new("no such material"))?
+                .transparency = transparency;
             Ok(())
         })
     }

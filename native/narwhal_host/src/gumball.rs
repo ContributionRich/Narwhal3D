@@ -48,8 +48,12 @@ pub fn world_per_pixel(cam: &Camera, p: P3) -> Option<f64> {
 /// default alignment CPlane), `DEFAULT_SIZE_PX` (80 px) on screen.
 pub fn widget(cam: &Camera, origin: P3) -> Option<Widget> {
     let [_, x, y, n] = cam.cplane;
+    widget_with(cam, origin, [x, y, n])
+}
+
+/// The Gumball at `origin` with the given axes (the menu's alignment or a turn).
+pub fn widget_with(cam: &Camera, origin: P3, axes: [P3; 3]) -> Option<Widget> {
     let size = hg::DEFAULT_SIZE_PX * world_per_pixel(cam, origin)?;
-    let axes = [x, y, n];
     Some(Widget {
         handles: hg::handles(origin, axes, size, Some(cam.forward()), false),
         frame: hg::Frame { origin, axes },

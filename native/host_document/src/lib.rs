@@ -378,6 +378,8 @@ pub struct Material {
     pub id: Id,
     pub name: String,
     pub diffuse: Color,
+    /// openNURBS `ON_Material::Transparency`: 0 opaque .. 1 fully clear.
+    pub transparency: f64,
 }
 
 /// What `Transaction::purge` deleted.
@@ -1175,6 +1177,14 @@ impl Document {
             .find(|m| m.id == material && material != Id::NIL))
     }
 
+    /// The transparency an object displays with: its render material's (by material
+    /// source), 0 (opaque) without one.
+    pub fn object_transparency(&self, id: Id, parent: Option<Id>) -> Result<f64> {
+        Ok(self
+            .object_material(id, parent)?
+            .map_or(0.0, |m| m.transparency))
+    }
+
     /// A new block instance of `definition` placed by row-major `xform` (the reference application's Insert);
     /// add it with `Transaction::add_object`.
     pub fn new_instance(&self, definition: Id, xform: &[f64; 16], layer: Id) -> Result<Object> {
@@ -1356,6 +1366,31 @@ impl Document {
         let moved = occt::part_transform(&master.bintools, kind, parts, m, self.bintools_format())?;
         let mut out = self.object_from_master(
             Master::measure(moved.into())?,
+            source.attributes.layer,
+            None,
+        )?;
+        out.id = source.id;
+        out.attributes = source.attributes.clone();
+        Ok(out)
+    }
+
+    /// Control points of a trimmed surface (OURS): object `id` (one face, exact master) with
+    /// control points of its NURBS surface moved (`[i, j, dx, dy, dz]`, 0-based U and V
+    /// indices; a plane is its 2 x 2 degree-1 NURBS), trims kept as their exact 2D curves.
+    /// Returned as a replacement for the same object (same id and attributes), exact
+    /// document form rebuilt, recipe dropped. Commit with `Transaction::replace_object` for
+    /// one Undo. Refused by name when there is no master or a trim cannot stay valid.
+    pub fn object_with_moved_points(&self, id: Id, moves: &[[f64; 5]]) -> Result<Object> {
+        let source = self
+            .objects
+            .get(&id)
+            .ok_or_else(|| Error::new("no such object"))?;
+        let master = source.master.as_ref().ok_or_else(|| {
+            Error::new("not implemented yet: control points of a trimmed surface need an exact OCCT master")
+        })?;
+        let edited = occt::face_points(&master.bintools, moves, self.bintools_format())?;
+        let mut out = self.object_from_master(
+            Master::measure(edited.into())?,
             source.attributes.layer,
             None,
         )?;

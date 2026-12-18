@@ -392,12 +392,13 @@ Bytes export_model(const ONX_Model& m) {
         groups.id(c->Id()); groups.str(c->Name()); ++ng;
     }
     o.u32(ng); o.bytes(groups.b.data(), groups.b.size());
-    // render materials: id, name, diffuse colour
+    // render materials: id, name, diffuse colour, transparency (0 opaque .. 1 clear)
     Out mats; uint32_t nm = 0;
     ONX_ModelComponentIterator mi(m, ON_ModelComponent::Type::RenderMaterial);
     for (const ON_ModelComponent* c = mi.FirstComponent(); c; c = mi.NextComponent())
         if (const ON_Material* mat = ON_Material::Cast(c)) {
-            mats.id(mat->Id()); mats.str(mat->Name()); mats.color(mat->Diffuse()); ++nm;
+            mats.id(mat->Id()); mats.str(mat->Name()); mats.color(mat->Diffuse());
+            mats.f64(mat->Transparency()); ++nm;
         }
     o.u32(nm); o.bytes(mats.b.data(), mats.b.size());
     // each layer's render material (nil for none)
@@ -1127,7 +1128,8 @@ int nhd_save(const void* model, const uint8_t* plan, size_t n, const char* path,
         for (const ON_UUID& id : deleted_groups)
             if (fresh.RemoveModelComponent(ON_ModelComponent::Type::Group, id).IsEmpty())
                 throw std::runtime_error("openNURBS refused to delete a group");
-        // render materials: [id, flag 0 keep / 1 edit / 2 new, name, diffuse colour]
+        // render materials: [id, flag 0 keep / 1 edit / 2 new, name, diffuse colour,
+        // transparency]
         const uint32_t nmat = in.u32();
         UuidSet planned_materials;
         for (uint32_t i = 0; i < nmat; ++i) {
@@ -1141,16 +1143,21 @@ int nhd_save(const void* model, const uint8_t* plan, size_t n, const char* path,
             }
             const ON_wString name = in.str();
             const ON_Color color = in.color();
+            const double transparency = in.f64();
+            if (!(transparency >= 0.0 && transparency <= 1.0))
+                throw std::runtime_error("material transparency outside 0..1");
             if (flag == 1) {
                 ON_ModelComponentReference ref = fresh.ComponentFromId(ON_ModelComponent::Type::RenderMaterial, id);
                 ON_Material* mat = const_cast<ON_Material*>(ON_Material::Cast(ref.ModelComponent()));
                 if (!mat) throw std::runtime_error("an edited material is not in the opened file");
                 mat->SetName(name);
                 mat->SetDiffuse(color);
+                mat->SetTransparency(transparency);
                 continue;
             }
             ON_Material mat;
             mat.SetId(id); mat.SetName(name); mat.SetDiffuse(color);
+            mat.SetTransparency(transparency);
             if (fresh.AddModelComponent(mat, false).IsEmpty()) throw std::runtime_error("openNURBS refused a new material");
         }
         // materials absent from the plan were deleted (the host reassigns or refuses users)

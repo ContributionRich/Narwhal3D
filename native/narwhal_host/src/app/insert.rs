@@ -328,6 +328,38 @@ mod tests {
             lines(&a)
         );
         assert!(has(&a, [4.0, 0.0, 0.0], [4.0, 8.0, 0.0]), "{:?}", lines(&a));
+        // Object snaps reach the placed members: End at a transformed end point, Mid at
+        // a transformed midpoint (exact, not the untransformed definition's).
+        for (mode, want) in [
+            (narwhal_host_snaps::Mode::End, [10.0, 8.0, 0.0]),
+            (narwhal_host_snaps::Mode::Mid, [4.0, 4.0, 0.0]),
+        ] {
+            let mut s = narwhal_host_snaps::Settings::default();
+            s.only(mode);
+            let (x, y) = crate::snap::project(a.scene.camera(), want).unwrap();
+            let modes = crate::snap::Modes {
+                osnap: true,
+                suspend: false,
+                first_point: true,
+                grid: false,
+                ortho: false,
+                grid_spacing: 1.0,
+            };
+            let got = crate::snap::snap(
+                a.scene.camera(),
+                &a.scene.doc,
+                &a.scene.exact,
+                None,
+                x + 2.0,
+                y + 1.0,
+                modes,
+                (None, None),
+                &s,
+            )
+            .filter(|s| matches!(s.kind, Some(crate::snap::SnapKind::Osnap(_))))
+            .map(|s| s.point);
+            assert!(got.is_some_and(|p| near(p, want)), "{mode:?}: {got:?}");
+        }
         typed(&mut a, "Undo\n");
         assert!(a.scene.doc.objects.is_empty());
         // Defaults: Enter keeps scale 1 and angle 0.
