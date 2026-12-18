@@ -506,6 +506,32 @@ impl Scene {
         Ok((w, h, t.read(gpu)))
     }
 
+    /// View `k` rendered offscreen as [`Scene::capture`] does, plus its depth: (width,
+    /// height, RGBA8 rows top first = the 4x-MSAA colour RESOLVED, depth rows top first
+    /// = SAMPLE 0 of the 4x-MSAA depth, 0 near .. 1 far, 1.0 where nothing drew; see
+    /// [`render::Renderer::read_depth`]).
+    pub fn render_readback(
+        &self,
+        gpu: &Gpu,
+        k: usize,
+    ) -> Result<(u32, u32, Vec<u8>, Vec<f32>), String> {
+        let v = self.views.get(k).ok_or("no such view")?;
+        let mut cam = v.camera;
+        let (w, h) = (
+            cam.width.round().max(1.0) as u32,
+            cam.height.round().max(1.0) as u32,
+        );
+        cam.x0 = 0.0;
+        cam.y0 = 0.0;
+        let mut renderer = Renderer::new(gpu, render::viewport_format(gpu));
+        renderer.mode = v.mode;
+        self.upload(gpu, &mut renderer);
+        let t = render::Offscreen::new(gpu, w, h);
+        renderer.draw_view(gpu, &cam, v.mode, &t.color_view, &t.depth_view, true);
+        let depth = renderer.read_depth(gpu).ok_or("no depth")?;
+        Ok((w, h, t.read(gpu), depth))
+    }
+
     /// Shows only the active view (`true`) or the four-view layout.
     pub fn maximize(&mut self, on: bool) {
         self.maximized = on;
@@ -876,6 +902,55 @@ mod pane_modes {
         for face in shown {
             assert!((face - 107).abs() <= 2, "lit face {face}");
         }
+    }
+
+    /// `render_readback`: the resolved colour as `capture` gives it, and sample-0 depth
+    /// in [0, 1] -- a face where it drew, nearer for a nearer face, 1.0 where nothing.
+    #[test]
+    fn render_readback_gives_colour_and_sample0_depth() {
+        let quad = |z: f64, id: u8| document::Object {
+            id: [id; 16],
+            color: [200, 50, 50, 255],
+            geometry: document::Geometry::Mesh {
+                vertices: vec![[1.0, -1.0, z], [7.0, -1.0, z], [7.0, 1.0, z], [1.0, 1.0, z]],
+                triangles: vec![[0, 1, 2], [0, 2, 3]],
+            },
+        };
+        let gpu = Gpu::new(None, Gpu::instance()).expect("a GPU adapter");
+        let mut depths = vec![];
+        for z in [0.0, 3.0] {
+            let doc = Document {
+                objects: vec![quad(z, 1)],
+                ..Default::default()
+            };
+            let mut scene = Scene::new(doc, 64.0, 64.0);
+            scene.active = 0;
+            scene.maximize(true);
+            scene.views[0].camera.zoom_extents([-8.0; 3], [8.0; 3]);
+            let (w, h, rgba, depth) = scene.render_readback(&gpu, 0).unwrap();
+            assert_eq!(depth.len(), (w * h) as usize);
+            assert_eq!(
+                rgba,
+                scene.capture(&gpu, 0).unwrap().2,
+                "same colour as capture"
+            );
+            // Off-centre and not square, so a transposed or shifted read is caught:
+            // every pixel the face coloured has a face depth.
+            let mut face = vec![];
+            for k in 0..(w * h) as usize {
+                let p = &rgba[k * 4..k * 4 + 3];
+                if p[0] as i32 > p[1] as i32 + 60 {
+                    face.push(depth[k]);
+                }
+            }
+            assert!(face.len() > 20, "the face drew");
+            assert!(face.iter().all(|d| *d < 1.0), "colour and depth agree");
+            let centre = face.iter().sum::<f32>() / face.len() as f32;
+            assert!(centre > 0.0 && centre < 1.0, "the face: {centre}");
+            assert_eq!(depth[0], 1.0, "nothing drawn in the corner");
+            depths.push(centre);
+        }
+        assert!(depths[1] < depths[0], "a nearer face is nearer: {depths:?}");
     }
 
     /// Display modes are saved per pane with the layout; a layout saved before per-pane
