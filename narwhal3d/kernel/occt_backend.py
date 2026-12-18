@@ -3502,30 +3502,20 @@ def export_step(shape, path, unit="MM"):
 
     Returns the number of bytes written. Raises KernelError rather than writing a file
     the caller might assume succeeded.
+
+    NATIVE (`narwhal_geometry_core_step_export_v1`, capability bit 12): the C++ writer sets
+    both unit statics and restores them; Python only writes the returned bytes.
     """
     _need()
-    from OCP.Interface import Interface_Static
-    from OCP.STEPControl import STEPControl_Writer, STEPControl_StepModelType
+    from .. import native_geometry
 
-    # MEASURED: the unit statics do not EXIST until the STEP controller is initialised --
-    # before the first `STEPControl_Writer()`, `SetCVal_s` returns False and `CVal_s` ''.
-    writer = STEPControl_Writer()
-    keys = ("xstep.cascade.unit", "write.step.unit")
-    saved = {k: Interface_Static.CVal_s(k) for k in keys}
-    try:
-        for k in keys:
-            if not Interface_Static.SetCVal_s(k, str(unit)):
-                raise KernelError(f"OCCT does not know the STEP unit {unit!r}")
-        # `mode` is an ENUM, not an int -- passing 0 raises a pybind TypeError.
-        writer.Transfer(shape, STEPControl_StepModelType.STEPControl_AsIs)
-        writer.Write(path)
-    except KernelError:
-        raise
-    except Exception as e:  # noqa: BLE001
-        raise KernelError(f"STEP export failed: {e}") from e
-    finally:
-        for k, v in saved.items():
-            Interface_Static.SetCVal_s(k, v)
+    if str(unit) not in STEP_UNITS.values():
+        raise KernelError(f"OCCT does not know the STEP unit {unit!r}")
+    result = native_geometry.export_step(shape_to_bytes(shape, triangles=False), str(unit))
+    if not result.ok:
+        raise KernelError(f"STEP export failed: {result.detail}")
+    with open(path, "wb") as stream:
+        stream.write(result.data)
     if not os.path.exists(path) or os.path.getsize(path) == 0:
         raise KernelError(f"STEP export wrote nothing to {path}")
     return os.path.getsize(path)

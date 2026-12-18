@@ -2924,6 +2924,30 @@
       "note": "Deleted the OCP body of planar_polyhedron. Parity with the retired Python on 60 shapes (boxes, wedges, holed/notched/fused/drilled solids, each rotated, mirrored and negatively scaled, a lone face, a twisted brep, 41 real breps): 60/60 identical results and refusal messages. The curved-face and fewer-than-three-corners refusals are kept but no constructible input reaches them (straight-edged solids here always have planar faces); they are not mutation-covered."
     },
     {
+      "id": "occt-python-step-export",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "export_step"
+      ],
+      "inline": true,
+      "bytes": 464,
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/step.rs narwhal_geometry_core_step_export_v1 (STEPControl_AsIs, unit statics set and restored in C++); occt_backend.export_step only validates the unit name and writes the returned bytes",
+      "status": "retired",
+      "reachable": "Export STEP (export_commands._export_step) and every caller of occt_backend.export_step",
+      "evidence": {
+        "tests": [
+          "spike/test_native_recipe_replay.py",
+          "native/geometry_core/src/step.rs"
+        ],
+        "mutants": [
+          "occt_backend.export_step writing a truncated payload: test_native_recipe_replay step-export subtests RED"
+        ]
+      },
+      "issue": null,
+      "note": "Deleted the OCP STEPControl_Writer/Interface_Static twin. test_native_recipe_replay already proved the retired Python and the native writer byte-identical after timestamp normalization for 7 shapes x 3 units; it now checks that the written file holds exactly the native bytes. An unknown unit is still refused by name before the native call."
+    },
+    {
       "id": "document-worker-dead-exclusive-volume",
       "python_file": "narwhal3d/document_worker.py",
       "symbols": [
