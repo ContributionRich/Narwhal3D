@@ -7161,6 +7161,30 @@
       },
       "issue": 496,
       "note": "Only a redundant 25-line transport wrapper retired; no new geometry algorithm, speedup, C++ change or completion of all issue acceptance criteria claimed. Existing Rust prism tests cover planar fast-path/full-check selection, self-intersection and invalid hole loops. Existing host/SDK coverage retained; only tests calling the deleted wrapper or wrapping that symbol were rewired. Cache suite unchanged because it already counts from_recipe."
+    },
+    {
+      "id": "sweep-rail-to-section-session-separation",
+      "python_file": "narwhal3d/solid_commands.py",
+      "symbols": [
+        "_SweepCmd",
+        "Sweep1Cmd",
+        "Sweep2Cmd"
+      ],
+      "bytes": 27047,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/other_commands/sweep_sessions.rs other_commands::sweep_sessions::v1::Session",
+      "status": "twin",
+      "reachable": "runtime activation is deferred; Python _SweepCmd, Sweep1Cmd, and Sweep2Cmd still handle production Sweep1/Sweep2 dispatch",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/other_commands_sweep_sessions.rs"
+        ],
+        "mutants": [
+          "native/command_core/src/other_commands/sweep_sessions.rs omit ClearSelection on rail-to-section transition and allow retained rail in SectionSelection: rail_to_section_clear_selection_prevents_retained_rail_in_sections RED (sections=[R,S] != [S]) and 3 additional sweep_sessions tests RED; restored GREEN"
+        ]
+      },
+      "issue": 720,
+      "note": "Offline V1 foundation for Sweep1/Sweep2 rail-to-section session separation (#720); 0 B retired pending qualified host activation."
     }
   ],
   "tooling_entries": [
