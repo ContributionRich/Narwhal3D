@@ -150,6 +150,7 @@ pub const LATE: &[(Provider, &[&str])] = &[
             "ChangeLayer",
             "ChangeToCurrentLayer",
             "SetLayerToObject",
+            "OneLayerOff",
         ],
     ),
 ];

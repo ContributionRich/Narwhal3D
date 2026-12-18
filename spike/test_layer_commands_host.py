@@ -120,5 +120,19 @@ ctx.undo_last()
 check(ctx.model.current_layer_index == 0, "Undo restores the current layer")
 abandoned("setlayertoobject", ["Pt"])
 
+print("OneLayerOff")
+ctx = fresh()
+depth = len(ctx.undo._undo)
+msg, done = run(ctx, "onelayeroff", ["Pt"])
+check(done and not ctx.model.file.Layers[1].Visible and ctx.model.file.Layers[0].Visible
+      and len(ctx.undo._undo) == depth + 1, f"only the picked object's layer is off ({msg!r})")
+ctx.undo_last()
+check(ctx.model.file.Layers[1].Visible, "Undo turns it back on")
+depth = len(ctx.undo._undo)
+msg, done = run(ctx, "onelayeroff", ["Cyl"])
+check(done and ctx.model.file.Layers[0].Visible and len(ctx.undo._undo) == depth and "current" in msg,
+      f"the current layer is refused with no Undo ({msg!r})")
+abandoned("onelayeroff", ["Pt"])
+
 print(f"\n{len(failures)} failure(s)")
 sys.exit(1 if failures else 0)

@@ -290,7 +290,13 @@ class SetLayerToObjectCmd(_NativeLayerCmd):
         return {"picked": self.args[0]}
 
 
-PROVIDED = (LayerCmd, ChangeLayerCmd, ChangeToCurrentLayerCmd, SetLayerToObjectCmd)
+class OneLayerOffCmd(SetLayerToObjectCmd):
+    name, op = "OneLayerOff", 6
+    description = "Turn off the layer of a picked object."
+    steps = [("Select object on the layer to turn off:", commands.OBJECTS)]
+
+
+PROVIDED = (LayerCmd, ChangeLayerCmd, ChangeToCurrentLayerCmd, SetLayerToObjectCmd, OneLayerOffCmd)
 for _cls in PROVIDED:
     _inst = _cls()
     commands.COMMANDS[_inst.name.lower()] = _inst
