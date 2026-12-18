@@ -151,6 +151,15 @@ int64_t narwhal_geometry_core_face_loops_v1(const uint8_t*, size_t, uint32_t, ui
 /* occt_backend.face_plane: (face brep, len, out[12] origin x y outward-normal) -> 1 planar,
  * 0 not planar, negative error. */
 int64_t narwhal_geometry_core_face_plane_v1(const uint8_t*, size_t, double*);
+/* occt_backend.face_uv_info + point_uv_on_face: (face brep, len, points xyz, count, tol, out,
+ * capacity = 6 + 2*count) -> out [u0 u1 v0 v1 u_period v_period, (u v) per point]; returns the
+ * value count or a negative error. A shape holding exactly one face is accepted. */
+int64_t narwhal_geometry_core_face_uv_v1(const uint8_t*, size_t, const double*, size_t, double,
+                                         double*, size_t);
+/* occt_backend.document_planar_normalized_types: (brep, len, tolerance, out, capacity) -> UTF-8
+ * JSON {label: count} length (written only when capacity holds it), negative on error. */
+int64_t narwhal_geometry_core_planar_normalized_types_v1(const uint8_t*, size_t, double, uint8_t*,
+                                                         size_t);
 /* How each split curve meets a ONE-face surface: UTF-8 JSON {"a": recipe, "curves":
  * [[curve, normal|null], ...]} -> one code per curve into out (0 on the surface, 1 projected
  * along its plane normal, 2 pulled by closest points, 3 misses). Returns the curve count

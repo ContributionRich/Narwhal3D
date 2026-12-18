@@ -3058,6 +3058,35 @@
       "note": "Deleted the OCP MapShapesAndAncestors/IndexedMap scan. Parity before deletion: 60 shapes (30 recipes and their mirrors), every edge id from -1 to count+1: 474 identical, 180 identical refusals including the message (a negative id is named as given)."
     },
     {
+      "id": "occt-python-face-uv-and-planar-types",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "face_uv_info",
+        "point_uv_on_face",
+        "document_planar_normalized_types"
+      ],
+      "inline": true,
+      "bytes": 1792,
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/display_mesh.rs narwhal_geometry_core_face_uv_v1 (BRepTools::UVBounds, located surface periods, ShapeAnalysis_Surface::ValueOfUV per point) and narwhal_geometry_core_planar_normalized_types_v1 (BRepAdaptor type counts, GeomLib_IsPlanarSurface for B-spline faces)",
+      "status": "retired",
+      "reachable": "SplitIsocurve/Split at isocurve planning (bridge.split_surface_isocurve) and the document worker's legacy recipe-type recognition (document_worker._planar_normalized_types)",
+      "evidence": {
+        "tests": [
+          "native/geometry_core/src/display_mesh.rs"
+        ],
+        "mutants": [
+          "U/V periods swapped: face_uv_reads_bounds_periods_and_projects_points RED",
+          "projected (u, v) swapped: face_uv_reads_bounds_periods_and_projects_points RED",
+          "flat B-spline not recognised: planar_normalized_types_label_by_type_and_recognise_flat_bsplines RED",
+          "recognition never applied at the given tolerance: planar_normalized_types_label_by_type_and_recognise_flat_bsplines RED",
+          "type labels shifted: planar_normalized_types_label_by_type_and_recognise_flat_bsplines RED"
+        ]
+      },
+      "issue": null,
+      "note": "Parity before deletion: face_uv on every face of 30 recipe shapes and their mirrored+translated copies, UV bounds, periods and 4 random points at two tolerances each: 2286 identical, 0 differences; planar types on 30 shapes, their NURBS conversions and rotated copies at 3 tolerances: 270 identical. Not mutation-covered: the surface's location (BRep_Tool::Surface of a located face) -- no producer here makes a located face (transform and recipe xforms bake the geometry), so dropping the location is equivalent on every reachable input; Python used the same located overload."
+    },
+    {
       "id": "document-worker-dead-exclusive-volume",
       "python_file": "narwhal3d/document_worker.py",
       "symbols": [

@@ -568,3 +568,81 @@ extern "C" std::int32_t narwhal_occt_adapter_edge_faces(const std::uint8_t* data
     return kUnexpectedFailure;
   }
 }
+
+// occt_backend.face_uv_info + point_uv_on_face: out[0..6) = u0 u1 v0 v1 u_period v_period
+// (0 when not periodic) of the face's located surface, then (u, v) of each of the `count`
+// xyz `points` projected onto that surface (ShapeAnalysis_Surface::ValueOfUV at `tol`).
+// `out` holds 6 + 2 * count doubles.
+extern "C" std::int32_t narwhal_occt_adapter_face_uv(const std::uint8_t* data,
+                                                     const std::size_t length,
+                                                     const double* const points,
+                                                     const std::size_t count, const double tol,
+                                                     double* const out) noexcept {
+  if (data == nullptr || length == 0 || out == nullptr || (count != 0 && points == nullptr)) {
+    return kInvalidArgument;
+  }
+  TopoDS_Shape shape;
+  try {
+    shape = decoded_distance_shape(data, length);
+  } catch (...) {
+    return kMalformedBrep;
+  }
+  try {
+    // A FACE, or a shape holding exactly one face (a one-face shell or compound).
+    ShapeMap faces;
+    map_shapes(shape, TopAbs_FACE, faces);
+    if (faces.Extent() != 1) return kInvalidArgument;
+    const TopoDS_Face face = TopoDS::Face(faces.FindKey(1));
+    BRepTools::UVBounds(face, out[0], out[1], out[2], out[3]);
+    const Handle(Geom_Surface) surface = BRep_Tool::Surface(face);
+    if (surface.IsNull()) return kKernelFailure;
+    out[4] = surface->IsUPeriodic() ? surface->UPeriod() : 0.0;
+    out[5] = surface->IsVPeriodic() ? surface->VPeriod() : 0.0;
+    for (std::size_t i = 0; i < count; ++i) {
+      // A fresh analysis per point, as each retired Python call made one.
+      ShapeAnalysis_Surface analysis(surface);
+      const gp_Pnt2d uv = analysis.ValueOfUV(
+          gp_Pnt(points[3 * i], points[3 * i + 1], points[3 * i + 2]), tol);
+      out[6 + 2 * i] = uv.X();
+      out[7 + 2 * i] = uv.Y();
+    }
+    return kOk;
+  } catch (const Standard_Failure&) {
+    return kKernelFailure;
+  } catch (...) {
+    return kUnexpectedFailure;
+  }
+}
+
+// occt_backend.document_planar_normalized_types: counts[t] = faces (explorer order, a shared
+// face counted each time it is met) whose BRepAdaptor type is GeomAbs_SurfaceType t, except
+// that a B-spline face GeomLib_IsPlanarSurface accepts at `tolerance` counts as a plane.
+// Recognition only: no surface is altered.
+extern "C" std::int32_t narwhal_occt_adapter_planar_normalized_types(
+    const std::uint8_t* data, const std::size_t length, const double tolerance,
+    std::uint64_t* const counts) noexcept {
+  if (data == nullptr || length == 0 || counts == nullptr) return kInvalidArgument;
+  TopoDS_Shape shape;
+  try {
+    shape = decoded_distance_shape(data, length);
+  } catch (...) {
+    return kMalformedBrep;
+  }
+  try {
+    for (int i = 0; i < 11; ++i) counts[i] = 0;
+    for (TopExp_Explorer explorer(shape, TopAbs_FACE); explorer.More(); explorer.Next()) {
+      const TopoDS_Face face = TopoDS::Face(explorer.Current());
+      int type = static_cast<int>(BRepAdaptor_Surface(face).GetType());
+      if (type == static_cast<int>(GeomAbs_BSplineSurface) &&
+          GeomLib_IsPlanarSurface(BRep_Tool::Surface(face), tolerance).IsPlanar()) {
+        type = static_cast<int>(GeomAbs_Plane);
+      }
+      ++counts[type >= 0 && type < 11 ? type : 10];
+    }
+    return kOk;
+  } catch (const Standard_Failure&) {
+    return kKernelFailure;
+  } catch (...) {
+    return kUnexpectedFailure;
+  }
+}

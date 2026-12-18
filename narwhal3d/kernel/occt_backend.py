@@ -1372,29 +1372,22 @@ def document_planar_normalized_types(shape, tolerance):
 
     A transformed planar patch can decode as PLANE in a saved master and as a
     near-planar BSPLINE when its recipe is replayed. Never alter either surface.
+    NATIVE (`narwhal_geometry_core_planar_normalized_types_v1`).
     """
-    from OCP.BRep import BRep_Tool
-    from OCP.BRepAdaptor import BRepAdaptor_Surface
-    from OCP.GeomAbs import GeomAbs_SurfaceType
-    from OCP.GeomLib import GeomLib_IsPlanarSurface
-    from OCP.TopAbs import TopAbs_ShapeEnum
-    from OCP.TopExp import TopExp_Explorer
-    from OCP.TopoDS import TopoDS
-    counts = {}
-    exp = TopExp_Explorer(shape, TopAbs_ShapeEnum.TopAbs_FACE)
-    while exp.More():
-        face = TopoDS.Face(exp.Current())
-        kind = BRepAdaptor_Surface(face).GetType()
-        if kind == GeomAbs_SurfaceType.GeomAbs_BSplineSurface:
-            surface = BRep_Tool.Surface_s(face)
-            label = "PLANE" if GeomLib_IsPlanarSurface(surface, tolerance).IsPlanar() else "BSPLINE"
-        elif kind == GeomAbs_SurfaceType.GeomAbs_Plane:
-            label = "PLANE"
-        else:
-            label = str(kind)
-        counts[label] = counts.get(label, 0) + 1
-        exp.Next()
-    return counts
+    import ctypes
+    import json
+    from .. import native_geometry
+
+    data = _distance_bytes(shape)
+    with native_geometry._lock:
+        fn = _native_distance_fn(native_geometry, "planar_normalized_types")
+        n = int(fn(data, len(data), float(tolerance), None, 0))
+        if n > 0:
+            out = (ctypes.c_ubyte * n)()
+            n = int(fn(data, len(data), float(tolerance), out, n))
+    if n <= 0:
+        raise KernelError(f"native planar recognition failed ({n})")
+    return json.loads(bytes(out))
 
 
 #: Surface-type names in the order `narwhal_geometry_core_shape_facts_v1` counts them.
@@ -2533,17 +2526,28 @@ def face_signature(face):
     return {"area": mp["area"], "centroid": [float(v) for v in surface_centroid(face)]}
 
 
-def face_uv_info(face):
-    """Return ``(u0, u1, v0, v1, u_period, v_period)`` for `face`."""
-    _need()
-    from OCP.BRep import BRep_Tool
-    from OCP.BRepTools import BRepTools
+def _native_face_uv(face, points=(), tol=1e-7):
+    """`narwhal_geometry_core_face_uv_v1`: ``[u0, u1, v0, v1, u_period, v_period, (u, v)...]``."""
+    import ctypes
+    from .. import native_geometry
 
-    u0, u1, v0, v1 = BRepTools.UVBounds_s(face)
-    surf = BRep_Tool.Surface_s(face)
-    u_period = float(surf.UPeriod()) if surf.IsUPeriodic() else 0.0
-    v_period = float(surf.VPeriod()) if surf.IsVPeriodic() else 0.0
-    return float(u0), float(u1), float(v0), float(v1), u_period, v_period
+    data = _distance_bytes(face)
+    flat = [float(c) for p in points for c in (p[0], p[1], p[2])]
+    count = len(flat) // 3
+    out = (ctypes.c_double * (6 + 2 * count))()
+    source = (ctypes.c_double * max(1, len(flat)))(*flat)
+    with native_geometry._lock:
+        fn = _native_distance_fn(native_geometry, "face_uv")
+        status = int(fn(data, len(data), source, count, float(tol), out, 6 + 2 * count))
+    if status != 6 + 2 * count:
+        raise KernelError(f"native face parameters failed ({status})")
+    return list(out)
+
+
+def face_uv_info(face):
+    """Return ``(u0, u1, v0, v1, u_period, v_period)`` for `face`. NATIVE (`face_uv_v1`)."""
+    _need()
+    return tuple(_native_face_uv(face)[:6])
 
 
 def face_normal_samples(shape, u_fractions, v_fractions):
@@ -2578,16 +2582,11 @@ def face_normal_samples(shape, u_fractions, v_fractions):
 
 
 def point_uv_on_face(face, point, tol=1e-7):
-    """Project a 3-D `point` onto `face`'s exact underlying surface, returning ``(u, v)``."""
+    """Project a 3-D `point` onto `face`'s exact underlying surface, returning ``(u, v)``.
+    NATIVE (`face_uv_v1`, `ShapeAnalysis_Surface::ValueOfUV`)."""
     _need()
-    from OCP.BRep import BRep_Tool
-    from OCP.ShapeAnalysis import ShapeAnalysis_Surface
-    from OCP.gp import gp_Pnt
-
-    surf = BRep_Tool.Surface_s(face)
-    sas = ShapeAnalysis_Surface(surf)
-    uv = sas.ValueOfUV(gp_Pnt(float(point[0]), float(point[1]), float(point[2])), float(tol))
-    return float(uv.X()), float(uv.Y())
+    uv = _native_face_uv(face, [point], tol)
+    return uv[6], uv[7]
 
 
 def minimum_distance(left, right):
@@ -2637,6 +2636,9 @@ def _native_distance_fn(native_geometry, name):
         "split_curve_report": [ctypes.c_char_p, sz, ctypes.POINTER(ctypes.c_ubyte), sz,
                                ctypes.c_char_p, sz],
         "face_plane": [ctypes.c_char_p, sz, dp],
+        "planar_normalized_types": [ctypes.c_char_p, sz, ctypes.c_double,
+                                    ctypes.POINTER(ctypes.c_ubyte), sz],
+        "face_uv": [ctypes.c_char_p, sz, dp, sz, ctypes.c_double, dp, sz],
         "face_loops": [ctypes.c_char_p, sz, ctypes.c_uint32, ctypes.POINTER(ctypes.c_ubyte), sz,
                        ctypes.c_char_p, sz],
         "subobject_signature": [ctypes.c_char_p, sz, ctypes.c_uint32, ctypes.c_uint64,
