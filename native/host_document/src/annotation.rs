@@ -1,0 +1,261 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Text, leaders, dimensions and hatches: create and edit them as transactions (one Undo
+//! record per committed transaction), and describe them.
+//!
+//! Defaults (our spec, matching the application's measured behaviour):
+//! * a text or leader is placed on the given plane (the active construction plane),
+//!   justified left/top, in the document's current dimension style, so its height is
+//!   that style's text height (1 for the built-in default style);
+//! * a hatch uses the Solid pattern, rotation 0 and scale 1 unless told otherwise.
+//!
+//! An annotation carries no dimension-style overrides (none can be carried as one object
+//! yet), so there is no per-text height: the style's text height is the height.
+//! A hatch keeps its boundaries as exact curves in its plane (arcs stay arcs, NURBS stay
+//! NURBS); a boundary that is not closed and coplanar is refused.
+
+use crate::{ffi, Error, Id, Object, Result, Transaction};
+use std::sync::Arc;
+
+/// A plane: origin and two in-plane axes (x, y).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AnnotationPlane {
+    pub origin: [f64; 3],
+    pub x_axis: [f64; 3],
+    pub y_axis: [f64; 3],
+}
+
+impl AnnotationPlane {
+    pub const WORLD_XY: AnnotationPlane =
+        AnnotationPlane { origin: [0.0; 3], x_axis: [1.0, 0.0, 0.0], y_axis: [0.0, 1.0, 0.0] };
+    fn flat(&self) -> [f64; 9] {
+        let mut out = [0.0; 9];
+        out[..3].copy_from_slice(&self.origin);
+        out[3..6].copy_from_slice(&self.x_axis);
+        out[6..].copy_from_slice(&self.y_axis);
+        out
+    }
+}
+
+/// The dimension kinds host_document creates.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DimensionKind {
+    /// Horizontal along the plane's x axis: points = extension 1, extension 2, line point.
+    Linear,
+    /// Parallel to the extension points: points as `Linear`.
+    Aligned,
+    /// points = center, a point on the circle, line point.
+    Radius,
+    Diameter,
+    /// points = center, a point on each ray, a point on the arc.
+    Angular,
+}
+
+/// The Solid hatch pattern: openNURBS' built-in {B319435D-86B6-4D89-972D-1F75FEF0D950}.
+pub const SOLID_PATTERN: Id = Id([0x5d, 0x43, 0x19, 0xb3, 0xb6, 0x86, 0x89, 0x4d, 0x97, 0x2d, 0x1f, 0x75, 0xfe, 0xf0, 0xd9, 0x50]);
+
+/// openNURBS' built-in default dimension style {25B90869-0022-4E04-B498-98B4175F65FD}:
+/// what a document with no current style of its own annotates in.
+pub const DEFAULT_DIM_STYLE: Id = Id([0x69, 0x08, 0xb9, 0x25, 0x22, 0x00, 0x04, 0x4e, 0xb4, 0x98, 0x98, 0xb4, 0x17, 0x5f, 0x65, 0xfd]);
+
+/// A hatch's pattern, rotation (radians, ccw about the hatch plane's origin) and scale.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HatchSettings {
+    pub pattern: Id,
+    pub rotation: f64,
+    pub scale: f64,
+}
+
+impl Default for HatchSettings {
+    fn default() -> Self {
+        HatchSettings { pattern: SOLID_PATTERN, rotation: 0.0, scale: 1.0 }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AnnotationKind {
+    Text,
+    Leader,
+    Dimension(DimensionKind),
+    Hatch,
+}
+
+/// What an annotation or hatch object is.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AnnotationInfo {
+    pub kind: AnnotationKind,
+    pub text: String,
+    pub dim_style: Id,
+    /// A dimension's measured value: a length, or an angle in radians (0 for others).
+    pub measurement: f64,
+    /// openNURBS ON::TextHorizontalAlignment / ON::TextVerticalAlignment values.
+    pub alignment: (u8, u8),
+    pub hatch: Option<HatchSettings>,
+    /// Per hatch loop, the openNURBS class of its (exact, 2D) curve.
+    pub loop_classes: Vec<String>,
+}
+
+/// openNURBS ON::TextHorizontalAlignment::Left / ON::TextVerticalAlignment::Top.
+pub const ALIGN_LEFT: u8 = 0;
+pub const ALIGN_TOP: u8 = 0;
+
+struct Reader<'a>(&'a [u8], usize);
+impl Reader<'_> {
+    fn take(&mut self, n: usize) -> Result<&[u8]> {
+        let s = self.0.get(self.1..self.1 + n).ok_or_else(|| Error::new("truncated annotation description"))?;
+        self.1 += n;
+        Ok(s)
+    }
+    fn u8(&mut self) -> Result<u8> {
+        Ok(self.take(1)?[0])
+    }
+    fn u32(&mut self) -> Result<u32> {
+        Ok(u32::from_le_bytes(self.take(4)?.try_into().unwrap()))
+    }
+    fn f64(&mut self) -> Result<f64> {
+        Ok(f64::from_le_bytes(self.take(8)?.try_into().unwrap()))
+    }
+    fn id(&mut self) -> Result<Id> {
+        Ok(Id(self.take(16)?.try_into().unwrap()))
+    }
+    fn str(&mut self) -> Result<String> {
+        let n = self.u32()? as usize;
+        Ok(String::from_utf8_lossy(self.take(n)?).into_owned())
+    }
+}
+
+impl crate::Document {
+    /// The style a new annotation uses: (id, text height, arrow size); 0 sizes mean
+    /// openNURBS' built-in default style.
+    fn style_of(&self, id: Id) -> ([u8; 16], f64, f64) {
+        match self.dim_styles.iter().find(|d| d.id == id) {
+            Some(d) => (id.0, d.text_height, d.arrow_size),
+            None if id == Id::NIL => (DEFAULT_DIM_STYLE.0, 0.0, 0.0),
+            None => (id.0, 0.0, 0.0),
+        }
+    }
+
+    /// Describe a text, leader, dimension or hatch object.
+    pub fn annotation_info(&self, id: Id) -> Result<AnnotationInfo> {
+        let bytes = self.geometry_archive(id)?;
+        let raw = self.native.annotation_info(&bytes)?;
+        let mut r = Reader(&raw, 0);
+        let kind = match r.u8()? {
+            1 => AnnotationKind::Text,
+            2 => AnnotationKind::Leader,
+            3 => AnnotationKind::Dimension(DimensionKind::Linear),
+            4 => AnnotationKind::Dimension(DimensionKind::Aligned),
+            5 => AnnotationKind::Dimension(DimensionKind::Radius),
+            6 => AnnotationKind::Dimension(DimensionKind::Diameter),
+            7 => AnnotationKind::Dimension(DimensionKind::Angular),
+            8 => AnnotationKind::Hatch,
+            k => return Err(Error::new(format!("unknown annotation kind {k}"))),
+        };
+        let text = r.str()?;
+        let dim_style = r.id()?;
+        let measurement = r.f64()?;
+        let alignment = (r.u8()?, r.u8()?);
+        let (mut hatch, mut loop_classes) = (None, Vec::new());
+        if kind == AnnotationKind::Hatch {
+            hatch = Some(HatchSettings { pattern: r.id()?, rotation: r.f64()?, scale: r.f64()? });
+            for _ in 0..r.u32()? {
+                loop_classes.push(r.str()?);
+            }
+        }
+        Ok(AnnotationInfo { kind, text, dim_style, measurement, alignment, hatch, loop_classes })
+    }
+
+    fn check_hatch_settings(&self, s: &HatchSettings) -> Result<()> {
+        if s.pattern != SOLID_PATTERN && !self.hatch_patterns.iter().any(|p| p.id == s.pattern) {
+            return Err(Error::new("no such hatch pattern"));
+        }
+        if !(s.scale > 0.0 && s.scale.is_finite() && s.rotation.is_finite()) {
+            return Err(Error::new("a hatch needs a positive scale and a finite rotation"));
+        }
+        Ok(())
+    }
+}
+
+fn kind_code(kind: DimensionKind) -> u32 {
+    match kind {
+        DimensionKind::Linear => 0,
+        DimensionKind::Aligned => 1,
+        DimensionKind::Radius => 2,
+        DimensionKind::Diameter => 3,
+        DimensionKind::Angular => 4,
+    }
+}
+
+impl Transaction<'_> {
+    fn add_geometry(&mut self, geometry: Vec<u8>) -> Result<Id> {
+        let doc = self.document();
+        let object: Object = doc.new_object(Arc::from(geometry), doc.current_layer())?;
+        self.add_object(object)
+    }
+
+    fn current_style(&self) -> ([u8; 16], f64, f64) {
+        let doc = self.document();
+        doc.style_of(doc.current_dim_style())
+    }
+
+    /// A text object on `plane`, left/top justified, in the current dimension style.
+    pub fn add_text(&mut self, text: &str, plane: &AnnotationPlane) -> Result<Id> {
+        let (id, h, a) = self.current_style();
+        self.add_geometry(ffi::build_text((&id, h, a), &plane.flat(), text)?)
+    }
+
+    /// A leader through `points` (arrow at the first) with `text`, in the current style.
+    pub fn add_leader(&mut self, points: &[[f64; 3]], text: &str, plane: &AnnotationPlane) -> Result<Id> {
+        let (id, h, a) = self.current_style();
+        self.add_geometry(ffi::build_leader((&id, h, a), &plane.flat(), points, text)?)
+    }
+
+    /// A dimension of `kind` from its defining points (see [`DimensionKind`]); for the
+    /// three-point kinds the fourth point is ignored.
+    pub fn add_dimension(&mut self, kind: DimensionKind, points: &[[f64; 3]; 4], plane: &AnnotationPlane) -> Result<Id> {
+        let (id, h, a) = self.current_style();
+        self.add_geometry(ffi::build_dimension((&id, h, a), &plane.flat(), kind_code(kind), points)?)
+    }
+
+    /// A hatch bounded by closed coplanar curve archives (outer boundary first).
+    pub fn add_hatch(&mut self, boundaries: &[&[u8]], settings: &HatchSettings) -> Result<Id> {
+        let doc = self.document();
+        doc.check_hatch_settings(settings)?;
+        let mut plan = (boundaries.len() as u32).to_le_bytes().to_vec();
+        for b in boundaries {
+            plan.extend_from_slice(&(b.len() as u32).to_le_bytes());
+            plan.extend_from_slice(b);
+        }
+        let bytes = doc.native.build_hatch(&plan, &settings.pattern.0, settings.rotation, settings.scale, doc.tolerance)?;
+        self.add_geometry(bytes)
+    }
+
+    fn replace_geometry(&mut self, id: Id, geometry: Vec<u8>) -> Result<()> {
+        let doc = self.document();
+        let mut object = doc.object(id).ok_or_else(|| Error::new("no such object"))?.clone();
+        let info = crate::codec::parse_geometry_info(&ffi::geometry_info(&geometry)?)?;
+        object.geometry.class = info.class;
+        object.geometry.user_strings = info.user_strings;
+        object.geometry.payload = crate::Payload::Archive(Arc::from(geometry));
+        self.replace_object(object)
+    }
+
+    /// Replace the text of a text or leader object.
+    pub fn set_annotation_text(&mut self, id: Id, text: &str) -> Result<()> {
+        let doc = self.document();
+        let info = doc.annotation_info(id)?;
+        let (_, h, a) = doc.style_of(info.dim_style);
+        let bytes = ffi::edit_text(&doc.geometry_archive(id)?, (h, a), text)?;
+        self.replace_geometry(id, bytes)
+    }
+
+    /// Change a hatch's pattern, rotation and scale (its boundaries stay as they are).
+    pub fn set_hatch(&mut self, id: Id, settings: &HatchSettings) -> Result<()> {
+        let doc = self.document();
+        doc.check_hatch_settings(settings)?;
+        if doc.annotation_info(id)?.kind != AnnotationKind::Hatch {
+            return Err(Error::new("not a hatch"));
+        }
+        let bytes = doc.native.edit_hatch(&doc.geometry_archive(id)?, &settings.pattern.0, settings.rotation, settings.scale)?;
+        self.replace_geometry(id, bytes)
+    }
+}

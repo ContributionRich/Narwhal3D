@@ -14,6 +14,20 @@ mod sys {
     use std::ffi::{c_char, c_int, c_void};
     extern "C" {
         pub fn nhd_free(p: *mut c_void);
+        pub fn nhd_build_text(style: *const u8, text_height: f64, arrow_size: f64, plane: *const f64, text: *const c_char,
+            n: usize, size: *mut usize, error: *mut *mut c_char) -> *mut u8;
+        pub fn nhd_build_leader(style: *const u8, text_height: f64, arrow_size: f64, plane: *const f64, points: *const f64,
+            count: u32, text: *const c_char, n: usize, size: *mut usize, error: *mut *mut c_char) -> *mut u8;
+        pub fn nhd_build_dimension(style: *const u8, text_height: f64, arrow_size: f64, plane: *const f64, kind: u32,
+            points: *const f64, size: *mut usize, error: *mut *mut c_char) -> *mut u8;
+        pub fn nhd_edit_text(bytes: *const u8, nb: usize, text_height: f64, arrow_size: f64, text: *const c_char, n: usize,
+            size: *mut usize, error: *mut *mut c_char) -> *mut u8;
+        pub fn nhd_build_hatch(model: crate::read_only_model::ReadOnly, plan: *const u8, n: usize, pattern: *const u8,
+            rotation: f64, scale: f64, tolerance: f64, size: *mut usize, error: *mut *mut c_char) -> *mut u8;
+        pub fn nhd_edit_hatch(model: crate::read_only_model::ReadOnly, bytes: *const u8, nb: usize, pattern: *const u8,
+            rotation: f64, scale: f64, size: *mut usize, error: *mut *mut c_char) -> *mut u8;
+        pub fn nhd_annotation_info(model: crate::read_only_model::ReadOnly, bytes: *const u8, nb: usize, size: *mut usize,
+            error: *mut *mut c_char) -> *mut u8;
         pub fn nhd_new_model() -> *mut c_void;
         pub fn nhd_open(path: *const c_char, error: *mut *mut c_char) -> *mut c_void;
         pub fn nhd_close(model: *mut c_void);
@@ -147,6 +161,16 @@ mod imp {
         pub fn object_archive(&self, id: &[u8; 16], attributes: bool) -> Result<Vec<u8>, Error> {
             call!(nhd_object_archive(self.read(), id.as_ptr(), attributes as i32))
         }
+        pub fn build_hatch(&self, plan: &[u8], pattern: &[u8; 16], rotation: f64, scale: f64, tolerance: f64)
+            -> Result<Vec<u8>, Error> {
+            call!(nhd_build_hatch(self.read(), plan.as_ptr(), plan.len(), pattern.as_ptr(), rotation, scale, tolerance))
+        }
+        pub fn edit_hatch(&self, bytes: &[u8], pattern: &[u8; 16], rotation: f64, scale: f64) -> Result<Vec<u8>, Error> {
+            call!(nhd_edit_hatch(self.read(), bytes.as_ptr(), bytes.len(), pattern.as_ptr(), rotation, scale))
+        }
+        pub fn annotation_info(&self, bytes: &[u8]) -> Result<Vec<u8>, Error> {
+            call!(nhd_annotation_info(self.read(), bytes.as_ptr(), bytes.len()))
+        }
         pub fn save(&self, plan: &[u8], path: &Path) -> Result<(), Error> {
             let p = cpath(path)?;
             let mut error: *mut c_char = std::ptr::null_mut();
@@ -155,6 +179,22 @@ mod imp {
                 _ => Err(unsafe { take_error(error) }),
             }
         }
+    }
+    /// `style`: (id, text height, arrow size); `plane`: origin, x axis, y axis.
+    pub fn build_text(style: (&[u8; 16], f64, f64), plane: &[f64; 9], text: &str) -> Result<Vec<u8>, Error> {
+        call!(nhd_build_text(style.0.as_ptr(), style.1, style.2, plane.as_ptr(), text.as_ptr().cast(), text.len()))
+    }
+    pub fn build_leader(style: (&[u8; 16], f64, f64), plane: &[f64; 9], points: &[[f64; 3]], text: &str)
+        -> Result<Vec<u8>, Error> {
+        call!(nhd_build_leader(style.0.as_ptr(), style.1, style.2, plane.as_ptr(), points.as_ptr().cast(),
+            points.len() as u32, text.as_ptr().cast(), text.len()))
+    }
+    pub fn build_dimension(style: (&[u8; 16], f64, f64), plane: &[f64; 9], kind: u32, points: &[[f64; 3]; 4])
+        -> Result<Vec<u8>, Error> {
+        call!(nhd_build_dimension(style.0.as_ptr(), style.1, style.2, plane.as_ptr(), kind, points.as_ptr().cast()))
+    }
+    pub fn edit_text(bytes: &[u8], style: (f64, f64), text: &str) -> Result<Vec<u8>, Error> {
+        call!(nhd_edit_text(bytes.as_ptr(), bytes.len(), style.0, style.1, text.as_ptr().cast(), text.len()))
     }
     pub fn default_attributes() -> Result<Vec<u8>, Error> {
         call!(nhd_default_attributes())
@@ -290,8 +330,15 @@ mod imp {
         pub fn export(&self) -> Result<Vec<u8>, Error> { no() }
         pub fn object_archive(&self, _: &[u8; 16], _: bool) -> Result<Vec<u8>, Error> { no() }
         pub fn save(&self, _: &[u8], _: &Path) -> Result<(), Error> { no() }
+        pub fn build_hatch(&self, _: &[u8], _: &[u8; 16], _: f64, _: f64, _: f64) -> Result<Vec<u8>, Error> { no() }
+        pub fn edit_hatch(&self, _: &[u8], _: &[u8; 16], _: f64, _: f64) -> Result<Vec<u8>, Error> { no() }
+        pub fn annotation_info(&self, _: &[u8]) -> Result<Vec<u8>, Error> { no() }
     }
     pub fn default_attributes() -> Result<Vec<u8>, Error> { no() }
+    pub fn build_text(_: (&[u8; 16], f64, f64), _: &[f64; 9], _: &str) -> Result<Vec<u8>, Error> { no() }
+    pub fn build_leader(_: (&[u8; 16], f64, f64), _: &[f64; 9], _: &[[f64; 3]], _: &str) -> Result<Vec<u8>, Error> { no() }
+    pub fn build_dimension(_: (&[u8; 16], f64, f64), _: &[f64; 9], _: u32, _: &[[f64; 3]; 4]) -> Result<Vec<u8>, Error> { no() }
+    pub fn edit_text(_: &[u8], _: (f64, f64), _: &str) -> Result<Vec<u8>, Error> { no() }
     pub fn geometry_info(_: &[u8]) -> Result<Vec<u8>, Error> { no() }
     pub fn geometry_what(_: &[u8]) -> Result<Vec<u8>, Error> { no() }
     pub fn geometry_validity(_: &[u8]) -> Result<Vec<u8>, Error> { no() }

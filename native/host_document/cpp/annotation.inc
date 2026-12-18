@@ -1,0 +1,247 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Annotation and hatch objects: build, edit and describe (included by hostdoc.cpp).
+//
+// An annotation names its dimension style by id and carries NO style overrides (an
+// overridden annotation is refused by archive_of). The parent style handed to openNURBS
+// is the document's style as host_document knows it: openNURBS' default style with the
+// document style's id, text height and arrow size (the settings host_document edits).
+
+static ON_DimStyle nhd_parent_style(const uint8_t* id16, double text_height, double arrow_size) {
+    // 0: openNURBS' default size (the document's current style is the built-in default)
+    if (!(text_height >= 0.0) || !(arrow_size >= 0.0)) throw std::runtime_error("a dimension style needs positive sizes");
+    ON_DimStyle s(ON_DimStyle::Default);
+    ON_UUID id; std::memcpy(&id, id16, 16);
+    s.SetId(id);
+    if (text_height > 0.0) s.SetTextHeight(text_height);
+    if (arrow_size > 0.0) s.SetArrowSize(arrow_size);
+    return s;
+}
+
+static ON_Plane nhd_plane(const double* p9) {
+    const ON_Plane plane(ON_3dPoint(p9[0], p9[1], p9[2]), ON_3dVector(p9[3], p9[4], p9[5]), ON_3dVector(p9[6], p9[7], p9[8]));
+    if (!plane.IsValid()) throw std::runtime_error("the annotation plane is not valid");
+    return plane;
+}
+
+static ON_wString nhd_text(const char* utf8, size_t n) {
+    return ON_wString(ON_String(utf8, static_cast<int>(n)));
+}
+
+static uint8_t* nhd_give_annotation(const ON_Annotation& a, size_t* size) {
+    if (a.HasDimensionStyleOverrides()) throw std::runtime_error("the annotation would need dimension style overrides");
+    return give(archive_of(a), size);
+}
+
+// The hatch pattern index of `id`: openNURBS' Solid (a system pattern, index -1) or a
+// pattern of the opened file.
+static int nhd_pattern_index(const ONX_Model& m, const uint8_t* id16) {
+    ON_UUID id; std::memcpy(&id, id16, 16);
+    if (id == ON_HatchPattern::Solid.Id()) return ON_HatchPattern::Solid.Index();
+    const ON_ModelComponent* c = m.ComponentFromId(ON_ModelComponent::Type::HatchPattern, id).ModelComponent();
+    if (!c) throw std::runtime_error("no such hatch pattern");
+    return c->Index();
+}
+
+static ON_UUID nhd_pattern_id(const ONX_Model& m, int index) {
+    if (index == ON_HatchPattern::Solid.Index()) return ON_HatchPattern::Solid.Id();
+    const ON_ModelComponent* c = m.ComponentFromIndex(ON_ModelComponent::Type::HatchPattern, index).ModelComponent();
+    return c ? c->Id() : ON_nil_uuid;
+}
+
+extern "C" {
+
+uint8_t* nhd_build_text(const uint8_t* style16, double text_height, double arrow_size, const double* plane9,
+                        const char* text, size_t n, size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] {
+        const ON_DimStyle style = nhd_parent_style(style16, text_height, arrow_size);
+        const ON_wString t = nhd_text(text, n);
+        if (t.IsEmpty()) throw std::runtime_error("a text needs some text");
+        ON_Text a;
+        if (!a.Create(static_cast<const wchar_t*>(t), &style, nhd_plane(plane9)))
+            throw std::runtime_error("openNURBS refused the text");
+        r = nhd_give_annotation(a, size);
+    });
+    return r;
+}
+
+uint8_t* nhd_build_leader(const uint8_t* style16, double text_height, double arrow_size, const double* plane9,
+                          const double* points, uint32_t count, const char* text, size_t n, size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] {
+        if (count < 2) throw std::runtime_error("a leader needs at least two points");
+        const ON_DimStyle style = nhd_parent_style(style16, text_height, arrow_size);
+        std::vector<ON_3dPoint> p;
+        for (uint32_t i = 0; i < count; ++i) p.emplace_back(points[3 * i], points[3 * i + 1], points[3 * i + 2]);
+        const ON_wString t = nhd_text(text, n);
+        ON_Leader a;
+        if (!a.Create(static_cast<const wchar_t*>(t), &style, static_cast<int>(count), p.data(), nhd_plane(plane9), false, 0.0))
+            throw std::runtime_error("openNURBS refused the leader");
+        r = nhd_give_annotation(a, size);
+    });
+    return r;
+}
+
+// kind: 0 linear (along the plane's x axis), 1 aligned, 2 radius, 3 diameter, 4 angular.
+// p (4 points): linear/aligned: ext0, ext1, dimension line point; radial: center, point on
+// the circle, dimension line point; angular: center, point on ray 1, point on ray 2, arc point.
+uint8_t* nhd_build_dimension(const uint8_t* style16, double text_height, double arrow_size, const double* plane9,
+                             uint32_t kind, const double* p12, size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] {
+        const ON_DimStyle style = nhd_parent_style(style16, text_height, arrow_size);
+        const ON_Plane plane = nhd_plane(plane9);
+        ON_3dPoint p[4];
+        for (int i = 0; i < 4; ++i) p[i] = ON_3dPoint(p12[3 * i], p12[3 * i + 1], p12[3 * i + 2]);
+        switch (kind) {
+        case 0: case 1: {
+            ON_DimLinear d;
+            const bool ok = kind == 0
+                ? d.Create(ON::AnnotationType::Rotated, style.Id(), plane, plane.xaxis, p[0], p[1], p[2], 0.0)
+                : p[0].DistanceTo(p[1]) > ON_ZERO_TOLERANCE &&
+                      ON_DimLinear::CreateAligned(p[0], p[1], p[2], plane.zaxis, style.Id(), &d) != nullptr;
+            if (!ok) throw std::runtime_error("openNURBS refused the linear dimension");
+            r = nhd_give_annotation(d, size);
+            break;
+        }
+        case 2: case 3: {
+            ON_DimRadial d;
+            if (p[0].DistanceTo(p[1]) <= ON_ZERO_TOLERANCE ||
+                !d.Create(kind == 2 ? ON::AnnotationType::Radius : ON::AnnotationType::Diameter, style.Id(), plane, p[0], p[1], p[2]))
+                throw std::runtime_error("openNURBS refused the radial dimension");
+            r = nhd_give_annotation(d, size);
+            break;
+        }
+        case 4: {
+            ON_DimAngular d;
+            if (!d.Create(style.Id(), plane, plane.xaxis, p[0], p[1], p[2], p[3]))
+                throw std::runtime_error("openNURBS refused the angular dimension");
+            r = nhd_give_annotation(d, size);
+            break;
+        }
+        default: throw std::runtime_error("unknown dimension kind");
+        }
+    });
+    return r;
+}
+
+// Replace the text of a text or leader; the parent style is the annotation's own.
+uint8_t* nhd_edit_text(const uint8_t* bytes, size_t nb, double text_height, double arrow_size, const char* text, size_t n,
+                       size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] {
+        auto o = object_from(Bytes(bytes, bytes + nb));
+        ON_Annotation* a = ON_Annotation::Cast(o.get());
+        if (!a || !(ON_Text::Cast(a) || ON_Leader::Cast(a))) throw std::runtime_error("only a text or a leader has editable text");
+        const ON_UUID sid = a->DimensionStyleId();
+        const ON_DimStyle style = nhd_parent_style(reinterpret_cast<const uint8_t*>(&sid), text_height, arrow_size);
+        const ON_wString t = nhd_text(text, n);
+        if (ON_Text::Cast(a) && t.IsEmpty()) throw std::runtime_error("a text needs some text");
+        if (!a->ReplaceTextString(static_cast<const wchar_t*>(t), &style)) throw std::runtime_error("openNURBS refused the text");
+        r = nhd_give_annotation(*a, size);
+    });
+    return r;
+}
+
+// A hatch of closed, coplanar boundary curves (outer first) kept as exact 2D curves in
+// the hatch plane. plan: u32 count, then [u32 length, curve archive] each.
+uint8_t* nhd_build_hatch(const void* model, const uint8_t* plan, size_t n, const uint8_t* pattern16, double rotation,
+                         double scale, double tolerance, size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] {
+        const ONX_Model& m = static_cast<const Model*>(model)->model;
+        if (!(scale > 0.0) || !std::isfinite(rotation)) throw std::runtime_error("a hatch needs a positive scale and a finite rotation");
+        In in{plan, n};
+        const uint32_t count = in.u32();
+        if (count == 0) throw std::runtime_error("a hatch needs a boundary");
+        std::vector<std::unique_ptr<ON_Curve>> curves;
+        for (uint32_t i = 0; i < count; ++i) curves.push_back(typed_from<ON_Curve>(in.blob(), "a curve"));
+        ON_Plane plane;
+        if (!curves[0]->IsClosed() || !curves[0]->IsPlanar(&plane, tolerance))
+            throw std::runtime_error("a hatch boundary must be a closed planar curve");
+        ON_SimpleArray<const ON_Curve*> loops;
+        for (const auto& c : curves) {
+            if (!c->IsClosed()) throw std::runtime_error("a hatch boundary must be a closed planar curve");
+            if (!c->IsInPlane(plane, tolerance)) throw std::runtime_error("the hatch boundaries are not in one plane");
+            loops.Append(c.get());
+        }
+        // Loops are 2D curves in the hatch plane: the exact curve, moved into plane
+        // coordinates (an affine change of basis: arcs and NURBS stay exact).
+        ON_Xform to_plane;
+        to_plane.ChangeBasis(ON_Plane::World_xy, plane);
+        ON_Hatch h;
+        h.SetPlane(plane);
+        for (int i = 0; i < loops.Count(); ++i) {
+            std::unique_ptr<ON_Curve> c2(loops[i]->DuplicateCurve());
+            if (!c2 || !c2->Transform(to_plane) || !c2->ChangeDimension(2)) throw std::runtime_error("a hatch boundary cannot be moved into its plane");
+            ON_HatchLoop* loop = new ON_HatchLoop(c2.release(), i ? ON_HatchLoop::ltInner : ON_HatchLoop::ltOuter);
+            h.AddLoop(loop);
+        }
+        h.SetPatternIndex(nhd_pattern_index(m, pattern16));
+        h.SetPatternRotation(rotation);
+        h.SetPatternScale(scale);
+        if (!h.IsValid()) throw std::runtime_error("openNURBS refused the hatch");
+        r = give(archive_of(h), size);
+    });
+    return r;
+}
+
+uint8_t* nhd_edit_hatch(const void* model, const uint8_t* bytes, size_t nb, const uint8_t* pattern16, double rotation,
+                        double scale, size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] {
+        if (!(scale > 0.0) || !std::isfinite(rotation)) throw std::runtime_error("a hatch needs a positive scale and a finite rotation");
+        auto h = typed_from<ON_Hatch>(Bytes(bytes, bytes + nb), "a hatch");
+        h->SetPatternIndex(nhd_pattern_index(static_cast<const Model*>(model)->model, pattern16));
+        h->SetPatternRotation(rotation);
+        h->SetPatternScale(scale);
+        r = give(archive_of(*h), size);
+    });
+    return r;
+}
+
+// kind u8 (1 text, 2 leader, 3 linear, 4 aligned, 5 radius, 6 diameter, 7 angular,
+// 8 hatch); plain text; style id; measurement; horizontal and vertical alignment (u8);
+// hatch: pattern id, rotation, scale, loop count, then per loop the curve class name.
+uint8_t* nhd_annotation_info(const void* model, const uint8_t* bytes, size_t nb, size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] {
+        auto o = object_from(Bytes(bytes, bytes + nb));
+        Out out;
+        if (const ON_Hatch* h = ON_Hatch::Cast(o.get())) {
+            out.u8(8); out.str(L""); out.id(ON_nil_uuid); out.f64(0.0); out.u8(0); out.u8(0);
+            out.id(nhd_pattern_id(static_cast<const Model*>(model)->model, h->PatternIndex()));
+            out.f64(h->PatternRotation()); out.f64(h->PatternScale());
+            out.u32(static_cast<uint32_t>(h->LoopCount()));
+            for (int i = 0; i < h->LoopCount(); ++i) {
+                const ON_Curve* c = h->Loop(i) ? h->Loop(i)->Curve() : nullptr;
+                out.str(c ? ON_wString(c->ClassId()->ClassName()) : ON_wString(L""));
+            }
+            r = give(out.b, size);
+            return;
+        }
+        const ON_Annotation* a = ON_Annotation::Cast(o.get());
+        if (!a) throw std::runtime_error("not an annotation or a hatch");
+        uint8_t kind = 0;
+        double measure = 0.0;
+        switch (a->Type()) {
+        case ON::AnnotationType::Text: kind = 1; break;
+        case ON::AnnotationType::Leader: kind = 2; break;
+        case ON::AnnotationType::Rotated: kind = 3; break;
+        case ON::AnnotationType::Aligned: kind = 4; break;
+        case ON::AnnotationType::Radius: kind = 5; break;
+        case ON::AnnotationType::Diameter: kind = 6; break;
+        case ON::AnnotationType::Angular: case ON::AnnotationType::Angular3pt: kind = 7; break;
+        default: throw std::runtime_error("not implemented yet: this annotation type");
+        }
+        if (const ON_Dimension* d = ON_Dimension::Cast(a)) measure = d->Measurement();
+        ON::TextHorizontalAlignment hz; ON::TextVerticalAlignment vt;
+        a->GetAlignment(hz, vt);
+        out.u8(kind); out.str(a->PlainText()); out.id(a->DimensionStyleId()); out.f64(measure);
+        out.u8(static_cast<uint8_t>(hz)); out.u8(static_cast<uint8_t>(vt));
+        r = give(out.b, size);
+    });
+    return r;
+}
+
+}  // extern "C"

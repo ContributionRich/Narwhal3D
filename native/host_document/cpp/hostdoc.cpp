@@ -100,12 +100,29 @@ template <class F> int guard(char** error, F&& f) {
     return 1;
 }
 
+// Every dimension style id an annotation archive of this process has named. A
+// standalone archive has no tables, and openNURBS resets an annotation's style id it
+// cannot find in the archive manifest to the default style (Read3dmReferencedComponentId,
+// MEASURED: a text in style "Mech" came back in the default style), so object_from
+// lists these ids in the reading archive's manifest. Callers hold the Rust-side openNURBS
+// lock, so the registry needs no lock of its own.
+static std::vector<ON_UUID>& annotation_styles() {
+    static std::vector<ON_UUID> ids;
+    return ids;
+}
+static void remember_style(const ON_UUID& id) {
+    if (id == ON_nil_uuid) return;
+    auto& ids = annotation_styles();
+    if (std::find(ids.begin(), ids.end(), id) == ids.end()) ids.push_back(id);
+}
+
 // An object's complete archive: WriteObject of a private duplicate (userdata may
 // DeleteAfterWrite, so the document's own object is never written).
 Bytes archive_of(const ON_Object& object) {
     if (const auto* a = dynamic_cast<const ON_Annotation*>(&object))
         if (a->HasDimensionStyleOverrides())
             throw std::runtime_error("not implemented yet: an annotation with dimension style overrides cannot be carried as one object");
+    if (const auto* a = dynamic_cast<const ON_Annotation*>(&object)) remember_style(a->DimensionStyleId());
     std::unique_ptr<ON_Object> copy(object.Duplicate());
     if (!copy) throw std::runtime_error("object duplication failed");
     ON_Write3dmBufferArchive archive(0, max_stream, archive_3dm_version, ON::Version());
@@ -117,6 +134,12 @@ Bytes archive_of(const ON_Object& object) {
 std::unique_ptr<ON_Object> object_from(const Bytes& bytes) {
     ON_Read3dmBufferArchive archive(bytes.size(), bytes.data(), false, archive_3dm_version, ON::Version());
     archive.SetReferencedComponentIndexMapping(false);   // a standalone archive has no tables
+    auto& manifest = const_cast<ON_ComponentManifest&>(archive.Manifest());
+    for (const ON_UUID& id : annotation_styles()) {
+        ON_wString assigned;
+        manifest.AddComponentToManifest(ON_ModelComponent::Type::DimStyle, 0, ON_nil_uuid, id,
+                                        static_cast<const wchar_t*>(ON_IdToString(id)), assigned);
+    }
     ON_Object* raw = nullptr;
     const int rc = archive.ReadObject(&raw);
     std::unique_ptr<ON_Object> owned(raw);
@@ -1648,3 +1671,4 @@ extern "C" double nhd_unit_scale(uint32_t from, uint32_t to) {
         return 0.0;
     return ON::UnitScale(a, b);
 }
+#include "annotation.inc"

@@ -11,6 +11,7 @@ fn main() {
     geometry_core();
     println!("cargo:rerun-if-changed=cpp/hostdoc.cpp");
     println!("cargo:rerun-if-changed=cpp/display.inc");
+    println!("cargo:rerun-if-changed=cpp/annotation.inc");
     println!("cargo:rerun-if-changed=cpp/exact_form.cpp");
     println!("cargo:rerun-if-changed=../brep_writer/main.cpp");
     println!("cargo:rerun-if-env-changed=NARWHAL_OPENNURBS_TREE");
