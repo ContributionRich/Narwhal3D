@@ -32,11 +32,14 @@ narwhal-ui-paint-wgpu = { path = "../ui_paint_wgpu" }
 narwhal_command_core = { path = "../command_core" }
 # The preferences file (application_core's user settings, shared with the Blender host).
 narwhal-application-core = { path = "../application_core" }
-arboard = { version = "=3.6.1", default-features = false }
+arboard = { version = "=3.6.1", default-features = false, features = ["image-data"] }
 serde_json = "=1.0.154"
 base64 = "=0.22.1"
 # Picture images (PNG decode) and view captures (PNG encode).
 png = "=0.18.1"
+# Pure-Rust JPEG decoding for Picture (packaged; no host image library).
+zune-core = "=0.5.3"
+zune-jpeg = "=0.5.15"
 pollster = "=0.4.0"
 wgpu = "=30.0.1"
 winit = "=0.30.13"
@@ -46,6 +49,10 @@ narwhal-host-scene = { path = "../host_scene", optional = true }
 # Native file dialogs (Open/Save): the XDG desktop portal over D-Bus on Linux (pure
 # Rust, no GTK), Win32 on Windows. Headless runs and tests use typed paths.
 rfd = { version = "=0.18.0", optional = true, default-features = false, features = ["xdg-portal"] }
+
+[dev-dependencies]
+# Test fixtures only: JPEG pictures written in the tests.
+jpeg-encoder = { version = "=0.6.1", default-features = false }
 
 [features]
 exact = ["dep:narwhal-host-scene"]

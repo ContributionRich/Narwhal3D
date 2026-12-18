@@ -365,6 +365,10 @@ mod window {
             }
             self.memory = Some(text);
         }
+        fn get_image(&mut self) -> Option<(u32, u32, Vec<u8>)> {
+            let i = self.system.as_mut()?.get_image().ok()?;
+            Some((i.width as u32, i.height as u32, i.bytes.into_owned()))
+        }
     }
 
     pub struct Win {

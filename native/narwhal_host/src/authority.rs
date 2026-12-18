@@ -1268,7 +1268,7 @@ pub fn display_cache(doc: &hd::Document) -> Result<crate::document::Document, St
 
 /// The Picture objects among `shown`: the image each object's material names (embedded
 /// in the document) on its rectangle. Unchanged objects keep `before`'s decode. An image
-/// the host cannot decode (not PNG) is left out; its rectangle draws in its material.
+/// the host cannot decode (not PNG or JPEG) is left out; its rectangle draws in its material.
 pub fn pictures(
     doc: &hd::Document,
     shown: &crate::document::Document,
@@ -1292,7 +1292,7 @@ pub fn pictures(
         let Ok(Some((_, bytes))) = doc.picture_image(hd::Id(o.id)) else {
             continue;
         };
-        let Ok((width, height, rgba)) = crate::document::decode_png(bytes) else {
+        let Ok((width, height, rgba)) = crate::document::decode_image(bytes) else {
             continue;
         };
         let cv = |k: usize| {

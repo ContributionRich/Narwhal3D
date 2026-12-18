@@ -42,6 +42,10 @@ mod viewmenu;
 pub trait Clipboard {
     fn get(&mut self) -> Option<String>;
     fn set(&mut self, text: String);
+    /// The clipboard's image as RGBA8 rows, top first (None: no image).
+    fn get_image(&mut self) -> Option<(u32, u32, Vec<u8>)> {
+        None
+    }
 }
 
 /// In-process clipboard (headless runs, tests, or no system clipboard).
@@ -108,6 +112,8 @@ pub struct App {
     inserting: Option<insert::Pending>,
     /// A running Picture (corners being picked).
     picturing: Option<picture::Pending>,
+    /// Picture with no file yet: a typed path or Ctrl+V (the clipboard image) answers.
+    picture_wait: bool,
     /// What the open modal dialog's answer is for.
     dialog_purpose: Option<dialogs::Purpose>,
     /// A requested view capture (the host renders it: `service_capture`).
@@ -618,6 +624,7 @@ impl App {
             prop_choices: Vec::new(),
             inserting: None,
             picturing: None,
+            picture_wait: false,
             dialog_purpose: None,
             capture: None,
             annotating: None,
@@ -900,7 +907,7 @@ impl App {
             },
             "picture" => match path {
                 Some(p) => self.begin_picture(p),
-                None => Err("Picture: type \"Picture <path>.png\"".into()),
+                None => self.picture_source(),
             },
             "viewcapturetofile" => self.request_capture(path),
             "units" => self.units_command(),
@@ -1529,6 +1536,7 @@ impl App {
             || self.doc_prompt.is_some()
             || self.inserting.is_some()
             || self.picturing.is_some()
+            || self.picture_wait
             || self.annotating.is_some();
         self.hud.prompt = self.runner.prompt().map(str::to_string);
         if !active {
@@ -3019,6 +3027,9 @@ impl App {
         if let Some(c) = self.report_key(key, text) {
             return c;
         }
+        if self.picture_wait && key == Key::V && mods & crate::camera::MOD_CTRL != 0 {
+            return self.picture_paste();
+        }
         // Escape closes an open menu first (its submenus one at a time).
         if key == Key::Esc {
             if let Some(c) = self.chrome_input(ChromeInput::Escape) {
@@ -3066,6 +3077,12 @@ impl App {
             Action::Run(line) if self.annotating.is_some() => {
                 self.hud.cmd.clear();
                 let c = self.annotation_input(&line);
+                self.sync();
+                c
+            }
+            Action::Run(line) if self.picture_wait => {
+                self.hud.cmd.clear();
+                let c = self.picture_source_input(&line);
                 self.sync();
                 c
             }
@@ -3146,7 +3163,9 @@ impl App {
             }
             Action::Cancel if self.doc_prompt.is_some() => self.doc_prompt_cancel(),
             Action::Cancel if self.inserting.is_some() => self.insert_cancel(),
-            Action::Cancel if self.picturing.is_some() => self.picture_cancel(),
+            Action::Cancel if self.picturing.is_some() || self.picture_wait => {
+                self.picture_cancel()
+            }
             Action::Cancel if self.annotating.is_some() => self.annotation_cancel(),
             Action::Cancel if self.gum_menu.strength_prompt => {
                 self.gum_menu.strength_prompt = false;

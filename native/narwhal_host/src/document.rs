@@ -105,13 +105,44 @@ pub struct Picture {
     pub rgba: Vec<u8>,
 }
 
-/// Decodes a PNG to RGBA8 (width, height, rows). Other formats are refused by name.
+/// Decodes a picture image (PNG or JPEG) to RGBA8 (width, height, rows, top first).
+/// Other formats are refused by name.
+pub fn decode_image(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
+    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        decode_jpeg(bytes)
+    } else if bytes.starts_with(b"\x89PNG") {
+        decode_png(bytes)
+    } else {
+        Err("not a PNG or JPEG image; only PNG and JPEG pictures are implemented".into())
+    }
+}
+
+/// Decodes a JPEG (zune-jpeg, pure Rust) to RGBA8.
+pub fn decode_jpeg(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
+    use zune_core::colorspace::ColorSpace;
+    use zune_core::options::DecoderOptions;
+    let options = DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::RGBA);
+    let mut d = zune_jpeg::JpegDecoder::new_with_options(
+        zune_core::bytestream::ZCursor::new(bytes),
+        options,
+    );
+    let px = d
+        .decode()
+        .map_err(|e| format!("the JPEG could not be decoded: {e:?}"))?;
+    let (w, h) = d.dimensions().ok_or("the JPEG has no size")?;
+    if px.len() != w * h * 4 {
+        return Err("the JPEG decoded to an unexpected size".into());
+    }
+    Ok((w as u32, h as u32, px))
+}
+
+/// Decodes a PNG to RGBA8 (width, height, rows).
 pub fn decode_png(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
     let mut d = png::Decoder::new(std::io::Cursor::new(bytes));
     d.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
-    let mut r = d.read_info().map_err(|e| {
-        format!("not a PNG image the host can read ({e}); only PNG pictures are implemented")
-    })?;
+    let mut r = d
+        .read_info()
+        .map_err(|e| format!("not a PNG image the host can read ({e})"))?;
     let mut buf = vec![0; r.output_buffer_size().ok_or("the PNG is too large")?];
     let info = r
         .next_frame(&mut buf)

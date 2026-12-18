@@ -41,6 +41,7 @@ impl App {
             || self.renaming.is_some()
             || self.inserting.is_some()
             || self.picturing.is_some()
+            || self.picture_wait
             || self.annotating.is_some()
             || self.gum_typed.is_some()
             || self.gum_menu.strength_prompt

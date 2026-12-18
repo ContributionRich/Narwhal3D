@@ -8,7 +8,8 @@
 //! second corner's offset along the CPlane x axis and its height follows the image's
 //! aspect, on the side of the second corner (DERIVED from "retains the same aspect").
 //! The image is embedded in the document (host_document `add_picture`), so it is saved
-//! with it. Only PNG images are implemented; others are refused by name.
+//! with it. PNG and JPEG images are implemented (JPEG: zune-jpeg, pure Rust); others
+//! are refused by name.
 //!
 //! Options (MEASURED help wording; typed at the first-corner prompt). Every option keeps
 //! the image aspect (the help's "retains the same aspect"), so a third point only gives
@@ -20,6 +21,8 @@
 //!   construction plane, upward along its z axis;
 //! * Center: the center, then a corner (the width is twice the corner's CPlane-x offset);
 //! * AroundCurve: not implemented yet (refused by name).
+//!
+//! `Picture` with no path waits for a typed path, or Ctrl+V for the clipboard image.
 //!
 //! `ViewCaptureToFile <path>` writes the active viewport as a PNG of its own size
 //! (OURS: none of the reference Picture options -- width, height, scale, transparent background --
@@ -156,7 +159,8 @@ impl App {
     pub(super) fn begin_picture(&mut self, path: std::path::PathBuf) -> Result<String, String> {
         let bytes =
             std::fs::read(&path).map_err(|e| format!("Picture: {}: {e}", path.display()))?;
-        let (w, h, _) = crate::document::decode_png(&bytes).map_err(|e| format!("Picture: {e}"))?;
+        let (w, h, _) =
+            crate::document::decode_image(&bytes).map_err(|e| format!("Picture: {e}"))?;
         let cam = &self.scene.views[self.scene.active].camera;
         self.picturing = Some(Pending {
             path: path.display().to_string(),
@@ -308,7 +312,66 @@ impl App {
         quiet()
     }
 
+    /// `Picture` with no path: waits for a typed path or Ctrl+V (MEASURED help: "Or,
+    /// press Ctrl+V if there is an image stored in Clipboard").
+    pub(super) fn picture_source(&mut self) -> Result<String, String> {
+        self.picture_wait = true;
+        self.hud.cmd.set_last("Picture");
+        Ok("Picture: type the image path (PNG or JPEG), or press Ctrl+V to use the clipboard image".into())
+    }
+
+    pub(super) fn picture_source_input(&mut self, line: &str) -> Changed {
+        let path = line.trim().trim_matches('"');
+        if path.is_empty() {
+            return self.picture_cancel();
+        }
+        self.picture_wait = false;
+        let msg = self.begin_picture(std::path::PathBuf::from(path));
+        self.hud.cmd.message(match msg {
+            Ok(m) | Err(m) => m,
+        });
+        quiet()
+    }
+
+    /// Ctrl+V while Picture waits for an image: the clipboard image, embedded as a PNG
+    /// named by its content (OURS: "clipboard-<hash>.png", so the same image reuses one
+    /// embedding and a different one never collides).
+    pub(super) fn picture_paste(&mut self) -> Changed {
+        let Some((w, h, rgba)) = self.clipboard.get_image() else {
+            self.hud.cmd.message(
+                "Picture: the clipboard holds no image; type a path or press Ctrl+V again",
+            );
+            return quiet();
+        };
+        let png = match crate::document::encode_png(w, h, &rgba) {
+            Ok(p) => p,
+            Err(e) => {
+                self.hud.cmd.message(format!("Picture: {e}"));
+                return quiet();
+            }
+        };
+        // FNV-1a over the PNG bytes.
+        let hash = png.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
+            (h ^ *b as u64).wrapping_mul(0x100_0000_01b3)
+        });
+        self.picture_wait = false;
+        let cam = &self.scene.views[self.scene.active].camera;
+        self.picturing = Some(Pending {
+            path: format!("clipboard-{hash:016x}.png"),
+            bytes: png,
+            aspect: h as f64 / w as f64,
+            first: None,
+            more: Vec::new(),
+            mode: Shape::Corners,
+            axes: [cam.cplane[1], cam.cplane[2], cam.cplane[3]],
+        });
+        self.hud.cmd.message(FIRST);
+        self.sync();
+        quiet()
+    }
+
     pub(super) fn picture_cancel(&mut self) -> Changed {
+        self.picture_wait = false;
         self.picturing = None;
         self.hud.cmd.message("Picture: cancelled");
         self.sync();
@@ -439,6 +502,115 @@ mod tests {
             0.5
         )
         .is_none());
+    }
+
+    /// JPEG pictures decode (pure Rust) with the image's own size and colours; formats
+    /// that are neither PNG nor JPEG are refused by name.
+    #[test]
+    fn jpeg_pictures_decode_and_others_are_refused() {
+        let (w, h) = (16u16, 8u16);
+        let mut rgb = Vec::new();
+        for _ in 0..h {
+            for x in 0..w {
+                rgb.extend(if x < 8 { [220, 0, 0] } else { [0, 0, 220] });
+            }
+        }
+        let mut jpg = Vec::new();
+        jpeg_encoder::Encoder::new(&mut jpg, 95)
+            .encode(&rgb, w, h, jpeg_encoder::ColorType::Rgb)
+            .unwrap();
+        let (dw, dh, px) = crate::document::decode_image(&jpg).unwrap();
+        assert_eq!((dw, dh, px.len()), (16, 8, 16 * 8 * 4));
+        let at = |x: usize, y: usize| &px[(y * 16 + x) * 4..(y * 16 + x) * 4 + 4];
+        assert!(
+            at(2, 4)[0] > 180 && at(2, 4)[2] < 50,
+            "left red: {:?}",
+            at(2, 4)
+        );
+        assert!(
+            at(13, 4)[2] > 180 && at(13, 4)[0] < 50,
+            "right blue: {:?}",
+            at(13, 4)
+        );
+        assert_eq!(at(13, 4)[3], 255, "opaque");
+        let gif = b"GIF89a\x01\x00\x01\x00";
+        let e = crate::document::decode_image(gif).unwrap_err();
+        assert!(e.contains("only PNG and JPEG"), "{e}");
+        // Through the command: a JPEG picture keeps its 2:1 aspect.
+        use super::super::tests::{four_views, typed};
+        let dir = std::env::temp_dir().join(format!("nh-picture-jpg-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("ref.jpg");
+        std::fs::write(&path, &jpg).unwrap();
+        let mut a = four_views();
+        a.scene.active = 0;
+        typed(
+            &mut a,
+            &format!("Picture {}\n0,0,0\n4,3,0\n", path.display()),
+        );
+        let p = a
+            .scene
+            .doc
+            .pictures
+            .values()
+            .next()
+            .expect("a picture")
+            .clone();
+        assert_eq!(p.corners[2], [4.0, 2.0, 0.0]);
+        assert_eq!((p.width, p.height), (16, 8));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// `Picture` with no path waits; Ctrl+V takes the clipboard image (aspect kept,
+    /// embedded under its content name); an empty clipboard says so and keeps waiting.
+    #[test]
+    fn ctrl_v_pictures_the_clipboard_image() {
+        use super::super::tests::{four_views, typed};
+        use narwhal_ui_core::routing::Key;
+        struct Img(Option<(u32, u32, Vec<u8>)>);
+        impl crate::app::Clipboard for Img {
+            fn get(&mut self) -> Option<String> {
+                None
+            }
+            fn set(&mut self, _: String) {}
+            fn get_image(&mut self) -> Option<(u32, u32, Vec<u8>)> {
+                self.0.clone()
+            }
+        }
+        let mut a = four_views();
+        a.scene.active = 0;
+        a.clipboard = Box::new(Img(None));
+        typed(&mut a, "Picture\n");
+        assert!(a.picture_wait);
+        a.key(Key::V, crate::camera::MOD_CTRL, "v");
+        let said = a.hud.cmd.transcript().last().unwrap().clone();
+        assert!(said.contains("no image"), "{said}");
+        assert!(a.picture_wait, "still waiting");
+        // 3 x 1 pixels: aspect 1/3.
+        a.clipboard = Box::new(Img(Some((3, 1, [10u8, 20, 30, 255].repeat(3)))));
+        a.key(Key::V, crate::camera::MOD_CTRL, "v");
+        assert!(!a.picture_wait && a.picturing.is_some());
+        typed(&mut a, "0,0,0\n6,1,0\n");
+        let p = a
+            .scene
+            .doc
+            .pictures
+            .values()
+            .next()
+            .expect("a picture")
+            .clone();
+        assert_eq!(p.corners[2], [6.0, 2.0, 0.0]);
+        assert_eq!(p.rgba, [10u8, 20, 30, 255].repeat(3));
+        let d = &a.history.authority.as_ref().unwrap().doc;
+        let id = d.object_ids()[0];
+        let (name, _) = d.picture_image(id).unwrap().unwrap();
+        assert!(
+            name.starts_with("clipboard-") && name.ends_with(".png"),
+            "{name}"
+        );
+        // Esc while waiting cancels.
+        typed(&mut a, "Picture\n\u{1b}");
+        assert!(!a.picture_wait);
     }
 
     /// Picture places the PNG exactly (aspect kept), saves it inside the document, and
