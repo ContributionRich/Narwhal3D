@@ -287,6 +287,36 @@ pub(crate) fn atomic_write(path: &Path, data: &Map<String, Value>) -> Result<(),
     result.map_err(|err| io_error_code(&err))
 }
 
+/// The preferences file (`NARWHAL3D_SETTINGS_FILE`, else the platform location) for
+/// Rust hosts that link this crate directly.
+pub fn preferences_path() -> Result<PathBuf, &'static str> {
+    resolve_settings_path(None, None, None, None, None)
+}
+
+/// The preferences for display: a missing, unreadable or corrupt file reads as empty.
+pub fn read_preferences(path: &Path) -> Map<String, Value> {
+    read_json(path, false).unwrap_or_default()
+}
+
+/// Read-modify-write of the preferences under the same lock as the C ABI: `edit`
+/// changes only the keys it owns, every other key is kept, and the file is replaced
+/// atomically. An existing file that cannot be read is refused rather than replaced;
+/// unchanged content is not rewritten.
+pub fn update_preferences(
+    path: &Path,
+    edit: impl FnOnce(&mut Map<String, Value>),
+) -> Result<(), &'static str> {
+    let lock = USER_SETTINGS_LOCK.get_or_init(|| Mutex::new(()));
+    let _guard = lock.lock().map_err(|_| "registry_poisoned")?;
+    let mut data = read_json(path, true)?;
+    let before = data.clone();
+    edit(&mut data);
+    if data == before && path.exists() {
+        return Ok(());
+    }
+    atomic_write(path, &data)
+}
+
 pub(crate) fn dispatch(input: &[u8], lock: &Mutex<()>) -> Vec<u8> {
     let text = match std::str::from_utf8(input) {
         Ok(text) => text,
@@ -410,6 +440,31 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn update_preferences_keeps_other_keys_and_refuses_unreadable_files() {
+        let root = ScratchDir::new("update");
+        let path = root.0.join("preferences.json");
+        fs::write(&path, br#"{"theme":"dark","ai_config":{"model":"m"}}"#).unwrap();
+        update_preferences(&path, |m| {
+            m.insert("ortho".into(), json!(true));
+        })
+        .unwrap();
+        let data = read_preferences(&path);
+        assert_eq!(data["theme"], json!("dark"));
+        assert_eq!(data["ai_config"], json!({"model": "m"}));
+        assert_eq!(data["ortho"], json!(true));
+        let dir = root.0.join("dir.json");
+        fs::create_dir(&dir).unwrap();
+        assert!(
+            update_preferences(&dir, |m| {
+                m.insert("ortho".into(), json!(true));
+            })
+            .is_err()
+        );
+        assert!(dir.is_dir());
+        assert!(read_preferences(&dir).is_empty());
     }
 
     #[test]

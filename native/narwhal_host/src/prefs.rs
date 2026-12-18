@@ -1,18 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! User preferences the native host keeps between sessions, in the app's preferences
-//! file (`narwhal_app_paths::settings_path`, the file application_core's user settings
+//! file (application_core's user settings: the same file and code its C ABI
 //! and the Blender host use). The keys and defaults are the shared ones
 //! (`narwhal3d/preferences.py` DEFAULTS), so both hosts agree: `grid_snap`, `ortho`,
 //! `gumball`, `osnap_modes`, `osnap_disabled`, `osnap_project`.
 //!
-//! Read like application_core's `read_json`: a missing, corrupt or non-object file reads
-//! as empty, and a value of the wrong type (or an unknown snap name) is that key's
-//! default. Written read-modify-write: every other key is kept, an existing file that
-//! cannot be READ (permissions, a folder in its place) is refused rather than replaced,
-//! and the new file replaces the old atomically (sibling temp + rename).
-//!
-//! Not linked to application_core itself: its `serde =1.0.229` pin (a yanked release)
-//! cannot share a lock file with this crate's `serde 1.0.230`.
+//! Read and written through application_core's user settings (the same code and lock
+//! as its C ABI): a missing, corrupt or non-object file reads as empty, and a value of
+//! the wrong type (or an unknown snap name) is that key's default. Writes keep every
+//! other key, refuse an existing file that cannot be read, and replace atomically.
+use narwhal_application_core::user_settings as us;
 use narwhal_host_snaps::{Mode as Snap, Modes};
 use serde_json::{Map, Value};
 use std::path::{Path, PathBuf};
@@ -80,64 +77,22 @@ impl Prefs {
 
 /// The app's preferences file (`NARWHAL3D_SETTINGS_FILE`, else the platform location).
 pub fn path() -> Result<PathBuf, String> {
-    let p = narwhal_app_paths::Platform::current();
-    narwhal_app_paths::settings_path(p, None, None, None, None)
-        .map_err(|e| format!("preferences file: {e}"))
-}
-
-/// The file's JSON object. `for_write`: an existing file that cannot be read is an
-/// error (a missing one is empty); otherwise anything unreadable is empty.
-fn read(path: &Path, for_write: bool) -> Result<Map<String, Value>, String> {
-    match std::fs::read(path) {
-        Ok(bytes) => Ok(match serde_json::from_slice(&bytes) {
-            Ok(Value::Object(m)) => m,
-            _ => Map::new(),
-        }),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound || !for_write => Ok(Map::new()),
-        Err(e) => Err(format!(
-            "preferences file {} is unreadable ({e}); not overwritten",
-            path.display()
-        )),
-    }
+    us::preferences_path().map_err(|e| format!("preferences file: {e}"))
 }
 
 /// The preferences in `path` (defaults where absent or invalid).
 pub fn load(path: &Path) -> Prefs {
-    Prefs::from_map(&read(path, false).unwrap_or_default())
+    Prefs::from_map(&us::read_preferences(path))
 }
 
-/// Saves `prefs` into `path`, keeping every other key; unchanged content is not
-/// rewritten.
+/// Saves `prefs` into `path`, keeping every other key.
 pub fn save(path: &Path, prefs: &Prefs) -> Result<(), String> {
-    let mut data = read(path, true)?;
-    let before = data.clone();
-    prefs.write_into(&mut data);
-    if data == before && path.exists() {
-        return Ok(());
-    }
-    let dir = path
-        .parent()
-        .filter(|d| !d.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    std::fs::create_dir_all(dir).map_err(|e| format!("preferences folder: {e}"))?;
-    let name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("preferences.json");
-    let tmp = dir.join(format!(".{name}.{}.tmp", std::process::id()));
-    let bytes = serde_json::to_vec_pretty(&Value::Object(data)).map_err(|e| e.to_string())?;
-    let written = (|| {
-        use std::io::Write;
-        let mut f = std::fs::File::create(&tmp)?;
-        f.write_all(&bytes)?;
-        f.sync_all()?;
-        std::fs::rename(&tmp, path)
-    })();
-    if let Err(e) = written {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(format!("preferences file {}: {e}", path.display()));
-    }
-    Ok(())
+    us::update_preferences(path, |data| prefs.write_into(data)).map_err(|e| {
+        format!(
+            "preferences file {} could not be written ({e}); not overwritten",
+            path.display()
+        )
+    })
 }
 
 #[cfg(test)]
@@ -191,7 +146,7 @@ mod tests {
             ..Prefs::default()
         };
         save(&f, &p).unwrap();
-        let data = read(&f, false).unwrap();
+        let data = us::read_preferences(&f);
         assert_eq!(data["theme"], json!("dark"));
         assert_eq!(data["ai_config"], json!({"model": "m"}));
         assert_eq!(data["osnap_modes"], json!(["Int"]));

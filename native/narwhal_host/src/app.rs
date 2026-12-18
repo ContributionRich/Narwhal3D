@@ -8122,8 +8122,9 @@ mod preferences {
         // The next update writes the change (no explicit save needed).
         typed(&mut a, "\u{1b}");
         let text = std::fs::read_to_string(&f).unwrap();
-        assert!(text.contains("\"ortho\": true"), "{text}");
-        assert!(text.contains("\"theme\": \"dark\""), "{text}");
+        let data: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(data["ortho"], true, "{text}");
+        assert_eq!(data["theme"], "dark", "{text}");
         a.save_prefs().unwrap();
         let mut b = app();
         b.load_prefs(f.clone());
