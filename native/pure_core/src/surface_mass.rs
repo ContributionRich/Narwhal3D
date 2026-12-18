@@ -40,7 +40,7 @@ const MAX_SUBDIV_DEPTH: usize = 4;
 const SUBDIV_REL_TOL: f64 = 1e-11;
 const STACK_ORDER_LIMIT: usize = 8;
 
-type P3 = [f64; 3];
+pub(crate) type P3 = [f64; 3];
 
 #[derive(Clone, Copy, Debug, Default)]
 struct RawIntegrals {
@@ -102,7 +102,7 @@ impl SurfaceMass {
     }
 }
 
-fn cross(a: P3, b: P3) -> P3 {
+pub(crate) fn cross(a: P3, b: P3) -> P3 {
     [
         a[1] * b[2] - a[2] * b[1],
         a[2] * b[0] - a[0] * b[2],
@@ -110,11 +110,11 @@ fn cross(a: P3, b: P3) -> P3 {
     ]
 }
 
-fn dot(a: P3, b: P3) -> f64 {
+pub(crate) fn dot(a: P3, b: P3) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
-fn norm(v: P3) -> f64 {
+pub(crate) fn norm(v: P3) -> f64 {
     dot(v, v).sqrt()
 }
 
@@ -143,7 +143,7 @@ pub(crate) fn validate_surface(srf: &SurfaceRecord) -> bool {
 }
 
 /// Distinct knot breaks in `[t0, t1]` for one parameter direction.
-fn knot_breaks(knots: &[f64], order: usize, count: usize) -> Vec<f64> {
+pub(crate) fn knot_breaks(knots: &[f64], order: usize, count: usize) -> Vec<f64> {
     let t0 = knots[order - 2];
     let t1 = knots[count - 1];
     let span = t1 - t0;

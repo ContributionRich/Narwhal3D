@@ -173,6 +173,7 @@ pub mod units_layer_states;
 pub mod user_text_policy;
 pub mod vector_export;
 pub mod vector_export_job;
+pub mod volume_moments;
 pub mod weld;
 pub mod zoom_dynamic;
 

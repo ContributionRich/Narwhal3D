@@ -182,7 +182,8 @@
       "vector_export_job",
       "detmath_lint",
       "curvature",
-      "area_moments"
+      "area_moments",
+      "volume_moments"
     ]
   },
   "RUST_INTEGRATION_FILES": {
@@ -527,7 +528,8 @@
       "native/pure_core/tests/portable/mod.rs",
       "native/pure_core/tests/curvature.rs",
       "native/pure_core/tests/crv_deviation_golden.rs",
-      "native/pure_core/tests/area_moments.rs"
+      "native/pure_core/tests/area_moments.rs",
+      "native/pure_core/tests/volume_moments.rs"
     ]
   },
   "RUST_REQUIRED_MODULE_FILES": {
@@ -574,7 +576,8 @@
       "native/pure_core/src/dxf_export_plan.rs",
       "native/pure_core/src/vector_export_job.rs",
       "native/pure_core/src/curvature.rs",
-      "native/pure_core/src/crv_deviation.rs"
+      "native/pure_core/src/crv_deviation.rs",
+      "native/pure_core/src/volume_moments.rs"
     ]
   },
   "PURE_CORE_PARSE_EXPORTS": {

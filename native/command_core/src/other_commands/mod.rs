@@ -30,3 +30,4 @@ pub mod sweep_sessions;
 pub mod torus;
 pub mod tube;
 pub mod units_session;
+pub mod volume_moments;
