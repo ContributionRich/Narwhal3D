@@ -1,0 +1,14 @@
+[package]
+name = "narwhal-host-select"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+publish = false
+
+[lib]
+name = "narwhal_host_select"
+
+[workspace]
+
+[dependencies]
+narwhal_ui_core = { path = "../ui_core" }
