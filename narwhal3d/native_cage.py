@@ -287,3 +287,43 @@ def inside_count(origin, axes, degrees, counts, points):
         return 0
     n = bound[1](f, s, (ctypes.c_double * len(pts)).from_buffer(pts), len(pts) // 3)
     return None if n < 0 else int(n)
+
+
+#: `bounding_frame` refusals by code, worded for the user.
+BOUNDING_ERRORS = {-4: "the captives have no extent to cage",
+                   -5: "PointCount must be at least 2 in every direction"}
+
+
+def bounding_frame(points, plane_axes, degrees, counts):
+    """``(origin, axes, degrees, counts)`` of the BoundingBox controller around `points`
+    in `plane_axes` (Rust `Cage::bounding`), a negative refusal code, or None when the
+    core is unavailable or the input is invalid."""
+    lib = native_surface._lib()
+    fn = getattr(lib, "narwhal_pure_core_cage_bounding_frame", None) if lib else None
+    if fn is None:
+        return None
+    d = ctypes.POINTER(ctypes.c_double)
+    u = ctypes.POINTER(ctypes.c_uint64)
+    fn.argtypes = [d, ctypes.c_size_t, d, u, d, u]
+    fn.restype = ctypes.c_int32
+    try:
+        if not points or len(points) > _MAX_POINTS or len(plane_axes) != 3:
+            return None
+        pts = array.array("d", (c for p in points for c in _xyz(p)))
+        plane = array.array("d", (c for a in plane_axes for c in _xyz(a)))
+        shape = array.array("Q", [*(operator.index(v) for v in degrees),
+                                  *(operator.index(v) for v in counts)])
+        if len(shape) != 6 or any(v > 1 << 32 for v in shape):
+            return None
+    except _INPUT_ERRORS + (OverflowError,):
+        return None
+    out_f = array.array("d", [0.0]) * 12
+    out_s = array.array("Q", [0]) * 6
+    rc = fn((ctypes.c_double * len(pts)).from_buffer(pts), len(pts) // 3,
+            (ctypes.c_double * 9).from_buffer(plane), (ctypes.c_uint64 * 6).from_buffer(shape),
+            (ctypes.c_double * 12).from_buffer(out_f), (ctypes.c_uint64 * 6).from_buffer(out_s))
+    if rc != 0:
+        return rc if rc in BOUNDING_ERRORS else None
+    return ((out_f[0], out_f[1], out_f[2]),
+            [list(out_f[3:6]), list(out_f[6:9]), list(out_f[9:12])],
+            [int(v) for v in out_s[:3]], [int(v) for v in out_s[3:]])

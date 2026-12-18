@@ -129,11 +129,17 @@ class Ctx:
 def run(named, select, opts_=()):
     ctx = Ctx(named)
     ctx.selection = list(select)
-    c = type(commands.COMMANDS["cageedit"])()
+    cls = type(commands.COMMANDS["cageedit"])
+    cls.reset_sticky()
+    c = cls()
     for k, v in opts_:
         c.opt[k] = v
     msg, done = c.begin(ctx)
-    if not done:
+    # MEASURED order: control object, coordinate system, cage parameters, region --
+    # each accepted with Enter.
+    for _ in range(4):
+        if done:
+            break
         msg, done = c.feed("", ctx)
     return ctx, msg
 
@@ -162,13 +168,59 @@ print("\n-- the command builds a bounding-box cage --")
 circle = bridge.make_circle((5, 3, 2), 4.0)            # box x 1..9, y -1..7, z = 2 (flat)
 lifted = bridge.make_circle((5, 3, 6), 4.0)            # gives the cage height 2..6
 ctx, msg = run([("ring", circle), ("top", lifted)], ["ring", "top"],
-               [("PointCountX", 2), ("PointCountY", 2), ("PointCountZ", 2),
-                ("DegreeX", 1), ("DegreeY", 1), ("DegreeZ", 1)])
+               [("XPointCount", 2), ("YPointCount", 2), ("ZPointCount", 2),
+                ("XDegree", 1), ("YDegree", 1), ("ZDegree", 1)])
 check(ctx.added == ["Cage_1"] and "2 x 2 x 2" in (msg or ""), f"a 2x2x2 cage is created ({msg!r})")
 binding = cage.binding_of(ctx.geom_by_name("Cage_1")) if ctx.added else None
 check(binding is not None and binding["origin"] == [1.0, -1.0, 2.0]
       and binding["axes"] == [[8.0, 0.0, 0.0], [0.0, 8.0, 0.0], [0.0, 0.0, 4.0]],
       f"the cage is the captives' exact bounding box ({binding and binding['origin']})")
+
+print("\n-- the measured prompt order, every stage accepting Enter --")
+cls = type(commands.COMMANDS["cageedit"])
+cls.reset_sticky()
+pctx = Ctx([("ring", circle), ("top", lifted)])
+pctx.selection = ["ring", "top"]
+c = cls()
+c.begin(pctx)
+seen = [c.prompt]
+for _ in range(3):
+    c.feed("", pctx)
+    seen.append(c.prompt)
+check(seen == ["Select control object ( BoundingBox  Line  Rectangle  Box ):",
+               "Coordinate system <World> ( CPlane  World ):",
+               "Cage parameters ( XPointCount=4  YPointCount=4  ZPointCount=4  "
+               "XDegree=3  YDegree=3  ZDegree=3 ):",
+               "Region to edit <Global> ( Global ):"],
+      f"control object -> coordinate system -> cage parameters -> region ({seen})")
+msg, done = c.feed("Banana", pctx)
+check(not done and "choose one of" in msg, f"unknown input re-prompts ({msg!r})")
+c.feed("", pctx)
+check(pctx.added == ["Cage_1"], "Enter at the region prompt creates the cage")
+
+print("\n-- CPlane coordinate system and sticky cage parameters --")
+rot = types.SimpleNamespace(origin=(0.0, 0.0, 0.0), xaxis=(0.0, 1.0, 0.0),
+                            yaxis=(-1.0, 0.0, 0.0), zaxis=(0.0, 0.0, 1.0))
+cls.reset_sticky()
+pctx = Ctx([("ring", circle), ("top", lifted)])
+pctx.selection = ["ring", "top"]
+pctx.active_cplane = lambda: rot
+c = cls()
+c.begin(pctx)
+for token in ("", "CPlane", "XPointCount=2", "XDegree=1", "", ""):
+    msg, done = c.feed(token, pctx)
+check(done and pctx.added == ["Cage_1"], f"a CPlane-aligned bounding cage is created ({msg!r})")
+b = cage.binding_of(pctx.geom_by_name("Cage_1")) if pctx.added else None
+check(b is not None and b["axes"][0] == [0.0, 8.0, 0.0] and b["axes"][1] == [-8.0, 0.0, 0.0]
+      and b["counts"] == [2, 4, 4] and b["degrees"] == [1, 3, 3],
+      f"the cage follows the CPlane axes with the typed X parameters ({b and b['axes']})")
+c2 = cls()
+c2.begin(pctx)
+c2.feed("", pctx)
+check(c2.prompt.startswith("Coordinate system <CPlane>") and c2.opt["XPointCount"] == 2
+      and c2.opt["XDegree"] == 1,
+      f"the coordinate system and cage parameters are sticky ({c2.prompt!r})")
+cls.reset_sticky()
 
 print("\n-- an unmoved cage changes nothing --")
 before = euclid(ctx.geom_by_name("ring"))
@@ -334,7 +386,7 @@ check(back is not None and abs(occt.volume(back) - math.pi * 4.0 * 5.0) < 1e-6
 holed = bridge.make_planar_srf([r3.PolylineCurve([r3.Point3d(*p) for p in
                                                   ((0, 0, 0), (4, 0, 0), (4, 4, 0), (0, 4, 0), (0, 0, 0))]),
                                 bridge.make_circle((2, 2, 0), 1.0)])[0]
-ctx, msg = run([("holed", holed)], ["holed"], [("PointCountZ", 2)])
+ctx, msg = run([("holed", holed)], ["holed"], [("ZPointCount", 2)])
 check(ctx.added == ["Cage_1"], f"a trimmed (holed) surface is accepted ({msg!r})")
 edit_cage(ctx, "Cage_1", {5: (0.0, 0.0, 1.0)})
 hshape = shape_of(ctx.geom_by_name("holed"))
@@ -342,14 +394,16 @@ check(hshape is not None and occt.is_valid(hshape) and occt.face_count(hshape) =
       and len(occt._unique_edges(hshape)) == len(occt._unique_edges(shape_of(holed))),
       "the holed surface deforms as one valid face and keeps its hole's trim")
 print("\n-- honest refusals --")
-ctx, msg = run([("ring", circle)], ["ring"], [("PointCountX", 1)])
+ctx, msg = run([("ring", circle)], ["ring"], [("XPointCount", 1)])
 check(not ctx.added and "at least 2" in (msg or ""), f"PointCount=1 is refused ({msg!r})")
 
 print("\n-- Line, Rectangle, and Box controllers deform exact NURBS captives --")
 def run_controller(named, select, mode, feeds, opts_=()):
     ctx = Ctx(named)
     ctx.selection = []
-    c = type(commands.COMMANDS["cageedit"])()
+    cls = type(commands.COMMANDS["cageedit"])
+    cls.reset_sticky()
+    c = cls()
     for k, v in opts_:
         c.opt[k] = v
     c.begin(ctx)
@@ -359,11 +413,14 @@ def run_controller(named, select, mode, feeds, opts_=()):
     c.feed("", ctx)
     for token in feeds:
         msg, done = c.feed(token, ctx)
+    check(not done and c.prompt.startswith("Cage parameters"),
+          f"{mode} controller asks for the cage parameters after its picks ({c.prompt!r})")
+    msg, done = c.feed("", ctx)
     check(done, f"{mode} controller completes ({msg!r})")
     return ctx, msg
 
-lin_opts = [("PointCountX", 2), ("PointCountY", 2), ("PointCountZ", 2),
-            ("DegreeX", 1), ("DegreeY", 1), ("DegreeZ", 1)]
+lin_opts = [("XPointCount", 2), ("YPointCount", 2), ("ZPointCount", 2),
+            ("XDegree", 1), ("YDegree", 1), ("ZDegree", 1)]
 # Line controller around planar circle: true 1D 2x1x1 cage; lifting q[1] by +2 lifts each CV by 2u.
 ctx, msg = run_controller([("ring", circle)], ["ring"], "Line", ["1,3,2", "9,3,2"], lin_opts)
 check(ctx.added == ["Cage_1"] and "2 x 1 x 1" in (msg or ""),

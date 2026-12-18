@@ -24,6 +24,8 @@
 const ERR_NULL: i32 = -1;
 const ERR_INPUT: i32 = -2;
 const ERR_SHORT_BUFFER: i32 = -3;
+const ERR_NO_EXTENT: i32 = -4;
+const ERR_COUNT: i32 = -5;
 const MAX_COUNT: usize = 64;
 const CONTROLLER_LINE: u32 = 1;
 const CONTROLLER_RECTANGLE: u32 = 2;
@@ -404,6 +406,58 @@ impl Cage {
         Some(m)
     }
 
+    /// OURS: the BoundingBox controller -- the box around `points` (the captives' control
+    /// points) in the orthonormal frame `plane_axes` (World or the active CPlane). The
+    /// reference sizes the cage from the object bounding box; a control point outside the
+    /// cage would not move, so the box must hold every control point. An exactly flat
+    /// direction gets one cage point and degree 0 (small nonzero thickness is still
+    /// geometry, not noise). Err: `ERR_NO_EXTENT` when every direction is flat,
+    /// `ERR_COUNT` when an active direction asks for fewer than 2 points.
+    pub fn bounding(
+        points: &[[f64; 3]],
+        plane_axes: [[f64; 3]; 3],
+        degrees: [usize; 3],
+        counts: [usize; 3],
+    ) -> Result<Cage, i32> {
+        let axes = validate_orthonormal_axes(plane_axes).ok_or(ERR_INPUT)?;
+        if points.is_empty() || points.iter().any(|p| !finite3(*p)) {
+            return Err(ERR_INPUT);
+        }
+        let mut lo = [f64::INFINITY; 3];
+        let mut hi = [f64::NEG_INFINITY; 3];
+        for p in points {
+            for d in 0..3 {
+                let t = dot(*p, axes[d]);
+                lo[d] = lo[d].min(t);
+                hi[d] = hi[d].max(t);
+            }
+        }
+        let size = [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]];
+        if size.iter().any(|s| !s.is_finite()) {
+            return Err(ERR_INPUT);
+        }
+        if size.iter().all(|s| *s <= 0.0) {
+            return Err(ERR_NO_EXTENT);
+        }
+        let mut origin = [0.0; 3];
+        let mut out_axes = [[0.0; 3]; 3];
+        let mut out_counts = [1usize; 3];
+        let mut out_degrees = [0usize; 3];
+        for d in 0..3 {
+            origin = add(origin, scale(axes[d], lo[d]));
+            if size[d] == 0.0 {
+                continue;
+            }
+            if counts[d] < 2 || counts[d] > MAX_COUNT {
+                return Err(ERR_COUNT);
+            }
+            out_axes[d] = scale(axes[d], size[d]);
+            out_counts[d] = counts[d];
+            out_degrees[d] = degrees[d].clamp(1, counts[d] - 1);
+        }
+        Cage::new(origin, out_axes, out_degrees, out_counts).ok_or(ERR_INPUT)
+    }
+
     /// OURS: Build a true 1D Line-controller cage (`count x 1 x 1`, degree `(deg, 0, 0)`)
     /// spanning `start..end`. Displacement-form deformation preserves exact perpendicular
     /// offsets of arbitrary 3D captives while deforming along `u in [0, 1]`.
@@ -657,6 +711,75 @@ pub unsafe extern "C" fn narwhal_pure_core_cage_inside_count(
     input.iter().filter(|p| cage.local(**p).is_some()).count() as i64
 }
 
+/// The BoundingBox controller frame around `count` points in `plane_axes` (9 doubles).
+/// `requested_shape` = degrees then counts (6 values). Writes `out_frame` (12 doubles)
+/// and `out_shape` (6 values) and returns 0, or negative: -4 no extent, -5 a direction
+/// needs at least 2 points, -2 bad input, -1 null.
+/// # Safety
+/// `points` holds `count` triples; the other buffers their declared sizes.
+#[cfg_attr(feature = "c-abi", no_mangle)]
+pub unsafe extern "C" fn narwhal_pure_core_cage_bounding_frame(
+    points: *const f64,
+    count: usize,
+    plane_axes: *const f64,
+    requested_shape: *const u64,
+    out_frame: *mut f64,
+    out_shape: *mut u64,
+) -> i32 {
+    if points.is_null()
+        || plane_axes.is_null()
+        || requested_shape.is_null()
+        || out_frame.is_null()
+        || out_shape.is_null()
+    {
+        return ERR_NULL;
+    }
+    if count == 0 || count > 10_000_000 {
+        return ERR_INPUT;
+    }
+    let (Some(input), Some(plane), Some(shape)) = (
+        read_points(points, count),
+        crate::checked_slice(plane_axes, 9),
+        crate::checked_slice(requested_shape, 6),
+    ) else {
+        return ERR_INPUT;
+    };
+    let mut sizes = [0usize; 6];
+    for (slot, value) in sizes.iter_mut().zip(shape) {
+        let Ok(v) = usize::try_from(*value) else {
+            return ERR_INPUT;
+        };
+        *slot = v;
+    }
+    let axes = [
+        [plane[0], plane[1], plane[2]],
+        [plane[3], plane[4], plane[5]],
+        [plane[6], plane[7], plane[8]],
+    ];
+    let cage = match Cage::bounding(
+        &input,
+        axes,
+        [sizes[0], sizes[1], sizes[2]],
+        [sizes[3], sizes[4], sizes[5]],
+    ) {
+        Ok(cage) => cage,
+        Err(code) => return code,
+    };
+    let (Some(f), Some(s)) = (
+        crate::checked_slice_mut(out_frame, 12),
+        crate::checked_slice_mut(out_shape, 6),
+    ) else {
+        return ERR_NULL;
+    };
+    f[..3].copy_from_slice(&cage.origin);
+    for d in 0..3 {
+        f[3 + 3 * d..6 + 3 * d].copy_from_slice(&cage.axes[d]);
+        s[d] = cage.degrees[d] as u64;
+        s[3 + d] = cage.counts[d] as u64;
+    }
+    0
+}
+
 fn spans_overlap(a_ptr: usize, a_bytes: usize, b_ptr: usize, b_bytes: usize) -> bool {
     if a_bytes == 0 || b_bytes == 0 {
         return false;
@@ -866,6 +989,61 @@ mod tests {
             }
             assert_map_matches_deform(&cage, &lattice, &got);
         }
+    }
+
+    #[test]
+    fn bounding_frame_in_world_and_cplane() {
+        let pts = [[1.0, -1.0, 2.0], [9.0, 7.0, 6.0], [5.0, 3.0, 4.0]];
+        let world = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        let c = Cage::bounding(&pts, world, [3, 3, 3], [4, 4, 4]).unwrap();
+        assert_eq!(c.origin, [1.0, -1.0, 2.0]);
+        assert_eq!(c.axes, [[8.0, 0.0, 0.0], [0.0, 8.0, 0.0], [0.0, 0.0, 4.0]]);
+        // a flat captive collapses that direction to one point, degree 0
+        let flat = [[0.0, 0.0, 2.0], [4.0, 3.0, 2.0]];
+        let c = Cage::bounding(&flat, world, [3, 3, 3], [4, 4, 4]).unwrap();
+        assert_eq!((c.counts, c.degrees), ([4, 4, 1], [3, 3, 0]));
+        assert_eq!(c.axes[2], [0.0; 3]);
+        // degree clamps to count - 1
+        let c = Cage::bounding(&pts, world, [3, 3, 3], [2, 3, 4]).unwrap();
+        assert_eq!(c.degrees, [1, 2, 3]);
+        // a CPlane rotated 90 degrees about Z: its X is world Y
+        let rot = [[0.0, 1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, 1.0]];
+        let c = Cage::bounding(&pts, rot, [1, 1, 1], [2, 2, 2]).unwrap();
+        for p in &pts {
+            assert!(c.local(*p).is_some(), "{p:?} must be inside");
+        }
+        assert_eq!(c.axes[0], [0.0, 8.0, 0.0]);
+        assert_eq!(c.axes[1], [-8.0, 0.0, 0.0]);
+        assert_eq!(
+            Cage::bounding(&[[1.0, 1.0, 1.0]], world, [3, 3, 3], [4, 4, 4]).err(),
+            Some(ERR_NO_EXTENT)
+        );
+        assert_eq!(
+            Cage::bounding(&pts, world, [3, 3, 3], [1, 4, 4]).err(),
+            Some(ERR_COUNT)
+        );
+        let skew = [[1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        assert_eq!(
+            Cage::bounding(&pts, skew, [3, 3, 3], [4, 4, 4]).err(),
+            Some(ERR_INPUT)
+        );
+        let flat_pts: Vec<f64> = pts.iter().flatten().copied().collect();
+        let axes: Vec<f64> = world.iter().flatten().copied().collect();
+        let shape = [3u64, 3, 3, 4, 4, 4];
+        let (mut f, mut s) = ([0.0; 12], [0u64; 6]);
+        let rc = unsafe {
+            narwhal_pure_core_cage_bounding_frame(
+                flat_pts.as_ptr(),
+                3,
+                axes.as_ptr(),
+                shape.as_ptr(),
+                f.as_mut_ptr(),
+                s.as_mut_ptr(),
+            )
+        };
+        assert_eq!(rc, 0);
+        assert_eq!(&f[..6], &[1.0, -1.0, 2.0, 8.0, 0.0, 0.0]);
+        assert_eq!(s, [3, 3, 3, 4, 4, 4]);
     }
 
     #[test]

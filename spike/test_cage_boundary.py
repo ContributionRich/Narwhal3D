@@ -45,7 +45,21 @@ class Context(commands.NarwhalContext):
         return oid, base_name
 
 
+def _run(cmd, ctx):
+    """Begin, then accept the MEASURED prompts (control object, coordinate system, cage
+    parameters, region) with Enter until the command finishes."""
+    msg, done = cmd.begin(ctx)
+    for _ in range(4):
+        if done:
+            break
+        msg, done = cmd.feed('', ctx)
+    return msg, done
+
+
 class BoundaryTests(unittest.TestCase):
+    def setUp(self):
+        surface.CageEditCmd.reset_sticky()
+
     def test_loaded_native_core_rejects_non_identity_shapes(self):
         axes = ((1, 0, 0), (0, 1, 0), (0, 0, 1))
         for degrees, counts in (((0, 1, 1), (2, 2, 2)), ((0, 1, 1), (1, 2, 2))):
@@ -55,12 +69,12 @@ class BoundaryTests(unittest.TestCase):
                 ((length, 0, 0), axes[1], axes[2]), (1, 1, 1), (2, 2, 2)))
 
     def test_invalid_command_values_refused_before_builder_and_without_undo(self):
-        for key in ('PointCountX', 'DegreeX'):
+        for key in ('XPointCount', 'XDegree'):
             for value in (float('nan'), float('inf'), -1, 1.5, 1000, None, 'bad'):
                 with self.subTest(key=key, value=value):
                     ctx = Context(); cmd = surface.CageEditCmd(); cmd.opt[key] = value
                     with patch.object(cage, 'make_cage', side_effect=AssertionError('builder reached')):
-                        msg, done = cmd.begin(ctx)
+                        msg, done = _run(cmd, ctx)
                     self.assertTrue(done)
                     self.assertIn('CageEdit:', msg)
                     self.assertEqual(ctx.added, [])
@@ -69,7 +83,7 @@ class BoundaryTests(unittest.TestCase):
 
     def test_publication_describes_limited_mode_and_one_undo(self):
         ctx = Context(); cmd = surface.CageEditCmd()
-        msg, done = cmd.begin(ctx)
+        msg, done = _run(cmd, ctx)
         self.assertTrue(done)
         self.assertEqual(len(ctx.added), 1)
         self.assertEqual(ctx.undo.undo_names(), ['CageEdit'])

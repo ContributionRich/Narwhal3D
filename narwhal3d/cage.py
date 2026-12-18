@@ -226,38 +226,19 @@ def _deformed(rest_geom, mapper):
 # cage creation and refresh
 # ---------------------------------------------------------------------------
 
-def bounding_frame(geoms, counts, degrees):
-    """(origin, axes, degrees, counts) of the world-axis box around the captives'
-    CONTROL POINTS. OURS: the reference sizes the cage from the object bounding box;
-    a control point outside the cage would not be moved, so the box must hold every
-    control point (for a circle the two boxes are the same). A flat direction (zero
-    thickness) gets one cage point and degree 0."""
+def bounding_frame(geoms, counts, degrees, plane=None):
+    """(origin, axes, degrees, counts) of the BoundingBox controller: the box around the
+    captives' CONTROL POINTS in World or the CPlane `plane` (Rust `Cage::bounding`,
+    which documents the flat-direction and sizing rules). Raises CageError by name."""
     points = [p for g in geoms for p in captive_points(g)]
     if not points:
         raise CageError("select the objects to edit")
-    box = [[min(p[d] for p in points) for d in range(3)],
-           [max(p[d] for p in points) for d in range(3)]]
-    size = [box[1][d] - box[0][d] for d in range(3)]
-    extent = max(size)
-    if extent <= 0.0:
-        raise CageError("the captives have no extent to cage")
-    axes, out_counts, out_degrees = [], [], []
-    for d in range(3):
-        axis = [0.0, 0.0, 0.0]
-        # Only an exactly flat axis can collapse without moving the rest geometry.
-        # Small but nonzero thickness is still manufacturing geometry, not tolerance noise.
-        if size[d] == 0.0:
-            out_counts.append(1)
-            out_degrees.append(0)
-        else:
-            axis[d] = size[d]
-            n = int(counts[d])
-            if n < 2:
-                raise CageError("PointCount must be at least 2 in every direction")
-            out_counts.append(n)
-            out_degrees.append(max(1, min(int(degrees[d]), n - 1)))
-        axes.append(axis)
-    return tuple(box[0]), axes, out_degrees, out_counts
+    frame = native_cage.bounding_frame(points, _plane_axes(plane), degrees, counts)
+    if isinstance(frame, int):
+        raise CageError(native_cage.BOUNDING_ERRORS[frame])
+    if frame is None:
+        raise CageError("the cage frame is not valid")
+    return frame
 
 
 def _plane_axes(plane):
@@ -296,14 +277,16 @@ def _build_cage_from_frame(captives, origin, axes, deg, cnt):
     return cage
 
 
-def make_cage(captives, counts=(4, 4, 4), degrees=(3, 3, 3)):
-    """A bounding-box cage polyline around `captives` [(object id, geometry)], with the
-    binding stored on it. Raises CageError by name."""
+def make_cage(captives, counts=(4, 4, 4), degrees=(3, 3, 3), plane=None):
+    """A bounding-box cage polyline around `captives` [(object id, geometry)], aligned
+    to World (`plane` None) or a CPlane, with the binding stored on it. Raises
+    CageError by name."""
     if not native_cage.available():
         raise CageError("CageEdit needs the Rust pure core, which is not available")
     for _oid, geom in captives:
         captive_points(geom)            # refuse unsupported captives before building
-    origin, axes, deg, cnt = bounding_frame([g for _oid, g in captives], counts, degrees)
+    origin, axes, deg, cnt = bounding_frame([g for _oid, g in captives], counts, degrees,
+                                            plane)
     return _build_cage_from_frame(captives, origin, axes, deg, cnt)
 
 

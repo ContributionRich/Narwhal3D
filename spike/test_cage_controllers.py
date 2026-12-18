@@ -555,6 +555,14 @@ class CageEditControllerCommandTests(unittest.TestCase):
 
     def setUp(self):
         self.env = _install_isolated_env(self)
+        # OURS: counts/degrees are sticky across runs; every test starts from defaults.
+        self.env.surface_commands.CageEditCmd.reset_sticky()
+
+    def _params_then_enter(self, cmd, ctx, msg, done):
+        """After the controller picks: the cage-parameters prompt, accepted with Enter."""
+        self.assertFalse(done, msg)
+        self.assertTrue(cmd.prompt.startswith("Cage parameters"), cmd.prompt)
+        return cmd.feed("", ctx)
 
     def _rational_3d_curve(self):
         # Genuinely 3D weighted degree-2 curve: nonzero extent in X, Y, AND Z,
@@ -592,22 +600,22 @@ class CageEditControllerCommandTests(unittest.TestCase):
         cmd.begin(ctx)
         cmd.feed("Line", ctx)
         line_prompt = cmd.prompt
-        self.assertIn("PointCountX", line_prompt)
-        self.assertIn("DegreeX", line_prompt)
-        for hidden in ("PointCountY", "PointCountZ", "DegreeY", "DegreeZ"):
+        self.assertIn("XPointCount", line_prompt)
+        self.assertIn("XDegree", line_prompt)
+        for hidden in ("YPointCount", "ZPointCount", "YDegree", "ZDegree"):
             self.assertNotIn(hidden, line_prompt)
 
         cmd.feed("Rectangle", ctx)
         rect_prompt = cmd.prompt
-        for shown in ("PointCountX", "PointCountY", "DegreeX", "DegreeY"):
+        for shown in ("XPointCount", "YPointCount", "XDegree", "YDegree"):
             self.assertIn(shown, rect_prompt)
-        for hidden in ("PointCountZ", "DegreeZ"):
+        for hidden in ("ZPointCount", "ZDegree"):
             self.assertNotIn(hidden, rect_prompt)
 
         msg, _ = cmd.feed("Box", ctx)
         box_prompt = cmd.prompt
-        for shown in ("PointCountX", "PointCountY", "PointCountZ",
-                      "DegreeX", "DegreeY", "DegreeZ"):
+        for shown in ("XPointCount", "YPointCount", "ZPointCount",
+                      "XDegree", "YDegree", "ZDegree"):
             self.assertIn(shown, box_prompt)
         self.assertIn("outside the box", msg.lower())
 
@@ -615,8 +623,8 @@ class CageEditControllerCommandTests(unittest.TestCase):
         curve = self._rational_3d_curve()
         ctx = _FakeCtx([("crv", curve)], selection=[])
         cmd = self.env.surface_commands.CageEditCmd()
-        cmd.opt["PointCountX"] = 2
-        cmd.opt["DegreeX"] = 1
+        cmd.opt["XPointCount"] = 2
+        cmd.opt["XDegree"] = 1
 
         msg, done = cmd.begin(ctx)
         self.assertFalse(done)
@@ -634,6 +642,7 @@ class CageEditControllerCommandTests(unittest.TestCase):
         self.assertEqual(cmd.steps[cmd.step_index][0], "End of line:")
 
         msg, done = cmd.feed("10,0,0", ctx)
+        msg, done = self._params_then_enter(cmd, ctx, msg, done)
         self.assertTrue(done)
         self.assertEqual(ctx.added, ["Cage_1"])
         self.assertEqual(ctx.undo_records, ["CageEdit"])
@@ -674,14 +683,15 @@ class CageEditControllerCommandTests(unittest.TestCase):
         curve = self._rational_3d_curve()
         ctx = _FakeCtx([("crv", curve)], selection=[])
         cmd = self.env.surface_commands.CageEditCmd()
-        cmd.opt["PointCountX"] = 2
-        cmd.opt["DegreeX"] = 1
+        cmd.opt["XPointCount"] = 2
+        cmd.opt["XDegree"] = 1
 
         cmd.begin(ctx)
         cmd.feed("Line", ctx)
         cmd.feed("crv", ctx)
         cmd.feed("2,0,0", ctx)
         msg, done = cmd.feed("10,0,0", ctx)
+        msg, done = self._params_then_enter(cmd, ctx, msg, done)
         self.assertTrue(done)
         self.assertEqual(ctx.added, ["Cage_1"])
 
@@ -732,7 +742,7 @@ class CageEditControllerCommandTests(unittest.TestCase):
         curve = self._rational_3d_curve()
         ctx = _FakeCtx([("crv", curve)], selection=[])
         cmd = self.env.surface_commands.CageEditCmd()
-        for k, v in [("PointCountX", 2), ("PointCountY", 2), ("DegreeX", 1), ("DegreeY", 1)]:
+        for k, v in [("XPointCount", 2), ("YPointCount", 2), ("XDegree", 1), ("YDegree", 1)]:
             cmd.opt[k] = v
 
         cmd.begin(ctx)
@@ -742,6 +752,7 @@ class CageEditControllerCommandTests(unittest.TestCase):
         cmd.feed("crv", ctx)
         cmd.feed("2,2,0", ctx)
         msg, done = cmd.feed("10,8,0", ctx)
+        msg, done = self._params_then_enter(cmd, ctx, msg, done)
         self.assertTrue(done)
         self.assertEqual(ctx.added, ["Cage_1"])
         self.assertEqual(ctx.undo_records, ["CageEdit"])
@@ -781,8 +792,8 @@ class CageEditControllerCommandTests(unittest.TestCase):
         pt = self.env.r3.Point(self.env.r3.Point3d(4.0, 6.5, 3.0))
         ctx = _FakeCtx([("dot", pt)], selection=[])
         cmd = self.env.surface_commands.CageEditCmd()
-        for k, v in [("PointCountX", 2), ("PointCountY", 2), ("PointCountZ", 2),
-                     ("DegreeX", 1), ("DegreeY", 1), ("DegreeZ", 1)]:
+        for k, v in [("XPointCount", 2), ("YPointCount", 2), ("ZPointCount", 2),
+                     ("XDegree", 1), ("YDegree", 1), ("ZDegree", 1)]:
             cmd.opt[k] = v
 
         cmd.begin(ctx)
@@ -799,6 +810,7 @@ class CageEditControllerCommandTests(unittest.TestCase):
 
         # Pick a 3D point instead of typing a scalar height -> signed Z projection = 4.0.
         msg, done = cmd.feed("2,2,4", ctx)
+        msg, done = self._params_then_enter(cmd, ctx, msg, done)
         self.assertTrue(done)
         self.assertIn("outside the box", msg.lower())
         self.assertEqual(ctx.added, ["Cage_1"])
@@ -838,6 +850,7 @@ class CageEditControllerCommandTests(unittest.TestCase):
                     cmd.feed(name, ctx)
                     for pick in picks:
                         msg, done = cmd.feed(pick, ctx)
+                    msg, done = self._params_then_enter(cmd, ctx, msg, done)
                     self.assertTrue(done)
                     self.assertIn("needs the OCCT kernel, which is not available", msg)
                     self.assertEqual(ctx.added, [])
@@ -857,6 +870,7 @@ class CageEditControllerCommandTests(unittest.TestCase):
                 cmd.feed("dot", ctx)
                 for pick in picks:
                     msg, done = cmd.feed(pick, ctx)
+                msg, done = self._params_then_enter(cmd, ctx, msg, done)
                 self.assertTrue(done)
                 self.assertIn(f"{mode} controller", msg)
                 self.assertEqual(ctx.added, [])
@@ -875,6 +889,7 @@ class CageEditControllerCommandTests(unittest.TestCase):
             cmd.feed("0,0,0", ctx)
             cmd.feed("4,4,0", ctx)
             msg, done = cmd.feed("4", ctx)
+            msg, done = self._params_then_enter(cmd, ctx, msg, done)
         finally:
             self.env.native_cage._bind_controller = orig
         self.assertTrue(done)
