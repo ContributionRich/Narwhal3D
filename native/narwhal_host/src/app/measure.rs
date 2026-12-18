@@ -36,9 +36,10 @@ pub(super) enum Tool {
     RemoveFromGroup,
     SetGroupName,
     UngroupAll,
+    ChangeDegree,
 }
 
-const NAMES: [(&str, Tool); 12] = [
+const NAMES: [(&str, Tool); 13] = [
     ("Length", Tool::Length),
     ("Area", Tool::Area),
     ("Volume", Tool::Volume),
@@ -51,6 +52,7 @@ const NAMES: [(&str, Tool); 12] = [
     ("RemoveFromGroup", Tool::RemoveFromGroup),
     ("SetGroupName", Tool::SetGroupName),
     ("UngroupAll", Tool::UngroupAll),
+    ("ChangeDegree", Tool::ChangeDegree),
 ];
 
 /// A running tool.
@@ -436,6 +438,10 @@ impl App {
                 p.second = true;
                 self.scene.selected.clear();
             }
+            Tool::ChangeDegree if !ids.is_empty() => {
+                p.objects = ids;
+                p.second = true;
+            }
             Tool::AddToGroup | Tool::SetGroupName if !ids.is_empty() => {
                 p.objects = ids;
                 p.second = true;
@@ -492,6 +498,8 @@ impl App {
             Tool::SetGroupName if p.second => "New group name:",
             Tool::SetGroupName => "Select groups to name:",
             Tool::UngroupAll => "",
+            Tool::ChangeDegree if p.second => "Degree:",
+            Tool::ChangeDegree => "Select the objects:",
         };
         self.sync();
         self.hud.cmd.message(text.to_string());
@@ -631,6 +639,16 @@ impl App {
             }
             (Tool::RemoveFromGroup, false) if !text.is_empty() => {
                 return self.tool_group_target(GroupTarget::Name(text))
+            }
+            (Tool::ChangeDegree, true) => {
+                let p = self.tooling.take().expect("running");
+                if text.is_empty() {
+                    // Python: an empty answer at a fixed prompt cancels.
+                    self.hud.cmd.message("ChangeDegree cancelled".to_string());
+                    self.sync();
+                    return quiet();
+                }
+                return self.change_degree(p, &text);
             }
             (Tool::SetGroupName, true) => {
                 let p = self.tooling.take().expect("running");
@@ -773,7 +791,9 @@ impl App {
         }
         let p = self.tooling.as_mut().expect("running");
         match (p.tool, p.second) {
-            (Tool::AddToGroup, false) | (Tool::SetGroupName, false) => {
+            (Tool::AddToGroup, false)
+            | (Tool::SetGroupName, false)
+            | (Tool::ChangeDegree, false) => {
                 p.objects = ids;
                 p.second = true;
                 self.ask_tool();
@@ -952,7 +972,11 @@ impl App {
                 return self.centroid(&p.objects, p.tool == Tool::VolumeCentroid)
             }
             Tool::BoundingBox => return self.bounding_box(&p),
-            Tool::AddToGroup | Tool::RemoveFromGroup | Tool::SetGroupName | Tool::UngroupAll => {
+            Tool::AddToGroup
+            | Tool::RemoveFromGroup
+            | Tool::SetGroupName
+            | Tool::UngroupAll
+            | Tool::ChangeDegree => {
                 unreachable!("group tools finish on their own")
             }
         };
@@ -1360,6 +1384,149 @@ impl App {
         }
         for r in reports {
             self.hud.cmd.message(r);
+        }
+        self.sync();
+        edited()
+    }
+
+    /// ChangeDegree (Python ChangeDegreeCmd.execute): an exact raise (pure_core
+    /// `increase_degree`, `NurbsCurve.IncreaseDegree`'s piecewise-Bezier elevation) or a
+    /// tolerance-checked lowering (pure_core `lower_degree_approx`) at the document
+    /// tolerance; every changed curve keeps its id, ONE Undo step.
+    fn change_degree(&mut self, p: Pending, answer: &str) -> Changed {
+        let degree: Option<f64> = answer.trim().parse().ok();
+        let say = |a: &mut App, m: &str| {
+            a.hud.cmd.message(m.to_string());
+            a.sync();
+            quiet()
+        };
+        let Some(degree) = degree.filter(|d| d.is_finite()) else {
+            return say(self, "ChangeDegree: the degree must be a whole number");
+        };
+        if degree.fract() != 0.0 || degree < 1.0 {
+            return say(
+                self,
+                "ChangeDegree: the degree must be a whole number of at least 1",
+            );
+        }
+        let target = degree as usize;
+        let tol = {
+            let a = self.history.authority.as_ref().expect("ensured");
+            a.doc.units().1
+        };
+        let mut lines = Vec::new();
+        let mut new: Vec<([u8; 16], Geometry)> = Vec::new();
+        for id in &p.objects {
+            let name = self.label_of(*id);
+            let Some(g) = self.geometry_of(*id) else {
+                lines.push(format!("{name}: no object by that name"));
+                continue;
+            };
+            let Geometry::Curve(c) = g else {
+                lines.push(format!(
+                    "{name}: is not a curve -- ChangeDegree applies to curves (surfaces need \
+                     separate u and v values, which this command does not take)"
+                ));
+                continue;
+            };
+            let current = c.order - 1;
+            if current == target {
+                lines.push(format!(
+                    "{name}: already degree {current} (nothing to raise)"
+                ));
+            } else if current > target {
+                use narwhal_pure_core::curve_degree_approx as cda;
+                match cda::lower_degree_approx(
+                    c.order, &c.knots, &c.cvs, c.rational, target, tol, 0,
+                ) {
+                    Ok(r) => {
+                        new.push((
+                            id.0,
+                            Geometry::Curve(NurbsCurve {
+                                order: target + 1,
+                                knots: r.knots.clone(),
+                                cvs: r.cvs.iter().flat_map(|p| [p[0], p[1], p[2], 1.0]).collect(),
+                                rational: false,
+                            }),
+                        ));
+                        lines.push(format!(
+                            "{name}: ChangeDegree: degree {current} -> {target}, max deviation {} (tolerance {})",
+                            fmt_g(r.max_deviation, 6),
+                            fmt_g(tol, 6)
+                        ));
+                    }
+                    Err(cda::LowerDegreeApproxError::ToleranceNotMet { best_deviation }) => {
+                        lines.push(format!(
+                            "{name}: ChangeDegree: cannot lower degree {current} -> {target} within \
+                             tolerance {} (best deviation {} exceeded tolerance with knot budget)",
+                            fmt_g(tol, 6),
+                            fmt_g(best_deviation, 6)
+                        ))
+                    }
+                    Err(_) => lines.push(format!(
+                        "{name}: ChangeDegree: invalid NURBS curve or degree-lowering parameters (-2)"
+                    )),
+                }
+            } else {
+                match narwhal_pure_core::curve_degree_approx::increase_degree(
+                    c.order, &c.knots, &c.cvs, target,
+                ) {
+                    Some((knots, cvs)) => {
+                        new.push((
+                            id.0,
+                            Geometry::Curve(NurbsCurve {
+                                order: target + 1,
+                                knots,
+                                cvs,
+                                rational: c.rational,
+                            }),
+                        ));
+                        lines.push(format!("{name}: degree raised {current} -> {target}"));
+                    }
+                    None => lines.push(format!(
+                        "{name}: could not raise degree from {current} to {target}"
+                    )),
+                }
+            }
+        }
+        let changed = new.len();
+        if changed > 0 {
+            let names: Vec<String> = self
+                .scene
+                .doc
+                .objects
+                .iter()
+                .filter(|o| new.iter().any(|(i, _)| *i == o.id))
+                .map(|o| o.id_string())
+                .collect();
+            let keep = self.selection_names();
+            let done = self
+                .history
+                .modify_each(&mut self.scene.doc, &names, |id, g| {
+                    *g = new
+                        .iter()
+                        .find(|(i, _)| i == id)
+                        .expect("planned")
+                        .1
+                        .clone();
+                    Ok(())
+                });
+            self.scene.rebuild();
+            self.select_names(&keep);
+            if let Err(e) = done {
+                return say(self, &format!("ChangeDegree: {e}"));
+            }
+        }
+        let mut head = format!(
+            "{changed} object{} changed",
+            if changed != 1 { "s" } else { "" }
+        );
+        if changed < p.objects.len() {
+            head += &format!(" -- {} not changed", p.objects.len() - changed);
+        }
+        self.hud.cmd.message(head);
+        for l in lines {
+            self.hud.cmd.message(l);
         }
         self.sync();
         edited()
@@ -2077,6 +2244,46 @@ mod tests {
         assert!(said(
             &a,
             "BoundingBox: Output=Meshes is not implemented yet"
+        ));
+    }
+
+    /// ChangeDegree: an exact raise (same curve, one Undo), and a tolerance-checked lowering
+    /// that recovers a raised curve; Python's report lines.
+    #[test]
+    fn change_degree_raises_exactly_and_lowers_within_tolerance() {
+        let mut a = app();
+        typed(&mut a, "Circle\n0,0,0\n2\n");
+        select(&mut a, &[0]);
+        let u = undos(&a);
+        let before = a.scene.doc.objects[0].geometry.clone();
+        typed(&mut a, "ChangeDegree\n5\n");
+        assert_eq!(undos(&a), u + 1);
+        let t = a.hud.cmd.transcript().join("\n");
+        assert!(t.contains("1 object changed"), "{t}");
+        assert!(t.contains(": degree raised 2 -> 5"), "{t}");
+        let Geometry::Curve(c) = &a.scene.doc.objects[0].geometry else {
+            panic!()
+        };
+        assert_eq!(c.order, 6);
+        let Geometry::Curve(b) = before else { panic!() };
+        let l0 = curve_length(&b).unwrap();
+        assert!((curve_length(c).unwrap() - l0).abs() < 1e-9);
+        // A raised line lowers back to degree 1 exactly.
+        typed(&mut a, "Line\n0,0,0\n4,0,0\n");
+        select(&mut a, &[1]);
+        typed(&mut a, "ChangeDegree\n3\n");
+        select(&mut a, &[1]);
+        typed(&mut a, "ChangeDegree\n1\n");
+        let t = a.hud.cmd.transcript().join("\n");
+        assert!(
+            t.contains("ChangeDegree: degree 3 -> 1, max deviation"),
+            "{t}"
+        );
+        select(&mut a, &[1]);
+        typed(&mut a, "ChangeDegree\n1.5\n");
+        assert!(said(
+            &a,
+            "ChangeDegree: the degree must be a whole number of at least 1"
         ));
     }
 }

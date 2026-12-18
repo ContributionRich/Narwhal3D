@@ -655,6 +655,36 @@ pub unsafe extern "C" fn narwhal_pure_core_angle_between_v1(
     0
 }
 
+/// `analysis.planar_curve_area_centroid` on a closed planar NURBS curve given as arrays
+/// (`cvs` homogeneous `[x*w, y*w, z*w, w]`, openNURBS knots): the same quadrature as the
+/// record export, for hosts that hold the curve itself. `Ok(None)`: no plane, non-planar or
+/// zero area; `Err(())`: not a valid curve.
+#[allow(clippy::result_unit_err)]
+pub fn nurbs_area_centroid(
+    order: usize,
+    knots: &[f64],
+    cvs: &[f64],
+    rational: bool,
+) -> Result<Option<[f64; RESULT_LEN]>, ()> {
+    if !cvs.len().is_multiple_of(4) || knots.len() > MAX_KNOTS {
+        return Err(());
+    }
+    let cv_count = cvs.len() / 4;
+    if !knots.iter().chain(cvs).all(|v| v.is_finite())
+        || !knot_vector_is_valid(order, cv_count, knots)
+    {
+        return Err(());
+    }
+    let curve = Nurbs::new(order, knots, cvs, rational).ok_or(())?;
+    match area_centroid(&PlaneCurve::Nurbs(&curve), &curve) {
+        Ok(Some((area, area_err, c, c_err))) => Ok(Some([
+            area, area_err, c[0], c[1], c[2], c_err[0], c_err[1], c_err[2],
+        ])),
+        Ok(None) => Ok(None),
+        Err(Declined) => Err(()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1048,35 +1078,5 @@ mod tests {
             let (code, _) = unsafe { call(&copy) };
             assert!([0, NOT_RECOGNISED, NO_REGION].contains(&code), "{code}");
         }
-    }
-}
-
-/// `analysis.planar_curve_area_centroid` on a closed planar NURBS curve given as arrays
-/// (`cvs` homogeneous `[x*w, y*w, z*w, w]`, openNURBS knots): the same quadrature as the
-/// record export, for hosts that hold the curve itself. `Ok(None)`: no plane, non-planar or
-/// zero area; `Err(())`: not a valid curve.
-#[allow(clippy::result_unit_err)]
-pub fn nurbs_area_centroid(
-    order: usize,
-    knots: &[f64],
-    cvs: &[f64],
-    rational: bool,
-) -> Result<Option<[f64; RESULT_LEN]>, ()> {
-    if !cvs.len().is_multiple_of(4) || knots.len() > MAX_KNOTS {
-        return Err(());
-    }
-    let cv_count = cvs.len() / 4;
-    if !knots.iter().chain(cvs).all(|v| v.is_finite())
-        || !knot_vector_is_valid(order, cv_count, knots)
-    {
-        return Err(());
-    }
-    let curve = Nurbs::new(order, knots, cvs, rational).ok_or(())?;
-    match area_centroid(&PlaneCurve::Nurbs(&curve), &curve) {
-        Ok(Some((area, area_err, c, c_err))) => Ok(Some([
-            area, area_err, c[0], c[1], c[2], c_err[0], c_err[1], c_err[2],
-        ])),
-        Ok(None) => Ok(None),
-        Err(Declined) => Err(()),
     }
 }
