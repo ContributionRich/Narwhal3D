@@ -5,7 +5,6 @@
 //! them the host still builds, and opening a document reports "reader not built".
 use std::env;
 use std::path::PathBuf;
-use std::process::Command;
 
 fn main() {
     println!("cargo:rerun-if-changed=cpp/doc3dm.cpp");
@@ -18,45 +17,14 @@ fn main() {
     ) else {
         return;
     };
-    let tree = PathBuf::from(tree);
-    let build = PathBuf::from(build);
-    let out = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
-    let object = out.join("doc3dm.o");
-    let compiler = env::var("CXX").unwrap_or_else(|_| "c++".into());
-    let status = Command::new(&compiler)
-        .args(["-std=c++17", "-O2", "-fPIC", "-c", "-w"])
-        .arg(format!("-I{}", tree.join("src/lib/opennurbs").display()))
-        .arg("cpp/doc3dm.cpp")
-        .arg("-o")
-        .arg(&object)
-        .status()
-        .expect("run the C++ compiler");
-    assert!(status.success(), "doc3dm.cpp failed to compile");
-    let archive = out.join("libnh3dm.a");
-    let _ = std::fs::remove_file(&archive);
-    let status = Command::new("ar")
-        .arg("crs")
-        .arg(&archive)
-        .arg(&object)
-        .status()
-        .expect("run ar");
-    assert!(status.success(), "ar failed");
-    println!("cargo:rustc-link-search=native={}", out.display());
-    for dir in ["", "freetype263", "zlib", "android_uuid"] {
-        println!(
-            "cargo:rustc-link-search=native={}",
-            build.join(dir).display()
-        );
-    }
-    for lib in [
+    println!("cargo:rerun-if-changed=../narwhal_host/cpp/opennurbs_link.rs");
+    build_opennurbs_glue(
+        "cpp/doc3dm.cpp",
         "nh3dm",
-        "opennurbsStatic",
-        "opennurbs_public_freetype",
-        "zlib",
-        "android_uuid",
-    ] {
-        println!("cargo:rustc-link-lib=static={lib}");
-    }
-    println!("cargo:rustc-link-lib=dylib=stdc++");
+        &PathBuf::from(tree),
+        &PathBuf::from(build),
+    );
     println!("cargo:rustc-cfg=has_opennurbs");
 }
+
+include!("../narwhal_host/cpp/opennurbs_link.rs");

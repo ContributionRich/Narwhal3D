@@ -209,10 +209,10 @@ impl Reader<'_> {
     }
 }
 
-/// Decodes the reader's stream (`NH3D0001`).
+/// Decodes the reader's stream (`NH3D0002`).
 pub fn decode(bytes: &[u8]) -> Result<Document, String> {
     let mut r = Reader { b: bytes, at: 0 };
-    if r.take(8)? != b"NH3D0001" {
+    if r.take(8)? != b"NH3D0002" {
         return Err("not a document stream".into());
     }
     let n = r.count(1 << 24)?;
@@ -231,14 +231,23 @@ pub fn decode(bytes: &[u8]) -> Result<Document, String> {
                 for _ in 0..nf {
                     let surface = r.surface()?;
                     let planar = r.u8()? != 0;
+                    // Loops: outer first, then holes; each = 3-D edges, then (u, v) trims.
                     let nl = r.count(1 << 20)?;
-                    let outer_loop = (0..nl).map(|_| r.curve()).collect::<Result<_, _>>()?;
+                    let mut edges3 = Vec::with_capacity(nl.min(64));
+                    let mut uv_loops = Vec::with_capacity(nl.min(64));
+                    for _ in 0..nl {
+                        let n = r.count(1 << 20)?;
+                        edges3.push((0..n).map(|_| r.curve()).collect::<Result<Vec<_>, _>>()?);
+                        let n = r.count(1 << 20)?;
+                        uv_loops.push((0..n).map(|_| r.curve()).collect::<Result<Vec<_>, _>>()?);
+                    }
+                    let mut loops = edges3.into_iter();
                     faces.push(Face {
                         surface,
                         planar,
-                        outer_loop,
-                        inner_loops: Vec::new(),
-                        uv_loops: Vec::new(),
+                        outer_loop: loops.next().unwrap_or_default(),
+                        inner_loops: loops.collect(),
+                        uv_loops,
                     });
                 }
                 let ne = r.count(1 << 22)?;
