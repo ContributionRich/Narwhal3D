@@ -1048,10 +1048,14 @@ def document_kernel_binding():
 
 
 def document_validation_threads():
-    """Bound exact validation's native parallel work to two threads in its worker."""
-    _need()
-    from OCP.OSD import OSD_ThreadPool
-    OSD_ThreadPool.DefaultPool_s().Init(2)
+    """Bound exact validation's native parallel work to two threads in its worker. NATIVE:
+    validation runs in geometry_core's kernel, so that is the pool bounded."""
+    from .. import native_geometry
+
+    with native_geometry._lock:
+        status = int(_native_distance_fn(native_geometry, "validation_threads")(2))
+    if status != 2:
+        raise KernelError(f"native validation thread bound failed ({status})")
 
 
 def native_master_recipe(shape):
@@ -1114,9 +1118,10 @@ def document_clear_cache_flags(shape):
 
 def document_current_binary_format():
     """Current kernel binary encoding; admission/writer policy lives in document_compat."""
-    _need()
-    from OCP.BinTools import BinTools_FormatVersion
-    return int(BinTools_FormatVersion.BinTools_FormatVersion_CURRENT.value)
+    from .. import native_geometry
+
+    with native_geometry._lock:
+        return int(_native_distance_fn(native_geometry, "binary_format")())
 
 
 def document_schema1_volume(shape):
@@ -1125,12 +1130,19 @@ def document_schema1_volume(shape):
     Keep this explicit epsilon and representation when improving normal measurement
     commands. Exact-proxy correlation compares NURBS to NURBS separately. A future
     summary algorithm needs its own codec, not a reinterpretation of saved numbers.
+    NATIVE (`narwhal_geometry_core_schema1_volume_v1`): the same plain BRepGProp call.
     """
-    from OCP.BRepGProp import BRepGProp
-    from OCP.GProp import GProp_GProps
-    properties = GProp_GProps()
-    BRepGProp.VolumeProperties_s(shape, properties, 1e-13)
-    return properties.Mass()
+    import ctypes
+    from .. import native_geometry
+
+    data = _distance_bytes(shape)
+    out = ctypes.c_double(0.0)
+    with native_geometry._lock:
+        status = int(_native_distance_fn(native_geometry, "schema1_volume")(
+            data, len(data), ctypes.byref(out)))
+    if status != 0:
+        raise KernelError(f"native schema-1 volume failed ({status})")
+    return out.value
 
 
 from contextlib import contextmanager as _bounds_contextmanager
@@ -2716,6 +2728,9 @@ def _native_distance_fn(native_geometry, name):
         "split_curve_report": [ctypes.c_char_p, sz, ctypes.POINTER(ctypes.c_ubyte), sz,
                                ctypes.c_char_p, sz],
         "face_plane": [ctypes.c_char_p, sz, dp],
+        "schema1_volume": [ctypes.c_char_p, sz, dp],
+        "binary_format": [],
+        "validation_threads": [ctypes.c_uint32],
         "part_info": [ctypes.c_char_p, sz, ctypes.c_uint32, ctypes.c_uint64, dp,
                       ctypes.POINTER(ctypes.c_uint64)],
         "subshapes": [ctypes.c_char_p, sz, ctypes.c_uint32, ctypes.POINTER(ctypes.c_ubyte), sz],

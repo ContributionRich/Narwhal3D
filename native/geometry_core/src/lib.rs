@@ -1340,6 +1340,32 @@ mod tests {
     }
 
     #[test]
+    fn schema1_volume_stays_the_frozen_raw_integration() {
+        // FROZEN: saved documents recorded plain BRepGProp::VolumeProperties at 1e-13, which
+        // integrates a knotted extrusion across its knots (68.729 for the closed form 68.625,
+        // see volume_properties). Schema 1 must keep that number, not the span-safe one.
+        let frozen = [
+            6.872_918_899_050_018e1,
+            6.837_216_091_751_12e1,
+            5.929_403_577_265_774e1,
+            6.423_771_820_988_472e1,
+            1.198_592_397_169_591_5e2,
+        ];
+        for (kind, want) in (0u32..).zip(frozen) {
+            let brep = unsafe { make_volume_fixture(kind) };
+            let v = crate::display_mesh::schema1_volume(&brep).unwrap();
+            assert!(
+                (v - want).abs() <= 1.0e-12 * want,
+                "fixture {kind}: {v} != frozen {want}"
+            );
+        }
+        assert!(
+            frozen[0] - 3.0 * 183.0 / 8.0 > 0.1,
+            "fixture 0 is the knot-crossing case"
+        );
+    }
+
+    #[test]
     fn every_native_area_integration_is_span_safe() {
         // A raw BRepGProp::SurfaceProperties integrates a knotted extrusion face across its
         // knots (#404). Only span_safe_surface itself and the legacy-fingerprint reader may

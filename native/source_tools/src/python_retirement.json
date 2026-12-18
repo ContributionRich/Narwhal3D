@@ -3174,6 +3174,36 @@
       "note": "Parity against the OCP implementation on 60 shapes: 1832 identical results and 554 identical refusals with the same messages, 0 differences."
     },
     {
+      "id": "occt-python-document-kernel-facts",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "document_validation_threads",
+        "document_current_binary_format",
+        "document_schema1_volume"
+      ],
+      "inline": true,
+      "bytes": 531,
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/display_mesh.rs narwhal_geometry_core_schema1_volume_v1 (the frozen plain BRepGProp::VolumeProperties at 1e-13), narwhal_geometry_core_binary_format_v1 and narwhal_geometry_core_validation_threads_v1 (bounds the pool of the kernel that actually runs exact validation)",
+      "status": "retired",
+      "reachable": "Document save/open: schema-1 summary volumes, the declared master encoding version, and the two-thread bound in the document, cap and display-preparation workers",
+      "evidence": {
+        "tests": [
+          "native/geometry_core/src/display_mesh.rs",
+          "native/geometry_core/src/lib.rs",
+          "spike/test_document_correspondence.py",
+          "spike/test_document_exact_work.py"
+        ],
+        "mutants": [
+          "schema-1 volume at the default epsilon: schema1_volume_stays_the_frozen_raw_integration RED",
+          "schema-1 volume through span_safe_volume: schema1_volume_stays_the_frozen_raw_integration RED",
+          "binary format reported as version 3: schema1_volume_format_and_threads RED",
+          "thread pool never bounded: schema1_volume_format_and_threads RED"
+        ]
+      },
+      "note": "Parity against OCP: 144 schema-1 volumes (recipe replays, mirrored, scaled and single faces) bit-identical; both kernels report BinTools format 4. document_kernel_binding stays as availability glue (it reports the loaded OCP binding itself); document_clear_cache_flags stays with the BinTools handle I/O it prepares."
+    },
+    {
       "id": "document-worker-dead-exclusive-volume",
       "python_file": "narwhal3d/document_worker.py",
       "symbols": [

@@ -24,6 +24,9 @@ extern "C" {
         sink_context: *mut c_void,
         sink: unsafe extern "C" fn(*mut c_void, *const f64, usize),
     ) -> i32;
+    fn narwhal_occt_adapter_schema1_volume(data: *const u8, length: usize, out: *mut f64) -> i32;
+    fn narwhal_occt_adapter_binary_format() -> i32;
+    fn narwhal_occt_adapter_validation_threads(threads: i32) -> i32;
     fn narwhal_occt_adapter_part_info(
         data: *const u8,
         length: usize,
@@ -867,6 +870,68 @@ pub unsafe extern "C" fn narwhal_geometry_core_part_info_v1(
     .unwrap_or(ERROR_UNEXPECTED_FAILURE)
 }
 
+/// The FROZEN schema-1 summary volume: plain `BRepGProp::VolumeProperties` at 1e-13,
+/// deliberately not the span-safe measurement (saved documents recorded this algorithm).
+pub fn schema1_volume(brep: &[u8]) -> Result<f64, i64> {
+    let mut out = 0.0f64;
+    let status =
+        unsafe { narwhal_occt_adapter_schema1_volume(brep.as_ptr(), brep.len(), &mut out) };
+    if status != ADAPTER_OK {
+        return Err(adapter_error(status));
+    }
+    Ok(out)
+}
+
+/// [`schema1_volume`] into `*output`; 0 or a negative error.
+/// # Safety
+/// `input` readable for `input_length` bytes, `output` writable for one f64.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_schema1_volume_v1(
+    input: *const u8,
+    input_length: usize,
+    output: *mut f64,
+) -> i64 {
+    catch_unwind(AssertUnwindSafe(|| {
+        if input_length == 0 || output.is_null() || !span_metadata_is_valid(input, input_length) {
+            return ERROR_INVALID_ARGUMENT;
+        }
+        if input_length > MAX_BUFFER_BYTES {
+            return ERROR_LIMIT_EXCEEDED;
+        }
+        let brep = unsafe { std::slice::from_raw_parts(input, input_length) };
+        match schema1_volume(brep) {
+            Ok(v) => {
+                unsafe { *output = v };
+                0
+            }
+            Err(code) => code,
+        }
+    }))
+    .unwrap_or(ERROR_UNEXPECTED_FAILURE)
+}
+
+/// This kernel's current BinTools format version.
+#[no_mangle]
+pub extern "C" fn narwhal_geometry_core_binary_format_v1() -> i64 {
+    i64::from(unsafe { narwhal_occt_adapter_binary_format() })
+}
+
+/// Bounds this kernel's default OCCT thread pool to `threads` (>= 1); returns the pool's
+/// resulting thread count, or a negative error.
+#[no_mangle]
+pub extern "C" fn narwhal_geometry_core_validation_threads_v1(threads: u32) -> i64 {
+    let Ok(threads) = i32::try_from(threads) else {
+        return ERROR_INVALID_ARGUMENT;
+    };
+    if threads < 1 {
+        return ERROR_INVALID_ARGUMENT;
+    }
+    match unsafe { narwhal_occt_adapter_validation_threads(threads) } {
+        count if count > 0 => i64::from(count),
+        status => adapter_error(status),
+    }
+}
+
 unsafe extern "C" fn collect_blob(context: *mut c_void, bytes: *const u8, count: usize) {
     if context.is_null() || (bytes.is_null() && count != 0) {
         return;
@@ -1515,6 +1580,31 @@ mod tests {
                 (v(&poles[0]), v(poles.last().unwrap()))
             }
         }
+    }
+
+    #[test]
+    fn schema1_volume_format_and_threads() {
+        let cone = replayed(r#"{"kind":"cone","radius":2,"height":3}"#);
+        let v = schema1_volume(&cone).unwrap();
+        assert!((v - std::f64::consts::PI * 4.0).abs() < 1e-9, "{v}");
+        assert!(schema1_volume(b"not a brep").is_err());
+        assert_eq!(narwhal_geometry_core_binary_format_v1(), 4);
+        // OCCT refuses Init while another test's parallel work holds the shared default pool
+        // (ERROR_UNEXPECTED_FAILURE); a worker bounds it at startup, before any such work.
+        let bound = |threads: u32| {
+            for _ in 0..500 {
+                let status = narwhal_geometry_core_validation_threads_v1(threads);
+                if status != ERROR_UNEXPECTED_FAILURE {
+                    return status;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            ERROR_UNEXPECTED_FAILURE
+        };
+        assert_eq!(bound(2), 2);
+        assert_eq!(bound(3), 3);
+        assert_eq!(bound(2), 2);
+        assert!(narwhal_geometry_core_validation_threads_v1(0) < 0);
     }
 
     #[test]

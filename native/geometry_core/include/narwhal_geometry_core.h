@@ -174,6 +174,12 @@ int64_t narwhal_geometry_core_incidence_v1(const uint8_t*, size_t, uint32_t, uin
  * vertex point. -1 with *count = part count when the index is out of range. */
 int64_t narwhal_geometry_core_part_info_v1(const uint8_t*, size_t, uint32_t, uint64_t, double*,
                                            uint64_t*);
+/* FROZEN schema-1 summary volume: plain BRepGProp::VolumeProperties at 1e-13 into *out. */
+int64_t narwhal_geometry_core_schema1_volume_v1(const uint8_t*, size_t, double*);
+/* This kernel's current BinTools format version. */
+int64_t narwhal_geometry_core_binary_format_v1(void);
+/* Bound this kernel's default OCCT thread pool -> resulting thread count, negative error. */
+int64_t narwhal_geometry_core_validation_threads_v1(uint32_t);
 /* How each split curve meets a ONE-face surface: UTF-8 JSON {"a": recipe, "curves":
  * [[curve, normal|null], ...]} -> one code per curve into out (0 on the surface, 1 projected
  * along its plane normal, 2 pulled by closest points, 3 misses). Returns the curve count

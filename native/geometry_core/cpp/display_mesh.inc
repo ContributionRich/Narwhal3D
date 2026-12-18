@@ -2,6 +2,7 @@
 // document_proxy_tessellation). DISPLAY ONLY: the mesh is computed on a mesh-free copy
 // of the shape and is never document geometry.
 #include <BRepMesh_IncrementalMesh.hxx>
+#include <OSD_ThreadPool.hxx>
 #include <IMeshTools_Parameters.hxx>
 #include <Poly_PolygonOnTriangulation.hxx>
 #include <Poly_Triangulation.hxx>
@@ -804,6 +805,45 @@ extern "C" std::int32_t narwhal_occt_adapter_part_info(const std::uint8_t* data,
     return kOk;
   } catch (const Standard_Failure&) {
     return kKernelFailure;
+  } catch (...) {
+    return kUnexpectedFailure;
+  }
+}
+
+// The FROZEN schema-1 summary volume (occt_backend.document_schema1_volume): plain
+// BRepGProp::VolumeProperties at eps 1e-13, deliberately NOT span_safe_volume -- saved
+// documents recorded this exact algorithm, so it must not follow measurement improvements.
+extern "C" std::int32_t narwhal_occt_adapter_schema1_volume(const std::uint8_t* data,
+                                                            const std::size_t length,
+                                                            double* const out) noexcept {
+  if (data == nullptr || length == 0 || out == nullptr) return kInvalidArgument;
+  try {
+    const TopoDS_Shape shape = deserialize_shape(data, length);
+    GProp_GProps properties;
+    BRepGProp::VolumeProperties(shape, properties, 1e-13);
+    *out = properties.Mass();
+    return std::isfinite(*out) ? kOk : kKernelFailure;
+  } catch (const Standard_Failure&) {
+    return kMalformedBrep;
+  } catch (...) {
+    return kUnexpectedFailure;
+  }
+}
+
+// This kernel's current BinTools encoding (occt_backend.document_current_binary_format).
+extern "C" std::int32_t narwhal_occt_adapter_binary_format() noexcept {
+  return static_cast<std::int32_t>(BinTools_FormatVersion_CURRENT);
+}
+
+// Bound this kernel's default OCCT thread pool (occt_backend.document_validation_threads):
+// exact validation runs in THIS kernel, so this is the pool its parallel work uses.
+// Returns the pool's resulting thread count.
+extern "C" std::int32_t narwhal_occt_adapter_validation_threads(const std::int32_t threads) noexcept {
+  if (threads < 1) return kInvalidArgument;
+  try {
+    const Handle(OSD_ThreadPool)& pool = OSD_ThreadPool::DefaultPool();
+    pool->Init(threads);
+    return static_cast<std::int32_t>(pool->NbThreads());
   } catch (...) {
     return kUnexpectedFailure;
   }
