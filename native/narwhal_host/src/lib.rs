@@ -731,6 +731,56 @@ mod pane_modes {
         );
     }
 
+    /// Perspective views sort glass by distance from the eye: of two half-clear layers
+    /// the nearer (green, z = 1, the eye above) is blended last, in either document
+    /// order.
+    #[test]
+    fn perspective_glass_is_sorted_from_the_eye() {
+        fn quad(z: f64, color: [u8; 4], id: u8) -> document::Object {
+            document::Object {
+                id: [id; 16],
+                color,
+                geometry: document::Geometry::Mesh {
+                    vertices: vec![
+                        [-5.0, -5.0, z],
+                        [5.0, -5.0, z],
+                        [5.0, 5.0, z],
+                        [-5.0, 5.0, z],
+                    ],
+                    triangles: vec![[0, 1, 2], [0, 2, 3]],
+                },
+            }
+        }
+        let (green, red) = ([0, 200, 0, 128], [200, 0, 0, 128]);
+        for objects in [
+            vec![quad(1.0, green, 1), quad(0.0, red, 2)],
+            vec![quad(0.0, red, 2), quad(1.0, green, 1)],
+        ] {
+            let doc = Document {
+                objects,
+                locked: Default::default(),
+            };
+            let (w, h) = (64u32, 64u32);
+            let mut scene = Scene::new(doc, w as f64, h as f64);
+            scene.active = 1; // Perspective
+            scene.maximize(true);
+            let cam = &mut scene.views[1].camera;
+            assert!(!cam.parallel);
+            cam.zoom_extents([-5.0, -5.0, 0.0], [5.0, 5.0, 1.0]);
+            let gpu = Gpu::new(None, Gpu::instance()).expect("a GPU adapter");
+            let mut renderer = Renderer::new(&gpu, render::viewport_format(&gpu));
+            scene.upload(&gpu, &mut renderer);
+            let t = render::Offscreen::new(&gpu, w, h);
+            scene.draw(&gpu, &renderer, &t.color_view, &t.depth_view);
+            let px = t.read(&gpu);
+            let at = ((h / 2 + 3) * w + w / 2 + 5) as usize * 4;
+            let p = [px[at], px[at + 1], px[at + 2]];
+            // Correct order measured G 129 / R 117 (the grid shows through both layers);
+            // reversed, red leads by a similar margin.
+            assert!(p[1] > p[0] + 6, "the nearer glass is drawn last: {p:?}");
+        }
+    }
+
     /// Shading is linear light: a 50 % grey (sRGB 128) face lit at cos 0.5 (factor
     /// 0.35 + 0.65 * 0.5) shows sRGB(lin(128/255) * 0.675) = 107, not the gamma-space
     /// 128 * 0.675 = 86. The
