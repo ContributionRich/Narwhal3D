@@ -646,3 +646,103 @@ extern "C" std::int32_t narwhal_occt_adapter_planar_normalized_types(
     return kUnexpectedFailure;
   }
 }
+
+namespace {
+bool topology_kind(const std::uint32_t kind, TopAbs_ShapeEnum& type) {
+  switch (kind) {
+    case 1: type = TopAbs_FACE; return true;
+    case 2: type = TopAbs_EDGE; return true;
+    case 3: type = TopAbs_VERTEX; return true;
+    default: return false;
+  }
+}
+}  // namespace
+
+// occt_backend.unique_faces / _unique_edges / _unique_vertices: every unique sub-shape of
+// `kind` (1 face, 2 edge, 3 vertex) in TopExp::MapShapes order, each streamed to `sink` as
+// its own BinTools blob (the map key: its location and orientation as first met).
+extern "C" std::int32_t narwhal_occt_adapter_subshapes(
+    const std::uint8_t* data, const std::size_t length, const std::uint32_t kind,
+    void* const sink_context, void (*const sink)(void*, const std::uint8_t*, std::size_t)) noexcept {
+  TopAbs_ShapeEnum type;
+  if (data == nullptr || length == 0 || sink == nullptr || !topology_kind(kind, type)) {
+    return kInvalidArgument;
+  }
+  TopoDS_Shape shape;
+  try {
+    shape = decoded_distance_shape(data, length);
+  } catch (...) {
+    return kMalformedBrep;
+  }
+  try {
+    ShapeMap parts;
+    map_shapes(shape, type, parts);
+    for (int i = 1; i <= parts.Extent(); ++i) {
+      const std::string blob = serialize_shape(parts.FindKey(i));
+      sink(sink_context, reinterpret_cast<const std::uint8_t*>(blob.data()), blob.size());
+    }
+    return kOk;
+  } catch (const Standard_Failure&) {
+    return kKernelFailure;
+  } catch (...) {
+    return kUnexpectedFailure;
+  }
+}
+
+// The unique-map ids (1-based) of the `other` kind related to part `index` of `kind`:
+// below it (a face's edges/vertices, an edge's vertices) in first-met explorer order, or
+// containing it (an edge's faces, a vertex's edges/faces) ascending; the same kind is the
+// part itself. `*count` receives the id count (or the `kind` part count when `index` is
+// out of range: kInvalidArgument); ids are written only when `capacity` holds them all.
+extern "C" std::int32_t narwhal_occt_adapter_incidence(
+    const std::uint8_t* data, const std::size_t length, const std::uint32_t kind,
+    const std::uint64_t index, const std::uint32_t other, std::uint64_t* const out,
+    const std::size_t capacity, std::size_t* const count) noexcept {
+  TopAbs_ShapeEnum type, other_type;
+  if (data == nullptr || length == 0 || count == nullptr || (capacity != 0 && out == nullptr) ||
+      !topology_kind(kind, type) || !topology_kind(other, other_type)) {
+    return kInvalidArgument;
+  }
+  TopoDS_Shape shape;
+  try {
+    shape = decoded_distance_shape(data, length);
+  } catch (...) {
+    return kMalformedBrep;
+  }
+  try {
+    ShapeMap parts, others;
+    map_shapes(shape, type, parts);
+    map_shapes(shape, other_type, others);
+    *count = static_cast<std::size_t>(parts.Extent());
+    if (index < 1 || index > static_cast<std::uint64_t>(parts.Extent())) return kInvalidArgument;
+    const TopoDS_Shape& part = parts.FindKey(static_cast<int>(index));
+    std::vector<std::uint64_t> ids;
+    if (other == kind) {
+      ids.push_back(index);
+    } else if (other > kind) {
+      // Below: faces (1) hold edges (2) hold vertices (3).
+      for (TopExp_Explorer explorer(part, other_type); explorer.More(); explorer.Next()) {
+        const std::uint64_t id = static_cast<std::uint64_t>(others.FindIndex(explorer.Current()));
+        if (id == 0) return kKernelFailure;
+        if (std::find(ids.begin(), ids.end(), id) == ids.end()) ids.push_back(id);
+      }
+    } else {
+      for (int k = 1; k <= others.Extent(); ++k) {
+        for (TopExp_Explorer explorer(others.FindKey(k), type); explorer.More(); explorer.Next()) {
+          if (explorer.Current().IsSame(part)) {
+            ids.push_back(static_cast<std::uint64_t>(k));
+            break;
+          }
+        }
+      }
+    }
+    *count = ids.size();
+    if (ids.size() > capacity) return kBufferTooSmall;
+    std::copy(ids.begin(), ids.end(), out);
+    return kOk;
+  } catch (const Standard_Failure&) {
+    return kKernelFailure;
+  } catch (...) {
+    return kUnexpectedFailure;
+  }
+}

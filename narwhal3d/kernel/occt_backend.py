@@ -1436,17 +1436,103 @@ ANALYTIC_FACE_TYPES = ("PLANE", "CYLINDER", "SPHERE", "CONE", "TORUS",
 # Analytic fillet, replacing the mesh bevel fallback
 # --------------------------------------------------------------------------
 
-def _unique_edges(shape):
-    """Every edge of `shape`, ONCE. (A `TopExp_Explorer` visits each one twice.)"""
-    from OCP.TopAbs import TopAbs_ShapeEnum
-    from OCP.TopExp import TopExp
-    from OCP.TopoDS import TopoDS
-    from OCP.collections import (
-        IndexedMap_TopoDS_Shape_TopTools_ShapeMapHasher as _Map)
+#: Sub-shape kinds of `narwhal_geometry_core_subshapes_v1` and the class each is read back as.
+_SUBSHAPE_KINDS = {1: "TopoDS_Face", 2: "TopoDS_Edge", 3: "TopoDS_Vertex"}
+#: id(parent) -> (weakref, guard, {kind: [sub-shapes]}): the lists a parent's callers share, so
+#: the same parent yields the very same sub-shape objects on every call.
+_SUBSHAPES = {}
+_SUBSHAPES_ENTRIES = 32
+#: id(sub-shape) -> (weakref, guard, its own BinTools bytes), so a native query on a sub-shape
+#: reuses the blob it was read from instead of serializing it again.
+_SUBSHAPE_BYTES = {}
 
-    emap = _Map()
-    TopExp.MapShapes_s(shape, TopAbs_ShapeEnum.TopAbs_EDGE, emap)
-    return [TopoDS.Edge(emap.FindKey(i)) for i in range(1, emap.Extent() + 1)]
+
+def _native_subshapes(shape, kind):
+    """Every unique sub-shape of `kind` (1 face, 2 edge, 3 vertex) of `shape`, in OCCT's
+    unique-shape map order. NATIVE (`narwhal_geometry_core_subshapes_v1`): each is read back
+    from its own exact BinTools blob, so sub-shapes from one call do not share topology with
+    each other or with `shape` -- ask `incident_ids` for incidence, never `IsSame`."""
+    import ctypes
+    from .. import native_geometry
+
+    _need()
+    key, guard = id(shape), _distance_guard(shape)
+    hit = _SUBSHAPES.get(key)
+    if hit is not None and hit[0]() is shape and hit[1] == guard and kind in hit[2]:
+        return list(hit[2][kind])
+    data = _distance_bytes(shape)
+    with native_geometry._lock:
+        fn = _native_distance_fn(native_geometry, "subshapes")
+        n = int(fn(data, len(data), kind, None, 0))
+        if n > 0:
+            out = (ctypes.c_ubyte * n)()
+            n = int(fn(data, len(data), kind, out, n))
+    if n < 0:
+        raise KernelError(f"native sub-shapes refused ({n})")
+    packed = bytes(out) if n > 0 else b""
+    parts, at = [], 0
+    while at < len(packed):
+        size = int.from_bytes(packed[at:at + 8], "little")
+        blob = packed[at + 8:at + 8 + size]
+        at += 8 + size
+        part = shape_from_bytes(blob, as_type=_SUBSHAPE_KINDS[kind])
+        _remember_subshape_bytes(part, blob)
+        parts.append(part)
+    if hit is None or hit[0]() is not shape or hit[1] != guard:
+        try:
+            ref = weakref.ref(shape, lambda _r, k=key: _SUBSHAPES.pop(k, None))
+        except TypeError:
+            return parts
+        _SUBSHAPES.pop(key, None)
+        while len(_SUBSHAPES) >= _SUBSHAPES_ENTRIES:
+            _SUBSHAPES.pop(next(iter(_SUBSHAPES)))
+        hit = (ref, guard, {})
+        _SUBSHAPES[key] = hit
+    hit[2][kind] = parts
+    return list(parts)
+
+
+def _remember_subshape_bytes(part, blob):
+    key = id(part)
+    try:
+        ref = weakref.ref(part, lambda _r, k=key: _SUBSHAPE_BYTES.pop(k, None))
+    except TypeError:
+        return
+    _SUBSHAPE_BYTES[key] = (ref, _distance_guard(part), bytes(blob))
+
+
+def incident_ids(shape, kind, index, other):
+    """The 1-based unique-map ids of kind `other` ("face", "edge" or "vertex") related to part
+    `index` of `kind`: the parts below it (a face's edges) in first-met order, or the parts
+    containing it (an edge's faces) ascending. NATIVE (`narwhal_geometry_core_incidence_v1`).
+    This replaces comparing sub-shapes with `IsSame`."""
+    import ctypes
+    from .. import native_geometry
+
+    _need()
+    kinds = {"face": 1, "edge": 2, "vertex": 3}
+    if kind not in kinds or other not in kinds:
+        raise KernelError(f"incidence kinds are face, edge or vertex (got {kind!r}, {other!r})")
+    i = int(index)
+    if i < 1:
+        raise KernelError(f"{kind} {i} is out of range")
+    data = _distance_bytes(shape)
+    detail = ctypes.create_string_buffer(512)
+    with native_geometry._lock:
+        fn = _native_distance_fn(native_geometry, "incidence")
+        n = int(fn(data, len(data), kinds[kind], i, kinds[other], None, 0, detail, 512))
+        out = (ctypes.c_uint64 * max(1, n))()
+        if n > 0:
+            n = int(fn(data, len(data), kinds[kind], i, kinds[other], out, n, detail, 512))
+    if n < 0:
+        raise KernelError(detail.value.decode("utf-8", "replace") or f"native incidence failed ({n})")
+    return [int(out[k]) for k in range(n)]
+
+
+def _unique_edges(shape):
+    """Every edge of `shape`, ONCE. (A `TopExp_Explorer` visits each one twice.) NATIVE
+    (`_native_subshapes`)."""
+    return _native_subshapes(shape, 2)
 
 
 def unique_faces(shape):
@@ -1457,16 +1543,7 @@ def unique_faces(shape):
     would also work for faces (unlike edges, a face is not shared by two parents within one
     solid), but using the same map as `_unique_edges` keeps one convention for "index".
     """
-    _need()
-    from OCP.TopAbs import TopAbs_ShapeEnum
-    from OCP.TopExp import TopExp
-    from OCP.TopoDS import TopoDS
-    from OCP.collections import (
-        IndexedMap_TopoDS_Shape_TopTools_ShapeMapHasher as _Map)
-
-    fmap = _Map()
-    TopExp.MapShapes_s(shape, TopAbs_ShapeEnum.TopAbs_FACE, fmap)
-    return [TopoDS.Face(fmap.FindKey(i)) for i in range(1, fmap.Extent() + 1)]
+    return _native_subshapes(shape, 1)
 
 
 def face_at(shape, index):
@@ -1482,16 +1559,8 @@ def face_at(shape, index):
 
 def _unique_vertices(shape):
     """Every vertex of `shape`, ONCE, in the unique-shape map order (1-based index) -- the
-    same convention as `unique_faces` / `_unique_edges`."""
-    from OCP.TopAbs import TopAbs_ShapeEnum
-    from OCP.TopExp import TopExp
-    from OCP.TopoDS import TopoDS
-    from OCP.collections import (
-        IndexedMap_TopoDS_Shape_TopTools_ShapeMapHasher as _Map)
-
-    vmap = _Map()
-    TopExp.MapShapes_s(shape, TopAbs_ShapeEnum.TopAbs_VERTEX, vmap)
-    return [TopoDS.Vertex(vmap.FindKey(i)) for i in range(1, vmap.Extent() + 1)]
+    same convention as `unique_faces` / `_unique_edges`. NATIVE (`_native_subshapes`)."""
+    return _native_subshapes(shape, 3)
 
 
 def _newell(points):
@@ -2622,6 +2691,9 @@ def _native_distance_fn(native_geometry, name):
         "split_curve_report": [ctypes.c_char_p, sz, ctypes.POINTER(ctypes.c_ubyte), sz,
                                ctypes.c_char_p, sz],
         "face_plane": [ctypes.c_char_p, sz, dp],
+        "subshapes": [ctypes.c_char_p, sz, ctypes.c_uint32, ctypes.POINTER(ctypes.c_ubyte), sz],
+        "incidence": [ctypes.c_char_p, sz, ctypes.c_uint32, ctypes.c_uint64, ctypes.c_uint32,
+                      ctypes.POINTER(ctypes.c_uint64), sz, ctypes.c_char_p, sz],
         "planar_normalized_types": [ctypes.c_char_p, sz, ctypes.c_double,
                                     ctypes.POINTER(ctypes.c_ubyte), sz],
         "face_uv": [ctypes.c_char_p, sz, dp, sz, ctypes.c_double, dp, sz],
@@ -2670,6 +2742,9 @@ def _distance_bytes(shape):
     hit = _DISTANCE_BYTES.get(key)
     if hit is not None and hit[0]() is shape and hit[1] == guard:
         return hit[2]
+    own = _SUBSHAPE_BYTES.get(key)
+    if own is not None and own[0]() is shape and own[1] == guard:
+        return own[2]
     data = bytes(shape_to_bytes(shape, triangles=False))
     try:
         ref = weakref.ref(shape, lambda _r, k=key: _DISTANCE_BYTES.pop(k, None))

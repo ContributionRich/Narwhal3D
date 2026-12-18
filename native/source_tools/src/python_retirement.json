@@ -3113,6 +3113,37 @@
       "note": "Deleted the OCP gp_Trsf/BRepBuilderAPI_Transform body; the affine/size validation stays in Python ahead of the native call. Parity before deletion: 30 recipe shapes x 5 matrices (rotation+translation, rotation+uniform scale, mirror, identity, non-uniform scale): 33 byte-identical, 117 identical in face types, tight bbox (1e-9) and area (1e-8), 0 differences; byte differences are BinTools direction renormalization as in the compound packing. MEASURED cost: about 2.5x the in-process OCP call (0.26 ms vs 0.09 ms on the drilled box, 0.94 vs 0.38 ms on a 26-face filleted box) for the BinTools round trip; callers are commit-time moves, not per-frame drags. The result carries no render mesh, as with the general path."
     },
     {
+      "id": "occt-python-unique-subshape-maps",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "unique_faces",
+        "_unique_edges",
+        "_unique_vertices"
+      ],
+      "inline": true,
+      "bytes": 1308,
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/display_mesh.rs narwhal_geometry_core_subshapes_v1 (TopExp::MapShapes keys, each serialized as its own BinTools blob) and narwhal_geometry_core_incidence_v1 (face/edge/vertex incidence by unique-map id, the replacement for IsSame between sub-shapes)",
+      "status": "retired",
+      "reachable": "Every unique_faces/_unique_edges/_unique_vertices caller (bridge, solid_commands, ui, extrude_preview, launch/check_native) and the new incident_ids",
+      "evidence": {
+        "tests": [
+          "native/geometry_core/src/display_mesh.rs",
+          "spike/test_local_brep_move_oracle.py",
+          "spike/test_meshed_master_transform.py"
+        ],
+        "mutants": [
+          "first sub-shape dropped: subshapes_and_incidence_follow_the_unique_maps RED",
+          "a seam's edge counted twice below its face: subshapes_and_incidence_follow_the_unique_maps RED",
+          "a containing face listed twice: subshapes_and_incidence_follow_the_unique_maps RED",
+          "incidence order reversed: test_local_brep_move_oracle RED (2 checks)",
+          "_unique_vertices reading edges: test_local_brep_move_oracle RED"
+        ]
+      },
+      "issue": null,
+      "note": "Deleted the three OCP TopExp.MapShapes/IndexedMap bodies. The sub-shapes are now exact copies read from their own BinTools blobs (cached per parent, so one parent yields the same objects on every call, and each copy's blob is reused for native queries); they no longer share topology with the parent or each other, so incidence goes through incident_ids. Parity before deletion: 60 shapes (30 recipes and their mirrors), 1050 sub-shapes, 947 byte-identical and 103 identical in every per-part query (plane, loops, centroid, types, edge recipe, degenerated flag, bbox, vertex point) and orientation, 0 differences. Two tests inspected live OCP sub-shapes (mesh state, IsSame against the parent) and now take their own TopExp maps: the local B-rep oracle (an independent oracle, now independent of production's maps too, with a new parity check against them) and test_meshed_master_transform (mesh handles live on the master's own faces; copies would pass its no-mesh checks vacuously)."
+    },
+    {
       "id": "document-worker-dead-exclusive-volume",
       "python_file": "narwhal3d/document_worker.py",
       "symbols": [

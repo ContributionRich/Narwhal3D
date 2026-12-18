@@ -160,6 +160,15 @@ int64_t narwhal_geometry_core_face_uv_v1(const uint8_t*, size_t, const double*, 
  * JSON {label: count} length (written only when capacity holds it), negative on error. */
 int64_t narwhal_geometry_core_planar_normalized_types_v1(const uint8_t*, size_t, double, uint8_t*,
                                                          size_t);
+/* occt_backend.unique_faces/_unique_edges/_unique_vertices: (brep, len, kind 1 face | 2 edge |
+ * 3 vertex, out, capacity) -> packed [u64 LE length][BinTools bytes] per unique sub-shape in
+ * TopExp::MapShapes order; returns the packed length (written only when capacity holds it). */
+int64_t narwhal_geometry_core_subshapes_v1(const uint8_t*, size_t, uint32_t, uint8_t*, size_t);
+/* occt_backend.incident_ids: (brep, len, kind, 1-based index, other kind, out ids, capacity,
+ * detail, detail_cap) -> id count: parts of `other` below the part in first-met order, or
+ * containing it ascending. Negative with a NUL detail when refused (out of range). */
+int64_t narwhal_geometry_core_incidence_v1(const uint8_t*, size_t, uint32_t, uint64_t, uint32_t,
+                                           uint64_t*, size_t, char*, size_t);
 /* How each split curve meets a ONE-face surface: UTF-8 JSON {"a": recipe, "curves":
  * [[curve, normal|null], ...]} -> one code per curve into out (0 on the surface, 1 projected
  * along its plane normal, 2 pulled by closest points, 3 misses). Returns the curve count

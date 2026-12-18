@@ -29,7 +29,11 @@ from OCP.BRep import BRep_Tool
 from OCP.BRepAdaptor import BRepAdaptor_Surface
 from OCP.BRepBuilderAPI import BRepBuilderAPI_Copy, BRepBuilderAPI_GTransform
 from OCP.BRepCheck import BRepCheck_Edge, BRepCheck_InvalidPolygonOnTriangulation
+from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE
+from OCP.TopExp import TopExp
 from OCP.TopLoc import TopLoc_Location
+from OCP.TopoDS import TopoDS
+from OCP.collections import IndexedMap_TopoDS_Shape_TopTools_ShapeMapHasher as ShapeMap
 from OCP.gp import gp_GTrsf, gp_Mat, gp_XYZ
 
 
@@ -69,10 +73,19 @@ def xform_for(scales, shear):
     return xform
 
 
+def live_parts(shape, kind):
+    """The shape's OWN faces/edges (they carry its mesh), not `occt.unique_faces`' exact
+    copies -- this test inspects mesh state, which a copy read from BinTools never has."""
+    found = ShapeMap()
+    TopExp.MapShapes_s(shape, kind, found)
+    cast = TopoDS.Face if kind == TopAbs_FACE else TopoDS.Edge
+    return [cast(found.FindKey(i)) for i in range(1, found.Extent() + 1)]
+
+
 def mesh_snapshot(shape):
     """Hold mesh handles too: a clear/rebuild of the original is not preservation."""
     rows = []
-    for face in occt.unique_faces(shape):
+    for face in live_parts(shape, TopAbs_FACE):
         loc = TopLoc_Location()
         tri = BRep_Tool.Triangulation_s(face, loc)
         if tri is None:
@@ -80,7 +93,7 @@ def mesh_snapshot(shape):
         nodes = tuple(tri.Node(i).Coord() for i in range(1, tri.NbNodes() + 1))
         triangles = tuple(tri.Triangle(i).Get() for i in range(1, tri.NbTriangles() + 1))
         polygons = []
-        for edge in occt._unique_edges(face):
+        for edge in live_parts(face, TopAbs_EDGE):
             poly = BRep_Tool.PolygonOnTriangulation_s(edge, tri, loc)
             polygons.append(None if poly is None else tuple(poly.Nodes()))
         rows.append((tri, nodes, triangles, tuple(polygons)))
@@ -146,7 +159,7 @@ class MeshedMasterTransformTests(unittest.TestCase):
         parts = occt.subobject_topology(master)
         self.assertTrue(parts["faces"] and parts["edges"] and parts["vertices"])
         self.assertTrue(all(BRep_Tool.Triangulation_s(face, TopLoc_Location()) is None
-                            for face in occt.unique_faces(master)))
+                            for face in live_parts(master, TopAbs_FACE)))
 
     def test_display_mesh_is_the_trigger(self):
         matrix = bridge._xform_matrix(xform_for((2.0, 1.0, 1.0), 0.0))
@@ -161,7 +174,7 @@ class MeshedMasterTransformTests(unittest.TestCase):
                 producer_cache = mesh_snapshot(produced)
                 master = BRepBuilderAPI_Copy(produced, True, False).Shape()
                 self.assertTrue(all(BRep_Tool.Triangulation_s(face, TopLoc_Location()) is None
-                                    for face in occt.unique_faces(master)))
+                                    for face in live_parts(master, TopAbs_FACE)))
                 self.assert_shape(master, (1.0, 1.0, 1.0), 0.0)
                 self.assert_cache_unchanged(produced, producer_cache)
                 self.assertTrue(occt.is_airtight(raw_general_transform(master, matrix)))
@@ -172,7 +185,7 @@ class MeshedMasterTransformTests(unittest.TestCase):
                 self.assertFalse(occt.is_valid(broken))
                 self.assertEqual(occt.solid_count(broken), 1)
                 statuses = [BRepCheck_Edge(e).CheckPolygonOnTriangulation(e)
-                            for e in occt._unique_edges(broken)]
+                            for e in live_parts(broken, TopAbs_EDGE)]
                 self.assertIn(BRepCheck_InvalidPolygonOnTriangulation, statuses)
                 self.assertFalse(occt.is_airtight(raw_general_transform(
                     BRepBuilderAPI_Copy(master, True, True).Shape(), matrix)))

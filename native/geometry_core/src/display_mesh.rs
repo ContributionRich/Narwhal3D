@@ -24,6 +24,23 @@ extern "C" {
         sink_context: *mut c_void,
         sink: unsafe extern "C" fn(*mut c_void, *const f64, usize),
     ) -> i32;
+    fn narwhal_occt_adapter_subshapes(
+        data: *const u8,
+        length: usize,
+        kind: u32,
+        sink_context: *mut c_void,
+        sink: unsafe extern "C" fn(*mut c_void, *const u8, usize),
+    ) -> i32;
+    fn narwhal_occt_adapter_incidence(
+        data: *const u8,
+        length: usize,
+        kind: u32,
+        index: u64,
+        other: u32,
+        out: *mut u64,
+        capacity: usize,
+        count: *mut usize,
+    ) -> i32;
     fn narwhal_occt_adapter_planar_normalized_types(
         data: *const u8,
         length: usize,
@@ -777,6 +794,209 @@ pub unsafe extern "C" fn narwhal_geometry_core_planar_polyhedron_v1(
     .unwrap_or(ERROR_UNEXPECTED_FAILURE)
 }
 
+unsafe extern "C" fn collect_blob(context: *mut c_void, bytes: *const u8, count: usize) {
+    if context.is_null() || (bytes.is_null() && count != 0) {
+        return;
+    }
+    let sink = unsafe { &mut *context.cast::<Vec<Vec<u8>>>() };
+    sink.push(if count == 0 {
+        Vec::new()
+    } else {
+        unsafe { std::slice::from_raw_parts(bytes, count) }.to_vec()
+    });
+}
+
+/// `occt_backend.unique_faces` / `_unique_edges` / `_unique_vertices`: every unique
+/// sub-shape of `kind` (1 face, 2 edge, 3 vertex) in `TopExp::MapShapes` order, each as its
+/// own exact BinTools blob.
+pub fn subshapes(brep: &[u8], kind: u32) -> Result<Vec<Vec<u8>>, Refusal> {
+    let mut parts: Vec<Vec<u8>> = Vec::new();
+    let status = unsafe {
+        narwhal_occt_adapter_subshapes(
+            brep.as_ptr(),
+            brep.len(),
+            kind,
+            (&mut parts as *mut Vec<Vec<u8>>).cast(),
+            collect_blob,
+        )
+    };
+    if status != ADAPTER_OK {
+        return Err(Refusal {
+            code: adapter_error(status),
+            detail: "the sub-shapes could not be read".into(),
+        });
+    }
+    Ok(parts)
+}
+
+/// Every [`subshapes`] blob packed as `[u64 LE length][bytes]...` (the `compound_v1` input
+/// layout).
+pub fn pack_subshapes(parts: &[Vec<u8>]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(parts.iter().map(|p| p.len() + 8).sum());
+    for part in parts {
+        out.extend_from_slice(&(part.len() as u64).to_le_bytes());
+        out.extend_from_slice(part);
+    }
+    out
+}
+
+/// The last query: (input bytes, kind, packed result), kept for the fill call.
+type SubshapeEntry = (Vec<u8>, u32, Vec<u8>);
+
+static LAST_SUBSHAPES: Mutex<Option<SubshapeEntry>> = Mutex::new(None);
+
+/// [`subshapes`] packed by [`pack_subshapes`]: returns the packed length, copying when
+/// `capacity` holds it (the result is kept for the immediate fill call); negative on error.
+/// # Safety
+/// `input` readable for `input_length` bytes, `output` writable for `capacity` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_subshapes_v1(
+    input: *const u8,
+    input_length: usize,
+    kind: u32,
+    output: *mut u8,
+    capacity: usize,
+) -> i64 {
+    catch_unwind(AssertUnwindSafe(|| {
+        if input_length == 0
+            || !(1..=3).contains(&kind)
+            || !span_metadata_is_valid(input, input_length)
+            || (capacity != 0 && !span_metadata_is_valid(output.cast_const(), capacity))
+        {
+            return ERROR_INVALID_ARGUMENT;
+        }
+        if input_length > MAX_BUFFER_BYTES || capacity > MAX_BUFFER_BYTES {
+            return ERROR_LIMIT_EXCEEDED;
+        }
+        let brep = unsafe { std::slice::from_raw_parts(input, input_length) };
+        let mut cache = LAST_SUBSHAPES.lock().unwrap_or_else(|e| e.into_inner());
+        let hit = matches!(&*cache, Some((b, k, _)) if b == brep && *k == kind);
+        if !hit {
+            match subshapes(brep, kind) {
+                Ok(parts) => *cache = Some((brep.to_vec(), kind, pack_subshapes(&parts))),
+                Err(refusal) => return refusal.code,
+            }
+        }
+        let length = cache.as_ref().map_or(0, |entry| entry.2.len());
+        if length > MAX_BUFFER_BYTES {
+            *cache = None;
+            return ERROR_LIMIT_EXCEEDED;
+        }
+        if capacity >= length && length > 0 {
+            if let Some((_, _, packed)) = cache.take() {
+                unsafe { ptr::copy_nonoverlapping(packed.as_ptr(), output, length) };
+            }
+        }
+        length as i64
+    }))
+    .unwrap_or(ERROR_UNEXPECTED_FAILURE)
+}
+
+/// The unique-map ids (1-based) of kind `other` related to part `index` of `kind` (1 face,
+/// 2 edge, 3 vertex): the parts below it in first-met order, or the parts containing it in
+/// ascending order; the same kind is the part itself. Out of range is refused by name.
+pub fn incidence(brep: &[u8], kind: u32, index: u64, other: u32) -> Result<Vec<u64>, Refusal> {
+    let names = ["", "face", "edge", "vertex"];
+    if !(1..=3).contains(&kind) || !(1..=3).contains(&other) {
+        return Err(Refusal {
+            code: ERROR_INVALID_ARGUMENT,
+            detail: "incidence kinds are 1 face, 2 edge, 3 vertex".into(),
+        });
+    }
+    let mut ids = vec![0u64; 64];
+    let mut count = 0usize;
+    let mut status = unsafe {
+        narwhal_occt_adapter_incidence(
+            brep.as_ptr(),
+            brep.len(),
+            kind,
+            index,
+            other,
+            ids.as_mut_ptr(),
+            ids.len(),
+            &mut count,
+        )
+    };
+    if status == 1 {
+        ids = vec![0u64; count];
+        status = unsafe {
+            narwhal_occt_adapter_incidence(
+                brep.as_ptr(),
+                brep.len(),
+                kind,
+                index,
+                other,
+                ids.as_mut_ptr(),
+                ids.len(),
+                &mut count,
+            )
+        };
+    }
+    match status {
+        ADAPTER_OK => {
+            ids.truncate(count);
+            Ok(ids)
+        }
+        -1 => Err(Refusal {
+            code: ERROR_POLICY_REFUSED,
+            detail: format!(
+                "{} {index} is out of range; this shape has {count} {}s",
+                names[kind as usize], names[kind as usize]
+            ),
+        }),
+        _ => Err(Refusal {
+            code: adapter_error(status),
+            detail: "the topology could not be read".into(),
+        }),
+    }
+}
+
+/// [`incidence`]: returns the id count, writing the ids when `capacity` holds them all;
+/// negative with a NUL `detail` on refusal.
+/// # Safety
+/// `input` readable for `input_length` bytes, `output` writable for `capacity` u64s,
+/// `detail` for `detail_capacity` bytes.
+#[allow(clippy::too_many_arguments)]
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_incidence_v1(
+    input: *const u8,
+    input_length: usize,
+    kind: u32,
+    index: u64,
+    other: u32,
+    output: *mut u64,
+    capacity: usize,
+    detail: *mut u8,
+    detail_capacity: usize,
+) -> i64 {
+    catch_unwind(AssertUnwindSafe(|| {
+        write_detail(detail, detail_capacity, "");
+        if input_length == 0
+            || !span_metadata_is_valid(input, input_length)
+            || (capacity != 0 && !span_metadata_is_valid(output.cast_const(), capacity))
+        {
+            return ERROR_INVALID_ARGUMENT;
+        }
+        if input_length > MAX_BUFFER_BYTES || capacity > MAX_BUFFER_BYTES {
+            return ERROR_LIMIT_EXCEEDED;
+        }
+        let brep = unsafe { std::slice::from_raw_parts(input, input_length) };
+        match incidence(brep, kind, index, other) {
+            Err(refusal) => {
+                write_detail(detail, detail_capacity, &refusal.detail);
+                refusal.code
+            }
+            Ok(ids) => {
+                if capacity >= ids.len() && !ids.is_empty() {
+                    unsafe { ptr::copy_nonoverlapping(ids.as_ptr(), output, ids.len()) };
+                }
+                ids.len() as i64
+            }
+        }
+    }))
+    .unwrap_or(ERROR_UNEXPECTED_FAILURE)
+}
+
 /// The labels `document_planar_normalized_types` gives each `GeomAbs_SurfaceType`: PLANE and
 /// BSPLINE by name, the rest as Python's OCP prints the enum.
 const NORMALIZED_TYPE_LABELS: [&str; 11] = [
@@ -1222,6 +1442,46 @@ mod tests {
                 (v(&poles[0]), v(poles.last().unwrap()))
             }
         }
+    }
+
+    #[test]
+    fn subshapes_and_incidence_follow_the_unique_maps() {
+        let cylinder = replayed(r#"{"kind":"cylinder","radius":1,"height":2}"#);
+        let counts: Vec<usize> = (1..=3)
+            .map(|k| subshapes(&cylinder, k).unwrap().len())
+            .collect();
+        assert_eq!(
+            counts,
+            vec![3, 3, 2],
+            "faces, edges (2 circles + seam), vertices"
+        );
+        // Each face blob is a FACE whose own faces are just itself.
+        for blob in subshapes(&cylinder, 1).unwrap() {
+            assert_eq!(subshapes(&blob, 1).unwrap().len(), 1);
+        }
+        let packed = pack_subshapes(&subshapes(&cylinder, 3).unwrap());
+        // Two vertex blobs: the first length prefix leaves room for the second.
+        assert!(u64::from_le_bytes(packed[..8].try_into().unwrap()) as usize + 8 < packed.len());
+        // The lateral face holds all 3 edges (the seam once) and both vertices; a cap holds one
+        // circle and one vertex. A circle lies on the wall and one cap.
+        let lateral = (1..=3)
+            .find(|&f| incidence(&cylinder, 1, f, 2).unwrap().len() == 3)
+            .expect("a face with three edges");
+        assert_eq!(incidence(&cylinder, 1, lateral, 3).unwrap().len(), 2);
+        let seam = (1..=3)
+            .find(|&e| incidence(&cylinder, 2, e, 1).unwrap() == vec![lateral])
+            .expect("the seam lies on the wall only");
+        for e in (1..=3).filter(|&e| e != seam) {
+            let faces = incidence(&cylinder, 2, e, 1).unwrap();
+            assert_eq!(faces.len(), 2, "{faces:?}");
+            assert!(faces.windows(2).all(|w| w[0] < w[1]));
+            assert_eq!(incidence(&cylinder, 2, e, 3).unwrap().len(), 1);
+        }
+        assert_eq!(incidence(&cylinder, 3, 1, 3).unwrap(), vec![1]);
+        let err = incidence(&cylinder, 1, 4, 2).unwrap_err();
+        assert_eq!(err.detail, "face 4 is out of range; this shape has 3 faces");
+        assert!(incidence(&cylinder, 0, 1, 2).is_err());
+        assert!(subshapes(b"not a brep", 1).is_err());
     }
 
     #[test]
