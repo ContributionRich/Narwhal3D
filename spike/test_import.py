@@ -306,9 +306,9 @@ if ob.available():
     lo, hi = ob.tight_bbox(kernel.master_of(got.items[0][0]))
     check(all(abs(a - b) < 1e-9 for a, b in zip(hi, (1, 2, 3))),
           f"and 1 x 2 x 3 in an inch model ({hi})")
-    from OCP.Interface import Interface_Static  # noqa: E402
-    check(Interface_Static.CVal_s("xstep.cascade.unit") == "MM",
-          "OCCT's cascade unit is restored after the read")
+    # STEP import and export both run in native geometry core, whose OCCT statics Python's
+    # OCP copy cannot see; their restoration is asserted in step.rs
+    # (export_restores_the_process_global_unit_statics, import_reads_exact_pieces_in_the_requested_unit).
 
     print("\n-- an imported solid survives save and reopen --")
     c = Ctx(doc())
