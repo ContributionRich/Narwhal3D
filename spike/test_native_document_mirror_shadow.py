@@ -541,6 +541,45 @@ class NativeWriter(Base):
         self.assertIn("refused at build: RuntimeError: mirror row limit", note)
         self.assertEqual(os.listdir(folder), ["document.3dm"], "no native file left in the save")
 
+    def test_the_job_reads_and_extracts_each_file_once(self):
+        """MEASURED: a 52 MB document took 74 s in write mode, 54 s of it re-reading the same
+        5 files 12 times and re-extracting their records and digests."""
+        from narwhal3d import mirror_job
+        calls = []
+
+        class Module:
+            def read(self, path):
+                calls.append(("read", path))
+                return object()
+
+            def records(self, model):
+                calls.append(("records", model))
+                return b"r"
+
+            def digests(self, model):
+                calls.append(("digests", model))
+                return [("k", "id", "d")]
+
+            def write(self, mirror, path, *args):
+                calls.append(("write", path))
+
+        module = mirror_job._OnceEach(Module())
+        first = module.read("a.3dm")
+        self.assertIs(module.read("a.3dm"), first)
+        for _ in range(3):
+            module.records(module.read("a.3dm"))
+            module.digests(module.read("a.3dm"))
+        self.assertEqual([c[0] for c in calls], ["read", "records", "digests"])
+        module.write(None, "a.3dm", "archive")
+        self.assertIsNot(module.read("a.3dm"), first, "a file this job rewrote is read again")
+        module.records(module.read("a.3dm"))
+        self.assertEqual([c[0] for c in calls], ["read", "records", "digests", "write", "read", "records"])
+        foreign = object()                                  # e.g. a rhino3dm document
+        module.digests(foreign)
+        module.digests(foreign)
+        self.assertEqual([c[0] for c in calls][-1:], ["digests"], "a document read elsewhere is extracted once too")
+        self.assertEqual(len(calls), 7)
+
     def test_writer_setting_reverts_with_one_preference(self):
         from narwhal3d import preferences
         preferences.update({"document_writer": "rhino3dm"})

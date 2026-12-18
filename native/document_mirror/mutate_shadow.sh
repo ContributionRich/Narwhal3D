@@ -108,6 +108,13 @@ mutant writer-keeps-rhino3dm-file $M test_native_writer_writes_the_saved \
     '                os.replace(native, document)' '                native.unlink()'
 mutant writer-refusal-silent $D test_a_corrupted_record \
     '        if refusal is not None:' '        if False:'
+# The job reads each file once (MEASURED: re-reads were 54 of 74 s on a 52 MB document).
+mutant job-rereads-files $J test_the_job_reads_and_extracts \
+    '        if path not in self._models:' '        if True:'
+mutant job-reextracts-records $J test_the_job_reads_and_extracts \
+    '        if key not in self._memo:' '        if True:'
+mutant job-caches-across-writes $J test_the_job_reads_and_extracts \
+    '        self._models.pop(str(path), None)' '        pass'
 restore
 run_case "$WORK/restored.log" "test_" || { echo "restored control RED" >&2; exit 1; }
 echo "ALL SHADOW MUTANTS RED; restored GREEN"

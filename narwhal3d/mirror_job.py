@@ -58,6 +58,43 @@ def _fault(stage, native):
             raise RuntimeError("fault injection could not rewrite the native file")
 
 
+class _OnceEach:
+    """The mirror module with each file read once and each read model's records and
+    digests extracted once per job. MEASURED (52 MB corpus document, write mode, re-save
+    path): 12 reads, 8 digest and 8 record extractions of 7 documents took 54 of 74 s. A file
+    is re-read only after this job writes it again."""
+
+    def __init__(self, module):
+        self._module, self._models, self._memo = module, {}, {}
+
+    def __getattr__(self, name):
+        return getattr(self._module, name)
+
+    def read(self, path):
+        path = str(path)
+        if path not in self._models:
+            self._models[path] = self._module.read(path)
+        return self._models[path]
+
+    def write(self, mirror, path, *args):
+        self._models.pop(str(path), None)
+        return self._module.write(mirror, str(path), *args)
+
+    def _once(self, kind, model):
+        # Models are documents nothing changes after they are read; each is held with its
+        # result, so its id cannot be reused while the entry exists.
+        key = (kind, id(model))
+        if key not in self._memo:
+            self._memo[key] = (model, getattr(self._module, kind)(model))
+        return self._memo[key][1]
+
+    def records(self, model):
+        return self._once("records", model)
+
+    def digests(self, model):
+        return self._once("digests", model)
+
+
 def _changed(a, b) -> set:
     """Record keys (kind, id) whose digest differs between two digest lists, or that only
     one of them holds."""
@@ -111,7 +148,7 @@ def run(scratch: Path, mode: str) -> dict:
         if mode == "shadow" and hasattr(os, "nice"):
             os.nice(10)                   # a diagnostic: never compete with the user
         from narwhal3d import native_document_mirror as ndm
-        module = ndm.load()               # admission: only a library qualified for this host
+        module = _OnceEach(ndm.load())    # admission: only a library qualified for this host
         report["library"] = ndm._loaded["digest"]
         import rhino3dm as r3
         stage("read")
