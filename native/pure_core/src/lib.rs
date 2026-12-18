@@ -113,6 +113,7 @@ pub mod preview_compute_exact_admission;
 pub mod preview_compute_extrudecrv;
 pub mod preview_compute_extrudesrf;
 pub mod preview_compute_extrusion_canonical;
+pub mod preview_compute_interpcrv;
 pub mod preview_compute_mesh_record;
 pub mod preview_compute_mesh_tree;
 pub mod preview_compute_picture;
