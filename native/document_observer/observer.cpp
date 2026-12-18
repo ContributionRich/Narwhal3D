@@ -147,8 +147,18 @@ struct CompactBudget {
     std::chrono::steady_clock::time_point end;
     explicit CompactBudget(unsigned milliseconds)
         : end(std::chrono::steady_clock::now() + std::chrono::milliseconds(milliseconds)) {}
+#ifdef NARWHAL_COMPACT_TEST
+    std::chrono::milliseconds skew{0};   // test clock: simulated time already spent
+#endif
+    std::chrono::steady_clock::time_point now() const {
+#ifdef NARWHAL_COMPACT_TEST
+        return std::chrono::steady_clock::now() + skew;
+#else
+        return std::chrono::steady_clock::now();
+#endif
+    }
     void check() {
-        if (std::chrono::steady_clock::now() >= end)
+        if (now() >= end)
             throw std::runtime_error("compact observation deadline");
         if (PyErr_CheckSignals() != 0)
             throw std::runtime_error("compact observation cancelled");
@@ -539,7 +549,12 @@ struct LargeFields {
     CompactBudget budget;
     std::unique_ptr<CompactSpool> spool;
     size_t exact_left = exact_budget;
-    LargeFields(const RuntimeHashV1& p, unsigned milliseconds) : provider(p), budget(milliseconds) {}
+    const unsigned deadline_ms;
+#ifdef NARWHAL_COMPACT_TEST
+    unsigned test_field_cost_ms = 0;   // simulated duration of each digested field
+#endif
+    LargeFields(const RuntimeHashV1& p, unsigned milliseconds)
+        : provider(p), budget(milliseconds), deadline_ms(milliseconds) {}
 };
 thread_local LargeFields* large_fields = nullptr;   // set only for one GIL-held observe call
 
@@ -550,10 +565,13 @@ void digest_field(Bytes& out, const ON_Object& object) {
     // The cooperative deadline bounds each digested field (one SDK duplicate, one
     // serialization, one hash), not the whole document: a document of several
     // multi-million-vertex meshes exceeded a single 120 s window on a loaded host.
-    large.budget.end = std::chrono::steady_clock::now() + std::chrono::milliseconds(field_deadline_ms);
+    large.budget.end = large.budget.now() + std::chrono::milliseconds(large.deadline_ms);
     if (!large.spool) large.spool = std::make_unique<CompactSpool>(large.budget);
     else large.spool->reset();
     const uint64_t length = compact_archive(*large.spool, 0, object);
+#ifdef NARWHAL_COMPACT_TEST
+    large.budget.skew += std::chrono::milliseconds(large.test_field_cost_ms);
+#endif
     const auto digest = large.spool->hash(large.provider);
     u32(out, digest_field_marker);
     append(out, &digest_kind_sha256, 1);
@@ -1103,6 +1121,7 @@ PyMethodDef methods[] = {
     {"observe_compact", observe_compact, METH_VARARGS, "Explicit NWWIT01 producer; requires pinned native runtime-hash capsule v1."},
 #ifdef NARWHAL_COMPACT_TEST
     {"compact_fixture", compact_fixture, METH_VARARGS, "Qualification-only native SDK fixture."},
+    {"digest_deadline_fixture", digest_deadline_fixture, METH_VARARGS, "Qualification-only NWOBS02 per-field deadline seam."},
 #endif
     {"observe_reference", observe_reference, METH_O, "Test-only original CRC-enabled witness writer; byte parity oracle."},
     {"object_count", object_count, METH_O, "Count the object rows an observation lists (model geometry; render lights are not rows)."},
