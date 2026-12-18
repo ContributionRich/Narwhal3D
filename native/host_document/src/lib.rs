@@ -32,6 +32,7 @@ pub mod audit;
 pub mod states;
 pub mod autosave;
 pub mod properties;
+pub mod annotation;
 pub use io::{step_unit, MESH_DERIVED, STL_HEADER};
 pub use audit::{AuditIssue, AuditKind};
 pub use properties::{GeometryFacts, Representation, WhatReport};
