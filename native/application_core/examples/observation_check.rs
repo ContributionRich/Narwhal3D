@@ -16,9 +16,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let rows: Vec<_> = objects
         .iter()
         .map(|object| {
+            // NWOBS02 digest rows (and NWWIT01 rows) carry lengths and a fingerprint.
+            let (lengths, digest) = match object.compact {
+                Some((lengths, digest)) => (
+                    serde_json::json!(lengths),
+                    serde_json::json!(
+                        digest
+                            .iter()
+                            .map(|b| format!("{b:02x}"))
+                            .collect::<String>()
+                    ),
+                ),
+                None => (serde_json::Value::Null, serde_json::Value::Null),
+            };
             serde_json::json!({
                 "id":object.id, "name":object.name,
-                "geometry_bytes":object.geometry.len(), "attribute_bytes":object.attributes.len()
+                "geometry_bytes":object.geometry.len(), "attribute_bytes":object.attributes.len(),
+                "lengths":lengths, "digest":digest
             })
         })
         .collect();

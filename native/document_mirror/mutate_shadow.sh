@@ -65,12 +65,12 @@ M=narwhal3d/native_document_mirror.py
 J=narwhal3d/mirror_job.py
 D=narwhal3d/narwhal_document.py
 # A record that differs from the save is excused only when rhino3dm's own re-save changes it too.
-mutant resave-excuses-everything $J test_a_corrupted_record_is_refused_at_the_compare \
+mutant resave-excuses-everything $J test_a_corrupted_record_after \
     '    reference, compare = scratch / "reference.3dm", scratch / "native-compare.3dm"' '    return True'
 # Safety (S2): the app never waits for, nor trusts, the job process.
 mutant shadow-runs-inline $M test_native_hang_is_bounded \
-    '            _shadow_queue[:] = [(scratch, _job_env(library, sdk))]' \
-    '            _run_job("shadow", scratch, _job_env(library, sdk)); _shadow_queue[:] = [(scratch, _job_env(library, sdk))]'
+    '            _shadow_queue.append((scratch, _job_env(library, sdk), "shadow"))' \
+    '            _run_job("shadow", scratch, _job_env(library, sdk)); _shadow_queue.append((scratch, _job_env(library, sdk), "shadow"))'
 mutant job-unbounded $M test_native_hang_is_bounded \
     '    timeout = float(env[TIMEOUT_ENV])' '    timeout = 3600.0'
 mutant crash-counted-as-match $M test_native_crash_never_reaches \
@@ -102,12 +102,30 @@ mutant job-writes-for-scratch $J test_textured_material_save \
 # Native writer (S4): only a verified file replaces the save; a refusal is never silent.
 mutant writer-skips-readback $J test_the_rhino3dm_read_back \
     '        if module.digests(back) != module.digests(source) and not' '        if False and not'
-mutant writer-skips-handover-hash $M test_a_file_changed_after_verification \
+mutant writer-skips-handover-hash $M test_a_file_changed_after_the_write \
     '            if digest != report.get("sha256"):' '            if False:'
 mutant writer-keeps-rhino3dm-file $M test_native_writer_writes_the_saved \
     '                os.replace(native, document)' '                native.unlink()'
-mutant writer-refusal-silent $D test_a_corrupted_record \
+mutant writer-refusal-silent $D test_a_native_crash \
     '        if refusal is not None:' '        if False:'
+# The job reads each file once (MEASURED: re-reads were 54 of 74 s on a 52 MB document).
+mutant job-rereads-files $J test_the_job_reads_and_extracts \
+    '        if path not in self._models:' '        if True:'
+mutant job-reextracts-records $J test_the_job_reads_and_extracts \
+    '        if key not in self._memo:' '        if True:'
+mutant job-caches-across-writes $J test_the_job_reads_and_extracts \
+    '        self._models.pop(str(path), None)' '        pass'
+# S4 split: the blocking write checks counts; the full check runs after the save and is loud.
+mutant writer-skips-count-readback $J test_a_short_native_file \
+    '            if (want["objects"], want["layers"]) != (got["objects"], got["layers"]):' '            if False:'
+mutant verify-not-queued $M test_a_corrupted_record_after \
+    '                    _shadow_queue.append((scratch, env, "verify"))' '                    pass'
+mutant failed-check-not-kept $M test_a_corrupted_record_after \
+    '        shutil.copyfile(Path(scratch) / "rhino3dm.3dm", target)' '        pass'
+mutant failed-check-silent $M test_the_rhino3dm_read_back_after \
+    '        _notices.append(warning)' '        pass'
+mutant verify-failure-ignored $M test_the_rhino3dm_read_back_after \
+    '            if mode == "verify" and outcome != "written":' '            if False:'
 restore
 run_case "$WORK/restored.log" "test_" || { echo "restored control RED" >&2; exit 1; }
 echo "ALL SHADOW MUTANTS RED; restored GREEN"

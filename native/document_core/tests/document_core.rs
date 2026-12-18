@@ -742,3 +742,63 @@ fn pack_rejects_colon_in_staged_filename() {
         .to_string();
     assert!(error.contains("colon is forbidden"));
 }
+
+#[test]
+fn cli_shadow_evaluate_campaign_mode() {
+    use narwhal_document_core::shadow::{
+        CAMPAIGN_KINDS, LARGE_DOCUMENT_BYTES, MIN_CAMPAIGN_DOCUMENTS, MIN_CAMPAIGN_SAVES,
+        MIN_CAMPAIGN_WRITER_SAVES,
+    };
+    let root = TestDirectory::new("shadow-campaign");
+    let ledger_dir = root.path().join("mirror-shadow");
+    fs::create_dir_all(&ledger_dir).unwrap();
+    let (mut ledger, mut manifest) = (String::new(), String::new());
+    for n in 0..MIN_CAMPAIGN_SAVES {
+        let (mode, outcome) = if n < MIN_CAMPAIGN_WRITER_SAVES {
+            ("write", "written")
+        } else {
+            ("shadow", "matched")
+        };
+        let time = format!(
+            "2026-12-17T{:02}:{:02}:{:02}Z",
+            n / 3600,
+            n / 60 % 60,
+            n % 60
+        );
+        ledger +=
+            &format!("NWSH1\t{time}\t{mode}\t{outcome}\tcompare\t1\tlib1\t5\t5\t0\t2.5\t-\t\t\n");
+        let kind = CAMPAIGN_KINDS[n % CAMPAIGN_KINDS.len()];
+        manifest += &format!(
+            "{time}\t{mode}\t{outcome}\tdoc{}\t{kind}\t{LARGE_DOCUMENT_BYTES}\n",
+            n % MIN_CAMPAIGN_DOCUMENTS
+        );
+    }
+    fs::write(ledger_dir.join("ledger.tsv"), &ledger).unwrap();
+    let campaign = root.path().join("campaign.tsv");
+    let evaluate = |args: &[&Path]| {
+        Command::new(env!("CARGO_BIN_EXE_narwhal-document-core"))
+            .arg("shadow-evaluate")
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    fs::write(&campaign, &manifest).unwrap();
+    let met = evaluate(&[Path::new("--campaign"), &campaign, &ledger_dir]);
+    let text = String::from_utf8(met.stdout).unwrap();
+    assert_eq!(met.status.code(), Some(0), "{text}");
+    assert!(
+        text.contains("[MET] every object-kind class saved"),
+        "{text}"
+    );
+    // The same ledger in the window-save mode: one day of saves is not enough.
+    let window = evaluate(&[&ledger_dir]);
+    assert_eq!(window.status.code(), Some(3));
+    // A manifest that does not account for every compared save is not evidence.
+    let short: String = manifest.lines().skip(1).map(|l| format!("{l}\n")).collect();
+    fs::write(&campaign, short).unwrap();
+    let unaccounted = evaluate(&[Path::new("--campaign"), &campaign, &ledger_dir]);
+    assert_eq!(unaccounted.status.code(), Some(3));
+    fs::write(&campaign, "not a manifest\n").unwrap();
+    let malformed = evaluate(&[Path::new("--campaign"), &campaign, &ledger_dir]);
+    assert_eq!(malformed.status.code(), Some(1));
+}

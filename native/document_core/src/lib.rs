@@ -113,7 +113,7 @@ where
         _ => {
             let _ = writeln!(
                 stderr,
-                "usage: {PROGRAM_NAME} --version | pack <staging-dir> <target-file> | unpack <source-file> <output-dir> | inspect <source-file> | --capabilities | compare-display-proxies <saved.bin> <canonical.bin> | thumbnail <file> <output.png> <size> | embed-preview <document.3dm> <capture.png> | embed-tile-preview <document.3dm> <render.png> | prepare-preview <document> <image.png> tile|capture <output> | read-units <document.3dm> [metadata] | write-units <document.3dm> <meters-per-unit> <name> | shadow-diff <native.nwmrc> <rhino3dm.nwmrc> | shadow-record <dir> key=value... | shadow-summary <dir> | shadow-evaluate <dir>"
+                "usage: {PROGRAM_NAME} --version | pack <staging-dir> <target-file> | unpack <source-file> <output-dir> | inspect <source-file> | --capabilities | compare-display-proxies <saved.bin> <canonical.bin> | thumbnail <file> <output.png> <size> | embed-preview <document.3dm> <capture.png> | embed-tile-preview <document.3dm> <render.png> | prepare-preview <document> <image.png> tile|capture <output> | read-units <document.3dm> [metadata] | write-units <document.3dm> <meters-per-unit> <name> | shadow-diff <native.nwmrc> <rhino3dm.nwmrc> | shadow-record <dir> key=value... | shadow-summary <dir> | shadow-evaluate [--campaign <manifest.tsv>] <dir>"
             );
             return 2;
         }
@@ -195,6 +195,20 @@ fn shadow_command(
                     if met { 0 } else { 3 },
                 )
             }),
+        [command, flag, manifest, dir] if command == "shadow-evaluate" && flag == "--campaign" => {
+            std::fs::read_to_string(manifest)
+                .map_err(|e| format!("{}: {e}", PathBuf::from(manifest).display()))
+                .and_then(|text| shadow::parse_campaign(&text))
+                .and_then(|campaign| {
+                    shadow::read_ledger(&PathBuf::from(dir)).map(|(entries, _)| {
+                        let (met, criteria) = shadow::evaluate_campaign(&entries, &campaign);
+                        (
+                            shadow::evaluation_report(met, &criteria),
+                            if met { 0 } else { 3 },
+                        )
+                    })
+                })
+        }
         _ => return None,
     };
     Some(match result {

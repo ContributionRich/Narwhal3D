@@ -252,7 +252,9 @@ integration gate must not be repeated merely to establish this baseline.
 Linux x86_64 observes with `NWWIT01` by default (`native_document_observer.compact_requested`);
 Windows keeps `NWOBS01` and its 16 MiB per-archive / 128 MiB batch caps until its spool is
 qualified, and the opt-in document mirror selects `NWOBS01` because it consumes those
-witnesses. `NARWHAL_COMPACT_OBSERVER=0/1` is an explicit override. Without a source-qualified
+witnesses. On Linux that legacy route carries a field past 16 MiB as an `NWOBS02` SHA-256
+digest field through the same pinned runtime hash (equality only, never geometry; see
+`native/document_observer/README.md`). `NARWHAL_COMPACT_OBSERVER=0/1` is an explicit override. Without a source-qualified
 compact proof the Linux default refuses loudly; it never falls back to `NWOBS01`.
 `observer-gate --stage-dev` (`native/document_observer/tests`) regenerates that proof on every run (Rust
 final-byte oracle, size checker and the native >128 MiB SDK fixture). Equivalence was

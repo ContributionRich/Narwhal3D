@@ -115,6 +115,15 @@ class CompactHost(unittest.TestCase):
         print('large fixture serialized/writes/operations:', serialized, writes, operations,
               'peak RSS KiB:', resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
 
+    def test_digest_deadline_is_per_field(self):
+        """NWOBS02: each digested field gets its own deadline. On the test clock three
+        fields each 'take' 40 s under a 60 s deadline: per field they pass; one window
+        for the whole observation would expire during the third."""
+        self.assertEqual(observer.digest_deadline_fixture(capsule, 3, 60000, 40000), 3)
+        # A single field longer than its deadline still expires.
+        with self.assertRaisesRegex(RuntimeError, 'deadline'):
+            observer.digest_deadline_fixture(capsule, 2, 60000, 61000)
+
     def test_failures_cleanup_no_publication(self):
         initial = len(os.listdir('/proc/self/fd'))
         for failure in range(1, 9):

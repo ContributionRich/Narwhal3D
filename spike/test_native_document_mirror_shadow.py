@@ -473,7 +473,10 @@ class NativeWriter(Base):
     def saved(self, model, fault=None):
         target = self.path("project.narwhal")
         with mock.patch.dict(os.environ, {FAULT: fault} if fault else {}):
-            self.assertTrue(narwhal_document.save_model(model, target))
+            try:
+                self.assertTrue(narwhal_document.save_model(model, target))
+            except narwhal_document.NarwhalDocumentError as exc:
+                self.fail(f"the save failed: {exc}")
         members = {member: digest for digest, _size, member in native_document.inspect(target)}
         return members["document.3dm"], list(model.last_save_warnings)
 
@@ -512,20 +515,42 @@ class NativeWriter(Base):
         self.assert_private()
         return row
 
-    def test_a_corrupted_record_is_refused_at_the_compare(self):
-        row = self.assert_refused("corrupt:compare", "compare", "record streams differ")
-        self.assertEqual(row[3], "mismatch")
+    def assert_failed_after_the_save(self, fault, stage, outcome):
+        """S4: the full check runs after the save. A failure there must still be loud: a
+        ledger line, a note on the next save, and rhino3dm's own file of that save kept."""
+        model = self.model()
+        member, notes = self.saved(model, fault)
+        self.assertEqual(notes, [], "the blocking write succeeded")
+        self.assertEqual(member, self.reports[0]["sha256"], "the save used the native file")
+        self.assertTrue(ndm.shadow_wait(120))
+        rows = self.ledger()
+        self.assertEqual(len(rows), 1, "one ledger line for the save, written by its check")
+        row = rows[-1]
+        self.assertEqual((row[2], row[3], row[4]), ("write", outcome, stage), row)
+        kept = glob.glob(os.path.join(self.data, "mirror-shadow", "kept", "*.3dm"))
+        self.assertEqual(len(kept), 1, "the last good file is kept")
+        self.assertEqual(sha(kept[0]), self.inputs[-1], "kept: rhino3dm's own file of that save")
+        warnings = [n for n in ndm.take_notices() if "check of an earlier save reported" in n]
+        self.assertEqual(len(warnings), 1, "a visible warning")
+        self.assertIn(kept[0], warnings[0])
+        self.assertEqual(scratch_left(), [])
+        return row
+
+    def test_a_corrupted_record_after_the_save_is_reported_and_the_last_good_file_kept(self):
+        row = self.assert_failed_after_the_save("corrupt:compare", "compare", "mismatch")
         self.assertTrue(row[13].endswith(" name,attributes"), row)
 
-    def test_the_rhino3dm_read_back_refuses_what_it_reads_differently(self):
-        self.assertEqual(self.assert_refused("corrupt:verify", "verify", "reads the native file differently")[3],
-                         "refused")
+    def test_the_rhino3dm_read_back_after_the_save_is_reported(self):
+        self.assert_failed_after_the_save("corrupt:verify", "verify", "refused")
 
-    def test_a_file_changed_after_verification_is_refused(self):
-        self.assert_refused("corrupt:report", "handover", "changed after it was verified")
+    def test_a_file_changed_after_the_write_is_refused(self):
+        self.assert_refused("corrupt:report", "handover", "changed after it was written")
 
     def test_a_native_crash_falls_back_visibly(self):
-        self.assertEqual(self.assert_refused("crash:build", "build", "SIGSEGV")[3], "failed")
+        self.assertEqual(self.assert_refused("crash:write", "write", "SIGSEGV")[3], "failed")
+
+    def test_a_short_native_file_is_refused_before_the_save_uses_it(self):
+        self.assertEqual(self.assert_refused("truncate:readback", "readback", "objects")[3], "refused")
 
     def test_an_uncarried_record_type_is_refused_by_name(self):
         folder = self.path("staged")
@@ -538,8 +563,47 @@ class NativeWriter(Base):
         self.assertEqual(sha(os.path.join(folder, "document.3dm")), before, "rhino3dm's file is kept")
         self.assertEqual(len(staged.notes), 1, staged.notes)
         [note] = staged.notes
-        self.assertIn("refused at build: RuntimeError: mirror row limit", note)
+        self.assertIn("RuntimeError: mirror row limit", note)
         self.assertEqual(os.listdir(folder), ["document.3dm"], "no native file left in the save")
+
+    def test_the_job_reads_and_extracts_each_file_once(self):
+        """MEASURED: a 52 MB document took 74 s in write mode, 54 s of it re-reading the same
+        5 files 12 times and re-extracting their records and digests."""
+        from narwhal3d import mirror_job
+        calls = []
+
+        class Module:
+            def read(self, path):
+                calls.append(("read", path))
+                return object()
+
+            def records(self, model):
+                calls.append(("records", model))
+                return b"r"
+
+            def digests(self, model):
+                calls.append(("digests", model))
+                return [("k", "id", "d")]
+
+            def write(self, mirror, path, *args):
+                calls.append(("write", path))
+
+        module = mirror_job._OnceEach(Module())
+        first = module.read("a.3dm")
+        self.assertIs(module.read("a.3dm"), first)
+        for _ in range(3):
+            module.records(module.read("a.3dm"))
+            module.digests(module.read("a.3dm"))
+        self.assertEqual([c[0] for c in calls], ["read", "records", "digests"])
+        module.write(None, "a.3dm", "archive")
+        self.assertIsNot(module.read("a.3dm"), first, "a file this job rewrote is read again")
+        module.records(module.read("a.3dm"))
+        self.assertEqual([c[0] for c in calls], ["read", "records", "digests", "write", "read", "records"])
+        foreign = object()                                  # e.g. a rhino3dm document
+        module.digests(foreign)
+        module.digests(foreign)
+        self.assertEqual([c[0] for c in calls][-1:], ["digests"], "a document read elsewhere is extracted once too")
+        self.assertEqual(len(calls), 7)
 
     def test_writer_setting_reverts_with_one_preference(self):
         from narwhal3d import preferences
