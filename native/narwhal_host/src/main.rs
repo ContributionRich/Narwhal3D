@@ -577,9 +577,23 @@ mod window {
             });
         }
 
-        fn window_event(&mut self, el: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+        fn window_event(&mut self, el: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+            self.handle(el, id, event);
+            // Exit/Close (typed, menu or the close button) once nothing unsaved is lost.
+            if self.app.exit_approved() {
+                el.exit();
+            }
+        }
+    }
+
+    impl Win {
+        fn handle(&mut self, el: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
             match event {
-                WindowEvent::CloseRequested => el.exit(),
+                // Vetoed (the window stays) while unsaved changes wait for an answer.
+                WindowEvent::CloseRequested => {
+                    let c = self.app.request_exit();
+                    self.apply(c);
+                }
                 WindowEvent::Resized(size) => {
                     if let Some(live) = &mut self.live {
                         live.config.width = size.width.max(1);

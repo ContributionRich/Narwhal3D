@@ -25,6 +25,7 @@ mod docstate;
 mod insert;
 mod parts;
 mod props;
+mod unsaved;
 
 /// Where copied text goes. The window uses the system clipboard when it can.
 pub trait Clipboard {
@@ -88,6 +89,8 @@ pub struct App {
     prop_prompt: Option<&'static str>,
     /// LayerStateManager / NamedSelections / the recovery offer waiting for typed input.
     doc_prompt: Option<docstate::DocPrompt>,
+    /// Exit was allowed (nothing unsaved, or saved/discarded on request).
+    exit_approved: bool,
     /// The open Properties picker's edits, row by row.
     prop_choices: Vec<props::Choice>,
     /// A running Insert (its prompts and preview).
@@ -311,7 +314,8 @@ pub const HOST_RUN_COMMANDS: [&str; 34] = [
 
 /// Chrome command keys the host runs itself (view commands and history), besides the
 /// native catalog's.
-pub const HOST_CHROME_KEYS: [&str; 13] = [
+pub const HOST_CHROME_KEYS: [&str; 16] = [
+    "new",
     "open",
     "save",
     "saveas",
@@ -319,6 +323,8 @@ pub const HOST_CHROME_KEYS: [&str; 13] = [
     "export",
     "insert",
     "purge",
+    "close",
+    "exit",
     "undo",
     "redo",
     "maxviewport",
@@ -479,6 +485,7 @@ impl App {
             Err(e) => (History::default(), Some(e)),
         };
         let mut app = Self::with_history(scene, mode, height, history);
+        app.mark_clean();
         if let Some(e) = why {
             app.hud.cmd.message(format!(
                 "Document: {e}; edits are not saved in this session"
@@ -514,7 +521,16 @@ impl App {
             let _ = app.history.refresh_all(&mut app.scene.doc);
             app.scene.rebuild();
         }
+        app.mark_clean();
         app
+    }
+
+    /// The startup document is what the user started from: nothing is unsaved yet.
+    fn mark_clean(&mut self) {
+        if let Some(a) = self.history.authority.as_mut() {
+            let state = a.doc.edit_state();
+            a.doc.mark_saved(state);
+        }
     }
 
     fn with_history(scene: Scene, mode: Mode, height: u32, history: History) -> Self {
@@ -539,6 +555,7 @@ impl App {
             renaming: None,
             prop_prompt: None,
             doc_prompt: None,
+            exit_approved: false,
             prop_choices: Vec::new(),
             inserting: None,
             annotating: None,
@@ -737,7 +754,8 @@ impl App {
             .as_ref()
             .is_none_or(|a| a.doc.path().is_none());
         let asks = match word.as_str() {
-            "open" | "saveas" => true,
+            // Open asks after the unsaved-changes question (unsaved::Replace::Open).
+            "saveas" => true,
             "save" => untitled,
             _ => false,
         };
@@ -760,7 +778,9 @@ impl App {
             }
         }
         Some(match word.as_str() {
-            "open" => self.open_file(path),
+            "open" => self.guard(unsaved::Replace::Open(path)),
+            "new" => self.guard(unsaved::Replace::New),
+            "close" | "exit" => self.guard(unsaved::Replace::Exit),
             "save" | "saveas" => self.save_file(path, word == "saveas"),
             "insert" => match path {
                 Some(p) => self.begin_insert(p),
@@ -2018,11 +2038,13 @@ impl App {
             ..Default::default()
         };
         if let Some(result) = self.file_command(line) {
-            match result {
-                Ok(msg) | Err(msg) => self.hud.cmd.message(msg),
-            }
             self.hud.cmd.set_last(line.trim());
             self.sync();
+            match result {
+                // Empty: a question (unsaved changes) is already on the command line.
+                Ok(msg) | Err(msg) if msg.is_empty() => {}
+                Ok(msg) | Err(msg) => self.hud.cmd.message(msg),
+            }
             // Export and Save change no geometry: a rebuild would drop the selection.
             let word = line.trim().split(' ').next().unwrap_or("");
             let word = word
@@ -2827,6 +2849,7 @@ impl App {
                         // line is already an exact name or carries arguments.
                         !line.contains(' ')
                             && self.runner.catalog().get(&line.to_lowercase()).is_none()
+                            && !HOST_CHROME_KEYS.contains(&line.to_lowercase().as_str())
                             && !n.is_empty()
                     })
                 {

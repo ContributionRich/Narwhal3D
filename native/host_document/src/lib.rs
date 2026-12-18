@@ -619,6 +619,9 @@ pub struct Document {
     revision: u64,
     changed: BTreeSet<Id>,
     modified: bool,
+    /// The edit state ([`Document::edit_state`]) last saved or opened; None: never (a
+    /// recovered document).
+    pub(crate) saved_state: Option<u64>,
     contract: Option<NarwhalContract>,
     /// sha256 hex -> exact master bytes, for `native_master_ref` recipes (never pruned:
     /// Undo may bring back a recipe naming any of them, as kernel._REF_BYTES).
@@ -689,6 +692,7 @@ impl Document {
             revision: 0,
             changed: BTreeSet::new(),
             modified: false,
+            saved_state: Some(0),
             contract: None,
             ref_bytes: HashMap::new(),
         };
@@ -710,7 +714,7 @@ impl Document {
         self.write_3dm(path, &overrides)?;
         self.embed_preview(path);
         self.path = Some(path.to_path_buf());
-        self.modified = false;
+        self.mark_saved(self.edit_state());
         Ok(())
     }
 
@@ -906,9 +910,22 @@ impl Document {
     pub(crate) fn set_recovered(&mut self, original: Option<PathBuf>) {
         self.path = original;
         self.modified = true;
+        self.saved_state = None;
     }
+    /// Changed since open/save? Undo or Redo back to the saved state counts as unchanged.
     pub fn is_modified(&self) -> bool {
         self.modified
+    }
+    /// The current edit state: equal to an earlier value exactly when Undo/Redo has
+    /// returned the document to that point (a cancelled transaction leaves it unchanged).
+    pub fn edit_state(&self) -> u64 {
+        self.history.state()
+    }
+    /// Records that the document as it was at `state` is on disk (a save that captured
+    /// it earlier, e.g. on another thread). Unmodified only if nothing changed since.
+    pub fn mark_saved(&mut self, state: u64) {
+        self.saved_state = Some(state);
+        self.modified = state != self.edit_state();
     }
     pub fn narwhal_contract(&self) -> Option<&NarwhalContract> {
         self.contract.as_ref()

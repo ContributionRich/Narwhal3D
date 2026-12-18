@@ -39,13 +39,22 @@ fn swap(doc: &mut Document, out: &[Object], back: &[Object]) {
 
 impl History {
     fn id(&mut self) -> [u8; 16] {
-        self.next_id += 1;
-        // OURS: a version-4-shaped UUID from a per-session counter (no randomness, so
-        // runs are reproducible); unique within the document this host edits.
-        let mut id = [0u8; 16];
-        id[..8].copy_from_slice(&self.next_id.to_le_bytes());
-        id[8..].copy_from_slice(b"nwhost\x40\x80");
-        id
+        loop {
+            self.next_id += 1;
+            // OURS: a version-4-shaped UUID from a per-session counter (no randomness, so
+            // runs are reproducible); unique within the document this host edits -- a
+            // reopened file this host saved already holds the counter's first ids.
+            let mut id = [0u8; 16];
+            id[..8].copy_from_slice(&self.next_id.to_le_bytes());
+            id[8..].copy_from_slice(b"nwhost\x40\x80");
+            let taken = self
+                .authority
+                .as_ref()
+                .is_some_and(|a| a.doc.object(narwhal_host_document::Id(id)).is_some());
+            if !taken {
+                return id;
+            }
+        }
     }
 
     /// A history over an authoritative document.
