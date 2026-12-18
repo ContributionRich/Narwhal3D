@@ -18,6 +18,7 @@ pub mod planarsrf;
 pub mod planarsrf_plan;
 pub mod plane;
 pub mod selected_modes;
+pub mod sphere;
 pub mod srfpt;
 pub mod tube;
 pub mod units_session;

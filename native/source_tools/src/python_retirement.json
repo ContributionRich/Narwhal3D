@@ -5371,6 +5371,28 @@
       "note": "Offline V1 foundation for non-Import LayerStateManager command actions (#727); 0 B retired pending qualified host activation."
     },
     {
+      "id": "sphere-construction-mode-session",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "SphereCmd"
+      ],
+      "bytes": 4572,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/other_commands/sphere.rs other_commands::sphere::v1::Session",
+      "status": "twin",
+      "reachable": "runtime activation is deferred; Python SphereCmd still handles production Sphere dispatch",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/other_commands_sphere.rs"
+        ],
+        "mutants": [
+          "native/command_core/src/other_commands/sphere.rs Tangent falls through to default descriptor: witness_tangent_and_project_osnap_refuse_explicitly_with_no_plan RED, restored GREEN"
+        ]
+      },
+      "issue": 706,
+      "note": "Offline V1 foundation for Sphere construction-mode session, size-mode intent, sticky-default admission, and exact-producer request (#706); 0 B retired pending qualified host activation."
+    },
+    {
       "id": "sphere-preview-inline",
       "python_file": "narwhal3d/preview.py",
       "symbols": [
