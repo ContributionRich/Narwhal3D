@@ -234,4 +234,11 @@ mutant autosave-ignores-changes src/autosave.rs 's/ \|\| self\.saved_revision ==
 mutant autosave-finish-keeps-file src/autosave.rs 's/    pub fn finish\(mut self\) -> Result<\(\)> \{\n        self\.discard\(\)/    pub fn finish(self) -> Result<()> {\n        Ok(())/'
 mutant autosave-origin-lost src/autosave.rs 's/std::fs::write\(origin_file\(&self\.file\), origin\)/std::fs::write(origin_file(\&self.file), String::new() + "" + \&origin[..0])/'
 mutant recovery-not-marked-modified src/lib.rs 's/        self\.path = original;\n        self\.modified = true;/        self.path = original;/'
+mutant layer-state-lock-not-restored src/states.rs 's/let new = crate::Layer \{ visible: s\.visible, locked: s\.locked, color: s\.color,/let new = crate::Layer { visible: s.visible, color: s.color,/'
+mutant layer-state-color-not-restored src/states.rs 's/let new = crate::Layer \{ visible: s\.visible, locked: s\.locked, color: s\.color,/let new = crate::Layer { visible: s.visible, locked: s.locked,/'
+mutant layer-state-not-replaced src/states.rs 's/        states\.retain\(\|s\| s\.name != name\);\n        states\.push/        states.push/'
+mutant reserved-text-shown src/lib.rs 's/\.filter\(\|\(k, _\)\| !k\.starts_with\(RESERVED_TEXT_PREFIX\)\)//'
+mutant reserved-text-writable src/history.rs 's/        if key\.starts_with\(crate::RESERVED_TEXT_PREFIX\) \{/        if false {/'
+mutant selection-keeps-deleted src/states.rs 's/if self\.object\(id\)\.is_some\(\) && self\.select\(id, true\)/if self.select(id, true) || true/'
+mutant selection-not-cleared src/states.rs 's/        self\.clear_selection\(\);\n        let mut n = 0;/        let mut n = 0;/'
 exit $fail

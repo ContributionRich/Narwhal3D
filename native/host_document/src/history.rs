@@ -515,6 +515,13 @@ impl<'a> Transaction<'a> {
         if key.is_empty() {
             return Err(Error::new("refused: a user text key cannot be empty"));
         }
+        if key.starts_with(crate::RESERVED_TEXT_PREFIX) {
+            return Err(Error::new(format!("refused: user text keys starting \"{}\" are reserved", crate::RESERVED_TEXT_PREFIX)));
+        }
+        self.set_reserved_text(key, value)
+    }
+
+    pub(crate) fn set_reserved_text(&mut self, key: &str, value: Option<&str>) -> Result<()> {
         self.change_tables(|t| {
             set_text(&mut t.document_text, key, value);
             Ok(())

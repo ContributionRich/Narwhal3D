@@ -27,6 +27,7 @@ pub mod display;
 mod ffi;
 mod history;
 mod io;
+pub mod states;
 pub mod autosave;
 pub mod properties;
 pub use io::{step_unit, MESH_DERIVED, STL_HEADER};
@@ -65,6 +66,8 @@ pub use history::{Record, Transaction};
 /// openNURBS ON::LengthUnitSystem values for the common units.
 /// The largest preview side `set_preview` accepts (OURS: a host render, scaled down on save).
 pub const MAX_PREVIEW_SIDE: u32 = 8192;
+/// Document user text keys the app reserves for its own file data (OURS).
+pub const RESERVED_TEXT_PREFIX: &str = "Narwhal3D:";
 pub const UNITS_MILLIMETERS: u32 = 2;
 pub const UNITS_CENTIMETERS: u32 = 3;
 pub const UNITS_METERS: u32 = 4;
@@ -696,8 +699,10 @@ impl Document {
         (self.units, self.tolerance)
     }
     /// Document user text (key order kept).
-    pub fn document_user_text(&self) -> &[(String, String)] {
-        &self.document_text
+    /// The document's user text, without the app's reserved entries (keys starting
+    /// [`RESERVED_TEXT_PREFIX`]: layer states, named selections).
+    pub fn document_user_text(&self) -> Vec<(String, String)> {
+        self.document_text.iter().filter(|(k, _)| !k.starts_with(RESERVED_TEXT_PREFIX)).cloned().collect()
     }
     pub fn named_cplanes(&self) -> &[NamedCPlane] {
         &self.cplanes
