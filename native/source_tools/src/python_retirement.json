@@ -7161,6 +7161,77 @@
       },
       "issue": 496,
       "note": "Only a redundant 25-line transport wrapper retired; no new geometry algorithm, speedup, C++ change or completion of all issue acceptance criteria claimed. Existing Rust prism tests cover planar fast-path/full-check selection, self-intersection and invalid hole loops. Existing host/SDK coverage retained; only tests calling the deleted wrapper or wrapping that symbol were rewired. Cache suite unchanged because it already counts from_recipe."
+    },
+    {
+      "id": "file-option-models-import-routes",
+      "python_file": "narwhal3d/import_commands.py",
+      "symbols": [
+        "READERS",
+        "read_foreign"
+      ],
+      "bytes": 1044,
+      "native_adapter": null,
+      "native_replacement": "native/application_core/src/file_option_models.rs narwhal_file_option_models_resolve_v1",
+      "status": "twin",
+      "reachable": "runtime activation is deferred; Python import_commands.READERS and read_foreign still dispatch production Import and Open foreign route resolution",
+      "evidence": {
+        "tests": [
+          "native/application_core/tests/file_option_models.rs",
+          "spike/test_import.py"
+        ],
+        "mutants": [
+          "native/application_core/src/file_option_models.rs explicit 0.0 tolerance treated as omitted: omitted_vs_explicit_options_and_zero_nan_refusal RED, restored GREEN"
+        ]
+      },
+      "issue": 681,
+      "note": "Offline V1 foundation for A8 IO format/route/default models (#681); exact AST byte sum for READERS (268 B) + read_foreign (776 B) = 1044 B; 0 B retired pending qualified host activation."
+    },
+    {
+      "id": "file-option-models-export-routes",
+      "python_file": "narwhal3d/export_commands.py",
+      "symbols": [
+        "export_objects"
+      ],
+      "bytes": 1786,
+      "native_adapter": null,
+      "native_replacement": "native/application_core/src/file_option_models.rs narwhal_file_option_models_resolve_v1",
+      "status": "twin",
+      "reachable": "runtime activation is deferred; Python export_commands.export_objects still handles production Export route/default resolution",
+      "evidence": {
+        "tests": [
+          "native/application_core/tests/file_option_models.rs",
+          "spike/test_export_cmd.py"
+        ],
+        "mutants": [
+          "native/application_core/src/file_option_models.rs explicit 0.0 tolerance treated as omitted: omitted_vs_explicit_options_and_zero_nan_refusal RED, restored GREEN"
+        ]
+      },
+      "issue": 681,
+      "note": "Offline V1 foundation for A8 IO format/route/default models (#681); exact AST byte sum for export_objects = 1786 B; 0 B retired pending qualified host activation."
+    },
+    {
+      "id": "file-option-models-save-routes",
+      "python_file": "narwhal3d/file_commands.py",
+      "symbols": [
+        "_normalise",
+        "_export_route"
+      ],
+      "bytes": 845,
+      "native_adapter": null,
+      "native_replacement": "native/application_core/src/file_option_models.rs narwhal_file_option_models_resolve_v1",
+      "status": "twin",
+      "reachable": "runtime activation is deferred; Python file_commands._normalise and _export_route still handle production Save/SaveAs route/interchange checks",
+      "evidence": {
+        "tests": [
+          "native/application_core/tests/file_option_models.rs",
+          "spike/test_file_commands.py"
+        ],
+        "mutants": [
+          "native/application_core/src/file_option_models.rs explicit 0.0 tolerance treated as omitted: omitted_vs_explicit_options_and_zero_nan_refusal RED, restored GREEN"
+        ]
+      },
+      "issue": 681,
+      "note": "Offline V1 foundation for A8 IO format/route/default models (#681); exact AST byte sum for _normalise (615 B) + _export_route (230 B) = 845 B; 0 B retired pending qualified host activation."
     }
   ],
   "tooling_entries": [
