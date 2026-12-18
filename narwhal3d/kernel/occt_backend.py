@@ -2375,36 +2375,17 @@ def edge_adjacent_face_indices(shape, edge_index):
     """Return 1-based ``unique_faces(shape)`` indices incident to 1-based ``edge_index``.
 
     OURS: Returned in ascending 1-based face index order so ``MoveEdge`` can echo
-    which face is "first" and "second" in its prompt and status line.
+    which face is "first" and "second" in its prompt and status line. NATIVE
+    (`subobject_signature_v1` component 5).
     """
     _need()
-    from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE
-    from OCP.TopExp import TopExp
-    from OCP.TopoDS import TopoDS
-    from OCP.collections import (
-        IndexedDataMap_TopoDS_Shape_List_TopoDS_Shape_TopTools_ShapeMapHasher as _Ancestors,
-        IndexedMap_TopoDS_Shape_TopTools_ShapeMapHasher as _Map,
-    )
-
-    edges = _unique_edges(shape)
     i = int(edge_index)
-    if i < 1 or i > len(edges):
-        raise KernelError(f"edge {i} is out of range; this shape has {len(edges)} edges")
-    target = edges[i - 1]
-
-    edge_faces_map = _Ancestors()
-    TopExp.MapShapesAndAncestors_s(shape, TopAbs_EDGE, TopAbs_FACE, edge_faces_map)
-    if not edge_faces_map.Contains(target):
-        return []
-
-    face_map = _Map()
-    TopExp.MapShapes_s(shape, TopAbs_FACE, face_map)
-    indices = set()
-    for ancestor in edge_faces_map.FindFromKey(target):
-        idx = face_map.FindIndex(TopoDS.Face(ancestor))
-        if idx > 0:
-            indices.add(int(idx))
-    return sorted(indices)
+    try:
+        return [int(f) for f in _native_subobject_json(shape, 5, max(i, 0))]
+    except KernelError as exc:
+        # The native id is unsigned: name the caller's own (negative) id in the refusal.
+        head, sep, tail = str(exc).partition(";")
+        raise KernelError(f"edge {i} is out of range;{tail}" if sep and i < 0 else str(exc)) from None
 
 
 def edge_adjacent_face_planes(shape, edge_index):

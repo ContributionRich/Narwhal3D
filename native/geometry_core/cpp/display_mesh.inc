@@ -523,3 +523,48 @@ extern "C" std::int32_t narwhal_occt_adapter_face_plane(const std::uint8_t* data
     return kUnexpectedFailure;
   }
 }
+
+// occt_backend.edge_adjacent_face_indices: the 1-based unique-face ids incident to unique edge
+// `index`, ascending, in out[0..*count) (at most `capacity`, the face count suffices).
+// kInvalidArgument when `index` is outside 1..edges.
+extern "C" std::int32_t narwhal_occt_adapter_edge_faces(const std::uint8_t* data,
+                                                        const std::size_t length,
+                                                        const std::uint64_t index,
+                                                        std::uint64_t* const out,
+                                                        const std::size_t capacity,
+                                                        std::size_t* const count) noexcept {
+  if (data == nullptr || length == 0 || count == nullptr || (capacity != 0 && out == nullptr)) {
+    return kInvalidArgument;
+  }
+  TopoDS_Shape shape;
+  try {
+    shape = decoded_distance_shape(data, length);
+  } catch (...) {
+    return kMalformedBrep;
+  }
+  try {
+    ShapeMap edges, faces;
+    map_shapes(shape, TopAbs_EDGE, edges);
+    map_shapes(shape, TopAbs_FACE, faces);
+    *count = static_cast<std::size_t>(edges.Extent());
+    if (index < 1 || index > static_cast<std::uint64_t>(edges.Extent())) return kInvalidArgument;
+    const TopoDS_Shape& target = edges.FindKey(static_cast<int>(index));
+    std::vector<std::uint64_t> ids;
+    for (int f = 1; f <= faces.Extent(); ++f) {
+      for (TopExp_Explorer explorer(faces.FindKey(f), TopAbs_EDGE); explorer.More(); explorer.Next()) {
+        if (explorer.Current().IsSame(target)) {
+          ids.push_back(static_cast<std::uint64_t>(f));
+          break;
+        }
+      }
+    }
+    *count = ids.size();
+    if (ids.size() > capacity) return kBufferTooSmall;
+    std::copy(ids.begin(), ids.end(), out);
+    return kOk;
+  } catch (const Standard_Failure&) {
+    return kKernelFailure;
+  } catch (...) {
+    return kUnexpectedFailure;
+  }
+}

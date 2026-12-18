@@ -3034,6 +3034,30 @@
       "note": "Parity before deletion: 30 recipe shapes and their mirrors (60), every face's loops and plane, every edge's _edge_recipe/_edge_dict and edge_at including out-of-range ids: 1880 identical, 0 differences, 134 matching refusals. Faces whose loops hold a degenerated pole edge with no 3-D curve (sphere, partial revolve of an arc) made the retired Python SEGFAULT the process inside OCP (null curve into Geom_TrimmedCurve); native refuses them with a KernelError instead. Cone apex edges read as zero-radius arcs in both, identically. face_plane costs about 10 us per call (Python OCP was about 19 us)."
     },
     {
+      "id": "occt-python-edge-adjacent-faces",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "edge_adjacent_face_indices"
+      ],
+      "inline": true,
+      "bytes": 1037,
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/cpp/display_mesh.inc narwhal_occt_adapter_edge_faces via narwhal_geometry_core_subobject_signature_v1 component 5 (recipe_bevels.rs)",
+      "status": "retired",
+      "reachable": "MoveEdge first/second face prompts (solid_commands) and edge_adjacent_face_planes",
+      "evidence": {
+        "tests": [
+          "native/geometry_core/src/recipe_bevels.rs"
+        ],
+        "mutants": [
+          "edge index shifted by one: subobject_signatures_measure_one_part_and_refuse_by_name RED",
+          "a seam's face counted twice: subobject_signatures_measure_one_part_and_refuse_by_name RED"
+        ]
+      },
+      "issue": null,
+      "note": "Deleted the OCP MapShapesAndAncestors/IndexedMap scan. Parity before deletion: 60 shapes (30 recipes and their mirrors), every edge id from -1 to count+1: 474 identical, 180 identical refusals including the message (a negative id is named as given)."
+    },
+    {
       "id": "document-worker-dead-exclusive-volume",
       "python_file": "narwhal3d/document_worker.py",
       "symbols": [

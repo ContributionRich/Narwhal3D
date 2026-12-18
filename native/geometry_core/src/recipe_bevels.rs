@@ -23,6 +23,14 @@ use std::ptr;
 const ANALYTIC_RECOGNITION_TOL: f64 = 1e-9;
 
 extern "C" {
+    fn narwhal_occt_adapter_edge_faces(
+        data: *const u8,
+        length: usize,
+        index: u64,
+        out: *mut u64,
+        capacity: usize,
+        count: *mut usize,
+    ) -> i32;
     fn narwhal_occt_adapter_continuity_counts(
         data: *const u8,
         length: usize,
@@ -2150,6 +2158,8 @@ pub unsafe extern "C" fn narwhal_geometry_core_bevel_sections_v1(
 
 /// Component 4 of [`subobject_signature_json`]: `occt_backend.local_continuity_report`.
 const CONTINUITY: u32 = 4;
+/// Component 5: `occt_backend.edge_adjacent_face_indices` of edge `index`.
+const EDGE_FACES: u32 = 5;
 /// `GeomAbs_Shape` order, then the class OCCT could not read.
 const CONTINUITY_NAMES: [&str; 8] = ["C0", "G1", "C1", "G2", "C2", "C3", "CN", "UNKNOWN"];
 
@@ -2161,6 +2171,43 @@ pub fn subobject_signature_json(
     component: u32,
     index: u64,
 ) -> Result<Vec<u8>, Refusal> {
+    if component == EDGE_FACES {
+        let mut ids = [0u64; 64];
+        let mut count = 0usize;
+        let mut status = unsafe {
+            narwhal_occt_adapter_edge_faces(
+                brep.as_ptr(),
+                brep.len(),
+                index,
+                ids.as_mut_ptr(),
+                ids.len(),
+                &mut count,
+            )
+        };
+        let mut all = ids[..count.min(ids.len())].to_vec();
+        if status == 1 {
+            all = vec![0u64; count];
+            status = unsafe {
+                narwhal_occt_adapter_edge_faces(
+                    brep.as_ptr(),
+                    brep.len(),
+                    index,
+                    all.as_mut_ptr(),
+                    all.len(),
+                    &mut count,
+                )
+            };
+        }
+        return match status {
+            0 => serde_json::to_vec(&all).map_err(|_| refuse("edge faces could not be encoded")),
+            -1 => Err(refuse(format!(
+                "edge {index} is out of range; this shape has {count} edges"
+            ))),
+            _ => Err(refuse(format!(
+                "edge faces could not read the shape ({status})"
+            ))),
+        };
+    }
     if component == CONTINUITY {
         let mut counts = [0u64; 8];
         let status = unsafe {
@@ -2667,7 +2714,36 @@ mod tests {
             err.detail
         );
         assert!(subobject_signature_json(&brep, FACE, 0).is_err());
-        assert!(subobject_signature_json(&brep, 5, 1).is_err());
+        assert!(subobject_signature_json(&brep, 6, 1).is_err());
+        // Box edge 1 lies between faces 1 and 3 (TopExp map order), ascending.
+        let faces: Vec<u64> =
+            serde_json::from_slice(&subobject_signature_json(&brep, EDGE_FACES, 1).unwrap())
+                .unwrap();
+        assert_eq!(faces, vec![1, 3]);
+        let err = subobject_signature_json(&brep, EDGE_FACES, 13).unwrap_err();
+        assert_eq!(
+            err.detail,
+            "edge 13 is out of range; this shape has 12 edges"
+        );
+        // A cylinder's seam lies twice in its lateral face's wire: it is ONE incident face.
+        let cylinder =
+            crate::recipe::replay_recipe(br#"{"kind":"cylinder","radius":1,"height":2}"#, 0)
+                .expect("cylinder");
+        let per_edge: Vec<Vec<u64>> = (1..=3)
+            .map(|e| {
+                serde_json::from_slice(&subobject_signature_json(&cylinder, EDGE_FACES, e).unwrap())
+                    .unwrap()
+            })
+            .collect();
+        assert_eq!(
+            per_edge.iter().filter(|f| f.len() == 1).count(),
+            1,
+            "{per_edge:?}"
+        );
+        assert!(
+            per_edge.iter().all(|f| f.windows(2).all(|w| w[0] < w[1])),
+            "{per_edge:?}"
+        );
         // A box: 12 edges, each between two planes with no stored regularity -> C0.
         let continuity: Value =
             serde_json::from_slice(&subobject_signature_json(&brep, CONTINUITY, 0).unwrap())
