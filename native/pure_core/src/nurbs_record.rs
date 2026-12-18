@@ -599,7 +599,7 @@ fn read_payload(payload: &[u8], want_dim: i32) -> Option<Record<'_>> {
 /// A recognised 3-D `ON_NurbsSurface` record, as `ON_NurbsSurface::Write` (chunk version
 /// 1.0) stores it.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct SurfaceRecord {
+pub struct SurfaceRecord {
     pub rational: bool,
     pub order: [usize; 2],
     pub count: [usize; 2],
@@ -671,7 +671,7 @@ pub(crate) fn read_surface(data: &[u8]) -> Option<SurfaceRecord> {
 
 /// A 3-D `ON_NurbsSurface` record as `ON_NurbsSurface::Write` and `WriteObject` frame it:
 /// what `CommonObject.Decode` reads back as a `NurbsSurface`.
-pub(crate) fn surface_record(surface: &SurfaceRecord) -> Vec<u8> {
+pub fn surface_record(surface: &SurfaceRecord) -> Vec<u8> {
     let mut body = vec![0x10];
     let s = surface;
     for v in [

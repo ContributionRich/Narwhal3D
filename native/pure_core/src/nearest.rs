@@ -16,7 +16,7 @@
 //! points only.
 
 const ERR_NULL: i32 = -1;
-const ERR_INPUT: i32 = -2;
+pub(crate) const ERR_INPUT: i32 = -2;
 /// A well-formed call whose curve record this does not read.
 const NOT_RECOGNISED: i32 = 1;
 pub(crate) const SAMPLES_PER_SPAN: usize = 6;
@@ -1281,13 +1281,13 @@ pub unsafe extern "C" fn narwhal_pure_core_sample_nurbs(
     0
 }
 
-const SURFACE_SEEDS_PER_SPAN: usize = 3;
-const SURFACE_TOP_SEEDS: usize = 6;
+pub(crate) const SURFACE_SEEDS_PER_SPAN: usize = 3;
+pub(crate) const SURFACE_TOP_SEEDS: usize = 6;
 const SURFACE_MAX_GN_ITERS: usize = 60;
 const SURFACE_AMBIGUITY_SAMPLES: usize = 48;
 const SURFACE_AMBIGUITY_DISK_FACTOR: f64 = 8.0;
 const MAX_SURFACE_KNOTS: usize = 100_000;
-const MAX_SURFACE_SEEDS: usize = 200_000;
+pub(crate) const MAX_SURFACE_SEEDS: usize = 200_000;
 const ERR_CALLBACK: i32 = -4;
 
 /// Closest point on a surface: parameter `(u, v)`, 3-D point, distance,
@@ -1314,7 +1314,7 @@ fn canonical_zero(x: f64) -> f64 {
     }
 }
 
-fn finite_surface_result(r: &ClosestSurface) -> bool {
+pub(crate) fn finite_surface_result(r: &ClosestSurface) -> bool {
     r.u.is_finite()
         && r.v.is_finite()
         && r.distance.is_finite()
@@ -1410,7 +1410,7 @@ where
 }
 
 #[allow(clippy::too_many_arguments)]
-fn surface_gauss_newton_with<E>(
+pub(crate) fn surface_gauss_newton_with<E>(
     eval: &mut E,
     target: [f64; 3],
     mut u: f64,
@@ -1557,7 +1557,7 @@ where
 }
 
 #[allow(clippy::too_many_arguments)]
-fn search_surface_with<E>(
+pub(crate) fn search_surface_with<E>(
     eval: &mut E,
     du: (f64, f64),
     dv: (f64, f64),

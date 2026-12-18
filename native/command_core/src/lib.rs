@@ -11,6 +11,7 @@ pub mod controller;
 pub mod controller_abi;
 pub mod ellipse;
 pub mod engine;
+pub mod evaluate_uv_pt;
 pub mod extrude;
 pub mod other_commands;
 pub mod polygon;
@@ -552,6 +553,7 @@ fn deliver(out: &mut ReplyRecord, reply: &Reply) -> Result<(), i32> {
                 }
                 engine::Payload::CreateRectangle(corners, _) => corners[0],
                 engine::Payload::CreatePlanarSurface(corners) => corners[0],
+                engine::Payload::EvaluateUVPt(ref req) => req.point,
                 _ => [0.0; 3],
             };
         }
@@ -882,6 +884,7 @@ pub unsafe extern "C" fn nc_session_claim(session: SessionHandle, claim: *mut Cl
             }
             engine::Payload::CreateRectangle(corners, _) => corners[0],
             engine::Payload::CreatePlanarSurface(corners) => corners[0],
+            engine::Payload::EvaluateUVPt(ref req) => req.point,
             engine::Payload::DeleteObjects(_)
             | engine::Payload::HideObjects(_)
             | engine::Payload::LockObjects(_)

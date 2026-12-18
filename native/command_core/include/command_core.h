@@ -63,6 +63,7 @@ extern "C" {
 #define NC_COMMAND_LOFT 23u /* #230: curves, Style/Closed/Point options -> CREATE_LOFT */
 #define NC_COMMAND_RECTANGLE 26u /* #320: corners, length/width, Center, 3Point, Vertical, EdgeMidpoint, AroundCurve, Rounded in active CPlane */
 #define NC_COMMAND_PLANE 27u /* #713: Rectangle's corner machine (no Center/Rounded) -> one exact planar surface */
+#define NC_COMMAND_EVALUATE_UV_PT 28u /* #979: surface (u,v) inverse evaluation, CreatePoint/Normalized options */
 
 #define NC_INPUT_ENTER 1u
 #define NC_INPUT_CANCEL 2u
@@ -191,6 +192,11 @@ extern "C" {
  * boundary into ONE planar face. APPLIED as CREATE_POINT; the message is
  * "Created <name> (planar surface, area <%g>)". */
 #define NC_EFFECT_CREATE_PLANAR_SURFACE 29u
+/* Surface (u, v) inverse evaluation (#979): nc_session_effect_names gives {target_name};
+ * nc_session_effect_points gives {point, {create_point, normalized, 0}}; point[] = point.
+ * When create_point is 1, APPLIED requires revision > base_revision and non-empty text;
+ * when 0, revision >= base_revision is accepted. */
+#define NC_EFFECT_EVALUATE_UV_PT 30u
 
 #define NC_POLYGON_FLAG_INSCRIBED 1u
 #define NC_POLYGON_FLAG_EDGE 2u
