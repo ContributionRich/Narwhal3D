@@ -24,6 +24,7 @@ pub(super) fn handles(effect: &Effect) -> bool {
             | Effect::Split(_)
             | Effect::Trim(_)
             | Effect::Divide(_)
+            | Effect::Extend(_)
             | Effect::MarkCurvature { .. }
     )
 }
@@ -320,6 +321,60 @@ impl App {
         Ok((names, group_name))
     }
 
+    /// Extend: each output curve enters as command_core says -- `NEW` a new curve,
+    /// `MERGE` one longer curve replacing its source, `JOINED` the segments of one
+    /// polycurve per extended curve (a `SOURCE` segment is the source curve itself, exact),
+    /// replacing its source -- all in ONE Undo record. APPLIED: one name per extended curve.
+    fn extend(
+        &mut self,
+        r: narwhal_command_core::extend::ExtendRequest,
+    ) -> Result<(String, bool), String> {
+        use narwhal_command_core::curve_output::{FLAG_SOURCE, JOIN_JOINED};
+        let mut made: Vec<Made> = Vec::new();
+        // the made object for each extended curve (its first output curve)
+        let mut owner: Vec<Option<usize>> = vec![None; r.extended.len()];
+        let mut segments: Vec<Vec<NurbsCurve>> = vec![Vec::new(); r.extended.len()];
+        for c in &r.curves {
+            let g = c.group as usize;
+            let src = r
+                .extended
+                .get(g)
+                .ok_or("an output curve of no extended curve")?;
+            let curve = if c.flags & FLAG_SOURCE != 0 {
+                self.curve_named(&src.name)?.0
+            } else {
+                let Geometry::Curve(k) = curve_of(c)? else {
+                    unreachable!()
+                };
+                k
+            };
+            if c.join == JOIN_JOINED {
+                segments[g].push(curve);
+            } else {
+                owner[g].get_or_insert(made.len());
+                made.push(nurbs(&curve)?);
+            }
+        }
+        for (g, parts) in segments.iter().enumerate() {
+            if !parts.is_empty() {
+                owner[g].get_or_insert(made.len());
+                made.push(joined(parts)?);
+            }
+        }
+        let remove: Vec<String> = r
+            .extended
+            .iter()
+            .filter(|e| e.replace)
+            .map(|e| e.name.clone())
+            .collect();
+        let names = self.commit_exact("Extend", &remove, made, None, Vec::new())?;
+        let lines: Vec<String> = owner
+            .iter()
+            .map(|k| k.map_or_else(String::new, |k| names[k].clone()))
+            .collect();
+        Ok((lines.join("\n"), true))
+    }
+
     /// Divide: points (Split=No) or the curve's exact pieces (Split=Yes; the shorter
     /// remainder dropped when asked), plus the end marks, optionally grouped (GroupOutput),
     /// as ONE Undo record. APPLIED text: `"<pieces> [group]"`.
@@ -385,6 +440,7 @@ impl App {
             Effect::Offset(request) => self.offset(request),
             Effect::Split(request) => self.split(request),
             Effect::Divide(request) => self.divide(request),
+            Effect::Extend(request) => self.extend(request),
             Effect::Trim(request) => self.trim(request),
             Effect::MarkCurvature {
                 point,

@@ -1659,6 +1659,7 @@ impl App {
             | Effect::Split(_)
             | Effect::Trim(_)
             | Effect::Divide(_)
+            | Effect::Extend(_)
             | Effect::MarkCurvature { .. } => Err("a curve effect outside its handler".into()),
             Effect::Point(p) => label(Geometry::Point(p), h, doc, "point"),
             Effect::Line(a, b) => label(Geometry::Curve(line_curve(a, b)), h, doc, "line"),
@@ -1832,45 +1833,6 @@ impl App {
                     );
                 }
                 label(geom::planar_quad(c), h, doc, "plane")
-            }
-            Effect::Extend(r) => {
-                use narwhal_command_core::curve_output::{FLAG_SOURCE, JOIN_NEW};
-                if r.curves
-                    .iter()
-                    .any(|c| c.flags & FLAG_SOURCE != 0 || c.join != JOIN_NEW)
-                {
-                    return Err("Extend Join=Merge/Yes: joining is not implemented in the native host yet (use Join=No)".into());
-                }
-                let mut made = Vec::new();
-                let mut groups = Vec::new();
-                for c in &r.curves {
-                    let d = c.data.as_ref().ok_or("an output curve without data")?;
-                    made.push(Geometry::Curve(crate::document::NurbsCurve {
-                        order: d.degree + 1,
-                        knots: d.knots.clone(),
-                        cvs: d.cvs.clone(),
-                        rational: d.rational,
-                    }));
-                    groups.push(c.group as usize);
-                }
-                let remove: Vec<String> = r
-                    .extended
-                    .iter()
-                    .filter(|e| e.replace)
-                    .map(|e| e.name.clone())
-                    .collect();
-                let color = crate::edit::DEFAULT_COLOR;
-                let names = h.replace(doc, &remove, made, color)?;
-                // APPLIED: one display name per extended curve.
-                let lines: Vec<String> = (0..r.extended.len())
-                    .map(|i| {
-                        groups
-                            .iter()
-                            .position(|g| *g == i)
-                            .map_or_else(String::new, |k| names[k].clone())
-                    })
-                    .collect();
-                Ok((lines.join("\n"), true))
             }
             Effect::ExtrudeCrv(r) => {
                 use narwhal_command_core::extrude as ex;
@@ -5926,18 +5888,25 @@ mod command_breadth {
             "it continues from the end: {p:?}"
         );
         assert!(p.iter().all(|q| q[1].abs() < 1e-12 && q[2].abs() < 1e-12));
-        // Join=Merge is refused by name, nothing changes.
+        // Join=Merge: one longer exact curve replaces the source, [1, 5].
+        let (mut b, l2) = with_line();
         typed(&mut b, &format!("Extend\nJoin=Merge\n2\n{l2}\n\n"));
+        assert_eq!(b.scene.doc.objects.len(), 1, "{:?}", b.hud.cmd.transcript());
+        let (p, _) = curve(&b, 0);
         assert!(
-            b.hud
-                .cmd
-                .transcript()
-                .iter()
-                .any(|m| m.contains("not implemented")),
-            "{:?}",
-            b.hud.cmd.transcript()
+            near(p[0], [1.0, 0.0, 0.0]) && near(*p.last().unwrap(), [5.0, 0.0, 0.0]),
+            "{p:?}"
         );
-        assert_eq!(b.scene.doc.objects.len(), 2);
+        // Join=Yes: the source and its extension as ONE polycurve replacing the source.
+        let (mut b, l2) = with_line();
+        typed(&mut b, &format!("Extend\nJoin=Yes\n2\n{l2}\n\n"));
+        assert_eq!(b.scene.doc.objects.len(), 1, "{:?}", b.hud.cmd.transcript());
+        assert_ne!(b.scene.doc.objects[0].id_string(), l2);
+        let (p, _) = curve(&b, 0);
+        assert!(
+            near(p[0], [1.0, 0.0, 0.0]) && near(*p.last().unwrap(), [5.0, 0.0, 0.0]),
+            "{p:?}"
+        );
     }
 
     /// Object snaps come from host_snaps on the exact curves (Mid here, which the old
