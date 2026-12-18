@@ -12,6 +12,7 @@ mod history;
 mod isolate_state;
 mod load_jobs;
 pub mod master_store;
+pub mod mesh_export_job;
 mod object_registry;
 pub mod observation;
 mod ordinal_map;
