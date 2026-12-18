@@ -11,7 +11,8 @@
 //! * two-set selection validation (each side connected, sides disjoint, gaps
 //!   reported with the offending pairs);
 //! * tangent-chain propagation across sampled shared edges (G1 angle + gap);
-//! * the conic fillet cross-section (circular by default, sharpness-parametrised);
+//! * the conic fillet cross-section (circular by default, sharpness-parametrised)
+//!   and the exact rational fillet patch it rules out along a straight edge;
 //! * measured continuity (max angle deviation for G1, max curvature difference
 //!   for G2) -- a continuity level is only reported when it was measured;
 //! * single-span Bezier output policy from the knot structure;
@@ -1158,6 +1159,106 @@ pub fn conic_section(
 
 /// Number of doubles in the section record.
 pub const SECTION_SLOTS: usize = 12;
+
+// ---------------------------------------------------------------------------
+// Exact fillet surface.
+// ---------------------------------------------------------------------------
+
+/// An exact rational tensor-product fillet patch.
+///
+/// The patch is the ruled extension of a [`ConicSection`] along a straight
+/// edge: degree 2 in `u` (the section) and degree 1 in `v` (the edge). It is one
+/// clamped Bezier span in each direction, so it is an exact NURBS surface --
+/// the section is never sampled or faceted.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FilletSurface {
+    /// `3 x 2` homogeneous control points `[x*w, y*w, z*w, w]`, section row
+    /// first: `control[i * 2 + j]` is section point `i` at edge end `j`.
+    pub control: [[f64; 4]; 6],
+}
+
+impl FilletSurface {
+    /// Section degree (the rational quadratic conic).
+    pub const DEGREE_U: u32 = 2;
+    /// Edge degree (the straight ruling).
+    pub const DEGREE_V: u32 = 1;
+    /// Section knots: one clamped quadratic span.
+    pub const KNOTS_U: [f64; 6] = [0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+    /// Edge knots: one clamped linear span.
+    pub const KNOTS_V: [f64; 4] = [0.0, 0.0, 1.0, 1.0];
+
+    /// Evaluate the surface exactly at `(u, v)` in `[0, 1]^2`.
+    ///
+    /// Returns `None` outside the parameter square, for a non-finite value, or
+    /// when the rational denominator is not positive.
+    #[must_use]
+    pub fn point(&self, u: f64, v: f64) -> Option<[f64; 3]> {
+        if !(u.is_finite() && v.is_finite() && (0.0..=1.0).contains(&u) && (0.0..=1.0).contains(&v))
+        {
+            return None;
+        }
+        let bu = [(1.0 - u) * (1.0 - u), 2.0 * u * (1.0 - u), u * u];
+        let bv = [1.0 - v, v];
+        let mut numerator = [0.0; 3];
+        let mut denominator = 0.0;
+        for (row, controls) in self.control.as_chunks::<2>().0.iter().enumerate() {
+            for (column, control) in controls.iter().enumerate() {
+                let basis = bu[row] * bv[column];
+                denominator += basis * control[3];
+                for (axis, value) in numerator.iter_mut().enumerate() {
+                    *value += basis * control[axis];
+                }
+            }
+        }
+        if !(denominator.is_finite() && denominator > 0.0) {
+            return None;
+        }
+        Some([
+            numerator[0] / denominator,
+            numerator[1] / denominator,
+            numerator[2] / denominator,
+        ])
+    }
+}
+
+/// Build the exact fillet surface for `section` swept along the straight edge
+/// from `start` to `end`.
+///
+/// A straight edge keeps the cross-section constant, so the exact surface is
+/// the rational Bezier patch with the section as its `u` rows and the edge
+/// translation as its `v` direction. No station is sampled.
+pub fn fillet_surface(
+    section: &ConicSection,
+    start: [f64; 3],
+    end: [f64; 3],
+) -> Result<FilletSurface, i32> {
+    if !finite3(start) || !finite3(end) {
+        return Err(FIL_ERR_INPUT);
+    }
+    let axis = sub(end, start);
+    if norm(axis) <= 0.0 {
+        return Err(FIL_ERR_GEOMETRY);
+    }
+    let points = [section.p0, section.p1, section.p2];
+    let weights = [1.0, section.weight, 1.0];
+    let mut control = [[0.0; 4]; 6];
+    for (i, (point, weight)) in points.iter().zip(weights).enumerate() {
+        for (j, shift) in [[0.0; 3], axis].into_iter().enumerate() {
+            let swept = [
+                point[0] + shift[0],
+                point[1] + shift[1],
+                point[2] + shift[2],
+            ];
+            control[i * 2 + j] = [
+                swept[0] * weight,
+                swept[1] * weight,
+                swept[2] * weight,
+                weight,
+            ];
+        }
+    }
+    Ok(FilletSurface { control })
+}
 
 // ---------------------------------------------------------------------------
 // Bezier span policy.
@@ -2709,5 +2810,137 @@ mod tests {
     #[test]
     fn spans_refuse_a_constant_knot_vector() {
         assert_eq!(bezier_spans(&[1.0, 1.0, 1.0, 1.0], 2), Err(FIL_ERR_INPUT));
+    }
+
+    /// Barycentric coordinates of `x` in a test triangle that lies in z = 0.
+    fn barycentric(x: [f64; 3], p0: [f64; 3], p1: [f64; 3], p2: [f64; 3]) -> [f64; 3] {
+        let a = [p0[0] - p2[0], p0[1] - p2[1]];
+        let b = [p1[0] - p2[0], p1[1] - p2[1]];
+        let d = [x[0] - p2[0], x[1] - p2[1]];
+        let det = a[0] * b[1] - a[1] * b[0];
+        let l0 = (d[0] * b[1] - d[1] * b[0]) / det;
+        let l1 = (a[0] * d[1] - a[1] * d[0]) / det;
+        [l0, l1, 1.0 - l0 - l1]
+    }
+
+    #[test]
+    fn conic_sections_satisfy_the_exact_rational_invariant() {
+        // A point on the rational quadratic has barycentrics with
+        // l1^2 = 4 w^2 l0 l2: an exact property of every conic kind.
+        let corners = [
+            ([0.0, 2.0, 0.0], [0.0, 0.0, 0.0], [2.0, 0.0, 0.0], None),
+            ([0.0, 0.0, 0.0], [1.0, 1.0, 0.0], [2.0, 0.0, 0.0], Some(0.5)),
+            (
+                [0.0, 1.0, 0.0],
+                [1.0, 1.0, 0.0],
+                [1.0, 0.0, 0.0],
+                Some(0.25),
+            ),
+        ];
+        for (p0, p1, p2, sharpness) in corners {
+            let section = conic_section(p0, p1, p2, sharpness).expect("valid conic");
+            let four_w2 = 4.0 * section.weight * section.weight;
+            for station in 0..=100 {
+                let t = f64::from(station) / 100.0;
+                let lambda = barycentric(section.point(t), p0, p1, p2);
+                let residual = lambda[1] * lambda[1] - four_w2 * lambda[0] * lambda[2];
+                assert!(
+                    residual.abs() < 1e-10,
+                    "station {t}: the point left the exact conic (residual {residual})"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_circular_section_is_an_exact_circle_not_a_polyline() {
+        let radius = 2.0;
+        let section = conic_section(
+            [0.0, radius, 0.0],
+            [0.0, 0.0, 0.0],
+            [radius, 0.0, 0.0],
+            None,
+        )
+        .expect("a right-angle corner");
+        let centre = [radius, radius, 0.0];
+        let mut worst = 0.0f64;
+        for station in 0..=64 {
+            let t = f64::from(station) / 64.0;
+            worst = worst.max((dist(section.point(t), centre) - radius).abs());
+        }
+        assert!(
+            worst < 1e-12,
+            "the section must stay on the circle (worst {worst})"
+        );
+        // The chord a faceted section would use is far outside that tolerance:
+        // this is exactly the break the test is meant to catch.
+        let chord_mid = [radius / 2.0, radius / 2.0, 0.0];
+        assert!((dist(chord_mid, centre) - radius).abs() > 0.25 * radius);
+    }
+
+    #[test]
+    fn the_fillet_surface_is_an_exact_ruled_cylinder_not_a_mesh() {
+        let radius = 1.5;
+        let length = 4.0;
+        let section = conic_section(
+            [0.0, radius, 0.0],
+            [0.0, 0.0, 0.0],
+            [radius, 0.0, 0.0],
+            None,
+        )
+        .expect("a right-angle corner");
+        let surface =
+            fillet_surface(&section, [0.0, 0.0, 0.0], [0.0, 0.0, length]).expect("a straight edge");
+        let axis = [radius, radius, 0.0];
+        let mut worst_radius = 0.0f64;
+        let mut worst_rule = 0.0f64;
+        for i in 0..=48 {
+            let u = f64::from(i) / 48.0;
+            let base = surface.point(u, 0.0).expect("inside the patch");
+            for j in 0..=8 {
+                let v = f64::from(j) / 8.0;
+                let point = surface.point(u, v).expect("inside the patch");
+                let radial = ((point[0] - axis[0]).powi(2) + (point[1] - axis[1]).powi(2)).sqrt();
+                worst_radius = worst_radius.max((radial - radius).abs());
+                worst_rule = worst_rule.max(dist(point, [base[0], base[1], length * v]));
+            }
+        }
+        assert!(
+            worst_radius < 1e-12,
+            "every point must lie on the exact cylinder (worst {worst_radius})"
+        );
+        assert!(
+            worst_rule < 1e-13,
+            "the ruling must be exact translation (worst {worst_rule})"
+        );
+        // A bilinear mesh of the same corners is far off the cylinder.
+        let corner = [radius / 2.0, radius / 2.0, 0.0];
+        let radial = ((corner[0] - axis[0]).powi(2) + (corner[1] - axis[1]).powi(2)).sqrt();
+        assert!((radial - radius).abs() > 0.25 * radius);
+        // One exact Bezier span in each direction: no approximation spans.
+        let spans_u =
+            bezier_spans(&FilletSurface::KNOTS_U, FilletSurface::DEGREE_U).expect("valid knots");
+        let spans_v =
+            bezier_spans(&FilletSurface::KNOTS_V, FilletSurface::DEGREE_V).expect("valid knots");
+        assert_eq!(spans_u.len(), 1);
+        assert_eq!(spans_v.len(), 1);
+        assert!(spans_u[0].is_bezier && spans_v[0].is_bezier);
+    }
+
+    #[test]
+    fn the_fillet_surface_refuses_a_degenerate_edge() {
+        let section = conic_section([0.0, 1.0, 0.0], [0.0, 0.0, 0.0], [1.0, 0.0, 0.0], None)
+            .expect("valid corner");
+        assert_eq!(
+            fillet_surface(&section, [1.0, 2.0, 3.0], [1.0, 2.0, 3.0]).map(|_| ()),
+            Err(FIL_ERR_GEOMETRY)
+        );
+        assert_eq!(
+            fillet_surface(&section, [f64::NAN, 0.0, 0.0], [0.0, 0.0, 1.0]).map(|_| ()),
+            Err(FIL_ERR_INPUT)
+        );
+        let surface = fillet_surface(&section, [0.0; 3], [0.0, 0.0, 1.0]).expect("valid edge");
+        assert_eq!(surface.point(-0.1, 0.5), None);
+        assert_eq!(surface.point(0.5, f64::NAN), None);
     }
 }
