@@ -9,6 +9,7 @@ pub mod catalog;
 pub mod catalog_abi;
 pub mod controller;
 pub mod controller_abi;
+pub mod curve_endpoint_markers_v1;
 pub mod ellipse;
 pub mod engine;
 pub mod extract_control_polygon_v1;
