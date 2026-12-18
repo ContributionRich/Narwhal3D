@@ -410,17 +410,33 @@ def _loop_samples(loop, per=8):
     return pts
 
 
-def freeform_inputs_bytes(rail, sections):
-    """OCP-handle interop only: exact ordered wires for the native sweep adapter."""
-    from OCP.BRep import BRep_Builder
-    from OCP.TopoDS import TopoDS_Compound
+def compound_bytes(parts):
+    """BinTools bytes (no triangulation) of ONE compound holding the BinTools shapes `parts`
+    in order. NATIVE (`narwhal_geometry_core_compound_v1`); each part is decoded on its own,
+    so the parts share no sub-shapes."""
+    import ctypes
+    import struct
+    from .. import native_geometry
 
-    compound = TopoDS_Compound()
-    builder = BRep_Builder()
-    builder.MakeCompound(compound)
-    for curve in [rail] + list(sections):
-        builder.Add(compound, wire_from_curve(curve))
-    return shape_to_bytes(compound, triangles=False)
+    parts = [bytes(p) for p in parts]
+    if not parts or any(not p for p in parts):
+        raise KernelError("a compound needs at least one non-empty shape")
+    payload = b"".join(struct.pack("<Q", len(p)) + p for p in parts)
+    with native_geometry._lock:
+        fn = _native_distance_fn(native_geometry, "compound")
+        size = int(fn(payload, len(payload), None, 0))
+        if size > 0:
+            out = (ctypes.c_ubyte * size)()
+            if int(fn(payload, len(payload), out, size)) != size:
+                raise KernelError("native compound changed between passes")
+    if size <= 0:
+        raise KernelError(f"the shapes could not be packed into one compound ({size})")
+    return bytes(out)
+
+
+def freeform_inputs_bytes(rail, sections):
+    """Exact ordered wires for the native sweep adapter, as one compound's bytes."""
+    return compound_bytes(_native_wire_bytes(curve, 0) for curve in [rail] + list(sections))
 
 
 def edge_curves(shape):
@@ -2366,6 +2382,10 @@ def wire_from_curves(dicts):
 
 
 def _native_wire(curves, joined):
+    return _downcast(shape_from_bytes(_native_wire_bytes(curves, joined)))
+
+
+def _native_wire_bytes(curves, joined):
     import ctypes
     import json
     from .. import native_geometry
@@ -2385,7 +2405,7 @@ def _native_wire(curves, joined):
                 raise KernelError("native wire changed between passes")
     if size <= 0:
         raise KernelError(detail.value.decode("utf-8", "replace") or f"native wire refused ({size})")
-    return _downcast(shape_from_bytes(bytes(out)))
+    return bytes(out)
 
 
 def face_from_curve_loops(loops):
@@ -2453,19 +2473,13 @@ def visible_outlines(shapes, normal, xaxis, tangent_edges=True):
     """
     import ctypes
     import json
-    from OCP.BRep import BRep_Builder
-    from OCP.TopoDS import TopoDS_Compound
     from .. import native_geometry
 
     _need()
     shapes = list(shapes)
     if not shapes:
         return []
-    packed, builder = TopoDS_Compound(), BRep_Builder()
-    builder.MakeCompound(packed)
-    for s in shapes:
-        builder.Add(packed, s)
-    data = bytes(shape_to_bytes(packed, triangles=False))
+    data = compound_bytes(shape_to_bytes(s, triangles=False) for s in shapes)
     if not 0 < len(data) <= native_geometry.MAX_BUFFER_BYTES:
         raise KernelError("visible outline input exceeds transport budget")
     frame = (ctypes.c_double * 6)(*[float(v) for v in (*normal, *xaxis)])
@@ -2869,6 +2883,7 @@ def _native_distance_fn(native_geometry, name):
         "subshape_distances": [ctypes.c_char_p, sz, ctypes.c_uint32, dp, sz, dp, sz],
         "minimum_distance": [ctypes.c_char_p, sz, ctypes.c_char_p, sz, dp],
         "edge_chain_records": [ctypes.c_char_p, sz, dp, sz],
+        "compound": [ctypes.c_char_p, sz, ctypes.POINTER(ctypes.c_ubyte), sz],
         "split_curve_report": [ctypes.c_char_p, sz, ctypes.POINTER(ctypes.c_ubyte), sz,
                                ctypes.c_char_p, sz],
         "subobject_topology": [ctypes.c_char_p, sz, ctypes.c_double, ctypes.c_double, dp, sz,
@@ -3422,18 +3437,10 @@ def bevel_edges(shape, size, indices=None, chamfer=False, edge_radii=None,
 def compound(shapes):
     """Return one compound shape holding all input shapes for a multi-solid STEP file."""
     _need()
-    from OCP.BRep import BRep_Builder
-    from OCP.TopoDS import TopoDS_Compound
-
     shapes = list(shapes)
     if len(shapes) == 1:
         return shapes[0]
-    out = TopoDS_Compound()
-    b = BRep_Builder()
-    b.MakeCompound(out)
-    for s in shapes:
-        b.Add(out, s)
-    return out
+    return shape_from_bytes(compound_bytes(shape_to_bytes(s, triangles=False) for s in shapes))
 
 
 #: OCCT STEP unit names (`write.step.unit` / `xstep.cascade.unit`) for the reference CAD application units.
@@ -3543,16 +3550,9 @@ def export_step(shape, path, unit="MM"):
 
 
 def join_pack(shapes):
-    """SDK-only exact compound packing; provenance and grouping live in native OCCT."""
+    """Exact compound packing; provenance and grouping live in native OCCT."""
     _need()
-    from OCP.BRep import BRep_Builder
-    from OCP.TopoDS import TopoDS_Compound
-    builder = BRep_Builder()
-    compound = TopoDS_Compound()
-    builder.MakeCompound(compound)
-    for shape in shapes:
-        builder.Add(compound, shape)
-    return shape_to_bytes(compound, triangles=False)
+    return compound_bytes(shape_to_bytes(s, triangles=False) for s in shapes)
 
 
 def join_unpack(data):

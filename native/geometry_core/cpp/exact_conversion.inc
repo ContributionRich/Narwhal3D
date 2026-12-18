@@ -1629,3 +1629,31 @@ extern "C" std::int32_t narwhal_occt_adapter_edge_chain_records(
     return kUnexpectedFailure;
   }
 }
+
+// One TopoDS_Compound holding `count` BinTools shapes, in order, as BinTools bytes (no
+// triangulation). Each input is decoded on its own, so the parts share no sub-shapes.
+extern "C" std::int32_t narwhal_occt_adapter_compound(
+    const std::uint8_t* const* blobs, const std::size_t* lengths, const std::size_t count,
+    std::uint8_t* output, const std::size_t capacity, std::size_t* required) noexcept {
+  if (blobs == nullptr || lengths == nullptr || count == 0 || required == nullptr ||
+      (capacity != 0 && output == nullptr)) {
+    return kInvalidArgument;
+  }
+  *required = 0;
+  TopoDS_Compound compound;
+  BRep_Builder builder;
+  builder.MakeCompound(compound);
+  try {
+    for (std::size_t i = 0; i < count; ++i) {
+      if (blobs[i] == nullptr || lengths[i] == 0) return kInvalidArgument;
+      builder.Add(compound, deserialize_shape(blobs[i], lengths[i]));
+    }
+  } catch (...) {
+    return kMalformedBrep;
+  }
+  try {
+    return copy_serialized(serialize_shape(compound), output, capacity, required);
+  } catch (...) {
+    return kKernelFailure;
+  }
+}

@@ -2874,6 +2874,30 @@
       "note": "Deleted the OCP bodies of subobject_topology, _sample_edge, _display_mesh and _premesh_extrusion_faces (and EXTRUSION_INTERIOR_*; the C++ display mesher holds them). Parity with the retired Python on 106 shapes x 2 deflection/angle pairs = 212 cases: 207 identical; 5 differ in one face's triangle diagonals only (same nodes and triangle count; edges and vertices identical). Masters are no longer triangulated in place by any production mesher; test_meshed_master_transform keeps the meshed-master hazard covered with a test-local in-place mesher."
     },
     {
+      "id": "occt-python-compound-packing",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "compound_bytes"
+      ],
+      "inline": true,
+      "bytes": 1418,
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/exact_conversion.rs narwhal_geometry_core_compound_v1 + cpp/exact_conversion.inc narwhal_occt_adapter_compound; compound, join_pack, freeform_inputs_bytes and visible_outlines pack through it",
+      "status": "retired",
+      "reachable": "Make2D (visible_outlines), Join (join_pack), Freeform/Sweep inputs, multi-solid STEP export (compound)",
+      "evidence": {
+        "tests": [
+          "native/geometry_core/src/exact_conversion.rs"
+        ],
+        "mutants": [
+          "exact_conversion.inc last part dropped: compound_holds_every_part_exactly RED",
+          "exact_conversion.inc zero-length part accepted: compound_holds_every_part_exactly RED"
+        ]
+      },
+      "issue": null,
+      "note": "Deleted the OCP BRep_Builder/TopoDS_Compound packing from compound, join_pack, freeform_inputs_bytes and visible_outlines (freeform wires now go straight from native wire bytes). Parity on 22 groups of 3 shapes (primitives and real breps): visible_outlines from two views identical in all 44 cases; freeform input bytes identical; join_pack/compound bytes identical in 12 of 22 groups, the rest differ in 1-16 bytes of the same length (BinTools re-normalizing unit directions once more on the native decode; same face types, total area difference 0.0)."
+    },
+    {
       "id": "document-worker-dead-exclusive-volume",
       "python_file": "narwhal3d/document_worker.py",
       "symbols": [

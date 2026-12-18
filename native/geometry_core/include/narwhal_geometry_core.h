@@ -113,6 +113,10 @@ int64_t narwhal_geometry_core_face_summaries_v1(const uint8_t*, size_t, double*,
 int64_t narwhal_geometry_core_face_edge_descriptors_v1(const uint8_t*, size_t, uint32_t, int64_t*, size_t);
 int64_t narwhal_geometry_core_nearest_face_v1(const uint8_t*, size_t, uint32_t, const double*, double*);
 int64_t narwhal_geometry_core_edge_chain_records_v1(const uint8_t*, size_t, double*, size_t);
+/* One compound holding BinTools shapes: input = repeated [u64 LE length][BinTools bytes];
+ * returns the compound's BinTools byte count (no triangulation), copying when capacity
+ * holds it; parts are decoded independently (no shared sub-shapes). */
+int64_t narwhal_geometry_core_compound_v1(const uint8_t*, size_t, uint8_t*, size_t);
 /* DISPLAY mesh of exact BinTools bytes (never document geometry; a mesh-free copy is meshed).
  * (input, len, deflection, angle, flags bit0 = visible B-Rep edge pairs, codec 0 = live
  * viewport / 1-4 = frozen document proxy codecs, out, capacity f64s, detail, detail_cap).
