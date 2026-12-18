@@ -2251,6 +2251,267 @@
       "note": "Face coverage parity on 7 real cases (square/disk under big, 1x1, holed and missed plates) matched the retired Python exactly. Native areas use span_safe_surface (#404), so a knotted extrusion face is now measured correctly where the Python raw BRepGProp call was not."
     },
     {
+      "id": "occt-python-shape-facts",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "is_valid",
+        "solid_count",
+        "face_count",
+        "is_airtight",
+        "face_types"
+      ],
+      "inline": true,
+      "bytes": 2950,
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/exact_conversion.rs narwhal_geometry_core_shape_facts_v1 (BRepCheck validity, explorer solid/face occurrences, closed-shell airtightness, per-GeomAbs face types in one pass); the five hosts now only serialize the shape through _shape_facts",
+      "status": "retired",
+      "reachable": "every caller of the five hosts now runs native; _count had no other caller and was deleted",
+      "evidence": {
+        "tests": [
+          "native/geometry_core/src/exact_conversion.rs",
+          "spike/test_kernel.py",
+          "spike/audit_representation.py"
+        ],
+        "mutants": [
+          "exact_conversion.inc cylinder counted as plane: both Rust shape_facts tests RED",
+          "exact_conversion.inc solid count ignored by airtightness: open-wall Rust test RED"
+        ]
+      },
+      "issue": null,
+      "note": "Deleted the OCP TopExp/BRepAdaptor/BRepCheck_Shell bodies of is_valid, solid_count, face_count, is_airtight and face_types, and _count. Parity with the retired Python on 16 real shapes (box, cylinder {PLANE:2, CYLINDER:1}, sphere, cone, torus, drilled box {PLANE:6, CYLINDER:1}, union, NURBS-converted cylinder, B-spline prism and revolution faces, edge, open shells, two-solid and repeated-solid compounds): identical. Unknown surface types are now named OFFSET/OTHER instead of the enum repr."
+    },
+    {
+      "id": "occt-python-mass-properties",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "_nurbs_where_needed",
+        "MASS_EPS",
+        "MASS_EPS_CHECK",
+        "MASS_ERR_FLOOR"
+      ],
+      "bytes": 3598,
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/exact_conversion.rs narwhal_geometry_core_mass_properties_v1 (non-elementary faces seam-safe NURBS-converted, area and volume at two explicit epsilons, convergence errors in Rust mass_report); occt_backend.mass_properties now only serializes the shape",
+      "status": "retired",
+      "reachable": "none: _nurbs_where_needed had no other caller; every mass_properties caller runs native",
+      "evidence": {
+        "tests": [
+          "native/geometry_core/src/exact_conversion.rs",
+          "spike/test_measure.py"
+        ],
+        "mutants": [
+          "exact_conversion.inc no NURBS conversion: mass_properties_are_exact_on_curved_solids RED",
+          "exact_conversion.inc volume dropped: mass_properties_are_exact_on_curved_solids RED",
+          "exact_conversion.rs loose integration reported: mass_report_floors_errors_and_takes_the_tight_value RED"
+        ]
+      },
+      "issue": null,
+      "note": "Parity with the retired Python on 12 real shapes x solid/area-only (box, cylinder, sphere, cone, torus, drilled box, box-union-cylinder, NURBS-converted cylinder, B-spline prism and revolution faces, prism over a NURBS circle, ellipsoid): values within 1e-9 relative. Native integrations are span-safe."
+    },
+    {
+      "id": "occt-python-tight-bbox",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "_exact_bounds",
+        "ELEMENTARY_FACE_TYPES"
+      ],
+      "bytes": 2567,
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/exact_conversion.rs narwhal_geometry_core_tight_bbox_v1 (zero-gap optimal box, and six exact far-plane distances when any face is not elementary, serial or on OCCT's bounded pool); occt_backend.tight_bbox keeps only the document bounds cache and _native_bounds serialization",
+      "status": "retired",
+      "reachable": "none: every tight_bbox caller runs native",
+      "evidence": {
+        "tests": [
+          "native/geometry_core/src/exact_conversion.rs",
+          "spike/test_document_exact_work.py",
+          "spike/test_document_worker_bounds.py"
+        ],
+        "mutants": [
+          "exact_conversion.inc never measure sides: tight_bbox_is_exact_on_curved_and_bspline_solids RED (ellipsoid padded 1e-7)",
+          "exact_conversion.inc low side reversed: Rust tight_bbox test RED",
+          "exact_conversion.inc parallel query measures the wrong operand: Rust tight_bbox test RED",
+          "exact_conversion.inc distance results dropped: Rust tight_bbox test RED"
+        ]
+      },
+      "issue": null,
+      "note": "Parity with the retired Python on 12 real shapes, serial and parallel: bit-identical bounds. Python tests that patched OCP BRepExtrema internals (one source, six planes, serial default, single Perform) were replaced by the Rust test; cache tests now patch _native_bounds."
+    },
+    {
+      "id": "occt-python-edge-curves",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "edge_curves"
+      ],
+      "inline": true,
+      "bytes": 3127,
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/exact_conversion.rs narwhal_geometry_core_edge_curves_v1 (unique edge map, exact GeomConvert B-spline per trimmed edge, euclidean poles, trimmed clamped knots, map index; JSON built in Rust)",
+      "status": "retired",
+      "reachable": "every edge_curves caller now runs native",
+      "evidence": {
+        "tests": [
+          "native/geometry_core/src/exact_conversion.rs",
+          "spike/test_kernel.py"
+        ],
+        "mutants": [
+          "exact_conversion.inc map index shifted: edge_curves_are_exact_unique_and_indexed RED",
+          "exact_conversion.inc poles premultiplied by weight: edge_curves_are_exact_unique_and_indexed RED",
+          "exact_conversion.inc knots not trimmed: edge_curves_are_exact_unique_and_indexed RED"
+        ]
+      },
+      "issue": null,
+      "note": "Deleted the OCP map/convert loop of edge_curves. Parity with the retired Python on 12 real shapes (95 edges incl. circles, seams, B-spline and revolution edges): equal lists, every float identical. Skipping degenerate edges is kept but cannot be mutation-proven: a degenerate edge has no 3-D curve and is skipped by the null-curve check too."
+    },
+    {
+      "id": "occt-python-step-import",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "import_step"
+      ],
+      "inline": true,
+      "bytes": 2126,
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/step.rs narwhal_geometry_core_step_import_v1 + cpp/step_adapter.inc narwhal_occt_adapter_step_import (STEPControl_Reader with xstep.cascade.unit set and restored under the STEP statics lock, file length units, top-level solids/shells/faces/edges as exact BinTools pieces packed by Rust)",
+      "status": "retired",
+      "reachable": "import_step now only reads the packed pieces back; edges still go through _edge_dict",
+      "evidence": {
+        "tests": [
+          "native/geometry_core/src/step.rs",
+          "spike/test_surfacing_step_roundtrip.py",
+          "spike/test_kernel.py"
+        ],
+        "mutants": [
+          "step_adapter.inc unit static ignored: import_reads_exact_pieces_in_the_requested_unit RED",
+          "step_adapter.inc shells inside solids listed: import_reads_exact_pieces_in_the_requested_unit RED",
+          "step_adapter.inc unit static not restored: import_reads_exact_pieces_in_the_requested_unit RED"
+        ]
+      },
+      "issue": null,
+      "note": "Deleted the OCP STEPControl_Reader/Interface_Static/explorer body of import_step. Parity with the retired Python on 12 shapes exported in MM and INCH and read back in MM and INCH (48 reads): identical units, pieces, face types, airtightness, areas and bounds; a cylinder stays {PLANE:2, CYLINDER:1}. Missing file and unknown unit still raise KernelError."
+    },
+    {
+      "id": "occt-python-distances",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "distance_to_shape",
+        "minimum_distance"
+      ],
+      "inline": true,
+      "bytes": 690,
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/exact_conversion.rs narwhal_geometry_core_distances_v1 (many points, shape decoded once), narwhal_geometry_core_subshape_distances_v1 (points x unique faces or edges in map order) and narwhal_geometry_core_minimum_distance_v1; Python keeps serialization wrappers distances_to_shape, distance_to_shape and part_distances",
+      "status": "retired",
+      "reachable": "every distance caller now runs native",
+      "evidence": {
+        "tests": [
+          "native/geometry_core/src/exact_conversion.rs"
+        ],
+        "mutants": [
+          "exact_conversion.inc every point measured at the first: distances_are_exact_to_curved_surfaces_and_parts RED",
+          "exact_conversion.inc part distances column-major: distances_are_exact_to_curved_surfaces_and_parts RED",
+          "exact_conversion.inc minimum distance zeroed: distances_are_exact_to_curved_surfaces_and_parts RED"
+        ]
+      },
+      "issue": null,
+      "note": "Deleted the OCP BRepExtrema bodies of distance_to_shape and minimum_distance. Parity with the retired Python: 1545 distances (60 points x 10 shapes incl. cylinder, torus, NURBS, edge; per-face and per-edge rows; 45 shape pairs) bit-identical."
+    },
+    {
+      "id": "occt-python-face-summaries",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "face_summary_list"
+      ],
+      "inline": true,
+      "bytes": 1033,
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/exact_conversion.rs narwhal_geometry_core_face_summaries_v1 (surface type code and span-safe area at eps 1e-9 per face occurrence, one pass); Python keeps the serialization wrapper face_summary_list",
+      "status": "retired",
+      "reachable": "every face_summary_list caller now runs native",
+      "evidence": {
+        "tests": [
+          "native/geometry_core/src/exact_conversion.rs"
+        ],
+        "mutants": [
+          "exact_conversion.inc every area written as 1: face_summaries_name_each_face_with_its_exact_area RED",
+          "exact_conversion.inc cylinder coded as plane: face_summaries_name_each_face_with_its_exact_area RED"
+        ]
+      },
+      "issue": null,
+      "note": "Deleted the OCP explorer/BRepAdaptor_Surface/per-face _surface_properties loop of face_summary_list. Parity with the retired Python on 13 shapes (57 faces: filleted box, cylinder {PLANE:2, CYLINDER:1}, cone, sphere, torus, B-spline and kinked extrusions, revolution, Bezier, offset, NURBS-converted cylinder, drilled box, compound repeating a solid): identical type names and bit-identical areas."
+    },
+    {
+      "id": "occt-python-extrusion-creases",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "extrusion_crease_curves"
+      ],
+      "inline": true,
+      "bytes": 3907,
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/exact_conversion.rs narwhal_geometry_core_extrusion_creases_v1 (profile G1 breaks, Geom2dHatch trim clipping, trim-edge skip and exact edge-curve records in one native pass); Python keeps the serialization wrapper extrusion_crease_curves, which tags each record a crease-isocurve",
+      "status": "retired",
+      "reachable": "analytic snap curves of every legacy extrusion master now run native",
+      "evidence": {
+        "tests": [
+          "native/geometry_core/src/exact_conversion.rs"
+        ],
+        "mutants": [
+          "exact_conversion.inc every interior knot treated as a kink: extrusion_creases_follow_profile_kinks_inside_the_trims RED",
+          "exact_conversion.inc trim-edge skip inverted: extrusion_creases_follow_profile_kinks_inside_the_trims RED"
+        ]
+      },
+      "issue": null,
+      "note": "Deleted the OCP BRepAdaptor/Geom2dHatch/UIso body of extrusion_crease_curves; extrusion_kink_parameters stays for the versioned profile split. Parity with the retired Python on 15 shapes (open and closed kinked profiles, a stationary cubic cusp, drilled, notched and cut solids, a moved solid, a compound, a filleted box and a cylinder; 28 crease curves): identical records, and the same KernelError for a profile with an undefined tangent."
+    },
+    {
+      "id": "occt-python-visible-outlines",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "visible_outlines"
+      ],
+      "inline": true,
+      "bytes": 1796,
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/exact_conversion.rs narwhal_geometry_core_visible_outlines_v1 (exact HLRBRep_Algo hidden-line removal of every compound child together, visible, outline and tangent edges as exact world-space NURBS records); Python keeps the wrapper visible_outlines, which packs the shapes into one compound and splits the records per shape",
+      "status": "retired",
+      "reachable": "Make2D visible outline curves now run native",
+      "evidence": {
+        "tests": [
+          "native/geometry_core/src/exact_conversion.rs"
+        ],
+        "mutants": [
+          "exact_conversion.inc world x read from the screen-up coordinate: visible_outlines_hide_children_together_in_world_space RED",
+          "exact_conversion.inc every curve assigned to the first child: visible_outlines_hide_children_together_in_world_space RED"
+        ]
+      },
+      "issue": null,
+      "note": "Deleted the OCP HLRBRep_Algo/HLRBRep_HLRToShape/BRepLib body of visible_outlines; geometry_core now links TKHLR. Parity with the retired Python on 100 calls (10 shape sets incl. sphere, cylinder, filleted box, torus, drilled box, a moved cylinder hidden with others, extrusion, revolution, NURBS and the empty list; 5 views incl. an oblique one; tangent edges on and off): identical records."
+    },
+    {
+      "id": "occt-python-brep-description",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "brep_description"
+      ],
+      "inline": true,
+      "bytes": 5787,
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/exact_conversion.rs narwhal_geometry_core_brep_description_v1 (seam-safe NURBS conversion, shared vertex and edge maps, FORWARD face loops and trims in C++; every number spelled by the Rust protocol_number); Python keeps the serialization wrapper brep_description",
+      "status": "retired",
+      "reachable": "every brep_writer description (onbrep) now runs native",
+      "evidence": {
+        "tests": [
+          "native/geometry_core/src/exact_conversion.rs"
+        ],
+        "mutants": [
+          "exact_conversion.rs protocol_number fixed-point range widened to 1e-5: protocol_numbers_keep_their_historical_spelling RED",
+          "exact_conversion.inc vertex Z omitted: brep_description_shares_topology_and_spells_exact_numbers RED"
+        ]
+      },
+      "issue": null,
+      "note": "Deleted the OCP map/explorer/GeomConvert body of brep_description and its _fmt, _flat_knots, _curve_text and _surface_text helpers. Parity with the retired Python on 33 shapes (cylinder, cone, sphere, torus, filleted and drilled boxes, B-spline, kinked and moved extrusions, revolution, Bezier, offset and NURBS faces, compounds, booleans; 179846 bytes of text): byte-identical."
+    },
+    {
       "id": "document-worker-dead-exclusive-volume",
       "python_file": "narwhal3d/document_worker.py",
       "symbols": [

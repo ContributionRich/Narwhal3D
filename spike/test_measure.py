@@ -212,7 +212,7 @@ else:
 #    GProp at explicit eps is wrong by up to 8.5e-3 on it and does not converge
 #    (MEASURED, probe_measure_bspline.py). Oracle: area(profile) * h, the area by Green's
 #    theorem with Gauss-Legendre on the EXACT curve -- independent of every code path here.
-#    Before the fix: the proxy. -> RED. Also the gate on _nurbs_where_needed.
+#    Before the fix: the proxy. -> RED. Also the gate on the native NURBS-where-needed conversion.
 # ===========================================================================
 print("\n-- a NURBS extrusion: the face GProp mis-integrates --")
 GL = [(-0.9739065285171717, 0.0666713443086881), (-0.8650633666889845, 0.1494513491505806),

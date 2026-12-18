@@ -1,10 +1,28 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include <BRepAlgoAPI_Common.hxx>
+#include <BRepCheck_Shell.hxx>
 #include <BRepBuilderAPI_Transform.hxx>
 #include <BOPAlgo_PaveFiller.hxx>
 #include <TopoDS_Iterator.hxx>
+#include <BRepAdaptor_Curve2d.hxx>
+#include <Geom2dAdaptor_Curve.hxx>
+#include <Geom2dHatch_Hatcher.hxx>
+#include <Geom2dHatch_Intersector.hxx>
+#include <Geom2d_Line.hxx>
+#include <Geom_SurfaceOfLinearExtrusion.hxx>
+#include <HatchGen_Domain.hxx>
+#include <TopoDS_Compound.hxx>
+#include <BRepLib.hxx>
+#include <HLRAlgo_Projector.hxx>
+#include <HLRBRep_Algo.hxx>
+#include <HLRBRep_HLRToShape.hxx>
+#include <Geom2dConvert.hxx>
+#include <Geom2d_TrimmedCurve.hxx>
 #include <array>
+#include <cstring>
+#include <list>
 #include <memory>
+#include <mutex>
 #include <BRepBuilderAPI_NurbsConvert.hxx>
 #include <BRepTools_NurbsConvertModification.hxx>
 #include <Convert_ConeToBSplineSurface.hxx>
@@ -312,6 +330,924 @@ extern "C" std::int32_t narwhal_occt_adapter_face_covers_translated(
     const double common_area = common_props.Mass();
     const double tol = std::max(1e-6 * face_area, 1e-9);
     *covers = (std::isfinite(common_area) && common_area >= face_area - tol) ? 1 : 0;
+    return kOk;
+  } catch (const Standard_Failure&) {
+    return kKernelFailure;
+  } catch (...) {
+    return kUnexpectedFailure;
+  }
+}
+
+// Surface type code of a face: plane, cylinder, cone, sphere, torus, bezier, bspline,
+// revolution, extrusion, offset, other = 0..10 (shape facts and face summaries).
+namespace {
+std::size_t surface_type_code(const TopoDS_Face& face) {
+  switch (BRepAdaptor_Surface(face).GetType()) {
+    case GeomAbs_Plane: return 0;
+    case GeomAbs_Cylinder: return 1;
+    case GeomAbs_Cone: return 2;
+    case GeomAbs_Sphere: return 3;
+    case GeomAbs_Torus: return 4;
+    case GeomAbs_BezierSurface: return 5;
+    case GeomAbs_BSplineSurface: return 6;
+    case GeomAbs_SurfaceOfRevolution: return 7;
+    case GeomAbs_SurfaceOfExtrusion: return 8;
+    case GeomAbs_OffsetSurface: return 9;
+    default: return 10;
+  }
+}
+}  // namespace
+
+// occt_backend.face_summary_list: per face occurrence (TopExp_Explorer order),
+// out[2i] = surface type code, out[2i + 1] = area at eps 1e-9, span-safe as
+// narwhal_occt_adapter_surface_properties measures one face. A face whose area cannot be
+// measured (over the resource caps, a kernel failure, a non-finite result) reads 0, as the
+// Python loop recorded it. *required = face count; kBufferTooSmall when capacity < 2 * n.
+extern "C" std::int32_t narwhal_occt_adapter_face_summaries(
+    const std::uint8_t* data, std::size_t length, std::uint64_t max_faces,
+    std::uint64_t max_edges, std::uint64_t max_vertices, double* out, std::size_t capacity,
+    std::size_t* required) noexcept {
+  if (data == nullptr || length == 0 || required == nullptr || (capacity != 0 && out == nullptr)) {
+    return kInvalidArgument;
+  }
+  TopoDS_Shape shape;
+  try {
+    shape = deserialize_shape(data, length);
+  } catch (...) {
+    return kMalformedBrep;
+  }
+  try {
+    std::vector<double> rows;
+    for (TopExp_Explorer it(shape, TopAbs_FACE); it.More(); it.Next()) {
+      const TopoDS_Face face = TopoDS::Face(it.Current());
+      double area = 0.0;
+      try {
+        if (within_resource_caps(face, max_faces, max_edges, max_vertices)) {
+          GProp_GProps properties;
+          const double error = span_safe_surface(face, properties, 1e-9);
+          const double mass = properties.Mass();
+          if (std::isfinite(mass) && std::isfinite(error)) area = mass;
+        }
+      } catch (...) {
+        area = 0.0;
+      }
+      rows.push_back(static_cast<double>(surface_type_code(face)));
+      rows.push_back(area);
+    }
+    *required = rows.size() / 2;
+    if (capacity < rows.size()) return kBufferTooSmall;
+    if (!rows.empty()) std::memcpy(out, rows.data(), rows.size() * sizeof(double));
+    return kOk;
+  } catch (const Standard_Failure&) {
+    return kKernelFailure;
+  } catch (...) {
+    return kUnexpectedFailure;
+  }
+}
+
+// occt_backend.is_valid / solid_count / face_count / is_airtight / face_types in one pass.
+// out[0] valid (BRepCheck_Analyzer with geometry controls), out[1] solid occurrences
+// (TopExp_Explorer, so a compound repeating a solid counts it twice), out[2] airtight
+// (valid, exactly one solid, every shell closed by its flag or BRepCheck_Shell), out[3] face
+// occurrences, out[4..15) face occurrences per GeomAbs surface type in the order plane,
+// cylinder, cone, sphere, torus, bezier, bspline, revolution, extrusion, offset, other.
+// Face types are counted whether or not the shape is valid: the audit must name a facet.
+extern "C" std::int32_t narwhal_occt_adapter_shape_facts(const std::uint8_t* data,
+                                                         std::size_t length,
+                                                         std::uint64_t* out) noexcept {
+  if (data == nullptr || length == 0 || out == nullptr) return kInvalidArgument;
+  TopoDS_Shape shape;
+  try {
+    shape = deserialize_shape(data, length);
+  } catch (...) {
+    return kMalformedBrep;
+  }
+  try {
+    std::uint64_t facts[15] = {};
+    bool valid = false;
+    try {
+      valid = BRepCheck_Analyzer(shape, true).IsValid();
+    } catch (const Standard_Failure&) {
+      valid = false;
+    }
+    facts[0] = valid ? 1U : 0U;
+    for (TopExp_Explorer it(shape, TopAbs_SOLID); it.More(); it.Next()) ++facts[1];
+    bool airtight = valid && facts[1] == 1U;
+    for (TopExp_Explorer it(shape, TopAbs_SHELL); airtight && it.More(); it.Next()) {
+      try {
+        const TopoDS_Shell shell = TopoDS::Shell(it.Current());
+        if (!shell.Closed() && BRepCheck_Shell(shell).Closed() != BRepCheck_NoError) {
+          airtight = false;
+        }
+      } catch (const Standard_Failure&) {
+        airtight = false;
+      }
+    }
+    facts[2] = airtight ? 1U : 0U;
+    for (TopExp_Explorer it(shape, TopAbs_FACE); it.More(); it.Next()) {
+      ++facts[3];
+      ++facts[4 + surface_type_code(TopoDS::Face(it.Current()))];
+    }
+    std::memcpy(out, facts, sizeof facts);
+    return kOk;
+  } catch (const Standard_Failure&) {
+    return kKernelFailure;
+  } catch (...) {
+    return kUnexpectedFailure;
+  }
+}
+
+// occt_backend.mass_properties: area (and, when `solid`, volume) integrated at two explicit
+// epsilons on `shape` with every non-elementary face replaced by its seam-safe NURBS
+// conversion (an extrusion face is wrong by up to 8.5e-3 otherwise and does not converge).
+// raw = {converted, area[eps0], cx, cy, cz, area[eps1], cx, cy, cz,
+//        volume[eps0], cx, cy, cz, volume[eps1], cx, cy, cz}; the volume half is NaN unless
+// `solid`. Rust turns the two integrations into values and convergence errors.
+extern "C" std::int32_t narwhal_occt_adapter_mass_properties(
+    const std::uint8_t* data, std::size_t length, std::uint32_t solid, const double* eps,
+    double* raw) noexcept {
+  if (data == nullptr || length == 0 || eps == nullptr || raw == nullptr || solid > 1U) {
+    return kInvalidArgument;
+  }
+  TopoDS_Shape shape;
+  try {
+    shape = deserialize_shape(data, length);
+  } catch (...) {
+    return kMalformedBrep;
+  }
+  try {
+    BRepTools_ReShape reshape;
+    std::uint32_t converted = 0;
+    for (TopExp_Explorer it(shape, TopAbs_FACE); it.More(); it.Next()) {
+      const TopoDS_Face face = TopoDS::Face(it.Current());
+      switch (BRepAdaptor_Surface(face).GetType()) {
+        case GeomAbs_Plane: case GeomAbs_Cylinder: case GeomAbs_Sphere: case GeomAbs_Cone:
+        case GeomAbs_Torus: continue;
+        default: break;
+      }
+      reshape.Replace(face, diff_nurbs(face));
+      ++converted;
+    }
+    const TopoDS_Shape measured = converted != 0U ? reshape.Apply(shape) : shape;
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    raw[0] = static_cast<double>(converted);
+    for (int k = 0; k < 2; ++k) {
+      GProp_GProps area;
+      span_safe_surface(measured, area, eps[k]);
+      const gp_Pnt ac = area.CentreOfMass();
+      double* a = raw + 1 + 4 * k;
+      a[0] = area.Mass(); a[1] = ac.X(); a[2] = ac.Y(); a[3] = ac.Z();
+      double* v = raw + 9 + 4 * k;
+      if (solid != 0U) {
+        GProp_GProps volume;
+        span_safe_volume(measured, volume, eps[k], false);
+        const gp_Pnt vc = volume.CentreOfMass();
+        v[0] = volume.Mass(); v[1] = vc.X(); v[2] = vc.Y(); v[3] = vc.Z();
+      } else {
+        v[0] = v[1] = v[2] = v[3] = nan;
+      }
+    }
+    return kOk;
+  } catch (const Standard_Failure&) {
+    return kKernelFailure;
+  } catch (...) {
+    return kUnexpectedFailure;
+  }
+}
+
+// occt_backend.tight_bbox: bounds tight on the surfaces. AddOptimal without triangulation or
+// shape tolerance (zero gap) is exact on elementary faces (MEASURED); when any face is not
+// elementary each of the six sides is instead MEASURED as the exact distance from a plane
+// placed a full span outside the first estimate. A side whose distance query fails keeps the
+// estimate. `parallel` lets BRepExtrema use OCCT's (caller-bounded) thread pool.
+// out = {xmin, ymin, zmin, xmax, ymax, zmax}.
+extern "C" std::int32_t narwhal_occt_adapter_tight_bbox(const std::uint8_t* data,
+                                                        std::size_t length,
+                                                        std::uint32_t parallel,
+                                                        double* out) noexcept {
+  if (data == nullptr || length == 0 || out == nullptr || parallel > 1U) return kInvalidArgument;
+  TopoDS_Shape shape;
+  try {
+    shape = deserialize_shape(data, length);
+  } catch (...) {
+    return kMalformedBrep;
+  }
+  try {
+    Bnd_Box box;
+    box.SetGap(0.0);
+    BRepBndLib::AddOptimal(shape, box, false, false);
+    if (box.IsVoid()) return kKernelFailure;
+    const gp_Pnt a = box.CornerMin();
+    const gp_Pnt b = box.CornerMax();
+    double lo[3] = {a.X(), a.Y(), a.Z()};
+    double hi[3] = {b.X(), b.Y(), b.Z()};
+    bool elementary = true;
+    for (TopExp_Explorer it(shape, TopAbs_FACE); elementary && it.More(); it.Next()) {
+      switch (BRepAdaptor_Surface(TopoDS::Face(it.Current())).GetType()) {
+        case GeomAbs_Plane: case GeomAbs_Cylinder: case GeomAbs_Cone: case GeomAbs_Sphere:
+        case GeomAbs_Torus: break;
+        default: elementary = false; break;
+      }
+    }
+    double out_lo[3] = {lo[0], lo[1], lo[2]};
+    double out_hi[3] = {hi[0], hi[1], hi[2]};
+    if (!elementary) {
+      const double span =
+          std::max({hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]}) + 1.0;
+      const double mid[3] = {(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0,
+                             (lo[2] + hi[2]) / 2.0};
+      BRepExtrema_DistShapeShape shared;
+      if (parallel != 0U) {
+        shared.SetMultiThread(true);
+        shared.LoadS1(shape);
+      }
+      for (int ax = 0; ax < 3; ++ax) {
+        for (const double sign : {-1.0, 1.0}) {
+          const double base = (sign < 0 ? lo : hi)[ax] + sign * span;
+          double origin[3] = {mid[0], mid[1], mid[2]};
+          origin[ax] = base;
+          double normal[3] = {0.0, 0.0, 0.0};
+          normal[ax] = 1.0;
+          const TopoDS_Face face =
+              BRepBuilderAPI_MakeFace(gp_Pln(gp_Pnt(origin[0], origin[1], origin[2]),
+                                             gp_Dir(normal[0], normal[1], normal[2])),
+                                      -4 * span, 4 * span, -4 * span, 4 * span)
+                  .Face();
+          bool done = false;
+          double value = 0.0;
+          if (parallel != 0U) {
+            shared.LoadS2(face);
+            shared.Perform();
+            done = shared.IsDone();
+            if (done) value = shared.Value();
+          } else {
+            BRepExtrema_DistShapeShape ext(shape, face);
+            if (!ext.IsDone()) ext.Perform();
+            done = ext.IsDone();
+            if (done) value = ext.Value();
+          }
+          if (!done) continue;
+          if (sign < 0) {
+            out_lo[ax] = base + value;
+          } else {
+            out_hi[ax] = base - value;
+          }
+        }
+      }
+    }
+    for (int k = 0; k < 3; ++k) {
+      out[k] = out_lo[k];
+      out[3 + k] = out_hi[k];
+    }
+    return kOk;
+  } catch (const Standard_Failure&) {
+    return kKernelFailure;
+  } catch (...) {
+    return kUnexpectedFailure;
+  }
+}
+
+namespace {
+// The edge_curves records of every unique, non-degenerate edge of `shape` (see below).
+std::vector<double> edge_curve_records(const TopoDS_Shape& shape) {
+  ShapeMap edges;
+  map_shapes(shape, TopAbs_EDGE, edges);
+  std::vector<double> records;
+  for (int index = 1; index <= edges.Extent(); ++index) {
+    try {
+      const TopoDS_Edge edge = TopoDS::Edge(edges.FindKey(index));
+      if (BRep_Tool::Degenerated(edge)) continue;
+      const BRepAdaptor_Curve adaptor(edge);
+      double first = adaptor.FirstParameter();
+      double last = adaptor.LastParameter();
+      const Handle(Geom_Curve) curve = BRep_Tool::Curve(edge, first, last);
+      if (curve.IsNull()) continue;
+      first = adaptor.FirstParameter();
+      last = adaptor.LastParameter();
+      const Handle(Geom_BSplineCurve) bs =
+          GeomConvert::CurveToBSplineCurve(new Geom_TrimmedCurve(curve, first, last));
+      const int n = bs->NbPoles();
+      std::vector<double> knots;
+      for (int k = 1; k <= bs->NbKnots(); ++k) {
+        for (int m = 0; m < bs->Multiplicity(k); ++m) knots.push_back(bs->Knot(k));
+      }
+      if (static_cast<int>(knots.size()) == n + bs->Degree() + 1) {
+        knots.erase(knots.begin());
+        knots.pop_back();
+      }
+      std::vector<double> record = {static_cast<double>(index),
+                                    static_cast<double>(bs->Degree()),
+                                    static_cast<double>(n),
+                                    static_cast<double>(knots.size())};
+      for (int i = 1; i <= n; ++i) {
+        const gp_Pnt q = bs->Pole(i);
+        record.insert(record.end(), {q.X(), q.Y(), q.Z()});
+      }
+      for (int i = 1; i <= n; ++i) record.push_back(bs->Weight(i));
+      record.insert(record.end(), knots.begin(), knots.end());
+      records.insert(records.end(), record.begin(), record.end());
+    } catch (const Standard_Failure&) {
+      continue;
+    }
+  }
+  return records;
+}
+}  // namespace
+
+// occt_backend.edge_curves: every unique, non-degenerate edge of `shape` trimmed to its own
+// range and converted EXACTLY to a B-spline (GeomConvert; a circle stays rational degree 2).
+// Records, as doubles: {map index, degree, pole count, flat knot count, poles xyz (euclidean),
+// weights, flat clamped knots}. An edge without a 3-D curve or whose conversion throws is
+// skipped, as before. `required` receives the double count; kBufferTooSmall if `capacity` is
+// short.
+extern "C" std::int32_t narwhal_occt_adapter_edge_curves(const std::uint8_t* data,
+                                                         std::size_t length, double* out,
+                                                         std::size_t capacity,
+                                                         std::size_t* required) noexcept {
+  if (data == nullptr || length == 0 || required == nullptr || (capacity != 0 && out == nullptr)) {
+    return kInvalidArgument;
+  }
+  TopoDS_Shape shape;
+  try {
+    shape = deserialize_shape(data, length);
+  } catch (...) {
+    return kMalformedBrep;
+  }
+  try {
+    const std::vector<double> records = edge_curve_records(shape);
+    *required = records.size();
+    if (capacity < records.size()) return kBufferTooSmall;
+    if (!records.empty()) std::memcpy(out, records.data(), records.size() * sizeof(double));
+    return kOk;
+  } catch (const Standard_Failure&) {
+    return kKernelFailure;
+  } catch (...) {
+    return kUnexpectedFailure;
+  }
+}
+
+// occt_backend.extrusion_crease_curves: exact snap-only crease isocurves of every
+// linear-extrusion face whose B-spline basis curve has interior G1 breaks
+// (occt_backend.extrusion_kink_parameters: one-degree angle between the one-sided tangents,
+// the first nonzero derivative where D1 vanishes), hatched against the face's oriented trim
+// pcurves -- holes and both seam occurrences included -- and skipping a crease that IS a
+// trim edge (#158). Writes the edge_curves records of the crease edges, in face then
+// parameter then domain order. kPolicyRefused: a profile with an undefined one-sided
+// tangent; kKernelFailure: a crease the hatcher cannot clip or an unbounded domain.
+namespace {
+gp_Vec one_sided_tangent(const Handle(Geom_BSplineCurve)& curve, double u, int first, int last,
+                         bool left_side, bool& defined) {
+  for (int order = 1; order <= curve->Degree(); ++order) {
+    gp_Vec tangent = curve->LocalDN(u, first, last, order);
+    if (tangent.Magnitude() > 0.0) {
+      if (left_side && order % 2 == 0) tangent.Reverse();
+      defined = true;
+      return tangent;
+    }
+  }
+  defined = false;
+  return gp_Vec();
+}
+
+// extrusion_kink_parameters(curve) at its default one-degree angle; false when a one-sided
+// tangent is undefined.
+bool extrusion_kinks(const Handle(Geom_Curve)& basis, std::vector<double>& out) {
+  const Handle(Geom_BSplineCurve) curve = Handle(Geom_BSplineCurve)::DownCast(basis);
+  if (curve.IsNull()) return true;
+  const double angle = M_PI / 180.0;
+  for (int i = 2; i < curve->NbKnots(); ++i) {
+    const double u = curve->Knot(i);
+    if (!(curve->FirstParameter() < u && u < curve->LastParameter())) continue;
+    bool left_ok = false;
+    bool right_ok = false;
+    const gp_Vec left = one_sided_tangent(curve, u, i - 1, i, true, left_ok);
+    if (!left_ok) return false;
+    const gp_Vec right = one_sided_tangent(curve, u, i, i + 1, false, right_ok);
+    if (!right_ok) return false;
+    if (left.Angle(right) >= angle) out.push_back(u);
+  }
+  return true;
+}
+}  // namespace
+
+extern "C" std::int32_t narwhal_occt_adapter_extrusion_creases(const std::uint8_t* data,
+                                                              std::size_t length, double* out,
+                                                              std::size_t capacity,
+                                                              std::size_t* required) noexcept {
+  if (data == nullptr || length == 0 || required == nullptr || (capacity != 0 && out == nullptr)) {
+    return kInvalidArgument;
+  }
+  TopoDS_Shape shape;
+  try {
+    shape = deserialize_shape(data, length);
+  } catch (...) {
+    return kMalformedBrep;
+  }
+  try {
+    ShapeMap faces;
+    map_shapes(shape, TopAbs_FACE, faces);
+    BRep_Builder builder;
+    TopoDS_Compound creases;
+    builder.MakeCompound(creases);
+    for (int f = 1; f <= faces.Extent(); ++f) {
+      const TopoDS_Face original = TopoDS::Face(faces.FindKey(f));
+      const BRepAdaptor_Surface adaptor(original);
+      const Handle(Geom_SurfaceOfLinearExtrusion) surface =
+          Handle(Geom_SurfaceOfLinearExtrusion)::DownCast(adaptor.Surface().Surface());
+      if (surface.IsNull()) continue;
+      double u0 = 0.0, u1 = 0.0, v0 = 0.0, v1 = 0.0;
+      BRepTools::UVBounds(original, u0, u1, v0, v1);
+      std::vector<double> kinks;
+      if (!extrusion_kinks(surface->BasisCurve(), kinks)) return kPolicyRefused;
+      std::vector<double> parameters;
+      for (const double u : kinks) {
+        if (u0 < u && u < u1) parameters.push_back(u);
+      }
+      if (parameters.empty()) continue;
+      // Orient a handle, not the master; keep wire orientation and both seam occurrences.
+      const TopoDS_Face face = TopoDS::Face(original.Oriented(TopAbs_FORWARD));
+      Geom2dHatch_Hatcher hatcher(Geom2dHatch_Intersector(1e-9, 1e-9), 1e-9, 1e-7);
+      std::vector<std::pair<double, double>> boundary_isos;
+      for (TopExp_Explorer it(face, TopAbs_EDGE); it.More(); it.Next()) {
+        const TopoDS_Edge edge = TopoDS::Edge(it.Current());
+        const BRepAdaptor_Curve2d pcurve(edge, face);
+        hatcher.AddElement(pcurve, edge.Orientation());
+        if (pcurve.GetType() == GeomAbs_Line && pcurve.Line().Direction().X() == 0.0) {
+          boundary_isos.emplace_back(pcurve.Line().Location().X(),
+                                     adaptor.UResolution(BRep_Tool::Tolerance(edge)));
+        }
+      }
+      for (const double u : parameters) {
+        bool on_trim = false;
+        for (const auto& [x, tol] : boundary_isos) on_trim = on_trim || std::abs(u - x) <= tol;
+        if (on_trim) continue;
+        const int index = hatcher.AddHatching(
+            Geom2dAdaptor_Curve(new Geom2d_Line(gp_Pnt2d(u, 0), gp_Dir2d(0, 1))));
+        hatcher.Trim(index);
+        hatcher.ComputeDomains(index);
+        if (!hatcher.IsDone(index)) return kKernelFailure;
+        const Handle(Geom_Curve) iso = Handle(Geom_Curve)::DownCast(
+            surface->UIso(u)->Transformed(adaptor.Trsf()));
+        for (int i = 1; i <= hatcher.NbDomains(index); ++i) {
+          const HatchGen_Domain& domain = hatcher.Domain(index, i);
+          if (!domain.HasFirstPoint() || !domain.HasSecondPoint()) return kKernelFailure;
+          builder.Add(creases, BRepBuilderAPI_MakeEdge(iso, domain.FirstPoint().Parameter(),
+                                                       domain.SecondPoint().Parameter())
+                                   .Edge());
+        }
+      }
+    }
+    const std::vector<double> records = edge_curve_records(creases);
+    *required = records.size();
+    if (capacity < records.size()) return kBufferTooSmall;
+    if (!records.empty()) std::memcpy(out, records.data(), records.size() * sizeof(double));
+    return kOk;
+  } catch (const Standard_Failure&) {
+    return kKernelFailure;
+  } catch (...) {
+    return kUnexpectedFailure;
+  }
+}
+
+// occt_backend.visible_outlines: OCCT's EXACT hidden-line removal (HLRBRep_Algo) of every
+// child of the caller's compound, hidden TOGETHER, seen along -normal with `xaxis` the
+// screen's right (frame = normal xyz, xaxis xyz). Per child, in order: visible sharp edges,
+// silhouette outlines and (when `tangent`) tangent edges, each edge in explorer order with
+// its 3-D curve rebuilt on the projection plane, converted exactly to a B-spline, reversed
+// when the edge is REVERSED and mapped affinely back to world. Seam lines are not returned.
+// Records as edge_curves writes them with the child's 1-based position as the index.
+extern "C" std::int32_t narwhal_occt_adapter_visible_outlines(
+    const std::uint8_t* data, std::size_t length, const double* frame, std::uint32_t tangent,
+    double* out, std::size_t capacity, std::size_t* required) noexcept {
+  if (data == nullptr || length == 0 || frame == nullptr || tangent > 1 || required == nullptr ||
+      (capacity != 0 && out == nullptr)) {
+    return kInvalidArgument;
+  }
+  TopoDS_Shape packed;
+  try {
+    packed = deserialize_shape(data, length);
+  } catch (...) {
+    return kMalformedBrep;
+  }
+  if (packed.ShapeType() != TopAbs_COMPOUND) return kInvalidArgument;
+  gp_Ax2 ax;
+  try {
+    ax = gp_Ax2(gp_Pnt(0, 0, 0), gp_Dir(frame[0], frame[1], frame[2]),
+                gp_Dir(frame[3], frame[4], frame[5]));
+  } catch (...) {
+    return kInvalidArgument;
+  }
+  try {
+    std::vector<TopoDS_Shape> shapes;
+    for (TopoDS_Iterator it(packed); it.More(); it.Next()) shapes.push_back(it.Value());
+    const gp_Dir X = ax.XDirection(), Y = ax.YDirection(), Z = ax.Direction();
+    Handle(HLRBRep_Algo) algo = new HLRBRep_Algo();
+    for (const TopoDS_Shape& shape : shapes) algo->Add(shape);
+    algo->Projector(HLRAlgo_Projector(ax));
+    algo->Update();
+    algo->Hide();
+    HLRBRep_HLRToShape hlr(algo);
+    std::vector<double> records;
+    for (std::size_t i = 0; i < shapes.size(); ++i) {
+      std::vector<TopoDS_Shape> kinds = {hlr.VCompound(shapes[i]),
+                                         hlr.OutLineVCompound(shapes[i])};
+      if (tangent != 0) kinds.push_back(hlr.Rg1LineVCompound(shapes[i]));
+      for (const TopoDS_Shape& comp : kinds) {
+        if (comp.IsNull()) continue;
+        // HLR edges are 2-D curves on the projection plane with no 3-D curve; on a plane
+        // the 3-D curve is the pcurve mapped through it -- exact.
+        BRepLib::BuildCurves3d(comp);
+        for (TopExp_Explorer it(comp, TopAbs_EDGE); it.More(); it.Next()) {
+          const TopoDS_Edge edge = TopoDS::Edge(it.Current());
+          const BRepAdaptor_Curve adaptor(edge);
+          const double first = adaptor.FirstParameter();
+          const double last = adaptor.LastParameter();
+          double f = first, l = last;
+          const Handle(Geom_Curve) curve = BRep_Tool::Curve(edge, f, l);
+          if (curve.IsNull()) return kKernelFailure;
+          const Handle(Geom_BSplineCurve) bs =
+              GeomConvert::CurveToBSplineCurve(new Geom_TrimmedCurve(curve, first, last));
+          if (edge.Orientation() == TopAbs_REVERSED) bs->Reverse();
+          const int n = bs->NbPoles();
+          std::vector<double> knots;
+          for (int k = 1; k <= bs->NbKnots(); ++k) {
+            for (int m = 0; m < bs->Multiplicity(k); ++m) knots.push_back(bs->Knot(k));
+          }
+          if (static_cast<int>(knots.size()) == n + bs->Degree() + 1) {
+            knots.erase(knots.begin());
+            knots.pop_back();
+          }
+          records.insert(records.end(), {static_cast<double>(i + 1),
+                                         static_cast<double>(bs->Degree()),
+                                         static_cast<double>(n),
+                                         static_cast<double>(knots.size())});
+          for (int p = 1; p <= n; ++p) {
+            const gp_Pnt q = bs->Pole(p);
+            const double a = q.X(), b = q.Y(), c = q.Z();
+            records.insert(records.end(), {X.X() * a + Y.X() * b + Z.X() * c,
+                                           X.Y() * a + Y.Y() * b + Z.Y() * c,
+                                           X.Z() * a + Y.Z() * b + Z.Z() * c});
+          }
+          for (int p = 1; p <= n; ++p) records.push_back(bs->Weight(p));
+          records.insert(records.end(), knots.begin(), knots.end());
+        }
+      }
+    }
+    *required = records.size();
+    if (capacity < records.size()) return kBufferTooSmall;
+    if (!records.empty()) std::memcpy(out, records.data(), records.size() * sizeof(double));
+    return kOk;
+  } catch (const Standard_Failure&) {
+    return kKernelFailure;
+  } catch (...) {
+    return kUnexpectedFailure;
+  }
+}
+
+// occt_backend.brep_description: the brep_writer protocol text of `shape`, NURBS-converted
+// seam-safely first (as _nurbs_convert, including its BinTools round trip). Every floating
+// value is written as a placeholder -- byte 0x01 then its 16 hex IEEE bits -- which the Rust
+// export replaces by the shortest round-trip text the protocol has always carried.
+namespace {
+void put_number(std::string& out, double value) {
+  std::uint64_t bits = 0;
+  std::memcpy(&bits, &value, sizeof bits);
+  static const char* hex = "0123456789abcdef";
+  out.push_back('\x01');
+  for (int shift = 60; shift >= 0; shift -= 4) out.push_back(hex[(bits >> shift) & 0xF]);
+}
+
+template <typename Knot, typename Mult>
+void put_flat_knots(std::string& out, int count, Knot knot, Mult mult) {
+  std::vector<double> flat;
+  for (int i = 1; i <= count; ++i) {
+    for (int m = 0; m < mult(i); ++m) flat.push_back(knot(i));
+  }
+  for (std::size_t i = 1; i + 1 < flat.size(); ++i) {
+    out.push_back(' ');
+    put_number(out, flat[i]);
+  }
+}
+
+template <typename Curve>
+std::string curve_text(const Handle(Curve)& bs, int dim) {
+  if (bs->IsPeriodic()) bs->SetNotPeriodic();
+  const int n = bs->NbPoles();
+  const bool rational = bs->IsRational();
+  std::string out = std::to_string(dim) + (rational ? " 1 " : " 0 ") +
+                    std::to_string(bs->Degree() + 1) + " " + std::to_string(n);
+  for (int i = 1; i <= n; ++i) {
+    const auto p = bs->Pole(i);
+    const double w = rational ? bs->Weight(i) : 1.0;
+    std::vector<double> coords = {p.X(), p.Y()};
+    if constexpr (std::is_same_v<Curve, Geom_BSplineCurve>) coords.push_back(p.Z());
+    for (const double c : coords) {
+      out.push_back(' ');
+      put_number(out, c * w);
+    }
+    if (rational) {
+      out.push_back(' ');
+      put_number(out, w);
+    }
+  }
+  put_flat_knots(out, bs->NbKnots(), [&](int i) { return bs->Knot(i); },
+                 [&](int i) { return bs->Multiplicity(i); });
+  return out;
+}
+
+std::string surface_text(const Handle(Geom_BSplineSurface)& bs) {
+  if (bs->IsUPeriodic()) bs->SetUNotPeriodic();
+  if (bs->IsVPeriodic()) bs->SetVNotPeriodic();
+  const int nu = bs->NbUPoles(), nv = bs->NbVPoles();
+  const bool rational = bs->IsURational() || bs->IsVRational();
+  std::string out = std::string(rational ? "1 " : "0 ") + std::to_string(bs->UDegree() + 1) +
+                    " " + std::to_string(bs->VDegree() + 1) + " " + std::to_string(nu) + " " +
+                    std::to_string(nv);
+  for (int i = 1; i <= nu; ++i) {
+    for (int j = 1; j <= nv; ++j) {
+      const gp_Pnt p = bs->Pole(i, j);
+      const double w = rational ? bs->Weight(i, j) : 1.0;
+      for (const double c : {p.X() * w, p.Y() * w, p.Z() * w}) {
+        out.push_back(' ');
+        put_number(out, c);
+      }
+      if (rational) {
+        out.push_back(' ');
+        put_number(out, w);
+      }
+    }
+  }
+  put_flat_knots(out, bs->NbUKnots(), [&](int i) { return bs->UKnot(i); },
+                 [&](int i) { return bs->UMultiplicity(i); });
+  put_flat_knots(out, bs->NbVKnots(), [&](int i) { return bs->VKnot(i); },
+                 [&](int i) { return bs->VMultiplicity(i); });
+  return out;
+}
+}  // namespace
+
+extern "C" std::int32_t narwhal_occt_adapter_brep_description(const std::uint8_t* data,
+                                                             std::size_t length,
+                                                             std::uint8_t* output,
+                                                             std::size_t capacity,
+                                                             std::size_t* required) noexcept {
+  if (data == nullptr || length == 0 || required == nullptr ||
+      (capacity != 0 && output == nullptr)) {
+    return kInvalidArgument;
+  }
+  TopoDS_Shape source;
+  try {
+    source = deserialize_shape(data, length);
+  } catch (...) {
+    return kMalformedBrep;
+  }
+  try {
+    TopoDS_Shape clean = BRepBuilderAPI_Copy(source, true, false).Shape();
+    BRepTools::Clean(clean);
+    const TopoDS_Shape converted = SeamSafeNurbsConvert(clean).Shape();
+    const std::string bytes = serialize_shape(converted);
+    const TopoDS_Shape s = deserialize_shape(reinterpret_cast<const std::uint8_t*>(bytes.data()),
+                                             bytes.size());
+    ShapeMap vmap, emap;
+    map_shapes(s, TopAbs_VERTEX, vmap);
+    map_shapes(s, TopAbs_EDGE, emap);
+    double tol = 1e-7;
+    std::vector<std::string> verts, edges, faces;
+    for (int i = 1; i <= vmap.Extent(); ++i) {
+      const TopoDS_Vertex v = TopoDS::Vertex(vmap.FindKey(i));
+      const gp_Pnt p = BRep_Tool::Pnt(v);
+      tol = std::max(tol, BRep_Tool::Tolerance(v));
+      std::string line;
+      put_number(line, p.X());
+      line.push_back(' ');
+      put_number(line, p.Y());
+      line.push_back(' ');
+      put_number(line, p.Z());
+      verts.push_back(line);
+    }
+    std::vector<long> on_edge(static_cast<std::size_t>(emap.Extent()) + 1, -1);
+    for (int i = 1; i <= emap.Extent(); ++i) {
+      const TopoDS_Edge e = TopoDS::Edge(emap.FindKey(i));
+      if (BRep_Tool::Degenerated(e)) continue;
+      const TopoDS_Edge ef = TopoDS::Edge(e.Oriented(TopAbs_FORWARD));
+      double first = 0.0, last = 0.0;
+      BRep_Tool::Range(ef, first, last);
+      double f = first, l = last;
+      const Handle(Geom_Curve) curve = BRep_Tool::Curve(ef, f, l);
+      if (curve.IsNull()) return kKernelFailure;
+      const Handle(Geom_BSplineCurve) bs =
+          GeomConvert::CurveToBSplineCurve(new Geom_TrimmedCurve(curve, first, last));
+      const int v0 = vmap.FindIndex(TopExp::FirstVertex(ef)) - 1;
+      const int v1 = vmap.FindIndex(TopExp::LastVertex(ef)) - 1;
+      tol = std::max(tol, BRep_Tool::Tolerance(ef));
+      on_edge[static_cast<std::size_t>(i)] = static_cast<long>(edges.size());
+      edges.push_back(std::to_string(v0) + " " + std::to_string(v1) + " " + curve_text(bs, 3));
+    }
+    for (TopExp_Explorer exp(s, TopAbs_FACE); exp.More(); exp.Next()) {
+      const TopoDS_Face face = TopoDS::Face(exp.Current());
+      const int rev = face.Orientation() == TopAbs_REVERSED ? 1 : 0;
+      const TopoDS_Face ff = TopoDS::Face(face.Oriented(TopAbs_FORWARD));
+      const Handle(Geom_Surface) raw = BRep_Tool::Surface(ff);
+      Handle(Geom_BSplineSurface) surf = Handle(Geom_BSplineSurface)::DownCast(raw);
+      if (surf.IsNull()) surf = GeomConvert::SurfaceToBSplineSurface(raw);
+      std::string text = std::to_string(rev) + "\n" + surface_text(surf);
+      const TopoDS_Wire outer = BRepTools::OuterWire(ff);
+      std::vector<TopoDS_Wire> wires = {outer};
+      for (TopExp_Explorer w(ff, TopAbs_WIRE); w.More(); w.Next()) {
+        const TopoDS_Wire wire = TopoDS::Wire(w.Current());
+        if (!wire.IsSame(outer)) wires.push_back(wire);
+      }
+      text += "\n" + std::to_string(wires.size());
+      for (std::size_t li = 0; li < wires.size(); ++li) {
+        std::vector<std::string> trims;
+        for (BRepTools_WireExplorer we(wires[li], ff); we.More(); we.Next()) {
+          const TopoDS_Edge e = we.Current();
+          double first = 0.0, last = 0.0;
+          BRep_Tool::Range(e, first, last);
+          double f = first, l = last;
+          const Handle(Geom2d_Curve) c2 = BRep_Tool::CurveOnSurface(e, ff, f, l);
+          if (c2.IsNull()) return kKernelFailure;
+          const Handle(Geom2d_BSplineCurve) b2 =
+              Geom2dConvert::CurveToBSplineCurve(new Geom2d_TrimmedCurve(c2, first, last));
+          const bool reversed = e.Orientation() == TopAbs_REVERSED;
+          if (reversed) b2->Reverse();
+          if (BRep_Tool::Degenerated(e)) {
+            const int vi = vmap.FindIndex(TopExp::FirstVertex(e)) - 1;
+            trims.push_back("-1 0 " + std::to_string(vi) + " " + curve_text(b2, 2));
+          } else {
+            const int index = emap.FindIndex(e);
+            if (index < 1 || on_edge[static_cast<std::size_t>(index)] < 0) return kKernelFailure;
+            trims.push_back(std::to_string(on_edge[static_cast<std::size_t>(index)]) +
+                            (reversed ? " 1 -1 " : " 0 -1 ") + curve_text(b2, 2));
+          }
+        }
+        text += "\n" + std::string(li == 0 ? "1 " : "2 ") + std::to_string(trims.size());
+        for (const std::string& trim : trims) text += "\n" + trim;
+      }
+      faces.push_back(text);
+    }
+    std::string out = "ONBREP 1\ntol ";
+    put_number(out, std::max(tol, 1e-7));
+    out += "\nvertices " + std::to_string(verts.size());
+    for (const std::string& line : verts) out += "\n" + line;
+    out += "\nedges " + std::to_string(edges.size());
+    for (const std::string& line : edges) out += "\n" + line;
+    out += "\nfaces " + std::to_string(faces.size());
+    for (const std::string& line : faces) out += "\n" + line;
+    out += "\n";
+    return copy_serialized(out, output, capacity, required);
+  } catch (const Standard_Failure&) {
+    return kKernelFailure;
+  } catch (...) {
+    return kUnexpectedFailure;
+  }
+}
+
+// occt_backend.distance_to_shape / minimum_distance, batched so a caller ranking many points
+// or sub-shapes deserializes the shape ONCE. Exact BRepExtrema distances; +inf where the
+// query does not complete, as before.
+namespace {
+double point_distance(const TopoDS_Shape& shape, const double* p) {
+  const TopoDS_Vertex v = BRepBuilderAPI_MakeVertex(gp_Pnt(p[0], p[1], p[2])).Vertex();
+  BRepExtrema_DistShapeShape ext(v, shape);
+  return ext.IsDone() ? ext.Value() : std::numeric_limits<double>::infinity();
+}
+
+// A few recently decoded distance targets, keyed by their EXACT bytes: repeated queries
+// against one shape (picking, Trim, surface distance) skip BinTools decoding, which costs
+// more than the query itself. A changed shape serializes to different bytes, so it is a
+// different key and can never be served stale. Decoded shapes are only read. Each entry also
+// keeps one point query whose target-side maps and bounding boxes OCCT reuses across
+// LoadS1 + Perform (myIsInitS2), so a cached point distance skips re-boxing every face,
+// edge and vertex; the answer is the same BRepExtrema computation.
+struct DecodedDistanceShape {
+  std::string bytes;
+  TopoDS_Shape shape;
+  std::mutex query_mutex;
+  std::unique_ptr<BRepExtrema_DistShapeShape> query;  // built on first point query
+};
+using DecodedDistanceEntry = std::shared_ptr<DecodedDistanceShape>;
+constexpr std::size_t kDecodedDistanceEntries = 64;
+constexpr std::size_t kDecodedDistanceMaxBytes = 4u << 20;
+std::mutex g_decoded_distance_mutex;
+std::list<DecodedDistanceEntry> g_decoded_distance;  // most recently used first
+
+DecodedDistanceEntry decoded_distance_entry(const std::uint8_t* data, std::size_t length) {
+  {
+    std::lock_guard<std::mutex> lock(g_decoded_distance_mutex);
+    for (auto it = g_decoded_distance.begin(); it != g_decoded_distance.end(); ++it) {
+      const std::string& key = (*it)->bytes;
+      if (key.size() == length && std::memcmp(key.data(), data, length) == 0) {
+        g_decoded_distance.splice(g_decoded_distance.begin(), g_decoded_distance, it);
+        return g_decoded_distance.front();
+      }
+    }
+  }
+  auto entry = std::make_shared<DecodedDistanceShape>();
+  entry->shape = deserialize_shape(data, length);
+  if (length <= kDecodedDistanceMaxBytes) {
+    entry->bytes.assign(reinterpret_cast<const char*>(data), length);
+    std::lock_guard<std::mutex> lock(g_decoded_distance_mutex);
+    g_decoded_distance.push_front(entry);
+    while (g_decoded_distance.size() > kDecodedDistanceEntries) g_decoded_distance.pop_back();
+  }
+  return entry;
+}
+
+TopoDS_Shape decoded_distance_shape(const std::uint8_t* data, std::size_t length) {
+  return decoded_distance_entry(data, length)->shape;
+}
+
+double cached_point_distance(DecodedDistanceShape& entry, const double* p) {
+  const TopoDS_Vertex v = BRepBuilderAPI_MakeVertex(gp_Pnt(p[0], p[1], p[2])).Vertex();
+  std::lock_guard<std::mutex> lock(entry.query_mutex);
+  if (!entry.query) {
+    entry.query = std::make_unique<BRepExtrema_DistShapeShape>();
+    entry.query->LoadS2(entry.shape);
+  }
+  entry.query->LoadS1(v);
+  return entry.query->Perform() ? entry.query->Value()
+                                : std::numeric_limits<double>::infinity();
+}
+}  // namespace
+
+// out[i] = distance from point i (xyz in points[3i..]) to `shape`.
+extern "C" std::int32_t narwhal_occt_adapter_distances(const std::uint8_t* data,
+                                                       std::size_t length,
+                                                       const double* points, std::size_t count,
+                                                       double* out) noexcept {
+  if (data == nullptr || length == 0 || (count != 0 && (points == nullptr || out == nullptr))) {
+    return kInvalidArgument;
+  }
+  DecodedDistanceEntry entry;
+  try {
+    entry = decoded_distance_entry(data, length);
+  } catch (...) {
+    return kMalformedBrep;
+  }
+  try {
+    for (std::size_t i = 0; i < count; ++i) out[i] = cached_point_distance(*entry, points + 3 * i);
+    return kOk;
+  } catch (const Standard_Failure&) {
+    return kKernelFailure;
+  } catch (...) {
+    return kUnexpectedFailure;
+  }
+}
+
+// out[i * m + j] = distance from point i to the (j+1)-th unique face (kind 0) or edge (kind 1)
+// of `shape`, in the unique-shape map order unique_faces / _unique_edges use; *required = m.
+// kBufferTooSmall (with *required set) when `capacity` < count * m.
+extern "C" std::int32_t narwhal_occt_adapter_subshape_distances(
+    const std::uint8_t* data, std::size_t length, std::uint32_t kind, const double* points,
+    std::size_t count, double* out, std::size_t capacity, std::size_t* required) noexcept {
+  if (data == nullptr || length == 0 || kind > 1 || required == nullptr ||
+      (count != 0 && points == nullptr) || (capacity != 0 && out == nullptr)) {
+    return kInvalidArgument;
+  }
+  TopoDS_Shape shape;
+  try {
+    shape = decoded_distance_shape(data, length);
+  } catch (...) {
+    return kMalformedBrep;
+  }
+  try {
+    ShapeMap parts;
+    map_shapes(shape, kind == 0 ? TopAbs_FACE : TopAbs_EDGE, parts);
+    const std::size_t m = static_cast<std::size_t>(parts.Extent());
+    *required = m;
+    if (capacity < count * m) return kBufferTooSmall;
+    for (std::size_t j = 0; j < m; ++j) {
+      const TopoDS_Shape& part = parts.FindKey(static_cast<int>(j) + 1);
+      for (std::size_t i = 0; i < count; ++i) out[i * m + j] = point_distance(part, points + 3 * i);
+    }
+    return kOk;
+  } catch (const Standard_Failure&) {
+    return kKernelFailure;
+  } catch (...) {
+    return kUnexpectedFailure;
+  }
+}
+
+// *out = exact minimum distance between two shapes (+inf when the query does not complete).
+extern "C" std::int32_t narwhal_occt_adapter_minimum_distance(const std::uint8_t* a,
+                                                              std::size_t a_length,
+                                                              const std::uint8_t* b,
+                                                              std::size_t b_length,
+                                                              double* out) noexcept {
+  if (a == nullptr || b == nullptr || a_length == 0 || b_length == 0 || out == nullptr) {
+    return kInvalidArgument;
+  }
+  TopoDS_Shape left, right;
+  try {
+    left = decoded_distance_shape(a, a_length);
+    right = decoded_distance_shape(b, b_length);
+  } catch (...) {
+    return kMalformedBrep;
+  }
+  try {
+    BRepExtrema_DistShapeShape query(left, right);
+    query.Perform();
+    *out = query.IsDone() ? query.Value() : std::numeric_limits<double>::infinity();
     return kOk;
   } catch (const Standard_Failure&) {
     return kKernelFailure;

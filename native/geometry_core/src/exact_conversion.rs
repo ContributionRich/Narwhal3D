@@ -31,7 +31,150 @@ extern "C" {
         vec: *const f64,
         covers: *mut i32,
     ) -> i32;
+    fn narwhal_occt_adapter_shape_facts(data: *const u8, length: usize, out: *mut u64) -> i32;
+    fn narwhal_occt_adapter_face_summaries(
+        data: *const u8,
+        length: usize,
+        max_faces: u64,
+        max_edges: u64,
+        max_vertices: u64,
+        out: *mut f64,
+        capacity: usize,
+        required: *mut usize,
+    ) -> i32;
+    fn narwhal_occt_adapter_mass_properties(
+        data: *const u8,
+        length: usize,
+        solid: u32,
+        eps: *const f64,
+        raw: *mut f64,
+    ) -> i32;
+    fn narwhal_occt_adapter_tight_bbox(
+        data: *const u8,
+        length: usize,
+        parallel: u32,
+        out: *mut f64,
+    ) -> i32;
+    fn narwhal_occt_adapter_distances(
+        data: *const u8,
+        length: usize,
+        points: *const f64,
+        count: usize,
+        out: *mut f64,
+    ) -> i32;
+    fn narwhal_occt_adapter_subshape_distances(
+        data: *const u8,
+        length: usize,
+        kind: u32,
+        points: *const f64,
+        count: usize,
+        out: *mut f64,
+        capacity: usize,
+        required: *mut usize,
+    ) -> i32;
+    fn narwhal_occt_adapter_minimum_distance(
+        a: *const u8,
+        a_length: usize,
+        b: *const u8,
+        b_length: usize,
+        out: *mut f64,
+    ) -> i32;
+    fn narwhal_occt_adapter_edge_curves(
+        data: *const u8,
+        length: usize,
+        out: *mut f64,
+        capacity: usize,
+        required: *mut usize,
+    ) -> i32;
+    fn narwhal_occt_adapter_extrusion_creases(
+        data: *const u8,
+        length: usize,
+        out: *mut f64,
+        capacity: usize,
+        required: *mut usize,
+    ) -> i32;
+    fn narwhal_occt_adapter_brep_description(
+        data: *const u8,
+        length: usize,
+        output: *mut u8,
+        capacity: usize,
+        required: *mut usize,
+    ) -> i32;
+    fn narwhal_occt_adapter_visible_outlines(
+        data: *const u8,
+        length: usize,
+        frame: *const f64,
+        tangent: u32,
+        out: *mut f64,
+        capacity: usize,
+        required: *mut usize,
+    ) -> i32;
 }
+
+/// The adapter's edge records as the `edge_curves` JSON list: `{"ctype": "nurbs", "degree",
+/// "poles" (euclidean), "weights", "knots" (clamped vector minus its ends), "periodic":
+/// false, "index" (the edge's unique-map position, the handle a bevel uses)}`.
+pub fn edge_curves_json(records: &[f64]) -> Option<String> {
+    let mut out = Vec::new();
+    let mut at = 0usize;
+    let count = |v: f64| (v >= 0.0 && v.fract() == 0.0 && v < 1e9).then_some(v as usize);
+    while at < records.len() {
+        let head = records.get(at..at + 4)?;
+        let (index, degree, n, k) = (
+            count(head[0])?,
+            count(head[1])?,
+            count(head[2])?,
+            count(head[3])?,
+        );
+        let body = records.get(at + 4..at + 4 + 4 * n + k)?;
+        let poles: Vec<[f64; 3]> = body[..3 * n]
+            .chunks(3)
+            .map(|p| [p[0], p[1], p[2]])
+            .collect();
+        out.push(serde_json::json!({
+            "ctype": "nurbs",
+            "degree": degree,
+            "poles": poles,
+            "weights": &body[3 * n..4 * n],
+            "knots": &body[4 * n..],
+            "periodic": false,
+            "index": index,
+        }));
+        at += 4 + 4 * n + k;
+    }
+    serde_json::to_string(&out).ok()
+}
+
+/// Number of `f64` values `narwhal_geometry_core_mass_properties_v1` writes.
+pub const MASS_PROPERTIES_LEN: usize = 17;
+/// The working and the tighter check epsilon of `mass_properties`.
+pub const MASS_EPS: [f64; 2] = [1e-9, 1e-11];
+/// Relative floor of every reported error: integration is never claimed exact.
+pub const MASS_ERR_FLOOR: f64 = 1e-12;
+
+/// Values and convergence errors from the two integrations `raw` holds (see the adapter):
+/// `[converted, area, area_err, centroid xyz, centroid err xyz, volume, volume_err, centroid
+/// xyz, centroid err xyz]`. A value is the tighter integration; its error is the change from
+/// the looser one, floored relative to the value (centroids: to the shape's size, sqrt area).
+pub fn mass_report(raw: &[f64; 17]) -> [f64; MASS_PROPERTIES_LEN] {
+    let err = |loose: f64, tight: f64| (tight - loose).abs().max(tight.abs() * MASS_ERR_FLOOR);
+    let size = raw[5].abs().sqrt();
+    let mut out = [f64::NAN; MASS_PROPERTIES_LEN];
+    out[0] = raw[0];
+    for (half, (loose, tight)) in [(0usize, (1usize, 5usize)), (8, (9, 13))] {
+        out[1 + half] = raw[tight];
+        out[2 + half] = err(raw[loose], raw[tight]);
+        for axis in 0..3 {
+            let (lo, t) = (raw[loose + 1 + axis], raw[tight + 1 + axis]);
+            out[3 + half + axis] = t;
+            out[6 + half + axis] = (t - lo).abs().max(size * MASS_ERR_FLOOR);
+        }
+    }
+    out
+}
+
+/// Number of `u64` values `narwhal_geometry_core_shape_facts_v1` writes.
+pub const SHAPE_FACTS_LEN: usize = 15;
 
 /// NURBS conversion without OCCT's periodic/angular seam segmentation defect.
 /// # Safety
@@ -204,6 +347,606 @@ pub unsafe extern "C" fn narwhal_geometry_core_face_covers_translated_v1(
         } else {
             adapter_error(status)
         }
+    }))
+    .unwrap_or(ERROR_UNEXPECTED_FAILURE)
+}
+
+/// Kernel facts for caller-owned BinTools bytes, as `occt_backend.is_valid`, `solid_count`,
+/// `face_count`, `is_airtight` and `face_types` computed them in Python: `out` receives
+/// `SHAPE_FACTS_LEN` values -- valid, solid occurrences, airtight, face occurrences, then
+/// face occurrences per surface type (plane, cylinder, cone, sphere, torus, bezier, bspline,
+/// revolution, extrusion, offset, other). Returns 0 or a negative error; `out` is written
+/// only on success.
+/// # Safety
+/// `data` must be readable for `length` bytes and `out` writable for `SHAPE_FACTS_LEN` u64s.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_shape_facts_v1(
+    data: *const u8,
+    length: usize,
+    out: *mut u64,
+) -> i64 {
+    if length == 0 || length > MAX_BUFFER_BYTES {
+        return ERROR_LIMIT_EXCEEDED;
+    }
+    if !span_metadata_is_valid(data, length)
+        || !span_metadata_is_valid(out.cast_const(), SHAPE_FACTS_LEN)
+        || spans_overlap(data, length, out.cast::<u8>(), SHAPE_FACTS_LEN * 8)
+    {
+        return ERROR_INVALID_ARGUMENT;
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        let mut facts = [0u64; SHAPE_FACTS_LEN];
+        let status = unsafe { narwhal_occt_adapter_shape_facts(data, length, facts.as_mut_ptr()) };
+        if status != ADAPTER_OK {
+            return adapter_error(status);
+        }
+        unsafe { ptr::copy_nonoverlapping(facts.as_ptr(), out, SHAPE_FACTS_LEN) };
+        0
+    }))
+    .unwrap_or(ERROR_UNEXPECTED_FAILURE)
+}
+
+/// Per face occurrence of caller-owned BinTools bytes, as `occt_backend.face_summary_list`
+/// computed it in Python: `out[2i]` the surface type code (the `shape_facts` order: plane,
+/// cylinder, cone, sphere, torus, bezier, bspline, revolution, extrusion, offset, other) and
+/// `out[2i + 1]` the face's span-safe area at eps 1e-9, 0 where it cannot be measured.
+/// Returns the face count `n`, writing `out` only when `capacity >= 2n`, or a negative error.
+/// # Safety
+/// `data` readable for `length` bytes, `out` writable for `capacity` f64s.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_face_summaries_v1(
+    data: *const u8,
+    length: usize,
+    out: *mut f64,
+    capacity: usize,
+) -> i64 {
+    if length == 0 || length > MAX_BUFFER_BYTES {
+        return ERROR_LIMIT_EXCEEDED;
+    }
+    if !span_metadata_is_valid(data, length)
+        || (capacity != 0
+            && (!span_metadata_is_valid(out.cast_const(), capacity)
+                || spans_overlap(data, length, out.cast::<u8>(), capacity * 8)))
+    {
+        return ERROR_INVALID_ARGUMENT;
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        let call = |buffer: *mut f64, room: usize, faces: &mut usize| unsafe {
+            narwhal_occt_adapter_face_summaries(
+                data,
+                length,
+                MAX_DECODED_FACES,
+                MAX_DECODED_EDGES,
+                MAX_DECODED_VERTICES,
+                buffer,
+                room,
+                faces,
+            )
+        };
+        let mut faces = 0usize;
+        let status = call(ptr::null_mut(), 0, &mut faces);
+        if status != ADAPTER_OK && status != ADAPTER_BUFFER_TOO_SMALL {
+            return adapter_error(status);
+        }
+        let needed = 2 * faces;
+        if needed == 0 || capacity < needed {
+            return faces as i64;
+        }
+        let mut rows = vec![0f64; needed];
+        let mut again = 0usize;
+        let status = call(rows.as_mut_ptr(), needed, &mut again);
+        if status != ADAPTER_OK {
+            return adapter_error(status);
+        }
+        if again != faces {
+            return ERROR_KERNEL_FAILURE;
+        }
+        unsafe { ptr::copy_nonoverlapping(rows.as_ptr(), out, needed) };
+        faces as i64
+    }))
+    .unwrap_or(ERROR_UNEXPECTED_FAILURE)
+}
+
+/// Exact area and, when `solid` is 1, volume of caller-owned BinTools bytes with honest
+/// convergence errors, as `occt_backend.mass_properties` computed in Python: every
+/// non-elementary face is integrated on its seam-safe NURBS conversion. `out` receives
+/// `MASS_PROPERTIES_LEN` values laid out as `mass_report` documents; the volume half is NaN
+/// unless `solid`. Returns 0 or a negative error; `out` is written only on success.
+/// # Safety
+/// `data` must be readable for `length` bytes and `out` writable for `MASS_PROPERTIES_LEN`.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_mass_properties_v1(
+    data: *const u8,
+    length: usize,
+    solid: u32,
+    out: *mut f64,
+) -> i64 {
+    if length == 0 || length > MAX_BUFFER_BYTES {
+        return ERROR_LIMIT_EXCEEDED;
+    }
+    if solid > 1
+        || !span_metadata_is_valid(data, length)
+        || !span_metadata_is_valid(out.cast_const(), MASS_PROPERTIES_LEN)
+        || spans_overlap(data, length, out.cast::<u8>(), MASS_PROPERTIES_LEN * 8)
+    {
+        return ERROR_INVALID_ARGUMENT;
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        let mut raw = [0f64; 17];
+        let status = unsafe {
+            narwhal_occt_adapter_mass_properties(
+                data,
+                length,
+                solid,
+                MASS_EPS.as_ptr(),
+                raw.as_mut_ptr(),
+            )
+        };
+        if status != ADAPTER_OK {
+            return adapter_error(status);
+        }
+        let report = mass_report(&raw);
+        unsafe { ptr::copy_nonoverlapping(report.as_ptr(), out, MASS_PROPERTIES_LEN) };
+        0
+    }))
+    .unwrap_or(ERROR_UNEXPECTED_FAILURE)
+}
+
+/// Bounds of caller-owned BinTools bytes, tight on the surfaces, as
+/// `occt_backend.tight_bbox` computed in Python: OCCT's optimal box without triangulation or
+/// tolerance, and, when any face is not elementary, each side measured as an exact distance
+/// from a far plane. `out` = `[xmin, ymin, zmin, xmax, ymax, zmax]`; `parallel` (0/1) lets the
+/// distance queries use OCCT's caller-bounded thread pool. Returns 0 or a negative error.
+/// # Safety
+/// `data` must be readable for `length` bytes and `out` writable for six f64s.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_tight_bbox_v1(
+    data: *const u8,
+    length: usize,
+    parallel: u32,
+    out: *mut f64,
+) -> i64 {
+    if length == 0 || length > MAX_BUFFER_BYTES {
+        return ERROR_LIMIT_EXCEEDED;
+    }
+    if parallel > 1
+        || !span_metadata_is_valid(data, length)
+        || !span_metadata_is_valid(out.cast_const(), 6)
+        || spans_overlap(data, length, out.cast::<u8>(), 6 * 8)
+    {
+        return ERROR_INVALID_ARGUMENT;
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        let mut bounds = [0f64; 6];
+        let status =
+            unsafe { narwhal_occt_adapter_tight_bbox(data, length, parallel, bounds.as_mut_ptr()) };
+        if status != ADAPTER_OK || bounds.iter().any(|v| !v.is_finite()) {
+            return if status == ADAPTER_OK {
+                ERROR_KERNEL_FAILURE
+            } else {
+                adapter_error(status)
+            };
+        }
+        unsafe { ptr::copy_nonoverlapping(bounds.as_ptr(), out, 6) };
+        0
+    }))
+    .unwrap_or(ERROR_UNEXPECTED_FAILURE)
+}
+
+/// Every unique, non-degenerate edge of caller-owned BinTools bytes as an exact NURBS curve,
+/// UTF-8 JSON as `occt_backend.edge_curves` returned (see `edge_curves_json`). Returns the
+/// JSON byte length (writing it when `capacity` suffices) or a negative error.
+/// # Safety
+/// `data` must be readable for `length` bytes and `output` writable for `capacity` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_edge_curves_v1(
+    data: *const u8,
+    length: usize,
+    output: *mut u8,
+    capacity: usize,
+) -> i64 {
+    unsafe {
+        edge_records_json(data, length, output, capacity, |out, room, required| {
+            narwhal_occt_adapter_edge_curves(data, length, out, room, required)
+        })
+    }
+}
+
+/// The exact snap-only crease isocurves of every linear-extrusion face whose B-spline profile
+/// has interior G1 breaks (one degree), clipped to the face's trims and skipping a crease
+/// that is already a trim edge, as `occt_backend.extrusion_crease_curves` computed in Python.
+/// UTF-8 JSON in the `edge_curves_v1` record format; returns its byte length (writing it
+/// when `capacity` suffices) or a negative error: `ERROR_POLICY_REFUSED` for a profile with
+/// an undefined one-sided tangent, `ERROR_KERNEL_FAILURE` for a crease that cannot be clipped.
+/// # Safety
+/// `data` must be readable for `length` bytes and `output` writable for `capacity` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_extrusion_creases_v1(
+    data: *const u8,
+    length: usize,
+    output: *mut u8,
+    capacity: usize,
+) -> i64 {
+    unsafe {
+        edge_records_json(data, length, output, capacity, |out, room, required| {
+            narwhal_occt_adapter_extrusion_creases(data, length, out, room, required)
+        })
+    }
+}
+
+/// What a parallel view shows of every child of a caller-owned BinTools COMPOUND, hidden
+/// together by OCCT's exact hidden-line removal, as `occt_backend.visible_outlines`
+/// computed in Python: `frame` = view normal xyz then screen-right xyz; per child, its
+/// visible sharp edges, silhouette outlines and (when `tangent` is 1) tangent edges as
+/// exact world-space NURBS in the plane through the origin perpendicular to the normal.
+/// UTF-8 JSON in the `edge_curves_v1` record format whose `index` is the child's 1-based
+/// position; returns its byte length (writing it when `capacity` suffices) or a negative
+/// error.
+/// # Safety
+/// `data` readable for `length` bytes, `frame` for six f64s, `output` writable for
+/// `capacity` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_visible_outlines_v1(
+    data: *const u8,
+    length: usize,
+    frame: *const f64,
+    tangent: u32,
+    output: *mut u8,
+    capacity: usize,
+) -> i64 {
+    if tangent > 1
+        || !span_metadata_is_valid(frame, 6)
+        || !unsafe { std::slice::from_raw_parts(frame, 6) }
+            .iter()
+            .all(|c| c.is_finite())
+    {
+        return ERROR_INVALID_ARGUMENT;
+    }
+    unsafe {
+        edge_records_json(data, length, output, capacity, |out, room, required| {
+            narwhal_occt_adapter_visible_outlines(data, length, frame, tangent, out, room, required)
+        })
+    }
+}
+
+/// `value` as the shortest text that reads back to it, in the brep_writer protocol's
+/// historical spelling: fixed point with at least one decimal for decimal exponents -4..16,
+/// otherwise `d.ddde+XX` with a signed exponent of at least two digits; `nan`, `inf`, `-0.0`.
+pub fn protocol_number(value: f64) -> String {
+    if value.is_nan() {
+        return "nan".into();
+    }
+    if value.is_infinite() {
+        return if value > 0.0 { "inf" } else { "-inf" }.into();
+    }
+    if value == 0.0 {
+        return if value.is_sign_negative() {
+            "-0.0"
+        } else {
+            "0.0"
+        }
+        .into();
+    }
+    let sci = format!("{:e}", value.abs());
+    let (mantissa, exponent) = sci.split_once('e').unwrap_or((&sci, "0"));
+    let exponent: i32 = exponent.parse().unwrap_or(0);
+    let digits: String = mantissa.chars().filter(char::is_ascii_digit).collect();
+    let sign = if value < 0.0 { "-" } else { "" };
+    let body = if (-4..16).contains(&exponent) {
+        if exponent >= 0 {
+            let whole = exponent as usize + 1;
+            if digits.len() <= whole {
+                format!("{digits}{}.0", "0".repeat(whole - digits.len()))
+            } else {
+                format!("{}.{}", &digits[..whole], &digits[whole..])
+            }
+        } else {
+            format!("0.{}{digits}", "0".repeat((-exponent - 1) as usize))
+        }
+    } else {
+        let fraction = if digits.len() > 1 {
+            format!(".{}", &digits[1..])
+        } else {
+            String::new()
+        };
+        let mark = if exponent < 0 { '-' } else { '+' };
+        format!("{}{fraction}e{mark}{:02}", &digits[..1], exponent.abs())
+    };
+    format!("{sign}{body}")
+}
+
+/// Replace every 0x01 + 16-hex-digit IEEE placeholder in `raw` by `protocol_number`.
+fn expand_numbers(raw: &[u8]) -> Option<String> {
+    let mut out = String::with_capacity(raw.len());
+    let mut at = 0usize;
+    while at < raw.len() {
+        if raw[at] == 1 {
+            let hex = std::str::from_utf8(raw.get(at + 1..at + 17)?).ok()?;
+            let bits = u64::from_str_radix(hex, 16).ok()?;
+            out.push_str(&protocol_number(f64::from_bits(bits)));
+            at += 17;
+        } else {
+            let byte = raw[at];
+            if !byte.is_ascii() {
+                return None;
+            }
+            out.push(byte as char);
+            at += 1;
+        }
+    }
+    Some(out)
+}
+
+/// Caller-owned BinTools bytes as the `brep_writer` protocol text, as
+/// `occt_backend.brep_description` wrote it in Python: the shape seam-safely NURBS-converted,
+/// shared vertices and edges once, every face explored FORWARD with its orientation flag,
+/// outer loop first, seams twice, a degenerated edge a singular trim. Returns the text length
+/// (writing it when `capacity` suffices) or a negative error.
+/// # Safety
+/// `data` must be readable for `length` bytes and `output` writable for `capacity` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_brep_description_v1(
+    data: *const u8,
+    length: usize,
+    output: *mut u8,
+    capacity: usize,
+) -> i64 {
+    if length == 0 || length > MAX_BUFFER_BYTES || capacity > MAX_BUFFER_BYTES {
+        return ERROR_LIMIT_EXCEEDED;
+    }
+    if !span_metadata_is_valid(data, length)
+        || !output_metadata_is_valid(output, capacity)
+        || spans_overlap(data, length, output, capacity)
+    {
+        return ERROR_INVALID_ARGUMENT;
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        let mut required = 0usize;
+        let status = unsafe {
+            narwhal_occt_adapter_brep_description(data, length, ptr::null_mut(), 0, &mut required)
+        };
+        if status != ADAPTER_OK && status != ADAPTER_BUFFER_TOO_SMALL {
+            return adapter_error(status);
+        }
+        if required > MAX_BUFFER_BYTES {
+            return ERROR_LIMIT_EXCEEDED;
+        }
+        let mut raw = vec![0u8; required];
+        let status = unsafe {
+            narwhal_occt_adapter_brep_description(
+                data,
+                length,
+                raw.as_mut_ptr(),
+                raw.len(),
+                &mut required,
+            )
+        };
+        if status != ADAPTER_OK || required != raw.len() {
+            return if status == ADAPTER_OK {
+                ERROR_KERNEL_FAILURE
+            } else {
+                adapter_error(status)
+            };
+        }
+        let Some(text) = expand_numbers(&raw) else {
+            return ERROR_KERNEL_FAILURE;
+        };
+        if text.len() > MAX_BUFFER_BYTES {
+            return ERROR_LIMIT_EXCEEDED;
+        }
+        if text.len() <= capacity {
+            unsafe { ptr::copy_nonoverlapping(text.as_ptr(), output, text.len()) };
+        }
+        text.len() as i64
+    }))
+    .unwrap_or(ERROR_UNEXPECTED_FAILURE)
+}
+
+/// Two-pass edge-curve records from `adapter(out, capacity, required)`, written as
+/// `edge_curves_json`.
+unsafe fn edge_records_json(
+    data: *const u8,
+    length: usize,
+    output: *mut u8,
+    capacity: usize,
+    adapter: impl Fn(*mut f64, usize, *mut usize) -> i32,
+) -> i64 {
+    if length == 0 || length > MAX_BUFFER_BYTES || capacity > MAX_BUFFER_BYTES {
+        return ERROR_LIMIT_EXCEEDED;
+    }
+    if !span_metadata_is_valid(data, length)
+        || !output_metadata_is_valid(output, capacity)
+        || spans_overlap(data, length, output, capacity)
+    {
+        return ERROR_INVALID_ARGUMENT;
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        let mut required = 0usize;
+        let status = adapter(ptr::null_mut(), 0, &mut required);
+        if status != ADAPTER_OK && status != 1 {
+            return adapter_error(status);
+        }
+        if required > MAX_BUFFER_BYTES / 8 {
+            return ERROR_LIMIT_EXCEEDED;
+        }
+        let mut records = vec![0f64; required];
+        let status = adapter(records.as_mut_ptr(), records.len(), &mut required);
+        if status != ADAPTER_OK || required != records.len() {
+            return if status == ADAPTER_OK {
+                ERROR_KERNEL_FAILURE
+            } else {
+                adapter_error(status)
+            };
+        }
+        let Some(json) = edge_curves_json(&records) else {
+            return ERROR_KERNEL_FAILURE;
+        };
+        if json.len() > MAX_BUFFER_BYTES {
+            return ERROR_LIMIT_EXCEEDED;
+        }
+        if json.len() <= capacity {
+            unsafe { ptr::copy_nonoverlapping(json.as_ptr(), output, json.len()) };
+        }
+        json.len() as i64
+    }))
+    .unwrap_or(ERROR_UNEXPECTED_FAILURE)
+}
+
+/// Most points one distance call accepts.
+pub const MAX_DISTANCE_POINTS: usize = 1 << 20;
+
+fn points_are_valid(points: *const f64, count: usize) -> bool {
+    count == 0
+        || (span_metadata_is_valid(points, 3 * count)
+            && unsafe { std::slice::from_raw_parts(points, 3 * count) }
+                .iter()
+                .all(|c| c.is_finite()))
+}
+
+/// Exact distance from each of `count` points (`points` = xyz triples) to caller-owned
+/// BinTools bytes, deserialized once: `out[i]`, +inf where OCCT's query does not complete.
+/// Returns 0 or a negative error; `out` is written only on success.
+/// # Safety
+/// `data` readable for `length` bytes, `points` for `3 * count` f64s, `out` writable for
+/// `count` f64s.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_distances_v1(
+    data: *const u8,
+    length: usize,
+    points: *const f64,
+    count: usize,
+    out: *mut f64,
+) -> i64 {
+    if length == 0 || length > MAX_BUFFER_BYTES || count > MAX_DISTANCE_POINTS {
+        return ERROR_LIMIT_EXCEEDED;
+    }
+    if !span_metadata_is_valid(data, length)
+        || !points_are_valid(points, count)
+        || (count != 0 && !span_metadata_is_valid(out.cast_const(), count))
+    {
+        return ERROR_INVALID_ARGUMENT;
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        let mut values = vec![0f64; count];
+        let status = unsafe {
+            narwhal_occt_adapter_distances(data, length, points, count, values.as_mut_ptr())
+        };
+        if status != ADAPTER_OK {
+            return adapter_error(status);
+        }
+        unsafe { ptr::copy_nonoverlapping(values.as_ptr(), out, count) };
+        0
+    }))
+    .unwrap_or(ERROR_UNEXPECTED_FAILURE)
+}
+
+/// Exact distance from each point to every unique face (`kind` 0) or edge (`kind` 1) of
+/// caller-owned BinTools bytes, in the unique-shape map order (`unique_faces`,
+/// `_unique_edges`): `out[i * m + j]` for part `j + 1`. Returns `m`, writing `out` only when
+/// `capacity >= count * m`, or a negative error.
+/// # Safety
+/// `data` readable for `length` bytes, `points` for `3 * count` f64s, `out` writable for
+/// `capacity` f64s.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_subshape_distances_v1(
+    data: *const u8,
+    length: usize,
+    kind: u32,
+    points: *const f64,
+    count: usize,
+    out: *mut f64,
+    capacity: usize,
+) -> i64 {
+    if length == 0 || length > MAX_BUFFER_BYTES || count > MAX_DISTANCE_POINTS {
+        return ERROR_LIMIT_EXCEEDED;
+    }
+    if kind > 1
+        || !span_metadata_is_valid(data, length)
+        || !points_are_valid(points, count)
+        || (capacity != 0 && !span_metadata_is_valid(out.cast_const(), capacity))
+    {
+        return ERROR_INVALID_ARGUMENT;
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        let mut parts = 0usize;
+        let status = unsafe {
+            narwhal_occt_adapter_subshape_distances(
+                data,
+                length,
+                kind,
+                points,
+                count,
+                ptr::null_mut(),
+                0,
+                &mut parts,
+            )
+        };
+        let needed = count.saturating_mul(parts);
+        if status == 1 || (status == ADAPTER_OK && needed == 0) {
+            if capacity < needed || needed == 0 {
+                return parts as i64;
+            }
+        } else if status != ADAPTER_OK {
+            return adapter_error(status);
+        }
+        let mut values = vec![0f64; needed];
+        let mut again = 0usize;
+        let status = unsafe {
+            narwhal_occt_adapter_subshape_distances(
+                data,
+                length,
+                kind,
+                points,
+                count,
+                values.as_mut_ptr(),
+                values.len(),
+                &mut again,
+            )
+        };
+        if status != ADAPTER_OK || again != parts {
+            return if status == ADAPTER_OK {
+                ERROR_KERNEL_FAILURE
+            } else {
+                adapter_error(status)
+            };
+        }
+        unsafe { ptr::copy_nonoverlapping(values.as_ptr(), out, needed) };
+        parts as i64
+    }))
+    .unwrap_or(ERROR_UNEXPECTED_FAILURE)
+}
+
+/// Exact minimum distance between two caller-owned BinTools shapes (+inf when OCCT's query
+/// does not complete). Returns 0 or a negative error.
+/// # Safety
+/// Both spans readable; `out` one writable f64.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_minimum_distance_v1(
+    a: *const u8,
+    a_length: usize,
+    b: *const u8,
+    b_length: usize,
+    out: *mut f64,
+) -> i64 {
+    if a_length == 0 || b_length == 0 || a_length > MAX_BUFFER_BYTES || b_length > MAX_BUFFER_BYTES
+    {
+        return ERROR_LIMIT_EXCEEDED;
+    }
+    if !span_metadata_is_valid(a, a_length)
+        || !span_metadata_is_valid(b, b_length)
+        || !span_metadata_is_valid(out.cast_const(), 1)
+    {
+        return ERROR_INVALID_ARGUMENT;
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        let mut value = 0f64;
+        let status =
+            unsafe { narwhal_occt_adapter_minimum_distance(a, a_length, b, b_length, &mut value) };
+        if status != ADAPTER_OK {
+            return adapter_error(status);
+        }
+        unsafe { out.write(value) };
+        0
     }))
     .unwrap_or(ERROR_UNEXPECTED_FAILURE)
 }
@@ -437,6 +1180,649 @@ mod tests {
                     a.len(),
                     ptr::null(),
                     &mut covers,
+                )
+            },
+            ERROR_INVALID_ARGUMENT
+        );
+    }
+
+    fn facts(bytes: &[u8]) -> (i64, [u64; SHAPE_FACTS_LEN]) {
+        let mut out = [0u64; SHAPE_FACTS_LEN];
+        let status = unsafe {
+            narwhal_geometry_core_shape_facts_v1(bytes.as_ptr(), bytes.len(), out.as_mut_ptr())
+        };
+        (status, out)
+    }
+
+    fn replayed(json: &str) -> Vec<u8> {
+        crate::recipe::replay_recipe(json.as_bytes(), 0).expect("the recipe replays")
+    }
+
+    #[test]
+    fn shape_facts_name_exact_faces_and_airtightness() {
+        // [valid, solids, airtight, faces, plane, cylinder, cone, sphere, torus, bezier,
+        //  bspline, revolution, extrusion, offset, other]
+        let cylinder = replayed(r#"{"kind":"cylinder","radius":3,"height":5}"#);
+        assert_eq!(
+            facts(&cylinder),
+            (0, [1, 1, 1, 3, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+        );
+        assert_eq!(
+            facts(&box_bytes(1., 2., 3.)),
+            (0, [1, 1, 1, 6, 6, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+        );
+        let drilled = replayed(
+            r#"{"kind":"boolean","op":"DIFFERENCE","a":{"kind":"box","dx":10,"dy":10,"dz":4},"b":{"kind":"cylinder","radius":2,"height":10,"xform":[1,0,0,5, 0,1,0,5, 0,0,1,-3, 0,0,0,1]}}"#,
+        );
+        assert_eq!(
+            facts(&drilled),
+            (0, [1, 1, 1, 7, 6, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+        );
+        let sphere = replayed(r#"{"kind":"sphere","radius":2}"#);
+        let (status, out) = facts(&sphere);
+        assert_eq!((status, out[2], out[7]), (0, 1, 1));
+    }
+
+    fn face_summaries(bytes: &[u8]) -> Vec<(u32, f64)> {
+        let n = unsafe {
+            narwhal_geometry_core_face_summaries_v1(bytes.as_ptr(), bytes.len(), ptr::null_mut(), 0)
+        };
+        assert!(n >= 0, "{n}");
+        let mut out = vec![0f64; 2 * n as usize];
+        let again = unsafe {
+            narwhal_geometry_core_face_summaries_v1(
+                bytes.as_ptr(),
+                bytes.len(),
+                out.as_mut_ptr(),
+                out.len(),
+            )
+        };
+        assert_eq!(again, n);
+        out.chunks(2).map(|r| (r[0] as u32, r[1])).collect()
+    }
+
+    #[test]
+    fn face_summaries_name_each_face_with_its_exact_area() {
+        // r=3 h=5 cylinder: two 9pi discs and one 30pi wall, still a CYLINDER.
+        let cylinder = replayed(r#"{"kind":"cylinder","radius":3,"height":5}"#);
+        let mut rows = face_summaries(&cylinder);
+        rows.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
+        assert_eq!(rows.iter().map(|r| r.0).collect::<Vec<_>>(), [0, 0, 1]);
+        let pi = std::f64::consts::PI;
+        for (row, want) in rows.iter().zip([9.0 * pi, 9.0 * pi, 30.0 * pi]) {
+            assert!((row.1 - want).abs() < 1e-9, "{rows:?}");
+        }
+        let block = face_summaries(&box_bytes(1., 2., 3.));
+        let mut areas: Vec<f64> = block.iter().map(|r| r.1).collect();
+        areas.sort_by(f64::total_cmp);
+        for (got, want) in areas.iter().zip([2.0, 2.0, 3.0, 3.0, 6.0, 6.0]) {
+            assert!((got - want).abs() < 1e-12, "{areas:?}");
+        }
+        assert!(block.iter().all(|r| r.0 == 0));
+        let short = unsafe {
+            narwhal_geometry_core_face_summaries_v1(cylinder.as_ptr(), 0, ptr::null_mut(), 0)
+        };
+        assert_eq!(short, ERROR_LIMIT_EXCEEDED);
+    }
+
+    #[test]
+    fn shape_facts_open_face_is_not_airtight_and_refuses_bad_transport() {
+        // The cylinder's side wall alone: valid, curved, but no solid and no closed shell.
+        let walls: Vec<_> = (1..=3)
+            .map(|index| {
+                facts(&replayed(&format!(
+                    r#"{{"kind":"face","a":{{"kind":"cylinder","radius":3,"height":5}},"index":{index}}}"#
+                )))
+            })
+            .filter(|(_, out)| out[5] == 1)
+            .collect();
+        assert_eq!(walls.len(), 1);
+        let (status, out) = walls[0];
+        assert_eq!((status, out[0], out[1], out[2], out[3]), (0, 1, 0, 0, 1));
+        let a = box_bytes(1., 1., 1.);
+        assert_eq!(facts(&a[..8]).0, ERROR_MALFORMED_BREP);
+        let mut out = [0u64; SHAPE_FACTS_LEN];
+        assert_eq!(
+            unsafe { narwhal_geometry_core_shape_facts_v1(a.as_ptr(), 0, out.as_mut_ptr()) },
+            ERROR_LIMIT_EXCEEDED
+        );
+        assert_eq!(
+            unsafe { narwhal_geometry_core_shape_facts_v1(a.as_ptr(), a.len(), ptr::null_mut()) },
+            ERROR_INVALID_ARGUMENT
+        );
+    }
+
+    fn mass(bytes: &[u8], solid: u32) -> (i64, [f64; MASS_PROPERTIES_LEN]) {
+        let mut out = [0f64; MASS_PROPERTIES_LEN];
+        let status = unsafe {
+            narwhal_geometry_core_mass_properties_v1(
+                bytes.as_ptr(),
+                bytes.len(),
+                solid,
+                out.as_mut_ptr(),
+            )
+        };
+        (status, out)
+    }
+
+    #[test]
+    fn mass_properties_are_exact_on_curved_solids() {
+        use std::f64::consts::PI;
+        let (status, m) = mass(&replayed(r#"{"kind":"cylinder","radius":3,"height":5}"#), 1);
+        assert_eq!((status, m[0]), (0, 0.0));
+        assert!(
+            (m[1] - (2.0 * PI * 9.0 + 2.0 * PI * 15.0)).abs() < 1e-9,
+            "{m:?}"
+        );
+        assert!((m[9] - PI * 45.0).abs() < 1e-9, "{m:?}");
+        assert!((m[13] - 2.5).abs() < 1e-9 && m[11].abs() < 1e-9, "{m:?}");
+        assert!(
+            m[2] > 0.0 && m[2] < 1e-6 && m[10] > 0.0 && m[10] < 1e-6,
+            "{m:?}"
+        );
+        let (status, s) = mass(&replayed(r#"{"kind":"sphere","radius":2}"#), 0);
+        assert_eq!(status, 0);
+        assert!((s[1] - 16.0 * PI).abs() < 1e-9 && s[9].is_nan(), "{s:?}");
+        // A prism over a knotted cubic is not elementary: it is measured on its conversion.
+        let prism = replayed(
+            r#"{"kind":"extrusion","profile":{"ctype":"nurbs","degree":3,"poles":[[0,0,0],[1,2,0],[3,1,0],[4,3,0],[6,0,0]],"knots":[0,0,0,1,2,2,2]},"dir":[0,0,4],"solid":false}"#,
+        );
+        let (status, p) = mass(&prism, 0);
+        assert_eq!((status, p[0]), (0, 1.0), "{p:?}");
+        assert!(p[1] > 24.0 && (p[5] - 2.0).abs() < 1e-9, "{p:?}");
+        let bad = box_bytes(1., 1., 1.);
+        assert_eq!(mass(&bad[..8], 1).0, ERROR_MALFORMED_BREP);
+        assert_eq!(mass(&bad, 2).0, ERROR_INVALID_ARGUMENT);
+    }
+
+    #[test]
+    fn mass_report_floors_errors_and_takes_the_tight_value() {
+        let mut raw = [0f64; 17];
+        raw[0] = 2.0;
+        raw[1..9].copy_from_slice(&[4.0, 1.0, 0.0, 0.0, 4.5, 1.0, 0.0, 0.0]);
+        raw[9..17].copy_from_slice(&[8.0, 0.0, 0.0, 1.0, 8.0, 0.0, 0.0, 1.0]);
+        let r = mass_report(&raw);
+        assert_eq!((r[0], r[1], r[2]), (2.0, 4.5, 0.5));
+        assert_eq!(r[6], 4.5f64.sqrt() * MASS_ERR_FLOOR);
+        assert_eq!((r[9], r[10]), (8.0, 8.0 * MASS_ERR_FLOOR));
+    }
+
+    fn bbox(bytes: &[u8], parallel: u32) -> (i64, [f64; 6]) {
+        let mut out = [0f64; 6];
+        let status = unsafe {
+            narwhal_geometry_core_tight_bbox_v1(
+                bytes.as_ptr(),
+                bytes.len(),
+                parallel,
+                out.as_mut_ptr(),
+            )
+        };
+        (status, out)
+    }
+
+    fn close(a: &[f64; 6], b: &[f64; 6], tol: f64) -> bool {
+        a.iter().zip(b).all(|(x, y)| (x - y).abs() <= tol)
+    }
+
+    #[test]
+    fn tight_bbox_is_exact_on_curved_and_bspline_solids() {
+        let (status, b) = bbox(&replayed(r#"{"kind":"cylinder","radius":3,"height":5}"#), 0);
+        assert_eq!(status, 0);
+        assert!(close(&b, &[-3., -3., 0., 3., 3., 5.], 1e-12), "{b:?}");
+        // A NURBS-converted sphere: the optimal box alone falls inside at the seam, so every
+        // side is measured; both the serial and the parallel query reach the true extremes.
+        let sphere = replayed(r#"{"kind":"sphere","radius":2}"#);
+        let mut out = vec![0; 1];
+        let mut required = 0usize;
+        let n = unsafe {
+            narwhal_geometry_core_nurbs_convert_seam_safe_v1(
+                sphere.as_ptr(),
+                sphere.len(),
+                ptr::null_mut(),
+                0,
+            )
+        };
+        assert!(n > 0);
+        out.resize(n as usize, 0);
+        let written = unsafe {
+            narwhal_geometry_core_nurbs_convert_seam_safe_v1(
+                sphere.as_ptr(),
+                sphere.len(),
+                out.as_mut_ptr(),
+                out.len(),
+            )
+        };
+        required += written as usize;
+        assert_eq!(required, out.len());
+        for parallel in [0, 1] {
+            let (status, b) = bbox(&out, parallel);
+            assert_eq!(status, 0);
+            assert!(
+                close(&b, &[-2., -2., -2., 2., 2., 2.], 1e-6),
+                "{parallel}: {b:?}"
+            );
+        }
+        // An ellipsoid is one B-spline face: the optimal box pads it by the 1e-7 edge
+        // tolerance (MEASURED), and only the measured sides reach the true extremes.
+        let ellipsoid = replayed(
+            r#"{"kind":"sphere","radius":1,"xform":[2,0,0,0, 0,3,0,0, 0,0,4,0, 0,0,0,1]}"#,
+        );
+        for parallel in [0, 1] {
+            let (status, b) = bbox(&ellipsoid, parallel);
+            assert_eq!(status, 0);
+            assert!(
+                close(&b, &[-2., -3., -4., 2., 3., 4.], 1e-9),
+                "{parallel}: {b:?}"
+            );
+        }
+        let a = box_bytes(1., 1., 1.);
+        assert_eq!(bbox(&a[..8], 0).0, ERROR_MALFORMED_BREP);
+        assert_eq!(bbox(&a, 2).0, ERROR_INVALID_ARGUMENT);
+    }
+
+    fn edges(bytes: &[u8]) -> Vec<serde_json::Value> {
+        let n = unsafe {
+            narwhal_geometry_core_edge_curves_v1(bytes.as_ptr(), bytes.len(), ptr::null_mut(), 0)
+        };
+        assert!(n > 0, "{n}");
+        let mut out = vec![0u8; n as usize];
+        let written = unsafe {
+            narwhal_geometry_core_edge_curves_v1(
+                bytes.as_ptr(),
+                bytes.len(),
+                out.as_mut_ptr(),
+                out.len(),
+            )
+        };
+        assert_eq!(written, n);
+        serde_json::from_slice(&out).expect("edge curves are JSON")
+    }
+
+    fn creases(bytes: &[u8]) -> Vec<serde_json::Value> {
+        let call = |out: &mut [u8]| unsafe {
+            let ptr = if out.is_empty() {
+                ptr::null_mut()
+            } else {
+                out.as_mut_ptr()
+            };
+            narwhal_geometry_core_extrusion_creases_v1(bytes.as_ptr(), bytes.len(), ptr, out.len())
+        };
+        let n = call(&mut []);
+        assert!(n > 0, "{n}");
+        let mut out = vec![0u8; n as usize];
+        assert_eq!(call(&mut out), n);
+        serde_json::from_slice(&out).expect("creases are JSON")
+    }
+
+    #[test]
+    fn extrusion_creases_follow_profile_kinks_inside_the_trims() {
+        // A historical one-edge extrusion of a degree-1 profile (0,0)-(2,0)-(2,2)-(4,3): two
+        // G1 breaks, so two creases at x = 2, each the full height, as lines.
+        let profile = r#"{"ctype":"nurbs","degree":1,"poles":[[0,0,0],[2,0,0],[2,2,0],[4,3,0]],"knots":[0,1,2,3]}"#;
+        let legacy = replayed(&format!(
+            r#"{{"kind":"extrusion","profile":{profile},"dir":[0,0,5],"solid":false}}"#
+        ));
+        let found = creases(&legacy);
+        assert_eq!(found.len(), 2, "{found:?}");
+        let mut feet: Vec<(f64, f64)> = Vec::new();
+        for crease in &found {
+            assert_eq!(crease["degree"], 1);
+            let poles = crease["poles"].as_array().unwrap();
+            let z: Vec<f64> = poles.iter().map(|p| p[2].as_f64().unwrap()).collect();
+            assert_eq!((z[0].min(z[1]), z[0].max(z[1])), (0.0, 5.0));
+            feet.push((poles[0][0].as_f64().unwrap(), poles[0][1].as_f64().unwrap()));
+        }
+        feet.sort_by(|a, b| a.1.total_cmp(&b.1));
+        assert_eq!(feet, [(2.0, 0.0), (2.0, 2.0)]);
+        // The versioned recipe splits the profile at its kinks: no hidden crease remains.
+        let split = profile.replace(r#""knots""#, r#""extrusion_kinks":1,"knots""#);
+        let upgraded = replayed(&format!(
+            r#"{{"kind":"extrusion","profile":{split},"dir":[0,0,5],"solid":false}}"#
+        ));
+        assert!(creases(&upgraded).is_empty());
+        // A collinear interior knot at (1, 0) is smooth: only the corner at (2, 0) creases.
+        let straight = replayed(
+            r#"{"kind":"extrusion","profile":{"ctype":"nurbs","degree":1,"poles":[[0,0,0],[1,0,0],[2,0,0],[2,2,0]],"knots":[0,1,2,3]},"dir":[0,0,5],"solid":false}"#,
+        );
+        let found = creases(&straight);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0]["poles"][0][0], 2.0);
+        let cylinder = replayed(r#"{"kind":"cylinder","radius":3,"height":5}"#);
+        assert!(creases(&cylinder).is_empty());
+    }
+
+    fn outlines(bytes: &[u8], frame: [f64; 6], tangent: u32) -> Vec<serde_json::Value> {
+        let call = |out: &mut [u8]| unsafe {
+            let ptr = if out.is_empty() {
+                ptr::null_mut()
+            } else {
+                out.as_mut_ptr()
+            };
+            narwhal_geometry_core_visible_outlines_v1(
+                bytes.as_ptr(),
+                bytes.len(),
+                frame.as_ptr(),
+                tangent,
+                ptr,
+                out.len(),
+            )
+        };
+        let n = call(&mut []);
+        assert!(n > 0, "{n}");
+        let mut out = vec![0u8; n as usize];
+        assert_eq!(call(&mut out), n);
+        serde_json::from_slice(&out).expect("outlines are JSON")
+    }
+
+    #[test]
+    fn visible_outlines_hide_children_together_in_world_space() {
+        // Three unit boxes: A at the origin, B beside it (x + 3), C straight behind A (y + 5).
+        // Seen from the front (eye at -y), A and B each show their 4 edges and C none.
+        let shift = |x: f64, y: f64| format!("[1,0,0,{x},0,1,0,{y},0,0,1,0,0,0,0,1]");
+        let unit = r#""kind":"box","dx":1,"dy":1,"dz":1"#;
+        let boxes = replayed(&format!(
+            r#"{{"kind":"boolean","op":"UNION","a":{{"kind":"boolean","op":"UNION","a":{{{unit}}},"b":{{{unit},"xform":{}}}}},"b":{{{unit},"xform":{}}}}}"#,
+            shift(3., 0.),
+            shift(0., 5.)
+        ));
+        let front = [0., -1., 0., 1., 0., 0.];
+        let curves = outlines(&boxes, front, 1);
+        let per = |i: u64| curves.iter().filter(|c| c["index"] == i).count();
+        let mut counts = [per(1), per(2), per(3)];
+        counts.sort_unstable();
+        assert_eq!(counts, [0, 4, 4], "{curves:?}");
+        let mut lows: Vec<f64> = (1..=3)
+            .filter(|i| per(*i) > 0)
+            .map(|i| {
+                curves
+                    .iter()
+                    .filter(|c| c["index"] == i)
+                    .flat_map(|c| c["poles"].as_array().unwrap().iter())
+                    .map(|p| p[0].as_f64().unwrap())
+                    .fold(f64::INFINITY, f64::min)
+            })
+            .collect();
+        lows.sort_by(f64::total_cmp);
+        assert_eq!(
+            lows,
+            [0.0, 3.0],
+            "A and B keep their own world x: {curves:?}"
+        );
+        for curve in &curves {
+            // Every curve stays with its own child: all of one child's curves lie on A or B.
+            let child = curves.iter().filter(|c| c["index"] == curve["index"]);
+            let low = child
+                .flat_map(|c| c["poles"].as_array().unwrap().iter())
+                .map(|p| p[0].as_f64().unwrap())
+                .fold(f64::INFINITY, f64::min);
+            assert!(low == 0.0 || low == 3.0, "{curves:?}");
+            for pole in curve["poles"].as_array().unwrap() {
+                let [x, y, z] = [0, 1, 2].map(|k| pole[k].as_f64().unwrap());
+                assert!(y.abs() < 1e-12, "{curve}");
+                assert!((low - 1e-9..=low + 1.0 + 1e-9).contains(&x), "{curve}");
+                assert!((-1e-9..=1.0 + 1e-9).contains(&z), "{curve}");
+            }
+        }
+        // The input is a list of children: a bare solid is refused, as is a degenerate view.
+        let cylinder = replayed(r#"{"kind":"cylinder","radius":3,"height":5}"#);
+        let refused = |bytes: &[u8], frame: [f64; 6]| unsafe {
+            narwhal_geometry_core_visible_outlines_v1(
+                bytes.as_ptr(),
+                bytes.len(),
+                frame.as_ptr(),
+                1,
+                ptr::null_mut(),
+                0,
+            )
+        };
+        assert_eq!(refused(&cylinder, front), ERROR_INVALID_ARGUMENT);
+        assert_eq!(
+            refused(&boxes, [0., 1., 0., 0., 1., 0.]),
+            ERROR_INVALID_ARGUMENT
+        );
+    }
+
+    #[test]
+    fn protocol_numbers_keep_their_historical_spelling() {
+        let cases: [(f64, &str); 14] = [
+            (1e-7, "1e-07"),
+            (1e16, "1e+16"),
+            (1e15, "1000000000000000.0"),
+            (123456789012345678.0, "1.2345678901234568e+17"),
+            (0.0001, "0.0001"),
+            (0.00012, "0.00012"),
+            (1.5e-5, "1.5e-05"),
+            (-0.0, "-0.0"),
+            (3.0, "3.0"),
+            (2.5e-300, "2.5e-300"),
+            (1.0 / 3.0, "0.3333333333333333"),
+            (-1e-4, "-0.0001"),
+            (1e22, "1e+22"),
+            (5e-324, "5e-324"),
+        ];
+        for (value, text) in cases {
+            assert_eq!(protocol_number(value), text, "{value:e}");
+        }
+        assert_eq!(
+            protocol_number(-7.347880794884119e-16),
+            "-7.347880794884119e-16"
+        );
+    }
+
+    #[test]
+    fn brep_description_shares_topology_and_spells_exact_numbers() {
+        let cylinder = replayed(r#"{"kind":"cylinder","radius":3,"height":5}"#);
+        let call = |out: &mut [u8]| unsafe {
+            let ptr = if out.is_empty() {
+                ptr::null_mut()
+            } else {
+                out.as_mut_ptr()
+            };
+            narwhal_geometry_core_brep_description_v1(
+                cylinder.as_ptr(),
+                cylinder.len(),
+                ptr,
+                out.len(),
+            )
+        };
+        let n = call(&mut []);
+        assert!(n > 0, "{n}");
+        let mut out = vec![0u8; n as usize];
+        assert_eq!(call(&mut out), n);
+        let text = String::from_utf8(out).unwrap();
+        let heads: Vec<&str> = text
+            .lines()
+            .filter(|l| {
+                ["ONBREP", "tol", "vertices", "edges", "faces"]
+                    .contains(&l.split(' ').next().unwrap_or(""))
+            })
+            .collect();
+        // Two circles and one seam shared by three faces, two vertices.
+        assert_eq!(
+            heads,
+            ["ONBREP 1", "tol 1e-07", "vertices 2", "edges 3", "faces 3"]
+        );
+        assert_eq!(text.lines().nth(3), Some("3.0 -7.347880794884119e-16 5.0"));
+        assert!(!text.bytes().any(|b| b == 1), "every placeholder expanded");
+    }
+
+    #[test]
+    fn edge_curves_are_exact_unique_and_indexed() {
+        // A cylinder: two circles and one seam line; the seam's two uses are ONE edge.
+        let curves = edges(&replayed(r#"{"kind":"cylinder","radius":3,"height":5}"#));
+        assert_eq!(curves.len(), 3);
+        let mut indices: Vec<u64> = curves
+            .iter()
+            .map(|c| c["index"].as_u64().unwrap())
+            .collect();
+        indices.sort_unstable();
+        assert_eq!(indices, [1, 2, 3]);
+        let circles: Vec<_> = curves.iter().filter(|c| c["degree"] == 2).collect();
+        assert_eq!(circles.len(), 2);
+        for circle in circles {
+            let poles = circle["poles"].as_array().unwrap();
+            assert_eq!(poles.len(), 7);
+            let weights: Vec<f64> = circle["weights"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|w| w.as_f64().unwrap())
+                .collect();
+            assert!(
+                weights.iter().any(|w| (w - 0.5).abs() < 1e-12),
+                "{weights:?}"
+            );
+            assert_eq!(circle["knots"].as_array().unwrap().len(), 7 + 2 - 1);
+            for (pole, w) in poles.iter().zip(&weights) {
+                let p: Vec<f64> = pole
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|v| v.as_f64().unwrap())
+                    .collect();
+                // Euclidean poles: unit-weight ones lie ON the circle or at its corners.
+                let r = (p[0] * p[0] + p[1] * p[1]).sqrt();
+                // ...and the half-weight corners of its 120-degree arcs sit at 2r, EUCLIDEAN
+                // (premultiplied by w they would read r).
+                let expected = if (w - 1.0).abs() < 1e-12 { 3.0 } else { 6.0 };
+                assert!((r - expected).abs() < 1e-9, "{p:?} w={w}");
+            }
+        }
+        let line = curves.iter().find(|c| c["degree"] == 1).unwrap();
+        assert_eq!(line["poles"].as_array().unwrap().len(), 2);
+        assert_eq!(line["knots"].as_array().unwrap().len(), 2);
+        // A sphere's pole edges are degenerate: only its seam is drawable.
+        let sphere = edges(&replayed(r#"{"kind":"sphere","radius":2}"#));
+        assert_eq!(sphere.len(), 1);
+        // A box: 12 straight edges, every one once.
+        assert_eq!(edges(&box_bytes(1., 2., 3.)).len(), 12);
+        let a = box_bytes(1., 1., 1.);
+        assert_eq!(
+            unsafe { narwhal_geometry_core_edge_curves_v1(a.as_ptr(), 8, ptr::null_mut(), 0) },
+            ERROR_MALFORMED_BREP
+        );
+    }
+
+    #[test]
+    fn edge_records_refuse_truncation() {
+        assert_eq!(edge_curves_json(&[]).as_deref(), Some("[]"));
+        assert!(edge_curves_json(&[1.0, 1.0, 2.0, 2.0, 0.0]).is_none());
+        assert!(edge_curves_json(&[1.5, 1.0, 0.0, 0.0]).is_none());
+    }
+
+    fn distances(bytes: &[u8], points: &[[f64; 3]]) -> Vec<f64> {
+        let mut out = vec![0f64; points.len()];
+        let status = unsafe {
+            narwhal_geometry_core_distances_v1(
+                bytes.as_ptr(),
+                bytes.len(),
+                points.as_ptr().cast(),
+                points.len(),
+                out.as_mut_ptr(),
+            )
+        };
+        assert_eq!(status, 0);
+        out
+    }
+
+    fn part_distances(bytes: &[u8], kind: u32, points: &[[f64; 3]]) -> (usize, Vec<f64>) {
+        let call = |out: &mut [f64]| unsafe {
+            narwhal_geometry_core_subshape_distances_v1(
+                bytes.as_ptr(),
+                bytes.len(),
+                kind,
+                points.as_ptr().cast(),
+                points.len(),
+                out.as_mut_ptr(),
+                out.len(),
+            )
+        };
+        let parts = call(&mut []);
+        assert!(parts > 0, "{parts}");
+        let mut out = vec![0f64; points.len() * parts as usize];
+        assert_eq!(call(&mut out), parts);
+        (parts as usize, out)
+    }
+
+    #[test]
+    fn decoded_distance_cache_never_serves_a_changed_shape() {
+        // Same byte length, different geometry: a cache keyed by anything weaker than the
+        // exact bytes would answer the second box with the first box's distance.
+        let point = [[4.0, 0.5, 0.5]];
+        let small = box_bytes(1., 1., 1.);
+        let large = box_bytes(2., 1., 1.);
+        assert_eq!(small.len(), large.len());
+        assert_ne!(small, large);
+        for _ in 0..2 {
+            assert_eq!(distances(&small, &point), [3.0]);
+            assert_eq!(distances(&large, &point), [2.0]);
+            // The reused per-shape query must measure each new point, inside or out.
+            let several = [[0.5, 0.5, 0.5], [0.5, 0.5, 3.0], [4.0, 0.5, 0.5]];
+            assert_eq!(distances(&small, &several), [0.0, 2.0, 3.0]);
+            assert_eq!(distances(&small, &several[1..2]), [2.0]);
+            let (faces, per) = part_distances(&large, 0, &point);
+            assert_eq!(faces, 6);
+            assert!(per.contains(&2.0), "{per:?}");
+            assert!(per.iter().all(|d| *d >= 2.0), "{per:?}");
+        }
+    }
+
+    #[test]
+    fn distances_are_exact_to_curved_surfaces_and_parts() {
+        let cylinder = replayed(r#"{"kind":"cylinder","radius":3,"height":5}"#);
+        // Outside the wall, inside the solid (distance 0), above the lid, on the rim.
+        let points = [
+            [5.0, 0.0, 2.0],
+            [1.0, 0.0, 2.0],
+            [0.0, 0.0, 7.0],
+            [0.0, 3.0, 5.0],
+        ];
+        let d = distances(&cylinder, &points);
+        let expected = [2.0, 0.0, 2.0, 0.0];
+        for (got, want) in d.iter().zip(expected) {
+            assert!((got - want).abs() < 1e-12, "{d:?}");
+        }
+        // Per face: the point at (1, 0, 2) is 2 from the wall and 2 / 3 from the lids.
+        let (faces, per) = part_distances(&cylinder, 0, &points[1..2]);
+        assert_eq!(faces, 3);
+        let mut sorted = per.clone();
+        sorted.sort_by(f64::total_cmp);
+        for (got, want) in sorted.iter().zip([2.0, 2.0, 3.0]) {
+            assert!((got - want).abs() < 1e-12, "{per:?}");
+        }
+        // Per edge for two points: two circles and a seam, row-major by point.
+        let (edges, per) = part_distances(&cylinder, 1, &points[2..4]);
+        assert_eq!((edges, per.len()), (3, 6));
+        assert!(per[3..].iter().any(|d| d.abs() < 1e-12), "{per:?}");
+        assert!(per[..3].iter().all(|d| *d >= 2.0 - 1e-12), "{per:?}");
+        let mut m = f64::NAN;
+        let other = box_bytes(1., 1., 1.);
+        let far = replayed(
+            r#"{"kind":"sphere","radius":1,"xform":[1,0,0,10, 0,1,0,0, 0,0,1,0, 0,0,0,1]}"#,
+        );
+        assert_eq!(
+            unsafe {
+                narwhal_geometry_core_minimum_distance_v1(
+                    cylinder.as_ptr(),
+                    cylinder.len(),
+                    far.as_ptr(),
+                    far.len(),
+                    &mut m,
+                )
+            },
+            0
+        );
+        assert!((m - 6.0).abs() < 1e-12, "{m}");
+        let nan = [[f64::NAN, 0.0, 0.0]];
+        let mut out = [0f64];
+        assert_eq!(
+            unsafe {
+                narwhal_geometry_core_distances_v1(
+                    other.as_ptr(),
+                    other.len(),
+                    nan.as_ptr().cast(),
+                    1,
+                    out.as_mut_ptr(),
                 )
             },
             ERROR_INVALID_ARGUMENT

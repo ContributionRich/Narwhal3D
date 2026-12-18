@@ -25,6 +25,7 @@ from __future__ import annotations
 import math
 import os
 import sys
+import weakref
 
 from . import KernelError, ANALYTIC, MESH_DERIVED  # noqa: F401
 
@@ -284,77 +285,42 @@ def extrusion_kink_parameters(curve, angle_radians=math.pi / 180.0):
 def extrusion_crease_curves(shape):
     """Exact snap-only crease isocurves, clipped to oriented native face trims.
 
-    UV hatching intersects the actual trim pcurves, including holes, without
-    projecting onto a surface whose profile derivative may vanish at the crease.
-    The master and recipe stay untouched; these curves have no editable edge IDs.
+    NATIVE (`narwhal_geometry_core_extrusion_creases_v1`): UV hatching intersects the actual
+    trim pcurves, including holes, without projecting onto a surface whose profile derivative
+    may vanish at the crease, and skips a crease that is already a trim edge (#158). The master
+    and recipe stay untouched; these curves have no editable edge IDs.
     """
-    _need()
-    from OCP.BRepAdaptor import BRepAdaptor_Surface, BRepAdaptor_Curve2d
-    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge
-    from OCP.BRepTools import BRepTools
-    from OCP.Geom import Geom_SurfaceOfLinearExtrusion
-    from OCP.Geom2d import Geom2d_Line
-    from OCP.Geom2dAdaptor import Geom2dAdaptor_Curve
-    from OCP.Geom2dHatch import Geom2dHatch_Hatcher, Geom2dHatch_Intersector
-    from OCP.BRep import BRep_Tool
-    from OCP.GeomAbs import GeomAbs_Line
-    from OCP.TopAbs import TopAbs_FORWARD, TopAbs_EDGE
-    from OCP.TopExp import TopExp_Explorer
-    from OCP.TopoDS import TopoDS
-    from OCP.gp import gp_Pnt2d, gp_Dir2d
+    import ctypes
+    import json
+    from .. import native_geometry
 
-    out = []
-    for original_face in unique_faces(shape):
-        adaptor = BRepAdaptor_Surface(original_face)
-        surface = adaptor.Surface().Surface()
-        if not isinstance(surface, Geom_SurfaceOfLinearExtrusion):
-            continue
-        u0, u1, _v0, _v1 = BRepTools.UVBounds_s(original_face)
-        parameters = [u for u in extrusion_kink_parameters(surface.BasisCurve())
-                      if u0 < u < u1]
-        if not parameters:
-            continue
-        # Orient a handle, not the master. Preserve wire orientation and BOTH
-        # occurrences of seam edges: unique-edge traversal loses a trim boundary.
-        face = TopoDS.Face(original_face.Oriented(TopAbs_FORWARD))
-        hatcher = Geom2dHatch_Hatcher(
-            Geom2dHatch_Intersector(1e-9, 1e-9), 1e-9, 1e-7)
-        explorer = TopExp_Explorer(face, TopAbs_EDGE)
-        boundary_isos = []
-        while explorer.More():
-            edge = TopoDS.Edge(explorer.Current())
-            pcurve = BRepAdaptor_Curve2d(edge, face)
-            hatcher.AddElement(pcurve, edge.Orientation())
-            if pcurve.GetType() == GeomAbs_Line and pcurve.Line().Direction().X() == 0.0:
-                boundary_isos.append((pcurve.Line().Location().X(),
-                                      adaptor.UResolution(BRep_Tool.Tolerance_s(edge))))
-            explorer.Next()
-        # A crease that IS a trim edge (#158: a boolean cut exactly at the profile kink) is
-        # already an edge with its own snaps, and hatching along a boundary is ill-posed
-        # (HatchGen_IncoherentParity). Skip it rather than lose the whole object's snaps.
-        parameters = [u for u in parameters
-                      if not any(abs(u - x) <= tol for x, tol in boundary_isos)]
-        for u in parameters:
-            index = hatcher.AddHatching(Geom2dAdaptor_Curve(
-                Geom2d_Line(gp_Pnt2d(u, 0), gp_Dir2d(0, 1))))
-            hatcher.Trim(index)
-            hatcher.ComputeDomains(index)
-            if not hatcher.IsDone(index):
-                raise KernelError(
-                    f"could not clip extrusion crease at {u:g}: {hatcher.Status(index)}")
-            for i in range(1, hatcher.NbDomains(index) + 1):
-                domain = hatcher.Domain(index, i)
-                if not domain.HasFirstPoint() or not domain.HasSecondPoint():
-                    raise KernelError(f"unbounded extrusion crease trim at {u:g}")
-                first = domain.FirstPoint().Parameter()
-                last = domain.SecondPoint().Parameter()
-                curve = surface.UIso(u).Transformed(adaptor.Trsf())
-                edge = BRepBuilderAPI_MakeEdge(curve, first, last).Edge()
-                for record in edge_curves(edge):
-                    record.pop("index", None)
-                    record["snap_feature"] = "crease-isocurve"
-                    out.append(record)
-    return out
+    _need()
+    data = bytes(shape_to_bytes(shape, triangles=False))
+    if not 0 < len(data) <= native_geometry.MAX_BUFFER_BYTES:
+        raise KernelError("extrusion crease input exceeds transport budget")
+    with native_geometry._lock:
+        binding = native_geometry._load_locked()
+        symbol = "narwhal_geometry_core_extrusion_creases_v1"
+        if binding is None or not hasattr(binding.library, symbol):
+            raise KernelError("native extrusion creases unavailable")
+        fn = getattr(binding.library, symbol)
+        fn.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_void_p, ctypes.c_size_t]
+        fn.restype = ctypes.c_int64
+        size = int(fn(data, len(data), None, 0))
+        if size > 0:
+            out = (ctypes.c_ubyte * size)()
+            written = int(fn(data, len(data), out, size))
+            if written != size:
+                raise KernelError(f"native extrusion creases changed size ({written})")
+    if size == -7:
+        raise KernelError("extrusion profile has an undefined tangent")
+    if size <= 0:
+        raise KernelError(f"could not clip an extrusion crease (native {size})")
+    records = json.loads(bytes(out))
+    for record in records:
+        record.pop("index", None)
+        record["snap_feature"] = "crease-isocurve"
+    return records
 
 
 def wire_from_curve(profile):
@@ -525,9 +491,9 @@ def planar_regions(loops):
                 continue
             boundary_i = _boundary(faces[i])
             boundary_j = _boundary(faces[j])
-            if all(distance_to_shape(boundary_j, p) <= distance_tol for p in samples[i]) \
-                    and all(distance_to_shape(boundary_i, p) <= distance_tol
-                            for p in samples[j]):
+            if all(d <= distance_tol for d in distances_to_shape(boundary_j, samples[i])) \
+                    and all(d <= distance_tol
+                            for d in distances_to_shape(boundary_i, samples[j])):
                 duplicate = True
                 break
         if not duplicate:
@@ -543,8 +509,8 @@ def planar_regions(loops):
     def inside(i, j):            # loop i wholly within loop j's region
         if areas[i] >= areas[j]:
             return False
-        return all(distance_to_shape(faces[j], p) <= 1e-9 for p in samples[i]) and \
-            not any(distance_to_shape(_boundary(faces[j]), p) <= 1e-9 for p in samples[i])
+        return all(d <= 1e-9 for d in distances_to_shape(faces[j], samples[i])) and \
+            not any(d <= 1e-9 for d in distances_to_shape(_boundary(faces[j]), samples[i]))
 
     parent = []
     for i in range(n):
@@ -616,92 +582,79 @@ def edge_curves(shape):
 
     Knots are flattened to rhino3dm's convention (the full clamped vector minus its first and
     last) so the same `wire_from_curve`/`curve_recipe` vocabulary round-trips.
-    """
-    _need()
-    from OCP.BRep import BRep_Tool
-    from OCP.BRepAdaptor import BRepAdaptor_Curve
-    from OCP.Geom import Geom_TrimmedCurve
-    from OCP.GeomConvert import GeomConvert
-    from OCP.TopAbs import TopAbs_ShapeEnum
-    from OCP.TopExp import TopExp
-    from OCP.TopoDS import TopoDS
-    # MEASURED, cadquery-ocp 8.0.1: there is NO `TopTools_IndexedMapOfShape` -- OCP.TopTools
-    # holds only the format-version enums and a couple of helpers. The template instantiation
-    # lives in OCP.collections as `IndexedMap_TopoDS_Shape_TopTools_ShapeMapHasher`, the same
-    # relocation as the Array1/Array2 types.
-    from OCP.collections import (
-        IndexedMap_TopoDS_Shape_TopTools_ShapeMapHasher as TopTools_IndexedMapOfShape)
 
-    # Each edge is shared by TWO faces, so a TopExp_Explorer visits it twice and emitting
-    # both would DOUBLE every wireframe curve. MEASURED: the explorer returned 30 curves for
-    # a 9-face union whose real edge count is 15. An ad-hoc hash of the edge was not a
-    # reliable key either, so this uses OCCT's own unique-shape map, which is exactly what it
-    # is for. A duplicated wireframe would quietly undermine the one tool whose job is to let
-    # the user VERIFY the geometry.
-    emap = TopTools_IndexedMapOfShape()
-    TopExp.MapShapes_s(shape, TopAbs_ShapeEnum.TopAbs_EDGE, emap)
-    out = []
-    for idx in range(1, emap.Extent() + 1):
-        edge = TopoDS.Edge(emap.FindKey(idx))
-        try:
-            if BRep_Tool.Degenerated_s(edge):
-                continue          # a pole/seam degeneracy is not a drawable edge
-            adaptor = BRepAdaptor_Curve(edge)
-            first, last = adaptor.FirstParameter(), adaptor.LastParameter()
-            curve = BRep_Tool.Curve_s(edge, first, last)
-            if curve is None:
-                continue
-            bs = GeomConvert.CurveToBSplineCurve_s(Geom_TrimmedCurve(curve, first, last))
-            n = bs.NbPoles()
-            poles, weights = [], []
-            for i in range(1, n + 1):
-                q = bs.Pole(i)
-                poles.append([q.X(), q.Y(), q.Z()])        # EUCLIDEAN here
-                weights.append(bs.Weight(i))
-            flat = []
-            for i in range(1, bs.NbKnots() + 1):
-                flat.extend([bs.Knot(i)] * bs.Multiplicity(i))
-            # rhino3dm omits the first and last of the full clamped vector
-            if len(flat) == n + bs.Degree() + 1:
-                flat = flat[1:-1]
-            # `index` is the edge's position in OCCT's unique-shape map, and it is the
-            # HANDLE a caller uses to bevel that one edge. It must be carried explicitly:
-            # degenerate edges and conversion failures are skipped above, so the position in
-            # this returned list is NOT the map index, and using the list position would
-            # silently bevel the wrong edge.
-            out.append({"ctype": "nurbs", "degree": bs.Degree(), "poles": poles,
-                        "weights": weights, "knots": flat, "periodic": False,
-                        "index": idx})
-        except Exception:  # noqa: BLE001
-            continue
-    return out
+    Each edge appears ONCE (OCCT's unique-shape map; an explorer visits shared edges twice)
+    and carries its map ``index``, the handle a bevel uses. NATIVE
+    (`narwhal_geometry_core_edge_curves_v1`); Python only serializes the shape.
+    """
+    import ctypes
+    import json
+    from .. import native_geometry
+
+    _need()
+    data = bytes(shape_to_bytes(shape, triangles=False))
+    if not 0 < len(data) <= native_geometry.MAX_BUFFER_BYTES:
+        raise KernelError("edge curve input exceeds transport budget")
+    bytep = ctypes.POINTER(ctypes.c_ubyte)
+    source = (ctypes.c_ubyte * len(data)).from_buffer_copy(data)
+    with native_geometry._lock:
+        binding = native_geometry._load_locked()
+        if binding is None or not hasattr(binding.library, "narwhal_geometry_core_edge_curves_v1"):
+            raise KernelError("native edge curves unavailable")
+        fn = binding.library.narwhal_geometry_core_edge_curves_v1
+        fn.argtypes = [bytep, ctypes.c_size_t, bytep, ctypes.c_size_t]
+        fn.restype = ctypes.c_int64
+        size = int(fn(source, len(data), None, 0))
+        if size > 0:
+            out = (ctypes.c_ubyte * size)()
+            written = int(fn(source, len(data), out, size))
+            if written != size:
+                raise KernelError(f"native edge curves changed size ({written})")
+    if size <= 0:
+        raise KernelError(f"native edge curves refused ({size})")
+    return json.loads(bytes(out))
 
 
 def face_summary_list(shape):
     """``[(surface_type, area)]`` per face -- what `Explode` can honestly report.
 
-    Areas use an explicit tolerance: `BRepGProp` at its DEFAULT tolerance is ~0.2 % wrong on
-    a B-spline face, and a tool for verifying geometry must
-    not quote a number that is quietly wrong. They are integrated natively, exact across the
-    knots of an extrusion's basis curve (#404).
+    NATIVE (`narwhal_geometry_core_face_summaries_v1`), one pass over the faces. Areas use an
+    explicit tolerance (1e-9): `BRepGProp` at its DEFAULT tolerance is ~0.2 % wrong on a
+    B-spline face, and a tool for verifying geometry must not quote a number that is quietly
+    wrong. They are exact across the knots of an extrusion's basis curve (#404). A face whose
+    area cannot be measured reads 0.0.
     """
-    _need()
-    from OCP.BRepAdaptor import BRepAdaptor_Surface
-    from OCP.TopAbs import TopAbs_ShapeEnum
-    from OCP.TopExp import TopExp_Explorer
-    from OCP.TopoDS import TopoDS
+    import ctypes
+    from .. import native_geometry
 
-    out = []
-    exp = TopExp_Explorer(shape, TopAbs_ShapeEnum.TopAbs_FACE)
-    while exp.More():
-        face = TopoDS.Face(exp.Current())
-        exp.Next()
-        name = str(BRepAdaptor_Surface(face).GetType()).split("_")[-1].upper()
-        try:
-            out.append((name, _surface_properties(face, 1e-9)[0]))
-        except Exception:  # noqa: BLE001
-            out.append((name, 0.0))
-    return out
+    _need()
+    data = bytes(shape_to_bytes(shape, triangles=False))
+    if not 0 < len(data) <= native_geometry.MAX_BUFFER_BYTES:
+        raise KernelError("face summary input exceeds transport budget")
+    with native_geometry._lock:
+        binding = native_geometry._load_locked()
+        symbol = "narwhal_geometry_core_face_summaries_v1"
+        if binding is None or not hasattr(binding.library, symbol):
+            raise KernelError("native face summaries unavailable")
+        fn = getattr(binding.library, symbol)
+        fn.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.POINTER(ctypes.c_double),
+                       ctypes.c_size_t]
+        fn.restype = ctypes.c_int64
+        faces = int(fn(data, len(data), None, 0))
+        if faces > 0:
+            out = (ctypes.c_double * (2 * faces))()
+            again = int(fn(data, len(data), out, 2 * faces))
+            if again != faces:
+                raise KernelError(f"native face summaries changed ({again})")
+    if faces < 0:
+        raise KernelError(f"native face summaries refused ({faces})")
+    return [(_SUMMARY_FACE_TYPES[int(out[2 * i])], out[2 * i + 1]) for i in range(faces)]
+
+
+#: `face_summary_list` names, in the native surface type code order (OCCT's GeomAbs names).
+_SUMMARY_FACE_TYPES = ("PLANE", "CYLINDER", "CONE", "SPHERE", "TORUS", "BEZIERSURFACE",
+                       "BSPLINESURFACE", "SURFACEOFREVOLUTION", "SURFACEOFEXTRUSION",
+                       "OFFSETSURFACE", "OTHERSURFACE")
 
 
 def _cap_native_binding():
@@ -1487,27 +1440,13 @@ def boolean(shape_a, shape_b, operation, *, merge_coplanar=True):
 def is_valid(shape):
     """The kernel's own verdict on the shape's topology/geometry.
 
-    This is what replaces hoping. `BRepCheck_Analyzer` is OCCT's full checker; a solid
-    that fails it is not manufacturable and must not be exported.
+    This is what replaces hoping. `BRepCheck_Analyzer` (run natively, see `_shape_facts`) is
+    OCCT's full checker; a solid that fails it is not manufacturable and must not be exported.
     """
-    _need()
-    from OCP.BRepCheck import BRepCheck_Analyzer
-
     try:
-        return bool(BRepCheck_Analyzer(shape).IsValid())
-    except Exception:  # noqa: BLE001
+        return bool(_shape_facts(shape)[0])
+    except KernelError:
         return False
-
-
-def _count(shape, kind):
-    from OCP.TopExp import TopExp_Explorer
-
-    exp = TopExp_Explorer(shape, kind)
-    n = 0
-    while exp.More():
-        n += 1
-        exp.Next()
-    return n
 
 
 def solid_components(shape):
@@ -1536,50 +1475,27 @@ def solid_components(shape):
 
 
 def solid_count(shape):
-    """How many solids `shape` contains."""
-    _need()
-    from OCP.TopAbs import TopAbs_SOLID
-
-    return _count(shape, TopAbs_SOLID)
+    """How many solids `shape` contains (occurrences, as TopExp_Explorer visits them)."""
+    return int(_shape_facts(shape)[1])
 
 
 def face_count(shape):
-    _need()
-    from OCP.TopAbs import TopAbs_FACE
-
-    return _count(shape, TopAbs_FACE)
+    """How many faces `shape` contains (occurrences, as TopExp_Explorer visits them)."""
+    return int(_shape_facts(shape)[3])
 
 
 def is_airtight(shape):
     """True when `shape` is a single valid, closed solid.
 
-    \"Airtight\" means three separate things and all three are checked: the topology is
-    VALID, there is exactly one SOLID, and its shell is CLOSED. A shape can pass one and
+    \"Airtight\" means three separate things and all three are checked natively: the
+    topology is VALID, there is exactly one SOLID, and its shell is CLOSED (by its flag, or
+    by `BRepCheck_Shell` when an operation left the flag unset). A shape can pass one and
     fail another -- a shell with a missing face is valid geometry and not a solid.
     """
-    _need()
-    from OCP.BRepClass3d import BRepClass3d_SolidClassifier  # noqa: F401
-    from OCP.TopAbs import TopAbs_SHELL
-    from OCP.TopExp import TopExp_Explorer
-    from OCP.TopoDS import TopoDS
-    from OCP.BRep import BRep_Tool  # noqa: F401
-
-    if not is_valid(shape) or solid_count(shape) != 1:
+    try:
+        return bool(_shape_facts(shape)[2])
+    except KernelError:
         return False
-    exp = TopExp_Explorer(shape, TopAbs_SHELL)
-    while exp.More():
-        try:
-            if not TopoDS.Shell(exp.Current()).Closed():
-                # Closed() can be unset on a shape built by some operations; fall back
-                # to the solid classifier rather than reporting a false negative.
-                from OCP.BRepCheck import BRepCheck_Shell
-
-                if BRepCheck_Shell(TopoDS.Shell(exp.Current())).Closed() != 0:
-                    return False
-        except Exception:  # noqa: BLE001
-            return False
-        exp.Next()
-    return True
 
 
 def volume(shape):
@@ -1967,37 +1883,47 @@ def document_planar_normalized_types(shape, tolerance):
     return counts
 
 
+#: Surface-type names in the order `narwhal_geometry_core_shape_facts_v1` counts them.
+_FACT_FACE_TYPES = ("PLANE", "CYLINDER", "CONE", "SPHERE", "TORUS", "BEZIER", "BSPLINE",
+                    "REVOLUTION", "EXTRUSION", "OFFSET", "OTHER")
+
+
 def face_types(shape):
     """``{surface type name: count}`` -- the proof that faces stayed analytic.
 
     This is what a gate asserts instead of trusting a tag: a drilled box must report a
-    CYLINDER, not 400 planes.
+    CYLINDER, not 400 planes. Counted natively whether or not the shape is valid.
     """
-    _need()
-    from OCP.BRepAdaptor import BRepAdaptor_Surface
-    from OCP.GeomAbs import (GeomAbs_Plane, GeomAbs_Cylinder, GeomAbs_Sphere,
-                             GeomAbs_Cone, GeomAbs_Torus,
-                             GeomAbs_BSplineSurface, GeomAbs_BezierSurface,
-                             GeomAbs_SurfaceOfRevolution,
-                             GeomAbs_SurfaceOfExtrusion)
-    from OCP.TopAbs import TopAbs_FACE
-    from OCP.TopExp import TopExp_Explorer
-    from OCP.TopoDS import TopoDS
+    counts = _shape_facts(shape)[4:]
+    return {name: int(n) for name, n in zip(_FACT_FACE_TYPES, counts) if n}
 
-    names = {GeomAbs_Plane: "PLANE", GeomAbs_Cylinder: "CYLINDER",
-             GeomAbs_Sphere: "SPHERE", GeomAbs_Cone: "CONE",
-             GeomAbs_Torus: "TORUS", GeomAbs_BSplineSurface: "BSPLINE",
-             GeomAbs_BezierSurface: "BEZIER",
-             GeomAbs_SurfaceOfRevolution: "REVOLUTION",
-             GeomAbs_SurfaceOfExtrusion: "EXTRUSION"}
-    out = {}
-    exp = TopExp_Explorer(shape, TopAbs_FACE)
-    while exp.More():
-        t = BRepAdaptor_Surface(TopoDS.Face(exp.Current())).GetType()
-        key = names.get(t, f"other({t})")
-        out[key] = out.get(key, 0) + 1
-        exp.Next()
-    return out
+
+def _shape_facts(shape):
+    """NATIVE (`narwhal_geometry_core_shape_facts_v1`): ``[valid, solids, airtight, faces,
+    *per-type face counts]`` of `shape`. Host glue only: callers still hold OCP shapes, so
+    Python serializes the shape and reads the counts back."""
+    import ctypes
+    from .. import native_geometry
+
+    _need()
+    try:
+        data = bytes(shape_to_bytes(shape, triangles=False))
+    except Exception as exc:  # noqa: BLE001
+        raise KernelError(f"shape facts: the shape could not be serialized: {exc}") from exc
+    if not 0 < len(data) <= native_geometry.MAX_BUFFER_BYTES:
+        raise KernelError("shape facts input exceeds transport budget")
+    out = (ctypes.c_uint64 * 15)()
+    with native_geometry._lock:
+        binding = native_geometry._load_locked()
+        if binding is None or not hasattr(binding.library, "narwhal_geometry_core_shape_facts_v1"):
+            raise KernelError("native shape facts unavailable")
+        fn = binding.library.narwhal_geometry_core_shape_facts_v1
+        fn.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.POINTER(ctypes.c_uint64)]
+        fn.restype = ctypes.c_int64
+        status = int(fn(data, len(data), out))
+    if status:
+        raise KernelError(f"native shape facts refused ({status})")
+    return tuple(out)
 
 
 ANALYTIC_FACE_TYPES = ("PLANE", "CYLINDER", "SPHERE", "CONE", "TORUS",
@@ -2863,14 +2789,8 @@ def surface_centroid(shape):
 # Measuring the analytic master for area, volume, and bounding boxes
 # --------------------------------------------------------------------------
 
-#: The two tolerances used to integrate mass properties. The tighter result is returned,
-#: and their difference estimates convergence. GProp's own reported error can be about
-#: 1e-16 even when the result is 1e-8 off, so it is not used.
-MASS_EPS = 1e-9
-MASS_EPS_CHECK = 1e-11
-#: Smallest reported error relative to the value. Floating point alone puts
-#: ~1e-15 on a sum like this; claiming better than 1e-12 would be false precision.
-MASS_ERR_FLOOR = 1e-12
+#: Mass-property epsilons and error floors live in native/geometry_core
+#: (exact_conversion.rs MASS_EPS, MASS_ERR_FLOOR).
 
 
 def _nurbs_convert(shape):
@@ -2907,89 +2827,42 @@ def _nurbs_convert(shape):
     return shape_from_bytes(bytes(output))
 
 
-def _nurbs_where_needed(shape):
-    """`shape` with every NON-elementary face swapped, IN PLACE, for its NURBS conversion.
-
-    With an explicit epsilon, `BRepGProp` is accurate to approximately 1e-16 on PLANE,
-    CYLINDER, SPHERE, CONE, and TORUS faces, but on
-    a `SurfaceOfExtrusion` face it is wrong by up to 8.5e-3 AND does not converge as eps
-    tightens. NURBS-converting that face makes it exact; converting an elementary face
-    instead COSTS it 2e-7. So only the faces that need it are converted, and they are
-    replaced inside the shape (`BRepTools_ReShape`) so the shell stays closed and the
-    volume integral still sees one solid. Returns ``(shape, n_converted)``.
-    """
-    from OCP.BRepAdaptor import BRepAdaptor_Surface
-    from OCP.BRepTools import BRepTools_ReShape
-    from OCP.GeomAbs import (GeomAbs_Plane, GeomAbs_Cylinder, GeomAbs_Sphere,
-                             GeomAbs_Cone, GeomAbs_Torus)
-    from OCP.TopAbs import TopAbs_FACE
-    from OCP.TopExp import TopExp_Explorer
-    from OCP.TopoDS import TopoDS
-
-    elementary = (GeomAbs_Plane, GeomAbs_Cylinder, GeomAbs_Sphere, GeomAbs_Cone,
-                  GeomAbs_Torus)
-    rs = BRepTools_ReShape()
-    n = 0
-    exp = TopExp_Explorer(shape, TopAbs_FACE)
-    while exp.More():
-        f = TopoDS.Face(exp.Current())
-        if BRepAdaptor_Surface(f).GetType() not in elementary:
-            rs.Replace(f, _nurbs_convert(f))
-            n += 1
-        exp.Next()
-    return (rs.Apply(shape) if n else shape), n
-
-
 def mass_properties(shape, solid=True):
     """Exact area (and, for a solid, volume) of `shape`, with honest error estimates.
 
     Returns a dict: ``area``, ``area_err``, ``area_centroid`` and, when `solid`,
     ``volume``, ``volume_err``, ``volume_centroid``; plus ``converted_faces`` (how many
-    faces had to be NURBS-converted to integrate accurately). Integrated at an EXPLICIT
-    epsilon; the default is approximately 0.2% wrong on a B-spline face.
+    faces had to be NURBS-converted to integrate accurately). NATIVE
+    (`narwhal_geometry_core_mass_properties_v1`): integrated at two EXPLICIT epsilons, the
+    error being their difference; Python only serializes the shape.
     """
+    import ctypes
+    from .. import native_geometry
+
     _need()
-    from OCP.BRepGProp import BRepGProp
-    from OCP.GProp import GProp_GProps
-
-    s, converted = _nurbs_where_needed(shape)
-
-    def run(eps):
-        pa = GProp_GProps()
-        BRepGProp.SurfaceProperties_s(s, pa, eps)
-        pv = None
-        if solid:
-            pv = GProp_GProps()
-            BRepGProp.VolumeProperties_s(s, pv, eps)
-        return pa, pv
-
-    def err(loose, tight):
-        return max(abs(tight - loose), abs(tight) * MASS_ERR_FLOOR)
-
-    def pt(p):
-        return (p.X(), p.Y(), p.Z())
-
-    a1, v1 = run(MASS_EPS)
-    a2, v2 = run(MASS_EPS_CHECK)
-    # A centroid coordinate's error uses the same convergence estimate per axis. Its
-    # floor is relative to the shape's SIZE (sqrt of its area), not to the coordinate --
-    # a centroid at x = 0 is not known to 1e-12 * 0.
-    size = abs(a2.Mass()) ** 0.5
-
-    def cerr(loose, tight):
-        return tuple(max(abs(t - lo), size * MASS_ERR_FLOOR)
-                     for lo, t in zip(pt(loose), pt(tight)))
-
-    out = {"area": a2.Mass(), "area_err": err(a1.Mass(), a2.Mass()),
-           "area_centroid": pt(a2.CentreOfMass()),
-           "area_centroid_err": cerr(a1.CentreOfMass(), a2.CentreOfMass()),
-           "converted_faces": converted}
+    data = bytes(shape_to_bytes(shape, triangles=False))
+    if not 0 < len(data) <= native_geometry.MAX_BUFFER_BYTES:
+        raise KernelError("mass properties input exceeds transport budget")
+    out = (ctypes.c_double * 17)()
+    with native_geometry._lock:
+        binding = native_geometry._load_locked()
+        if binding is None or not hasattr(binding.library,
+                                          "narwhal_geometry_core_mass_properties_v1"):
+            raise KernelError("native mass properties unavailable")
+        fn = binding.library.narwhal_geometry_core_mass_properties_v1
+        fn.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_uint32,
+                       ctypes.POINTER(ctypes.c_double)]
+        fn.restype = ctypes.c_int64
+        status = int(fn(data, len(data), 1 if solid else 0, out))
+    if status:
+        raise KernelError(f"native mass properties refused ({status})")
+    r = tuple(out)
+    result = {"area": r[1], "area_err": r[2], "area_centroid": r[3:6],
+              "area_centroid_err": r[6:9], "converted_faces": int(r[0])}
     if solid:
-        out["volume"] = v2.Mass()
-        out["volume_err"] = err(v1.Mass(), v2.Mass())
-        out["volume_centroid"] = pt(v2.CentreOfMass())
-        out["volume_centroid_err"] = cerr(v1.CentreOfMass(), v2.CentreOfMass())
-    return out
+        result.update(volume=r[9], volume_err=r[10], volume_centroid=r[11:14],
+                      volume_centroid_err=r[14:17])
+    return result
 
 
 def nearest_face_radius(shape, point):
@@ -3193,7 +3066,7 @@ def visible_outlines(shapes, normal, xaxis, tangent_edges=True):
     """Return what a parallel view shows: each shape's visible
     sharp edges, tangent edges (optional) and silhouette OUTLINES, hidden lines removed.
 
-    `HLRBRep_Algo` (OCCT's EXACT hidden-line removal, not the polygonal `HLRBRep_PolyAlgo`)
+    NATIVE (`narwhal_geometry_core_visible_outlines_v1`). `HLRBRep_Algo` (OCCT's EXACT hidden-line removal, not the polygonal `HLRBRep_PolyAlgo`)
     with an `HLRAlgo_Projector` looking along ``-normal`` (the eye is on the `normal` side;
     `xaxis` is the screen's right, so the screen's up is ``normal x xaxis``). All shapes are
     hidden TOGETHER, so one object hides another, and the result is split per shape.
@@ -3209,53 +3082,46 @@ def visible_outlines(shapes, normal, xaxis, tangent_edges=True):
     says "a single surface cylinder seam will not display". Tangent edges (`Rg1Line`, e.g. a
     fillet's boundary) are a Make2D option and are included by default here.
     """
+    import ctypes
+    import json
+    from OCP.BRep import BRep_Builder
+    from OCP.TopoDS import TopoDS_Compound
+    from .. import native_geometry
+
     _need()
-    from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt
-    from OCP.HLRAlgo import HLRAlgo_Projector
-    from OCP.HLRBRep import HLRBRep_Algo, HLRBRep_HLRToShape
-    from OCP.TopAbs import TopAbs_EDGE
-    from OCP.TopExp import TopExp_Explorer
-    from OCP.TopoDS import TopoDS
-
-    n = [float(v) for v in normal]
-    x = [float(v) for v in xaxis]
-    ax = gp_Ax2(gp_Pnt(0, 0, 0), gp_Dir(*n), gp_Dir(*x))
-    X, Y, Z = ax.XDirection(), ax.YDirection(), ax.Direction()
-    algo = HLRBRep_Algo()
+    shapes = list(shapes)
+    if not shapes:
+        return []
+    packed, builder = TopoDS_Compound(), BRep_Builder()
+    builder.MakeCompound(packed)
     for s in shapes:
-        algo.Add(s)
-    algo.Projector(HLRAlgo_Projector(ax))
-    algo.Update()
-    algo.Hide()
-    hlr = HLRBRep_HLRToShape(algo)
-
-    def world(d):
-        # the result is in the projector's frame (x, y, 0): poles map affinely to world
-        d["poles"] = [[X.X() * a + Y.X() * b + Z.X() * c, X.Y() * a + Y.Y() * b + Z.Y() * c,
-                       X.Z() * a + Y.Z() * b + Z.Z() * c] for a, b, c in d["poles"]]
-        return d
-
-    from OCP.BRepLib import BRepLib
-
-    out = []
-    for s in shapes:
-        curves = []
-        kinds = [hlr.VCompound(s), hlr.OutLineVCompound(s)]
-        if tangent_edges:
-            kinds.append(hlr.Rg1LineVCompound(s))
-        for comp in kinds:
-            if comp.IsNull():
-                continue
-            # MEASURED: HLR's edges are 2-D curves ON the projection plane with NO 3-D
-            # curve (`BRep_Tool.Curve_s` is None, and reading it crashed the process).
-            # On a plane the 3-D curve is the pcurve mapped through the plane -- exact.
-            BRepLib.BuildCurves3d_s(comp)
-            exp = TopExp_Explorer(comp, TopAbs_EDGE)
-            while exp.More():
-                curves.append(world(_edge_dict(TopoDS.Edge(exp.Current()))))
-                exp.Next()
-        out.append(curves)
-    return out
+        builder.Add(packed, s)
+    data = bytes(shape_to_bytes(packed, triangles=False))
+    if not 0 < len(data) <= native_geometry.MAX_BUFFER_BYTES:
+        raise KernelError("visible outline input exceeds transport budget")
+    frame = (ctypes.c_double * 6)(*[float(v) for v in (*normal, *xaxis)])
+    with native_geometry._lock:
+        binding = native_geometry._load_locked()
+        symbol = "narwhal_geometry_core_visible_outlines_v1"
+        if binding is None or not hasattr(binding.library, symbol):
+            raise KernelError("native visible outlines unavailable")
+        fn = getattr(binding.library, symbol)
+        fn.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.POINTER(ctypes.c_double),
+                       ctypes.c_uint32, ctypes.c_void_p, ctypes.c_size_t]
+        fn.restype = ctypes.c_int64
+        tangent = 1 if tangent_edges else 0
+        size = int(fn(data, len(data), frame, tangent, None, 0))
+        if size > 0:
+            out = (ctypes.c_ubyte * size)()
+            written = int(fn(data, len(data), frame, tangent, out, size))
+            if written != size:
+                raise KernelError(f"native visible outlines changed size ({written})")
+    if size <= 0:
+        raise KernelError(f"native visible outlines refused ({size})")
+    per = [[] for _ in shapes]
+    for record in json.loads(bytes(out)):
+        per[record.pop("index") - 1].append(record)
+    return per
 
 
 def face_loops(face):
@@ -3528,7 +3394,7 @@ def curve_tools_on_face(face, curves, tol=1e-7):
         for k in range(33):
             p = a.Value(t0 + (t1 - t0) * k / 32)
             pts.append((p.X(), p.Y(), p.Z()))
-        if all(distance_to_shape(face, p) <= tol for p in pts):
+        if all(d <= tol for d in distances_to_shape(face, pts)):
             tools.append(w)
             report.append("on the surface")
             continue
@@ -3647,25 +3513,152 @@ def point_uv_on_face(face, point, tol=1e-7):
 
 
 def minimum_distance(left, right):
-    """Exact shape-to-shape distance through the OCP SDK; no proxy geometry."""
-    _need()
-    from OCP.BRepExtrema import BRepExtrema_DistShapeShape
+    """Exact shape-to-shape distance (NATIVE `narwhal_geometry_core_minimum_distance_v1`);
+    no proxy geometry. +inf when the kernel query does not complete."""
+    import ctypes
+    from .. import native_geometry
 
-    query = BRepExtrema_DistShapeShape(left, right)
-    query.Perform()
-    return query.Value() if query.IsDone() else float("inf")
+    _need()
+    blobs = [_distance_bytes(shape) for shape in (left, right)]
+    if not all(0 < len(b) <= native_geometry.MAX_BUFFER_BYTES for b in blobs):
+        raise KernelError("distance input exceeds transport budget")
+    out = ctypes.c_double(0.0)
+    with native_geometry._lock:
+        fn = _native_distance_fn(native_geometry, "minimum_distance")
+        status = int(fn(blobs[0], len(blobs[0]), blobs[1], len(blobs[1]), ctypes.byref(out)))
+    if status:
+        raise KernelError(f"native minimum distance refused ({status})")
+    return out.value
+
+
+_DISTANCE_FNS = {}
+
+
+def _native_distance_fn(native_geometry, name):
+    """The native `narwhal_geometry_core_<name>_v1`, its ctypes signature set once per
+    loaded library (setting argtypes on every call cost more than a cached query)."""
+    import ctypes
+
+    binding = native_geometry._load_locked()
+    library = None if binding is None else binding.library
+    hit = _DISTANCE_FNS.get(name)
+    if hit is not None and hit[0] is library:
+        return hit[1]
+    symbol = f"narwhal_geometry_core_{name}_v1"
+    if library is None or not hasattr(library, symbol):
+        raise KernelError(f"native {name.replace('_', ' ')} unavailable")
+    dp, sz = ctypes.POINTER(ctypes.c_double), ctypes.c_size_t
+    fn = getattr(library, symbol)
+    fn.argtypes = {
+        "distances": [ctypes.c_char_p, sz, dp, sz, dp],
+        "subshape_distances": [ctypes.c_char_p, sz, ctypes.c_uint32, dp, sz, dp, sz],
+        "minimum_distance": [ctypes.c_char_p, sz, ctypes.c_char_p, sz, dp],
+    }[name]
+    fn.restype = ctypes.c_int64
+    _DISTANCE_FNS[name] = (library, fn)
+    return fn
+
+
+#: id(shape) -> (weakref, guard, bytes): the BinTools bytes of a recent distance target.
+_DISTANCE_BYTES = {}
+_DISTANCE_BYTES_ENTRIES = 64
+
+
+def _distance_guard(shape):
+    """What must not change for a shape's cached bytes to stay its bytes: the TShape and
+    Location (`hash`) and the orientation. A master moved, relocated or reversed in place
+    gets a new guard; a master's sub-shape geometry is never edited in place (an edit
+    publishes a new master)."""
+    return hash(shape), shape.Orientation()
+
+
+def _distance_bytes(shape):
+    """`shape_to_bytes(shape, triangles=False)`, reused while `shape` is the same live
+    object with the same guard. A repeated distance query (picking, Trim, surface distance)
+    then skips serialization; the native side reuses the decoded shape for equal bytes."""
+    key, guard = id(shape), _distance_guard(shape)
+    hit = _DISTANCE_BYTES.get(key)
+    if hit is not None and hit[0]() is shape and hit[1] == guard:
+        return hit[2]
+    data = bytes(shape_to_bytes(shape, triangles=False))
+    try:
+        ref = weakref.ref(shape, lambda _r, k=key: _DISTANCE_BYTES.pop(k, None))
+    except TypeError:
+        return data
+    _DISTANCE_BYTES.pop(key, None)
+    while len(_DISTANCE_BYTES) >= _DISTANCE_BYTES_ENTRIES:
+        _DISTANCE_BYTES.pop(next(iter(_DISTANCE_BYTES)))
+    _DISTANCE_BYTES[key] = (ref, guard, data)
+    return data
+
+
+def _point_array(points):
+    import ctypes
+
+    flat = [float(c) for p in points for c in p]
+    if len(flat) % 3 or not all(map(math.isfinite, flat)):
+        raise KernelError("distance points must be finite xyz triples")
+    return (ctypes.c_double * max(1, len(flat)))(*flat), len(flat) // 3
+
+
+def distances_to_shape(shape, points, _flat=None):
+    """Exact distance from each of `points` to `shape`, the shape serialized ONCE (NATIVE
+    `narwhal_geometry_core_distances_v1`). +inf where the kernel query does not complete."""
+    import ctypes
+    from .. import native_geometry
+
+    _need()
+    data = _distance_bytes(shape)
+    if not 0 < len(data) <= native_geometry.MAX_BUFFER_BYTES:
+        raise KernelError("distance input exceeds transport budget")
+    flat, count = _flat or _point_array(points)
+    out = (ctypes.c_double * max(1, count))()
+    with native_geometry._lock:
+        status = _native_distance_fn(native_geometry, "distances")(data, len(data), flat,
+                                                                   count, out)
+    if status:
+        raise KernelError(f"native distances refused ({status})")
+    return out[:count]
 
 
 def distance_to_shape(shape, point):
-    """The distance from `point` to `shape`."""
-    _need()
-    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeVertex
-    from OCP.BRepExtrema import BRepExtrema_DistShapeShape
-    from OCP.gp import gp_Pnt
+    """The distance from `point` to `shape` (one point of `distances_to_shape`)."""
+    import ctypes
 
-    v = BRepBuilderAPI_MakeVertex(gp_Pnt(*[float(c) for c in point])).Vertex()
-    ext = BRepExtrema_DistShapeShape(v, shape)
-    return ext.Value() if ext.IsDone() else float("inf")
+    x, y, z = map(float, point)
+    if not (math.isfinite(x) and math.isfinite(y) and math.isfinite(z)):
+        raise KernelError("distance points must be finite xyz triples")
+    return distances_to_shape(shape, None, ((ctypes.c_double * 3)(x, y, z), 1))[0]
+
+
+def part_distances(shape, kind, points):
+    """``rows[i][j]``: exact distance from point `i` to unique face (`kind` "face") or edge
+    ("edge") `j + 1` of `shape`, in `unique_faces` / `_unique_edges` order. The shape is
+    serialized once (NATIVE `narwhal_geometry_core_subshape_distances_v1`)."""
+    import ctypes
+    from .. import native_geometry
+
+    _need()
+    code = {"face": 0, "edge": 1}.get(kind)
+    if code is None:
+        raise KernelError(f"part distances measure faces or edges, not {kind!r}")
+    data = _distance_bytes(shape)
+    if not 0 < len(data) <= native_geometry.MAX_BUFFER_BYTES:
+        raise KernelError("distance input exceeds transport budget")
+    flat, count = _point_array(points)
+    with native_geometry._lock:
+        fn = _native_distance_fn(native_geometry, "subshape_distances")
+        parts = int(fn(data, len(data), code, flat, count, None, 0))
+        if parts > 0 and count:
+            out = (ctypes.c_double * (parts * count))()
+            again = int(fn(data, len(data), code, flat, count, out, parts * count))
+            if again != parts:
+                raise KernelError(f"native part distances changed ({again})")
+    if parts < 0:
+        raise KernelError(f"native part distances refused ({parts})")
+    if not count or not parts:
+        return [[] for _ in range(count)]
+    return [list(out[i * parts:(i + 1) * parts]) for i in range(count)]
 
 
 def closest_point_and_normal_on_shape(shape, point):
@@ -3717,60 +3710,10 @@ def closest_point_and_normal_on_shape(shape, point):
 # Describe the analytic master as an exact .3dm B-Rep for openNURBS
 # --------------------------------------------------------------------------
 
-def _fmt(x):
-    return repr(float(x))
-
-
-def _flat_knots(knot, mult, nb):
-    """OCCT knots + multiplicities -> openNURBS/rhino3dm's flat vector (minus the first
-    and last of the full clamped one)."""
-    flat = []
-    for i in range(1, nb + 1):
-        flat.extend([knot(i)] * mult(i))
-    return flat[1:-1]
-
-
-def _curve_text(bs, dim):
-    """A Geom(2d)_BSplineCurve in the helper's `<curve>` form (homogeneous CVs)."""
-    if bs.IsPeriodic():
-        bs.SetNotPeriodic()
-    n, deg = bs.NbPoles(), bs.Degree()
-    rational = bs.IsRational()
-    out = [str(dim), "1" if rational else "0", str(deg + 1), str(n)]
-    for i in range(1, n + 1):
-        p = bs.Pole(i)
-        w = bs.Weight(i) if rational else 1.0
-        coords = [p.X(), p.Y()] + ([p.Z()] if dim == 3 else [])
-        out += [_fmt(c * w) for c in coords] + ([_fmt(w)] if rational else [])
-    out += [_fmt(k) for k in _flat_knots(bs.Knot, bs.Multiplicity, bs.NbKnots())]
-    return " ".join(out)
-
-
-def _surface_text(bs):
-    if bs.IsUPeriodic():
-        bs.SetUNotPeriodic()
-    if bs.IsVPeriodic():
-        bs.SetVNotPeriodic()
-    nu, nv = bs.NbUPoles(), bs.NbVPoles()
-    rational = bs.IsURational() or bs.IsVRational()
-    out = ["1" if rational else "0", str(bs.UDegree() + 1), str(bs.VDegree() + 1),
-           str(nu), str(nv)]
-    for i in range(1, nu + 1):
-        for j in range(1, nv + 1):
-            p = bs.Pole(i, j)
-            w = bs.Weight(i, j) if rational else 1.0
-            out += [_fmt(p.X() * w), _fmt(p.Y() * w), _fmt(p.Z() * w)]
-            if rational:
-                out.append(_fmt(w))
-    out += [_fmt(k) for k in _flat_knots(bs.UKnot, bs.UMultiplicity, bs.NbUKnots())]
-    out += [_fmt(k) for k in _flat_knots(bs.VKnot, bs.VMultiplicity, bs.NbVKnots())]
-    return " ".join(out)
-
-
 def brep_description(shape):
     """`shape` as the `brep_writer` protocol text (see kernel/brep_writer.cpp).
 
-    The shape is NURBS-converted first (`BRepBuilderAPI_NurbsConvert`): exact for planes,
+    NATIVE (`narwhal_geometry_core_brep_description_v1`). The shape is NURBS-converted first (`BRepBuilderAPI_NurbsConvert`): exact for planes,
     cylinders, cones, spheres, tori and B-splines -- openNURBS stores every face as a NURBS
     surface anyway, which is how a the reference CAD application cylinder is stored. Topology is shared: an edge
     used by two faces is ONE openNURBS edge with two trims; a seam edge appears twice in its
@@ -3779,99 +3722,30 @@ def brep_description(shape):
     REVERSED orientation is carried as `m_bRev`. A trim along a REVERSED edge runs against
     the edge's 3-D curve (`rev3d`) and its parameter-space curve is reversed to match.
     """
+    import ctypes
+    from .. import native_geometry
+
     _need()
-    from OCP.BRep import BRep_Tool
-    from OCP.BRepTools import BRepTools, BRepTools_WireExplorer
-    from OCP.collections import (
-        IndexedMap_TopoDS_Shape_TopTools_ShapeMapHasher as _Map)
-    from OCP.Geom import Geom_BSplineSurface, Geom_TrimmedCurve
-    from OCP.Geom2d import Geom2d_TrimmedCurve
-    from OCP.Geom2dConvert import Geom2dConvert
-    from OCP.GeomConvert import GeomConvert
-    from OCP.TopAbs import (TopAbs_EDGE, TopAbs_FACE, TopAbs_FORWARD, TopAbs_REVERSED,
-                            TopAbs_VERTEX, TopAbs_WIRE)
-    from OCP.TopExp import TopExp, TopExp_Explorer
-    from OCP.TopoDS import TopoDS
-
-    s = _nurbs_convert(shape)
-    vmap, emap = _Map(), _Map()
-    TopExp.MapShapes_s(s, TopAbs_VERTEX, vmap)
-    TopExp.MapShapes_s(s, TopAbs_EDGE, emap)
-
-    tol = 1e-7
-    lines = ["ONBREP 1"]
-    verts = []
-    for i in range(1, vmap.Extent() + 1):
-        v = TopoDS.Vertex(vmap.FindKey(i))
-        p = BRep_Tool.Pnt_s(v)
-        tol = max(tol, BRep_Tool.Tolerance_s(v))
-        verts.append(f"{_fmt(p.X())} {_fmt(p.Y())} {_fmt(p.Z())}")
-    on_edge = {}                       # OCCT edge map index -> openNURBS edge index
-    edges = []
-    for i in range(1, emap.Extent() + 1):
-        e = TopoDS.Edge(emap.FindKey(i))
-        if BRep_Tool.Degenerated_s(e):
-            continue
-        ef = TopoDS.Edge(e.Oriented(TopAbs_FORWARD))
-        first, last = BRep_Tool.Range_s(ef)
-        curve = BRep_Tool.Curve_s(ef, first, last)
-        bs = GeomConvert.CurveToBSplineCurve_s(Geom_TrimmedCurve(curve, first, last))
-        v0 = vmap.FindIndex(TopExp.FirstVertex_s(ef)) - 1
-        v1 = vmap.FindIndex(TopExp.LastVertex_s(ef)) - 1
-        tol = max(tol, BRep_Tool.Tolerance_s(ef))
-        on_edge[i] = len(edges)
-        edges.append(f"{v0} {v1} {_curve_text(bs, 3)}")
-    faces = []
-    exp = TopExp_Explorer(s, TopAbs_FACE)
-    while exp.More():
-        face = TopoDS.Face(exp.Current())
-        exp.Next()
-        rev = 1 if face.Orientation() == TopAbs_REVERSED else 0
-        ff = TopoDS.Face(face.Oriented(TopAbs_FORWARD))
-        surf = BRep_Tool.Surface_s(ff)
-        if not isinstance(surf, Geom_BSplineSurface):
-            # OCP hands back the DYNAMIC type (MEASURED: there is no DownCast); anything
-            # NurbsConvert left non-B-spline (a trimmed/offset wrapper) is converted exactly
-            surf = GeomConvert.SurfaceToBSplineSurface_s(surf)
-        parts = [str(rev), _surface_text(surf)]
-        outer = BRepTools.OuterWire_s(ff)
-        wires = [outer]
-        wexp = TopExp_Explorer(ff, TopAbs_WIRE)
-        while wexp.More():
-            w = TopoDS.Wire(wexp.Current())
-            if not w.IsSame(outer):
-                wires.append(w)
-            wexp.Next()
-        parts.append(str(len(wires)))
-        for li, w in enumerate(wires):
-            trims = []
-            we = BRepTools_WireExplorer(w, ff)
-            while we.More():
-                e = we.Current()
-                we.Next()
-                first, last = BRep_Tool.Range_s(e)
-                c2 = BRep_Tool.CurveOnSurface_s(e, ff, first, last)
-                b2 = Geom2dConvert.CurveToBSplineCurve_s(Geom2d_TrimmedCurve(c2, first, last))
-                reversed_ = e.Orientation() == TopAbs_REVERSED
-                if reversed_:
-                    b2.Reverse()
-                if BRep_Tool.Degenerated_s(e):
-                    vi = vmap.FindIndex(TopExp.FirstVertex_s(e)) - 1
-                    trims.append(f"-1 0 {vi} {_curve_text(b2, 2)}")
-                else:
-                    ei = on_edge[emap.FindIndex(e)]
-                    trims.append(f"{ei} {1 if reversed_ else 0} -1 {_curve_text(b2, 2)}")
-            parts.append(f"{1 if li == 0 else 2} {len(trims)}")
-            parts.extend(trims)
-        faces.append("\n".join(parts))
-    lines.append(f"tol {_fmt(max(tol, 1e-7))}")
-    lines.append(f"vertices {len(verts)}")
-    lines += verts
-    lines.append(f"edges {len(edges)}")
-    lines += edges
-    lines.append(f"faces {len(faces)}")
-    lines += faces
-    return "\n".join(lines) + "\n"
+    data = bytes(shape_to_bytes(shape, triangles=False))
+    if not 0 < len(data) <= native_geometry.MAX_BUFFER_BYTES:
+        raise KernelError("brep description input exceeds transport budget")
+    with native_geometry._lock:
+        binding = native_geometry._load_locked()
+        symbol = "narwhal_geometry_core_brep_description_v1"
+        if binding is None or not hasattr(binding.library, symbol):
+            raise KernelError("native brep description unavailable")
+        fn = getattr(binding.library, symbol)
+        fn.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_void_p, ctypes.c_size_t]
+        fn.restype = ctypes.c_int64
+        size = int(fn(data, len(data), None, 0))
+        if size > 0:
+            out = (ctypes.c_ubyte * size)()
+            written = int(fn(data, len(data), out, size))
+            if written != size:
+                raise KernelError(f"native brep description changed size ({written})")
+    if size <= 0:
+        raise KernelError(f"native brep description refused ({size})")
+    return bytes(out).decode("ascii")
 
 
 # --------------------------------------------------------------------------
@@ -4265,70 +4139,37 @@ def tight_bbox(shape, *, parallel=False):
     gives the extreme point on that side. Elementary-only shapes keep the fast path, which
     was measured exact for them. ``parallel`` opts into native distance-query
     threading only; callers must first bound OCCT's worker pool. The default
-    remains serial and both paths measure the same six extrema.
+    remains serial and both paths measure the same six extrema. NATIVE
+    (`narwhal_geometry_core_tight_bbox_v1`); Python only serializes the shape.
     """
     reused = _document_bounds_lookup(shape)
     if reused is not None:
         return reused
+    return _native_bounds(shape, parallel=parallel)
+
+
+def _native_bounds(shape, *, parallel=False):
+    """Host glue for `narwhal_geometry_core_tight_bbox_v1`: serialize, measure, read back."""
+    import ctypes
+    from .. import native_geometry
+
     _need()
-    from OCP.Bnd import Bnd_Box
-    from OCP.BRepBndLib import BRepBndLib
-
-    bb = Bnd_Box()
-    bb.SetGap(0.0)
-    BRepBndLib.AddOptimal_s(shape, bb, False, False)
-    a, b = bb.CornerMin(), bb.CornerMax()
-    lo, hi = [a.X(), a.Y(), a.Z()], [b.X(), b.Y(), b.Z()]
-    if set(face_types(shape)) <= set(ELEMENTARY_FACE_TYPES):
-        return tuple(lo), tuple(hi)
-    return _exact_bounds(shape, lo, hi, parallel=parallel)
-
-
-#: Face types whose `AddOptimal_s` box is exact (MEASURED, see `tight_bbox`).
-ELEMENTARY_FACE_TYPES = ("PLANE", "CYLINDER", "CONE", "SPHERE", "TORUS")
-
-
-def _exact_bounds(shape, lo, hi, *, parallel=False):
-    """The six bounds of `shape`, each the exact distance to a far plane (see `tight_bbox`).
-    `lo`/`hi` is a first estimate; the planes are placed a full span beyond it, so an
-    estimate that is short (the defect being fixed) cannot put a plane inside the shape."""
-    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace
-    from OCP.BRepExtrema import BRepExtrema_DistShapeShape
-    from OCP.gp import gp_Dir, gp_Pln, gp_Pnt
-
-    # The document worker explicitly opts in after bounding OCCT's native pool.
-    # Reuse only this invocation's loaded source; each plane is still solved exactly.
-    if parallel:
-        distance = BRepExtrema_DistShapeShape()
-        distance.SetMultiThread(True)
-        distance.LoadS1(shape)
-    span = max(h - l for l, h in zip(lo, hi)) + 1.0
-    mid = [(l + h) / 2.0 for l, h in zip(lo, hi)]
-    out_lo, out_hi = list(lo), list(hi)
-    for ax in range(3):
-        for sign in (-1.0, 1.0):
-            base = (lo if sign < 0 else hi)[ax] + sign * span
-            origin = list(mid)
-            origin[ax] = base
-            normal = [0.0, 0.0, 0.0]
-            normal[ax] = 1.0
-            face = BRepBuilderAPI_MakeFace(gp_Pln(gp_Pnt(*origin), gp_Dir(*normal)),
-                                           -4 * span, 4 * span, -4 * span, 4 * span).Face()
-            if parallel:
-                distance.LoadS2(face)
-                distance.Perform()
-                ext = distance
-            else:
-                ext = BRepExtrema_DistShapeShape(shape, face)
-            if not ext.IsDone():
-                ext.Perform()
-            if not ext.IsDone():
-                continue                     # keep the estimate for this side
-            if sign < 0:
-                out_lo[ax] = base + ext.Value()
-            else:
-                out_hi[ax] = base - ext.Value()
-    return tuple(out_lo), tuple(out_hi)
+    data = bytes(shape_to_bytes(shape, triangles=False))
+    if not 0 < len(data) <= native_geometry.MAX_BUFFER_BYTES:
+        raise KernelError("bounding box input exceeds transport budget")
+    out = (ctypes.c_double * 6)()
+    with native_geometry._lock:
+        binding = native_geometry._load_locked()
+        if binding is None or not hasattr(binding.library, "narwhal_geometry_core_tight_bbox_v1"):
+            raise KernelError("native tight bounding box unavailable")
+        fn = binding.library.narwhal_geometry_core_tight_bbox_v1
+        fn.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_uint32,
+                       ctypes.POINTER(ctypes.c_double)]
+        fn.restype = ctypes.c_int64
+        status = int(fn(data, len(data), 1 if parallel else 0, out))
+    if status:
+        raise KernelError(f"native tight bounding box refused ({status})")
+    return tuple(out[0:3]), tuple(out[3:6])
 
 
 def bevel_affected_edges(shape, size, indices, chamfer=False):
@@ -4549,48 +4390,49 @@ def import_step(path, unit="MM"):
 
     Returns ``{"solids": [...], "shells": [...], "faces": [...], "edges": [nurbs dict],
     "file_units": [names]}`` -- the top-level pieces, each only once (a face inside a
-    shell is part of the shell). Raises KernelError naming the reader's status.
+    shell is part of the shell). Raises KernelError naming the reader's status. NATIVE
+    (`narwhal_geometry_core_step_import_v1`); Python only reads the pieces back.
     """
-    _need()
-    from OCP.collections import Sequence_TCollection_AsciiString as _Seq
-    from OCP.IFSelect import IFSelect_ReturnStatus
-    from OCP.Interface import Interface_Static
-    from OCP.STEPControl import STEPControl_Reader
-    from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_SHELL, TopAbs_SOLID
-    from OCP.TopExp import TopExp_Explorer
-    from OCP.TopoDS import TopoDS
+    import ctypes
+    import json
+    import os
+    from .. import native_geometry
 
-    reader = STEPControl_Reader()          # creating it registers the unit statics
-    saved = Interface_Static.CVal_s("xstep.cascade.unit")
-    try:
-        if not Interface_Static.SetCVal_s("xstep.cascade.unit", str(unit)):
-            raise KernelError(f"OCCT does not know the unit {unit!r}")
-        status = reader.ReadFile(str(path))
-        if status != IFSelect_ReturnStatus.IFSelect_RetDone:
-            raise KernelError(f"the STEP reader could not read {path} ({status.name})")
-        lengths, angles, solid_angles = _Seq(), _Seq(), _Seq()
-        reader.FileUnits(lengths, angles, solid_angles)
-        file_units = [lengths.Value(i).ToCString() for i in range(1, lengths.Length() + 1)]
-        reader.TransferRoots()
-        shape = reader.OneShape()
-    finally:
-        Interface_Static.SetCVal_s("xstep.cascade.unit", saved or "MM")
-    out = {"solids": [], "shells": [], "faces": [], "edges": [], "file_units": file_units}
-    if shape is None or shape.IsNull():
-        return out
-    for kind, avoid, key, cast in ((TopAbs_SOLID, None, "solids", TopoDS.Solid),
-                                   (TopAbs_SHELL, TopAbs_SOLID, "shells", TopoDS.Shell),
-                                   (TopAbs_FACE, TopAbs_SHELL, "faces", TopoDS.Face)):
-        exp = TopExp_Explorer(shape, kind) if avoid is None else \
-            TopExp_Explorer(shape, kind, avoid)
-        while exp.More():
-            out[key].append(cast(exp.Current()))
-            exp.Next()
-    exp = TopExp_Explorer(shape, TopAbs_EDGE, TopAbs_FACE)
-    while exp.More():
-        out["edges"].append(_edge_dict(TopoDS.Edge(exp.Current())))
-        exp.Next()
-    return out
+    _need()
+    raw_path = os.fsencode(os.fspath(path))
+    if b"\0" in raw_path or b"\0" in str(unit).encode():
+        raise KernelError("a STEP path or unit cannot contain NUL")
+    with native_geometry._lock:
+        binding = native_geometry._load_locked()
+        if binding is None or not hasattr(binding.library, "narwhal_geometry_core_step_import_v1"):
+            raise KernelError("native STEP import unavailable")
+        fn = binding.library.narwhal_geometry_core_step_import_v1
+        bytep = ctypes.POINTER(ctypes.c_ubyte)
+        fn.argtypes = [ctypes.c_char_p, ctypes.c_char_p, bytep, ctypes.c_size_t]
+        fn.restype = ctypes.c_int64
+        size = int(fn(raw_path, str(unit).encode(), None, 0))
+        if size > 0:
+            out = (ctypes.c_ubyte * size)()
+            written = int(fn(raw_path, str(unit).encode(), out, size))
+            if written != size:
+                raise KernelError(f"native STEP import changed size ({written})")
+    if size == -7:
+        raise KernelError(f"OCCT does not know the unit {unit!r}")
+    if size <= 0:
+        raise KernelError(f"the STEP reader could not read {path} ({size})")
+    packed = bytes(out)
+    n = int.from_bytes(packed[:4], "little")
+    header = json.loads(packed[4:4 + n])
+    result = {"solids": [], "shells": [], "faces": [], "edges": [],
+              "file_units": list(header["file_units"])}
+    types = {"solids": "TopoDS_Solid", "shells": "TopoDS_Shell", "faces": "TopoDS_Face",
+             "edges": "TopoDS_Edge"}
+    at = 4 + n
+    for kind, length in header["pieces"]:
+        piece = shape_from_bytes(packed[at:at + length], as_type=types[kind])
+        at += length
+        result[kind].append(_edge_dict(piece) if kind == "edges" else piece)
+    return result
 
 
 def export_step(shape, path, unit="MM"):

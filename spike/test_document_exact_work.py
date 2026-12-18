@@ -126,64 +126,13 @@ class ExactBoundsTests(unittest.TestCase):
             for actual, expected, delta in zip(point, original, (10, -20, 30)):
                 self.assertAlmostEqual(actual, expected + delta, places=8)
 
-    def test_one_source_six_independent_planes(self):
-        import OCP.BRepExtrema as extrema
-        real = extrema.BRepExtrema_DistShapeShape
-        instances, events = [], []
-        class Distance:
-            def __init__(self, *args):
-                self.query = real(*args)
-                instances.append(self)
-            def SetMultiThread(self, enabled):
-                events.append(('parallel', enabled))
-                self.query.SetMultiThread(enabled)
-            def LoadS1(self, shape):
-                events.append(('source', shape))
-                self.query.LoadS1(shape)
-            def LoadS2(self, face):
-                events.append(('plane', face))
-                self.query.LoadS2(face)
-            def Perform(self):
-                events.append(('solve', None))
-                return self.query.Perform()
-            def IsDone(self):
-                return self.query.IsDone()
-            def Value(self):
-                return self.query.Value()
-        with patch.object(extrema, 'BRepExtrema_DistShapeShape', Distance):
-            shape = ob.from_recipe({"kind": "sphere", "radius": 2})
-            result = ob._exact_bounds(shape, [-2]*3, [2]*3, parallel=True)
-        self.assertEqual(len(instances), 1)
-        self.assertEqual([v for k,v in events if k == 'parallel'], [True])
-        self.assertEqual(len([1 for k,v in events if k == 'source']), 1)
-        planes = [v for k,v in events if k == 'plane']
-        self.assertEqual(len(planes), 6)
-        self.assertEqual(len([1 for k,v in events if k == 'solve']), 6)
-        for i, face in enumerate(planes):
-            self.assertTrue(all(not face.IsSame(other) for other in planes[:i]))
-        for point, expected in zip(result, (-2.0, 2.0)):
-            for actual in point:
-                self.assertAlmostEqual(actual, expected, places=9)
-
     def test_bbox_forwards_explicit_parallel_only(self):
         shape = ob._nurbs_convert(ob.from_recipe({"kind": "sphere", "radius": 2}))
-        with patch.object(ob, '_exact_bounds', return_value='native bounds') as exact:
+        with patch.object(ob, '_native_bounds', return_value='native bounds') as exact:
             self.assertEqual(ob.tight_bbox(shape, parallel=True), 'native bounds')
             self.assertEqual(exact.call_args.kwargs, {'parallel': True})
             self.assertEqual(ob.tight_bbox(shape), 'native bounds')
             self.assertEqual(exact.call_args.kwargs, {'parallel': False})
-
-    def test_serial_default_unchanged(self):
-        import OCP.BRepExtrema as extrema
-        real = extrema.BRepExtrema_DistShapeShape
-        calls = []
-        def construct(*args):
-            calls.append(args)
-            return real(*args)
-        with patch.object(extrema, 'BRepExtrema_DistShapeShape', construct):
-            ob._exact_bounds(ob.from_recipe({"kind": "sphere", "radius": 2}), [-2]*3, [2]*3)
-        self.assertEqual(len(calls), 6)
-        self.assertTrue(all(len(args) == 2 for args in calls))
 
     def test_worker_full_checks_use_bounded_parallelism(self):
         from narwhal3d import document_worker as worker, narwhal_document as doc
@@ -221,27 +170,8 @@ def run_tests(names=None):
 
 
 def mutations():
-    original = ob._exact_bounds
-    source = inspect.getsource(original)
-    cases = [
-        ('disable native parallel', 'distance.SetMultiThread(True)', 'distance.SetMultiThread(False)',
-         'test_one_source_six_independent_planes'),
-        ('reload source six times', 'distance.LoadS2(face)', 'distance.LoadS1(shape)\n                distance.LoadS2(face)',
-         'test_one_source_six_independent_planes'),
-        ('skip one side', 'for sign in (-1.0, 1.0):', 'for sign in (-1.0,):',
-         'test_one_source_six_independent_planes'),
-        ('reverse side distance', 'base + ext.Value()', 'base - ext.Value()',
-         'test_native_results_and_mutation'),
-        ('parallel by default', 'parallel=False', 'parallel=True', 'test_serial_default_unchanged'),
-    ]
-    for label, old, new, name in cases:
-        assert old in source
-        exec(compile(source.replace(old, new), '<bounds-mutant>', 'exec'), ob.__dict__)
-        try:
-            assert not run_tests([name]).wasSuccessful(), 'SURVIVED: ' + label
-            print('MUTATION RED:', label, flush=True)
-        finally:
-            ob._exact_bounds = original
+    # The bound measurement itself is native (geometry_core tight_bbox_v1); its side,
+    # distance and serial/parallel mutations are proven by the Rust tests.
     original_bbox = ob.tight_bbox
     source = inspect.getsource(original_bbox)
     assert 'parallel=parallel' in source
