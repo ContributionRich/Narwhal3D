@@ -19,6 +19,8 @@ pub const OSNAP_RADIUS_PX: f64 = 10.0;
 pub enum SnapKind {
     End,
     Point,
+    /// A host_snaps object snap on the exact geometry.
+    Osnap(narwhal_host_snaps::Mode),
 }
 
 impl SnapKind {
@@ -26,6 +28,7 @@ impl SnapKind {
         match self {
             Self::End => "End",
             Self::Point => "Point",
+            Self::Osnap(m) => m.label(),
         }
     }
 }
@@ -33,6 +36,10 @@ impl SnapKind {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Modes {
     pub osnap: bool,
+    /// Alt held: suspends (or, with Disable on, enables) the persistent snaps.
+    pub suspend: bool,
+    /// The command's first point (Perp/Tan need a previous point).
+    pub first_point: bool,
     pub grid: bool,
     pub ortho: bool,
     pub grid_spacing: f64,
@@ -125,6 +132,44 @@ pub fn candidates(doc: &Document) -> Vec<(P3, SnapKind)> {
     out
 }
 
+/// The host_snaps targets of the displayed objects: exact curves, brep edges, points
+/// and mesh vertices. A curve host_snaps refuses offers no snaps (never a polyline).
+/// Exact OCCT solids offer none yet (their master edges are not fed).
+pub fn snapper(doc: &Document) -> narwhal_host_snaps::Snapper {
+    use narwhal_host_snaps::{Curve, Geometry as G, Target};
+    let mut s = narwhal_host_snaps::Snapper::new();
+    let curve = |c: &crate::document::NurbsCurve| {
+        Curve::new(c.order, c.knots.clone(), c.cvs.clone(), c.rational).ok()
+    };
+    for o in &doc.objects {
+        let id = u128::from_le_bytes(o.id);
+        let locked = doc.locked.contains(&o.id);
+        let mut push = |part: u32, g: G| {
+            if let Ok(t) = Target::new(id, part, g, locked) {
+                s.push(t);
+            }
+        };
+        match &o.geometry {
+            Geometry::Point(p) => push(0, G::Point(*p)),
+            Geometry::Curve(c) => {
+                if let Some(c) = curve(c) {
+                    push(0, G::Curve(c));
+                }
+            }
+            Geometry::Brep { edges, .. } => {
+                for (i, e) in edges.iter().enumerate() {
+                    if let Some(c) = curve(e) {
+                        push(i as u32, G::Curve(c));
+                    }
+                }
+            }
+            Geometry::Mesh { vertices, .. } => push(0, G::MeshVertices(vertices.clone())),
+            Geometry::Solid(_) => {}
+        }
+    }
+    s
+}
+
 /// The point a click at viewport pixel (x, y) picks. `from` is the previous point of
 /// the running command (Ortho / direction lock reference); `lock` a unit direction.
 pub fn snap(
@@ -135,22 +180,38 @@ pub fn snap(
     y: f64,
     modes: Modes,
     (from, lock): (Option<P3>, Option<P3>),
+    settings: &narwhal_host_snaps::Settings,
 ) -> Option<Snapped> {
     if modes.osnap {
-        let best = candidates(doc)
-            .into_iter()
-            .filter(|(p, _)| visible(camera, occluder, *p))
-            .filter_map(|(p, k)| {
-                let (sx, sy) = project(camera, p)?;
-                let d = ((sx - x).powi(2) + (sy - y).powi(2)).sqrt();
-                (d <= OSNAP_RADIUS_PX).then_some((d, p, k))
-            })
-            .min_by(|a, b| a.0.total_cmp(&b.0));
-        if let Some((_, point, kind)) = best {
-            return Some(Snapped {
-                point,
-                kind: Some(kind),
-            });
+        let view = narwhal_host_snaps::View {
+            matrix: camera.view_projection(),
+            x0: camera.x0,
+            y0: camera.y0,
+            width: camera.width,
+            height: camera.height,
+        };
+        let [o, cx, cy, _] = camera.cplane;
+        let q = narwhal_host_snaps::Query {
+            view: &view,
+            mouse: [x, y],
+            cplane: narwhal_host_snaps::CPlane {
+                origin: o,
+                x: cx,
+                y: cy,
+            },
+            modes: settings.active(modes.suspend, modes.first_point),
+            radius_px: settings.radius_px,
+            base: from,
+            snap_to_locked: settings.snap_to_locked,
+            project: settings.project,
+        };
+        if let Ok(Some(hit)) = snapper(doc).query(&q) {
+            if visible(camera, occluder, hit.on_object) {
+                return Some(Snapped {
+                    point: hit.point,
+                    kind: Some(SnapKind::Osnap(hit.mode)),
+                });
+            }
         }
     }
     let mut p = plane_point(camera, x, y)?;
@@ -225,6 +286,8 @@ mod tests {
 
     const ALL: Modes = Modes {
         osnap: true,
+        suspend: false,
+        first_point: true,
         grid: true,
         ortho: false,
         grid_spacing: 1.0,
@@ -234,17 +297,56 @@ mod tests {
     fn object_snaps_win_within_the_radius() {
         let c = camera();
         let (x, y) = project(&c, [4.0, 1.0, 0.0]).unwrap();
-        let s = snap(&c, &doc(), None, x + 6.0, y - 5.0, ALL, (None, None)).unwrap();
-        assert_eq!((s.point, s.kind), ([4.0, 1.0, 0.0], Some(SnapKind::End)));
+        let s = snap(
+            &c,
+            &doc(),
+            None,
+            x + 6.0,
+            y - 5.0,
+            ALL,
+            (None, None),
+            &Default::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            (s.point, s.kind),
+            (
+                [4.0, 1.0, 0.0],
+                Some(SnapKind::Osnap(narwhal_host_snaps::Mode::End))
+            )
+        );
         let (x, y) = project(&c, [-3.0, 2.0, 0.0]).unwrap();
-        let s = snap(&c, &doc(), None, x + 3.0, y, ALL, (None, None)).unwrap();
-        assert_eq!(s.kind, Some(SnapKind::Point));
+        let s = snap(
+            &c,
+            &doc(),
+            None,
+            x + 3.0,
+            y,
+            ALL,
+            (None, None),
+            &Default::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            s.kind,
+            Some(SnapKind::Osnap(narwhal_host_snaps::Mode::Point))
+        );
         // Osnap off: the grid point instead.
         let off = Modes {
             osnap: false,
             ..ALL
         };
-        let s = snap(&c, &doc(), None, x + 3.0, y, off, (None, None)).unwrap();
+        let s = snap(
+            &c,
+            &doc(),
+            None,
+            x + 3.0,
+            y,
+            off,
+            (None, None),
+            &Default::default(),
+        )
+        .unwrap();
         assert_eq!(s.kind, None);
     }
 
@@ -257,23 +359,50 @@ mod tests {
             ..ALL
         };
         assert_eq!(
-            snap(&c, &doc(), None, x, y, grid, (None, None))
-                .unwrap()
-                .point,
+            snap(
+                &c,
+                &doc(),
+                None,
+                x,
+                y,
+                grid,
+                (None, None),
+                &Default::default()
+            )
+            .unwrap()
+            .point,
             [2.0, 6.0, 0.0]
         );
         let free = Modes::default();
-        let p = snap(&c, &doc(), None, x, y, free, (None, None))
-            .unwrap()
-            .point;
+        let p = snap(
+            &c,
+            &doc(),
+            None,
+            x,
+            y,
+            free,
+            (None, None),
+            &Default::default(),
+        )
+        .unwrap()
+        .point;
         assert!((p[0] - 2.3).abs() < 1e-6 && (p[1] - 5.6).abs() < 1e-6);
         let ortho = Modes {
             ortho: true,
             ..free
         };
-        let p = snap(&c, &doc(), None, x, y, ortho, (Some([2.0, 0.0, 0.0]), None))
-            .unwrap()
-            .point;
+        let p = snap(
+            &c,
+            &doc(),
+            None,
+            x,
+            y,
+            ortho,
+            (Some([2.0, 0.0, 0.0]), None),
+            &Default::default(),
+        )
+        .unwrap()
+        .point;
         assert!(p[0] == 2.0 && (p[1] - 5.6).abs() < 1e-6, "{p:?}");
         let s = 0.5f64.sqrt();
         let p = snap(
@@ -284,6 +413,7 @@ mod tests {
             y,
             free,
             (Some([0.0; 3]), Some([s, s, 0.0])),
+            &Default::default(),
         )
         .unwrap()
         .point;

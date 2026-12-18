@@ -67,6 +67,10 @@ pub struct App {
     /// sets it in a `dialogs` build; headless runs keep typed paths).
     pub dialogs: bool,
     pub clipboard: Box<dyn Clipboard>,
+    /// The Osnap settings (enabled modes, Disable, Project, radius, SnapToLocked).
+    pub osnap: narwhal_host_snaps::Settings,
+    /// Alt is held (suspends the persistent object snaps).
+    pub alt: bool,
     /// Renders the Save preview (the Perspective view) as `(width, height, RGBA rows)`;
     /// the window and headless runs install one. `None`: files are saved without one.
     pub thumbnail: Option<Thumbnailer>,
@@ -272,6 +276,8 @@ impl App {
             dialogs: false,
             clipboard: Box::new(MemoryClipboard::default()),
             thumbnail: None,
+            osnap: narwhal_host_snaps::Settings::default(),
+            alt: false,
             cursor: None,
             lock: None,
             renaming: None,
@@ -697,6 +703,28 @@ impl App {
         [px, py]
     }
 
+    /// Flips one Osnap popup row (a mode, Disable, Project or SnapToLocked) and keeps
+    /// the popup open on the new state (Rhino's Osnap control stays up).
+    fn toggle_osnap_row(&mut self, k: usize) {
+        use narwhal_host_snaps::Mode;
+        let s = &mut self.osnap;
+        match k {
+            k if k < Mode::ALL.len() => {
+                let m = Mode::ALL[k];
+                let on = !s.enabled.contains(m);
+                s.set(m, on);
+            }
+            k if k == Mode::ALL.len() => s.disabled = !s.disabled,
+            k if k == Mode::ALL.len() + 1 => s.project = !s.project,
+            _ => s.snap_to_locked = !s.snap_to_locked,
+        }
+        let v = self.hud.bands(self.width, self.height).viewport;
+        self.hud.osnap_popup = Some((
+            [v[0] + 20.0, v[1] + 40.0],
+            crate::ui::osnap_rows(&self.osnap),
+        ));
+    }
+
     /// A layer colour swatch: sets the layer's colour as ONE Undo step.
     fn set_layer_color(&mut self, row: u64, rgb: [u8; 3]) -> Changed {
         let Some(id) = self.layer_of(row) else {
@@ -870,6 +898,8 @@ impl App {
     fn modes(&self) -> Modes {
         Modes {
             osnap: self.hud.flag("osnap"),
+            suspend: self.alt,
+            first_point: self.from().is_none(),
             grid: self.hud.flag("grid_snap"),
             ortho: self.hud.flag("ortho"),
             grid_spacing: GridSettings::default().spacing,
@@ -893,6 +923,7 @@ impl App {
             y,
             self.modes(),
             (from, lock),
+            &self.osnap,
         )
     }
 
@@ -1385,6 +1416,15 @@ impl App {
         if let Some(c) = self.select_command(line) {
             return c;
         }
+        if self.runner.resolve(word).as_deref() == Some("Osnap") {
+            let v = self.hud.bands(self.width, self.height).viewport;
+            self.hud.osnap_popup = Some((
+                [v[0] + 20.0, v[1] + 40.0],
+                crate::ui::osnap_rows(&self.osnap),
+            ));
+            self.hud.cmd.set_last("Osnap");
+            return changed;
+        }
         self.runner.selection = self.selection_names();
         match self.runner.start(line) {
             Some(step) => {
@@ -1706,7 +1746,16 @@ impl App {
     pub fn click_with(&mut self, x: f64, y: f64, shift: bool, ctrl: bool) -> Changed {
         self.cursor = Some((x, y));
         self.activate_at(x, y);
-        // An open layer popup is on top of everything, the chrome included.
+        // An open popup is on top of everything, the chrome included.
+        if self.hud.osnap_popup.is_some() {
+            if let Click::Osnap(k) = self.hud.click(x, y, self.width, self.height) {
+                self.toggle_osnap_row(k);
+            }
+            return Changed {
+                redraw: true,
+                ..Default::default()
+            };
+        }
         if self.hud.layer_popup.is_some() {
             return match self.hud.click(x, y, self.width, self.height) {
                 Click::LayerColor(row, rgb) => self.set_layer_color(row, rgb),
@@ -1735,6 +1784,13 @@ impl App {
                 self.log(step)
             }
             Click::Review(allow) => return self.decide_review(allow),
+            Click::Osnap(k) => {
+                self.toggle_osnap_row(k);
+                return Changed {
+                    redraw: true,
+                    ..Default::default()
+                };
+            }
             Click::LayerColor(row, rgb) => return self.set_layer_color(row, rgb),
             Click::LayerMenu(row, item) => return self.layer_menu(row, item),
             Click::Completion(name) => {
@@ -3144,6 +3200,8 @@ mod tests {
         assert_eq!(a.pick_object(x, y), None);
         let modes = snap::Modes {
             osnap: true,
+            suspend: false,
+            first_point: true,
             grid: false,
             ortho: false,
             grid_spacing: 1.0,
@@ -3156,6 +3214,7 @@ mod tests {
             y,
             modes,
             (None, None),
+            &Default::default(),
         );
         assert!(
             s.is_none_or(|s| s.kind.is_none()),
@@ -3374,6 +3433,42 @@ mod command_breadth {
             b.hud.cmd.transcript()
         );
         assert_eq!(b.scene.doc.objects.len(), 2);
+    }
+
+    /// Object snaps come from host_snaps on the exact curves (Mid here, which the old
+    /// End/Point snapper never offered); Alt suspends them.
+    #[test]
+    fn osnaps_use_host_snaps_on_exact_curves_and_alt_suspends_them() {
+        let mut a = app();
+        if !a.hud.flag("osnap") {
+            a.hud.toggle("osnap");
+        }
+        a.osnap.set(narwhal_host_snaps::Mode::Mid, true);
+        typed(&mut a, "Line\n0,0,0\n4,0,0\n");
+        let (x, y) = snap::project(a.scene.camera(), [2.0, 0.0, 0.0]).unwrap();
+        let s = a.snapped(x + 3.0, y - 2.0).unwrap();
+        assert_eq!(s.point, [2.0, 0.0, 0.0]);
+        assert_eq!(s.kind.map(|k| k.label()), Some("Mid"));
+        a.alt = true;
+        let s = a.snapped(x + 3.0, y - 2.0).unwrap();
+        assert_eq!(s.kind, None, "Alt suspends the persistent snaps");
+        a.alt = false;
+        // The Osnap popup turns Mid off: the cursor then snaps to nothing there.
+        typed(&mut a, "Osnap\n");
+        let (at, rows) = a.hud.osnap_popup.clone().expect("the Osnap popup");
+        let k = rows.iter().position(|r| r.0 == "Mid").unwrap();
+        assert!(rows[k].1);
+        let r = narwhal_ui_core::layer_popup::menu_row(at, k);
+        a.click(r[0] + 5.0, r[1] + 5.0);
+        assert!(!a.osnap.enabled.contains(narwhal_host_snaps::Mode::Mid));
+        assert!(
+            !a.hud.osnap_popup.as_ref().unwrap().1[k].1,
+            "the row shows it off"
+        );
+        a.click(1.0, 1.0); // closes
+        assert!(a.hud.osnap_popup.is_none());
+        let s = a.snapped(x + 3.0, y - 2.0).unwrap();
+        assert_ne!(s.kind.map(|k| k.label()), Some("Mid"));
     }
 
     #[test]

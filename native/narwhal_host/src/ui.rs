@@ -105,6 +105,21 @@ pub enum Click {
     LayerColor(u64, [u8; 3]),
     /// A layer context-menu entry: layer row, entry.
     LayerMenu(u64, layer_popup::MenuItem),
+    /// A row of the Osnap popup (see [`osnap_rows`]).
+    Osnap(usize),
+}
+
+/// The Osnap popup's rows: every mode, then Disable, Project and SnapToLocked, each
+/// with its on/off state (MEASURED names: the Osnap control and help).
+pub fn osnap_rows(s: &narwhal_host_snaps::Settings) -> Vec<(String, bool)> {
+    let mut rows: Vec<(String, bool)> = narwhal_host_snaps::Mode::ALL
+        .iter()
+        .map(|m| (m.label().to_string(), s.enabled.contains(*m)))
+        .collect();
+    rows.push(("Disable".into(), s.disabled));
+    rows.push(("Project".into(), s.project));
+    rows.push(("SnapToLocked".into(), s.snap_to_locked));
+    rows
 }
 
 /// An open Layers-panel popup: the colour picker or the context menu of `row`.
@@ -182,6 +197,8 @@ pub struct HostUi {
     pub review: Option<String>,
     /// The open layer colour picker or layer context menu.
     pub layer_popup: Option<LayerPopup>,
+    /// The open Osnap popup: its top-left and the rows it shows.
+    pub osnap_popup: Option<([f64; 2], Vec<(String, bool)>)>,
 }
 
 impl Default for HostUi {
@@ -212,6 +229,7 @@ impl HostUi {
             chrome_state: ChromeState::default(),
             review: None,
             layer_popup: None,
+            osnap_popup: None,
         }
     }
 
@@ -345,6 +363,16 @@ impl HostUi {
             if inside(card) {
                 return Click::Band;
             }
+        }
+        if let Some((at, rows)) = self.osnap_popup.take() {
+            // Rows use the layer menu's row geometry (OURS); a click elsewhere closes it.
+            for k in 0..rows.len() {
+                let r = layer_popup::menu_row(at, k);
+                if x >= r[0] && x < r[0] + r[2] && y >= r[1] && y < r[1] + r[3] {
+                    return Click::Osnap(k);
+                }
+            }
+            return Click::Band;
         }
         if let Some(p) = self.layer_popup.take() {
             if p.menu {
@@ -668,6 +696,25 @@ impl HostUi {
         // The chrome last, so its dropdowns cover everything else.
         if let Some(c) = self.chrome.as_mut() {
             c.layout(width, height, &self.chrome_state, measure, &mut l)?;
+        }
+        // The Osnap popup, over the chrome.
+        if let Some((at, rows)) = &self.osnap_popup {
+            let r = |q: [f64; 4]| flip([q[0], q[1], q[0] + q[2], q[1] + q[3]]);
+            let last = layer_popup::menu_row(*at, rows.len().saturating_sub(1));
+            let frame = [at[0], at[1], last[2], last[1] + last[3] - at[1]];
+            l.rect(r(frame), token("CONSOLE_BG"))?;
+            for (k, (label, on)) in rows.iter().enumerate() {
+                let q = layer_popup::menu_row(*at, k);
+                let text = format!("{} {label}", if *on { "[x]" } else { "[ ]" });
+                l.text(
+                    q[0] + 10.0,
+                    h - (q[1] + 16.0),
+                    FONT_PX,
+                    0,
+                    token("CONSOLE_TEXT"),
+                    text.as_bytes(),
+                )?;
+            }
         }
         // The open layer popup, over the chrome (it opens on the Layers dock).
         if let Some(p) = self.layer_popup {

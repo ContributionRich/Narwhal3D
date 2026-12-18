@@ -1236,6 +1236,7 @@ dependencies = [
  "narwhal-host-chrome",
  "narwhal-host-document",
  "narwhal-host-scene",
+ "narwhal-host-snaps",
  "narwhal-pure-core",
  "narwhal-selection-core",
  "narwhal-ui-paint-wgpu",
@@ -1282,6 +1283,13 @@ dependencies = [
 [[package]]
 name = "narwhal-host-scene"
 version = "0.1.0"
+
+[[package]]
+name = "narwhal-host-snaps"
+version = "0.1.0"
+dependencies = [
+ "narwhal-pure-core",
+]
 
 [[package]]
 name = "narwhal-pure-core"

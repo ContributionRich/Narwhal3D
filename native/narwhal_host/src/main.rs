@@ -569,7 +569,10 @@ mod window {
                         live.window.request_redraw();
                     }
                 }
-                WindowEvent::ModifiersChanged(m) => self.mods = m.state(),
+                WindowEvent::ModifiersChanged(m) => {
+                    self.mods = m.state();
+                    self.app.alt = self.mods.alt_key();
+                }
                 WindowEvent::KeyboardInput { event, .. }
                     if event.state.is_pressed()
                         && self.mods.control_key()
