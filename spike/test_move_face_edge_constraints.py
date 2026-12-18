@@ -815,9 +815,17 @@ class RealOcctSolidConstraintsTests(unittest.TestCase):
                 sc_mod = sys.modules["narwhal3d.solid_commands"]
                 eid = sc_mod._edge_at(shape_before, (2, 0, 3), 0.01)
                 planes = ob.edge_adjacent_face_planes(shape_before, eid)
-                expected_vec = _oracle_edge_constrain(
-                    mode_name, (0.0, 1.0, 2.0), [p[3] if p else None for p in planes]
-                )
+                # Literal expectations for displacement (0, 1, 2) on the y=0/top edge,
+                # hand-derived from axis * (disp . axis); the Rust sweep in
+                # native/pure_core/src/solid_constraints.rs owns the general oracle.
+                normals = [tuple(round(c, 12) + 0.0 for c in p[3]) for p in planes]
+                self.assertEqual(sorted(normals), [(0.0, -1.0, 0.0), (0.0, 0.0, 1.0)])
+                along = {(0.0, -1.0, 0.0): (0.0, 1.0, 0.0), (0.0, 0.0, 1.0): (0.0, 0.0, 2.0)}
+                expected_vec = {
+                    "FirstFaceNormal": along[normals[0]],
+                    "SecondFaceNormal": along[normals[1]],
+                    "AverageFacesNormal": (0.0, -0.5, 0.5),
+                }[mode_name]
                 verts_before = [ob._local_point(v) for v in ob._unique_vertices(shape_before)]
                 moved_endpoints = ((0.0, 0.0, 3.0), (4.0, 0.0, 3.0))
                 expected_verts = sorted(
