@@ -88,6 +88,7 @@ pub const BASE: &[&str] = &[
     "Rebuild", "PlanarSrf", "EdgeSrf", "ExtrudeSrf", "ExtrudeCrvTapered", "ExtrudeCrvToPoint",
     "Shell", "OffsetSrf",
     "Pipe", "Osnap", "DisableOsnap", "ProjectOsnap", "SnapToLocked",
+    "SelClosedSrf",
 ];
 
 /// Late registrations (`PROVIDED` tuples), in the order the host imports them:

@@ -209,7 +209,7 @@ fn the_c_abi_returns_rows_and_the_report() {
     let mut r = request(77, &rows, &mut out, &mut text);
     assert_eq!(unsafe { nc_selection_compute(&mut r) }, MALFORMED);
     let mut bad = rows.clone();
-    bad[0].flags = 32; // past the defined flag bits
+    bad[0].flags = OBJECT_FLAGS + 1; // past the defined flag bits
     let mut r = request(SELECT_ALL, &bad, &mut out, &mut text);
     assert_eq!(unsafe { nc_selection_compute(&mut r) }, MALFORMED);
     let wanted = [7u32];
@@ -664,4 +664,132 @@ fn selid_refuses_unknown_malformed_empty_hidden_and_locked_by_name() {
             ))
         );
     }
+}
+
+// ---- #1002-#1019 type filters. A shared document whose every row is a near-miss for
+// some filter: each filter's expected list is only right if its predicate is.
+fn shapes() -> Vec<ObjectFacts> {
+    vec![
+        obj("sphere", OBJECT_BREP, OBJECT_CLOSED, 1),
+        obj("patch", OBJECT_BREP, OBJECT_PLANAR | OBJECT_TRIMMED, 1),
+        obj("rect", OBJECT_BREP, OBJECT_PLANAR, 1),
+        obj("box", OBJECT_BREP, OBJECT_CLOSED | OBJECT_PLANAR, 6),
+        obj("tube", OBJECT_BREP, 0, 3),
+        obj(
+            "badsrf",
+            OBJECT_BREP,
+            OBJECT_CLOSED_UNKNOWN | OBJECT_SHAPE_UNKNOWN,
+            1,
+        ),
+        obj("badpoly", OBJECT_BREP, OBJECT_CLOSED_UNKNOWN, 4),
+        obj("hidsrf", OBJECT_BREP, OBJECT_HIDDEN | OBJECT_CLOSED, 1),
+        obj("lockbox", OBJECT_BREP, OBJECT_LOCKED | OBJECT_CLOSED, 6),
+        obj("ext", OBJECT_EXTRUSION, OBJECT_CLOSED, 0),
+        obj("hidext", OBJECT_EXTRUSION, OBJECT_HIDDEN, 0),
+        obj("mesh", OBJECT_MESH, 0, 0),
+        obj("lockmesh", OBJECT_MESH, OBJECT_LOCKED, 0),
+        obj(
+            "line",
+            OBJECT_CURVE,
+            OBJECT_LINEAR | OBJECT_POLYLINE | OBJECT_PLANAR,
+            0,
+        ),
+        obj("pline", OBJECT_CURVE, OBJECT_POLYLINE | OBJECT_PLANAR, 0),
+        obj("circle", OBJECT_CURVE, OBJECT_CLOSED | OBJECT_PLANAR, 0),
+        obj("helix", OBJECT_CURVE, 0, 0),
+        obj(
+            "oddcrv",
+            OBJECT_CURVE,
+            OBJECT_SHAPE_UNKNOWN | OBJECT_PLANAR,
+            0,
+        ),
+        obj(
+            "lockline",
+            OBJECT_CURVE,
+            OBJECT_LOCKED | OBJECT_LINEAR | OBJECT_POLYLINE | OBJECT_PLANAR,
+            0,
+        ),
+        obj("pt", OBJECT_POINT, OBJECT_PLANAR, 0),
+    ]
+}
+
+/// Rows, apply mode, the report with nothing selected, and the report when every
+/// row was already selected (interaction: the line counts only what was ADDED).
+fn run_filter(command: u32) -> (Vec<String>, u32, String, String) {
+    let f = shapes();
+    let (rows, apply) = select(command, &f, &[]).unwrap();
+    let fresh = report(command, &f, &[], &rows, &[]).unwrap();
+    let all: Vec<&str> = f.iter().map(|o| o.name.as_str()).collect();
+    let again = report(command, &f, &all, &rows, &[]).unwrap();
+    let got = rows.iter().map(|&i| f[i].name.clone()).collect();
+    (got, apply, fresh, again)
+}
+
+/// The same filter through the C ABI the host calls: compute, then report.
+fn abi_filter(command: u32) -> (Vec<String>, u32, String) {
+    let f = shapes();
+    let rows: Vec<SelectionObject> = f
+        .iter()
+        .map(|o| SelectionObject {
+            name: o.name.as_ptr(),
+            name_len: o.name.len(),
+            kind: o.kind,
+            flags: o.flags,
+            faces: o.faces,
+            layer: 0,
+            groups: ptr::null(),
+            group_count: 0,
+            user_text: ptr::null(),
+            user_text_count: 0,
+            fingerprint: ptr::null(),
+            fingerprint_len: 0,
+        })
+        .collect();
+    let (mut out, mut text) = ([0u32; 32], [0u8; 128]);
+    let mut r = request(command, &rows, &mut out, &mut text);
+    assert_eq!(unsafe { nc_selection_compute(&mut r) }, OK);
+    assert_eq!(r.has_report, 0, "a type filter never refuses");
+    let wanted: Vec<u32> = out[..r.rows_len].to_vec();
+    let apply = r.apply;
+    r.wanted = wanted.as_ptr();
+    r.wanted_count = wanted.len();
+    assert_eq!(unsafe { nc_selection_report(&mut r) }, OK);
+    let line = String::from_utf8(text[..r.report_len].to_vec()).unwrap();
+    let got = wanted.iter().map(|&i| f[i as usize].name.clone()).collect();
+    (got, apply, line)
+}
+
+#[test]
+fn brep_closed_and_shape_facts_do_not_leak_into_the_curve_filters() {
+    // a solid's IsSolid rides OBJECT_CLOSED, but SelClosedCrv is curves only
+    assert_eq!(names(&shapes(), SELECT_CLOSED_CURVES, &[]), ["circle"]);
+    assert_eq!(
+        names(&shapes(), SELECT_OPEN_CURVES, &[]),
+        ["line", "pline", "helix", "oddcrv"]
+    );
+    assert_eq!(names(&shapes(), SELECT_SURFACES, &[]).len(), 4);
+    // the new flag bits pass the C ABI's validation (one past them does not: above)
+    assert_eq!(
+        abi_filter(SELECT_CLOSED_CURVES),
+        (
+            vec!["circle".to_owned()],
+            APPLY_DOCUMENT,
+            "1 curve added to selection.".to_owned()
+        )
+    );
+}
+
+#[test]
+fn selclosedsrf_takes_visible_unlocked_single_face_solids_only() {
+    // not the closed polysurface (box), the closed curve, the closed extrusion, an
+    // unreadable IsSolid (badsrf) or the hidden sphere
+    let (got, apply, fresh, again) = run_filter(SELECT_CLOSED_SURFACES);
+    assert_eq!(got, ["sphere"]);
+    assert_eq!(
+        apply, APPLY_DOCUMENT,
+        "applied like SelSrf, no viewport needed"
+    );
+    assert_eq!(fresh, "1 surface added to selection.");
+    assert_eq!(again, "No objects added to selection.");
+    assert_eq!(abi_filter(SELECT_CLOSED_SURFACES).2, fresh);
 }

@@ -841,6 +841,7 @@ int32_t nc_controller_report(const NcControllerOutcome *outcome, NcControllerAct
 #define NC_SELECT_PREVIOUS 17u
 #define NC_SELECT_DUPLICATES 18u
 #define NC_SELECT_WORD 19u      /* one answer at Select's prompt; NC_APPLY_NONE + no report = Enter ends */
+#define NC_SELECT_CLOSED_SURFACES 21u /* SelClosedSrf: type filter like 4-9 */
 /* 15-19 return their report from nc_selection_compute; rows past object_count +
  * before_count are arguments[]. */
 #define NC_OBJECT_OTHER 0u      /* kind: the rhino3dm geometry class */
@@ -854,6 +855,12 @@ int32_t nc_controller_report(const NcControllerOutcome *outcome, NcControllerAct
 #define NC_OBJECT_CLOSED 4u
 #define NC_OBJECT_CLOSED_UNKNOWN 8u
 #define NC_OBJECT_ABNORMAL 16u  /* mode is not Normal, Hidden or Locked */
+#define NC_OBJECT_LINEAR 32u    /* curve IsLinear() */
+#define NC_OBJECT_POLYLINE 64u  /* curve IsPolyline() */
+#define NC_OBJECT_PLANAR 128u   /* curve IsPlanar() / single-face brep Faces[0].IsPlanar() */
+#define NC_OBJECT_TRIMMED 256u  /* single-face brep whose IsSurface is false */
+#define NC_OBJECT_SHAPE_UNKNOWN 512u /* the four shape facts above were unreadable */
+/* NC_OBJECT_CLOSED / _UNKNOWN also carry a brep's IsSolid. */
 #define NC_APPLY_VIEWPORT 1u    /* apply through the viewport session (refuse without one) */
 #define NC_APPLY_DOCUMENT 2u    /* apply on the document context */
 #define NC_APPLY_ADD 3u         /* apply on the document context; rows >= object_count are before[] */

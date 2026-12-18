@@ -22441,8 +22441,18 @@ def _selection_facts(fobj, selector=0):
             flags |= 4 if geom.IsClosed else 0
         elif kind == 3:
             faces = len(geom.Faces)
+            flags |= 4 if geom.IsSolid else 0
     except Exception:  # noqa: BLE001 -- an unreadable object matches no type filter
-        flags |= 8 if kind == 1 else 0
+        flags |= 8 if kind in (1, 3) else 0
+    # Shape facts (linear 32, polyline 64, planar 128, trimmed 256; 512 = unreadable).
+    # Host glue: the geometry lives in rhino3dm objects only this host can query.
+    try:
+        if kind == 1:
+            flags |= (geom.IsLinear() << 5 | geom.IsPolyline() << 6 | geom.IsPlanar() << 7)
+        elif kind == 3 and faces == 1:
+            flags |= geom.Faces[0].IsPlanar() << 7 | (not geom.IsSurface) << 8
+    except Exception:  # noqa: BLE001 -- unreadable shape: no shape filter matches
+        flags |= 512
     groups, user = [], []
     if rich:
         try:
@@ -22558,6 +22568,10 @@ class SelClosedCrvCmd(_NativeSelectCmd):
 
 class SelOpenCrvCmd(_NativeSelectCmd):
     name, description, selector = "SelOpenCrv", "Select all open curves.", 9
+
+
+class SelClosedSrfCmd(_NativeSelectCmd):
+    name, description, selector = "SelClosedSrf", "Select all closed surfaces.", 21
 
 
 def _geometry_fingerprint(geom):
@@ -25145,7 +25159,8 @@ def _build_registry():
                 PlanarSrfCmd, EdgeSrfCmd, ExtrudeSrfCmd,
                 ExtrudeCrvTaperedCmd, ExtrudeCrvToPointCmd,
                 ShellCmd, OffsetSrfCmd, PipeCmd,
-                OsnapCmd, DisableOsnapCmd, ProjectOsnapCmd, SnapToLockedCmd]:
+                OsnapCmd, DisableOsnapCmd, ProjectOsnapCmd, SnapToLockedCmd,
+                SelClosedSrfCmd]:
         inst = cls()
         cmds[inst.name.lower()] = inst
     return cmds

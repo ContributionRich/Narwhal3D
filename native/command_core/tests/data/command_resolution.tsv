@@ -932,7 +932,7 @@ slpt	-
 slt	-
 selclosedcr	selclosedcrv
 slclosedcrv	selclosedcrv
-sllsdr	selclosedcrv
+sllsdr	-
 selopencr	selopencrv
 slopencrv	selopencrv
 slpnr	selopencrv

@@ -41,6 +41,11 @@ pub const SELECT_WORD: u32 = 19;
 /// SelID: `arguments[0]` = the typed object ID; each row's `fingerprint` carries that object's
 /// `Attributes.Id` text. Adds to the selection like SelName.
 pub const SELECT_ID: u32 = 20;
+/// SelClosedSrf (#1003).
+pub const SELECT_CLOSED_SURFACES: u32 = 21;
+
+/// The later type filters (#1002-#1019), decided by [`ObjectFacts`] like 4-9.
+const TYPE_FILTERS: &[u32] = &[SELECT_CLOSED_SURFACES];
 
 /// Object kinds the host reports (the rhino3dm geometry class).
 pub const OBJECT_OTHER: u32 = 0;
@@ -52,12 +57,24 @@ pub const OBJECT_MESH: u32 = 5;
 
 pub const OBJECT_HIDDEN: u32 = 1;
 pub const OBJECT_LOCKED: u32 = 2;
-/// A curve whose `IsClosed` is true.
+/// A curve whose `IsClosed` is true, or a brep whose `IsSolid` is true.
 pub const OBJECT_CLOSED: u32 = 4;
-/// `IsClosed` could not be read: the curve is neither open nor closed.
+/// `IsClosed` / `IsSolid` could not be read: the object is neither open nor closed.
 pub const OBJECT_CLOSED_UNKNOWN: u32 = 8;
 /// Mode is neither Normal, Hidden nor Locked (property commands take Normal only).
 pub const OBJECT_ABNORMAL: u32 = 16;
+/// Shape facts for the curve and surface filters (#1002-#1019). Curves: `IsLinear()`,
+/// `IsPolyline()`, `IsPlanar()`; single-face breps: `Faces[0].IsPlanar()`, and TRIMMED
+/// when `IsSurface` is false (the face is not its whole underlying surface).
+pub const OBJECT_LINEAR: u32 = 32;
+pub const OBJECT_POLYLINE: u32 = 64;
+pub const OBJECT_PLANAR: u32 = 128;
+pub const OBJECT_TRIMMED: u32 = 256;
+/// The shape facts above could not be read: the object matches none of their filters,
+/// neither the positive nor the negative one.
+pub const OBJECT_SHAPE_UNKNOWN: u32 = 512;
+/// Every flag the host may report.
+pub const OBJECT_FLAGS: u32 = 1023;
 
 /// How the host applies the selection: through the viewport session (refusing
 /// without one, as `SelAll` always has) or straight on the document context.
@@ -103,6 +120,15 @@ impl ObjectFacts {
         (self.curve() && self.flags & OBJECT_CLOSED_UNKNOWN == 0)
             .then_some(self.flags & OBJECT_CLOSED != 0)
     }
+    /// A brep's `IsSolid`, when readable.
+    fn known_solid(&self) -> Option<bool> {
+        (self.kind == OBJECT_BREP && self.flags & OBJECT_CLOSED_UNKNOWN == 0)
+            .then_some(self.flags & OBJECT_CLOSED != 0)
+    }
+    fn surface(&self) -> bool {
+        self.kind == OBJECT_BREP && self.faces == 1
+    }
+
     fn matches(&self, command: u32) -> bool {
         match command {
             SELECT_CURVES => self.curve(),
@@ -111,6 +137,7 @@ impl ObjectFacts {
             SELECT_POINTS => self.kind == OBJECT_POINT,
             SELECT_CLOSED_CURVES => self.known_closed() == Some(true),
             SELECT_OPEN_CURVES => self.known_closed() == Some(false),
+            SELECT_CLOSED_SURFACES => self.surface() && self.known_solid() == Some(true),
             _ => false,
         }
     }
@@ -155,7 +182,7 @@ pub fn select(
             distinct(&|o| o.selectable() && !selected.contains(&o.name.as_str())),
             APPLY_VIEWPORT,
         ),
-        SELECT_CURVES..=SELECT_OPEN_CURVES => (
+        c if is_type_filter(c) => (
             (0..objects.len())
                 .filter(|&i| objects[i].selectable() && objects[i].matches(command))
                 .collect(),
@@ -163,6 +190,11 @@ pub fn select(
         ),
         _ => return None,
     })
+}
+
+/// The stateless type filters: no prompt, no option, no argument.
+pub fn is_type_filter(command: u32) -> bool {
+    (SELECT_CURVES..=SELECT_OPEN_CURVES).contains(&command) || TYPE_FILTERS.contains(&command)
 }
 
 /// `_added_to_selection`: the report for what the command added. `wanted` are the
@@ -702,7 +734,7 @@ unsafe fn names<'a>(refs: &[crate::TextRef]) -> Result<Vec<&'a str>, i32> {
 unsafe fn objects(rows: &[SelectionObject]) -> Result<Vec<ObjectFacts>, i32> {
     rows.iter()
         .map(|r| {
-            if r.kind > OBJECT_MESH || r.flags > 31 || r.user_text_count % 2 != 0 {
+            if r.kind > OBJECT_MESH || r.flags > OBJECT_FLAGS || r.user_text_count % 2 != 0 {
                 return Err(MALFORMED);
             }
             let user = names(slice(r.user_text, r.user_text_count)?)?;
@@ -795,7 +827,9 @@ pub unsafe extern "C" fn nc_selection_report(request: *mut SelectionRequest) -> 
             .map(|&i| i as usize)
             .collect();
         if wanted.iter().any(|&i| i >= objects.len() + before.len())
-            || !((SELECT_ALL..=SELECT_KEY_VALUE).contains(&r.command) || r.command == SELECT_ID)
+            || !((SELECT_ALL..=SELECT_KEY_VALUE).contains(&r.command)
+                || r.command == SELECT_ID
+                || is_type_filter(r.command))
         // later ids report from compute
         {
             return Err(MALFORMED);
