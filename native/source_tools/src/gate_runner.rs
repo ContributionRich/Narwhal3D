@@ -38,6 +38,8 @@ pub struct Group {
     pub after: Vec<String>,
     pub uses: Vec<String>,
     pub labels: Vec<String>,
+    /// Suites the active profile does not run (`K\tlabel`): reported, never run or passed.
+    pub skipped: Vec<String>,
 }
 
 /// Parse planner output: `G\tname\tafter,csv\tuses,csv` then `S\tlabel` rows.
@@ -68,12 +70,18 @@ pub fn parse_plan(text: &str) -> Result<Vec<Group>, String> {
                     after: list(after),
                     uses: list(uses),
                     labels: Vec::new(),
+                    skipped: Vec::new(),
                 });
             }
             ["S", label] => groups
                 .last_mut()
                 .ok_or(format!("plan line {}: suite before any group", number + 1))?
                 .labels
+                .push((*label).to_owned()),
+            ["K", label] => groups
+                .last_mut()
+                .ok_or(format!("plan line {}: suite before any group", number + 1))?
+                .skipped
                 .push((*label).to_owned()),
             _ => return Err(format!("plan line {}: malformed {line:?}", number + 1)),
         }
@@ -99,7 +107,7 @@ pub fn parse_plan(text: &str) -> Result<Vec<Group>, String> {
         }
     }
     for group in &groups {
-        if group.labels.is_empty() {
+        if group.labels.is_empty() && group.skipped.is_empty() {
             return Err(format!("plan: group {} has no suites", group.name));
         }
         if group.after.contains(&group.name) {
@@ -618,6 +626,9 @@ fn drive(args: &[String]) -> Result<i32, String> {
         .filter(|&i| states[i] == State::Pending)
         .map(|i| groups[i].name.as_str())
         .collect();
+    for label in groups.iter().flat_map(|g| &g.skipped) {
+        say(&format!("SKIPPED (lean profile): {label}"));
+    }
     say(&format!(
         "GATE: wall {}s, {} groups finished, {} not started",
         started.elapsed().as_secs(),
@@ -667,7 +678,19 @@ mod tests {
             after: after.iter().map(|s| s.to_string()).collect(),
             uses: uses.iter().map(|s| s.to_string()).collect(),
             labels: (0..n).map(|i| format!("{name} {i}")).collect(),
+            skipped: Vec::new(),
         }
+    }
+
+    #[test]
+    fn plan_keeps_profile_skips_apart_from_the_suites_it_runs() {
+        let plan = "G\ta\t\t\nS\tx\nK\tskipped one\nG\tb\ta\t\nK\tskipped two\n";
+        let groups = parse_plan(plan).unwrap();
+        assert_eq!(groups[0].labels, vec!["x".to_owned()]);
+        assert_eq!(groups[0].skipped, vec!["skipped one".to_owned()]);
+        assert!(groups[1].labels.is_empty());
+        assert_eq!(groups[1].skipped, vec!["skipped two".to_owned()]);
+        assert!(parse_plan("K\torphan\n").is_err());
     }
 
     #[test]

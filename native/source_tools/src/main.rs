@@ -2,7 +2,7 @@ use narwhal_source_tools::*;
 use serde_json::{json, Value};
 use std::{
     io::{self, Read},
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 fn main() {
     if let Err(e) = run() {
@@ -201,6 +201,10 @@ fn run() -> Result<(), String> {
                     "--manifest-path",
                 ])
                 .arg(root.join("native/source_tools/Cargo.toml"))
+                .args(lean_test_selection(
+                    &root,
+                    std::env::var("NW_SOURCE_TOOLS_TESTS").ok(),
+                )?)
                 // A separate target: rebuilding the binary in place would replace the
                 // executable other gate groups are running from this same cache.
                 .arg("--target-dir")
@@ -286,4 +290,93 @@ fn run() -> Result<(), String> {
         _ => return Err(format!("unknown command: {command}")),
     }
     Ok(())
+}
+
+/// Release, packaging and platform qualification test binaries: the lean gate profile
+/// (`NW_SOURCE_TOOLS_TESTS=lean`) does not run them; the full profile always does.
+pub const RELEASE_QUALIFICATION_TESTS: &[&str] = &[
+    "linux_release_mutations",
+    "pure_packaging_closure",
+    "release_pdf_closure",
+    "ui_offline_package",
+    "windows_host_core_release",
+    "windows_preclose_release",
+    "windows_release_mutations",
+    "windows_transport",
+];
+
+/// The cargo test selection: nothing (every target) for the full profile; for `lean`, the
+/// library, the binaries and every integration test except the release qualification ones.
+fn lean_test_selection(root: &Path, profile: Option<String>) -> Result<Vec<String>, String> {
+    match profile.as_deref() {
+        None | Some("") | Some("full") => Ok(Vec::new()),
+        Some("lean") => {
+            let dir = root.join("native/source_tools/tests");
+            let mut names: Vec<String> = std::fs::read_dir(&dir)
+                .map_err(|e| format!("{}: {e}", dir.display()))?
+                .filter_map(|e| e.ok())
+                .filter_map(|e| {
+                    let name = e.file_name().into_string().ok()?;
+                    name.strip_suffix(".rs").map(str::to_owned)
+                })
+                .collect();
+            names.sort();
+            for required in RELEASE_QUALIFICATION_TESTS {
+                if !names.iter().any(|n| n == required) {
+                    return Err(format!("release qualification test {required} is missing"));
+                }
+            }
+            let mut args = vec!["--lib".to_owned(), "--bins".to_owned()];
+            for n in names {
+                if !RELEASE_QUALIFICATION_TESTS.contains(&n.as_str()) {
+                    args.push("--test".into());
+                    args.push(n);
+                }
+            }
+            Ok(args)
+        }
+        Some(other) => Err(format!("unknown NW_SOURCE_TOOLS_TESTS profile {other:?}")),
+    }
+}
+
+#[cfg(test)]
+mod lean_selection_tests {
+    use super::*;
+
+    #[test]
+    fn lean_excludes_exactly_the_release_qualification_tests() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        assert!(lean_test_selection(&root, None).unwrap().is_empty());
+        assert!(lean_test_selection(&root, Some("full".into()))
+            .unwrap()
+            .is_empty());
+        let lean = lean_test_selection(&root, Some("lean".into())).unwrap();
+        assert_eq!(&lean[..2], &["--lib".to_owned(), "--bins".to_owned()]);
+        // An independent copy of the reviewed exclusions: a dropped or added one is RED.
+        let excluded = [
+            "linux_release_mutations",
+            "pure_packaging_closure",
+            "release_pdf_closure",
+            "ui_offline_package",
+            "windows_host_core_release",
+            "windows_preclose_release",
+            "windows_release_mutations",
+            "windows_transport",
+        ];
+        assert_eq!(RELEASE_QUALIFICATION_TESTS, &excluded[..]);
+        for t in excluded {
+            assert!(!lean.iter().any(|a| a == t), "{t} must not run in lean");
+        }
+        let files = std::fs::read_dir(root.join("native/source_tools/tests"))
+            .unwrap()
+            .count();
+        assert_eq!(
+            lean.len(),
+            2 + 2 * (files - excluded.len()),
+            "every other test runs"
+        );
+        assert!(lean.iter().any(|a| a == "contracts"));
+        assert!(lean.iter().any(|a| a == "python_retirement"));
+        assert!(lean_test_selection(&root, Some("fast".into())).is_err());
+    }
 }

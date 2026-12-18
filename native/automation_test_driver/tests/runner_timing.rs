@@ -865,9 +865,72 @@ fi
 ];
 // (current, HEAD9853d5b1) text: each current text must occur exactly once and is restored
 // to its reviewed base before the base identity is checked.
-const REVIEWED_REPLACEMENTS: [(&str, &str); 50] = [
-    // g37-offset: the retired Python Offset dispatch suites (now Rust-pinned in
-    // native/pure_core/tests/curve_offset.rs) are removed from the pure-suite array.
+const REVIEWED_REPLACEMENTS: [(&str, &str); 52] = [
+    // g38-lean-gate: the gate profile selector and lean skip in `run`, and the lean
+    // source-tools contracts split; the full profile runs exactly the base suites.
+    (
+        r#"# Gate profiles (NW_GATE_PROFILE): `full` runs every suite; `lean` (the default for parallel
+# gates, NARWHAL_GATE_LANES>1) skips Blender build, packaging, platform and release
+# qualification -- the rhino3dm document mirror groups, the Windows/Linux release builds and
+# the release-qualification source-tools contracts -- and keeps only a Blender GUI smoke
+# set (startup, draw, pick, one command, save/reopen, the exact-geometry audits). Nothing
+# is deleted: a skipped suite is planned as `K` (never `S`), printed as
+# "SKIPPED (lean profile)" and never counted as passed. The Blender self-check runs in lean
+# only when blender_patches/ changed since NW_GATE_BASE (unset: it always runs).
+if [[ -z "${NW_GATE_PROFILE:-}" ]]; then
+    if [[ -n "${GATE_MODE:-}" || "${GATE_LANES:-1}" != 1 ]]; then NW_GATE_PROFILE=lean; else NW_GATE_PROFILE=full; fi
+fi
+case "$NW_GATE_PROFILE" in
+    full | lean) export NW_GATE_PROFILE ;;
+    *) echo "error: unknown NW_GATE_PROFILE: $NW_GATE_PROFILE" >&2; exit 2 ;;
+esac
+LEAN_SKIP_GROUPS=" mirror-build mirror-mutations mirror-app mirror-hosts adapter-snapshot "
+LEAN_SMOKE_GROUPS=" gui gui-heavy gui-display gui-sweep history surfacing-sweep "
+LEAN_SKIP_LABELS=$'packaging: assemble Windows release\npreflight: Windows build contracts\nRust platform-core Windows release\nRust platform-core Linux release\nsource-tools Rust release-qualification contracts'
+LEAN_SMOKE_LABELS=$'spike/ui_smoke.py\nspike/test_startup_layout.py\nspike/test_app_drawn.py\nspike/test_group_pick.py\nspike/addon_e2e.py\nspike/test_file_commands.py\nspike/audit_representation.py\nspike/test_tessellate.py\nspike/test_boolean.py\nspike/test_boolean_multiple.py\nexact Join command publication mutations'
+lean_skips() {
+    local label=$1 group=${GATE_CURRENT:-}
+    [[ "$NW_GATE_PROFILE" == lean ]] || return 1
+    [[ "$LEAN_SKIP_GROUPS" != *" $group "* ]] || return 0
+    if [[ "$LEAN_SMOKE_GROUPS" == *" $group "* || "$group" == blender-* ]]; then
+        grep -qxF -- "$label" <<<"$LEAN_SMOKE_LABELS" && return 1
+        return 0
+    fi
+    grep -qxF -- "$label" <<<"$LEAN_SKIP_LABELS" && return 0
+    if [[ "$label" == "packaging: Blender build" && -n "${NW_GATE_BASE:-}" ]]; then
+        git -C "$ROOT" diff --quiet "$NW_GATE_BASE" HEAD -- blender_patches && return 0
+    fi
+    return 1
+}
+run() {
+    local label=$1
+    shift
+    if lean_skips "$label"; then
+        if [[ "${GATE_MODE:-}" == plan ]]; then
+            printf 'K\t%s\n' "$label" >> "$GATE_PLAN"
+        elif gate_live; then
+            printf '\nSKIPPED (lean profile): %s\n' "$label"
+        fi
+        return 0
+    fi
+"#,
+        r#"run() {
+    local label=$1
+    shift
+"#,
+    ),
+    (
+        r#"if [[ "$NW_GATE_PROFILE" == lean ]]; then
+    run "source-tools Rust contracts (lean: release qualification excluded)" \
+        env NW_SOURCE_TOOLS_TESTS=lean scripts/source_tools.sh test
+    run "source-tools Rust release-qualification contracts" false   # planned as K: never runs in lean
+else
+    run "source-tools Rust contracts" scripts/source_tools.sh test
+fi
+"#,
+        r#"run "source-tools Rust contracts" scripts/source_tools.sh test
+"#,
+    ),
     (
         "    spike/test_line_samples.py\n",
         "    spike/test_offset_fit_native.py\n    spike/test_line_samples.py\n",
