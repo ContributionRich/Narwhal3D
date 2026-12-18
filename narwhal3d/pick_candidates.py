@@ -438,7 +438,11 @@ def at(ui, area, space, region, x, y, mode='object'):
             return None, slack
         return depth_tree.ray_cast(Vector(start), direction, length)[0], slack
 
-    def record(index, point, distance):
+    def record(index, point, distance, front=None):
+        # ``front``: ``(depth-BVH hit, slack)`` already cast along the very ray that found
+        # ``point``. A face-interior hit must be judged on that ray: re-projecting it and
+        # unprojecting a second binary32 ray lands elsewhere on an oblique face, and the
+        # face then hid itself (MEASURED: 1 of 4 face-centre clicks on a lone cube missed).
         projected = ui._project_with_depth(region, rv, point)
         if (projected is None or not (0 <= projected[0] < region.width
                                      and 0 <= projected[1] < region.height)):
@@ -446,7 +450,13 @@ def at(ui, area, space, region, x, y, mode='object'):
         # Raycast at the actual tolerance hit, not the cursor centre. A tiny
         # foreground face may cover one but not the other.
         depth = ui._view_depth(rv, point)
-        if depth_tree is not None:
+        if depth_tree is not None and front is not None:
+            front, ray_slack = front
+            if front is not None:
+                ray_depth = ui._view_depth(rv, front)
+                if depth > ray_depth + max(1e-5 * max(1.0, abs(ray_depth)), ray_slack):
+                    return
+        elif depth_tree is not None:
             xy = projected[:2]
             origin, direction, limit = ray_at(xy)
             if not rv.is_perspective:
@@ -475,15 +485,19 @@ def at(ui, area, space, region, x, y, mode='object'):
     if bounds is not None:
         # The face-interior hit is compared with the depth BVH: cast it from the same
         # clipped start, or its own binary32 error could hide the face behind itself.
-        start, length, _slack = native_selection.occlusion_ray(
+        start, length, slack = native_selection.occlusion_ray(
             origin, direction, limit, *bounds)
         origin, limit = (Vector(start), length) if start is not None else (origin, None)
+    front = None
+    if depth_tree is not None and limit is not None:
+        # The nearest drawn face on the cursor ray, cast exactly like the candidates below.
+        front = (depth_tree.ray_cast(origin, direction, limit)[0], slack)
     for index in (reached if limit is not None else ()):
         if candidates[index].tree is None or candidates[index].key[1] == 'Occluder':
             continue
         point = candidates[index].tree.ray_cast(origin, direction, limit)[0]
         if point is not None:
-            record(index, point, 0.0)
+            record(index, point, 0.0, front)
     priority = {'Vertex': 0, 'Segment': 1, 'Edge': 2, 'Face': 3, 'Object': 4}
     hits = [(index, distance, depth) for index, (distance, depth) in distances.items()]
     hits.sort(key=lambda row: (priority[candidates[row[0]].key[1]], row[1], row[2], row[0]))
