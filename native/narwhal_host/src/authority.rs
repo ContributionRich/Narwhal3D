@@ -445,7 +445,8 @@ pub fn display_of(doc: &hd::Document, id: hd::Id) -> Result<Option<Geometry>, St
                 .collect();
             Some(Geometry::Brep { faces, edges })
         }
-        D::Points(_) | D::Unsupported(_) => None,
+        // Annotations (text, dimensions, leaders) are not drawn by the host yet.
+        D::Points(_) | D::Unsupported(_) | D::Annotation(_) => None,
     })
 }
 
