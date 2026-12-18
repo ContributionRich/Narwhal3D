@@ -647,6 +647,8 @@ if command -v cargo >/dev/null 2>&1; then
     gate_group welcome --after packaging
     run "Rust native startup entry" cargo +1.95.0 test \
         --manifest-path native/startup/Cargo.toml --locked --offline
+    run "Rust app settings/data paths" cargo +1.95.0 test \
+        --manifest-path native/app_paths/Cargo.toml --locked --offline
     run "Rust welcome window" cargo +1.95.0 test \
         --manifest-path native/welcome/Cargo.toml --locked --offline
     run "Rust portable installer" cargo +1.95.0 test \

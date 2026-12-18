@@ -20,6 +20,8 @@ sha2 = "=0.10.9"
 narwhal_command_core = { path = "../command_core" }
 # Shared recent-files (MRU) contract (#519), also linked directly by native/welcome.
 narwhal-startup = { path = "../startup" }
+# The app's settings-file and data-folder locations, shared with native/host_document.
+narwhal-app-paths = { path = "../app_paths" }
 
 [profile.dev]
 debug = 0

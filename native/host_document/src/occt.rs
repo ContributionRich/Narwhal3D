@@ -226,12 +226,23 @@ fn two_pass(what: &str, call: impl Fn(*mut u8, usize) -> i64) -> Result<Vec<u8>>
     if n <= 0 {
         return Err(Error::new(format!("{what}: geometry-core failure {n}")));
     }
-    let mut out = vec![0u8; n as usize];
-    let k = call(out.as_mut_ptr(), out.len());
-    if k != n {
-        return Err(Error::new(format!("{what}: geometry-core failure {k}")));
+    // Some producers (STEP export) run again on each call and may report a slightly
+    // different length the second time (MEASURED: +1 byte under parallel tests): give the
+    // second pass headroom and accept any result that fit; retry once if not.
+    let mut need = n;
+    for _ in 0..2 {
+        let mut out = vec![0u8; (need + need / 16 + 4096) as usize];
+        let k = call(out.as_mut_ptr(), out.len());
+        if k <= 0 {
+            return Err(Error::new(format!("{what}: geometry-core failure {k}")));
+        }
+        if k as usize <= out.len() {
+            out.truncate(k as usize);
+            return Ok(out);
+        }
+        need = k;
     }
-    Ok(out)
+    Err(Error::new(format!("{what}: the result size kept changing")))
 }
 
 /// Exact masters as one STEP file (STEPControl_AsIs: analytic faces stay analytic), in

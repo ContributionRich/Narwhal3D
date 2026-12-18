@@ -27,6 +27,7 @@ pub mod display;
 mod ffi;
 mod history;
 mod io;
+pub mod read_only_model;
 pub mod audit;
 pub mod states;
 pub mod autosave;

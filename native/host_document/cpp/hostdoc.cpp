@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
+#include <ctime>
 #include <functional>
 #include <map>
 #include <memory>
@@ -520,20 +521,34 @@ void* nhd_open(const char* path, char** error) {
     return result;
 }
 
+// `YYYYmmdd-HHMMSS` of `secs` (Unix time) in LOCAL time, as the app's autosave stamps
+// (datetime.now().strftime). Writes 16 bytes (NUL included); 0 on success.
+int nhd_local_stamp(int64_t secs, char* out) {
+    const std::time_t t = static_cast<std::time_t>(secs);
+    std::tm tm{};
+#if defined(_WIN32)
+    if (localtime_s(&tm, &t) != 0) return 1;
+#else
+    if (!localtime_r(&t, &tm)) return 1;
+#endif
+    return std::strftime(out, 16, "%Y%m%d-%H%M%S", &tm) == 15 ? 0 : 1;
+}
+
 void nhd_close(void* model) { delete static_cast<Model*>(model); }
 
-uint8_t* nhd_export(void* model, size_t* size, char** error) {
+// The opened model is read-only after open: every entry point below takes `const void*`.
+uint8_t* nhd_export(const void* model, size_t* size, char** error) {
     uint8_t* r = nullptr;
-    guard(error, [&] { r = give(export_model(static_cast<Model*>(model)->model), size); });
+    guard(error, [&] { r = give(export_model(static_cast<const Model*>(model)->model), size); });
     return r;
 }
 
 // The exact geometry and attribute archives of one opened object.
-uint8_t* nhd_object_archive(void* model, const uint8_t* id16, int attributes, size_t* size, char** error) {
+uint8_t* nhd_object_archive(const void* model, const uint8_t* id16, int attributes, size_t* size, char** error) {
     uint8_t* r = nullptr;
     guard(error, [&] {
         ON_UUID id; std::memcpy(&id, id16, 16);
-        const auto* c = geometry_component(static_cast<Model*>(model)->model, id);
+        const auto* c = geometry_component(static_cast<const Model*>(model)->model, id);
         if (!c) throw std::runtime_error("no such object in the opened document");
         r = give(attributes ? archive_of(*c->Attributes(nullptr)) : archive_of(*c->Geometry(nullptr)), size);
     });
@@ -994,9 +1009,9 @@ uint8_t* nhd_nurbs_surface(int rational, int order_u, int order_v, int count_u, 
 //              geom kind (0 source, 1 archive), [geom blob if 1], [attr fields if attr kind != 0]].
 // Objects of the opened file absent from the plan are deleted; source/source objects stay
 // exactly as read and in their order; every other object is (re)added after them in plan order.
-int nhd_save(void* model, const uint8_t* plan, size_t n, const char* path, char** error) {
+int nhd_save(const void* model, const uint8_t* plan, size_t n, const char* path, char** error) {
     return guard(error, [&] {
-        const Model& open = *static_cast<Model*>(model);
+        const Model& open = *static_cast<const Model*>(model);
         // Removed source components, kept alive while `fresh` borrows their objects (declared
         // first so they outlive it).
         std::map<std::string, ON_ModelComponentReference> held;
@@ -1467,7 +1482,8 @@ int nhd_write_fixture(const char* path, char** error) {
 // one of each annotation class (text, linear dimension, leader, text dot). Ids are fixed:
 // objects 00..00tt, groups ..BB tt, materials ..CC tt, blocks ..DD tt.
 // The audit fixture: a valid line (tag 1), a NURBS curve whose knots decrease (tag 2,
-// invalid), an instance of a block definition the file does not hold (tag 3).
+// invalid), an instance of a block definition the file does not hold (tag 3), an instance
+// (tag 4) of definition "Loop" whose member (0x20) is an instance of Loop itself,.
 extern "C" int nhd_write_audit_fixture(const char* path, char** error) {
     return guard(error, [&] {
         ONX_Model model;
@@ -1489,6 +1505,24 @@ extern "C" int nhd_write_audit_fixture(const char* path, char** error) {
         ref->m_instance_definition_uuid = ON_nil_uuid; ref->m_instance_definition_uuid.Data4[7] = 0x77;
         ref->m_xform = ON_Xform::IdentityTransformation;
         add(ref, 3);
+        // a block definition whose member is an instance of itself, and an instance of it
+        ON_UUID loop = ON_nil_uuid; loop.Data4[6] = 0x66; loop.Data4[7] = 1;
+        ON_UUID member = ON_nil_uuid; member.Data4[7] = 0x20;
+        {
+            ON_InstanceRef* self_ref = new ON_InstanceRef();
+            self_ref->m_instance_definition_uuid = loop; self_ref->m_xform = ON_Xform::IdentityTransformation;
+            ON_3dmObjectAttributes a;
+            a.m_uuid = member; a.m_layer_index = base; a.SetMode(ON::idef_object);
+            if (model.AddModelGeometryComponent(self_ref, &a).IsEmpty()) throw std::runtime_error("the audit fixture refused the member");
+            delete self_ref;
+            ON_InstanceDefinition d; d.SetId(loop); d.SetName(L"Loop");
+            ON_SimpleArray<ON_UUID> members; members.Append(member);
+            d.SetInstanceGeometryIdList(members);
+            if (model.AddModelComponent(d, false).IsEmpty()) throw std::runtime_error("the audit fixture refused the definition");
+            ON_InstanceRef* top = new ON_InstanceRef();
+            top->m_instance_definition_uuid = loop; top->m_xform = ON_Xform::IdentityTransformation;
+            add(top, 4);
+        }
         if (!model.Write(path, 8)) throw std::runtime_error("cannot write the audit fixture");
     });
 }

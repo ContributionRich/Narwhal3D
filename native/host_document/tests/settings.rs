@@ -51,7 +51,8 @@ fn reads_units_text_cplanes_and_views() {
     let s = Scratch::new("set-read");
     let doc = Document::open_3dm(&fixture(&s)).unwrap();
     assert_eq!(doc.units(), (UNITS_MILLIMETERS, 0.001));
-    let text: Vec<_> = doc.document_user_text().iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    let all = doc.document_user_text();
+    let text: Vec<_> = all.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
     assert_eq!(text, [("Owner", "Shop"), ("Job", "42")]);
     assert_eq!(doc.named_cplanes().len(), 1);
     let c = &doc.named_cplanes()[0];
@@ -156,7 +157,8 @@ fn document_and_object_user_text() {
     let out = s.file("text.3dm");
     doc.save_3dm(&out).unwrap();
     let again = Document::open_3dm(&out).unwrap();
-    let text: Vec<_> = again.document_user_text().iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    let all = again.document_user_text();
+    let text: Vec<_> = all.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
     assert_eq!(text, [("Job", "43"), ("Rev", "B")]);
     assert_eq!(again.object(oid(1)).unwrap().attributes.user_strings, [("Part".to_string(), "P-1".to_string())]);
     doc.undo().unwrap();

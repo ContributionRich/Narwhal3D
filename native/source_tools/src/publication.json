@@ -103,7 +103,11 @@
       "native/startup/src/fixtures.rs",
       "native/startup/src/pe.rs",
       "native/startup/src/windows_packaging.rs",
-      "native/startup/src/windows_qualification.rs"
+      "native/startup/src/windows_qualification.rs",
+      "native/app_paths/.gitignore",
+      "native/app_paths/Cargo.lock",
+      "native/app_paths/Cargo.toml",
+      "native/app_paths/src/lib.rs"
     ]
   },
   "PATCH_FILES": {
