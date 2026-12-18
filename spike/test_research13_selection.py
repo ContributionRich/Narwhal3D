@@ -264,6 +264,8 @@ check(prop("seldup") == (["E"], "Found 1 duplicate. 1 object added to selection.
 import ctypes as _ctypes
 check(_ctypes.sizeof(commands.native_command._SelObject) == 88,
       "_SelObject ctypes layout matches 88-byte NcSelectionObject")
+check(_ctypes.sizeof(commands.native_command._SelRequest) == 176,
+      "_SelRequest ctypes layout matches 176-byte NcSelectionRequest")
 
 ctx = fixture()
 ctx.model.add_object(bridge.make_box((0, 0, 0), (2, 2, 0), 2), "FrontBox", 0)

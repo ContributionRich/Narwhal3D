@@ -885,7 +885,8 @@ _SelRequest = type("_SelRequest", (ctypes.Structure,), {"_fields_": [
     (f"{n}{s}", t) for n in ("rows", "report") for s, t in (("", ctypes.c_void_p), ("_capacity", _SIZE),
                                                             ("_len", _SIZE))] + [
     ("has_report", _U32), ("reserved", _U32)] + [
-    (f"{n}{s}", t) for n in ("groups", "arguments") for s, t in (("", ctypes.c_void_p), ("_count", _SIZE))]})
+    (f"{n}{s}", t) for n in ("groups", "arguments") for s, t in (("", ctypes.c_void_p), ("_count", _SIZE))] + [
+    ("object_size", _SIZE)]})
 
 
 def _texts(names):
@@ -919,7 +920,7 @@ def _selection(fn, command, rows, before, wanted=(), found=(), groups=(), args=(
         record = _SelRequest(ABI, ctypes.sizeof(_SelRequest), command, 0, ctypes.addressof(table), len(rows),
                              *texts[0][1:], ctypes.addressof(order), len(wanted), *texts[1][1:],
                              ctypes.addressof(rows_out), rows_cap, 0, ctypes.addressof(report), report_cap, 0, 0, 0,
-                             *texts[2][1:], *texts[3][1:])
+                             *texts[2][1:], *texts[3][1:], ctypes.sizeof(_SelObject))
         status = fn(ctypes.byref(record))
         if status != CAPACITY:
             break

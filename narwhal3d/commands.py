@@ -22656,6 +22656,7 @@ def _depth_visible_pixels(ui, pick_candidates, region, rv3d, rect):
         return {}
     try:
         import gpu
+        import numpy as np
         from gpu_extras.batch import batch_for_shader
         off = gpu.types.GPUOffScreen(w, h)
         try:
@@ -22676,6 +22677,7 @@ def _depth_visible_pixels(ui, pick_candidates, region, rv3d, rect):
                             gpu.matrix.load_projection_matrix(rv3d.perspective_matrix)
                             gpu.matrix.load_identity()
                             shader = gpu.shader.from_builtin("UNIFORM_COLOR")
+                            shader.bind()
                             for idx, cand in enumerate(candidates, 1):
                                 pts = [p for tri in cand.triangles for p in tri]
                                 batch = batch_for_shader(shader, "TRIS", {"pos": pts})
@@ -22684,7 +22686,10 @@ def _depth_visible_pixels(ui, pick_candidates, region, rv3d, rect):
                                 b = ((idx >> 16) & 255) / 255.0
                                 shader.uniform_float("color", (r, g, b, 1.0))
                                 batch.draw(shader)
-                            buf = fb.read_color(x0, y0, x1 - x0, y1 - y0, 4, 0, "UBYTE")
+                            rw, rh = x1 - x0, y1 - y0
+                            buf = fb.read_color(x0, y0, rw, rh, 4, 0, "UBYTE")
+                            buf.dimensions = rw * rh * 4
+                            arr = np.array(buf, dtype=np.uint8).reshape(-1, 4)
                         finally:
                             gpu.matrix.pop()
                     finally:
@@ -22693,13 +22698,15 @@ def _depth_visible_pixels(ui, pick_candidates, region, rv3d, rect):
                     gpu.state.blend_set(old_blend)
                     gpu.state.depth_mask_set(old_mask)
                     gpu.state.depth_test_set(old_depth)
+            cids = (arr[:, 0].astype(np.uint32)
+                    | (arr[:, 1].astype(np.uint32) << 8)
+                    | (arr[:, 2].astype(np.uint32) << 16))
+            unique_ids, id_counts = np.unique(cids[(cids >= 1) & (cids <= len(candidates))],
+                                              return_counts=True)
             counts = {}
-            for row in buf:
-                for px in row:
-                    cid = int(px[0]) | (int(px[1]) << 8) | (int(px[2]) << 16)
-                    if 1 <= cid <= len(candidates):
-                        name = candidates[cid - 1].key[0]
-                        counts[name] = counts.get(name, 0) + 1
+            for cid, cnt in zip(unique_ids.tolist(), id_counts.tolist()):
+                name = candidates[cid - 1].key[0]
+                counts[name] = counts.get(name, 0) + cnt
             return counts
         finally:
             off.free()

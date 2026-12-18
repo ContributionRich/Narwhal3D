@@ -704,6 +704,7 @@ pub struct SelectionRequest {
     pub group_count: usize,
     pub arguments: *const crate::TextRef,
     pub argument_count: usize,
+    pub object_size: usize,
 }
 
 const MAX_SELECTION_ITEMS: usize = 1 << 20;
@@ -839,7 +840,7 @@ unsafe fn validate_request<'a>(
     let req_span = Span::of(request, 1, 1)?;
     let r = &*request;
     header_ok(r.version, r.size, std::mem::size_of::<SelectionRequest>())?;
-    if r.reserved != 0 {
+    if r.reserved != 0 || r.object_size != std::mem::size_of::<SelectionObject>() {
         return Err(MALFORMED);
     }
     Ok((r, req_span))

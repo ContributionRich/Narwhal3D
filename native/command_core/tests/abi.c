@@ -23,7 +23,7 @@ _Static_assert(sizeof(NcControllerOutcome) == 40, "controller outcome");
 _Static_assert(sizeof(NcControllerAction) == 72, "controller action");
 _Static_assert(sizeof(NcEffectPoints) == 48, "effect points");
 _Static_assert(sizeof(NcSelectionObject) == 88, "selection object");
-_Static_assert(sizeof(NcSelectionRequest) == 168, "selection request");
+_Static_assert(sizeof(NcSelectionRequest) == 176, "selection request");
 _Static_assert(sizeof(NcPolygonState) == 80, "polygon state");
 _Static_assert(sizeof(NcBevelState) == 80, "bevel state");
 _Static_assert(sizeof(NcExtrudeState) == 96, "extrude state");
@@ -800,6 +800,7 @@ int main(void) {
     sel.object_count = 2;
     sel.rows = rows;
     sel.rows_capacity = 2;
+    sel.object_size = sizeof(NcSelectionObject);
     CHECK(nc_selection_compute(&sel) == NC_OK && sel.rows_len == 1 && rows[0] == 0);
     CHECK(sel.apply == NC_APPLY_VIEWPORT);
 
@@ -819,8 +820,11 @@ int main(void) {
     vis_sel.object_count = 3;
     vis_sel.rows = vis_rows;
     vis_sel.rows_capacity = 3;
+    vis_sel.object_size = sizeof(NcSelectionObject);
     CHECK(nc_selection_compute(&vis_sel) == NC_OK && vis_sel.rows_len == 1 && vis_rows[0] == 0);
     CHECK(vis_sel.apply == NC_APPLY_DOCUMENT);
+    vis_sel.object_size = 80;
+    CHECK(nc_selection_compute(&vis_sel) == NC_MALFORMED);
 
     /* Polygon (#321): nc_session_polygon_state reports live state and CreatePolygon points. */
     NcSessionConfig polygoning = {NC_ABI_VERSION, sizeof polygoning, NC_COMMAND_POLYGON, 0, 9, NULL};

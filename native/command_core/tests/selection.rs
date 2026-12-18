@@ -157,6 +157,7 @@ fn request(
         group_count: 0,
         arguments: ptr::null(),
         argument_count: 0,
+        object_size: size_of::<SelectionObject>(),
     }
 }
 
@@ -862,6 +863,7 @@ fn ffi_maybe_uninit_capacity_ok_overlap_and_wrap_checks() {
         group_count: 0,
         arguments: ptr::null(),
         argument_count: 0,
+        object_size: size_of::<SelectionObject>(),
     };
     assert_eq!(unsafe { nc_selection_compute(&mut r) }, CAPACITY);
     assert_eq!(r.rows_len, 2);
@@ -923,6 +925,7 @@ fn ffi_maybe_uninit_capacity_ok_overlap_and_wrap_checks() {
         group_count: 0,
         arguments: ptr::null(),
         argument_count: 0,
+        object_size: size_of::<SelectionObject>(),
     };
     assert_eq!(unsafe { nc_selection_compute(&mut r_alias) }, MALFORMED);
 
@@ -962,4 +965,10 @@ fn ffi_maybe_uninit_capacity_ok_overlap_and_wrap_checks() {
     bad_res[0].reserved = 1;
     let mut r_res = request(SELECT_VISIBLE, &bad_res, &mut shared, &mut text);
     assert_eq!(unsafe { nc_selection_compute(&mut r_res) }, MALFORMED);
+
+    // 5. Wrong object_size (stale caller/layout stride mismatch) -> MALFORMED
+    let mut r_obj_size = request(SELECT_VISIBLE, &rows, &mut shared, &mut text);
+    r_obj_size.object_size = 80;
+    assert_eq!(unsafe { nc_selection_compute(&mut r_obj_size) }, MALFORMED);
+    assert_eq!(unsafe { nc_selection_report(&mut r_obj_size) }, MALFORMED);
 }

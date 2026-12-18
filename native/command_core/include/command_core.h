@@ -898,6 +898,7 @@ typedef struct {
     size_t group_count;
     const NcText *arguments;        /* property commands: the typed answers */
     size_t argument_count;
+    size_t object_size;             /* must equal sizeof(NcSelectionObject) */
 } NcSelectionRequest;
 
 int32_t nc_selection_compute(NcSelectionRequest *request);
