@@ -178,7 +178,8 @@
       "sweep_frames",
       "conics_net",
       "dxf_export_plan",
-      "vector_export_job"
+      "vector_export_job",
+      "detmath_lint"
     ]
   },
   "RUST_INTEGRATION_FILES": {
@@ -499,7 +500,28 @@
       "native/pure_core/tests/dxf_export_plan.h",
       "native/pure_core/tests/dxf_export_plan.rs",
       "native/pure_core/tests/vector_export_job.h",
-      "native/pure_core/tests/vector_export_job.rs"
+      "native/pure_core/tests/vector_export_job.rs",
+      "native/pure_core/tests/data/extrudecrv_taper_frozen.portable",
+      "native/pure_core/tests/data/preview_arc_frozen.portable",
+      "native/pure_core/tests/data/preview_polygon_frozen.portable",
+      "native/pure_core/tests/detmath_lint.rs",
+      "native/pure_core/tests/fixtures/PORTABLE_MATH.md",
+      "native/pure_core/tests/fixtures/calc_golden.portable",
+      "native/pure_core/tests/fixtures/catenary_numeric.portable",
+      "native/pure_core/tests/fixtures/coil_numeric.portable",
+      "native/pure_core/tests/fixtures/coords_golden.portable",
+      "native/pure_core/tests/fixtures/curvex_arc_frozen_linux.portable",
+      "native/pure_core/tests/fixtures/curvex_arc_parts_linux.portable",
+      "native/pure_core/tests/fixtures/display_record_frozen_linux.portable",
+      "native/pure_core/tests/fixtures/dxf_approx_frozen_linux.portable",
+      "native/pure_core/tests/fixtures/interpolate_math.portable",
+      "native/pure_core/tests/fixtures/nurbs_display.portable",
+      "native/pure_core/tests/fixtures/surface_display_random_linux.portable",
+      "native/pure_core/tests/fixtures/surface_grid_frozen_linux.portable",
+      "native/pure_core/tests/fixtures/surface_records_eval_linux.portable",
+      "native/pure_core/tests/fixtures/surface_records_more_linux.portable",
+      "native/pure_core/tests/fixtures/svgpath_golden.portable",
+      "native/pure_core/tests/portable/mod.rs"
     ]
   },
   "RUST_REQUIRED_MODULE_FILES": {
