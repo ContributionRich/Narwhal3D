@@ -13,6 +13,7 @@ pub mod mode_swaps;
 pub mod planarsrf;
 pub mod planarsrf_plan;
 pub mod plane;
+pub mod pyramid;
 pub mod selected_modes;
 pub mod srfpt;
 pub mod tube;
