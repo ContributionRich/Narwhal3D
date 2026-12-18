@@ -187,7 +187,8 @@
       "volume_moments",
       "check_report",
       "show_edges",
-      "hydrostatics_golden"
+      "hydrostatics_golden",
+      "obj_import"
     ]
   },
   "RUST_INTEGRATION_FILES": {
@@ -537,7 +538,8 @@
       "native/pure_core/tests/area_moments.rs",
       "native/pure_core/tests/volume_moments.rs",
       "native/pure_core/tests/show_edges.rs",
-      "native/pure_core/tests/hydrostatics_golden.rs"
+      "native/pure_core/tests/hydrostatics_golden.rs",
+      "native/pure_core/tests/obj_import.rs"
     ]
   },
   "RUST_REQUIRED_MODULE_FILES": {
@@ -589,7 +591,8 @@
       "native/pure_core/src/check_report.rs",
       "native/pure_core/src/show_edges.rs",
       "native/pure_core/src/hydrostatics.rs",
-      "native/pure_core/src/stl_import.rs"
+      "native/pure_core/src/stl_import.rs",
+      "native/pure_core/src/obj_import.rs"
     ]
   },
   "PURE_CORE_PARSE_EXPORTS": {

@@ -19,6 +19,7 @@ pub mod hydrostatics;
 pub mod layer_states_session;
 pub mod mode_plan;
 pub mod mode_swaps;
+pub mod obj_import;
 pub mod object_names;
 pub mod planarsrf;
 pub mod planarsrf_plan;

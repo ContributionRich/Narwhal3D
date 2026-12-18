@@ -90,6 +90,7 @@ pub mod nurbs_kinks;
 pub mod nurbs_record;
 mod nurbs_trim;
 pub mod obj;
+pub mod obj_import;
 pub mod offset;
 mod offset_boundary;
 pub mod offset_corners;
