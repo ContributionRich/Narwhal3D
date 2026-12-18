@@ -60,34 +60,6 @@ except ImportError:
     _HAVE_RHINO3DM = False
 
 
-def _oracle_key(name):
-    return str(name).strip().casefold()
-
-
-def _oracle_plan_import(existing, incoming):
-    existing_keys = {_oracle_key(n) for n in existing}
-    decisions = []
-    added = []
-    skipped = []
-    for name in incoming:
-        if _oracle_key(name) in existing_keys:
-            decisions.append(1)
-            skipped.append(name)
-        else:
-            decisions.append(0)
-            added.append(name)
-    return tuple(decisions), tuple(added), tuple(skipped)
-
-
-def _pack_blob(names):
-    parts = [struct.pack("<I", len(names))]
-    for name in names:
-        raw = name.encode("utf-8")
-        parts.append(struct.pack("<I", len(raw)))
-        parts.append(raw)
-    return b"".join(parts)
-
-
 def _sample_records(suffix="1", visible=True, locked=False):
     return [
         {
@@ -201,7 +173,9 @@ class CustomUnitsAndLayerStateNativeTests(unittest.TestCase):
         before = native_uls._native_calls
         decisions, added, skipped = native_uls.plan_layer_state_import(existing, incoming)
         self.assertEqual(native_uls._native_calls, before + 1)
-        self.assertEqual((decisions, added, skipped), _oracle_plan_import(existing, incoming))
+        self.assertEqual(decisions, (1, 0, 1, 0, 1))
+        self.assertEqual(added, ("Draft", "Print"))
+        self.assertEqual(skipped, (" base ", "DETAIL", "STRASSE"))
 
         # Pure LayerStateManager.merge_from preserves existing on clash and adds new ones
         mgr = layer_states.LayerStateManager()
@@ -366,108 +340,8 @@ class CustomUnitsAndLayerStateNativeTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "blank or duplicate"):
             native_uls.plan_layer_state_import(["Base", " base "], ["Draft"])
 
-    def test_direct_c_abi_short_buffer_and_error_contracts(self):
-        native_uls._binding()
-        lib = native_uls._cache[2]
-        plan_fn = lib.narwhal_pure_core_plan_layer_state_import_v1
-        scale_fn = lib.narwhal_pure_core_validate_custom_unit_scale_v1
-
-        existing_blob = _pack_blob(["Base"])
-        incoming_blob = _pack_blob(["base", "Draft", "Print"])
-        e_buf = (ctypes.c_uint8 * len(existing_blob)).from_buffer_copy(existing_blob)
-        i_buf = (ctypes.c_uint8 * len(incoming_blob)).from_buffer_copy(incoming_blob)
-
-        sentinel = native_uls._SENTINEL_U8
-        out_buf = (ctypes.c_uint8 * 4)(sentinel, sentinel, sentinel, sentinel)
-        out_len = ctypes.c_size_t(0xDEAD)
-
-        # Short buffer (cap=2 < 3) returns 1, writes out_len=3, leaves out_buf untouched.
-        rc_short = plan_fn(
-            e_buf, len(existing_blob), i_buf, len(incoming_blob),
-            out_buf, 2, ctypes.byref(out_len),
-        )
-        self.assertEqual(rc_short, 1)
-        self.assertEqual(out_len.value, 3)
-        self.assertEqual(list(out_buf), [sentinel] * 4)
-
-        # Zero-capacity size query returns 1 with null output buffer.
-        out_len.value = 0
-        rc_query = plan_fn(
-            e_buf, len(existing_blob), i_buf, len(incoming_blob),
-            None, 0, ctypes.byref(out_len),
-        )
-        self.assertEqual(rc_query, 1)
-        self.assertEqual(out_len.value, 3)
-
-        # Malformed trailing blob returns -1 and leaves out_len & out_buf untouched.
-        bad_blob = incoming_blob + b"\x00"
-        b_buf = (ctypes.c_uint8 * len(bad_blob)).from_buffer_copy(bad_blob)
-        out_len.value = 999
-        rc_bad = plan_fn(
-            e_buf, len(existing_blob), b_buf, len(bad_blob),
-            out_buf, 4, ctypes.byref(out_len),
-        )
-        self.assertEqual(rc_bad, -1)
-        self.assertEqual(out_len.value, 999)
-        self.assertEqual(list(out_buf), [sentinel] * 4)
-
-        # Success writes exact decisions and leaves trailing sentinel slot untouched.
-        rc_ok = plan_fn(
-            e_buf, len(existing_blob), i_buf, len(incoming_blob),
-            out_buf, 4, ctypes.byref(out_len),
-        )
-        self.assertEqual(rc_ok, 0)
-        self.assertEqual(out_len.value, 3)
-        self.assertEqual(list(out_buf), [1, 0, 0, sentinel])
-
-        # Custom scale C ABI leaves sentinel untouched on refusal (2) and out-of-range (5), writes on OK (0).
-        box = native_uls._sentinel_f64()
-        self.assertEqual(scale_fn(-1.0, ctypes.byref(box)), 2)
-        self.assertTrue(native_uls._untouched_f64(box))
-        self.assertEqual(scale_fn(1e300, ctypes.byref(box)), 5)
-        self.assertTrue(native_uls._untouched_f64(box))
-        self.assertEqual(scale_fn(1e-10, ctypes.byref(box)), 5)
-        self.assertTrue(native_uls._untouched_f64(box))
-        self.assertEqual(scale_fn(0.25, ctypes.byref(box)), 0)
-        self.assertEqual(box.value, 250.0)
-
-        # Layer remap C ABI: short buffer (1), OK (0), ambiguous target (6), ambiguous source (7).
-        remap_fn = lib.narwhal_pure_core_remap_layer_state_targets_v1
-        tp = _pack_blob(["Default", "Arch::Walls", "Struct::Walls"])
-        tn = _pack_blob(["Default", "Walls", "Walls"])
-        sp = _pack_blob(["Arch::Walls", "Missing"])
-        sn = _pack_blob(["Walls", "Missing"])
-        tp_b = (ctypes.c_uint8 * len(tp)).from_buffer_copy(tp)
-        tn_b = (ctypes.c_uint8 * len(tn)).from_buffer_copy(tn)
-        sp_b = (ctypes.c_uint8 * len(sp)).from_buffer_copy(sp)
-        sn_b = (ctypes.c_uint8 * len(sn)).from_buffer_copy(sn)
-        u32_sent = native_uls._SENTINEL_U32
-        r_out = (ctypes.c_uint32 * 3)(u32_sent, u32_sent, u32_sent)
-        r_len = ctypes.c_size_t(0xDEAD)
-
-        self.assertEqual(
-            remap_fn(tp_b, len(tp), tn_b, len(tn), sp_b, len(sp), sn_b, len(sn), r_out, 1, ctypes.byref(r_len)),
-            1,
-        )
-        self.assertEqual(r_len.value, 2)
-        self.assertEqual(list(r_out), [u32_sent] * 3)
-
-        self.assertEqual(
-            remap_fn(tp_b, len(tp), tn_b, len(tn), sp_b, len(sp), sn_b, len(sn), r_out, 3, ctypes.byref(r_len)),
-            0,
-        )
-        self.assertEqual(r_len.value, 2)
-        self.assertEqual(list(r_out), [1, native_uls.LAYER_UNMAPPED, u32_sent])
-
-        amb = _pack_blob(["Default", "Walls"])
-        amb_b = (ctypes.c_uint8 * len(amb)).from_buffer_copy(amb)
-        r_out2 = (ctypes.c_uint32 * 2)(u32_sent, u32_sent)
-        self.assertEqual(
-            remap_fn(tp_b, len(tp), tn_b, len(tn), amb_b, len(amb), amb_b, len(amb), r_out2, 2, ctypes.byref(r_len)),
-            6,
-        )
-        self.assertEqual(r_len.value, 1)
-        self.assertEqual(list(r_out2), [u32_sent, u32_sent])
+    # Raw C ABI short-buffer, sentinel, malformed-blob and remap error contracts
+    # are Rust unit tests in native/pure_core/src/units_layer_states.rs.
 
     def test_missing_empty_stale_and_corrupted_native_refuse_without_fallback(self):
         with tempfile.TemporaryDirectory() as tmp:
