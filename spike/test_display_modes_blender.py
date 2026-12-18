@@ -56,6 +56,8 @@ transitions = (
     "Shaded",
     "Rendered",
     "Wireframe",
+    "Diffuse",
+    "Chrome",
     "Shaded",
 )
 for idx, mode in enumerate(transitions):
