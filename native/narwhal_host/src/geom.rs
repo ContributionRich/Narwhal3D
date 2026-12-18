@@ -164,6 +164,19 @@ fn quad_face(q: [P3; 4]) -> Face {
     }
 }
 
+/// The display face of a planar surface on four corners (the document keeps the
+/// exact openNURBS planar face).
+pub fn planar_quad(c: [P3; 4]) -> Geometry {
+    Geometry::Brep {
+        faces: vec![quad_face(c)],
+        edges: (0..4).map(|i| line(c[i], c[(i + 1) % 4])).collect(),
+    }
+}
+
+pub fn cross3(a: P3, b: P3) -> P3 {
+    cross(a, b)
+}
+
 /// Box on the base corners `c1`, `c2` (projected into the CPlane `x`, `y`) with
 /// `height` along `z` (negative: below the base).
 /// The box's 8 corners in openNURBS `ON_BrepBox` order: the bottom four counter-clockwise
@@ -251,6 +264,90 @@ pub fn translate(g: &mut Geometry, v: P3) -> Result<(), String> {
         Geometry::Mesh { vertices, .. } => {
             for p in vertices {
                 *p = add(*p, v);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Row-major 4x4 of a pure translation.
+pub fn translation(v: P3) -> [f64; 16] {
+    [
+        1.0, 0.0, 0.0, v[0], 0.0, 1.0, 0.0, v[1], 0.0, 0.0, 1.0, v[2], 0.0, 0.0, 0.0, 1.0,
+    ]
+}
+
+/// Row-major 4x4 from command_core's affine columns `[x, y, z, translation]`.
+pub fn from_columns(c: [[f64; 3]; 4]) -> [f64; 16] {
+    let mut m = [0.0; 16];
+    for r in 0..3 {
+        for (k, col) in c.iter().enumerate() {
+            m[4 * r + k] = col[r];
+        }
+    }
+    m[15] = 1.0;
+    m
+}
+
+/// Row-major 4x4 from a 3x4 row-major affine.
+pub fn from_rows(r: [[f64; 4]; 3]) -> [f64; 16] {
+    let mut m = [0.0; 16];
+    for (i, row) in r.iter().enumerate() {
+        m[4 * i..4 * i + 4].copy_from_slice(row);
+    }
+    m[15] = 1.0;
+    m
+}
+
+fn apply(m: &[f64; 16], p: P3) -> P3 {
+    let r = |i: usize| m[4 * i] * p[0] + m[4 * i + 1] * p[1] + m[4 * i + 2] * p[2] + m[4 * i + 3];
+    [r(0), r(1), r(2)]
+}
+
+/// Homogeneous control points under an AFFINE map: exact for rational NURBS (the
+/// weights are unchanged; `x*w` maps linearly plus the translation times `w`).
+fn xform_cvs(cvs: &mut [f64], m: &[f64; 16]) {
+    for h in cvs.chunks_exact_mut(4) {
+        let (x, y, z, w) = (h[0], h[1], h[2], h[3]);
+        for i in 0..3 {
+            h[i] = m[4 * i] * x + m[4 * i + 1] * y + m[4 * i + 2] * z + m[4 * i + 3] * w;
+        }
+    }
+}
+
+/// True when `m` is affine (last row 0 0 0 1).
+pub fn is_affine(m: &[f64; 16]) -> bool {
+    m[12] == 0.0 && m[13] == 0.0 && m[14] == 0.0 && m[15] == 1.0
+}
+
+/// Exact affine transform of any geometry (rotate, scale, mirror, shear). A
+/// projective matrix is refused by name: it would change the weights.
+pub fn transform(g: &mut Geometry, m: &[f64; 16]) -> Result<(), String> {
+    if !is_affine(m) {
+        return Err("only affine transforms are supported".into());
+    }
+    match g {
+        Geometry::Solid(s) => *s = crate::exact::transform(s, m)?,
+        Geometry::Point(p) => *p = apply(m, *p),
+        Geometry::Curve(c) => xform_cvs(&mut c.cvs, m),
+        Geometry::Brep { faces, edges } => {
+            for f in faces {
+                xform_cvs(&mut f.surface.cvs, m);
+                for e in f
+                    .outer_loop
+                    .iter_mut()
+                    .chain(f.inner_loops.iter_mut().flatten())
+                {
+                    xform_cvs(&mut e.cvs, m);
+                }
+            }
+            for e in edges {
+                xform_cvs(&mut e.cvs, m);
+            }
+        }
+        Geometry::Mesh { vertices, .. } => {
+            for p in vertices {
+                *p = apply(m, *p);
             }
         }
     }

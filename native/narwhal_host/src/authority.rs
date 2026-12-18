@@ -21,9 +21,14 @@ use std::path::Path;
 
 pub struct Authority {
     pub doc: hd::Document,
-    /// A pure translation applied by the next record (Move): breps and meshes from a
-    /// file are moved exactly in the authority, not re-encoded.
-    pub pending_translation: Option<[f64; 3]>,
+    /// A row-major affine transform applied by the next record to the objects it
+    /// MODIFIES (Move, Rotate, Scale, Mirror): breps and meshes from a file are
+    /// transformed exactly in the authority, not re-encoded.
+    pub pending_xform: Option<[f64; 16]>,
+    /// For the next edit's ADDED objects, in order: the authority object each one copies
+    /// and the row-major affine transform applied to it (Copy, arrays, copied
+    /// transforms), so a copy keeps the source's exact archive, trims included.
+    pub pending_copies: Vec<(hd::Id, [f64; 16])>,
     /// The exact archive for the next NEW object (a Box's `brep_box`).
     pub pending_archive: Option<std::sync::Arc<[u8]>>,
     /// Where new objects go (Rhino's current layer; not an Undo step). `None` or a
@@ -68,7 +73,8 @@ impl Authority {
     pub fn new() -> Result<Self, String> {
         Ok(Self {
             doc: hd::Document::new().map_err(err)?,
-            pending_translation: None,
+            pending_xform: None,
+            pending_copies: Vec::new(),
             pending_archive: None,
             current_layer: None,
         })
@@ -82,7 +88,8 @@ impl Authority {
         Ok((
             Self {
                 doc,
-                pending_translation: None,
+                pending_xform: None,
+                pending_copies: Vec::new(),
                 pending_archive: None,
                 current_layer: None,
             },
@@ -170,23 +177,57 @@ impl Authority {
         self.edit_layer(layer)
     }
 
+    /// Sets the object mode (ON::object_mode: 0 normal, 1 hidden, 2 locked) of the
+    /// objects `ids` whose mode differs, as ONE Undo step; returns how many changed.
+    /// `only_from`: change only objects currently in that mode (Show, Unlock).
+    pub fn set_modes(
+        &mut self,
+        ids: &[hd::Id],
+        mode: u8,
+        only_from: Option<u8>,
+        name: &str,
+    ) -> Result<usize, String> {
+        let mut changed = Vec::new();
+        for id in ids {
+            let Some(o) = self.doc.object(*id) else {
+                continue;
+            };
+            if o.attributes.mode == mode || only_from.is_some_and(|m| o.attributes.mode != m) {
+                continue;
+            }
+            let mut o = o.clone();
+            o.attributes.mode = mode;
+            changed.push(o);
+        }
+        if changed.is_empty() {
+            return Ok(0);
+        }
+        let n = changed.len();
+        let mut t = self.doc.begin(name);
+        for o in changed {
+            t.replace_object(o).map_err(err)?;
+        }
+        t.commit();
+        Ok(n)
+    }
+
     /// Applies one edit record (objects out, objects in) as ONE authority transaction.
     /// An object that is both removed and added (same id) is a modification. Nothing
     /// changes on failure.
     pub fn apply(&mut self, removed: &[Object], added: &[Object]) -> Result<(), String> {
-        let shift = self.pending_translation.take();
+        let shift = self.pending_xform.take();
+        let mut copies = std::mem::take(&mut self.pending_copies).into_iter();
         let mut archive = self.pending_archive.take();
         let layer = self.layer()?;
         let mut objects = Vec::new();
         for o in added {
             let id = hd::Id(o.id);
             let mut object = match (self.doc.object(id), shift) {
-                (Some(_), Some(v)) => {
-                    let m = [
-                        1.0, 0.0, 0.0, v[0], 0.0, 1.0, 0.0, v[1], 0.0, 0.0, 1.0, v[2], 0.0, 0.0,
-                        0.0, 1.0,
-                    ];
-                    self.doc.transformed_object(id, &m).map_err(err)?
+                (Some(_), Some(m)) => self.doc.transformed_object(id, &m).map_err(err)?,
+                (None, _) if copies.len() > 0 => {
+                    let (from, m) = copies.next().expect("non-empty");
+                    // A copy keeps its source's attributes (layer included), as Rhino's.
+                    self.doc.transformed_object(from, &m).map_err(err)?
                 }
                 _ => {
                     let bytes = match archive.take() {
@@ -386,8 +427,9 @@ pub fn display_object(doc: &hd::Document, id: hd::Id) -> Result<Option<Object>, 
         return Ok(None);
     };
     let a = &o.attributes;
-    // Hidden objects and objects on hidden layers are not displayed.
-    if !a.visible || !layer_shown(doc, a.layer) {
+    // Hidden objects (ON::hidden_object mode or not visible) and objects on hidden
+    // layers are not displayed.
+    if !a.visible || a.mode == 1 || !layer_shown(doc, a.layer) {
         return Ok(None);
     }
     DECODED.with(|n| n.set(n.get() + 1));

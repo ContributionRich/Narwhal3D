@@ -184,6 +184,35 @@ pub fn translate(source: &Source, v: P3) -> Result<Source, String> {
     Ok(Source::Recipe(serde_json::Value::Object(m).to_string()))
 }
 
+/// The recipe solid under the row-major affine `t`: its `xform` becomes `t * xform`.
+/// An OCCT master (no recipe) refuses by name.
+pub fn transform(source: &Source, t: &[f64; 16]) -> Result<Source, String> {
+    let Source::Recipe(json) = source else {
+        return Err(
+            "transforming OCCT master solids is not implemented in the native host yet".into(),
+        );
+    };
+    let mut m = parse(json)?;
+    let x: Vec<f64> = match m.get("xform") {
+        None | Some(serde_json::Value::Null) => vec![
+            1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.,
+        ],
+        Some(serde_json::Value::Array(a)) if a.len() == 16 => a
+            .iter()
+            .map(|v| v.as_f64().ok_or("the recipe xform is not numeric"))
+            .collect::<Result<_, _>>()?,
+        Some(_) => return Err("the recipe xform is malformed".into()),
+    };
+    let mut out = [0.0; 16];
+    for r in 0..4 {
+        for c in 0..4 {
+            out[4 * r + c] = (0..4).map(|k| t[4 * r + k] * x[4 * k + c]).sum();
+        }
+    }
+    m.insert("xform".into(), serde_json::json!(out.to_vec()));
+    Ok(Source::Recipe(serde_json::Value::Object(m).to_string()))
+}
+
 /// The exact Boolean of recipe solids (`op`: UNION, DIFFERENCE or INTERSECTION), folded
 /// left to right as geometry_core's boolean node composes.
 pub fn boolean(op: &str, operands: &[&Source]) -> Result<Source, String> {

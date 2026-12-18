@@ -87,6 +87,47 @@ pub const HOST_CHROME_KEYS: [&str; 9] = [
     "setdisplaymode",
 ];
 
+/// One copy of every named object per transform, in transform-major order, as ONE
+/// Undo record. Authority objects are copied from their exact archives (trims,
+/// masters and recipes kept); overlay solids transform their recipe.
+fn copy_each(
+    h: &mut History,
+    doc: &mut crate::document::Document,
+    names: &[String],
+    ms: &[[f64; 16]],
+) -> Result<(String, bool), String> {
+    let originals: Vec<_> = names
+        .iter()
+        .filter_map(|n| doc.objects.iter().find(|o| &o.id_string() == n))
+        .map(|o| (o.id, o.geometry.clone(), o.color))
+        .collect();
+    let mut copies = Vec::new();
+    let mut sources = Vec::new();
+    for m in ms {
+        for (id, g, _) in &originals {
+            let mut g = g.clone();
+            geom::transform(&mut g, m)?;
+            if !matches!(g, Geometry::Solid(_)) {
+                sources.push((narwhal_host_document::Id(*id), *m));
+            }
+            copies.push(g);
+        }
+    }
+    if let Some(a) = h.authority.as_mut() {
+        a.pending_copies = sources;
+    }
+    let color = originals
+        .first()
+        .map_or(crate::edit::DEFAULT_COLOR, |o| o.2);
+    let made = h.add_all(doc, copies, color);
+    if let Some(a) = h.authority.as_mut() {
+        a.pending_copies.clear();
+    }
+    let made = made?;
+    let changed = !made.is_empty();
+    Ok((made.join(", "), changed))
+}
+
 /// The host's own commands, ahead of the catalog. `SetDisplayMode` is Rhino's command;
 /// its interactive `Mode=` prompt is not implemented, so the mode is given on the line.
 fn host_command(line: &str) -> Option<Result<Mode, String>> {
@@ -965,11 +1006,11 @@ impl App {
             }
             Effect::Move(names, v) => {
                 if let Some(a) = h.authority.as_mut() {
-                    a.pending_translation = Some(v);
+                    a.pending_xform = Some(geom::translation(v));
                 }
                 let moved = h.modify(doc, &names, |g| geom::translate(g, v));
                 if let Some(a) = h.authority.as_mut() {
-                    a.pending_translation = None;
+                    a.pending_xform = None;
                 }
                 let n = moved?;
                 Ok((n.to_string(), n > 0))
@@ -1023,21 +1064,100 @@ impl App {
                 Ok((made.join(", "), true))
             }
             Effect::Copy(names, vectors) => {
-                let originals = History::geometry_of(doc, &names);
-                let mut copies = Vec::new();
-                for v in &vectors {
-                    for (g, _) in &originals {
-                        let mut g = g.clone();
-                        geom::translate(&mut g, *v)?;
-                        copies.push(g);
-                    }
+                let ms: Vec<[f64; 16]> = vectors.iter().map(|v| geom::translation(*v)).collect();
+                copy_each(h, doc, &names, &ms)
+            }
+            // The arrays' APPLIED text is the number of copies made.
+            Effect::CopyEach(names, ms) => copy_each(h, doc, &names, &ms).map(|(made, changed)| {
+                let n = if made.is_empty() {
+                    0
+                } else {
+                    made.split(", ").count()
+                };
+                (n.to_string(), changed)
+            }),
+            Effect::Transform {
+                names,
+                m,
+                copy: true,
+            } => copy_each(h, doc, &names, &[m]),
+            Effect::Transform {
+                names,
+                m,
+                copy: false,
+            } => {
+                if let Some(a) = h.authority.as_mut() {
+                    a.pending_xform = Some(m);
                 }
-                let color = originals
-                    .first()
-                    .map_or(crate::edit::DEFAULT_COLOR, |o| o.1);
-                let made = h.add_all(doc, copies, color)?;
-                let changed = !made.is_empty();
-                Ok((made.join(", "), changed))
+                let done = h.modify(doc, &names, |g| geom::transform(g, &m));
+                if let Some(a) = h.authority.as_mut() {
+                    a.pending_xform = None;
+                }
+                let n = done?;
+                Ok((n.to_string(), n > 0))
+            }
+            // Rigid needs each object's TIGHT bounding-box centre; the host only has the
+            // control-point hull box, so it refuses rather than move by the wrong amount.
+            Effect::Rigid { .. } => {
+                Err("Scale Rigid: not implemented in the native host yet".into())
+            }
+            Effect::SetMode(names, mode) => {
+                let a = h.authority.as_mut().ok_or("no document")?;
+                let ids: Vec<_> = names
+                    .iter()
+                    .filter_map(|n| doc.objects.iter().find(|o| &o.id_string() == n))
+                    .map(|o| narwhal_host_document::Id(o.id))
+                    .collect();
+                let n = a.set_modes(&ids, mode, None, if mode == 1 { "Hide" } else { "Lock" })?;
+                h.refresh(doc)?;
+                Ok((n.to_string(), n > 0))
+            }
+            Effect::ClearMode(from) => {
+                let a = h.authority.as_mut().ok_or("no document")?;
+                let ids = a.doc.object_ids().to_vec();
+                let n = a.set_modes(
+                    &ids,
+                    0,
+                    Some(from),
+                    if from == 1 { "Show" } else { "Unlock" },
+                )?;
+                h.refresh(doc)?;
+                Ok((n.to_string(), n > 0))
+            }
+            Effect::Ellipse(c, a1, a2, foci) => {
+                // The unit circle's exact rational form under the affine map (a1, a2):
+                // an exact ellipse (rational quadratic, 9 CVs).
+                let e = geom::circle(c, 1.0, a1, a2);
+                let mut all = vec![Geometry::Curve(e)];
+                all.extend(foci.into_iter().map(Geometry::Point));
+                let made = h.add_all(doc, all, crate::edit::DEFAULT_COLOR)?;
+                Ok(("ellipse".to_string(), !made.is_empty()))
+            }
+            Effect::PlanarSurface(c) => {
+                if let Some(auth) = h.authority.as_mut() {
+                    let outline = crate::authority::encode(&Geometry::Curve(geom::rectangle(c)))?;
+                    auth.pending_archive = Some(
+                        narwhal_host_document::build::planar_face(&outline, &[])
+                            .map_err(|e| e.message().to_string())?,
+                    );
+                }
+                label(geom::planar_quad(c), h, doc, "plane")
+            }
+            Effect::Cylinder(c, r, height, [x, y]) => {
+                if !cfg!(feature = "exact") {
+                    return Err("Cylinder: needs the exact (OCCT) build of the native host".into());
+                }
+                // command_core refuses a non-positive height.
+                let m = geom::from_columns([x, y, geom::cross3(x, y), c]);
+                let json = serde_json::json!({
+                    "kind": "cylinder",
+                    "radius": r,
+                    "height": height,
+                    "xform": m.to_vec(),
+                });
+                let s = crate::exact::Source::Recipe(json.to_string());
+                crate::exact::tessellate("cylinder", &s, 1.0)?;
+                label(Geometry::Solid(s), h, doc, "cylinder")
             }
         }
     }
@@ -1515,7 +1635,7 @@ mod tests {
         t.chars().count() as f64 * 7.0
     }
 
-    fn app() -> App {
+    pub(super) fn app() -> App {
         let mut scene = Scene::new(Document::default(), W as f64, ui::viewport_height(H) as f64);
         // The single-view tests run in the maximized Perspective view.
         scene.maximize(true);
@@ -1527,7 +1647,7 @@ mod tests {
         a
     }
 
-    fn typed(a: &mut App, s: &str) {
+    pub(super) fn typed(a: &mut App, s: &str) {
         a.type_text(s);
         a.hud.encode(W, H, &mut mono).unwrap();
     }
@@ -1547,7 +1667,7 @@ mod tests {
         }
     }
 
-    fn last(a: &App) -> String {
+    pub(super) fn last(a: &App) -> String {
         a.hud.cmd.transcript().last().cloned().unwrap_or_default()
     }
 
@@ -2757,5 +2877,216 @@ mod tests {
             s.is_none_or(|s| s.kind.is_none()),
             "no object snap to a locked point"
         );
+    }
+}
+#[cfg(test)]
+mod command_breadth {
+    use super::tests::{app, last, typed};
+    use super::*;
+
+    /// The Euclidean control points of object `k`'s curve and its weights.
+    fn curve(a: &App, k: usize) -> (Vec<P3>, Vec<f64>) {
+        let Geometry::Curve(c) = &a.scene.doc.objects[k].geometry else {
+            panic!("not a curve: {:?}", a.scene.doc.objects[k].geometry)
+        };
+        let pts = c
+            .cvs
+            .chunks_exact(4)
+            .map(|h| [h[0] / h[3], h[1] / h[3], h[2] / h[3]])
+            .collect();
+        (pts, c.cvs.chunks_exact(4).map(|h| h[3]).collect())
+    }
+
+    fn near(a: P3, b: P3) -> bool {
+        (0..3).all(|i| (a[i] - b[i]).abs() < 1e-9)
+    }
+
+    fn with_line() -> (App, String) {
+        let mut a = app();
+        typed(&mut a, "Line\n1,0,0\n3,0,0\n");
+        let l = a.scene.doc.objects[0].id_string();
+        (a, l)
+    }
+
+    fn undos(a: &App) -> usize {
+        a.history.authority.as_ref().unwrap().doc.undo_count()
+    }
+
+    #[test]
+    fn rotate_scale_and_mirror_are_exact_affine_maps_with_one_undo_each() {
+        let (mut a, l) = with_line();
+        let u = undos(&a);
+        typed(&mut a, &format!("Rotate\n{l}\n\n0,0,0\n90\n"));
+        assert_eq!(last(&a), "Rotated 1 object(s)");
+        let (p, _) = curve(&a, 0);
+        assert!(
+            near(p[0], [0.0, 1.0, 0.0]) && near(p[1], [0.0, 3.0, 0.0]),
+            "{p:?}"
+        );
+        assert_eq!(undos(&a), u + 1);
+        typed(&mut a, "Undo\n");
+        let (p, _) = curve(&a, 0);
+        assert!(near(p[0], [1.0, 0.0, 0.0]), "{p:?}");
+        typed(&mut a, &format!("Scale\n{l}\n\n0,0,0\n2\n"));
+        let (p, _) = curve(&a, 0);
+        assert!(
+            near(p[0], [2.0, 0.0, 0.0]) && near(p[1], [6.0, 0.0, 0.0]),
+            "{p:?}"
+        );
+        // The authority's archive moved too (not only the display cache).
+        let auth = a.history.authority.as_ref().unwrap();
+        let id = narwhal_host_document::Id(a.scene.doc.objects[0].id);
+        let shown = crate::authority::display_object(&auth.doc, id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(shown.geometry, a.scene.doc.objects[0].geometry);
+        // Mirror (Copy=Yes by default) about the world Y axis. The copy is made from
+        // the source's archive, so it keeps the source's layer, not the current one.
+        let auth = a.history.authority.as_mut().unwrap();
+        let src_layer = auth.doc.object(id).unwrap().attributes.layer;
+        let other = auth.new_layer(narwhal_host_document::Id::NIL).unwrap();
+        auth.current_layer = Some(other);
+        typed(&mut a, &format!("Mirror\n{l}\n\n0,0,0\n0,1,0\n"));
+        assert_eq!(a.scene.doc.objects.len(), 2);
+        let auth = a.history.authority.as_ref().unwrap();
+        let copy = narwhal_host_document::Id(a.scene.doc.objects[1].id);
+        assert_eq!(auth.doc.object(copy).unwrap().attributes.layer, src_layer);
+        let (p, _) = curve(&a, 1);
+        assert!(
+            near(p[0], [-2.0, 0.0, 0.0]) && near(p[1], [-6.0, 0.0, 0.0]),
+            "{p:?}"
+        );
+        // A rotated circle keeps its rational form: same weights, still on the circle.
+        typed(&mut a, "Circle\n0,0,0\n2\n");
+        let c = a.scene.doc.objects[2].id_string();
+        let (_, w0) = curve(&a, 2);
+        typed(&mut a, &format!("Rotate\n{c}\n\n5,0,0\n30\n"));
+        let (p, w) = curve(&a, 2);
+        assert_eq!(w, w0);
+        let centre = [
+            5.0 - 5.0 * 30f64.to_radians().cos(),
+            -5.0 * 30f64.to_radians().sin(),
+            0.0,
+        ];
+        let r = |q: P3| ((q[0] - centre[0]).powi(2) + (q[1] - centre[1]).powi(2)).sqrt();
+        assert!((r(p[0]) - 2.0).abs() < 1e-9, "{}", r(p[0]));
+    }
+
+    #[test]
+    fn hide_show_lock_unlock_are_object_modes() {
+        let (mut a, l) = with_line();
+        typed(&mut a, &format!("Hide\n{l}\n\n"));
+        assert!(a.scene.doc.objects.is_empty());
+        typed(&mut a, "Undo\n");
+        assert_eq!(a.scene.doc.objects.len(), 1);
+        typed(&mut a, &format!("Hide\n{l}\n\nShow\n"));
+        assert_eq!(last(&a), "Showing one hidden object.");
+        assert_eq!(a.scene.doc.objects.len(), 1);
+        typed(&mut a, &format!("Lock\n{l}\n\n"));
+        assert!(a.scene.doc.locked.contains(&a.scene.doc.objects[0].id));
+        typed(&mut a, "Unlock\n");
+        assert_eq!(last(&a), "Unlocking one object.");
+        assert!(a.scene.doc.locked.is_empty());
+    }
+
+    #[test]
+    fn ellipse_polygon_and_plane_are_exact() {
+        let mut a = app();
+        typed(&mut a, "Ellipse\n0,0,0\n4,0,0\n0,2,0\n");
+        assert_eq!(last(&a), "Created ellipse (a=4, b=2)");
+        let (p, w) = curve(&a, 0);
+        assert_eq!(p.len(), 9);
+        assert!(w.iter().any(|w| (w - 1.0).abs() > 1e-6), "rational");
+        for (k, q) in [
+            (0, [4.0, 0.0, 0.0]),
+            (2, [0.0, 2.0, 0.0]),
+            (4, [-4.0, 0.0, 0.0]),
+        ] {
+            assert!(near(p[k], q), "{k}: {:?}", p[k]);
+        }
+        typed(&mut a, "Polygon\n0,0,0\n5,0,0\n");
+        let (p, _) = curve(&a, 1);
+        assert_eq!(p.len(), 6);
+        assert!(near(p[0], [5.0, 0.0, 0.0]) && near(p[5], p[0]));
+        let t = 72f64.to_radians();
+        assert!(
+            near(p[1], [5.0 * t.cos(), 5.0 * t.sin(), 0.0]),
+            "{:?}",
+            p[1]
+        );
+        // Circumscribed: a side midpoint on +x at the radius.
+        typed(&mut a, "Polygon\nMode=Circumscribed\n0,0,0\n5,0,0\n");
+        let (p, _) = curve(&a, 2);
+        let mid = [
+            (p[0][0] + p[p.len() - 2][0]) / 2.0,
+            (p[0][1] + p[p.len() - 2][1]) / 2.0,
+            0.0,
+        ];
+        assert!(near(mid, [5.0, 0.0, 0.0]), "{mid:?} {}", last(&a));
+        typed(&mut a, "Plane\n0,0,0\n4,3,0\n");
+        let Geometry::Brep { faces, .. } = &a.scene.doc.objects[3].geometry else {
+            panic!("{:?}", a.scene.doc.objects[3].geometry)
+        };
+        assert_eq!(faces.len(), 1);
+        assert!(faces[0].planar);
+    }
+
+    /// An exact OCCT cylinder recipe in the active CPlane (3 faces in OCCT).
+    #[cfg(feature = "exact")]
+    #[test]
+    fn cylinder_is_an_exact_recipe_solid() {
+        let mut a = app();
+        typed(&mut a, "Cylinder\n1,2,0\n2\n5\n");
+        assert_eq!(a.scene.doc.objects.len(), 1, "{:?}", a.hud.cmd.transcript());
+        let Geometry::Solid(crate::exact::Source::Recipe(j)) = &a.scene.doc.objects[0].geometry
+        else {
+            panic!(
+                "{} {:?}",
+                last(&a),
+                a.scene.doc.objects.first().map(|o| &o.geometry)
+            )
+        };
+        let v: serde_json::Value = serde_json::from_str(j).unwrap();
+        assert_eq!(v["kind"], "cylinder");
+        assert_eq!(v["radius"], 2.0);
+        assert_eq!(v["height"], 5.0);
+        let x: Vec<f64> = v["xform"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t.as_f64().unwrap())
+            .collect();
+        assert_eq!(
+            x,
+            vec![1., 0., 0., 1., 0., 1., 0., 2., 0., 0., 1., 0., 0., 0., 0., 1.]
+        );
+        assert!(a.scene.exact.errors(&a.scene.doc).is_empty());
+    }
+
+    #[test]
+    fn arrays_copy_exactly_with_one_undo() {
+        let (mut a, l) = with_line();
+        let u = undos(&a);
+        typed(&mut a, &format!("ArrayLinear\n{l}\n\n3\n0,0,0\n0,4,0\n"));
+        assert_eq!(last(&a), "Created 2 array element(s)");
+        assert_eq!(a.scene.doc.objects.len(), 3);
+        let (p, _) = curve(&a, 2);
+        assert!(near(p[0], [1.0, 8.0, 0.0]), "{p:?}");
+        assert_eq!(undos(&a), u + 1);
+        typed(&mut a, "Undo\n");
+        assert_eq!(a.scene.doc.objects.len(), 1);
+        typed(&mut a, &format!("ArrayPolar\n{l}\n\n0,0,0\n4\n360\n\n"));
+        assert_eq!(last(&a), "Created 3 array element(s)");
+        let ends: Vec<P3> = (1..4).map(|k| curve(&a, k).0[0]).collect();
+        for q in [[0.0, 1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, -1.0, 0.0]] {
+            assert!(ends.iter().any(|e| near(*e, q)), "{q:?} in {ends:?}");
+        }
+        typed(&mut a, "Undo\n");
+        typed(&mut a, &format!("Array\n{l}\n\n2\n2\n1\n5\n5\n\n"));
+        assert_eq!(last(&a), "Created 3 array element(s)");
+        let ends: Vec<P3> = (1..4).map(|k| curve(&a, k).0[0]).collect();
+        for q in [[6.0, 0.0, 0.0], [1.0, 5.0, 0.0], [6.0, 5.0, 0.0]] {
+            assert!(ends.iter().any(|e| near(*e, q)), "{q:?} in {ends:?}");
+        }
     }
 }

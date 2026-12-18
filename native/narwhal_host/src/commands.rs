@@ -4,8 +4,7 @@
 //! command's protocol (prompts, options, typed coordinates, Enter/Esc). The host only
 //! performs each effect and acknowledges it, exactly as the current runtime does.
 //!
-//! Implemented in this host: Point, Line, Polyline, Circle, Arc, Rectangle, Box, Delete,
-//! Move and Copy. Every other catalog command answers "<Name>: not implemented in the
+//! Implemented in this host: [`NATIVE_HOST_COMMANDS`]. Every other catalog command answers "<Name>: not implemented in the
 //! native host yet".
 
 use narwhal_command_core::catalog::{Catalog, Executor, HostFacts};
@@ -27,8 +26,22 @@ fn boolean(op: &'static str, names: Vec<String>, delete_input: bool) -> Effect {
     }
 }
 
-pub const NATIVE_HOST_COMMANDS: [CommandId; 13] = [
+pub const NATIVE_HOST_COMMANDS: [CommandId; 27] = [
     CommandId::Point,
+    CommandId::Hide,
+    CommandId::Lock,
+    CommandId::Show,
+    CommandId::Unlock,
+    CommandId::Rotate,
+    CommandId::Scale,
+    CommandId::Mirror,
+    CommandId::Ellipse,
+    CommandId::Polygon,
+    CommandId::Plane,
+    CommandId::Array,
+    CommandId::ArrayPolar,
+    CommandId::ArrayLinear,
+    CommandId::Cylinder,
     CommandId::Line,
     CommandId::Polyline,
     CommandId::Circle,
@@ -42,6 +55,40 @@ pub const NATIVE_HOST_COMMANDS: [CommandId; 13] = [
     CommandId::BooleanDifference,
     CommandId::BooleanIntersection,
 ];
+
+/// A regular polygon's closed vertex loop. MEASURED (bridge.make_polygon and the
+/// solid_commands note on rhino3dm's polygons): inscribed has a CORNER on the frame's
+/// +x at `radius`; circumscribed has a SIDE MIDPOINT on +x at `radius`, so its corners
+/// sit at `radius / cos(pi / n)`, turned by `pi / n`.
+pub fn polygon_vertices(
+    c: [f64; 3],
+    x: [f64; 3],
+    y: [f64; 3],
+    radius: f64,
+    sides: u32,
+    inscribed: bool,
+) -> Vec<[f64; 3]> {
+    let n = sides.max(3) as usize;
+    let half = std::f64::consts::PI / n as f64;
+    let (r, turn) = if inscribed {
+        (radius, 0.0)
+    } else {
+        (radius / half.cos(), half)
+    };
+    let mut out: Vec<[f64; 3]> = (0..n)
+        .map(|k| {
+            let t = turn + std::f64::consts::TAU * k as f64 / n as f64;
+            let (cs, sn) = (r * t.cos(), r * t.sin());
+            [
+                c[0] + x[0] * cs + y[0] * sn,
+                c[1] + x[1] * cs + y[1] * sn,
+                c[2] + x[2] * cs + y[2] * sn,
+            ]
+        })
+        .collect();
+    out.push(out[0]);
+    out
+}
 
 /// A document change the host must make, then acknowledge with [`Runner::applied`].
 #[derive(Clone, Debug, PartialEq)]
@@ -59,6 +106,31 @@ pub enum Effect {
     /// Base corners, height and the CPlane the height was given in.
     Box([f64; 3], [f64; 3], f64, CPlane),
     Delete(Vec<String>),
+    /// Object mode for the named objects (1 hidden, 2 locked).
+    SetMode(Vec<String>, u8),
+    /// Every object in mode `.0` back to normal (Show: 1, Unlock: 2).
+    ClearMode(u8),
+    /// The named objects under the row-major affine `m`, in place or as copies.
+    Transform {
+        names: Vec<String>,
+        m: [f64; 16],
+        copy: bool,
+    },
+    /// Each object translated by the image of its bounding-box centre under `m`
+    /// (Scale's Rigid), in place or as copies.
+    Rigid {
+        names: Vec<String>,
+        m: [f64; 16],
+        copy: bool,
+    },
+    /// One copy of every named object per transform (arrays).
+    CopyEach(Vec<String>, Vec<[f64; 16]>),
+    /// Exact ellipse: centre, the two semi-axis vectors, and focus points to mark.
+    Ellipse([f64; 3], [f64; 3], [f64; 3], Vec<[f64; 3]>),
+    /// One planar surface on four corners.
+    PlanarSurface([[f64; 3]; 4]),
+    /// Centre, radius, height, frame x and y.
+    Cylinder([f64; 3], f64, f64, [[f64; 3]; 2]),
     Move(Vec<String>, [f64; 3]),
     Copy(Vec<String>, Vec<[f64; 3]>),
     /// `op` (UNION, DIFFERENCE, INTERSECTION), operands (Difference: targets then
@@ -238,6 +310,75 @@ impl Runner {
                     Payload::CreateRectangle(c, r) => Some(Effect::Rectangle(c, r)),
                     Payload::CreateBox(a, b, h, p) => Some(Effect::Box(a, b, h, p)),
                     Payload::DeleteObjects(n) => Some(Effect::Delete(n)),
+                    Payload::HideObjects(n) => Some(Effect::SetMode(n, 1)),
+                    Payload::LockObjects(n) => Some(Effect::SetMode(n, 2)),
+                    Payload::ShowHidden => Some(Effect::ClearMode(1)),
+                    Payload::UnlockLocked => Some(Effect::ClearMode(2)),
+                    Payload::TransformObjects(names, c, _) => Some(Effect::Transform {
+                        names,
+                        m: crate::geom::from_columns(c),
+                        copy: false,
+                    }),
+                    Payload::CopyTransformed(names, c, _) => Some(Effect::Transform {
+                        names,
+                        m: crate::geom::from_columns(c),
+                        copy: true,
+                    }),
+                    Payload::RigidTransformObjects(names, c) => Some(Effect::Rigid {
+                        names,
+                        m: crate::geom::from_columns(c),
+                        copy: false,
+                    }),
+                    Payload::CopyRigidTransformed(names, c) => Some(Effect::Rigid {
+                        names,
+                        m: crate::geom::from_columns(c),
+                        copy: true,
+                    }),
+                    Payload::CreateArray(r) => Some(Effect::CopyEach(
+                        r.names,
+                        r.offsets
+                            .iter()
+                            .map(|v| crate::geom::translation(*v))
+                            .collect(),
+                    )),
+                    Payload::CreateArrayLinear(r) => Some(Effect::CopyEach(
+                        r.names,
+                        r.offsets
+                            .iter()
+                            .map(|v| crate::geom::translation(*v))
+                            .collect(),
+                    )),
+                    Payload::CreateArrayPolar(r) => Some(Effect::CopyEach(
+                        r.names,
+                        r.transforms
+                            .iter()
+                            .map(|m| crate::geom::from_rows(*m))
+                            .collect(),
+                    )),
+                    Payload::CreateEllipse(g) => Some(Effect::Ellipse(
+                        g.center,
+                        g.axis1,
+                        g.axis2,
+                        g.foci.map(|f| f.to_vec()).unwrap_or_default(),
+                    )),
+                    Payload::CreatePolygon {
+                        center,
+                        x,
+                        y,
+                        radius,
+                        sides,
+                        inscribed,
+                    } => Some(Effect::Polyline(polygon_vertices(
+                        center, x, y, radius, sides, inscribed,
+                    ))),
+                    Payload::CreatePolygonPolyline { mut points, .. } => {
+                        if points.first() != points.last() {
+                            points.push(points[0]);
+                        }
+                        Some(Effect::Polyline(points))
+                    }
+                    Payload::CreatePlanarSurface(c) => Some(Effect::PlanarSurface(c)),
+                    Payload::CreateCylinder(c, r, h, xy) => Some(Effect::Cylinder(c, r, h, xy)),
                     Payload::TranslateObjects(n, v) => Some(Effect::Move(n, v)),
                     Payload::CopyObjects(n, v) => Some(Effect::Copy(n, v)),
                     Payload::BooleanUnion {
