@@ -89,6 +89,7 @@ fn step_round_trip_keeps_exact_analytic_masters_and_converts_units() {
         let o = into.object(*id).unwrap();
         assert_eq!(o.master.as_ref().unwrap().summary["airtight"], Value::Bool(true));
         assert_eq!(o.geometry.user_string(REPRESENTATION_KEY), Some("analytic-master"));
+        assert_eq!(into.what(*id).unwrap().representation, narwhal_host_document::Representation::ExactMaster);
     }
     let cyl = made.iter().map(|id| into.object(*id).unwrap()).find(|o| {
         o.master.as_ref().unwrap().summary["face_types"].to_string().contains("CYLINDER")

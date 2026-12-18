@@ -531,6 +531,90 @@ impl<'a> Transaction<'a> {
         self.replace_object(o)
     }
 
+    fn edit_attributes(&mut self, id: Id, edit: impl FnOnce(&mut crate::Attributes)) -> Result<()> {
+        let mut o = self.doc.object(id).ok_or_else(|| Error::new("no such object"))?.clone();
+        edit(&mut o.attributes);
+        self.replace_object(o)
+    }
+
+    /// Properties: the object's name.
+    pub fn set_object_name(&mut self, id: Id, name: &str) -> Result<()> {
+        self.edit_attributes(id, |a| a.name = name.to_owned())
+    }
+
+    /// Properties: move the object to a layer of the document (an unknown layer is refused
+    /// by `replace_object`).
+    pub fn set_object_layer(&mut self, id: Id, layer: Id) -> Result<()> {
+        self.edit_attributes(id, |a| a.layer = layer)
+    }
+
+    /// Properties: display colour and its source (0 layer, 1 object, 2 material, 3 parent).
+    pub fn set_object_color(&mut self, id: Id, source: u8, color: crate::Color) -> Result<()> {
+        if source > 3 {
+            return Err(Error::new("refused: unknown colour source"));
+        }
+        self.edit_attributes(id, |a| {
+            a.color_source = source;
+            a.color = color;
+        })
+    }
+
+    /// Properties: linetype and its source (0 layer, 1 object, 3 parent); `linetype` is one
+    /// of the document's linetypes, or Id::NIL for continuous.
+    pub fn set_object_linetype(&mut self, id: Id, source: u8, linetype: Id) -> Result<()> {
+        if !matches!(source, 0 | 1 | 3) {
+            return Err(Error::new("refused: unknown linetype source"));
+        }
+        if linetype != Id::NIL && !self.doc.linetypes.iter().any(|l| l.id == linetype) {
+            return Err(Error::new("no such linetype"));
+        }
+        self.edit_attributes(id, |a| {
+            a.linetype_source = source;
+            a.linetype = linetype;
+        })
+    }
+
+    /// Properties: render material and its source (0 layer, 1 object, 3 parent); `material`
+    /// is one of the document's materials, or Id::NIL for none.
+    pub fn set_object_material(&mut self, id: Id, source: u8, material: Id) -> Result<()> {
+        if !matches!(source, 0 | 1 | 3) {
+            return Err(Error::new("refused: unknown material source"));
+        }
+        if material != Id::NIL && !self.doc.materials.iter().any(|m| m.id == material) {
+            return Err(Error::new("no such material"));
+        }
+        self.edit_attributes(id, |a| {
+            a.material_source = source;
+            a.material = material;
+        })
+    }
+
+    /// Properties: print colour and its source (0 layer, 1 object, 2 display colour, 3 parent).
+    pub fn set_object_print_color(&mut self, id: Id, source: u8, color: crate::Color) -> Result<()> {
+        if source > 3 {
+            return Err(Error::new("refused: unknown print colour source"));
+        }
+        self.edit_attributes(id, |a| {
+            a.print_color_source = source;
+            a.print_color = color;
+        })
+    }
+
+    /// Properties: print width in millimetres (0 default, below 0 not printed) and its
+    /// source (0 layer, 1 object, 3 parent).
+    pub fn set_object_print_width(&mut self, id: Id, source: u8, width: f64) -> Result<()> {
+        if !matches!(source, 0 | 1 | 3) {
+            return Err(Error::new("refused: unknown print width source"));
+        }
+        if !width.is_finite() {
+            return Err(Error::new("refused: the print width must be a number"));
+        }
+        self.edit_attributes(id, |a| {
+            a.print_width_source = source;
+            a.print_width = width;
+        })
+    }
+
     /// Replace the named construction planes (names unique and non-empty; axes that make a
     /// plane).
     pub fn set_named_cplanes(&mut self, planes: Vec<NamedCPlane>) -> Result<()> {

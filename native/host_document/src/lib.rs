@@ -27,7 +27,9 @@ pub mod display;
 mod ffi;
 mod history;
 mod io;
+pub mod properties;
 pub use io::{step_unit, MESH_DERIVED, STL_HEADER};
+pub use properties::{GeometryFacts, Representation, WhatReport};
 mod narwhal;
 mod occt;
 mod recipe;
@@ -228,6 +230,14 @@ pub struct Attributes {
     pub linetype_source: u8,
     /// The object's own linetype (Id::NIL: continuous), one of `Document::linetypes`.
     pub linetype: Id,
+    /// ON::plot_color_source (0 layer, 1 object, 2 display colour, 3 parent).
+    pub print_color_source: u8,
+    /// The object's own print colour (used when `print_color_source` is 1).
+    pub print_color: Color,
+    /// ON::plot_weight_source (0 layer, 1 object, 3 parent).
+    pub print_width_source: u8,
+    /// The object's own print width in millimetres: 0 the default width, below 0 not printed.
+    pub print_width: f64,
     /// The attribute record the edited fields above are applied onto.
     pub base: Payload,
 }
@@ -863,6 +873,10 @@ impl Document {
                 material: Id::NIL,
                 linetype_source: SOURCE_LAYER,
                 linetype: Id::NIL,
+                print_color_source: SOURCE_LAYER,
+                print_color: [0, 0, 0, 255],
+                print_width_source: SOURCE_LAYER,
+                print_width: 0.0,
                 base: Payload::Archive(ffi::default_attributes()?.into()),
             },
             geometry: Geometry { class: info.class, user_strings: info.user_strings, payload: Payload::Archive(geometry), instance: info.instance },

@@ -19,6 +19,7 @@ mod sys {
         pub fn nhd_object_archive(model: *mut c_void, id: *const u8, attributes: c_int, size: *mut usize,
             error: *mut *mut c_char) -> *mut u8;
         pub fn nhd_default_attributes(size: *mut usize, error: *mut *mut c_char) -> *mut u8;
+        pub fn nhd_geometry_what(bytes: *const u8, n: usize, size: *mut usize, error: *mut *mut c_char) -> *mut u8;
         pub fn nhd_geometry_info(bytes: *const u8, n: usize, size: *mut usize, error: *mut *mut c_char) -> *mut u8;
         pub fn nhd_geometry_set_user_string(bytes: *const u8, n: usize, key: *const c_char, value: *const c_char,
             size: *mut usize, error: *mut *mut c_char) -> *mut u8;
@@ -137,6 +138,9 @@ mod imp {
     pub fn default_attributes() -> Result<Vec<u8>, Error> {
         call!(nhd_default_attributes())
     }
+    pub fn geometry_what(bytes: &[u8]) -> Result<Vec<u8>, Error> {
+        call!(nhd_geometry_what(bytes.as_ptr(), bytes.len()))
+    }
     pub fn geometry_info(bytes: &[u8]) -> Result<Vec<u8>, Error> {
         call!(nhd_geometry_info(bytes.as_ptr(), bytes.len()))
     }
@@ -249,6 +253,7 @@ mod imp {
     }
     pub fn default_attributes() -> Result<Vec<u8>, Error> { no() }
     pub fn geometry_info(_: &[u8]) -> Result<Vec<u8>, Error> { no() }
+    pub fn geometry_what(_: &[u8]) -> Result<Vec<u8>, Error> { no() }
     pub fn set_user_string(_: &[u8], _: &str, _: Option<&str>) -> Result<Vec<u8>, Error> { no() }
     pub fn transform(_: &[u8], _: &[f64; 16]) -> Result<Vec<u8>, Error> { no() }
     pub fn flip(_: &[u8]) -> Result<Vec<u8>, Error> { no() }
