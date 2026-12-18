@@ -929,7 +929,8 @@ impl App {
         }
         // The panes (cameras, construction planes, layout) are saved with the document.
         a.doc.set_viewport_layout(&self.scene.layout_json());
-        a.save(&path).map_err(|e| format!("Save: {e}"))?;
+        a.save(&path)
+            .map_err(|e| format!("Save: {}", crate::authority::save_hint(&e, &path)))?;
         if let Some(e) = a.doc.preview_error() {
             note = format!(" ({e})");
         }
@@ -1390,6 +1391,9 @@ impl App {
     }
 
     pub fn sync(&mut self) {
+        if let Some(m) = crate::authority::undrawn_message(&crate::authority::take_undrawn()) {
+            self.hud.cmd.message(m);
+        }
         if let Err(e) = self.save_prefs() {
             self.hud.cmd.message(format!("Preferences: {e}"));
         }
@@ -8130,6 +8134,135 @@ mod preferences {
         let mut c = app();
         c.hud.toggle("ortho");
         c.save_prefs().unwrap();
+        std::fs::remove_dir_all(&dir).ok();
+    }
+}
+
+#[cfg(test)]
+mod host_gaps {
+    use super::tests::{app, typed};
+    use crate::authority as au;
+    use narwhal_host_document as hd;
+
+    fn fixture(label: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("nh-gaps-{}-{label}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("fixture.3dm");
+        hd::testing::write_fixture(&f).unwrap();
+        (dir, f)
+    }
+
+    fn tag(t: u8) -> hd::Id {
+        let mut b = [0u8; 16];
+        b[15] = t;
+        hd::Id(b)
+    }
+
+    /// A point cloud (not drawable yet) is reported by count and class on Open.
+    #[test]
+    fn undrawn_objects_are_reported_by_class() {
+        let (dir, f) = fixture("undrawn");
+        let mut a = app();
+        let _ = au::take_undrawn();
+        typed(&mut a, &format!("Open {}\n", f.display()));
+        let t = a.hud.cmd.transcript().join("\n");
+        assert!(
+            t.contains("Not drawn (not supported by the native host yet): 1 ON_PointCloud"),
+            "{t}"
+        );
+        assert!(au::take_undrawn().is_empty(), "reported once");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// An object tagged exact whose master is missing: What says so and how to keep it;
+    /// a .narwhal save refuses it and offers the .3dm path.
+    #[test]
+    fn a_missing_master_has_a_way_out() {
+        let (dir, f) = fixture("missing");
+        let mut a = app();
+        typed(&mut a, &format!("Open {}\n", f.display()));
+        let what = a.history.authority.as_ref().unwrap().what(tag(5)).unwrap();
+        assert!(what.contains("exact master is missing"), "{what}");
+        assert!(what.contains("SaveAs a .3dm"), "{what}");
+        let out = dir.join("out.narwhal");
+        typed(&mut a, &format!("SaveAs {}\n", out.display()));
+        let t = a.hud.cmd.transcript().join("\n");
+        let want = format!("type SaveAs {} to keep it", dir.join("out.3dm").display());
+        assert!(t.contains(&want), "{t}");
+        assert!(!out.exists());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// The .3dm refusal of a display-triangles-only solid offers the .narwhal path.
+    #[test]
+    fn the_3dm_refusal_offers_narwhal() {
+        let p = std::path::Path::new("/d/m.3dm");
+        let e =
+            "refused: box has no exact .3dm form, only display triangles (x); save it as .narwhal";
+        assert_eq!(
+            au::save_hint(e, p),
+            format!("{e}. To keep the exact solid, type: SaveAs /d/m.narwhal")
+        );
+        assert_eq!(au::save_hint("disk full", p), "disk full");
+    }
+
+    /// A master wins over a recipe: a recipe that rebuilds the master draws as the
+    /// recipe (the edit commands compose it); one that would build something else loses
+    /// and the master is drawn.
+    #[cfg(feature = "exact")]
+    #[test]
+    fn the_master_wins_over_the_recipe() {
+        let mut a = app();
+        typed(&mut a, "Cylinder\n0,0,0\n1\n2\n");
+        let au_doc = &mut a.history.authority.as_mut().unwrap().doc;
+        let id = au_doc.object_ids()[0];
+        assert!(matches!(
+            au::display_of(au_doc, id).unwrap(),
+            Some(crate::document::Geometry::Solid(
+                crate::exact::Source::Recipe(_)
+            ))
+        ));
+        let other = crate::exact::replay(r#"{"kind":"box","dx":1,"dy":1,"dz":1}"#).unwrap();
+        let mut o = au_doc.object(id).unwrap().clone();
+        assert!(o.geometry.recipe().is_some());
+        o.master = Some(hd::Master::measure(other.clone().into()).unwrap());
+        let mut t = au_doc.begin("m");
+        t.replace_object(o).unwrap();
+        t.commit();
+        match au::display_of(au_doc, id).unwrap() {
+            Some(crate::document::Geometry::Solid(crate::exact::Source::Master(b))) => {
+                assert_eq!(b, other)
+            }
+            g => panic!("not the master: {g:?}"),
+        }
+    }
+
+    /// A legacy triangulated stand-in with no master is labelled faceted legacy geometry.
+    #[cfg(feature = "exact")]
+    #[test]
+    fn legacy_stand_ins_are_labelled_faceted() {
+        let (dir, f) = fixture("legacy");
+        let mut doc = hd::Document::open_3dm(&f).unwrap();
+        let bytes = crate::exact::replay(r#"{"kind":"cylinder","radius":2,"height":4}"#).unwrap();
+        let layer = doc.current_layer();
+        let mut o = hd::testing::object_from_master_triangulated(
+            &doc,
+            hd::Master::measure(bytes.into()).unwrap(),
+            layer,
+            None,
+        )
+        .unwrap();
+        o.master = None;
+        let id = o.id;
+        let mut t = doc.begin("legacy");
+        t.add_object(o).unwrap();
+        t.commit();
+        let a = au::Authority::from_document(doc);
+        let what = a.what(id).unwrap();
+        assert!(what.contains("faceted legacy geometry"), "{what}");
+        let exact = a.what(tag(1)).unwrap();
+        assert!(!exact.contains("faceted legacy"), "{exact}");
         std::fs::remove_dir_all(&dir).ok();
     }
 }

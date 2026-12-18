@@ -321,6 +321,12 @@ pub fn bevel_edge_targets(_query: &str) -> Result<serde_json::Value, String> {
     Err("exact OCCT solids need a native host built with the `exact` feature".into())
 }
 
+/// Whether `recipe` rebuilds exactly the master `bintools` (byte-identical replay).
+/// Without the exact kernel nothing can be checked: false (the master wins).
+pub fn rebuilds(recipe: &str, bintools: &[u8]) -> bool {
+    replay(recipe).is_ok_and(|b| b == bintools)
+}
+
 #[cfg(not(feature = "exact"))]
 pub fn replay(_json: &str) -> Result<Vec<u8>, String> {
     Err("exact OCCT solids need a native host built with the `exact` feature".into())
