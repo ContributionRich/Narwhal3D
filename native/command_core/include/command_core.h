@@ -846,6 +846,7 @@ int32_t nc_controller_report(const NcControllerOutcome *outcome, NcControllerAct
 #define NC_SELECT_CLOSED_POLYSURFACES 23u /* SelClosedPolysrf: type filter like 4-9 */
 #define NC_SELECT_OPEN_POLYSURFACES 24u /* SelOpenPolysrf: type filter like 4-9 */
 #define NC_SELECT_EXTRUSIONS 25u /* SelExtrusion: type filter like 4-9 */
+#define NC_SELECT_MESHES 26u     /* SelMesh: type filter like 4-9 */
 /* 15-19 return their report from nc_selection_compute; rows past object_count +
  * before_count are arguments[]. */
 #define NC_OBJECT_OTHER 0u      /* kind: the rhino3dm geometry class */

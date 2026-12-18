@@ -22590,6 +22590,10 @@ class SelExtrusionCmd(_NativeSelectCmd):
     name, description, selector = "SelExtrusion", "Select all extrusion objects.", 25
 
 
+class SelMeshCmd(_NativeSelectCmd):
+    name, description, selector = "SelMesh", "Select all mesh objects.", 26
+
+
 def _geometry_fingerprint(geom):
     """A hashable fingerprint of a geometry's SHAPE and POSITION, or None.
 
@@ -25180,7 +25184,8 @@ def _build_registry():
                 SelOpenSrfCmd,
                 SelClosedPolysrfCmd,
                 SelOpenPolysrfCmd,
-                SelExtrusionCmd]:
+                SelExtrusionCmd,
+                SelMeshCmd]:
         inst = cls()
         cmds[inst.name.lower()] = inst
     return cmds

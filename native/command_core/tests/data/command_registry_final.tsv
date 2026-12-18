@@ -180,6 +180,7 @@ selopensrf	SelOpenSrf	SelOpenSrfCmd	commands
 selclosedpolysrf	SelClosedPolysrf	SelClosedPolysrfCmd	commands
 selopenpolysrf	SelOpenPolysrf	SelOpenPolysrfCmd	commands
 selextrusion	SelExtrusion	SelExtrusionCmd	commands
+selmesh	SelMesh	SelMeshCmd	commands
 import	Import	ImportCmd	import_commands
 filletedge	FilletEdge	FilletEdgeCmd	solid_commands
 chamferedge	ChamferEdge	ChamferEdgeCmd	solid_commands
