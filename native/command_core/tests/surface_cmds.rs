@@ -70,8 +70,13 @@ fn defaults_and_inputs_match_python() {
         (r.draft_deg, r.corners.as_str(), r.flags),
         (5.0, "Sharp", sc::SURFACE_SOLID)
     );
-    // OffsetSrf: Distance 1, Solid Yes, DeleteInput Yes.
-    let r = run(CommandId::OffsetSrf, &[Input::Text("id2")]).1.unwrap();
+    // OffsetSrf: Distance 1, Solid Yes, DeleteInput Yes; Enter at the flip prompt offsets.
+    let (p, r, _) = run(CommandId::OffsetSrf, &[Input::Text("id2"), Input::Enter]);
+    assert!(
+        p[1].starts_with("Select object to flip direction. Press Enter when done"),
+        "{p:?}"
+    );
+    let r = r.unwrap();
     assert_eq!(
         (r.distance, r.flags),
         (1.0, sc::SURFACE_SOLID | sc::SURFACE_DELETE_INPUT)
@@ -94,4 +99,75 @@ fn edgesrf_refuses_one_curve() {
     let (_, r, msg) = run(CommandId::EdgeSrf, &[Input::Text("id6"), Input::Enter]);
     assert!(r.is_none());
     assert_eq!(msg, "EdgeSrf: select 2, 3, or 4 curves");
+}
+
+#[test]
+fn offsetsrf_flip_prompt_matches_python() {
+    // A number SETS Distance and keeps the prompt; naming the surface flips it.
+    let r = run(
+        CommandId::OffsetSrf,
+        &[
+            Input::Text("id2"),
+            Input::Text("2.5"),
+            Input::Text("id2"),
+            Input::Enter,
+        ],
+    )
+    .1
+    .unwrap();
+    assert_eq!(r.distance, -2.5);
+    // FlipAll toggles; twice is no flip.
+    let r = run(
+        CommandId::OffsetSrf,
+        &[
+            Input::Text("id2"),
+            Input::Text("FlipAll"),
+            Input::Text("FlipAll"),
+            Input::Enter,
+        ],
+    )
+    .1
+    .unwrap();
+    assert_eq!(r.distance, 1.0);
+    // A non-positive number is refused and Distance kept.
+    let (_, r, msg) = run(
+        CommandId::OffsetSrf,
+        &[Input::Text("id2"), Input::Text("-3")],
+    );
+    assert!(r.is_none());
+    assert_eq!(msg, "OffsetSrf: the distance must be positive");
+    // ThroughPoint: before the surface is refused; after, the step asks for a point.
+    let (_, _, msg) = run(CommandId::OffsetSrf, &[Input::Text("ThroughPoint")]);
+    assert_eq!(
+        msg,
+        "OffsetSrf: select the surface first, then choose ThroughPoint"
+    );
+    let (p, r, _) = run(
+        CommandId::OffsetSrf,
+        &[
+            Input::Text("id2"),
+            Input::Text("ThroughPoint"),
+            Input::Point([1.0, 2.0, 3.0]),
+        ],
+    );
+    assert!(p[2].starts_with("Point to offset through"), "{p:?}");
+    let r = r.unwrap();
+    assert_eq!(
+        (r.point, r.flags & sc::SURFACE_THROUGH_POINT),
+        (Some([1.0, 2.0, 3.0]), sc::SURFACE_THROUGH_POINT)
+    );
+}
+
+#[test]
+fn offsetsrf_options_then_enter() {
+    let (p, r, m) = run(
+        CommandId::OffsetSrf,
+        &[
+            Input::Text("id2"),
+            Input::Text("Solid=No"),
+            Input::Text("DeleteInput=No"),
+            Input::Enter,
+        ],
+    );
+    assert!(r.is_some(), "{p:?} {m}");
 }

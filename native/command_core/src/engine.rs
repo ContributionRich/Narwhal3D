@@ -1756,6 +1756,7 @@ pub struct Session {
     extend: extend::ExtendState,
     /// `Offset`'s OutputLayer bookkeeping.
     offset: offset::OffsetState,
+    surface: surface_cmds::SurfaceState,
     /// `Split` mode, chosen objects and fed curves.
     split: split::SplitState,
     /// `Trim` cutters, fed data, the pending pick and the trim count.
@@ -1968,6 +1969,7 @@ impl Session {
             divide: divide::DivideState::default(),
             extend: extend::ExtendState::default(),
             offset: offset::OffsetState::default(),
+            surface: surface_cmds::SurfaceState::default(),
             split: split::SplitState::default(),
             trim: trim::TrimState::default(),
             corner: fillet::CornerState::new(command == Some(CommandId::Chamfer)),
@@ -2813,19 +2815,22 @@ impl Session {
                         | CommandId::ExtrudeCrvTapered
                         | CommandId::Sweep1
                         | CommandId::OffsetSrf),
-                    ) => match surface_cmds::payload(c, &self.protocol, self.cplane.z) {
-                        Ok(payload) => payload,
-                        Err(reason) => {
-                            self.state = State::Finished;
-                            let reply = self.reply(
-                                request,
-                                Transition::Cancelled,
-                                Some(reason),
-                                clear_selection,
-                            );
-                            return (self, reply);
+                    ) => {
+                        match surface_cmds::payload(c, &self.surface, &self.protocol, self.cplane.z)
+                        {
+                            Ok(payload) => payload,
+                            Err(reason) => {
+                                self.state = State::Finished;
+                                let reply = self.reply(
+                                    request,
+                                    Transition::Cancelled,
+                                    Some(reason),
+                                    clear_selection,
+                                );
+                                return (self, reply);
+                            }
                         }
-                    },
+                    }
                     Some(CommandId::Loft) => self.loft(),
                     Some(CommandId::Curvature) => {
                         unreachable!("Curvature handles picks in feed_curvature")
@@ -4212,6 +4217,8 @@ impl Session {
             // MEASURED (R5 Fillet item 5, R5 Chamfer): the radius and distances carry over.
             Some(CommandId::Fillet) => &["Radius"],
             Some(CommandId::Chamfer) => &["Distances"],
+            // MEASURED `OffsetSrfCmd._sticky_distance`.
+            Some(CommandId::OffsetSrf) => &["Distance"],
             _ => &[],
         }
     }
@@ -5361,6 +5368,10 @@ impl Session {
         }
         if self.command == Some(CommandId::Array) {
             let step = next.array.feed(&mut next.protocol, input, ctx)?;
+            return Ok(next.after(request, step));
+        }
+        if self.command == Some(CommandId::OffsetSrf) {
+            let step = next.surface.feed_offset(&mut next.protocol, input, ctx)?;
             return Ok(next.after(request, step));
         }
         if self.command == Some(CommandId::Offset) {

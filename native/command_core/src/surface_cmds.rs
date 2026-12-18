@@ -12,14 +12,22 @@
 //! modes (Direction, ToBoundary, SetBasePoint, ThroughPoint, FlipAll) answer
 //! "not implemented yet" through the protocol and never act silently.
 
-use crate::engine::{CommandId, EffectKind, Payload};
-use crate::protocol::{Arg, Descriptor, OptionKind, OptionSpec, Protocol, StepKind, Value};
+use crate::engine::{CommandId, EffectKind, Error, Input, Payload};
+use crate::protocol::{
+    strip, Arg, Context, Descriptor, OptionKind, OptionSpec, Protocol, Step, StepKind, Value,
+};
 use std::sync::{Arc, OnceLock};
 
 pub const SURFACE_SOLID: u32 = 1;
 pub const SURFACE_BOTH_SIDES: u32 = 2;
 pub const SURFACE_DELETE_INPUT: u32 = 4;
 pub const SURFACE_FLIP_ANGLE: u32 = 8;
+/// OffsetSrf ThroughPoint: `point` is the point to offset through (the host signs it).
+pub const SURFACE_THROUGH_POINT: u32 = 16;
+
+/// MEASURED `OffsetSrfCmd.FLIP_PROMPT`.
+pub const FLIP_PROMPT: &str = "Select object to flip direction. Press Enter when done:";
+pub const THROUGH_PROMPT: &str = "Point to offset through:";
 
 /// Every surface command this module runs, in the brief's order.
 pub const COMMANDS: [CommandId; 8] = [
@@ -208,7 +216,10 @@ pub fn descriptor(c: CommandId) -> Arc<Descriptor> {
             ),
             build(
                 "OffsetSrf",
-                &[("Select surfaces or polysurfaces to offset:", Objects)],
+                &[
+                    ("Select surfaces or polysurfaces to offset:", Objects),
+                    (FLIP_PROMPT, Text),
+                ],
                 vec![
                     option(
                         "Distance",
@@ -217,8 +228,20 @@ pub fn descriptor(c: CommandId) -> Arc<Descriptor> {
                     ),
                     toggle("Solid", true),
                     toggle("DeleteInput", true),
+                    option(
+                        "Corner",
+                        OptionKind::Enum(vec!["Sharp".into(), "Round".into()]),
+                        Some(Value::Text("Sharp".into())),
+                    ),
                     mode("ThroughPoint"),
                     mode("FlipAll"),
+                    toggle("Loose", false),
+                    option(
+                        "Tolerance",
+                        OptionKind::NumberValue,
+                        Some(Value::Number(0.0)),
+                    ),
+                    toggle("BothSides", false),
                 ],
             ),
         ]
@@ -254,7 +277,12 @@ fn number(protocol: &Protocol, name: &str, default: f64) -> f64 {
 }
 
 /// The effect for a completed session, or the refusal (MEASURED messages where Python has one).
-pub fn payload(c: CommandId, protocol: &Protocol, cplane_z: [f64; 3]) -> Result<Payload, String> {
+pub fn payload(
+    c: CommandId,
+    state: &SurfaceState,
+    protocol: &Protocol,
+    cplane_z: [f64; 3],
+) -> Result<Payload, String> {
     let name = descriptor(c).name.clone();
     let names = names_at(protocol, 0);
     if names.is_empty() {
@@ -321,7 +349,16 @@ pub fn payload(c: CommandId, protocol: &Protocol, cplane_z: [f64; 3]) -> Result<
             }
         }
         CommandId::OffsetSrf => {
-            r.distance = number(protocol, "Distance", 1.0);
+            if let Some(Arg::Point(p)) = protocol.args.get(1) {
+                r.point = Some(*p);
+                r.flags |= SURFACE_THROUGH_POINT;
+            }
+            if on(protocol, "BothSides") {
+                return Err(
+                    "OffsetSrf: BothSides is not implemented in the native host yet".into(),
+                );
+            }
+            r.distance = number(protocol, "Distance", 1.0) * if state.flip { -1.0 } else { 1.0 };
             if !r.distance.is_finite() || r.distance == 0.0 {
                 return Err("OffsetSrf: the offset distance must not be zero".into());
             }
@@ -349,4 +386,109 @@ pub fn applied_message(r: &SurfaceRequest, text: &str) -> Option<String> {
         ),
         _ => format!("Created {text}"),
     })
+}
+
+/// Per-session state of the commands with their own input rules (OffsetSrf).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SurfaceState {
+    /// FlipAll / naming the surface at the flip prompt (MEASURED `OffsetSrfCmd._flip`).
+    pub flip: bool,
+    /// ThroughPoint chosen: the second step asks for a point.
+    pub through: bool,
+}
+
+impl SurfaceState {
+    /// MEASURED `OffsetSrfCmd.on_mode` / `_feed` / `on_option_set`.
+    pub fn feed_offset(
+        &mut self,
+        protocol: &mut Protocol,
+        input: Input<'_>,
+        ctx: &Context<'_>,
+    ) -> Result<Step, Error> {
+        const NAME: &str = "OffsetSrf";
+        let line = match input {
+            Input::Cancel => return Ok(Step::finish(Some(format!("{NAME} cancelled")))),
+            Input::Point(p) => return protocol.feed_point(p).ok_or(Error::Unsupported),
+            Input::CurvePoint(..) => return Err(Error::Malformed),
+            Input::Enter => "",
+            Input::Text(t) | Input::TextWithCursor(t, _) => t,
+        };
+        let raw = strip(line);
+        if let Some(mode) = protocol.peek_mode(line, ctx).map(str::to_owned) {
+            return Ok(match mode.as_str() {
+                "ThroughPoint" if protocol.step_index != 1 => Step::stay(Some(format!(
+                    "{NAME}: select the surface first, then choose ThroughPoint"
+                ))),
+                "ThroughPoint" => {
+                    self.through = true;
+                    let mut steps = protocol.active_steps().to_vec();
+                    steps[1] = (THROUGH_PROMPT.into(), StepKind::Point);
+                    protocol.set_steps(steps);
+                    Step::stay(None)
+                }
+                _ => {
+                    self.flip = !self.flip;
+                    Step::stay(None)
+                }
+            });
+        }
+        let at_flip = protocol.step_index == 1 && !protocol.has_pending_option() && !self.through;
+        if at_flip {
+            if raw.is_empty() {
+                return Ok(protocol.advance_arg(Arg::Text(String::new())));
+            }
+            let first = match protocol.args.first() {
+                Some(Arg::Names(n)) => n.first().cloned(),
+                Some(Arg::Text(n)) => Some(n.clone()),
+                _ => None,
+            };
+            if first.is_some_and(|n| n.eq_ignore_ascii_case(raw)) {
+                self.flip = !self.flip;
+                return Ok(Step::stay(None));
+            }
+            if let Ok(v) = crate::text::parse_number(raw, ctx.model_unit) {
+                return Ok(self.distance(protocol, v));
+            }
+        }
+        let before = protocol.option_value("Distance").cloned();
+        let step = protocol.feed_text(line, ctx);
+        if let Some(Value::Number(v)) = protocol.option_value("Distance").cloned() {
+            if Some(Value::Number(v)) != before && v <= 0.0 {
+                protocol.set_option_value("Distance", before.unwrap_or(Value::Number(1.0)));
+                return Ok(Step::stay(Some(format!(
+                    "{NAME}: the distance must be positive"
+                ))));
+            }
+        }
+        for name in ["Loose", "Tolerance"] {
+            match protocol.option_value(name) {
+                Some(Value::Bool(true)) => {
+                    protocol.set_option_value(name, Value::Bool(false));
+                }
+                Some(Value::Number(v)) if *v != 0.0 => {
+                    protocol.set_option_value(name, Value::Number(0.0));
+                }
+                _ => continue,
+            }
+            return Ok(Step::stay(Some(format!(
+                "{NAME}: the {name} option is not implemented yet"
+            ))));
+        }
+        if protocol.option_value("Corner") == Some(&Value::Text("Round".into())) {
+            protocol.set_option_value("Corner", Value::Text("Sharp".into()));
+            return Ok(Step::stay(Some(format!(
+                "{NAME}: the Corner option is not implemented yet"
+            ))));
+        }
+        Ok(step)
+    }
+
+    fn distance(&self, protocol: &mut Protocol, v: f64) -> Step {
+        if v > 0.0 {
+            protocol.set_option_value("Distance", Value::Number(v));
+            Step::stay(None)
+        } else {
+            Step::stay(Some("OffsetSrf: the distance must be positive".into()))
+        }
+    }
 }

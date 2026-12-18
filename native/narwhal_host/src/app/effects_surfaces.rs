@@ -346,9 +346,25 @@ impl App {
                 let mut out = Vec::new();
                 for n in &r.names {
                     let a = recipe_named(doc, n)?;
+                    let mut distance = r.distance;
+                    if let (true, Some(p)) = (r.flag(sc::SURFACE_THROUGH_POINT), r.point) {
+                        // MEASURED `OffsetSrfCmd._through_distance`: the point's signed
+                        // distance along the surface's own normal at the closest point. On a
+                        // plane that is the projection onto its normal.
+                        let n_ = face_normal(&a).ok_or_else(|| {
+                            format!(
+                                "OffsetSrf: ThroughPoint needs a single surface; {n:?} is not one"
+                            )
+                        })?;
+                        let o = face_point(&a).ok_or("OffsetSrf: the surface has no boundary")?;
+                        distance = dot(sub(p, o), n_);
+                        if distance.abs() <= crate::commands::DOCUMENT_TOLERANCE {
+                            return Err("OffsetSrf: the point lies on the surface".into());
+                        }
+                    }
                     out.push(exact_solid(
                         "OffsetSrf",
-                        json!({"kind": "offset", "a": a, "distance": r.distance,
+                        json!({"kind": "offset", "a": a, "distance": distance,
                             "solid": r.flag(sc::SURFACE_SOLID)}),
                     )?);
                 }
@@ -372,6 +388,17 @@ impl App {
         }
         Ok((names.join(", "), true))
     }
+}
+
+/// A point on a `planar_face` recipe's outer boundary.
+fn face_point(a: &Value) -> Option<P3> {
+    let first = a.get("loops")?.get(0)?.get(0)?;
+    let v = match first.get("ctype")?.as_str()? {
+        "circle" => first.get("center")?,
+        "polyline" => first.get("points")?.get(0)?,
+        _ => first.get("poles")?.get(0)?,
+    };
+    serde_json::from_value(v.clone()).ok()
 }
 
 /// The normal of a `planar_face` recipe's outer loop (the surfaces PlanarSrf/Plane make).
@@ -574,9 +601,23 @@ mod tests {
             "Cap replaces the open object"
         );
         // OffsetSrf of the disc: exact, one face moved by the distance.
-        typed(&mut a, &format!("OffsetSrf\n{s}\nSolid=No\n\n"));
+        typed(
+            &mut a,
+            &format!("OffsetSrf\n{s}\nSolid=No\nDeleteInput=No\n\n"),
+        );
         let (v, _) = last_solid(&a);
-        assert_eq!(v["kind"], "offset", "{}", last(&a));
+        assert_eq!(v["kind"], "offset", "{:?}", a.hud.cmd.transcript());
+        assert_eq!(v["distance"], 1.0);
+        // ThroughPoint: offset through (0,0,-2.5), i.e. 2.5 against the disc's +Z normal.
+        typed(&mut a, &format!("OffsetSrf\n{s}\nThroughPoint\n0,0,-2.5\n"));
+        let (v, i) = last_solid(&a);
+        assert_eq!(v["distance"], -2.5, "{}", last(&a));
+        let cyl = std::f64::consts::PI * 4.0 * 2.5;
+        assert!(
+            (i.volume - cyl).abs() < 1e-6 * cyl,
+            "Solid=Yes slab: {}",
+            i.volume
+        );
     }
 
     #[test]
