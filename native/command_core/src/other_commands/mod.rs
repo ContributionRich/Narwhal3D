@@ -25,6 +25,7 @@ pub mod plane;
 pub mod purge_session;
 pub mod pyramid;
 pub mod selected_modes;
+pub mod show_edges;
 pub mod sphere;
 pub mod srfpt;
 pub mod sweep_sessions;

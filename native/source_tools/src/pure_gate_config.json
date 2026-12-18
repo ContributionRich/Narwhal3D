@@ -184,7 +184,8 @@
       "curvature",
       "area_moments",
       "volume_moments",
-      "check_report"
+      "check_report",
+      "show_edges"
     ]
   },
   "RUST_INTEGRATION_FILES": {
@@ -531,7 +532,8 @@
       "native/pure_core/tests/curvature.rs",
       "native/pure_core/tests/crv_deviation_golden.rs",
       "native/pure_core/tests/area_moments.rs",
-      "native/pure_core/tests/volume_moments.rs"
+      "native/pure_core/tests/volume_moments.rs",
+      "native/pure_core/tests/show_edges.rs"
     ]
   },
   "RUST_REQUIRED_MODULE_FILES": {
@@ -580,7 +582,8 @@
       "native/pure_core/src/curvature.rs",
       "native/pure_core/src/crv_deviation.rs",
       "native/pure_core/src/volume_moments.rs",
-      "native/pure_core/src/check_report.rs"
+      "native/pure_core/src/check_report.rs",
+      "native/pure_core/src/show_edges.rs"
     ]
   },
   "PURE_CORE_PARSE_EXPORTS": {
