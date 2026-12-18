@@ -7161,6 +7161,28 @@
       },
       "issue": 496,
       "note": "Only a redundant 25-line transport wrapper retired; no new geometry algorithm, speedup, C++ change or completion of all issue acceptance criteria claimed. Existing Rust prism tests cover planar fast-path/full-check selection, self-intersection and invalid hole loops. Existing host/SDK coverage retained; only tests calling the deleted wrapper or wrapping that symbol were rewired. Cache suite unchanged because it already counts from_recipe."
+    },
+    {
+      "id": "cap-exact-result-classification",
+      "python_file": "narwhal3d/solid_commands.py",
+      "symbols": [
+        "CapCmd"
+      ],
+      "bytes": 2836,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/other_commands/cap.rs other_commands::cap::v1::Session",
+      "status": "twin",
+      "reachable": "runtime activation is deferred; Python CapCmd still handles production Cap dispatch",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/other_commands_cap.rs"
+        ],
+        "mutants": [
+          "native/command_core/src/other_commands/cap.rs feed_reply !is_verified_airtight_cap(*airtight) -> result.token.is_empty(): non_airtight_exact_cap_with_nonnull_token_produces_no_replacement and batch_with_airtight_and_non_airtight_replaces_only_airtight RED; restored GREEN"
+        ]
+      },
+      "issue": 719,
+      "note": "Offline V1 foundation for Cap exact-result classification and in-place replacement planning (#719); 0 B retired pending qualified host activation."
     }
   ],
   "tooling_entries": [
