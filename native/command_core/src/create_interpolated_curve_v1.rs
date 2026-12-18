@@ -1271,29 +1271,30 @@ fn header_ok(version: u32, size: u32, expected: usize) -> Result<(), i32> {
     Ok(())
 }
 
-/// # Safety
-/// - When `len == 0`, `ptr` must be null; when `len > 0`, `ptr` must reference live,
-///   initialized memory of `len` bytes for the returned lifetime.
-/// - Span checks validate addresses and lengths only and cannot verify allocation liveness.
-unsafe fn read_borrowed_text<'a>(
-    ptr: *const u8,
-    len: usize,
-) -> Result<(&'a str, (usize, usize)), i32> {
+fn borrowed_text_range(ptr: *const u8, len: usize) -> Result<(usize, usize), i32> {
     if len == 0 {
         if !ptr.is_null() {
             return Err(MALFORMED);
         }
-        return Ok(("", (0, 0)));
+        return Ok((0, 0));
     }
     if len > MAX_TEXT_BYTES_V1 {
         return Err(MALFORMED);
     }
-    let Some(range) = byte_range(ptr, len) else {
-        return Err(MALFORMED);
-    };
+    byte_range(ptr, len).ok_or(MALFORMED)
+}
+
+/// # Safety
+/// - `ptr` and `len` must have been validated by [`borrowed_text_range`] and checked disjoint
+///   from all mutable output buffers.
+/// - When `len > 0`, `ptr` must reference live, initialized memory of `len` bytes for `'a`.
+unsafe fn read_borrowed_text<'a>(ptr: *const u8, len: usize) -> Result<&'a str, i32> {
+    if len == 0 {
+        return Ok("");
+    }
     let slice = std::slice::from_raw_parts(ptr, len);
     match std::str::from_utf8(slice) {
-        Ok(text) if !text.contains('\0') => Ok((text, range)),
+        Ok(text) if !text.contains('\0') => Ok(text),
         _ => Err(MALFORMED),
     }
 }
@@ -1411,23 +1412,24 @@ pub unsafe extern "C" fn nc_interpcrv_session_create(
     if cfg.reserved != 0 || cfg.flags != 0 {
         return MALFORMED;
     }
-    let (model_unit, unit_range) = if cfg.model_unit_len == 0 {
-        if !cfg.model_unit.is_null() {
-            return MALFORMED;
-        }
-        ("Millimeters", (0, 0))
-    } else {
-        match read_borrowed_text(cfg.model_unit, cfg.model_unit_len) {
-            Ok(pair) => pair,
-            Err(status) => return status,
-        }
+    let unit_range = match borrowed_text_range(cfg.model_unit, cfg.model_unit_len) {
+        Ok(range) => range,
+        Err(status) => return status,
     };
     if !check_disjoint(
         &[sess_range, reply_range, prompt_range, msg_range],
-        &[cfg_range, unit_range],
+        &[unit_range],
     ) {
         return MALFORMED;
     }
+    let model_unit = if cfg.model_unit_len == 0 {
+        "Millimeters"
+    } else {
+        match read_borrowed_text(cfg.model_unit, cfg.model_unit_len) {
+            Ok(unit) => unit,
+            Err(status) => return status,
+        }
+    };
     let cplane = CPlane {
         origin: cfg.cplane_origin,
         x: cfg.cplane_xaxis,
@@ -1520,6 +1522,9 @@ pub unsafe extern "C" fn nc_interpcrv_session_feed(
     let Some(msg_range) = byte_range(out_message.cast_const(), message_capacity) else {
         return MALFORMED;
     };
+    if !check_disjoint(&[reply_range, prompt_range, msg_range], &[in_range]) {
+        return MALFORMED;
+    }
 
     let inp = ptr::read(input);
     if let Err(status) = header_ok(inp.version, inp.size, size_of::<NcInterpCrvInput>()) {
@@ -1529,56 +1534,50 @@ pub unsafe extern "C" fn nc_interpcrv_session_feed(
         return MALFORMED;
     }
 
-    let (parsed, text_range) = match inp.kind {
+    let parsed = match inp.kind {
         INPUT_ENTER => {
             if !inp.text.is_null() || inp.text_len != 0 || inp.point != [0.0; 3] {
                 return MALFORMED;
             }
-            (InterpCrvInput::Enter, (0, 0))
+            InterpCrvInput::Enter
         }
         INPUT_CANCEL => {
             if !inp.text.is_null() || inp.text_len != 0 || inp.point != [0.0; 3] {
                 return MALFORMED;
             }
-            (InterpCrvInput::Cancel, (0, 0))
+            InterpCrvInput::Cancel
         }
         INPUT_POINT => {
             if !inp.text.is_null() || inp.text_len != 0 {
                 return MALFORMED;
             }
-            (
-                InterpCrvInput::Point {
-                    point: inp.point,
-                    suspend_autoclose: (inp.flags & INPUT_FLAG_SUSPEND_AUTOCLOSE_V1) != 0,
-                },
-                (0, 0),
-            )
+            InterpCrvInput::Point {
+                point: inp.point,
+                suspend_autoclose: (inp.flags & INPUT_FLAG_SUSPEND_AUTOCLOSE_V1) != 0,
+            }
         }
         INPUT_TEXT => {
             if inp.point != [0.0; 3] {
                 return MALFORMED;
             }
-            let (txt, txt_range) = match read_borrowed_text(inp.text, inp.text_len) {
-                Ok(pair) => pair,
+            let text_range = match borrowed_text_range(inp.text, inp.text_len) {
+                Ok(range) => range,
                 Err(status) => return status,
             };
-            (
-                InterpCrvInput::Text {
-                    text: txt.to_owned(),
-                    suspend_autoclose: (inp.flags & INPUT_FLAG_SUSPEND_AUTOCLOSE_V1) != 0,
-                },
-                txt_range,
-            )
+            if !check_disjoint(&[reply_range, prompt_range, msg_range], &[text_range]) {
+                return MALFORMED;
+            }
+            let txt = match read_borrowed_text(inp.text, inp.text_len) {
+                Ok(txt) => txt,
+                Err(status) => return status,
+            };
+            InterpCrvInput::Text {
+                text: txt.to_owned(),
+                suspend_autoclose: (inp.flags & INPUT_FLAG_SUSPEND_AUTOCLOSE_V1) != 0,
+            }
         }
         _ => return MALFORMED,
     };
-
-    if !check_disjoint(
-        &[reply_range, prompt_range, msg_range],
-        &[in_range, text_range],
-    ) {
-        return MALFORMED;
-    }
 
     guarded(FAILED, |registry| {
         let Some(entry) = registry.get_mut(session) else {
@@ -1784,6 +1783,9 @@ pub unsafe extern "C" fn nc_interpcrv_session_resolve(
     let Some(msg_range) = byte_range(out_message.cast_const(), message_capacity) else {
         return MALFORMED;
     };
+    if !check_disjoint(&[reply_range, prompt_range, msg_range], &[res_range]) {
+        return MALFORMED;
+    }
 
     let res = ptr::read(result);
     if let Err(status) = header_ok(res.version, res.size, size_of::<NcInterpCrvEffectResult>()) {
@@ -1792,16 +1794,17 @@ pub unsafe extern "C" fn nc_interpcrv_session_resolve(
     if res.reserved != 0 {
         return MALFORMED;
     }
-    let (txt, txt_range) = match read_borrowed_text(res.text, res.text_len) {
-        Ok(pair) => pair,
+    let txt_range = match borrowed_text_range(res.text, res.text_len) {
+        Ok(range) => range,
         Err(status) => return status,
     };
-    if !check_disjoint(
-        &[reply_range, prompt_range, msg_range],
-        &[res_range, txt_range],
-    ) {
+    if !check_disjoint(&[reply_range, prompt_range, msg_range], &[txt_range]) {
         return MALFORMED;
     }
+    let txt = match read_borrowed_text(res.text, res.text_len) {
+        Ok(txt) => txt,
+        Err(status) => return status,
+    };
     let outcome = match res.outcome {
         OUTCOME_APPLIED => InterpCrvOutcome::Applied {
             revision: res.document_revision,

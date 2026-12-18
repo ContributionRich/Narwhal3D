@@ -1327,6 +1327,189 @@ fn ffi_maybeuninit_capacity_ok_alignment_and_overlap_guards() {
         MALFORMED
     );
 
+    // Input-vs-output overlap assertions with MaybeUninit output storage:
+    // 1. nc_interpcrv_session_create: config overlapping MaybeUninit out_prompt,
+    //    and cfg.model_unit overlapping MaybeUninit out_prompt / out_message.
+    let mut create_sess = MaybeUninit::<NcInterpCrvSession>::uninit();
+    let mut create_rep = MaybeUninit::<NcInterpCrvReply>::uninit();
+    let mut create_msg = [MaybeUninit::<u8>::uninit(); 64];
+    assert_eq!(
+        unsafe {
+            nc_interpcrv_session_create(
+                &cfg,
+                create_sess.as_mut_ptr(),
+                create_rep.as_mut_ptr(),
+                (&raw const cfg).cast_mut().cast::<u8>(),
+                size_of::<NcInterpCrvConfig>(),
+                create_msg.as_mut_ptr().cast(),
+                create_msg.len(),
+            )
+        },
+        MALFORMED
+    );
+    let mut unit_overlap_buf = [MaybeUninit::<u8>::uninit(); 64];
+    for (dst, &b) in unit_overlap_buf.iter_mut().zip(b"Inches".iter()) {
+        dst.write(b);
+    }
+    let cfg_unit_overlap = NcInterpCrvConfig {
+        model_unit: unit_overlap_buf.as_ptr().cast(),
+        model_unit_len: 6,
+        ..cfg
+    };
+    assert_eq!(
+        unsafe {
+            nc_interpcrv_session_create(
+                &cfg_unit_overlap,
+                create_sess.as_mut_ptr(),
+                create_rep.as_mut_ptr(),
+                unit_overlap_buf.as_mut_ptr().cast(),
+                unit_overlap_buf.len(),
+                create_msg.as_mut_ptr().cast(),
+                create_msg.len(),
+            )
+        },
+        MALFORMED
+    );
+    let mut create_prompt = [MaybeUninit::<u8>::uninit(); 64];
+    assert_eq!(
+        unsafe {
+            nc_interpcrv_session_create(
+                &cfg_unit_overlap,
+                create_sess.as_mut_ptr(),
+                create_rep.as_mut_ptr(),
+                create_prompt.as_mut_ptr().cast(),
+                create_prompt.len(),
+                unit_overlap_buf.as_mut_ptr().cast(),
+                unit_overlap_buf.len(),
+            )
+        },
+        MALFORMED
+    );
+
+    // 2. nc_interpcrv_session_feed: input overlapping MaybeUninit out_prompt,
+    //    and inp.text overlapping MaybeUninit out_prompt / out_message.
+    let feed_inp_overlap = enter_input(4, 1);
+    assert_eq!(
+        unsafe {
+            nc_interpcrv_session_feed(
+                handle,
+                &feed_inp_overlap,
+                feed_rep.as_mut_ptr(),
+                (&raw const feed_inp_overlap).cast_mut().cast::<u8>(),
+                size_of::<NcInterpCrvInput>(),
+                ptr::null_mut(),
+                0,
+            )
+        },
+        MALFORMED
+    );
+    let mut text_overlap_buf = [MaybeUninit::<u8>::uninit(); 64];
+    for (dst, &b) in text_overlap_buf.iter_mut().zip(b"1,2,0".iter()) {
+        dst.write(b);
+    }
+    let feed_text_inp = NcInterpCrvInput {
+        version: SCHEMA_VERSION_V1,
+        size: size_of::<NcInterpCrvInput>() as u32,
+        request: 4,
+        document_revision: 1,
+        kind: INPUT_TEXT,
+        flags: 0,
+        reserved: 0,
+        pad: 0,
+        point: [0.0; 3],
+        text: text_overlap_buf.as_ptr().cast(),
+        text_len: 5,
+    };
+    assert_eq!(
+        unsafe {
+            nc_interpcrv_session_feed(
+                handle,
+                &feed_text_inp,
+                feed_rep.as_mut_ptr(),
+                text_overlap_buf.as_mut_ptr().cast(),
+                text_overlap_buf.len(),
+                create_msg.as_mut_ptr().cast(),
+                create_msg.len(),
+            )
+        },
+        MALFORMED
+    );
+    assert_eq!(
+        unsafe {
+            nc_interpcrv_session_feed(
+                handle,
+                &feed_text_inp,
+                feed_rep.as_mut_ptr(),
+                p_buf.as_mut_ptr().cast(),
+                p_buf.len(),
+                text_overlap_buf.as_mut_ptr().cast(),
+                text_overlap_buf.len(),
+            )
+        },
+        MALFORMED
+    );
+
+    // 3. nc_interpcrv_session_resolve: result overlapping MaybeUninit out_message,
+    //    and res.text overlapping MaybeUninit out_prompt / out_message.
+    let mut res_overlap_buf = [MaybeUninit::<u8>::uninit(); 64];
+    for (dst, &b) in res_overlap_buf.iter_mut().zip(b"InterpCrv1".iter()) {
+        dst.write(b);
+    }
+    let res_overlap = NcInterpCrvEffectResult {
+        version: SCHEMA_VERSION_V1,
+        size: size_of::<NcInterpCrvEffectResult>() as u32,
+        request: eff.request,
+        effect: eff.effect,
+        document_revision: 2,
+        outcome: OUTCOME_APPLIED,
+        reserved: 0,
+        text: res_overlap_buf.as_ptr().cast(),
+        text_len: 10,
+    };
+    let mut res_rep = MaybeUninit::<NcInterpCrvReply>::uninit();
+    assert_eq!(
+        unsafe {
+            nc_interpcrv_session_resolve(
+                handle,
+                &res_overlap,
+                res_rep.as_mut_ptr(),
+                p_buf.as_mut_ptr().cast(),
+                p_buf.len(),
+                (&raw const res_overlap).cast_mut().cast::<u8>(),
+                size_of::<NcInterpCrvEffectResult>(),
+            )
+        },
+        MALFORMED
+    );
+    assert_eq!(
+        unsafe {
+            nc_interpcrv_session_resolve(
+                handle,
+                &res_overlap,
+                res_rep.as_mut_ptr(),
+                res_overlap_buf.as_mut_ptr().cast(),
+                res_overlap_buf.len(),
+                create_msg.as_mut_ptr().cast(),
+                create_msg.len(),
+            )
+        },
+        MALFORMED
+    );
+    assert_eq!(
+        unsafe {
+            nc_interpcrv_session_resolve(
+                handle,
+                &res_overlap,
+                res_rep.as_mut_ptr(),
+                p_buf.as_mut_ptr().cast(),
+                p_buf.len(),
+                res_overlap_buf.as_mut_ptr().cast(),
+                res_overlap_buf.len(),
+            )
+        },
+        MALFORMED
+    );
+
     assert_eq!(nc_interpcrv_session_destroy(handle), OK);
     assert_eq!(nc_interpcrv_session_destroy(handle), STALE);
 }
