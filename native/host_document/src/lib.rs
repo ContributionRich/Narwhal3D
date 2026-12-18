@@ -27,8 +27,12 @@ pub mod display;
 mod ffi;
 mod history;
 mod io;
+pub mod audit;
+pub mod states;
+pub mod autosave;
 pub mod properties;
 pub use io::{step_unit, MESH_DERIVED, STL_HEADER};
+pub use audit::{AuditIssue, AuditKind};
 pub use properties::{GeometryFacts, Representation, WhatReport};
 mod narwhal;
 mod occt;
@@ -64,12 +68,14 @@ pub use history::{Record, Transaction};
 /// openNURBS ON::LengthUnitSystem values for the common units.
 /// The largest preview side `set_preview` accepts (OURS: a host render, scaled down on save).
 pub const MAX_PREVIEW_SIDE: u32 = 8192;
+/// Document user text keys the app reserves for its own file data (OURS).
+pub const RESERVED_TEXT_PREFIX: &str = "Narwhal3D:";
 pub const UNITS_MILLIMETERS: u32 = 2;
 pub const UNITS_CENTIMETERS: u32 = 3;
 pub const UNITS_METERS: u32 = 4;
 pub const UNITS_INCHES: u32 = 8;
 pub const UNITS_FEET: u32 = 9;
-pub use narwhal::NarwhalContract;
+pub use narwhal::{NarwhalContract, NarwhalSnapshot};
 pub use occt::DEFAULT_BINTOOLS_FORMAT;
 
 /// The app's geometry user-string keys (narwhal3d/kernel/__init__.py, narwhal_document.py).
@@ -515,7 +521,7 @@ struct Preview {
 }
 
 pub struct Document {
-    native: ffi::Model,
+    native: Arc<ffi::Model>,
     path: Option<PathBuf>,
     units: u32,
     tolerance: f64,
@@ -579,7 +585,7 @@ impl Document {
     fn from_native(native: ffi::Model, path: Option<PathBuf>) -> Result<Self> {
         let export = codec::parse_export(&native.export()?)?;
         let mut doc = Document {
-            native,
+            native: Arc::new(native),
             path,
             units: export.units,
             tolerance: export.tolerance,
@@ -672,6 +678,10 @@ impl Document {
         self.preview_error.as_deref()
     }
 
+    /// The preview image as it is embedded (composited over the tile background when asked).
+    pub(crate) fn preview_image(&self) -> Option<Rgba> {
+        self.preview.as_ref().map(|p| if p.tile { preview::over_tile_background(&p.image) } else { p.image.clone() })
+    }
     pub(crate) fn embed_preview(&mut self, document_3dm: &Path) {
         self.preview_error = None;
         let Some(p) = &self.preview else { return };
@@ -695,8 +705,10 @@ impl Document {
         (self.units, self.tolerance)
     }
     /// Document user text (key order kept).
-    pub fn document_user_text(&self) -> &[(String, String)] {
-        &self.document_text
+    /// The document's user text, without the app's reserved entries (keys starting
+    /// [`RESERVED_TEXT_PREFIX`]: layer states, named selections).
+    pub fn document_user_text(&self) -> Vec<(String, String)> {
+        self.document_text.iter().filter(|(k, _)| !k.starts_with(RESERVED_TEXT_PREFIX)).cloned().collect()
     }
     pub fn named_cplanes(&self) -> &[NamedCPlane] {
         &self.cplanes
@@ -792,6 +804,10 @@ impl Document {
         std::mem::take(&mut self.changed).into_iter().collect()
     }
     /// Changed since open/save?
+    pub(crate) fn set_recovered(&mut self, original: Option<PathBuf>) {
+        self.path = original;
+        self.modified = true;
+    }
     pub fn is_modified(&self) -> bool {
         self.modified
     }
@@ -1297,6 +1313,11 @@ pub mod testing {
     /// a nested block with instances, and text, a linear dimension, a leader and a text dot.
     pub fn write_structures_fixture(path: &Path) -> Result<()> {
         ffi::write_structures_fixture(path)
+    }
+    /// Write the audit fixture `.3dm`: a valid line (tag 1), an invalid NURBS curve (tag 2)
+    /// and an instance of a missing block definition (tag 3).
+    pub fn write_audit_fixture(path: &Path) -> Result<()> {
+        ffi::write_audit_fixture(path)
     }
     /// A capped cylinder on an ON_RevSurface whose angle parameter spans `t` (and is
     /// optionally transposed): exercises the exact revolution parameter map.

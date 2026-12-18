@@ -570,6 +570,20 @@ uint8_t* nhd_geometry_info(const uint8_t* bytes, size_t n, size_t* size, char** 
 // 5 mesh, 6 point, 7 point cloud, 8 block instance, 0 other), degree u/v and control-point
 // count u/v of the exact NURBS form (-1 where none), closed u/v, periodic u/v, face count,
 // vertex count, solid, bounding box.
+// Audit: openNURBS IsValid of the geometry: "0" when valid, else "1" and its log (UTF-8).
+uint8_t* nhd_geometry_validity(const uint8_t* bytes, size_t n, size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] {
+        auto g = typed_from<ON_Geometry>(Bytes(bytes, bytes + n), "geometry");
+        ON_wString why;
+        ON_TextLog log(why);
+        std::string text = "0";  // "0": valid; "1" + the log: not valid
+        if (!g->IsValid(&log)) { text = "1" + log_string(why); if (text.size() == 1) text += "openNURBS reports the geometry is not valid"; }
+        r = give(Bytes(text.begin(), text.end()), size);
+    });
+    return r;
+}
+
 uint8_t* nhd_geometry_what(const uint8_t* bytes, size_t n, size_t* size, char** error) {
     uint8_t* r = nullptr;
     guard(error, [&] {
@@ -1452,6 +1466,33 @@ int nhd_write_fixture(const char* path, char** error) {
 // objects, a nested block (Outer holds a curve and an instance of Inner), two instances, and
 // one of each annotation class (text, linear dimension, leader, text dot). Ids are fixed:
 // objects 00..00tt, groups ..BB tt, materials ..CC tt, blocks ..DD tt.
+// The audit fixture: a valid line (tag 1), a NURBS curve whose knots decrease (tag 2,
+// invalid), an instance of a block definition the file does not hold (tag 3).
+extern "C" int nhd_write_audit_fixture(const char* path, char** error) {
+    return guard(error, [&] {
+        ONX_Model model;
+        model.m_settings.m_ModelUnitsAndTolerances.m_unit_system.SetUnitSystem(ON::LengthUnitSystem::Millimeters);
+        const int base = model.AddDefaultLayer(L"Default", ON_Color::Black);
+        model.m_settings.SetCurrentLayerId(ON_Layer::Cast(model.LayerFromIndex(base).ModelComponent())->Id());
+        auto add = [&](ON_Geometry* g, uint8_t tag) {
+            ON_3dmObjectAttributes a;
+            a.m_uuid = ON_nil_uuid; a.m_uuid.Data4[7] = tag; a.m_layer_index = base;
+            if (model.AddModelGeometryComponent(g, &a).IsEmpty()) throw std::runtime_error("the audit fixture refused an object");
+            delete g;
+        };
+        add(new ON_LineCurve(ON_3dPoint(0, 0, 0), ON_3dPoint(1, 0, 0)), 1);
+        ON_NurbsCurve* bad = ON_NurbsCurve::New(3, false, 2, 3);
+        bad->m_knot[0] = 0; bad->m_knot[1] = 2; bad->m_knot[2] = 1;
+        for (int i = 0; i < 3; ++i) bad->SetCV(i, ON_3dPoint(i, 1, 0));
+        add(bad, 2);
+        ON_InstanceRef* ref = new ON_InstanceRef();
+        ref->m_instance_definition_uuid = ON_nil_uuid; ref->m_instance_definition_uuid.Data4[7] = 0x77;
+        ref->m_xform = ON_Xform::IdentityTransformation;
+        add(ref, 3);
+        if (!model.Write(path, 8)) throw std::runtime_error("cannot write the audit fixture");
+    });
+}
+
 extern "C" int nhd_write_structures_fixture(const char* path, char** error) {
     return guard(error, [&] {
         ONX_Model model;
