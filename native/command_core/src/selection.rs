@@ -57,6 +57,8 @@ pub const SELECT_MESHES: u32 = 26;
 pub const SELECT_LINES: u32 = 27;
 /// SelPolyline (#1015).
 pub const SELECT_POLYLINES: u32 = 28;
+/// SelPlanarCrv (#1013).
+pub const SELECT_PLANAR_CURVES: u32 = 29;
 
 /// The later type filters (#1002-#1019), decided by [`ObjectFacts`] like 4-9.
 const TYPE_FILTERS: &[u32] = &[
@@ -68,6 +70,7 @@ const TYPE_FILTERS: &[u32] = &[
     SELECT_MESHES,
     SELECT_LINES,
     SELECT_POLYLINES,
+    SELECT_PLANAR_CURVES,
 ];
 
 /// Object kinds the host reports (the rhino3dm geometry class).
@@ -179,6 +182,7 @@ impl ObjectFacts {
                     && self.shape(OBJECT_POLYLINE) == Some(true)
                     && self.shape(OBJECT_LINEAR) == Some(false)
             }
+            SELECT_PLANAR_CURVES => self.curve() && self.shape(OBJECT_PLANAR) == Some(true),
             _ => false,
         }
     }

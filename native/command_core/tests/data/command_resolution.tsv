@@ -927,7 +927,7 @@ slsrf	-
 selpolysr	selpolysrf
 slpolysrf	-
 sloyr	-
-selp	selpolyline
+selp	selplanarcrv
 slpt	-
 slt	-
 selclosedcr	selclosedcrv

@@ -96,6 +96,7 @@ pub const BASE: &[&str] = &[
     "SelMesh",
     "SelLine",
     "SelPolyline",
+    "SelPlanarCrv",
 ];
 
 /// Late registrations (`PROVIDED` tuples), in the order the host imports them:

@@ -870,3 +870,13 @@ fn selpolyline_filter_takes_only_its_visible_unlocked_objects() {
     assert_eq!(again, "No objects added to selection.");
     assert_eq!(abi_filter(SELECT_POLYLINES).2, fresh);
 }
+
+#[test]
+fn selplanarcrv_filter_takes_only_its_visible_unlocked_objects() {
+    let (got, apply, fresh, again) = run_filter(SELECT_PLANAR_CURVES);
+    assert_eq!(got, ["line", "pline", "circle"]);
+    assert_eq!(apply, APPLY_DOCUMENT);
+    assert_eq!(fresh, "3 curves added to selection.");
+    assert_eq!(again, "No objects added to selection.");
+    assert_eq!(abi_filter(SELECT_PLANAR_CURVES).2, fresh);
+}

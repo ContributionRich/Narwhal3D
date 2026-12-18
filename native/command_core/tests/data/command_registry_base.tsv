@@ -183,3 +183,4 @@ selextrusion	SelExtrusion	SelExtrusionCmd
 selmesh	SelMesh	SelMeshCmd
 selline	SelLine	SelLineCmd
 selpolyline	SelPolyline	SelPolylineCmd
+selplanarcrv	SelPlanarCrv	SelPlanarCrvCmd
