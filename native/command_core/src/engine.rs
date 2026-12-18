@@ -18,6 +18,7 @@
 //! forms), MEASURED Research13 #160/#161/#181. OURS: typed effect/acknowledgement records,
 //! request ordering, revision binding and the explicit `Unsupported` refusals.
 use crate::array;
+use crate::array_linear;
 use crate::array_polar;
 use crate::divide;
 use crate::ellipse;
@@ -81,6 +82,8 @@ pub enum CommandId {
     /// Curves lengthened to boundaries, by a length or dynamically, exactly.
     Extend = 33,
     Split = 34,
+    /// Copies along one reference vector (`ArrayLinear`).
+    ArrayLinear = 35,
 }
 
 impl CommandId {
@@ -120,6 +123,7 @@ impl CommandId {
             32 => Some(Self::Divide),
             33 => Some(Self::Extend),
             34 => Some(Self::Split),
+            35 => Some(Self::ArrayLinear),
             _ => None,
         }
     }
@@ -641,6 +645,8 @@ impl CommandId {
             Self::Extend => extend::descriptor(),
             // MEASURED: commands.py SplitCmd; `split::SplitState` owns the steps.
             Self::Split => split::descriptor(),
+            // MEASURED round 08 R29; `array_linear::ArrayLinearState` owns the steps.
+            Self::ArrayLinear => array_linear::descriptor(),
             // MEASURED: commands.py RectangleCmd (#320). Dynamic steps/modes are owned by
             // `rectangle::RectangleState`; the descriptor supplies the canonical option list
             // and initial steps.
@@ -1025,6 +1031,10 @@ pub enum EffectKind {
     /// isocurve points). APPLIED/FAILED text = one line per object: its piece count, or `!`
     /// and a refusal.
     CreateSplit = 36,
+    /// Linear array copies: `nc_session_effect_names` gives the objects;
+    /// `nc_session_effect_points` gives the translation of every copy (original excluded).
+    /// APPLIED text = the number of created copies in canonical decimal.
+    CreateArrayLinear = 37,
     /// A non-catalog command's `execute`; Rust-level only, never on the C ABI.
     Execute = 1000,
 }
@@ -1204,6 +1214,8 @@ pub enum Payload {
     CreateExtend(extend::ExtendRequest),
     /// The exact cut parameters of one Split run.
     CreateSplit(split::SplitRequest),
+    /// The objects and copy offsets of one linear array.
+    CreateArrayLinear(array_linear::ArrayLinearRequest),
     Execute(Vec<Arg>),
 }
 
@@ -1257,6 +1269,7 @@ impl Effect {
             Payload::CreateDivide(_) => EffectKind::CreateDivide,
             Payload::CreateExtend(_) => EffectKind::CreateExtend,
             Payload::CreateSplit(_) => EffectKind::CreateSplit,
+            Payload::CreateArrayLinear(_) => EffectKind::CreateArrayLinear,
             Payload::Execute(_) => EffectKind::Execute,
         }
     }
@@ -1502,6 +1515,8 @@ pub struct Session {
     split: split::SplitState,
     /// The live viewport cursor for `preview_curves` (Rectangle, Plane, Box; display only).
     preview_cursor: Option<[f64; 3]>,
+    /// `ArrayLinear` count, reference points and sticky options.
+    array_linear: array_linear::ArrayLinearState,
 }
 
 /// Display polylines as exact degree-1 output curves (preview only).
@@ -1667,6 +1682,7 @@ impl Session {
             extend: extend::ExtendState::default(),
             split: split::SplitState::default(),
             preview_cursor: None,
+            array_linear: array_linear::ArrayLinearState::default(),
         };
         if command == Some(CommandId::Array) {
             session.array.sync(&mut session.protocol);
@@ -1954,6 +1970,8 @@ impl Session {
             } else {
                 let dynamic = if self.command == Some(CommandId::ExtrudeCrv) {
                     self.extrude.prompt(&self.protocol)
+                } else if self.command == Some(CommandId::ArrayLinear) {
+                    self.array_linear.prompt(&self.protocol)
                 } else {
                     self.cylinder_prompt()
                 };
@@ -2200,6 +2218,20 @@ impl Session {
                         }
                     },
                     Some(CommandId::Divide) => match self.divide.payload(&self.protocol) {
+                        Ok(payload) => payload,
+                        Err(reason) => {
+                            self.state = State::Finished;
+                            let reply = self.reply(
+                                request,
+                                Transition::Cancelled,
+                                Some(reason),
+                                clear_selection,
+                            );
+                            return (self, reply);
+                        }
+                    },
+                    Some(CommandId::ArrayLinear) => match self.array_linear.payload(&self.protocol)
+                    {
                         Ok(payload) => payload,
                         Err(reason) => {
                             self.state = State::Finished;
@@ -3432,6 +3464,49 @@ impl Session {
         Ok(self.divide.snapshot(&self.protocol))
     }
 
+    /// Read-only `ArrayLinear` session state for the host's prompt mirror and preview.
+    pub fn array_linear_state(&self) -> Result<array_linear::ArrayLinearSnapshot, Error> {
+        if self.state == State::Finished {
+            return Err(Error::Closed);
+        }
+        if self.command != Some(CommandId::ArrayLinear) {
+            return Err(Error::Unsupported);
+        }
+        Ok(self.array_linear.snapshot(&self.protocol))
+    }
+
+    /// The copies the `ArrayLinear` live preview draws for the WORLD `cursor`.
+    pub fn array_linear_preview(&self, cursor: [f64; 3]) -> Result<Vec<[f64; 3]>, Error> {
+        self.array_linear_state()?;
+        if !cursor.iter().all(|v| v.is_finite()) {
+            return Err(Error::Malformed);
+        }
+        Ok(self.array_linear.preview_offsets(&self.protocol, cursor))
+    }
+
+    /// `(count, preview)` to remember: only once an `ArrayLinear` array was created.
+    pub fn remembered_array_linear(&self) -> Option<(u32, bool)> {
+        if self.command == Some(CommandId::ArrayLinear) {
+            self.array_linear.remembered(&self.protocol)
+        } else {
+            None
+        }
+    }
+
+    /// An `ArrayLinear` session seeded with the registry's sticky `(count, preview)`.
+    pub fn new_array_linear(revision: u64, ctx: &Context, sticky: (u32, bool)) -> (Self, Reply) {
+        let (session, reply) = Self::new(CommandId::ArrayLinear, revision, ctx);
+        if reply.transition != Transition::Prompt {
+            return (session, reply);
+        }
+        let mut next = session;
+        next.array_linear = array_linear::ArrayLinearState::new(sticky.0);
+        next.array_linear.seed(&mut next.protocol, sticky.1);
+        let message = (!reply.message.is_empty()).then(|| reply.message.clone());
+        let reply = next.reply(0, Transition::Prompt, message, reply.clear_selection);
+        (next, reply)
+    }
+
     /// Read-only `ArrayPolar` session state for the host's prompt mirror and preview (#705).
     pub fn array_polar_state(&self) -> Result<array_polar::ArrayPolarSnapshot, Error> {
         if self.state == State::Finished {
@@ -4404,6 +4479,10 @@ impl Session {
             let step = next.split.feed(&mut next.protocol, input, ctx)?;
             return Ok(next.after(request, step));
         }
+        if self.command == Some(CommandId::ArrayLinear) {
+            let step = next.array_linear.feed(&mut next.protocol, input, ctx)?;
+            return Ok(next.after(request, step));
+        }
         if self.command == Some(CommandId::ArrayPolar) {
             let step = next.array_polar.feed(&mut next.protocol, input, ctx)?;
             return Ok(next.after(request, step));
@@ -5146,6 +5225,7 @@ impl Session {
             Payload::CreateDivide(request) => &request.names,
             Payload::CreateExtend(request) => &request.names,
             Payload::CreateSplit(request) => &request.names,
+            Payload::CreateArrayLinear(request) => &request.names,
             _ => &[],
         })
     }
@@ -5265,6 +5345,7 @@ impl Session {
             Payload::CreateDivide(ref request) => request.rows(),
             Payload::CreateExtend(ref request) => request.rows(),
             Payload::CreateSplit(ref request) => request.rows(),
+            Payload::CreateArrayLinear(ref request) => request.offsets.clone(),
             Payload::CreateRectangle(corners, radius) => {
                 let mut pts = corners.to_vec();
                 if let Some(r) = radius {
@@ -5606,6 +5687,21 @@ impl Session {
                 }
                 let message = divide::applied_message(request, text).ok_or(Error::Malformed)?;
                 next.revision = revision;
+                (Transition::Done, message)
+            }
+            (_, Outcome::Applied { revision, text })
+                if pending.kind() == EffectKind::CreateArrayLinear =>
+            {
+                let Payload::CreateArrayLinear(request) = &pending.payload else {
+                    return Err(Error::Malformed);
+                };
+                if revision <= pending.base_revision {
+                    return Err(Error::Malformed);
+                }
+                let message =
+                    array_linear::applied_message(request, text).ok_or(Error::Malformed)?;
+                next.revision = revision;
+                next.array_linear.commit();
                 (Transition::Done, message)
             }
             (_, Outcome::Applied { revision, text })

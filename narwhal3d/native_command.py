@@ -27,6 +27,7 @@ COMMAND_ARRAY_POLAR = 31
 COMMAND_DIVIDE = 32
 COMMAND_EXTEND = 33
 COMMAND_SPLIT = 34
+COMMAND_ARRAY_LINEAR = 35
 COMMAND_BOOLEAN_UNION, COMMAND_BOOLEAN_DIFFERENCE, COMMAND_BOOLEAN_INTERSECTION = 20, 21, 22
 COMMAND_FILLET_EDGE, COMMAND_CHAMFER_EDGE = 24, 25
 COMMAND_EXTRUDE_CRV = 18
@@ -98,6 +99,8 @@ SPLIT_ROLE_OPTION = 4
 SPLIT_SHRINK, SPLIT_DIRECTION_V, SPLIT_DIRECTION_BOTH = 4, 8, 16
 SPLIT_ITEM_CURVE, SPLIT_ITEM_SURFACE, SPLIT_ITEM_ISOCURVE = 0, 1, 2
 EXTEND_ROLE_ANSWER, EXTEND_ROLE_CURVES = 0, 2
+EFFECT_CREATE_ARRAY_LINEAR = 37
+ARRAY_LINEAR_HAS_COUNT, ARRAY_LINEAR_HAS_FIRST, ARRAY_LINEAR_PREVIEW = 1, 2, 4
 DIVIDE_ROLE_SELECT, DIVIDE_ROLE_VALUE, DIVIDE_ROLE_CURVES, DIVIDE_ROLE_SUBCRV = 0, 1, 2, 3
 (DIVIDE_LENGTH, DIVIDE_CHORD, DIVIDE_SPLIT, DIVIDE_DELETE_REMAINDER, DIVIDE_MARK_ENDS,
  DIVIDE_GROUP_OUTPUT, DIVIDE_SUBCRV) = 1, 2, 4, 8, 16, 32, 64
@@ -220,6 +223,17 @@ class _ArrayPolarState(ctypes.Structure):
 
 ArrayPolarState = collections.namedtuple(
     "ArrayPolarState", "step_index step_count flags count center fill names")
+
+
+class _ArrayLinearState(ctypes.Structure):
+    _fields_ = [(n, ctypes.c_uint32) for n in (
+        "version", "size", "step_index", "step_count", "flags", "count", "name_count",
+        "reserved")] + [("first", ctypes.c_double * 3), ("names", _Bytes),
+                        ("names_capacity", ctypes.c_size_t), ("names_len", ctypes.c_size_t)]
+
+
+ArrayLinearState = collections.namedtuple(
+    "ArrayLinearState", "step_index step_count flags count first names")
 
 
 class _DivideState(ctypes.Structure):
@@ -400,6 +414,11 @@ def _lib():
             lib.nc_session_effect_curve.argtypes = [_Session, ctypes.POINTER(_EffectCurve)]
             lib.nc_session_effect_curve.restype = ctypes.c_int32
             lib.nc_session_preview_points.argtypes = [_Session, ctypes.POINTER(_Points)]
+            lib.nc_session_array_linear_preview.argtypes = [
+                _Session, ctypes.POINTER(ctypes.c_double * 3),
+                ctypes.POINTER(ctypes.c_double * 3), ctypes.c_size_t,
+                ctypes.POINTER(ctypes.c_size_t)]
+            lib.nc_session_array_linear_preview.restype = ctypes.c_int32
             lib.nc_session_preview_points.restype = ctypes.c_int32
             lib.nc_session_rectangle_state.argtypes = [_Session, ctypes.POINTER(_RectangleState)]
             lib.nc_session_rectangle_state.restype = ctypes.c_int32
@@ -409,6 +428,7 @@ def _lib():
                                  ("nc_session_revolve_state", _RevolveState),
                                  ("nc_session_array_state", _ArrayState),
                                  ("nc_session_array_polar_state", _ArrayPolarState),
+                                 ("nc_session_array_linear_state", _ArrayLinearState),
                                  ("nc_session_divide_state", _DivideState),
                                  ("nc_session_claim", _Claim)):
                 fn = getattr(lib, name)
@@ -780,6 +800,38 @@ class Session:
             record.role, record.step_index, record.step_count, record.flags,
             tuple(record.counts), tuple(record.spacings), tuple(record.corner),
             tuple(text.split("\0")) if record.name_count else ())
+
+    def array_linear_state(self):
+        """Read-only ArrayLinear session state for the prompt mirror and preview."""
+        size = 256
+        for _attempt in range(2):
+            names = (ctypes.c_uint8 * size)()
+            record = _ArrayLinearState(version=ABI, size=ctypes.sizeof(_ArrayLinearState),
+                                       names=ctypes.cast(names, _Bytes), names_capacity=size)
+            status = _lib().nc_session_array_linear_state(self._handle, ctypes.byref(record))
+            if status != CAPACITY:
+                break
+            size = max(record.names_len, 1)
+        if status:
+            raise CommandError(f"nc_session_array_linear_state failed ({status})")
+        text = bytes(names[:record.names_len]).decode("utf-8")
+        return ArrayLinearState(
+            record.step_index, record.step_count, record.flags, record.count,
+            tuple(record.first), tuple(text.split("\0")) if record.name_count else ())
+
+    def array_linear_preview(self, cursor):
+        """The copy offsets command_core previews for the WORLD cursor (empty when none)."""
+        point, count = (ctypes.c_double * 3)(*cursor), ctypes.c_size_t(0)
+        fn = _lib().nc_session_array_linear_preview
+        status = fn(self._handle, ctypes.byref(point), None, 0, ctypes.byref(count))
+        if status == CAPACITY:
+            out = ((ctypes.c_double * 3) * count.value)()
+            status = fn(self._handle, ctypes.byref(point), out, count.value, ctypes.byref(count))
+            if not status:
+                return [tuple(v) for v in out[:count.value]]
+        if status:
+            raise CommandError(f"nc_session_array_linear_preview failed ({status})")
+        return []
 
     def array_polar_state(self):
         """Read-only ArrayPolar session state for the prompt mirror and preview (#705)."""

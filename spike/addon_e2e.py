@@ -296,6 +296,21 @@ if {o.name for o in bpy.data.objects if o.name.startswith("Array")} != before_ar
 if "only the original" not in st.history[-1]:
     failures.append(f"Array 1 x 1 x 1 did not say so: {st.history[-1]!r}")
 
+# ArrayLinear: Number includes the original; the copies step by the reference vector, one Undo.
+run_command(st, "Select")
+run_command(st, "Box1")
+run_command(st, "")
+before_arr = {o.name for o in bpy.data.objects if o.name.startswith("Array")}
+for line in ("ArrayLinear", "4", "0,0,0", "0,5,0"):
+    run_command(st, line)
+new_arr = sorted({o.name for o in bpy.data.objects if o.name.startswith("Array")} - before_arr)
+ys = sorted(round(_bounds(bpy.data.objects[n])[2], 9) for n in new_arr)
+if ys != [5.0, 10.0, 15.0]:
+    failures.append(f"ArrayLinear copies at y {ys}, expected [5, 10, 15]")
+run_command(st, "Undo")
+if {o.name for o in bpy.data.objects if o.name.startswith("Array")} != before_arr:
+    failures.append("one Undo did not remove every ArrayLinear copy")
+
 # --- union of two overlapping boxes ---------------------------------------
 # A [0..3]x[0..2]x[0..2], B [1.5..4.5]x[0..2]x[0..2]; overlap x in [1.5,3].
 run_command(st, "Box")

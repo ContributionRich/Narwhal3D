@@ -309,8 +309,10 @@ family adds its variant with exactly this value and removes its rows from
 | ArrayPolar (#705, implemented) | 31 `ARRAY_POLAR` | 33 `CREATE_ARRAY_POLAR` |
 | Divide (implemented) | 32 `DIVIDE` | 34 `CREATE_DIVIDE` |
 | Extend (implemented) | 33 `EXTEND` | 35 `CREATE_EXTEND` |
+| Split (implemented) | 34 `SPLIT` | 36 `CREATE_SPLIT` |
+| ArrayLinear (implemented) | 35 `ARRAY_LINEAR` | 37 `CREATE_ARRAY_LINEAR` |
 
-The next free values are command 34 and effect kind 36.
+The next free values are command 36 and effect kind 38.
 
 ## `Pipe` (#231)
 
@@ -333,6 +335,15 @@ sessions), the spacing steps they imply ("Unit cell or X spacing" when X and Y b
 the unit cell from two corners or a typed length, the Y/Z Enter defaults, "Press Enter to
 accept", the zero-spacing, 1 x 1 x 1 and Z-level refusals and the exact offset of every copy
 along the active CPlane axes. The host copies the objects to those offsets in one Undo record.
+
+## `ArrayLinear`
+
+`ArrayLinear` owns the count (`Number of items <n>:`, Enter = the last created array's count,
+original included; below 2 refused, non-whole asked again), the two reference points with the
+`Number` and `Preview` options, the live-preview copy offsets for the cursor
+(`nc_session_array_linear_preview`) and the exact offset of every copy, k times the reference
+vector. The second point creates at once. `Number`/`Preview` are remembered only after the host
+acknowledges a created array. The host copies the objects in one Undo record.
 
 ## `ArrayPolar` (#705)
 

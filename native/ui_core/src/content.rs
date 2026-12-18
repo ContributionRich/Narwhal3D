@@ -441,6 +441,42 @@ impl Content {
                     }
                 }
             }
+            if menu == "Transform" && registered.contains("arraylinear") {
+                // The frozen "Linear Array" row runs the rectangular Array (as the toolbar's
+                // "Rectangular array" button does). Once ArrayLinear is built, name that row
+                // for what it runs and give "Linear Array" to the command it describes.
+                for row in &mut rows {
+                    let Ok(items) = tuple(row).cloned() else {
+                        continue;
+                    };
+                    if items.len() != 5 || items[0] != "popup" || items[1] != "Mirror and Array" {
+                        continue;
+                    }
+                    let mut children = Vec::new();
+                    for child in tuple(&items[3])? {
+                        let c = tuple(child)?;
+                        if c.len() == 4 && c[0] == "item" && c[3] == "array" {
+                            children.push(tup(vec![
+                                c[0].clone(),
+                                json!("Rectangular Array"),
+                                c[2].clone(),
+                                c[3].clone(),
+                            ]));
+                            children.push(tup(vec![
+                                json!("item"),
+                                json!("Linear Array"),
+                                json!(""),
+                                json!("arraylinear"),
+                            ]));
+                        } else {
+                            children.push(child.clone());
+                        }
+                    }
+                    let mut items = items;
+                    items[3] = tup(children);
+                    *row = tup(items);
+                }
+            }
             if menu == "Transform" && registered.contains("distribute") {
                 rows.push(tup(vec![
                     json!("item"),

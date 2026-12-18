@@ -33,6 +33,7 @@ _Static_assert(sizeof(NcPipeState) == 88, "pipe state");
 _Static_assert(sizeof(NcRevolveState) == 112, "revolve state");
 _Static_assert(sizeof(NcArrayState) == 112, "array state");
 _Static_assert(sizeof(NcArrayPolarState) == 88, "array polar state");
+_Static_assert(sizeof(NcArrayLinearState) == 80, "array linear state");
 _Static_assert(sizeof(NcCurveInput) == 96, "curve input");
 _Static_assert(sizeof(NcEffectCurve) == 104, "effect curve");
 _Static_assert(sizeof(NcDivideState) == 64, "divide state");

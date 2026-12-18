@@ -12342,6 +12342,7 @@ class ArrayLinearCmd(Command):
     to those offsets in one Undo record, and the live preview's wires."""
     name = "Array"
     description = "Rectangular array of selected objects: X, Y, Z counts and spacings."
+    _EFFECT = native_command.EFFECT_CREATE_ARRAY
     ACCEPT = "Press Enter to accept:"
     OTHER_CORNER = "Other corner or length:"
     _LABELS = ("Select objects to array:", "Number in X direction:", "Number in Y direction:",
@@ -12434,7 +12435,7 @@ class ArrayLinearCmd(Command):
     def _complete(self, ctx, reply):
         if reply.transition != native_command.EFFECT:
             return reply.message, True
-        if reply.effect_kind != native_command.EFFECT_CREATE_ARRAY:
+        if reply.effect_kind != self._EFFECT:
             raise native_command.CommandError(f"unexpected effect {reply.effect_kind}")
         session = self._native
         names = list(session.effect_names(reply))
@@ -12447,7 +12448,7 @@ class ArrayLinearCmd(Command):
             xform = r3.Transform.Translation(*d)
             made += _copy_set(ctx, names, lambda _nm, t=xform: t, "Array")
         if not made:
-            refusal = "Array: none of the objects could be copied -- nothing was created"
+            refusal = f"{self.name}: none of the objects could be copied -- nothing was created"
             session.resolve(reply, native_command.FAILED_OUTCOME, reply.effect_revision, refusal)
             return refusal, True
         return session.resolve(reply, native_command.APPLIED, _published_revision(ctx),
@@ -12466,6 +12467,7 @@ class ArrayPolarCmd(Command):
     Python keeps the host glue: copying the objects in one Undo record."""
     name = "ArrayPolar"
     description = "Polar array of selected objects about the CPlane normal."
+    _COMMAND = native_command.COMMAND_ARRAY_POLAR
     steps = [("Select objects to array:", OBJECTS_MULTI)]
     preselect_names = 1
     cancel_on_empty_set = True
@@ -12508,7 +12510,7 @@ class ArrayPolarCmd(Command):
         getter = getattr(ctx, "selected_objects", None)
         names = [o.name for o in (getter() or [])] if callable(getter) else []
         self._native = native_command.Session(
-            native_command.COMMAND_ARRAY_POLAR, _registry_revision(ctx), self._active_cplane(ctx),
+            self._COMMAND, _registry_revision(ctx), self._active_cplane(ctx),
             coords.MODEL_UNIT, names)
         reply = self._native.first
         self._accept(ctx, reply)
@@ -12552,7 +12554,51 @@ class ArrayPolarCmd(Command):
                                str(len(made))).message, True
 
     def execute(self, ctx: NarwhalContext):
-        raise native_command.CommandError("ArrayPolar executes through its native session")
+        raise native_command.CommandError(f"{self.name} executes through its native session")
+
+
+class LinearArrayCmd(ArrayPolarCmd):
+    """`ArrayLinear` -- Number items (original included) along the first->second vector.
+
+    command_core owns the count, the reference points, the Number/Preview options (sticky only
+    once an array is created), the preview copies for the cursor and the exact offset of every
+    copy (`native/command_core/src/array_linear.rs`). Python copies the objects in one Undo
+    record (`ArrayLinearCmd._complete`: `bridge.transform_geometry`, masters and recipes follow)."""
+    name = "ArrayLinear"
+    description = "Linear array of selected objects along a reference vector."
+    _COMMAND = native_command.COMMAND_ARRAY_LINEAR
+    _EFFECT = native_command.EFFECT_CREATE_ARRAY_LINEAR
+    _KINDS = (OBJECTS_MULTI, NUMBER, POINT, POINT)
+    _complete = ArrayLinearCmd._complete
+
+    def _state(self):
+        try:
+            return self._native.array_linear_state() if self._native is not None else None
+        except native_command.CommandError:
+            return None                 # the session is over
+
+    def _accept(self, ctx, reply):
+        if reply.transition == native_command.EFFECT:
+            self._native.claim(reply, _registry_revision(ctx))
+        self._native_prompt = reply.prompt
+        state = self._state()
+        if state is None:
+            return
+        self.args = [list(state.names)] if state.names else []
+        if self.args and state.flags & native_command.ARRAY_LINEAR_HAS_COUNT:
+            self.args.append(float(state.count))
+            if state.flags & native_command.ARRAY_LINEAR_HAS_FIRST:
+                self.args.append(state.first)
+        self.steps = [(reply.prompt if i == state.step_index else "", self._KINDS[min(i, 3)])
+                      for i in range(state.step_count)]
+        self.step_index = state.step_index
+
+    def preview_offsets(self, cursor):
+        """The copies command_core previews for the cursor; none once the session is over."""
+        try:
+            return self._native.array_linear_preview(tuple(cursor)) if self._native else []
+        except native_command.CommandError:
+            return []
 
 
 # ---------------------------------------------------------------------------
@@ -25010,7 +25056,7 @@ def _build_registry():
                 MoveCmd, RotateCmd, ScaleCmd, CopyCmd, ArrayLinearCmd,
                 CopyToClipboardCmd, CutCmd, PasteCmd,
                 Rotate3DCmd, Scale1DCmd, Scale2DCmd, OrientCmd, Orient3PtCmd,
-                ArrayPolarCmd, MirrorCmd, DistributeCmd, DeleteCmd, JoinCmd, JoinCopyCmd, ExplodeCmd, CloseCrvCmd,
+                ArrayPolarCmd, LinearArrayCmd, MirrorCmd, DistributeCmd, DeleteCmd, JoinCmd, JoinCopyCmd, ExplodeCmd, CloseCrvCmd,
                 ProjectCmd, ProjectToCPlaneCmd, ExtendCmd, DivideCmd, ExtractWireframeCmd,
                 SelectCmd, ZoomCmd, PlanCmd,
                 UndoCmd, RedoCmd, ClearUndoCmd, PointsOnCmd, PointsOffCmd,

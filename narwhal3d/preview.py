@@ -1284,6 +1284,17 @@ def preview_array(args, cursor, plane, resolve, cmd=None):
     return array_repeated_wires(wires, cmd.offsets(plane))
 
 
+def preview_arraylinear(args, cursor, plane, resolve, cmd=None):
+    """`ArrayLinear` (Preview=Yes): the copies at command_core's offsets for the cursor."""
+    offsets = cmd.preview_offsets(cursor) if args and hasattr(cmd, "preview_offsets") else []
+    if not offsets:
+        return []
+    if not hasattr(cmd, "_preview_cache"):
+        cmd._preview_cache = {}
+    from .native_preview import array_repeated_wires
+    return array_repeated_wires(_object_wires(resolve, list(args[0]), cmd._preview_cache), offsets)
+
+
 def preview_copy(args, cursor, plane, resolve, cmd=None):
     """`Copy` -- MEASURED (research_preview_14 P32): a rubber line from the from-point to the
     cursor (the live copy at the cursor is the transform ghost), and every copy already
@@ -1315,6 +1326,7 @@ PREVIEWS_WITH_DOC = {
     "moveface": preview_move_subobject,
     "copy": preview_copy,
     "array": preview_array,
+    "arraylinear": preview_arraylinear,
     "revolve": preview_revolve,
     "pipe": preview_pipe,
     "offset": preview_offset,

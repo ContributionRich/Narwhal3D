@@ -383,3 +383,54 @@ fn registered_layer_commands_join_tools_layers_only_when_registered() {
     let without_first = tools_layers_rows(&all[..all.len() - 1]);
     assert_eq!(without_first.len(), rows.len() - 1);
 }
+
+/// The Transform menu's "Mirror and Array" leaves as (label, command).
+fn mirror_and_array(registered: &[&str]) -> Vec<(String, String)> {
+    let menus = invoke(2, json!({ "registered": registered }));
+    let transform = menus["v"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["v"][0] == "Transform")
+        .unwrap()
+        .clone();
+    let popup = transform["v"][1]["v"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["v"][0] == "popup" && row["v"][1] == "Mirror and Array")
+        .unwrap()
+        .clone();
+    popup["v"][3]["v"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| {
+            let c = c["v"].as_array().unwrap();
+            (c[1].as_str().unwrap().into(), c[3].as_str().unwrap().into())
+        })
+        .collect()
+}
+
+#[test]
+fn registered_array_linear_takes_the_linear_array_row() {
+    let pair = |l: &str, c: &str| (l.to_owned(), c.to_owned());
+    assert_eq!(
+        mirror_and_array(&["mirror", "array", "arraypolar", "arraylinear"]),
+        [
+            pair("Mirror", "mirror"),
+            pair("Rectangular Array", "array"),
+            pair("Linear Array", "arraylinear"),
+            pair("Polar Array", "arraypolar"),
+        ]
+    );
+    // Until ArrayLinear is built the frozen rows are untouched.
+    assert_eq!(
+        mirror_and_array(&["mirror", "array", "arraypolar"]),
+        [
+            pair("Mirror", "mirror"),
+            pair("Linear Array", "array"),
+            pair("Polar Array", "arraypolar"),
+        ]
+    );
+}

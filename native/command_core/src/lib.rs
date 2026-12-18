@@ -6,6 +6,7 @@
 //! `include/command_core.h` for the exact contract and `README.md` for its scope.
 pub mod arc;
 pub mod array;
+pub mod array_linear;
 pub mod array_polar;
 pub mod catalog;
 pub mod catalog_abi;
@@ -342,6 +343,26 @@ pub struct ArrayStateRecord {
     pub names_len: usize,
 }
 
+/// `NcArrayLinearState` in include/command_core.h.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct ArrayLinearStateRecord {
+    pub version: u32,
+    pub size: u32,
+    pub step_index: u32,
+    pub step_count: u32,
+    /// `NC_ARRAY_LINEAR_*`.
+    pub flags: u32,
+    /// The `Number` option: the total item count, original included.
+    pub count: u32,
+    pub name_count: u32,
+    pub reserved: u32,
+    pub first: [f64; 3],
+    pub names: *mut u8,
+    pub names_capacity: usize,
+    pub names_len: usize,
+}
+
 /// `NcArrayPolarState` in include/command_core.h (#705).
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
@@ -521,6 +542,8 @@ struct Registry {
     array_counts: [u32; 3],
     /// Sticky option values per command, written only when a session completes (`Done`).
     sticky: engine::StickyStore,
+    /// `ArrayLinear` `(Number, Preview)` of the last CREATED array (sticky on completion only).
+    array_linear: (u32, bool),
 }
 
 static REGISTRY: Mutex<Registry> = Mutex::new(Registry {
@@ -529,6 +552,7 @@ static REGISTRY: Mutex<Registry> = Mutex::new(Registry {
     extrude_distance: 0.0,
     array_counts: array::DEFAULT_COUNTS,
     sticky: engine::StickyStore::new(),
+    array_linear: (array_linear::DEFAULT_COUNT, array_linear::DEFAULT_PREVIEW),
 });
 
 fn code(error: Error) -> i32 {
@@ -792,8 +816,12 @@ impl Registry {
         let sticky = engine::StickyStore::completed(&next, &reply);
         let distance = next.remembered_extrude_distance();
         let counts = next.remembered_array_counts();
+        let linear = next.remembered_array_linear();
         entry.session = next;
         self.sticky.record(sticky);
+        if let Some(linear) = linear {
+            self.array_linear = linear;
+        }
         if let Some(counts) = counts {
             self.array_counts = counts;
         }
@@ -858,6 +886,8 @@ pub unsafe extern "C" fn nc_session_create(
         };
         let (session, reply) = if command == engine::CommandId::Array {
             Session::new_array(config.document_revision, &ctx.view(), registry.array_counts)
+        } else if command == engine::CommandId::ArrayLinear {
+            Session::new_array_linear(config.document_revision, &ctx.view(), registry.array_linear)
         } else {
             Session::new_with_extrude_distance(
                 command,
@@ -1177,6 +1207,9 @@ pub unsafe extern "C" fn nc_session_claim(session: SessionHandle, claim: *mut Cl
             engine::Payload::CreateDivide(request) => request.rows()[0],
             engine::Payload::CreateExtend(request) => request.rows()[0],
             engine::Payload::CreateSplit(request) => request.rows()[0],
+            engine::Payload::CreateArrayLinear(request) => {
+                request.offsets.first().copied().unwrap_or([0.0; 3])
+            }
             engine::Payload::CreateArray(request) => {
                 request.offsets.first().copied().unwrap_or([0.0; 3])
             }
@@ -1556,6 +1589,94 @@ pub unsafe extern "C" fn nc_session_array_state(
         if !bytes.is_empty() {
             // SAFETY: capacity checked above; the caller guarantees the buffer.
             unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), record.names, bytes.len()) };
+        }
+        OK
+    })
+}
+
+/// Read-only `ArrayLinear` state.
+///
+/// # Safety
+/// See `include/command_core.h`.
+#[no_mangle]
+pub unsafe extern "C" fn nc_session_array_linear_state(
+    session: SessionHandle,
+    out: *mut ArrayLinearStateRecord,
+) -> i32 {
+    let Some(record) = out.as_mut() else {
+        return MALFORMED;
+    };
+    if let Err(status) = header_ok(
+        record.version,
+        record.size,
+        std::mem::size_of::<ArrayLinearStateRecord>(),
+    ) {
+        return status;
+    }
+    if record.names.is_null() && record.names_capacity != 0 {
+        return MALFORMED;
+    }
+    guarded(FAILED, |registry| {
+        let Some(entry) = registry.get(session) else {
+            return STALE;
+        };
+        let snap = match entry.session.array_linear_state() {
+            Ok(snap) => snap,
+            Err(error) => return code(error),
+        };
+        let bytes = snap.names.join("\0").into_bytes();
+        record.step_index = snap.step_index as u32;
+        record.step_count = snap.step_count as u32;
+        record.flags = snap.flags;
+        record.count = snap.count;
+        record.name_count = snap.names.len() as u32;
+        record.reserved = 0;
+        record.first = snap.first;
+        record.names_len = bytes.len();
+        if bytes.len() > record.names_capacity {
+            return CAPACITY;
+        }
+        if !bytes.is_empty() {
+            // SAFETY: capacity checked above; the caller guarantees the buffer.
+            unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), record.names, bytes.len()) };
+        }
+        OK
+    })
+}
+
+/// The `ArrayLinear` live-preview copy offsets for a WORLD cursor.
+///
+/// # Safety
+/// See `include/command_core.h`.
+#[no_mangle]
+pub unsafe extern "C" fn nc_session_array_linear_preview(
+    session: SessionHandle,
+    cursor: *const [f64; 3],
+    out: *mut [f64; 3],
+    capacity: usize,
+    count: *mut usize,
+) -> i32 {
+    let (Some(cursor), Some(count)) = (cursor.as_ref().copied(), count.as_mut()) else {
+        return MALFORMED;
+    };
+    if out.is_null() && capacity != 0 {
+        return MALFORMED;
+    }
+    guarded(FAILED, |registry| {
+        let Some(entry) = registry.get(session) else {
+            return STALE;
+        };
+        let offsets = match entry.session.array_linear_preview(cursor) {
+            Ok(offsets) => offsets,
+            Err(error) => return code(error),
+        };
+        *count = offsets.len();
+        if offsets.len() > capacity {
+            return CAPACITY;
+        }
+        if !offsets.is_empty() {
+            // SAFETY: capacity checked above; the caller guarantees the buffer.
+            unsafe { std::ptr::copy_nonoverlapping(offsets.as_ptr(), out, offsets.len()) };
         }
         OK
     })

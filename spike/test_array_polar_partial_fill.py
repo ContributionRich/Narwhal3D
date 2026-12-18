@@ -81,6 +81,12 @@ class _StubTransform:
                 setattr(self, f"M{r}{c}", d if r == c else 0.0)
         self.M33 = 1.0
 
+    @classmethod
+    def Translation(cls, x, y, z):
+        t = cls()
+        t.M03, t.M13, t.M23 = float(x), float(y), float(z)
+        return t
+
 
 class _StubPolylineCurve:
     def __init__(self, pts):
@@ -567,6 +573,58 @@ class TestArrayPolarCmdPartialFill(unittest.TestCase):
         ok_rows = preview.segments("ArrayPolar", [["L"], (1, 2, 3), 6], (1, 5, 7), self.cplane.WORLD_TOP)
         self.assertEqual([len(r) for r in ok_rows], [65, 2])
         self.assertIsNone(preview.last_preview_refusal())
+
+
+
+class TestArrayLinearCmd(unittest.TestCase):
+    """`ArrayLinear` host glue: copies at command_core's offsets, one Undo, preview, cancel."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.commands, cls.cplane = _load_isolated_commands()
+
+    def _run(self, inputs):
+        ctx = _FakeCtx(self.cplane.WORLD_TOP)
+        ctx.add("L", _StubPolylineCurve(ASYMMETRIC_L), select=True)
+        cmd = self.commands.LinearArrayCmd()
+        ctx.undo_stack.begin(cmd.name)
+        try:
+            msg, done = cmd.begin(ctx)
+            for text in inputs:
+                msg, done = cmd.feed(text, ctx)
+        finally:
+            ctx.undo_stack.end()
+        return ctx, cmd, msg, done
+
+    def test_copies_one_undo_and_registry(self):
+        self.assertIsInstance(self.commands.COMMANDS["arraylinear"], self.commands.LinearArrayCmd)
+        ctx, cmd, msg, done = self._run(["4", "0,0,0", "3.011,-1,0"])
+        self.assertEqual((msg, done), ("Created 3 array element(s)", True))
+        for k, copy in enumerate(ctx.added, 1):
+            want = [(x + 3.011 * k, y - k, z) for x, y, z in ASYMMETRIC_L]
+            for a, e in zip(copy.coords(), want):
+                self.assertTrue(all(abs(a[i] - e[i]) <= 1e-12 for i in range(3)), (a, e))
+        self.assertEqual(len(ctx.added), 3)
+        self.assertEqual([r[0] for r in ctx.undo_stack.records], ["ArrayLinear"])
+        ctx.undo_stack.undo(ctx.model.restore)
+        self.assertEqual([o.Attributes.Name for o in ctx.model.file.Objects], ["L"])
+
+    def test_preview_follows_the_session_and_cancel_changes_nothing(self):
+        ctx, cmd, msg, done = self._run(["3", "1,0,0"])
+        self.assertFalse(done, msg)
+        self.assertEqual(cmd.args, [["L"], 3.0, (1.0, 0.0, 0.0)])
+        self.assertEqual(cmd.steps[cmd.step_index][1], self.commands.POINT)
+        self.assertTrue(cmd.prompt.startswith("Second reference point ( Number=3"), cmd.prompt)
+        preview = _load_real("preview", "narwhal3d/preview.py")
+        wire = [(0.0, 0.0, 0.0), (1.0, 0.0, 0.0)]
+        with patch.object(preview, "_object_wires", return_value=[wire]):
+            rows = preview.segments("ArrayLinear", cmd.args, (1, 2, 0), self.cplane.WORLD_TOP,
+                                    resolve=ctx.geom_by_name, cmd=cmd)
+        self.assertEqual(sorted(map(tuple, rows)), [((0.0, 2.0, 0.0), (1.0, 2.0, 0.0)),
+                                                    ((0.0, 4.0, 0.0), (1.0, 4.0, 0.0))])
+        msg, done = cmd.feed("", ctx)          # Enter at a reference point cancels
+        self.assertEqual((msg, done), ("ArrayLinear cancelled", True))
+        self.assertEqual((len(ctx.added), ctx.undo_stack.records), (0, []))
 
 
 if __name__ == "__main__":

@@ -48,6 +48,7 @@ scale2d	Scale2D	Scale2DCmd	commands
 orient	Orient	OrientCmd	commands
 orient3pt	Orient3Pt	Orient3PtCmd	commands
 arraypolar	ArrayPolar	ArrayPolarCmd	commands
+arraylinear	ArrayLinear	LinearArrayCmd	commands
 mirror	Mirror	MirrorCmd	commands
 distribute	Distribute	DistributeCmd	commands
 delete	Delete	DeleteCmd	commands
