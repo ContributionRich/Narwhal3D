@@ -1,438 +1,767 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Golden cases ported from the app's snap tests (spike/test_osnap.py,
+//! selection_core static/dynamic snap tests), re-run on EXACT NURBS inputs, plus
+//! inputs that only exact evaluation can pass (a rational circle, a cubic).
 use narwhal_host_snaps::*;
-use std::f64::consts::{FRAC_PI_2, PI, TAU};
-fn target(curve: Curve) -> Target {
-    Target {
-        object: 42,
-        edge: 7,
-        curve,
-        locked: false,
-        visible: true,
+use std::f64::consts::FRAC_PI_2;
+
+/// Top view: 1 world unit = 10 px, world origin at pixel (500, 500), y up on screen.
+fn top() -> View {
+    let s = 10.0 / 500.0; // clip = world * s  -> pixel = 500 + 500*clip
+    View {
+        matrix: [s, 0., 0., 0., 0., s, 0., 0., 0., 0., 0., 0., 0., 0., 0., 1.],
+        x0: 0.,
+        y0: 0.,
+        width: 1000.,
+        height: 1000.,
     }
 }
-fn line(a: Point, b: Point) -> Target {
-    target(Curve::Line { start: a, end: b })
+fn px(v: &View, p: [f64; 3]) -> [f64; 2] {
+    v.project(p).unwrap()
 }
-fn circle() -> Target {
-    target(Curve::Circle {
-        center: [3., 4., 0.],
-        x: [1., 0., 0.],
-        y: [0., 1., 0.],
-        radius: 2.,
-        start: 0.,
-        sweep: TAU,
-    })
-}
-fn query_at(p: [f64; 2], modes: Vec<Mode>) -> Query {
-    Query {
-        view: View {
-            matrix: [
-                1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.,
-            ],
-            size: [100., 100.],
-        },
-        mouse: [50. + 50. * p[0], 50. + 50. * p[1]],
-        radius_px: 10.,
-        modes,
-        base: None,
-        cplane_x: [1., 0., 0.],
-        cplane_y: [0., 1., 0.],
+fn ask(
+    sn: &Snapper,
+    at: [f64; 3],
+    modes: &[Mode],
+    radius_px: f64,
+    base: Option<P3>,
+) -> Option<Snap> {
+    let v = top();
+    sn.query(&Query {
+        view: &v,
+        mouse: px(&v, at),
+        cplane: CPlane::WORLD_XY,
+        modes: Modes::of(modes),
+        radius_px,
+        base,
         snap_to_locked: false,
-        tolerance: 1e-9,
-    }
-}
-fn best(ts: &[Target], q: &Query) -> Snap {
-    let o = query(ts, q).unwrap();
-    assert!(o.unsupported.is_empty(), "{:?}", o.unsupported);
-    o.best.unwrap()
-}
-fn close(a: Point, b: Point) {
-    for i in 0..3 {
-        assert!((a[i] - b[i]).abs() < 1e-10, "{a:?} != {b:?}");
-    }
-}
-#[test]
-fn end_golden_line_and_closed_seam() {
-    let a = line([0., 0., 0.], [10., 0., 0.]);
-    let s = best(&[a], &query_at([10., 0.], vec![Mode::End]));
-    close(s.point, [10., 0., 0.]);
-    assert_eq!((s.object, s.edge, s.parameter), (42, 7, Some(1.)));
-    let c = circle();
-    assert!(query(
-        std::slice::from_ref(&c),
-        &query_at([1., 4.], vec![Mode::End])
-    )
+        project: false,
+    })
     .unwrap()
-    .best
-    .is_none());
-    close(
-        best(&[c], &query_at([5., 4.], vec![Mode::End])).point,
-        [5., 4., 0.],
+}
+fn snapper(curves: Vec<Geometry>) -> Snapper {
+    let mut s = Snapper::new();
+    for (i, g) in curves.into_iter().enumerate() {
+        s.push(Target::new(i as u128 + 1, 0, g, false).unwrap());
+    }
+    s
+}
+fn line(a: P3, b: P3) -> Geometry {
+    Geometry::Curve(Curve::line(a, b).unwrap())
+}
+fn poly(p: &[P3]) -> Geometry {
+    Geometry::Curve(Curve::polyline(p).unwrap())
+}
+fn circle(c: P3, r: f64) -> Geometry {
+    Geometry::Curve(Curve::circle(c, [1., 0., 0.], [0., 1., 0.], r).unwrap())
+}
+fn close(a: P3, b: P3, tol: f64) -> bool {
+    (0..3).all(|k| (a[k] - b[k]).abs() <= tol)
+}
+#[track_caller]
+fn is(s: Option<Snap>, mode: Mode, p: P3) {
+    let s = s.unwrap_or_else(|| panic!("no snap, wanted {mode:?} {p:?}"));
+    assert_eq!(s.mode, mode, "{s:?}");
+    assert!(close(s.point, p, 1e-9), "{:?} != {p:?}", s.point);
+}
+/// Radius in px for a world radius of r (10 px per unit).
+fn r(world: f64) -> f64 {
+    world * 10.0
+}
+
+// -- settings (test_osnap.py "the Osnap control") ---------------------------------
+
+#[test]
+fn settings_match_the_osnap_control() {
+    let names: Vec<&str> = Mode::ALL.iter().map(|m| m.label()).collect();
+    assert_eq!(
+        names,
+        ["Cen", "End", "Int", "Knot", "Mid", "Near", "Perp", "Point", "Quad", "Tan", "Vertex"]
+    );
+    assert_eq!(Mode::parse("end"), Some(Mode::End));
+    assert_eq!(Mode::parse("CEN"), Some(Mode::Cen));
+    assert_eq!(Mode::parse("Nope"), None);
+    let d = Settings::default();
+    assert_eq!(d.radius_px, 10.0);
+    assert!(!d.enabled.contains(Mode::Near));
+    assert_eq!(
+        d.enabled,
+        Modes::of(&[Mode::Cen, Mode::End, Mode::Mid, Mode::Point, Mode::Quad])
+    );
+    assert!(!d.snap_to_locked && !d.disabled && !d.project);
+
+    let mut s = Settings {
+        enabled: Modes::of(&[Mode::End, Mode::Mid]),
+        ..Settings::default()
+    };
+    assert_eq!(s.active(false, false), Modes::of(&[Mode::End, Mode::Mid]));
+    s.disabled = true;
+    assert_eq!(
+        s.active(false, false),
+        Modes::NONE,
+        "Disable suspends every snap"
+    );
+    assert_eq!(
+        s.active(true, false),
+        Modes::of(&[Mode::End, Mode::Mid]),
+        "Alt inverts Disable"
+    );
+    s.disabled = false;
+    assert_eq!(
+        s.active(true, false),
+        Modes::NONE,
+        "Alt with Disable off suspends"
+    );
+    s.only(Mode::Mid);
+    assert_eq!(
+        s.active(false, false),
+        Modes::of(&[Mode::Mid]),
+        "right-click enables only that snap"
+    );
+    assert!(s.toggle(Mode::End));
+    assert!(!s.toggle(Mode::End));
+    s.enabled = Modes::of(&[Mode::End, Mode::Tan, Mode::Perp]);
+    assert_eq!(
+        s.active(false, true),
+        Modes::of(&[Mode::End]),
+        "Perp/Tan never on a first point"
+    );
+    assert_eq!(
+        s.active(false, false),
+        Modes::of(&[Mode::End, Mode::Perp, Mode::Tan])
     );
 }
+
+// -- End -------------------------------------------------------------------------
+
 #[test]
-fn mid_golden_unequal_segments_and_circle_arc() {
-    // Existing app witness: samples 0,2,10 must not move the line midpoint to 2.
-    close(
-        best(
-            &[line([0., 0., 0.], [10., 0., 0.])],
-            &query_at([5., 0.], vec![Mode::Mid]),
-        )
-        .point,
+fn end_ends_interior_polyline_vertices_and_seam() {
+    let s = snapper(vec![line([0., 0., 0.], [10., 0., 0.])]);
+    is(
+        ask(&s, [0.4, 0.3, 0.], &[Mode::End], r(1.), None),
+        Mode::End,
+        [0., 0., 0.],
+    );
+    is(
+        ask(&s, [9.6, 0.2, 0.], &[Mode::End], r(1.), None),
+        Mode::End,
+        [10., 0., 0.],
+    );
+    assert!(
+        ask(&s, [0.4, 0.3, 0.], &[Mode::End], r(0.1), None).is_none(),
+        "outside the radius"
+    );
+    let p = snapper(vec![poly(&[[0., 0., 0.], [5., 0., 0.], [5., 5., 0.]])]);
+    is(
+        ask(&p, [4.8, 0.2, 0.], &[Mode::End], r(1.), None),
+        Mode::End,
         [5., 0., 0.],
     );
-    let mut c = circle();
-    if let Curve::Circle { sweep, .. } = &mut c.curve {
-        *sweep = PI;
-    }
-    close(
-        best(&[c], &query_at([3., 6.], vec![Mode::Mid])).point,
-        [3., 6., 0.],
-    );
-}
-#[test]
-fn center_and_point_golden() {
-    close(
-        best(&[circle()], &query_at([3., 4.], vec![Mode::Cen])).point,
-        [3., 4., 0.],
-    );
-    let p = target(Curve::Point([7., 6., 1.]));
-    let s = best(&[p], &query_at([7., 6.], Mode::ALL.to_vec()));
-    assert_eq!(s.mode, Mode::Point);
-    close(s.point, [7., 6., 1.]);
-}
-#[test]
-fn intersection_golden_and_dedup() {
-    let ts = [
-        line([0., 0., 0.], [10., 0., 0.]),
-        line([5., -3., 0.], [5., 3., 0.]),
-        line([5., -2., 0.], [5., 2., 0.]),
-    ];
-    // Third pair is overlapping, explicitly refused; supported hit still returned.
-    let o = query(&ts, &query_at([5., 0.], vec![Mode::Int])).unwrap();
-    let s = o.best.unwrap();
-    close(s.point, [5., 0., 0.]);
-    assert_eq!(s.other_target, Some(1));
-    assert_eq!(o.unsupported.len(), 1);
-}
-#[test]
-fn line_circle_intersection_and_tangency() {
-    let ts = [line([0., 4., 0.], [6., 4., 0.]), circle()];
-    close(
-        best(&ts, &query_at([1., 4.], vec![Mode::Int])).point,
-        [1., 4., 0.],
-    );
-    let ts = [circle(), line([0., 6., 0.], [6., 6., 0.])];
-    close(
-        best(&ts, &query_at([3., 6.], vec![Mode::Int])).point,
-        [3., 6., 0.],
-    );
-}
-#[test]
-fn perpendicular_golden_strict_interior() {
-    let ts = [line([0., 0., 0.], [10., 0., 0.])];
-    let mut q = query_at([4., 0.], vec![Mode::Perp]);
-    q.base = Some([4., 3., 0.]);
-    close(best(&ts, &q).point, [4., 0., 0.]);
-    q.base = Some([0., 3., 0.]);
-    q.mouse = [50., 50.];
-    assert!(query(&ts, &q).unwrap().best.is_none());
-}
-#[test]
-fn tangent_exact_circle_not_legacy_diamond_chord() {
-    let mut q = query_at([4., 4. + 3.0_f64.sqrt()], vec![Mode::Tan]);
-    q.base = Some([7., 4., 0.]);
-    let s = best(&[circle()], &q);
-    close(s.point, [4., 4. + 3.0_f64.sqrt(), 0.]);
-    // A tangent vector is perpendicular to the radius, independently check contact.
-    let v = [
-        q.base.unwrap()[0] - s.point[0],
-        q.base.unwrap()[1] - s.point[1],
-    ];
-    assert!((v[0] * (s.point[0] - 3.) + v[1] * (s.point[1] - 4.)).abs() < 1e-10);
-}
-#[test]
-fn first_point_perp_tan_suppressed() {
-    let q = query_at([5., 4.], vec![Mode::Tan, Mode::Perp]);
-    let o = query(&[circle()], &q).unwrap();
-    assert!(o.best.is_none());
-    assert!(o.unsupported.is_empty());
-}
-#[test]
-fn quadrant_rotated_cplane_and_trim() {
-    let r = 0.5_f64.sqrt();
-    let mut q = query_at([3. + 2. * r, 4. + 2. * r], vec![Mode::Quad]);
-    q.cplane_x = [r, r, 0.];
-    q.cplane_y = [-r, r, 0.];
-    close(best(&[circle()], &q).point, [3. + 2. * r, 4. + 2. * r, 0.]);
-    let mut c = circle();
-    if let Curve::Circle { start, sweep, .. } = &mut c.curve {
-        *start = 0.1;
-        *sweep = 0.1;
-    }
-    q.radius_px = 10000.;
-    assert!(query(&[c], &q).unwrap().best.is_none());
-}
-#[test]
-fn near_exact_circle_and_line() {
-    let r = 0.5_f64.sqrt();
-    close(
-        best(
-            &[circle()],
-            &query_at([3. + 2. * r, 4. + 2. * r], vec![Mode::Near]),
-        )
-        .point,
-        [3. + 2. * r, 4. + 2. * r, 0.],
-    );
-    close(
-        best(
-            &[line([0., 0., 0.], [10., 0., 0.])],
-            &query_at([2.5, 0.1], vec![Mode::Near]),
-        )
-        .point,
-        [2.5, 0., 0.],
-    );
-}
-#[test]
-fn near_is_fallback_even_when_closer_than_end() {
-    let q = query_at([0.1, 0.], vec![Mode::End, Mode::Near]);
-    let s = best(&[line([0., 0., 0.], [10., 0., 0.])], &q);
-    assert_eq!(s.mode, Mode::End);
-    close(s.point, [0., 0., 0.]);
-}
-fn nurbs() -> Target {
-    target(Curve::Nurbs(NurbsData {
-        order: 2,
-        knots: vec![0., 0.2, 1.],
-        cvs: vec![0., 0., 0., 1., 2., 0., 0., 1., 10., 0., 0., 1.],
-        rational: false,
-        trim: [0., 1.],
-        closed: false,
-        corners: vec![],
-    }))
-}
-#[test]
-fn knot_is_not_end_and_trim_admitted() {
-    let n = nurbs();
-    close(
-        best(
-            std::slice::from_ref(&n),
-            &query_at([2., 0.], vec![Mode::Knot]),
-        )
-        .point,
-        [2., 0., 0.],
-    );
-    assert!(query(
-        std::slice::from_ref(&n),
-        &query_at([2., 0.], vec![Mode::End])
-    )
-    .unwrap()
-    .best
-    .is_none());
-    let mut n = n;
-    if let Curve::Nurbs(n) = &mut n.curve {
-        n.trim = [0.3, 0.8];
-    }
-    assert!(query(
-        std::slice::from_ref(&n),
-        &query_at([2., 0.], vec![Mode::Knot])
-    )
-    .unwrap()
-    .best
-    .is_none());
-    close(
-        best(&[n], &query_at([3., 0.], vec![Mode::End])).point,
-        [3., 0., 0.],
-    );
-}
-#[test]
-fn nurbs_unsupported_modes_never_use_sampled_fallback() {
-    for mode in [
-        Mode::Mid,
-        Mode::Cen,
-        Mode::Quad,
-        Mode::Near,
-        Mode::Perp,
-        Mode::Tan,
-    ] {
-        let mut q = query_at([2., 0.], vec![mode]);
-        q.base = Some([2., 3., 0.]);
-        let o = query(&[nurbs()], &q).unwrap();
-        assert!(o.best.is_none());
-        assert_eq!(o.unsupported.len(), 1);
-        assert_eq!(o.unsupported[0].mode, mode);
-    }
-    let o = query(
-        &[nurbs(), line([2., -1., 0.], [2., 1., 0.])],
-        &query_at([2., 0.], vec![Mode::Int]),
-    )
-    .unwrap();
-    assert!(o.best.is_none());
-    assert_eq!(o.unsupported.len(), 1);
-}
-#[test]
-fn aperture_inclusive_zero_and_outside() {
-    let p = target(Curve::Point([0.2, 0., 0.]));
-    let q = query_at([0., 0.], vec![Mode::Point]);
-    assert_eq!(best(std::slice::from_ref(&p), &q).distance_px, 10.);
-    let mut q = q;
-    q.radius_px = 9.999;
-    assert!(query(std::slice::from_ref(&p), &q).unwrap().best.is_none());
-    q.radius_px = 0.;
-    q.mouse = [60., 50.];
-    assert_eq!(best(&[p], &q).distance_px, 0.);
-}
-#[test]
-fn priority_and_stable_target_ties() {
-    let mut c = circle();
-    if let Curve::Circle { center, radius, .. } = &mut c.curve {
-        *center = [0., 0., 0.];
-        *radius = 0.1;
-    }
-    let q = query_at([0.05, 0.], vec![Mode::End, Mode::Cen]);
-    assert_eq!(best(&[c], &q).mode, Mode::Cen);
-    let p = target(Curve::Point([0., 0., 0.]));
-    let mut p2 = p.clone();
-    p2.object = 99;
-    assert_eq!(
-        best(&[p, p2], &query_at([0., 0.], vec![Mode::Point])).object,
-        42
-    );
-    // Two distances round to the same 9 decimals, so earlier object wins.
-    let a = target(Curve::Point([0.020000000004, 0., 0.]));
-    let b = target(Curve::Point([0.02, 0., 0.]));
-    assert_eq!(
-        best(&[a, b], &query_at([0., 0.], vec![Mode::Point])).target,
-        0
-    );
-}
-#[test]
-fn locked_hidden_and_invalid_refusals() {
-    let mut p = target(Curve::Point([0., 0., 0.]));
-    p.locked = true;
-    let mut q = query_at([0., 0.], vec![Mode::Point]);
-    assert!(query(std::slice::from_ref(&p), &q).unwrap().best.is_none());
-    q.snap_to_locked = true;
-    assert!(query(std::slice::from_ref(&p), &q).unwrap().best.is_some());
-    p.visible = false;
-    assert!(query(&[p], &q).unwrap().best.is_none());
-    q.radius_px = f64::NAN;
-    assert_eq!(query(&[], &q), Err(Error::InvalidQuery));
-    let mut n = nurbs();
-    if let Curve::Nurbs(n) = &mut n.curve {
-        n.cvs[0] = f64::NAN;
-    }
-    assert_eq!(
-        query(&[n], &query_at([0., 0.], vec![Mode::End])),
-        Err(Error::InvalidGeometry)
-    );
-}
-#[test]
-fn marker_all_modes_same_box_correct_labels() {
-    for mode in Mode::ALL {
-        let mut s = best(
-            &[target(Curve::Point([0., 0., 0.]))],
-            &query_at([0., 0.], vec![Mode::Point]),
-        );
-        s.mode = mode;
-        let m = marker(&s, 5., true).unwrap().unwrap();
-        assert_eq!(m.label(), mode.label());
-        assert_eq!(
-            m.endpoints,
-            [
-                [45., 45.],
-                [55., 45.],
-                [55., 45.],
-                [55., 55.],
-                [55., 55.],
-                [45., 55.],
-                [45., 55.],
-                [45., 45.]
-            ]
-        );
-        assert_eq!(m.label_baseline, [59., 53.]);
-        assert!(marker(&s, 5., false).unwrap().is_none());
-        assert!(marker(&s, f64::NAN, true).is_err());
-    }
-}
-#[test]
-fn rational_circle_evaluation_not_chord() {
-    let c = circle();
-    for k in 0..101 {
-        let t = k as f64 / 100.;
-        let p = c.curve.point_at(t).unwrap();
-        close(
-            p,
-            [3. + 2. * (t * TAU).cos(), 4. + 2. * (t * TAU).sin(), 0.],
-        );
-    }
-}
-#[test]
-fn perspective_line_near_correct_parameter() {
-    let ts = [line([0., 0., 1.], [2., 0., 2.])];
-    let mut q = query_at([0.5, 0.], vec![Mode::Near]);
-    q.view.matrix[14] = 1.;
-    q.view.matrix[15] = 0.;
-    let s = best(&ts, &q);
-    close(s.point, [2. / 3., 0., 4. / 3.]);
-    assert!((s.parameter.unwrap() - 1. / 3.).abs() < 1e-12);
-}
-#[test]
-fn circle_near_perspective_and_ellipse_explicit_refusals() {
-    let mut q = query_at([5., 4.], vec![Mode::Near]);
-    q.view.matrix[14] = 0.1;
-    assert_eq!(query(&[circle()], &q).unwrap().unsupported.len(), 1);
-    q.view.matrix[14] = 0.;
-    q.view.matrix[0] = 2.;
-    assert_eq!(query(&[circle()], &q).unwrap().unsupported.len(), 1);
-}
-#[test]
-fn arc_wrap_and_endpoints() {
-    let mut c = circle();
-    if let Curve::Circle { start, sweep, .. } = &mut c.curve {
-        *start = 3. * FRAC_PI_2;
-        *sweep = PI;
-    }
-    close(
-        best(
-            std::slice::from_ref(&c),
-            &query_at([5., 4.], vec![Mode::Quad]),
-        )
-        .point,
+    // closed circle: one seam End at its start (r, 0), nothing at the opposite side
+    let c = snapper(vec![circle([3., 4., 0.], 2.)]);
+    is(
+        ask(&c, [5.1, 4.1, 0.], &[Mode::End], r(0.5), None),
+        Mode::End,
         [5., 4., 0.],
     );
-    close(
-        best(&[c], &query_at([3., 6.], vec![Mode::End])).point,
-        [3., 6., 0.],
+    assert!(ask(&c, [1., 4., 0.], &[Mode::End], r(0.5), None).is_none());
+}
+
+#[test]
+fn radius_is_inclusive_in_pixels() {
+    // selection_core witness: exactly radius px away is accepted
+    let mut s = Snapper::new();
+    s.push(Target::new(1, 0, Geometry::Point([1., 0., 0.]), false).unwrap());
+    let snap = ask(&s, [0., 0., 0.], &[Mode::Point], 10.0, None).unwrap();
+    assert_eq!(snap.distance_px, 10.0);
+    assert!(ask(&s, [0., 0., 0.], &[Mode::Point], 9.999, None).is_none());
+}
+
+// -- Mid -------------------------------------------------------------------------
+
+#[test]
+fn mid_of_line_segments_closed_polyline_and_arc_length() {
+    let s = snapper(vec![line([0., 0., 0.], [10., 0., 0.])]);
+    is(
+        ask(&s, [5., 0.3, 0.], &[Mode::Mid], r(1.), None),
+        Mode::Mid,
+        [5., 0., 0.],
+    );
+    // second segment's midpoint of a polyline
+    let p = snapper(vec![poly(&[[0., 0., 0.], [5., 0., 0.], [5., 5., 0.]])]);
+    is(
+        ask(&p, [5.2, 2.5, 0.], &[Mode::Mid], r(1.), None),
+        Mode::Mid,
+        [5., 2.5, 0.],
+    );
+    // vertices 0, 2, 10 on X: whole-curve Mid is by arc length (5), not the middle vertex
+    let u = snapper(vec![poly(&[[0., 0., 0.], [2., 0., 0.], [10., 0., 0.]])]);
+    is(
+        ask(&u, [5.1, 0., 0.], &[Mode::Mid], r(0.5), None),
+        Mode::Mid,
+        [5., 0., 0.],
+    );
+    // closed triangle (0,0)-(2,0)-(2,2)-(0,0): closing segment midpoint (1,1)
+    let t = snapper(vec![poly(&[
+        [0., 0., 0.],
+        [2., 0., 0.],
+        [2., 2., 0.],
+        [0., 0., 0.],
+    ])]);
+    is(
+        ask(&t, [1.05, 1., 0.], &[Mode::Mid], r(0.3), None),
+        Mode::Mid,
+        [1., 1., 0.],
     );
 }
 
 #[test]
-fn analytic_circle_does_not_invent_source_knots() {
-    let o = query(&[circle()], &query_at([3., 6.], vec![Mode::Knot])).unwrap();
-    assert!(o.best.is_none());
-    assert_eq!(o.unsupported.len(), 1);
-    assert_eq!(o.unsupported[0].mode, Mode::Knot);
+fn mid_of_exact_arc_is_on_the_arc() {
+    // a quarter circle (rational quadratic): Mid at 45 degrees, exactly on the arc.
+    let w = std::f64::consts::FRAC_1_SQRT_2;
+    let c = Curve::new(
+        3,
+        vec![0., 0., 1., 1.],
+        vec![2., 0., 0., 1., 2. * w, 2. * w, 0., w, 0., 2., 0., 1.],
+        true,
+    )
+    .unwrap();
+    let s = snapper(vec![Geometry::Curve(c)]);
+    let want = [2. * w, 2. * w, 0.];
+    is(ask(&s, want, &[Mode::Mid], r(0.2), None), Mode::Mid, want);
+    // the app's chord midpoint of the two ends (1,1,0) is NOT offered
+    assert!(ask(&s, [1., 1., 0.], &[Mode::Mid], r(0.2), None).is_none());
+}
+
+// -- Cen -------------------------------------------------------------------------
+
+#[test]
+fn cen_of_circle_arc_ellipse_and_closed_polyline() {
+    let c = snapper(vec![circle([2., 3., 0.], 2.)]);
+    is(
+        ask(&c, [2.1, 3.1, 0.], &[Mode::Cen], r(1.), None),
+        Mode::Cen,
+        [2., 3., 0.],
+    );
+    // ellipse: circle CVs scaled 3x in X (still an exact rational ellipse)
+    let e = Curve::circle([1., 1., 0.], [1., 0., 0.], [0., 1., 0.], 1.).unwrap();
+    let mut s = Snapper::new();
+    let stretched = scale_x(&e, 3.0, [1., 1., 0.]);
+    s.push(Target::new(1, 0, Geometry::Curve(stretched), false).unwrap());
+    is(
+        ask(&s, [1.1, 1., 0.], &[Mode::Cen], r(0.5), None),
+        Mode::Cen,
+        [1., 1., 0.],
+    );
+    // closed square: corner average, closing duplicate not double-counted
+    let sq = snapper(vec![poly(&[
+        [-5., -3., 0.],
+        [0., -3., 0.],
+        [0., 0., 0.],
+        [-5., 0., 0.],
+        [-5., -3., 0.],
+    ])]);
+    is(
+        ask(&sq, [-2.5, -1.4, 0.], &[Mode::Cen], r(0.5), None),
+        Mode::Cen,
+        [-2.5, -1.5, 0.],
+    );
+    // an open line or a free-form cubic has no centre (never invented)
+    let n = snapper(vec![line([0., 0., 0.], [1., 0., 0.]), cubic()]);
+    for at in [[0.5, 0., 0.], [0.1, 0., 0.]] {
+        assert!(ask(&n, at, &[Mode::Cen], r(50.), None).is_none());
+    }
+}
+
+/// x -> c + k (x - c) on every CV: an exact affine image of the circle (an ellipse).
+fn scale_x(c: &Curve, k: f64, center: P3) -> Curve {
+    // rebuild from the known 9-CV circle form
+    let w = std::f64::consts::FRAC_1_SQRT_2;
+    let dirs = [
+        (1., 0., 1.),
+        (1., 1., w),
+        (0., 1., 1.),
+        (-1., 1., w),
+        (-1., 0., 1.),
+        (-1., -1., w),
+        (0., -1., 1.),
+        (1., -1., w),
+        (1., 0., 1.),
+    ];
+    let _ = c;
+    let mut cvs = vec![];
+    for (a, b, wt) in dirs {
+        let p = [center[0] + k * a, center[1] + b, 0.];
+        cvs.extend_from_slice(&[p[0] * wt, p[1] * wt, 0., wt]);
+    }
+    let h = FRAC_PI_2;
+    Curve::new(
+        3,
+        vec![0., 0., h, h, 2. * h, 2. * h, 3. * h, 3. * h, 4. * h, 4. * h],
+        cvs,
+        true,
+    )
+    .unwrap()
+}
+
+/// A non-uniform cubic with interior knots 1 and 2 (domain 0..3).
+fn cubic_curve() -> Curve {
+    let pts = [
+        [0., 0., 0.],
+        [1., 2., 0.],
+        [2., -1., 0.],
+        [3., 2., 0.],
+        [4., 0., 0.],
+        [5., 1., 0.],
+    ];
+    Curve::new(
+        4,
+        vec![0., 0., 0., 1., 2., 3., 3., 3.],
+        pts.iter()
+            .flat_map(|p: &[f64; 3]| [p[0], p[1], p[2], 1.])
+            .collect(),
+        false,
+    )
+    .unwrap()
+}
+fn cubic() -> Geometry {
+    Geometry::Curve(cubic_curve())
+}
+
+// -- Quad ------------------------------------------------------------------------
+
+#[test]
+fn quad_of_circle_on_world_and_rotated_cplane() {
+    let s = snapper(vec![circle([0., 0., 0.], 2.)]);
+    for q in [[2., 0., 0.], [0., 2., 0.], [-2., 0., 0.], [0., -2., 0.]] {
+        is(ask(&s, q, &[Mode::Quad], r(0.3), None), Mode::Quad, q);
+    }
+    // rotated 45 degrees: the extremes move to the diagonals, exactly on the circle
+    let h = std::f64::consts::FRAC_1_SQRT_2;
+    let v = top();
+    let cp = CPlane {
+        origin: [0.; 3],
+        x: [h, h, 0.],
+        y: [-h, h, 0.],
+    };
+    let want = [2. * h, 2. * h, 0.];
+    let snap = s
+        .query(&Query {
+            view: &v,
+            mouse: px(&v, want),
+            cplane: cp,
+            modes: Modes::of(&[Mode::Quad]),
+            radius_px: 3.,
+            base: None,
+            snap_to_locked: false,
+            project: false,
+        })
+        .unwrap()
+        .unwrap();
+    assert!(close(snap.point, want, 1e-12), "{:?}", snap.point);
 }
 
 #[test]
-fn bounded_invalid_records_and_projection_miss() {
-    let mut n = nurbs();
-    if let Curve::Nurbs(n) = &mut n.curve {
-        n.knots = vec![0.; 65567];
+fn quad_polyline_rotated_cplane_order() {
+    // selection_core witness: (0,0),(4,0),(0,4),(3,3) on a 45-degree cplane gives
+    // u-min (0,0), u-max (3,3), v-min (4,0), v-max (0,4).
+    let s = snapper(vec![poly(&[
+        [0., 0., 0.],
+        [4., 0., 0.],
+        [0., 4., 0.],
+        [3., 3., 0.],
+    ])]);
+    let h = std::f64::consts::FRAC_1_SQRT_2;
+    let cp = CPlane {
+        origin: [0.; 3],
+        x: [h, h, 0.],
+        y: [-h, h, 0.],
+    };
+    let v = top();
+    let mut got = vec![];
+    for p in [
+        [0., 0., 0.],
+        [3., 3., 0.],
+        [4., 0., 0.],
+        [0., 4., 0.],
+        [2., 2., 0.],
+    ] {
+        let q = Query {
+            view: &v,
+            mouse: px(&v, p),
+            cplane: cp,
+            modes: Modes::of(&[Mode::Quad]),
+            radius_px: 1.,
+            base: None,
+            snap_to_locked: false,
+            project: false,
+        };
+        got.push(s.query(&q).unwrap().map(|s| s.point));
     }
     assert_eq!(
-        query(&[n], &query_at([0., 0.], vec![Mode::Knot])),
-        Err(Error::InvalidGeometry)
+        got,
+        vec![
+            Some([0., 0., 0.]),
+            Some([3., 3., 0.]),
+            Some([4., 0., 0.]),
+            Some([0., 4., 0.]),
+            None
+        ]
     );
-    let points = vec![target(Curve::Point([0., 0., 0.])); 1025];
+}
+
+// -- Knot ------------------------------------------------------------------------
+
+#[test]
+fn knot_interior_knots_not_ends() {
+    let c = cubic_curve();
+    let (k1, k2) = (c.point_at(1.), c.point_at(2.));
+    let s = snapper(vec![cubic()]);
+    is(ask(&s, k1, &[Mode::Knot], r(0.2), None), Mode::Knot, k1);
+    is(ask(&s, k2, &[Mode::Knot], r(0.2), None), Mode::Knot, k2);
+    assert!(
+        ask(&s, k2, &[Mode::End], r(0.2), None).is_none(),
+        "a knot is not an End"
+    );
+    assert!(
+        ask(&s, [0., 0., 0.], &[Mode::Knot], r(0.2), None).is_none(),
+        "ends are not knots"
+    );
+    let l = snapper(vec![line([0., 0., 0.], [10., 0., 0.])]);
+    assert!(
+        ask(&l, [5., 0., 0.], &[Mode::Knot], r(5.), None).is_none(),
+        "a line has no interior knot"
+    );
+}
+
+// -- Point / Vertex --------------------------------------------------------------
+
+#[test]
+fn point_and_vertex() {
+    let mut s = Snapper::new();
+    s.push(Target::new(1, 0, Geometry::Point([7., 8., 9.]), false).unwrap());
+    s.push(
+        Target::new(
+            2,
+            0,
+            Geometry::MeshVertices(vec![[20., 0., 0.], [21., 0., 0.]]),
+            false,
+        )
+        .unwrap(),
+    );
+    is(
+        ask(&s, [7.1, 8.1, 0.], &[Mode::Point], r(1.), None),
+        Mode::Point,
+        [7., 8., 9.],
+    );
+    assert!(
+        ask(&s, [7.1, 8.1, 0.], &[Mode::End], r(1.), None).is_none(),
+        "a point object is not an End"
+    );
+    is(
+        ask(&s, [21.1, 0., 0.], &[Mode::Vertex], r(0.5), None),
+        Mode::Vertex,
+        [21., 0., 0.],
+    );
+    assert!(
+        ask(&s, [21.1, 0., 0.], &[Mode::Point], r(0.5), None).is_none(),
+        "mesh vertices are Vertex, not Point"
+    );
+}
+
+// -- Near ------------------------------------------------------------------------
+
+#[test]
+fn near_is_a_fallback_and_exact_on_the_curve() {
+    let s = snapper(vec![line([0., 0., 0.], [10., 0., 0.])]);
+    is(
+        ask(&s, [0.4, 0.3, 0.], &[Mode::End, Mode::Near], r(1.), None),
+        Mode::End,
+        [0., 0., 0.],
+    );
+    is(
+        ask(&s, [5., 0.3, 0.], &[Mode::End, Mode::Near], r(0.5), None),
+        Mode::Near,
+        [5., 0., 0.],
+    );
+    // on a circle, Near lies ON the exact circle (a chord would be inside it)
+    let c = snapper(vec![circle([0., 0., 0.], 2.)]);
+    let a: f64 = 0.3;
+    let snap = ask(
+        &c,
+        [2.05 * a.cos(), 2.05 * a.sin(), 0.],
+        &[Mode::Near],
+        r(0.5),
+        None,
+    )
+    .unwrap();
+    let rr = (snap.point[0].powi(2) + snap.point[1].powi(2)).sqrt();
+    assert!((rr - 2.).abs() < 1e-12, "radius {rr}");
+    assert!((snap.point[1].atan2(snap.point[0]) - a).abs() < 1e-7);
+}
+
+// -- Perp / Tan ------------------------------------------------------------------
+
+#[test]
+fn perp_from_base_excludes_end_feet() {
+    let s = snapper(vec![line([0., 0., 0.], [10., 0., 0.])]);
+    is(
+        ask(&s, [4., 0.1, 0.], &[Mode::Perp], r(1.), Some([4., 3., 0.])),
+        Mode::Perp,
+        [4., 0., 0.],
+    );
+    assert!(ask(&s, [0., 0., 0.], &[Mode::Perp], r(1.), Some([0., 3., 0.])).is_none());
+    assert!(
+        ask(&s, [4., 0., 0.], &[Mode::Perp], r(1.), None).is_none(),
+        "needs a previous point"
+    );
+    // circle: the perpendicular feet from an outside point are on the line to the centre
+    let c = snapper(vec![circle([0., 0., 0.], 2.)]);
+    is(
+        ask(
+            &c,
+            [-2., 0.1, 0.],
+            &[Mode::Perp],
+            r(0.5),
+            Some([5., 0., 0.]),
+        ),
+        Mode::Perp,
+        [-2., 0., 0.],
+    );
+}
+
+#[test]
+fn tan_to_exact_circle() {
+    // from (4,0) the tangent points of the circle r=2 at the origin are (1, +-sqrt 3)
+    let c = snapper(vec![circle([0., 0., 0.], 2.)]);
+    let t = [1., 3f64.sqrt(), 0.];
+    is(
+        ask(&c, t, &[Mode::Tan], r(0.3), Some([4., 0., 0.])),
+        Mode::Tan,
+        t,
+    );
+    let b = [1., -(3f64.sqrt()), 0.];
+    is(
+        ask(&c, b, &[Mode::Tan], r(0.3), Some([4., 0., 0.])),
+        Mode::Tan,
+        b,
+    );
+    assert!(
+        ask(&c, t, &[Mode::Tan], r(0.3), None).is_none(),
+        "needs a previous point"
+    );
+    let l = snapper(vec![line([0., 0., 0.], [10., 0., 0.])]);
+    assert!(ask(&l, [0., 0., 0.], &[Mode::Tan], r(1.), Some([0., 1., 0.])).is_none());
+}
+
+// -- Int -------------------------------------------------------------------------
+
+#[test]
+fn int_where_two_curves_cross() {
+    let s = snapper(vec![
+        line([0., 0., 0.], [10., 0., 0.]),
+        line([5., -5., 0.], [5., 5., 0.]),
+    ]);
+    let snap = ask(&s, [5.2, 0.1, 0.], &[Mode::Int], r(2.), None).unwrap();
     assert_eq!(
-        query(&points, &query_at([0., 0.], vec![Mode::Point])),
-        Err(Error::TooManyTargets)
+        (snap.mode, snap.target, snap.other),
+        (Mode::Int, 0, Some(1))
     );
-    let mut q = query_at([0., 0.], vec![Mode::Point]);
-    q.view.matrix[15] = -1.;
-    assert!(query(&[target(Curve::Point([0., 0., 0.]))], &q)
-        .unwrap()
-        .best
-        .is_none());
+    assert!(close(snap.point, [5., 0., 0.], 1e-9));
+    let p = snapper(vec![
+        poly(&[[0., 0., 0.], [2., 0., 0.], [10., 0., 0.]]),
+        line([5., -5., 0.], [5., 5., 0.]),
+    ]);
+    is(
+        ask(&p, [5.2, 0.1, 0.], &[Mode::Int], r(2.), None),
+        Mode::Int,
+        [5., 0., 0.],
+    );
+    let par = snapper(vec![
+        line([0., 0., 0.], [10., 0., 0.]),
+        line([0., 5., 0.], [10., 5., 0.]),
+    ]);
+    assert!(
+        ask(&par, [5., 2.5, 0.], &[Mode::Int], r(5.), None).is_none(),
+        "parallel lines"
+    );
+    let one = snapper(vec![line([0., 0., 0.], [10., 0., 0.])]);
+    assert!(
+        ask(&one, [5., 0., 0.], &[Mode::Int], r(5.), None).is_none(),
+        "no self-intersection"
+    );
+    is(
+        ask(&s, [0.2, 0.05, 0.], &[Mode::End, Mode::Int], r(6.), None),
+        Mode::End,
+        [0., 0., 0.],
+    );
+    // line through an exact circle: x = 1 meets r=2 at (1, +-sqrt 3), on the circle
+    let lc = snapper(vec![
+        circle([0., 0., 0.], 2.),
+        line([1., -5., 0.], [1., 5., 0.]),
+    ]);
+    is(
+        ask(&lc, [1., 1.7, 0.], &[Mode::Int], r(0.3), None),
+        Mode::Int,
+        [1., 3f64.sqrt(), 0.],
+    );
+}
+
+// -- choice, locking, projection, perspective ------------------------------------
+
+#[test]
+fn ties_and_distance() {
+    // End beats Mid at equal distance; the genuinely closer Mid beats End.
+    let s = snapper(vec![
+        line([0., 0., 0.], [2., 0., 0.]),
+        line([2., 0., 0.], [4., 0., 0.]),
+    ]);
+    let a = ask(&s, [2., 0.1, 0.], &[Mode::End, Mode::Mid], r(1.), None).unwrap();
+    assert_eq!(
+        (a.mode, a.target),
+        (Mode::End, 0),
+        "first target on an exact tie"
+    );
+    let e = snapper(vec![line([0., 0., 0.], [2., 0., 0.])]);
+    is(
+        ask(&e, [1., 1., 0.], &[Mode::End, Mode::Mid], r(10.), None),
+        Mode::Mid,
+        [1., 0., 0.],
+    );
+    // Cen is before End in the order: a circle centred on a line end at a tie -> Cen
+    let t = snapper(vec![
+        line([0., 0., 0.], [5., 0., 0.]),
+        circle([0., 0., 0.], 3.),
+    ]);
+    is(
+        ask(&t, [0., 0.1, 0.], &[Mode::End, Mode::Cen], r(1.), None),
+        Mode::Cen,
+        [0., 0., 0.],
+    );
+    assert!(ask(
+        &e,
+        [50., 50., 0.],
+        &[Mode::End, Mode::Mid, Mode::Near],
+        r(1.),
+        None
+    )
+    .is_none());
+    assert!(ask(&e, [0., 0., 0.], &[], r(1.), None).is_none());
+}
+
+#[test]
+fn locked_targets_need_snap_to_locked() {
+    let mut s = Snapper::new();
+    s.push(Target::new(1, 0, line([0., 0., 0.], [10., 0., 0.]), true).unwrap());
+    let v = top();
+    let mut q = Query {
+        view: &v,
+        mouse: px(&v, [0., 0., 0.]),
+        cplane: CPlane::WORLD_XY,
+        modes: Modes::of(&[Mode::End]),
+        radius_px: 5.,
+        base: None,
+        snap_to_locked: false,
+        project: false,
+    };
+    assert!(s.query(&q).unwrap().is_none());
+    q.snap_to_locked = true;
+    assert!(s.query(&q).unwrap().is_some());
+}
+
+#[test]
+fn project_drops_onto_cplane_without_moving_the_object_point() {
+    let mut s = Snapper::new();
+    s.push(Target::new(1, 0, Geometry::Point([5., 7., 3.]), false).unwrap());
+    let v = top();
+    let mut q = Query {
+        view: &v,
+        mouse: px(&v, [5., 7., 0.]),
+        cplane: CPlane::WORLD_XY,
+        modes: Modes::of(&[Mode::Point]),
+        radius_px: 5.,
+        base: None,
+        snap_to_locked: false,
+        project: true,
+    };
+    let a = s.query(&q).unwrap().unwrap();
+    assert_eq!((a.point, a.on_object), ([5., 7., 0.], [5., 7., 3.]));
+    q.cplane = CPlane {
+        origin: [0.; 3],
+        x: [1., 0., 0.],
+        y: [0., 0., 1.],
+    }; // World Front
+    assert_eq!(s.query(&q).unwrap().unwrap().point, [5., 0., 3.]);
+}
+
+#[test]
+fn screen_space_off_plane_targets_and_perspective() {
+    // a line end at z=10 directly under the cursor in Top still snaps (pixels, not world)
+    let s = snapper(vec![line([0., 0., 10.], [10., 0., 10.])]);
+    is(
+        ask(&s, [0.1, 0., 0.], &[Mode::End], 2., None),
+        Mode::End,
+        [0., 0., 10.],
+    );
+    // perspective: eye at z=10 looking down -Z; clip w = 10 - z
+    let v = View {
+        matrix: [
+            1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 0., 0., 0., 0., -1., 10.,
+        ],
+        x0: 0.,
+        y0: 0.,
+        width: 100.,
+        height: 100.,
+    };
+    // (5,0,5) projects to x = 50 + 50*5/5 = 100; behind-the-eye points never project
+    assert_eq!(v.project([5., 0., 5.]), Some([100., 50.]));
+    assert_eq!(v.project([0., 0., 11.]), None);
+    let t = snapper(vec![line([5., 0., 5.], [5., 5., 0.])]);
+    let q = Query {
+        view: &v,
+        mouse: [99., 50.],
+        cplane: CPlane::WORLD_XY,
+        modes: Modes::of(&[Mode::End]),
+        radius_px: 2.,
+        base: None,
+        snap_to_locked: false,
+        project: false,
+    };
+    is(t.query(&q).unwrap(), Mode::End, [5., 0., 5.]);
+}
+
+#[test]
+fn malformed_input_is_refused_by_name() {
+    assert_eq!(
+        Curve::new(3, vec![0., 1.], vec![0.; 8], false),
+        Err(CurveRefusal::Malformed)
+    );
+    assert_eq!(
+        Curve::new(2, vec![0., f64::NAN], vec![0.; 8], false),
+        Err(CurveRefusal::NonFinite)
+    );
+    assert_eq!(
+        Curve::new(2, vec![1., 1.], vec![0., 0., 0., 1., 1., 0., 0., 1.], false),
+        Err(CurveRefusal::EmptyDomain)
+    );
+    assert!(Target::new(1, 0, Geometry::Point([f64::NAN, 0., 0.]), false).is_err());
+    let s = snapper(vec![line([0., 0., 0.], [1., 0., 0.])]);
+    let v = top();
+    let q = Query {
+        view: &v,
+        mouse: [f64::NAN, 0.],
+        cplane: CPlane::WORLD_XY,
+        modes: Modes::of(&[Mode::End]),
+        radius_px: 5.,
+        base: None,
+        snap_to_locked: false,
+        project: false,
+    };
+    assert_eq!(s.query(&q), Err(QueryError::InvalidMouse));
+    let q2 = Query {
+        radius_px: -1.,
+        mouse: [0., 0.],
+        ..q
+    };
+    assert_eq!(s.query(&q2), Err(QueryError::InvalidRadius));
 }

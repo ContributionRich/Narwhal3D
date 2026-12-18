@@ -1,37 +1,27 @@
-//! Read-only exact-curve snap queries. See README for supported geometry/mode pairs.
-//! No document mutation, display-polyline fallback, IO, or host dependency.
-use narwhal_pure_core::nearest::Nurbs;
-use std::f64::consts::{FRAC_PI_2, PI, TAU};
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Object snaps (Osnap) for the native host, on EXACT geometry.
+//!
+//! The host builds a [`Snapper`] from its decoded document (curves, brep edges,
+//! points, mesh vertices) whenever the document changes, and calls
+//! [`Snapper::query`] per pointer move. Every candidate is evaluated on the
+//! document's own NURBS (`pure_core::nearest::Nurbs`); no display polyline or
+//! tessellation is ever read. Snapping only returns a location: it never changes
+//! document geometry.
+//!
+//! Behaviour is MEASURED from the current app (`narwhal3d/osnap.py`,
+//! `narwhal3d/bridge.py` snap targets, `native/selection_core` static/dynamic snap
+//! survivors) and Rhino's help page `user_interface/object_snaps`. Items marked OURS
+//! are the app's own choices, kept so the native host behaves like the app.
+// `!(x > 0.)` is deliberate: it also rejects NaN.
+#![allow(clippy::neg_cmp_op_on_partial_ord)]
+mod curve;
 
-pub type Point = [f64; 3];
-fn add(a: Point, b: Point) -> Point {
-    std::array::from_fn(|i| a[i] + b[i])
-}
-fn sub(a: Point, b: Point) -> Point {
-    std::array::from_fn(|i| a[i] - b[i])
-}
-fn mul(a: Point, s: f64) -> Point {
-    a.map(|v| v * s)
-}
-fn dot(a: Point, b: Point) -> f64 {
-    a.into_iter().zip(b).map(|(x, y)| x * y).sum()
-}
-fn cross(a: Point, b: Point) -> Point {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
-}
-fn norm(a: Point) -> f64 {
-    dot(a, a).sqrt()
-}
-fn finite(a: Point) -> bool {
-    a.into_iter().all(f64::is_finite)
-}
+use curve::{add, dot, scale, sub};
+pub use curve::{Curve, CurveRefusal, MAX_CVS, P3};
 
-/// Enum order is the measured application's persistent-mode tie order, not a Rhino rule.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+/// The snaps that can persist, in the help's order -- which is also the app's tie
+/// order at equal distance (`osnap.PERSISTENT`, `osnap._choose`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Mode {
     Cen,
     End,
@@ -43,764 +33,554 @@ pub enum Mode {
     Point,
     Quad,
     Tan,
+    Vertex,
 }
+
 impl Mode {
-    pub const ALL: [Self; 10] = [
-        Self::Cen,
-        Self::End,
-        Self::Int,
-        Self::Knot,
-        Self::Mid,
-        Self::Near,
-        Self::Perp,
-        Self::Point,
-        Self::Quad,
-        Self::Tan,
+    pub const ALL: [Mode; 11] = [
+        Mode::Cen,
+        Mode::End,
+        Mode::Int,
+        Mode::Knot,
+        Mode::Mid,
+        Mode::Near,
+        Mode::Perp,
+        Mode::Point,
+        Mode::Quad,
+        Mode::Tan,
+        Mode::Vertex,
     ];
+    /// The name the Osnap control and the snap marker label show.
     pub const fn label(self) -> &'static str {
         match self {
-            Self::Cen => "Cen",
-            Self::End => "End",
-            Self::Int => "Int",
-            Self::Knot => "Knot",
-            Self::Mid => "Mid",
-            Self::Near => "Near",
-            Self::Perp => "Perp",
-            Self::Point => "Point",
-            Self::Quad => "Quad",
-            Self::Tan => "Tan",
+            Mode::Cen => "Cen",
+            Mode::End => "End",
+            Mode::Int => "Int",
+            Mode::Knot => "Knot",
+            Mode::Mid => "Mid",
+            Mode::Near => "Near",
+            Mode::Perp => "Perp",
+            Mode::Point => "Point",
+            Mode::Quad => "Quad",
+            Mode::Tan => "Tan",
+            Mode::Vertex => "Vertex",
+        }
+    }
+    /// Case-insensitive name -> mode (the command line is case-insensitive).
+    pub fn parse(name: &str) -> Option<Mode> {
+        let n = name.trim();
+        Mode::ALL
+            .into_iter()
+            .find(|m| m.label().eq_ignore_ascii_case(n))
+    }
+    const fn bit(self) -> u16 {
+        1 << self as u16
+    }
+    /// Perp and Tan are "not effective for the first point of a command".
+    pub const fn needs_previous_point(self) -> bool {
+        matches!(self, Mode::Perp | Mode::Tan)
+    }
+}
+
+/// A set of modes (bitmask over [`Mode::ALL`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Modes(u16);
+
+impl Modes {
+    pub const NONE: Modes = Modes(0);
+    pub fn of(modes: &[Mode]) -> Modes {
+        Modes(modes.iter().fold(0, |a, m| a | m.bit()))
+    }
+    pub fn contains(self, m: Mode) -> bool {
+        self.0 & m.bit() != 0
+    }
+    pub fn insert(&mut self, m: Mode) {
+        self.0 |= m.bit()
+    }
+    pub fn remove(&mut self, m: Mode) {
+        self.0 &= !m.bit()
+    }
+    pub fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+    /// In [`Mode::ALL`] order.
+    pub fn iter(self) -> impl Iterator<Item = Mode> {
+        Mode::ALL.into_iter().filter(move |m| self.contains(*m))
+    }
+}
+
+/// OURS (the app's `osnap.DEFAULT_RADIUS_PX`): the help leaves the shipped value unstated.
+pub const DEFAULT_RADIUS_PX: f64 = 10.0;
+/// OURS (the app's `osnap.DEFAULT_ENABLED`): every discrete snap on, Near off.
+pub const DEFAULT_ENABLED: [Mode; 5] = [Mode::Cen, Mode::End, Mode::Mid, Mode::Point, Mode::Quad];
+
+/// The persistent Osnap control state (`osnap.SnapSettings`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Settings {
+    pub enabled: Modes,
+    /// "Clicking Disable suspends all enabled persistent object snaps temporarily."
+    pub disabled: bool,
+    /// "The Project checkbox ... projects any object snap to the current construction plane."
+    pub project: bool,
+    pub radius_px: f64,
+    /// MEASURED default off (Options > Modeling Aids ships a setting that turns it on).
+    pub snap_to_locked: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            enabled: Modes::of(&DEFAULT_ENABLED),
+            disabled: false,
+            project: false,
+            radius_px: DEFAULT_RADIUS_PX,
+            snap_to_locked: false,
         }
     }
 }
-#[derive(Clone, Debug)]
-pub struct NurbsData {
-    pub order: usize,
-    pub knots: Vec<f64>,
-    /// Homogeneous (x*w,y*w,z*w,w), openNURBS knot convention.
-    pub cvs: Vec<f64>,
-    pub rational: bool,
-    /// Exact trim interval inside the evaluator domain.
-    pub trim: [f64; 2],
-    pub closed: bool,
-    /// Interior corner/segment-break parameters, NOT all NURBS knots.
-    pub corners: Vec<f64>,
-}
-impl NurbsData {
-    fn evaluator(&self) -> Option<Nurbs<'_>> {
-        Nurbs::new(self.order, &self.knots, &self.cvs, self.rational)
-    }
-    fn valid(&self) -> bool {
-        if self.cvs.len() > 4 * 65536
-            || self.knots.len() > 65566
-            || self.knots.iter().chain(&self.cvs).any(|v| !v.is_finite())
-        {
-            return false;
-        }
-        let Some(n) = self.evaluator() else {
-            return false;
-        };
-        let (a, b) = n.domain();
-        a < b
-            && self.trim[0].is_finite()
-            && self.trim[1].is_finite()
-            && a <= self.trim[0]
-            && self.trim[0] < self.trim[1]
-            && self.trim[1] <= b
-            && self
-                .corners
-                .iter()
-                .all(|t| t.is_finite() && self.trim[0] < *t && *t < self.trim[1])
-            && self.corners.windows(2).all(|w| w[0] < w[1])
-            && (self.rational || self.cvs.chunks_exact(4).all(|cv| cv[3] == 1.0))
-            && (!self.closed || norm(sub(n.point(self.trim[0]), n.point(self.trim[1]))) <= 1e-9)
-    }
-}
-#[derive(Clone, Debug)]
-pub enum Curve {
-    Point(Point),
-    Line {
-        start: Point,
-        end: Point,
-    },
-    /// Orthonormal plane axes, positive radius; CCW sweep in (0,2pi].
-    /// Start angle/sweep are radians. Closed circles have sweep exactly TAU.
-    Circle {
-        center: Point,
-        x: Point,
-        y: Point,
-        radius: f64,
-        start: f64,
-        sweep: f64,
-    },
-    Nurbs(NurbsData),
-}
-impl Curve {
-    fn valid(&self) -> bool {
-        match self {
-            Self::Point(p) => finite(*p),
-            Self::Line { start, end } => {
-                finite(*start) && finite(*end) && norm(sub(*end, *start)) > 0.0
-            }
-            Self::Circle {
-                center,
-                x,
-                y,
-                radius,
-                start,
-                sweep,
-            } => {
-                finite(*center)
-                    && finite(*x)
-                    && finite(*y)
-                    && radius.is_finite()
-                    && *radius > 0.0
-                    && start.is_finite()
-                    && start.abs() <= TAU
-                    && sweep.is_finite()
-                    && *sweep > 0.0
-                    && *sweep <= TAU
-                    && (norm(*x) - 1.0).abs() < 1e-12
-                    && (norm(*y) - 1.0).abs() < 1e-12
-                    && dot(*x, *y).abs() < 1e-12
-            }
-            Self::Nurbs(n) => n.valid(),
-        }
-    }
-    pub fn domain(&self) -> [f64; 2] {
-        match self {
-            Self::Nurbs(n) => n.trim,
-            _ => [0.0, 1.0],
-        }
-    }
-    /// PointAt via pure_core's rational evaluator, including analytic circles.
-    pub fn point_at(&self, t: f64) -> Result<Point, Error> {
-        if !self.valid() || !t.is_finite() || t < self.domain()[0] || t > self.domain()[1] {
-            return Err(Error::InvalidGeometry);
-        }
-        self.evaluate(t)
-    }
-    // Query admission already validates the full record once; do not rescan CVs per knot.
-    fn evaluate(&self, t: f64) -> Result<Point, Error> {
-        let p = match self {
-            Self::Point(p) => *p,
-            Self::Line { start, end } => {
-                let cvs = [
-                    start[0], start[1], start[2], 1.0, end[0], end[1], end[2], 1.0,
-                ];
-                Nurbs::new(2, &[0.0, 1.0], &cvs, false).unwrap().point(t)
-            }
-            Self::Nurbs(n) => n.evaluator().unwrap().point(t),
-            Self::Circle {
-                center,
-                x,
-                y,
-                radius,
-                start,
-                sweep,
-            } => {
-                // Exact rational quadratic quarter-circle, evaluated in local coordinates.
-                // Angle -> rational parameter, not linear angle interpolation on a chord.
-                let angle = start + t * sweep;
-                let quadrant = (angle / FRAC_PI_2).floor();
-                let local = angle - quadrant * FRAC_PI_2;
-                let h = (local / 2.0).tan();
-                let w = 0.5_f64.sqrt();
-                let u = h / (w + h * (1.0 - w));
-                let cvs = [1.0, 0.0, 0.0, 1.0, w, w, 0.0, w, 0.0, 1.0, 0.0, 1.0];
-                let q = Nurbs::new(3, &[0.0, 0.0, 1.0, 1.0], &cvs, true)
-                    .unwrap()
-                    .point(u.clamp(0.0, 1.0));
-                let (a, b) = match (quadrant as i64).rem_euclid(4) {
-                    0 => (q[0], q[1]),
-                    1 => (-q[1], q[0]),
-                    2 => (-q[0], -q[1]),
-                    _ => (q[1], -q[0]),
-                };
-                add(*center, mul(add(mul(*x, a), mul(*y, b)), *radius))
-            }
-        };
-        if finite(p) {
-            Ok(p)
+
+impl Settings {
+    pub fn set(&mut self, m: Mode, on: bool) {
+        if on {
+            self.enabled.insert(m)
         } else {
-            Err(Error::EvaluationFailed)
+            self.enabled.remove(m)
         }
     }
-    fn angle_parameter(&self, angle: f64) -> Option<f64> {
-        if let Self::Circle { start, sweep, .. } = self {
-            let a = (angle - start).rem_euclid(TAU);
-            if a <= *sweep + 1e-12 {
-                Some((a / sweep).clamp(0.0, 1.0))
-            } else {
-                None
-            }
-        } else {
-            None
+    /// Flip one snap; returns whether it is now on.
+    pub fn toggle(&mut self, m: Mode) -> bool {
+        let on = !self.enabled.contains(m);
+        self.set(m, on);
+        on
+    }
+    /// Right-click on a snap: "The object snap is enabled and all the recently
+    /// enabled object snaps are disabled."
+    pub fn only(&mut self, m: Mode) {
+        self.enabled = Modes::of(&[m]);
+    }
+    /// The snaps for THIS pick. `suspend` is Alt, which INVERTS Disable ("When Disable
+    /// is on, checked object snaps are enabled temporarily. When Disable is off, checked
+    /// object snaps are disabled temporarily"). `first_point` drops Perp and Tan.
+    pub fn active(&self, suspend: bool, first_point: bool) -> Modes {
+        if self.disabled != suspend {
+            return Modes::NONE;
         }
+        let mut m = self.enabled;
+        if first_point {
+            m.remove(Mode::Perp);
+            m.remove(Mode::Tan);
+        }
+        m
     }
 }
+
+/// What one target is, as decoded from the document.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Geometry {
+    /// A point object: `Point`.
+    Point(P3),
+    /// A point cloud: `Point` on each point.
+    Points(Vec<P3>),
+    /// A curve or one brep edge: End, Mid, Cen, Quad, Knot, Near, Perp, Tan, Int.
+    Curve(Curve),
+    /// A mesh's vertices: `Vertex` ("Snap to a mesh or SubD vertex").
+    MeshVertices(Vec<P3>),
+}
+
+/// Precomputed, cursor-independent snap facts for one target.
 #[derive(Clone, Debug)]
 pub struct Target {
     pub object: u128,
-    pub edge: u32,
-    pub curve: Curve,
+    /// Which part of the object: the brep edge index, else 0.
+    pub part: u32,
     pub locked: bool,
-    /// Host admission must account for hidden/occluded policy using actual scene visibility.
-    pub visible: bool,
+    geometry: Geometry,
+    ends: Vec<(P3, f64)>,
+    mids: Vec<(P3, Option<f64>)>,
+    center: Option<P3>,
+    knots: Vec<(P3, f64)>,
+    bbox: [P3; 2],
 }
-#[derive(Clone, Debug)]
-pub struct View {
-    /// Row-major world->clip matrix. Coordinates returned in bottom-left physical pixels.
-    pub matrix: [f64; 16],
-    pub size: [f64; 2],
-}
-impl View {
-    fn valid(&self) -> bool {
-        self.matrix.iter().all(|v| v.is_finite())
-            && self.size.iter().all(|v| v.is_finite() && *v > 0.0)
+
+impl Target {
+    pub fn new(
+        object: u128,
+        part: u32,
+        geometry: Geometry,
+        locked: bool,
+    ) -> Result<Target, CurveRefusal> {
+        let (mut ends, mut mids, mut center, mut knots) = (vec![], vec![], None, vec![]);
+        let pts: Vec<P3> = match &geometry {
+            Geometry::Point(p) => vec![*p],
+            Geometry::Points(v) | Geometry::MeshVertices(v) => v.clone(),
+            Geometry::Curve(c) => {
+                ends = c.ends();
+                mids = c.mids();
+                center = c.center();
+                knots = c.interior_knots();
+                let mut v = c.cv_box().to_vec();
+                v.extend(center);
+                v
+            }
+        };
+        if pts.is_empty() {
+            return Err(CurveRefusal::Malformed);
+        }
+        if pts.iter().flatten().any(|v| !v.is_finite()) {
+            return Err(CurveRefusal::NonFinite);
+        }
+        let mut lo = [f64::INFINITY; 3];
+        let mut hi = [f64::NEG_INFINITY; 3];
+        for p in &pts {
+            for k in 0..3 {
+                lo[k] = lo[k].min(p[k]);
+                hi[k] = hi[k].max(p[k]);
+            }
+        }
+        Ok(Target {
+            object,
+            part,
+            locked,
+            geometry,
+            ends,
+            mids,
+            center,
+            knots,
+            bbox: [lo, hi],
+        })
     }
-    pub fn project(&self, p: Point) -> Option<[f64; 2]> {
-        let q: [f64; 4] = std::array::from_fn(|i| {
-            self.matrix[i * 4] * p[0]
-                + self.matrix[i * 4 + 1] * p[1]
-                + self.matrix[i * 4 + 2] * p[2]
-                + self.matrix[i * 4 + 3]
-        });
-        if !self.valid() || !q.into_iter().all(f64::is_finite) || q[3] <= 0.0 {
+    pub fn geometry(&self) -> &Geometry {
+        &self.geometry
+    }
+    fn curve(&self) -> Option<&Curve> {
+        match &self.geometry {
+            Geometry::Curve(c) => Some(c),
+            _ => None,
+        }
+    }
+}
+
+/// A pane: row-major world -> clip matrix and its pixel rectangle. Pixels match the
+/// native host's `snap::project`: x right from `x0`, y DOWN from `y0`; behind the eye
+/// (w <= 1e-12) does not project.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct View {
+    pub matrix: [f64; 16],
+    pub x0: f64,
+    pub y0: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+impl View {
+    pub fn project(&self, p: P3) -> Option<[f64; 2]> {
+        let m = &self.matrix;
+        let row =
+            |r: usize| m[r * 4] * p[0] + m[r * 4 + 1] * p[1] + m[r * 4 + 2] * p[2] + m[r * 4 + 3];
+        let w = row(3);
+        if !(w > 1e-12) {
             return None;
         }
-        let xy = [
-            (q[0] / q[3] + 1.0) * self.size[0] / 2.0,
-            (q[1] / q[3] + 1.0) * self.size[1] / 2.0,
+        let s = [
+            self.x0 + (row(0) / w + 1.0) * self.width / 2.0,
+            self.y0 + (1.0 - row(1) / w) * self.height / 2.0,
         ];
-        xy.into_iter().all(f64::is_finite).then_some(xy)
+        s.iter().all(|v| v.is_finite()).then_some(s)
+    }
+    /// Can anything in the world box land within `r` px of `mouse`? Exact: with every
+    /// corner in front of the eye a box projects inside its corners' rectangle; a box
+    /// reaching the eye plane is never culled (`osnap.box_screen_rect`).
+    fn box_reaches(&self, b: &[P3; 2], mouse: [f64; 2], r: f64) -> bool {
+        let (mut x0, mut y0) = (f64::INFINITY, f64::INFINITY);
+        let (mut x1, mut y1) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
+        for i in 0..8 {
+            let p = [b[i & 1][0], b[(i >> 1) & 1][1], b[(i >> 2) & 1][2]];
+            match self.project(p) {
+                Some(s) => {
+                    x0 = x0.min(s[0]);
+                    x1 = x1.max(s[0]);
+                    y0 = y0.min(s[1]);
+                    y1 = y1.max(s[1]);
+                }
+                None => return true,
+            }
+        }
+        let dx = (x0 - mouse[0]).max(mouse[0] - x1).max(0.);
+        let dy = (y0 - mouse[1]).max(mouse[1] - y1).max(0.);
+        // OURS: 1 px slack so float noise can only keep more.
+        dx.hypot(dy) <= r + 1.0
     }
 }
-#[derive(Clone, Debug)]
-pub struct Query {
-    pub view: View,
+
+/// The construction plane: origin and orthonormal axes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CPlane {
+    pub origin: P3,
+    pub x: P3,
+    pub y: P3,
+}
+
+impl CPlane {
+    pub const WORLD_XY: CPlane = CPlane {
+        origin: [0.; 3],
+        x: [1., 0., 0.],
+        y: [0., 1., 0.],
+    };
+    fn project(&self, p: P3) -> P3 {
+        let d = sub(p, self.origin);
+        add(
+            self.origin,
+            add(scale(self.x, dot(d, self.x)), scale(self.y, dot(d, self.y))),
+        )
+    }
+}
+
+/// One pointer query.
+#[derive(Clone, Copy, Debug)]
+pub struct Query<'a> {
+    pub view: &'a View,
+    /// Pointer in the same pixel space as [`View::project`].
     pub mouse: [f64; 2],
+    pub cplane: CPlane,
+    /// From [`Settings::active`].
+    pub modes: Modes,
     pub radius_px: f64,
-    pub modes: Vec<Mode>,
-    pub base: Option<Point>,
-    pub cplane_x: Point,
-    pub cplane_y: Point,
+    /// The previous picked point (Perp/Tan need it; without it they offer nothing).
+    pub base: Option<P3>,
     pub snap_to_locked: bool,
-    /// World residual tolerance (not a display tessellation tolerance).
-    pub tolerance: f64,
+    /// Settings::project: drop the snapped point onto the construction plane.
+    pub project: bool,
 }
-#[derive(Clone, Debug, PartialEq)]
-pub enum Error {
-    InvalidQuery,
-    InvalidGeometry,
-    EvaluationFailed,
-    TooManyTargets,
-}
-#[derive(Clone, Debug, PartialEq)]
-pub struct Unsupported {
-    pub target: usize,
-    pub mode: Mode,
-    pub reason: &'static str,
-}
-#[derive(Clone, Debug, PartialEq)]
+
+/// The snap the marker jumps to.
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Snap {
-    pub object: u128,
-    pub edge: u32,
-    pub target: usize,
     pub mode: Mode,
-    pub point: Point,
+    /// Where the pick lands (on the cplane when `project` is on).
+    pub point: P3,
+    /// The point on the object before any Project.
+    pub on_object: P3,
+    /// Index into the snapper's targets, its object and part.
+    pub target: usize,
+    pub object: u128,
+    pub part: u32,
+    /// Curve parameter of `on_object` on the target, when it has one.
     pub parameter: Option<f64>,
-    pub other_target: Option<usize>,
+    /// Int: the other target.
+    pub other: Option<usize>,
+    /// Marker position (pixels) and its pixel distance from the pointer.
     pub screen: [f64; 2],
     pub distance_px: f64,
 }
-/// Unsupported requests remain explicit even when another supported snap wins.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Outcome {
-    pub best: Option<Snap>,
-    pub unsupported: Vec<Unsupported>,
+
+impl Snap {
+    /// The marker label. MEASURED (ui_core `ui_snap_marker`, `ui.py:draw_snap_marker`):
+    /// every mode draws the same open square; only this label differs.
+    pub fn label(&self) -> &'static str {
+        self.mode.label()
+    }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn push(
-    out: &mut Vec<Snap>,
-    targets: &[Target],
-    q: &Query,
-    i: usize,
-    mode: Mode,
-    p: Point,
-    t: Option<f64>,
-    other: Option<usize>,
-) {
-    if let Some(screen) = q.view.project(p) {
-        let d = (screen[0] - q.mouse[0]).hypot(screen[1] - q.mouse[1]);
-        if d <= q.radius_px {
-            out.push(Snap {
-                object: targets[i].object,
-                edge: targets[i].edge,
-                target: i,
-                mode,
-                point: p,
-                parameter: t,
-                other_target: other,
-                screen,
-                distance_px: d,
-            });
-        }
-    }
-}
-fn candidate(
-    out: &mut Vec<Snap>,
-    targets: &[Target],
-    q: &Query,
-    i: usize,
-    m: Mode,
-    t: f64,
-) -> Result<(), Error> {
-    push(
-        out,
-        targets,
-        q,
-        i,
-        m,
-        targets[i].curve.evaluate(t)?,
-        Some(t),
-        None,
-    );
-    Ok(())
-}
-fn refused(out: &mut Vec<Unsupported>, i: usize, m: Mode, reason: &'static str) {
-    out.push(Unsupported {
-        target: i,
-        mode: m,
-        reason,
-    });
+/// Why a query cannot be answered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QueryError {
+    InvalidView,
+    InvalidMouse,
+    InvalidRadius,
+    InvalidBase,
 }
 
-/// Bounded query; exact analytic solves for supported line/circle combinations.
-/// General NURBS root-finding is refused, never replaced with sampled chords.
-pub fn query(targets: &[Target], q: &Query) -> Result<Outcome, Error> {
-    if targets.len() > 1024 {
-        return Err(Error::TooManyTargets);
+/// The document's snap targets. Rebuild when the document changes.
+#[derive(Clone, Debug, Default)]
+pub struct Snapper {
+    targets: Vec<Target>,
+}
+
+impl Snapper {
+    pub fn new() -> Self {
+        Self::default()
     }
-    if !q.view.valid()
-        || !q.mouse.into_iter().all(f64::is_finite)
-        || !q.radius_px.is_finite()
-        || q.radius_px < 0.0
-        || !q.tolerance.is_finite()
-        || q.tolerance <= 0.0
-        || q.tolerance > 1.0
-        || q.base.is_some_and(|p| !finite(p))
-        || !finite(q.cplane_x)
-        || !finite(q.cplane_y)
-        || (norm(q.cplane_x) - 1.0).abs() > 1e-12
-        || (norm(q.cplane_y) - 1.0).abs() > 1e-12
-        || dot(q.cplane_x, q.cplane_y).abs() > 1e-12
-    {
-        return Err(Error::InvalidQuery);
+    pub fn push(&mut self, t: Target) -> usize {
+        self.targets.push(t);
+        self.targets.len() - 1
     }
-    let admitted = |t: &Target| t.visible && (!t.locked || q.snap_to_locked);
-    if targets
-        .iter()
-        .filter(|t| admitted(t))
-        .any(|t| !t.curve.valid())
-    {
-        return Err(Error::InvalidGeometry);
+    pub fn targets(&self) -> &[Target] {
+        &self.targets
     }
-    let mut found = Vec::new();
-    let mut unsupported = Vec::new();
-    for (i, target) in targets.iter().enumerate().filter(|(_, t)| admitted(t)) {
-        for m in Mode::ALL
-            .into_iter()
-            .filter(|m| q.modes.contains(m) && *m != Mode::Int && *m != Mode::Near)
+    pub fn clear(&mut self) {
+        self.targets.clear()
+    }
+
+    /// The snap for this pointer, or None. Order of work and choice (MEASURED,
+    /// `osnap.best_on_screen` / `_choose`): per target Point/Vertex, End, Mid, Cen,
+    /// Quad, Knot; then Perp and Tan by target; then Int by target pair. If any of
+    /// those is within the radius, Near is not computed (Near is a fallback, an OURS
+    /// inference recorded in the app). Winner: smallest pixel distance rounded to
+    /// 1e-9, ties by [`Mode::ALL`] order, then generation order.
+    pub fn query(&self, q: &Query) -> Result<Option<Snap>, QueryError> {
+        let v = q.view;
+        if !v.matrix.iter().all(|x| x.is_finite())
+            || ![v.x0, v.y0, v.width, v.height]
+                .iter()
+                .all(|x| x.is_finite())
+            || v.width <= 0.0
+            || v.height <= 0.0
         {
-            let c = &target.curve;
-            if let Curve::Point(p) = c {
-                if m == Mode::Point {
-                    push(&mut found, targets, q, i, m, *p, None, None);
+            return Err(QueryError::InvalidView);
+        }
+        if !q.mouse.iter().all(|x| x.is_finite()) {
+            return Err(QueryError::InvalidMouse);
+        }
+        if !(q.radius_px >= 0.0 && q.radius_px.is_finite()) {
+            return Err(QueryError::InvalidRadius);
+        }
+        if q.base.is_some_and(|b| !b.iter().all(|x| x.is_finite())) {
+            return Err(QueryError::InvalidBase);
+        }
+        if q.modes.is_empty() {
+            return Ok(None);
+        }
+        let live: Vec<usize> = (0..self.targets.len())
+            .filter(|&i| {
+                let t = &self.targets[i];
+                (!t.locked || q.snap_to_locked) && v.box_reaches(&t.bbox, q.mouse, q.radius_px)
+            })
+            .collect();
+        let found: std::cell::RefCell<Vec<Snap>> = Default::default();
+        let offer = |i: usize, mode: Mode, p: P3, t: Option<f64>, other: Option<usize>| {
+            if let Some(s) = v.project(p) {
+                let d = (s[0] - q.mouse[0]).hypot(s[1] - q.mouse[1]);
+                if d <= q.radius_px {
+                    let tg = &self.targets[i];
+                    found.borrow_mut().push(Snap {
+                        mode,
+                        point: p,
+                        on_object: p,
+                        target: i,
+                        object: tg.object,
+                        part: tg.part,
+                        parameter: t,
+                        other,
+                        screen: s,
+                        distance_px: d,
+                    });
                 }
-                continue;
             }
-            match m {
-                Mode::Point => {}
-                Mode::End => {
-                    let [a, b] = c.domain();
-                    candidate(&mut found, targets, q, i, m, a)?;
-                    let closed = matches!(c,Curve::Circle{sweep,..} if *sweep==TAU)
-                        || matches!(c,Curve::Nurbs(n) if n.closed);
-                    if !closed {
-                        candidate(&mut found, targets, q, i, m, b)?;
+        };
+        let m = q.modes;
+        for &i in &live {
+            let t = &self.targets[i];
+            match &t.geometry {
+                Geometry::Point(p) if m.contains(Mode::Point) => {
+                    offer(i, Mode::Point, *p, None, None)
+                }
+                Geometry::Points(ps) if m.contains(Mode::Point) => {
+                    for p in ps {
+                        offer(i, Mode::Point, *p, None, None)
                     }
-                    if let Curve::Nurbs(n) = c {
-                        for t in &n.corners {
-                            candidate(&mut found, targets, q, i, m, *t)?;
+                }
+                Geometry::MeshVertices(ps) if m.contains(Mode::Vertex) => {
+                    for p in ps {
+                        offer(i, Mode::Vertex, *p, None, None)
+                    }
+                }
+                Geometry::Curve(c) => {
+                    if m.contains(Mode::End) {
+                        for (p, u) in &t.ends {
+                            offer(i, Mode::End, *p, Some(*u), None)
                         }
                     }
-                }
-                Mode::Knot => {
-                    if matches!(c, Curve::Circle { .. }) {
-                        refused(
-                            &mut unsupported,
-                            i,
-                            m,
-                            "analytic circle lacks source NURBS knot metadata; supply NurbsData",
-                        );
-                    }
-                    if let Curve::Nurbs(n) = c {
-                        let mut prev = None;
-                        for t in &n.knots {
-                            if *t > n.trim[0] && *t < n.trim[1] && prev != Some(*t) {
-                                candidate(&mut found, targets, q, i, m, *t)?;
-                                prev = Some(*t);
-                            }
+                    if m.contains(Mode::Mid) {
+                        for (p, u) in &t.mids {
+                            offer(i, Mode::Mid, *p, *u, None)
                         }
                     }
-                }
-                Mode::Cen => {
-                    if let Curve::Circle { center, .. } = c {
-                        push(&mut found, targets, q, i, m, *center, None, None);
-                    } else if matches!(c, Curve::Nurbs(_)) {
-                        refused(
-                            &mut unsupported,
-                            i,
-                            m,
-                            "NURBS center classification not implemented",
-                        );
-                    }
-                }
-                Mode::Mid => {
-                    if matches!(c, Curve::Nurbs(_)) {
-                        refused(
-                            &mut unsupported,
-                            i,
-                            m,
-                            "NURBS arc-length midpoint not implemented",
-                        );
-                    } else {
-                        candidate(&mut found, targets, q, i, m, 0.5)?;
-                    }
-                }
-                Mode::Quad => match c {
-                    Curve::Line { .. } => {
-                        candidate(&mut found, targets, q, i, m, 0.0)?;
-                        candidate(&mut found, targets, q, i, m, 1.0)?;
-                    }
-                    Curve::Circle { x, y, .. } => {
-                        for axis in [q.cplane_x, q.cplane_y] {
-                            let a = dot(*x, axis);
-                            let b = dot(*y, axis);
-                            if a.hypot(b) > 1e-14 {
-                                let angle = b.atan2(a);
-                                for angle in [angle + PI, angle] {
-                                    if let Some(t) = c.angle_parameter(angle) {
-                                        candidate(&mut found, targets, q, i, m, t)?;
-                                    }
-                                }
-                            }
+                    if m.contains(Mode::Cen) {
+                        if let Some(p) = t.center {
+                            offer(i, Mode::Cen, p, None, None);
                         }
                     }
-                    _ => refused(
-                        &mut unsupported,
-                        i,
-                        m,
-                        "NURBS CPlane extrema not implemented",
-                    ),
-                },
-                Mode::Perp | Mode::Tan => {
-                    if let Some(base) = q.base {
-                        match c {
-                            Curve::Line { start, end } => {
-                                if m == Mode::Perp {
-                                    let d = sub(*end, *start);
-                                    let t = dot(sub(base, *start), d) / dot(d, d);
-                                    if t > 0.0 && t < 1.0 {
-                                        candidate(&mut found, targets, q, i, m, t)?;
-                                    }
-                                } else {
-                                    refused(
-                                        &mut unsupported,
-                                        i,
-                                        m,
-                                        "line tangent continuum has no unique snap",
-                                    );
-                                }
-                            }
-                            Curve::Circle {
-                                center,
-                                x,
-                                y,
-                                radius,
-                                ..
-                            } => {
-                                let v = sub(base, *center);
-                                let vx = dot(v, *x);
-                                let vy = dot(v, *y);
-                                let r = vx.hypot(vy);
-                                if m == Mode::Perp {
-                                    if r > q.tolerance {
-                                        let a = vy.atan2(vx);
-                                        for a in [a, a + PI] {
-                                            if let Some(t) = c.angle_parameter(a) {
-                                                candidate(&mut found, targets, q, i, m, t)?;
-                                            }
-                                        }
-                                    } else {
-                                        refused(
-                                            &mut unsupported,
-                                            i,
-                                            m,
-                                            "circle perpendicular continuum has no unique snap",
-                                        );
-                                    }
-                                } else if dot(v, cross(*x, *y)).abs() <= q.tolerance && r >= *radius
-                                {
-                                    let a = vy.atan2(vx);
-                                    let d = (radius / r).clamp(-1.0, 1.0).acos();
-                                    for a in [a - d, a + d] {
-                                        if let Some(t) = c.angle_parameter(a) {
-                                            candidate(&mut found, targets, q, i, m, t)?;
-                                        }
-                                    }
-                                }
-                            }
-                            _ => refused(
-                                &mut unsupported,
-                                i,
-                                m,
-                                "general NURBS perpendicular/tangent roots not implemented",
-                            ),
+                    if m.contains(Mode::Quad) {
+                        for (p, u) in c.quads(q.cplane.x, q.cplane.y) {
+                            offer(i, Mode::Quad, p, Some(u), None);
+                        }
+                    }
+                    if m.contains(Mode::Knot) {
+                        for (p, u) in &t.knots {
+                            offer(i, Mode::Knot, *p, Some(*u), None)
                         }
                     }
                 }
                 _ => {}
             }
         }
-    }
-    if q.modes.contains(&Mode::Int) {
-        for i in 0..targets.len() {
-            if !admitted(&targets[i]) || matches!(targets[i].curve, Curve::Point(_)) {
-                continue;
-            }
-            for j in i + 1..targets.len() {
-                if !admitted(&targets[j]) || matches!(targets[j].curve, Curve::Point(_)) {
+        if let Some(base) = q.base {
+            for mode in [Mode::Perp, Mode::Tan] {
+                if !m.contains(mode) {
                     continue;
                 }
-                match intersections(&targets[i].curve, &targets[j].curve, q.tolerance) {
-                    Ok(hits) => {
-                        for (ta, tb) in hits {
-                            let p = targets[i].curve.point_at(ta)?;
-                            let b = targets[j].curve.point_at(tb)?;
-                            if norm(sub(p, b)) <= q.tolerance
-                                && !found.iter().any(|s| {
-                                    s.mode == Mode::Int && norm(sub(s.point, p)) < q.tolerance
-                                })
-                            {
-                                push(&mut found, targets, q, i, Mode::Int, p, Some(ta), Some(j));
+                for &i in &live {
+                    if let Some(c) = self.targets[i].curve() {
+                        let hits = if mode == Mode::Perp {
+                            c.perps(base)
+                        } else {
+                            c.tans(base)
+                        };
+                        for (p, u) in hits {
+                            offer(i, mode, p, Some(u), None);
+                        }
+                    }
+                }
+            }
+        }
+        if m.contains(Mode::Int) {
+            let curves: Vec<usize> = live
+                .iter()
+                .copied()
+                .filter(|&i| self.targets[i].curve().is_some())
+                .collect();
+            for (k, &i) in curves.iter().enumerate() {
+                for &j in &curves[k + 1..] {
+                    let (a, b) = (&self.targets[i], &self.targets[j]);
+                    if !boxes_meet(&a.bbox, &b.bbox, 1e-6) {
+                        continue;
+                    }
+                    // a refused pair offers no Int (never a sampled stand-in)
+                    if let (Some(ca), Some(cb)) = (a.curve(), b.curve()) {
+                        if let Ok(hits) = ca.intersections(cb) {
+                            for (p, ta, _) in hits {
+                                offer(i, Mode::Int, p, Some(ta), Some(j));
                             }
                         }
                     }
-                    Err(reason) => refused(&mut unsupported, i, Mode::Int, reason),
                 }
             }
         }
-    }
-    // Near is an application fallback, not a universal reference-application rule.
-    if found.is_empty() && q.modes.contains(&Mode::Near) {
-        for (i, target) in targets.iter().enumerate().filter(|(_, t)| admitted(t)) {
-            match near(&target.curve, q) {
-                Ok(Some(t)) => candidate(&mut found, targets, q, i, Mode::Near, t)?,
-                Ok(None) => {}
-                Err(reason) => refused(&mut unsupported, i, Mode::Near, reason),
-            }
-        }
-    }
-    // Decimal formatting uses ties-to-even, matching Python round(distance,9)'s
-    // decimal decision, without incorrectly rounding distance*1e9 first.
-    let rounded = |d: f64| format!("{d:.9}").parse::<f64>().unwrap_or(d);
-    let best = found.into_iter().min_by(|a, b| {
-        rounded(a.distance_px)
-            .total_cmp(&rounded(b.distance_px))
-            .then(a.mode.cmp(&b.mode))
-    });
-    Ok(Outcome { best, unsupported })
-}
-
-fn near(c: &Curve, q: &Query) -> Result<Option<f64>, &'static str> {
-    match c {
-        Curve::Point(_) => Ok(None),
-        Curve::Line { start, end } => {
-            let (Some(a), Some(b)) = (q.view.project(*start), q.view.project(*end)) else {
-                return Err("Near on eye-straddling/behind-eye line not implemented");
-            };
-            let d = [b[0] - a[0], b[1] - a[1]];
-            let l = d[0] * d[0] + d[1] * d[1];
-            if l == 0.0 {
-                return Ok(Some(0.0));
-            }
-            let s = (((q.mouse[0] - a[0]) * d[0] + (q.mouse[1] - a[1]) * d[1]) / l).clamp(0.0, 1.0);
-            let w = |p: Point| {
-                dot([q.view.matrix[12], q.view.matrix[13], q.view.matrix[14]], p)
-                    + q.view.matrix[15]
-            };
-            let t = s * w(*start) / ((1.0 - s) * w(*end) + s * w(*start));
-            Ok(Some(t))
-        }
-        Curve::Circle {
-            center,
-            x,
-            y,
-            radius,
-            ..
-        } => {
-            // An orthographic similarity on the circle plane has an analytic screen-nearest point.
-            // General projected ellipses/perspective conics require a separate root solver.
-            if q.view.matrix[12..15].iter().any(|v| *v != 0.0) {
-                return Err("perspective circle Near not implemented");
-            }
-            let (Some(o), Some(a), Some(b)) = (
-                q.view.project(*center),
-                q.view.project(add(*center, mul(*x, *radius))),
-                q.view.project(add(*center, mul(*y, *radius))),
-            ) else {
-                return Ok(None);
-            };
-            let u = [a[0] - o[0], a[1] - o[1]];
-            let v = [b[0] - o[0], b[1] - o[1]];
-            let uu = u[0] * u[0] + u[1] * u[1];
-            let vv = v[0] * v[0] + v[1] * v[1];
-            if uu <= 0.0
-                || (uu - vv).abs() > 1e-12 * uu
-                || (u[0] * v[0] + u[1] * v[1]).abs() > 1e-12 * uu
-            {
-                return Err("projected ellipse Near not implemented");
-            }
-            let d = [q.mouse[0] - o[0], q.mouse[1] - o[1]];
-            let angle = (d[0] * v[0] + d[1] * v[1]).atan2(d[0] * u[0] + d[1] * u[1]);
-            let mut ts = vec![0.0, 1.0];
-            if let Some(t) = c.angle_parameter(angle) {
-                ts.push(t);
-            }
-            Ok(ts.into_iter().min_by(|a, b| {
-                let distance = |t| {
-                    let p = q.view.project(c.point_at(t).unwrap()).unwrap();
-                    (p[0] - q.mouse[0]).hypot(p[1] - q.mouse[1])
-                };
-                distance(*a).total_cmp(&distance(*b))
-            }))
-        }
-        Curve::Nurbs(_) => Err("screen-space general NURBS Near not implemented"),
-    }
-}
-
-fn intersections(a: &Curve, b: &Curve, tol: f64) -> Result<Vec<(f64, f64)>, &'static str> {
-    match (a, b) {
-        (Curve::Line { start: p, end: e }, Curve::Line { start: q, end: f }) => {
-            let u = sub(*e, *p);
-            let v = sub(*f, *q);
-            let n = cross(u, v);
-            let nn = dot(n, n);
-            if nn <= f64::EPSILON * dot(u, u) * dot(v, v) {
-                return Err("parallel/overlapping line intersection not implemented");
-            }
-            let w = sub(*q, *p);
-            let s = dot(cross(w, v), n) / nn;
-            let t = dot(cross(w, u), n) / nn;
-            Ok(
-                if (0.0..=1.0).contains(&s)
-                    && (0.0..=1.0).contains(&t)
-                    && norm(sub(add(*p, mul(u, s)), add(*q, mul(v, t)))) <= tol
-                {
-                    vec![(s, t)]
-                } else {
-                    vec![]
-                },
-            )
-        }
-        (
-            Curve::Line { start, end },
-            Curve::Circle {
-                center,
-                x,
-                y,
-                radius,
-                ..
-            },
-        ) => {
-            let v = sub(*end, *start);
-            let w = sub(*start, *center);
-            let normal = cross(*x, *y);
-            if dot(v, normal).abs() > tol || dot(w, normal).abs() > tol {
-                return Err("non-coplanar line/circle intersection not implemented");
-            }
-            let aa = dot(v, v);
-            let bb = 2.0 * dot(w, v);
-            let cc = dot(w, w) - radius * radius;
-            let d = bb * bb - 4.0 * aa * cc;
-            let mut hits = Vec::new();
-            if d < 0.0 {
-                return Ok(hits);
-            }
-            for t in [(-bb - d.sqrt()) / (2.0 * aa), (-bb + d.sqrt()) / (2.0 * aa)] {
-                if (0.0..=1.0).contains(&t) {
-                    let p = sub(add(*start, mul(v, t)), *center);
-                    if let Some(s) = b.angle_parameter(dot(p, *y).atan2(dot(p, *x))) {
-                        if !hits.contains(&(t, s)) {
-                            hits.push((t, s));
-                        }
+        if found.borrow().is_empty() && m.contains(Mode::Near) {
+            for &i in &live {
+                if let Some(c) = self.targets[i].curve() {
+                    if let Some((p, u)) = c.near(&|p| v.project(p), q.mouse) {
+                        offer(i, Mode::Near, p, Some(u), None);
                     }
                 }
             }
-            Ok(hits)
         }
-        (Curve::Circle { .. }, Curve::Line { .. }) => Ok(intersections(b, a, tol)?
-            .into_iter()
-            .map(|(x, y)| (y, x))
-            .collect()),
-        _ => Err("circle/circle and general NURBS intersections not implemented"),
+        let key = |s: &Snap| ((s.distance_px * 1e9).round(), s.mode as u8);
+        let mut best: Option<Snap> = None;
+        for s in found.into_inner() {
+            if best.as_ref().is_none_or(|b| key(&s) < key(b)) {
+                best = Some(s);
+            }
+        }
+        if q.project {
+            if let Some(s) = best.as_mut() {
+                s.point = q.cplane.project(s.on_object);
+            }
+        }
+        Ok(best)
     }
 }
 
-/// Current application marker kind: one outline box with a mode-specific label.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Marker {
-    pub mode: Mode,
-    pub endpoints: [[f64; 2]; 8],
-    pub label_baseline: [f64; 2],
-}
-impl Marker {
-    pub fn label(&self) -> &'static str {
-        self.mode.label()
-    }
-}
-pub fn marker(snap: &Snap, half_size: f64, same_pane: bool) -> Result<Option<Marker>, Error> {
-    if !half_size.is_finite()
-        || half_size <= 0.0
-        || half_size > 4096.0
-        || !snap.screen.into_iter().all(f64::is_finite)
-    {
-        return Err(Error::InvalidQuery);
-    }
-    if !same_pane {
-        return Ok(None);
-    }
-    let [x, y] = snap.screen;
-    let h = half_size;
-    let a = [x - h, y - h];
-    let b = [x + h, y - h];
-    let c = [x + h, y + h];
-    let d = [x - h, y + h];
-    let baseline = [x + h + 4.0, y + h - 2.0];
-    let endpoints = [a, b, b, c, c, d, d, a];
-    if endpoints
-        .iter()
-        .flatten()
-        .chain(baseline.iter())
-        .any(|v| !v.is_finite() || v.abs() > 16777216.0)
-    {
-        return Err(Error::InvalidQuery);
-    }
-    Ok(Some(Marker {
-        mode: snap.mode,
-        endpoints,
-        label_baseline: baseline,
-    }))
+fn boxes_meet(a: &[P3; 2], b: &[P3; 2], tol: f64) -> bool {
+    (0..3).all(|k| a[0][k] <= b[1][k] + tol && b[0][k] <= a[1][k] + tol)
 }

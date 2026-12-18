@@ -1,86 +1,85 @@
-# host_snaps — scoped native snap query API
+# host_snaps -- object snaps (Osnap) for the native host
 
-GPL-3.0-or-later. No host/core changes. Exact input geometry stays immutable;
-this crate returns snap coordinates, never replacement document geometry.
+GPL-3.0-or-later. Pure Rust, depends only on `pure_core` (no C ABI feature).
+Snapping returns a location; it never changes document geometry.
 
-`query(&[Target], &Query) -> Result<Outcome, Error>` admits host-visible targets,
-optionally locked targets, and returns a best snap plus **explicit unsupported
-requests**. Consumers MUST surface/check `Outcome.unsupported`; `best == None`
-alone does not mean there is no geometric solution. Target carries stable object
-and edge IDs. Query carries physical-pixel event mouse, row-major world-to-clip
-camera/viewport, CPlane axes, aperture, enabled modes, optional previous point,
-and world residual tolerance. `Snap` includes source identity, curve parameter,
-world/screen location, mode, pixel distance and optional second target for Int.
-`marker` returns the measured square outline and mode label, or hides on pane
-mismatch; no invented per-mode glyphs. Projection is bottom-left physical pixels.
+## Modes and what each does on EXACT geometry
 
-## Exactness and coverage
+Every candidate is the document's own NURBS evaluated by `pure_core::nearest::Nurbs`
+at a solved parameter. No display polyline or tessellation is read.
 
-| Input | Implemented modes | Explicit gaps |
+| Mode | Source | How |
 |---|---|---|
-| Point | Point | Other modes inapplicable |
-| Exact line segment | End, Mid, Quad, Near, Perp, Int | Tan continuum refused |
-| Exact circular arc/circle | End/seam, Mid, Cen, Quad, Perp, Tan, Near, line Int | Near only orthographic similarity on circle plane; no circle-circle Int; Knot needs source NURBS metadata |
-| Validated openNURBS NURBS (trimmed) | End/corners, interior Knot | Mid, Cen classification, Quad, Near, Perp, Tan and Int refused |
+| End | curve / brep edge | ends; every vertex of a degree-1 curve; one seam point when closed |
+| Mid | curve / brep edge | degree 1: each segment, the closing segment, then the whole-curve arc-length midpoint; else the exact arc-length midpoint (Gauss-Legendre on the exact speed, inverted by Newton/bisection) |
+| Cen | curve | circle/arc/ellipse recognised from the exact curve (planar, all samples on the fitted circle/conic within 1e-9 x size -- tolerance OURS); closed polyline: corner average |
+| Quad | curve | extremes along the CPlane X and Y axes: roots of C'(t).axis per span, plus breaks/ends; order u-min, u-max, v-min, v-max, duplicates removed |
+| Knot | curve | distinct interior knots (never End) |
+| Near | curve | the curve point whose SCREEN projection is closest to the pointer (golden section on exact points); only when no other snap is in range |
+| Perp | curve, needs a previous point | roots of (C - base).C', end feet of open curves excluded |
+| Tan | curve (degree >= 2), needs a previous point | planar: roots of n.((C - base) x C'); else zeros of the cross product |
+| Int | curve pairs | `pure_core::curvex` (the app's `intersect.curve_curve`: span subdivision then Newton on the true curves), tol 1e-6, depth 40; no self-intersections (as the app) |
+| Point | point / point cloud | the points |
+| Vertex | mesh vertices | "Snap to a mesh or SubD vertex" |
 
-Line and circle points are evaluated with `pure_core::nearest::Nurbs`, including
-rational quadratic circle evaluation (not chord interpolation). Circle axes must
-be orthonormal; circles use CCW radians and a sweep <= 2pi. Generic NURBS accepts
-openNURBS homogeneous CVs and its reduced knot convention. A host can split a
-polycurve into exact segments but must provide seam/corner metadata; this is not
-an archive parser or exact OCCT edge extractor. Ellipses and unknown conics are
-not silently classified as circles. No sampled display-polyline input exists.
+Choice (MEASURED from `osnap.best_on_screen` / `_choose`): pixel distance (radius
+inclusive), Near only as fallback, ties by distance rounded to 1e-9 then mode order
+Cen End Int Knot Mid Near Perp Point Quad Tan Vertex, then generation order (per
+target: Point/Vertex, End, Mid, Cen, Quad, Knot; then Perp, Tan by target; then Int).
+Locked targets are skipped unless `snap_to_locked`. Targets whose projected world box
+cannot reach the pointer are culled (never culled when the box reaches the eye plane).
 
-Solves are floating point, analytic-to-residual-tolerance, NOT certified symbolic
-or interval geometry. Unstable/parallel line intersections, overlaps, noncoplanar
-line/circle pairs and perpendicular/tangent continua are explicitly refused.
-Endpoint Perp feet are excluded like the measured app. An off-plane circle Tan
-has no solution. Circle Quad uses CPlane extrema; constant-axis extrema continua
-are skipped. No promise of general NURBS root completeness is made.
+`Settings` is the Osnap control: enabled set (default Cen End Mid Point Quad, OURS),
+Disable, Project, radius 10 px (OURS), SnapToLocked (off). `active(suspend, first_point)`:
+Alt inverts Disable; Perp/Tan are dropped on a command's first point.
 
-## Measured policy / source provenance (base 2b31ba99)
+The marker is the same open square for every mode (ui_core `ui_snap_marker`); draw
+`Snap::label()` beside it at `Snap::screen`.
 
-- `narwhal3d/osnap.py:76-118,648-746`: discrete beats Near; ascending pixel
-  distance rounded to nine decimal places, then Cen/End/Int/Knot/Mid/Near/Perp/
-  Point/Quad/Tan order; stable source ties; Perp/Tan suppressed without base;
-  locked admission. Defaults/priority are application policy, not Rhino defaults.
-- `native/selection_core/src/lib.rs:3871-3990`: line Mid 5 rather than unequal
-  samples' middle 2; inclusive 10px radius witness at world x=.2 in 100px view.
-  `:5392-5483`: intersection/strict Perp witnesses. Tests use independent line
-  coordinates from these witnesses and `spike/test_osnap_native_parity.py:90-136`.
-- `native/ui_core/src/ui_snap_marker.rs:228-285`: eight box endpoints, label
-  baseline x+h+4,y+h-2; half-size already physical pixels; no filled triangles.
-- `native/pure_core/src/nearest.rs`: evaluator provenance / homogeneous convention.
-- Read-only help queries: `PYTHONDONTWRITEBYTECODE=1 python3 spike/rhino_help.py
-  Osnap` resolves to NoSnap stub. Explicit `user_interface/object_snaps --raw`
-  provides actual definitions. Quad is CPlane extrema; closed seams are End;
-  interior knots differ from corners; Perp/Tan require previous point.
+### Deliberate differences from the Blender-hosted app
 
-This is a **partial T8 checkpoint**, not full app parity. Current app Perp/Tan/Int
-use approximate sampled candidates; exact line/circle solves intentionally do
-not reproduce those errors. Generic NURBS modes, full polycurve per-segment Mid,
-closed planar-polyline Cen, ellipse extra quadrants, visibility extraction,
-ProjectOsnap, UI enable/one-shot state, occlusion, host wiring and Blender float32
-projection bit parity remain unimplemented/unqualified. Camera math here is f64,
-not the application's Blender float32 boundary. Existing golden hashes dependent
-on that boundary are not claimed to match. Tests use analytic expectations and
-existing line/marker witnesses, not regenerated implementation goldens.
+* The app offers the CHORD midpoint of a smooth curve's two ends as a Mid (it is
+  not on the curve); this crate does not.
+* The app's Perp/Tan/Int/Quad/Mid use a 128-sample display polyline; here they are
+  solved on the exact curve (the app's own code calls its route APPROXIMATE).
+* The app's Knot list is empty for real curves (`bridge.curve_snap_target` passes no
+  knots); here Knot snaps to the interior knots, as the help describes.
+* Vertex is implemented (mesh vertices); the app reports it unimplemented.
+* Not implemented (no snap is offered, never a stand-in): oblique-ellipse axis-end
+  Quads, Mid-only segment proximity, control/edit points as Point, curve
+  self-intersections, SmartTrack and one-shot snaps.
 
-Limits: at most 1024 admitted/input targets and 65536 CVs per NURBS; callers must
-also cap source data allocation before constructing inputs. Pairwise Int is O(n²).
-Circle Knot is explicitly refused without source NURBS knot metadata: analytic classification alone does not establish the source knot vector. Supply NurbsData for Knot queries. Only geometry requiring a requested mode is solved. Unsupported Near is reported
-only if Near is reached (the app deliberately skips it when discrete snaps win).
+## Wiring into `native/narwhal_host` (not done here; that crate has another owner)
 
-Offline qualification (resource wrapper/lock must be supplied by caller):
-`cargo +1.95.0 test --offline --manifest-path native/host_snaps/Cargo.toml`;
-`cargo +1.95.0 fmt --manifest-path native/host_snaps/Cargo.toml -- --check`;
-`cargo +1.95.0 clippy --offline --manifest-path native/host_snaps/Cargo.toml
---all-targets -- -D warnings`. Full host/app gate is integration responsibility.
+```rust
+// on document change, from host_document::display::decode(archive):
+let mut s = narwhal_host_snaps::Snapper::new();
+match geometry {
+    DisplayGeometry::Curve(c) if c.dim == 3 =>
+        { s.push(Target::new(id, 0, Geometry::Curve(Curve::new(c.order, c.knots, c.cvs, c.rational)?), locked)?); }
+    DisplayGeometry::Brep { edges, .. } => for (i, e) in edges.into_iter().enumerate() {
+        s.push(Target::new(id, i as u32, Geometry::Curve(Curve::new(e.order, e.knots, e.cvs, e.rational)?), locked)?);
+    },
+    DisplayGeometry::Point(p) => { s.push(Target::new(id, 0, Geometry::Point(p), locked)?); }
+    DisplayGeometry::Points(v) => { s.push(Target::new(id, 0, Geometry::Points(v), locked)?); }
+    DisplayGeometry::Mesh { vertices, .. } => { s.push(Target::new(id, 0, Geometry::MeshVertices(vertices), locked)?); }
+    _ => {} // surfaces/unsupported: no snaps yet
+}
+// per pointer move (camera.view_projection() is row-major; x0/y0/width/height the pane):
+let view = View { matrix: cam.view_projection(), x0: cam.x0, y0: cam.y0, width: cam.width, height: cam.height };
+let snap = s.query(&Query { view: &view, mouse: [x, y], cplane, modes: settings.active(alt, first_point),
+    radius_px: settings.radius_px, base: previous_point, snap_to_locked: settings.snap_to_locked,
+    project: settings.project })?;
+// marks.snap = snap.map(|s| (s.screen, s.label())); the pick point is s.point.
+```
 
-### Parameter convention
+Only visible objects should be pushed (the help's default is visible-only snapping).
+A curve `Curve::new` refuses (`CurveRefusal`) offers no snaps; report it, do not
+substitute a polyline.
 
-`Line` parameters are normalized linear [0,1]. `Circle` parameters are normalized
-angular [0,1] mapped to `start + t*sweep`; these are **not** a source file's
-rational NURBS parameters. `NurbsData` preserves the supplied source parameter
-and trim interval. A host must not apply an analytic-circle parameter directly
-to an unrelated source NURBS knot domain.
+## Tests
+
+`cargo test` (19 golden tests ported from `spike/test_osnap.py` and selection_core's
+snap tests, re-run on exact NURBS, plus exact-only cases: rational circle Near/Tan/
+Int/Quad, arc Mid, cubic Knot, ellipse Cen, perspective). Each rule was mutation-
+tested (see the commit message).
