@@ -351,7 +351,13 @@ def _build_sdk_test_case():
             )
             proxy_brep.SetUserString(kernel.DOCUMENT_FORM_KEY, "triangulated")
             kernel.record_recipe(proxy_brep, {"kind": "box"})
-            ctx.model.add_object(proxy_brep, "ProxySolid")
+            tri_id, _ = ctx.model.add_object(proxy_brep, "TriFacetBox")
+
+            exact_brep = r3.Brep.CreateFromBox(
+                r3.Box(r3.BoundingBox(r3.Point3d(2, 0, 0), r3.Point3d(3, 1, 1))),
+            )
+            kernel.record_recipe(exact_brep, {"kind": "box"})
+            exact_id, _ = ctx.model.add_object(exact_brep, "ExactBox")
 
             with patch.object(commands.SetUserTextCmd, "_OBJECT_USER_TEXT_QUALIFIED", True):
                 # Reserved recipe/master/identity keys refused
@@ -394,15 +400,33 @@ def _build_sdk_test_case():
                 self.assertIn("locked", msg.lower())
                 self.assertEqual(ctx.model.file.Objects.FindId(locked_id).Geometry.GetUserString("Material"), "")
 
-                # Proxy-only object refused without touching proxy or recipe
+                # Triangulated display copy refused with the exact reason, nothing touched
                 cmd = commands.SetUserTextCmd()
                 cmd.begin(ctx)
-                cmd.feed("ProxySolid", ctx)
+                cmd.feed("TriFacetBox", ctx)
                 cmd.feed("AttachTo=Object", ctx)
                 cmd.feed("Material", ctx)
                 msg, done = cmd.feed("Steel", ctx)
                 self.assertTrue(done)
-                self.assertIn("proxy", msg.lower())
+                self.assertEqual(
+                    msg,
+                    "SetUserText: 'TriFacetBox' has a display proxy or analytic master; "
+                    "mutating proxy user text alone is refused",
+                )
+                self.assertEqual(ctx.model.file.Objects.FindId(tri_id).Geometry.GetUserString("Material"), "")
+                self.assertFalse(ctx.undo.can_undo)
+
+                # An exact (non-triangulated) solid is accepted: the guard must not over-refuse
+                cmd = commands.SetUserTextCmd()
+                cmd.begin(ctx)
+                cmd.feed("ExactBox", ctx)
+                cmd.feed("AttachTo=Object", ctx)
+                cmd.feed("Material", ctx)
+                msg, done = cmd.feed("Steel", ctx)
+                self.assertTrue(done)
+                self.assertNotIn("proxy", msg.lower())
+                self.assertEqual(ctx.model.file.Objects.FindId(exact_id).Geometry.GetUserString("Material"), "Steel")
+                ctx.undo.undo(ctx.model.snapshot())
 
                 # Create -> Edit -> Unchanged -> Undo/Redo -> Save/Reload -> Delete
                 cmd = commands.SetUserTextCmd()
