@@ -5853,6 +5853,40 @@ mod exact_solids {
         assert_eq!(v["edge_targets"].as_array().map(Vec::len), Some(1));
         assert_eq!(v["edge_endpoints"].as_array().map(Vec::len), Some(1));
         assert_eq!(faces, 7);
+        // The law runs the right way: 0.5 at the first end point, 1.5 at the second (a
+        // corner of radius r leaves its vertex r (sqrt 2 - 1) from the rounded face).
+        extern "C" {
+            fn narwhal_geometry_core_distances_v1(
+                data: *const u8,
+                length: usize,
+                points: *const f64,
+                count: usize,
+                out: *mut f64,
+            ) -> i64;
+        }
+        let bytes = crate::exact::replay(&v.to_string()).unwrap();
+        let ends: Vec<f64> = v["edge_endpoints"][0]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|p| p.as_array().unwrap().iter().map(|c| c.as_f64().unwrap()))
+            .collect();
+        let mut d = [0.0f64; 2];
+        let status = unsafe {
+            narwhal_geometry_core_distances_v1(
+                bytes.as_ptr(),
+                bytes.len(),
+                ends.as_ptr(),
+                2,
+                d.as_mut_ptr(),
+            )
+        };
+        assert_eq!(status, 0);
+        let k = std::f64::consts::SQRT_2 - 1.0;
+        assert!(
+            (d[0] - 0.5 * k).abs() < 1e-3 && (d[1] - 1.5 * k).abs() < 1e-3,
+            "{d:?}"
+        );
         let a = run("ChamferEdge\n", &[(0, BEVEL_OP_SET_BOTH, 0.5)]);
         let (v, _) = solid(&a);
         assert_eq!(v["kind"], "chamfer", "{:?}", a.hud.cmd.transcript());
@@ -6247,8 +6281,8 @@ mod exchange {
         }
     }
 
-    /// Export writes nothing it cannot carry exactly: lines are not meshes (STL) and STEP
-    /// of a bare curve is not implemented; an unknown format and an empty selection are refused by name.
+    /// Export writes nothing it cannot carry exactly: lines are not meshes (STL), while STEP
+    /// carries the line as an exact curve; an unknown format and an empty selection are refused by name.
     #[test]
     fn export_refuses_by_name() {
         let mut a = app();
@@ -6261,15 +6295,13 @@ mod exchange {
         assert!(last(&a).contains("is not a mesh"), "{}", last(&a));
         let step = scratch("x.step");
         typed(&mut a, &format!("Export {}\n", step.display()));
-        assert!(
-            last(&a).contains("STEP export of") && last(&a).contains("is not implemented yet"),
-            "{}",
-            last(&a)
-        );
+        // STEP carries a curve exactly: one NURBS edge, never sampled points.
+        let text = std::fs::read_to_string(&step).unwrap_or_else(|_| last(&a));
+        assert!(text.contains("B_SPLINE_CURVE"), "{}", last(&a));
         let obj = scratch("x.obj");
         typed(&mut a, &format!("Export {}\n", obj.display()));
         assert!(last(&a).contains("not implemented yet"), "{}", last(&a));
-        assert!(!stl.exists() && !step.exists() && !obj.exists());
+        assert!(!stl.exists() && !obj.exists());
         typed(&mut a, "Import\n");
         assert!(last(&a).contains("Import <path>"), "{}", last(&a));
     }

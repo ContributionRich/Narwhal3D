@@ -2033,6 +2033,25 @@ mod tests {
         rec["edge_targets"] = t["edge_targets"].clone();
         let out = crate::recipe::replay_recipe(rec.to_string().as_bytes(), 0).expect("replays");
         assert!(!out.is_empty());
+        // The law runs the right way: r0 = 0.5 at the first end point, 1.5 at the second. A
+        // corner of radius r leaves its vertex r (sqrt 2 - 1) from the rounded face.
+        let pts: Vec<f64> = p.iter().chain(q2.iter()).copied().collect();
+        let mut d = [0.0f64; 2];
+        let status = unsafe {
+            crate::exact_conversion::narwhal_geometry_core_distances_v1(
+                out.as_ptr(),
+                out.len(),
+                pts.as_ptr(),
+                2,
+                d.as_mut_ptr(),
+            )
+        };
+        assert_eq!(status, 0);
+        let k = std::f64::consts::SQRT_2 - 1.0;
+        assert!(
+            (d[0] - 0.5 * k).abs() < 1e-3 && (d[1] - 1.5 * k).abs() < 1e-3,
+            "{d:?}"
+        );
     }
 
     /// The reordering scenario: the SAME world edge under a different edge id and the

@@ -202,7 +202,16 @@ pub unsafe extern "C" fn narwhal_geometry_core_wire_from_nhc_v1(
     }
     catch_unwind(AssertUnwindSafe(|| {
         let mut required = 0;
-        let status = unsafe { narwhal_occt_adapter_wire_from_nhc(input, length, format, output, capacity, &mut required) };
+        let status = unsafe {
+            narwhal_occt_adapter_wire_from_nhc(
+                input,
+                length,
+                format,
+                output,
+                capacity,
+                &mut required,
+            )
+        };
         if status == ADAPTER_OK || (status == ADAPTER_BUFFER_TOO_SMALL && capacity == 0) {
             if required > MAX_BUFFER_BYTES {
                 ERROR_LIMIT_EXCEEDED
@@ -249,7 +258,15 @@ pub unsafe extern "C" fn narwhal_geometry_core_brep_from_nhf2_v1(
     catch_unwind(AssertUnwindSafe(|| {
         let mut required = 0;
         let status = unsafe {
-            narwhal_occt_adapter_brep_from_nhf2(input, length, tolerance, format, output, capacity, &mut required)
+            narwhal_occt_adapter_brep_from_nhf2(
+                input,
+                length,
+                tolerance,
+                format,
+                output,
+                capacity,
+                &mut required,
+            )
         };
         if status == ADAPTER_OK || (status == ADAPTER_BUFFER_TOO_SMALL && capacity == 0) {
             if required > MAX_BUFFER_BYTES {
