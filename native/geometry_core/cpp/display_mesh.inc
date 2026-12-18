@@ -166,3 +166,93 @@ extern "C" std::int32_t narwhal_occt_adapter_display_mesh(
     return kKernelFailure;
   }
 }
+
+// occt_backend.subobject_topology: the pickable parts of `data`, in the unique-shape map
+// order that face / edge / vertex ids index (1-based). Streams through `sink`:
+//   per unique face:   [nodes, triangles, xyz * nodes, abc * triangles (1-based, outward)]
+//   then per edge:     [degenerated, points, xyz * points]  (GCPnts_TangentialDeflection)
+//   then per vertex:   [x, y, z]
+// preceded by the counts [faces, edges, vertices]. Face triangles are the DISPLAY mesh of a
+// mesh-free copy (hit-testing only); edge points sample the EXACT curves.
+#include <GCPnts_TangentialDeflection.hxx>
+extern "C" std::int32_t narwhal_occt_adapter_subobject_topology(
+    const std::uint8_t* data, const std::size_t length, const double deflection,
+    const double angle, void* const sink_context,
+    void (*const sink)(void*, const double*, std::size_t)) noexcept {
+  if (data == nullptr || length == 0 || sink == nullptr) return kInvalidArgument;
+  TopoDS_Shape decoded;
+  try {
+    decoded = decoded_distance_shape(data, length);
+  } catch (...) {
+    return kMalformedBrep;
+  }
+  try {
+    const TopoDS_Shape shape = BRepBuilderAPI_Copy(decoded, true, false).Shape();
+    display_mesh_shape(shape, deflection, angle, true);
+    ShapeMap faces, edges, vertices;
+    map_shapes(shape, TopAbs_FACE, faces);
+    map_shapes(shape, TopAbs_EDGE, edges);
+    map_shapes(shape, TopAbs_VERTEX, vertices);
+    const double counts[3] = {static_cast<double>(faces.Extent()),
+                              static_cast<double>(edges.Extent()),
+                              static_cast<double>(vertices.Extent())};
+    sink(sink_context, counts, 3);
+    std::vector<double> record;
+    for (int index = 1; index <= faces.Extent(); ++index) {
+      const TopoDS_Face face = TopoDS::Face(faces.FindKey(index));
+      TopLoc_Location loc;
+      const Handle(Poly_Triangulation) tri = BRep_Tool::Triangulation(face, loc);
+      record.clear();
+      if (tri.IsNull()) {
+        record = {0.0, 0.0};
+      } else {
+        const gp_Trsf trsf = loc.Transformation();
+        record.push_back(tri->NbNodes());
+        record.push_back(tri->NbTriangles());
+        for (int i = 1; i <= tri->NbNodes(); ++i) {
+          const gp_Pnt p = tri->Node(i).Transformed(trsf);
+          record.push_back(p.X());
+          record.push_back(p.Y());
+          record.push_back(p.Z());
+        }
+        const bool flipped = face.Orientation() == TopAbs_REVERSED;
+        for (int i = 1; i <= tri->NbTriangles(); ++i) {
+          int a = 0, b = 0, c = 0;
+          tri->Triangle(i).Get(a, b, c);
+          if (flipped) std::swap(a, c);
+          record.push_back(a);
+          record.push_back(b);
+          record.push_back(c);
+        }
+      }
+      sink(sink_context, record.data(), record.size());
+    }
+    for (int index = 1; index <= edges.Extent(); ++index) {
+      const TopoDS_Edge edge = TopoDS::Edge(edges.FindKey(index));
+      record.clear();
+      if (BRep_Tool::Degenerated(edge)) {
+        record = {1.0, 0.0};
+      } else {
+        const BRepAdaptor_Curve curve(edge);
+        const GCPnts_TangentialDeflection samples(curve, angle, deflection);
+        record.push_back(0.0);
+        record.push_back(samples.NbPoints());
+        for (int i = 1; i <= samples.NbPoints(); ++i) {
+          const gp_Pnt p = samples.Value(i);
+          record.push_back(p.X());
+          record.push_back(p.Y());
+          record.push_back(p.Z());
+        }
+      }
+      sink(sink_context, record.data(), record.size());
+    }
+    for (int index = 1; index <= vertices.Extent(); ++index) {
+      const gp_Pnt p = BRep_Tool::Pnt(TopoDS::Vertex(vertices.FindKey(index)));
+      const double xyz[3] = {p.X(), p.Y(), p.Z()};
+      sink(sink_context, xyz, 3);
+    }
+    return kOk;
+  } catch (...) {
+    return kKernelFailure;
+  }
+}

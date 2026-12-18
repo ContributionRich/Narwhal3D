@@ -836,57 +836,6 @@ def tessellate_with_edges(shape, deflection=DISPLAY_DEFLECTION, angle=DISPLAY_ED
     return _tessellate_with_retry(shape, deflection, angle, True, tangent_angle)
 
 
-#: Interior refinement for a linear-extrusion face's DISPLAY mesh, as multiples of the
-#: requested deflection and as an angle. Such a face is straight along its direction, so its
-#: edges (meshed at the full deflection and angle) already carry all of its curvature.
-#: MEASURED (bug #111): a traced 44-span profile with straight spans and 11 corners,
-#: extruded, meshed its side in 12 s to 294k vertices with OCCT's surface-deflection
-#: control; with that control off and these interior limits, 0.14 s and 5.8k vertices.
-EXTRUSION_INTERIOR_DEFLECTION_SCALE = 50.0
-EXTRUSION_INTERIOR_ANGLE = 1.0
-
-
-def _premesh_extrusion_faces(shape, deflection, angle):
-    """Mesh every linear-extrusion face of `shape` for DISPLAY before the whole shape.
-
-    The whole-shape mesher then reuses these face meshes and their edge polygons, so caps
-    and side stay welded. Display only: the shape's geometry is untouched."""
-    from OCP.BRepAdaptor import BRepAdaptor_Surface
-    from OCP.BRepMesh import BRepMesh_IncrementalMesh
-    from OCP.GeomAbs import GeomAbs_SurfaceType
-    from OCP.IMeshTools import IMeshTools_Parameters
-    from OCP.TopAbs import TopAbs_ShapeEnum
-    from OCP.TopExp import TopExp_Explorer
-    from OCP.TopoDS import TopoDS
-
-    params = IMeshTools_Parameters()
-    params.Deflection = float(deflection)
-    params.Angle = float(angle)
-    params.InParallel = True
-    params.ControlSurfaceDeflection = False
-    params.DeflectionInterior = float(deflection) * EXTRUSION_INTERIOR_DEFLECTION_SCALE
-    params.AngleInterior = max(float(angle), EXTRUSION_INTERIOR_ANGLE)
-    exp = TopExp_Explorer(shape, TopAbs_ShapeEnum.TopAbs_FACE)
-    while exp.More():
-        face = TopoDS.Face(exp.Current())
-        if BRepAdaptor_Surface(face).GetType() == GeomAbs_SurfaceType.GeomAbs_SurfaceOfExtrusion:
-            BRepMesh_IncrementalMesh(face, params)
-        exp.Next()
-
-
-def _display_mesh(shape, deflection, angle):
-    """(Re)mesh `shape` for DISPLAY and hit-testing: drop any cached triangulation, mesh the
-    linear-extrusion faces first (see `_premesh_extrusion_faces`), then the rest. Every
-    display/pick mesher goes through here, so no route over-refines an extrusion (bug #111/#112:
-    `subobject_topology` still took 17 s on one when only `_tessellate` had the fix)."""
-    from OCP.BRepMesh import BRepMesh_IncrementalMesh
-    from OCP.BRepTools import BRepTools
-
-    BRepTools.Clean_s(shape)
-    _premesh_extrusion_faces(shape, deflection, angle)
-    BRepMesh_IncrementalMesh(shape, float(deflection), False, float(angle), True)
-
-
 def document_proxy_tessellation(shape, codec=1):
     """Frozen schema-1 proxy codecs. Never tune these when changing viewport quality.
 
@@ -1743,22 +1692,6 @@ def _face_type_name(face):
         return "not a plane"
 
 
-def _sample_edge(edge, deflection, angle):
-    """World points along `edge`'s EXACT curve, chord error <= `deflection`. A straight edge
-    is its two ends; a circle is as many points as the tolerance needs. For hit-testing and
-    highlighting only -- the edge itself is `edge_at`."""
-    from OCP.BRepAdaptor import BRepAdaptor_Curve
-    from OCP.GCPnts import GCPnts_TangentialDeflection
-
-    a = BRepAdaptor_Curve(edge)
-    s = GCPnts_TangentialDeflection(a, float(angle), float(deflection))
-    pts = []
-    for i in range(1, s.NbPoints() + 1):
-        p = s.Value(i)
-        pts.append((p.X(), p.Y(), p.Z()))
-    return pts
-
-
 def subobject_topology(shape, deflection=DISPLAY_DEFLECTION, angle=DISPLAY_ANGLE):
     """Return the pickable parts of `shape`, keyed by stable IDs.
 
@@ -1770,48 +1703,48 @@ def subobject_topology(shape, deflection=DISPLAY_DEFLECTION, angle=DISPLAY_ANGLE
     `edge_at` / `vertex_at` take back. The same construction rebuilt by the same kernel gives
     the same map, so the IDs survive a save and reload.
 
+    NATIVE (`narwhal_geometry_core_subobject_topology_v1`): OCCT meshes a mesh-free copy
+    (the master keeps no triangulation), extrusion faces first.
+
     The face triangles are the DISPLAY tessellation (legitimate: they are for hit-testing,
     never the geometry). Edge polylines are samples of the exact edge curves. A DEGENERATED
     edge (a cone's apex, a sphere's pole) has no curve to pick and is left out; its id is
     simply absent, so the other ids do not shift.
     """
     _need()
-    from OCP.BRep import BRep_Tool
-    from OCP.BRepMesh import BRepMesh_IncrementalMesh
-    from OCP.BRepTools import BRepTools
-    from OCP.TopAbs import TopAbs_Orientation
-    from OCP.TopLoc import TopLoc_Location
+    import ctypes
+    from .. import native_geometry
 
-    # the mesh is cached on the shape and `tessellate` cleans it before every use, so this
-    # cannot leave the display at the wrong density
-    _display_mesh(shape, deflection, angle)
+    data = _distance_bytes(shape)
+    detail = ctypes.create_string_buffer(512)
+    with native_geometry._lock:
+        fn = _native_distance_fn(native_geometry, "subobject_topology")
+        n = int(fn(data, len(data), float(deflection), float(angle), None, 0, detail, 512))
+        if n > 0:
+            out = (ctypes.c_double * n)()
+            n = int(fn(data, len(data), float(deflection), float(angle), out, n, detail, 512))
+    if n <= 0:
+        raise KernelError(detail.value.decode("utf-8", "replace")
+                          or f"the pick topology could not be built ({n})")
+    v = out[:]
+    nf, ne, nv = int(v[0]), int(v[1]), int(v[2])
+    at = 3
     faces = []
-    for index, face in enumerate(unique_faces(shape), start=1):
-        loc = TopLoc_Location()
-        tri = BRep_Tool.Triangulation_s(face, loc)
-        tris = []
-        if tri is not None:
-            trsf = loc.Transformation()
-            nodes = []
-            for i in range(1, tri.NbNodes() + 1):
-                p = tri.Node(i).Transformed(trsf)
-                nodes.append((p.X(), p.Y(), p.Z()))
-            flipped = face.Orientation() == TopAbs_Orientation.TopAbs_REVERSED
-            for i in range(1, tri.NbTriangles() + 1):
-                a, b, c = tri.Triangle(i).Get()
-                if flipped:
-                    a, c = c, a
-                tris.append((nodes[a - 1], nodes[b - 1], nodes[c - 1]))
-        faces.append((index, tris))
+    for index in range(1, nf + 1):
+        nt = int(v[at])
+        at += 1
+        c = v[at:at + 9 * nt]
+        at += 9 * nt
+        pts = list(zip(c[0::3], c[1::3], c[2::3]))
+        faces.append((index, [tuple(pts[k:k + 3]) for k in range(0, len(pts), 3)]))
     edges = []
-    for index, edge in enumerate(_unique_edges(shape), start=1):
-        if BRep_Tool.Degenerated_s(edge):
-            continue
-        edges.append((index, _sample_edge(edge, deflection, angle)))
-    vertices = []
-    for index, v in enumerate(_unique_vertices(shape), start=1):
-        p = BRep_Tool.Pnt_s(v)
-        vertices.append((index, (p.X(), p.Y(), p.Z())))
+    for _ in range(ne):
+        index, npts = int(v[at]), int(v[at + 1])
+        c = v[at + 2:at + 2 + 3 * npts]
+        at += 2 + 3 * npts
+        edges.append((index, list(zip(c[0::3], c[1::3], c[2::3]))))
+    c = v[at:at + 3 * nv]
+    vertices = [(i + 1, p) for i, p in enumerate(zip(c[0::3], c[1::3], c[2::3]))]
     return {"faces": faces, "edges": edges, "vertices": vertices}
 
 
@@ -2937,6 +2870,8 @@ def _native_distance_fn(native_geometry, name):
         "minimum_distance": [ctypes.c_char_p, sz, ctypes.c_char_p, sz, dp],
         "edge_chain_records": [ctypes.c_char_p, sz, dp, sz],
         "split_curve_report": [ctypes.c_char_p, sz, ctypes.POINTER(ctypes.c_ubyte), sz,
+                               ctypes.c_char_p, sz],
+        "subobject_topology": [ctypes.c_char_p, sz, ctypes.c_double, ctypes.c_double, dp, sz,
                                ctypes.c_char_p, sz],
         "display_mesh": [ctypes.c_char_p, sz, ctypes.c_double, ctypes.c_double,
                          ctypes.c_uint32, ctypes.c_uint32, dp, sz, ctypes.c_char_p, sz],

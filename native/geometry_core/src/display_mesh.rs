@@ -18,6 +18,14 @@ extern "C" {
         sink_context: *mut c_void,
         sink: unsafe extern "C" fn(*mut c_void, *const f64, usize),
     ) -> i32;
+    fn narwhal_occt_adapter_subobject_topology(
+        data: *const u8,
+        length: usize,
+        deflection: f64,
+        angle: f64,
+        sink_context: *mut c_void,
+        sink: unsafe extern "C" fn(*mut c_void, *const f64, usize),
+    ) -> i32;
 }
 
 /// Header values written before the mesh by [`narwhal_geometry_core_display_mesh_v1`].
@@ -368,6 +376,194 @@ pub unsafe extern "C" fn narwhal_geometry_core_display_mesh_v1(
     .unwrap_or(ERROR_UNEXPECTED_FAILURE)
 }
 
+/// Pickable parts of a shape (`occt_backend.subobject_topology`), ids 1-based in the
+/// unique-shape map order. Face triangles are display-mesh corner points (hit-testing
+/// only); edge points sample the exact curves; degenerated edges are absent.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Subobjects {
+    pub faces: Vec<Vec<[[f64; 3]; 3]>>,
+    pub edges: Vec<(usize, Vec<[f64; 3]>)>,
+    pub vertices: Vec<[f64; 3]>,
+}
+
+pub fn subobject_topology(
+    shape: &[u8],
+    deflection: f64,
+    angle: f64,
+) -> Result<Subobjects, Refusal> {
+    if !(deflection.is_finite() && deflection > 0.0 && angle.is_finite() && angle > 0.0) {
+        return Err(Refusal {
+            code: ERROR_INVALID_ARGUMENT,
+            detail: "the pick mesh needs a positive deflection and angle".into(),
+        });
+    }
+    let mut stream: Vec<f64> = Vec::new();
+    let status = unsafe {
+        narwhal_occt_adapter_subobject_topology(
+            shape.as_ptr(),
+            shape.len(),
+            deflection,
+            angle,
+            (&mut stream as *mut Vec<f64>).cast(),
+            collect,
+        )
+    };
+    if status != ADAPTER_OK {
+        return Err(Refusal {
+            code: adapter_error(status),
+            detail: "the pick topology could not be built".into(),
+        });
+    }
+    let mut at = 0usize;
+    let head = take(&stream, &mut at, 3)?;
+    let (nf, ne, nv) = (
+        count(stream[head.start])?,
+        count(stream[head.start + 1])?,
+        count(stream[head.start + 2])?,
+    );
+    let mut out = Subobjects::default();
+    for _ in 0..nf {
+        let h = take(&stream, &mut at, 2)?;
+        let (n, nt) = (count(stream[h.start])?, count(stream[h.start + 1])?);
+        let xyz = take(&stream, &mut at, n.saturating_mul(3))?;
+        let nodes: Vec<[f64; 3]> = stream[xyz]
+            .chunks_exact(3)
+            .map(|p| [p[0], p[1], p[2]])
+            .collect();
+        let tr = take(&stream, &mut at, nt.saturating_mul(3))?;
+        let mut tris = Vec::with_capacity(nt);
+        for t in stream[tr].chunks_exact(3) {
+            let mut corner = [[0.0; 3]; 3];
+            for (k, v) in t.iter().enumerate() {
+                let i = count(*v)?;
+                if i == 0 || i > n {
+                    return Err(Refusal {
+                        code: ERROR_KERNEL_FAILURE,
+                        detail: "the pick mesh names a node it does not have".into(),
+                    });
+                }
+                corner[k] = nodes[i - 1];
+            }
+            tris.push(corner);
+        }
+        out.faces.push(tris);
+    }
+    for id in 1..=ne {
+        let h = take(&stream, &mut at, 2)?;
+        let (degenerated, np) = (stream[h.start] == 1.0, count(stream[h.start + 1])?);
+        let r = take(&stream, &mut at, np.saturating_mul(3))?;
+        if !degenerated {
+            out.edges.push((
+                id,
+                stream[r]
+                    .chunks_exact(3)
+                    .map(|p| [p[0], p[1], p[2]])
+                    .collect(),
+            ));
+        }
+    }
+    let r = take(&stream, &mut at, nv.saturating_mul(3))?;
+    out.vertices = stream[r]
+        .chunks_exact(3)
+        .map(|p| [p[0], p[1], p[2]])
+        .collect();
+    if at != stream.len() {
+        return Err(Refusal {
+            code: ERROR_KERNEL_FAILURE,
+            detail: "the pick topology record has trailing values".into(),
+        });
+    }
+    Ok(out)
+}
+
+fn flatten_subobjects(parts: &Subobjects) -> Vec<f64> {
+    let mut out = vec![
+        parts.faces.len() as f64,
+        parts.edges.len() as f64,
+        parts.vertices.len() as f64,
+    ];
+    for tris in &parts.faces {
+        out.push(tris.len() as f64);
+        out.extend(tris.iter().flatten().flatten());
+    }
+    for (id, points) in &parts.edges {
+        out.push(*id as f64);
+        out.push(points.len() as f64);
+        out.extend(points.iter().flatten());
+    }
+    out.extend(parts.vertices.iter().flatten());
+    out
+}
+
+static LAST_SUBOBJECTS: Mutex<Option<CachedMesh>> = Mutex::new(None);
+
+/// [`subobject_topology`] of `input` (BinTools) as f64s: `[faces, kept_edges, vertices,
+/// per face (id = position): triangles, 9 * triangles corner coordinates, per kept edge:
+/// id, points, 3 * points, 3 * vertices]`. Returns the value count, copying only when
+/// `capacity` holds it (a short capacity keeps the result for an immediate identical call);
+/// negative error + NUL detail.
+/// # Safety
+/// `input` readable for `input_length` bytes, `output` writable for `capacity` f64s,
+/// `detail` for `detail_capacity` bytes.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn narwhal_geometry_core_subobject_topology_v1(
+    input: *const u8,
+    input_length: usize,
+    deflection: f64,
+    angle: f64,
+    output: *mut f64,
+    capacity: usize,
+    detail: *mut u8,
+    detail_capacity: usize,
+) -> i64 {
+    catch_unwind(AssertUnwindSafe(|| {
+        write_detail(detail, detail_capacity, "");
+        if input_length == 0
+            || !span_metadata_is_valid(input, input_length)
+            || (capacity != 0 && !span_metadata_is_valid(output.cast_const(), capacity))
+        {
+            return ERROR_INVALID_ARGUMENT;
+        }
+        if input_length > MAX_BUFFER_BYTES || capacity > MAX_BUFFER_BYTES {
+            return ERROR_LIMIT_EXCEEDED;
+        }
+        let shape = unsafe { std::slice::from_raw_parts(input, input_length) };
+        let mut key = shape.to_vec();
+        key.extend_from_slice(&deflection.to_le_bytes());
+        key.extend_from_slice(&angle.to_le_bytes());
+        let mut last = match LAST_SUBOBJECTS.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if !matches!(&*last, Some((cached, _)) if *cached == key) {
+            let result =
+                subobject_topology(shape, deflection, angle).map(|p| flatten_subobjects(&p));
+            *last = Some((key, result));
+        }
+        let Some((_, result)) = &*last else {
+            return ERROR_UNEXPECTED_FAILURE;
+        };
+        match result {
+            Err(refusal) => {
+                write_detail(detail, detail_capacity, &refusal.detail);
+                let code = refusal.code;
+                *last = None;
+                code
+            }
+            Ok(values) => {
+                let n = values.len() as i64;
+                if capacity >= values.len() {
+                    unsafe { ptr::copy_nonoverlapping(values.as_ptr(), output, values.len()) };
+                    *last = None;
+                }
+                n
+            }
+        }
+    }))
+    .unwrap_or(ERROR_UNEXPECTED_FAILURE)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -455,6 +651,59 @@ mod tests {
         let fine = display_mesh(&big, 0.02, 0.3, false, 0).unwrap();
         let coarse = display_mesh(&big, 0.5, 0.3, false, 0).unwrap();
         assert!(coarse.vertices.len() < fine.vertices.len());
+    }
+
+    #[test]
+    fn subobjects_follow_the_unique_maps_and_skip_degenerated_edges() {
+        // A cone to a point: 2 faces (side, base); 3 edges, the first the degenerated apex.
+        let cone = replayed(r#"{"kind":"cone","radius":4,"height":6}"#);
+        let parts = subobject_topology(&cone, 0.02, 0.3).expect("parts");
+        let facts = {
+            let mut f = [0u64; 15];
+            let s = unsafe {
+                crate::exact_conversion::narwhal_geometry_core_shape_facts_v1(
+                    cone.as_ptr(),
+                    cone.len(),
+                    f.as_mut_ptr(),
+                )
+            };
+            assert_eq!(s, 0);
+            f
+        };
+        assert_eq!(parts.faces.len() as u64, facts[3]);
+        assert!(parts.faces.iter().all(|t| !t.is_empty()));
+        // Edge ids are positions in the edge map; the degenerated apex is absent, the ids of
+        // the rest do not shift.
+        let ids: Vec<usize> = parts.edges.iter().map(|e| e.0).collect();
+        assert_eq!(ids, vec![2, 3], "edge 1 is the degenerated apex");
+        // The base circle is sampled densely enough to follow the curve exactly.
+        let rim = parts
+            .edges
+            .iter()
+            .find(|(_, pts)| pts.len() > 8)
+            .expect("a sampled circle");
+        for p in &rim.1 {
+            assert!(((p[0] * p[0] + p[1] * p[1]).sqrt() - 4.0).abs() < 1e-9 && p[2].abs() < 1e-9);
+        }
+        // The deflection drives the sampling when the angle is loose: 0.002 on r = 4 needs
+        // ~100 points around the circle.
+        let fine = subobject_topology(&cone, 0.002, 3.0).unwrap();
+        let most = fine.edges.iter().map(|e| e.1.len()).max().unwrap();
+        assert!(most > 50, "{most} points: the deflection is not applied");
+        // Outward triangles: about a point outside, the signed volume ~ pi r^2 h / 3.
+        let mesh = DisplayMesh {
+            vertices: parts.faces.iter().flatten().flatten().copied().collect(),
+            triangles: (0..parts.faces.iter().map(Vec::len).sum::<usize>())
+                .map(|t| [3 * t, 3 * t + 1, 3 * t + 2])
+                .collect(),
+            edges: Vec::new(),
+        };
+        let exact = std::f64::consts::PI * 16.0 * 6.0 / 3.0;
+        let v = signed_volume(&mesh, [-9.0, 3.0, -2.0]);
+        assert!((v - exact).abs() < 0.01 * exact, "{v} vs {exact}");
+        // Vertices: the apex and the base seam vertex.
+        assert_eq!(parts.vertices.len(), 2);
+        assert!(parts.vertices.iter().any(|p| (p[2] - 6.0).abs() < 1e-9));
     }
 
     #[test]

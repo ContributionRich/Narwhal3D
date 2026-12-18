@@ -2847,6 +2847,33 @@
       "note": "Deleted the OCP body of curve_tools_on_face (sampling, BRepProj_Projection, BRepOffsetAPI_NormalProjection) and PULL_TOLERANCE; the tools it built were only counted, because split_piece already rebuilt them natively. Parity with the retired Python on 22 non-planar faces (cylinder, sphere, cone, torus and 14 real B-rep faces) x 11 curves (on-surface rings, planar curves with and without normals, lines, a 3-D polyline, misses), each alone and in groups of up to 3 = 462 cases: 450 identical reports and tool counts; the other 12 raised in both (a raw Standard_ConstructionError before, a named KernelError now)."
     },
     {
+      "id": "occt-python-subobject-topology",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "subobject_topology"
+      ],
+      "inline": true,
+      "bytes": 3123,
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/display_mesh.rs narwhal_geometry_core_subobject_topology_v1 + cpp/display_mesh.inc (unique-map face display triangles on a mesh-free copy, outward; exact edge samples via GCPnts_TangentialDeflection with degenerated edges absent; vertices); Python keeps the ctypes transport",
+      "status": "retired",
+      "reachable": "sub-object picking (bridge pick topology for faces/edges/vertices)",
+      "evidence": {
+        "tests": [
+          "native/geometry_core/src/display_mesh.rs",
+          "spike/test_meshed_master_transform.py"
+        ],
+        "mutants": [
+          "display_mesh.inc REVERSED faces not flipped: subobjects_follow_the_unique_maps_and_skip_degenerated_edges RED",
+          "display_mesh.inc degenerated apex kept: subobjects_follow_the_unique_maps_and_skip_degenerated_edges RED",
+          "display_mesh.inc edge deflection x1000: subobjects_follow_the_unique_maps_and_skip_degenerated_edges RED",
+          "occt_backend.subobject_topology meshing the master in place: test_native_meshers_leave_the_master_unmeshed RED"
+        ]
+      },
+      "issue": null,
+      "note": "Deleted the OCP bodies of subobject_topology, _sample_edge, _display_mesh and _premesh_extrusion_faces (and EXTRUSION_INTERIOR_*; the C++ display mesher holds them). Parity with the retired Python on 106 shapes x 2 deflection/angle pairs = 212 cases: 207 identical; 5 differ in one face's triangle diagonals only (same nodes and triangle count; edges and vertices identical). Masters are no longer triangulated in place by any production mesher; test_meshed_master_transform keeps the meshed-master hazard covered with a test-local in-place mesher."
+    },
+    {
       "id": "document-worker-dead-exclusive-volume",
       "python_file": "narwhal3d/document_worker.py",
       "symbols": [

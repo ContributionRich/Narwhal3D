@@ -120,6 +120,12 @@ int64_t narwhal_geometry_core_edge_chain_records_v1(const uint8_t*, size_t, doub
  * value count (two-pass: a short capacity keeps the result for the next identical call);
  * negative error + NUL detail ("tessellation produced no triangles"). */
 int64_t narwhal_geometry_core_display_mesh_v1(const uint8_t*, size_t, double, double, uint32_t, uint32_t, double*, size_t, char*, size_t);
+/* Pickable parts (occt_backend.subobject_topology): (input, len, deflection, angle, out,
+ * capacity f64s, detail, detail_cap). out = [faces, kept_edges, vertices, per face (id =
+ * position): triangles, 9 * triangles corner xyz (display mesh, outward), per kept edge: id,
+ * points, 3 * points (exact curve samples; degenerated edges absent), 3 * vertices]. Two-pass;
+ * negative error + NUL detail. */
+int64_t narwhal_geometry_core_subobject_topology_v1(const uint8_t*, size_t, double, double, double*, size_t, char*, size_t);
 /* How each split curve meets a ONE-face surface: UTF-8 JSON {"a": recipe, "curves":
  * [[curve, normal|null], ...]} -> one code per curve into out (0 on the surface, 1 projected
  * along its plane normal, 2 pulled by closest points, 3 misses). Returns the curve count
