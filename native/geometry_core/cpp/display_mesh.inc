@@ -369,3 +369,157 @@ extern "C" std::int32_t narwhal_occt_adapter_continuity_counts(const std::uint8_
     return kUnexpectedFailure;
   }
 }
+
+// occt_backend.face_loops: the face's boundary, outer wire first, each loop in walking order
+// (BRepTools_WireExplorer), every edge kept as its type in walking direction. Streams
+// [loops, per loop: edges, per edge: 0 line a3 b3 | 1 arc center3 normal3 xaxis3 radius start
+// end | 2 nurbs degree poles knots xyz... weights... knots...]. A larger shape gives every
+// unique face's loops in map order, concatenated. An EDGE is one loop of itself
+// (occt_backend.edge_at). `nurbs_only` writes every edge as NURBS (occt_backend._edge_dict).
+extern "C" std::int32_t narwhal_occt_adapter_face_loops(
+    const std::uint8_t* data, const std::size_t length, const std::uint32_t nurbs_only,
+    void* const sink_context,
+    void (*const sink)(void*, const double*, std::size_t)) noexcept {
+  if (data == nullptr || length == 0 || sink == nullptr) return kInvalidArgument;
+  TopoDS_Shape shape;
+  try {
+    shape = decoded_distance_shape(data, length);
+  } catch (...) {
+    return kMalformedBrep;
+  }
+  try {
+    std::vector<double> out;
+    auto xyz = [&out](const gp_XYZ& p) { out.insert(out.end(), {p.X(), p.Y(), p.Z()}); };
+    auto emit = [&](const TopoDS_Edge& edge) {
+        const bool reversed = edge.Orientation() == TopAbs_REVERSED;
+        const BRepAdaptor_Curve adaptor(edge);
+        double t0 = adaptor.FirstParameter();
+        double t1 = adaptor.LastParameter();
+        const GeomAbs_CurveType type = adaptor.GetType();
+        if (nurbs_only == 0 && type == GeomAbs_Line) {
+          const gp_XYZ p = adaptor.Value(t0).XYZ(), q = adaptor.Value(t1).XYZ();
+          out.push_back(0.0);
+          xyz(reversed ? q : p);
+          xyz(reversed ? p : q);
+        } else if (nurbs_only == 0 && type == GeomAbs_Circle) {
+          const gp_Circ circle = adaptor.Circle();
+          const gp_Ax2& axes = circle.Position();
+          gp_XYZ normal = axes.Direction().XYZ();
+          if (reversed) {
+            // Walking backwards: flip the normal (so y flips) and negate the angles.
+            normal.Reverse();
+            const double start = -t1;
+            t1 = -t0;
+            t0 = start;
+          }
+          out.push_back(1.0);
+          xyz(axes.Location().XYZ());
+          xyz(normal);
+          xyz(axes.XDirection().XYZ());
+          out.insert(out.end(), {circle.Radius(), t0, t1});
+        } else {
+          double first = t0, last = t1;
+          const Handle(Geom_Curve) curve = BRep_Tool::Curve(edge, first, last);
+          if (curve.IsNull()) throw Standard_Failure("edge without a 3-D curve");
+          const Handle(Geom_BSplineCurve) bs =
+              GeomConvert::CurveToBSplineCurve(new Geom_TrimmedCurve(curve, t0, t1));
+          if (reversed) bs->Reverse();
+          const int n = bs->NbPoles();
+          std::vector<double> knots;
+          for (int k = 1; k <= bs->NbKnots(); ++k) {
+            for (int m = 0; m < bs->Multiplicity(k); ++m) knots.push_back(bs->Knot(k));
+          }
+          if (static_cast<int>(knots.size()) == n + bs->Degree() + 1) {
+            knots.erase(knots.begin());
+            knots.pop_back();
+          }
+          out.insert(out.end(), {2.0, static_cast<double>(bs->Degree()), static_cast<double>(n),
+                                 static_cast<double>(knots.size())});
+          for (int i = 1; i <= n; ++i) xyz(bs->Pole(i).XYZ());
+          for (int i = 1; i <= n; ++i) out.push_back(bs->Weight(i));
+          out.insert(out.end(), knots.begin(), knots.end());
+        }
+    };
+    if (shape.ShapeType() == TopAbs_EDGE) {
+      out.insert(out.end(), {1.0, 1.0});
+      emit(TopoDS::Edge(shape));
+    } else {
+      // A FACE, or every unique face of a larger shape in map order (loops concatenated).
+      ShapeMap faces;
+      if (shape.ShapeType() == TopAbs_FACE) {
+        faces.Add(shape);
+      } else {
+        map_shapes(shape, TopAbs_FACE, faces);
+      }
+      if (faces.Extent() == 0) return kInvalidArgument;
+      const std::size_t total_at = out.size();
+      out.push_back(0.0);
+      std::size_t loops = 0;
+      for (int f = 1; f <= faces.Extent(); ++f) {
+        const TopoDS_Face face = TopoDS::Face(faces.FindKey(f));
+        const TopoDS_Wire outer = BRepTools::OuterWire(face);
+        std::vector<TopoDS_Wire> wires{outer};
+        for (TopExp_Explorer explorer(face, TopAbs_WIRE); explorer.More(); explorer.Next()) {
+          const TopoDS_Wire wire = TopoDS::Wire(explorer.Current());
+          if (!wire.IsSame(outer)) wires.push_back(wire);
+        }
+        loops += wires.size();
+        for (const TopoDS_Wire& wire : wires) {
+          const std::size_t count_at = out.size();
+          out.push_back(0.0);
+          int edges = 0;
+          for (BRepTools_WireExplorer walk(wire, face); walk.More(); walk.Next(), ++edges) {
+            emit(walk.Current());
+          }
+          out[count_at] = edges;
+        }
+      }
+      out[total_at] = static_cast<double>(loops);
+    }
+    sink(sink_context, out.data(), out.size());
+    return kOk;
+  } catch (const Standard_Failure&) {
+    return kKernelFailure;
+  } catch (...) {
+    return kUnexpectedFailure;
+  }
+}
+
+// occt_backend.face_plane: a PLANAR face's origin, x, y and OUTWARD normal (x cross y,
+// flipped for a reversed face -- a mirrored solid has left-handed planes, so the plane's
+// Direction() would point inward). 1 planar (out holds 12 doubles), 0 not planar.
+extern "C" std::int32_t narwhal_occt_adapter_face_plane(const std::uint8_t* data,
+                                                        const std::size_t length,
+                                                        double* const out,
+                                                        std::int32_t* const planar) noexcept {
+  if (data == nullptr || length == 0 || out == nullptr || planar == nullptr) {
+    return kInvalidArgument;
+  }
+  TopoDS_Shape shape;
+  try {
+    shape = decoded_distance_shape(data, length);
+  } catch (...) {
+    return kMalformedBrep;
+  }
+  try {
+    if (shape.ShapeType() != TopAbs_FACE) return kInvalidArgument;
+    const BRepAdaptor_Surface surface(TopoDS::Face(shape));
+    *planar = surface.GetType() == GeomAbs_Plane ? 1 : 0;
+    if (*planar == 0) return kOk;
+    const gp_Ax3 axes = surface.Plane().Position();
+    gp_XYZ normal = axes.XDirection().XYZ().Crossed(axes.YDirection().XYZ());
+    if (shape.Orientation() == TopAbs_REVERSED) normal.Reverse();
+    const gp_XYZ values[4] = {axes.Location().XYZ(), axes.XDirection().XYZ(),
+                              axes.YDirection().XYZ(), normal};
+    for (int i = 0; i < 4; ++i) {
+      out[3 * i] = values[i].X();
+      out[3 * i + 1] = values[i].Y();
+      out[3 * i + 2] = values[i].Z();
+    }
+    return kOk;
+  } catch (const Standard_Failure&) {
+    return kKernelFailure;
+  } catch (...) {
+    return kUnexpectedFailure;
+  }
+}

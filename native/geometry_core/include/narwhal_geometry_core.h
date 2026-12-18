@@ -141,6 +141,15 @@ int64_t narwhal_geometry_core_planar_polyhedron_v1(const uint8_t*, size_t, doubl
  * length (written only when capacity holds it), or negative error with detail. */
 int64_t narwhal_geometry_core_subobject_signature_v1(const uint8_t*, size_t, uint32_t, uint64_t,
                                                      uint8_t*, size_t, char*, size_t);
+/* occt_backend.face_loops / _edge_recipe / _edge_dict: (brep, len, nurbs_only, out, capacity,
+ * detail, detail_cap) -> UTF-8 JSON [[curve...] per loop] length (written only when capacity holds
+ * it). A FACE gives outer then holes in walking order, a larger shape every unique face's loops,
+ * an EDGE [[itself]]; each curve keeps its type (line/arc) unless nurbs_only. Negative: error. */
+int64_t narwhal_geometry_core_face_loops_v1(const uint8_t*, size_t, uint32_t, uint8_t*, size_t,
+                                            char*, size_t);
+/* occt_backend.face_plane: (face brep, len, out[12] origin x y outward-normal) -> 1 planar,
+ * 0 not planar, negative error. */
+int64_t narwhal_geometry_core_face_plane_v1(const uint8_t*, size_t, double*);
 /* How each split curve meets a ONE-face surface: UTF-8 JSON {"a": recipe, "curves":
  * [[curve, normal|null], ...]} -> one code per curve into out (0 on the surface, 1 projected
  * along its plane normal, 2 pulled by closest points, 3 misses). Returns the curve count

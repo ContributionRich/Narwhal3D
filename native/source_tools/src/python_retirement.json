@@ -3000,6 +3000,40 @@
       "note": "Deleted the OCP TopExp_Explorer ancestor scan and BRep_Tool.Continuity_s loop. Parity before deletion: 30 recipe shapes, identical reports. Ancestors now come from TopExp::MapShapesAndUniqueAncestors (distinct faces, as the Python IsSame scan counted)."
     },
     {
+      "id": "occt-python-face-loops-and-plane",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "face_loops",
+        "_edge_recipe",
+        "_edge_dict",
+        "face_plane"
+      ],
+      "inline": true,
+      "bytes": 3496,
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/display_mesh.rs narwhal_geometry_core_face_loops_v1 (BRepTools_WireExplorer walk, typed line/arc/NURBS edges in walking direction, nurbs_only for _edge_dict) and narwhal_geometry_core_face_plane_v1 (outward x cross y normal, flipped for a reversed face)",
+      "status": "retired",
+      "reachable": "Face boundary extraction for extrude/cap/duplicate-border (bridge.face_loops, extrude_preview), edge_at, STEP edge import, and every face_plane caller (CPlane, Gumball, extrude, ui)",
+      "evidence": {
+        "tests": [
+          "native/geometry_core/src/display_mesh.rs",
+          "spike/test_local_brep_move_oracle.py",
+          "spike/test_extrude_preview.py"
+        ],
+        "mutants": [
+          "reversed arc normal not flipped: face_loops_walk_closed_loops_with_their_holes RED",
+          "reversed arc angles not negated: face_loops_walk_closed_loops_with_their_holes RED",
+          "reversed NURBS edge not reversed: face_loops_walk_closed_loops_with_their_holes RED",
+          "reversed line not swapped: face_loops_walk_closed_loops_with_their_holes RED",
+          "hole wires dropped: face_loops_walk_closed_loops_with_their_holes and test_extrude_preview RED",
+          "reversed face normal not flipped: test_local_brep_move_oracle RED (box and mirrored box outward normals)",
+          "Direction() used instead of x cross y: face_plane_gives_the_outward_normal_of_left_handed_planes RED"
+        ]
+      },
+      "issue": null,
+      "note": "Parity before deletion: 30 recipe shapes and their mirrors (60), every face's loops and plane, every edge's _edge_recipe/_edge_dict and edge_at including out-of-range ids: 1880 identical, 0 differences, 134 matching refusals. Faces whose loops hold a degenerated pole edge with no 3-D curve (sphere, partial revolve of an arc) made the retired Python SEGFAULT the process inside OCP (null curve into Geom_TrimmedCurve); native refuses them with a KernelError instead. Cone apex edges read as zero-radius arcs in both, identically. face_plane costs about 10 us per call (Python OCP was about 19 us)."
+    },
+    {
       "id": "document-worker-dead-exclusive-volume",
       "python_file": "narwhal3d/document_worker.py",
       "symbols": [

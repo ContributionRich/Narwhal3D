@@ -24,6 +24,19 @@ extern "C" {
         sink_context: *mut c_void,
         sink: unsafe extern "C" fn(*mut c_void, *const f64, usize),
     ) -> i32;
+    fn narwhal_occt_adapter_face_plane(
+        data: *const u8,
+        length: usize,
+        out: *mut f64,
+        planar: *mut i32,
+    ) -> i32;
+    fn narwhal_occt_adapter_face_loops(
+        data: *const u8,
+        length: usize,
+        nurbs_only: u32,
+        sink_context: *mut c_void,
+        sink: unsafe extern "C" fn(*mut c_void, *const f64, usize),
+    ) -> i32;
     fn narwhal_occt_adapter_subobject_topology(
         data: *const u8,
         length: usize,
@@ -750,6 +763,164 @@ pub unsafe extern "C" fn narwhal_geometry_core_planar_polyhedron_v1(
     .unwrap_or(ERROR_UNEXPECTED_FAILURE)
 }
 
+/// `occt_backend.face_plane` of one BinTools FACE: `[origin, x, y, outward normal]`, or None
+/// when the face is not planar.
+pub fn face_plane(face: &[u8]) -> Result<Option<[f64; 12]>, Refusal> {
+    let mut out = [0.0f64; 12];
+    let mut planar = 0i32;
+    let status = unsafe {
+        narwhal_occt_adapter_face_plane(face.as_ptr(), face.len(), out.as_mut_ptr(), &mut planar)
+    };
+    if status != ADAPTER_OK {
+        return Err(Refusal {
+            code: adapter_error(status),
+            detail: "the face plane could not be read".into(),
+        });
+    }
+    Ok((planar == 1).then_some(out))
+}
+
+/// [`face_plane`]: writes 12 doubles to `output` and returns 1 for a planar face, 0 for any
+/// other surface, negative on error.
+/// # Safety
+/// `input` readable for `input_length` bytes; `output` writable for 12 f64s.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_face_plane_v1(
+    input: *const u8,
+    input_length: usize,
+    output: *mut f64,
+) -> i64 {
+    catch_unwind(AssertUnwindSafe(|| {
+        if input_length == 0 || output.is_null() || !span_metadata_is_valid(input, input_length) {
+            return ERROR_INVALID_ARGUMENT;
+        }
+        if input_length > MAX_BUFFER_BYTES {
+            return ERROR_LIMIT_EXCEEDED;
+        }
+        let face = unsafe { std::slice::from_raw_parts(input, input_length) };
+        match face_plane(face) {
+            Err(refusal) => refusal.code,
+            Ok(None) => 0,
+            Ok(Some(values)) => {
+                unsafe { ptr::copy_nonoverlapping(values.as_ptr(), output, 12) };
+                1
+            }
+        }
+    }))
+    .unwrap_or(ERROR_UNEXPECTED_FAILURE)
+}
+
+/// `occt_backend.face_loops` of one BinTools FACE: `[outer, hole...]`, each loop the edges in
+/// walking order, kept as their type (`line`, `arc`, else euclidean NURBS), as JSON values.
+/// An EDGE is one loop holding itself; `nurbs_only` writes every edge as NURBS.
+pub fn face_loops(face: &[u8], nurbs_only: bool) -> Result<serde_json::Value, Refusal> {
+    use serde_json::json;
+    let mut stream: Vec<f64> = Vec::new();
+    let status = unsafe {
+        narwhal_occt_adapter_face_loops(
+            face.as_ptr(),
+            face.len(),
+            u32::from(nurbs_only),
+            (&mut stream as *mut Vec<f64>).cast(),
+            collect,
+        )
+    };
+    if status != ADAPTER_OK {
+        return Err(Refusal {
+            code: adapter_error(status),
+            detail: "the face loops could not be read".into(),
+        });
+    }
+    let mut at = 0usize;
+    let point = |r: std::ops::Range<usize>| json!(stream[r].to_vec());
+    let loops = count(stream[take(&stream, &mut at, 1)?.start])?;
+    let mut out = Vec::with_capacity(loops.min(1 << 16));
+    for _ in 0..loops {
+        let edges = count(stream[take(&stream, &mut at, 1)?.start])?;
+        let mut walk = Vec::with_capacity(edges.min(1 << 16));
+        for _ in 0..edges {
+            let kind = stream[take(&stream, &mut at, 1)?.start];
+            walk.push(if kind == 0.0 {
+                let (a, b) = (take(&stream, &mut at, 3)?, take(&stream, &mut at, 3)?);
+                json!({"ctype": "line", "a": point(a), "b": point(b)})
+            } else if kind == 1.0 {
+                let center = take(&stream, &mut at, 3)?;
+                let normal = take(&stream, &mut at, 3)?;
+                let xaxis = take(&stream, &mut at, 3)?;
+                let r = take(&stream, &mut at, 3)?;
+                json!({"ctype": "arc", "center": point(center), "normal": point(normal),
+                       "xaxis": point(xaxis), "radius": stream[r.start],
+                       "start": stream[r.start + 1], "end": stream[r.start + 2]})
+            } else {
+                let h = take(&stream, &mut at, 3)?;
+                let degree = count(stream[h.start])?;
+                let (n, nk) = (count(stream[h.start + 1])?, count(stream[h.start + 2])?);
+                let poles = take(&stream, &mut at, n.saturating_mul(3))?;
+                let weights = take(&stream, &mut at, n)?;
+                let knots = take(&stream, &mut at, nk)?;
+                let poles: Vec<[f64; 3]> = stream[poles]
+                    .chunks_exact(3)
+                    .map(|p| [p[0], p[1], p[2]])
+                    .collect();
+                json!({"ctype": "nurbs", "degree": degree, "poles": poles,
+                       "weights": stream[weights].to_vec(), "knots": stream[knots].to_vec(),
+                       "periodic": false})
+            });
+        }
+        out.push(serde_json::Value::Array(walk));
+    }
+    Ok(serde_json::Value::Array(out))
+}
+
+/// [`face_loops`] as UTF-8 JSON. Returns the byte count, copying when `capacity` holds it;
+/// negative with a NUL `detail` on failure (a shape that is not one FACE is invalid).
+/// # Safety
+/// `input` readable for `input_length` bytes, `output` writable for `capacity` bytes,
+/// `detail` for `detail_capacity` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_face_loops_v1(
+    input: *const u8,
+    input_length: usize,
+    nurbs_only: u32,
+    output: *mut u8,
+    capacity: usize,
+    detail: *mut u8,
+    detail_capacity: usize,
+) -> i64 {
+    catch_unwind(AssertUnwindSafe(|| {
+        write_detail(detail, detail_capacity, "");
+        if input_length == 0
+            || nurbs_only > 1
+            || !span_metadata_is_valid(input, input_length)
+            || (capacity != 0 && !span_metadata_is_valid(output.cast_const(), capacity))
+        {
+            return ERROR_INVALID_ARGUMENT;
+        }
+        if input_length > MAX_BUFFER_BYTES || capacity > MAX_BUFFER_BYTES {
+            return ERROR_LIMIT_EXCEEDED;
+        }
+        let face = unsafe { std::slice::from_raw_parts(input, input_length) };
+        match face_loops(face, nurbs_only == 1).and_then(|v| {
+            serde_json::to_vec(&v).map_err(|_| Refusal {
+                code: ERROR_KERNEL_FAILURE,
+                detail: "the face loops could not be encoded".into(),
+            })
+        }) {
+            Err(refusal) => {
+                write_detail(detail, detail_capacity, &refusal.detail);
+                refusal.code
+            }
+            Ok(json) => {
+                if capacity >= json.len() {
+                    unsafe { ptr::copy_nonoverlapping(json.as_ptr(), output, json.len()) };
+                }
+                json.len() as i64
+            }
+        }
+    }))
+    .unwrap_or(ERROR_UNEXPECTED_FAILURE)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -837,6 +1008,131 @@ mod tests {
         let fine = display_mesh(&big, 0.02, 0.3, false, 0).unwrap();
         let coarse = display_mesh(&big, 0.5, 0.3, false, 0).unwrap();
         assert!(coarse.vertices.len() < fine.vertices.len());
+    }
+
+    /// Start and end of one serialized curve, in its walking direction.
+    fn ends(curve: &serde_json::Value) -> ([f64; 3], [f64; 3]) {
+        let v = |x: &serde_json::Value| -> [f64; 3] {
+            [
+                x[0].as_f64().unwrap(),
+                x[1].as_f64().unwrap(),
+                x[2].as_f64().unwrap(),
+            ]
+        };
+        match curve["ctype"].as_str().unwrap() {
+            "line" => (v(&curve["a"]), v(&curve["b"])),
+            "arc" => {
+                let (c, n, x) = (v(&curve["center"]), v(&curve["normal"]), v(&curve["xaxis"]));
+                let y = [
+                    n[1] * x[2] - n[2] * x[1],
+                    n[2] * x[0] - n[0] * x[2],
+                    n[0] * x[1] - n[1] * x[0],
+                ];
+                let r = curve["radius"].as_f64().unwrap();
+                let at = |t: f64| [0, 1, 2].map(|k| c[k] + r * (t.cos() * x[k] + t.sin() * y[k]));
+                (
+                    at(curve["start"].as_f64().unwrap()),
+                    at(curve["end"].as_f64().unwrap()),
+                )
+            }
+            _ => {
+                let poles = curve["poles"].as_array().unwrap();
+                (v(&poles[0]), v(poles.last().unwrap()))
+            }
+        }
+    }
+
+    #[test]
+    fn face_plane_gives_the_outward_normal_of_left_handed_planes() {
+        let square = |xform: &str| {
+            replayed(&format!(
+                r#"{{"kind":"planar_face","loops":[[{{"ctype":"polyline",
+                "points":[[0,0,0],[4,0,0],[4,3,0],[0,3,0],[0,0,0]]}}]]{xform}}}"#
+            ))
+        };
+        let plain = face_plane(&square("")).unwrap().unwrap();
+        assert_eq!(
+            plain,
+            [2.0, 1.5, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
+        );
+        // Mirrored in x the plane is left-handed: its Direction() is not x cross y, and the
+        // normal must still be x cross y (MEASURED from the retired Python).
+        let mirrored = square(r#","xform":[-1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]"#);
+        let m = face_plane(&mirrored).unwrap().unwrap();
+        assert_eq!(&m[..3], &[-2.0, 1.5, 0.0]);
+        assert_eq!(&m[9..], &[0.0, 0.0, -1.0]);
+        let cylinder = replayed(r#"{"kind":"cylinder","radius":1,"height":2}"#);
+        assert!(face_plane(&cylinder).is_err(), "a solid is not one face");
+        assert!(face_plane(b"not a brep").is_err());
+    }
+
+    #[test]
+    fn face_loops_walk_closed_loops_with_their_holes() {
+        let drilled = r#"{"kind":"boolean","op":"DIFFERENCE",
+            "a":{"kind":"box","dx":40,"dy":30,"dz":10},
+            "b":{"kind":"cylinder","radius":6,"height":25,
+                 "xform":[1,0,0,20, 0,1,0,15, 0,0,1,-5, 0,0,0,1]}}"#;
+        let shape = replayed(drilled);
+        for nurbs_only in [false, true] {
+            let loops = face_loops(&shape, nurbs_only).unwrap();
+            let loops = loops.as_array().unwrap();
+            // 7 faces (6 planes, 1 cylinder): the top and bottom faces each carry a hole.
+            assert_eq!(loops.len(), 9, "nurbs_only={nurbs_only}");
+            let mut kinds = std::collections::BTreeSet::new();
+            for walk in loops {
+                let walk = walk.as_array().unwrap();
+                for (i, curve) in walk.iter().enumerate() {
+                    kinds.insert(curve["ctype"].as_str().unwrap().to_string());
+                    let end = ends(curve).1;
+                    let next = ends(&walk[(i + 1) % walk.len()]).0;
+                    let gap = (0..3).map(|k| (end[k] - next[k]).abs()).fold(0.0, f64::max);
+                    assert!(
+                        gap < 1e-9,
+                        "a loop must join end to start (gap {gap}, nurbs_only={nurbs_only})"
+                    );
+                }
+            }
+            let expected: &[&str] = if nurbs_only {
+                &["nurbs"]
+            } else {
+                &["arc", "line"]
+            };
+            assert_eq!(
+                kinds.iter().map(String::as_str).collect::<Vec<_>>(),
+                expected
+            );
+        }
+        // A notch cut into the side, walked reversed on one of each arc's faces. The off-centre,
+        // turned cutter gives 240-degree arcs starting on their x axis, so an arc whose angles or
+        // normal are not flipped together no longer meets its neighbours.
+        let notched = replayed(
+            r#"{"kind":"boolean","op":"DIFFERENCE","a":{"kind":"box","dx":40,"dy":30,"dz":10},
+            "b":{"kind":"cylinder","radius":6,"height":25,
+                 "xform":[0.8660254037844387,-0.5,0,3, 0.5,0.8660254037844387,0,15, 0,0,1,-5, 0,0,0,1]}}"#,
+        );
+        let loops = face_loops(&notched, false).unwrap();
+        let mut partial = 0;
+        for walk in loops.as_array().unwrap() {
+            let walk = walk.as_array().unwrap();
+            for (i, curve) in walk.iter().enumerate() {
+                if curve["ctype"] == "arc" {
+                    let sweep = curve["end"].as_f64().unwrap() - curve["start"].as_f64().unwrap();
+                    partial += usize::from(sweep < 6.0);
+                }
+                let end = ends(curve).1;
+                let next = ends(&walk[(i + 1) % walk.len()]).0;
+                let gap = (0..3).map(|k| (end[k] - next[k]).abs()).fold(0.0, f64::max);
+                assert!(
+                    gap < 1e-9,
+                    "a notched loop must join end to start (gap {gap})"
+                );
+            }
+        }
+        assert!(
+            partial >= 4,
+            "the notch has partial arcs on its top, bottom and wall ({partial})"
+        );
+        assert!(face_loops(b"not a brep", false).is_err());
     }
 
     #[test]
