@@ -1275,6 +1275,7 @@ version = "0.1.0"
 dependencies = [
  "base64",
  "narwhal-document-core",
+ "narwhal-pure-core",
  "serde_json",
 ]
 

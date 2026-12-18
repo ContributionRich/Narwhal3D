@@ -669,8 +669,7 @@ impl App {
             MenuItem::NewSublayer => a
                 .new_layer(id)
                 .map(|n| format!("Created layer {:?}", a.doc.layer(n).unwrap().name)),
-            // The document authority has no layer deletion yet: refused by name.
-            MenuItem::Delete => Err("Delete layer: not implemented in the native host yet".into()),
+            MenuItem::Delete => a.delete_layer(id),
             MenuItem::Rename => {
                 let old = a.doc.layer(id).expect("listed").name.clone();
                 self.renaming = Some(id);
@@ -2711,6 +2710,12 @@ mod tests {
         a.enable_chrome().unwrap();
         a.resize(w, h);
         typed(&mut a, &format!("Open {}\n", src.display()));
+        let cell_of = |a: &mut App, id: u64, column| {
+            a.hud.encode(w, h, &mut mono).unwrap();
+            let t = Target::LayerCell { id, column };
+            let q = a.hud.chrome.as_ref().unwrap().frame().rect_of(&t).unwrap();
+            a.click((q[0] + q[2]) / 2.0, h as f64 - (q[1] + q[3]) / 2.0);
+        };
         let cell = |a: &mut App, column| {
             a.hud.encode(w, h, &mut mono).unwrap();
             let t = Target::LayerCell { id: 1, column };
@@ -2775,11 +2780,24 @@ mod tests {
         typed(&mut a, &format!("{}\n", other.to_uppercase()));
         assert_eq!(lay(&a)[0].name, "Walls");
         assert!(last(&a).contains("already exists"), "{}", last(&a));
-        // Delete: no layer deletion in the document yet, so it says so.
+        // Delete: a layer holding objects (the first) is refused by name; the empty
+        // new top-level layer goes, as one Undo step.
         let n = lay(&a).len();
         menu(&mut a, MenuItem::Delete);
         assert_eq!(lay(&a).len(), n);
-        assert!(last(&a).contains("not implemented"), "{}", last(&a));
+        assert!(last(&a).contains("refused"), "{}", last(&a));
+        let empty = lay(&a).len() as u64; // the new top-level layer is last
+        let gone = lay(&a)[empty as usize - 1].id;
+        cell_of(&mut a, empty, COL_MENU);
+        let r = layer_popup::menu_row(
+            at(&a),
+            MENU.iter().position(|m| m.0 == MenuItem::Delete).unwrap(),
+        );
+        a.click(r[0] + 5.0, r[1] + 5.0);
+        assert_eq!(lay(&a).len(), n - 1, "{}", last(&a));
+        assert!(lay(&a).iter().all(|l| l.id != gone));
+        typed(&mut a, "Undo\n");
+        assert_eq!(lay(&a).len(), n);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

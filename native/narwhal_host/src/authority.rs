@@ -156,6 +156,23 @@ impl Authority {
         Ok(id)
     }
 
+    /// Deletes an empty layer as ONE Undo step. host_document refuses a layer that holds
+    /// objects or sublayers, or the last layer; the host's current layer is refused too
+    /// (Rhino cannot delete the current layer).
+    pub fn delete_layer(&mut self, id: hd::Id) -> Result<String, String> {
+        let name = self.doc.layer(id).ok_or("no such layer")?.name.clone();
+        if self.layer().ok() == Some(id) {
+            return Err(format!("refused: layer \"{name}\" is the current layer"));
+        }
+        let mut t = self.doc.begin("Layer");
+        if let Err(e) = t.delete_layer(id) {
+            t.cancel();
+            return Err(e.message().to_string());
+        }
+        t.commit();
+        Ok(format!("Deleted layer {name:?}"))
+    }
+
     /// Renames a layer as ONE Undo step; names are unique, case-insensitive.
     pub fn rename_layer(&mut self, id: hd::Id, name: &str) -> Result<(), String> {
         let name = name.trim();
