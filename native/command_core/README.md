@@ -311,8 +311,12 @@ family adds its variant with exactly this value and removes its rows from
 | Extend (implemented) | 33 `EXTEND` | 35 `CREATE_EXTEND` |
 | Split (implemented) | 34 `SPLIT` | 36 `CREATE_SPLIT` |
 | ArrayLinear (implemented) | 35 `ARRAY_LINEAR` | 37 `CREATE_ARRAY_LINEAR` |
+| Trim (curves, implemented) | 43 `TRIM` | 42 `TRIM_CURVES` |
 
-The next free values are command 36 and effect kind 38.
+Scale2D, Scale1D and Rotate3D take commands 36-38 and reuse the transform effects. Trim's effect
+resolves with `NC_TRANSITION_CONTINUE` (6): the outcome is accepted and the session keeps prompting
+for the next pick; Enter after a trim ends it with `DONE`. The next free values are recorded in the
+shared id ledger (command 45, effect kind 44 at the time of writing).
 
 ## `Pipe` (#231)
 

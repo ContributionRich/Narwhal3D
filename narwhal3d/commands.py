@@ -19774,6 +19774,46 @@ def _trim_evidence(pick, target, cutters, removed):
             f"removed {ends}")
 
 
+#: Revert switch: "1" puts Trim back on its Python protocol (`TrimCmd.execute`).
+PYTHON_TRIM_ENV = "NARWHAL_PYTHON_TRIM"
+
+
+def _native_trim_pieces(geom, nurbs, spans, joined):
+    """The kept spans of a native Trim, cut from `geom` itself with `Curve.Trim` (exact; the
+    class is kept). `spans` are ``[a, b, _]`` rows on `nurbs`, `geom`'s fed NURBS form; a line
+    or polyline shares its parameters, an arc or polycurve is cut at each span end's own
+    closest parameter (its domain ends map to its own), any other curve is cut as its NURBS
+    form. `joined`: the two spans are one curve across a closed curve's seam."""
+    from . import nearest
+
+    shared = isinstance(geom, (r3.LineCurve, r3.PolylineCurve))
+    src = geom if shared or isinstance(geom, (r3.ArcCurve, r3.PolyCurve)) else nurbs
+    n0, n1 = nurbs.Domain.T0, nurbs.Domain.T1
+
+    def own(t):
+        if src is nurbs or shared:
+            return t
+        if t == n0:
+            return src.Domain.T0
+        if t == n1:
+            return src.Domain.T1
+        p = nurbs.PointAt(t)
+        return nearest.closest_point_on_curve(src, (p.X, p.Y, p.Z)).t
+
+    parts = []
+    for a, b, _ in spans:
+        part = src.Trim(own(a), own(b))
+        if part is None:
+            raise ValueError("a kept span could not be cut from the curve")
+        parts.append(part)
+    if joined and len(parts) == 2:
+        whole = r3.PolyCurve()
+        for part in parts:
+            whole.Append(part)
+        return [whole]
+    return parts
+
+
 class TrimCmd(Command):
     """`Trim` (curves) -- the command behavior.
 
@@ -19808,8 +19848,131 @@ class TrimCmd(Command):
                     help="Draw a temporary line to use for the cutting object."),
     )
 
+    # Native by default (revert: NARWHAL_PYTHON_TRIM=1): command_core owns the steps, options,
+    # every refusal, the cut parameters on the fed exact NURBS forms, the piece under the pick
+    # and the message (native/command_core/src/trim.rs). Python feeds exact data, resolves
+    # WHICH object lies under a pick (host picking), cuts the kept spans from the curve itself
+    # (its class kept, exact) or trims a picked single surface with the exact surface kernel.
+    _native = None
+    _native_prompt = None
+
+    def _native_enabled(self):
+        return os.environ.get(PYTHON_TRIM_ENV) != "1"
+
+    def _native_state(self):
+        try:
+            return self._native.divide_state() if self._native is not None else None
+        except native_command.CommandError:
+            return None                 # the session is over
+
+    def begin(self, ctx):
+        if not self._native_enabled():
+            return super().begin(ctx)
+        getter = getattr(ctx, "selected_objects", None)
+        names = [o.name for o in (getter() or [])] if callable(getter) else []
+        self._native = native_command.Session(
+            native_command.COMMAND_TRIM, _registry_revision(ctx), self._active_cplane(ctx),
+            coords.MODEL_UNIT, names)
+        self._fed = {}
+        return self._native_settle(ctx, self._native.first)
+
+    def _native_accept(self, ctx, reply):
+        """Mirror the session into the fields the viewport reads (`step_index`, the cutters in
+        `args[0]` and `_trimmed` for the drag-over gesture)."""
+        if reply.transition == native_command.EFFECT:
+            self._native.claim(reply, _registry_revision(ctx))
+        self._native_prompt = reply.prompt
+        state = self._native_state()
+        if state is not None:
+            self.step_index = state.step_index
+            self._trimmed = int(state.value)
+            if state.step_index >= 1 and state.role != native_command.TRIM_ROLE_CURVES:
+                self.args = [list(state.names)]
+        return state
+
+    def _native_settle(self, ctx, reply):
+        messages = []
+        while True:
+            if reply.message:
+                messages.append(reply.message)
+            if reply.transition == native_command.EFFECT:
+                reply = self._native_apply(ctx, reply)
+                continue
+            state = self._native_accept(ctx, reply)
+            message = "\n".join(messages) or None
+            if reply.transition not in (native_command.PROMPT, native_command.CONTINUE):
+                return message, True
+            if state is not None and state.role == native_command.TRIM_ROLE_CURVES:
+                reply = self._native_feed_object(ctx, state.names[state.curve_count])
+            elif state is not None and state.role == native_command.TRIM_ROLE_TARGET:
+                reply = self._native_feed_target(ctx)
+            else:
+                return message, False
+
+    def _native_feed_object(self, ctx, name):
+        """`name`'s exact NURBS form, or what it is instead."""
+        geom = ctx.geom_by_name(name)
+        revision = _registry_revision(ctx)
+        if geom is None:
+            return self._native.feed_curve(name, revision, flags=native_command.CURVE_MISSING)
+        if not isinstance(geom, r3.Curve):
+            single = native_command.CURVE_SINGLE_SURFACE if bridge.is_single_surface(geom) else 0
+            return self._native.feed_curve(
+                name, revision, flags=native_command.CURVE_NOT_A_CURVE | single)
+        nurbs = geom if isinstance(geom, r3.NurbsCurve) else geom.ToNurbsCurve()
+        if nurbs is None:
+            return self._native.feed_curve(name, revision, flags=native_command.CURVE_NO_NURBS)
+        self._fed[name] = (geom, nurbs)
+        flags = native_command.CURVE_CLOSED if geom.IsClosed else 0
+        return self._native.feed_curve(name, revision, nurbs_data.arrays(nurbs), flags)
+
+    def _native_feed_target(self, ctx):
+        """Host picking: the object under the session's pick, or why nothing is there."""
+        pick = tuple(self._native.preview_points()[-1])
+        name, found = _curve_under_pick(ctx, pick)
+        if name is None:
+            name, _surface = _planar_surface_under_pick(ctx, pick)
+            if name is None:
+                return self._native.feed(native_command.INPUT_TEXT, found,
+                                         _registry_revision(ctx), self._active_cplane(ctx),
+                                         coords.MODEL_UNIT)
+        return self._native_feed_object(ctx, name)
+
+    def _native_apply(self, ctx, reply):
+        """Perform one pick's trim; the session continues with the outcome."""
+        if reply.effect_kind != native_command.EFFECT_TRIM_CURVES:
+            raise native_command.CommandError(f"unexpected effect {reply.effect_kind}")
+        session = self._native
+        names = list(session.effect_names(reply))
+        rows = list(session.effect_points(reply))
+        kind, count, flags = int(rows[0][0]), int(rows[0][1]), int(rows[0][2])
+        name, pick = names[0], tuple(rows[-1])
+        try:
+            if kind == native_command.TRIM_ITEM_SURFACE:
+                surface = ctx.geom_by_name(name)
+                curves = [g for g in map(ctx.geom_by_name, names[1:]) if isinstance(g, r3.Curve)]
+                pieces, _how = bridge.trim_surface(surface, curves, pick, _cplane_z(self, ctx))
+                if len(pieces) == 1 and pieces[0] is surface:
+                    return session.resolve(reply, native_command.FAILED_OUTCOME,
+                                           _registry_revision(ctx),
+                                           f"Trim: the cutting objects do not separate {name}")
+                new = _replace_curve(ctx, name, pieces, base="Surface", keep_selection=True)
+            else:
+                pieces = _native_trim_pieces(*self._fed[name], rows[1:1 + count],
+                                             bool(flags & native_command.TRIM_JOINED))
+                new = _replace_curve(ctx, name, pieces, keep_selection=True)
+        except ValueError as exc:
+            msg = " ".join(str(exc).split("\n"))
+            reason = f"Trim: {msg}" if kind == native_command.TRIM_ITEM_SURFACE else f"Trim: {name}: {msg}"
+            return session.resolve(reply, native_command.FAILED_OUTCOME,
+                                   _registry_revision(ctx), reason)
+        return session.resolve(reply, native_command.APPLIED, _published_revision(ctx),
+                               "\n".join(new))
+
     @property
     def prompt(self):
+        if self._native is not None:
+            return self._native_prompt
         base = super().prompt
         if self.step_index == 1 and getattr(self, "_trimmed", 0) and base.startswith(self.TRIM_PROMPT[:-1]):
             label = self.TRIM_PROMPT[:-1]
@@ -19828,6 +19991,13 @@ class TrimCmd(Command):
         self._trimmed = 0
 
     def _feed(self, text, ctx):
+        if self._native is not None:
+            if self._native_state() is None:
+                return f"{self.name} cancelled", True
+            reply = self._native.feed(native_command.INPUT_TEXT, (text or "").strip(),
+                                      _registry_revision(ctx), self._active_cplane(ctx),
+                                      coords.MODEL_UNIT)
+            return self._native_settle(ctx, reply)
         if (not text.strip() and self.pending_option is None and self.step_index == 1):
             return (f"Trimmed {self._trimmed} time(s)" if self._trimmed else None), True
         return super()._feed(text, ctx)

@@ -38,6 +38,7 @@ pub mod revolve;
 pub mod selection;
 pub mod split;
 pub mod text;
+pub mod trim;
 
 pub use catalog_abi::*;
 pub use controller_abi::*;
@@ -1214,6 +1215,7 @@ pub unsafe extern "C" fn nc_session_claim(session: SessionHandle, claim: *mut Cl
             engine::Payload::CreateDivide(request) => request.rows()[0],
             engine::Payload::CreateExtend(request) => request.rows()[0],
             engine::Payload::CreateSplit(request) => request.rows()[0],
+            engine::Payload::TrimCurves(request) => request.rows()[0],
             engine::Payload::CreateArrayLinear(request) => {
                 request.offsets.first().copied().unwrap_or([0.0; 3])
             }

@@ -8792,6 +8792,40 @@
       },
       "issue": 200,
       "note": "Retire after one gate qualifies the native default: remove the revert switch and the symbols above together."
+    },
+    {
+      "id": "trim-curves-python-protocol",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "TrimCmd.execute",
+        "TrimCmd._feed (Python branch)",
+        "TrimCmd.on_option_set",
+        "TrimCmd.prompt (Python branch)",
+        "_trim_evidence",
+        "bridge.trim_split_pieces",
+        "bridge.trim_curve"
+      ],
+      "bytes": 0,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/trim.rs (CommandId 43 Trim, EffectKind 42 TrimCurves, Transition::Continue)",
+      "status": "twin",
+      "reachable": "Native is the default for Trim; the Python protocol, cut planning and piece choice remain reachable only through the revert switch NARWHAL_PYTHON_TRIM=1 and through suites that call TrimCmd.execute directly.",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/trim.rs",
+          "spike/test_trim_split_once.py"
+        ],
+        "mutants": [
+          "closed-curve kept spans not joined: a_closed_curve_keeps_one_curve_joined_across_the_seam RED; restored GREEN",
+          "seam rule piece count (one cut of a closed curve trims): one_crossing_of_a_closed_curve_is_not_a_trim RED; restored GREEN",
+          "APPLIED resolves with Done instead of Continue: a_middle_pick_keeps_both_outer_spans_and_the_session_continues RED; restored GREEN",
+          "trimmed cutter not replaced by its pieces: a_trimmed_cutter_keeps_cutting_as_its_pieces RED; restored GREEN",
+          "host seam join dropped: 'native: a closed curve keeps one exact arc curve' RED; restored GREEN",
+          "revert switch ignored: host 'revert switch: NARWHAL_PYTHON_TRIM=1 runs the Python protocol' RED; restored GREEN"
+        ]
+      },
+      "issue": 200,
+      "note": "Retire after one gate qualifies the native default: remove the revert switch and the symbols above together (the surface trim, host picking and _native_trim_pieces stay as host glue)."
     }
   ],
   "tooling_entries": [
