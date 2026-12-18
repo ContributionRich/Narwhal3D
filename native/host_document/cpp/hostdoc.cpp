@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
+#include <ctime>
 #include <functional>
 #include <map>
 #include <memory>
@@ -99,23 +100,59 @@ template <class F> int guard(char** error, F&& f) {
     return 1;
 }
 
+// Every dimension style id an annotation archive of this process has named. A
+// standalone archive has no tables, and openNURBS resets an annotation's style id it
+// cannot find in the archive manifest to the default style (Read3dmReferencedComponentId,
+// MEASURED: a text in style "Mech" came back in the default style), so object_from
+// lists these ids in the reading archive's manifest. Callers hold the Rust-side openNURBS
+// lock, so the registry needs no lock of its own.
+static std::vector<ON_UUID>& annotation_styles() {
+    static std::vector<ON_UUID> ids;
+    return ids;
+}
+static void remember_style(const ON_UUID& id) {
+    if (id == ON_nil_uuid) return;
+    auto& ids = annotation_styles();
+    if (std::find(ids.begin(), ids.end(), id) == ids.end()) ids.push_back(id);
+}
+
 // An object's complete archive: WriteObject of a private duplicate (userdata may
 // DeleteAfterWrite, so the document's own object is never written).
+// openNURBS writes an annotation's style overrides only when its parent style is in the
+// writing archive's manifest (Internal_Write3dmDimStyleOverrides), so the annotation's
+// style is listed there; the result is read back and refused if the overrides were lost.
+static void list_style(const ON_BinaryArchive& archive, const ON_UUID& id) {
+    ON_wString assigned;
+    const_cast<ON_ComponentManifest&>(archive.Manifest())
+        .AddComponentToManifest(ON_ModelComponent::Type::DimStyle, 0, ON_nil_uuid, id,
+                                static_cast<const wchar_t*>(ON_IdToString(id)), assigned);
+}
+
+std::unique_ptr<ON_Object> object_from(const Bytes& bytes);
+
 Bytes archive_of(const ON_Object& object) {
-    if (const auto* a = dynamic_cast<const ON_Annotation*>(&object))
-        if (a->HasDimensionStyleOverrides())
-            throw std::runtime_error("not implemented yet: an annotation with dimension style overrides cannot be carried as one object");
+    const auto* annotation = dynamic_cast<const ON_Annotation*>(&object);
+    if (annotation) remember_style(annotation->DimensionStyleId());
     std::unique_ptr<ON_Object> copy(object.Duplicate());
     if (!copy) throw std::runtime_error("object duplication failed");
     ON_Write3dmBufferArchive archive(0, max_stream, archive_3dm_version, ON::Version());
+    if (annotation && annotation->DimensionStyleId() != ON_nil_uuid) list_style(archive, annotation->DimensionStyleId());
     if (!archive.WriteObject(*copy)) throw std::runtime_error("object serialization failed");
     const auto* d = static_cast<const uint8_t*>(archive.Buffer());
-    return Bytes(d, d + archive.SizeOfArchive());
+    Bytes out(d, d + archive.SizeOfArchive());
+    if (annotation && annotation->HasDimensionStyleOverrides()) {
+        auto back = object_from(out);
+        const auto* b = ON_Annotation::Cast(back.get());
+        if (!b || !b->HasDimensionStyleOverrides())
+            throw std::runtime_error("an annotation's dimension style overrides could not be carried");
+    }
+    return out;
 }
 
 std::unique_ptr<ON_Object> object_from(const Bytes& bytes) {
     ON_Read3dmBufferArchive archive(bytes.size(), bytes.data(), false, archive_3dm_version, ON::Version());
     archive.SetReferencedComponentIndexMapping(false);   // a standalone archive has no tables
+    for (const ON_UUID& id : annotation_styles()) list_style(archive, id);
     ON_Object* raw = nullptr;
     const int rc = archive.ReadObject(&raw);
     std::unique_ptr<ON_Object> owned(raw);
@@ -230,6 +267,11 @@ void put_attributes(Out& o, const ON_3dmObjectAttributes& a, const ONX_Model& m)
     // linetype source and linetype (by id; nil: continuous)
     o.u8(static_cast<uint8_t>(a.LinetypeSource()));
     o.id(component_id(m, ON_ModelComponent::Type::LinePattern, a.m_linetype_index));
+    // print colour source and colour, print width source and width (mm)
+    o.u8(static_cast<uint8_t>(a.PlotColorSource()));
+    o.color(a.m_plot_color);
+    o.u8(static_cast<uint8_t>(a.PlotWeightSource()));
+    o.f64(a.m_plot_weight_mm);
 }
 
 // A component's index by id (-1 for nil); a missing component is refused with `what`.
@@ -281,6 +323,10 @@ void take_attributes(In& in, ON_3dmObjectAttributes& a, const ONX_Model& model) 
     a.SetLinetypeSource(ON::ObjectLinetypeSource(in.u8()));
     a.m_linetype_index = index_of(model, ON_ModelComponent::Type::LinePattern, in.id(),
                                   "an object names a linetype the document does not hold");
+    a.SetPlotColorSource(ON::PlotColorSource(in.u8()));
+    a.m_plot_color = in.color();
+    a.SetPlotWeightSource(ON::PlotWeightSource(in.u8()));
+    a.m_plot_weight_mm = in.f64();
 }
 
 void put_layer(Out& o, const ON_Layer& l) {
@@ -511,20 +557,34 @@ void* nhd_open(const char* path, char** error) {
     return result;
 }
 
+// `YYYYmmdd-HHMMSS` of `secs` (Unix time) in LOCAL time, as the app's autosave stamps
+// (datetime.now().strftime). Writes 16 bytes (NUL included); 0 on success.
+int nhd_local_stamp(int64_t secs, char* out) {
+    const std::time_t t = static_cast<std::time_t>(secs);
+    std::tm tm{};
+#if defined(_WIN32)
+    if (localtime_s(&tm, &t) != 0) return 1;
+#else
+    if (!localtime_r(&t, &tm)) return 1;
+#endif
+    return std::strftime(out, 16, "%Y%m%d-%H%M%S", &tm) == 15 ? 0 : 1;
+}
+
 void nhd_close(void* model) { delete static_cast<Model*>(model); }
 
-uint8_t* nhd_export(void* model, size_t* size, char** error) {
+// The opened model is read-only after open: every entry point below takes `const void*`.
+uint8_t* nhd_export(const void* model, size_t* size, char** error) {
     uint8_t* r = nullptr;
-    guard(error, [&] { r = give(export_model(static_cast<Model*>(model)->model), size); });
+    guard(error, [&] { r = give(export_model(static_cast<const Model*>(model)->model), size); });
     return r;
 }
 
 // The exact geometry and attribute archives of one opened object.
-uint8_t* nhd_object_archive(void* model, const uint8_t* id16, int attributes, size_t* size, char** error) {
+uint8_t* nhd_object_archive(const void* model, const uint8_t* id16, int attributes, size_t* size, char** error) {
     uint8_t* r = nullptr;
     guard(error, [&] {
         ON_UUID id; std::memcpy(&id, id16, 16);
-        const auto* c = geometry_component(static_cast<Model*>(model)->model, id);
+        const auto* c = geometry_component(static_cast<const Model*>(model)->model, id);
         if (!c) throw std::runtime_error("no such object in the opened document");
         r = give(attributes ? archive_of(*c->Attributes(nullptr)) : archive_of(*c->Geometry(nullptr)), size);
     });
@@ -552,6 +612,77 @@ uint8_t* nhd_geometry_info(const uint8_t* bytes, size_t n, size_t* size, char** 
         if (const ON_Brep* brep = ON_Brep::Cast(g.get())) { o.u32(brep->m_F.Count()); o.u8(brep->IsSolid() ? 1 : 0); }
         else { o.u32(0); o.u8(0); }
         put_instance(o, *g);
+        r = give(o.b, size);
+    });
+    return r;
+}
+
+// The What report's geometry facts: class, kind (1 curve, 2 surface, 3 brep, 4 extrusion,
+// 5 mesh, 6 point, 7 point cloud, 8 block instance, 0 other), degree u/v and control-point
+// count u/v of the exact NURBS form (-1 where none), closed u/v, periodic u/v, face count,
+// vertex count, solid, bounding box.
+// Audit: openNURBS IsValid of the geometry: "0" when valid, else "1" and its log (UTF-8).
+uint8_t* nhd_geometry_validity(const uint8_t* bytes, size_t n, size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] {
+        auto g = typed_from<ON_Geometry>(Bytes(bytes, bytes + n), "geometry");
+        ON_wString why;
+        ON_TextLog log(why);
+        std::string text = "0";  // "0": valid; "1" + the log: not valid
+        if (!g->IsValid(&log)) { text = "1" + log_string(why); if (text.size() == 1) text += "openNURBS reports the geometry is not valid"; }
+        r = give(Bytes(text.begin(), text.end()), size);
+    });
+    return r;
+}
+
+uint8_t* nhd_geometry_what(const uint8_t* bytes, size_t n, size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] {
+        auto g = typed_from<ON_Geometry>(Bytes(bytes, bytes + n), "geometry");
+        Out o;
+        o.str(ON_wString(g->ClassId()->ClassName()));
+        int kind = 0, deg[2] = {-1, -1}, cvs[2] = {-1, -1};
+        bool closed[2] = {false, false}, periodic[2] = {false, false}, solid = false;
+        uint32_t faces = 0, vertices = 0;
+        if (const ON_Curve* c = ON_Curve::Cast(g.get())) {
+            kind = 1;
+            ON_NurbsCurve nc;
+            if (c->GetNurbForm(nc) >= 1) { deg[0] = nc.Degree(); cvs[0] = nc.CVCount(); }
+            closed[0] = c->IsClosed(); periodic[0] = c->IsPeriodic();
+        } else if (const ON_Brep* b = ON_Brep::Cast(g.get())) {
+            kind = 3; faces = static_cast<uint32_t>(b->m_F.Count()); vertices = static_cast<uint32_t>(b->m_V.Count());
+            solid = b->IsSolid();
+            if (b->m_F.Count() == 1) {
+                ON_NurbsSurface ns;
+                if (b->m_F[0].GetNurbForm(ns) >= 1)
+                    for (int d = 0; d < 2; ++d) { deg[d] = ns.Degree(d); cvs[d] = ns.CVCount(d); }
+            }
+        } else if (const ON_Surface* sf = ON_Surface::Cast(g.get())) {
+            kind = ON_Extrusion::Cast(sf) ? 4 : 2;
+            ON_NurbsSurface ns;
+            if (sf->GetNurbForm(ns) >= 1)
+                for (int d = 0; d < 2; ++d) { deg[d] = ns.Degree(d); cvs[d] = ns.CVCount(d); }
+            for (int d = 0; d < 2; ++d) { closed[d] = sf->IsClosed(d); periodic[d] = sf->IsPeriodic(d); }
+            if (const ON_Extrusion* e = ON_Extrusion::Cast(sf)) { solid = e->IsSolid(); faces = static_cast<uint32_t>(e->FaceCount()); }
+        } else if (const ON_Mesh* m = ON_Mesh::Cast(g.get())) {
+            kind = 5; faces = static_cast<uint32_t>(m->FaceCount()); vertices = static_cast<uint32_t>(m->VertexCount());
+            closed[0] = m->IsClosed(); solid = m->IsSolid();
+        } else if (ON_Point::Cast(g.get())) {
+            kind = 6; vertices = 1;
+        } else if (const ON_PointCloud* pc = ON_PointCloud::Cast(g.get())) {
+            kind = 7; vertices = static_cast<uint32_t>(pc->PointCount());
+        } else if (ON_InstanceRef::Cast(g.get())) {
+            kind = 8;
+        }
+        o.u8(static_cast<uint8_t>(kind));
+        for (int d = 0; d < 2; ++d) o.i32(deg[d]);
+        for (int d = 0; d < 2; ++d) o.i32(cvs[d]);
+        for (int d = 0; d < 2; ++d) o.u8(closed[d] ? 1 : 0);
+        for (int d = 0; d < 2; ++d) o.u8(periodic[d] ? 1 : 0);
+        o.u32(faces); o.u32(vertices); o.u8(solid ? 1 : 0);
+        ON_BoundingBox box = g->BoundingBox();
+        for (int i = 0; i < 3; ++i) o.f64(box.m_min[i]);
+        for (int i = 0; i < 3; ++i) o.f64(box.m_max[i]);
         r = give(o.b, size);
     });
     return r;
@@ -728,9 +859,26 @@ static void nhf_curve(Out& o, const ON_NurbsCurve& c, int dim) {
     for (int i = 0; i < c.KnotCount(); ++i) o.f64(c.Knot(i));
 }
 
-Bytes brep_nhf(const ON_Brep& b) {
+// topo: "NHF2" -- the vertices, the edges' exact 3-D curves, and per trim its edge (or
+// singular vertex) and direction against the edge (geometry_core brep_from_nhf2_v1).
+Bytes brep_nhf(const ON_Brep& b, bool topo = false) {
     Out o;
-    o.bytes("NHF1", 4);
+    o.bytes(topo ? "NHF2" : "NHF1", 4);
+    if (topo) {
+        o.u32(static_cast<uint32_t>(b.m_V.Count()));
+        for (int i = 0; i < b.m_V.Count(); ++i) { const ON_3dPoint p = b.m_V[i].point; o.f64(p.x); o.f64(p.y); o.f64(p.z); }
+        o.u32(static_cast<uint32_t>(b.m_E.Count()));
+        for (int i = 0; i < b.m_E.Count(); ++i) {
+            const ON_BrepEdge& e = b.m_E[i];
+            ON_NurbsCurve c;
+            // 1: same parameterisation, 2: same point locus (the pcurves are made same-parameter)
+            if (e.GetNurbForm(c) < 1) throw std::runtime_error("not implemented yet: an edge curve without an exact NURBS form");
+            if (e.m_vi[0] < 0 || e.m_vi[1] < 0) throw std::runtime_error("an edge without vertices");
+            o.u32(static_cast<uint32_t>(e.m_vi[0])); o.u32(static_cast<uint32_t>(e.m_vi[1]));
+            nhf_curve(o, c, 3);
+            o.f64(c.Domain()[0]); o.f64(c.Domain()[1]);
+        }
+    }
     o.u32(static_cast<uint32_t>(b.m_F.Count()));
     for (int fi = 0; fi < b.m_F.Count(); ++fi) {
         const ON_BrepFace& f = b.m_F[fi];
@@ -787,6 +935,13 @@ Bytes brep_nhf(const ON_Brep& b) {
                     cv[0] = u0 * w + us * cv[0];   // exact on homogeneous coordinates
                 }
                 o.u8(t.m_type == ON_BrepTrim::singular ? 1 : 0);
+                if (topo) {
+                    if (t.m_ei < 0) {
+                        if (t.m_vi[0] < 0) throw std::runtime_error("a singular trim without a vertex");
+                        o.u32(0xFFFFFFFFu); o.u32(static_cast<uint32_t>(t.m_vi[0]));
+                    } else o.u32(static_cast<uint32_t>(t.m_ei));
+                    o.u8(t.m_bRev3d ? 1 : 0);
+                }
                 nhf_curve(o, c, 2);
             }
         }
@@ -794,15 +949,46 @@ Bytes brep_nhf(const ON_Brep& b) {
     return o.b;
 }
 
-uint8_t* nhd_brep_nhf(const uint8_t* bytes, size_t n, size_t* size, char** error) {
+// A curve or points as "NHC1" for geometry_core wire_from_nhc_v1: u8 kind 1 = one curve
+// (its exact NURBS form, NHF curve layout, then f64 t0, t1), kind 2 = points (u32 count,
+// xyz each). A curve with no exact NURBS form is refused by name.
+uint8_t* nhd_curve_nhc(const uint8_t* bytes, size_t n, size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] {
+        auto g = typed_from<ON_Geometry>(Bytes(bytes, bytes + n), "geometry");
+        Out o;
+        o.bytes("NHC1", 4);
+        if (const ON_Curve* c = ON_Curve::Cast(g.get())) {
+            ON_NurbsCurve nc;
+            // 1: same parameterisation, 2: same point locus -- both exact
+            if (c->GetNurbForm(nc) < 1) throw std::runtime_error("not implemented yet: a curve without an exact NURBS form");
+            nc.ChangeDimension(3);
+            o.u8(1);
+            nhf_curve(o, nc, 3);
+            o.f64(nc.Domain()[0]); o.f64(nc.Domain()[1]);
+        } else if (const ON_Point* p = ON_Point::Cast(g.get())) {
+            o.u8(2); o.u32(1); o.f64(p->point.x); o.f64(p->point.y); o.f64(p->point.z);
+        } else if (const ON_PointCloud* pc = ON_PointCloud::Cast(g.get())) {
+            if (pc->PointCount() == 0) throw std::runtime_error("an empty point cloud");
+            o.u8(2); o.u32(static_cast<uint32_t>(pc->PointCount()));
+            for (int i = 0; i < pc->PointCount(); ++i) { const ON_3dPoint q = pc->m_P[i]; o.f64(q.x); o.f64(q.y); o.f64(q.z); }
+        } else throw std::runtime_error("not a curve or points");
+        r = give(o.b, size);
+    });
+    return r;
+}
+
+uint8_t* nhd_brep_nhf(const uint8_t* bytes, size_t n, int topo, size_t* size, char** error) {
     uint8_t* r = nullptr;
     guard(error, [&] {
         auto g = typed_from<ON_Geometry>(Bytes(bytes, bytes + n), "geometry");
         std::unique_ptr<ON_Brep> owned;
         const ON_Brep* b = ON_Brep::Cast(g.get());
         if (!b) if (const ON_Extrusion* e = ON_Extrusion::Cast(g.get())) { owned.reset(e->BrepForm()); b = owned.get(); }
+        // an untrimmed surface: its brep form is one face on the same surface (exact)
+        if (!b) if (const ON_Surface* s = ON_Surface::Cast(g.get())) { owned.reset(s->BrepForm()); b = owned.get(); }
         if (!b) throw std::runtime_error("not a brep");
-        r = give(brep_nhf(*b), size);
+        r = give(brep_nhf(*b, topo != 0), size);
     });
     return r;
 }
@@ -859,9 +1045,9 @@ uint8_t* nhd_nurbs_surface(int rational, int order_u, int order_v, int count_u, 
 //              geom kind (0 source, 1 archive), [geom blob if 1], [attr fields if attr kind != 0]].
 // Objects of the opened file absent from the plan are deleted; source/source objects stay
 // exactly as read and in their order; every other object is (re)added after them in plan order.
-int nhd_save(void* model, const uint8_t* plan, size_t n, const char* path, char** error) {
+int nhd_save(const void* model, const uint8_t* plan, size_t n, const char* path, char** error) {
     return guard(error, [&] {
-        const Model& open = *static_cast<Model*>(model);
+        const Model& open = *static_cast<const Model*>(model);
         // Removed source components, kept alive while `fresh` borrows their objects (declared
         // first so they outlive it).
         std::map<std::string, ON_ModelComponentReference> held;
@@ -1331,6 +1517,52 @@ int nhd_write_fixture(const char* path, char** error) {
 // objects, a nested block (Outer holds a curve and an instance of Inner), two instances, and
 // one of each annotation class (text, linear dimension, leader, text dot). Ids are fixed:
 // objects 00..00tt, groups ..BB tt, materials ..CC tt, blocks ..DD tt.
+// The audit fixture: a valid line (tag 1), a NURBS curve whose knots decrease (tag 2,
+// invalid), an instance of a block definition the file does not hold (tag 3), an instance
+// (tag 4) of definition "Loop" whose member (0x20) is an instance of Loop itself,.
+extern "C" int nhd_write_audit_fixture(const char* path, char** error) {
+    return guard(error, [&] {
+        ONX_Model model;
+        model.m_settings.m_ModelUnitsAndTolerances.m_unit_system.SetUnitSystem(ON::LengthUnitSystem::Millimeters);
+        const int base = model.AddDefaultLayer(L"Default", ON_Color::Black);
+        model.m_settings.SetCurrentLayerId(ON_Layer::Cast(model.LayerFromIndex(base).ModelComponent())->Id());
+        auto add = [&](ON_Geometry* g, uint8_t tag) {
+            ON_3dmObjectAttributes a;
+            a.m_uuid = ON_nil_uuid; a.m_uuid.Data4[7] = tag; a.m_layer_index = base;
+            if (model.AddModelGeometryComponent(g, &a).IsEmpty()) throw std::runtime_error("the audit fixture refused an object");
+            delete g;
+        };
+        add(new ON_LineCurve(ON_3dPoint(0, 0, 0), ON_3dPoint(1, 0, 0)), 1);
+        ON_NurbsCurve* bad = ON_NurbsCurve::New(3, false, 2, 3);
+        bad->m_knot[0] = 0; bad->m_knot[1] = 2; bad->m_knot[2] = 1;
+        for (int i = 0; i < 3; ++i) bad->SetCV(i, ON_3dPoint(i, 1, 0));
+        add(bad, 2);
+        ON_InstanceRef* ref = new ON_InstanceRef();
+        ref->m_instance_definition_uuid = ON_nil_uuid; ref->m_instance_definition_uuid.Data4[7] = 0x77;
+        ref->m_xform = ON_Xform::IdentityTransformation;
+        add(ref, 3);
+        // a block definition whose member is an instance of itself, and an instance of it
+        ON_UUID loop = ON_nil_uuid; loop.Data4[6] = 0x66; loop.Data4[7] = 1;
+        ON_UUID member = ON_nil_uuid; member.Data4[7] = 0x20;
+        {
+            ON_InstanceRef* self_ref = new ON_InstanceRef();
+            self_ref->m_instance_definition_uuid = loop; self_ref->m_xform = ON_Xform::IdentityTransformation;
+            ON_3dmObjectAttributes a;
+            a.m_uuid = member; a.m_layer_index = base; a.SetMode(ON::idef_object);
+            if (model.AddModelGeometryComponent(self_ref, &a).IsEmpty()) throw std::runtime_error("the audit fixture refused the member");
+            delete self_ref;
+            ON_InstanceDefinition d; d.SetId(loop); d.SetName(L"Loop");
+            ON_SimpleArray<ON_UUID> members; members.Append(member);
+            d.SetInstanceGeometryIdList(members);
+            if (model.AddModelComponent(d, false).IsEmpty()) throw std::runtime_error("the audit fixture refused the definition");
+            ON_InstanceRef* top = new ON_InstanceRef();
+            top->m_instance_definition_uuid = loop; top->m_xform = ON_Xform::IdentityTransformation;
+            add(top, 4);
+        }
+        if (!model.Write(path, 8)) throw std::runtime_error("cannot write the audit fixture");
+    });
+}
+
 extern "C" int nhd_write_structures_fixture(const char* path, char** error) {
     return guard(error, [&] {
         ONX_Model model;
@@ -1452,3 +1684,4 @@ extern "C" double nhd_unit_scale(uint32_t from, uint32_t to) {
         return 0.0;
     return ON::UnitScale(a, b);
 }
+#include "annotation.inc"

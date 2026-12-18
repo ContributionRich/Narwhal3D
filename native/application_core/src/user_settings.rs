@@ -5,7 +5,6 @@
 //! Windows and Linux are supported; other platform identifiers are refused.
 
 use crate::{MAX_OUTPUT_CAPACITY, MIN_OUTPUT_CAPACITY, contain, error, wire};
-use narwhal_platform_host::Os;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::{
@@ -87,50 +86,8 @@ fn parse_platform(platform: Option<&str>) -> Result<Platform, &'static str> {
     }
 }
 
-fn env_nonempty(name: &str) -> Option<String> {
-    std::env::var(name).ok().filter(|value| !value.is_empty())
-}
-
-fn resolve_home(explicit: Option<&str>, platform: Platform) -> Option<PathBuf> {
-    if let Some(value) = explicit {
-        return (!value.is_empty()).then(|| PathBuf::from(value));
-    }
-    match platform {
-        Platform::Windows => {
-            if let Some(profile) = env_nonempty("USERPROFILE") {
-                return Some(PathBuf::from(profile));
-            }
-            if let (Some(drive), Some(path)) = (env_nonempty("HOMEDRIVE"), env_nonempty("HOMEPATH"))
-            {
-                return Some(PathBuf::from(format!("{drive}{path}")));
-            }
-            env_nonempty("HOME").map(PathBuf::from)
-        }
-        Platform::Linux => env_nonempty("HOME").map(PathBuf::from),
-    }
-}
-
-fn expand_user(
-    raw: &str,
-    home: Option<&Path>,
-    platform: Platform,
-) -> Result<PathBuf, &'static str> {
-    if raw == "~" {
-        return home.map(Path::to_path_buf).ok_or("home_not_found");
-    }
-    if let Some(rest) = raw.strip_prefix("~/") {
-        let base = home.ok_or("home_not_found")?;
-        return Ok(base.join(rest));
-    }
-    if platform == Platform::Windows
-        && let Some(rest) = raw.strip_prefix("~\\")
-    {
-        let base = home.ok_or("home_not_found")?;
-        return Ok(base.join(rest));
-    }
-    Ok(PathBuf::from(raw))
-}
-
+/// The settings path, by the one shared implementation (native/app_paths), which
+/// host_document's AutoSave options read too.
 fn resolve_settings_path(
     platform: Option<&str>,
     override_path: Option<&str>,
@@ -138,34 +95,11 @@ fn resolve_settings_path(
     appdata: Option<&str>,
     xdg_config_home: Option<&str>,
 ) -> Result<PathBuf, &'static str> {
-    let platform = parse_platform(platform)?;
-    let home_dir = resolve_home(home, platform);
-    let effective_override = match override_path {
-        Some(value) => (!value.is_empty()).then(|| value.to_string()),
-        None => env_nonempty("NARWHAL3D_SETTINGS_FILE"),
+    let platform = match parse_platform(platform)? {
+        Platform::Windows => narwhal_app_paths::Platform::Windows,
+        Platform::Linux => narwhal_app_paths::Platform::Linux,
     };
-    if let Some(override_str) = effective_override {
-        return expand_user(&override_str, home_dir.as_deref(), platform);
-    }
-    // An explicit argument (even empty) replaces the environment variable.
-    let given = |value: Option<&str>, name: &str| match value {
-        Some(value) => Some(value.to_string()),
-        None => env_nonempty(name),
-    };
-    let lookup = |key: &str| match key {
-        "APPDATA" => given(appdata, "APPDATA"),
-        "XDG_CONFIG_HOME" => given(xdg_config_home, "XDG_CONFIG_HOME"),
-        "HOME" | "USERPROFILE" => home_dir
-            .as_ref()
-            .map(|home| home.to_string_lossy().into_owned()),
-        _ => None,
-    };
-    let (os, folder) = match platform {
-        Platform::Windows => (Os::Windows, "Narwhal3D"),
-        Platform::Linux => (Os::Linux, "narwhal3d"),
-    };
-    let base = os.config_base(lookup).map_err(|_| "home_not_found")?;
-    Ok(base.join(folder).join("preferences.json"))
+    narwhal_app_paths::settings_path(platform, override_path, home, appdata, xdg_config_home)
 }
 
 fn io_error_code(err: &io::Error) -> &'static str {

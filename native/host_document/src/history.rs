@@ -13,8 +13,8 @@ pub(crate) enum Change {
     /// `before`: the object and its position in document order.
     Object {
         id: Id,
-        before: Option<(usize, Object)>,
-        after: Option<(usize, Object)>,
+        before: Option<(usize, Box<Object>)>,
+        after: Option<(usize, Box<Object>)>,
     },
     Layer {
         before: Option<(usize, Layer)>,
@@ -102,7 +102,7 @@ fn apply(doc: &mut Document, change: &Change, forward: bool) {
             match to {
                 Some((at, object)) => {
                     doc.order.insert((*at).min(doc.order.len()), *id);
-                    doc.objects.insert(*id, object.clone());
+                    doc.objects.insert(*id, (**object).clone());
                 }
                 None => {
                     doc.selection.remove(id);
@@ -277,7 +277,7 @@ impl<'a> Transaction<'a> {
         self.record(Change::Object {
             id,
             before: None,
-            after: Some((at, object)),
+            after: Some((at, Box::new(object))),
         });
         Ok(id)
     }
@@ -299,8 +299,8 @@ impl<'a> Transaction<'a> {
         }
         self.record(Change::Object {
             id,
-            before: Some((at, before)),
-            after: Some((at, object)),
+            before: Some((at, Box::new(before))),
+            after: Some((at, Box::new(object))),
         });
         Ok(())
     }
@@ -315,7 +315,7 @@ impl<'a> Transaction<'a> {
         let before = self.doc.objects[&id].clone();
         self.record(Change::Object {
             id,
-            before: Some((at, before)),
+            before: Some((at, Box::new(before))),
             after: None,
         });
         Ok(())
@@ -745,6 +745,16 @@ impl<'a> Transaction<'a> {
         if key.is_empty() {
             return Err(Error::new("refused: a user text key cannot be empty"));
         }
+        if key.starts_with(crate::RESERVED_TEXT_PREFIX) {
+            return Err(Error::new(format!(
+                "refused: user text keys starting \"{}\" are reserved",
+                crate::RESERVED_TEXT_PREFIX
+            )));
+        }
+        self.set_reserved_text(key, value)
+    }
+
+    pub(crate) fn set_reserved_text(&mut self, key: &str, value: Option<&str>) -> Result<()> {
         self.change_tables(|t| {
             set_text(&mut t.document_text, key, value);
             Ok(())
@@ -763,6 +773,99 @@ impl<'a> Transaction<'a> {
             .clone();
         set_text(&mut o.attributes.user_strings, key, value);
         self.replace_object(o)
+    }
+
+    fn edit_attributes(&mut self, id: Id, edit: impl FnOnce(&mut crate::Attributes)) -> Result<()> {
+        let mut o = self
+            .doc
+            .object(id)
+            .ok_or_else(|| Error::new("no such object"))?
+            .clone();
+        edit(&mut o.attributes);
+        self.replace_object(o)
+    }
+
+    /// Properties: the object's name.
+    pub fn set_object_name(&mut self, id: Id, name: &str) -> Result<()> {
+        self.edit_attributes(id, |a| a.name = name.to_owned())
+    }
+
+    /// Properties: move the object to a layer of the document (an unknown layer is refused
+    /// by `replace_object`).
+    pub fn set_object_layer(&mut self, id: Id, layer: Id) -> Result<()> {
+        self.edit_attributes(id, |a| a.layer = layer)
+    }
+
+    /// Properties: display colour and its source (0 layer, 1 object, 2 material, 3 parent).
+    pub fn set_object_color(&mut self, id: Id, source: u8, color: crate::Color) -> Result<()> {
+        if source > 3 {
+            return Err(Error::new("refused: unknown colour source"));
+        }
+        self.edit_attributes(id, |a| {
+            a.color_source = source;
+            a.color = color;
+        })
+    }
+
+    /// Properties: linetype and its source (0 layer, 1 object, 3 parent); `linetype` is one
+    /// of the document's linetypes, or Id::NIL for continuous.
+    pub fn set_object_linetype(&mut self, id: Id, source: u8, linetype: Id) -> Result<()> {
+        if !matches!(source, 0 | 1 | 3) {
+            return Err(Error::new("refused: unknown linetype source"));
+        }
+        if linetype != Id::NIL && !self.doc.linetypes.iter().any(|l| l.id == linetype) {
+            return Err(Error::new("no such linetype"));
+        }
+        self.edit_attributes(id, |a| {
+            a.linetype_source = source;
+            a.linetype = linetype;
+        })
+    }
+
+    /// Properties: render material and its source (0 layer, 1 object, 3 parent); `material`
+    /// is one of the document's materials, or Id::NIL for none.
+    pub fn set_object_material(&mut self, id: Id, source: u8, material: Id) -> Result<()> {
+        if !matches!(source, 0 | 1 | 3) {
+            return Err(Error::new("refused: unknown material source"));
+        }
+        if material != Id::NIL && !self.doc.materials.iter().any(|m| m.id == material) {
+            return Err(Error::new("no such material"));
+        }
+        self.edit_attributes(id, |a| {
+            a.material_source = source;
+            a.material = material;
+        })
+    }
+
+    /// Properties: print colour and its source (0 layer, 1 object, 2 display colour, 3 parent).
+    pub fn set_object_print_color(
+        &mut self,
+        id: Id,
+        source: u8,
+        color: crate::Color,
+    ) -> Result<()> {
+        if source > 3 {
+            return Err(Error::new("refused: unknown print colour source"));
+        }
+        self.edit_attributes(id, |a| {
+            a.print_color_source = source;
+            a.print_color = color;
+        })
+    }
+
+    /// Properties: print width in millimetres (0 default, below 0 not printed) and its
+    /// source (0 layer, 1 object, 3 parent).
+    pub fn set_object_print_width(&mut self, id: Id, source: u8, width: f64) -> Result<()> {
+        if !matches!(source, 0 | 1 | 3) {
+            return Err(Error::new("refused: unknown print width source"));
+        }
+        if !width.is_finite() {
+            return Err(Error::new("refused: the print width must be a number"));
+        }
+        self.edit_attributes(id, |a| {
+            a.print_width_source = source;
+            a.print_width = width;
+        })
     }
 
     /// Replace the named construction planes (names unique and non-empty; axes that make a
@@ -957,7 +1060,7 @@ impl<'a> Transaction<'a> {
             "linetype",
         )?;
         if segments.is_empty()
-            || segments.len() % 2 != 0
+            || !segments.len().is_multiple_of(2)
             || segments
                 .iter()
                 .enumerate()
@@ -1121,9 +1224,11 @@ impl<'a> Transaction<'a> {
     /// a new block definition named `name` with one instance placed by row-major `xform`.
     /// OURS (our documented rule): objects keep their layers by full path (missing layers
     /// are created with the file's settings); groups are not carried; a material or
-    /// linetype this document does not hold falls back to "by layer"; files holding block
-    /// instances are refused by name (not implemented yet). Exact masters travel with
-    /// their objects (re-keyed). Returns the new objects, or the one instance.
+    /// linetype this document does not hold falls back to "by layer". The file's block
+    /// definitions come along re-keyed (members and nested instances remapped); a definition
+    /// whose name this document already uses is renamed to the first free "<name> (2)",
+    /// "<name> (3)", ...; the existing definition is never replaced. Exact masters travel
+    /// with their objects (re-keyed). Returns the new top-level objects, or the one instance.
     pub fn insert_file(
         &mut self,
         path: &std::path::Path,
@@ -1133,14 +1238,38 @@ impl<'a> Transaction<'a> {
         if other.object_ids().is_empty() {
             return Err(Error::new("refused: the file holds no objects to insert"));
         }
-        if other
-            .objects()
-            .any(|o| o.geometry.instance.is_some() || o.attributes.mode == MODE_BLOCK_MEMBER)
-        {
-            return Err(Error::new(
-                "refused: inserting a file that holds blocks is not implemented yet",
-            ));
+        // the file's block definitions, re-keyed; a name this document already uses takes
+        // the first free "<name> (2)", "<name> (3)", ... (OURS)
+        let mut definitions: std::collections::HashMap<Id, Id> = std::collections::HashMap::new();
+        let mut taken: std::collections::HashSet<String> =
+            self.doc.blocks.iter().map(|b| b.name.clone()).collect();
+        let mut new_blocks = Vec::new();
+        for b in other.blocks() {
+            let name = if taken.contains(&b.name) {
+                (2..)
+                    .map(|n| format!("{} ({n})", b.name))
+                    .find(|n| !taken.contains(n))
+                    .expect("a free name")
+            } else {
+                b.name.clone()
+            };
+            taken.insert(name.clone());
+            let id = Id::new_random();
+            definitions.insert(b.id, id);
+            new_blocks.push(crate::BlockDefinition {
+                id,
+                name,
+                members: Vec::new(),
+            });
         }
+        if !new_blocks.is_empty() {
+            let added = new_blocks.clone();
+            self.change_tables(|t| {
+                t.blocks.extend(added);
+                Ok(())
+            })?;
+        }
+        let mut objects: std::collections::HashMap<Id, Id> = std::collections::HashMap::new();
         let mut made = Vec::new();
         for id in other.object_ids().to_vec() {
             let o = other
@@ -1173,7 +1302,50 @@ impl<'a> Transaction<'a> {
                 copy.attributes.linetype = Id::NIL;
                 copy.attributes.linetype_source = crate::SOURCE_LAYER;
             }
-            made.push(self.add_object(copy)?);
+            if let Some(i) = &o.geometry.instance {
+                let definition = *definitions.get(&i.definition).ok_or_else(|| {
+                    Error::new("the file's block instance names a missing definition")
+                })?;
+                let mut bytes: std::sync::Arc<[u8]> =
+                    crate::ffi::build_instance(&definition.0, &i.xform)?.into();
+                for (k, v) in &o.geometry.user_strings {
+                    bytes = crate::ffi::set_user_string(&bytes, k, Some(v))?.into();
+                }
+                copy.geometry = crate::geometry_from(bytes)?;
+            }
+            let new = self.add_object(copy)?;
+            objects.insert(id, new);
+            if o.attributes.mode != MODE_BLOCK_MEMBER {
+                made.push(new);
+            }
+        }
+        if !new_blocks.is_empty() {
+            let members: Vec<(Id, Vec<Id>)> = other
+                .blocks()
+                .iter()
+                .map(|b| {
+                    (
+                        definitions[&b.id],
+                        b.members
+                            .iter()
+                            .filter_map(|m| objects.get(m).copied())
+                            .collect(),
+                    )
+                })
+                .collect();
+            self.change_tables(|t| {
+                for (id, list) in members {
+                    if let Some(b) = t.blocks.iter_mut().find(|b| b.id == id) {
+                        b.members = list;
+                    }
+                }
+                Ok(())
+            })?;
+        }
+        if made.is_empty() {
+            return Err(Error::new(
+                "refused: the file holds only block definitions, no objects to insert",
+            ));
         }
         let Some((name, xform)) = as_block else {
             return Ok(made);

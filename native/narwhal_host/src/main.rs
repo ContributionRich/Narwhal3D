@@ -484,6 +484,14 @@ mod window {
                 el.set_control_flow(winit::event_loop::ControlFlow::WaitUntil(
                     Instant::now() + std::time::Duration::from_millis(50),
                 ));
+            } else if self.app.autosave_settings.is_some() {
+                // The autosave tick runs at least every 30 s (OURS) while idle.
+                el.set_control_flow(winit::event_loop::ControlFlow::WaitUntil(
+                    Instant::now() + std::time::Duration::from_secs(30),
+                ));
+            }
+            if let Err(e) = self.app.autosave_tick(Instant::now()) {
+                self.app.hud.cmd.message(format!("AutoSave: {e}"));
             }
         }
 
@@ -712,6 +720,15 @@ mod window {
             Some(Err(e)) => eprintln!("narwhal automation: {e}"),
             None => {}
         }
+        // A real session autosaves (frame-limited test runs do not) and, opened without a
+        // file, offers the newest recovery file a crashed session left.
+        if args.exit_after.is_none() {
+            let settings = narwhal_host_document::autosave::AutosaveSettings::from_app();
+            if args.file.is_none() {
+                app.offer_recovery(&settings);
+            }
+            app.autosave_settings = Some(settings);
+        }
         app.clipboard = Box::new(SystemClipboard {
             system: arboard::Clipboard::new().ok(),
             memory: None,
@@ -728,6 +745,9 @@ mod window {
             events: args.events,
         };
         el.run_app(&mut win).map_err(|e| e.to_string())?;
+        if let Err(e) = win.app.autosave_finish() {
+            eprintln!("narwhal-host: AutoSave: {e}");
+        }
         win.error.map_or(Ok(()), Err)
     }
 }

@@ -22,12 +22,20 @@
 //!   `narwhal-document-core`'s container, masters carried byte for byte.
 #![deny(unsafe_code)]
 
+pub mod annotation;
+pub mod audit;
+pub mod autosave;
 mod codec;
 pub mod display;
 mod ffi;
 mod history;
 mod io;
+pub mod properties;
+pub mod read_only_model;
+pub mod states;
+pub use audit::{AuditIssue, AuditKind};
 pub use io::{step_unit, MESH_DERIVED, STL_HEADER};
+pub use properties::{GeometryFacts, Representation, WhatReport};
 mod narwhal;
 mod occt;
 mod recipe;
@@ -62,15 +70,24 @@ pub fn brep_signed_volume(bytes: &[u8]) -> Result<f64> {
     }
 }
 pub use history::{Record, Transaction};
+/// Runs `f` holding the process's one openNURBS lock. openNURBS keeps process-wide state
+/// that is not thread-safe, so any other crate that calls openNURBS itself (the host's own
+/// reader glue) must call it through this, never through a second lock. Not reentrant:
+/// `f` must not call back into this crate.
+pub fn with_opennurbs<T>(f: impl FnOnce() -> T) -> T {
+    ffi::locked(f)
+}
 /// openNURBS ON::LengthUnitSystem values for the common units.
 /// The largest preview side `set_preview` accepts (OURS: a host render, scaled down on save).
 pub const MAX_PREVIEW_SIDE: u32 = 8192;
+/// Document user text keys the app reserves for its own file data (OURS).
+pub const RESERVED_TEXT_PREFIX: &str = "Narwhal3D:";
 pub const UNITS_MILLIMETERS: u32 = 2;
 pub const UNITS_CENTIMETERS: u32 = 3;
 pub const UNITS_METERS: u32 = 4;
 pub const UNITS_INCHES: u32 = 8;
 pub const UNITS_FEET: u32 = 9;
-pub use narwhal::NarwhalContract;
+pub use narwhal::{NarwhalContract, NarwhalSnapshot};
 pub use occt::DEFAULT_BINTOOLS_FORMAT;
 
 /// The app's geometry user-string keys (narwhal3d/kernel/__init__.py, narwhal_document.py).
@@ -247,6 +264,14 @@ pub struct Attributes {
     pub linetype_source: u8,
     /// The object's own linetype (Id::NIL: continuous), one of `Document::linetypes`.
     pub linetype: Id,
+    /// ON::plot_color_source (0 layer, 1 object, 2 display colour, 3 parent).
+    pub print_color_source: u8,
+    /// The object's own print colour (used when `print_color_source` is 1).
+    pub print_color: Color,
+    /// ON::plot_weight_source (0 layer, 1 object, 3 parent).
+    pub print_width_source: u8,
+    /// The object's own print width in millimetres: 0 the default width, below 0 not printed.
+    pub print_width: f64,
     /// The attribute record the edited fields above are applied onto.
     pub base: Payload,
 }
@@ -557,7 +582,7 @@ struct Preview {
 }
 
 pub struct Document {
-    native: ffi::Model,
+    native: Arc<ffi::Model>,
     path: Option<PathBuf>,
     units: u32,
     tolerance: f64,
@@ -621,7 +646,7 @@ impl Document {
     fn from_native(native: ffi::Model, path: Option<PathBuf>) -> Result<Self> {
         let export = codec::parse_export(&native.export()?)?;
         let mut doc = Document {
-            native,
+            native: Arc::new(native),
             path,
             units: export.units,
             tolerance: export.tolerance,
@@ -733,6 +758,16 @@ impl Document {
         self.preview_error.as_deref()
     }
 
+    /// The preview image as it is embedded (composited over the tile background when asked).
+    pub(crate) fn preview_image(&self) -> Option<Rgba> {
+        self.preview.as_ref().map(|p| {
+            if p.tile {
+                preview::over_tile_background(&p.image)
+            } else {
+                p.image.clone()
+            }
+        })
+    }
     pub(crate) fn embed_preview(&mut self, document_3dm: &Path) {
         self.preview_error = None;
         let Some(p) = &self.preview else { return };
@@ -760,8 +795,14 @@ impl Document {
         (self.units, self.tolerance)
     }
     /// Document user text (key order kept).
-    pub fn document_user_text(&self) -> &[(String, String)] {
-        &self.document_text
+    /// The document's user text, without the app's reserved entries (keys starting
+    /// [`RESERVED_TEXT_PREFIX`]: layer states, named selections).
+    pub fn document_user_text(&self) -> Vec<(String, String)> {
+        self.document_text
+            .iter()
+            .filter(|(k, _)| !k.starts_with(RESERVED_TEXT_PREFIX))
+            .cloned()
+            .collect()
     }
     pub fn named_cplanes(&self) -> &[NamedCPlane] {
         &self.cplanes
@@ -862,6 +903,10 @@ impl Document {
         std::mem::take(&mut self.changed).into_iter().collect()
     }
     /// Changed since open/save?
+    pub(crate) fn set_recovered(&mut self, original: Option<PathBuf>) {
+        self.path = original;
+        self.modified = true;
+    }
     pub fn is_modified(&self) -> bool {
         self.modified
     }
@@ -900,7 +945,8 @@ impl Document {
     ///   process), DocumentForm = exact;
     /// * only if that fails, the triangulated display proxy (DocumentForm = triangulated)
     ///   with the reason recorded, exactly as the app records onbrep.last_error();
-    /// then tagged as `register_master` tags: KernelShape = a fresh `m-<hex>` key,
+    ///
+    /// Then tagged as `register_master` tags: KernelShape = a fresh `m-<hex>` key,
     /// Representation = analytic-master, plus the recipe when given. Either way the
     /// master is the geometry (and is what .narwhal saves).
     pub fn object_from_master(
@@ -963,6 +1009,10 @@ impl Document {
                 material: Id::NIL,
                 linetype_source: SOURCE_LAYER,
                 linetype: Id::NIL,
+                print_color_source: SOURCE_LAYER,
+                print_color: [0, 0, 0, 255],
+                print_width_source: SOURCE_LAYER,
+                print_width: 0.0,
                 base: Payload::Archive(ffi::default_attributes()?.into()),
             },
             geometry: Geometry {
@@ -1255,7 +1305,7 @@ impl Document {
     /// recipe stays a ref only in a `.narwhal` where it names the object's own master;
     /// anywhere else its exact bytes are embedded (kernel.embed_recipe), or the save is
     /// refused by name. `.narwhal` also binds each master's digest string.
-    pub(crate) fn save_overrides(&self, narwhal: bool) -> Result<(HashMap<Id, Arc<[u8]>>, usize)> {
+    pub(crate) fn save_overrides(&self, narwhal: bool) -> Result<(Overrides, usize)> {
         let mut out = HashMap::new();
         let mut refs_kept = 0;
         for object in self.objects() {
@@ -1302,8 +1352,15 @@ impl Document {
 
     /// An object's exact geometry decoded for display (curves, surfaces, breps with every
     /// trim loop, meshes, points).
+    /// Annotations carry their document description (style sizes, definition points).
     pub fn display(&self, id: Id) -> Result<display::DisplayGeometry> {
-        display::decode(&self.geometry_archive(id)?)
+        let mut d = display::decode(&self.geometry_archive(id)?)?;
+        if let display::DisplayGeometry::Annotation(a) = &mut d {
+            if a.kind != display::AnnotationKind::TextDot {
+                a.info = self.annotation_info(id).ok().map(Box::new);
+            }
+        }
+        Ok(d)
     }
 
     /// The object with one geometry user string set (`Some`) or removed (`None`).
@@ -1414,6 +1471,9 @@ pub(crate) fn geometry_from(bytes: Arc<[u8]>) -> Result<Geometry> {
     })
 }
 
+/// Geometry payloads to write instead of the document's, by object id.
+pub(crate) type Overrides = HashMap<Id, Arc<[u8]>>;
+
 /// Exact geometry builders (openNURBS objects, archived).
 pub mod build {
     use super::{ffi, Error, Result};
@@ -1513,6 +1573,11 @@ pub mod testing {
     /// a nested block with instances, and text, a linear dimension, a leader and a text dot.
     pub fn write_structures_fixture(path: &Path) -> Result<()> {
         ffi::write_structures_fixture(path)
+    }
+    /// Write the audit fixture `.3dm`: a valid line (tag 1), an invalid NURBS curve (tag 2)
+    /// and an instance of a missing block definition (tag 3).
+    pub fn write_audit_fixture(path: &Path) -> Result<()> {
+        ffi::write_audit_fixture(path)
     }
     /// A capped cylinder on an ON_RevSurface whose angle parameter spans `t` (and is
     /// optionally transposed): exercises the exact revolution parameter map.

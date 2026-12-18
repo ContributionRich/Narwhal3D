@@ -1,0 +1,15 @@
+[package]
+name = "narwhal-app-paths"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+publish = false
+description = "The app's settings-file and data-folder locations, shared by every native crate"
+license = "GPL-3.0-or-later"
+
+[lib]
+name = "narwhal_app_paths"
+
+[dependencies]
+
+[workspace]

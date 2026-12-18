@@ -109,7 +109,12 @@ pub enum Click {
     Osnap(usize),
     /// A row of the "Choose object" menu.
     Choose(usize),
+    /// A row of the Properties picker.
+    Prop(usize),
 }
+
+/// An open Properties picker: its top-left and its rows (label, optional swatch).
+pub type PropPopup = ([f64; 2], Vec<(String, Option<[u8; 3]>)>);
 
 /// An open Osnap popup: its top-left and its rows.
 pub type OsnapPopup = ([f64; 2], Vec<(String, bool)>);
@@ -148,6 +153,10 @@ pub struct Marks {
     /// The Gumball: coloured segments and filled triangles (window pixels).
     pub gumball: Vec<(Rgba, [(f64, f64); 2])>,
     pub gumball_tris: Vec<(Rgba, [(f64, f64); 3])>,
+    /// Selected sub-objects (Ctrl+Shift): edge segments, face triangles, vertices.
+    pub parts: Vec<[(f64, f64); 2]>,
+    pub part_tris: Vec<[(f64, f64); 3]>,
+    pub part_points: Vec<(f64, f64)>,
     /// Annotation text: anchor (window pixels), colour, text.
     pub labels: Vec<((f64, f64), Rgba, String)>,
     /// The active object snap: position and its name.
@@ -214,6 +223,8 @@ pub struct HostUi {
     pub osnap_popup: Option<OsnapPopup>,
     /// The open "Choose object" menu: its top-left and row labels.
     pub choose_popup: Option<([f64; 2], Vec<String>)>,
+    /// The open Properties picker: its top-left and rows (label, optional swatch).
+    pub prop_popup: Option<PropPopup>,
     /// The selection rectangle being dragged (`x0, y0, x1, y1`, window pixels).
     pub sel_rect: Option<[f64; 4]>,
 }
@@ -248,6 +259,7 @@ impl HostUi {
             layer_popup: None,
             osnap_popup: None,
             choose_popup: None,
+            prop_popup: None,
             sel_rect: None,
         }
     }
@@ -382,6 +394,15 @@ impl HostUi {
             if inside(card) {
                 return Click::Band;
             }
+        }
+        if let Some((at, rows)) = self.prop_popup.take() {
+            for k in 0..rows.len() {
+                let r = layer_popup::menu_row(at, k);
+                if x >= r[0] && x < r[0] + r[2] && y >= r[1] && y < r[1] + r[3] {
+                    return Click::Prop(k);
+                }
+            }
+            return Click::Band;
         }
         if let Some((at, rows)) = self.choose_popup.take() {
             for k in 0..rows.len() {
@@ -545,6 +566,28 @@ impl HostUi {
                     line.as_bytes(),
                 )?;
             }
+        }
+        // Selected sub-objects in the selection colour (faces translucent).
+        let sel = [1.0, 1.0, 0.0, 1.0];
+        for t in &self.marks.part_tris {
+            let v: Vec<f32> = t
+                .iter()
+                .flat_map(|&(x, y)| [x as f32, (h - y) as f32])
+                .collect();
+            l.tris(&v, [1.0, 1.0, 0.0, 0.35])?;
+        }
+        if !self.marks.parts.is_empty() {
+            l.line_width(3.0)?;
+            for [(x0, y0), (x1, y1)] in &self.marks.parts {
+                l.lines(
+                    &[*x0 as f32, (h - y0) as f32, *x1 as f32, (h - y1) as f32],
+                    sel,
+                )?;
+            }
+            l.line_width(1.0)?;
+        }
+        for (x, y) in &self.marks.part_points {
+            l.rect(flip([x - 3.0, y - 3.0, x + 3.0, y + 3.0]), sel)?;
         }
         for (c, t) in &self.marks.gumball_tris {
             let v: Vec<f32> = t
@@ -778,6 +821,36 @@ impl HostUi {
                 let q = layer_popup::menu_row(*at, k);
                 l.text(
                     q[0] + 10.0,
+                    h - (q[1] + 16.0),
+                    FONT_PX,
+                    0,
+                    token("CONSOLE_TEXT"),
+                    label.as_bytes(),
+                )?;
+            }
+        }
+        // The Properties picker, over the chrome.
+        if let Some((at, rows)) = &self.prop_popup {
+            let r = |q: [f64; 4]| flip([q[0], q[1], q[0] + q[2], q[1] + q[3]]);
+            let last = layer_popup::menu_row(*at, rows.len().saturating_sub(1));
+            let frame = [at[0], at[1], last[2], last[1] + last[3] - at[1]];
+            l.rect(r(frame), token("CONSOLE_BG"))?;
+            for (k, (label, swatch)) in rows.iter().enumerate() {
+                let q = layer_popup::menu_row(*at, k);
+                let mut tx = q[0] + 10.0;
+                if let Some(c) = swatch {
+                    let sw = [q[0] + 8.0, q[1] + 5.0, 14.0, q[3] - 10.0];
+                    let rgba = [
+                        c[0] as f64 / 255.0,
+                        c[1] as f64 / 255.0,
+                        c[2] as f64 / 255.0,
+                        1.0,
+                    ];
+                    l.rect(r(sw), rgba)?;
+                    tx += 20.0;
+                }
+                l.text(
+                    tx,
                     h - (q[1] + 16.0),
                     FONT_PX,
                     0,

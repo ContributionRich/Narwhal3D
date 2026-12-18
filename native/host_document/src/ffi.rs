@@ -7,24 +7,113 @@
 pub(crate) const NOT_BUILT: &str =
     "openNURBS glue not built (set NARWHAL_OPENNURBS_TREE and NARWHAL_OPENNURBS_BUILD)";
 
+pub(crate) use crate::read_only_model::ReadOnly;
+
 #[cfg(has_opennurbs)]
 mod sys {
     use std::ffi::{c_char, c_int, c_void};
     extern "C" {
         pub fn nhd_free(p: *mut c_void);
+        pub fn nhd_build_text(
+            style: *const u8,
+            text_height: f64,
+            arrow_size: f64,
+            plane: *const f64,
+            text: *const c_char,
+            n: usize,
+            height: f64,
+            size: *mut usize,
+            error: *mut *mut c_char,
+        ) -> *mut u8;
+        pub fn nhd_build_leader(
+            style: *const u8,
+            text_height: f64,
+            arrow_size: f64,
+            plane: *const f64,
+            points: *const f64,
+            count: u32,
+            text: *const c_char,
+            n: usize,
+            size: *mut usize,
+            error: *mut *mut c_char,
+        ) -> *mut u8;
+        pub fn nhd_build_dimension(
+            style: *const u8,
+            text_height: f64,
+            arrow_size: f64,
+            plane: *const f64,
+            kind: u32,
+            points: *const f64,
+            size: *mut usize,
+            error: *mut *mut c_char,
+        ) -> *mut u8;
+        pub fn nhd_edit_text(
+            bytes: *const u8,
+            nb: usize,
+            text_height: f64,
+            arrow_size: f64,
+            text: *const c_char,
+            n: usize,
+            size: *mut usize,
+            error: *mut *mut c_char,
+        ) -> *mut u8;
+        pub fn nhd_build_hatch(
+            model: crate::read_only_model::ReadOnly,
+            plan: *const u8,
+            n: usize,
+            pattern: *const u8,
+            rotation: f64,
+            scale: f64,
+            tolerance: f64,
+            size: *mut usize,
+            error: *mut *mut c_char,
+        ) -> *mut u8;
+        pub fn nhd_edit_hatch(
+            model: crate::read_only_model::ReadOnly,
+            bytes: *const u8,
+            nb: usize,
+            pattern: *const u8,
+            rotation: f64,
+            scale: f64,
+            size: *mut usize,
+            error: *mut *mut c_char,
+        ) -> *mut u8;
+        pub fn nhd_annotation_info(
+            model: crate::read_only_model::ReadOnly,
+            bytes: *const u8,
+            nb: usize,
+            units: u32,
+            size: *mut usize,
+            error: *mut *mut c_char,
+        ) -> *mut u8;
         pub fn nhd_new_model() -> *mut c_void;
         pub fn nhd_open(path: *const c_char, error: *mut *mut c_char) -> *mut c_void;
         pub fn nhd_close(model: *mut c_void);
-        pub fn nhd_export(model: *mut c_void, size: *mut usize, error: *mut *mut c_char)
-            -> *mut u8;
+        pub fn nhd_export(
+            model: crate::read_only_model::ReadOnly,
+            size: *mut usize,
+            error: *mut *mut c_char,
+        ) -> *mut u8;
         pub fn nhd_object_archive(
-            model: *mut c_void,
+            model: crate::read_only_model::ReadOnly,
             id: *const u8,
             attributes: c_int,
             size: *mut usize,
             error: *mut *mut c_char,
         ) -> *mut u8;
         pub fn nhd_default_attributes(size: *mut usize, error: *mut *mut c_char) -> *mut u8;
+        pub fn nhd_geometry_validity(
+            bytes: *const u8,
+            n: usize,
+            size: *mut usize,
+            error: *mut *mut c_char,
+        ) -> *mut u8;
+        pub fn nhd_geometry_what(
+            bytes: *const u8,
+            n: usize,
+            size: *mut usize,
+            error: *mut *mut c_char,
+        ) -> *mut u8;
         pub fn nhd_geometry_info(
             bytes: *const u8,
             n: usize,
@@ -45,9 +134,16 @@ mod sys {
             size: *mut usize,
             error: *mut *mut c_char,
         ) -> *mut u8;
+        pub fn nhd_curve_nhc(
+            bytes: *const u8,
+            n: usize,
+            size: *mut usize,
+            error: *mut *mut c_char,
+        ) -> *mut u8;
         pub fn nhd_brep_nhf(
             bytes: *const u8,
             n: usize,
+            topo: i32,
             size: *mut usize,
             error: *mut *mut c_char,
         ) -> *mut u8;
@@ -87,7 +183,7 @@ mod sys {
             error: *mut *mut c_char,
         ) -> *mut u8;
         pub fn nhd_save(
-            model: *mut c_void,
+            model: crate::read_only_model::ReadOnly,
             plan: *const u8,
             n: usize,
             path: *const c_char,
@@ -109,6 +205,8 @@ mod sys {
         ) -> *mut u8;
         pub fn nhd_write_fixture(path: *const c_char, error: *mut *mut c_char) -> c_int;
         pub fn nhd_unit_scale(from: u32, to: u32) -> f64;
+        pub fn nhd_local_stamp(secs: i64, out: *mut c_char) -> c_int;
+        pub fn nhd_write_audit_fixture(path: *const c_char, error: *mut *mut c_char) -> c_int;
         pub fn nhd_write_structures_fixture(path: *const c_char, error: *mut *mut c_char) -> c_int;
         pub fn nhd_display(
             bytes: *const u8,
@@ -171,6 +269,7 @@ mod sys {
 #[cfg(has_opennurbs)]
 mod imp {
     use super::sys;
+    use super::ReadOnly;
     use crate::Error;
     use std::ffi::{c_char, c_void, CStr, CString};
     use std::path::Path;
@@ -201,54 +300,196 @@ mod imp {
         sys::nhd_free(buffer.cast());
         Ok(out)
     }
+    /// openNURBS keeps process-wide state that is not thread-safe (MEASURED: the managed
+    /// font list, ON_ManagedFonts, was corrupted by parallel reads and crashed at exit),
+    /// so every call into it is serialised. A background save holds the lock only for its
+    /// own write.
+    static OPENNURBS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    pub fn locked<T>(f: impl FnOnce() -> T) -> T {
+        let _g = OPENNURBS.lock().unwrap_or_else(|e| e.into_inner());
+        f()
+    }
     macro_rules! call {
         ($f:ident($($a:expr),*)) => {{
             let mut size = 0usize;
             let mut error: *mut c_char = std::ptr::null_mut();
-            unsafe { take(sys::$f($($a,)* &mut size, &mut error), size, error) }
+            locked(|| unsafe { take(sys::$f($($a,)* &mut size, &mut error), size, error) })
         }};
     }
 
     pub struct Model(*mut c_void);
-    // SAFETY: the handle is owned by one Document; openNURBS model access is not shared.
+    // SAFETY: the pointer never leaves this type except as a ReadOnly handle (C++ const
+    // access; see read_only_model), and only Drop (nhd_close) uses it mutably, so the
+    // opened model may be shared with a background save (Document::narwhal_snapshot).
     unsafe impl Send for Model {}
+    unsafe impl Sync for Model {}
     impl Drop for Model {
         fn drop(&mut self) {
-            unsafe { sys::nhd_close(self.0) }
+            locked(|| unsafe { sys::nhd_close(self.0) })
         }
     }
     impl Model {
         pub fn new() -> Result<Self, Error> {
-            Ok(Self(unsafe { sys::nhd_new_model() }))
+            Ok(Self(locked(|| unsafe { sys::nhd_new_model() })))
         }
         pub fn open(path: &Path) -> Result<Self, Error> {
             let p = cpath(path)?;
             let mut error: *mut c_char = std::ptr::null_mut();
-            let m = unsafe { sys::nhd_open(p.as_ptr(), &mut error) };
+            let m = locked(|| unsafe { sys::nhd_open(p.as_ptr(), &mut error) });
             if m.is_null() {
                 return Err(unsafe { take_error(error) });
             }
             Ok(Self(m))
         }
+        fn read(&self) -> ReadOnly {
+            ReadOnly::new(self.0)
+        }
         pub fn export(&self) -> Result<Vec<u8>, Error> {
-            call!(nhd_export(self.0))
+            call!(nhd_export(self.read()))
         }
         pub fn object_archive(&self, id: &[u8; 16], attributes: bool) -> Result<Vec<u8>, Error> {
-            call!(nhd_object_archive(self.0, id.as_ptr(), attributes as i32))
+            call!(nhd_object_archive(
+                self.read(),
+                id.as_ptr(),
+                attributes as i32
+            ))
+        }
+        pub fn build_hatch(
+            &self,
+            plan: &[u8],
+            pattern: &[u8; 16],
+            rotation: f64,
+            scale: f64,
+            tolerance: f64,
+        ) -> Result<Vec<u8>, Error> {
+            call!(nhd_build_hatch(
+                self.read(),
+                plan.as_ptr(),
+                plan.len(),
+                pattern.as_ptr(),
+                rotation,
+                scale,
+                tolerance
+            ))
+        }
+        pub fn edit_hatch(
+            &self,
+            bytes: &[u8],
+            pattern: &[u8; 16],
+            rotation: f64,
+            scale: f64,
+        ) -> Result<Vec<u8>, Error> {
+            call!(nhd_edit_hatch(
+                self.read(),
+                bytes.as_ptr(),
+                bytes.len(),
+                pattern.as_ptr(),
+                rotation,
+                scale
+            ))
+        }
+        pub fn annotation_info(&self, bytes: &[u8], units: u32) -> Result<Vec<u8>, Error> {
+            call!(nhd_annotation_info(
+                self.read(),
+                bytes.as_ptr(),
+                bytes.len(),
+                units
+            ))
         }
         pub fn save(&self, plan: &[u8], path: &Path) -> Result<(), Error> {
             let p = cpath(path)?;
             let mut error: *mut c_char = std::ptr::null_mut();
-            match unsafe {
-                sys::nhd_save(self.0, plan.as_ptr(), plan.len(), p.as_ptr(), &mut error)
-            } {
+            match locked(|| unsafe {
+                sys::nhd_save(
+                    self.read(),
+                    plan.as_ptr(),
+                    plan.len(),
+                    p.as_ptr(),
+                    &mut error,
+                )
+            }) {
                 0 => Ok(()),
                 _ => Err(unsafe { take_error(error) }),
             }
         }
     }
+    /// `style`: (id, text height, arrow size); `plane`: origin, x axis, y axis.
+    pub fn build_text(
+        style: (&[u8; 16], f64, f64),
+        plane: &[f64; 9],
+        text: &str,
+        height: f64,
+    ) -> Result<Vec<u8>, Error> {
+        call!(nhd_build_text(
+            style.0.as_ptr(),
+            style.1,
+            style.2,
+            plane.as_ptr(),
+            text.as_ptr().cast(),
+            text.len(),
+            height
+        ))
+    }
+    pub fn build_leader(
+        style: (&[u8; 16], f64, f64),
+        plane: &[f64; 9],
+        points: &[[f64; 3]],
+        text: &str,
+    ) -> Result<Vec<u8>, Error> {
+        call!(nhd_build_leader(
+            style.0.as_ptr(),
+            style.1,
+            style.2,
+            plane.as_ptr(),
+            points.as_ptr().cast(),
+            points.len() as u32,
+            text.as_ptr().cast(),
+            text.len()
+        ))
+    }
+    pub fn build_dimension(
+        style: (&[u8; 16], f64, f64),
+        plane: &[f64; 9],
+        kind: u32,
+        points: &[[f64; 3]; 4],
+    ) -> Result<Vec<u8>, Error> {
+        call!(nhd_build_dimension(
+            style.0.as_ptr(),
+            style.1,
+            style.2,
+            plane.as_ptr(),
+            kind,
+            points.as_ptr().cast()
+        ))
+    }
+    pub fn edit_text(bytes: &[u8], style: (f64, f64), text: &str) -> Result<Vec<u8>, Error> {
+        call!(nhd_edit_text(
+            bytes.as_ptr(),
+            bytes.len(),
+            style.0,
+            style.1,
+            text.as_ptr().cast(),
+            text.len()
+        ))
+    }
     pub fn default_attributes() -> Result<Vec<u8>, Error> {
         call!(nhd_default_attributes())
+    }
+    /// `YYYYmmdd-HHMMSS` of Unix time `secs` in local time.
+    pub fn local_stamp(secs: i64) -> Result<String, Error> {
+        let mut out = [0 as c_char; 16];
+        if locked(|| unsafe { sys::nhd_local_stamp(secs, out.as_mut_ptr()) }) != 0 {
+            return Err(Error::new("the local time cannot be formatted"));
+        }
+        Ok(unsafe { CStr::from_ptr(out.as_ptr()) }
+            .to_string_lossy()
+            .into_owned())
+    }
+    pub fn geometry_validity(bytes: &[u8]) -> Result<Vec<u8>, Error> {
+        call!(nhd_geometry_validity(bytes.as_ptr(), bytes.len()))
+    }
+    pub fn geometry_what(bytes: &[u8]) -> Result<Vec<u8>, Error> {
+        call!(nhd_geometry_what(bytes.as_ptr(), bytes.len()))
     }
     pub fn geometry_info(bytes: &[u8]) -> Result<Vec<u8>, Error> {
         call!(nhd_geometry_info(bytes.as_ptr(), bytes.len()))
@@ -268,7 +509,15 @@ mod imp {
         call!(nhd_brep_flip(bytes.as_ptr(), bytes.len()))
     }
     pub fn nhf(bytes: &[u8]) -> Result<Vec<u8>, Error> {
-        call!(nhd_brep_nhf(bytes.as_ptr(), bytes.len()))
+        call!(nhd_brep_nhf(bytes.as_ptr(), bytes.len(), 0))
+    }
+    /// A curve or points as "NHC1" for geometry_core's exact edge/wire/vertex build.
+    pub fn nhc(bytes: &[u8]) -> Result<Vec<u8>, Error> {
+        call!(nhd_curve_nhc(bytes.as_ptr(), bytes.len()))
+    }
+    /// The brep with its topology ("NHF2") for geometry_core's exact export build.
+    pub fn nhf_topology(bytes: &[u8]) -> Result<Vec<u8>, Error> {
+        call!(nhd_brep_nhf(bytes.as_ptr(), bytes.len(), 1))
     }
     pub fn signed_volume(bytes: &[u8]) -> Result<Vec<u8>, Error> {
         call!(nhd_brep_signed_volume(bytes.as_ptr(), bytes.len()))
@@ -336,7 +585,7 @@ mod imp {
         call!(nhd_brep_from_description(text.as_ptr().cast(), text.len()))
     }
     pub fn unit_scale(from: u32, to: u32) -> f64 {
-        unsafe { sys::nhd_unit_scale(from, to) }
+        locked(|| unsafe { sys::nhd_unit_scale(from, to) })
     }
     pub fn build_instance(id: &[u8; 16], m: &[f64; 16]) -> Result<Vec<u8>, Error> {
         call!(nhd_build_instance(id.as_ptr(), m.as_ptr()))
@@ -373,7 +622,15 @@ mod imp {
     pub fn write_fixture(path: &Path) -> Result<(), Error> {
         let p = cpath(path)?;
         let mut error: *mut c_char = std::ptr::null_mut();
-        match unsafe { sys::nhd_write_fixture(p.as_ptr(), &mut error) } {
+        match locked(|| unsafe { sys::nhd_write_fixture(p.as_ptr(), &mut error) }) {
+            0 => Ok(()),
+            _ => Err(unsafe { take_error(error) }),
+        }
+    }
+    pub fn write_audit_fixture(path: &Path) -> Result<(), Error> {
+        let p = cpath(path)?;
+        let mut error: *mut c_char = std::ptr::null_mut();
+        match locked(|| unsafe { sys::nhd_write_audit_fixture(p.as_ptr(), &mut error) }) {
             0 => Ok(()),
             _ => Err(unsafe { take_error(error) }),
         }
@@ -381,7 +638,7 @@ mod imp {
     pub fn write_structures_fixture(path: &Path) -> Result<(), Error> {
         let p = cpath(path)?;
         let mut error: *mut c_char = std::ptr::null_mut();
-        match unsafe { sys::nhd_write_structures_fixture(p.as_ptr(), &mut error) } {
+        match locked(|| unsafe { sys::nhd_write_structures_fixture(p.as_ptr(), &mut error) }) {
             0 => Ok(()),
             _ => Err(unsafe { take_error(error) }),
         }
@@ -390,6 +647,9 @@ mod imp {
 
 #[cfg(not(has_opennurbs))]
 mod imp {
+    pub fn locked<T>(f: impl FnOnce() -> T) -> T {
+        f()
+    }
     use super::NOT_BUILT;
     use crate::Error;
     use std::path::Path;
@@ -413,11 +673,63 @@ mod imp {
         pub fn save(&self, _: &[u8], _: &Path) -> Result<(), Error> {
             no()
         }
+        pub fn build_hatch(
+            &self,
+            _: &[u8],
+            _: &[u8; 16],
+            _: f64,
+            _: f64,
+            _: f64,
+        ) -> Result<Vec<u8>, Error> {
+            no()
+        }
+        pub fn edit_hatch(&self, _: &[u8], _: &[u8; 16], _: f64, _: f64) -> Result<Vec<u8>, Error> {
+            no()
+        }
+        pub fn annotation_info(&self, _: &[u8], _: u32) -> Result<Vec<u8>, Error> {
+            no()
+        }
     }
     pub fn default_attributes() -> Result<Vec<u8>, Error> {
         no()
     }
+    pub fn build_text(
+        _: (&[u8; 16], f64, f64),
+        _: &[f64; 9],
+        _: &str,
+        _: f64,
+    ) -> Result<Vec<u8>, Error> {
+        no()
+    }
+    pub fn build_leader(
+        _: (&[u8; 16], f64, f64),
+        _: &[f64; 9],
+        _: &[[f64; 3]],
+        _: &str,
+    ) -> Result<Vec<u8>, Error> {
+        no()
+    }
+    pub fn build_dimension(
+        _: (&[u8; 16], f64, f64),
+        _: &[f64; 9],
+        _: u32,
+        _: &[[f64; 3]; 4],
+    ) -> Result<Vec<u8>, Error> {
+        no()
+    }
+    pub fn edit_text(_: &[u8], _: (f64, f64), _: &str) -> Result<Vec<u8>, Error> {
+        no()
+    }
     pub fn geometry_info(_: &[u8]) -> Result<Vec<u8>, Error> {
+        no()
+    }
+    pub fn geometry_what(_: &[u8]) -> Result<Vec<u8>, Error> {
+        no()
+    }
+    pub fn geometry_validity(_: &[u8]) -> Result<Vec<u8>, Error> {
+        no()
+    }
+    pub fn local_stamp(_: i64) -> Result<String, Error> {
         no()
     }
     pub fn set_user_string(_: &[u8], _: &str, _: Option<&str>) -> Result<Vec<u8>, Error> {
@@ -430,6 +742,12 @@ mod imp {
         no()
     }
     pub fn nhf(_: &[u8]) -> Result<Vec<u8>, Error> {
+        no()
+    }
+    pub fn nhf_topology(_: &[u8]) -> Result<Vec<u8>, Error> {
+        no()
+    }
+    pub fn nhc(_: &[u8]) -> Result<Vec<u8>, Error> {
         no()
     }
     pub fn signed_volume(_: &[u8]) -> Result<Vec<u8>, Error> {
@@ -492,6 +810,9 @@ mod imp {
         no()
     }
     pub fn write_structures_fixture(_: &Path) -> Result<(), Error> {
+        no()
+    }
+    pub fn write_audit_fixture(_: &Path) -> Result<(), Error> {
         no()
     }
     pub fn testing_cylinder(_: f64, _: f64, _: [f64; 2], _: bool) -> Result<Vec<u8>, Error> {

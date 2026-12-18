@@ -40,7 +40,18 @@ fn err(e: hd::Error) -> String {
     e.message().to_string()
 }
 
-/// A host curve as an exact openNURBS archive; anything else is refused by name.
+/// A surface object as the display decodes one: a single face with no trim loops and
+/// no edges (not a polysurface, not a trimmed brep face).
+pub fn surface_object(faces: &[crate::document::Face], edges: &[NurbsCurve]) -> bool {
+    faces.len() == 1
+        && edges.is_empty()
+        && faces[0].outer_loop.is_empty()
+        && faces[0].inner_loops.is_empty()
+        && faces[0].uv_loops.is_empty()
+}
+
+/// A host curve or surface as an exact openNURBS archive; anything else is refused by
+/// name.
 pub fn encode(g: &Geometry) -> Result<std::sync::Arc<[u8]>, String> {
     match g {
         Geometry::Curve(c) => {
@@ -54,6 +65,24 @@ pub fn encode(g: &Geometry) -> Result<std::sync::Arc<[u8]>, String> {
                 .map_err(err)
         }
         Geometry::Point(p) => hd::build::point(*p).map_err(err),
+        // A surface object (one untrimmed face, no edges): its exact NURBS surface.
+        Geometry::Brep { faces, edges } if surface_object(faces, edges) => {
+            let s = &faces[0].surface;
+            let cv: Vec<f64> = if s.rational {
+                s.cvs.clone()
+            } else {
+                s.cvs.chunks(4).flat_map(|p| p[..3].to_vec()).collect()
+            };
+            hd::build::nurbs_surface(
+                s.rational,
+                [s.order[0] as i32, s.order[1] as i32],
+                [s.count[0] as i32, s.count[1] as i32],
+                &cv,
+                &s.knots[0],
+                &s.knots[1],
+            )
+            .map_err(err)
+        }
         other => Err(format!(
             "{}: the native document cannot store it yet (host_document builds curves, \
              points and boxes only)",
@@ -102,6 +131,17 @@ impl Authority {
             },
             shown,
         ))
+    }
+
+    /// The authority over an already-read document (e.g. a recovery file).
+    pub fn from_document(doc: hd::Document) -> Self {
+        Self {
+            doc,
+            pending_xform: None,
+            pending_copies: Vec::new(),
+            pending_archive: None,
+            current_layer: None,
+        }
     }
 
     /// The current layer (where new objects go).
@@ -429,6 +469,17 @@ impl Authority {
                     new
                 }
                 (Some(_), Some(m)) => self.doc.transformed_object(id, &m).map_err(err)?,
+                // A solid rebuilt in place (a face or edge moved): the new exact master,
+                // with the object's attributes.
+                (Some(old), None) if matches!(o.geometry, Geometry::Solid(_)) => {
+                    let Geometry::Solid(source) = &o.geometry else {
+                        unreachable!()
+                    };
+                    let attributes = old.attributes.clone();
+                    let mut new = self.master_object(source, attributes.layer)?;
+                    new.attributes = attributes;
+                    new
+                }
                 (None, _) if copies.len() > 0 => {
                     let (from, m) = copies.next().expect("non-empty");
                     // A copy keeps its source's attributes (layer included), as the reference application's.
@@ -476,6 +527,308 @@ impl Authority {
         }
         .map_err(err)
     }
+
+    /// Import a file as ONE Undo step: STEP (.step/.stp) as exact OCCT masters on the
+    /// current layer, or another .3dm/.narwhal as loose objects keeping their layer paths
+    /// (host_document's Insert rules). Returns how many objects arrived.
+    pub fn import(&mut self, path: &Path) -> Result<usize, String> {
+        let layer = self.layer()?;
+        let step = has_ext(path, &["step", "stp"]);
+        if !step && !has_ext(path, &["3dm", "narwhal"]) {
+            return Err(format!(
+                "refused: importing {} is not implemented yet (STEP, .3dm and .narwhal are)",
+                path.display()
+            ));
+        }
+        let mut t = self.doc.begin("Import");
+        let made = if step {
+            t.import_step(path, layer)
+        } else {
+            t.insert_file(path, None)
+        };
+        match made {
+            Ok(ids) => {
+                t.commit();
+                Ok(ids.len())
+            }
+            Err(e) => {
+                t.cancel();
+                Err(e.message().to_string())
+            }
+        }
+    }
+
+    /// Insert a .3dm/.narwhal as a new block definition named after the file, with one
+    /// instance placed by `xform` (row-major 4x4: the Insert prompts' point, scale and
+    /// rotation). ONE Undo step. Returns the block name.
+    pub fn insert(&mut self, path: &Path, xform: [f64; 16]) -> Result<String, String> {
+        if !has_ext(path, &["3dm", "narwhal"]) {
+            return Err(format!(
+                "refused: Insert reads .3dm and .narwhal files, not {}",
+                path.display()
+            ));
+        }
+        let name = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .ok_or("refused: the file name is not text")?
+            .to_string();
+        let mut t = self.doc.begin("Insert");
+        match t.insert_file(path, Some((&name, xform))) {
+            Ok(_) => {
+                t.commit();
+                Ok(name)
+            }
+            Err(e) => {
+                t.cancel();
+                Err(e.message().to_string())
+            }
+        }
+    }
+
+    /// Export `ids` by extension: STEP (exact masters only; faceted or master-less objects
+    /// are refused by name) or binary STL (mesh objects only). Nothing else is written.
+    pub fn export(&self, ids: &[hd::Id], path: &Path) -> Result<(), String> {
+        if has_ext(path, &["step", "stp"]) {
+            self.doc.export_step(ids, path).map_err(err)
+        } else if has_ext(path, &["stl"]) {
+            self.doc.export_stl(ids, path).map_err(err)
+        } else {
+            Err(format!(
+                "refused: exporting {} is not implemented yet (STEP and STL are)",
+                path.display()
+            ))
+        }
+    }
+
+    /// Purge unused block definitions, layers, materials and linetypes as ONE Undo step.
+    pub fn purge(&mut self) -> Result<String, String> {
+        let mut t = self.doc.begin("Purge");
+        match t.purge() {
+            Ok(r) => {
+                t.commit();
+                Ok(format!(
+                    "Purged {} block definition(s), {} layer(s), {} material(s), {} linetype(s)",
+                    r.blocks.len(),
+                    r.layers.len(),
+                    r.materials.len(),
+                    r.linetypes.len()
+                ))
+            }
+            Err(e) => {
+                t.cancel();
+                Err(e.message().to_string())
+            }
+        }
+    }
+}
+
+impl Authority {
+    /// Runs `f` as ONE Undo step named `title`: committed when it succeeds, cancelled
+    /// (nothing recorded) when it fails.
+    pub fn step<T>(
+        &mut self,
+        title: &str,
+        f: impl FnOnce(&mut hd::Transaction<'_>) -> hd::Result<T>,
+    ) -> Result<T, String> {
+        let mut t = self.doc.begin(title);
+        match f(&mut t) {
+            Ok(v) => {
+                t.commit();
+                Ok(v)
+            }
+            Err(e) => {
+                t.cancel();
+                Err(e.message().to_string())
+            }
+        }
+    }
+}
+
+impl Authority {
+    /// Properties edits on `ids` as ONE Undo step: `name` (SetObjectName) and/or `layer`
+    /// (ChangeLayer / ChangeToCurrentLayer). Returns how many objects changed.
+    pub fn set_properties(
+        &mut self,
+        ids: &[hd::Id],
+        name: Option<&str>,
+        layer: Option<hd::Id>,
+    ) -> Result<usize, String> {
+        if ids.is_empty() {
+            return Err("select objects first".into());
+        }
+        let mut t = self.doc.begin("Properties");
+        let done = (|| {
+            for id in ids {
+                if let Some(n) = name {
+                    t.set_object_name(*id, n)?;
+                }
+                if let Some(l) = layer {
+                    t.set_object_layer(*id, l)?;
+                }
+            }
+            Ok::<_, hd::Error>(())
+        })();
+        match done {
+            Ok(()) => {
+                t.commit();
+                Ok(ids.len())
+            }
+            Err(e) => {
+                t.cancel();
+                Err(e.message().to_string())
+            }
+        }
+    }
+
+    fn each(
+        &mut self,
+        ids: &[hd::Id],
+        f: impl Fn(&mut hd::Transaction<'_>, hd::Id) -> hd::Result<()>,
+    ) -> Result<usize, String> {
+        if ids.is_empty() {
+            return Err("select objects first".into());
+        }
+        self.step("Properties", |t| {
+            for id in ids {
+                f(t, *id)?;
+            }
+            Ok(ids.len())
+        })
+    }
+
+    /// Properties: display colour and its source (0 layer, 1 object, 2 material, 3
+    /// parent) on `ids`, ONE Undo step.
+    pub fn set_object_color(
+        &mut self,
+        ids: &[hd::Id],
+        source: u8,
+        color: hd::Color,
+    ) -> Result<usize, String> {
+        self.each(ids, |t, id| t.set_object_color(id, source, color))
+    }
+    /// Properties: linetype (Id::NIL continuous) and its source, ONE Undo step.
+    pub fn set_object_linetype(
+        &mut self,
+        ids: &[hd::Id],
+        source: u8,
+        linetype: hd::Id,
+    ) -> Result<usize, String> {
+        self.each(ids, |t, id| t.set_object_linetype(id, source, linetype))
+    }
+    /// Properties: render material (Id::NIL none) and its source, ONE Undo step.
+    pub fn set_object_material(
+        &mut self,
+        ids: &[hd::Id],
+        source: u8,
+        material: hd::Id,
+    ) -> Result<usize, String> {
+        self.each(ids, |t, id| t.set_object_material(id, source, material))
+    }
+    /// Properties: print colour and its source (2: the display colour), ONE Undo step.
+    pub fn set_object_print_color(
+        &mut self,
+        ids: &[hd::Id],
+        source: u8,
+        color: hd::Color,
+    ) -> Result<usize, String> {
+        self.each(ids, |t, id| t.set_object_print_color(id, source, color))
+    }
+    /// Properties: print width in mm (0 default, below 0 not printed) and its source,
+    /// ONE Undo step.
+    pub fn set_object_print_width(
+        &mut self,
+        ids: &[hd::Id],
+        source: u8,
+        width: f64,
+    ) -> Result<usize, String> {
+        self.each(ids, |t, id| t.set_object_print_width(id, source, width))
+    }
+
+    /// The layer named by a full path ("A::B") or, if unique, a bare name.
+    pub fn find_layer(&self, text: &str) -> Result<hd::Id, String> {
+        let text = text.trim();
+        if let Some(id) = self.doc.layer_by_path(text) {
+            return Ok(id);
+        }
+        let hits: Vec<hd::Id> = self
+            .doc
+            .layers()
+            .iter()
+            .filter(|l| l.name.eq_ignore_ascii_case(text))
+            .map(|l| l.id)
+            .collect();
+        match hits.as_slice() {
+            [one] => Ok(*one),
+            [] => Err(format!("no layer named {text:?}")),
+            _ => Err(format!(
+                "{text:?} names several layers; type its full path (A::B)"
+            )),
+        }
+    }
+
+    /// the reference application's What, one paragraph per object (host_document's report).
+    pub fn what(&self, id: hd::Id) -> Result<String, String> {
+        let r = self.doc.what(id).map_err(err)?;
+        let f = &r.facts;
+        let o = self.doc.object(id).ok_or("no such object")?;
+        let layer = self
+            .doc
+            .layer_full_path(o.attributes.layer)
+            .unwrap_or_default();
+        let mut out = format!("{} on layer {layer:?}", r.type_name);
+        if !o.attributes.name.is_empty() {
+            out.push_str(&format!(", named {:?}", o.attributes.name));
+        }
+        if f.degree[0] >= 0 {
+            out.push_str(&format!(", degree {}", f.degree[0]));
+            if f.degree[1] >= 0 {
+                out.push_str(&format!(" x {}", f.degree[1]));
+            }
+        }
+        if f.control_points[0] >= 0 {
+            out.push_str(&format!(", {} control points", f.control_points[0]));
+            if f.control_points[1] >= 0 {
+                out.push_str(&format!(" x {}", f.control_points[1]));
+            }
+        }
+        if f.faces > 0 {
+            out.push_str(&format!(", {} faces", f.faces));
+        }
+        if f.closed[0] {
+            out.push_str(", closed");
+        }
+        if f.solid {
+            out.push_str(", solid");
+        }
+        let e = f.extents;
+        out.push_str(&format!(
+            ", extents ({:.3}, {:.3}, {:.3}) to ({:.3}, {:.3}, {:.3}); {}",
+            e[0],
+            e[1],
+            e[2],
+            e[3],
+            e[4],
+            e[5],
+            match r.representation {
+                hd::properties::Representation::ExactMaster => "exact (OCCT master)",
+                hd::properties::Representation::Exact => "exact",
+                hd::properties::Representation::Mesh => "mesh",
+                hd::properties::Representation::MeshDerived => "faceted (mesh-derived)",
+                hd::properties::Representation::MissingMaster =>
+                    "its exact master is missing: the display is not the geometry",
+                hd::properties::Representation::Instance => "block instance",
+                hd::properties::Representation::Other => "not geometry",
+            }
+        ));
+        Ok(out)
+    }
+}
+
+fn has_ext(path: &Path, exts: &[&str]) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| exts.iter().any(|x| e.eq_ignore_ascii_case(x)))
 }
 
 /// `.narwhal` (the app's package: OCCT masters byte for byte) or else `.3dm` (masters
@@ -558,10 +911,15 @@ pub const DIMENSION_DECIMALS: usize = 2;
 /// its "<>" text replaced by the measurement at the text point; text and other
 /// dimensions are text at the plane origin / text point; a text dot at its centre.
 pub fn annotation(a: &hd::display::Annotation) -> Geometry {
+    use hd::annotation::{AnnotationKind as I, DimensionKind as D};
     use hd::display::AnnotationKind as K;
+    type P3 = crate::tess::P3;
     let p = &a.points;
-    let text = match a.measurement {
-        Some(m) if a.text.contains("<>") || a.text.is_empty() => {
+    let info = a.info.as_ref();
+    let text = match (info, a.measurement) {
+        // The document's displayed text (a dimension's measurement in its units).
+        (Some(i), _) if !i.display_text.is_empty() || i.text.is_empty() => i.display_text.clone(),
+        (_, Some(m)) if a.text.contains("<>") || a.text.is_empty() => {
             let v = format!("{m:.DIMENSION_DECIMALS$}");
             if a.text.is_empty() {
                 v
@@ -571,18 +929,163 @@ pub fn annotation(a: &hd::display::Annotation) -> Geometry {
         }
         _ => a.text.clone(),
     };
-    let (lines, at) = match a.kind {
-        K::Leader => (vec![p.clone()], p.last().copied()),
-        K::LinearDimension if p.len() >= 6 => (
-            vec![vec![p[0], p[2]], vec![p[1], p[3]], vec![p[2], p[3]]],
+    let sub = |a: P3, b: P3| [0, 1, 2].map(|i| a[i] - b[i]);
+    let len = |d: P3| (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+    let unit = |d: P3| {
+        let l = len(d);
+        (l > 1e-12).then(|| d.map(|v| v / l))
+    };
+    let cross = |x: P3, y: P3| {
+        [
+            x[1] * y[2] - x[2] * y[1],
+            x[2] * y[0] - x[0] * y[2],
+            x[0] * y[1] - x[1] * y[0],
+        ]
+    };
+    let n = cross(a.plane[1], a.plane[2]);
+    // OURS when the document gives no size: 1 unit.
+    let size = info.map_or(1.0, |i| i.arrow_size);
+    // An open arrowhead at `tip` pointing away from `from`, in the annotation plane,
+    // `size` long, 15 degrees each side. OURS: the open shape.
+    let arrow = |tip: P3, from: P3| -> Vec<P3> {
+        let Some(d) = unit(sub(from, tip)) else {
+            return Vec::new();
+        };
+        let side = cross(n, d);
+        let (c, s) = (15f64.to_radians().cos(), 15f64.to_radians().sin());
+        let wing = |k: f64| [0, 1, 2].map(|i| tip[i] + (d[i] * c + side[i] * s * k) * size);
+        vec![wing(1.0), tip, wing(-1.0)]
+    };
+    // The arc about `c` of radius `r` in the (u, v) plane from angle t0 to t1.
+    let arc = |c: P3, r: f64, u: P3, v: P3, t0: f64, t1: f64| -> Vec<P3> {
+        let k = ((t1 - t0).abs() / 5f64.to_radians()).ceil().max(2.0) as usize;
+        (0..=k)
+            .map(|j| {
+                let t = t0 + (t1 - t0) * j as f64 / k as f64;
+                [0, 1, 2].map(|i| c[i] + r * (u[i] * t.cos() + v[i] * t.sin()))
+            })
+            .collect()
+    };
+    let kind = info.map(|i| i.kind);
+    let (lines, at) = match (a.kind, kind) {
+        (K::Leader, _) if p.len() >= 2 => (vec![p.clone(), arrow(p[0], p[1])], p.last().copied()),
+        (K::Leader, _) => (vec![p.clone()], p.last().copied()),
+        (K::LinearDimension, _) if p.len() >= 6 => (
+            vec![
+                vec![p[0], p[2]],
+                vec![p[1], p[3]],
+                vec![p[2], p[3]],
+                arrow(p[2], p[3]),
+                arrow(p[3], p[2]),
+            ],
             Some(p[5]),
         ),
-        K::Text => (Vec::new(), Some(a.plane[0])),
-        K::LinearDimension | K::OtherDimension | K::TextDot => (Vec::new(), p.last().copied()),
+        // centre, ray points, arrow points (on the arc), dimension-line point, text.
+        (_, Some(I::Dimension(D::Angular))) => {
+            let q = &info.expect("kind").points;
+            match (q.len() >= 7).then(|| unit(sub(q[3], q[0]))).flatten() {
+                Some(u) => {
+                    let c = q[0];
+                    let r = len(sub(q[5], c));
+                    let v = cross(n, u);
+                    let ang = |p: P3| {
+                        let d = sub(p, c);
+                        let (x, y) = (
+                            d[0] * u[0] + d[1] * u[1] + d[2] * u[2],
+                            d[0] * v[0] + d[1] * v[1] + d[2] * v[2],
+                        );
+                        y.atan2(x)
+                    };
+                    let (t1, tm) = (ang(q[4]), ang(q[5]));
+                    // Sweep from the first arrow (angle 0) to the second through the
+                    // dimension-line point.
+                    let norm = |t: f64| t.rem_euclid(std::f64::consts::TAU);
+                    let t1 = if norm(tm) <= norm(t1) {
+                        norm(t1)
+                    } else {
+                        norm(t1) - std::f64::consts::TAU
+                    };
+                    let arc_pts = arc(c, r, u, v, 0.0, t1);
+                    let m = arc_pts.len();
+                    let mut l = vec![vec![q[1], q[3]], vec![q[2], q[4]]];
+                    l.push(arrow(arc_pts[0], arc_pts[1]));
+                    l.push(arrow(arc_pts[m - 1], arc_pts[m - 2]));
+                    l.push(arc_pts);
+                    (l, Some(q[6]))
+                }
+                _ => (Vec::new(), q.last().copied()),
+            }
+        }
+        // centre, radius point, dimension-line point, knee.
+        (_, Some(I::Dimension(d @ (D::Radius | D::Diameter)))) => {
+            let q = &info.expect("kind").points;
+            if q.len() >= 4 {
+                let (c, r, dl, knee) = (q[0], q[1], q[2], q[3]);
+                // Without a knee (it sits on the radius point) the arrow follows the
+                // dimension line.
+                let from = if len(sub(knee, r)) > 1e-9 { knee } else { dl };
+                let mut l = vec![vec![r, knee, dl], arrow(r, from)];
+                if d == D::Diameter {
+                    let opp = [0, 1, 2].map(|i| 2.0 * c[i] - r[i]);
+                    l.push(vec![opp, r]);
+                    l.push(arrow(opp, r));
+                }
+                (l, Some(dl))
+            } else {
+                (Vec::new(), q.last().copied())
+            }
+        }
+        // base, defining point, leader point, kink 1, kink 2.
+        (_, Some(I::Dimension(D::Ordinate))) => {
+            let q = &info.expect("kind").points;
+            if q.len() >= 5 {
+                (vec![vec![q[1], q[3], q[4], q[2]]], Some(q[2]))
+            } else {
+                (Vec::new(), q.last().copied())
+            }
+        }
+        (K::Text, _) => (Vec::new(), Some(a.plane[0])),
+        (K::LinearDimension | K::OtherDimension | K::TextDot, _) => (Vec::new(), p.last().copied()),
+    };
+    // The text in its plane at its height: a text or leader left/top at its anchor,
+    // a dimension's centred on its text point along the dimension. OURS: the placement.
+    let strokes = match (info, at) {
+        (Some(i), Some(q)) if !text.is_empty() && i.text_height > 0.0 => {
+            let h = i.text_height;
+            let mut x = unit(i.plane.x_axis).unwrap_or([1.0, 0.0, 0.0]);
+            if a.kind == K::LinearDimension && p.len() >= 4 {
+                if let Some(d) = unit(sub(p[3], p[2])) {
+                    // Read left to right along the dimension line.
+                    x = if d[0] + d[1] + d[2] < 0.0 {
+                        d.map(|v| -v)
+                    } else {
+                        d
+                    };
+                }
+            }
+            let y = unit(cross(n, x)).unwrap_or(i.plane.y_axis);
+            let rows = text.lines().count().max(1) as f64;
+            let w = text
+                .lines()
+                .map(|l| crate::strokefont::width(l, h))
+                .fold(0.0, f64::max);
+            let (du, dv) = match i.kind {
+                I::Text => (0.0, -h),
+                I::Leader => (h * 0.5, -h * 0.5),
+                _ => (
+                    -w / 2.0,
+                    ((rows - 1.0) * crate::strokefont::LINE_SPACING * h - h) / 2.0,
+                ),
+            };
+            let start = [0, 1, 2].map(|k| q[k] + x[k] * du + y[k] * dv);
+            crate::strokefont::strokes(&text, start, x, y, h)
+        }
+        _ => Vec::new(),
     };
     Geometry::Annotation {
-        lines,
+        lines: lines.into_iter().filter(|l| l.len() >= 2).collect(),
         text: at.filter(|_| !text.is_empty()).map(|q| (q, text)),
+        strokes,
     }
 }
 

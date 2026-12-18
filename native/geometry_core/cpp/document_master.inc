@@ -20,6 +20,14 @@
 #include <TopoDS_Compound.hxx>
 #include <cstring>
 #include <memory>
+#include <map>
+#include <BRepBuilderAPI_MakeEdge.hxx>
+#include <BRepBuilderAPI_MakeWire.hxx>
+#include <BRepBuilderAPI_MakeVertex.hxx>
+#include <ShapeFix_Edge.hxx>
+#include <BSplCLib.hxx>
+#include <BRepLib.hxx>
+#include <TopoDS_Solid.hxx>
 namespace {
 // occt_backend.is_airtight: valid, exactly one solid, and every shell closed (the
 // Closed() flag, else BRepCheck_Shell).
@@ -312,6 +320,221 @@ extern "C" std::int32_t narwhal_occt_adapter_faces_from_nurbs(
     if (r.at != r.n) return kMalformedBrep;
     std::ostringstream stream(std::ios::out | std::ios::binary);
     BinTools::Write(compound, stream, false, false, static_cast<BinTools_FormatVersion>(format));
+    if (!stream.good()) return kKernelFailure;
+    return copy_serialized(stream.str(), output, capacity, required);
+  } catch (const std::invalid_argument&) { return kMalformedBrep;
+  } catch (const Standard_Failure&) { return kKernelFailure;
+  } catch (...) { return kUnexpectedFailure; }
+}
+
+// An openNURBS brep with its topology ("NHF2", written by native/host_document) built
+// EXACTLY as one OCCT shape for export. Layout: "NHF2"; u32 vertex count, xyz each; u32 edge
+// count, each u32 v0, u32 v1, its exact 3-D NURBS curve (NHF1 curve layout) and f64 t0, t1;
+// then the NHF1 face list where every trim, after its singular byte, carries i32 edge
+// (-1: singular, then u32 vertex) and u8 reversed-against-the-edge. Faces share their
+// edges (the brep's own 3-D edge curves, never fitted); a seam edge carries both pcurves.
+// OURS (our rule, not measured): each pcurve's knots are mapped affinely onto its edge's range, then made same-parameter
+// within `tolerance` (BRepLib; ShapeFix_Edge when BRepLib's approximation throws). Only
+// pcurves may be refitted: an edge whose exact 3-D curve did not survive is refused, and
+// surfaces are never touched. A closed shell becomes a solid with outward
+// faces. Anything BRepCheck rejects is refused (kPolicyRefused), never repaired.
+extern "C" std::int32_t narwhal_occt_adapter_brep_from_nhf2(
+    const std::uint8_t* input, std::size_t length, double tolerance, std::uint32_t format,
+    std::uint8_t* output, std::size_t capacity, std::size_t* required) noexcept {
+  if (input == nullptr || length < 12 || required == nullptr || (capacity != 0 && output == nullptr) ||
+      !(tolerance > 0.0) || !std::isfinite(tolerance))
+    return kInvalidArgument;
+  *required = 0;
+  try {
+    if (std::memcmp(input, "NHF2", 4) != 0) return kMalformedBrep;
+    NhfReader r{input, length, 4};
+    BRep_Builder builder;
+    const double tol = Precision::Confusion();
+    std::vector<TopoDS_Vertex> vertices(r.count(1000000));
+    for (auto& v : vertices) {
+      const double x = r.f64(), y = r.f64(), z = r.f64();
+      builder.MakeVertex(v, gp_Pnt(x, y, z), tolerance);
+    }
+    std::vector<TopoDS_Edge> edges(r.count(1000000));
+    std::vector<std::pair<double, double>> ranges(edges.size());
+    for (std::size_t ei = 0; ei < edges.size(); ++ei) {
+      TopoDS_Edge& e = edges[ei];
+      const std::uint32_t a = r.u32(), b = r.u32();
+      if (a >= vertices.size() || b >= vertices.size()) throw std::invalid_argument("NHF2 edge vertex");
+      Handle(Geom_Curve) c = Handle(Geom_Curve)::DownCast(nhf_curve<3>(r));
+      const double t0 = r.f64(), t1 = r.f64();
+      if (!(t0 < t1)) throw std::invalid_argument("NHF2 edge domain");
+      builder.MakeEdge(e, c, tolerance);
+      builder.Range(e, t0, t1);
+      ranges[ei] = {t0, t1};
+      builder.Add(e, vertices[a].Oriented(TopAbs_FORWARD));
+      builder.Add(e, vertices[b].Oriented(TopAbs_REVERSED));
+    }
+    TopoDS_Shell shell;
+    builder.MakeShell(shell);
+    const std::uint32_t faces = r.count(100000);
+    if (faces == 0) throw std::invalid_argument("NHF2 no faces");
+    struct Trim { std::int32_t edge; bool rev; Handle(Geom2d_BSplineCurve) pc; std::uint32_t vertex; };
+    for (std::uint32_t fi = 0; fi < faces; ++fi) {
+      const bool reversed = r.u8() != 0;
+      Handle(Geom_Surface) surface = nhf_surface(r, r.u8());
+      TopoDS_Face face;
+      builder.MakeFace(face, surface, tol);
+      std::vector<std::vector<Trim>> loops(r.count(100000));
+      std::map<std::int32_t, int> uses;
+      for (auto& loop : loops) {
+        loop.resize(r.count(100000));
+        for (auto& t : loop) {
+          r.u8();  // singular flag (the edge index below says it too)
+          t.edge = static_cast<std::int32_t>(r.u32());
+          t.vertex = 0;
+          if (t.edge < 0) t.vertex = r.u32();
+          else if (static_cast<std::size_t>(t.edge) >= edges.size()) throw std::invalid_argument("NHF2 trim edge");
+          t.rev = r.u8() != 0;
+          t.pc = Handle(Geom2d_BSplineCurve)::DownCast(nhf_curve<2>(r));
+          if (t.edge >= 0) ++uses[t.edge];
+        }
+      }
+      // pcurves follow their edge's direction: a trim reversed against its edge is reversed
+      for (auto& loop : loops)
+        for (auto& t : loop)
+          if (t.rev) { t.pc = Handle(Geom2d_BSplineCurve)::DownCast(t.pc->Reversed()); }
+      // the pcurve's knots mapped affinely onto its edge's range (same locus, same shape;
+      // BRepLib::SameParameter below then verifies or corrects the parameter match)
+      for (auto& loop : loops)
+        for (auto& t : loop) {
+          if (t.edge < 0) continue;
+          const auto [t0, t1] = ranges[static_cast<std::size_t>(t.edge)];
+          if (t.pc->FirstParameter() == t0 && t.pc->LastParameter() == t1) continue;
+          TColStd_Array1OfReal knots(1, t.pc->NbKnots());
+          t.pc->Knots(knots);
+          BSplCLib::Reparametrize(t0, t1, knots);
+          knots(knots.Lower()) = t0;  // exact ends: Reparametrize rounds
+          knots(knots.Upper()) = t1;
+          t.pc = Handle(Geom2d_BSplineCurve)::DownCast(t.pc->Copy());
+          t.pc->SetKnots(knots);
+        }
+      std::map<std::int32_t, bool> seam_done;
+      for (auto& loop : loops) {
+        TopoDS_Wire wire;
+        builder.MakeWire(wire);
+        for (auto& t : loop) {
+          if (t.edge < 0) {
+            if (t.vertex >= vertices.size()) throw std::invalid_argument("NHF2 singular vertex");
+            TopoDS_Edge d;
+            builder.MakeEdge(d);
+            builder.UpdateEdge(d, t.pc, face, tol);
+            builder.Range(d, face, t.pc->FirstParameter(), t.pc->LastParameter());
+            builder.Degenerated(d, true);
+            builder.Add(d, vertices[t.vertex].Oriented(TopAbs_FORWARD));
+            builder.Add(d, vertices[t.vertex].Oriented(TopAbs_REVERSED));
+            builder.Add(wire, t.rev ? d.Reversed() : d);
+            continue;
+          }
+          TopoDS_Edge& e = edges[static_cast<std::size_t>(t.edge)];
+          if (uses[t.edge] == 2) {
+            if (!seam_done[t.edge]) {
+              Handle(Geom2d_BSplineCurve) fwd, rev;
+              for (auto& l2 : loops) for (auto& u : l2) if (u.edge == t.edge) (u.rev ? rev : fwd) = u.pc;
+              if (fwd.IsNull() || rev.IsNull()) throw std::invalid_argument("NHF2 seam orientation");
+              if (fwd->FirstParameter() != rev->FirstParameter() || fwd->LastParameter() != rev->LastParameter())
+                throw std::invalid_argument("NHF2 seam pcurves on different domains");
+              builder.UpdateEdge(e, fwd, rev, face, tol);
+              builder.Range(e, face, fwd->FirstParameter(), fwd->LastParameter());
+              seam_done[t.edge] = true;
+            }
+          } else if (uses[t.edge] == 1) {
+            builder.UpdateEdge(e, t.pc, face, tol);
+            builder.Range(e, face, t.pc->FirstParameter(), t.pc->LastParameter());
+          } else throw std::invalid_argument("NHF2 edge used more than twice by one face");
+          builder.SameRange(e, true);
+          builder.SameParameter(e, false);
+          builder.Add(wire, t.rev ? e.Reversed() : e);
+        }
+        builder.Add(face, wire);
+      }
+      if (reversed) face.Reverse();
+      builder.Add(shell, face);
+    }
+    if (r.at != r.n) return kMalformedBrep;
+    // same-parameter per edge: BRepLib first; when its approximation throws, ShapeFix's
+    // edge-only same-parameter (it refits that edge's pcurves, never a surface or 3-D curve)
+    for (TopExp_Explorer ex(shell, TopAbs_EDGE); ex.More(); ex.Next()) {
+      const TopoDS_Edge& e = TopoDS::Edge(ex.Current());
+      if (BRep_Tool::Degenerated(e) || BRep_Tool::SameParameter(e)) continue;
+      Standard_Real c0, c1;
+      const Handle(Geom_Curve) exact = BRep_Tool::Curve(e, c0, c1);
+      try { BRepLib::SameParameter(e, tolerance); }
+      catch (const Standard_Failure&) {
+        ShapeFix_Edge fix;
+        fix.FixSameParameter(e, tolerance);
+      }
+      Standard_Real d0, d1;
+      if (BRep_Tool::Curve(e, d0, d1) != exact || !BRep_Tool::SameParameter(e))
+        return kPolicyRefused;  // the exact 3-D edge curve must survive untouched
+    }
+    BRepLib::UpdateTolerances(shell);
+    TopoDS_Shape result = shell;
+    if (BRep_Tool::IsClosed(shell)) {
+      shell.Closed(true);
+      TopoDS_Solid solid;
+      builder.MakeSolid(solid);
+      builder.Add(solid, shell);
+      GProp_GProps props;
+      BRepGProp::VolumeProperties(solid, props);
+      if (props.Mass() < 0.0) solid.Reverse();
+      result = solid;
+    }
+    if (!BRepCheck_Analyzer(result, true).IsValid()) return kPolicyRefused;
+    std::ostringstream stream(std::ios::out | std::ios::binary);
+    BinTools::Write(result, stream, false, false, static_cast<BinTools_FormatVersion>(format));
+    if (!stream.good()) return kKernelFailure;
+    return copy_serialized(stream.str(), output, capacity, required);
+  } catch (const std::invalid_argument&) { return kMalformedBrep;
+  } catch (const Standard_Failure&) { return kKernelFailure;
+  } catch (...) { return kUnexpectedFailure; }
+}
+
+// A curve or points ("NHC1", written by native/host_document) as exact OCCT topology for
+// export: kind 1 -> one edge on the curve's exact NURBS form, in a wire; kind 2 -> one
+// vertex, or a compound of vertices. Malformed input is kMalformedBrep.
+extern "C" std::int32_t narwhal_occt_adapter_wire_from_nhc(
+    const std::uint8_t* input, std::size_t length, std::uint32_t format, std::uint8_t* output,
+    std::size_t capacity, std::size_t* required) noexcept {
+  if (input == nullptr || length < 5 || required == nullptr || (capacity != 0 && output == nullptr))
+    return kInvalidArgument;
+  *required = 0;
+  try {
+    if (std::memcmp(input, "NHC1", 4) != 0) return kMalformedBrep;
+    NhfReader r{input, length, 4};
+    TopoDS_Shape result;
+    const std::uint8_t kind = r.u8();
+    if (kind == 1) {
+      Handle(Geom_Curve) c = Handle(Geom_Curve)::DownCast(nhf_curve<3>(r));
+      const double t0 = r.f64(), t1 = r.f64();
+      if (!(t0 < t1)) throw std::invalid_argument("NHC1 curve domain");
+      BRepBuilderAPI_MakeEdge edge(c, t0, t1);
+      if (!edge.IsDone()) return kKernelFailure;
+      BRepBuilderAPI_MakeWire wire(edge.Edge());
+      if (!wire.IsDone()) return kKernelFailure;
+      result = wire.Wire();
+    } else if (kind == 2) {
+      const std::uint32_t n = r.count(10000000);
+      if (n == 0) throw std::invalid_argument("NHC1 no points");
+      BRep_Builder builder;
+      TopoDS_Compound compound;
+      builder.MakeCompound(compound);
+      for (std::uint32_t i = 0; i < n; ++i) {
+        const double x = r.f64(), y = r.f64(), z = r.f64();
+        TopoDS_Vertex v = BRepBuilderAPI_MakeVertex(gp_Pnt(x, y, z)).Vertex();
+        if (n == 1) result = v;
+        else builder.Add(compound, v);
+      }
+      if (n > 1) result = compound;
+    } else throw std::invalid_argument("NHC1 kind");
+    if (r.at != r.n) return kMalformedBrep;
+    std::ostringstream stream(std::ios::out | std::ios::binary);
+    BinTools::Write(result, stream, false, false, static_cast<BinTools_FormatVersion>(format));
     if (!stream.good()) return kKernelFailure;
     return copy_serialized(stream.str(), output, capacity, required);
   } catch (const std::invalid_argument&) { return kMalformedBrep;

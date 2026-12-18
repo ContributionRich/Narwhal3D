@@ -199,6 +199,10 @@ pub(crate) fn parse_export(bytes: &[u8]) -> Result<Export> {
             material: r.id()?,
             linetype_source: r.u8()?,
             linetype: r.id()?,
+            print_color_source: r.u8()?,
+            print_color: r.color()?,
+            print_width_source: r.u8()?,
+            print_width: r.f64()?,
             base: Payload::Source,
         };
         let user_strings = r.strings()?;
@@ -528,6 +532,10 @@ pub(crate) fn save_plan(doc: &Document, overrides: &HashMap<Id, Arc<[u8]>>) -> V
             w.id(a.material);
             w.u8(a.linetype_source);
             w.id(a.linetype);
+            w.u8(a.print_color_source);
+            w.0.extend_from_slice(&a.print_color);
+            w.u8(a.print_width_source);
+            w.f64(a.print_width);
         }
     }
     if doc.document_text == doc.base.document_text {
@@ -577,4 +585,34 @@ pub(crate) fn save_plan(doc: &Document, overrides: &HashMap<Id, Arc<[u8]>>) -> V
         }
     }
     w.0
+}
+
+/// The What report's geometry facts (hostdoc.cpp nhd_geometry_what).
+pub(crate) fn parse_what(bytes: &[u8]) -> Result<crate::properties::GeometryFacts> {
+    let mut r = Reader { b: bytes, at: 0 };
+    let class = r.str()?;
+    let kind = r.u8()?;
+    let degree = [r.i32()?, r.i32()?];
+    let control_points = [r.i32()?, r.i32()?];
+    let closed = [r.u8()? != 0, r.u8()? != 0];
+    let periodic = [r.u8()? != 0, r.u8()? != 0];
+    let faces = r.u32()?;
+    let vertices = r.u32()?;
+    let solid = r.u8()? != 0;
+    let mut extents = [0.0; 6];
+    for v in &mut extents {
+        *v = r.f64()?;
+    }
+    Ok(crate::properties::GeometryFacts {
+        class,
+        kind,
+        degree,
+        control_points,
+        closed,
+        periodic,
+        faces,
+        vertices,
+        solid,
+        extents,
+    })
 }

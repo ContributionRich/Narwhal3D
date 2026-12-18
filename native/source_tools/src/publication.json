@@ -107,7 +107,11 @@
       "native/startup/src/fixtures.rs",
       "native/startup/src/pe.rs",
       "native/startup/src/windows_packaging.rs",
-      "native/startup/src/windows_qualification.rs"
+      "native/startup/src/windows_qualification.rs",
+      "native/app_paths/.gitignore",
+      "native/app_paths/Cargo.lock",
+      "native/app_paths/Cargo.toml",
+      "native/app_paths/src/lib.rs"
     ]
   },
   "PATCH_FILES": {
@@ -2995,7 +2999,29 @@
       "native/command_core/src/fillet.rs",
       "native/command_core/tests/fillet.rs",
       "native/pure_core/src/curve_join.rs",
-      "native/pure_core/tests/curve_join.rs"
+      "native/pure_core/tests/curve_join.rs",
+      "native/app_paths/Cargo.lock",
+      "native/app_paths/Cargo.toml",
+      "native/app_paths/src/lib.rs",
+      "native/host_document/cpp/annotation.inc",
+      "native/host_document/src/annotation.rs",
+      "native/host_document/src/audit.rs",
+      "native/host_document/src/autosave.rs",
+      "native/host_document/src/properties.rs",
+      "native/host_document/src/read_only_model.rs",
+      "native/host_document/src/states.rs",
+      "native/host_document/tests/annotation.rs",
+      "native/host_document/tests/audit.rs",
+      "native/host_document/tests/autosave.rs",
+      "native/host_document/tests/properties.rs",
+      "native/host_document/tests/states.rs",
+      "native/narwhal_host/src/app/annot.rs",
+      "native/narwhal_host/src/app/docstate.rs",
+      "native/narwhal_host/src/app/insert.rs",
+      "native/narwhal_host/src/app/parts.rs",
+      "native/narwhal_host/src/app/props.rs",
+      "native/narwhal_host/src/strokefont.rs",
+      "native/narwhal_host/tests/opennurbs_threads.rs"
     ]
   },
   "RUNTIME_FILES": {

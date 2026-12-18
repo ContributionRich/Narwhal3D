@@ -2,13 +2,36 @@
 //! Native Import/Export: STEP of exact OCCT masters (geometry_core), binary STL of mesh
 //! objects, and reading another .3dm/.narwhal for Insert.
 use crate::display::DisplayGeometry;
-use crate::{occt, Document, Error, Id, Master, Object, Result, REPRESENTATION_KEY};
+use crate::{
+    occt, Document, Error, Id, Master, Object, Result, ANALYTIC_MASTER, REPRESENTATION_KEY,
+};
 use std::path::Path;
 
 /// The app's mesh-derived representation tag (narwhal3d/kernel MESH_DERIVED).
 pub const MESH_DERIVED: &str = "mesh-derived";
 /// The start of every STL header this host writes: the file holds meshes, not exact geometry.
 pub const STL_HEADER: &str = "Narwhal3D binary STL: mesh objects (mesh, not exact geometry)";
+
+/// openNURBS classes with an exact brep form (faces on their own surfaces).
+const EXACT_CLASSES: [&str; 6] = [
+    "ON_Brep",
+    "ON_Extrusion",
+    "ON_NurbsSurface",
+    "ON_PlaneSurface",
+    "ON_RevSurface",
+    "ON_SumSurface",
+];
+
+/// openNURBS curve and point classes STEP export writes as exact edges/wires and vertices.
+const CURVE_CLASSES: [&str; 7] = [
+    "ON_NurbsCurve",
+    "ON_LineCurve",
+    "ON_ArcCurve",
+    "ON_PolylineCurve",
+    "ON_PolyCurve",
+    "ON_Point",
+    "ON_PointCloud",
+];
 
 /// openNURBS unit system -> the OCCT STEP unit name (occt_backend.STEP_UNITS); refused for
 /// units STEP cannot declare.
@@ -41,31 +64,99 @@ fn label(o: &Object) -> String {
 }
 
 impl Document {
-    /// Write the objects' exact OCCT masters as one STEP file in the document's units.
-    /// Refused by name, writing nothing: a mesh-derived (faceted) object, and an object with
-    /// no exact master (not implemented yet for plain openNURBS geometry).
+    /// Write the objects as one STEP file in the document's units, exactly. An object with an
+    /// OCCT master writes the master. Plain openNURBS breps, extrusions and surfaces go through
+    /// the exact conversion path: each face's own NURBS/revolution surface and trims are built
+    /// in OCCT unchanged (an inexact NURBS form is refused), sharing the brep's own exact 3-D
+    /// edge curves (OURS: only pcurves may be refitted, same-parameter within the document's tolerance; closed -> solid). Refused by name, writing nothing: a mesh-derived (faceted)
+    /// object, a mesh, an object whose exact master is missing, and anything else (annotations,
+    /// hatches, instances: not implemented yet). Curves export as a wire of one edge on their
+    /// exact NURBS form, points as vertices. Nothing is ever faceted for STEP.
     pub fn export_step(&self, ids: &[Id], path: &Path) -> Result<()> {
         if ids.is_empty() {
             return Err(Error::new("refused: nothing to export"));
         }
         let unit = step_unit(self.units().0)?;
-        let mut masters = Vec::new();
+        let mut shapes: Vec<std::borrow::Cow<'_, [u8]>> = Vec::new();
         for id in ids {
             let o = self
                 .object(*id)
                 .ok_or_else(|| Error::new("no such object"))?;
-            if o.geometry.user_string(REPRESENTATION_KEY) == Some(MESH_DERIVED) {
+            let tag = o.geometry.user_string(REPRESENTATION_KEY);
+            if tag == Some(MESH_DERIVED) {
                 return Err(Error::new(format!(
                     "refused: {} is mesh-derived (faceted); STEP export carries exact geometry only", label(o))));
             }
-            let m = o.master.as_ref().ok_or_else(|| Error::new(format!(
-                "refused: {} has no exact OCCT master; STEP export of plain openNURBS geometry is not implemented yet",
-                label(o))))?;
-            masters.push(m.bintools.as_ref());
+            if let Some(m) = o.master.as_ref() {
+                shapes.push(std::borrow::Cow::Borrowed(m.bintools.as_ref()));
+                continue;
+            }
+            if tag == Some(ANALYTIC_MASTER) {
+                return Err(Error::new(format!(
+                    "refused: {} names an exact OCCT master that is missing; its stand-in is not exported", label(o))));
+            }
+            match o.geometry.class.as_str() {
+                "ON_Mesh" => {
+                    return Err(Error::new(format!(
+                        "refused: {} is a mesh; STEP export carries exact geometry only",
+                        label(o)
+                    )))
+                }
+                c if EXACT_CLASSES.contains(&c) => {
+                    let exact = self.exact_shape(*id).map_err(|e| {
+                        Error::new(format!(
+                            "refused: {} has no exact STEP form: {}",
+                            label(o),
+                            e.message()
+                        ))
+                    })?;
+                    shapes.push(std::borrow::Cow::Owned(exact));
+                }
+                c if CURVE_CLASSES.contains(&c) => {
+                    let exact = crate::ffi::nhc(&self.geometry_archive(*id)?)
+                        .and_then(|nhc| occt::exact_shape_from_nhc(&nhc))
+                        .map_err(|e| {
+                            Error::new(format!(
+                                "refused: {} has no exact STEP form: {}",
+                                label(o),
+                                e.message()
+                            ))
+                        })?;
+                    shapes.push(std::borrow::Cow::Owned(exact));
+                }
+                class => {
+                    return Err(Error::new(format!(
+                        "refused: STEP export of {} (a {class}) is not implemented yet",
+                        label(o)
+                    )))
+                }
+            }
         }
-        let bytes = occt::step_export(&masters, unit)?;
+        let refs: Vec<&[u8]> = shapes.iter().map(|s| s.as_ref()).collect();
+        let bytes = occt::step_export(&refs, unit)?;
         std::fs::write(path, bytes)
             .map_err(|e| Error::new(format!("cannot write {}: {e}", path.display())))
+    }
+
+    /// A plain openNURBS brep, extrusion or surface as an exact OCCT master: the faces' own
+    /// surfaces and the brep's own 3-D edge curves, shared; closed -> an outward solid.
+    /// Refused by name when any part has no exact form (never approximated).
+    pub fn exact_master(&self, id: Id) -> Result<Master> {
+        let o = self
+            .object(id)
+            .ok_or_else(|| Error::new("no such object"))?;
+        if !EXACT_CLASSES.contains(&o.geometry.class.as_str()) {
+            return Err(Error::new(format!(
+                "refused: {} (a {}) has no exact brep form",
+                label(o),
+                o.geometry.class
+            )));
+        }
+        Master::measure(self.exact_shape(id)?.into())
+    }
+    fn exact_shape(&self, id: Id) -> Result<Vec<u8>> {
+        let nhf = crate::ffi::nhf_topology(&self.geometry_archive(id)?)?;
+        occt::exact_shape_from_nhf2(&nhf, self.units().1)
     }
 
     /// A STEP file's items as exact masters (numbers in the document's units), each with its

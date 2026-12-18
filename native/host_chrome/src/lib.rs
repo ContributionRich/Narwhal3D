@@ -96,11 +96,31 @@ pub struct LayerRow {
 }
 
 /// One selected object's displayed properties.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct SelectedObject {
     pub name: String,
     pub layer: String,
+    /// The colour it draws with, and its source ("By Layer", "" for its own).
     pub color: [u8; 3],
+    pub color_source: String,
+    pub linetype: String,
+    pub material: String,
+    /// The print colour, and its source.
+    pub print_color: [u8; 3],
+    pub print_color_source: String,
+    pub print_width: String,
+}
+
+/// An editable Properties row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PropField {
+    Name,
+    Layer,
+    Color,
+    Linetype,
+    Material,
+    PrintColor,
+    PrintWidth,
 }
 
 /// Everything the chrome shows that the host owns.
@@ -162,6 +182,8 @@ pub enum Target {
         id: u64,
         column: i64,
     },
+    /// A Properties row (click to edit).
+    Property(PropField),
     /// Any other chrome surface (panel backgrounds, headers): consumes clicks.
     Surface,
 }
@@ -204,6 +226,8 @@ pub enum Action {
     ToggleLayerLocked(u64),
     PickLayerColor(u64),
     OpenLayerMenu(u64),
+    /// Edit a Properties field of the selection (the host asks or opens a picker).
+    EditProperty(PropField),
     /// Chrome-only state changed (hover, open submenu): repaint.
     Redraw,
     /// The chrome took the input and nothing else happens.
@@ -778,7 +802,7 @@ impl Chrome {
         let content = [body[0], body[1], body[2], title[1]];
         match state.dock_tab {
             DockTab::Layers => self.draw_layers(l, content, state, hits)?,
-            DockTab::Properties => self.draw_properties(l, content, state, measure)?,
+            DockTab::Properties => self.draw_properties(l, content, state, hits)?,
             other => {
                 let msg = format!("{}: not implemented in the native host yet", other.name());
                 l.clip_push(
@@ -928,10 +952,9 @@ impl Chrome {
         l: &mut DrawList,
         body: Rect,
         state: &ChromeState,
-        measure: &mut Measure,
+        hits: &mut Vec<(Rect, Target)>,
     ) -> Result<(), DrawListError> {
         let (t, s) = (state.theme, state.scale);
-        let _ = measure;
         let x = body[0] + m::HEADER_TEXT_X * s;
         let row_h = m::PROPS_ROW_H * s;
         let mut top = body[3] - 4.0 * s;
@@ -970,13 +993,31 @@ impl Chrome {
             let values: Vec<_> = state.selection.iter().map(f).collect();
             aggregate_values(&values)
         };
-        let fields: [(&str, _); 3] = [
-            ("Name", agg(&|o| json!(o.name))),
-            ("Layer", agg(&|o| json!(o.layer))),
-            ("Color", agg(&|o| json!(o.color))),
+        let swatch = |c: [u8; 3], src: &str| json!([c[0], c[1], c[2], src]);
+        let fields: [(&str, PropField, _); 7] = [
+            ("Name", PropField::Name, agg(&|o| json!(o.name))),
+            ("Layer", PropField::Layer, agg(&|o| json!(o.layer))),
+            (
+                "Color",
+                PropField::Color,
+                agg(&|o| swatch(o.color, &o.color_source)),
+            ),
+            ("Linetype", PropField::Linetype, agg(&|o| json!(o.linetype))),
+            ("Material", PropField::Material, agg(&|o| json!(o.material))),
+            (
+                "Print color",
+                PropField::PrintColor,
+                agg(&|o| swatch(o.print_color, &o.print_color_source)),
+            ),
+            (
+                "Print width",
+                PropField::PrintWidth,
+                agg(&|o| json!(o.print_width)),
+            ),
         ];
-        for (label, value) in fields {
+        for (label, field, value) in fields {
             let y0 = top - row_h;
+            hits.push(([body[0], y0, body[2], y0 + row_h], Target::Property(field)));
             l.text(
                 x,
                 y0 + 8.0 * s,
@@ -987,7 +1028,9 @@ impl Chrome {
             )?;
             let vx = x + m::PROPS_LABEL_W * s;
             match value.state {
-                AggregateState::Same if label == "Color" => {
+                AggregateState::Same
+                    if matches!(field, PropField::Color | PropField::PrintColor) =>
+                {
                     let c = value.value.clone().unwrap_or_default();
                     let c = [0, 1, 2].map(|k| c[k].as_u64().unwrap_or(0) as u8);
                     let sw = [vx, y0 + 6.0 * s, vx + 28.0 * s, y0 + row_h - 6.0 * s];
@@ -996,7 +1039,17 @@ impl Chrome {
                         [sw[0] + 1.0, sw[1] + 1.0, sw[2] - 1.0, sw[3] - 1.0],
                         rgb8(c),
                     )?;
+                    let src = value
+                        .value
+                        .as_ref()
+                        .and_then(|v| v[3].as_str())
+                        .unwrap_or("");
                     let hex = format!("#{:02X}{:02X}{:02X}", c[0], c[1], c[2]);
+                    let hex = if src.is_empty() {
+                        hex
+                    } else {
+                        format!("{hex} {src}")
+                    };
                     l.text(
                         sw[2] + 6.0 * s,
                         y0 + 8.0 * s,
@@ -1340,6 +1393,9 @@ impl Chrome {
             }
             Target::LayerCell { id, .. } if button == PointerButton::Right => {
                 vec![Action::OpenLayerMenu(id)]
+            }
+            Target::Property(field) if button == PointerButton::Left => {
+                vec![Action::EditProperty(field)]
             }
             _ => vec![Action::Consumed],
         }

@@ -13,6 +13,8 @@ path = "src/lib.rs"
 
 [dependencies]
 narwhal-document-core = { path = "../document_core" }
+# the app's settings-file and data-folder locations (shared with application_core)
+narwhal-app-paths = { path = "../app_paths" }
 serde_json = "=1.0.154"
 base64 = "=0.22.1"
 # the app's proxy weld (bridge._weld_tessellation), bit-identical

@@ -111,6 +111,10 @@ pub struct Annotation {
     pub measurement: Option<f64>,
     /// A leader's points; see [`AnnotationKind`] for dimensions; a text dot's centre.
     pub points: Vec<[f64; 3]>,
+    /// From the document ([`crate::Document::display`]; None from bare bytes and for text
+    /// dots): the object id, dimension kind, displayed text, drawn text height, style
+    /// arrow size and every definition point.
+    pub info: Option<Box<crate::annotation::AnnotationInfo>>,
 }
 
 struct R<'a> {
@@ -292,6 +296,7 @@ pub fn decode(archive: &[u8]) -> Result<DisplayGeometry> {
                 plane,
                 measurement: (!m.is_nan()).then_some(m),
                 points,
+                info: None,
             })
         }
         0 => {

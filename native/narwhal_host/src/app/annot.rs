@@ -1,0 +1,597 @@
+//! Annotation creation: Text, Leader, Dim, DimAligned, DimRadius, DimDiameter, DimAngle
+//! and Hatch, each with its prompts and ONE Undo step (host_document's annotation API).
+//!
+//! MEASURED (help): Leader picks the arrow end then more points, Enter ends, then the
+//! text; Dim picks two points and the dimension-line location; DimRadius / DimDiameter
+//! select a curve then the location; DimAngle selects two lines then the location.
+//! MEASURED defaults: Text height 1 on the active CPlane; Hatch Solid, rotation 0,
+//! scale 1. OURS: Text asks for its point and the text on the command line (the
+//! reference application opens a dialog); Dim measures along the CPlane x axis.
+use super::{App, Changed};
+use crate::document::{Geometry, NurbsCurve};
+use crate::tess::P3;
+use narwhal_host_document::annotation::{AnnotationPlane, DimensionKind, HatchSettings};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Kind {
+    Text,
+    Leader,
+    Dim,
+    DimAligned,
+    DimRadius,
+    DimDiameter,
+    DimAngle,
+}
+
+/// A running annotation command.
+pub(super) struct Pending {
+    kind: Kind,
+    points: Vec<P3>,
+    /// Picked curves (DimRadius / DimDiameter: one; DimAngle: two lines).
+    curves: Vec<NurbsCurve>,
+    /// Waiting for the text (Text, Leader).
+    text: bool,
+    plane: [P3; 4],
+}
+
+const NAMES: [(&str, Kind); 7] = [
+    ("Text", Kind::Text),
+    ("Leader", Kind::Leader),
+    ("Dim", Kind::Dim),
+    ("DimAligned", Kind::DimAligned),
+    ("DimRadius", Kind::DimRadius),
+    ("DimDiameter", Kind::DimDiameter),
+    ("DimAngle", Kind::DimAngle),
+];
+
+fn quiet() -> Changed {
+    Changed {
+        redraw: true,
+        ..Default::default()
+    }
+}
+
+fn sub(a: P3, b: P3) -> P3 {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+fn dot(a: P3, b: P3) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+fn cross(a: P3, b: P3) -> P3 {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+/// The centre of the circle through three points.
+fn circumcentre(a: P3, b: P3, c: P3) -> Option<P3> {
+    let (ab, ac) = (sub(b, a), sub(c, a));
+    let n = cross(ab, ac);
+    let d = 2.0 * dot(n, n);
+    if d.abs() < 1e-24 {
+        return None;
+    }
+    let t1 = cross(n, ab).map(|v| v * dot(ac, ac));
+    let t2 = cross(ac, n).map(|v| v * dot(ab, ab));
+    Some([0, 1, 2].map(|i| a[i] + (t1[i] + t2[i]) / d))
+}
+
+fn ends(c: &NurbsCurve) -> (P3, P3) {
+    let p = |k: usize| {
+        [
+            c.cvs[k] / c.cvs[k + 3],
+            c.cvs[k + 1] / c.cvs[k + 3],
+            c.cvs[k + 2] / c.cvs[k + 3],
+        ]
+    };
+    (p(0), p(c.cvs.len() - 4))
+}
+
+/// Where two (infinite) lines in a plane meet.
+fn line_meet((a, b): (P3, P3), (c, d): (P3, P3)) -> Option<P3> {
+    let (u, v, w) = (sub(b, a), sub(d, c), sub(c, a));
+    let n = cross(u, v);
+    let nn = dot(n, n);
+    if nn < 1e-24 {
+        return None;
+    }
+    let t = dot(cross(w, v), n) / nn;
+    Some([0, 1, 2].map(|i| a[i] + u[i] * t))
+}
+
+impl App {
+    /// Starts an annotation command by name.
+    pub(super) fn annotation_command(&mut self, word: &str) -> Option<Changed> {
+        let word = word.trim_start_matches(['_', '-']);
+        if word.eq_ignore_ascii_case("Hatch") {
+            return Some(self.hatch());
+        }
+        let (name, kind) = NAMES
+            .into_iter()
+            .find(|(n, _)| n.eq_ignore_ascii_case(word))?;
+        self.hud.cmd.set_last(name);
+        if let Err(e) = self.ensure_authority() {
+            self.hud.cmd.message(format!("{name}: {e}"));
+            return Some(quiet());
+        }
+        let plane = self.scene.views[self.scene.active].camera.cplane;
+        self.annotating = Some(Pending {
+            kind,
+            points: Vec::new(),
+            curves: Vec::new(),
+            text: false,
+            plane,
+        });
+        // A preselected curve answers DimRadius / DimDiameter's first prompt.
+        if matches!(kind, Kind::DimRadius | Kind::DimDiameter) {
+            if let [k] = self.scene.selected[..] {
+                if let Some(Geometry::Curve(c)) = self
+                    .scene
+                    .doc
+                    .objects
+                    .get(k as usize)
+                    .map(|o| o.geometry.clone())
+                {
+                    self.annotating.as_mut().expect("set").curves.push(c);
+                }
+            }
+        }
+        self.ask_annotation();
+        Some(quiet())
+    }
+
+    fn ask_annotation(&mut self) {
+        let Some(p) = &self.annotating else { return };
+        let n = p.points.len();
+        let text = match (p.kind, p.text) {
+            (_, true) => "Text:",
+            (Kind::Text, _) => "Start point:",
+            (Kind::Leader, _) if n == 0 => "Start of leader (arrow end):",
+            (Kind::Leader, _) => "Next point. Press Enter when done:",
+            (Kind::Dim | Kind::DimAligned, _) if n == 0 => "First dimension point:",
+            (Kind::Dim | Kind::DimAligned, _) if n == 1 => "Second dimension point:",
+            (Kind::DimRadius | Kind::DimDiameter, _) if p.curves.is_empty() => {
+                "Select curve to dimension:"
+            }
+            (Kind::DimAngle, _) if p.curves.is_empty() => "Select first line:",
+            (Kind::DimAngle, _) if p.curves.len() == 1 => "Select second line:",
+            _ => "Dimension location:",
+        };
+        self.sync();
+        self.hud.cmd.message(text.to_string());
+    }
+
+    /// Does the running annotation command want a curve (not a point) next?
+    fn wants_curve(&self) -> bool {
+        self.annotating.as_ref().is_some_and(|p| match p.kind {
+            Kind::DimRadius | Kind::DimDiameter => p.curves.is_empty(),
+            Kind::DimAngle => p.curves.len() < 2,
+            _ => false,
+        })
+    }
+
+    /// A viewport click: a curve pick or a (snapped) point.
+    pub(super) fn annotation_click(&mut self, x: f64, y: f64) -> Changed {
+        if self.wants_curve() {
+            let c = self
+                .pick_object(x, y)
+                .and_then(|k| self.scene.doc.objects.get(k as usize))
+                .and_then(|o| match &o.geometry {
+                    Geometry::Curve(c) => Some(c.clone()),
+                    _ => None,
+                });
+            match c {
+                Some(c) => {
+                    self.annotating.as_mut().expect("running").curves.push(c);
+                    self.ask_annotation();
+                }
+                None => self.hud.cmd.message("Select a curve".to_string()),
+            }
+            return quiet();
+        }
+        match self.snapped(x, y) {
+            Some(s) => self.annotation_point(s.point),
+            None => Changed::default(),
+        }
+    }
+
+    fn annotation_point(&mut self, q: P3) -> Changed {
+        let wants_curve = self.wants_curve();
+        let Some(p) = self.annotating.as_mut() else {
+            return Changed::default();
+        };
+        if p.text || wants_curve {
+            return quiet();
+        }
+        p.points.push(q);
+        let n = p.points.len();
+        let done = match p.kind {
+            Kind::Text => {
+                p.text = true;
+                false
+            }
+            Kind::Leader => false,
+            Kind::Dim | Kind::DimAligned => n == 3,
+            _ => true,
+        };
+        if done {
+            return self.annotation_finish(None);
+        }
+        self.ask_annotation();
+        quiet()
+    }
+
+    /// A typed answer: a point, the text, or Enter.
+    pub(super) fn annotation_input(&mut self, line: &str) -> Changed {
+        let Some(p) = self.annotating.as_mut() else {
+            return Changed::default();
+        };
+        if p.text {
+            if line.trim().is_empty() {
+                return self.annotation_cancel();
+            }
+            return self.annotation_finish(Some(line.to_string()));
+        }
+        if line.trim().is_empty() {
+            if p.kind == Kind::Leader && p.points.len() >= 2 {
+                p.text = true;
+                self.ask_annotation();
+                return quiet();
+            }
+            self.ask_annotation();
+            return quiet();
+        }
+        let v: Vec<f64> = line
+            .split(',')
+            .filter_map(|t| t.trim().parse().ok())
+            .collect();
+        if v.len() == line.split(',').count()
+            && (v.len() == 2 || v.len() == 3)
+            && !self.wants_curve()
+        {
+            return self.annotation_point([v[0], v[1], v.get(2).copied().unwrap_or(0.0)]);
+        }
+        self.hud
+            .cmd
+            .message(format!("Unknown answer \"{}\"", line.trim()));
+        quiet()
+    }
+
+    pub(super) fn annotation_cancel(&mut self) -> Changed {
+        self.annotating = None;
+        self.hud.cmd.message("Cancelled".to_string());
+        self.sync();
+        quiet()
+    }
+
+    fn annotation_finish(&mut self, text: Option<String>) -> Changed {
+        let Some(p) = self.annotating.take() else {
+            return Changed::default();
+        };
+        let [o, x, y, _] = p.plane;
+        let plane_at = |origin: P3| AnnotationPlane {
+            origin,
+            x_axis: x,
+            y_axis: y,
+        };
+        let made: Result<String, String> = (|| {
+            let a = self.history.authority.as_mut().ok_or("no document")?;
+            let pts = &p.points;
+            match p.kind {
+                Kind::Text => {
+                    let t = text.unwrap_or_default();
+                    a.step("Text", |tx| tx.add_text(&t, Some(1.0), &plane_at(pts[0])))
+                        .map(|_| "Created text".into())
+                }
+                Kind::Leader => {
+                    let t = text.unwrap_or_default();
+                    a.step("Leader", |tx| tx.add_leader(pts, &t, &plane_at(o)))
+                        .map(|_| "Created leader".into())
+                }
+                Kind::Dim | Kind::DimAligned => {
+                    let kind = if p.kind == Kind::Dim {
+                        DimensionKind::Linear
+                    } else {
+                        DimensionKind::Aligned
+                    };
+                    let q = [pts[0], pts[1], pts[2], pts[2]];
+                    a.step("Dimension", |tx| tx.add_dimension(kind, &q, &plane_at(o)))
+                        .map(|_| "Created dimension".into())
+                }
+                Kind::DimRadius | Kind::DimDiameter => {
+                    let c = p.curves.first().ok_or("no curve")?;
+                    let s = crate::tess::sample_curve(c, 0.0);
+                    let (k, m) = (s.len() / 3, 2 * s.len() / 3);
+                    let centre = (s.len() >= 3)
+                        .then(|| circumcentre(s[0], s[k], s[m]))
+                        .flatten()
+                        .ok_or("refused: the curve is not an arc or circle")?;
+                    let r = dot(sub(s[0], centre), sub(s[0], centre)).sqrt();
+                    let d = sub(pts[0], centre);
+                    let l = dot(d, d).sqrt();
+                    if l < 1e-12 {
+                        return Err("refused: the location is the centre".into());
+                    }
+                    let on = [0, 1, 2].map(|i| centre[i] + d[i] / l * r);
+                    let kind = if p.kind == Kind::DimRadius {
+                        DimensionKind::Radius
+                    } else {
+                        DimensionKind::Diameter
+                    };
+                    let q = [centre, on, pts[0], pts[0]];
+                    a.step("Dimension", |tx| {
+                        tx.add_dimension(kind, &q, &plane_at(centre))
+                    })
+                    .map(|_| "Created dimension".into())
+                }
+                Kind::DimAngle => {
+                    let (l1, l2) = (ends(&p.curves[0]), ends(&p.curves[1]));
+                    let centre = line_meet(l1, l2).ok_or("refused: the lines are parallel")?;
+                    let far = |(a, b): (P3, P3)| {
+                        if dot(sub(a, centre), sub(a, centre)) > dot(sub(b, centre), sub(b, centre))
+                        {
+                            a
+                        } else {
+                            b
+                        }
+                    };
+                    let q = [centre, far(l1), far(l2), pts[0]];
+                    a.step("Dimension", |tx| {
+                        tx.add_dimension(DimensionKind::Angular, &q, &plane_at(centre))
+                    })
+                    .map(|_| "Created dimension".into())
+                }
+            }
+        })();
+        self.finish_annotation_edit(made)
+    }
+
+    fn finish_annotation_edit(&mut self, made: Result<String, String>) -> Changed {
+        let made = made.and_then(|m| self.history.refresh_all(&mut self.scene.doc).map(|_| m));
+        self.scene.selected.clear();
+        self.scene.rebuild();
+        self.hud.cmd.message(made.unwrap_or_else(|e| e.to_string()));
+        self.sync();
+        Changed {
+            redraw: true,
+            geometry: true,
+            upload: true,
+        }
+    }
+
+    /// Hatch: the selected closed planar curves (outer boundary first), Solid, rotation
+    /// 0, scale 1; ONE Undo step.
+    fn hatch(&mut self) -> Changed {
+        self.hud.cmd.set_last("Hatch");
+        let curves: Vec<Geometry> = self
+            .scene
+            .selected
+            .iter()
+            .filter_map(|&k| self.scene.doc.objects.get(k as usize))
+            .filter(|o| matches!(o.geometry, Geometry::Curve(_)))
+            .map(|o| o.geometry.clone())
+            .collect();
+        if curves.is_empty() {
+            self.hud
+                .cmd
+                .message("Hatch: select closed planar curves first".to_string());
+            return quiet();
+        }
+        let made = (|| {
+            let archives = curves
+                .iter()
+                .map(crate::authority::encode)
+                .collect::<Result<Vec<_>, _>>()?;
+            self.ensure_authority()?;
+            let a = self.history.authority.as_mut().ok_or("no document")?;
+            let refs: Vec<&[u8]> = archives.iter().map(|b| &b[..]).collect();
+            a.step("Hatch", |tx| tx.add_hatch(&refs, &HatchSettings::default()))
+                .map(|_| "Created hatch (Solid)".to_string())
+        })()
+        .map_err(|e: String| format!("Hatch: {e}"));
+        self.finish_annotation_edit(made)
+    }
+}
+
+/// The document's annotation, for tests.
+#[cfg(test)]
+pub(super) fn info(
+    a: &App,
+    id: narwhal_host_document::Id,
+) -> narwhal_host_document::annotation::AnnotationInfo {
+    a.history
+        .authority
+        .as_ref()
+        .unwrap()
+        .doc
+        .annotation_info(id)
+        .unwrap()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::{app, last, typed};
+    use super::*;
+    use narwhal_host_document::annotation::{AnnotationKind as K, ALIGN_LEFT, ALIGN_TOP};
+
+    fn newest(a: &App) -> narwhal_host_document::Id {
+        *a.history
+            .authority
+            .as_ref()
+            .unwrap()
+            .doc
+            .object_ids()
+            .last()
+            .unwrap()
+    }
+    fn undos(a: &App) -> usize {
+        a.history.authority.as_ref().unwrap().doc.undo_count()
+    }
+
+    /// Text: point then text, height 1, left/top on the CPlane; Leader: points, Enter,
+    /// text; Esc creates nothing. ONE Undo step each.
+    #[test]
+    fn text_and_leader() {
+        let mut a = app();
+        typed(&mut a, "Line\n0,0,0\n1,0,0\n");
+        let n = undos(&a);
+        typed(&mut a, "Text\n");
+        assert_eq!(last(&a), "Start point:");
+        typed(&mut a, "2,3,0\n");
+        assert_eq!(last(&a), "Text:");
+        typed(&mut a, "Hello {world}\n");
+        assert_eq!(undos(&a), n + 1, "{:?}", a.hud.cmd.transcript());
+        let i = info(&a, newest(&a));
+        assert_eq!((i.kind, i.text.as_str()), (K::Text, "Hello {world}"));
+        assert_eq!(i.alignment, (ALIGN_LEFT, ALIGN_TOP));
+        assert_eq!(i.text_height_override.unwrap_or(1.0), 1.0);
+        typed(&mut a, "Leader\n0,0,0\n");
+        assert_eq!(last(&a), "Next point. Press Enter when done:");
+        typed(&mut a, "3,3,0\n5,3,0\n\nNote\n");
+        let i = info(&a, newest(&a));
+        assert_eq!((i.kind, i.text.as_str()), (K::Leader, "Note"));
+        assert_eq!(undos(&a), n + 2);
+        // The leader is drawn with an arrowhead at its first point, pointing back along it.
+        let lines = a
+            .scene
+            .doc
+            .objects
+            .iter()
+            .find_map(|o| match &o.geometry {
+                Geometry::Annotation { lines, .. } if lines.len() == 2 => Some(lines.clone()),
+                _ => None,
+            })
+            .expect("a leader with its arrowhead");
+        assert_eq!(lines[1][1], [0.0, 0.0, 0.0], "the tip");
+        let w = lines[1][0];
+        assert!(
+            (w[0] * w[0] + w[1] * w[1] - 1.0).abs() < 1e-9 && w[0] > 0.0 && w[1] > 0.0,
+            "{w:?}"
+        );
+        typed(&mut a, "Text\n1,1,0\n");
+        a.key(narwhal_ui_core::routing::Key::Esc, 0, "");
+        assert!(a.annotating.is_none());
+        assert_eq!(undos(&a), n + 2);
+    }
+
+    /// Dim measures between two points; DimRadius / DimDiameter on a preselected circle
+    /// measure its radius / diameter exactly; DimAngle of two picked lines their angle;
+    /// Hatch of a selected circle is Solid, rotation 0, scale 1.
+    #[test]
+    fn dimensions_and_hatch() {
+        let mut a = app();
+        typed(&mut a, "DimAligned\n0,0,0\n3,4,0\n0,5,0\n");
+        let i = info(&a, newest(&a));
+        assert_eq!(
+            i.kind,
+            K::Dimension(DimensionKind::Aligned),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        assert!((i.measurement - 5.0).abs() < 1e-9, "{}", i.measurement);
+        typed(&mut a, "Circle\n10,0,0\n2\n");
+        let k = a.scene.doc.objects.len() as u32 - 1;
+        a.scene.selected = vec![k];
+        typed(&mut a, "DimRadius\n");
+        assert_eq!(last(&a), "Dimension location:");
+        typed(&mut a, "14,0,0\n");
+        let i = info(&a, newest(&a));
+        assert_eq!(i.kind, K::Dimension(DimensionKind::Radius));
+        assert!((i.measurement - 2.0).abs() < 1e-9, "{}", i.measurement);
+        // Drawn: radius point -> knee -> dimension line, an arrowhead of the style's
+        // size at the radius point, and the text in its plane.
+        let dist = |p: P3, q: P3| (0..3).map(|k| (p[k] - q[k]).powi(2)).sum::<f64>().sqrt();
+        let Some(Geometry::Annotation { lines, strokes, .. }) =
+            a.scene.doc.objects.last().map(|o| o.geometry.clone())
+        else {
+            panic!()
+        };
+        assert!(
+            (dist(lines[0][0], [10.0, 0.0, 0.0]) - 2.0).abs() < 1e-9,
+            "{lines:?}"
+        );
+        assert_eq!(lines[1][1], lines[0][0], "the arrowhead's tip");
+        assert!((dist(lines[1][0], lines[1][1]) - i.arrow_size).abs() < 1e-9);
+        assert!(!strokes.is_empty());
+        a.scene.selected = vec![k];
+        typed(&mut a, "DimDiameter\n14,2,0\n");
+        assert!((info(&a, newest(&a)).measurement - 4.0).abs() < 1e-9);
+        // DimAngle: two lines from the origin at 0 and 90 degrees, picked by click.
+        typed(&mut a, "Line\n20,0,0\n24,0,0\n");
+        typed(&mut a, "Line\n20,0,0\n20,4,0\n");
+        typed(&mut a, "DimAngle\n");
+        assert_eq!(last(&a), "Select first line:");
+        let click = |a: &mut App, p: P3| {
+            let (x, y) = crate::snap::project(a.scene.camera(), p).unwrap();
+            a.click(x, y);
+        };
+        click(&mut a, [23.0, 0.0, 0.0]);
+        assert_eq!(last(&a), "Select second line:");
+        click(&mut a, [20.0, 3.0, 0.0]);
+        typed(&mut a, "22,2,0\n");
+        let i = info(&a, newest(&a));
+        assert_eq!(
+            i.kind,
+            K::Dimension(DimensionKind::Angular),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        assert!(
+            (i.measurement - std::f64::consts::FRAC_PI_2).abs() < 1e-9,
+            "{}",
+            i.measurement
+        );
+        // Drawn: an arc about the vertex through the dimension-line point, from ray to
+        // ray, with an arrowhead of the style's size at each end.
+        let Some(Geometry::Annotation { lines, strokes, .. }) =
+            a.scene.doc.objects.last().map(|o| o.geometry.clone())
+        else {
+            panic!()
+        };
+        let c = i.points[0];
+        let r = dist(i.points[5], c);
+        let arc = lines.iter().find(|l| l.len() > 3).expect("the arc");
+        assert!(arc.iter().all(|p| (dist(*p, c) - r).abs() < 1e-9));
+        let (s, e) = (arc[0], arc[arc.len() - 1]);
+        assert!(
+            s[1].abs() < 1e-9 && (e[0] - 20.0).abs() < 1e-9,
+            "{s:?} {e:?}"
+        );
+        assert!(
+            arc.iter().all(|p| p[0] >= 20.0 - 1e-9 && p[1] >= -1e-9),
+            "the 90 degree side"
+        );
+        let heads: Vec<_> = lines.iter().filter(|l| l.len() == 3).collect();
+        assert_eq!(heads.len(), 2);
+        for h in heads {
+            assert!(h[1] == s || h[1] == e);
+            assert!((dist(h[0], h[1]) - i.arrow_size).abs() < 1e-9);
+        }
+        assert!(!strokes.is_empty());
+        // Hatch.
+        typed(&mut a, "Hatch\n");
+        assert!(
+            last(&a).contains("select closed planar curves"),
+            "{}",
+            last(&a)
+        );
+        let k = a
+            .scene
+            .doc
+            .objects
+            .iter()
+            .position(|o| matches!(&o.geometry, Geometry::Curve(c) if c.order == 3))
+            .unwrap() as u32;
+        a.scene.selected = vec![k];
+        let n = undos(&a);
+        typed(&mut a, "Hatch\n");
+        assert_eq!(undos(&a), n + 1, "{}", last(&a));
+        let i = info(&a, newest(&a));
+        assert_eq!(
+            (i.kind, i.hatch),
+            (K::Hatch, Some(HatchSettings::default()))
+        );
+    }
+}

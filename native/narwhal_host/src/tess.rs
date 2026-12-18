@@ -648,8 +648,8 @@ pub fn wires(doc: &Document, pixels_per_unit: f64, exact: &crate::exact::Cache) 
                     }
                 }
             }
-            Geometry::Annotation { lines, .. } => {
-                for l in lines {
+            Geometry::Annotation { lines, strokes, .. } => {
+                for l in lines.iter().chain(strokes) {
                     push(l.clone(), owner, &mut out);
                 }
             }

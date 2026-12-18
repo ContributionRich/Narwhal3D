@@ -370,15 +370,45 @@ fn properties_and_unbuilt_panels() {
         name: "Box".into(),
         layer: "Layer 01".into(),
         color: [200, 30, 30],
+        color_source: "By Layer".into(),
+        linetype: "Dashed".into(),
+        print_width: "0.35 mm".into(),
+        ..Default::default()
     }];
     let t = texts(&lay(&mut c, &s));
-    for want in ["Box", "Layer 01", "#C81E1E"] {
+    for want in [
+        "Box",
+        "Layer 01",
+        "#C81E1E By Layer",
+        "Dashed",
+        "0.35 mm",
+        "Print width",
+    ] {
         assert!(t.contains(&want.to_string()), "{want} in {t:?}");
+    }
+    // Every row is clickable: a click asks the host to edit that field.
+    for field in [
+        PropField::Name,
+        PropField::Layer,
+        PropField::Color,
+        PropField::Linetype,
+        PropField::Material,
+        PropField::PrintColor,
+        PropField::PrintWidth,
+    ] {
+        let r = c.frame().rect_of(&Target::Property(field)).expect("a row");
+        assert_eq!(
+            click(&mut c, r, PointerButton::Left),
+            vec![Action::EditProperty(field)]
+        );
     }
     s.selection.push(SelectedObject {
         name: "Cyl".into(),
         layer: "Layer 01".into(),
         color: [0, 0, 0],
+        linetype: "Dashed".into(),
+        print_width: "0.35 mm".into(),
+        ..Default::default()
     });
     let t = texts(&lay(&mut c, &s));
     assert!(t.contains(&"2 objects".to_string()));

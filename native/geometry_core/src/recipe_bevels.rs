@@ -2201,6 +2201,88 @@ pub fn bevel_sections(json: &[u8]) -> Result<String, Refusal> {
     Ok(Value::Object(result).to_string())
 }
 
+/// What a variable fillet recipe must carry for its chosen edges (`bridge.py`'s
+/// `_build_bevel_recipe`): query `{"a": operand recipe, "edges": [1-based ids]}` ->
+/// `{"edge_targets": [signature, ...], "edge_endpoints": [[[x,y,z],[x,y,z]], ...]}`, aligned
+/// with `edges`. Signatures are the ones [`resolve_in`] matches (`local_subobject_signature`);
+/// end points are the edge's own vertices, in the operand's frame, start first.
+pub fn bevel_edge_targets(json: &[u8]) -> Result<String, Refusal> {
+    const KIND: &str = "bevel_edge_targets";
+    let fail = |why: String| refuse(format!("the {KIND:?} query: {why}"));
+    let value: Value =
+        serde_json::from_slice(json).map_err(|e| fail(format!("not valid JSON: {e}")))?;
+    let operand = value
+        .get("a")
+        .ok_or_else(|| fail("the query is missing 'a'".into()))?;
+    let ids: Vec<u64> = value
+        .get("edges")
+        .and_then(Value::as_array)
+        .ok_or_else(|| fail("'edges' must be a list".into()))?
+        .iter()
+        .map(|v| v.as_u64().filter(|&i| i >= 1))
+        .collect::<Option<_>>()
+        .ok_or_else(|| fail("edge ids must be integers >= 1".into()))?;
+    let replay = Replay::new(false)?;
+    crate::recipe::eval(&replay, operand, 0)?;
+    let parts = signatures(&replay, KIND, EDGE)?;
+    let mut targets = Vec::with_capacity(ids.len());
+    let mut ends = Vec::with_capacity(ids.len());
+    for &i in &ids {
+        let sig = parts
+            .get(i as usize - 1)
+            .ok_or_else(|| fail(format!("edge {i} is outside 1..{}", parts.len())))?;
+        targets.push(
+            json!({"version": 1, "component": sig.component, "type": sig.kind,
+            "measure": sig.measure, "centroid": sig.centroid, "bounds": sig.bounds,
+            "adjacency": sig.adjacency}),
+        );
+        let e = edge_ends(&replay, KIND, i)?;
+        ends.push(json!([&e[0..3], &e[3..6]]));
+    }
+    Ok(json!({"edge_targets": targets, "edge_endpoints": ends}).to_string())
+}
+
+/// C ABI for [`bevel_edge_targets`]: two-pass (a return larger than `capacity` wrote
+/// nothing). Negative: an error code, with the refusal text in `detail`.
+///
+/// # Safety
+///
+/// `input` readable for `input_length`; `output`/`detail` writable for their capacities.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_bevel_edge_targets_v1(
+    input: *const u8,
+    input_length: usize,
+    output: *mut u8,
+    capacity: usize,
+    detail: *mut u8,
+    detail_capacity: usize,
+) -> i64 {
+    if input_length == 0 || input_length > MAX_BUFFER_BYTES || capacity > MAX_BUFFER_BYTES {
+        return crate::ERROR_LIMIT_EXCEEDED;
+    }
+    if !crate::span_metadata_is_valid(input, input_length)
+        || !crate::output_metadata_is_valid(output, capacity)
+    {
+        return crate::ERROR_INVALID_ARGUMENT;
+    }
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let json = unsafe { std::slice::from_raw_parts(input, input_length) };
+        match bevel_edge_targets(json) {
+            Ok(text) => {
+                if text.len() <= capacity && capacity != 0 {
+                    unsafe { ptr::copy_nonoverlapping(text.as_ptr(), output, text.len()) };
+                }
+                text.len() as i64
+            }
+            Err(refusal) => {
+                crate::recipe::write_detail(detail, detail_capacity, &refusal.detail);
+                refusal.code
+            }
+        }
+    }))
+    .unwrap_or(crate::ERROR_UNEXPECTED_FAILURE)
+}
+
 /// C ABI for [`bevel_sections`]: two-pass (a return larger than `capacity` wrote nothing).
 /// Negative: an error code, with the refusal text in `detail`.
 ///
@@ -2244,6 +2326,54 @@ pub unsafe extern "C" fn narwhal_geometry_core_bevel_sections_v1(
 
 #[cfg(test)]
 mod tests {
+
+    /// The targets and end points `bevel_edge_targets` writes make a variable fillet that
+    /// replays: a box edge rounded from 0.5 to 1.5 (one more face, airtight), while the
+    /// same recipe without them is refused.
+    #[test]
+    fn bevel_edge_targets_make_a_variable_fillet_replay() {
+        use serde_json::{json, Value};
+        let boxr = json!({"kind":"box","dx":10,"dy":10,"dz":10});
+        let q = json!({"a": boxr, "edges": [1]}).to_string();
+        let t: Value =
+            serde_json::from_str(&super::bevel_edge_targets(q.as_bytes()).unwrap()).unwrap();
+        assert_eq!(t["edge_targets"][0]["component"], "edge");
+        let ends = &t["edge_endpoints"][0];
+        let (p, q2): (Vec<f64>, Vec<f64>) = (
+            serde_json::from_value(ends[0].clone()).unwrap(),
+            serde_json::from_value(ends[1].clone()).unwrap(),
+        );
+        let len = (0..3).map(|k| (p[k] - q2[k]).powi(2)).sum::<f64>().sqrt();
+        assert!(
+            (len - 10.0).abs() < 1e-9,
+            "a box edge is 10 long: {p:?} {q2:?}"
+        );
+        let mut rec = json!({"kind":"fillet","a": boxr, "size": 1.0, "edges": [1],
+            "edge_radii": [[0.5, 1.5]], "edge_endpoints": t["edge_endpoints"]});
+        assert!(crate::recipe::replay_recipe(rec.to_string().as_bytes(), 0).is_err());
+        rec["edge_targets"] = t["edge_targets"].clone();
+        let out = crate::recipe::replay_recipe(rec.to_string().as_bytes(), 0).expect("replays");
+        assert!(!out.is_empty());
+        // The law runs the right way: r0 = 0.5 at the first end point, 1.5 at the second. A
+        // corner of radius r leaves its vertex r (sqrt 2 - 1) from the rounded face.
+        let pts: Vec<f64> = p.iter().chain(q2.iter()).copied().collect();
+        let mut d = [0.0f64; 2];
+        let status = unsafe {
+            crate::exact_conversion::narwhal_geometry_core_distances_v1(
+                out.as_ptr(),
+                out.len(),
+                pts.as_ptr(),
+                2,
+                d.as_mut_ptr(),
+            )
+        };
+        assert_eq!(status, 0);
+        let k = std::f64::consts::SQRT_2 - 1.0;
+        assert!(
+            (d[0] - 0.5 * k).abs() < 1e-3 && (d[1] - 1.5 * k).abs() < 1e-3,
+            "{d:?}"
+        );
+    }
 
     /// The reordering scenario: the SAME world edge under a different edge id and the
     /// opposite topological direction (the box turned 180 degrees about X through its
