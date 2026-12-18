@@ -64,6 +64,7 @@ extern "C" {
 #define NC_COMMAND_RECTANGLE 26u /* #320: corners, length/width, Center, 3Point, Vertical, EdgeMidpoint, AroundCurve, Rounded in active CPlane */
 #define NC_COMMAND_PLANE 27u /* #713: Rectangle's corner machine (no Center/Rounded) -> one exact planar surface */
 #define NC_COMMAND_PIPE 28u /* #231: rails, Cap/Thick/Diameter/ShapeBlending/Multiple, radius steps and stations */
+#define NC_COMMAND_POLYLINE 39u /* points, Close/Undo; one exact degree-1 curve (CREATE_POLYLINE) */
 #define NC_COMMAND_ARRAY 30u /* #006: X/Y/Z counts, spacings or unit cell in the active CPlane */
 #define NC_COMMAND_ARRAY_LINEAR 35u /* count (Number, original included), two reference points, Preview */
 #define NC_COMMAND_ARRAY_POLAR 31u /* #705: centre, count, fill angle about the active CPlane normal */
@@ -76,6 +77,7 @@ extern "C" {
 #define NC_COMMAND_ROTATE3D 38u /* axis start/end, angle or two reference points; SurfaceNormal and a remembered UseLastAxis: host */
 #define NC_COMMAND_TRIM 43u /* cutting curves, then picks: each pick trims (TRIM_CURVES) and the session continues */
 #define NC_COMMAND_REVOLVE 29u /* #52: profile, axis, start/revolution angles, FullCircle/DeleteInput/SplitAtTangents */
+#define NC_COMMAND_CURVATURE 45u /* #978: exact curve/surface curvature reporting and MarkCurvature */
 
 #define NC_INPUT_ENTER 1u
 #define NC_INPUT_CANCEL 2u
@@ -275,6 +277,9 @@ extern "C" {
  * APPLIED revision > effect_revision, text = the created copy count in canonical decimal.
  * Number/Preview become the next session's defaults only after APPLIED. */
 #define NC_EFFECT_CREATE_ARRAY_LINEAR 37u
+/* One exact degree-1 polyline: nc_session_effect_points = the ordered world vertices (a closed
+ * polyline repeats its start); point[] = the first vertex. */
+#define NC_EFFECT_CREATE_POLYLINE 38u
 #define NC_EFFECT_CREATE_OFFSET_CURVE 43u /* Offset: names = the curve; points = side, {distance, tolerance, flags}, {corner, cap, 0}, InCPlane normal */
 #define NC_ARRAY_LINEAR_HAS_COUNT 1u
 #define NC_ARRAY_LINEAR_HAS_FIRST 2u
@@ -357,6 +362,10 @@ extern "C" {
 #define NC_DIVIDE_HAS_VALUE 128u
 #define NC_DIVIDE_EFFECT_SPLIT 1u
 #define NC_DIVIDE_EFFECT_GROUP 2u
+/* MarkCurvature (#978): nc_session_effect_points gives {evaluated_point, center_0, x_0, y_0,
+ * {radius_0, 0, 0}, ...} for 0, 1, or 2 curvature circles; point[] = evaluated_point.
+ * APPLIED: revision > effect_revision, text = display name(s). */
+#define NC_EFFECT_MARK_CURVATURE 44u
 
 #define NC_POLYGON_FLAG_INSCRIBED 1u
 #define NC_POLYGON_FLAG_EDGE 2u
@@ -808,6 +817,30 @@ int32_t nc_session_divide_state(NcSession session, NcDivideState *out);
  * *present = 0: nothing to preview now. NC_UNSUPPORTED for other commands, NC_CLOSED once finished. */
 int32_t nc_session_transform_preview(NcSession session, const double cursor[3], double out[4][3],
                                      uint32_t *present);
+#define NC_CURVATURE_CURVE 1u
+#define NC_CURVATURE_SURFACE 2u
+#define NC_CURVATURE_RATIONAL 1u
+#define NC_CURVATURE_CLOSED_U 2u
+#define NC_CURVATURE_CLOSED_V 4u
+/* Exact NURBS curve or surface target for an active `Curvature` session (#978). */
+typedef struct {
+    uint32_t version, size;
+    uint32_t target_kind; /* NC_CURVATURE_CURVE or NC_CURVATURE_SURFACE */
+    uint32_t flags;       /* bitmask of NC_CURVATURE_{RATIONAL,CLOSED_U,CLOSED_V} */
+    uint32_t order_u;
+    uint32_t order_v;     /* ignored when target_kind == NC_CURVATURE_CURVE */
+    uint32_t reserved;
+    const double *knots_u;
+    size_t knots_u_len;
+    const double *knots_v; /* NULL/0 when target_kind == NC_CURVATURE_CURVE */
+    size_t knots_v_len;
+    const double *cvs;
+    size_t cvs_len;
+} NcCurvatureTarget;
+/* Attach an exact NURBS curve or surface target to an active `Curvature` session (#978).
+ * Returns NC_STALE for unknown handles, NC_UNSUPPORTED for non-Curvature sessions,
+ * NC_BUSY while an effect is pending, NC_CLOSED if finished, NC_MALFORMED on invalid inputs. */
+int32_t nc_session_set_curvature_target(NcSession session, const NcCurvatureTarget *target);
 /* Valid in every state; the handle is stale afterwards and is never reissued.
  * Handles are lifetime checks, not capabilities: in-process callers can guess them. */
 int32_t nc_session_destroy(NcSession session);

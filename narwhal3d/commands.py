@@ -19016,6 +19016,174 @@ class DiameterCmd(_CurvatureRadiusCmd):
     )
 
 
+class CurvatureCmd(_NativeCreationCommand):
+    """Minimal host glue for native `Curvature` (catalog/Undo/display boundary, #978)."""
+
+    name = "Curvature"
+    description = "Show and report curvature at a point on a curve or surface."
+    steps = [
+        ("Select curve or surface for curvature measurement:", OBJECTS),
+        ("Select point on curve or surface for curvature. Press Enter when done:", POINT),
+    ]
+    options = (
+        opts.Option("MarkCurvature", opts.TOGGLE, default=False,
+                    help="Add a point object and curvature circle(s) at the picked location."),
+    )
+    preselect_names = 1
+    cancel_on_empty_set = True
+    _native_command_id = native_command.COMMAND_CURVATURE
+    _native_effect = native_command.EFFECT_MARK_CURVATURE
+
+    def __init__(self):
+        super().__init__()
+        self._target_name = None
+        self._preview_circles = []
+
+    def _sync_prompt(self, prompt_text):
+        text = prompt_text or ""
+        if "MarkCurvature=Yes" in text:
+            self.opt["MarkCurvature"] = True
+        elif "MarkCurvature=No" in text:
+            self.opt["MarkCurvature"] = False
+        self.step_index = 1 if "Select point on curve or surface" in text else 0
+
+    def _attach_target(self, ctx, name):
+        geom = ctx.geom_by_name(name) if callable(getattr(ctx, "geom_by_name", None)) else None
+        if geom is None:
+            return f"Curvature: no object named {name!r}"
+        if isinstance(geom, r3.Curve):
+            nc = geom if isinstance(geom, r3.NurbsCurve) else geom.ToNurbsCurve()
+            if nc is None:
+                return f"Curvature: {name!r} has no NURBS curve representation"
+            order, rational, knots, cvs = nurbs_data.arrays(nc)
+            self._native.set_curvature_curve(order, knots, cvs, rational, bool(getattr(geom, "IsClosed", False)))
+            self._target_name = name
+            return None
+        srf = None
+        if isinstance(geom, r3.Extrusion):
+            geom = geom.ToBrep(True)
+        if isinstance(geom, r3.Brep):
+            faces = geom.Faces
+            if len(faces) == 1:
+                untrimmed = bool(geom.IsSurface) or bool(faces[0].DuplicateFace(False).IsSurface)
+                if not untrimmed:
+                    return f"Curvature: {name!r} is a trimmed Brep face"
+                srf = faces[0].ToNurbsSurface()
+        elif isinstance(geom, (r3.NurbsSurface, r3.Surface)):
+            srf = geom if isinstance(geom, r3.NurbsSurface) else geom.ToNurbsSurface()
+        if srf is None:
+            return f"Curvature: {name!r} is not a curve or single untrimmed surface"
+        import array as _arr
+        ku = _arr.array("d", srf.KnotsU)
+        kv = _arr.array("d", srf.KnotsV)
+        pts = srf.Points
+        cu, cv = int(pts.CountU), int(pts.CountV)
+        rat = bool(srf.IsRational)
+        cvs = _arr.array("d")
+        for i in range(cu):
+            for j in range(cv):
+                p = pts[i, j]
+                cvs.extend((p.X, p.Y, p.Z, p.W) if rat else (p.X, p.Y, p.Z))
+        self._native.set_curvature_surface(
+            int(srf.OrderU), int(srf.OrderV), ku, kv, cvs, rat,
+            bool(srf.IsClosed(0)), bool(srf.IsClosed(1)))
+        self._target_name = name
+        return None
+
+    def begin(self, ctx):
+        model = getattr(ctx, "model", None)
+        if model is not None:
+            selection_state.begin_command(model)
+        getter = getattr(ctx, "selected_objects", None)
+        selected = [o.name for o in (getter() or [])] if callable(getter) else []
+        self._native = native_command.Session(
+            self._native_command_id, _registry_revision(ctx),
+            self._active_cplane(ctx), coords.MODEL_UNIT, selected)
+        reply = self._native.first
+        self._native_prompt = reply.prompt
+        self._sync_prompt(reply.prompt)
+        if selected and self.step_index == 1:
+            err = self._attach_target(ctx, selected[0])
+            if err is not None:
+                self._native.close()
+                return err, True
+        return reply.message or None, False
+
+    def _feed_input(self, ctx, text=""):
+        if self.step_index == 1 and (text or "").strip():
+            getter = getattr(ctx, "cursor_point", None)
+            cursor = getter() if callable(getter) else None
+            if cursor is not None:
+                return native_command.INPUT_TEXT_CURSOR, tuple(float(c) for c in cursor)
+        return native_command.INPUT_TEXT, (0.0, 0.0, 0.0)
+
+    def update_cursor(self, cursor, ctx):
+        """Forward live viewport cursor motion during step 1 and refresh preview circles."""
+        if self._native is None or self.step_index != 1 or cursor is None:
+            return []
+        self._native.feed(
+            native_command.INPUT_TEXT_CURSOR, "", _registry_revision(ctx),
+            self._active_cplane(ctx), coords.MODEL_UNIT,
+            point=tuple(float(c) for c in cursor))
+        self._preview_circles = self._native.preview_points()
+        return self._preview_circles
+
+    def _on_prompt(self, prev_prompt, next_prompt, text, cursor, plane):
+        self._sync_prompt(next_prompt)
+        self._preview_circles = self._native.preview_points() if self._native is not None else []
+
+    def _feed(self, text: str, ctx):
+        session = self._session(ctx)
+        prev = self._native_prompt
+        plane = self._active_cplane(ctx)
+        kind, point = self._feed_input(ctx, text)
+        getter = getattr(ctx, "selected_objects", None)
+        selected = [o.name for o in (getter() or [])] if callable(getter) else []
+        reply = session.feed(kind, text, _registry_revision(ctx), plane, coords.MODEL_UNIT,
+                             selected, point=point)
+        self._native_prompt = reply.prompt
+        self._sync_prompt(reply.prompt)
+        if reply.transition == native_command.PROMPT:
+            if self._target_name is None and self.step_index == 1:
+                candidate = (text or "").strip() or (selected[0] if selected else "")
+                if candidate and not candidate.lower().startswith("markcurvature"):
+                    err = self._attach_target(ctx, candidate)
+                    if err is not None:
+                        session.close()
+                        return err, True
+            self._on_prompt(prev, reply.prompt, text,
+                            point if kind == native_command.INPUT_TEXT_CURSOR else None, plane)
+            return reply.message, False
+        if reply.transition != native_command.EFFECT:
+            self._preview_circles = []
+            session.close()
+            return reply.message, True
+        return self._complete(ctx, session, reply)
+
+    def _publish(self, ctx, session, reply):
+        import types as _t
+        pts = session.effect_points(reply)
+        created = []
+        layer = _layer_index_of(ctx, self._target_name) if self._target_name else None
+        if pts:
+            _, p_name = ctx.add_geometry(bridge.make_point(pts[0]), self.name, layer)
+            created.append(p_name)
+        for i in range(1, len(pts) - 3, 4):
+            center, xaxis, yaxis, rad = pts[i], pts[i + 1], pts[i + 2], pts[i + 3][0]
+            if rad > 0.0:
+                frame = _t.SimpleNamespace(xaxis=xaxis, yaxis=yaxis)
+                _, c_name = ctx.add_geometry(bridge.make_circle(center, rad, frame), self.name, layer)
+                created.append(c_name)
+        done = session.resolve(reply, native_command.APPLIED, _published_revision(ctx),
+                               ", ".join(created) or "Point")
+        self._preview_circles = []
+        session.close()
+        return done.message
+
+    def execute(self, ctx: NarwhalContext):
+        raise native_command.CommandError(f"{self.name} executes through its native session")
+
+
 class _CentroidCmd(Command):
     """Shared body of `AreaCentroid` / `VolumeCentroid`: measure every selected object,
     print the reference CAD application's line (single, or `Cumulative... for %i...`), place a point object at
@@ -25529,7 +25697,8 @@ def _build_registry():
                 SelTrimmedSrfCmd,
                 SelUntrimmedSrfCmd,
                 SelShortCrvCmd,
-                SelSmallCmd]:
+                SelSmallCmd,
+                CurvatureCmd]:
         inst = cls()
         cmds[inst.name.lower()] = inst
     return cmds

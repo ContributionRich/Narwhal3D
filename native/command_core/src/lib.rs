@@ -15,6 +15,7 @@ pub mod controller;
 pub mod controller_abi;
 pub mod create_control_curve_v1;
 pub mod create_interpolated_curve_v1;
+pub mod curvature;
 pub mod curve_endpoint_markers_v1;
 pub mod curve_input;
 pub mod curve_output;
@@ -78,6 +79,11 @@ pub const INPUT_NURBS_CURVE: u32 = 9;
 pub const LOFT_CLOSED: u32 = 1;
 pub const LOFT_POINT: u32 = 2;
 pub const LOFT_START: u32 = 4;
+pub const CURVATURE_TARGET_CURVE: u32 = 1;
+pub const CURVATURE_TARGET_SURFACE: u32 = 2;
+pub const CURVATURE_FLAG_RATIONAL: u32 = 1;
+pub const CURVATURE_FLAG_CLOSED_U: u32 = 2;
+pub const CURVATURE_FLAG_CLOSED_V: u32 = 4;
 
 pub const OUTCOME_APPLIED: u32 = 1;
 pub const OUTCOME_FAILED: u32 = 2;
@@ -518,6 +524,24 @@ pub struct BevelStateRecord {
 }
 
 #[repr(C)]
+#[derive(Clone, Copy)]
+pub struct CurvatureTargetRecord {
+    pub version: u32,
+    pub size: u32,
+    pub target_kind: u32,
+    pub flags: u32,
+    pub order_u: u32,
+    pub order_v: u32,
+    pub reserved: u32,
+    pub knots_u: *const f64,
+    pub knots_u_len: usize,
+    pub knots_v: *const f64,
+    pub knots_v_len: usize,
+    pub cvs: *const f64,
+    pub cvs_len: usize,
+}
+
+#[repr(C)]
 pub struct ReplyRecord {
     pub version: u32,
     pub size: u32,
@@ -554,6 +578,8 @@ struct Registry {
     sticky: engine::StickyStore,
     /// `ArrayLinear` `(Number, Preview)` of the last CREATED array (sticky on completion only).
     array_linear: (u32, bool),
+    /// The last completed `Curvature` session's `MarkCurvature` option (#978).
+    mark_curvature: bool,
 }
 
 static REGISTRY: Mutex<Registry> = Mutex::new(Registry {
@@ -563,6 +589,7 @@ static REGISTRY: Mutex<Registry> = Mutex::new(Registry {
     array_counts: array::DEFAULT_COUNTS,
     sticky: engine::StickyStore::new(),
     array_linear: (array_linear::DEFAULT_COUNT, array_linear::DEFAULT_PREVIEW),
+    mark_curvature: false,
 });
 
 fn code(error: Error) -> i32 {
@@ -594,6 +621,25 @@ fn header_ok(version: u32, size: u32, expected: usize) -> Result<(), i32> {
         return Err(VERSION_MISMATCH);
     }
     Ok(())
+}
+
+/// # Safety
+/// `ptr` must be valid and properly aligned for `len` `f64` elements when `len > 0`.
+unsafe fn borrow_doubles<'a>(ptr: *const f64, len: usize) -> Result<&'a [f64], i32> {
+    if len == 0
+        || len > MAX_SELECTION
+        || ptr.is_null()
+        || !(ptr as usize).is_multiple_of(std::mem::align_of::<f64>())
+    {
+        return Err(MALFORMED);
+    }
+    let bytes = len
+        .checked_mul(std::mem::size_of::<f64>())
+        .ok_or(MALFORMED)?;
+    if (ptr as usize).checked_add(bytes).is_none() {
+        return Err(MALFORMED);
+    }
+    Ok(std::slice::from_raw_parts(ptr, len))
 }
 
 /// # Safety
@@ -778,6 +824,7 @@ fn deliver(out: &mut ReplyRecord, reply: &Reply) -> Result<(), i32> {
                 engine::Payload::CreatePlanarSurface(corners) => corners[0],
                 engine::Payload::CreatePipe(request) => request.rows()[1],
                 engine::Payload::CreateRevolve(request) => request.axis[0],
+                engine::Payload::MarkCurvature { point, .. } => *point,
                 _ => [0.0; 3],
             };
         }
@@ -828,6 +875,7 @@ impl Registry {
         let distance = next.remembered_extrude_distance();
         let counts = next.remembered_array_counts();
         let linear = next.remembered_array_linear();
+        let mark_curvature = next.remembered_mark_curvature();
         entry.session = next;
         self.sticky.record(sticky);
         if let Some(linear) = linear {
@@ -838,6 +886,9 @@ impl Registry {
         }
         if let Some(distance) = distance {
             self.extrude_distance = distance;
+        }
+        if let Some(mark) = mark_curvature {
+            self.mark_curvature = mark;
         }
         OK
     }
@@ -900,11 +951,12 @@ pub unsafe extern "C" fn nc_session_create(
         } else if command == engine::CommandId::ArrayLinear {
             Session::new_array_linear(config.document_revision, &ctx.view(), registry.array_linear)
         } else {
-            Session::new_with_extrude_distance(
+            Session::new_with_defaults(
                 command,
                 config.document_revision,
                 &ctx.view(),
                 registry.extrude_distance,
+                registry.mark_curvature,
             )
         };
         let (session, reply) = registry.sticky.seed(session, reply);
@@ -1227,6 +1279,7 @@ pub unsafe extern "C" fn nc_session_claim(session: SessionHandle, claim: *mut Cl
             engine::Payload::CreateArray(request) => {
                 request.offsets.first().copied().unwrap_or([0.0; 3])
             }
+            engine::Payload::MarkCurvature { point, .. } => *point,
             engine::Payload::DeleteObjects(_)
             | engine::Payload::HideObjects(_)
             | engine::Payload::LockObjects(_)
@@ -2206,6 +2259,106 @@ pub unsafe extern "C" fn nc_session_rectangle_state(
         record.step_count = snap.step_count;
         record.steps = snap.steps;
         OK
+    })
+}
+
+/// Attach an exact NURBS curve or surface target to an active `Curvature` session (#978).
+///
+/// # Safety
+/// See `include/command_core.h`.
+#[no_mangle]
+pub unsafe extern "C" fn nc_session_set_curvature_target(
+    session: SessionHandle,
+    target: *const CurvatureTargetRecord,
+) -> i32 {
+    if target.is_null()
+        || !(target as usize).is_multiple_of(std::mem::align_of::<CurvatureTargetRecord>())
+    {
+        return MALFORMED;
+    }
+    let target = unsafe { std::ptr::read(target) };
+    if let Err(status) = header_ok(
+        target.version,
+        target.size,
+        std::mem::size_of::<CurvatureTargetRecord>(),
+    ) {
+        return status;
+    }
+    if target.reserved != 0
+        || (target.flags
+            & !(CURVATURE_FLAG_RATIONAL | CURVATURE_FLAG_CLOSED_U | CURVATURE_FLAG_CLOSED_V))
+            != 0
+    {
+        return MALFORMED;
+    }
+    let total = target
+        .knots_u_len
+        .checked_add(target.knots_v_len)
+        .and_then(|n| n.checked_add(target.cvs_len))
+        .filter(|&n| n <= MAX_SELECTION);
+    if total.is_none() {
+        return MALFORMED;
+    }
+    let rational = (target.flags & CURVATURE_FLAG_RATIONAL) != 0;
+    let closed_u = (target.flags & CURVATURE_FLAG_CLOSED_U) != 0;
+    let closed_v = (target.flags & CURVATURE_FLAG_CLOSED_V) != 0;
+    let built = match target.target_kind {
+        CURVATURE_TARGET_CURVE => {
+            if target.knots_v_len != 0 || !target.knots_v.is_null() {
+                return MALFORMED;
+            }
+            let (Ok(knots), Ok(cvs)) = (
+                borrow_doubles(target.knots_u, target.knots_u_len),
+                borrow_doubles(target.cvs, target.cvs_len),
+            ) else {
+                return MALFORMED;
+            };
+            match curvature::CurvatureTarget::nurbs_curve(
+                target.order_u as usize,
+                knots.to_vec(),
+                cvs.to_vec(),
+                rational,
+                closed_u,
+            ) {
+                Ok(built) => built,
+                Err(_) => return MALFORMED,
+            }
+        }
+        CURVATURE_TARGET_SURFACE => {
+            let (Ok(knots_u), Ok(knots_v), Ok(cvs)) = (
+                borrow_doubles(target.knots_u, target.knots_u_len),
+                borrow_doubles(target.knots_v, target.knots_v_len),
+                borrow_doubles(target.cvs, target.cvs_len),
+            ) else {
+                return MALFORMED;
+            };
+            match curvature::CurvatureTarget::nurbs_surface(
+                [target.order_u as usize, target.order_v as usize],
+                knots_u.to_vec(),
+                knots_v.to_vec(),
+                cvs.to_vec(),
+                rational,
+                closed_u,
+                closed_v,
+            ) {
+                Ok(built) => built,
+                Err(_) => return MALFORMED,
+            }
+        }
+        _ => return MALFORMED,
+    };
+
+    guarded(FAILED, |registry| {
+        let Some(entry) = registry.get(session) else {
+            return STALE;
+        };
+        match entry.session.set_curvature_target(built) {
+            Ok(next) => {
+                entry.session = next;
+                OK
+            }
+            Err(error) => code(error),
+        }
     })
 }
 

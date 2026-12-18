@@ -513,7 +513,7 @@ pub(crate) enum Evaluator<'a> {
 impl Curve {
     /// The curve in one encoded record: an `ON_LineCurve`, `ON_ArcCurve`, `ON_NurbsCurve`, or
     /// an `ON_PolyCurve` of these nested at most [`MAX_NESTING`] deep.
-    fn read(data: &[u8]) -> Option<Curve> {
+    pub(crate) fn read(data: &[u8]) -> Option<Curve> {
         Curve::read_at(data, 0, 3)
     }
 
@@ -613,7 +613,7 @@ impl Curve {
     }
 
     /// `Domain()`.
-    fn domain(&self) -> Result<(f64, f64), Declined> {
+    pub(crate) fn domain(&self) -> Result<(f64, f64), Declined> {
         Ok(match self {
             Curve::Line { t, .. } => *t,
             Curve::Arc(arc) => arc.t,

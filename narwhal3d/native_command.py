@@ -30,6 +30,7 @@ COMMAND_SPLIT = 34
 COMMAND_ARRAY_LINEAR = 35
 COMMAND_SCALE2D, COMMAND_SCALE1D, COMMAND_ROTATE3D = 36, 37, 38
 COMMAND_OFFSET = 44
+COMMAND_CURVATURE = 45
 COMMAND_BOOLEAN_UNION, COMMAND_BOOLEAN_DIFFERENCE, COMMAND_BOOLEAN_INTERSECTION = 20, 21, 22
 COMMAND_FILLET_EDGE, COMMAND_CHAMFER_EDGE = 24, 25
 COMMAND_EXTRUDE_CRV = 18
@@ -115,6 +116,9 @@ DIVIDE_ROLE_SELECT, DIVIDE_ROLE_VALUE, DIVIDE_ROLE_CURVES, DIVIDE_ROLE_SUBCRV = 
 (DIVIDE_LENGTH, DIVIDE_CHORD, DIVIDE_SPLIT, DIVIDE_DELETE_REMAINDER, DIVIDE_MARK_ENDS,
  DIVIDE_GROUP_OUTPUT, DIVIDE_SUBCRV) = 1, 2, 4, 8, 16, 32, 64
 DIVIDE_EFFECT_SPLIT, DIVIDE_EFFECT_GROUP = 1, 2
+EFFECT_MARK_CURVATURE = 44
+CURVATURE_TARGET_CURVE, CURVATURE_TARGET_SURFACE = 1, 2
+CURVATURE_FLAG_RATIONAL, CURVATURE_FLAG_CLOSED_U, CURVATURE_FLAG_CLOSED_V = 1, 2, 4
 RECT_MODE_DEFAULT, RECT_MODE_CENTER, RECT_MODE_3POINT, RECT_MODE_VERTICAL = 0, 1, 2, 3
 RECT_MODE_EDGE_MIDPOINT, RECT_MODE_AROUND_CURVE = 4, 5
 (RECT_STEP_FIRST_CORNER, RECT_STEP_OTHER_OR_LENGTH, RECT_STEP_WIDTH,
@@ -314,6 +318,16 @@ class _LoftState(ctypes.Structure):
 
 
 LoftState = collections.namedtuple("LoftState", "step pending_option style closed point start names")
+
+
+class _CurvatureTarget(ctypes.Structure):
+    _fields_ = [("version", ctypes.c_uint32), ("size", ctypes.c_uint32),
+                ("target_kind", ctypes.c_uint32), ("flags", ctypes.c_uint32),
+                ("order_u", ctypes.c_uint32), ("order_v", ctypes.c_uint32),
+                ("reserved", ctypes.c_uint32),
+                ("knots_u", ctypes.POINTER(ctypes.c_double)), ("knots_u_len", ctypes.c_size_t),
+                ("knots_v", ctypes.POINTER(ctypes.c_double)), ("knots_v_len", ctypes.c_size_t),
+                ("cvs", ctypes.POINTER(ctypes.c_double)), ("cvs_len", ctypes.c_size_t)]
 
 
 class _Claim(ctypes.Structure):
@@ -912,6 +926,41 @@ class Session:
                          bool(record.flags & 1), bool(record.flags & 2),
                          tuple(record.start) if record.flags & 4 else None,
                          tuple(text.split("\0")) if record.name_count else ())
+
+    def _set_curvature_target(self, kind, flags, order_u, order_v, knots_u, knots_v, cvs):
+        lib = _lib()
+        fn = getattr(lib, "nc_session_set_curvature_target", None)
+        if fn is None:
+            raise CommandError("application core lacks nc_session_set_curvature_target")
+        fn.argtypes = [_Session, ctypes.POINTER(_CurvatureTarget)]
+        fn.restype = ctypes.c_int32
+        ku = (ctypes.c_double * len(knots_u)).from_buffer_copy(knots_u)
+        kv = (ctypes.c_double * len(knots_v)).from_buffer_copy(knots_v) if knots_v is not None else None
+        cv_arr = (ctypes.c_double * len(cvs)).from_buffer_copy(cvs)
+        record = _CurvatureTarget(
+            ABI, ctypes.sizeof(_CurvatureTarget), kind, int(flags),
+            int(order_u), int(order_v), 0,
+            ku, len(knots_u),
+            kv if kv is not None else None, len(knots_v) if kv is not None else 0,
+            cv_arr, len(cvs),
+        )
+        status = fn(self._handle, ctypes.byref(record))
+        if status:
+            kind_err = Unsupported if status == UNSUPPORTED else CommandError
+            raise kind_err(f"nc_session_set_curvature_target failed ({status})")
+
+    def set_curvature_curve(self, order, knots, cvs, rational, closed=False):
+        """Attach an exact NURBS curve to an active Curvature session (#978)."""
+        flags = (CURVATURE_FLAG_RATIONAL if rational else 0) | (CURVATURE_FLAG_CLOSED_U if closed else 0)
+        self._set_curvature_target(CURVATURE_TARGET_CURVE, flags, order, 0, knots, None, cvs)
+
+    def set_curvature_surface(self, order_u, order_v, knots_u, knots_v, cvs, rational,
+                              closed_u=False, closed_v=False):
+        """Attach an exact NURBS surface to an active Curvature session (#978)."""
+        flags = ((CURVATURE_FLAG_RATIONAL if rational else 0)
+                 | (CURVATURE_FLAG_CLOSED_U if closed_u else 0)
+                 | (CURVATURE_FLAG_CLOSED_V if closed_v else 0))
+        self._set_curvature_target(CURVATURE_TARGET_SURFACE, flags, order_u, order_v, knots_u, knots_v, cvs)
 
     def close(self):
         self._finalizer()

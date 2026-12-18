@@ -148,6 +148,8 @@ const COMMAND_CORE_SOURCES: &[&str] = &[
     "native/command_core/tests/create_interpolated_curve_v1.rs",
     "native/command_core/src/create_control_curve_v1.rs",
     "native/command_core/tests/create_control_curve_v1.rs",
+    "native/command_core/src/curvature.rs",
+    "native/command_core/tests/curvature.rs",
 ];
 
 const COMPLETENESS_SOURCES: &[&str] = &[
@@ -662,6 +664,8 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
             "native/pure_core/tests/preview_compute_srfpt.rs",
             "native/pure_core/src/preview_compute_cone.rs",
             "native/pure_core/tests/preview_compute_cone.rs",
+            "native/pure_core/src/curvature.rs",
+            "native/pure_core/tests/curvature.rs",
             "scripts/check_pure_core.py",
             "scripts/capture_nearest_fixtures.py",
             "spike/test_cage_controllers.py",

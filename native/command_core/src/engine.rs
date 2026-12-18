@@ -20,6 +20,7 @@
 use crate::array;
 use crate::array_linear;
 use crate::array_polar;
+use crate::curvature;
 use crate::divide;
 use crate::ellipse;
 use crate::extend;
@@ -99,6 +100,8 @@ pub enum CommandId {
     Trim = 43,
     /// `Offset`: one curve offset to a picked side by Distance.
     Offset = 44,
+    /// #978: exact curve/surface curvature evaluation and MarkCurvature.
+    Curvature = 45,
 }
 
 impl CommandId {
@@ -151,6 +154,7 @@ impl CommandId {
             38 => Some(Self::Rotate3D),
             43 => Some(Self::Trim),
             44 => Some(Self::Offset),
+            45 => Some(Self::Curvature),
             _ => None,
         }
     }
@@ -963,6 +967,7 @@ impl CommandId {
                 })
                 .clone(),
             Self::Arc => crate::arc::descriptor(),
+            Self::Curvature => curvature::descriptor(false),
         }
     }
 }
@@ -1009,7 +1014,6 @@ pub enum Transition {
 /// `NC_UNSUPPORTED`. A PR that implements a family adds the variant with exactly this value and
 /// moves its row out of these tables; the numbering is written down in the crate README.
 pub const RESERVED_COMMAND_IDS: &[(u32, &str)] = &[
-    (39, "POLYLINE"),
     (40, "FILLET"),
     (41, "CHAMFER"),
     (42, "JOIN"),
@@ -1017,7 +1021,6 @@ pub const RESERVED_COMMAND_IDS: &[(u32, &str)] = &[
 
 /// Effect kinds reserved alongside [`RESERVED_COMMAND_IDS`]; no session emits one yet.
 pub const RESERVED_EFFECT_KINDS: &[(u32, &str)] = &[
-    (38, "CREATE_POLYLINE"),
     (39, "CREATE_FILLET_CURVES"),
     (40, "CREATE_CHAMFER_CURVES"),
     (41, "JOIN_CURVES"),
@@ -1166,6 +1169,8 @@ pub enum EffectKind {
     /// (`offset::OffsetRequest::rows`). APPLIED text = the host's result line; FAILED reason
     /// is reported verbatim.
     CreateOffsetCurve = 43,
+    /// Add point + curvature circle(s) for `Curvature` with `MarkCurvature=Yes` (#978).
+    MarkCurvature = 44,
     /// A non-catalog command's `execute`; Rust-level only, never on the C ABI.
     Execute = 1000,
 }
@@ -1353,6 +1358,12 @@ pub enum Payload {
     TrimCurves(trim::TrimRequest),
     /// The validated curve, side, distance and options of one Offset.
     CreateOffsetCurve(offset::OffsetRequest),
+    /// Evaluated point, 0..=2 curvature circles, and formatted report (#978).
+    MarkCurvature {
+        point: [f64; 3],
+        circles: Vec<narwhal_pure_core::curvature::CurvatureCircle>,
+        report: String,
+    },
     Execute(Vec<Arg>),
 }
 
@@ -1410,6 +1421,7 @@ impl Effect {
             Payload::CreateArrayLinear(_) => EffectKind::CreateArrayLinear,
             Payload::TrimCurves(_) => EffectKind::TrimCurves,
             Payload::CreateOffsetCurve(_) => EffectKind::CreateOffsetCurve,
+            Payload::MarkCurvature { .. } => EffectKind::MarkCurvature,
             Payload::Execute(_) => EffectKind::Execute,
         }
     }
@@ -1663,6 +1675,8 @@ pub struct Session {
     preview_cursor: Option<[f64; 3]>,
     /// `ArrayLinear` count, reference points and sticky options.
     array_linear: array_linear::ArrayLinearState,
+    /// `Curvature` state, live cursor evaluation, and `MarkCurvature` option (#978).
+    curvature: curvature::CurvatureState,
 }
 
 /// Display polylines as exact degree-1 output curves (preview only).
@@ -1748,13 +1762,36 @@ impl Session {
         ctx: &Context,
         extrude_distance: f64,
     ) -> (Self, Reply) {
-        let protocol = Protocol::new(command.descriptor());
-        Self::start(Some(command), protocol, revision, ctx, extrude_distance)
+        Self::new_with_defaults(command, revision, ctx, extrude_distance, false)
+    }
+
+    /// `new`, with sticky session defaults (`ExtrudeCrv` distance and `Curvature` `MarkCurvature`).
+    pub fn new_with_defaults(
+        command: CommandId,
+        revision: u64,
+        ctx: &Context,
+        extrude_distance: f64,
+        mark_curvature: bool,
+    ) -> (Self, Reply) {
+        let desc = if command == CommandId::Curvature {
+            curvature::descriptor(mark_curvature)
+        } else {
+            command.descriptor()
+        };
+        let protocol = Protocol::new(desc);
+        Self::start(
+            Some(command),
+            protocol,
+            revision,
+            ctx,
+            extrude_distance,
+            mark_curvature,
+        )
     }
 
     /// A session for a validated non-catalog descriptor (Rust callers only).
     pub fn with_descriptor(desc: Arc<Descriptor>, revision: u64, ctx: &Context) -> (Self, Reply) {
-        Self::start(None, Protocol::new(desc), revision, ctx, 0.0)
+        Self::start(None, Protocol::new(desc), revision, ctx, 0.0, false)
     }
 
     fn start(
@@ -1763,6 +1800,7 @@ impl Session {
         revision: u64,
         ctx: &Context,
         extrude_distance: f64,
+        mark_curvature: bool,
     ) -> (Self, Reply) {
         let step = protocol.begin(ctx);
         let bevel = matches!(
@@ -1777,6 +1815,15 @@ impl Session {
             owner_name: None,
             edges: Vec::new(),
         });
+        let curvature_state = {
+            let mut st = curvature::CurvatureState::new(mark_curvature);
+            if command == Some(CommandId::Curvature) {
+                if let Some(Arg::Text(name)) = protocol.args.first() {
+                    st.selected_name = Some(name.clone());
+                }
+            }
+            st
+        };
         let mut session = Self {
             command,
             protocol,
@@ -1832,6 +1879,7 @@ impl Session {
             trim: trim::TrimState::default(),
             preview_cursor: None,
             array_linear: array_linear::ArrayLinearState::default(),
+            curvature: curvature_state,
         };
         if command == Some(CommandId::Array) {
             session.array.sync(&mut session.protocol);
@@ -2613,6 +2661,9 @@ impl Session {
                         }
                     }
                     Some(CommandId::Loft) => self.loft(),
+                    Some(CommandId::Curvature) => {
+                        unreachable!("Curvature handles picks in feed_curvature")
+                    }
                     None => Payload::Execute(self.protocol.args.clone()),
                 };
                 let effect = Effect {
@@ -4020,6 +4071,172 @@ impl Session {
         self.extrude.remembered()
     }
 
+    /// The `MarkCurvature` option to remember once a `Curvature` session completes (#978).
+    pub fn remembered_mark_curvature(&self) -> Option<bool> {
+        (self.command == Some(CommandId::Curvature)
+            && self.state == State::Finished
+            && self.curvature.completed)
+            .then_some(self.curvature.mark_curvature)
+    }
+
+    /// Attach an exact curve or surface target to a `Curvature` session (#978).
+    pub fn set_curvature_target(&self, target: curvature::CurvatureTarget) -> Result<Self, Error> {
+        if self.state == State::Finished {
+            return Err(Error::Closed);
+        }
+        if let State::Awaiting(_) = self.state {
+            return Err(Error::Busy);
+        }
+        if self.command != Some(CommandId::Curvature) {
+            return Err(Error::Unsupported);
+        }
+        let mut next = self.clone();
+        next.curvature.target = Some(target);
+        Ok(next)
+    }
+
+    /// Read-only `Curvature` session state (#978).
+    pub fn curvature_state(&self) -> Result<&curvature::CurvatureState, Error> {
+        if self.command != Some(CommandId::Curvature) {
+            return Err(Error::Unsupported);
+        }
+        Ok(&self.curvature)
+    }
+
+    fn feed_curvature(
+        mut self,
+        request: u64,
+        input: Input,
+        ctx: &Context,
+    ) -> Result<(Self, Reply), Error> {
+        if input == Input::Cancel {
+            return Ok(self.after(request, Step::finish(Some("Curvature cancelled".into()))));
+        }
+        if let Input::CurvePoint(..) = input {
+            return Err(Error::Malformed);
+        }
+
+        // Handle live cursor movement at the pick step before option/text parsing.
+        if self.protocol.step_index == 1 {
+            if let Input::TextWithCursor(t, cursor) = input {
+                let _ = self.curvature.update_cursor(cursor);
+                if crate::protocol::strip(t).is_empty() && !self.protocol.has_pending_option() {
+                    return Ok(self.after(request, Step::stay(None)));
+                }
+            }
+        }
+
+        let plain_input = match input {
+            Input::TextWithCursor(t, _) => Input::Text(t),
+            other => other,
+        };
+
+        let blank = matches!(plain_input, Input::Enter)
+            || matches!(plain_input, Input::Text(t) if crate::protocol::strip(t).is_empty());
+
+        if blank && !self.protocol.has_pending_option() {
+            if self.protocol.step_index == 0 {
+                if ctx.selection.is_empty() {
+                    return Ok(
+                        self.after(request, Step::finish(Some("Curvature cancelled".into())))
+                    );
+                }
+            } else if self.protocol.step_index == 1 {
+                if self.curvature.reported_count > 0 {
+                    self.curvature.completed = true;
+                    self.state = State::Finished;
+                    let reply = self.reply(request, Transition::Done, None, false);
+                    return Ok((self, reply));
+                }
+                return Ok(self.after(request, Step::finish(Some("Curvature cancelled".into()))));
+            }
+        }
+
+        let (step, event) = match plain_input {
+            Input::Enter => self.protocol.feed_text_with_option_event("", ctx),
+            Input::Text(t) => self.protocol.feed_text_with_option_event(t, ctx),
+            Input::Point(p) => (self.protocol.feed_point(p).ok_or(Error::Unsupported)?, None),
+            Input::Cancel | Input::TextWithCursor(..) | Input::CurvePoint(..) => {
+                unreachable!("handled above")
+            }
+        };
+
+        if let Some(OptionEvent::Set(name, Value::Bool(b))) = event {
+            if name == "MarkCurvature" {
+                self.curvature.mark_curvature = b;
+            }
+        }
+
+        if self.protocol.step_index == 1 && self.curvature.selected_name.is_none() {
+            if let Some(Arg::Text(name)) = self.protocol.args.first() {
+                self.curvature.selected_name = Some(name.clone());
+            }
+        }
+
+        if step.next == Next::Execute {
+            let pick = match self.protocol.args.last() {
+                Some(Arg::Point(p)) => *p,
+                _ => return Err(Error::Malformed),
+            };
+            self.protocol.retract();
+
+            let (point, circles, report) = if let Some(target) = &self.curvature.target {
+                match target.evaluate_nearest(pick) {
+                    Ok(sample) => {
+                        let report = sample.report();
+                        let plan = curvature::MarkCurvaturePlan::from_sample(&sample);
+                        self.curvature.reported_count += 1;
+                        self.curvature.last_pick = Some(sample);
+                        self.curvature.last_report = Some(report.clone());
+                        self.curvature.mark_plan = Some(plan.clone());
+                        (plan.point, plan.circles, report)
+                    }
+                    Err(err) => {
+                        return Ok(self.after(
+                            request,
+                            Step::stay(Some(format!("Curvature: evaluation failed ({err:?})"))),
+                        ));
+                    }
+                }
+            } else {
+                let report = format!(
+                    "Point = ({}, {}, {})",
+                    text::format_g(pick[0]),
+                    text::format_g(pick[1]),
+                    text::format_g(pick[2])
+                );
+                self.curvature.reported_count += 1;
+                self.curvature.last_report = Some(report.clone());
+                self.curvature.mark_plan = Some(curvature::MarkCurvaturePlan {
+                    point: pick,
+                    circles: Vec::new(),
+                });
+                (pick, Vec::new(), report)
+            };
+
+            if self.curvature.mark_curvature {
+                let effect = Effect {
+                    id: self.last_effect + 1,
+                    request,
+                    base_revision: self.revision,
+                    payload: Payload::MarkCurvature {
+                        point,
+                        circles,
+                        report,
+                    },
+                };
+                self.last_effect = effect.id;
+                self.claimed = false;
+                self.state = State::Awaiting(effect);
+                let reply = self.reply(request, Transition::Effect, None, step.clear_selection);
+                return Ok((self, reply));
+            }
+            return Ok(self.after(request, Step::stay(Some(report))));
+        }
+
+        Ok(self.after(request, step))
+    }
+
     /// Live `ExtrudeCrv` state for the host's preview and pick constraint (#229).
     pub fn extrude_state(&self) -> Result<extrude::ExtrudeSnapshot, Error> {
         if self.command != Some(CommandId::ExtrudeCrv) {
@@ -4872,8 +5089,8 @@ impl Session {
             }
             _ => {}
         }
-        // OURS: only Box, Rectangle/Plane (the side of a typed length or width), ExtrudeCrv and
-        // Extend (the pick point of an object answer) read the live cursor; every other family
+        // OURS: only Box, Rectangle/Plane (the side of a typed length or width), ExtrudeCrv,
+        // Extend (the pick point of an object answer) and Curvature read the live cursor; every other family
         // sees the typed line.
         let input = match input {
             Input::TextWithCursor(t, _)
@@ -4885,6 +5102,7 @@ impl Session {
                             | CommandId::Plane
                             | CommandId::ExtrudeCrv
                             | CommandId::Extend
+                            | CommandId::Curvature
                     )
                 ) =>
             {
@@ -4900,6 +5118,9 @@ impl Session {
             cplane: ctx.cplane,
             ..self.clone()
         };
+        if self.command == Some(CommandId::Curvature) {
+            return next.feed_curvature(request, input, ctx);
+        }
         if self.command == Some(CommandId::ExtrudeCrv) {
             let step = next.extrude.feed(&mut next.protocol, input, ctx)?;
             return Ok(next.after(request, step));
@@ -5822,6 +6043,13 @@ impl Session {
                 }
                 pts
             }
+            Payload::MarkCurvature {
+                point, ref circles, ..
+            } => curvature::MarkCurvaturePlan {
+                point,
+                circles: circles.clone(),
+            }
+            .to_effect_points(),
             _ => Vec::new(),
         })
     }
@@ -5996,6 +6224,9 @@ impl Session {
         if self.state == State::Finished {
             return Err(Error::Closed);
         }
+        if self.command == Some(CommandId::Curvature) {
+            return Ok(self.curvature.preview_points());
+        }
         let mut points: Vec<[f64; 3]> = self
             .protocol
             .args
@@ -6054,6 +6285,7 @@ impl Session {
                 | EffectKind::CreateLoft
                 | EffectKind::CreateRectangle
                 | EffectKind::CreatePlanarSurface
+                | EffectKind::MarkCurvature
         );
         let (transition, message) = match (&pending.payload, outcome) {
             (
@@ -6459,6 +6691,10 @@ impl Session {
                     Payload::CreateRectangle(_, Some(radius)) => {
                         // MEASURED `RectangleCmd.execute`: f"Created {name} (corners R{radius:g})".
                         format!("Created {text} (corners R{})", text::format_g(*radius))
+                    }
+                    Payload::MarkCurvature { report, .. } => {
+                        next.curvature.completed = true;
+                        format!("{report} (marked: {text})")
                     }
                     _ if creates => format!("Created {text}"),
                     _ => text.to_owned(),

@@ -190,3 +190,4 @@ seltrimmedsrf	SelTrimmedSrf	SelTrimmedSrfCmd
 seluntrimmedsrf	SelUntrimmedSrf	SelUntrimmedSrfCmd
 selshortcrv	SelShortCrv	SelShortCrvCmd
 selsmall	SelSmall	SelSmallCmd
+curvature	Curvature	CurvatureCmd

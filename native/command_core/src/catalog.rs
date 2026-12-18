@@ -102,6 +102,7 @@ pub const BASE: &[&str] = &[
     "SelUntrimmedSrf",
     "SelShortCrv",
     "SelSmall",
+    "Curvature",
 ];
 
 /// Late registrations (`PROVIDED` tuples), in the order the host imports them:
@@ -212,6 +213,7 @@ pub const NATIVE: &[(Provider, &str, CommandId)] = &[
     (Provider::Commands, "rotate3d", CommandId::Rotate3D),
     (Provider::Commands, "trim", CommandId::Trim),
     (Provider::Commands, "offset", CommandId::Offset),
+    (Provider::Commands, "curvature", CommandId::Curvature),
 ];
 
 /// `alias_table._MACROS`, verbatim and in source order.
