@@ -8,9 +8,18 @@
 //! second corner's offset along the CPlane x axis and its height follows the image's
 //! aspect, on the side of the second corner (DERIVED from "retains the same aspect").
 //! The image is embedded in the document (host_document `add_picture`), so it is saved
-//! with it. Only PNG images are implemented; others are refused by name. Not
-//! implemented yet: the 3Point / EdgeMidpoint / Vertical / Center / AroundCurve
-//! options and Ctrl+V from the clipboard.
+//! with it. Only PNG images are implemented; others are refused by name.
+//!
+//! Options (MEASURED help wording; typed at the first-corner prompt). Every option keeps
+//! the image aspect (the help's "retains the same aspect"), so a third point only gives
+//! the side the picture lies on (DERIVED):
+//! * 3Point: two adjacent corners, then a location on the opposite side;
+//! * EdgeMidpoint: the midpoint of the first edge, an end of the edge, then a location
+//!   on the opposite side;
+//! * Vertical: two corners of the bottom edge; the picture stands perpendicular to the
+//!   construction plane, upward along its z axis;
+//! * Center: the center, then a corner (the width is twice the corner's CPlane-x offset);
+//! * AroundCurve: not implemented yet (refused by name).
 //!
 //! `ViewCaptureToFile <path>` writes the active viewport as a PNG of its own size
 //! (OURS: none of the reference Picture options -- width, height, scale, transparent background --
@@ -24,9 +33,94 @@ pub(super) struct Pending {
     bytes: Vec<u8>,
     aspect: f64,
     first: Option<P3>,
-    /// The active CPlane's x and y axes.
-    axes: [P3; 2],
+    /// Points after the first (3Point and EdgeMidpoint take two more).
+    more: Vec<P3>,
+    mode: Shape,
+    /// The active CPlane's x, y and z axes.
+    axes: [P3; 3],
 }
+
+/// How the picked points define the rectangle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Shape {
+    Corners,
+    ThreePoint,
+    EdgeMidpoint,
+    Vertical,
+    Center,
+}
+
+impl Shape {
+    /// Points after the first.
+    fn more(self) -> usize {
+        match self {
+            Shape::ThreePoint | Shape::EdgeMidpoint => 2,
+            _ => 1,
+        }
+    }
+}
+
+fn sub(a: P3, b: P3) -> P3 {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+fn len(a: P3) -> f64 {
+    dot(a, a).sqrt()
+}
+
+/// The rectangle on edge `p` -> `q` (width), extending toward `side`'s side by the image
+/// aspect: (corner, x edge, y edge). None when degenerate.
+pub(crate) fn edge_rectangle(p: P3, q: P3, side: P3, aspect: f64) -> Option<(P3, P3, P3)> {
+    let x = sub(q, p);
+    let w = len(x);
+    if w < 1e-12 || !w.is_finite() {
+        return None;
+    }
+    let u = x.map(|c| c / w);
+    let d = sub(side, p);
+    let along = dot(d, u);
+    let perp = [0, 1, 2].map(|k| d[k] - along * u[k]);
+    let n = len(perp);
+    if n < 1e-12 {
+        return None;
+    }
+    let h = w * aspect;
+    Some((p, x, perp.map(|c| c / n * h)))
+}
+
+/// The picture rectangle for `shape` from its points (`pts[0]` first).
+pub(crate) fn shaped(shape: Shape, pts: &[P3], axes: [P3; 3], aspect: f64) -> Option<(P3, P3, P3)> {
+    match (shape, pts) {
+        (Shape::Corners, [p, q]) => rectangle(*p, *q, [axes[0], axes[1]], aspect),
+        (Shape::ThreePoint, [p, q, s]) => edge_rectangle(*p, *q, *s, aspect),
+        (Shape::EdgeMidpoint, [m, e, s]) => {
+            let start = [0, 1, 2].map(|k| 2.0 * m[k] - e[k]);
+            edge_rectangle(start, *e, *s, aspect)
+        }
+        (Shape::Vertical, [p, q]) => {
+            // The bottom edge in the CPlane; the picture rises along its z axis.
+            let d = sub(*q, *p);
+            let flat = [0, 1, 2].map(|k| d[k] - dot(d, axes[2]) * axes[2][k]);
+            let q = [0, 1, 2].map(|k| p[k] + flat[k]);
+            let up = [0, 1, 2].map(|k| p[k] + axes[2][k]);
+            edge_rectangle(*p, q, up, aspect)
+        }
+        (Shape::Center, [c, q]) => {
+            let w = 2.0 * dot(sub(*q, *c), axes[0]).abs();
+            if w < 1e-12 || !w.is_finite() {
+                return None;
+            }
+            let h = w * aspect;
+            let corner = [0, 1, 2].map(|k| c[k] - w / 2.0 * axes[0][k] - h / 2.0 * axes[1][k]);
+            Some((corner, axes[0].map(|v| v * w), axes[1].map(|v| v * h)))
+        }
+        _ => None,
+    }
+}
+
+/// The first prompt, with the options (MEASURED help names).
+const FIRST: &str =
+    "First corner of the picture (3Point EdgeMidpoint Vertical Center AroundCurve):";
 
 fn quiet() -> Changed {
     Changed {
@@ -69,10 +163,12 @@ impl App {
             bytes,
             aspect: h as f64 / w as f64,
             first: None,
-            axes: [cam.cplane[1], cam.cplane[2]],
+            more: Vec::new(),
+            mode: Shape::Corners,
+            axes: [cam.cplane[1], cam.cplane[2], cam.cplane[3]],
         });
         self.hud.cmd.set_last("Picture");
-        Ok("First corner of the picture:".into())
+        Ok(FIRST.into())
     }
 
     /// A picked or typed point for the running Picture.
@@ -82,30 +178,74 @@ impl App {
         };
         let Some(first) = p.first else {
             p.first = Some(q);
-            self.hud.cmd.message("Other corner or length:");
+            let next = match p.mode {
+                Shape::Corners => "Other corner or length:",
+                Shape::ThreePoint => "End of edge:",
+                Shape::EdgeMidpoint => "End of edge:",
+                Shape::Vertical => "End of edge:",
+                Shape::Center => "Corner:",
+            };
+            self.hud.cmd.message(next);
             self.sync();
             return quiet();
         };
-        let Some((corner, x, y)) = rectangle(first, q, p.axes, p.aspect) else {
+        p.more.push(q);
+        if p.more.len() < p.mode.more() {
+            self.hud.cmd.message("Location on the opposite side:");
+            self.sync();
+            return quiet();
+        }
+        let mut pts = vec![first];
+        pts.extend(p.more.iter().copied());
+        let Some((corner, x, y)) = shaped(p.mode, &pts, p.axes, p.aspect) else {
+            p.more.pop();
             self.hud
                 .cmd
-                .message("Picture: the other corner must be off the first along the CPlane x axis");
+                .message("Picture: those points make no rectangle; pick another");
             return quiet();
         };
         self.picture_finish(corner, x, y)
     }
 
+    /// An option word typed at the first-corner prompt.
+    fn picture_option(&mut self, word: &str) -> Option<Changed> {
+        let p = self.picturing.as_mut()?;
+        if p.first.is_some() {
+            return None;
+        }
+        let mode = match word.to_ascii_lowercase().as_str() {
+            "3point" => Shape::ThreePoint,
+            "edgemidpoint" => Shape::EdgeMidpoint,
+            "vertical" => Shape::Vertical,
+            "center" => Shape::Center,
+            "aroundcurve" => {
+                self.hud
+                    .cmd
+                    .message("Picture AroundCurve: not implemented in the native host yet");
+                return Some(quiet());
+            }
+            _ => return None,
+        };
+        p.mode = mode;
+        self.hud.cmd.message(match mode {
+            Shape::EdgeMidpoint => "Midpoint of edge:",
+            Shape::Center => "Center of the picture:",
+            _ => "First corner of the picture:",
+        });
+        Some(quiet())
+    }
+
     /// A typed length: the width along the CPlane x axis from the first corner.
-    fn picture_length(&mut self, len: f64) -> Changed {
+    fn picture_length(&mut self, length: f64) -> Changed {
         let Some(p) = self.picturing.as_ref() else {
             return Changed::default();
         };
-        let (Some(first), true) = (p.first, len.is_finite() && len != 0.0) else {
+        let (Some(first), true) = (p.first, length.is_finite() && length != 0.0) else {
             self.hud.cmd.message("Picture: type a non-zero length");
             return quiet();
         };
         let ax = p.axes;
-        let q = [0, 1, 2].map(|k| first[k] + len * ax[0][k]);
+        let q = [0, 1, 2].map(|k| first[k] + length * ax[0][k]);
         self.picture_point(q)
     }
 
@@ -152,7 +292,16 @@ impl App {
         if v.len() == n && (n == 2 || n == 3) {
             return self.picture_point([v[0], v[1], v.get(2).copied().unwrap_or(0.0)]);
         }
-        if v.len() == 1 && n == 1 && self.picturing.as_ref().is_some_and(|p| p.first.is_some()) {
+        if let Some(c) = self.picture_option(line) {
+            return c;
+        }
+        if v.len() == 1
+            && n == 1
+            && self
+                .picturing
+                .as_ref()
+                .is_some_and(|p| p.first.is_some() && p.mode == Shape::Corners)
+        {
             return self.picture_length(v[0]);
         }
         self.hud.cmd.message(format!("Unknown answer \"{line}\""));
@@ -231,6 +380,67 @@ mod tests {
         assert!(rectangle([1.0; 3], [1.0, 5.0, 1.0], axes, 0.5).is_none());
     }
 
+    /// The options keep the image aspect: 3Point and EdgeMidpoint lie on the third point's
+    /// side; Vertical stands on the CPlane along its z axis; Center is centred.
+    #[test]
+    fn the_options_place_the_rectangle() {
+        let axes = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        let near = |a: (P3, P3, P3), b: (P3, P3, P3)| {
+            let f = |p: P3, q: P3| (0..3).all(|k| (p[k] - q[k]).abs() < 1e-12);
+            f(a.0, b.0) && f(a.1, b.1) && f(a.2, b.2)
+        };
+        // 3Point: edge (0,0,0)-(0,4,0), opposite side at x < 0.
+        let r = shaped(
+            Shape::ThreePoint,
+            &[[0.0; 3], [0.0, 4.0, 0.0], [-7.0, 1.0, 0.0]],
+            axes,
+            0.5,
+        )
+        .unwrap();
+        assert!(
+            near(r, ([0.0; 3], [0.0, 4.0, 0.0], [-2.0, 0.0, 0.0])),
+            "{r:?}"
+        );
+        // EdgeMidpoint: midpoint (2,0,0), end (4,0,0): edge 0..4, side up in z.
+        let r = shaped(
+            Shape::EdgeMidpoint,
+            &[[2.0, 0.0, 0.0], [4.0, 0.0, 0.0], [3.0, 0.0, 9.0]],
+            axes,
+            0.5,
+        )
+        .unwrap();
+        assert!(
+            near(r, ([0.0; 3], [4.0, 0.0, 0.0], [0.0, 0.0, 2.0])),
+            "{r:?}"
+        );
+        // Vertical: the bottom edge's z is dropped; the picture rises along z.
+        let r = shaped(Shape::Vertical, &[[0.0; 3], [0.0, 4.0, 3.0]], axes, 0.5).unwrap();
+        assert!(
+            near(r, ([0.0; 3], [0.0, 4.0, 0.0], [0.0, 0.0, 2.0])),
+            "{r:?}"
+        );
+        // Center (1,1,0), corner (3,_,_): width 4, height 2.
+        let r = shaped(
+            Shape::Center,
+            &[[1.0, 1.0, 0.0], [3.0, 7.0, 0.0]],
+            axes,
+            0.5,
+        )
+        .unwrap();
+        assert!(
+            near(r, ([-1.0, 0.0, 0.0], [4.0, 0.0, 0.0], [0.0, 2.0, 0.0])),
+            "{r:?}"
+        );
+        // A third point on the edge's line gives no side.
+        assert!(shaped(
+            Shape::ThreePoint,
+            &[[0.0; 3], [4.0, 0.0, 0.0], [9.0, 0.0, 0.0]],
+            axes,
+            0.5
+        )
+        .is_none());
+    }
+
     /// Picture places the PNG exactly (aspect kept), saves it inside the document, and
     /// draws the image; ViewCaptureToFile writes the view as a PNG showing it.
     #[test]
@@ -270,6 +480,51 @@ mod tests {
             p.corners,
             [[0.0; 3], [4.0, 0.0, 0.0], [4.0, 2.0, 0.0], [0.0, 2.0, 0.0]]
         );
+        // Typed options: Center, then 3Point (one picture each, exact corners).
+        typed(
+            &mut a,
+            &format!("Picture {}\nCenter\n10,10,0\n12,0,0\n", png.display()),
+        );
+        typed(
+            &mut a,
+            &format!(
+                "Picture {}\n3Point\n0,10,0\n0,14,0\n-5,12,0\n",
+                png.display()
+            ),
+        );
+        typed(&mut a, &format!("Picture {}\nAroundCurve\n", png.display()));
+        let said = a.hud.cmd.transcript().last().unwrap().clone();
+        assert!(said.contains("not implemented"), "{said}");
+        typed(&mut a, "\u{1b}");
+        let mut corners: Vec<_> = a.scene.doc.pictures.values().map(|q| q.corners).collect();
+        corners.sort_by(|p, q| {
+            p[0][0]
+                .total_cmp(&q[0][0])
+                .then(p[0][1].total_cmp(&q[0][1]))
+        });
+        assert_eq!(corners.len(), 3, "{:?}", a.hud.cmd.transcript());
+        assert_eq!(
+            corners[1],
+            [
+                [0.0, 10.0, 0.0],
+                [0.0, 14.0, 0.0],
+                [-2.0, 14.0, 0.0],
+                [-2.0, 10.0, 0.0]
+            ],
+            "3Point: {corners:?}"
+        );
+        assert_eq!(
+            corners[2],
+            [
+                [8.0, 9.0, 0.0],
+                [12.0, 9.0, 0.0],
+                [12.0, 11.0, 0.0],
+                [8.0, 11.0, 0.0]
+            ],
+            "Center"
+        );
+        typed(&mut a, "Undo\nUndo\n");
+        assert_eq!(a.scene.doc.pictures.len(), 1);
         // Saved in the document: reopened elsewhere with the PNG deleted, it still shows.
         let saved = dir.join("pic.3dm");
         typed(&mut a, &format!("Save {}\n", saved.display()));
