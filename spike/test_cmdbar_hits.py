@@ -196,83 +196,7 @@ def _():
     assert cmdbar.hit_option(5, None) is None
 
 # ---------------------------------------------------------------------------
-# 3. the autocomplete list's rows
-# ---------------------------------------------------------------------------
-
-
-@check("rows stack upward from just above the prompt")
-def _():
-    rows = cmdbar.completion_rows(["Circle", "Cone", "Copy"], prompt_y=4,
-                                  line_h=16, height=94, pad_y=4)
-    ys = [y for _, y in rows]
-    assert ys == sorted(ys), ys
-    assert ys[0] == 4 + 16, ys       # first candidate one line above the prompt
-
-
-@check("the prompt line is never covered by a candidate row")
-def _():
-    rows = cmdbar.completion_rows(["A", "B", "C"], prompt_y=4, line_h=16,
-                                  height=94, pad_y=4)
-    assert all(y > 4 for _, y in rows), rows
-
-
-@check("the first row is the best match (what Enter accepts)")
-def _():
-    names = ["Circle", "Cone", "Copy", "Cylinder"]
-    matches = cmdbar.match_commands("c", names)
-    rows = cmdbar.completion_rows(matches, prompt_y=4, line_h=16, height=94)
-    assert rows[0][0] == matches[0], (rows[0], matches[0])
-
-
-@check("rows are capped by MAX_COMPLETIONS")
-def _():
-    many = [f"Cmd{i}" for i in range(50)]
-    rows = cmdbar.completion_rows(many, prompt_y=4, line_h=16, height=10_000)
-    assert len(rows) == cmdbar.MAX_COMPLETIONS, len(rows)
-
-
-@check("a short bar drops the rows that would not fit, never overflows it")
-def _():
-    # 40px tall bar: prompt at 4 + one 16px line = 20, so only one row fits
-    rows = cmdbar.completion_rows(["A", "B", "C", "D"], prompt_y=4, line_h=16,
-                                  height=40, pad_y=4)
-    assert len(rows) <= 1, rows
-    for _, y in rows:
-        assert y + 16 <= 40, (y, "row drawn outside the bar")
-
-
-@check("no matches means no rows")
-def _():
-    assert cmdbar.completion_rows([], prompt_y=4, line_h=16, height=94) == []
-
-
-@check("clicking a row returns that command")
-def _():
-    rows = cmdbar.completion_rows(["Circle", "Cone"], prompt_y=4, line_h=16,
-                                  height=94)
-    for name, y in rows:
-        assert cmdbar.hit_completion(y + 8, rows, 16) == name, (name, y)
-
-
-@check("clicking off the rows returns None")
-def _():
-    rows = cmdbar.completion_rows(["Circle", "Cone"], prompt_y=4, line_h=16,
-                                  height=94)
-    assert cmdbar.hit_completion(4, rows, 16) is None        # the prompt line
-    assert cmdbar.hit_completion(900, rows, 16) is None       # above everything
-    assert cmdbar.hit_completion(5, None, 16) is None
-
-
-@check("row bands do not overlap, so a click is never ambiguous")
-def _():
-    rows = cmdbar.completion_rows(["A", "B", "C"], prompt_y=4, line_h=16,
-                                  height=94)
-    for y in range(0, 100):
-        hits = [n for n, ry in rows if ry <= y < ry + 16]
-        assert len(hits) <= 1, (y, hits)
-
-# ---------------------------------------------------------------------------
-# 4. matching follows the documented compatibility behavior
+# 3. matching follows the documented compatibility behavior
 # ---------------------------------------------------------------------------
 
 
@@ -290,7 +214,7 @@ def _():
     assert hits == ["Circle", "Cone", "Copy", "Cylinder"], hits
 
 # ---------------------------------------------------------------------------
-# 5. activation letters: auto-assigned per option set, first free letter
+# 4. activation letters: auto-assigned per option set, first free letter
 # ---------------------------------------------------------------------------
 
 

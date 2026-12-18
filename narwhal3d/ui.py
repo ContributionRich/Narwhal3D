@@ -67,6 +67,7 @@ from . import theme_bindings
 from . import preferences
 from . import native_curve_pass
 from . import native_cmdbar
+from . import native_completion_layout
 from . import native_grip_visibility
 from . import edge_handles
 from . import extrude_preview
@@ -1503,7 +1504,6 @@ _option_boxes = []        # [(option_name, x0, x1)] in bar-region coords
 _option_line_y = 0        # the y of the prompt line those boxes sit on
 _cmdbar_layout = None     # lazy native_cmdbar.CmdbarLayout
 _cmdbar_snapshot = None   # last published native console snapshot
-_completion_rows = []     # [(command_name, y)] in bar-region coords
 _completion_index = 0     # which candidate the highlight points at (row index)
 
 
@@ -1575,18 +1575,7 @@ def _click_command_bar(win_x, win_y):
         redraw_cmdbar()
         return True
 
-    # 1. an autocomplete candidate? (only drawn when no command is running)
-    #  A click on the fuzzy DIVIDER falls through here for free: its row name is
-    #  `None`, so `hit_completion` returns None and the click is consumed doing
-    #  nothing -- which is right, the blank line is not a command.
-    name = cmdbar.hit_completion(ry, _completion_rows, cmdbar.LINE_H)
-    if name is not None:
-        app_state.input_buffer = ""
-        app_state.history.append("> " + name)
-        app_state.feed_line(name)
-        return True
-
-    # 2. an option on the prompt line? Hit-test the immutable native console snapshot.
+    # 1. an option on the prompt line? Hit-test the immutable native console snapshot.
     opt_name = _hit_cmdbar_option(rx, ry)
     if opt_name is not None:
         line = _option_click_line(app_state.active_command, opt_name)
@@ -1692,91 +1681,10 @@ def _completion_names_for(st):
     return list(matches)
 
 
-def _completion_is_divider(name):
-    """True for the blank-line row that separates the two fuzzy lists.
-
-    `cmdbar.completion_lists` marks it with `None`. It is a drawn row (so the
-    layout leaves a gap where the reference CAD application leaves one) but it is NOT a candidate: it must
-    never be highlighted, selected by Enter/Tab, or activated by a click.
-    """
-    return name is None
-
-
-def _completion_step(rows, index, delta):
-    """The next selectable row index from `index` moving by `delta`, clamped.
-
-    The arrow keys must STEP OVER the divider. Walking one row at a time and
-    skipping dividers is what keeps "down, down, down" landing on five real
-    candidates instead of stalling on the blank line -- and if the walk runs off
-    either end, the original index is kept rather than wrapping, which is what the
-    clamped behaviour did before the divider existed.
-    """
-    n = len(rows or ())
-    if n == 0 or delta == 0:
-        return index
-    i = index
-    while True:
-        j = i + delta
-        if j < 0 or j >= n:
-            return index            # ran off the end: stay put, as clamping did
-        i = j
-        if not _completion_is_divider(rows[i][0]):
-            return i
-
-
-def _completion_selectable_index(rows, index):
-    """`index` clamped into `rows` and nudged off a divider if it landed on one.
-
-    Both the draw handler and Enter/Tab go through this, so the highlight the user
-    sees and the name they accept can never be the blank line.
-    """
-    i = cmdbar.clamp_completion_index(len(rows or ()), index)
-    if i < 0:
-        return i
-    if not _completion_is_divider(rows[i][0]):
-        return i
-    nxt = _completion_step(rows, i, 1)
-    if nxt != i and not _completion_is_divider(rows[nxt][0]):
-        return nxt
-    prv = _completion_step(rows, i, -1)
-    if prv != i and not _completion_is_divider(rows[prv][0]):
-        return prv
-    return i
-
-
 def _selected_completion(st):
-    """The candidate Enter/Tab would accept right now, or None."""
-    rows = _completion_rows_now(st)
-    if not rows:
-        return None
-    i = _completion_selectable_index(rows, _completion_index)
-    if i < 0:
-        return None
-    name = rows[i][0]
-    return None if _completion_is_divider(name) else name
-
-
-def _completion_rows_for(st, height, line_h=None):
-    """Autocomplete rows for what is currently typed, or [].
-
-    Kept for the OVERLAY's row budget and for tests that want to ask "what would fit
-    in a bar this tall?". `height` is a drawable height in pixels.
-
-    The prompt line is derived inside `cmdbar.completion_rows_for_bar`, so there is no
-    ``prompt_y`` to pass (and none to get wrong -- see that function's docstring).
-    """
-    matches = _completion_names_for(st)
-    if not matches:
-        return []
-    rows = cmdbar.completion_rows_for_bar(
-        matches, height, len(st.history),
-        cmdbar.LINE_H if line_h is None else line_h, cmdbar.PAD_Y)
-    # Drop a DIVIDER with nothing after it: a blank line separating one list from
-    # nothing wastes a row. Trimming here, on the drawing side, keeps
-    # `completion_lists` honest about what the two lists ARE.
-    while rows and _completion_is_divider(rows[-1][0]):
-        rows = rows[:-1]
-    return rows
+    """The candidate Enter/Tab would accept right now: the Rust-resolved highlight."""
+    snap = _completion_rows_now(st)
+    return None if snap is None else snap.highlighted_name
 
 
 # ---------------------------------------------------------------------------
@@ -1800,7 +1708,7 @@ def _completion_rows_for(st, height, line_h=None):
 # areas; the pure command-bar module retains only area-independent layout arithmetic.
 # ---------------------------------------------------------------------------
 
-#: Application-defined maximum rows for the floating list. `cmdbar.MAX_COMPLETIONS` (5) was
+#: Application-defined maximum rows for the floating list. The bar's old five-row cap was
 #: chosen when the bar could show one or two; with the viewport to draw in there is
 #: room for more, and the reference CAD application's own list is longer than five. Kept modest so the list
 #: never swallows the view.
@@ -1809,10 +1717,10 @@ COMPLETION_OVERLAY_WIDTH = 260
 #: matches the command bar's own text size, because it is the same list of names
 COMPLETION_OVERLAY_FONT_SIZE = 13.0
 
-#: The boxes the overlay last DREW: ``[(label, y_bottom_window)]``. The hit-test and
-#: the keyboard both read this, so what is navigable is exactly what is visible.
-_completion_overlay_boxes = []
-_completion_overlay_strip = None
+#: The Rust snapshot the overlay last DREW; clicks hit-test exactly this revision.
+_completion_overlay_snap = None
+_completion_draw_layout = None
+_completion_key_layout = None
 
 
 def _top_row_panes():
@@ -1829,10 +1737,10 @@ def _top_row_panes():
 
 
 def _completion_overlay_geometry():
-    """``(x0, y_top, width, capacity)`` in WINDOW coords, or None.
+    """``(x0, y_top, width, usable_height)`` in WINDOW coords, or None.
 
-    `capacity` is how many rows fit without running off the bottom of the top pane
-    row -- a real bound, so a long list cannot draw outside the viewport.
+    Host glue: reads live Blender `Area` rectangles. How many rows fit in
+    `usable_height` is decided by the Rust completion snapshot, not here.
     """
     panes = _top_row_panes()
     if not panes:
@@ -1840,92 +1748,104 @@ def _completion_overlay_geometry():
     x0 = min(a.x for a in panes)
     y_top = max(a.y + a.height for a in panes)
     usable = min(a.height for a in panes)
-    capacity = max(0, int(usable) // cmdbar.LINE_H)
-    return (x0, y_top, COMPLETION_OVERLAY_WIDTH,
-            min(COMPLETION_OVERLAY_MAX_ROWS, capacity))
+    return (x0, y_top, COMPLETION_OVERLAY_WIDTH, usable)
 
 
-def _completion_overlay_rows(st=None):
-    """``[(label, y_bottom_window)]`` for the floating list, top row first.
+def _publish_completion_overlay(layout, st):
+    """Publish the floating list for what is typed into `layout`, or None.
 
-    A `None` label is the fuzzy divider; it takes a row's height and draws nothing.
-    A trailing divider is trimmed for the same reason it was in the bar -- a blank
-    line separating one list from nothing is a wasted row.
+    Rows, the divider gap, the trailing-divider trim, the row capacity and the
+    highlight nudge off a divider are all computed in Rust (ui_core completion.rs);
+    this passes the Blender-only facts in: the pane rectangle, the scaled line
+    height and the stored highlight.
     """
-    if st is None:
-        st = app_state
     names = _completion_names_for(st)
     if not names:
-        return []
+        return None
     geom = _completion_overlay_geometry()
     if geom is None:
-        return []
-    _x0, y_top, _w, capacity = geom
-    names = list(names)[:max(0, capacity)]
-    while names and _completion_is_divider(names[-1]):
-        names.pop()
-    return [(name, y_top - (i + 1) * cmdbar.LINE_H)
-            for i, name in enumerate(names)]
+        return None
+    x0, y_top, width, usable = geom
+    snap = layout.publish(
+        anchor_x=x0, anchor_y=y_top, bounds_x=x0, bounds_y=y_top - usable,
+        bounds_width=width, bounds_height=usable, line_h=cmdbar.LINE_H,
+        pad_x=12.0, pad_y=3.0, min_width=width,
+        max_rows=COMPLETION_OVERLAY_MAX_ROWS, highlighted_index=_completion_index,
+        entries=names)
+    return snap if snap.visible_rows else None
+
+
+def _completion_layouts():
+    """Two native layouts: one the draw handler publishes (and clicks hit-test against,
+    so a click resolves against exactly what was drawn) and one the keyboard publishes,
+    so a key press never invalidates the drawn revision."""
+    global _completion_draw_layout, _completion_key_layout
+    if _completion_draw_layout is None:
+        _completion_draw_layout = native_completion_layout.CompletionLayout()
+        _completion_key_layout = native_completion_layout.CompletionLayout()
+    return _completion_draw_layout, _completion_key_layout
 
 
 def draw_completion_overlay():
-    """POST_PIXEL draw handler: the floating autocomplete list.
+    """POST_PIXEL draw handler: paints the Rust completion snapshot's items.
 
     Only the top-row pane that owns the list's x range draws it, so it appears once
-    rather than in each pane. Same discipline as the tab strip: record in window
-    coordinates what was drawn, and let the hit-test read only that.
+    rather than in each pane. The drawn snapshot is kept, and clicks hit-test it.
     """
     if _paint_inline(draw_completion_overlay):
         return
     import bpy
 
-    global _completion_overlay_boxes, _completion_overlay_strip
+    global _completion_overlay_snap
 
     context = bpy.context
     area = getattr(context, "area", None)
     region = getattr(context, "region", None)
     if area is None or area.type != "VIEW_3D" or region is None:
         return
-    rows = _completion_overlay_rows()
     geom = _completion_overlay_geometry()
-    if not rows or geom is None:
-        _completion_overlay_boxes = []
-        _completion_overlay_strip = None
+    if geom is None:
+        _completion_overlay_snap = None
         return
-    x0, y_top, width, _cap = geom
+    x0, y_top, _width, _usable = geom
     # the pane that owns the list's left edge draws it, once
     if not (area.x <= x0 < area.x + area.width):
         return
     if abs((region.y + region.height) - y_top) > 2:
         return
-    _completion_overlay_strip = geom
-    _completion_overlay_boxes = rows
+    snap = _publish_completion_overlay(_completion_layouts()[0], app_state)
+    _completion_overlay_snap = snap
+    if snap is None:
+        return
 
     gpu = _paint_gpu()
     shader = _paint_shader()
     if shader is None:
         return
-    sel = _completion_selectable_index(rows, _completion_index)
-    rx = x0 - region.x
+    names = snap.entry_names
     prev_blend = gpu.state.blend_get()
     gpu.state.blend_set("ALPHA")
     try:
         shader.bind()
-        bottom = rows[-1][1] - region.y
-        top = y_top - region.y
-        _draw_rect(shader, rx, bottom, rx + width, top, CMD_COMPLETION_BG)
-        for i, (name, wy) in enumerate(rows):
-            ry = wy - region.y
-            if _completion_is_divider(name):
+        for item in snap.read_items():
+            rx0, ry0, rx1, ry1 = item["rect"]
+            rx0 -= region.x
+            rx1 -= region.x
+            ry0 -= region.y
+            ry1 -= region.y
+            if item["kind"] == native_completion_layout.ITEM_BACKDROP:
+                _draw_rect(shader, rx0, ry0, rx1, ry1, CMD_COMPLETION_BG)
+            elif item["kind"] != native_completion_layout.ITEM_ROW:
+                continue
+            elif not item["flags"] & native_completion_layout.ITEM_FLAG_CLICKABLE:
                 continue            # Verified: "divided by a blank line"
-            if i == sel:
-                _draw_rect(shader, rx, ry, rx + width, ry + cmdbar.LINE_H,
-                           CMD_COMPLETION_HL)
-                _draw_text(rx + 12, ry + 3, name, COMPLETION_OVERLAY_FONT_SIZE,
-                           CMD_COMPLETION_SEL)
+            elif item["flags"] & native_completion_layout.ITEM_FLAG_HIGHLIGHTED:
+                _draw_rect(shader, rx0, ry0, rx1, ry1, CMD_COMPLETION_HL)
+                _draw_text(rx0 + 12, ry0 + 3, names[item["index"]],
+                           COMPLETION_OVERLAY_FONT_SIZE, CMD_COMPLETION_SEL)
             else:
-                _draw_text(rx + 12, ry + 3, name, COMPLETION_OVERLAY_FONT_SIZE,
-                           CMD_COMPLETION)
+                _draw_text(rx0 + 12, ry0 + 3, names[item["index"]],
+                           COMPLETION_OVERLAY_FONT_SIZE, CMD_COMPLETION)
     except Exception as e:  # noqa: BLE001
         if _RECORDER is not None:
             raise       # a failed recording is an error, never a partial list
@@ -1935,32 +1855,30 @@ def draw_completion_overlay():
 
 
 def completion_overlay_at(win_x, win_y):
-    """The candidate under a WINDOW-space point, or None.
+    """The candidate under a WINDOW-space point on the DRAWN snapshot, or None.
 
-    Returns None for the divider too (its label IS None), so a click on the blank
-    line is consumed doing nothing -- it is not a command.
+    A click on the divider is not a command (see `completion_overlay_in_box`).
     """
-    if _completion_overlay_strip is None or not _completion_overlay_boxes:
-        return None
-    x0, _y_top, width, _cap = _completion_overlay_strip
-    if not (x0 <= win_x < x0 + width):
-        return None
-    for name, wy in _completion_overlay_boxes:
-        if wy <= win_y < wy + cmdbar.LINE_H:
-            return name
-    return None
+    snap = _completion_overlay_snap
+    return None if snap is None else snap.hit(win_x, win_y)["name"]
+
+
+def completion_overlay_in_box(win_x, win_y):
+    """True when the point is on the drawn list's backdrop or divider: consumed, no command."""
+    snap = _completion_overlay_snap
+    if snap is None:
+        return False
+    return snap.hit(win_x, win_y)["kind"] in (
+        native_completion_layout.HIT_BACKDROP, native_completion_layout.HIT_DIVIDER)
 
 
 def _completion_rows_now(st):
-    """The candidate rows on screen right now, or [].
+    """The floating list as it would draw right now (a Rust snapshot), or None.
 
-    Now the OVERLAY's rows, not the bar's. Same helper the draw handler calls,
-    so the modal navigates and the click handler hit-tests the SAME rows the user
-    sees -- the index it points at is always a real drawn row. That invariant is why
-    this function exists at all; moving the list changed where the rows come from and
-    nothing else.
+    Published with the same inputs as the draw handler, so the arrow keys walk and
+    Enter/Tab accept the rows the user sees.
     """
-    return _completion_overlay_rows(st)
+    return _publish_completion_overlay(_completion_layouts()[1], st)
 
 
 # ---------------------------------------------------------------------------
@@ -10220,11 +10138,8 @@ class NARWHAL_OT_command_input(Operator):
                 area, sp, region = _view3d_under_mouse(mx, my)
                 if region is not None:
                     pick = completion_overlay_at(mx, my)
-                    if pick is None and _completion_overlay_strip is not None:
-                        ox, oy_top, ow, _c = _completion_overlay_strip
-                        rows = _completion_overlay_boxes
-                        low = rows[-1][1] if rows else oy_top
-                        comp_box = ox <= mx < ox + ow and low <= my < oy_top
+                    if pick is None and _completion_overlay_snap is not None:
+                        comp_box = completion_overlay_in_box(mx, my)
                     vp_tab = viewport_tab_at(mx, my)
                     p_title = pane_title_at(mx, my)
                     p_corner = pane_corner_button_at(mx, my)
@@ -10623,9 +10538,8 @@ class NARWHAL_OT_command_input(Operator):
                 # move the highlight UP the autocomplete list (the user's side
                 # task). Clamped at the top so the highlight never leaves the
                 # list, and stepping OVER the fuzzy divider rather than onto it.
-                _rows = _completion_rows_now(st)
-                _here = _completion_selectable_index(_rows, _completion_index)
-                _set_completion_index(_completion_step(_rows, _here, -1))
+                _snap = _completion_rows_now(st)
+                _set_completion_index(_snap.step(_snap.highlighted_index, -1))
                 self._redraw()
                 return {"RUNNING_MODAL"}
             # no list to navigate: recall last command from history (the reference CAD application)
@@ -10640,9 +10554,8 @@ class NARWHAL_OT_command_input(Operator):
             if st.active_command is None and _completion_rows_now(st):
                 # move the highlight DOWN the autocomplete list, clamped at the
                 # bottom of the drawn rows and stepping over the fuzzy divider.
-                _rows = _completion_rows_now(st)
-                _here = _completion_selectable_index(_rows, _completion_index)
-                _set_completion_index(_completion_step(_rows, _here, 1))
+                _snap = _completion_rows_now(st)
+                _set_completion_index(_snap.step(_snap.highlighted_index, 1))
                 self._redraw()
                 return {"RUNNING_MODAL"}
             # no list to navigate: clear the buffer (existing behavior)

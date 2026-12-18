@@ -690,6 +690,8 @@
       "native/ui_core/src/completion.rs",
       "native/ui_core/src/completion_ffi.rs",
       "native/ui_core/src/completion_tests.rs",
+      "native/ui_core/src/completion_overlay_tests.rs",
+      "native/ui_core/tests/data/completion_overlay_parity.json",
       "native/ui_core/src/toolbar.rs",
       "native/ui_core/src/toolbar_ffi.rs",
       "native/ui_core/src/toolbar_tests.rs",

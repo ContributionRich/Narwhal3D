@@ -142,6 +142,8 @@ const COMPLETENESS_SOURCES: &[&str] = &[
     "native/ui_core/src/completion.rs",
     "native/ui_core/src/completion_ffi.rs",
     "native/ui_core/src/completion_tests.rs",
+    "native/ui_core/src/completion_overlay_tests.rs",
+    "native/ui_core/tests/data/completion_overlay_parity.json",
     "native/ui_core/tests/editor_popup_abi.rs",
     "native/ui_core/src/keymap_policy.rs",
     "native/ui_core/src/keymap_policy_ffi.rs",

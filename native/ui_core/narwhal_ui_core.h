@@ -383,6 +383,10 @@ uint32_t narwhal_ui_completion_read(uint64_t handle, uint64_t revision,
     size_t start, NarwhalCompletionDrawItem *output, size_t capacity, size_t *total);
 uint32_t narwhal_ui_completion_hit(uint64_t handle, uint64_t revision,
     double x, double y, NarwhalCompletionHitResult *output, size_t output_bytes);
+/* One arrow-key highlight step of `delta` rows from entry `from_index` over the drawn
+ * rows of that snapshot revision: dividers are skipped, either end stops (no wrap). */
+uint32_t narwhal_ui_completion_step(uint64_t handle, uint64_t revision,
+    int64_t from_index, int64_t delta, int64_t *output);
 
 /* Theme / scale / DPI / colour ABI 1 (#386): interface scale, DPI view scale,
  * IEC 61966-2-1 sRGB/linear colour conversion, design token palettes, and
