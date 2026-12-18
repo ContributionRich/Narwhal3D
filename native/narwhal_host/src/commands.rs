@@ -26,7 +26,7 @@ fn boolean(op: &'static str, names: Vec<String>, delete_input: bool) -> Effect {
     }
 }
 
-pub const NATIVE_HOST_COMMANDS: [CommandId; 46] = [
+pub const NATIVE_HOST_COMMANDS: [CommandId; 54] = [
     CommandId::Point,
     CommandId::Hide,
     CommandId::Lock,
@@ -73,6 +73,14 @@ pub const NATIVE_HOST_COMMANDS: [CommandId; 46] = [
     CommandId::Trim,
     CommandId::Curvature,
     CommandId::CrvDeviation,
+    CommandId::PlanarSrf,
+    CommandId::EdgeSrf,
+    CommandId::Cap,
+    CommandId::ExtrudeSrf,
+    CommandId::ExtrudeCrvToPoint,
+    CommandId::ExtrudeCrvTapered,
+    CommandId::Sweep1,
+    CommandId::OffsetSrf,
 ];
 
 /// A regular polygon's closed vertex loop. MEASURED (bridge.make_polygon and the
@@ -178,6 +186,8 @@ pub enum Effect {
     ExtrudeCrv(narwhal_command_core::extrude::ExtrudeRequest),
     Revolve(narwhal_command_core::revolve::RevolveRequest),
     Pipe(narwhal_command_core::pipe::PipeRequest),
+    /// A surface command's exact build (`surface_cmds`).
+    Surface(narwhal_command_core::surface_cmds::SurfaceRequest),
     Loft {
         names: Vec<String>,
         style: &'static str,
@@ -474,6 +484,7 @@ impl Runner {
                     Payload::ExtrudeCrv(r) => Some(Effect::ExtrudeCrv(r)),
                     Payload::CreateRevolve(r) => Some(Effect::Revolve(r)),
                     Payload::CreatePipe(r) => Some(Effect::Pipe(r)),
+                    Payload::Surface(r) => Some(Effect::Surface(r)),
                     Payload::CreateLoft {
                         names,
                         style,

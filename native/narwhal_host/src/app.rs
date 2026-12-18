@@ -25,6 +25,7 @@ mod clipboard;
 mod ctxmenu;
 mod docstate;
 mod effects_curves;
+mod effects_surfaces;
 mod gumball_menu;
 mod input;
 mod insert;
@@ -1642,6 +1643,10 @@ impl App {
                 return Ok((n.to_string(), n > 0));
             }
         }
+        let effect = match effect {
+            Effect::Surface(r) => return self.surface_effect(r),
+            e => e,
+        };
         if effects_curves::handles(&effect) {
             return self.curve_effect(effect);
         }
@@ -1788,6 +1793,7 @@ impl App {
                 Ok((n.to_string(), n > 0))
             }
             Effect::Rigid { .. } => Err("a curve effect outside its handler".into()),
+            Effect::Surface(_) => Err("a surface effect outside its handler".into()),
             Effect::SetMode(names, mode) => {
                 let a = h.authority.as_mut().ok_or("no document")?;
                 let ids: Vec<_> = names

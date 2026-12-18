@@ -314,8 +314,25 @@ fn lower(s: &str) -> String {
 }
 
 /// Commands `command_core` executes only for hosts that report they perform the effect.
-pub const HOST_GATED: &[(Provider, &str, CommandId)] =
-    &[(Provider::Commands, "polyline", CommandId::Polyline)];
+pub const HOST_GATED: &[(Provider, &str, CommandId)] = &[
+    (Provider::Commands, "polyline", CommandId::Polyline),
+    (Provider::Commands, "planarsrf", CommandId::PlanarSrf),
+    (Provider::Commands, "edgesrf", CommandId::EdgeSrf),
+    (Provider::Solid, "cap", CommandId::Cap),
+    (Provider::Commands, "extrudesrf", CommandId::ExtrudeSrf),
+    (
+        Provider::Commands,
+        "extrudecrvtopoint",
+        CommandId::ExtrudeCrvToPoint,
+    ),
+    (
+        Provider::Commands,
+        "extrudecrvtapered",
+        CommandId::ExtrudeCrvTapered,
+    ),
+    (Provider::Solid, "sweep1", CommandId::Sweep1),
+    (Provider::Commands, "offsetsrf", CommandId::OffsetSrf),
+];
 
 fn executor_for(
     provider: Provider,
