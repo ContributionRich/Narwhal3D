@@ -23,6 +23,7 @@ pub(super) fn handles(effect: &Effect) -> bool {
             | Effect::Offset(_)
             | Effect::Split(_)
             | Effect::Trim(_)
+            | Effect::Divide(_)
             | Effect::MarkCurvature { .. }
     )
 }
@@ -242,6 +243,21 @@ impl App {
         layer: Option<hd::Id>,
         extra: Vec<hd::Object>,
     ) -> Result<Vec<String>, String> {
+        self.commit_exact_grouped(label, remove, made, layer, extra, false)
+            .map(|(names, _)| names)
+    }
+
+    /// [`Self::commit_exact`]; with `group`, every new object joins ONE new group (named
+    /// as Group does) in the same Undo record. Returns the names and the group's name.
+    fn commit_exact_grouped(
+        &mut self,
+        label: &str,
+        remove: &[String],
+        made: Vec<Made>,
+        layer: Option<hd::Id>,
+        extra: Vec<hd::Object>,
+        group: bool,
+    ) -> Result<(Vec<String>, Option<String>), String> {
         let remove = remove
             .iter()
             .map(|n| self.id_named(n))
@@ -265,17 +281,100 @@ impl App {
         }
         objects.extend(extra);
         let names: Vec<String> = objects.iter().map(|o| name_of(o.id)).collect();
+        let group_name = group.then(|| {
+            let taken: Vec<String> = a
+                .doc
+                .groups()
+                .iter()
+                .map(|g| g.name.to_lowercase())
+                .collect();
+            (1..)
+                .map(|n| format!("Group{n:02}"))
+                .find(|n| !taken.contains(&n.to_lowercase()))
+                .expect("unbounded")
+        });
         let mut tx = a.doc.begin(label);
-        for id in remove {
-            tx.delete_object(id).map_err(|e| e.message().to_string())?;
-        }
-        for o in objects {
-            tx.add_object(o).map_err(|e| e.message().to_string())?;
+        let done = (|| {
+            let g = match &group_name {
+                Some(n) => Some(tx.add_group(n)?),
+                None => None,
+            };
+            for id in remove {
+                tx.delete_object(id)?;
+            }
+            for mut o in objects {
+                if let Some(g) = g {
+                    o.attributes.groups.push(g);
+                }
+                tx.add_object(o)?;
+            }
+            Ok::<_, hd::Error>(())
+        })();
+        if let Err(e) = done {
+            tx.cancel();
+            return Err(e.message().to_string());
         }
         tx.commit();
         self.history.refresh(&mut self.scene.doc)?;
         self.scene.rebuild();
-        Ok(names)
+        Ok((names, group_name))
+    }
+
+    /// Divide: points (Split=No) or the curve's exact pieces (Split=Yes; the shorter
+    /// remainder dropped when asked), plus the end marks, optionally grouped (GroupOutput),
+    /// as ONE Undo record. APPLIED text: `"<pieces> [group]"`.
+    fn divide(
+        &mut self,
+        r: narwhal_command_core::divide::DivideRequest,
+    ) -> Result<(String, bool), String> {
+        let point = |p: [f64; 3]| -> Result<Made, String> {
+            let shown = Geometry::Point(p);
+            let archive = crate::authority::encode(&shown)?;
+            Ok(Made { shown, archive })
+        };
+        let mut made = Vec::new();
+        let mut remove = Vec::new();
+        let mut pieces = 0;
+        for plan in &r.plans {
+            if r.split {
+                let (_, lo, hi) = self.curve_named(&plan.name)?;
+                let mut at = vec![lo];
+                at.extend(
+                    plan.items
+                        .iter()
+                        .map(|p| p[0])
+                        .filter(|&t| t > lo && t < hi),
+                );
+                at.push(hi);
+                let mut rows: Vec<[f64; 3]> = at.windows(2).map(|w| [w[0], w[1], 0.0]).collect();
+                if plan.delete_last && rows.len() > 1 {
+                    rows.pop();
+                }
+                let cut = self.split_curve(&plan.name, &rows)?;
+                pieces += cut.len();
+                made.extend(cut);
+                remove.push(plan.name.clone());
+            } else {
+                for p in &plan.items {
+                    made.push(point(*p)?);
+                }
+            }
+            for p in &plan.marks {
+                made.push(point(*p)?);
+            }
+        }
+        if made.is_empty() {
+            return Ok(("0".into(), false));
+        }
+        let (_, group) =
+            self.commit_exact_grouped("Divide", &remove, made, None, Vec::new(), r.group)?;
+        Ok((
+            match group {
+                Some(g) => format!("{pieces} {g}"),
+                None => pieces.to_string(),
+            },
+            true,
+        ))
     }
 
     /// Applies a curve command's effect as one Undo record; refusals change nothing.
@@ -285,6 +384,7 @@ impl App {
             Effect::Join(names) => self.join(names),
             Effect::Offset(request) => self.offset(request),
             Effect::Split(request) => self.split(request),
+            Effect::Divide(request) => self.divide(request),
             Effect::Trim(request) => self.trim(request),
             Effect::MarkCurvature {
                 point,
@@ -1527,5 +1627,34 @@ mod tests {
         ];
         assert!(super::rounded_rectangle(quad, 3.0).is_ok());
         assert!(super::rounded_rectangle(quad, 3.5).is_err());
+    }
+
+    #[test]
+    fn divide_splits_exactly_and_groups_its_output_in_one_undo() {
+        let mut a = app();
+        typed(&mut a, "Line\n0,0,0\n10,0,0\n");
+        let l = names(&a)[0].clone();
+        typed(&mut a, &format!("Divide\nSplit=Yes\n{l}\n\n4\n"));
+        let t = a.hud.cmd.transcript().join("\n");
+        let mut spans: Vec<[i64; 2]> = (0..a.scene.doc.objects.len())
+            .map(|k| {
+                let (p, _) = curve(&a, k);
+                [p[0][0], p.last().unwrap()[0]].map(|x| (x * 1e9).round() as i64)
+            })
+            .collect();
+        spans.sort();
+        let g = 1_000_000_000_i64;
+        let want: Vec<[i64; 2]> = (0..4)
+            .map(|i| [i * 25 * g / 10, (i + 1) * 25 * g / 10])
+            .collect();
+        assert_eq!(spans, want, "{t}");
+        typed(&mut a, "Undo\n");
+        assert_eq!(names(&a), vec![l.clone()], "one Undo record");
+        // GroupOutput: the points join ONE new group.
+        typed(&mut a, &format!("Divide\nGroupOutput=Yes\n{l}\n\n4\n"));
+        let auth = a.history.authority.as_ref().unwrap();
+        let groups = auth.doc.groups().to_vec();
+        assert_eq!(groups.len(), 1, "{:?}", a.hud.cmd.transcript());
+        assert_eq!(auth.doc.group_members(groups[0].id).len(), 5);
     }
 }

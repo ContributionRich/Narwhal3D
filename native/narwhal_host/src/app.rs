@@ -1658,6 +1658,7 @@ impl App {
             | Effect::Offset(_)
             | Effect::Split(_)
             | Effect::Trim(_)
+            | Effect::Divide(_)
             | Effect::MarkCurvature { .. } => Err("a curve effect outside its handler".into()),
             Effect::Point(p) => label(Geometry::Point(p), h, doc, "point"),
             Effect::Line(a, b) => label(Geometry::Curve(line_curve(a, b)), h, doc, "line"),
@@ -1831,26 +1832,6 @@ impl App {
                     );
                 }
                 label(geom::planar_quad(c), h, doc, "plane")
-            }
-            Effect::Divide(r) => {
-                if r.split {
-                    return Err("Divide Split=Yes: not implemented in the native host yet".into());
-                }
-                if r.group {
-                    return Err(
-                        "Divide GroupOutput: groups are not implemented in the native host yet"
-                            .into(),
-                    );
-                }
-                let pts: Vec<Geometry> = r
-                    .plans
-                    .iter()
-                    .flat_map(|p| p.items.iter().chain(&p.marks))
-                    .map(|p| Geometry::Point(*p))
-                    .collect();
-                let made = h.add_all(doc, pts, crate::edit::DEFAULT_COLOR)?;
-                // APPLIED: the pieces count (0 when placing points).
-                Ok(("0".to_string(), !made.is_empty()))
             }
             Effect::Extend(r) => {
                 use narwhal_command_core::curve_output::{FLAG_SOURCE, JOIN_NEW};
