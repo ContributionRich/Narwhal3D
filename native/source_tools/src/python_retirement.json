@@ -7161,6 +7161,28 @@
       },
       "issue": 496,
       "note": "Only a redundant 25-line transport wrapper retired; no new geometry algorithm, speedup, C++ change or completion of all issue acceptance criteria claimed. Existing Rust prism tests cover planar fast-path/full-check selection, self-intersection and invalid hole loops. Existing host/SDK coverage retained; only tests calling the deleted wrapper or wrapping that symbol were rewired. Cache suite unchanged because it already counts from_recipe."
+    },
+    {
+      "id": "truncated-cone-command-v1-foundation",
+      "python_file": "narwhal3d/solid_commands.py",
+      "symbols": [
+        "TruncatedConeCmd"
+      ],
+      "bytes": 1807,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/other_commands/truncated_cone.rs other_commands::truncated_cone::v1::Session",
+      "status": "twin",
+      "reachable": "runtime activation is deferred; Python TruncatedConeCmd still handles production TruncatedCone dispatch",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/other_commands_truncated_cone.rs"
+        ],
+        "mutants": [
+          "native/command_core/src/other_commands/truncated_cone.rs drop Solid=false in Session::plan (solid: true, ExactClosedFrustum): literal_witness_closed_frustum_and_toggle_solid_no_at_last_stage_open_surface and two_independent_sessions_do_not_share_state RED, restored GREEN"
+        ]
+      },
+      "issue": 710,
+      "note": "Offline V1 foundation for TruncatedCone end-circle measurement origin and Solid toggle (#710); 0 B retired pending qualified host activation."
     }
   ],
   "tooling_entries": [
