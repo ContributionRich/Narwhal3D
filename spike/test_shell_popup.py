@@ -100,7 +100,6 @@ class PopupTests(unittest.TestCase):
         self.assertIn(('Ctrl+Shift+F', 24), measured)
         self.assertEqual(panel.row_rects[0][3] - panel.row_rects[0][1], 44)
         self.assertEqual(popup.FONT_SIZE, 12)
-        self.assertEqual(popup.ROW_HEIGHT, 22)
 
     def test_clamp_and_resize_including_tiny_windows(self):
         for size in [(1000, 800), (160, 120), (10, 10), (1, 1)]:
@@ -432,11 +431,12 @@ def mutations():
     probes = [
         # Core event/layout mutants moved to test_ui_core_popup_mutations.py.
         # This harness only mutates the remaining Python draw integration.
-        ('region translation', 'return rect[0] - x, rect[1] - y, rect[2] - x, rect[3] - y',
+        ('region translation', 'return _native_popup_paint.region_rect(rect, origin)',
          'return rect', 'test_anchor_and_region_translation'),
-
-        ('draw coordinate translation', 'x - origin[0], y - origin[1], str(label)',
-         'x, y, str(label)', 'test_draw_adapter_translates_clips_and_restores_state'),
+        ('draw region origin', 'bounds = (region.x, region.y,',
+         'bounds = (0, 0,', 'test_draw_adapter_translates_clips_and_restores_state'),
+        ('text clipping released', 'blf.disable(font, blf.CLIPPING)',
+         'pass', 'test_draw_adapter_translates_clips_and_restores_state'),
         ('GPU state restoration', 'gpu.state.blend_set(previous)',
          "gpu.state.blend_set('ALPHA')", 'test_draw_adapter_translates_clips_and_restores_state'),
     ]

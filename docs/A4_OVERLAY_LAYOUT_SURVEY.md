@@ -91,5 +91,7 @@ for porting and not touched.
    (layout, open list, hit test, notes box, page sheet, preview polylines, text
    width) ported in gate 33 (`ui_print_dialog.rs`, print-dialog ABI 1). AI settings
    popup layout, open list, hit test, list keys, Tab order and scroll ported in gate 36
-   (`ui_ai_settings_popup.rs`, AI-settings-popup ABI 1); `shell_popup.py` remains.**
+   (`ui_ai_settings_popup.rs`, AI-settings-popup ABI 1). `shell_popup.py` was
+   measured in gate 36: its layout, hit test, keys and scroll are already native
+   (`popup.rs`); only Blender event routing and BLF/GPU painting remain. Item done.**
 7. **Left band / command bar drawing residue** after #571 lands.

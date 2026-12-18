@@ -34,17 +34,10 @@ from __future__ import annotations
 from .native_popup import ReleaseEscrow
 
 
+# Painter text size and the anchor gap. Row, separator, title, scroll, width and
+# height-limit metrics live only in Rust (`native/ui_core/src/popup.rs`).
 FONT_SIZE = 12.0
-ROW_HEIGHT = 22.0
-SEPARATOR_HEIGHT = 9.0
-PADDING = 4.0
-TITLE_HEIGHT = 22.0
-SCROLL_HEIGHT = 14.0
-MIN_WIDTH = 200.0
-MAX_HEIGHT = 0.8
 ANCHOR_GAP = 3.0
-
-
 
 from . import native_popup_paint as _native_popup_paint
 

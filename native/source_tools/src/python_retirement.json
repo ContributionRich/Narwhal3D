@@ -6312,6 +6312,37 @@
       "note": "Gate 33 A4 #3, split from print-dialog-layout-hit (whose host names stay as adapters). bytes MEASURED as the two deleted definitions at fca292da."
     },
     {
+      "id": "shell-popup-layout-constants",
+      "python_file": "narwhal3d/shell_popup.py",
+      "symbols": [
+        "ROW_HEIGHT",
+        "SEPARATOR_HEIGHT",
+        "PADDING",
+        "TITLE_HEIGHT",
+        "SCROLL_HEIGHT",
+        "MIN_WIDTH",
+        "MAX_HEIGHT"
+      ],
+      "bytes": 131,
+      "native_adapter": null,
+      "native_replacement": "native/ui_core/src/popup.rs panel layout (row 22, separator 9, title 22, scroll 14, minimum width 200, height limit 0.8 of the window)",
+      "status": "retired",
+      "reachable": "none: the seven constants are deleted; nothing read them after the popup model moved to ui_core. FONT_SIZE (painter text size) and ANCHOR_GAP (read by a live overlay test) stay",
+      "evidence": {
+        "tests": [
+          "spike/test_shell_popup.py",
+          "spike/test_ui_core_popup_mutations.py",
+          "native/ui_core/tests/popup28_native.rs"
+        ],
+        "mutants": [
+          "native/ui_core/src/popup.rs row height 22.0 -> 21.0: spike/test_shell_popup.py test_metrics_measurement_and_scale RED",
+          "native/ui_core/src/popup.rs height limit 0.8 -> 1.0: popup28_native_replay RED"
+        ]
+      },
+      "issue": 0,
+      "note": "Gate 36 A4 survey item 6: shell_popup.py was measured and holds no layout, hit-test, key or scroll policy any more (all native in popup.rs via native_popup); the remaining Python is Blender event routing, failure containment and BLF/GPU painting, which Rust cannot reach through the host API. bytes MEASURED as the seven deleted lines at 1f71fd12."
+    },
+    {
       "id": "ai-settings-popup-layout-hit",
       "python_file": "narwhal3d/ai_settings_popup.py",
       "symbols": [
