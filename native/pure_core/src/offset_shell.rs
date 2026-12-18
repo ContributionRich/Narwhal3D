@@ -627,6 +627,84 @@ mod tests {
         );
     }
 
+    // Ported from spike/test_offset_shell.py: a seeded sweep of tilted normals
+    // with off-edge tangential offsets, checked against the independent
+    // definition (point - foot) . unit(normal), plus the 7x-scaled normal case.
+    #[test]
+    fn through_point_matches_independent_signed_projection_sweep() {
+        let d = through_point_distance(
+            [
+                1.5 - 2.25 * (2.0 / 7.0) - 9.0,
+                -2.0 - 2.25 * (-3.0 / 7.0) - 6.0,
+                0.75 - 2.25 * (6.0 / 7.0),
+            ],
+            [1.5, -2.0, 0.75],
+            [14.0, -21.0, 42.0],
+            1e-6,
+        )
+        .unwrap();
+        assert!((d + 2.25).abs() < 1e-12);
+        let d =
+            through_point_distance([-2.5, 4.0, 1.25], [0.5, -1.0, 0.25], [0.0, -3.0, 4.0], 1e-9)
+                .unwrap();
+        assert!((d + 2.2).abs() < 1e-12);
+
+        let mut seed = 20_261_208_u64;
+        let mut next = |lo: f64, hi: f64| {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            lo + (hi - lo) * ((seed >> 11) as f64 / (1u64 << 53) as f64)
+        };
+        for _ in 0..30 {
+            let foot = [next(-10.0, 10.0), next(-10.0, 10.0), next(-10.0, 10.0)];
+            let n = [next(-5.0, 5.0), next(-5.0, 5.0), next(0.5, 5.0)];
+            let signed = if next(0.0, 1.0) < 0.5 { -1.0 } else { 1.0 } * next(0.05, 8.0);
+            let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+            let tang = [n[1], -n[0], 0.0];
+            let p: [f64; 3] =
+                std::array::from_fn(|i| foot[i] + signed * n[i] / len + 0.7 * tang[i]);
+            let want =
+                ((p[0] - foot[0]) * n[0] + (p[1] - foot[1]) * n[1] + (p[2] - foot[2]) * n[2]) / len;
+            let got = through_point_distance(p, foot, n, 1e-6).unwrap();
+            assert!((got - want).abs() < 1e-11 && (got - signed).abs() < 1e-9);
+        }
+    }
+
+    #[test]
+    fn thickness_and_edit_abi_reject_null_outputs_without_writing() {
+        let mut t = -888.0_f64;
+        unsafe {
+            assert_eq!(
+                narwhal_pure_core_validate_shell_thickness_v1(1.0, 0.0, std::ptr::null_mut()),
+                ERR_INVALID
+            );
+            assert_eq!(
+                narwhal_pure_core_validate_shell_thickness_v1(-1.0, 0.0, &mut t),
+                ERR_INVALID_THICKNESS
+            );
+        }
+        assert_eq!(t, -888.0);
+        let remove = [5_i64, 2, 5, 1];
+        let mut buf = [7_u32; 4];
+        unsafe {
+            assert_eq!(
+                narwhal_pure_core_validate_shell_edit_v1(
+                    1,
+                    1,
+                    remove.as_ptr(),
+                    remove.len(),
+                    1.0,
+                    2.25,
+                    buf.as_mut_ptr(),
+                    4,
+                    std::ptr::null_mut(),
+                    &mut t,
+                ),
+                ERR_INVALID
+            );
+        }
+        assert_eq!((buf, t), ([7; 4], -888.0));
+    }
+
     #[test]
     fn shell_thickness_and_edit_validation_rules() {
         assert_eq!(validate_shell_thickness(1.5, 0.0), Ok(1.5));
