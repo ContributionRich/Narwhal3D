@@ -880,3 +880,13 @@ fn selplanarcrv_filter_takes_only_its_visible_unlocked_objects() {
     assert_eq!(again, "No objects added to selection.");
     assert_eq!(abi_filter(SELECT_PLANAR_CURVES).2, fresh);
 }
+
+#[test]
+fn selplanarsrf_filter_takes_only_its_visible_unlocked_objects() {
+    let (got, apply, fresh, again) = run_filter(SELECT_PLANAR_SURFACES);
+    assert_eq!(got, ["patch", "rect"]);
+    assert_eq!(apply, APPLY_DOCUMENT);
+    assert_eq!(fresh, "2 surfaces added to selection.");
+    assert_eq!(again, "No objects added to selection.");
+    assert_eq!(abi_filter(SELECT_PLANAR_SURFACES).2, fresh);
+}

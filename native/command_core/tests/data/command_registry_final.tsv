@@ -184,6 +184,7 @@ selmesh	SelMesh	SelMeshCmd	commands
 selline	SelLine	SelLineCmd	commands
 selpolyline	SelPolyline	SelPolylineCmd	commands
 selplanarcrv	SelPlanarCrv	SelPlanarCrvCmd	commands
+selplanarsrf	SelPlanarSrf	SelPlanarSrfCmd	commands
 import	Import	ImportCmd	import_commands
 filletedge	FilletEdge	FilletEdgeCmd	solid_commands
 chamferedge	ChamferEdge	ChamferEdgeCmd	solid_commands

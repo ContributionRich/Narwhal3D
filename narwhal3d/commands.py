@@ -22606,6 +22606,10 @@ class SelPlanarCrvCmd(_NativeSelectCmd):
     name, description, selector = "SelPlanarCrv", "Select all planar curves.", 29
 
 
+class SelPlanarSrfCmd(_NativeSelectCmd):
+    name, description, selector = "SelPlanarSrf", "Select all planar surfaces.", 30
+
+
 def _geometry_fingerprint(geom):
     """A hashable fingerprint of a geometry's SHAPE and POSITION, or None.
 
@@ -25200,7 +25204,8 @@ def _build_registry():
                 SelMeshCmd,
                 SelLineCmd,
                 SelPolylineCmd,
-                SelPlanarCrvCmd]:
+                SelPlanarCrvCmd,
+                SelPlanarSrfCmd]:
         inst = cls()
         cmds[inst.name.lower()] = inst
     return cmds

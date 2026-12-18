@@ -1172,8 +1172,8 @@ rebuil	rebuild
 rbuild	rebuild
 rbid	rebuild
 planarsr	planarsrf
-panarsrf	planarsrf
-paasf	planarsrf
+panarsrf	-
+paasf	-
 edgesr	edgesrf
 egesrf	edgesrf
 egsf	-
