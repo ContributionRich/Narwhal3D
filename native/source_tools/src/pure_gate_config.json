@@ -178,6 +178,7 @@
       "divide_golden",
       "crv_deviation_golden",
       "dxf_import_cases",
+      "curve_offset",
       "sweep_frames",
       "conics_net",
       "dxf_export_plan",
@@ -545,6 +546,7 @@
       "native/pure_core/tests/hydrostatics_golden.rs",
       "native/pure_core/tests/obj_import.rs",
       "native/pure_core/tests/dxf_import_cases.rs",
+      "native/pure_core/tests/curve_offset.rs",
       "native/pure_core/tests/obj_export.rs"
     ]
   },
@@ -600,6 +602,7 @@
       "native/pure_core/src/stl_import.rs",
       "native/pure_core/src/obj_import.rs",
       "native/pure_core/src/dxf_import.rs",
+      "native/pure_core/src/curve_offset.rs",
       "native/pure_core/src/stl_export.rs",
       "native/pure_core/src/obj_export.rs"
     ]
