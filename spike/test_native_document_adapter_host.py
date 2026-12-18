@@ -738,6 +738,28 @@ try:
         edit("Scale Copy Rigid", "Scale", ["Copy", "Rigid", "1,2,0", "2.5"],
              "Moved 1 copy(ies) rigidly: Scale2", undo="Scale", python=True, handed=True,
              expect=lambda: {"Scale2": xf("Line2", commands._ScaleBase._rigid(scale, obj("Line2").Geometry))})
+        # Scale2D (36), Scale1D (37), Rotate3D (38): native protocol + matrix, exactly Python's.
+        scale2d = commands.Scale2DCmd()._compute([["Line2"], (1.0, 2.0, 0.0), 2.5])
+        scale1d = commands.Scale1DCmd()._compute([["Line2"], (1.0, 2.0, 0.0), 2.5, (2.0, 2.0, 0.0)])
+        rot3d = commands.Rotate3DCmd()._compute([["Line2"], (1.0, 1.0, 0.0), (2.0, 3.0, 4.0), 131.0])
+        with forbid(commands.Rotate3DCmd, "Rotate3D"):
+            edit("Scale2D", "Scale2D", ["1,2,0", "2.5"], "Scaled 1 object(s)", undo="Scale2D",
+                 expect=lambda: {"Line2": xf("Line2", scale2d)})
+            edit("Scale2D Enter default", "Scale2D", ["1,2,0", ""], "Scaled 1 object(s)", undo="Scale2D",
+                 expect=lambda: {"Line2": xf("Line2", scale2d)})
+            edit("Scale1D XAxis", "Scale1D", ["1,2,0", "2.5", "XAxis"], "Scaled 1 object(s)", undo="Scale1D",
+                 expect=lambda: {"Line2": xf("Line2", scale1d)})
+            edit("Scale1D Copy", "Scale1D", ["Copy", "1,2,0", "2.5", "2,2,0"], "Scaled 1 copy(ies): Scale1D1",
+                 undo="Scale1D", inserts=1, expect=lambda: {"Scale1D1": xf("Line2", scale1d)})
+            edit("Rotate3D", "Rotate3D", ["1,1,0", "2,3,4", "131"], "Rotated 1 object(s)", undo="Rotate3D",
+                 expect=lambda: {"Line2": xf("Line2", rot3d)})
+            check(commands._AngleCmd._last_axis_points.get("Rotate3D") == [(1.0, 1.0, 0.0), (2.0, 3.0, 4.0)],
+                  "Rotate3D: UseLastAxis will answer with this axis", commands._AngleCmd._last_axis_points)
+            unchanged("Rotate3D cancel", "Rotate3D",
+                      lambda: [run("Rotate3D", "1,1,0", "2,3,4", "5,0,0"), st.cancel()], None)
+        # A remembered axis answers both axis prompts on the compatibility path, in one record.
+        edit("Rotate3D UseLastAxis (handed)", "Rotate3D", ["u", "131"], "Rotated 1 object(s)",
+             undo="Rotate3D", python=True, handed=True, expect=lambda: {"Line2": xf("Line2", rot3d)})
         edit("Mirror", "Mirror", ["0.3,0.7,0", "2.1,-1.9,0"], "Mirrored 1 copy(ies): Mirror1", undo="Mirror",
              inserts=1, expect=lambda: {"Mirror1": xf("Line2", mirror)})
         source, image = obj("Line2").Geometry, obj("Mirror1").Geometry

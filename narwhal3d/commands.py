@@ -11401,7 +11401,7 @@ class RotateCmd(_NativeTransformCmd, _AngleCmd):
         return self._z, args[1]
 
 
-class Rotate3DCmd(_AngleCmd):
+class Rotate3DCmd(_NativeTransformCmd, _AngleCmd):
     """`Rotate3D` -- the command behavior. steps: "Select the objects. Pick the
     start of the rotation axis. Pick the end of the rotation axis. Type the angle, or pick
     two reference points." Positive is right-handed about start -> end (the help
@@ -11428,6 +11428,22 @@ class Rotate3DCmd(_AngleCmd):
     )
     _n_axis_args = 2
     _reuse_option, _reuse_noun = "UseLastAxis", "rotation axis"
+    _native_command_id = native_command.COMMAND_ROTATE3D
+    _native_effect = (native_command.EFFECT_TRANSFORM_OBJECTS, native_command.EFFECT_COPY_TRANSFORMED)
+    _native_ids, _native_moved = "moved", False
+
+    def _native_input(self, text, ctx):
+        # A remembered axis answers both axis prompts: the compatibility path replays it.
+        if self._native_prompt.startswith("Start of rotation axis"):
+            m = opts.match(text, self.options)
+            if (m.status == opts.BRANCH and m.option.name == self._reuse_option
+                    and _AngleCmd._last_axis_points.get(self.name) is not None):
+                raise native_command.Unsupported(self._reuse_option)
+        return super()._native_input(text, ctx)
+
+    def _native_committed(self):
+        # MEASURED `_AngleCmd._commit`: UseLastAxis answers with this Rotate3D's axis ends.
+        _AngleCmd._last_axis_points[self.name] = [tuple(p) for p in self._defining[:2]]
 
     def __init__(self):
         super().__init__()
@@ -11692,7 +11708,7 @@ class Scale2DCmd(ScaleCmd):
     the active viewport construction plane"  -- unchanged along its normal.
     reference distances are IN the CPlane (the scaling directions)."""
 
-    _native_command_id = None           # Scale2D is not native: only Scale's matrix is
+    _native_command_id = native_command.COMMAND_SCALE2D
 
     name = "Scale2D"
     description = "Scale selected objects in the two CPlane directions."
@@ -11712,7 +11728,7 @@ class Scale2DCmd(ScaleCmd):
         return _affine(m3, args[1])
 
 
-class Scale1DCmd(_ScaleBase):
+class Scale1DCmd(ScaleCmd):
     """`Scale1D`: "Type the scale factor and a direction, or pick two reference points.
     Typing 0 for the scale factor flattens the object in the picked direction.". With reference points the direction is base -> first reference point
     and the size is the second's distance ALONG it; a typed factor adds the reference CAD application's "Scale
@@ -11720,6 +11736,8 @@ class Scale1DCmd(_ScaleBase):
 
     name = "Scale1D"
     description = "Scale selected objects in one direction."
+    _native_command_id = native_command.COMMAND_SCALE1D
+    subcrv_refusal = None               # Scale1D refuses SubCrv generically (not ScaleCmd's words)
     steps = ScaleCmd.steps[:2] + [(_ScaleBase.FACTOR_PROMPT, DISTANCE)]
     options = ScaleCmd.options
     # MEASURED (research_all_13 note 132): after a typed factor the reference CAD application asks "Scale

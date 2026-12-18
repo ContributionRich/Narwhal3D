@@ -8116,3 +8116,340 @@ fn bevel_state_and_operations_refuse_what_no_host_sends() {
     );
     nc_session_destroy(s);
 }
+
+/// Scale2D (36), Scale1D (37) and Rotate3D (38): matrices bitwise equal to the Python
+/// classes' `_compute` (commands.py Scale2DCmd / Scale1DCmd / Rotate3DCmd, evaluated by the
+/// Blender Python with the same native cplane core) and the same refusals.
+#[test]
+fn scale2d_scale1d_rotate3d_matrices_are_pythons_exactly() {
+    type Case<'a> = (u32, &'a [&'a str], [[&'a str; 3]; 4]);
+    let cases: [Case; 8] = [
+        (
+            36,
+            &["1,2,0", "2.5"],
+            [
+                ["0x1.4p+1", ZERO, ZERO],
+                [ZERO, "0x1.4p+1", ZERO],
+                [ZERO, ZERO, ONE],
+                ["-0x1.8p+0", "-0x1.8p+1", ZERO],
+            ],
+        ),
+        // Reference distances are measured in the CPlane: (3,2,5) is 2 from the base there.
+        (
+            36,
+            &["1,2,0", "3,2,5", "1,5,9"],
+            [
+                ["0x1.8p+0", ZERO, ZERO],
+                [ZERO, "0x1.8p+0", ZERO],
+                [ZERO, ZERO, ONE],
+                ["-0x1.0p-1", "-0x1.0p+0", ZERO],
+            ],
+        ),
+        (
+            36,
+            &["1,2,0", "3,2,5", "7"],
+            [
+                ["0x1.cp+1", ZERO, ZERO],
+                [ZERO, "0x1.cp+1", ZERO],
+                [ZERO, ZERO, ONE],
+                ["-0x1.4p+1", "-0x1.4p+2", ZERO],
+            ],
+        ),
+        (
+            37,
+            &["1,2,0", "2.5", "4,6,1"],
+            [
+                [
+                    "0x1.84ec4ec4ec4edp+0",
+                    "0x1.6276276276277p-1",
+                    "0x1.6276276276277p-3",
+                ],
+                [
+                    "0x1.6276276276277p-1",
+                    "0x1.ec4ec4ec4ec50p+0",
+                    "0x1.d89d89d89d89fp-3",
+                ],
+                [
+                    "0x1.6276276276277p-3",
+                    "0x1.d89d89d89d89fp-3",
+                    "0x1.0ec4ec4ec4ec5p+0",
+                ],
+                [
+                    "-0x1.e762762762764p+0",
+                    "-0x1.44ec4ec4ec4eep+1",
+                    "-0x1.44ec4ec4ec4edp-1",
+                ],
+            ],
+        ),
+        // The new size is measured ALONG base -> first reference (6,7,1) -> 5.
+        (
+            37,
+            &["1,2,0", "3,2,0", "6,7,1"],
+            [
+                ["0x1.4p+1", ZERO, ZERO],
+                [ZERO, ONE, ZERO],
+                [ZERO, ZERO, ONE],
+                ["-0x1.8p+0", ZERO, ZERO],
+            ],
+        ),
+        // Typing 0 flattens along the direction (the help); ZAxis answers the direction.
+        (
+            37,
+            &["1,2,0", "0", "ZAxis"],
+            [
+                [ONE, ZERO, ZERO],
+                [ZERO, ONE, ZERO],
+                [ZERO, ZERO, ZERO],
+                [ZERO, ZERO, ZERO],
+            ],
+        ),
+        (
+            38,
+            &["1,1,0", "2,3,4", "131"],
+            [
+                [
+                    "-0x1.2786a31ec7cc9p-1",
+                    "0x1.a20a3f841c525p-1",
+                    "-0x1.c8ddbe970d800p-7",
+                ],
+                [
+                    "-0x1.0088ebb1278fdp-1",
+                    "-0x1.5ccb488120755p-2",
+                    "0x1.97550d0c92015p-1",
+                ],
+                [
+                    "0x1.4a261ea045bb1p-1",
+                    "0x1.dd60847e8211ap-2",
+                    "0x1.361e57384e0cfp-1",
+                ],
+                [
+                    "0x1.0a03e3b3fbd72p+1",
+                    "0x1.0c5b64bc73e86p-1",
+                    "-0x1.9031961235cb5p-1",
+                ],
+            ],
+        ),
+        (
+            38,
+            &["1,1,0", "2,3,4", "5,0,0", "0,5,1"],
+            [
+                [
+                    "-0x1.1b36fdcecc52bp-1",
+                    "0x1.aa4b9436f2282p-1",
+                    "-0x1.cb0154f8bfeb0p-6",
+                ],
+                [
+                    "-0x1.0b4094a72fb12p-1",
+                    "-0x1.47dd7c45f4f2fp-2",
+                    "0x1.94c7843b49292p-1",
+                ],
+                [
+                    "0x1.4c6e09c74aed4p-1",
+                    "0x1.cec8f40781659p-2",
+                    "0x1.3932408c4ceb7p-1",
+                ],
+                [
+                    "0x1.099de49d7f00fp+1",
+                    "0x1.f34653d810a2cp-2",
+                    "-0x1.866f79938329cp-1",
+                ],
+            ],
+        ),
+    ];
+    for (command, lines, want) in cases {
+        let (s, e) = transform(command, lines);
+        assert_eq!(
+            (e.transition, e.effect_kind),
+            (2, 10),
+            "{command} {lines:?}"
+        );
+        let points = effect_points(s, e.request, e.effect).unwrap();
+        let bits = |v: &[[f64; 3]]| v.iter().flatten().map(|x| x.to_bits()).collect::<Vec<_>>();
+        assert_eq!(
+            bits(&points[..4]),
+            bits(&columns(want)),
+            "{command} {lines:?}"
+        );
+        assert_eq!(effect_names(s, e.request, e.effect).unwrap(), ["P"]);
+        let defining = if command == 38 { 2 } else { 0 };
+        assert_eq!(
+            points.len(),
+            4 + defining,
+            "Rotate3D's axis ends follow the matrix"
+        );
+        let done = resolve(s, &outcome(e.request, e.effect, 3, OUTCOME_APPLIED, "1")).unwrap();
+        let verb = if command == 38 { "Rotated" } else { "Scaled" };
+        assert_eq!(
+            (done.transition, done.message),
+            (3, format!("{verb} 1 object(s)"))
+        );
+        nc_session_destroy(s);
+    }
+    // Refusals end the command with Python's words and no effect.
+    for (command, lines, message) in [
+        (
+            36,
+            &["1,2,0", "0"][..],
+            "Scale2D: a scale factor of 0 would flatten the objects to a line",
+        ),
+        (
+            36,
+            &["1,2,0", "1,2,7", "3,3,0"][..],
+            "Scale2D: the first reference point is at the base point",
+        ),
+        (
+            37,
+            &["1,2,0", "2", "1,2,0"][..],
+            "Scale1D: the direction point is at the base point",
+        ),
+        (
+            38,
+            &["1,1,0", "1,1,0", "30"][..],
+            "Rotate3D: the two ends of the rotation axis are the same point",
+        ),
+        (
+            38,
+            &["0,0,0", "0,0,1", "0,0,5", "1,0,0"][..],
+            "Rotate3D: a reference point lies on the rotation axis",
+        ),
+    ] {
+        let (s, e) = transform(command, lines);
+        assert_eq!(
+            (e.transition, e.message.as_str()),
+            (4, message),
+            "{lines:?}"
+        );
+        nc_session_destroy(s);
+    }
+}
+
+#[test]
+fn scale1d_direction_step_rotate3d_modes_and_copies_match_python() {
+    let selected = ["P"];
+    let r = refs(&selected);
+    let ctx = top(&r);
+    // Scale1D: the axes appear only at "Scale direction"; elsewhere they say where they belong.
+    let (s, begin) = create_command(37, 3, &ctx);
+    assert_eq!(
+        begin.prompt,
+        "Base point. Press Enter for automatic. ( Copy=No  Rigid=No  SubCrv ):"
+    );
+    let early = feed(s, &with_context(text(1, 3, "XAxis"), &ctx)).unwrap();
+    assert_eq!(
+        (early.transition, early.message.as_str()),
+        (1, "Scale1D: XAxis answers the scale direction prompt")
+    );
+    feed(s, &with_context(text(2, 3, "1,2,0"), &ctx)).unwrap();
+    // Enter takes the factor default 1 (the host substitutes its sticky factor as text).
+    let direction = feed(s, &input(3, 3, INPUT_ENTER)).unwrap();
+    assert_eq!(
+        (direction.transition, direction.prompt.as_str()),
+        (
+            1,
+            "Scale direction ( Copy=No  Rigid=No  SubCrv  XAxis  YAxis  ZAxis ):"
+        )
+    );
+    let cancel = feed(s, &input(4, 3, INPUT_ENTER)).unwrap();
+    assert_eq!(
+        (cancel.transition, cancel.message.as_str()),
+        (4, "Scale1D cancelled")
+    );
+    nc_session_destroy(s);
+    // A reference point asks for a second reference (number or point), not a direction.
+    let (s, second) = transform(37, &["1,2,0", "3,2,0"]);
+    assert_eq!(
+        second.prompt,
+        "Second reference point ( Copy=No  Rigid=No  SubCrv ):"
+    );
+    let e = feed(s, &with_context(text(3, 3, "4"), &ctx)).unwrap();
+    assert_eq!((e.transition, e.effect_kind), (2, 10));
+    assert_eq!(
+        effect_points(s, e.request, e.effect).unwrap()[0],
+        [2.0, 0.0, 0.0],
+        "a typed new size 4 over a reference of 2 doubles along X"
+    );
+    nc_session_destroy(s);
+    // Copy and Rigid select the same effect kinds as Scale; copies say "Scaled".
+    let (s, e) = transform(36, &["Copy", "1,2,0", "2"]);
+    assert_eq!((e.transition, e.effect_kind), (2, 11));
+    let done = resolve(
+        s,
+        &outcome(e.request, e.effect, 4, OUTCOME_APPLIED, "Scale2D1"),
+    )
+    .unwrap();
+    assert_eq!(done.message, "Scaled 1 copy(ies): Scale2D1");
+    nc_session_destroy(s);
+    let (s, e) = transform(37, &["Rigid", "1,2,0", "2", "XAxis"]);
+    assert_eq!((e.transition, e.effect_kind), (2, 13));
+    nc_session_destroy(s);
+    let (s, e) = transform(38, &["Copy", "1,1,0", "2,3,4", "90"]);
+    assert_eq!((e.transition, e.effect_kind), (2, 11));
+    let done = resolve(
+        s,
+        &outcome(e.request, e.effect, 4, OUTCOME_APPLIED, "Rotate3D1"),
+    )
+    .unwrap();
+    assert_eq!(done.message, "Rotated 1 copy(ies): Rotate3D1");
+    nc_session_destroy(s);
+
+    // Rotate3D prompts and modes (MEASURED Rotate3DCmd.on_mode / subcrv_refusal).
+    let (s, begin) = create_command(38, 3, &ctx);
+    assert_eq!(
+        begin.prompt,
+        "Start of rotation axis ( Copy=No  SurfaceNormal  UseLastAxis  SubCrv ):"
+    );
+    let no_history = feed(s, &with_context(text(1, 3, "UseLastAxis"), &ctx)).unwrap();
+    assert_eq!(
+        no_history.message,
+        "Rotate3D: there is no previous rotation axis yet"
+    );
+    let subcrv = feed(s, &with_context(text(2, 3, "SubCrv"), &ctx)).unwrap();
+    assert_eq!(
+        (subcrv.transition, subcrv.message.as_str()),
+        (1, "Rotate3D: SubCrv is not implemented yet (Rotate3D transforms document objects rather than an ephemeral sub-curve)")
+    );
+    // SurfaceNormal at the axis prompt is the host's: an exact surface normal.
+    assert_eq!(
+        feed(s, &with_context(text(3, 3, "SurfaceNormal"), &ctx)).err(),
+        Some(UNSUPPORTED)
+    );
+    nc_session_destroy(s);
+    let (s, end) = transform(38, &["1,1,0"]);
+    assert_eq!(
+        end.prompt,
+        "End of rotation axis ( Copy=No  SurfaceNormal  UseLastAxis  SubCrv ):"
+    );
+    let wrong = feed(s, &with_context(text(2, 3, "SurfaceNormal"), &ctx)).unwrap();
+    assert_eq!(
+        wrong.message,
+        "Rotate3D: SurfaceNormal answers the rotation axis prompt"
+    );
+    let wrong = feed(s, &with_context(text(3, 3, "UseLastAxis"), &ctx)).unwrap();
+    assert_eq!(
+        wrong.message,
+        "Rotate3D: UseLastAxis answers the rotation axis prompt"
+    );
+    feed(s, &with_context(text(4, 3, "2,3,4"), &ctx)).unwrap();
+    let second = feed(s, &with_context(text(5, 3, "5,0,0"), &ctx)).unwrap();
+    assert_eq!(
+        (second.transition, second.prompt.as_str()),
+        (
+            1,
+            "Second reference point ( Copy=No  SurfaceNormal  UseLastAxis  SubCrv ):"
+        )
+    );
+    let cancel = feed(s, &input(6, 3, INPUT_CANCEL)).unwrap();
+    assert_eq!(cancel.transition, 4, "Esc cancels with no effect");
+    nc_session_destroy(s);
+    // Relative input at the second reference is read from the FIRST reference point:
+    // @-5,5,1 from (5,0,0) is (0,5,1), the same rotation as the absolute trace.
+    let (s, rel) = transform(38, &["1,1,0", "2,3,4", "5,0,0", "@-5,5,1"]);
+    let (t, abs) = transform(38, &["1,1,0", "2,3,4", "5,0,0", "0,5,1"]);
+    assert_eq!((rel.transition, abs.transition), (2, 2));
+    assert_eq!(
+        effect_points(s, rel.request, rel.effect).unwrap(),
+        effect_points(t, abs.request, abs.effect).unwrap()
+    );
+    nc_session_destroy(s);
+    nc_session_destroy(t);
+}

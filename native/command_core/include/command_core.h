@@ -70,6 +70,9 @@ extern "C" {
 #define NC_COMMAND_DIVIDE 32u /* curves, count/Length/EqualChordLength, Split/DeleteRemainder/MarkEnds/GroupOutput/SubCrv */
 #define NC_COMMAND_EXTEND 33u /* boundaries or a length, curves near an end; or dynamic; Type/Join */
 #define NC_COMMAND_SPLIT 34u /* objects, cutting curves or Point / Isocurve picks; Shrink, Direction */
+#define NC_COMMAND_SCALE2D 36u /* Scale's protocol, uniform in the CPlane x/y; Copy, Rigid, Enter factor native */
+#define NC_COMMAND_SCALE1D 37u /* base, factor then direction (XAxis/YAxis/ZAxis) or two reference points along base->first */
+#define NC_COMMAND_ROTATE3D 38u /* axis start/end, angle or two reference points; SurfaceNormal and a remembered UseLastAxis: host */
 #define NC_COMMAND_REVOLVE 29u /* #52: profile, axis, start/revolution angles, FullCircle/DeleteInput/SplitAtTangents */
 
 #define NC_INPUT_ENTER 1u
