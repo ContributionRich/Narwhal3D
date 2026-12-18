@@ -623,6 +623,39 @@ mod pane_modes {
         assert!(row_has(&frame(&scene), &dark), "shaded: the edge is dark");
     }
 
+    /// Anti-aliasing: a slanted red box edge in a wireframe view blends with the grey
+    /// background (partial-coverage pixels), which a single-sampled line never does.
+    #[test]
+    fn wires_are_anti_aliased() {
+        let dir = std::env::temp_dir().join(format!("nh-aa-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("fixture.3dm");
+        document::write_fixture(&path).unwrap();
+        let doc = document::open(&path).unwrap();
+        std::fs::remove_dir_all(&dir).ok();
+        let (w, h) = (256u32, 256u32);
+        let mut scene = Scene::new(doc, w as f64, h as f64);
+        scene.maximize(true);
+        let k = scene.active;
+        scene.views[k].mode = Mode::Wireframe;
+        scene.views[k].camera.zoom_extents([0.0; 3], [10.0; 3]);
+        let gpu = Gpu::new(None, Gpu::instance()).expect("a GPU adapter");
+        let mut renderer = Renderer::new(&gpu, render::FORMAT);
+        scene.upload(&gpu, &mut renderer);
+        let t = render::Offscreen::new(&gpu, w, h);
+        scene.draw(&gpu, &renderer, &t.color_view, &t.depth_view);
+        let px = t.read(&gpu);
+        let blended = px
+            .chunks_exact(4)
+            .filter(|p| {
+                // A grey-to-red (160,160,160)-(200,0,0) mixture: red rises as green and
+                // blue fall together (the red X axis is darker than the background).
+                p[0] >= 158 && p[1] > 20 && p[1] < 140 && (p[1] as i32 - p[2] as i32).abs() <= 3
+            })
+            .count();
+        assert!(blended > 20, "{blended} blended edge pixels");
+    }
+
     /// Display modes are saved per pane with the layout; a layout saved before per-pane
     /// modes keeps the current mode, and an unknown mode name is refused.
     #[test]

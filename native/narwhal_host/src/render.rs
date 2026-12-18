@@ -11,6 +11,9 @@ use wgpu::util::DeviceExt;
 
 pub const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+/// OURS: multisample anti-aliasing of the viewport (edges and silhouettes), resolved
+/// into the target. 4 is the count every wgpu backend supports for these formats.
+pub const SAMPLES: u32 = 4;
 
 /// OURS: viewport colours (linear 0..1).
 pub const BACKGROUND: [f64; 4] = [0.627, 0.627, 0.627, 1.0];
@@ -137,6 +140,9 @@ pub struct Renderer {
     /// A drag's shaded preview (drawn in every display mode, OURS colour).
     preview: Option<Buffer>,
     pub mode: Mode,
+    format: wgpu::TextureFormat,
+    /// The multisampled colour and depth targets, made for the target's size.
+    msaa: std::cell::RefCell<Option<(wgpu::Extent3d, wgpu::TextureView, wgpu::TextureView)>>,
 }
 
 fn f32v(p: P3, o: P3) -> [f32; 3] {
@@ -226,7 +232,10 @@ impl Renderer {
                         clamp: 0.0,
                     },
                 }),
-                multisample: Default::default(),
+                multisample: wgpu::MultisampleState {
+                    count: SAMPLES,
+                    ..Default::default()
+                },
                 multiview_mask: None,
                 cache: None,
             })
@@ -249,6 +258,8 @@ impl Renderer {
             wires: None,
             wires_wireframe: None,
             mode: Mode::Shaded,
+            format,
+            msaa: Default::default(),
         }
     }
 
@@ -357,15 +368,47 @@ impl Renderer {
         };
         gpu.queue
             .write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&u));
+        // Multisampled targets for the target's size (the passed depth is single-sampled
+        // and not used): every view draws into them and resolves into `target`.
+        let size = target.texture().size();
+        let mut msaa = self.msaa.borrow_mut();
+        if msaa.as_ref().is_none_or(|(s, _, _)| *s != size) {
+            let make = |format, label| {
+                gpu.device
+                    .create_texture(&wgpu::TextureDescriptor {
+                        label: Some(label),
+                        size,
+                        mip_level_count: 1,
+                        sample_count: SAMPLES,
+                        dimension: wgpu::TextureDimension::D2,
+                        format,
+                        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                        view_formats: &[],
+                    })
+                    .create_view(&Default::default())
+            };
+            *msaa = Some((
+                size,
+                make(self.format, "msaa colour"),
+                make(DEPTH, "msaa depth"),
+            ));
+        }
+        let (_, msaa_color, msaa_depth) = msaa.as_ref().expect("made above");
+        // Single-sampled (SAMPLES = 1): straight into the target and its depth.
+        let (color_view, resolve, depth_view) = if SAMPLES > 1 {
+            (msaa_color, Some(target), msaa_depth)
+        } else {
+            (target, None, depth)
+        };
         let mut enc = gpu.device.create_command_encoder(&Default::default());
         {
             let [r, g, b, a] = BACKGROUND;
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: None,
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: target,
+                    view: color_view,
                     depth_slice: None,
-                    resolve_target: None,
+                    resolve_target: resolve,
                     ops: wgpu::Operations {
                         load: if clear {
                             wgpu::LoadOp::Clear(wgpu::Color { r, g, b, a })
@@ -376,7 +419,7 @@ impl Renderer {
                     },
                 })],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: depth,
+                    view: depth_view,
                     depth_ops: Some(wgpu::Operations {
                         load: if clear {
                             wgpu::LoadOp::Clear(1.0)
