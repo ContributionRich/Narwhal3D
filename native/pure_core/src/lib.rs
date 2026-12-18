@@ -67,6 +67,7 @@ pub mod handlecurve_spec;
 pub mod incremental_save;
 pub mod interpolate;
 pub mod joinchain;
+pub mod leader;
 pub mod line_modes;
 pub mod line_samples;
 pub mod linetype_table;
