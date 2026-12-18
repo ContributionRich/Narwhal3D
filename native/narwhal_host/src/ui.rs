@@ -136,12 +136,18 @@ pub struct LayerPopup {
 }
 
 /// Display-only marks over the viewport, in frame pixels (y down).
+/// A linear RGBA colour.
+pub type Rgba = [f64; 4];
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Marks {
     /// Point objects: position, colour.
     pub points: Vec<((f64, f64), [f64; 4])>,
     /// Rubber-band segments of the running command.
     pub preview: Vec<[(f64, f64); 2]>,
+    /// The Gumball: coloured segments and filled triangles (window pixels).
+    pub gumball: Vec<(Rgba, [(f64, f64); 2])>,
+    pub gumball_tris: Vec<(Rgba, [(f64, f64); 3])>,
     /// The active object snap: position and its name.
     pub snap: Option<((f64, f64), &'static str)>,
     /// Visible viewports: window rect `[x0, y0, width, height]` and title.
@@ -525,6 +531,23 @@ impl HostUi {
                 &[x0 as f32, (h - y0) as f32, x1 as f32, (h - y1) as f32],
                 token("PREVIEW"),
             )?;
+        }
+        for (c, t) in &self.marks.gumball_tris {
+            let v: Vec<f32> = t
+                .iter()
+                .flat_map(|&(x, y)| [x as f32, (h - y) as f32])
+                .collect();
+            l.tris(&v, *c)?;
+        }
+        if !self.marks.gumball.is_empty() {
+            l.line_width(2.0)?;
+            for (c, [(x0, y0), (x1, y1)]) in &self.marks.gumball {
+                l.lines(
+                    &[*x0 as f32, (h - y0) as f32, *x1 as f32, (h - y1) as f32],
+                    *c,
+                )?;
+            }
+            l.line_width(1.0)?;
         }
         if let Some(((x, y), label)) = self.marks.snap {
             let c = token("OSNAP_BG");

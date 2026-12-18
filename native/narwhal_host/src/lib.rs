@@ -14,6 +14,7 @@ pub mod document;
 pub mod edit;
 pub mod exact;
 pub mod geom;
+pub mod gumball;
 pub mod mouse;
 pub mod pick;
 pub mod render;

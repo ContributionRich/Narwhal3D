@@ -80,11 +80,38 @@ pub struct App {
     renaming: Option<narwhal_host_document::Id>,
     /// A left press in an idle viewport, waiting for its release (pick or rectangle).
     press: Option<([f64; 2], narwhal_host_select::Mods)>,
+    /// Shift is held (Gumball: Scale3D, 45 degree rotate steps).
+    pub shift: bool,
+    /// A running Gumball drag.
+    gum: Option<GumDrag>,
+    /// A clicked Gumball handle waiting for its typed value.
+    gum_typed: Option<(
+        narwhal_host_gumball::Mode,
+        usize,
+        narwhal_host_gumball::Frame,
+    )>,
+    /// When Alt went down during a Gumball drag (ms since the drag began).
+    gum_alt: Option<std::time::Instant>,
     /// The open "Choose object" menu's candidates and the gesture's modifiers.
     choosing: Option<(
         Vec<narwhal_host_select::Candidate>,
         narwhal_host_select::Mods,
     )>,
+}
+
+/// A running Gumball drag.
+#[derive(Clone, Debug)]
+struct GumDrag {
+    drag: narwhal_host_gumball::Drag,
+    view: usize,
+    kind: u32,
+    axis: usize,
+    widget: crate::gumball::Widget,
+    press: [f64; 2],
+    moved: bool,
+    total: [f64; 16],
+    /// Alt-copy: the drag leaves the originals and transforms copies.
+    copy: bool,
 }
 
 /// See [`App::thumbnail`].
@@ -290,6 +317,10 @@ impl App {
             renaming: None,
             press: None,
             choosing: None,
+            shift: false,
+            gum: None,
+            gum_typed: None,
+            gum_alt: None,
         };
         app.width = (app.scene.area[0] + app.scene.area[2]) as u32;
         app.sync();
@@ -1019,6 +1050,7 @@ impl App {
                 }
             }
         }
+        self.gumball_marks(&mut marks);
         self.hud.marks = marks;
     }
 
@@ -1542,6 +1574,12 @@ impl App {
                 redraw: true,
                 ..Default::default()
             },
+            Action::Run(line) if self.gum_typed.is_some() => {
+                self.hud.cmd.clear();
+                let c = self.gumball_typed(&line);
+                self.sync();
+                c
+            }
             Action::Run(line) if self.renaming.is_some() => {
                 let id = self.renaming.take().expect("checked");
                 let done = match self.history.authority.as_mut() {
@@ -1668,6 +1706,9 @@ impl App {
     pub fn cursor(&mut self, x: f64, y: f64) -> Changed {
         let _ = self.chrome_input(ChromeInput::PointerMove { x, y });
         self.cursor = Some((x, y));
+        if self.gum.is_some() {
+            self.gumball_drag(x, y);
+        }
         // A drag from an empty spot (or with Alt) shows the selection rectangle.
         self.hud.sel_rect = self.press.and_then(|(at, m)| {
             let on = !m.alt && self.press_on_object(at);
@@ -1741,6 +1782,11 @@ impl App {
         if !(prompt.starts_with("Point to move from") || prompt.starts_with("Point to copy from")) {
             return None;
         }
+        self.selection_centre()
+    }
+
+    /// The selection's bounding-box centre.
+    fn selection_centre(&self) -> Option<P3> {
         let boxes: Vec<(P3, P3)> = self
             .scene
             .selected
@@ -1772,6 +1818,9 @@ impl App {
     /// window (left to right) / crossing (right to left) rectangle.
     pub fn release(&mut self, x: f64, y: f64) -> Changed {
         self.hud.sel_rect = None;
+        if self.gum.is_some() {
+            return self.gumball_release(x, y);
+        }
         let Some((at, mods)) = self.press.take() else {
             return Changed::default();
         };
@@ -1923,6 +1972,10 @@ impl App {
                 }
                 None => Changed::default(),
             },
+            Click::Viewport if self.gumball_press(x, y, shift, ctrl) => Changed {
+                redraw: true,
+                ..Default::default()
+            },
             Click::Viewport => {
                 self.press = Some((
                     [x, y],
@@ -1966,6 +2019,271 @@ impl App {
     /// Idle prompt text, for tests.
     pub fn prompt(&self) -> String {
         self.runner.prompt().unwrap_or(PROMPT).to_string()
+    }
+}
+
+/// The Gumball (`host_gumball` + [`crate::gumball`]): shown on a selection when no
+/// command runs and the Gumball status pane is on; a drag previews and then applies
+/// its matrix EXACTLY to the selection as ONE Undo record; a click on an arrow, arc or
+/// scale handle asks for a typed distance / angle / factor; Alt during a move drag
+/// copies (a tap toggles, a hold of 250 ms or more is momentary).
+impl App {
+    fn gumball_widget(&self, view: usize) -> Option<crate::gumball::Widget> {
+        if !self.hud.flag("gumball")
+            || self.scene.selected.is_empty()
+            || self.runner.active_name().is_some()
+        {
+            return None;
+        }
+        crate::gumball::widget(&self.scene.views[view].camera, self.selection_centre()?)
+    }
+
+    /// A press on a Gumball handle begins its drag; true when the Gumball took it.
+    fn gumball_press(&mut self, x: f64, y: f64, shift: bool, ctrl: bool) -> bool {
+        let Some(view) = self.scene.view_at(x, y) else {
+            return false;
+        };
+        let Some(widget) = self.gumball_widget(view) else {
+            return false;
+        };
+        let cam = self.scene.views[view].camera;
+        let Some(i) = crate::gumball::pick(&cam, &widget, [x, y]) else {
+            return false;
+        };
+        self.gum_typed = None;
+        match crate::gumball::begin(&cam, &widget, i, [x, y], shift, ctrl) {
+            Ok((drag, axis)) => {
+                self.gum = Some(GumDrag {
+                    drag,
+                    view,
+                    kind: widget.handles[i].kind,
+                    axis,
+                    widget,
+                    press: [x, y],
+                    moved: false,
+                    total: narwhal_host_gumball::IDENTITY,
+                    copy: false,
+                });
+            }
+            Err(m) => self.hud.cmd.message(m),
+        }
+        true
+    }
+
+    fn gumball_drag(&mut self, x: f64, y: f64) {
+        let shift = self.shift;
+        let grid = self
+            .hud
+            .flag("grid_snap")
+            .then_some(GridSettings::default().spacing);
+        let Some(g) = self.gum.as_mut() else {
+            return;
+        };
+        let cam = self.scene.views[g.view].camera;
+        let plane = crate::gumball::drag_plane(&g.widget, g.kind, g.axis, cam.cplane[3]);
+        let plane_point = crate::gumball::plane_hit(&cam, [x, y], g.widget.frame.origin, plane);
+        let [c, cx, cy, cn] = cam.cplane;
+        let settings = narwhal_host_gumball::DragSettings {
+            strength_percent: narwhal_host_gumball::DEFAULT_DRAG_STRENGTH,
+            grid,
+            cplane: narwhal_host_gumball::Frame {
+                origin: c,
+                axes: [cx, cy, cn],
+            },
+        };
+        let pointer = narwhal_host_gumball::Pointer {
+            mouse: [x, y],
+            plane_point,
+            shift,
+            snap: None,
+        };
+        if !narwhal_ui_core::selection_gesture::is_click(g.press[0], g.press[1], x, y) {
+            g.moved = true;
+        }
+        if let Some(u) = g.drag.update(&pointer, &settings) {
+            g.total = u.total;
+        }
+    }
+
+    fn gumball_release(&mut self, x: f64, y: f64) -> Changed {
+        self.gumball_drag(x, y);
+        let g = self.gum.take().expect("checked");
+        self.gum_alt = None;
+        let redraw = Changed {
+            redraw: true,
+            ..Default::default()
+        };
+        if !g.moved {
+            // A click on a handle: its typed value (gumball.numeric_kind).
+            use narwhal_host_gumball::Numeric;
+            match narwhal_host_gumball::numeric_kind(g.drag.mode) {
+                Some(n) => {
+                    let what = match n {
+                        Numeric::Distance => "Distance",
+                        Numeric::Angle => "Angle",
+                        Numeric::Factor => "Scale factor",
+                    };
+                    self.hud.cmd.message(format!("Gumball: type the {what}"));
+                    self.gum_typed = Some((g.drag.mode, g.axis, g.widget.frame));
+                }
+                None => self
+                    .hud
+                    .cmd
+                    .message("Gumball: this handle takes no typed value"),
+            }
+            self.sync();
+            return redraw;
+        }
+        let copy = g.copy && narwhal_host_gumball::copy_is_available(g.drag.mode);
+        let c = self.gumball_apply(g.total, copy);
+        self.sync();
+        c
+    }
+
+    /// Applies `m` to the selection exactly, as one Undo record (copies when `copy`).
+    fn gumball_apply(&mut self, m: [f64; 16], copy: bool) -> Changed {
+        if m == narwhal_host_gumball::IDENTITY {
+            return Changed {
+                redraw: true,
+                ..Default::default()
+            };
+        }
+        let names: Vec<String> = self
+            .scene
+            .selected
+            .iter()
+            .filter_map(|&k| self.scene.doc.objects.get(k as usize))
+            .map(|o| o.id_string())
+            .collect();
+        let r = self.perform(Effect::Transform {
+            names: names.clone(),
+            m,
+            copy,
+        });
+        // The Gumball keeps the selection (the transformed objects, or the originals
+        // of copies), found again by id.
+        let keep: Vec<u32> = (0..self.scene.doc.objects.len() as u32)
+            .filter(|&k| names.contains(&self.scene.doc.objects[k as usize].id_string()))
+            .collect();
+        match r {
+            Ok((_, changed)) => {
+                if changed {
+                    self.scene.rebuild();
+                }
+                self.scene.selected = keep;
+                Changed {
+                    redraw: true,
+                    geometry: changed,
+                    upload: changed,
+                }
+            }
+            Err(e) => {
+                self.hud.cmd.message(format!("Gumball: {e}"));
+                Changed {
+                    redraw: true,
+                    ..Default::default()
+                }
+            }
+        }
+    }
+
+    /// The typed value for a clicked handle (empty: cancelled).
+    fn gumball_typed(&mut self, line: &str) -> Changed {
+        let (mode, axis, frame) = self.gum_typed.take().expect("checked");
+        if line.trim().is_empty() {
+            return Changed {
+                redraw: true,
+                ..Default::default()
+            };
+        }
+        let Ok(v) = line.trim().parse::<f64>() else {
+            self.hud
+                .cmd
+                .message(format!("Gumball: {line:?} is not a number"));
+            return Changed {
+                redraw: true,
+                ..Default::default()
+            };
+        };
+        match narwhal_host_gumball::typed(mode, axis, v, &frame) {
+            Ok(m) => self.gumball_apply(m, false),
+            Err(e) => {
+                self.hud.cmd.message(format!("Gumball: {e:?}"));
+                Changed {
+                    redraw: true,
+                    ..Default::default()
+                }
+            }
+        }
+    }
+
+    /// Alt went down (`true`) or up during a Gumball drag: a tap toggles copy, a hold
+    /// of `ALT_HOLD_MS` or more is momentary (released: copy ends).
+    pub fn gumball_alt(&mut self, down: bool, now: std::time::Instant) {
+        let Some(g) = self.gum.as_mut() else {
+            return;
+        };
+        if down {
+            g.copy = !g.copy;
+            self.gum_alt = Some(now);
+        } else if let Some(t) = self.gum_alt.take() {
+            let held = now.duration_since(t).as_secs_f64() * 1000.0;
+            if narwhal_host_gumball::alt_release_ends_copy(held) {
+                g.copy = !g.copy;
+            }
+        }
+    }
+
+    /// The Gumball's strokes in every visible view, and the dragged selection's preview.
+    fn gumball_marks(&self, marks: &mut Marks) {
+        for k in self.scene.visible_views() {
+            let cam = &self.scene.views[k].camera;
+            let widget = match &self.gum {
+                Some(g) => {
+                    let mut w = g.widget.clone();
+                    let o = narwhal_host_gumball::apply(&g.total, w.frame.origin);
+                    if let Some(n) = crate::gumball::widget(cam, o) {
+                        w = n;
+                    }
+                    Some(w)
+                }
+                None => self.gumball_widget(k),
+            };
+            let Some(w) = widget else { continue };
+            for (c, lines, solids) in crate::gumball::strokes(cam, &w) {
+                for l in lines {
+                    for s in l.windows(2) {
+                        if let Some(seg) = clip(cam, (s[0][0], s[0][1]), (s[1][0], s[1][1])) {
+                            marks.gumball.push((c, seg));
+                        }
+                    }
+                }
+                for q in solids {
+                    let t = |a: [f64; 2]| (a[0], a[1]);
+                    marks.gumball_tris.push((c, [t(q[0]), t(q[1]), t(q[2])]));
+                    marks.gumball_tris.push((c, [t(q[0]), t(q[2]), t(q[3])]));
+                }
+            }
+            // The preview: the selection's display wires under the running matrix.
+            if let Some(g) = self.gum.as_ref().filter(|g| g.moved) {
+                let w = &self.scene.wires;
+                for (i, owner) in w.owner.iter().enumerate() {
+                    if !self.scene.selected.contains(owner) {
+                        continue;
+                    }
+                    let pts = &w.points[w.offsets[i] as usize..w.offsets[i + 1] as usize];
+                    for s in pts.windows(2) {
+                        let a = narwhal_host_gumball::apply(&g.total, s[0]);
+                        let b = narwhal_host_gumball::apply(&g.total, s[1]);
+                        if let (Some(a), Some(b)) = (snap::project(cam, a), snap::project(cam, b)) {
+                            if let Some(seg) = clip(cam, a, b) {
+                                marks.preview.push(seg);
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -2459,6 +2777,8 @@ mod tests {
     #[test]
     fn point_picking_and_selection_modifiers() {
         let mut a = app();
+        // The Gumball (on by default) would take presses near the selection.
+        a.hud.toggle("gumball");
         typed(&mut a, "Point\n1,1,0\nPoint\n-4,3,0\n");
         let at = |a: &App, p: P3| snap::project(a.scene.camera(), p).unwrap();
         let (x, y) = at(&a, [1.0, 1.0, 0.0]);
@@ -3705,6 +4025,8 @@ mod mouse_selection {
     fn two_lines() -> App {
         let mut a = four_views();
         a.scene.active = 0; // Top
+        // The Gumball (on by default) would take presses near the selection.
+        a.hud.toggle("gumball");
         typed(&mut a, "Line\n0,0,0\n4,0,0\n");
         typed(&mut a, "Line\n2,3,0\n6,3,0\n");
         a.scene.selected.clear();
@@ -3772,5 +4094,133 @@ mod mouse_selection {
         a.scene.selected = vec![1];
         drag(&mut a, (u, v), (u + 5.0, v + 5.0), false);
         assert!(a.scene.selected.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod gumball_wiring {
+    use super::tests::{four_views, typed};
+    use super::*;
+    use narwhal_host_gumball as hg;
+
+    /// The line's Euclidean control points.
+    fn cvs(a: &App, k: usize) -> Vec<P3> {
+        let Geometry::Curve(c) = &a.scene.doc.objects[k].geometry else {
+            panic!("not a curve")
+        };
+        c.cvs
+            .chunks_exact(4)
+            .map(|h| [h[0] / h[3], h[1] / h[3], h[2] / h[3]])
+            .collect()
+    }
+
+    /// Top view, line (0,0,0)-(4,0,0) selected: the Gumball sits at (2,0,0).
+    fn selected_line() -> App {
+        let mut a = four_views();
+        a.scene.active = 0;
+        typed(&mut a, "Line\n0,0,0\n4,0,0\n");
+        a.scene.selected = vec![0];
+        a.sync();
+        a
+    }
+
+    /// Screen position of a handle (`kind`, `axis`): its hot polyline's middle point.
+    fn handle(a: &App, kind: u32, axis: i32) -> (f64, f64) {
+        let cam = &a.scene.views[0].camera;
+        let w = crate::gumball::widget(cam, [2.0, 0.0, 0.0]).unwrap();
+        let h = w
+            .handles
+            .iter()
+            .find(|h| h.kind == kind && h.axis == axis)
+            .expect("handle");
+        let line = &h.hot[0];
+        snap::project(cam, line[line.len() / 2]).unwrap()
+    }
+
+    fn close(p: P3, q: P3) -> bool {
+        (0..3).all(|i| (p[i] - q[i]).abs() < 1e-9)
+    }
+
+    /// Dragging the X arrow 40 px moves the selection by 40 px of world along X,
+    /// exactly, as ONE Undo record; the Gumball is drawn and the drag previewed.
+    #[test]
+    fn dragging_an_arrow_moves_the_selection_exactly_with_one_undo() {
+        let mut a = selected_line();
+        assert!(!a.hud.marks.gumball.is_empty(), "the Gumball is drawn");
+        let (x, y) = handle(&a, hg::KIND_MOVE, 0);
+        let upp =
+            crate::gumball::world_per_pixel(&a.scene.views[0].camera, [2.0, 0.0, 0.0]).unwrap();
+        a.press_with(x, y, false, false);
+        a.cursor(x + 40.0, y);
+        assert!(!a.hud.marks.preview.is_empty(), "the drag is previewed");
+        a.release(x + 40.0, y);
+        let d = 40.0 * upp;
+        let p = cvs(&a, 0);
+        assert!(
+            close(p[0], [d, 0.0, 0.0]) && close(p[1], [4.0 + d, 0.0, 0.0]),
+            "{p:?}"
+        );
+        assert_eq!(
+            a.scene.selected,
+            vec![0],
+            "a drag on the Gumball keeps the selection"
+        );
+        typed(&mut a, "Undo\n");
+        assert_eq!(cvs(&a, 0), vec![[0.0; 3], [4.0, 0.0, 0.0]]);
+    }
+
+    /// A click on a handle asks for its value: 3 on the Y arrow moves 3 along Y; 90 on
+    /// the Z rotation arc turns the line a quarter turn about the Gumball centre.
+    #[test]
+    fn a_clicked_handle_takes_a_typed_value() {
+        let mut a = selected_line();
+        let (x, y) = handle(&a, hg::KIND_MOVE, 1);
+        a.click(x, y);
+        assert!(a.hud.cmd.transcript().last().unwrap().contains("Distance"));
+        typed(&mut a, "3\n");
+        let p = cvs(&a, 0);
+        assert!(
+            close(p[0], [0.0, 3.0, 0.0]) && close(p[1], [4.0, 3.0, 0.0]),
+            "{p:?}"
+        );
+        typed(&mut a, "Undo\n");
+        a.scene.selected = vec![0];
+        let (x, y) = handle(&a, hg::KIND_ROTATE, 2);
+        a.click(x, y);
+        typed(&mut a, "90\n");
+        let p = cvs(&a, 0);
+        assert!(
+            close(p[0], [2.0, -2.0, 0.0]) && close(p[1], [2.0, 2.0, 0.0]),
+            "{p:?}"
+        );
+    }
+
+    /// Alt tapped during a move drag copies: the original stays, a moved copy appears;
+    /// a held Alt (>= 250 ms) released again ends copying.
+    #[test]
+    fn alt_during_a_drag_copies() {
+        let mut a = selected_line();
+        let (x, y) = handle(&a, hg::KIND_MOVE, 0);
+        let t = std::time::Instant::now();
+        a.press_with(x, y, false, false);
+        a.cursor(x + 30.0, y);
+        a.gumball_alt(true, t);
+        a.gumball_alt(false, t + std::time::Duration::from_millis(50));
+        a.release(x + 30.0, y);
+        assert_eq!(a.scene.doc.objects.len(), 2, "a copy");
+        assert_eq!(
+            cvs(&a, 0),
+            vec![[0.0; 3], [4.0, 0.0, 0.0]],
+            "the original stays"
+        );
+        // Held 300 ms: momentary, so releasing it ends the copy -- a plain move.
+        a.scene.selected = vec![0];
+        a.press_with(x, y, false, false);
+        a.cursor(x + 30.0, y);
+        a.gumball_alt(true, t);
+        a.gumball_alt(false, t + std::time::Duration::from_millis(300));
+        a.release(x + 30.0, y);
+        assert_eq!(a.scene.doc.objects.len(), 2, "no second copy");
+        assert!(cvs(&a, 0)[0][0] > 0.1, "the original moved");
     }
 }

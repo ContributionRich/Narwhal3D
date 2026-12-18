@@ -584,7 +584,12 @@ mod window {
                 }
                 WindowEvent::ModifiersChanged(m) => {
                     self.mods = m.state();
-                    self.app.alt = self.mods.alt_key();
+                    let alt = self.mods.alt_key();
+                    if alt != self.app.alt {
+                        self.app.gumball_alt(alt, std::time::Instant::now());
+                    }
+                    self.app.alt = alt;
+                    self.app.shift = self.mods.shift_key();
                 }
                 WindowEvent::KeyboardInput { event, .. }
                     if event.state.is_pressed()
