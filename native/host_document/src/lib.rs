@@ -1382,6 +1382,33 @@ impl Document {
         for object in self.objects() {
             let own = object.master.as_ref().map(|m| narwhal::hex(&m.sha256));
             let mut bytes: Option<Arc<[u8]>> = None;
+            // A plain .3dm holds no master: an object whose document form is the triangulated
+            // stand-in gets its exact form there, or the save is refused by name. Display
+            // triangles are never written as a solid's geometry.
+            if let (false, Some(master), Some("triangulated")) = (
+                narwhal,
+                &object.master,
+                object.geometry.user_string(DOCUMENT_FORM_KEY),
+            ) {
+                let exact = exact_document_form(&master.bintools).map_err(|why| {
+                    let name = if object.attributes.name.is_empty() {
+                        "(unnamed)"
+                    } else {
+                        &object.attributes.name
+                    };
+                    Error::new(format!(
+                        "refused: {name} has no exact .3dm form, only display triangles ({why}); save it as .narwhal"
+                    ))
+                })?;
+                let mut form: Arc<[u8]> =
+                    ffi::set_user_string(&exact, DOCUMENT_FORM_KEY, Some("exact"))?.into();
+                for (k, v) in &object.geometry.user_strings {
+                    if k != DOCUMENT_FORM_KEY {
+                        form = ffi::set_user_string(&form, k, Some(v))?.into();
+                    }
+                }
+                bytes = Some(form);
+            }
             if let Some(sha) = object.geometry.recipe().and_then(recipe::ref_sha) {
                 if narwhal && own.as_deref() == Some(sha.as_str()) {
                     refs_kept += 1;
@@ -1391,14 +1418,11 @@ impl Document {
                         &sha[..sha.len().min(16)])))?;
                     let embedded =
                         recipe::embed(object.geometry.recipe().unwrap_or_default(), data)?;
-                    bytes = Some(
-                        ffi::set_user_string(
-                            &self.geometry_archive(object.id)?,
-                            RECIPE_KEY,
-                            Some(&embedded),
-                        )?
-                        .into(),
-                    );
+                    let base = match &bytes {
+                        Some(b) => b.clone(),
+                        None => self.geometry_archive(object.id)?,
+                    };
+                    bytes = Some(ffi::set_user_string(&base, RECIPE_KEY, Some(&embedded))?.into());
                 }
             }
             if narwhal {
