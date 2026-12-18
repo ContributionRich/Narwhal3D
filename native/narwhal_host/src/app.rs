@@ -2274,13 +2274,9 @@ impl App {
         } else {
             self.prev_selection.clone()
         };
-        // DeselectOthersBeforeSelect: SelLast replaces the selection (MEASURED); SelPrev
-        // adds to it (OURS, unmeasured).
-        let deselect = if command == sel::SELECT_LAST {
-            "1"
-        } else {
-            "0"
-        };
+        // DeselectOthersBeforeSelect: SelLast and SelPrev both replace the selection
+        // (MEASURED).
+        let deselect = "1";
         let mut args: Vec<&str> = vec![deselect];
         args.extend(history.iter().map(String::as_str));
         let before_ref: Vec<&str> = before.iter().map(String::as_str).collect();
@@ -6169,8 +6165,8 @@ mod typed_selection {
         assert_eq!(a.scene.selected, vec![0, 1]);
     }
 
-    /// SelLast selects what the last command created, replacing the selection (MEASURED);
-    /// SelPrev the selection before the current one.
+    /// SelLast selects what the last command created and SelPrev the selection before the
+    /// current one, each replacing the selection (MEASURED).
     #[test]
     fn sellast_and_selprev() {
         let mut a = two_lines();
@@ -6192,6 +6188,15 @@ mod typed_selection {
         a.sync();
         typed(&mut a, "SelPrev\n");
         assert_eq!(a.scene.selected, vec![0]);
+        // SelPrev replaces: after SelLast picked line 1, SelPrev gives line 0 only.
+        typed(&mut a, "SelLast\n");
+        assert_eq!(a.scene.selected, vec![1]);
+        typed(&mut a, "SelPrev\n");
+        assert_eq!(
+            a.scene.selected,
+            vec![0],
+            "SelPrev replaces, it does not add"
+        );
     }
 }
 
