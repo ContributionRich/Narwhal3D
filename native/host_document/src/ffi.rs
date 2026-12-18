@@ -7,6 +7,8 @@
 pub(crate) const NOT_BUILT: &str =
     "openNURBS glue not built (set NARWHAL_OPENNURBS_TREE and NARWHAL_OPENNURBS_BUILD)";
 
+pub(crate) use crate::read_only_model::ReadOnly;
+
 #[cfg(has_opennurbs)]
 mod sys {
     use std::ffi::{c_char, c_int, c_void};
@@ -15,8 +17,8 @@ mod sys {
         pub fn nhd_new_model() -> *mut c_void;
         pub fn nhd_open(path: *const c_char, error: *mut *mut c_char) -> *mut c_void;
         pub fn nhd_close(model: *mut c_void);
-        pub fn nhd_export(model: *mut c_void, size: *mut usize, error: *mut *mut c_char) -> *mut u8;
-        pub fn nhd_object_archive(model: *mut c_void, id: *const u8, attributes: c_int, size: *mut usize,
+        pub fn nhd_export(model: crate::read_only_model::ReadOnly, size: *mut usize, error: *mut *mut c_char) -> *mut u8;
+        pub fn nhd_object_archive(model: crate::read_only_model::ReadOnly, id: *const u8, attributes: c_int, size: *mut usize,
             error: *mut *mut c_char) -> *mut u8;
         pub fn nhd_default_attributes(size: *mut usize, error: *mut *mut c_char) -> *mut u8;
         pub fn nhd_geometry_validity(bytes: *const u8, n: usize, size: *mut usize, error: *mut *mut c_char) -> *mut u8;
@@ -38,13 +40,14 @@ mod sys {
         pub fn nhd_nurbs_surface(rational: c_int, order_u: c_int, order_v: c_int, count_u: c_int, count_v: c_int,
             cv: *const f64, knots_u: *const f64, knots_v: *const f64, size: *mut usize,
             error: *mut *mut c_char) -> *mut u8;
-        pub fn nhd_save(model: *mut c_void, plan: *const u8, n: usize, path: *const c_char,
+        pub fn nhd_save(model: crate::read_only_model::ReadOnly, plan: *const u8, n: usize, path: *const c_char,
             error: *mut *mut c_char) -> c_int;
         pub fn nhd_records(path: *const c_char, size: *mut usize, error: *mut *mut c_char) -> *mut u8;
         pub fn nhd_testing_cylinder(radius: f64, height: f64, t0: f64, t1: f64, transposed: c_int,
             size: *mut usize, error: *mut *mut c_char) -> *mut u8;
         pub fn nhd_write_fixture(path: *const c_char, error: *mut *mut c_char) -> c_int;
         pub fn nhd_unit_scale(from: u32, to: u32) -> f64;
+        pub fn nhd_local_stamp(secs: i64, out: *mut c_char) -> c_int;
         pub fn nhd_write_audit_fixture(path: *const c_char, error: *mut *mut c_char) -> c_int;
         pub fn nhd_write_structures_fixture(path: *const c_char, error: *mut *mut c_char) -> c_int;
         pub fn nhd_display(bytes: *const u8, n: usize, size: *mut usize, error: *mut *mut c_char) -> *mut u8;
@@ -67,6 +70,7 @@ mod sys {
 mod imp {
     use super::sys;
     use crate::Error;
+    use super::ReadOnly;
     use std::ffi::{c_char, c_void, CStr, CString};
     use std::path::Path;
 
@@ -93,49 +97,60 @@ mod imp {
         sys::nhd_free(buffer.cast());
         Ok(out)
     }
+    /// openNURBS keeps process-wide state that is not thread-safe (MEASURED: the managed
+    /// font list, ON_ManagedFonts, was corrupted by parallel reads and crashed at exit),
+    /// so every call into it is serialised. A background save holds the lock only for its
+    /// own write.
+    static OPENNURBS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    pub fn locked<T>(f: impl FnOnce() -> T) -> T {
+        let _g = OPENNURBS.lock().unwrap_or_else(|e| e.into_inner());
+        f()
+    }
     macro_rules! call {
         ($f:ident($($a:expr),*)) => {{
             let mut size = 0usize;
             let mut error: *mut c_char = std::ptr::null_mut();
-            unsafe { take(sys::$f($($a,)* &mut size, &mut error), size, error) }
+            locked(|| unsafe { take(sys::$f($($a,)* &mut size, &mut error), size, error) })
         }};
     }
 
     pub struct Model(*mut c_void);
-    // SAFETY: the opened model is never mutated after open: every C entry point taking it
-    // (nhd_export, nhd_object_archive, nhd_save) only reads it (nhd_save re-reads the opened
-    // bytes into its own fresh model and copies the settings), so it may be shared with a
-    // background save (Document::narwhal_snapshot).
+    // SAFETY: the pointer never leaves this type except as a ReadOnly handle (C++ const
+    // access; see read_only_model), and only Drop (nhd_close) uses it mutably, so the
+    // opened model may be shared with a background save (Document::narwhal_snapshot).
     unsafe impl Send for Model {}
     unsafe impl Sync for Model {}
     impl Drop for Model {
         fn drop(&mut self) {
-            unsafe { sys::nhd_close(self.0) }
+            locked(|| unsafe { sys::nhd_close(self.0) })
         }
     }
     impl Model {
         pub fn new() -> Result<Self, Error> {
-            Ok(Self(unsafe { sys::nhd_new_model() }))
+            Ok(Self(locked(|| unsafe { sys::nhd_new_model() })))
         }
         pub fn open(path: &Path) -> Result<Self, Error> {
             let p = cpath(path)?;
             let mut error: *mut c_char = std::ptr::null_mut();
-            let m = unsafe { sys::nhd_open(p.as_ptr(), &mut error) };
+            let m = locked(|| unsafe { sys::nhd_open(p.as_ptr(), &mut error) });
             if m.is_null() {
                 return Err(unsafe { take_error(error) });
             }
             Ok(Self(m))
         }
+        fn read(&self) -> ReadOnly {
+            ReadOnly::new(self.0)
+        }
         pub fn export(&self) -> Result<Vec<u8>, Error> {
-            call!(nhd_export(self.0))
+            call!(nhd_export(self.read()))
         }
         pub fn object_archive(&self, id: &[u8; 16], attributes: bool) -> Result<Vec<u8>, Error> {
-            call!(nhd_object_archive(self.0, id.as_ptr(), attributes as i32))
+            call!(nhd_object_archive(self.read(), id.as_ptr(), attributes as i32))
         }
         pub fn save(&self, plan: &[u8], path: &Path) -> Result<(), Error> {
             let p = cpath(path)?;
             let mut error: *mut c_char = std::ptr::null_mut();
-            match unsafe { sys::nhd_save(self.0, plan.as_ptr(), plan.len(), p.as_ptr(), &mut error) } {
+            match locked(|| unsafe { sys::nhd_save(self.read(), plan.as_ptr(), plan.len(), p.as_ptr(), &mut error) }) {
                 0 => Ok(()),
                 _ => Err(unsafe { take_error(error) }),
             }
@@ -143,6 +158,14 @@ mod imp {
     }
     pub fn default_attributes() -> Result<Vec<u8>, Error> {
         call!(nhd_default_attributes())
+    }
+    /// `YYYYmmdd-HHMMSS` of Unix time `secs` in local time.
+    pub fn local_stamp(secs: i64) -> Result<String, Error> {
+        let mut out = [0 as c_char; 16];
+        if locked(|| unsafe { sys::nhd_local_stamp(secs, out.as_mut_ptr()) }) != 0 {
+            return Err(Error::new("the local time cannot be formatted"));
+        }
+        Ok(unsafe { CStr::from_ptr(out.as_ptr()) }.to_string_lossy().into_owned())
     }
     pub fn geometry_validity(bytes: &[u8]) -> Result<Vec<u8>, Error> {
         call!(nhd_geometry_validity(bytes.as_ptr(), bytes.len()))
@@ -208,7 +231,7 @@ mod imp {
         call!(nhd_brep_from_description(text.as_ptr().cast(), text.len()))
     }
     pub fn unit_scale(from: u32, to: u32) -> f64 {
-        unsafe { sys::nhd_unit_scale(from, to) }
+        locked(|| unsafe { sys::nhd_unit_scale(from, to) })
     }
     pub fn build_instance(id: &[u8; 16], m: &[f64; 16]) -> Result<Vec<u8>, Error> {
         call!(nhd_build_instance(id.as_ptr(), m.as_ptr()))
@@ -229,7 +252,7 @@ mod imp {
     pub fn write_fixture(path: &Path) -> Result<(), Error> {
         let p = cpath(path)?;
         let mut error: *mut c_char = std::ptr::null_mut();
-        match unsafe { sys::nhd_write_fixture(p.as_ptr(), &mut error) } {
+        match locked(|| unsafe { sys::nhd_write_fixture(p.as_ptr(), &mut error) }) {
             0 => Ok(()),
             _ => Err(unsafe { take_error(error) }),
         }
@@ -237,7 +260,7 @@ mod imp {
     pub fn write_audit_fixture(path: &Path) -> Result<(), Error> {
         let p = cpath(path)?;
         let mut error: *mut c_char = std::ptr::null_mut();
-        match unsafe { sys::nhd_write_audit_fixture(p.as_ptr(), &mut error) } {
+        match locked(|| unsafe { sys::nhd_write_audit_fixture(p.as_ptr(), &mut error) }) {
             0 => Ok(()),
             _ => Err(unsafe { take_error(error) }),
         }
@@ -245,7 +268,7 @@ mod imp {
     pub fn write_structures_fixture(path: &Path) -> Result<(), Error> {
         let p = cpath(path)?;
         let mut error: *mut c_char = std::ptr::null_mut();
-        match unsafe { sys::nhd_write_structures_fixture(p.as_ptr(), &mut error) } {
+        match locked(|| unsafe { sys::nhd_write_structures_fixture(p.as_ptr(), &mut error) }) {
             0 => Ok(()),
             _ => Err(unsafe { take_error(error) }),
         }
@@ -254,6 +277,9 @@ mod imp {
 
 #[cfg(not(has_opennurbs))]
 mod imp {
+    pub fn locked<T>(f: impl FnOnce() -> T) -> T {
+        f()
+    }
     use super::NOT_BUILT;
     use crate::Error;
     use std::path::Path;
@@ -272,6 +298,7 @@ mod imp {
     pub fn geometry_info(_: &[u8]) -> Result<Vec<u8>, Error> { no() }
     pub fn geometry_what(_: &[u8]) -> Result<Vec<u8>, Error> { no() }
     pub fn geometry_validity(_: &[u8]) -> Result<Vec<u8>, Error> { no() }
+    pub fn local_stamp(_: i64) -> Result<String, Error> { no() }
     pub fn set_user_string(_: &[u8], _: &str, _: Option<&str>) -> Result<Vec<u8>, Error> { no() }
     pub fn transform(_: &[u8], _: &[f64; 16]) -> Result<Vec<u8>, Error> { no() }
     pub fn flip(_: &[u8]) -> Result<Vec<u8>, Error> { no() }

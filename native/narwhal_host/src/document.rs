@@ -110,14 +110,19 @@ pub fn open(path: &Path) -> Result<Document, String> {
     {
         let c = c_path(path)?;
         let mut size = 0usize;
-        // SAFETY: valid NUL-terminated path and out pointer; the buffer is freed below.
-        let buffer = unsafe { ffi::nh3dm_read(c.as_ptr(), &mut size) };
-        if buffer.is_null() {
-            return Err(format!("openNURBS could not read {}", path.display()));
-        }
-        // SAFETY: the reader returned `size` initialised bytes.
-        let bytes = unsafe { std::slice::from_raw_parts(buffer, size) }.to_vec();
-        unsafe { ffi::nh3dm_free(buffer) };
+        // openNURBS is not thread-safe: every call holds host_document's one lock.
+        let bytes = narwhal_host_document::with_opennurbs(|| {
+            // SAFETY: valid NUL-terminated path and out pointer; the buffer is freed below.
+            let buffer = unsafe { ffi::nh3dm_read(c.as_ptr(), &mut size) };
+            if buffer.is_null() {
+                return None;
+            }
+            // SAFETY: the reader returned `size` initialised bytes.
+            let bytes = unsafe { std::slice::from_raw_parts(buffer, size) }.to_vec();
+            unsafe { ffi::nh3dm_free(buffer) };
+            Some(bytes)
+        })
+        .ok_or_else(|| format!("openNURBS could not read {}", path.display()))?;
         decode(&bytes)
     }
     #[cfg(not(has_opennurbs))]
@@ -135,7 +140,10 @@ pub fn write_fixture(path: &Path) -> Result<(), String> {
     {
         let c = c_path(path)?;
         // SAFETY: valid NUL-terminated path.
-        if unsafe { ffi::nh3dm_write_fixture(c.as_ptr()) } == 0 {
+        let rc = narwhal_host_document::with_opennurbs(|| unsafe {
+            ffi::nh3dm_write_fixture(c.as_ptr())
+        });
+        if rc == 0 {
             return Ok(());
         }
         Err("openNURBS could not write the fixture".into())

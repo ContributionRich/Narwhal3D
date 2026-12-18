@@ -23,6 +23,8 @@ narwhal_command_core = { path = "../command_core" }
 narwhal-startup = { path = "../startup" }
 # Pure STL/OBJ file codecs (#678); c-abi disabled to avoid duplicate C exports.
 narwhal-pure-core = { path = "../pure_core", default-features = false }
+# The app's settings-file and data-folder locations, shared with native/host_document.
+narwhal-app-paths = { path = "../app_paths" }
 
 [profile.dev]
 debug = 0

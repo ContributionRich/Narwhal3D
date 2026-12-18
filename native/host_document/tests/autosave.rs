@@ -31,9 +31,23 @@ fn settings_follow_the_apps_autosave_options() {
     let off = AutosaveSettings::resolve(Some(&prefs), &data, None);
     assert!(!off.enabled() && off.interval().is_none(), "0 minutes is off");
     // the app's file names
-    assert_eq!(recovery_file(&data, Some(std::path::Path::new("/w/Part.3dm")), SystemTime::now()), data.join("Part_autosave.narwhal"));
-    let t = SystemTime::UNIX_EPOCH + Duration::from_secs(1_766_000_000);
-    assert_eq!(recovery_file(&data, None, t), data.join("Untitled_autosave_20251217-193320.narwhal"));
+}
+
+#[test]
+fn file_names_follow_the_app_with_a_local_time_stamp() {
+    if !require_opennurbs() {
+        return;
+    }
+    let data = std::path::PathBuf::from("/r");
+    assert_eq!(recovery_file(&data, Some(std::path::Path::new("/w/Part.3dm")), SystemTime::now()).unwrap(),
+               data.join("Part_autosave.narwhal"));
+    let secs = 1_766_000_000u64;
+    let t = SystemTime::UNIX_EPOCH + Duration::from_secs(secs);
+    // the local wall clock, as the app's datetime.now().strftime("%Y%m%d-%H%M%S")
+    let local = std::process::Command::new("date").args([format!("-d@{secs}"), "+%Y%m%d-%H%M%S".into()])
+        .output().unwrap();
+    let local = String::from_utf8(local.stdout).unwrap().trim().to_owned();
+    assert_eq!(recovery_file(&data, None, t).unwrap(), data.join(format!("Untitled_autosave_{local}.narwhal")));
 }
 
 fn settings(dir: &std::path::Path, minutes: f64) -> AutosaveSettings {

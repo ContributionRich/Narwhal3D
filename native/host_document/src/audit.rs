@@ -11,8 +11,9 @@ pub enum AuditKind {
     /// The object names an exact OCCT master that is not there: its stand-in is not the
     /// geometry.
     MissingMaster,
-    /// A master whose bytes do not match their SHA-256, or a master on an object that does
-    /// not declare one.
+    /// A master on an object that does not declare one. (Master bytes that do not match
+    /// their SHA-256 never reach a document: `.narwhal` open and every Transaction refuse
+    /// them, so the audit has nothing to find there.)
     InconsistentMaster,
     /// A block instance names a definition the document does not hold.
     MissingBlockDefinition,
@@ -23,8 +24,6 @@ pub enum AuditKind {
     OrphanBlockMember,
     /// Block instances that nest into themselves.
     BlockCycle,
-    /// The object names a material, linetype or group the document does not hold.
-    MissingReference,
 }
 
 /// One finding.
@@ -39,8 +38,11 @@ pub struct AuditIssue {
 }
 
 impl Document {
-    /// Audit the document (read-only): invalid geometry, missing or inconsistent masters,
-    /// broken block references and dangling material/linetype/group references.
+    /// Audit the document (read-only): invalid geometry, missing or inconsistent masters
+    /// and broken block references. Dangling material, linetype or group references are not
+    /// checked because they cannot exist: every Transaction refuses them, and openNURBS
+    /// resolves a file's component indices through its manifest when reading (an unknown
+    /// index reads as none).
     pub fn audit(&self) -> Result<Vec<AuditIssue>> {
         let mut out = Vec::new();
         let mut issue = |kind, object, block, message: String| out.push(AuditIssue { kind, object, block, message });
@@ -60,8 +62,6 @@ impl Document {
                     format!("{who} names an exact master that is missing; only its stand-in remains")),
                 (Some(_), false) => issue(AuditKind::InconsistentMaster, Some(*id), None,
                     format!("{who} has an exact master but declares {declared:?}")),
-                (Some(m), true) if crate::narwhal::sha256(&m.bintools) != m.sha256 =>
-                    issue(AuditKind::InconsistentMaster, Some(*id), None, format!("{who}: master bytes do not match their SHA-256")),
                 _ => {}
             }
             if let Some(i) = &o.geometry.instance {
@@ -74,16 +74,6 @@ impl Document {
             }
             if o.attributes.mode == MODE_BLOCK_MEMBER && !listed.contains(id) {
                 issue(AuditKind::OrphanBlockMember, Some(*id), None, format!("{who} is marked as a block member but no definition lists it"));
-            }
-            let a = &o.attributes;
-            if a.material != Id::NIL && !self.materials.iter().any(|m| m.id == a.material) {
-                issue(AuditKind::MissingReference, Some(*id), None, format!("{who} names a material the document does not hold"));
-            }
-            if a.linetype != Id::NIL && !self.linetypes.iter().any(|l| l.id == a.linetype) {
-                issue(AuditKind::MissingReference, Some(*id), None, format!("{who} names a linetype the document does not hold"));
-            }
-            if a.groups.iter().any(|g| !self.groups.iter().any(|x| x.id == *g)) {
-                issue(AuditKind::MissingReference, Some(*id), None, format!("{who} names a group the document does not hold"));
             }
         }
         for b in &self.blocks {

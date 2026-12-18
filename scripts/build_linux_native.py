@@ -178,7 +178,8 @@ def inventory(root: Path, crate: str) -> dict[str, str]:
         roots.append(root / "native/vendor/tracedraw")
     if crate == "application_core":
         # Path crates compiled into the library (Cargo.toml); their bytes are inputs too.
-        roots += [root / "native/command_core", root / "native/pure_core", root / "native/startup"]
+        roots += [root / "native/command_core", root / "native/pure_core", root / "native/startup",
+                  root / "native/app_paths"]
     result = {}
     for base in roots:
         if base.is_file():

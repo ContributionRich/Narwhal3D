@@ -249,4 +249,8 @@ mutant audit-missing-master-ignored src/audit.rs 's/\(None, true\) => issue\(Aud
 mutant audit-missing-definition-ignored src/audit.rs 's/if self\.block\(i\.definition\)\.is_none\(\) \{/if false {/'
 mutant audit-missing-member-ignored src/audit.rs 's/                    None => issue\(AuditKind::BrokenBlockMember, None, Some\(b\.id\),/                    None if false => issue(AuditKind::BrokenBlockMember, None, Some(b.id),/'
 mutant audit-orphan-ignored src/audit.rs 's/if o\.attributes\.mode == MODE_BLOCK_MEMBER && !listed\.contains\(id\) \{/if false \&\& !listed.contains(id) {/'
+mutant audit-cycle-ignored src/audit.rs 's/\} else if self\.instance_display\(\*id\)\.is_err\(\) \{/} else if false {/'
+mutant audit-inconsistent-master-ignored src/audit.rs 's/\(Some\(_\), false\) => issue\(AuditKind::InconsistentMaster/(Some(_), false) if false => issue(AuditKind::InconsistentMaster/'
+mutant master-sha-unchecked src/history.rs 's/if crate::narwhal::sha256\(&m\.bintools\) != m\.sha256 \{/if false {/'
+mutant autosave-stamp-utc cpp/hostdoc.cpp 's/if \(!localtime_r\(&t, &tm\)\) return 1;/if (!gmtime_r(\&t, \&tm)) return 1;/'
 exit $fail

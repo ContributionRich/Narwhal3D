@@ -122,11 +122,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "narwhal-app-paths"
+version = "0.1.0"
+
+[[package]]
 name = "narwhal-application-core"
 version = "0.1.0"
 dependencies = [
  "base64",
  "flate2",
+ "narwhal-app-paths",
  "narwhal-platform-host",
  "narwhal-pure-core",
  "narwhal-startup",

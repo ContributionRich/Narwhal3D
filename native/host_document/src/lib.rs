@@ -27,6 +27,7 @@ pub mod display;
 mod ffi;
 mod history;
 mod io;
+pub mod read_only_model;
 pub mod audit;
 pub mod states;
 pub mod autosave;
@@ -65,6 +66,13 @@ pub fn brep_signed_volume(bytes: &[u8]) -> Result<f64> {
     }
 }
 pub use history::{Record, Transaction};
+/// Runs `f` holding the process's one openNURBS lock. openNURBS keeps process-wide state
+/// that is not thread-safe, so any other crate that calls openNURBS itself (the host's own
+/// reader glue) must call it through this, never through a second lock. Not reentrant:
+/// `f` must not call back into this crate.
+pub fn with_opennurbs<T>(f: impl FnOnce() -> T) -> T {
+    ffi::locked(f)
+}
 /// openNURBS ON::LengthUnitSystem values for the common units.
 /// The largest preview side `set_preview` accepts (OURS: a host render, scaled down on save).
 pub const MAX_PREVIEW_SIDE: u32 = 8192;

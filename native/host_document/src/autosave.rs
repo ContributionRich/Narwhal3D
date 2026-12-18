@@ -5,11 +5,11 @@
 //! * interval: `NARWHAL3D_AUTOSAVE_MINUTES` when set (what the app's autosave tick reads),
 //!   else the preferences file's `autosave_minutes` (an integer; a wrong type means the
 //!   default), else 20 minutes; `<= 0` switches autosave off;
-//! * preferences file: `NARWHAL3D_SETTINGS_FILE`, else `%APPDATA%\Narwhal3D\preferences.json`
-//!   (Windows) or `$XDG_CONFIG_HOME/narwhal3d/preferences.json` (`~/.config` by default);
-//! * folder: `$NARWHAL3D_DATA_DIR/autosave`, else `~/.local/share/narwhal3d/autosave`;
+//! * preferences file and data folder: native/app_paths, the one implementation application_core
+//!   uses too (`NARWHAL3D_SETTINGS_FILE`, else the platform's preferences.json; folder
+//!   `$NARWHAL3D_DATA_DIR/autosave`, else `~/.local/share/narwhal3d/autosave`);
 //! * file: `<model name>_autosave.narwhal` for a saved model, `Untitled_autosave_<stamp>.narwhal`
-//!   for an unsaved one (the stamp is UTC here; OURS); the newest ten are kept.
+//!   for an unsaved one (stamped in local time); the newest ten are kept.
 //!
 //! [`Autosave::tick`] (the host's idle loop) takes a cheap [`NarwhalSnapshot`] on the calling
 //! thread and serialises + writes it on a worker thread, so the UI never waits for the save.
@@ -31,34 +31,14 @@ pub const DEFAULT_MINUTES: f64 = 20.0;
 /// Recovery files kept in the folder (the app keeps the newest ten).
 pub const KEEP: usize = 10;
 
-fn env_nonempty(name: &str) -> Option<String> {
-    std::env::var(name).ok().filter(|v| !v.is_empty())
-}
-fn home() -> Option<PathBuf> {
-    env_nonempty("HOME").or_else(|| env_nonempty("USERPROFILE")).map(PathBuf::from)
-}
-
-/// The app's preferences file (as application_core's settings-path resolution).
+/// The app's preferences file (native/app_paths, as application_core resolves it).
 pub fn app_settings_file() -> Option<PathBuf> {
-    if let Some(p) = env_nonempty("NARWHAL3D_SETTINGS_FILE") {
-        return Some(match p.strip_prefix("~/") {
-            Some(rest) => home()?.join(rest),
-            None if p == "~" => home()?,
-            None => PathBuf::from(p),
-        });
-    }
-    if cfg!(windows) {
-        let base = env_nonempty("APPDATA").map(PathBuf::from).or_else(|| home().map(|h| h.join("AppData").join("Roaming")))?;
-        return Some(base.join("Narwhal3D").join("preferences.json"));
-    }
-    let base = env_nonempty("XDG_CONFIG_HOME").map(PathBuf::from).or_else(|| home().map(|h| h.join(".config")))?;
-    Some(base.join("narwhal3d").join("preferences.json"))
+    narwhal_app_paths::settings_path(narwhal_app_paths::Platform::current(), None, None, None, None).ok()
 }
 
-/// The app's data folder (file_commands._data_dir).
+/// The app's data folder (native/app_paths: narwhal3d file_commands._data_dir).
 pub fn app_data_dir() -> PathBuf {
-    env_nonempty("NARWHAL3D_DATA_DIR").map(PathBuf::from)
-        .unwrap_or_else(|| home().unwrap_or_default().join(".local").join("share").join("narwhal3d"))
+    narwhal_app_paths::data_dir()
 }
 
 /// The AutoSave options.
@@ -73,7 +53,7 @@ pub struct AutosaveSettings {
 impl AutosaveSettings {
     /// The app's AutoSave settings from its environment and preferences file.
     pub fn from_app() -> Self {
-        Self::resolve(app_settings_file().as_deref(), &app_data_dir(), env_nonempty("NARWHAL3D_AUTOSAVE_MINUTES").as_deref())
+        Self::resolve(app_settings_file().as_deref(), &app_data_dir(), narwhal_app_paths::env_nonempty("NARWHAL3D_AUTOSAVE_MINUTES").as_deref())
     }
     /// The settings from explicit sources (tests, hosts with their own lookup).
     pub fn resolve(settings_file: Option<&Path>, data_dir: &Path, env_minutes: Option<&str>) -> Self {
@@ -117,34 +97,23 @@ fn origin_file(file: &Path) -> PathBuf {
     PathBuf::from(s)
 }
 
-/// `YYYYmmdd-HHMMSS` (UTC) of `t`.
-fn stamp(t: SystemTime) -> String {
+/// `YYYYmmdd-HHMMSS` of `t` in local time, as the app stamps unsaved autosaves.
+fn stamp(t: SystemTime) -> Result<String> {
     let secs = t.duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0) as i64;
-    let (days, rem) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
-    // civil from days (Howard Hinnant)
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = yoe + era * 400 + i64::from(m <= 2);
-    format!("{y:04}{m:02}{d:02}-{:02}{:02}{:02}", rem / 3600, rem % 3600 / 60, rem % 60)
+    Ok(crate::ffi::local_stamp(secs)?)
 }
 
 /// The app's autosave file for a document at `path` (None: unsaved) in `folder`.
-pub fn recovery_file(folder: &Path, path: Option<&Path>, now: SystemTime) -> PathBuf {
+pub fn recovery_file(folder: &Path, path: Option<&Path>, now: SystemTime) -> Result<PathBuf> {
     let name = match path {
         Some(p) => {
             let stem = p.file_stem().map(|s| s.to_string_lossy().into_owned()).filter(|s| !s.is_empty())
                 .unwrap_or_else(|| "Untitled".into());
             format!("{stem}_autosave.{RECOVERY_EXTENSION}")
         }
-        None => format!("Untitled_autosave_{}.{RECOVERY_EXTENSION}", stamp(now)),
+        None => format!("Untitled_autosave_{}.{RECOVERY_EXTENSION}", stamp(now)?),
     };
-    folder.join(name)
+    Ok(folder.join(name))
 }
 
 fn write_recovery(snapshot: NarwhalSnapshot, file: PathBuf, origin: String) -> Result<()> {
@@ -190,7 +159,7 @@ impl Autosave {
             std::fs::create_dir_all(&settings.folder).map_err(|e| io("recovery folder", e))?;
         }
         Ok(Self {
-            file: recovery_file(&settings.folder, doc.path(), SystemTime::now()),
+            file: recovery_file(&settings.folder, doc.path(), SystemTime::now())?,
             settings,
             last_save: None,
             saved_revision: Some(doc.revision()),
@@ -274,7 +243,7 @@ impl Autosave {
     pub fn document_saved(&mut self, doc: &Document) -> Result<()> {
         self.wait()?;
         self.discard()?;
-        self.file = recovery_file(&self.settings.folder, doc.path(), SystemTime::now());
+        self.file = recovery_file(&self.settings.folder, doc.path(), SystemTime::now())?;
         self.saved_revision = Some(doc.revision());
         Ok(())
     }
