@@ -179,14 +179,27 @@ class BridgeContractTests(RegistryTestCase):
     def test_capability_additive_and_missing_symbol(self):
         self.assertEqual(ng.ABI_VERSION, 4)
         self.assertEqual(ng.CAP_SWEEP1_PARALLEL, 1 << 6)
-        # All old bits, a claimed bit without an export, and an export without a bit.
+        # The REAL library with only the Sweep1-parallel bit and export varied: all old bits,
+        # a claimed bit without an export, and an export without a bit. Everything else
+        # (native wires, replay) stays real, so the refusal is the capability's own.
+        with ng._lock:
+            real = ng._load_locked().library
+        sweep = 'narwhal_geometry_core_sweep1_parallel_v1'
         for bits, has_export in [(63, False), (127, False), (63, True), (255, True)]:
+            test = self
+
             class Library:
+                def __getattr__(self, name):
+                    if name == sweep:
+                        if has_export:
+                            return lambda *a: test.fail('unavailable export called')
+                        raise AttributeError(name)
+                    return getattr(real, name)
+
                 def narwhal_geometry_core_capabilities(self):
-                    return bits
+                    caps = int(real.narwhal_geometry_core_capabilities())
+                    return (caps & ~ng.CAP_SWEEP1_PARALLEL) | (bits & ng.CAP_SWEEP1_PARALLEL)
             lib = Library()
-            if has_export:
-                lib.narwhal_geometry_core_sweep1_parallel_v1 = lambda *a: self.fail('unavailable export called')
             binding = type('Binding', (), {'library': lib})()
             with patch.object(ng, '_load_locked', return_value=binding):
                 available = bits & 64 != 0 and has_export
