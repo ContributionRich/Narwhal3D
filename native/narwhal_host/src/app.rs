@@ -64,7 +64,10 @@ pub struct App {
 
 /// Chrome command keys the host runs itself (view commands and history), besides the
 /// native catalog's.
-pub const HOST_CHROME_KEYS: [&str; 6] = [
+pub const HOST_CHROME_KEYS: [&str; 9] = [
+    "open",
+    "save",
+    "saveas",
     "undo",
     "redo",
     "maxviewport",
@@ -290,6 +293,70 @@ impl App {
         Some(Ok(()))
     }
 
+    /// `Open <path>`, `Save [<path>]` and `SaveAs <path>` through the authoritative
+    /// document (narwhal_host_document). The file dialogs are not implemented yet, so a
+    /// missing path is refused by name. Save with no opened document first stores the
+    /// host's objects in a new document (refusing what it cannot store exactly).
+    fn file_command(&mut self, line: &str) -> Option<Result<String, String>> {
+        let (word, rest) = line.trim().split_once(' ').unwrap_or((line.trim(), ""));
+        let word = word
+            .trim_start_matches(['_', '-', '!'])
+            .to_ascii_lowercase();
+        let path = rest.trim().trim_matches('"');
+        let path = (!path.is_empty()).then(|| std::path::PathBuf::from(path));
+        Some(match word.as_str() {
+            "open" => self.open_file(path),
+            "save" | "saveas" => self.save_file(path, word == "saveas"),
+            _ => return None,
+        })
+    }
+
+    fn open_file(&mut self, path: Option<std::path::PathBuf>) -> Result<String, String> {
+        let path = path.ok_or(
+            "Open: type \"Open <path>\" (the file dialog is not implemented in the native host yet)",
+        )?;
+        let (authority, shown) = crate::authority::Authority::open(&path)?;
+        let n = shown.objects.len();
+        self.scene.doc = shown;
+        self.scene.selected.clear();
+        self.history = History::default();
+        self.history.authority = Some(authority);
+        Ok(format!("Opened {} ({n} objects)", path.display()))
+    }
+
+    fn save_file(
+        &mut self,
+        path: Option<std::path::PathBuf>,
+        save_as: bool,
+    ) -> Result<String, String> {
+        let current = self
+            .history
+            .authority
+            .as_ref()
+            .and_then(|a| a.doc.path().map(|p| p.to_path_buf()));
+        let path = match (path, save_as) {
+            (Some(p), _) => p,
+            (None, false) => current.ok_or(
+                "Save: type \"Save <path>\" (the file dialog is not implemented in the native host yet)",
+            )?,
+            (None, true) => {
+                return Err("SaveAs: type \"SaveAs <path>\" (the file dialog is not \
+                            implemented in the native host yet)"
+                    .into())
+            }
+        };
+        if self.history.authority.is_none() {
+            // Store the host's objects in a new document as ONE step before the first save.
+            let mut a = crate::authority::Authority::new()?;
+            a.apply(&[], &self.scene.doc.objects)
+                .map_err(|e| format!("Save: {e}"))?;
+            self.history.authority = Some(a);
+        }
+        let a = self.history.authority.as_mut().expect("set above");
+        a.save(&path).map_err(|e| format!("Save: {e}"))?;
+        Ok(format!("Saved {}", path.display()))
+    }
+
     /// The camera of the visible view under window pixel `(x, y)`, if any.
     fn view_camera(&self, x: f64, y: f64) -> Option<&crate::camera::Camera> {
         self.scene
@@ -468,7 +535,7 @@ impl App {
         let doc = &mut self.scene.doc;
         let h = &mut self.history;
         let label = |g: Geometry, h: &mut History, doc: &mut crate::document::Document, l: &str| {
-            h.add(doc, g);
+            h.add(doc, g)?;
             Ok((l.to_string(), true))
         };
         match effect {
@@ -493,11 +560,18 @@ impl App {
                 None => Err("the box has no volume".into()),
             },
             Effect::Delete(names) => {
-                let n = h.delete(doc, &names);
+                let n = h.delete(doc, &names)?;
                 Ok((n.to_string(), n > 0))
             }
             Effect::Move(names, v) => {
-                let n = h.modify(doc, &names, |g| geom::translate(g, v))?;
+                if let Some(a) = h.authority.as_mut() {
+                    a.pending_translation = Some(v);
+                }
+                let moved = h.modify(doc, &names, |g| geom::translate(g, v));
+                if let Some(a) = h.authority.as_mut() {
+                    a.pending_translation = None;
+                }
+                let n = moved?;
                 Ok((n.to_string(), n > 0))
             }
             Effect::Boolean {
@@ -545,7 +619,7 @@ impl App {
                     results.push(Geometry::Solid(s));
                 }
                 let color = operands.first().map_or(crate::edit::DEFAULT_COLOR, |o| o.1);
-                let made = h.replace(doc, &delete, results, color);
+                let made = h.replace(doc, &delete, results, color)?;
                 Ok((made.join(", "), true))
             }
             Effect::Copy(names, vectors) => {
@@ -561,7 +635,7 @@ impl App {
                 let color = originals
                     .first()
                     .map_or(crate::edit::DEFAULT_COLOR, |o| o.1);
-                let made = h.add_all(doc, copies, color);
+                let made = h.add_all(doc, copies, color)?;
                 let changed = !made.is_empty();
                 Ok((made.join(", "), changed))
             }
@@ -595,6 +669,16 @@ impl App {
             redraw: true,
             ..Default::default()
         };
+        if let Some(result) = self.file_command(line) {
+            match result {
+                Ok(msg) | Err(msg) => self.hud.cmd.message(msg),
+            }
+            self.hud.cmd.set_last(line.trim());
+            self.sync();
+            changed.geometry = true;
+            changed.upload = true;
+            return changed;
+        }
         if let Some(result) = self.view_command(line) {
             if let Err(msg) = result {
                 self.hud.cmd.message(msg);
@@ -1240,10 +1324,13 @@ mod tests {
 
     #[cfg(feature = "exact")]
     fn solid(a: &mut App, json: &str) -> String {
-        let name = a.history.add(
-            &mut a.scene.doc,
-            Geometry::Solid(crate::exact::Source::Recipe(json.into())),
-        );
+        let name = a
+            .history
+            .add(
+                &mut a.scene.doc,
+                Geometry::Solid(crate::exact::Source::Recipe(json.into())),
+            )
+            .unwrap();
         a.scene.rebuild();
         name
     }
@@ -1626,5 +1713,88 @@ mod tests {
         let four = find(&a, &|c| c == "4view").expect("a 4View button");
         press(&mut a, four);
         assert!(!a.scene.maximized);
+    }
+
+    /// Open and Save go through the authoritative document (narwhal_host_document):
+    /// new curves and Moves of breps read from the file are stored exactly, Undo steps
+    /// the authority with the display cache, what cannot be stored is refused with
+    /// nothing changed, and a missing path is refused by name.
+    #[test]
+    fn open_and_save_go_through_the_authoritative_document() {
+        use narwhal_host_document as hd;
+        let dir = std::env::temp_dir().join(format!("nw-host-authority-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (src, out) = (dir.join("in.3dm"), dir.join("out.3dm"));
+        crate::document::write_fixture(&src).unwrap();
+        let mut a = app();
+        typed(&mut a, "Save\n");
+        assert!(a
+            .hud
+            .cmd
+            .transcript()
+            .last()
+            .unwrap()
+            .contains("Save <path>"));
+        typed(&mut a, &format!("Open {}\n", src.display()));
+        assert_eq!(a.scene.doc.objects.len(), 4, "{:?}", a.hud.cmd.transcript());
+        let brep = a
+            .scene
+            .doc
+            .objects
+            .iter()
+            .find(|o| matches!(o.geometry, Geometry::Brep { .. }))
+            .unwrap()
+            .clone();
+        let facts = |d: &hd::Document, id: [u8; 16]| {
+            hd::geometry_facts(&d.geometry_archive(hd::Id(id)).unwrap()).unwrap()
+        };
+        let before = facts(&a.history.authority.as_ref().unwrap().doc, brep.id);
+
+        // A refused edit changes neither the display nor the authority.
+        let err = a.perform(Effect::Point([1.0, 2.0, 3.0])).unwrap_err();
+        assert!(err.contains("cannot store"), "{err}");
+        assert_eq!(a.scene.doc.objects.len(), 4);
+        assert_eq!(
+            a.history.authority.as_ref().unwrap().doc.object_ids().len(),
+            4
+        );
+
+        a.perform(Effect::Line([0.0; 3], [5.0, 0.0, 0.0])).unwrap();
+        a.perform(Effect::Move(vec![brep.id_string()], [10.0, 0.0, 0.0]))
+            .unwrap();
+        typed(&mut a, &format!("Save {}\n", out.display()));
+        assert!(a.hud.cmd.transcript().last().unwrap().starts_with("Saved"));
+        let saved = hd::Document::open_3dm(&out).unwrap();
+        assert_eq!(saved.object_ids().len(), 5);
+        let moved = facts(&saved, brep.id);
+        assert_eq!(moved.1, before.1, "the brep keeps its faces");
+        for k in 0..6 {
+            let dx = if k % 3 == 0 { 10.0 } else { 0.0 };
+            assert!(
+                (moved.0[k] - before.0[k] - dx).abs() < 1e-9,
+                "{k}: {moved:?} {before:?}"
+            );
+        }
+        let line = a
+            .scene
+            .doc
+            .objects
+            .iter()
+            .find(|o| o.id[8..] == *b"nwhost\x40\x80")
+            .unwrap()
+            .id;
+        let l = facts(&saved, line).0;
+        assert_eq!(l, [0.0, 0.0, 0.0, 5.0, 0.0, 0.0]);
+
+        // One Undo steps both: the Move goes, then the Line.
+        typed(&mut a, "Undo\n");
+        typed(&mut a, "Undo\n");
+        assert_eq!(a.scene.doc.objects.len(), 4);
+        typed(&mut a, &format!("Save {}\n", out.display()));
+        let saved = hd::Document::open_3dm(&out).unwrap();
+        assert_eq!(saved.object_ids().len(), 4);
+        let back = facts(&saved, brep.id).0;
+        assert!((0..6).all(|k| (back[k] - before.0[k]).abs() < 1e-9));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

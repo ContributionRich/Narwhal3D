@@ -5,6 +5,7 @@
 //! geometry is never replaced by the meshes and polylines drawn here.
 
 pub mod app;
+pub mod authority;
 pub mod camera;
 pub mod cmdline;
 pub mod commands;

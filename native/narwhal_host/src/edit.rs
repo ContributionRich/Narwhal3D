@@ -21,6 +21,8 @@ pub struct History {
     undo: Vec<Record>,
     redo: Vec<Record>,
     next_id: u64,
+    /// The authoritative document (Open/Save); every record is applied to it too.
+    pub authority: Option<crate::authority::Authority>,
 }
 
 pub fn line_curve(a: P3, b: P3) -> NurbsCurve {
@@ -43,10 +45,14 @@ impl History {
         id
     }
 
-    fn commit(&mut self, doc: &mut Document, record: Record) {
+    fn commit(&mut self, doc: &mut Document, record: Record) -> Result<(), String> {
+        if let Some(a) = self.authority.as_mut() {
+            a.apply(&record.removed, &record.added)?;
+        }
         swap(doc, &record.removed, &record.added);
         self.undo.push(record);
         self.redo.clear();
+        Ok(())
     }
 
     /// Appends new objects as one Undo record; returns their names.
@@ -55,7 +61,7 @@ impl History {
         doc: &mut Document,
         geometry: Vec<Geometry>,
         color: [u8; 4],
-    ) -> Vec<String> {
+    ) -> Result<Vec<String>, String> {
         let added: Vec<Object> = geometry
             .into_iter()
             .map(|geometry| Object {
@@ -71,8 +77,8 @@ impl History {
                 removed: Vec::new(),
                 added,
             },
-        );
-        names
+        )?;
+        Ok(names)
     }
 
     /// Removes the named objects and appends new ones as ONE Undo record (a Boolean
@@ -83,7 +89,7 @@ impl History {
         remove: &[String],
         geometry: Vec<Geometry>,
         color: [u8; 4],
-    ) -> Vec<String> {
+    ) -> Result<Vec<String>, String> {
         let removed: Vec<Object> = doc
             .objects
             .iter()
@@ -99,16 +105,16 @@ impl History {
             })
             .collect();
         let names = added.iter().map(Object::id_string).collect();
-        self.commit(doc, Record { removed, added });
-        names
+        self.commit(doc, Record { removed, added })?;
+        Ok(names)
     }
 
-    pub fn add(&mut self, doc: &mut Document, geometry: Geometry) -> String {
-        self.add_all(doc, vec![geometry], DEFAULT_COLOR).remove(0)
+    pub fn add(&mut self, doc: &mut Document, geometry: Geometry) -> Result<String, String> {
+        Ok(self.add_all(doc, vec![geometry], DEFAULT_COLOR)?.remove(0))
     }
 
     /// Removes the named objects as one record; returns how many were removed.
-    pub fn delete(&mut self, doc: &mut Document, names: &[String]) -> usize {
+    pub fn delete(&mut self, doc: &mut Document, names: &[String]) -> Result<usize, String> {
         let removed: Vec<Object> = doc
             .objects
             .iter()
@@ -123,9 +129,9 @@ impl History {
                     removed,
                     added: Vec::new(),
                 },
-            );
+            )?;
         }
-        n
+        Ok(n)
     }
 
     /// Replaces each named object by `edit(object)` (same id) as one record.
@@ -152,7 +158,7 @@ impl History {
             .collect::<Result<Vec<_>, String>>()?;
         let n = added.len();
         if n > 0 {
-            self.commit(doc, Record { removed, added });
+            self.commit(doc, Record { removed, added })?;
         }
         Ok(n)
     }
@@ -179,6 +185,12 @@ impl History {
         let Some(r) = self.undo.pop() else {
             return false;
         };
+        if let Some(a) = self.authority.as_mut() {
+            if a.doc.undo().is_err() {
+                self.undo.push(r);
+                return false;
+            }
+        }
         swap(doc, &r.added, &r.removed);
         self.redo.push(r);
         true
@@ -188,6 +200,12 @@ impl History {
         let Some(r) = self.redo.pop() else {
             return false;
         };
+        if let Some(a) = self.authority.as_mut() {
+            if a.doc.redo().is_err() {
+                self.redo.push(r);
+                return false;
+            }
+        }
         swap(doc, &r.removed, &r.added);
         self.undo.push(r);
         true
@@ -202,11 +220,12 @@ mod tests {
     fn one_record_per_edit_and_redo_cleared_by_a_new_edit() {
         let mut doc = Document::default();
         let mut h = History::default();
-        let p = h.add(&mut doc, Geometry::Point([1.0, 2.0, 3.0]));
+        let p = h.add(&mut doc, Geometry::Point([1.0, 2.0, 3.0])).unwrap();
         h.add(
             &mut doc,
             Geometry::Curve(line_curve([0.0; 3], [3.0, 4.0, 0.0])),
-        );
+        )
+        .unwrap();
         assert_eq!(doc.objects.len(), 2);
         assert_eq!(
             h.modify(&mut doc, std::slice::from_ref(&p), |g| {
@@ -223,10 +242,10 @@ mod tests {
         assert!(h.undo(&mut doc));
         assert!(!moved(&doc) && doc.objects.len() == 2);
         assert!(h.redo(&mut doc) && moved(&doc));
-        assert_eq!(h.delete(&mut doc, &[p]), 1);
+        assert_eq!(h.delete(&mut doc, &[p]), Ok(1));
         assert_eq!(doc.objects.len(), 1);
         assert!(h.undo(&mut doc) && doc.objects.len() == 2 && moved(&doc));
-        h.add(&mut doc, Geometry::Point([0.0; 3]));
+        h.add(&mut doc, Geometry::Point([0.0; 3])).unwrap();
         assert!(!h.can_redo());
     }
 
