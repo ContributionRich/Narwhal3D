@@ -190,7 +190,8 @@
       "show_edges",
       "hydrostatics_golden",
       "obj_import",
-      "stl_export"
+      "stl_export",
+      "obj_export"
     ]
   },
   "RUST_INTEGRATION_FILES": {
@@ -543,7 +544,8 @@
       "native/pure_core/tests/show_edges.rs",
       "native/pure_core/tests/hydrostatics_golden.rs",
       "native/pure_core/tests/obj_import.rs",
-      "native/pure_core/tests/dxf_import_cases.rs"
+      "native/pure_core/tests/dxf_import_cases.rs",
+      "native/pure_core/tests/obj_export.rs"
     ]
   },
   "RUST_REQUIRED_MODULE_FILES": {
@@ -598,7 +600,8 @@
       "native/pure_core/src/stl_import.rs",
       "native/pure_core/src/obj_import.rs",
       "native/pure_core/src/dxf_import.rs",
-      "native/pure_core/src/stl_export.rs"
+      "native/pure_core/src/stl_export.rs",
+      "native/pure_core/src/obj_export.rs"
     ]
   },
   "PURE_CORE_PARSE_EXPORTS": {
