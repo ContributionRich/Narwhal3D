@@ -127,8 +127,8 @@ fn step_export_refuses_mesh_derived_and_master_less_objects_by_name() {
     let fixture = s.file("f.3dm");
     write_fixture(&fixture).unwrap();
     let plain = Document::open_3dm(&fixture).unwrap();
-    let e = plain.export_step(&[oid(2)], &out).unwrap_err();
-    assert!(e.message().contains("no exact OCCT master"), "{e}");
+    let e = plain.export_step(&[oid(1)], &out).unwrap_err();
+    assert!(e.message().contains("is not implemented yet"), "{e}");
     assert!(doc.export_step(&[], &out).is_err());
 }
 
@@ -290,4 +290,57 @@ fn purge_removes_unused_tables_and_blocks_in_one_record() {
 
 fn d2_layer(tx: &narwhal_host_document::Transaction<'_>) -> Id {
     tx.document().layers()[0].id
+}
+
+#[test]
+fn step_export_of_plain_opennurbs_geometry_is_exact() {
+    if !ready() {
+        return;
+    }
+    let s = Scratch::new("io-plain");
+    let fixture = s.file("f.3dm");
+    write_fixture(&fixture).unwrap();
+    let doc = Document::open_3dm(&fixture).unwrap();
+    let import = |path: &std::path::Path| {
+        let mut into = Document::new().unwrap();
+        let layer = into.layers()[0].id;
+        let mut tx = into.begin("Import");
+        let made = tx.import_step(path, layer).unwrap();
+        tx.commit();
+        assert_eq!(made.len(), 1);
+        into.object(made[0]).unwrap().master.as_ref().unwrap().summary.clone()
+    };
+    let faces = |m: &serde_json::Map<String, Value>| m["face_types"].as_object().unwrap().values().map(|v| v.as_u64().unwrap()).sum::<u64>();
+    // a brep cylinder (radius 5, height 10): 3 faces, airtight, the closed-form volume
+    let out = s.file("cylinder.step");
+    doc.export_step(&[oid(4)], &out).unwrap();
+    let text = std::fs::read_to_string(&out).unwrap();
+    assert!(text.contains("SURFACE_OF_REVOLUTION") && text.contains("MANIFOLD_SOLID_BREP"));
+    let m = import(&out);
+    assert_eq!((m["airtight"].clone(), faces(&m)), (Value::Bool(true), 3), "{m:?}");
+    let v = m["volume"].as_f64().unwrap();
+    assert!((v - std::f64::consts::PI * 250.0).abs() < 1e-8 * v, "{v}");
+    // the same conversion as a master: an outward solid, positive closed-form volume
+    let exact = doc.exact_master(oid(4)).unwrap();
+    assert_eq!(exact.summary["airtight"], Value::Bool(true));
+    assert!((exact.summary["volume"].as_f64().unwrap() - std::f64::consts::PI * 250.0).abs() < 1e-8 * 785.0, "{:?}", exact.summary);
+    assert!(doc.exact_master(oid(1)).unwrap_err().message().contains("no exact brep form"));
+    // an extrusion (radius 2, height 3)
+    doc.export_step(&[oid(8)], &out).unwrap();
+    let m = import(&out);
+    assert_eq!((m["airtight"].clone(), faces(&m)), (Value::Bool(true), 3), "{m:?}");
+    assert!((m["volume"].as_f64().unwrap() - std::f64::consts::PI * 12.0).abs() < 1e-8);
+    // an untrimmed NURBS surface: one exact face, an open shell
+    doc.export_step(&[oid(3)], &out).unwrap();
+    let text = std::fs::read_to_string(&out).unwrap();
+    assert!(text.contains("B_SPLINE_SURFACE") && !text.contains("MANIFOLD_SOLID_BREP"));
+    let m = import(&out);
+    assert_eq!((m["airtight"].clone(), faces(&m)), (Value::Bool(false), 1));
+    // never faceted, never a stand-in: refused by name and nothing written
+    let none = s.file("none.step");
+    for (tag, why) in [(6u8, "is a mesh"), (5, "master that is missing"), (1, "not implemented yet"), (7, "not implemented yet")] {
+        let e = doc.export_step(&[oid(tag)], &none).unwrap_err();
+        assert!(e.message().contains(why), "{tag}: {e}");
+        assert!(!none.exists());
+    }
 }

@@ -28,6 +28,8 @@ mod sys {
             output: *mut u8, capacity: usize) -> i64;
         pub fn narwhal_geometry_core_step_import_v1(input: *const u8, length: usize, unit: *const std::ffi::c_char,
             output: *mut u8, capacity: usize) -> i64;
+        pub fn narwhal_geometry_core_brep_from_nhf2_v1(input: *const u8, length: usize, tolerance: f64,
+            format: u32, output: *mut u8, capacity: usize) -> i64;
         pub fn narwhal_geometry_core_compound_v1(input: *const u8, length: usize, output: *mut u8, capacity: usize) -> i64;
         pub fn narwhal_geometry_core_volume_properties_v1(input: *const u8, length: usize, eps: f64,
             only_closed: u32, output: *mut f64) -> i32;
@@ -277,5 +279,19 @@ pub fn step_import(step: &[u8], unit: &str) -> Result<Vec<Vec<u8>>> {
 }
 #[cfg(not(has_geometry_core))]
 pub fn step_import(_: &[u8], _: &str) -> Result<Vec<Vec<u8>>> {
+    Err(Error::new(NOT_BUILT))
+}
+
+/// An openNURBS brep with its topology ("NHF2") as one exact OCCT shape for export
+/// (geometry_core brep_from_nhf2_v1): the faces' own surfaces and the brep's own 3-D edge
+/// curves, shared between faces; pcurves same-parameter within `tolerance`; closed -> solid.
+#[cfg(has_geometry_core)]
+pub fn exact_shape_from_nhf2(nhf2: &[u8], tolerance: f64) -> Result<Vec<u8>> {
+    two_pass("exact brep", |o, c| unsafe {
+        sys::narwhal_geometry_core_brep_from_nhf2_v1(nhf2.as_ptr(), nhf2.len(), tolerance, DEFAULT_BINTOOLS_FORMAT, o, c)
+    })
+}
+#[cfg(not(has_geometry_core))]
+pub fn exact_shape_from_nhf2(_: &[u8], _: f64) -> Result<Vec<u8>> {
     Err(Error::new(NOT_BUILT))
 }

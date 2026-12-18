@@ -206,4 +206,12 @@ mutant duplicate-not-current src/history.rs 's/        self\.set_current_layer\(
 mutant duplicate-name-not-next-free src/history.rs 's/\.find\(\|n\| !self\.doc\.layers\.iter\(\)\.any\(\|l\| &l\.name == n\)\)/.find(|_| true)/'
 mutant current-layer-not-saved cpp/hostdoc.cpp 's/fresh\.m_settings\.SetCurrentLayerId\(current\);/(void)current;/'
 mutant current-layer-undo-lost src/lib.rs 's/        self\.current_layer = t\.current_layer;\n//'
+mutant nhf2-trim-direction-dropped cpp/hostdoc.cpp 's/o\.u8\(t\.m_bRev3d \? 1 : 0\);/o.u8(0);/'
+mutant nhf2-pcurve-not-reversed ../geometry_core/cpp/document_master.inc 's/if \(t\.rev\) \{ t\.pc = /if (false) { t.pc = /'
+mutant nhf2-pcurve-not-reparametrized ../geometry_core/cpp/document_master.inc 's/if \(t\.pc->FirstParameter\(\) == t0 && t\.pc->LastParameter\(\) == t1\) continue;/continue;/'
+mutant nhf2-closed-shell-not-solid ../geometry_core/cpp/document_master.inc 's/if \(BRep_Tool::IsClosed\(shell\)\) \{\n      shell\.Closed/if (false) {\n      shell.Closed/'
+mutant nhf2-solid-inside-out ../geometry_core/cpp/document_master.inc 's/if \(props\.Mass\(\) < 0\.0\) solid\.Reverse\(\);/solid.Reverse();/'
+mutant step-mesh-not-refused-as-mesh src/io.rs 's/"ON_Mesh" => return Err/"ON_MeshX" => return Err/'
+mutant step-missing-master-exports-stand-in src/io.rs 's/if tag == Some\(ANALYTIC_MASTER\) \{/if false {/'
+mutant step-surfaces-not-converted src/io.rs 's/"ON_Extrusion", "ON_NurbsSurface", /"ON_Extrusion", "ON_NurbsSurfaceX", /'
 exit $fail

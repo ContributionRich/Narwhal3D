@@ -728,9 +728,26 @@ static void nhf_curve(Out& o, const ON_NurbsCurve& c, int dim) {
     for (int i = 0; i < c.KnotCount(); ++i) o.f64(c.Knot(i));
 }
 
-Bytes brep_nhf(const ON_Brep& b) {
+// topo: "NHF2" -- the vertices, the edges' exact 3-D curves, and per trim its edge (or
+// singular vertex) and direction against the edge (geometry_core brep_from_nhf2_v1).
+Bytes brep_nhf(const ON_Brep& b, bool topo = false) {
     Out o;
-    o.bytes("NHF1", 4);
+    o.bytes(topo ? "NHF2" : "NHF1", 4);
+    if (topo) {
+        o.u32(static_cast<uint32_t>(b.m_V.Count()));
+        for (int i = 0; i < b.m_V.Count(); ++i) { const ON_3dPoint p = b.m_V[i].point; o.f64(p.x); o.f64(p.y); o.f64(p.z); }
+        o.u32(static_cast<uint32_t>(b.m_E.Count()));
+        for (int i = 0; i < b.m_E.Count(); ++i) {
+            const ON_BrepEdge& e = b.m_E[i];
+            ON_NurbsCurve c;
+            // 1: same parameterisation, 2: same point locus (the pcurves are made same-parameter)
+            if (e.GetNurbForm(c) < 1) throw std::runtime_error("not implemented yet: an edge curve without an exact NURBS form");
+            if (e.m_vi[0] < 0 || e.m_vi[1] < 0) throw std::runtime_error("an edge without vertices");
+            o.u32(static_cast<uint32_t>(e.m_vi[0])); o.u32(static_cast<uint32_t>(e.m_vi[1]));
+            nhf_curve(o, c, 3);
+            o.f64(c.Domain()[0]); o.f64(c.Domain()[1]);
+        }
+    }
     o.u32(static_cast<uint32_t>(b.m_F.Count()));
     for (int fi = 0; fi < b.m_F.Count(); ++fi) {
         const ON_BrepFace& f = b.m_F[fi];
@@ -787,6 +804,13 @@ Bytes brep_nhf(const ON_Brep& b) {
                     cv[0] = u0 * w + us * cv[0];   // exact on homogeneous coordinates
                 }
                 o.u8(t.m_type == ON_BrepTrim::singular ? 1 : 0);
+                if (topo) {
+                    if (t.m_ei < 0) {
+                        if (t.m_vi[0] < 0) throw std::runtime_error("a singular trim without a vertex");
+                        o.u32(0xFFFFFFFFu); o.u32(static_cast<uint32_t>(t.m_vi[0]));
+                    } else o.u32(static_cast<uint32_t>(t.m_ei));
+                    o.u8(t.m_bRev3d ? 1 : 0);
+                }
                 nhf_curve(o, c, 2);
             }
         }
@@ -794,15 +818,17 @@ Bytes brep_nhf(const ON_Brep& b) {
     return o.b;
 }
 
-uint8_t* nhd_brep_nhf(const uint8_t* bytes, size_t n, size_t* size, char** error) {
+uint8_t* nhd_brep_nhf(const uint8_t* bytes, size_t n, int topo, size_t* size, char** error) {
     uint8_t* r = nullptr;
     guard(error, [&] {
         auto g = typed_from<ON_Geometry>(Bytes(bytes, bytes + n), "geometry");
         std::unique_ptr<ON_Brep> owned;
         const ON_Brep* b = ON_Brep::Cast(g.get());
         if (!b) if (const ON_Extrusion* e = ON_Extrusion::Cast(g.get())) { owned.reset(e->BrepForm()); b = owned.get(); }
+        // an untrimmed surface: its brep form is one face on the same surface (exact)
+        if (!b) if (const ON_Surface* s = ON_Surface::Cast(g.get())) { owned.reset(s->BrepForm()); b = owned.get(); }
         if (!b) throw std::runtime_error("not a brep");
-        r = give(brep_nhf(*b), size);
+        r = give(brep_nhf(*b, topo != 0), size);
     });
     return r;
 }
