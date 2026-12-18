@@ -84,6 +84,13 @@ pub struct App {
     pub points_on: Vec<[u8; 16]>,
     /// Selected control points: object id and control-point index.
     pub sel_points: Vec<([u8; 16], usize)>,
+    /// A running SelWindow (false) / SelCrossing (true): its first corner once given.
+    sel_rect_cmd: Option<(bool, Option<P3>)>,
+    /// The objects the last command created (SelLast), by name.
+    last_created: Vec<String>,
+    /// The selection before the current one (SelPrev) and the current one.
+    prev_selection: Vec<String>,
+    seen_selection: Vec<String>,
     /// Shift is held (Gumball: Scale3D, 45 degree rotate steps).
     pub shift: bool,
     /// A running Gumball drag.
@@ -363,6 +370,10 @@ impl App {
             choosing: None,
             points_on: Vec::new(),
             sel_points: Vec::new(),
+            sel_rect_cmd: None,
+            last_created: Vec::new(),
+            prev_selection: Vec::new(),
+            seen_selection: Vec::new(),
             shift: false,
             gum: None,
             gum_typed: None,
@@ -1016,6 +1027,13 @@ impl App {
     /// Recompute everything the UI shows from the current state.
     pub fn sync(&mut self) {
         self.sync_layers();
+        let now = self.selection_names();
+        if now != self.seen_selection {
+            if !self.seen_selection.is_empty() {
+                self.prev_selection = std::mem::take(&mut self.seen_selection);
+            }
+            self.seen_selection = now;
+        }
         let active = self.runner.active_name().is_some();
         self.hud.cmd.active = active;
         self.hud.prompt = self.runner.prompt().map(str::to_string);
@@ -1552,7 +1570,20 @@ impl App {
             self.hud.cmd.message(m);
         }
         if let Some(effect) = step.effect {
-            let next = match self.perform(effect) {
+            let before: Vec<[u8; 16]> = self.scene.doc.objects.iter().map(|o| o.id).collect();
+            let done = self.perform(effect);
+            let made: Vec<String> = self
+                .scene
+                .doc
+                .objects
+                .iter()
+                .filter(|o| !before.contains(&o.id))
+                .map(|o| o.id_string())
+                .collect();
+            if !made.is_empty() {
+                self.last_created = made;
+            }
+            let next = match done {
                 Ok((text, doc_changed)) => {
                     changed.geometry |= doc_changed;
                     self.runner.applied(&text, doc_changed)
@@ -1652,6 +1683,9 @@ impl App {
             return self.undo(word.eq_ignore_ascii_case("redo"));
         }
         if let Some(c) = self.select_command(line) {
+            return c;
+        }
+        if let Some(c) = self.sel_more_command(word) {
             return c;
         }
         if let Some(c) = self.points_command(word) {
@@ -1792,6 +1826,131 @@ impl App {
         Ok(done.join("; "))
     }
 
+    /// SelWindow / SelCrossing (typed or clicked corners), SelLast and SelPrev.
+    fn sel_more_command(&mut self, word: &str) -> Option<Changed> {
+        use narwhal_command_core::selection as sel;
+        let is = |w: &str| w.eq_ignore_ascii_case(word);
+        let redraw = Changed {
+            redraw: true,
+            upload: true,
+            ..Default::default()
+        };
+        if is("SelWindow") || is("SelCrossing") {
+            self.hud.cmd.message(format!("> {word}"));
+            self.hud
+                .cmd
+                .message("First corner of the selection rectangle:".to_string());
+            self.sel_rect_cmd = Some((is("SelCrossing"), None));
+            return Some(redraw);
+        }
+        let command = if is("SelLast") {
+            sel::SELECT_LAST
+        } else if is("SelPrev") {
+            sel::SELECT_PREVIOUS
+        } else {
+            return None;
+        };
+        self.hud.cmd.message(format!("> {word}"));
+        let locked: Vec<[u8; 16]> = self.scene.doc.locked.iter().copied().collect();
+        let facts = crate::select::facts(&self.scene.doc, &locked);
+        let before = self.selection_names();
+        let history = if command == sel::SELECT_LAST {
+            self.last_created.clone()
+        } else {
+            self.prev_selection.clone()
+        };
+        // OURS: DeselectOthersBeforeSelect = No (the selection is added to).
+        let mut args: Vec<&str> = vec!["0"];
+        args.extend(history.iter().map(String::as_str));
+        let before_ref: Vec<&str> = before.iter().map(String::as_str).collect();
+        let Some((rows, _, line)) = sel::select_more(command, &facts, &before_ref, &[], &args)
+        else {
+            return Some(redraw);
+        };
+        let (n, b) = (facts.len(), before.len());
+        let names: Vec<String> = rows
+            .iter()
+            .filter_map(|&r| {
+                if r < n {
+                    Some(facts[r].name.clone())
+                } else if r < n + b {
+                    Some(before[r - n].clone())
+                } else {
+                    args.get(r - n - b).map(|s| s.to_string())
+                }
+            })
+            .collect();
+        if !rows.is_empty() {
+            self.select_names(&names);
+        }
+        if let Some(l) = line {
+            self.hud.cmd.message(l);
+        }
+        self.sync();
+        Some(redraw)
+    }
+
+    /// Selects exactly the objects named (those still shown).
+    fn select_names(&mut self, names: &[String]) {
+        let mut v: Vec<u32> = (0..self.scene.doc.objects.len() as u32)
+            .filter(|&k| names.contains(&self.scene.doc.objects[k as usize].id_string()))
+            .collect();
+        v.sort_unstable();
+        self.scene.selected = v;
+    }
+
+    /// A SelWindow / SelCrossing corner. The second corner adds what the rectangle
+    /// catches (Window: wholly inside; Crossing: touching) in the active view; a
+    /// rectangle that catches nothing keeps the existing selection.
+    fn sel_rect_point(&mut self, p: P3) -> Changed {
+        let Some((crossing, first)) = self.sel_rect_cmd else {
+            return Changed::default();
+        };
+        let Some(a) = first else {
+            self.sel_rect_cmd = Some((crossing, Some(p)));
+            self.hud.cmd.message("Opposite corner:".to_string());
+            return Changed {
+                redraw: true,
+                ..Default::default()
+            };
+        };
+        self.sel_rect_cmd = None;
+        let cam = self.scene.views[self.scene.active].camera;
+        let (Some(sa), Some(sb)) = (snap::project(&cam, a), snap::project(&cam, p)) else {
+            return Changed::default();
+        };
+        let mode = if crossing {
+            narwhal_host_select::DragMode::Crossing
+        } else {
+            narwhal_host_select::DragMode::Window
+        };
+        let hits = self.select_scene().rectangle(
+            &crate::mouse::view(&cam),
+            [sa.0, sa.1],
+            [sb.0, sb.1],
+            mode,
+        );
+        let before = self.scene.selected.len();
+        for h in hits {
+            let k = h as u32;
+            if !self.scene.selected.contains(&k) {
+                self.scene.selected.push(k);
+            }
+        }
+        self.scene.selected.sort_unstable();
+        let added = self.scene.selected.len() - before;
+        self.hud.cmd.message(format!(
+            "{added} object{} added to selection.",
+            if added == 1 { "" } else { "s" }
+        ));
+        self.sync();
+        Changed {
+            redraw: true,
+            upload: true,
+            ..Default::default()
+        }
+    }
+
     fn select_command(&mut self, line: &str) -> Option<Changed> {
         use narwhal_command_core::selection as sel;
         let word = line.split_whitespace().next()?;
@@ -1881,6 +2040,25 @@ impl App {
                 redraw: true,
                 ..Default::default()
             },
+            Action::Run(line) if self.sel_rect_cmd.is_some() => {
+                self.hud.cmd.clear();
+                let v: Vec<f64> = line
+                    .split(',')
+                    .filter_map(|t| t.trim().parse::<f64>().ok())
+                    .collect();
+                match v.as_slice() {
+                    [x, y] => self.sel_rect_point([*x, *y, 0.0]),
+                    [x, y, z] => self.sel_rect_point([*x, *y, *z]),
+                    _ => {
+                        self.sel_rect_cmd = None;
+                        self.hud.cmd.message("Selection cancelled".to_string());
+                        Changed {
+                            redraw: true,
+                            ..Default::default()
+                        }
+                    }
+                }
+            }
             Action::Run(line) if self.gum_typed.is_some() => {
                 self.hud.cmd.clear();
                 let c = self.gumball_typed(&line);
@@ -2326,6 +2504,13 @@ impl App {
                 }
                 None => Changed::default(),
             },
+            Click::Viewport if self.sel_rect_cmd.is_some() => {
+                let cam = self.scene.views[self.scene.active].camera;
+                match snap::plane_point(&cam, x, y) {
+                    Some(p) => self.sel_rect_point(p),
+                    None => Changed::default(),
+                }
+            }
             Click::Viewport if self.gumball_press(x, y, shift, ctrl) => Changed {
                 redraw: true,
                 ..Default::default()
@@ -5270,5 +5455,57 @@ mod control_points {
             (after[0] / w - (before[0] / w + 1.0)).abs() < 1e-12,
             "{before:?} {after:?}"
         );
+    }
+}
+
+#[cfg(test)]
+mod typed_selection {
+    use super::tests::{four_views, typed};
+    use super::*;
+
+    /// Lines 0 (0,0)-(4,0) and 1 (2,3)-(6,3) in the Top view.
+    fn two_lines() -> App {
+        let mut a = four_views();
+        a.scene.active = 0;
+        typed(&mut a, "Line\n0,0,0\n4,0,0\n");
+        typed(&mut a, "Line\n2,3,0\n6,3,0\n");
+        a.scene.selected.clear();
+        a.sync();
+        a
+    }
+
+    /// SelWindow adds what lies wholly inside, keeps the selection when it catches
+    /// nothing; SelCrossing adds what it touches, whatever the corner order.
+    #[test]
+    fn selwindow_and_selcrossing() {
+        let mut a = two_lines();
+        a.scene.selected = vec![1];
+        typed(&mut a, "SelWindow\n10,10\n12,12\n");
+        assert_eq!(a.scene.selected, vec![1], "nothing caught: selection kept");
+        typed(&mut a, "SelWindow\n-1,-1\n5,1\n");
+        assert_eq!(a.scene.selected, vec![0, 1]);
+        a.scene.selected.clear();
+        typed(&mut a, "SelWindow\n-1,-1\n3,4\n");
+        assert!(
+            a.scene.selected.is_empty(),
+            "a window needs the whole object"
+        );
+        typed(&mut a, "SelCrossing\n-1,-1\n3,4\n");
+        assert_eq!(a.scene.selected, vec![0, 1]);
+    }
+
+    /// SelLast re-selects what the last command created; SelPrev the selection before
+    /// the current one.
+    #[test]
+    fn sellast_and_selprev() {
+        let mut a = two_lines();
+        typed(&mut a, "SelLast\n");
+        assert_eq!(a.scene.selected, vec![1]);
+        a.scene.selected = vec![0];
+        a.sync();
+        a.scene.selected = vec![];
+        a.sync();
+        typed(&mut a, "SelPrev\n");
+        assert_eq!(a.scene.selected, vec![0]);
     }
 }
