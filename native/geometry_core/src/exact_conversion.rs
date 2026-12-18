@@ -45,6 +45,47 @@ extern "C" {
         parallel: u32,
         out: *mut f64,
     ) -> i32;
+    fn narwhal_occt_adapter_edge_curves(
+        data: *const u8,
+        length: usize,
+        out: *mut f64,
+        capacity: usize,
+        required: *mut usize,
+    ) -> i32;
+}
+
+/// The adapter's edge records as the `edge_curves` JSON list: `{"ctype": "nurbs", "degree",
+/// "poles" (euclidean), "weights", "knots" (clamped vector minus its ends), "periodic":
+/// false, "index" (the edge's unique-map position, the handle a bevel uses)}`.
+pub fn edge_curves_json(records: &[f64]) -> Option<String> {
+    let mut out = Vec::new();
+    let mut at = 0usize;
+    let count = |v: f64| (v >= 0.0 && v.fract() == 0.0 && v < 1e9).then_some(v as usize);
+    while at < records.len() {
+        let head = records.get(at..at + 4)?;
+        let (index, degree, n, k) = (
+            count(head[0])?,
+            count(head[1])?,
+            count(head[2])?,
+            count(head[3])?,
+        );
+        let body = records.get(at + 4..at + 4 + 4 * n + k)?;
+        let poles: Vec<[f64; 3]> = body[..3 * n]
+            .chunks(3)
+            .map(|p| [p[0], p[1], p[2]])
+            .collect();
+        out.push(serde_json::json!({
+            "ctype": "nurbs",
+            "degree": degree,
+            "poles": poles,
+            "weights": &body[3 * n..4 * n],
+            "knots": &body[4 * n..],
+            "periodic": false,
+            "index": index,
+        }));
+        at += 4 + 4 * n + k;
+    }
+    serde_json::to_string(&out).ok()
 }
 
 /// Number of `f64` values `narwhal_geometry_core_mass_properties_v1` writes.
@@ -370,6 +411,69 @@ pub unsafe extern "C" fn narwhal_geometry_core_tight_bbox_v1(
         }
         unsafe { ptr::copy_nonoverlapping(bounds.as_ptr(), out, 6) };
         0
+    }))
+    .unwrap_or(ERROR_UNEXPECTED_FAILURE)
+}
+
+/// Every unique, non-degenerate edge of caller-owned BinTools bytes as an exact NURBS curve,
+/// UTF-8 JSON as `occt_backend.edge_curves` returned (see `edge_curves_json`). Returns the
+/// JSON byte length (writing it when `capacity` suffices) or a negative error.
+/// # Safety
+/// `data` must be readable for `length` bytes and `output` writable for `capacity` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_edge_curves_v1(
+    data: *const u8,
+    length: usize,
+    output: *mut u8,
+    capacity: usize,
+) -> i64 {
+    if length == 0 || length > MAX_BUFFER_BYTES || capacity > MAX_BUFFER_BYTES {
+        return ERROR_LIMIT_EXCEEDED;
+    }
+    if !span_metadata_is_valid(data, length)
+        || !output_metadata_is_valid(output, capacity)
+        || spans_overlap(data, length, output, capacity)
+    {
+        return ERROR_INVALID_ARGUMENT;
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        let mut required = 0usize;
+        let status = unsafe {
+            narwhal_occt_adapter_edge_curves(data, length, ptr::null_mut(), 0, &mut required)
+        };
+        if status != ADAPTER_OK && status != 1 {
+            return adapter_error(status);
+        }
+        if required > MAX_BUFFER_BYTES / 8 {
+            return ERROR_LIMIT_EXCEEDED;
+        }
+        let mut records = vec![0f64; required];
+        let status = unsafe {
+            narwhal_occt_adapter_edge_curves(
+                data,
+                length,
+                records.as_mut_ptr(),
+                records.len(),
+                &mut required,
+            )
+        };
+        if status != ADAPTER_OK || required != records.len() {
+            return if status == ADAPTER_OK {
+                ERROR_KERNEL_FAILURE
+            } else {
+                adapter_error(status)
+            };
+        }
+        let Some(json) = edge_curves_json(&records) else {
+            return ERROR_KERNEL_FAILURE;
+        };
+        if json.len() > MAX_BUFFER_BYTES {
+            return ERROR_LIMIT_EXCEEDED;
+        }
+        if json.len() <= capacity {
+            unsafe { ptr::copy_nonoverlapping(json.as_ptr(), output, json.len()) };
+        }
+        json.len() as i64
     }))
     .unwrap_or(ERROR_UNEXPECTED_FAILURE)
 }
@@ -799,5 +903,87 @@ mod tests {
         let a = box_bytes(1., 1., 1.);
         assert_eq!(bbox(&a[..8], 0).0, ERROR_MALFORMED_BREP);
         assert_eq!(bbox(&a, 2).0, ERROR_INVALID_ARGUMENT);
+    }
+
+    fn edges(bytes: &[u8]) -> Vec<serde_json::Value> {
+        let n = unsafe {
+            narwhal_geometry_core_edge_curves_v1(bytes.as_ptr(), bytes.len(), ptr::null_mut(), 0)
+        };
+        assert!(n > 0, "{n}");
+        let mut out = vec![0u8; n as usize];
+        let written = unsafe {
+            narwhal_geometry_core_edge_curves_v1(
+                bytes.as_ptr(),
+                bytes.len(),
+                out.as_mut_ptr(),
+                out.len(),
+            )
+        };
+        assert_eq!(written, n);
+        serde_json::from_slice(&out).expect("edge curves are JSON")
+    }
+
+    #[test]
+    fn edge_curves_are_exact_unique_and_indexed() {
+        // A cylinder: two circles and one seam line; the seam's two uses are ONE edge.
+        let curves = edges(&replayed(r#"{"kind":"cylinder","radius":3,"height":5}"#));
+        assert_eq!(curves.len(), 3);
+        let mut indices: Vec<u64> = curves
+            .iter()
+            .map(|c| c["index"].as_u64().unwrap())
+            .collect();
+        indices.sort_unstable();
+        assert_eq!(indices, [1, 2, 3]);
+        let circles: Vec<_> = curves.iter().filter(|c| c["degree"] == 2).collect();
+        assert_eq!(circles.len(), 2);
+        for circle in circles {
+            let poles = circle["poles"].as_array().unwrap();
+            assert_eq!(poles.len(), 7);
+            let weights: Vec<f64> = circle["weights"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|w| w.as_f64().unwrap())
+                .collect();
+            assert!(
+                weights.iter().any(|w| (w - 0.5).abs() < 1e-12),
+                "{weights:?}"
+            );
+            assert_eq!(circle["knots"].as_array().unwrap().len(), 7 + 2 - 1);
+            for (pole, w) in poles.iter().zip(&weights) {
+                let p: Vec<f64> = pole
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|v| v.as_f64().unwrap())
+                    .collect();
+                // Euclidean poles: unit-weight ones lie ON the circle or at its corners.
+                let r = (p[0] * p[0] + p[1] * p[1]).sqrt();
+                // ...and the half-weight corners of its 120-degree arcs sit at 2r, EUCLIDEAN
+                // (premultiplied by w they would read r).
+                let expected = if (w - 1.0).abs() < 1e-12 { 3.0 } else { 6.0 };
+                assert!((r - expected).abs() < 1e-9, "{p:?} w={w}");
+            }
+        }
+        let line = curves.iter().find(|c| c["degree"] == 1).unwrap();
+        assert_eq!(line["poles"].as_array().unwrap().len(), 2);
+        assert_eq!(line["knots"].as_array().unwrap().len(), 2);
+        // A sphere's pole edges are degenerate: only its seam is drawable.
+        let sphere = edges(&replayed(r#"{"kind":"sphere","radius":2}"#));
+        assert_eq!(sphere.len(), 1);
+        // A box: 12 straight edges, every one once.
+        assert_eq!(edges(&box_bytes(1., 2., 3.)).len(), 12);
+        let a = box_bytes(1., 1., 1.);
+        assert_eq!(
+            unsafe { narwhal_geometry_core_edge_curves_v1(a.as_ptr(), 8, ptr::null_mut(), 0) },
+            ERROR_MALFORMED_BREP
+        );
+    }
+
+    #[test]
+    fn edge_records_refuse_truncation() {
+        assert_eq!(edge_curves_json(&[]).as_deref(), Some("[]"));
+        assert!(edge_curves_json(&[1.0, 1.0, 2.0, 2.0, 0.0]).is_none());
+        assert!(edge_curves_json(&[1.5, 1.0, 0.0, 0.0]).is_none());
     }
 }

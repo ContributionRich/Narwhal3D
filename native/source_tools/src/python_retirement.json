@@ -2337,6 +2337,32 @@
       "note": "Parity with the retired Python on 12 real shapes, serial and parallel: bit-identical bounds. Python tests that patched OCP BRepExtrema internals (one source, six planes, serial default, single Perform) were replaced by the Rust test; cache tests now patch _native_bounds."
     },
     {
+      "id": "occt-python-edge-curves",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "edge_curves"
+      ],
+      "inline": true,
+      "bytes": 3127,
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/exact_conversion.rs narwhal_geometry_core_edge_curves_v1 (unique edge map, exact GeomConvert B-spline per trimmed edge, euclidean poles, trimmed clamped knots, map index; JSON built in Rust)",
+      "status": "retired",
+      "reachable": "every edge_curves caller now runs native",
+      "evidence": {
+        "tests": [
+          "native/geometry_core/src/exact_conversion.rs",
+          "spike/test_kernel.py"
+        ],
+        "mutants": [
+          "exact_conversion.inc map index shifted: edge_curves_are_exact_unique_and_indexed RED",
+          "exact_conversion.inc poles premultiplied by weight: edge_curves_are_exact_unique_and_indexed RED",
+          "exact_conversion.inc knots not trimmed: edge_curves_are_exact_unique_and_indexed RED"
+        ]
+      },
+      "issue": null,
+      "note": "Deleted the OCP map/convert loop of edge_curves. Parity with the retired Python on 12 real shapes (95 edges incl. circles, seams, B-spline and revolution edges): equal lists, every float identical. Skipping degenerate edges is kept but cannot be mutation-proven: a degenerate edge has no 3-D curve and is skipped by the null-curve check too."
+    },
+    {
       "id": "document-worker-dead-exclusive-volume",
       "python_file": "narwhal3d/document_worker.py",
       "symbols": [

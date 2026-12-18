@@ -111,6 +111,7 @@ int64_t narwhal_geometry_core_face_covers_translated_v1(const uint8_t*, size_t, 
 int64_t narwhal_geometry_core_shape_facts_v1(const uint8_t*, size_t, uint64_t*);
 int64_t narwhal_geometry_core_mass_properties_v1(const uint8_t*, size_t, uint32_t, double*);
 int64_t narwhal_geometry_core_tight_bbox_v1(const uint8_t*, size_t, uint32_t, double*);
+int64_t narwhal_geometry_core_edge_curves_v1(const uint8_t*, size_t, uint8_t*, size_t);
 
 /* Exact volume: output[5] = {volume, cx, cy, cz, error}; centre NaN for zero volume.
  * eps in (0, 1) is the integration epsilon; only_closed (0/1) counts only closed shells.

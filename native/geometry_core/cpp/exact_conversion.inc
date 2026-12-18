@@ -536,3 +536,74 @@ extern "C" std::int32_t narwhal_occt_adapter_tight_bbox(const std::uint8_t* data
     return kUnexpectedFailure;
   }
 }
+
+// occt_backend.edge_curves: every unique, non-degenerate edge of `shape` trimmed to its own
+// range and converted EXACTLY to a B-spline (GeomConvert; a circle stays rational degree 2).
+// Records, as doubles: {map index, degree, pole count, flat knot count, poles xyz (euclidean),
+// weights, flat clamped knots}. An edge without a 3-D curve or whose conversion throws is
+// skipped, as before. `required` receives the double count; kBufferTooSmall if `capacity` is
+// short.
+extern "C" std::int32_t narwhal_occt_adapter_edge_curves(const std::uint8_t* data,
+                                                         std::size_t length, double* out,
+                                                         std::size_t capacity,
+                                                         std::size_t* required) noexcept {
+  if (data == nullptr || length == 0 || required == nullptr || (capacity != 0 && out == nullptr)) {
+    return kInvalidArgument;
+  }
+  TopoDS_Shape shape;
+  try {
+    shape = deserialize_shape(data, length);
+  } catch (...) {
+    return kMalformedBrep;
+  }
+  try {
+    ShapeMap edges;
+    map_shapes(shape, TopAbs_EDGE, edges);
+    std::vector<double> records;
+    for (int index = 1; index <= edges.Extent(); ++index) {
+      try {
+        const TopoDS_Edge edge = TopoDS::Edge(edges.FindKey(index));
+        if (BRep_Tool::Degenerated(edge)) continue;
+        const BRepAdaptor_Curve adaptor(edge);
+        double first = adaptor.FirstParameter();
+        double last = adaptor.LastParameter();
+        const Handle(Geom_Curve) curve = BRep_Tool::Curve(edge, first, last);
+        if (curve.IsNull()) continue;
+        first = adaptor.FirstParameter();
+        last = adaptor.LastParameter();
+        const Handle(Geom_BSplineCurve) bs =
+            GeomConvert::CurveToBSplineCurve(new Geom_TrimmedCurve(curve, first, last));
+        const int n = bs->NbPoles();
+        std::vector<double> knots;
+        for (int k = 1; k <= bs->NbKnots(); ++k) {
+          for (int m = 0; m < bs->Multiplicity(k); ++m) knots.push_back(bs->Knot(k));
+        }
+        if (static_cast<int>(knots.size()) == n + bs->Degree() + 1) {
+          knots.erase(knots.begin());
+          knots.pop_back();
+        }
+        std::vector<double> record = {static_cast<double>(index),
+                                      static_cast<double>(bs->Degree()),
+                                      static_cast<double>(n),
+                                      static_cast<double>(knots.size())};
+        for (int i = 1; i <= n; ++i) {
+          const gp_Pnt q = bs->Pole(i);
+          record.insert(record.end(), {q.X(), q.Y(), q.Z()});
+        }
+        for (int i = 1; i <= n; ++i) record.push_back(bs->Weight(i));
+        record.insert(record.end(), knots.begin(), knots.end());
+        records.insert(records.end(), record.begin(), record.end());
+      } catch (const Standard_Failure&) {
+        continue;
+      }
+    }
+    *required = records.size();
+    if (capacity < records.size()) return kBufferTooSmall;
+    if (!records.empty()) std::memcpy(out, records.data(), records.size() * sizeof(double));
+    return kOk;
+  } catch (const Standard_Failure&) {
+    return kKernelFailure;
+  } catch (...) {
+    return kUnexpectedFailure;
+  }
+}

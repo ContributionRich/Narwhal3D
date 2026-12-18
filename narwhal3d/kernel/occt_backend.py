@@ -616,65 +616,37 @@ def edge_curves(shape):
 
     Knots are flattened to rhino3dm's convention (the full clamped vector minus its first and
     last) so the same `wire_from_curve`/`curve_recipe` vocabulary round-trips.
-    """
-    _need()
-    from OCP.BRep import BRep_Tool
-    from OCP.BRepAdaptor import BRepAdaptor_Curve
-    from OCP.Geom import Geom_TrimmedCurve
-    from OCP.GeomConvert import GeomConvert
-    from OCP.TopAbs import TopAbs_ShapeEnum
-    from OCP.TopExp import TopExp
-    from OCP.TopoDS import TopoDS
-    # MEASURED, cadquery-ocp 8.0.1: there is NO `TopTools_IndexedMapOfShape` -- OCP.TopTools
-    # holds only the format-version enums and a couple of helpers. The template instantiation
-    # lives in OCP.collections as `IndexedMap_TopoDS_Shape_TopTools_ShapeMapHasher`, the same
-    # relocation as the Array1/Array2 types.
-    from OCP.collections import (
-        IndexedMap_TopoDS_Shape_TopTools_ShapeMapHasher as TopTools_IndexedMapOfShape)
 
-    # Each edge is shared by TWO faces, so a TopExp_Explorer visits it twice and emitting
-    # both would DOUBLE every wireframe curve. MEASURED: the explorer returned 30 curves for
-    # a 9-face union whose real edge count is 15. An ad-hoc hash of the edge was not a
-    # reliable key either, so this uses OCCT's own unique-shape map, which is exactly what it
-    # is for. A duplicated wireframe would quietly undermine the one tool whose job is to let
-    # the user VERIFY the geometry.
-    emap = TopTools_IndexedMapOfShape()
-    TopExp.MapShapes_s(shape, TopAbs_ShapeEnum.TopAbs_EDGE, emap)
-    out = []
-    for idx in range(1, emap.Extent() + 1):
-        edge = TopoDS.Edge(emap.FindKey(idx))
-        try:
-            if BRep_Tool.Degenerated_s(edge):
-                continue          # a pole/seam degeneracy is not a drawable edge
-            adaptor = BRepAdaptor_Curve(edge)
-            first, last = adaptor.FirstParameter(), adaptor.LastParameter()
-            curve = BRep_Tool.Curve_s(edge, first, last)
-            if curve is None:
-                continue
-            bs = GeomConvert.CurveToBSplineCurve_s(Geom_TrimmedCurve(curve, first, last))
-            n = bs.NbPoles()
-            poles, weights = [], []
-            for i in range(1, n + 1):
-                q = bs.Pole(i)
-                poles.append([q.X(), q.Y(), q.Z()])        # EUCLIDEAN here
-                weights.append(bs.Weight(i))
-            flat = []
-            for i in range(1, bs.NbKnots() + 1):
-                flat.extend([bs.Knot(i)] * bs.Multiplicity(i))
-            # rhino3dm omits the first and last of the full clamped vector
-            if len(flat) == n + bs.Degree() + 1:
-                flat = flat[1:-1]
-            # `index` is the edge's position in OCCT's unique-shape map, and it is the
-            # HANDLE a caller uses to bevel that one edge. It must be carried explicitly:
-            # degenerate edges and conversion failures are skipped above, so the position in
-            # this returned list is NOT the map index, and using the list position would
-            # silently bevel the wrong edge.
-            out.append({"ctype": "nurbs", "degree": bs.Degree(), "poles": poles,
-                        "weights": weights, "knots": flat, "periodic": False,
-                        "index": idx})
-        except Exception:  # noqa: BLE001
-            continue
-    return out
+    Each edge appears ONCE (OCCT's unique-shape map; an explorer visits shared edges twice)
+    and carries its map ``index``, the handle a bevel uses. NATIVE
+    (`narwhal_geometry_core_edge_curves_v1`); Python only serializes the shape.
+    """
+    import ctypes
+    import json
+    from .. import native_geometry
+
+    _need()
+    data = bytes(shape_to_bytes(shape, triangles=False))
+    if not 0 < len(data) <= native_geometry.MAX_BUFFER_BYTES:
+        raise KernelError("edge curve input exceeds transport budget")
+    bytep = ctypes.POINTER(ctypes.c_ubyte)
+    source = (ctypes.c_ubyte * len(data)).from_buffer_copy(data)
+    with native_geometry._lock:
+        binding = native_geometry._load_locked()
+        if binding is None or not hasattr(binding.library, "narwhal_geometry_core_edge_curves_v1"):
+            raise KernelError("native edge curves unavailable")
+        fn = binding.library.narwhal_geometry_core_edge_curves_v1
+        fn.argtypes = [bytep, ctypes.c_size_t, bytep, ctypes.c_size_t]
+        fn.restype = ctypes.c_int64
+        size = int(fn(source, len(data), None, 0))
+        if size > 0:
+            out = (ctypes.c_ubyte * size)()
+            written = int(fn(source, len(data), out, size))
+            if written != size:
+                raise KernelError(f"native edge curves changed size ({written})")
+    if size <= 0:
+        raise KernelError(f"native edge curves refused ({size})")
+    return json.loads(bytes(out))
 
 
 def face_summary_list(shape):
