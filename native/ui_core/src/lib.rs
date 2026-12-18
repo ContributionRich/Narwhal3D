@@ -116,6 +116,10 @@ pub mod ui_snap_marker;
 pub mod ui_subobject_preview_snapshot;
 pub mod ui_sweep_marker_draw_hit;
 mod unicode16;
+pub mod view_cube;
+mod view_cube_ffi;
+#[cfg(test)]
+mod view_cube_tests;
 mod view_math;
 mod viewport_chrome;
 mod viewport_chrome_ffi;
