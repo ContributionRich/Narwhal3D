@@ -40,9 +40,79 @@ pub const COMMAND_ALLOWLIST: [CommandId; 6] = [
 const MAX_INPUTS: usize = 64;
 
 #[derive(Clone, Debug, PartialEq)]
+pub(crate) enum ArrayKind {
+    Linear {
+        offset: [f64; 3],
+    },
+    /// Each copy is rotated `angle_degrees` further about the axis through `center`.
+    Polar {
+        center: [f64; 3],
+        axis: [f64; 3],
+        angle_degrees: f64,
+    },
+}
+
+fn vec3(v: &Value, nonzero: bool) -> Result<[f64; 3], &'static str> {
+    let a = v
+        .as_array()
+        .filter(|a| a.len() == 3)
+        .ok_or("invalid_arguments")?;
+    let mut out = [0.0; 3];
+    for (o, x) in out.iter_mut().zip(a) {
+        *o = x
+            .as_f64()
+            .filter(|x| x.is_finite() && x.abs() <= 1e6)
+            .ok_or("invalid_arguments")?;
+    }
+    if nonzero && out.iter().map(|x| x * x).sum::<f64>().sqrt() < 1e-12 {
+        return Err("invalid_arguments");
+    }
+    Ok(out)
+}
+
+fn one_uuid(v: &Value) -> Result<Id, &'static str> {
+    v.as_str()
+        .filter(|s| is_uuid(s))
+        .and_then(Id::parse_uuid)
+        .filter(|id| *id != Id::NIL)
+        .ok_or("invalid_arguments")
+}
+
+fn opt_bool(v: Option<&Value>) -> Result<Option<bool>, &'static str> {
+    match v {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Bool(b)) => Ok(Some(*b)),
+        _ => Err("invalid_arguments"),
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Ext {
     Undo,
     Redo,
+    /// #1039: null/absent preserves.
+    UpdateLayer {
+        layer: Id,
+        name: Option<String>,
+        color: Option<[u8; 3]>,
+        visible: Option<bool>,
+        locked: Option<bool>,
+        make_current: bool,
+    },
+    /// #1041: reflect across the plane through `origin` with `normal`.
+    Mirror {
+        source: Id,
+        origin: [f64; 3],
+        normal: [f64; 3],
+    },
+    /// #1041: `count` total instances (the source + count-1 new copies).
+    Array {
+        source: Id,
+        count: usize,
+        kind: ArrayKind,
+    },
+    /// #1051 ops this host cannot perform exactly yet: refused by name before review.
+    Unavailable(&'static str),
     Delete(Vec<Id>),
     Command {
         id: CommandId,
@@ -57,6 +127,7 @@ pub(crate) struct ExtBatch {
     request_id: String,
     label: String,
     step_id: String,
+    step_name: String,
     ext: Ext,
 }
 
@@ -139,7 +210,21 @@ pub(crate) fn parse(args: &Map<String, Value>) -> Result<Option<ExtBatch>, &'sta
             steps
                 .iter()
                 .filter_map(|s| s["action"]["op"].as_str())
-                .find(|op| matches!(*op, "undo" | "redo" | "delete" | "command"))
+                .find(|op| {
+                    matches!(
+                        *op,
+                        "undo"
+                            | "redo"
+                            | "delete"
+                            | "command"
+                            | "update_layer"
+                            | "mirror"
+                            | "array"
+                            | "offset_curve"
+                            | "split_curve"
+                            | "trim_curve"
+                    )
+                })
         });
     let Some(Some(op)) = op else { return Ok(None) };
     let request_id = request_id(args)?;
@@ -190,6 +275,110 @@ pub(crate) fn parse(args: &Map<String, Value>) -> Result<Option<ExtBatch>, &'sta
     let action = step["action"].as_object().ok_or("invalid_arguments")?;
     let only = |allowed: &[&str]| action.keys().all(|k| allowed.contains(&k.as_str()));
     let ext = match op {
+        "update_layer"
+            if !publish
+                && only(&[
+                    "op",
+                    "layer_id",
+                    "name",
+                    "color",
+                    "visible",
+                    "locked",
+                    "make_current",
+                ]) =>
+        {
+            let layer = one_uuid(action.get("layer_id").ok_or("invalid_arguments")?)?;
+            let name = match action.get("name") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(n))
+                    if !n.trim().is_empty()
+                        && n.len() <= 255
+                        && !n.chars().any(char::is_control) =>
+                {
+                    Some(n.clone())
+                }
+                _ => return Err("invalid_arguments"),
+            };
+            let color = match action.get("color") {
+                None | Some(Value::Null) => None,
+                Some(c) => Some(
+                    serde_json::from_value::<[u8; 3]>(c.clone())
+                        .map_err(|_| "invalid_arguments")?,
+                ),
+            };
+            let (visible, locked) = (
+                opt_bool(action.get("visible"))?,
+                opt_bool(action.get("locked"))?,
+            );
+            let make_current = opt_bool(action.get("make_current"))?.unwrap_or(false);
+            if name.is_none()
+                && color.is_none()
+                && visible.is_none()
+                && locked.is_none()
+                && !make_current
+            {
+                return Err("invalid_arguments");
+            }
+            Ext::UpdateLayer {
+                layer,
+                name,
+                color,
+                visible,
+                locked,
+                make_current,
+            }
+        }
+        "mirror" if publish && action.len() == 4 && only(&["op", "source", "origin", "normal"]) => {
+            Ext::Mirror {
+                source: one_uuid(&action["source"])?,
+                origin: vec3(&action["origin"], false)?,
+                normal: vec3(&action["normal"], true)?,
+            }
+        }
+        "array"
+            if publish
+                && only(&[
+                    "op",
+                    "source",
+                    "kind",
+                    "count",
+                    "offset",
+                    "center",
+                    "axis",
+                    "angle_degrees",
+                ]) =>
+        {
+            let count = action
+                .get("count")
+                .and_then(Value::as_u64)
+                .filter(|c| (2..=64).contains(c))
+                .ok_or("invalid_arguments")? as usize;
+            let kind = match action.get("kind").and_then(Value::as_str) {
+                Some("linear") if action.len() == 5 => ArrayKind::Linear {
+                    offset: vec3(action.get("offset").ok_or("invalid_arguments")?, true)?,
+                },
+                Some("polar") if action.len() == 7 => ArrayKind::Polar {
+                    center: vec3(action.get("center").ok_or("invalid_arguments")?, false)?,
+                    axis: vec3(action.get("axis").ok_or("invalid_arguments")?, true)?,
+                    angle_degrees: action
+                        .get("angle_degrees")
+                        .and_then(Value::as_f64)
+                        .filter(|a| a.is_finite() && *a != 0.0 && a.abs() <= 360.0)
+                        .ok_or("invalid_arguments")?,
+                },
+                _ => return Err("invalid_arguments"),
+            };
+            Ext::Array {
+                source: one_uuid(&action["source"])?,
+                count,
+                kind,
+            }
+        }
+        // MEASURED: command_core at this base has no Offset/Split/Trim session (ids 33-36
+        // reserved upstream), and host_document has no exact curve offset/intersection.
+        "offset_curve" | "split_curve" | "trim_curve" => {
+            Ext::Unavailable("native_curve_edit_unavailable")
+        }
         "undo" | "redo" if publish && action.len() == 1 => {
             if op == "undo" {
                 Ext::Undo
@@ -284,6 +473,7 @@ pub(crate) fn parse(args: &Map<String, Value>) -> Result<Option<ExtBatch>, &'sta
         request_id,
         label: label.into(),
         step_id: step_id.into(),
+        step_name: name.into(),
         ext,
     }))
 }
@@ -310,6 +500,17 @@ impl HostAutomation {
             Ext::Command { objects, .. } => objects
                 .iter()
                 .find_map(|id| doc.object(*id).is_none().then_some("object_not_found")),
+            Ext::UpdateLayer {
+                layer,
+                visible,
+                locked,
+                name,
+                ..
+            } => layer_edit_refusal(doc, facts, *layer, *visible, *locked, name.as_deref()),
+            Ext::Mirror { source, .. } | Ext::Array { source, .. } => {
+                doc.object(*source).is_none().then_some("object_not_found")
+            }
+            Ext::Unavailable(code) => Some(*code),
         };
         if facts.active_command.is_some() {
             return Ok(refused(self, &b.request_id, "modeling_context_unavailable"));
@@ -334,6 +535,29 @@ impl HostAutomation {
             } => json!({"op":"command","name":name,
                 "options":options.iter().map(|(k, v)| json!([k, v])).collect::<Vec<_>>(),"points":points,
                 "objects":objects.iter().map(Id::to_uuid_string).collect::<Vec<_>>()}),
+            Ext::UpdateLayer {
+                layer,
+                name,
+                color,
+                visible,
+                locked,
+                make_current,
+            } => json!({"op":"update_layer",
+                "layer_id":layer.to_uuid_string(),"name":name,"color":color,"visible":visible,"locked":locked,
+                "make_current":make_current}),
+            Ext::Mirror {
+                source,
+                origin,
+                normal,
+            } => json!({"op":"mirror","source":source.to_uuid_string(),
+                "origin":origin,"normal":normal}),
+            Ext::Array {
+                source,
+                count,
+                kind,
+            } => json!({"op":"array","source":source.to_uuid_string(),
+                "count":count,"kind":format!("{kind:?}")}),
+            Ext::Unavailable(_) => return Err("read_failed"),
         };
         let fingerprint = crate::fingerprint(&self.session_id(), doc);
         self.pending = Some(Staged {
@@ -344,7 +568,9 @@ impl HostAutomation {
                 summary,
             },
             ticket: None,
-            batch: json!({"label":b.label,"step":b.step_id,"fingerprint":fingerprint,"ext":ext_json(&b.ext)}),
+            batch: json!({"label":b.label,"step":b.step_id,"fingerprint":fingerprint,"ext":ext_json(&b.ext),
+                "name":b.step_name,"request_id":b.request_id}),
+            ext: Some(b.ext.clone()),
         });
         Ok(
             json!({"status":"awaiting_local_review","request_id":b.request_id,"applied":false,"poll_tool":"narwhal.model_result"}),
@@ -390,6 +616,10 @@ fn ext_json(e: &Ext) -> Value {
             json!({"delete": ids.iter().map(Id::to_uuid_string).collect::<Vec<_>>()})
         }
         Ext::Command { name, .. } => json!({"command": name}),
+        Ext::UpdateLayer { .. } => json!("update_layer"),
+        Ext::Mirror { .. } => json!("mirror"),
+        Ext::Array { .. } => json!("array"),
+        Ext::Unavailable(code) => json!(code),
     }
 }
 
@@ -444,7 +674,15 @@ pub(crate) fn decide(
         .as_str()
         .unwrap_or_default()
         .to_string();
-    let ext = reparse(&staged)?;
+    let ext = staged.ext.clone().ok_or("nothing_pending")?;
+    let component = staged.batch["name"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    let token = staged.batch["request_id"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
     let before = doc.revision();
     let outcome: Result<Value, &'static str> = match ext {
         Ext::Undo => auto.undo_allowed(doc).and_then(|_| doc.undo().map_err(|_| "undo_failed")).map(|name| {
@@ -461,6 +699,18 @@ pub(crate) fn decide(
             run_command(auto, doc, facts, id, &name, &options, &points, &objects, &label)
                 .inspect(|_| auto.note_published(doc))
         }
+        Ext::UpdateLayer { layer, name, color, visible, locked, make_current } => {
+            update_layer(auto, doc, facts, layer, name, color, visible, locked, make_current, &label)
+        }
+        Ext::Mirror { source, origin, normal } => {
+            copies(doc, source, &[mirror_matrix(origin, normal)], &label, &component, &token)
+                .inspect(|_| auto.note_published(doc))
+        }
+        Ext::Array { source, count, kind } => {
+            let ms: Vec<[f64; 16]> = (1..count).map(|i| array_matrix(&kind, i as f64)).collect();
+            copies(doc, source, &ms, &label, &component, &token).inspect(|_| auto.note_published(doc))
+        }
+        Ext::Unavailable(code) => Err(code),
     };
     let result = match outcome {
         Ok(mut out) => {
@@ -476,50 +726,6 @@ pub(crate) fn decide(
         ),
     };
     Ok(json!({"status":"modeling_recorded","result":result}))
-}
-
-fn reparse(staged: &Staged) -> Result<Ext, &'static str> {
-    // The staged summary holds everything; rebuild the op from it (never from new input).
-    let s = &staged.review.summary;
-    Ok(match s["op"].as_str() {
-        Some("undo") => Ext::Undo,
-        Some("redo") => Ext::Redo,
-        Some("delete") => Ext::Delete(
-            s["objects"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|o| o["object_id"].as_str().and_then(Id::parse_uuid))
-                .collect(),
-        ),
-        Some("command") => {
-            let catalog = Catalog::build(&native_facts());
-            let name = s["name"].as_str().unwrap_or_default().to_string();
-            let Some(Executor::Native(id)) = catalog.resolve(&name).map(|e| e.executor.clone())
-            else {
-                return Err("command_not_allowed");
-            };
-            Ext::Command {
-                id,
-                name,
-                options: s["options"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|p| Some((p[0].as_str()?.to_string(), p[1].as_str()?.to_string())))
-                    .collect(),
-                points: serde_json::from_value(s["points"].clone())
-                    .map_err(|_| "invalid_arguments")?,
-                objects: s["objects"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|o| o.as_str().and_then(Id::parse_uuid))
-                    .collect(),
-            }
-        }
-        _ => return Err("invalid_arguments"),
-    })
 }
 
 fn delete(doc: &mut Document, ids: &[Id], label: &str) -> Result<Value, &'static str> {
@@ -646,6 +852,16 @@ fn run_command(
     }
     if queue.next().is_some() {
         return Err("command_input_unused");
+    }
+    for id in &created {
+        let o = tx
+            .document()
+            .object(*id)
+            .ok_or("command_publication_failed")?
+            .clone();
+        let tagged = crate::exec::tag(tx.document(), &o, label, &format!("command:{label}"))?;
+        tx.replace_object(tagged)
+            .map_err(|_| "command_publication_failed")?;
     }
     let objects: Vec<Value> = created.iter().filter_map(|id| tx.document().object(*id)).map(|o| json!({
         "object_id":o.id.to_uuid_string(),"name":o.attributes.name,"type":crate::reads::storage_type(&o.geometry.class)})).collect();
@@ -816,6 +1032,7 @@ pub(crate) fn save_tool(
         },
         ticket: None,
         batch: json!({"format":format}),
+        ext: None,
     });
     Ok(
         json!({"status":"awaiting_local_confirmation","request_id":id,"saved":false,"poll_tool":"narwhal.save_result"}),
@@ -865,4 +1082,165 @@ fn native_facts() -> CatalogFacts {
         document_adapter: true,
         ..Default::default()
     }
+}
+
+// ---- layer edits (#1039) ------------------------------------------------------------------
+
+/// Refusals for an update_layer request (also re-checked at execution).
+fn layer_edit_refusal(
+    doc: &Document,
+    facts: &HostFacts,
+    layer: Id,
+    visible: Option<bool>,
+    locked: Option<bool>,
+    name: Option<&str>,
+) -> Option<&'static str> {
+    let Some(l) = doc.layer(layer) else {
+        return Some("layer_not_found");
+    };
+    // MEASURED (Rhino): the current layer cannot be hidden or locked.
+    if facts.current_layer == Some(layer) && (visible == Some(false) || locked == Some(true)) {
+        return Some("current_layer_cannot_be_hidden_or_locked");
+    }
+    // Sibling uniqueness, as create_layer.
+    if let Some(n) = name
+        && doc
+            .layers()
+            .iter()
+            .any(|o| o.id != l.id && o.parent == l.parent && o.name.eq_ignore_ascii_case(n))
+    {
+        return Some("layer_name_conflict");
+    }
+    None
+}
+
+#[allow(clippy::too_many_arguments)]
+fn update_layer(
+    auto: &mut HostAutomation,
+    doc: &mut Document,
+    facts: &HostFacts,
+    layer: Id,
+    name: Option<String>,
+    color: Option<[u8; 3]>,
+    visible: Option<bool>,
+    locked: Option<bool>,
+    make_current: bool,
+    label: &str,
+) -> Result<Value, &'static str> {
+    if let Some(code) = layer_edit_refusal(doc, facts, layer, visible, locked, name.as_deref()) {
+        return Err(code);
+    }
+    let mut l = doc.layer(layer).ok_or("layer_not_found")?.clone();
+    if make_current
+        && (visible == Some(false)
+            || locked == Some(true)
+            || (visible.is_none() && !l.visible)
+            || (locked.is_none() && l.locked))
+    {
+        return Err("current_layer_cannot_be_hidden_or_locked");
+    }
+    if let Some(n) = name {
+        l.name = n;
+    }
+    if let Some(c) = color {
+        l.color = [c[0], c[1], c[2], 255];
+    }
+    if let Some(v) = visible {
+        l.visible = v;
+    }
+    if let Some(k) = locked {
+        l.locked = k;
+    }
+    let row = json!({"layer_id":l.id.to_uuid_string(),"name":l.name,"color":l.color,"visible":l.visible,"locked":l.locked});
+    let mut tx = doc.begin(&format!("AI {label}"));
+    tx.set_layer(l).map_err(|_| "layer_not_found")?;
+    let recorded = tx.commit();
+    if recorded {
+        auto.note_published(doc);
+    }
+    // The current layer is host state (not document history): a queued host action.
+    if make_current {
+        auto.actions.push(crate::HostAction::SetCurrentLayer(layer));
+    }
+    Ok(
+        json!({"applied":true,"objects":[],"layer":row,"current_layer_requested":make_current,"undo_recorded":recorded}),
+    )
+}
+
+// ---- mirror / array (#1041) --------------------------------------------------------------
+
+/// Reflection across the plane through `o` with normal `n`: p' = p - 2((p-o).n)n. Row-major.
+pub(crate) fn mirror_matrix(o: [f64; 3], n: [f64; 3]) -> [f64; 16] {
+    let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+    let n = [n[0] / len, n[1] / len, n[2] / len];
+    let d = o[0] * n[0] + o[1] * n[1] + o[2] * n[2];
+    let mut m = [0.0; 16];
+    for i in 0..3 {
+        for j in 0..3 {
+            m[i * 4 + j] = f64::from(u8::from(i == j)) - 2.0 * n[i] * n[j];
+        }
+        m[i * 4 + 3] = 2.0 * d * n[i];
+    }
+    m[15] = 1.0;
+    m
+}
+
+pub(crate) fn array_matrix(kind: &ArrayKind, i: f64) -> [f64; 16] {
+    match kind {
+        ArrayKind::Linear { offset } => crate::exec::transform_matrix(
+            [offset[0] * i, offset[1] * i, offset[2] * i],
+            [1.0; 3],
+            [0.0; 3],
+            0.0,
+            [0.0, 0.0, 1.0],
+        ),
+        ArrayKind::Polar {
+            center,
+            axis,
+            angle_degrees,
+        } => crate::exec::transform_matrix([0.0; 3], [1.0; 3], *center, angle_degrees * i, *axis),
+    }
+}
+
+/// New exact copies of `source`, one per matrix, in ONE Undo record. Exact: openNURBS
+/// transforms the geometry itself; an OCCT master is refused (only the kernel may move it).
+fn copies(
+    doc: &mut Document,
+    source: Id,
+    ms: &[[f64; 16]],
+    label: &str,
+    component: &str,
+    token: &str,
+) -> Result<Value, &'static str> {
+    let mut made = Vec::new();
+    for m in ms {
+        let moved = doc
+            .transformed_object(source, m)
+            .map_err(|_| "analytic_master_transform_unavailable")?;
+        let mut copy = doc
+            .duplicate_object(source)
+            .map_err(|_| "object_not_found")?;
+        copy.geometry = moved.geometry;
+        copy.attributes.name = component.to_string();
+        made.push(crate::exec::tag(doc, &copy, component, token)?);
+    }
+    let mut tx = doc.begin(&format!("AI {label}"));
+    let mut rows = Vec::new();
+    for o in made {
+        let id = tx
+            .add_object(o)
+            .map_err(|_| "modeling_publication_failed")?;
+        let bytes = tx
+            .document()
+            .geometry_archive(id)
+            .map_err(|_| "modeling_publication_failed")?;
+        let (b, faces, solid) = narwhal_host_document::geometry_facts(&bytes)
+            .map_err(|_| "modeling_publication_failed")?;
+        rows.push(
+            json!({"object_id":id.to_uuid_string(),"bounds":[[b[0],b[1],b[2]],[b[3],b[4],b[5]]],
+            "brep_faces":faces,"solid":solid}),
+        );
+    }
+    tx.commit();
+    Ok(json!({"applied":true,"objects":rows,"undo":format!("AI {label}")}))
 }

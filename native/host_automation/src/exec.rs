@@ -134,6 +134,8 @@ pub(crate) fn decide_model(
     let layer = facts.current_layer.ok_or("modeling_context_unavailable")?;
     let undo_name = format!("AI {}", batch.label);
     let before = doc.undo_count();
+    // MEASURED (ai_modeling publish_steps): token = "<conversation>:<serial>".
+    let token = format!("{}:{}", ticket.owner.conversation, ticket.serial);
     let outcome = run(
         doc,
         auto.producer.as_mut(),
@@ -141,6 +143,7 @@ pub(crate) fn decide_model(
         layer,
         tolerance,
         &undo_name,
+        &token,
     );
     let (conversation, binding) = auto.conversation();
     match outcome {
@@ -185,6 +188,7 @@ fn run(
     layer: Id,
     tolerance: f64,
     undo_name: &str,
+    token: &str,
 ) -> Result<Value, Failure> {
     let mut built: HashMap<String, Built> = HashMap::new();
     for step in &batch.steps {
@@ -211,10 +215,12 @@ fn run(
                 created_layer = Some(row);
             }
             Built::Object {
-                mut object,
+                object,
                 closed,
                 volume,
             } => {
+                // MEASURED: every published object carries NarwhalAI.Component/Batch.
+                let mut object = tag(tx.document(), &object, &step.name, token).map_err(fail)?;
                 let id = match &step.replace {
                     Some(target) => {
                         let target = Id::parse_uuid(target).ok_or(fail("replacement_changed"))?;
@@ -245,6 +251,19 @@ fn run(
         output["layer"] = layer;
     }
     Ok(output)
+}
+
+pub(crate) fn tag(
+    doc: &Document,
+    object: &Object,
+    component: &str,
+    token: &str,
+) -> Result<Object, &'static str> {
+    let o = doc
+        .object_with_geometry_user_string(object, "NarwhalAI.Component", Some(component))
+        .map_err(|_| "modeling_publication_failed")?;
+    doc.object_with_geometry_user_string(&o, "NarwhalAI.Batch", Some(token))
+        .map_err(|_| "modeling_publication_failed")
 }
 
 enum Built {

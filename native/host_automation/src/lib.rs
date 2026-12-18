@@ -33,6 +33,7 @@
 mod exec;
 mod extension;
 mod reads;
+mod ui;
 
 use narwhal_automation::conversation::{Binding, Config, Conversation};
 use narwhal_automation::host_service::Outcome;
@@ -66,6 +67,33 @@ pub const MODELING_TOOLS: [&str; 3] = [
 ];
 /// EXTENSION (#1047): save with local consent, polled like `narwhal.export_result`.
 pub const SAVE_TOOLS: [&str; 2] = ["narwhal.save", "narwhal.save_result"];
+/// EXTENSION (#1049): read-only UI state; served in every scope like the other reads.
+pub const UI_READ_TOOLS: [&str; 1] = ["narwhal.ui_state"];
+/// EXTENSION (#1046/#1049): view-only actions (no geometry, no Undo), modeling scope like
+/// `narwhal.frame`. Queued as [`HostAction`]s the host drains.
+pub const VIEW_TOOLS: [&str; 2] = ["narwhal.view", "narwhal.show_panel"];
+
+/// A view-only request the host performs on its next frame ([`HostAutomation::take_actions`]).
+#[derive(Clone, Debug, PartialEq)]
+pub enum HostAction {
+    /// top|bottom|front|back|left|right|perspective
+    StandardView(String),
+    NamedView(String),
+    /// perspective|parallel
+    Projection(String),
+    DisplayMode(String),
+    ShowPanel(String),
+    SetCurrentLayer(Id),
+}
+
+/// One dock panel as the host shows it (#1049).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Panel {
+    pub id: String,
+    pub open: bool,
+    pub tabs: Vec<String>,
+    pub active_tab: Option<String>,
+}
 
 /// MEASURED: `automation_tools.SAFE_ERRORS`; anything else crosses as `read_failed`.
 pub const SAFE_ERRORS: [&str; 9] = [
@@ -96,6 +124,14 @@ pub struct HostFacts {
     /// The active viewport's construction plane, `None` when no viewport exists (#1045).
     pub cplane: Option<Frame>,
     pub view: Option<ViewFact>,
+    /// Named views and display modes that exist (validation for `narwhal.view`).
+    pub named_views: Vec<String>,
+    pub display_modes: Vec<String>,
+    /// Dock panels, the command-line prompt with its listed options, recent history.
+    pub panels: Vec<Panel>,
+    pub prompt: Option<String>,
+    pub prompt_options: Vec<String>,
+    pub history: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -137,6 +173,7 @@ pub(crate) struct Staged {
     pub review: Review,
     pub ticket: Option<Ticket>,
     pub batch: Value,
+    pub ext: Option<extension::Ext>,
 }
 
 /// The native host's automation service state. One per attached session.
@@ -151,6 +188,7 @@ pub struct HostAutomation {
     pub(crate) pending: Option<Staged>,
     pub(crate) used_ids: std::collections::BTreeSet<String>,
     pub(crate) ext: extension::Records,
+    pub(crate) actions: Vec<HostAction>,
 }
 
 const MAX_SESSION: usize = 256;
@@ -193,6 +231,7 @@ impl HostAutomation {
             pending: None,
             used_ids: Default::default(),
             ext: Default::default(),
+            actions: Vec::new(),
         })
     }
 
@@ -204,12 +243,17 @@ impl HostAutomation {
 
     /// The allowlist to hand `Service::new` (sorted, as the Blender host does).
     pub fn tools(&self) -> Vec<String> {
-        let mut tools: Vec<String> = READ_TOOLS.iter().map(|s| s.to_string()).collect();
+        let mut tools: Vec<String> = READ_TOOLS
+            .iter()
+            .chain(UI_READ_TOOLS.iter())
+            .map(|s| s.to_string())
+            .collect();
         if self.modeling {
             tools.extend(
                 MODELING_TOOLS
                     .iter()
                     .chain(SAVE_TOOLS.iter())
+                    .chain(VIEW_TOOLS.iter())
                     .map(|s| s.to_string()),
             );
         }
@@ -229,6 +273,11 @@ impl HostAutomation {
         service.tick(now, facts.ui_ready, &mut |tool, args| {
             self.execute(doc, facts, tool, args)
         });
+    }
+
+    /// View-only actions requested since the last call; the host performs them in order.
+    pub fn take_actions(&mut self) -> Vec<HostAction> {
+        std::mem::take(&mut self.actions)
     }
 
     /// The batch waiting for local review, if any.
@@ -270,6 +319,20 @@ impl HostAutomation {
         tool: &str,
         args: &Map<String, Value>,
     ) -> Result<Value, &'static str> {
+        if UI_READ_TOOLS.contains(&tool) {
+            if !facts.ui_ready {
+                return Err("application_unavailable");
+            }
+            return ui::ui_state(facts, args);
+        }
+        if VIEW_TOOLS.contains(&tool) {
+            if !self.modeling {
+                return Err("tool_not_allowed");
+            }
+            let action = ui::view_action(facts, tool, args)?;
+            self.actions.push(action.clone());
+            return Ok(ui::queued(&action));
+        }
         let modeling_tool = MODELING_TOOLS.contains(&tool) || SAVE_TOOLS.contains(&tool);
         if modeling_tool && !self.modeling {
             return Err("tool_not_allowed");
@@ -433,6 +496,7 @@ impl HostAutomation {
             },
             ticket: Some(ticket),
             batch: serde_json::to_value(&batch).map_err(|_| "read_failed")?,
+            ext: None,
         });
         Ok(
             json!({"status":"awaiting_local_review","request_id":request_id,"applied":false,

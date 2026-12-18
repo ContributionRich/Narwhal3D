@@ -36,6 +36,16 @@ auto.decide(&mut doc, &facts, allow)?;
 | `narwhal.model`, `narwhal.model_result`, `narwhal.model_cancel` | `automation_core` validator + Conversation/Gate stage, decide, consume, publication, lookup |
 | EXTENSION `undo`/`redo`/`delete`/`command` ops in `narwhal.model` | issues #1038, #1037, #1044 |
 | EXTENSION `narwhal.save`, `narwhal.save_result` | issue #1047 (save to current path only) |
+| EXTENSION `update_layer` (#1039), `mirror`/`array` (#1041) ops in `narwhal.model` | single-step batches, one Undo record each |
+| EXTENSION `narwhal.view` (#1046), `narwhal.show_panel` + `narwhal.ui_state` (#1049) | view-only: queued `HostAction`s, no Undo |
+
+The host drains `auto.take_actions()` every frame and performs each `HostAction`
+(standard/named view, projection, display mode, show panel, set current layer). Names
+are validated against `HostFacts.named_views/display_modes/panels`; unknown names are
+`object_not_found`. Published objects carry `NarwhalAI.Component`/`NarwhalAI.Batch`
+(MEASURED token `<conversation>:<serial>` for `narwhal.model`; OURS `<request_id>` for
+mirror/array and `command:<name>` for commands). `offset_curve`/`split_curve`/`trim_curve`
+are refused (`native_curve_edit_unavailable`): command_core has no such session at this base.
 
 Differences, all refused by name:
 
@@ -55,4 +65,4 @@ Differences, all refused by name:
 
 `cargo +1.95.0 test` with `NARWHAL_OPENNURBS_TREE`/`NARWHAL_OPENNURBS_BUILD` (see
 run_tests.sh). `tests/e2e.rs` frames real MCP requests through `host_service::Service`.
-`./mutate.sh`: 12 mutants, each must go RED.
+`./mutate.sh`: 20 mutants, each must go RED.

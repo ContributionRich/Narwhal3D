@@ -392,6 +392,18 @@ impl Document {
         Ok(out)
     }
 
+    /// `object` (possibly not yet in the document) with one geometry user string set or
+    /// removed. Additive (host_automation's NarwhalAI tags on new objects).
+    pub fn object_with_geometry_user_string(&self, object: &Object, key: &str, value: Option<&str>) -> Result<Object> {
+        let bytes = match &object.geometry.payload {
+            Payload::Archive(b) => b.clone(),
+            Payload::Source => self.geometry_archive(object.id)?,
+        };
+        let mut out = object.clone();
+        out.geometry = geometry_from(ffi::set_user_string(&bytes, key, value)?.into())?;
+        Ok(out)
+    }
+
     // ---- selection -------------------------------------------------------------------
     pub fn selection(&self) -> &BTreeSet<Id> {
         &self.selection

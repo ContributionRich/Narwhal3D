@@ -611,3 +611,54 @@ mod tests {
         );
     }
 }
+
+/// #1050: the in-app agent catalog and the MCP server's tool list must expose the same
+/// tools (underscore vs dot form), except the listed, explained exclusions.
+#[cfg(test)]
+mod parity {
+    use super::*;
+    use std::collections::BTreeSet;
+
+    const IN_APP_ONLY: &[&str] = &[];
+    /// MEASURED drift, each with its reason. Polling/cancel: the in-app loop receives
+    /// results from the host directly and cancels from the approval card, while an external
+    /// client must poll. The other four are in `definitions()` and handled in-app
+    /// (conversation.rs tool dispatch) but filtered out of `agent_definitions()`, the list
+    /// sent to the provider -- a recorded gap for #1050, not silently accepted.
+    const MCP_ONLY: &[&str] = &[
+        "narwhal.capture_view_result",
+        "narwhal.export_result",
+        "narwhal.model_result",
+        "narwhal.model_cancel",
+        "narwhal.draft",
+        "narwhal.rail_pipe_design",
+        "narwhal.reconcile_resume",
+        "narwhal.surface_net_variation",
+    ];
+
+    #[test]
+    fn in_app_agent_and_mcp_server_expose_the_same_tools() {
+        // SAFETY: single test reading the flag; no other thread mutates it.
+        unsafe { std::env::set_var("NARWHAL_AUTOMATION_MODELING", "reviewed-v1") };
+        let mcp: BTreeSet<String> = tool_list()
+            .into_iter()
+            .map(|t| t.name.to_string())
+            .collect();
+        let agent: BTreeSet<String> = narwhal_automation::catalog::agent_definitions()
+            .into_iter()
+            .map(|t| t.name.replacen("narwhal_", "narwhal.", 1))
+            .collect();
+        let missing_in_mcp: Vec<_> = agent
+            .difference(&mcp)
+            .filter(|n| !IN_APP_ONLY.contains(&n.as_str()))
+            .collect();
+        let missing_in_app: Vec<_> = mcp
+            .difference(&agent)
+            .filter(|n| !MCP_ONLY.contains(&n.as_str()))
+            .collect();
+        assert!(
+            missing_in_mcp.is_empty() && missing_in_app.is_empty(),
+            "in-app only: {missing_in_mcp:?}; MCP only: {missing_in_app:?}"
+        );
+    }
+}
