@@ -288,7 +288,7 @@ impl Scene {
         let mut renderer = Renderer::new(gpu, render::FORMAT);
         renderer.mode = mode;
         self.upload(gpu, &mut renderer);
-        let mut cam = self.views[1].camera.clone();
+        let mut cam = self.views[1].camera;
         cam.x0 = 0.0;
         cam.y0 = 0.0;
         cam.width = width as f64;
