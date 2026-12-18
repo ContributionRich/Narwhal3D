@@ -1233,6 +1233,7 @@ name = "narwhal-host"
 version = "0.1.0"
 dependencies = [
  "arboard",
+ "base64",
  "bytemuck",
  "narwhal-automation",
  "narwhal-document-core",

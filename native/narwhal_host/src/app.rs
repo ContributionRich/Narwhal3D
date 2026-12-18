@@ -6367,7 +6367,7 @@ mod structures {
 
 #[cfg(all(test, feature = "exact"))]
 mod exact_solids {
-    use super::tests::{app, typed};
+    use super::tests::{app, last, typed};
     use super::*;
 
     /// The last object's recipe and its exact OCCT face count.
@@ -6378,6 +6378,142 @@ mod exact_solids {
         };
         let d = crate::exact::tessellate("t", s, 0.1).unwrap();
         (serde_json::from_str(j).unwrap(), d.faces.len())
+    }
+
+    /// A solid with ONLY an OCCT master (no recipe, as a STEP import or a local edit
+    /// leaves it): Move transforms the master in OCCT and Boolean replays it exactly; both
+    /// stay masters (no recipe is invented), one Undo each, and what the document holds
+    /// (and exports) is what is drawn.
+    #[test]
+    fn master_only_solids_move_and_boolean_exactly() {
+        let mut a = app();
+        let bytes = crate::exact::replay(r#"{"kind":"cylinder","radius":2,"height":4}"#).unwrap();
+        let cyl = a
+            .history
+            .add(
+                &mut a.scene.doc,
+                Geometry::Solid(crate::exact::Source::Master(bytes)),
+            )
+            .unwrap();
+        a.scene.rebuild();
+        a.sync();
+        let held = |a: &App, name: &str| {
+            let o = a
+                .scene
+                .doc
+                .objects
+                .iter()
+                .find(|o| o.id_string() == name)
+                .expect("shown");
+            let d = a.history.authority.as_ref().unwrap();
+            let h = d
+                .doc
+                .object(narwhal_host_document::Id(o.id))
+                .unwrap()
+                .clone();
+            assert!(h.geometry.recipe().is_none(), "no recipe is invented");
+            let m = h.master.expect("an OCCT master");
+            (o.geometry.clone(), m.summary.as_ref().clone())
+        };
+        // The drawn solid is the held master (display coherent with the document).
+        let shown = |g: &Geometry, m: &serde_json::Map<String, serde_json::Value>| {
+            let Geometry::Solid(s @ crate::exact::Source::Master(_)) = g else {
+                panic!("{g:?}")
+            };
+            let d = crate::exact::tessellate("t", s, 0.01).unwrap();
+            let x = d.faces.iter().flat_map(|f| f.vertices.iter().map(|v| v[0]));
+            let lo = x.fold(f64::MAX, f64::min);
+            let b = m["bounds"][0].as_f64().unwrap();
+            assert!(lo >= b - 1e-9 && lo - b < 1e-2, "drawn {lo}, held {b}");
+            d.faces.len()
+        };
+        let lo_x =
+            |m: &serde_json::Map<String, serde_json::Value>| m["bounds"][0].as_f64().unwrap();
+        let volume = |m: &serde_json::Map<String, serde_json::Value>| m["volume"].as_f64().unwrap();
+        let pi16 = std::f64::consts::PI * 16.0;
+        let (_, m) = held(&a, &cyl);
+        assert!((volume(&m) - pi16).abs() < 1e-9, "{m:?}");
+        let undo = |a: &App| a.history.authority.as_ref().unwrap().doc.undo_count();
+
+        let n = undo(&a);
+        typed(&mut a, &format!("Move\n{cyl}\n\n0,0,0\n10,0,0\n"));
+        assert_eq!(undo(&a), n + 1, "{:?}", a.hud.cmd.transcript());
+        let (g, m) = held(&a, &cyl);
+        assert_eq!(shown(&g, &m), 3);
+        assert!((lo_x(&m) - 8.0).abs() < 1e-9, "{m:?}");
+        assert_eq!(
+            m["face_types"],
+            serde_json::json!({"CYLINDER": 1, "PLANE": 2})
+        );
+        assert!((volume(&m) - pi16).abs() < 1e-9);
+
+        // Copy: the copy is the master transformed in OCCT (no recipe), one Undo.
+        let n = undo(&a);
+        let before: Vec<String> = a.scene.doc.objects.iter().map(|o| o.id_string()).collect();
+        typed(&mut a, &format!("Copy\n{cyl}\n\n0,0,0\n0,20,0\n\n"));
+        assert_eq!(undo(&a), n + 1, "{:?}", a.hud.cmd.transcript());
+        let copy = a
+            .scene
+            .doc
+            .objects
+            .iter()
+            .map(|o| o.id_string())
+            .find(|k| !before.contains(k))
+            .expect("a copy");
+        let (g, m) = held(&a, &copy);
+        assert_eq!(shown(&g, &m), 3);
+        assert!(
+            (m["bounds"][1].as_f64().unwrap() - 18.0).abs() < 1e-9,
+            "{m:?}"
+        );
+        typed(&mut a, "Undo\n");
+        assert_eq!(a.scene.doc.objects.len(), 1);
+
+        // BooleanDifference: a recipe box minus the master cylinder.
+        let bx = a
+            .history
+            .add(
+                &mut a.scene.doc,
+                Geometry::Solid(crate::exact::Source::Recipe(
+                    r#"{"kind":"box","dx":10,"dy":10,"dz":4,"xform":[1,0,0,5,0,1,0,-5,0,0,1,0,0,0,0,1]}"#
+                        .into(),
+                )),
+            )
+            .unwrap();
+        a.scene.rebuild();
+        a.sync();
+        let n = undo(&a);
+        typed(&mut a, &format!("BooleanDifference\n{bx}\n\n{cyl}\n\n"));
+        assert!(last(&a).starts_with("Created "), "{}", last(&a));
+        assert_eq!(undo(&a), n + 1);
+        let made = last(&a)["Created ".len()..].trim().to_string();
+        let (g, m) = held(&a, &made);
+        assert_eq!(shown(&g, &m), 7);
+        assert_eq!(
+            m["face_types"],
+            serde_json::json!({"CYLINDER": 1, "PLANE": 6})
+        );
+        assert!((lo_x(&m) - 5.0).abs() < 1e-9);
+        assert!((volume(&m) - (400.0 - pi16)).abs() < 1e-9, "{m:?}");
+        assert_eq!(m["airtight"], serde_json::Value::Bool(true));
+        // Exported as exact STEP surfaces.
+        let dir = std::env::temp_dir().join(format!("nw-master-only-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let step = dir.join("cut.step");
+        a.select_names(std::slice::from_ref(&made));
+        typed(&mut a, &format!("Export {}\n", step.display()));
+        assert!(last(&a).starts_with("Exported 1"), "{}", last(&a));
+        let text = std::fs::read_to_string(&step).unwrap();
+        assert!(text.contains("CYLINDRICAL_SURFACE"));
+        std::fs::remove_dir_all(&dir).ok();
+        // One Undo brings the box back; another puts the cylinder back at the origin.
+        typed(&mut a, "Undo\n");
+        assert!(a.scene.doc.objects.iter().any(|o| o.id_string() == bx));
+        typed(&mut a, "Undo\n");
+        typed(&mut a, "Undo\n");
+        let (g, m) = held(&a, &cyl);
+        shown(&g, &m);
+        assert!((lo_x(&m) + 2.0).abs() < 1e-9);
     }
 
     /// Move on a picked face of an exact solid moves that face exactly (an OCCT local
