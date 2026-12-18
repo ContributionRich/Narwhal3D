@@ -222,6 +222,7 @@ pub enum Target {
     /// Library panel: the category filter, "Add current file", an asset tile (by id).
     LibraryCategory,
     LibraryAdd,
+    LibrarySearch,
     LibraryAsset(String),
     /// AI Assistant panel: Settings, Provider, a text field, the consent check, Save
     /// settings, Send, Approve (true) / Decline (false).
@@ -296,6 +297,8 @@ pub enum Action {
     LibraryAddCurrent,
     /// Library: insert this asset (by id) into the document.
     LibraryInsert(String),
+    /// Library: the search box takes (true) or gives back (false) the keyboard.
+    LibrarySearchFocus(bool),
     /// AI panel (applied by [`AiPanel::apply`]): focus a field (None: none), open or
     /// close the settings, the next provider, toggle the document consent.
     AiFocus(Option<AiField>),
@@ -1496,7 +1499,10 @@ impl Chrome {
             {
                 Self::report_click(t)
             }
-            t @ (Target::LibraryCategory | Target::LibraryAdd | Target::LibraryAsset(_))
+            t @ (Target::LibraryCategory
+            | Target::LibraryAdd
+            | Target::LibrarySearch
+            | Target::LibraryAsset(_))
                 if button == PointerButton::Left =>
             {
                 Self::library_click(t)

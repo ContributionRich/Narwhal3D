@@ -202,6 +202,9 @@ struct Layout {
     popup: Option<completion::CompletionSnapshot>,
 }
 
+/// The first painter image id of Library thumbnails (above the chrome's icons).
+pub const THUMB_ID_BASE: u32 = 50_000;
+
 pub struct HostUi {
     pub cmd: CommandLine,
     /// The running command's prompt; `None` shows the idle "Command:".
@@ -217,6 +220,9 @@ pub struct HostUi {
     pub chrome_state: ChromeState,
     /// The pending AI batch's approval card text, if one waits for the person.
     pub review: Option<String>,
+    /// Images to register with the painter before the next paint: (id, width, height,
+    /// RGBA8 rows top first). Library thumbnails use ids from [`THUMB_ID_BASE`].
+    pub pending_images: Vec<(u32, u32, u32, Vec<u8>)>,
     /// The open layer colour picker or layer context menu.
     pub layer_popup: Option<LayerPopup>,
     /// The open Osnap popup: its top-left and the rows it shows.
@@ -258,6 +264,7 @@ impl HostUi {
             chrome: None,
             chrome_state: ChromeState::default(),
             review: None,
+            pending_images: Vec::new(),
             layer_popup: None,
             osnap_popup: None,
             choose_popup: None,
@@ -987,6 +994,15 @@ impl Overlay {
         chrome.register_icons(&mut self.painter, &gpu.device, &gpu.queue, &dir)
     }
 
+    /// Registers the images the host queued ([`HostUi::pending_images`]).
+    pub fn register_pending(&mut self, gpu: &Gpu, ui: &mut HostUi) {
+        for (id, w, h, px) in ui.pending_images.drain(..) {
+            let _ = self
+                .painter
+                .register_image(&gpu.device, &gpu.queue, id, w, h, &px);
+        }
+    }
+
     pub fn list(&mut self, ui: &mut HostUi, width: u32, height: u32) -> Result<PaintList, String> {
         let painter = &mut self.painter;
         let mut measure = |t: &str, px: f64| painter.measure(0, px as f32, t).unwrap_or(0.0) as f64;
@@ -1006,6 +1022,7 @@ impl Overlay {
         width: u32,
         height: u32,
     ) -> Result<(), String> {
+        self.register_pending(gpu, ui);
         let list = self.list(ui, width, height)?;
         let mut enc = gpu.device.create_command_encoder(&Default::default());
         self.painter

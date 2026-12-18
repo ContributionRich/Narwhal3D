@@ -577,6 +577,46 @@ impl Authority {
         }
     }
 
+    /// [`Authority::import`] moved by `offset` (the asset's own origin lands there), in
+    /// the same ONE Undo step. Exact objects move exactly (host_document transforms).
+    pub fn import_at(&mut self, path: &Path, offset: [f64; 3]) -> Result<usize, String> {
+        let layer = self.layer()?;
+        let step = has_ext(path, &["step", "stp"]);
+        if !step && !has_ext(path, &["3dm", "narwhal"]) {
+            return Err(format!(
+                "refused: importing {} is not implemented yet (STEP, .3dm and .narwhal are)",
+                path.display()
+            ));
+        }
+        let m = [
+            1.0, 0.0, 0.0, offset[0], 0.0, 1.0, 0.0, offset[1], 0.0, 0.0, 1.0, offset[2], 0.0, 0.0,
+            0.0, 1.0,
+        ];
+        let mut t = self.doc.begin("Import");
+        let made = if step {
+            t.import_step(path, layer)
+        } else {
+            t.insert_file(path, None)
+        };
+        let moved = made.and_then(|ids| {
+            for id in &ids {
+                let o = t.document().transformed_object(*id, &m)?;
+                t.replace_object(o)?;
+            }
+            Ok(ids.len())
+        });
+        match moved {
+            Ok(n) => {
+                t.commit();
+                Ok(n)
+            }
+            Err(e) => {
+                t.cancel();
+                Err(e.message().to_string())
+            }
+        }
+    }
+
     /// Insert a .3dm/.narwhal as a new block definition named after the file, with one
     /// instance placed by `xform` (row-major 4x4: the Insert prompts' point, scale and
     /// rotation). ONE Undo step. Returns the block name.

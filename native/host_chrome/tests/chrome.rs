@@ -741,6 +741,8 @@ fn library_panel_lists_and_acts() {
         name: name.into(),
         category_id: cat.into(),
         source_file: format!("/lib/{id}.3dm"),
+        thumbnail: format!("/lib/{id}.png"),
+        image: (id == "a1").then_some(4000),
     };
     s.library = LibraryPanel {
         categories: vec![
@@ -752,10 +754,28 @@ fn library_panel_lists_and_acts() {
             asset("a1", "Bolt", "c1"),
             asset("a2", "Plate", "uncategorized"),
         ],
-        status: String::new(),
+        ..Default::default()
     };
-    let t = texts(&lay(&mut c, &s));
-    for want in ["Category: All", "Add current file", "Bolt", "Plate"] {
+    let ops = lay(&mut c, &s);
+    let images: Vec<u32> = ops
+        .iter()
+        .filter_map(|o| match o {
+            PaintOp::Image { image, .. } => Some(*image),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        images.contains(&4000),
+        "the registered thumbnail is drawn: {images:?}"
+    );
+    let t = texts(&ops);
+    for want in [
+        "Category: All",
+        "Add current file",
+        "Search",
+        "Bolt",
+        "Plate",
+    ] {
         assert!(t.contains(&want.to_string()), "{want} in {t:?}");
     }
     let f = c.frame().clone();
@@ -787,4 +807,22 @@ fn library_panel_lists_and_acts() {
     );
     s.library.next_category();
     assert_eq!(s.library.category, None, "back to All");
+    // Search: the box takes the keyboard; typing changes the query.
+    use narwhal_host_chrome::panels::dialog::DialogKey;
+    assert_eq!(
+        click(&mut c, r(Target::LibrarySearch), PointerButton::Left),
+        [Action::LibrarySearchFocus(true), Action::Redraw]
+    );
+    assert_eq!(
+        s.library.search_key(&DialogKey::Char('b')),
+        None,
+        "not focused"
+    );
+    s.library.search_focused = true;
+    assert_eq!(s.library.search_key(&DialogKey::Char('b')), Some(true));
+    assert_eq!(s.library.search_key(&DialogKey::Left), Some(false));
+    let t = texts(&lay(&mut c, &s));
+    assert!(t.contains(&"Search: b|".to_string()), "{t:?}");
+    assert_eq!(s.library.search_key(&DialogKey::Enter), Some(false));
+    assert!(!s.library.search_focused);
 }

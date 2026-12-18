@@ -3,9 +3,14 @@
 //! The catalog is the host's ([`LibraryPanel`], read from the library engine,
 //! `native/library_core`); clicks return [`Action`]s and the host inserts or adds.
 //!
-//! OURS: tiles show the asset's name (thumbnails, drag-to-place, search, the asset and
-//! category menus and packages are not in the native host yet); the category is chosen
-//! by clicking through All and each category.
+//! A tile shows the asset's thumbnail (the image the host registered for it) over its
+//! name. The search box filters by the engine's catalog query (name, category and
+//! tags); the host re-reads the catalog as it changes. Pressing a tile returns
+//! [`Action::LibraryInsert`]; the host places the asset where the pointer is released
+//! (drag-to-place).
+//!
+//! OURS: the asset and category menus and packages are not in the native host yet; the
+//! category is chosen by clicking through All and each category.
 
 use crate::{rgba, Action, Chrome, ChromeState, Measure, Rect, Target};
 use narwhal_ui_core::draw_list::{DrawList, DrawListError};
@@ -18,6 +23,10 @@ pub struct LibraryAsset {
     pub category_id: String,
     /// The stored file (absolute path).
     pub source_file: String,
+    /// The stored thumbnail PNG (absolute path).
+    pub thumbnail: String,
+    /// The painter image id the host registered the thumbnail under (None: name only).
+    pub image: Option<u32>,
 }
 
 /// What the Library panel shows, owned by the host.
@@ -28,6 +37,9 @@ pub struct LibraryPanel {
     /// The filter: None = all categories, else an index into `categories`.
     pub category: Option<usize>,
     pub assets: Vec<LibraryAsset>,
+    /// The search text and whether the search box has the keyboard.
+    pub query: String,
+    pub search_focused: bool,
     /// The last result line.
     pub status: String,
 }
@@ -49,6 +61,28 @@ impl LibraryPanel {
             .collect()
     }
 
+    /// A key while the search box has the focus: Some(true) when the query changed
+    /// (the host re-reads the catalog), Some(false) when used otherwise, None when the
+    /// box does not have the focus.
+    pub fn search_key(&mut self, key: &crate::panels::dialog::DialogKey) -> Option<bool> {
+        use crate::panels::dialog::DialogKey as K;
+        if !self.search_focused {
+            return None;
+        }
+        Some(match key {
+            K::Escape | K::Enter => {
+                self.search_focused = false;
+                false
+            }
+            K::Backspace => self.query.pop().is_some(),
+            K::Char(c) => {
+                self.query.push(*c);
+                true
+            }
+            _ => false,
+        })
+    }
+
     /// All -> first category -> ... -> last -> All.
     pub fn next_category(&mut self) {
         self.category = match self.category {
@@ -62,7 +96,7 @@ impl LibraryPanel {
 const PAD: f64 = 11.0; // OURS (Display panel pad)
 const ROW: f64 = 30.0; // OURS
 const GAP: f64 = 6.0; // OURS
-const TILE_H: f64 = 54.0; // OURS
+const TILE_H: f64 = 96.0; // OURS: thumbnail + name
 
 impl Chrome {
     pub(crate) fn draw_library(
@@ -126,6 +160,21 @@ impl Chrome {
             true,
         )?;
         y -= row + gap;
+        let search = if p.query.is_empty() && !p.search_focused {
+            "Search".to_string()
+        } else if p.search_focused {
+            format!("Search: {}|", p.query)
+        } else {
+            format!("Search: {}", p.query)
+        };
+        boxed(
+            l,
+            [x0, y - row, x1, y],
+            &search,
+            Target::LibrarySearch,
+            p.search_focused,
+        )?;
+        y -= row + gap;
         if !p.status.is_empty() {
             l.clip_push(
                 x0 as i32,
@@ -157,6 +206,7 @@ impl Chrome {
             return Ok(());
         }
         let cell = (x1 - x0 - gap) / 2.0;
+        let mut tiles = Vec::new();
         for (k, a) in shown.iter().enumerate() {
             let (r, c) = (k / 2, k % 2);
             let top = y - r as f64 * (TILE_H * s + gap);
@@ -166,14 +216,42 @@ impl Chrome {
             let bx = x0 + c as f64 * (cell + gap);
             let b = [bx, top - TILE_H * s, bx + cell, top];
             let label = fit(&a.name, cell - 14.0 * s, font, measure);
-            boxed(l, b, &label, Target::LibraryAsset(a.id.clone()), false)?;
+            // The name along the bottom; the thumbnail fills the square above it.
+            let name_h = 22.0 * s;
+            boxed(
+                l,
+                [b[0], b[1], b[2], b[1] + name_h],
+                &label,
+                Target::LibraryAsset(a.id.clone()),
+                false,
+            )?;
+            let side = (b[3] - b[1] - name_h - 4.0 * s)
+                .min(cell - 4.0 * s)
+                .max(0.0);
+            let cx = (b[0] + b[2]) / 2.0;
+            let pic = [
+                cx - side / 2.0,
+                b[1] + name_h + 2.0 * s,
+                cx + side / 2.0,
+                b[1] + name_h + 2.0 * s + side,
+            ];
+            if let Some(id) = a.image {
+                l.blend(true)?;
+                l.image(pic.map(f64::round), [0.0, 0.0, 1.0, 1.0], id, 0)?;
+            } else {
+                l.rect(pic, rgba(t, "LIST_BG"))?;
+            }
+            tiles.push((b, Target::LibraryAsset(a.id.clone())));
         }
+        // The whole tile (thumbnail too) presses the asset.
+        hits.extend(tiles);
         Ok(())
     }
 
     pub(crate) fn library_click(target: Target) -> Vec<Action> {
         match target {
             Target::LibraryCategory => vec![Action::LibraryNextCategory, Action::Redraw],
+            Target::LibrarySearch => vec![Action::LibrarySearchFocus(true), Action::Redraw],
             Target::LibraryAdd => vec![Action::LibraryAddCurrent, Action::Redraw],
             Target::LibraryAsset(id) => vec![Action::LibraryInsert(id), Action::Redraw],
             _ => vec![Action::Consumed],

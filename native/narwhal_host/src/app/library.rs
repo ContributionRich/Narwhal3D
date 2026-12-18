@@ -5,9 +5,13 @@
 //! missing the panel says so.
 //!
 //! * the catalog fills the panel ([`App::library_refresh`]);
-//! * a tile inserts the asset's file as ONE Undo step (the same exact import Import
-//!   uses: STEP as OCCT masters, .3dm / .narwhal as loose objects) -- OURS: placed as
-//!   stored, no point pick;
+//! * pressing a tile and releasing it over a view places the asset there: its own
+//!   origin lands on the active construction plane under the pointer (OURS); releasing
+//!   it back over the panel inserts it as stored. Either is ONE Undo step (the same
+//!   exact import Import uses: STEP as OCCT masters, .3dm / .narwhal as loose objects);
+//! * each tile shows the asset's stored thumbnail PNG (registered with the painter);
+//! * the search box re-reads the catalog with the engine's query (name, category,
+//!   tags -- the Blender host's search);
 //! * "Add current file" stores the saved document file in the filtered category
 //!   (Uncategorized for All), with the file's own preview image as its thumbnail
 //!   (OURS: a plain grey tile when the file has none -- the engine requires one).
@@ -124,7 +128,8 @@ impl App {
     /// Re-reads the catalog into the panel (the status says why when it cannot).
     pub(super) fn library_refresh(&mut self) {
         let p = &mut self.hud.chrome_state.library;
-        match request("catalog", json!({"query": ""})) {
+        let query = p.query.clone();
+        match request("catalog", json!({ "query": query })) {
             Ok(v) => {
                 p.categories = v["categories"]
                     .as_array()
@@ -148,6 +153,8 @@ impl App {
                                 name: x["name"].as_str().unwrap_or("").to_string(),
                                 category_id: x["category_id"].as_str().unwrap_or("").to_string(),
                                 source_file: x["source_file"].as_str().unwrap_or("").to_string(),
+                                thumbnail: x["thumbnail"].as_str().unwrap_or("").to_string(),
+                                image: None,
                             })
                             .collect()
                     })
@@ -155,6 +162,7 @@ impl App {
                 if p.category.is_some_and(|k| k >= p.categories.len()) {
                     p.category = None;
                 }
+                self.library_thumbnails();
             }
             Err(e) => p.status = e,
         }
@@ -168,16 +176,16 @@ impl App {
                 self.hud.chrome_state.library.next_category();
                 Some(redraw())
             }
+            ChromeAction::LibrarySearchFocus(on) => {
+                self.hud.chrome_state.library.search_focused = *on;
+                Some(redraw())
+            }
             ChromeAction::LibraryInsert(id) => {
-                let msg = self.library_insert(id);
-                self.hud.chrome_state.library.status = match &msg {
-                    Ok(m) | Err(m) => m.clone(),
-                };
-                Some(Changed {
-                    redraw: true,
-                    geometry: false,
-                    upload: true,
-                })
+                // Pressed: the release decides (a view places it, the panel inserts).
+                self.library_drag = Some(id.clone());
+                self.hud.chrome_state.library.status =
+                    "Release over a view to place it there".into();
+                Some(redraw())
             }
             ChromeAction::LibraryAddCurrent => {
                 let msg = self.library_add_current();
@@ -191,7 +199,105 @@ impl App {
         }
     }
 
-    fn library_insert(&mut self, id: &str) -> Result<String, String> {
+    /// The pointer was released while a tile was pressed (None: no tile was).
+    pub(super) fn library_release(&mut self, x: f64, y: f64) -> Option<Changed> {
+        let id = self.library_drag.take()?;
+        let at = self.scene.view_at(x, y).and_then(|k| {
+            let cam = &self.scene.views[k].camera;
+            let (o, d) = cam.ray(x, y);
+            let [origin, _, _, z] = cam.cplane;
+            let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+            let den = dot(d, z);
+            (den.abs() > 1e-12).then(|| {
+                let t = dot([origin[0] - o[0], origin[1] - o[1], origin[2] - o[2]], z) / den;
+                [o[0] + d[0] * t, o[1] + d[1] * t, o[2] + d[2] * t]
+            })
+        });
+        let over_tile = self
+            .hud
+            .chrome
+            .as_ref()
+            .and_then(|c| {
+                let h = self.height as f64;
+                c.frame().hit(x, h - y).cloned()
+            })
+            .is_some_and(|t| t == narwhal_host_chrome::Target::LibraryAsset(id.clone()));
+        if at.is_none() && !over_tile {
+            self.hud.chrome_state.library.status.clear();
+            return Some(redraw());
+        }
+        Some(self.library_place(&id, at))
+    }
+
+    fn library_place(&mut self, id: &str, at: Option<[f64; 3]>) -> Changed {
+        let msg = self.library_insert(id, at);
+        self.hud.chrome_state.library.status = match &msg {
+            Ok(m) | Err(m) => m.clone(),
+        };
+        Changed {
+            redraw: true,
+            geometry: false,
+            upload: true,
+        }
+    }
+
+    /// The Library-tab search box's keys (None: it does not have the focus).
+    pub(super) fn library_key(
+        &mut self,
+        key: narwhal_ui_core::routing::Key,
+        text: &str,
+    ) -> Option<Changed> {
+        use narwhal_host_chrome::panels::dialog::DialogKey;
+        use narwhal_ui_core::routing::Key;
+        if self.hud.chrome_state.dock_tab != narwhal_host_chrome::DockTab::Library {
+            return None;
+        }
+        let k = match key {
+            Key::Ret | Key::NumpadEnter => DialogKey::Enter,
+            Key::Esc => DialogKey::Escape,
+            Key::BackSpace => DialogKey::Backspace,
+            _ => match text.chars().next() {
+                Some(c) if !c.is_control() => DialogKey::Char(c),
+                _ => DialogKey::Tab { shift: false },
+            },
+        };
+        let changed = self.hud.chrome_state.library.search_key(&k)?;
+        if changed {
+            self.library_refresh();
+        }
+        Some(redraw())
+    }
+
+    /// Registers each listed asset's thumbnail once (painter ids from THUMB_ID_BASE).
+    fn library_thumbnails(&mut self) {
+        let assets = std::mem::take(&mut self.hud.chrome_state.library.assets);
+        let mut out = Vec::with_capacity(assets.len());
+        for mut a in assets {
+            let next = crate::ui::THUMB_ID_BASE + self.library_thumbs.len() as u32;
+            a.image = match self.library_thumbs.get(&a.thumbnail) {
+                Some(id) => Some(*id),
+                None if next < narwhal_ui_core::draw_list::MAX_IMAGE_ID => {
+                    match narwhal_ui_paint_wgpu::RgbaImage::load_png(std::path::Path::new(
+                        &a.thumbnail,
+                    )) {
+                        Ok(img) => {
+                            self.hud
+                                .pending_images
+                                .push((next, img.width, img.height, img.pixels));
+                            self.library_thumbs.insert(a.thumbnail.clone(), next);
+                            Some(next)
+                        }
+                        Err(_) => None,
+                    }
+                }
+                None => None,
+            };
+            out.push(a);
+        }
+        self.hud.chrome_state.library.assets = out;
+    }
+
+    fn library_insert(&mut self, id: &str, at: Option<[f64; 3]>) -> Result<String, String> {
         let asset = self
             .hud
             .chrome_state
@@ -206,7 +312,11 @@ impl App {
         }
         self.ensure_authority()?;
         let a = self.history.authority.as_mut().expect("set above");
-        let n = a.import(std::path::Path::new(&asset.source_file))?;
+        let path = std::path::Path::new(&asset.source_file);
+        let n = match at {
+            Some(p) => a.import_at(path, p)?,
+            None => a.import(path)?,
+        };
         self.history.refresh_all(&mut self.scene.doc)?;
         self.scene.selected.clear();
         self.scene.rebuild();
@@ -322,7 +432,8 @@ mod tests {
                 .frame()
                 .rect_of(&t)
                 .unwrap_or_else(|| panic!("{t:?} drawn"));
-            a.click((q[0] + q[2]) / 2.0, h as f64 - (q[1] + q[3]) / 2.0);
+            let (x, y) = ((q[0] + q[2]) / 2.0, h as f64 - (q[1] + q[3]) / 2.0);
+            a.click(x, y);
         };
         // Unsaved: refused by name.
         typed(&mut a, "Line\n0,0,0\n10,0,0\n");
@@ -375,6 +486,68 @@ mod tests {
             .library
             .status
             .starts_with("Inserted bracket"));
+        // Its stored thumbnail is registered with the painter and drawn on the tile.
+        let p = &a.hud.chrome_state.library;
+        let img = p.assets[0].image.expect("a thumbnail image id");
+        assert!(img >= crate::ui::THUMB_ID_BASE);
+        assert!(a
+            .hud
+            .pending_images
+            .iter()
+            .any(|(i, w, h, px)| *i == img && px.len() == (*w * *h * 4) as usize));
+        // Drag-to-place: pressed on the tile, released over the view -- the asset's
+        // origin lands on the construction plane under the pointer.
+        let id = p.assets[0].id.clone();
+        a.hud.encode(w, h, &mut mono).unwrap();
+        let q = a
+            .hud
+            .chrome
+            .as_ref()
+            .unwrap()
+            .frame()
+            .rect_of(&Target::LibraryAsset(id.clone()))
+            .unwrap();
+        a.press_with(
+            (q[0] + q[2]) / 2.0,
+            h as f64 - (q[1] + q[3]) / 2.0,
+            false,
+            false,
+        );
+        let k = a.scene.active;
+        let cam = a.scene.views[k].camera;
+        let (vx, vy) = (cam.x0 + cam.width * 0.3, cam.y0 + cam.height * 0.6);
+        let (o, d) = cam.ray(vx, vy);
+        let [origin, _, _, z] = cam.cplane;
+        let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        let t = dot([origin[0] - o[0], origin[1] - o[1], origin[2] - o[2]], z) / dot(d, z);
+        let drop = [o[0] + d[0] * t, o[1] + d[1] * t, o[2] + d[2] * t];
+        let n = undos(&a);
+        a.release(vx, vy);
+        assert_eq!(undos(&a), n + 1, "one Undo step");
+        assert_eq!(a.scene.doc.objects.len(), 3);
+        let (lo, hi) = crate::geom::bounds(&a.scene.doc.objects[2].geometry).unwrap();
+        // The stored line ran (0,0,0)-(10,0,0): it now starts at the drop point.
+        for (got, want) in [(lo, drop), (hi, [drop[0] + 10.0, drop[1], drop[2]])] {
+            for i in 0..3 {
+                assert!((got[i] - want[i]).abs() < 1e-6, "{got:?} vs {want:?}");
+            }
+        }
+        // Search: the engine's query filters the tiles.
+        press(&mut a, Target::LibrarySearch);
+        for c in "zz".chars() {
+            a.key(narwhal_ui_core::routing::Key::A, 0, &c.to_string());
+        }
+        assert!(a.hud.chrome_state.library.assets.is_empty(), "no match");
+        a.key(narwhal_ui_core::routing::Key::BackSpace, 0, "");
+        a.key(narwhal_ui_core::routing::Key::BackSpace, 0, "");
+        for c in "BRACK".chars() {
+            a.key(narwhal_ui_core::routing::Key::A, 0, &c.to_string());
+        }
+        assert_eq!(
+            a.hud.chrome_state.library.assets.len(),
+            1,
+            "case-blind name match"
+        );
         // The filter: All -> Uncategorized -> ... -> All.
         press(&mut a, Target::LibraryCategory);
         assert_eq!(
@@ -383,5 +556,38 @@ mod tests {
         );
         std::env::remove_var("NARWHAL_LIBRARY_ROOT");
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A queued thumbnail is registered with the painter before the paint that draws
+    /// it: the tile shows its pixels.
+    #[test]
+    fn a_thumbnail_paints_on_its_tile() {
+        let (w, h) = (1280u32, 800u32);
+        let mut a = App::new(Scene::new(Document::default(), 10.0, 10.0), Mode::Shaded, h);
+        a.width = w;
+        a.enable_chrome().unwrap();
+        a.resize(w, h);
+        a.hud.chrome_state.dock_tab = DockTab::Library;
+        let id = crate::ui::THUMB_ID_BASE;
+        a.hud.chrome_state.library.assets = vec![LibraryAsset {
+            id: "a".into(),
+            name: "Part".into(),
+            image: Some(id),
+            ..Default::default()
+        }];
+        a.hud
+            .pending_images
+            .push((id, 2, 2, [255u8, 0, 255, 255].repeat(4)));
+        let gpu = crate::render::Gpu::new(None, crate::render::Gpu::instance()).expect("GPU");
+        let mut overlay = crate::ui::Overlay::new(&gpu, crate::render::UI_FORMAT).unwrap();
+        let t = crate::render::Offscreen::new(&gpu, w, h);
+        overlay.paint(&gpu, &mut a.hud, &t.ui_view, w, h).unwrap();
+        let px = t.read(&gpu);
+        let magenta = px
+            .chunks_exact(4)
+            .filter(|p| p[0] > 240 && p[1] < 15 && p[2] > 240)
+            .count();
+        assert!(magenta > 400, "thumbnail pixels: {magenta}");
+        assert!(a.hud.pending_images.is_empty(), "registered once");
     }
 }

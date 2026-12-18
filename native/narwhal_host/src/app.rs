@@ -132,6 +132,10 @@ pub struct App {
     pub ai_config: crate::ai::AiConfig,
     assistant: Option<crate::ai::Assistant>,
     pub ai_transport: Option<std::sync::Arc<dyn crate::ai::Transport>>,
+    /// The Library tile pressed and not yet released (drag-to-place).
+    library_drag: Option<String>,
+    /// Library thumbnails registered with the painter: thumbnail path -> image id.
+    library_thumbs: std::collections::BTreeMap<String, u32>,
     /// The running autosave: the document generation and path it follows.
     autosave: Option<(
         u64,
@@ -640,6 +644,8 @@ impl App {
             ai_config: Default::default(),
             assistant: None,
             ai_transport: None,
+            library_drag: None,
+            library_thumbs: Default::default(),
             autosave: None,
             press: None,
             choosing: None,
@@ -789,6 +795,7 @@ impl App {
                 ChromeAction::LibraryNextCategory
                 | ChromeAction::LibraryAddCurrent
                 | ChromeAction::LibraryInsert(_)
+                | ChromeAction::LibrarySearchFocus(_)
                 | ChromeAction::ReportNextCategory
                 | ChromeAction::ReportFocus(_)
                 | ChromeAction::ReportToggle(_)
@@ -3052,6 +3059,9 @@ impl App {
         if let Some(c) = self.ai_key(key, text) {
             return c;
         }
+        if let Some(c) = self.library_key(key, text) {
+            return c;
+        }
         if self.picture_wait && key == Key::V && mods & crate::camera::MOD_CTRL != 0 {
             return self.picture_paste();
         }
@@ -3487,6 +3497,9 @@ impl App {
     /// window (left to right) / crossing (right to left) rectangle.
     pub fn release(&mut self, x: f64, y: f64) -> Changed {
         if let Some(c) = self.dialog_input(narwhal_host_chrome::DialogInput::Up { x, y }) {
+            return c;
+        }
+        if let Some(c) = self.library_release(x, y) {
             return c;
         }
         self.hud.sel_rect = None;
