@@ -2836,6 +2836,206 @@ def _nurbs_convert(shape):
     return shape_from_bytes(bytes(output))
 
 
+def nurbs_control_points(shape):
+    """Every control point of `shape`'s exact NURBS form (surface poles, edge-curve poles
+    and vertices), as xyz tuples. The hull of these holds the whole shape, so a cage
+    around them reaches every point `cage_pole_map` will move."""
+    _need()
+    from OCP.BRep import BRep_Tool
+    from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_VERTEX
+    from OCP.TopExp import TopExp
+    from OCP.TopoDS import TopoDS
+    from OCP.collections import (
+        IndexedMap_TopoDS_Shape_TopTools_ShapeMapHasher as TopTools_IndexedMapOfShape)
+
+    work = _nurbs_convert(shape)
+    out = []
+    for kind, cast in ((TopAbs_FACE, TopoDS.Face), (TopAbs_EDGE, TopoDS.Edge),
+                       (TopAbs_VERTEX, TopoDS.Vertex)):
+        m = TopTools_IndexedMapOfShape()
+        TopExp.MapShapes_s(work, kind, m)
+        for i in range(1, m.Extent() + 1):
+            sub = cast(m.FindKey(i))
+            if kind == TopAbs_FACE:
+                g = BRep_Tool.Surface_s(sub)
+                pts = [g.Pole(a, b) for a in range(1, g.NbUPoles() + 1)
+                       for b in range(1, g.NbVPoles() + 1)]
+            elif kind == TopAbs_EDGE:
+                if BRep_Tool.Degenerated_s(sub):
+                    continue
+                first, last = BRep_Tool.Range_s(sub)
+                g = BRep_Tool.Curve_s(sub, first, last)
+                if g is None:
+                    continue
+                pts = [g.Pole(k) for k in range(1, g.NbPoles() + 1)]
+            else:
+                pts = [BRep_Tool.Pnt_s(sub)]
+            out.extend((p.X(), p.Y(), p.Z()) for p in pts)
+    return out
+
+
+def cage_pole_map(shape, mapper, min_degree=3, target_tolerance=1e-3, max_levels=8):
+    """approx: `shape` deformed by moving the control points of its exact NURBS form.
+
+    A CageEdit of a solid or polysurface under a NON-affine cage move (an affine move
+    takes the exact `bridge.transform_geometry` route instead). Every face and edge is
+    converted to its exact NURBS form (`_nurbs_convert`, no fitting), degree-elevated to at
+    least `min_degree` (exact: elevation changes no point), and then every surface pole,
+    edge-curve pole and vertex is passed through `mapper` (list of xyz -> list of xyz;
+    the Rust cage volume). Weights, knots and every parameter-space trim curve are kept,
+    so the topology -- which face meets which along which edge -- is unchanged and the
+    result is never faceted. Mapping control points only APPROXIMATES the true deformed
+    shape, and the two faces at an edge are approximated independently, so edge
+    tolerances are recomputed (`BRepLib.SameParameter`) to cover that gap; the largest
+    resulting edge tolerance is returned with the shape. When that gap exceeds
+    `target_tolerance`, every knot span is halved (exact knot insertion) and the map is
+    redone, up to `max_levels` times: a denser control net follows the deformation more
+    closely. Raises KernelError -- never returns a broken solid -- when the result is
+    invalid, a solid stops being airtight, or the gap stays above `target_tolerance`.
+
+    Returns ``(shape, max_edge_tolerance)``.
+    """
+    _need()
+    last = None
+    for level in range(max_levels + 1):
+        out, worst = _cage_pole_map_once(shape, mapper, min_degree, level)
+        if worst <= target_tolerance:
+            return out, worst
+        last = worst
+    raise KernelError(f"the cage-deformed edges stay {last:.3g} apart (above "
+                      f"{target_tolerance:g}); use more cage points or a smaller move")
+
+
+def _cage_pole_map_once(shape, mapper, min_degree, level):
+    """One pass of `cage_pole_map` with every knot span split `level` times."""
+    from OCP.BRep import BRep_Builder, BRep_Tool
+    from OCP.BRepLib import BRepLib
+    from OCP.Geom import Geom_BSplineCurve, Geom_BSplineSurface
+    from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_VERTEX
+    from OCP.TopExp import TopExp
+    from OCP.collections import (
+        IndexedMap_TopoDS_Shape_TopTools_ShapeMapHasher as TopTools_IndexedMapOfShape)
+    from OCP.TopoDS import TopoDS
+    from OCP.gp import gp_Pnt
+
+    was_solid = solid_count(shape) > 0
+    work = _nurbs_convert(shape)
+    done = []
+
+    def fresh(geom):
+        if any(g is geom for g in done):
+            return False
+        done.append(geom)
+        return True
+
+    def located(sub):
+        if not sub.Location().IsIdentity():
+            raise KernelError("cage deformation of a located sub-shape is not implemented yet")
+
+    fmap = TopTools_IndexedMapOfShape()
+    TopExp.MapShapes_s(work, TopAbs_FACE, fmap)
+    for i in range(1, fmap.Extent() + 1):
+        face = TopoDS.Face(fmap.FindKey(i))
+        located(face)
+        surf = BRep_Tool.Surface_s(face)
+        if not isinstance(surf, Geom_BSplineSurface):
+            raise KernelError(f"face {i} did not convert to an exact NURBS surface")
+        if not fresh(surf):
+            continue
+        if surf.UDegree() < min_degree or surf.VDegree() < min_degree:
+            surf.IncreaseDegree(max(min_degree, surf.UDegree()),
+                                max(min_degree, surf.VDegree()))
+        for _ in range(level):
+            us = [surf.UKnot(k) for k in range(1, surf.NbUKnots() + 1)]
+            for a, b in zip(us, us[1:]):
+                surf.InsertUKnot(0.5 * (a + b), 1, 0.0, True)
+            vs = [surf.VKnot(k) for k in range(1, surf.NbVKnots() + 1)]
+            for a, b in zip(vs, vs[1:]):
+                surf.InsertVKnot(0.5 * (a + b), 1, 0.0, True)
+        nu, nv = surf.NbUPoles(), surf.NbVPoles()
+        poles = [surf.Pole(a, b) for a in range(1, nu + 1) for b in range(1, nv + 1)]
+        moved = mapper([(p.X(), p.Y(), p.Z()) for p in poles])
+        for index, (x, y, z) in enumerate(moved):
+            a, b = divmod(index, nv)
+            surf.SetPole(a + 1, b + 1, gp_Pnt(x, y, z))
+    emap = TopTools_IndexedMapOfShape()
+    TopExp.MapShapes_s(work, TopAbs_EDGE, emap)
+    builder = BRep_Builder()
+    for i in range(1, emap.Extent() + 1):
+        edge = TopoDS.Edge(emap.FindKey(i))
+        if BRep_Tool.Degenerated_s(edge):
+            continue
+        located(edge)
+        first, last = BRep_Tool.Range_s(edge)
+        curve = BRep_Tool.Curve_s(edge, first, last)
+        if curve is None:
+            continue
+        if not isinstance(curve, Geom_BSplineCurve):
+            raise KernelError(f"edge {i} did not convert to an exact NURBS curve")
+        if not fresh(curve):
+            continue
+        if curve.Degree() < min_degree:
+            curve.IncreaseDegree(min_degree)
+        for _ in range(level):
+            ks = [curve.Knot(k) for k in range(1, curve.NbKnots() + 1)]
+            for a, b in zip(ks, ks[1:]):
+                curve.InsertKnot(0.5 * (a + b), 1, 0.0, True)
+        n = curve.NbPoles()
+        moved = mapper([(p.X(), p.Y(), p.Z()) for p in
+                        (curve.Pole(k) for k in range(1, n + 1))])
+        for k, (x, y, z) in enumerate(moved):
+            curve.SetPole(k + 1, gp_Pnt(x, y, z))
+    vmap = TopTools_IndexedMapOfShape()
+    TopExp.MapShapes_s(work, TopAbs_VERTEX, vmap)
+    vertices = [TopoDS.Vertex(vmap.FindKey(i)) for i in range(1, vmap.Extent() + 1)]
+    moved = mapper([(lambda p: (p.X(), p.Y(), p.Z()))(BRep_Tool.Pnt_s(v)) for v in vertices])
+    for v, (x, y, z) in zip(vertices, moved):
+        builder.UpdateVertex(v, gp_Pnt(x, y, z), BRep_Tool.Tolerance_s(v))
+    BRepLib.SameParameter_s(work, 1e-7, True)
+    BRepLib.UpdateTolerances_s(work, False)
+    if not is_valid(work):
+        raise KernelError("the cage-deformed shape is not valid")
+    if was_solid and not is_airtight(work):
+        raise KernelError("the cage-deformed solid is no longer airtight")
+    worst = 0.0
+    for i in range(1, emap.Extent() + 1):
+        worst = max(worst, BRep_Tool.Tolerance_s(TopoDS.Edge(emap.FindKey(i))))
+    return work, worst
+
+
+def _nurbs_where_needed(shape):
+    """`shape` with every NON-elementary face swapped, IN PLACE, for its NURBS conversion.
+
+    With an explicit epsilon, `BRepGProp` is accurate to approximately 1e-16 on PLANE,
+    CYLINDER, SPHERE, CONE, and TORUS faces, but on
+    a `SurfaceOfExtrusion` face it is wrong by up to 8.5e-3 AND does not converge as eps
+    tightens. NURBS-converting that face makes it exact; converting an elementary face
+    instead COSTS it 2e-7. So only the faces that need it are converted, and they are
+    replaced inside the shape (`BRepTools_ReShape`) so the shell stays closed and the
+    volume integral still sees one solid. Returns ``(shape, n_converted)``.
+    """
+    from OCP.BRepAdaptor import BRepAdaptor_Surface
+    from OCP.BRepTools import BRepTools_ReShape
+    from OCP.GeomAbs import (GeomAbs_Plane, GeomAbs_Cylinder, GeomAbs_Sphere,
+                             GeomAbs_Cone, GeomAbs_Torus)
+    from OCP.TopAbs import TopAbs_FACE
+    from OCP.TopExp import TopExp_Explorer
+    from OCP.TopoDS import TopoDS
+
+    elementary = (GeomAbs_Plane, GeomAbs_Cylinder, GeomAbs_Sphere, GeomAbs_Cone,
+                  GeomAbs_Torus)
+    rs = BRepTools_ReShape()
+    n = 0
+    exp = TopExp_Explorer(shape, TopAbs_FACE)
+    while exp.More():
+        f = TopoDS.Face(exp.Current())
+        if BRepAdaptor_Surface(f).GetType() not in elementary:
+            rs.Replace(f, _nurbs_convert(f))
+            n += 1
+        exp.Next()
+    return (rs.Apply(shape) if n else shape), n
+
+
 def mass_properties(shape, solid=True):
     """Exact area (and, for a solid, volume) of `shape`, with honest error estimates.
 

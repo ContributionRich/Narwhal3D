@@ -305,6 +305,105 @@ impl Cage {
         self.deform_with_rest(&rest, cage_points, point)
     }
 
+    /// The exact affine map `p -> L p + t` (row-major 3x4) that the cage applies inside
+    /// its active domain, or None when the lattice move is not affine.
+    ///
+    /// The displacement `q - q_rest` is fitted as `c + sum_d s_d g_d` over the active
+    /// directions' Greville parameters `s_d`; B-splines reproduce linear functions, so
+    /// when every lattice point fits, `sum B (q - q_rest)` equals that same affine field at
+    /// every point of the domain, and `p' = p + c + sum_d g_d (a_d . (p - o)) / |a_d|^2`.
+    /// A flat direction (count 1) contributes nothing: its rest points do not vary there.
+    /// The fit is checked against EVERY lattice point with a relative tolerance of
+    /// `1e-10 x` the frame scale, so a moved single point is never mistaken for affine.
+    /// A singular result (the cage collapsed onto a plane) is refused: the caller cannot
+    /// apply it as a rigid/affine transform of a solid.
+    #[allow(clippy::needless_range_loop)]
+    pub fn affine_map(&self, cage_points: &[[f64; 3]]) -> Option<[[f64; 4]; 3]> {
+        if cage_points.len() != self.point_count() || cage_points.iter().any(|p| !finite3(*p)) {
+            return None;
+        }
+        let rest = self.rest_points();
+        let disp: Vec<[f64; 3]> = cage_points
+            .iter()
+            .zip(&rest)
+            .map(|(q, r)| sub(*q, *r))
+            .collect();
+        let g: Vec<Vec<f64>> = (0..3)
+            .map(|d| greville(self.counts[d], self.degrees[d]))
+            .collect();
+        let c = disp[0];
+        let mut grads = [[0.0; 3]; 3];
+        for d in 0..3 {
+            if self.counts[d] < 2 {
+                continue;
+            }
+            let mut ijk = [0usize; 3];
+            ijk[d] = self.counts[d] - 1;
+            let span = g[d][ijk[d]] - g[d][0];
+            if span <= 0.0 {
+                return None;
+            }
+            grads[d] = scale(sub(disp[self.index(ijk[0], ijk[1], ijk[2])], c), 1.0 / span);
+        }
+        let mut size = 0.0f64;
+        for d in 0..3 {
+            size = size.max(dot(self.axes[d], self.axes[d]).sqrt());
+        }
+        for p in cage_points.iter().chain(&rest) {
+            for v in p {
+                size = size.max(v.abs());
+            }
+        }
+        let tol = 1e-10 * size.max(1.0);
+        for k in 0..self.counts[2] {
+            for j in 0..self.counts[1] {
+                for i in 0..self.counts[0] {
+                    let s = [g[0][i] - g[0][0], g[1][j] - g[1][0], g[2][k] - g[2][0]];
+                    let mut want = c;
+                    for d in 0..3 {
+                        want = add(want, scale(grads[d], s[d]));
+                    }
+                    let got = disp[self.index(i, j, k)];
+                    let err = sub(got, want);
+                    if dot(err, err).sqrt() > tol {
+                        return None;
+                    }
+                }
+            }
+        }
+        // L = I + sum_d g_d a_d^T / |a_d|^2 ; t = c - (L - I) o
+        let mut m = [[0.0; 4]; 3];
+        for r in 0..3 {
+            m[r][r] = 1.0;
+        }
+        for d in 0..3 {
+            let len2 = dot(self.axes[d], self.axes[d]);
+            if len2 == 0.0 {
+                continue;
+            }
+            for r in 0..3 {
+                for col in 0..3 {
+                    m[r][col] += grads[d][r] * self.axes[d][col] / len2;
+                }
+            }
+        }
+        for r in 0..3 {
+            let mut lo = 0.0;
+            for col in 0..3 {
+                let delta = if r == col { m[r][col] - 1.0 } else { m[r][col] };
+                lo += delta * self.origin[col];
+            }
+            m[r][3] = c[r] - lo;
+        }
+        let det = m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1])
+            - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
+            + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
+        if !det.is_finite() || det.abs() < 1e-12 || m.iter().flatten().any(|v| !v.is_finite()) {
+            return None;
+        }
+        Some(m)
+    }
+
     /// OURS: Build a true 1D Line-controller cage (`count x 1 x 1`, degree `(deg, 0, 0)`)
     /// spanning `start..end`. Displacement-form deformation preserves exact perpendicular
     /// offsets of arbitrary 3D captives while deforming along `u in [0, 1]`.
@@ -500,6 +599,64 @@ pub unsafe extern "C" fn narwhal_pure_core_cage_deform(
     inside
 }
 
+/// The affine map of a cage move (`out` = 12 doubles, row-major 3x4) when the lattice
+/// `cage_points` is an affine image of the rest lattice. Returns 1 (affine, `out`
+/// written), 0 (not affine), or negative on bad input.
+/// # Safety
+/// `frame` 12 doubles, `shape` 6 values, `cage_points` point_count triples, `out` 12 doubles.
+#[cfg_attr(feature = "c-abi", no_mangle)]
+pub unsafe extern "C" fn narwhal_pure_core_cage_affine(
+    frame: *const f64,
+    shape: *const u64,
+    cage_points: *const f64,
+    out: *mut f64,
+) -> i32 {
+    if frame.is_null() || shape.is_null() || cage_points.is_null() || out.is_null() {
+        return ERR_NULL;
+    }
+    let Some(cage) = read_cage(frame, shape) else {
+        return ERR_INPUT;
+    };
+    let Some(lattice) = read_points(cage_points, cage.point_count()) else {
+        return ERR_INPUT;
+    };
+    let Some(m) = cage.affine_map(&lattice) else {
+        return 0;
+    };
+    let Some(slot) = crate::checked_slice_mut(out, 12) else {
+        return ERR_NULL;
+    };
+    for (chunk, row) in slot.chunks_exact_mut(4).zip(&m) {
+        chunk.copy_from_slice(row);
+    }
+    1
+}
+
+/// How many of `count` points lie in the cage's active domain, or negative.
+/// # Safety
+/// `frame` 12 doubles, `shape` 6 values, `points` `count` triples.
+#[cfg_attr(feature = "c-abi", no_mangle)]
+pub unsafe extern "C" fn narwhal_pure_core_cage_inside_count(
+    frame: *const f64,
+    shape: *const u64,
+    points: *const f64,
+    count: usize,
+) -> i64 {
+    if frame.is_null() || shape.is_null() {
+        return i64::from(ERR_NULL);
+    }
+    if count > 10_000_000 || (count > 0 && points.is_null()) {
+        return i64::from(ERR_INPUT);
+    }
+    let Some(cage) = read_cage(frame, shape) else {
+        return i64::from(ERR_INPUT);
+    };
+    let Some(input) = read_points(points, count) else {
+        return i64::from(ERR_INPUT);
+    };
+    input.iter().filter(|p| cage.local(**p).is_some()).count() as i64
+}
+
 fn spans_overlap(a_ptr: usize, a_bytes: usize, b_ptr: usize, b_bytes: usize) -> bool {
     if a_bytes == 0 || b_bytes == 0 {
         return false;
@@ -655,6 +812,183 @@ pub unsafe extern "C" fn narwhal_pure_core_cage_controller_frame(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn apply(m: &[[f64; 4]; 3], p: [f64; 3]) -> [f64; 3] {
+        let mut out = [0.0; 3];
+        for r in 0..3 {
+            out[r] = m[r][0] * p[0] + m[r][1] * p[1] + m[r][2] * p[2] + m[r][3];
+        }
+        out
+    }
+
+    fn affine_lattice(cage: &Cage, m: &[[f64; 4]; 3]) -> Vec<[f64; 3]> {
+        cage.rest_points().iter().map(|p| apply(m, *p)).collect()
+    }
+
+    fn assert_map_matches_deform(cage: &Cage, lattice: &[[f64; 3]], m: &[[f64; 4]; 3]) {
+        for p in samples() {
+            if cage.local(p).is_none() {
+                continue;
+            }
+            let want = cage.deform(lattice, p);
+            let got = apply(m, p);
+            for c in 0..3 {
+                assert!(
+                    (want[c] - got[c]).abs() < 1e-11,
+                    "{p:?}: {want:?} vs {got:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn an_affine_cage_move_is_detected_and_equals_the_deformation() {
+        // shear + non-uniform scale + rotation-ish + translation
+        let m = [
+            [1.5, 0.2, 0.0, 3.0],
+            [-0.3, 0.9, 0.1, -1.0],
+            [0.0, 0.4, 2.0, 0.5],
+        ];
+        for (degrees, counts) in [
+            ([1, 1, 1], [2, 2, 2]),
+            ([3, 3, 3], [4, 4, 4]),
+            ([2, 3, 1], [4, 5, 3]),
+        ] {
+            let cage = unit_cage(degrees, counts);
+            let lattice = affine_lattice(&cage, &m);
+            let got = cage
+                .affine_map(&lattice)
+                .expect("affine move must be detected");
+            for r in 0..3 {
+                for c in 0..4 {
+                    assert!((got[r][c] - m[r][c]).abs() < 1e-12, "{got:?}");
+                }
+            }
+            assert_map_matches_deform(&cage, &lattice, &got);
+        }
+    }
+
+    #[test]
+    fn the_rest_lattice_is_the_identity_map() {
+        let cage = unit_cage([3, 3, 3], [4, 4, 4]);
+        let m = cage.affine_map(&cage.rest_points()).unwrap();
+        assert_eq!(
+            m,
+            [
+                [1.0, 0.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0, 0.0]
+            ]
+        );
+    }
+
+    #[test]
+    fn one_moved_cage_point_is_not_affine() {
+        for (degrees, counts) in [([1, 1, 1], [2, 2, 2]), ([3, 3, 3], [4, 4, 4])] {
+            let cage = unit_cage(degrees, counts);
+            for idx in 0..cage.point_count() {
+                let mut lattice = cage.rest_points();
+                lattice[idx][2] += 1e-6;
+                assert!(cage.affine_map(&lattice).is_none(), "point {idx}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_collapsed_cage_is_not_offered_as_an_affine_map() {
+        let cage = unit_cage([1, 1, 1], [2, 2, 2]);
+        let flat = [
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0, 3.0],
+        ];
+        assert!(cage.affine_map(&affine_lattice(&cage, &flat)).is_none());
+    }
+
+    #[test]
+    fn flat_controllers_report_their_displacement_form_map() {
+        let line = Cage::from_line([1.0, 0.0, 0.0], [9.0, 0.0, 0.0], 3, 4).unwrap();
+        // every line point lifted in Z proportional to x: displacement affine in u
+        let lattice: Vec<[f64; 3]> = line
+            .rest_points()
+            .iter()
+            .map(|p| [p[0], p[1], p[2] + 0.5 * (p[0] - 1.0)])
+            .collect();
+        let m = line.affine_map(&lattice).expect("affine line move");
+        assert_map_matches_deform(&line, &lattice, &m);
+        let p = [5.0, 7.0, -2.0];
+        let want = line.deform(&lattice, p);
+        let got = apply(&m, p);
+        for c in 0..3 {
+            assert!((want[c] - got[c]).abs() < 1e-12);
+        }
+        let mut bent = lattice.clone();
+        bent[1][2] += 0.25;
+        assert!(line.affine_map(&bent).is_none());
+    }
+
+    #[test]
+    fn affine_and_inside_count_abi() {
+        let cage = unit_cage([1, 1, 1], [2, 2, 2]);
+        let frame: Vec<f64> = cage
+            .origin
+            .iter()
+            .chain(cage.axes.iter().flatten())
+            .copied()
+            .collect();
+        let shape: Vec<u64> = [1u64, 1, 1, 2, 2, 2].to_vec();
+        let lattice: Vec<f64> = cage
+            .rest_points()
+            .iter()
+            .flat_map(|p| [p[0] + 1.0, p[1], p[2]])
+            .collect();
+        let mut out = [0.0; 12];
+        let rc = unsafe {
+            narwhal_pure_core_cage_affine(
+                frame.as_ptr(),
+                shape.as_ptr(),
+                lattice.as_ptr(),
+                out.as_mut_ptr(),
+            )
+        };
+        assert_eq!(rc, 1);
+        assert_eq!(out[3], 1.0);
+        let mut bent = lattice.clone();
+        bent[5] += 2.0;
+        let mut out2 = [7.0; 12];
+        let rc = unsafe {
+            narwhal_pure_core_cage_affine(
+                frame.as_ptr(),
+                shape.as_ptr(),
+                bent.as_ptr(),
+                out2.as_mut_ptr(),
+            )
+        };
+        assert_eq!(rc, 0);
+        assert_eq!(
+            out2, [7.0; 12],
+            "a non-affine move must not write the output"
+        );
+        let rc = unsafe {
+            narwhal_pure_core_cage_affine(
+                std::ptr::null(),
+                shape.as_ptr(),
+                lattice.as_ptr(),
+                out.as_mut_ptr(),
+            )
+        };
+        assert_eq!(rc, ERR_NULL);
+        let pts = [1.0, 2.0, 3.0, 11.0, 6.0, 9.0, 11.5, 2.0, 3.0];
+        let n = unsafe {
+            narwhal_pure_core_cage_inside_count(frame.as_ptr(), shape.as_ptr(), pts.as_ptr(), 3)
+        };
+        assert_eq!(n, 2);
+        let nan = [f64::NAN, 0.0, 0.0];
+        let n = unsafe {
+            narwhal_pure_core_cage_inside_count(frame.as_ptr(), shape.as_ptr(), nan.as_ptr(), 1)
+        };
+        assert_eq!(n, i64::from(ERR_INPUT));
+    }
 
     fn unit_cage(degrees: [usize; 3], counts: [usize; 3]) -> Cage {
         Cage::new(

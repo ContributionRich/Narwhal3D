@@ -1337,6 +1337,8 @@ def describe(geom):
         caged = geom.GetUserString("Narwhal3D:CageDeformation")
     except Exception:  # noqa: BLE001 -- not a GeometryBase
         caged = None
+    if caged == "affine":
+        return f"{base}; cage-deformed by an affine cage move (exact)"
     if caged:
         return (f"{base}; cage-deformed by control points (approx: exact only for an "
                 "affine cage move)")

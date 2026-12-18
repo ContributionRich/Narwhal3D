@@ -821,7 +821,9 @@ class CageEditControllerCommandTests(unittest.TestCase):
         solid = self.env.r3.Brep(is_surface=False, face_count=6)
         pt = self.env.r3.Point(self.env.r3.Point3d(1.0, 1.0, 0.0))
 
-        # Trimmed & solid captives refused by name in Line, Rectangle, and Box.
+        # Trimmed & solid captives are deformed through OCCT (spike/test_cage_edit.py
+        # proves the exact geometry). This fake host has no OCCT kernel, so each one must
+        # be refused by name -- never deformed some other way -- in every controller.
         for mode, picks in [
             ("Line", ("0,0,0", "4,0,0")),
             ("Rectangle", ("0,0,0", "4,4,0")),
@@ -837,7 +839,7 @@ class CageEditControllerCommandTests(unittest.TestCase):
                     for pick in picks:
                         msg, done = cmd.feed(pick, ctx)
                     self.assertTrue(done)
-                    self.assertIn("not implemented yet", msg)
+                    self.assertIn("needs the OCCT kernel, which is not available", msg)
                     self.assertEqual(ctx.added, [])
                     self.assertEqual(ctx.undo_records, [])
 

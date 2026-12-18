@@ -240,16 +240,108 @@ check(abs(lifted_centre - (4.0 + 2.0 * 0.375 ** 3)) < 1e-12,
       f"the centre rises by 2 x 0.375^3 = {2 * 0.375 ** 3:.9f} ({lifted_centre - 4.0:.9f})")
 check(ctx.geom_by_name("a").Location.Z == 0.0, "a corner the moved point does not reach stays put")
 
-print("\n-- honest refusals --")
+print("\n-- an affine cage move is detected in Rust and applied exactly --")
+# Scale the whole 4x4x4 lattice X x1.5 about x=0: the Rust fit must find that matrix, the
+# rigid circle becomes the exact ellipse (weights kept) and the captive is NOT approx.
+ring_only = bridge.make_circle((5, 3, 2), 4.0)
+ctx, msg = run([("ring", ring_only), ("top", lifted)], ["ring", "top"])
+cage_geom = ctx.geom_by_name("Cage_1")
+lattice_now = [bridge.control_point_at(cage_geom, v) for v in range(64)]
+edit_cage(ctx, "Cage_1", {cage.serpentine([4, 4, 4])[v]: (0.5 * lattice_now[v][0], 0.0, 0.0)
+                          for v in range(64)})
+ell = ctx.geom_by_name("ring")
+ell_ok = all(abs(x - 1.5 * x0) < 1e-12 and abs(y - y0) < 1e-12 and abs(w - w0) < 1e-15
+             for (x, y, _z, w), (x0, y0, _z0, w0) in zip(euclid(ell), euclid(ring_only)))
+check(ell_ok, "an affine cage move maps the circle to the exact ellipse, weights kept")
+check(ell.GetUserString(cage.CAGE_DEFORM_KEY) == cage.CAGE_AFFINE_VALUE
+      and "approx" not in _kernel.describe(ell),
+      f"an affine cage move is labelled exact, not approx ({_kernel.describe(ell)!r})")
+edit_cage(ctx, "Cage_1", {5: (0.0, 0.0, 0.25)})
+check(ctx.geom_by_name("ring").GetUserString(cage.CAGE_DEFORM_KEY) == cage.CAGE_DEFORM_VALUE,
+      "one more moved cage point makes it non-affine again: labelled approx")
+
+print("\n-- polysurfaces and solids: exact under an affine move --")
+occt = bridge._occt()
+
+
+def shape_of(geom):
+    return _kernel.master_of(geom) or bridge._occt_operand(geom)
+
+
+def scale_x(ctx, name, factor):
+    g = ctx.geom_by_name(name)
+    order = cage.serpentine(cage.binding_of(g)["counts"])
+    pts = [bridge.control_point_at(g, v) for v in range(len(order))]
+    return edit_cage(ctx, name, {order[v]: ((factor - 1.0) * pts[v][0], 0.0, 0.0)
+                                 for v in range(len(order))})
+
+
+box = bridge.make_box((0, 0, 0), (10, 10, 0), 10)
+ctx, msg = run([("box", box)], ["box"])
+check(ctx.added == ["Cage_1"], f"a solid is accepted as a captive ({msg!r})")
+scale_x(ctx, "Cage_1", 1.5)
+sbox = ctx.geom_by_name("box")
+shape = shape_of(sbox)
+check(shape is not None and occt.is_airtight(shape)
+      and abs(occt.volume(shape) - 1500.0) < 1e-9
+      and occt.face_types(shape) == {"PLANE": 6},
+      f"box under cage X x1.5: airtight, volume 1500 exactly, 6 analytic planes "
+      f"({shape is not None and occt.face_types(shape)})")
+check(sbox.GetUserString(cage.CAGE_DEFORM_KEY) == cage.CAGE_AFFINE_VALUE
+      and "approx" not in _kernel.describe(sbox) and _kernel.honesty_problem(sbox) is None,
+      f"the affine solid is labelled exact and honest ({_kernel.describe(sbox)!r})")
+
+cyl = bridge.make_cylinder((0, 0, 0), 2.0, 5.0)
+ctx, msg = run([("cyl", cyl)], ["cyl"])
+scale_x(ctx, "Cage_1", 1.5)
+scyl = shape_of(ctx.geom_by_name("cyl"))
+check(scyl is not None and occt.is_airtight(scyl)
+      and abs(occt.volume(scyl) - math.pi * 2.0 * 3.0 * 5.0) < 1e-6,
+      f"cylinder r2 h5 under cage X x1.5 is the exact elliptic cylinder, volume pi*2*3*5 "
+      f"({scyl is not None and occt.volume(scyl)})")
+
+print("\n-- polysurfaces and solids: a non-affine move maps exact NURBS poles (approx) --")
+ctx, msg = run([("box", box)], ["box"])
+edit_cage(ctx, "Cage_1", {63: (2.0, 2.0, 3.0)})
+bent = ctx.geom_by_name("box")
+bshape = shape_of(bent)
+check(bshape is not None and occt.is_airtight(bshape) and occt.face_count(bshape) == 6
+      and occt.face_types(bshape) == {"BSPLINE": 6},
+      f"box with a moved cage corner: airtight, still 6 faces, each a NURBS surface "
+      f"({bshape is not None and occt.face_types(bshape)})")
+from OCP.BRep import BRep_Tool  # noqa: E402
+corners = sorted(tuple(round(c, 9) for c in (lambda q: (q.X(), q.Y(), q.Z()))(BRep_Tool.Pnt_s(v)))
+                 for v in occt._unique_vertices(bshape)) if bshape is not None else []
+check((12.0, 12.0, 13.0) in corners and (0.0, 0.0, 0.0) in corners and len(corners) == 8,
+      f"the moved cage corner carries the box corner to exactly (12, 12, 13) ({corners[-1:]})")
+vol = occt.volume(bshape) if bshape is not None else 0.0
+check(1000.0 + 1e-3 < vol < 12.0 * 12.0 * 13.0,
+      f"pulling the far corner out grows the volume, bounded by the hull of the moved poles ({vol})")
+check(bent.GetUserString(cage.CAGE_DEFORM_KEY) == cage.CAGE_DEFORM_VALUE
+      and "approx" in _kernel.describe(bent) and _kernel.honesty_problem(bent) is None,
+      f"the non-affine solid is labelled approx and passes honesty ({_kernel.describe(bent)!r})")
+ctx, msg = run([("cyl", cyl)], ["cyl"])
+edit_cage(ctx, "Cage_1", {21: (0.0, 0.0, 1.5)})
+ccyl = shape_of(ctx.geom_by_name("cyl"))
+check(ccyl is not None and occt.is_airtight(ccyl) and occt.face_count(ccyl) == 3,
+      "cylinder with a moved inner cage point: airtight, still 3 faces (never faceted)")
+edit_cage(ctx, "Cage_1", {21: (0.0, 0.0, -1.5)})
+back = shape_of(ctx.geom_by_name("cyl"))
+check(back is not None and abs(occt.volume(back) - math.pi * 4.0 * 5.0) < 1e-6
+      and ctx.geom_by_name("cyl").GetUserString(cage.CAGE_DEFORM_KEY) == cage.CAGE_AFFINE_VALUE,
+      "moving the point back is the identity (affine): the exact cylinder returns")
+
 holed = bridge.make_planar_srf([r3.PolylineCurve([r3.Point3d(*p) for p in
                                                   ((0, 0, 0), (4, 0, 0), (4, 4, 0), (0, 4, 0), (0, 0, 0))]),
                                 bridge.make_circle((2, 2, 0), 1.0)])[0]
-ctx, msg = run([("holed", holed)], ["holed"])
-check(not ctx.added and "not implemented yet" in (msg or ""),
-      f"a trimmed surface is refused by name ({msg!r})")
-box = bridge.make_box((0, 0, 0), (2, 2, 0), 2)
-ctx, msg = run([("box", box)], ["box"])
-check(not ctx.added and "not implemented yet" in (msg or ""), f"a solid is refused by name ({msg!r})")
+ctx, msg = run([("holed", holed)], ["holed"], [("PointCountZ", 2)])
+check(ctx.added == ["Cage_1"], f"a trimmed (holed) surface is accepted ({msg!r})")
+edit_cage(ctx, "Cage_1", {5: (0.0, 0.0, 1.0)})
+hshape = shape_of(ctx.geom_by_name("holed"))
+check(hshape is not None and occt.is_valid(hshape) and occt.face_count(hshape) == 1
+      and len(occt._unique_edges(hshape)) == len(occt._unique_edges(shape_of(holed))),
+      "the holed surface deforms as one valid face and keeps its hole's trim")
+print("\n-- honest refusals --")
 ctx, msg = run([("ring", circle)], ["ring"], [("PointCountX", 1)])
 check(not ctx.added and "at least 2" in (msg or ""), f"PointCount=1 is refused ({msg!r})")
 
@@ -403,6 +495,16 @@ check(box_bottom_ok and box_top_ok,
 check(isinstance(moved_box, r3.NurbsCurve) and moved_box.Degree == lifted.Degree
       and len(moved_box.Points) == 9 and moved_box.IsRational and moved_box.IsClosed,
       "Box controller preserves exact NURBS structure")
+
+# A translated Box cage that holds only PART of a captive is not an affine move of that
+# captive: points outside stay put, so it must take (and be labelled) the approx route.
+ctx, msg = run_controller([("crv3d", curve3d)], ["crv3d"], "Box", ["0,-3,-3", "5,5,-3", "8"], lin_opts)
+edit_cage(ctx, "Cage_1", {i: (0.0, 0.0, 1.0) for i in range(8)})
+part = ctx.geom_by_name("crv3d")
+check(part.GetUserString(cage.CAGE_DEFORM_KEY) == cage.CAGE_DEFORM_VALUE
+      and abs(euclid(part)[-1][2] - euclid(curve3d)[-1][2]) < 1e-15
+      and abs(euclid(part)[0][2] - (euclid(curve3d)[0][2] + 1.0)) < 1e-12,
+      "a translated cage holding part of a captive is NOT treated as affine (approx label)")
 
 print("\n-- Rust only: no silent Python deformation --")
 saved = os.environ.get("NARWHAL_PURE_CORE")

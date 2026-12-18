@@ -63,7 +63,9 @@ class CageEditCmd(Command):
     out-of-plane offsets of 3D captives for Line and Rectangle controllers; control points
     outside the active domain remain unchanged. This limited path still skips region
     stages and preserves structure only (not Global/Local extrapolation or refitting).
-    Trimmed and solid captives remain unsupported."""
+    Trimmed surfaces, polysurfaces and solids are deformed through OCCT: exactly (master
+    and recipe kept) when the cage move is affine, otherwise by mapping the control
+    points of their exact NURBS form (approx, labelled; never faceted)."""
     name = "CageEdit"
     description = ("Limited cage edit (BoundingBox, Line, Rectangle, Box), "
                    "preserving captive control-point structure.")

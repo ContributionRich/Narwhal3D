@@ -25,6 +25,11 @@ CAGE_KEY = "Narwhal3D:Cage"
 #: control points are mapped, not the surface), so `kernel.describe` says "approx".
 CAGE_DEFORM_KEY = "Narwhal3D:CageDeformation"
 CAGE_DEFORM_VALUE = "control-point"
+#: Set instead when the cage move was AFFINE (Rust `Cage::affine_map`) and every point
+#: of the captive lies inside the cage: the captive then received that exact affine map
+#: (a solid through `bridge.transform_geometry`, keeping its master and recipe), so it is
+#: exact and `kernel.describe` does not say "approx".
+CAGE_AFFINE_VALUE = "affine"
 
 
 class CageError(ValueError):
@@ -84,8 +89,39 @@ def _untrimmed_surface(brep):
     return brep.Faces[0].UnderlyingSurface().ToNurbsSurface()
 
 
+def _solid_like(geom):
+    """A polysurface, solid, extrusion or trimmed surface: deformed through OCCT."""
+    kinds = tuple(k for k in (getattr(r3, "Brep", None), getattr(r3, "Extrusion", None)) if k)
+    return isinstance(geom, kinds) and _untrimmed_surface(geom) is None
+
+
+def _exact_shape(geom):
+    """``(occt_backend, exact OCCT shape)`` of a solid-like captive, or a CageError."""
+    from . import bridge
+    find = getattr(bridge, "_occt", None)
+    occt = find() if callable(find) else None
+    if occt is None:
+        raise CageError("deforming a polysurface or solid needs the OCCT kernel, which is "
+                        "not available")
+    shape = bridge._occt_operand(geom)
+    if shape is None:
+        work = geom if isinstance(geom, r3.Brep) else geom.ToBrep(False)
+        try:
+            shape = occt.shape_from_brep_data(bridge.brep_data(work), sew_tolerance=1e-6)
+        except Exception as e:  # noqa: BLE001
+            raise CageError(f"this object has no exact shape to deform ({e})") from e
+    return occt, shape
+
+
 def captive_points(geom):
-    """The exact control points of `geom` that a cage moves, or a CageError."""
+    """The exact control points of `geom` that a cage moves, or a CageError. For a
+    polysurface or solid these are the control points of its exact NURBS form."""
+    if _solid_like(geom):
+        occt, shape = _exact_shape(geom)
+        try:
+            return occt.nurbs_control_points(shape)
+        except Exception as e:  # noqa: BLE001
+            raise CageError(f"this object could not be converted to exact NURBS ({e})") from e
     if isinstance(geom, r3.Point):
         p = geom.Location
         return [(p.X, p.Y, p.Z)]
@@ -100,25 +136,61 @@ def captive_points(geom):
 
 
 def _unsupported(geom):
-    if isinstance(geom, r3.Brep):
-        return ("deforming a trimmed surface, polysurface or solid with a cage is not "
-                "implemented yet (curves, points, meshes and untrimmed surfaces are)")
     return f"a {type(geom).__name__} cannot be a cage captive yet"
 
 
-def deformed(rest_geom, mapper):
-    """A deformed copy of `rest_geom`: every control point passed through `mapper`
-    (list of xyz -> list of xyz), weights, degrees and knots unchanged.
+def _xform(rows):
+    xform = r3.Transform(1.0)
+    for r in range(3):
+        for c in range(4):
+            setattr(xform, f"M{r}{c}", float(rows[r][c]))
+    return xform
 
-    approx: exact for an affine cage move only; a non-affine move maps the control
-    points, which approximates the true deformed shape. The copy is tagged with
-    `CAGE_DEFORM_KEY` so `kernel.describe` reports that."""
+
+def deformed(rest_geom, mapper, affine=None):
+    """A deformed copy of `rest_geom`.
+
+    `affine` (3 rows of 4, from Rust `Cage::affine_map`) is given only when the cage
+    move is affine AND every control point of the captive is inside the cage; the copy is
+    then EXACT: a polysurface/solid gets that matrix through `bridge.transform_geometry`
+    (master and recipe move with it, analytic faces are kept), anything else has its
+    control points mapped, which is exact under an affine map. Tagged
+    `CAGE_AFFINE_VALUE`.
+
+    approx: otherwise every control point is passed through `mapper` (list of xyz ->
+    list of xyz), weights, degrees and knots unchanged -- for a polysurface/solid on its
+    exact NURBS form through OCCT (`occt_backend.cage_pole_map`). That approximates the
+    true deformed shape, so the copy is tagged `CAGE_DEFORM_VALUE` and `kernel.describe`
+    says "approx". Nothing is ever faceted."""
+    if affine:
+        if _solid_like(rest_geom):
+            from . import bridge
+            try:
+                out = bridge.transform_geometry(rest_geom, _xform(affine))
+            except Exception as e:  # noqa: BLE001
+                raise CageError(f"the exact affine cage move failed ({e})") from e
+        else:
+            out = _deformed(rest_geom, mapper)
+        out.SetUserString(CAGE_DEFORM_KEY, CAGE_AFFINE_VALUE)
+        return out
     out = _deformed(rest_geom, mapper)
     out.SetUserString(CAGE_DEFORM_KEY, CAGE_DEFORM_VALUE)
     return out
 
 
+def _deformed_solid(rest_geom, mapper):
+    from . import bridge
+    occt, shape = _exact_shape(rest_geom)
+    try:
+        new, _gap = occt.cage_pole_map(shape, mapper)
+        return bridge.occt_backed(new, occt.native_master_recipe(new))
+    except Exception as e:  # noqa: BLE001
+        raise CageError(f"the cage could not deform this solid ({e})") from e
+
+
 def _deformed(rest_geom, mapper):
+    if _solid_like(rest_geom):
+        return _deformed_solid(rest_geom, mapper)
     if isinstance(rest_geom, r3.Point):
         (x, y, z), = mapper(captive_points(rest_geom))
         return r3.Point(r3.Point3d(x, y, z))
@@ -307,10 +379,16 @@ def deformed_captives(cage_geom):
             raise CageError("CageEdit needs the Rust pure core, which is not available")
         return out
 
+    affine = native_cage.affine(*frame, lattice)
     out = []
     for captive in binding["captives"]:
         rest = r3.CommonObject.Decode(captive["rest"])
-        out.append((captive["id"], deformed(rest, mapper)))
+        exact = None
+        if affine:
+            points = captive_points(rest)
+            if native_cage.inside_count(*frame, points) == len(points):
+                exact = affine
+        out.append((captive["id"], deformed(rest, mapper, exact)))
     return out
 
 
