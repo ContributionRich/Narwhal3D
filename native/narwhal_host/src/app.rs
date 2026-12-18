@@ -150,6 +150,8 @@ struct GumDrag {
     total: [f64; 16],
     /// Alt-copy: the drag leaves the originals and transforms copies.
     copy: bool,
+    /// Extrude handles: the world extrusion vector so far.
+    extrude: Option<P3>,
 }
 
 /// The named curve as a geometry_core recipe profile (`{"ctype": "nurbs", ...}`):
@@ -223,6 +225,46 @@ fn exact_solid(what: &str, recipe: serde_json::Value) -> Result<Geometry, String
         return Err(format!("{what}: the result is empty"));
     }
     Ok(Geometry::Solid(s))
+}
+
+/// A closed curve whose control points are coplanar (the exact curve lies in its
+/// control hull, so it is planar).
+fn closed_planar(c: &crate::document::NurbsCurve) -> bool {
+    let p: Vec<P3> = c
+        .cvs
+        .chunks_exact(4)
+        .map(|h| [h[0] / h[3], h[1] / h[3], h[2] / h[3]])
+        .collect();
+    let (Some(a), Some(b)) = (p.first(), p.last()) else {
+        return false;
+    };
+    let sub = |x: P3, y: P3| [x[0] - y[0], x[1] - y[1], x[2] - y[2]];
+    let len = |x: P3| (x[0] * x[0] + x[1] * x[1] + x[2] * x[2]).sqrt();
+    if len(sub(*a, *b)) > 1e-9 {
+        return false;
+    }
+    let size = p.iter().map(|q| len(sub(*q, *a))).fold(0.0, f64::max);
+    let mut normal = None;
+    for i in 1..p.len() {
+        for j in i + 1..p.len() {
+            let (u, w) = (sub(p[i], *a), sub(p[j], *a));
+            let n = [
+                u[1] * w[2] - u[2] * w[1],
+                u[2] * w[0] - u[0] * w[2],
+                u[0] * w[1] - u[1] * w[0],
+            ];
+            if len(n) > 1e-9 * size * size {
+                normal = Some(n.map(|v| v / len(n)));
+                break;
+            }
+        }
+        if normal.is_some() {
+            break;
+        }
+    }
+    let Some(n) = normal else { return false };
+    p.iter()
+        .all(|q| (0..3).map(|i| sub(*q, *a)[i] * n[i]).sum::<f64>().abs() <= 1e-9 * size.max(1.0))
 }
 
 /// See [`App::thumbnail`].
@@ -3524,6 +3566,7 @@ impl App {
                     moved: false,
                     total: narwhal_host_gumball::IDENTITY,
                     copy: false,
+                    extrude: None,
                 });
             }
             Err(m) => self.hud.cmd.message(m),
@@ -3569,6 +3612,9 @@ impl App {
         }
         if let Some(u) = g.drag.update(&pointer, &settings) {
             g.total = u.total;
+            if u.extrude.is_some() {
+                g.extrude = u.extrude;
+            }
         }
     }
 
@@ -3601,6 +3647,23 @@ impl App {
             self.sync();
             return redraw;
         }
+        {
+            use narwhal_host_gumball::Mode as M;
+            if matches!(
+                g.drag.mode,
+                M::ExtrudeAxis | M::ExtrudeScale | M::ExtrudePlane | M::ExtrudeOpen
+            ) {
+                let c = match g.extrude {
+                    Some(v) => self.gumball_extrude(v, g.drag.mode == M::ExtrudeOpen),
+                    None => {
+                        self.hud.cmd.message("Gumball: the drag gave no extrusion");
+                        redraw
+                    }
+                };
+                self.sync();
+                return c;
+            }
+        }
         let copy = g.copy && narwhal_host_gumball::copy_is_available(g.drag.mode);
         let c = self.gumball_apply(g.total, copy);
         self.sync();
@@ -3622,15 +3685,23 @@ impl App {
             .filter_map(|&k| self.scene.doc.objects.get(k as usize))
             .map(|o| o.id_string())
             .collect();
+        let before: BTreeSet<[u8; 16]> = self.scene.doc.objects.iter().map(|o| o.id).collect();
         let r = self.perform(Effect::Transform {
             names: names.clone(),
             m,
             copy,
         });
-        // The Gumball keeps the selection (the transformed objects, or the originals
-        // of copies), found again by id.
+        // The Gumball keeps the selection: the transformed objects, or (Alt-copy) the new
+        // copies, found again by id.
         let keep: Vec<u32> = (0..self.scene.doc.objects.len() as u32)
-            .filter(|&k| names.contains(&self.scene.doc.objects[k as usize].id_string()))
+            .filter(|&k| {
+                let o = &self.scene.doc.objects[k as usize];
+                if copy {
+                    !before.contains(&o.id)
+                } else {
+                    names.contains(&o.id_string())
+                }
+            })
             .collect();
         match r {
             Ok((_, changed)) => {
@@ -3650,6 +3721,68 @@ impl App {
                     redraw: true,
                     ..Default::default()
                 }
+            }
+        }
+    }
+
+    /// An Extrude-handle drag (MEASURED help: "Drag an Extrude handle to extrude the
+    /// object along the arrow axis. A closed planar curve ... can be extruded as a
+    /// solid"; Ctrl forces an open extrusion): each selected curve becomes an exact
+    /// extrusion recipe along `v`, ONE Undo step, and the results are selected. The
+    /// curves stay (OURS). Surfaces and solids are refused by name.
+    fn gumball_extrude(&mut self, v: P3, open: bool) -> Changed {
+        let quiet = Changed {
+            redraw: true,
+            ..Default::default()
+        };
+        let curves: Vec<crate::document::NurbsCurve> = self
+            .scene
+            .selected
+            .iter()
+            .filter_map(|&k| self.scene.doc.objects.get(k as usize))
+            .filter_map(|o| match &o.geometry {
+                Geometry::Curve(c) => Some(c.clone()),
+                _ => None,
+            })
+            .collect();
+        if curves.len() != self.scene.selected.len() || curves.is_empty() {
+            self.hud.cmd.message(
+                "Gumball: extruding surfaces and solids is not implemented in the native host yet"
+                    .to_string(),
+            );
+            return quiet;
+        }
+        let made: Result<Vec<Geometry>, String> = curves
+            .iter()
+            .map(|c| {
+                let solid = !open && closed_planar(c);
+                exact_solid(
+                    "extrusion",
+                    serde_json::json!({"kind": "extrusion", "profile": curve_profile(c),
+                        "dir": v, "both": false, "solid": solid}),
+                )
+            })
+            .collect();
+        let before: BTreeSet<[u8; 16]> = self.scene.doc.objects.iter().map(|o| o.id).collect();
+        let done = made.and_then(|m| {
+            self.history
+                .replace(&mut self.scene.doc, &[], m, crate::edit::DEFAULT_COLOR)
+        });
+        match done {
+            Ok(_) => {
+                self.scene.rebuild();
+                self.scene.selected = (0..self.scene.doc.objects.len() as u32)
+                    .filter(|&k| !before.contains(&self.scene.doc.objects[k as usize].id))
+                    .collect();
+                Changed {
+                    redraw: true,
+                    geometry: true,
+                    upload: true,
+                }
+            }
+            Err(e) => {
+                self.hud.cmd.message(format!("Gumball: {e}"));
+                quiet
             }
         }
     }
@@ -5697,6 +5830,61 @@ mod gumball_wiring {
         );
     }
 
+    /// Dragging an Extrude handle on a closed planar curve makes an exact extruded
+    /// SOLID along that axis (ONE Undo step, selected); Ctrl (ExtrudeOpen) would leave it
+    /// open; an open curve gives an open surface.
+    #[cfg(feature = "exact")]
+    #[test]
+    fn an_extrude_handle_extrudes_exactly() {
+        let mut a = four_views();
+        a.scene.active = 0;
+        typed(&mut a, "Rectangle\n0,0,0\n4,4,0\n");
+        a.scene.selected = vec![0];
+        a.sync();
+        let cam = a.scene.views[0].camera;
+        let w = crate::gumball::widget(&cam, [2.0, 2.0, 0.0]).unwrap();
+        let h = w
+            .handles
+            .iter()
+            .find(|h| h.kind == hg::KIND_MOVE && h.axis == 0)
+            .expect("the X arrow (Ctrl+drag extrudes)");
+        let line = &h.hot[0];
+        let (x, y) = snap::project(&cam, line[line.len() / 2]).unwrap();
+        let n = a.history.authority.as_ref().unwrap().doc.undo_count();
+        a.press_with(x, y, false, true);
+        a.cursor(x + 40.0, y);
+        a.release(x + 40.0, y);
+        assert_eq!(a.scene.doc.objects.len(), 2, "{:?}", a.hud.cmd.transcript());
+        assert_eq!(
+            a.history.authority.as_ref().unwrap().doc.undo_count(),
+            n + 1
+        );
+        assert_eq!(a.scene.selected, vec![1], "the extrusion is selected");
+        let Geometry::Solid(crate::exact::Source::Recipe(j)) = &a.scene.doc.objects[1].geometry
+        else {
+            panic!("{:?}", a.scene.doc.objects[1].geometry)
+        };
+        let v: serde_json::Value = serde_json::from_str(j).unwrap();
+        assert_eq!(
+            (v["kind"].as_str(), v["solid"].as_bool()),
+            (Some("extrusion"), Some(true))
+        );
+        let d: Vec<f64> = (0..3).map(|i| v["dir"][i].as_f64().unwrap()).collect();
+        assert!(
+            d[1].abs() < 1e-12 && d[2].abs() < 1e-12 && d[0] > 0.1,
+            "along +X: {d:?}"
+        );
+        // An open line extrudes to an open surface.
+        typed(&mut a, "Line\n10,0,0\n14,0,0\n");
+        let k = a.scene.doc.objects.len() as u32 - 1;
+        assert!(!closed_planar(
+            match &a.scene.doc.objects[k as usize].geometry {
+                Geometry::Curve(c) => c,
+                _ => panic!(),
+            }
+        ));
+    }
+
     /// Alt tapped during a move drag copies: the original stays, a moved copy appears;
     /// a held Alt (>= 250 ms) released again ends copying.
     #[test]
@@ -5715,6 +5903,12 @@ mod gumball_wiring {
             vec![[0.0; 3], [4.0, 0.0, 0.0]],
             "the original stays"
         );
+        assert_eq!(
+            a.scene.selected,
+            vec![1],
+            "the copy is selected, not the original"
+        );
+        assert_ne!(cvs(&a, 1)[0], [0.0; 3]);
         // Held 300 ms: momentary, so releasing it ends the copy -- a plain move.
         a.scene.selected = vec![0];
         a.press_with(x, y, false, false);
