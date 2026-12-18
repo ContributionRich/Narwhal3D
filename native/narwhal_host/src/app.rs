@@ -135,12 +135,50 @@ fn unit(v: P3) -> Option<P3> {
 }
 
 impl App {
+    /// A host over a NEW authoritative document holding `scene`'s objects (exact OCCT
+    /// solids stay in the history's overlay). Without the openNURBS glue there is no
+    /// document of record: edits stay in memory and Save says why.
     pub fn new(scene: Scene, mode: Mode, height: u32) -> Self {
+        let made = crate::authority::Authority::new().and_then(|mut a| {
+            let stored: Vec<_> = scene
+                .doc
+                .objects
+                .iter()
+                .filter(|o| !matches!(o.geometry, Geometry::Solid(_)))
+                .cloned()
+                .collect();
+            a.apply(&[], &stored)?;
+            Ok(a)
+        });
+        let (history, why) = match made {
+            Ok(a) => (History::with_authority(a), None),
+            Err(e) => (History::default(), Some(e)),
+        };
+        let mut app = Self::with_history(scene, mode, height, history);
+        if let Some(e) = why {
+            app.hud.cmd.message(format!(
+                "Document: {e}; edits are not saved in this session"
+            ));
+        }
+        app
+    }
+
+    /// A host over an opened authoritative document and its display cache.
+    pub fn open(
+        authority: crate::authority::Authority,
+        scene: Scene,
+        mode: Mode,
+        height: u32,
+    ) -> Self {
+        Self::with_history(scene, mode, height, History::with_authority(authority))
+    }
+
+    fn with_history(scene: Scene, mode: Mode, height: u32, history: History) -> Self {
         let mut app = Self {
             scene,
             hud: HostUi::new(),
             runner: Runner::new(),
-            history: History::default(),
+            history,
             mode,
             height,
             width: 0,
@@ -325,8 +363,7 @@ impl App {
         let n = shown.objects.len();
         self.scene.doc = shown;
         self.scene.selected.clear();
-        self.history = History::default();
-        self.history.authority = Some(authority);
+        self.history = History::with_authority(authority);
         self.generation += 1;
         Ok(format!("Opened {} ({n} objects)", path.display()))
     }
@@ -372,22 +409,7 @@ impl App {
     /// Re-reads the display cache from the authority (after Undo/Redo or an AI batch).
     /// Exact OCCT solids the authority does not hold (given on the command line) stay.
     pub fn refresh_display(&mut self) -> Result<(), String> {
-        let Some(a) = self.history.authority.as_ref() else {
-            return Ok(());
-        };
-        let mut shown = crate::authority::display_cache(&a.doc)?;
-        shown.objects.extend(
-            self.scene
-                .doc
-                .objects
-                .iter()
-                .filter(|o| {
-                    matches!(o.geometry, Geometry::Solid(_))
-                        && a.doc.object(narwhal_host_document::Id(o.id)).is_none()
-                })
-                .cloned(),
-        );
-        self.scene.doc = shown;
+        self.history.refresh(&mut self.scene.doc)?;
         self.scene.selected.clear();
         self.scene.rebuild();
         Ok(())
@@ -928,11 +950,7 @@ impl App {
                 ..Default::default()
             };
         }
-        let done = if let Some(a) = self.history.authority.as_mut() {
-            // The authoritative document's one history (also holds AI batches).
-            let ok = if redo { a.doc.redo() } else { a.doc.undo() }.is_ok();
-            ok && self.refresh_display().is_ok()
-        } else if redo {
+        let done = if redo {
             self.history.redo(&mut self.scene.doc)
         } else {
             self.history.undo(&mut self.scene.doc)
@@ -1955,8 +1973,11 @@ mod tests {
 
         // A refused edit changes neither the display nor the authority.
         let solid = Geometry::Solid(crate::exact::Source::Recipe("{}".into()));
-        let err = a.history.add(&mut a.scene.doc, solid).unwrap_err();
-        assert!(err.contains("cannot store"), "{err}");
+        let err = a
+            .history
+            .replace(&mut a.scene.doc, &[brep.id_string()], vec![solid], [0; 4])
+            .unwrap_err();
+        assert!(err.contains("not supported yet"), "{err}");
         assert_eq!(a.scene.doc.objects.len(), 4);
         assert_eq!(
             a.history.authority.as_ref().unwrap().doc.object_ids().len(),
@@ -2161,5 +2182,39 @@ mod tests {
         assert_eq!((bbox, n, closed), ([1.0, 2.0, 3.0, 3.0, 5.0, 7.0], 6, true));
         typed(&mut a, "Undo\n");
         assert!(a.scene.doc.objects.is_empty());
+    }
+
+    /// The startup document is authoritative from the first command: edits land in
+    /// host_document, and exact OCCT solids (overlay) interleave with them in ONE Undo
+    /// order.
+    #[test]
+    fn the_startup_document_is_authoritative_and_undo_interleaves_solids() {
+        let mut a = app();
+        assert!(a.history.authority.is_some(), "a new document at startup");
+        a.perform(Effect::Line([0.0; 3], [5.0, 0.0, 0.0])).unwrap();
+        let solid = Geometry::Solid(crate::exact::Source::Recipe("{}".into()));
+        a.history.add(&mut a.scene.doc, solid).unwrap();
+        a.perform(Effect::Point([1.0, 1.0, 1.0])).unwrap();
+        let doc_len = |a: &App| a.history.authority.as_ref().unwrap().doc.object_ids().len();
+        assert_eq!((a.scene.doc.objects.len(), doc_len(&a)), (3, 2));
+        let solids = |a: &App| {
+            a.scene
+                .doc
+                .objects
+                .iter()
+                .filter(|o| matches!(o.geometry, Geometry::Solid(_)))
+                .count()
+        };
+        typed(&mut a, "Undo\n"); // the point
+        assert_eq!((solids(&a), doc_len(&a)), (1, 1));
+        typed(&mut a, "Undo\n"); // the solid
+        assert_eq!((solids(&a), doc_len(&a)), (0, 1));
+        typed(&mut a, "Redo\n"); // the solid again
+        assert_eq!((solids(&a), doc_len(&a)), (1, 1));
+        typed(&mut a, "Undo\n");
+        typed(&mut a, "Undo\n"); // the line
+        assert_eq!((a.scene.doc.objects.len(), doc_len(&a)), (0, 0));
+        typed(&mut a, "Undo\n");
+        assert_eq!(a.hud.cmd.transcript().last().unwrap(), "Nothing to undo");
     }
 }

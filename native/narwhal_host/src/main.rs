@@ -152,11 +152,18 @@ fn parse() -> Result<Args, String> {
     Ok(a)
 }
 
-fn load(args: &Args) -> Result<Scene, String> {
+type Authority = narwhal_host::authority::Authority;
+
+/// The startup document: an opened file is the authoritative document (host_document)
+/// and its display cache, decoded by host_document; no file is a new document.
+fn load(args: &Args) -> Result<(Scene, Option<Authority>), String> {
     let t = Instant::now();
-    let mut doc = match &args.file {
-        Some(f) => document::open(f)?,
-        None => document::Document::default(),
+    let (mut doc, authority) = match &args.file {
+        Some(f) => {
+            let (a, shown) = Authority::open(f)?;
+            (shown, Some(a))
+        }
+        None => (document::Document::default(), None),
     };
     for (k, s) in args.solids.iter().enumerate() {
         // Ids distinct from the edit history's (`nwhost` suffix) and the file's.
@@ -184,7 +191,14 @@ fn load(args: &Args) -> Result<Scene, String> {
         scene.wires.owner.len(),
         t.elapsed().as_secs_f64() * 1e3
     );
-    Ok(scene)
+    Ok((scene, authority))
+}
+
+fn make_app(loaded: (Scene, Option<Authority>), mode: Mode, height: u32) -> App {
+    match loaded {
+        (scene, Some(a)) => App::open(a, scene, mode, height),
+        (scene, None) => App::new(scene, mode, height),
+    }
 }
 
 fn report_picks(scene: &mut Scene, args: &Args) {
@@ -210,13 +224,13 @@ fn report_picks(scene: &mut Scene, args: &Args) {
 }
 
 fn headless(args: Args, started: Instant) -> Result<(), String> {
-    let scene = load(&args)?;
+    let loaded = load(&args)?;
     let gpu = Gpu::new(None, Gpu::instance())?;
     println!(
         "adapter {} ({:?})",
         gpu.adapter_info.name, gpu.adapter_info.backend
     );
-    let mut app = App::new(scene, args.mode, args.size.1);
+    let mut app = make_app(loaded, args.mode, args.size.1);
     if !args.bare {
         app.enable_chrome()?;
     }
@@ -638,9 +652,9 @@ mod window {
         }
     }
 
-    pub fn run(scene: Scene, args: Args) -> Result<(), String> {
+    pub fn run(loaded: (Scene, Option<super::Authority>), args: Args) -> Result<(), String> {
         let el = EventLoop::new().map_err(|e| e.to_string())?;
-        let mut app = App::new(scene, args.mode, args.size.1);
+        let mut app = super::make_app(loaded, args.mode, args.size.1);
         if !args.bare {
             app.enable_chrome()?;
         }
@@ -681,8 +695,8 @@ fn main() {
             headless(args, started)
         } else {
             {
-                let scene = load(&args)?;
-                window::run(scene, args)
+                let loaded = load(&args)?;
+                window::run(loaded, args)
             }
         }
     });

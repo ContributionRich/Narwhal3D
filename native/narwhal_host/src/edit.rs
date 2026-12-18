@@ -1,8 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Document edits made by commands, with exactly one Undo record per applied command
+//! Document edits made by commands, with exactly one Undo step per applied command
 //! effect. A record is the objects it removed and the objects it added (a move removes
-//! the original and adds the moved object under the same id), so Undo and Redo are
-//! the same swap in opposite directions. Geometry is exact (see `geom`).
+//! the original and adds the moved object under the same id).
+//!
+//! The authoritative document (`narwhal_host_document`, [`History::authority`]) is the
+//! document of record and keeps the Undo history; the host's [`Document`] is its display
+//! cache. The one exception: exact OCCT solids cannot be stored in host_document yet (it
+//! has no master-object constructor), so records touching ONLY solids live in a small
+//! overlay here, interleaved with the authority's steps in one Undo order. A record that
+//! mixes both is refused by name. Without an authority (unit tests) every record is
+//! in-memory.
 
 use crate::document::{Document, Geometry, NurbsCurve, Object};
 use crate::tess::P3;
@@ -16,10 +23,19 @@ struct Record {
     added: Vec<Object>,
 }
 
+/// One Undo step: the authority's next record, or an overlay (solids) record.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Step {
+    Doc,
+    Solids,
+}
+
 #[derive(Default)]
 pub struct History {
     undo: Vec<Record>,
     redo: Vec<Record>,
+    steps: Vec<Step>,
+    redo_steps: Vec<Step>,
     next_id: u64,
     /// The authoritative document (Open/Save); every record is applied to it too.
     pub authority: Option<crate::authority::Authority>,
@@ -45,16 +61,81 @@ impl History {
         id
     }
 
-    fn commit(&mut self, doc: &mut Document, record: Record) -> Result<(), String> {
-        if let Some(a) = self.authority.as_mut() {
-            // The authority keeps the Undo history (App::undo steps it).
-            a.apply(&record.removed, &record.added)?;
-            swap(doc, &record.removed, &record.added);
-            return Ok(());
+    /// A history over an authoritative document.
+    pub fn with_authority(authority: crate::authority::Authority) -> Self {
+        let mut h = Self {
+            authority: Some(authority),
+            ..Default::default()
+        };
+        h.sync_steps();
+        h
+    }
+
+    /// Matches the Doc steps to the authority's own Undo records, which other editors
+    /// (AI batches, their undo) also add and remove.
+    fn sync_steps(&mut self) {
+        let Some(a) = self.authority.as_ref() else {
+            return;
+        };
+        let want = a.doc.undo_count();
+        let mut have = self.steps.iter().filter(|s| **s == Step::Doc).count();
+        while have > want {
+            let k = self
+                .steps
+                .iter()
+                .rposition(|s| *s == Step::Doc)
+                .expect("counted");
+            self.steps.remove(k);
+            have -= 1;
         }
+        while have < want {
+            self.steps.push(Step::Doc);
+            have += 1;
+        }
+    }
+
+    fn commit(&mut self, doc: &mut Document, record: Record) -> Result<(), String> {
+        let solid = |o: &Object| matches!(o.geometry, Geometry::Solid(_));
+        let all = || record.removed.iter().chain(&record.added);
+        let overlay = match self.authority.as_mut() {
+            Some(a) if !all().any(solid) => {
+                a.apply(&record.removed, &record.added)?;
+                false
+            }
+            Some(_) if !all().all(solid) => {
+                return Err(
+                    "exact OCCT solids and other objects in one command are not \
+                            supported yet (the document cannot store OCCT masters yet)"
+                        .into(),
+                )
+            }
+            _ => true,
+        };
         swap(doc, &record.removed, &record.added);
-        self.undo.push(record);
         self.redo.clear();
+        self.redo_steps.clear();
+        if overlay {
+            self.undo.push(record);
+            self.steps.push(Step::Solids);
+        } else {
+            self.sync_steps();
+        }
+        Ok(())
+    }
+
+    /// Rebuilds the display cache from the authority, keeping the overlay's solids.
+    pub fn refresh(&self, doc: &mut Document) -> Result<(), String> {
+        let Some(a) = self.authority.as_ref() else {
+            return Ok(());
+        };
+        let mut shown = crate::authority::display_cache(&a.doc)?;
+        shown.objects.extend(
+            doc.objects
+                .iter()
+                .filter(|o| matches!(o.geometry, Geometry::Solid(_)))
+                .cloned(),
+        );
+        *doc = shown;
         Ok(())
     }
 
@@ -177,29 +258,66 @@ impl History {
     }
 
     pub fn can_undo(&self) -> bool {
-        !self.undo.is_empty()
+        !self.undo.is_empty() || self.authority.as_ref().is_some_and(|a| a.doc.can_undo())
     }
 
     pub fn can_redo(&self) -> bool {
-        !self.redo.is_empty()
+        !self.redo.is_empty() || (self.authority.is_some() && !self.redo_steps.is_empty())
     }
 
     pub fn undo(&mut self, doc: &mut Document) -> bool {
-        let Some(r) = self.undo.pop() else {
-            return false;
+        self.sync_steps();
+        let step = if self.authority.is_some() {
+            self.steps.pop()
+        } else {
+            (!self.undo.is_empty()).then_some(Step::Solids)
         };
-        swap(doc, &r.added, &r.removed);
-        self.redo.push(r);
-        true
+        match step {
+            Some(Step::Doc) => {
+                let a = self.authority.as_mut().expect("Doc steps need one");
+                if a.doc.undo().is_err() {
+                    self.steps.push(Step::Doc);
+                    return false;
+                }
+                self.redo_steps.push(Step::Doc);
+                self.refresh(doc).is_ok()
+            }
+            Some(Step::Solids) => {
+                let r = self.undo.pop().expect("a Solids step has a record");
+                swap(doc, &r.added, &r.removed);
+                self.redo.push(r);
+                self.redo_steps.push(Step::Solids);
+                true
+            }
+            None => false,
+        }
     }
 
     pub fn redo(&mut self, doc: &mut Document) -> bool {
-        let Some(r) = self.redo.pop() else {
-            return false;
+        let step = if self.authority.is_some() {
+            self.redo_steps.pop()
+        } else {
+            (!self.redo.is_empty()).then_some(Step::Solids)
         };
-        swap(doc, &r.removed, &r.added);
-        self.undo.push(r);
-        true
+        match step {
+            Some(Step::Doc) => {
+                let a = self.authority.as_mut().expect("Doc steps need one");
+                if a.doc.redo().is_err() {
+                    self.redo_steps.push(Step::Doc);
+                    return false;
+                }
+                self.steps.push(Step::Doc);
+                self.refresh(doc).is_ok()
+            }
+            Some(Step::Solids) => {
+                let r = self.redo.pop().expect("a Solids step has a record");
+                swap(doc, &r.removed, &r.added);
+                self.undo.push(r);
+                self.steps.push(Step::Solids);
+                true
+            }
+            None => false,
+        }
     }
 }
 
