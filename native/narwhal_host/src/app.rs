@@ -1645,9 +1645,12 @@ impl App {
         };
         match effect {
             // applied above by effects_curves
-            Effect::Corner { .. } | Effect::Join(_) => {
-                Err("a curve effect outside its handler".into())
-            }
+            Effect::Corner { .. }
+            | Effect::Join(_)
+            | Effect::Offset(_)
+            | Effect::Split(_)
+            | Effect::Trim(_)
+            | Effect::MarkCurvature { .. } => Err("a curve effect outside its handler".into()),
             Effect::Point(p) => label(Geometry::Point(p), h, doc, "point"),
             Effect::Line(a, b) => label(Geometry::Curve(line_curve(a, b)), h, doc, "line"),
             Effect::Polyline(p) => label(Geometry::Curve(geom::polyline(&p)), h, doc, "polyline"),
@@ -2106,6 +2109,11 @@ impl App {
         if let Some(name) = self.runner.wanted_curve() {
             let data = self.curve_data(&name);
             let next = self.runner.feed_curve(data);
+            let more = self.log(next);
+            changed.geometry |= more.geometry;
+            changed.upload |= more.upload;
+        }
+        for next in self.session_feeds() {
             let more = self.log(next);
             changed.geometry |= more.geometry;
             changed.upload |= more.upload;

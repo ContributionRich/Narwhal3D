@@ -8,7 +8,7 @@ use super::App;
 use crate::commands::Effect;
 use crate::document::{Geometry, NurbsCurve};
 use narwhal_command_core::curve_output::OutputCurve;
-use narwhal_command_core::fillet;
+use narwhal_command_core::{fillet, offset, split, trim};
 use narwhal_host_document as hd;
 use narwhal_pure_core::curve_join::{assemble, Member};
 use narwhal_pure_core::curve_offset::Nc;
@@ -16,7 +16,15 @@ use std::sync::Arc;
 
 /// Whether [`App::curve_effect`] applies `effect`.
 pub(super) fn handles(effect: &Effect) -> bool {
-    matches!(effect, Effect::Corner { .. } | Effect::Join(_))
+    matches!(
+        effect,
+        Effect::Corner { .. }
+            | Effect::Join(_)
+            | Effect::Offset(_)
+            | Effect::Split(_)
+            | Effect::Trim(_)
+            | Effect::MarkCurvature { .. }
+    )
 }
 
 /// An output curve's exact NURBS form as a document curve.
@@ -111,6 +119,34 @@ fn curve_of_nc(c: &Nc) -> NurbsCurve {
     }
 }
 
+/// The exact sub-curve of `c` over `[a, b]` (pure_core `nurbs_trim`).
+fn cut(c: &NurbsCurve, a: f64, b: f64) -> Result<NurbsCurve, String> {
+    let (knots, cvs) =
+        narwhal_pure_core::nurbs_trim::trimmed(c.order, c.rational, &c.knots, &c.cvs, a, b)
+            .ok_or("planned interval could not be cut")?;
+    Ok(NurbsCurve {
+        order: c.order,
+        knots,
+        cvs,
+        rational: c.rational,
+    })
+}
+
+fn segment_distance(p: [f64; 3], a: [f64; 3], b: [f64; 3]) -> f64 {
+    let d = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+    let w = [p[0] - a[0], p[1] - a[1], p[2] - a[2]];
+    let dd = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+    let t = if dd > 0.0 {
+        ((w[0] * d[0] + w[1] * d[1] + w[2] * d[2]) / dd).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    (0..3)
+        .map(|k| (w[k] - t * d[k]).powi(2))
+        .sum::<f64>()
+        .sqrt()
+}
+
 /// A clamped curve's end points (its first and last control points).
 fn ends(c: &NurbsCurve) -> ([f64; 3], [f64; 3]) {
     let p = |h: &[f64]| [h[0] / h[3], h[1] / h[3], h[2] / h[3]];
@@ -178,6 +214,23 @@ impl App {
         match effect {
             Effect::Corner { chamfer, request } => self.corner(chamfer, request),
             Effect::Join(names) => self.join(names),
+            Effect::Offset(request) => self.offset(request),
+            Effect::Split(request) => self.split(request),
+            Effect::Trim(request) => self.trim(request),
+            Effect::MarkCurvature {
+                point,
+                circles,
+                report,
+            } => {
+                // The point and each exact curvature circle, as one Undo record.
+                let mut made = vec![Geometry::Point(point)];
+                made.extend(circles.iter().map(|c| {
+                    Geometry::Curve(crate::geom::circle(c.center, c.radius, c.x_axis, c.y_axis))
+                }));
+                self.history
+                    .add_all(&mut self.scene.doc, made, crate::edit::DEFAULT_COLOR)?;
+                Ok((report, true))
+            }
             _ => Err("not a curve effect".into()),
         }
     }
@@ -267,6 +320,231 @@ impl App {
             format!("Joined {joined_count} curves into {n}: {}", new.join("; ")),
             true,
         ))
+    }
+
+    /// Offset: pure_core's exact offset of the named curve (each result object a curve,
+    /// or one polycurve of its segments), added as one Undo record. APPLIED text as the
+    /// app's `OffsetCmd.execute`: "Created <first>" plus pure_core's suffix.
+    fn offset(&mut self, r: offset::OffsetRequest) -> Result<(String, bool), String> {
+        use narwhal_pure_core::curve_offset::{run, Options};
+        use narwhal_pure_core::offset_corners as oc;
+        let curve = match self
+            .scene
+            .doc
+            .objects
+            .iter()
+            .find(|o| o.id_string() == r.name)
+        {
+            Some(o) => match &o.geometry {
+                Geometry::Curve(c) => c.clone(),
+                _ => return Err(format!("No curve named {:?}", r.name)),
+            },
+            None => return Err(format!("No curve named {:?}", r.name)),
+        };
+        // command_core's CORNERS order: Sharp, Round, Smooth, Chamfer.
+        let corner = [
+            oc::CORNER_SHARP,
+            oc::CORNER_ROUND,
+            oc::CORNER_SMOOTH,
+            oc::CORNER_CHAMFER,
+        ]
+        .get(r.corner)
+        .copied()
+        .ok_or("Offset: unknown corner style")?;
+        let options = Options {
+            corner,
+            cap: r.cap as u32,
+            loose: r.flags & offset::OFFSET_LOOSE != 0,
+            trim: r.flags & offset::OFFSET_TRIM != 0,
+            tolerance: r.tolerance,
+        };
+        let normal = (r.flags & offset::OFFSET_IN_CPLANE != 0).then_some(r.normal);
+        let result = run(
+            &nc_of(&curve),
+            r.distance,
+            Some(r.side),
+            r.flags & offset::OFFSET_BOTH_SIDES != 0,
+            normal,
+            &options,
+        )?;
+        let made = result
+            .objects
+            .iter()
+            .map(|o| joined(&o.iter().map(curve_of_nc).collect::<Vec<_>>()))
+            .collect::<Result<Vec<_>, _>>()?;
+        if made.is_empty() {
+            return Err("Offset: no curve was made".into());
+        }
+        let color = self.color_of(&r.name);
+        let names = self.publish(&[], made, color)?;
+        Ok((format!("Created {}{}", names[0], result.suffix), true))
+    }
+
+    /// Split: cut each curve at command_core's planned intervals (a seam-wrapping piece is
+    /// one polycurve of its two exact parts) and replace it by its pieces, all in one Undo
+    /// record. The APPLIED text is one outcome line per object, as command_core expects:
+    /// the piece count, "0" (unchanged) or "!" and a refusal. Surfaces are refused by name.
+    fn split(&mut self, r: split::SplitRequest) -> Result<(String, bool), String> {
+        let mut lines = Vec::new();
+        let mut remove = Vec::new();
+        let mut made = Vec::new();
+        for item in &r.items {
+            if item.kind != split::ITEM_CURVE {
+                lines.push(format!(
+                    "!{}: splitting surfaces is not implemented in the native host yet",
+                    item.name
+                ));
+                continue;
+            }
+            match self.split_curve(&item.name, &item.rows) {
+                Ok(pieces) if pieces.len() < 2 => lines.push("0".into()),
+                Ok(pieces) => {
+                    lines.push(pieces.len().to_string());
+                    remove.push(item.name.clone());
+                    made.extend(pieces);
+                }
+                Err(e) => lines.push(format!("!{}: {e}", item.name)),
+            }
+        }
+        let text = lines.join("\n");
+        if made.is_empty() {
+            return Err(text);
+        }
+        let color = self.color_of(&remove[0]);
+        self.publish(&remove, made, color)?;
+        Ok((text, true))
+    }
+
+    /// Trim: the picked curve replaced by its kept spans (one curve across a closed
+    /// curve's seam when command_core joins them), one Undo record per pick; the session
+    /// continues. A picked surface is refused by name.
+    fn trim(&mut self, r: trim::TrimRequest) -> Result<(String, bool), String> {
+        let name = r.names.first().ok_or("Trim: no target")?.clone();
+        if r.kind != trim::ITEM_CURVE {
+            return Err("Trim: trimming surfaces is not implemented in the native host yet".into());
+        }
+        let rows: Vec<[f64; 3]> = r.spans.iter().map(|s| [s[0], s[1], 0.0]).collect();
+        let made = if r.flags & trim::TRIM_JOINED != 0 {
+            let parts = self
+                .cut_curve(&name, &rows)
+                .map_err(|e| format!("Trim: {name}: {e}"))?;
+            vec![joined(&parts).map_err(|e| format!("Trim: {name}: {e}"))?]
+        } else {
+            self.split_curve(&name, &rows)
+                .map_err(|e| format!("Trim: {name}: {e}"))?
+        };
+        let color = self.color_of(&name);
+        let names = self.publish(&[name], made, color)?;
+        Ok((names.join("\n"), true))
+    }
+
+    /// Exact data the running session waits for outside Divide's feed: Trim's target under
+    /// its pick (or why nothing is there), CrvDeviation's two curves, Curvature's target.
+    pub(super) fn session_feeds(&mut self) -> Vec<crate::commands::Step> {
+        let mut steps = Vec::new();
+        if let Some(pick) = self.runner.wanted_target() {
+            steps.push(match self.curve_under(pick) {
+                Some(name) => {
+                    let data = self.curve_data(&name);
+                    self.runner.feed_curve(data)
+                }
+                None => self.runner.feed(narwhal_command_core::engine::Input::Text(
+                    "Trim: no curve under the pick",
+                )),
+            });
+        }
+        for _ in 0..2 {
+            let Some(name) = self.runner.wanted_deviation_curve() else {
+                break;
+            };
+            let data = self.curve_data(&name);
+            steps.push(self.runner.feed_curve(data));
+        }
+        if let Some(name) = self.runner.wanted_curvature_target() {
+            if let Ok((c, _, _)) = self.curve_named(&name) {
+                let (p, q) = ends(&c);
+                let closed = (0..3).all(|k| (p[k] - q[k]).abs() <= 1e-12);
+                self.runner.set_curvature_target(
+                    narwhal_command_core::curvature::CurvatureTarget::NurbsCurve {
+                        order: c.order,
+                        knots: c.knots,
+                        cvs: c.cvs,
+                        rational: c.rational,
+                        closed,
+                    },
+                );
+            }
+        }
+        steps
+    }
+
+    /// The curve nearest `p` on its display samples, within 1% of the scene's extent
+    /// (OURS: the host's typed or clicked pick; picking selects, it never cuts).
+    fn curve_under(&self, p: [f64; 3]) -> Option<String> {
+        let mut best: Option<(f64, String)> = None;
+        let (mut lo, mut hi) = ([f64::MAX; 3], [f64::MIN; 3]);
+        for o in &self.scene.doc.objects {
+            let Geometry::Curve(c) = &o.geometry else {
+                continue;
+            };
+            let pts = crate::tess::sample_curve(c, 1000.0);
+            for q in &pts {
+                for k in 0..3 {
+                    lo[k] = lo[k].min(q[k]);
+                    hi[k] = hi[k].max(q[k]);
+                }
+            }
+            let d = pts
+                .windows(2)
+                .map(|w| segment_distance(p, w[0], w[1]))
+                .fold(f64::MAX, f64::min);
+            if best.as_ref().is_none_or(|(b, _)| d < *b) {
+                best = Some((d, o.id_string()));
+            }
+        }
+        let extent = (0..3).map(|k| (hi[k] - lo[k]).powi(2)).sum::<f64>().sqrt();
+        best.filter(|(d, _)| *d <= (0.01 * extent).max(1e-6))
+            .map(|(_, n)| n)
+    }
+
+    /// Split's pieces of `name`: one per `[start, end, wrap]` row; a wrapping row is one
+    /// polycurve of [start, domain end] then [domain start, end].
+    fn split_curve(&self, name: &str, rows: &[[f64; 3]]) -> Result<Vec<Made>, String> {
+        let (c, lo, hi) = self.curve_named(name)?;
+        rows.iter()
+            .map(|&[a, b, wrap]| {
+                if wrap != 0.0 {
+                    joined(&[cut(&c, a, hi)?, cut(&c, lo, b)?])
+                } else {
+                    nurbs(&cut(&c, a, b)?)
+                }
+            })
+            .collect()
+    }
+
+    /// The exact sub-curves of `name` over each row's `[a, b]`.
+    fn cut_curve(&self, name: &str, rows: &[[f64; 3]]) -> Result<Vec<NurbsCurve>, String> {
+        let (c, _, _) = self.curve_named(name)?;
+        rows.iter().map(|&[a, b, _]| cut(&c, a, b)).collect()
+    }
+
+    /// The named curve with its domain.
+    fn curve_named(&self, name: &str) -> Result<(NurbsCurve, f64, f64), String> {
+        let c = match self
+            .scene
+            .doc
+            .objects
+            .iter()
+            .find(|o| o.id_string() == name)
+        {
+            Some(o) => match &o.geometry {
+                Geometry::Curve(c) => c.clone(),
+                _ => return Err("not a curve".into()),
+            },
+            None => return Err("no such object".into()),
+        };
+        let (lo, hi) = (c.knots[c.order - 2], c.knots[c.knots.len() - c.order + 1]);
+        Ok((c, lo, hi))
     }
 
     fn color_of(&self, name: &str) -> [u8; 4] {
@@ -523,5 +801,134 @@ mod tests {
         );
         typed(&mut a, "Undo\n");
         assert_eq!(ends(&a, 0), ([1.0, 0.0, 1.0], [2.0, 0.0, 1.0]));
+    }
+
+    #[test]
+    fn offset_line_and_polyline_exactly_in_one_undo() {
+        let mut a = app();
+        typed(&mut a, "Line\n0,0,0\n10,0,0\n");
+        let l = names(&a)[0].clone();
+        typed(&mut a, &format!("Offset\n{l}\nDistance=2\n5,5,0\n"));
+        assert_eq!(a.scene.doc.objects.len(), 2, "{:?}", a.hud.cmd.transcript());
+        assert!(last(&a).contains("Created"), "{}", last(&a));
+        let (p, q) = ends(&a, 1);
+        assert!(
+            near(p, [0.0, 2.0, 0.0]) && near(q, [10.0, 2.0, 0.0]),
+            "{p:?} {q:?}"
+        );
+        typed(&mut a, "Undo\n");
+        assert_eq!(names(&a), vec![l]);
+        // a polyline with a corner: one exact sharp-cornered polyline on the inside
+        typed(&mut a, "Polyline\n0,0,0\n10,0,0\n10,10,0\n\n");
+        let pl = names(&a)[1].clone();
+        typed(&mut a, &format!("Offset\n{pl}\nDistance=1\n5,1,0\n"));
+        assert_eq!(a.scene.doc.objects.len(), 3, "{:?}", a.hud.cmd.transcript());
+        let (p, _) = curve(&a, 2);
+        assert!(
+            p.iter().any(|v| near(*v, [9.0, 1.0, 0.0])),
+            "the inner corner: {p:?}"
+        );
+    }
+
+    #[test]
+    fn split_a_line_by_a_crossing_line_in_one_undo() {
+        let mut a = app();
+        typed(&mut a, "Line\n0,0,0\n10,0,0\n");
+        typed(&mut a, "Line\n4,-5,0\n4,5,0\n");
+        let n = names(&a);
+        typed(&mut a, &format!("Split\n{}\n\n{}\n\n", n[0], n[1]));
+        assert_eq!(a.scene.doc.objects.len(), 3, "{:?}", a.hud.cmd.transcript());
+        let pieces: Vec<(P3, P3)> = (0..3)
+            .filter(|k| a.scene.doc.objects[*k].id_string() != n[1])
+            .map(|k| ends(&a, k))
+            .collect();
+        assert_eq!(pieces.len(), 2);
+        assert!(pieces
+            .iter()
+            .any(|(p, q)| near(*p, [0.0, 0.0, 0.0]) && near(*q, [4.0, 0.0, 0.0])));
+        assert!(pieces
+            .iter()
+            .any(|(p, q)| near(*p, [4.0, 0.0, 0.0]) && near(*q, [10.0, 0.0, 0.0])));
+        typed(&mut a, "Undo\n");
+        assert_eq!(names(&a), n, "one Undo restores the line");
+    }
+
+    #[test]
+    fn trim_removes_the_picked_side_and_continues() {
+        let mut a = app();
+        typed(&mut a, "Line\n0,0,0\n10,0,0\n");
+        typed(&mut a, "Line\n4,-5,0\n4,5,0\n");
+        let n = names(&a);
+        typed(&mut a, &format!("Trim\n{}\n\n8,0,0\n", n[1]));
+        assert_eq!(a.scene.doc.objects.len(), 2, "{:?}", a.hud.cmd.transcript());
+        let kept = (0..2)
+            .find(|k| a.scene.doc.objects[*k].id_string() != n[1])
+            .expect("the trimmed line");
+        let (p, q) = ends(&a, kept);
+        assert!(
+            near(p, [0.0, 0.0, 0.0]) && near(q, [4.0, 0.0, 0.0]),
+            "{p:?} {q:?} {:?}",
+            a.hud.cmd.transcript()
+        );
+        // nothing under the next pick: refused by name, the session goes on
+        typed(&mut a, "50,50,0\n");
+        assert!(
+            a.hud
+                .cmd
+                .transcript()
+                .iter()
+                .any(|m| m.contains("no curve under the pick")),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        typed(&mut a, "\n");
+        typed(&mut a, "Undo\n");
+        assert_eq!(names(&a), n, "one Undo per pick restores the line");
+    }
+
+    #[test]
+    fn curvature_marks_the_exact_point_and_circle_in_one_undo() {
+        let mut a = app();
+        typed(&mut a, "Circle\n0,0,0\n5\n");
+        let c = names(&a)[0].clone();
+        typed(
+            &mut a,
+            &format!("Curvature\nMarkCurvature=Yes\n{c}\n5,0,0\n"),
+        );
+        assert_eq!(a.scene.doc.objects.len(), 3, "{:?}", a.hud.cmd.transcript());
+        assert!(
+            matches!(a.scene.doc.objects[1].geometry, Geometry::Point(p) if near(p, [5.0, 0.0, 0.0]))
+        );
+        let (cvs, w) = curve(&a, 2);
+        assert_eq!(
+            cvs.len(),
+            9,
+            "the curvature circle is an exact rational circle"
+        );
+        assert!(w
+            .iter()
+            .any(|w| (w - std::f64::consts::FRAC_1_SQRT_2).abs() < 1e-12));
+        assert!(cvs
+            .iter()
+            .step_by(2)
+            .all(|p| ((p[0] * p[0] + p[1] * p[1]).sqrt() - 5.0).abs() < 1e-9 && p[2].abs() < 1e-9));
+        typed(&mut a, "Undo\n");
+        assert_eq!(names(&a), vec![c], "{:?}", a.hud.cmd.transcript());
+    }
+
+    #[test]
+    fn crv_deviation_reports_the_exact_distance_and_changes_nothing() {
+        let mut a = app();
+        typed(&mut a, "Line\n0,0,0\n10,0,0\n");
+        typed(&mut a, "Line\n0,1,0\n10,2,0\n");
+        let n = names(&a);
+        typed(&mut a, &format!("CrvDeviation\n{}\n{}\n", n[0], n[1]));
+        let t = a.hud.cmd.transcript().join("\n");
+        assert!(
+            t.contains("Minimum deviation = ") && t.contains("Maximum deviation = 1.99007438"),
+            "{t}"
+        );
+        typed(&mut a, "\n");
+        assert_eq!(names(&a), n);
     }
 }
