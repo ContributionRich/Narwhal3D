@@ -4857,6 +4857,29 @@
       "note": "Offline V1 foundation for Undo/Redo/ClearUndo admission and consent (#731); 0 B retired pending qualified host activation."
     },
     {
+      "id": "document-usertext-session",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "SetDocumentUserTextCmd",
+        "GetDocumentUserTextCmd"
+      ],
+      "bytes": 3106,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/other_commands/document_usertext.rs other_commands::document_usertext::v1::Session",
+      "status": "twin",
+      "reachable": "runtime activation is deferred; Python SetDocumentUserTextCmd and GetDocumentUserTextCmd still handle production SetDocumentUserText/GetDocumentUserText dispatch",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/other_commands_document_usertext.rs"
+        ],
+        "mutants": [
+          "native/command_core/src/other_commands/document_usertext.rs is_remove_marker -> false (treat literal two-quote value \"\" as ordinary stored text): set_literal_two_quotes_requests_remove_not_set_empty RED, restored GREEN"
+        ]
+      },
+      "issue": 724,
+      "note": "Offline V1 foundation for SetDocumentUserText/GetDocumentUserText session protocol (#724); 0 B retired pending qualified host activation (retained AST symbol bytes: 1355 + 1751 = 3106 B)."
+    },
+    {
       "id": "sphere-preview-inline",
       "python_file": "narwhal3d/preview.py",
       "symbols": [
