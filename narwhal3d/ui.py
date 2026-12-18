@@ -8302,7 +8302,7 @@ def _draw_left_sidebar(shader, region):
     _sidebar_region_box = (region.x, region.y,
                            region.x + region.width, region.y + region.height)
     category = toolbar_tab()
-    buttons = tbar.context_buttons(category, set(COMMANDS))
+    buttons = tbar.context_buttons(category, toolbar_keys())
     if not _show_unavailable:
         buttons = [b for b in buttons if b.enabled]
     # Header strip with the active category's name (UI design).
@@ -8907,6 +8907,8 @@ def sidebar_click(btn, right=False):
     enabled = btn.right_enabled if right else btn.enabled
     if not enabled:
         return f"{label} is not implemented yet"
+    if cmd in TOOLBAR_UI_ACTIONS and cmd not in COMMANDS:
+        return TOOLBAR_UI_ACTIONS[cmd]()
     if cmd not in COMMANDS:
         return f"{label} is not implemented yet"
     app_state.start_command(cmd)
@@ -8932,7 +8934,7 @@ def sidebar_flyout_reflow():
     source = next((cell for cell in _sidebar_cells if cell[0] == index), None)
     button = (_sidebar_buttons[index]
               if index is not None and 0 <= index < len(_sidebar_buttons) else None)
-    rows = tbar.sidebar_flyout_rows(button, set(COMMANDS))
+    rows = tbar.sidebar_flyout_rows(button, toolbar_keys())
     if not _show_unavailable:
         rows = [b for b in rows if b.enabled]
     if source is None or not getattr(button, "link", None) or not rows:
@@ -8954,7 +8956,7 @@ def show_sidebar_flyout(button, source_index=None):
     source = next((cell for cell in _sidebar_cells if cell[0] == index), None)
     live_button = (_sidebar_buttons[index]
                    if index is not None and 0 <= index < len(_sidebar_buttons) else None)
-    rows = tbar.sidebar_flyout_rows(live_button, set(COMMANDS))
+    rows = tbar.sidebar_flyout_rows(live_button, toolbar_keys())
     if not _show_unavailable:
         rows = [b for b in rows if b.enabled]
     if not getattr(live_button, "link", None) or not rows:
@@ -12551,6 +12553,12 @@ class NARWHAL_OT_toolbar_button(Operator):
     def execute(self, context):
         if not self.command:
             return {"CANCELLED"}
+        if self.command in TOOLBAR_UI_ACTIONS and self.command not in COMMANDS:
+            line = TOOLBAR_UI_ACTIONS[self.command]()
+            if line:
+                app_state.log(line)
+            redraw_cmdbar()
+            return {"FINISHED"}
         if self.command not in COMMANDS:
             app_state.log(f"{self.label or self.command} is not implemented yet")
             redraw_cmdbar()
@@ -12592,7 +12600,7 @@ def _draw_narwhal_toolbar(self, context):
         layout.label(text=LEFT_BAND_CAPTION)
         return
     row = layout.row(align=True)
-    implemented = set(COMMANDS)
+    implemented = toolbar_keys()
     for button in tbar.tab_rows(toolbar_tab(), implemented):
         if button.is_separator:
             row.separator()
@@ -13627,6 +13635,36 @@ def _open_options_dialog():
     with bpy.context.temp_override(window=win, screen=win.screen):
         bpy.ops.narwhal.options_dialog("INVOKE_DEFAULT")
     return True
+
+
+def _toolbar_cancel():
+    """The Cancel button: what Esc does to a running command."""
+    if app_state.active_command is None and not app_state.input_buffer:
+        return "Cancel: no command is running"
+    _escape_command(app_state)
+    app_state.input_buffer = ""
+    return None
+
+
+def _toolbar_show_properties():
+    """The Object properties button: show the Properties panel in the right dock."""
+    index = next(i for i, tab in enumerate(rightpanel.TABS) if tab.name == "Properties")
+    return set_right_tab(index)
+
+
+#: Toolbar buttons that run existing UI behaviour rather than a registered command.
+#: Each returns a line to log, or None. OURS: Pan and Document properties are not built
+#: and keep reporting "not implemented yet" by name.
+TOOLBAR_UI_ACTIONS = {
+    "options": lambda: None if _open_options_dialog() else "Options: no window to open it in",
+    "cancel": _toolbar_cancel,
+    "properties": _toolbar_show_properties,
+}
+
+
+def toolbar_keys():
+    """Keys a toolbar button can run: registered commands plus `TOOLBAR_UI_ACTIONS`."""
+    return set(COMMANDS) | set(TOOLBAR_UI_ACTIONS)
 
 
 class NARWHAL_OT_maximize_viewport(Operator):
@@ -23544,7 +23582,7 @@ class NARWHAL_MT_sidebar_flyout(bpy.types.Menu):
 
     def draw(self, context):
         button = _sidebar_flyout_button
-        buttons = tbar.sidebar_flyout_rows(button, set(COMMANDS))
+        buttons = tbar.sidebar_flyout_rows(button, toolbar_keys())
         groups = tbar.flyout_icon_groups(buttons)
         if not groups:
             self.layout.label(text="(empty)")

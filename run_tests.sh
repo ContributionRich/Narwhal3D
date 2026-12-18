@@ -1084,6 +1084,7 @@ BLENDER_SUITES=(
     spike/addon_e2e.py
     spike/test_app_drawn.py
     spike/test_file_commands.py
+    spike/test_toolbar_ui_actions.py
     spike/test_background_load.py
     spike/test_import.py
     spike/test_import_narwhal.py

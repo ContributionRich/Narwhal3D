@@ -198,6 +198,7 @@
       "spike/test_save_preview_framing.py",
       "spike/test_save_queue.py",
       "spike/test_crash_recovery.py",
+      "spike/test_toolbar_ui_actions.py",
       "spike/test_brep_pick_culling.py",
       "spike/test_extrude_mixed_profiles.py",
       "spike/test_fillet_chain_edges.py",

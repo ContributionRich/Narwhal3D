@@ -398,6 +398,7 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
             "spike/test_changedegree_lower.py",
             "spike/test_extrude_tapered_smooth.py",
             "spike/test_gumball_alt_copy_perf.py",
+            "spike/test_toolbar_ui_actions.py",
             "spike/test_gumball_region_extrude.py",
             "spike/test_local_move_scale.py",
             "spike/test_picture.py",
