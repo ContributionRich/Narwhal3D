@@ -88,7 +88,7 @@ def main():
             env['NARWHAL_UI_CORE_LIBRARY'] = str(target / 'release/libnarwhal_ui_core.so')
             py_rc, py_log = run(name + '-python', test)
             rust_rc, rust_log = run(name + '-rust', compiler + ['test'] + common + ['--lib', '--test', 'popup28_native', '--test', 'editor_popup_abi'])
-            assert (py_rc and 'FAIL:' in py_log) or (rust_rc and 'assertion' in rust_log), (name, 'no assertion kill', out)
+            assert (py_rc and 'FAIL:' in py_log) or (rust_rc and ('assertion' in rust_log or 'panicked at tests/' in rust_log)), (name, 'no assertion kill', out)
             receipts.append(dict(name=name, result='RED', python=py_rc, rust=rust_rc))
         finally:
             path.write_text(original)

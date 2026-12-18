@@ -249,3 +249,18 @@ fn popup_abi_lifetime_bounds_and_editor_unchanged() {
         assert!(!validate_rows(&bad, 1));
     }
 }
+/// The painter caches on `layout_revision`: every relayout (open, resize) must
+/// advance it, and an unchanged size must not.
+#[test]
+fn popup_layout_revision_advances_on_every_relayout() {
+    let mut p = popup(2, 1.0);
+    let opened = p.layout_revision;
+    assert!(opened > 1);
+    p.resize(900.0, 700.0);
+    assert!(p.layout_revision > opened);
+    let resized = p.layout_revision;
+    p.resize(900.0, 700.0);
+    assert_eq!(p.layout_revision, resized);
+    p.layout();
+    assert!(p.layout_revision > resized);
+}
