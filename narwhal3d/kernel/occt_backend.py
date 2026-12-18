@@ -2836,14 +2836,8 @@ def surface_centroid(shape):
 # Measuring the analytic master for area, volume, and bounding boxes
 # --------------------------------------------------------------------------
 
-#: The two tolerances used to integrate mass properties. The tighter result is returned,
-#: and their difference estimates convergence. GProp's own reported error can be about
-#: 1e-16 even when the result is 1e-8 off, so it is not used.
-MASS_EPS = 1e-9
-MASS_EPS_CHECK = 1e-11
-#: Smallest reported error relative to the value. Floating point alone puts
-#: ~1e-15 on a sum like this; claiming better than 1e-12 would be false precision.
-MASS_ERR_FLOOR = 1e-12
+#: Mass-property epsilons and error floors live in native/geometry_core
+#: (exact_conversion.rs MASS_EPS, MASS_ERR_FLOOR).
 
 
 def _nurbs_convert(shape):
@@ -2880,89 +2874,42 @@ def _nurbs_convert(shape):
     return shape_from_bytes(bytes(output))
 
 
-def _nurbs_where_needed(shape):
-    """`shape` with every NON-elementary face swapped, IN PLACE, for its NURBS conversion.
-
-    With an explicit epsilon, `BRepGProp` is accurate to approximately 1e-16 on PLANE,
-    CYLINDER, SPHERE, CONE, and TORUS faces, but on
-    a `SurfaceOfExtrusion` face it is wrong by up to 8.5e-3 AND does not converge as eps
-    tightens. NURBS-converting that face makes it exact; converting an elementary face
-    instead COSTS it 2e-7. So only the faces that need it are converted, and they are
-    replaced inside the shape (`BRepTools_ReShape`) so the shell stays closed and the
-    volume integral still sees one solid. Returns ``(shape, n_converted)``.
-    """
-    from OCP.BRepAdaptor import BRepAdaptor_Surface
-    from OCP.BRepTools import BRepTools_ReShape
-    from OCP.GeomAbs import (GeomAbs_Plane, GeomAbs_Cylinder, GeomAbs_Sphere,
-                             GeomAbs_Cone, GeomAbs_Torus)
-    from OCP.TopAbs import TopAbs_FACE
-    from OCP.TopExp import TopExp_Explorer
-    from OCP.TopoDS import TopoDS
-
-    elementary = (GeomAbs_Plane, GeomAbs_Cylinder, GeomAbs_Sphere, GeomAbs_Cone,
-                  GeomAbs_Torus)
-    rs = BRepTools_ReShape()
-    n = 0
-    exp = TopExp_Explorer(shape, TopAbs_FACE)
-    while exp.More():
-        f = TopoDS.Face(exp.Current())
-        if BRepAdaptor_Surface(f).GetType() not in elementary:
-            rs.Replace(f, _nurbs_convert(f))
-            n += 1
-        exp.Next()
-    return (rs.Apply(shape) if n else shape), n
-
-
 def mass_properties(shape, solid=True):
     """Exact area (and, for a solid, volume) of `shape`, with honest error estimates.
 
     Returns a dict: ``area``, ``area_err``, ``area_centroid`` and, when `solid`,
     ``volume``, ``volume_err``, ``volume_centroid``; plus ``converted_faces`` (how many
-    faces had to be NURBS-converted to integrate accurately). Integrated at an EXPLICIT
-    epsilon; the default is approximately 0.2% wrong on a B-spline face.
+    faces had to be NURBS-converted to integrate accurately). NATIVE
+    (`narwhal_geometry_core_mass_properties_v1`): integrated at two EXPLICIT epsilons, the
+    error being their difference; Python only serializes the shape.
     """
+    import ctypes
+    from .. import native_geometry
+
     _need()
-    from OCP.BRepGProp import BRepGProp
-    from OCP.GProp import GProp_GProps
-
-    s, converted = _nurbs_where_needed(shape)
-
-    def run(eps):
-        pa = GProp_GProps()
-        BRepGProp.SurfaceProperties_s(s, pa, eps)
-        pv = None
-        if solid:
-            pv = GProp_GProps()
-            BRepGProp.VolumeProperties_s(s, pv, eps)
-        return pa, pv
-
-    def err(loose, tight):
-        return max(abs(tight - loose), abs(tight) * MASS_ERR_FLOOR)
-
-    def pt(p):
-        return (p.X(), p.Y(), p.Z())
-
-    a1, v1 = run(MASS_EPS)
-    a2, v2 = run(MASS_EPS_CHECK)
-    # A centroid coordinate's error uses the same convergence estimate per axis. Its
-    # floor is relative to the shape's SIZE (sqrt of its area), not to the coordinate --
-    # a centroid at x = 0 is not known to 1e-12 * 0.
-    size = abs(a2.Mass()) ** 0.5
-
-    def cerr(loose, tight):
-        return tuple(max(abs(t - lo), size * MASS_ERR_FLOOR)
-                     for lo, t in zip(pt(loose), pt(tight)))
-
-    out = {"area": a2.Mass(), "area_err": err(a1.Mass(), a2.Mass()),
-           "area_centroid": pt(a2.CentreOfMass()),
-           "area_centroid_err": cerr(a1.CentreOfMass(), a2.CentreOfMass()),
-           "converted_faces": converted}
+    data = bytes(shape_to_bytes(shape, triangles=False))
+    if not 0 < len(data) <= native_geometry.MAX_BUFFER_BYTES:
+        raise KernelError("mass properties input exceeds transport budget")
+    out = (ctypes.c_double * 17)()
+    with native_geometry._lock:
+        binding = native_geometry._load_locked()
+        if binding is None or not hasattr(binding.library,
+                                          "narwhal_geometry_core_mass_properties_v1"):
+            raise KernelError("native mass properties unavailable")
+        fn = binding.library.narwhal_geometry_core_mass_properties_v1
+        fn.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_uint32,
+                       ctypes.POINTER(ctypes.c_double)]
+        fn.restype = ctypes.c_int64
+        status = int(fn(data, len(data), 1 if solid else 0, out))
+    if status:
+        raise KernelError(f"native mass properties refused ({status})")
+    r = tuple(out)
+    result = {"area": r[1], "area_err": r[2], "area_centroid": r[3:6],
+              "area_centroid_err": r[6:9], "converted_faces": int(r[0])}
     if solid:
-        out["volume"] = v2.Mass()
-        out["volume_err"] = err(v1.Mass(), v2.Mass())
-        out["volume_centroid"] = pt(v2.CentreOfMass())
-        out["volume_centroid_err"] = cerr(v1.CentreOfMass(), v2.CentreOfMass())
-    return out
+        result.update(volume=r[9], volume_err=r[10], volume_centroid=r[11:14],
+                      volume_centroid_err=r[14:17])
+    return result
 
 
 def nearest_face_radius(shape, point):

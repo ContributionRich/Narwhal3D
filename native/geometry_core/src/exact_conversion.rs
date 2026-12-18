@@ -32,6 +32,41 @@ extern "C" {
         covers: *mut i32,
     ) -> i32;
     fn narwhal_occt_adapter_shape_facts(data: *const u8, length: usize, out: *mut u64) -> i32;
+    fn narwhal_occt_adapter_mass_properties(
+        data: *const u8,
+        length: usize,
+        solid: u32,
+        eps: *const f64,
+        raw: *mut f64,
+    ) -> i32;
+}
+
+/// Number of `f64` values `narwhal_geometry_core_mass_properties_v1` writes.
+pub const MASS_PROPERTIES_LEN: usize = 17;
+/// The working and the tighter check epsilon of `mass_properties`.
+pub const MASS_EPS: [f64; 2] = [1e-9, 1e-11];
+/// Relative floor of every reported error: integration is never claimed exact.
+pub const MASS_ERR_FLOOR: f64 = 1e-12;
+
+/// Values and convergence errors from the two integrations `raw` holds (see the adapter):
+/// `[converted, area, area_err, centroid xyz, centroid err xyz, volume, volume_err, centroid
+/// xyz, centroid err xyz]`. A value is the tighter integration; its error is the change from
+/// the looser one, floored relative to the value (centroids: to the shape's size, sqrt area).
+pub fn mass_report(raw: &[f64; 17]) -> [f64; MASS_PROPERTIES_LEN] {
+    let err = |loose: f64, tight: f64| (tight - loose).abs().max(tight.abs() * MASS_ERR_FLOOR);
+    let size = raw[5].abs().sqrt();
+    let mut out = [f64::NAN; MASS_PROPERTIES_LEN];
+    out[0] = raw[0];
+    for (half, (loose, tight)) in [(0usize, (1usize, 5usize)), (8, (9, 13))] {
+        out[1 + half] = raw[tight];
+        out[2 + half] = err(raw[loose], raw[tight]);
+        for axis in 0..3 {
+            let (lo, t) = (raw[loose + 1 + axis], raw[tight + 1 + axis]);
+            out[3 + half + axis] = t;
+            out[6 + half + axis] = (t - lo).abs().max(size * MASS_ERR_FLOOR);
+        }
+    }
+    out
 }
 
 /// Number of `u64` values `narwhal_geometry_core_shape_facts_v1` writes.
@@ -242,6 +277,51 @@ pub unsafe extern "C" fn narwhal_geometry_core_shape_facts_v1(
             return adapter_error(status);
         }
         unsafe { ptr::copy_nonoverlapping(facts.as_ptr(), out, SHAPE_FACTS_LEN) };
+        0
+    }))
+    .unwrap_or(ERROR_UNEXPECTED_FAILURE)
+}
+
+/// Exact area and, when `solid` is 1, volume of caller-owned BinTools bytes with honest
+/// convergence errors, as `occt_backend.mass_properties` computed in Python: every
+/// non-elementary face is integrated on its seam-safe NURBS conversion. `out` receives
+/// `MASS_PROPERTIES_LEN` values laid out as `mass_report` documents; the volume half is NaN
+/// unless `solid`. Returns 0 or a negative error; `out` is written only on success.
+/// # Safety
+/// `data` must be readable for `length` bytes and `out` writable for `MASS_PROPERTIES_LEN`.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_mass_properties_v1(
+    data: *const u8,
+    length: usize,
+    solid: u32,
+    out: *mut f64,
+) -> i64 {
+    if length == 0 || length > MAX_BUFFER_BYTES {
+        return ERROR_LIMIT_EXCEEDED;
+    }
+    if solid > 1
+        || !span_metadata_is_valid(data, length)
+        || !span_metadata_is_valid(out.cast_const(), MASS_PROPERTIES_LEN)
+        || spans_overlap(data, length, out.cast::<u8>(), MASS_PROPERTIES_LEN * 8)
+    {
+        return ERROR_INVALID_ARGUMENT;
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        let mut raw = [0f64; 17];
+        let status = unsafe {
+            narwhal_occt_adapter_mass_properties(
+                data,
+                length,
+                solid,
+                MASS_EPS.as_ptr(),
+                raw.as_mut_ptr(),
+            )
+        };
+        if status != ADAPTER_OK {
+            return adapter_error(status);
+        }
+        let report = mass_report(&raw);
+        unsafe { ptr::copy_nonoverlapping(report.as_ptr(), out, MASS_PROPERTIES_LEN) };
         0
     }))
     .unwrap_or(ERROR_UNEXPECTED_FAILURE)
@@ -544,5 +624,60 @@ mod tests {
             unsafe { narwhal_geometry_core_shape_facts_v1(a.as_ptr(), a.len(), ptr::null_mut()) },
             ERROR_INVALID_ARGUMENT
         );
+    }
+
+    fn mass(bytes: &[u8], solid: u32) -> (i64, [f64; MASS_PROPERTIES_LEN]) {
+        let mut out = [0f64; MASS_PROPERTIES_LEN];
+        let status = unsafe {
+            narwhal_geometry_core_mass_properties_v1(
+                bytes.as_ptr(),
+                bytes.len(),
+                solid,
+                out.as_mut_ptr(),
+            )
+        };
+        (status, out)
+    }
+
+    #[test]
+    fn mass_properties_are_exact_on_curved_solids() {
+        use std::f64::consts::PI;
+        let (status, m) = mass(&replayed(r#"{"kind":"cylinder","radius":3,"height":5}"#), 1);
+        assert_eq!((status, m[0]), (0, 0.0));
+        assert!(
+            (m[1] - (2.0 * PI * 9.0 + 2.0 * PI * 15.0)).abs() < 1e-9,
+            "{m:?}"
+        );
+        assert!((m[9] - PI * 45.0).abs() < 1e-9, "{m:?}");
+        assert!((m[13] - 2.5).abs() < 1e-9 && m[11].abs() < 1e-9, "{m:?}");
+        assert!(
+            m[2] > 0.0 && m[2] < 1e-6 && m[10] > 0.0 && m[10] < 1e-6,
+            "{m:?}"
+        );
+        let (status, s) = mass(&replayed(r#"{"kind":"sphere","radius":2}"#), 0);
+        assert_eq!(status, 0);
+        assert!((s[1] - 16.0 * PI).abs() < 1e-9 && s[9].is_nan(), "{s:?}");
+        // A prism over a knotted cubic is not elementary: it is measured on its conversion.
+        let prism = replayed(
+            r#"{"kind":"extrusion","profile":{"ctype":"nurbs","degree":3,"poles":[[0,0,0],[1,2,0],[3,1,0],[4,3,0],[6,0,0]],"knots":[0,0,0,1,2,2,2]},"dir":[0,0,4],"solid":false}"#,
+        );
+        let (status, p) = mass(&prism, 0);
+        assert_eq!((status, p[0]), (0, 1.0), "{p:?}");
+        assert!(p[1] > 24.0 && (p[5] - 2.0).abs() < 1e-9, "{p:?}");
+        let bad = box_bytes(1., 1., 1.);
+        assert_eq!(mass(&bad[..8], 1).0, ERROR_MALFORMED_BREP);
+        assert_eq!(mass(&bad, 2).0, ERROR_INVALID_ARGUMENT);
+    }
+
+    #[test]
+    fn mass_report_floors_errors_and_takes_the_tight_value() {
+        let mut raw = [0f64; 17];
+        raw[0] = 2.0;
+        raw[1..9].copy_from_slice(&[4.0, 1.0, 0.0, 0.0, 4.5, 1.0, 0.0, 0.0]);
+        raw[9..17].copy_from_slice(&[8.0, 0.0, 0.0, 1.0, 8.0, 0.0, 0.0, 1.0]);
+        let r = mass_report(&raw);
+        assert_eq!((r[0], r[1], r[2]), (2.0, 4.5, 0.5));
+        assert_eq!(r[6], 4.5f64.sqrt() * MASS_ERR_FLOOR);
+        assert_eq!((r[9], r[10]), (8.0, 8.0 * MASS_ERR_FLOOR));
     }
 }

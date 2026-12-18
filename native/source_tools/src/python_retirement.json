@@ -2281,6 +2281,34 @@
       "note": "Deleted the OCP TopExp/BRepAdaptor/BRepCheck_Shell bodies of is_valid, solid_count, face_count, is_airtight and face_types, and _count. Parity with the retired Python on 16 real shapes (box, cylinder {PLANE:2, CYLINDER:1}, sphere, cone, torus, drilled box {PLANE:6, CYLINDER:1}, union, NURBS-converted cylinder, B-spline prism and revolution faces, edge, open shells, two-solid and repeated-solid compounds): identical. Unknown surface types are now named OFFSET/OTHER instead of the enum repr."
     },
     {
+      "id": "occt-python-mass-properties",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "_nurbs_where_needed",
+        "MASS_EPS",
+        "MASS_EPS_CHECK",
+        "MASS_ERR_FLOOR"
+      ],
+      "bytes": 3598,
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/exact_conversion.rs narwhal_geometry_core_mass_properties_v1 (non-elementary faces seam-safe NURBS-converted, area and volume at two explicit epsilons, convergence errors in Rust mass_report); occt_backend.mass_properties now only serializes the shape",
+      "status": "retired",
+      "reachable": "none: _nurbs_where_needed had no other caller; every mass_properties caller runs native",
+      "evidence": {
+        "tests": [
+          "native/geometry_core/src/exact_conversion.rs",
+          "spike/test_measure.py"
+        ],
+        "mutants": [
+          "exact_conversion.inc no NURBS conversion: mass_properties_are_exact_on_curved_solids RED",
+          "exact_conversion.inc volume dropped: mass_properties_are_exact_on_curved_solids RED",
+          "exact_conversion.rs loose integration reported: mass_report_floors_errors_and_takes_the_tight_value RED"
+        ]
+      },
+      "issue": null,
+      "note": "Parity with the retired Python on 12 real shapes x solid/area-only (box, cylinder, sphere, cone, torus, drilled box, box-union-cylinder, NURBS-converted cylinder, B-spline prism and revolution faces, prism over a NURBS circle, ellipsoid): values within 1e-9 relative. Native integrations are span-safe."
+    },
+    {
       "id": "document-worker-dead-exclusive-volume",
       "python_file": "narwhal3d/document_worker.py",
       "symbols": [

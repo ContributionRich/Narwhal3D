@@ -386,3 +386,61 @@ extern "C" std::int32_t narwhal_occt_adapter_shape_facts(const std::uint8_t* dat
     return kUnexpectedFailure;
   }
 }
+
+// occt_backend.mass_properties: area (and, when `solid`, volume) integrated at two explicit
+// epsilons on `shape` with every non-elementary face replaced by its seam-safe NURBS
+// conversion (an extrusion face is wrong by up to 8.5e-3 otherwise and does not converge).
+// raw = {converted, area[eps0], cx, cy, cz, area[eps1], cx, cy, cz,
+//        volume[eps0], cx, cy, cz, volume[eps1], cx, cy, cz}; the volume half is NaN unless
+// `solid`. Rust turns the two integrations into values and convergence errors.
+extern "C" std::int32_t narwhal_occt_adapter_mass_properties(
+    const std::uint8_t* data, std::size_t length, std::uint32_t solid, const double* eps,
+    double* raw) noexcept {
+  if (data == nullptr || length == 0 || eps == nullptr || raw == nullptr || solid > 1U) {
+    return kInvalidArgument;
+  }
+  TopoDS_Shape shape;
+  try {
+    shape = deserialize_shape(data, length);
+  } catch (...) {
+    return kMalformedBrep;
+  }
+  try {
+    BRepTools_ReShape reshape;
+    std::uint32_t converted = 0;
+    for (TopExp_Explorer it(shape, TopAbs_FACE); it.More(); it.Next()) {
+      const TopoDS_Face face = TopoDS::Face(it.Current());
+      switch (BRepAdaptor_Surface(face).GetType()) {
+        case GeomAbs_Plane: case GeomAbs_Cylinder: case GeomAbs_Sphere: case GeomAbs_Cone:
+        case GeomAbs_Torus: continue;
+        default: break;
+      }
+      reshape.Replace(face, diff_nurbs(face));
+      ++converted;
+    }
+    const TopoDS_Shape measured = converted != 0U ? reshape.Apply(shape) : shape;
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    raw[0] = static_cast<double>(converted);
+    for (int k = 0; k < 2; ++k) {
+      GProp_GProps area;
+      span_safe_surface(measured, area, eps[k]);
+      const gp_Pnt ac = area.CentreOfMass();
+      double* a = raw + 1 + 4 * k;
+      a[0] = area.Mass(); a[1] = ac.X(); a[2] = ac.Y(); a[3] = ac.Z();
+      double* v = raw + 9 + 4 * k;
+      if (solid != 0U) {
+        GProp_GProps volume;
+        span_safe_volume(measured, volume, eps[k], false);
+        const gp_Pnt vc = volume.CentreOfMass();
+        v[0] = volume.Mass(); v[1] = vc.X(); v[2] = vc.Y(); v[3] = vc.Z();
+      } else {
+        v[0] = v[1] = v[2] = v[3] = nan;
+      }
+    }
+    return kOk;
+  } catch (const Standard_Failure&) {
+    return kKernelFailure;
+  } catch (...) {
+    return kUnexpectedFailure;
+  }
+}
