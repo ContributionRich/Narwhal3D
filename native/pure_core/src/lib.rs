@@ -104,7 +104,6 @@ pub mod polycurve_breaks;
 pub mod polyline_helpers;
 /// Portable-math overrides for the frozen captures, shared with `tests/`.
 #[cfg(test)]
-#[path = "../tests/portable/mod.rs"]
 mod portable_fixtures;
 pub mod preview_compute_affine_coordination;
 pub mod preview_compute_angle;

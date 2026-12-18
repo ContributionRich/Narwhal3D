@@ -87,6 +87,7 @@
       "native/welcome/Cargo.lock",
       "native/welcome/Cargo.toml",
       "native/welcome/src/main.rs",
+      "native/welcome/src/launch.rs",
       "native/welcome/src/child_process.rs",
       "native/welcome/src/linux_recovery.rs",
       "native/welcome/src/desktop.rs",
@@ -337,6 +338,7 @@
       "spike/test_pick_click_local.py",
       "spike/test_selection_menu.py",
       "spike/test_selection_menu_gui.py",
+      "spike/test_cmdbar_select_gui.py",
       "spike/test_ui_bundle.py",
       "spike/portfolio_review/test_bundle_drafts.py",
       "spike/test_theme_bindings.py",
@@ -680,6 +682,7 @@
       "spike/test_dxf_approx.py",
       "spike/test_planar_area.py",
       "native/source_tools/tests/ui_asset_admission.rs",
+      "native/source_tools/tests/gpu_shaders.rs",
       "spike/test_surface_mass.py"
     ]
   },
@@ -1583,6 +1586,7 @@
       "native/automation_core/src/inspection_requests.rs",
       "native/automation_core/src/impact_report.rs",
       "native/automation_core/src/json.rs",
+      "native/automation_core/src/command_catalog.rs",
       "native/automation_core/src/mcp_launch_resolution.rs",
       "native/automation_core/src/provider.rs",
       "native/automation_core/src/receipt_timeline.rs",
