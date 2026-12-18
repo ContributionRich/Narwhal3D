@@ -906,3 +906,158 @@ fn selcolor_c_abi_handles_maybe_uninit_buffers_capacity_ok_and_malformed() {
     };
     assert_eq!(unsafe { nc_selection_compute(&mut align_req) }, MALFORMED);
 }
+
+#[test]
+fn selection_c_abi_rejects_overlap_wrap_and_keeps_outputs_atomic() {
+    let layer_name = b"Default";
+    let layer_ref = [TextRef {
+        text: layer_name.as_ptr(),
+        len: layer_name.len(),
+    }];
+    let arg_ref = [TextRef {
+        text: layer_name.as_ptr(),
+        len: layer_name.len(),
+    }];
+    let obj_name = b"L1";
+    let obj_rows = [SelectionObject {
+        name: obj_name.as_ptr(),
+        name_len: obj_name.len(),
+        kind: OBJECT_CURVE,
+        flags: 0,
+        faces: 0,
+        layer: 0,
+        groups: ptr::null(),
+        group_count: 0,
+        user_text: ptr::null(),
+        user_text_count: 0,
+        fingerprint: ptr::null(),
+        fingerprint_len: 0,
+        display_color: [255, 0, 0, 255],
+        has_display_color: 1,
+    }];
+
+    // 1. Output-vs-output overlap (`rows` overlaps `report`) is rejected as MALFORMED.
+    let mut shared = [0xAAu32; 32];
+    let mut req = SelectionRequest {
+        version: ABI_VERSION,
+        size: size_of::<SelectionRequest>() as u32,
+        command: SELECT_LAYER,
+        apply: 0,
+        objects: obj_rows.as_ptr(),
+        object_count: obj_rows.len(),
+        before: ptr::null(),
+        before_count: 0,
+        wanted: ptr::null(),
+        wanted_count: 0,
+        found: ptr::null(),
+        found_count: 0,
+        rows: shared.as_mut_ptr(),
+        rows_capacity: 4,
+        rows_len: 0,
+        report: shared.as_mut_ptr().cast::<u8>(),
+        report_capacity: 64,
+        report_len: 0,
+        has_report: 0,
+        reserved: 0,
+        groups: layer_ref.as_ptr(),
+        group_count: layer_ref.len(),
+        arguments: arg_ref.as_ptr(),
+        argument_count: arg_ref.len(),
+    };
+    assert_eq!(unsafe { nc_selection_compute(&mut req) }, MALFORMED);
+
+    // 2. Input-vs-output overlap (`report` overlaps `obj_name` or `objects`) is rejected.
+    let mut out_rows = [0xCCu32; 4];
+    let mut out_report = [0x5Au8; 64];
+    let mut in_out_req = SelectionRequest {
+        rows: out_rows.as_mut_ptr(),
+        rows_capacity: out_rows.len(),
+        report: obj_rows.as_ptr().cast_mut().cast::<u8>(),
+        report_capacity: 16,
+        ..req
+    };
+    assert_eq!(unsafe { nc_selection_compute(&mut in_out_req) }, MALFORMED);
+
+    let mut inner_overlap = SelectionRequest {
+        rows: out_rows.as_mut_ptr(),
+        rows_capacity: out_rows.len(),
+        report: obj_name.as_ptr().cast_mut(),
+        report_capacity: obj_name.len(),
+        ..req
+    };
+    assert_eq!(
+        unsafe { nc_selection_compute(&mut inner_overlap) },
+        MALFORMED
+    );
+
+    // Also verify nc_selection_report rejects input-vs-output overlap.
+    let found = [TextRef {
+        text: out_report.as_ptr(),
+        len: 2,
+    }];
+    let mut rep_overlap = SelectionRequest {
+        command: SELECT_COLOR,
+        rows: ptr::null_mut(),
+        rows_capacity: 0,
+        report: out_report.as_mut_ptr(),
+        report_capacity: out_report.len(),
+        found: found.as_ptr(),
+        found_count: found.len(),
+        ..req
+    };
+    assert_eq!(unsafe { nc_selection_report(&mut rep_overlap) }, MALFORMED);
+
+    // 3. Atomicity: SELECT_LAYER produces both `rows` (len 1) and `report`.
+    // When `rows_capacity` is 0 (CAPACITY), `r.report` and `r.has_report` stay untouched.
+    let mut cap_rows_req = SelectionRequest {
+        rows: ptr::null_mut(),
+        rows_capacity: 0,
+        report: out_report.as_mut_ptr(),
+        report_capacity: out_report.len(),
+        ..req
+    };
+    assert_eq!(unsafe { nc_selection_compute(&mut cap_rows_req) }, CAPACITY);
+    assert_eq!(cap_rows_req.rows_len, 1);
+    assert!(cap_rows_req.report_len > 0);
+    assert_eq!(cap_rows_req.has_report, 0);
+    assert!(out_report.iter().all(|&b| b == 0x5A));
+
+    // When `rows` is unaligned (MALFORMED), `r.report` stays untouched.
+    let mut aligned_buf = [0u32; 4];
+    let unaligned_ptr = unsafe { aligned_buf.as_mut_ptr().cast::<u8>().add(1) }.cast::<u32>();
+    let mut bad_rows_req = SelectionRequest {
+        rows: unaligned_ptr,
+        rows_capacity: 2,
+        report: out_report.as_mut_ptr(),
+        report_capacity: out_report.len(),
+        ..req
+    };
+    assert_eq!(
+        unsafe { nc_selection_compute(&mut bad_rows_req) },
+        MALFORMED
+    );
+    assert_eq!(bad_rows_req.has_report, 0);
+    assert!(out_report.iter().all(|&b| b == 0x5A));
+
+    // 4. Address-space wrap (4-byte aligned near top of address space) and oversized inner byte length.
+    let mut wrap_req = SelectionRequest {
+        rows: (usize::MAX - 3) as *mut u32,
+        rows_capacity: 4,
+        report: out_report.as_mut_ptr(),
+        report_capacity: out_report.len(),
+        ..req
+    };
+    assert_eq!(unsafe { nc_selection_compute(&mut wrap_req) }, MALFORMED);
+
+    let mut huge_obj = obj_rows;
+    huge_obj[0].name_len = usize::MAX;
+    let mut huge_req = SelectionRequest {
+        objects: huge_obj.as_ptr(),
+        rows: out_rows.as_mut_ptr(),
+        rows_capacity: out_rows.len(),
+        report: out_report.as_mut_ptr(),
+        report_capacity: out_report.len(),
+        ..req
+    };
+    assert_eq!(unsafe { nc_selection_compute(&mut huge_req) }, MALFORMED);
+}

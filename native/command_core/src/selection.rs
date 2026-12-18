@@ -794,35 +794,89 @@ pub struct SelectionRequest {
     pub argument_count: usize,
 }
 
-unsafe fn slice<'a, T>(ptr: *const T, len: usize) -> Result<&'a [T], i32> {
-    match (ptr.is_null(), len) {
-        (_, 0) => Ok(&[]),
-        (true, _) => Err(MALFORMED),
-        _ => Ok(std::slice::from_raw_parts(ptr, len)),
+const MAX_FACT_BYTES: usize = 1 << 24;
+
+fn ranges_overlap(a: (usize, usize), b: (usize, usize)) -> bool {
+    a.0 < b.1 && b.0 < a.1
+}
+
+fn span_range<T>(ptr: *const T, len: usize, max_len: usize) -> Result<Option<(usize, usize)>, i32> {
+    if len == 0 {
+        return Ok(None);
+    }
+    if len > max_len || ptr.is_null() {
+        return Err(MALFORMED);
+    }
+    let addr = ptr as usize;
+    if !addr.is_multiple_of(std::mem::align_of::<T>()) {
+        return Err(MALFORMED);
+    }
+    let byte_len = len.checked_mul(std::mem::size_of::<T>()).ok_or(MALFORMED)?;
+    if byte_len > isize::MAX as usize {
+        return Err(MALFORMED);
+    }
+    let end = addr.checked_add(byte_len).ok_or(MALFORMED)?;
+    Ok((byte_len > 0).then_some((addr, end)))
+}
+
+fn check_disjoint(span: Option<(usize, usize)>, others: &[(usize, usize)]) -> Result<(), i32> {
+    if let Some(a) = span {
+        if others.iter().any(|&b| ranges_overlap(a, b)) {
+            return Err(MALFORMED);
+        }
+    }
+    Ok(())
+}
+
+unsafe fn slice<'a, T>(
+    ptr: *const T,
+    len: usize,
+    max_len: usize,
+    outputs: &[(usize, usize)],
+) -> Result<&'a [T], i32> {
+    let range = span_range(ptr, len, max_len)?;
+    check_disjoint(range, outputs)?;
+    match range {
+        None => Ok(&[]),
+        Some(_) => Ok(std::slice::from_raw_parts(ptr, len)),
     }
 }
 
-unsafe fn text<'a>(ptr: *const u8, len: usize) -> Result<&'a str, i32> {
-    std::str::from_utf8(slice(ptr, len)?).map_err(|_| MALFORMED)
+unsafe fn text<'a>(ptr: *const u8, len: usize, outputs: &[(usize, usize)]) -> Result<&'a str, i32> {
+    std::str::from_utf8(slice(ptr, len, MAX_FACT_BYTES, outputs)?).map_err(|_| MALFORMED)
 }
 
-unsafe fn names<'a>(refs: &[crate::TextRef]) -> Result<Vec<&'a str>, i32> {
-    refs.iter().map(|r| text(r.text, r.len)).collect()
+unsafe fn names<'a>(
+    refs: &[crate::TextRef],
+    outputs: &[(usize, usize)],
+) -> Result<Vec<&'a str>, i32> {
+    refs.iter().map(|r| text(r.text, r.len, outputs)).collect()
 }
 
-unsafe fn objects(rows: &[SelectionObject]) -> Result<Vec<ObjectFacts>, i32> {
+unsafe fn objects(
+    rows: &[SelectionObject],
+    outputs: &[(usize, usize)],
+) -> Result<Vec<ObjectFacts>, i32> {
     rows.iter()
         .map(|r| {
             if r.kind > OBJECT_MESH
                 || r.flags > 31
-                || r.user_text_count % 2 != 0
+                || !r.user_text_count.is_multiple_of(2)
                 || r.has_display_color > 1
             {
                 return Err(MALFORMED);
             }
-            let user = names(slice(r.user_text, r.user_text_count)?)?;
+            let user = names(
+                slice(
+                    r.user_text,
+                    r.user_text_count,
+                    crate::MAX_SELECTION,
+                    outputs,
+                )?,
+                outputs,
+            )?;
             Ok(ObjectFacts {
-                name: text(r.name, r.name_len)?.to_owned(),
+                name: text(r.name, r.name_len, outputs)?.to_owned(),
                 kind: r.kind,
                 flags: r.flags,
                 faces: r.faces,
@@ -830,14 +884,14 @@ unsafe fn objects(rows: &[SelectionObject]) -> Result<Vec<ObjectFacts>, i32> {
                 fingerprint: if r.fingerprint.is_null() {
                     None
                 } else {
-                    Some(text(r.fingerprint, r.fingerprint_len)?.to_owned())
+                    Some(text(r.fingerprint, r.fingerprint_len, outputs)?.to_owned())
                 },
                 display_color: if r.has_display_color == 1 {
                     Some(r.display_color)
                 } else {
                     None
                 },
-                groups: slice(r.groups, r.group_count)?.to_vec(),
+                groups: slice(r.groups, r.group_count, crate::MAX_SELECTION, outputs)?.to_vec(),
                 user_text: user
                     .chunks(2)
                     .map(|kv| (kv[0].to_owned(), kv[1].to_owned()))
@@ -860,19 +914,36 @@ pub unsafe extern "C" fn nc_selection_compute(request: *mut SelectionRequest) ->
     guarded(|| {
         let r = request.as_mut().ok_or(MALFORMED)?;
         header_ok(r.version, r.size, std::mem::size_of::<SelectionRequest>())?;
-        if r.object_count > crate::MAX_SELECTION
-            || r.before_count > crate::MAX_SELECTION
-            || r.group_count > crate::MAX_SELECTION
-            || r.argument_count > crate::MAX_SELECTION
-            || (r.rows.is_null() && r.rows_capacity != 0)
-            || (r.report.is_null() && r.report_capacity != 0)
-        {
-            return Err(MALFORMED);
+        let req_span = span_range(r as *const SelectionRequest, 1, 1)?.ok_or(MALFORMED)?;
+        let rows_span = span_range(r.rows as *const u32, r.rows_capacity, usize::MAX)?;
+        let report_span = span_range(r.report as *const u8, r.report_capacity, usize::MAX)?;
+        check_disjoint(rows_span, &[req_span])?;
+        check_disjoint(report_span, &[req_span])?;
+        if let (Some(a), Some(b)) = (rows_span, report_span) {
+            if ranges_overlap(a, b) {
+                return Err(MALFORMED);
+            }
         }
-        let objects = objects(slice(r.objects, r.object_count)?)?;
-        let before = names(slice(r.before, r.before_count)?)?;
-        let groups = names(slice(r.groups, r.group_count)?)?;
-        let args = names(slice(r.arguments, r.argument_count)?)?;
+        let mut outputs = Vec::with_capacity(2);
+        if let Some(s) = rows_span {
+            outputs.push(s);
+        }
+        if let Some(s) = report_span {
+            outputs.push(s);
+        }
+        let object_rows = slice(r.objects, r.object_count, crate::MAX_SELECTION, &outputs)?;
+        let before_refs = slice(r.before, r.before_count, crate::MAX_SELECTION, &outputs)?;
+        let group_refs = slice(r.groups, r.group_count, crate::MAX_SELECTION, &outputs)?;
+        let arg_refs = slice(
+            r.arguments,
+            r.argument_count,
+            crate::MAX_SELECTION,
+            &outputs,
+        )?;
+        let objects = objects(object_rows, &outputs)?;
+        let before = names(before_refs, &outputs)?;
+        let groups = names(group_refs, &outputs)?;
+        let args = names(arg_refs, &outputs)?;
         let (rows, apply, refusal) = match select(r.command, &objects, &before) {
             Some((rows, apply)) => (rows, apply, None),
             None => match select_property(r.command, &objects, &before, &groups, &args) {
@@ -883,27 +954,30 @@ pub unsafe extern "C" fn nc_selection_compute(request: *mut SelectionRequest) ->
                 }
             },
         };
-        // a refusal, or the report of a command whose line needs no apply result
-        if let Some(line) = refusal {
-            r.report_len = line.len();
-            if line.len() > r.report_capacity {
-                return Ok(CAPACITY);
+        let report_len = refusal.as_ref().map_or(0, String::len);
+        let report_too_small = refusal.is_some() && report_len > r.report_capacity;
+        let rows_too_small = rows.len() > r.rows_capacity;
+        if report_too_small || rows_too_small {
+            if refusal.is_some() {
+                r.report_len = report_len;
             }
-            std::ptr::copy_nonoverlapping(line.as_ptr(), r.report, line.len());
-            r.has_report = 1;
-        }
-        r.rows_len = rows.len();
-        if rows.len() > r.rows_capacity {
+            r.rows_len = rows.len();
             return Ok(CAPACITY);
         }
-        if !rows.is_empty() {
-            if r.rows.is_null() || !(r.rows as usize).is_multiple_of(std::mem::align_of::<u32>()) {
-                return Err(MALFORMED);
+        // Both output buffers are validated and large enough; commit atomically.
+        if let Some(line) = refusal {
+            if !line.is_empty() {
+                std::ptr::copy_nonoverlapping(line.as_ptr(), r.report, line.len());
             }
+            r.report_len = line.len();
+            r.has_report = 1;
+        }
+        if !rows.is_empty() {
             for (idx, &row) in rows.iter().enumerate() {
                 std::ptr::write(r.rows.add(idx), row as u32);
             }
         }
+        r.rows_len = rows.len();
         r.apply = apply;
         Ok(OK)
     })
@@ -918,21 +992,26 @@ pub unsafe extern "C" fn nc_selection_report(request: *mut SelectionRequest) -> 
     guarded(|| {
         let r = request.as_mut().ok_or(MALFORMED)?;
         header_ok(r.version, r.size, std::mem::size_of::<SelectionRequest>())?;
-        if r.object_count > crate::MAX_SELECTION
-            || r.before_count > crate::MAX_SELECTION
-            || r.wanted_count > crate::MAX_SELECTION.saturating_mul(2)
-            || r.found_count > crate::MAX_SELECTION
-            || (r.report.is_null() && r.report_capacity != 0)
-        {
-            return Err(MALFORMED);
+        let req_span = span_range(r as *const SelectionRequest, 1, 1)?.ok_or(MALFORMED)?;
+        let report_span = span_range(r.report as *const u8, r.report_capacity, usize::MAX)?;
+        check_disjoint(report_span, &[req_span])?;
+        let mut outputs = Vec::with_capacity(1);
+        if let Some(s) = report_span {
+            outputs.push(s);
         }
-        let objects = objects(slice(r.objects, r.object_count)?)?;
-        let before = names(slice(r.before, r.before_count)?)?;
-        let found = names(slice(r.found, r.found_count)?)?;
-        let wanted: Vec<usize> = slice(r.wanted, r.wanted_count)?
-            .iter()
-            .map(|&i| i as usize)
-            .collect();
+        let object_rows = slice(r.objects, r.object_count, crate::MAX_SELECTION, &outputs)?;
+        let before_refs = slice(r.before, r.before_count, crate::MAX_SELECTION, &outputs)?;
+        let found_refs = slice(r.found, r.found_count, crate::MAX_SELECTION, &outputs)?;
+        let wanted_slice = slice(
+            r.wanted,
+            r.wanted_count,
+            crate::MAX_SELECTION.saturating_mul(2),
+            &outputs,
+        )?;
+        let objects = objects(object_rows, &outputs)?;
+        let before = names(before_refs, &outputs)?;
+        let found = names(found_refs, &outputs)?;
+        let wanted: Vec<usize> = wanted_slice.iter().map(|&i| i as usize).collect();
         if wanted.iter().any(|&i| i >= objects.len() + before.len())
             || !((SELECT_ALL..=SELECT_KEY_VALUE).contains(&r.command)
                 || r.command == SELECT_ID
