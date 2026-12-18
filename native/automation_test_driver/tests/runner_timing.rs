@@ -373,6 +373,7 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and g37-layers: + native layer commands host suite.
 // and g37: - five dead host-wrapper smokes (calc, bearing, svgpath, unitformat, macro_plan) now Rust-pinned.
 // and g37-offset: + native curve Offset Blender host suite; - the retired Python Offset dispatch suites.
+// and g37-hooks: native hooks harness (R1-R3) and the R4 command-bar UI-core paint suite.
 const REVIEWED_DISPATCH_SHA: &str =
     "0968482d4260aad2b8a65f682abec5f801ef24baa724aa7e53082a4c5b4399bf";
 // g32-rect: + Rectangle (#415/#320) Blender host suite with EdgeMidpoint/AroundCurve native.
@@ -401,7 +402,8 @@ const REVIEWED_DISPATCH_SHA: &str =
 // install test runs the built entry).
 // g37: + command-bar text selection live GUI suite (#1028).
 // g37 (#1073): + application-core real-kernel STEP export job against the gate-built geometry core.
-const REVIEWED_ADDITIONS: [&str; 157] = [
+// g37-hooks: + native hooks harness (R1-R3) and the R4 command-bar UI-core paint suite.
+const REVIEWED_ADDITIONS: [&str; 159] = [
     r#"    run "Rust welcome entry build" cargo +1.95.0 build --release \
         --manifest-path native/welcome/Cargo.toml --locked --offline
 "#,
@@ -848,6 +850,17 @@ fi
             --manifest-path native/platform_host/Cargo.toml --all-targets --locked --offline -- -D warnings
         run "Rust platform-host tests" cargo +1.95.0 test \
             --manifest-path native/platform_host/Cargo.toml --locked --offline
+"#,
+    r#"run "Rust host-core native hooks harness compilation" rustc +1.95.0 --edition=2024 --test \
+    native/host_core/host/actual_hooks.rs -o "$HOST_CORE_TEST_DIR/actual-hooks"
+run "Rust host-core native hooks trace admission" "$HOST_CORE_TEST_DIR/actual-hooks"
+if [[ -n "${NARWHAL_HOOKS_BLENDER:-}" ]]; then
+    # Needs NARWHAL_HOOKS_RESOURCES, NARWHAL_UI_CORE_LIBRARY and a private display + bus.
+    run "Native hooks (clipboard, region input, timers) in the owned runtime" \
+        "$HOST_CORE_TEST_DIR/actual-hooks" --ignored --exact actual_runtime_hooks --nocapture
+fi
+"#,
+    r#"    run "Command bar painted by the UI core (R4)" "$PYTHON" spike/test_cmdbar_native_paint_gui.py --launch
 "#,
 ];
 // (current, HEAD9853d5b1) text: each current text must occur exactly once and is restored
