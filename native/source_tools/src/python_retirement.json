@@ -8639,6 +8639,30 @@
       },
       "issue": 680,
       "note": "OURS: A8 vector export file-job admission over owned VectorRequestV1 spans. _export_2d remains a twin until Blender/rhino3dm host qualification runs and print2d.build_page completes in its lane."
+    },
+    {
+      "id": "import-layer-index-cache",
+      "python_file": "narwhal3d/import_commands.py",
+      "symbols": [
+        "_LayerIndexCache",
+        "_layer_index"
+      ],
+      "bytes": 1097,
+      "native_adapter": null,
+      "native_replacement": "native/application_core/src/import_layer_plan.rs narwhal_import_layer_plan_prepare_v1 / narwhal_import_layer_plan_read_v1 / narwhal_import_layer_plan_release_v1",
+      "status": "twin",
+      "reachable": "live native activation is deferred pending staged application_core binary/host qualification; import_commands._LayerIndexCache, _layer_index, and import_into remain read-only pending targets",
+      "evidence": {
+        "tests": [
+          "native/application_core/tests/import_layer_plan.rs",
+          "spike/test_import.py"
+        ],
+        "mutants": [
+          "native/application_core/src/import_layer_plan.rs build_plan_bytes existing_by_name.entry(name).or_insert -> existing_by_name.insert: literal_duplicate_existing_and_first_seen_create_plan_with_follow_up RED (A resolves 2 instead of 0), restored GREEN"
+        ]
+      },
+      "issue": 683,
+      "note": "Offline V1 foundation for operation-local import layer resolution and insertion plans (#683); 0 B Python retired pending qualified host activation."
     }
   ],
   "tooling_entries": [

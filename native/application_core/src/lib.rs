@@ -16,6 +16,11 @@ mod bounds_facts;
 mod group_restore;
 mod history;
 pub mod import_diagnostics;
+pub mod import_layer_plan;
+pub use import_layer_plan::{
+    narwhal_import_layer_plan_abi, narwhal_import_layer_plan_prepare_v1,
+    narwhal_import_layer_plan_read_v1, narwhal_import_layer_plan_release_v1,
+};
 mod isolate_state;
 mod load_jobs;
 pub mod master_store;

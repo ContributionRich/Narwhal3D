@@ -818,6 +818,14 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
         ],
     ),
     (
+        "the public allowlist includes the native import_layer_plan module, header and tests",
+        &[
+            "native/application_core/src/import_layer_plan.rs",
+            "native/application_core/include/narwhal_import_layer_plan.h",
+            "native/application_core/tests/import_layer_plan.rs",
+        ],
+    ),
+    (
         "the public allowlist includes the stage-S2 native document save shadow suite",
         &["spike/test_native_document_mirror_shadow.py"],
     ),
