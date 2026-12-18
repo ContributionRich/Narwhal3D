@@ -87,6 +87,52 @@ pub fn tessellate(id: &str, source: &Source, units_per_pixel: f64) -> Result<Dis
     })
 }
 
+/// Replays a recipe tree to its exact OCCT BinTools bytes (no triangulation).
+#[cfg(feature = "exact")]
+pub fn replay(json: &str) -> Result<Vec<u8>, String> {
+    extern "C" {
+        fn narwhal_geometry_core_recipe_replay_v1(
+            input: *const u8,
+            len: usize,
+            flags: u32,
+            output: *mut u8,
+            capacity: usize,
+            detail: *mut u8,
+            detail_capacity: usize,
+        ) -> i64;
+    }
+    let mut detail = [0u8; 2048];
+    let mut call = |out: *mut u8, cap: usize| unsafe {
+        narwhal_geometry_core_recipe_replay_v1(
+            json.as_ptr(),
+            json.len(),
+            0,
+            out,
+            cap,
+            detail.as_mut_ptr(),
+            detail.len(),
+        )
+    };
+    let n = call(std::ptr::null_mut(), 0);
+    if n <= 0 || n > 256 * 1024 * 1024 {
+        let why = String::from_utf8_lossy(&detail);
+        return Err(format!(
+            "the recipe does not replay: {}",
+            why.trim_end_matches('\0')
+        ));
+    }
+    let mut bytes = vec![0; n as usize];
+    if call(bytes.as_mut_ptr(), bytes.len()) != n {
+        return Err("the recipe replay changed size".into());
+    }
+    Ok(bytes)
+}
+
+#[cfg(not(feature = "exact"))]
+pub fn replay(_json: &str) -> Result<Vec<u8>, String> {
+    Err("exact OCCT solids need a native host built with the `exact` feature".into())
+}
+
 #[cfg(not(feature = "exact"))]
 pub fn tessellate(_id: &str, _source: &Source, _units_per_pixel: f64) -> Result<Display, String> {
     Err("exact OCCT solids need a native host built with the `exact` feature".into())

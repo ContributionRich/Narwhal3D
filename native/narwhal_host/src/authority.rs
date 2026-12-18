@@ -83,7 +83,12 @@ impl Authority {
     /// Opens `path` as the authority, plus its display cache. Every displayed object
     /// must be an authority object (same ids).
     pub fn open(path: &Path) -> Result<(Self, crate::document::Document), String> {
-        let doc = hd::Document::open_3dm(path).map_err(err)?;
+        let doc = if is_narwhal(path) {
+            hd::Document::open_narwhal(path)
+        } else {
+            hd::Document::open_3dm(path)
+        }
+        .map_err(err)?;
         let shown = display_cache(&doc)?;
         Ok((
             Self {
@@ -228,6 +233,26 @@ impl Authority {
         Ok(n)
     }
 
+    /// A new document object for an exact OCCT solid: the master is the replayed recipe
+    /// (or the given BinTools bytes), measured by OCCT; host_document builds the app's
+    /// triangulated proxy and tags it, and keeps the recipe so it replays and composes.
+    pub fn master_object(
+        &self,
+        source: &crate::exact::Source,
+        layer: hd::Id,
+    ) -> Result<hd::Object, String> {
+        let (bytes, recipe) = match source {
+            crate::exact::Source::Recipe(json) => {
+                (crate::exact::replay(json)?, Some(json.as_str()))
+            }
+            crate::exact::Source::Master(b) => (b.clone(), None),
+        };
+        let master = hd::Master::measure(bytes.into()).map_err(err)?;
+        self.doc
+            .object_from_master(master, layer, recipe)
+            .map_err(err)
+    }
+
     /// Applies one edit record (objects out, objects in) as ONE authority transaction.
     /// An object that is both removed and added (same id) is a modification. Nothing
     /// changes on failure.
@@ -240,11 +265,31 @@ impl Authority {
         for o in added {
             let id = hd::Id(o.id);
             let mut object = match (self.doc.object(id), shift) {
+                // A recipe solid moves by its recipe: replayed under the composed
+                // transform into a fresh master and proxy (the old proxy is not
+                // transformed: host_document refuses the app's mesh proxy as invalid).
+                (Some(old), Some(_))
+                    if matches!(o.geometry, Geometry::Solid(crate::exact::Source::Recipe(_))) =>
+                {
+                    let Geometry::Solid(source) = &o.geometry else {
+                        unreachable!()
+                    };
+                    let attributes = old.attributes.clone();
+                    let mut new = self.master_object(source, attributes.layer)?;
+                    new.attributes = attributes;
+                    new
+                }
                 (Some(_), Some(m)) => self.doc.transformed_object(id, &m).map_err(err)?,
                 (None, _) if copies.len() > 0 => {
                     let (from, m) = copies.next().expect("non-empty");
                     // A copy keeps its source's attributes (layer included), as Rhino's.
                     self.doc.transformed_object(from, &m).map_err(err)?
+                }
+                (None, _) if matches!(o.geometry, Geometry::Solid(_)) => {
+                    let Geometry::Solid(source) = &o.geometry else {
+                        unreachable!()
+                    };
+                    self.master_object(source, layer)?
                 }
                 _ => {
                     let bytes = match archive.take() {
@@ -275,8 +320,20 @@ impl Authority {
     }
 
     pub fn save(&mut self, path: &Path) -> Result<(), String> {
-        self.doc.save_3dm(path).map_err(err)
+        if is_narwhal(path) {
+            self.doc.save_narwhal(path)
+        } else {
+            self.doc.save_3dm(path)
+        }
+        .map_err(err)
     }
+}
+
+/// `.narwhal` (the app's package: OCCT masters byte for byte) or else `.3dm` (masters
+/// travel as their recipe and the triangulated proxy, as the app writes them).
+fn is_narwhal(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("narwhal"))
 }
 
 fn curve(c: &hd::display::NurbsCurve) -> NurbsCurve {
@@ -314,6 +371,20 @@ fn surface(s: &hd::display::NurbsSurface) -> NurbsSurface {
 /// for what the host does not draw (point clouds, unsupported classes).
 pub fn display_of(doc: &hd::Document, id: hd::Id) -> Result<Option<Geometry>, String> {
     use hd::display::{DisplayGeometry as D, LoopKind};
+    // An OCCT master is the geometry: draw it from the exact solid (its recipe when it
+    // has one, else the BinTools bytes), never from the triangulated proxy.
+    if let Some(o) = doc.object(id) {
+        if let Some(recipe) = o.geometry.recipe() {
+            return Ok(Some(Geometry::Solid(crate::exact::Source::Recipe(
+                recipe.to_string(),
+            ))));
+        }
+        if let Some(m) = &o.master {
+            return Ok(Some(Geometry::Solid(crate::exact::Source::Master(
+                m.bintools.to_vec(),
+            ))));
+        }
+    }
     Ok(match doc.display(id).map_err(err)? {
         D::Curve(c) => Some(Geometry::Curve(curve(&c))),
         D::Point(p) => Some(Geometry::Point(p)),
@@ -483,10 +554,6 @@ pub fn refresh_changed(
             _ => out.extend(display_object(doc, id)?),
         }
     }
-    out.extend(
-        by.into_values()
-            .filter(|o| matches!(o.geometry, Geometry::Solid(_))),
-    );
     shown.objects = out;
     shown.locked = locked_ids(doc, shown);
     Ok(())

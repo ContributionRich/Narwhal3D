@@ -201,18 +201,11 @@ fn unit(v: P3) -> Option<P3> {
 
 impl App {
     /// A host over a NEW authoritative document holding `scene`'s objects (exact OCCT
-    /// solids stay in the history's overlay). Without the openNURBS glue there is no
-    /// document of record: edits stay in memory and Save says why.
+    /// solids as masters). Without the openNURBS glue there is no document of record:
+    /// edits are refused and Save says why.
     pub fn new(scene: Scene, mode: Mode, height: u32) -> Self {
         let made = crate::authority::Authority::new().and_then(|mut a| {
-            let stored: Vec<_> = scene
-                .doc
-                .objects
-                .iter()
-                .filter(|o| !matches!(o.geometry, Geometry::Solid(_)))
-                .cloned()
-                .collect();
-            a.apply(&[], &stored)?;
+            a.apply(&[], &scene.doc.objects)?;
             Ok(a)
         });
         let (history, why) = match made {
@@ -235,7 +228,27 @@ impl App {
         mode: Mode,
         height: u32,
     ) -> Self {
-        Self::with_history(scene, mode, height, History::with_authority(authority))
+        let mut app = Self::with_history(scene, mode, height, History::with_authority(authority));
+        // Solids handed over beside the file (`--recipe`/`--master`) join the document.
+        let extra: Vec<_> = {
+            let a = app.history.authority.as_ref().expect("given");
+            app.scene
+                .doc
+                .objects
+                .iter()
+                .filter(|o| a.doc.object(narwhal_host_document::Id(o.id)).is_none())
+                .cloned()
+                .collect()
+        };
+        if !extra.is_empty() {
+            let a = app.history.authority.as_mut().expect("given");
+            if let Err(e) = a.apply(&[], &extra) {
+                app.hud.cmd.message(format!("Document: {e}"));
+            }
+            let _ = app.history.refresh_all(&mut app.scene.doc);
+            app.scene.rebuild();
+        }
+        app
     }
 
     fn with_history(scene: Scene, mode: Mode, height: u32, history: History) -> Self {
@@ -2297,7 +2310,8 @@ mod tests {
             .history
             .replace(&mut a.scene.doc, &[brep.id_string()], vec![solid], [0; 4])
             .unwrap_err();
-        assert!(err.contains("not supported yet"), "{err}");
+        // (No `exact` build: solids are refused; with it, "{}" does not replay.)
+        assert!(err.contains("exact") || err.contains("replay"), "{err}");
         assert_eq!(a.scene.doc.objects.len(), 4);
         assert_eq!(
             a.history.authority.as_ref().unwrap().doc.object_ids().len(),
@@ -2504,19 +2518,32 @@ mod tests {
         assert!(a.scene.doc.objects.is_empty());
     }
 
-    /// The startup document is authoritative from the first command: edits land in
-    /// host_document, and exact OCCT solids (overlay) interleave with them in ONE Undo
-    /// order.
+    /// The startup document is authoritative from the first command, and exact OCCT
+    /// solids are document objects too (master + recipe + the app's proxy): ONE Undo
+    /// history covers lines, solids and points.
+    #[cfg(feature = "exact")]
     #[test]
-    fn the_startup_document_is_authoritative_and_undo_interleaves_solids() {
+    fn the_startup_document_is_authoritative_and_solids_are_masters() {
         let mut a = app();
         assert!(a.history.authority.is_some(), "a new document at startup");
         a.perform(Effect::Line([0.0; 3], [5.0, 0.0, 0.0])).unwrap();
-        let solid = Geometry::Solid(crate::exact::Source::Recipe("{}".into()));
+        let recipe = r#"{"kind":"cylinder","radius":2,"height":4}"#;
+        let solid = Geometry::Solid(crate::exact::Source::Recipe(recipe.into()));
         a.history.add(&mut a.scene.doc, solid).unwrap();
         a.perform(Effect::Point([1.0, 1.0, 1.0])).unwrap();
         let doc_len = |a: &App| a.history.authority.as_ref().unwrap().doc.object_ids().len();
-        assert_eq!((a.scene.doc.objects.len(), doc_len(&a)), (3, 2));
+        assert_eq!((a.scene.doc.objects.len(), doc_len(&a)), (3, 3));
+        // The document object is a master with its recipe; the display is the exact solid.
+        let doc = &a.history.authority.as_ref().unwrap().doc;
+        let sid = doc.object_ids()[1];
+        let o = doc.object(sid).unwrap();
+        assert!(o.master.is_some(), "an OCCT master");
+        assert_eq!(o.geometry.recipe(), Some(recipe));
+        let shown = a.scene.doc.objects.iter().find(|x| x.id == sid.0).unwrap();
+        assert_eq!(
+            shown.geometry,
+            Geometry::Solid(crate::exact::Source::Recipe(recipe.into()))
+        );
         let solids = |a: &App| {
             a.scene
                 .doc
@@ -2526,16 +2553,45 @@ mod tests {
                 .count()
         };
         typed(&mut a, "Undo\n"); // the point
-        assert_eq!((solids(&a), doc_len(&a)), (1, 1));
+        assert_eq!((solids(&a), doc_len(&a)), (1, 2));
         typed(&mut a, "Undo\n"); // the solid
         assert_eq!((solids(&a), doc_len(&a)), (0, 1));
         typed(&mut a, "Redo\n"); // the solid again
-        assert_eq!((solids(&a), doc_len(&a)), (1, 1));
+        assert_eq!((solids(&a), doc_len(&a)), (1, 2));
         typed(&mut a, "Undo\n");
         typed(&mut a, "Undo\n"); // the line
         assert_eq!((a.scene.doc.objects.len(), doc_len(&a)), (0, 0));
         typed(&mut a, "Undo\n");
         assert_eq!(a.hud.cmd.transcript().last().unwrap(), "Nothing to undo");
+        // Saved and reopened: .narwhal keeps the master byte for byte, .3dm the recipe;
+        // both reopen as the exact solid.
+        typed(&mut a, "Redo\nRedo\n");
+        let dir = std::env::temp_dir().join(format!("nw-host-masters-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in ["m.narwhal", "m.3dm"] {
+            let path = dir.join(name);
+            a.history.authority.as_mut().unwrap().save(&path).unwrap();
+            let (b, shown) = crate::authority::Authority::open(&path).unwrap();
+            let o = b.doc.object(sid).unwrap();
+            assert_eq!(o.geometry.recipe(), Some(recipe), "{name}");
+            if name.ends_with("narwhal") {
+                let m0 = a
+                    .history
+                    .authority
+                    .as_ref()
+                    .unwrap()
+                    .doc
+                    .object(sid)
+                    .unwrap();
+                assert_eq!(
+                    o.master.as_ref().unwrap().sha256,
+                    m0.master.as_ref().unwrap().sha256
+                );
+            }
+            assert!(shown.objects.iter().any(|x| x.id == sid.0
+                && x.geometry == Geometry::Solid(crate::exact::Source::Recipe(recipe.into()))));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A planar face with a hole (host_document's `planar_face`) shades as the face minus
