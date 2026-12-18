@@ -6333,6 +6333,46 @@
       "note": "Gate 33 A4 #3, split from print-dialog-layout-hit (whose host names stay as adapters). bytes MEASURED as the two deleted definitions at fca292da."
     },
     {
+      "id": "ai-settings-popup-layout-hit",
+      "python_file": "narwhal3d/ai_settings_popup.py",
+      "symbols": [
+        "_inside",
+        "PopupModel.layout",
+        "PopupModel._layout_dropdown",
+        "PopupModel._menu_move",
+        "PopupModel.field_offset",
+        "PopupModel.ensure_visible"
+      ],
+      "bytes": 10369,
+      "native_adapter": "narwhal3d/ai_settings_popup.py",
+      "native_replacement": "native/ui_core/src/ui_ai_settings_popup.rs narwhal_ui_ai_settings_popup_call ops 0-6",
+      "status": "retired",
+      "inline": true,
+      "reachable": "none: layout, open-list placement, hit test, list keys, Tab order, field scroll offset and ensure-visible are thin ctypes/JSON calls that raise AISettingsPopupNativeError by name; _inside and the layout bodies are deleted. Draft state, event routing, text measurement and painting stay in Python",
+      "evidence": {
+        "tests": [
+          "native/ui_core/tests/ui_ai_settings_popup.rs",
+          "native/ui_core/tests/data/ai_settings_popup_golden.json",
+          "spike/test_ai_settings_popup.py"
+        ],
+        "mutants": [
+          "native/ui_core/src/ui_ai_settings_popup.rs x < r[2] -> x <= r[2] (half-open hit): hit_boxes_are_half_open_and_clipped RED",
+          "native/ui_core/src/ui_ai_settings_popup.rs hit ignores the clip: hits_match_retired_python RED",
+          "native/ui_core/src/ui_ai_settings_popup.rs round_ties_even -> round: layout_matches_retired_python RED",
+          "native/ui_core/src/ui_ai_settings_popup.rs left-side preference dropped: panel_sits_beside_its_anchor_and_stays_in_the_window RED",
+          "native/ui_core/src/ui_ai_settings_popup.rs window clamp dropped: panel_sits_beside_its_anchor_and_stays_in_the_window RED",
+          "native/ui_core/src/ui_ai_settings_popup.rs STATUS_LINES 3 -> 4: status_is_capped_at_three_lines_with_an_ellipsis RED",
+          "native/ui_core/src/ui_ai_settings_popup.rs caret pixel -1 dropped: caret_at_the_end_keeps_its_pixel_inside_the_clip RED",
+          "native/ui_core/src/ui_ai_settings_popup.rs MENU_ROWS 7 -> 8: lists_tabs_and_scrolling_match_retired_python RED",
+          "native/ui_core/src/ui_ai_settings_popup.rs revoke Tab order after credential_env: tab_skips_hidden_reasoning_and_puts_revoke_after_insecure RED",
+          "native/ui_core/src/ui_ai_settings_popup.rs failed measure accepted as width 1: abi_reports_sizes_and_refuses_bad_input RED",
+          "spike/test_ai_settings_popup.py --mutations: 13 adapter/state mutants RED"
+        ]
+      },
+      "issue": 0,
+      "note": "Gate 36 A4 #4. Inline retirement: bytes MEASURED as the six old definitions at 040878ef (file 37,638 -> 32,083 B including the new adapter). Parity: the committed golden matches the retired Python bit for bit (a 7,906-layout / 45,000-hit local capture also matched). 18 Rust mutants all RED."
+    },
+    {
       "id": "occt-python-surface-section",
       "python_file": "narwhal3d/kernel/occt_backend.py",
       "symbols": [

@@ -101,6 +101,7 @@ mod transcript;
 mod transcript_ffi;
 #[cfg(test)]
 mod transcript_tests;
+pub mod ui_ai_settings_popup;
 pub mod ui_grip_visibility_model;
 pub mod ui_gumball_widget;
 pub mod ui_hover_highlight_snapshot;
