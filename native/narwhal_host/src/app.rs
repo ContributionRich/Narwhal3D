@@ -1995,7 +1995,20 @@ impl App {
             .selected
             .iter()
             .filter_map(|&k| self.scene.doc.objects.get(k as usize))
-            .filter_map(|o| geom::bounds(&o.geometry))
+            .filter_map(|o| {
+                geom::bounds(&o.geometry).or_else(|| {
+                    // An exact solid: the box of its OCCT display (no control net here).
+                    let d = self.scene.exact.get(&o.id)?;
+                    let mut pts = d.faces.iter().flat_map(|f| f.vertices.iter());
+                    let first = *pts.next()?;
+                    Some(pts.fold((first, first), |(lo, hi), p| {
+                        (
+                            [0, 1, 2].map(|i| lo[i].min(p[i])),
+                            [0, 1, 2].map(|i| hi[i].max(p[i])),
+                        )
+                    }))
+                })
+            })
             .collect();
         let (lo, hi) = boxes.into_iter().reduce(|(a, b), (c, d)| {
             (
@@ -4723,6 +4736,39 @@ mod exact_solids {
         assert_eq!(v["axis"], serde_json::json!([0.0, 0.0, 2.0]));
         assert_eq!(v["angle"], 360.0);
         assert_eq!(faces, 1);
+    }
+
+    /// The Gumball moves an exact solid exactly: a typed 3 on the X arrow composes a
+    /// translation into its recipe (still 3 OCCT faces), as one Undo step.
+    #[test]
+    fn the_gumball_moves_an_exact_solid() {
+        let mut a = super::tests::four_views();
+        a.scene.active = 0;
+        typed(&mut a, "Cylinder\n0,0,0\n1\n2\n");
+        a.scene.selected = vec![0];
+        a.sync();
+        let cam = a.scene.views[0].camera;
+        let w = crate::gumball::widget(&cam, a.selection_centre().unwrap()).unwrap();
+        let h = w
+            .handles
+            .iter()
+            .find(|h| h.kind == narwhal_host_gumball::KIND_MOVE && h.axis == 0)
+            .unwrap();
+        let (x, y) = snap::project(&cam, h.hot[0][h.hot[0].len() / 2]).unwrap();
+        a.click(x, y);
+        typed(&mut a, "3\n");
+        let (v, faces) = solid(&a);
+        let m: Vec<f64> = v["xform"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t.as_f64().unwrap())
+            .collect();
+        assert_eq!((m[3], m[7], m[11]), (3.0, 0.0, 0.0), "{v}");
+        assert_eq!(faces, 3);
+        typed(&mut a, "Undo\n");
+        let (v, _) = solid(&a);
+        assert_eq!(v["xform"][3], 0.0);
     }
 
     /// Pipe along a line, radius 1, flat caps: 3 exact faces.
