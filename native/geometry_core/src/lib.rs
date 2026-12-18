@@ -29,6 +29,7 @@ pub mod recipe_composite;
 pub mod recipe_profiles;
 pub mod recipe_surfaces;
 pub mod step;
+pub mod surface_split;
 pub mod surfacing;
 
 pub const ABI_VERSION: u32 = 4;

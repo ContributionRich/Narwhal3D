@@ -208,7 +208,76 @@ fn chains(curves: &[NurbsCurve], tol: f64) -> Result<Vec<Vec<(usize, bool)>>, St
         .collect())
 }
 
+/// The display name of a document id (as `Object::id_string`).
+fn name_of(id: hd::Id) -> String {
+    crate::document::Object {
+        id: id.0,
+        color: [0; 4],
+        geometry: Geometry::Point([0.0; 3]),
+    }
+    .id_string()
+}
+
 impl App {
+    /// The document id of display object `name`.
+    fn id_named(&self, name: &str) -> Result<hd::Id, String> {
+        self.scene
+            .doc
+            .objects
+            .iter()
+            .find(|o| o.id_string() == name)
+            .map(|o| hd::Id(o.id))
+            .ok_or_else(|| format!("no object {name}"))
+    }
+
+    /// One authority transaction (ONE Undo record): `remove` deleted, `made` added on
+    /// `layer` (the current layer when `None`) and `extra` (exact objects built by
+    /// host_document) added as they are. Returns the new names in order; nothing changes on
+    /// failure.
+    fn commit_exact(
+        &mut self,
+        label: &str,
+        remove: &[String],
+        made: Vec<Made>,
+        layer: Option<hd::Id>,
+        extra: Vec<hd::Object>,
+    ) -> Result<Vec<String>, String> {
+        let remove = remove
+            .iter()
+            .map(|n| self.id_named(n))
+            .collect::<Result<Vec<_>, _>>()?;
+        let a = self
+            .history
+            .authority
+            .as_mut()
+            .ok_or("no document: edits need the native document")?;
+        let layer = match layer {
+            Some(l) => l,
+            None => a.layer()?,
+        };
+        let mut objects = Vec::new();
+        for m in made {
+            objects.push(
+                a.doc
+                    .new_object(m.archive, layer)
+                    .map_err(|e| e.message().to_string())?,
+            );
+        }
+        objects.extend(extra);
+        let names: Vec<String> = objects.iter().map(|o| name_of(o.id)).collect();
+        let mut tx = a.doc.begin(label);
+        for id in remove {
+            tx.delete_object(id).map_err(|e| e.message().to_string())?;
+        }
+        for o in objects {
+            tx.add_object(o).map_err(|e| e.message().to_string())?;
+        }
+        tx.commit();
+        self.history.refresh(&mut self.scene.doc)?;
+        self.scene.rebuild();
+        Ok(names)
+    }
+
     /// Applies a curve command's effect as one Undo record; refusals change nothing.
     pub(super) fn curve_effect(&mut self, effect: Effect) -> Result<(String, bool), String> {
         match effect {
@@ -267,29 +336,48 @@ impl App {
             .as_ref()
             .map_or(0.001, |a| a.doc.units().1);
         let mut curves = Vec::new();
+        let mut curve_names = Vec::new();
+        let mut breps = Vec::new();
         for name in &names {
-            match self
+            let o = self
                 .scene
                 .doc
                 .objects
                 .iter()
                 .find(|o| &o.id_string() == name)
-            {
-                Some(o) => match &o.geometry {
-                    Geometry::Curve(c) => curves.push(c.clone()),
-                    _ => {
-                        return Err(format!(
-                            "Join: {name} is not a curve; joining surfaces is not \
-                             implemented in the native host yet"
-                        ))
-                    }
-                },
-                None => return Err(format!("Join: no object {name}")),
+                .ok_or_else(|| format!("Join: no object {name}"))?;
+            match &o.geometry {
+                Geometry::Curve(c) => {
+                    curves.push(c.clone());
+                    curve_names.push(name.clone());
+                }
+                Geometry::Brep { .. } | Geometry::Solid(_) => breps.push(hd::Id(o.id)),
+                _ => return Err(format!("Join: {name} is not a curve or surface")),
             }
         }
+        // Surfaces: OCCT's exact sewing within twice the document tolerance (the app's
+        // policy); a refusal keeps every input, curves included.
         let mut remove = Vec::new();
-        let mut made = Vec::new();
+        let mut surfaces = Vec::new();
         let mut joined_count = 0;
+        if breps.len() >= 2 {
+            let a = self
+                .history
+                .authority
+                .as_ref()
+                .ok_or("no document: edits need the native document")?;
+            for (members, object) in a
+                .doc
+                .join_surfaces(&breps, 2.0 * tol)
+                .map_err(|e| format!("Join: {}; all inputs kept", e.message()))?
+            {
+                joined_count += members.len();
+                remove.extend(members.into_iter().map(name_of));
+                surfaces.push(object);
+            }
+        }
+        let surface_count = joined_count;
+        let mut made = Vec::new();
         for chain in chains(&curves, tol)? {
             if chain.len() < 2 {
                 continue;
@@ -306,18 +394,22 @@ impl App {
             let parts: Vec<NurbsCurve> = object.iter().map(curve_of_nc).collect();
             made.push(joined(&parts)?);
             joined_count += chain.len();
-            remove.extend(chain.iter().map(|&(k, _)| names[k].clone()));
+            remove.extend(chain.iter().map(|&(k, _)| curve_names[k].clone()));
         }
-        if made.is_empty() {
+        if made.is_empty() && surfaces.is_empty() {
             return Err(format!(
-                "Join: those curves do not touch end-to-end (within {tol})"
+                "Join: those objects do not touch end-to-end (within {tol})"
             ));
         }
-        let color = self.color_of(&names[0]);
-        let n = made.len();
-        let new = self.publish(&remove, made, color)?;
+        let n = made.len() + surfaces.len();
+        let new = self.commit_exact("Join", &remove, made, None, surfaces)?;
+        let noun = if surface_count == 0 {
+            "curves"
+        } else {
+            "objects"
+        };
         Ok((
-            format!("Joined {joined_count} curves into {n}: {}", new.join("; ")),
+            format!("Joined {joined_count} {noun} into {n}: {}", new.join("; ")),
             true,
         ))
     }
@@ -375,8 +467,17 @@ impl App {
         if made.is_empty() {
             return Err("Offset: no curve was made".into());
         }
-        let color = self.color_of(&r.name);
-        let names = self.publish(&[], made, color)?;
+        // OutputLayer=Input, or a Cap without an explicit OutputLayer: the input's layer.
+        let input_layer = r.flags & offset::OFFSET_OUTPUT_LAYER_INPUT != 0
+            || (r.cap != 0 && r.flags & offset::OFFSET_OUTPUT_LAYER_EXPLICIT == 0);
+        let layer = if input_layer {
+            let id = self.id_named(&r.name)?;
+            let a = self.history.authority.as_ref().ok_or("no document")?;
+            Some(a.doc.object(id).ok_or("no such object")?.attributes.layer)
+        } else {
+            None
+        };
+        let names = self.commit_exact("Offset", &[], made, layer, Vec::new())?;
         Ok((format!("Created {}{}", names[0], result.suffix), true))
     }
 
@@ -388,31 +489,66 @@ impl App {
         let mut lines = Vec::new();
         let mut remove = Vec::new();
         let mut made = Vec::new();
+        let mut surfaces = Vec::new();
+        let cutters: Vec<hd::Id> = r
+            .names
+            .iter()
+            .skip(r.items.len())
+            .map(|n| self.id_named(n))
+            .collect::<Result<_, _>>()?;
         for item in &r.items {
-            if item.kind != split::ITEM_CURVE {
-                lines.push(format!(
-                    "!{}: splitting surfaces is not implemented in the native host yet",
-                    item.name
-                ));
-                continue;
-            }
-            match self.split_curve(&item.name, &item.rows) {
-                Ok(pieces) if pieces.len() < 2 => lines.push("0".into()),
-                Ok(pieces) => {
-                    lines.push(pieces.len().to_string());
+            let outcome = if item.kind == split::ITEM_SURFACE {
+                self.split_surface(&item.name, &cutters, None)
+                    .map(|pieces| {
+                        let n = pieces.len();
+                        surfaces.extend(pieces);
+                        n
+                    })
+            } else if item.kind == split::ITEM_CURVE {
+                self.split_curve(&item.name, &item.rows).map(|pieces| {
+                    let n = pieces.len();
+                    if n >= 2 {
+                        made.extend(pieces);
+                    }
+                    n
+                })
+            } else {
+                Err("splitting along isocurves is not implemented in the native host yet".into())
+            };
+            match outcome {
+                Ok(n) if n < 2 => lines.push("0".into()),
+                Ok(n) => {
+                    lines.push(n.to_string());
                     remove.push(item.name.clone());
-                    made.extend(pieces);
                 }
                 Err(e) => lines.push(format!("!{}: {e}", item.name)),
             }
         }
         let text = lines.join("\n");
-        if made.is_empty() {
+        if remove.is_empty() {
             return Err(text);
         }
-        let color = self.color_of(&remove[0]);
-        self.publish(&remove, made, color)?;
+        self.commit_exact("Split", &remove, made, None, surfaces)?;
         Ok((text, true))
+    }
+
+    /// A surface's exact pieces cut by `cutters` through OCCT (host_document
+    /// `split_surface`); with `pick` the piece under it is dropped (Trim).
+    fn split_surface(
+        &self,
+        name: &str,
+        cutters: &[hd::Id],
+        pick: Option<[f64; 3]>,
+    ) -> Result<Vec<hd::Object>, String> {
+        let id = self.id_named(name)?;
+        let a = self
+            .history
+            .authority
+            .as_ref()
+            .ok_or("no document: edits need the native document")?;
+        a.doc
+            .split_surface(id, cutters, pick)
+            .map_err(|e| e.message().to_string())
     }
 
     /// Trim: the picked curve replaced by its kept spans (one curve across a closed
@@ -420,8 +556,21 @@ impl App {
     /// continues. A picked surface is refused by name.
     fn trim(&mut self, r: trim::TrimRequest) -> Result<(String, bool), String> {
         let name = r.names.first().ok_or("Trim: no target")?.clone();
+        if r.kind == trim::ITEM_SURFACE {
+            let cutters: Vec<hd::Id> = r
+                .names
+                .iter()
+                .skip(1)
+                .map(|n| self.id_named(n))
+                .collect::<Result<_, _>>()?;
+            let kept = self
+                .split_surface(&name, &cutters, Some(r.pick))
+                .map_err(|e| format!("Trim: {e}"))?;
+            let names = self.commit_exact("Trim", &[name], Vec::new(), None, kept)?;
+            return Ok((names.join("\n"), true));
+        }
         if r.kind != trim::ITEM_CURVE {
-            return Err("Trim: trimming surfaces is not implemented in the native host yet".into());
+            return Err("Trim: that object is not trimmed in the native host yet".into());
         }
         let rows: Vec<[f64; 3]> = r.spans.iter().map(|s| [s[0], s[1], 0.0]).collect();
         let made = if r.flags & trim::TRIM_JOINED != 0 {
@@ -443,15 +592,17 @@ impl App {
     pub(super) fn session_feeds(&mut self) -> Vec<crate::commands::Step> {
         let mut steps = Vec::new();
         if let Some(pick) = self.runner.wanted_target() {
-            steps.push(match self.curve_under(pick) {
-                Some(name) => {
-                    let data = self.curve_data(&name);
-                    self.runner.feed_curve(data)
-                }
-                None => self.runner.feed(narwhal_command_core::engine::Input::Text(
-                    "Trim: no curve under the pick",
-                )),
-            });
+            steps.push(
+                match self.curve_under(pick).or_else(|| self.surface_under(pick)) {
+                    Some(name) => {
+                        let data = self.curve_data(&name);
+                        self.runner.feed_curve(data)
+                    }
+                    None => self.runner.feed(narwhal_command_core::engine::Input::Text(
+                        "Trim: no curve under the pick",
+                    )),
+                },
+            );
         }
         for _ in 0..2 {
             let Some(name) = self.runner.wanted_deviation_curve() else {
@@ -476,6 +627,30 @@ impl App {
             }
         }
         steps
+    }
+
+    /// A single surface whose extents hold `p` (the smallest one), for Trim's pick
+    /// (OURS: picking only selects; the cut itself is OCCT's).
+    fn surface_under(&self, p: [f64; 3]) -> Option<String> {
+        self.scene
+            .doc
+            .objects
+            .iter()
+            .filter(|o| matches!(&o.geometry, Geometry::Brep { faces, .. } if faces.len() == 1))
+            .filter_map(|o| {
+                let (lo, hi) = crate::geom::bounds(&o.geometry)?;
+                let pad = 1e-6 * (0..3).map(|k| hi[k] - lo[k]).fold(1.0, f64::max);
+                (0..3)
+                    .all(|k| p[k] >= lo[k] - pad && p[k] <= hi[k] + pad)
+                    .then(|| {
+                        (
+                            (0..3).map(|k| (hi[k] - lo[k]).max(pad)).product::<f64>(),
+                            o.id_string(),
+                        )
+                    })
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, n)| n)
     }
 
     /// The curve nearest `p` on its display samples, within 1% of the scene's extent
@@ -930,5 +1105,112 @@ mod tests {
         );
         typed(&mut a, "\n");
         assert_eq!(names(&a), n);
+    }
+
+    /// x range of a surface piece's exact edge control points (display object `k`), read
+    /// from the document's exact form.
+    fn piece_xs(a: &super::App, k: usize) -> [f64; 2] {
+        let auth = a.history.authority.as_ref().unwrap();
+        let id = narwhal_host_document::Id(a.scene.doc.objects[k].id);
+        assert!(
+            auth.doc.object(id).unwrap().master.is_some(),
+            "an exact OCCT master"
+        );
+        let narwhal_host_document::display::DisplayGeometry::Brep { edges, faces } =
+            auth.doc.display(id).unwrap()
+        else {
+            panic!("not a brep")
+        };
+        assert_eq!(faces.len(), 1);
+        let x: Vec<f64> = edges
+            .iter()
+            .flat_map(|e| e.cvs.chunks(4).map(|h| h[0] / h[3]).collect::<Vec<_>>())
+            .collect();
+        [
+            x.iter().copied().fold(f64::MAX, f64::min),
+            x.iter().copied().fold(f64::MIN, f64::max),
+        ]
+    }
+
+    fn surfaces(a: &super::App) -> Vec<usize> {
+        (0..a.scene.doc.objects.len())
+            .filter(|k| !matches!(a.scene.doc.objects[*k].geometry, Geometry::Curve(_)))
+            .collect()
+    }
+
+    #[test]
+    fn split_and_trim_a_surface_exactly_through_occt() {
+        let mut a = app();
+        typed(&mut a, "Plane\n0,0,0\n10,10,0\n");
+        typed(&mut a, "Line\n4,-1,0\n4,11,0\n");
+        let n = names(&a);
+        typed(&mut a, &format!("Split\n{}\n\n{}\n\n", n[0], n[1]));
+        let s = surfaces(&a);
+        assert_eq!(s.len(), 2, "{:?}", a.hud.cmd.transcript());
+        let mut spans: Vec<[f64; 2]> = s.iter().map(|k| piece_xs(&a, *k)).collect();
+        spans.sort_by(|x, y| x[0].total_cmp(&y[0]));
+        assert!(
+            near([spans[0][0], spans[0][1], 0.0], [0.0, 4.0, 0.0]),
+            "{spans:?}"
+        );
+        assert!(
+            near([spans[1][0], spans[1][1], 0.0], [4.0, 10.0, 0.0]),
+            "{spans:?}"
+        );
+        typed(&mut a, "Undo\n");
+        assert_eq!(names(&a), n, "one Undo restores the surface");
+        // Trim: the side under the pick goes
+        typed(&mut a, &format!("Trim\n{}\n\n8,5,0\n\n", n[1]));
+        let s = surfaces(&a);
+        assert_eq!(s.len(), 1, "{:?}", a.hud.cmd.transcript());
+        let x = piece_xs(&a, s[0]);
+        assert!(near([x[0], x[1], 0.0], [0.0, 4.0, 0.0]), "{x:?}");
+    }
+
+    #[test]
+    fn join_of_surfaces_is_exact_or_refused_by_name() {
+        let mut a = app();
+        typed(&mut a, "Plane\n0,0,0\n5,10,0\n");
+        typed(&mut a, "Plane\n5,0,0\n10,10,0\n");
+        let n = names(&a);
+        typed(&mut a, "SelAll\nJoin\n");
+        assert!(
+            a.hud
+                .cmd
+                .transcript()
+                .iter()
+                .any(|m| m.contains("refused: exact Join")),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        assert_eq!(names(&a), n, "a refused Join keeps every input");
+    }
+
+    #[test]
+    fn offset_cap_goes_on_the_input_layer() {
+        let mut a = app();
+        typed(&mut a, "Line\n0,0,0\n10,0,0\n");
+        let l = names(&a)[0].clone();
+        let auth = a.history.authority.as_mut().unwrap();
+        let home = auth.doc.layers()[0].id;
+        let settings = auth.doc.layers()[0].clone();
+        let mut tx = auth.doc.begin("Layer");
+        let other = tx.add_layer_path("Other", &settings).unwrap();
+        tx.commit();
+        auth.current_layer = Some(other);
+        let layer_of = |a: &super::App, k: usize| {
+            let auth = a.history.authority.as_ref().unwrap();
+            let id = narwhal_host_document::Id(a.scene.doc.objects[k].id);
+            auth.doc.object(id).unwrap().attributes.layer
+        };
+        typed(&mut a, &format!("Offset\n{l}\nDistance=1\n5,5,0\n"));
+        assert_eq!(a.scene.doc.objects.len(), 2, "{:?}", a.hud.cmd.transcript());
+        assert_eq!(layer_of(&a, 1), other, "no Cap: the current layer");
+        typed(
+            &mut a,
+            &format!("Offset\n{l}\nCap=Flat\nDistance=1\n5,5,0\n"),
+        );
+        assert_eq!(a.scene.doc.objects.len(), 3, "{:?}", a.hud.cmd.transcript());
+        assert_eq!(layer_of(&a, 2), home, "Cap: the input's layer");
     }
 }

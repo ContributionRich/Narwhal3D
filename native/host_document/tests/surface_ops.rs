@@ -1,0 +1,138 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Split, Trim and Join of surfaces through OCCT (geometry_core surface_split_v1 and
+//! join_mapped_v1): exact pieces on the source surface, refused by name otherwise.
+mod common;
+use common::require_opennurbs;
+use narwhal_host_document::display::DisplayGeometry;
+use narwhal_host_document::{build, geometry_core_available, geometry_facts, Document, Id};
+
+fn ready() -> bool {
+    if !require_opennurbs() {
+        return false;
+    }
+    if !geometry_core_available() {
+        assert!(
+            std::env::var_os("NARWHAL_HOSTDOC_REQUIRE_GEOMETRY_CORE").is_none(),
+            "geometry_core required"
+        );
+        eprintln!("skipped: geometry_core not linked");
+        return false;
+    }
+    true
+}
+
+/// A planar degree-1 surface over [x0, x1] x [0, 10] at z = 0.
+fn plane(x0: f64, x1: f64) -> std::sync::Arc<[u8]> {
+    let cv = [x0, 0.0, 0.0, x0, 10.0, 0.0, x1, 0.0, 0.0, x1, 10.0, 0.0];
+    build::nurbs_surface(false, [2, 2], [2, 2], &cv, &[0.0, 1.0], &[0.0, 1.0]).unwrap()
+}
+
+fn line(a: [f64; 3], b: [f64; 3]) -> std::sync::Arc<[u8]> {
+    build::nurbs_curve(
+        3,
+        false,
+        2,
+        2,
+        &[a[0], a[1], a[2], b[0], b[1], b[2]],
+        &[0.0, 1.0],
+    )
+    .unwrap()
+}
+
+fn add(doc: &mut Document, archive: std::sync::Arc<[u8]>) -> Id {
+    let o = doc.new_object(archive, doc.current_layer()).unwrap();
+    let id = o.id;
+    let mut tx = doc.begin("Add");
+    tx.add_object(o).unwrap();
+    tx.commit();
+    id
+}
+
+/// [xmin, xmax] of an object's exact form.
+fn xs(o: &narwhal_host_document::Object, doc: &Document) -> ([f64; 2], u32) {
+    let (b, faces, _) = geometry_facts(&doc_archive(o, doc)).unwrap();
+    ([b[0], b[3]], faces)
+}
+
+/// [xmin, xmax] over the exact edge curves' control points of a piece (added to `doc`).
+fn edge_xs(doc: &mut Document, o: &narwhal_host_document::Object) -> [f64; 2] {
+    let mut tx = doc.begin("Piece");
+    tx.add_object(o.clone()).unwrap();
+    tx.commit();
+    match doc.display(o.id).unwrap() {
+        DisplayGeometry::Brep { edges, .. } => {
+            let x: Vec<f64> = edges
+                .iter()
+                .flat_map(|e| e.cvs.chunks(4).map(|h| h[0] / h[3]).collect::<Vec<_>>())
+                .collect();
+            [
+                x.iter().copied().fold(f64::MAX, f64::min),
+                x.iter().copied().fold(f64::MIN, f64::max),
+            ]
+        }
+        g => panic!("{g:?}"),
+    }
+}
+
+fn doc_archive(o: &narwhal_host_document::Object, _: &Document) -> Vec<u8> {
+    match &o.geometry.payload {
+        narwhal_host_document::Payload::Archive(b) => b.to_vec(),
+        p => panic!("{p:?}"),
+    }
+}
+
+#[test]
+fn split_and_trim_a_surface_by_a_curve_exactly() {
+    if !ready() {
+        return;
+    }
+    let mut doc = Document::new().unwrap();
+    let s = add(&mut doc, plane(0.0, 10.0));
+    let cut = add(&mut doc, line([4.0, -1.0, 0.0], [4.0, 11.0, 0.0]));
+    let pieces = doc.split_surface(s, &[cut], None).unwrap();
+    assert_eq!(pieces.len(), 2);
+    let mut spans: Vec<[f64; 2]> = pieces.iter().map(|p| edge_xs(&mut doc, p)).collect();
+    spans.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    assert!(
+        spans[0][0].abs() < 1e-9 && (spans[0][1] - 4.0).abs() < 1e-9,
+        "{spans:?}"
+    );
+    assert!(
+        (spans[1][0] - 4.0).abs() < 1e-9 && (spans[1][1] - 10.0).abs() < 1e-9,
+        "{spans:?}"
+    );
+    // Trim: the piece under the pick goes, the other stays.
+    let kept = doc.split_surface(s, &[cut], Some([8.0, 5.0, 0.0])).unwrap();
+    assert_eq!(kept.len(), 1);
+    assert_eq!(xs(&kept[0], &doc).1, 1, "one face");
+    let [a, b] = edge_xs(&mut doc, &kept[0]);
+    assert!(a.abs() < 1e-9 && (b - 4.0).abs() < 1e-9, "{a} {b}");
+    // a cutter that misses is refused by name
+    let far = add(&mut doc, line([40.0, -1.0, 0.0], [40.0, 11.0, 0.0]));
+    let e = doc.split_surface(s, &[far], None).unwrap_err();
+    assert!(e.message().contains("do not separate"), "{}", e.message());
+}
+
+/// OCCT's exact Join only sews boundaries it can share without re-parameterising a trim;
+/// these NURBS surfaces would need that, so it is refused by name (never approximated).
+#[test]
+fn join_surfaces_is_exact_or_refused_by_name() {
+    if !ready() {
+        return;
+    }
+    let mut doc = Document::new().unwrap();
+    let a = add(&mut doc, plane(0.0, 5.0));
+    let b = add(&mut doc, plane(5.0, 10.0));
+    let c = add(&mut doc, plane(50.0, 60.0));
+    assert_eq!(
+        doc.join_surfaces(&[a, c], 0.002).unwrap().len(),
+        0,
+        "apart: nothing joins"
+    );
+    let e = doc.join_surfaces(&[a, b], 0.002).unwrap_err();
+    assert!(
+        e.message().starts_with("refused: exact Join"),
+        "{}",
+        e.message()
+    );
+}

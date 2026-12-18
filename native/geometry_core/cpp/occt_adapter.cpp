@@ -4570,3 +4570,4 @@ extern "C" std::int32_t narwhal_occt_adapter_make_local_move_fixture(
 #include "delete_faces.inc"
 #include "part_transform.inc"
 #include "face_points.inc"
+#include "surface_split.inc"

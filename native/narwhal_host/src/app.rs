@@ -2160,6 +2160,14 @@ impl App {
                     &c.cvs,
                 )
             }
+            Some(Geometry::Brep { faces, .. }) if faces.len() == 1 => CurveData::new(
+                name,
+                ci::CURVE_NOT_A_CURVE | ci::CURVE_SINGLE_SURFACE,
+                0,
+                0,
+                &[],
+                &[],
+            ),
             Some(_) => CurveData::new(name, ci::CURVE_NOT_A_CURVE, 0, 0, &[], &[]),
             None => CurveData::new(name, ci::CURVE_MISSING, 0, 0, &[], &[]),
         };

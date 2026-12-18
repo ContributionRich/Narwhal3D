@@ -1342,6 +1342,111 @@ impl Document {
         Ok(out)
     }
 
+    /// The exact OCCT shape of object `id`: its master, an exact brep form, or a curve's
+    /// exact wire. Refused by name when it has none (never approximated).
+    pub fn exact_shape_of(&self, id: Id) -> Result<Arc<[u8]>> {
+        let o = self
+            .objects
+            .get(&id)
+            .ok_or_else(|| Error::new("no such object"))?;
+        if let Some(m) = &o.master {
+            return Ok(m.bintools.clone());
+        }
+        if o.geometry.class.contains("Curve") {
+            let nhc = ffi::nhc(&self.geometry_archive(id)?)?;
+            return Ok(occt::exact_shape_from_nhc(&nhc)?.into());
+        }
+        Ok(self.exact_master(id)?.bintools)
+    }
+
+    /// Split (OURS): surface object `id` cut exactly by `cutters` (curves or surfaces) through
+    /// OCCT; with `pick`, the piece nearest it is dropped (Trim). The pieces as new objects
+    /// with `id`'s attributes (new ids, exact masters, no recipe). Commit with one
+    /// transaction (delete `id`, add the pieces) for one Undo. Refused by name when the
+    /// cutters do not separate it, or for a polysurface.
+    pub fn split_surface(
+        &self,
+        id: Id,
+        cutters: &[Id],
+        pick: Option<[f64; 3]>,
+    ) -> Result<Vec<Object>> {
+        let source = self
+            .objects
+            .get(&id)
+            .ok_or_else(|| Error::new("no such object"))?;
+        if cutters.is_empty() {
+            return Err(Error::new("refused: no cutting objects"));
+        }
+        let shape = self.exact_shape_of(id)?;
+        let tools: Vec<Arc<[u8]>> = cutters
+            .iter()
+            .map(|c| self.exact_shape_of(*c))
+            .collect::<Result<_>>()?;
+        let refs: Vec<&[u8]> = tools.iter().map(|t| &t[..]).collect();
+        let tools = occt::compound(&refs)?;
+        occt::surface_split(&shape, &tools, pick, self.bintools_format())?
+            .into_iter()
+            .map(|piece| {
+                let mut o = self.object_from_master(
+                    Master::measure(piece.into())?,
+                    source.attributes.layer,
+                    None,
+                )?;
+                let id = o.id;
+                o.attributes = source.attributes.clone();
+                o.id = id;
+                Ok(o)
+            })
+            .collect()
+    }
+
+    /// Join (OURS) of surfaces and polysurfaces `ids` (selection order) by sewing their
+    /// existing boundaries exactly (geometry_core join_mapped: no healing, no refit) within
+    /// `tolerance`. Each group of two or more inputs becomes one new object (first member's
+    /// attributes; a closed group is a solid), returned with its members. Inputs that join
+    /// nothing are not returned. Refused by name, nothing changes, when OCCT refuses.
+    pub fn join_surfaces(&self, ids: &[Id], tolerance: f64) -> Result<Vec<(Vec<Id>, Object)>> {
+        let shapes: Vec<Arc<[u8]>> = ids
+            .iter()
+            .map(|id| self.exact_shape_of(*id))
+            .collect::<Result<_>>()?;
+        let pack = |which: &[usize]| -> Result<Vec<u8>> {
+            let refs: Vec<&[u8]> = which.iter().map(|&i| &shapes[i][..]).collect();
+            occt::compound(&refs)
+        };
+        let all: Vec<usize> = (0..ids.len()).collect();
+        let (_, groups) = occt::join_mapped(&pack(&all)?, tolerance)?;
+        let mut out = Vec::new();
+        for (members, closed) in groups {
+            if members.len() < 2 {
+                continue;
+            }
+            let which: Vec<usize> = members.iter().map(|&m| m as usize).collect();
+            if which.iter().any(|&i| i >= ids.len()) {
+                return Err(Error::new("exact Join reported an unknown input"));
+            }
+            // The group rebuilt alone, so its result does not depend on unrelated inputs.
+            let (data, alone) = occt::join_mapped(&pack(&which)?, tolerance)?;
+            if alone.len() != 1 || alone[0].0.len() != which.len() || alone[0].1 != closed {
+                return Err(Error::new("exact Join group isolation failed"));
+            }
+            let part = occt::compound_parts(&data, self.bintools_format())?
+                .pop()
+                .ok_or_else(|| Error::new("exact Join gave no result"))?;
+            let first = &self.objects[&ids[which[0]]];
+            let mut o = self.object_from_master(
+                Master::measure(part.into())?,
+                first.attributes.layer,
+                None,
+            )?;
+            let id = o.id;
+            o.attributes = first.attributes.clone();
+            o.id = id;
+            out.push((which.iter().map(|&i| ids[i]).collect(), o));
+        }
+        Ok(out)
+    }
+
     /// Rotate or scale parts (OURS): object `id` with `parts` (0-based OCCT order of its
     /// master) of `kind` (1 face, 2 edge, 3 vertex) moved by the row-major similarity `m`
     /// (world coordinates; about a point `p` pass `T(p) * L * T(-p)`), adjacent faces
