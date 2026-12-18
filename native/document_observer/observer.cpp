@@ -533,6 +533,7 @@ std::string master_key(const ON_Object& geometry) {
 constexpr uint32_t digest_field_marker = 0xFFFFFFFFu;
 constexpr unsigned char digest_kind_sha256 = 1;
 constexpr size_t exact_budget = 64 * 1024 * 1024;
+constexpr unsigned field_deadline_ms = 120000;
 struct LargeFields {
     const RuntimeHashV1& provider;
     CompactBudget budget;
@@ -546,6 +547,10 @@ void digest_field(Bytes& out, const ON_Object& object) {
     if (!large_fields)
         throw std::runtime_error("observation field over 16 MiB needs the pinned runtime hash (not supplied)");
     auto& large = *large_fields;
+    // The cooperative deadline bounds each digested field (one SDK duplicate, one
+    // serialization, one hash), not the whole document: a document of several
+    // multi-million-vertex meshes exceeded a single 120 s window on a loaded host.
+    large.budget.end = std::chrono::steady_clock::now() + std::chrono::milliseconds(field_deadline_ms);
     if (!large.spool) large.spool = std::make_unique<CompactSpool>(large.budget);
     else large.spool->reset();
     const uint64_t length = compact_archive(*large.spool, 0, object);
@@ -598,7 +603,7 @@ PyObject* observe_impl(PyObject* obj, bool full, bool raw = false, bool fast_crc
                        PyObject* capsule = nullptr) {
     try {
         std::unique_ptr<LargeFields> large;
-        if (capsule && full && !raw) large = std::make_unique<LargeFields>(compact_provider(capsule), 120000);
+        if (capsule && full && !raw) large = std::make_unique<LargeFields>(compact_provider(capsule), field_deadline_ms);
         struct Scope {
             explicit Scope(LargeFields* l) { large_fields = l; }
             ~Scope() { large_fields = nullptr; }
