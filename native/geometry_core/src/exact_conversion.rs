@@ -86,7 +86,16 @@ extern "C" {
         capacity: usize,
         required: *mut usize,
     ) -> i32;
+    fn narwhal_occt_adapter_extrusion_creases(
+        data: *const u8,
+        length: usize,
+        out: *mut f64,
+        capacity: usize,
+        required: *mut usize,
+    ) -> i32;
 }
+
+type EdgeRecordAdapter = unsafe extern "C" fn(*const u8, usize, *mut f64, usize, *mut usize) -> i32;
 
 /// The adapter's edge records as the `edge_curves` JSON list: `{"ctype": "nurbs", "degree",
 /// "poles" (euclidean), "weights", "knots" (clamped vector minus its ends), "periodic":
@@ -522,6 +531,51 @@ pub unsafe extern "C" fn narwhal_geometry_core_edge_curves_v1(
     output: *mut u8,
     capacity: usize,
 ) -> i64 {
+    unsafe {
+        edge_records_json(
+            narwhal_occt_adapter_edge_curves,
+            data,
+            length,
+            output,
+            capacity,
+        )
+    }
+}
+
+/// The exact snap-only crease isocurves of every linear-extrusion face whose B-spline profile
+/// has interior G1 breaks (one degree), clipped to the face's trims and skipping a crease
+/// that is already a trim edge, as `occt_backend.extrusion_crease_curves` computed in Python.
+/// UTF-8 JSON in the `edge_curves_v1` record format; returns its byte length (writing it
+/// when `capacity` suffices) or a negative error: `ERROR_POLICY_REFUSED` for a profile with
+/// an undefined one-sided tangent, `ERROR_KERNEL_FAILURE` for a crease that cannot be clipped.
+/// # Safety
+/// `data` must be readable for `length` bytes and `output` writable for `capacity` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_extrusion_creases_v1(
+    data: *const u8,
+    length: usize,
+    output: *mut u8,
+    capacity: usize,
+) -> i64 {
+    unsafe {
+        edge_records_json(
+            narwhal_occt_adapter_extrusion_creases,
+            data,
+            length,
+            output,
+            capacity,
+        )
+    }
+}
+
+/// Two-pass edge-curve records from `adapter`, written as `edge_curves_json`.
+unsafe fn edge_records_json(
+    adapter: EdgeRecordAdapter,
+    data: *const u8,
+    length: usize,
+    output: *mut u8,
+    capacity: usize,
+) -> i64 {
     if length == 0 || length > MAX_BUFFER_BYTES || capacity > MAX_BUFFER_BYTES {
         return ERROR_LIMIT_EXCEEDED;
     }
@@ -533,9 +587,7 @@ pub unsafe extern "C" fn narwhal_geometry_core_edge_curves_v1(
     }
     catch_unwind(AssertUnwindSafe(|| {
         let mut required = 0usize;
-        let status = unsafe {
-            narwhal_occt_adapter_edge_curves(data, length, ptr::null_mut(), 0, &mut required)
-        };
+        let status = unsafe { adapter(data, length, ptr::null_mut(), 0, &mut required) };
         if status != ADAPTER_OK && status != 1 {
             return adapter_error(status);
         }
@@ -544,7 +596,7 @@ pub unsafe extern "C" fn narwhal_geometry_core_edge_curves_v1(
         }
         let mut records = vec![0f64; required];
         let status = unsafe {
-            narwhal_occt_adapter_edge_curves(
+            adapter(
                 data,
                 length,
                 records.as_mut_ptr(),
@@ -1217,6 +1269,59 @@ mod tests {
         };
         assert_eq!(written, n);
         serde_json::from_slice(&out).expect("edge curves are JSON")
+    }
+
+    fn creases(bytes: &[u8]) -> Vec<serde_json::Value> {
+        let call = |out: &mut [u8]| unsafe {
+            let ptr = if out.is_empty() {
+                ptr::null_mut()
+            } else {
+                out.as_mut_ptr()
+            };
+            narwhal_geometry_core_extrusion_creases_v1(bytes.as_ptr(), bytes.len(), ptr, out.len())
+        };
+        let n = call(&mut []);
+        assert!(n > 0, "{n}");
+        let mut out = vec![0u8; n as usize];
+        assert_eq!(call(&mut out), n);
+        serde_json::from_slice(&out).expect("creases are JSON")
+    }
+
+    #[test]
+    fn extrusion_creases_follow_profile_kinks_inside_the_trims() {
+        // A historical one-edge extrusion of a degree-1 profile (0,0)-(2,0)-(2,2)-(4,3): two
+        // G1 breaks, so two creases at x = 2, each the full height, as lines.
+        let profile = r#"{"ctype":"nurbs","degree":1,"poles":[[0,0,0],[2,0,0],[2,2,0],[4,3,0]],"knots":[0,1,2,3]}"#;
+        let legacy = replayed(&format!(
+            r#"{{"kind":"extrusion","profile":{profile},"dir":[0,0,5],"solid":false}}"#
+        ));
+        let found = creases(&legacy);
+        assert_eq!(found.len(), 2, "{found:?}");
+        let mut feet: Vec<(f64, f64)> = Vec::new();
+        for crease in &found {
+            assert_eq!(crease["degree"], 1);
+            let poles = crease["poles"].as_array().unwrap();
+            let z: Vec<f64> = poles.iter().map(|p| p[2].as_f64().unwrap()).collect();
+            assert_eq!((z[0].min(z[1]), z[0].max(z[1])), (0.0, 5.0));
+            feet.push((poles[0][0].as_f64().unwrap(), poles[0][1].as_f64().unwrap()));
+        }
+        feet.sort_by(|a, b| a.1.total_cmp(&b.1));
+        assert_eq!(feet, [(2.0, 0.0), (2.0, 2.0)]);
+        // The versioned recipe splits the profile at its kinks: no hidden crease remains.
+        let split = profile.replace(r#""knots""#, r#""extrusion_kinks":1,"knots""#);
+        let upgraded = replayed(&format!(
+            r#"{{"kind":"extrusion","profile":{split},"dir":[0,0,5],"solid":false}}"#
+        ));
+        assert!(creases(&upgraded).is_empty());
+        // A collinear interior knot at (1, 0) is smooth: only the corner at (2, 0) creases.
+        let straight = replayed(
+            r#"{"kind":"extrusion","profile":{"ctype":"nurbs","degree":1,"poles":[[0,0,0],[1,0,0],[2,0,0],[2,2,0]],"knots":[0,1,2,3]},"dir":[0,0,5],"solid":false}"#,
+        );
+        let found = creases(&straight);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0]["poles"][0][0], 2.0);
+        let cylinder = replayed(r#"{"kind":"cylinder","radius":3,"height":5}"#);
+        assert!(creases(&cylinder).is_empty());
     }
 
     #[test]

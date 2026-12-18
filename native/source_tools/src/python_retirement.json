@@ -2440,6 +2440,30 @@
       "note": "Deleted the OCP explorer/BRepAdaptor_Surface/per-face _surface_properties loop of face_summary_list. Parity with the retired Python on 13 shapes (57 faces: filleted box, cylinder {PLANE:2, CYLINDER:1}, cone, sphere, torus, B-spline and kinked extrusions, revolution, Bezier, offset, NURBS-converted cylinder, drilled box, compound repeating a solid): identical type names and bit-identical areas."
     },
     {
+      "id": "occt-python-extrusion-creases",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "extrusion_crease_curves"
+      ],
+      "inline": true,
+      "bytes": 3907,
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/exact_conversion.rs narwhal_geometry_core_extrusion_creases_v1 (profile G1 breaks, Geom2dHatch trim clipping, trim-edge skip and exact edge-curve records in one native pass); Python keeps the serialization wrapper extrusion_crease_curves, which tags each record a crease-isocurve",
+      "status": "retired",
+      "reachable": "analytic snap curves of every legacy extrusion master now run native",
+      "evidence": {
+        "tests": [
+          "native/geometry_core/src/exact_conversion.rs"
+        ],
+        "mutants": [
+          "exact_conversion.inc every interior knot treated as a kink: extrusion_creases_follow_profile_kinks_inside_the_trims RED",
+          "exact_conversion.inc trim-edge skip inverted: extrusion_creases_follow_profile_kinks_inside_the_trims RED"
+        ]
+      },
+      "issue": null,
+      "note": "Deleted the OCP BRepAdaptor/Geom2dHatch/UIso body of extrusion_crease_curves; extrusion_kink_parameters stays for the versioned profile split. Parity with the retired Python on 15 shapes (open and closed kinked profiles, a stationary cubic cusp, drilled, notched and cut solids, a moved solid, a compound, a filleted box and a cylinder; 28 crease curves): identical records, and the same KernelError for a profile with an undefined tangent."
+    },
+    {
       "id": "document-worker-dead-exclusive-volume",
       "python_file": "narwhal3d/document_worker.py",
       "symbols": [

@@ -4,6 +4,14 @@
 #include <BRepBuilderAPI_Transform.hxx>
 #include <BOPAlgo_PaveFiller.hxx>
 #include <TopoDS_Iterator.hxx>
+#include <BRepAdaptor_Curve2d.hxx>
+#include <Geom2dAdaptor_Curve.hxx>
+#include <Geom2dHatch_Hatcher.hxx>
+#include <Geom2dHatch_Intersector.hxx>
+#include <Geom2d_Line.hxx>
+#include <Geom_SurfaceOfLinearExtrusion.hxx>
+#include <HatchGen_Domain.hxx>
+#include <TopoDS_Compound.hxx>
 #include <array>
 #include <cstring>
 #include <list>
@@ -593,6 +601,53 @@ extern "C" std::int32_t narwhal_occt_adapter_tight_bbox(const std::uint8_t* data
   }
 }
 
+namespace {
+// The edge_curves records of every unique, non-degenerate edge of `shape` (see below).
+std::vector<double> edge_curve_records(const TopoDS_Shape& shape) {
+  ShapeMap edges;
+  map_shapes(shape, TopAbs_EDGE, edges);
+  std::vector<double> records;
+  for (int index = 1; index <= edges.Extent(); ++index) {
+    try {
+      const TopoDS_Edge edge = TopoDS::Edge(edges.FindKey(index));
+      if (BRep_Tool::Degenerated(edge)) continue;
+      const BRepAdaptor_Curve adaptor(edge);
+      double first = adaptor.FirstParameter();
+      double last = adaptor.LastParameter();
+      const Handle(Geom_Curve) curve = BRep_Tool::Curve(edge, first, last);
+      if (curve.IsNull()) continue;
+      first = adaptor.FirstParameter();
+      last = adaptor.LastParameter();
+      const Handle(Geom_BSplineCurve) bs =
+          GeomConvert::CurveToBSplineCurve(new Geom_TrimmedCurve(curve, first, last));
+      const int n = bs->NbPoles();
+      std::vector<double> knots;
+      for (int k = 1; k <= bs->NbKnots(); ++k) {
+        for (int m = 0; m < bs->Multiplicity(k); ++m) knots.push_back(bs->Knot(k));
+      }
+      if (static_cast<int>(knots.size()) == n + bs->Degree() + 1) {
+        knots.erase(knots.begin());
+        knots.pop_back();
+      }
+      std::vector<double> record = {static_cast<double>(index),
+                                    static_cast<double>(bs->Degree()),
+                                    static_cast<double>(n),
+                                    static_cast<double>(knots.size())};
+      for (int i = 1; i <= n; ++i) {
+        const gp_Pnt q = bs->Pole(i);
+        record.insert(record.end(), {q.X(), q.Y(), q.Z()});
+      }
+      for (int i = 1; i <= n; ++i) record.push_back(bs->Weight(i));
+      record.insert(record.end(), knots.begin(), knots.end());
+      records.insert(records.end(), record.begin(), record.end());
+    } catch (const Standard_Failure&) {
+      continue;
+    }
+  }
+  return records;
+}
+}  // namespace
+
 // occt_backend.edge_curves: every unique, non-degenerate edge of `shape` trimmed to its own
 // range and converted EXACTLY to a B-spline (GeomConvert; a circle stays rational degree 2).
 // Records, as doubles: {map index, degree, pole count, flat knot count, poles xyz (euclidean),
@@ -613,46 +668,130 @@ extern "C" std::int32_t narwhal_occt_adapter_edge_curves(const std::uint8_t* dat
     return kMalformedBrep;
   }
   try {
-    ShapeMap edges;
-    map_shapes(shape, TopAbs_EDGE, edges);
-    std::vector<double> records;
-    for (int index = 1; index <= edges.Extent(); ++index) {
-      try {
-        const TopoDS_Edge edge = TopoDS::Edge(edges.FindKey(index));
-        if (BRep_Tool::Degenerated(edge)) continue;
-        const BRepAdaptor_Curve adaptor(edge);
-        double first = adaptor.FirstParameter();
-        double last = adaptor.LastParameter();
-        const Handle(Geom_Curve) curve = BRep_Tool::Curve(edge, first, last);
-        if (curve.IsNull()) continue;
-        first = adaptor.FirstParameter();
-        last = adaptor.LastParameter();
-        const Handle(Geom_BSplineCurve) bs =
-            GeomConvert::CurveToBSplineCurve(new Geom_TrimmedCurve(curve, first, last));
-        const int n = bs->NbPoles();
-        std::vector<double> knots;
-        for (int k = 1; k <= bs->NbKnots(); ++k) {
-          for (int m = 0; m < bs->Multiplicity(k); ++m) knots.push_back(bs->Knot(k));
+    const std::vector<double> records = edge_curve_records(shape);
+    *required = records.size();
+    if (capacity < records.size()) return kBufferTooSmall;
+    if (!records.empty()) std::memcpy(out, records.data(), records.size() * sizeof(double));
+    return kOk;
+  } catch (const Standard_Failure&) {
+    return kKernelFailure;
+  } catch (...) {
+    return kUnexpectedFailure;
+  }
+}
+
+// occt_backend.extrusion_crease_curves: exact snap-only crease isocurves of every
+// linear-extrusion face whose B-spline basis curve has interior G1 breaks
+// (occt_backend.extrusion_kink_parameters: one-degree angle between the one-sided tangents,
+// the first nonzero derivative where D1 vanishes), hatched against the face's oriented trim
+// pcurves -- holes and both seam occurrences included -- and skipping a crease that IS a
+// trim edge (#158). Writes the edge_curves records of the crease edges, in face then
+// parameter then domain order. kPolicyRefused: a profile with an undefined one-sided
+// tangent; kKernelFailure: a crease the hatcher cannot clip or an unbounded domain.
+namespace {
+gp_Vec one_sided_tangent(const Handle(Geom_BSplineCurve)& curve, double u, int first, int last,
+                         bool left_side, bool& defined) {
+  for (int order = 1; order <= curve->Degree(); ++order) {
+    gp_Vec tangent = curve->LocalDN(u, first, last, order);
+    if (tangent.Magnitude() > 0.0) {
+      if (left_side && order % 2 == 0) tangent.Reverse();
+      defined = true;
+      return tangent;
+    }
+  }
+  defined = false;
+  return gp_Vec();
+}
+
+// extrusion_kink_parameters(curve) at its default one-degree angle; false when a one-sided
+// tangent is undefined.
+bool extrusion_kinks(const Handle(Geom_Curve)& basis, std::vector<double>& out) {
+  const Handle(Geom_BSplineCurve) curve = Handle(Geom_BSplineCurve)::DownCast(basis);
+  if (curve.IsNull()) return true;
+  const double angle = M_PI / 180.0;
+  for (int i = 2; i < curve->NbKnots(); ++i) {
+    const double u = curve->Knot(i);
+    if (!(curve->FirstParameter() < u && u < curve->LastParameter())) continue;
+    bool left_ok = false;
+    bool right_ok = false;
+    const gp_Vec left = one_sided_tangent(curve, u, i - 1, i, true, left_ok);
+    if (!left_ok) return false;
+    const gp_Vec right = one_sided_tangent(curve, u, i, i + 1, false, right_ok);
+    if (!right_ok) return false;
+    if (left.Angle(right) >= angle) out.push_back(u);
+  }
+  return true;
+}
+}  // namespace
+
+extern "C" std::int32_t narwhal_occt_adapter_extrusion_creases(const std::uint8_t* data,
+                                                              std::size_t length, double* out,
+                                                              std::size_t capacity,
+                                                              std::size_t* required) noexcept {
+  if (data == nullptr || length == 0 || required == nullptr || (capacity != 0 && out == nullptr)) {
+    return kInvalidArgument;
+  }
+  TopoDS_Shape shape;
+  try {
+    shape = deserialize_shape(data, length);
+  } catch (...) {
+    return kMalformedBrep;
+  }
+  try {
+    ShapeMap faces;
+    map_shapes(shape, TopAbs_FACE, faces);
+    BRep_Builder builder;
+    TopoDS_Compound creases;
+    builder.MakeCompound(creases);
+    for (int f = 1; f <= faces.Extent(); ++f) {
+      const TopoDS_Face original = TopoDS::Face(faces.FindKey(f));
+      const BRepAdaptor_Surface adaptor(original);
+      const Handle(Geom_SurfaceOfLinearExtrusion) surface =
+          Handle(Geom_SurfaceOfLinearExtrusion)::DownCast(adaptor.Surface().Surface());
+      if (surface.IsNull()) continue;
+      double u0 = 0.0, u1 = 0.0, v0 = 0.0, v1 = 0.0;
+      BRepTools::UVBounds(original, u0, u1, v0, v1);
+      std::vector<double> kinks;
+      if (!extrusion_kinks(surface->BasisCurve(), kinks)) return kPolicyRefused;
+      std::vector<double> parameters;
+      for (const double u : kinks) {
+        if (u0 < u && u < u1) parameters.push_back(u);
+      }
+      if (parameters.empty()) continue;
+      // Orient a handle, not the master; keep wire orientation and both seam occurrences.
+      const TopoDS_Face face = TopoDS::Face(original.Oriented(TopAbs_FORWARD));
+      Geom2dHatch_Hatcher hatcher(Geom2dHatch_Intersector(1e-9, 1e-9), 1e-9, 1e-7);
+      std::vector<std::pair<double, double>> boundary_isos;
+      for (TopExp_Explorer it(face, TopAbs_EDGE); it.More(); it.Next()) {
+        const TopoDS_Edge edge = TopoDS::Edge(it.Current());
+        const BRepAdaptor_Curve2d pcurve(edge, face);
+        hatcher.AddElement(pcurve, edge.Orientation());
+        if (pcurve.GetType() == GeomAbs_Line && pcurve.Line().Direction().X() == 0.0) {
+          boundary_isos.emplace_back(pcurve.Line().Location().X(),
+                                     adaptor.UResolution(BRep_Tool::Tolerance(edge)));
         }
-        if (static_cast<int>(knots.size()) == n + bs->Degree() + 1) {
-          knots.erase(knots.begin());
-          knots.pop_back();
+      }
+      for (const double u : parameters) {
+        bool on_trim = false;
+        for (const auto& [x, tol] : boundary_isos) on_trim = on_trim || std::abs(u - x) <= tol;
+        if (on_trim) continue;
+        const int index = hatcher.AddHatching(
+            Geom2dAdaptor_Curve(new Geom2d_Line(gp_Pnt2d(u, 0), gp_Dir2d(0, 1))));
+        hatcher.Trim(index);
+        hatcher.ComputeDomains(index);
+        if (!hatcher.IsDone(index)) return kKernelFailure;
+        const Handle(Geom_Curve) iso = Handle(Geom_Curve)::DownCast(
+            surface->UIso(u)->Transformed(adaptor.Trsf()));
+        for (int i = 1; i <= hatcher.NbDomains(index); ++i) {
+          const HatchGen_Domain& domain = hatcher.Domain(index, i);
+          if (!domain.HasFirstPoint() || !domain.HasSecondPoint()) return kKernelFailure;
+          builder.Add(creases, BRepBuilderAPI_MakeEdge(iso, domain.FirstPoint().Parameter(),
+                                                       domain.SecondPoint().Parameter())
+                                   .Edge());
         }
-        std::vector<double> record = {static_cast<double>(index),
-                                      static_cast<double>(bs->Degree()),
-                                      static_cast<double>(n),
-                                      static_cast<double>(knots.size())};
-        for (int i = 1; i <= n; ++i) {
-          const gp_Pnt q = bs->Pole(i);
-          record.insert(record.end(), {q.X(), q.Y(), q.Z()});
-        }
-        for (int i = 1; i <= n; ++i) record.push_back(bs->Weight(i));
-        record.insert(record.end(), knots.begin(), knots.end());
-        records.insert(records.end(), record.begin(), record.end());
-      } catch (const Standard_Failure&) {
-        continue;
       }
     }
+    const std::vector<double> records = edge_curve_records(creases);
     *required = records.size();
     if (capacity < records.size()) return kBufferTooSmall;
     if (!records.empty()) std::memcpy(out, records.data(), records.size() * sizeof(double));

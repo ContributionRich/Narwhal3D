@@ -285,77 +285,42 @@ def extrusion_kink_parameters(curve, angle_radians=math.pi / 180.0):
 def extrusion_crease_curves(shape):
     """Exact snap-only crease isocurves, clipped to oriented native face trims.
 
-    UV hatching intersects the actual trim pcurves, including holes, without
-    projecting onto a surface whose profile derivative may vanish at the crease.
-    The master and recipe stay untouched; these curves have no editable edge IDs.
+    NATIVE (`narwhal_geometry_core_extrusion_creases_v1`): UV hatching intersects the actual
+    trim pcurves, including holes, without projecting onto a surface whose profile derivative
+    may vanish at the crease, and skips a crease that is already a trim edge (#158). The master
+    and recipe stay untouched; these curves have no editable edge IDs.
     """
-    _need()
-    from OCP.BRepAdaptor import BRepAdaptor_Surface, BRepAdaptor_Curve2d
-    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge
-    from OCP.BRepTools import BRepTools
-    from OCP.Geom import Geom_SurfaceOfLinearExtrusion
-    from OCP.Geom2d import Geom2d_Line
-    from OCP.Geom2dAdaptor import Geom2dAdaptor_Curve
-    from OCP.Geom2dHatch import Geom2dHatch_Hatcher, Geom2dHatch_Intersector
-    from OCP.BRep import BRep_Tool
-    from OCP.GeomAbs import GeomAbs_Line
-    from OCP.TopAbs import TopAbs_FORWARD, TopAbs_EDGE
-    from OCP.TopExp import TopExp_Explorer
-    from OCP.TopoDS import TopoDS
-    from OCP.gp import gp_Pnt2d, gp_Dir2d
+    import ctypes
+    import json
+    from .. import native_geometry
 
-    out = []
-    for original_face in unique_faces(shape):
-        adaptor = BRepAdaptor_Surface(original_face)
-        surface = adaptor.Surface().Surface()
-        if not isinstance(surface, Geom_SurfaceOfLinearExtrusion):
-            continue
-        u0, u1, _v0, _v1 = BRepTools.UVBounds_s(original_face)
-        parameters = [u for u in extrusion_kink_parameters(surface.BasisCurve())
-                      if u0 < u < u1]
-        if not parameters:
-            continue
-        # Orient a handle, not the master. Preserve wire orientation and BOTH
-        # occurrences of seam edges: unique-edge traversal loses a trim boundary.
-        face = TopoDS.Face(original_face.Oriented(TopAbs_FORWARD))
-        hatcher = Geom2dHatch_Hatcher(
-            Geom2dHatch_Intersector(1e-9, 1e-9), 1e-9, 1e-7)
-        explorer = TopExp_Explorer(face, TopAbs_EDGE)
-        boundary_isos = []
-        while explorer.More():
-            edge = TopoDS.Edge(explorer.Current())
-            pcurve = BRepAdaptor_Curve2d(edge, face)
-            hatcher.AddElement(pcurve, edge.Orientation())
-            if pcurve.GetType() == GeomAbs_Line and pcurve.Line().Direction().X() == 0.0:
-                boundary_isos.append((pcurve.Line().Location().X(),
-                                      adaptor.UResolution(BRep_Tool.Tolerance_s(edge))))
-            explorer.Next()
-        # A crease that IS a trim edge (#158: a boolean cut exactly at the profile kink) is
-        # already an edge with its own snaps, and hatching along a boundary is ill-posed
-        # (HatchGen_IncoherentParity). Skip it rather than lose the whole object's snaps.
-        parameters = [u for u in parameters
-                      if not any(abs(u - x) <= tol for x, tol in boundary_isos)]
-        for u in parameters:
-            index = hatcher.AddHatching(Geom2dAdaptor_Curve(
-                Geom2d_Line(gp_Pnt2d(u, 0), gp_Dir2d(0, 1))))
-            hatcher.Trim(index)
-            hatcher.ComputeDomains(index)
-            if not hatcher.IsDone(index):
-                raise KernelError(
-                    f"could not clip extrusion crease at {u:g}: {hatcher.Status(index)}")
-            for i in range(1, hatcher.NbDomains(index) + 1):
-                domain = hatcher.Domain(index, i)
-                if not domain.HasFirstPoint() or not domain.HasSecondPoint():
-                    raise KernelError(f"unbounded extrusion crease trim at {u:g}")
-                first = domain.FirstPoint().Parameter()
-                last = domain.SecondPoint().Parameter()
-                curve = surface.UIso(u).Transformed(adaptor.Trsf())
-                edge = BRepBuilderAPI_MakeEdge(curve, first, last).Edge()
-                for record in edge_curves(edge):
-                    record.pop("index", None)
-                    record["snap_feature"] = "crease-isocurve"
-                    out.append(record)
-    return out
+    _need()
+    data = bytes(shape_to_bytes(shape, triangles=False))
+    if not 0 < len(data) <= native_geometry.MAX_BUFFER_BYTES:
+        raise KernelError("extrusion crease input exceeds transport budget")
+    with native_geometry._lock:
+        binding = native_geometry._load_locked()
+        symbol = "narwhal_geometry_core_extrusion_creases_v1"
+        if binding is None or not hasattr(binding.library, symbol):
+            raise KernelError("native extrusion creases unavailable")
+        fn = getattr(binding.library, symbol)
+        fn.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_void_p, ctypes.c_size_t]
+        fn.restype = ctypes.c_int64
+        size = int(fn(data, len(data), None, 0))
+        if size > 0:
+            out = (ctypes.c_ubyte * size)()
+            written = int(fn(data, len(data), out, size))
+            if written != size:
+                raise KernelError(f"native extrusion creases changed size ({written})")
+    if size == -7:
+        raise KernelError("extrusion profile has an undefined tangent")
+    if size <= 0:
+        raise KernelError(f"could not clip an extrusion crease (native {size})")
+    records = json.loads(bytes(out))
+    for record in records:
+        record.pop("index", None)
+        record["snap_feature"] = "crease-isocurve"
+    return records
 
 
 def wire_from_curve(profile):
