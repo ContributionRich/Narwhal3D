@@ -276,66 +276,63 @@ def _dxf_entities(curve, tol, k):
 
 
 def _export_dxf(model, objs, path, tolerance):
+    import uuid
     import rhino3dm as r3
 
     from . import dxf_writer
-
-    _unit_mm, unit = print2d.model_unit_mm(model)
+    from . import native_dxf_export_plan
     from . import native_nearest
 
-    entities, approx, skipped, layers, refused = [], [], [], {}, {}
+    _unit_mm, unit = print2d.model_unit_mm(model)
+    tol = float(tolerance)
+    items, entity_groups = [], []
     for obj in objs:
         geom = obj.Geometry
         name = obj.Attributes.Name or "object"
+        obj_uuid = uuid.UUID(str(obj.Attributes.Id)).bytes
         if not isinstance(geom, r3.Curve):
-            skipped.append(name)
+            items.append((obj_uuid, native_dxf_export_plan.KIND_SKIPPED, False, 0,
+                          name, "", (0, 0, 0), (0.0, 0.0, 0.0), ""))
             continue
         try:
-            es, exact = _dxf_entities(geom, float(tolerance), 1.0)
+            es, exact = _dxf_entities(geom, tol, 1.0)
         except native_nearest.DxfApproxRefused as exc:
-            refused.setdefault(str(exc), []).append(name)
+            items.append((obj_uuid, native_dxf_export_plan.KIND_REFUSED, False, 0,
+                          name, "", (0, 0, 0), (0.0, 0.0, 0.0), str(exc)))
             continue
         try:
             layer_record = model.file.Layers[int(obj.Attributes.LayerIndex)]
             layer = layer_record.Name or "0"
-            layer_rgb = tuple(layer_record.Color)[:3]
+            layer_rgb = tuple(int(c) for c in layer_record.Color[:3])
         except Exception:  # noqa: BLE001
             layer = "0"
             layer_rgb = (0, 0, 0)
-        layers[layer] = 0x1000000 + ((int(layer_rgb[0]) << 16)
-                                    | (int(layer_rgb[1]) << 8)
-                                    | int(layer_rgb[2]))
         rgb = print2d._rgb(model, obj, "DisplayColor")
-        true_color = ((round(rgb[0] * 255) << 16)
-                      | (round(rgb[1] * 255) << 8)
-                      | round(rgb[2] * 255))
+        items.append((obj_uuid, native_dxf_export_plan.KIND_WRITTEN, bool(exact), len(es),
+                      name, layer, layer_rgb, (float(rgb[0]), float(rgb[1]), float(rgb[2])), ""))
+        entity_groups.append(es)
+    plan = native_dxf_export_plan.plan_export(items, unit, tol, path)
+    if not plan["exportable"]:
+        raise ValueError(plan["message"])
+    scale = plan["coord_scale"]
+    entities = []
+    for es, item_plan in zip(entity_groups, plan["item_plans"], strict=True):
         for e in es:
-            e["layer"] = layer
-            e["true_color"] = true_color
-        entities += es
-        if not exact:
-            approx.append(name)
-    if not entities:
-        if refused:
-            raise ValueError("nothing to export -- " + "; ".join(
-                f"{why}: {', '.join(names)}" for why, names in refused.items()))
-        raise ValueError("nothing to export -- DXF export writes curves, and no curve "
-                         "was selected (surfaces and solids are not written to DXF yet)")
+            if scale != 1.0:
+                for key in ("p0", "p1", "center"):
+                    if key in e:
+                        e[key] = tuple(v * scale for v in e[key])
+                if "radius" in e:
+                    e["radius"] = e["radius"] * scale
+                if "points" in e:
+                    e["points"] = [tuple(v * scale for v in pt) for pt in e["points"]]
+            e["layer"] = item_plan["layer"]
+            e["true_color"] = item_plan["true_color"]
+            entities.append(e)
     tmp = f"{path}.saving-{os.getpid()}.tmp"
-    dxf_writer.write_dxf(tmp, entities, layers=layers, units=unit)
+    dxf_writer.write_dxf(tmp, entities, layers=plan["layers"], units=unit)
     os.replace(tmp, path)
-    msg = f"Exported {len(entities)} DXF entit{'y' if len(entities) == 1 else 'ies'} to {path}"
-    insunits, _measurement = dxf_writer.unit_header(unit)
-    msg += (f" (in {unit.lower()}, $INSUNITS {insunits})" if insunits
-            else f" (in {unit.lower()}; DXF has no code for it, so the file is unitless)")
-    if approx:
-        msg += (f". APPROXIMATE (polyline within {tolerance:g} {unit.lower()}): "
-                + ", ".join(approx))
-    if skipped:
-        msg += ". NOT written (DXF export writes curves only): " + ", ".join(skipped)
-    for why, names in refused.items():
-        msg += f". {why[0].upper()}{why[1:]}: " + ", ".join(names)
-    return msg
+    return plan["message"]
 
 
 def _export_2d(model, objs, path, hairline=False, cdr_version=15):
