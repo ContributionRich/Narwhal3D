@@ -80,6 +80,17 @@ extern "C" {
         capacity: usize,
         required: *mut usize,
     ) -> i32;
+    fn narwhal_occt_adapter_face_normal_samples(
+        data: *const u8,
+        length: usize,
+        u_fractions: *const f64,
+        nu: usize,
+        v_fractions: *const f64,
+        nv: usize,
+        out: *mut f64,
+        capacity: usize,
+        required: *mut usize,
+    ) -> i32;
     fn narwhal_occt_adapter_nearest_face(
         data: *const u8,
         length: usize,
@@ -1082,6 +1093,97 @@ pub unsafe extern "C" fn narwhal_geometry_core_nearest_face_v1(
             unsafe { ptr::copy_nonoverlapping(values.as_ptr(), out, NEAREST_FACE_VALUES) };
         }
         i64::from(found == 1)
+    }))
+    .unwrap_or(ERROR_UNEXPECTED_FAILURE)
+}
+
+/// Most fractions along one parameter direction for [`narwhal_geometry_core_face_normal_samples_v1`].
+pub const MAX_SAMPLE_FRACTIONS: usize = 1024;
+
+/// `occt_backend.face_normal_samples` (Dir): exact points and outward unit normals on every
+/// unique face of caller-owned BinTools bytes, at the `u_fractions` x `v_fractions` grid of
+/// each face's UV bounds, untrimmed samples dropped. `out` = `[F, F row counts, (point[3],
+/// normal[3])...]`. Returns the f64 count needed, writing `out` only when `capacity` holds it.
+/// # Safety
+/// `data` readable for `length` bytes, the fraction arrays for `nu` / `nv` f64s, `out`
+/// writable for `capacity` f64s.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_face_normal_samples_v1(
+    data: *const u8,
+    length: usize,
+    u_fractions: *const f64,
+    nu: usize,
+    v_fractions: *const f64,
+    nv: usize,
+    out: *mut f64,
+    capacity: usize,
+) -> i64 {
+    if length == 0
+        || length > MAX_BUFFER_BYTES
+        || nu > MAX_SAMPLE_FRACTIONS
+        || nv > MAX_SAMPLE_FRACTIONS
+    {
+        return ERROR_LIMIT_EXCEEDED;
+    }
+    let finite = |p: *const f64, n: usize| {
+        n == 0
+            || (span_metadata_is_valid(p, n)
+                && unsafe { std::slice::from_raw_parts(p, n) }
+                    .iter()
+                    .all(|c| c.is_finite()))
+    };
+    if !span_metadata_is_valid(data, length)
+        || !finite(u_fractions, nu)
+        || !finite(v_fractions, nv)
+        || (capacity != 0 && !span_metadata_is_valid(out.cast_const(), capacity))
+    {
+        return ERROR_INVALID_ARGUMENT;
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        let mut needed = 0usize;
+        let status = unsafe {
+            narwhal_occt_adapter_face_normal_samples(
+                data,
+                length,
+                u_fractions,
+                nu,
+                v_fractions,
+                nv,
+                ptr::null_mut(),
+                0,
+                &mut needed,
+            )
+        };
+        if status != ADAPTER_OK && status != 1 {
+            return adapter_error(status);
+        }
+        if capacity < needed {
+            return needed as i64;
+        }
+        let mut values = vec![0f64; needed];
+        let mut again = 0usize;
+        let status = unsafe {
+            narwhal_occt_adapter_face_normal_samples(
+                data,
+                length,
+                u_fractions,
+                nu,
+                v_fractions,
+                nv,
+                values.as_mut_ptr(),
+                values.len(),
+                &mut again,
+            )
+        };
+        if status != ADAPTER_OK || again != needed {
+            return if status == ADAPTER_OK {
+                ERROR_KERNEL_FAILURE
+            } else {
+                adapter_error(status)
+            };
+        }
+        unsafe { ptr::copy_nonoverlapping(values.as_ptr(), out, needed) };
+        needed as i64
     }))
     .unwrap_or(ERROR_UNEXPECTED_FAILURE)
 }
@@ -2112,5 +2214,92 @@ mod tests {
         assert_eq!(bad, ERROR_INVALID_ARGUMENT);
         let (nan, _) = nearest(&cylinder, 0, [f64::NAN, 0., 0.]);
         assert_eq!(nan, ERROR_INVALID_ARGUMENT);
+    }
+
+    fn normal_samples(bytes: &[u8], u: &[f64], v: &[f64]) -> Vec<Vec<[f64; 6]>> {
+        let call = |out: *mut f64, capacity: usize| unsafe {
+            narwhal_geometry_core_face_normal_samples_v1(
+                bytes.as_ptr(),
+                bytes.len(),
+                u.as_ptr(),
+                u.len(),
+                v.as_ptr(),
+                v.len(),
+                out,
+                capacity,
+            )
+        };
+        let n = call(ptr::null_mut(), 0);
+        assert!(n > 0, "{n}");
+        let mut out = vec![0f64; n as usize];
+        assert_eq!(call(out.as_mut_ptr(), out.len()), n);
+        let faces = out[0] as usize;
+        let mut rows = out[1 + faces..].chunks(6);
+        out[1..=faces]
+            .iter()
+            .map(|c| {
+                (0..*c as usize)
+                    .map(|_| rows.next().unwrap().try_into().unwrap())
+                    .collect()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn face_normal_samples_are_exact_outward_and_trimmed() {
+        // Every wall sample of an r=3 cylinder lies at radius 3 with its radial normal;
+        // every cap sample points away from the solid.
+        let cylinder = replayed(r#"{"kind":"cylinder","radius":3,"height":5}"#);
+        let fr = [0.0, 0.3, 0.7, 1.0];
+        let faces = normal_samples(&cylinder, &fr, &fr);
+        assert_eq!(faces.len(), 3);
+        let mut seen = [0usize; 3];
+        for rows in &faces {
+            assert!(!rows.is_empty());
+            for r in rows {
+                let radial = r[0].hypot(r[1]);
+                if r[5].abs() < 1e-12 {
+                    assert!((radial - 3.).abs() < 1e-12, "{r:?}");
+                    assert!(near_eq(&[r[3] * 3., r[4] * 3.], &r[..2]), "{r:?}");
+                    seen[0] += 1;
+                } else if r[5] > 0. {
+                    assert!((r[2] - 5.).abs() < 1e-12 && radial <= 3. + 1e-9, "{r:?}");
+                    seen[1] += 1;
+                } else {
+                    assert!(r[2].abs() < 1e-12 && r[5] == -1., "{r:?}");
+                    seen[2] += 1;
+                }
+            }
+        }
+        assert!(seen.iter().all(|n| *n > 0), "{seen:?}");
+        // The drilled box's top face: no sample inside the hole survives the trim.
+        let drilled = replayed(
+            r#"{"kind":"boolean","op":"DIFFERENCE","a":{"kind":"box","dx":10,"dy":10,"dz":4},"b":{"kind":"cylinder","radius":2,"height":10,"xform":[1,0,0,5, 0,1,0,5, 0,0,1,-3, 0,0,0,1]}}"#,
+        );
+        let grid: Vec<f64> = (0..=10).map(|i| f64::from(i) / 10.).collect();
+        let top: Vec<_> = normal_samples(&drilled, &grid, &grid)
+            .into_iter()
+            .flatten()
+            .filter(|r| (r[2] - 4.).abs() < 1e-12 && r[5] == 1.)
+            .collect();
+        assert_eq!(
+            top.len(),
+            121 - 9,
+            "the 3x3 grid points inside r=2 are dropped"
+        );
+        let big = [0.5; MAX_SAMPLE_FRACTIONS + 1];
+        let refused = unsafe {
+            narwhal_geometry_core_face_normal_samples_v1(
+                cylinder.as_ptr(),
+                cylinder.len(),
+                big.as_ptr(),
+                big.len(),
+                fr.as_ptr(),
+                1,
+                ptr::null_mut(),
+                0,
+            )
+        };
+        assert_eq!(refused, ERROR_LIMIT_EXCEEDED);
     }
 }

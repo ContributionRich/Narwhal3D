@@ -2661,6 +2661,30 @@
       "note": "Deleted the OCP per-face BRepExtrema/BRepAdaptor_Surface/ShapeAnalysis_Surface/GeomAPI_ProjectPointOnSurf bodies of nearest_face_radius, nearest_face_frame and closest_point_and_normal_on_shape. Parity with the retired Python: 864 queries (18 points x 16 shapes x 3 functions) identical except one rotated-cone center 1 ULP apart (Python's compensated sum() vs a plain dot product)."
     },
     {
+      "id": "occt-python-face-normal-samples",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "face_normal_samples"
+      ],
+      "inline": true,
+      "bytes": 385,
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/exact_conversion.rs narwhal_geometry_core_face_normal_samples_v1 (per unique face: UV-bound grid, IntTools_FClass2d trim test, BRepAdaptor_Surface D1 unit normal, REVERSED flip; one pass); Python keeps the serialization wrapper face_normal_samples",
+      "status": "retired",
+      "reachable": "Dir's exact normal display now runs native",
+      "evidence": {
+        "tests": [
+          "native/geometry_core/src/exact_conversion.rs"
+        ],
+        "mutants": [
+          "exact_conversion.inc trim classification ignored: face_normal_samples_are_exact_outward_and_trimmed RED",
+          "exact_conversion.inc REVERSED flip dropped: face_normal_samples_are_exact_outward_and_trimmed RED"
+        ]
+      },
+      "issue": null,
+      "note": "Deleted the OCP BRepTools.UVBounds/IntTools_FClass2d/BRepAdaptor_Surface.D1 loop of face_normal_samples. Parity with the retired Python on 16 shapes x 3 fraction grids (incl. empty): 45 results identical, signed zeros included."
+    },
+    {
       "id": "document-worker-dead-exclusive-volume",
       "python_file": "narwhal3d/document_worker.py",
       "symbols": [

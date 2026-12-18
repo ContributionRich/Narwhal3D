@@ -15,6 +15,7 @@
 #include <BRepLib.hxx>
 #include <GeomAPI_ProjectPointOnSurf.hxx>
 #include <ShapeAnalysis_Surface.hxx>
+#include <IntTools_FClass2d.hxx>
 #include <HLRAlgo_Projector.hxx>
 #include <HLRBRep_Algo.hxx>
 #include <HLRBRep_HLRToShape.hxx>
@@ -1481,6 +1482,70 @@ extern "C" std::int32_t narwhal_occt_adapter_nearest_face(const std::uint8_t* da
       std::memcpy(out, values, sizeof(values));
     }
     *found = have ? 1 : 0;
+    return kOk;
+  } catch (const Standard_Failure&) {
+    return kKernelFailure;
+  } catch (...) {
+    return kUnexpectedFailure;
+  }
+}
+
+// occt_backend.face_normal_samples (Dir): every unique face evaluated on its exact surface
+// (BRepAdaptor_Surface::D1) at the grid u_fractions x v_fractions of its UV bounds. Samples
+// outside the trims (IntTools_FClass2d at 1e-9, IN or ON kept) or with a degenerate normal
+// are dropped; a REVERSED face's unit normal is reversed. out = face count F, then F row
+// counts, then per row point[3], normal[3]. *required = 1 + F + 6 * rows (in f64s);
+// kBufferTooSmall when capacity is less.
+extern "C" std::int32_t narwhal_occt_adapter_face_normal_samples(
+    const std::uint8_t* data, std::size_t length, const double* u_fractions, std::size_t nu,
+    const double* v_fractions, std::size_t nv, double* out, std::size_t capacity,
+    std::size_t* required) noexcept {
+  if (data == nullptr || length == 0 || required == nullptr || (nu != 0 && u_fractions == nullptr) ||
+      (nv != 0 && v_fractions == nullptr) || (capacity != 0 && out == nullptr)) {
+    return kInvalidArgument;
+  }
+  TopoDS_Shape shape;
+  try {
+    shape = decoded_distance_shape(data, length);
+  } catch (...) {
+    return kMalformedBrep;
+  }
+  try {
+    ShapeMap faces;
+    map_shapes(shape, TopAbs_FACE, faces);
+    std::vector<double> counts, rows;
+    for (int i = 1; i <= faces.Extent(); ++i) {
+      const TopoDS_Face face = TopoDS::Face(faces.FindKey(i));
+      double u0, u1, v0, v1;
+      BRepTools::UVBounds(face, u0, u1, v0, v1);
+      const BRepAdaptor_Surface surf(face);
+      IntTools_FClass2d classifier(face, 1e-9);
+      const bool reversed = face.Orientation() == TopAbs_REVERSED;
+      std::size_t kept = 0;
+      for (std::size_t a = 0; a < nu; ++a) {
+        for (std::size_t b = 0; b < nv; ++b) {
+          const double u = u0 + (u1 - u0) * u_fractions[a];
+          const double v = v0 + (v1 - v0) * v_fractions[b];
+          const TopAbs_State state = classifier.Perform(gp_Pnt2d(u, v));
+          if (state != TopAbs_IN && state != TopAbs_ON) continue;
+          gp_Pnt p;
+          gp_Vec du, dv;
+          surf.D1(u, v, p, du, dv);
+          gp_Vec n = du.Crossed(dv);
+          if (n.Magnitude() <= 1e-12) continue;
+          n.Normalize();
+          if (reversed) n.Reverse();
+          rows.insert(rows.end(), {p.X(), p.Y(), p.Z(), n.X(), n.Y(), n.Z()});
+          ++kept;
+        }
+      }
+      counts.push_back(static_cast<double>(kept));
+    }
+    *required = 1 + counts.size() + rows.size();
+    if (capacity < *required) return kBufferTooSmall;
+    out[0] = static_cast<double>(counts.size());
+    std::copy(counts.begin(), counts.end(), out + 1);
+    std::copy(rows.begin(), rows.end(), out + 1 + counts.size());
     return kOk;
   } catch (const Standard_Failure&) {
     return kKernelFailure;
