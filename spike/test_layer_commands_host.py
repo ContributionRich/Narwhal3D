@@ -1,0 +1,114 @@
+#!/usr/bin/env python3
+"""Native layer commands on the real host: the registered commands on a real `NarwhalContext`,
+its document and Undo stack (only Blender display hooks are stubbed).
+
+Run:
+  scripts/run_suite.sh spike/test_layer_commands_host.py
+
+The rules live in native/command_core/src/layer_commands.rs (Rust tests there); this suite
+checks only what Rust cannot reach: the plan lands on the document in ONE Undo step, an
+abandoned command changes nothing, and copies keep their exact masters.
+"""
+import importlib.util
+import os
+import sys
+import types
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+pkg = types.ModuleType("narwhal3d")
+pkg.__path__ = [os.path.join(ROOT, "narwhal3d")]
+pkg.__package__ = "narwhal3d"
+sys.modules["narwhal3d"] = pkg
+
+
+def _load(name, relpath):
+    spec = importlib.util.spec_from_file_location(name, os.path.join(ROOT, "narwhal3d", relpath))
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+bridge = _load("narwhal3d.bridge", "bridge.py")
+model = _load("narwhal3d.model", "model.py")
+_load("narwhal3d.options", "options.py")
+commands = _load("narwhal3d.commands", "commands.py")
+layer_commands = _load("narwhal3d.layer_commands", "layer_commands.py")
+
+bridge.refresh_display_objects = lambda ctx, changes: True
+bridge.note_display_changed = lambda names, removed=False: None
+failures = []
+
+
+def check(cond, label):
+    print(("  ok   " if cond else "  FAIL ") + label)
+    if not cond:
+        failures.append(label)
+
+
+def fresh():
+    """Layers 0 Default, 1 A, 2 B; `Cyl` (exact cylinder) on 0, `Pt` on 1."""
+    ctx = commands.NarwhalContext(model.NarwhalModel())
+    ctx.selected_objects = lambda: []
+    ctx.rebuild_display = lambda: None
+    ctx.selected = []
+    ctx.select_by_names = lambda names: ctx.selected.extend(names)
+    for name in ("A", "B"):
+        ctx.model.add_layer(name)
+    ctx.add_geometry(bridge.make_cylinder((0, 0, 0), 2.0, 5.0), "Cyl", 0)
+    ctx.add_geometry(commands.r3.Point(commands.r3.Point3d(1, 2, 3)), "Pt", 1)
+    return ctx
+
+
+def layer_of(ctx, name):
+    return int(ctx.model.file.Objects.FindId(ctx.model.object_id_by_name(name)).Attributes.LayerIndex)
+
+
+def state(ctx):
+    """Every fact a layer command can change: objects, the layer table, the current layer."""
+    f = ctx.model.file
+    return ([(o.Attributes.Name, int(o.Attributes.LayerIndex), str(o.Attributes.Mode)) for o in f.Objects],
+            [(f.Layers[i].Name, f.Layers[i].Visible, f.Layers[i].Locked) for i in range(len(f.Layers))],
+            ctx.model.current_layer_index)
+
+
+def run(ctx, key, answers):
+    cmd = type(commands.COMMANDS[key])()
+    cmd.begin(ctx)
+    out = (None, False)
+    for text in answers:
+        out = cmd.feed(text, ctx)
+    return out
+
+
+def abandoned(key, answers):
+    """Start the command, answer all but the last prompt, then drop it (Esc)."""
+    ctx = fresh()
+    before, depth = state(ctx), len(ctx.undo._undo)
+    cmd = type(commands.COMMANDS[key])()
+    cmd.begin(ctx)
+    for text in answers[:-1]:
+        cmd.feed(text, ctx)
+    check(len(ctx.undo._undo) == depth and state(ctx) == before,
+          f"{key}: abandoned before the last answer changes nothing and records no Undo")
+
+
+print("ChangeToCurrentLayer")
+ctx = fresh()
+ctx.model.set_current_layer(2)
+depth = len(ctx.undo._undo)
+msg, done = run(ctx, "changetocurrentlayer", ["Cyl", "Pt", ""])
+check(done and layer_of(ctx, "Cyl") == 2 and layer_of(ctx, "Pt") == 2,
+      f"both objects move to the current layer ({msg!r})")
+check(len(ctx.undo._undo) == depth + 1, "one Undo step")
+ctx.undo_last()
+check(layer_of(ctx, "Cyl") == 0 and layer_of(ctx, "Pt") == 1, "Undo restores both layers")
+depth = len(ctx.undo._undo)
+ctx.model.set_current_layer(0)
+msg, done = run(ctx, "changetocurrentlayer", ["Cyl", ""])
+check(done and len(ctx.undo._undo) == depth and "0 objects" in msg,
+      f"nothing to change records no Undo ({msg!r})")
+abandoned("changetocurrentlayer", ["Cyl", ""])
+
+print(f"\n{len(failures)} failure(s)")
+sys.exit(1 if failures else 0)

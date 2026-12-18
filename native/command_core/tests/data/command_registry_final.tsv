@@ -214,3 +214,4 @@ print	Print	PrintCmd	print_commands
 export	Export	ExportCmd	export_commands
 setdisplaymode	SetDisplayMode	SetDisplayModeCmd	display_commands
 changelayer	ChangeLayer	ChangeLayerCmd	layer_commands
+changetocurrentlayer	ChangeToCurrentLayer	ChangeToCurrentLayerCmd	layer_commands

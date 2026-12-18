@@ -325,3 +325,51 @@ fn quick_curve_blend_right_click_runs_the_registered_blendcrv() {
     assert!(DATA.contains(r#""! _BlendCrv","! _BlendCrv""#));
     assert!(!DATA.contains(r#""! _Blend""#));
 }
+
+fn tools_layers_rows(registered: &[&str]) -> Vec<(String, String)> {
+    let menus = invoke(2, json!({ "registered": registered }));
+    let tools = menus["v"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["v"][0] == "Tools")
+        .unwrap()
+        .clone();
+    let popup = tools["v"][1]["v"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["v"][0] == "popup" && row["v"][1] == "Layers")
+        .unwrap()
+        .clone();
+    popup["v"][3]["v"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| {
+            let c = c["v"].as_array().unwrap();
+            (c[1].as_str().unwrap().into(), c[3].as_str().unwrap().into())
+        })
+        .collect()
+}
+
+#[test]
+fn registered_layer_commands_join_tools_layers_only_when_registered() {
+    let base = ["layer", "layerstatemanager"];
+    let keys = |rows: Vec<(String, String)>| rows.into_iter().map(|r| r.1).collect::<Vec<_>>();
+    assert_eq!(
+        keys(tools_layers_rows(&base)),
+        ["layer", "layerstatemanager"]
+    );
+    let mut all = base.to_vec();
+    all.push("changetocurrentlayer");
+    let rows = tools_layers_rows(&all);
+    assert_eq!(
+        rows.last().unwrap(),
+        &(
+            "Change Objects to Current Layer".to_string(),
+            "changetocurrentlayer".to_string()
+        )
+    );
+    assert_eq!(rows.len(), 3);
+}

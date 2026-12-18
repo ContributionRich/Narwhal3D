@@ -368,6 +368,7 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and ChangeDegree exact save/host suites and selection-core artifact verification.
 // and issue #338 (document-observer build, qualification, staging, and contract tests to Rust).
 // and the plain-Python copy-set rollback suite (spike/test_copy_set_rollback.py, #493).
+// and g37-layers: + native layer commands host suite.
 const REVIEWED_DISPATCH_SHA: &str =
     "d52e63419d9085dc36da617370a257751afd043789e069584983366ee45fee46";
 // g32-rect: + Rectangle (#415/#320) Blender host suite with EdgeMidpoint/AroundCurve native.
@@ -390,6 +391,7 @@ const REVIEWED_DISPATCH_SHA: &str =
 // Native Extend: - the Python extend.py / native_extend.py suites (modules deleted).
 // Native Extend preview: + Extend host session suite (PURE_SUITES).
 // g37-wiring: + toolbar UI actions and AutoSave Options suite (BLENDER_SUITES).
+// g37-layers: + native layer commands host suite (PURE_SUITES).
 const REVIEWED_ADDITIONS: [&str; 153] = [
     r#"    spike/test_changedegree.py
 "#,
@@ -805,6 +807,8 @@ fi
     r#"    spike/test_extend_host_session.py
 "#,
     r#"    spike/test_flip_dir.py
+"#,
+    r#"    spike/test_layer_commands_host.py
 "#,
     r#"run "native Rectangle command (Blender host, exact curve, one Undo record, published revision)" \
     "$BLENDER" -b --factory-startup --python-exit-code 1 --python spike/test_rectangle_command_core.py

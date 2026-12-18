@@ -4,6 +4,7 @@
 # 2026-12-11: dy, uy, pramid and prmd re-derived with TruncatedPyramid registered (its name joins the fuzzy candidates, making those four ambiguous).
 # 2026-12-17: c, p, P, w and con (aliases C, P, W, COn with unbuilt targets) now resolve to nothing so the alias's not-implemented message is shown.
 # 2026-12-11: in re-derived with IncrementalSave registered (alphabetically first prefix match before insertknot).
+# 2026-12-17: caglyr, cangelayer, cnc re-derived with ChangeToCurrentLayer registered (its name joins the prefix/fuzzy candidates).
 a	addtogroup
 b	blendcrv
 c	-
@@ -795,7 +796,7 @@ plygon	-
 plgn	-
 coni	conic
 cnic	conic
-cnc	conic
+cnc	-
 parabol	parabola
 prabola	-
 prbl	-
@@ -1260,5 +1261,5 @@ setdisplaymod	setdisplaymode
 stdisplaymode	setdisplaymode
 stipamd	setdisplaymode
 changelaye	changelayer
-cangelayer	changelayer
-caglyr	changelayer
+cangelayer	-
+caglyr	-

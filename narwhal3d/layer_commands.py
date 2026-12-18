@@ -201,7 +201,83 @@ class ChangeLayerCmd(commands.Command):
         return change_object_layer(list(names), layer)[1], True
 
 
-PROVIDED = (LayerCmd, ChangeLayerCmd)
+def run_layer_plan(cmd, ctx, chosen=(), picked=None, answers=(), options=0):
+    """Gather the layer table and object rows, let Rust decide (`native_command.layer_plan`)
+    and apply the plan. Host glue only: Rust cannot reach the rhino3dm document or the
+    exact copy path. Nothing is written (and no Undo recorded) unless the plan changes."""
+    from . import native_command
+    file, mode = ctx.model.file, commands.r3.ObjectMode
+    ids = {str(file.Layers[i].Id): i for i in range(len(file.Layers))}
+    layers = [(L.Name or "", ids.get(str(L.ParentLayerId), -1), bool(L.Visible) + 2 * bool(L.Locked))
+              for L in (file.Layers[i] for i in range(len(file.Layers)))]
+    rows = [f for f in file.Objects if f.Attributes.Name]
+    chosen, picked = {n.casefold() for n in chosen}, (picked or "").casefold()
+    objects = [(int(f.Attributes.LayerIndex),
+                (f.Attributes.Mode == mode.Hidden) + 2 * (f.Attributes.Mode == mode.Locked),
+                (f.Attributes.Name.casefold() in chosen) + 2 * (f.Attributes.Name.casefold() == picked))
+               for f in rows]
+    ok, records = native_command.layer_plan(cmd.op, options, ctx.model.current_layer_index,
+                                            layers, objects, answers)
+    if ok and any(r[0] in "NMCVK" for r in records):
+        ctx.note_change(cmd.name)
+        new = None
+        for kind, *rest in records:
+            layer = (new if rest[-1] == "-1" else int(rest[-1])) if kind in "MCK" else None
+            if kind == "N":
+                source = int(rest[0])
+                new = ctx.model.add_layer(rest[1], tuple(file.Layers[source].Color) if source >= 0 else (0, 0, 0))
+                if source >= 0:
+                    src, dst = file.Layers[source], file.Layers[new]
+                    for field in ("Visible", "Locked", "PlotColor", "PlotWeight", "LinetypeIndex",
+                                  "ParentLayerId"):
+                        setattr(dst, field, getattr(src, field))
+            elif kind in "MC":
+                name = rows[int(rest[0])].Attributes.Name
+                if kind == "C":  # the exact copy path: masters and recipes are duplicated
+                    name = commands._duplicate_with_transform(ctx, name, commands.r3.Transform.Identity(),
+                                                              cmd.name)
+                fobj = file.Objects.FindId(ctx.model.object_id_by_name(name)) if name else None
+                if fobj is not None:
+                    fobj.Attributes.LayerIndex = layer
+                    _retint(name, layer)
+            elif kind == "V":
+                ctx.model.set_layer_visible(int(rest[0]), rest[1] == "1")
+            elif kind == "K":
+                ctx.model.set_current_layer(layer)
+        _refresh_layers()
+    selected = [rows[int(r[1])].Attributes.Name for r in records if r[0] == "S"]
+    if ok and selected:
+        ctx.select_by_names(selected)
+    return records[-1][1]
+
+
+def _refresh_layers():
+    try:
+        _app()._rebuild_layers()
+        from . import ui
+        ui.apply_layer_state()
+        ui._tag_redraw_viewports()
+    except Exception:  # noqa: BLE001 -- headless
+        pass
+
+
+class _NativeLayerCmd(commands.Command):
+    """A layer command decided by native/command_core/src/layer_commands.rs."""
+    op = 0
+    preselect_names = 1
+    cancel_on_empty_set = True
+
+    def execute(self, ctx):
+        return run_layer_plan(self, ctx, chosen=self.args[0] if self.args else ()), True
+
+
+class ChangeToCurrentLayerCmd(_NativeLayerCmd):
+    name, op = "ChangeToCurrentLayer", 1
+    description = "Move the selected objects onto the current layer."
+    steps = [("Select objects to change to the current layer:", commands.OBJECTS_MULTI)]
+
+
+PROVIDED = (LayerCmd, ChangeLayerCmd, ChangeToCurrentLayerCmd)
 for _cls in PROVIDED:
     _inst = _cls()
     commands.COMMANDS[_inst.name.lower()] = _inst

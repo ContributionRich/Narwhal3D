@@ -484,6 +484,18 @@ impl Content {
                     }
                 }
             }
+            // Native layer commands join the Tools > Layers popup once registered, so an
+            // unbuilt command never shows as runnable.
+            if menu == "Tools" {
+                let wanted: Vec<Value> = LAYER_COMMAND_ROWS
+                    .iter()
+                    .filter(|(key, _)| registered.contains(*key))
+                    .map(|(key, label)| {
+                        tup(vec![json!("item"), json!(label), json!(""), json!(key)])
+                    })
+                    .collect();
+                append_to_popup(&mut rows, "Layers", wanted);
+            }
             let mut additions = match field(self.menu("_SERVICE_GROUPS")?, menu) {
                 Ok(v) => tuple(v)?.clone(),
                 Err(_) => Vec::new(),
@@ -507,6 +519,26 @@ impl Content {
             expanded.push(tup(vec![json!(menu), tup(rows)]));
         }
         Ok(tup(expanded))
+    }
+}
+/// (command key, Tools > Layers label) for the native layer commands, in menu order.
+const LAYER_COMMAND_ROWS: &[(&str, &str)] =
+    &[("changetocurrentlayer", "Change Objects to Current Layer")];
+/// Append `items` to the children of the first top-level popup labelled `label`.
+fn append_to_popup(rows: &mut [Value], label: &str, items: Vec<Value>) {
+    if items.is_empty() {
+        return;
+    }
+    for row in rows.iter_mut() {
+        let Some(parts) = row.get_mut("v").and_then(Value::as_array_mut) else {
+            continue;
+        };
+        if parts.len() == 5 && parts[0] == "popup" && parts[1] == label {
+            if let Some(children) = parts[3].get_mut("v").and_then(Value::as_array_mut) {
+                children.extend(items);
+            }
+            return;
+        }
     }
 }
 fn validate_buttons(v: &Value, icons: &mut BTreeSet<String>) -> Result<()> {

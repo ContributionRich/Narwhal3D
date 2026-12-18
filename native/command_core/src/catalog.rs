@@ -143,7 +143,10 @@ pub const LATE: &[(Provider, &[&str])] = &[
     (Provider::Print, &["Print"]),
     (Provider::Export, &["Export"]),
     (Provider::Display, &["SetDisplayMode"]),
-    (Provider::Layer, &["Layer", "ChangeLayer"]),
+    (
+        Provider::Layer,
+        &["Layer", "ChangeLayer", "ChangeToCurrentLayer"],
+    ),
 ];
 
 /// The commands `command_core` really executes (`engine::CommandId`), keyed by the
