@@ -12,6 +12,7 @@ pub mod catalog_abi;
 pub mod controller;
 pub mod controller_abi;
 pub mod curve_input;
+pub mod divide;
 pub mod ellipse;
 pub mod engine;
 pub mod extrude;
@@ -324,6 +325,28 @@ pub struct ArrayPolarStateRecord {
     pub reserved: u32,
     pub center: [f64; 3],
     pub fill: f64,
+    pub names: *mut u8,
+    pub names_capacity: usize,
+    pub names_len: usize,
+}
+
+/// `NcDivideState` in include/command_core.h.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct DivideStateRecord {
+    pub version: u32,
+    pub size: u32,
+    pub step_index: u32,
+    pub step_count: u32,
+    /// `NC_DIVIDE_ROLE_*`.
+    pub role: u32,
+    /// `NC_DIVIDE_*`.
+    pub flags: u32,
+    pub name_count: u32,
+    /// Curves fed so far (`nc_session_feed_curve`).
+    pub curve_count: u32,
+    /// The entered count, length or chord length (zero until entered).
+    pub value: f64,
     pub names: *mut u8,
     pub names_capacity: usize,
     pub names_len: usize,
@@ -1112,6 +1135,7 @@ pub unsafe extern "C" fn nc_session_claim(session: SessionHandle, claim: *mut Cl
             engine::Payload::CreateArrayPolar(request) => {
                 request.rows().get(3).copied().unwrap_or([0.0; 3])
             }
+            engine::Payload::CreateDivide(request) => request.rows()[0],
             engine::Payload::CreateArray(request) => {
                 request.offsets.first().copied().unwrap_or([0.0; 3])
             }
@@ -1454,6 +1478,56 @@ pub unsafe extern "C" fn nc_session_array_polar_state(
         record.reserved = 0;
         record.center = snap.center;
         record.fill = snap.fill;
+        record.names_len = bytes.len();
+        if bytes.len() > record.names_capacity {
+            return CAPACITY;
+        }
+        if !bytes.is_empty() {
+            // SAFETY: capacity checked above; the caller guarantees the buffer.
+            unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), record.names, bytes.len()) };
+        }
+        OK
+    })
+}
+
+/// Read-only `Divide` state.
+///
+/// # Safety
+/// See `include/command_core.h`.
+#[no_mangle]
+pub unsafe extern "C" fn nc_session_divide_state(
+    session: SessionHandle,
+    out: *mut DivideStateRecord,
+) -> i32 {
+    let Some(record) = out.as_mut() else {
+        return MALFORMED;
+    };
+    if let Err(status) = header_ok(
+        record.version,
+        record.size,
+        std::mem::size_of::<DivideStateRecord>(),
+    ) {
+        return status;
+    }
+    if record.names.is_null() && record.names_capacity != 0 {
+        return MALFORMED;
+    }
+    guarded(FAILED, |registry| {
+        let Some(entry) = registry.get(session) else {
+            return STALE;
+        };
+        let snap = match entry.session.divide_state() {
+            Ok(snap) => snap,
+            Err(error) => return code(error),
+        };
+        let bytes = snap.names.join("\0").into_bytes();
+        record.step_index = snap.step_index as u32;
+        record.step_count = snap.step_count as u32;
+        record.role = snap.role;
+        record.flags = snap.flags;
+        record.name_count = snap.names.len() as u32;
+        record.curve_count = snap.curve_count as u32;
+        record.value = snap.value;
         record.names_len = bytes.len();
         if bytes.len() > record.names_capacity {
             return CAPACITY;

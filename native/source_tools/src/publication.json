@@ -925,7 +925,6 @@
       "narwhal3d/native_primitive_modes.py",
       "narwhal3d/native_plane_fit.py",
       "narwhal3d/native_blend_crv.py",
-      "narwhal3d/native_divide_chord.py",
       "narwhal3d/native_conic_modes.py",
       "narwhal3d/native_loft.py",
       "narwhal3d/native_cplane_ops.py",

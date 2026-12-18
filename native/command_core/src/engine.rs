@@ -19,6 +19,7 @@
 //! request ordering, revision binding and the explicit `Unsupported` refusals.
 use crate::array;
 use crate::array_polar;
+use crate::divide;
 use crate::ellipse;
 use crate::extrude;
 use crate::pipe;
@@ -73,6 +74,8 @@ pub enum CommandId {
     Array = 30,
     /// #705: copies about the active CPlane normal.
     ArrayPolar = 31,
+    /// Points along curves, or the curves split, at exact stations.
+    Divide = 32,
 }
 
 impl CommandId {
@@ -109,6 +112,7 @@ impl CommandId {
             29 => Some(Self::Revolve),
             30 => Some(Self::Array),
             31 => Some(Self::ArrayPolar),
+            32 => Some(Self::Divide),
             _ => None,
         }
     }
@@ -626,6 +630,8 @@ impl CommandId {
             Self::Array => array::descriptor(),
             // MEASURED: commands.py ArrayPolarCmd (#705); `array_polar::ArrayPolarState` owns the steps.
             Self::ArrayPolar => array_polar::descriptor(),
+            // MEASURED: commands.py DivideCmd; `divide::DivideState` owns the steps.
+            Self::Divide => divide::descriptor(),
             // MEASURED: commands.py RectangleCmd (#320). Dynamic steps/modes are owned by
             // `rectangle::RectangleState`; the descriptor supplies the canonical option list
             // and initial steps.
@@ -993,6 +999,11 @@ pub enum EffectKind {
     /// `nc_session_effect_points` gives four rows per copy (the three rows of its rotation,
     /// then its translation). APPLIED text = the number of created copies in canonical decimal.
     CreateArrayPolar = 33,
+    /// Divide: `nc_session_effect_names` gives the divided curves; `nc_session_effect_points`
+    /// gives `[curves, flags, 0]`, then per curve `[items, marks, delete_last]`, its points
+    /// (or `[t, 0, 0]` cut parameters on the fed curve when splitting) and its end marks.
+    /// APPLIED text = `"<pieces>"` or `"<pieces> <group>"`.
+    CreateDivide = 34,
     /// A non-catalog command's `execute`; Rust-level only, never on the C ABI.
     Execute = 1000,
 }
@@ -1166,6 +1177,8 @@ pub enum Payload {
     CreateArray(array::ArrayRequest),
     /// The objects and copy transforms of one polar array (#705).
     CreateArrayPolar(array_polar::ArrayPolarRequest),
+    /// The exact stations of one Divide run.
+    CreateDivide(divide::DivideRequest),
     Execute(Vec<Arg>),
 }
 
@@ -1216,6 +1229,7 @@ impl Effect {
             Payload::CreateRevolve(_) => EffectKind::CreateRevolve,
             Payload::CreateArray(_) => EffectKind::CreateArray,
             Payload::CreateArrayPolar(_) => EffectKind::CreateArrayPolar,
+            Payload::CreateDivide(_) => EffectKind::CreateDivide,
             Payload::Execute(_) => EffectKind::Execute,
         }
     }
@@ -1446,6 +1460,8 @@ pub struct Session {
     array: array::ArrayState,
     /// `ArrayPolar` steps (#705).
     array_polar: array_polar::ArrayPolarState,
+    /// `Divide` mode, value, SubCrv and fed curves.
+    divide: divide::DivideState,
 }
 
 fn cylinder_descriptor(diameter: bool) -> Arc<Descriptor> {
@@ -1583,6 +1599,7 @@ impl Session {
             revolve: revolve::RevolveState::default(),
             array: array::ArrayState::default(),
             array_polar: array_polar::ArrayPolarState,
+            divide: divide::DivideState::default(),
         };
         if command == Some(CommandId::Array) {
             session.array.sync(&mut session.protocol);
@@ -1683,8 +1700,16 @@ impl Session {
         curve: crate::curve_input::CurveData,
     ) -> Result<(Self, Reply), Error> {
         self.admit(request, revision)?;
-        let _ = curve;
-        Err(Error::Unsupported)
+        if self.command != Some(CommandId::Divide) {
+            return Err(Error::Unsupported);
+        }
+        let mut next = Self {
+            last_request: request,
+            revision,
+            ..self.clone()
+        };
+        let step = next.divide.feed_curve(&next.protocol, curve)?;
+        Ok(next.after(request, step))
     }
 
     /// The host's answer that typed operand names are not in the document (BH-0003): they are
@@ -2025,6 +2050,19 @@ impl Session {
                         &self.protocol,
                         [self.cplane.x, self.cplane.y, self.cplane.z],
                     ) {
+                        Ok(payload) => payload,
+                        Err(reason) => {
+                            self.state = State::Finished;
+                            let reply = self.reply(
+                                request,
+                                Transition::Cancelled,
+                                Some(reason),
+                                clear_selection,
+                            );
+                            return (self, reply);
+                        }
+                    },
+                    Some(CommandId::Divide) => match self.divide.payload(&self.protocol) {
                         Ok(payload) => payload,
                         Err(reason) => {
                             self.state = State::Finished;
@@ -3159,6 +3197,17 @@ impl Session {
         Ok(self.array.snapshot(&self.protocol))
     }
 
+    /// Read-only `Divide` session state for the host's prompt mirror and curve feed.
+    pub fn divide_state(&self) -> Result<divide::DivideSnapshot, Error> {
+        if self.state == State::Finished {
+            return Err(Error::Closed);
+        }
+        if self.command != Some(CommandId::Divide) {
+            return Err(Error::Unsupported);
+        }
+        Ok(self.divide.snapshot(&self.protocol))
+    }
+
     /// Read-only `ArrayPolar` session state for the host's prompt mirror and preview (#705).
     pub fn array_polar_state(&self) -> Result<array_polar::ArrayPolarSnapshot, Error> {
         if self.state == State::Finished {
@@ -4075,6 +4124,10 @@ impl Session {
             let step = next.pipe.feed(&mut next.protocol, input, ctx)?;
             return Ok(next.after(request, step));
         }
+        if self.command == Some(CommandId::Divide) {
+            let step = next.divide.feed(&mut next.protocol, input, ctx)?;
+            return Ok(next.after(request, step));
+        }
         if self.command == Some(CommandId::ArrayPolar) {
             let step = next.array_polar.feed(&mut next.protocol, input, ctx)?;
             return Ok(next.after(request, step));
@@ -4707,6 +4760,7 @@ impl Session {
             Payload::CreateRevolve(request) => std::slice::from_ref(&request.name),
             Payload::CreateArray(request) => &request.names,
             Payload::CreateArrayPolar(request) => &request.names,
+            Payload::CreateDivide(request) => &request.names,
             _ => &[],
         })
     }
@@ -4823,6 +4877,7 @@ impl Session {
             Payload::CreateRevolve(ref request) => request.rows(),
             Payload::CreateArray(ref request) => request.offsets.clone(),
             Payload::CreateArrayPolar(ref request) => request.rows(),
+            Payload::CreateDivide(ref request) => request.rows(),
             Payload::CreateRectangle(corners, radius) => {
                 let mut pts = corners.to_vec();
                 if let Some(r) = radius {
@@ -5008,6 +5063,19 @@ impl Session {
                     return Err(Error::Malformed);
                 }
                 let message = array::applied_message(request, text).ok_or(Error::Malformed)?;
+                next.revision = revision;
+                (Transition::Done, message)
+            }
+            (_, Outcome::Applied { revision, text })
+                if pending.kind() == EffectKind::CreateDivide =>
+            {
+                let Payload::CreateDivide(request) = &pending.payload else {
+                    return Err(Error::Malformed);
+                };
+                if revision <= pending.base_revision {
+                    return Err(Error::Malformed);
+                }
+                let message = divide::applied_message(request, text).ok_or(Error::Malformed)?;
                 next.revision = revision;
                 (Transition::Done, message)
             }

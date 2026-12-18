@@ -188,7 +188,6 @@
       "narwhal3d/extrude_preview.py",
       "narwhal3d/narwhal_document.py",
       "narwhal3d/native_blend_crv.py",
-      "narwhal3d/native_divide_chord.py",
       "narwhal3d/native_document.py",
       "narwhal3d/file_preview.py",
       "narwhal3d/native_document_session.py",

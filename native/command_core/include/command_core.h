@@ -66,6 +66,7 @@ extern "C" {
 #define NC_COMMAND_PIPE 28u /* #231: rails, Cap/Thick/Diameter/ShapeBlending/Multiple, radius steps and stations */
 #define NC_COMMAND_ARRAY 30u /* #006: X/Y/Z counts, spacings or unit cell in the active CPlane */
 #define NC_COMMAND_ARRAY_POLAR 31u /* #705: centre, count, fill angle about the active CPlane normal */
+#define NC_COMMAND_DIVIDE 32u /* curves, count/Length/EqualChordLength, Split/DeleteRemainder/MarkEnds/GroupOutput/SubCrv */
 #define NC_COMMAND_REVOLVE 29u /* #52: profile, axis, start/revolution angles, FullCircle/DeleteInput/SplitAtTangents */
 
 #define NC_INPUT_ENTER 1u
@@ -254,6 +255,30 @@ extern "C" {
 #define NC_ARRAY_POLAR_HAS_CENTER 1u
 #define NC_ARRAY_POLAR_HAS_COUNT 2u
 #define NC_ARRAY_POLAR_HAS_FILL 4u
+/* Divide: once the number is entered the role is NC_DIVIDE_ROLE_CURVES and the host feeds every
+ * selected object, in NcDivideState.names order, with nc_session_feed_curve (a non-curve by
+ * NC_CURVE_NOT_A_CURVE); the last one yields the effect. At NC_DIVIDE_ROLE_SUBCRV the host's
+ * sub-curve picker runs: feed the source curve's name as text when it finishes (the fed curve
+ * is then the picked part), Enter when it gave up. Effect: nc_session_effect_names = the divided
+ * curves; nc_session_effect_points = [curves, NC_DIVIDE_EFFECT_* flags, 0], then per curve
+ * [items, marks, delete_last], its items (points, or [t, 0, 0] cut parameters on the fed
+ * curve when splitting) and its end marks. APPLIED revision > effect_revision, text =
+ * "<pieces made>" or "<pieces made> <group name>" (group only with NC_DIVIDE_EFFECT_GROUP). */
+#define NC_EFFECT_CREATE_DIVIDE 34u
+#define NC_DIVIDE_ROLE_SELECT 0u
+#define NC_DIVIDE_ROLE_VALUE 1u
+#define NC_DIVIDE_ROLE_CURVES 2u
+#define NC_DIVIDE_ROLE_SUBCRV 3u
+#define NC_DIVIDE_LENGTH 1u
+#define NC_DIVIDE_CHORD 2u
+#define NC_DIVIDE_SPLIT 4u
+#define NC_DIVIDE_DELETE_REMAINDER 8u
+#define NC_DIVIDE_MARK_ENDS 16u
+#define NC_DIVIDE_GROUP_OUTPUT 32u
+#define NC_DIVIDE_SUBCRV 64u
+#define NC_DIVIDE_HAS_VALUE 128u
+#define NC_DIVIDE_EFFECT_SPLIT 1u
+#define NC_DIVIDE_EFFECT_GROUP 2u
 
 #define NC_POLYGON_FLAG_INSCRIBED 1u
 #define NC_POLYGON_FLAG_EDGE 2u
@@ -388,6 +413,18 @@ typedef struct {
     double center[3], fill;  /* fill in degrees */
     uint8_t *names; size_t names_capacity, names_len; /* the objects, NUL-separated UTF-8 */
 } NcArrayPolarState;
+
+/* Divide. step_index: 0 curves, 1 number. */
+typedef struct {
+    uint32_t version, size;
+    uint32_t step_index, step_count;
+    uint32_t role;           /* NC_DIVIDE_ROLE_* */
+    uint32_t flags;          /* NC_DIVIDE_* */
+    uint32_t name_count;
+    uint32_t curve_count;    /* curves fed so far */
+    double value;            /* the count, length or chord length; zero until entered */
+    uint8_t *names; size_t names_capacity, names_len; /* the objects, NUL-separated UTF-8 */
+} NcDivideState;
 
 /* Revolve (#52). step_index: 0 curve, 1 axis start, 2 axis end, 3 start angle, 4 revolution. */
 typedef struct {
@@ -634,6 +671,7 @@ int32_t nc_session_pipe_state(NcSession session, NcPipeState *out);
 int32_t nc_session_revolve_state(NcSession session, NcRevolveState *out);
 int32_t nc_session_array_state(NcSession session, NcArrayState *out);
 int32_t nc_session_array_polar_state(NcSession session, NcArrayPolarState *out);
+int32_t nc_session_divide_state(NcSession session, NcDivideState *out);
 /* Valid in every state; the handle is stale afterwards and is never reissued.
  * Handles are lifetime checks, not capabilities: in-process callers can guess them. */
 int32_t nc_session_destroy(NcSession session);

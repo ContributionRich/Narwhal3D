@@ -1551,6 +1551,43 @@
       "issue": null
     },
     {
+      "id": "divide-python-stations",
+      "python_file": "narwhal3d/native_divide_chord.py",
+      "symbols": [
+        "equal_chord_params",
+        "equal_chord_params_for_curve",
+        "_binding",
+        "DivideCmd._stations",
+        "DivideCmd._split_params",
+        "DivideCmd._point_positions",
+        "DivideCmd.on_mode",
+        "DivideCmd.on_option_set",
+        "DivideCmd._subcrv_preflight",
+        "DivideCmd.execute"
+      ],
+      "bytes": 5658,
+      "native_adapter": "narwhal3d/commands.py DivideCmd (SubCrv picker, curve feed, point/split/group publication only)",
+      "native_replacement": "native/command_core/src/divide.rs (CommandId Divide=32, EffectKind CreateDivide=34) over native/command_core/src/curve_input.rs (NC_INPUT_NURBS_CURVE), native/pure_core/src/arclength.rs ArcLengthTable and native/pure_core/src/divide_chord.rs solve_equal_chord_params",
+      "status": "retired",
+      "reachable": "none: Divide runs through its native session; steps, modes, options, refusals, arc-length and chord stations, cut parameters and MarkEnds are Rust on the exact fed curve, and the ctypes binding module is deleted",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/divide.rs",
+          "native/command_core/tests/curve_input.rs",
+          "spike/test_divide_split_equal_chord.py",
+          "spike/test_t117.py",
+          "spike/test_research13_commands.py"
+        ],
+        "mutants": [
+          "parameter-uniform stations instead of arc-length inversion: divide.rs circle trace RED",
+          "MarkEnds duplicate check off, or no seam cut on a closed curve: divide.rs closed-curve trace RED",
+          "non-whole segment count accepted: divide.rs refusals RED",
+          "host ignoring delete_last, host not sending the closed flag, SubCrv picker not started: test_divide_split_equal_chord RED"
+        ]
+      },
+      "issue": null
+    },
+    {
       "id": "array-polar-python-session",
       "python_file": "narwhal3d/native_array_polar.py",
       "symbols": [

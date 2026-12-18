@@ -14646,39 +14646,22 @@ class ExtendCmd(Command):
 
 
 class DivideCmd(Command):
-    """`Divide` -- the command behavior.
+    """`Divide` -- points along curves, or the curves split, at equal segment count, arc
+    length or chord length.
 
-    (the command behavior):
-
-        "The Divide command creates point objects along a curve or splits a
-         curve by equal length, equal chord length or number of segments."
-        "Select curves. Type the number of segments. Or, click the Length or
-         EqualChordLength option and enter a number."
-
-    Selection-driven ("Select curves"), exactly like Explode / Move. The
-    default step asks for the number of SEGMENTS (n+1 points). The `Length`
-    and `EqualChordLength` MODE options change what the typed number means
-    (arc length vs. chord length); the pure arithmetic lives in the `divide`
-    module.
-
-    `Split` cuts each curve at exact arc-length or equal-chord parameters instead of
-    placing points; `DeleteRemainder` then drops a Length or EqualChordLength run's
-    final, shorter piece. `MarkEnds` adds a point at each end of each
-    curve (one for a closed curve) unless a division point is already there, and
-    `GroupOutput` puts everything one run creates into one new group. `SubCrv` uses
-    the shared sub-curve picker without modifying the source curve (`Split` with
-    `SubCrv` is refused by name).
-    """
+    command_core owns the steps, the Length/EqualChordLength modes and their prompts, the
+    Split/DeleteRemainder/MarkEnds/GroupOutput options, the Split-with-SubCrv refusal, every
+    refusal of the number, and the stations themselves: the host feeds each selected curve's
+    exact NURBS form and Rust solves arc length / chord stations, cut parameters and the
+    MarkEnds duplicate check on it (`native/command_core/src/divide.rs`). Python keeps the
+    host glue: the shared SubCrv picker, reading curves out of the document, and adding the
+    points, splitting the curves and grouping them in one Undo record."""
 
     name = "Divide"
     accepts_subcrv = True
     description = ("Place point objects along selected curves, by segment "
                    "count, arc length or chord length.")
-    # (the command behavior) "Select curves. Type the number of
-    # segments." The curve selection is the FIRST step now, asked for when
-    # nothing is preselected; the number follows.
-    steps = [("Select curves to divide:", OBJECTS_MULTI),
-             ("Number of segments:", NUMBER)]
+    steps = [("Select curves to divide:", OBJECTS_MULTI)]
     preselect_names = 1
     cancel_on_empty_set = True
     options = (
@@ -14700,100 +14683,145 @@ class DivideCmd(Command):
                     help="Selects part of a curve as input."),
     )
 
-    def _subcrv_preflight(self, ctx):
-        if self.opt.get("Split"):
-            return ("Divide: Split with SubCrv is not supported "
-                    "(SubCrv does not modify the source curve)")
-        return None
+    _native = None
+    _native_prompt = None
+    _FLAGS = (("Split", native_command.DIVIDE_SPLIT),
+              ("DeleteRemainder", native_command.DIVIDE_DELETE_REMAINDER),
+              ("MarkEnds", native_command.DIVIDE_MARK_ENDS),
+              ("GroupOutput", native_command.DIVIDE_GROUP_OUTPUT))
 
-    def on_option_set(self, option, value, ctx):
-        if (option.name == "Split" and value
-                and (getattr(self, "_subcrv_state", None) is not None
-                     or getattr(self, "_subcrv_result", None) is not None)):
-            self.opt["Split"] = False
-            return ("Divide: Split with SubCrv is not supported "
-                    "(SubCrv does not modify the source curve)", False)
-        return None
+    @property
+    def prompt(self) -> str:
+        if self._native is None or getattr(self, "_subcrv_state", None) is not None:
+            return super().prompt
+        return self._native_prompt
 
     def preview_curves(self, resolve, cursor):
         """Display-only live SubCrv span while picking the second point."""
         return self._subcrv_preview_curves(cursor)
 
-    def on_mode(self, name, ctx):
-        if name in ("Length", "EqualChordLength"):
-            self._divide_mode = name
-            # Update the NUMBER step's label so the prompt says "Length:" or
-            # "Chord length:" instead of "Number of segments:" (the explicit-refusal policy: a prompt
-            # that lies about the quantity is a quiet bug). Found by kind, not by
-            # a fixed index, since prepended the curve-selection step.
-            label = "Length:" if name == "Length" else "Chord length:"
-            for i, (_p, k) in enumerate(self.steps):
-                if k == NUMBER:
-                    self.steps[i] = (label, NUMBER)
-                    break
-            return (f"Divide: mode is now {name} -- type a value at the "
-                    f"next prompt.", False)
-        return super().on_mode(name, ctx)
+    def _state(self):
+        try:
+            return self._native.divide_state() if self._native is not None else None
+        except native_command.CommandError:
+            return None                 # the session is over
 
-    def _stations(self, curve, mode, value):
-        """``(params, remainder, curve)``: the exact division parameters from the curve's
-        start, the end included when a station lands on it, and whether a shorter last
-        piece is left. Rust solves them on the exact curve (arc-length inversion in
-        `native_arclength`, chord walks in `native_divide_chord`); nothing is sampled."""
-        if mode == "EqualChordLength":
-            from . import native_divide_chord
-            nurbs = curve if isinstance(curve, r3.NurbsCurve) else curve.ToNurbsCurve()
-            if nurbs is None:
-                raise ValueError("curve could not be represented as NURBS for equal-chord split")
-            params, remainder = native_divide_chord.equal_chord_params_for_curve(nurbs, value)
-            dom = nurbs.Domain
-            return [dom.T0, *params] + ([] if remainder else [dom.T1]), remainder, nurbs
+    def _accept(self, ctx, reply):
+        if reply.transition == native_command.EFFECT:
+            self._native.claim(reply, _registry_revision(ctx))
+        self._native_prompt = reply.prompt
+        state = self._state()
+        if state is None:
+            return state
+        self.opt.update({name: bool(state.flags & bit) for name, bit in self._FLAGS})
+        self.args = [list(state.names)] if state.names else []
+        self.steps = [(reply.prompt if i == state.step_index else "",
+                       OBJECTS_MULTI if i == 0 else NUMBER) for i in range(state.step_count)]
+        self.step_index = state.step_index
+        return state
 
-        from . import arclength
+    def _send(self, ctx, kind, text=""):
+        reply = self._native.feed(kind, text, _registry_revision(ctx), self._active_cplane(ctx),
+                                  coords.MODEL_UNIT)
+        return reply, self._accept(ctx, reply)
 
-        total = arclength.length_of(curve)
-        if total <= 1e-12:
-            raise ValueError("the curve has zero length")
-        if mode == "Length":
-            step = float(value)
-            if step <= 0:
-                raise ValueError(f"length must be positive (got {value!r})")
-            if step > total + 1e-9:
-                raise ValueError(f"length ({step:g}) is longer than the curve ({total:g})")
-            count = int(math.floor(total / step + 1e-9))
-            stations = [k * step for k in range(count + 1)]
-            remainder = total - count * step > 1e-9
-        else:
-            stations = [total * k / value for k in range(value + 1)]
-            remainder = False
-        # Solved to the arc length's own precision, not the (much looser) model tolerance:
-        # a station is a position along the curve, so its spacing must be exact.
-        dom = curve.Domain
-        inner = [s for s in stations if 0.0 < s < total - 1e-9]
-        solved = iter(arclength.PreparedLength(curve).parameters_at(inner, 1e-12 * total)
-                      if inner else ())
-        params = [dom.T0 if s <= 0.0 else dom.T1 if s >= total - 1e-9 else next(solved)
-                  for s in stations]
-        return params, remainder, curve
+    def begin(self, ctx):
+        model = getattr(ctx, "model", None)
+        if model is not None:
+            selection_state.begin_command(model)
+        getter = getattr(ctx, "selected_objects", None)
+        names = [o.name for o in (getter() or [])] if callable(getter) else []
+        self._native = native_command.Session(
+            native_command.COMMAND_DIVIDE, _registry_revision(ctx), self._active_cplane(ctx),
+            coords.MODEL_UNIT, names)
+        self._split_geoms = {}
+        reply = self._native.first
+        self._accept(ctx, reply)
+        if reply.transition == native_command.PROMPT:
+            return None, False
+        return reply.message, True
 
-    def _split_params(self, curve, mode, value):
-        """Cut parameters for Split at exact arc length or chord length, and whether a remainder is left.
+    def _feed(self, text, ctx):
+        if self._native is None or self._state() is None:
+            return f"{self.name} cancelled", True
+        text = (text or "").strip()
+        if (getattr(self, "_subcrv_state", None) is not None
+                and opts.match(text, self.options, self.opt).status == opts.NONE):
+            message, done = self._feed_subcrv(text, ctx)
+            if not done and self._subcrv_state is None and self._subcrv_result is not None:
+                self._send(ctx, native_command.INPUT_TEXT, self._subcrv_name())
+            return message, done
+        reply, state = self._send(ctx, native_command.INPUT_TEXT, text)
+        if (reply.transition == native_command.PROMPT and state is not None
+                and state.role == native_command.DIVIDE_ROLE_SUBCRV):
+            refusal, _done = self._begin_subcrv(ctx)
+            if refusal:                 # the picker refused: the session goes back
+                self._send(ctx, native_command.INPUT_ENTER)
+                return refusal, False
+            return reply.message, False
+        while (reply.transition == native_command.PROMPT and state is not None
+               and state.role == native_command.DIVIDE_ROLE_CURVES):
+            reply = self._feed_curve(ctx, state.names[state.curve_count])
+            state = self._accept(ctx, reply)
+        if reply.transition == native_command.PROMPT:
+            return reply.message, False
+        return self._complete(ctx, reply)
 
-        A closed curve is also cut at its seam, so n cuts give n pieces. With Length or
-        EqualChordLength, the last piece is the remainder when the step does not divide
-        the curve evenly.
-        """
-        params, remainder, split_geom = self._stations(curve, mode, value)
-        dom = split_geom.Domain
-        params = [t for t in params[1:] if t < dom.T1]
-        if bridge.curve_ends(split_geom) is not None and split_geom.IsClosed:
-            params.insert(0, dom.T0)
-        return params, remainder, split_geom
+    def _subcrv_name(self):
+        return self._subcrv_result.source_name or "SubCrv"
 
-    def _point_positions(self, curve, mode, value):
-        """The division points, evaluated on the exact curve at the exact stations."""
-        params, _remainder, geom = self._stations(curve, mode, value)
-        return [(p.X, p.Y, p.Z) for p in map(geom.PointAt, params)]
+    def _feed_curve(self, ctx, name):
+        """The session's curve query: `name`'s exact NURBS form (the picked part under SubCrv)."""
+        sub = getattr(self, "_subcrv_result", None)
+        geom = sub.curve if sub is not None else ctx.geom_by_name(name)
+        revision = _registry_revision(ctx)
+        if not isinstance(geom, r3.Curve):
+            return self._native.feed_curve(name, revision, flags=native_command.CURVE_NOT_A_CURVE)
+        nurbs = geom if isinstance(geom, r3.NurbsCurve) else geom.ToNurbsCurve()
+        if nurbs is None:
+            return self._native.feed_curve(name, revision, flags=native_command.CURVE_NO_NURBS)
+        # The cut parameters are on the fed NURBS form; a line or polyline shares its
+        # parameterisation, so it is split as itself.
+        self._split_geoms[name] = (geom if isinstance(geom, (r3.LineCurve, r3.PolylineCurve))
+                                   else nurbs)
+        flags = native_command.CURVE_CLOSED if geom.IsClosed else 0
+        return self._native.feed_curve(name, revision, nurbs_data.arrays(nurbs), flags)
+
+    def _complete(self, ctx, reply):
+        if reply.transition != native_command.EFFECT:
+            return reply.message, True
+        if reply.effect_kind != native_command.EFFECT_CREATE_DIVIDE:
+            raise native_command.CommandError(f"unexpected effect {reply.effect_kind}")
+        from . import intersect
+
+        session = self._native
+        names = list(session.effect_names(reply))
+        rows = list(session.effect_points(reply))
+        split = int(rows[0][1]) & native_command.DIVIDE_EFFECT_SPLIT
+        group = int(rows[0][1]) & native_command.DIVIDE_EFFECT_GROUP
+        ctx.note_change(self.name)
+        created, pieces_made, at = [], 0, 1
+        for name in names:
+            n_items, n_marks, delete_last = (int(v) for v in rows[at])
+            items, marks = rows[at + 1:at + 1 + n_items], rows[at + 1 + n_items:at + 1 + n_items + n_marks]
+            at += 1 + n_items + n_marks
+            layer_index = _layer_index_of(ctx, name)
+            if split:
+                pieces = intersect.split_curve_at_params(self._split_geoms[name],
+                                                         [row[0] for row in items])
+                if delete_last and len(pieces) > 1:
+                    pieces = pieces[:-1]
+                created.extend(_replace_curve(ctx, name, pieces))
+                pieces_made += len(pieces)
+                items = []
+            for pos in list(items) + list(marks):
+                created.append(ctx.add_geometry(bridge.make_point(tuple(pos)), "Divide",
+                                                layer_index)[1])
+        text = str(pieces_made)
+        if group and created:
+            text += " " + self._group_output(ctx, created)
+        return session.resolve(reply, native_command.APPLIED, _published_revision(ctx),
+                               text).message, True
 
     def _group_output(self, ctx, display_names):
         """Put the objects named `display_names` into one new group; returns its name."""
@@ -14811,103 +14839,7 @@ class DivideCmd(Command):
         return group.Name
 
     def execute(self, ctx: NarwhalContext):
-        mode = getattr(self, "_divide_mode", None) or "count"
-        sub = getattr(self, "_subcrv_result", None)
-        if sub is not None:
-            if self.opt.get("Split"):
-                return ("Divide: Split with SubCrv is not supported "
-                        "(SubCrv does not modify the source curve)"), True
-            curves = [(sub.source_name or "SubCrv", sub.curve)]
-            non_curves = []
-        else:
-            names = [ob.name for ob in ctx.selected_objects()]
-            if not names:
-                return "Divide: select one or more curves first", True
-
-            curves, non_curves = [], []
-            for name in names:
-                geom = ctx.geom_by_name(name)
-                if geom is not None and isinstance(geom, r3.Curve):
-                    curves.append((name, geom))
-                else:
-                    non_curves.append(name)
-            if not curves:
-                return ("Divide: only curves can be divided -- the selection "
-                        "contains no curves"), True
-
-        if not self.args:
-            return "Divide: no value given", True
-        raw = self.args[-1]
-        if mode == "count":
-            # the count must be a whole number of segments (the reference CAD application expects an int)
-            try:
-                f = float(raw)
-            except (TypeError, ValueError):
-                return f"Divide: the segment count must be a whole number (got {raw!r})", True
-            if f < 1 or f != int(f):
-                return f"Divide: the segment count must be a whole number >= 1 (got {raw!r})", True
-            value = int(f)
-        else:
-            value = raw
-
-        split = bool(self.opt.get("Split"))
-
-        # validate before mutating
-        plans = []
-        for name, geom in curves:
-            try:
-                if split:
-                    plans.append(self._split_params(geom, mode, value))
-                    continue
-                plans.append(self._point_positions(geom, mode, value))
-            except ValueError as e:
-                return f"Divide: {e}", True
-
-        ctx.note_change("Divide")
-        from . import intersect
-
-        created, total_points, pieces_made, deleted = [], 0, 0, 0
-        for (name, geom), plan in zip(curves, plans):
-            layer_index = _layer_index_of(ctx, name)
-            ends = bridge.curve_ends(geom) or ()
-            ends = ends[:1] if geom.IsClosed else ends
-            if split:
-                params, remainder, split_geom = plan
-                pieces = intersect.split_curve_at_params(split_geom, params)
-                if remainder and self.opt.get("DeleteRemainder") and len(pieces) > 1:
-                    pieces = pieces[:-1]
-                    deleted += 1
-                created.extend(_replace_curve(ctx, name, pieces))
-                pieces_made += len(pieces)
-                placed = []
-            else:
-                for pos in plan:
-                    created.append(ctx.add_geometry(bridge.make_point(pos), "Divide",
-                                                    layer_index)[1])
-                    total_points += 1
-                placed = plan
-            if self.opt.get("MarkEnds"):
-                for end in ends:
-                    if any(math.dist(end, p) <= 1e-9 for p in placed):
-                        continue
-                    created.append(ctx.add_geometry(bridge.make_point(end), "Divide",
-                                                    layer_index)[1])
-                    total_points += 1
-        if split:
-            msg = f"Split {len(curves)} curve(s) into {pieces_made} piece(s)"
-            if deleted:
-                msg += f"; deleted the shorter remainder piece of {deleted} curve(s)"
-            if total_points:
-                msg += f"; marked {total_points} end point(s)"
-        else:
-            msg = f"Placed {total_points} point(s) on {len(curves)} curve(s)"
-        if self.opt.get("DeleteRemainder") and not split:
-            msg += " (DeleteRemainder applies only with Split=Yes)"
-        if self.opt.get("GroupOutput") and created:
-            msg += f"; grouped {len(created)} object(s) as {self._group_output(ctx, created)}"
-        if non_curves:
-            msg += f" ({len(non_curves)} non-curve(s) skipped)"
-        return msg, True
+        raise native_command.CommandError("Divide executes through its native session")
 
 
 def _layer_index_of(ctx: NarwhalContext, name: str) -> int:

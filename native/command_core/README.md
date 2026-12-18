@@ -292,8 +292,9 @@ family adds its variant with exactly this value and removes its rows from
 | Revolve (#52, implemented) | 29 `REVOLVE` | 31 `CREATE_REVOLVE` |
 | Array (#006, implemented) | 30 `ARRAY` | 32 `CREATE_ARRAY` |
 | ArrayPolar (#705, implemented) | 31 `ARRAY_POLAR` | 33 `CREATE_ARRAY_POLAR` |
+| Divide (implemented) | 32 `DIVIDE` | 34 `CREATE_DIVIDE` |
 
-The next free values are command 32 and effect kind 34.
+The next free values are command 33 and effect kind 35.
 
 ## `Pipe` (#231)
 
@@ -324,6 +325,19 @@ asked again silently, below 2 is refused by message), the fill angle (Enter = 36
 to accept", the zero-fill refusal and the exact rigid transform of every copy about the active
 CPlane normal (`narwhal_pure_core::array_polar_spec`). The host copies the objects in one Undo
 record.
+
+## `Divide`
+
+`Divide` owns the curve selection, the number (segment count, or a length / chord length after
+the `Length` / `EqualChordLength` modes, which relabel the prompt), `Split`, `DeleteRemainder`,
+`MarkEnds`, `GroupOutput`, the Split-with-SubCrv refusal and every refusal of the number. Once
+the number is in, the session asks for curves (`NC_DIVIDE_ROLE_CURVES`): the host feeds each
+selected object's exact NURBS form with `nc_session_feed_curve`, and Rust solves the stations on
+it -- arc-length inversion (`ArcLengthTable`) or the equal-chord walk, to 1e-12 of the length --
+plus the cut parameters (a closed curve is also cut at its seam), the shorter last piece to drop
+and the MarkEnds duplicate check. At `NC_DIVIDE_ROLE_SUBCRV` the host runs the shared sub-curve
+picker and feeds the source curve's name. The host adds the points, splits the curves at the
+given parameters and groups the output in one Undo record.
 
 ## `Revolve` (#52)
 
