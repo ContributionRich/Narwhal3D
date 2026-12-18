@@ -634,6 +634,7 @@ mod tests {
                 Executor::Unavailable(_) => unavailable.push(e.name.clone()),
                 // Run by the host itself (selection policy, file, history and views).
                 _ if crate::select::command(&e.name).is_some()
+                    || crate::app::HOST_RUN_COMMANDS.contains(&e.name.as_str())
                     || crate::app::HOST_CHROME_KEYS.contains(&e.name.to_lowercase().as_str()) =>
                 {
                     native.push(e.name.clone())

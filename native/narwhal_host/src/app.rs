@@ -80,6 +80,8 @@ pub struct App {
     renaming: Option<narwhal_host_document::Id>,
     /// A left press in an idle viewport, waiting for its release (pick or rectangle).
     press: Option<([f64; 2], narwhal_host_select::Mods)>,
+    /// Objects hidden by the last Isolate (Unisolate shows them again).
+    isolated: Vec<[u8; 16]>,
     /// Objects whose control points are on (PointsOn), by id.
     pub points_on: Vec<[u8; 16]>,
     /// Selected control points: object id and control-point index.
@@ -167,6 +169,29 @@ fn exact_solid(what: &str, recipe: serde_json::Value) -> Result<Geometry, String
 
 /// See [`App::thumbnail`].
 pub type Thumbnailer = Box<dyn FnMut(&Scene, Mode) -> Result<(u32, u32, Vec<u8>), String>>;
+
+/// Catalog commands the host runs itself (structure, control points, selection).
+pub const HOST_RUN_COMMANDS: [&str; 19] = [
+    "Osnap",
+    "DisableOsnap",
+    "Ortho",
+    "Snap",
+    "Gumball",
+    "HideSwap",
+    "LockSwap",
+    "Isolate",
+    "Unisolate",
+    "Flip",
+    "Group",
+    "Ungroup",
+    "Explode",
+    "PointsOn",
+    "PointsOff",
+    "SelWindow",
+    "SelCrossing",
+    "SelLast",
+    "SelPrev",
+];
 
 /// Chrome command keys the host runs itself (view commands and history), besides the
 /// native catalog's.
@@ -368,6 +393,7 @@ impl App {
             renaming: None,
             press: None,
             choosing: None,
+            isolated: Vec::new(),
             points_on: Vec::new(),
             sel_points: Vec::new(),
             sel_rect_cmd: None,
@@ -1685,6 +1711,9 @@ impl App {
         if let Some(c) = self.select_command(line) {
             return c;
         }
+        if let Some(c) = self.mode_command(word) {
+            return c;
+        }
         if let Some(c) = self.sel_more_command(word) {
             return c;
         }
@@ -1826,6 +1855,143 @@ impl App {
         Ok(done.join("; "))
     }
 
+    /// Status toggles (DisableOsnap, Ortho, Snap, Gumball), visibility swaps
+    /// (HideSwap, LockSwap, Isolate, Unisolate; each ONE Undo step) and Flip (selected
+    /// curves reversed exactly, one Undo step).
+    fn mode_command(&mut self, word: &str) -> Option<Changed> {
+        let name = [
+            "DisableOsnap",
+            "Ortho",
+            "Snap",
+            "Gumball",
+            "HideSwap",
+            "LockSwap",
+            "Isolate",
+            "Unisolate",
+            "Flip",
+        ]
+        .into_iter()
+        .find(|w| w.eq_ignore_ascii_case(word))?;
+        let toggle = |a: &mut App, key: &str, label: &str| {
+            a.hud.toggle(key);
+            let on = a.hud.flag(key);
+            a.hud
+                .cmd
+                .message(format!("{label} {}", if on { "on" } else { "off" }));
+        };
+        let done: Result<String, String> = match name {
+            "DisableOsnap" => {
+                self.osnap.disabled = !self.osnap.disabled;
+                Ok(format!(
+                    "Object snaps {}",
+                    if self.osnap.disabled {
+                        "disabled"
+                    } else {
+                        "enabled"
+                    }
+                ))
+            }
+            "Ortho" => {
+                toggle(self, "ortho", "Ortho");
+                Ok(String::new())
+            }
+            "Snap" => {
+                toggle(self, "grid_snap", "Grid snap");
+                Ok(String::new())
+            }
+            "Gumball" => {
+                toggle(self, "gumball", "Gumball");
+                Ok(String::new())
+            }
+            "Flip" => {
+                let names: Vec<String> = self
+                    .scene
+                    .selected
+                    .iter()
+                    .filter_map(|&k| self.scene.doc.objects.get(k as usize))
+                    .filter(|o| matches!(o.geometry, Geometry::Curve(_)))
+                    .map(|o| o.id_string())
+                    .collect();
+                if names.is_empty() {
+                    Err(
+                        "Flip: select curves first (flipping surface normals is not \
+                         supported by the native host yet)"
+                            .into(),
+                    )
+                } else {
+                    let keep = self.scene.selected.clone();
+                    let r = self.history.modify(&mut self.scene.doc, &names, |g| {
+                        if let Geometry::Curve(c) = g {
+                            *c = crate::authority::reversed(c);
+                        }
+                        Ok(())
+                    });
+                    self.scene.rebuild();
+                    self.scene.selected = keep;
+                    r.map(|n| format!("Flipped {n} curve(s)"))
+                }
+            }
+            _ => self.swap_modes(name),
+        };
+        match done {
+            Ok(m) if !m.is_empty() => self.hud.cmd.message(m),
+            Ok(_) => {}
+            Err(e) => self.hud.cmd.message(e),
+        }
+        self.sync();
+        Some(Changed {
+            redraw: true,
+            upload: true,
+            geometry: true,
+        })
+    }
+
+    /// HideSwap / LockSwap / Isolate / Unisolate as one object-mode transaction.
+    fn swap_modes(&mut self, name: &str) -> Result<String, String> {
+        let selected: Vec<[u8; 16]> = self
+            .scene
+            .selected
+            .iter()
+            .filter_map(|&k| self.scene.doc.objects.get(k as usize))
+            .map(|o| o.id)
+            .collect();
+        let a = self.history.authority.as_mut().ok_or("no document")?;
+        let ids = a.doc.object_ids().to_vec();
+        let mode =
+            |id: &narwhal_host_document::Id| a.doc.object(*id).map_or(0, |o| o.attributes.mode);
+        let mut isolated = Vec::new();
+        let map: Vec<(narwhal_host_document::Id, u8)> = ids
+            .iter()
+            .filter_map(|id| {
+                let m = mode(id);
+                match name {
+                    "HideSwap" if m == 0 => Some((*id, 1)),
+                    "HideSwap" if m == 1 => Some((*id, 0)),
+                    "LockSwap" if m == 0 => Some((*id, 2)),
+                    "LockSwap" if m == 2 => Some((*id, 0)),
+                    "Isolate" if m == 0 && !selected.contains(&id.0) => {
+                        isolated.push(id.0);
+                        Some((*id, 1))
+                    }
+                    "Unisolate" if m == 1 && self.isolated.contains(&id.0) => Some((*id, 0)),
+                    _ => None,
+                }
+            })
+            .collect();
+        if name == "Isolate" && selected.is_empty() {
+            return Err("Isolate: select objects to keep shown".into());
+        }
+        let n = a.set_mode_map(&map, name)?;
+        match name {
+            "Isolate" => self.isolated = isolated,
+            "Unisolate" => self.isolated.clear(),
+            _ => {}
+        }
+        self.history.refresh_all(&mut self.scene.doc)?;
+        self.scene.rebuild();
+        Ok(format!("{name}: {n} object(s) changed"))
+    }
+
     /// SelWindow / SelCrossing (typed or clicked corners), SelLast and SelPrev.
     fn sel_more_command(&mut self, word: &str) -> Option<Changed> {
         use narwhal_command_core::selection as sel;
@@ -1836,7 +2002,6 @@ impl App {
             ..Default::default()
         };
         if is("SelWindow") || is("SelCrossing") {
-            self.hud.cmd.message(format!("> {word}"));
             self.hud
                 .cmd
                 .message("First corner of the selection rectangle:".to_string());
@@ -1850,7 +2015,6 @@ impl App {
         } else {
             return None;
         };
-        self.hud.cmd.message(format!("> {word}"));
         let locked: Vec<[u8; 16]> = self.scene.doc.locked.iter().copied().collect();
         let facts = crate::select::facts(&self.scene.doc, &locked);
         let before = self.selection_names();
@@ -2602,9 +2766,6 @@ impl App {
         } else {
             return None;
         };
-        self.hud
-            .cmd
-            .message(format!("> {}", if on { "PointsOn" } else { "PointsOff" }));
         if on {
             let mut ids = Vec::new();
             let mut skipped = 0;
@@ -5472,6 +5633,69 @@ mod typed_selection {
         a.scene.selected.clear();
         a.sync();
         a
+    }
+
+    /// Every host-run command is dispatched (never "not implemented").
+    #[test]
+    fn host_run_commands_are_dispatched() {
+        for name in HOST_RUN_COMMANDS {
+            let mut a = two_lines();
+            typed(&mut a, &format!("{name}\n"));
+            let t = a.hud.cmd.transcript().join("\n");
+            assert!(
+                !t.contains("not implemented in the native host yet"),
+                "{name}: {t}"
+            );
+        }
+    }
+
+    /// HideSwap / LockSwap / Isolate / Unisolate swap object modes, one Undo each;
+    /// Flip reverses a curve exactly; the toggles flip their status.
+    #[test]
+    fn swaps_isolate_flip_and_toggles() {
+        let mut a = two_lines();
+        let ids: Vec<[u8; 16]> = a.scene.doc.objects.iter().map(|o| o.id).collect();
+        let shown =
+            |a: &App| -> Vec<[u8; 16]> { a.scene.doc.objects.iter().map(|o| o.id).collect() };
+        a.scene.selected = vec![0];
+        typed(&mut a, "Hide\n");
+        assert_eq!(shown(&a), vec![ids[1]]);
+        typed(&mut a, "HideSwap\n");
+        assert_eq!(shown(&a), vec![ids[0]], "{:?}", a.hud.cmd.transcript());
+        typed(&mut a, "Undo\n");
+        assert_eq!(shown(&a), vec![ids[1]], "HideSwap is one Undo step");
+        typed(&mut a, "Show\n");
+        a.scene.selected = vec![0];
+        typed(&mut a, "Isolate\n");
+        assert_eq!(shown(&a), vec![ids[0]]);
+        typed(&mut a, "Unisolate\n");
+        assert_eq!(shown(&a).len(), 2);
+        a.scene.selected = vec![0];
+        typed(&mut a, "Lock\n");
+        typed(&mut a, "LockSwap\n");
+        assert!(a.scene.doc.locked.contains(&ids[1]) && !a.scene.doc.locked.contains(&ids[0]));
+        typed(&mut a, "Unlock\n");
+        // Flip: exact reversal.
+        let k = a
+            .scene
+            .doc
+            .objects
+            .iter()
+            .position(|o| o.id == ids[0])
+            .unwrap();
+        a.scene.selected = vec![k as u32];
+        typed(&mut a, "Flip\n");
+        let o = a.scene.doc.objects.iter().find(|o| o.id == ids[0]).unwrap();
+        let Geometry::Curve(c) = &o.geometry else {
+            panic!()
+        };
+        assert_eq!(c.cvs, vec![4.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]);
+        // Toggles.
+        let before = a.hud.flag("ortho");
+        typed(&mut a, "Ortho\n");
+        assert_eq!(a.hud.flag("ortho"), !before);
+        typed(&mut a, "DisableOsnap\n");
+        assert!(a.osnap.disabled);
     }
 
     /// SelWindow adds what lies wholly inside, keeps the selection when it catches

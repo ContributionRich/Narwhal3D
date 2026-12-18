@@ -353,6 +353,35 @@ impl Authority {
         Ok(n)
     }
 
+    /// Sets each `(object, mode)` whose mode differs, as ONE Undo step named `name`;
+    /// returns how many changed.
+    pub fn set_mode_map(&mut self, modes: &[(hd::Id, u8)], name: &str) -> Result<usize, String> {
+        let changed: Vec<hd::Object> = modes
+            .iter()
+            .filter_map(|(id, m)| {
+                let o = self.doc.object(*id)?;
+                (o.attributes.mode != *m).then(|| {
+                    let mut o = o.clone();
+                    o.attributes.mode = *m;
+                    o
+                })
+            })
+            .collect();
+        if changed.is_empty() {
+            return Ok(0);
+        }
+        let n = changed.len();
+        let mut t = self.doc.begin(name);
+        for o in changed {
+            if let Err(e) = t.replace_object(o) {
+                t.cancel();
+                return Err(e.message().to_string());
+            }
+        }
+        t.commit();
+        Ok(n)
+    }
+
     /// A new document object for an exact OCCT solid: the master is the replayed recipe
     /// (or the given BinTools bytes), measured by OCCT; host_document builds the app's
     /// triangulated proxy and tags it, and keeps the recipe so it replays and composes.
@@ -466,7 +495,7 @@ fn curve(c: &hd::display::NurbsCurve) -> NurbsCurve {
 }
 
 /// The same curve run backwards (exact: reversed CVs, mirrored knots).
-fn reversed(c: &NurbsCurve) -> NurbsCurve {
+pub fn reversed(c: &NurbsCurve) -> NurbsCurve {
     let (a, b) = (c.knots[0], c.knots[c.knots.len() - 1]);
     let cvs = c.cvs.chunks(4).rev().flatten().copied().collect();
     NurbsCurve {
