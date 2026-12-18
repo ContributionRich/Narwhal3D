@@ -639,6 +639,8 @@ if command -v cargo >/dev/null 2>&1; then
         --manifest-path native/startup/Cargo.toml --locked --offline
     run "Rust welcome window" cargo +1.95.0 test \
         --manifest-path native/welcome/Cargo.toml --locked --offline
+    run "Rust welcome entry build" cargo +1.95.0 build --release \
+        --manifest-path native/welcome/Cargo.toml --locked --offline
     run "Rust portable installer" cargo +1.95.0 test \
         --manifest-path packaging/windows/portable/Cargo.toml --locked --offline
 else
@@ -1143,11 +1145,12 @@ run "surfacing bridge integration (native required)" "$PYTHON" \
     spike/test_surfacing_integration.py --require-native
 run "ordered mouse and typed Sweep1 command" "$PYTHON" spike/test_sweep1_interaction_checks.py --launch
 
-gate_group document-core --after native-products,ui-core,observer
+gate_group document-core --after native-products,ui-core,observer,welcome
 run "native document core build" cargo +1.95.0 build --release --locked \
     --manifest-path native/document_core/Cargo.toml
-run "native document core and file previews (Rust)" cargo +1.95.0 test --locked --offline \
-    --manifest-path native/document_core/Cargo.toml
+run "native document core and file previews (Rust)" env \
+    NARWHAL_WELCOME_BIN="$ROOT/native/welcome/target/release/narwhal-welcome" \
+    cargo +1.95.0 test --locked --offline --manifest-path native/document_core/Cargo.toml
 DOCUMENT_CORE="$ROOT/native/document_core/target/release/narwhal-document-core"
 run "native document round trip" env PYTHONPATH="$ROOT/vendor/occt" \
     NARWHAL_DOCUMENT_CORE="$DOCUMENT_CORE" "$BLENDER" -b --factory-startup --python-exit-code 1 \

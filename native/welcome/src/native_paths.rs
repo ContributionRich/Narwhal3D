@@ -148,17 +148,24 @@ pub fn brep_writer_available(
         || executable(&shipped.with_file_name(format!("brep_writer-{platform}-{arch}.exe")))
 }
 
-/// `--native-paths --root R --platform P --arch A [--require-brep-writer]`:
-/// print the library lines and the development exact-save helper, if any.
+/// `--native-paths --root R [--platform P --arch A] [--require-brep-writer]
+/// [--launch-env]`: print the library lines and the development exact-save
+/// helper, if any; with `--launch-env`, then the runtime and its environment
+/// (`launch_env::lines`). Platform and arch default to this build's own.
 pub fn run(args: &[String]) -> Result<String, String> {
     let mut root = None;
     let mut platform = None;
     let mut arch = None;
     let mut require_brep_writer = false;
+    let mut launch_env = false;
     let mut rest = args.iter();
     while let Some(flag) = rest.next() {
         if flag == "--require-brep-writer" {
             require_brep_writer = true;
+            continue;
+        }
+        if flag == "--launch-env" {
+            launch_env = true;
             continue;
         }
         let value = rest.next().ok_or(format!("{flag} needs a value"))?;
@@ -170,8 +177,14 @@ pub fn run(args: &[String]) -> Result<String, String> {
         }
     }
     let root = root.ok_or("--root is required")?;
-    let platform = platform.ok_or("--platform is required")?;
-    let arch = arch.ok_or("--arch is required")?;
+    let (platform, arch) = match (platform, arch) {
+        (Some(p), Some(a)) => (p, a),
+        (None, None) => {
+            let (p, a) = crate::launch_env::host_platform()?;
+            (p.to_string(), a.to_string())
+        }
+        _ => return Err("--platform and --arch go together".into()),
+    };
     let env = |k: &str| std::env::var(k).ok();
     let mut lines = library_lines(&root, &platform, &arch, env);
     let dev = dev_brep_writer(&root, &platform, &arch, &env);
@@ -189,6 +202,9 @@ pub fn run(args: &[String]) -> Result<String, String> {
             "NARWHAL3D_BREP_WRITER".into(),
             dev.to_string_lossy().into_owned(),
         ));
+    }
+    if launch_env {
+        lines.extend(crate::launch_env::lines(&root, &platform, &arch, env));
     }
     Ok(lines.iter().map(|(k, v)| format!("{k}={v}\n")).collect())
 }
@@ -343,5 +359,35 @@ mod tests {
         assert_eq!(get("NARWHAL_CDR_CORE"), "/inherited");
         assert_eq!(get("NARWHAL_PURE_CORE"), "");
         assert_eq!(lines.len(), 5);
+    }
+
+    #[test]
+    fn launch_env_lines_follow_the_libraries_only_on_request() {
+        let t = tree("launch env");
+        let r = t.0.to_str().unwrap();
+        let base = ["--root", r, "--platform", "linux", "--arch", "x86_64"];
+        let args = |extra: &[&str]| -> Vec<String> {
+            base.iter().chain(extra).map(|s| s.to_string()).collect()
+        };
+        let plain = run(&args(&[])).unwrap();
+        assert!(!plain.contains("BLENDER="), "{plain}");
+        let full = run(&args(&["--launch-env"])).unwrap();
+        assert!(full.starts_with(&plain), "{full}");
+        assert_eq!(
+            &full[plain.len()..],
+            format!(
+                "BLENDER={r}/tools/blender-5.2.2-linux-x64/blender\n\
+                 OCCT_LIBRARY_DIR={r}/tools/blender-5.2.2-linux-x64/{}\n",
+                crate::launch_env::OCCT_LIB_RELATIVE
+            )
+        );
+        // Platform facts default to this build's own; half a pair is refused.
+        let host: Vec<String> = ["--root", r].iter().map(|s| s.to_string()).collect();
+        assert_eq!(run(&host).unwrap(), plain);
+        let half: Vec<String> = ["--root", r, "--arch", "x86_64"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert!(run(&half).is_err());
     }
 }

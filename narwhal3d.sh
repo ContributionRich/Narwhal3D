@@ -20,65 +20,12 @@ case "$runtime_arch" in
   amd64|x86-64) runtime_arch=x86_64 ;;
   aarch64|armv8*) runtime_arch=arm64 ;;
 esac
-case "${runtime_platform}-${runtime_arch}" in
-  linux-x86_64) native_target=x86_64-unknown-linux-gnu ;;
-  linux-arm64) native_target=aarch64-unknown-linux-gnu ;;
-  windows-x86_64) native_target=x86_64-pc-windows-msvc ;;
-  *) native_target= ;;
-esac
-
-# Prefer the patched application runtime when it is available, then the stock bundle.
-BLENDER="${ROOT}/tools/blender-patched/blender"
-[ -x "$BLENDER" ] || BLENDER="${ROOT}/tools/blender-5.2.2-linux-x64/blender"
-
-LOCAL_RUNTIME_BIN="$ROOT/runtime/${runtime_platform}-${runtime_arch}/bin"
-case "$runtime_platform" in
-  linux)
-    native_prefix=lib
-    native_suffix=.so
-    document_core_name=narwhal-document-core
-    if [ "$BLENDER" = "${ROOT}/tools/blender-patched/blender" ]; then
-      OCCT_LIBRARY_DIR="${ROOT}/tools/blender-patched/5.2/python/lib/python3.13/site-packages/cadquery_ocp_novtk.libs"
-    else
-      OCCT_LIBRARY_DIR="${ROOT}/tools/blender-5.2.2-linux-x64/5.2/python/lib/python3.13/site-packages/cadquery_ocp_novtk.libs"
-    fi
-    # Packaged C/C++ runtime libraries (zlib, expat, ... and, in lib/cxx, libstdc++ and
-    # libgcc_s): a release never takes them from the host. The welcome supervisor drops
-    # lib/cxx for the runtime when the host's libstdc++ is newer (drivers may need it).
-    # Must match linux_release::release_library_path.
-    BUNDLED_LIBRARY_DIR="${ROOT}/lib"
-    BUNDLED_CXX_DIR="${ROOT}/lib/cxx"
-    if [ -d "$OCCT_LIBRARY_DIR" ]; then
-      # Deliberately replace, rather than append, inherited host lookup paths.
-      LD_LIBRARY_PATH="$OCCT_LIBRARY_DIR"
-      [ ! -d "$BUNDLED_LIBRARY_DIR" ] || LD_LIBRARY_PATH="$BUNDLED_LIBRARY_DIR:$LD_LIBRARY_PATH"
-      if [ -d "$BUNDLED_CXX_DIR" ]; then
-        LD_LIBRARY_PATH="$BUNDLED_CXX_DIR:$LD_LIBRARY_PATH"
-        export NARWHAL3D_BUNDLED_CXX_DIR="$BUNDLED_CXX_DIR"
-      fi
-      export LD_LIBRARY_PATH
-    fi
-    ;;
-  windows)
-    native_prefix=
-    native_suffix=.dll
-    document_core_name=narwhal-document-core.exe
-    ;;
-  *)
-    native_prefix=lib
-    native_suffix=.so
-    document_core_name=narwhal-document-core
-    ;;
-esac
-
-if [ -d "$LOCAL_RUNTIME_BIN" ]; then
-  PATH="$LOCAL_RUNTIME_BIN${PATH:+:$PATH}"
-  export PATH
-  [ ! -x "$LOCAL_RUNTIME_BIN/$document_core_name" ] || \
-    export NARWHAL_DOCUMENT_CORE="$LOCAL_RUNTIME_BIN/$document_core_name"
-fi
-# Native libraries: the welcome entry resolves them (adjacent, runtime, target-triple
-# build, then release build; a missing one keeps any inherited value).
+# The welcome entry resolves the native libraries (adjacent, runtime, target-triple
+# build, then release build; a missing one keeps any inherited value), the application
+# runtime (patched, else stock) and the launch environment: a replacing library path
+# (packaged lib/cxx, lib, then the runtime's OCCT libraries), the bundled C++ folder,
+# and the runtime bin/ on PATH with its document core. Applied here so the native
+# preflight below and the runtime see the same environment.
 WELCOME="${ROOT}/artifacts/welcome/${runtime_platform}-${runtime_arch}/narwhal-welcome"
 [ -x "$WELCOME" ] || WELCOME="${ROOT}/runtime/${runtime_platform}-${runtime_arch}/bin/narwhal-welcome"
 if [ -x "$WELCOME" ]; then
@@ -87,11 +34,20 @@ if [ -x "$WELCOME" ]; then
   require_brep_writer=--require-brep-writer
   [[ "${1:-}" != --install && "${1:-}" != --uninstall ]] || require_brep_writer=
   native_paths="$("$WELCOME" --native-paths --root "$ROOT" --platform "$runtime_platform" \
-    --arch "$runtime_arch" $require_brep_writer)" || exit 2
+    --arch "$runtime_arch" --launch-env $require_brep_writer)" || exit 2
   while IFS='=' read -r native_name native_path; do
     case "$native_name" in
       NARWHAL_PURE_CORE|NARWHAL_SELECTION_CORE|NARWHAL_CDR_CORE|NARWHAL_GEOMETRY_CORE|NARWHAL_PLATFORM_CORE) ;;
       NARWHAL3D_BREP_WRITER) ;;
+      BLENDER|OCCT_LIBRARY_DIR)
+        printf -v "$native_name" '%s' "$native_path"
+        continue
+        ;;
+      LD_LIBRARY_PATH|NARWHAL3D_BUNDLED_CXX_DIR|PATH|NARWHAL_DOCUMENT_CORE)
+        printf -v "$native_name" '%s' "$native_path"
+        export "$native_name"
+        continue
+        ;;
       *) continue ;;
     esac
     if [ -n "$native_path" ]; then
@@ -151,6 +107,12 @@ elif [[ "${1:-}" == --install || "${1:-}" == --uninstall ]]; then
   exit 0
 fi
 
+if [[ ! -x "$WELCOME" ]]; then
+  # Without the entry nothing can start; the preflight below still names what is
+  # missing, with the runtime's own interpreter and no launch environment.
+  BLENDER="${ROOT}/tools/blender-patched/blender"
+  [ -x "$BLENDER" ] || BLENDER="${ROOT}/tools/blender-5.2.2-linux-x64/blender"
+fi
 if [[ ! -x "$BLENDER" ]]; then
   echo "[narwhal3d] error: application runtime not found at $BLENDER" >&2
   exit 1

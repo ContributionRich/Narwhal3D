@@ -2250,14 +2250,13 @@ fn repo_launcher_exports_native_boundaries_and_confines_occt() {
         assert!(launcher.contains(name), "{name}");
     }
     for needle in [
-        "native_suffix=.so",
-        "native_suffix=.dll",
-        "native_prefix=lib",
-        "LD_LIBRARY_PATH=\"$OCCT_LIBRARY_DIR\"",
-        "cadquery_ocp_novtk.libs",
-        // Library resolution itself is behaviour-tested in the welcome crate
-        // (native_paths) and end to end below; the launcher must delegate to it.
+        // Library names, the runtime choice and the replacing OCCT library path
+        // are behaviour-tested in the welcome crate (native_paths, launch_env) and
+        // end to end below; the launcher must delegate to it and apply them.
         "--native-paths --root \"$ROOT\"",
+        "--launch-env",
+        "BLENDER|OCCT_LIBRARY_DIR)",
+        "printf 'LD_LIBRARY_PATH=%s\\n' \"$OCCT_LIBRARY_DIR\"",
         "NARWHAL3D_LAUNCHER_TEST:-",
         "native-paths",
         "narwhal-welcome",

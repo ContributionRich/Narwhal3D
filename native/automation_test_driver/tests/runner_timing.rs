@@ -394,6 +394,8 @@ const REVIEWED_DISPATCH_SHA: &str =
 // g37-wiring: + toolbar UI actions and AutoSave Options suite (BLENDER_SUITES).
 // g37-layers: + native layer commands host suite (PURE_SUITES).
 // g37-layers: + native layer commands host suite (BLENDER_SUITES).
+// launcher-env: + welcome entry release build (the document core's thumbnailer
+// install test runs the built entry).
 const REVIEWED_ADDITIONS: [&str; 153] = [
     r#"    spike/test_changedegree.py
 "#,
@@ -486,8 +488,9 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
 "#,
     r#"run "Python retirement ledger" scripts/source_tools.sh python-retirement
 "#,
-    r#"run "native document core and file previews (Rust)" cargo +1.95.0 test --locked --offline \
-    --manifest-path native/document_core/Cargo.toml
+    r#"run "native document core and file previews (Rust)" env \
+    NARWHAL_WELCOME_BIN="$ROOT/native/welcome/target/release/narwhal-welcome" \
+    cargo +1.95.0 test --locked --offline --manifest-path native/document_core/Cargo.toml
 "#,
     r#"run "AI current geometry verification" "$PYTHON" spike/test_ai_verify_geometry.py --library "$AUTOMATION_LIBRARY" \
         --observer-library "$OBSERVER_DIR/_narwhal_document_observer.so" --observer-receipt "$OBSERVER_DIR/build.json" --mutations
@@ -831,7 +834,12 @@ fi
 ];
 // (current, HEAD9853d5b1) text: each current text must occur exactly once and is restored
 // to its reviewed base before the base identity is checked.
-const REVIEWED_REPLACEMENTS: [(&str, &str); 47] = [
+const REVIEWED_REPLACEMENTS: [(&str, &str); 48] = [
+    // launcher-env: the document core waits for the welcome entry it runs.
+    (
+        "gate_group document-core --after native-products,ui-core,observer,welcome\n",
+        "gate_group document-core --after native-products,ui-core,observer\n",
+    ),
     // Issue #335: the UI-core gate moved into source_tools ui-gate + tests/ui_gate.rs, and the
     // transcript ABI/stress suites into ui_core Rust tests. These come first: they restore text
     // that later entries match.

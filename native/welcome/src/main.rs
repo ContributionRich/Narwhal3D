@@ -4,6 +4,7 @@ mod child_process;
 mod cxx_runtime;
 mod desktop;
 
+mod launch_env;
 #[cfg(target_os = "linux")]
 mod linux_recovery;
 mod native_paths;

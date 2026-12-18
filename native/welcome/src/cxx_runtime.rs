@@ -1,6 +1,6 @@
 //! Chooses between the packaged and the host C++ runtime for the modeling runtime.
 //!
-//! A release ships libstdc++/libgcc_s in `lib/cxx` (narwhal3d.sh puts it first on
+//! A release ships libstdc++/libgcc_s in `lib/cxx` (launch_env puts it first on
 //! `LD_LIBRARY_PATH` and names it in `NARWHAL3D_BUNDLED_CXX_DIR`). When the host's
 //! libstdc++ is NEWER, the host's graphics driver may need it (an older libstdc++
 //! loaded first would make the driver fail to load), so the runtime gets the host

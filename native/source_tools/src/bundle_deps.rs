@@ -635,22 +635,35 @@ mod tests {
     #[test]
     fn release_verifier_uses_the_launcher_library_path() {
         use crate::linux_release::*;
-        let launcher =
-            fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../narwhal3d.sh"))
-                .unwrap();
+        // The welcome entry builds the launch library path (behaviour-tested there:
+        // launch_env::tests, cxx then lib then the runtime's OCCT); its folders must
+        // be the release's, and the launcher must apply what it reports.
+        let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let launcher = fs::read_to_string(manifest.join("../../narwhal3d.sh")).unwrap();
+        let welcome = fs::read_to_string(manifest.join("../welcome/src/launch_env.rs")).unwrap();
+        let constant = |name: &str| -> String {
+            let start = welcome
+                .find(&format!("pub const {name}: &str ="))
+                .unwrap_or_else(|| panic!("{name}"));
+            let rest = &welcome[start..];
+            let open = rest.find('"').unwrap() + 1;
+            let close = open + rest[open..].find('"').unwrap();
+            rest[open..close].to_string()
+        };
         assert_eq!(
             release_library_path()[..2],
             [BUNDLED_CXX_RELATIVE, BUNDLED_LIB_RELATIVE]
         );
-        assert!(launcher.contains(&format!(
-            "BUNDLED_CXX_DIR=\"${{ROOT}}/{BUNDLED_CXX_RELATIVE}\""
-        )));
-        assert!(launcher.contains("LD_LIBRARY_PATH=\"$BUNDLED_CXX_DIR:$LD_LIBRARY_PATH\""));
-        assert!(launcher.contains(&format!(
-            "BUNDLED_LIBRARY_DIR=\"${{ROOT}}/{BUNDLED_LIB_RELATIVE}\""
-        )));
-        assert!(launcher.contains(&format!("${{ROOT}}/{RUNTIME_RELATIVE}/{OCCT_LIB_RELATIVE}")));
-        assert!(launcher.contains("LD_LIBRARY_PATH=\"$BUNDLED_LIBRARY_DIR:$LD_LIBRARY_PATH\""));
+        assert_eq!(constant("BUNDLED_CXX_RELATIVE"), BUNDLED_CXX_RELATIVE);
+        assert_eq!(constant("BUNDLED_LIB_RELATIVE"), BUNDLED_LIB_RELATIVE);
+        assert_eq!(constant("OCCT_LIB_RELATIVE"), OCCT_LIB_RELATIVE);
+        assert_eq!(
+            constant("PATCHED_RUNTIME"),
+            format!("{RUNTIME_RELATIVE}/blender")
+        );
+        assert!(launcher.contains("--launch-env"));
+        assert!(launcher
+            .contains("LD_LIBRARY_PATH|NARWHAL3D_BUNDLED_CXX_DIR|PATH|NARWHAL_DOCUMENT_CORE)"));
         let occt = format!("{RUNTIME_RELATIVE}/{OCCT_LIB_RELATIVE}");
         let root = tree(
             "release",
