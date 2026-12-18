@@ -7161,6 +7161,31 @@
       },
       "issue": 496,
       "note": "Only a redundant 25-line transport wrapper retired; no new geometry algorithm, speedup, C++ change or completion of all issue acceptance criteria claimed. Existing Rust prism tests cover planar fast-path/full-check selection, self-intersection and invalid hole loops. Existing host/SDK coverage retained; only tests calling the deleted wrapper or wrapping that symbol were rewired. Cache suite unchanged because it already counts from_recipe."
+    },
+    {
+      "id": "document-load-manifest-admission",
+      "python_file": "narwhal3d/narwhal_document.py",
+      "symbols": [
+        "PreparedLoad.__init__",
+        "PreparedLoad.check_source",
+        "_read_manifest"
+      ],
+      "bytes": 4170,
+      "native_adapter": null,
+      "native_replacement": "native/application_core/src/load_admission.rs narwhal_load_admission_prepare_v1 / narwhal_load_admission_check_source_v1 / narwhal_load_admission_members_v1 / narwhal_load_admission_release_v1",
+      "status": "twin",
+      "reachable": "runtime activation is deferred; PreparedLoad.__init__, PreparedLoad.check_source, and _read_manifest still run in production until qualified host activation",
+      "evidence": {
+        "tests": [
+          "native/application_core/tests/load_admission.rs",
+          "native/application_core/src/load_admission.rs"
+        ],
+        "mutants": [
+          "native/application_core/src/load_admission.rs member-set equality (actual_members != manifest.expected_members) mutated to subset (!manifest.expected_members.is_subset(&actual_members)): rogue_extra_member_duplicate_uuid_and_traversal_refuse_without_publication RED, restored GREEN"
+        ]
+      },
+      "issue": 664,
+      "note": "Offline V1 foundation for A1 read IO native-load manifest admission and source-identity ownership (#664); 0 B retired pending qualified host activation."
     }
   ],
   "tooling_entries": [

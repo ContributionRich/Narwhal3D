@@ -10,6 +10,7 @@ mod bounds_facts;
 mod group_restore;
 mod history;
 mod isolate_state;
+pub mod load_admission;
 mod load_jobs;
 pub mod master_store;
 mod object_registry;
