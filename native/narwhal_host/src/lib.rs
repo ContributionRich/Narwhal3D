@@ -486,6 +486,25 @@ impl Scene {
         }
     }
 
+    /// View `k` rendered offscreen at its own size: (width, height, RGBA8 rows top
+    /// first), as displayed (display mode, pictures, selection).
+    pub fn capture(&self, gpu: &Gpu, k: usize) -> Result<(u32, u32, Vec<u8>), String> {
+        let v = self.views.get(k).ok_or("no such view")?;
+        let mut cam = v.camera;
+        let (w, h) = (
+            cam.width.round().max(1.0) as u32,
+            cam.height.round().max(1.0) as u32,
+        );
+        cam.x0 = 0.0;
+        cam.y0 = 0.0;
+        let mut renderer = Renderer::new(gpu, render::viewport_format(gpu));
+        renderer.mode = v.mode;
+        self.upload(gpu, &mut renderer);
+        let t = render::Offscreen::new(gpu, w, h);
+        renderer.draw_view(gpu, &cam, v.mode, &t.color_view, &t.depth_view, true);
+        Ok((w, h, t.read(gpu)))
+    }
+
     /// Shows only the active view (`true`) or the four-view layout.
     pub fn maximize(&mut self, on: bool) {
         self.maximized = on;
@@ -494,12 +513,26 @@ impl Scene {
     }
 
     pub fn upload(&self, gpu: &Gpu, renderer: &mut Renderer) {
-        renderer.set_scene(
+        let skip: Vec<bool> = self
+            .doc
+            .objects
+            .iter()
+            .map(|o| self.doc.pictures.contains_key(&o.id))
+            .collect();
+        renderer.set_scene_skipping(
             gpu,
             self.centre(),
             &self.shaded,
             &self.colors(renderer.mode, false),
+            &skip,
         );
+        let pictures: Vec<&document::Picture> = self
+            .doc
+            .objects
+            .iter()
+            .filter_map(|o| self.doc.pictures.get(&o.id).map(|p| &**p))
+            .collect();
+        renderer.set_pictures(gpu, &pictures);
         renderer.set_wires(
             gpu,
             &self.wires,
@@ -695,6 +728,7 @@ mod pane_modes {
             let doc = Document {
                 objects,
                 locked: Default::default(),
+                ..Default::default()
             };
             let (w, h) = (64u32, 64u32);
             let mut scene = Scene::new(doc, w as f64, h as f64);
@@ -774,6 +808,7 @@ mod pane_modes {
             let doc = Document {
                 objects,
                 locked: Default::default(),
+                ..Default::default()
             };
             let (w, h) = (64u32, 64u32);
             let mut scene = Scene::new(doc, w as f64, h as f64);
@@ -814,7 +849,7 @@ mod pane_modes {
         };
         let doc = Document {
             objects: vec![quad],
-            locked: Default::default(),
+            ..Default::default()
         };
         let (w, h) = (64u32, 64u32);
         let mut scene = Scene::new(doc, w as f64, h as f64);

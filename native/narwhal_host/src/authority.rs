@@ -1248,7 +1248,56 @@ pub fn display_cache(doc: &hd::Document) -> Result<crate::document::Document, St
         out.objects.extend(display_object(doc, id)?);
     }
     out.locked = locked_ids(doc, &out);
+    out.pictures = pictures(doc, &out, &Default::default(), &Default::default());
     Ok(out)
+}
+
+/// The Picture objects among `shown`: the image each object's material names (embedded
+/// in the document) on its rectangle. Unchanged objects keep `before`'s decode. An image
+/// the host cannot decode (not PNG) is left out; its rectangle draws in its material.
+pub fn pictures(
+    doc: &hd::Document,
+    shown: &crate::document::Document,
+    before: &std::collections::BTreeMap<[u8; 16], std::sync::Arc<crate::document::Picture>>,
+    changed: &std::collections::HashSet<[u8; 16]>,
+) -> std::collections::BTreeMap<[u8; 16], std::sync::Arc<crate::document::Picture>> {
+    let mut out = std::collections::BTreeMap::new();
+    for o in &shown.objects {
+        if let Some(p) = before.get(&o.id).filter(|_| !changed.contains(&o.id)) {
+            out.insert(o.id, p.clone());
+            continue;
+        }
+        let Geometry::Brep { faces, .. } = &o.geometry else {
+            continue;
+        };
+        let [f] = faces.as_slice() else { continue };
+        let s = &f.surface;
+        if s.count != [2, 2] || s.order != [2, 2] {
+            continue;
+        }
+        let Ok(Some((_, bytes))) = doc.picture_image(hd::Id(o.id)) else {
+            continue;
+        };
+        let Ok((width, height, rgba)) = crate::document::decode_png(bytes) else {
+            continue;
+        };
+        let cv = |k: usize| {
+            let h = &s.cvs[k * 4..k * 4 + 4];
+            [h[0] / h[3], h[1] / h[3], h[2] / h[3]]
+        };
+        // u-major: (s, t) = (0,0), (0,1), (1,0), (1,1) are CVs 0, 1, 2, 3.
+        let corners = [cv(0), cv(2), cv(3), cv(1)];
+        out.insert(
+            o.id,
+            std::sync::Arc::new(crate::document::Picture {
+                corners,
+                width,
+                height,
+                rgba,
+            }),
+        );
+    }
+    out
 }
 
 /// MEASURED (Rhino Layers help: locking a parent layer locks its sublayers): a layer is
@@ -1365,5 +1414,7 @@ pub fn refresh_changed(
     }
     shown.objects = out;
     shown.locked = locked_ids(doc, shown);
+    let before = std::mem::take(&mut shown.pictures);
+    shown.pictures = pictures(doc, shown, &before, &changed);
     Ok(())
 }

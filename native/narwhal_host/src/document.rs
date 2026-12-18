@@ -90,6 +90,61 @@ pub struct Document {
     /// Objects that are locked or on a locked layer: displayed, but neither picked nor
     /// snapped to (Rhino's SnapToLocked is off by default; narwhal3d SnapToLockedCmd).
     pub locked: std::collections::BTreeSet<[u8; 16]>,
+    /// Picture objects (Rhino's Picture): the image each shows on its rectangle.
+    pub pictures: std::collections::BTreeMap<[u8; 16], std::sync::Arc<Picture>>,
+}
+
+/// A Picture's image as drawn: RGBA8 rows (top row first) on the rectangle whose
+/// corners are the surface at (s, t) = (0,0), (1,0), (1,1), (0,1); the image's top
+/// edge is t = 1.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Picture {
+    pub corners: [[f64; 3]; 4],
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
+/// Decodes a PNG to RGBA8 (width, height, rows). Other formats are refused by name.
+pub fn decode_png(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
+    let mut d = png::Decoder::new(std::io::Cursor::new(bytes));
+    d.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+    let mut r = d.read_info().map_err(|e| {
+        format!("not a PNG image the host can read ({e}); only PNG pictures are implemented")
+    })?;
+    let mut buf = vec![0; r.output_buffer_size().ok_or("the PNG is too large")?];
+    let info = r
+        .next_frame(&mut buf)
+        .map_err(|e| format!("the PNG could not be decoded: {e}"))?;
+    let (w, h) = (info.width, info.height);
+    let px = (w * h) as usize;
+    let rgba = match info.color_type {
+        png::ColorType::Rgba => buf[..px * 4].to_vec(),
+        png::ColorType::Rgb => buf[..px * 3]
+            .chunks_exact(3)
+            .flat_map(|c| [c[0], c[1], c[2], 255])
+            .collect(),
+        png::ColorType::GrayscaleAlpha => buf[..px * 2]
+            .chunks_exact(2)
+            .flat_map(|c| [c[0], c[0], c[0], c[1]])
+            .collect(),
+        png::ColorType::Grayscale => buf[..px].iter().flat_map(|&g| [g, g, g, 255]).collect(),
+        png::ColorType::Indexed => return Err("an indexed PNG was not expanded".into()),
+    };
+    Ok((w, h, rgba))
+}
+
+/// Encodes RGBA8 rows (top first) as PNG.
+pub fn encode_png(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, String> {
+    let mut out = Vec::new();
+    {
+        let mut e = png::Encoder::new(&mut out, width, height);
+        e.set_color(png::ColorType::Rgba);
+        e.set_depth(png::BitDepth::Eight);
+        let mut w = e.write_header().map_err(|e| e.to_string())?;
+        w.write_image_data(rgba).map_err(|e| e.to_string())?;
+    }
+    Ok(out)
 }
 
 #[cfg(has_opennurbs)]

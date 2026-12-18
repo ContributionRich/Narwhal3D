@@ -28,6 +28,8 @@ mod gumball_menu;
 mod input;
 mod insert;
 mod parts;
+mod picture;
+pub use picture::service_capture;
 mod props;
 mod unsaved;
 mod viewmenu;
@@ -100,6 +102,10 @@ pub struct App {
     prop_choices: Vec<props::Choice>,
     /// A running Insert (its prompts and preview).
     inserting: Option<insert::Pending>,
+    /// A running Picture (corners being picked).
+    picturing: Option<picture::Pending>,
+    /// A requested view capture (the host renders it: `service_capture`).
+    capture: Option<std::path::PathBuf>,
     /// A running annotation command (Text, Leader, Dim*).
     annotating: Option<annot::Pending>,
     /// The AutoSave settings (None: this run never autosaves, e.g. tests).
@@ -601,6 +607,8 @@ impl App {
             exit_approved: false,
             prop_choices: Vec::new(),
             inserting: None,
+            picturing: None,
+            capture: None,
             annotating: None,
             autosave_settings: None,
             prefs_path: None,
@@ -847,6 +855,11 @@ impl App {
                 Some(p) => self.begin_insert(p),
                 None => Err("Insert: type \"Insert <path>\"".into()),
             },
+            "picture" => match path {
+                Some(p) => self.begin_picture(p),
+                None => Err("Picture: type \"Picture <path>.png\"".into()),
+            },
+            "viewcapturetofile" => self.request_capture(path),
             "import" | "export" | "purge" => self.exchange(&word, path),
             _ => return None,
         })
@@ -1428,6 +1441,7 @@ impl App {
             || self.prop_prompt.is_some()
             || self.doc_prompt.is_some()
             || self.inserting.is_some()
+            || self.picturing.is_some()
             || self.annotating.is_some();
         self.hud.prompt = self.runner.prompt().map(str::to_string);
         if !active {
@@ -2939,6 +2953,12 @@ impl App {
                 self.sync();
                 c
             }
+            Action::Run(line) if self.picturing.is_some() => {
+                self.hud.cmd.clear();
+                let c = self.picture_input(&line);
+                self.sync();
+                c
+            }
             Action::Run(line) if self.inserting.is_some() => {
                 self.hud.cmd.clear();
                 let c = self.insert_input(&line);
@@ -3010,6 +3030,7 @@ impl App {
             }
             Action::Cancel if self.doc_prompt.is_some() => self.doc_prompt_cancel(),
             Action::Cancel if self.inserting.is_some() => self.insert_cancel(),
+            Action::Cancel if self.picturing.is_some() => self.picture_cancel(),
             Action::Cancel if self.annotating.is_some() => self.annotation_cancel(),
             Action::Cancel if self.gum_menu.strength_prompt => {
                 self.gum_menu.strength_prompt = false;
@@ -3543,6 +3564,14 @@ impl App {
             },
             Click::Viewport if self.annotating.is_some() => {
                 let c = self.annotation_click(x, y);
+                self.sync();
+                c
+            }
+            Click::Viewport if self.picturing.is_some() => {
+                let c = match self.snapped(x, y).map(|s| s.point) {
+                    Some(p) => self.picture_point(p),
+                    None => Changed::default(),
+                };
                 self.sync();
                 c
             }

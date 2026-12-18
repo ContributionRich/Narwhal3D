@@ -276,6 +276,8 @@ fn headless(args: Args, started: Instant) -> Result<(), String> {
         replay(&mut app, std::slice::from_ref(e));
         overlay.list(&mut app.hud, args.size.0, args.size.1)?;
     }
+    // A scripted ViewCaptureToFile is written now (the headless frame's GPU).
+    narwhal_host::app::service_capture(&mut app, &gpu);
     let mut renderer = Renderer::new(&gpu, narwhal_host::render::viewport_format(&gpu));
     renderer.mode = app.mode;
     app.scene.upload(&gpu, &mut renderer);
@@ -465,6 +467,8 @@ mod window {
 
         fn apply(&mut self, c: Changed) {
             if let Some(live) = &mut self.live {
+                // ViewCaptureToFile: rendered offscreen with the window's GPU.
+                narwhal_host::app::service_capture(&mut self.app, &live.gpu);
                 if std::mem::take(&mut self.app.scene.preview_dirty) {
                     live.renderer
                         .set_preview(&live.gpu, &self.app.scene.preview);

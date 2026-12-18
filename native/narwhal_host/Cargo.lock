@@ -1266,6 +1266,7 @@ dependencies = [
  "narwhal-ui-paint-wgpu",
  "narwhal_command_core",
  "narwhal_ui_core",
+ "png",
  "pollster 0.4.0",
  "rfd",
  "serde_json",
