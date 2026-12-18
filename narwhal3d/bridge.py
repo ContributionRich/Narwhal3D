@@ -10953,78 +10953,6 @@ def _polyline_vertices(geom):
         return None
 
 
-def _build_polyline_chain(members, geoms, tolerance):
-    """A PolylineCurve for a chain of straight runs, or None if any isn't straight."""
-    verts = []
-    for key, reverse in members:
-        run = _polyline_vertices(geoms[key])
-        if run is None:
-            return None
-        if reverse:
-            run = list(reversed(run))
-        if verts and math.dist(verts[-1], run[0]) <= tolerance:
-            run = run[1:]          # the shared joint is one vertex, not two
-        verts.extend(run)
-    if len(verts) < 2:
-        return None
-    return r3.PolylineCurve([r3.Point3d(*v) for v in verts])
-
-
-def _build_polycurve_chain(members, geoms, tolerance=None):
-    """A PolyCurve for a chain, reversing the members that need it.
-
-    Every member is `Duplicate`d first: `Reverse` mutates in place,
-    and the originals still belong to the document until the command decides the
-    join succeeded.
-
-    MEASURED (Research13 #78): joining two end-to-end lines and a free curve gave
-    the reference CAD application's "Open polycurve with 2 curve segments" -- segment 1 an open POLYLINE
-    with 3 points (the two lines merged), segment 2 the NURBS curve. So a run of
-    two or more consecutive straight members becomes ONE polyline segment here,
-    built by the same vertex merge as `_build_polyline_chain`.
-
-    `RemoveNesting` is called at the end because appending a PolyCurve into a
-    PolyCurve NESTS it -- two curves of 1 and 2 segments append to
-    `SegmentCount == 2` with `IsNested == True`, and flatten to 3 afterwards.
-    """
-    out = r3.PolyCurve()
-    run = []
-
-    def flush():
-        if not run:
-            return True
-        if len(run) >= 2 and tolerance is not None:
-            piece = _build_polyline_chain(list(run), geoms, tolerance)
-            if piece is not None:
-                run.clear()
-                return out.Append(piece)
-        for key, reverse in run:
-            piece = geoms[key].Duplicate()
-            if reverse and not piece.Reverse():
-                return False
-            if not out.Append(piece):
-                return False
-        run.clear()
-        return True
-
-    for key, reverse in members:
-        if _polyline_vertices(geoms[key]) is not None:
-            run.append((key, reverse))
-            continue
-        if not flush():
-            return None
-        piece = geoms[key].Duplicate()
-        if reverse and not piece.Reverse():
-            return None
-        if not out.Append(piece):
-            return None
-    if not flush():
-        return None
-    if out.IsNested:
-        out.RemoveNesting()
-    return out
-
-
 def join_breps(items, tolerance):
     """Exact Join candidate: [(name, Brep)] -> [(names, new Brep, closed)].
 
@@ -11129,11 +11057,12 @@ def join_curves(items, tolerance):
         segs.append((key, ends[0], ends[1]))
         geoms[key] = geom
 
+    from . import native_nearest
+
     out = []
     for chain in joinchain.joinable(segs, tolerance):
-        geom = _build_polyline_chain(chain.members, geoms, tolerance)
-        if geom is None:
-            geom = _build_polycurve_chain(chain.members, geoms, tolerance)
+        geom = native_nearest.join_chain(
+            [(geoms[key], reverse) for key, reverse in chain.members], tolerance)
         if geom is not None:
             out.append((chain.keys, geom, chain.closed))
     return out

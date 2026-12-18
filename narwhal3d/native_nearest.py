@@ -696,6 +696,63 @@ def curve_offset(curve, distance, *, normal=None, side=None, corner="Sharp", cap
     return objects, message, bool(exact), deviation, (None if math.isnan(radius) else radius)
 
 
+# Join's chain assembly (narwhal_pure_core_join_chain_v1, native/pure_core/src/curve_join.rs):
+# the joined polyline or polycurve of one `joinchain` chain is built in Rust; the host only
+# converts curves. The library is required.
+_join_fn = None
+
+
+def _join_binding():
+    global _join_fn
+    with _lock:
+        if _join_fn is None:
+            explicit = os.environ.get(_ENV)
+            path = (Path(explicit).expanduser() if explicit else
+                    Path(__file__).resolve().parent / "native" / _library_name())
+            try:
+                fn = ctypes.CDLL(str(path)).narwhal_pure_core_join_chain_v1
+            except (AttributeError, OSError) as exc:
+                raise NativeNearestError(f"required join export missing: {path}: {exc}") from exc
+            fn.argtypes = [_D, ctypes.c_size_t, ctypes.c_double, _D, ctypes.c_size_t,
+                           ctypes.POINTER(ctypes.c_uint64)]
+            fn.restype = ctypes.c_int32
+            _join_fn = fn
+        return _join_fn
+
+
+def _segments(geom):
+    if isinstance(geom, r3.PolyCurve):
+        geom = geom.Duplicate()
+        geom.RemoveNesting()
+        return [geom.SegmentCurve(i) for i in range(geom.SegmentCount)]
+    return [geom]
+
+
+def join_chain(members, tolerance):
+    """The joined curve of one chain of ``(curve, reverse)`` members, or None."""
+    data = [float(len(members))]
+    for geom, reverse in members:
+        segments = _segments(geom)
+        data += [1.0 if reverse else 0.0, float(len(segments))]
+        for seg in segments:
+            kind = 1 if isinstance(seg, r3.LineCurve) else 3 if isinstance(seg, r3.PolylineCurve) else 0
+            order, rational, knots, cvs = _nurbs_data().arrays(seg.ToNurbsCurve())
+            data += [kind, order - 1, float(rational), len(knots), len(cvs) // 4, *knots, *cvs]
+    fn, buf = _join_binding(), (ctypes.c_double * len(data))(*data)
+    room, length = 4096, ctypes.c_uint64()
+    for _ in range(2):
+        out = (ctypes.c_double * room)()
+        code = fn(buf, len(data), float(tolerance), out, room, ctypes.byref(length))
+        if code != 4:
+            break
+        room = int(length.value)
+    if code == 1:
+        return None
+    if code != 0:
+        raise NativeNearestError(f"join chain protocol status {code}")
+    return _offset_objects(out[:length.value])[0][0]
+
+
 # Surface offsets (narwhal_pure_core_surface_offset, native/pure_core/src/surface_offset.rs):
 # `offset.surface_offset`'s refinement loop for a NurbsSurface read from its Encode() record,
 # with openNURBS's Evaluate, EvNormal and InsertKnot (eb92af3) in Rust. This is the only route:

@@ -142,7 +142,7 @@ fn cross(a: P3, b: P3) -> P3 {
 fn norm(a: P3) -> f64 {
     dot(a, a).sqrt()
 }
-fn dist(a: P3, b: P3) -> f64 {
+pub(crate) fn dist(a: P3, b: P3) -> f64 {
     norm(sub(a, b))
 }
 /// `offset._unit`.
@@ -175,7 +175,7 @@ fn format_e(v: f64, digits: usize) -> String {
 }
 
 impl Nc {
-    fn count(&self) -> usize {
+    pub(crate) fn count(&self) -> usize {
         self.cvs.len() / 4
     }
     fn view(&self) -> Option<Nurbs<'_>> {
@@ -191,10 +191,10 @@ impl Nc {
     fn point(&self, t: f64) -> P3 {
         self.view().map_or([f64::NAN; 3], |v| v.point(t))
     }
-    fn start(&self) -> P3 {
+    pub(crate) fn start(&self) -> P3 {
         self.point(self.domain().0)
     }
-    fn end(&self) -> P3 {
+    pub(crate) fn end(&self) -> P3 {
         self.point(self.domain().1)
     }
     fn tangent(&self, t: f64) -> Result<P3, String> {
@@ -208,7 +208,7 @@ impl Nc {
             .unwrap_or(false)
     }
     /// `ON_NurbsCurve::Reverse`.
-    fn reversed(&self) -> Nc {
+    pub(crate) fn reversed(&self) -> Nc {
         let mut cvs = Vec::with_capacity(self.cvs.len());
         for c in self.cvs.chunks_exact(4).rev() {
             cvs.extend_from_slice(c);
@@ -230,7 +230,7 @@ impl Nc {
             cvs: vec![a[0], a[1], a[2], 1.0, b[0], b[1], b[2], 1.0],
         }
     }
-    fn polyline(pts: &[P3]) -> Nc {
+    pub(crate) fn polyline(pts: &[P3]) -> Nc {
         Nc {
             kind: KIND_POLYLINE,
             degree: 1,
@@ -332,7 +332,7 @@ fn build(segs: &[OffsetSegment]) -> Result<Option<Object>, String> {
 
 /// One classified piece of the input.
 #[derive(Clone, Debug)]
-enum Piece {
+pub(crate) enum Piece {
     Line(P3, P3, (f64, f64)),
     /// start, a point on it, end, centre, radius, unit normal (direction of travel).
     Arc(P3, P3, P3, P3, f64, P3, (f64, f64)),
@@ -473,7 +473,7 @@ fn offset_line(c: &Nc, a: P3, b: P3, distance: f64, n: P3) -> Result<Offsetted, 
 }
 
 /// What the whole curve is.
-enum Whole {
+pub(crate) enum Whole {
     Circle(P3, f64),
     Arc(P3, f64),
     Line(P3, P3),
@@ -481,7 +481,7 @@ enum Whole {
     Pieces(Vec<Piece>),
 }
 
-fn whole(c: &Nc) -> Whole {
+pub(crate) fn whole(c: &Nc) -> Whole {
     let ps = pieces(c);
     if ps.len() == 1 {
         match ps[0] {
