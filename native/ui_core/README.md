@@ -235,7 +235,9 @@ Command-line modal routing adds `narwhal_ui_route_abi` and
 `narwhal_ui_glyph_abi`, `narwhal_ui_glyph_batch`, `narwhal_ui_glyph_bounds`
 (glyph ABI1), and bounded command-bar layout & immutable revisioned draw/hit-test
 snapshots add `narwhal_ui_cmdbar_abi`, `narwhal_ui_cmdbar_apply`,
-`narwhal_ui_cmdbar_read`, `narwhal_ui_cmdbar_hit` (cmdbar ABI1, `#212`).
+`narwhal_ui_cmdbar_read`, `narwhal_ui_cmdbar_hit` (cmdbar ABI1, `#212`), and command-bar
+mouse text selection adds `narwhal_ui_cmdbar_select_abi`, `_press`, `_drag`, `_release`,
+`_clear`, `_range`, `_row_span` and `narwhal_ui_text_word_bounds` (selection ABI1, `#1028`).
 
 Exact host-substring text metrics/layout adds
 `narwhal_ui_text_layout_abi`, `narwhal_ui_text_metrics_create`,

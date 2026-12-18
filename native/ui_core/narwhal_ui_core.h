@@ -232,6 +232,34 @@ uint32_t narwhal_ui_cmdbar_read(uint64_t handle, uint64_t revision,
     size_t start, NarwhalCmdbarItem *output, size_t capacity, size_t *total);
 uint32_t narwhal_ui_cmdbar_hit(uint64_t handle, uint64_t revision,
     double x, double y, NarwhalCmdbarHit *output, size_t output_bytes);
+
+/* Command-bar text selection ABI 1 (#1028): host-owned 64-byte state, zeroed = none.
+ * Text is UTF-32 code points; columns are code-point indices. Status 0 OK, 1 bad pointer.
+ * press: click count 1 char / 2 word / 3 line within 400 ms & slop px, 4th restarts.
+ * Rows outside [0, rows) clamp to the start of row 0 / end of the last row. */
+typedef struct NarwhalCmdbarSelect {
+    int64_t anchor_row, anchor_lo, anchor_hi, caret_row, caret_col;
+    uint32_t unit, dragging;
+    double last_press_ms;
+    float last_x, last_y;
+} NarwhalCmdbarSelect;
+uint32_t narwhal_ui_cmdbar_select_abi(void);
+uint32_t narwhal_ui_cmdbar_select_press(NarwhalCmdbarSelect *state, const uint32_t *text,
+    size_t len, int64_t row, int64_t col, int64_t rows, double time_ms, float x, float y,
+    double multi_ms, float slop, uint32_t *out_clicks);
+uint32_t narwhal_ui_cmdbar_select_drag(NarwhalCmdbarSelect *state, const uint32_t *text,
+    size_t len, int64_t row, int64_t col, int64_t rows);
+uint32_t narwhal_ui_cmdbar_select_release(NarwhalCmdbarSelect *state);
+uint32_t narwhal_ui_cmdbar_select_clear(NarwhalCmdbarSelect *state);
+/* out: row0, col0, row1, col1 (ordered); out_has 0 when empty. */
+uint32_t narwhal_ui_cmdbar_select_range(const NarwhalCmdbarSelect *state, int64_t *out,
+    uint32_t *out_has);
+uint32_t narwhal_ui_cmdbar_select_row_span(const NarwhalCmdbarSelect *state, int64_t row,
+    size_t len, uint64_t *out, uint32_t *out_has);
+/* Double-click word unit at caret `index`: word chars (alphanumeric, '_') or a
+ * whitespace run; any other character is a unit of its own. out: lo, hi. */
+uint32_t narwhal_ui_text_word_bounds(const uint32_t *text, size_t len, int64_t index,
+    uint64_t *out);
 /* Text Layout ABI 1 (#213): exact host-substring metric cache & text layout.
  * Carries complete font/revision/size/dpi_scale/style/shaping/text/wrap_width epoch.
  * Never sums per-character widths. Stale/mismatched epoch fails closed (status 2).

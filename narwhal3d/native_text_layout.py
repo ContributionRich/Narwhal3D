@@ -602,6 +602,37 @@ class SingleLineTextLayout:
         caret_x, _line = self._session.caret_xy(spans, text, field.caret, provider, epoch=epoch)
         return (caret_x, sel_rect)
 
+    def line_index_at(self, text: str, x: float, *, size: float, dpi_scale: float = 1.0,
+                      font_id: int = 0, measure=None) -> int:
+        """Caret index nearest pixel `x` in one unwrapped line (Rust `index_at`)."""
+        epoch, provider = self._line_epoch(text, size, dpi_scale, font_id, measure)
+        return self._session.index_at([(0, len(text))], text, x, 0, provider, epoch=epoch)
+
+    def line_span_x(self, text: str, lo: int, hi: int, *, size: float, dpi_scale: float = 1.0,
+                    font_id: int = 0, measure=None):
+        """`(x0, x1)` of `text[lo:hi]` in one unwrapped line (Rust `selection_rects`)."""
+        epoch, provider = self._line_epoch(text, size, dpi_scale, font_id, measure)
+        rects = self._session.selection_rects([(0, len(text))], text, (lo, hi), provider,
+                                              epoch=epoch)
+        return (rects[0][1], rects[0][2]) if rects else None
+
+    def _line_epoch(self, text, size, dpi_scale, font_id, measure):
+        key = ("line", text)
+        if key != self._text_key:
+            self._text_rev += 1
+            self._text_key = key
+        epoch = TextMetricEpoch(
+            font_instance=int(font_id) + 1, font_revision=1, size=float(size),
+            dpi_scale=float(dpi_scale), style_revision=1, shaping_epoch=1,
+            text_revision=self._text_rev, wrap_width=0.0,
+        )
+        if self._session is None:
+            self._session = NativeTextLayoutSession(epoch, lib=self._lib)
+        elif epoch != self._epoch:
+            self._session.set_epoch(epoch)
+        self._epoch = epoch
+        return epoch, (_blf_measure_for(font_id, size) if measure is None else measure)
+
 
 def qualify_against_blf(samples: list[tuple[str, float]], font_id: int = 0, size: float = 13.0, dpi_scale: float = 1.0) -> dict:
     """Compare wrap, caret, pointer and selection layout in the supplied BLF context.

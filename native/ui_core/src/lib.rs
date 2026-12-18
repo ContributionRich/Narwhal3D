@@ -7,6 +7,10 @@ mod ai_panel_tests;
 mod allocation_tests;
 mod cmdbar;
 mod cmdbar_ffi;
+pub mod cmdbar_select;
+mod cmdbar_select_ffi;
+#[cfg(test)]
+mod cmdbar_select_tests;
 #[cfg(test)]
 mod cmdbar_tests;
 mod completion;
