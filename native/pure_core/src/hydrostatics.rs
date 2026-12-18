@@ -1122,10 +1122,11 @@ fn record_1d_extrema(
 
 /// Safeguarded Newton-bisection solver for `g(t) = 0` on `[lo_init, hi_init]`
 /// given `eval(t) -> Option<(f_val, df_dt)>` where `f(lo_init)` and `f(hi_init)`
-/// have opposite signs (or one is zero).
+/// have opposite signs, or an endpoint lies within `clamp_tol` of zero.
 fn solve_root_1d(
     lo_init: f64,
     hi_init: f64,
+    clamp_tol: f64,
     eval: &dyn Fn(f64) -> Option<(f64, f64)>,
 ) -> Option<f64> {
     let (f_lo0, _) = eval(lo_init)?;
@@ -1137,6 +1138,12 @@ fn solve_root_1d(
         return Some(hi_init);
     }
     if (f_lo0 > 0.0) == (f_hi0 > 0.0) {
+        if f_lo0.abs() <= clamp_tol && f_lo0.abs() <= f_hi0.abs() {
+            return Some(lo_init);
+        }
+        if f_hi0.abs() <= clamp_tol {
+            return Some(hi_init);
+        }
         return None;
     }
 
@@ -1347,6 +1354,7 @@ fn edge_strictly_side(lo: f64, hi: f64, z_wl: f64, tol: f64) -> Option<bool> {
 struct ClipCtx<'a> {
     sign: f64,
     z_wl: f64,
+    round_eps: f64,
     longitude: LongitudeAxis,
     lo_rule: (&'a [f64], &'a [f64]),
     hi_rule: (&'a [f64], &'a [f64]),
@@ -1372,7 +1380,7 @@ fn integrate_v_clipped(
         let mut acc = Accumulator::new();
         for (&xu, &wu) in nodes.iter().zip(weights) {
             let u = mu + hu * xu;
-            let v_star = solve_root_1d(v0, v1, &|v| {
+            let v_star = solve_root_1d(v0, v1, ctx.round_eps, &|v| {
                 let [p, _, sv] = patch.eval_derivs(u, v)?;
                 Some((p[2] - ctx.z_wl, sv[2]))
             })?;
@@ -1434,7 +1442,7 @@ fn integrate_v_clipped(
 
     // Endpoints + critical points of the waterline curve u -> S(u, v*(u))
     for u_end in [u0, u1] {
-        if let Some(v_star) = solve_root_1d(v0, v1, &|v| {
+        if let Some(v_star) = solve_root_1d(v0, v1, ctx.round_eps, &|v| {
             let [p, _, sv] = patch.eval_derivs(u_end, v)?;
             Some((p[2] - ctx.z_wl, sv[2]))
         }) {
@@ -1447,7 +1455,7 @@ fn integrate_v_clipped(
         u0,
         u1,
         &|u| {
-            let v_star = solve_root_1d(v0, v1, &|v| {
+            let v_star = solve_root_1d(v0, v1, ctx.round_eps, &|v| {
                 let [p, _, sv] = patch.eval_derivs(u, v)?;
                 Some((p[2] - ctx.z_wl, sv[2]))
             })?;
@@ -1485,7 +1493,7 @@ fn integrate_u_clipped(
         let mut acc = Accumulator::new();
         for (&xv, &wv) in nodes.iter().zip(weights) {
             let v = mv + hv * xv;
-            let u_star = solve_root_1d(u0, u1, &|u| {
+            let u_star = solve_root_1d(u0, u1, ctx.round_eps, &|u| {
                 let [p, su, _] = patch.eval_derivs(u, v)?;
                 Some((p[2] - ctx.z_wl, su[2]))
             })?;
@@ -1546,7 +1554,7 @@ fn integrate_u_clipped(
     let mut hi_acc = eval_rule(ctx.hi_rule.0, ctx.hi_rule.1, true)?;
 
     for v_end in [v0, v1] {
-        if let Some(u_star) = solve_root_1d(u0, u1, &|u| {
+        if let Some(u_star) = solve_root_1d(u0, u1, ctx.round_eps, &|u| {
             let [p, su, _] = patch.eval_derivs(u, v_end)?;
             Some((p[2] - ctx.z_wl, su[2]))
         }) {
@@ -1559,7 +1567,7 @@ fn integrate_u_clipped(
         v0,
         v1,
         &|v| {
-            let u_star = solve_root_1d(u0, u1, &|u| {
+            let u_star = solve_root_1d(u0, u1, ctx.round_eps, &|u| {
                 let [p, su, _] = patch.eval_derivs(u, v)?;
                 Some((p[2] - ctx.z_wl, su[2]))
             })?;
@@ -1585,16 +1593,14 @@ fn integrate_clipped_patch(
 ) -> Option<Accumulator> {
     // `patch` CVs are already shifted so `z' = z - z_wl` and `ctx.z_wl == 0.0`.
     let (z_min, z_max) = patch.z_bounds();
-    let z_tol = 1e-12 * (z_max - z_min).max(1.0);
+    let round_eps = ctx.round_eps;
+    let edge_tol = round_eps.max(1e-12 * (z_max - z_min));
 
-    if z_min >= 0.0 {
-        return Some(Accumulator::new());
-    }
-    if (z_max - z_min) <= z_tol && z_min.abs() <= z_tol {
+    if z_min >= -round_eps {
         return Some(Accumulator::new());
     }
 
-    if z_max <= 0.0 {
+    if z_max <= round_eps {
         let mut acc = integrate_full_subpatch(
             patch,
             patch.u0,
@@ -1610,19 +1616,19 @@ fn integrate_clipped_patch(
         )?;
         // Check if any boundary curve of this submerged patch lies identically on z' = 0.
         let (j0_lo, j0_hi) = patch.z_edge_u_bounds(0);
-        if j0_lo.abs() <= z_tol && j0_hi.abs() <= z_tol {
+        if j0_lo.abs() <= edge_tol && j0_hi.abs() <= edge_tol {
             integrate_boundary_waterline_u(patch, patch.v0, ctx.sign, ctx.longitude, &mut acc)?;
         }
         let (j1_lo, j1_hi) = patch.z_edge_u_bounds(patch.order_v - 1);
-        if j1_lo.abs() <= z_tol && j1_hi.abs() <= z_tol {
+        if j1_lo.abs() <= edge_tol && j1_hi.abs() <= edge_tol {
             integrate_boundary_waterline_u(patch, patch.v1, ctx.sign, ctx.longitude, &mut acc)?;
         }
         let (i0_lo, i0_hi) = patch.z_edge_v_bounds(0);
-        if i0_lo.abs() <= z_tol && i0_hi.abs() <= z_tol {
+        if i0_lo.abs() <= edge_tol && i0_hi.abs() <= edge_tol {
             integrate_boundary_waterline_v(patch, patch.u0, ctx.sign, ctx.longitude, &mut acc)?;
         }
         let (i1_lo, i1_hi) = patch.z_edge_v_bounds(patch.order_u - 1);
-        if i1_lo.abs() <= z_tol && i1_hi.abs() <= z_tol {
+        if i1_lo.abs() <= edge_tol && i1_hi.abs() <= edge_tol {
             integrate_boundary_waterline_v(patch, patch.u1, ctx.sign, ctx.longitude, &mut acc)?;
         }
         return Some(acc);
@@ -1635,8 +1641,8 @@ fn integrate_clipped_patch(
     let (v0_lo, v0_hi) = patch.z_edge_u_bounds(0);
     let (v1_lo, v1_hi) = patch.z_edge_u_bounds(patch.order_v - 1);
     if let (Some(s0), Some(s1), Some(zv_sign)) = (
-        edge_strictly_side(v0_lo, v0_hi, ctx.z_wl, z_tol),
-        edge_strictly_side(v1_lo, v1_hi, ctx.z_wl, z_tol),
+        edge_strictly_side(v0_lo, v0_hi, ctx.z_wl, round_eps),
+        edge_strictly_side(v1_lo, v1_hi, ctx.z_wl, round_eps),
         zv_mono,
     ) {
         if s0 != s1 {
@@ -1660,8 +1666,8 @@ fn integrate_clipped_patch(
     let (u0_lo, u0_hi) = patch.z_edge_v_bounds(0);
     let (u1_lo, u1_hi) = patch.z_edge_v_bounds(patch.order_u - 1);
     if let (Some(s0), Some(s1), Some(zu_sign)) = (
-        edge_strictly_side(u0_lo, u0_hi, ctx.z_wl, z_tol),
-        edge_strictly_side(u1_lo, u1_hi, ctx.z_wl, z_tol),
+        edge_strictly_side(u0_lo, u0_hi, ctx.z_wl, round_eps),
+        edge_strictly_side(u1_lo, u1_hi, ctx.z_wl, round_eps),
         zu_mono,
     ) {
         if s0 != s1 {
@@ -1688,8 +1694,8 @@ fn integrate_clipped_patch(
             let [p_b, _, _] = patch.eval_derivs(patch.u1, v_edge)?;
             let fa = p_a[2] - ctx.z_wl;
             let fb = p_b[2] - ctx.z_wl;
-            if (fa < -z_tol && fb > z_tol) || (fa > z_tol && fb < -z_tol) {
-                if let Some(u_split) = solve_root_1d(patch.u0, patch.u1, &|u| {
+            if (fa < -round_eps && fb > round_eps) || (fa > round_eps && fb < -round_eps) {
+                if let Some(u_split) = solve_root_1d(patch.u0, patch.u1, round_eps, &|u| {
                     let [p, su, _] = patch.eval_derivs(u, v_edge)?;
                     Some((p[2] - ctx.z_wl, su[2]))
                 }) {
@@ -1735,6 +1741,13 @@ fn integrate_hull_surface(
     options: HydrostaticOptions,
 ) -> Result<Accumulator, HydrostaticsError> {
     validate_surface(srf)?;
+    let cv_dim = if srf.rational { 4 } else { 3 };
+    let mut max_abs_z = options.waterline_elevation.abs();
+    for c in srf.cvs.chunks_exact(cv_dim) {
+        let z = if srf.rational { c[2] / c[3] } else { c[2] };
+        max_abs_z = max_abs_z.max(z.abs());
+    }
+    let round_eps = (16.0 * f64::EPSILON * max_abs_z.max(1.0)).max(1e-14);
     let patches = srf_to_bezier_patches(srf, options.waterline_elevation)
         .ok_or(HydrostaticsError::EvaluationFailed)?;
     let sign = if orientation_reversed { -1.0 } else { 1.0 };
@@ -1750,6 +1763,7 @@ fn integrate_hull_surface(
     let ctx = ClipCtx {
         sign,
         z_wl: 0.0,
+        round_eps,
         longitude: options.longitude,
         lo_rule: (&lo_nodes, &lo_weights),
         hi_rule: (&hi_nodes, &hi_weights),

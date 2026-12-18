@@ -522,3 +522,90 @@ fn unresolved_interior_contour_fails_closed() {
     .unwrap_err();
     assert_eq!(err, HydrostaticsError::EvaluationFailed);
 }
+
+#[test]
+fn tangent_and_flush_decimal_coordinate_hulls_have_no_dead_zone() {
+    // 1. Sphere tangent from above: 1.2 - 1.0 - 0.2 = -5.55e-17 in IEEE-754 f64
+    let sphere_above = rational_sphere([0.0, 0.0, 1.2], 1.0);
+    let res_above = compute_hydrostatics(
+        &[sphere_above],
+        HydrostaticOptions {
+            waterline_elevation: 0.2,
+            symmetric: false,
+            longitude: LongitudeAxis::X,
+        },
+    )
+    .expect("tangent-above sphere must not hit dead zone");
+    assert_eq!(res_above.displacement, 0.0);
+    assert_eq!(res_above.wetted_surface_area, 0.0);
+    assert_eq!(res_above.waterplane_area, 0.0);
+    assert!(res_above.center_of_buoyancy.is_none());
+
+    // 2. Sphere tangent from below: -0.7 + 1.0 - 0.3 = +5.55e-17 in IEEE-754 f64
+    let sphere_below = rational_sphere([0.0, 0.0, -0.7], 1.0);
+    let res_below = compute_hydrostatics(
+        &[sphere_below],
+        HydrostaticOptions {
+            waterline_elevation: 0.3,
+            symmetric: false,
+            longitude: LongitudeAxis::X,
+        },
+    )
+    .expect("tangent-below sphere must not hit dead zone");
+    assert!((res_below.displacement - (4.0 * PI / 3.0)).abs() <= 1e-9);
+    assert!((res_below.wetted_surface_area - (4.0 * PI)).abs() <= 1e-9);
+    assert!(res_below.waterplane_area.abs() <= 1e-9);
+    let cob = res_below.center_of_buoyancy.unwrap();
+    assert!((cob[2] - (-0.7)).abs() <= 1e-9);
+
+    // 3. Flush decimal box [-0.7, 0.3] at waterline 0.3
+    let flush_top = box_faces([0.0, 10.0], [0.0, 4.0], [-0.7, 0.3], true, true);
+    let res_flush_top = compute_hydrostatics(
+        &flush_top,
+        HydrostaticOptions {
+            waterline_elevation: 0.3,
+            symmetric: false,
+            longitude: LongitudeAxis::X,
+        },
+    )
+    .expect("flush-top decimal box must succeed");
+    assert!((res_flush_top.displacement - 40.0).abs() < 1e-12);
+    assert!((res_flush_top.wetted_surface_area - 68.0).abs() < 1e-12);
+    assert!((res_flush_top.waterplane_area - 40.0).abs() < 1e-12);
+    assert!((res_flush_top.center_of_buoyancy.unwrap()[2] - (-0.2)).abs() < 1e-12);
+    assert!((res_flush_top.center_of_flotation.unwrap()[2] - 0.3).abs() < 1e-12);
+
+    // 4. Flush decimal box [0.2, 1.2] at waterline 0.2 (dry)
+    let flush_bot = box_faces([0.0, 10.0], [0.0, 4.0], [0.2, 1.2], true, true);
+    let res_flush_bot = compute_hydrostatics(
+        &flush_bot,
+        HydrostaticOptions {
+            waterline_elevation: 0.2,
+            symmetric: false,
+            longitude: LongitudeAxis::X,
+        },
+    )
+    .expect("flush-bottom decimal box must succeed");
+    assert_eq!(res_flush_bot.displacement, 0.0);
+    assert_eq!(res_flush_bot.wetted_surface_area, 0.0);
+    assert_eq!(res_flush_bot.waterplane_area, 0.0);
+
+    // 5. Grazing endpoint with +5e-17 rounding noise on lower edge while rest of edge is negative
+    let grazing_edge_face = bilinear_quad(
+        [0.0, 0.0, -0.5],
+        [0.0, 0.0, 0.5],
+        [1.0, 0.0, 5e-17],
+        [1.0, 0.0, 1.0],
+    );
+    let res_grazing = compute_hydrostatics(
+        &[grazing_edge_face],
+        HydrostaticOptions {
+            waterline_elevation: 0.0,
+            symmetric: false,
+            longitude: LongitudeAxis::X,
+        },
+    )
+    .expect("grazing endpoint within round_eps must not fail solve_root_1d");
+    // Trapezoid u in [0, 1] with v*(0)=0.5, v*(1)=0.0 -> area = 0.25
+    assert!((res_grazing.wetted_surface_area - 0.25).abs() < 1e-12);
+}
