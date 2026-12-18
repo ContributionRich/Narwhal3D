@@ -383,20 +383,26 @@ def planar_regions(loops):
 
 
 def _boundary(face):
-    from OCP.BRepTools import BRepTools
-    return BRepTools.OuterWire_s(face)
+    """The face's outer wire. NATIVE (`subshapes_v1` kind 6, BRepTools::OuterWire)."""
+    return _native_parts(_distance_bytes(face), 6)[0]
 
 
 def _loop_samples(loop, per=8):
+    """`per` points per curve of `loop`, at the midpoints of equal composite-parameter steps.
+    NATIVE (`narwhal_geometry_core_wire_samples_v1`, BRepAdaptor_CompCurve)."""
+    import ctypes
+    from .. import native_geometry
+
     pts = []
+    out = (ctypes.c_double * (3 * per))()
     for d in loop:
-        w = wire_from_curve(d)
-        from OCP.BRepAdaptor import BRepAdaptor_CompCurve
-        a = BRepAdaptor_CompCurve(w)
-        t0, t1 = a.FirstParameter(), a.LastParameter()
-        for k in range(per):
-            p = a.Value(t0 + (t1 - t0) * (k + 0.5) / per)
-            pts.append((p.X(), p.Y(), p.Z()))
+        data = _distance_bytes(wire_from_curve(d))
+        with native_geometry._lock:
+            status = int(_native_distance_fn(native_geometry, "wire_samples")(
+                data, len(data), per, out))
+        if status != 0:
+            raise KernelError(f"native wire samples failed ({status})")
+        pts.extend((out[3 * k], out[3 * k + 1], out[3 * k + 2]) for k in range(per))
     return pts
 
 
@@ -1433,7 +1439,7 @@ ANALYTIC_FACE_TYPES = ("PLANE", "CYLINDER", "SPHERE", "CONE", "TORUS",
 
 #: Sub-shape kinds of `narwhal_geometry_core_subshapes_v1` and the class each is read back as.
 _SUBSHAPE_KINDS = {1: "TopoDS_Face", 2: "TopoDS_Edge", 3: "TopoDS_Vertex", 4: "TopoDS_Solid",
-                   5: "TopoDS_Shape"}
+                   5: "TopoDS_Shape", 6: "TopoDS_Wire"}
 #: id(parent) -> (weakref, guard, {kind: [sub-shapes]}): the lists a parent's callers share, so
 #: the same parent yields the very same sub-shape objects on every call.
 _SUBSHAPES = {}
@@ -2720,6 +2726,7 @@ def _native_distance_fn(native_geometry, name):
         "face_plane": [ctypes.c_char_p, sz, dp],
         "schema1_volume": [ctypes.c_char_p, sz, dp],
         "kink_parameters": [ctypes.c_char_p, sz, dp, sz],
+        "wire_samples": [ctypes.c_char_p, sz, ctypes.c_uint32, dp],
         "edge_ends": [ctypes.c_char_p, sz, ctypes.c_uint64, dp, ctypes.POINTER(ctypes.c_uint64)],
         "binary_format": [],
         "validation_threads": [ctypes.c_uint32],

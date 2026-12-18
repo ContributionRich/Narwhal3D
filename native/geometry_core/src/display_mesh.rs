@@ -24,6 +24,12 @@ extern "C" {
         sink_context: *mut c_void,
         sink: unsafe extern "C" fn(*mut c_void, *const f64, usize),
     ) -> i32;
+    fn narwhal_occt_adapter_wire_samples(
+        data: *const u8,
+        length: usize,
+        per: u32,
+        out: *mut f64,
+    ) -> i32;
     fn narwhal_occt_adapter_edge_ends(
         data: *const u8,
         length: usize,
@@ -884,6 +890,54 @@ pub unsafe extern "C" fn narwhal_geometry_core_part_info_v1(
     .unwrap_or(ERROR_UNEXPECTED_FAILURE)
 }
 
+/// Most samples one [`wire_samples`] call takes.
+pub const MAX_WIRE_SAMPLES: u32 = 1 << 16;
+
+/// `per` points along the ONE wire in `brep`, at the midpoints of `per` equal steps of its
+/// composite parameter, flattened `xyz`. `ERROR_INVALID_ARGUMENT` unless exactly one wire.
+pub fn wire_samples(brep: &[u8], per: u32) -> Result<Vec<f64>, i64> {
+    if per == 0 || per > MAX_WIRE_SAMPLES {
+        return Err(ERROR_INVALID_ARGUMENT);
+    }
+    let mut out = vec![0.0f64; 3 * per as usize];
+    let status = unsafe {
+        narwhal_occt_adapter_wire_samples(brep.as_ptr(), brep.len(), per, out.as_mut_ptr())
+    };
+    if status != ADAPTER_OK {
+        return Err(adapter_error(status));
+    }
+    Ok(out)
+}
+
+/// [`wire_samples`] into `output` (3 * `per` doubles): 0 or a negative error.
+/// # Safety
+/// `input` readable for `input_length` bytes, `output` writable for 3 * `per` f64s.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_wire_samples_v1(
+    input: *const u8,
+    input_length: usize,
+    per: u32,
+    output: *mut f64,
+) -> i64 {
+    catch_unwind(AssertUnwindSafe(|| {
+        if input_length == 0 || output.is_null() || !span_metadata_is_valid(input, input_length) {
+            return ERROR_INVALID_ARGUMENT;
+        }
+        if input_length > MAX_BUFFER_BYTES {
+            return ERROR_LIMIT_EXCEEDED;
+        }
+        let brep = unsafe { std::slice::from_raw_parts(input, input_length) };
+        match wire_samples(brep, per) {
+            Ok(points) => {
+                unsafe { ptr::copy_nonoverlapping(points.as_ptr(), output, points.len()) };
+                0
+            }
+            Err(code) => code,
+        }
+    }))
+    .unwrap_or(ERROR_UNEXPECTED_FAILURE)
+}
+
 /// Oriented world end points `[first xyz, last xyz]` of unique edge `index` (1-based), in
 /// its topological walking direction. `Err((ERROR_INVALID_ARGUMENT, edge count))` when out
 /// of range; `ERROR_POLICY_REFUSED` for a degenerated edge or a missing vertex.
@@ -1134,7 +1188,7 @@ pub unsafe extern "C" fn narwhal_geometry_core_subshapes_v1(
 ) -> i64 {
     catch_unwind(AssertUnwindSafe(|| {
         if input_length == 0
-            || !(1..=5).contains(&kind)
+            || !(1..=6).contains(&kind)
             || !span_metadata_is_valid(input, input_length)
             || (capacity != 0 && !span_metadata_is_valid(output.cast_const(), capacity))
         {
@@ -1720,6 +1774,45 @@ mod tests {
     }
 
     #[test]
+    fn wire_samples_and_outer_wires() {
+        // An L polyline: parameter 0..1 on the first edge (length 2), 1..2 on the second (3).
+        let wire = crate::recipe_profiles::wire_bytes(
+            br#"{"ctype":"polyline","points":[[0,0,0],[2,0,0],[2,3,0]]}"#,
+            false,
+        )
+        .unwrap();
+        let points = wire_samples(&wire, 4).unwrap();
+        let close = |a: &[f64], b: [f64; 3]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-12);
+        assert!(close(&points[0..3], [0.5, 0.0, 0.0]), "{points:?}");
+        assert!(close(&points[3..6], [1.5, 0.0, 0.0]), "{points:?}");
+        assert!(close(&points[6..9], [2.0, 0.75, 0.0]), "{points:?}");
+        assert!(close(&points[9..12], [2.0, 2.25, 0.0]), "{points:?}");
+        assert_eq!(wire_samples(&wire, 0), Err(ERROR_INVALID_ARGUMENT));
+        let cube = replayed(r#"{"kind":"box","dx":1,"dy":2,"dz":3}"#);
+        assert_eq!(wire_samples(&cube, 4), Err(ERROR_INVALID_ARGUMENT));
+        // A drilled face's OUTER wire is its 4-edge rectangle, never the hole's circle.
+        let drilled = replayed(
+            r#"{"kind":"boolean","op":"DIFFERENCE","a":{"kind":"box","dx":4,"dy":4,"dz":1},"b":{"kind":"cylinder","radius":1,"height":3,"xform":[1,0,0,2, 0,1,0,2, 0,0,1,-1, 0,0,0,1]}}"#,
+        );
+        let holed: Vec<Vec<u8>> = subshapes(&drilled, 1)
+            .unwrap()
+            .into_iter()
+            .filter(|f| subshapes(f, 2).unwrap().len() == 5)
+            .collect();
+        assert_eq!(
+            holed.len(),
+            2,
+            "top and bottom: a rectangle and a circle each"
+        );
+        for face in &holed {
+            let outer = subshapes(face, 6).unwrap();
+            assert_eq!(outer.len(), 1);
+            assert_eq!(subshapes(&outer[0], 2).unwrap().len(), 4);
+        }
+        assert_eq!(subshapes(&cube, 6).unwrap_err().code, ERROR_POLICY_REFUSED);
+    }
+
+    #[test]
     fn edge_ends_follow_the_edge_walking_direction() {
         // A degree-1 polyline wire: its two edges walk (0,0,0)->(2,0,0)->(2,3,0).
         let wire = crate::recipe_profiles::wire_bytes(
@@ -1913,7 +2006,7 @@ mod tests {
         assert_eq!(subshapes(&cube, 4).unwrap().len(), 1);
         assert_eq!(subshapes(&cube, 5).unwrap_err().code, ERROR_POLICY_REFUSED);
         assert_eq!(
-            subshapes(&cube, 6).unwrap_err().code,
+            subshapes(&cube, 7).unwrap_err().code,
             ERROR_INVALID_ARGUMENT
         );
     }

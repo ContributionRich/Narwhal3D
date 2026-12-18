@@ -2,6 +2,8 @@
 // document_proxy_tessellation). DISPLAY ONLY: the mesh is computed on a mesh-free copy
 // of the shape and is never document geometry.
 #include <BRepMesh_IncrementalMesh.hxx>
+#include <BRepAdaptor_CompCurve.hxx>
+#include <BRepTools.hxx>
 #include <OSD_ThreadPool.hxx>
 #include <TopoDS_Iterator.hxx>
 #include <IMeshTools_Parameters.hxx>
@@ -663,14 +665,14 @@ bool topology_kind(const std::uint32_t kind, TopAbs_ShapeEnum& type) {
 // occt_backend.unique_faces / _unique_edges / _unique_vertices: every unique sub-shape of
 // `kind` (1 face, 2 edge, 3 vertex) in TopExp::MapShapes order, each streamed to `sink` as
 // its own BinTools blob (the map key: its location and orientation as first met).
-// Kinds 4 (solid occurrences in explorer order) and 5 (a compound's direct children) are
-// traversals, not unique maps.
+// Kinds 4 (solid occurrences in explorer order), 5 (a compound's direct children) and 6 (a
+// face's outer wire) are traversals, not unique maps.
 extern "C" std::int32_t narwhal_occt_adapter_subshapes(
     const std::uint8_t* data, const std::size_t length, const std::uint32_t kind,
     void* const sink_context, void (*const sink)(void*, const std::uint8_t*, std::size_t)) noexcept {
   TopAbs_ShapeEnum type = TopAbs_SHAPE;
   if (data == nullptr || length == 0 || sink == nullptr ||
-      !(kind == 4 || kind == 5 || topology_kind(kind, type))) {
+      !(kind == 4 || kind == 5 || kind == 6 || topology_kind(kind, type))) {
     return kInvalidArgument;
   }
   TopoDS_Shape shape;
@@ -694,6 +696,15 @@ extern "C" std::int32_t narwhal_occt_adapter_subshapes(
       // and orientation composed); anything but a compound is kPolicyRefused.
       if (shape.ShapeType() != TopAbs_COMPOUND) return kPolicyRefused;
       for (TopoDS_Iterator it(shape); it.More(); it.Next()) emit(it.Value());
+      return kOk;
+    }
+    if (kind == 6) {
+      // occt_backend._boundary: a FACE's outer wire (BRepTools::OuterWire); kPolicyRefused
+      // for anything but a face or a face without one.
+      if (shape.ShapeType() != TopAbs_FACE) return kPolicyRefused;
+      const TopoDS_Wire outer = BRepTools::OuterWire(TopoDS::Face(shape));
+      if (outer.IsNull()) return kPolicyRefused;
+      emit(outer);
       return kOk;
     }
     ShapeMap parts;
@@ -945,6 +956,41 @@ extern "C" std::int32_t narwhal_occt_adapter_edge_ends(const std::uint8_t* data,
     out[3] = b.X();
     out[4] = b.Y();
     out[5] = b.Z();
+    return kOk;
+  } catch (const Standard_Failure&) {
+    return kKernelFailure;
+  } catch (...) {
+    return kUnexpectedFailure;
+  }
+}
+
+// occt_backend._loop_samples: `per` points along the ONE wire in `data`, at the midpoints of
+// `per` equal steps of its composite parameter (BRepAdaptor_CompCurve) -> out[3 * per].
+// kInvalidArgument when `data` does not hold exactly one wire or `per` is 0.
+extern "C" std::int32_t narwhal_occt_adapter_wire_samples(const std::uint8_t* data,
+                                                          const std::size_t length,
+                                                          const std::uint32_t per,
+                                                          double* const out) noexcept {
+  if (data == nullptr || length == 0 || out == nullptr || per == 0) return kInvalidArgument;
+  TopoDS_Shape shape;
+  try {
+    shape = decoded_distance_shape(data, length);
+  } catch (...) {
+    return kMalformedBrep;
+  }
+  try {
+    ShapeMap wires;
+    map_shapes(shape, TopAbs_WIRE, wires);
+    if (wires.Extent() != 1) return kInvalidArgument;
+    const BRepAdaptor_CompCurve curve(TopoDS::Wire(wires.FindKey(1)));
+    const double t0 = curve.FirstParameter();
+    const double t1 = curve.LastParameter();
+    for (std::uint32_t k = 0; k < per; ++k) {
+      const gp_Pnt p = curve.Value(t0 + (t1 - t0) * (k + 0.5) / per);
+      out[3 * k] = p.X();
+      out[3 * k + 1] = p.Y();
+      out[3 * k + 2] = p.Z();
+    }
     return kOk;
   } catch (const Standard_Failure&) {
     return kKernelFailure;

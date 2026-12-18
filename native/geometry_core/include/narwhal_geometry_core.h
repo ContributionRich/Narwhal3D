@@ -187,6 +187,9 @@ int64_t narwhal_geometry_core_kink_parameters_v1(const uint8_t*, size_t, double*
 /* Oriented end points [first xyz, last xyz] of unique edge `index` (1-based) -> 0; -1 with
  * *count = edge count when out of range; -7 for a degenerated edge or a missing vertex. */
 int64_t narwhal_geometry_core_edge_ends_v1(const uint8_t*, size_t, uint64_t, double*, uint64_t*);
+/* `per` points along the ONE wire in the input at the midpoints of equal composite-parameter
+ * steps -> out[3 * per]; 0 or a negative error. */
+int64_t narwhal_geometry_core_wire_samples_v1(const uint8_t*, size_t, uint32_t, double*);
 /* How each split curve meets a ONE-face surface: UTF-8 JSON {"a": recipe, "curves":
  * [[curve, normal|null], ...]} -> one code per curve into out (0 on the surface, 1 projected
  * along its plane normal, 2 pulled by closest points, 3 misses). Returns the curve count

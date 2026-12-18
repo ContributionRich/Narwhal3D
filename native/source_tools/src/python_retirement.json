@@ -3310,6 +3310,35 @@
       "note": "Only the OCP TopExp_Explorer read-back of the native split result is retired; the split itself was already native. Parity against the OCP read-back on 7 cutter sets (1 to 4 pieces: circles, crossing lines, nested circles, a miss): identical type, area, bounds and order, 0 differences."
     },
     {
+      "id": "occt-python-planar-region-boundaries",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "_boundary",
+        "_loop_samples",
+        "planar_regions"
+      ],
+      "inline": true,
+      "bytes": 441,
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/display_mesh.rs narwhal_geometry_core_subshapes_v1 kind 6 (BRepTools::OuterWire) and narwhal_geometry_core_wire_samples_v1 (BRepAdaptor_CompCurve midpoint samples)",
+      "status": "retired",
+      "reachable": "PlanarSrf hole nesting and duplicate-loop collapse (bridge.make_planar_srf through planar_regions)",
+      "evidence": {
+        "tests": [
+          "native/geometry_core/src/display_mesh.rs",
+          "spike/test_extrude_preview.py"
+        ],
+        "mutants": [
+          "samples at step starts: wire_samples_and_outer_wires RED",
+          "last wire instead of the outer wire: wire_samples_and_outer_wires RED",
+          "several wires accepted: wire_samples_and_outer_wires RED",
+          "host samples scaled off their loop: test_extrude_preview annular face loops RED",
+          "host boundary is the whole face: test_extrude_preview annular face loops RED"
+        ]
+      },
+      "note": "Parity against the OCP implementation on 7 loop sets (holes, nested islands, duplicates, overlaps, mixed line loops): 33 identical sample, boundary and planar_regions results, 0 differences. Equivalent mutant: the first stored wire instead of BRepTools::OuterWire -- every _boundary input is a single-loop face (face_from_curve_loops([loop])), and the planar_face replay refuses a hole listed first."
+    },
+    {
       "id": "document-worker-dead-exclusive-volume",
       "python_file": "narwhal3d/document_worker.py",
       "symbols": [
