@@ -4408,48 +4408,49 @@ def import_step(path, unit="MM"):
 
     Returns ``{"solids": [...], "shells": [...], "faces": [...], "edges": [nurbs dict],
     "file_units": [names]}`` -- the top-level pieces, each only once (a face inside a
-    shell is part of the shell). Raises KernelError naming the reader's status.
+    shell is part of the shell). Raises KernelError naming the reader's status. NATIVE
+    (`narwhal_geometry_core_step_import_v1`); Python only reads the pieces back.
     """
-    _need()
-    from OCP.collections import Sequence_TCollection_AsciiString as _Seq
-    from OCP.IFSelect import IFSelect_ReturnStatus
-    from OCP.Interface import Interface_Static
-    from OCP.STEPControl import STEPControl_Reader
-    from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_SHELL, TopAbs_SOLID
-    from OCP.TopExp import TopExp_Explorer
-    from OCP.TopoDS import TopoDS
+    import ctypes
+    import json
+    import os
+    from .. import native_geometry
 
-    reader = STEPControl_Reader()          # creating it registers the unit statics
-    saved = Interface_Static.CVal_s("xstep.cascade.unit")
-    try:
-        if not Interface_Static.SetCVal_s("xstep.cascade.unit", str(unit)):
-            raise KernelError(f"OCCT does not know the unit {unit!r}")
-        status = reader.ReadFile(str(path))
-        if status != IFSelect_ReturnStatus.IFSelect_RetDone:
-            raise KernelError(f"the STEP reader could not read {path} ({status.name})")
-        lengths, angles, solid_angles = _Seq(), _Seq(), _Seq()
-        reader.FileUnits(lengths, angles, solid_angles)
-        file_units = [lengths.Value(i).ToCString() for i in range(1, lengths.Length() + 1)]
-        reader.TransferRoots()
-        shape = reader.OneShape()
-    finally:
-        Interface_Static.SetCVal_s("xstep.cascade.unit", saved or "MM")
-    out = {"solids": [], "shells": [], "faces": [], "edges": [], "file_units": file_units}
-    if shape is None or shape.IsNull():
-        return out
-    for kind, avoid, key, cast in ((TopAbs_SOLID, None, "solids", TopoDS.Solid),
-                                   (TopAbs_SHELL, TopAbs_SOLID, "shells", TopoDS.Shell),
-                                   (TopAbs_FACE, TopAbs_SHELL, "faces", TopoDS.Face)):
-        exp = TopExp_Explorer(shape, kind) if avoid is None else \
-            TopExp_Explorer(shape, kind, avoid)
-        while exp.More():
-            out[key].append(cast(exp.Current()))
-            exp.Next()
-    exp = TopExp_Explorer(shape, TopAbs_EDGE, TopAbs_FACE)
-    while exp.More():
-        out["edges"].append(_edge_dict(TopoDS.Edge(exp.Current())))
-        exp.Next()
-    return out
+    _need()
+    raw_path = os.fsencode(os.fspath(path))
+    if b"\0" in raw_path or b"\0" in str(unit).encode():
+        raise KernelError("a STEP path or unit cannot contain NUL")
+    with native_geometry._lock:
+        binding = native_geometry._load_locked()
+        if binding is None or not hasattr(binding.library, "narwhal_geometry_core_step_import_v1"):
+            raise KernelError("native STEP import unavailable")
+        fn = binding.library.narwhal_geometry_core_step_import_v1
+        bytep = ctypes.POINTER(ctypes.c_ubyte)
+        fn.argtypes = [ctypes.c_char_p, ctypes.c_char_p, bytep, ctypes.c_size_t]
+        fn.restype = ctypes.c_int64
+        size = int(fn(raw_path, str(unit).encode(), None, 0))
+        if size > 0:
+            out = (ctypes.c_ubyte * size)()
+            written = int(fn(raw_path, str(unit).encode(), out, size))
+            if written != size:
+                raise KernelError(f"native STEP import changed size ({written})")
+    if size == -7:
+        raise KernelError(f"OCCT does not know the unit {unit!r}")
+    if size <= 0:
+        raise KernelError(f"the STEP reader could not read {path} ({size})")
+    packed = bytes(out)
+    n = int.from_bytes(packed[:4], "little")
+    header = json.loads(packed[4:4 + n])
+    result = {"solids": [], "shells": [], "faces": [], "edges": [],
+              "file_units": list(header["file_units"])}
+    types = {"solids": "TopoDS_Solid", "shells": "TopoDS_Shell", "faces": "TopoDS_Face",
+             "edges": "TopoDS_Edge"}
+    at = 4 + n
+    for kind, length in header["pieces"]:
+        piece = shape_from_bytes(packed[at:at + length], as_type=types[kind])
+        at += length
+        result[kind].append(_edge_dict(piece) if kind == "edges" else piece)
+    return result
 
 
 def export_step(shape, path, unit="MM"):

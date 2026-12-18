@@ -5,7 +5,11 @@
 #include <IFSelect_ReturnStatus.hxx>
 #include <Interface_Static.hxx>
 #include <STEPControl_StepModelType.hxx>
+#include <NCollection_Sequence.hxx>
+#include <STEPControl_Reader.hxx>
+#include <TCollection_AsciiString.hxx>
 #include <STEPControl_Writer.hxx>
+#include <TopExp_Explorer.hxx>
 
 #include <mutex>
 
@@ -119,4 +123,75 @@ extern "C" std::int32_t narwhal_occt_adapter_step_unit_static(const std::uint32_
   } catch (...) {
     return kUnexpectedFailure;
   }
+}
+
+// Native STEP import: occt_backend.import_step without Python. Reads `path` converting its
+// length unit into `unit` (xstep.cascade.unit, restored afterwards) and returns an owned blob:
+// the file's length-unit names each ending in '\n', a NUL, then the top-level pieces, each
+// {kind byte (0 solid, 1 shell outside a solid, 2 face outside a shell, 3 edge outside a
+// face), u64 little-endian length, BinTools bytes}. nullptr with *status on failure:
+// kPolicyRefused for a unit OCCT does not know, kKernelFailure when the reader fails.
+extern "C" void* narwhal_occt_adapter_step_import(const char* const path,
+                                                  const char* const unit,
+                                                  std::int32_t* const status) noexcept {
+  if (status == nullptr) return nullptr;
+  if (path == nullptr || unit == nullptr) {
+    *status = kInvalidArgument;
+    return nullptr;
+  }
+  try {
+    TopoDS_Shape shape;
+    std::string units;
+    {
+      std::lock_guard<std::mutex> guard(step_statics_lock());
+      STEPControl_Reader reader;  // registers the unit statics
+      const char* key = "xstep.cascade.unit";
+      const char* current = Interface_Static::CVal(key);
+      const std::string saved = current == nullptr ? "" : current;
+      struct Restore {
+        const char* key;
+        const std::string& saved;
+        ~Restore() { Interface_Static::SetCVal(key, saved.empty() ? "MM" : saved.c_str()); }
+      } restore{key, saved};
+      if (!Interface_Static::SetCVal(key, unit)) {
+        *status = kPolicyRefused;
+        return nullptr;
+      }
+      if (reader.ReadFile(path) != IFSelect_RetDone) {
+        *status = kKernelFailure;
+        return nullptr;
+      }
+      NCollection_Sequence<TCollection_AsciiString> lengths, angles, solid_angles;
+      reader.FileUnits(lengths, angles, solid_angles);
+      for (int i = 1; i <= lengths.Length(); ++i) {
+        units += lengths.Value(i).ToCString();
+        units += '\n';
+      }
+      reader.TransferRoots();
+      shape = reader.OneShape();
+    }
+    std::string out = units;
+    out.push_back('\0');
+    auto piece = [&](const std::uint8_t kind, const TopoDS_Shape& part) {
+      const std::string bytes = serialize_shape(part);
+      out.push_back(static_cast<char>(kind));
+      std::uint64_t size = bytes.size();
+      for (int b = 0; b < 8; ++b) out.push_back(static_cast<char>((size >> (8 * b)) & 0xFF));
+      out += bytes;
+    };
+    if (!shape.IsNull()) {
+      for (TopExp_Explorer e(shape, TopAbs_SOLID); e.More(); e.Next()) piece(0, e.Current());
+      for (TopExp_Explorer e(shape, TopAbs_SHELL, TopAbs_SOLID); e.More(); e.Next()) piece(1, e.Current());
+      for (TopExp_Explorer e(shape, TopAbs_FACE, TopAbs_SHELL); e.More(); e.Next()) piece(2, e.Current());
+      for (TopExp_Explorer e(shape, TopAbs_EDGE, TopAbs_FACE); e.More(); e.Next()) piece(3, e.Current());
+    }
+    auto* blob = new NativeBlob{std::move(out)};
+    *status = kOk;
+    return blob;
+  } catch (const Standard_Failure&) {
+    *status = kKernelFailure;
+  } catch (...) {
+    *status = kUnexpectedFailure;
+  }
+  return nullptr;
 }
