@@ -7161,6 +7161,28 @@
       },
       "issue": 496,
       "note": "Only a redundant 25-line transport wrapper retired; no new geometry algorithm, speedup, C++ change or completion of all issue acceptance criteria claimed. Existing Rust prism tests cover planar fast-path/full-check selection, self-intersection and invalid hole loops. Existing host/SDK coverage retained; only tests calling the deleted wrapper or wrapping that symbol were rewired. Cache suite unchanged because it already counts from_recipe."
+    },
+    {
+      "id": "ellipsoid-three-axis-input-role-session",
+      "python_file": "narwhal3d/solid_commands.py",
+      "symbols": [
+        "EllipsoidCmd"
+      ],
+      "bytes": 1481,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/other_commands/ellipsoid.rs other_commands::ellipsoid::v1::Session",
+      "status": "twin",
+      "reachable": "runtime activation is deferred; Python EllipsoidCmd still handles production Ellipsoid dispatch",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/other_commands_ellipsoid.rs"
+        ],
+        "mutants": [
+          "native/command_core/src/other_commands/ellipsoid.rs accept_second_half_length emits service request instead of advancing to ThirdHalfLength: no_request_or_ready_after_second_half_length RED, restored GREEN"
+        ]
+      },
+      "issue": 709,
+      "note": "Offline V1 foundation for Ellipsoid three-axis input-role session (#709); 0 B retired pending qualified host activation."
     }
   ],
   "tooling_entries": [
