@@ -9,7 +9,7 @@ pub mod cmdbar;
 mod cmdbar_ffi;
 #[cfg(test)]
 mod cmdbar_tests;
-mod completion;
+pub mod completion;
 mod completion_ffi;
 #[cfg(test)]
 mod completion_tests;

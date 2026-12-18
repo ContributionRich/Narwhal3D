@@ -209,3 +209,26 @@ fn set_display_mode_typed_on_the_command_line_changes_the_viewport() {
     let (_, shaded) = fx.viewport(Mode::Shaded);
     assert!(above_band(&f) != above_band(&shaded));
 }
+
+#[test]
+fn a_typed_line_is_drawn_and_undo_removes_it() {
+    let fx = Fixture::new("line");
+    let (scene, base) = fx.viewport(Mode::Shaded);
+    let f = fx.frame(&["--type", "Line\\n0,-25,0\\n40,-25,0\\n"]);
+    // The exact line's midpoint is drawn dark (default layer colour) on the grid.
+    let (mx, my) = narwhal_host::snap::project(&scene.camera, [20.0, -25.0, 0.0]).unwrap();
+    let dark = (-2..=2).any(|dy: i32| {
+        let c = px(&f, mx as u32, (my as i32 + dy) as u32);
+        c.iter().all(|&v| v < 60)
+    });
+    assert!(dark, "line drawn at its midpoint");
+    assert!(above_band(&f) != above_band(&base));
+    let (_, msg) = census(&f, (0, W), history_rows(), console_bg());
+    assert!(msg > 40, "\"Created line\" in the transcript: {msg}");
+    // One Undo record: Undo restores the viewport exactly.
+    let undone = fx.frame(&["--type", "Line\\n0,-25,0\\n40,-25,0\\nUndo\\n"]);
+    assert!(
+        above_band(&undone) == above_band(&base),
+        "undo restores the view"
+    );
+}

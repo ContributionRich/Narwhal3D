@@ -1,19 +1,22 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The host's UI band below the 3D viewport: the command line (ui_core cmdbar layout,
-//! one transcript row above the prompt) and the ui_core status bar along the bottom.
-//! Encoded as a ui_core draw list (ABI 4) and painted by
-//! `narwhal_ui_paint_wgpu::Painter` after the viewport pass, in the same frame.
+//! The host's UI, encoded as one ui_core draw list (ABI 4) per frame and painted by
+//! `narwhal_ui_paint_wgpu::Painter` after the viewport pass:
 //!
-//! Live state: the typed line with caret/selection, the transcript, cursor coordinates
-//! on the world XY plane, and the Grid Snap / Ortho / Gumball toggles (clicks are
-//! decided by ui_core `statusbar::decide_click`).
+//! * the command line below the viewport (ui_core cmdbar layout: one transcript row,
+//!   the prompt with clickable option segments, the typed line with caret/selection);
+//! * the command-name completion popup above it (ui_core completion layout);
+//! * the status bar along the bottom (ui_core statusbar model and click decisions);
+//! * viewport marks: point objects, the running command's rubber band and the active
+//!   object snap. These are display only.
+//!
+//! Every layout is computed once per encode and kept, so clicks hit-test exactly what
+//! was drawn (ui_core's draw/hit identity).
 
-use crate::camera::Camera;
 use crate::cmdline::{CommandLine, Outcome, PROMPT};
 use crate::render::Gpu;
-use narwhal_ui_core::cmdbar::{self, LayoutParams};
+use narwhal_ui_core::cmdbar::{self, CmdbarSnapshot, LayoutParams, SegmentInput};
+use narwhal_ui_core::completion::{self, CompletionEntryInput, CompletionLayoutParams};
 use narwhal_ui_core::draw_list::{DrawList, DrawListError};
-use narwhal_ui_core::grid_render::GridSettings;
 use narwhal_ui_core::routing::Key;
 use narwhal_ui_core::statusbar;
 use narwhal_ui_core::theme::{token_rgb, ThemeId};
@@ -28,6 +31,10 @@ pub const LINE_H: f64 = 18.0;
 pub const PAD_X: f64 = 8.0;
 pub const PAD_Y: f64 = 4.0;
 pub const FONT_PX: f64 = 12.0;
+/// OURS: completion popup rows.
+pub const MAX_COMPLETIONS: usize = 8;
+/// OURS: point object marker half-size in pixels.
+pub const POINT_HALF_PX: f64 = 2.5;
 /// Baseline above a row's bottom edge.
 const BASELINE: f64 = 5.0;
 pub const THEME: ThemeId = ThemeId::Dark;
@@ -51,21 +58,84 @@ pub fn token(name: &str) -> [f64; 4] {
     ]
 }
 
-/// What a host event did, for the caller to act on.
+/// What a key did, for the caller to act on.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
     None,
     Redraw,
-    /// A command line to execute (the host's command table decides).
+    /// A submitted line (idle: a command name; in a command: its input, maybe empty).
     Run(String),
     /// Esc on an empty line.
     Cancel,
+    Tab,
+    Clipboard(String),
+    Paste,
+    Undo,
+    Redo,
+}
+
+/// What a left click hit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Click {
+    /// Not the UI: the viewport takes it.
+    Viewport,
+    /// The UI band took it (status pane, prompt, nothing to do).
+    Band,
+    /// A prompt option segment: feed this token to the running command.
+    Option(String),
+    /// A completion row: run this command.
+    Completion(String),
+}
+
+/// Display-only marks over the viewport, in frame pixels (y down).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Marks {
+    /// Point objects: position, colour.
+    pub points: Vec<((f64, f64), [f64; 4])>,
+    /// Rubber-band segments of the running command.
+    pub preview: Vec<[(f64, f64); 2]>,
+    /// The active object snap: position and its name.
+    pub snap: Option<((f64, f64), &'static str)>,
+}
+
+/// One prompt piece: its text and, for an option field, the token a click feeds.
+pub fn prompt_segments(prompt: &str) -> Vec<(String, Option<String>)> {
+    // MEASURED (pure_core options_prompt::assemble): "Base ( F1  F2=V ):", fields
+    // separated by two spaces; enum value prompts use the same brackets.
+    let (Some(open), true) = (prompt.find(" ( "), prompt.ends_with(" ):")) else {
+        return vec![(prompt.to_string(), None)];
+    };
+    let inner = &prompt[open + 3..prompt.len() - 3];
+    let mut out = vec![(prompt[..open + 3].to_string(), None)];
+    for (i, field) in inner.split("  ").enumerate() {
+        if i > 0 {
+            out.push(("  ".into(), None));
+        }
+        let token = field.split('=').next().unwrap_or(field).to_string();
+        out.push((field.to_string(), Some(token)));
+    }
+    out.push((" ):".into(), None));
+    out
+}
+
+struct Layout {
+    height: u32,
+    cmd: CmdbarSnapshot,
+    /// Option tokens by segment `option_index`.
+    options: Vec<String>,
+    popup: Option<completion::CompletionSnapshot>,
 }
 
 pub struct HostUi {
     pub cmd: CommandLine,
+    /// The running command's prompt; `None` shows the idle "Command:".
+    pub prompt: Option<String>,
+    pub completions: Vec<String>,
+    pub highlight: usize,
+    pub marks: Marks,
     state: Map<String, Value>,
     unimplemented: BTreeSet<String>,
+    layout: Option<Layout>,
 }
 
 impl Default for HostUi {
@@ -82,11 +152,16 @@ impl HostUi {
             .unwrap_or_default();
         Self {
             cmd: CommandLine::new(),
+            prompt: None,
+            completions: Vec::new(),
+            highlight: 0,
+            marks: Marks::default(),
             state,
             unimplemented: statusbar::STATUSBAR_UNIMPLEMENTED
                 .iter()
                 .map(|s| s.to_string())
                 .collect(),
+            layout: None,
         }
     }
 
@@ -98,7 +173,7 @@ impl HostUi {
         }
     }
 
-    fn toggle(&mut self, key: &str) {
+    pub fn toggle(&mut self, key: &str) {
         let on = !self.flag(key);
         match self.state.get_mut(key) {
             Some(Value::Object(o)) => {
@@ -117,39 +192,40 @@ impl HostUi {
             .map(|(x, y, z)| [x, y, z])
     }
 
-    /// Cursor moved to viewport pixel (x, y): the readout shows where the cursor ray
-    /// meets the world XY plane, on the grid when Grid Snap is on; off-plane, "-".
-    pub fn cursor(&mut self, camera: &Camera, x: f64, y: f64) {
-        let inside = (0.0..camera.width).contains(&x) && (0.0..camera.height).contains(&y);
-        let hit = inside.then(|| camera.ray(x, y)).and_then(|(o, d)| {
-            (d[2].abs() > 1e-12)
-                .then(|| -o[2] / d[2])
-                .filter(|t| *t > 0.0)
-                .map(|t| [o[0] + d[0] * t, o[1] + d[1] * t])
-        });
-        let value = match hit {
-            Some([mut px, mut py]) => {
-                if self.flag("grid_snap") {
-                    let s = GridSettings::default().spacing;
-                    px = (px / s).round() * s;
-                    py = (py / s).round() * s;
-                }
-                // -0.000 reads badly.
-                json!([px + 0.0, py + 0.0, 0.0])
-            }
-            None => Value::Null,
-        };
-        self.state.insert("coordinates".into(), value);
+    /// The status bar readout (`None`: the cursor is not over the construction plane).
+    pub fn set_coordinates(&mut self, p: Option<[f64; 3]>) {
+        let v = p.map_or(Value::Null, |p| json!([p[0] + 0.0, p[1] + 0.0, p[2] + 0.0]));
+        self.state.insert("coordinates".into(), v);
     }
 
     /// A key press while the command line has focus (it always does in this host).
     pub fn key(&mut self, key: Key, mods: u32, text: &str) -> Action {
+        // Up/Down move the completion highlight while the popup is open (ui.py UP/DOWN).
+        if !self.completions.is_empty() && matches!(key, Key::Up | Key::Down) && mods == 0 {
+            let n = self.completions.len();
+            self.highlight = if key == Key::Up {
+                (self.highlight + 1).min(n - 1)
+            } else {
+                self.highlight.saturating_sub(1)
+            };
+            return Action::Redraw;
+        }
         match self.cmd.key(key, mods, text) {
             Outcome::NotConsumed => Action::None,
             Outcome::Edited => Action::Redraw,
             Outcome::Run(line) => Action::Run(line),
             Outcome::Cancel => Action::Cancel,
+            Outcome::Tab => Action::Tab,
+            Outcome::Clipboard(t) => Action::Clipboard(t),
+            Outcome::Paste => Action::Paste,
+            Outcome::Undo => Action::Undo,
+            Outcome::Redo => Action::Redo,
         }
+    }
+
+    /// The highlighted completion, if the popup is open.
+    pub fn selected_completion(&self) -> Option<&str> {
+        self.completions.get(self.highlight).map(String::as_str)
     }
 
     fn cells(&self) -> Vec<Value> {
@@ -162,14 +238,36 @@ impl HostUi {
         .unwrap_or_default()
     }
 
-    /// Left click at frame pixel (x, y) in a `height` px frame. True if the band took it.
-    pub fn click(&mut self, x: f64, y: f64, height: u32) -> bool {
+    /// Left click at frame pixel (x, y) in a `height` px frame.
+    pub fn click(&mut self, x: f64, y: f64, height: u32) -> Click {
+        if let Some(l) = self.layout.as_ref().filter(|l| l.height == height) {
+            if let Some(p) = &l.popup {
+                let h = p.hit(x, y);
+                if h.kind == completion::HIT_ROW {
+                    if let Some(name) = self.completions.get(h.index as usize) {
+                        return Click::Completion(name.clone());
+                    }
+                }
+                if h.kind != completion::HIT_OUTSIDE {
+                    return Click::Band;
+                }
+            }
+        }
         let top = height.saturating_sub(band_height()) as f64;
         if y < top {
-            return false;
+            return Click::Viewport;
         }
         if y < (height - STATUS_H) as f64 {
-            return true; // the command line: it already has focus
+            let ly = (height - STATUS_H) as f64 - y;
+            if let Some(l) = self.layout.as_ref().filter(|l| l.height == height) {
+                let h = l.cmd.hit(x, ly);
+                if h.kind == cmdbar::HIT_OPTION {
+                    if let Some(t) = l.options.get(h.index as usize) {
+                        return Click::Option(t.clone());
+                    }
+                }
+            }
+            return Click::Band;
         }
         let cells = self.cells();
         let spans = golden::statusbar_spans(&cells);
@@ -179,13 +277,16 @@ impl HostUi {
             .find(|(_, (a, b))| (*a..*b).contains(&x))
             .and_then(|(c, _)| c["id"].as_str().map(str::to_string))
         else {
-            return true;
+            return Click::Band;
         };
-        let d = statusbar::decide_click(&id, false, false, Some("Default"), &self.unimplemented);
+        // The host always has a viewport session and no separate Osnap panel, so the
+        // Osnap pane toggles object snaps directly.
+        let d = statusbar::decide_click(&id, true, true, Some("Default"), &self.unimplemented);
         match d["action"].as_str().unwrap_or("none") {
             "toggle_grid_snap" => self.toggle("grid_snap"),
             "toggle_ortho" => self.toggle("ortho"),
             "toggle_gumball" => self.toggle("gumball"),
+            "toggle_osnap_disabled" => self.toggle("osnap"),
             "none" => {}
             other => {
                 let msg = d["message"]
@@ -195,24 +296,74 @@ impl HostUi {
                 self.cmd.message(msg);
             }
         }
-        true
+        Click::Band
     }
 
-    /// ABI 4 bytes for a `width` x `height` frame. `measure(text, px)` is the text width
-    /// in pixels as the painter shapes it.
+    /// ABI 4 bytes for a `width` x `height` frame; keeps the layout for hit tests.
+    /// `measure(text, px)` is the text width in pixels as the painter shapes it.
     pub fn encode(
-        &self,
+        &mut self,
         width: u32,
         height: u32,
         measure: &mut dyn FnMut(&str, f64) -> f64,
     ) -> Result<Vec<u8>, DrawListError> {
         let mut l = DrawList::new(width, height, 1)?;
-        let w = width as f64;
+        let (w, h) = (width as f64, height as f64);
+        // Frame rect (y down) -> list rect (y up).
+        let flip = |r: [f64; 4]| [r[0], h - r[3], r[2], h - r[1]];
+
+        // Viewport marks.
+        for &((x, y), c) in &self.marks.points {
+            let s = POINT_HALF_PX;
+            l.rect(flip([x - s, y - s, x + s, y + s]), c)?;
+        }
+        for seg in &self.marks.preview {
+            let [(x0, y0), (x1, y1)] = *seg;
+            l.lines(
+                &[x0 as f32, (h - y0) as f32, x1 as f32, (h - y1) as f32],
+                token("PREVIEW"),
+            )?;
+        }
+        if let Some(((x, y), label)) = self.marks.snap {
+            let c = token("OSNAP_BG");
+            let r = flip([x - 4.0, y - 4.0, x + 4.0, y + 4.0]);
+            l.line_width(2.0)?;
+            l.lines(
+                &[
+                    r[0], r[1], r[2], r[1], r[2], r[1], r[2], r[3], r[2], r[3], r[0], r[3], r[0],
+                    r[3], r[0], r[1],
+                ]
+                .map(|v| v as f32),
+                c,
+            )?;
+            l.line_width(1.0)?;
+            l.text(x + 8.0, h - y - 16.0, FONT_PX, 0, c, label.as_bytes())?;
+        }
+
         golden::draw_statusbar(&mut l, THEME, &self.cells(), w, 0.0, STATUS_H as f64)?;
 
+        // Command line.
         let y0 = STATUS_H as f64;
-        let prompt_w = measure(&format!("{PROMPT} "), FONT_PX);
-        let input_x = PAD_X + prompt_w;
+        let prompt = self.prompt.clone().unwrap_or_else(|| PROMPT.to_string());
+        let pieces = prompt_segments(&prompt);
+        let mut options = Vec::new();
+        let mut segments: Vec<SegmentInput> = pieces
+            .iter()
+            .map(|(text, tok)| SegmentInput {
+                width: measure(text, FONT_PX),
+                option_index: tok.as_ref().map_or(-1, |t| {
+                    options.push(t.clone());
+                    options.len() as i64 - 1
+                }),
+                ..Default::default()
+            })
+            .collect();
+        segments.push(SegmentInput {
+            width: measure(" ", FONT_PX),
+            option_index: -1,
+            ..Default::default()
+        });
+        let input_x = PAD_X + segments.iter().map(|s| s.width).sum::<f64>();
         let caret_x = measure(&self.cmd.prefix(self.cmd.caret()), FONT_PX);
         let sel = self.cmd.selection();
         let (sx0, sx1) = sel.map_or((0.0, 0.0), |(a, b)| {
@@ -234,14 +385,13 @@ impl HostUi {
             pad_x: PAD_X,
             pad_y: PAD_Y,
             history_count: self.cmd.transcript().len() as u64,
-            prompt_x_offset: prompt_w,
             input_x,
             selection_x0: sx0,
             selection_x1: sx1,
             caret_x,
             ..Default::default()
         };
-        let snap = cmdbar::build_snapshot(0, &params, &[], &[]);
+        let snap = cmdbar::build_snapshot(0, &params, &segments, &[]);
         let at = |r: [f64; 4]| [r[0], r[1] + y0, r[2], r[3] + y0];
         for item in &snap.items {
             let r = at(item.rect);
@@ -252,38 +402,89 @@ impl HostUi {
                 }
                 cmdbar::ITEM_HISTORY_ROW => {
                     let line = &self.cmd.transcript()[item.index as usize];
-                    l.text(
-                        r[0],
-                        r[1] + BASELINE,
-                        FONT_PX,
-                        0,
-                        token("CONSOLE_TEXT"),
-                        line.as_bytes(),
-                    )?;
+                    let c = token("CONSOLE_TEXT");
+                    l.text(r[0], r[1] + BASELINE, FONT_PX, 0, c, line.as_bytes())?;
                 }
                 cmdbar::ITEM_PROMPT_LINE => {
                     let base = r[1] + BASELINE;
-                    l.text(r[0], base, FONT_PX, 0, token("PROMPT"), PROMPT.as_bytes())?;
+                    let mut x = PAD_X;
+                    for ((text, tok), seg) in pieces.iter().zip(&segments) {
+                        let c = token(if tok.is_some() {
+                            "PROMPT_OPTION"
+                        } else {
+                            "PROMPT"
+                        });
+                        l.text(x, base, FONT_PX, 0, c, text.as_bytes())?;
+                        x += seg.width;
+                    }
                     let text = self.cmd.text();
-                    l.text(
-                        input_x,
-                        base,
-                        FONT_PX,
-                        0,
-                        token("CONSOLE_INPUT"),
-                        text.as_bytes(),
-                    )?;
+                    let c = token("CONSOLE_INPUT");
+                    l.text(input_x, base, FONT_PX, 0, c, text.as_bytes())?;
                 }
                 cmdbar::ITEM_SELECTION_RECT => l.rect(r, token("ACCENT_SOFT"))?,
                 cmdbar::ITEM_CARET_RECT => l.rect(r, token("CONSOLE_INPUT"))?,
                 _ => {}
             }
         }
+
+        // Completion popup, rising from the top of the band at the input.
+        let band_top = h - band_height() as f64;
+        let popup = (!self.completions.is_empty()).then(|| {
+            let entries: Vec<CompletionEntryInput> = self
+                .completions
+                .iter()
+                .map(|n| CompletionEntryInput {
+                    label_width: measure(n, FONT_PX),
+                    flags: completion::COMP_CLICKABLE,
+                    reserved: 0,
+                })
+                .collect();
+            let p = CompletionLayoutParams {
+                flags: completion::REQ_AUTO_WIDTH
+                    | completion::REQ_CLAMP_X
+                    | completion::REQ_CLAMP_HIGHLIGHT,
+                anchor_x: input_x - 6.0,
+                anchor_y: band_top,
+                bounds_width: w,
+                bounds_height: band_top,
+                scale: 1.0,
+                line_h: LINE_H,
+                pad_x: 6.0,
+                min_width: 120.0,
+                max_rows: MAX_COMPLETIONS as u64,
+                highlighted_index: self.highlight as i64,
+                ..Default::default()
+            };
+            completion::build_snapshot(0, &p, &entries)
+        });
+        if let Some(p) = &popup {
+            for item in &p.items {
+                let r = flip(item.rect);
+                match item.kind {
+                    completion::ITEM_BACKDROP => l.rect(r, token("CONSOLE_BG"))?,
+                    completion::ITEM_ROW => {
+                        if item.flags & completion::ITEM_FLAG_HIGHLIGHTED != 0 {
+                            l.rect(r, token("ACCENT_SOFT"))?;
+                        }
+                        let name = &self.completions[item.index as usize];
+                        let c = token("CONSOLE_TEXT");
+                        l.text(r[0] + 6.0, r[1] + BASELINE, FONT_PX, 0, c, name.as_bytes())?;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        self.layout = Some(Layout {
+            height,
+            cmd: snap,
+            options,
+            popup,
+        });
         l.finish()
     }
 }
 
-/// Paints the UI band over an already rendered frame.
+/// Paints the UI over an already rendered frame.
 pub struct Overlay {
     painter: Painter,
 }
@@ -296,7 +497,7 @@ impl Overlay {
         })
     }
 
-    pub fn list(&mut self, ui: &HostUi, width: u32, height: u32) -> Result<PaintList, String> {
+    pub fn list(&mut self, ui: &mut HostUi, width: u32, height: u32) -> Result<PaintList, String> {
         let painter = &mut self.painter;
         let mut measure = |t: &str, px: f64| painter.measure(0, px as f32, t).unwrap_or(0.0) as f64;
         let bytes = ui
@@ -310,7 +511,7 @@ impl Overlay {
     pub fn paint(
         &mut self,
         gpu: &Gpu,
-        ui: &HostUi,
+        ui: &mut HostUi,
         view: &wgpu::TextureView,
         width: u32,
         height: u32,
@@ -329,37 +530,53 @@ impl Overlay {
 mod tests {
     use super::*;
 
-    fn project(c: &Camera, p: [f64; 3]) -> (f64, f64) {
-        let m = c.view_projection();
-        let v = [p[0], p[1], p[2], 1.0];
-        let row = |r: usize| (0..4).map(|k| m[r * 4 + k] * v[k]).sum::<f64>();
-        let w = row(3);
-        (
-            (row(0) / w + 1.0) * c.width / 2.0,
-            (1.0 - row(1) / w) * c.height / 2.0,
-        )
-    }
-
-    fn camera() -> Camera {
-        let mut c = Camera::new(640.0, viewport_height(400) as f64);
-        c.zoom_extents([-10.0, -10.0, 0.0], [10.0, 10.0, 5.0]);
-        c
+    /// 7 px per character: enough for layout tests.
+    fn mono(t: &str, _: f64) -> f64 {
+        t.chars().count() as f64 * 7.0
     }
 
     #[test]
-    fn cursor_reads_the_world_xy_point_under_it() {
-        let c = camera();
+    fn prompt_segments_split_options_and_values() {
+        let s = prompt_segments("Start of line ( BothSides=No  Normal ):");
+        let toks: Vec<_> = s.iter().filter_map(|(_, t)| t.clone()).collect();
+        assert_eq!(toks, ["BothSides", "Normal"]);
+        let joined: String = s.iter().map(|(t, _)| t.as_str()).collect();
+        assert_eq!(joined, "Start of line ( BothSides=No  Normal ):");
+        assert_eq!(prompt_segments("Command:"), vec![("Command:".into(), None)]);
+    }
+
+    #[test]
+    fn option_segments_and_completion_rows_hit_what_was_drawn() {
         let mut ui = HostUi::new();
-        let (x, y) = project(&c, [3.25, -1.5, 0.0]);
-        ui.cursor(&c, x, y);
-        let p = ui.coordinates().expect("on the plane");
-        assert!(
-            (p[0] - 3.25).abs() < 1e-6 && (p[1] + 1.5).abs() < 1e-6,
-            "{p:?}"
+        ui.prompt = Some("Start of line ( BothSides=No  Normal ):".into());
+        ui.encode(640, 400, &mut mono).unwrap();
+        // "Start of line ( " is 16 chars -> options start at PAD_X + 112.
+        let prompt_y = 400.0 - STATUS_H as f64 - PAD_Y - 5.0;
+        let click = |ui: &mut HostUi, x| ui.click(x, prompt_y, 400);
+        assert_eq!(
+            click(&mut ui, PAD_X + 112.0 + 20.0),
+            Click::Option("BothSides".into())
         );
-        // Below the viewport (in the band): no readout.
-        ui.cursor(&c, x, c.height + 5.0);
-        assert_eq!(ui.coordinates(), None);
+        // "BothSides=No" (12) + "  " (2) -> Normal at +98.
+        assert_eq!(
+            click(&mut ui, PAD_X + 112.0 + 100.0),
+            Click::Option("Normal".into())
+        );
+        assert_eq!(click(&mut ui, PAD_X + 5.0), Click::Band);
+        ui.prompt = None;
+        ui.completions = vec!["Line".into(), "LineThroughPoints".into()];
+        ui.encode(640, 400, &mut mono).unwrap();
+        let band_top = 400.0 - band_height() as f64;
+        let x = PAD_X + 9.0 * 7.0 + 10.0;
+        assert_eq!(
+            ui.click(x, band_top - 5.0, 400),
+            Click::Completion("Line".into())
+        );
+        assert_eq!(
+            ui.click(x, band_top - LINE_H - 5.0, 400),
+            Click::Completion("LineThroughPoints".into())
+        );
+        assert_eq!(ui.click(x, 50.0, 400), Click::Viewport);
     }
 
     fn pane_x(ui: &HostUi, id: &str) -> f64 {
@@ -370,30 +587,26 @@ mod tests {
     }
 
     #[test]
-    fn status_pane_clicks_toggle_and_grid_snap_rounds_the_readout() {
-        let c = camera();
+    fn status_pane_clicks_toggle_modes() {
         let mut ui = HostUi::new();
-        let status_y = 400.0 - STATUS_H as f64 / 2.0;
-        assert!(!ui.flag("grid_snap"));
-        assert!(ui.click(pane_x(&ui, "grid_snap"), status_y, 400));
-        assert!(ui.flag("grid_snap"));
-        let (x, y) = project(&c, [3.4, -1.6, 0.0]);
-        ui.cursor(&c, x, y);
-        assert_eq!(ui.coordinates(), Some([3.0, -2.0, 0.0]));
-        assert!(ui.click(pane_x(&ui, "ortho"), status_y, 400));
-        assert!(ui.flag("ortho"));
-        assert!(ui.flag("gumball"));
-        assert!(ui.click(pane_x(&ui, "gumball"), status_y, 400));
-        assert!(!ui.flag("gumball"));
-        // An unimplemented pane says so on the command line.
-        assert!(ui.click(pane_x(&ui, "smarttrack"), status_y, 400));
+        let y = 400.0 - STATUS_H as f64 / 2.0;
+        for (pane, key, before) in [
+            ("grid_snap", "grid_snap", false),
+            ("ortho", "ortho", false),
+            ("gumball", "gumball", true),
+            ("osnap", "osnap", false),
+        ] {
+            assert_eq!(ui.flag(key), before, "{key}");
+            assert_eq!(ui.click(pane_x(&ui, pane), y, 400), Click::Band);
+            assert_eq!(ui.flag(key), !before, "{key}");
+        }
+        assert_eq!(ui.click(pane_x(&ui, "smarttrack"), y, 400), Click::Band);
         assert!(ui
             .cmd
             .transcript()
             .last()
             .unwrap()
             .contains("not implemented"));
-        // Above the band the click belongs to the viewport.
-        assert!(!ui.click(100.0, 100.0, 400));
+        assert_eq!(ui.click(100.0, 100.0, 400), Click::Viewport);
     }
 }

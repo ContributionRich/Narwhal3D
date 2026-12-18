@@ -1,0 +1,300 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Runs commands through `narwhal_command_core`: the catalog resolves typed names
+//! (exact, alias, prefix, then a single fuzzy match) and `engine::Session` runs the
+//! command's protocol (prompts, options, typed coordinates, Enter/Esc). The host only
+//! performs each effect and acknowledges it, exactly as the current runtime does.
+//!
+//! Implemented in this host: Point and Line (their CreatePoint / CreateLine effects).
+//! Every other catalog command answers "<Name>: not implemented in the native host yet".
+
+use narwhal_command_core::catalog::{Catalog, Executor, HostFacts};
+use narwhal_command_core::engine::{
+    CommandId, Error, Input, Outcome, Payload, Reply, Session, Transition,
+};
+use narwhal_command_core::protocol::Context;
+
+pub const NATIVE_HOST_COMMANDS: [CommandId; 2] = [CommandId::Point, CommandId::Line];
+
+/// A document change the host must make, then acknowledge with [`Runner::applied`].
+#[derive(Clone, Debug, PartialEq)]
+pub enum Effect {
+    Point([f64; 3]),
+    Line([f64; 3], [f64; 3]),
+}
+
+/// What happened, for the transcript and the caller.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Step {
+    pub messages: Vec<String>,
+    pub effect: Option<Effect>,
+}
+
+struct Active {
+    name: String,
+    session: Session,
+    prompt: String,
+    effect: Option<(u64, u64)>,
+}
+
+pub struct Runner {
+    catalog: Catalog,
+    active: Option<Active>,
+    request: u64,
+    pub revision: u64,
+}
+
+impl Default for Runner {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+fn error_text(e: Error, option: &str) -> String {
+    match e {
+        Error::Unsupported => format!("{option}: not implemented yet"),
+        other => format!("Error: {other:?}"),
+    }
+}
+
+impl Runner {
+    pub fn new() -> Self {
+        Self {
+            catalog: Catalog::build(&HostFacts {
+                document_adapter: true,
+                ..Default::default()
+            }),
+            active: None,
+            request: 0,
+            revision: 1,
+        }
+    }
+
+    pub fn catalog(&self) -> &Catalog {
+        &self.catalog
+    }
+
+    pub fn active_name(&self) -> Option<&str> {
+        self.active.as_ref().map(|a| a.name.as_str())
+    }
+
+    /// The running command's prompt, or `None` when idle.
+    pub fn prompt(&self) -> Option<&str> {
+        self.active.as_ref().map(|a| a.prompt.as_str())
+    }
+
+    /// Points the running command has collected (rubber-band preview).
+    pub fn preview_points(&self) -> Vec<[f64; 3]> {
+        self.active
+            .as_ref()
+            .and_then(|a| a.session.preview_points().ok())
+            .unwrap_or_default()
+    }
+
+    /// Command names starting with `prefix` (case-insensitive), sorted: completion rows.
+    pub fn completions(&self, prefix: &str, limit: usize) -> Vec<String> {
+        let p = prefix.trim().to_lowercase();
+        if p.is_empty() {
+            return Vec::new();
+        }
+        let mut names: Vec<String> = self
+            .catalog
+            .entries()
+            .iter()
+            .filter(|e| e.key.starts_with(&p))
+            .map(|e| e.name.clone())
+            .collect();
+        names.sort_by_key(|n| (n.len(), n.to_lowercase()));
+        names.truncate(limit);
+        names
+    }
+
+    /// The command a typed name resolves to (Tab / Enter at an idle prompt).
+    pub fn resolve(&self, typed: &str) -> Option<String> {
+        self.catalog.resolve(typed).map(|e| e.name.clone())
+    }
+
+    /// Start a command by (typed) name. `None` when the name is not a command.
+    pub fn start(&mut self, typed: &str) -> Option<Step> {
+        let entry = self.catalog.resolve(typed)?.clone();
+        let mut step = Step {
+            messages: Vec::new(),
+            effect: None,
+        };
+        let id = match &entry.executor {
+            Executor::Native(id) if NATIVE_HOST_COMMANDS.contains(id) => *id,
+            Executor::Unavailable(reason) => {
+                step.messages.push(format!("{}: {reason}", entry.name));
+                return Some(step);
+            }
+            _ => {
+                step.messages.push(format!(
+                    "{}: not implemented in the native host yet",
+                    entry.name
+                ));
+                return Some(step);
+            }
+        };
+        let (session, reply) = Session::new(id, self.revision, &Context::default());
+        self.active = Some(Active {
+            name: entry.name.clone(),
+            session,
+            prompt: String::new(),
+            effect: None,
+        });
+        self.apply(reply, &mut step);
+        Some(step)
+    }
+
+    fn apply(&mut self, reply: Reply, step: &mut Step) {
+        if !reply.message.is_empty() {
+            step.messages.push(reply.message.clone());
+        }
+        let Some(a) = self.active.as_mut() else {
+            return;
+        };
+        match reply.transition {
+            Transition::Prompt => a.prompt = reply.prompt,
+            Transition::Effect => {
+                let e = reply
+                    .effect
+                    .expect("an effect transition carries its effect");
+                a.effect = Some((e.request, e.id));
+                step.effect = match e.payload {
+                    Payload::CreatePoint(p) => Some(Effect::Point(p)),
+                    Payload::CreateLine(a, b) => Some(Effect::Line(a, b)),
+                    _ => None,
+                };
+                if step.effect.is_none() {
+                    // Unreachable for the commands started here; never publish it.
+                    self.ack(
+                        Outcome::Failed {
+                            revision: self.revision,
+                            reason: "not implemented in the native host yet",
+                        },
+                        step,
+                    );
+                }
+            }
+            Transition::Done | Transition::Cancelled | Transition::Failed => self.active = None,
+        }
+    }
+
+    fn ack(&mut self, outcome: Outcome, step: &mut Step) {
+        let Some(a) = self.active.as_ref() else {
+            return;
+        };
+        let Some((request, effect)) = a.effect else {
+            return;
+        };
+        match a.session.resolve(request, effect, outcome) {
+            Ok((session, reply)) => {
+                if let Some(a) = self.active.as_mut() {
+                    a.session = session;
+                    a.effect = None;
+                }
+                self.apply(reply, step);
+            }
+            Err(e) => {
+                step.messages.push(error_text(e, "resolve"));
+                self.active = None;
+            }
+        }
+    }
+
+    /// The host published the pending effect (one new object, one Undo record).
+    pub fn applied(&mut self, label: &str) -> Step {
+        let mut step = Step {
+            messages: Vec::new(),
+            effect: None,
+        };
+        self.revision += 1;
+        let revision = self.revision;
+        self.ack(
+            Outcome::Applied {
+                revision,
+                text: label,
+            },
+            &mut step,
+        );
+        step
+    }
+
+    /// Feed one input to the running command.
+    pub fn feed(&mut self, input: Input) -> Step {
+        let mut step = Step {
+            messages: Vec::new(),
+            effect: None,
+        };
+        let Some(a) = self.active.as_ref() else {
+            return step;
+        };
+        self.request += 1;
+        match a
+            .session
+            .feed(self.request, self.revision, input, &Context::default())
+        {
+            Ok((session, reply)) => {
+                if let Some(a) = self.active.as_mut() {
+                    a.session = session;
+                }
+                self.apply(reply, &mut step);
+            }
+            Err(e) => {
+                let what = match input {
+                    Input::Text(t) => t.trim().to_string(),
+                    _ => "input".into(),
+                };
+                step.messages.push(error_text(e, &what));
+            }
+        }
+        step
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn line_runs_its_protocol_and_ends_after_one_acknowledged_effect() {
+        let mut r = Runner::new();
+        let s = r.start("li").expect("prefix resolves");
+        assert!(s.messages.is_empty());
+        assert_eq!(r.active_name(), Some("Line"));
+        assert!(r
+            .prompt()
+            .unwrap()
+            .starts_with("Start of line ( BothSides=No  Normal"));
+        r.feed(Input::Point([0.0; 3]));
+        assert!(r.prompt().unwrap().starts_with("End of line"));
+        assert_eq!(r.preview_points(), vec![[0.0; 3]]);
+        let s = r.feed(Input::Text("3,4,0"));
+        assert_eq!(s.effect, Some(Effect::Line([0.0; 3], [3.0, 4.0, 0.0])));
+        let s = r.applied("line");
+        assert_eq!(s.messages, vec!["Created line".to_string()]);
+        assert_eq!((r.active_name(), r.revision), (None, 2));
+    }
+
+    #[test]
+    fn options_unimplemented_modes_escape_and_unknown_commands() {
+        let mut r = Runner::new();
+        r.start("Line");
+        let s = r.feed(Input::Text("Normal"));
+        assert_eq!(s.messages, vec!["Normal: not implemented yet".to_string()]);
+        r.feed(Input::Text("BothSides"));
+        assert!(r.prompt().unwrap().contains("BothSides=Yes"));
+        let s = r.feed(Input::Cancel);
+        assert_eq!(
+            (s.messages, r.active_name()),
+            (vec!["Line cancelled".into()], None)
+        );
+        let s = r.start("Circle").unwrap();
+        assert_eq!(
+            s.messages,
+            vec!["Circle: not implemented in the native host yet".to_string()]
+        );
+        assert!(r.start("Qqqqzz").is_none());
+        assert_eq!(r.completions("li", 3)[0], "Line");
+        assert_eq!(r.resolve("poi").as_deref(), Some("Point"));
+    }
+}

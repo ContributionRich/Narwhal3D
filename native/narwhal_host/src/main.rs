@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! `narwhal-host [FILE.3dm] [--headless --out FRAME.png] [--size WxH] [--mode shaded|wireframe]
 //!               [--pick X,Y]... [--frames N] [--write-fixture PATH]
-//!               [--type TEXT] [--cursor X,Y] [--click X,Y]...`
+//!               [--type TEXT] [--cursor X,Y] [--click X,Y]... [--exit-after-frames N]`
 //!
-//! `--type` feeds the command line (`\n` is Enter), `--cursor` sets the status bar's
-//! coordinate readout and `--click` clicks the UI band (status bar panes), all before
-//! the headless frame is drawn. `--exit-after-frames N` closes the window after N
-//! presented frames (window smoke checks on a private display). The 3D viewport is the frame minus the UI band.
+//! Scripted input, applied in argument order before the headless frame (or the first
+//! window frame): `--type` types into the command line (`\n` Enter, `\t` Tab, `\e`
+//! Esc), `--cursor` moves the cursor, `--click` left-clicks (viewport, prompt options,
+//! completion rows, status panes). `--exit-after-frames N` closes the window after N
+//! presented frames (window smoke checks on a private display). The 3D viewport is
+//! the frame minus the UI band.
 
+use narwhal_host::app::App;
 use narwhal_host::render::{depth_view, Gpu, Mode, Offscreen, Renderer};
-use narwhal_host::ui::{self, HostUi};
+use narwhal_host::ui;
 use narwhal_host::{document, Scene};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -24,10 +27,24 @@ struct Args {
     picks: Vec<(f64, f64)>,
     frames: u32,
     fixture: Option<PathBuf>,
-    typed: String,
-    cursor: Option<(f64, f64)>,
-    clicks: Vec<(f64, f64)>,
+    events: Vec<Ev>,
     exit_after: Option<u32>,
+}
+
+enum Ev {
+    Type(String),
+    Cursor(f64, f64),
+    Click(f64, f64),
+}
+
+fn replay(app: &mut App, events: &[Ev]) {
+    for e in events {
+        match e {
+            Ev::Type(t) => app.type_text(t),
+            Ev::Cursor(x, y) => app.cursor(*x, *y),
+            Ev::Click(x, y) => app.click(*x, *y),
+        };
+    }
 }
 
 fn xy(v: &str, what: &str) -> Result<(f64, f64), String> {
@@ -48,9 +65,7 @@ fn parse() -> Result<Args, String> {
         picks: Vec::new(),
         frames: 0,
         fixture: None,
-        typed: String::new(),
-        cursor: None,
-        clicks: Vec::new(),
+        events: Vec::new(),
         exit_after: None,
     };
     let mut it = std::env::args().skip(1);
@@ -82,9 +97,20 @@ fn parse() -> Result<Args, String> {
                     y.parse().map_err(|_| "bad y")?,
                 ));
             }
-            "--type" => a.typed.push_str(&value()?.replace("\\n", "\n")),
-            "--cursor" => a.cursor = Some(xy(&value()?, "--cursor")?),
-            "--click" => a.clicks.push(xy(&value()?, "--click")?),
+            "--type" => a.events.push(Ev::Type(
+                value()?
+                    .replace("\\n", "\n")
+                    .replace("\\t", "\t")
+                    .replace("\\e", "\u{1b}"),
+            )),
+            "--cursor" => {
+                let (x, y) = xy(&value()?, "--cursor")?;
+                a.events.push(Ev::Cursor(x, y))
+            }
+            "--click" => {
+                let (x, y) = xy(&value()?, "--click")?;
+                a.events.push(Ev::Click(x, y))
+            }
             "--exit-after-frames" => {
                 a.exit_after = Some(value()?.parse().map_err(|_| "bad --exit-after-frames")?)
             }
@@ -139,37 +165,58 @@ fn report_picks(scene: &mut Scene, args: &Args) {
 }
 
 fn headless(args: Args, started: Instant) -> Result<(), String> {
-    let mut scene = load(&args)?;
+    let scene = load(&args)?;
     let gpu = Gpu::new(None, Gpu::instance())?;
     println!(
         "adapter {} ({:?})",
         gpu.adapter_info.name, gpu.adapter_info.backend
     );
-    let mut hud = HostUi::new();
-    for &(x, y) in &args.clicks {
-        hud.click(x, y, args.size.1);
-    }
-    let mode = narwhal_host::type_text(&mut hud, &args.typed, args.mode);
-    if let Some((x, y)) = args.cursor {
-        hud.cursor(&scene.camera, x, y);
+    let mut app = App::new(scene, args.mode, args.size.1);
+    let target = Offscreen::new(&gpu, args.size.0, args.size.1);
+    let mut overlay = narwhal_host::ui::Overlay::new(&gpu, narwhal_host::render::FORMAT)?;
+    // Lay the UI out once so clicks hit-test what a frame would show.
+    overlay.list(&mut app.hud, args.size.0, args.size.1)?;
+    for e in &args.events {
+        replay(&mut app, std::slice::from_ref(e));
+        overlay.list(&mut app.hud, args.size.0, args.size.1)?;
     }
     let mut renderer = Renderer::new(&gpu, narwhal_host::render::FORMAT);
-    renderer.mode = mode;
-    scene.upload(&gpu, &mut renderer);
-    let target = Offscreen::new(&gpu, args.size.0, args.size.1);
-    renderer.draw(&gpu, &scene.camera, &target.color_view, &target.depth_view);
-    let mut overlay = narwhal_host::ui::Overlay::new(&gpu, narwhal_host::render::FORMAT)?;
-    overlay.paint(&gpu, &hud, &target.color_view, args.size.0, args.size.1)?;
+    renderer.mode = app.mode;
+    app.scene.upload(&gpu, &mut renderer);
+    renderer.draw(
+        &gpu,
+        &app.scene.camera,
+        &target.color_view,
+        &target.depth_view,
+    );
+    overlay.paint(
+        &gpu,
+        &mut app.hud,
+        &target.color_view,
+        args.size.0,
+        args.size.1,
+    )?;
     let pixels = target.read(&gpu);
     println!(
         "first_frame_ms={:.1}",
         started.elapsed().as_secs_f64() * 1e3
     );
+    println!(
+        "document objects={} prompt={:?} last={:?}",
+        app.scene.doc.objects.len(),
+        app.prompt(),
+        app.hud.cmd.transcript().last()
+    );
     if args.frames > 0 {
         let t = Instant::now();
         for _ in 0..args.frames {
-            scene.camera.orbit(2.0, 0.0);
-            renderer.draw(&gpu, &scene.camera, &target.color_view, &target.depth_view);
+            app.scene.camera.orbit(2.0, 0.0);
+            renderer.draw(
+                &gpu,
+                &app.scene.camera,
+                &target.color_view,
+                &target.depth_view,
+            );
             let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
         }
         println!(
@@ -178,7 +225,7 @@ fn headless(args: Args, started: Instant) -> Result<(), String> {
             args.frames
         );
     }
-    report_picks(&mut scene, &args);
+    report_picks(&mut app.scene, &args);
     if let Some(out) = &args.out {
         let image = narwhal_document_core::png::Rgba::new(args.size.0, args.size.1, pixels)?;
         std::fs::write(out, narwhal_document_core::png::encode(&image))
@@ -189,6 +236,7 @@ fn headless(args: Args, started: Instant) -> Result<(), String> {
 
 mod window {
     use super::*;
+    use narwhal_host::app::{Changed, Clipboard};
     use narwhal_host::camera::{rmb_action, scroll_action, Nav, MOD_ALT, MOD_CTRL, MOD_SHIFT};
     use narwhal_ui_core::routing::Key as RKey;
     use winit::application::ApplicationHandler;
@@ -207,17 +255,37 @@ mod window {
         depth: wgpu::TextureView,
     }
 
-    pub struct App {
-        scene: Scene,
-        mode: Mode,
+    /// The system clipboard (arboard), falling back to an in-process one.
+    struct SystemClipboard {
+        system: Option<arboard::Clipboard>,
+        memory: Option<String>,
+    }
+
+    impl Clipboard for SystemClipboard {
+        fn get(&mut self) -> Option<String> {
+            match &mut self.system {
+                Some(c) => c.get_text().ok().or_else(|| self.memory.clone()),
+                None => self.memory.clone(),
+            }
+        }
+        fn set(&mut self, text: String) {
+            if let Some(c) = &mut self.system {
+                let _ = c.set_text(text.clone());
+            }
+            self.memory = Some(text);
+        }
+    }
+
+    pub struct Win {
+        app: App,
         live: Option<Live>,
         mods: ModifiersState,
         cursor: (f64, f64),
         rmb: Option<(f64, f64)>,
         error: Option<String>,
-        hud: HostUi,
         exit_after: Option<u32>,
         presented: u32,
+        events: Vec<Ev>,
     }
 
     /// winit key -> ui_core routing key and its typed text.
@@ -261,22 +329,7 @@ mod window {
         (k, text)
     }
 
-    impl App {
-        pub fn new(scene: Scene, mode: Mode) -> Self {
-            Self {
-                scene,
-                mode,
-                live: None,
-                mods: ModifiersState::empty(),
-                cursor: (0.0, 0.0),
-                rmb: None,
-                error: None,
-                hud: HostUi::new(),
-                exit_after: None,
-                presented: 0,
-            }
-        }
-
+    impl Win {
         fn routing_mods(&self) -> u32 {
             use narwhal_ui_core::routing::{ALT, CTRL, OSKEY, SHIFT};
             (if self.mods.control_key() { CTRL } else { 0 })
@@ -291,10 +344,22 @@ mod window {
                 | (if self.mods.alt_key() { MOD_ALT } else { 0 })
         }
 
+        fn apply(&mut self, c: Changed) {
+            if let Some(live) = &mut self.live {
+                if c.upload || c.geometry {
+                    live.renderer.mode = self.app.mode;
+                    self.app.scene.upload(&live.gpu, &mut live.renderer);
+                }
+                if c.redraw || c.upload || c.geometry {
+                    live.window.request_redraw();
+                }
+            }
+        }
+
         fn redraw(&mut self) {
             if let Some(live) = &mut self.live {
-                if self.scene.refresh_wires() {
-                    self.scene.upload(&live.gpu, &mut live.renderer);
+                if self.app.scene.refresh_wires() {
+                    self.app.scene.upload(&live.gpu, &mut live.renderer);
                 }
                 let frame = match live.surface.get_current_texture() {
                     wgpu::CurrentSurfaceTexture::Success(f)
@@ -306,9 +371,12 @@ mod window {
                 };
                 let view = frame.texture.create_view(&Default::default());
                 live.renderer
-                    .draw(&live.gpu, &self.scene.camera, &view, &live.depth);
+                    .draw(&live.gpu, &self.app.scene.camera, &view, &live.depth);
                 let (w, h) = (live.config.width, live.config.height);
-                if let Err(e) = live.overlay.paint(&live.gpu, &self.hud, &view, w, h) {
+                if let Err(e) = live
+                    .overlay
+                    .paint(&live.gpu, &mut self.app.hud, &view, w, h)
+                {
                     self.error.get_or_insert(e);
                 }
                 live.gpu.queue.present(frame);
@@ -317,7 +385,7 @@ mod window {
         }
     }
 
-    impl ApplicationHandler for App {
+    impl ApplicationHandler for Win {
         fn resumed(&mut self, el: &ActiveEventLoop) {
             if self.live.is_some() {
                 return;
@@ -369,13 +437,8 @@ mod window {
                 color_space: wgpu::SurfaceColorSpace::Auto,
             };
             surface.configure(&gpu.device, &config);
-            let mut renderer = Renderer::new(&gpu, format);
-            renderer.mode = self.mode;
-            self.scene.camera.width = config.width as f64;
-            self.scene.camera.height = ui::viewport_height(config.height) as f64;
-            self.scene.upload(&gpu, &mut renderer);
-            let depth = depth_view(&gpu, config.width, config.height);
-            let overlay = match narwhal_host::ui::Overlay::new(&gpu, format) {
+            self.app.resize(config.width, config.height);
+            let mut overlay = match narwhal_host::ui::Overlay::new(&gpu, format) {
                 Ok(o) => o,
                 Err(e) => {
                     self.error = Some(e);
@@ -383,6 +446,16 @@ mod window {
                     return;
                 }
             };
+            // Scripted events (smoke checks) after the first layout, like the headless path.
+            let _ = overlay.list(&mut self.app.hud, config.width, config.height);
+            for e in std::mem::take(&mut self.events) {
+                replay(&mut self.app, std::slice::from_ref(&e));
+                let _ = overlay.list(&mut self.app.hud, config.width, config.height);
+            }
+            let mut renderer = Renderer::new(&gpu, format);
+            renderer.mode = self.app.mode;
+            self.app.scene.upload(&gpu, &mut renderer);
+            let depth = depth_view(&gpu, config.width, config.height);
             self.live = Some(Live {
                 window,
                 surface,
@@ -403,8 +476,7 @@ mod window {
                         live.config.height = size.height.max(1);
                         live.surface.configure(&live.gpu.device, &live.config);
                         live.depth = depth_view(&live.gpu, live.config.width, live.config.height);
-                        self.scene.camera.width = live.config.width as f64;
-                        self.scene.camera.height = ui::viewport_height(live.config.height) as f64;
+                        self.app.resize(live.config.width, live.config.height);
                         live.window.request_redraw();
                     }
                 }
@@ -415,72 +487,32 @@ mod window {
                     if event.repeat {
                         mods |= narwhal_ui_core::routing::REPEAT;
                     }
-                    let mode = match self.hud.key(key, mods, &text) {
-                        ui::Action::None => return,
-                        ui::Action::Redraw => self.mode,
-                        ui::Action::Cancel => {
-                            self.scene.selected = None;
-                            self.mode
-                        }
-                        ui::Action::Run(line) => {
-                            narwhal_host::run_line(&mut self.hud, &line, self.mode)
-                        }
-                    };
-                    self.mode = mode;
-                    if let Some(live) = &mut self.live {
-                        live.renderer.mode = mode;
-                        self.scene.upload(&live.gpu, &mut live.renderer);
-                        live.window.request_redraw();
-                    }
+                    let c = self.app.key(key, mods, &text);
+                    self.apply(c);
                 }
                 WindowEvent::CursorMoved { position, .. } => {
                     let (dx, dy) = (position.x - self.cursor.0, position.y - self.cursor.1);
                     self.cursor = (position.x, position.y);
-                    self.hud.cursor(&self.scene.camera, position.x, position.y);
-                    if let Some(live) = &self.live {
-                        live.window.request_redraw();
-                    }
                     if self.rmb.is_some() {
-                        match rmb_action(self.mods()) {
-                            Nav::Rotate => self.scene.camera.orbit(dx, dy),
-                            Nav::Pan => self.scene.camera.pan(dx, dy),
-                            Nav::Zoom | Nav::Dolly => self.scene.camera.zoom(-dy / 40.0),
+                        let nav = rmb_action(self.mods());
+                        let cam = &mut self.app.scene.camera;
+                        match nav {
+                            Nav::Rotate => cam.orbit(dx, dy),
+                            Nav::Pan => cam.pan(dx, dy),
+                            Nav::Zoom | Nav::Dolly => cam.zoom(-dy / 40.0),
                             Nav::Other => {}
                         }
-                        if let Some(live) = &self.live {
-                            live.window.request_redraw();
-                        }
                     }
+                    let c = self.app.cursor(position.x, position.y);
+                    self.apply(c);
                 }
                 WindowEvent::MouseInput { state, button, .. } => match (button, state) {
                     (MouseButton::Right, ElementState::Pressed) => self.rmb = Some(self.cursor),
                     (MouseButton::Right, ElementState::Released) => self.rmb = None,
                     (MouseButton::Left, ElementState::Pressed) => {
                         let (x, y) = self.cursor;
-                        let height = self.live.as_ref().map_or(0, |l| l.config.height);
-                        if self.hud.click(x, y, height) {
-                            if let Some(live) = &self.live {
-                                live.window.request_redraw();
-                            }
-                            return;
-                        }
-                        let hit = if self.mode == Mode::Wireframe {
-                            let empty = Default::default();
-                            narwhal_host::pick::pick(
-                                &self.scene.camera,
-                                &empty,
-                                &self.scene.wires,
-                                x,
-                                y,
-                            )
-                        } else {
-                            self.scene.pick(x, y)
-                        };
-                        self.scene.selected = hit.map(|p| p.object);
-                        if let Some(live) = &mut self.live {
-                            self.scene.upload(&live.gpu, &mut live.renderer);
-                            live.window.request_redraw();
-                        }
+                        let c = self.app.click(x, y);
+                        self.apply(c);
                     }
                     _ => {}
                 },
@@ -490,11 +522,11 @@ mod window {
                         MouseScrollDelta::PixelDelta(p) => p.y / 40.0,
                     };
                     if matches!(scroll_action(self.mods()), Nav::Zoom | Nav::Dolly) {
-                        self.scene.camera.zoom(notches);
+                        self.app.scene.camera.zoom(notches);
                     }
-                    if let Some(live) = &self.live {
-                        live.window.request_redraw();
-                    }
+                    let (x, y) = self.cursor;
+                    let c = self.app.cursor(x, y);
+                    self.apply(c);
                 }
                 WindowEvent::RedrawRequested => {
                     self.redraw();
@@ -502,16 +534,18 @@ mod window {
                         if self.presented >= n {
                             let c = &live.config;
                             println!(
-                                "window frames={} size={}x{} format={:?} adapter={} ({:?}) viewport={}x{} typed={:?}",
+                                "window frames={} size={}x{} format={:?} adapter={} ({:?}) viewport={}x{} objects={} prompt={:?} last={:?}",
                                 self.presented,
                                 c.width,
                                 c.height,
                                 c.format,
                                 live.gpu.adapter_info.name,
                                 live.gpu.adapter_info.backend,
-                                self.scene.camera.width,
-                                self.scene.camera.height,
-                                self.hud.cmd.text(),
+                                self.app.scene.camera.width,
+                                self.app.scene.camera.height,
+                                self.app.scene.doc.objects.len(),
+                                self.app.prompt(),
+                                self.app.hud.cmd.transcript().last(),
                             );
                             el.exit();
                         } else {
@@ -524,14 +558,26 @@ mod window {
         }
     }
 
-    pub fn run(scene: Scene, args: &Args) -> Result<(), String> {
-        let mode = args.mode;
+    pub fn run(scene: Scene, args: Args) -> Result<(), String> {
         let el = EventLoop::new().map_err(|e| e.to_string())?;
-        let mut app = App::new(scene, mode);
-        app.exit_after = args.exit_after;
-        app.mode = narwhal_host::type_text(&mut app.hud, &args.typed, mode);
-        el.run_app(&mut app).map_err(|e| e.to_string())?;
-        app.error.map_or(Ok(()), Err)
+        let mut app = App::new(scene, args.mode, args.size.1);
+        app.clipboard = Box::new(SystemClipboard {
+            system: arboard::Clipboard::new().ok(),
+            memory: None,
+        });
+        let mut win = Win {
+            app,
+            live: None,
+            mods: ModifiersState::empty(),
+            cursor: (0.0, 0.0),
+            rmb: None,
+            error: None,
+            exit_after: args.exit_after,
+            presented: 0,
+            events: args.events,
+        };
+        el.run_app(&mut win).map_err(|e| e.to_string())?;
+        win.error.map_or(Ok(()), Err)
     }
 }
 
@@ -544,7 +590,10 @@ fn main() {
         if args.headless {
             headless(args, started)
         } else {
-            window::run(load(&args)?, &args)
+            {
+                let scene = load(&args)?;
+                window::run(scene, args)
+            }
         }
     });
     if let Err(e) = result {

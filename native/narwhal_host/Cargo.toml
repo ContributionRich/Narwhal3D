@@ -22,6 +22,8 @@ narwhal-pure-core = { path = "../pure_core" }
 narwhal-selection-core = { path = "../selection_core" }
 narwhal_ui_core = { path = "../ui_core" }
 narwhal-ui-paint-wgpu = { path = "../ui_paint_wgpu" }
+narwhal_command_core = { path = "../command_core" }
+arboard = { version = "=3.6.1", default-features = false }
 serde_json = "=1.0.154"
 pollster = "=0.4.0"
 wgpu = "=30.0.1"

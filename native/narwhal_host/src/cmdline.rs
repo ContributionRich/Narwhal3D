@@ -25,12 +25,22 @@ pub enum Outcome {
     Run(String),
     /// Esc on an empty line.
     Cancel,
+    /// Tab: autocomplete when idle, the direction lock during a point pick.
+    Tab,
+    /// Put this text on the clipboard (Copy, or Cut after removing it).
+    Clipboard(String),
+    /// Insert the clipboard's text at the caret ([`CommandLine::paste`]).
+    Paste,
+    Undo,
+    Redo,
 }
 
 pub struct CommandLine {
     field: TextField,
     transcript: Vec<String>,
     last: Option<String>,
+    /// A command is running (`CONSOLE_ACTIVE_COMMAND`): Space no longer repeats.
+    pub active: bool,
 }
 
 impl Default for CommandLine {
@@ -53,6 +63,7 @@ impl CommandLine {
             field: TextField::new(&[], false, None),
             transcript: Vec::new(),
             last: None,
+            active: false,
         }
     }
 
@@ -104,12 +115,39 @@ impl CommandLine {
         if self.last.is_some() {
             s |= routing::CONSOLE_LAST_COMMAND;
         }
+        if self.active {
+            s |= routing::CONSOLE_ACTIVE_COMMAND;
+        }
         s
+    }
+
+    /// Clear the line (a completion was accepted, or a command consumed it).
+    pub fn clear(&mut self) {
+        self.field.set_text(&[]);
+    }
+
+    /// Insert pasted text at the caret (single line: line breaks become spaces).
+    pub fn paste(&mut self, text: &str) {
+        let one_line: String = text
+            .chars()
+            .map(|c| if c == '\n' || c == '\r' { ' ' } else { c })
+            .filter(|c| !c.is_control())
+            .collect();
+        self.field.insert(&points(one_line.trim_end()));
+    }
+
+    /// Remember `name` as the Enter/Space repeat target.
+    pub fn set_last(&mut self, name: &str) {
+        self.last = Some(name.to_string());
     }
 
     fn submit(&mut self, line: String) -> Outcome {
         self.field.set_text(&[]);
         let line = line.trim().to_string();
+        if self.active {
+            // Inside a command an empty Enter is the command's own (accept/cancel step).
+            return Outcome::Run(line);
+        }
         let line = if line.is_empty() {
             match &self.last {
                 Some(l) => l.clone(),
@@ -119,7 +157,6 @@ impl CommandLine {
             line
         };
         self.message(format!("> {line}"));
-        self.last = Some(line.clone());
         Outcome::Run(line)
     }
 
@@ -168,9 +205,27 @@ impl CommandLine {
                 self.field.set_text(&t);
                 self.field.end(false);
             }
-            // Not implemented in the native host yet: no clipboard, completion or
-            // command-line undo. Consumed so the keys do not reach the viewport.
-            A::Tab | A::Copy | A::Cut | A::Paste | A::Undo | A::Redo => {}
+            A::Tab => return Outcome::Tab,
+            // OURS: with no selection, Copy/Cut take the whole line.
+            A::Copy | A::Cut => {
+                let all = self.field.selection().is_none();
+                if all {
+                    self.field.select_all();
+                }
+                let text = self
+                    .field
+                    .selection()
+                    .map_or(String::new(), |(a, b)| string(&self.field.text()[a..b]));
+                if route.action == A::Cut {
+                    self.field.delete_selection();
+                } else if all {
+                    self.field.end(false);
+                }
+                return Outcome::Clipboard(text);
+            }
+            A::Paste => return Outcome::Paste,
+            A::Undo => return Outcome::Undo,
+            A::Redo => return Outcome::Redo,
         }
         Outcome::Edited
     }
@@ -179,6 +234,41 @@ impl CommandLine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clipboard_keys_and_paste() {
+        let mut c = CommandLine::new();
+        typed(&mut c, "Line");
+        assert_eq!(
+            c.key(Key::C, routing::CTRL, "c"),
+            Outcome::Clipboard("Line".into())
+        );
+        assert_eq!(c.text(), "Line");
+        c.key(Key::Home, 0, "");
+        c.key(Key::Right, 0, "");
+        c.key(Key::End, routing::SHIFT, "");
+        assert_eq!(
+            c.key(Key::X, routing::CTRL, "x"),
+            Outcome::Clipboard("ine".into())
+        );
+        assert_eq!(c.text(), "L");
+        assert_eq!(c.key(Key::V, routing::CTRL, "v"), Outcome::Paste);
+        c.paste("ine\n");
+        assert_eq!(c.text(), "Line");
+        assert_eq!(c.key(Key::Tab, 0, ""), Outcome::Tab);
+        assert_eq!(c.key(Key::Z, routing::CTRL, "z"), Outcome::Undo);
+        assert_eq!(c.key(Key::Y, routing::CTRL, "y"), Outcome::Redo);
+    }
+
+    #[test]
+    fn inside_a_command_enter_goes_to_the_command() {
+        let mut c = CommandLine::new();
+        c.set_last("Line");
+        c.active = true;
+        assert_eq!(c.key(Key::Ret, 0, ""), Outcome::Run(String::new()));
+        // Space does not repeat inside a command (CONSOLE_ACTIVE_COMMAND).
+        assert_eq!(c.key(Key::Space, 0, " "), Outcome::Edited);
+    }
 
     fn typed(c: &mut CommandLine, s: &str) {
         for ch in s.chars() {
@@ -210,7 +300,8 @@ mod tests {
         let mut c = CommandLine::new();
         assert_eq!(c.key(Key::Ret, 0, ""), Outcome::Edited, "nothing to repeat");
         typed(&mut c, "Box");
-        c.key(Key::Ret, 0, "");
+        assert_eq!(c.key(Key::Ret, 0, ""), Outcome::Run("Box".into()));
+        c.set_last("Box");
         assert_eq!(c.key(Key::Ret, 0, ""), Outcome::Run("Box".into()));
         assert_eq!(c.key(Key::Space, 0, " "), Outcome::Run("Box".into()));
     }
@@ -220,6 +311,7 @@ mod tests {
         let mut c = CommandLine::new();
         typed(&mut c, "Circle");
         c.key(Key::Ret, 0, "");
+        c.set_last("Circle");
         c.key(Key::Up, 0, "");
         assert_eq!((c.text().as_str(), c.caret()), ("Circle", 6));
         c.key(Key::Down, 0, "");
