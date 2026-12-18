@@ -353,6 +353,52 @@ pub unsafe extern "C" fn narwhal_pure_core_stl_encode(
     }
 }
 
+/// Safe crate-internal wrapper reusing the owned binary/ASCII STL encoder.
+pub(crate) fn encode_owned_stl(coords: &[f64], name: &[u8], binary: bool) -> Result<Vec<u8>, i32> {
+    if !coords.len().is_multiple_of(9) {
+        return Err(ERR_INPUT);
+    }
+    let count = coords.len() / 9;
+    if count > u32::MAX as usize {
+        return Err(ERR_SIZE);
+    }
+    if binary {
+        if coords
+            .iter()
+            .any(|x| x.is_finite() && !(*x as f32).is_finite())
+        {
+            return Err(ERR_INPUT);
+        }
+        let header = if name_starts_with_solid(name) {
+            DEFAULT_NAME
+        } else {
+            &name[..name.len().min(BIN_HEADER_LEN)]
+        };
+        let need = count
+            .checked_mul(BIN_FACET_LEN)
+            .and_then(|n| 84usize.checked_add(n))
+            .ok_or(ERR_SIZE)?;
+        let mut out = vec![0u8; need];
+        encode_binary(header, count, coords, &mut out);
+        Ok(out)
+    } else {
+        let header = if name.is_empty() { DEFAULT_NAME } else { name };
+        Ok(ascii_bytes(header, count, coords))
+    }
+}
+
+/// Safe crate-internal wrapper reusing the STL file decoder (`mode = 3`:
+/// binary-consistency-first detection, then ASCII).
+pub(crate) fn decode_stl_triangles(data: &[u8]) -> Result<Vec<f64>, i32> {
+    let coords = file_decode(data, 3, None).map_err(|e| e.0 as i32)?;
+    let mut out = vec![0.0f64; coords];
+    let written = file_decode(data, 3, Some(&mut out)).map_err(|e| e.0 as i32)?;
+    if written != coords {
+        return Err(ERR_SIZE);
+    }
+    Ok(out)
+}
+
 /// Required file encoder: ASCII supports the entire f64 range, including
 /// nonfinite file data. Binary rejects finite float32 overflow but preserves
 /// explicit inf/nan data. This does not certify any coordinates as safe geometry.

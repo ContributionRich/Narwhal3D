@@ -180,7 +180,8 @@
       "preview_compute_trim_loop_display",
       "divide_golden",
       "sweep_frames",
-      "conics_net"
+      "conics_net",
+      "stl_export"
     ]
   },
   "RUST_INTEGRATION_FILES": {
@@ -342,6 +343,7 @@
       "native/pure_core/tests/coil_golden.rs",
       "native/pure_core/tests/interpolate_helpers_golden.rs",
       "native/pure_core/tests/stl_owned.rs",
+      "native/pure_core/tests/stl_export.rs",
       "native/pure_core/tests/stl_host_cases.rs",
       "native/pure_core/tests/obj_host_cases.rs",
       "native/pure_core/tests/dxf_host_cases.rs",
@@ -537,7 +539,8 @@
       "native/pure_core/src/preview_compute_coil.rs",
       "native/pure_core/src/coords_message.rs",
       "native/pure_core/src/preview_compute_plane_loop_projection.rs",
-      "native/pure_core/src/preview_compute_rigid_display.rs"
+      "native/pure_core/src/preview_compute_rigid_display.rs",
+      "native/pure_core/src/stl_export.rs"
     ]
   },
   "PURE_CORE_PARSE_EXPORTS": {
