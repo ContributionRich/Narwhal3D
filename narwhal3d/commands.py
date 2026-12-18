@@ -22476,7 +22476,22 @@ def _selection_facts(fobj, selector=0):
     mark = None if mark is None else repr(_zero_signs(mark))
     if selector == 20:      # SelID: the text slot carries the object's ID
         mark = str(attrs.Id)
+    elif selector in (33, 34):  # SelShortCrv length / SelSmall diagonal, from exact geometry
+        mark = _selection_measure(geom, kind, selector)
     return attrs.Name, kind, flags, faces, groups, user, int(attrs.LayerIndex), mark
+
+
+def _selection_measure(geom, kind, selector):
+    """Exact arc length (33, curves) or tight bounding-box diagonal (34) as text, else None.
+    Host glue: the exact curve and the analytic master are reachable only from this host."""
+    from . import analysis, arclength
+    try:
+        if selector == 33:
+            return repr(float(arclength.length_of(geom))) if kind == 1 else None
+        lo, hi = analysis.bounding_box(geom)
+        return repr(math.dist((lo.X, lo.Y, lo.Z), (hi.X, hi.Y, hi.Z)))
+    except Exception:  # noqa: BLE001 -- an unreadable size matches nothing
+        return None
 
 
 def _zero_signs(value):
@@ -22618,6 +22633,45 @@ class SelTrimmedSrfCmd(_NativeSelectCmd):
 
 class SelUntrimmedSrfCmd(_NativeSelectCmd):
     name, description, selector = "SelUntrimmedSrf", "Select all untrimmed surfaces.", 32
+
+
+class _NativeThresholdSelectCmd(_NativeSelectCmd):
+    """SelShortCrv / SelSmall: the prompt, Enter default, typed value and options are
+    decided natively (selection.rs `threshold_step`); the host only remembers the answers,
+    and only when the command completes (Esc keeps the previous ones)."""
+
+    steps = [("", "text")]
+    remembered = {}     # OURS: per selector, for the life of the process
+
+    def __init__(self):
+        super().__init__()
+        self._answers = type(self).remembered.get(self.selector, (0.0, True))
+
+    @property
+    def prompt(self) -> str:
+        return native_command.selection_threshold(self.selector, *self._answers)[3]
+
+    def arguments(self, ctx):
+        limit, omit = native_command.selection_threshold(self.selector, *self._answers)[1:3]
+        return [repr(limit), "Yes" if omit else "No"]
+
+    def _feed(self, text, ctx):
+        done, limit, omit, _prompt, message = native_command.selection_threshold(
+            self.selector, *self._answers, text)
+        self._answers = (limit, omit)
+        if not done:
+            return message, False
+        type(self).remembered[self.selector] = self._answers
+        return self.execute(ctx)
+
+
+class SelShortCrvCmd(_NativeThresholdSelectCmd):
+    name, description, selector = "SelShortCrv", "Select curves no longer than a typed length.", 33
+
+
+class SelSmallCmd(_NativeThresholdSelectCmd):
+    name, selector = "SelSmall", 34
+    description = "Select objects whose bounding-box diagonal is no longer than a typed size."
 
 
 def _geometry_fingerprint(geom):
@@ -25217,7 +25271,9 @@ def _build_registry():
                 SelPlanarCrvCmd,
                 SelPlanarSrfCmd,
                 SelTrimmedSrfCmd,
-                SelUntrimmedSrfCmd]:
+                SelUntrimmedSrfCmd,
+                SelShortCrvCmd,
+                SelSmallCmd]:
         inst = cls()
         cmds[inst.name.lower()] = inst
     return cmds

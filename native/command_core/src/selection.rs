@@ -65,6 +65,13 @@ pub const SELECT_PLANAR_SURFACES: u32 = 30;
 pub const SELECT_TRIMMED_SURFACES: u32 = 31;
 /// SelUntrimmedSrf (#1019).
 pub const SELECT_UNTRIMMED_SURFACES: u32 = 32;
+/// SelShortCrv (#1016): curves whose exact arc length is at most the typed limit. The
+/// host reports the length as text in the `fingerprint` slot; `arguments[0]` is the limit.
+pub const SELECT_SHORT_CURVES: u32 = 33;
+/// SelSmall (#1017): objects whose exact bounding-box diagonal is at most the typed size.
+/// The host reports the diagonal in the `fingerprint` slot; `arguments` are the size and
+/// `OmitPoints` (`Yes`/`No`).
+pub const SELECT_SMALL: u32 = 34;
 
 /// The later type filters (#1002-#1019), decided by [`ObjectFacts`] like 4-9.
 const TYPE_FILTERS: &[u32] = &[
@@ -210,6 +217,12 @@ impl ObjectFacts {
             _ => false,
         }
     }
+    /// SelShortCrv's arc length / SelSmall's bounding-box diagonal, reported by the host
+    /// as text in the `fingerprint` slot; `None` when unreadable (matches nothing).
+    fn measure(&self) -> Option<f64> {
+        let value: f64 = strip_py(self.fingerprint.as_deref()?).parse().ok()?;
+        (value.is_finite() && value >= 0.0).then_some(value)
+    }
     /// `_selection_noun(geom, 1)`.
     fn noun(&self) -> &'static str {
         match self.kind {
@@ -288,7 +301,7 @@ pub fn report(
             })
             .collect(),
     };
-    Some(if is_type_filter(command) {
+    Some(if is_type_filter(command) || is_threshold(command) {
         added_by_kind(objects, before, &names)
     } else {
         added_line(objects, before, &names)
@@ -516,6 +529,34 @@ pub fn select_property(
                 .collect();
             if rows.is_empty() {
                 // MEASURED (research_preview_14 R6)
+                return Some(Err("No objects added to selection.".into()));
+            }
+            rows
+        }
+        SELECT_SHORT_CURVES | SELECT_SMALL => {
+            let label = if command == SELECT_SHORT_CURVES {
+                "SelShortCrv"
+            } else {
+                "SelSmall"
+            };
+            let Some(limit) = positive_number(arg(0)) else {
+                return Some(Err(format!(
+                    "{label}: the limit must be a number greater than 0"
+                )));
+            };
+            let omit_points = command == SELECT_SMALL && arg(1) != "No";
+            let rows: Vec<usize> = (0..objects.len())
+                .filter(|&i| {
+                    let o = &objects[i];
+                    o.selectable()
+                        && (command == SELECT_SMALL || o.curve())
+                        && !(omit_points && o.kind == OBJECT_POINT)
+                        // MEASURED: an object exactly at the limit is selected (<=).
+                        // OURS for SelSmall: the same inclusive rule as SelShortCrv.
+                        && o.measure().is_some_and(|m| m <= limit)
+                })
+                .collect();
+            if rows.is_empty() {
                 return Some(Err("No objects added to selection.".into()));
             }
             rows
@@ -759,6 +800,121 @@ fn plural(noun: &str, count: usize) -> String {
     }
 }
 
+/// A finite number greater than 0, or `None`.
+fn positive_number(text: &str) -> Option<f64> {
+    let value: f64 = strip_py(text).parse().ok()?;
+    (value.is_finite() && value > 0.0).then_some(value)
+}
+
+/// SelShortCrv and SelSmall: the commands that take a typed limit.
+pub fn is_threshold(command: u32) -> bool {
+    command == SELECT_SHORT_CURVES || command == SELECT_SMALL
+}
+
+/// The remembered answers of a threshold command: the limit and SelSmall's `OmitPoints`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Threshold {
+    pub limit: f64,
+    pub omit_points: bool,
+}
+
+impl Threshold {
+    /// MEASURED: both commands start at 0.001; SelSmall starts with `OmitPoints=Yes`.
+    pub const DEFAULT: Threshold = Threshold {
+        limit: 0.001,
+        omit_points: true,
+    };
+}
+
+/// What one input did at a threshold prompt.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ThresholdStep {
+    /// Stay at the prompt with these (possibly changed) answers; `message` is a line
+    /// to print (a refusal), if any.
+    Prompt {
+        state: Threshold,
+        message: Option<String>,
+    },
+    /// Run the selection with these answers; the host remembers them only now.
+    Done(Threshold),
+}
+
+/// The prompt of a threshold command over the current answers. MEASURED text:
+/// `Maximum length of curve to select <0.001>:` and
+/// `Maximum length of bounding box diagonal <0.001> ( OmitPoints=Yes ):`.
+pub fn threshold_prompt(command: u32, state: Threshold) -> Option<String> {
+    Some(match command {
+        SELECT_SHORT_CURVES => format!("Maximum length of curve to select <{}>:", state.limit),
+        SELECT_SMALL => format!(
+            "Maximum length of bounding box diagonal <{}> ( OmitPoints={} ):",
+            state.limit,
+            yes_no(state.omit_points)
+        ),
+        _ => return None,
+    })
+}
+
+fn yes_no(value: bool) -> &'static str {
+    if value {
+        "Yes"
+    } else {
+        "No"
+    }
+}
+
+/// One line typed at a threshold prompt (Esc never reaches here: the host cancels the
+/// command and keeps its remembered answers). Enter (empty) accepts the default shown; a
+/// number > 0 is the limit; SelSmall's `OmitPoints` toggles by any prefix of its name
+/// (OURS: typing a toggle option's name flips it, as clicking it does) or takes
+/// `OmitPoints=Yes|No`. Anything else re-prompts with a refusal.
+pub fn threshold_step(command: u32, state: Threshold, text: &str) -> Option<ThresholdStep> {
+    threshold_prompt(command, state)?;
+    let text = strip_py(text);
+    if text.is_empty() {
+        return Some(ThresholdStep::Done(state));
+    }
+    let stay = |state: Threshold, message: String| {
+        Some(ThresholdStep::Prompt {
+            state,
+            message: Some(message),
+        })
+    };
+    if let Ok(value) = text.parse::<f64>() {
+        // OURS refusal text: a non-positive or non-finite limit re-prompts.
+        return if value.is_finite() && value > 0.0 {
+            Some(ThresholdStep::Done(Threshold {
+                limit: value,
+                ..state
+            }))
+        } else {
+            stay(state, "The value must be a number greater than 0.".into())
+        };
+    }
+    if command == SELECT_SMALL {
+        let (name, value) = match text.split_once('=') {
+            Some((n, v)) => (strip_py(n), Some(strip_py(v).to_ascii_lowercase())),
+            None => (text, None),
+        };
+        if !name.is_empty() && "omitpoints".starts_with(&name.to_ascii_lowercase()) {
+            let omit_points = match value.as_deref() {
+                None => !state.omit_points,
+                Some("yes" | "y" | "true") => true,
+                Some("no" | "n" | "false") => false,
+                Some(_) => return stay(state, "OmitPoints takes Yes or No.".into()),
+            };
+            return Some(ThresholdStep::Prompt {
+                state: Threshold {
+                    omit_points,
+                    ..state
+                },
+                message: None,
+            });
+        }
+    }
+    // OURS refusal text.
+    stay(state, format!("Unknown command: {text}"))
+}
+
 /// Python `str.strip()`.
 fn strip_py(text: &str) -> &str {
     crate::protocol::strip(text)
@@ -936,7 +1092,8 @@ pub unsafe extern "C" fn nc_selection_report(request: *mut SelectionRequest) -> 
         if wanted.iter().any(|&i| i >= objects.len() + before.len())
             || !((SELECT_ALL..=SELECT_KEY_VALUE).contains(&r.command)
                 || r.command == SELECT_ID
-                || is_type_filter(r.command))
+                || is_type_filter(r.command)
+                || is_threshold(r.command))
         // later ids report from compute
         {
             return Err(MALFORMED);
@@ -951,6 +1108,98 @@ pub unsafe extern "C" fn nc_selection_report(request: *mut SelectionRequest) -> 
             std::ptr::copy_nonoverlapping(bytes.as_ptr(), r.report, bytes.len());
         }
         r.has_report = u32::from(line.is_some());
+        Ok(OK)
+    })
+}
+
+/// `input` of [`ThresholdRequest`]: only render the prompt, or feed one typed line.
+pub const THRESHOLD_PROMPT_ONLY: u32 = 0;
+pub const THRESHOLD_LINE: u32 = 1;
+
+/// One step of SelShortCrv / SelSmall's prompt. In: the command, the current answers
+/// and (for [`THRESHOLD_LINE`]) the typed line. Out: `done`, the new answers, the next
+/// prompt and an optional line to print.
+#[repr(C)]
+pub struct ThresholdRequest {
+    pub version: u32,
+    pub size: u32,
+    pub command: u32,
+    pub input: u32,
+    pub text: *const u8,
+    pub text_len: usize,
+    /// In/out: the limit (0 = never answered: the defaults) and `OmitPoints` (0/1).
+    pub limit: f64,
+    pub omit_points: u32,
+    /// Out: 1 when the selection should run with the answers now in the record.
+    pub done: u32,
+    pub prompt: *mut u8,
+    pub prompt_capacity: usize,
+    pub prompt_len: usize,
+    pub message: *mut u8,
+    pub message_capacity: usize,
+    pub message_len: usize,
+    pub has_message: u32,
+    pub reserved: u32,
+}
+
+unsafe fn put(text: &str, out: *mut u8, capacity: usize, len: &mut usize) -> bool {
+    *len = text.len();
+    if text.len() > capacity {
+        return false;
+    }
+    if !text.is_empty() {
+        std::ptr::copy_nonoverlapping(text.as_ptr(), out, text.len());
+    }
+    true
+}
+
+/// Render or advance a threshold prompt.
+///
+/// # Safety
+/// `request` must be null or a valid record whose spans are readable/writable.
+#[no_mangle]
+pub unsafe extern "C" fn nc_selection_threshold(request: *mut ThresholdRequest) -> i32 {
+    guarded(|| {
+        let r = request.as_mut().ok_or(MALFORMED)?;
+        header_ok(r.version, r.size, std::mem::size_of::<ThresholdRequest>())?;
+        if r.omit_points > 1 || r.limit.is_nan() || r.limit.is_infinite() {
+            return Err(MALFORMED);
+        }
+        // A limit of 0 (or less) means "never answered": the measured defaults.
+        let state = if r.limit > 0.0 {
+            Threshold {
+                limit: r.limit,
+                omit_points: r.omit_points == 1,
+            }
+        } else {
+            Threshold::DEFAULT
+        };
+        let (state, done, message) = match r.input {
+            THRESHOLD_PROMPT_ONLY => (state, false, None),
+            THRESHOLD_LINE => {
+                let line = text(r.text, r.text_len)?;
+                match threshold_step(r.command, state, line).ok_or(MALFORMED)? {
+                    ThresholdStep::Done(s) => (s, true, None),
+                    ThresholdStep::Prompt { state, message } => (state, false, message),
+                }
+            }
+            _ => return Err(MALFORMED),
+        };
+        let prompt = threshold_prompt(r.command, state).ok_or(MALFORMED)?;
+        let fits = put(&prompt, r.prompt, r.prompt_capacity, &mut r.prompt_len)
+            & put(
+                message.as_deref().unwrap_or(""),
+                r.message,
+                r.message_capacity,
+                &mut r.message_len,
+            );
+        if !fits {
+            return Ok(CAPACITY);
+        }
+        r.limit = state.limit;
+        r.omit_points = u32::from(state.omit_points);
+        r.done = u32::from(done);
+        r.has_message = u32::from(message.is_some());
         Ok(OK)
     })
 }

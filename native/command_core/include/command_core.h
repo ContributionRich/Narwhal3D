@@ -853,6 +853,8 @@ int32_t nc_controller_report(const NcControllerOutcome *outcome, NcControllerAct
 #define NC_SELECT_PLANAR_SURFACES 30u /* SelPlanarSrf: type filter like 4-9 */
 #define NC_SELECT_TRIMMED_SURFACES 31u /* SelTrimmedSrf: type filter like 4-9 */
 #define NC_SELECT_UNTRIMMED_SURFACES 32u /* SelUntrimmedSrf: type filter like 4-9 */
+#define NC_SELECT_SHORT_CURVES 33u /* SelShortCrv: arguments[0] limit; length text in fingerprint */
+#define NC_SELECT_SMALL 34u /* SelSmall: arguments limit, OmitPoints; diagonal in fingerprint */
 /* 15-19 return their report from nc_selection_compute; rows past object_count +
  * before_count are arguments[]. */
 #define NC_OBJECT_OTHER 0u      /* kind: the rhino3dm geometry class */
@@ -915,6 +917,24 @@ typedef struct {
 
 int32_t nc_selection_compute(NcSelectionRequest *request);
 int32_t nc_selection_report(NcSelectionRequest *request);
+
+#define NC_THRESHOLD_PROMPT_ONLY 0u
+#define NC_THRESHOLD_LINE 1u
+typedef struct NcThresholdRequest {
+    uint32_t version, size, command, input;
+    const uint8_t *text;
+    size_t text_len;
+    double limit;          /* in/out */
+    uint32_t omit_points;  /* in/out, 0/1 */
+    uint32_t done;         /* out */
+    uint8_t *prompt;
+    size_t prompt_capacity, prompt_len;
+    uint8_t *message;
+    size_t message_capacity, message_len;
+    uint32_t has_message, reserved;
+} NcThresholdRequest;
+/* SelShortCrv / SelSmall prompt session step; answers persist host-side only when done. */
+int32_t nc_selection_threshold(NcThresholdRequest *request);
 
 /* Mode families (#729 HideSwap/LockSwap, #730 ShowSelected/UnlockSelected): one
  * decision over a snapshot of object modes (0 Normal, 1 Hidden, 2 Locked; any other

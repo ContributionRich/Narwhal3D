@@ -774,7 +774,7 @@ teencurves	tweencurves
 tenuvs	tweencurves
 spher	sphere
 shere	sphere
-shr	sphere
+shr	-
 cylinde	cylinder
 clinder	cylinder
 clne	-
@@ -911,7 +911,7 @@ pointsof	pointsoff
 pintsoff	pointsoff
 pitof	pointsoff
 selal	selall
-slall	selall
+slall	-
 sll	-
 selnon	selnone
 slnone	selnone

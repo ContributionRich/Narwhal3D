@@ -24,6 +24,7 @@ _Static_assert(sizeof(NcControllerAction) == 72, "controller action");
 _Static_assert(sizeof(NcEffectPoints) == 48, "effect points");
 _Static_assert(sizeof(NcSelectionObject) == 80, "selection object");
 _Static_assert(sizeof(NcSelectionRequest) == 168, "selection request");
+_Static_assert(sizeof(NcThresholdRequest) == 104, "threshold request");
 _Static_assert(sizeof(NcPolygonState) == 80, "polygon state");
 _Static_assert(sizeof(NcBevelState) == 80, "bevel state");
 _Static_assert(sizeof(NcExtrudeState) == 96, "extrude state");

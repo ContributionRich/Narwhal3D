@@ -187,6 +187,8 @@ selplanarcrv	SelPlanarCrv	SelPlanarCrvCmd	commands
 selplanarsrf	SelPlanarSrf	SelPlanarSrfCmd	commands
 seltrimmedsrf	SelTrimmedSrf	SelTrimmedSrfCmd	commands
 seluntrimmedsrf	SelUntrimmedSrf	SelUntrimmedSrfCmd	commands
+selshortcrv	SelShortCrv	SelShortCrvCmd	commands
+selsmall	SelSmall	SelSmallCmd	commands
 import	Import	ImportCmd	import_commands
 filletedge	FilletEdge	FilletEdgeCmd	solid_commands
 chamferedge	ChamferEdge	ChamferEdgeCmd	solid_commands

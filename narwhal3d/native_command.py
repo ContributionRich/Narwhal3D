@@ -928,6 +928,31 @@ def select_objects(command, rows, before, groups=(), args=()):
     return _selection(_lib().nc_selection_compute, command, rows, before, groups=groups, args=args)
 
 
+_Threshold = type("_Threshold", (ctypes.Structure,), {"_fields_": [
+    (n, _U32) for n in ("version", "size", "command", "input")] + [
+    ("text", ctypes.c_void_p), ("text_len", _SIZE), ("limit", ctypes.c_double)] + [
+    (n, _U32) for n in ("omit_points", "done")] + [
+    (f"{n}{s}", t) for n in ("prompt", "message") for s, t in (("", ctypes.c_void_p), ("_capacity", _SIZE),
+                                                               ("_len", _SIZE))] + [
+    ("has_message", _U32), ("reserved", _U32)]})
+
+
+def selection_threshold(command, limit, omit_points, line=None):
+    """SelShortCrv/SelSmall prompt step (selection.rs): `(done, limit, omit_points, prompt, message)`.
+    `limit` 0 means never answered; `line` None only renders the prompt."""
+    data, length = _buffer(line or "")
+    prompt, message = (ctypes.c_uint8 * 512)(), (ctypes.c_uint8 * 512)()
+    record = _Threshold(ABI, ctypes.sizeof(_Threshold), command, int(line is not None),
+                        ctypes.addressof(data), length, float(limit), int(bool(omit_points)), 0,
+                        ctypes.addressof(prompt), 512, 0, ctypes.addressof(message), 512, 0, 0, 0)
+    status = _lib().nc_selection_threshold(ctypes.byref(record))
+    if status:
+        raise CommandError(f"native selection prompt failed ({status})")
+    text = lambda buf, n: bytes(buf[:n]).decode("utf-8")  # noqa: E731
+    return (bool(record.done), record.limit, bool(record.omit_points), text(prompt, record.prompt_len),
+            text(message, record.message_len) if record.has_message else None)
+
+
 def selection_report(command, rows, before, wanted, found):
     """The report line for what the command added, or None when it prints nothing."""
     return _selection(_lib().nc_selection_report, command, rows, before, wanted, found)[2]
