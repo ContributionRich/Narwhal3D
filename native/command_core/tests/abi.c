@@ -34,6 +34,7 @@ _Static_assert(sizeof(NcRevolveState) == 112, "revolve state");
 _Static_assert(sizeof(NcArrayState) == 112, "array state");
 _Static_assert(sizeof(NcArrayPolarState) == 88, "array polar state");
 _Static_assert(sizeof(NcCurveInput) == 96, "curve input");
+_Static_assert(sizeof(NcEffectCurve) == 104, "effect curve");
 _Static_assert(sizeof(NcDivideState) == 64, "divide state");
 _Static_assert(sizeof(NcModePlanRequest) == 88, "mode plan request");
 
@@ -93,6 +94,19 @@ int main(void) {
         CHECK(nc_session_feed_curve(created.session, &c, &r) == NC_UNSUPPORTED);
         c.kind = NC_INPUT_TEXT;
         CHECK(nc_session_feed_curve(created.session, &c, &r) == NC_MALFORMED);
+    }
+
+    /* Curve output: the idle session's preview has no curves; an index past them is refused. */
+    {
+        NcEffectCurve e;
+        memset(&e, 0, sizeof e);
+        e.version = NC_ABI_VERSION; e.size = sizeof e; e.index = NC_OUT_CURVE_COUNT_ONLY;
+        e.count = 9;
+        CHECK(nc_session_effect_curve(created.session, &e) == NC_OK && e.count == 0);
+        e.index = 0;
+        CHECK(nc_session_effect_curve(created.session, &e) == NC_MALFORMED);
+        e.request = 1; e.effect = 1;
+        CHECK(nc_session_effect_curve(created.session, &e) == NC_STALE);
     }
 
     NcInput input;

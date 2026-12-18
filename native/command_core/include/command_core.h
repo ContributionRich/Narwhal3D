@@ -549,6 +549,34 @@ typedef struct {
     size_t points_capacity;
 } NcEffectPoints;
 
+/* One exact curve of a pending effect, or of the session's live preview (request = effect = 0).
+ * In: request, effect, index (NC_OUT_CURVE_COUNT_ONLY asks only for count), the knot and cv
+ * buffers with their capacities (cvs in control points of 4 doubles: x*w, y*w, z*w, w). Out:
+ * count always; for a real index kind (NC_OUT_CURVE_*: the class to rebuild), join
+ * (NC_OUT_JOIN_*), group (curves joined into one object share it, in index order), flags,
+ * degree, rational and the required knot_count / cv_count (also on NC_CAPACITY); on NC_OK the
+ * data copied. NC_OUT_CURVE_SOURCE: no data, the effect's source curve itself, unchanged.
+ * An index >= count is NC_MALFORMED. Read-only; an effect refused exactly as
+ * nc_session_effect_names. */
+#define NC_OUT_CURVE_NURBS 0u
+#define NC_OUT_CURVE_LINE 1u
+#define NC_OUT_CURVE_ARC 2u
+#define NC_OUT_CURVE_POLYLINE 3u
+#define NC_OUT_JOIN_NEW 0u
+#define NC_OUT_JOIN_MERGE 1u  /* replaces the effect's source curve */
+#define NC_OUT_JOIN_JOINED 2u /* one segment of joined curve `group` */
+#define NC_OUT_CURVE_SOURCE 1u
+#define NC_OUT_CURVE_COUNT_ONLY 0xFFFFFFFFu
+typedef struct {
+    uint32_t version, size;
+    uint64_t request, effect;
+    uint32_t index, count;
+    uint32_t kind, join, group, flags;
+    uint32_t degree, rational;
+    double *knots; size_t knot_capacity, knot_count;
+    double *cvs; size_t cv_capacity, cv_count;
+} NcEffectCurve;
+
 /* Read-only snapshot of live Polygon session state for host preview/UI glue (#321). */
 typedef struct {
     uint32_t version, size;
@@ -643,6 +671,7 @@ int32_t nc_session_claim(NcSession session, NcClaim *claim);
 int32_t nc_session_effect_names(NcSession session, NcEffectNames *names);
 /* Read-only, like nc_session_effect_names (#219). */
 int32_t nc_session_effect_points(NcSession session, NcEffectPoints *points);
+int32_t nc_session_effect_curve(NcSession session, NcEffectCurve *curve);
 /* Read-only snapshot of live Polygon session state (#321). NC_UNSUPPORTED for other commands. */
 int32_t nc_session_polygon_state(NcSession session, NcPolygonState *out);
 /* Read-only snapshot of live Line session state (#219). NC_UNSUPPORTED for other commands. */

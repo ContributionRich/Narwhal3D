@@ -13,6 +13,7 @@ pub mod controller;
 pub mod controller_abi;
 pub mod curve_endpoint_markers_v1;
 pub mod curve_input;
+pub mod curve_output;
 pub mod divide;
 pub mod ellipse;
 pub mod engine;
@@ -203,6 +204,33 @@ pub struct NamesRecord {
     pub names: *mut u8,
     pub names_capacity: usize,
     pub names_len: usize,
+}
+
+/// `NcEffectCurve` in include/command_core.h. In: request, effect (both 0 = the session's live
+/// preview), index (`COUNT_ONLY` = count only), the two buffers and their capacities. Out:
+/// count always; for a real index its hints, degree, rational and the required knot_count and
+/// cv_count (also on CAPACITY); on OK the data copied.
+#[repr(C)]
+pub struct EffectCurveRecord {
+    pub version: u32,
+    pub size: u32,
+    pub request: u64,
+    pub effect: u64,
+    pub index: u32,
+    pub count: u32,
+    pub kind: u32,
+    pub join: u32,
+    pub group: u32,
+    pub flags: u32,
+    pub degree: u32,
+    pub rational: u32,
+    pub knots: *mut f64,
+    pub knot_capacity: usize,
+    pub knot_count: usize,
+    /// Four doubles per control point: `x*w, y*w, z*w, w`.
+    pub cvs: *mut f64,
+    pub cv_capacity: usize,
+    pub cv_count: usize,
 }
 
 /// In: request, effect, points_capacity (room for that many {x,y,z}). Out: count
@@ -1251,6 +1279,87 @@ pub unsafe extern "C" fn nc_session_effect_points(
     })
 }
 
+/// Copy curve `record.index` of `curves` into the caller's buffers (`nc_session_effect_curve`).
+///
+/// # Safety
+/// `record.knots` / `record.cvs` must be valid for their capacities (doubles, and 4 doubles
+/// per control point) when non-null.
+unsafe fn write_effect_curve(
+    record: &mut EffectCurveRecord,
+    curves: &[curve_output::OutputCurve],
+) -> i32 {
+    record.count = curves.len() as u32;
+    if record.index == curve_output::COUNT_ONLY {
+        return OK;
+    }
+    let Some(curve) = curves.get(record.index as usize) else {
+        return MALFORMED;
+    };
+    let (knots, cvs) = (curve.knots(), curve.cvs());
+    record.kind = curve.kind;
+    record.join = curve.join;
+    record.group = curve.group;
+    record.flags = curve.flags;
+    record.degree = curve.degree();
+    record.rational = u32::from(curve.rational());
+    record.knot_count = knots.len();
+    record.cv_count = cvs.len() / 4;
+    if knots.len() > record.knot_capacity || cvs.len() / 4 > record.cv_capacity {
+        return CAPACITY;
+    }
+    if !knots.is_empty() {
+        // SAFETY: capacity checked above; the caller guarantees the buffer.
+        unsafe { std::ptr::copy_nonoverlapping(knots.as_ptr(), record.knots, knots.len()) };
+    }
+    if !cvs.is_empty() {
+        // SAFETY: as above, four doubles per control point.
+        unsafe { std::ptr::copy_nonoverlapping(cvs.as_ptr(), record.cvs, cvs.len()) };
+    }
+    OK
+}
+
+/// One exact curve of a pending effect or of the live preview.
+///
+/// # Safety
+/// See `include/command_core.h`.
+#[no_mangle]
+pub unsafe extern "C" fn nc_session_effect_curve(
+    session: SessionHandle,
+    curve: *mut EffectCurveRecord,
+) -> i32 {
+    let Some(record) = curve.as_mut() else {
+        return MALFORMED;
+    };
+    if let Err(status) = header_ok(
+        record.version,
+        record.size,
+        std::mem::size_of::<EffectCurveRecord>(),
+    ) {
+        return status;
+    }
+    if (record.knots.is_null() && record.knot_capacity != 0)
+        || (record.cvs.is_null() && record.cv_capacity != 0)
+    {
+        return MALFORMED;
+    }
+    let (request, effect) = (record.request, record.effect);
+    guarded(FAILED, |registry| {
+        let Some(entry) = registry.get(session) else {
+            return STALE;
+        };
+        let curves = if request == 0 && effect == 0 {
+            entry.session.preview_curves()
+        } else {
+            match entry.session.effect_curves(request, effect) {
+                Ok(curves) => curves,
+                Err(error) => return code(error),
+            }
+        };
+        // SAFETY: buffer validity is the caller's contract, checked for null above.
+        unsafe { write_effect_curve(record, &curves) }
+    })
+}
+
 /// Read-only snapshot of live `Polygon` session state for host preview/UI glue (#321).
 ///
 /// # Safety
@@ -1940,5 +2049,154 @@ mod tests {
         reply.clear_selection = false;
         deliver(&mut out, &reply).unwrap();
         assert_eq!(out.flags, 0);
+    }
+
+    fn curve_record() -> EffectCurveRecord {
+        EffectCurveRecord {
+            version: ABI_VERSION,
+            size: std::mem::size_of::<EffectCurveRecord>() as u32,
+            request: 1,
+            effect: 1,
+            index: 0,
+            count: 0,
+            kind: 0,
+            join: 0,
+            group: 0,
+            flags: 0,
+            degree: 0,
+            rational: 0,
+            knots: std::ptr::null_mut(),
+            knot_capacity: 0,
+            knot_count: 0,
+            cvs: std::ptr::null_mut(),
+            cv_capacity: 0,
+            cv_count: 0,
+        }
+    }
+
+    #[test]
+    fn effect_curve_copies_exact_data_and_hints() {
+        use curve_output::*;
+        let h = std::f64::consts::FRAC_1_SQRT_2;
+        let arc = OutputCurve::new(
+            KIND_ARC,
+            JOIN_JOINED,
+            3,
+            2,
+            true,
+            &[0.0, 0.0, 1.0, 1.0],
+            &[1.0, 0.0, 0.0, 1.0, h, h, 0.0, h, 0.0, 1.0, 0.0, 1.0],
+        )
+        .unwrap();
+        let curves = [OutputCurve::source(3), arc.clone()];
+        let mut r = curve_record();
+        r.index = COUNT_ONLY;
+        assert_eq!(unsafe { write_effect_curve(&mut r, &curves) }, OK);
+        assert_eq!(r.count, 2);
+        r.index = 1;
+        assert_eq!(unsafe { write_effect_curve(&mut r, &curves) }, CAPACITY);
+        assert_eq!(
+            (r.knot_count, r.cv_count, r.degree, r.rational),
+            (4, 3, 2, 1)
+        );
+        let (mut knots, mut cvs) = ([0.0; 4], [0.0; 12]);
+        r.knots = knots.as_mut_ptr();
+        r.knot_capacity = 4;
+        r.cvs = cvs.as_mut_ptr();
+        r.cv_capacity = 3;
+        assert_eq!(unsafe { write_effect_curve(&mut r, &curves) }, OK);
+        assert_eq!(
+            (r.kind, r.join, r.group, r.flags),
+            (KIND_ARC, JOIN_JOINED, 3, 0)
+        );
+        assert_eq!(&knots[..], arc.knots());
+        assert_eq!(&cvs[..], arc.cvs());
+        r.index = 0;
+        assert_eq!(unsafe { write_effect_curve(&mut r, &curves) }, OK);
+        assert_eq!(
+            (r.flags, r.knot_count, r.cv_count, r.degree),
+            (FLAG_SOURCE, 0, 0, 0)
+        );
+        r.index = 2;
+        assert_eq!(unsafe { write_effect_curve(&mut r, &curves) }, MALFORMED);
+        assert_eq!(r.count, 2);
+    }
+
+    #[test]
+    fn output_curve_refuses_a_class_hint_its_data_contradicts() {
+        use curve_output::*;
+        let line = [0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 2.0, 0.0, 0.0, 1.0];
+        let knots = [0.0, 1.0, 2.0];
+        assert!(OutputCurve::new(KIND_POLYLINE, JOIN_NEW, 0, 1, false, &knots, &line).is_ok());
+        assert!(OutputCurve::new(KIND_LINE, JOIN_NEW, 0, 1, false, &knots, &line).is_err());
+        assert!(
+            OutputCurve::new(KIND_LINE, JOIN_NEW, 0, 1, false, &[0.0, 1.0], &line[..8]).is_ok()
+        );
+        assert!(OutputCurve::new(KIND_ARC, JOIN_NEW, 0, 1, false, &knots, &line).is_err());
+        let quad = [0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0.0, 1.0, 2.0, 0.0, 0.0, 1.0];
+        let quad_knots = [0.0, 0.0, 1.0, 1.0];
+        assert!(OutputCurve::new(KIND_NURBS, JOIN_NEW, 0, 2, false, &quad_knots, &quad).is_ok());
+        assert!(
+            OutputCurve::new(KIND_POLYLINE, JOIN_NEW, 0, 2, false, &quad_knots, &quad).is_err()
+        );
+        assert!(OutputCurve::new(4, JOIN_NEW, 0, 1, false, &knots, &line).is_err());
+        assert!(OutputCurve::new(KIND_NURBS, 3, 0, 1, false, &knots, &line).is_err());
+    }
+
+    #[test]
+    fn effect_curve_without_a_pending_effect_is_stale_and_preview_is_empty() {
+        let mut r = curve_record();
+        r.index = curve_output::COUNT_ONLY;
+        assert_eq!(
+            unsafe {
+                nc_session_effect_curve(
+                    SessionHandle {
+                        slot: u32::MAX,
+                        generation: 7,
+                    },
+                    &mut r,
+                )
+            },
+            STALE
+        );
+        assert_eq!(
+            unsafe {
+                nc_session_effect_curve(
+                    SessionHandle {
+                        slot: u32::MAX,
+                        generation: 7,
+                    },
+                    std::ptr::null_mut(),
+                )
+            },
+            MALFORMED
+        );
+        r.size -= 8;
+        assert_eq!(
+            unsafe {
+                nc_session_effect_curve(
+                    SessionHandle {
+                        slot: u32::MAX,
+                        generation: 7,
+                    },
+                    &mut r,
+                )
+            },
+            MALFORMED
+        );
+        r.size += 8;
+        r.knot_capacity = 1;
+        assert_eq!(
+            unsafe {
+                nc_session_effect_curve(
+                    SessionHandle {
+                        slot: u32::MAX,
+                        generation: 7,
+                    },
+                    &mut r,
+                )
+            },
+            MALFORMED
+        );
     }
 }

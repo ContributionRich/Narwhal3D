@@ -5079,6 +5079,32 @@ impl Session {
         })
     }
 
+    /// The exact curves of a pending effect, in order (`nc_session_effect_curve`). Refused
+    /// exactly as `effect_points`; an effect that makes no curves has none.
+    pub fn effect_curves(
+        &self,
+        request: u64,
+        effect: u64,
+    ) -> Result<Vec<crate::curve_output::OutputCurve>, Error> {
+        let pending = match &self.state {
+            State::Awaiting(pending) => pending,
+            _ if effect != 0 && effect <= self.last_effect => return Err(Error::Duplicate),
+            State::Finished => return Err(Error::Closed),
+            _ => return Err(Error::Stale),
+        };
+        if effect != pending.id || request != pending.request {
+            return Err(Error::Stale);
+        }
+        let _ = &pending.payload;
+        Ok(Vec::new())
+    }
+
+    /// The session's live preview curves for the last cursor input (display only; empty when
+    /// the current step has nothing to preview). Read-only.
+    pub fn preview_curves(&self) -> Vec<crate::curve_output::OutputCurve> {
+        Vec::new()
+    }
+
     /// The world points collected so far in this session (read-only, for host preview).
     pub fn preview_points(&self) -> Result<Vec<[f64; 3]>, Error> {
         if self.state == State::Finished {

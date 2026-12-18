@@ -48,6 +48,12 @@ snapshots are still Python-owned.
   form is reported by flag with no arrays. Only a session whose state asks for curves
   accepts it; anywhere else it is `NC_UNSUPPORTED`. Measurement then happens on the exact
   curve in Rust, never on host samples.
+- **Exact curve output.** `nc_session_effect_curve` reads one curve of a pending effect, or
+  of the session's live preview (request = effect = 0), as exact NURBS data validated by the
+  same rules, plus a class hint (`NC_OUT_CURVE_LINE/ARC/POLYLINE/NURBS`, refused when the data
+  contradicts it) and a join hint (`NEW`, `MERGE` = replaces the source, `JOINED` with a
+  group). A `NC_OUT_CURVE_SOURCE` entry has no data and stands for the source curve itself.
+  No family produces curves yet.
 - **Request and revision binding.** Request IDs are nonzero and strictly increasing per
   session: a repeat is `NC_DUPLICATE` and a lower ID is `NC_OUT_OF_ORDER`. An input
   older than a document revision the session has already seen is `NC_STALE`; a newer
