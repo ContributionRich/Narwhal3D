@@ -7161,6 +7161,28 @@
       },
       "issue": 496,
       "note": "Only a redundant 25-line transport wrapper retired; no new geometry algorithm, speedup, C++ change or completion of all issue acceptance criteria claimed. Existing Rust prism tests cover planar fast-path/full-check selection, self-intersection and invalid hole loops. Existing host/SDK coverage retained; only tests calling the deleted wrapper or wrapping that symbol were rewired. Cache suite unchanged because it already counts from_recipe."
+    },
+    {
+      "id": "torus-command-state-plan",
+      "python_file": "narwhal3d/solid_commands.py",
+      "symbols": [
+        "TorusCmd"
+      ],
+      "bytes": 1351,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/other_commands/torus.rs other_commands::torus::v1::Session",
+      "status": "twin",
+      "reachable": "runtime activation is deferred; Python TorusCmd in narwhal3d/solid_commands.py still handles production Torus dispatch",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/other_commands_torus.rs"
+        ],
+        "mutants": [
+          "native/command_core/src/other_commands/torus.rs swap major_intent and minor_intent in ResolveTorusRadii request: 9/12 tests RED including literal_witness_center_zero_major_three_minor_one (RadiusIntentV1 { role: Minor, measurement: Scalar(1.0) } != RadiusIntentV1 { role: Major, measurement: Scalar(3.0) }); restored GREEN"
+        ]
+      },
+      "issue": 708,
+      "note": "Offline V1 foundation for Torus center/major/minor command state and request planning (#708); 0 B retired pending qualified host activation."
     }
   ],
   "tooling_entries": [

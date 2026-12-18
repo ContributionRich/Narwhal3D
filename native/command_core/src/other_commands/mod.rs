@@ -15,4 +15,5 @@ pub mod planarsrf_plan;
 pub mod plane;
 pub mod selected_modes;
 pub mod srfpt;
+pub mod torus;
 pub mod tube;
