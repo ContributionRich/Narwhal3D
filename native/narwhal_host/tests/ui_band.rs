@@ -95,7 +95,7 @@ impl Fixture {
         let mut scene = Scene::new(doc, W as f64, view_h as f64);
         scene.maximize(true);
         let gpu = Gpu::new(None, Gpu::instance()).expect("a GPU adapter");
-        let mut renderer = Renderer::new(&gpu, narwhal_host::render::FORMAT);
+        let mut renderer = Renderer::new(&gpu, narwhal_host::render::viewport_format(&gpu));
         renderer.mode = mode;
         scene.upload(&gpu, &mut renderer);
         let target = Offscreen::new(&gpu, W, view_h);

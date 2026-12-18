@@ -122,7 +122,7 @@ fn project(scene: &Scene, p: [f64; 3]) -> (f64, f64) {
 fn render(mode: Mode) -> (Scene, Vec<u8>) {
     let scene = classic(Scene::new(fixture(), W as f64, H as f64));
     let gpu = Gpu::new(None, Gpu::instance()).expect("a GPU adapter (hardware or software)");
-    let mut renderer = Renderer::new(&gpu, narwhal_host::render::FORMAT);
+    let mut renderer = Renderer::new(&gpu, narwhal_host::render::viewport_format(&gpu));
     renderer.mode = mode;
     scene.upload(&gpu, &mut renderer);
     let target = Offscreen::new(&gpu, W, H);

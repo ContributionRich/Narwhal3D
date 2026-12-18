@@ -276,7 +276,7 @@ fn headless(args: Args, started: Instant) -> Result<(), String> {
         replay(&mut app, std::slice::from_ref(e));
         overlay.list(&mut app.hud, args.size.0, args.size.1)?;
     }
-    let mut renderer = Renderer::new(&gpu, narwhal_host::render::FORMAT);
+    let mut renderer = Renderer::new(&gpu, narwhal_host::render::viewport_format(&gpu));
     renderer.mode = app.mode;
     app.scene.upload(&gpu, &mut renderer);
     app.scene

@@ -505,7 +505,7 @@ impl Scene {
     /// The file preview: the Perspective view (layout slot 1) rendered alone into a
     /// `width` x `height` offscreen frame in display `mode`. RGBA8 rows, top to bottom.
     pub fn thumbnail(&self, gpu: &Gpu, mode: render::Mode, width: u32, height: u32) -> Vec<u8> {
-        let mut renderer = Renderer::new(gpu, render::FORMAT);
+        let mut renderer = Renderer::new(gpu, render::viewport_format(gpu));
         renderer.mode = mode;
         self.upload(gpu, &mut renderer);
         // The first Perspective view (else the active one).
@@ -558,7 +558,7 @@ mod pane_modes {
             v.camera.zoom_extents([5.3, 5.3, 4.8], [5.7, 5.7, 5.2]);
         }
         let gpu = Gpu::new(None, Gpu::instance()).expect("a GPU adapter");
-        let mut renderer = Renderer::new(&gpu, render::FORMAT);
+        let mut renderer = Renderer::new(&gpu, render::viewport_format(&gpu));
         scene.upload(&gpu, &mut renderer);
         let frame = |scene: &Scene| {
             let t = render::Offscreen::new(&gpu, w, h);
@@ -640,7 +640,7 @@ mod pane_modes {
         scene.views[k].mode = Mode::Wireframe;
         scene.views[k].camera.zoom_extents([0.0; 3], [10.0; 3]);
         let gpu = Gpu::new(None, Gpu::instance()).expect("a GPU adapter");
-        let mut renderer = Renderer::new(&gpu, render::FORMAT);
+        let mut renderer = Renderer::new(&gpu, render::viewport_format(&gpu));
         scene.upload(&gpu, &mut renderer);
         let t = render::Offscreen::new(&gpu, w, h);
         scene.draw(&gpu, &renderer, &t.color_view, &t.depth_view);
@@ -689,7 +689,7 @@ mod pane_modes {
                 .camera
                 .zoom_extents([-5.0, -5.0, 0.0], [5.0, 5.0, 1.0]);
             let gpu = Gpu::new(None, Gpu::instance()).expect("a GPU adapter");
-            let mut renderer = Renderer::new(&gpu, render::FORMAT);
+            let mut renderer = Renderer::new(&gpu, render::viewport_format(&gpu));
             scene.upload(&gpu, &mut renderer);
             let t = render::Offscreen::new(&gpu, w, h);
             scene.draw(&gpu, &renderer, &t.color_view, &t.depth_view);
@@ -760,7 +760,7 @@ mod pane_modes {
         let t = render::Offscreen::new(&gpu, w, h);
         let mut shown = vec![];
         for (format, view) in [
-            (render::FORMAT, &t.color_view),
+            (render::viewport_format(&gpu), &t.color_view),
             (render::UI_FORMAT, &t.ui_view),
         ] {
             let mut renderer = Renderer::new(&gpu, format);

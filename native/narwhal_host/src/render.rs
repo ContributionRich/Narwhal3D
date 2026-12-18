@@ -12,6 +12,22 @@ use wgpu::util::DeviceExt;
 /// The viewport's target format: sRGB, so shading and blending happen in linear light
 /// and the hardware encodes on write (the MSAA resolve and glass blend are linear too).
 pub const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
+/// The format the viewport renders an [`Offscreen`] frame in on this device: [`FORMAT`]
+/// where texture views may reinterpret sRGB (`DownlevelFlags::VIEW_FORMATS`), else the
+/// plain [`UI_FORMAT`] with the shader encoding sRGB itself (the GL backend).
+pub fn viewport_format(gpu: &Gpu) -> wgpu::TextureFormat {
+    if gpu
+        .adapter
+        .get_downlevel_capabilities()
+        .flags
+        .contains(wgpu::DownlevelFlags::VIEW_FORMATS)
+    {
+        FORMAT
+    } else {
+        UI_FORMAT
+    }
+}
+
 /// The 2D chrome's format: the same texels viewed without sRGB encoding (its colours
 /// are already display values).
 pub const UI_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
@@ -647,7 +663,7 @@ pub struct Offscreen {
     pub width: u32,
     pub height: u32,
     color: wgpu::Texture,
-    /// The viewport's view of the frame ([`FORMAT`], sRGB).
+    /// The viewport's view of the frame ([`viewport_format`]).
     pub color_view: wgpu::TextureView,
     /// The chrome's view of the same frame ([`UI_FORMAT`]).
     pub ui_view: wgpu::TextureView,
@@ -687,7 +703,11 @@ impl Offscreen {
             dimension: wgpu::TextureDimension::D2,
             format: UI_FORMAT,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-            view_formats: &[FORMAT],
+            view_formats: if viewport_format(gpu) == FORMAT {
+                &[FORMAT]
+            } else {
+                &[]
+            },
         });
         let view = |format| {
             color.create_view(&wgpu::TextureViewDescriptor {
@@ -698,7 +718,7 @@ impl Offscreen {
         Self {
             width,
             height,
-            color_view: view(FORMAT),
+            color_view: view(viewport_format(gpu)),
             ui_view: view(UI_FORMAT),
             color,
             depth_view: depth_view(gpu, width, height),
