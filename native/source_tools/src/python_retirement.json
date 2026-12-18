@@ -6781,7 +6781,6 @@
       "id": "ai-settings-popup-layout-hit",
       "python_file": "narwhal3d/ai_settings_popup.py",
       "symbols": [
-        "_inside",
         "PopupModel.layout",
         "PopupModel._layout_dropdown",
         "PopupModel._menu_move",
@@ -6815,7 +6814,7 @@
         ]
       },
       "issue": 0,
-      "note": "Gate 36 A4 #4. Inline retirement: bytes MEASURED as the six old definitions at 040878ef (file 37,638 -> 32,083 B including the new adapter). Parity: the committed golden matches the retired Python bit for bit (a 7,906-layout / 45,000-hit local capture also matched). 18 Rust mutants all RED."
+      "note": "Gate 36 A4 #4. Inline retirement: bytes MEASURED as the six old definitions at 040878ef (file 37,638 -> 32,083 B including the new adapter). Parity: the committed golden matches the retired Python bit for bit (a 7,906-layout / 45,000-hit local capture also matched). 18 Rust mutants all RED. The module-level _inside helper was deleted outright (no host remains), so it is not listed as an inline host."
     },
     {
       "id": "occt-python-surface-section",
