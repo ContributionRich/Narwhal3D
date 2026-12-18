@@ -185,6 +185,21 @@ def test_divide_cmd_with_undo():
     for k, t in enumerate(params):
         s = arclength.length_of(wiggle, wiggle.Domain.T0, t)
         assert abs(s - total * k / 5) < 1e-9, (k, s, total)
+    # An arc or circle stored as an arc is split into arcs: the pieces keep their class.
+    ctx = _Ctx()
+    ring = r3.ArcCurve.CreateFromCircle(r3.Circle(r3.Point3d(0, 0, 0), 5.0))
+    _, name = ctx.add_geometry(ring, "Ring")
+    assert isinstance(ctx.geom_by_name(name), r3.ArcCurve)
+    ctx._selected = [name]
+    cmd = commands.DivideCmd()
+    cmd.begin(ctx)
+    for tok in ("Split=Yes", "4"):
+        msg, done = cmd.feed(tok, ctx)
+    pieces = [o.Geometry for o in ctx.model.file.Objects]
+    assert done and len(pieces) == 4, msg
+    assert all(isinstance(p, r3.ArcCurve) for p in pieces), [type(p) for p in pieces]
+    assert all(abs(arclength.length_of(p) - 2.5 * math.pi) < 1e-9 for p in pieces)
+
     # SubCrv: the shared picker chooses part of a 10-unit line; the session divides only that
     # part and refuses Split while it is in use.
     ctx = _Ctx()

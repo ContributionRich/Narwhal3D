@@ -14780,12 +14780,29 @@ class DivideCmd(Command):
         nurbs = geom if isinstance(geom, r3.NurbsCurve) else geom.ToNurbsCurve()
         if nurbs is None:
             return self._native.feed_curve(name, revision, flags=native_command.CURVE_NO_NURBS)
-        # The cut parameters are on the fed NURBS form; a line or polyline shares its
-        # parameterisation, so it is split as itself.
-        self._split_geoms[name] = (geom if isinstance(geom, (r3.LineCurve, r3.PolylineCurve))
-                                   else nurbs)
+        # The cut parameters are on the fed NURBS form. A line or polyline shares its
+        # parameterisation, so it is split as itself; an arc is split as itself at the arc
+        # parameter of each cut point (its closest point is analytic), so pieces stay arcs.
+        self._split_geoms[name] = (geom, nurbs)
         flags = native_command.CURVE_CLOSED if geom.IsClosed else 0
         return self._native.feed_curve(name, revision, nurbs_data.arrays(nurbs), flags)
+
+    def _split_target(self, name, params):
+        """``(curve, params)`` to split: the source itself where its class can be kept."""
+        geom, nurbs = self._split_geoms[name]
+        if isinstance(geom, (r3.LineCurve, r3.PolylineCurve)):
+            return geom, params
+        if not isinstance(geom, r3.ArcCurve):
+            return nurbs, params
+        from . import nearest
+
+        n0, g = nurbs.Domain.T0, geom.Domain
+        mapped = []
+        for t in params:
+            p = nurbs.PointAt(t)
+            mapped.append(g.T0 if t == n0 else
+                          nearest.closest_point_on_curve(geom, (p.X, p.Y, p.Z)).t)
+        return geom, mapped
 
     def _complete(self, ctx, reply):
         if reply.transition != native_command.EFFECT:
@@ -14807,8 +14824,8 @@ class DivideCmd(Command):
             at += 1 + n_items + n_marks
             layer_index = _layer_index_of(ctx, name)
             if split:
-                pieces = intersect.split_curve_at_params(self._split_geoms[name],
-                                                         [row[0] for row in items])
+                pieces = intersect.split_curve_at_params(
+                    *self._split_target(name, [row[0] for row in items]))
                 if delete_last and len(pieces) > 1:
                     pieces = pieces[:-1]
                 created.extend(_replace_curve(ctx, name, pieces))
