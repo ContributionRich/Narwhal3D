@@ -18,3 +18,4 @@ pub mod plane;
 pub mod selected_modes;
 pub mod srfpt;
 pub mod tube;
+pub mod volume_moments;
