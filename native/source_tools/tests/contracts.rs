@@ -1201,8 +1201,18 @@ fn framed_console_publishes_the_qualified_native_field_measurements() {
     assert!(!ui.contains("def draw_command_bar("));
     assert!(!ui.contains("field.text[:field.caret]"));
     let paint = fs::read_to_string(root().join("native/ui_core/src/cmdbar_paint.rs")).unwrap();
-    assert_eq!(paint.matches("try_caret_xy(&spans, &input, state.caret").count(), 1);
-    assert_eq!(paint.matches("try_selection_rects(&spans, &input, sel").count(), 1);
+    assert_eq!(
+        paint
+            .matches("try_caret_xy(&spans, &input, state.caret")
+            .count(),
+        1
+    );
+    assert_eq!(
+        paint
+            .matches("try_selection_rects(&spans, &input, sel")
+            .count(),
+        1
+    );
     assert!(paint.contains("selection_x0: sel_x0,") && paint.contains("caret_x,"));
 }
 
