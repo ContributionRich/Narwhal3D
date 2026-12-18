@@ -2,10 +2,11 @@
 # typed (escaped)<TAB>resolved key or -
 # 2026-12-10: ah, hv, ma and mh re-derived with MatchCrvDir registered (its name joins the fuzzy candidates); the native resolver is now the only implementation.
 # 2026-12-11: dy, uy, pramid and prmd re-derived with TruncatedPyramid registered (its name joins the fuzzy candidates, making those four ambiguous).
+# 2026-12-17: c, p, P, w and con (aliases C, P, W, COn with unbuilt targets) now resolve to nothing so the alias's not-implemented message is shown.
 # 2026-12-11: in re-derived with IncrementalSave registered (alphabetically first prefix match before insertknot).
 a	addtogroup
 b	blendcrv
-c	cageedit
+c	-
 d	delete
 e	edgesrf
 f	fillet
@@ -18,14 +19,14 @@ l	layer
 m	move
 n	namedcplane
 o	ortho
-p	parabola
+p	-
 q	-
 r	radius
 s	snap
 t	torus
 u	undo
 v	volume
-w	what
+w	-
 x	-
 y	-
 z	zoom
@@ -711,7 +712,7 @@ POn	pointson
 pon	pointson
 ZE	zoom
 zsa	zoom
-P	parabola
+P	-
 Break	-
 SelPolysurface	selpolysrf
 \u017f	snap
@@ -778,7 +779,7 @@ shr	-
 cylinde	cylinder
 clinder	cylinder
 clne	-
-con	cone
+con	-
 cne	-
 rectangl	rectangle
 rctangle	rectangle

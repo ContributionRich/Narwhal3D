@@ -247,7 +247,24 @@ fn resolution_priority_exact_then_alias_then_prefix_then_unique_fuzzy() {
     assert_eq!(key("m"), Some("move".into())); // alias M beats prefix neighbour Mirror
     assert_eq!(key("mi"), Some("mirror".into())); // prefix
     assert_eq!(key("pon"), Some("pointson".into())); // alias POn, not prefix/fuzzy Point
-    assert_eq!(key("p"), Some("parabola".into())); // alias P -> Planar is unbuilt: prefix
+    assert_eq!(key("p"), None); // P -> unbuilt Planar: nothing, never Parabola
+    assert_eq!(key("c"), None); // C -> SelCrossing, not CageEdit
+    assert_eq!(key("w"), None); // W -> SelWindow, not What
+    for alias in [
+        "COn",
+        "COff",
+        "Break",
+        "PlugInManager",
+        "AdvancedDisplay",
+        "DisplayAttrsMgr",
+    ] {
+        assert_eq!(key(alias), None, "{alias}");
+        assert!(catalog
+            .alias_message(alias)
+            .unwrap()
+            .contains("is not implemented yet"));
+    }
+    assert_eq!(key("pa"), Some("parabola".into())); // prefixes still work
     assert_eq!(key("swp1"), Some("sweep1".into())); // single fuzzy candidate
     assert_eq!(key("bxo"), None); // no candidate
     assert_eq!(key(""), None);

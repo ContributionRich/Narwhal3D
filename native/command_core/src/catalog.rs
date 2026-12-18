@@ -557,11 +557,15 @@ impl Catalog {
         if let Some(entry) = self.get(&key) {
             return Some(entry);
         }
-        // 2. exact alias whose target is implemented, ahead of prefix matching
+        // 2. an exact alias wins over prefix matching. OURS: an alias whose target is
+        // not built resolves to nothing, so the caller reports "<Target> is not
+        // implemented yet" (`alias_message`) instead of silently running a prefix
+        // neighbour (P would otherwise run Parabola, C CageEdit, W What).
         if let Some(alias) = self.resolve_alias(&key) {
             if self.alias_implemented(alias) {
                 return self.get(&lower(&alias.command));
             }
+            return None;
         }
         // Python passes `sorted(names)`; no sort is needed here because pure-core's
         // rankings are total over distinct lowercased names (MEASURED by mutation:

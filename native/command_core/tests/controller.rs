@@ -282,12 +282,14 @@ fn unknown_unbuilt_and_unavailable_commands_are_refused_by_name() {
     c.feed_line(&mut h, "Show").unwrap();
     c.feed_line(&mut h, "Bogus thing").unwrap();
     c.feed_line(&mut h, "Break").unwrap();
+    c.feed_line(&mut h, "P").unwrap();
     c.feed_line(&mut h, "filletedge 2").unwrap();
     assert_eq!(
         &c.history()[2..],
         [
             "Unknown command: 'Bogus'  (type Help)",
             "Break -> DeleteSubCrv is not implemented yet (the target command is not built)",
+            "P -> Planar is not implemented yet (the target command is not built)",
             "FilletEdge is unavailable: ImportError: OCP",
         ]
     );
